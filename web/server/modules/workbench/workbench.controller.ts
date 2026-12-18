@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, NotFoundException, Param, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, Inject, NotFoundException, Optional, Param, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { NeedLogin } from '@lark-apaas/fullstack-nestjs-core';
 import type {
@@ -36,9 +36,12 @@ import type {
   SchedulesResponse,
   BrowserResponse,
   MemoryKeyResponse,
+  PanelEventsPollResponse,
+  PanelSnapshotResponse,
 } from '@shared/api.interface';
 import {
-  CATALOG_PAGE_DEFAULT, CATALOG_PAGE_MOST, MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, ROOM_ROLES, ROOM_SCOPES, TURNS_LIMIT_MAX,
+  CATALOG_PAGE_DEFAULT, CATALOG_PAGE_MOST, MEMORY_KEY_RE, PANEL_POLL_EVENTS, PANEL_POLL_WAIT_SECONDS, PANEL_SNAPSHOT_EVENTS, PLUGIN_ID_RE,
+  ROOM_LIMIT_MAX, ROOM_ROLES, ROOM_SCOPES, TURNS_LIMIT_MAX,
   type TopicCatalogPage,
 } from '@shared/api.interface';
 import { catalogCursor } from './workbench.catalog';
@@ -46,11 +49,13 @@ import { contentDisposition, inlineMediaMime, parseByteRange, planPartSlices, ty
 import { memory } from './workbench.guard';
 import { WorkbenchImagesService } from './workbench.images.service';
 import { imageTiming } from './workbench.images.read';
+import { panelRouteOf, type PanelRoute, type PanelStreamMode } from './workbench.panels';
 import { isPluginHeavyReadAction, isPluginReadAction } from './workbench.plugins';
 import { WorkbenchQueryService } from './workbench.query.service';
+import { PANEL_STREAM } from './workbench.tokens';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { waitSeconds } from './workbench.wake';
-import { forgetBody, respond, timed } from './workbench.respond';
+import { etagMatches, forgetBody, respond, timed } from './workbench.respond';
 import { noteTab, servedBuild, stampBuild } from './workbench.webbuild';
 import { WEB_BUILD_HEADER, staleRefusal } from '@shared/webBuild';
 import { intParam, numParam, str } from './workbench.util';
@@ -59,6 +64,18 @@ import { intParam, numParam, str } from './workbench.util';
 const OUTBOX_WAIT_MAX = 8;
 /** 插件工作台脏通知长轮询最多挂多久（秒） */
 const PLUGIN_DIRTY_WAIT_MAX = 15;
+/** v110：面板的 SSE 一条连接最长多久（毫秒），到点优雅断开、页面带 Last-Event-ID 重连；没事件时多久发一次保活注释 */
+const PANEL_STREAM_MS = 5 * 60_000;
+const PANEL_PING_MS = 15_000;
+
+/** 面板路由里的话题、插件、面板，和 after_seq（非负整数，不合法当 0） */
+function panelRoute(topic: string, plugin: string, panel: string): PanelRoute {
+  const route: PanelRoute | null = panelRouteOf(topic, plugin, panel);
+  if (!route || !route.topic_key) throw new BadRequestException('话题、插件或面板不合法');
+  return route;
+}
+const seqParam = (raw: unknown): number => intParam(raw, 0, Number.MAX_SAFE_INTEGER) ?? 0;
+const turnParam = (raw: unknown): string => (typeof raw === 'string' && raw.length <= 128 ? raw : '');
 
 /** 用户的妙搭 user_id 放环境变量 COVEY_OWNER_USER_ID；没配就谁都不放行 */
 function mustBeOwner(req: Request): void {
@@ -83,7 +100,13 @@ export class WorkbenchController {
     private readonly svc: WorkbenchQueryService,
     private readonly images: WorkbenchImagesService,
     private readonly uploads: WorkbenchUploadsService,
+    @Optional() @Inject(PANEL_STREAM) private readonly panelStream?: PanelStreamMode,
   ) {}
+
+  /** v110：插件面板的实时增量这台服务怎么给：自托管 SSE，妙搭长轮询（workbench.tokens.ts PANEL_STREAM） */
+  private panelMode(): PanelStreamMode {
+    return this.panelStream === 'sse' ? 'sse' : 'long_poll';
+  }
 
   /** 当前登录的人：页面左下角头像用。没有名字就是 null，页面画中性图标。
    *  id（T992）：登录身份的编号，页面只拿它算哈希、给首屏本地快照的键分身份（cv/snapCache.ts）；旧服务端没有，页面就只认名字 */
@@ -172,6 +195,141 @@ export class WorkbenchController {
     res.once('close', () => { closed = true; });
     const sinceStr: string = typeof since === 'string' ? since.slice(0, 512) : '';
     return this.svc.pluginsDirty(sinceStr, waitSeconds(wait, PLUGIN_DIRTY_WAIT_MAX) * 1000, () => closed);
+  }
+
+  /**
+   * v110：一个面板装配好的单包（Covey 推的 panel_bundles）。包在 JSON 里给：直接在浏览器打开这个地址只看到 JSON，不会把插件的 HTML
+   * 当成本站的页面跑；再叠 CSP sandbox 和 nosniff。带 v（页面从 panel_refs 拿的 sha256）且对得上时按版本长缓存；
+   * 对不上回 409 和当前的 sha256（页面重拉话题再来），没有回 404。
+   */
+  @Get('plugins/:pluginId/panels/:panelId/bundle')
+  async panelBundle(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Param('pluginId') pluginId: string,
+    @Param('panelId') panelId: string,
+    @Query('v') v?: string,
+  ): Promise<void> {
+    mustBeOwner(req);
+    if (!panelRouteOf('', pluginId, panelId)) throw new BadRequestException('插件或面板不合法');
+    const bundle = await this.svc.panelBundle(pluginId, panelId);
+    if (!bundle) throw new NotFoundException('这个面板还没有单包');
+    const want: string = typeof v === 'string' ? v : '';
+    if (want && want !== bundle.sha256) throw new ConflictException({ message: '面板单包已经换了版本', sha256: bundle.sha256 });
+    const tag = `"${bundle.sha256}"`;
+    res.setHeader('ETag', tag);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', want ? 'private, max-age=31536000, immutable' : 'private, no-cache');
+    if (etagMatches(req.headers['if-none-match'], tag)) {
+      res.status(304).end();
+      return;
+    }
+    return respond(req, res, () => Promise.resolve(bundle));
+  }
+
+  /** v110：面板的快照：冷打开、切话题、重连补洞；默认回放最近 PANEL_SNAPSHOT_EVENTS 条，带 turn 时优先给这一轮的 */
+  @Get('topics/:topicKey/panels/:pluginId/:panelId/snapshot')
+  panelSnapshot(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Param('topicKey') topicKey: string,
+    @Param('pluginId') pluginId: string,
+    @Param('panelId') panelId: string,
+    @Query('turn') turn?: string,
+    @Query('limit') limit?: string,
+  ): Promise<void> {
+    mustBeOwner(req);
+    const route: PanelRoute = panelRoute(topicKey, pluginId, panelId);
+    const cap: number = intParam(limit, 1, PANEL_POLL_EVENTS) ?? PANEL_SNAPSHOT_EVENTS;
+    return respond<PanelSnapshotResponse>(req, res, () => this.svc.panelSnapshot(route, turnParam(turn), cap, this.panelMode()), { etag: true });
+  }
+
+  /** v110：面板的长轮询（妙搭默认，自托管高压时的退路）：after_seq 之后有事件马上回，没有最多挂 wait 秒（不超过 15） */
+  @Get('topics/:topicKey/panels/:pluginId/:panelId/events')
+  async panelEvents(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Param('topicKey') topicKey: string,
+    @Param('pluginId') pluginId: string,
+    @Param('panelId') panelId: string,
+    @Query('after_seq') afterSeq?: string,
+    @Query('turn') turn?: string,
+    @Query('wait') wait?: string,
+    @Query('limit') limit?: string,
+  ): Promise<PanelEventsPollResponse> {
+    mustBeOwner(req);
+    const route: PanelRoute = panelRoute(topicKey, pluginId, panelId);
+    res.setHeader('Cache-Control', 'no-store');
+    let closed = false;
+    res.once('close', () => {
+      closed = true;
+    });
+    const cap: number = intParam(limit, 1, PANEL_POLL_EVENTS) ?? PANEL_POLL_EVENTS;
+    const waitMs: number = waitSeconds(wait, PANEL_POLL_WAIT_SECONDS) * 1000;
+    const got: PanelEventsPollResponse | null = await this.svc.panelPoll(route, seqParam(afterSeq), turnParam(turn), cap, waitMs, () => closed);
+    if (!got) throw new NotFoundException('这个话题没有这个面板');
+    return got;
+  }
+
+  /**
+   * v110：面板的实时增量（自托管）：text/event-stream，每条 `id: <seq>`、`event: panel_event`，断线带 Last-Event-ID 续上；没事件时
+   * 每 15 秒一行保活注释，一条连接最长 5 分钟。妙搭（没有 SSE 能力）或挂不住（槽满、内存吃紧）回 409 {fallback: 'long_poll'}，
+   * 连着时挂不住了发一条 fallback 事件再断开；after_seq 对不上（要重拉快照）发 reset 事件再断开。
+   */
+  @Get('topics/:topicKey/panels/:pluginId/:panelId/stream')
+  async panelStreamEvents(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Param('topicKey') topicKey: string,
+    @Param('pluginId') pluginId: string,
+    @Param('panelId') panelId: string,
+    @Query('after_seq') afterSeq?: string,
+    @Query('turn') turn?: string,
+  ): Promise<void> {
+    mustBeOwner(req);
+    const route: PanelRoute = panelRoute(topicKey, pluginId, panelId);
+    if (this.panelMode() !== 'sse' || memory.pressure() !== 'ok') {
+      res.status(409).setHeader('Cache-Control', 'no-store');
+      res.json({ fallback: 'long_poll' });
+      return;
+    }
+    let cursor: number = Math.max(seqParam(afterSeq), seqParam(req.headers['last-event-id']));
+    const theTurn: string = turnParam(turn);
+    let closed = false;
+    res.once('close', () => {
+      closed = true;
+    });
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders();
+    res.write('retry: 3000\n\n');
+    const end: number = Date.now() + PANEL_STREAM_MS;
+    while (!closed && Date.now() < end) {
+      const left: number = Math.min(PANEL_PING_MS, end - Date.now());
+      const got: PanelEventsPollResponse | null = await this.svc.panelPoll(route, cursor, theTurn, PANEL_POLL_EVENTS, left, () => closed);
+      if (closed) break;
+      if (!got) {
+        res.write('event: gone\ndata: {}\n\n');
+        break;
+      }
+      if (got.reset) {
+        res.write(`event: reset\ndata: ${JSON.stringify({ last_seq: got.last_seq })}\n\n`);
+        break;
+      }
+      for (const ev of got.events) {
+        res.write(`id: ${ev.seq}\nevent: panel_event\ndata: ${JSON.stringify(ev)}\n\n`);
+        cursor = Math.max(cursor, ev.seq);
+      }
+      if (!got.waited) {
+        res.write('event: fallback\ndata: {"fallback":"long_poll"}\n\n');
+        break;
+      }
+      if (!got.events.length) res.write(': ping\n\n');
+    }
+    res.end();
   }
 
   /** v80：单插件 5 段式详情（sync_state plugin:item:<id>），经 PLUGIN_ID_RE 校验并带弱 ETag/304 */

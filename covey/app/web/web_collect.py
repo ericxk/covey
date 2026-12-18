@@ -505,6 +505,9 @@ class Shared:
         self.stuck = {}
         self.dirty = set()  # The topics the next quick look builds whatever the indexes say (Collector.touch).
         self.unbuilt = {}  # topic id -> the error its build raised, as last logged (Collector.build_each).
+        # The panels plugins host beside topics (data contract v110, app/web/web_panel_slot.py PanelFeed, set by WebSync): a topic's
+        # ``panel_refs`` and what they are built from; None (no panels) for a collector of its own.
+        self.panels = None
         # topic id -> (its inputs as the pass's last build of it read them, ((type, key), rev) of each item that build made, when it
         # is built again whatever its inputs say): Collector.unchanged. Only the pass's thread writes it.
         self.prints = {}
@@ -2150,6 +2153,7 @@ class Collector:
             # The global 范围 a topic without its own 托管 follows (``autonomy_fields``).
             (self.autonomy_now(state).scope_mode, self.autonomy_now(state).default_level),
             self.reply_ready(chat),  # An outside 直答话题's ``can_reply_external``.
+            self.shared.panels.stamp(topic) if self.shared.panels is not None else None,  # Its ``panel_refs`` (v110).
         )
 
     def hot_inputs(self, state, chat, topic, records):
@@ -2579,6 +2583,10 @@ class Collector:
                     self.log(f"web collect topic delivery_state failed topic={topic[:12]}: {type(exc).__name__}: {exc}")
             if found_delivery:
                 body["delivery_state"] = found_delivery
+        if kind == "topic" and self.shared.panels is not None:
+            refs = self.shared.panels.refs(topic)  # v110: the panels plugins host beside it (app/web/web_panel_slot.py).
+            if refs:
+                body["panel_refs"] = refs
         if not (butler or project):  # Data contract v34: what comes back to it at a time it set, and what waits for the owner to send.
             if not self._later_ready or topic in self.later or topic in self.drafts:
                 body.update(self.later_of(state, topic, stamp))
@@ -3604,6 +3612,8 @@ class Collector:
         owner_ref = extract_handoff_ref(job if own else None, row)
         if owner_ref:
             data["handoff_ref"] = owner_ref
+        if isinstance(row.get("panel_origin"), dict):
+            data["panel_origin"] = row["panel_origin"]  # v110: words the owner confirmed in a plugin's panel (web_ops say).
         prompt = str(job.get("prompt_text") or "") if own else ""
         self.said(data, row, asked, prompt=prompt, include_topic_root=include_topic_root, job=job if own else None)
         web_turns.put_source(data, job if own else None, mid)

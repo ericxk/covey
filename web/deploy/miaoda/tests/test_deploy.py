@@ -226,7 +226,7 @@ class DeployTest(unittest.TestCase):
         self.assertTrue(sql.rstrip().endswith("COMMIT;"))
         self.assertNotIn("<OWNER_UID>", sql)
         self.assertFalse([line for line in sql.splitlines() if line.lstrip().startswith("--")])
-        self.assertEqual(sql.count("100000000042"), 9 + 4 * 2)  # 9 条只读策略各 1 处，4 条读写策略 USING 和 WITH CHECK 各 1 处
+        self.assertEqual(sql.count("100000000042"), 11 + 4 * 2)  # 11 条只读策略各 1 处，4 条读写策略 USING 和 WITH CHECK 各 1 处
         self.assertEqual(sorted(f["tables"]), sorted(deploy.TABLES))
         self.assertEqual(f["env"], {"dev:COVEY_OWNER_USER_ID": "100000000042", "online:COVEY_OWNER_USER_ID": "100000000042"})
         self.assertEqual(f["scope"], {"scope": "specific", "targets": [{"type": "user", "id": OWNER}]})
@@ -1361,8 +1361,8 @@ class DeployTest(unittest.TestCase):
         sql = deploy.render_schema("100000000042")
         self.assertTrue(sql.startswith("BEGIN;"))
         self.assertTrue(sql.rstrip().endswith("COMMIT;"))
-        self.assertEqual(sql.count("CREATE TABLE IF NOT EXISTS"), 13)
-        self.assertEqual(sql.count("CREATE POLICY"), 26)
+        self.assertEqual(sql.count("CREATE TABLE IF NOT EXISTS"), 15)
+        self.assertEqual(sql.count("CREATE POLICY"), 30)
         self.assertNotIn("anon", sql)
         # 新建库一步到位，带上所有同步、统计、删除墓碑与分房水位索引
         for name in ("idx_turns_topic_seq", "idx_projects_touched", "idx_turns_relayed", "idx_turns_ended_at",
@@ -1370,7 +1370,8 @@ class DeployTest(unittest.TestCase):
                      "idx_topics_touched", "idx_turns_touched", "idx_topics_number", "idx_topics_latest_summary_null",
                      "idx_outbox_topic_seq", "idx_questions_topic_created",
                      "idx_sync_tombstones_deleted_at", "idx_sync_tombstones_topic",
-                     "idx_room_read_state_touched", "idx_topic_catalog_at", "idx_topic_catalog_project", "idx_topic_catalog_number"):
+                     "idx_room_read_state_touched", "idx_topic_catalog_at", "idx_topic_catalog_project", "idx_topic_catalog_number",
+                     "idx_panel_events_ts"):
             self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", sql)
         with self.assertRaises(deploy.StepFailed):
             deploy.render_schema("1' OR '1'='1")
@@ -1425,7 +1426,8 @@ class MigrationTest(unittest.TestCase):
                      "idx_collabs_touched", "idx_topics_number", "idx_topics_latest_summary_null",
                      "idx_outbox_topic_seq", "idx_questions_topic_created",
                      "idx_sync_tombstones_deleted_at", "idx_sync_tombstones_topic",
-                     "idx_room_read_state_touched", "idx_topic_catalog_at", "idx_topic_catalog_project", "idx_topic_catalog_number"):
+                     "idx_room_read_state_touched", "idx_topic_catalog_at", "idx_topic_catalog_project", "idx_topic_catalog_number",
+                     "idx_panel_events_ts"):
             self.assertIn(f"CREATE INDEX IF NOT EXISTS {name} ", selfhost)
         self.assertIn("CREATE TABLE IF NOT EXISTS room_read_state", selfhost)
         for tbl in ("projects", "topics", "turns", "questions", "collabs"):

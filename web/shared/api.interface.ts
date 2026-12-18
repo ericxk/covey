@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 109;
+export const CONTRACT_VERSION = 110;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v109）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search'] as const;
@@ -14,8 +14,10 @@ export const isOutboxKind = (v: string): v is OutboxKind =>
 
 /** collab（v31）：一次协作（多参与者的往返），见 CollabView。
  * login（自托管，T653）：用户在飞书对一个网页登录请求点了允许或拒绝，key 是请求 id，data 是 `{decision: 'approved' | 'denied', decided_at}`；妙搭模式没有这张表，收到就跳过。
- * catalog（v103）：话题索引的一行，key 是话题 key，data 见 TopicCatalogRow（不带 key）；存进 topic_catalog 表，不进快照；表还没建时跳过 */
-export const SYNC_TYPES = ['project', 'topic', 'turn', 'question', 'settings', 'collab', 'login', 'catalog'] as const;
+ * catalog（v103）：话题索引的一行，key 是话题 key，data 见 TopicCatalogRow（不带 key）；存进 topic_catalog 表，不进快照；表还没建时跳过。
+ * panel_event（v110）：插件面板的一条事件（key 是 `<话题>:<插件>:<面板>:<seq>`，data 见 PanelEvent，存进 panel_events 表）或一个面板的
+ * 装配好的单包（key 是 `bundle:<插件>:<面板>`，data 见 PanelBundleData，存进 panel_bundles 表）；都不进快照，表还没建时跳过并回 panel_events_missing */
+export const SYNC_TYPES = ['project', 'topic', 'turn', 'question', 'settings', 'collab', 'login', 'catalog', 'panel_event'] as const;
 export type SyncType = (typeof SYNC_TYPES)[number];
 export const isSyncType = (v: string): v is SyncType =>
   (SYNC_TYPES as readonly string[]).includes(v);
@@ -1435,6 +1437,8 @@ export interface TurnView {
   message_id?: string;
   /** 网页发件/补充对应的稳定 op_id，供前端精确对账回收乐观气泡 */
   source_op?: string;
+  /** v110：这句话是用户在插件面板的确认栏里点「确认发送」发出的（say 带 panel_origin），气泡上标“来自面板「…」” */
+  panel_origin?: TurnPanelOrigin;
   /** v27 新增，可选：这一轮用的 Harness、供应商、模型、思考、工作区 */
   ran_with?: TurnRanWith;
   /** v19 新增，可选：这一轮的图 */
@@ -1843,6 +1847,8 @@ export interface SnapshotTopic {
   queued_total?: number;
   /** v82：话题精读笔记轻摘要（仅存在非空 note.md 或已关联飞书文档时写入） */
   note_meta?: NoteMeta;
+  /** v110：这个话题能打开的插件面板（绑定在它上面、插件开着的，加上有过事件的），新的在前，最多 PANEL_REFS_MAX 个；没有就不带 */
+  panel_refs?: PanelRefSummary[];
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
   ver?: number;
 }
@@ -2699,6 +2705,8 @@ export interface SyncUpsertResponse {
   stale_tabs?: number;
   /** v103：这批带了话题索引条目或删除、但库里还没有 topic_catalog 表（妙搭还没跑迁移），这些都跳过了没写；Covey 先别当它们推到了 */
   catalog_missing?: boolean;
+  /** v110：这批带了 panel_event 条目或删除、但库里还没有 panel_events / panel_bundles 表（妙搭还没跑迁移），这些都跳过了没写 */
+  panel_events_missing?: boolean;
 }
 /** v44：服务端的上限（upsert、images/have 的响应里带）。Covey 照它放大一批和一张图；数都按字节 */
 export interface SyncLimits {
@@ -3413,6 +3421,9 @@ export interface SayPayload {
   target_room?: string;
   /** v83：标记消息从「全部动态」发出，供三路分房归属与精确回显 */
   from_activity?: boolean;
+  /** v110：插件面板经宿主确认栏发出的写动作（见 SayPanelOrigin）；要 topic_key，不能和 room、to、target_room、integrator、quote、files、
+   * reuse_images 一起带。话题正等问题卡回答时 Covey 一律按 queue 排到答完之后，不会当成答题 */
+  panel_origin?: SayPanelOrigin;
 }
 /** 问题卡上一题的回答：选项原文、写的字、多选的选项原文列表，或 {skip: true}（不回答此题）。不答的题不放进来 */
 export type AnswerValue = string | string[] | { skip: true };
@@ -5233,7 +5244,7 @@ export const PLUGIN_READ_ACTIONS = [
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
   'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars',
   'im_merge_forward', 'im_emojis', 'im_read_state', 'im_link_preview', 'im_emoji_catalog', 'im_chat_info', 'im_user_profile',
-  'im_chat_resources', 'workbench_view',
+  'im_chat_resources', 'workbench_view', 'panel_call',
 ] as const;
 export const PLUGIN_WRITE_ACTIONS = [
   'preview', 'preview_cancel', 'install', 'upgrade', 'rollback', 'uninstall',
@@ -5249,9 +5260,9 @@ export const PLUGIN_HEAVY_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch',
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_messages', 'im_threads', 'im_thread_messages',
   'im_members', 'im_media', 'im_avatars', 'im_merge_forward', 'im_emojis', 'im_read_state',
-  'im_link_preview', 'im_emoji_catalog', 'im_chat_info', 'im_user_profile', 'im_chat_resources', 'workbench_view',
+  'im_link_preview', 'im_emoji_catalog', 'im_chat_info', 'im_user_profile', 'im_chat_resources', 'workbench_view', 'panel_call',
 ] as const;
-/** 支持 2 秒同参在途与短时完成读去重缓存的动作 */
+/** 支持 2 秒同参在途与短时完成读去重缓存的动作（v110 的 panel_call 不在里面：去重只比 payload、不比 topic_key，两个话题同参会串） */
 export const PLUGIN_READ_DEDUPE_ACTIONS = [
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
   'im_messages', 'im_threads', 'im_thread_messages', 'im_members', 'im_media', 'im_avatars',
@@ -5826,6 +5837,11 @@ export interface PluginOpPayload {
   action_id?: string;
   client_action_id?: string;
   payload?: Record<string, unknown>;
+  /** v110 panel_call：哪个面板（plugin_id 一起带）调它的哪个只读工具、带什么参数（序列化后不超过 PANEL_CALL_ARGS_MAX_BYTES）；
+   *  这一个动作要带 topic_key（面板所在的话题），Covey 按话题核对绑定、把真的话题和工作区注进工具调用，不信页面给的路径 */
+  panel_id?: string;
+  tool?: string;
+  args?: Record<string, unknown>;
 }
 
 export interface PluginCatalogItem {
@@ -6260,4 +6276,179 @@ export interface NoteOpResult {
   doc?: NoteOpDoc;
   view?: NoteDocView;
   comments?: NoteDocComments;
+}
+
+/* ===== v110：插件面板槽（docs/web.md 数据约定 v110，docs/plugins.md 面板槽） ===== */
+/** 面板 id，同插件清单 contributes.panels[].id（Covey core/plugin_manifest.py PANEL_ID_RE） */
+export const PANEL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+/** 面板写动作的名字（SayPanelOrigin.action） */
+export const PANEL_ACTION_RE = /^[a-z0-9][a-z0-9_.-]{0,63}$/;
+/** 面板只读直调的工具名（同 MCP 工具名，core/plugin_manifest.py MCP_TOOL_NAME_RE） */
+export const PANEL_TOOL_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+/** 一条面板事件的 data 内联上限（字节）：Covey 超过它的先经 /openapi/sync/upload 分片上传，事件只带 payload_ref */
+export const PANEL_EVENT_INLINE_MAX_BYTES = 256 * 1024;
+/** say 的 panel_origin.structured 序列化后的上限（字节） */
+export const PANEL_STRUCTURED_MAX_BYTES = 16 * 1024;
+/** 一个面板装配好的单包上限（字节，core/plugin_manifest.py PANEL_MAX_TOTAL_BYTES） */
+export const PANEL_BUNDLE_MAX_BYTES = 512 * 1024;
+/** panel_call 的 args 序列化后的上限（字节，app/web/web_plugins.py MAX_PANEL_CALL_ARGS_BYTES） */
+export const PANEL_CALL_ARGS_MAX_BYTES = 32 * 1024;
+/** 每个话题的每个面板在 panel_events 表里留最近多少条；超过 PANEL_EVENTS_KEPT_DAYS 天的也删 */
+export const PANEL_EVENTS_KEPT = 200;
+export const PANEL_EVENTS_KEPT_DAYS = 7;
+/** 一个话题最多带几个 panel_refs */
+export const PANEL_REFS_MAX = 8;
+/** 面板摘要的字数、KPI 个数和每格字数（core/mcp_tap.py SUMMARY_*） */
+export const PANEL_SUMMARY_MAX_CHARS = 200;
+export const PANEL_SUMMARY_KPIS_MAX = 3;
+export const PANEL_KPI_KEY_MAX_CHARS = 24;
+export const PANEL_KPI_VALUE_MAX_CHARS = 40;
+/** 快照默认回放几条、长轮询一次最多给几条、最多挂几秒 */
+export const PANEL_SNAPSHOT_EVENTS = 32;
+export const PANEL_POLL_EVENTS = 50;
+export const PANEL_POLL_WAIT_SECONDS = 15;
+
+/** 事件种类：工具的入参、结果、出错，面板状态，插件后端主动发的事件（core/mcp_tap.py、app/plugins/panel_events.py） */
+export const PANEL_EVENT_KINDS = ['tool_input', 'tool_result', 'tool_error', 'panel_state', 'server_event'] as const;
+export type PanelEventKind = (typeof PANEL_EVENT_KINDS)[number];
+/** KPI 的色调（core/mcp_tap.py SUMMARY_TONES） */
+export const PANEL_SUMMARY_TONES = ['ok', 'warn', 'bad', 'info', 'muted', 'neutral', 'blue', 'green', 'amber', 'red'] as const;
+export type PanelSummaryTone = (typeof PANEL_SUMMARY_TONES)[number];
+
+/** 超过内联上限的事件内容放在 uploads 里（32 位 hex 的上传编号，7 天后过期，和事件保留期一样长） */
+export interface PanelPayloadRef {
+  upload_id: string;
+  bytes: number;
+  sha256: string;
+}
+
+export interface PanelSummaryKpi {
+  k: string;
+  v: string;
+  tone?: PanelSummaryTone;
+}
+
+/** 插件在工具结果的 _meta.covey_panel 或 panel.event 里给的摘要：顶栏提示和飞书链接卡直接用，宿主不解析插件自己的 JSON */
+export interface PanelEventSummary {
+  text?: string;
+  kpis?: PanelSummaryKpi[];
+  attention?: boolean;
+}
+
+/** 一条面板事件（panel_events 表的一行，也是 snapshot、events、stream 给页面的单位）。seq 按 (topic_key, plugin_id, panel_id) 递增；
+ *  call_id 把同一次工具调用的 tool_input 和 tool_result / tool_error 连起来；payload 与 payload_ref 最多有一个 */
+export interface PanelEvent {
+  topic_key: string;
+  plugin_id: string;
+  panel_id: string;
+  seq: number;
+  kind: PanelEventKind;
+  /** Unix 毫秒 */
+  ts: number;
+  turn_key?: string;
+  job_id?: string;
+  call_id?: string;
+  tool?: string;
+  /** call、progress、result、error、event、state */
+  phase?: string;
+  payload?: Record<string, unknown>;
+  payload_ref?: PanelPayloadRef;
+  truncated?: boolean;
+  summary?: PanelEventSummary;
+  /** 插件要求有新事件时自动打开面板（宿主按自己的礼仪决定开不开） */
+  auto_open?: boolean;
+}
+
+/** 同步条目 panel_event 的单包（key 是 bundle:<插件>:<面板>）：装配好的单文件 HTML，sha256 是它的 UTF-8 字节的哈希 */
+export interface PanelBundleData {
+  sha256: string;
+  bytes: number;
+  version: string;
+  html: string;
+}
+
+/** 话题上的面板索引（SnapshotTopic.panel_refs，每项只带这几样，不放工具 JSON） */
+export interface PanelRefSummary {
+  plugin_id: string;
+  panel_id: string;
+  title: string;
+  /** 当前装配好的单包的 sha256，拿它请求 bundle?v=（换版本后跟着变） */
+  bundle_sha256: string;
+  /** 最近一条事件的 seq，没有事件是 0 */
+  last_seq: number;
+  /** 最近一条事件的时刻（毫秒），没有事件是 0 */
+  updated_at: number;
+  turn_key?: string;
+  attention?: boolean;
+  summary?: string;
+  /** 面板能直调的只读工具（panel_call 的 tool），宿主发之前先对一下 */
+  read_tools?: string[];
+}
+
+/** GET /api/topics/:topicKey/panels/:pluginId/:panelId/snapshot?turn=&limit= 的响应（冷打开、切话题、重连补洞）。stream_mode 告诉页面接下来用 SSE（自托管）还是长轮询（妙搭）；
+ *  backend_status 是插件中心里这个插件现在的状态（unknown：插件中心没推过） */
+export interface PanelSnapshotResponse {
+  topic_key: string;
+  plugin_id: string;
+  panel_id: string;
+  last_seq: number;
+  active_turn_key?: string;
+  stream_mode: 'sse' | 'long_poll';
+  backend_status: 'running' | 'stopped' | 'needs_setup' | 'error_paused' | 'disabled' | 'unknown';
+  events: PanelEvent[];
+  /** 库里还有更早的事件没给 */
+  truncated: boolean;
+}
+
+/** GET /api/topics/:topicKey/panels/:pluginId/:panelId/events?after_seq=&turn=&wait=&limit= 的响应（妙搭默认、自托管高压时的长轮询；
+ *  自托管优先用同一路径的 stream?after_seq=，text/event-stream，每条 id 是 seq、event 是 panel_event，支持 Last-Event-ID） */
+export interface PanelEventsPollResponse {
+  last_seq: number;
+  events: PanelEvent[];
+  /** 内存吃紧或挂着的请求满了没等就回来：页面退避后再来 */
+  waited: boolean;
+  /** after_seq 比库里留着的还早（或比最新的还大，Covey 那边重排过）：页面回去重拉 snapshot */
+  reset?: boolean;
+}
+
+/** GET /api/plugins/:pluginId/panels/:panelId/bundle?v= 的响应：包在 JSON 里，直接在浏览器打开这个地址也不会把 HTML 当页面跑 */
+export interface PanelBundleResponse {
+  plugin_id: string;
+  panel_id: string;
+  sha256: string;
+  bytes: number;
+  version: string;
+  html: string;
+}
+
+/** say 的 panel_origin：宿主确认栏填的，不是沙箱里的脚本直接给的。Covey 核对插件开着、面板绑在这个话题上，
+ *  再把它包成 <panel_action ... confirmed="user"> 交给模型 */
+export interface SayPanelOrigin {
+  plugin_id: string;
+  panel_id: string;
+  panel_title?: string;
+  action: string;
+  proposal_id?: string;
+  turn_key?: string;
+  /** 序列化后不超过 PANEL_STRUCTURED_MAX_BYTES */
+  structured?: Record<string, unknown>;
+}
+
+/** 轮次上的面板来源（TurnView.panel_origin）：panel_title 是 Covey 按插件清单写的面板名 */
+export interface TurnPanelOrigin {
+  plugin_id: string;
+  panel_id: string;
+  panel_title: string;
+  action: string;
+}
+
+/** panel_call 的回执 data：ok 为 false 时 error 是哪一类（invalid 参数不对、forbidden 没权限或没绑定、timeout 超时、unavailable 插件起不来或出错） */
+export interface PanelCallResult {
+  ok: boolean;
+  plugin_id: string;
+  panel_id: string;
+  tool: string;
+  data?: unknown;
+  error?: 'invalid' | 'forbidden' | 'timeout' | 'unavailable';
+  message?: string;
 }

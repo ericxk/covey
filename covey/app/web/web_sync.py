@@ -52,7 +52,8 @@ from pathlib import Path
 
 from covey.app import card_lanes, topic_links
 from covey.app.panels import schedules, self_upgrade, usage_report
-from covey.app.web import web_catalog, web_files, web_images, web_ledger, web_memory, web_pairing, web_plugins, web_quota, web_switch, web_turns
+from covey.app.web import (web_catalog, web_files, web_images, web_ledger, web_memory, web_pairing, web_panel_slot, web_plugins,
+                           web_quota, web_switch, web_turns)
 from covey.app.web.web_browser import WebBrowser
 from covey.app.web.web_collect import Collector, Shared, autonomy_fields, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
@@ -242,6 +243,8 @@ PLUGIN_LANE_CONCURRENCY = {
     # 搜更早的对话 (history_search): a search of every turn this machine keeps, a few ms with a word of three characters or more,
     # about a second and a half with only shorter ones (every archived turn read): two at once, behind no chat's operation.
     "history-search": 2,
+    # A sandboxed panel's read-only calls (panel_call, data contract v110): up to a minute each, two at once, behind nothing else.
+    "panel-call": 2,
 }
 
 
@@ -367,6 +370,11 @@ class WebSync:
         self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
         self.ops.plugins_changed = lambda: self.push_plugins(force=True, wait=PLUGINS_LOCK_WAIT)  # Async plugin op update.
         self.ops.image_put = self.put_plugin_image
+        # The panels plugins host beside topics (push_panels, data contract v110): what is heard and pushed of them, the topics'
+        # refs the collectors build from it; whether the page's database has the panel_events table (None: not known yet) and no
+        # item sent before (monotonic) while it has not; the catalog whose gone bundles were deleted; failures in a row.
+        self.panels = self.shared.panels = web_panel_slot.PanelFeed(runtime, self.ops)
+        self.panels_ready, self.panels_wait, self.panels_gen, self.panels_failed = None, 0.0, -1, 0
         self.ops.image_put_batch = self.put_plugin_images
         self.ops.image_put_files = self.put_plugin_image_files
         self.ops.image_known = self.known_plugin_images
@@ -741,10 +749,11 @@ class WebSync:
                     each["data"]["avatar"] = name
                     each["rev"] = web_sync.rev(each["data"])
         try:
-            return self.post_hot(collector, sent, ask_ver=ask_ver)
+            went = self.post_hot(collector, sent, ask_ver=ask_ver)
         finally:
             with self._stream_wake_lock:
                 self._last_stream_wake = time.monotonic()
+        return went + self.push_panels()
 
     def page_says(self, version) -> bool:
         """Whether the page said data contract ``version`` or a newer one (``page_contract``)."""
@@ -1232,6 +1241,21 @@ class WebSync:
         self.collector.touch(tid)
         self.wake.set()
         self.touch_soon([tid])
+
+    def panel_heard(self, event) -> None:
+        """A panel event was written (app/plugins/panel_events.py's listener, data contract v110): the quick look pushes it
+        (push_panels), woken at most STREAM_WAKE_GAP apart as a running turn's traces are; its topic is built again when its
+        panels' refs moved (web_panel_slot.PanelFeed.heard)."""
+        if not web_sync.enabled():
+            return
+        topic = self.panels.heard(event)
+        if topic:
+            self.collector.touch(topic)
+        now_mono = time.monotonic()
+        with self._stream_wake_lock:
+            if now_mono - self._last_stream_wake >= STREAM_WAKE_GAP:
+                self._last_stream_wake = now_mono
+                self.wake.set()
 
     def handover_changed(self, topic) -> None:
         """A topic's or project lead's handover receipt changed: rebuild and push it right away."""
@@ -2471,6 +2495,89 @@ class WebSync:
         self.catalog_ready = True
         return True
 
+    def push_panels(self) -> int:
+        """The panels' ``panel_event`` items (data contract v110, app/web/web_panel_slot.py), to a page that says v110 or newer
+        only (an older one refuses the type, and the batch with it): each hosted panel's bundle the page has not got, the
+        deletion of one no longer hosted once the catalog moved, then the events heard past what the page took, PUSH_MOST a
+        panel at most (the page tells a gap by ``truncated``), of the topics the page has. An event whose payload is over
+        PANEL_EVENT_INLINE_MAX_BYTES goes up the upload channel first and is sent with its ``payload_ref``. A page whose
+        database has no panel_events table yet says so (``panel_events_missing``): nothing it was sent counts as taken, it is
+        asked again after CATALOG_WAIT. How many went; a failure is logged and tried again the next look."""
+        clock = time.monotonic()
+        if not self.env.state_dir or not self.page_says(web_sync.PANEL_FROM) or clock < self.panels_wait:
+            return 0
+        feed, went = self.panels, 0
+        try:
+            feed.prime()
+            gen, bundles = feed.bundles()
+            due = [each for each in bundles if self.sent.get((each["type"], each["key"])) != each["rev"]]
+            for batch in web_sync.batches(due, self.client.batch_bytes()):
+                if not self.panels_taken(self.upsert({"items": batch, "deleted": []}, carry=False, lone=True), clock):
+                    return went
+                with self.backlog_lock:
+                    self.mark_sent(batch)
+                went += len(batch)
+            if gen != self.panels_gen:
+                hosted = {each["key"] for each in bundles}
+                with self.backlog_lock:
+                    gone = [key for kind, key in self.sent if kind == "panel_event" and key.startswith("bundle:") and key not in hosted]
+                if gone:
+                    deletions = [{"type": "panel_event", "key": key, "ver": self.ver_clock.next()} for key in gone]
+                    if not self.panels_taken(self.upsert({"items": [], "deleted": deletions}, carry=False, lone=True), clock):
+                        return went
+                    with self.backlog_lock:
+                        for key in gone:
+                            self.sent.pop(("panel_event", key), None)
+                    went += len(gone)
+                self.panels_gen = gen
+            went += self.push_panel_events(feed, clock)
+        except Exception as exc:  # noqa: BLE001 - logged; what did not go is still due, the next look sends it
+            self.panels_failed += 1
+            if self.panels_failed == 1 or self.panels_failed % 10 == 0:
+                self.runtime.log(f"web panels not pushed ({self.panels_failed}): {type(exc).__name__}: {self.why(exc)}")
+        else:
+            self.panels_failed = 0
+        if went:
+            self.sent_changed = True
+        return went
+
+    def push_panel_events(self, feed, clock) -> int:
+        """push_panels' events: those heard past what the page took, of the topics it has; how many went."""
+        service = getattr(self.runtime, "panel_events", None)
+        if service is None:
+            return 0
+        items, tops = [], {}
+        for (topic, plugin, panel), after in feed.due():
+            if ("topic", topic) not in self.sent or not web_panel_slot.TOPIC_RE.fullmatch(topic):
+                continue  # Its topic is not on the page (yet): the events wait, the page has nowhere to show them.
+            for event in service.recent(topic, plugin, panel, limit=web_panel_slot.PUSH_MOST, after_seq=after):
+                raw = json.dumps(event.get("payload"), ensure_ascii=False, separators=(",", ":")).encode()
+                ref = None
+                if len(raw) > web_sync.PANEL_EVENT_INLINE_MAX_BYTES:
+                    put = self.put_plugin_file(raw, f"panel-{plugin}-{panel}-{event['seq']}.json", "application/json")
+                    ref = {"upload_id": put["id"], "bytes": put["size"], "sha256": hashlib.sha256(raw).hexdigest()}
+                items.append(web_panel_slot.event_item({**event, "topic_key": topic}, ref))
+                tops[(topic, plugin, panel)] = max(tops.get((topic, plugin, panel), 0), int(event["seq"]))
+        went = 0
+        for batch in web_sync.batches(items, self.client.batch_bytes()):
+            if not self.panels_taken(self.upsert({"items": batch, "deleted": []}, carry=False, lone=True), clock):
+                return went
+            went += len(batch)
+        for key, seq in tops.items():
+            feed.took(key, seq)
+        return went
+
+    def panels_taken(self, answer, clock) -> bool:
+        """Whether the page wrote the ``panel_event`` items it was sent: not when its database has no panel_events table yet
+        (``panel_events_missing``), which is logged when first heard and asked again after CATALOG_WAIT."""
+        if (answer or {}).get("panel_events_missing") is True:
+            if self.panels_ready is not False:
+                self.runtime.log("web panels wait: the page has no panel_events table yet (its database migration)")
+            self.panels_ready, self.panels_wait = False, clock + CATALOG_WAIT
+            return False
+        self.panels_ready = True
+        return True
+
     def drop_archive(self) -> int:
         """The page's ``topic_archive``, once it has every row of the 话题索引 (push_catalog): deleted once a process (deleting
         what it no longer has changes nothing there). 1 when it went."""
@@ -2934,6 +3041,8 @@ class WebSync:
                 return "plugin-media"
             if action in ("im_avatars", "im_emojis"):  # Small pictures by batch: neither in front of the chat's reads nor of its pictures.
                 return "plugin-avatar"
+            if action == "panel_call":  # A panel's call to its plugin's backend, up to a minute: behind none of the chat's reads.
+                return "panel-call"
             if action == "im_mark_read":  # A local read cursor (milliseconds): not behind a send with attachments (up to 90 s).
                 return "plugin-mark-read"
             if action == "im_link_preview":  # Links coming into view, about a second each on the platform: one batch at a time,

@@ -345,6 +345,15 @@ def sample_cards(work=None):
         relay_stopped_switch=relay_card("T70", STOPPED, reason=failure_view(stop)["title"], buttons=[
             relay_stops.buttons(stop, failure_view(stop))])[0],
         switch_card_top=build_switch_card({**switch_form, "top_level": True}))
+    # A plugin panel's light link card (cards/panel_card.py, data contract v110): as it is, needing the owner, without the page.
+    from covey.cards.panel_card import panel_link_card
+    panel_summary = {"text": "分支相对 main 改了 6 个文件（+184/-42），单测已过，可以在网页逐行审阅。",
+                     "kpis": [{"k": "改动文件", "v": "6"}, {"k": "待看批注", "v": "3 条"}, {"k": "单测", "v": "全过", "tone": "ok"}]}
+    panel_page = f"https://covey.example/app/topics/{TOPIC}?panel=covey-diff-review:diff-canvas"
+    cards.update(
+        panel_link=panel_link_card("改动审阅画布", "T70 · 落地前核验", panel_summary, panel_page),
+        panel_link_attention=panel_link_card("改动审阅画布", "T70 · 落地前核验", {**panel_summary, "attention": True}, panel_page),
+        panel_link_no_page=panel_link_card("改动审阅画布", "T70 · 落地前核验", panel_summary, ""))
     trace = ToolTrace()
     for i in range(40):
         trace.note(f"n{i}", f"第 {i} 步说明 " * 20)

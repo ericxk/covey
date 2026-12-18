@@ -1,5 +1,5 @@
 /**
- * 自托管库的表：和 deploy/miaoda/schema.sql 同样的 13 张业务表（没有妙搭的 user_profile 审计列和行级权限，
+ * 自托管库的表：和 deploy/miaoda/schema.sql 同样的 15 张业务表（没有妙搭的 user_profile 审计列和行级权限，
  * 谁能看由服务端的登录和开放接口密钥决定），再加登录用的 login_requests、web_sessions。
  * 都是 CREATE/ALTER ... IF NOT EXISTS，每次启动执行一遍：老库启动时自己补上新加的列、表和索引。
  * 自托管的 turns 早就有 (topic_key, seq) 复合索引（idx_turns_topic_key），不用再加妙搭的 idx_turns_topic_seq。
@@ -101,6 +101,17 @@ export const SCHEMA: string[] = [
   'CREATE INDEX IF NOT EXISTS idx_topic_catalog_at ON topic_catalog(at DESC, key DESC)',
   'CREATE INDEX IF NOT EXISTS idx_topic_catalog_project ON topic_catalog(project_key, at DESC, key DESC)',
   'CREATE INDEX IF NOT EXISTS idx_topic_catalog_number ON topic_catalog(number)',
+  // 插件面板槽（v110）：面板事件（每个话题的每个面板留最近 200 条、7 天）和每个面板当前版本装配好的单包
+  `CREATE TABLE IF NOT EXISTS panel_events (
+    topic_key varchar(128) NOT NULL, plugin_id varchar(32) NOT NULL, panel_id varchar(32) NOT NULL, seq bigint NOT NULL,
+    ts bigint NOT NULL DEFAULT 0, turn_key varchar(128) NOT NULL DEFAULT '', kind varchar(16) NOT NULL DEFAULT '',
+    data jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at ${TS}, _updated_at ${TS},
+    PRIMARY KEY (topic_key, plugin_id, panel_id, seq))`,
+  'CREATE INDEX IF NOT EXISTS idx_panel_events_ts ON panel_events(ts)',
+  `CREATE TABLE IF NOT EXISTS panel_bundles (
+    plugin_id varchar(32) NOT NULL, panel_id varchar(32) NOT NULL, sha256 varchar(64) NOT NULL DEFAULT '',
+    bytes integer NOT NULL DEFAULT 0, version varchar(64) NOT NULL DEFAULT '', html text NOT NULL DEFAULT '',
+    _created_at ${TS}, _updated_at ${TS}, PRIMARY KEY (plugin_id, panel_id))`,
   // 登录：飞书点“允许”换一个浏览器会话。state：pending、approved、denied、used；库里只存令牌的 sha256
   `CREATE TABLE IF NOT EXISTS login_requests (
     id varchar(32) PRIMARY KEY, code varchar(8) NOT NULL, state varchar(12) NOT NULL DEFAULT 'pending',

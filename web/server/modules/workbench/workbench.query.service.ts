@@ -18,6 +18,9 @@ import type {
   OutboxResponse,
   OutboxStatus,
   PluginDetailResponse,
+  PanelBundleResponse,
+  PanelEventsPollResponse,
+  PanelSnapshotResponse,
   PluginDirtyResponse,
   PluginIndexResponse,
   ProjectDetailResponse,
@@ -47,6 +50,7 @@ import type {
 } from '@shared/api.interface';
 import type { Executes } from './workbench.guard';
 import { OutboxStore, outboxOf } from './workbench.outbox';
+import { PanelStore, type PanelRoute, type PanelStreamMode } from './workbench.panels';
 import { RoomReads, type RoomQueryOptions, type ServerRoomResponse } from './workbench.room';
 import { RoomReadStore } from './workbench.room-read';
 import type { CatalogPageOptions } from './workbench.catalog';
@@ -90,6 +94,8 @@ export class WorkbenchQueryService {
   private readonly outbox: OutboxStore;
   private readonly entries: SettingsReads;
   private readonly finder: SearchReads;
+  /** v110：插件面板的事件和单包（panel_events、panel_bundles） */
+  private readonly panels: PanelStore;
 
   constructor(@Inject(WB_DB) private readonly db: Executes) {
     this.roomReadStore = new RoomReadStore(db);
@@ -99,6 +105,7 @@ export class WorkbenchQueryService {
     this.outbox = new OutboxStore(db);
     this.entries = new SettingsReads(db);
     this.finder = new SearchReads(db);
+    this.panels = new PanelStore(db);
   }
 
   private brief(r: TopicRow): TopicBrief {
@@ -312,6 +319,23 @@ export class WorkbenchQueryService {
 
   pluginsDirty(since = '', waitMs = 0, aborted: () => boolean = () => false): Promise<PluginDirtyResponse> {
     return this.entries.pluginsDirty(since, waitMs, aborted);
+  }
+
+  /** v110：插件面板的快照（话题上没有这个面板、库里也没它的事件，或表没建：404） */
+  async panelSnapshot(r: PanelRoute, turn: string, limit: number, mode: PanelStreamMode): Promise<PanelSnapshotResponse> {
+    const got: PanelSnapshotResponse | null = await this.panels.snapshot(r, turn, limit, mode);
+    if (!got) throw new NotFoundException('这个话题没有这个面板');
+    return got;
+  }
+
+  /** v110：插件面板的增量（长轮询；SSE 一轮一轮调它）；表没建回 null */
+  panelPoll(r: PanelRoute, after: number, turn: string, limit: number, waitMs: number, aborted: () => boolean): Promise<PanelEventsPollResponse | null> {
+    return this.panels.poll(r, after, turn, limit, waitMs, aborted);
+  }
+
+  /** v110：一个面板当前的单包；没有回 null */
+  panelBundle(plugin: string, panel: string): Promise<PanelBundleResponse | null> {
+    return this.panels.bundle(plugin, panel);
   }
 
   pluginDetail(id: string): Promise<PluginDetailResponse | null> {

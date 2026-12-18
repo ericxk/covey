@@ -24,7 +24,7 @@ from support.fake_backends import FakeBackend
 from support.world import harness_app
 from covey.app.proxy import owner_send as owner_send_app
 from covey.app.turns import home_turn, repos_turn
-from covey.app.web import web_collect, web_files, web_memory, web_ops, web_plugins, web_report_dm, web_settings
+from covey.app.web import web_collect, web_files, web_memory, web_ops, web_panel_slot, web_plugins, web_report_dm, web_settings
 from covey.cards import owner_send as owner_send_cards
 from covey.app.memory import memory_turn
 from covey.app.questions import question_dedup
@@ -42,6 +42,7 @@ MEMORY_EDIT_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.
 PLUGINS_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.plugins.ts"
 SNAPSHOT_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.snapshot.ts"
 UTIL_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.util.ts"
+PANELS_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.panels.ts"
 SELFHOST_SCHEMA = REPO / "web" / "server" / "selfhost" / "schema.ts"
 # The one-command deploy's tables (docs/web.md 一键部署): the one schema.sql under web/deploy/.
 HOSTED_SCHEMA = next((REPO / "web" / "deploy").glob("*/schema.sql"))
@@ -211,6 +212,44 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertIn("out.attachments = attachments", extras.group(0))
         self.assertRegex(API.read_text(encoding="utf-8"), r"(?m)^  attachments\?: string\[\];$")  # TurnView, what the page reads.
 
+    def test_the_panel_slot_is_the_same_on_both_sides(self):
+        # v110 插件面板槽: Covey pushes a panel's events and bundle (app/web/web_panel_slot.py) and takes a say from it and its
+        # calls; the page's server keeps or lets through only what its own copies of these say (workbench.panels.ts).
+        from covey.app.plugins import panel_events
+        from covey.core import mcp_tap
+
+        api = API.read_text(encoding="utf-8")
+
+        def ts_regex(name):
+            return re.search(rf"^export const {name} = /(.*)/;$", api, re.M).group(1)
+
+        self.assertEqual(web_sync.PANEL_FROM, web_sync.CONTRACT_VERSION)
+        self.assertEqual(ts_regex("PANEL_ID_RE"), plugin_manifest.PANEL_ID_RE.pattern)
+        self.assertEqual(ts_regex("PANEL_ACTION_RE"), web_sync.PANEL_ACTION_RE.pattern)
+        self.assertEqual(ts_regex("PANEL_TOOL_RE"), plugin_manifest.MCP_TOOL_NAME_RE.pattern)
+        self.assertEqual(ts_number("PANEL_BUNDLE_MAX_BYTES"), plugin_manifest.PANEL_MAX_TOTAL_BYTES)
+        self.assertEqual(ts_number("PANEL_CALL_ARGS_MAX_BYTES"), web_plugins.MAX_PANEL_CALL_ARGS_BYTES)
+        self.assertEqual(ts_number("PANEL_EVENT_INLINE_MAX_BYTES"), web_sync.PANEL_EVENT_INLINE_MAX_BYTES)
+        self.assertEqual(ts_number("PANEL_STRUCTURED_MAX_BYTES"), web_sync.PANEL_STRUCTURED_MAX_BYTES)
+        self.assertEqual(ts_number("PANEL_EVENTS_KEPT"), web_sync.PANEL_EVENTS_KEPT)
+        self.assertEqual(ts_number("PANEL_REFS_MAX"), web_sync.PANEL_REFS_MOST)
+        self.assertGreaterEqual(ts_number("PANEL_POLL_EVENTS"), web_panel_slot.PUSH_MOST)
+        self.assertEqual((ts_number("PANEL_SUMMARY_MAX_CHARS"), ts_number("PANEL_SUMMARY_KPIS_MAX"), ts_number("PANEL_KPI_KEY_MAX_CHARS"),
+                          ts_number("PANEL_KPI_VALUE_MAX_CHARS")),
+                         (mcp_tap.SUMMARY_TEXT_MAX, mcp_tap.SUMMARY_KPIS_MAX, mcp_tap.SUMMARY_KPI_KEY_MAX, mcp_tap.SUMMARY_KPI_VAL_MAX))
+        self.assertEqual(set(ts_array("PANEL_EVENT_KINDS")), set(panel_events._PANEL_EVENT_KINDS))
+        self.assertEqual(set(ts_array("PANEL_SUMMARY_TONES")), set(mcp_tap.SUMMARY_TONES))
+        phases = re.search(r"const PHASES = \[(.*?)\] as const;", PANELS_TS.read_text(encoding="utf-8")).group(1)
+        self.assertEqual(set(re.findall(r"'([^']+)'", phases)), set(panel_events._PANEL_EVENT_PHASES))
+        panels = PANELS_TS.read_text(encoding="utf-8")
+        exclusive = re.search(r"export const PANEL_SAY_EXCLUSIVE = \[(.*?)\];", panels).group(1)
+        self.assertEqual(re.findall(r"'([^']+)'", exclusive), list(web_panel_slot.SAY_EXCLUSIVE))
+        origin_keys = re.search(r"const ORIGIN_KEYS = \[(.*?)\];", panels).group(1)
+        self.assertEqual(set(re.findall(r"'([^']+)'", origin_keys)), set(web_panel_slot.ORIGIN_KEYS))
+        extras = re.search(r"^function turnExtras\(.*?^}", SNAPSHOT_TS.read_text(encoding="utf-8"), re.M | re.S)
+        self.assertIn("out.panel_origin = panelOrigin", extras.group(0))  # The owner's turn says which panel its words came from.
+        self.assertIn("t.data->'panel_refs' as panel_refs", SNAPSHOT_TS.read_text(encoding="utf-8"))
+
     def test_the_limits_written_twice_are_the_same(self):
         self.assertEqual((web_files.MAX_FILES, web_files.MAX_BYTES), (ts_number("UPLOAD_MAX_FILES"), ts_number("UPLOAD_MAX_BYTES")))
         self.assertEqual(web_report_dm.PNG_BYTES, ts_number("USAGE_REPORT_PNG_MAX_BYTES"))  # v104 usage_report_dm's picture.
@@ -329,7 +368,7 @@ class WebSchemaTest(unittest.TestCase):
     def test_the_two_schemas_have_the_same_tables_columns_and_indexes_but_the_known_differences(self):
         mine, mine_idx = sql_tables(selfhost_ddl())
         theirs, theirs_idx = sql_tables(HOSTED_SCHEMA.read_text(encoding="utf-8"))
-        self.assertEqual(len(theirs), 13)
+        self.assertEqual(len(theirs), 15)
         self.assertEqual(set(mine) - set(theirs), SELFHOST_ONLY_TABLES)
         self.assertEqual(set(theirs) - set(mine), set())
         for table, columns in theirs.items():

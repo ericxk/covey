@@ -237,6 +237,8 @@ READ_ACTIONS = (
     "auth_poll",
     "preview_status",
     *WORKBENCH_READ_ACTIONS,
+    # A sandboxed panel's read-only call to its plugin's backend (data contract v110): the one plugin_op bound to a topic.
+    "panel_call",
 )
 WRITE_ACTIONS = (
     "preview",
@@ -268,6 +270,7 @@ NO_PUSH_ACTIONS = frozenset({
     "preview",
     "preview_status",
     "preview_cancel",
+    "panel_call",
     *WORKBENCH_READ_ACTIONS,
     "im_send",
     "im_reply",
@@ -2805,6 +2808,23 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if action in WORKBENCH_RPC_SPEC:
         return _validate_workbench_payload(action, payload)
 
+    if action == "panel_call":
+        # ``topic_key`` is the outbox row's, put in by Ops.plugin_op: the page's own payload never names the topic.
+        _check_keys(payload, ("action", "plugin_id", "panel_id", "tool", "args", "topic_key"), action)
+        panel_id = _opt_str(payload, "panel_id", plugin_manifest.PANEL_ID_RE, "panel_id", 32)
+        tool = _opt_str(payload, "tool", plugin_manifest.MCP_TOOL_NAME_RE, "tool", 64)
+        topic_key = str(payload.get("topic_key") or "")
+        if not panel_id or not tool or not topic_key:
+            raise ValueError("panel_call 要有合法的 panel_id、tool 和所在话题")
+        return {
+            "action": action,
+            "plugin_id": _validate_plugin_id(payload, action, required=True),
+            "panel_id": panel_id,
+            "tool": tool,
+            "args": _validate_json_obj(payload.get("args"), "args", MAX_PANEL_CALL_ARGS_BYTES),
+            "topic_key": topic_key,
+        }
+
     if action == "catalog_fetch":
         _check_keys(payload, ("action", "source", "cat", "q", "market_id"), action)
         return {
@@ -4169,6 +4189,7 @@ class WebPlugins:
             "check_updates": self._act_check_updates,
             "market_sync": self._act_market_sync,
             "auto_upgrade_set": self._act_auto_upgrade_set,
+            "panel_call": self._act_panel_call,
         }[action]
         return handler(clean)
 
@@ -7051,6 +7072,56 @@ class WebPlugins:
             "topic_key": real_topic_key,
             "data": sanitized,
         }
+
+    def _act_panel_call(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """``plugin_op`` ``panel_call`` (data contract v110): ``panel_call`` for the page's sandboxed panel, its answer the
+        ``PanelCallResult`` the page hands back to the panel. A refusal is an answer too (``ok: false`` with why), so the panel
+        tells its call apart from a lost one: the four errors ``panel_call`` raises, each its own ``error``."""
+        base = {"plugin_id": clean["plugin_id"], "panel_id": clean["panel_id"], "tool": clean["tool"]}
+        try:
+            got = self.panel_call(clean["plugin_id"], clean["panel_id"], clean["tool"], clean["args"], topic_key=clean["topic_key"])
+        except (ValueError, PermissionError, TimeoutError, RuntimeError) as exc:
+            error = ("forbidden" if isinstance(exc, PermissionError) else "timeout" if isinstance(exc, TimeoutError)
+                     else "unavailable" if isinstance(exc, RuntimeError) else "invalid")
+            self.runtime.log(f"panel_call {clean['plugin_id']}:{clean['panel_id']} {clean['tool']} refused ({error}): {exc}")
+            return f"面板调用没有成功：{exc}", {**base, "ok": False, "error": error, "message": _clip_chars(str(exc), 200)}, False
+        return "面板调用完成", {**base, "ok": True, "data": got["data"]}, False
+
+    def hosted_panels(self) -> list[dict[str, Any]]:
+        """Every panel the page may host now (data contract v110, app/web/web_panel_slot.py): of each enabled plugin whose
+        manifest grants ``permissions.panel_open``, one dict a panel, ``panel_bundle``'s fields with its ``title`` and
+        ``read_tools`` (its MCP server's tools that are read-only and shown to panels). A plugin whose manifest cannot be read,
+        or a panel whose bundle cannot be assembled, is logged and left out."""
+        mgr = self.manager()
+        out: list[dict[str, Any]] = []
+        for pid, record in sorted(plugin_store.read_registry(mgr.paths).items()):
+            version = str(record.get("current_version") or "").strip()
+            if not record.get("enabled") or not version or not web_sync.PLUGIN_ID_RE.fullmatch(pid):
+                continue
+            try:
+                manifest = plugin_store.installed_manifest(mgr.paths.plugin_version_dir(pid, version).resolve())
+            except plugin_manifest.ManifestError as exc:
+                self.runtime.log(f"panel catalog skips {pid}: manifest unreadable: {exc}")
+                continue
+            if manifest is None or not manifest.panels or not manifest.permissions.panel_open:
+                continue
+            for panel in manifest.panels:
+                try:
+                    bundle = self.panel_bundle(pid, panel.id)
+                except (ValueError, PermissionError, OSError) as exc:  # PanelBundleError and ManifestError are ValueErrors.
+                    self.runtime.log(f"panel catalog skips {pid}:{panel.id}: {type(exc).__name__}: {exc}")
+                    continue
+                spec = next((each for each in manifest.mcp_servers if each.id == panel.mcp_server), None)
+                tools = list(spec.panel_read_only_tools()) if panel.rpc_backend == "mcp" and spec is not None else []
+                out.append({**bundle, "title": " ".join(panel.title.split()), "read_tools": tools})
+        return out
+
+    def panel_origin_title(self, plugin_id: str, panel_id: str, topic_key: str) -> str:
+        """The title of a panel a say came from (``SayPayload.panel_origin``, data contract v110): its plugin enabled and
+        allowed to open panels, the panel declared and bound to ``topic_key``. ValueError or PermissionError otherwise."""
+        mgr, _record, _version_dir, manifest, panel = self._resolve_enabled_panel(plugin_id, panel_id)
+        self._resolve_panel_topic_context(mgr, manifest, panel, topic_key)
+        return " ".join(panel.title.split())
 
 
 def _etag_matches(if_none_match: str, sha: str) -> bool:

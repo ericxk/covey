@@ -71,6 +71,7 @@ class Web:
         self.max_seq = None  # True: a page that says its outbox's highest seq on /sync/inbox; a number: says that one; None: an older one.
         self.refused_keys = set()  # Keys of items or deletions the page refuses: a batch with one of them is refused whole (400).
         self.catalog_table = True  # False: a v103 page whose database has no topic_catalog table yet: it says ``catalog_missing``.
+        self.panel_table = True  # False: a v110 page whose database has no panel_events table yet: it says ``panel_events_missing``.
         self.server = LoopbackServer(self.handle, "web-fake").__enter__()
         test.addCleanup(self.server.__exit__)
 
@@ -91,6 +92,9 @@ class Web:
             if not self.catalog_table and any(each.get("type") == "catalog" for part in ("items", "deleted")
                                               for each in self.upserts[-1].get(part) or ()):
                 answer["catalog_missing"] = True
+            if not self.panel_table and any(each.get("type") == "panel_event" for part in ("items", "deleted")
+                                            for each in self.upserts[-1].get(part) or ()):
+                answer["panel_events_missing"] = True
         elif handler.path.startswith("/sync/inbox"):
             after = int(handler.path.split("after=")[1].split("&")[0])
             skip = {int(seq) for seq in handler.path.split("skip=")[1].split("&")[0].split(",")} \
@@ -314,8 +318,11 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 109)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 110)
         self.assertIn("quota_account", web_sync.KINDS)
+        self.assertEqual(web_sync.PANEL_FROM, 110)
+        self.assertIn("panel_event", web_sync.TYPES)
+        self.assertIn("panel_call", web_plugins.READ_ACTIONS)
         self.assertIn("usage_report_dm", web_sync.KINDS)
         self.assertIn("usage_report_dm", page_ops(self.state))
         self.assertIn("history_search", page_ops(self.state))  # v105 搜更早的对话: every Covey does it, with or without the index.
@@ -335,10 +342,10 @@ class ContractTest(WebCase):
         self.assertIn("note_op", web_sync.LEFT_GROUP_OPS)
         self.assertIn("note_op", page_ops(self.state))
         for action in web_plugins.READ_ACTIONS:
-            # 聊天图片和头像、表情图各走一条道，不挡点击类读；一页消息的已读人数算静默刷新；链接预览一批一批单走
+            # 聊天图片和头像、表情图各走一条道，不挡点击类读；一页消息的已读人数算静默刷新；链接预览一批一批单走；面板调用插件工具单走
             lane = {
                 "im_media": "plugin-media", "im_avatars": "plugin-avatar", "im_emojis": "plugin-avatar", "im_read_state": "plugin-poll",
-                "im_link_preview": "plugin-preview",
+                "im_link_preview": "plugin-preview", "panel_call": "panel-call",
             }.get(action, "plugin-read")
             self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), lane)
         for action in web_plugins.WRITE_ACTIONS:  # 本地消红点单走一条道，不排在带附件的发送后面

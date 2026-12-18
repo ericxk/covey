@@ -356,7 +356,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             self.runtime.log(f"unsent supplement not shown on its task job=#{queued.job_id}: {type(exc).__name__}")
 
     def deliver_steer(self, ctx, job, text, mid, *, record_history=True, receipt=None, requeue=None, later=None,
-                      shown="", asked="", internal=False, owner_steer=True):
+                      shown="", asked="", internal=False, owner_steer=True, history_extra=None):
         """Send a supplement once. Returns its delivery record, "held" while the task is still starting
         (sent by itself once it can take it); SteerRefused means nothing was sent, SteerUncertain that it
         may have arrived (it is never sent again automatically). A list ``later`` gets the task card's
@@ -371,6 +371,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         gone, into a project lead's wake-up turn makes it a turn he is in (app/project/project_loop.py owner_steered, W0-2). The
         mark is written before the supplement is sent (P1-8: a turn that took it and ended at once was judged without
         it, its reply held back) and taken back when it surely did not go (refused, not ready, or not taken: rule 6).
+        ``history_extra``: more of what the topic's history line of it keeps (core/history_storage.py append_history's keys),
+        e.g. the panel the owner confirmed the words in (``panel_origin``, app/web/web_ops.py say).
         ``internal``: the Bridge's own words to the model (app/clicks/interaction.py's tool reminder, W2-A), never the owner's:
         its record says ``internal``, it goes only into a running task (never held, merged or queued), the turn is not
         taken to have him in it (no mark), the task card does not name it, and it never becomes a turn of its own, a
@@ -380,7 +382,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         try:
             saved = self._deliver_steer(ctx, job, text, mid, record_history=record_history, receipt=receipt,
                                         requeue=requeue, later=later, shown=shown, asked=asked,
-                                        internal=internal, owner_steer=owner_steer)
+                                        internal=internal, owner_steer=owner_steer, history_extra=history_extra)
         except SteerUncertain:
             raise  # It may have gone: the mark stays.
         except (SteerRefused, SteerNotReady):
@@ -402,7 +404,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         project_loop.owner_unsteered(ctx.state_dir, job, self.runtime.log)
 
     def _deliver_steer(self, ctx, job, text, mid, *, record_history=True, receipt=None, requeue=None, later=None,
-                       shown="", asked="", internal=False, owner_steer=True):
+                       shown="", asked="", internal=False, owner_steer=True, history_extra=None):
         stage = self.steer_stage(job)
         if stage == "ended":
             raise SteerRefused("任务已结束或已取消")
@@ -435,6 +437,7 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                      if isinstance(requeue, dict) and isinstance(requeue.get("handoff"), dict) else None)
         full_path = maybe_save_full_text(ctx.history_path, mid, shown, text) if (record_history and shown) else ""
         history_meta = {
+            **(history_extra or {}),
             "message_id": mid,
             **({"handoff_ref": dict(steer_ref)} if isinstance(steer_ref, dict) and steer_ref else {}),
             **({"full_text_path": full_path} if full_path else {}),

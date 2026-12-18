@@ -71,6 +71,7 @@ import {
   autonomyModeOf,
   effectiveAutonomyOf,
 } from './workbench.shapes';
+import { panelRefsOf, turnPanelOriginOf } from './workbench.panels';
 import { arr, asRows, clipBody, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
 
 export interface ProjectRow {
@@ -144,6 +145,8 @@ interface SnapTopicRow {
   queued_total?: number | string | null;
   /** v82：话题精读笔记轻摘要（rev、计数、飞书文档状态） */
   note_meta?: unknown;
+  /** v110：这个话题能打开的插件面板（普通话题，Covey 推了才有） */
+  panel_refs?: unknown;
   /** 结果收件箱的层和交付走到哪了（普通话题，Covey 推了才有） */
   delivery_state?: unknown;
   /** 干活话题当前已切到备用模型（普通话题，Covey 推了才有） */
@@ -276,7 +279,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   ${repos} as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy, ${session} as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'panel_refs' as panel_refs, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${latestLateral}
   ) l on true
@@ -396,6 +399,9 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     if (autonomy) out.autonomy = autonomy;
     const effective = effectiveAutonomyOf(r.effective_autonomy);
     if (effective) out.effective_autonomy = effective;
+    // v110：插件面板槽的入口（最多 PANEL_REFS_MAX 个，长的字截短补省略号）
+    const panelRefs = panelRefsOf(r.panel_refs);
+    if (panelRefs) out.panel_refs = panelRefs;
   }
   // v62：Harness 声明的名字、能做什么（门控表的键）；管家、负责人也带
   if (r.harness_title) out.harness_title = Array.from(r.harness_title).slice(0, 60).join('');
@@ -483,6 +489,9 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   if (typeof d.source_op === 'string' && d.source_op && d.source_op.length <= 128) {
     out.source_op = d.source_op;
   }
+  // v110：用户在插件面板的确认栏里发出的这句话（气泡上标来自哪个面板）
+  const panelOrigin = turnPanelOriginOf(d.panel_origin);
+  if (panelOrigin) out.panel_origin = panelOrigin;
   // v78：这一轮是谁起的（source）、是不是 Covey 自己起的（auto），事件行的小类（event）；只放行认得的值
   if (typeof d.source === 'string' && (TURN_SOURCES as readonly string[]).includes(d.source)) out.source = d.source as TurnSource;
   if (d.auto === true) out.auto = true;

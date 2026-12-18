@@ -1094,6 +1094,61 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v110：插件面板槽
+
+插件可以在话题旁边挂一个沙箱面板（`contributes.panels`，单包由 `core/plugin_panel.py` 装配，事件由 `app/plugins/panel_events.py` 记下）。v110 把面板接到网页上：Covey 推面板的事件和单包、在话题上带面板清单，网页服务端存下来给页面读，页面上用户确认过的话经 `say` 发回话题，面板的只读调用经 `plugin_op` 转给插件后端。这一版只动 Covey、网页服务端、共用的接口定义（`web/shared/api.interface.ts` 的 v110 一段）和飞书链接卡；页面上的面板宿主、确认栏和来源小标由下一步按这里的约定接上。
+
+**同步：`panel_event` 条目**（`app/web/web_panel_slot.py`、`web/server/modules/workbench/workbench.panels.ts`）
+
+- **两种 key**：事件 `<话题>:<插件>:<面板>:<seq>`，写进 `panel_events` 表；单包 `bundle:<插件>:<面板>`，写进 `panel_bundles` 表，一个面板一行。
+- **事件的 `data`**（`PanelEvent`）：`topic_key`、`plugin_id`、`panel_id`、`seq` 要和 key 一样；`kind` 是 `PANEL_EVENT_KINDS` 之一，`ts` 是毫秒；可选 `turn_key`、`job_id`、`call_id`、`tool`、`phase`、`truncated`、`auto_open` 和 `summary`（`{text ≤ 200 字, kpis ≤ 3 项, attention}`）。内容放 `payload`（对象）；序列化超过 256 KiB（`PANEL_EVENT_INLINE_MAX_BYTES`）的先经 `/sync/upload` 分片传上去，只带 `payload_ref: {upload_id, bytes, sha256}`。插件写进来的一条事件已限在 64 KiB（`core/mcp_tap.py`），这条路平时用不上。别的字段网页服务端丢掉，形状不对的一条记日志不写，不连累同一批的别的条目。
+- **单包的 `data`**：`{sha256, bytes, version, html}`，`html` 不超过 512 KiB（`PANEL_BUNDLE_MAX_BYTES`），网页服务端重算 `sha256` 对得上才收；同一个面板 `sha256` 没变不重写。插件停用、卸载或面板不再声明时，Covey 推这个 key 的删除。
+- **什么时候推**：事件一写下就叫醒快速一轮（和运行中的执行过程一样，最多 1.2 秒叫一次），推每个面板上次之后的事件，一次最多 50 条（`PUSH_MOST`），多出的中间一段跳过，页面看快照的 `truncated` 知道有缺口；只推页面已经有的话题的事件，没有的等话题上了再推。单包在插件有变化（`active-panels/INDEX.md` 重建）时重新装配，页面没有的才推。事件不记进 `sent.json`：Covey 重启后每个面板把最近 32 条再推一遍（网页服务端按 key 覆盖，不会重复）。
+- **保留**：每个面板留最近 200 条（`PANEL_EVENTS_KEPT`），超过 7 天（`PANEL_EVENTS_KEPT_DAYS`）的在收到面板条目时顺手清，最多一小时清一次；单包一个面板一行。
+- **表还没建**：部署到全栈应用平台的已有应用要先跑部署脚本目录下的 `migrations/20261218-panel-events.sql`（新建的库 `schema.sql` 里已经有，自托管启动时自己建）。没建时网页服务端不写、`upsert` 回 `panel_events_missing: true`；Covey 记一行日志，10 分钟后再试，中间什么都不算推过。迁移跑完不用重启。
+
+**话题上的 `panel_refs`**
+
+普通话题（不是管家、不是负责人）的话题条目多可选 `panel_refs`（`PanelRefSummary[]`，最多 8 个，最近有动静的在前）：绑到这个话题、插件已启用、清单授权了 `permissions.panel_open` 的每个面板一项，`{plugin_id, panel_id, title, bundle_sha256, last_seq, updated_at}`，加上有就带的 `turn_key`、`attention`、`summary`、`read_tools`（面板能直调的只读工具）。`title` 取清单里的面板名。面板第一次有事件、摘要或“要你看”变了、换了一轮时话题马上重建，其余至少隔 5 秒，免得工具连调时话题条目跟着反复推。网页服务端的快照按白名单投影这一项（`panelRefsOf`）。
+
+**接口**（都只认用户）
+
+- `GET /api/plugins/:pluginId/panels/:panelId/bundle?v=<sha256>`：单包，回 JSON `{plugin_id, panel_id, sha256, bytes, version, html}`，不直接回 HTML，免得被当成本站页面打开；带 `nosniff` 和 `Content-Security-Policy: default-src 'none'; sandbox`。带 `v`（页面从 `panel_refs` 拿的）且对得上时按版本长缓存；对不上回 409 和当前的 `sha256`（页面重拉话题再来）；没有回 404。
+- `GET /api/topics/:topicKey/panels/:pluginId/:panelId/snapshot?turn=&limit=`：冷打开、切话题、重连补洞用，回 `PanelSnapshotResponse`：`last_seq`、`active_turn_key`、`stream_mode`（自托管 `sse`，托管平台 `long_poll`）、`backend_status`（插件运行状态）、最近 `limit` 条事件（默认 32，最多 50；带 `turn` 时只给这一轮的，再附最新一条 `panel_state`）和 `truncated`。带 ETag。话题或面板没有回 404。
+- `GET /api/topics/:topicKey/panels/:pluginId/:panelId/events?after_seq=&turn=&wait=&limit=`：长轮询，托管平台默认、自托管内存吃紧时的退路。`after_seq` 之后有事件马上回，没有最多挂 `wait` 秒（不超过 15）；挂不住（同时挂着的已满 16 个、内存吃紧）马上回 `waited: false`，页面退避再来；`after_seq` 比库里留着的早一截或比最新的还大回 `reset: true`，页面重拉快照。
+- `GET /api/topics/:topicKey/panels/:pluginId/:panelId/stream?after_seq=&turn=`：自托管的实时流（`text/event-stream`），每条 `id: <seq>`、`event: panel_event`，断线带 `Last-Event-ID` 续上；没事件时 15 秒一行保活注释，一条连接最长 5 分钟。托管平台或内存吃紧时回 409 `{fallback: "long_poll"}`；连着时挂不住了发 `fallback` 事件、需要重拉快照时发 `reset` 事件、面板没了发 `gone` 事件，然后断开。
+- 自托管的 CSP 多了 `frame-src 'self' https://*.feishu.cn https://*.larksuite.com https://*.larkoffice.com`；面板本身用 `srcdoc` 沙箱，不受它影响。整套飞书都在自定义域名上的租户嵌不进飞书页面，仍可点“去飞书打开”。
+
+**面板发回话题：`say` 的 `panel_origin`**
+
+- **请求**：`kind: "say"`，`payload` 多可选 `panel_origin`（`SayPanelOrigin`）：`{plugin_id, panel_id, action, panel_title?, proposal_id?, turn_key?, structured?}`。`action` 合 `PANEL_ACTION_RE`；`structured` 是对象，序列化不超过 16 KiB、不带空字符。带了它就只能发给 `topic_key` 这一个话题：`room`、`to`、`target_room`、`integrator`、`quote`、`files`、`reuse_images`、`from_activity` 都不能带（`PANEL_SAY_EXCLUSIVE`），`text` 不能空。网页服务端 `workbench.outbox-check.ts` 和 Covey 的 `web_panel_slot.origin_of` 各核一遍。
+- **Covey 核验**：插件已启用、授权了 `panel_open`、声明了这个面板，且面板绑在这个话题上（`web_plugins.panel_origin_title`）；管家和负责人的话题不收。来源名用清单里的面板名，页面给的 `panel_title` 不用。
+- **记下来的**：话题历史这一行多 `panel_origin: {plugin_id, panel_id, panel_title, action}`，主人这一轮的 `TurnView.panel_origin` 是同样四个字段，页面据此在气泡上标“来自面板「…」”，普通文字仿冒不了。正文仍是用户确认过的那段话。
+- **模型收到的**：
+
+  ```text
+  <panel_action plugin="<插件>" panel="<面板>" action="<动作>" confirmed="user">
+  <用户确认过的话>
+  结构化数据：
+  <structured 的紧凑 JSON>
+  </panel_action>
+  ```
+
+  话里出现的 `<panel_action`、`</panel_action`（不分大小写、允许中间有空白）转成 `&lt;…`，JSON 里的每个 `<` 写成 `\u003c`：面板或话里带的内容关不掉这一块、也开不了新的一块。
+- **问题卡在等**：普通 `say` 在话题有待答问题卡时会当成回答；带 `panel_origin` 的一律改成排队（`delivery: "queue"`），排在问题之后，回执照排队的说。话题在做时照常作为补充送进这一轮（`steering.deliver_steer` 的 `history_extra` 把来源记进历史）。
+
+**面板的只读调用：`plugin_op` 的 `panel_call`**
+
+- **请求**：`kind: "plugin_op"`，带 `topic_key`（面板所在的话题；`plugin_op` 只有这一个动作带话题，别的带了照旧拒收），`payload: {action: "panel_call", plugin_id, panel_id, tool, args?}`；`tool` 合 `PANEL_TOOL_RE`，`args` 是对象、不超过 32 KiB。话题只认发件行上的，`payload` 里写的不算。
+- **结果**：经回执 `data` 回 `PanelCallResult`：成了是 `{ok: true, plugin_id, panel_id, tool, data}`；没成也是 `done`，`{ok: false, error, message}`，`error` 是 `invalid`（参数或返回不合规）、`forbidden`（没绑这个话题、不是只读工具）、`timeout`、`unavailable`（插件进程起不来或出错）之一。核验和调用全在 `WebPlugins.panel_call`（1A 已有）。
+- **车道**：单走 `panel-call`，同时两个，最长一分钟，不挡聊天的读取。不进只读去重（`PLUGIN_READ_DEDUPE_ACTIONS`）：去重只比 `payload`，两个话题的同一个调用会被并成一个。
+
+**飞书：面板的轻量链接卡**
+
+`cards/web_links.py` 的 `panel_url(topic, plugin_id, panel_id, turn_key="")` 给出 `<网页地址>/topics/<话题>?panel=<插件>:<面板>`（带 `turn_key` 时加 `&turn=`），没配网页或网页地址带 `?`、`#` 时是空串。`cards/panel_card.py` 的 `panel_link_card` 画一张小卡：标题“<面板名> · 有新进展”（要你看时是“需要你看”、橙色），副标题是话题，摘要原样显示（插件写的 Markdown、链接、标签都不生效），KPI 一项一行，一个“在网页里打开”主按钮；没配网页时没有按钮、底下一行灰字说明。最大的一张约 8 个节点、3.4 KB。什么时候发、一个面板一张卡原地更新这一步还没接。
+
+**旧网页、旧 Covey**：Covey 不给不到 v110 的页面推 `panel_event`（旧网页服务端不认这个类型，会连同一批拒收）；话题条目里的 `panel_refs` 旧网页服务端存下也不投影给页面。不到 v110 的网页不发 `panel_origin` 和 `panel_call`；旧 Covey 收到带话题的 `panel_call` 回“plugin_op 不带 topic_key 和 project_key”，收到 `panel_origin` 不认这个字段、当普通的话发。新字段都是可选的。
+
 ### 数据约定 v109：账号与额度手动切号
 
 配了两个及以上 Antigravity 账号时，以前网页「账号与额度」只能只读看数和全量刷新，没法按组切在用号、停用异常号、锁定只用或单号探测。v109 在保持所有字段只加不改的前提下，补齐号池写操作 `quota_account` 与快照控制字段；不新增环境变量开关，按 `settings.ops` 和来源的 `actions` 自动生效。
@@ -1525,5 +1580,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v107 | 一键反馈，已撤回：Covey 不再收发件 `feedback_submit`、不推设置条目 `feedback`，网页服务端去掉了 `GET /api/feedback`，还在发这个 kind 的旧网页回 400；页面按 `ops` 里没有 `feedback_submit` 不画入口 |
 | v108 | 问题卡提速与等你账快捷跳转（[数据约定 v108](#数据约定-v108问题卡提速与等你账快捷跳转)）：问题条目多可选 `questions[].must_owner` 标记一档高危与 `owner_asked`，`asks` 多可选 `waiting_keys` 传 `owner_ledger` 顺序；旧网页忽略、旧 Covey 保守降级 |
 | v109 | 账号与额度手动切号（[数据约定 v109](#数据约定-v109账号与额度手动切号)）：发件多 `quota_account`（`use` / `pause` / `resume` / `only` / `auto` / `probe`，不带话题和专项，仅用户可点、按 `settings.ops` 门控、单走 `quota` 车道并在回执前推送更新后的 `quota` 条目）；`quota` 条目只加不改补 `mode`、`actions`、`pinned`、`topics` 及展示字段 `only`、`manual`、`switched`、`switch_rule`、`probed_at`；不建表，旧网页忽略新字段 |
+| v110 | 插件面板槽（[数据约定 v110](#数据约定-v110插件面板槽)）：同步类型多 `panel_event`（面板事件和单包，两张新表 `panel_events`、`panel_bundles`，托管平台的已有应用要跑迁移），普通话题多可选 `panel_refs`，`say` 多可选 `panel_origin`（模型收到 `<panel_action confirmed="user">` 块，有问题卡时排队），`plugin_op` 多只读的 `panel_call`（带话题），网页服务端多单包、快照、长轮询和自托管 SSE 四个接口；旧网页不推、不发，可选 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

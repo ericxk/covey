@@ -194,6 +194,7 @@
     "test:reading-ux": "node --import ./scripts/alias.mjs --test scripts/reading-ux.test.mjs",
     "test:archive-fetch": "node --import ./scripts/alias.mjs --test scripts/archive-fetch.test.mjs",
     "test:catalog": "node --import ./scripts/alias.mjs --test scripts/topic-catalog.test.mjs",
+    "test:panels": "node --import ./scripts/alias.mjs --test scripts/panels.test.mjs",
     "test:unified-topics": "node --import ./scripts/alias.mjs --test scripts/unified-topics.test.mjs",
     "test:older-scroll": "node --import ./scripts/alias.mjs --test scripts/older-scroll.test.mjs",
     "test:reply-variant": "node --import ./scripts/alias.mjs --test scripts/reply-variant.test.mjs",

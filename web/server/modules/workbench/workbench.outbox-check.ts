@@ -48,6 +48,7 @@ import {
 import { browserOpShape } from './workbench.browser';
 import { quotaAccountShape, quotaRefreshShape } from './workbench.quota';
 import { noteOpShape } from './workbench.notes';
+import { PANEL_SAY_EXCLUSIVE, sayPanelOriginShape } from './workbench.panels';
 import { pluginOpShape } from './workbench.plugins';
 import { scheduleRemoveShape, scheduleSaveShape } from './workbench.schedules';
 import { upgradeShape } from './workbench.upgrade';
@@ -99,6 +100,19 @@ function sayRouting(payload: Record<string, unknown>, topicKey: string): void {
     if (q.collab !== undefined && !isId(q.collab)) throw new BadRequestException('quote 的 collab 不合法');
     payload.quote = { topic_key: q.topic_key, ...(q.seq !== undefined ? { seq: q.seq } : {}), ...(q.collab !== undefined ? { collab: q.collab } : {}) };
   }
+}
+
+/** v110：say 带 panel_origin（插件面板确认栏发出的写动作）：形状照 workbench.panels.ts 核；要 topic_key、要有字，
+ *  不能同时转给别人、拉协作、带附件（Covey 那边同样拒） */
+function sayPanelOrigin(payload: Record<string, unknown>, topicKey: string): void {
+  const origin = sayPanelOriginShape(payload.panel_origin);
+  if ('error' in origin) throw new BadRequestException(origin.error);
+  if (!topicKey) throw new BadRequestException('带 panel_origin 的 say 要 topic_key');
+  if (!str(payload.text).trim()) throw new BadRequestException('带 panel_origin 的 say 要有正文');
+  const present = (v: unknown): boolean => v !== undefined && v !== null && v !== false && v !== '' && !(Array.isArray(v) && !v.length);
+  const mixed: string[] = PANEL_SAY_EXCLUSIVE.filter((k: string) => present(payload[k]));
+  if (mixed.length) throw new BadRequestException(`带 panel_origin 的 say 不能同时带 ${mixed.join('、')}`);
+  payload.panel_origin = origin;
 }
 
 /** v20：say 的 files，形状不对抛 400；没有是 [] */
@@ -926,6 +940,7 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     if (payload.reply_external === false) delete payload.reply_external;
     checkTargetJobId('say', payload);
     sayRouting(payload, str(req.topic_key));
+    if (payload.panel_origin !== undefined) sayPanelOrigin(payload, str(req.topic_key));
     return;
   }
   if (kind !== 'answer') return;

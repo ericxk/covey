@@ -178,6 +178,7 @@ def append_history(path: Path, role: str, content: str, event: dict[str, Any] | 
             "user_agent",
             "job_id",
             "source_op",
+            "panel_origin",
             "handoff_ref",
             "full_text_path",
             "plain_body",

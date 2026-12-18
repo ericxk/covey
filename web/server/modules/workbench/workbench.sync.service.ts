@@ -28,6 +28,7 @@ import { artifactFetchResultOf, imAssistResultOf, stepsFetchResultOf, windowStep
 import { historySearchResultOf, INBOX_FRESH, markPicked, noteInbox } from './workbench.history-search';
 import { ON_DEMAND_KINDS_SQL } from './workbench.outbox';
 import { readRev } from './workbench.rev';
+import { PanelStore, panelKeyOf } from './workbench.panels';
 import { wake, waitForResult } from './workbench.wake';
 
 const MAX_ITEMS = 500;
@@ -120,6 +121,9 @@ function checkItems(items: SyncItem[]): void {
     }
     if (it.type === 'settings' && !isSettingsKey(it.key)) throw new BadRequestException('settings 的 key 不合法（设置键、memory:* 或 plugin:* 键）');
     if (it.type === 'catalog' && it.key.length > 128) throw new BadRequestException('catalog 的 key 是话题 key，最长 128 字');
+    if (it.type === 'panel_event' && panelKeyOf(it.key) === null) {
+      throw new BadRequestException('panel_event 的 key 是 <话题>:<插件>:<面板>:<seq> 或 bundle:<插件>:<面板>');
+    }
   }
 }
 
@@ -186,8 +190,12 @@ export class WorkbenchSyncService {
   /** data_rev 欠着一次加一：写库中途出错（可能已经写进去一部分）、加一那条语句没成功时记下，下一次推送不管写没写都补加。
    *  进程刚起来也算欠着（上一个进程可能死在写完数据、加一之前） */
   private pendingBump = true;
+  /** v110：插件面板的事件和单包（panel_events、panel_bundles 两张表，不进快照；表没建时跳过并回 panel_events_missing） */
+  private readonly panels: PanelStore;
 
-  constructor(@Inject(WB_DB) private readonly db: Executes) {}
+  constructor(@Inject(WB_DB) private readonly db: Executes) {
+    this.panels = new PanelStore(db);
+  }
 
   async upsert(body: SyncUpsertRequest): Promise<SyncUpsertResponse> {
     const items: SyncItem[] = arr<SyncItem>(body?.items);
@@ -223,7 +231,13 @@ export class WorkbenchSyncService {
     void this.maybeBackfillRoomAt();
     void this.maybeBackfillLatestSummary();
     const catalogMissing: boolean = this.catalogSkipped() && [...items, ...deleted].some((it) => it?.type === 'catalog');
-    return { ok: true, upserted: wrote.n, skipped: items.length - wrote.n, deleted: removed, ...(catalogMissing ? { catalog_missing: true } : {}) };
+    const hasPanels: boolean = [...items, ...deleted].some((it) => it?.type === 'panel_event');
+    if (hasPanels) void this.panels.sweep();
+    const panelsMissing: boolean = hasPanels && this.panels.skipped();
+    return {
+      ok: true, upserted: wrote.n, skipped: items.length - wrote.n, deleted: removed,
+      ...(catalogMissing ? { catalog_missing: true } : {}), ...(panelsMissing ? { panel_events_missing: true } : {}),
+    };
   }
 
   /**
@@ -258,6 +272,13 @@ export class WorkbenchSyncService {
       }
     }
     if (pluginIndexWrote) wake('plugin_dirty');
+    // v110：面板条目不进快照，写进自己的两张表；写了事件就叫醒挂着等这个面板的长轮询和 SSE
+    const panelItems: SyncItem[] = lastOfEach(groups.get('panel_event') ?? []);
+    if (panelItems.length) {
+      const got = await this.panels.write(panelItems);
+      n += got.n;
+      if (got.touched) wake('panel_event');
+    }
     return { n, snap };
   }
 
@@ -1228,6 +1249,7 @@ export class WorkbenchSyncService {
   private async deleteOne(type: string, key: string, delVer = 0): Promise<number> {
     if (type === 'login') return 0;
     if (type === 'catalog') return this.catalogDelete(key, delVer);
+    if (type === 'panel_event') return this.panels.remove(key);
     const v = sqlBigInt(delVer);
     if (type === 'settings') {
       return this.write(sql`delete from sync_state where name = ${key}

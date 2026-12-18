@@ -340,6 +340,7 @@
 | `app/web/web_memory.py` | The web page's memory |
 | `app/web/web_ops.py` | 网页上发来的操作怎么执行: `Ops.run` does one operation of the page's outbox as the owner's own and says (state, message) … |
 | `app/web/web_pairing.py` | 网页工作台同步里不碰 Collector 缓存的那部分 |
+| `app/web/web_panel_slot.py` | 插件面板槽 on the page, the Bridge's half |
 | `app/web/web_panels.py` | 网页设置页的设备和代答两页 |
 | `app/web/web_plugin_images.py` | Chat plugins' pictures on the web page by what they are |
 | `app/web/web_plugins.py` | Web workbench Plugin Center controller |
@@ -382,6 +383,7 @@
 | `cards/overview.py` | The 手上的事 card, pinned in the owner's private chat with the bot and redrawn whole as its tasks change, in the … |
 | `cards/owner_send.py` | The 代发草稿 card: a message a topic drafted for the owner to send as themselves |
 | `cards/pages.py` | A card's text too large for one card message, over as many cards as it takes, each in the look of the card it … |
+| `cards/panel_card.py` | The light card a plugin's panel is seen by in Feishu |
 | `cards/project_card.py` | The 专项卡 |
 | `cards/project_proposal.py` | 整理专项's cards: the proposal card (建个专项？), its rename form, the 整理专项 card of a scheduled or asked-for 整理, and … |
 | `cards/project_slash.py` | Feishu cards for slash-command direct access to project leads |

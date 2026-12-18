@@ -8,7 +8,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
-import { X509Certificate } from 'node:crypto';
+import { createHash, X509Certificate } from 'node:crypto';
 import { brotliCompressSync, brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -134,9 +134,10 @@ const cookiePair = (setCookie) => setCookie.split(';')[0];
 const BUILT = 1796116736631;
 /** v92：/sync 应答带的这一版网页（测试的 index.html 没写构建提交） */
 const PAGE = { web_rev: '', web_build: BUILT, stale_tabs: 0 };
-const api = (path, { method = 'GET', cookie = '', body, headers = {} } = {}) =>
+const api = (path, { method = 'GET', cookie = '', body, headers = {}, signal } = {}) =>
   fetch(`${base}${path}`, {
     method,
+    signal,
     headers: { 'user-agent': CHROME_MAC, ...(method !== 'GET' ? { 'x-covey-csrf': '1' } : {}), ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -688,6 +689,73 @@ test('话题索引（v103）：Covey 推 catalog 条目，页面按最后活动�
   assert.equal((await (await push({ deleted: [{ type: 'catalog', key: 'cat-c', ver: 11 }] })).json()).deleted, 1);
   assert.equal((await (await api('/api/catalog', { cookie })).json()).total, 2);
   for (const key of ['cat-a', 'cat-b']) await push({ deleted: [{ type: 'catalog', key, ver: 20 }] });
+});
+
+test('插件面板槽（v110）：Covey 推面板事件和单包，页面读话题上的面板、单包、快照、长轮询和 SSE；say 的 panel_origin 和 panel_call 核形状', async () => {
+  const cookie = approved.session;
+  const push = (body) => open('upsert', { method: 'POST', key: SECOND_KEY, body });
+  const html = '<div>面板</div>';
+  const sha = createHash('sha256').update(html, 'utf8').digest('hex');
+  const now = Date.now(); // 事件要是近期的：服务端每次写都顺手清 PANEL_EVENTS_KEPT_DAYS（7 天）前的事件
+  const ref = { plugin_id: 'demo-panel', panel_id: 'main', title: '演示面板', bundle_sha256: sha, last_seq: 2, updated_at: now + 2, summary: '跑完 2 步' };
+  const topic = { type: 'topic', key: 'pnl-t', rev: 'pnl-1', ver: 10, data: { title: '面板话题', state: '空闲', number: 77, updated_at: 300, kind: 'topic', panel_refs: [ref] } };
+  const event = (seq, extra = {}) => ({ type: 'panel_event', key: `pnl-t:demo-panel:main:${seq}`, rev: `e${seq}`,
+    data: { topic_key: 'pnl-t', plugin_id: 'demo-panel', panel_id: 'main', seq, kind: 'tool_result', ts: now + seq, payload: { n: seq }, ...extra } });
+  const bundle = { type: 'panel_event', key: 'bundle:demo-panel:main', rev: 'b1', data: { sha256: sha, bytes: Buffer.byteLength(html), version: '1.0.0', html } };
+  const first = await (await push({ items: [topic, bundle, event(1), event(2, { turn_key: 't9', summary: { text: '跑完 2 步', attention: true } })] })).json();
+  assert.equal(first.upserted, 4);
+  assert.equal('panel_events_missing' in first, false);
+  assert.equal((await push({ items: [{ ...event(3), key: 'pnl-t:demo-panel:main' }] })).status, 400);
+  const snap = await (await api('/api/snapshot', { cookie })).json();
+  assert.deepEqual(snap.topics.find((t) => t.key === 'pnl-t').panel_refs, [ref]);
+  const base1 = '/api/topics/pnl-t/panels/demo-panel/main';
+  const got = await api(`/api/plugins/demo-panel/panels/main/bundle?v=${sha}`, { cookie });
+  assert.equal(got.status, 200);
+  assert.match(got.headers.get('content-security-policy'), /sandbox/);
+  assert.match(got.headers.get('cache-control'), /immutable/);
+  assert.deepEqual(await got.json(), { plugin_id: 'demo-panel', panel_id: 'main', sha256: sha, bytes: Buffer.byteLength(html), version: '1.0.0', html });
+  assert.equal((await api(`/api/plugins/demo-panel/panels/main/bundle?v=${'0'.repeat(64)}`, { cookie })).status, 409);
+  assert.equal((await api('/api/plugins/demo-panel/panels/main/bundle', { cookie, headers: { 'if-none-match': `"${sha}"` } })).status, 304);
+  assert.equal((await api('/api/plugins/demo-panel/panels/other/bundle', { cookie })).status, 404);
+  assert.equal((await api('/api/plugins/demo-panel/panels/main/bundle')).status, 401);
+  const shot = await (await api(`${base1}/snapshot`, { cookie })).json();
+  assert.deepEqual([shot.last_seq, shot.stream_mode, shot.active_turn_key, shot.events.map((e) => e.seq), shot.truncated], [2, 'sse', 't9', [1, 2], false]);
+  assert.equal((await api('/api/topics/pnl-none/panels/demo-panel/main/snapshot', { cookie })).status, 404);
+  const polled = await (await api(`${base1}/events?after_seq=1&wait=0`, { cookie })).json();
+  assert.deepEqual([polled.last_seq, polled.events.map((e) => e.seq)], [2, [2]]);
+  assert.equal((await (await api(`${base1}/events?after_seq=9&wait=0`, { cookie })).json()).reset, true);
+  // SSE：after_seq=1 先回第 2 条，再推一条新的也能收到
+  const stop = new AbortController();
+  const stream = await api(`${base1}/stream?after_seq=1`, { cookie, signal: stop.signal });
+  assert.equal(stream.status, 200);
+  assert.match(stream.headers.get('content-type'), /text\/event-stream/);
+  const reader = stream.body.getReader();
+  let text = '';
+  while (!text.includes('id: 2\n')) text += new TextDecoder().decode((await reader.read()).value);
+  await push({ items: [event(3)] });
+  while (!text.includes('id: 3\n')) text += new TextDecoder().decode((await reader.read()).value);
+  stop.abort();
+  const sent = [...text.matchAll(/event: panel_event\ndata: (.*)\n/g)].map((m) => JSON.parse(m[1]));
+  assert.deepEqual(sent.map((e) => [e.topic_key, e.seq, e.payload.n]), [['pnl-t', 2, 2], ['pnl-t', 3, 3]]);
+  // 写回话题：panel_origin 只能发给这一个话题；panel_call 只认带话题的
+  const origin = { plugin_id: 'demo-panel', panel_id: 'main', action: 'submit_review', structured: { n: 1 } };
+  const say = (op_id, payload) => api('/api/outbox', { method: 'POST', cookie, body: { op_id, kind: 'say', topic_key: 'pnl-t', payload } });
+  assert.equal((await say('pnl-say-1', { text: '按批注改', panel_origin: origin })).status < 300, true);
+  assert.equal((await say('pnl-say-2', { text: '按批注改', panel_origin: origin, to: ['t1'] })).status, 400);
+  assert.equal((await say('pnl-say-3', { text: '按批注改', panel_origin: { ...origin, action: 'Bad Action' } })).status, 400);
+  const call = (op_id, topic_key, payload) => api('/api/outbox', { method: 'POST', cookie, body: { op_id, kind: 'plugin_op', topic_key, payload } });
+  const callPayload = { action: 'panel_call', plugin_id: 'demo-panel', panel_id: 'main', tool: 'diff.list', args: { page: 1 } };
+  assert.equal((await call('pnl-call-1', 'pnl-t', callPayload)).status < 300, true);
+  assert.equal((await call('pnl-call-2', undefined, callPayload)).status, 400);
+  assert.equal((await call('pnl-call-3', 'pnl-t', { ...callPayload, topic_key: 'pnl-t' })).status, 400);
+  const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
+  assert.ok(inbox.items.some((i) => i.op_id === 'pnl-say-1' && i.payload.panel_origin.action === 'submit_review'));
+  assert.ok(inbox.items.some((i) => i.op_id === 'pnl-call-1' && i.topic_key === 'pnl-t'));
+  // 自托管页面允许嵌飞书（frame-src），自己仍不许被别人嵌
+  const page = await api('/', {});
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'; frame-src 'self' https:\/\/\*\.feishu\.cn/);
+  await push({ deleted: [{ type: 'panel_event', key: 'bundle:demo-panel:main' }, { type: 'topic', key: 'pnl-t', ver: 20 }] });
+  assert.equal((await api('/api/plugins/demo-panel/panels/main/bundle', { cookie })).status, 404);
 });
 
 test('网页签（v94）：Covey 推 browser 条目、页面读到理好的形状；发件 browser_op 要话题、按动作核形状', async () => {
@@ -2523,7 +2591,7 @@ async function startExtra(root, env = {}) {
 }
 
 test('所有响应都带安全头（回环和公网）', async () => {
-  const want = { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'", 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' };
+  const want = { 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'; frame-src 'self' https://*.feishu.cn https://*.larksuite.com https://*.larkoffice.com", 'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin' };
   for (const r of [await fetch(`${base}/healthz`), await fetch(`${base}/api/me`), await fetch(`${base}/settings`), await fetch(`${base}/openapi/sync/inbox`)]) {
     for (const [k, v] of Object.entries(want)) assert.equal(r.headers.get(k), v, `${r.url} ${k}`);
     assert.equal(r.headers.get('strict-transport-security'), null);

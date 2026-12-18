@@ -1,5 +1,6 @@
 """The web page's addresses the cards link to, and the button that opens one: the 设置 pages (``settings_url``), 记忆
-(``center_url``), 工作空间 (``workspace_url``) and a topic's conversation (``conversation_url``). Each is ``page_url``
+(``center_url``), 工作空间 (``workspace_url``), a topic's conversation (``conversation_url``) and a plugin's panel beside it
+(``panel_url``). Each is ``page_url``
 (core/web_sync.py) and the page's path; '' without the web page, or with a ``page_url`` that has a query or a fragment (then
 it is given as it is, but for a topic's conversation, which it would not open). A card may not import app/, so the
 rule lives here and app/ reads it from here (app/web/web_memory.py center_url).
@@ -15,6 +16,7 @@ PROJECT_MEMORY = "/projects/{}/memory"  # A project page's 记忆 tab, where a p
 TOPIC_PATH = "/topics/{}"  # A topic's page on the web (web/client/src/cv/pages.tsx).
 PROJECT_PATH = "/projects/{}"  # A project's page, its 对话 with the lead first (cards/project_card.py WEB_PATH).
 BROWSER_TAB = "browser"  # ``?tab=browser``: the topic's page with its 网页签 open (docs/web.md 数据约定 v93).
+PANEL_QUERY = "panel"  # ``?panel=<plugin>:<panel>``: the topic's page with that plugin's panel open (docs/web.md 数据约定 v110).
 SETTINGS_PAGES = {"config": "/settings/config", "proxy": "/settings/proxy", "about": "/settings/about",  # The 设置 pages a card opens.
                   "autonomy": "/settings/autonomy"}
 WEB_GO = "去网页改"  # The button of a card that sends the rest of its settings to the web page.
@@ -73,6 +75,18 @@ def conversation_url(topic, project="") -> str:
         return ""
     path = PROJECT_PATH.format(quote(str(project), safe="")) if project else TOPIC_PATH.format(quote(str(topic), safe=""))
     return url.rstrip("/") + path
+
+
+def panel_url(topic, plugin_id, panel_id, turn_key="") -> str:
+    """A plugin's panel beside ``topic`` on the web page (data contract v110): ``page_url`` + /topics/<topic>?panel=<plugin>:<panel>,
+    with ``&turn=<turn key>`` for that turn's events; '' without the web page, a topic, or with a ``page_url`` that has a query or
+    a fragment (the topic's page would not open, as ``conversation_url``)."""
+    from urllib.parse import quote, urlencode
+    url = web_sync.page_url()
+    if not url or not topic or "?" in url or "#" in url:
+        return ""
+    query = urlencode({PANEL_QUERY: f"{plugin_id}:{panel_id}", **({"turn": turn_key} if turn_key else {})}, safe=":")
+    return url.rstrip("/") + TOPIC_PATH.format(quote(str(topic), safe="")) + "?" + query
 
 
 def url_button(label, url):

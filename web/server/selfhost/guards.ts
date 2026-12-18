@@ -13,10 +13,15 @@ export type PublicRequest = Request & { coveyPublic?: boolean };
 
 export const isHealthPath = (path: string): boolean => /^\/healthz\/?$/iu.test(path);
 
-/** 所有响应都带：不许被嵌进别的页面、不许猜内容类型、跨站不带来源。不加 HSTS：自签证书加了浏览器就不给“继续访问” */
+/** 页面里能嵌的框（CSP frame-src）：本站、srcdoc 沙箱（插件面板、图解画布，不受 frame-src 管），和精读笔记嵌的飞书文档
+ *  （client/src/cv/noteModel.ts FEISHU_ALLOWED_ROOT_DOMAINS 的子域）。插件面板的沙箱脚本把自己导航到别的网址时，浏览器按这条在发请求前就拦下，
+ *  数据带不出去（v110）。用了别的独立域名的飞书租户，嵌文档会被拦，页面照旧有「去飞书打开」 */
+export const FRAME_SOURCES = ["'self'", 'https://*.feishu.cn', 'https://*.larksuite.com', 'https://*.larkoffice.com'] as const;
+
+/** 所有响应都带：不许被嵌进别的页面、页面只嵌上面这些框、不许猜内容类型、跨站不带来源。不加 HSTS：自签证书加了浏览器就不给“继续访问” */
 export const securityHeaders: RequestHandler = (_req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Content-Security-Policy', "frame-ancestors 'none'");
+  res.setHeader('Content-Security-Policy', `frame-ancestors 'none'; frame-src ${FRAME_SOURCES.join(' ')}`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'same-origin');
   next();

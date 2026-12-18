@@ -36,7 +36,11 @@ from covey.core import channel_ids, env as cenv, file_cache, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v109: AGY 手动切号一期，发件多 ``quota_account``（不带 topic_key、
+# The data contract this Covey speaks (docs/web.md 数据约定 v110: 插件面板槽，同步类型多 ``panel_event``（面板事件进 panel_events 表、
+# 装配好的面板单包进 panel_bundles 表，都不进快照，表没建时服务端回 ``panel_events_missing``，只推给说了 v110 及以上的网页，
+# ``PANEL_FROM``），话题条目多可选 ``panel_refs``（这个话题能开的面板），say 多可选 ``panel_origin``（面板确认栏发出的写动作，轮次上
+# 带回来），plugin_op 多只读的 ``panel_call``（要 topic_key）；
+# v109: AGY 手动切号一期，发件多 ``quota_account``（不带 topic_key、
 # project_key，payload ``{source, action, name?, groups?, move?}``，action 支持 use / pause / resume / only / auto / probe，
 # 仅所有者可点，按 ``settings.ops`` 门控，执行后立即重写快照并在回执前推送 ``quota``）；``quota`` 设置条目的来源、账号与模型池
 # 只加不改补 ``mode``、``actions``、``pinned``、``topics`` 及只读展示字段 ``only``、``manual``、``switched``、``switch_rule``、
@@ -128,7 +132,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 109
+CONTRACT_VERSION = 110
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -169,6 +173,10 @@ REPORT_FROM = 99
 # 话题索引 (docs/web.md 数据约定 v103): ``catalog`` items go to a page that says this contract or newer, never to an older one (its
 # ``isSyncType`` refuses the type and the whole batch with it); such a page no longer gets ``topic_archive``, an older one still does.
 CATALOG_FROM = 103
+# 插件面板槽 (docs/web.md 数据约定 v110): ``panel_event`` items go to a page that says this contract or newer, never to an older one
+# (its ``isSyncType`` refuses the type and the whole batch with it). The other v110 fields (a topic's ``panel_refs``, a turn's
+# ``panel_origin``) are optional keys an older page's server leaves out of what it serves.
+PANEL_FROM = 110
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
 # What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat), in
@@ -206,7 +214,7 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "quota_refresh", "quota_account", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
          "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy", "usage_report_dm", "history_search")
-TYPES = ("project", "topic", "turn", "question", "settings", "collab", "catalog")
+TYPES = ("project", "topic", "turn", "question", "settings", "collab", "catalog", "panel_event")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).
 TIDY_KEY = "tidy"  # The ``settings`` item of 整理专项's suggestions (app/project/project_tidy.py web_view, data contract v16).
@@ -235,6 +243,14 @@ MEMORY_KEY_RE = re.compile(r"^memory:(index|global|previews|topics|p:[0-9a-z]{6,
 # Max key length is len("plugin:item:") + 32 = 44 <= 64 (sync_state.name varchar(64)).
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 PLUGIN_KEY_RE = re.compile(r"^plugin:(index|item:[a-z0-9][a-z0-9_-]{0,31})$")
+# Data contract v110 (插件面板槽, web/shared/api.interface.ts PANEL_*): a panel's id is the manifest's (core/plugin_manifest.py
+# PANEL_ID_RE); a panel's write action's name (``panel_origin.action``); an event past the inline size goes up as an upload first
+# (its item carries ``payload_ref``); what the page's server keeps of each topic's panel, and how many panels a topic item lists.
+PANEL_ACTION_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+PANEL_EVENT_INLINE_MAX_BYTES = 256 * 1024
+PANEL_STRUCTURED_MAX_BYTES = 16 * 1024
+PANEL_EVENTS_KEPT = 200
+PANEL_REFS_MOST = 8
 PREFIX = "web-"  # The message id of the owner's words from the page: ``web-<op_id>``. Feishu has no such message.
 FETCHED = "fetched.json"  # <state>/web/fetched.json: {topic_id: at}, the old topics the page fetched back (``topic_fetch``, v68).
 FETCH_DAYS = 7  # A topic fetched back stays on the page this long after its last fetch, however long it has been quiet.

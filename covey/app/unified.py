@@ -731,6 +731,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.runtime.log(f"panel events uds start failed: {exc}")
         self.panel_events = panel_events
         self.runtime.panel_events = panel_events
+        if web_sync is not None:  # The page's panels (data contract v110): each event goes up as it is heard (WebSync.push_panels).
+            panel_events.add_listener(web_sync.panel_heard)
         # A background plugin's alerts (host.alert.*) and controlled bound-topic RPCs (host.topic.*).
         alerts = PluginAlerts(self.runtime, self.messenger, self.voice, self.plugin_manager.paths, ctx)
         topic_steer = PluginTopicSteer(

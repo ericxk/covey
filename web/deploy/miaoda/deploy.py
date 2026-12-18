@@ -61,7 +61,7 @@ MIGRATIONS = HERE / "migrations"
 BRANCH = "sprint/default"
 KEY_NAME = "covey-sync"
 TABLES = ("projects", "topics", "turns", "questions", "outbox", "sync_state", "images", "uploads", "upload_parts", "collabs", "sync_tombstones",
-          "room_read_state", "topic_catalog")
+          "room_read_state", "topic_catalog", "panel_events", "panel_bundles")
 # lark-cli apps +db-table-list 回包里表列表的两种写法（字段，表名字段）：现在的和老版本的；空库时可能只剩翻页字段
 TABLE_LISTS = (("items", "name"), ("tables", "table_name"))
 PAGE_FIELDS = frozenset({"has_more", "page_token", "next_page_token", "total"})

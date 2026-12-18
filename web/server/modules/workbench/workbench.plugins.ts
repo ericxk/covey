@@ -41,6 +41,7 @@ import {
   type PluginOpResultData,
   type SayFile,
 } from '@shared/api.interface';
+import { panelCallShape } from './workbench.panels';
 import { isObj, str } from './workbench.util';
 
 const UPLOAD_ID_RE = /^[0-9a-f]{32}$/u;
@@ -256,14 +257,19 @@ const parseJsonObj = (raw: unknown, label: string, maxBytes: number): ParseRes<R
   return { ok: true, value: raw as Record<string, unknown> };
 };
 
-/** 校验并规整 plugin_op 发件 payload：禁止绑定话题/专项，严守各动作字段白名单与体量上限 */
+/** 校验并规整 plugin_op 发件 payload：除了 v110 的 panel_call（要 topic_key：面板所在的话题）都不绑定话题/专项，严守各动作字段白名单与体量上限 */
 export function pluginOpShape(
   payload: Record<string, unknown>,
   topicKey: string,
   projectKey: string,
 ): PluginOpPayload | { error: string } {
-  if (topicKey || projectKey) return { error: 'plugin_op 不带 topic_key 和 project_key' };
   const rawAction: string = str(payload.action).trim();
+  if (rawAction === 'panel_call') {
+    if (projectKey || !topicKey) return { error: 'plugin_op(panel_call) 要 topic_key、不带 project_key' };
+    const call = panelCallShape(payload);
+    return 'error' in call ? call : { action: 'panel_call', ...call };
+  }
+  if (topicKey || projectKey) return { error: 'plugin_op 不带 topic_key 和 project_key' };
   if (!isPluginOpAction(rawAction)) return { error: 'plugin_op 的 action 不合法' };
   const action: PluginOpAction = rawAction;
 
@@ -1294,6 +1300,8 @@ export function pluginOpShape(
       }
       return out;
     }
+    case 'panel_call':
+      return { error: 'plugin_op(panel_call) 要 topic_key、不带 project_key' };
   }
 }
 

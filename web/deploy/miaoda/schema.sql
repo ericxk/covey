@@ -269,6 +269,39 @@ CREATE INDEX IF NOT EXISTS idx_topic_catalog_at ON topic_catalog(at DESC, key DE
 CREATE INDEX IF NOT EXISTS idx_topic_catalog_project ON topic_catalog(project_key, at DESC, key DESC);
 CREATE INDEX IF NOT EXISTS idx_topic_catalog_number ON topic_catalog(number);
 
+CREATE TABLE IF NOT EXISTS panel_events (
+  topic_key varchar(128) NOT NULL,
+  plugin_id varchar(32) NOT NULL,
+  panel_id varchar(32) NOT NULL,
+  seq bigint NOT NULL,
+  ts bigint NOT NULL DEFAULT 0,
+  turn_key varchar(128) NOT NULL DEFAULT '',
+  kind varchar(16) NOT NULL DEFAULT '',
+  data jsonb NOT NULL DEFAULT '{}'::jsonb,
+  _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _created_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
+  _updated_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _updated_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
+  PRIMARY KEY (topic_key, plugin_id, panel_id, seq)
+);
+COMMENT ON TABLE panel_events IS 'Covey 推来的插件面板事件（数据约定 v110）：每个话题的每个面板留最近 200 条、7 天，面板的快照和长轮询用，不进 /api/snapshot';
+CREATE INDEX IF NOT EXISTS idx_panel_events_ts ON panel_events(ts);
+
+CREATE TABLE IF NOT EXISTS panel_bundles (
+  plugin_id varchar(32) NOT NULL,
+  panel_id varchar(32) NOT NULL,
+  sha256 varchar(64) NOT NULL DEFAULT '',
+  bytes integer NOT NULL DEFAULT 0,
+  version varchar(64) NOT NULL DEFAULT '',
+  html text NOT NULL DEFAULT '',
+  _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _created_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
+  _updated_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _updated_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
+  PRIMARY KEY (plugin_id, panel_id)
+);
+COMMENT ON TABLE panel_bundles IS 'Covey 推来的插件面板单包（数据约定 v110）：每个面板只留当前版本装配好的一份 HTML，按 sha256 给页面';
+
 ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE topics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE turns ENABLE ROW LEVEL SECURITY;
@@ -282,6 +315,8 @@ ALTER TABLE collabs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_tombstones ENABLE ROW LEVEL SECURITY;
 ALTER TABLE room_read_state ENABLE ROW LEVEL SECURITY;
 ALTER TABLE topic_catalog ENABLE ROW LEVEL SECURITY;
+ALTER TABLE panel_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE panel_bundles ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS service_role_bypass_policy ON projects;
 DROP POLICY IF EXISTS service_role_bypass_policy ON topics;
@@ -296,6 +331,8 @@ DROP POLICY IF EXISTS service_role_bypass_policy ON collabs;
 DROP POLICY IF EXISTS service_role_bypass_policy ON sync_tombstones;
 DROP POLICY IF EXISTS service_role_bypass_policy ON room_read_state;
 DROP POLICY IF EXISTS service_role_bypass_policy ON topic_catalog;
+DROP POLICY IF EXISTS service_role_bypass_policy ON panel_events;
+DROP POLICY IF EXISTS service_role_bypass_policy ON panel_bundles;
 CREATE POLICY service_role_bypass_policy ON projects TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON topics TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON turns TO service_role USING (true);
@@ -309,6 +346,8 @@ CREATE POLICY service_role_bypass_policy ON collabs TO service_role USING (true)
 CREATE POLICY service_role_bypass_policy ON sync_tombstones TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON room_read_state TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON topic_catalog TO service_role USING (true);
+CREATE POLICY service_role_bypass_policy ON panel_events TO service_role USING (true);
+CREATE POLICY service_role_bypass_policy ON panel_bundles TO service_role USING (true);
 
 DROP POLICY IF EXISTS "只有主人能看" ON projects;
 DROP POLICY IF EXISTS "只有主人能看" ON topics;
@@ -319,6 +358,8 @@ DROP POLICY IF EXISTS "只有主人能看" ON images;
 DROP POLICY IF EXISTS "只有主人能看" ON collabs;
 DROP POLICY IF EXISTS "只有主人能看" ON sync_tombstones;
 DROP POLICY IF EXISTS "只有主人能看" ON topic_catalog;
+DROP POLICY IF EXISTS "只有主人能看" ON panel_events;
+DROP POLICY IF EXISTS "只有主人能看" ON panel_bundles;
 DROP POLICY IF EXISTS "只有主人能读写" ON outbox;
 DROP POLICY IF EXISTS "只有主人能读写" ON uploads;
 DROP POLICY IF EXISTS "只有主人能读写" ON upload_parts;
@@ -332,6 +373,8 @@ CREATE POLICY "只有主人能看" ON images AS PERMISSIVE FOR SELECT TO authent
 CREATE POLICY "只有主人能看" ON collabs AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能看" ON sync_tombstones AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能看" ON topic_catalog AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
+CREATE POLICY "只有主人能看" ON panel_events AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
+CREATE POLICY "只有主人能看" ON panel_bundles AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能读写" ON outbox AS PERMISSIVE FOR ALL TO authenticated
   USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>') WITH CHECK (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能读写" ON uploads AS PERMISSIVE FOR ALL TO authenticated

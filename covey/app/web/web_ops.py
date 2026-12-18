@@ -129,8 +129,8 @@ from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.topics import topic_target
 from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
-from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_assist, web_memory, web_plugin_images,
-                           web_plugins, web_quota, web_report_dm, web_turns)
+from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_assist, web_memory, web_panel_slot,
+                           web_plugin_images, web_plugins, web_quota, web_report_dm, web_turns)
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -580,6 +580,17 @@ class Ops:
         reply_external = payload.get("reply_external", False)
         if not isinstance(reply_external, bool):
             raise ValueError("reply_external 要是布尔")
+        # Words the owner confirmed in a plugin's panel (data contract v110): to the panel's own topic alone, the panel enabled and
+        # bound to it (its title the manifest's), never an answer to the question that waits (queued after it, below).
+        panel = web_panel_slot.origin_of(payload) if payload.get("panel_origin") is not None else None
+        if panel is not None:
+            if is_butler_root_or_track(topic, chat) or projects.lead_record(state, topic, chat):
+                raise ValueError("面板发来的话只能发给普通话题")
+            try:
+                title = self.web_plugins.panel_origin_title(panel.plugin_id, panel.panel_id, topic)
+            except PermissionError as exc:  # Not bound to this topic, or not allowed to open panels: said to the page as a refusal.
+                raise ValueError(str(exc)) from None
+            panel = dataclasses.replace(panel, title=title)
         # A 直答话题 opened outside the owner's chats (chat_for gave its chat, data contract v106): a turn the page starts there keeps
         # its reply on the page unless the owner asked for it to go back (core/agent_command.py WEB_REPLY).
         web_reply = ((agent_command.EXTERNAL if reply_external else agent_command.PAGE)
@@ -617,6 +628,8 @@ class Ops:
         # later turn (``delivery == "queue"``, which pauses behind the open question until it is answered). A lead's
         # words are always a turn of their own and its question waits on, as in Feishu.
         asking = not lead and self.asking(state, chat, topic)
+        if panel is not None and asking and target_live is None:
+            delivery = "queue"
         if asking and delivery != "queue" and target_live is None:
             attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
             return self.answer_with_words(state, chat, topic, row, text, attachments=attachments_block)
@@ -656,7 +669,9 @@ class Ops:
 
         project_loop.heard(state, topic, web_images.scrub(text))  # The owner's word in a project's thread: a receipt, as a Feishu message makes.
         # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
-        prompt = text if chat == self.runtime.access.owner_space() else self.owner_label(state, chat) + "\n\n" + text
+        said = web_panel_slot.wrapped(panel, text) if panel is not None else text
+        prompt = said if chat == self.runtime.access.owner_space() else self.owner_label(state, chat) + "\n\n" + said
+        origin_meta = {"panel_origin": panel.as_history()} if panel is not None else {}
         if steers:
             try:
                 requeue = {
@@ -667,8 +682,8 @@ class Ops:
                     **({"address": projects.LEAD_ALIAS_PREFIX + str(lead["id"])} if lead else {}),
                     **({agent_command.WEB_REPLY: web_reply} if web_reply else {}),
                 }
-                saved = steering.deliver_steer(where, live, prompt, message, shown=text,
-                                               asked=message_words(text), requeue=requeue)
+                saved = steering.deliver_steer(where, live, prompt, message, shown=text, asked=message_words(text), requeue=requeue,
+                                               **({"history_extra": origin_meta} if origin_meta else {}))
                 _stamp_job_source_op(state, str(getattr(live, "message_id", "") or ""), op_id, supplement=True)
                 inbound_ledger.note(state, message, "supplement", topic_id=topic, job_id=live.job_id,
                                     event={"chat_id": chat, "content": text})
@@ -688,6 +703,7 @@ class Ops:
             "chat_id": chat,
             **({"sender_id": owner} if owner else {}),
             **({"source_op": op_id} if op_id else {}),
+            **origin_meta,
         })
         queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner,
                                                  web_reply=web_reply)
@@ -1980,14 +1996,17 @@ class Ops:
                                         op_id=str(row.get("op_id") or ""))
 
     def plugin_op(self, state, chat, row, payload) -> str:
-        """Plugin Center operation (v80, app/web/web_plugins.py): owner-only, never bound to a topic or project."""
-        if row.get("topic_key"):
+        """Plugin Center operation (v80, app/web/web_plugins.py): owner-only, never bound to a project, and to a topic only for
+        ``panel_call`` (v110): a panel's call is about the topic the panel is in, the row's ``topic_key``, whatever its payload says."""
+        topic = str(row.get("topic_key") or "")
+        panel_call = payload.get("action") == "panel_call"
+        if row.get("project_key") or (topic and not panel_call):
             raise ValueError("plugin_op 不带 topic_key 和 project_key")
-        if row.get("project_key"):
-            raise ValueError("plugin_op 不带 topic_key 和 project_key")
+        if panel_call and not topic:
+            raise ValueError("panel_call 要带面板所在的话题")
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能管理插件")
-        message, op_data, should_push = self.web_plugins.execute(payload)
+        message, op_data, should_push = self.web_plugins.execute({**payload, "topic_key": topic} if panel_call else payload)
         op_id = str(row.get("op_id") or "")
         if isinstance(op_data, dict):
             self._set_op_data(op_id, op_data)
