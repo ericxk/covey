@@ -52,10 +52,14 @@ python3 -B -m unittest discover -s tests -p test_steer.py        # 不经地图�
 
 ### 文案的自动检查
 
-- `tests/test_glossary.py`：名词表“不再用”一列由 `covey/core/glossary_words.py` 从 `docs/glossary.md` 直接读出（带限定语的旧词在它的 `CONTEXT` 里写怎么查；名词表新加了带限定语的旧词又没写，测试会失败）；状态词默认扫 `covey/` 全部模块和全部卡片样本，字典的键和 `re` 的模式不算，留着旧词的写进 `STATUS_EXEMPT` 并写原因；`RuleWritingTest` 另查核心提示词、规则、工具说明与模型可见模块字面量，防止内部黑话与硬译词回流。`PublicDocsTest` 查公开文档正文（去掉代码块和行内代码）不写三位以上的话题号和日期。`RepoDocWordsTest` 把范围再加上 `AGENTS.md`、`docs/` 子目录、`skills/*/SKILL.md`、`web/deploy/*/README.md` 和 `scripts/`、`web/`、`plugins/*/` 的 README：不写三位以上的话题号，不称用户为“主人”，不写 `DEFENSIVE` 里的防御性套话，也不用 `DOC_JARGON` 里和名词表不撞车的黑话；引号里点名这个词本身的、`docs/ui.md` 的拍板记录不查，要留的逐条写进 `DOC_JARGON_ALLOWED` 并写原因，用不上的豁免会让测试失败。扩展的测试也能 `from covey.core import glossary_words` 用同一份词。
+- `tests/test_glossary.py`：名词表“不再用”一列由 `covey/core/glossary_words.py` 从 `docs/glossary.md` 直接读出（带限定语的旧词在它的 `CONTEXT` 里写怎么查；名词表新加了带限定语的旧词又没写，测试会失败）；状态词默认扫 `covey/` 全部模块和全部卡片样本，字典的键和 `re` 的模式不算，留着旧词的写进 `STATUS_EXEMPT` 并写原因；`RuleWritingTest` 另查核心提示词、规则、工具说明与模型可见模块字面量，防止内部黑话与硬译词回流。`PublicDocsTest` 查公开文档正文（去掉代码块和行内代码）不写三位以上的话题号和日期。`RepoDocWordsTest` 把范围再加上 `AGENTS.md`、`docs/` 子目录（`docs/history/` 除外）、`skills/*/SKILL.md` 和插件自带的 Skill、`web/deploy/*/README.md` 和 `scripts/`、`web/`、`formal/`、`plugins/*/` 的 README，代码块和行内代码都不查：不写三位以上的话题号（中文双引号里也算），不称用户为“主人”，不写 `DEFENSIVE` 里的防御性套话，也不用 `DOC_JARGON` 里和名词表不撞车的黑话；后三样只查中文双引号“”以外的正文，引号里点名这个词本身的不算。标题带“拍板记录”的二级小节是历史记录，整节不查。确需保留的黑话逐条写进 `DOC_JARGON_ALLOWED`（文件、所在行的一段原文、放过的那个词、原因），它只对黑话生效、只放过写明的那个词，用不上的豁免会让测试失败。扩展的测试也能 `from covey.core import glossary_words` 用同一份词。
 - `tests/test_copy.py`：在卡片样本上查 [UI 规范第 6、7 节](ui.md#6-按钮)：正文里让人点的按钮名（点“X”）是现在有的按钮；中文旁边用全角标点和“”，中英文、中文和数字之间留空格（窄位时长除外）；不写“成功”“请注意”、感叹号和营销词；自己的按钮 2 到 5 个汉字、不叫“确定”“好”。每条豁免都写原因，用不上的豁免会让测试失败。
 - `tests/test_look.py` 的 `RecommendedMarkTest`：选项的“推荐”标记只用 `core/look.py` 的 `RECOMMENDED_MARK` 认；`scripts/question_stats.py`、`scripts/owner_metrics.py` 各留一份同样的正则（它们只靠 python3 跑），测试核对两边一样。网页那份等网页下次改动时从 `look.json` 导出。
-- `scripts/code_taste_check.py`：基于 AST 与增量变更（含纯删除 hunk 与私有助手调用次数降至 1 次的回归）的代码品味检查（禁止静默吞错、无提示静默截断、单调用短助手、业务类测试替身钩子、`except Exception: return None`、`except` 里只给变量赋常量、`except BaseException` 既不重抛也不记日志、只返回常量的顶层空壳函数、内部提示词黑话等；不带 `--base` 时全量扫给定路径，只跳过仓库根的前端 `web/`，`covey/app/web/` 照扫）；GitHub CI（`.github/workflows/ci.yml`）与 `scripts/land.py` 入队和批合入前的检查均启用 `--strict`，命中即拦。
+- `scripts/code_taste_check.py`：基于 AST 的代码品味检查。带 `--base <提交>` 或 `--staged` 时只查改过的行（含纯删除 hunk，以及私有助手调用次数降到 1 次的回归）；两个都不带时全量扫给定路径，只跳过仓库根的前端 `web/`，`covey/app/web/` 照扫。查的有：
+  - 静默吞错：`except Exception` 里不记日志，只有 `pass`、返回常量或给变量赋常量；裸 `except:`、`except BaseException`、`except GeneratorExit` 既不重抛、不记日志、不写 traceback，也不把捕获的异常交出去；`except` 那一行标了 `# noqa: BLE001` 的都放过。捕获 `SystemExit`（`argparse` 的退出、主动 `raise SystemExit`）和 `KeyboardInterrupt` 不算。
+  - 顶层空壳函数：只 `pass`，或只返回 `True` 和空值（`None`、`False`、`""`、`0`、空容器）；抽象方法、`@overload`、扩展宿主按名字调的钩子（`features`、`models`、`sources`、`auto_mode`）、本模块当成值登记进表或传出去的函数不算。
+  - 无提示的静默截断、单调用短助手、业务类里的测试替身钩子等。
+  - GitHub CI（`.github/workflows/ci.yml`）与 `scripts/land.py` 入队和批合入前的检查均启用 `--strict`，命中即拦。
 - `scripts/reply_taste_stats.py`：统计本地真实对话记录中管家、负责人、唤醒轮与话题四类角色的黑话、硬译与排版问题，以及专项沉淀状态，用于定期复盘和前后对照（不算合入前必过的检查，手动运行）。
 
 ### 提示词的预算和离线评测
@@ -382,7 +386,7 @@ python3 -B scripts/brand_assets.py demo --out /absolute/covey/docs/media --work 
 - `scripts/cross_release.py`：改公共核心（锁、记录与状态、调度、投递、服务管理）或 runs/ 协议之前，对线上在跑的 release 跑一次（AGENTS.md 合并约定第 5 条）。它用 git archive 导出旧提交，真起进程跑交接、唤醒、补充回执、请求与回复、Bridge 重启后接管、done 与 exit、SIGTERM、SIGKILL、部署与回滚；组合是新 Bridge + 旧任务进程、旧 Bridge + 新任务进程和两个同版本基线。环境清空，HOME 和状态目录在输出目录里，飞书调用全换成记录，非回环连接一律拒绝。新版本是本检出的工作区（含未提交的改动）。
 
 ```bash
-python3 -B scripts/cross_release.py run --old <现网 release 的提交> --out /absolute/runs/cross-<提交> --jobs 6
+python3 -B scripts/cross_release.py run --old <线上在跑的 release 的提交> --out /absolute/runs/cross-<提交> --jobs 6
 python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # 末行 all equal，退出码 0
 ```
 

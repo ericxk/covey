@@ -44,10 +44,10 @@
 - `managed_list` 面向手动增删维护的条目清单（如自选模型、自定义源）：提供可选 `add` 添加表单（`action_id`、`submit_label` 与 `text`/`select` 字段数组）和 `items` 列表（每条含 `id`、`title`、可选 `subtitle`/`badge`/`tone`/`link_url`/`link_label` 及行内 `actions`，带 `fields` 的动作原地展开行内编辑，`danger: true` 动作原地二次确认）。外链 `link_url` 仅放行 `https://` 或本机回环 `http://`，表单提交报错保留用户输入并提示。
 - 模型网关或额度插件在 `workbench.action` 返回 `refresh_plugin: true` 或 `refresh_gateways: true` 时，宿主立即清除适配器 30 秒 `resolve` 缓存、触发 `configured` 生命周期刷新目录与额度，并由前端同步更新模型目录。
 
-### 沙箱面板静态包与零外联边界（`contributes.panels`）
+### 沙箱面板静态包与不连外网的边界（`contributes.panels`）
 
 - 面板静态文件必须放在插件包内 `panels/` 目录下，逐级以 `O_NOFOLLOW` 读取（拒绝一切符号链接、隐藏节点与路径穿越），单插件最多 4 个面板、每面板最多 32 个文件、单文件不超过 512 KiB、单面板装配后不超过 512 KiB、全插件面板静态资源总计不超过 2 MiB。
-- `covey/core/plugin_panel.py` 负责白名单后缀核验、外网访问与危险浏览器 API 扫描（拦截外链、`location`、`window.open`、`fetch`、`eval`、`document.cookie`、`window.top`、`<meta http-equiv>` 及内联事件属性）、相对 CSS/JS/小图片受控内联与 `</script>`/`</style>` 闭合逃逸防护，输出 `{sha256, html}` 供网页宿主在不开同源权限的沙箱内渲染。
+- `covey/core/plugin_panel.py` 负责白名单后缀核验，并扫描外网访问与危险浏览器 API（拦截外链、`location`、`window.open`、`fetch`、`eval`、`document.cookie`、`window.top`、`<meta http-equiv>` 及内联事件属性）、相对 CSS/JS/小图片受控内联与 `</script>`/`</style>` 闭合逃逸防护，输出 `{sha256, html}` 供网页宿主在不开同源权限的沙箱内渲染。
 - 面板权限通过 `panel_open`、`panel_topic_read`、`panel_confirm_steer`、`topic_backend_steer` 四项默认 `false` 的原子布尔位纳入 `permissions_digest()` 与 `diff_permissions()`（仅真值写入，存量插件摘要不变）；页面发起的确认补充经网页宿主弹窗核对后走 `kind="say"` + `panel_origin` 发给当前话题，网页深链固定为 `?panel=<pluginId>:<panelId>`。
 - 关联面板的 `contributes.mcp_servers[]` 默认 `mount_mode: "on_demand"`（未显式声明时由解析层按面板引用自动推导），可通过可选 `tools[]` 声明各工具的 `visibility`（`panel` / `model`）与 `side_effect`（`read_only` / `write`）供宿主按需过滤。
 

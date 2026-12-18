@@ -171,19 +171,22 @@ def public_docs():
 
 def repo_docs():
     """public_docs() and what a contributor or a Coding Agent reads: AGENTS.md, docs/ subfolders (not docs/history/), the
-    skills, and the READMEs of scripts/, web/, the deploy folders and the plugins."""
-    found = [*public_docs(), REPO / "AGENTS.md", REPO / "scripts" / "README.md", REPO / "web" / "README.md"]
+    skills (the core's and the plugins'), and the READMEs of scripts/, web/, formal/, the deploy folders, the plugins and
+    the assets."""
+    found = [*public_docs(), REPO / "AGENTS.md", REPO / "scripts" / "README.md", REPO / "web" / "README.md",
+             REPO / "formal" / "README.md"]
     found += [path for path in sorted((REPO / "docs").glob("*/**/*.md"))
               if path.relative_to(REPO / "docs").parts[0] != "history"]
-    found += [*sorted(REPO.glob("skills/*/SKILL.md")), *sorted(REPO.glob("web/deploy/*/README.md")),
-              *sorted(REPO.glob("plugins/*/README.md"))]
+    for pattern in ("skills/*/SKILL.md", "plugins/*/skills/*/SKILL.md", "web/deploy/*/README.md", "plugins/*/README.md",
+                    "covey/assets/*/README.md"):
+        found += sorted(REPO.glob(pattern))
     return [path for path in found if path.exists()]
 
 
 # A quoted word (“兜底”) is the word itself, named: a rule saying what not to write, or the owner's own words.
 QUOTED = re.compile(r"“[^”\n]*”")
 TOPIC_NUMBER = NOT_IN_DOCS[0][1]
-OWNER_WORD = re.compile("主人")
+OWNER_WORD = re.compile("(?<![男女新旧原房车失宠])主人(?![公翁格])")  # not 女主人, 主人公
 # Filler that defends or announces instead of saying the fact (the research-writing skill's defensive patterns).
 DEFENSIVE = re.compile(r"需要说明的是|并?非旨在|并不旨在|仅供参考|并不代表|不代表因果|并不意味着|在一定程度上|在某种程度上"
                        r"|仅作候选归因|待消融确认|本文仅依据.{0,12}整理|仅修改本文件.{0,12}未改动|值得注意的是|综上所述"
@@ -198,18 +201,17 @@ DOC_JARGON = re.compile(r"兜底|(?<!出)现网|回包|撞上(?!限)|(?<!收尾)
 # A section that records decisions as they were taken (docs/ui.md 拍板记录) is history, like docs/history/: it keeps the
 # words of the day.
 HISTORY_SECTION = re.compile(r"^## .*拍板记录")
-# (path, a piece of the line as it is written, why the line keeps the word)
+# (path, a piece of the line as it is written, the one word it keeps, why): only that word on that line is let through.
 DOC_JARGON_ALLOWED = (
-    ("docs/ui.md", "也不用营销词：", "第 7 节列出不许写的营销词，tests/test_copy.py 按这一行核对"),
-    ("docs/reference.md", "状态标签（兜底 / 目录不存在 / 未确认）", "工作区管理卡上的状态标签原文"),
-    ("docs/reference.md", "兜底的工作区不能移除", "带“兜底”状态标签的那个工作区，界面上的叫法"),
-    ("docs/projects.md", "现网第几代", "记忆写入按字面拦的写法（core/memory_gate.py、project_tools 的 SNAPSHOT）"),
-    ("docs/plugin-protocol.md", "### 沙箱面板静态包与零外联边界", "小节标题，改了锚点会断"),
-    ("docs/plugin-protocol.md", "等待插件 RPC 回包超时", "生成区，原文在 covey/core/plugin_rpc.py，改代码那批一起改"),
-    ("docs/plugin-protocol.md", "零常驻内存", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
-    ("docs/plugin-protocol.md", "话题右侧栏零外联沙箱面板", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
-    ("docs/plugin-protocol.md", "黑盒运行握手门禁", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
-    ("skills/deep-refactor/SKILL.md", "## 1. 先把目标拉高，看全链路", "Skill 的小节标题，和提示词一批改"),
+    ("docs/ui.md", "也不用营销词：", "赋能", "第 7 节列出不许写的营销词，tests/test_copy.py 按这一行核对"),
+    ("docs/reference.md", "状态标签（兜底 / 目录不存在 / 未确认）", "兜底", "工作区管理卡上的状态标签原文"),
+    ("docs/reference.md", "兜底的工作区不能移除", "兜底", "带“兜底”状态标签的那个工作区，界面上的叫法"),
+    ("docs/projects.md", "现网第几代", "现网", "记忆写入按字面拦的写法（core/memory_gate.py、project_tools 的 SNAPSHOT）"),
+    ("docs/plugin-protocol.md", "等待插件 RPC 回包超时", "回包", "生成区，原文在 covey/core/plugin_rpc.py，改代码那批一起改"),
+    ("docs/plugin-protocol.md", "零常驻内存", "零常驻", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
+    ("docs/plugin-protocol.md", "话题右侧栏零外联沙箱面板", "零外联", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
+    ("docs/plugin-protocol.md", "黑盒运行握手门禁", "门禁", "生成区，原文在 covey/service/plugin_dev.py，改代码那批一起改"),
+    ("skills/deep-refactor/SKILL.md", "## 1. 先把目标拉高，看全链路", "全链路", "Skill 的小节标题，和提示词一批改"),
 )
 
 
@@ -415,9 +417,6 @@ class RetiredWordsTest(unittest.TestCase):
         self.assertIn("docs/glossary.md", (REPO / "README.md").read_text(encoding="utf-8"))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class OwnerWordTest(unittest.TestCase):
     """The user of the bot is 用户 in what a model reads and 你 in what he reads (docs/glossary.md 机器人的使用者): 主人 put
@@ -467,7 +466,7 @@ def doc_word_hits(rel, text):
             history = bool(HISTORY_SECTION.match(line))
         if history:
             continue
-        unquoted = QUOTED.sub("", line)
+        unquoted = QUOTED.sub(lambda quote: " " * len(quote.group()), line)  # same length: a match's place is the line's
         checks = [("a topic number", TOPIC_NUMBER, line), ("defensive filler", DEFENSIVE, unquoted),
                   ("jargon", DOC_JARGON, unquoted)]
         if rel != "docs/glossary.md":  # the glossary lists 主人 as the word not used any more
@@ -490,7 +489,7 @@ class RepoDocWordsTest(unittest.TestCase):
         self.assertEqual(names("T876 起，主人只读"), ["a topic number", "主人 for the user"])
         self.assertEqual(names("主人", "docs/glossary.md"), [])
         for clean in ("根据《周报》", "零点整", "不连外网", "写“兜底”这个词", "放到 T42 里做", "`现网` 是旧字段", "护栏和终态",
-                      "收尾门禁", "dsh 出现网关里的模型", "话题撞上限", "```\n兜底\n```"):
+                      "收尾门禁", "dsh 出现网关里的模型", "话题撞上限", "```\n兜底\n```", "女主人", "主人公"):
             self.assertEqual(names(clean), [], clean)
         log = "## 12. 先选样张\n兜底\n## 13. 拍板记录\n### U1\n兜底\n## 14. 别的\n收口"
         self.assertEqual([number for number, *_ in doc_word_hits("docs/ui.md", log)], [2, 7])
@@ -501,7 +500,7 @@ class RepoDocWordsTest(unittest.TestCase):
             rel = path.relative_to(REPO).as_posix()
             for number, line, name, match in doc_word_hits(rel, path.read_text(encoding="utf-8")):
                 allowed = [entry for entry in DOC_JARGON_ALLOWED
-                           if name == "jargon" and entry[0] == rel and entry[1] in line]
+                           if name == "jargon" and entry[0] == rel and entry[1] in line and entry[2] == match.group()]
                 if allowed:
                     used.update(allowed)
                     continue
@@ -748,3 +747,7 @@ class RuleWritingTest(unittest.TestCase):
                 self.assertLessEqual(len(line), 500, f"{name}:{lineno} line too long ({len(line)} chars): {line[:60]!r}")
                 parens = line.count("（") + line.count("(")
                 self.assertLessEqual(parens, 8, f"{name}:{lineno} too many parens ({parens}): {line[:60]!r}")
+
+
+if __name__ == "__main__":
+    unittest.main()

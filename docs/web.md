@@ -163,7 +163,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 「模型」（原「配置」）一张卡一行一个角色：新话题；子 Agent（只在新话题或管家和负责人用原生 Claude 模型时有）；管家和负责人（开了专项时这么叫，负责人和管家同一套配置；压缩阈值收在它的弹层里，按钮上写“压缩 30 万”）；代答（有代答才有，和代答卡同一套格子联动）；[辅助模型](configuration.md#辅助模型)（名字旁写它管的分流、整理专项、记忆自己长；点名了 Harness 再有供应商、模型、思考预算，管家关着也能改；选自动、不用模型或用不了时下面一行写现在实际用的或原因）。
     - 谁用哪个模型是一颗按钮写“Harness · 模型 · 思考预算”，点开弹层里是联动的格子，弹层底部写改了什么时候生效。
     - 换 Harness 不等保存：Covey 推来的「模型」里带着每一段换成各个 Harness 以后的整组行（`next`，照保存时的同一套规则算好、不写盘），点了马上换上（按钮上的字一起变），等推来的新快照里 Harness 已经是它了再以快照为准，保存没成就回到快照；旧版 Covey 没推 `next` 时照旧等推送。
-    - 辅助模型下面挂最近一次状态摘要与可折叠明细（[UI 拍板记录 U14](ui.md#13-拍板记录)）：分流、整理专项、自动记记忆全部正常或主动关闭（`none`、`not_enabled`）时收成行内 1 行轻状态胶囊，点一下展开 3 行明细（结果、耗时、时间，用了谁在悬停提示里；超时、限流这类有保底做法的，橙字写出保底做法，如“超时，按新开处理”，要处理的红字带原因，没调模型灰字；只有原因码，不写原话）；任一项出现超时、出错或需处理的未调用异常（`unusable`、`broken`、`cooling`、`no_backend` 等）时自动展开并在胶囊里直接写出原因。
+    - 辅助模型下面挂最近一次状态摘要与可折叠明细（[UI 拍板记录 U14](ui.md#13-拍板记录)）：分流、整理专项、自动记记忆全部正常或主动关闭（`none`、`not_enabled`）时收成行内 1 行轻状态胶囊，点一下展开 3 行明细（结果、耗时、时间，用了谁在悬停提示里；超时、限流这类有退路的，橙字写出怎么退的，如“超时，按新开处理”，要处理的红字带原因，没调模型灰字；只有原因码，不写原话）；任一项出现超时、出错或需处理的未调用异常（`unusable`、`broken`、`cooling`、`no_backend` 等）时自动展开并在胶囊里直接写出原因。
     - 下方「受限自动备用」区包括「管家与负责人备用」（切备时原地展示激活横幅）与「普通话题自动备用」（默认关闭态收起规则区与安全拒答开关，已有规则时在副文提示「已存 N 条规则，开启后生效」；说明收在分区标题右侧「规则说明」点击气泡里）。
   - 改一项时按钮马上显示选的值，不转圈、不变灰，保存中也能接着改；联动的后几格写“更新中…”，等 Covey 推来新设置；改成了回执写一句什么时候生效（“已保存：管家下一轮起照这个来”），没改成回到原来的值并写原因。
   - 「代答」一张卡：代答一行（开着 · 白名单 N · 记在群「…」，右边开关，关闭先确认），开着时还有登录一行（已登录 / 未登录，回复发不出去 / 还没检查过），右边“扫码登录”（登录了是“重新登录”），二维码就出在这一行下面，写着还剩多久失效，扫完自动变成已登录；发送器不支持时没登录才给“去飞书扫码”；白名单一张卡，顶上输入邮箱点添加（Covey 以你的身份在通讯录里查，正好对上一个人才加），每行暂停、恢复、移除。
@@ -197,7 +197,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
     - 常用路径登记的设备不在设备名单里的，并成最后一张橙头卡“不在设备名单里”。块尾「＋ 添加远端设备」和一行灰字（网页不收密码和私钥）。
   - **主目录的 AGENTS.md**：顶上是 AGENTS.md 建议（像本机环境说明、没进全局记忆的那几条：写进去的那一行、为什么像环境说明、你的原话和出处，「写入 AGENTS.md」先在下面展开预览：最后几行和要加的那一行，写在「自己的约定」末尾、接管的主目录写在文件末尾，确认时带着预览时的版本，终端里有人改过就不写；「改记进记忆」「不要」；AGENTS.md 正改着没存时先不让写）。
     - 下面是文档块编辑器（记忆画布的 TipTap 栈，Markdown：标题、段落、列表、行内代码、代码块；悬停时左边出把手拖动整块，回车新起一块，停笔约 1.5 秒或失焦自动保存，⌘S 立即存）：没碰过的块原样写回（列表之间的空行、转义、结尾换行都不变），html 注释、表格这类编辑器画不回原样的块是一块等宽源码，原样改原样写。
-    - 有标准段（标记恰好一对）时，标准段收成顶部单行轻条 `ws-std-slim`：写着“Covey 标准段 · 第 N 版（随升级自动维护）”与节标题，「查看标准段」只读展开；下方直接编辑「自己的约定」，只发 `own`，标记坏不了；没有标准段的接管主目录整份可改，发 `text`。
+    - 有标准段（标记恰好一对）时，标准段收成顶部单行轻条 `ws-std-slim`，条上写着“Covey 标准段 · 第 N 版（随升级自动维护）”与节标题，点「查看标准段」只读展开。下方直接编辑「自己的约定」，只发 `own`，标记坏不了；没有标准段的接管主目录整份可改，发 `text`。
     - 标题行写保存状态（已保存 · 已同步 CLAUDE.md / CLAUDE.md 和 AGENTS.md 内容不同，没有同步 / 未保存 / 保存中 / 没存上和原因）、小字“对之后新开的话题生效”和「历史」。
     - 每次保存带打开时的 sha，终端里改过就不写，给三个选择：「看对比」（左磁盘版、右网页版）、「改用磁盘上的版本」（网页上的改动复制进剪贴板）、「在磁盘版基础上合并」（网页上新加或改过的块接到磁盘版末尾，先不存，看一眼点「保存」）。
     - 「历史」列最近 30 份快照（几点、多大、那次加减几行），「对比」按需读那一份的全文和现在比（`home_snapshot_peek`，v55），「换回这一版」先确认再发 `home_file_restore`。
@@ -445,7 +445,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 - **`settings`**（v7）：配置、代答的每一行另带 `when`（改了以后什么时候生效，一句话，`app/web/web_rules.py` 的 `takes_effect`、`app/web/web_panels.py` 的 `PROXY_WHEN`；旧 Covey 不推）。
   - 各页的键（原先和飞书设置卡的页签同名同序，设置卡下线后照旧）：模型（键 `config`，原名配置，v22；v21 及以前是新话题、管家两页 `topic`、`main`）、工作区（v43 起是「常用路径」`repos`）、设备（设了 `COVEY_NODE_LISTEN`、开着多设备 `COVEY_DEVICES=1` 或有监控节点时有，v46）。网页的设置页不画 `repos`、`nodes` 两页，它们画在设置的「工作空间」里（推送不变）。
-  - `config` 是 `{summary, topic, main?, lead?, more, more_note, locked}`：
+  - `config` 是 `{summary, topic, main?, lead?, assist?, more, more_note, locked, reminders, auto_upgrade, night_auto_advance?, autonomy?}`，按版本和部署还可能带 `backup`、`worker_failover`、`autonomy_v2`、`model_catalog`、`next`、`extensions`：
     - `topic`（新话题：`title`、`rows`、`note`；以前 `rows` 末尾另有长回答一行，kind `bridge_main_reply_doc`，已下线、不再推，旧页面改它只回一句已下线）。
     - `main`（管家，`COVEY_BUTLER=0` 时没有：`title`、一直是 true 的 `on`、`rows`、`note`；以前 `rows` 的最后一行是私聊顶层的消息，已下线、不再推）。独立复核的 `review` 已下线，新版不再推，页面也不画。
     - `lead`（专项负责人，v36，专项开着才有：`title`、`rows`、`note`，行的 key 是 `l_harness`、`l_provider`、`l_model`、`l_effort`）。
@@ -455,14 +455,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
       - `words`：现在实际用哪个。
       - `recent`：后台活最近一次，每行 `feature`、`label`、`harness`、`name`、`model`、`ok`、`code`、`words`、`ms`、`at`、`manual`，读 `<state>/assist-state.json`；它一变 `stamps` 就变，设置条目随即重推。
     - `more` 是子 Agent 一行，`summary` 是卡片标题栏那句。
-  - `reminders` 是早晚汇总、夜间免打扰两行，`auto_upgrade` 是定时自动升级一行。
-  - `night_auto_advance`（可选，旧 Covey 不推）是夜间自动推进一行（kind `bridge_main_night_auto_advance`，`current` 是 `off` 或分钟数，`options` 是关闭和 5、10、20、30 分钟），另带 `minutes`（数字，0 是关）和 `window`（它生效的时段 `HH:MM-HH:MM`：开着的托管时段，几条用“、”隔开；没写过 `autonomy_v2` 时就是夜间免打扰时段，免打扰关了是空串：这时开了也不会自动推进）；改它和别的行一样发 `settings` 操作 `{what: "row", kind, option}`，`option` 是 `off` 或 1–120 的分钟数（忙碌托管开着时只改它到点回到的档：分钟数回夜间托管，`off` 回严格手动）。
-  - `autonomy`（可选，旧 Covey 不推，旧网页不认就不画）是托管模式：`mode`（`manual`、`night`、`busy`，忙碌托管过了点就已经是它回到的档）、`words`（一句话，如“忙碌托管中，到 16:00 回到夜间托管”）、`busy_until`（忙碌托管结束的时刻，秒；不是忙碌托管时为 null，网页拿它倒计时）、`busy_return_mode`（到点回到的档，不是忙碌托管时为 null）、`night_minutes`、`busy_wait_minutes`、`max_per_topic`（数字）、`window`（同上）。
-    - `rows` 三行：托管模式（kind `bridge_main_autonomy_mode`，`option` 是 `manual`、`night`、`busy_2h`、`busy_4h`、`busy_today`；忙碌托管开着时 `current` 是 `busy`，再选一个忙碌时长只改结束时间）、忙碌托管等待（kind `bridge_main_busy_wait`，1–120 分钟，给 5、10、20、30）、单话题上限（kind `bridge_main_auto_max_per_topic`，1–3），改法同上。
-    - 忙碌托管开着时托管模式这一行还收 `option` `busy_extend_1h`（网页的「+1 小时」）：结束时间往后挪 1 小时，最多到点击时起 12 小时，可以跨过零点（离上限不到 1 小时时只挪到上限，消息写实际延长了几分钟、延到几点）；已经到点结束了是 `failed`，消息请你重新选一个忙碌时长，到了 12 小时上限也是 `failed`。
-    - `wait_remind`（超时提醒一行，kind `bridge_main_wait_remind`，`current` 是 `off` 或分钟数，`options` 是关闭和 30、60、120 分钟，另带 `minutes`，0 是关；`option` 收 `off` 或 15–480 的分钟数，[超时提醒](usage.md#超时提醒)）。
-    - `recent`（可选，读不出来时不带）是最近 7 天自动推进了的题，新的在前，最多 20 条，每条 `token`、`topic_key`、`topic_number`（话题还没编号时不带）、`title`、`pick`（按推荐选了什么，多题用 ` / ` 隔开）、`mode`（`night` 或 `busy`）、`level` 和 `label`（v101，同问题条目的 `auto_advance_level`、`auto_advance_label`）、`at`（推进的时刻，秒），再加上面 `auto_control` 的那几个字段；`recent_total` 是 7 天里一共几条。这张单子只读问题和任务的内存索引，有题被自动推进、停下来、改选或接着做的那一轮状态变了，设置条目随即重推（`app/web/web_autonomy.py`）。
-    - 忙碌托管到点由 Bridge 写回设置文件，设置条目随之重推。
+    - `reminders` 是早晚汇总、夜间免打扰两行，`auto_upgrade` 是定时自动升级一行。
+    - `night_auto_advance`（可选，旧 Covey 不推）是夜间自动推进一行（kind `bridge_main_night_auto_advance`，`current` 是 `off` 或分钟数，`options` 是关闭和 5、10、20、30 分钟），另带 `minutes`（数字，0 是关）和 `window`（它生效的时段 `HH:MM-HH:MM`：开着的托管时段，几条用“、”隔开；没写过 `autonomy_v2` 时就是夜间免打扰时段，免打扰关了是空串：这时开了也不会自动推进）；改它和别的行一样发 `settings` 操作 `{what: "row", kind, option}`，`option` 是 `off` 或 1–120 的分钟数（忙碌托管开着时只改它到点回到的档：分钟数回夜间托管，`off` 回严格手动）。
+    - `autonomy`（可选，旧 Covey 不推，旧网页不认就不画）是托管模式：`mode`（`manual`、`night`、`busy`，忙碌托管过了点就已经是它回到的档）、`words`（一句话，如“忙碌托管中，到 16:00 回到夜间托管”）、`busy_until`（忙碌托管结束的时刻，秒；不是忙碌托管时为 null，网页拿它倒计时）、`busy_return_mode`（到点回到的档，不是忙碌托管时为 null）、`night_minutes`、`busy_wait_minutes`、`max_per_topic`（数字）、`window`（同上）。
+      - `rows` 三行：托管模式（kind `bridge_main_autonomy_mode`，`option` 是 `manual`、`night`、`busy_2h`、`busy_4h`、`busy_today`；忙碌托管开着时 `current` 是 `busy`，再选一个忙碌时长只改结束时间）、忙碌托管等待（kind `bridge_main_busy_wait`，1–120 分钟，给 5、10、20、30）、单话题上限（kind `bridge_main_auto_max_per_topic`，1–3），改法同上。
+      - 忙碌托管开着时托管模式这一行还收 `option` `busy_extend_1h`（网页的「+1 小时」）：结束时间往后挪 1 小时，最多到点击时起 12 小时，可以跨过零点（离上限不到 1 小时时只挪到上限，消息写实际延长了几分钟、延到几点）；已经到点结束了是 `failed`，消息请你重新选一个忙碌时长，到了 12 小时上限也是 `failed`。
+      - `wait_remind`（超时提醒一行，kind `bridge_main_wait_remind`，`current` 是 `off` 或分钟数，`options` 是关闭和 30、60、120 分钟，另带 `minutes`，0 是关；`option` 收 `off` 或 15–480 的分钟数，[超时提醒](usage.md#超时提醒)）。
+      - `recent`（可选，读不出来时不带）是最近 7 天自动推进了的题，新的在前，最多 20 条，每条 `token`、`topic_key`、`topic_number`（话题还没编号时不带）、`title`、`pick`（按推荐选了什么，多题用 ` / ` 隔开）、`mode`（`night` 或 `busy`）、`level` 和 `label`（v101，同问题条目的 `auto_advance_level`、`auto_advance_label`）、`at`（推进的时刻，秒），再加上面 `auto_control` 的那几个字段；`recent_total` 是 7 天里一共几条。这张单子只读问题和任务的内存索引，有题被自动推进、停下来、改选或接着做的那一轮状态变了，设置条目随即重推（`app/web/web_autonomy.py`）。
+      - 忙碌托管到点由 Bridge 写回设置文件，设置条目随之重推。
   - 每页的行和卡片用同一套函数画（`cards/settings_rows.py` 的 `topic_settings`、`butler_setting_list` 等）：标签、当前值、可选项，`editable` 说网页能不能改。另带 `feishu`（打开机器人的 applink）。代码在 `app/web/web_settings.py`、`app/web/web_panels.py`。
 - **普通话题自动备用**（原名「干活话题备用池」，可选，旧 Covey 不推，旧网页不认就不画；没有升数据约定版本）：
   - 设置：`config.worker_failover` 是 `{title, note, enabled, on_refusal, rules, max_rules, kinds, resting}`。`rules` 每条 `{from: {harness, model, label}, to: {harness, model, effort, label}}`（`from.model` 空是这个 Harness 的所有模型），最多 `max_rules`（2）条，选模型用同一推送里的 `model_catalog`；`resting` 是正在冷却的线路（`harness`、`model`、`label`、`code`、`until` 秒）。改法都是 `settings` 操作 `{what: "row", kind, option}`，kind 在 `kinds` 里：
@@ -1496,7 +1496,7 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v78 | 轮次来源与事件小类（[数据约定 v78](#数据约定-v78轮次来源与事件小类)）：你说的那一行和回答多可选 `source`（任务记录里的轮次来源，旧任务按消息 id 推断）和 `auto`（Covey 自己起的），Covey 写的用户行多一行 `display`，事件行多可选 `event`；大厅取负责人那一路时滤掉事件行；前端把 Covey 起的那一行画成一行灰字，大厅按 `answer_key` 配对你说的话和回答 |
 | v79 | 代发草稿网页确认（[数据约定 v79](#数据约定-v79代发草稿网页确认)）：话题 `owner_send` 保留 `preview` / `link` 兼容旧网页并补全可选 `state`（`drafted` / `choose` / `unsent` / `sending` / `uncertain`）、`to_kind`、`recipient`、`why`、`text`、`digest`、`reason`、`candidates`、`placeholders`、`updated_at`；发件新增 `owner_send_act`（`send` / `drop` / `pick` / `ask`）经 `settings.ops` 暴露能力，与飞书原卡共用记录锁并双向刷新飞书卡和网页同步 |
 | v80 | 插件中心：`settings` 新增 `plugin:index` 与 `plugin:item:<id>` 键（`PLUGINS_FROM = 80`），发件新增 `plugin_op`（只读目录/预览/日志/收件箱与安装/配置/密钥/登录控制）及 60 秒擦除敏感返回内容与 `X-Covey-Degraded` 内存水位响应头 |
-| v81 | 工作台通用插件入驻协议与透传底座：`plugin:index` 带上轻量的 `workbench[]` 映射与内存角标，`plugin_op` 新增 7 个工作台/IM 读动作与 3 个写动作（带三态出站回执、缺失权限透传与 2 秒同参读去重缓存），向后兼容 v80 页面 |
+| v81 | 工作台通用插件入驻协议与透传底座：`plugin:index` 带上精简的 `workbench[]` 列表与内存角标，`plugin_op` 新增 7 个工作台/IM 读动作与 3 个写动作（带三态出站回执、缺失权限透传与 2 秒同参读去重缓存），向后兼容 v80 页面 |
 | v82 | 旁栏精读笔记与飞书文档打通（[数据约定 v82](#数据约定-v82旁栏精读笔记与飞书文档打通)）：`topic` / `project` 新增可选轻量摘要 `note_meta`，发件箱新增单一动作 `note_op`（`fetch` / `save` / `doc_create` / `doc_bind` / `doc_sync`，瞬态 `_data` 10 分钟清理并经 K5 `AckBundle` 刷新），`LEFT_GROUP_OPS` 加入 `note_op`（退群仅允许只读动作），不新增环境变量开关；之后补了飞书文档就是笔记的四个动作 `doc_unbind` / `doc_fetch_view` / `doc_comments` / `doc_append_excerpt`，已结束专项的笔记只读 |
 | v83 | 纯管家与全部动态分房、跨端已读水位（[数据约定 v83](#数据约定-v83纯管家与全部动态分房跨端已读水位)）：轮次多可选 `home_room`、`turn_project_key`、`feed_scopes`、`room_at`、`handoff_ref`、`feishu_deduped`、`source_op`；`/api/room` 按 `scope`（`butler` / `lead` / `activity`）分三路，去掉 `butlerToLeadCte`；新表 `room_read_state` 与 `PUT /api/room/read`，快照带 `room_reads`、`room_unread`；`say` 可带 `target_room`、`from_activity` |
 | v84 | 账号与额度的提醒（[账号与额度](#账号与额度)）：`settings` 的 `quota` 条目每个来源多可选 `status`（`ok` / `degraded` / `error`）、`warning`、`stale`，页面在组名下一行灰字写来源附带的提醒、留下来的旧读数变灰；来源第一次读就降级时也留下控制台链接和提醒；旧 Covey 不推时服务端按 `failing` 补 `status` |

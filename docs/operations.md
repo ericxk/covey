@@ -130,7 +130,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ bridge.pid                   当前 Bridge 进程号（单实例锁）
 │  ├─ bridge.log*、bridge-console.log*   日志，见“日志”一节
 │  ├─ bot-identity.json            应用 ID、owner、profile、机器人自己的 open_id、用户的名字；状态目录和应用一一对应
-│  ├─ owner-identity.json          逻辑用户身份、主空间 ID 与各渠道账号映射（无飞书部署默认写入，老飞书部署零迁移兼容）
+│  ├─ owner-identity.json          逻辑用户身份、主空间 ID 与各渠道账号映射（无飞书部署默认写入，老飞书部署不用迁移也兼容）
 │  ├─ owner-chat.json              用户和机器人的私聊（菜单、手上的事、汇总都发在这里）
 │  ├─ migrations.json              已做过的旧记录迁移（core/migrate.py）
 │  ├─ maintenance-status.json、backups/   上次维护结果、每日备份；`backups/memory-v2-<时间>/` 是记忆第一次迁移前的原样拷贝

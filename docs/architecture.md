@@ -382,19 +382,20 @@ CardKit 只接受比同一张卡已有写入（含结果不确定的）都大的
 - **查找**：`COVEY_EXTENSION_PATH`（`os.pathsep` 分隔的目录），没设时是仓库根的 `extensions/`。有启用的包时才把这些目录幂等地放到 `sys.path` 前面。
 - **`<包>.manifest`**：只放纯数据（`dict`、`list`、`str`），不导入 `covey`（它会被扩展的隔离解释器里的 `core/roster.py` 间接导入，也要避免循环）。可选的几项：`HARNESSES`（名字 → `module`、`store`、`store_module`、`live_questions`、`paused_questions`、`after`、`devices`，字段同 `RosterEntry`；`devices` 为真时它的进程要经 `core/process.py` 的 `spawn_process` 带上下文起、不在本机路径里留这一轮的东西，设备才能声明它；`after` 是它在 `NAMES` 里排在哪个 Harness 之后，启动卡和换配置卡的 Harness 顺序跟着它，不写就接在最后）、`PROVIDERS`（字典列表，字段同 `Provider`）、`RETIRED_PREFIXES`、`RETIRED_HARNESSES`，以及核心读的几张小表：`WORK_MODES`（模式 ID → [名称, 说明]）和 `DEFAULT_WORK_MODE`（`core/defaults.py`）、`AGENT_DIRS`（Agent 在工作区里放工作副本的隐藏目录，`app/artifact_policy.py` 不上传）、`IGNORED_ENV`（不再读取的变量 → [Harness, 替代选项]，`core/ignored_env.py`）。`core/roster.py`、`core/providers.py` 的纯函数 `merged` 把它们接在核心表后面，`NAMES`、`LIVE_QUESTIONS`、`PAUSED_QUESTIONS` 从合并后的表派生。
 - **`<包>.features`**（可选）：`features(app)` 返回功能对象的列表，形状同 `app/unified.py` 的 `self.features`：可有 `threads()`、`menu_items()`、`menu_folds()`；排在核心功能后面。
-- **钩子和设置**（`core/extensions.py` 的 `HOOK_NAMES`、`SETTING_NAMES`）：manifest 的 `HOOKS`（钩子名 → 包内模块的点分名）让核心在需要时才导入那个模块，`SETTINGS`（名字 → str）给核心几处写死过的部署细节。
-  - `proxy_sender`（`app/proxy/proxy.py`）：代答发送器，有 `Sender`、`ProxyLogin`、`tool_dir`、`send_problem`。
-  - `service_hosting`（`service/install.py`）：`MODES` 模式名 → `install(root, args)`，`add_arguments(parser)`，可选 `auto_mode()` 适用时返回模式名，给 `--mode auto` 用。
-  - `deploy_check`（`service/plugins.py` 的 `deploy-check`）：`check(harness_config)` 返回 `{'problems': [...], 'notes': [...]}`，在要部署的 release 里跑，`scripts/deploy_bridge.sh` 的预检（有 `--ext-repo` 或个人扩展时）有问题就拦下；每个启用的包都问，问之前先把它所有钩子模块和 `features` 模块试导入一遍（`extensions.import_problems`），导入不了的不再问、直接算问题，结果的 `packages` 点名有问题的包。
-  - `claude_turn`（`backends/claude/bridge.py`）：包裹单轮 Claude Code 的上下文管理器 `turn(ctx, env, run_id=...) -> (ctx, env)`（每个启用的包都问，按启用顺序嵌套），在 `run`、`compact_session` 和 `handoff_summary` 外层执行。
-    - 若写入 `SETTINGS_ENV`（`backends/claude/upstream.py`）的 `ANTHROPIC_BASE_URL`，这一轮的请求发往它（扩展的协议对齐中继用）。
-    - 若在 `ctx.options` 的 `claude_turn_hooks`（`backends/claude/argv.py` 的 `TURN_HOOKS`）放 Claude Code 的 hooks（事件名 → matcher 组的列表，和 Claude Code 的 settings 同一写法），它们并进这一轮唯一的 `--settings`：每个包拿到的 `ctx` 里没有别的包给的，只放自己的，核心按事件合并（同一事件按启用顺序接在后面，谁也不盖谁，`argv.merge_hooks`），形状不对时这一轮带包名失败；代答轮（只有它的工具守卫）和协作咨询轮（`CONSULT`）不加。
-    - hooks 的命令在 Claude Code 所在的机器上跑：设备上的轮次在设备上跑，扩展自己判断那台机器上有没有它要的东西。
-    - 任何扩展都能这样给话题的每一轮加命令审计、改写、守卫，不用改用户或项目的设置（参考 Wyu981011/covey `50fc367e`）。
-  - `quota_sources`（`core/quota_sources.py`）：`sources(environ)` 返回额度来源，核心照常读、存、画，见 [quota.md](quota.md#插件来源)；每个启用的包都问。
-  - `agy_models`（`backends/agy/models.py`）：`models()` 返回带本包 `PROVIDERS` 为 `agy` 声明前缀的目录行列表，与 `claude_models` 对称，超时 5 秒隔离、原生同名优先、原生未登录时可独立暴露扩展模型。
-  - `agy_turn`（`backends/agy/bridge.py`）：包裹本机一轮 Antigravity 的上下文管理器；用于 Google 自带账号换号时返回 `(env, switch)`，用于带前缀的外部供应商时按启用顺序嵌套并可返回 `(ctx, env, switch)` 或 `(ctx, env)` 以剥离前缀、注入 `AGY_LLM_GATEWAY_*` 等环境变量，与核心自带的 [Antigravity 多账号](quota.md#antigravity-多账号)按前缀分流共存，只有不带前缀的换号类扩展仍与核心多账号互斥并由 `service/plugins.py` 的 `agy_switching` 拦下，见 [harnesses.md](harnesses.md#antigravity)。
-  - 设置的名字：`web_tenant_domain`、`contact_notes`、`contact_notes_dir`、`contact_notes_hint`、`invite_url`（别人私聊时那句话里的安装说明链接，`app/panels/strangers.py`），以及共享盘上才用得着的搜索规则 `search_rules`（桥接规则里讲限定搜索范围、按进程组停命令的几行，每行一条，替换核心的一句“搜索限定目录并设超时”，`app/prompts.py` 的 `search_rules`）和 `search_reminder`（续接轮提醒里的那一句，`resume_reminders`）；核心不认识的名字会让 manifest 读不进来，所以扩展要在带这两个名字的核心之后才加。也可以放包自己的 `<包名>.<名字>`（`setting` 照读，扩展自己用）。
+- **钩子和设置**（`core/extensions.py` 的 `HOOK_NAMES`、`SETTING_NAMES`）：两样都写在 manifest 里。
+  - `HOOKS`（钩子名 → 包内模块的点分名）让核心在需要时才导入那个模块，钩子有这些：
+    - `proxy_sender`（`app/proxy/proxy.py`）：代答发送器，有 `Sender`、`ProxyLogin`、`tool_dir`、`send_problem`。
+    - `service_hosting`（`service/install.py`）：`MODES` 模式名 → `install(root, args)`，`add_arguments(parser)`，可选 `auto_mode()` 适用时返回模式名，给 `--mode auto` 用。
+    - `deploy_check`（`service/plugins.py` 的 `deploy-check`）：`check(harness_config)` 返回 `{'problems': [...], 'notes': [...]}`，在要部署的 release 里跑，`scripts/deploy_bridge.sh` 的预检（有 `--ext-repo` 或个人扩展时）有问题就拦下；每个启用的包都问，问之前先把它所有钩子模块和 `features` 模块试导入一遍（`extensions.import_problems`），导入不了的不再问、直接算问题，结果的 `packages` 点名有问题的包。
+    - `claude_turn`（`backends/claude/bridge.py`）：包裹单轮 Claude Code 的上下文管理器 `turn(ctx, env, run_id=...) -> (ctx, env)`（每个启用的包都问，按启用顺序嵌套），在 `run`、`compact_session` 和 `handoff_summary` 外层执行。
+      - 若写入 `SETTINGS_ENV`（`backends/claude/upstream.py`）的 `ANTHROPIC_BASE_URL`，这一轮的请求发往它（扩展的协议对齐中继用）。
+      - 若在 `ctx.options` 的 `claude_turn_hooks`（`backends/claude/argv.py` 的 `TURN_HOOKS`）放 Claude Code 的 hooks（事件名 → matcher 组的列表，和 Claude Code 的 settings 同一写法），它们并进这一轮唯一的 `--settings`：每个包拿到的 `ctx` 里没有别的包给的，只放自己的，核心按事件合并（同一事件按启用顺序接在后面，谁也不盖谁，`argv.merge_hooks`），形状不对时这一轮带包名失败；代答轮（只有它的工具守卫）和协作咨询轮（`CONSULT`）不加。
+      - hooks 的命令在 Claude Code 所在的机器上跑：设备上的轮次在设备上跑，扩展自己判断那台机器上有没有它要的东西。
+      - 任何扩展都能这样给话题的每一轮加命令审计、改写、守卫，不用改用户或项目的设置（参考 Wyu981011/covey `50fc367e`）。
+    - `quota_sources`（`core/quota_sources.py`）：`sources(environ)` 返回额度来源，核心照常读、存、画，见 [quota.md](quota.md#插件来源)；每个启用的包都问。
+    - `agy_models`（`backends/agy/models.py`）：`models()` 返回带本包 `PROVIDERS` 为 `agy` 声明前缀的目录行列表，与 `claude_models` 对称，超时 5 秒隔离、原生同名优先、原生未登录时可独立暴露扩展模型。
+    - `agy_turn`（`backends/agy/bridge.py`）：包裹本机一轮 Antigravity 的上下文管理器；用于 Google 自带账号换号时返回 `(env, switch)`，用于带前缀的外部供应商时按启用顺序嵌套并可返回 `(ctx, env, switch)` 或 `(ctx, env)` 以剥离前缀、注入 `AGY_LLM_GATEWAY_*` 等环境变量，与核心自带的 [Antigravity 多账号](quota.md#antigravity-多账号)按前缀分流共存，只有不带前缀的换号类扩展仍与核心多账号互斥并由 `service/plugins.py` 的 `agy_switching` 拦下，见 [harnesses.md](harnesses.md#antigravity)。
+  - `SETTINGS`（名字 → str）给核心几处写死过的部署细节，名字有：`web_tenant_domain`、`contact_notes`、`contact_notes_dir`、`contact_notes_hint`、`invite_url`（别人私聊时那句话里的安装说明链接，`app/panels/strangers.py`），以及共享盘上才用得着的搜索规则 `search_rules`（桥接规则里讲限定搜索范围、按进程组停命令的几行，每行一条，替换核心的一句“搜索限定目录并设超时”，`app/prompts.py` 的 `search_rules`）和 `search_reminder`（续接轮提醒里的那一句，`resume_reminders`）；核心不认识的名字会让 manifest 读不进来，所以扩展要在带这两个名字的核心之后才加。也可以放包自己的 `<包名>.<名字>`（`setting` 照读，扩展自己用）。
   - `extensions.hook(名字)` 没有扩展提供时是 `None`，`extensions.setting(名字, 默认)` 给默认值。
   - 没有发送器时不起代答后台线程、没有代答菜单项；没有 `service_hosting` 时安装器只有 `--mode systemd|launchd|manager|auto`（见 [服务托管](operations.md#服务托管)）。
 - **自己的模型来源走扩展**（例如让 Claude Code 经自己的中转、包装命令跑一组模型，和官方账号并存、按话题选；核心不恢复已下线的 Claude 网关档位，见 [legacy.md](legacy.md)）：三步都在扩展里。① manifest 的 `PROVIDERS` 为 `claude` 声明一个带 `prefix` 的供应商，这组模型的 slug 都以它开头，核心据此给模型标签；这个来源就是 Claude Code 自己登录的那个账号时（比如本机 Claude Code 本来就登录在这个中转上），写 `"own_login": True`，模型选择里两者只列一次、用这个供应商的名字（`core/same_account.py`，同一账号不拆成两个供应商）；② `claude_models` 钩子（`backends/claude/models.py` 的 `with_extension_models`）的 `models()` 返回 `catalog_row` 形状的行，并进 Claude 的模型目录（启动卡、换配置卡的选项）；slug 不以**同一个包**为 `claude` 声明的前缀开头的行丢掉并记一次日志，钩子抛错或超过 5 秒也只记一次日志、不影响原生目录，目录里已有的 slug 不被覆盖；③ `claude_turn` 钩子按 `ctx.model` 换 `ctx.backend_cmd`、环境和真正发给 Claude Code 的模型名，核心只把所选模型照常放进 `ctx.model`，不解释它们。多个包都有 `claude_turn` 时全部生效，按启用顺序嵌套（排前面的在外层，最后一个包改过的 `ctx` 和环境到达 Claude Code），所以每个包只改自己的模型，不认识的 `ctx.model` 原样放行。没有包提供时目录和一轮的行为不变。最小示例（路径是占位）：
@@ -978,14 +979,12 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
     - `project_topic_send` 发给还不在任何专项的普通话题时，先用 `app/project/projects.py` 的 `join_topic`（`by: lead`）把它收进本专项再加话（`app/project/project_tools.py` 的 `take_in`；别的专项的话题、负责人话题、管家、代答话题和用户移出过专项的 `never_auto` 话题拒绝），负责人规则要它派活前先看专项里和私聊里已有的话题，能追加就追加。
     - `project_topic_stop` 停专项里的一个话题（用户对管家说“停掉 T1”，管家用 `project_send` 交给负责人）：先用 `project_cards.stop_tasks` 停它排队和在跑的任务（转给任务进程，同停止专项），再用 `binding.retire_open_questions` 收掉它等用户回答的问题（`cancel_reason: lead_stop`，卡上写“负责人按你的意思停了这个话题”）并把等回答的任务记录记为 `cancelled`；话题仍在专项的话题清单里、算结束，只能停本专项的话题，专项已结束时拒绝，排着的自动重试一并取消（`put_off`）。
     - `project_topic_send` 发给最近一个任务是用户亲手停的话题时拒绝、要负责人先 `project_ask`，负责人这一轮有用户的话（`owner_in`：`turn_source.level` 是用户的，或 `project_loop.present`）、或那是停止专项停的而用户之后对专项说过话（`owner_lead_at`）时照发（`owner_held`）。
-    - 下面这些工具写记录的 `notes`、`decisions`、`style`：
-      - `project_note`：专项卡上一句，`report` 标要告诉用户的，按风格过滤，叫醒的轮由 Bridge 发笔记原文。
-      - `project_ask`：要用户定的事，写进负责人这一轮的检查点，轮末出问题卡，问题记录带 `origin: project_ask`，`kind` 为 `deploy` 的题用户同意后记部署授权，见[负责人问用户与外发三通道](projects.md#负责人问用户与外发三通道)和[部署攒批与部署授权](projects.md#部署攒批与部署授权)；`project_topic_start`、`project_topic_send` 带 `approval` 时 Bridge 核对后写进交接说明开头。
-      - `project_ask_close` 收起负责人自己的一张还在等用户答的 `project_ask` 卡：用户在别处定了或已过时，记 `cancel_reason: lead_closed` 和原因 `cancel_note`，重画原卡，不算回答、不给授权；状态包每轮列出这些卡，`project_lead.asks_block`。
-      - `project_goal`：负责人写给用户看的目标和完成标准，记在 `lead_goal`，网页专项标题下显示它；记录的 `goal` 仍是开专项时的话，状态包里没写过就提醒一句。
-      - `project_remember`、`project_style`。
-      - `project_finish`：还有话题在做时拒绝；专项的每种结束都走 `app/project/project_end.py` 的 `end`，收掉负责人还在等用户答的卡，见 [projects.md 负责人问用户与外发三通道](projects.md#负责人问用户与外发三通道)。
-    - `project_remember`、`project_style` 的记忆条目写进 `projects/<id>/memory.json`（见下面“记忆”）。
+    - `project_note`：专项卡上一句，写进记录的 `notes`（带 `decision` 的另抄一份进 `decisions`）；`report` 标要告诉用户的，按风格过滤，叫醒的轮由 Bridge 发笔记原文。
+    - `project_ask`：要用户定的事，写进负责人这一轮的检查点，轮末出问题卡，问题记录带 `origin: project_ask`，`kind` 为 `deploy` 的题用户同意后记部署授权，见[负责人问用户与外发三通道](projects.md#负责人问用户与外发三通道)和[部署攒批与部署授权](projects.md#部署攒批与部署授权)；`project_topic_start`、`project_topic_send` 带 `approval` 时 Bridge 核对后写进交接说明开头。
+    - `project_ask_close` 收起负责人自己的一张还在等用户答的 `project_ask` 卡：用户在别处定了或已过时，记 `cancel_reason: lead_closed` 和原因 `cancel_note`，重画原卡，不算回答、不给授权；状态包每轮列出这些卡，`project_lead.asks_block`。
+    - `project_goal`：负责人写给用户看的目标和完成标准，记在 `lead_goal`，网页专项标题下显示它；记录的 `goal` 仍是开专项时的话，状态包里没写过就提醒一句。
+    - `project_remember`、`project_style`：记忆条目写进 `projects/<id>/memory.json`（见下面“记忆”），`project_style` 同时改记录的 `style`。
+    - `project_finish`：还有话题在做时拒绝；专项的每种结束都走 `app/project/project_end.py` 的 `end`，收掉负责人还在等用户答的卡，见 [projects.md 负责人问用户与外发三通道](projects.md#负责人问用户与外发三通道)。
     - `project_answer`、`project_escalate`（问题分流，`COVEY_PROJECT_TRIAGE` 默认开）只在开关开着时列给负责人，关着时直接调也只回答“问题分流没有开”（见下面的问题分流）。`project_answer` 要写 `evidence`，开不开协作都由 `app/project/triage.py` 的 `grounds` 逐条核对。
     - 开协作（`COVEY_COLLAB=1`）时多一个 `project_checklist`（目标检查表，纯函数在 `core/project_checklist.py`），`project_finish` 多第三道门 `checklist_gate`（还有没满足的条目或没处理的协作缺口就拒）；同样只在开着协作时，`project_goal` 多可选的 `background`，`project_checklist` 多 `actions`，`project_topic_start`、`project_topic_send` 多可选的 `action`、`item`（项目简报，纯函数在 `core/project_actions.py`：动作的增改校验、不存的状态、话题挂到动作和条目上）；使用者看到的见[负责人对照目标跟进](projects.md#负责人对照目标跟进)和[分流的依据](projects.md#分流的依据)。
   - **记忆** `projects/<id>/memory.json`（`core/project_memory.py`，只用标准库；使用者怎么看见见 [projects.md 专项记忆与资料库](projects.md#专项记忆与资料库)）：条目 `{id, text, kind, source, at, deleted}`，格式和旧版一样；`kind` 是 `decision`、`constraint`、`contact`、`fact`、`style` 之一（负责人工具旧名 `practice`、`pitfall` 记成 `constraint`），`source` 是写进来的那条路定的（`lead`、`owner`、`owner_answer`、`owner_fix`，模型说什么都不算）。

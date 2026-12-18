@@ -193,7 +193,7 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
   - `yesterday` 是昨天上线的列表 `[{"kind": "bug"|"feature", "title", "ref"}]`（卡上最多列 10 条，多的写“另有 N 条上线记录未列出”），巡检记的“昨天提议后来怎样”放在 `previous_outcomes`。
   - `today_bugs` 是巡检的 bug 候选 `[{"key", "title", "auto_fix", "hard", "why_not", "status"}]`，卡上「今天在修的硬 bug」只列 `auto_fix` 为 `true` 的，其余和 `today_bugs_more` 只计数。
   - `today_features` 是 `[{"key", "title", "why", "plan_url"}]`。`plan_url` 可选，是起草提案时给这个候选写的方案文档链接（如飞书云文档），只收 `https://` 开头、不超过 512 个字符、域名后面只用字母、数字和 `-._~:/?#&=+%,` 的网址（不带账号、端口、空格、括号、尖括号和引号），没有或写成空字符串就是没附方案。
-  - `key` 是 1 到 80 个字母、数字、点、横线或下划线。
+  - 上面 `today_bugs`、`today_features` 和下面 `ui_patrol.hard` 每条里的 `key` 是 1 到 80 个字母、数字、点、横线或下划线。
   - 可选顶层键 `attention` 是人参与率汇总（`scope` 为 `"all"` 或 `"local"`，`yesterday`、`last7`、`prev7`、`daily` 最多 7 项、`top_sources` 最多 3 项、`members`、`idle_members`、`group`、`missing_machines`、`notes`），缺此键时按旧日报照旧画卡。
   - 可选的 `self_drive` 是 `project_id` 那个专项的 Covey 自驱账（`last7`、`prev7` 各是 `{"owner": {"total", "lead", "topics"}, "covey": {"total", "picked", "auto_fix", "relayed"}, "offered", "share"}`，`total` 要等于各项之和，`share` 只在两边都是 0 时为 `null`；加 `notes`）；可选的 `ui_patrol` 是当天凌晨 UI 巡检，字段有 `date`、`at`（`HH:MM` 或空）、`checked`、`pages`、`sizes`（最多 6 个，写成 `1440x900`）、`hard_total`、`hard`（最多 5 条 `{"key", "title"}`）、`candidates`、`shots`（`ui-patrol/YYYY-MM-DD` 或空）、`notes`（最多 3 条，巡检写多了由出日报那一步合成“另有 N 条说明没列出”）。口径见[每日健康巡检](operations.md#每日健康巡检)，缺了就不画那一段。
   - 巡检自己的 `cooled`、`attention_candidates`、`ui_candidates`、`health` 等键 Bridge 不读。
@@ -354,7 +354,7 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
   - 常用路径还是空的时，一轮结束后你提到或话题用到一个这样的项目，答案卡底部多一行“发现新仓库 foo，要记进记忆里的常用路径吗？”和「记下」「不用」（不发问题卡；一个部署一共至多 2 次，同一路径只提一次；「不用」记进账本的忽略名单，以后不提也不推）。
   - 每天的[整理记忆](butler.md#记忆)顺带看一眼：账本里 2 个以上话题用过或写过的、登记了却没写用途而它的说明文件写了一句的、目录已经不在或 60 天没话题用（也不是 60 天内刚加）的，各至多 5 条进待审核，你「采纳」才改，设备上的条目不看、不加设备、不改可写。
   - 没写用途时补的那一句取自目录顶层的 `README.md`（`# 名字：一句话` 标题的后半句，或第一段的第一句），再是 `AGENTS.md`、`CLAUDE.md` 里说“这个仓库是……”的一句（每个至多读 4 KB，不读别的文件，像密钥的一行不取，没有就空着，`core/path_memory.py` 的 `describe`）。
-  - `repos.md` 由它渲染、不要手改：Covey 新建的主目录放主目录里，文件头写这个主目录；接管的放 `<状态目录>/repos.md`，文件头不写主目录（换过主目录后新旧两个主目录的话题共用这一份，写了会被轮流改来改去；主目录在每轮规则里已有）；表里每条写设备（本机或别名）和类型（仓库或目录），多设备开着时末尾再列「常用设备」（别名、名字、用途、可写还是只读；没有 ssh 的写“只能看状况，不能执行”）。它是 Harness 按需读的文件，不在一轮开头的系统规则里，名单变了不影响 Prompt 缓存。
+  - `repos.md` 由 `repos.json` 渲染、不要手改：Covey 新建的主目录放主目录里，文件头写这个主目录；接管的放 `<状态目录>/repos.md`，文件头不写主目录（换过主目录后新旧两个主目录的话题共用这一份，写了会被轮流改来改去；主目录在每轮规则里已有）；表里每条写设备（本机或别名）和类型（仓库或目录），多设备开着时末尾再列「常用设备」（别名、名字、用途、可写还是只读；没有 ssh 的写“只能看状况，不能执行”）。它是 Harness 按需读的文件，不在一轮开头的系统规则里，名单变了不影响 Prompt 缓存。
   - 常用路径只经 `core/repomap.py` 的 `update` 写（文件锁 `repos.json.lock`；新版本写的键和读不懂的条目原样保留，读不出来的文件不覆盖），设置页每次改完立刻重新渲染 `repos.md`。
 - **专项和仓库的技能与说明文件**（`core/skill_scope.py`，拼装在 `app/turns/scope_turn.py`）：专项记录 `<状态目录>/projects/<专项>.json` 和常用路径的每一条都可以写三个可选字段，没写的照旧。
   - `skills_allow`：属于它的技能。写进任何一个进行中或暂停的专项、任何一条常用路径的技能就算“绑定”了，只有本话题所属专项或用到的仓库放行它的那些轮才带，其余所有轮都对模型隐藏。

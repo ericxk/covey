@@ -96,7 +96,7 @@ python3 web/deploy/miaoda/deploy.py --covey-state /absolute/path/to/covey-state 
 - **重跑是安全的**：做过的步骤会跳过；代码没变、这一版也发布过，就不再发布。中途失败，修好原因后重跑，会接着往下做。
 - **没有妙搭**（提示用不了这项妙搭能力）：这个飞书企业没开通妙搭全栈应用或数据库。找管理员开通，或改用自托管。
 - **没权限或登录过期**：运行上面的 `lark-cli auth login --domain apps`，再重跑。
-- **登录的不是用户**：妙搭应用属于登录的人，要用 Covey 用户的账号登录。
+- **登录账号和 Covey 绑定的不是同一个人**：妙搭应用属于登录的人，要用 Covey 用户本人的账号登录。
 - **发布在等审批**（退出码 3）：你们企业的妙搭发布要审批。按提示找审批负责人，通过后重跑。重跑时上次那次发布还在发，就接着等它，不另发一次。
 - **同一台机器上两个部署同时跑**（自动上线和话题里手动发用的是同一个 `--out-dir`）：后来的那个等前一个做完（`<out-dir>/miaoda-deploy.lock`，最多 `--release-wait` 秒）再读进度接着做，两边不会互相盖掉进度文件、也不会在同一个应用仓库工作区里同时提交；进度文件每次写都用不同名字的临时文件再改名。
 - **查发布进度**：每 3 秒查一次（`--poll-seconds` 可改）；lark-cli 报查得太勤（频控）时退避着再查，间隔翻倍、最多 30 秒，不算发布失败。
@@ -133,7 +133,7 @@ lark-cli apps +db-env-migrate --app-id <应用> --yes
 
 ## 已有部署升级到 v76
 
-v76 给 `projects`、`topics`、`turns`、`questions`、`collabs` 补了单调版本列 `ver`，给 `turns` 补了 `idx_turns_ended_at` 索引，并新增删除墓碑表 `sync_tombstones`（带 `service_role` 与 `authenticated` 角色下只许用户本人读的策略）。
+v76 给 `projects`、`topics`、`turns`、`questions`、`collabs` 补了单调版本列 `ver`，给 `turns` 补了 `idx_turns_ended_at` 索引，并新增删除墓碑表 `sync_tombstones`（带两条策略：`service_role` 全权，`authenticated` 角色只许用户本人读）。
 
 - **自动迁移（推荐）**：直接重跑 `deploy.py --yes` 时，脚本会对照 `miaoda-deploy.json` 的 `migrations_applied`，按文件名顺序在 dev 执行尚未跑过的 `migrations/*.sql`（自动把 `<OWNER_UID>` 替换为当前用户的妙搭用户 ID），再经 `+db-env-diff` / `+db-env-migrate` 发布到 online，并保持既有 `web-key.txt` 与 `web.json` 参数不变。需要按最新 `schema.sql` 完整重套策略时，加 `--reapply-schema --yes`。
 - **手工迁移**：如需单独在 dev 执行并检查变更后再发布到 online：
