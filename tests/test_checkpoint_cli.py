@@ -279,6 +279,40 @@ class AskTest(Turn):
         self.assertIn("id 有重复", err)
         self.assertNotIn("questions", self.data())
 
+    def test_a_small_choice_is_written_with_a_note_to_do_it_as_recommended(self):
+        """Only a note: a turn that means to ask it still can, and the turn's end sends the card back for it once."""
+        named = choice(header="命名", question="新函数叫 load_rows 还是 read_rows？")
+        code, out, err = self.run_cli("ask", json.dumps([named]))
+        self.assertEqual(code, 0, err)
+        self.assertIn("提示：questions：第 1 题是能撤回的小事：直接按推荐做、从问题里拿掉，在最终回复里写一句选了哪个、怎么改回", out)
+        self.assertEqual(self.data()["questions"][0]["id"], "q1")
+        for quiet in (choice(header="命名", question="新函数叫 load_rows 还是 read_rows？", kind="decision"),
+                      choice(header="做法", question="按哪种做？"), choice(night_auto=True)):
+            with self.subTest(quiet=quiet):
+                code, out, err = self.run_cli("ask", json.dumps([quiet]))
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("能撤回的小事", out)
+        bare = choice(header="命名", question="新函数叫什么？", options=[{"label": "甲（推荐）", "description": "好"}, {"label": "乙"}])
+        code, _, err = self.run_cli("ask", json.dumps([bare]))
+        self.assertEqual(code, checkpoint_cli.BAD)  # Kept without its cost: refused, as any low-risk choice is.
+        self.assertIn("“甲”的 description 没写不选它的代价", err)
+        self.assertIn("提示：questions：第 1 题是能撤回的小事", err)
+
+    def test_a_choice_beside_a_high_risk_question_still_needs_its_cost(self):
+        deploy = {"id": "d", "question": "现在部署到线上吗？", "kind": "deploy",
+                  "options": [{"label": "部署（推荐）"}, {"label": "先不部署"}]}
+        bare = choice(options=[{"label": "甲（推荐）", "description": "好"}, {"label": "乙"}])
+        code, _, err = self.run_cli("ask", json.dumps([deploy, bare]))
+        self.assertEqual(code, checkpoint_cli.BAD)
+        self.assertIn("“甲”的 description 没写不选它的代价", err)
+        self.assertNotIn("“部署”", err)
+        self.assertEqual(self.run_cli("ask", json.dumps([deploy, choice()]))[0], 0)
+
+    def test_a_decision_is_not_for_tuoguan_to_pick(self):
+        code, _, err = self.run_cli("ask", json.dumps([choice(kind="decision", night_auto=True)]))
+        self.assertEqual(code, checkpoint_cli.BAD)
+        self.assertIn("第 1 题标了 night_auto，但要用户本人定", err)
+
     def test_a_high_risk_card_goes_as_it_is_and_a_missing_recommendation_is_a_note(self):
         deploy = {"id": "d", "question": "现在部署到线上吗？", "kind": "deploy",
                   "options": [{"label": "部署"}, {"label": "先不部署"}]}
@@ -408,6 +442,8 @@ class HelpAndShowTest(Turn):
         self.assertIn(checkpoint.KIND_RULE, text)
         listed = re.search(r"（([a-z_、]+)）", checkpoint.KIND_RULE)
         self.assertEqual(tuple(listed.group(1).split("、")), ask_kinds.QUESTION_KINDS)
+        for words in ("decision", "能撤回的小事", "先退回一次"):
+            self.assertIn(words, text)
         revisit = checkpoint_cli.help_text("revisit")
         for number in (revisit_checks.EVERY_MIN, revisit_checks.EVERY_MAX, revisit_checks.EVERY_DEFAULT):
             self.assertIn(str(number), revisit)

@@ -320,7 +320,8 @@ ASK_RULE = (
     f"- 什么时候问用户（问题卡、AskUserQuestion、request_user_input 都算）：{ASK_KINDS}照常问，用户明说要他定的也问。"
     + ASK_GRANT +
     "能自己查清的先查，不问。其余能撤回、有明确推荐的（实现细节、命名、默认值、顺序、几种做法挑一种、文案、理解歧义）"
-    "一律按推荐直接做，不要发 kind=\"other\" 的问题卡。" + LOW_TIER_TAIL + "确需提问的留到最后合并一次问，不在半路停等。"
+    "一律按推荐直接做，不要发 kind=\"other\" 的问题卡；错了代价高、要他拍板的题写 kind=\"decision\"。"
+    + LOW_TIER_TAIL + "确需提问的留到最后合并一次问，不在半路停等。"
 )
 PLAN_RULE = (
     "- 用户要方案、设计或提案时，先交完整方案再谈待定项：完整证据、宽表和长文档写进本地文件登记进 artifacts，"
@@ -331,7 +332,7 @@ ASK_TIERS = "\n".join((
     "- 什么时候问用户（问题卡、AskUserQuestion、request_user_input 都算），按猜错了的代价分三档。",
     f"  一档：{ASK_KINDS}照常问，用户明说要他定的也问。" + ASK_GRANT,
     "  二档：错了代价高且开工前能想清的（资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现），"
-    "先做完只读准备，再合成一张问题卡（最多 4 题，推荐项排第一）一次问清，不在中途一题一题地问。",
+    "先做完只读准备，再合成一张问题卡（kind 写 decision，最多 4 题，推荐项排第一）一次问清，不在中途一题一题地问。",
     "  三档：错了代价低、能撤回的（实现细节、命名、默认值、顺序、几种做法挑一种、文档和界面文案、只读调研范围、"
     "理解歧义）一律按推荐直接做，不要为了求稳发 kind=\"other\" 的问题卡。"
     + LOW_TIER_TAIL + "能自己查清的先查；做到一半才冒出必问项时，先把不依赖答案的做完再合并一次问。",
@@ -349,8 +350,11 @@ SECOND_LOOK_RULE = (
     "- 需要换一家模型做或审时：带了“请别的话题帮忙”的用 collab_ask 问别家模型话题；带了“要本专项负责人办的事”的写 ask_lead 请本专项负责人另开只读话题；"
     "带了“要管家办的事”的写 ask_butler 请管家另开只读话题；都没带就在结论里写明建议换哪家看什么。"
 )
-# How a question names its kind: ``covey checkpoint help ask`` says it (core/checkpoint_cli.py), the rules no longer do.
-KIND_RULE = f'每题可加 "kind"（{"、".join(ask_kinds.QUESTION_KINDS)}），不填按题面判，命中{ASK_SHORT}自动按高危算。'
+# How a question names its kind: ``covey checkpoint help ask`` says it (core/checkpoint_cli.py). The rules name only
+# ``decision``, the second tier's (ASK_TIERS), which core/question_gate.py never sends back for being small.
+KIND_RULE = (f'每题可加 "kind"（{"、".join(ask_kinds.QUESTION_KINDS)}），不填按题面判，命中{ASK_SHORT}自动按高危算。'
+             '错了代价高、开工前要拍板的路线写 decision；能撤回的小事本不该问，写 other 的命名、默认值、顺序、文案这类单选'
+             '会先退回一次，让你按推荐直接做。')
 # What a project's topic is told of its authorization at the head of its handoff (app/butler/butler_handoff.py lead_note):
 # the Bridge knows whether the hand-on carries the owner's approval (app/project/project_approvals.py line), so it says which,
 # and the model no longer works out "none" from not seeing one. When to ask and the five kinds are the contract's (ASK_TIERS).
@@ -385,7 +389,7 @@ CHECKPOINT_RULES = "\n".join((
 BUTLER_CHECKPOINT_RULE = "\n".join((
     "这是管家的检查点约定（只在要用户做决定，或需要记录 memory / memory_used 时才写，其余直接回答和派活的轮不用写）：",
     '- 要用户决定时，把完整 JSON 写入“本任务检查点文件”：{"requires_user":true,"question":"摘要",'
-    '"questions":[{"id":"唯一标识","header":"短标题","question":"完整问题","kind":"other","options":[{"label":"选项（推荐）","description":"不选的代价"}]}]}；'
+    '"questions":[{"id":"唯一标识","header":"短标题","question":"完整问题","kind":"decision","options":[{"label":"选项（推荐）","description":"不选的代价"}]}]}；'
     "多选加 \"multiple\":true，自由回答省 options，缺背景加 \"context\"。",
     f"- 什么时候问：{ASK_KINDS}和用户明说要他定的照常问；"
     "能自己查清或可撤回的细节按推荐直接办，不发 kind=\"other\" 的问题卡；确实要问的合并成一张卡（最多 4 题）。",

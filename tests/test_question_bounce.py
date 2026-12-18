@@ -16,7 +16,7 @@ from support import make_job
 from support.world import UnifiedCase
 from covey.app.turns import question_bounce
 from covey.app.turns.question_bounce import HeldReplies
-from covey.core import night_auto_advance, question_gate
+from covey.core import checkpoint, night_auto_advance, question_gate
 from covey.core.harness import RunCallbacks, RunResult
 from covey.core.reply_state import START_GENERATION, ReplyError, ReplyState
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
@@ -72,19 +72,40 @@ class GateTest(unittest.TestCase):
                                                         "options": options}]))
         self.assertIsNone(question_gate.check([{"id": "q1", "kind": "other", "question": "叫什么名字？"}]))
 
-    def test_a_card_with_any_high_risk_question_or_one_the_owner_decides_goes_as_it_is(self):
+    def test_a_high_risk_question_or_one_the_owner_decides_goes_as_it_is_and_a_choice_beside_it_is_still_looked_at(self):
+        """Each question on its own: the owner's goes as it is whatever it says, and no longer lets a small choice asked
+        on the same card through with it."""
         bare = choice("A（推荐）", "")
-        for other in ({**bare, "id": "q2", "kind": "deploy"},
+        costed = choice("A（推荐）", "不选就要多等一天")
+        for owner in ({**bare, "id": "q2", "kind": "deploy"},
                       {**bare, "id": "q2", "question": "改完要不要部署到本机？"},
                       {**bare, "id": "q2", "kind": "owner_asked"},
                       {**bare, "id": "q2", "options": [{"label": "同意（推荐）", "grants_approval": True}]}):
-            with self.subTest(other=other):
-                self.assertIsNone(question_gate.check([bare, other]))
+            with self.subTest(owner=owner):
+                self.assertIsNone(question_gate.check([owner]))
+                self.assertIsNone(question_gate.check([costed, owner]))
+                bounce = question_gate.check([bare, owner])
+                self.assertEqual((bounce.reasons, bounce.labels), ((question_gate.COST,), ("A",)))
 
     def test_a_blocked_question_and_a_multiple_choice_are_not_looked_at(self):
         self.assertIsNone(question_gate.check([choice("A（推荐）", "", kind="blocked")]))
         self.assertIsNone(question_gate.check([choice("A（推荐）", "", multiple=True)]))
         self.assertIsNone(question_gate.check([choice("A（推荐）", "", multiSelect=True)]))
+
+    def test_a_plan_is_still_the_whole_cards_matter_and_a_card_with_the_owners_question_is_not_sent_back_for_one(self):
+        deploy = {**choice("部署（推荐）", "不部署就用不上"), "id": "q2", "kind": "deploy"}
+        card = [choice("A（推荐）", "不选就要多等一天"), deploy]
+        self.assertIsNone(question_gate.check(card, reply="先问两句。", request="给我出个改造方案", first_turn=True))
+
+    def test_a_decision_is_looked_at_for_its_cost_as_before_and_a_question_of_no_kind_too(self):
+        """The second tier's choices were ``other`` until ``decision`` was split from it: a recommended option without its
+        cost still goes back once, and so does one of a question that declares no kind (a Harness's own form)."""
+        for kind in ("decision", None):
+            with self.subTest(kind=kind):
+                question = choice("先做 A（推荐）", "先做 A", kind=kind)
+                bounce = question_gate.check([question])
+                self.assertEqual((bounce.reasons, bounce.labels, bounce.small), ((question_gate.COST,), ("先做 A",), ()))
+                self.assertIsNone(question_gate.check([choice("先做 A（推荐）", "不选就要多等一天", kind=kind)]))
 
     def test_a_new_sessions_card_about_a_plan_not_given_goes_back_and_a_resumed_one_does_not(self):
         card = [choice("A（推荐）", "不选就要多等一天")]
@@ -126,6 +147,113 @@ class GateTest(unittest.TestCase):
         self.assertNotIn("回复不用重写", plan.prompt(question_gate.NATIVE))
         self.assertIn("回复不用重写", question_gate.Bounce((question_gate.COST,), ("A",)).prompt(question_gate.NATIVE))
         self.assertIn("错了代价高的路线", plan.prompt())
+
+
+def small(header, question, label="甲（推荐）", description="不选的话要返工一次", **extra):
+    """A single choice the turn declared ``other`` with one recommended option that says its cost."""
+    return {"id": "q1", "header": header, "question": question, "kind": "other",
+            "options": [{"label": label, "description": description}, {"label": "乙", "description": "要多改两处"}],
+            **extra}
+
+
+SMALL_ONES = (("命名", "新函数叫 load_rows 还是 read_rows？"), ("默认值", "超时默认 30 秒还是 60 秒？"),
+              ("顺序", "列表按时间还是按名称排序？"), ("文案", "空状态的提示语用哪句？"), ("注释", "这段注释用中文还是英文写？"),
+              ("写法", "这个判断用 early return 的写法还是嵌套 if？"), ("做法", "两种做法挑一种：先拆函数还是先补测试？"),
+              ("naming", "Use snake_case naming for the flag?"))
+
+
+class SmallTest(unittest.TestCase):
+    """A small, undoable choice declared ``other`` goes back once to be done as recommended (``SMALL``), whatever its
+    description says; the owner's questions, the second tier, open questions and what 托管 takes are never touched."""
+
+    def test_a_small_choice_goes_back_to_be_done_as_recommended_even_with_its_cost_written(self):
+        for header, question in SMALL_ONES:
+            with self.subTest(question=question):
+                self.assertEqual(question_gate.small_choice(small(header, question)), "甲")
+                bounce = question_gate.check([small(header, question)])
+                self.assertEqual((bounce.reasons, bounce.small, bounce.labels), ((question_gate.SMALL,), ("甲",), ()))
+
+    def test_a_small_choice_without_its_cost_is_told_once_to_be_done_not_to_add_one(self):
+        bounce = question_gate.check([small("命名", "新函数叫什么？", description="")])
+        self.assertEqual((bounce.reasons, bounce.small, bounce.labels), ((question_gate.SMALL,), ("甲",), ()))
+        self.assertNotIn("没写不选它的代价", bounce.prompt())
+
+    def test_a_small_choice_beside_a_high_risk_question_goes_back_and_the_high_risk_one_stays_as_it_is(self):
+        deploy = {"id": "q2", "header": "部署", "question": "改完部署到本机吗？", "kind": "deploy",
+                  "options": [{"label": "部署（推荐）", "description": "不部署就用不上"}, {"label": "先不部署"}]}
+        bounce = question_gate.check([small("命名", "新函数叫 load_rows 还是 read_rows？"), deploy])
+        self.assertEqual((bounce.reasons, bounce.small), ((question_gate.SMALL,), ("甲",)))
+        self.assertEqual(question_gate.small_choice(deploy), "")
+
+    def test_what_is_not_a_small_choice_goes_as_it_is(self):
+        named = ("命名", "新函数叫 load_rows 还是 read_rows？")
+        no_kind = small(*named)
+        no_kind.pop("kind")
+        cases = {
+            "没写 kind": no_kind,
+            "二档 decision": small(*named, kind="decision"),
+            "用户明说要他定": small(*named, kind="owner_asked"),
+            "卡住才问": small(*named, kind="blocked"),
+            "多选": small(*named, multiple=True),
+            "multiSelect": small(*named, multiSelect=True),
+            "没有推荐项": small(*named, label="甲"),
+            "两个推荐项": {**small(*named), "options": [{"label": "甲（推荐）"}, {"label": "乙", "recommended": True}]},
+            "开放澄清": {"id": "q1", "header": "命名", "question": "新函数叫什么？", "kind": "other"},
+            "托管会自己推进": small(*named, night_auto=True),
+            "要密钥": small(*named, isSecret=True),
+            "样张": {**small(*named), "options": [{"label": "甲（推荐）", "description": "不选要返工", "sample": {"kind": "card"}},
+                                                {"label": "乙"}]},
+            "门禁词": small("命名", "登录页的按钮叫什么？"),
+            "五类的词": small("命名", "发版的 tag 叫什么？"),
+            "授权字段": {**small(*named), "options": [{"label": "甲（推荐）", "grants_approval": True}, {"label": "乙"}]},
+            "二档的事": small("默认值", "实验默认跑几组参数？"),
+            "别人要接着用的接口": small("命名", "公开接口的字段改叫什么？"),
+            "存在盘上的格式": small("格式", "存储格式里的时间字段用哪种写法？"),
+            "外观": small("顺序", "卡片按钮的颜色和顺序用哪版？"),
+            "合入的先后": small("顺序", "文档先补还是先合？"),
+            "要不要写文档": small("文档", "要不要给这个模块补一份设计文档？"),
+            "不是小事的题面": small("做法", "按哪种做？"),
+        }
+        for why, question in cases.items():
+            with self.subTest(why=why):
+                self.assertEqual(question_gate.small_choice(question), "")
+                bounce = question_gate.check([question])
+                self.assertTrue(bounce is None or question_gate.SMALL not in bounce.reasons, bounce)
+
+    def test_only_its_header_and_text_say_what_it_asks(self):
+        quiet = small("做法", "按哪种做？", label="默认命名（推荐）", description="不选要改文档和注释")
+        self.assertEqual(question_gate.small_choice(quiet), "")
+        self.assertIsNone(question_gate.check([quiet]))
+
+    def test_the_prompt_says_to_do_it_say_how_to_change_it_back_and_how_to_keep_one_that_is_the_owners(self):
+        bounce = question_gate.Bounce((question_gate.SMALL,), small=("load_rows",))
+        for to in (question_gate.CHECKPOINT, question_gate.LEAD, question_gate.NATIVE):
+            with self.subTest(to=to):
+                text = bounce.prompt(to)
+                self.assertTrue(text.startswith("[Bridge 退回问题卡]"))
+                for words in ("“load_rows”", "能撤回的小事", "直接按推荐做", "从问题里拿掉", "选了哪个、怎么改回", "decision"):
+                    self.assertIn(words, text)
+        self.assertIn("requires_user 写成 false", bounce.prompt())
+        self.assertIn("题都拿掉了就不用再调", bounce.prompt(question_gate.LEAD))
+        self.assertNotIn("requires_user", question_gate.Bounce((question_gate.COST,), ("A",)).prompt())
+        self.assertEqual(bounce.note, "问题卡先退回补齐一次（能撤回的小事按推荐直接做），还要问的补好再发给你")
+
+    def test_all_three_reasons_come_in_one_bounce_in_their_order(self):
+        card = [small("命名", "新函数叫什么？"), {**choice("A（推荐）", ""), "id": "q2"}]
+        bounce = question_gate.check(card, reply="先问两句。", request="给我出个改造方案", first_turn=True)
+        self.assertEqual(bounce.reasons, (question_gate.PLAN, question_gate.SMALL, question_gate.COST))
+        self.assertEqual((bounce.small, bounce.labels), (("甲",), ("A",)))
+        text = bounce.prompt()
+        self.assertLess(text.index("先在回复里写出方案"), text.index("能撤回的小事："))
+        self.assertLess(text.index("能撤回的小事："), text.index("没写不选它的代价"))
+        self.assertEqual(bounce.note, "问题卡先退回补齐一次（没给方案、能撤回的小事按推荐直接做、推荐项没写不选的代价），"
+                                      "还要问的补好再发给你")
+
+    def test_more_small_choices_than_are_shown_are_counted(self):
+        card = [small("命名", f"第 {n} 个函数叫什么？", label=f"名{n}（推荐）") | {"id": f"q{n}"} for n in range(4)]
+        bounce = question_gate.check(card)
+        self.assertEqual(bounce.small, ("名0", "名1", "名2", "名3"))
+        self.assertIn("“名0”、“名1”、“名2”等 4 个", bounce.prompt())
 
 
 SID = "11111111-2222-4333-8444-555555555555"
@@ -264,6 +392,62 @@ class RunsTest(UnifiedCase):
         self.note.assert_called_once_with(self.ctx, self.job, question_bounce.NOTE_KEY, "问题卡先退回补齐一次（推荐项没写不选的代价），补好再发给你")
         self.left.assert_called_once()
         self.assertIs(self.left.call_args.args[2], result)
+
+    def test_a_small_choice_runs_the_turn_again_and_a_card_it_takes_away_is_never_asked(self):
+        self.ask([small("命名", "新函数叫 load_rows 还是 read_rows？", label="load_rows（推荐）")])
+        done = "改好了，新函数按推荐叫 load_rows；想换成 read_rows 说一声，改一处调用就回去。"
+
+        def did_it(request):
+            cp = json.loads(self.cp.read_text())
+            self.cp.write_text(json.dumps({**cp, "requires_user": False}, ensure_ascii=False))
+            return finished(done, "sid-1")
+
+        result, calls = self.run_with(did_it)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1].session_id, "sid-1")
+        for words in ("“load_rows”", "能撤回的小事", "选了哪个、怎么改回", "requires_user 写成 false"):
+            self.assertIn(words, calls[1].prompt)
+        self.assertEqual(result.text, done)
+        self.assertEqual(self.job.question_bounce, {"reasons": ["small"], "how": question_bounce.REPLACED})
+        self.note.assert_called_once_with(self.ctx, self.job, question_bounce.NOTE_KEY,
+                                          "问题卡先退回补齐一次（能撤回的小事按推荐直接做），还要问的补好再发给你")
+        self.assertFalse(checkpoint.needs_owner(json.loads(self.cp.read_text())))
+
+    def test_a_small_choice_the_turn_keeps_goes_to_the_owner_as_it_is_and_is_never_sent_back_twice(self):
+        card = [small("命名", "新函数叫 load_rows 还是 read_rows？")]
+        self.ask(card)
+        result, calls = self.run_with(lambda request: finished("这个名字牵扯到同事的脚本，还是请你定。", "sid-1"))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(self.job.question_bounce, {"reasons": ["small"], "how": question_bounce.REPLACED})
+        self.assertEqual(json.loads(self.cp.read_text())["questions"], card)
+        self.assertTrue(checkpoint.needs_owner(json.loads(self.cp.read_text())))
+        self.left.assert_called_once()
+        self.assertIs(self.left.call_args.args[2], result)
+        self.assertIsNone(question_bounce.due(self.runs, self.ctx, self.job, "sid-1", result))
+
+    def test_a_second_run_that_fails_leaves_the_small_choice_and_the_first_reply_for_the_owner(self):
+        card = [small("命名", "新函数叫 load_rows 还是 read_rows？")]
+        self.ask(card)
+
+        def half_done(request):
+            self.ask([])  # It took the card away, then failed before it wrote a reply.
+            return finished("出错了", "sid-1", error=True)
+
+        result, calls = self.run_with(half_done)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result.text, "改好了，有一处要你定。")
+        self.assertEqual(self.job.question_bounce["how"], question_bounce.KEPT)
+        self.assertEqual(json.loads(self.cp.read_text())["questions"], card)
+        self.left.assert_called_once()
+
+    def test_a_card_of_the_second_tier_or_of_no_kind_runs_once(self):
+        for kind in ("decision", None):
+            with self.subTest(kind=kind):
+                self.job.question_bounce = {}
+                self.ask([small("命名", "新函数叫 load_rows 还是 read_rows？", kind=kind)])
+                _, calls = self.run_with(lambda request: finished("不该有第二次", "sid-1"))
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(self.job.question_bounce, {})
 
     def test_a_second_run_that_fails_before_any_reply_leaves_the_first_reply(self):
         self.ask([choice("改成蓝色（推荐）", "")])

@@ -37,7 +37,8 @@ class NamesTest(unittest.TestCase):
         from covey.core import ask_kinds
 
         self.assertEqual(ask_kinds.QUESTION_KINDS,
-                         ("deploy", "delete", "spend", "send", "occupy", "owner_asked", "blocked", "other"))
+                         ("deploy", "delete", "spend", "send", "occupy", "owner_asked", "blocked", "decision", "other"))
+        self.assertEqual((ask_kinds.DECISION, ask_kinds.OTHER, ask_kinds.BLOCKED), ("decision", "other", "blocked"))
         self.assertEqual(ask_kinds.HIGH_RISK, {"deploy", "delete", "spend", "send", "occupy"})
         self.assertEqual(ask_kinds.MUST_OWNER, {"deploy", "delete", "spend", "send", "occupy", "owner_asked"})
         self.assertEqual(set(ask_kinds.ORDER), ask_kinds.HIGH_RISK)
@@ -144,10 +145,26 @@ class QuestionKindTest(unittest.TestCase):
         self.assertEqual(question_kind({"question": "选哪个方案？", "kind": "owner_asked"}), "owner_asked")
         self.assertEqual(question_kind({"question": "选哪个方案？", "kind": " blocked "}), "blocked")
         self.assertEqual(question_kind({"question": "选哪个方案？", "kind": "deploy"}), "deploy")  # Declared up: kept.
+        self.assertEqual(question_kind({"question": "选哪个方案？", "kind": " Decision "}), "decision")
         for question in ({"question": "选哪个方案？"}, {"question": "选哪个方案？", "kind": "urgent"}, {"kind": 3}, {}, None, 7):
             with self.subTest(question=question):
                 self.assertEqual(question_kind(question), "other")
         self.assertEqual(question_kind("要不要强推？"), "delete")  # A question that is its text.
+
+    def test_the_second_tier_is_neither_the_owners_by_its_kind_nor_lowers_what_its_words_say(self):
+        """``decision`` (二档) was ``other`` before it was split off: like it, a lead may answer it with grounds and it may
+        be handed to the model to pick; and a deploy said in its words is still a deploy."""
+        from covey.core import ask_kinds
+
+        opts = [{"label": "A 方案（推荐）"}, {"label": "B 方案"}]
+        decision = {"id": "q1", "question": "实验先跑小规模还是直接全尺寸？", "kind": "decision", "options": opts}
+        self.assertEqual(ask_kinds.question_kind(decision), "decision")
+        self.assertNotIn("decision", ask_kinds.MUST_OWNER)
+        self.assertFalse(ask_kinds.is_high_risk(decision))
+        self.assertTrue(ask_kinds.delegatable([decision]))
+        raised = {**decision, "question": "要不要部署到生产环境？"}
+        self.assertEqual(ask_kinds.question_kind(raised), "deploy")
+        self.assertFalse(ask_kinds.delegatable([raised]))
 
     def test_declared_kind_is_case_insensitive_and_common_high_risk_wordings_refuse_delegation(self):
         from covey.core import ask_kinds

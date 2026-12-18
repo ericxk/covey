@@ -19,9 +19,9 @@ from covey.app.butler import butler_handoff, butler_tools
 from covey.app.project import project_approvals, project_tools
 from covey.app.answers import AnswerBy
 from covey.app.turns.runs import LEAD_RULE, Runs
-from covey.core import checkpoint, lead_only, project_checklist, projects
+from covey.core import checkpoint, lead_only, project_checklist, projects, question_gate
 from covey.core.harness import LEAD as HELD, TOOL_LIMIT
-from covey.core.jobs import checkpoint_file, upsert_job_record
+from covey.core.jobs import checkpoint_file, find_job_record, upsert_job_record
 from test_project_lead import CHAT, LEAD, PID, ToolsCase
 
 COMMIT = "abc1234def5678"
@@ -58,6 +58,32 @@ class AskToolTest(ToolsCase):
         self.assertEqual(cp["questions"][0]["deploy"]["commits"], [COMMIT])
         self.assertTrue(checkpoint.needs_owner(cp))
         self.assertEqual([row["whats"] for row in self.reload()["acted"]], [["ask"]])
+
+    def test_a_small_choice_goes_back_once_and_is_asked_when_the_lead_keeps_it(self):
+        """问题卡退回 (core/question_gate.py SMALL): a choice the lead declared ``other`` that only picks a name is to be done
+        as recommended; asked again in the same turn, it is written as it is."""
+        named = {"id": "name", "header": "命名", "question": "新指标叫 pass_rate 还是 success_rate？", "kind": "other",
+                 "options": [{"label": "pass_rate（推荐）", "description": "不选的话两处看板要跟着改"},
+                             {"label": "success_rate", "description": "要多改两处"}]}
+        first = self.tool("project_ask", questions=[named])
+        self.assertFalse(first["ok"], first)
+        for words in ("没有记下问题", "“pass_rate”", "能撤回的小事", "选了哪个、怎么改回", "题都拿掉了就不用再调", "project_ask"):
+            self.assertIn(words, first["text"])
+        self.assertNotIn("检查点", first["text"])
+        self.assertFalse(self.checkpoint().get("requires_user"))
+        self.assertEqual(find_job_record(self.state, "lead-job")[question_gate.FIELD], {"reasons": ["small"], "how": "refused"})
+        again = self.tool("project_ask", questions=[named])
+        self.assertTrue(again["ok"], again)
+        self.assertEqual([q["id"] for q in self.checkpoint()["questions"]], ["name"])
+
+    def test_a_decision_and_a_question_of_the_five_are_asked_at_once(self):
+        decision = {"id": "plan", "header": "命名", "question": "新指标叫 pass_rate 还是 success_rate？", "kind": "decision",
+                    "options": [{"label": "pass_rate（推荐）", "description": "不选的话两处看板要跟着改"},
+                                {"label": "success_rate", "description": "要多改两处"}]}
+        answer = self.tool("project_ask", questions=[decision, deploy_question()])
+        self.assertTrue(answer["ok"], answer)
+        self.assertEqual([q["id"] for q in self.checkpoint()["questions"]], ["plan", "dep"])
+        self.assertNotIn(question_gate.FIELD, find_job_record(self.state, "lead-job") or {})
 
     def test_a_second_call_and_the_leads_older_pending_questions_are_taken_in_and_five_are_refused(self):
         self.put_question(question_record("old1", questions=[{"id": "scope", "question": "范围要不要包括 2023 年？",

@@ -111,15 +111,22 @@ def _card(questions) -> tuple[list, list]:
     would send back or ignore: a small choice whose recommended option says no cost (core/question_gate.py, which
     app/turns/question_bounce.py runs on the same shaped card); a ``night_auto`` the 托管 would not take
     (core/night_auto_advance.py refusal: each question marked, a blocked one only alone on its card). A single choice
-    without exactly one recommended option first is a note."""
+    without exactly one recommended option first is a note, and so is a small, undoable one the turn should have done as
+    recommended (core/question_gate.py ``small_choice``): only a note, so a turn that means to ask it still can (with its
+    cost, as any low-risk choice), and the turn's end sends the card back for it once."""
     errors = card_errors(questions)
     if errors:
         return errors, []
     shaped = normalize_questions(questions, "")  # card_errors let through only questions it keeps, so none is dropped.
     notes = []
     bounce = question_gate.check(shaped)
-    if bounce is not None:
-        shown = "、".join(f"“{label}”" for label in bounce.labels)
+    # A small choice goes back at the turn's end to be taken off the card, not for its cost; written here without one it
+    # is refused all the same, as it always was, so one the turn still keeps says what not taking it costs.
+    costs = (*(bounce.labels if bounce else ()),
+             *(label for question in shaped if question_gate.small_choice(question)
+               for label in (question_gate.missing_cost(question),) if label))
+    if costs:
+        shown = "、".join(f"“{label}”" for label in costs)
         errors.append(f"推荐项{shown}的 description 没写不选它的代价：补一句不选它会怎样；能撤回的小事直接按推荐做，从问题里拿掉")
     flags = [question.get(night_auto_advance.FLAG) for question in shaped]
     marked = [index for index, flag in enumerate(flags, 1) if flag is True]
@@ -134,6 +141,9 @@ def _card(questions) -> tuple[list, list]:
                    else night_auto_advance.question_refusal(question, blocked))
             if why:
                 errors.append(f"第 {index} 题标了 night_auto，但{why}，不会自动推进：改好或去掉 night_auto")
+        if question_gate.small_choice(question):
+            notes.append(f"第 {index} 题是能撤回的小事：直接按推荐做、从问题里拿掉，在最终回复里写一句选了哪个、怎么改回；"
+                         "留着的话这一轮结束时会先退回一次")
         options = question.get("options")
         if question.get("multiple") is True or not options:
             continue

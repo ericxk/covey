@@ -69,7 +69,9 @@ CEILINGS = {
     "assist.reply_polish": 1550,
     "assist.track_judge": 800,
     # Lines the code tells a turn once, when it applies.
-    "once.question_bounce": 900,
+    # 900 until a small choice declared other went back to be done as recommended (core/question_gate.py SMALL): its
+    # sentence beside the other two, and how a card left with no question is taken away. Only when a card goes back.
+    "once.question_bounce": 1150,
     "once.format_reminder": 400,
 }
 
@@ -90,9 +92,14 @@ def clean_covey_env():
 def texts() -> dict[str, str | tuple[str, ...]]:
     """The live text (or tuple of parts) of every non-tool CEILINGS entry, in a clean environment."""
     with clean_covey_env():
-        worst = question_gate.Bounce((question_gate.PLAN, question_gate.COST), ("一个写得很长的推荐选项标签",) * 4)
+        # A card has ASK_MAX questions at most, each either a small choice or one without its cost: every split of them.
+        label, most = "一个写得很长的推荐选项标签", 4
+        worst = [question_gate.Bounce((question_gate.PLAN, question_gate.SMALL, question_gate.COST), (label,) * (most - n),
+                                      (label,) * n) for n in range(1, most)]
+        worst += [question_gate.Bounce((question_gate.PLAN, question_gate.COST), (label,) * most),
+                  question_gate.Bounce((question_gate.PLAN, question_gate.SMALL), (), (label,) * most)]
         bounce = max(
-            (worst.prompt(to) for to in (question_gate.CHECKPOINT, question_gate.LEAD, question_gate.NATIVE)),
+            (one.prompt(to) for one in worst for to in (question_gate.CHECKPOINT, question_gate.LEAD, question_gate.NATIVE)),
             key=lambda text: len(text.encode("utf-8")),
         )
         return {

@@ -18,8 +18,14 @@ is of one of them, and the kind of a checkpoint question with the rule that a de
 - ``classify``: the first of the five a text's words say, '' for none, checked in app/questions/question_dedup.py's order (``ORDER``:
   deleting first). ``words_in``: each word or pattern of the five a text holds, as it is written there, with its kind.
 - ``question_kind``: a question's kind (``QUESTION_KINDS``). Its words go first: when they say one of the five, that is
-  the kind whatever the question declares (``blocked``, ``other``, ``owner_asked``); only otherwise does a declared kind
-  count. A declared kind may raise a question to the owner's, never lower it.
+  the kind whatever the question declares (``blocked``, ``decision``, ``other``, ``owner_asked``); only otherwise does a
+  declared kind count. A declared kind may raise a question to the owner's, never lower it.
+- The rest of the rules' three tiers (core/checkpoint.py ASK_TIERS) apart: ``decision`` is the second, a choice that costs
+  much when wrong and can be thought through before work starts (资源规模、实验设计、耗时一天以上的路线、找谁、对外呈现);
+  ``other`` is the third, a small thing that can be undone and should not be asked at all. core/question_gate.py sends a
+  single choice declared ``other`` that only picks among such small things back once, to be done as recommended; a
+  ``decision`` goes as it is. A question that declares neither is not taken for either: its kind is ``other`` (the
+  gates that looked at ``other`` before still do), but nothing is sent back for being small.
 
 Read by core/checkpoint.py (the names), core/project_gates.py (the gate's words), app/questions/question_dedup.py (its five classes).
 Standard library only: a core module the project's records and an extension's isolated interpreter may import.
@@ -231,10 +237,11 @@ SHORT = "、".join(kind.short for kind in KINDS)
 LONG = "、".join(kind.long for kind in KINDS)
 BY_KEY = {kind.key: kind for kind in KINDS}
 ORDER = ("delete", "deploy", "spend", "send", "occupy")  # Which one a text saying several is of: app/questions/question_dedup.py's order.
-QUESTION_KINDS = ("deploy", "delete", "spend", "send", "occupy", "owner_asked", "blocked", "other")
+QUESTION_KINDS = ("deploy", "delete", "spend", "send", "occupy", "owner_asked", "blocked", "decision", "other")
 HIGH_RISK = frozenset({"deploy", "delete", "spend", "send", "occupy"})
 MUST_OWNER = HIGH_RISK | frozenset({"owner_asked"})
-OTHER = "other"
+OTHER = "other"  # The third tier: small and undoable, done as recommended rather than asked.
+DECISION = "decision"  # The second tier: costly when wrong, asked once before work starts; never sent back for being small.
 BLOCKED = "blocked"  # Stuck without the owner's word: 托管's 信任 level may pick for it (core/night_auto_advance.py).
 # Explicit single-token kind aliases accepted by declared() without misclassifying compound snake_case names like release_notes.
 _DECLARED_ALIASES = {
