@@ -158,17 +158,39 @@ def listed_tools(server, env, timeout=LIST_SECONDS) -> list:
               "params": {"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "covey", "version": "1"}}},
              {"jsonrpc": "2.0", "method": "notifications/initialized"},
              {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}]
+    payload = "".join(json.dumps(line) + "\n" for line in lines)
     started = time.monotonic()
+    proc = None
     try:
-        done = subprocess.run([server["command"], *(server.get("args") or ())],
-                              input="".join(json.dumps(line) + "\n" for line in lines),
-                              env={**env, **(server.get("env") or {})}, capture_output=True, text=True,
-                              timeout=timeout, start_new_session=True, check=False)
+        proc = subprocess.Popen(
+            [server["command"], *(server.get("args") or ())],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**env, **(server.get("env") or {})}, text=True, start_new_session=True,
+        )
+        stdout, stderr = proc.communicate(input=payload, timeout=timeout)
     except subprocess.TimeoutExpired as exc:
+        if proc is not None:
+            mcp_tap.terminate_process_group(proc, eof_grace=0.0, term_grace=mcp_tap.TERM_GRACE_SECONDS + 0.5)
+            try:
+                proc.communicate(timeout=1.0)
+            except (subprocess.TimeoutExpired, OSError, ValueError):
+                pass
         raise Unlisted(f"no answer in {timeout} s") from exc
     except (OSError, subprocess.SubprocessError, KeyError, TypeError) as exc:
+        if proc is not None:
+            mcp_tap.terminate_process_group(proc, eof_grace=0.0, term_grace=0.5)
         raise Unlisted(f"not started after {time.monotonic() - started:.1f} s: {type(exc).__name__}: {exc}") from exc
-    for row in done.stdout.splitlines():
+    finally:
+        if proc is not None:
+            if proc.poll() is not None:
+                mcp_tap.terminate_process_group(proc, eof_grace=0.0, term_grace=0.5)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None and not stream.closed:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+    for row in stdout.splitlines():
         try:
             answer = json.loads(row)
         except ValueError:
@@ -176,8 +198,8 @@ def listed_tools(server, env, timeout=LIST_SECONDS) -> list:
         if isinstance(answer, dict) and answer.get("id") == 2:
             tools = (answer.get("result") or {}).get("tools") or []
             return [tool for tool in tools if isinstance(tool, dict) and isinstance(tool.get("name"), str)]
-    first = next((line.strip() for line in str(done.stderr or "").splitlines() if line.strip()), "")
-    raise Unlisted(f"ended after {time.monotonic() - started:.1f} s, exit code {done.returncode}, no tools/list answer"
+    first = next((line.strip() for line in str(stderr or "").splitlines() if line.strip()), "")
+    raise Unlisted(f"ended after {time.monotonic() - started:.1f} s, exit code {proc.returncode}, no tools/list answer"
                    + (f"; stderr: {cut(first, 200)}" if first else ""))
 
 

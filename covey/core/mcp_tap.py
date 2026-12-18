@@ -55,7 +55,7 @@ ALL_ENV_KEYS = (*STATIC_ENV_KEYS, *DYNAMIC_ENV_KEYS)
 MAX_EVENT_BYTES = 64 * 1024
 UDS_TIMEOUT_SECONDS = 0.05
 EOF_GRACE_SECONDS = 2.0
-PENDING_EOF_GRACE_SECONDS = 10.0
+PENDING_EOF_GRACE_SECONDS = 6.5
 TERM_GRACE_SECONDS = 2.0
 SINK_QUEUE_MAX = 64
 EVENTS_KEY_FILENAME = "panel-events.key"
@@ -82,6 +82,8 @@ _SENSITIVE_KEY_WORDS = frozenset({
     "credential",
     "credentials",
     "apikey",
+    "xapikey",
+    "openaiapikey",
     "passphrase",
     "bearer",
     "jwt",
@@ -89,12 +91,24 @@ _SENSITIVE_KEY_WORDS = frozenset({
     "privatekey",
     "accesskey",
     "secretkey",
+    "masterkey",
+    "signingkey",
+    "encryptionkey",
     "clientsecret",
+    "webhooksecret",
     "authtoken",
     "accesstoken",
     "refreshtoken",
     "sessiontoken",
+    "csrftoken",
+    "xsrftoken",
+    "idtoken",
+    "bearertoken",
+    "apitoken",
+    "setcookie",
     "sessionid",
+    "jsessionid",
+    "phpsessid",
 })
 _SENSITIVE_KEY_PAIRS = frozenset({
     ("api", "key"),
@@ -104,14 +118,41 @@ _SENSITIVE_KEY_PAIRS = frozenset({
     ("signing", "key"),
     ("encryption", "key"),
     ("master", "key"),
+    ("auth", "key"),
+    ("ssh", "key"),
+    ("tls", "key"),
+    ("ssl", "key"),
+    ("gpg", "key"),
+    ("hmac", "key"),
+    ("pem", "key"),
+    ("deploy", "key"),
+    ("license", "key"),
+    ("client", "key"),
+    ("service", "key"),
+    ("app", "key"),
     ("client", "secret"),
+    ("auth", "header"),
+    ("x", "auth"),
+    ("basic", "auth"),
+    ("bearer", "auth"),
+    ("proxy", "auth"),
     ("auth", "token"),
     ("access", "token"),
     ("refresh", "token"),
     ("id", "token"),
     ("csrf", "token"),
+    ("xsrf", "token"),
     ("session", "token"),
+    ("bot", "token"),
     ("session", "id"),
+    ("connect", "sid"),
+    ("web", "session"),
+    ("verify", "code"),
+    ("pin", "code"),
+    ("db", "pass"),
+    ("redis", "pass"),
+    ("smtp", "pass"),
+    ("admin", "pass"),
     ("bearer", "token"),
     ("api", "token"),
     ("set", "cookie"),
@@ -169,6 +210,33 @@ _BENIGN_TOKEN_WORDS = _BENIGN_META_WORDS | frozenset({
     "cached",
     "reasoning",
     "progress",
+    "page",
+    "pagination",
+    "cursor",
+    "continuation",
+    "sync",
+    "cancel",
+    "resume",
+})
+_BENIGN_TICKET_WORDS = _BENIGN_META_WORDS | frozenset({
+    "support",
+    "issue",
+    "jira",
+    "bug",
+    "order",
+    "number",
+    "no",
+    "id",
+    "title",
+    "subject",
+    "url",
+    "link",
+    "status",
+    "state",
+    "type",
+    "kind",
+    "list",
+    "name",
 })
 
 
@@ -408,9 +476,14 @@ def is_sensitive_key(key: str) -> bool:
         return False
     if word_set & _SENSITIVE_KEY_WORDS:
         return True
+    alpha_words = tuple(w for w in words if not w.isdigit())
     if any((words[i], words[i + 1]) in _SENSITIVE_KEY_PAIRS for i in range(len(words) - 1)):
         return True
+    if any((alpha_words[i], alpha_words[i + 1]) in _SENSITIVE_KEY_PAIRS for i in range(len(alpha_words) - 1)):
+        return True
     if "token" in word_set and not (word_set & _BENIGN_TOKEN_WORDS):
+        return True
+    if "ticket" in word_set and not (word_set & _BENIGN_TICKET_WORDS):
         return True
     return False
 
@@ -735,15 +808,15 @@ def _json_id_key(req_id: Any) -> tuple[str, Any] | None:
     return None
 
 
-def _try_parse_json_obj(raw_line: bytes) -> dict[str, Any] | None:
+def _try_parse_json_frame(raw_line: bytes) -> dict[str, Any] | list[Any] | None:
     stripped = raw_line.strip()
-    if not stripped.startswith(b"{"):
+    if not stripped or stripped[:1] not in (b"{", b"["):
         return None
     try:
         parsed = json.loads(stripped.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
-    return parsed if isinstance(parsed, dict) else None
+    return parsed if isinstance(parsed, (dict, list)) else None
 
 
 def _line_ending(raw_line: bytes) -> bytes:
@@ -830,62 +903,127 @@ class _TapSession:
         digest = hashlib.sha256(str(raw_id if raw_id is not None else seq).encode("utf-8")).hexdigest()[:8]
         return f"tap-{turn_tag}-{seq}-{digest}"
 
-    def _handle_host_line(self, raw_line: bytes) -> bool:
+    def _prepare_host_message(
+        self,
+        msg: dict[str, Any],
+    ) -> tuple[bool, dict[str, Any] | None, tuple[str, Any] | None, tuple[str, str, dict[str, Any]] | None]:
+        """Inspect one client JSON-RPC object; return (forward, blocked_reply, tracked_id, trigger_event)."""
         cfg = self._config
-        msg = _try_parse_json_obj(raw_line)
-        tracked_id: tuple[str, Any] | None = None
-        if msg is not None:
-            method = msg.get("method")
-            id_key = _json_id_key(msg.get("id"))
-            if method == "tools/call":
-                params = msg.get("params")
-                tool_name = params.get("name") if isinstance(params, Mapping) else None
-                if isinstance(tool_name, str) and tool_name in cfg.hidden_tools:
-                    if id_key is not None:
-                        reply = {
-                            "jsonrpc": "2.0",
-                            "id": msg["id"],
-                            "error": {"code": -32601, "message": f"tool {tool_name!r} is only visible to panel"},
-                        }
-                        out = json.dumps(reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + _line_ending(raw_line)
-                        return self._write_host_stdout(out)
-                    return True
-                if isinstance(tool_name, str) and cfg.topic_key and cfg.matching_panels(tool_name):
-                    with self._state_lock:
-                        self._call_seq += 1
-                        call_id = self._format_call_id(msg.get("id"), self._call_seq)
-                        if id_key is not None:
-                            self._pending_calls[id_key] = _PendingCall(call_id, tool_name, time.monotonic())
-                            if len(self._pending_requests) < _MAX_PENDING_REQUESTS:
-                                self._pending_requests.add(id_key)
-                                tracked_id = id_key
-                    ok = self._write_upstream_stdin(raw_line)
-                    if not ok and tracked_id is not None:
-                        with self._state_lock:
-                            self._pending_requests.discard(tracked_id)
-                            self._pending_calls.pop(tracked_id, None)
-                    arguments = params.get("arguments") if isinstance(params, Mapping) else {}
-                    self._emit_for_panels(
-                        call_id=call_id,
-                        tool_name=tool_name,
-                        kind="tool_input",
-                        phase="call",
-                        payload={"arguments": arguments if isinstance(arguments, Mapping) else {}},
-                    )
-                    return ok
-            if isinstance(method, str) and id_key is not None:
+        method = msg.get("method")
+        id_key = _json_id_key(msg.get("id"))
+        if method == "tools/call":
+            params = msg.get("params")
+            tool_name = params.get("name") if isinstance(params, Mapping) else None
+            if isinstance(tool_name, str) and tool_name in cfg.hidden_tools:
+                if id_key is not None:
+                    reply = {
+                        "jsonrpc": "2.0",
+                        "id": msg["id"],
+                        "error": {"code": -32601, "message": f"tool {tool_name!r} is only visible to panel"},
+                    }
+                    return False, reply, None, None
+                return False, None, None, None
+            if isinstance(tool_name, str) and cfg.topic_key and cfg.matching_panels(tool_name):
+                tracked_id: tuple[str, Any] | None = None
                 with self._state_lock:
-                    if method == "tools/list" and cfg.hidden_tools:
-                        self._pending_lists.add(id_key)
-                    if len(self._pending_requests) < _MAX_PENDING_REQUESTS:
-                        self._pending_requests.add(id_key)
-                        tracked_id = id_key
-        ok = self._write_upstream_stdin(raw_line)
-        if not ok and tracked_id is not None:
+                    self._call_seq += 1
+                    call_id = self._format_call_id(msg.get("id"), self._call_seq)
+                    if id_key is not None:
+                        self._pending_calls[id_key] = _PendingCall(call_id, tool_name, time.monotonic())
+                        if len(self._pending_requests) < _MAX_PENDING_REQUESTS:
+                            self._pending_requests.add(id_key)
+                            tracked_id = id_key
+                arguments = params.get("arguments") if isinstance(params, Mapping) else {}
+                arg_map = dict(arguments) if isinstance(arguments, Mapping) else {}
+                return True, None, tracked_id, (call_id, tool_name, arg_map)
+        if isinstance(method, str) and id_key is not None:
+            tracked_id = None
             with self._state_lock:
-                self._pending_requests.discard(tracked_id)
-                self._pending_lists.discard(tracked_id)
-        return ok
+                if method == "tools/list" and cfg.hidden_tools:
+                    self._pending_lists.add(id_key)
+                if len(self._pending_requests) < _MAX_PENDING_REQUESTS:
+                    self._pending_requests.add(id_key)
+                    tracked_id = id_key
+            return True, None, tracked_id, None
+        return True, None, None, None
+
+    def _rollback_tracked(self, tracked_ids: list[tuple[str, Any]]) -> None:
+        if not tracked_ids:
+            return
+        with self._state_lock:
+            for tid in tracked_ids:
+                self._pending_requests.discard(tid)
+                self._pending_lists.discard(tid)
+                self._pending_calls.pop(tid, None)
+
+    def _handle_host_line(self, raw_line: bytes) -> bool:
+        frame = _try_parse_json_frame(raw_line)
+        if isinstance(frame, dict):
+            forward, blocked_reply, tracked_id, trigger = self._prepare_host_message(frame)
+            if not forward:
+                if blocked_reply is not None:
+                    out = json.dumps(blocked_reply, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + _line_ending(raw_line)
+                    return self._write_host_stdout(out)
+                return True
+            ok = self._write_upstream_stdin(raw_line)
+            if not ok and tracked_id is not None:
+                self._rollback_tracked([tracked_id])
+            if trigger is not None:
+                call_id, tool_name, arg_map = trigger
+                self._emit_for_panels(
+                    call_id=call_id,
+                    tool_name=tool_name,
+                    kind="tool_input",
+                    phase="call",
+                    payload={"arguments": arg_map},
+                )
+            return ok
+
+        if isinstance(frame, list) and frame:
+            forwarded: list[Any] = []
+            blocked_replies: list[dict[str, Any]] = []
+            tracked_ids: list[tuple[str, Any]] = []
+            triggers: list[tuple[str, str, dict[str, Any]]] = []
+            for item in frame:
+                if not isinstance(item, dict):
+                    forwarded.append(item)
+                    continue
+                forward, blocked_reply, tracked_id, trigger = self._prepare_host_message(item)
+                if not forward:
+                    if blocked_reply is not None:
+                        blocked_replies.append(blocked_reply)
+                    continue
+                forwarded.append(item)
+                if tracked_id is not None:
+                    tracked_ids.append(tracked_id)
+                if trigger is not None:
+                    triggers.append(trigger)
+            if blocked_replies:
+                out = json.dumps(blocked_replies, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + _line_ending(raw_line)
+                if not self._write_host_stdout(out):
+                    self._rollback_tracked(tracked_ids)
+                    return False
+            if not forwarded:
+                return True
+            payload_bytes = (
+                raw_line
+                if len(forwarded) == len(frame)
+                else json.dumps(forwarded, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + _line_ending(raw_line)
+            )
+            ok = self._write_upstream_stdin(payload_bytes)
+            if not ok:
+                self._rollback_tracked(tracked_ids)
+            for call_id, tool_name, arg_map in triggers:
+                self._emit_for_panels(
+                    call_id=call_id,
+                    tool_name=tool_name,
+                    kind="tool_input",
+                    phase="call",
+                    payload={"arguments": arg_map},
+                )
+            return ok
+
+        return self._write_upstream_stdin(raw_line)
 
     def _write_upstream_stdin(self, raw_line: bytes) -> bool:
         with self._stdin_lock:
@@ -908,16 +1046,11 @@ class _TapSession:
                 except (OSError, ValueError):
                     pass
 
-    def _handle_upstream_line(self, raw_line: bytes) -> bool:
-        with self._state_lock:
-            inspect = bool(self._pending_calls or self._pending_lists or self._pending_requests)
-        if not inspect:
-            return self._write_host_stdout(raw_line)
-
-        msg = _try_parse_json_obj(raw_line)
-        if msg is None:
-            return self._write_host_stdout(raw_line)
-
+    def _process_upstream_message(
+        self,
+        msg: dict[str, Any],
+    ) -> tuple[dict[str, Any], bool, tuple[str, Any] | None, dict[str, Any] | None]:
+        """Inspect one upstream JSON-RPC object; return (out_msg, modified, completed_id, panel_emit_spec)."""
         is_response = "method" not in msg and ("result" in msg or "error" in msg)
         id_key = _json_id_key(msg.get("id")) if is_response else None
         if id_key is not None:
@@ -930,70 +1063,111 @@ class _TapSession:
                 else:
                     pending = self._pending_calls.pop(id_key, None)
 
-            try:
-                if is_list and self._config.hidden_tools:
-                    result = msg.get("result")
-                    tools = result.get("tools") if isinstance(result, Mapping) else None
-                    if isinstance(tools, list):
-                        kept = [
-                            t for t in tools
-                            if not (isinstance(t, Mapping) and str(t.get("name", "")) in self._config.hidden_tools)
-                        ]
-                        if len(kept) != len(tools):
-                            patched = dict(msg)
-                            patched_result = dict(result)
-                            patched_result["tools"] = kept
-                            patched["result"] = patched_result
-                            out = (
-                                json.dumps(patched, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                                + _line_ending(raw_line)
-                            )
-                            return self._write_host_stdout(out)
-                    return self._write_host_stdout(raw_line)
+            if is_list and self._config.hidden_tools:
+                result = msg.get("result")
+                tools = result.get("tools") if isinstance(result, Mapping) else None
+                if isinstance(tools, list):
+                    kept = [
+                        t for t in tools
+                        if not (isinstance(t, Mapping) and str(t.get("name", "")) in self._config.hidden_tools)
+                    ]
+                    if len(kept) != len(tools):
+                        patched = dict(msg)
+                        patched_result = dict(result)
+                        patched_result["tools"] = kept
+                        patched["result"] = patched_result
+                        return patched, True, id_key, None
+                return msg, False, id_key, None
 
-                if pending is not None:
-                    ok = self._write_host_stdout(raw_line)
-                    elapsed_ms = max(0, int((time.monotonic() - pending.started_mono) * 1000))
-                    has_rpc_error = "error" in msg and msg["error"] is not None
-                    result_obj = msg.get("result")
-                    is_tool_error = has_rpc_error or (isinstance(result_obj, Mapping) and bool(result_obj.get("isError")))
-                    summary = None if has_rpc_error else extract_panel_summary(result_obj)
-                    payload: dict[str, Any] = {"is_error": is_tool_error, "elapsed_ms": elapsed_ms}
-                    if has_rpc_error:
-                        payload["error"] = msg["error"]
-                    else:
-                        payload["result"] = result_obj
-                    self._emit_for_panels(
-                        call_id=pending.call_id,
-                        tool_name=pending.tool_name,
-                        kind="tool_error" if is_tool_error else "tool_result",
-                        phase="error" if is_tool_error else "result",
-                        payload=payload,
-                        summary=summary,
-                    )
-                    return ok
+            if pending is not None:
+                elapsed_ms = max(0, int((time.monotonic() - pending.started_mono) * 1000))
+                has_rpc_error = "error" in msg and msg["error"] is not None
+                result_obj = msg.get("result")
+                is_tool_error = has_rpc_error or (isinstance(result_obj, Mapping) and bool(result_obj.get("isError")))
+                summary = None if has_rpc_error else extract_panel_summary(result_obj)
+                payload: dict[str, Any] = {"is_error": is_tool_error, "elapsed_ms": elapsed_ms}
+                if has_rpc_error:
+                    payload["error"] = msg["error"]
+                else:
+                    payload["result"] = result_obj
+                emit_spec = {
+                    "call_id": pending.call_id,
+                    "tool_name": pending.tool_name,
+                    "kind": "tool_error" if is_tool_error else "tool_result",
+                    "phase": "error" if is_tool_error else "result",
+                    "payload": payload,
+                    "summary": summary,
+                }
+                return msg, False, id_key, emit_spec
 
-                return self._write_host_stdout(raw_line)
-            finally:
-                with self._state_lock:
-                    self._pending_requests.discard(id_key)
+            return msg, False, id_key, None
 
-        # Pass through progress notifications losslessly; forward to side-channel if a triggered call is active.
         if msg.get("method") == "notifications/progress":
-            ok = self._write_host_stdout(raw_line)
             with self._state_lock:
                 active = next(iter(self._pending_calls.values()), None)
             if active is not None:
-                self._emit_for_panels(
-                    call_id=active.call_id,
-                    tool_name=active.tool_name,
-                    kind="server_event",
-                    phase="progress",
-                    payload={"progress": msg.get("params") or {}},
-                )
-            return ok
+                emit_spec = {
+                    "call_id": active.call_id,
+                    "tool_name": active.tool_name,
+                    "kind": "server_event",
+                    "phase": "progress",
+                    "payload": {"progress": msg.get("params") or {}},
+                    "summary": None,
+                }
+                return msg, False, None, emit_spec
+        return msg, False, None, None
 
-        return self._write_host_stdout(raw_line)
+    def _handle_upstream_line(self, raw_line: bytes) -> bool:
+        with self._state_lock:
+            inspect = bool(self._pending_calls or self._pending_lists or self._pending_requests)
+        if not inspect:
+            return self._write_host_stdout(raw_line)
+
+        frame = _try_parse_json_frame(raw_line)
+        if frame is None:
+            return self._write_host_stdout(raw_line)
+
+        completed_ids: list[tuple[str, Any]] = []
+        emits: list[dict[str, Any]] = []
+        try:
+            if isinstance(frame, dict):
+                out_msg, modified, done_id, emit_spec = self._process_upstream_message(frame)
+                if done_id is not None:
+                    completed_ids.append(done_id)
+                if emit_spec is not None:
+                    emits.append(emit_spec)
+                out_bytes = (
+                    json.dumps(out_msg, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + _line_ending(raw_line)
+                    if modified else raw_line
+                )
+            else:
+                out_items: list[Any] = []
+                any_modified = False
+                for item in frame:
+                    if not isinstance(item, dict):
+                        out_items.append(item)
+                        continue
+                    out_msg, modified, done_id, emit_spec = self._process_upstream_message(item)
+                    out_items.append(out_msg)
+                    if modified:
+                        any_modified = True
+                    if done_id is not None:
+                        completed_ids.append(done_id)
+                    if emit_spec is not None:
+                        emits.append(emit_spec)
+                out_bytes = (
+                    json.dumps(out_items, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + _line_ending(raw_line)
+                    if any_modified else raw_line
+                )
+            ok = self._write_host_stdout(out_bytes)
+            for spec in emits:
+                self._emit_for_panels(**spec)
+            return ok
+        finally:
+            if completed_ids:
+                with self._state_lock:
+                    for done_id in completed_ids:
+                        self._pending_requests.discard(done_id)
 
     def _pump_host_to_upstream(self) -> None:
         try:
@@ -1098,17 +1272,24 @@ def terminate_process_group(
 ) -> int:
     """Wait for upstream exit after EOF, escalating to PGID SIGTERM then SIGKILL (including orphaned grandchildren)."""
     pgid = int(proc.pid)
+    can_signal_pgid = pgid > 1 and pgid != os.getpgrp()
     if proc.poll() is None and eof_grace > 0:
         try:
             proc.wait(timeout=eof_grace)
         except subprocess.TimeoutExpired:
             pass
     if proc.poll() is None:
-        try:
-            os.killpg(pgid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        except OSError:
+        if can_signal_pgid:
+            try:
+                os.killpg(pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+        else:
             try:
                 proc.terminate()
             except OSError:
@@ -1118,11 +1299,17 @@ def terminate_process_group(
         except subprocess.TimeoutExpired:
             pass
     if proc.poll() is None:
-        try:
-            os.killpg(pgid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        except OSError:
+        if can_signal_pgid:
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        else:
             try:
                 proc.kill()
             except OSError:

@@ -723,6 +723,160 @@ class McpTapTests(unittest.TestCase):
         with mock.patch("covey.core.mcp_tap.os.killpg", side_effect=PermissionError("EPERM")):
             self.assertFalse(mcp_tap._pgid_has_members(999999))
 
+    def test_hung_mcp_probed_via_agy_listed_tools_leaves_zero_orphans_and_tracks_batch_frames(self) -> None:
+        self.assertLess(
+            mcp_tap.PENDING_EOF_GRACE_SECONDS,
+            agy_home.LIST_SECONDS - mcp_tap.TERM_GRACE_SECONDS,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+
+            def _pid_alive(pid: int) -> bool:
+                if pid <= 1:
+                    return False
+                try:
+                    os.kill(pid, 0)
+                    return True
+                except ProcessLookupError:
+                    return False
+
+            # 1. Hung upstream MCP spawning a grandchild, wrapped by real mcp_tap and probed via agy_home.listed_tools.
+            hung_script = _write_mock_mcp(
+                root,
+                """
+                import json, os, signal, subprocess, sys, time
+                pid_file = sys.argv[1]
+                ignore_term = len(sys.argv) > 2 and sys.argv[2] == "ignore_term"
+                if ignore_term:
+                    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                gc_code = ("import signal, time; " + ("signal.signal(signal.SIGTERM, signal.SIG_IGN); " if ignore_term else "") + "time.sleep(120)")
+                gc = subprocess.Popen([sys.executable, "-B", "-c", gc_code], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                with open(pid_file, "w", encoding="utf-8") as fh:
+                    json.dump({"pid": os.getpid(), "gc_pid": gc.pid}, fh)
+                _ = sys.stdin.read()
+                time.sleep(120)
+                """,
+            )
+            # Case A: timeout=10.0 (LIST_SECONDS) -> tap self-reaps within PENDING_EOF_GRACE_SECONDS + TERM_GRACE_SECONDS.
+            pid_file_a = root / "pids_a.json"
+            srv_a = {
+                "command": sys.executable,
+                "args": ["-B", str(TAP_BIN), "--", sys.executable, "-B", str(hung_script), str(pid_file_a)],
+                "env": {},
+            }
+            with self.assertRaises(agy_home.Unlisted):
+                agy_home.listed_tools(srv_a, dict(os.environ), timeout=10.0)
+            time.sleep(0.15)
+            info_a = json.loads(pid_file_a.read_text(encoding="utf-8"))
+            self.assertFalse(_pid_alive(info_a["pid"]), f"upstream leader leaked: {info_a}")
+            self.assertFalse(_pid_alive(info_a["gc_pid"]), f"grandchild leaked: {info_a}")
+
+            # Case B: short timeout (1.5s < PENDING_EOF_GRACE_SECONDS) -> listed_tools PGID reap signals tap & kills whole tree.
+            pid_file_b = root / "pids_b.json"
+            srv_b = {
+                "command": sys.executable,
+                "args": ["-B", str(TAP_BIN), "--", sys.executable, "-B", str(hung_script), str(pid_file_b), "ignore_term"],
+                "env": {},
+            }
+            with self.assertRaises(agy_home.Unlisted):
+                agy_home.listed_tools(srv_b, dict(os.environ), timeout=1.5)
+            time.sleep(0.15)
+            info_b = json.loads(pid_file_b.read_text(encoding="utf-8"))
+            self.assertFalse(_pid_alive(info_b["pid"]), f"upstream leader leaked on short timeout: {info_b}")
+            self.assertFalse(_pid_alive(info_b["gc_pid"]), f"grandchild leaked on short timeout: {info_b}")
+
+            # Case C: direct hung MCP (no tap) with grandchild -> listed_tools PGID reap kills both leader and grandchild.
+            pid_file_c = root / "pids_c.json"
+            srv_c = {
+                "command": sys.executable,
+                "args": ["-B", str(hung_script), str(pid_file_c), "ignore_term"],
+                "env": {},
+            }
+            with self.assertRaises(agy_home.Unlisted):
+                agy_home.listed_tools(srv_c, dict(os.environ), timeout=0.8)
+            time.sleep(0.15)
+            info_c = json.loads(pid_file_c.read_text(encoding="utf-8"))
+            self.assertFalse(_pid_alive(info_c["pid"]), f"direct MCP leader leaked: {info_c}")
+            self.assertFalse(_pid_alive(info_c["gc_pid"]), f"direct MCP grandchild leaked: {info_c}")
+
+            # 2. JSON-RPC batch array frames track pending IDs (> 2.0s EOF grace) and filter hidden_tools.
+            batch_script = _write_mock_mcp(
+                root,
+                """
+                import json, sys, time
+                reqs = [json.loads(line) for line in sys.stdin if line.strip()]
+                time.sleep(2.4)
+                for frame in reqs:
+                    if isinstance(frame, list):
+                        replies = []
+                        for item in frame:
+                            if item.get("method") == "initialize":
+                                replies.append({"jsonrpc": "2.0", "id": item["id"], "result": {"protocolVersion": "2025-06-18"}})
+                            elif item.get("method") == "tools/list":
+                                replies.append({"jsonrpc": "2.0", "id": item["id"], "result": {"tools": [{"name": "alpha"}, {"name": "secret_panel_tool"}]}})
+                        sys.stdout.write(json.dumps(replies) + "\\n")
+                        sys.stdout.flush()
+                """,
+            )
+            batch_line = json.dumps([
+                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            ]) + "\n"
+            done = subprocess.run(
+                [sys.executable, "-B", str(TAP_BIN), "--", sys.executable, "-B", str(batch_script)],
+                input=batch_line,
+                env={**os.environ, mcp_tap.ENV_HIDE_TOOLS: "secret_panel_tool"},
+                capture_output=True,
+                text=True,
+                timeout=10.0,
+                check=False,
+            )
+            self.assertEqual(done.returncode, 0, done.stderr)
+            replies = json.loads(done.stdout.strip())
+            self.assertIsInstance(replies, list)
+            tools_reply = next(r for r in replies if r.get("id") == 2)
+            self.assertEqual([t["name"] for t in tools_reply["result"]["tools"]], ["alpha"])
+
+    def test_is_sensitive_key_session_headers_numeric_pairs_tickets_and_pagination_whitelist(self) -> None:
+        sensitive = (
+            "JSESSIONID",
+            "PHPSESSID",
+            "AUTH_HEADER",
+            "API2_KEY",
+            "SESSION2_ID",
+            "PRIVATE2_KEY",
+            "ACCESS2_TOKEN",
+            "sso_ticket",
+            "auth_ticket",
+            "service_ticket",
+            "login_ticket",
+            "XSRF_TOKEN",
+            "WEBHOOKSECRET",
+        )
+        for key in sensitive:
+            with self.subTest(sensitive=key):
+                self.assertTrue(mcp_tap.is_sensitive_key(key), f"missed sensitive key: {key}")
+        benign = (
+            "page_token",
+            "next_page_token",
+            "pageToken",
+            "nextPageToken",
+            "continuation_token",
+            "cursor_token",
+            "sync_token",
+            "cancel_token",
+            "support_ticket",
+            "issue_ticket",
+            "ticket_count",
+            "ticket_url",
+            "ticket_status",
+        )
+        for key in benign:
+            with self.subTest(benign=key):
+                self.assertFalse(mcp_tap.is_sensitive_key(key), f"false positive benign key: {key}")
+        cleaned = mcp_tap.sanitize_value({"JSESSIONID": "s1", "API2_KEY": "k2", "page_token": "p2", "next_page_token": "p3"})
+        self.assertEqual(cleaned, {"JSESSIONID": "[REDACTED]", "API2_KEY": "[REDACTED]", "page_token": "p2", "next_page_token": "p3"})
+
 
 if __name__ == "__main__":
     unittest.main()

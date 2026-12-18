@@ -908,6 +908,192 @@ class PanelDevTemplateAndRulesTests(unittest.TestCase):
         self.assertTrue(recorded["home"])
         self.assertNotEqual(Path(recorded["home"]).resolve(), Path(os.environ.get("HOME", "")).resolve())
 
+    def test_blocks_noscript_rawtext_recursive_svg_dos_and_sandbox_edge_variants(self) -> None:
+        from covey.core import plugin_market
+
+        plugin_dir = self.root / "rt-edge-panel"
+        panel_dir = plugin_dir / "panels" / "review"
+        panel_dir.mkdir(parents=True)
+        mf_dict = _manifest_dict(id="rt-edge-panel")
+        (plugin_dir / plugin_manifest.MANIFEST_FILENAME).write_text(
+            json.dumps(mf_dict, ensure_ascii=False), encoding="utf-8"
+        )
+        mf = plugin_manifest.parse_manifest_dict(mf_dict)
+        spec = mf.panels[0]
+
+        # 1. RAWTEXT / PLAINTEXT tags including <noscript> breakout variants blocked by both V12 and runtime.
+        rawtext_and_edge_html = (
+            '<noscript><style>/* </noscript><meta http-equiv="refresh" content="0;url=//evil.com"> */</style></noscript>',
+            '<noscript/><style>/* </noscript><script>eval("1")</script> */</style>',
+            '<NOSCRIPT><STYLE>/* </NOSCRIPT><script>window.location="//evil.com"</script> */</STYLE></NOSCRIPT>',
+            '<xmp><script>eval("1")</script></xmp>',
+            '<noembed><img src=x onerror=alert(1)></noembed>',
+            '<noframes><script>eval("1")</script></noframes>',
+            '<plaintext><script>eval("1")</script>',
+            '<img srcset="data:image/png,x, https://evil.com/leak.png 2x" />',
+            '<link rel="preload" as="image" imagesrcset="data:image/png,x, https://evil.com/leak.png 2x" />',
+            '<img srcset="./icon.png bad_descriptor" />',
+            '<style>a { content: "\n; } b { content: "/*"; } body { background: \\75 rl("//evil.com/x.png"); } c { content: "*/"; }</style>',
+            '<style>.\\" { color: red; } b { content: "/*"; } body { background: \\75 rl("\\68 ttps://evil.com/x.png"); } c { content: "*/"; }</style>',
+            '<div style=\'--\\": 1; --a: "/*"; background: \\75 rl("\\68 ttps://evil.com/x.png"); --b: "*/";\'></div>',
+            '<svg><rect width="10" height="10" fill="url(https://evil.com/p.svg#g)" /></svg>',
+            '<svg><rect width="10" height="10" filter="url(https://evil.com/f.svg#f)" /></svg>',
+            '<svg><rect width="10" height="10" mask="url(//evil.com/m.svg#m)" clip-path="url(//evil.com/c.svg#c)" cursor="url(//evil.com/a.cur),auto" /></svg>',
+            '<svg><rect width="10" height="10"><animate attributeName="fill" to="url(https:\\evil.com/p.svg#g)" /></rect></svg>',
+            '<script>top.fetch("/secret");</script>',
+            '<script>parent.fetch("/secret");</script>',
+            '<script>window?.eval("1+1");</script>',
+            '<script>window?.fetch("/secret");</script>',
+            '<script>window?.location.assign("/x");</script>',
+            '<script>const c = document?.cookie;</script>',
+            '<script>window?.["fetch"]("/secret");</script>',
+            '<script>Function`return 1`();</script>',
+        )
+        (panel_dir / "icon.png").write_bytes(TINY_PNG)
+        for snippet in rawtext_and_edge_html:
+            with self.subTest(snippet=snippet):
+                (panel_dir / "index.html").write_text(
+                    f"<!DOCTYPE html><html><head></head><body>{snippet}</body></html>",
+                    encoding="utf-8",
+                )
+                self.assertTrue(plugin_panel.validate_panel_assets(plugin_dir, mf), f"V12 missed: {snippet!r}")
+                with self.assertRaises(plugin_panel.PanelBundleError, msg=f"runtime missed: {snippet!r}"):
+                    plugin_panel.assemble_panel_bundle(plugin_dir, spec)
+
+        # 2. Trailing unclosed HTML comment with NO following '<' must be blocked by both V12 and runtime.
+        (panel_dir / "index.html").write_text("<!DOCTYPE html><div>ok</div><!-- unclosed tail", encoding="utf-8")
+        self.assertTrue(plugin_panel.validate_panel_assets(plugin_dir, mf))
+        with self.assertRaises(plugin_panel.PanelBundleError):
+            plugin_panel.assemble_panel_bundle(plugin_dir, spec)
+
+        # 3. 160-layer nested data:image/svg+xml payload must fail cleanly (never RecursionError) across V12, runtime, preview_install.
+        depth = 160
+        prefix = "<img/src=data:image/svg+xml," * depth
+        suffix = "".join("%" + ("25" * k) + "3E" for k in range(depth - 1, -1, -1))
+        nested_html = f'<!DOCTYPE html><html><body><img src="data:image/svg+xml,{prefix}ok{suffix}" /></body></html>'
+        (panel_dir / "index.html").write_text(nested_html, encoding="utf-8")
+        v12_nested = plugin_panel.validate_panel_assets(plugin_dir, mf)
+        self.assertTrue(v12_nested)
+        self.assertIn("嵌套层数", v12_nested[0])
+        with self.assertRaisesRegex(plugin_panel.PanelBundleError, "嵌套层数"):
+            plugin_panel.assemble_plugin_panel(plugin_dir, mf, "review")
+        paths = plugin_store.resolve_paths(data_home=self.root / "data", state_dir=self.root / "state")
+        with self.assertRaises(plugin_market.MarketError):
+            plugin_market.preview_install(paths, str(plugin_dir))
+
+        # 4. Standalone .svg rejects custom XML namespace prefixes while still permitting standard xmlns:xlink + #fragment.
+        (panel_dir / "index.html").write_text(
+            '<!DOCTYPE html><html><body><img src="./icon.svg" />'
+            '<svg><defs><linearGradient id="g1"></linearGradient></defs><rect fill="url(#g1)" width="8" height="8" /></svg>'
+            "</body></html>",
+            encoding="utf-8",
+        )
+        for bad_svg in (
+            '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:script>eval("1")</s:script></s:svg>',
+            '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:style>@import "//evil.com/x.css";</s:style></s:svg>',
+            '<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:a href="#"><s:animate attributeName="href" to="https://evil.com/x"/></s:a></s:svg>',
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink"><image xl:href="//evil.com/x.png"/></svg>',
+        ):
+            with self.subTest(bad_svg=bad_svg):
+                (panel_dir / "icon.svg").write_text(bad_svg, encoding="utf-8")
+                self.assertTrue(plugin_panel.validate_panel_assets(plugin_dir, mf))
+                with self.assertRaises(plugin_panel.PanelBundleError):
+                    plugin_panel.assemble_panel_bundle(plugin_dir, spec)
+
+        # Benign standalone SVG + fragment fill="url(#g1)" + valid srcset pass both V12 and runtime.
+        (panel_dir / "icon.svg").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+            '<style>.a { fill: #2c6bed; }</style><defs><rect id="r" width="4" height="4"/></defs>'
+            '<use href="#r"/><use xlink:href="#r"/></svg>',
+            encoding="utf-8",
+        )
+        (panel_dir / "index.html").write_text(
+            '<!DOCTYPE html><html><body><img src="./icon.svg" srcset="./icon.png 1x, ./icon.png 2x" />'
+            '<svg><defs><linearGradient id="g1"></linearGradient></defs><rect fill="url(#g1)" width="8" height="8" /></svg>'
+            "</body></html>",
+            encoding="utf-8",
+        )
+        self.assertEqual(plugin_panel.validate_panel_assets(plugin_dir, mf), [])
+        ok_bundle = plugin_panel.assemble_panel_bundle(plugin_dir, spec)
+        self.assertIn('fill="url(#g1)"', ok_bundle["html"])
+
+    def test_v10_panel_conformance_blocks_venv_traversal_and_preserves_script_args(self) -> None:
+        import os
+        import textwrap
+
+        created = plugin_dev.scaffold_plugin("v10-args-panel", template="panel", target_parent=self.root)
+        pdir = Path(created["path"])
+        probe_out = self.root / "v10_argv_probe.json"
+        (pdir / "server").mkdir(parents=True)
+        mcp_py = pdir / "server" / "mcp.py"
+        script_body = textwrap.dedent(
+            f"""
+            #!/usr/bin/env python3
+            import json, sys
+            with open({str(probe_out)!r}, "w", encoding="utf-8") as fh:
+                json.dump({{"isolated": int(sys.flags.isolated), "argv": sys.argv}}, fh)
+            for line in sys.stdin:
+                msg = json.loads(line)
+                mid = msg.get("id")
+                method = msg.get("method")
+                if method == "initialize":
+                    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"protocolVersion": "2025-06-18"}}}}) + "\\n")
+                    sys.stdout.flush()
+                elif method == "tools/list":
+                    tools = [{{"name": "read_state", "description": "ro", "inputSchema": {{"type": "object"}}}}]
+                    sys.stdout.write(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"tools": tools}}}}) + "\\n")
+                    sys.stdout.flush()
+            """
+        ).lstrip()
+        mcp_py.write_text(script_body, encoding="utf-8")
+        os.chmod(mcp_py, 0o700)
+
+        mf_path = pdir / plugin_manifest.MANIFEST_FILENAME
+        mf_data = json.loads(mf_path.read_text(encoding="utf-8"))
+        mf_data["contributes"]["panels"][0].update({"rpc_backend": "mcp", "mcp_server": "srv"})
+        mf_data["contributes"]["mcp_servers"] = [
+            {
+                "id": "srv",
+                "transport": "stdio",
+                "command": "${plugin_dir}/server/mcp.py",
+                "args": ["--mode", "-I", "-B"],
+                "mount_mode": "on_demand",
+                "tools": [{"name": "read_state", "visibility": ["panel", "model"], "side_effect": "read_only"}],
+            }
+        ]
+        mf_path.write_text(json.dumps(mf_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        # 1. Script arguments matching -I / -B after the script path are preserved verbatim.
+        conf = plugin_dev.run_conformance_checks(pdir, timeout=10.0)
+        self.assertTrue(conf["ok"], conf)
+        recorded = json.loads(probe_out.read_text(encoding="utf-8"))
+        self.assertEqual(recorded["isolated"], 1)
+        self.assertEqual(recorded["argv"][1:], ["--mode", "-I", "-B"])
+
+        # 2. ${plugin_venv}/bin/python deduplicates leading interpreter -B/-I while keeping script args intact.
+        probe_out.unlink()
+        mf_data["contributes"]["mcp_servers"][0]["command"] = "${plugin_venv}/bin/python"
+        mf_data["contributes"]["mcp_servers"][0]["args"] = ["-B", "-I", "${plugin_dir}/server/mcp.py", "--mode", "-I"]
+        mf_path.write_text(json.dumps(mf_data, ensure_ascii=False, indent=2), encoding="utf-8")
+        conf_venv_ok = plugin_dev.run_conformance_checks(pdir, timeout=10.0)
+        self.assertTrue(conf_venv_ok["ok"], conf_venv_ok)
+        recorded_venv = json.loads(probe_out.read_text(encoding="utf-8"))
+        self.assertEqual(recorded_venv["isolated"], 1)
+        self.assertEqual(recorded_venv["argv"][1:], ["--mode", "-I"])
+
+        # 3. ${plugin_venv}/bin/python rejects path traversal arguments without executing outside script.
+        outside_py = self.root / "outside_probe.py"
+        outside_py.write_text(script_body, encoding="utf-8")
+        for traversal_args in (["${plugin_dir}/../outside_probe.py"], ["../outside_probe.py"]):
+            with self.subTest(traversal_args=traversal_args):
+                probe_out.unlink(missing_ok=True)
+                mf_data["contributes"]["mcp_servers"][0]["args"] = traversal_args
+                mf_path.write_text(json.dumps(mf_data, ensure_ascii=False, indent=2), encoding="utf-8")
+                conf_bad = plugin_dev.run_conformance_checks(pdir, timeout=10.0)
+                self.assertFalse(conf_bad["ok"])
+                self.assertFalse(probe_out.exists(), "traversal script must never execute")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,9 @@ from __future__ import annotations
 import collections
 import json
 import logging
+import math
 import os
+import re
 import socket
 import struct
 import threading
@@ -20,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.app.plugins import plugin_topic_steer
-from covey.core import browser_client, mcp_tap, plugin_inject, plugin_manifest, plugin_store
+from covey.core import browser_client, mcp_tap, plugin_inject, plugin_logs, plugin_manifest, plugin_store
 from covey.core.file_lock import file_lock
 from covey.core.state import ensure_private_dir
 
@@ -33,8 +35,28 @@ MAX_JSONL_READ_LIMIT = 500
 MAX_PLUGIN_EVENTS_PER_MIN = 120
 PLUGIN_EVENT_RATE_WINDOW = 60.0
 _SEEN_IDS_CAP = 128
+_MAX_TS_MS = 9_999_999_999_999_999
+_MAX_TRUNCATED_BYTES = 10**12
+_DEFAULT_EVENT_ID_BYTES = len(json.dumps("pev_" + "0" * 16).encode("utf-8"))
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_CTRL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 _PANEL_EVENT_KINDS = frozenset({"tool_input", "tool_result", "tool_error", "panel_state", "server_event"})
 _PANEL_EVENT_PHASES = frozenset({"call", "progress", "result", "error", "event", "state"})
+
+
+def _safe_int(raw: Any, default: int = 0) -> int:
+    if raw is None or isinstance(raw, bool):
+        return default
+    if isinstance(raw, float) and not math.isfinite(raw):
+        return default
+    try:
+        return int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _clean_event_token(raw: str) -> str:
+    return _CTRL_CHAR_RE.sub("", _ANSI_ESCAPE_RE.sub("", raw))
 
 
 def read_jsonl(
@@ -97,7 +119,7 @@ def _apply_sanitizer(value: Any, sanitizer: Callable[[str], str], _depth: int = 
             )
             for k, v in value.items()
         }
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_apply_sanitizer(item, sanitizer, _depth + 1) for item in value]
     return value
 
@@ -134,7 +156,7 @@ class PanelEventsService:
         self._seqs: dict[tuple[str, str, str], int] = {}
         self._seen_ids: dict[tuple[str, str, str], collections.deque[str]] = {}
         self._refs: dict[tuple[str, str, str], dict[str, Any]] = {}
-        self._disk_state: dict[tuple[str, str, str], tuple[int, int]] = {}
+        self._disk_state: dict[tuple[str, str, str], tuple[int, int, int, int]] = {}
         self._rate_windows: dict[tuple[str, str], collections.deque[float]] = {}
         self._listeners: list[Callable[[dict[str, Any]], None]] = []
         self._sock: socket.socket | None = None
@@ -304,7 +326,10 @@ class PanelEventsService:
         binding = bindings.get(plugin_id)
         if not isinstance(binding, Mapping):
             return False
-        bound_panels = [str(pid).strip() for pid in (binding.get("panel_ids") or ()) if str(pid).strip()]
+        raw_panel_ids = binding.get("panel_ids")
+        if not isinstance(raw_panel_ids, (list, tuple)):
+            return False
+        bound_panels = [pid.strip() for pid in raw_panel_ids if isinstance(pid, str) and pid.strip()]
         if not bound_panels or panel_id not in bound_panels:
             return False
         if require_topic_allowed:
@@ -354,29 +379,57 @@ class PanelEventsService:
             job_id=str(packet.get("job_id") or "").strip(),
             call_id=str(packet.get("call_id") or "").strip(),
         )
+        orig_id = _clean_event_token(str(packet.get("event_id") or "")).strip()
+        keep_id = orig_id if (orig_id and len(orig_id) <= 64) else ""
+        orig_ts = _safe_int(packet.get("ts"), 0)
+        keep_ts = orig_ts if (0 < orig_ts <= _MAX_TS_MS) else 0
+        orig_truncated = bool(packet.get("truncated"))
+        keep_tb = min(_MAX_TRUNCATED_BYTES, max(1, _safe_int(packet.get("truncated_bytes"), 1))) if orig_truncated else 0
+        extra_bytes = 0
+        if keep_id:
+            extra_bytes += max(0, len(json.dumps(keep_id, ensure_ascii=False).encode("utf-8")) - _DEFAULT_EVENT_ID_BYTES)
+        if keep_ts:
+            extra_bytes += max(0, len(str(keep_ts)) - 13)
+        if orig_truncated:
+            extra_bytes += len(str(keep_tb)) + 2
+        clean_tool = _clean_event_token(str(packet.get("tool") or "panel_event")).strip() or "panel_event"
         rebuilt = mcp_tap.build_panel_event(
             ctx,
-            tool_name=str(packet.get("tool") or "panel_event"),
+            tool_name=clean_tool,
             kind=kind,
             phase=phase,
             payload=payload,
             summary=summary,
             auto_open_requested=bool(packet.get("auto_open_requested")),
+            max_bytes=max(512, mcp_tap.MAX_EVENT_BYTES - extra_bytes),
         )
-        orig_id = str(packet.get("event_id") or "").strip()
-        if orig_id and len(orig_id) <= 64:
-            rebuilt["event_id"] = orig_id
-        orig_ts = packet.get("ts")
-        if isinstance(orig_ts, int) and not isinstance(orig_ts, bool) and orig_ts > 0:
-            rebuilt["ts"] = orig_ts
-        if bool(packet.get("truncated")) and not rebuilt.get("truncated"):
+        if keep_id:
+            rebuilt["event_id"] = keep_id
+        if keep_ts:
+            rebuilt["ts"] = keep_ts
+        if orig_truncated and not rebuilt.get("truncated"):
             rebuilt["truncated"] = True
-            raw_tb = packet.get("truncated_bytes")
-            try:
-                tb = int(raw_tb) if (raw_tb is not None and not isinstance(raw_tb, bool)) else 1
-            except (TypeError, ValueError):
-                tb = 1
-            rebuilt["truncated_bytes"] = max(1, tb)
+            rebuilt["truncated_bytes"] = keep_tb
+        encoded_size = len(mcp_tap._encode_event(rebuilt))
+        if encoded_size + mcp_tap._SEQ_RESERVE_BYTES > mcp_tap.MAX_EVENT_BYTES:
+            overflow = encoded_size + mcp_tap._SEQ_RESERVE_BYTES - mcp_tap.MAX_EVENT_BYTES
+            rebuilt = mcp_tap.build_panel_event(
+                ctx,
+                tool_name=clean_tool,
+                kind=kind,
+                phase=phase,
+                payload=payload,
+                summary=summary,
+                auto_open_requested=bool(packet.get("auto_open_requested")),
+                max_bytes=max(512, mcp_tap.MAX_EVENT_BYTES - extra_bytes - overflow),
+            )
+            if keep_id:
+                rebuilt["event_id"] = keep_id
+            if keep_ts:
+                rebuilt["ts"] = keep_ts
+            if orig_truncated and not rebuilt.get("truncated"):
+                rebuilt["truncated"] = True
+                rebuilt["truncated_bytes"] = keep_tb
         return rebuilt
 
     def _ingest_uds_packet(self, packet: dict[str, Any]) -> dict[str, Any] | None:
@@ -432,7 +485,9 @@ class PanelEventsService:
         if not raw_event:
             raw_event = str(params.get("tool", "")).strip() or "panel_event"
         if sanitizer is not None:
-            raw_event = sanitizer(raw_event).strip() or "panel_event"
+            raw_event = sanitizer(raw_event)
+        raw_event = plugin_logs.redact_text(raw_event, known_secrets)
+        raw_event = _clean_event_token(raw_event).strip() or "panel_event"
         event_name = raw_event if len(raw_event) <= 64 else (raw_event[:63] + "…")
         raw_kind = str(params.get("kind") or "panel_state").strip()
         kind = raw_kind if raw_kind in _PANEL_EVENT_KINDS else "panel_state"
@@ -472,11 +527,7 @@ class PanelEventsService:
             return False
         if event_id:
             seen.append(event_id)
-        raw_seq = stored.get("seq")
-        try:
-            seq = int(raw_seq) if (raw_seq is not None and not isinstance(raw_seq, bool)) else 0
-        except (TypeError, ValueError):
-            seq = 0
+        seq = _safe_int(stored.get("seq"), 0)
         self._seqs[key] = max(self._seqs.get(key, 0), seq)
         ring = self._rings.setdefault(key, collections.deque(maxlen=RING_SIZE))
         ring.append(stored)
@@ -492,11 +543,7 @@ class PanelEventsService:
         else:
             summary_text = str(prev_ref.get("summary") or "") if prev_ref else ""
             attention = bool(prev_ref.get("attention")) if prev_ref else False
-        raw_ts = stored.get("ts")
-        try:
-            updated_at = int(raw_ts) if (raw_ts is not None and not isinstance(raw_ts, bool)) else int(time.time() * 1000)
-        except (TypeError, ValueError):
-            updated_at = int(time.time() * 1000)
+        updated_at = _safe_int(stored.get("ts"), int(time.time() * 1000))
         self._refs[key] = {
             "plugin_id": key[1],
             "panel_id": key[2],
@@ -518,14 +565,24 @@ class PanelEventsService:
         if not target.is_file():
             return []
         try:
-            size = target.stat().st_size
+            st = target.stat()
         except OSError:
             return []
-        offset, disk_seq = self._disk_state.get(key, (0, 0))
-        if size < offset:
+        size, dev, ino = st.st_size, st.st_dev, st.st_ino
+        prev = self._disk_state.get(key)
+        if prev is not None:
+            offset, disk_seq, prev_dev, prev_ino = prev
+            if size < offset or (dev, ino) != (prev_dev, prev_ino):
+                # File was truncated, rotated, or atomically replaced: reset in-memory view to match disk.
+                self._rings.pop(key, None)
+                self._seqs.pop(key, None)
+                self._seen_ids.pop(key, None)
+                self._refs.pop(key, None)
+                offset, disk_seq = 0, 0
+            elif size == offset:
+                return []
+        else:
             offset, disk_seq = 0, 0
-        if size == offset:
-            return []
         emitted: list[dict[str, Any]] = []
         new_offset = offset
         try:
@@ -557,7 +614,7 @@ class PanelEventsService:
         except OSError as exc:
             self._log(f"panel event jsonl sync failed ({target}): {exc}")
             return emitted
-        self._disk_state[key] = (new_offset, disk_seq)
+        self._disk_state[key] = (new_offset, disk_seq, dev, ino)
         return emitted
 
     def _notify_listeners(self, listeners: list[Callable[[dict[str, Any]], None]], events: list[dict[str, Any]]) -> None:
@@ -606,7 +663,9 @@ class PanelEventsService:
                     listeners = list(self._listeners)
                     stored = None
                 else:
-                    offset, disk_seq = self._disk_state.get(key, (0, 0))
+                    prev_state = self._disk_state.get(key)
+                    offset = prev_state[0] if prev_state is not None else 0
+                    disk_seq = prev_state[1] if prev_state is not None else 0
                     seq = max(self._seqs.get(key, 0), disk_seq) + 1
                     stored = {**event, "seq": seq}
                     line = mcp_tap._encode_event(stored)
@@ -627,7 +686,7 @@ class PanelEventsService:
                                 if step <= 0:
                                     raise OSError("short write appending panel event")
                                 written += step
-                            end_size = os.fstat(fd).st_size
+                            end_st = os.fstat(fd)
                         except OSError:
                             if written > 0:
                                 try:
@@ -637,7 +696,7 @@ class PanelEventsService:
                             raise
                         finally:
                             os.close(fd)
-                        self._disk_state[key] = (end_size, seq)
+                        self._disk_state[key] = (end_st.st_size, seq, end_st.st_dev, end_st.st_ino)
                     except OSError as exc:
                         self._log(f"panel event jsonl append failed: {exc}")
                         stored = None
@@ -657,12 +716,12 @@ class PanelEventsService:
         except ValueError:
             return
         try:
-            size = target.stat().st_size
+            st = target.stat()
         except OSError:
             return
         with self._lock:
-            offset, _disk_seq = self._disk_state.get(key, (0, 0))
-            if size == offset:
+            prev = self._disk_state.get(key)
+            if prev is not None and st.st_size == prev[0] and st.st_dev == prev[2] and st.st_ino == prev[3]:
                 return
             with file_lock(target.with_suffix(".lock")):
                 emitted = self._sync_disk_locked(topic_key, plugin_id, panel_id)
@@ -677,7 +736,7 @@ class PanelEventsService:
             if key in self._seqs:
                 return self._seqs[key]
         rows = read_jsonl(self.events_dir, topic_key, plugin_id, panel_id, after_seq=0, limit=MAX_JSONL_READ_LIMIT)
-        return max((int(row.get("seq") or 0) for row in rows), default=0)
+        return max((_safe_int(row.get("seq"), 0) for row in rows), default=0)
 
     def recent(
         self,
@@ -695,16 +754,16 @@ class PanelEventsService:
         with self._lock:
             ring = list(self._rings.get(key) or ())
         if ring:
-            oldest_seq = int(ring[0].get("seq") or 0)
+            oldest_seq = _safe_int(ring[0].get("seq"), 0)
             if after_seq >= oldest_seq - 1:
-                filtered = [dict(item) for item in ring if int(item.get("seq") or 0) > after_seq]
+                filtered = [dict(item) for item in ring if _safe_int(item.get("seq"), 0) > after_seq]
                 return filtered[-cap:]
             if after_seq == 0 and len(ring) >= cap:
                 return [dict(item) for item in ring[-cap:]]
         disk = read_jsonl(self.events_dir, topic_key, plugin_id, panel_id, after_seq=after_seq, limit=cap)
         if disk:
             return disk
-        return [dict(item) for item in ring if int(item.get("seq") or 0) > after_seq][-cap:]
+        return [dict(item) for item in ring if _safe_int(item.get("seq"), 0) > after_seq][-cap:]
 
     def panel_refs(self, topic_key: str) -> list[dict[str, Any]]:
         """Return lightweight per-panel summary entries for ``topic_key`` (cold-booting from JSONL if needed)."""
@@ -734,7 +793,7 @@ class PanelEventsService:
             items = [dict(ref) for (tk, _plg, _pid), ref in self._refs.items() if tk == t_seg]
         items.sort(
             key=lambda item: (
-                -int(item.get("updated_at") or 0),
+                -_safe_int(item.get("updated_at"), 0),
                 str(item.get("plugin_id") or ""),
                 str(item.get("panel_id") or ""),
             )

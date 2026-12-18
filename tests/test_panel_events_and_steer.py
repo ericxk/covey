@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import time
@@ -1073,6 +1074,195 @@ class PluginTopicSteerTests(unittest.TestCase):
             self.assertIsNone(failed)
             self.assertEqual(svc.last_seq("t_fail", "ev-plg", "main"), 0)
             self.assertEqual(svc.recent("t_fail", "ev-plg", "main"), [])
+
+    def test_inbound_64_char_id_budget_infinity_rotation_event_name_bad_panel_ids_and_tuple_sanitizer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state_dir = root / "state"
+            paths = plugin_store.PluginPaths(root / "data", state_dir)
+            _install_panel_plugin(paths, "edge-plg")
+            _make_topic(state_dir, "t_edge", chat_id="oc_personal_1")
+            runtime = SimpleNamespace(access=_FakeAccess(), jobs=None, log=lambda _m: None)
+            steer_svc = plugin_topic_steer.PluginTopicSteer(runtime, paths, SimpleNamespace(state_dir=state_dir))
+            steer_svc.bind_topic("edge-plg", "t_edge", ["main"])
+            svc = panel_events.PanelEventsService(paths, state_dir, runtime=runtime)
+
+            # 1. 64-char ASCII, CJK, and 4-byte emoji event_id + large ts + seq stays strictly <= 65536 B.
+            for orig_id in ("e" * 64, "测" * 64, "🔥" * 64):
+                with self.subTest(orig_id_len=len(orig_id), first=orig_id[0]):
+                    pkt = {
+                        "topic_key": "t_edge",
+                        "plugin_id": "edge-plg",
+                        "panel_id": "main",
+                        "server_id": "s" * 200,
+                        "turn_key": "t" * 96,
+                        "event_id": orig_id,
+                        "ts": 10**18,
+                        "tool": "run_job",
+                        "kind": "tool_result",
+                        "phase": "result",
+                        "payload": {"blob": "x" * 70000},
+                    }
+                    rebuilt = svc._sanitize_inbound_event(pkt)
+                    line = mcp_tap._encode_event({**rebuilt, "seq": 999_999_999})
+                    self.assertLessEqual(len(line), mcp_tap.MAX_EVENT_BYTES)
+                    self.assertEqual(rebuilt["event_id"], orig_id)
+
+            # 2. Disk JSONL containing Infinity / NaN numbers never raises OverflowError or stalls sync.
+            target = mcp_tap.event_jsonl_path(svc.events_dir, "t_edge", "edge-plg", "main")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            inf_line = (
+                '{"event_id":"pev_inf","topic_key":"t_edge","plugin_id":"edge-plg","panel_id":"main",'
+                '"kind":"server_event","phase":"event","tool":"bad","payload":{},"truncated":true,'
+                '"truncated_bytes":Infinity,"ts":NaN}\n'
+            )
+            good_ev = mcp_tap.build_panel_event(
+                mcp_tap.EventContext(topic_key="t_edge", plugin_id="edge-plg", panel_id="main", turn_key="tk1"),
+                tool_name="after_inf",
+                kind="server_event",
+                phase="event",
+                payload={"ok": True},
+            )
+            target.write_bytes(inf_line.encode("utf-8") + mcp_tap._encode_event(good_ev))
+            self.assertEqual(svc.last_seq("t_edge", "edge-plg", "main"), 2)
+            synced = svc.recent("t_edge", "edge-plg", "main")
+            self.assertEqual([r["tool"] for r in synced], ["bad", "after_inf"])
+
+            # 3. File truncation/rotation (size < offset) and same-size atomic replacement reset ring without seq regression.
+            rot_ev = mcp_tap.build_panel_event(
+                mcp_tap.EventContext(topic_key="t_edge", plugin_id="edge-plg", panel_id="main", turn_key="tk2"),
+                tool_name="rotated_ev",
+                kind="server_event",
+                phase="event",
+                payload={"label": "rot1"},
+            )
+            rot_bytes = mcp_tap._encode_event(rot_ev)
+            self.assertLess(len(rot_bytes), target.stat().st_size)
+            target.write_bytes(rot_bytes)
+            self.assertEqual(svc.last_seq("t_edge", "edge-plg", "main"), 1)
+            after_rot = svc.recent("t_edge", "edge-plg", "main", after_seq=0)
+            self.assertEqual([r["seq"] for r in after_rot], [1])
+            self.assertEqual([r["payload"]["label"] for r in after_rot], ["rot1"])
+
+            # Same-byte-size atomic replacement (new inode, identical st_size) is detected immediately.
+            replaced = rot_bytes.replace(b'"rot1"', b'"rot2"').replace(
+                rot_ev["event_id"].encode("utf-8"),
+                b"pev_ffffffffffffffff",
+            )
+            self.assertEqual(len(replaced), len(rot_bytes))
+            tmp_file = target.with_suffix(".replace_tmp")
+            tmp_file.write_bytes(replaced)
+            os.replace(tmp_file, target)
+            after_rep = svc.recent("t_edge", "edge-plg", "main", after_seq=0)
+            self.assertEqual([r["payload"]["label"] for r in after_rep], ["rot2"])
+
+            # 4. event_name strips ANSI/control characters and redacts known_secrets BEFORE 64-char truncation even when sanitizer=None.
+            secret = "KNOWN_SECRET_TOKEN_XYZ987654"
+            ev_secret = svc.ingest_plugin_event(
+                "edge-plg",
+                {"topic_key": "t_edge", "panel_id": "main", "event": "p_" + ("a" * 52) + secret, "data": {"ok": 1}},
+                known_secrets=(secret,),
+                sanitizer=None,
+            )
+            self.assertIsNotNone(ev_secret)
+            assert ev_secret is not None
+            self.assertNotIn("KNOWN_SE", ev_secret["tool"])
+            self.assertLessEqual(len(ev_secret["tool"]), 64)
+
+            ev_ctrl = svc.ingest_plugin_event(
+                "edge-plg",
+                {"topic_key": "t_edge", "panel_id": "main", "event": "evt\x00\x07\x1b[31m\n\rname", "data": {"ok": 1}},
+            )
+            self.assertIsNotNone(ev_ctrl)
+            assert ev_ctrl is not None
+            self.assertEqual(ev_ctrl["tool"], "evtname")
+
+            # 5. Corrupted binding panel_ids types (int / str) fail closed without TypeError.
+            for bad_pids in (123, "main"):
+                with self.subTest(bad_pids=bad_pids):
+                    write_json(
+                        paths.topic_bindings_file,
+                        {"version": 1, "bindings": {"edge-plg::t_edge": {"plugin_id": "edge-plg", "topic_id": "t_edge", "panel_ids": bad_pids}}},
+                    )
+                    self.assertFalse(svc._validate_plugin_panel("edge-plg", "t_edge", "main"))
+
+            # 6. _apply_sanitizer recursively redacts nested tuples and preserves benign pagination keys.
+            sanitized_tuple = panel_events._apply_sanitizer(
+                ("SECRET_VAL", {"JSESSIONID": "sess-raw", "page_token": "cursor-2"}),
+                lambda text: text.replace("SECRET_VAL", "[HIDDEN]"),
+            )
+            self.assertEqual(sanitized_tuple, ["[HIDDEN]", {"JSESSIONID": "[REDACTED]", "page_token": "cursor-2"}])
+
+    def test_steer_status_submitting_empty_requeued_job_id_and_full_status_whitelist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state_dir = root / "state"
+            workdir = root / "ws"
+            workdir.mkdir(parents=True, exist_ok=True)
+            paths = plugin_store.PluginPaths(root / "data", state_dir)
+            _install_panel_plugin(paths, "st-plg", topic_backend_steer=True)
+            _make_topic(state_dir, "t_st", chat_id="oc_personal_1", workdir=str(workdir))
+
+            runtime = SimpleNamespace(access=_FakeAccess(), jobs=SimpleNamespace(topic_jobs=lambda _t, _c: []), log=lambda _m: None)
+            topic_ctx = SimpleNamespace(state_dir=state_dir, topic_id="t_st", workdir=workdir, history_path=root / "h.jsonl")
+            fake_app = SimpleNamespace(
+                steering=SimpleNamespace(steer_stage=lambda _j: "ended"),
+                submission=SimpleNamespace(precheck=lambda *_a, **_kw: "", enqueue_chat_job=lambda *_a, **_kw: SimpleNamespace(job_id=91)),
+            )
+            svc = plugin_topic_steer.PluginTopicSteer(
+                runtime,
+                paths,
+                SimpleNamespace(state_dir=state_dir, workdir=workdir),
+                topics_resolver=SimpleNamespace(target=lambda _sd, _tid, _cid: (fake_app, topic_ctx, {})),
+            )
+            svc.bind_topic("st-plg", "t_st", ["main"])
+
+            receipt = svc.handle("st-plg", "host.topic.steer", {"topic_id": "t_st", "idempotency_key": "k-sub", "text": "hi"})
+            mid = receipt["mid"]
+            tok = deliveries_core.delivery_token("t_st", mid)
+            dpath = deliveries_core.delivery_path(state_dir, "t_st", mid)
+
+            # 1. requeue_state == "submitting" surfaces as delivery_status == "submitting".
+            deliveries_core.save_delivery(
+                dpath,
+                {"token": tok, "topic_id": "t_st", "mid": mid, "status": "sent", "requeue_state": "submitting"},
+            )
+            st_sub = svc.handle("st-plg", "host.topic.steer_status", {"delivery_id": receipt["delivery_id"]})
+            self.assertEqual(st_sub["delivery_status"], "submitting")
+
+            # 2. requeue_state == "queued" with empty requeued_job_id falls back to "requeue-" + token[:24] across all job statuses.
+            _make_topic(state_dir, "t_st2", chat_id="oc_personal_1", workdir=str(workdir))
+            svc.bind_topic("st-plg", "t_st2", ["main"])
+            for idx, jstate in enumerate(("waiting_workspace", "starting", "waiting_user", "cancel_requested", "continued", "done")):
+                with self.subTest(jstate=jstate):
+                    tid_i = "t_st" if idx < 3 else "t_st2"
+                    rec_item = svc.handle(
+                        "st-plg",
+                        "host.topic.steer",
+                        {"topic_id": tid_i, "idempotency_key": f"k-rq-{idx}-{jstate}", "text": f"hi {jstate}"},
+                    )
+                    m_i = rec_item["mid"]
+                    t_i = deliveries_core.delivery_token(tid_i, m_i)
+                    dp_i = deliveries_core.delivery_path(state_dir, tid_i, m_i)
+                    deliveries_core.save_delivery(
+                        dp_i,
+                        {"token": t_i, "topic_id": tid_i, "mid": m_i, "status": "sent", "requeue_state": "queued", "requeued_job_id": ""},
+                    )
+                    rq_key = "requeue-" + t_i[:24]
+                    jid_i = 400 + idx
+                    upsert_job_record(
+                        state_dir,
+                        rq_key,
+                        message_id=rq_key,
+                        status=jstate,
+                        chat_id="oc_personal_1",
+                        topic_id=tid_i,
+                        job_id=jid_i,
+                        backend="codex",
+                    )
+                    st = svc.handle("st-plg", "host.topic.steer_status", {"delivery_id": rec_item["delivery_id"]})
+                    self.assertEqual(st["delivery_status"], jstate)
+                    self.assertEqual(st["job_id"], str(jid_i))
 
 
 if __name__ == "__main__":

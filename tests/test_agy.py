@@ -2355,22 +2355,55 @@ class ToolListTests(unittest.TestCase):
         return {"mcpServers": {"bridge": {"command": "python3", "args": ["-B", f"{release}/bin/covey_butler_mcp.py"],
                                           "env": env}}}
 
+    def fake_popen(self, stdout="", stderr="", returncode=0, *, timeout_exc=None):
+        class _FakeProc:
+            pid = 0
+            stdin = None
+            stdout = None
+            stderr = None
+
+            def __init__(self, *_args, **_kwargs):
+                self.returncode = None if timeout_exc is not None else returncode
+                self._timed_out = False
+
+            def poll(self):
+                return self.returncode
+
+            def communicate(self, input=None, timeout=None):
+                if timeout_exc is not None and not self._timed_out:
+                    self._timed_out = True
+                    raise timeout_exc
+                return stdout, stderr
+
+            def terminate(self):
+                self.returncode = -15
+
+            def kill(self):
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                return self.returncode
+
+        return _FakeProc
+
     def listing(self):
         answer = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": self.TOOLS}})
-        return subprocess.CompletedProcess([], 0, stdout=answer + "\n", stderr="")
+        return self.fake_popen(stdout=answer + "\n", stderr="", returncode=0)
 
     def test_a_server_that_does_not_list_its_tools_in_time_has_the_ones_it_listed_last(self):
         from covey.backends.agy import home
         with tempfile.TemporaryDirectory() as tmp:
             cache = Path(tmp) / home.KEPT_DIR
-            with mock.patch.object(home.subprocess, "run", return_value=self.listing()):
+            with mock.patch.object(home.subprocess, "Popen", self.listing()):
                 servers, listed = home.agy_servers(self.server("main-1"), {}, role_scope="lead", cache=cache)
             self.assertEqual(listed["bridge"], ["project_checklist", "project_topic_start"])
             self.assertEqual(len(list(cache.glob("*.json"))), 1)
             slow = subprocess.TimeoutExpired(["python3"], home.LIST_SECONDS)
-            with mock.patch.object(home.subprocess, "run", side_effect=slow), \
+            with mock.patch.object(home.subprocess, "Popen", self.fake_popen(timeout_exc=slow)), \
+                    mock.patch.object(home.mcp_tap, "terminate_process_group") as reap, \
                     self.assertLogs("covey.backends.agy.home", level="WARNING") as logs:
                 again, listed = home.agy_servers(self.server("main-2"), {}, role_scope="lead", cache=cache)
+            self.assertTrue(reap.called)
             said = "\n".join(logs.output)
             self.assertIn("agy MCP server bridge listed no tools before the turn (no answer in 10 s)", said)
             self.assertIn("its 2 tools as it listed them last", said)
@@ -2378,7 +2411,8 @@ class ToolListTests(unittest.TestCase):
             self.assertEqual(again["bridge"]["tools"], servers["bridge"]["tools"])
             self.assertTrue(again["bridge"]["tools"])
             # Another release is another command: nothing of the old one's, said so.
-            with mock.patch.object(home.subprocess, "run", side_effect=slow), \
+            with mock.patch.object(home.subprocess, "Popen", self.fake_popen(timeout_exc=slow)), \
+                    mock.patch.object(home.mcp_tap, "terminate_process_group"), \
                     self.assertLogs("covey.backends.agy.home", level="WARNING") as logs:
                 other, listed = home.agy_servers(self.server("main-3", "/absolute/release-b"), {}, role_scope="lead",
                                                  cache=cache)
@@ -2387,19 +2421,19 @@ class ToolListTests(unittest.TestCase):
 
     def test_a_server_that_ends_without_listing_says_its_exit_code_and_first_line_of_stderr(self):
         from covey.backends.agy import home
-        broken = subprocess.CompletedProcess([], 1, stdout="", stderr="\nImportError: no module named covey\nmore\n")
-        with mock.patch.object(home.subprocess, "run", return_value=broken):
+        broken = self.fake_popen(stdout="", stderr="\nImportError: no module named covey\nmore\n", returncode=1)
+        with mock.patch.object(home.subprocess, "Popen", broken):
             with self.assertRaises(home.Unlisted) as raised:
                 home.listed_tools({"command": "python3", "args": []}, {})
         self.assertIn("exit code 1", str(raised.exception))
         self.assertIn("stderr: ImportError: no module named covey", str(raised.exception))
-        with mock.patch.object(home.subprocess, "run", side_effect=FileNotFoundError(2, "No such file")):
+        with mock.patch.object(home.subprocess, "Popen", side_effect=FileNotFoundError(2, "No such file")):
             with self.assertRaises(home.Unlisted) as raised:
                 home.listed_tools({"command": "missing", "args": []}, {})
         self.assertIn("not started", str(raised.exception))
         # A server that lists no tools at all did list them.
-        empty = subprocess.CompletedProcess([], 0, stdout=json.dumps({"id": 2, "result": {"tools": []}}) + "\n", stderr="")
-        with mock.patch.object(home.subprocess, "run", return_value=empty):
+        empty = self.fake_popen(stdout=json.dumps({"id": 2, "result": {"tools": []}}) + "\n", stderr="", returncode=0)
+        with mock.patch.object(home.subprocess, "Popen", empty):
             self.assertEqual(home.listed_tools({"command": "python3", "args": []}, {}), [])
 
 

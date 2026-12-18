@@ -30,6 +30,7 @@ from covey.core import (
     projects as projects_core,
     scheduler as scheduler_core,
     spaces,
+    statuses,
     topic_repos,
     topics as topics_core,
     turn_source,
@@ -41,6 +42,7 @@ from covey.core.state import ensure_private_dir, read_object, update_json
 LOG = logging.getLogger(__name__)
 
 TOPIC_STEER_RPCS = frozenset({"host.topic.steer", "host.topic.steer_status", "host.topic.context"})
+_TRACKED_JOB_STATUSES = frozenset({*statuses.JOB_TRANSITIONS, "starting", "stopped"})
 ERR_INVALID_PARAMS = -32602
 MAX_STEER_TEXT_CHARS = 8000
 MAX_CONTEXT_TAG_CHARS = 64
@@ -695,14 +697,16 @@ class PluginTopicSteer:
         if isinstance(drec, dict) and drec:
             drec = deliveries_core.reconcile(dpath, drec) or drec
             rq_state = str(drec.get("requeue_state") or "")
-            if rq_state == "queued" and drec.get("requeued_job_id"):
+            if rq_state == "queued":
                 status = "queued"
-                job_id = str(drec["requeued_job_id"])
-                job_refs.append(job_id)
-                token = str(drec.get("token") or "")
+                rq_jid = str(drec.get("requeued_job_id") or "").strip()
+                if rq_jid:
+                    job_id = rq_jid
+                    job_refs.append(rq_jid)
+                token = str(drec.get("token") or "").strip()
                 if token:
                     job_refs.append("requeue-" + token[0:24])
-            elif rq_state in ("held", "uncertain"):
+            elif rq_state in ("held", "uncertain", "submitting"):
                 status = rq_state
             elif drec.get("status"):
                 status = str(drec["status"])
@@ -719,7 +723,7 @@ class PluginTopicSteer:
             if jrec.get("job_id") is not None:
                 job_id = str(jrec["job_id"])
             jstate = str(jrec.get("status") or "")
-            if jstate in ("queued", "running", "done", "failed", "cancelled", "stopped", "interrupted"):
+            if jstate in _TRACKED_JOB_STATUSES:
                 status = jstate
 
         return {

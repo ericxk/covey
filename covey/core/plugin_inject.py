@@ -360,6 +360,8 @@ def expand_mcp_args(
         else:
             if "${plugin_venv}" in raw and venv_dir is None:
                 return (), "插件未准备独立 venv，无法展开参数中的 ${plugin_venv}"
+            if ("${plugin_dir}" in raw or "${plugin_venv}" in raw) and (".." in Path(raw).parts or "\\" in raw):
+                return (), f"MCP 参数中的插件路径禁止穿越: {raw!r}"
             value = raw.replace("${plugin_dir}", str(version_dir))
             if venv_dir is not None:
                 value = value.replace("${plugin_venv}", str(venv_dir))
@@ -612,9 +614,10 @@ def _collect_plugin_mcps(
         if bound_panels and not unblocked_panels and spec.mount_mode == "on_demand":
             continue
         has_binding = isinstance(binding, Mapping) and bool(binding.get("active_mcp", True))
+        raw_binding_panels = binding.get("panel_ids") if isinstance(binding, Mapping) else None
         binding_panel_ids = (
-            {str(pid).strip() for pid in (binding.get("panel_ids") or ()) if str(pid).strip()}
-            if isinstance(binding, Mapping) else set()
+            {pid.strip() for pid in raw_binding_panels if isinstance(pid, str) and pid.strip()}
+            if isinstance(raw_binding_panels, (list, tuple)) else set()
         )
         bound_ok_panels = [p for p in unblocked_panels if has_binding and p.id in binding_panel_ids]
         policy_ok_panels = [

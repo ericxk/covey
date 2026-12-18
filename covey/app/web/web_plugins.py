@@ -6793,7 +6793,10 @@ class WebPlugins:
         binding = bindings.get(manifest.id)
         if not isinstance(binding, dict):
             raise PermissionError(f"插件 {manifest.id} 未绑定到目标话题 {tid}，禁止面板直调")
-        bound_panels = [str(pid).strip() for pid in (binding.get("panel_ids") or ()) if str(pid).strip()]
+        raw_panel_ids = binding.get("panel_ids")
+        if not isinstance(raw_panel_ids, (list, tuple)):
+            raise PermissionError(f"面板 {manifest.id}:{panel.id} 绑定记录损坏，禁止面板直调")
+        bound_panels = [pid.strip() for pid in raw_panel_ids if isinstance(pid, str) and pid.strip()]
         if not bound_panels or panel.id not in bound_panels:
             raise PermissionError(f"面板 {manifest.id}:{panel.id} 未绑定到目标话题 {tid}，禁止面板直调")
         meta: dict[str, Any] = {
@@ -6874,15 +6877,12 @@ class WebPlugins:
         if timeout is None:
             call_timeout = PANEL_CALL_DEFAULT_TIMEOUT
         else:
-            if isinstance(timeout, bool):
-                raise ValueError("timeout 必须是有限数字")
-            try:
-                call_timeout = float(timeout)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"非法 timeout：{timeout!r}") from exc
-            if not math.isfinite(call_timeout):
-                raise ValueError(f"非法 timeout：{timeout!r}")
-        call_timeout = max(1.0, min(60.0, call_timeout))
+            if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+                raise ValueError(f"timeout 必须是有限正数：{timeout!r}")
+            call_timeout = float(timeout)
+            if not math.isfinite(call_timeout) or call_timeout <= 0:
+                raise ValueError(f"timeout 必须是有限正数：{timeout!r}")
+            call_timeout = min(60.0, call_timeout)
 
         if panel.rpc_backend == "none":
             raise PermissionError(f"面板 {manifest.id}:{panel.id} 未声明后端调用能力")
@@ -6899,6 +6899,8 @@ class WebPlugins:
             venv_dir = (mgr.paths.plugin_install_root(manifest.id) / venv_name) if venv_name else None
             command, cmd_err = plugin_inject.validate_and_expand_mcp_command(spec.command, version_dir, venv_dir)
             if cmd_err:
+                if cmd_err.startswith("MCP 可执行文件不存在"):
+                    raise RuntimeError(f"无法启动 panel MCP：{cmd_err}")
                 raise ValueError(f"MCP 命令校验失败：{cmd_err}")
             args, args_err = plugin_inject.expand_mcp_args(list(spec.args), version_dir, venv_dir)
             if args_err:
@@ -7016,7 +7018,7 @@ def _sanitize_panel_payload(value: Any, log_ring: Any, _depth: int = 0) -> Any:
             else:
                 out[clean_k] = _sanitize_panel_payload(v, log_ring, _depth + 1)
         return out
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_sanitize_panel_payload(item, log_ring, _depth + 1) for item in value]
     return log_ring.sanitize(str(value)) if log_ring is not None else plugin_logs.redact_text(str(value))
 

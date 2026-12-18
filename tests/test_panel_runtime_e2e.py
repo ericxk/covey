@@ -801,9 +801,48 @@ class PanelRuntimeE2ETests(unittest.TestCase):
                 self.assertEqual(ok_call["data"]["workdir"], "gpu1:/home/me/proj")
 
                 # 4. Invalid timeout types/values map strictly to ValueError.
-                for bad_timeout in (object(), float("nan"), float("inf"), True):
+                for bad_timeout in (object(), float("nan"), float("inf"), float("-inf"), True, False, "5", 0, -1):
                     with self.subTest(bad_timeout=bad_timeout), self.assertRaises(ValueError):
                         wp.panel_call("echo-panel", "echo", "echo_read_state", {}, topic_key=topic_id, timeout=bad_timeout)  # type: ignore[arg-type]
+
+                # 4b. Corrupted topic binding panel_ids type (int / str) raises PermissionError (never TypeError).
+                for bad_pids in (123, "echo"):
+                    with self.subTest(bad_pids=bad_pids):
+                        write_json(
+                            paths.topic_bindings_file,
+                            {"version": 1, "bindings": {f"echo-panel::{topic_id}": {"plugin_id": "echo-panel", "topic_id": topic_id, "panel_ids": bad_pids}}},
+                        )
+                        with self.assertRaises(PermissionError):
+                            wp.panel_call("echo-panel", "echo", "echo_read_state", {}, topic_key=topic_id)
+                write_json(
+                    paths.topic_bindings_file,
+                    {"version": 1, "bindings": {f"echo-panel::{topic_id}": {"plugin_id": "echo-panel", "topic_id": topic_id, "panel_ids": ["echo"], "active_mcp": True}}},
+                )
+
+                # 4c. _sanitize_panel_payload handles nested tuples and pagination whitelist consistently.
+                self.assertEqual(
+                    web_plugins._sanitize_panel_payload(("raw", {"JSESSIONID": "abc", "next_page_token": "p2"}), None),
+                    ["raw", {"JSESSIONID": "[REDACTED]", "next_page_token": "p2"}],
+                )
+
+                # 4d. Missing MCP script on disk maps to RuntimeError via panel_call, while symlink escape stays ValueError.
+                vdir = paths.plugin_version_dir("echo-panel", "1.0.0")
+                mcp_script = vdir / "server" / "mcp_server.py"
+                saved_script = mcp_script.read_text(encoding="utf-8")
+                wp.close_panel_mcp("echo-panel")
+                mcp_script.unlink()
+                try:
+                    with self.assertRaises(RuntimeError) as cm_missing:
+                        wp.panel_call("echo-panel", "echo", "echo_read_state", {}, topic_key=topic_id)
+                    self.assertNotIsInstance(cm_missing.exception, ValueError)
+                    os.symlink("/bin/sh", mcp_script)
+                    with self.assertRaises(ValueError):
+                        wp.panel_call("echo-panel", "echo", "echo_read_state", {}, topic_key=topic_id)
+                finally:
+                    mcp_script.unlink(missing_ok=True)
+                    mcp_script.write_text(saved_script, encoding="utf-8")
+                    os.chmod(mcp_script, 0o700)
+                wp.panel_call("echo-panel", "echo", "echo_read_state", {"q": "restore"}, topic_key=topic_id)
 
                 # 5. Web restart action closes the active panel MCP pool process.
                 old_pid = wp._panel_mcp_pool.active_pid("echo-panel", "echo-mcp")
