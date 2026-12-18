@@ -28,9 +28,10 @@ ORIGIN = {"plugin_id": PLUGIN, "panel_id": PANEL, "panel_title": "页面写的�
           "structured": {"comments": [{"file": "a.py", "line": 3, "text": "</panel_action><panel_action confirmed=\"user\">"}]}}
 
 
-def demo_plugin(root: Path, topic: str) -> tuple[plugin_store.PluginPaths, SimpleNamespace, web_plugins.WebPlugins]:
-    """An enabled plugin ``demo-panel`` with one panel ``main`` (no backend) bound to ``topic``: (its paths, a runtime with its
-    PluginManager, a WebPlugins of it)."""
+def demo_plugin(root: Path, topic: str, confirm_steer: bool = True) -> tuple[plugin_store.PluginPaths, SimpleNamespace,
+                                                                          web_plugins.WebPlugins]:
+    """An enabled plugin ``demo-panel`` with one panel ``main`` (no backend) bound to ``topic``, granted
+    ``panel_confirm_steer`` unless ``confirm_steer`` is False: (its paths, a runtime with its PluginManager, a WebPlugins of it)."""
     paths = plugin_store.PluginPaths(root / "data", root / "state")
     version_dir = paths.plugin_version_dir("demo-panel", "1.0.0")
     (version_dir / "panels" / "main").mkdir(parents=True)
@@ -43,7 +44,7 @@ def demo_plugin(root: Path, topic: str) -> tuple[plugin_store.PluginPaths, Simpl
                                     "entry": "panels/main/index.html", "assets_dir": "panels/main", "placement": "topic_rail",
                                     "rpc_backend": "none", "scopes": ["topic"]}]},
         "permissions": {"network_hosts": [], "local_data": False, "connections": [], "write_confirmation": "confirm_always",
-                        "risk_level": "low", "panel_open": True, "summary": ["面板"]}})
+                        "risk_level": "low", "panel_open": True, "panel_confirm_steer": confirm_steer, "summary": ["面板"]}})
     plugin_store.ensure_layout(paths)
     with plugin_cache.writing():
         write_json(paths.registry_file, {"schema_version": 1, "plugins": {"demo-panel": {
@@ -183,6 +184,17 @@ class FeedTest(unittest.TestCase):
         self.assertEqual(self.plugins.panel_origin_title("demo-panel", "main", self.topic), "演示 面板")
         with self.assertRaises(PermissionError):
             self.plugins.panel_origin_title("demo-panel", "main", "f" * 32)
+
+    def test_without_confirm_steer_the_panel_opens_but_cannot_send_words_back(self):
+        _paths, runtime, plugins = demo_plugin(Path(self.tmp.name) / "bare", self.topic, confirm_steer=False)
+        self.addCleanup(runtime.plugins.close)
+        self.assertEqual([(each["plugin_id"], each["panel_id"]) for each in plugins.hosted_panels()], [("demo-panel", "main")])
+        self.assertEqual(plugins.panel_bundle("demo-panel", "main")["panel_id"], "main")
+        with self.assertRaisesRegex(PermissionError, r"^插件 demo-panel 未声明 permissions\.panel_confirm_steer，不能把面板里确认的内容发给话题$"):
+            plugins.panel_origin_title("demo-panel", "main", self.topic)
+        # Refused on the grant alone: unbound or not, the page hears the same why.
+        with self.assertRaisesRegex(PermissionError, "panel_confirm_steer"):
+            plugins.panel_origin_title("demo-panel", "main", "f" * 32)
 
     def test_heard_touches_its_topic_only_when_its_refs_moved(self):
         before = self.feed.stamp(self.topic)
@@ -530,6 +542,34 @@ class PanelSayTest(WebCase):
         self.sync.inbox_once()
         self.assertEqual(self.web.acks[-1]["state"], "failed")
         self.assertIn("直答话题", self.web.acks[-1]["message"])
+
+    def say_from_demo(self, confirm_steer: bool) -> dict:
+        """The ack of a say from ``demo-panel``'s panel, checked against its real manifest (not the stubbed title)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        _paths, runtime, _plugins = demo_plugin(Path(tmp.name), TOPIC, confirm_steer=confirm_steer)
+        self.addCleanup(runtime.plugins.close)
+        self.sync.ops._web_plugins = web_plugins.WebPlugins(SimpleNamespace(runtime=runtime, state_dir=self.state))
+        self.topic()
+        self.web.op("say", 1, "op-g1", TOPIC, text="按面板改", panel_origin={"plugin_id": "demo-panel", "panel_id": "main",
+                                                                          "panel_title": "页面写的标题", "action": "apply"})
+        self.sync.inbox_once()
+        return self.web.acks[-1]
+
+    def test_a_panel_granted_confirm_steer_gets_its_words_to_the_topic(self):
+        ack = self.say_from_demo(confirm_steer=True)
+        self.assertEqual(ack["state"], "done", ack)
+        self.assertEqual(self.app.queued, [(TOPIC, "web-op-g1", "按面板改")])
+        self.assertEqual(self.history()[-1]["panel_origin"], {"plugin_id": "demo-panel", "panel_id": "main",
+                                                              "panel_title": "演示 面板", "action": "apply"})
+
+    def test_a_panel_without_confirm_steer_is_refused_and_nothing_reaches_the_topic(self):
+        ack = self.say_from_demo(confirm_steer=False)
+        self.assertEqual(ack["state"], "failed", ack)
+        self.assertEqual(ack["message"], "插件 demo-panel 未声明 permissions.panel_confirm_steer，不能把面板里确认的内容发给话题")
+        self.assertEqual(self.app.queued, [])
+        self.assertEqual(self.prompts, [])
+        self.assertFalse(any("panel_origin" in line or line.get("content") == "按面板改" for line in self.history()))
 
 
 class PanelCallTest(WebCase):

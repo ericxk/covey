@@ -7152,9 +7152,15 @@ class WebPlugins:
         return out
 
     def panel_origin_title(self, plugin_id: str, panel_id: str, topic_key: str) -> str:
-        """The title of a panel a say came from (``SayPayload.panel_origin``, data contract v110): its plugin enabled and
-        allowed to open panels, the panel declared and bound to ``topic_key``. ValueError or PermissionError otherwise."""
+        """The title of a panel a say came from (``SayPayload.panel_origin``, data contract v110): its plugin enabled,
+        allowed to open panels and to send confirmed words to its topic (``permissions.panel_confirm_steer``), the panel
+        declared and bound to ``topic_key``. ValueError or PermissionError otherwise.
+
+        The page only offers the confirm dock; this is the one place the Bridge checks the grant, so a page that skips it
+        (or an older one) still cannot steer a topic on behalf of a panel that never asked for it."""
         mgr, _record, _version_dir, manifest, panel = self._resolve_enabled_panel(plugin_id, panel_id)
+        if not manifest.permissions.panel_confirm_steer:
+            raise PermissionError(f"插件 {manifest.id} 未声明 permissions.panel_confirm_steer，不能把面板里确认的内容发给话题")
         self._resolve_panel_topic_context(mgr, manifest, panel, topic_key)
         return " ".join(panel.title.split())
 
