@@ -4,7 +4,9 @@ LISTS a round) it lists the chats whose chat_id it knows, every SEARCH_SECONDS i
 groups for messages that @ the owner and all private messages from people (one search, whatever the
 whitelist's size: chats without a chat_id yet and replies inside threads, which no list shows), keeping the
 whitelisted senders'. What is new waits in ``inbox``; Proxy.run, the only worker that writes batches, takes
-it (``drain_inbox``) at once (Proxy.wake) and every POLL_SECONDS. Reads back off on failures (``guarded``).
+it (``drain_inbox``) at once (Proxy.wake) and every POLL_SECONDS. Reads back off on failures (``guarded``); after a
+Feishu 9499 rate limit the search waits longer and reads fewer pages, and a round that starts the search lists later
+and fewer chats, so the two do not hit the owner's user app in the same instant.
 
 Held by Proxy as ``intake``. Network calls only, under no lock but ``inbox_lock`` for the hand-over; it
 writes no record.
@@ -12,6 +14,7 @@ writes no record.
 from __future__ import annotations
 
 import concurrent.futures
+import random
 import re
 import subprocess
 import threading
@@ -40,6 +43,19 @@ LOOKBACK = 900  # Seconds each read reaches back: the message search shows a new
 # (every call timing out at 30 s) can leave chats' lists reading nothing for longer than LOOKBACK.
 CATCH_UP = 7200
 SEARCH_PAGES = 4  # Pages of 50 a poll's search reads (15 minutes of private messages on a busy day: 6).
+# Feishu 9499 "too many request": the owner's user app is over its limit. The search turns up to SEARCH_PAGES pages
+# in one go, so 10 s after a 9499 it hit the limit again, read once, hit it again: it waits these steps instead,
+# each RATE_LIMIT_JITTER either way, and reads THROTTLED_PAGES until THROTTLE_SECONDS after its last 9499 have passed
+# and RECOVER_SEARCHES searches in a row have read. Nothing is lost while it waits: its next read reaches back to
+# its last good one (``reach``, CATCH_UP). A list's 9499 backs off as any other failure of a list.
+SEARCH_RATE_LIMIT_BACKOFF = (120, 240, 480, 600)
+RATE_LIMIT_JITTER = 0.15
+THROTTLED_PAGES = 2
+THROTTLE_SECONDS = 600
+RECOVER_SEARCHES = 3
+# One 9499 that clears by itself is a note in the log; the second in a row, or a wait longer than this, a failure.
+RATE_LIMIT_ALERT_WAIT = 300
+_RATE_LIMIT_RE = re.compile(r"\bcode\W{0,4}9499(?!\d)|\btoo many request\b", re.IGNORECASE)
 
 
 def order(message):
@@ -57,20 +73,29 @@ def is_secret_chat_error(exc) -> bool:
     return _SECRET_CHAT_RE.search(str(exc or "")) is not None
 
 
+def is_rate_limit_error(exc) -> bool:
+    """Whether ``exc`` carries Feishu's rate-limit code 9499 ("too many request"); HTTP 429 and 99991400 do not."""
+    return _RATE_LIMIT_RE.search(str(exc or "")) is not None
+
+
 class ProxyIntake:
     """``listen``'s state, in memory only: ``inbox`` {contact key: new messages} found and not yet taken in by
     Proxy.run (under ``inbox_lock``), ``failures`` and ``read_ok`` of each read's source, ``listed_at`` of each
-    chat, ``active`` (Proxy.tick marks it too, for a batch under way) and ``searching``, the search's thread."""
+    chat, ``active`` (Proxy.tick marks it too, for a batch under way), ``searching``, the search's thread, and
+    the search's pages after a 9499 (``throttled_until``, ``searches_ok``: the search's thread only)."""
 
     def __init__(self, proxy) -> None:
         self.proxy = proxy
         self.inbox, self.inbox_lock = {}, threading.Lock()
         self.failures = {}  # A read's source: (failures in a row, monotonic time of its next try); listen's threads.
+        self.alerted = set()  # Sources whose failures in a row are logged as a failure already (``note_failure``).
         self.secret_cooled = {}  # Contact key -> monotonic cooldown end for secret-chat 231203 errors.
         self.read_ok = {}  # A read's source: epoch seconds its last good read started (``reach``); listen's threads.
         self.listed_at = {}  # Contact key: monotonic time of its chat's last list.
         self.active = {}  # Contact key: epoch seconds of its last message taken in or batch under way.
         self.searching = None  # ``listen``'s search, a thread of its own while it runs.
+        self.throttled_until = None  # Monotonic end of THROTTLE_SECONDS after the search's last 9499; None: all pages.
+        self.searches_ok = 0  # Searches in a row that read.
 
     def drain_inbox(self):
         """{contact key: new messages} found since the last call, ``inbox`` emptied (Proxy.run, Proxy.tick)."""
@@ -97,16 +122,23 @@ class ProxyIntake:
 
     def listen_once(self, ctx, settings, *, search):
         """One round: the chats due listed; with ``search`` the search started in a thread of its own unless the
-        last one still runs (repo review F7: its two calls, up to 60 s each, held up every chat's list)."""
+        last one still runs (repo review F7: its two calls, up to 60 s each, held up every chat's list) or backs
+        off. A round that starts it lists half a round later and half as many chats (the rest are due next round):
+        the search's pages and the lists share the owner's user app's per-second limit (9499)."""
         contacts = [c for c in records.read_contacts(ctx.state_dir, readonly=True) if not c.get("paused")]
         if not contacts:
             return
-        if search and not (self.searching and self.searching.is_alive()):
+        lists = LISTS
+        if search and not (self.searching and self.searching.is_alive()) \
+                and time.monotonic() >= self.failures.get("search", (0, 0.0))[1]:
             self.searching = threading.Thread(
                 target=lambda: self.hand_over(settings, contacts, self.guarded("search", lambda: self.search(settings, contacts), [])),
                 name="proxy-search", daemon=True)
             self.searching.start()
-        self.hand_over(settings, contacts, self.listed(settings, contacts))
+            if self.proxy.runtime.shutdown.wait(ROUND_SECONDS / 2):
+                return
+            lists = LISTS // 2
+        self.hand_over(settings, contacts, self.listed(settings, contacts, lists))
 
     def hand_over(self, settings, contacts, found):
         """What is new in ``found`` into ``inbox``, and Proxy.run woken for it (Proxy.wake)."""
@@ -121,8 +153,9 @@ class ProxyIntake:
 
     def guarded(self, source, read, default, contact_key=None):
         """``read()``, or ``default`` while ``source`` backs off: each failure in a row doubles its wait (up to
-        BACKOFF_LIMIT; 2m -> 15m for Feishu secret-chat 231203 with hot-slot eviction), logged on the first and once
-        it reads again, not every round."""
+        BACKOFF_LIMIT; 2m -> 15m for Feishu secret-chat 231203 with hot-slot eviction; 2m -> 10m with jitter and
+        fewer pages for a 9499 on the search), logged as ``note_failure`` says and once it reads again, not every
+        round. A failure leaves ``read_ok`` as it was, so the next good read reaches back over the gap (``reach``)."""
         count, until = self.failures.get(source, (0, 0.0))
         if time.monotonic() < until:
             return default
@@ -135,8 +168,15 @@ class ProxyIntake:
                 # restart logged "proxy take-in failed … rc=-15" for the lists under way.
                 return default
             secret_err = is_secret_chat_error(exc)
+            rate_limited = not secret_err and is_rate_limit_error(exc)
+            if source == "search":
+                self.searches_ok = 0
             if secret_err:
                 wait = SECRET_CHAT_BACKOFF[min(count, len(SECRET_CHAT_BACKOFF) - 1)]
+            elif rate_limited and source == "search":
+                step = SEARCH_RATE_LIMIT_BACKOFF[min(count, len(SEARCH_RATE_LIMIT_BACKOFF) - 1)]
+                wait = round(step * random.uniform(1 - RATE_LIMIT_JITTER, 1 + RATE_LIMIT_JITTER))
+                self.throttled_until = time.monotonic() + THROTTLE_SECONDS
             else:
                 wait = min(BACKOFF_LIMIT, BACKOFF_FIRST * 2 ** count)
             next_try = time.monotonic() + wait
@@ -144,19 +184,38 @@ class ProxyIntake:
             if secret_err and contact_key:
                 self.active.pop(contact_key, None)
                 self.secret_cooled[contact_key] = next_try
-            if not count:
-                extra = " (secret chat 231203 cooled & evicted from hot slot)" if secret_err else ""
-                err_text = str(exc)
-                shown = err_text[:199] + "…" if len(err_text) > 200 else err_text
-                self.proxy.runtime.log(f"proxy take-in failed source={source}{extra}: {type(exc).__name__}: {shown}; "
-                                       f"tried again in {wait}s, longer while it fails")
+            self.note_failure(source, exc, count + 1, wait, secret_err=secret_err, rate_limited=rate_limited)
             return default
         self.read_ok[source] = began
+        if source == "search":
+            self.searches_ok += 1
         if contact_key:
             self.secret_cooled.pop(contact_key, None)
+        self.alerted.discard(source)
         if self.failures.pop(source, None):
             self.proxy.runtime.log(f"proxy take-in reads again source={source} after {count} failure(s)")
         return value
+
+    def note_failure(self, source, exc, row, wait, *, secret_err, rate_limited):
+        """The log of ``source``'s ``row``-th failure in a row: "proxy take-in failed" once a row, at its first
+        failure; a 9499 first as a note ("rate-limited"), a failure only from the second in a row or a wait past
+        RATE_LIMIT_ALERT_WAIT. Any other error is logged as a failure at once, even after a 9499's note."""
+        if source in self.alerted:
+            return
+        if rate_limited and row == 1 and wait <= RATE_LIMIT_ALERT_WAIT:
+            self.proxy.runtime.log(f"proxy take-in rate-limited source={source} (Feishu 9499); read again in {wait}s")
+            return
+        self.alerted.add(source)
+        if secret_err:
+            extra = " (secret chat 231203 cooled & evicted from hot slot)"
+        elif rate_limited:
+            extra = f" (rate limit 9499, {row} in a row)"
+        else:
+            extra = ""
+        err_text = str(exc)
+        shown = err_text[:199] + "…" if len(err_text) > 200 else err_text
+        self.proxy.runtime.log(f"proxy take-in failed source={source}{extra}: {type(exc).__name__}: {shown}; "
+                               f"tried again in {wait}s, longer while it fails")
 
     def reach(self, source):
         """Epoch seconds a read of ``source`` starts from: LOOKBACK back, or back to its last good read (less a
@@ -164,13 +223,13 @@ class ProxyIntake:
         now = time.time()
         return max(now - CATCH_UP, min(now - LOOKBACK, self.read_ok.get(source, now) - 60))
 
-    def listed(self, settings, contacts):
+    def listed(self, settings, contacts, limit):
         """The newest messages of the known chats (a group's target is its chat; a person's chat once a search
-        found it) that are due (``due``), at most LISTS a round, the longest waiting first, all at once, each its
-        own source to back off."""
+        found it) that are due (``due``), at most ``limit`` (LISTS, fewer in a round that starts the search), the
+        longest waiting first, all at once, each its own source to back off."""
         now = time.monotonic()
         known = [c for c in contacts if (c.get("chat_id") or c["kind"] == "group") and self.due(c, now)]
-        known = sorted(known, key=lambda c: (self.listed_at.get(c["key"], float("-inf")), c["key"]))[:LISTS]
+        known = sorted(known, key=lambda c: (self.listed_at.get(c["key"], float("-inf")), c["key"]))[:limit]
         if not known:
             return []
         for contact in known:
@@ -203,20 +262,25 @@ class ProxyIntake:
                 for item in self.proxy.web.chat_messages(settings, contact, start, timeout=30)]
 
     def search(self, settings, contacts):
-        """The messages of the owner's searches: the groups' @s, every person's private messages."""
+        """The messages of the owner's searches: the groups' @s, every person's private messages; THROTTLED_PAGES
+        pages each after a 9499 until THROTTLE_SECONDS have passed and RECOVER_SEARCHES searches in a row read."""
         profile = settings["user_profile"]
         start = iso(max(self.reach("search"), min(float(c.get("since") or 0) for c in contacts)))
         found = []
         now_mono = time.monotonic()
+        if self.throttled_until is not None and now_mono >= self.throttled_until and self.searches_ok >= RECOVER_SEARCHES:
+            self.throttled_until = None
+            self.proxy.runtime.log(f"proxy search reads {SEARCH_PAGES} pages again after a rate limit")
+        pages = SEARCH_PAGES if self.throttled_until is None else THROTTLED_PAGES
         groups = [c["target"] for c in contacts
                   if c["kind"] == "group" and now_mono >= self.secret_cooled.get(c["key"], 0.0)]
-        common = ("--start", start, "--page-size", "50", "--page-all", "--page-limit", str(SEARCH_PAGES), "--no-reactions")
+        common = ("--start", start, "--page-size", "50", "--page-all", "--page-limit", str(pages), "--no-reactions")
         if groups:
-            found += self.messages(profile, "--is-at-me", "--chat-id", ",".join(groups), *common)
+            found += self.messages(profile, pages, "--is-at-me", "--chat-id", ",".join(groups), *common)
         if any(c["kind"] == "p2p" for c in contacts):
             # Every person's private messages to the owner, then only the whitelisted senders' (addressed):
             # one call whatever the whitelist's size. The owner's own messages come too; bots' do not.
-            found += self.messages(profile, "--chat-type", "p2p", "--sender-type", "user", *common)
+            found += self.messages(profile, pages, "--chat-type", "p2p", "--sender-type", "user", *common)
         return found
 
     @staticmethod
@@ -232,13 +296,13 @@ class ProxyIntake:
                 new[contact["key"]] = sorted(messages.values(), key=order)
         return new
 
-    def messages(self, profile, *args):
-        """The messages of one ``+messages-search`` as the owner. Results do not come newest first, so
-        what lies past SEARCH_PAGES may be missed: that is logged."""
+    def messages(self, profile, pages, *args):
+        """The messages of one ``+messages-search`` as the owner, ``pages`` pages at most. Results do not come
+        newest first, so what lies past them may be missed: that is logged."""
         payload = user_cli(profile, "im", "+messages-search", *args)
         kind = "p2p" if "p2p" in args else "group"
         if (payload.get("data") or {}).get("has_more"):
-            self.proxy.runtime.log(f"proxy search truncated pages={SEARCH_PAGES} chat_type={kind}")
+            self.proxy.runtime.log(f"proxy search truncated pages={pages} chat_type={kind}")
         # Each result says its chat_type; the search's own (--chat-type p2p, or the groups' --chat-id) when not.
         return [records.incoming({**item, "chat_type": item.get("chat_type") or kind})
                 for item in records.search_messages(payload)]
