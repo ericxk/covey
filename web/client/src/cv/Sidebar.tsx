@@ -13,7 +13,7 @@ import { matchCatalogTopics } from '@client/src/data/catalogData';
 import { useTopicIndexStore } from '@client/src/lib/topicIndex';
 import { rememberTopicHint } from './archiveFetchState';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
-import { getMergedBrowserSession, useBrowserTopicControl } from '@client/src/hooks/use-browser';
+import { getMergedBrowserSession, useBrowserNeedHumanSig, useBrowserTopicControl } from '@client/src/hooks/use-browser';
 import { overlaySnapshot } from '@client/src/data/pendingOps';
 import { intentProps, navigateViaShell, useNavOn } from '@client/src/lib/navIntent';
 import { isEditableElement, isInModalOverlay, isMacPlatform, isSettingsPath, isShortcutBlockedByIme, makeWorkTab } from './workTabs';
@@ -23,7 +23,7 @@ import { computeGlobalNoteRailLayout } from './noteModel';
 import { useGlobalNoteRailState } from './noteStore';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { ageMs, shortWhen } from './format';
-import { byNumberDesc, pref, setPref, toneWord, topicNumberOf, type ToneKey } from './lib';
+import { pref, setPref, toneWord, topicNumberOf, type ToneKey } from './lib';
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { setCollapsed, useCollapsed } from './store';
@@ -54,11 +54,12 @@ import { haltWords, isHalted } from './projectData';
 import { PaneHandle } from './PaneHandle';
 import { TidyButton } from './Tidy';
 import { useHeld } from './sideHold';
-import { applySideStoppedRetire, sideView, type SideProject } from './sideTree';
+import { applySideStoppedRetire, selectMiniHotTopics, selectSideWaitingTopics, sideView, waitingShown, type SideProject } from './sideTree';
 import { clearHoldStill, holdStill, useFlip } from './flip';
 import { SIDE_PANE } from './panes';
 import { selectQuotaCapsule } from './quotaSelectors';
 import {
+  isLeadTopic,
   selectProjectStatus,
   selectRoleActivity,
   selectTopicView,
@@ -779,16 +780,16 @@ const TopicBrowserGlobe = React.memo(function TopicBrowserGlobe({
   );
 });
 
-/** pin：行尾悬停（或键盘停到）露出图钉，置顶、取消置顶（v59，PinBits.tsx）；bright：置顶区里的行，静着、做完的也不发灰（长期话题静着是常态）；calm：已读完结话题微弱退让 */
-const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retiredStopped, mini, pin, bright, calm }: {
-  t: SnapshotTopic; active: boolean; stopped?: boolean; retiredStopped?: boolean; mini?: boolean; pin?: boolean; bright?: boolean; calm?: boolean;
+/** pin：行尾悬停（或键盘停到）露出图钉，置顶、取消置顶（v59，PinBits.tsx）；bright：置顶/等你区里的行，静着、做完的也不发灰；calm：已读完结话题微弱退让 */
+const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retiredStopped, waiting, mini, pin, bright, calm }: {
+  t: SnapshotTopic; active: boolean; stopped?: boolean; retiredStopped?: boolean; waiting?: boolean; mini?: boolean; pin?: boolean; bright?: boolean; calm?: boolean;
 }) {
   const qc = useQueryClient();
   const [rerunning, setRerunning] = useState<boolean>(false);
   const v = selectTopicView(t);
   const rawBrowserControl = useBrowserTopicControl(t.key);
   const browserControl = topicAllows(t, 'browser_op') ? rawBrowserControl : null;
-  const baseTn: ToneKey = stopped ? 'stopped' : v.tone;
+  const baseTn: ToneKey = waiting ? 'waiting' : stopped ? 'stopped' : v.tone;
   const tn: ToneKey = browserControl === 'need_human' && baseTn !== 'waiting' && baseTn !== 'stopped' ? 'waiting' : baseTn;
   const unread: boolean = !stopped && v.unreadResult;
   const rerun = stopped && !mini ? quickRerunAction(t) : null;
@@ -979,6 +980,111 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
             </button>
           ) : null}
         </div>
+      ) : null}
+    </div>
+  );
+});
+
+/** 侧栏「等你」区里管家或专项负责人的紧凑单行入口：与 TopicRow 同高对齐，点开直达管家或负责人对话 */
+const WaitingRoleRow = React.memo(function WaitingRoleRow({ t, project, active: here }: {
+  t: SnapshotTopic; project?: SnapshotProject; active: boolean;
+}) {
+  const qc = useQueryClient();
+  const isButler: boolean = t.kind === 'butler';
+  const to: string = isButler
+    ? '/butler'
+    : project
+      ? `/projects/${encodeURIComponent(project.key)}`
+      : `/topics/${encodeURIComponent(t.key)}`;
+  const tab = isButler
+    ? ({ type: 'butler' as const, key: 'butler' })
+    : project
+      ? ({ type: 'project' as const, key: project.key })
+      : ({ type: 'topic' as const, key: t.key });
+  const label: string = isButler ? '管家' : project ? `${project.title} · 负责人` : t.title;
+  const active: boolean = useNavOn((p: string) => p === to, here ? to : '');
+  const ip = intentProps(to);
+  const hover = project ? hoverProject(qc, project.key) : {};
+  return (
+    <Link
+      to={to}
+      data-glide-row=""
+      className={`a-tp${active ? ' on' : ''}`}
+      title={`${label}（等你回复）`}
+      {...hover}
+      {...ip}
+      onClick={(e: React.MouseEvent) => {
+        markPendingPreview(tab);
+        ip.onClick(e);
+      }}
+      onDoubleClick={() => {
+        openWorkTabPermanent(tab);
+      }}
+    >
+      <span className="a-tlogo a-tlogo-role">
+        <span className="a-st-rail" aria-hidden="true">
+          <Dot tone="waiting" />
+        </span>
+        <RoleAvatar name={isButler ? 'butler' : project?.avatar} size={18} />
+      </span>
+      <span className="a-tt">{label}</span>
+      {t.updated_at ? <RelTime at={t.updated_at} /> : null}
+    </Link>
+  );
+});
+
+/** 侧栏最上面的「等你」区（置顶上方）：只收在等用户回复/确认/网页签接手的话题、管家和负责人；
+ *  没有等你项时整块不画；超过 WAITING_SHOWN + 1 条时折成“其余 N 个等你”，展开态记在这台浏览器上。 */
+const WaitingGroup = React.memo(function WaitingGroup({
+  items, projectByKey, activeTopicKey, activeProjectKey, onButler, canPin,
+}: {
+  items: readonly SnapshotTopic[];
+  projectByKey: ReadonlyMap<string, SnapshotProject>;
+  activeTopicKey: string;
+  activeProjectKey: string;
+  onButler: boolean;
+  canPin: boolean;
+}) {
+  const [open, setOpen] = useState<boolean>(() => pref('grp.waiting', '0') === '1');
+  const n: number = waitingShown(items.length, open);
+  const toggle = (): void => {
+    setPref('grp.waiting', open ? '0' : '1');
+    setOpen(!open);
+  };
+  const previewLabel = (t: SnapshotTopic): string => {
+    if (t.kind === 'butler') return '管家';
+    if (isLeadTopic(t)) return projectByKey.get(t.project_key ?? '')?.title ?? t.title;
+    return t.number ? `T${t.number}` : t.title;
+  };
+  return (
+    <div className="a-waiting" aria-label="等你" data-testid="side-waiting-group">
+      <div className="sec ss-h a-wait-h">
+        <span className="a-wait-hl">
+          <Dot tone="waiting" />
+          <span>等你</span>
+        </span>
+        <b>{items.length}</b>
+      </div>
+      {items.slice(0, n).map((t: SnapshotTopic) => {
+        if (t.kind === 'topic') {
+          return <TopicRow key={t.key} t={t} active={t.key === activeTopicKey} waiting pin={canPin} bright />;
+        }
+        const project: SnapshotProject | undefined = t.project_key ? projectByKey.get(t.project_key) : undefined;
+        const active: boolean = t.kind === 'butler'
+          ? onButler
+          : project
+            ? activeProjectKey === project.key
+            : t.key === activeTopicKey;
+        return <WaitingRoleRow key={t.key} t={t} project={project} active={active} />;
+      })}
+      {items.length > n ? (
+        <button type="button" className="ss-more" aria-expanded={false} data-testid="side-waiting-toggle" onClick={toggle}>
+          <span>其余 {items.length - n} 个等你</span>
+          <span className="ss-ids">{items.slice(n).map(previewLabel).join('、')}</span>
+          <ChevronRight aria-hidden="true" />
+        </button>
+      ) : open && waitingShown(items.length, false) < items.length ? (
+        <button type="button" className="ss-more" aria-expanded data-testid="side-waiting-toggle" onClick={toggle}>收起</button>
       ) : null}
     </div>
   );
@@ -2381,6 +2487,45 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
       : []),
     [view, side, sideOrder.projects],
   );
+  const needHumanSig: string = useBrowserNeedHumanSig();
+  const needHumanKeys = useMemo<ReadonlySet<string>>(
+    () => (needHumanSig ? new Set<string>(needHumanSig.split('\u001e')) : new Set<string>()),
+    [needHumanSig],
+  );
+  const projectByKey = useMemo<ReadonlyMap<string, SnapshotProject>>(
+    () => new Map<string, SnapshotProject>((data?.projects ?? []).map((p: SnapshotProject) => [p.key, p])),
+    [data?.projects],
+  );
+  const waitingItems = useMemo<SnapshotTopic[]>(
+    () => (data && side ? selectSideWaitingTopics(side.a.waiting, data.topics, needHumanKeys, side.alertStoppedKeys) : []),
+    [data, side, needHumanKeys],
+  );
+  const waitingKeySet = useMemo<ReadonlySet<string>>(
+    () => new Set<string>(waitingItems.map((t: SnapshotTopic) => t.key)),
+    [waitingItems],
+  );
+  const waitingProjectKeySet = useMemo<ReadonlySet<string>>(() => {
+    const out = new Set<string>();
+    for (const t of waitingItems) {
+      if (isLeadTopic(t) && t.project_key) out.add(t.project_key);
+    }
+    return out;
+  }, [waitingItems]);
+  const hasWaitingButler: boolean = useMemo(
+    () => waitingItems.some((t: SnapshotTopic) => t.kind === 'butler'),
+    [waitingItems],
+  );
+  const miniHotOnes = useMemo<SnapshotTopic[]>(
+    () => (side
+      ? selectMiniHotTopics(side.topics, side.hot, {
+          waitingKeys: waitingKeySet,
+          stoppedKeys: side.stoppedKeys,
+          qKeys: side.qKeys,
+          live: snapLive,
+        })
+      : []),
+    [side, waitingKeySet, snapLive],
+  );
   const pins = useMemo(
     () => (side ? applySavedOrder(side.pins, (t: SnapshotTopic) => t.key, sideOrder.pins) : []),
     [side, sideOrder.pins],
@@ -2806,6 +2951,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     ? (activeOnly ? numbered.filter((t: SnapshotTopic) => hot(t) || isKeptTopic(t)) : numbered)
     : [];
   const activeOnlyEmpty: boolean = !filtering && activeOnly
+    && !(effectiveScope === 'all' && waitingItems.length > 0)
     && !showButlerInTree
     && !live.some(showProjectInTree)
     && !scopedOldProject
@@ -2973,7 +3119,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
             {launchOn && !data.butler_key ? <SideNew mini={mini} /> : null}
           </div>
           {mini ? (
-            <MiniTopics hotOnes={topics.filter(hot).sort(byNumberDesc).slice(0, 12)} pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} />
+            <MiniTopics hotOnes={miniHotOnes} pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} />
           ) : filtering ? (
             <>
               {allowButler && filteredLoose.length ? (
@@ -3075,6 +3221,16 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
             <SideDragCtx.Provider value={dragActions}>
               {effectiveScope === 'all' ? (
                 <>
+                  {waitingItems.length ? (
+                    <WaitingGroup
+                      items={waitingItems}
+                      projectByKey={projectByKey}
+                      activeTopicKey={waitingKeySet.has(activeTopicKey) ? activeTopicKey : ''}
+                      activeProjectKey={waitingProjectKeySet.has(activeProjectKey) ? activeProjectKey : ''}
+                      onButler={hasWaitingButler && onButlerRoute}
+                      canPin={canPin}
+                    />
+                  ) : null}
                   {pins.length ? <PinnedGroup pins={pins} activeTopicKey={pinnedKeySet.has(activeTopicKey) ? activeTopicKey : ''} stoppedKeys={stoppedKeys} dragEnabled={dragEnabled} /> : dragEnabled && zoneDrop.kind === 'topic' && canPin ? (
                     <div className="a-pin-drop-float">
                       <div

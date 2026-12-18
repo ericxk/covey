@@ -3,7 +3,8 @@
  *  保证双端在活跃/历史判定、分组排序与失败话题静默退场上 100% 同源一致。 */
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { pinnedTopics } from '@client/src/data/topicPins';
-import { sideGroups, type SideGroup } from './groups';
+import { byMember, sideGroups, topicAllows, type SideGroup } from './groups';
+import { byNumberDesc } from './lib';
 import { askCounts, asks, askSum, isHalted, stoppedSet, type Asks } from './projectData';
 import {
   activeStoppedKeys,
@@ -195,3 +196,58 @@ export function applySideStoppedRetire(
 }
 
 export type SideTreeView = ReturnType<typeof applySideStoppedRetire>;
+
+/** 侧栏「等你」区默认展示条数（同置顶区 PIN_SHOWN = 5，绝不只折 1 条） */
+export const WAITING_SHOWN = 5;
+
+/** 侧栏「等你」区画几行：不超过 WAITING_SHOWN + 1 个全画，否则画 WAITING_SHOWN 个、其余折叠 */
+export const waitingShown = (total: number, open: boolean): number =>
+  (open || total <= WAITING_SHOWN + 1 ? total : WAITING_SHOWN);
+
+/** 汇总侧栏「等你」区条目：复用 asks.waiting（按提问先后排，已含待答问题、等你开工、管家/负责人发问并排除同事发起的群话题），
+ *  再补齐网页签处于 need_human（等你接手）且未停住、尚未在列表中的己方话题（去重、不随心跳抖动）。 */
+export function selectSideWaitingTopics(
+  waiting: readonly SnapshotTopic[],
+  allTopics: readonly SnapshotTopic[],
+  needHumanKeys?: ReadonlySet<string>,
+  stoppedKeys?: ReadonlySet<string>,
+): SnapshotTopic[] {
+  if (!needHumanKeys || needHumanKeys.size === 0) return [...waiting];
+  const seen = new Set<string>(waiting.map((t: SnapshotTopic) => t.key));
+  const extras: SnapshotTopic[] = [];
+  for (const t of allTopics) {
+    if (!needHumanKeys.has(t.key) || seen.has(t.key)) continue;
+    if (byMember(t) || !topicAllows(t, 'browser_op') || stoppedKeys?.has(t.key)) continue;
+    seen.add(t.key);
+    extras.push(t);
+  }
+  if (extras.length === 0) return [...waiting];
+  extras.sort(byNumberDesc);
+  return [...waiting, ...extras];
+}
+
+/** 收起窄轨最上方的活跃话题（最多 limit 个）：按 等你（含网页签待接手）→ 停住/可能卡住 → 在做/有结果 分档，同档按 T 号倒序 */
+export function selectMiniHotTopics(
+  topics: readonly SnapshotTopic[],
+  hot: (t: SnapshotTopic) => boolean,
+  opts: {
+    waitingKeys: ReadonlySet<string>;
+    stoppedKeys: ReadonlySet<string>;
+    qKeys: ReadonlySet<string>;
+    live: boolean;
+    limit?: number;
+  },
+): SnapshotTopic[] {
+  const limit: number = opts.limit ?? 12;
+  const rankOf = (t: SnapshotTopic): number => {
+    if (opts.waitingKeys.has(t.key)) return 0;
+    if (opts.stoppedKeys.has(t.key)) return 1;
+    const v = selectTopicView(t, { qKeys: opts.qKeys, stoppedKeys: opts.stoppedKeys, live: opts.live });
+    if (v.waiting) return 0;
+    if (v.stopped || v.stuck) return 1;
+    return 2;
+  };
+  const picked: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => opts.waitingKeys.has(t.key) || hot(t));
+  picked.sort((a: SnapshotTopic, b: SnapshotTopic) => rankOf(a) - rankOf(b) || byNumberDesc(a, b));
+  return picked.slice(0, limit);
+}

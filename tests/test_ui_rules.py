@@ -1543,8 +1543,17 @@ class PinnedSidebarTest(unittest.TestCase):
 
     def test_the_section_the_rows_and_the_buttons(self):
         shell = self.read("Sidebar.tsx")
+        waiting = shell.index("{waitingItems.length ? (")
         pinned = shell.index("{pins.length ? <PinnedGroup pins={pins}")
+        self.assertLess(waiting, pinned, "等你区在置顶上面")
         self.assertLess(pinned, shell.index('id="side-projects"', pinned), "置顶在专项树上面")
+        self.assertIn('data-testid="side-waiting-group"', shell)
+        self.assertIn('data-testid="side-waiting-toggle"', shell)
+        self.assertIn("selectSideWaitingTopics(", shell)
+        self.assertIn("selectMiniHotTopics(", shell)
+        self.assertIn("useBrowserNeedHumanSig()", shell)
+        side_tree = self.read("sideTree.ts")
+        self.assertIn("export const WAITING_SHOWN = 5;", side_tree)
         self.assertIn("<TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} pin bright />", shell)
         self.assertIn('<PinButton t={t} className="a-pinb" />', shell)
         for drag_anchor in ('data-testid="side-quick-filters"', 'data-testid="side-sort-btn"',

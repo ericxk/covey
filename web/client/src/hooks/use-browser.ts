@@ -167,6 +167,25 @@ export function useBrowserTopicControl(topicKey: string): BrowserControl | null 
   return raw ? (raw as BrowserControl) : null;
 }
 
+/** 供侧栏「等你」区使用：仅订阅当前处于 need_human（等你接手）的网页签 topic_key 签名，缩略帧刷新不触发重绘 */
+export function useBrowserNeedHumanSig(): string {
+  return useSyncExternalStore(
+    subscribeBrowserStore,
+    () => {
+      if (!cachedData) return '';
+      const keys: string[] = [];
+      for (const s of cachedData.sessions) {
+        if (!s.topic_key) continue;
+        const merged = getMergedBrowserSession(s.topic_key);
+        if (merged?.control === 'need_human') keys.push(s.topic_key);
+      }
+      keys.sort();
+      return keys.join('\u001e');
+    },
+    () => '',
+  );
+}
+
 /** 供 TopicPage 使用：按 topicKey 订阅单个话题网页签的四态与请求原因（无活跃会话时返回 null，零冗余重绘） */
 export function useBrowserTopicSession(topicKey: string): {
   control: BrowserControl;

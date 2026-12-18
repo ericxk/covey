@@ -1015,6 +1015,14 @@ test('桌面侧栏分组间距统一节奏：取消主导航与置顶区下外�
   assert.equal(nav?.padding, '0 0 6px', '主导航底边内边距收齐至 6px，与「全部动态 → 应用」分割线上距对齐');
   assert.equal(nav?.['margin-bottom'], '0', '主导航下外边距归零，避免与下方小节 padding-top 双重叠加');
 
+  const waiting = rules.get('.cv:not(.m) .a-side .a-waiting');
+  assert.equal(waiting?.['margin-bottom'], '0', '等你区下外边距归零，避免与下方置顶或小节标题上距叠加');
+  assert.equal(waiting?.['padding-bottom'], '6px', '等你区底部留出与置顶和主导航一致的 6px');
+  assert.equal(waiting?.['border-bottom'], '1px solid var(--ui-line)', '等你区底部使用与置顶一致的发丝线分隔');
+
+  const waitingBeforePinsDrag = rules.get('.cv:not(.m) .a-side .a-waiting:has(+ .a-pins.drag-over)');
+  assert.equal(waitingBeforePinsDrag?.['border-bottom-color'], 'transparent', '拖拽悬停置顶区时同步隐藏等你区底线，避免高亮块顶边贴线');
+
   const pins = rules.get('.cv:not(.m) .a-side .a-pins');
   assert.equal(pins?.['margin-bottom'], '0', '置顶区下外边距归零，避免与「对话」小节标题上距叠加');
   assert.equal(pins?.['padding-bottom'], '6px', '置顶区底部留出与主导航一致的 6px');
@@ -1037,7 +1045,7 @@ test('桌面侧栏分组间距统一节奏：取消主导航与置顶区下外�
   assert.equal(miniNav?.['margin-bottom'], 'var(--sp-2)', '收起窄轨仍保留主导航下间距，避免图标紧贴分割线');
 
   const noDoubleLine = rules.get(
-    '.cv:not(.m) .a-side :is(.side-primary-nav, .a-pins) + .a-archive, .cv:not(.m) .a-side .side-primary-nav + .a-pin-drop-float + .a-archive',
+    '.cv:not(.m) .a-side :is(.side-primary-nav, .a-waiting, .a-pins) + .a-archive, .cv:not(.m) .a-side :is(.side-primary-nav, .a-waiting) + .a-pin-drop-float + .a-archive',
   );
-  assert.equal(noDoubleLine?.['border-top'], '0', '主导航或置顶区直接紧接折叠归档区时去掉后者顶线，杜绝双发丝线');
+  assert.equal(noDoubleLine?.['border-top'], '0', '主导航、等你区或置顶区直接紧接折叠归档区时去掉后者顶线，杜绝双发丝线');
 });

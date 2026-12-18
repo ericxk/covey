@@ -2244,7 +2244,29 @@
     cursor: pointer;
   }
 
-  /* 侧栏置顶区与分组树 */
+  /* 侧栏等你区、置顶区与分组树 */
+  .cv:not(.m) .a-side .a-waiting {
+    padding-bottom: 6px;
+    margin-bottom: 0;
+    border-bottom: 1px solid var(--ui-line);
+  }
+
+  .cv:not(.m) .a-side .a-waiting:has(+ .a-pins.drag-over) {
+    border-bottom-color: transparent;
+  }
+
+  .cv:not(.m) .a-side .a-wait-hl {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--wait);
+  }
+
+  .cv:not(.m) .a-side .a-wait-hl .dot {
+    width: 7px;
+    height: 7px;
+  }
+
   .cv:not(.m) .a-side .a-pins {
     padding-bottom: 6px;
     margin-bottom: 0;
@@ -2260,8 +2282,8 @@
     border-top-color: var(--ui-brand);
   }
 
-  .cv:not(.m) .a-side :is(.side-primary-nav, .a-pins) + .a-archive,
-  .cv:not(.m) .a-side .side-primary-nav + .a-pin-drop-float + .a-archive {
+  .cv:not(.m) .a-side :is(.side-primary-nav, .a-waiting, .a-pins) + .a-archive,
+  .cv:not(.m) .a-side :is(.side-primary-nav, .a-waiting) + .a-pin-drop-float + .a-archive {
     border-top: 0;
   }
 

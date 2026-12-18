@@ -1952,3 +1952,91 @@ test('数据约定 v93（im_assist）：发件不带话题和专项、形状严�
   const status = await new OutboxStore(db).outboxStatus('as1');
   assert.deepEqual(status.data, { ok: true, mode: 'summary', text: '要点', ms: 900 });
 });
+
+test('侧栏「等你」专区（置顶上方、纯等你口径、含网页签待接手与窄轨等你优先排序）', async () => {
+  const ST = await import('../client/src/cv/sideTree.ts');
+  const SG = await import('../client/src/cv/sideGroupTopics.ts');
+  const mk = (key, number, extra = {}) => ({
+    key,
+    kind: 'topic',
+    number,
+    title: `话题 ${key}`,
+    project_key: null,
+    state: '做完',
+    tone: 'done',
+    board: '',
+    unseen: false,
+    updated_at: 1000,
+    running: null,
+    ...extra,
+  });
+
+  // 1. 折叠口径与置顶对齐：不超过 6 条全露（绝不只折 1 条），7 条起折为前 5 条，展开后全露
+  assert.equal(ST.WAITING_SHOWN, 5);
+  assert.equal(ST.waitingShown(0, false), 0);
+  assert.equal(ST.waitingShown(5, false), 5);
+  assert.equal(ST.waitingShown(6, false), 6);
+  assert.equal(ST.waitingShown(7, false), 5);
+  assert.equal(ST.waitingShown(7, true), 7);
+
+  // 2. 纯等你口径：保留 asks.waiting 顺序（含管家与负责人），补齐网页签 need_human 且去重、排除同事群话题/无权限/已停住
+  const butler = mk('butler_k', null, { kind: 'butler', title: '管家', tone: 'waiting', state: '等你', updated_at: 500 });
+  const lead = mk('lead_k', null, { kind: 'lead', project_key: 'p1', title: '负责人', tone: 'waiting', state: '等你', updated_at: 600 });
+  const w1 = mk('t_w1', 101, { tone: 'waiting', state: '等你', updated_at: 700 });
+  const nhNew = mk('t_nh_hi', 300, { tone: 'running', state: '在做', updated_at: 900 });
+  const nhOld = mk('t_nh_lo', 200, { tone: 'done', state: '做完', updated_at: 950 });
+  const nhMember = mk('t_nh_mem', 400, { tone: 'running', state: '在做', chat: { key: 'c_g1', name: '协作群' }, started_by: { by: 'member', name: '张三' } });
+  const nhNoOp = mk('t_nh_ro', 401, { tone: 'running', state: '在做', ops: ['topic_pin'] });
+  const nhStopped = mk('t_nh_stop', 402, { tone: 'stopped', state: '停住了', board: 'stopped' });
+  const all = [butler, lead, w1, nhNew, nhOld, nhMember, nhNoOp, nhStopped];
+
+  assert.deepEqual(
+    ST.selectSideWaitingTopics([], all, new Set(), new Set()).map((t) => t.key),
+    [],
+    '无等待项时返回空数组（零占位）',
+  );
+  assert.deepEqual(
+    ST.selectSideWaitingTopics(
+      [butler, lead, w1],
+      all,
+      new Set(['t_w1', 't_nh_lo', 't_nh_hi', 't_nh_mem', 't_nh_ro', 't_nh_stop']),
+      new Set(['t_nh_stop']),
+    ).map((t) => t.key),
+    ['butler_k', 'lead_k', 't_w1', 't_nh_hi', 't_nh_lo'],
+    '保留既有等待顺序，网页签待接手去重后按 T 号倒序追加，且排除同事群话题、无 browser_op 权限及停住话题',
+  );
+
+  // 3. 窄轨 MiniTopics：按 等你（含网页签待接手）→ 停住 → 在做 分档，同档按 T 号倒序，低号等你不会被高号在做挤出前 12
+  const runTopics = Array.from({ length: 12 }, (_, i) => mk(`run_${i}`, 500 + i, { tone: 'running', state: '在做' }));
+  const lowWait = mk('low_wait', 12, { tone: 'waiting', state: '等你', board: 'waiting' });
+  const lowNeedHuman = mk('low_nh', 15, { tone: 'done', state: '做完' });
+  const lowStop = mk('low_stop', 20, { tone: 'stopped', state: '停住了', board: 'stopped' });
+  const miniPicked = ST.selectMiniHotTopics(
+    [...runTopics, lowWait, lowNeedHuman, lowStop],
+    (t) => t.tone === 'running' || t.tone === 'waiting' || t.tone === 'stopped',
+    {
+      waitingKeys: new Set(['low_wait', 'low_nh']),
+      stoppedKeys: new Set(['low_stop']),
+      qKeys: new Set(),
+      live: true,
+      limit: 12,
+    },
+  );
+  assert.equal(miniPicked.length, 12);
+  assert.deepEqual(
+    miniPicked.slice(0, 4).map((t) => t.key),
+    ['low_nh', 'low_wait', 'low_stop', 'run_11'],
+    '收起窄轨优先排等你（含网页签待接手）与停住，再排高号在做话题',
+  );
+
+  // 4. 源码守卫：Sidebar 顺序（等你 → 置顶 → 专项）、FLIP 选择器与零占位分支到位
+  const side = readCv('Sidebar.tsx');
+  const waitIdx = side.indexOf('{waitingItems.length ? (');
+  const pinIdx = side.indexOf('{pins.length ? <PinnedGroup pins={pins}');
+  const projIdx = side.indexOf('id="side-projects"', pinIdx);
+  assert.ok(waitIdx > 0 && pinIdx > waitIdx && projIdx > pinIdx, '侧栏渲染顺序为：等你区 → 置顶区 → 专项树');
+  assert.match(side, /data-testid="side-waiting-group"/u);
+  assert.match(side, /data-testid="side-waiting-toggle"/u);
+  assert.match(side, /useBrowserNeedHumanSig\(\)/u);
+  assert.match(SG.SIDEBAR_FLIP_SELECTOR, /\.a-waiting > \.a-tp/u);
+});

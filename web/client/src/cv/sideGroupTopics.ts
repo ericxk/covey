@@ -18,7 +18,7 @@ export const GROUP_CALM_DEFAULT = 3;
 export const GROUP_EXPAND_STEP = 25;
 /** 侧栏 FLIP 追踪的互斥叶级行集合：覆盖小节头、置顶、分组标题、话题行、展开分割线、静默/更多组尾、历史/群聊折叠头及搜索/空态行，避免后台同步时组头与子行错拍撕裂 */
 export const SIDEBAR_FLIP_SELECTOR =
-  '.ss-h, .ss-more, .sec, .a-grph, .a-tpw, .a-grpb > .a-tp, .a-pins > .a-tp, .ui-glide > .a-tp, .a-exp-div, .a-gfoot, .a-loadmore, .a-archive-toggle, .s1-fullsearch, .s1-tree-empty';
+  '.ss-h, .ss-more, .sec, .a-grph, .a-tpw, .a-grpb > .a-tp, .a-waiting > .a-tp, .a-pins > .a-tp, .ui-glide > .a-tp, .a-exp-div, .a-gfoot, .a-loadmore, .a-archive-toggle, .s1-fullsearch, .s1-tree-empty';
 /** 侧栏已看失败话题签名的本机持久化键（最多留最近 200 条，防止无界增长） */
 export const SIDE_STOPPED_SEEN_KEY = 'covey.sideStoppedSeen.v1';
 const MAX_STOPPED_SEEN_ENTRIES = 200;
