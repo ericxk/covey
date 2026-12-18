@@ -243,12 +243,20 @@ export const QuestionEditor: React.FC<{
   );
 };
 
-/** 动作行右侧 ⋯ 更多菜单：收起低频高危动作“停止话题”，并做就地二次确认 */
+/** 动作行右侧 ⋯ 更多菜单：收起低频高危停止动作，并做就地二次确认 */
 export const QuestionMoreMenu: React.FC<{
   disabled: boolean;
   stopPending: boolean;
+  stopLabel?: string;
+  confirmTitle?: string;
   onStop: () => void;
-}> = ({ disabled, stopPending, onStop }) => {
+}> = ({
+  disabled,
+  stopPending,
+  stopLabel = '停止话题',
+  confirmTitle = '确认停止当前话题？',
+  onStop,
+}) => {
   const [open, setOpen] = useState<boolean>(false);
   const [confirming, setConfirming] = useState<boolean>(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -291,7 +299,7 @@ export const QuestionMoreMenu: React.FC<{
         <div ref={popRef} className="q-more-pop" role={confirming ? 'alertdialog' : 'menu'} aria-label={confirming ? '确认停止' : '更多操作'}>
           {confirming ? (
             <div className="q-more-confirm">
-              <div className="q-more-confirm-t">确认停止当前话题？</div>
+              <div className="q-more-confirm-t">{confirmTitle}</div>
               <div className="q-more-confirm-acts">
                 <button
                   type="button"
@@ -328,7 +336,7 @@ export const QuestionMoreMenu: React.FC<{
               onClick={() => setConfirming(true)}
             >
               <OctagonX aria-hidden="true" />
-              <span>停止话题</span>
+              <span>{stopLabel}</span>
             </button>
           )}
         </div>

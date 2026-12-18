@@ -33,16 +33,19 @@ import {
   buildSkipAllPayload,
   canAsideQuestion,
   canHoldAutoQuestion,
+  canStopFromQuestion,
   canSubmitSkipAll,
   createCardPointerFocusTracker,
   formatAnswerWaitLine,
   hasAnswerMedia,
+  hasMobileQuestionMoreItems,
   isFreeQuestion,
   isQuestionFormComplete,
   isQuestionItemAnswered,
   nextWriteOwnState,
   questionAttKey,
   questionHotkeyAction,
+  questionStopLabels,
   remainingRecommendState,
   type AnswerMedia,
   type CardPointerFocusTracker,
@@ -660,6 +663,14 @@ export const QuestionPanel: React.FC<{
   const locked: boolean = form.locked || readonly;
   const showAside: boolean = canAsideQuestion(question, topicKind);
   const canHoldAuto: boolean = canHoldAutoQuestion(question, topicKind);
+  const showStop: boolean = canStopFromQuestion(topicKind);
+  const stopWords = questionStopLabels(topicKind);
+  const showMobileMore: boolean = hasMobileQuestionMoreItems({
+    single: form.single,
+    delegatable: canDelegateQuestion(question),
+    showAside,
+    showStop,
+  });
   const media: AnswerMedia | undefined = attachEnabled && (att.files.length > 0 || att.reuseImages.length > 0)
     ? { files: att.files, reuseImages: att.reuseImages }
     : undefined;
@@ -795,7 +806,7 @@ export const QuestionPanel: React.FC<{
     const foldHead: string = form.act === 'aside'
       ? '已暂不处理'
       : form.act === 'stop'
-        ? '已请求停止话题'
+        ? stopWords.foldedTitle
         : '已提交回答';
     return (
       <div className="qc qc-muted" data-testid="question-submitted-fold" aria-label={foldHead}>
@@ -1302,15 +1313,17 @@ export const QuestionPanel: React.FC<{
               </button>
             ) : null}
             <span className="qh-grow" />
-            {!readonly ? (
+            {!readonly && showStop ? (
               <QuestionMoreMenu
                 disabled={locked}
                 stopPending={form.pending}
+                stopLabel={stopWords.menuLabel}
+                confirmTitle={stopWords.desktopConfirmTitle}
                 onStop={() => form.stop()}
               />
             ) : null}
           </>
-        ) : !readonly ? (
+        ) : !readonly && showMobileMore ? (
           <button
             type="button"
             className="btn qf-m-more"
@@ -1335,7 +1348,7 @@ export const QuestionPanel: React.FC<{
           {' · Esc 跳过此题'}
         </div>
       ) : null}
-      {!desktop && !readonly ? (
+      {!desktop && !readonly && showMobileMore ? (
         <Sheet
           open={mobileMoreOpen}
           onClose={() => {
@@ -1345,9 +1358,9 @@ export const QuestionPanel: React.FC<{
           title="更多操作"
           className="q-more-sheet"
         >
-          {mobileConfirmStop ? (
+          {mobileConfirmStop && showStop ? (
             <div className="q-more-confirm" data-testid="question-confirm-stop-panel" role="alert">
-              <p className="q-more-confirm-tx">停止当前话题并一并收掉这道问题，确认继续吗？</p>
+              <p className="q-more-confirm-tx">{stopWords.mobileConfirmText}</p>
               <div className="q-more-confirm-acts">
                 <button
                   type="button"
@@ -1445,19 +1458,21 @@ export const QuestionPanel: React.FC<{
                   </span>
                 </button>
               ) : null}
-              <button
-                type="button"
-                className="tm-item"
-                disabled={locked || form.pending}
-                data-testid="question-stop-item"
-                onClick={() => setMobileConfirmStop(true)}
-              >
-                <OctagonX aria-hidden="true" />
-                <span className="tm-item-tx">
-                  <span>停止话题</span>
-                  <span className="tm-item-sub">停掉当前轮并一并收起这道问题</span>
-                </span>
-              </button>
+              {showStop ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  disabled={locked || form.pending}
+                  data-testid="question-stop-item"
+                  onClick={() => setMobileConfirmStop(true)}
+                >
+                  <OctagonX aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>{stopWords.menuLabel}</span>
+                    <span className="tm-item-sub">{stopWords.menuSub}</span>
+                  </span>
+                </button>
+              ) : null}
             </div>
           )}
         </Sheet>

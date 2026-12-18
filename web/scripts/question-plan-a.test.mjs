@@ -364,3 +364,49 @@ test('U4 管家与负责人隐藏「不处理」并保留历史恢复；管家�
   assert.doesNotMatch(actRow, /去飞书答/u, 'ActRow.tsx 去掉无法点击的“去飞书答”');
   assert.match(actRow, /const goTo: string = isButler\s*\?\s*'\/butler'/u, 'ActRow.tsx 管家问题横条指向 /butler');
 });
+
+test('管家问题卡隐藏停止入口与空更多按钮，负责人停止文案按角色对齐', () => {
+  // 1) canStopFromQuestion：管家返回 false（统一走底栏带 target_job_id 的停止按钮），负责人与普通话题照常返回 true
+  assert.equal(QF.canStopFromQuestion('butler'), false);
+  assert.equal(QF.canStopFromQuestion('lead'), true);
+  assert.equal(QF.canStopFromQuestion('topic'), true);
+  assert.equal(QF.canStopFromQuestion(undefined), true);
+
+  // 2) hasMobileQuestionMoreItems：管家常规单题（无不处理、无停止、不可委托）直接隐藏手机 ⋯ 按钮；多题或可委托单题保留抽屉
+  assert.equal(QF.hasMobileQuestionMoreItems({ single: true, delegatable: false, showAside: false, showStop: false }), false);
+  assert.equal(QF.hasMobileQuestionMoreItems({ single: false, delegatable: false, showAside: false, showStop: false }), true);
+  assert.equal(QF.hasMobileQuestionMoreItems({ single: true, delegatable: true, showAside: false, showStop: false }), true);
+  assert.equal(QF.hasMobileQuestionMoreItems({ single: true, delegatable: false, showAside: false, showStop: true }), true);
+  assert.equal(QF.hasMobileQuestionMoreItems({ single: true, delegatable: false, showAside: true, showStop: false }), true);
+
+  // 3) questionStopLabels：负责人对齐「停止负责人当前任务」风格，普通话题保留「停止话题」
+  const leadLabels = QF.questionStopLabels('lead');
+  assert.equal(leadLabels.menuLabel, '停止负责人当前任务');
+  assert.equal(leadLabels.desktopConfirmTitle, '确认停止负责人当前任务？');
+  assert.match(leadLabels.mobileConfirmText, /^停止负责人当前任务/u);
+  assert.equal(leadLabels.foldedTitle, '已请求停止负责人当前任务');
+
+  const topicLabels = QF.questionStopLabels('topic');
+  assert.equal(topicLabels.menuLabel, '停止话题');
+  assert.equal(topicLabels.desktopConfirmTitle, '确认停止当前话题？');
+  assert.match(topicLabels.mobileConfirmText, /^停止当前话题/u);
+  assert.equal(topicLabels.foldedTitle, '已请求停止话题');
+  assert.deepEqual(QF.questionStopLabels(undefined), topicLabels);
+
+  // 4) Question.tsx 与 QuestionInput.tsx 接线守卫
+  const qSrc = readSrc('cv', 'Question.tsx');
+  assert.match(qSrc, /const showStop: boolean = canStopFromQuestion\(topicKind\);/u);
+  assert.match(qSrc, /const stopWords = questionStopLabels\(topicKind\);/u);
+  assert.match(qSrc, /const showMobileMore: boolean = hasMobileQuestionMoreItems\(/u);
+  assert.match(qSrc, /\{!readonly && showStop \?\s*\(\s*<QuestionMoreMenu[\s\S]*?stopLabel=\{stopWords\.menuLabel\}[\s\S]*?confirmTitle=\{stopWords\.desktopConfirmTitle\}/u, '桌面端仅在 showStop 时渲染 QuestionMoreMenu 并透传角色文案');
+  assert.match(qSrc, /!readonly && showMobileMore \?\s*\(\s*<button[\s\S]*?data-testid="question-more-btn"/u, '手机端无可用更多项时隐藏 question-more-btn');
+  assert.match(qSrc, /\{!desktop && !readonly && showMobileMore \?/u, '手机端无可用更多项时不挂空抽屉');
+  assert.match(qSrc, /\{mobileConfirmStop && showStop \?/u, '手机端确认停止面板受 showStop 门控');
+  assert.match(qSrc, /\{showStop \?\s*\(\s*<button[\s\S]*?data-testid="question-stop-item"[\s\S]*?\{stopWords\.menuLabel\}/u, '手机端更多抽屉按 showStop 隐藏管家停止项并展示角色文案');
+  assert.match(qSrc, /stopWords\.foldedTitle/u, '问题卡停止后折起标题按角色展示');
+
+  const qInputSrc = readSrc('cv', 'QuestionInput.tsx');
+  assert.match(qInputSrc, /stopLabel\?: string;\s*confirmTitle\?: string;/u);
+  assert.match(qInputSrc, /\{confirmTitle\}/u);
+  assert.match(qInputSrc, /\{stopLabel\}/u);
+});

@@ -451,3 +451,46 @@ export function canHoldAutoQuestion(
   if (!question?.auto_advance_holdable) return false;
   return topicKind !== 'butler';
 }
+
+/** 管家支持多并行线并发，停管家须走底栏带 target_job_id 的停止按钮；问题卡内不提供空载荷停止入口，避免误停另一条线 */
+export function canStopFromQuestion(topicKind?: SnapshotTopic['kind']): boolean {
+  return topicKind !== 'butler';
+}
+
+/** 手机端问题卡「⋯ 更多操作」抽屉是否存在可用项；无任何项时隐藏触发按钮，避免空菜单 */
+export function hasMobileQuestionMoreItems(opts: {
+  single: boolean;
+  delegatable: boolean;
+  showAside: boolean;
+  showStop: boolean;
+}): boolean {
+  return !opts.single || opts.delegatable || opts.showAside || opts.showStop;
+}
+
+export interface QuestionStopLabels {
+  menuLabel: string;
+  menuSub: string;
+  desktopConfirmTitle: string;
+  mobileConfirmText: string;
+  foldedTitle: string;
+}
+
+/** 问题卡「⋯」停止入口与二次确认文案按角色对齐（负责人称「负责人当前任务」，普通话题称「话题」） */
+export function questionStopLabels(topicKind?: SnapshotTopic['kind']): QuestionStopLabels {
+  if (topicKind === 'lead') {
+    return {
+      menuLabel: '停止负责人当前任务',
+      menuSub: '停掉负责人当前轮并一并收起这道问题',
+      desktopConfirmTitle: '确认停止负责人当前任务？',
+      mobileConfirmText: '停止负责人当前任务并一并收掉这道问题，确认继续吗？',
+      foldedTitle: '已请求停止负责人当前任务',
+    };
+  }
+  return {
+    menuLabel: '停止话题',
+    menuSub: '停掉当前轮并一并收起这道问题',
+    desktopConfirmTitle: '确认停止当前话题？',
+    mobileConfirmText: '停止当前话题并一并收掉这道问题，确认继续吗？',
+    foldedTitle: '已请求停止话题',
+  };
+}

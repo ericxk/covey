@@ -944,8 +944,8 @@ const ConversationInner: React.FC<ConversationProps & {
   const canAttachQuestion: boolean = questionAttachmentsSupported(webContract) && !askReadOnly;
   const waiting: boolean = !!asking || Boolean(topicView?.waiting);
   const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns: ownTurns, running: stoppable || readonlyStoppable, outbox: ownOutbox, topic, targetJobId: liveJobId });
-  // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字；纯管家页同样支持精确补充
-  const steerTargetJobId: string = !isActivityRoom && !answering && !stopping && !(waiting && !topLevelConversation) && !steerQueues(topic, running)
+  // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字；点「先聊别的」展开底栏后管家与负责人照常支持精确补充
+  const steerTargetJobId: string = !isActivityRoom && !showQuestionYield && !stopping && !(waiting && !topLevelConversation) && !steerQueues(topic, running)
     ? liveJobId
     : '';
   const { route, onText, putQuote, quoteOf, sel, setSel, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, isMentionOpen, activityTargetLabel } = useConvRoute({
@@ -1161,7 +1161,7 @@ const ConversationInner: React.FC<ConversationProps & {
     return !keepFailedBubble;
   };
   const stopAndRecall = (): void => {
-    if (readonly || isActivityRoom || answering || !running || stopping) return;
+    if (readonly || isActivityRoom || showQuestionYield || !running || stopping) return;
     const originTopic: string = topicKey;
     const recalled: RecallDraft | null = extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey));
     void stop().then((res: OpResult | null) => {
@@ -1181,7 +1181,7 @@ const ConversationInner: React.FC<ConversationProps & {
   });
   recallRef.current = { isBlocked: isRecallBlocked, stopAndRecall };
   useEffect(() => {
-    if (desktop && paneFocused && paneActive && running && !stopping && !readonly && !isActivityRoom && !answering) return undefined;
+    if (desktop && paneFocused && paneActive && running && !stopping && !readonly && !isActivityRoom && !showQuestionYield) return undefined;
     escLastRef.current = 0;
     setEscArmed(false);
     if (escTimerRef.current) {
@@ -1189,9 +1189,9 @@ const ConversationInner: React.FC<ConversationProps & {
       escTimerRef.current = 0;
     }
     return undefined;
-  }, [desktop, paneFocused, paneActive, running, stopping, readonly, isActivityRoom, answering]);
+  }, [desktop, paneFocused, paneActive, running, stopping, readonly, isActivityRoom, showQuestionYield]);
   useEffect(() => {
-    const canDoubleEsc: boolean = desktop && paneFocused && paneActive && running && !stopping && !readonly && !isActivityRoom && !answering;
+    const canDoubleEsc: boolean = desktop && paneFocused && paneActive && running && !stopping && !readonly && !isActivityRoom && !showQuestionYield;
     if (!canDoubleEsc) return undefined;
     const onWinKeyDown = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented) return;
@@ -1227,7 +1227,7 @@ const ConversationInner: React.FC<ConversationProps & {
     return () => {
       window.removeEventListener('keydown', onWinKeyDown);
     };
-  }, [desktop, paneFocused, paneActive, running, stopping, readonly, isActivityRoom, answering]);
+  }, [desktop, paneFocused, paneActive, running, stopping, readonly, isActivityRoom, showQuestionYield]);
   const leadBusy: boolean = running || queuedNow;
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
     ? <ConfigBar topic={topic} workspace={data?.topic?.workspace ?? ''} busy={running || queuedNow} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
@@ -1444,20 +1444,20 @@ const ConversationInner: React.FC<ConversationProps & {
   }
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
   const canQueueSend: boolean = (
-    ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !topLevelConversation)
+    ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !showQuestionYield && !(waiting && !topLevelConversation)
     && !isActivityRoom && routeCanQueue
   ) || asideQueueChat;
   const autoQueue: boolean = (
-    !readonly && !answering && !(waiting && !topLevelConversation)
+    !readonly && !showQuestionYield && !(waiting && !topLevelConversation)
     && !isActivityRoom && routeCanQueue && steerQueues(topic, running)
   ) || asideQueueChat;
   const canQueueDelivery: boolean = canQueueSend && (running || stopping || queuedNow || queuedJobs.length > 0);
   const effectiveQueueDelivery: boolean = canQueueDelivery || asideQueueChat;
   const canQueueAction: boolean = canQueueSend && running && !stopping && !autoQueue;
-  const steerOnSend: boolean = !readonly && !isActivityRoom && running && !stopping && !autoQueue && !answering && !(waiting && !topLevelConversation) && routeCanQueue;
+  const steerOnSend: boolean = !readonly && !isActivityRoom && running && !stopping && !autoQueue && !showQuestionYield && !(waiting && !topLevelConversation) && routeCanQueue;
   const queueBubbleOn: boolean = showQueuedBubbles && (effectiveQueueDelivery || autoQueue || queuedNow || queuedJobs.length > 0);
   const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && topicAllows(topic, 'queue_edit') && canDo(webOps, 'queue_edit');
-  const canStopAndRecall: boolean = running && !stopping && !readonly && !isActivityRoom && !answering
+  const canStopAndRecall: boolean = running && !stopping && !readonly && !isActivityRoom && !showQuestionYield
     && Boolean(extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey)));
   const copyQueuedToComposer = (text: string): void => {
     openComposerAndRun(() => {
@@ -1624,7 +1624,7 @@ const ConversationInner: React.FC<ConversationProps & {
     fix: runFailFix,
   };
   const handleUpArrowRecall = (): boolean => {
-    if (readonly || isActivityRoom || answering || isRecallBlocked()) return false;
+    if (readonly || isActivityRoom || showQuestionYield || isRecallBlocked()) return false;
     const canWithdrawQueued: boolean = topicAllows(topic, 'stop');
     const droppingJobIds = new Set<string>(recallingQueueJobsRef.current);
     for (const op of topicOverlayOps) {

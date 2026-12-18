@@ -452,3 +452,22 @@ test('运行中步骤行与 stepParts 压短本机绝对路径，保留 URL 与�
   assert.match(chatTurnSrc, /liveStepHeadline\(cur\)/u, '运行中折叠步骤行必须走 liveStepHeadline 收短路径');
   assert.doesNotMatch(chatTurnSrc, /\?\s*cur\.label\s*:/u, 'chatTurn 不得把未处理的 cur.label 直接展示在运行步骤行');
 });
+
+test('管家与负责人有待答题且点「先聊别的」后，底栏发送、撤回、停并改写与双击 Esc 以 showQuestionYield 门控而不被 answering 短路', () => {
+  const convSrc = readCv('Conversation.tsx');
+
+  // 9 处底栏交互判定均收敛为 showQuestionYield，与 useConvRoute(answering: showQuestionYield) 对齐
+  assert.match(convSrc, /const steerTargetJobId: string = !isActivityRoom && !showQuestionYield && !stopping && !\(waiting && !topLevelConversation\)/u, '点先聊别的后负责人/管家恢复携带 target_job_id');
+  assert.match(convSrc, /const stopAndRecall = \(\): void => \{\s*if \(readonly \|\| isActivityRoom \|\| showQuestionYield \|\| !running \|\| stopping\) return;/u, '停并改写不再被 answering 短路');
+  assert.match(convSrc, /if \(desktop && paneFocused && paneActive && running && !stopping && !readonly && !isActivityRoom && !showQuestionYield\) return undefined;/u, '双击 Esc 复位条件收敛为 !showQuestionYield');
+  assert.match(convSrc, /const canDoubleEsc: boolean = desktop && paneFocused && paneActive && running && !stopping && !readonly && !isActivityRoom && !showQuestionYield;/u, '双击 Esc 监听条件收敛为 !showQuestionYield');
+  assert.match(convSrc, /const canQueueSend: boolean = \(\s*\(\(webContract \?\? 0\) >= 72 \|\| queuedJobs\.length > 0\) && !readonly && !showQuestionYield && !\(waiting && !topLevelConversation\)/u, '点先聊别的后负责人恢复排到下一轮按钮');
+  assert.match(convSrc, /const autoQueue: boolean = \(\s*!readonly && !showQuestionYield && !\(waiting && !topLevelConversation\)/u, '点先聊别的后非插话引擎照常自动排队');
+  assert.match(convSrc, /const steerOnSend: boolean = !readonly && !isActivityRoom && running && !stopping && !autoQueue && !showQuestionYield && !\(waiting && !topLevelConversation\) && routeCanQueue;/u, '点先聊别的后负责人恢复补充到当前轮提示');
+  assert.match(convSrc, /const canStopAndRecall: boolean = running && !stopping && !readonly && !isActivityRoom && !showQuestionYield/u, '空框停并改写按钮按 !showQuestionYield 放开');
+  assert.match(convSrc, /const handleUpArrowRecall = \(\): boolean => \{\s*if \(readonly \|\| isActivityRoom \|\| showQuestionYield \|\| isRecallBlocked\(\)\) return false;/u, '点先聊别的后管家空框按 ArrowUp 恢复撤回排队消息');
+
+  // 普通话题等待态的排队隔离与「回到问题卡」轻条仍保留 answering 语义，行为不变
+  assert.match(convSrc, /const asideQueueChat: boolean = Boolean\(\s*answering && !topLevelConversation && \(webContract \?\? 0\) >= 72/u);
+  assert.match(convSrc, /!readonly && !showQuestionYield && answering && chatAside \?/u);
+});
