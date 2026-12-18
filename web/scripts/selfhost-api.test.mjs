@@ -1287,8 +1287,9 @@ test('数据约定 v105（history_search）：搜更早的对话取件只给理�
 test('数据约定 v107（feedback_submit、GET /api/feedback）：op_id 不收点和斜杠，截图库里记的要和说的一样，POST 带 wait 等到回执，我的反馈读到理好的形状', async () => {
   const cookie = approved.session;
   const post = (body, wait = '') => api(`/api/outbox${wait}`, { method: 'POST', cookie, body: { kind: 'feedback_submit', ...body } });
-  assert.equal((await api('/api/feedback', { cookie })).status, 200);
-  assert.equal(await (await api('/api/feedback', { cookie })).json(), null, 'Covey 没推过：null');
+  const none = await api('/api/feedback', { cookie });
+  assert.equal(none.status, 200);
+  assert.equal(await none.text(), '', 'Covey 没推过：空');
   for (const opId of ['..', '../..', '/srv/state', 'a/b', 'x.y']) {
     assert.equal((await post({ op_id: opId, payload: { category: 'bug', text: 'x' } })).status, 400, opId);
   }
