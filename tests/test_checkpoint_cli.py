@@ -285,6 +285,7 @@ class AskTest(Turn):
         code, out, err = self.run_cli("ask", json.dumps([named]))
         self.assertEqual(code, 0, err)
         self.assertIn("提示：questions：第 1 题是能撤回的小事：直接按推荐做、从问题里拿掉，在最终回复里写一句选了哪个、怎么改回", out)
+        self.assertIn("错了代价高、要用户拍板的把 kind 改成 decision", out)
         self.assertEqual(self.data()["questions"][0]["id"], "q1")
         for quiet in (choice(header="命名", question="新函数叫 load_rows 还是 read_rows？", kind="decision"),
                       choice(header="做法", question="按哪种做？"), choice(night_auto=True)):
@@ -297,6 +298,34 @@ class AskTest(Turn):
         self.assertEqual(code, checkpoint_cli.BAD)  # Kept without its cost: refused, as any low-risk choice is.
         self.assertIn("“甲”的 description 没写不选它的代价", err)
         self.assertIn("提示：questions：第 1 题是能撤回的小事", err)
+
+    def test_a_card_whose_questions_were_all_done_as_recommended_is_taken_away_with_set(self):
+        """The bounce tells the turn to drop what it was told to do: ``set`` with ``requires_user`` false and ``questions``
+        [] takes the card and its summary away; ``ask`` still wants a question, and so does a card still waiting."""
+        named = choice(header="命名", question="新函数叫 load_rows 还是 read_rows？")
+        self.assertEqual(self.run_cli("ask", json.dumps({"questions": [named], "question": "函数叫什么"}))[0], 0)
+        code, _, err = self.run_cli("set", json.dumps({"questions": []}))
+        self.assertEqual(code, checkpoint_cli.BAD)  # Still waiting for the owner: a card of no question is refused.
+        self.assertIn("questions 不能为空", err)
+        self.assertTrue(checkpoint.needs_owner(self.data()))
+        code, out, err = self.run_cli("set", json.dumps({"requires_user": False, "questions": []}))
+        self.assertEqual(code, 0, err)
+        self.assertIn("不等用户", out)
+        data = self.data()
+        self.assertEqual((data["requires_user"], "questions" in data, "question" in data), (False, False, False))
+        self.assertFalse(checkpoint.needs_owner(data))
+        code, _, err = self.run_cli("ask", json.dumps({"questions": []}))
+        self.assertEqual(code, checkpoint_cli.BAD)
+        self.assertIn("questions 不能为空", err)
+
+    def test_the_options_without_their_cost_are_named_in_the_cards_order(self):
+        small = choice("q1", header="命名", question="新函数叫什么？", options=[{"label": "甲（推荐）", "description": "好"},
+                                                                                  {"label": "乙"}])
+        decision = choice("q2", kind="decision", question="先拆服务还是保持单体？",
+                          options=[{"label": "单体（推荐）", "description": "稳"}, {"label": "拆服务"}])
+        code, _, err = self.run_cli("ask", json.dumps([small, decision]))
+        self.assertEqual(code, checkpoint_cli.BAD)
+        self.assertIn("推荐项“甲”、“单体”的 description 没写不选它的代价", err)
 
     def test_a_choice_beside_a_high_risk_question_still_needs_its_cost(self):
         deploy = {"id": "d", "question": "现在部署到线上吗？", "kind": "deploy",

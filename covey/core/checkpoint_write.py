@@ -119,12 +119,11 @@ def _card(questions) -> tuple[list, list]:
         return errors, []
     shaped = normalize_questions(questions, "")  # card_errors let through only questions it keeps, so none is dropped.
     notes = []
-    bounce = question_gate.check(shaped)
-    # A small choice goes back at the turn's end to be taken off the card, not for its cost; written here without one it
-    # is refused all the same, as it always was, so one the turn still keeps says what not taking it costs.
-    costs = (*(bounce.labels if bounce else ()),
-             *(label for question in shaped if question_gate.small_choice(question)
-               for label in (question_gate.missing_cost(question),) if label))
+    # Each choice the gate looks at, in the card's order. A small one goes back at the turn's end to be taken off the card,
+    # not for its cost; written here without one it is refused all the same, as it always was, so one the turn still keeps
+    # says what not taking it costs.
+    costs = [label for question in shaped if question_gate.looked_at(question)
+             for label in (question_gate.missing_cost(question),) if label]
     if costs:
         shown = "、".join(f"“{label}”" for label in costs)
         errors.append(f"推荐项{shown}的 description 没写不选它的代价：补一句不选它会怎样；能撤回的小事直接按推荐做，从问题里拿掉")
@@ -143,7 +142,7 @@ def _card(questions) -> tuple[list, list]:
                 errors.append(f"第 {index} 题标了 night_auto，但{why}，不会自动推进：改好或去掉 night_auto")
         if question_gate.small_choice(question):
             notes.append(f"第 {index} 题是能撤回的小事：直接按推荐做、从问题里拿掉，在最终回复里写一句选了哪个、怎么改回；"
-                         "留着的话这一轮结束时会先退回一次")
+                         "错了代价高、要用户拍板的把 kind 改成 decision；留着的话这一轮结束时会先退回一次")
         options = question.get("options")
         if question.get("multiple") is True or not options:
             continue
@@ -351,7 +350,9 @@ def checked(data, touched, now, errors=()) -> Result:
 
 def merged(current, patch, now) -> Result:
     """``covey checkpoint set``: ``patch`` (a JSON object) over ``current``, a null value taking its field away; the
-    Bridge's own fields as they were."""
+    Bridge's own fields as they were. ``questions`` set to [] while ``requires_user`` is false takes the card away, its
+    summary ``question`` with it: how a turn drops the last question it was told to do as recommended
+    (core/question_gate.py SMALL). ``covey checkpoint ask`` still wants one question at least."""
     if not isinstance(patch, dict):
         return Result(current, ('要写成一个 JSON 对象，如 {"phase":"…"}',))
     errors = [f"{name}：这是 Bridge 写的字段，不能改" for name in patch if name in BRIDGE_FIELDS]
@@ -363,6 +364,9 @@ def merged(current, patch, now) -> Result:
             data.pop(name, None)
         else:
             data[name] = value
+    if patch.get("questions") == [] and data.get("requires_user") is False:
+        data.pop("questions")
+        data.pop("question", None)
     return checked(data, tuple(patch), now, errors)
 
 

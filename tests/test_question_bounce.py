@@ -16,7 +16,7 @@ from support import make_job
 from support.world import UnifiedCase
 from covey.app.turns import question_bounce
 from covey.app.turns.question_bounce import HeldReplies
-from covey.core import checkpoint, night_auto_advance, question_gate
+from covey.core import ask_kinds, checkpoint, checkpoint_write, night_auto_advance, project_gates, question_gate
 from covey.core.harness import RunCallbacks, RunResult
 from covey.core.reply_state import START_GENERATION, ReplyError, ReplyState
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
@@ -159,6 +159,7 @@ def small(header, question, label="甲（推荐）", description="不选的话�
 SMALL_ONES = (("命名", "新函数叫 load_rows 还是 read_rows？"), ("默认值", "超时默认 30 秒还是 60 秒？"),
               ("顺序", "列表按时间还是按名称排序？"), ("文案", "空状态的提示语用哪句？"), ("注释", "这段注释用中文还是英文写？"),
               ("写法", "这个判断用 early return 的写法还是嵌套 if？"), ("做法", "两种做法挑一种：先拆函数还是先补测试？"),
+              ("实现", "这个判断用哪种方式实现：字典查表还是 if 链？"),
               ("naming", "Use snake_case naming for the flag?"))
 
 
@@ -206,6 +207,7 @@ class SmallTest(unittest.TestCase):
             "门禁词": small("命名", "登录页的按钮叫什么？"),
             "五类的词": small("命名", "发版的 tag 叫什么？"),
             "授权字段": {**small(*named), "options": [{"label": "甲（推荐）", "grants_approval": True}, {"label": "乙"}]},
+            "multi_select": small(*named, multi_select=True),
             "二档的事": small("默认值", "实验默认跑几组参数？"),
             "别人要接着用的接口": small("命名", "公开接口的字段改叫什么？"),
             "存在盘上的格式": small("格式", "存储格式里的时间字段用哪种写法？"),
@@ -213,12 +215,51 @@ class SmallTest(unittest.TestCase):
             "合入的先后": small("顺序", "文档先补还是先合？"),
             "要不要写文档": small("文档", "要不要给这个模块补一份设计文档？"),
             "不是小事的题面": small("做法", "按哪种做？"),
+            "挑依赖": small("依赖", "解析 YAML 用哪个库？", label="PyYAML（推荐）"),
+            "泛泛的挑法": small("降级", "下游超时后的熔断降级用哪种方式？", label="直接返回缓存（推荐）"),
+            "英文的接口": small("API name", "Should the public REST API endpoint name be /v2/jobs?", label="/v2/jobs（推荐）"),
+            "英文的外观": small("UI default", "Use blue as the default button color and layout?", label="Blue（推荐）"),
+            "数据库表的字段": small("表字段名", "用户表里新加的字段名用 user_tier 还是 tier？", label="user_tier（推荐）"),
+            "交给别人的格式": small("格式", "给财务的报表导出用 CSV 还是 XLSX 格式？", label="XLSX（推荐）"),
         }
         for why, question in cases.items():
             with self.subTest(why=why):
                 self.assertEqual(question_gate.small_choice(question), "")
                 bounce = question_gate.check([question])
                 self.assertTrue(bounce is None or question_gate.SMALL not in bounce.reasons, bounce)
+
+    def test_what_is_never_picked_with_nobody_there_is_never_done_without_asking(self):
+        """Doing it without a card goes further than 托管 picking it with the owner away: a merge to the trunk, a push to a
+        remote, a command on another machine and configs changed in a batch stay on the card, though no word of the five
+        kinds or of the gate says them (core/night_auto_advance.py unattended_gate_hits)."""
+        cases = (
+            small("顺序", "这两件事按什么先后顺序做？", label="先合进主干再补测试（推荐）"),
+            small("默认", "提交后默认推到远端还是留本地？", label="推到远端（推荐）"),
+            small("默认方式", "默认在另一台机器用 covey device 跑吗？", label="是（推荐）"),
+            small("默认", "批量换配置时默认切到哪个档？", label="标准档（推荐）"),
+        )
+        for question in cases:
+            with self.subTest(question=question["question"]):
+                self.assertFalse(ask_kinds.is_high_risk(question))
+                self.assertEqual(project_gates.hits([question]), [])
+                self.assertTrue(night_auto_advance.unattended_gate_hits(question))
+                self.assertEqual(question_gate.small_choice(question), "")
+                self.assertIsNone(question_gate.check([question]))
+
+    def test_more_than_small_said_in_its_context_or_an_options_label_keeps_it_on_the_card(self):
+        """SMALL_WORDS reads what is asked; NOT_SMALL reads the context and the options' labels too, where the matter that
+        is not small is often said."""
+        in_context = small("格式", "导出字段格式选哪种？", label="JSON（推荐）",
+                           context="这份数据会落盘持久化存储，下游协议长期兼容它，改不动")
+        in_label = {**small("写法", "这两种写法挑一种？"),
+                    "options": [{"label": "重写存储数据结构（推荐）", "description": "不选的话要返工一次"}, {"label": "保留旧接口兼容"}]}
+        for question in (in_context, in_label):
+            with self.subTest(question=question["question"]):
+                bare = {key: value for key, value in question.items() if key != "context"}
+                bare["options"] = [{"label": "甲（推荐）", "description": "不选的话要返工一次"}, {"label": "乙"}]
+                self.assertEqual(question_gate.small_choice(bare), "甲")  # What is asked alone is small.
+                self.assertEqual(question_gate.small_choice(question), "")
+                self.assertIsNone(question_gate.check([question]))
 
     def test_only_its_header_and_text_say_what_it_asks(self):
         quiet = small("做法", "按哪种做？", label="默认命名（推荐）", description="不选要改文档和注释")
@@ -235,6 +276,8 @@ class SmallTest(unittest.TestCase):
                     self.assertIn(words, text)
         self.assertIn("requires_user 写成 false", bounce.prompt())
         self.assertIn("题都拿掉了就不用再调", bounce.prompt(question_gate.LEAD))
+        self.assertIn("题都拿掉了就不用再调", bounce.prompt(question_gate.NATIVE))
+        self.assertNotIn("回复不用重写", bounce.prompt(question_gate.NATIVE))
         self.assertNotIn("requires_user", question_gate.Bounce((question_gate.COST,), ("A",)).prompt())
         self.assertEqual(bounce.note, "问题卡先退回补齐一次（能撤回的小事按推荐直接做），还要问的补好再发给你")
 
@@ -397,9 +440,11 @@ class RunsTest(UnifiedCase):
         self.ask([small("命名", "新函数叫 load_rows 还是 read_rows？", label="load_rows（推荐）")])
         done = "改好了，新函数按推荐叫 load_rows；想换成 read_rows 说一声，改一处调用就回去。"
 
-        def did_it(request):
-            cp = json.loads(self.cp.read_text())
-            self.cp.write_text(json.dumps({**cp, "requires_user": False}, ensure_ascii=False))
+        def did_it(request):  # What ``covey checkpoint set '{"requires_user":false,"questions":[]}'`` writes.
+            current, _ = checkpoint_write.read(self.cp)
+            cleared = checkpoint_write.merged(current, {"requires_user": False, "questions": []}, "2026-12-18T00:00:00Z")
+            self.assertEqual(cleared.errors, ())
+            checkpoint_write.write(self.cp, cleared.data)
             return finished(done, "sid-1")
 
         result, calls = self.run_with(did_it)
@@ -411,7 +456,10 @@ class RunsTest(UnifiedCase):
         self.assertEqual(self.job.question_bounce, {"reasons": ["small"], "how": question_bounce.REPLACED})
         self.note.assert_called_once_with(self.ctx, self.job, question_bounce.NOTE_KEY,
                                           "问题卡先退回补齐一次（能撤回的小事按推荐直接做），还要问的补好再发给你")
-        self.assertFalse(checkpoint.needs_owner(json.loads(self.cp.read_text())))
+        left = json.loads(self.cp.read_text())
+        self.assertFalse(checkpoint.needs_owner(left))
+        self.assertNotIn("questions", left)
+        self.assertNotIn("question", left)
 
     def test_a_small_choice_the_turn_keeps_goes_to_the_owner_as_it_is_and_is_never_sent_back_twice(self):
         card = [small("命名", "新函数叫 load_rows 还是 read_rows？")]
