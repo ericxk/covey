@@ -66,9 +66,9 @@ COMMIT = re.compile(r"(?<![0-9A-Za-z_/.-])(?=[0-9a-f]*[a-f])(?=[0-9a-f]*[0-9])[0
 # Words just before a hex id that say it is no commit: a digest, an image, a topic's, a job's or a session's id.
 NOT_COMMIT = re.compile(r"(?:sha\d*|md5|digest|hash|哈希|镜像|image|话题|topic|任务键|job|session|会话|token)\W{0,3}"
                         r"(?:前缀|摘要|值|号|id)?\W{0,3}\Z", re.I)
-# Within one clause: a claim never runs past 。，；！？ ("本轮未跑测试。修改已通过语法检查" claims no test), and "test" is a
-# word of its own (not "latest").
-_CLAUSE = r"[^\s。；;！？!?，,]"
+# Within one clause: a claim never runs past 。，；！？： or a line's end ("本轮未跑测试。修改已通过语法检查" claims no test),
+# spaces within it are its words ("pytest 全部通过", "all tests passed"), and "test" is a word of its own (not "latest").
+_CLAUSE = r"[^\n。；;！？!?，,：:]"
 TEST_CLAIM = re.compile(
     rf"(?:测试|用例|单测|全量(?:测试|用例|单测|检查)|(?<![A-Za-z])(?:py|unit)?tests?(?![A-Za-z])){_CLAUSE}{{0,12}}?"
     r"(?:全部|都|全)?(?:通过|过了|全过|没有失败|passed|pass\b|green)"
@@ -103,11 +103,12 @@ THEN_AFTER = re.compile(r"\s*(?:后|之后|以后|再|才|就)")
 NOT_PASSED = re.compile(r"没|未|不(?!仅)|失败|fail", re.I)
 # Before it in its clause: no pass ("未能通过测试", "不保证测试全部通过", "无法确认测试通过"), or one still to come ("待测试通过",
 # "需要测试全部通过", "为了让单测通过", "请你确认通过测试").
-NOT_YET = re.compile(r"没|未|不(?!仅)|无法|待|需|为了|让|请|(?<!已)确认|计划|打算|准备|应该|应当|争取|希望|预计")
-CLAUSE_END = re.compile(r"[。；;！？!?，,\n]")
-# What a claim that ends with 通过 may go on with; anything else makes 通过 "by way of" ("测试通过环境变量控制", "单测通过 mock
-# 隔离", "测试数据通过脚本生成"), no pass.
-PASSED_THEN = re.compile(r"\s*(?:$|[^A-Za-z\u4e00-\u9fff]|[了啦啊呀并且和与及也就再后无都全等])")
+NOT_YET = re.compile(r"没|未|不(?!仅)|无法|很难|难以|待|需|为了|让|请|(?<!已)确认|计划|打算|准备|应该|应当|争取|希望|预计|预期")
+CLAUSE_END = re.compile(r"[。；;！？!?，,：:\n]")
+# What a claim that ends with 通过 may go on with, after spaces on its line: its end, a mark, or a word of these; a letter,
+# a digit or another word makes 通过 "by way of" ("测试通过环境变量控制", "单测通过 mock 隔离", "测试通过 2 个样本验证"), no
+# pass. The spaces are never taken back to stand for the mark.
+PASSED_THEN = re.compile(r"[ \t]*(?:$|\n|[^\sA-Za-z0-9\u4e00-\u9fff]|[了啦啊呀并且和与及也就再后无都全等])")
 ESCAPED = re.compile(r"\\([`*_\[\]\\])")  # A step's detail is kept with Markdown's escapes (core/text.py safe_text).
 # ... and html.escape's, undone in this order (&amp; last): a plain replace, as a script fed to a command has thousands.
 ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#x27;", "'"), ("&amp;", "&"))
@@ -119,9 +120,10 @@ TESTS, FILES = "tests", "files"  # What a reply is sent back for (``SendBack.rea
 SENT_BACK = (TESTS, FILES)
 BOUNCE_FIELD = "fact_bounce"  # A job record's (and a job's): {"reasons": what it went back for, "how": what came of it}.
 # What of a command's words the shell does not run as its own, for ``wrote``: a heredoc's body (the lines after
-# ``<<EOF`` up to ``EOF``, a script fed to python), a comment (a ``#`` that starts a word, not in quotes), a test or a sum
-# (``[[ a > b ]]``, ``(( a > b ))``) and an arrow or a comparison (``->``, ``=>``, ``>=``): none of them writes a file.
-HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][\w-]*)\1|'[^']*'|\"(?:[^\"\\]|\\.)*\"")
+# ``<<EOF``, ``<<'EOF'`` or ``<<\EOF`` up to the line that is ``EOF``, tabs before it only after ``<<-``: a script fed to
+# python), a comment (a ``#`` that starts a word, not in quotes), a test or a sum (``[[ a > b ]]``, ``(( a > b ))``) and
+# an arrow or a comparison (``->``, ``=>``, ``>=``): none of them writes a file.
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*\\?(['\"]?)([A-Za-z_][\w-]*)\2|'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 COMMENT = re.compile(r"""('[^']*'|"(?:[^"\\]|\\.)*"|\\.)|(?:^|(?<=[\s;&|(]))#.*""")
 COMPARED = re.compile(r"\[\[.*?\]\]|\(\(.*?\)\)|(?<=[-=])>|>(?==)")
 
@@ -339,17 +341,25 @@ def hard(found: dict) -> SendBack | None:
     return SendBack(reasons, files if FILES in reasons else ()) if reasons else None
 
 
-def _run_words(command: str) -> str:
-    """``command`` without what of it the shell does not run as its own (HEREDOC's bodies, COMMENT, COMPARED)."""
+def _run_words(detail: str) -> str:
+    """The command of a step's ``detail`` without what of it the shell does not run as its own (HEREDOC's bodies,
+    COMMENT, COMPARED). The detail is "<purpose> · <command>" or the command alone, and a purpose is one line: the
+    purpose ends at the last " · " of the first line outside quotes and comments (a purpose may hold " · " too, and so
+    may a commit's message, a word echoed or a script's line, which stay)."""
+    first, newline, rest = detail.partition("\n")
+    masked = topic_repos.QUOTED.sub(lambda match: " " * len(match.group(0)), first)
+    masked = COMMENT.sub(lambda match: match.group(1) or " " * len(match.group(0)), masked)
+    cut = masked.rfind(" · ")
     kept, ends = [], []
-    for line in command.split("\n"):
+    for line in ((first[cut + 3:] if cut >= 0 else first) + newline + rest).split("\n"):
         if ends:
-            if line.strip() == ends[0]:
+            dash, end = ends[0]
+            if (line.lstrip("\t") if dash else line) == end:
                 ends.pop(0)
             continue
         line = COMMENT.sub(lambda match: match.group(1) or "", line)
         kept.append(line)
-        ends = [match.group(2) for match in HEREDOC.finditer(line) if match.group(2)]
+        ends = [(match.group(1), match.group(3)) for match in HEREDOC.finditer(line) if match.group(3)]
     return COMPARED.sub(" ", "\n".join(kept))
 
 
@@ -371,7 +381,8 @@ def wrote(trace, workdir: str = "", away=()) -> bool:
             changed = [os.path.join(here, os.path.expanduser(path))
                        for path in edited_paths({"title": title, "detail": detail})] or [os.sep]
         elif title in topic_repos.COMMAND_TITLES:
-            command = _run_words(detail.rsplit(" · ", 1)[-1])  # "<purpose> · <command>": a purpose may hold " · " too.
+            # paths_of takes a detail's command after its first " · ": an empty purpose keeps one the command holds.
+            command = " · " + _run_words(detail)
             changed = [path for path, what in topic_repos.paths_of({"steps": {0: {"title": title, "detail": command}}},
                                                                     workdir=here) if what == "write"]
         else:

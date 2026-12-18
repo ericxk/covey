@@ -128,6 +128,27 @@ class WroteTest(unittest.TestCase):
         purpose.steps["p"] = {"title": "执行命令", "status": "completed", "detail": "排查 A · B -> C · git status"}
         self.assertFalse(fact_check.wrote(purpose, "/w"))
 
+    def test_a_heredocs_end_is_its_word_on_a_line_of_its_own(self):
+        for command in ("python3 -B - <<\\PY\nprint(2 > 1)\nPY",  # A delimiter escaped with a backslash.
+                        "python3 -B - <<'EOF'\n    EOF\nprint(2 > 1)\nEOF",  # Indented, the word ends no plain heredoc.
+                        "python3 - <<-EOF\n\t\tif 2 > 1: pass\n\tEOF"):  # ... and one of <<- after its tabs.
+            with self.subTest(command=command):
+                self.assertFalse(fact_check.wrote(traced(("bash", command)), "/w"))
+        self.assertTrue(fact_check.wrote(traced(("bash", "cat <<-EOF\nx\n\tEOF\necho y > /w/a.txt")), "/w"))
+
+    def test_a_write_whose_message_echo_or_script_holds_a_dot_separator_is_still_one(self):
+        """The " · " that ends a step's purpose is on its first line, outside quotes and comments."""
+        for command in ('git commit -m "实查退回 · 修复误报"', '提交改动 · git commit -m "实查退回 · 修复误报"',
+                        'echo done > /w/out.txt\necho "步骤 1 · 完成"', "sed -i 's/a/b/' /w/a.py\n# 核对 A · B",
+                        '写入配置 · echo x > /w/a.txt\npython3 -c \'print("A · B")\'',
+                        'sed -i "s/a/b/" /w/a.py && echo "完成 · 退出"', "cat <<'EOF' > /w/out.md\n标题 · 说明\nEOF",
+                        "echo x > /w/a.txt  # 写 A · B"):
+            with self.subTest(command=command):
+                self.assertTrue(fact_check.wrote(traced(("bash", command)), "/w"))
+        for command in ("看 'a · b' 的提交 · git log -n 3", "排查 A · B -> C · git status"):
+            with self.subTest(command=command):
+                self.assertFalse(fact_check.wrote(traced(("bash", command)), "/w"))
+
     def test_a_write_beside_a_comment_or_after_a_heredoc_is_still_one(self):
         for command in ("# 写结果\necho done > /w/out.txt", "python3 - <<'EOF'\nprint(1 > 0)\nEOF\necho ok >> /w/log.txt",
                         "cat <<EOF > /w/notes.md\n# 标题\nEOF", "git commit -m 'fix # 3'", "x=1 # 注释\nsed -i 's/a/b/' /w/a.py"):
@@ -399,14 +420,20 @@ class ClaimTest(unittest.TestCase):
 
     def test_a_claim_never_runs_past_its_clause_or_into_a_word_or_a_by_way_of(self):
         for reply in ("本轮未跑测试。修改已通过语法检查。", "这次不跑单测。方案已通过评审。", "这里的测试通过环境变量控制开关。",
-                      "单测通过mock隔离了外部依赖。", "测试数据通过脚本生成。", "latest版本已通过审核。", "测试通过率 92%。"):
+                      "单测通过mock隔离了外部依赖。", "测试数据通过脚本生成。", "latest版本已通过审核。", "测试通过率 92%。",
+                      # 通过 with spaces before a word, as the owner's writing has them: no space taken for a mark.
+                      "单测通过 mock 隔离了外部依赖。", "测试通过 API 触发校验。", "测试通过 2 个样本验证。",
+                      "测试通过 pytest-cov 统计覆盖率。", "这个改法很难通过测试。", "旧数据难以通过测试。",
+                      "补上空值判空后，预期测试全部通过。", "本轮未跑测试\n修改已通过语法检查。"):
             with self.subTest(reply=reply):
                 self.assertFalse(self.claimed(reply))
 
     def test_a_pass_said_as_done_is_a_claim(self):
         for reply in (CLAIM, "改好了，测试都过了。", "已通过测试。", "单测 25 例全部通过。", "25 个测试全部通过。",
                       "相关测试全部通过并已提交。", "12 tests passed", "不仅改了样式，单测也全部通过。", "已确认测试全部通过。",
-                      "单测全部通过\n下一步部署"):
+                      "单测全部通过\n下一步部署", "测试全部通过 (25/25)", "改好了，pytest 全部通过。", "改好了，unittest 全过。",
+                      "Fixed and all tests passed.", "unit test passed", "all tests green", "测试 已全部通过。",
+                      "请查看结果：单测全部通过。", "未改动主干：相关测试全部通过。", "请确认：所有测试全部通过。"):
             with self.subTest(reply=reply):
                 self.assertTrue(self.claimed(reply))
 
