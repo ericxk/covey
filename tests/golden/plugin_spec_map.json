@@ -80,6 +80,13 @@
       "template": null,
       "no_template_reason": "详情页就地编辑行仅引用既有 configuration 叶子字段，不单独设脚手架模板",
       "validator": "covey.core.plugin_manifest:load_manifest"
+    },
+    "panels": {
+      "decision_doc": "docs/plugins.md",
+      "decision_token": "`contributes.panels`",
+      "guide": "docs/plugin-guides/ecosystem-and-slots.md#沙箱面板槽",
+      "template": "panel",
+      "validator": "covey.service.plugin_dev:_check_panel_assets"
     }
   }
 }

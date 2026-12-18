@@ -44,6 +44,13 @@
 - `managed_list` 面向手动增删维护的条目清单（如自选模型、自定义源）：提供可选 `add` 添加表单（`action_id`、`submit_label` 与 `text`/`select` 字段数组）和 `items` 列表（每条含 `id`、`title`、可选 `subtitle`/`badge`/`tone`/`link_url`/`link_label` 及行内 `actions`，带 `fields` 的动作原地展开行内编辑，`danger: true` 动作原地二次确认）。外链 `link_url` 仅放行 `https://` 或本机回环 `http://`，表单提交报错保留用户输入并提示。
 - 模型网关或额度插件在 `workbench.action` 返回 `refresh_plugin: true` 或 `refresh_gateways: true` 时，宿主立即清除适配器 30 秒 `resolve` 缓存、触发 `configured` 生命周期刷新目录与额度，并由前端同步更新模型目录。
 
+### 沙箱面板静态包与零外联边界（`contributes.panels`）
+
+- 面板静态文件必须放在插件包内 `panels/` 目录下，逐级以 `O_NOFOLLOW` 读取（拒绝一切符号链接、隐藏节点与路径穿越），单插件最多 4 个面板、每面板最多 32 个文件、单文件不超过 512 KiB、单面板装配后不超过 512 KiB、全插件面板静态资源总计不超过 2 MiB。
+- `covey/core/plugin_panel.py` 负责白名单后缀核验、零外联与危险浏览器 API 扫描（拦截外链、`location`、`window.open`、`fetch`、`eval`、`document.cookie`、`window.top`、`<meta http-equiv>` 及内联事件属性）、相对 CSS/JS/小图片受控内联与 `</script>`/`</style>` 闭合逃逸防护，输出 `{sha256, html}` 供网页宿主在零同源沙箱内渲染。
+- 面板权限通过 `panel_open`、`panel_topic_read`、`panel_confirm_steer`、`topic_backend_steer` 四项默认 `false` 的原子布尔位纳入 `permissions_digest()` 与 `diff_permissions()`（仅真值写入，存量插件摘要不变）；页面发起的确认补充经网页宿主弹窗核对后走 `kind="say"` + `panel_origin` 发给当前话题，网页深链固定为 `?panel=<pluginId>:<panelId>`。
+- 关联面板的 `contributes.mcp_servers[]` 默认 `mount_mode: "on_demand"`（未显式声明时由解析层按面板引用自动推导），可通过可选 `tools[]` 声明各工具的 `visibility`（`panel` / `model`）与 `side_effect`（`read_only` / `write`）供宿主按需过滤。
+
 ## 4. 自动生成协议参考
 
 <!-- plugin-schema:begin (scripts/plugin_schema_doc.py --write) -->
@@ -53,8 +60,8 @@
 
 - 顶层允许键（共 18 个）：`auth`、`configuration`、`contributes`、`description`、`engines`、`homepage`、`id`、`license`、`manifest_version`、`name`、`official_protocol`、`permissions`、`publisher`、`risk_notice`、`runtime`、`secrets`、`settings_check`、`version`
 - 市场索引回环核验字段（共 11 个）：`id`、`version`、`engines`、`runtime`、`contributes`、`configuration`、`secrets`、`settings_check`、`permissions`、`official_protocol`、`risk_notice`
-- 能力槽集合（`CAPABILITY_SLOTS`，共 9 个）：`channel`、`connector`、`declarative`、`core_hook`、`acp_agent`、`quota_source`、`workbench`、`model_gateway`、`background_monitor`
-- `contributes` 已识别键（`KNOWN_CONTRIBUTES_KEYS`，共 11 个）：`acp_agent`、`background_monitor`、`channel`、`connector`、`declarative`、`detail_rows`、`mcp_servers`、`model_gateways`、`quota_source`、`settings_pages`、`workbench`
+- 能力槽集合（`CAPABILITY_SLOTS`，共 10 个）：`channel`、`connector`、`declarative`、`core_hook`、`acp_agent`、`quota_source`、`workbench`、`model_gateway`、`background_monitor`、`panels`
+- `contributes` 已识别键（`KNOWN_CONTRIBUTES_KEYS`，共 12 个）：`acp_agent`、`background_monitor`、`channel`、`connector`、`declarative`、`detail_rows`、`mcp_servers`、`model_gateways`、`panels`、`quota_source`、`settings_pages`、`workbench`
 
 | 常量 | 上限 | 说明 |
 | --- | --- | --- |
@@ -65,6 +72,8 @@
 | `MAX_SKILL_DESCRIPTION_BYTES` / 总预算警戒线 | 1024 B / 8192 B | 单条技能描述上限与总预算提示线 |
 | `MAX_SETTINGS_CHECK_TIMEOUT` | 15 秒 | `settings_check.timeout_seconds` 上限 |
 | `MAX_WORKBENCH_ENTRIES` / `MAX_SETTINGS_PAGES` | 3 / 4 | 工作台入口与设置子页数量上限 |
+| `MAX_PANELS_PER_PLUGIN` / `PANEL_MAX_FILES` | 4 个 / 每面板 32 文件 | 单插件沙箱面板数与单面板静态文件数上限 |
+| `PANEL_MAX_FILE_BYTES` / `PANEL_MAX_TOTAL_BYTES` / `PLUGIN_PANELS_MAX_TOTAL_BYTES` | 512 KiB / 512 KiB / 2 MiB | 面板单文件、单面板装配后与全插件面板静态资源体积上限 |
 | `MAX_DETAIL_ROWS` / `MAX_DETAIL_ROW_FIELDS` | 4 行 / 每行 4 字段 | 详情页就地编辑配置行上限 |
 | `MAX_AUTH_TRACKS` | 4 条 | 多轨登录轨道上限 |
 | `MAX_HOST_DIRS` | 4 个 | 允许请求的本机家目录子目录上限 |
@@ -81,7 +90,8 @@
 | `contributes.channel.capabilities` | `asks`、`cardkit_stream`、`edit_message`、`files_in`、`files_out`、`format`、`images_in`、`images_out`、`impersonates_owner`、`max_text`、`menus`、`pins`、`reactions`、`recall`、`reply_window_hours`、`rich_cards`、`supports_group`、`threads`、`typing`、`voice_in` | 共 20 个允许键（与 `ChannelCapabilities` 一一对应） |
 | `contributes.connector` | `capabilities`、`connection_provider`、`id`、`read_tools`、`write_actions` | 子能力：`auth`、`inbox`、`read_tools`、`status`、`write_actions` |
 | `contributes.declarative` | `prompts`、`skills` | 技能键：`description_bytes_max`、`name`、`path`、`scopes`；作用域：`butler`、`lead`、`topic` |
-| `contributes.mcp_servers[]` | `args`、`command`、`eager_hint`、`env_keys`、`id`、`scopes`、`timeout_seconds`、`transport` | `env_keys` 白名单：`COVEY_PLUGIN_ID`、`COVEY_PLUGIN_VERSION`、`COVEY_PLUGIN_DIR`、`COVEY_PLUGIN_DATA_DIR`、`COVEY_PLUGIN_PROTOCOL` |
+| `contributes.mcp_servers[]` | `args`、`command`、`eager_hint`、`env_keys`、`id`、`mount_mode`、`scopes`、`timeout_seconds`、`tools`、`transport` | `mount_mode`：`always`、`on_demand`（关联面板默认 `on_demand`）；`env_keys` 白名单：`COVEY_PLUGIN_ID`、`COVEY_PLUGIN_VERSION`、`COVEY_PLUGIN_DIR`、`COVEY_PLUGIN_DATA_DIR`、`COVEY_PLUGIN_PROTOCOL` |
+| `contributes.mcp_servers[].tools[]` | `name`、`side_effect`、`visibility` | `visibility`：`panel`、`model`；`side_effect`：`read_only`、`write`（上限 64 项） |
 | `contributes.acp_agent` | `agent_dirs`、`approve_args`、`args`、`auth_method`、`display`、`drops_images`、`entry`、`env_from_config`、`error_map`、`id`、`model_args`、`models`、`models_command`、`permission`、`question_requests`、`quota_notice`、`session_lost`、`stderr_ignore`、`verified` | `permission`：`auto`、`safe`；`verified`：`read_only`、`consult` |
 | `contributes.quota_source` | `args`、`claude_pool`、`command`、`env_from_config`、`id`、`interval`、`pooled`、`timeout`、`title` | 间隔 45..86400s，超时上限 120s |
 | `contributes.model_gateways[]`（`gateway`） | `access`、`adapter`、`allow_bridge`、`auth_mode`、`base_url`、`base_url_env`、`busy_hint`、`display`、`env_from_config`、`harnesses`、`header_envs`、`headers`、`id`、`key_env`、`key_file`、`key_file_env`、`mode`、`models_path`、`normalize_anthropic`、`prefix`、`protocol_mode`、`protocols`、`quota_pattern`、`reasoning_levels`、`retry_429`、`secret_key` | `mode`：`gateway`、`turn_relay` |
@@ -92,11 +102,12 @@
 | `contributes.workbench[].capabilities` | `avatars`、`chat_info`、`chat_resources`、`dirty_hint_realtime`、`edit_own_message`、`emoji_assets`、`emoji_catalog`、`external_open`、`filter_mention`、`filter_unread`、`folders`、`forward_message`、`group_members`、`link_preview`、`local_mark_read`、`media_file_read`、`media_read`、`mention_all`、`mentions`、`merge_forward_detail`、`message_read_state`、`open_dm`、`pinned_expand`、`prefill_draft`、`read_never_marks_read`、`readonly`、`recall_own_message`、`refresh`、`reply`、`reply_in_thread`、`rich_card`、`search_chats`、`search_contacts`、`search_filters`、`search_in_chat`、`search_remote_messages`、`send_file`、`send_image`、`send_markdown`、`send_text`、`set_chat_mute`、`set_chat_pin`、`topic_threads`、`user_profile` | 禁用键：`group`、`html`、`iframe_url`、`order`、`pinned` |
 | `contributes.settings_pages[]` | `description`、`icon`、`id`、`replaces`、`route`、`title` | `replaces` 允许：`''` / `'proxy'` |
 | `contributes.detail_rows[]` | `description`、`fields`、`id`、`title` | 引用 `configuration` 里的叶子字段路径 |
+| `contributes.panels[]` | `assets_dir`、`auto_open`、`description`、`entry`、`icon`、`id`、`mcp_server`、`placement`、`rpc_backend`、`scopes`、`title`、`trigger_tools` | `placement`：`topic_rail`；`rpc_backend`：`none`、`plugin_rpc`、`mcp`；禁用键：`csp`、`external_url`、`html`、`iframe_url`、`order`、`pinned`、`same_origin`、`sandbox`、`url`；允许后缀：`.css`、`.html`、`.jpeg`、`.jpg`、`.js`、`.json`、`.png`、`.svg`、`.webp`、`.woff2` |
 | `auth` | `connection_provider`、`mode`、`notice`、`requires_login_after_install`、`status_rpc`、`supported_steps`、`title`、`tracks` | `mode`：`multi_step`、`fields`、`none`；步骤：`qr`、`scanned`、`waiting`、`pin`、`fields`、`external_verify`、`device_code` |
 | `auth.tracks[]` | `can_login`、`can_logout`、`connection_provider`、`default_state`、`hint`、`id`、`label`、`login_label`、`optional`、`unofficial` | 登录态：`none`、`signed_in`、`signed_out`、`pending`、`expired`、`error`、`unknown`；错因：`network`、`unavailable`、`tool_missing`、`cancelled`、`expired`、`policy_blocked`、`not_authorized` |
 | `secrets[]` | `description`、`key`、`managed_by`、`required`、`title` | `managed_by` 须为 `user` 或 `auth` |
 | `settings_check` | `args`、`command`、`enabled`、`env_from_config`、`timeout_seconds` | 每分钟最多 6 次，结果经脱敏返回 |
-| `permissions` | `connections`、`home_read`、`host_dirs`、`local_data`、`network_hosts`、`risk_level`、`summary`、`system_alerts`、`write_confirmation` | 风险：`low`、`medium`、`high`；写确认：`none`、`confirm_external`、`confirm_always` |
+| `permissions` | `connections`、`home_read`、`host_dirs`、`local_data`、`network_hosts`、`panel_confirm_steer`、`panel_open`、`panel_topic_read`、`risk_level`、`summary`、`system_alerts`、`topic_backend_steer`、`write_confirmation` | 风险：`low`、`medium`、`high`；写确认：`none`、`confirm_external`、`confirm_always` |
 | `permissions.host_dirs[]` | `env`、`path`、`title` | 禁止目录根：`.gnupg`、`.ssh` |
 
 - 工作台与设置页图标白名单（`WORKBENCH_ICONS`，共 24 个）：`message-square`、`message-circle`、`mail`、`calendar`、`check-square`、`bell`、`rss`、`inbox`、`code`、`git-pull-request`、`activity`、`file-text`、`users`、`wrench`、`compass`、`layout-grid`、`globe`、`terminal`、`database`、`folder`、`bookmark`、`search`、`clock`、`external-link`
@@ -229,6 +240,7 @@
 | `connector` | python_venv | on_call | `connector` | 按需启动、闲置自动回收的数据与只读工具连接器 |
 | `model-gateway` | null（声明式 + 短命令） | 按需调用 | `model_gateway`、`quota_source` | 外部大模型网关与额度探针（多租户声明或短命令动态适配） |
 | `background-monitor` | python_venv | on_startup | `background_monitor` | 常驻后台巡检与主动系统告警（双向并发 NDJSON） |
+| `panel` | null（纯静态沙箱面板） | 按需加载 | `panels` | 话题右侧栏零外联沙箱面板（静态包装配与宿主确认补充） |
 
 | 规则 ID | 级别 | 校验入口 | 检查内容 |
 | --- | --- | --- | --- |
@@ -243,4 +255,6 @@
 | `V09` | error | `_check_version_sync` | 扫描非测试且非锁定上游（*.lock.json）源码顶层 VERSION / __version__ 常量，确保与 covey-plugin.json 版本号一致 |
 | `V10` | error | `run_conformance_checks` | covey plugins test --conformance 黑盒运行握手门禁、错码、三态回执、并发 ping 与 5 秒优雅退出校验 |
 | `V11` | error / warn | `_check_acp_error_codes` | 校验 ACP 插件不将 -32000（auth_required）滥用于限流、超时或服务端故障等非鉴权错误，并提示不要将瞬时限流混入 quota_notice |
+| `V12` | error | `_check_panel_assets` | 校验 contributes.panels 静态目录无软链/越界、后缀与体积不超限（单文件与单面板装配 <= 512 KiB、全插件 <= 2 MiB、单面板 <= 32 文件），并拦截外链与 location/window.open/fetch/eval 等调用 |
+| `V13` | error / warn | `_check_panel_cross_refs` | 交叉校验 contributes.panels 与 permissions.panel_open、runtime、mcp_servers、mount_mode、工具可见性及 topic_backend_steer 风险级别一致 |
 <!-- plugin-schema:end -->

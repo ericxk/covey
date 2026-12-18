@@ -1,9 +1,9 @@
 """Plugin storage layout and locked state records under ``<COVEY_DATA_HOME>/plugins/`` and ``<state_dir>/plugins/``.
 
-Manages ``registry.json``, ``markets.json``, ``connections.json``, per-plugin ``config/<id>.json`` and the atomic
-``active-skills/`` symlink projection. Every read-modify-write holds ``core/file_lock.py`` and uses
-``core/state.py`` ``update_json`` / ``read_for_write`` so torn or transient disk errors never overwrite state.
-Standard library only.
+Manages ``registry.json``, ``markets.json``, ``connections.json``, per-plugin ``config/<id>.json``, the atomic
+``active-skills/`` and ``active-panels/`` projections, and panel runtime path definitions. Every read-modify-write
+holds ``core/file_lock.py`` and uses ``core/state.py`` ``update_json`` / ``read_for_write`` so torn or transient disk
+errors never overwrite state. Standard library only.
 """
 from __future__ import annotations
 
@@ -36,6 +36,10 @@ MAX_SINGLE_SKILL_DESC_BYTES = 1024
 # (core/plugin_inject.py), instead of having every plugin skill in its skill list.
 INDEX_FILE = "INDEX.md"
 INDEX_SUMMARY_CHARS = 60
+ACTIVE_PANELS_DIR = "active-panels"
+TOPIC_BINDINGS_FILE = "topic-bindings.json"
+TOPIC_STEERS_FILE = "topic-steers.json"
+PANEL_EVENTS_SOCK = "panel-events.sock"
 # A registry record's key: its plugin's skills are mounted on every topic's turn instead of being read on demand from
 # the index (core/plugin_inject.py).
 RESIDENT_KEY = "skills_resident"
@@ -104,6 +108,14 @@ class PluginPaths:
         return self.root / "active-skills"
 
     @property
+    def active_panels_dir(self) -> Path:
+        return self.root / ACTIVE_PANELS_DIR
+
+    @property
+    def active_panels_index_file(self) -> Path:
+        return self.active_panels_dir / INDEX_FILE
+
+    @property
     def logs_dir(self) -> Path:
         return self.root / "logs"
 
@@ -119,6 +131,18 @@ class PluginPaths:
     @property
     def ops_file(self) -> Path:
         return self.instance_dir / "ops.json"
+
+    @property
+    def topic_bindings_file(self) -> Path:
+        return self.instance_dir / TOPIC_BINDINGS_FILE
+
+    @property
+    def topic_steers_file(self) -> Path:
+        return self.instance_dir / TOPIC_STEERS_FILE
+
+    @property
+    def panel_events_sock(self) -> Path:
+        return self.instance_dir / PANEL_EVENTS_SOCK
 
     @property
     def auth_dir(self) -> Path:
@@ -900,5 +924,82 @@ def rebuild_active_skills(paths: PluginPaths) -> dict[str, Any]:
         return {
             "skills": linked,
             "total_description_bytes": total_desc_bytes,
+            "warnings": warnings,
+        }
+
+
+def rebuild_active_panels(paths: PluginPaths) -> dict[str, Any]:
+    """Atomically rebuild ``<COVEY_DATA_HOME>/plugins/active-panels/INDEX.md`` for enabled panel plugins."""
+    ensure_private_dir(paths.root)
+    lock_path = paths.root / "active-panels.lock"
+    with file_lock(lock_path):
+        registry = read_registry(paths)
+        stage_dir = Path(tempfile.mkdtemp(prefix=".active-panels.", dir=paths.root))
+        os.chmod(stage_dir, 0o700)
+        entries: list[dict[str, Any]] = []
+        warnings: list[str] = []
+        try:
+            for plugin_id, record in sorted(registry.items()):
+                if not record.get("enabled"):
+                    continue
+                version = str(record.get("current_version", "")).strip()
+                if not version:
+                    continue
+                version_dir = paths.plugin_version_dir(plugin_id, version).resolve()
+                manifest_file = version_dir / MANIFEST_FILENAME
+                if not manifest_file.is_file():
+                    continue
+                try:
+                    manifest = load_manifest(manifest_file)
+                except ValueError as exc:
+                    warnings.append(f"{plugin_id}: 跳过无法解析清单的面板索引（{exc}）")
+                    continue
+                if not manifest.panels:
+                    continue
+                if not manifest.permissions.panel_open:
+                    warnings.append(f"{plugin_id}: 声明了面板但未授权 permissions.panel_open，已跳过索引")
+                    continue
+                for panel in manifest.panels:
+                    summary = index_summary(panel.description)
+                    deep_link = f"?panel={plugin_id}:{panel.id}"
+                    entries.append({
+                        "plugin_id": plugin_id,
+                        "panel_id": panel.id,
+                        "title": panel.title,
+                        "icon": panel.icon,
+                        "placement": panel.placement,
+                        "rpc_backend": panel.rpc_backend,
+                        "mcp_server": panel.mcp_server,
+                        "trigger_tools": list(panel.trigger_tools),
+                        "auto_open": panel.auto_open,
+                        "scopes": list(panel.scopes),
+                        "summary": summary,
+                        "deep_link": deep_link,
+                    })
+
+            index_lines = [
+                "# 插件面板索引（Covey 生成，启用、停用或升级插件时重写）",
+                "",
+                *(
+                    f"- {item['plugin_id']}:{item['panel_id']}（{item['title']}）："
+                    f"{item['summary'] or '（没有描述）'}（`{item['deep_link']}`）"
+                    for item in entries
+                ),
+            ]
+            (stage_dir / INDEX_FILE).write_text("\n".join(index_lines) + "\n", encoding="utf-8")
+            live = paths.active_panels_dir
+            backup = paths.root / f".active-panels-old.{os.getpid()}"
+            if backup.exists() or backup.is_symlink():
+                shutil.rmtree(backup, ignore_errors=True)
+            if live.exists() or live.is_symlink():
+                os.replace(live, backup)
+            os.replace(stage_dir, live)
+            if backup.exists() or backup.is_symlink():
+                shutil.rmtree(backup, ignore_errors=True)
+        except BaseException:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            raise
+        return {
+            "panels": entries,
             "warnings": warnings,
         }

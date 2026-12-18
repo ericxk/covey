@@ -572,6 +572,7 @@
 | `core/plugin_market.py` | Dual static plugin markets (`covey-plugins.json`), SHA-256 verification, two-step install, rollback and … |
 | `core/plugin_media.py` | Reading a picture or file a plugin saved in its own data directory (the im_chat `im.media` answer), without … |
 | `core/plugin_ops.py` | Persisted async operation ledger with startup reconciliation |
+| `core/plugin_panel.py` | Safe O_NOFOLLOW reader, static scanner and single-document bundler for sandboxed `contributes.panels` assets |
 | `core/plugin_presets.py` | Static one-click plugin preset manifests (`covey-preset.json` v1), validation and idempotent planning |
 | `core/plugin_rpc.py` | Bidirectional NDJSON JSON-RPC 2.0 transport for isolated plugin subprocesses |
 | `core/plugin_schema.py` | Restricted JSON Schema subset for plugin configuration forms, value validation and upgrade checks |

@@ -26,6 +26,7 @@ flowchart TD
     N1 -->|暴露结构化只读/写工具集| T_MCP["contributes.mcp_servers（模板：tool + MCP）"]
     N1 -->|接新大模型网关或协议中继| T_GW["contributes.model_gateways + quota_source（模板：model-gateway）"]
     N1 -->|接独立 Coding Agent 运行时| T_ACP["contributes.acp_agent（模板：acp-agent）"]
+    N1 -->|话题右侧栏零外联领域面板| T_PANEL["contributes.panels（模板：panel）"]
     N1 -->|工作台放一个外部网页入口| T_LINK["contributes.workbench external_link（纯清单声明）"]
 
     Q2 -->|需要独立子进程| R1{"核心交互形态是什么？"}
@@ -39,7 +40,7 @@ flowchart TD
     Q3 -->|仅单点需求| WORKAROUND["先用 declarative 技能或 connector 落地，不提前扩核心"]
 ```
 
-### 全部 11 项 `contributes` 能力槽对照表
+### 全部 12 项 `contributes` 能力槽对照表
 
 下表覆盖 `covey/core/plugin_manifest.py` 中 `KNOWN_CONTRIBUTES_KEYS` 的全部能力槽，并由 `PluginSpecSyncTest` 与 `tests/golden/plugin_spec_map.json` 双向核对：
 
@@ -56,11 +57,12 @@ flowchart TD
 | `contributes.workbench` | 叠加在子进程或纯链接声明上 | 无单独模板（叠加声明） | [渠道与聊天指南](plugin-guides/channel-im.md#工作台原生聊天与页面模板) | 工作台原生页面（`im_chat`、`inbox_source`、`external_link`、`list_detail`、`dashboard`） |
 | `contributes.settings_pages` | 叠加在子进程插件上 | 无单独模板（叠加声明） | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行) | 在网页设置中声明最多 4 个受控子页（禁止自定义 HTML/iframe） |
 | `contributes.detail_rows` | 任意含 `configuration` 的插件 | 无单独模板（布局声明） | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行) | 从配置 Schema 挑出 1 到 4 组关键字段，在插件详情页支持就地编辑 |
+| `contributes.panels` | `runtime: null` 或叠加子进程/MCP | `panel` | [生态与扩槽指南](plugin-guides/ecosystem-and-slots.md#沙箱面板槽) | 话题右侧栏零外联沙箱面板（包内静态装配 ≤ 512 KiB，可搭配确认补充或按需后端） |
 
 ## 安全边界与权限模型
 
 1. **外联与目录白名单**：外联域名须以纯域名写在 `permissions.network_hosts`；需要复用本机家目录下已有工具目录时通过 `permissions.host_dirs` 声明（宿主拒绝 `.ssh`、`.gnupg` 及越出家目录的符号链接）；仅需只读访问家目录的插件可声明 `permissions.home_read`。
-2. **凭据与提权审阅**：密钥和登录连接凭据加密保存在宿主目录，安装和升级前由 `permissions_digest()` 计算权限变化；若新版扩大了权限（如新增外联域名、新增 `system_alerts`、放宽写确认级别，或工作台聊天入口新增会改动原平台的能力：`send_text`、`send_image`、`send_file`、`forward_message`、`recall_own_message`、`edit_own_message`、`set_chat_pin`、`set_chat_mute`），宿主会给出明确的提权警告并等待确认。工作台聊天入口的读写能力位和对应的插件方法见[聊天互动](plugin-guides/channel-im.md#聊天互动合并转发表情图已读状态转发撤回与编辑)和[会话标记、音视频、资料卡与置顶免打扰](plugin-guides/channel-im.md#会话标记音视频资料卡与置顶免打扰)。
+2. **凭据与提权审阅**：密钥和登录连接凭据加密保存在宿主目录，安装和升级前由 `permissions_digest()` 计算权限变化；若新版扩大了权限（如新增外联域名、新增 `system_alerts`、新增沙箱面板或面板四项原子权限 `panel_open`/`panel_topic_read`/`panel_confirm_steer`/`topic_backend_steer`、放宽写确认级别，或工作台聊天入口新增会改动原平台的能力：`send_text`、`send_image`、`send_file`、`forward_message`、`recall_own_message`、`edit_own_message`、`set_chat_pin`、`set_chat_mute`），宿主会给出明确的提权警告并等待确认。工作台聊天入口的读写能力位和对应的插件方法见[聊天互动](plugin-guides/channel-im.md#聊天互动合并转发表情图已读状态转发撤回与编辑)和[会话标记、音视频、资料卡与置顶免打扰](plugin-guides/channel-im.md#会话标记音视频资料卡与置顶免打扰)。
 3. **非官方协议显式提醒**：依赖非官方协议的插件必须设置 `official_protocol: false` 并填写人话 `risk_notice`，安装预览会高亮展示风险说明。
 4. **隐私红线**：`covey plugins validate` 内置 `V08` 通用隐私扫描，自动拦截真实平台 ID、私网 IP、常见令牌形状、真实邮箱和个人路径；确实属于规则示例或假数据时可用行内 `# privacy: allow <原因>` 显式豁免。
 
@@ -70,7 +72,7 @@ flowchart TD
 # 1. 按决策树选择模板生成自包含骨架（可选 --with-market-meta 生成市场元数据）
 python3 -B bin/covey_plugins.py new my-plugin --template model-gateway --name "示例网关"
 
-# 2. 跑 V01-V09 静态校验（清单、python -I 隔离、技能预算、隐私与打包回环）
+# 2. 跑 V01-V09 / V11-V13 静态校验（清单、python -I 隔离、技能预算、面板静态包、隐私与打包回环）
 python3 -B bin/covey_plugins.py validate plugins/my-plugin
 
 # 3. 跑插件自带隔离单测（python -B -I 环境，屏蔽宿主 PYTHONPATH 与 COVEY_*）

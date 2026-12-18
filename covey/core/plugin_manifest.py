@@ -13,7 +13,7 @@ import sys
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -36,6 +36,13 @@ MAX_RISK_NOTICE_CHARS = 400
 MAX_SKILL_DESCRIPTION_BYTES = 1024
 MAX_SETTINGS_CHECK_TIMEOUT = 15
 MAX_WORKBENCH_ENTRIES = 3
+MAX_PANELS_PER_PLUGIN = 4
+PANEL_MAX_FILE_BYTES = 512 * 1024
+PANEL_MAX_TOTAL_BYTES = 512 * 1024
+PLUGIN_PANELS_MAX_TOTAL_BYTES = 2 * 1024 * 1024
+PANEL_MAX_FILES = 32
+PANEL_MAX_TRIGGER_TOOLS = 16
+MAX_MCP_TOOL_DECLS = 64
 MAX_HOST_DIRS = 4
 MAX_DETAIL_ROWS = 4
 MAX_DETAIL_ROW_FIELDS = 4
@@ -43,6 +50,8 @@ MAX_DETAIL_ROW_FIELDS = 4
 # Unified across runtime, channel adapters and web plugin center (2-32 chars).
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
 WORKBENCH_ENTRY_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+PANEL_ID_RE = WORKBENCH_ENTRY_ID_RE
+MCP_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 HYPHEN_PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
 ACP_AGENT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 QUOTA_SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}$")
@@ -76,8 +85,31 @@ RUNTIME_KINDS = ("python_venv", "binary", "node_cli", "core_hook")
 ACTIVATION_MODES = ("on_startup", "on_call")
 CAPABILITY_SLOTS = (
     "channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source", "workbench", "model_gateway",
-    "background_monitor",
+    "background_monitor", "panels",
 )
+PANEL_PLACEMENTS = ("topic_rail",)
+PANEL_RPC_BACKENDS = ("none", "plugin_rpc", "mcp")
+PANEL_SCOPES_ALLOWED = frozenset({"topic"})
+PANEL_ALLOWED_EXTS = frozenset({
+    ".html", ".js", ".css", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".woff2", ".json",
+})
+PANEL_FORBIDDEN_KEYS = frozenset({
+    "html", "iframe_url", "url", "external_url", "order", "pinned", "sandbox", "csp", "same_origin",
+})
+PANEL_ENTRY_KEYS = frozenset({
+    "id",
+    "title",
+    "description",
+    "icon",
+    "entry",
+    "assets_dir",
+    "placement",
+    "rpc_backend",
+    "mcp_server",
+    "trigger_tools",
+    "auto_open",
+    "scopes",
+})
 WORKBENCH_TEMPLATES = ("im_chat", "inbox_source", "external_link", "list_detail", "dashboard")
 WORKBENCH_BADGE_MODES = ("none", "dot", "count", "dot_or_count")
 WORKBENCH_ICONS = (
@@ -238,6 +270,7 @@ KNOWN_CONTRIBUTES_KEYS = frozenset({
     "detail_rows",
     "model_gateways",
     "background_monitor",
+    "panels",
 })
 MAX_SETTINGS_PAGES = 4
 DETAIL_ROW_KEYS = frozenset({"id", "title", "description", "fields"})
@@ -290,6 +323,10 @@ PERMISSIONS_KEYS = frozenset({
     "host_dirs",
     "system_alerts",
     "home_read",
+    "panel_open",
+    "panel_topic_read",
+    "panel_confirm_steer",
+    "topic_backend_steer",
 })
 CHANNEL_KEYS = frozenset({"id", "display_name", "connection_provider", "capabilities", "yields"})
 CHANNEL_FORMATS = ("markdown", "plain")
@@ -323,7 +360,14 @@ CONNECTOR_KEYS = frozenset({"id", "capabilities", "connection_provider", "read_t
 CONNECTOR_CAPABILITY_KEYS = frozenset({"status", "auth", "inbox", "read_tools", "write_actions"})
 DECLARATIVE_KEYS = frozenset({"skills", "prompts"})
 SKILL_SPEC_KEYS = frozenset({"name", "path", "scopes", "description_bytes_max"})
-MCP_SERVER_KEYS = frozenset({"id", "transport", "command", "args", "scopes", "eager_hint", "timeout_seconds", "env_keys"})
+MCP_MOUNT_MODES = ("always", "on_demand")
+MCP_TOOL_VISIBILITIES = ("panel", "model")
+MCP_TOOL_SIDE_EFFECTS = ("read_only", "write")
+MCP_TOOL_KEYS = frozenset({"name", "visibility", "side_effect"})
+MCP_SERVER_KEYS = frozenset({
+    "id", "transport", "command", "args", "scopes", "eager_hint", "timeout_seconds", "env_keys",
+    "mount_mode", "tools",
+})
 MCP_ENV_KEYS = (
     "COVEY_PLUGIN_ID",
     "COVEY_PLUGIN_VERSION",
@@ -565,6 +609,11 @@ class PermissionsSpec:
     # Reads the host user's real home (COVEY_USER_HOME): for a plugin that reads many tools' own folders there, more
     # than ``host_dirs`` can name. Read-only is what the owner is told; the host cannot enforce it beyond the env.
     home_read: bool = False
+    # Sandbox panel grants (all default False; only written when True so existing manifests keep their exact digest).
+    panel_open: bool = False
+    panel_topic_read: bool = False
+    panel_confirm_steer: bool = False
+    topic_backend_steer: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -578,10 +627,9 @@ class PermissionsSpec:
         if self.host_dirs:
             out["host_dirs"] = [d.to_dict() for d in self.host_dirs]
         # Only when granted: a manifest without them keeps the digest it had before these keys existed.
-        if self.system_alerts:
-            out["system_alerts"] = True
-        if self.home_read:
-            out["home_read"] = True
+        for grant in GRANT_FLAGS:
+            if getattr(self, grant):
+                out[grant] = True
         return out
 
 
@@ -759,6 +807,114 @@ class DetailRowSpec:
 
 
 @dataclass(frozen=True)
+class PanelEntrySpec:
+    """One sandboxed topic-rail panel declared in ``contributes.panels``."""
+
+    id: str
+    title: str
+    description: str
+    icon: str
+    entry: str
+    assets_dir: str
+    placement: str = "topic_rail"
+    rpc_backend: str = "none"
+    mcp_server: str = ""
+    trigger_tools: tuple[str, ...] = ()
+    auto_open: bool = False
+    scopes: tuple[str, ...] = ("topic",)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "title": self.title,
+            "description": self.description,
+            "icon": self.icon,
+            "entry": self.entry,
+            "assets_dir": self.assets_dir,
+            "placement": self.placement,
+            "rpc_backend": self.rpc_backend,
+            "scopes": list(self.scopes),
+        }
+        if self.mcp_server:
+            out["mcp_server"] = self.mcp_server
+        if self.trigger_tools:
+            out["trigger_tools"] = list(self.trigger_tools)
+        if self.auto_open:
+            out["auto_open"] = True
+        return out
+
+
+@dataclass(frozen=True)
+class McpToolSpec:
+    """Visibility and side-effect declaration for one tool exposed by a plugin MCP server."""
+
+    name: str
+    visibility: tuple[str, ...] = ("model",)
+    side_effect: str = "write"
+
+    @property
+    def visible_to_panel(self) -> bool:
+        return "panel" in self.visibility
+
+    @property
+    def visible_to_model(self) -> bool:
+        return "model" in self.visibility
+
+    @property
+    def is_read_only(self) -> bool:
+        return self.side_effect == "read_only"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "visibility": list(self.visibility),
+            "side_effect": self.side_effect,
+        }
+
+
+@dataclass(frozen=True)
+class McpServerSpec:
+    """Parsed ``contributes.mcp_servers[]`` entry with resolved mount mode and optional tool whitelist."""
+
+    id: str
+    transport: str
+    command: str
+    args: tuple[str, ...] = ()
+    scopes: tuple[str, ...] = ("topic",)
+    eager_hint: str = "lazy"
+    timeout_seconds: int = 60
+    env_keys: tuple[str, ...] = ()
+    mount_mode: str = "always"
+    mount_mode_explicit: bool = False
+    tools: tuple[McpToolSpec, ...] = ()
+
+    def panel_read_only_tools(self) -> tuple[str, ...]:
+        return tuple(t.name for t in self.tools if t.visible_to_panel and t.is_read_only)
+
+    def panel_tools(self) -> tuple[str, ...]:
+        return tuple(t.name for t in self.tools if t.visible_to_panel)
+
+    def model_tools(self) -> tuple[str, ...]:
+        return tuple(t.name for t in self.tools if t.visible_to_model)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "transport": self.transport,
+            "command": self.command,
+            "args": list(self.args),
+            "scopes": list(self.scopes),
+            "eager_hint": self.eager_hint,
+            "timeout_seconds": self.timeout_seconds,
+            "env_keys": list(self.env_keys),
+            "mount_mode": self.mount_mode,
+        }
+        if self.tools:
+            out["tools"] = [t.to_dict() for t in self.tools]
+        return out
+
+
+@dataclass(frozen=True)
 class Manifest:
     manifest_version: int
     id: str
@@ -788,6 +944,8 @@ class Manifest:
     detail_rows: tuple[DetailRowSpec, ...] = ()
     model_gateways: tuple[ModelGatewaySpec, ...] = ()
     background_monitor: BackgroundMonitorSpec | None = None
+    panels: tuple[PanelEntrySpec, ...] = ()
+    mcp_servers: tuple[McpServerSpec, ...] = ()
 
     @property
     def is_declarative_only(self) -> bool:
@@ -945,11 +1103,61 @@ def _normalize_workbench_perms(
     return rows
 
 
+def _normalize_panel_perms(
+    panels: tuple[PanelEntrySpec, ...] | list[Any] | None,
+) -> list[dict[str, Any]]:
+    if not panels:
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in panels:
+        if isinstance(item, PanelEntrySpec):
+            panel_id = item.id
+            entry = item.entry
+            assets_dir = item.assets_dir
+            placement = item.placement
+            rpc_backend = item.rpc_backend
+            mcp_server = item.mcp_server
+            trigger_tools = sorted(set(item.trigger_tools))
+            auto_open = item.auto_open
+        elif isinstance(item, dict):
+            panel_id = str(item.get("id") or "").strip()
+            entry = str(item.get("entry") or "").strip()
+            raw_assets = str(item.get("assets_dir") or "").strip()
+            assets_dir = raw_assets or (PurePosixPath(entry).parent.as_posix() if entry else "")
+            placement = str(item.get("placement") or "topic_rail").strip()
+            rpc_backend = str(item.get("rpc_backend") or "none").strip()
+            mcp_server = str(item.get("mcp_server") or "").strip()
+            raw_tools = item.get("trigger_tools")
+            trigger_tools = sorted({str(t).strip() for t in raw_tools if isinstance(t, str) and t.strip()}) if isinstance(raw_tools, list) else []
+            auto_open = bool(item.get("auto_open", False))
+        else:
+            continue
+        if not panel_id:
+            continue
+        row: dict[str, Any] = {
+            "id": panel_id,
+            "entry": entry,
+            "assets_dir": assets_dir,
+            "placement": placement,
+            "rpc_backend": rpc_backend,
+        }
+        if mcp_server:
+            row["mcp_server"] = mcp_server
+        if trigger_tools:
+            row["trigger_tools"] = trigger_tools
+        if auto_open:
+            row["auto_open"] = True
+        rows.append(row)
+    rows.sort(key=lambda r: (r["id"], r["entry"]))
+    return rows
+
+
 def permissions_digest(
     permissions: dict[str, Any],
     workbench: tuple[WorkbenchEntrySpec, ...] | list[Any] | None = None,
+    panels: tuple[PanelEntrySpec, ...] | list[Any] | None = None,
 ) -> str:
-    """Compute a stable SHA-256 digest over a normalized plugin ``permissions`` object and workbench capabilities."""
+    """Compute a stable SHA-256 digest over a normalized plugin ``permissions`` object, workbench and panels."""
     normalized: dict[str, Any] = {
         "network_hosts": sorted(set(permissions.get("network_hosts") or ())),
         "local_data": bool(permissions.get("local_data", False)),
@@ -967,15 +1175,29 @@ def permissions_digest(
     wb_rows = _normalize_workbench_perms(workbench)
     if wb_rows:
         normalized["workbench"] = wb_rows
+    panel_rows = _normalize_panel_perms(panels)
+    if panel_rows:
+        normalized["panels"] = panel_rows
     encoded = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
-GRANT_FLAGS = ("system_alerts", "home_read")  # Yes/no grants of ``permissions`` beyond the original six keys.
+GRANT_FLAGS = (
+    "system_alerts",
+    "home_read",
+    "panel_open",
+    "panel_topic_read",
+    "panel_confirm_steer",
+    "topic_backend_steer",
+)  # Yes/no grants of ``permissions`` beyond the original six keys.
 # What the install and update prompts say of each grant, in the owner's words.
 GRANT_NOTES = {
     "system_alerts": "可以给你发系统告警，恢复后在原消息上改成已恢复",
     "home_read": "可以读你家目录下各个工具自己的文件（比如各 Agent 的会话记录），只读不改",
+    "panel_open": "可以在话题右侧栏打开它的面板，调到它的工具时可自动展开",
+    "panel_topic_read": "可以查看当前话题的标题、分支、当前状态和产物摘要（不能看别的话题）",
+    "panel_confirm_steer": "可以把你在面板里勾选的内容，经你点确认后作为补充发给当前话题",
+    "topic_backend_steer": "可以让插件后台直接给已绑定的话题发补充消息（会标明来自插件，不会替你答问题卡）",
 }
 
 
@@ -990,10 +1212,14 @@ def diff_permissions(
     new_perms: dict[str, Any],
     old_workbench: tuple[WorkbenchEntrySpec, ...] | list[Any] | None = None,
     new_workbench: tuple[WorkbenchEntrySpec, ...] | list[Any] | None = None,
+    old_panels: tuple[PanelEntrySpec, ...] | list[Any] | None = None,
+    new_panels: tuple[PanelEntrySpec, ...] | list[Any] | None = None,
 ) -> dict[str, Any]:
-    """Compare old and new permission blocks (plus workbench entries & send_text) and determine whether privileges expanded."""
+    """Compare old and new permission blocks (plus workbench and panel entries) and determine whether privileges expanded."""
     old_wb = {row["id"]: row for row in _normalize_workbench_perms(old_workbench)}
     new_wb = {row["id"]: row for row in _normalize_workbench_perms(new_workbench)}
+    old_pl = {row["id"]: row for row in _normalize_panel_perms(old_panels)}
+    new_pl = {row["id"]: row for row in _normalize_panel_perms(new_panels)}
 
     new_dirs = [row for row in (new_perms.get("host_dirs") or ()) if isinstance(row, Mapping)]
     if not old_perms:
@@ -1010,6 +1236,9 @@ def diff_permissions(
             "send_image_added": any(row.get("send_image", False) for row in new_wb.values()),
             "send_file_added": any(row.get("send_file", False) for row in new_wb.values()),
             "added_write_grants": [g for g in WORKBENCH_WRITE_GRANTS if any(row.get(g, False) for row in new_wb.values())],
+            "added_panels": sorted(new_pl),
+            "panel_entry_changed": [],
+            "panel_backend_expanded": [],
             "added_summary": list(new_perms.get("summary") or ()),
             "added_grants": [grant for grant in GRANT_FLAGS if new_perms.get(grant)],
         }
@@ -1047,6 +1276,29 @@ def diff_permissions(
         if eid in old_wb and row.get("external_url") and row.get("external_url") != old_wb[eid].get("external_url")
     )
 
+    added_panels = sorted(pid for pid in new_pl if pid not in old_pl)
+    panel_entry_changed = sorted(
+        pid
+        for pid, row in new_pl.items()
+        if pid in old_pl
+        and (
+            row["entry"] != old_pl[pid]["entry"]
+            or row["assets_dir"] != old_pl[pid]["assets_dir"]
+            or row["placement"] != old_pl[pid]["placement"]
+        )
+    )
+    panel_backend_expanded = sorted(
+        pid
+        for pid, row in new_pl.items()
+        if pid in old_pl
+        and (
+            (row["rpc_backend"] != "none" and row["rpc_backend"] != old_pl[pid]["rpc_backend"])
+            or (bool(row.get("mcp_server")) and row.get("mcp_server") != old_pl[pid].get("mcp_server"))
+            or bool(set(row.get("trigger_tools") or ()) - set(old_pl[pid].get("trigger_tools") or ()))
+            or (bool(row.get("auto_open")) and not bool(old_pl[pid].get("auto_open")))
+        )
+    )
+
     old_dir_keys = set(_host_dir_keys(old_perms))
     added_host_dirs = [dict(row) for row in new_dirs if f"{row.get('path', '')}={row.get('env', '')}" not in old_dir_keys]
 
@@ -1073,6 +1325,18 @@ def diff_permissions(
         note = f"工作台入口 {eid} 变更外部跳转地址"
         if note not in added_summary:
             added_summary.append(note)
+    for pid in added_panels:
+        note = f"新增右侧栏面板 {pid}"
+        if note not in added_summary:
+            added_summary.append(note)
+    for pid in panel_entry_changed:
+        note = f"右侧栏面板 {pid} 变更入口或资源目录"
+        if note not in added_summary:
+            added_summary.append(note)
+    for pid in panel_backend_expanded:
+        note = f"右侧栏面板 {pid} 扩展了后端调用、触发工具或自动展开能力"
+        if note not in added_summary:
+            added_summary.append(note)
 
     added_grants = [grant for grant in GRANT_FLAGS if new_perms.get(grant) and not old_perms.get(grant)]
     for grant in added_grants:
@@ -1093,6 +1357,9 @@ def diff_permissions(
         or send_text_added
         or added_write_grants
         or url_changed
+        or added_panels
+        or panel_entry_changed
+        or panel_backend_expanded
     )
     return {
         "expanded": expanded,
@@ -1107,6 +1374,9 @@ def diff_permissions(
         "send_image_added": "send_image" in added_write_grants,
         "send_file_added": "send_file" in added_write_grants,
         "added_write_grants": added_write_grants,
+        "added_panels": added_panels,
+        "panel_entry_changed": panel_entry_changed,
+        "panel_backend_expanded": panel_backend_expanded,
         "added_summary": added_summary,
         "added_grants": added_grants,
     }
@@ -1684,13 +1954,46 @@ def resolve_plugin_env(
     return tuple(pairs)
 
 
-def _validate_mcp_server(entry: Any, idx: int) -> None:
+def _parse_mcp_tools(raw: Any, field: str) -> tuple[McpToolSpec, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ManifestError(field, "tools 必须是数组")
+    if len(raw) > MAX_MCP_TOOL_DECLS:
+        raise ManifestError(field, f"单个 MCP Server 最多声明 {MAX_MCP_TOOL_DECLS} 项工具白名单")
+    seen_names: set[str] = set()
+    specs: list[McpToolSpec] = []
+    for idx, item in enumerate(raw):
+        tpath = f"{field}[{idx}]"
+        obj = _check_keys(item, MCP_TOOL_KEYS, tpath)
+        name = obj.get("name")
+        if not isinstance(name, str) or not MCP_TOOL_NAME_RE.fullmatch(name):
+            raise ManifestError(f"{tpath}.name", f"工具名不合法: {name!r}")
+        if name in seen_names:
+            raise ManifestError(f"{tpath}.name", f"工具名重复: {name!r}")
+        seen_names.add(name)
+        vis_raw = obj.get("visibility", ["model"])
+        if not isinstance(vis_raw, list) or not vis_raw or not all(isinstance(v, str) for v in vis_raw):
+            raise ManifestError(f"{tpath}.visibility", f"visibility 必须是非空数组（允许 {'/'.join(MCP_TOOL_VISIBILITIES)}）")
+        bad_vis = [v for v in vis_raw if v not in MCP_TOOL_VISIBILITIES]
+        if bad_vis:
+            raise ManifestError(f"{tpath}.visibility", f"visibility 只允许 {'/'.join(MCP_TOOL_VISIBILITIES)}: {bad_vis!r}")
+        vis_dedup = tuple(dict.fromkeys(vis_raw))
+        side_effect = obj.get("side_effect", "write")
+        if not isinstance(side_effect, str) or side_effect not in MCP_TOOL_SIDE_EFFECTS:
+            raise ManifestError(f"{tpath}.side_effect", f"side_effect 须为 {'/'.join(MCP_TOOL_SIDE_EFFECTS)}")
+        specs.append(McpToolSpec(name=name, visibility=vis_dedup, side_effect=side_effect))
+    return tuple(specs)
+
+
+def _parse_mcp_server(entry: Any, idx: int, panel_mcp_ids: frozenset[str]) -> McpServerSpec:
     path = f"contributes.mcp_servers[{idx}]"
     obj = _check_keys(entry, MCP_SERVER_KEYS, path)
     sid = obj.get("id")
     if not isinstance(sid, str) or not PLUGIN_ID_RE.fullmatch(sid):
         raise ManifestError(f"{path}.id", f"MCP Server ID 不合法: {sid!r}")
-    if obj.get("transport", "stdio") != "stdio":
+    transport = obj.get("transport", "stdio")
+    if transport != "stdio":
         raise ManifestError(f"{path}.transport", "目前仅支持 stdio 传输")
     cmd = obj.get("command")
     if not isinstance(cmd, str) or not cmd.strip():
@@ -1715,6 +2018,150 @@ def _validate_mcp_server(entry: Any, idx: int) -> None:
     env_keys = obj.get("env_keys", [])
     if not isinstance(env_keys, list) or not all(isinstance(k, str) and k.strip() for k in env_keys):
         raise ManifestError(f"{path}.env_keys", "env_keys 必须是字符串列表")
+    mount_explicit = "mount_mode" in obj and obj["mount_mode"] is not None
+    if mount_explicit:
+        mount_mode = obj["mount_mode"]
+        if not isinstance(mount_mode, str) or mount_mode not in MCP_MOUNT_MODES:
+            raise ManifestError(f"{path}.mount_mode", f"mount_mode 须为 {'/'.join(MCP_MOUNT_MODES)}")
+    else:
+        mount_mode = "on_demand" if sid in panel_mcp_ids else "always"
+    tools = _parse_mcp_tools(obj.get("tools"), f"{path}.tools")
+    return McpServerSpec(
+        id=sid,
+        transport=transport,
+        command=cmd,
+        args=tuple(args),
+        scopes=tuple(scopes),
+        eager_hint=eager_hint,
+        timeout_seconds=timeout,
+        env_keys=tuple(env_keys),
+        mount_mode=mount_mode,
+        mount_mode_explicit=mount_explicit,
+        tools=tools,
+    )
+
+
+def _check_panel_rel_path(raw: Any, field: str, require_html: bool) -> str:
+    cleaned = _check_relative_path(raw, field)
+    if any(ch.isspace() for ch in cleaned):
+        raise ManifestError(field, f"路径不能包含空白字符: {cleaned!r}")
+    parts = cleaned.split("/")
+    if any(part in ("", ".", "..") or part.startswith(".") for part in parts):
+        raise ManifestError(field, f"路径禁止包含空段、相对段或隐藏目录/文件: {cleaned!r}")
+    if parts[0] != "panels":
+        raise ManifestError(field, f"面板路径必须位于 panels/ 目录下: {cleaned!r}")
+    if require_html:
+        if len(parts) < 2 or not cleaned.endswith(".html"):
+            raise ManifestError(field, f"面板入口必须是 panels/ 下的 .html 文件: {cleaned!r}")
+    return cleaned
+
+
+def _parse_panels(raw: Any, runtime: RuntimeSpec | None) -> tuple[PanelEntrySpec, ...]:
+    if not isinstance(raw, list):
+        raise ManifestError("contributes.panels", "panels 必须是数组")
+    if len(raw) > MAX_PANELS_PER_PLUGIN:
+        raise ManifestError("contributes.panels", f"单个插件最多声明 {MAX_PANELS_PER_PLUGIN} 个面板")
+    seen_ids: set[str] = set()
+    entries: list[PanelEntrySpec] = []
+    for idx, item in enumerate(raw):
+        path = f"contributes.panels[{idx}]"
+        if not isinstance(item, dict):
+            raise ManifestError(path, "必须是 JSON 对象")
+        forbidden = sorted(set(item) & PANEL_FORBIDDEN_KEYS)
+        if forbidden:
+            raise ManifestError(
+                f"{path}.{forbidden[0]}",
+                f"禁止声明 {forbidden[0]} 字段（排序与置顶归用户控制，沙箱与 CSP 由宿主锁死，禁止内联 HTML 或外链 iframe）",
+            )
+        obj = _check_keys(item, PANEL_ENTRY_KEYS, path)
+        panel_id = obj.get("id")
+        if not isinstance(panel_id, str) or not PANEL_ID_RE.fullmatch(panel_id):
+            raise ManifestError(f"{path}.id", f"面板 id 不合法: {panel_id!r}")
+        if panel_id in seen_ids:
+            raise ManifestError(f"{path}.id", f"面板 id 重复: {panel_id!r}")
+        seen_ids.add(panel_id)
+
+        title = obj.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 24:
+            raise ManifestError(f"{path}.title", "title 必须是 1..24 字非空字符串")
+        title = title.strip()
+
+        desc = obj.get("description")
+        if not isinstance(desc, str) or not desc.strip() or len(desc.strip()) > 120:
+            raise ManifestError(f"{path}.description", "description 必须是 1..120 字非空字符串")
+        description = desc.strip()
+
+        icon = obj.get("icon")
+        if not isinstance(icon, str) or icon not in WORKBENCH_ICONS:
+            raise ManifestError(f"{path}.icon", f"icon 必须在 24 个标准语义图标白名单内: {icon!r}")
+
+        entry = _check_panel_rel_path(obj.get("entry", ""), f"{path}.entry", require_html=True)
+        raw_assets = obj.get("assets_dir")
+        if raw_assets is None or raw_assets == "":
+            assets_dir = PurePosixPath(entry).parent.as_posix()
+        else:
+            assets_dir = _check_panel_rel_path(raw_assets, f"{path}.assets_dir", require_html=False)
+        entry_posix = PurePosixPath(entry)
+        assets_posix = PurePosixPath(assets_dir)
+        if entry_posix == assets_posix or not entry_posix.is_relative_to(assets_posix):
+            raise ManifestError(f"{path}.assets_dir", f"assets_dir ({assets_dir!r}) 必须覆盖入口文件 {entry!r}")
+
+        placement = obj.get("placement", "topic_rail")
+        if not isinstance(placement, str) or placement not in PANEL_PLACEMENTS:
+            raise ManifestError(f"{path}.placement", f"placement 须为 {'/'.join(PANEL_PLACEMENTS)}")
+
+        rpc_backend = obj.get("rpc_backend", "none")
+        if not isinstance(rpc_backend, str) or rpc_backend not in PANEL_RPC_BACKENDS:
+            raise ManifestError(f"{path}.rpc_backend", f"rpc_backend 须为 {'/'.join(PANEL_RPC_BACKENDS)}")
+        if rpc_backend == "plugin_rpc" and runtime is None:
+            raise ManifestError(f"{path}.rpc_backend", "rpc_backend 为 plugin_rpc 时必须声明 runtime")
+
+        mcp_server_raw = obj.get("mcp_server", "")
+        if mcp_server_raw is None:
+            mcp_server_raw = ""
+        if not isinstance(mcp_server_raw, str):
+            raise ManifestError(f"{path}.mcp_server", "mcp_server 必须是字符串")
+        mcp_server = mcp_server_raw.strip()
+        if mcp_server and not PLUGIN_ID_RE.fullmatch(mcp_server):
+            raise ManifestError(f"{path}.mcp_server", f"mcp_server ID 不合法: {mcp_server!r}")
+
+        raw_triggers = obj.get("trigger_tools", [])
+        if not isinstance(raw_triggers, list) or not all(isinstance(t, str) and MCP_TOOL_NAME_RE.fullmatch(t) for t in raw_triggers):
+            raise ManifestError(f"{path}.trigger_tools", "trigger_tools 必须是合法工具名字符串列表")
+        if len(raw_triggers) > PANEL_MAX_TRIGGER_TOOLS:
+            raise ManifestError(f"{path}.trigger_tools", f"单面板最多声明 {PANEL_MAX_TRIGGER_TOOLS} 个 trigger_tools")
+        if len(set(raw_triggers)) != len(raw_triggers):
+            raise ManifestError(f"{path}.trigger_tools", "trigger_tools 不能包含重复工具名")
+        trigger_tools = tuple(raw_triggers)
+
+        if (rpc_backend == "mcp" or trigger_tools) and not mcp_server:
+            raise ManifestError(f"{path}.mcp_server", "rpc_backend 为 mcp 或声明了 trigger_tools 时必须指定 mcp_server")
+
+        auto_open = obj.get("auto_open", False)
+        if not isinstance(auto_open, bool):
+            raise ManifestError(f"{path}.auto_open", "auto_open 必须是布尔值")
+
+        scopes = obj.get("scopes", ["topic"])
+        if not isinstance(scopes, list) or not scopes or any(not isinstance(s, str) or s not in PANEL_SCOPES_ALLOWED for s in scopes):
+            raise ManifestError(f"{path}.scopes", f"面板 scopes 只允许 {sorted(PANEL_SCOPES_ALLOWED)}")
+
+        entries.append(
+            PanelEntrySpec(
+                id=panel_id,
+                title=title,
+                description=description,
+                icon=icon,
+                entry=entry,
+                assets_dir=assets_dir,
+                placement=placement,
+                rpc_backend=rpc_backend,
+                mcp_server=mcp_server,
+                trigger_tools=trigger_tools,
+                auto_open=auto_open,
+                scopes=tuple(dict.fromkeys(scopes)),
+            )
+        )
+    return tuple(entries)
 
 
 def _parse_workbench(raw: Any, runtime: RuntimeSpec | None) -> tuple[WorkbenchEntrySpec, ...]:
@@ -1890,6 +2337,8 @@ class _Contributed:
     settings_pages: tuple[SettingsPageSpec, ...] = ()
     model_gateways: tuple[ModelGatewaySpec, ...] = ()
     background_monitor: BackgroundMonitorSpec | None = None
+    panels: tuple[PanelEntrySpec, ...] = ()
+    mcp_servers: tuple[McpServerSpec, ...] = ()
 
 
 def _validate_channel_capabilities(raw: Any) -> None:
@@ -1927,6 +2376,8 @@ def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str
     settings_pages: tuple[SettingsPageSpec, ...] = ()
     model_gateways: tuple[ModelGatewaySpec, ...] = ()
     background_monitor: BackgroundMonitorSpec | None = None
+    panels: tuple[PanelEntrySpec, ...] = ()
+    mcp_servers: tuple[McpServerSpec, ...] = ()
     for key in raw:
         if key not in KNOWN_CONTRIBUTES_KEYS:
             warnings.append(f"忽略未知扩展点 contributes.{key}（可能需要更新 Covey 版本）")
@@ -1982,12 +2433,25 @@ def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str
         if skills or prompts or runtime is None:
             slots.append("declarative")
 
+    if "panels" in raw and raw["panels"] is not None:
+        panels = _parse_panels(raw["panels"], runtime)
+        if panels:
+            slots.append("panels")
+
+    panel_mcp_ids = frozenset(p.mcp_server for p in panels if p.mcp_server)
     if "mcp_servers" in raw and raw["mcp_servers"] is not None:
         servers = raw["mcp_servers"]
         if not isinstance(servers, list):
             raise ManifestError("contributes.mcp_servers", "mcp_servers 必须是数组")
+        seen_mcp_ids: set[str] = set()
+        parsed_mcps: list[McpServerSpec] = []
         for idx, entry in enumerate(servers):
-            _validate_mcp_server(entry, idx)
+            spec = _parse_mcp_server(entry, idx, panel_mcp_ids)
+            if spec.id in seen_mcp_ids:
+                raise ManifestError(f"contributes.mcp_servers[{idx}].id", f"MCP Server ID 重复: {spec.id!r}")
+            seen_mcp_ids.add(spec.id)
+            parsed_mcps.append(spec)
+        mcp_servers = tuple(parsed_mcps)
 
     if "acp_agent" in raw and raw["acp_agent"] is not None:
         acp_agent = _parse_acp_agent(raw["acp_agent"])
@@ -2020,7 +2484,7 @@ def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str
             slots.append("declarative")
         else:
             raise ManifestError("contributes", "至少需要声明一个能力槽（channel/connector/declarative/acp_agent/quota_source/"
-                                               "workbench/model_gateways/background_monitor）")
+                                               "workbench/model_gateways/background_monitor/panels）")
     return _Contributed(
         slots=tuple(slots),
         acp_agent=acp_agent,
@@ -2029,6 +2493,8 @@ def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str
         settings_pages=settings_pages,
         model_gateways=model_gateways,
         background_monitor=background_monitor,
+        panels=panels,
+        mcp_servers=mcp_servers,
     )
 
 
@@ -2404,7 +2870,8 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
     permissions = _parse_permissions(obj.get("permissions"))
     _check_gateway_hosts(contributed.model_gateways, permissions)
     workbench = contributed.workbench
-    digest = permissions_digest(permissions.to_dict(), workbench=workbench)
+    panels = contributed.panels
+    digest = permissions_digest(permissions.to_dict(), workbench=workbench, panels=panels)
 
     # Keep the manifest's declared field order so configuration.properties renders in the author's order.
     raw_json = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
@@ -2437,6 +2904,8 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
         detail_rows=detail_rows,
         model_gateways=contributed.model_gateways,
         background_monitor=contributed.background_monitor,
+        panels=panels,
+        mcp_servers=contributed.mcp_servers,
     )
 
 
@@ -2577,7 +3046,7 @@ def display_capabilities(
         ] + [
             slot for key, slot in (("model_gateways", "model_gateway"), ("background_monitor", "background_monitor"))
             if contributes.get(key) is not None
-        ]
+        ] + (["panels"] if contributes.get("panels") else [])
     else:
         return []
     show_connector = has_user_connector(contributes)

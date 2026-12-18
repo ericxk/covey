@@ -97,6 +97,12 @@ def render_block() -> str:
         ["`MAX_SKILL_DESCRIPTION_BYTES` / 总预算警戒线", f"{pm.MAX_SKILL_DESCRIPTION_BYTES} B / {pst.SKILL_BUDGET_WARN_BYTES} B", "单条技能描述上限与总预算提示线"],
         ["`MAX_SETTINGS_CHECK_TIMEOUT`", f"{pm.MAX_SETTINGS_CHECK_TIMEOUT} 秒", "`settings_check.timeout_seconds` 上限"],
         ["`MAX_WORKBENCH_ENTRIES` / `MAX_SETTINGS_PAGES`", f"{pm.MAX_WORKBENCH_ENTRIES} / {pm.MAX_SETTINGS_PAGES}", "工作台入口与设置子页数量上限"],
+        ["`MAX_PANELS_PER_PLUGIN` / `PANEL_MAX_FILES`", f"{pm.MAX_PANELS_PER_PLUGIN} 个 / 每面板 {pm.PANEL_MAX_FILES} 文件", "单插件沙箱面板数与单面板静态文件数上限"],
+        [
+            "`PANEL_MAX_FILE_BYTES` / `PANEL_MAX_TOTAL_BYTES` / `PLUGIN_PANELS_MAX_TOTAL_BYTES`",
+            f"{pm.PANEL_MAX_FILE_BYTES // 1024} KiB / {pm.PANEL_MAX_TOTAL_BYTES // 1024} KiB / {pm.PLUGIN_PANELS_MAX_TOTAL_BYTES // (1024 * 1024)} MiB",
+            "面板单文件、单面板装配后与全插件面板静态资源体积上限",
+        ],
         ["`MAX_DETAIL_ROWS` / `MAX_DETAIL_ROW_FIELDS`", f"{pm.MAX_DETAIL_ROWS} 行 / 每行 {pm.MAX_DETAIL_ROW_FIELDS} 字段", "详情页就地编辑配置行上限"],
         ["`MAX_AUTH_TRACKS`", f"{pm.MAX_AUTH_TRACKS} 条", "多轨登录轨道上限"],
         ["`MAX_HOST_DIRS`", f"{pm.MAX_HOST_DIRS} 个", "允许请求的本机家目录子目录上限"],
@@ -117,7 +123,16 @@ def render_block() -> str:
         ["`contributes.channel.capabilities`", _sorted_code(pm.CHANNEL_CAPABILITY_KEYS), f"共 {len(pm.CHANNEL_CAPABILITY_KEYS)} 个允许键（与 `ChannelCapabilities` 一一对应）"],
         ["`contributes.connector`", _sorted_code(pm.CONNECTOR_KEYS), f"子能力：{_sorted_code(pm.CONNECTOR_CAPABILITY_KEYS)}"],
         ["`contributes.declarative`", _sorted_code(pm.DECLARATIVE_KEYS), f"技能键：{_sorted_code(pm.SKILL_SPEC_KEYS)}；作用域：{_sorted_code(pm.SCOPES_ALLOWED)}"],
-        ["`contributes.mcp_servers[]`", _sorted_code(pm.MCP_SERVER_KEYS), f"`env_keys` 白名单：{_code_list(pm.MCP_ENV_KEYS)}"],
+        [
+            "`contributes.mcp_servers[]`",
+            _sorted_code(pm.MCP_SERVER_KEYS),
+            f"`mount_mode`：{_code_list(pm.MCP_MOUNT_MODES)}（关联面板默认 `on_demand`）；`env_keys` 白名单：{_code_list(pm.MCP_ENV_KEYS)}",
+        ],
+        [
+            "`contributes.mcp_servers[].tools[]`",
+            _sorted_code(pm.MCP_TOOL_KEYS),
+            f"`visibility`：{_code_list(pm.MCP_TOOL_VISIBILITIES)}；`side_effect`：{_code_list(pm.MCP_TOOL_SIDE_EFFECTS)}（上限 {pm.MAX_MCP_TOOL_DECLS} 项）",
+        ],
         ["`contributes.acp_agent`", _sorted_code(pm.ACP_AGENT_KEYS), f"`permission`：{_code_list(pm.ACP_PERMISSIONS)}；`verified`：{_code_list(pm.ACP_VERIFIABLE)}"],
         ["`contributes.quota_source`", _sorted_code(pm.QUOTA_SOURCE_KEYS), f"间隔 {pm.MIN_QUOTA_INTERVAL}..{pm.MAX_QUOTA_INTERVAL}s，超时上限 {pm.MAX_QUOTA_TIMEOUT}s"],
         ["`contributes.model_gateways[]`（`gateway`）", _sorted_code((pm.MODEL_GATEWAY_PLUGIN_KEYS | pm.MODEL_GATEWAY_FIELDS) - {"activate_when", "turn_env"}), f"`mode`：{_code_list(pm.MODEL_GATEWAY_MODES)}"],
@@ -128,6 +143,12 @@ def render_block() -> str:
         ["`contributes.workbench[].capabilities`", _sorted_code(pm.WORKBENCH_CAPABILITY_KEYS), f"禁用键：{_sorted_code(pm.WORKBENCH_FORBIDDEN_KEYS)}"],
         ["`contributes.settings_pages[]`", _sorted_code(pm.SETTINGS_PAGE_KEYS), "`replaces` 允许：`''` / `'proxy'`"],
         ["`contributes.detail_rows[]`", _sorted_code(pm.DETAIL_ROW_KEYS), "引用 `configuration` 里的叶子字段路径"],
+        [
+            "`contributes.panels[]`",
+            _sorted_code(pm.PANEL_ENTRY_KEYS),
+            f"`placement`：{_code_list(pm.PANEL_PLACEMENTS)}；`rpc_backend`：{_code_list(pm.PANEL_RPC_BACKENDS)}；"
+            f"禁用键：{_sorted_code(pm.PANEL_FORBIDDEN_KEYS)}；允许后缀：{_sorted_code(pm.PANEL_ALLOWED_EXTS)}",
+        ],
         ["`auth`", _sorted_code(pm.AUTH_KEYS), f"`mode`：{_code_list(pm.AUTH_MODES)}；步骤：{_code_list(pm.AUTH_STEP_KINDS)}"],
         ["`auth.tracks[]`", _sorted_code(pm.AUTH_TRACK_KEYS), f"登录态：{_code_list(pm.AUTH_STATES)}；错因：{_code_list(pm.AUTH_ERROR_KINDS)}"],
         ["`secrets[]`", _sorted_code(pm.SECRET_SPEC_KEYS), "`managed_by` 须为 `user` 或 `auth`"],

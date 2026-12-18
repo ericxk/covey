@@ -1,4 +1,4 @@
-"""Developer workflow for Covey v1 plugins: 6 templates, V01-V09/V11 static validation, V10 black-box conformance, tests and dev-install."""
+"""Developer workflow for Covey v1 plugins: 7 templates, V01-V09/V11-V13 static validation, V10 black-box conformance, tests and dev-install."""
 from __future__ import annotations
 
 import ast
@@ -25,6 +25,7 @@ from covey.core import (
     gateways,
     plugin_manifest,
     plugin_market,
+    plugin_panel,
     plugin_rpc,
     plugin_store,
     privacy_rules,
@@ -32,7 +33,7 @@ from covey.core import (
 from covey.core.process import kill_group, spawn_process
 from covey.service import plugin_migrate
 
-TEMPLATES = ("tool", "channel", "acp-agent", "connector", "model-gateway", "background-monitor")
+TEMPLATES = ("tool", "channel", "acp-agent", "connector", "model-gateway", "background-monitor", "panel")
 
 TEMPLATE_META: dict[str, dict[str, Any]] = {
     "tool": {
@@ -76,6 +77,13 @@ TEMPLATE_META: dict[str, dict[str, Any]] = {
         "slots": ("background_monitor",),
         "category": "tool",
         "summary": "常驻后台巡检与主动系统告警（双向并发 NDJSON）",
+    },
+    "panel": {
+        "runtime": "null（纯静态沙箱面板）",
+        "activation": "按需加载",
+        "slots": ("panels",),
+        "category": "tool",
+        "summary": "话题右侧栏零外联沙箱面板（静态包装配与宿主确认补充）",
     },
 }
 
@@ -145,6 +153,18 @@ VALIDATION_RULES: tuple[dict[str, str], ...] = (
         "level": "error / warn",
         "validator": "_check_acp_error_codes",
         "summary": "校验 ACP 插件不将 -32000（auth_required）滥用于限流、超时或服务端故障等非鉴权错误，并提示不要将瞬时限流混入 quota_notice",
+    },
+    {
+        "id": "V12",
+        "level": "error",
+        "validator": "_check_panel_assets",
+        "summary": "校验 contributes.panels 静态目录无软链/越界、后缀与体积不超限（单文件与单面板装配 <= 512 KiB、全插件 <= 2 MiB、单面板 <= 32 文件），并拦截外链与 location/window.open/fetch/eval 等调用",
+    },
+    {
+        "id": "V13",
+        "level": "error / warn",
+        "validator": "_check_panel_cross_refs",
+        "summary": "交叉校验 contributes.panels 与 permissions.panel_open、runtime、mcp_servers、mount_mode、工具可见性及 topic_backend_steer 风险级别一致",
     },
 )
 
@@ -1622,6 +1642,268 @@ def _template_background_monitor(plugin_id: str, display: str) -> dict[str, str]
     }
 
 
+def _template_panel(plugin_id: str, display: str) -> dict[str, str]:
+    manifest = {
+        "manifest_version": 1,
+        "id": plugin_id,
+        "name": display,
+        "version": "0.1.0",
+        "description": "在话题右侧栏提供零外联沙箱面板与确认补充示例",
+        "publisher": "Community",
+        "homepage": "",
+        "license": "MIT",
+        "official_protocol": True,
+        "risk_notice": "",
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+        "runtime": None,
+        "contributes": {
+            "panels": [
+                {
+                    "id": "main",
+                    "title": "示例面板",
+                    "description": f"在话题右侧栏展示 {display} 的只读清单，并将勾选条目经你确认后发回当前话题",
+                    "icon": "layout-grid",
+                    "entry": "panels/main/index.html",
+                    "assets_dir": "panels/main",
+                    "placement": "topic_rail",
+                    "rpc_backend": "none",
+                    "scopes": ["topic"],
+                }
+            ]
+        },
+        "permissions": {
+            "network_hosts": [],
+            "local_data": False,
+            "connections": [],
+            "write_confirmation": "confirm_always",
+            "risk_level": "low",
+            "panel_open": True,
+            "panel_confirm_steer": True,
+            "summary": [
+                "可以在话题右侧栏打开它的沙箱面板展示只读内容",
+                "可以把你在面板里勾选的内容经弹窗确认后作为补充发给当前话题",
+            ],
+        },
+    }
+    index_html = textwrap.dedent(f"""\
+        <!DOCTYPE html>
+        <html lang="zh-CN">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width, initial-scale=1" />
+          <title>{display}</title>
+          <link rel="stylesheet" href="./style.css" />
+        </head>
+        <body>
+          <main class="panel-shell">
+            <header class="panel-header">
+              <h1>{display}</h1>
+              <span id="topic-badge" class="badge">等待握手</span>
+            </header>
+            <p class="panel-hint">这是一个零外联静态沙箱面板骨架，所有相对样式和脚本均由宿主校验后安全内联。</p>
+            <section class="card">
+              <label class="field-label" for="note-input">准备发给当前话题的补充</label>
+              <textarea id="note-input" rows="4" placeholder="写下审阅意见或关注点，点下方按钮后由宿主弹窗让你确认发送"></textarea>
+              <div class="actions">
+                <button id="send-btn" type="button">请宿主确认发送</button>
+                <span id="status-text" class="status"></span>
+              </div>
+            </section>
+          </main>
+          <script src="./app.js"></script>
+        </body>
+        </html>
+        """)
+    style_css = textwrap.dedent("""\
+        :root {
+          color-scheme: light dark;
+          --bg: #faf9f7;
+          --surface: #ffffff;
+          --border: #e5e0d8;
+          --text: #221f1c;
+          --muted: #6f6860;
+          --accent: #2c6bed;
+        }
+        * {
+          box-sizing: border-box;
+        }
+        body {
+          margin: 0;
+          padding: 16px;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          background: var(--bg);
+          color: var(--text);
+        }
+        .panel-shell {
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
+        }
+        .panel-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+        }
+        .panel-header h1 {
+          margin: 0;
+          font-size: 16px;
+        }
+        .badge {
+          font-size: 12px;
+          padding: 2px 8px;
+          border-radius: 999px;
+          border: 1px solid var(--border);
+          color: var(--muted);
+        }
+        .panel-hint {
+          margin: 0;
+          font-size: 13px;
+          color: var(--muted);
+        }
+        .card {
+          background: var(--surface);
+          border: 1px solid var(--border);
+          border-radius: 10px;
+          padding: 12px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .field-label {
+          font-size: 13px;
+          font-weight: 600;
+        }
+        textarea {
+          width: 100%;
+          resize: vertical;
+          padding: 8px;
+          border: 1px solid var(--border);
+          border-radius: 8px;
+          font: inherit;
+          color: inherit;
+          background: transparent;
+        }
+        .actions {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+        }
+        button {
+          border: 0;
+          border-radius: 8px;
+          padding: 6px 12px;
+          background: var(--accent);
+          color: #ffffff;
+          font-size: 13px;
+          cursor: pointer;
+        }
+        .status {
+          font-size: 12px;
+          color: var(--muted);
+        }
+        """)
+    app_js = textwrap.dedent("""\
+        (function () {
+          "use strict";
+          var state = { token: "", topicId: "", seq: 0 };
+          var badge = document.getElementById("topic-badge");
+          var input = document.getElementById("note-input");
+          var sendBtn = document.getElementById("send-btn");
+          var statusEl = document.getElementById("status-text");
+
+          function postToHost(payload) {
+            if (!window.parent || window.parent === window) {
+              return;
+            }
+            var message = Object.assign({ __coveyPanel: 1, token: state.token }, payload);
+            window.parent.postMessage(message, "*");
+          }
+
+          window.addEventListener("message", function (event) {
+            var msg = event && event.data;
+            if (!msg || msg.__coveyPanel !== 1) {
+              return;
+            }
+            if (msg.type === "init") {
+              state.token = String(msg.token || state.token || "");
+              state.topicId = String(msg.topic_id || "");
+              if (badge) {
+                badge.textContent = state.topicId ? ("话题 " + state.topicId) : "已就绪";
+              }
+            } else if (msg.type === "rpc_result" && statusEl) {
+              statusEl.textContent = msg.ok ? "已提交确认" : "已取消或发送失败";
+            }
+          });
+
+          if (sendBtn && input) {
+            sendBtn.addEventListener("click", function () {
+              var text = String(input.value || "").trim();
+              if (!text) {
+                if (statusEl) {
+                  statusEl.textContent = "请先填写补充内容";
+                }
+                return;
+              }
+              state.seq += 1;
+              postToHost({
+                type: "steer_request",
+                req_id: "req-" + state.seq,
+                idempotency_key: "panel-" + state.seq,
+                summary: text.slice(0, 60),
+                text: text
+              });
+              if (statusEl) {
+                statusEl.textContent = "等待宿主确认框";
+              }
+            });
+          }
+
+          postToHost({ type: "ready", sdk_version: 1 });
+        })();
+        """)
+    smoke = textwrap.dedent(f"""\
+        \"\"\"Self-contained smoke tests for the {plugin_id} static sandbox panel plugin.\"\"\"
+        from __future__ import annotations
+
+        import json
+        import unittest
+        from pathlib import Path
+
+        PLUGIN_DIR = Path(__file__).resolve().parents[1]
+
+
+        class PanelPluginSmokeTest(unittest.TestCase):
+            def test_manifest_and_static_assets_exist(self) -> None:
+                manifest = json.loads((PLUGIN_DIR / "covey-plugin.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["id"], "{plugin_id}")
+                self.assertIsNone(manifest["runtime"])
+                panels = manifest["contributes"]["panels"]
+                self.assertEqual(len(panels), 1)
+                entry = PLUGIN_DIR / panels[0]["entry"]
+                self.assertTrue(entry.is_file())
+                self.assertTrue((PLUGIN_DIR / "panels" / "main" / "style.css").is_file())
+                self.assertTrue((PLUGIN_DIR / "panels" / "main" / "app.js").is_file())
+
+            def test_zero_external_links_and_forbidden_apis(self) -> None:
+                for rel in ("panels/main/index.html", "panels/main/style.css", "panels/main/app.js"):
+                    text = (PLUGIN_DIR / rel).read_text(encoding="utf-8")
+                    for token in ("http://", "https://", "eval(", "fetch(", "window.open(", "document.cookie"):
+                        self.assertNotIn(token, text, f"{{rel}} should not contain {{token}}")
+
+
+        if __name__ == "__main__":
+            unittest.main()
+        """)
+    return {
+        "covey-plugin.json": json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+        "panels/main/index.html": index_html,
+        "panels/main/style.css": style_css,
+        "panels/main/app.js": app_js,
+        "tests/test_smoke.py": smoke,
+    }
+
+
 def _readme_text(plugin_id: str, display: str, template: str) -> str:
     extra = ""
     if template == "acp-agent":
@@ -1637,6 +1919,11 @@ def _readme_text(plugin_id: str, display: str, template: str) -> str:
     elif template == "background-monitor":
         extra = (
             "\n未配置 `targets` 时后台保持静默待命；检测到异常时调用 `host.alert.send`，恢复时调用 `host.alert.update` 原地更新。\n"
+        )
+    elif template == "panel":
+        extra = (
+            "\n`panels/main/` 下的静态资源须保持零外联且单面板装配后不超过 512 KiB；网页深链格式为 "
+            f"`?panel={plugin_id}:main`，页面发起的确认补充由宿主弹窗核对后发往当前话题。\n"
         )
     return textwrap.dedent(f"""\
         # {display}（`{plugin_id}`）
@@ -1677,7 +1964,7 @@ def scaffold_plugin(
     force: bool = False,
     with_market_meta: bool = False,
 ) -> dict[str, Any]:
-    """Create a self-contained Covey v1 plugin skeleton from one of the six built-in templates."""
+    """Create a self-contained Covey v1 plugin skeleton from one of the built-in templates."""
     pid = str(plugin_id or "").strip()
     if not plugin_manifest.HYPHEN_PLUGIN_ID_RE.fullmatch(pid):
         raise ValueError(f"插件 ID 不合法（须为 2–32 位小写字母、数字和连字符，以字母或数字开头）: {plugin_id!r}")
@@ -1697,6 +1984,7 @@ def scaffold_plugin(
         "connector": _template_connector,
         "model-gateway": _template_model_gateway,
         "background-monitor": _template_background_monitor,
+        "panel": _template_panel,
     }
     files = builders[template](pid, display)
     files["README.md"] = _readme_text(pid, display, template)
@@ -1881,6 +2169,77 @@ def _check_permission_cross_refs(manifest: plugin_manifest.Manifest) -> list[str
                 f"[V04] contributes.{slot}.connection_provider ({provider!r}) 未声明在 permissions.connections 中"
             )
     return errors
+
+
+def _check_panel_assets(root: Path, manifest: plugin_manifest.Manifest) -> list[str]:
+    """V12: validate panel static assets (symlink/path safety, allowlist extensions, size budgets, zero external links)."""
+    if not manifest.panels:
+        return []
+    raw_errors = plugin_panel.validate_panel_assets(root, manifest)
+    formatted: list[str] = []
+    for err in raw_errors:
+        formatted.append(f"[V12] {err}")
+    return formatted
+
+
+def _check_panel_cross_refs(manifest: plugin_manifest.Manifest) -> tuple[list[str], list[str]]:
+    """V13: cross-check panel declarations against permissions, runtime, mcp_servers, mount_mode and tool visibility."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    perms = manifest.permissions
+    mcp_by_id = {server.id: server for server in manifest.mcp_servers}
+    panel_mcp_ids = {panel.mcp_server for panel in manifest.panels if panel.mcp_server}
+
+    if manifest.panels and not perms.panel_open:
+        errors.append("[V13] 声明 contributes.panels 时必须在 permissions.panel_open 中设为 true")
+
+    for panel in manifest.panels:
+        if panel.auto_open and not panel.trigger_tools:
+            errors.append(f"[V13] 面板 {panel.id} 开启 auto_open 时必须声明 trigger_tools")
+        if panel.rpc_backend == "plugin_rpc" and manifest.runtime is None:
+            errors.append(f"[V13] 面板 {panel.id} 使用 plugin_rpc 后端时必须声明 runtime")
+        if panel.mcp_server:
+            server = mcp_by_id.get(panel.mcp_server)
+            if server is None:
+                errors.append(
+                    f"[V13] 面板 {panel.id} 关联的 mcp_server ({panel.mcp_server!r}) 未在 contributes.mcp_servers 中声明"
+                )
+            elif server.tools:
+                if panel.rpc_backend == "mcp" and not server.panel_tools():
+                    errors.append(
+                        f"[V13] 面板 {panel.id} 使用 mcp 后端，但 {server.id}.tools 中没有对 panel 可见的工具"
+                    )
+                tool_map = {tool.name: tool for tool in server.tools}
+                for trigger in panel.trigger_tools:
+                    decl = tool_map.get(trigger)
+                    if decl is not None and not decl.visible_to_model:
+                        errors.append(
+                            f"[V13] 面板 {panel.id} 的 trigger_tools 含 {trigger!r}，但 {server.id}.tools 未对其开放 model 可见性"
+                        )
+
+    for server in manifest.mcp_servers:
+        if server.id in panel_mcp_ids:
+            if server.mount_mode == "always":
+                if server.eager_hint == "eager":
+                    errors.append(
+                        f"[V13] 面板关联的 MCP Server {server.id!r} 禁止同时设置 mount_mode=\"always\" 与 eager_hint=\"eager\""
+                    )
+                else:
+                    warnings.append(
+                        f"[V13] 面板关联的 MCP Server {server.id!r} 建议改为 mount_mode=\"on_demand\" 以按话题按需挂载"
+                    )
+        elif server.mount_mode == "on_demand":
+            errors.append(f"[V13] MCP Server {server.id!r} 未关联任何面板，不能声明 mount_mode=\"on_demand\"")
+
+    if (
+        perms.topic_backend_steer
+        and perms.network_hosts
+        and plugin_manifest.RISK_RANK[perms.risk_level] < plugin_manifest.RISK_RANK["medium"]
+    ):
+        errors.append(
+            "[V13] 同时声明 permissions.topic_backend_steer 与非空 network_hosts 时，permissions.risk_level 不能低于 medium"
+        )
+    return errors, warnings
 
 
 def _check_legacy_migration(root: Path) -> list[str]:
@@ -2425,6 +2784,29 @@ def validate_plugin(plugin_dir: Path, covey_version: str = plugin_manifest.DEFAU
                 "detail": "ACP 错误码语义与 -32000 边界正常" if not acp_errors else f"发现 {len(acp_errors)} 处 -32000 滥用",
             })
 
+        if manifest.panels:
+            panel_errors = _check_panel_assets(root, manifest)
+            errors.extend(panel_errors)
+            checks.append({
+                "name": "panel_assets",
+                "ok": not panel_errors,
+                "detail": f"{len(manifest.panels)} 个面板静态包与零外联扫描通过" if not panel_errors else f"发现 {len(panel_errors)} 处面板静态包违规",
+            })
+
+        if (
+            manifest.panels
+            or manifest.permissions.topic_backend_steer
+            or any(server.mount_mode == "on_demand" for server in manifest.mcp_servers)
+        ):
+            px_errors, px_warnings = _check_panel_cross_refs(manifest)
+            errors.extend(px_errors)
+            warnings.extend(px_warnings)
+            checks.append({
+                "name": "panel_cross_refs",
+                "ok": not px_errors,
+                "detail": "面板权限、后端与 mount_mode 交叉校验通过" if not px_errors else f"发现 {len(px_errors)} 处面板交叉配置问题",
+            })
+
         warnings.extend(_check_copy_taste(manifest))
 
     mig_errors = _check_legacy_migration(root)
@@ -2848,6 +3230,22 @@ def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest,
             "ok": ok,
             "detail": "额度探针返回合法 JSON 快照或 absent 状态" if ok else f"额度探针返回异常: rc={done.returncode}",
         })
+
+    for panel in manifest.panels:
+        try:
+            bundle = plugin_panel.assemble_panel_bundle(root, panel)
+            size_bytes = len(bundle["html"].encode("utf-8"))
+            checks.append({
+                "name": f"panel_{panel.id}_bundle",
+                "ok": True,
+                "detail": f"面板 {panel.id} 静态包装配通过（{size_bytes} B，sha256={bundle['sha256'][:12]}…）",
+            })
+        except plugin_panel.PanelBundleError as exc:
+            checks.append({
+                "name": f"panel_{panel.id}_bundle",
+                "ok": False,
+                "detail": f"面板 {panel.id} 静态包装配失败: {exc}",
+            })
 
     if not checks:
         checks.append({"name": "declarative_static", "ok": True, "detail": "纯静态声明插件，无需子进程一致性探活"})

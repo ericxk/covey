@@ -20,6 +20,7 @@
   - `command` 必须指向 `${plugin_dir}/...` 或 `${plugin_venv}/...` 内的具体可执行文件，静态禁止 `sh`、`bash`、`curl`、`wget`、`env` 等裸命令。
   - `args` 中引用 `${plugin_dir}/...` 文件时，校验规则 `V05` 会静态确认文件存在；`env_keys` 只能从宿主允许的 5 个 `COVEY_PLUGIN_*` 键中挑选。
   - 涉及外部副作用的工具必须配合 `permissions.write_confirmation`（`confirm_external` 或 `confirm_always`），且在受限只读轮会被宿主静态屏蔽注入。
+  - 可选字段 `mount_mode`（`always` / `on_demand`）控制挂载时机：未关联面板的存量服务默认 `always`，被 `contributes.panels` 关联的服务默认 `on_demand`（未在当前话题激活时不占工具描述预算）。可选字段 `tools[]` 可按工具声明 `visibility`（`panel` / `model`）与 `side_effect`（`read_only` / `write`），供宿主区分面板只读白名单与模型可见工具。
 
 ## 连接器与外部数据源
 
@@ -55,6 +56,16 @@
 - **适用场景**：
   - **`contributes.detail_rows`**：无需写任何前端代码，从插件自身的 `configuration.properties` 中挑出 1 到 4 组高频叶子字段，让使用者在插件详情页直接原地修改。
   - **`contributes.settings_pages`**：适用于确实需要在网页设置左侧挂载独立配置子页的子进程插件（最多 4 页，图标从 24 个标准语义图标白名单中挑选，禁止 `html` / `iframe_url` / `order` / `pinned`）。页面通过 `workbench.view` / `workbench.action` 渲染声明式区块（`notice`、`fields`、`remote_list`、`managed_list`）；其中 `managed_list` 支持带 `text`/`select` 字段的添加表单、状态与安全外链展示及行内编辑/移除，提交返回 `refresh_gateways: true` 或 `refresh_plugin: true` 时自动热刷新网关目录。
+
+## 沙箱面板槽
+
+- **对应槽位**：`contributes.panels`，模板 `panel`（默认 `runtime: null` 纯静态零外联，按需可叠加 `plugin_rpc` 子进程或按需 `mcp_servers`）。
+- **适用场景**：为普通话题在网页右侧栏提供贯穿整段对话的领域工作面（例如改动审阅画布、实验曲线看板），承载只读结构化视图、实时工具事件刷新，以及经你确认后发回当前话题的勾选汇总。
+- **工程要点**：
+  - **包内静态文件与体积红线**：入口 `entry` 与资源目录 `assets_dir` 必须位于 `panels/` 下且不含路径穿越或隐藏段；单插件最多 4 个面板、每面板最多 32 个文件、单文件 ≤ 512 KiB、单面板装配后 ≤ 512 KiB、全插件面板静态资源 ≤ 2 MiB；允许后缀限于 `.html`、`.js`、`.css`、`.svg`、`.png`、`.jpg`、`.jpeg`、`.webp`、`.woff2`、`.json`。
+  - **零同源与静态机检（`V12`）**：清单禁止 `html`、`iframe_url`、`url`、`external_url`、`order`、`pinned`、`sandbox`、`csp`、`same_origin`；运行期逐级以 `O_NOFOLLOW` 安全读包、做相对 CSS/JS/小图片受控内联与 `</script>`/`</style>` 闭合转义，输出 `{sha256, html}`；`V12` 静态拦截一切外链 URL、`<iframe`/`<meta http-equiv`、内联事件属性及 `location`、`window.open`、`fetch`、`eval`、`document.cookie`、`window.top` 等 API。
+  - **权限、深链与确认补充（`V13`）**：四项原子权限（`panel_open`、`panel_topic_read`、`panel_confirm_steer`、`topic_backend_steer`）均默认 `false` 并纳入 `permissions_digest()` 与 `diff_permissions()`（存量插件摘要不变）；网页深链固定为 `?panel=<pluginId>:<panelId>`，页面发起的确认补充由网页宿主弹窗预览并由本人点击后走 `kind="say"` + `panel_origin` 发给当前话题；关联面板的 MCP 服务默认 `mount_mode: "on_demand"`，可通过 `tools[]` 的 `visibility` 与 `side_effect` 声明面板只读工具白名单。
+  - **按需索引与运行时存储**：已启用面板通过 `core/plugin_store.py` 的 `rebuild_active_panels` 原子生成 `active-panels/INDEX.md`，话题绑定表（`topic-bindings.json`）、后台补充账本（`topic-steers.json`）和面板事件套接字（`panel-events.sock`）统一落在 `<state_dir>/plugins/` 下。
 
 ## 何时扩展新能力槽
 
