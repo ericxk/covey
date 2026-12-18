@@ -28,6 +28,9 @@ the checkpoint's plan, the token figures, the time it took and the notes of the 
   rather than the owner's words (``AUTO_SOURCES``: 周期任务, 到点回来看和长命令的叫醒, 叫醒负责人). An owner line the Bridge wrote
   (``SYSTEM_SOURCES``) also gets a one-line ``display`` (``system_words``), so a page that draws it as the owner's still shows one
   short line, not the instructions written to the model (``put_source``).
+- ``handed_back`` (optional, the data contract's version unchanged): the line a project member's answer card ends with when
+  its lead goes on from the turn, "已交回「专项名」负责人续推，无需你操作" (``handed_back``: app/turns/answer_cards.py handed_to,
+  the card's own judgement); a turn that left a question card, the owner's own in the topic and any other topic's have none.
 
 A field is left out when nothing is known; the page draws what it gets. Nothing here reads more than the trace file and the checkpoint of
 one turn, and never raises."""
@@ -40,8 +43,9 @@ import re
 import time
 from pathlib import Path
 
-from covey.app.turns import auto_retry, policy_retry, worker_failover
+from covey.app.turns import answer_cards, auto_retry, policy_retry, worker_failover
 from covey.cards import facts
+from covey.cards.answer_card import handed_words
 from covey.core import criteria, failure
 from covey.core import worker_failover as pool_rules
 from covey.core.butler import BUTLER, BUTLER_OFF, LEAD, LEAD_OFF, traits_of
@@ -685,6 +689,14 @@ def extras(state, record, running, now=None, snapshot=None, include_steps=True, 
     except (OSError, ValueError, KeyError, TypeError):
         return out
     return out
+
+
+def handed_back(state, record) -> str:
+    """``handed_back`` of the answer turn the job ``record`` made: what its answer card's last line says when its project's
+    lead goes on from it (app/turns/answer_cards.py handed_to, by the record's ``status``: done, delivered, no question card
+    left waiting), '' for none."""
+    project = answer_cards.handed_to(state, record, record.get("status"))
+    return handed_words(project.get("name", "")) if project else ""
 
 
 def _checkpoint(record) -> dict:

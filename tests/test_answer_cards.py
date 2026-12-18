@@ -806,6 +806,26 @@ class HandedBackTest(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertEqual(self.words(handed_element(name)), "已交回「当前专项」负责人续推，无需你操作")
 
+    def test_the_web_page_s_turn_says_the_card_s_words_by_the_same_judgement(self):
+        """The web page's turn (app/web/web_turns.py handed_back) asks handed_to with its job record's ``status``: the same
+        words as the card's line, and none for what the card has none for."""
+        from covey.app.web import web_turns
+        from covey.core import projects, turn_source
+
+        record = {"topic_id": self.MEMBER, "chat_id": self.CHAT, "message_id": "main-1", "status": "done",
+                  "turn_source": turn_source.stamp(turn_source.LEAD)}
+        self.assertEqual(answer_cards.handed_to(self.state, record, "done")["id"], self.PID)
+        self.assertEqual(web_turns.handed_back(self.state, record), self.words(answer_cards.handed_back(self.state, record, "done")))
+        self.assertEqual(web_turns.handed_back(self.state, record), "已交回「发布」负责人续推，无需你操作")
+        # Left a question card (waiting_user, then continued once answered), did not end well, still running.
+        for status in ("waiting_user", "continued", "failed", "cancelled", "running"):
+            with self.subTest(status=status):
+                self.assertEqual(web_turns.handed_back(self.state, {**record, "status": status}), "")
+        self.assertEqual(web_turns.handed_back(self.state, {**record, "turn_source": {}}), "")  # His own words in the topic.
+        self.assertEqual(web_turns.handed_back(self.state, {**record, "topic_id": self.PLAIN}), "")
+        projects.update(self.state, self.PID, lambda data: data.update(state=projects.PAUSED, state_reason=projects.OWNER_STOP))
+        self.assertEqual(web_turns.handed_back(self.state, record), "")
+
 
 class DeliveryTest(Case):
     def deliver(self, reply, chat="oc_1", progress=True, refuse_card=False, file_ok=True):

@@ -59,8 +59,9 @@ CEILINGS = {
     "role.butler": 12900,
     "role.lead": 12500,
     # What a project member topic's rules add (app/prompts.py member_rules, a project name of 12 characters): it reports to
-    # the lead, and asks the owner nothing in its words without a question card.
-    "rules.member": 660,
+    # the lead, and asks the owner nothing in its words without a question card. 660 until a study, diagnosis or assessment
+    # was told to hand its route choices (二档) and open items to the lead rather than ask them on a card: one line.
+    "rules.member": 950,
     # The background model's prompts.
     "assist.memory_learn": 2000,
     "assist.memory_repeat": 2000,

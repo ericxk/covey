@@ -433,6 +433,9 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   return out;
 }
 
+/** “已交回「专项名」负责人续推，无需你操作”的上限：专项名最多 60 字（core/limits.py PROJECT_NAME_CHARS），再留余量 */
+const HANDED_BACK_MAX = 120;
+
 /** 一轮的可选字段，v4：answers（这一轮是回答问题卡）、failure（没做成）；v7：by、via、display、edited、note */
 function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   const out: Partial<TurnView> = {};
@@ -456,6 +459,8 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   const handed: HandedTarget[] = handedOf(d.handed);
   if (handed.length) out.handed = handed;
   if (typeof d.relayed_at === 'number' && d.relayed_at > 0) out.relayed_at = d.relayed_at;
+  // 专项的话题由负责人接着推的一轮：飞书答案卡最后那行灰字的原话（Covey 和卡片同一个判断），版本不升，没有就不带
+  if (typeof d.handed_back === 'string' && d.handed_back.trim()) out.handed_back = oneLine(d.handed_back, HANDED_BACK_MAX);
   // v83：分房归属元数据、轮次冻结专项、网页语义可见域、统一排序时刻与持久化转交引用
   if (typeof d.home_room === 'string' && d.home_room.length <= 160
       && /^(butler|lead:[A-Za-z0-9_-]{1,128}|topic:[A-Za-z0-9_.:-]{1,128})$/u.test(d.home_room)) {

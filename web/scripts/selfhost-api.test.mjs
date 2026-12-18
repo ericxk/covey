@@ -340,6 +340,35 @@ test('话题 repos 透传：snapshot、turns 与 project brief 一致返回合�
   assert.equal(proj.topics.find((t) => t.key === 't-lead-repos')?.repos, undefined);
 });
 
+test('专项话题交回负责人续推：回答一轮的 handed_back 经 turns 透传（版本不升），空的、不是字的不带，过长的截到 120 字带省略号', async () => {
+  const cookie = approved.session;
+  const now = Math.floor(Date.now() / 1000);
+  const words = '已交回「迁移账单」负责人续推，无需你操作';
+  const longName = '名'.repeat(130);
+  const pushed = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'topic', key: 't-handed', rev: 'r1', data: { title: '对账', state: '做完', number: 31, project_key: 'p1', updated_at: now } },
+        { type: 'turn', key: 't-handed:1', rev: 'r1', data: { topic_key: 't-handed', seq: 1, role: 'owner', status: 'done', body: '查一下差异', by: 'lead' } },
+        { type: 'turn', key: 't-handed:2', rev: 'r1', data: { topic_key: 't-handed', seq: 2, role: 'agent', status: 'done', body: '差异 0 条，提交停在分支', job_id: '41', handed_back: words } },
+        { type: 'turn', key: 't-handed:3', rev: 'r1', data: { topic_key: 't-handed', seq: 3, role: 'agent', status: 'done', body: '旧 Covey 推的', job_id: '42' } },
+        { type: 'turn', key: 't-handed:4', rev: 'r1', data: { topic_key: 't-handed', seq: 4, role: 'agent', status: 'done', body: '空串', job_id: '43', handed_back: '  ' } },
+        { type: 'turn', key: 't-handed:5', rev: 'r1', data: { topic_key: 't-handed', seq: 5, role: 'agent', status: 'done', body: '不是字', job_id: '44', handed_back: { project: 'x' } } },
+        { type: 'turn', key: 't-handed:6', rev: 'r1', data: { topic_key: 't-handed', seq: 6, role: 'agent', status: 'done', body: '过长', job_id: '45', handed_back: `已交回「${longName}」负责人续推` } },
+      ],
+    },
+  });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+  const res = await (await api('/api/topics/t-handed/turns', { cookie })).json();
+  const by = Object.fromEntries(res.turns.map((t) => [t.seq, t]));
+  assert.equal(by[2].handed_back, words);
+  for (const seq of [1, 3, 4, 5]) assert.equal('handed_back' in by[seq], false, `第 ${seq} 行不该带 handed_back`);
+  assert.equal(Array.from(by[6].handed_back).length, 121);
+  assert.ok(by[6].handed_back.endsWith('…'));
+});
+
 test('数据约定 v79：owner_send 完整草稿字段经 snapshot/turns 透传，owner_send_act 校验入发件箱', async () => {
   const cookie = approved.session;
   const now = Date.now() / 1000;

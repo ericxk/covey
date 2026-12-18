@@ -507,12 +507,17 @@ HANDED_WORDS = "已交回「{project}」负责人续推，无需你操作"
 UNNAMED_PROJECT = "当前专项"  # In HANDED_WORDS for a project with no name, rather than 「」.
 
 
+def handed_words(project) -> str:
+    """HANDED_WORDS for the project named ``project``: the card's line (``handed_element``) and the web page's turn
+    ``handed_back`` (app/web/web_turns.py) say the same."""
+    return HANDED_WORDS.format(project=str(project or "").strip() or UNNAMED_PROJECT)
+
+
 def handed_element(project):
     """The last line of a project member's answer card (HANDED_ID, app/turns/answer_cards.py handed_back): small grey print
     saying the lead takes the turn on from here, so a conclusion left on a branch or a report does not read as waiting on
     the owner. Under the 输入/输出 lines, never folded: it is the card's status, not a part to look up."""
-    words = HANDED_WORDS.format(project=str(project or "").strip() or UNNAMED_PROJECT)
-    return md(grey(literal_text(words)), size="notation", element_id=HANDED_ID)
+    return md(grey(literal_text(handed_words(project))), size="notation", element_id=HANDED_ID)
 
 
 DETAILS_ID = "relay_details"  # The id the relay's fold had first: one id for the fold on every card.

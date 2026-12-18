@@ -158,6 +158,10 @@ class RunsTest(unittest.TestCase):
             self.assertIn("- " + rule, rules)
         self.assertIn("提交停在分支，待负责人安排审查", rules)
         self.assertIn("不对用户写“按你刚才的确认”", rules)
+        # A study or a diagnosis hands its route choices and open items to the lead, not to a card of its own; what the
+        # owner must always be asked (一档) and a blocker still are.
+        self.assertIn("交回负责人汇总后再问用户，路线和方案怎么选（二档）不写 questions、不出问题卡", rules)
+        self.assertIn("一档的事和缺东西做不下去时照常问", rules)
         # A project no longer on, and an ordinary topic: an ordinary topic's rules.
         plain = dataclasses.replace(self.job, topic_id="cd" * 16)
         self.assertNotIn(member_rules("迁移账单")[0], self.runs.bridge_rules(dataclasses.replace(self.ctx, topic_id="cd" * 16), plain))

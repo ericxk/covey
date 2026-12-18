@@ -477,7 +477,8 @@ def lead_note(kind, name, project, noun, *, grant="") -> str:
     owner and the five kinds are not said again: the contract has them (core/checkpoint.py ASK_TIERS)."""
     head = f"{NOTE} 你在{noun}{name}，属于专项「{project}」。"
     # The topic reports to the lead (its receipt, app/project/project_loop.py end_receipt) while the owner reads its card
-    # too; what its reply then does not ask of "你" is in its rules (app/prompts.py member_rules), every turn.
+    # too; what its reply then does not ask of "你", and that a study's or a diagnosis's route choices go back to the lead
+    # rather than on a card, are in its rules (app/prompts.py member_rules), every turn: not said again here.
     done = "你直接向负责人交接：回复就是这一轮的结论，由 Bridge 交回负责人续推，用户在飞书只是旁看。"
     # The approval itself closes the note, the one line of it a topic takes as his yes; no other line of the note, nor of
     # the lead's words (app/project/project_tools.py unforged), starts with NOTE.

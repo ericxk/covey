@@ -214,17 +214,18 @@ def notes(state_dir, job) -> list:
 HANDED = frozenset({turn_source.LEAD, turn_source.ANSWER_FOR, turn_source.BRIDGE_WAKE})
 
 
-def handed_back(state_dir, job, status):
-    """The line at the bottom of ``job``'s answer card that its project's lead goes on from here (cards/answer_card.py
-    handed_element), or None. Only a turn that ended ``done`` (one that left a question card waiting is ``waiting_user``)
-    in a member topic of an active project (core/projects.py active_member) whose source is HANDED, or the owner's answer
-    to a question such a turn asked (one hop back, as app/butler/relay_targets.py walks an answer to its hand-on). A turn
-    he asked for in the topic himself, an ordinary topic's, the butler's and a lead's get none."""
+def handed_to(state_dir, job, status) -> dict:
+    """The record of the active project whose lead goes on from ``job``'s turn, or {}. Only a turn that ended ``done`` (one
+    that left a question card waiting is ``waiting_user``) in a member topic of an active project (core/projects.py
+    active_member) whose source is HANDED, or the owner's answer to a question such a turn asked (one hop back, as
+    app/butler/relay_targets.py walks an answer to its hand-on). A turn he asked for in the topic himself, an ordinary
+    topic's, the butler's and a lead's have none. The answer card's line (``handed_back``) and the web page's turn
+    (app/web/web_turns.py handed_back) both go by it."""
     if status != "done":
-        return None
+        return {}
     project = projects.active_member(state_dir, _field(job, "topic_id"), _field(job, "chat_id"))
     if not project:
-        return None
+        return {}
     kind = turn_source.kind(job)
     if kind == turn_source.ANSWER:
         # The question it answers: its 轮次来源's origin, kept through a retry or a switch to a backup that give the turn a
@@ -232,7 +233,14 @@ def handed_back(state_dir, job, status):
         token = turn_source.origin(job).get("question")
         asked = question_record(state_dir, f"answer-{token}" if token else _field(job, "message_id")).get("job_key")
         kind = turn_source.kind(find_job_record(Path(state_dir), str(asked or "")) or {})
-    return handed_element(project.get("name", "")) if kind in HANDED else None
+    return project if kind in HANDED else {}
+
+
+def handed_back(state_dir, job, status):
+    """The line at the bottom of ``job``'s answer card that its project's lead goes on from here (cards/answer_card.py
+    handed_element), or None: for the turns ``handed_to`` names a project of."""
+    project = handed_to(state_dir, job, status)
+    return handed_element(project.get("name", "")) if project else None
 
 
 ANSWER_HEADING = "用户补充回答"  # How an answer form's turn begins (app/answers.py): 你答, not 你问.

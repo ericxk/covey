@@ -3290,6 +3290,37 @@ class ExtrasTest(WebCase):
         ])
         self.assertTrue(turns[2]["body"].startswith("[Bridge 叫醒]"), "the history keeps the words; only the display is one line")
 
+    def test_a_member_turn_its_lead_goes_on_from_says_so_as_its_answer_card_does(self):
+        """A project member's answer its lead goes on from carries ``handed_back`` (app/web/web_turns.py handed_back): the words
+        of its answer card's last line, by the card's own judgement (app/turns/answer_cards.py handed_to). The owner's own turn
+        in the topic, one that left a question card and an ordinary topic's carry none; the second look reads no record again."""
+        self.thread(OTHER, "对账", 8)
+        self.topic()
+        history = self.state / "topics" / OTHER / "history.jsonl"
+        lead = turn_source.stamp(turn_source.LEAD)
+        write_job(self.state, "k-led", topic_id=OTHER, chat_id=CHAT, job_id=1, status="done", message_id="main-led",
+                  turn_source=lead, timings={"received": T0 - 300})
+        write_job(self.state, "k-own", topic_id=OTHER, chat_id=CHAT, job_id=2, status="done", message_id="om_own",
+                  timings={"received": T0 - 200})
+        write_job(self.state, "k-ask", topic_id=OTHER, chat_id=CHAT, job_id=3, status="waiting_user", message_id="main-ask",
+                  turn_source=lead, timings={"received": T0 - 100})
+        for mid, said, job_id, answer in (("main-led", "查一下对账差异", 1, "差异 0 条，提交停在分支，待负责人安排审查"),
+                                         ("om_own", "顺便看下日志", 2, "日志没报错"),
+                                         ("main-ask", "两种口径选一种", 3, "要定口径，出了问题卡")):
+            append_history(history, "user", said, {"message_id": mid})
+            append_history(history, "assistant", answer, {"job_id": job_id})
+        self.sync.push_once(T0)
+        answers = {turn["job_id"]: turn for turn in (item["data"] for item in self.web.items("turn"))
+                   if turn["topic_key"] == OTHER and turn["role"] == "agent"}
+        self.assertEqual(answers["1"]["handed_back"], "已交回「迁移账单」负责人续推，无需你操作")
+        self.assertNotIn("handed_back", answers["2"])
+        self.assertNotIn("handed_back", answers["3"])
+        self.assertFalse(any("handed_back" in item["data"] for item in self.web.items("turn") if item["data"]["topic_key"] == TOPIC))
+        with mock.patch.object(web_turns, "handed_back", return_value="") as read:
+            self.sync.collector.touch(OTHER)
+            self.sync.push_once(T0 + 1)
+        read.assert_not_called()  # Built again (touch), each turn's line remembered by its record's time.
+
     def test_a_topic_waiting_for_start_says_what_it_waits_for_and_runs_with(self):
         """2026-11-21 T622, a reply to a node's alert whose task waited 21 minutes for 开始 on its launch card: the page said
         等你 · 第 1 轮 over 再早的 1 轮网页上没有载入 and 第 2 轮 · 排队中… (the topic's ``round`` counted the task, no turn stood for

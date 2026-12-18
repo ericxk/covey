@@ -191,6 +191,19 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertRegex(API.read_text(encoding="utf-8"), r"(?m)^  plain_body\?: string;$")  # TurnView, what the page reads.
         self.assertEqual(web_sync.BODY_BYTES, ts_number("MAX_BODY_BYTES", UTIL_TS))  # Cut alike on both sides, as the body is.
 
+    def test_a_member_turns_handed_back_line_reaches_the_page_from_either_server(self):
+        # An optional field, the contract's version unchanged: turnExtras hands ``handed_back`` on (cut to HANDED_BACK_MAX),
+        # which holds the line of a project with the longest name, and TurnView has it for the page.
+        from covey.cards.answer_card import handed_words
+        from covey.core import limits
+
+        extras = re.search(r"^function turnExtras\(.*?^}", SNAPSHOT_TS.read_text(encoding="utf-8"), re.M | re.S)
+        self.assertIsNotNone(extras, "workbench.snapshot.ts has no turnExtras")
+        self.assertIn("out.handed_back = oneLine(d.handed_back, HANDED_BACK_MAX)", extras.group(0))
+        self.assertRegex(API.read_text(encoding="utf-8"), r"(?m)^  handed_back\?: string;$")
+        longest = handed_words("名" * limits.PROJECT_NAME_CHARS)
+        self.assertLessEqual(len(longest), ts_number("HANDED_BACK_MAX", SNAPSHOT_TS))
+
     def test_an_answers_files_line_reaches_the_page_from_either_server(self):
         # v100: the answer turn's ``attachments`` (app/web/web_said.py answer_view) is one of the turn fields turnExtras hands on.
         extras = re.search(r"^function turnExtras\(.*?^}", SNAPSHOT_TS.read_text(encoding="utf-8"), re.M | re.S)

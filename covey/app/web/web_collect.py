@@ -416,6 +416,7 @@ class Shared:
         self.extra = collections.OrderedDict()  # (job key, updated_at) -> optional fields of an ended turn (single-item LRU).
         self.figures = {}  # (job key, updated_at) -> the figures of an ended turn (web_turns.ended_figures).
         self.files = {}  # (job key, updated_at) -> (when read, the turn's 产物) (``artifacts``, data contract v32).
+        self.handed = {}  # (job key, updated_at) -> an answer turn's ``handed_back`` line, '' for none (Collector.handed_back).
         self.receipts = {}  # project id -> {receipt file name: its row} (thread_end only).
         self.numbers = {}  # topic id -> its T number once it has one (a number is never changed): a project's rows name it.
         self.project_rows = {}  # project id -> (what it was built from, its item) (Collector.project_items).
@@ -3429,6 +3430,9 @@ class Collector:
         if entry_job is not None and turn.get("role") == "agent":
             self.room_fields(state, turn, entry_job, butler=butler, lead=lead)
             web_turns.put_source(turn, entry_job)
+            handed = self.handed_back(state, entry_job)
+            if handed:
+                turn["handed_back"] = handed
 
     @staticmethod
     def start_turn(state, topic, seq, job, form) -> dict:
@@ -4174,6 +4178,17 @@ class Collector:
         if found is None:
             found = web_turns.ended_figures(state, job)
             self.shared.keep(self.figures, key, found, FIGURES_KEPT)
+        return found
+
+    def handed_back(self, state, job) -> str:
+        """``handed_back`` of the answer turn of ``job`` (web_turns.handed_back), read once a record time: the project's record
+        and, for an answer, its question's and the asking turn's are read for it. Like the card's line, a project stopped after
+        the turn ended does not take it off again."""
+        key = (job_key(job.get("message_id"), job.get("job_id")), str(job.get("updated_at")))
+        found = self.shared.recall(self.shared.handed, key)
+        if found is None:
+            found = web_turns.handed_back(state, job)
+            self.shared.keep(self.shared.handed, key, found, FIGURES_KEPT)
         return found
 
     def artifacts(self, state, job, checkpoint=None) -> list:
