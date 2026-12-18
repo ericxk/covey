@@ -1415,7 +1415,7 @@ class CardActionTableTest(unittest.TestCase):
                                     "bridge_turn_export",
                                     "bridge_project_triage_fix", "bridge_project_triage_wrong", "bridge_revisit_hint",
                                     "bridge_board_seen", "bridge_board_revisit_cancel", "bridge_project_ask_continue", "bridge_project_ask_finish",
-                                    "bridge_job_look", "bridge_job_diagnose", "bridge_job_split", "bridge_job_report",
+                                    "bridge_job_look", "bridge_job_diagnose", "bridge_job_split", "bridge_job_report", "bridge_job_feedback",
                                     "bridge_job_backup",
                                     "bridge_welcome_try", "bridge_board_project_go",
                                     "bridge_board_recover", "bridge_first_import_all", "bridge_first_import_resume",

@@ -13,6 +13,10 @@
       "states": ["sending"],
       "restart": "负责人直连先记 sending（连同确定的消息号和对方专项）再排对方那一轮，排上了改成 sent，排不上删掉记录；Bridge 停在中间时，同一轮再调先查对方那一轮排上没有：排上了转 sent，没排上回“还在排”，都不重复排；之后每轮收尾对账，排上的转 sent 照常等结论交回，过 5 分钟还没排上的删掉记录，挂着的成员话题交回写明没提交给对方。"
     },
+    "covey/app/turns/feedback.py": {
+      "states": ["sending", "uncertain"],
+      "restart": "一键反馈转给管家前先在反馈记录的 handoff 记 sending，发完按结果记 sent、failed、uncertain、not_queued 或 no_butler，哪种都不自动重发；Bridge 停在中间留下的 sending 过 10 分钟由下一次跟进当可能已发出记成 uncertain，不再转，网页「我的反馈」和回执照这个状态说。给反馈人的提醒在记录锁里先记已通知再发，确定没发出才撤回等下一次，可能已发出的不再发。"
+    },
     "covey/app/turns/limit_notice.py": {
       "states": ["sending", "uncertain"],
       "restart": "合并提示先记 sending（连同正文）再发；没发出记 failed，120 秒后同键同文再发，最多再 3 次；Bridge 中途停下留下的 sending 过 120 秒同键再发（飞书同键只收一次）；可能已发出记 uncertain，不再发；旧版记录没存正文，不重发。"

@@ -97,6 +97,9 @@ KINDS) as the owner's own and says (state, message) for the ack.
 - ``history_search`` (data contract v105, the owner's only): 搜更早的对话, the words of the turns this machine keeps searched for
   what the page's database does not have (app/web/web_history_search.py), read-only, no topic or project; in its own lane, the
   answer rides the ack's data. The 老对话全文索引 being built or not on this machine is said in it (``archive``), not a failure.
+- ``feedback_submit`` (data contract v107, the owner's only): 一键反馈 from the page, on the topic ``topic_key`` names (and its turn
+  ``payload.job_id``) or on none, with up to three pictures the owner masked in the page's annotator (app/turns/feedback.py: the record,
+  the material, the butler's read-only look); in its own lane, the report's 我的反馈 row rides the ack's data.
 The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason. A topic of
 a group the page shows (data contract v61, app/web/web_sync.py group_scope) is the one exception: every operation on it runs in its
 group (``chat_for``), as the owner's click or message there would (stop and answer update the group's cards, a say is the group topic's
@@ -110,6 +113,7 @@ import dataclasses
 import json
 import re
 import secrets
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -129,7 +133,7 @@ from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_
                            web_plugins, web_quota, web_report_dm, web_turns)
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
-from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbound_ledger, collab, collab_records, failure, feedback, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import autonomy_scope, avatars, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, split_message_words
@@ -426,7 +430,7 @@ class Ops:
                        "plugin_op": self.plugin_op, "note_op": self.note_op,
                        "artifact_fetch": self.artifact_fetch, "im_assist": self.im_assist,
                        "browser_op": self.browser_op, "usage_report_dm": self.usage_report_dm,
-                       "history_search": self.history_search}.get(kind)
+                       "history_search": self.history_search, "feedback_submit": self.feedback_submit}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -1285,6 +1289,51 @@ class Ops:
         sent = web_report_dm.send(self.env, self.fetch, str(row["op_id"]), listed)
         self.runtime.log(f"usage report sent from the page message={sent[-8:]}")
         return "已发到你和机器人的飞书私聊"
+
+    # -- feedback_submit (data contract v107) ------------------------------------------------------------------------------
+
+    def feedback_submit(self, state, chat, row, payload) -> str:
+        """一键反馈 from the page (app/turns/feedback.py): the payload checked (core/feedback.py request), the topic (and turn) it
+        names the owner's, the pictures taken from the page into a folder of the op's own and each checked to be the picture its
+        type says, then the report. Its row of 我的反馈 rides the ack's data; the folder is gone whether the report was taken or not."""
+        if row.get("project_key"):
+            raise ValueError("feedback_submit 不带 project_key")
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能反馈问题")
+        if self.env.feedback is None:
+            raise ValueError("这个 Covey 还收不了反馈，稍后再交")
+        asked = feedback.request(payload)
+        topic, job = str(row.get("topic_key") or ""), None
+        if asked.job_id and not topic:
+            raise ValueError("带了 job_id 就要带 topic_key")
+        if topic:
+            app, ctx = self.topic(state, chat, topic)
+            job = app.harness.topic_record(ctx, chat, asked.job_id) if asked.job_id else None
+            if asked.job_id and not job:
+                raise ValueError(f"这个话题里没有任务 #{asked.job_id}")
+        stage = feedback.folder(state) / "incoming" / str(row.get("op_id") or "op")
+        try:
+            images = self.feedback_images(stage, asked.files)
+            record = self.env.feedback.submit(state, asked.category, asked.text, "web", chat=chat, topic_id=topic, job=job,
+                                              images=images)
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+        self._set_op_data(str(row.get("op_id") or ""), {"feedback": feedback.view(record)})
+        return self.env.feedback.receipt(record)
+
+    def feedback_images(self, stage, files) -> list:
+        """The pictures ``files`` names taken from the page into ``stage`` (app/web/web_files.py fetch), their paths; ValueError when
+        one cannot be taken or its first bytes are not the PNG, JPEG or WebP the page said."""
+        if not files:
+            return []
+        if self.fetch is None:
+            raise ValueError("网页附件通道还没准备好，稍后再交")
+        saved = web_files.fetch(self.fetch, stage, web_files.listed(list(files)), max_bytes=feedback.IMAGE_BYTES)
+        for each in saved:
+            with open(each.path, "rb") as handle:
+                if not feedback.image_kind(handle.read(16)):
+                    raise ValueError("有一张截图不是 PNG、JPEG 或 WebP 图片")
+        return [each.path for each in saved]
 
     # -- history_search (data contract v105) -------------------------------------------------------------------------------
 

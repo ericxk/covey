@@ -146,7 +146,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'project_slash', 'projects', 'project_tidy', 'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
              'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'night_auto_advance', 'wait_remind', 'autonomy_recap',
-             'batch_switch', 'first_import', 'daily_briefing')
+             'batch_switch', 'first_import', 'daily_briefing', 'feedback')
 
     # Feishu-only panels and consumers whose background threads stay off when Feishu is not configured.
     FEISHU_ONLY_FEATURES = ('proxy', 'overview', 'topic_seen', 'digest', 'app_setup', 'welcome', 'first_import',
@@ -272,6 +272,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.panels.night_auto_advance import NightAutoAdvance
         from covey.app.panels.wait_remind import WaitRemind
         from covey.app.panels.autonomy_recap import AutonomyRecap
+        from covey.app.turns.feedback import Feedback
         from covey.app.collab.collab_flow import Collaboration
         from covey.app.launch.workspace_manager import WorkspaceManager
         with self.parts_lock:
@@ -424,6 +425,13 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # 托管小结 (app/panels/autonomy_recap.py): one thread; it sends a card only once a stretch of 托管 in which something
             # went on by itself is over, or a topic was stopped in it.
             self.autonomy_recap = AutonomyRecap(self.runtime, self.messenger, self.voice)
+            # 一键反馈 (app/turns/feedback.py): the reports' thread, /反馈, what 反馈这个问题 on a stopped turn's card (each Harness's
+            # diag_summary) and the web page's feedback_submit (through the butler's env) call; the page's 我的反馈 follows its records.
+            self.feedback = Feedback(self.runtime, self.topics, self.messenger, self.voice, self.butler)
+            for app in self.apps.values():
+                app.diag_summary.feedback = self.feedback
+            self.butler_env.feedback = self.feedback
+            self.feedback.on_change = self.web_sync.feedback_changed
             features = (self.weekly_usage, self.usage_report, self.workspace_manager, self.memguard_alerts, self.storage_alerts, self.home_switch,
                         self.proxy,
                         self.overview, self.topic_seen, self.butler_tools,
@@ -432,7 +440,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                         self.dispatch_cards, self.project_cards, self.project_slash, self.projects, self.project_tidy,
                         self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,
                         self.revisits, self.bg_commands, self.schedules, self.collab, self.owner_ledger, self.quota_watch,
-                        self.night_auto_advance, self.wait_remind, self.autonomy_recap, *self.extension_features)
+                        self.night_auto_advance, self.wait_remind, self.autonomy_recap, self.feedback, *self.extension_features)
             # The bot menu's items (app/panels/bot_menu.py): each answers in the owner's private chat, its card
             # replacing the one it sent before, or folding and unfolding it while it is the newest (``menu_folds()``).
             self.menu = BotMenu(self.runtime, INBOUND_DIR,
@@ -895,6 +903,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                     app = BridgeApp(harness, runtime=self.runtime, messenger=self.messenger, topics=self.topics)
                     if 'quick_ask' in self.__dict__:
                         app.quick_ask = self.quick_ask.take
+                    if 'feedback' in self.__dict__:
+                        app.diag_summary.feedback = self.feedback
                     self.titles.setdefault('acp', harness.spec.title)
                     self.harnesses['acp'] = harness
                     self.apps['acp'] = app

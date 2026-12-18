@@ -1515,6 +1515,9 @@ RESTART_CELLS = {
     "covey/app/project/project_peers.py": {
         "飞书": "test_project_peers.SendingTest.test_queued_before_the_bridge_stopped_it_becomes_sent_and_its_answer_still_comes_back",
         "网页": "不适用：负责人直连由负责人的一轮调工具发起，网页上没有这一步"},
+    "covey/app/turns/feedback.py": {
+        "飞书": "test_feedback.SubmitTest.test_a_handoff_left_sending_by_a_bridge_that_stopped_is_never_sent_again",
+        "网页": "test_feedback.WebSubmitTest.test_a_report_left_sending_shows_on_the_page_as_maybe_sent_after_a_restart"},
     "covey/app/turns/limit_notice.py": {
         "飞书": "test_limit_notice.NoticeTest.test_a_notice_left_sending_by_a_bridge_that_stopped_goes_again_under_its_key",
         "网页": "不适用：合并提示只发到飞书私聊"},

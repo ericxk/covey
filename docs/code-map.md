@@ -289,6 +289,7 @@
 | `app/turns/detached.py` | Run each task in its own process so a bridge restart or deploy does not stop it |
 | `app/turns/diag_summary.py` | 复制诊断 next to 看原因 under a turn that did not succeed |
 | `app/turns/fact_bounce.py` | A working turn's reply sent back to the turn once before the owner sees it (实查退回), for what it says that is … |
+| `app/turns/feedback.py` | 一键反馈 at the Bridge |
 | `app/turns/home_turn.py` | The home's part of a turn: the static home block of the rules and what the Harness's environment adds |
 | `app/turns/job_dispatch.py` | Running a dequeued job (process_reply_job |
 | `app/turns/leftovers.py` | After a turn's backend has closed, the processes its commands left running |
@@ -491,6 +492,7 @@
 | `core/fact_check.py` | A turn's reply looked at against what is there, without a model (实查) |
 | `core/failure.py` | Why a turn did not succeed and what can be done next, in plain words |
 | `core/failure_rules.py` | What a failure's words, or the structured code it came with, mean in Covey's failure codes or in a reason of … |
+| `core/feedback.py` | 一键反馈的记录与状态: one record a report, <state>/feedback/F<n>.json, and the folder <state>/feedback/F<n>/ beside it … |
 | `core/figure.py` | `covey figure`: `guide` prints how a figure is drawn and put in a reply |
 | `core/figure_native.py` | Structured native figure specs (flow, chart, table) for `covey figure` |
 | `core/figure_shot.py` | The screenshots of `covey figure render`, run alone by the interpreter that has Playwright with `-I` |

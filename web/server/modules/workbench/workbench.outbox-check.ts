@@ -46,6 +46,7 @@ import {
   checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, roleRuleSettingsError,
 } from './workbench.memory-edit';
 import { browserOpShape } from './workbench.browser';
+import { feedbackSubmitShape } from './workbench.feedback';
 import { quotaRefreshShape } from './workbench.quota';
 import { noteOpShape } from './workbench.notes';
 import { pluginOpShape } from './workbench.plugins';
@@ -743,6 +744,14 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     const shape = usageReportDmShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     payload.files = shape.files;
+    return;
+  }
+  if (kind === 'feedback_submit') {
+    // v107：存进发件箱的是理过的 payload（去掉首尾空白的描述、只留 id、name、mime、size 的截图）
+    const shape = feedbackSubmitShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape.payload);
     return;
   }
   if (kind === 'history_search') {

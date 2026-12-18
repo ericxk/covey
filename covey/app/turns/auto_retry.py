@@ -38,7 +38,7 @@ from typing import NamedTuple
 
 from covey.app.topics import topic_target
 from covey.app.turns.outbox import REDELIVER_LABEL, REDELIVER_NOTE, RETRY_NOTE, retry_label
-from covey.cards.recovery import (FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, POLICY_STOP_LABEL, REPORT_NOTE, SWITCH_MODEL,
+from covey.cards.recovery import (FEEDBACK_NOTE, FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, POLICY_STOP_LABEL, SWITCH_MODEL,
                                   backup_note, failure_details, interrupted_summary, result_actions, result_note, retry_status,
                                   switch_route)
 from covey.core import gates
@@ -413,13 +413,13 @@ def backup_name(state_dir, record) -> str:
 
 def result_note_text(label, follow, pending_kind="", backup=""):
     """What the buttons of a failed or stopped task card do, a line each, in the fold under them (``button_note``): its
-    retry ``label`` (检查并继续, 现在重试, 重新投递结果), then ``follow`` (看原因 with 复制诊断 after it, 拆小再试, 换个模型
+    retry ``label`` (检查并继续, 现在重试, 重新投递结果), then ``follow`` (看原因 with 反馈这个问题 after it, 拆小再试, 换个模型
     …); while a retry of ``pending_kind`` waits, first when it runs and what cancels it."""
     note = (REDELIVER_NOTE if label == REDELIVER_LABEL else RETRY_NOTE if label == "检查并继续"
             else label + "：" + RETRY_NOTE.split("：", 1)[1] if label else "")
-    # 复制诊断 comes with 看原因 (cards/recovery.py result_actions): its line after 看原因's.
+    # 反馈这个问题 comes with 看原因 (cards/recovery.py result_actions): its line after 看原因's.
     lines = [*((backup_note(backup),) if backup else ()), note,
-             *(line for name in follow for line in (FOLLOW_UP_NOTES[name], *((REPORT_NOTE,) if name == "diagnose" else ())))]
+             *(line for name in follow for line in (FOLLOW_UP_NOTES[name], *((FEEDBACK_NOTE,) if name == "diagnose" else ())))]
     if pending_kind:
         how = "，做法同“检查并继续”" if pending_kind in NOTICED else ""
         lines.insert(0, f"到点我会自动重试{how}。不想等就点“{label}”；点“停止自动重试”、发新消息或换配置都会取消它。")

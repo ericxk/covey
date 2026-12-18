@@ -25,7 +25,8 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import ask_kinds, limits, night_auto_advance, question_gate, revisit_checks, revisits, shown_images, topic_gist
+from covey.core import (ask_kinds, feedback, limits, night_auto_advance, question_gate, revisit_checks, revisits, shown_images,
+                        topic_gist)
 from covey.core.checkpoint import (ACCEPTANCE_CHARS, ACCEPTANCE_FIELDS, DELIVERY_CHARS, DELIVERY_FIELDS, MAX_CHECKPOINT_BYTES,
                                    MAX_STEPS, STEP_STATES, STEP_TITLE_CHARS, checkpoint_steps, needs_owner, normalize_questions,
                                    shaped_option, step_words)
@@ -43,7 +44,7 @@ TYPES = {
     "completed": list, "artifacts": list, "external_tasks": list, "steps": list, "questions": list, "show_images": list,
     "memory_used": list, "memory": list, "memory_void": list, "remember": list, "criteria": list, "send_as_owner": list,
     "requires_user": bool, "unchanged": bool,
-    "delivery": dict, "acceptance": dict, "revisit": dict,
+    "delivery": dict, "acceptance": dict, "revisit": dict, "feedback": dict,
     "topic_gist": (dict, str), "ask_butler": (dict, str), "ask_lead": (dict, str),
     "collab_ask": (dict, list), "repo_purposes": (dict, list),
 }
@@ -276,6 +277,18 @@ def _ask(value) -> tuple[list, list]:
     return ([] if isinstance(words, str) and words.strip() else ["要写 ask（要办的事）"]), []
 
 
+def _feedback(value) -> tuple[list, list]:
+    """``feedback`` as core/feedback.py wanted reads it: a report's id, and a state only a topic may write."""
+    if not feedback.number(value.get("id")):
+        return ["id 要是反馈编号，比如 F12"], []
+    state = value.get("state")
+    if state not in (None, "", *feedback.TOPIC_STATES):
+        return [f"state 只能是 {'、'.join(feedback.TOPIC_STATES)}，或者不写"], []
+    if state and not (isinstance(value.get("summary"), str) and value["summary"].strip()):
+        return ["写了 state 就要写 summary（结论或不修的原因）"], []
+    return [], []
+
+
 def _rows(*names):
     """A check that each entry of a field (one object, or a list of them) is an object with ``names`` filled in."""
     def check(value):
@@ -297,6 +310,7 @@ CHECKS = {
     "show_images": _images,
     "revisit": _revisit,
     "topic_gist": _gist,
+    "feedback": _feedback,
     "ask_butler": _ask,
     "ask_lead": _ask,
     "collab_ask": _rows("to", "question"),

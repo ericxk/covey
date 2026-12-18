@@ -27,6 +27,7 @@ class ButlerEnv:
     tidy: Any = None  # app/project/project_tidy.py ProjectTidy (COVEY_PROJECT_TIDY): projects_tidy and the web page's ``tidy``.
     collab: Any = None  # app/collab/collab_flow.py Collaboration (COVEY_COLLAB): what the web page's ``say`` and ``stop`` start and stop (app/web/web_ops.py).
     owner_send: Any = None  # app/proxy/owner_send.py OwnerSend: what the web page's ``owner_send_act`` calls (app/web/web_ops.py).
+    feedback: Any = None  # app/turns/feedback.py Feedback: what the web page's ``feedback_submit`` calls (app/web/web_ops.py).
     # The enabled extensions' feature objects (core/extensions.py features): a section of the 设置 page's 配置 each may add and change
     # (app/web/web_settings.py ``extensions``, ``change_extension``).
     features: tuple = ()

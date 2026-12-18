@@ -34,6 +34,7 @@ import type {
   UpgradeResponse,
   QuotaResponse,
   SchedulesResponse,
+  FeedbackResponse,
   BrowserResponse,
   MemoryKeyResponse,
 } from '@shared/api.interface';
@@ -142,6 +143,13 @@ export class WorkbenchController {
   schedules(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
     return respond<SchedulesResponse | null>(req, res, () => this.svc.schedules(), { etag: true });
+  }
+
+  /** v107：我的反馈（最近 50 条：分类、描述、走到哪一步、关联的话题、结论）；Covey 没推过就是 null。提交走发件 feedback_submit */
+  @Get('feedback')
+  feedback(@Req() req: Request, @Res() res: Response): Promise<void> {
+    mustBeOwner(req);
+    return respond<FeedbackResponse | null>(req, res, () => this.svc.feedback(), { etag: true });
   }
 
   /** v94：网页签（常驻浏览器的页面、驾驶权四态、直连实时通道的端口和一次性令牌、看进度的最新一帧）；Covey 没推过就是 null */

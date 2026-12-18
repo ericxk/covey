@@ -1,8 +1,10 @@
-/** 设置类条目的读（sync_state 里 Covey 推来的一行一个）：用量、主目录文件、设置、记忆、版本与更新、额度、周期任务、整理专项的建议、编号总账 */
+/** 设置类条目的读（sync_state 里 Covey 推来的一行一个）：用量、主目录文件、设置、记忆、版本与更新、额度、周期任务、我的反馈、整理专项的建议、编号总账 */
 import { sql } from 'drizzle-orm';
 import type {
   BrowserData,
   BrowserResponse,
+  FeedbackData,
+  FeedbackResponse,
   HomeFiles,
   HomeFilesResponse,
   MainMemoryData,
@@ -32,6 +34,7 @@ import { usageDetailFromSnapshot, usageFromSnapshot } from '@shared/usage';
 import type { Executes } from './workbench.guard';
 import { quotaOf } from './workbench.quota';
 import { browserOf } from './workbench.browser';
+import { feedbackOf } from './workbench.feedback';
 import { schedulesOf } from './workbench.schedules';
 import { upgradeOf } from './workbench.upgrade';
 import { asRows, obj, str } from './workbench.util';
@@ -313,6 +316,15 @@ export class SettingsReads {
     const v = asRows<{ value: unknown }>(res)[0]?.value;
     const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
     const data: SchedulesData | undefined = schedulesOf(o.data);
+    return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
+  }
+
+  /** v107：我的反馈（设置条目 key feedback）；Covey 没推过、或形状不对是 null */
+  async feedback(): Promise<FeedbackResponse | null> {
+    const res = await this.db.execute(sql`select value from sync_state where name = ${'feedback'}`);
+    const v = asRows<{ value: unknown }>(res)[0]?.value;
+    const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
+    const data: FeedbackData | undefined = feedbackOf(o.data);
     return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
   }
 

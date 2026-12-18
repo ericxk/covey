@@ -8,7 +8,7 @@ import unittest
 from covey.cards import project_card as pc
 from covey.cards import ui
 from covey.cards.elements import find_element
-from covey.cards.recovery import OTHER_HARNESS, REPORT_KIND, SWITCH_MODEL, result_actions
+from covey.cards.recovery import FEEDBACK_KIND, OTHER_HARNESS, SWITCH_MODEL, result_actions
 from covey.cards.topic_actions import SWITCH_OPEN
 
 BUTTON = ui.row_button("去回答", tone="primary", url="https://example.invalid/t1")
@@ -85,12 +85,12 @@ class RecoveryRowTest(unittest.TestCase):
         self.assertEqual(self.kinds(row), ["bridge_job_retry", "bridge_auto_retry_stop", SWITCH_OPEN, SWITCH_OPEN])
         self.assertEqual(shown[3]["value"]["other"], True)
 
-    def test_the_diagnosis_copy_is_always_a_text_button_and_does_not_use_up_a_bordered_one(self):
+    def test_the_feedback_button_is_always_a_text_button_and_does_not_use_up_a_bordered_one(self):
         row = result_actions("t" * 16, 7, "检查并继续", follow_ups=("diagnose", "split"))
         shown = buttons_of(row)
         self.assertEqual([(button["text"]["content"], button["type"]) for button in shown],
-                         [("检查并继续", "default"), ("看原因", "default"), ("拆小再试", "default"), ("复制诊断", "text")])
-        self.assertEqual(shown[3]["value"]["kind"], REPORT_KIND)
+                         [("检查并继续", "default"), ("看原因", "default"), ("拆小再试", "default"), ("反馈这个问题", "text")])
+        self.assertEqual(shown[3]["value"]["kind"], FEEDBACK_KIND)
         self.assertNotIn('"weighted"', json.dumps(row))
 
 

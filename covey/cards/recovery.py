@@ -24,9 +24,11 @@ RETRY_KIND = "bridge_job_retry"
 DIAGNOSE_KIND, SPLIT_KIND = "bridge_job_diagnose", "bridge_job_split"
 FOLLOW_UPS = {"diagnose": ("看原因", DIAGNOSE_KIND), "split": ("拆小再试", SPLIT_KIND)}
 # 复制诊断 beside 看原因 (app/turns/diag_summary.py): the topic gets a block of the version, ids, last good step, retries and the
-# error to copy to whoever helps; no turn starts.
+# error to copy to whoever helps; no turn starts. On the cards sent before 一键反馈 only: those since have 反馈这个问题 in its
+# place (app/turns/feedback.py), which takes the same block as a report and hands it to the butler for a read-only look.
 REPORT_KIND, REPORT_LABEL = "bridge_job_report", "复制诊断"
-REPORT_NOTE = "复制诊断：在话题中生成脱敏诊断摘要（含版本、任务号、最近进度、重试与错误信息），便于排障。"
+FEEDBACK_KIND, FEEDBACK_LABEL = "bridge_job_feedback", "反馈这个问题"
+FEEDBACK_NOTE = "反馈这个问题：带上脱敏的诊断摘要记一条反馈，转给管家安排只读排查，进展会私聊告诉你。"
 FOLLOW_UP_NOTES = {"diagnose": "看原因：开一轮只读排查，看看这一轮为什么停住了，不改文件、不重跑。",
                    "split": "拆小再试：把这件事拆成更小的几步重新做，被拦下的那块先跳过。",
                    "switch_model": "换个模型：打开换配置，换一个模型接着做这件事。",
@@ -110,7 +112,7 @@ def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), rout
     ``stop_kind`` 停止自动重试 (``stop_label``: 不用重试 for a retry on another model), then ``follow_ups`` (FOLLOW_UPS: 看原因, with 复制诊断 after it, 拆小再试; SWITCH_MODEL:
     换个模型 and OTHER_HARNESS: 换个 Harness, both with the topic's ``route``, its (harness_id, binding_revision), and left
     out without one; both GO_ON: the turn goes on once the switch is confirmed). The first MAIN_BUTTONS are bordered, the
-    rest (and 复制诊断) text buttons; a click carries the same kind and value whichever look it has. ``backup``: 用备用模型接着做
+    rest (and 反馈这个问题) text buttons; a click carries the same kind and value whichever look it has. ``backup``: 用备用模型接着做
     first, the row's primary button (it needs the ``route`` too)."""
     value = {"topic_id": topic_id, "job_id": job_id}
     buttons = [(BACKUP_LABEL, {"kind": BACKUP_KIND, **value, "harness_id": route[0], "binding_revision": route[1]})
@@ -122,15 +124,15 @@ def result_actions(topic_id, job_id, label, *, stop_kind="", follow_ups=(), rout
         if name in FOLLOW_UPS:
             buttons.append((FOLLOW_UPS[name][0], {"kind": FOLLOW_UPS[name][1], **value}))
             if name == "diagnose":
-                buttons.append((REPORT_LABEL, {"kind": REPORT_KIND, **value}))
+                buttons.append((FEEDBACK_LABEL, {"kind": FEEDBACK_KIND, **value}))
         elif name in (SWITCH_MODEL, OTHER_HARNESS) and route:
             buttons.append((SWITCH_LABEL if name == SWITCH_MODEL else OTHER_LABEL, {
                 "kind": SWITCH_OPEN, **value, "harness_id": route[0], "binding_revision": route[1], GO_ON: True,
                 **({"other": True} if name == OTHER_HARNESS else {})}))
-    # At most MAIN_BUTTONS bordered buttons (复制诊断 never counts: it is a help for whoever fixes it); the rest are text
+    # At most MAIN_BUTTONS bordered buttons (反馈这个问题 never counts: it is a help for whoever fixes it); the rest are text
     # buttons after them, in the order they came. The row wraps (flow), each column as wide as its label: four equal
     # columns of a topic's side panel (300 px) ran past the card's edge.
-    main = [one for one in buttons if one[0] != REPORT_LABEL][:MAIN_BUTTONS]
+    main = [one for one in buttons if one[0] != FEEDBACK_LABEL][:MAIN_BUTTONS]
     shown = [one for one in buttons if one in main] + [one for one in buttons if one not in main]
     columns = [{"tag": "column", "width": "auto",
                 "elements": [{**topic_button(text, value=click, tone="primary" if click["kind"] == BACKUP_KIND else ""),

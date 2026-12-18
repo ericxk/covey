@@ -36,7 +36,11 @@ from covey.core import channel_ids, env as cenv, file_cache, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v106: 插件会话里开的直答话题在网页上能接着说（``OUTSIDE_TOPIC_OPS`` 放开补充、
+# The data contract this Covey speaks (docs/web.md 数据约定 v107: 一键反馈，发件多 ``feedback_submit``（可带 topic_key，payload
+# ``{category, text, job_id?, files?, masked?}``，截图恰好是经 /api/uploads 传完、用户在标注里自己打过码的 PNG、JPEG 或 WebP，最多 3 张、
+# 每张 10 MB 内），回执 ``data`` 是 ``{feedback: FeedbackItem}``；设置条目多 ``feedback``（我的反馈：最近 50 条的状态和历史），只推给说了
+# v107 及以上的网页（``FEEDBACK_FROM``）；
+# v106: 插件会话里开的直答话题在网页上能接着说（``OUTSIDE_TOPIC_OPS`` 放开补充、
 # 回答、换配置、恢复、改排队、置顶、改名、托管、笔记、导出、停回看、停长命令、代发草稿和网页签），``say`` 多可选布尔 ``reply_external``（缺省 false：
 # 这一轮按私聊的规则跑、回复只留在网页；true：做完了才把回复发回那个会话，失败、停止和问题照旧只给用户本人），话题条目的
 # ``outside`` 多 ``chat_type``（group / p2p）和 ``can_reply_external``（那个渠道此刻能不能发回去）；
@@ -119,7 +123,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 106
+CONTRACT_VERSION = 107
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -160,6 +164,9 @@ REPORT_FROM = 99
 # 话题索引 (docs/web.md 数据约定 v103): ``catalog`` items go to a page that says this contract or newer, never to an older one (its
 # ``isSyncType`` refuses the type and the whole batch with it); such a page no longer gets ``topic_archive``, an older one still does.
 CATALOG_FROM = 103
+# 一键反馈 (docs/web.md 数据约定 v107): the ``feedback`` settings item (我的反馈, core/feedback.py listing) goes to a page that says this
+# contract or newer, never to an older one (its ``isSettingsKey`` refuses the key and the whole batch with it).
+FEEDBACK_FROM = 107
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
 # What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat), in
@@ -196,7 +203,8 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "bg_stop", "memory_edit", "upgrade",
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
-         "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy", "usage_report_dm", "history_search")
+         "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy", "usage_report_dm", "history_search",
+         "feedback_submit")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab", "catalog")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).
@@ -216,9 +224,10 @@ BROWSER_KEY = "browser"  # The ``settings`` item of the 网页签 (app/web/web_b
 # The ``settings`` item of 编号总账: where every T number went, counts only (app/web/web_ledger.py, app/web/web_sync.py push_ledger, v98).
 LEDGER_KEY = "topic_ledger"
 REPORT_KEY = "usage_report"  # The ``settings`` item of 用量战报: app/panels/usage_report.py's latest.json as it is (v99).
+FEEDBACK_KEY = "feedback"  # The ``settings`` item of 我的反馈: core/feedback.py listing (app/web/web_sync.py push_feedback, v107).
 SETTINGS_KEYS = (SETTINGS_KEY, USAGE_KEY, TIDY_KEY, ASKS_KEY, MEMORY_KEY, UPGRADE_KEY, QUOTA_KEY,
                  SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY, ARCHIVE_KEY, BROWSER_KEY, LEDGER_KEY,
-                 REPORT_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
+                 REPORT_KEY, FEEDBACK_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
 # Data contract v43: the memory center's keys (web/shared/api.interface.ts MEMORY_KEY_RE, tests/golden/web_memory_v43.json), pushed by
 # app/web/web_sync.py push_memory_center (app/web/web_memory.py Center).
 MEMORY_KEY_RE = re.compile(r"^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$")
