@@ -100,6 +100,31 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("结论：都正常，有 1 条提示", text)
         self.assertNotIn("已下线的环境变量", said(report()))
 
+    def test_state_service_rows_render_status_without_emitting_fault(self):
+        up = said(report(state_service={"status": "up", "pid": 123, "service_version": 1, "epoch": 2,
+                                        "mode": "file", "busy": False}))
+        self.assertIn("结论：都正常", up)
+        self.assertIn("✓ 状态服务在运行：pid 123，版本 1，模式 file，第 2 次启动", up)
+        behind = said(report(state_service={"status": "up", "pid": 123, "service_version": 1, "epoch": 2,
+                                            "mode": "file", "busy": False, "behind": 2}))
+        self.assertIn("! 状态服务在运行：pid 123，版本 1（新版本有 2，待自动换版）", behind)
+        stopped = said(report(state_service={"status": "down", "stopped": {"at": 1}, "corrupt": None, "exits": []}))
+        self.assertIn("结论：都正常", stopped)
+        self.assertIn("· 状态服务已停用（covey state stop）", stopped)
+        self.assertIn(f"bin/covey_state.py start --state-dir {STATE}", stopped)
+        corrupt = said(report(state_service={"status": "down", "stopped": None, "corrupt": {"error": "malformed"},
+                                             "exits": []}))
+        self.assertIn("! 状态服务没在运行：库损坏，不会自动拉起（malformed）", corrupt)
+        self.assertIn("docs/state-service.md「出事了怎么办」", corrupt)
+        exited = said(report(state_service={"status": "down", "stopped": None, "corrupt": None,
+                                            "exits": [{"code": 73, "why": "disk full"}]}))
+        self.assertIn("! 状态服务没在运行：最近退出码 73（disk full）", exited)
+        self.assertIn(f"bin/covey_state.py status --state-dir {STATE}", exited)
+        err = said(report(state_service={"status": "error", "error": "ValueError: too long"}))
+        self.assertIn("! 状态服务检查出错：ValueError: too long", err)
+        for sample in (up, behind, stopped, corrupt, exited, err):
+            self.assertNotIn("✗ 状态服务", sample)
+
     def test_the_manager_on_another_release_is_restarted_as_this_machine_hosts_it(self):
         """Ending the Manager brings it back only where something hosts it: a running watchdog (from boot.json, when its command
         is one it can run), systemd (its unit restarted); launchd's agent is written again and reloaded, as killing its Manager

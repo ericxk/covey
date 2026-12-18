@@ -24,6 +24,7 @@ import contextlib
 import os
 from pathlib import Path
 import queue
+import select
 import signal
 import socket
 import sys
@@ -35,12 +36,13 @@ from covey.state import db, place, version, wire
 TICK = 10.0
 LOG_BYTES = 4 * 1024 * 1024
 LOG_KEEP = 3
-INSTANCE_WAIT = 5.0  # A service being replaced lets the single instance go within this.
+INSTANCE_WAIT = 15.0  # Longer than DRAIN_WAIT + let_clients_go so a slow close still hands over cleanly.
 CLIENTS_MAX = 256
 DRAIN_WAIT = 10.0
 EXITS_KEPT = 10
 SLOW = 1.0  # A request that took longer is counted and logged: the disk, most likely.
 FAILED = 1  # The exit code for what db.EXIT_CODES does not name: the database kept by another process, no socket.
+SIGNALS = {signal.SIGTERM: "SIGTERM", signal.SIGINT: "SIGINT"}
 RELEASE = Path(__file__).resolve().parents[2]
 STOP = object()  # Last on the database thread's queue: what came before it is done, then the database is closed.
 
@@ -57,7 +59,8 @@ class Log:
 
     def __call__(self, text: str) -> None:
         with self.lock:
-            print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}", file=sys.stderr, flush=True)
+            with contextlib.suppress(OSError):
+                print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}", file=sys.stderr, flush=True)
             self.rotate()
 
     def tidy(self) -> None:
@@ -76,15 +79,22 @@ class Log:
             fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
         except OSError as exc:
             if self.unrotated != str(exc):
-                print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} log not rotated: {exc}", file=sys.stderr, flush=True)
+                with contextlib.suppress(OSError):
+                    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} log not rotated: {exc}", file=sys.stderr, flush=True)
             self.unrotated = str(exc)
             return
         self.unrotated = None
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os.dup2(fd, 1)
-        os.dup2(fd, 2)
-        os.close(fd)
+        try:
+            with contextlib.suppress(OSError):
+                sys.stdout.flush()
+            with contextlib.suppress(OSError):
+                sys.stderr.flush()
+            os.dup2(fd, 1)
+            os.dup2(fd, 2)
+        except OSError as exc:
+            self.unrotated = str(exc)
+        finally:
+            os.close(fd)
 
 
 class Job:
@@ -132,6 +142,9 @@ class Service:
         self.clients_lock = threading.Lock()
         self.slow = 0
         self.socket = None
+        self.signaled = None  # Signal name written by the async-signal-safe handler without taking any lock.
+        self.wake_w = None
+        self.wake_fd = None
 
     # -- what is known without the database thread --
     @property
@@ -139,16 +152,34 @@ class Service:
         name = (self.mode or {}).get("mode")
         return name if name in ("file", "db") else None
 
+    def is_draining(self) -> bool:
+        return self.draining.is_set() or self.signaled is not None
+
+    def wake(self) -> None:
+        sock = self.wake_w
+        if sock is not None:
+            with contextlib.suppress(OSError):
+                sock.send(b"1")
+
+    def handle_signal(self, number: int, _frame=None) -> None:
+        """Async-signal-safe handler: records the signal without locks and wakes accept()."""
+        if self.signaled is None:
+            self.signaled = SIGNALS.get(number, f"signal {number}")
+        fd = self.wake_fd
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.write(fd, b"1")
+
     def ping(self) -> dict:
         return {"pid": os.getpid(), "service_version": version.SERVICE_VERSION, "schema_version": version.SCHEMA_VERSION,
                 "proto_min": version.PROTO_MIN, "proto_max": version.PROTO_MAX, "epoch": self.database.epoch,
-                "generation": self.database.generation, "mode": self.mode_name, "busy": self.draining.is_set(),
+                "generation": self.database.generation, "mode": self.mode_name, "busy": self.is_draining(),
                 "warm": True, "uptime": round(time.time() - self.started, 1), "release": str(RELEASE)}
 
     def hello(self, args: dict) -> dict | None:
         """The handshake's answer: the highest protocol both speak, with what ``ping`` says; None when none is."""
         low, high = args.get("proto_min"), args.get("proto_max")
-        if not isinstance(low, int) or not isinstance(high, int):
+        if not isinstance(low, int) or isinstance(low, bool) or not isinstance(high, int) or isinstance(high, bool):
             return None
         proto = min(high, version.PROTO_MAX)
         return {"proto": proto, **self.ping()} if proto >= max(low, version.PROTO_MIN) else None
@@ -187,6 +218,8 @@ class Service:
 
     def on_database(self, op: str, run) -> tuple[dict | None, tuple[str, str] | None]:
         """``run`` on the database thread: (result, None), or (None, error) when it failed or the service is closing."""
+        if self.is_draining():
+            return None, ("busy", "the service is draining")
         if self.closed.is_set():
             return None, ("busy", "the service is stopping")
         job = Job(run)
@@ -280,13 +313,16 @@ class Service:
         self.log.tidy()
 
     def fail(self, found: db.Fatal) -> None:
+        self.code, self.why = found.code, str(found)
+        try:
+            if found.kind == "corrupt":
+                self.mark_corrupt(str(found))
+        finally:
+            self.stopping.set()
+            self.wake()
         self.log(f"leaving ({found.kind}, exit {found.code}): {found}")
-        if found.kind == "corrupt":
-            self.mark_corrupt(str(found))
         if found.kind == "full":
             self.log("the disk is full: the service stays down until there is room (docs/state-service.md)")
-        self.code, self.why = found.code, str(found)
-        self.stopping.set()
 
     def mark_corrupt(self, why: str) -> None:
         record = {"at": time.time(), "pid": os.getpid(), "error": place.clip(why, 500),
@@ -294,18 +330,21 @@ class Service:
         try:
             place.save(self.folder / place.CORRUPT, record)
             return
-        except OSError as exc:
-            self.log(f"{place.CORRUPT} not written ({exc}): marked in the lock directory instead")
+        except OSError as first:
+            primary_error = first
         try:
             place.save(place.corrupt_fallback(self.lock_root, self.key), record)
-        except OSError as exc:
-            self.log(f"the damaged mark not written there either: {exc}")
+        except OSError as second:
+            self.log(f"{place.CORRUPT} not written ({primary_error}); the damaged mark not written in the lock "
+                     f"directory either: {second}")
+            return
+        self.log(f"{place.CORRUPT} not written ({primary_error}): marked in the lock directory instead")
 
     # -- connections --
     def serve_client(self, conn: socket.socket) -> None:
         introduced = False
         try:
-            while not self.stopping.is_set():
+            while not self.stopping.is_set() and self.signaled is None:
                 try:
                     request = wire.receive(conn)
                 except wire.TooLarge as exc:
@@ -329,13 +368,26 @@ class Service:
                 self.clients.discard(conn)
             conn.close()
 
-    def accept(self, listener: socket.socket) -> None:
-        listener.settimeout(0.5)
+    def accept(self, listener: socket.socket, wake_r: socket.socket | None = None) -> None:
+        listener.setblocking(False)
+        watched = [listener, wake_r] if wake_r is not None else [listener]
         refused = False
-        while not self.stopping.is_set():
+        while not self.stopping.is_set() and self.signaled is None:
+            try:
+                ready, _, _ = select.select(watched, [], [], 0.5)
+            except InterruptedError:
+                continue
+            except OSError as exc:
+                self.log(f"accept failed: {exc}")
+                time.sleep(0.5)
+                continue
+            if self.stopping.is_set() or self.signaled is not None:
+                break
+            if listener not in ready:
+                continue
             try:
                 conn, _ = listener.accept()
-            except TimeoutError:
+            except BlockingIOError:
                 continue
             except OSError as exc:
                 self.log(f"accept failed: {exc}")
@@ -376,10 +428,12 @@ class Service:
         return listener
 
     def drain(self, why: str) -> None:
-        if not self.draining.is_set():
-            self.log(f"draining: {why}")
+        first = not self.draining.is_set()
         self.draining.set()
         self.stopping.set()
+        self.wake()
+        if first:
+            self.log(f"draining: {why}")
 
     # -- the run --
     def leave(self, code: int, why: str) -> int:
@@ -391,7 +445,12 @@ class Service:
         path = self.folder / place.MODE
         try:
             found = place.load(path)
-        except (OSError, ValueError) as exc:
+        except OSError as exc:
+            if db.fatal(exc) is not None:
+                raise
+            self.log(f"{path} cannot be read ({exc}): the mode is reported as unknown")
+            return None
+        except ValueError as exc:
             self.log(f"{path} cannot be read ({exc}): the mode is reported as unknown")
             return None
         if found is None:
@@ -439,16 +498,18 @@ class Service:
             found = exc if isinstance(exc, db.Fatal) else db.fatal(exc)
             if found is not None and found.kind == "corrupt":
                 self.mark_corrupt(str(found))
+            code = self.leave(found.code if found else FAILED, f"{type(exc).__name__}: {exc}")
             self.log(f"not started: {type(exc).__name__}: {exc}")
-            return self.leave(found.code if found else FAILED, f"{type(exc).__name__}: {exc}")
+            return code
         try:
             self.write_down()
             listener = self.listen()
         except Exception as exc:  # noqa: BLE001 - written down for the launcher, as an open that failed
             self.database.close()
             found = db.fatal(exc)
+            code = self.leave(found.code if found else FAILED, f"{type(exc).__name__}: {exc}")
             self.log(f"not started: {type(exc).__name__}: {exc}")
-            return self.leave(found.code if found else FAILED, f"{type(exc).__name__}: {exc}")
+            return code
         try:
             place.save(self.folder / place.SERVICE, {
                 "pid": os.getpid(), "socket": str(self.socket), "lock_root": self.lock_root, "started_at": self.started,
@@ -456,21 +517,31 @@ class Service:
                 "generation": self.database.generation, "release": str(RELEASE)})
         except OSError as exc:
             self.log(f"{place.SERVICE} not written: {exc}")
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            signal.signal(sig, lambda number, frame: self.drain(signal.Signals(number).name))
+        wake_r, wake_w = socket.socketpair()
+        wake_r.setblocking(False)
+        wake_w.setblocking(False)
+        self.wake_w, self.wake_fd = wake_w, wake_w.fileno()
+        previous = {sig: signal.signal(sig, self.handle_signal) for sig in SIGNALS}
         worker = threading.Thread(target=self.database_loop, name="state-database", daemon=True)
         worker.start()
         self.log(f"serving pid={os.getpid()} version={version.SERVICE_VERSION} epoch={self.database.epoch} "
                  f"generation={self.database.generation} mode={self.mode_name} socket={self.socket}")
         try:
-            self.accept(listener)
+            self.accept(listener, wake_r)
         finally:
+            if self.signaled is not None:
+                self.drain(self.signaled)
             listener.close()  # The path stays: the next service may have put its own there already.
             self.jobs.put(STOP)
             worker.join(DRAIN_WAIT)
             if worker.is_alive():
                 self.log(f"the database thread did not end within {DRAIN_WAIT:.0f}s")
             self.let_clients_go()
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
+            self.wake_fd, self.wake_w = None, None
+            wake_r.close()
+            wake_w.close()
         return self.leave(self.code, self.why)
 
     def let_clients_go(self) -> None:

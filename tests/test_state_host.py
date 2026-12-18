@@ -81,19 +81,27 @@ class HoldTest(unittest.TestCase):
         self.exits((75, 960.0), (75, 980.0), (75, 995.0))
         self.assertEqual(state_host.hold(self.target, 1000.0), ("", 0), "three, but over more than thirty seconds")
         self.exits((75, 980.0), (75, 990.0), (75, 995.0))
-        why, until = state_host.hold(self.target, 1000.0)
+        why, until = state_host.hold(self.target, 995.5)
         self.assertIn("lost 3 times", why)
         self.assertEqual(until, 995.0 + state_host.BACKOFF[0])
+        self.assertEqual(state_host.hold(self.target, 995.0 + state_host.BACKOFF[0]), ("", 0), "expired backoff lifts")
+        self.assertEqual(state_host.hold(self.target, 1000.0), ("", 0), "past backoff lifts well before RECENT")
         self.exits(*[(75, 980.0 + number) for number in range(8)])
         self.assertEqual(state_host.hold(self.target, 1000.0)[1], 987.0 + state_host.BACKOFF[-1])
+        self.assertEqual(state_host.hold(self.target, 987.0 + state_host.BACKOFF[-1]), ("", 0))
 
     def test_a_full_disk_waits_and_other_failures_back_off_by_their_streak(self):
         self.exits((76, 990.0), (73, 995.0))
         self.assertEqual(state_host.hold(self.target, 1000.0)[1], 995.0 + state_host.FULL_WAIT)
+        self.assertEqual(state_host.hold(self.target, 995.0 + state_host.FULL_WAIT), ("", 0), "full-disk wait expires")
+        self.assertEqual(state_host.hold(self.target, 995.0 + state_host.FULL_WAIT + 5), ("", 0))
         self.exits((1, 990.0), (1, 995.0))
-        why, until = state_host.hold(self.target, 1000.0)
+        why, until = state_host.hold(self.target, 996.0)
         self.assertIn("exited 1 2 times", why)
         self.assertEqual(until, 995.0 + state_host.BACKOFF[1])
+        self.assertEqual(state_host.hold(self.target, 995.0 + state_host.BACKOFF[1]), ("", 0))
+        self.assertEqual(state_host.hold(self.target, 1000.0), ("", 0))
+        self.assertEqual(state_host.hold(self.target, 996.0, include_exits=False), ("", 0), "hard-only ignores exits")
         self.exits((1, 1000.0 - state_host.RECENT - 1))
         self.assertEqual(state_host.hold(self.target, 1000.0), ("", 0), "an old exit says nothing of now")
 
@@ -163,25 +171,82 @@ class KeeperTest(unittest.TestCase):
 
     def test_no_second_one_while_the_one_it_started_has_not_answered_yet(self):
         keeper = self.keeper()
-        keeper.child, keeper.started = mock.Mock(pid=4242, returncode=None), time.monotonic()
+        child = mock.Mock(pid=4242, returncode=None)
+        keeper.child, keeper.started = child, time.monotonic()
         self.assertEqual(keeper.tend(self.target), "starting")
         self.assertIsNone(keeper.work, "nothing set going")
         keeper.started -= state_host.SLOW_START + 1
         keeper.tend(self.target)
         self.assertIn("pid=4242 runs and has not answered", self.said[-1])
-        keeper.child.returncode, keeper.retry_at = 1, time.monotonic() + 60
+        # Even if child.returncode flipped before reap() acquired self.lock, tend() waits for reap() to clear child.
+        child.returncode = 1
+        self.assertEqual(keeper.tend(self.target), "starting")
+        self.assertIsNone(keeper.work)
+        keeper.child, keeper.retry_at = None, time.monotonic() + 60
         self.assertEqual(keeper.tend(self.target), "waiting")
 
     def test_every_process_it_started_is_waited_for_and_an_early_end_backs_off(self):
         keeper = self.keeper()
         for code, failures in ((0, 0), (db.LOST, 0), (1, 1), (1, 2)):
             child = mock.Mock(pid=4242, wait=mock.Mock(return_value=code))
+            keeper.child = child
             keeper.reap(child, time.monotonic())
             child.wait.assert_called_once_with()
+            self.assertIsNone(keeper.child)
             self.assertEqual(keeper.failures, failures, code)
         self.assertGreater(keeper.retry_at, time.monotonic() + state_host.BACKOFF[1] - 1)
-        keeper.reap(mock.Mock(pid=1, wait=mock.Mock(return_value=1)), time.monotonic() - state_host.STEADY)
+        steady = mock.Mock(pid=1, wait=mock.Mock(return_value=1))
+        keeper.child = steady
+        keeper.reap(steady, time.monotonic() - state_host.STEADY)
         self.assertEqual(keeper.failures, 1, "one that ran steadily starts the backoff over")
+        # An older child exiting after a replacement must not clear the new child or pollute failures/retry_at.
+        current = mock.Mock(pid=99, returncode=None)
+        keeper.child, keeper.failures, keeper.retry_at = current, 0, 0.0
+        stale = mock.Mock(pid=88, wait=mock.Mock(return_value=1))
+        keeper.reap(stale, time.monotonic())
+        stale.wait.assert_called_once_with()
+        self.assertIs(keeper.child, current)
+        self.assertEqual((keeper.failures, keeper.retry_at), (0, 0.0))
+
+    def test_keeper_starts_once_backoff_expires_and_handover_ignores_stale_exits_but_respects_hard_blocks(self):
+        self.home.folder.mkdir(mode=0o700)
+        place.save(place.exit_path(str(self.home.locks), self.home.key),
+                   {"exits": [{"code": 1, "at": time.time() - 10.0, "why": "transient"}]})
+        keeper = self.keeper()
+        self.assertEqual(keeper.tend(self.target), "starting")
+        self.settle(keeper)
+        first = self.home.ping()
+        # Write both an older exit and a fresh exit=73 (as if manually restarted after disk cleared): handover still works.
+        place.save(place.exit_path(str(self.home.locks), self.home.key),
+                   {"exits": [{"code": 1, "at": time.time() - 180.0, "why": "old"},
+                              {"code": 73, "at": time.time() - 5.0, "why": "cleared"}]})
+        newer = {Path(REPO): {"SERVICE_VERSION": version.SERVICE_VERSION + 1, "SCHEMA_VERSION": version.SCHEMA_VERSION,
+                              "CLIENT_PROTO": version.CLIENT_PROTO}}
+        with mock.patch.dict(state_host.NUMBERS, newer):
+            # Hard blocks (stopped / corrupt / newer schema) must prevent draining the running service.
+            for setup, expected in (
+                (lambda: place.save(self.home.folder / place.STOPPED, {"at": 1}), "covey state stop"),
+                (lambda: place.save(self.home.folder / place.CORRUPT, {"error": "bad"}), "damaged"),
+                (lambda: place.save(self.home.folder / place.META, {"schema_version": version.SCHEMA_VERSION + 1}),
+                 "newer than"),
+            ):
+                setup()
+                blocked = self.keeper(version.SERVICE_VERSION + 1)
+                self.assertEqual(blocked.tend(self.target), "replacing")
+                self.settle(blocked)
+                self.assertIn(expected, self.said[-1])
+                self.assertEqual(self.home.ping()["pid"], first["pid"], "running service was not drained")
+                for mark in (place.STOPPED, place.CORRUPT):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(self.home.folder / mark)
+                place.save(self.home.folder / place.META, {"schema_version": version.SCHEMA_VERSION})
+            # With hard blocks cleared, handover succeeds despite the recent exits in exit.json.
+            replacing = self.keeper(version.SERVICE_VERSION + 1)
+            self.assertEqual(replacing.tend(self.target), "replacing")
+            self.settle(replacing)
+        second = self.home.ping()
+        self.assertNotEqual(second["pid"], first["pid"])
+        self.assertEqual(second["epoch"], first["epoch"] + 1)
 
 
 class ManagerTest(unittest.TestCase):
@@ -211,6 +276,31 @@ class ManagerTest(unittest.TestCase):
                 runner.ensure_state()
                 runner.ensure_state()
             self.assertEqual(said, ["state service: pass failed: OSError: stalled"])
+
+    def test_one_broken_service_manifest_does_not_skip_other_services_in_state_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "services").mkdir()
+            bad = {**manifest(root / "s1", environment={"COVEY_LOCK_ROOT": "/" + "x" * 80}), "id": "a_long"}
+            good = {**manifest(root / "s2", environment={"COVEY_LOCK_ROOT": "/dev/shm/ok"}), "id": "b_ok"}
+            (root / "services" / "01_a.json").write_text(json.dumps(bad), encoding="utf-8")
+            (root / "services" / "02_b.json").write_text(json.dumps(good), encoding="utf-8")
+            said, ok_targets = [], []
+
+            def tend(keeper, target):
+                _ = target.socket  # Triggers ValueError on a_long's >100 byte socket path.
+                ok_targets.append(target.state_dir)
+                return "running"
+
+            with mock.patch.object(manager, "say", said.append), mock.patch.object(state_host.Keeper, "tend", tend):
+                runner = manager.Manager(root, base_delay=0, max_delay=0)
+                runner.ensure_state()
+                runner.state_checked = -state_host.CHECK
+                runner.ensure_state()  # Same error on 01_a is throttled; 02_b is looked at again.
+            self.assertEqual(ok_targets, [root / "s2", root / "s2"])
+            self.assertEqual(len(said), 1, said)
+            self.assertIn("01_a", said[0])
+            self.assertIn("ValueError", said[0])
 
 
 class WatchTest(unittest.TestCase):

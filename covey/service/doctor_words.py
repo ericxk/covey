@@ -125,6 +125,7 @@ def service_rows(row, state, root_arg) -> list:
         rows.append((FAULT, f"机器人 {name} 有问题：{generation}{'；'.join(problems)}", next_step))
     rows += storage_rows(_dict(_dict(row.get("bridge")).get("storage")), state, log)
     rows += live_rows(_dict(_dict(row.get("bridge")).get("live")), log)
+    rows += state_service_rows(_dict(row.get("state_service")), state_arg, root_arg)
     rows += turn_index_rows(_dict(row.get("turn_index")))
     pairs = [pair for pair in row.get("switches") or () if isinstance(pair, (list, tuple)) and len(pair) == 2]
     if pairs:
@@ -355,6 +356,40 @@ def live_rows(channel, log) -> list:
     if stuck:
         rows.append((NOTE, f"本机实时通道的读盘追赶卡住：{'、'.join(stuck)}；在跑的任务照常经通道更新", f"看日志：grep 'live channel' {log}"))
     return rows
+
+
+def state_service_rows(found, state_arg="", root_arg="") -> list:
+    """The 状态服务's row (service/doctor.py ``state_row``): running version/mode/epoch (and whether the release has a
+    newer one), or why it is down; [] when absent. Never emits FAULT: it does not degrade the doctor's verdict."""
+    if not found:
+        return []
+    status = found.get("status")
+    if status == "up":
+        pid = found.get("pid")
+        ver = found.get("service_version")
+        epoch = found.get("epoch")
+        mode = found.get("mode") or "未知"
+        busy = "，正在排空" if found.get("busy") else ""
+        behind = found.get("behind")
+        if behind:
+            return [(NOTE, f"状态服务在运行：pid {pid}，版本 {ver}（新版本有 {behind}，待自动换版），模式 {mode}，第 {epoch} 次启动{busy}", "")]
+        return [(OK, f"状态服务在运行：pid {pid}，版本 {ver}，模式 {mode}，第 {epoch} 次启动{busy}", "")]
+    if status == "error":
+        return [(NOTE, f"状态服务检查出错：{found.get('error') or '未知错误'}", f"{ENTRY}{root_arg} --json")]
+    corrupt = found.get("corrupt")
+    if corrupt:
+        info = _dict(corrupt)
+        detail = str(info["error"] if "error" in info else info["unreadable"] if "unreadable" in info else corrupt)
+        return [(NOTE, f"状态服务没在运行：库损坏，不会自动拉起（{detail}）", "按 docs/state-service.md「出事了怎么办」处理")]
+    if found.get("stopped"):
+        return [(INFO, "状态服务已停用（covey state stop）", f"要恢复：python3 -B bin/covey_state.py start{state_arg}")]
+    exits = [item for item in found.get("exits") or () if isinstance(item, dict)]
+    if exits:
+        last = exits[-1]
+        why = f"最近退出码 {last.get('code')}（{last.get('why') or '无说明'}）"
+    else:
+        why = str(found.get("problem") or "未应答")
+    return [(NOTE, f"状态服务没在运行：{why}", f"python3 -B bin/covey_state.py status{state_arg}")]
 
 
 def turn_index_rows(found) -> list:

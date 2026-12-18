@@ -344,19 +344,73 @@ class DeployQueueTests(DeployFixture):
 
     def test_while_the_state_services_database_has_the_records_a_release_that_does_not_write_through_it_waits(self):
         # The 状态服务 (docs/state-service.md): state/mode.json says whose the job records are. While they are its
-        # database's, a release whose clients do not speak that (CLIENT_PROTO below 2) would write the files behind its
-        # back; no switch lets it go, --allow-rollback neither.
+        # database's — or mode.json is unreadable, non-regular (e.g. FIFO), a dangling/loop symlink, oversized or names
+        # an unknown mode (fail-closed) — a release whose clients do not speak that (CLIENT_PROTO below 2, parsed by AST
+        # as one top-level int literal) would write the files behind its back; --allow-rollback neither lets it go.
         env = self.objects()
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, env=env, capture_output=True, text=True).stdout.strip()
         self.live(head)
+        mode_file = self.state / "state" / "mode.json"
         (self.state / "state").mkdir()
-        (self.state / "state" / "mode.json").write_text('{"mode": "db", "flip_hold": false, "mode_epoch": 1}')
+        mode_file.write_text('{"mode": "db", "flip_hold": false, "mode_epoch": 1}')
         for extra in ((), ("--allow-rollback",)):
             code, out = self.check(env, *extra)
             self.assertEqual((code, out["ok"]), (1, False), out)
             self.assertIn("state/mode.json says db", out["pre"]["state_mode"][0])
             self.assertIn("'state_mode'", out["error"])
-        (self.state / "state" / "mode.json").write_text('{"mode": "file", "flip_hold": false, "mode_epoch": 2}')
+        # Corrupt JSON, non-object JSON, missing mode, unknown mode, dangling/loop symlink, FIFO, oversized: all blocked.
+        loop_b = self.state / "state" / "loop_b"
+
+        def reset_mode():
+            for path in (mode_file, loop_b):
+                if path.exists() or path.is_symlink():
+                    path.unlink()
+
+        cases = (
+            ("corrupt_json", lambda: mode_file.write_text("{broken")),
+            ("json_list", lambda: mode_file.write_text("[]")),
+            ("missing_mode", lambda: mode_file.write_text("{}")),
+            ("unknown_mode", lambda: mode_file.write_text('{"mode": "flipping"}')),
+            ("dangling_symlink", lambda: mode_file.symlink_to("/nonexistent/target/mode.json")),
+            ("loop_symlink", lambda: (loop_b.symlink_to(mode_file), mode_file.symlink_to(loop_b))),
+            ("fifo_named_pipe", lambda: os.mkfifo(mode_file)),
+            ("oversized", lambda: mode_file.write_text('{"mode": "file", "pad": "' + "x" * (65 * 1024) + '"}')),
+        )
+        for label, setup in cases:
+            reset_mode()
+            setup()
+            code, out = self.check(env)
+            self.assertEqual((code, out["ok"]), (1, False), (label, out))
+            self.assertTrue(out["pre"].get("state_mode"), (label, out))
+            self.assertIn("'state_mode'", out["error"], (label, out))
+        # A docstring spoofing `CLIENT_PROTO = 2` at column 0 must NOT bypass AST parsing; a real `CLIENT_PROTO = 2` passes.
+        reset_mode()
+        mode_file.write_text('{"mode": "db", "flip_hold": false, "mode_epoch": 1}')
+
+        def commit_with_version(content: str, label: str) -> str:
+            idx_env = {**env, "GIT_INDEX_FILE": str(self.root / f"idx-{label}")}
+            blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=REPO, env=idx_env,
+                                  input=content, capture_output=True, text=True, check=True).stdout.strip()
+            subprocess.run(["git", "read-tree", "HEAD"], cwd=REPO, env=idx_env, check=True)
+            subprocess.run(["git", "update-index", "--cacheinfo", f"100644,{blob},covey/state/version.py"],
+                           cwd=REPO, env=idx_env, check=True)
+            tree_sha = subprocess.run(["git", "write-tree"], cwd=REPO, env=idx_env,
+                                      capture_output=True, text=True, check=True).stdout.strip()
+            return subprocess.run(["git", "commit-tree", tree_sha, "-p", head, "-m", label], cwd=REPO, env=idx_env,
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        spoof_sha = commit_with_version('"""Example:\nCLIENT_PROTO = 2\n"""\nCLIENT_PROTO = 1\n', "spoof")
+        code, out = self.check(env, "--commit", spoof_sha)
+        self.assertEqual((code, out["ok"]), (1, False), out)
+        self.assertIn("CLIENT_PROTO=1", out["pre"]["state_mode"][0])
+        ok_sha = commit_with_version("CLIENT_PROTO = 2\n", "proto2")
+        code, out = self.check(env, "--commit", ok_sha)
+        self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), out)
+        # Mode file (and missing mode.json) pass on HEAD.
+        mode_file.write_text('{"mode": "file", "flip_hold": false, "mode_epoch": 2}')
+        code, out = self.check(env)
+        self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), out)
+        mode_file.unlink()
         code, out = self.check(env)
         self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), out)
 

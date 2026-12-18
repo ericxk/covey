@@ -45,13 +45,13 @@ socket 路径超过 100 字节时服务拒绝启动（socket 地址最长 104 �
 
 ## 谁拉起它
 
-只有三个地方会拉起或替换它，都在 `covey/service/state_host.py`：
+只有三个地方会拉起或替换它（自动拉起和换版在 `covey/service/state_host.py`，手动拉起在 `covey/state/cli.py`）：
 
 - **Manager**：每 5 秒看一遍每份要运行的服务清单（`service/manager.py` 的 `ensure_state`）。在 Manager 自己的循环上最多花 1 秒 ping 一下，拉起和替换放到线程里做，不卡 Manager；
 - **Bridge**：只在 Manager 下运行（有 `COVEY_MANAGED`）、服务清单跑的是某个 release 的 `bin/covey_bridge.py` 时，每 5 秒也看一次（`state_host.watch`）。这是给还不认识状态服务的旧 Manager 补位的；手工跑的 Bridge 和测试里的 Bridge 不管它；
-- **`covey state start`**：人手动拉。
+- **`covey state start`**：人手动拉（位于 `covey/state/cli.py`）。
 
-拉起时用的是服务清单里那份 release 的代码和 Python（Manager 常常比 Bridge 旧，照样拉 Bridge 那份），在独立会话里运行，工作目录 `/`，环境只带 `PATH`、`HOME`、`USER`、`LANG`、`LC_ALL`、`TZ`，输出追加到 `state/state.log`。Manager 或 Bridge 退出时服务继续运行，下一个 Manager 按 socket 找到它。每个拉起的进程都有一个线程等它退出，不留僵尸进程。
+自动拉起时用的是服务清单里那份 release 的代码和 Python（Manager 常常比 Bridge 旧，照样拉 Bridge 那份），在独立会话里运行，工作目录 `/`，环境只带 `PATH`、`HOME`、`USER`、`LANG`、`LC_ALL`、`TZ`，输出追加到 `state/state.log`；手动执行 `covey state start` 时用当前这份 release 的代码启动并继承当前 shell 的环境变量（服务代码本身不读环境变量）。Manager 或 Bridge 退出时服务继续运行，下一个 Manager 按 socket 找到它。每个拉起的进程都有一个线程等它退出，不留僵尸进程。
 
 拉起之前先看要不要拉（`state_host.hold`）：
 
@@ -70,7 +70,7 @@ socket 路径超过 100 字节时服务拒绝启动（socket 地址最长 104 �
 
 1. 让旧服务排空（`drain`）：它不再接新连接，做完手上的请求，关 socket 但**不删 socket 文件**，关库，放开单实例锁，退出；
 2. 拉起方等它不再应答，再拉起新的；
-3. 新服务等单实例锁（最多 5 秒）和库的锁（最多 10 秒），在同一目录下绑一个临时 socket、改成 `0600`、开始监听，再用 `os.replace` 盖到 `state-<key>.sock` 上。
+3. 新服务等单实例锁（最多 15 秒）和库的锁（最多 10 秒），在同一目录下绑一个临时 socket、改成 `0600`、开始监听，再用 `os.replace` 盖到 `state-<key>.sock` 上。
 
 整个过程里那个路径上一直有 socket 文件：客户端要么连到旧的、要么连到新的，或者在两者之间连不上而重试，不会看到“没有这个文件”。
 
@@ -123,7 +123,7 @@ socket 上一帧是 4 字节大端长度加那么多字节的 UTF-8 JSON 对象�
 
 ## 部署
 
-- `scripts/deploy_bridge.sh` 的前置检查 `pre.state_mode`：`state/mode.json` 说记录归库（`db`）而要部署的提交里 `covey/state/version.py` 的 `CLIENT_PROTO` 小于 2（客户端还不会通过服务写记录）时拦下，`--allow-rollback` 也不放；现在模式恒为 `file`，不会拦。
+- `scripts/deploy_bridge.sh` 的前置检查 `pre.state_mode`：`state/mode.json` 说记录归库（`db`），或者该文件损坏、不是 64 KiB 以内的普通文件（含悬空软链接、命名管道等）、写了未知模式时，一律按需要库模式处理；只要目标提交里 `covey/state/version.py` 的顶层唯一整数常量 `CLIENT_PROTO` 小于 2 或无法按 AST 解析，就会拦下，`--allow-rollback` 也不放；现在模式恒为 `file`（或缺省），不会拦。
 - 部署后 `post.state_service` 记下 `bin/covey_state.py status --json` 的结果，只记录、不判失败，也不进 `covey_doctor --runtime-only` 的结论。
 - `covey doctor` 每个服务多一行 `state_service`：在运行时是它的进程号、版本、`epoch`，release 里有更新的版本时多一个 `behind`；没运行时是 socket、停用和损坏标记、最近 3 次退出。这一行只是说明，不会让服务变成 degraded，也不影响运行时状态。
 - 内存看门狗不杀它（`service/memguard.py` 的 `GROUP_PROTECTED_CMD_PATTERNS` 里有 `covey_state.py`）。看门狗用的是启用时写下的配置，**部署后要跑一次 `python3 -B bin/covey_memguard.py enable`** 让白名单生效。

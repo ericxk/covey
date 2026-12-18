@@ -80,7 +80,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 unset HTTPS_PROXY
 exec python3 -I - "$ROOT" "$@" <<'PY'
-import argparse, fcntl, glob, json, os, re, shlex, shutil, socket, subprocess, sys, time
+import argparse, ast, fcntl, glob, json, os, re, shlex, shutil, socket, stat, subprocess, sys, time
 from pathlib import Path
 
 result = {"ok": False}
@@ -512,19 +512,74 @@ if archived:
         pre["archive"] = [f"jobs/archive/ holds {archived} archived job records that {commit[:8]} does not know (core/job_archive.py "
                           f"FORMAT {needs}): first run python3 -B bin/covey_maintenance.py --state-dir {S} --unarchive"]
 # The 状态服务's mode (docs/state-service.md, <state>/state/mode.json, its one source): while the job records are the
-# state service's database ("db"), a release whose clients do not speak that (covey/state/version.py CLIENT_PROTO below 2)
-# would write the files behind its back. "pre.state_mode" stops such a deploy until the records are the files' again; no
-# switch lets it go, --allow-rollback neither. Here before any release sets "db", so a rollback runs a script that has it.
+# state service's database ("db") — or mode.json is unreadable, non-regular (a FIFO would hang with deploy.lock held),
+# a dangling link, oversized or names an unknown mode (fail-closed) — a release whose clients do not speak that
+# (covey/state/version.py CLIENT_PROTO below 2, parsed by AST as one top-level int literal) would write the files behind
+# its back. "pre.state_mode" stops such a deploy until the records are the files' again; --allow-rollback neither lets it go.
+def state_client_proto(source):
+    try:
+        tree = ast.parse(source.lstrip("\ufeff"))
+    except SyntaxError as exc:
+        return None, f"covey/state/version.py is not valid Python (line {exc.lineno}: {exc.msg})"
+    bound = [node for node in ast.walk(tree)
+             if isinstance(node, ast.Name) and node.id == "CLIENT_PROTO" and isinstance(node.ctx, ast.Store)]
+    if len(bound) != 1:
+        return None, f"covey/state/version.py binds CLIENT_PROTO {len(bound)} times (expected 1)"
+    line = next((node for node in tree.body
+                 if isinstance(node, ast.Assign) and len(node.targets) == 1 and node.targets[0] is bound[0]
+                 or isinstance(node, ast.AnnAssign) and node.target is bound[0]), None)
+    if line is None:
+        return None, "covey/state/version.py does not bind CLIENT_PROTO at top level"
+    if not (isinstance(line.value, ast.Constant) and type(line.value.value) is int):
+        return None, f"covey/state/version.py CLIENT_PROTO is not an integer literal (line {line.lineno})"
+    return line.value.value, ""
+
+
+STATE_MODE_BYTES = 64 * 1024
+mode_path = S / "state" / "mode.json"
+mode_seen = None
 try:
-    state_mode = json.loads((S / "state" / "mode.json").read_text()).get("mode")
-except (OSError, ValueError, AttributeError):
-    state_mode = None
-if state_mode == "db":
-    shown = sh(["git", "show", f"{commit}:covey/state/version.py"], cwd=repo)
-    proto = re.search(r"^CLIENT_PROTO = (\d+)", shown.stdout, re.M) if shown.returncode == 0 else None
-    if proto is None or int(proto.group(1)) < 2:
-        pre["state_mode"] = [f"the job records are the state service's database (state/mode.json says db) and {commit[:8]} "
-                             "does not write through it: give the records back to the files first (docs/state-service.md)"]
+    mode_link = mode_path.lstat()
+except FileNotFoundError:
+    mode_seen = None
+except OSError as exc:
+    mode_seen = f"state/mode.json cannot be inspected ({type(exc).__name__}: {exc})"
+else:
+    try:
+        mode_info = mode_path.stat() if stat.S_ISLNK(mode_link.st_mode) else mode_link
+        if not stat.S_ISREG(mode_info.st_mode) or mode_info.st_size > STATE_MODE_BYTES:
+            raise ValueError(f"not a regular file within {STATE_MODE_BYTES // 1024} KiB "
+                             f"({stat.filemode(mode_info.st_mode)}, {mode_info.st_size} bytes)")
+        parsed_mode = json.loads(mode_path.read_text(encoding="utf-8"))
+        if not isinstance(parsed_mode, dict) or "mode" not in parsed_mode:
+            raise ValueError("not a JSON object with a mode key")
+        mode_value = parsed_mode["mode"]
+    except (OSError, ValueError, TypeError, RecursionError) as exc:
+        mode_seen = f"state/mode.json is unreadable ({type(exc).__name__}: {exc})"
+    else:
+        if mode_value == "file":
+            mode_seen = None
+        elif mode_value == "db":
+            mode_seen = "state/mode.json says db"
+        else:
+            shown_mode = repr(mode_value)
+            shown_mode = shown_mode[:80] + "…" if len(shown_mode) > 80 else shown_mode
+            mode_seen = f"state/mode.json says unknown mode {shown_mode}"
+if mode_seen is not None:
+    try:
+        shown = sh(["git", "show", f"{commit}:covey/state/version.py"], cwd=repo)
+    except UnicodeDecodeError as exc:
+        proto, proto_why = None, f"covey/state/version.py is not valid UTF-8 ({exc.reason})"
+    else:
+        if shown.returncode != 0:
+            proto, proto_why = None, f"covey/state/version.py could not be read from {commit[:8]}"
+        else:
+            proto, proto_why = state_client_proto(shown.stdout)
+    if proto is None or proto < 2:
+        detail = proto_why or f"CLIENT_PROTO={proto}, needs >= 2"
+        pre["state_mode"] = [f"the job records are on the state service's database ({mode_seen}) and {commit[:8]} "
+                             f"does not write through it ({detail}): give the records back to the files first "
+                             "(docs/state-service.md)"]
 # Compatibility code the next release removes or the last one removed (scripts/compat_report.py --deprecated, CHANGELOG
 # 弃用 and 移除) that this deployment still counts: said, never stopping. A checkout without the option (older) or a report that fails says nothing.
 if (repo / "scripts" / "compat_report.py").is_file():

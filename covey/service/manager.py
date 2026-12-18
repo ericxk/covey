@@ -654,12 +654,22 @@ class Manager:
         self.state_checked = now
         base = outside_turn(os.environ)  # Its own Bridges' environment: none of a turn's.
         for path in sorted((self.root / "services").glob("*.json")):
-            manifest = read_json(path, None)
-            if not isinstance(manifest, dict):
-                continue
-            target = state_host.target_of(manifest, service_environment(base, manifest.get("environment") or {}))
-            if target is not None:
-                self.state_keepers.setdefault(manifest["id"], state_host.Keeper(say)).tend(target)
+            key = f"state:{path.stem}"
+            try:
+                manifest = read_json(path, None)
+                if not isinstance(manifest, dict):
+                    self.reported.pop(key, None)
+                    continue
+                target = state_host.target_of(manifest, service_environment(base, manifest.get("environment") or {}))
+                if target is not None:
+                    self.state_keepers.setdefault(manifest["id"], state_host.Keeper(say)).tend(target)
+            except Exception as exc:  # noqa: BLE001 - one broken manifest must not stop the other services' look
+                error = f"{type(exc).__name__}: {exc}"
+                if self.reported.get(key) != error:
+                    say(f"state service {path.stem[:8]}: {error}")
+                self.reported[key] = error
+            else:
+                self.reported.pop(key, None)
 
     def stop_selfhost(self):
         """Stop the page's process group: SIGTERM, up to SELFHOST_STOP seconds (the page closes its database), then SIGKILL; and what

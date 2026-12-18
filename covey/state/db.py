@@ -120,12 +120,14 @@ class Database:
         else:
             return None
         started = time.monotonic()
-        self.conn.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()
+        row = self.conn.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()
         self.checkpointed_at = time.monotonic()
         self.checkpoint_seconds = self.checkpointed_at - started
-        self.dirty = False
-        if mode == "TRUNCATE":
-            self.wal_seen = 0
+        busy = row[0] if row else 1
+        if busy == 0:
+            self.dirty = False
+            if mode == "TRUNCATE":
+                self.wal_seen = 0
         return mode.lower()
 
     def close(self) -> None:

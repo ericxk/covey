@@ -109,8 +109,9 @@ def launch(target: Target) -> subprocess.Popen:
         os.close(fd)
 
 
-def hold(target: Target, now: float) -> tuple[str, float]:
-    """Why ``target``'s service is not to be started now, and until when (time.time()); ("", 0) to start it."""
+def hold(target: Target, now: float, include_exits: bool = True) -> tuple[str, float]:
+    """Why ``target``'s service is not to be started now, and until when (time.time()); ("", 0) to start it. With
+    ``include_exits=False``, only the hard stops (stopped, damaged, newer tables) are checked."""
     marks = place.marks(target.state_dir, target.lock_root)
     if marks["stopped"]:
         return "covey state stop marked it stopped (covey state start takes the mark away)", now + CHECK
@@ -121,16 +122,23 @@ def hold(target: Target, now: float) -> tuple[str, float]:
     except ValueError:
         meta = {}  # Rewritten by the next service that opens the database.
     knows = release_numbers(target.release).get("SCHEMA_VERSION", 0)
-    if isinstance(meta.get("schema_version"), int) and meta["schema_version"] > knows:
-        return (f"its tables are version {meta['schema_version']}, newer than {target.release.name} knows ({knows})",
+    schema = meta.get("schema_version")
+    if isinstance(schema, int) and not isinstance(schema, bool) and schema > knows:
+        return (f"its tables are version {schema}, newer than {target.release.name} knows ({knows})",
                 now + CHECK)
+    if not include_exits:
+        return "", 0
     recent = [item for item in reversed(marks["exits"]) if isinstance(item, dict)
-              and isinstance(item.get("at"), (int, float)) and now - item["at"] < RECENT]
+              and isinstance(item.get("at"), (int, float)) and not isinstance(item.get("at"), bool)
+              and now - item["at"] < RECENT]
     if not recent:
         return "", 0
     last = recent[0]
     if last.get("code") == db.FULL:
-        return f"the disk was full at its last exit: {last.get('why')}", last["at"] + FULL_WAIT
+        until = last["at"] + FULL_WAIT
+        if until <= now:
+            return "", 0
+        return f"the disk was full at its last exit: {last.get('why')}", until
     streak = []
     for item in recent:
         if (item.get("code") == db.LOST) != (last.get("code") == db.LOST):
@@ -140,9 +148,15 @@ def hold(target: Target, now: float) -> tuple[str, float]:
         if len(streak) < LOST_LIMIT or streak[0]["at"] - streak[LOST_LIMIT - 1]["at"] > LOST_WINDOW:
             return "", 0  # A lost lock is taken again at once: the NFS server took back a lease.
         wait = BACKOFF[min(len(streak) - LOST_LIMIT, len(BACKOFF) - 1)]
-        return f"its lock was lost {len(streak)} times in a row: {last.get('why')}", last["at"] + wait
+        until = last["at"] + wait
+        if until <= now:
+            return "", 0
+        return f"its lock was lost {len(streak)} times in a row: {last.get('why')}", until
     wait = BACKOFF[min(len(streak) - 1, len(BACKOFF) - 1)]
-    return f"it exited {last.get('code')} {len(streak)} times in a row: {last.get('why')}", last["at"] + wait
+    until = last["at"] + wait
+    if until <= now:
+        return "", 0
+    return f"it exited {last.get('code')} {len(streak)} times in a row: {last.get('why')}", until
 
 
 class Keeper:
@@ -159,9 +173,11 @@ class Keeper:
 
     def say(self, text: str) -> None:
         """Log ``text`` once: a pass that finds the same again says nothing."""
-        if text != self.said:
-            self.log(f"state service: {text}")
-        self.said = text
+        with self.lock:
+            if text == self.said:
+                return
+            self.said = text
+        self.log(f"state service: {text}")
 
     def tend(self, target: Target) -> str:
         """One look at ``target``'s service; what it found or set going: running, busy (an earlier pass's work still
@@ -174,16 +190,19 @@ class Keeper:
             answer = None
         if answer is not None:
             wanted = release_numbers(target.release).get("SERVICE_VERSION", 0)
-            running = answer.get("service_version") if isinstance(answer.get("service_version"), int) else 0
+            raw_ver = answer.get("service_version")
+            running = raw_ver if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 0
             if running < wanted <= self.own_version and not answer.get("busy"):
                 self.run(self.replace, target, answer)
                 return "replacing"
             return "running"
-        if self.child is not None and self.child.returncode is None:
-            if time.monotonic() - self.started > SLOW_START:
-                self.say(f"pid={self.child.pid} runs and has not answered for {SLOW_START:.0f}s: see its state.log")
+        with self.lock:
+            child, started, retry_at = self.child, self.started, self.retry_at
+        if child is not None:
+            if time.monotonic() - started > SLOW_START:
+                self.say(f"pid={child.pid} runs and has not answered for {SLOW_START:.0f}s: see its state.log")
             return "starting"  # Not answering yet (waiting for the lock of one that just went): no second one.
-        if time.monotonic() < self.retry_at:
+        if time.monotonic() < retry_at:
             return "waiting"
         self.run(self.start, target)
         return "starting"
@@ -198,11 +217,12 @@ class Keeper:
         self.work = threading.Thread(target=guarded, daemon=True, name="state-keeper")
         self.work.start()
 
-    def start(self, target: Target) -> None:
-        why, until = hold(target, time.time())
+    def start(self, target: Target, include_exits: bool = True) -> None:
+        why, until = hold(target, time.time(), include_exits)
         if why:
             self.say(f"not started: {why}")
-            self.retry_at = time.monotonic() + max(0.0, until - time.time())
+            with self.lock:
+                self.retry_at = time.monotonic() + max(0.0, until - time.time())
             return
         if target.lock_root:
             if target.lock_root != cenv.get(LOCK_ROOT_ENV, None):
@@ -211,9 +231,11 @@ class Keeper:
                 return
             os.close(open_root())  # Made and checked as every lock's directory is (owner-only, no writable ancestor).
         child = launch(target)
-        self.child, self.started = child, time.monotonic()
+        now = time.monotonic()
+        with self.lock:
+            self.child, self.started = child, now
         self.say(f"started pid={child.pid} release={target.release.name}")
-        threading.Thread(target=self.reap, args=(child, time.monotonic()), daemon=True, name="state-reaper").start()
+        threading.Thread(target=self.reap, args=(child, now), daemon=True, name="state-reaper").start()
 
     def reap(self, child: subprocess.Popen, started: float) -> None:
         """Wait for ``child`` (no zombie) and back off when it ended early: 0 is a drain or another service that took the
@@ -221,6 +243,9 @@ class Keeper:
         code = child.wait()
         ran = time.monotonic() - started
         with self.lock:
+            if child is not self.child:
+                return
+            self.child = None
             if ran >= STEADY:
                 self.failures = 0
             if code in (0, db.LOST):
@@ -231,6 +256,16 @@ class Keeper:
         self.say(f"pid={child.pid} exited {code} after {ran:.0f}s; started again in {wait}s at the earliest")
 
     def replace(self, target: Target, answer: dict) -> None:
+        why, until = hold(target, time.time(), False)
+        if why:
+            self.say(f"not replaced: {why}")
+            with self.lock:
+                self.retry_at = time.monotonic() + max(0.0, until - time.time())
+            return
+        if target.lock_root and target.lock_root != cenv.get(LOCK_ROOT_ENV, None):
+            self.say(f"not replaced: its lock directory {target.lock_root} is not this process's "
+                     f"({cenv.get(LOCK_ROOT_ENV, None)}): docs/runtime-locks.md")
+            return
         wanted = release_numbers(target.release).get("SERVICE_VERSION")
         self.say(f"pid={answer.get('pid')} runs version {answer.get('service_version')}: replaced by "
                  f"{target.release.name}'s {wanted}")
@@ -242,7 +277,7 @@ class Keeper:
         if not gone(target.socket, HANDOVER_WAIT):
             self.say(f"pid={answer.get('pid')} still answers {HANDOVER_WAIT:.0f}s after the drain: left running")
             return
-        self.start(target)
+        self.start(target, False)
 
 
 def gone(path: Path, wait: float) -> bool:
@@ -307,7 +342,8 @@ def report(state_dir: Path, environment, release: Path | None = None) -> dict:
            **{name: answer.get(name) for name in ("pid", "service_version", "epoch", "generation", "mode", "uptime",
                                                   "busy")}}
     wanted = release_numbers(release).get("SERVICE_VERSION") if release else None
-    if wanted and isinstance(row["service_version"], int) and row["service_version"] < wanted:
+    running = row["service_version"]
+    if wanted and isinstance(running, int) and not isinstance(running, bool) and running < wanted:
         row["behind"] = wanted
     return row
 

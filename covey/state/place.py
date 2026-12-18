@@ -25,6 +25,7 @@ from pathlib import Path
 import socket
 import stat
 import sys
+import threading
 import time
 
 FOLDER = "state"
@@ -101,7 +102,7 @@ def load(path: Path) -> dict | None:
 def save(path: Path, data: dict) -> None:
     """Write ``data`` to ``path`` whole: a temporary file beside it, flushed to the disk, then renamed over it (0600)."""
     path = Path(path)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as out:

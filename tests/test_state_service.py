@@ -27,7 +27,7 @@ from unittest import mock
 
 from support import REPO
 from support.processes import leftover_check
-from support.state_service import Home
+from support.state_service import Home, end_group
 
 from covey.state import cli, client, db, place, server, version, wire
 
@@ -205,6 +205,14 @@ class DatabaseTest(unittest.TestCase):
         with mock.patch.object(db, "TRUNCATE_BYTES", 0):
             self.assertEqual(database.checkpoint(db.TRUNCATE_IDLE), "truncate")
         self.assertEqual(database.sizes()["wal_bytes"], 0)
+        # When PRAGMA wal_checkpoint reports busy != 0, dirty and wal_seen stay set for the next retry.
+        database.dirty, database.wal_seen = True, db.TRUNCATE_BYTES + 1
+        fake_conn = mock.Mock()
+        fake_conn.execute.return_value.fetchone.return_value = (1, 10, 5)
+        with mock.patch.object(database, "conn", fake_conn), mock.patch.object(database, "sizes", return_value={"wal_bytes": db.TRUNCATE_BYTES + 1}):
+            self.assertEqual(database.checkpoint(db.TRUNCATE_IDLE), "truncate")
+        self.assertTrue(database.dirty)
+        self.assertGreaterEqual(database.wal_seen, db.TRUNCATE_BYTES)
 
 
 class InProcess(unittest.TestCase):
@@ -288,6 +296,60 @@ class InProcess(unittest.TestCase):
         (self.home.folder / place.MODE).write_text("[]", encoding="utf-8")
         self.service.tick()
         self.assertIsNone(self.service.mode_name, "one that cannot be read is reported as unknown")
+        for code in (errno.EIO, errno.ESTALE):
+            svc = server.Service(self.home.state, str(self.home.locks), self.log)
+            svc.database = self.service.database
+            with mock.patch.object(place, "load", side_effect=OSError(code, "disk io lost")):
+                self.assertFalse(svc.work(None))
+            self.assertEqual(svc.code, db.LOST)
+            self.assertTrue(svc.stopping.is_set())
+
+    def test_hello_and_drain_boundaries_in_process(self):
+        self.assertIsNone(self.service.hello({"proto_min": True, "proto_max": 1}))
+        self.assertIsNone(self.service.hello({"proto_min": 1, "proto_max": False}))
+        self.service.drain("test")
+        result, err = self.service.on_database("status", lambda: {"ok": 1})
+        self.assertEqual((result, err), (None, ("busy", "the service is draining")))
+
+    def test_real_log_with_full_disk_stderr_does_not_break_fail_corrupt_fallback_or_startup_exit(self):
+        class FullStderr:
+            def write(self, _text):
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+            def flush(self):
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        real_log = server.Log(self.home.folder / place.LOG)
+        svc = server.Service(self.home.state, str(self.home.locks), real_log)
+        svc.database = self.service.database
+        worker = threading.Thread(target=svc.database_loop, daemon=True)
+        worker.start()
+
+        def fail_enospc():
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        with mock.patch.object(sys, "stderr", FullStderr()):
+            svc.jobs.put(server.Job(fail_enospc))
+            worker.join(5)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(svc.closed.is_set())
+        self.assertTrue(svc.stopping.is_set())
+        self.assertEqual(svc.code, db.FULL)
+        # Read-only state dir + ENOSPC stderr: mark_corrupt still writes local fallback without raising.
+        os.chmod(self.home.folder, 0o500)
+        self.addCleanup(os.chmod, self.home.folder, 0o700)
+        with mock.patch.object(sys, "stderr", FullStderr()):
+            svc.mark_corrupt("database disk image is malformed")
+        fb = place.corrupt_fallback(str(self.home.locks), svc.key)
+        self.assertTrue(fb.exists())
+        os.unlink(fb)
+        # run_held startup failure with read-only state dir + ENOSPC stderr still writes local corrupt fallback & exit.json.
+        with mock.patch.object(db, "open_database", side_effect=db.Fatal("corrupt", "malformed")), \
+                mock.patch.object(sys, "stderr", FullStderr()):
+            code = server.Service(self.home.state, str(self.home.locks), real_log).run_held()
+        self.assertEqual(code, db.CORRUPT)
+        self.assertTrue(fb.exists())
+        self.assertEqual([item["code"] for item in self.home.exits()], [db.CORRUPT])
 
     def test_requests_that_keep_coming_do_not_put_the_housekeeping_off(self):
         ticks = []
@@ -443,6 +505,66 @@ class ServiceTest(unittest.TestCase):
         self.assertFalse(self.home.socket.exists())
         self.assertEqual(self.home.exits(), [])
 
+    def test_sigterm_while_holding_log_lock_does_not_deadlock_and_real_service_drains_on_sigterm(self):
+        script = (
+            "import os, signal, sys\nfrom pathlib import Path\nfrom covey.state import place, server\n"
+            "state_dir, locks = Path(sys.argv[1]), sys.argv[2]\n"
+            "folder = place.folder(state_dir); folder.mkdir(mode=0o700, exist_ok=True)\n"
+            "log = server.Log(folder / place.LOG)\n"
+            "svc = server.Service(state_dir, locks, log)\n"
+            "signal.signal(signal.SIGTERM, svc.handle_signal)\n"
+            "with log.lock:\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "assert svc.signaled == 'SIGTERM', svc.signaled\n"
+            "print('OK')\n"
+        )
+        done = subprocess.run([sys.executable, "-B", "-c", script, str(self.home.state), str(self.home.locks)],
+                              cwd=REPO, capture_output=True, text=True, timeout=10)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "OK"), done.stderr)
+        child = self.home.serve()
+        self.home.ping(child.pid)
+        os.kill(child.pid, signal.SIGTERM)
+        self.assertEqual(child.wait(10), 0)
+        self.assertIn("draining: SIGTERM", self.home.log())
+
+    def test_drain_refuses_new_requests_on_open_connections_and_slow_close_still_hands_over(self):
+        self.assertGreater(server.INSTANCE_WAIT, server.DRAIN_WAIT + 2)
+        child = self.home.serve()
+        self.home.ping(child.pid)
+        with client.connect(self.home.socket, 5) as sock_b:
+            client.introduce(sock_b, "probe-b", "", 5)
+            self.assertEqual(client.request(self.home.socket, "drain", {"by": "probe-a"}), {"draining": True})
+            try:
+                ans = client.exchange(sock_b, 99, "status", {}, 5)
+            except client.Unreachable:
+                pass  # Listener/client loop already closed the connection immediately on wake.
+            else:
+                self.assertFalse(ans.ok)
+                self.assertEqual(ans.code, "busy")
+        self.assertEqual(child.wait(10), 0)
+        # Slow close (6s, past the old 5s INSTANCE_WAIT) during handover: new service waits up to INSTANCE_WAIT (15s).
+        slow_script = (
+            "import sys, time\nfrom pathlib import Path\nfrom covey.state import db, server\n"
+            "orig_close = db.Database.close\n"
+            "def slow_close(self):\n"
+            "    time.sleep(6.0)\n"
+            "    orig_close(self)\n"
+            "db.Database.close = slow_close\n"
+            "sys.exit(server.serve(Path(sys.argv[1]), sys.argv[2]))\n"
+        )
+        self.home.folder.mkdir(mode=0o700, exist_ok=True)
+        with open(self.home.folder / place.LOG, "ab") as log_file:
+            first = subprocess.Popen([sys.executable, "-B", "-c", slow_script, str(self.home.state),
+                                      str(self.home.locks)], cwd=REPO, stdin=subprocess.DEVNULL,
+                                     stdout=log_file, stderr=log_file, start_new_session=True)
+        self.addCleanup(end_group, first.pid, first)
+        first_info = self.home.ping(first.pid)
+        client.request(self.home.socket, "drain", {"by": "slow-handover"})
+        second = self.home.serve()
+        after = self.home.ping(second.pid, wait=25)
+        self.assertEqual(first.wait(15), 0)
+        self.assertEqual((after["epoch"], after["generation"]), (first_info["epoch"] + 1, first_info["generation"]))
+
 
 class FakeService:
     """A socket that says hello, then answers each other request with the next of ``answers`` (None: no answer, the
@@ -477,7 +599,9 @@ class FakeService:
                     wire.send(conn, {"id": request["id"], "ok": True, "result": {"proto": 1}, "epoch": 1})
                     continue
                 answer = self.answers.pop(0) if self.answers else {"ok": True, "result": {}}
-                if answer is not None:
+                if isinstance(answer, bytes):
+                    conn.sendall(answer)
+                elif answer is not None:
                     wire.send(conn, {"id": request["id"], "epoch": 1, **answer})
 
     def close(self):
@@ -556,6 +680,76 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(client.request(self.home.socket, "status")["pid"], child.pid)
         refuse.assert_not_called()
         self.assertFalse(talker.epoch_changed)
+        self.assertIsNone(client.parse({"id": 1, "ok": True, "result": {}, "epoch": True}, 1).epoch)
+
+    def test_too_large_fails_fast_without_retrying_and_keeps_healthy_connection_on_send(self):
+        fake = self.fake([{"ok": True, "result": {"n": 1}}, {"ok": True, "result": {"n": 2}},
+                          wire.HEADER.pack(wire.MAX_FRAME + 1), {"ok": True, "result": {"n": 3}}])
+        talker = client.Client(self.home.socket, "test")
+        self.addCleanup(talker.close)
+        self.assertEqual(talker.call("status"), {"n": 1})
+        sock_before = talker.local.sock
+        with mock.patch.object(wire, "MAX_FRAME", 200):
+            started = time.monotonic()
+            with self.assertRaises(wire.TooLarge):
+                talker.call("status", {"pad": "x" * 500}, wait=0.5)
+            self.assertLess(time.monotonic() - started, 0.2, "TooLarge must not enter retry backoff")
+        self.assertIs(talker.local.sock, sock_before, "oversized request fails before sending and keeps connection")
+        self.assertEqual(talker.call("status"), {"n": 2})
+        self.assertEqual(fake.accepted, 1)
+        # Oversized response: fails fast with TooLarge AND closes the desynchronized socket.
+        started = time.monotonic()
+        with self.assertRaises(wire.TooLarge):
+            talker.call("status", wait=0.5)
+        self.assertLess(time.monotonic() - started, 0.2)
+        self.assertIsNone(talker.local.sock, "oversized response leaves unread bytes so connection is closed")
+        self.assertEqual(talker.call("status"), {"n": 3})
+        self.assertEqual(fake.accepted, 2)
+
+    def test_epoch_changed_is_isolated_per_thread(self):
+        self.fake([{"ok": True, "result": {"n": 1}, "epoch": 1},
+                   {"ok": True, "result": {"n": 2}, "epoch": 1},
+                   {"ok": True, "result": {"n": 3}, "epoch": 2},
+                   {"ok": True, "result": {"n": 4}, "epoch": 2},
+                   {"ok": True, "result": {"n": 5}, "epoch": 2}])
+        talker = client.Client(self.home.socket, "test")
+        a_ready, b_ready, a_saw_two, b_done = (threading.Event() for _ in range(4))
+        seen = {}
+
+        def worker_a():
+            try:
+                talker.call("status")  # epoch 1
+                a_ready.set()
+                b_ready.wait(5)
+                talker.call("status")  # epoch 2 -> epoch_changed True on A
+                seen["a_before_b"] = (talker.epoch, talker.epoch_changed)
+                a_saw_two.set()
+                b_done.wait(5)
+                seen["a_after_b"] = (talker.epoch, talker.epoch_changed)
+            finally:
+                talker.close()
+
+        def worker_b():
+            try:
+                a_ready.wait(5)
+                talker.call("status")  # epoch 1
+                b_ready.set()
+                a_saw_two.wait(5)
+                talker.call("status")  # epoch 2 -> True on B
+                talker.call("status")  # epoch 2 -> False on B
+                seen["b_final"] = (talker.epoch, talker.epoch_changed)
+                b_done.set()
+            finally:
+                talker.close()
+
+        ta, tb = threading.Thread(target=worker_a), threading.Thread(target=worker_b)
+        ta.start()
+        tb.start()
+        ta.join(10)
+        tb.join(10)
+        self.assertEqual(seen["a_before_b"], (2, True))
+        self.assertEqual(seen["b_final"], (2, False))
+        self.assertEqual(seen["a_after_b"], (2, True))
 
 
 class CommandTest(unittest.TestCase):

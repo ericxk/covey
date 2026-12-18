@@ -53,18 +53,28 @@ def parse(raw: dict | None, request_id: int) -> Answer:
         raise Unreachable("the connection ended, or answered another request")
     error = raw.get("error") if isinstance(raw.get("error"), dict) else {}
     result = raw.get("result") if isinstance(raw.get("result"), dict) else {}
-    epoch = raw.get("epoch") if isinstance(raw.get("epoch"), int) else None
+    raw_epoch = raw.get("epoch")
+    epoch = raw_epoch if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) else None
     return Answer(bool(raw.get("ok")), result, str(error.get("code") or "internal"), str(error.get("message") or ""), epoch)
 
 
-def exchange(sock: socket.socket, request_id: int, op: str, args: dict, timeout: float) -> Answer:
-    """Send one request on ``sock`` and read its answer; Unreachable when the wire fails."""
+def _send_and_read(sock: socket.socket, frame: bytes, request_id: int, timeout: float) -> Answer:
     try:
         sock.settimeout(timeout)
-        wire.send(sock, {"id": request_id, "op": op, "args": args})
-        return parse(wire.receive(sock), request_id)
+        sock.sendall(frame)
+        raw = wire.receive(sock)
+    except wire.TooLarge:
+        raise
     except (OSError, ValueError) as exc:
         raise Unreachable(f"{type(exc).__name__}: {exc}") from None
+    return parse(raw, request_id)
+
+
+def exchange(sock: socket.socket, request_id: int, op: str, args: dict, timeout: float) -> Answer:
+    """Send one request on ``sock`` and read its answer; wire.TooLarge when a frame is over the limit, Unreachable when
+    the wire fails."""
+    frame = wire.encode({"id": request_id, "op": op, "args": args})
+    return _send_and_read(sock, frame, request_id, timeout)
 
 
 def connect(path: Path | str, timeout: float) -> socket.socket:
@@ -113,8 +123,16 @@ class Client:
         self.path, self.role, self.release = str(path), role, release
         self.local = threading.local()
         self.ids = itertools.count(1)
-        self.epoch = None  # The service's epoch in the last answer: another one means another process.
-        self.epoch_changed = False
+
+    @property
+    def epoch(self) -> int | None:
+        """The service's epoch in this thread's last answer: another one means another process."""
+        return getattr(self.local, "epoch", None)
+
+    @property
+    def epoch_changed(self) -> bool:
+        """Whether this thread's last answer came from a different service epoch than its previous one."""
+        return getattr(self.local, "epoch_changed", False)
 
     def connection(self, timeout: float) -> socket.socket:
         sock = getattr(self.local, "sock", None)
@@ -150,15 +168,18 @@ class Client:
             pause = min(pause * 2, BACKOFF[1])
 
     def once(self, op: str, args: dict, timeout: float) -> dict:
+        request_id = next(self.ids)
+        frame = wire.encode({"id": request_id, "op": op, "args": args})
         sock = self.connection(timeout)
         try:
-            answer = exchange(sock, next(self.ids), op, args, timeout)
-        except Unreachable:
+            answer = _send_and_read(sock, frame, request_id, timeout)
+        except (Unreachable, wire.TooLarge):
             self.close()
             raise
         if answer.epoch is not None:
-            self.epoch_changed = self.epoch is not None and answer.epoch != self.epoch
-            self.epoch = answer.epoch
+            previous = getattr(self.local, "epoch", None)
+            self.local.epoch_changed = previous is not None and answer.epoch != previous
+            self.local.epoch = answer.epoch
         if not answer.ok:
             raise Refused(answer.code, answer.message)
         return answer.result

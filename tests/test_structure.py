@@ -656,15 +656,15 @@ MCP_CORE = ("covey.core.butler_mcp", "covey.core.butler", "covey.core.projects",
 
 
 class McpCoreTest(unittest.TestCase):
-    def test_what_the_mcp_server_imports_is_the_standard_library_and_core(self):
-        seen, todo, found = set(), list(MCP_CORE), []
+    def _walk(self, roots):
+        seen, todo, found = set(), list(roots), []
         while todo:
             name = todo.pop()
             if name in seen:
                 continue
             seen.add(name)
             for module, imported, line in imports(PACKAGE.parent / (name.replace(".", "/") + ".py")):
-                if module in ("covey", "covey.core") and imported:
+                if module in ("covey", "covey.core", "covey.state") and imported:
                     module = f"{module}.{imported}"
                 if module.startswith("covey."):
                     if module.startswith(("covey.core.", "covey.state.")):  # The 状态服务's client: the standard library only.
@@ -673,14 +673,47 @@ class McpCoreTest(unittest.TestCase):
                         found.append(f"{name}:{line} {module}")
                 elif module.split(".")[0] not in sys.stdlib_module_names:
                     found.append(f"{name}:{line} {module}")
+        return seen, found
+
+    def test_what_the_mcp_server_imports_is_the_standard_library_and_core(self):
+        seen, found = self._walk(MCP_CORE)
         self.assertEqual(found, [])
         self.assertLessEqual(set(MCP_CORE), seen)
         self.assertIn("covey.core.projects", seen)
+
+    def test_state_client_walks_cleanly_as_mcp_core(self):
+        seen, found = self._walk(["covey.state.client"])
+        self.assertEqual(found, [])
+        self.assertLessEqual({"covey.state.client", "covey.state.version", "covey.state.wire"}, seen)
 
 
 STATE = PACKAGE / "state"
 # The modules of covey/state that are not the service: what they change takes no new SERVICE_VERSION.
 STATE_NOT_SERVICE = {"__init__.py", "client.py", "cli.py"}
+STATE_ENV_NAMES = frozenset({"environ", "environb", "getenv", "getenvb"})
+
+
+def _state_env_reads(source: str) -> list[int]:
+    """Line numbers in ``source`` that touch os environment via os.environ/getenv, aliased os, or ``from os import``."""
+    tree = parse(source)
+    os_names = {"os"}
+    lines = []
+    for node in walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "os":
+                    os_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "os":
+            if any(alias.name == "*" or alias.name in STATE_ENV_NAMES for alias in node.names):
+                lines.append(node.lineno)
+    for node in walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in STATE_ENV_NAMES and isinstance(node.value, ast.Name) and node.value.id in os_names:
+            lines.append(node.lineno)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+              and len(node.args) >= 2 and isinstance(node.args[0], ast.Name) and node.args[0].id in os_names
+              and isinstance(node.args[1], ast.Constant) and node.args[1].value in STATE_ENV_NAMES):
+            lines.append(node.lineno)
+    return sorted(set(lines))
 
 
 class StateServiceTest(unittest.TestCase):
@@ -696,9 +729,11 @@ class StateServiceTest(unittest.TestCase):
         self.assertEqual(found, [])
 
     def test_it_reads_no_environment(self):
-        found = [f"{path.relative_to(REPO)}:{node.lineno}" for path in sorted(STATE.glob("*.py"))
-                 for node in walk(parse(read(path))) if isinstance(node, ast.Attribute)
-                 and node.attr in ("environ", "environb", "getenv", "getenvb") and getattr(node.value, "id", "") == "os"]
+        self.assertEqual(_state_env_reads("from os import environ\n"), [1])
+        self.assertEqual(_state_env_reads("import os as _os\n_os.getenv('X')\n"), [2])
+        self.assertEqual(_state_env_reads("import os\ngetattr(os, 'environ')\n"), [2])
+        found = [f"{path.relative_to(REPO)}:{lineno}" for path in sorted(STATE.glob("*.py"))
+                 for lineno in _state_env_reads(read(path))]
         self.assertEqual(found, [])
 
     def test_the_service_version_goes_up_with_its_code(self):
