@@ -3873,7 +3873,7 @@ export interface SettingsAsks {
   at?: number;
   /** v108：按 owner_ledger 排好的等你话题键顺序，供快捷跳转复用；旧后端省略 */
   waiting_keys?: string[];
-  /** v107：waiting_keys 超过 500 条上限被截断时置 true，避免静默丢项 */
+  /** v108：waiting_keys 超过 500 条上限被截断时置 true，避免静默丢项 */
   waiting_keys_truncated?: boolean;
 }
 /** v34：撤销刚记下的一条记忆（同答案卡上的「不对」）；topic_key 是那一轮所在的话题 */

@@ -310,6 +310,24 @@ test('createCardPointerFocusTracker：按焦点来源区分 Enter（鼠标点选
   assert.equal(tracker.isInteractiveKeyboardFocus(outsideBtn, card), true);
 });
 
+test('createCardPointerFocusTracker：切走窗口（focusout 无 relatedTarget）不清鼠标焦点标记，切回来 Enter 照常提交', async () => {
+  const F = await import(resolve(root, 'client/src/cv/questionForm.ts'));
+  const opt = { closest: (sel) => (sel.includes('button') ? opt : null), contains: (x) => x === opt };
+  const other = { closest: (sel) => (sel.includes('button') ? other : null), contains: (x) => x === other };
+  const card = { closest: () => null, contains: (x) => x === card || x === opt || x === other };
+  const tracker = F.createCardPointerFocusTracker();
+
+  tracker.markPointerTarget(opt);
+  tracker.onFocusIn(opt);
+  tracker.onFocusOut(opt, null);
+  tracker.onFocusIn(opt);
+  assert.equal(tracker.isInteractiveKeyboardFocus(opt, card), false);
+
+  tracker.onFocusOut(opt, other);
+  tracker.onFocusIn(opt);
+  assert.equal(tracker.isInteractiveKeyboardFocus(opt, card), true);
+});
+
 test('UI 守卫：按钮文字包在 span 内、手机端不出快捷键提示、Esc 与弹层门控且 CSS 合规', () => {
   const qSrc = readFileSync(resolve(root, 'client/src/cv/Question.tsx'), 'utf8');
   const qInputSrc = readFileSync(resolve(root, 'client/src/cv/QuestionInput.tsx'), 'utf8');

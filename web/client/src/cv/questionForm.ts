@@ -309,7 +309,8 @@ export interface CardPointerFocusTracker {
 /**
  * 追踪问题卡内按钮的焦点来源（不用 :focus-visible，Chromium 下鼠标点过的按钮一按键也会命中）：
  * - pointerdown 命中卡内按钮时记为鼠标焦点，按 Enter 继续走快捷键（下一题或提交）；
- * - 按 Tab、焦点移出按钮或程序聚焦别的按钮时清掉标记，键盘 Tab 过去的焦点按 Enter 交还原生点击。
+ * - 按 Tab、焦点移到别处或程序聚焦别的按钮时清掉标记，键盘 Tab 过去的焦点按 Enter 交还原生点击；
+ *   切走窗口或标签页时 focusout 没有 relatedTarget，不算移走，切回来按 Enter 照常走快捷键。
  */
 export function createCardPointerFocusTracker(): CardPointerFocusTracker {
   let marked: PointerFocusNode | null = null;
@@ -331,7 +332,7 @@ export function createCardPointerFocusTracker(): CardPointerFocusTracker {
     },
     onFocusOut(target: unknown, relatedTarget: unknown): void {
       if (!marked) return;
-      if (contains(marked, target) && !contains(marked, relatedTarget)) marked = null;
+      if (relatedTarget && contains(marked, target) && !contains(marked, relatedTarget)) marked = null;
     },
     clear(): void {
       marked = null;
