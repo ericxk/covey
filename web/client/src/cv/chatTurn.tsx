@@ -7,7 +7,7 @@ import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnVi
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hasActiveStopForTurn, type PendingOp } from '@client/src/data/pendingOps';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
-import { AnswerFoot, TurnAttachments } from './AnswerFoot';
+import { AnswerFoot, handedBackText, TurnAttachments } from './AnswerFoot';
 import { useFold } from './foldMemory';
 import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
 import type { ReplyRef } from './replyRef';
@@ -391,13 +391,14 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     [turn.failure?.title, turn.failure?.detail, turn.body],
   );
 
-  const showNormalFoot: boolean = !live && ((Boolean(variant.activeBody) && !hideBody) || Boolean(processEntry));
+  const handedBack: string = handedBackText(turn);
+  const showNormalFoot: boolean = !live && ((Boolean(variant.activeBody) && !hideBody) || Boolean(processEntry) || Boolean(handedBack));
   const showFailedFoot: boolean = !live && Boolean(hideBody) && isFailedTurn(turn.status);
   const isFolded: boolean = Boolean(activeFold && !whole && !live && !hideBody);
   const bodySource: string = isFolded && activeFold ? activeFold.head : variant.activeBody;
   const headTime: string = shortWhen(turn.ended_at || turn.started_at);
   const syncRefTime: string = replyRef?.kind === 'sync' && replyRef.at ? shortWhen(replyRef.at) : '';
-  const slimStopped: boolean = !live && isStoppedTemplateTurn(turn);
+  const slimStopped: boolean = !live && !handedBack && isStoppedTemplateTurn(turn);
 
   if (slimStopped) {
     const toolCount: number = st?.tools ?? loadedMeta?.totalSteps ?? 0;

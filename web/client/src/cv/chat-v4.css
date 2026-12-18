@@ -457,6 +457,11 @@
     flex-wrap: wrap;
   }
 
+  .cv .afoot + .a-fail,
+  .cv .ps-done-fold + .a-fail {
+    margin-top: var(--sp-2);
+  }
+
   .cv .a-fic {
     color: var(--ui-err-ink);
     margin-top: 2px;
@@ -570,7 +575,7 @@
   }
 
   /* 全部动态原房已读条本身带 opacity:0.68，尾栏弱灰项改用主字色以免叠乘后对比度跌破 4.5:1 */
-  .cv .msg.is-home-read :is(.afoot-copy, .afoot-took, .afoot-proc) {
+  .cv .msg.is-home-read :is(.afoot-copy, .afoot-took, .afoot-proc, .afoot-handed) {
     color: var(--ui-ink);
   }
 
@@ -2592,7 +2597,7 @@
     gap: 2px;
   }
 
-  .cv.m .msg.is-home-read :is(.afoot-copy, .afoot-took, .afoot-proc) {
+  .cv.m .msg.is-home-read :is(.afoot-copy, .afoot-took, .afoot-proc, .afoot-handed) {
     color: var(--ui-ink);
   }
 

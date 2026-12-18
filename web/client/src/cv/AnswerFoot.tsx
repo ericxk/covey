@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Columns2,
   Copy,
+  CornerDownRight,
   CornerUpLeft,
   ExternalLink,
   FileText,
@@ -44,6 +45,11 @@ import './artifacts.css';
 import { copyText } from '@client/src/lib/clipboard';
 
 /* 回答第 3 块（附带条）与第 4 块（尾行）：话题页、管家页、专项负责人对话以及展开后的动作行共用。 */
+
+/** 读取回答轮次自带的交回负责人状态原文；缺省或空白字符串返回空串（严格零占位） */
+export function handedBackText(turn: Pick<TurnView, 'handed_back'> | null | undefined): string {
+  return typeof turn?.handed_back === 'string' ? turn.handed_back.trim() : '';
+}
 
 /** 回答下面一行的“输入”：Harness ｜ 供应商 ｜ 模型 ｜ 思考 ｜ 工作区 */
 function inputBits(r: TurnRanWith | undefined): string[] {
@@ -493,105 +499,111 @@ export const AnswerFoot: React.FC<{
   };
   const hasDesktopMenu: boolean = desktop && (canExcerpt || Boolean(actions && turn.key) || hasMore);
   const hasSheet: boolean = !desktop && (Boolean(onQuote) || canExcerpt || Boolean(actions && turn.key) || hasMore);
+  const handedBack: string = handedBackText(turn);
+  const hasSum: boolean = Boolean(process || took || button || (desktop ? (onQuote || hasDesktopMenu) : hasSheet));
+
+  if (!hasSum && !handedBack) return null;
 
   return (
     <div className="afoot">
-      <div className="afoot-row afoot-sum">
-        <span className="afoot-l">
-          {process ? (
-            <button
-              type="button"
-              className={`afoot-proc short${process.open ? ' on' : ''}`}
-              aria-expanded={process.open}
-              onClick={process.onToggle}
-              data-testid="turn-process"
-            >
-              {process.open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-              <span className="afoot-proc-t">{process.label}</span>
-            </button>
-          ) : took ? (
-            <span className="afoot-took short" title="这一轮的用时">{took}</span>
-          ) : null}
-        </span>
-        <span className="afoot-r">
-          {button}
-          {desktop ? (
-            <>
-              {onQuote ? (
-                <button
-                  type="button"
-                  className="afoot-copy"
-                  onClick={onQuote}
-                  title="引用此条消息"
-                  aria-label="引用此条消息"
-                  data-testid="turn-quote"
-                >
-                  <CornerUpLeft />
-                  <span>引用</span>
-                </button>
-              ) : null}
-              {hasDesktopMenu ? (
-                <Menu>
-                  <MenuTrigger
-                    render={
-                      <button
-                        type="button"
-                        className="afoot-copy afoot-menu-btn"
-                        title="更多操作与详情"
-                        aria-label="更多操作与详情"
-                        data-testid="afoot-desktop-more"
-                      >
-                        <MoreHorizontal aria-hidden="true" />
-                      </button>
-                    }
-                  />
-                  <MenuContent align="end">
-                    {canExcerpt ? (
-                      <MenuItem data-testid="turn-excerpt" onClick={triggerExcerpt}>
-                        <BookmarkPlus aria-hidden="true" />
-                        <span>记入精读笔记</span>
-                      </MenuItem>
-                    ) : null}
-                    {actions && turn.key ? (
-                      <>
-                        <MenuItem data-testid="turn-share" onClick={() => actions.onShare(turn.key)}>
-                          <Share2 aria-hidden="true" />
-                          <span>分享这条对话</span>
-                        </MenuItem>
-                        <MenuItem data-testid="turn-forward" onClick={() => actions.onForward(turn.key)}>
-                          <Forward aria-hidden="true" />
-                          <span>转发给负责人</span>
-                        </MenuItem>
-                      </>
-                    ) : null}
-                    {hasMore ? (
-                      <>
-                        {canExcerpt || (actions && turn.key) ? <MenuSeparator /> : null}
-                        <MenuItem className="afoot-more" onClick={() => setMore((v) => !v)}>
-                          <span>{more ? '收起运行详情' : '查看运行详情'}</span>
-                        </MenuItem>
-                      </>
-                    ) : null}
-                  </MenuContent>
-                </Menu>
-              ) : null}
-            </>
-          ) : (
-            hasSheet ? (
+      {hasSum ? (
+        <div className="afoot-row afoot-sum">
+          <span className="afoot-l">
+            {process ? (
               <button
                 type="button"
-                className="afoot-mbtn"
-                aria-label="更多操作与详情"
-                aria-expanded={sheetOpen}
-                onClick={() => setSheetOpen(true)}
-                data-testid="afoot-more-sheet"
+                className={`afoot-proc short${process.open ? ' on' : ''}`}
+                aria-expanded={process.open}
+                onClick={process.onToggle}
+                data-testid="turn-process"
               >
-                <MoreHorizontal aria-hidden="true" />
+                {process.open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                <span className="afoot-proc-t">{process.label}</span>
               </button>
-            ) : null
-          )}
-        </span>
-      </div>
+            ) : took ? (
+              <span className="afoot-took short" title="这一轮的用时">{took}</span>
+            ) : null}
+          </span>
+          <span className="afoot-r">
+            {button}
+            {desktop ? (
+              <>
+                {onQuote ? (
+                  <button
+                    type="button"
+                    className="afoot-copy"
+                    onClick={onQuote}
+                    title="引用此条消息"
+                    aria-label="引用此条消息"
+                    data-testid="turn-quote"
+                  >
+                    <CornerUpLeft />
+                    <span>引用</span>
+                  </button>
+                ) : null}
+                {hasDesktopMenu ? (
+                  <Menu>
+                    <MenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          className="afoot-copy afoot-menu-btn"
+                          title="更多操作与详情"
+                          aria-label="更多操作与详情"
+                          data-testid="afoot-desktop-more"
+                        >
+                          <MoreHorizontal aria-hidden="true" />
+                        </button>
+                      }
+                    />
+                    <MenuContent align="end">
+                      {canExcerpt ? (
+                        <MenuItem data-testid="turn-excerpt" onClick={triggerExcerpt}>
+                          <BookmarkPlus aria-hidden="true" />
+                          <span>记入精读笔记</span>
+                        </MenuItem>
+                      ) : null}
+                      {actions && turn.key ? (
+                        <>
+                          <MenuItem data-testid="turn-share" onClick={() => actions.onShare(turn.key)}>
+                            <Share2 aria-hidden="true" />
+                            <span>分享这条对话</span>
+                          </MenuItem>
+                          <MenuItem data-testid="turn-forward" onClick={() => actions.onForward(turn.key)}>
+                            <Forward aria-hidden="true" />
+                            <span>转发给负责人</span>
+                          </MenuItem>
+                        </>
+                      ) : null}
+                      {hasMore ? (
+                        <>
+                          {canExcerpt || (actions && turn.key) ? <MenuSeparator /> : null}
+                          <MenuItem className="afoot-more" onClick={() => setMore((v) => !v)}>
+                            <span>{more ? '收起运行详情' : '查看运行详情'}</span>
+                          </MenuItem>
+                        </>
+                      ) : null}
+                    </MenuContent>
+                  </Menu>
+                ) : null}
+              </>
+            ) : (
+              hasSheet ? (
+                <button
+                  type="button"
+                  className="afoot-mbtn"
+                  aria-label="更多操作与详情"
+                  aria-expanded={sheetOpen}
+                  onClick={() => setSheetOpen(true)}
+                  data-testid="afoot-more-sheet"
+                >
+                  <MoreHorizontal aria-hidden="true" />
+                </button>
+              ) : null
+            )}
+          </span>
+        </div>
+      ) : null}
 
       {desktop && more ? (
         <>
@@ -603,6 +615,13 @@ export const AnswerFoot: React.FC<{
             </React.Fragment>
           ))}
         </>
+      ) : null}
+
+      {handedBack ? (
+        <div className="afoot-handed" data-testid="turn-handed-back" role="note">
+          <CornerDownRight className="afoot-handed-ic" aria-hidden="true" />
+          <span className="afoot-handed-t">{handedBack}</span>
+        </div>
       ) : null}
 
       {hasSheet ? (
