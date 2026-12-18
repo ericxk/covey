@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, '..');
+
+function makeItem(id, opts = {}) {
+  return {
+    id,
+    question: opts.question ?? `问题 ${id}？`,
+    options: opts.options ?? [
+      { label: '方案 A（推荐）', description: '不选会变慢' },
+      { label: '方案 B' },
+    ],
+    multiple: opts.multiple ?? false,
+    ...(opts.must_owner !== undefined ? { must_owner: opts.must_owner } : {}),
+  };
+}
+
+function makeQuestion(items, token = 'tok1234567890abc') {
+  return {
+    token,
+    topic_key: 't1',
+    turn_key: 't1:2',
+    questions: items,
+    state: 'open',
+    answer: null,
+  };
+}
+
+test('questionHotkeyAction：1-9 选选项、Enter 下一题或提交、Esc 跳过当前题', async () => {
+  const F = await import(resolve(root, 'client/src/cv/questionForm.ts'));
+  const baseKey = { shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, isComposing: false, keyCode: 0 };
+  const baseState = {
+    active: true,
+    editable: false,
+    modalOpen: false,
+    noteFocused: false,
+    interactiveFocused: false,
+    totalQ: 3,
+    stepIdx: 0,
+    showAll: false,
+    currentOptionCount: 3,
+    currentSkipped: false,
+  };
+
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: '1' }, baseState), { kind: 'pick', optionIndex: 0 });
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: '3' }, baseState), { kind: 'pick', optionIndex: 2 });
+  assert.equal(F.questionHotkeyAction({ ...baseKey, key: '4' }, baseState), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, key: '0' }, baseState), null);
+
+  // Enter：逐题非末题切下一题，末题/单题/展开全部提交
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: 'Enter' }, baseState), { kind: 'next' });
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: 'Enter' }, { ...baseState, stepIdx: 2 }), { kind: 'submit' });
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: 'Enter' }, { ...baseState, showAll: true }), { kind: 'submit' });
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: 'Enter' }, { ...baseState, totalQ: 1 }), { kind: 'submit' });
+
+  // Esc：多题未跳过非末题跳过并步进；已跳过或末题/单题不越界
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: 'Escape' }, baseState), { kind: 'skip', advance: true });
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: 'Escape' }, { ...baseState, currentSkipped: true }), { kind: 'skip', advance: false });
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: 'Escape' }, { ...baseState, stepIdx: 2 }), { kind: 'skip', advance: false });
+  assert.deepEqual(F.questionHotkeyAction({ ...baseKey, key: 'Escape' }, { ...baseState, totalQ: 1 }), { kind: 'skip', advance: false });
+});
+
+test('questionHotkeyAction：输入框、IME、修饰键、弹窗、笔记栏焦点与普通按钮严格拦截', async () => {
+  const F = await import(resolve(root, 'client/src/cv/questionForm.ts'));
+  const baseKey = { key: '1', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, isComposing: false, keyCode: 0 };
+  const baseState = {
+    active: true,
+    editable: false,
+    modalOpen: false,
+    noteFocused: false,
+    interactiveFocused: false,
+    totalQ: 2,
+    stepIdx: 0,
+    showAll: false,
+    currentOptionCount: 2,
+    currentSkipped: false,
+  };
+
+  assert.equal(F.questionHotkeyAction(baseKey, { ...baseState, active: false }), null);
+  assert.equal(F.questionHotkeyAction(baseKey, { ...baseState, editable: true }), null);
+  assert.equal(F.questionHotkeyAction(baseKey, { ...baseState, modalOpen: true }), null);
+  assert.equal(F.questionHotkeyAction(baseKey, { ...baseState, noteFocused: true }), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, key: 'Escape' }, { ...baseState, noteFocused: true }), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, key: 'Enter' }, { ...baseState, interactiveFocused: true }), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, isComposing: true }, baseState), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, keyCode: 229 }, baseState), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, metaKey: true }, baseState), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, ctrlKey: true }, baseState), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, altKey: true }, baseState), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, shiftKey: true }, baseState), null);
+  assert.equal(F.questionHotkeyAction({ ...baseKey, defaultPrevented: true }, baseState), null);
+});
+
+test('其余按推荐提交：保留已答题目、严格排除 must_owner 与旧版未标安全题', async () => {
+  const F = await import(resolve(root, 'client/src/cv/questionForm.ts'));
+  const q1 = makeItem('q1', { must_owner: false });
+  const q2 = makeItem('q2', {
+    must_owner: false,
+    multiple: true,
+    options: [{ label: '指标（推荐）' }, { label: '日志（推荐）' }, { label: '明细' }],
+  });
+  const qHigh = makeItem('q3', { must_owner: true, question: '是否立即部署上线？' });
+  const qLegacy = makeItem('q4'); // 旧后端未推 must_owner
+
+  const empty = () => F.NONE_CHOICE;
+
+  // 全安全多题：未答 2 题全部按推荐填入
+  const safeQ = makeQuestion([q1, q2]);
+  assert.deepEqual(F.remainingRecommendState([q1, q2], empty), { eligible: true, count: 2, blockedByMustOwner: false });
+  const payloadAll = F.buildRestRecommendedPayload(safeQ, empty, '请加快处理');
+  assert.deepEqual(payloadAll, {
+    token: safeQ.token,
+    answers: { q1: '方案 A（推荐）', q2: ['指标（推荐）', '日志（推荐）'] },
+    note: '请加快处理',
+  });
+
+  // 已手选第 1 题选方案 B，其余按推荐填第 2 题
+  const pickedFirst = (q) => (q.id === 'q1' ? { ...F.NONE_CHOICE, picked: ['方案 B'] } : F.NONE_CHOICE);
+  assert.deepEqual(F.remainingRecommendState([q1, q2], pickedFirst), { eligible: true, count: 1, blockedByMustOwner: false });
+  const payloadRest = F.buildRestRecommendedPayload(safeQ, pickedFirst, '');
+  assert.deepEqual(payloadRest, {
+    token: safeQ.token,
+    answers: { q1: '方案 B', q2: ['指标（推荐）', '日志（推荐）'] },
+    note: '',
+  });
+
+  // 含未答的一档高危 / owner_asked（must_owner: true）：严格拒绝
+  const mixedQ = makeQuestion([q1, qHigh]);
+  assert.deepEqual(F.remainingRecommendState([q1, qHigh], empty), { eligible: false, count: 2, blockedByMustOwner: true });
+  assert.equal(F.buildRestRecommendedPayload(mixedQ, empty, ''), null);
+
+  // 用户亲自答完高危题后，剩余安全题可按推荐提交且保留高危题手选答案
+  const answeredHigh = (q) => (q.id === 'q3' ? { ...F.NONE_CHOICE, picked: ['方案 B'] } : F.NONE_CHOICE);
+  assert.deepEqual(F.remainingRecommendState([q1, qHigh], answeredHigh), { eligible: true, count: 1, blockedByMustOwner: false });
+  assert.deepEqual(F.buildRestRecommendedPayload(mixedQ, answeredHigh, ''), {
+    token: mixedQ.token,
+    answers: { q1: '方案 A（推荐）', q3: '方案 B' },
+    note: '',
+  });
+
+  // 旧版后端未下发 must_owner：保守拦截
+  const legacyQ = makeQuestion([q1, qLegacy]);
+  assert.equal(F.remainingRecommendState([q1, qLegacy], empty).eligible, false);
+  assert.equal(F.buildRestRecommendedPayload(legacyQ, empty, ''), null);
+
+  // 全部已答完或单题：不显示“其余按推荐提交”
+  const answeredBoth = (q) => ({ ...F.NONE_CHOICE, picked: [q.options[0].label] });
+  assert.equal(F.remainingRecommendState([q1, q2], answeredBoth).eligible, false);
+  assert.equal(F.remainingRecommendState([q1], empty).eligible, false);
+});
+
+test('Ctrl/Cmd+Shift+J 与 owner_ledger waiting_keys 顺序跳转', async () => {
+  const P = await import(resolve(root, 'client/src/cv/projectData.ts'));
+  const S = await import(resolve(root, 'server/modules/workbench/workbench.shapes.ts'));
+
+  // asksOf 透传去重 waiting_keys
+  assert.deepEqual(
+    S.asksOf({ waiting: 2, stopped: 0, stuck: 0, waiting_keys: ['t2', ' ', 't1', 't2'] }),
+    { waiting: 2, stopped: 0, stuck: 0, waiting_keys: ['t2', 't1'] },
+  );
+  assert.deepEqual(S.asksOf({ waiting: 1, stopped: 0, stuck: 0 }), { waiting: 1, stopped: 0, stuck: 0 });
+
+  const makeTopic = (key, number, updatedAt) => ({
+    key,
+    number,
+    kind: 'topic',
+    title: `话题 ${number}`,
+    status: 'waiting',
+    updated_at: updatedAt,
+    board: 'waiting',
+  });
+  const snap = {
+    topics: [makeTopic('t1', 1, 100), makeTopic('t2', 2, 200), makeTopic('t3', 3, 300)],
+    projects: [],
+    questions: [
+      { token: 'a', topic_key: 't1', turn_key: 't1:1', questions: [], state: 'open', answer: null },
+      { token: 'b', topic_key: 't2', turn_key: 't2:1', questions: [], state: 'open', answer: null },
+      { token: 'c', topic_key: 't3', turn_key: 't3:1', questions: [], state: 'open', answer: null },
+    ],
+    // owner_ledger 顺序为 t3 -> ghost -> t1，t2 补在末尾
+    asks: { waiting: 3, stopped: 0, stuck: 0, waiting_keys: ['t3', 'ghost-deleted', 't1'] },
+  };
+  assert.deepEqual(
+    P.orderedWaitingTopics(snap, 1000).map((t) => t.key),
+    ['t3', 't1', 't2'],
+  );
+
+  // 不在等待队列中：跳第 1 个（t3）
+  assert.equal(P.nextWaitingTopic(snap, 1000, { currentTopicKey: '' }).topic?.key, 't3');
+  // 循环跳转：t3 -> t1 -> t2 -> t3
+  assert.equal(P.nextWaitingTopic(snap, 1000, { currentTopicKey: 't3' }).topic?.key, 't1');
+  assert.equal(P.nextWaitingTopic(snap, 1000, { currentTopicKey: 't1' }).topic?.key, 't2');
+  assert.equal(P.nextWaitingTopic(snap, 1000, { currentTopicKey: 't2' }).topic?.key, 't3');
+  // 跳过刚刚在途提交答题的 t1
+  assert.equal(
+    P.nextWaitingTopic(snap, 1000, { currentTopicKey: 't3', pendingTopicKeys: new Set(['t1']) }).topic?.key,
+    't2',
+  );
+  // 仅剩当前话题：返回 stay；空列表：返回 empty
+  const singleSnap = { ...snap, topics: [snap.topics[0]], questions: [snap.questions[0]], asks: { waiting: 1, stopped: 0, stuck: 0, waiting_keys: ['t1'] } };
+  assert.equal(P.nextWaitingTopic(singleSnap, 1000, { currentTopicKey: 't1' }).kind, 'stay');
+  assert.equal(P.nextWaitingTopic({ topics: [], projects: [], questions: [] }, 1000).kind, 'empty');
+
+  // 快捷键匹配
+  assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false }), true);
+  assert.equal(P.isJumpNextWaitingShortcut({ key: 'j', code: 'KeyJ', metaKey: false, ctrlKey: true, shiftKey: true, altKey: false }), true);
+  assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: true, shiftKey: true, altKey: false }), false);
+  assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: false, shiftKey: false, altKey: false }), false);
+  assert.equal(P.isJumpNextWaitingShortcut({ key: 'J', code: 'KeyJ', metaKey: true, ctrlKey: false, shiftKey: true, altKey: false, isComposing: true }), false);
+});
+
+test('UI 守卫：按钮文字包在 span 内、手机端不出快捷键提示、Esc 守卫笔记栏且 CSS 合规', () => {
+  const qSrc = readFileSync(resolve(root, 'client/src/cv/Question.tsx'), 'utf8');
+  const shellSrc = readFileSync(resolve(root, 'client/src/cv/Shell.tsx'), 'utf8');
+  const cssSrc = readFileSync(resolve(root, 'client/src/cv/chat-v4.css'), 'utf8');
+
+  assert.match(qSrc, /data-testid="question-rest-recommended"[\s\S]*?<span>其余按推荐提交<\/span>/u);
+  assert.match(qSrc, /desktop && !readonly \? \(\s*<div className="q-hotkey-hint"/u);
+  assert.doesNotMatch(qSrc, /<kbd>/u);
+  assert.match(qSrc, /closest\('\.gnr-rail, \.note-msheet'\)/u);
+  assert.match(qSrc, /\[data-note-mode="overlay"\]/u);
+  assert.match(shellSrc, /isJumpNextWaitingShortcut/u);
+  assert.match(shellSrc, /nextWaitingTopic/u);
+  const hotkeyBlock = cssSrc.match(/\.cv \.q-hotkey-hint\s*\{[^}]*\}/u);
+  assert.ok(hotkeyBlock, 'chat-v4.css 应定义 .cv .q-hotkey-hint');
+  assert.doesNotMatch(hotkeyBlock[0], /#[0-9a-fA-F]{3,8}/u);
+});

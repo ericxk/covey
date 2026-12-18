@@ -84,6 +84,88 @@ export const canStop = (p: Pick<SnapshotProject, 'status'>): boolean => selectPr
 /** 停住了的话题（看板、侧栏、专项一览都按它画红点） */
 export const stoppedSet = (a: Asks): Set<string> => new Set<string>(a.stopped.map((t: SnapshotTopic) => t.key));
 
+/**
+ * 按 owner_ledger 顺序（snap.asks.waiting_keys）重排当前网页快照里真实可见的「等你」话题列表：
+ * - 优先按后端 owner_ledger 推送顺序排列，未在其中的可见等你话题按原有 asks().waiting 顺序接后；
+ * - 绝不返回快照里不存在或已关闭的话题；
+ * - 过滤掉本页刚发出答题仍在途的 topic（pendingTopicKeys），避免刚答完又跳回原题。
+ */
+export function orderedWaitingTopics(
+  snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'questions' | 'asks'>,
+  now: number,
+  tidy?: Pick<TidyData, 'proposals'> | null,
+  pendingTopicKeys?: ReadonlySet<string>,
+): SnapshotTopic[] {
+  const visible: SnapshotTopic[] = asks(snap, now, tidy).waiting;
+  if (!visible.length) return [];
+  const byKey = new Map<string, SnapshotTopic>(visible.map((t: SnapshotTopic) => [t.key, t]));
+  const ordered: SnapshotTopic[] = [];
+  const seen = new Set<string>();
+  for (const key of snap.asks?.waiting_keys ?? []) {
+    const hit: SnapshotTopic | undefined = byKey.get(key);
+    if (hit && !seen.has(key)) {
+      seen.add(key);
+      ordered.push(hit);
+    }
+  }
+  for (const t of visible) {
+    if (!seen.has(t.key)) {
+      seen.add(t.key);
+      ordered.push(t);
+    }
+  }
+  if (!pendingTopicKeys?.size) return ordered;
+  const active: SnapshotTopic[] = ordered.filter((t: SnapshotTopic) => !pendingTopicKeys.has(t.key));
+  return active;
+}
+
+export type NextWaitingResult =
+  | { kind: 'jump'; topic: SnapshotTopic; total: number }
+  | { kind: 'stay'; topic: SnapshotTopic; total: number }
+  | { kind: 'empty'; total: 0 };
+
+/** 计算 Ctrl/⌘+Shift+J 下一个要跳转的等你话题（循环切下一个，不在队列中时跳第一个） */
+export function nextWaitingTopic(
+  snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'questions' | 'asks'>,
+  now: number,
+  opts: { currentTopicKey?: string; tidy?: Pick<TidyData, 'proposals'> | null; pendingTopicKeys?: ReadonlySet<string> } = {},
+): NextWaitingResult {
+  const list: SnapshotTopic[] = orderedWaitingTopics(snap, now, opts.tidy, opts.pendingTopicKeys);
+  if (!list.length) return { kind: 'empty', total: 0 };
+  const currentKey: string = (opts.currentTopicKey ?? '').trim();
+  const idx: number = currentKey ? list.findIndex((t: SnapshotTopic) => t.key === currentKey) : -1;
+  if (idx < 0) {
+    return { kind: 'jump', topic: list[0], total: list.length };
+  }
+  if (list.length === 1) {
+    return { kind: 'stay', topic: list[0], total: 1 };
+  }
+  return { kind: 'jump', topic: list[(idx + 1) % list.length], total: list.length };
+}
+
+/** 判断按键是否为全局「跳下一个等你话题」快捷键 Ctrl/⌘+Shift+J（保持纯数据模块零 React 依赖） */
+export function isJumpNextWaitingShortcut(
+  e: {
+    key: string;
+    code?: string;
+    ctrlKey: boolean;
+    metaKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
+    isComposing?: boolean;
+    keyCode?: number;
+    defaultPrevented?: boolean;
+  },
+  composing = false,
+): boolean {
+  if (e.defaultPrevented || composing || e.isComposing) return false;
+  const primaryMod: boolean = (e.metaKey || e.ctrlKey) && !(e.metaKey && e.ctrlKey);
+  if (!primaryMod || !e.shiftKey || e.altKey) return false;
+  const hasCode: boolean = typeof e.code === 'string' && e.code.length > 0;
+  if (e.keyCode === 229 && !hasCode) return false;
+  return e.key.toLowerCase() === 'j' || e.code === 'KeyJ';
+}
+
 export function leadOf(snap: SnapshotResponse, p: SnapshotProject): SnapshotTopic | undefined {
   return (
     snap.topics.find((t: SnapshotTopic) => t.kind === 'lead' && t.key === p.lead_topic_key) ??

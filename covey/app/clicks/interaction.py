@@ -20,14 +20,14 @@ from covey.core.turn_words import retry_hint
 from covey.core.jobs import job_key, quick_held, upsert_job_record
 from covey.core.locks import card_lock
 from covey.core.message_ref import is_feishu_message_id
-from covey.cards.question_cards import (ASK_KIND, DELEGATE_KIND, DRAFT, FORM_FIELDS, HOLD_AUTO_KIND, PICK, RESTORE_KIND,
-                                        SET_ASIDE_KIND, SET_ASIDE_SETTLED, SKIP_ALL_KIND, folded, folded_refusal,
-                                        question_feedback_card)
+from covey.cards.question_cards import (ASK_KIND, DELEGATE_KIND, DRAFT, FORM_FIELDS, HOLD_AUTO_KIND, PICK,
+                                        RECOMMEND_ALL_KIND, RESTORE_KIND, SET_ASIDE_KIND, SET_ASIDE_SETTLED,
+                                        SKIP_ALL_KIND, folded, folded_refusal, question_feedback_card)
 from covey.app.card_lanes import after_ack
 from covey.app.questions import provenance
 from covey.app.steer import source_watch
 from covey.app.answers import (ATTACHMENTS, CARD, MESSAGE, AnswerBy, AnswerIncomplete, delegate_fields, picked_fields,
-                               skip_all_fields, with_note)
+                               recommend_all_fields, skip_all_fields, with_note)
 from covey.core import butler as butler_contract
 from covey.core import turn_source
 from covey.core.turn_source import PARTY_OWNER
@@ -603,6 +603,8 @@ class Interaction:
                 self.show_folded(ctx, chat, event, token, mid)
         elif kind == DELEGATE_KIND:
             self.delegate_question(ctx, chat, event, token, fields, mid)
+        elif kind == RECOMMEND_ALL_KIND:
+            self.recommend_all_question(ctx, chat, event, token, fields, mid)
         elif kind in (SKIP_ALL_KIND, ASK_KIND):  # A card sent before T631: its 补充说明 alone, as 提交回答 sends it.
             self.skip_all(ctx, chat, event, token, fields, mid)
         elif kind == SET_ASIDE_KIND:
@@ -630,6 +632,26 @@ class Interaction:
                                          by=self.answerer(event.get("operator_id"), CARD))
             return
         answer = delegate_fields(record, fields)
+        try:
+            self.questions.submit_answer(ctx, chat, token, answer, mid,
+                                         by=self.answerer(event.get("operator_id"), CARD))
+        except QuestionFolded:
+            self.show_folded(ctx, chat, event, token, mid)
+
+    def recommend_all_question(self, ctx, chat, event, token, fields, mid):
+        """Submit all recommended choices on a multi-question card after strictly excluding tier-1 high-risk and
+        ``owner_asked`` questions."""
+        record = scoped_question(ctx, chat, token)
+        if folded(record):
+            self.show_folded(ctx, chat, event, token, mid)
+            return
+        if record.get("status") != "pending":
+            if not (record.get("status") == "submitting" and token in self.questions.answering):
+                self.questions.paint_later(ctx, question_path(ctx, token))
+            self.questions.submit_answer(ctx, chat, token, fields, mid,
+                                         by=self.answerer(event.get("operator_id"), CARD))
+            return
+        answer = recommend_all_fields(record, fields)
         try:
             self.questions.submit_answer(ctx, chat, token, answer, mid,
                                          by=self.answerer(event.get("operator_id"), CARD))

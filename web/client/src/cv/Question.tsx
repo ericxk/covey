@@ -21,10 +21,15 @@ import { clearDraftAttachments, useAttachments } from './attachments';
 import { useComposerFiles } from './ComposerFiles';
 import { QuestionEditor, QuestionMoreMenu } from './QuestionInput';
 import { Sheet } from './m/Sheet';
+import { usePaneActive } from '@client/src/lib/keepAlive';
+import { usePaneFocused } from './PaneContext';
+import { isQuickSwitchOpen } from './QuickSwitch';
+import { isEditableElement, isInModalOverlay } from './workTabs';
 import {
   NONE_CHOICE,
   buildAnswerSubmitPayload,
   buildDelegatePayload,
+  buildRestRecommendedPayload,
   buildSkipAllPayload,
   canSubmitSkipAll,
   formatAnswerWaitLine,
@@ -34,6 +39,8 @@ import {
   isQuestionItemAnswered,
   nextWriteOwnState,
   questionAttKey,
+  questionHotkeyAction,
+  remainingRecommendState,
   type AnswerMedia,
   type QuestionChoice,
 } from './questionForm';
@@ -145,6 +152,8 @@ export interface QuestionForm {
   /** 还没处理的题数（多题时） */
   missing: number;
   submit: (text?: string, media?: AnswerMedia) => void;
+  /** 多题场景下，保留已答题目，其余非高危且带推荐项的未答题按推荐填入并提交 */
+  submitRestRecommended: (text?: string, media?: AnswerMedia) => void;
   /** 跳过全部题目，只发补充说明或附件 */
   submitSkipAll: (text?: string, media?: AnswerMedia) => void;
   /** 常规低风险单题一键「交给你定」 */
@@ -305,6 +314,13 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
       const payload = buildAnswerSubmitPayload(question, choice, noteText, media);
       fire(() => ans.sendPayload(payload));
     },
+    submitRestRecommended: (text?: string, media?: AnswerMedia): void => {
+      const noteText: string = text ?? cur.note;
+      if (!question || !items.length) return;
+      const payload = buildRestRecommendedPayload(question, choice, noteText, media);
+      if (!payload) return;
+      fire(() => ans.sendPayload(payload));
+    },
     submitSkipAll: (text?: string, media?: AnswerMedia): void => {
       const noteText: string = text ?? cur.note;
       if (!question || !items.length) return;
@@ -397,6 +413,8 @@ export const QuestionPanel: React.FC<{
   onExpanded,
 }) => {
   const desktop: boolean = useIsDesktop();
+  const paneFocused: boolean = usePaneFocused();
+  const paneActive: boolean = usePaneActive();
   const holdMut = useSendOutbox();
   const [folded, setFolded] = useState<boolean>(false);
   const [peekToken, setPeekToken] = useState<string>('');
@@ -477,6 +495,76 @@ export const QuestionPanel: React.FC<{
     rawSettingsCfg && typeof rawSettingsCfg === 'object' && typeof (rawSettingsCfg as SettingsError).error !== 'string'
       ? (rawSettingsCfg as SettingsConfigPage)
       : null;
+  const hotkeyRef = useRef<{
+    active: boolean;
+    totalQ: number;
+    stepIdx: number;
+    showAll: boolean;
+    curQ: QuestionItem | null;
+    curSkipped: boolean;
+    pickOption: (q: QuestionItem, qi: number, o: QuestionOption) => void;
+    setStep: (next: number) => void;
+    doSubmit: () => void;
+    skipCurrent: (q: QuestionItem, advance: boolean) => void;
+  }>({
+    active: false,
+    totalQ: 0,
+    stepIdx: 0,
+    showAll: false,
+    curQ: null,
+    curSkipped: false,
+    pickOption: () => undefined,
+    setStep: () => undefined,
+    doSubmit: () => undefined,
+    skipCurrent: () => undefined,
+  });
+  useEffect(() => {
+    const isInNote = (target: EventTarget | null): boolean =>
+      target instanceof Element && Boolean(target.closest('.gnr-rail, .note-msheet'));
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const cur = hotkeyRef.current;
+      if (!cur.active || !cur.curQ) return;
+      const activeEl: Element | null = typeof document !== 'undefined' ? document.activeElement : null;
+      const editable: boolean = isEditableElement(e.target) || isEditableElement(activeEl);
+      const modalOpen: boolean =
+        isQuickSwitchOpen()
+        || isInModalOverlay(e.target, document)
+        || isInModalOverlay(activeEl, document)
+        || Boolean(document.querySelector('[data-note-mode="overlay"]'));
+      const noteFocused: boolean = isInNote(e.target) || isInNote(activeEl);
+      const interactiveFocused: boolean = Boolean(
+        activeEl
+        && activeEl.closest('a[href], button, [role="button"], [role="link"], [role="menuitem"], [role="tab"], [role="switch"], [role="checkbox"], [role="radio"]')
+        && !activeEl.closest('.qc .opt, .qc .q-step-tab'),
+      );
+      const action = questionHotkeyAction(e, {
+        active: cur.active,
+        editable,
+        modalOpen,
+        noteFocused,
+        interactiveFocused,
+        totalQ: cur.totalQ,
+        stepIdx: cur.stepIdx,
+        showAll: cur.showAll,
+        currentOptionCount: cur.curQ.options.length,
+        currentSkipped: cur.curSkipped,
+      });
+      if (!action) return;
+      e.preventDefault();
+      if (action.kind === 'pick') {
+        const option: QuestionOption | undefined = cur.curQ.options[action.optionIndex];
+        if (option) cur.pickOption(cur.curQ, cur.stepIdx, option);
+      } else if (action.kind === 'next') {
+        cur.setStep(cur.stepIdx + 1);
+      } else if (action.kind === 'submit') {
+        cur.doSubmit();
+      } else if (action.kind === 'skip') {
+        cur.skipCurrent(cur.curQ, action.advance);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   if (!question) return null;
   if (question.state !== 'open') {
     if (isAutoSettledQuestion(question)) return <AutoSettledPanel question={question} />;
@@ -497,6 +585,7 @@ export const QuestionPanel: React.FC<{
   const failedAttCount: number = attachEnabled ? att.items.filter((a) => a.phase === 'failed').length : 0;
   const attsReady: boolean = !attachEnabled || att.ready;
   const can: boolean = form.complete(form.note, { hasMedia, attsReady }) && !locked;
+  const restRec = remainingRecommendState(question.questions, form.choice);
   const noteOpen: boolean = Boolean((activeToken && noteOpenToken === activeToken) || form.note.length > 0);
   const singleQ: QuestionItem | null = form.single ? (question.questions[0] ?? null) : null;
   const singleChoice: Choice | null = singleQ ? form.choice(singleQ) : null;
@@ -546,6 +635,58 @@ export const QuestionPanel: React.FC<{
     if (attachEnabled) att.clear();
     onSubmitted?.();
   };
+  const doSubmitRestRecommended = (): void => {
+    if (locked || !restRec.eligible) return;
+    if (!attsReady) {
+      toast.message(failedAttCount > 0 ? '有附件没传上，重传或删掉后再提交' : '附件还在上传，传完就能提交');
+      return;
+    }
+    form.submitRestRecommended(form.note, media);
+    if (attachEnabled) att.clear();
+    onSubmitted?.();
+  };
+  const setStep = (next: number): void => {
+    clearAdvanceTimer();
+    setStepState({ token: activeToken, index: Math.max(0, Math.min(next, totalQ - 1)), showAll: false });
+  };
+  const pickOption = (q: QuestionItem, qi: number, o: QuestionOption): void => {
+    const on: boolean = form.choice(q).picked.includes(o.label);
+    form.pick(q, o);
+    if (form.single) return;
+    if (showAll) {
+      setStepState({ token: activeToken, index: qi, showAll: true });
+      return;
+    }
+    // 手机端关闭 180ms 自动跳题，防止误触跳走丢失上下文；桌面保留自动步进
+    if (desktop && !q.multiple && !on && multiQ && !showAll && qi < totalQ - 1) {
+      clearAdvanceTimer();
+      advanceTimerRef.current = window.setTimeout(() => {
+        advanceTimerRef.current = null;
+        setStepState((cur) => (
+          (cur.token === activeToken || cur.token === '') && !cur.showAll && cur.index === qi
+            ? { token: activeToken, index: qi + 1, showAll: false }
+            : cur
+        ));
+      }, 180);
+    }
+  };
+  const activeQuestionItem: QuestionItem | null = question.questions[stepIdx] ?? question.questions[0] ?? null;
+  hotkeyRef.current = {
+    active: Boolean(!locked && !readonly && !folded && !optimisticFold && !mobileMoreOpen && paneActive && paneFocused),
+    totalQ,
+    stepIdx,
+    showAll,
+    curQ: activeQuestionItem,
+    curSkipped: activeQuestionItem ? form.choice(activeQuestionItem).skip : false,
+    pickOption,
+    setStep,
+    doSubmit,
+    skipCurrent: (q: QuestionItem, advance: boolean): void => {
+      clearAdvanceTimer();
+      form.skipOne(q);
+      if (advance) setStep(stepIdx + 1);
+    },
+  };
 
   // 提交回答 / 不处理 / 停止后先乐观收起题面，避免大卡片一直锁在眼前；回执拒绝时 form.locked 自动解开并重展开原题
   if (optimisticFold) {
@@ -585,10 +726,6 @@ export const QuestionPanel: React.FC<{
       </button>
     );
   }
-  const setStep = (next: number): void => {
-    clearAdvanceTimer();
-    setStepState({ token: activeToken, index: Math.max(0, Math.min(next, totalQ - 1)), showAll: false });
-  };
   const toggleShowAll = (): void => {
     clearAdvanceTimer();
     setStepState({ token: activeToken, index: stepIdx, showAll: !showAll });
@@ -626,7 +763,7 @@ export const QuestionPanel: React.FC<{
         testId={form.single ? 'question-single-editor' : `question-item-editor-${qi}`}
       />
     ) : null;
-    const showLesserRow: boolean = !free(q) || !form.single;
+    const showLesserRow: boolean = !free(q) || !form.single || c.skip;
     return (
       <div key={q.id} className="q-item" data-missing={flag ? '1' : undefined}>
         {q.header && (!multiQ || showAll) ? <div className="mini-note">{q.header}</div> : null}
@@ -672,22 +809,7 @@ export const QuestionPanel: React.FC<{
                   disabled={locked}
                   aria-pressed={on}
                   className={`opt${on ? ' sel' : ''}`}
-                  onClick={() => {
-                    form.pick(q, o);
-                    if (form.single) return;
-                    // 手机端关闭 180ms 自动跳题，防止误触跳走丢失上下文；桌面保留自动步进
-                    if (desktop && !q.multiple && !on && multiQ && !showAll && qi < totalQ - 1) {
-                      clearAdvanceTimer();
-                      advanceTimerRef.current = window.setTimeout(() => {
-                        advanceTimerRef.current = null;
-                        setStepState((cur) => (
-                          (cur.token === activeToken || cur.token === '') && !cur.showAll && cur.index === qi
-                            ? { token: activeToken, index: qi + 1, showAll: false }
-                            : cur
-                        ));
-                      }, 180);
-                    }
-                  }}
+                  onClick={() => pickOption(q, qi, o)}
                 >
                   <span className="n">{i + 1}</span>
                   <span className="q-opt-body">
@@ -730,6 +852,17 @@ export const QuestionPanel: React.FC<{
                 }}
               />
             )}
+            {form.single && c.skip ? (
+              <Lesser
+                on
+                label={SKIP_LABEL}
+                disabled={locked}
+                onClick={() => {
+                  clearAdvanceTimer();
+                  form.skipOne(q);
+                }}
+              />
+            ) : null}
           </div>
         ) : null}
         {free(q) ? null : answerBox}
@@ -1021,6 +1154,18 @@ export const QuestionPanel: React.FC<{
         </button>
         {desktop ? (
           <>
+            {!form.single && !readonly && restRec.eligible ? (
+              <button
+                type="button"
+                className="btn"
+                disabled={locked || !attsReady}
+                data-testid="question-rest-recommended"
+                title={`将剩余 ${restRec.count} 题按推荐项填入并提交`}
+                onClick={doSubmitRestRecommended}
+              >
+                <span>其余按推荐提交</span>
+              </button>
+            ) : null}
             {canDelegateQuestion(question) && !readonly ? (
               <button
                 type="button"
@@ -1076,6 +1221,13 @@ export const QuestionPanel: React.FC<{
           </button>
         ) : null}
       </div>
+      {desktop && !readonly ? (
+        <div className="q-hotkey-hint" data-testid="question-hotkey-hint">
+          {activeQuestionItem && activeQuestionItem.options.length > 0 ? '1–9 选选项 · ' : ''}
+          {multiQ ? 'Enter 下一题或提交' : 'Enter 提交'}
+          {' · Esc 跳过此题'}
+        </div>
+      ) : null}
       {!desktop && !readonly ? (
         <Sheet
           open={mobileMoreOpen}
@@ -1114,6 +1266,24 @@ export const QuestionPanel: React.FC<{
             </div>
           ) : (
             <div className="tm-list" data-testid="question-more-sheet-list">
+              {!form.single && restRec.eligible ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  disabled={locked || !attsReady}
+                  data-testid="question-rest-recommended"
+                  onClick={() => {
+                    setMobileMoreOpen(false);
+                    doSubmitRestRecommended();
+                  }}
+                >
+                  <Sparkles aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>其余按推荐提交</span>
+                    <span className="tm-item-sub">将剩余 {restRec.count} 题按推荐项填入并提交</span>
+                  </span>
+                </button>
+              ) : null}
               {canDelegateQuestion(question) ? (
                 <button
                   type="button"

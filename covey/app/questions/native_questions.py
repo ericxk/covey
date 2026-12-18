@@ -126,7 +126,9 @@ class NativeQuestions:
         Only on a Harness that takes a refusal back in the same turn (app/questions/question_dedup.py in_turn); never the
         butler's or a lead's. Never raises."""
         try:
-            if (not question_dedup.in_turn(self.harness, rpc) or is_lead(job.topic_id, job.chat_id)
+            if (not question_dedup.in_turn(self.harness, rpc)
+                    or not getattr(rpc, "reject_question_carries_reason", True)
+                    or is_lead(job.topic_id, job.chat_id)
                     or traits(job.topic_id, job.chat_id).own_turn):
                 return False
             # The job's record too: a Bridge that restarted while the turn went on has a job without it.

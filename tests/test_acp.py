@@ -909,6 +909,108 @@ class NegotiationTests(AcpCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 acp_control.form_questions(bad)
 
+    def test_form_default_maps_to_recommended_option_and_submits_raw_schema_value(self):
+        long_title = "选项标题很长" * 20
+        params = {
+            "mode": "form",
+            "message": "请选择配置",
+            "requestedSchema": {
+                "type": "object",
+                "required": ["engine", "mode", "confirm", "tags"],
+                "properties": {
+                    "engine": {
+                        "type": "string",
+                        "title": "引擎",
+                        "enum": ["sqlite", "postgres"],
+                        "enumNames": ["SQLite", "PostgreSQL"],
+                        "default": "postgres",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "title": "模式",
+                        "oneOf": [
+                            {"const": "fast", "title": "快速", "description": "跳过全量扫描"},
+                            {"const": "safe", "title": long_title, "description": "不选可能漏掉边角用例"},
+                        ],
+                        "default": "safe",
+                    },
+                    "confirm": {
+                        "type": "boolean",
+                        "title": "继续吗",
+                        "default": False,
+                    },
+                    "tags": {
+                        "type": "array",
+                        "title": "附带项",
+                        "items": {
+                            "anyOf": [
+                                {"const": "a", "title": "指标"},
+                                {"const": "b", "title": "日志（推荐）"},
+                                {"const": "c", "title": "快照"},
+                            ]
+                        },
+                        "default": ["b", "c"],
+                    },
+                },
+            },
+        }
+        questions, fields = acp_control.form_questions(params)
+        # 单选 default 映射到首位并带“（推荐）”，超长标题截断后仍 <= 100 字
+        self.assertEqual([o["label"] for o in questions[0]["options"]], ["PostgreSQL（推荐）", "SQLite"])
+        self.assertEqual(questions[1]["options"][0]["description"], "不选可能漏掉边角用例")
+        self.assertTrue(questions[1]["options"][0]["label"].endswith("（推荐）"))
+        self.assertLessEqual(len(questions[1]["options"][0]["label"]), 100)
+        # boolean default=False 把“否（推荐）”放首位，回传布尔值 False
+        self.assertEqual([o["label"] for o in questions[2]["options"]], ["否（推荐）", "是"])
+        # 多选不重复叠加“（推荐）”，匹配项前置
+        self.assertEqual([o["label"] for o in questions[3]["options"]], ["日志（推荐）", "快照（推荐）", "指标"])
+        # 回传 ACP 时还原原始 schema value，绝不带回“（推荐）”
+        content = acp_control.form_content(fields, {
+            "0": {"answers": [questions[0]["options"][0]["label"]]},
+            "1": {"answers": [questions[1]["options"][0]["label"]]},
+            "2": {"answers": ["否（推荐）"]},
+            "3": {"answers": ["日志（推荐）", "快照（推荐）"]},
+        })
+        self.assertEqual(content, {"engine": "postgres", "mode": "safe", "confirm": False, "tags": ["b", "c"]})
+        # boolean 遇到整数 0/1 不误认成 bool default
+        bool_int_q, _ = acp_control.form_questions({
+            "mode": "form",
+            "message": "m",
+            "requestedSchema": {"type": "object", "properties": {"flag": {"type": "boolean", "default": 0}}},
+        })
+        self.assertEqual([o["label"] for o in bool_int_q[0]["options"]], ["是", "否"])
+
+    def test_acp_form_with_default_is_not_bounced_by_native_question_gate(self):
+        # JSON Schema enum 映射出推荐项但没有“不选代价”描述时，ACP 无法把退回理由带回给 agent，不能静默 decline。
+        from types import SimpleNamespace
+        from support import make_job, quiet
+        from support.world import harness_app
+
+        app = harness_app(bridge.ACP_SPEC, self.backend, bridge.AcpSessionStore())
+        quiet(app)
+        ctx = dataclasses.replace(self.ctx, topic_id="topic-acp-default")
+        job = make_job(job_id=21, message_id="om_acp_default", chat_id="oc_owner", topic_id=ctx.topic_id,
+                       user_text="帮我确认部署参数", fresh_session=True,
+                       harness_capabilities=self.backend.capabilities(ctx))
+        questions, fields = acp_control.form_questions({
+            "mode": "form",
+            "message": "选哪个输出格式？",
+            "requestedSchema": {"type": "object", "properties": {
+                "fmt": {"type": "string", "title": "输出格式", "enum": ["json", "yaml"], "default": "yaml"},
+            }},
+        })
+        conn = mock.Mock()
+        rpc = acp_control.AcpControl(conn, SimpleNamespace(run_id="r1", generation=1), lambda *_: None,
+                                     steering=False, label="acp")
+        rpc.ready = True
+        rpc.session_id = "s1"
+        req_id = rpc.ask(1, "form", questions, {"fields": fields})
+        data = {"request_id": req_id, "questions": questions, "isBlocking": True,
+                "live_question_proof": rpc.questions[req_id]["proof"]}
+        self.assertFalse(app.questions.native.sent_back(ctx, job, data, rpc))
+        conn.reply.assert_not_called()
+        self.assertIn(req_id, rpc.questions)
+
     def test_a_spent_quota_the_agent_says_in_words_is_quota_exhausted_with_its_reset(self):
         acp_agents.configure({"fake": fake(quota_notice=[r"^⚠ Individual quota reached\b", r"exhausted your quota"])})
         for scenario, hours in (("quota-reply", 2.5), ("quota-error", 1.0)):

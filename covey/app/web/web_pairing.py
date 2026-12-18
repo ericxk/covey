@@ -11,7 +11,8 @@ from bisect import bisect_left, bisect_right
 from covey.app.web import web_images, web_said
 from covey.app.web.web_said import NOT_ANSWERED  # turn.data answers' choice of a question the owner chose not to answer (data contract v4).
 from covey.app.answers import SKIPPED
-from covey.cards.question_cards import DELEGATE, DELEGATE_LABEL, SET_ASIDE, aside_offered, delegate_offered
+from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, SET_ASIDE, aside_offered, delegate_offered,
+                                        question_must_owner)
 from covey.core import board_read, night_auto_advance, triage, web_sync
 from covey.core.jobs import job_key, topic_job_records
 from covey.core.metrics import finite, timings_of
@@ -473,7 +474,8 @@ def question(row, topic, count, project="", number=0, records=(), rows=()):
                       "options": [{"label": str(o.get("label") or ""), "description": str(o.get("description") or "")}
                                   for o in each.get("options") or () if isinstance(o, dict)],
                       "multiple": bool(each.get("multiple")),
-                      "context": web_question_context(each)})
+                      "context": web_question_context(each),
+                      "must_owner": question_must_owner(each)})
     answers = row.get("answers") if isinstance(row.get("answers"), dict) else {}
     said = web_images.scrub("；".join("、".join(str(a) for a in (value.get("answers") if isinstance(value, dict) else [value]) or ())
                                       for value in answers.values()))

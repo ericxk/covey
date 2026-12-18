@@ -36,7 +36,10 @@ from covey.core import channel_ids, env as cenv, file_cache, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v107: 一键反馈，发件多 ``feedback_submit``（可带 topic_key，payload
+# The data contract this Covey speaks (docs/web.md 数据约定 v108: 问题卡提速与等你快捷跳转，问题条目多可选 ``must_owner``（一档高危、
+# 审批、``owner_asked`` 或敏感题为 true，网页只对 false 的题按推荐代填），设置条目 ``asks`` 多可选 ``waiting_keys``（按 ``owner_ledger``
+# 的等你顺序给话题键，供 Ctrl/⌘+Shift+J 跳转）和 ``waiting_keys_truncated``，两处都可选、旧网页忽略；
+# v107: 一键反馈，发件多 ``feedback_submit``（可带 topic_key，payload
 # ``{category, text, job_id?, files?, masked?}``，截图恰好是经 /api/uploads 传完、用户在标注里自己打过码的 PNG、JPEG 或 WebP，最多 3 张、
 # 每张 10 MB 内），回执 ``data`` 是 ``{feedback: FeedbackItem}``；设置条目多 ``feedback``（我的反馈：最近 50 条的状态和历史），只推给说了
 # v107 及以上的网页（``FEEDBACK_FROM``）；
@@ -123,7 +126,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 107
+CONTRACT_VERSION = 108
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's

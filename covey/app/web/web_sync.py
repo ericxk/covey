@@ -1919,6 +1919,10 @@ class WebSync:
         groups = getattr(collector, "group_asks", None)
         if groups is not None:  # Data contract v61: how many of them are the groups' (the page writes N（群里 M）).
             counts["groups"] = {key: groups[key] for key in ("waiting", "stopped", "stuck")}
+            group_waiting = groups.get("waiting_keys") if isinstance(groups.get("waiting_keys"), list) else []
+            if group_waiting or isinstance(counts.get("waiting_keys"), list):
+                base_waiting = counts.get("waiting_keys") if isinstance(counts.get("waiting_keys"), list) else []
+                counts["waiting_keys"] = list(dict.fromkeys([*base_waiting, *(str(k) for k in group_waiting if k)]))
         each = web_sync.item("settings", web_sync.ASKS_KEY, counts, ver=ver or self.ver_clock.next())
         name = (each["type"], each["key"])
         if self.sent.get(name) == each["rev"] or (self.asks_tried == each["rev"] and not full):

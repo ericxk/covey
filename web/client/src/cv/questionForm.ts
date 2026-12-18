@@ -1,5 +1,6 @@
-import type { QuestionItem, QuestionView, SayFile } from '@shared/api.interface';
+import type { QuestionItem, QuestionOption, QuestionView, SayFile } from '@shared/api.interface';
 import { opWords } from './opWords';
+import { isRecommended } from './recommended';
 
 /** 支持问题卡附件的最低后端数据约定版本 */
 export const ANSWER_FILES_CONTRACT = 100;
@@ -215,6 +216,112 @@ export function buildDelegatePayload(
     note: note.trim(),
     ...mediaPayloadFields(media),
   };
+}
+
+/**
+ * 返回一道题可用于“其余按推荐提交”的推荐选项：
+ * - 严格要求后端显式标出 must_owner === false（排除一档高危、审批元数据、owner_asked 及旧版未下发标记的后端）；
+ * - 单选必须恰好有 1 个推荐项；多选需至少有 1 个推荐项；自由回答题返回空。
+ */
+export function recommendedOptionsOf(q: QuestionItem): QuestionOption[] {
+  if (q.must_owner !== false || !q.options.length) return [];
+  const marked: QuestionOption[] = q.options.filter((o: QuestionOption) => isRecommended(o.label));
+  if (!marked.length) return [];
+  if (q.multiple) return marked;
+  return marked.length === 1 ? marked : [];
+}
+
+export interface RemainingRecommendState {
+  /** 多题且存在至少 1 道未答题，且全部未答题均非 must_owner 且有明确推荐项 */
+  eligible: boolean;
+  /** 将被按推荐自动填入的未答题数 */
+  count: number;
+  /** 是否因存在未答的一档高危 / owner_asked / 未标安全题而被阻止 */
+  blockedByMustOwner: boolean;
+}
+
+/** 计算多题卡「其余按推荐提交」资格与剩余题数 */
+export function remainingRecommendState(
+  items: readonly QuestionItem[],
+  choiceOf: (q: QuestionItem) => QuestionChoice,
+): RemainingRecommendState {
+  if (items.length <= 1) return { eligible: false, count: 0, blockedByMustOwner: false };
+  const unanswered: QuestionItem[] = items.filter((q: QuestionItem) => !isQuestionItemAnswered(q, choiceOf(q)));
+  if (!unanswered.length) return { eligible: false, count: 0, blockedByMustOwner: false };
+  const blockedByMustOwner: boolean = unanswered.some((q: QuestionItem) => q.must_owner !== false);
+  const eligible: boolean = !blockedByMustOwner && unanswered.every((q: QuestionItem) => recommendedOptionsOf(q).length > 0);
+  return { eligible, count: unanswered.length, blockedByMustOwner };
+}
+
+/** 构造多题卡「其余按推荐提交」的 outbox answer 载荷：保留已答题目，其余安全未答题按推荐项填入；不满足资格时返回 null */
+export function buildRestRecommendedPayload(
+  question: QuestionView,
+  choiceOf: (q: QuestionItem) => QuestionChoice,
+  note: string,
+  media?: AnswerMedia,
+): Record<string, unknown> | null {
+  const state: RemainingRecommendState = remainingRecommendState(question.questions, choiceOf);
+  if (!state.eligible) return null;
+  const filledChoice = (q: QuestionItem): QuestionChoice => {
+    const cur: QuestionChoice = choiceOf(q);
+    if (isQuestionItemAnswered(q, cur)) return cur;
+    const rec: QuestionOption[] = recommendedOptionsOf(q);
+    return { ...NONE_CHOICE, picked: rec.map((o: QuestionOption) => o.label) };
+  };
+  return buildAnswerSubmitPayload(question, filledChoice, note, media);
+}
+
+export interface QuestionHotkeyState {
+  active: boolean;
+  editable: boolean;
+  modalOpen: boolean;
+  noteFocused: boolean;
+  interactiveFocused: boolean;
+  totalQ: number;
+  stepIdx: number;
+  showAll: boolean;
+  currentOptionCount: number;
+  currentSkipped: boolean;
+}
+
+export type QuestionHotkeyAction =
+  | { kind: 'pick'; optionIndex: number }
+  | { kind: 'next' }
+  | { kind: 'submit' }
+  | { kind: 'skip'; advance: boolean };
+
+/**
+ * 网页问题卡无修饰键快捷键分发（焦点不在输入框/文本域、浮层/弹窗与笔记栏内时生效）：
+ * - 1~9：选中当前题对应选项；
+ * - Enter：多题逐题模式非末题切下一题，否则提交回答（焦点落在普通按钮/链接时不劫持）；
+ * - Esc：跳过当前题（多题逐题非末题自动切下一题，不关闭右侧笔记栏或手机笔记抽屉）。
+ */
+export function questionHotkeyAction(
+  e: QuestionEditorKeyEvent & { defaultPrevented?: boolean },
+  state: QuestionHotkeyState,
+): QuestionHotkeyAction | null {
+  if (!state.active || state.totalQ <= 0) return null;
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return null;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return null;
+  if (state.editable || state.modalOpen || state.noteFocused) return null;
+
+  if (e.key >= '1' && e.key <= '9') {
+    const optionIndex: number = Number(e.key) - 1;
+    if (optionIndex >= state.currentOptionCount) return null;
+    return { kind: 'pick', optionIndex };
+  }
+  if (e.key === 'Enter') {
+    if (state.interactiveFocused) return null;
+    if (state.totalQ > 1 && !state.showAll && state.stepIdx < state.totalQ - 1) {
+      return { kind: 'next' };
+    }
+    return { kind: 'submit' };
+  }
+  if (e.key === 'Escape') {
+    const canAdvance: boolean = state.totalQ > 1 && !state.showAll && state.stepIdx < state.totalQ - 1;
+    return { kind: 'skip', advance: canAdvance && !state.currentSkipped };
+  }
+  return null;
 }
 
 export interface QuestionEditorKeyEvent {

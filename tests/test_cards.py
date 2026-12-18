@@ -1411,6 +1411,7 @@ class CardActionTableTest(unittest.TestCase):
         # bridge_job_backup: 用备用模型接着做 switches the topic and queues the turn on the backup model (app/turns/worker_failover.py).
         self.assertEqual(BOT_ONLY - set(extensions.card_kinds()), {"bridge_job_retry", "bridge_fork", "bridge_compact", "bridge_steer_requeue",
                                     "bridge_note", "bridge_job_retry_cancel", "bridge_question_skip", "bridge_question_ask",
+                                    "bridge_question_recommend_all",
                                     "bridge_question_hold_auto", "bridge_question_stop_auto", "bridge_question_override_auto",
                                     "bridge_turn_export",
                                     "bridge_project_triage_fix", "bridge_project_triage_wrong", "bridge_revisit_hint",

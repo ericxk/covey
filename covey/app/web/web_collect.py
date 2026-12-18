@@ -1307,7 +1307,8 @@ class Collector:
         looked.look(state, chat, now, read, board=pins.laid())
         unseen = unseen_keys(looked.unseen, read.cells)
         asked = self.asked(state, chat, now, looked)
-        outside = self.outside_asking(state, chat) if asked is not None else 0
+        outside_keys = self.outside_waiting_keys(state, chat) if asked is not None else []
+        outside = len(outside_keys)
         # A project's result behind its question or work first: the thread's ``board`` says result, which thread the project's 有结果 is
         # (the page names it on the project's row); a row of its own on the board, later, says more.
         board = board_groups([*looked.behind, *looked.rows], looked.dismissed, asked)
@@ -1332,7 +1333,8 @@ class Collector:
                 self.asks = None
             else:  # The 直答话题 opened outside the owner's chats the page keeps wait for them as the chat's do (v106).
                 counts = dict(asked.counts())
-                self.asks = {**counts, "waiting": counts.get("waiting", 0) + outside}
+                waiting_keys = list(dict.fromkeys([*(str(k) for k in asked.waiting if k), *outside_keys]))
+                self.asks = {**counts, "waiting": counts.get("waiting", 0) + outside, "waiting_keys": waiting_keys}
             self.board_due, self.shared.board_at = False, now
 
     def read_group_boards(self, state, now, *, unseen=None, board=None) -> None:
@@ -1344,7 +1346,7 @@ class Collector:
         if not self.scope:
             self.group_asks = None
             return
-        counts, topics = {"waiting": 0, "stopped": 0, "stuck": 0}, []
+        counts, topics, waiting_keys = {"waiting": 0, "stopped": 0, "stuck": 0}, [], []
         for group in sorted(self.scope):
             try:
                 read = board_read.read(state, group, now, keep=())
@@ -1371,7 +1373,9 @@ class Collector:
                     if topic not in topics and self.started_by_owner(state, group, topic):
                         counts[key] += 1
                         topics.append(topic)
-        self.group_asks = {**counts, "topics": topics}
+                        if key == "waiting":
+                            waiting_keys.append(str(topic))
+        self.group_asks = {**counts, "topics": topics, "waiting_keys": waiting_keys}
 
     group_asks = property(lambda self: self.shared.group_asks, lambda self, value: setattr(self.shared, "group_asks", value))
 
@@ -1473,13 +1477,22 @@ class Collector:
                 by_chat.setdefault(outside, set()).add(topic)
         return by_chat
 
+    def outside_waiting_keys(self, state, chat) -> list[str]:
+        """Topic keys of 直答话题 opened outside the owner's chats waiting for an answer, newest first."""
+        found = {}
+        for outside, mine in sorted(self.outside_chats(chat).items()):
+            for row in board_read.pending_questions(state, outside):
+                topic = row.get("topic_id")
+                if topic in mine and board_read.question_state(state, row).asks_owner:
+                    stamp = float(row.get("created_at") or 0) if isinstance(row.get("created_at"), (int, float)) else 0.0
+                    found[str(topic)] = max(found.get(str(topic), 0.0), stamp)
+        return [topic for topic, _ in sorted(found.items(), key=lambda pair: (-pair[1], pair[0]))]
+
     def outside_asking(self, state, chat) -> int:
         """How many of the 直答话题 opened outside the owner's chats the page keeps (``outside_chats``) have a question waiting for the
         owner (core/board_read.py question_state asks_owner, one a topic as 等你 counts them): 要你处理's 等你 counts them too
         (``read_board``, data contract v106), as it counts the chat's. The pending questions' index query in each one's chat."""
-        return len({row.get("topic_id") for outside, mine in self.outside_chats(chat).items()
-                    for row in board_read.pending_questions(state, outside)
-                    if row.get("topic_id") in mine and board_read.question_state(state, row).asks_owner})
+        return len(self.outside_waiting_keys(state, chat))
 
     def outside_hot(self, state, chat) -> tuple:
         """(the 直答话题 opened outside the owner's chats the page keeps that run, ask or wait for 开始, their ``board_marks``): as

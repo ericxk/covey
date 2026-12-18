@@ -351,6 +351,7 @@
    "bridge_question_delegate",
    "bridge_question_hold_auto",
    "bridge_question_override_auto",
+   "bridge_question_recommend_all",
    "bridge_question_restore",
    "bridge_question_resume",
    "bridge_question_set_aside",

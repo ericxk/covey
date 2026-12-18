@@ -950,6 +950,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v108：问题卡提速与等你账快捷跳转
+
+问题卡在网页端支持键盘提速（当前题 `1–9` 选选项、`Enter` 下一题或提交、`Esc` 跳过此题）、多题「其余按推荐提交」与全局快捷键 `Ctrl/⌘+Shift+J` 跳下一个等你处理的话题。为避免网页把一档高危题（部署、删除、花钱、对外发送、占机器）或 `owner_asked` 题自动填入推荐项，并让快捷跳转复用后端「等你」账顺序，v108 新增两处可选字段：
+
+- **问题条目 `questions[].must_owner`**（可选布尔，`app/web/web_pairing.py` 的 `question` 写入）：由 `cards/question_cards.py` 的 `question_must_owner` 按题计算——命中五类一档高危、`deploy`/`approval` 审批元数据、选项 `grants_approval`、`owner_asked` 或 `isSecret` 时为 `true`，其余为 `false`。网页仅对明确 `must_owner === false` 且带明确推荐项的未答题放行「其余按推荐提交」；旧版 Covey 未下发该字段时保守不开放按推荐代填。
+- **设置条目 `asks.waiting_keys`**（可选字符串数组，`app/web/web_collect.py` 与 `app/web/web_sync.py` 写入，`workbench.shapes.ts` 的 `asksOf` 透传）：按 `owner_ledger` 的「等你」顺序给出待处理话题键列表（含外部直答与用户自开群话题，去重保序）。网页 `Ctrl/⌘+Shift+J` 按此顺序在当前快照可见的等你话题中循环跳转；旧版 Covey 未下发时回退为网页现有的等你话题顺序。
+- **兼容性**：两处字段均可选，不建表、不改持久化结构、不新增 outbox kind；旧网页忽略新字段照常工作。
+
 ### 数据约定 v107：一键反馈
 
 用户用 Covey 遇到问题时，以前要自己点“复制诊断”、自己找人、自己追进展。v107 起反馈有三个入口：停住的任务卡上的“反馈问题”、飞书私聊顶层的 `/反馈 <描述>`、网页的发件操作 `feedback_submit`；Covey 记一条反馈（编号 F1、F2……），带上脱敏的诊断材料转给管家，由管家交给管 Covey 问题的专项负责人或开一个新话题，先只读排查；状态往前走时私聊提醒反馈人一次（[一键反馈](usage.md#一键反馈)）。这一版只动 Covey、网页服务端和共用的接口定义（`web/shared/api.interface.ts` 的 v107 一段），网页上的提交表单、截图标注和「我的反馈」列表由下一步按这里的约定接上。
@@ -1393,5 +1401,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v105 | 搜更早的对话（[数据约定 v105](#数据约定-v105搜更早的对话)）：发件多 `history_search`，Covey 在本机留着的每一轮（`jobs/` 和老对话全文索引）里搜，按话题聚合经回执 `data` 返回，网页服务端标出库里已有的轮次（`seq`）和话题（`on_page`）；不建表、不加接口，旧网页不发，可选 |
 | v106 | 插件会话里开的直答话题在网页上接着说（[数据约定 v106](#数据约定-v106插件会话里开的直答话题在网页上接着说)）：`OUTSIDE_TOPIC_OPS` 放开补充、回答、换配置、恢复、改排队、置顶、改名、托管、笔记、导出、停回看、停长命令、代发草稿和网页签；`say` 多可选 `reply_external`（缺省只留网页，`true` 做完才发回那个会话）；`outside` 多 `chat_type`、`can_reply_external`；旧网页不发，可选 |
 | v107 | 一键反馈（[数据约定 v107](#数据约定-v107一键反馈)）：发件多 `feedback_submit`（可带话题和这一轮、最多 3 张用户自己打过码的截图，记下的这条经回执 `data` 返回），设置条目多 `feedback`（我的反馈，最近 50 条），网页服务端多 `GET /api/feedback`；不建表，旧网页不发、不推，可选 |
+| v108 | 问题卡提速与等你账快捷跳转（[数据约定 v108](#数据约定-v108问题卡提速与等你账快捷跳转)）：问题条目多可选 `questions[].must_owner` 标记一档高危与 `owner_asked`，`asks` 多可选 `waiting_keys` 传 `owner_ledger` 顺序；旧网页忽略、旧 Covey 保守降级 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

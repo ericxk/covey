@@ -213,13 +213,16 @@ class SpeakerRowTest(unittest.TestCase):
 def send_row_problems(card) -> list:
     """What breaks U4 in an open question form: its send buttons are 提交回答 (primary_filled, as wide as it can be) and
     at most 不处理 (bordered, beside it, as wide), plus at most one lightweight bordered 交给你定 button for regular
-    single questions with >= 2 options, no other button but the options' (each bordered), no retired kind."""
-    from covey.cards.question_cards import (ASK_KIND, DELEGATE_KIND, DELEGATE_LABEL, PICK, SET_ASIDE_LABEL,
-                                            SKIP_ALL_KIND, SUBMIT_LABEL)
+    single questions with >= 2 options, or at most one bordered fill 全部按推荐提交 button for multi-question cards
+    where every question is non-must-owner and carries a clear recommendation, no other button but the options' (each
+    bordered), no retired kind."""
+    from covey.cards.question_cards import (ASK_KIND, DELEGATE_KIND, DELEGATE_LABEL, PICK, RECOMMEND_ALL_KIND,
+                                            RECOMMEND_ALL_LABEL, SET_ASIDE_LABEL, SKIP_ALL_KIND, SUBMIT_LABEL)
     found, problems = buttons(card), []
     submits = [b for b in found if words(b) == SUBMIT_LABEL]
     asides = [b for b in found if words(b) == SET_ASIDE_LABEL]
     delegates = [b for b in found if words(b) == DELEGATE_LABEL]
+    recommend_alls = [b for b in found if words(b) == RECOMMEND_ALL_LABEL]
     picks = [b for b in found if any(PICK in (behavior.get("value") or {}) for behavior in b.get("behaviors") or ())]
     if len(submits) != 1 or (submits[0].get("type"), submits[0].get("width")) != ("primary_filled", "fill"):
         problems.append("提交回答要恰好一个、实心、通栏")
@@ -227,12 +230,16 @@ def send_row_problems(card) -> list:
         problems.append("不处理最多一个、边框、通栏")
     if len(delegates) > 1 or delegates and (delegates[0].get("type") not in ("default", None) or kind(delegates[0]) != DELEGATE_KIND):
         problems.append("交给你定最多一个、轻量边框按钮")
+    if (len(recommend_alls) > 1 or recommend_alls
+            and ((recommend_alls[0].get("type"), recommend_alls[0].get("width")) != ("default", "fill")
+                 or kind(recommend_alls[0]) != RECOMMEND_ALL_KIND)):
+        problems.append("全部按推荐提交最多一个、边框、通栏")
     if asides:
         rows = [node for node in walk(card) if node.get("tag") == "column_set"
                 and {words(b) for b in buttons(node)} == {SUBMIT_LABEL, SET_ASIDE_LABEL}]
         if not rows or [c.get("weight") for c in rows[-1]["columns"]] != [1, 1]:
             problems.append("不处理要和提交回答并排、一样宽")
-    others = [b for b in found if b not in submits + asides + delegates + picks]
+    others = [b for b in found if b not in submits + asides + delegates + recommend_alls + picks]
     if others:
         problems.append("问题卡上多了按钮：" + "、".join(words(b) for b in others))
     if any(b.get("type") not in ("default", None) for b in picks):
@@ -273,6 +280,35 @@ class QuestionButtonsTest(unittest.TestCase):
                 card = question_card(record)
                 self.assertEqual(send_row_problems(card), [])
                 self.assertNotIn(DELEGATE_LABEL, [words(b) for b in buttons(card)])
+
+    def test_multi_question_recommend_all_button_excludes_high_risk_and_owner_asked(self):
+        from covey.cards.question_cards import RECOMMEND_ALL_LABEL, question_card
+        safe_record = {
+            "token": "0123456789abcdef", "status": "pending", "topic_id": "topic-rec",
+            "chat_id": "oc_owner", "job_id": 14, "blocking": True, "created_at": 0,
+            "questions": [
+                {"id": "q1", "kind": "other", "question": "输出格式？",
+                 "options": [{"label": "表格（推荐）"}, {"label": "列表"}]},
+                {"id": "q2", "kind": "other", "question": "排序方式？",
+                 "options": [{"label": "按时间（推荐）"}, {"label": "按名称"}]},
+            ],
+        }
+        safe_card = question_card(safe_record)
+        self.assertEqual(send_row_problems(safe_card), [])
+        self.assertIn(RECOMMEND_ALL_LABEL, [words(b) for b in buttons(safe_card)])
+        for blocked_kind in ("deploy", "delete", "spend", "send", "occupy", "owner_asked"):
+            with self.subTest(kind=blocked_kind):
+                blocked_record = {
+                    **safe_record,
+                    "questions": [
+                        safe_record["questions"][0],
+                        {"id": "q2", "kind": blocked_kind, "question": "继续下一步吗？",
+                         "options": [{"label": "继续（推荐）"}, {"label": "先不"}]},
+                    ],
+                }
+                card = question_card(blocked_record)
+                self.assertEqual(send_row_problems(card), [])
+                self.assertNotIn(RECOMMEND_ALL_LABEL, [words(b) for b in buttons(card)])
 
     def test_options_are_laid_out_by_their_width(self):
         from covey.cards.question_cards import SKIP_LABEL, pick_rows

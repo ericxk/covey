@@ -21,10 +21,14 @@ import re
 import threading
 import uuid
 
+from covey.core import look
 from covey.core.steer import SteerRefused, refuse_steer, steer_text
+from covey.core.text import cut
 
 STEER_WAIT = 15  # Seconds a supplement waits for the agent's answer to it.
 MAX_QUESTIONS = 4  # A form with more is declined: a card asks at most this many.
+OPTION_MAX_CHARS = 100
+RECOMMENDED_SUFFIX = "（推荐）"
 COMPANION = ("_custom", "__other", "_other")  # A choice's own free answer beside it (claude-agent-acp's "Other", agy's).
 # A form's message that only says a question is coming (agy: "The agent has a question.", its question in the field's
 # title; claude-agent-acp's for several): the field's own words are the question then.
@@ -32,31 +36,85 @@ GENERIC = re.compile(r"^(?:The agent has (?:a question|\d+ questions)|Please ans
 YES, NO = "是", "否"
 
 
-def _options(spec):
-    """(label -> value, multiple) of a property that is a choice (an enum or a oneOf of a string, the items of an array, a
-    boolean); None for one answered in words."""
+def _label_with_recommended(base: str) -> str:
+    """Append the recommended suffix to ``base`` while respecting the 100-character option limit and avoiding duplicates."""
+    trimmed = base.strip()
+    if look.RECOMMENDED_MARK.search(trimmed):
+        return trimmed[:OPTION_MAX_CHARS]
+    room = OPTION_MAX_CHARS - len(RECOMMENDED_SUFFIX)
+    return trimmed[:room] + RECOMMENDED_SUFFIX
+
+
+def _raw_options(spec):
+    """Extract (entries, multiple) where entries are [(label, raw_value, description), ...], or None for free input."""
     kind = spec.get("type")
     if kind == "boolean":
-        return {YES: True, NO: False}, False
+        return [(YES, True, ""), (NO, False, "")], False
     if kind == "array":
         items = spec.get("items") if isinstance(spec.get("items"), dict) else {}
-        listed = items.get("anyOf") if isinstance(items.get("anyOf"), list) else None
+        listed = (items.get("anyOf") if isinstance(items.get("anyOf"), list)
+                  else items.get("oneOf") if isinstance(items.get("oneOf"), list) else None)
         values = items.get("enum") if isinstance(items.get("enum"), list) else None
+        names = items.get("enumNames") if isinstance(items.get("enumNames"), list) else None
         multiple = True
     elif kind == "string":
-        listed = spec.get("oneOf") if isinstance(spec.get("oneOf"), list) else None
+        listed = (spec.get("oneOf") if isinstance(spec.get("oneOf"), list)
+                  else spec.get("anyOf") if isinstance(spec.get("anyOf"), list) else None)
         values = spec.get("enum") if isinstance(spec.get("enum"), list) else None
+        names = spec.get("enumNames") if isinstance(spec.get("enumNames"), list) else None
         multiple = False
     else:
         return None
-    found = {}
+    entries, seen_values = [], set()
     for row in listed or ():
         if isinstance(row, dict) and isinstance(row.get("const"), str):
-            found[str(row.get("title") or row["const"])[:100]] = row["const"]
-    for value in values or ():
-        if isinstance(value, str):
-            found[value[:100]] = value
-    return (found, multiple) if found else None
+            raw = row["const"]
+            if raw in seen_values:
+                continue
+            seen_values.add(raw)
+            title = str(row.get("title") or raw).strip() or raw
+            desc = cut(str(row.get("description") or "").strip(), 200)
+            entries.append((title[:OPTION_MAX_CHARS], raw, desc))
+    for idx, value in enumerate(values or ()):
+        if isinstance(value, str) and value not in seen_values:
+            seen_values.add(value)
+            alias = names[idx] if names and idx < len(names) and isinstance(names[idx], str) and names[idx].strip() else value
+            entries.append((alias.strip()[:OPTION_MAX_CHARS], value, ""))
+    return (entries, multiple) if entries else None
+
+
+def _options(spec):
+    """(label -> value, multiple, label -> description) of a choice property, mapping JSON Schema ``default`` to the
+    recommended option convention (labelled with “（推荐）” and placed first for single choice); None for free input."""
+    extracted = _raw_options(spec)
+    if extracted is None:
+        return None
+    entries, multiple = extracted
+    default = spec.get("default")
+    kind = spec.get("type")
+    if kind == "boolean":
+        matched = [i for i, (_, raw, _) in enumerate(entries) if type(default) is bool and raw is default]
+    elif multiple:
+        defaults = {item for item in default if isinstance(item, str)} if isinstance(default, list) else set()
+        matched = [i for i, (_, raw, _) in enumerate(entries) if raw in defaults]
+    else:
+        matched = [i for i, (_, raw, _) in enumerate(entries) if isinstance(default, str) and raw == default]
+    matched_set = set(matched)
+    # Single choice places its sole recommended option first; multi-choice keeps relative order with defaults upfront.
+    ordered_indices = (
+        [*matched, *[i for i in range(len(entries)) if i not in matched_set]]
+        if matched and (multiple or len(matched) == 1)
+        else list(range(len(entries)))
+    )
+    found, descriptions = {}, {}
+    for i in ordered_indices:
+        label, raw, desc = entries[i]
+        shown = _label_with_recommended(label) if i in matched_set and (multiple or len(matched) == 1) else label
+        if shown in found:
+            shown = label
+        found[shown] = raw
+        descriptions[shown] = desc
+    return (found, multiple, descriptions) if found else None
 
 
 def form_questions(params):
@@ -83,7 +141,8 @@ def form_questions(params):
         question = {"id": str(index), "question": words[:2000], "header": (title or "补充信息")[:40],
                     "multiple": bool(choice and choice[1])}
         if choice:
-            question["options"] = [{"label": label, "description": ""} for label in choice[0]]
+            labels_map, _, descriptions = choice
+            question["options"] = [{"label": label, "description": descriptions.get(label, "")} for label in labels_map]
         questions.append(question)
         fields.append({"key": key, "type": spec.get("type"), "choice": choice[0] if choice else None,
                        "multiple": bool(choice and choice[1]), "required": key in required, "companion": companion})
@@ -148,6 +207,7 @@ class AcpControl:
     ``state``: the turn's ReplyState; ``emit``: RunRequest.emit; ``steering``: whether the agent offered it; ``label``: its
     name in a refusal."""
     native_blocking_questions = True
+    reject_question_carries_reason = False  # ACP decline/cancelled carries no text back to the agent to rewrite the form.
 
     def __init__(self, conn, state, emit, *, steering, label, harness="acp"):
         self.conn, self.reply_state, self.emit = conn, state, emit

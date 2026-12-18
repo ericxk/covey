@@ -1168,7 +1168,7 @@ export function topicViewOf(v: unknown): TopicView | undefined {
   };
 }
 
-/** v34：Covey 算好的要你处理 {waiting, stopped, stuck}（settings 类条目 asks）：三个都是非负整数才认 */
+/** v34：Covey 算好的要你处理 {waiting, stopped, stuck}（settings 类条目 asks）：三个都是非负整数才认；v108 透传可选 waiting_keys */
 export function asksOf(v: unknown): SettingsAsks | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);
@@ -1177,7 +1177,24 @@ export function asksOf(v: unknown): SettingsAsks | undefined {
   const stopped: number | undefined = n(d.stopped);
   const stuck: number | undefined = n(d.stuck);
   if (waiting === undefined || stopped === undefined || stuck === undefined) return undefined;
-  return { waiting, stopped, stuck };
+  const rawKeys: unknown = d.waiting_keys;
+  let waitingKeys: string[] | undefined;
+  if (Array.isArray(rawKeys)) {
+    const seen = new Set<string>();
+    const kept: string[] = [];
+    for (const item of rawKeys) {
+      if (typeof item !== 'string') continue;
+      const key: string = item.trim();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      kept.push(key);
+      if (kept.length >= 500) break;
+    }
+    waitingKeys = kept;
+  }
+  return waitingKeys !== undefined
+    ? { waiting, stopped, stuck, waiting_keys: waitingKeys }
+    : { waiting, stopped, stuck };
 }
 
 /* v40：专项的「进度」标签（Covey app/web/web_collect.py progress_fields）。数组才收，每条按类型过滤，形状不对的那条不要；

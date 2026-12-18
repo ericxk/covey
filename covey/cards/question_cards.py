@@ -1,6 +1,7 @@
 """The question form, its standalone card, the feedback card and the answer notices."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import dataclasses
 import re
 
@@ -40,6 +41,8 @@ RESTORE_LABEL = "撤销"
 DELEGATE = "delegate"
 DELEGATE_KIND = "bridge_question_delegate"
 DELEGATE_LABEL = "交给你定"
+RECOMMEND_ALL_KIND = "bridge_question_recommend_all"
+RECOMMEND_ALL_LABEL = "全部按推荐提交"
 HOLD_AUTO_KIND = "bridge_question_hold_auto"
 HOLD_AUTO_LABEL = "先等我"
 STOP_AUTO_KIND = "bridge_question_stop_auto"
@@ -379,6 +382,71 @@ def delegate_offered(record) -> bool:
     return True
 
 
+def question_must_owner(question) -> bool:
+    """Whether ``question`` must be decided directly by the owner (tier-1 high-risk kinds, approval metadata,
+    ``owner_asked``, secret questions, or options carrying ``grants_approval``) and never auto-filled."""
+    if not isinstance(question, Mapping):
+        return True
+    if question.get("isSecret"):
+        return True
+    if ask_kinds.is_high_risk(question) or ask_kinds.question_kind(question) in ask_kinds.MUST_OWNER:
+        return True
+    options = question.get("options")
+    return isinstance(options, (list, tuple)) and any(
+        isinstance(option, Mapping) and "grants_approval" in option for option in options
+    )
+
+
+def question_recommended_indices(question) -> list[int]:
+    """Recommended option indices for ``question`` when it is safe to auto-fill by recommendation; ``[]`` when
+    must-owner, free-text, or lacking an unambiguous recommended choice."""
+    if question_must_owner(question):
+        return []
+    options = question.get("options")
+    if not isinstance(options, (list, tuple)) or not options:
+        return []
+    marked = [index for index, option in enumerate(options) if look.is_recommended(option)]
+    if not marked:
+        return []
+    if question.get("multiple"):
+        return marked
+    return marked if len(marked) == 1 else []
+
+
+def _base_questions(record) -> list[Mapping]:
+    """Original questions of ``record`` without the drawn ``extra_questions`` suffix appended by ``with_dedup``."""
+    raw = [q for q in (record.get("questions") or ()) if isinstance(q, Mapping)]
+    extra = [q for q in (record.get(DEDUP_EXTRA) or ()) if isinstance(q, Mapping) and q.get("id")]
+    if record.get(DEDUP_DRAWN) and extra and len(raw) >= len(extra):
+        return raw[:-len(extra)]
+    return raw
+
+
+def recommend_all_refusal(record) -> str:
+    """Why multi-question recommend-all submission is refused for ``record`` (``""`` when allowed): requires at least
+    two base questions, zero tier-1 high-risk or ``owner_asked`` items, and clear recommended choices on every item."""
+    if triage.held(record):
+        return "这个问题还在专项负责人手上，不能按推荐提交"
+    questions = _base_questions(record)
+    extra = [q for q in (record.get(DEDUP_EXTRA) or ()) if isinstance(q, Mapping)]
+    if len(questions) < 2:
+        return "当前问题卡不是多题卡，请直接选择或提交"
+    risks = ask_kinds.high_risk_kinds(questions, extra)
+    if risks:
+        names = "、".join(ask_kinds.BY_KEY[key].short for key in risks)
+        return f"这组题涉及{names}，不能按推荐提交，请本人逐题确认"
+    if any(question_must_owner(q) for q in questions):
+        return "这组题包含需要你本人确认的题，不能按推荐提交，请逐题选择或回复"
+    if any(not question_recommended_indices(q) for q in questions):
+        return "这组题并非每题都有明确推荐项，请逐题选择或回复"
+    return ""
+
+
+def recommend_all_offered(record) -> bool:
+    """Whether a multi-question form offers the bordered recommend-all submit button."""
+    return recommend_all_refusal(record) == ""
+
+
 def picks(record):
     """Whether ``record``'s form shows its options as buttons: a single_choice question of at most PICK_OPTIONS options,
     on a topic's card as on its top-level copy (``top_level_card``). Several questions, a multiple choice or more options
@@ -431,6 +499,7 @@ def answer_help(record, compact=0):
 def how_to_answer(record):
     """The rules of answering, folded under the form's last line (``answer_help``)."""
     delegate_rule = [f"想让模型自己拿主意，点“{DELEGATE_LABEL}”（可顺手写补充说明）。"] if delegate_offered(record) else []
+    recommend_rule = [f"其余选项都按推荐项直接确认，点“{RECOMMEND_ALL_LABEL}”（可顺手写补充说明）。"] if recommend_all_offered(record) else []
     if picks(record):
         return "\n".join("- " + rule for rule in [
             f"点一个选项就提交它；不想回答点“{SKIP_LABEL}”。",
@@ -445,6 +514,7 @@ def how_to_answer(record):
     listed = any(q.get("options") for q in record["questions"])  # A dropdown on the card: its rules.
     rules = [f"不想回答的题选“{SKIP_LABEL}”（没有选项的题勾选它）。" if listed else f"不想回答就勾选“{SKIP_LABEL}”。",
              *delegate_rule,
+             *recommend_rule,
              *(["选项都不合适时写在回答框；写了回答就以你写的为准，下拉框里选的不算。"] if listed else []),
              "其他想说的（不回答的原因、问题不合适、新要求或疑问）写在“补充说明”。写了补充说明，没答的题记为"
              f"{SKIP_LABEL}，不表示同意；模型按补充说明重新评估。", *aside_rules(record)]
@@ -585,6 +655,10 @@ def _question_form(record, token, tags="", headed=False, compact=0):
         elements.append({"tag": "input", "name": SUPPLEMENT, "input_type": "multiline_text", "rows": 2,
                          "auto_resize": True, "max_rows": 5, "width": "fill", "max_length": 1000,
                          "placeholder": {"tag": "plain_text", "content": SUPPLEMENT_HINT}, **_typed(draft, SUPPLEMENT)})
+    if compact < BRIEF and recommend_all_offered(record):
+        elements.append({"tag": "button", "text": plain(RECOMMEND_ALL_LABEL), "type": "default", "width": "fill",
+                         "form_action_type": "submit", "name": "recommend_all",
+                         "behaviors": callback({"kind": RECOMMEND_ALL_KIND, "topic_id": record["topic_id"], "token": token})})
     elements.append(_send_row(record, token, page, pages))
     elements.append(answer_help(record, compact))
     return {"tag": "form", "element_id": "q_" + token, "name": "question_form_" + token, "elements": elements}

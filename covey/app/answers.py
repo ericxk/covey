@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from covey.app.questions.held_notes import note_parts
 from covey.app.questions.question_dedup import EXTRA_ANSWERS, extra_answers
 from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, GENERIC_HEADER, SKIP_LABEL, SKIP_VALUE, SUBMIT_LABEL,
-                                        SUPPLEMENT, single_choice)
+                                        SUPPLEMENT, question_recommended_indices, recommend_all_refusal, single_choice)
 from covey.cards.review import compact_text
 from covey.core import ask_kinds, look, night_auto_advance, triage, turn_source
 from covey.core.attachments import attachment_summary, parse_attachment_block
@@ -179,6 +179,27 @@ def delegate_fields(record, fields=None) -> dict:
     return {DELEGATE_FIELD: True,
             **({SUPPLEMENT: supplement} if supplement else {}),
             **({ATTACHMENTS: raw[ATTACHMENTS]} if raw.get(ATTACHMENTS) else {})}
+
+
+def recommend_all_fields(record, fields=None) -> dict:
+    """Build standard option fields from every question's recommended choice after strictly excluding tier-1 high-risk
+    and ``owner_asked`` questions. Never auto-answers ``extra_questions``."""
+    refusal = recommend_all_refusal(record)
+    if refusal:
+        raise ValueError(refusal)
+    raw = fields if isinstance(fields, dict) else {}
+    supplement = str(raw.get(SUPPLEMENT) or "").strip()
+    out = {}
+    for index, question in enumerate(record.get("questions") or ()):
+        indices = question_recommended_indices(question)
+        if not indices:
+            raise ValueError("这组题并非每题都有明确推荐项，请逐题选择或回复")
+        out[f"option_{index}"] = [str(i) for i in indices] if question.get("multiple") else str(indices[0])
+    if supplement:
+        out[SUPPLEMENT] = supplement
+    if raw.get(ATTACHMENTS):
+        out[ATTACHMENTS] = raw[ATTACHMENTS]
+    return out
 
 
 def given(fields, i):

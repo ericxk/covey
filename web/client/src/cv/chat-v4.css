@@ -1922,6 +1922,12 @@
     min-width: 0;
   }
 
+  .cv .q-hotkey-hint {
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--ui-ink-3);
+  }
+
   .cv .qf-stop-confirm {
     display: inline-flex;
     align-items: center;

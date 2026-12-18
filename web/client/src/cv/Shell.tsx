@@ -10,6 +10,7 @@ import { Link, Outlet, useLocation, useNavigate, useNavigationType, useMatch, ty
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Toaster } from '@/components/ui/sonner';
+import { toast } from 'sonner';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useCatalogStore, useCatalogWarmup, useSettings, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
@@ -56,7 +57,12 @@ import { PaneShortcuts, PaneTabBar } from './PaneTabBar';
 import { fetchWanted, getFetchingTopicKeys, getPreservedUnsyncedTopicKeys } from './ArchiveFetch';
 import { collectPreservedTopicKeys, formatUnsyncedTabTitle, parseTopicHintFromDataset, readTopicHint, rememberTopicHint } from './archiveFetchState';
 import { keyDir } from './scrollFollow';
-import { createPreviewScrollTracker, isEditableElement, isSettingsPath, makeWorkTab, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, tabId, type WorkTab } from './workTabs';
+import { createPreviewScrollTracker, isEditableElement, isInModalOverlay, isSettingsPath, makeWorkTab, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, shouldHealStaleComposing, tabId, type WorkTab } from './workTabs';
+import { isJumpNextWaitingShortcut, nextWaitingTopic } from './projectData';
+import { topicHref } from './lib';
+import { isQuickSwitchOpen } from './QuickSwitch';
+import { isOverlayPhase, pendingOps } from '@client/src/data/pendingOps';
+import { scrollPaneToQuestion } from './PaneContext';
 import { parseDocKey } from './docRoute';
 import { topicKeyOf } from './topicSlot';
 import { diffNewBackgroundSessions, hasBrowserTabQuery, stripBrowserTabQuery } from './browserModel';
@@ -699,6 +705,72 @@ const Shell: React.FC = () => {
       void navigate(nextUrl, replace ? { replace: true } : undefined);
     }
   }, [loc.pathname, loc.search, loc.hash, navigate]);
+
+  // 全局快捷键 Ctrl/⌘+Shift+J：按 owner_ledger 等你顺序跳到下一个待处理话题
+  useEffect(() => {
+    let composing = false;
+    const onCompStart = (): void => { composing = true; };
+    const onCompEnd = (): void => { composing = false; };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (composing && shouldHealStaleComposing(e, composing)) composing = false;
+      if (!isJumpNextWaitingShortcut(e, composing)) return;
+      const activeEl: Element | null = typeof document !== 'undefined' ? document.activeElement : null;
+      if (isQuickSwitchOpen() || isInModalOverlay(e.target, document) || isInModalOverlay(activeEl, document)) return;
+      e.preventDefault();
+      const snap = snapDataRef.current;
+      if (!snap) {
+        toast.message('正在加载工作台数据');
+        return;
+      }
+      const pendingTopicKeys = new Set<string>();
+      for (const op of pendingOps.all()) {
+        if (op.intent.type === 'answer' && op.intent.act !== 'restore' && isOverlayPhase(op.phase) && op.topicKey) {
+          pendingTopicKeys.add(op.topicKey);
+        }
+      }
+      const butlerKey: string = snap.topics.find((t) => t.kind === 'butler')?.key ?? '';
+      let currentTopicKey = '';
+      if (desktop && !isSettingsPath(loc.pathname) && isSplittableRoute(loc.pathname)) {
+        const focusedTarget: PaneTarget = focusedPaneOf(getPaneLayout()).target;
+        if (focusedTarget.kind === 'topic') currentTopicKey = focusedTarget.key;
+        else if (focusedTarget.kind === 'butler') currentTopicKey = butlerKey;
+      } else {
+        currentTopicKey = topicOfPath(loc.pathname) || (loc.pathname === '/butler' ? butlerKey : '');
+      }
+      const result = nextWaitingTopic(snap, Math.floor(Date.now() / 1000), { currentTopicKey, pendingTopicKeys });
+      if (result.kind === 'empty') {
+        toast.message('目前没有等你处理的话题');
+        return;
+      }
+      const focusPaneEl = (): ParentNode => document.querySelector('.kp[data-pane-focused="1"]') ?? document;
+      if (result.kind === 'stay') {
+        scrollPaneToQuestion(focusPaneEl());
+        toast.message('当前已是唯一等你处理的话题');
+        return;
+      }
+      const href: string = topicHref(result.topic);
+      const target: PaneTarget | null = desktop && !isSettingsPath(loc.pathname) ? parsePaneTarget(href) : null;
+      if (target) {
+        const wt: WorkTab | null = targetToWorkTab(target);
+        if (wt) openWorkTabPermanent(wt);
+        const res = openTargetInGroup(target, { flash: true });
+        syncUrlFromSplit(res.state);
+      } else {
+        void navigate(href);
+      }
+      window.requestAnimationFrame(() => {
+        scrollPaneToQuestion(focusPaneEl());
+      });
+    };
+    window.addEventListener('compositionstart', onCompStart, true);
+    window.addEventListener('compositionend', onCompEnd, true);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('compositionstart', onCompStart, true);
+      window.removeEventListener('compositionend', onCompEnd, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [desktop, loc.pathname, navigate, syncUrlFromSplit]);
 
   const onOpenInSplit = useCallback((target: PaneTarget): boolean => {
     const beforeFocusedId: string = getPaneLayout().focusedGroupId;
