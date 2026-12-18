@@ -14,6 +14,9 @@ RELAY = "relay-merge"
 # A turn's reply looked at (core/fact_check.py settle): what it found goes on the job's record, waited for a short while
 # after the topic is freed.
 FACT_CHECK = "fact-check"
+# A working turn's reply looked at before it goes out (core/fact_check.py send_back), waited for by the turn itself and
+# by no task runner: what it finds counts only until the reply goes.
+FACT_SEND_BACK = "fact-send-back"
 # The Bridge's own, with the 本机实时通道 on (app/turns/live.py); not task runners' work, none waited for: the copy of the files the web
 # page and the boards read, looked at behind them (core/file_cache.py).
 FILE_CACHE = "file-cache"

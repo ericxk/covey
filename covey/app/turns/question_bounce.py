@@ -88,7 +88,8 @@ def resumable(runs, ctx, job, result) -> bool:
     """Whether ``result``'s turn may be sent back here: an ordinary topic's (a project member's too; not the butler's or a
     lead's, whose cards come from project_ask; not a 代答 topic's, which never asks), with a checkpoint, never sent back
     before (for its card or its reply), after a first run that completed with a reply it may resume from and was not
-    stopped. Nothing is read from disk: the turn's native questions are each caller's to ask after."""
+    stopped. Of the disk only the topic's topic.json is read (``proxy_topic``): the turn's native questions are each
+    caller's to ask after."""
     outcome = result.outcome
     return not (job.question_bounce or job.fact_bounce or not job.checkpoint_path or runs.lead_turn(ctx, job)
                 or runs.slim(ctx, job) or proxy_topic(ctx) or result.is_error or result.public_reply is None

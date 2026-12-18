@@ -10,13 +10,14 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from support import make_job
 from support.world import UnifiedCase
 from test_question_bounce import choice, finished
-from covey.app.turns import fact_bounce, question_bounce
-from covey.core import fact_check, health_scan, turn_source
+from covey.app.turns import fact_bounce, question_bounce, runner, worker
+from covey.core import background, fact_check, health_scan, turn_source
 from covey.core.harness import RunCallbacks
 from covey.core.jobs import find_job_record
 from covey.core.trace import ToolTrace
@@ -113,9 +114,50 @@ class WroteTest(unittest.TestCase):
         trace.children["agent-1"] = child
         self.assertTrue(fact_check.wrote(trace, "/w"))
 
+    def test_a_comment_a_heredocs_body_a_test_and_an_arrow_write_nothing(self):
+        for command in ("# 检查 queue -> dispatched 延迟\ngit status", "# 对比 old => new\ngit diff --stat",
+                        "# 统计 elapsed > 5s 的任务\nrg -n elapsed covey/", "# 查找历史 git commit 记录\ngit log -n 5",
+                        "# 查看上次 git revert 之后的变更\ngit log -n 3", "# 检查代码里有没有 sed -i\nrg -n 'sed -i' covey/",
+                        "git log -n 3  # 看 a > b 的那次", "python3 - <<'EOF'\nif n >= 3:\n    print(n)\nEOF",
+                        "python3 - <<EOF\ndef f(x) -> int:\n    return x\nEOF", "python3 - <<-'PY'\nprint(2 > 1)\n\tPY",
+                        "if [[ $x > 0 ]]; then echo ok; fi", "echo $(( a > b ))", "cat <<< 'a > b'",
+                        'echo "it # is" | wc -c', "echo ${#name}"):
+            with self.subTest(command=command):
+                self.assertFalse(fact_check.wrote(traced(("bash", command)), "/w"))
+        purpose = ToolTrace()  # "<purpose> · <command>", the purpose with its own " · " and an arrow.
+        purpose.steps["p"] = {"title": "执行命令", "status": "completed", "detail": "排查 A · B -> C · git status"}
+        self.assertFalse(fact_check.wrote(purpose, "/w"))
+
+    def test_a_write_beside_a_comment_or_after_a_heredoc_is_still_one(self):
+        for command in ("# 写结果\necho done > /w/out.txt", "python3 - <<'EOF'\nprint(1 > 0)\nEOF\necho ok >> /w/log.txt",
+                        "cat <<EOF > /w/notes.md\n# 标题\nEOF", "git commit -m 'fix # 3'", "x=1 # 注释\nsed -i 's/a/b/' /w/a.py"):
+            with self.subTest(command=command):
+                self.assertTrue(fact_check.wrote(traced(("bash", command)), "/w"))
+
+    def test_a_step_that_failed_changed_nothing(self):
+        for name, detail in (("edit", "/w/pkg/a.py"), ("bash", "echo x > /w/a.txt")):
+            with self.subTest(detail=detail):
+                failed = ToolTrace()
+                step(failed, name, detail, 1, status="failed")
+                self.assertEqual(failed.steps["s1"]["status"], "failed")
+                self.assertFalse(fact_check.wrote(failed, "/w"))
+                self.assertTrue(fact_check.wrote(traced((name, detail)), "/w"))
+
+    def test_writes_into_the_bridges_state_or_the_topics_outputs_are_no_work(self):
+        outputs, state = "/x/misc-tasks/runs/20261218-topic-x", "/x/data/state"
+        for name, detail in (("write", f"{outputs}/plan.md"), ("bash", f"git diff a..b > {outputs}/t.diff"),
+                             ("bash", f"cd {outputs} && python3 draw.py > fig.json"), ("edit", f"{state}/checkpoints/cp.json"),
+                             ("bash", f"echo x >> {outputs}/r1/log.txt")):
+            with self.subTest(detail=detail):
+                self.assertFalse(fact_check.wrote(traced((name, detail)), "/w", (outputs, state)))
+                self.assertTrue(fact_check.wrote(traced((name, detail)), "/w"))
+        for name, detail in (("write", f"{outputs}-other/plan.md"), ("write", "/w/pkg/a.py"), ("bash", "echo x > rel.txt")):
+            with self.subTest(detail=detail):
+                self.assertTrue(fact_check.wrote(traced((name, detail)), "/w", (outputs, state)))
+
 
 class SendBackTest(unittest.TestCase):
-    """``send_back`` on a job: only a working turn's reply, looked at here without git, within HOLD."""
+    """``send_back`` on a job: only a working turn's reply, looked at here without git, within BUDGET."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -195,6 +237,34 @@ class SendBackTest(unittest.TestCase):
         self.assertIn(f"fact send-back of job #9 still running after {fact_check.BUDGET}s: the reply goes as it is", self.logs)
         with mock.patch.object(fact_check, "SENT_BACK", ()):
             self.assertIsNone(self.sent(CLAIM))
+
+    def test_no_thread_to_be_had_sends_nothing_back_and_leaves_no_note(self):
+        dead = mock.Mock(**{"start.side_effect": RuntimeError("can't start new thread")})
+        with mock.patch.object(fact_check.threading, "Thread", return_value=dead):
+            self.assertIsNone(self.sent(CLAIM))
+            self.assertEqual(fact_check.settle(self.ctx, self.job, CLAIM, self.logs.append), "")
+        self.assertIn("fact send-back of job #9 not started (can't start new thread): the reply goes as it is", self.logs)
+        self.assertIn("fact check of job #9 not started (can't start new thread): the reply goes without its note", self.logs)
+
+    def test_the_look_before_the_reply_is_on_a_thread_no_task_runner_waits_for(self):
+        names = []
+        real = threading.Thread
+        with mock.patch.object(fact_check.threading, "Thread", side_effect=lambda **kw: names.append(kw["name"]) or real(**kw)):
+            self.sent(CLAIM)
+            fact_check.settle(self.ctx, self.job, CLAIM, self.logs.append)
+        self.assertEqual(names, [background.FACT_SEND_BACK, background.FACT_CHECK])
+        self.assertNotIn(background.FACT_SEND_BACK, runner.BACKGROUND)
+        self.assertIn(background.FACT_CHECK, runner.BACKGROUND)
+
+    def test_a_turn_that_wrote_only_its_plan_into_the_topics_outputs_goes_as_it_is(self):
+        outputs = self.root / "runs" / "20261218-topic-x"
+        self.job.tool_trace = traced(("write", str(outputs / "plan.md")), ("bash", f"git diff > {outputs}/t.diff"))
+        with mock.patch.object(fact_check.home, "outputs_for", return_value=str(outputs)) as outputs_for:
+            self.assertIsNone(self.sent("方案拟新建 pkg/core/new_feature.py，相关测试全部通过后再合入。改好了，测试全部通过。"))
+            outputs_for.assert_called_once_with(self.ctx, {})
+            step(self.job.tool_trace, "edit", str(self.root / "pkg" / "core" / "real.py"), 3)  # Then a change of code.
+            self.assertEqual(self.sent(CLAIM).reasons, (fact_check.TESTS,))
+        self.assertFalse(any("fact send-back job=#9" in line for line in self.logs[:-1]))
 
 
 class RunsTest(UnifiedCase):
@@ -290,8 +360,8 @@ class RunsTest(UnifiedCase):
                  mock.patch.object(self.job.cancel_event, "is_set", return_value=True),
                  mock.patch.object(self.runs.questions, "has_open_native_questions", return_value=True),
                  mock.patch.object(fact_check, "SENT_BACK", ()))
-        for case in cases:
-            with self.subTest(case=case), case:
+        for case in cases:  # None of them looks at the reply on disk either.
+            with self.subTest(case=case), case, mock.patch.object(fact_check, "send_back", side_effect=AssertionError("look")):
                 _, calls = self.run_with(lambda request: self.fail("no second run"))
                 self.assertEqual(len(calls), 1)
                 self.assertEqual(self.job.fact_bounce, {})
@@ -310,6 +380,126 @@ class RunsTest(UnifiedCase):
         self.assertIn("`web/gone.css`", calls[1].prompt)
         self.assertEqual(self.job.fact_bounce, {"reasons": ["files"], "how": question_bounce.REPLACED})
         self.assertEqual(result.text, "改了 web/button.css，按钮已是蓝色。")
+
+
+class ClaimTest(unittest.TestCase):
+    """``check``'s claim of tests: one clause says tests passed as what was done, not a plan, a doubt or a 通过 of "by way of"."""
+
+    def claimed(self, reply):
+        found = fact_check.check(reply)
+        return bool(found) and found["tests"]["claimed"]
+
+    def test_a_pass_denied_doubted_or_still_to_come_is_no_claim(self):
+        for reply in ("本次改动未能通过测试。", "当前分支没有通过单测。", "目前还没通过测试，还在排查。", "这样写不能通过测试。",
+                      "代码尚未通过测试。", "只改了文档，不保证测试全部通过。", "本地缺环境，无法确认测试通过。", "本轮未验证单测通过。",
+                      "改动已提交，待测试通过。", "合入前需要测试全部通过。", "本轮未跑测试，请你在测试机上确认通过测试。",
+                      "为了通过测试，把默认值改成了 0。", "这处修改是为了让单测通过。"):
+            with self.subTest(reply=reply):
+                self.assertFalse(self.claimed(reply))
+
+    def test_a_claim_never_runs_past_its_clause_or_into_a_word_or_a_by_way_of(self):
+        for reply in ("本轮未跑测试。修改已通过语法检查。", "这次不跑单测。方案已通过评审。", "这里的测试通过环境变量控制开关。",
+                      "单测通过mock隔离了外部依赖。", "测试数据通过脚本生成。", "latest版本已通过审核。", "测试通过率 92%。"):
+            with self.subTest(reply=reply):
+                self.assertFalse(self.claimed(reply))
+
+    def test_a_pass_said_as_done_is_a_claim(self):
+        for reply in (CLAIM, "改好了，测试都过了。", "已通过测试。", "单测 25 例全部通过。", "25 个测试全部通过。",
+                      "相关测试全部通过并已提交。", "12 tests passed", "不仅改了样式，单测也全部通过。", "已确认测试全部通过。",
+                      "单测全部通过\n下一步部署"):
+            with self.subTest(reply=reply):
+                self.assertTrue(self.claimed(reply))
+
+    def test_the_repositorys_checks_and_a_packages_tests_are_tests_run(self):
+        for command in ("pnpm --filter web test", "npm test", "npx playwright test", "python3 -B scripts/privacy_check.py",
+                        "python3 -B scripts/code_map.py --check", "python3 -B scripts/concepts.py --check",
+                        "pyflakes covey bin tests", "ruff check covey/", "mypy covey/", "yarn run test:unit"):
+            with self.subTest(command=command):
+                self.assertTrue(fact_check.check(CLAIM, trace=traced(("bash", command)))["tests"]["ran"])
+        for command in ("pnpm --filter web build", "npm install test-utils", "python3 -B scripts/code_map.py --write"):
+            with self.subTest(command=command):
+                self.assertFalse(fact_check.check(CLAIM, trace=traced(("bash", command)))["tests"]["ran"])
+
+
+class BasesTest(unittest.TestCase):
+    """``check``'s files when the workdir is a home of many repositories: only the topic's are opened one level down."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        for n in range(101):  # A home's other repositories, each with its own docs/ and src/.
+            (self.home / f"repo{n}" / "docs").mkdir(parents=True)
+            (self.home / f"repo{n}" / "src").mkdir()
+        self.tree = self.home / "wt_covey"
+        (self.tree / "covey" / "core").mkdir(parents=True)
+        (self.tree / "covey" / "core" / "fact_check.py").write_text("x = 1\n")
+        (self.tree / "web" / "client" / "src").mkdir(parents=True)
+
+    def unfound(self, reply, repos=None, trace=None):
+        found = fact_check.check(reply, trace=trace, workdir=str(self.home),
+                                 repos=(str(self.tree),) if repos is None else repos, commits=False)
+        return found["files"]["unfound"] if found else []
+
+    def test_a_path_only_another_repository_of_the_home_could_hold_is_not_held_to_it(self):
+        started = time.monotonic()
+        for reply in ("同目录的 src/app.ts 不受影响。", "以前写在 docs/old_design.md，现已废弃。", "后续可以按需补充 docs/xxx.md 说明。",
+                      "涉及 src/a.ts、docs/b.md、tests/c.py、scripts/d.sh、output/e.json 共 5 个示例文件。"):
+            with self.subTest(reply=reply):
+                self.assertEqual(self.unfound(reply), [])
+        self.assertLess(time.monotonic() - started, fact_check.BUDGET)
+        self.assertEqual(self.unfound("修改了 covey/core/nonexistent.py。"), ["covey/core/nonexistent.py"])
+        self.assertEqual(self.unfound("改了 core/fact_check.py。"), [])  # One level below the topic's repository.
+        self.assertEqual(self.unfound("相关页面在 web/src/app.ts。"), ["web/src/app.ts"])
+
+    def test_without_a_repository_the_workdir_is_opened_as_before(self):
+        self.assertEqual(self.unfound("改了 covey/core/fact_check.py 和 covey/core/gone.py。", repos=()), ["covey/core/gone.py"])
+        tree = self.home / "repo1" / "docs"
+        (tree / "guide.md").write_text("x\n")
+        self.assertEqual(self.unfound("见 docs/guide.md 和 docs/gone.md。", repos=()), ["docs/gone.md"])
+
+    def test_a_path_a_step_reached_with_its_escapes_undone_is_no_unfound(self):
+        trace = ToolTrace()
+        step(trace, "bash", "cd wt_covey && sed -n 1,5p covey/core/moved_away.py > /dev/null", 1)
+        self.assertIn("\\_", trace.steps["s1"]["detail"])  # Kept escaped (core/text.py safe_text).
+        self.assertEqual(self.unfound("看过 wt_covey/covey/core/moved_away.py。", repos=(), trace=trace), [])
+
+
+class WorkerTest(unittest.TestCase):
+    """app/turns/worker.py: the reply that goes out is looked at, a kept first reply whose second run was stopped too."""
+
+    def settle(self, status, delivery):
+        job = SimpleNamespace(topic_id="t5", chat_id="oc_1", job_id=8, message_id="om_w", kind="chat",
+                              cancelled_before_start=False, execution_lock=threading.Lock(), execution_started=False,
+                              turn_source={}, fact_note="")
+        turn = SimpleNamespace(status=status, final_text=CLAIM, verified_delivery=delivery)
+        with mock.patch.object(worker, "context_for_job", side_effect=lambda ctx, job: ctx), \
+             mock.patch.object(worker, "_start_turn", return_value=(0, None)), \
+             mock.patch.object(worker, "_run_turn", return_value=(turn, None)), \
+             mock.patch.object(worker, "record_hands"), mock.patch.object(worker.rules_sent, "settle"), \
+             mock.patch.object(worker, "_deliver_turn") as deliver, \
+             mock.patch.object(worker.butler_reactions, "begin"), \
+             mock.patch.object(worker.butler_tracks, "release_pointer"), \
+             mock.patch.object(worker.context_summary, "settle") as summary, \
+             mock.patch.object(worker.project_lead, "pack_settle") as pack, \
+             mock.patch.object(worker.fact_check, "settle", return_value="（实查提醒：…）") as fact:
+            worker.process_bridge_reply_job(job, SimpleNamespace(state_dir=Path("/absolute/state"), profile=""),
+                                            harness=SimpleNamespace(backend=None), runtime=SimpleNamespace(log=lambda line: None),
+                                            messenger=None, cards=None, sessions=None, runs=None, artifacts=None,
+                                            questions=None, steering=None, record_job_state=mock.Mock())
+        deliver.assert_called_once()
+        return job, (summary.called, fact.called, pack.called)
+
+    def test_a_stopped_second_runs_kept_reply_keeps_its_note_and_nothing_else_settles(self):
+        job, called = self.settle("cancelled", object())
+        self.assertEqual((called, job.fact_note), ((False, True, False), "（实查提醒：…）"))
+
+    def test_a_stopped_turn_with_no_reply_kept_is_not_looked_at_and_an_ended_one_settles_all(self):
+        self.assertEqual(self.settle("cancelled", None)[1], (False, False, False))
+        self.assertEqual(self.settle("failed", None)[1], (False, False, False))
+        for status in ("done", "waiting_user"):
+            with self.subTest(status=status):
+                self.assertEqual(self.settle(status, None)[1], (True, True, True))
 
 
 class HealthScanTest(unittest.TestCase):
@@ -332,6 +522,16 @@ class HealthScanTest(unittest.TestCase):
         part = health_scan.checks_part(jobs)["fact_check"]
         self.assertEqual((part["sent_back"], part["sent_back_fixed"]), (3, 1))
         self.assertEqual([job.bounced for job in jobs], ["replaced", "replaced", "kept", "", ""])
+
+    def test_a_second_run_never_started_is_not_counted_and_an_absolute_path_left_is_set_right(self):
+        absolute = {"files": {"unfound": ["/other/machine/a.py"]}, "commits": {"unknown": []},
+                    "tests": {"claimed": False, "ran": False}}
+        relative = {**absolute, "files": {"unfound": ["pkg/gone.py"]}}
+        jobs = [self.record(1, {"reasons": ["tests"], "how": "skipped"}),
+                self.record(2, {"reasons": ["files"], "how": "replaced"}, absolute),
+                self.record(3, {"reasons": ["files"], "how": "replaced"}, relative)]
+        part = health_scan.checks_part(jobs)["fact_check"]
+        self.assertEqual((part["sent_back"], part["sent_back_fixed"], part["files_unfound"]), (2, 1, 2))
 
     def test_a_how_of_another_shape_is_left_out(self):
         self.assertEqual(self.record(1, {"how": "/home/user/secret token=abc"}).bounced, "other")

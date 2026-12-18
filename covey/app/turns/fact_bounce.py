@@ -23,11 +23,10 @@ FACT = question_bounce.Kind(fact_check.BOUNCE_FIELD, "bridge-fact-bounce", "fact
 def due(runs, ctx, job, result) -> fact_check.SendBack | None:
     """The SendBack of ``result``'s reply (core/fact_check.py send_back), None when it goes as it is or may not be sent back
     here. Whether the turn changed a file is asked first, from its steps alone (``working``): a turn that changed none
-    reads nothing from disk and starts no thread for it."""
+    reads nothing from disk and starts no thread for it. One with a native question of its own still open is never sent
+    back, so its reply is not looked at either."""
     steps = fact_check.working(ctx, job, runs.runtime.log)
-    if steps is None or not question_bounce.resumable(runs, ctx, job, result):
+    if (steps is None or not question_bounce.resumable(runs, ctx, job, result)
+            or runs.questions.has_open_native_questions(ctx, job.job_id)):
         return None
-    sent = fact_check.send_back(ctx, job, result.text, steps, runs.runtime.log)
-    if sent is None or runs.questions.has_open_native_questions(ctx, job.job_id):
-        return None
-    return sent
+    return fact_check.send_back(ctx, job, result.text, steps, runs.runtime.log)

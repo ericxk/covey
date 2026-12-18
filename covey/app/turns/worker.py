@@ -312,9 +312,14 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     record_hands(ctx, job, runtime.log)
     # What the turn's session now has of the rules and of a lead's pack: only after a turn that ended well (app/memory/rules_sent.py).
     rules_sent.settle(ctx, job, turn.status, runtime.log)
-    if turn.status in ("done", "waiting_user"):
+    ended = turn.status in ("done", "waiting_user")
+    if ended:
         context_summary.settle(ctx, job, harness, runtime.log)
-        job.fact_note = fact_check.settle(ctx, job, turn.final_text, runtime.log)  # What the reply names, looked at without a model.
+    # What the reply names, looked at without a model: a turn that ended, and one whose second run was stopped (实查退回,
+    # app/turns/fact_bounce.py), whose first reply goes out all the same and keeps its note.
+    if ended or (turn.verified_delivery is not None and turn.final_text):
+        job.fact_note = fact_check.settle(ctx, job, turn.final_text, runtime.log)
+    if ended:
         project_lead.pack_settle(ctx, job, runtime.log)
     if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler/butler_tracks.py).
         butler_tracks.release_pointer(ctx, job, harness, runtime, status=turn.status)

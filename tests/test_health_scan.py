@@ -226,7 +226,7 @@ class JobsTest(StateCase):
         raw = Recorder(record(1, fact_check={"files": {"unfound": ["a.py"]}, "commits": {"unknown": []},
                                              "tests": {"claimed": True, "ran": False}}))
         job = hs.job_of(raw)
-        self.assertEqual(job.fact, (1, 0, True))
+        self.assertEqual(job.fact, (1, 0, True, 1))  # The last: relative paths not found (实查退回's).
         self.assertFalse(raw.read & {*hs.BODY_FIELDS, "workdir", "chat_id", "sender_id", "card_message_id"})
 
     def test_a_field_of_another_shape_is_left_out(self):
