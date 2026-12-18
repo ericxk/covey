@@ -36,7 +36,12 @@ from covey.core import channel_ids, env as cenv, file_cache, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v108: 问题卡提速与等你快捷跳转，问题条目多可选 ``must_owner``（一档高危、
+# The data contract this Covey speaks (docs/web.md 数据约定 v109: AGY 手动切号一期，发件多 ``quota_account``（不带 topic_key、
+# project_key，payload ``{source, action, name?, groups?, move?}``，action 支持 use / pause / resume / only / auto / probe，
+# 仅所有者可点，按 ``settings.ops`` 门控，执行后立即重写快照并在回执前推送 ``quota``）；``quota`` 设置条目的来源、账号与模型池
+# 只加不改补 ``mode``、``actions``、``pinned``、``topics`` 及只读展示字段 ``only``、``manual``、``switched``、``switch_rule``、
+# ``probed_at``；
+# v108: 问题卡提速与等你快捷跳转，问题条目多可选 ``must_owner``（一档高危、
 # 审批、``owner_asked`` 或敏感题为 true，网页只对 false 的题按推荐代填），设置条目 ``asks`` 多可选 ``waiting_keys``（按 ``owner_ledger``
 # 的等你顺序给话题键，供 Ctrl/⌘+Shift+J 跳转）和 ``waiting_keys_truncated``，两处都可选、旧网页忽略；
 # v107: 一键反馈，发件多 ``feedback_submit``（可带 topic_key，payload
@@ -207,7 +212,7 @@ CUT_NOTE = "\n\n（内容太长，已截断）"
 LEDGER_KEPT = 2000
 KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings", "dismiss", "tidy_decide", "launch", "switch",
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "bg_stop", "memory_edit", "upgrade",
-         "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
+         "quota_refresh", "quota_account", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
          "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy", "usage_report_dm", "history_search",
          "feedback_submit")

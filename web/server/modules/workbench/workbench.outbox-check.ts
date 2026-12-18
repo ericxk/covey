@@ -47,7 +47,7 @@ import {
 } from './workbench.memory-edit';
 import { browserOpShape } from './workbench.browser';
 import { feedbackSubmitShape } from './workbench.feedback';
-import { quotaRefreshShape } from './workbench.quota';
+import { quotaAccountShape, quotaRefreshShape } from './workbench.quota';
 import { noteOpShape } from './workbench.notes';
 import { pluginOpShape } from './workbench.plugins';
 import { scheduleRemoveShape, scheduleSaveShape } from './workbench.schedules';
@@ -633,6 +633,14 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     // v42：账号与额度的「刷新」；冷却、只有用户能点由 Covey 定
     const shape = quotaRefreshShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
+    return;
+  }
+  if (kind === 'quota_account') {
+    // v108：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测；权限、防呆和冷却由 Covey 定
+    const shape = quotaAccountShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape.payload);
     return;
   }
   if (kind === 'schedule_save') {

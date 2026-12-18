@@ -1053,3 +1053,183 @@ class RelayTests(unittest.TestCase):
         self.assertNotIn("完整会话记录", bare)
         self.assertNotIn("原会话最后做到哪", bare)
         self.assertEqual(switch_handoff.relay_handoff(self.ctx, backend, {}), "")
+
+
+class ManualControlTests(TurnSetup):
+    """Manual account control (``act``, ``probe_one``, ``manual`` priority, handoff migration, last-usable guard,
+    automatic failover clearing ``manual``, mounted topic counting and additive snapshot fields)."""
+
+    def test_use_handoff_writes_manual_without_pausing_previous_and_respects_priority(self):
+        now = 1_800_000_000.0
+        records = agy_accounts.Records(self.ctx.state_dir)
+        # Switch rule "order": normally picks 主号 (first in list).
+        self.config.write_text(json.dumps({
+            "switch": "order",
+            "accounts": [{"name": "主号"}, {"name": "副号", "home": str(self.own)}],
+        }, ensure_ascii=False))
+        # Pre-existing sessions bound before manual switch on 主号 and 副号.
+        with mock.patch("covey.backends.agy.accounts.time.time", return_value=now - 60):
+            records.bind(SID, "主号")
+            records.bind("22222222-2222-4222-8222-222222222222", "副号")
+
+        res = agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"], move=True, by="web", now=now)
+        self.assertIn("交接强切", res["message"])
+        state = self.state_now()
+        self.assertEqual(state["active"]["gemini"], "副号")
+        self.assertEqual(state["manual"]["gemini"], {"to": "副号", "at": now, "move": True})
+        self.assertNotIn("主号", state["paused"])  # Previous account stays usable for automatic failover.
+        self.assertNotIn("3p", state["manual"])
+        # Priority: manual overrides order rule for gemini, while 3p stays on order rule (主号).
+        listed = agy_accounts.load()
+        self.assertEqual(agy_accounts.pick(state, listed, "gemini", now, self.real).name, "副号")
+        self.assertEqual(agy_accounts.pick(state, listed, "3p", now, self.real).name, "主号")
+        # session_refusal migrates old gemini session on 主号, leaves 3p session and 副号's own session untouched.
+        why = agy_accounts.session_refusal(self.ctx.state_dir, SID, "gemini-4-neon", now=now + 5)
+        self.assertIn("原会话在主号上", why)
+        self.assertIn("手动把 Gemini 切到副号", why)
+        self.assertEqual(agy_accounts.session_refusal(self.ctx.state_dir, SID, "claude-opus-5-5", now=now + 5), "")
+        self.assertEqual(
+            agy_accounts.session_refusal(self.ctx.state_dir, "22222222-2222-4222-8222-222222222222",
+                                           "gemini-4-neon", now=now + 5),
+            "",
+        )
+        # Smooth switch (move=False) keeps existing sessions on 主号 while routing new turns to 副号.
+        agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"], move=False, by="web", now=now + 10)
+        self.assertEqual(agy_accounts.session_refusal(self.ctx.state_dir, SID, "gemini-4-neon", now=now + 15), "")
+        # Priority: only > manual > rule.
+        agy_accounts.act(self.ctx.state_dir, "only", "主号", by="web", now=now + 20)
+        state = self.state_now()
+        self.assertEqual(state.get("only"), "主号")
+        self.assertEqual(state["manual"], {})
+        self.assertEqual(agy_accounts.pick(state, listed, "gemini", now + 20, self.real).name, "主号")
+        # accounts.log records manual lines.
+        log_text = (self.state / "accounts.log").read_text(encoding="utf-8")
+        self.assertIn("manual by=web action=use account=副号 groups=gemini move=1", log_text)
+        self.assertIn("manual by=web action=use account=副号 groups=gemini move=0", log_text)
+        self.assertIn("manual by=web action=only account=主号", log_text)
+
+    def test_automatic_failover_go_clears_manual_and_preserves_failover_to_previous_account(self):
+        now = time.time()
+        agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini", "3p"], move=True, by="web", now=now)
+        self.assertNotIn("主号", self.state_now()["paused"])
+        # 副号 runs out on Gemini -> automatic failover switches back to 主号 (preserved!) and clears gemini manual only.
+        self.accounts(spent={"b": "after-steps"}, b=usage(gemini_5h=0, reset_5h=now + 3600), main=usage(gemini_5h=0.8))
+        result, runs, _notes = self.run_turn()
+        self.assertEqual((result.outcome.error_code, len(runs)), ("quota_exhausted", 1))
+        self.assertIn("换主号开新会话接着做", result.failure_detail)
+        state = self.state_now()
+        self.assertEqual(state["active"]["gemini"], "主号")
+        self.assertNotIn("gemini", state["manual"])
+        self.assertEqual(state["manual"]["3p"]["to"], "副号")  # Other group's manual pin stays intact.
+
+    def test_pause_guards_last_usable_account_and_resume_returns_without_taking_active(self):
+        now = 1_800_000_000.0
+        # Pausing 副号 succeeds while 主号 is usable; active stays on 主号.
+        agy_accounts.act(self.ctx.state_dir, "pause", "副号", by="web", now=now)
+        state = self.state_now()
+        self.assertIn("副号", state["paused"])
+        self.assertEqual(state["active"]["gemini"], "主号")
+        # Pausing the last usable account (主号) is refused by backend guard.
+        with self.assertRaisesRegex(ValueError, "最后一个可用账号"):
+            agy_accounts.act(self.ctx.state_dir, "pause", "主号", by="web", now=now + 1)
+        self.assertNotIn("主号", self.state_now()["paused"])
+        # Resume 副号 returns it to rotation without grabbing active.
+        agy_accounts.act(self.ctx.state_dir, "resume", "副号", by="web", now=now + 2)
+        state = self.state_now()
+        self.assertNotIn("副号", state["paused"])
+        self.assertEqual(state["active"]["gemini"], "主号")
+        # Pausing current active (主号) moves active to 副号 and clears any manual pin on 主号.
+        agy_accounts.act(self.ctx.state_dir, "use", "主号", groups=["gemini"], move=True, by="web", now=now + 3)
+        agy_accounts.act(self.ctx.state_dir, "pause", "主号", by="web", now=now + 4)
+        state = self.state_now()
+        self.assertIn("主号", state["paused"])
+        self.assertEqual(state["active"]["gemini"], "副号")
+        self.assertNotIn("gemini", state["manual"])
+        # Cannot use or lock a paused or signed-out account.
+        with self.assertRaisesRegex(ValueError, "已暂停"):
+            agy_accounts.act(self.ctx.state_dir, "use", "主号", groups=["gemini"], by="web", now=now + 5)
+        with self.assertRaisesRegex(ValueError, "已暂停"):
+            agy_accounts.act(self.ctx.state_dir, "only", "主号", by="web", now=now + 5)
+        # Auto clears only/manual.
+        agy_accounts.act(self.ctx.state_dir, "only", "副号", by="web", now=now + 6)
+        self.assertEqual(self.state_now().get("only"), "副号")
+        agy_accounts.act(self.ctx.state_dir, "auto", by="web", now=now + 7)
+        self.assertNotIn("only", self.state_now())
+
+    def test_act_waits_for_group_switch_lock(self):
+        records = agy_accounts.Records(self.ctx.state_dir)
+        entered, done = threading.Event(), threading.Event()
+        with records.switching("gemini"):
+            worker = threading.Thread(
+                target=lambda: (entered.set(), agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"]), done.set()),
+            )
+            worker.start()
+            entered.wait(5)
+            time.sleep(0.15)
+            self.assertFalse(done.is_set())
+        worker.join(5)
+        self.assertTrue(done.is_set())
+        self.assertEqual(self.state_now()["manual"]["gemini"]["to"], "副号")
+
+    def test_probe_one_enforces_two_minute_cooldown_and_logs_manual_line(self):
+        now = 1_800_000_000.0
+        self.accounts(b=usage(gemini_5h=0.65, third_5h=0.5))
+        first = agy_accounts.probe_one(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), "副号", by="web", now=now)
+        self.assertEqual((first["ok"], first["cooled"]), (True, False))
+        self.assertEqual(len(self.probes.read_text().splitlines()), 1)
+        # Within 120 seconds: cooled down, subprocess is NOT invoked.
+        second = agy_accounts.probe_one(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), "副号", by="web", now=now + 60)
+        self.assertEqual((second["ok"], second["cooled"]), (False, True))
+        self.assertGreaterEqual(second["retry_after"], 59)
+        self.assertEqual(len(self.probes.read_text().splitlines()), 1)
+        # After 120 seconds: probes again.
+        third = agy_accounts.probe_one(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), "副号", by="web", now=now + 121)
+        self.assertEqual((third["ok"], third["cooled"]), (True, False))
+        self.assertEqual(len(self.probes.read_text().splitlines()), 2)
+        log_text = (self.state / "accounts.log").read_text(encoding="utf-8")
+        self.assertIn("manual by=web action=probe account=副号 ok=1", log_text)
+
+    def test_topic_counts_and_snapshots_emit_pinned_topics_mode_and_actions(self):
+        now = 1_800_000_000.0
+        records = agy_accounts.Records(self.ctx.state_dir)
+        sids = [
+            ("t_gem1", "11111111-1111-4111-8111-111111111111", "主号", {"harness_id": "agy", "model": "gemini-4-neon"}),
+            ("t_gem2", "22222222-2222-4222-8222-222222222222", "主号", {"harness_id": "agy", "model": "gemini-4-neon"}),
+            ("t_3p", "33333333-3333-4333-8333-333333333333", "副号", {"harness_id": "agy", "model": "claude-opus-5-5"}),
+            ("t_retired", "44444444-4444-4444-8444-444444444444", "主号", {"harness_id": "agy", "retired": "harness"}),
+            ("t_claude", "55555555-5555-4555-8555-555555555555", "主号", {"harness_id": "claude", "model": "claude-opus-5-5"}),
+            ("collab-fork1", "66666666-6666-4666-8666-666666666666", "主号", {"harness_id": "agy"}),
+        ]
+        for tid, sid, owner, meta in sids:
+            records.bind(sid, owner)
+            folder = self.ctx.state_dir / "topics" / tid
+            folder.mkdir(parents=True)
+            (folder / agy_accounts.SESSION_FILE).write_text(sid, encoding="utf-8")
+            (folder / "topic.json").write_text(json.dumps(meta), encoding="utf-8")
+
+        agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"], move=True, by="web", now=now)
+        agy_accounts.snapshots(self.ctx.state_dir, now=now)
+        store = quota.Store(self.ctx.state_dir)
+        gem = store.read("agy.gemini")
+        third = store.read("agy.3p")
+        self.assertEqual(gem["snapshot"]["mode"], "manual")
+        self.assertEqual(gem["snapshot"]["actions"], list(quota.ACTIONS))
+        self.assertEqual(gem["manual"], {"to": "副号", "at": now, "move": True})
+        self.assertEqual(third["snapshot"]["mode"], "auto")
+        gem_by = {a["alias"]: a for a in gem["snapshot"]["accounts"]}
+        third_by = {a["alias"]: a for a in third["snapshot"]["accounts"]}
+        self.assertEqual((gem_by["主号"]["topics"], gem_by["主号"].get("pinned")), (2, None))
+        self.assertEqual((gem_by["副号"]["topics"], gem_by["副号"].get("pinned"), gem_by["副号"].get("active")), (0, True, True))
+        self.assertEqual((third_by["主号"]["topics"], third_by["副号"]["topics"]), (0, 1))
+        # Locked mode reflects mode="locked" and only alias.
+        agy_accounts.act(self.ctx.state_dir, "only", "主号", by="web", now=now + 10)
+        agy_accounts.snapshots(self.ctx.state_dir, now=now + 10)
+        gem_locked = store.read("agy.gemini")
+        self.assertEqual((gem_locked["snapshot"]["mode"], gem_locked["only"]), ("locked", "主号"))
+        self.assertIsNone(gem_locked["manual"])
+        # Account named as email can still be acted on by scrubbed alias ("号 2").
+        self.config.write_text(json.dumps({
+            "accounts": [{"name": "主号"}, {"name": "spare@example.com", "home": str(self.own)}],
+        }, ensure_ascii=False))
+        agy_accounts.act(self.ctx.state_dir, "use", "号 2", groups=["gemini"], move=False, by="web", now=now + 20)
+        self.assertEqual(self.state_now()["manual"]["gemini"]["to"], "spare@example.com")

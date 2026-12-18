@@ -114,6 +114,39 @@ class ViewTest(Base):
                              title=f"Antigravity · {group}", now=NOW, group=group, switched=None, recent=["主号"])
         source = self.source()
         self.assertEqual((source["warning"], source["relogin"], self.view()["relogin"]), (why, [], []))
+        self.assertEqual([a["state"] for a in source["accounts"]], ["ok", "cooling"])
+
+    def test_agy_view_aggregates_mode_actions_pinned_topics_manual_switched_and_probed_at(self):
+        gem_snap = snap(
+            row("主号", active=False, topics=4, login="main@example.com"),
+            row("副号", active=True, pinned=True, topics=2, login="spare@example.com"),
+            mode="manual", actions=list(quota.ACTIONS),
+        )
+        third_snap = snap(
+            row("主号", active=True, topics=3, login="main@example.com"),
+            row("副号", active=False, topics=1, login="spare@example.com"),
+            mode="auto", actions=list(quota.ACTIONS),
+        )
+        self.store.saved("agy.gemini", "agy", gem_snap, title="Antigravity · Gemini", now=NOW, group="gemini",
+                         switched={"at": NOW - 300, "from": "主号", "to": "副号", "why": "手动切换（交接强切）"},
+                         manual={"to": "副号", "at": NOW - 300, "move": True}, only="", switch_rule="order",
+                         probed={"副号": NOW - 40}, recent=["主号", "副号"])
+        self.store.saved("agy.3p", "agy", third_snap, title="Antigravity · Claude/GPT", now=NOW, group="3p",
+                         switched=None, manual=None, only="", switch_rule="order",
+                         probed={"副号": NOW - 40}, recent=["主号", "副号"])
+        source = self.source()
+        self.assertEqual(source["mode"], "manual")
+        self.assertEqual(source["actions"], list(quota.ACTIONS))
+        self.assertEqual(source["switch_rule"], "order")
+        self.assertEqual(source["manual"], {"gemini": {"to": "副号", "at": NOW - 300, "move": True}})
+        self.assertEqual(source["switched"]["gemini"]["to"], "副号")
+        by_name = {a["name"]: a for a in source["accounts"]}
+        self.assertEqual((by_name["主号"]["topics"], by_name["主号"].get("pinned")), (7, None))
+        self.assertEqual((by_name["副号"]["topics"], by_name["副号"].get("pinned"), by_name["副号"]["probed_at"]),
+                         (3, True, NOW - 40))
+        pools_b = {p["key"]: p for p in by_name["副号"]["pools"]}
+        self.assertEqual((pools_b["gemini"]["pinned"], pools_b["gemini"]["topics"], pools_b["3p"]["topics"]), (True, 2, 1))
+        self.assertNotIn("pinned", pools_b["3p"])
 
     def test_low_and_dry_say_when_a_source_is_at_its_bottom(self):
         spent = [row("主号", state="spent", five=0.0, back=NOW + 3600), row("副号", state="cooling", five=0.0, back=NOW + 600)]
@@ -356,10 +389,89 @@ class PageTest(WebCase):
 
     def test_ops_list_the_refresh_only_with_a_source_to_read(self):
         self.assertIn("quota_refresh", page_ops())
+        self.assertIn("quota_account", page_ops())
         with mock.patch.object(quota_watch, "wanted", return_value=False):
             self.assertNotIn("quota_refresh", page_ops())
+            self.assertNotIn("quota_account", page_ops())
             self.assertEqual(self.sync.ops.run({"kind": "quota_refresh", "op_id": "o"})[0], "failed")
+            self.assertEqual(self.sync.ops.run({"kind": "quota_account", "op_id": "o2",
+                                                "payload": {"source": "agy", "action": "auto"}})[0], "failed")
         self.assertIn("quota_refresh", web_sync.KINDS)
+        self.assertIn("quota_account", web_sync.KINDS)
+
+    def test_quota_account_owner_only_validation_and_immediate_snapshot_push(self):
+        from covey.backends.agy import accounts as agy_accounts
+
+        cfg = self.state / "agy-accounts.json"
+        home_b = self.state / "home-b"
+        (home_b / ".gemini" / "antigravity-cli").mkdir(parents=True)
+        (home_b / ".gemini" / "antigravity-cli" / "antigravity-oauth-token").write_text("fake-token")
+        cfg.write_text('{"accounts":[{"name":"主号"},{"name":"副号","home":"' + str(home_b) + '"}]}', encoding="utf-8")
+        self.enterContext(mock.patch.dict(os.environ, {agy_accounts.ACCOUNTS_CONFIG_ENV: str(cfg)}))
+        self.assertEqual(self.sync.lane_of({"kind": "quota_account"}), "quota")
+
+        # Non-owner is refused.
+        self.runtime.owner_open_id = "ou_someone_else"
+        state, message = self.sync.ops.run({"kind": "quota_account", "op_id": "qa0",
+                                            "payload": {"source": "agy", "action": "auto"}})
+        self.assertEqual((state, message), ("failed", "只有机器人的使用者能管理账号"))
+        self.runtime.owner_open_id = "ou_owner"
+
+        # Rejects topic_key / project_key and invalid payloads.
+        for bad_row in (
+            {"kind": "quota_account", "op_id": "b1", "topic_key": "t1", "payload": {"source": "agy", "action": "auto"}},
+            {"kind": "quota_account", "op_id": "b2", "project_key": "p1", "payload": {"source": "agy", "action": "auto"}},
+            {"kind": "quota_account", "op_id": "b3", "payload": {"source": "agy", "action": "auto", "extra": 1}},
+            {"kind": "quota_account", "op_id": "b4", "payload": {"source": "agy", "action": "auto", "name": "主号"}},
+            {"kind": "quota_account", "op_id": "b5", "payload": {"source": "agy", "action": "pause", "name": "主号", "groups": ["gemini"]}},
+            {"kind": "quota_account", "op_id": "b6", "payload": {"source": "agy", "action": "use", "name": "副号", "groups": []}},
+            {"kind": "quota_account", "op_id": "b7", "payload": {"source": "agy", "action": "use", "name": "副号", "move": "yes"}},
+            {"kind": "quota_account", "op_id": "b8", "payload": {"source": "gateway", "action": "auto"}},
+        ):
+            with self.subTest(op_id=bad_row["op_id"]):
+                self.assertEqual(self.sync.ops.run(bad_row)[0], "failed")
+
+        # End-to-end inbox op: use -> rewrites snapshots and pushes updated quota item BEFORE ack.
+        self.web.op("quota_account", 10, "op-qa1", source="agy", action="use", name="副号", groups=["gemini"], move=True)
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        pushed_src = self.pushed()[-1]["data"]["sources"][0]
+        self.assertEqual((pushed_src["mode"], pushed_src["manual"]["gemini"]["to"]), ("manual", "副号"))
+        self.assertEqual(pushed_src["actions"], list(quota.ACTIONS))
+
+        # Pause 副号 succeeds; pausing last usable (主号) is refused cleanly.
+        self.web.op("quota_account", 11, "op-qa2", source="agy", action="pause", name="副号")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.web.op("quota_account", 12, "op-qa3", source="agy", action="pause", name="主号")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("最后一个可用账号", self.web.acks[-1]["message"])
+
+        # Resume -> only -> auto -> single-account probe.
+        self.web.op("quota_account", 13, "op-qa4", source="agy", action="resume", name="副号")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.web.op("quota_account", 14, "op-qa5", source="agy", action="only", name="主号")
+        self.sync.inbox_once()
+        self.assertEqual(self.pushed()[-1]["data"]["sources"][0]["mode"], "locked")
+        self.web.op("quota_account", 15, "op-qa6", source="agy", action="auto")
+        self.sync.inbox_once()
+        self.assertEqual(self.pushed()[-1]["data"]["sources"][0]["mode"], "auto")
+
+        with mock.patch("covey.app.web.web_quota.agy_command", return_value=["agy"]), \
+                mock.patch.object(agy_accounts, "read_usage", return_value={"gemini": {"name": "Gemini", "models": "", "buckets": []}}) as probe_mock:
+            self.web.op("quota_account", 16, "op-qa7", source="agy", action="probe", name="副号")
+            self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "done")
+            self.assertIn("已更新", self.web.acks[-1]["message"])
+            probe_mock.assert_called_once()
+            # Second probe within 2-minute cooldown does not invoke read_usage again.
+            self.web.op("quota_account", 17, "op-qa8", source="agy", action="probe", name="副号")
+            self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "done")
+            self.assertIn("刚查过", self.web.acks[-1]["message"])
+            probe_mock.assert_called_once()
 
     def test_the_operation_is_the_owners_alone_and_takes_neither_topic_nor_project(self):
         self.runtime.owner_open_id = "ou_someone_else"

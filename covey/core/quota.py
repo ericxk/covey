@@ -15,6 +15,8 @@ standard library only (backends read it).
   ``none_signed_in``: none can, and none will by itself (each needs a sign-in, has expired or is paused).
 - ``accounts[].login`` (optional, W1b): the e-mail an account signed in with, kept only when it looks like one and is at most
   LOGIN_CHARS long; the one text the page and the push do not scrub (every other text of a snapshot is).
+- Optional additive control fields: ``mode`` (``auto``, ``manual``, ``locked``), ``actions`` (supported pool actions in
+  ``ACTIONS``), ``accounts[].pinned`` (manual group pin) and ``accounts[].topics`` (non-negative mounted topic count).
 """
 from __future__ import annotations
 
@@ -40,6 +42,8 @@ OK, SPENT, COOLING, PAUSED, LOGIN, EXPIRED, UNKNOWN = ("ok", "spent", "cooling",
                                                        "unknown")
 STATES = (OK, SPENT, COOLING, PAUSED, LOGIN, EXPIRED, UNKNOWN)
 PROBE_STATUSES = ("ok", "degraded", "error")
+MODES = ("auto", "manual", "locked")
+ACTIONS = ("use", "pause", "resume", "only", "auto", "probe")
 # States that end by themselves at ``available_at``; the others wait on someone (a sign-in, a renewal, the owner).
 WAITING = (SPENT, COOLING, UNKNOWN)
 WINDOW_KINDS = ("5h", "7d", "day", "other")
@@ -147,6 +151,13 @@ def _account(row, number) -> dict:
                "windows": [_window(w, f"{where}.windows[{n}]") for n, w in enumerate(windows)]}
     if row.get("active") is True:
         account["active"] = True
+    if row.get("pinned") is True:
+        account["pinned"] = True
+    if "topics" in row and row["topics"] is not None:
+        topics = row["topics"]
+        if isinstance(topics, bool) or not isinstance(topics, int) or topics < 0:
+            raise ValueError(f"{where}.topics 要是非负整数")
+        account["topics"] = topics
     if login_ok(row.get("login")):
         account["login"] = row["login"]  # Not scrubbed: the page shows who signed in (agy: the Google e-mail).
     expires = _time(row.get("expires_at"), f"{where}.expires_at")
@@ -214,6 +225,22 @@ def parse(data) -> dict:
             snapshot["warning"] = warn
     if data.get("stale") is True:
         snapshot["stale"] = True
+    if "mode" in data and data["mode"] is not None:
+        mode = data["mode"]
+        if mode not in MODES:
+            raise ValueError(f"mode 要是 {'、'.join(MODES)} 之一")
+        snapshot["mode"] = mode
+    if "actions" in data and data["actions"] is not None:
+        raw_actions = data["actions"]
+        if not isinstance(raw_actions, list):
+            raise ValueError("actions 要是列表")
+        seen_actions = []
+        for item in raw_actions:
+            if not isinstance(item, str) or item not in ACTIONS:
+                raise ValueError(f"actions 只能包含 {'、'.join(ACTIONS)}")
+            if item not in seen_actions:
+                seen_actions.append(item)
+        snapshot["actions"] = seen_actions
     return snapshot
 
 

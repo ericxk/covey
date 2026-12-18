@@ -100,6 +100,9 @@ KINDS) as the owner's own and says (state, message) for the ack.
 - ``feedback_submit`` (data contract v107, the owner's only): 一键反馈 from the page, on the topic ``topic_key`` names (and its turn
   ``payload.job_id``) or on none, with up to three pictures the owner masked in the page's annotator (app/turns/feedback.py: the record,
   the material, the butler's read-only look); in its own lane, the report's 我的反馈 row rides the ack's data.
+- ``quota_account`` (data contract v108, the owner's only): manual account-pool action (``use``, ``pause``, ``resume``,
+  ``only``, ``auto``, ``probe``) from 账号与额度, no topic or project; runs via app/web/web_quota.py ``account_action``
+  which immediately rewrites snapshots, and WebSync pushes the updated ``quota`` item before the ack.
 The topic or project has to be the owner's private chat's, known and not over; anything else is ``failed`` with the reason. A topic of
 a group the page shows (data contract v61, app/web/web_sync.py group_scope) is the one exception: every operation on it runs in its
 group (``chat_for``), as the owner's click or message there would (stop and answer update the group's cards, a say is the group topic's
@@ -420,7 +423,8 @@ class Ops:
                        "memory_undo": self.memory_undo, "revisit_cancel": self.revisit_cancel,
                        "bg_stop": self.bg_stop,
                        "memory_edit": self.memory_edit, "upgrade": self.upgrade,
-                       "quota_refresh": self.quota_refresh, "schedule_save": self.schedule_save,
+                       "quota_refresh": self.quota_refresh, "quota_account": self.quota_account,
+                       "schedule_save": self.schedule_save,
                        "schedule_remove": self.schedule_remove,
                        "topic_pin": self.topic_pin, "topic_rename": self.topic_rename,
                        "topic_move": self.topic_move, "project_rename": self.project_rename,
@@ -2900,6 +2904,22 @@ class Ops:
         if refresher is None:
             raise ValueError("服务尚未初始化状态目录")
         return refresher.ask()
+
+    def quota_account(self, state, chat, row, payload) -> str:
+        """``quota_account`` (v108, docs/web.md 账号与额度): manual account switch, pause/resume, lock only, return to
+        auto or on-demand single-account probe. Owner only, no topic or project, gated by ``quota_watch.wanted()``."""
+        if row.get("topic_key"):
+            raise ValueError("quota_account 不带话题和专项")
+        if row.get("project_key"):
+            raise ValueError("quota_account 不带话题和专项")
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能管理账号")
+        if not quota_watch.wanted():
+            raise ValueError("未配置可用的额度来源")
+        command = web_quota.agy_command(getattr(getattr(self.env, "topics", None), "apps", None))
+        receipt = web_quota.account_action(state, payload, command=command, by="web")
+        self.runtime.log(f"web quota_account source={payload.get('source')} action={payload.get('action')}")
+        return receipt
 
     def memory_edit(self, state, chat, row, payload) -> str:
         """The page's memory, the owner's only (``v`` 43, data contracts v43/v45): one of the 16 actions through core/memstore.py (``batch``: the 记忆画布's changes at once, one undo token)

@@ -4,7 +4,10 @@ backend. The quota watch, the web's 账号与额度, the 额度恢复 line and t
 
 A pool is what its backend gives: ``configured(environ=None)``, ``snapshots(state_dir, environ=None)`` (the panel's
 snapshots, one a model group, core/quota.py), ``probe_accounts(state_dir, command, environ, which)`` (asks each account),
-``label_of(group)``, ``GROUP_ID``, ``GROUPS`` and ``GROUP_LABELS`` (backends/agy/accounts.py has them).
+``act(state_dir, action, name="", *, groups=None, move=True, by="web", environ=None, now=None)`` (manual switch, pause,
+resume, lock only, or return to auto), ``probe_one(state_dir, command, environ, name, *, by="web", now=None)`` (on-demand
+single-account /usage probe with cooldown), ``label_of(group)``, ``GROUP_ID``, ``GROUPS`` and ``GROUP_LABELS``
+(backends/agy/accounts.py has them).
 
 A Harness that reads its own sign-in's limits with no turn (core/gates.py QUOTA_SOURCE: Codex) gives a quota source
 instead (``backend.quota_source(command)``, core/quota_sources.py Source), read with the others: ``sources``.
@@ -50,6 +53,24 @@ def title(name) -> str:
 def pools() -> list:
     """(Harness name, its pool) of each Harness that has one."""
     return [(name, _backend(name).account_pool()) for name in pooled()]
+
+
+def act(state_dir, source, action, name="", *, groups=None, move=True, by="web", environ=None, now=None) -> dict:
+    """Run a manual account-pool action (``use``, ``pause``, ``resume``, ``only``, ``auto``) on the pool named ``source``."""
+    target = pool(source)
+    handler = getattr(target, "act", None) if target is not None else None
+    if not callable(handler):
+        raise ValueError(f"这个来源不支持账号操作：{source}")
+    return handler(state_dir, action, name, groups=groups, move=move, by=by, environ=environ, now=now)
+
+
+def probe_one(state_dir, source, command, environ, name, *, by="web", now=None) -> dict:
+    """Run an on-demand single-account probe (with cooldown) on the pool named ``source``."""
+    target = pool(source)
+    handler = getattr(target, "probe_one", None) if target is not None else None
+    if not callable(handler):
+        raise ValueError(f"这个来源不支持单号探测：{source}")
+    return handler(state_dir, command, environ, name, by=by, now=now)
 
 
 def sources(apps, environ=None) -> tuple:

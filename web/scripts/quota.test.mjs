@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as Q from '../client/src/cv/quota.ts';
 import * as K from '../client/src/cv/opTrack.ts';
 import * as S from '../server/modules/workbench/workbench.quota.ts';
-import { OUTBOX_KINDS, SETTINGS_KEYS, isSettingsKey } from '../shared/api.interface.ts';
+import { CONTRACT_VERSION, OUTBOX_KINDS, QUOTA_ACTIONS, QUOTA_MODES, SETTINGS_KEYS, isSettingsKey } from '../shared/api.interface.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const read = (name) => readFileSync(join(CV, name), 'utf8');
@@ -539,4 +539,87 @@ test('手机设置首页的额度概览一行：见底或要重新登录先说�
   assert.equal(Q.quotaSummary(data([src({}), src({ id: 'g', kind: 'gateway', title: 'Claude 网关', usable: 5, total: 6 }), src({ id: 'v', title: '我的 VPS', failing: true })])),
     'Antigravity 2/2 可用 · Claude 网关 5/6 可用 · 我的 VPS 读不到');
   assert.equal(Q.quotaSummary(data([src({ low: true })])), 'Antigravity 额度见底');
+});
+
+test('数据约定 v108：发件 quota_account 形状校验与 quota 条目只加不改新字段透传', () => {
+  assert.ok(CONTRACT_VERSION >= 108);
+  assert.ok(OUTBOX_KINDS.includes('quota_account'));
+  assert.equal('quota_account'.length <= 16, true);
+  assert.deepEqual([...QUOTA_MODES], ['auto', 'manual', 'locked']);
+  assert.deepEqual([...QUOTA_ACTIONS], ['use', 'pause', 'resume', 'only', 'auto', 'probe']);
+
+  assert.deepEqual(
+    S.quotaAccountShape({ source: 'agy', action: 'use', name: ' 副号 ', groups: ['gemini', 'gemini', '3p'], move: true }, '', ''),
+    { ok: true, payload: { source: 'agy', action: 'use', name: '副号', groups: ['gemini', '3p'], move: true } },
+  );
+  assert.deepEqual(
+    S.quotaAccountShape({ source: 'agy', action: 'use', name: '副号', move: false }, '', ''),
+    { ok: true, payload: { source: 'agy', action: 'use', name: '副号', move: false } },
+  );
+  for (const action of ['pause', 'resume', 'only', 'probe']) {
+    assert.deepEqual(
+      S.quotaAccountShape({ source: 'agy', action, name: '主号' }, '', ''),
+      { ok: true, payload: { source: 'agy', action, name: '主号' } },
+    );
+  }
+  assert.deepEqual(S.quotaAccountShape({ source: 'agy', action: 'auto' }, '', ''), { ok: true, payload: { source: 'agy', action: 'auto' } });
+  assert.deepEqual(S.quotaAccountShape({ source: 'agy', action: 'auto', name: '' }, '', ''), { ok: true, payload: { source: 'agy', action: 'auto' } });
+
+  const badCases = [
+    [{ source: 'agy', action: 'auto' }, 't1', '', /不带 topic_key/u],
+    [{ source: 'agy', action: 'auto' }, '', 'p1', /不带 topic_key/u],
+    [{ source: 'agy', action: 'auto', extra: 1 }, '', '', /不认识 extra/u],
+    [{ source: 'BAD!', action: 'auto' }, '', '', /source 不合法/u],
+    [{ source: 'agy', action: 'delete', name: '主号' }, '', '', /action 只能是/u],
+    [{ source: 'agy', action: 'auto', name: '主号' }, '', '', /不需要传账号名/u],
+    [{ source: 'agy', action: 'pause', name: '' }, '', '', /账号名/u],
+    [{ source: 'agy', action: 'pause', name: 'x'.repeat(21) }, '', '', /账号名/u],
+    [{ source: 'agy', action: 'pause', name: '主号', groups: ['gemini'] }, '', '', /不需要传 groups/u],
+    [{ source: 'agy', action: 'probe', name: '主号', move: true }, '', '', /不需要传 move/u],
+    [{ source: 'agy', action: 'use', name: '副号', groups: [] }, '', '', /groups 要是/u],
+    [{ source: 'agy', action: 'use', name: '副号', groups: ['Bad Group'] }, '', '', /模型组名不合法/u],
+    [{ source: 'agy', action: 'use', name: '副号', move: 'yes' }, '', '', /move 要是布尔值/u],
+  ];
+  for (const [payload, tk, pk, pattern] of badCases) {
+    const res = S.quotaAccountShape(payload, tk, pk);
+    assert.ok('error' in res, JSON.stringify(payload));
+    assert.match(res.error, pattern);
+  }
+
+  const parsed = S.quotaOf({
+    at: NOW, read_at: NOW, relogin: [], refresh: { at: 0, busy: false, cooldown: 300 },
+    sources: [
+      {
+        id: 'agy', kind: 'agy', title: 'Antigravity', collected_at: NOW, ttl: 600, stale_after: 3600,
+        mode: 'manual', actions: ['use', 'pause', 'bogus', 'use', 'probe'], switch_rule: 'order', only: '主号',
+        manual: { gemini: { to: '副号', at: NOW - 60, move: true }, 'Bad!': { to: 'x', at: NOW, move: true } },
+        switched: { gemini: { at: NOW - 60, from: '主号', to: '副号', why: '手动切换（交接强切）' } },
+        accounts: [
+          {
+            name: '副号', login: 'spare@example.com', state: 'ok', pinned: true, topics: 6, probed_at: NOW - 30,
+            pools: [{ key: 'gemini', label: 'Gemini', active: true, pinned: true, topics: 4, state: 'ok', windows: [] }],
+          },
+          { name: '主号', state: 'ok', pinned: 'yes', topics: -1, pools: [{ key: 'gemini', label: 'Gemini', active: false, topics: 1.5, state: 'ok', windows: [] }] },
+        ],
+      },
+      { id: 'gw', kind: 'gateway', title: 'Claude 网关', collected_at: NOW, ttl: 600, stale_after: 600, accounts: [] },
+    ],
+  });
+  const [agy, gw] = parsed.sources;
+  assert.equal(agy.mode, 'manual');
+  assert.deepEqual(agy.actions, ['use', 'pause', 'probe']);
+  assert.equal(agy.only, undefined); // only 只在 locked 模式透传
+  assert.equal(agy.switch_rule, 'order');
+  assert.deepEqual(agy.manual, { gemini: { to: '副号', at: NOW - 60, move: true } });
+  assert.equal(agy.switched.gemini.to, '副号');
+  assert.equal(agy.accounts[0].pinned, true);
+  assert.equal(agy.accounts[0].topics, 6);
+  assert.equal(agy.accounts[0].probed_at, NOW - 30);
+  assert.equal(agy.accounts[0].pools[0].pinned, true);
+  assert.equal(agy.accounts[0].pools[0].topics, 4);
+  assert.equal(agy.accounts[1].pinned, undefined);
+  assert.equal(agy.accounts[1].topics, undefined);
+  assert.equal(agy.accounts[1].pools[0].topics, undefined);
+  assert.equal(gw.mode, undefined);
+  assert.equal(gw.actions, undefined);
 });

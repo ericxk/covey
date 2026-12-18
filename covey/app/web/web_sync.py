@@ -159,7 +159,8 @@ REREAD_BACKOFF_MAX = 600.0
 REREAD_MAX_LEFT = 2
 PACED = ("push",)  # The loops whose step times are logged by loop(); a touch logs its own (from its wake, not its wait).
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
-BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save", "schedule_remove")
+BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "quota_account",
+              "schedule_save", "schedule_remove")
 PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop",
            "topic_autonomy")
 # Metadata-only topic operations: patched from topic.json + small metadata files without rebuilding turns.
@@ -2999,6 +3000,8 @@ class WebSync:
             return "usage-report"
         if row.get("kind") == "feedback_submit":  # Takes up to three pictures from the page, then the butler's turn: behind none.
             return "feedback"
+        if row.get("kind") == "quota_account":  # Single-account probe or state switch: ordered on its own lane, behind no chat op.
+            return "quota"
         if row.get("topic_key"):
             return "topic:" + str(row["topic_key"])
         if row.get("project_key"):
@@ -3604,9 +3607,9 @@ class WebSync:
         if kind == "upgrade":
             self.push_upgrade(full=True)  # The page reads that the check is under way, or that the upgrade is, when it sees done.
             return
-        if kind == "quota_refresh":
-            # The page reads that the reading is under way (or the snapshots as they are: it just did) when it sees done. It waits
-            # for the lock: the reading's own thread may be pushing a side already, and the ack must not go before that push.
+        if kind in ("quota_refresh", "quota_account"):
+            # The page reads that the reading is under way (or the snapshots as they are after an account action) when it
+            # sees done. It waits for the lock so the ack never goes before the updated quota snapshot push.
             self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)
             return
         if kind in ("schedule_save", "schedule_remove"):

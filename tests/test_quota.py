@@ -69,6 +69,34 @@ class Format(unittest.TestCase):
         for given in (True, "no", 0, None):
             self.assertNotIn("pooled", quota.parse(snapshot(pooled=given)))
 
+    def test_snapshot_additive_control_fields_are_parsed_and_validated(self):
+        kept = quota.parse(snapshot(
+            account("A1", active=True, pinned=True, topics=5),
+            account("A2", topics=0),
+            mode="manual",
+            actions=["use", "pause", "use", "auto", "probe"],
+        ))
+        self.assertEqual(kept["mode"], "manual")
+        self.assertEqual(kept["actions"], ["use", "pause", "auto", "probe"])
+        self.assertEqual((kept["accounts"][0]["pinned"], kept["accounts"][0]["topics"]), (True, 5))
+        self.assertNotIn("pinned", kept["accounts"][1])
+        self.assertEqual(kept["accounts"][1]["topics"], 0)
+        # Older snapshots without control fields remain unchanged.
+        plain = quota.parse(snapshot(account("A1")))
+        for key in ("mode", "actions"):
+            self.assertNotIn(key, plain)
+        for key in ("pinned", "topics"):
+            self.assertNotIn(key, plain["accounts"][0])
+        for bad, why in (
+            (snapshot(account("A1", topics=-1)), "topics"),
+            (snapshot(account("A1", topics=True)), "topics"),
+            (snapshot(account("A1"), mode="pinned"), "mode"),
+            (snapshot(account("A1"), actions="use"), "actions"),
+            (snapshot(account("A1"), actions=["use", "delete"]), "actions"),
+        ):
+            with self.subTest(why=why), self.assertRaisesRegex(ValueError, why):
+                quota.parse(bad)
+
     def test_no_mail_address_path_or_key_leaves_a_source_in_its_words(self):
         for text in ("主号 someone@example.com", "号 https://gw.example.com/a", "/absolute/someone/.agy-accounts/b",
                      "192.0.2.12:8443", "sk-ant-api03-abcdefgh", "A" * 30):

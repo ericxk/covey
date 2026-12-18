@@ -539,6 +539,91 @@ test('账号与额度（v42）：Covey 推 quota 条目、页面读到理好的�
   }
 });
 
+test('账号与额度手动切号（v108）：透传 mode/actions/pinned/topics 等新字段；发件 quota_account 校验并规范化载荷', async () => {
+  const cookie = approved.session;
+  const pushed = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [{
+        type: 'settings',
+        key: 'quota',
+        rev: 'q-v108',
+        data: {
+          at: 1795601000,
+          read_at: 1795601000,
+          relogin: [],
+          refresh: { at: 0, busy: false, cooldown: 300 },
+          sources: [{
+            id: 'agy',
+            kind: 'agy',
+            title: 'Antigravity',
+            collected_at: 1795601000,
+            ttl: 600,
+            stale_after: 3600,
+            mode: 'manual',
+            actions: ['use', 'pause', 'resume', 'only', 'auto', 'probe'],
+            switch_rule: 'reset',
+            manual: { gemini: { to: '副号', at: 1795600900, move: true } },
+            switched: { gemini: { at: 1795600900, from: '主号', to: '副号', why: '手动切换（交接强切）' } },
+            accounts: [{
+              name: '副号',
+              login: 'b@example.com',
+              state: 'ok',
+              pinned: true,
+              topics: 3,
+              probed_at: 1795600950,
+              pools: [{ key: 'gemini', label: 'Gemini', active: true, pinned: true, topics: 3, state: 'ok', windows: [] }],
+            }],
+          }],
+        },
+      }],
+    },
+  });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+  const got = await (await api('/api/quota', { cookie })).json();
+  assert.equal(got.rev, 'q-v108');
+  const src = got.data.sources[0];
+  assert.equal(src.mode, 'manual');
+  assert.deepEqual(src.actions, ['use', 'pause', 'resume', 'only', 'auto', 'probe']);
+  assert.deepEqual(src.manual, { gemini: { to: '副号', at: 1795600900, move: true } });
+  assert.equal(src.switched.gemini.to, '副号');
+  assert.equal(src.accounts[0].pinned, true);
+  assert.equal(src.accounts[0].topics, 3);
+  assert.equal(src.accounts[0].probed_at, 1795600950);
+  assert.equal(src.accounts[0].pools[0].pinned, true);
+  assert.equal(src.accounts[0].pools[0].topics, 3);
+
+  const okUse = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: 'qa-1', kind: 'quota_account', payload: { source: 'agy', action: 'use', name: ' 副号 ', groups: ['gemini', 'gemini'], move: true } },
+  });
+  assert.equal(okUse.status < 300, true, await okUse.clone().text());
+  const okAuto = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: 'qa-2', kind: 'quota_account', payload: { source: 'agy', action: 'auto' } },
+  });
+  assert.equal(okAuto.status < 300, true, await okAuto.clone().text());
+  const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
+  const row1 = inbox.items.find((i) => i.op_id === 'qa-1');
+  assert.ok(row1 && row1.kind === 'quota_account' && !row1.topic_key && !row1.project_key);
+  assert.deepEqual(row1.payload, { source: 'agy', action: 'use', name: '副号', groups: ['gemini'], move: true });
+  assert.ok(inbox.items.some((i) => i.op_id === 'qa-2' && i.payload.action === 'auto'));
+
+  for (const [id, body] of [
+    ['qa-bad1', { kind: 'quota_account', topic_key: 't1', payload: { source: 'agy', action: 'auto' } }],
+    ['qa-bad2', { kind: 'quota_account', payload: { source: 'agy', action: 'auto', name: '主号' } }],
+    ['qa-bad3', { kind: 'quota_account', payload: { source: 'agy', action: 'pause', name: '主号', groups: ['gemini'] } }],
+    ['qa-bad4', { kind: 'quota_account', payload: { source: 'agy', action: 'use', name: '副号', groups: [] } }],
+    ['qa-bad5', { kind: 'quota_account', payload: { source: 'agy', action: 'unknown', name: '副号' } }],
+    ['qa-bad6', { kind: 'quota_account', payload: { source: 'agy', action: 'probe', name: '副号', extra: 1 } }],
+  ]) {
+    assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: id, ...body } })).status, 400, id);
+  }
+});
+
 test('编号总账（v98）：Covey 推 topic_ledger 条目，页面只读到七行加起来等于最新号的一份', async () => {
   const cookie = approved.session;
   assert.equal((await (await api('/api/ledger', { cookie })).text()), ''); // 没推过：空

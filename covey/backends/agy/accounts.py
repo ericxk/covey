@@ -22,12 +22,20 @@ with ``"switch": "order"`` (the default ``"reset"``) it is the order accounts ar
 ``"enabled": false`` turns the whole file off with it kept, ``"enabled": false`` on a row that account.
 
 Which account a turn starts on (``pick``): the one 只用这个号 names when there is one (its quota spent, the turn fails and
-waits for it); else the group's active one (Gemini and Claude/GPT each have their own: a model's group, ``group_of``),
+waits for it); else the group's manually pinned account (``manual[group]``, ``act("use")``) unless it is held out; else
+the group's active one (Gemini and Claude/GPT each have their own: a model's group, ``group_of``),
 unless it is held out (``held``: spent until its bucket resets, its login failed, paused, or an account directory not
 signed in); then the one ``rank`` puts first of those that are not (重置时间最近: by their last /usage reads, nothing
 asked), which becomes the group's active one; with every one held out, the one back first. An account stays the active
 one until it fails, so accounts change only on a failure, never back and forth. By order, the list's first that is not
 held out (more than NEAR left before the rest) is taken whichever is active: one before it back takes over again.
+
+Manual control (``act`` and ``probe_one``): ``use`` sets ``manual[group] = {to, at, move}`` under ``switching(group)``
+and ``state.lock`` without pausing the previous account so automatic failover stays intact; with ``move=True``
+``session_refusal`` migrates conversations bound before ``manual.at`` on other accounts, and automatic failover
+(``Turn._go``) clears ``manual[group]``. ``pause`` refuses to pause the last usable account, ``resume`` returns a paused
+account to rotation without taking over, ``only`` locks all groups to one account, ``auto`` clears ``only`` and ``manual``,
+and ``probe_one`` runs an on-demand single-account ``/usage`` read with a FRESH_READ cooldown.
 
 A failure (``Turn.switch``, under the group's switch lock: one topic picks, those failing beside it take its pick) is
 the account's quota only when ``agy -p /usage --output-format json`` (no token spent) shows the group's 5-hour or weekly
@@ -58,13 +66,14 @@ that log alone, never the token file; the last one seen is kept in the state's `
 agy entry in ``<state>/quota/`` has ``recent``: the accounts that ran a turn in its group in the last RECENT_DAYS days
 (``recent_use``, from ``turns.jsonl``), for the page to draw only the model groups an account really uses.
 
-Records under ``<state>/agy-accounts/``: ``state.json`` ({"active": {group: name}, "spent": {name: {group: epoch}},
-"login": {name: {"at", "mark"}}, "unknown": {name: epoch}, "groups": {model: group}, "usage": {name: {"at", "groups"}},
-"paused": {name: epoch}, "only": name, "switched": {group: {"at", "from", "to", "why"}}, "logins": {name: e-mail},
-"exhausted": {group: {"at", "back"}}}; an older file's one ``active``
+Records under ``<state>/agy-accounts/``: ``state.json`` ({"active": {group: name}, "manual": {group: {"to", "at", "move"}},
+"spent": {name: {group: epoch}}, "login": {name: {"at", "mark"}}, "unknown": {name: epoch}, "probed": {name: epoch},
+"groups": {model: group}, "usage": {name: {"at", "groups"}}, "paused": {name: epoch}, "only": name,
+"switched": {group: {"at", "from", "to", "why"}}, "logins": {name: e-mail}, "exhausted": {group: {"at", "back"}}};
+an older file's one ``active``
 name is every group's, its ``login`` epochs hold until then), written under ``state.lock``; ``sessions.json``
 ({"sessions": {conversation id: {"account", "at"}}}, the latest SESSIONS_LIMIT, under ``sessions.lock``);
-``accounts.log`` (each switch and probe; no token, no answer, no prompt) and ``turns.jsonl`` (which account each turn
+``accounts.log`` (each switch, manual action and probe; no token, no answer, no prompt) and ``turns.jsonl`` (which account each turn
 ran on, its run id).
 """
 from __future__ import annotations
@@ -136,6 +145,11 @@ WINDOW_KINDS = {"5h": ("5h", "5 小时"), "weekly": ("7d", "周")}  # /usage's w
 
 
 SWITCH_RULES = ("reset", "order")  # agy-accounts.json's "switch": 重置时间最近 (the default) or 名单顺序 (``rank``).
+ACTIONS = quota.ACTIONS
+ACT_KINDS = ("use", "pause", "resume", "only", "auto")
+MODES = quota.MODES
+PROBE_COOLDOWN = FRESH_READ  # Single-account on-demand /usage probe cooldown (seconds).
+SESSION_FILE = "agy_session_id"  # Topic native session pointer filename for mounted-topic counting.
 
 
 @dataclass(frozen=True)
@@ -380,6 +394,27 @@ def only_of(state, accounts):
     return next((a for a in accounts if a.name == name), None) if name else None
 
 
+def manual_of(state, accounts, group) -> tuple[Account | None, dict | None]:
+    """The account and record ``state["manual"][group]`` names (``{to, at, move}``), or (None, None)."""
+    row = (state.get("manual") or {}).get(group)
+    if not isinstance(row, dict):
+        return None, None
+    target = str(row.get("to") or "")
+    account = next((a for a in accounts if a.name == target), None)
+    return (account, row) if account is not None else (None, None)
+
+
+def find_account(accounts, name: str) -> Account | None:
+    """Resolve ``name`` by configured account name first, then by its scrubbed display alias (``alias_of``)."""
+    clean = str(name or "").strip()
+    if not clean:
+        return None
+    direct = next((a for a in accounts if a.name == clean), None)
+    if direct is not None:
+        return direct
+    return next((a for idx, a in enumerate(accounts, 1) if alias_of(a, idx) == clean), None)
+
+
 def standing(state, account, group, now) -> tuple:
     """``(left, reset)`` of ``account`` in ``group`` by its last /usage read (``state["usage"]``): ``left`` its lowest
     bucket's fraction, a bucket whose reset has passed since the read counted full (None: no read of the group);
@@ -444,12 +479,16 @@ def coming_back(state, accounts, group, now, real=None) -> list:
 
 
 def pick(state, accounts, group, now, real=None) -> Account:
-    """The account a turn of ``group`` starts on (see the module docstring). One whose latest /usage said nothing
-    (``recent_unknown``: a read that failed, or one just held out) gives way to one whose last read shows more than NEAR
-    left, when there is such a one; never to one no read says anything of or one about to run out."""
+    """The account a turn of ``group`` starts on (see the module docstring). Priority: 只用 > 手动指定 > 原规则.
+    One whose latest /usage said nothing (``recent_unknown``: a read that failed, or one just held out) gives way to
+    one whose last read shows more than NEAR left, when there is such a one; never to one no read says anything of or
+    one about to run out."""
     only = only_of(state, accounts)
     if only is not None:
         return only
+    manual, _ = manual_of(state, accounts, group)
+    if manual is not None and not held(state, manual, group, now, real):
+        return manual
     active = next((a for a in accounts if a.name == active_of(state, group)), accounts[0])
     by_order = ordered(accounts)
     free = [a for a in accounts if not held(state, a, group, now, real)]
@@ -540,7 +579,8 @@ class Records:
         ensure_private_dir(self.folder)
         with file_lock(self.folder / "state.lock"):
             state = self.read()
-            for key in ("spent", "login", "groups", "unknown", "usage", "paused", "switched", "logins", EXHAUSTED):
+            for key in ("spent", "login", "groups", "unknown", "usage", "paused", "switched", "logins", EXHAUSTED,
+                        "manual", "probed"):
                 if not isinstance(state.get(key), dict):
                     state[key] = {}
             if not isinstance(state.get("active"), dict):
@@ -580,7 +620,7 @@ class Records:
                 rows = self.sessions()
                 if (rows.get(session_id) or {}).get("account") == account:
                     return
-                rows[str(session_id)] = {"account": str(account), "at": round(time.time())}
+                rows[str(session_id)] = {"account": str(account), "at": int(time.time())}
                 if len(rows) > SESSIONS_LIMIT:
                     keep = sorted(rows, key=lambda sid: (rows[sid] or {}).get("at", 0) if isinstance(rows[sid], dict)
                                   else 0)[-SESSIONS_LIMIT:]
@@ -664,6 +704,8 @@ def unusable(records, accounts, account, words, now, real=None, run="", but="") 
         if only_of(state, accounts) is not None:
             return
         for group in groups_of(state):
+            if (state["manual"].get(group) or {}).get("to") == account.name:
+                state["manual"].pop(group, None)
             if group == but or active_of(state, group) != account.name:
                 continue
             nxt = pick(state, accounts, group, now, real)
@@ -747,14 +789,18 @@ class Turn:
         else:
             self.current = pick(state, self.accounts, self.group, now, self.real)
             was = next((a for a in self.accounts if a.name == active_of(state, self.group)), None)
-            if was != self.current and only_of(state, self.accounts) is None:
+            manual_acc, _ = manual_of(state, self.accounts, self.group)
+            stale_manual = manual_acc is not None and manual_acc != self.current
+            if (was != self.current or stale_manual) and only_of(state, self.accounts) is None:
                 # The active one gave way though not held out (its /usage said nothing lately): said on the page, as a
                 # failure's switch is.
-                gave_way = (was is not None and not held(state, was, self.group, now, self.real)
+                gave_way = (was is not None and was != self.current and not held(state, was, self.group, now, self.real)
                             and recent_unknown(state, was.name, now))
 
                 def note(s):
                     s["active"][self.group] = self.current.name
+                    if (s["manual"].get(self.group) or {}).get("to") != self.current.name:
+                        s["manual"].pop(self.group, None)
                     if gave_way:
                         s["switched"][self.group] = {"at": now, "from": was.name, "to": self.current.name,
                                                      "why": f"{was.name}最近查不到 /usage"}
@@ -894,6 +940,7 @@ class Turn:
 
         def note(state):
             state["active"][self.group] = candidate.name
+            state["manual"].pop(self.group, None)
             state["switched"][self.group] = {"at": now, "from": current.name, "to": candidate.name, "why": head}
         self.records.change(note)
         self.records.log(f"{why} run={self.run[:8]} from={current.name} to={candidate.name} code={code} "
@@ -998,7 +1045,8 @@ def session_refusal(state_dir, session_id, model, environ=None, now=None) -> str
     if not accounts:
         return ""
     records = Records(state_dir)
-    name = records.owner(session_id)
+    session_row = records.sessions().get(str(session_id or ""))
+    name = str(session_row.get("account") or "") if isinstance(session_row, dict) else ""
     if not name:
         return ""
     account = next((a for a in accounts if a.name == name), None)
@@ -1012,6 +1060,14 @@ def session_refusal(state_dir, session_id, model, environ=None, now=None) -> str
     real = Path((os.environ if environ is None else environ).get("HOME") or Path.home())
     if held(state, account, group, now, real):
         return f"原会话在{name}上，{held_words(state, account, group, now, real)}"
+    if only is None:
+        manual_acc, manual_row = manual_of(state, accounts, group)
+        if (manual_acc is not None and manual_row is not None and manual_row.get("move") is True
+                and manual_acc != account and not held(state, manual_acc, group, now, real)):
+            manual_at = float(manual_row.get("at") or 0)
+            session_at = float(session_row.get("at") or 0)
+            if manual_at > 0 and session_at < manual_at:
+                return f"原会话在{name}上，你在 {when(manual_at, now)} 手动把 {label_of(group, state)} 切到{manual_acc.name}"
     return ""
 
 
@@ -1047,6 +1103,282 @@ def recheck(state_dir, command, environ, name) -> bool:
         return False
     real = Path(environ.get("HOME") or Path.home())
     return read_usage(Records(state_dir), command, account, real, environ) is not None
+
+
+def probe_one(
+    state_dir,
+    command,
+    environ,
+    name: str,
+    *,
+    cooldown: float = PROBE_COOLDOWN,
+    by: str = "web",
+    now: float | None = None,
+) -> dict:
+    """On-demand ``/usage`` probe for a single account with a cooldown (default FRESH_READ = 120 s); never on a timer.
+    Checks and reserves the cooldown timestamp under ``state.lock`` and runs ``read_usage`` outside the lock."""
+    env = os.environ if environ is None else environ
+    accounts = load(env)
+    if not accounts:
+        raise ValueError("Antigravity 多账号未开启（需配置至少两个账号）")
+    account = find_account(accounts, name)
+    if account is None:
+        raise ValueError("没有这个账号")
+    if account.home is not None and not signed_in(account.home):
+        raise ValueError(f"「{account.name}」还没有登录，请先在终端用 agy-as 登录")
+    if not command:
+        raise ValueError("当前环境没有可用的 Antigravity 命令，暂时查不了额度")
+    ts = time.time() if now is None else float(now)
+    records = Records(state_dir)
+    source_by = str(by) if re.fullmatch(r"[a-zA-Z0-9_.-]{1,20}", str(by or "")) else "web"
+    cooled: dict[str, float] = {}
+
+    def reserve(state):
+        usage_at = float(((state.get("usage") or {}).get(account.name) or {}).get("at") or 0)
+        unknown_at = float((state.get("unknown") or {}).get(account.name) or 0)
+        probed_at = float((state.get("probed") or {}).get(account.name) or 0)
+        last = max(usage_at, unknown_at, probed_at)
+        if cooldown > 0 and last > 0 and ts - last < cooldown:
+            cooled["last"] = last
+            return
+        state["probed"][account.name] = ts
+
+    records.change(reserve)
+    if cooled:
+        last = cooled["last"]
+        wait_sec = max(1, int(cooldown - (ts - last) + 0.5))
+        return {"ok": False, "cooled": True, "name": account.name, "probed_at": last, "retry_after": wait_sec,
+                "message": f"「{account.name}」刚查过额度，请 {wait_sec} 秒后再试"}
+    real = Path(env.get("HOME") or Path.home())
+    found = read_usage(records, command, account, real, dict(env), run=f"manual:{source_by}")
+    records.log(f"manual by={source_by} action=probe account={account.name} ok={int(found is not None)}")
+    if found is None:
+        after = records.read()
+        if ineligible_until(after, account, time.time(), real):
+            msg = f"查完「{account.name}」：当前地区或账号资格暂不可用"
+        else:
+            msg = f"「{account.name}」这次没查到 /usage（保留上次读数，2 分钟后再试）"
+        return {"ok": False, "cooled": False, "name": account.name, "probed_at": ts, "message": msg}
+    return {"ok": True, "cooled": False, "name": account.name, "probed_at": ts,
+            "message": f"已更新「{account.name}」的最新额度读数（2 分钟内不重复探测）"}
+
+
+def act(
+    state_dir,
+    action: str,
+    name: str = "",
+    *,
+    groups=None,
+    move: bool = True,
+    by: str = "web",
+    environ=None,
+    now: float | None = None,
+) -> dict:
+    """Manual account action (``use``, ``pause``, ``resume``, ``only``, ``auto``) written under ``switching(group)``
+    and ``state.lock`` (same lock order as automatic failover). ``use`` writes ``manual[group]`` without pausing the
+    previous account so automatic failover stays intact; ``pause`` refuses to pause the last usable account."""
+    if action not in ACT_KINDS:
+        raise ValueError(f"不支持的账号操作：{action}")
+    if not isinstance(move, bool):
+        raise ValueError("move 要是布尔值")
+    env = os.environ if environ is None else environ
+    accounts = load(env)
+    if not accounts:
+        raise ValueError("Antigravity 多账号未开启（需配置至少两个账号）")
+    ts = time.time() if now is None else float(now)
+    real = Path(env.get("HOME") or Path.home())
+    records = Records(state_dir)
+    source_by = str(by) if re.fullmatch(r"[a-zA-Z0-9_.-]{1,20}", str(by or "")) else "web"
+    known_before = groups_of(records.read())
+
+    target_groups: list[str]
+    if action == "use":
+        if groups is None:
+            target_groups = list(known_before)
+        else:
+            if not isinstance(groups, (list, tuple)) or not groups:
+                raise ValueError("至少选择一个模型组")
+            target_groups = []
+            for item in groups:
+                g = str(item or "").strip()
+                if g not in known_before:
+                    raise ValueError(f"不认识的模型组：{g}")
+                if g not in target_groups:
+                    target_groups.append(g)
+        lock_groups = sorted(set(target_groups))
+    else:
+        target_groups = list(known_before)
+        lock_groups = sorted(set(known_before))
+
+    account = None if action == "auto" else find_account(accounts, name)
+    if action != "auto" and account is None:
+        raise ValueError("没有这个账号")
+
+    outcome: dict = {}
+
+    def mutate(state):
+        known = groups_of(state)
+        if action == "use":
+            assert account is not None
+            if account.name in state["paused"]:
+                raise ValueError(f"「{account.name}」已暂停，请先恢复后再设为在用")
+            if ineligible_until(state, account, ts, real):
+                raise ValueError(f"「{account.name}」当前地区或账号资格冷却中，暂不能设为在用")
+            if signed_out(state, account, ts, real):
+                raise ValueError(f"「{account.name}」需要重新登录，暂不能设为在用")
+            state.pop("only", None)
+            why = f"手动切换（{'交接强切' if move else '平滑切换'}）"
+            for g in target_groups:
+                prev = active_of(state, g) or accounts[0].name
+                state["active"][g] = account.name
+                state["manual"][g] = {"to": account.name, "at": ts, "move": move}
+                state[EXHAUSTED].pop(g, None)
+                if prev != account.name:
+                    state["switched"][g] = {"at": ts, "from": prev, "to": account.name, "why": why}
+            g_labels = "、".join(label_of(g, state) for g in target_groups)
+            msg = (f"已将 {g_labels} 设为在用「{account.name}」（交接强切：已有会话下一轮开新并交接，原号保留自动接力）"
+                   if move else f"已将 {g_labels} 新会话设为在用「{account.name}」（平滑切换：已有会话留在原号）")
+            outcome.update(action=action, name=account.name, groups=list(target_groups), move=move, message=msg)
+            return
+
+        if action == "pause":
+            assert account is not None
+            if account.name in state["paused"]:
+                outcome.update(action=action, name=account.name, groups=[], move=False,
+                               message=f"「{account.name}」已经处于暂停状态")
+                return
+            others = [a for a in accounts if a.name != account.name]
+            if not any(not held(state, other, g, ts, real) for other in others for g in known):
+                raise ValueError(f"无法停用「{account.name}」：它是最后一个可用账号，停用后将无号可用")
+            state["paused"][account.name] = ts
+            if state.get("only") == account.name:
+                state.pop("only", None)
+            for g in known:
+                if (state["manual"].get(g) or {}).get("to") == account.name:
+                    state["manual"].pop(g, None)
+                if active_of(state, g) == account.name or not active_of(state, g):
+                    nxt = pick(state, accounts, g, ts, real)
+                    if nxt.name != account.name:
+                        state["active"][g] = nxt.name
+                        state["switched"][g] = {"at": ts, "from": account.name, "to": nxt.name,
+                                                "why": f"手动停用{account.name}"}
+            outcome.update(action=action, name=account.name, groups=list(known), move=False,
+                           message=f"已停用「{account.name}」，不再参与轮换，它名下的会话下一轮将交接迁走")
+            return
+
+        if action == "resume":
+            assert account is not None
+            if account.name not in state["paused"]:
+                outcome.update(action=action, name=account.name, groups=[], move=False,
+                               message=f"「{account.name}」当前未暂停")
+                return
+            state["paused"].pop(account.name, None)
+            state[EXHAUSTED].clear()
+            outcome.update(action=action, name=account.name, groups=list(known), move=False,
+                           message=f"已恢复「{account.name}」参与轮换（不会自动抢占当前在用号）")
+            return
+
+        if action == "only":
+            assert account is not None
+            if account.name in state["paused"]:
+                raise ValueError(f"「{account.name}」已暂停，请先恢复后再锁定只用")
+            if ineligible_until(state, account, ts, real):
+                raise ValueError(f"「{account.name}」当前地区或账号资格冷却中，暂不能锁定只用")
+            if signed_out(state, account, ts, real):
+                raise ValueError(f"「{account.name}」需要重新登录，暂不能锁定只用")
+            state["only"] = account.name
+            state["manual"].clear()
+            for g in known:
+                prev = active_of(state, g) or accounts[0].name
+                state["active"][g] = account.name
+                state[EXHAUSTED].pop(g, None)
+                if prev != account.name:
+                    state["switched"][g] = {"at": ts, "from": prev, "to": account.name,
+                                            "why": f"手动锁定只用{account.name}"}
+            outcome.update(action=action, name=account.name, groups=list(known), move=False,
+                           message=f"已锁定只用「{account.name}」：自动换号已关闭，额度用完会停下等待恢复")
+            return
+
+        # action == "auto"
+        was_only = state.pop("only", None)
+        was_manual = dict(state["manual"])
+        state["manual"].clear()
+        if was_only:
+            state[EXHAUSTED].clear()
+        for g in known:
+            cur = next((a for a in accounts if a.name == active_of(state, g)), None)
+            if cur is None or held(state, cur, g, ts, real) or ordered(accounts):
+                state["active"][g] = pick(state, accounts, g, ts, real).name
+        if not was_only and not was_manual:
+            msg = "当前已是自动模式"
+        elif ordered(accounts):
+            msg = "已回到自动模式：按名单顺序自动选号，用完自动切换"
+        else:
+            msg = "已回到自动模式：按重置时间最近自动选号，用完自动切换"
+        outcome.update(action=action, name="", groups=list(known), move=False, message=msg)
+
+    with contextlib.ExitStack() as stack:
+        for g in lock_groups:
+            stack.enter_context(records.switching(g))
+        records.change(mutate)
+
+    if action == "use":
+        assert account is not None
+        records.log(f"manual by={source_by} action=use account={account.name} "
+                    f"groups={','.join(target_groups)} move={int(move)}")
+    elif action == "auto":
+        records.log(f"manual by={source_by} action=auto")
+    else:
+        assert account is not None
+        records.log(f"manual by={source_by} action={action} account={account.name}")
+    return outcome
+
+
+def topic_counts(state_dir, state=None) -> dict[str, dict[str, int]]:
+    """``{group: {account_name: count}}`` of active topics whose ``agy_session_id`` pointer currently binds to an
+    account in ``sessions.json``. Skips retired topics, consultation channels and topics bound to another Harness."""
+    records = Records(state_dir)
+    sessions = records.sessions()
+    if not sessions:
+        return {}
+    state = records.read() if state is None else state
+    groups_map = state.get("groups") if isinstance(state.get("groups"), dict) else {}
+    topics_root = Path(state_dir) / "topics"
+    try:
+        entries = list(os.scandir(topics_root))
+    except OSError:
+        return {}
+    counts: dict[str, dict[str, int]] = {}
+    for entry in entries:
+        if entry.name == "aliases" or entry.name.startswith("collab-") or not entry.is_dir():
+            continue
+        folder = Path(entry.path)
+        try:
+            sid = (folder / SESSION_FILE).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if not sid:
+            continue
+        row = sessions.get(sid)
+        owner = str(row.get("account") or "") if isinstance(row, dict) else ""
+        if not owner:
+            continue
+        try:
+            topic_data = read_json(folder / "topic.json", {})
+        except (OSError, ValueError):
+            topic_data = {}
+        if not isinstance(topic_data, dict):
+            topic_data = {}
+        if topic_data.get("retired"):
+            continue
+        harness_id = str(topic_data.get("harness_id") or "")
+        if harness_id and harness_id != "agy":
+            continue
+        model = str(topic_data.get("model") or "")
+        group = str(groups_map.get(model) or group_of(state_dir, model))
+        by_acct = counts.setdefault(group, {})
+        by_acct[owner] = by_acct.get(owner, 0) + 1
+    return counts
 
 
 def probe_accounts(state_dir, command, environ, *, which="active", fresh=0, now=None) -> list:
@@ -1126,14 +1458,24 @@ def alias_of(account, number) -> str:
     return alias if alias and alias != quota.CUT else f"号 {number}"
 
 
-def snapshot(state, accounts, group, now, real=None, emails=None) -> dict:
+def snapshot(state, accounts, group, now, real=None, emails=None, topics=None) -> dict:
     """The snapshot of ``group`` (core/quota.py's format) made from ``state`` alone, and ``emails`` ({account name: the
-    e-mail it signed in with}, ``logins``) for each account's ``login``. An account held out for its region or eligibility
-    is ``cooling`` until it is asked again, not one to sign in again (a sign-in changes nothing of a region), the
-    snapshot's ``warning`` saying why; one whose latest /usage said nothing after its last read is ``unknown``, its
-    windows that read's."""
+    e-mail it signed in with}, ``logins``) for each account's ``login``, plus optional ``topics`` ({account name: count})
+    for mounted topic counts. An account held out for its region or eligibility is ``cooling`` until it is asked again,
+    not one to sign in again (a sign-in changes nothing of a region), the snapshot's ``warning`` saying why; one whose
+    latest /usage said nothing after its last read is ``unknown``, its windows that read's."""
     only = only_of(state, accounts)
-    active = only.name if only else active_of(state, group) or accounts[0].name
+    manual_acc, _ = manual_of(state, accounts, group)
+    if only is not None:
+        active = only.name
+        mode = "locked"
+    elif manual_acc is not None:
+        active = (manual_acc.name if not held(state, manual_acc, group, now, real)
+                  else active_of(state, group) or accounts[0].name)
+        mode = "manual"
+    else:
+        active = active_of(state, group) or accounts[0].name
+        mode = "auto"
     rows, refused = [], []
     for number, account in enumerate(accounts, 1):
         spent_until = (state.get("spent", {}).get(account.name) or {}).get(group, 0)
@@ -1161,10 +1503,15 @@ def snapshot(state, accounts, group, now, real=None, emails=None) -> dict:
                 window["resets_at"] = float(bucket["reset"])
             windows.append(window)
         windows.sort(key=lambda w: quota.WINDOW_KINDS.index(w["kind"]))
+        pinned = only is None and manual_acc is not None and account.name == manual_acc.name
+        topic_extra = {"topics": max(0, int(topics.get(account.name, 0)))} if topics is not None else {}
         rows.append({"alias": alias_of(account, number), **row, "windows": windows,
                      **({"active": True} if account.name == active else {}),
+                     **({"pinned": True} if pinned else {}),
+                     **topic_extra,
                      **({"login": emails[account.name]} if (emails or {}).get(account.name) else {})})
     data = {"schema": quota.SCHEMA, "title": f"Antigravity · {label_of(group, state)}", "collected_at": now, "ttl": SNAPSHOT_TTL,
+            "mode": mode, "actions": list(ACTIONS) if len(accounts) >= 2 else [],
             "accounts": rows, **({"warning": "；".join(refused)} if refused else {})}
     return quota.parse(data)
 
@@ -1187,15 +1534,36 @@ def snapshots(state_dir, environ=None, now=None) -> list:
     environ = os.environ if environ is None else environ
     real = Path(environ.get("HOME") or Path.home())
     emails, used, written = logins(records, state, accounts, real), recent_use(state_dir, now), []
+    mounted = topic_counts(state_dir, state)
+    alias_map = {account.name: alias_of(account, number) for number, account in enumerate(accounts, 1)}
+    only = only_of(state, accounts)
+    only_alias = alias_map[only.name] if only is not None else ""
+    rule = "order" if ordered(accounts) else "reset"
+    probed = {}
+    for account in accounts:
+        last_probe = max(
+            float(((state.get("usage") or {}).get(account.name) or {}).get("at") or 0),
+            float((state.get("unknown") or {}).get(account.name) or 0),
+            float((state.get("probed") or {}).get(account.name) or 0),
+        )
+        if last_probe > 0:
+            probed[alias_map[account.name]] = last_probe
     for group in groups_of(state):
         source = f"agy.{group}"
         moved = (state.get("switched") or {}).get(group) or {}
-        last = ({"at": moved.get("at"), "from": quota.scrub(moved.get("from"), quota.ALIAS_CHARS),
-                 "to": quota.scrub(moved.get("to"), quota.ALIAS_CHARS),
+        last = ({"at": moved.get("at"),
+                 "from": alias_map.get(moved.get("from")) or quota.scrub(moved.get("from"), quota.ALIAS_CHARS),
+                 "to": alias_map.get(moved.get("to")) or quota.scrub(moved.get("to"), quota.ALIAS_CHARS),
                  "why": quota.scrub(moved.get("why"), 80)} if moved.get("at") else None)
+        manual_acc, manual_row = manual_of(state, accounts, group)
+        manual_info = ({"to": alias_map[manual_acc.name], "at": float(manual_row.get("at") or 0),
+                        "move": bool(manual_row.get("move"))}
+                       if only is None and manual_acc is not None and manual_row is not None else None)
         recent = [alias_of(account, number) for number, account in enumerate(accounts, 1)
                   if account.name in used.get(group, ())]  # Who ran a turn in this group lately (the page draws only those).
-        store.saved(source, "agy", snapshot(state, accounts, group, now, real, emails), title=f"Antigravity · {label_of(group, state)}",
-                    now=now, group=group, switched=last, recent=recent)
+        store.saved(source, "agy", snapshot(state, accounts, group, now, real, emails, mounted.get(group, {})),
+                    title=f"Antigravity · {label_of(group, state)}",
+                    now=now, group=group, switched=last, manual=manual_info, only=only_alias,
+                    switch_rule=rule, probed=probed, recent=recent)
         written.append(source)
     return written

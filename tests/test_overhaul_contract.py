@@ -228,6 +228,10 @@ class WebSyncContractTest(unittest.TestCase):
                          {"min": revisit_checks.EVERY_MIN, "max": revisit_checks.EVERY_MAX, "default": revisit_checks.EVERY_DEFAULT})
         self.assertEqual(list(quota.STATES), ts_array("QUOTA_STATES"))
         self.assertEqual(list(quota.SOURCE_KINDS), ts_array("QUOTA_KINDS"))
+        self.assertEqual(list(quota.MODES), ts_array("QUOTA_MODES"))
+        self.assertEqual(list(quota.ACTIONS), ts_array("QUOTA_ACTIONS"))
+        from covey.backends.agy import accounts as agy_accounts
+        self.assertEqual(list(agy_accounts.SWITCH_RULES), ts_array("QUOTA_SWITCH_RULES"))
         self.assertEqual(list(home_switch.STATES), ts_array("HOME_SWITCH_STATES"))
         self.assertEqual(list(web_collect.DRAFT_STATES), ts_array("OWNER_SEND_STATES"))
         self.assertEqual(list(owner_send_app.WEB_ACTIONS), ts_array("OWNER_SEND_ACTIONS"))

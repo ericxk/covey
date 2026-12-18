@@ -1,6 +1,7 @@
-"""账号与额度 on the web page: the ``settings`` item ``quota`` the page's 账号与额度 tab reads, and the page's one operation
-``quota_refresh`` (刷新; docs/web.md 账号与额度, data contract v42, W1b). The item is built from the quota snapshots under ``<state>/quota/``
-(core/quota.py Store) alone; nothing is asked of a source here.
+"""账号与额度 on the web page: the ``settings`` item ``quota`` the page's 账号与额度 tab reads, the page's ``quota_refresh``
+operation (刷新; docs/web.md 账号与额度, data contract v42) and ``quota_account`` operation (手动切号与单号探测;
+data contract v108). The item is built from the quota snapshots under ``<state>/quota/`` (core/quota.py Store) alone;
+nothing is asked of a source when building the view.
 
 - ``view(state_dir, now)``: one entry a source ``sources[]`` ({id, kind, title, link?, collected_at, ttl, stale_after, read_at, failing,
   why, status, warning, stale, usable, total, next_available_at, low, dry, expand, pooled, rotates?, accounts[]}; ``why``: what the
@@ -30,6 +31,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -45,6 +47,10 @@ TIGHT = 0.2  # A window with less than this left is red on the page, and a sourc
 AGY_STALE = 3600  # A spare account's /usage read is taken at a switch: older than this is grey on the page, whatever the ttl.
 REFRESH_FILE = "refresh.json"
 WHY_CHARS = 60  # A failed read's words on the page.
+SWITCH_WHY_CHARS = 80
+GROUP_KEY = re.compile(r"^[a-z0-9][a-z0-9_-]{0,20}$")
+ACCOUNT_OP_KEYS = frozenset({"source", "action", "name", "groups", "move"})
+MAX_ACTION_GROUPS = 8
 
 
 def _scrub(text, limit) -> str:
@@ -64,8 +70,14 @@ def window_view(window) -> dict:
 
 
 def pool_view(key, label, row) -> dict:
-    return {"key": key, "label": label, "active": row.get("active") is True, "state": row.get("state"),
-            "available_at": row.get("available_at"), "windows": [window_view(w) for w in row.get("windows") or ()]}
+    shown = {"key": key, "label": label, "active": row.get("active") is True, "state": row.get("state"),
+             "available_at": row.get("available_at"), "windows": [window_view(w) for w in row.get("windows") or ()]}
+    if row.get("pinned") is True:
+        shown["pinned"] = True
+    topics = row.get("topics")
+    if isinstance(topics, int) and not isinstance(topics, bool) and topics >= 0:
+        shown["topics"] = topics
+    return shown
 
 
 def account_view(row, pools) -> dict:
@@ -74,6 +86,11 @@ def account_view(row, pools) -> dict:
              "available_at": row.get("available_at"), "pools": pools}
     if quota.login_ok(row.get("login")):
         shown["login"] = row["login"]
+    if row.get("pinned") is True or any(p.get("pinned") is True for p in pools):
+        shown["pinned"] = True
+    topics = row.get("topics")
+    if isinstance(topics, int) and not isinstance(topics, bool) and topics >= 0:
+        shown["topics"] = topics
     return shown
 
 
@@ -118,22 +135,35 @@ def agy_source(entries) -> dict | None:
     accounts = []
     labels = {g: agy_accounts.GROUP_LABELS.get(g) or str(groups[g].get("title") or "").partition(" · ")[2] or g for g in order}
     for index, name in enumerate(names):
-        # Every group the account has a reading in (its last /usage), or ran a turn in this week; else what anyone ran.
+        # Every group the account has a reading in (its last /usage), ran a turn in this week, or mounts topics on;
+        # else what anyone ran.
         read = [g for g in order if (rows[g].get(name) or {}).get("windows")]
-        mine = [g for g in order if g in read or name in recent[g]] or anyone or order[:1]
+        mounted = [g for g in order if int((rows[g].get(name) or {}).get("topics") or 0) > 0]
+        mine = [g for g in order if g in read or name in recent[g] or g in mounted] or anyone or order[:1]
         pools = []
         for g in mine:
             row = rows[g].get(name)
             if row is not None:
                 pools.append(pool_view(g, _scrub(labels[g], quota.LABEL_CHARS) or g, row))
         shown = account_view(first["accounts"][index], pools)
+        topic_vals = [rows[g][name]["topics"] for g in order
+                      if name in rows[g] and isinstance(rows[g][name].get("topics"), int)
+                      and not isinstance(rows[g][name].get("topics"), bool) and rows[g][name]["topics"] >= 0]
+        if topic_vals:
+            shown["topics"] = sum(topic_vals)
+        if any((rows[g].get(name) or {}).get("pinned") is True for g in order):
+            shown["pinned"] = True
+        probed_times = [float((groups[g].get("probed") or {}).get(name) or 0) for g in order
+                        if isinstance(groups[g].get("probed"), dict)]
+        if probed_times and max(probed_times) > 0:
+            shown["probed_at"] = max(probed_times)
         states = {p["state"] for p in pools}
         for worst in (quota.LOGIN, quota.PAUSED):  # One sign-in or one pause is the account's, in every group.
             if worst in states:
                 shown["state"] = worst
                 break
         else:
-            shown["state"] = quota.OK
+            shown["state"] = quota.COOLING if pools and states == {quota.COOLING} else quota.OK
         accounts.append(shown)
     low = dry = False
     back = []
@@ -152,13 +182,59 @@ def agy_source(entries) -> dict | None:
     # What a group snapshot adds (an account refused for its region, backends/agy/accounts.py snapshot): said once though
     # every group the account is in says it.
     notes = list(dict.fromkeys(part for e in ents for part in str(e["snapshot"].get("warning") or "").split("；") if part))
+    modes = [groups[g]["snapshot"].get("mode") for g in order if groups[g]["snapshot"].get("mode") in quota.MODES]
+    mode = "locked" if "locked" in modes else "manual" if "manual" in modes else ("auto" if modes else None)
+    actions: list[str] = []
+    has_actions = False
+    for g in order:
+        raw_acts = groups[g]["snapshot"].get("actions")
+        if isinstance(raw_acts, list):
+            has_actions = True
+            for item in raw_acts:
+                if item in quota.ACTIONS and item not in actions:
+                    actions.append(item)
+    manual_map: dict[str, dict] = {}
+    switched_map: dict[str, dict] = {}
+    for g in order:
+        raw_manual = groups[g].get("manual")
+        if isinstance(raw_manual, dict) and raw_manual.get("to"):
+            to_alias = _scrub(raw_manual.get("to"), quota.ALIAS_CHARS)
+            if to_alias:
+                manual_map[g] = {"to": to_alias, "at": float(raw_manual.get("at") or 0),
+                                 "move": raw_manual.get("move") is True}
+        raw_sw = groups[g].get("switched")
+        if isinstance(raw_sw, dict) and raw_sw.get("at"):
+            at_val = float(raw_sw.get("at") or 0)
+            if at_val > 0:
+                switched_map[g] = {
+                    "at": at_val,
+                    "from": _scrub(raw_sw.get("from"), quota.ALIAS_CHARS),
+                    "to": _scrub(raw_sw.get("to"), quota.ALIAS_CHARS),
+                    "why": _scrub(raw_sw.get("why"), SWITCH_WHY_CHARS),
+                }
+    only_alias = next((_scrub(groups[g].get("only"), quota.ALIAS_CHARS) for g in order if groups[g].get("only")), "")
+    switch_rule = next((groups[g].get("switch_rule") for g in order
+                        if groups[g].get("switch_rule") in ("reset", "order")), "")
+    extra: dict = {}
+    if mode is not None:
+        extra["mode"] = mode
+    if has_actions:
+        extra["actions"] = actions
+    if mode == "locked" and only_alias:
+        extra["only"] = only_alias
+    if manual_map:
+        extra["manual"] = manual_map
+    if switched_map:
+        extra["switched"] = switched_map
+    if switch_rule:
+        extra["switch_rule"] = switch_rule
     return {"id": "agy", "kind": "agy", "title": account_pools.title(harness), "collected_at": min(e["snapshot"]["collected_at"] for e in ents),
             "ttl": first.get("ttl") or quota.MIN_TTL, "stale_after": AGY_STALE,
             "read_at": max(float(e.get("read_at") or 0) for e in ents), "failing": False, "why": "",
             "status": "ok", "warning": _scrub("；".join(notes), quota.WARNING_CHARS), "stale": False,
             "usable": counted["usable"], "total": counted["total"],
             "next_available_at": min(back) if dry and back else None, "low": low, "dry": dry, "expand": True, "pooled": True,
-            "rotates": True, "accounts": accounts}
+            "rotates": True, **extra, "accounts": accounts}
 
 
 def plain_source(entry) -> dict:
@@ -184,6 +260,10 @@ def plain_source(entry) -> dict:
     dry = counted["total"] > 0 and counted["usable"] == 0 and not quota.none_signed_in(snapshot)
     if quota.link_ok(snapshot.get("link")):
         shown["link"] = snapshot["link"]
+    if snapshot.get("mode") in quota.MODES:
+        shown["mode"] = snapshot["mode"]
+    if isinstance(snapshot.get("actions"), list):
+        shown["actions"] = [item for item in snapshot["actions"] if item in quota.ACTIONS]
     pooled = snapshot.get("pooled") is not False
     expand = not pooled or shown["kind"] not in ("agy", "gateway") and any(
         row["state"] in (quota.LOGIN, quota.SPENT) for row in snapshot["accounts"])
@@ -246,6 +326,73 @@ def agy_command(apps) -> list:
     name = next(iter(account_pools.pooled()), "")
     ctx = getattr(getattr(getattr((apps or {}).get(name), "harness", None), "context", None), "backend_cmd", None)
     return list(ctx) if ctx else []
+
+
+def parse_account_payload(payload) -> tuple[str, str, str, list[str] | None, bool]:
+    """Validate and normalize a ``quota_account`` payload (data contract v108) once at the boundary:
+    ``(source, action, name, groups, move)``; raises ValueError on invalid fields."""
+    if not isinstance(payload, dict):
+        raise ValueError("quota_account 的 payload 要是对象")
+    extra = [k for k in payload if k not in ACCOUNT_OP_KEYS]
+    if extra:
+        bad_key = str(extra[0])
+        shown_key = f"{bad_key[:20]}…" if len(bad_key) > 20 else bad_key
+        raise ValueError(f"quota_account 不认识 {shown_key}")
+    source = payload.get("source")
+    if not isinstance(source, str) or not quota.SOURCE_ID.fullmatch(source):
+        raise ValueError("quota_account 的 source 不合法")
+    action = payload.get("action")
+    if not isinstance(action, str) or action not in quota.ACTIONS:
+        raise ValueError(f"quota_account 的 action 只能是 {'、'.join(quota.ACTIONS)} 之一")
+    raw_name = payload.get("name")
+    if action == "auto":
+        if raw_name is not None and raw_name != "":
+            raise ValueError("回到自动（auto）不需要传账号名")
+        name = ""
+    else:
+        if not isinstance(raw_name, str) or not raw_name.strip() or len(raw_name.strip()) > quota.ALIAS_CHARS:
+            raise ValueError(f"账号名要是 1 到 {quota.ALIAS_CHARS} 字的文字")
+        name = raw_name.strip()
+    raw_groups = payload.get("groups")
+    groups: list[str] | None = None
+    if action == "use":
+        if raw_groups is not None:
+            if not isinstance(raw_groups, list) or not raw_groups or len(raw_groups) > MAX_ACTION_GROUPS:
+                raise ValueError(f"groups 要是 1 到 {MAX_ACTION_GROUPS} 个模型组的列表")
+            groups = []
+            for item in raw_groups:
+                if not isinstance(item, str) or not GROUP_KEY.fullmatch(item):
+                    bad_item = str(item)
+                    shown_item = f"{bad_item[:20]}…" if len(bad_item) > 20 else bad_item
+                    raise ValueError(f"模型组名不合法：{shown_item}")
+                if item not in groups:
+                    groups.append(item)
+    elif raw_groups is not None:
+        raise ValueError(f"{action} 操作不需要传 groups")
+    raw_move = payload.get("move")
+    if action == "use":
+        if raw_move is not None and not isinstance(raw_move, bool):
+            raise ValueError("move 要是布尔值")
+        move = True if raw_move is None else raw_move
+    else:
+        if raw_move is not None:
+            raise ValueError(f"{action} 操作不需要传 move")
+        move = False
+    return source, action, name, groups, move
+
+
+def account_action(state_dir, payload, *, command=None, environ=None, by: str = "web") -> str:
+    """Execute a ``quota_account`` operation on its account pool and immediately rewrite snapshots."""
+    source, action, name, groups, move = parse_account_payload(payload)
+    env = dict(os.environ if environ is None else environ)
+    if action == "probe":
+        result = account_pools.probe_one(state_dir, source, list(command or ()), env, name, by=by)
+    else:
+        result = account_pools.act(state_dir, source, action, name, groups=groups, move=move, by=by, environ=env)
+    target = account_pools.pool(source)
+    if target is not None:
+        target.snapshots(state_dir, env)
+    return str(result.get("message") or "已执行")
 
 
 class Refresher:

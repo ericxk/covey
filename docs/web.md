@@ -418,11 +418,11 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `running`：在升级时 `{op_id, started_at, log}`，否则 null。`last`：上一次从网页点的升级 `{state, message, at, release, log, tail}`，`state` 是 `done`（Bridge 和网页都好了）、`partial`（Bridge 升好了、网页没更新上）、`failed`；`tail` 是升级输出的最后几行。没有是 null。
   - 单独一个请求推：查完、升级开始和结束（两个文件和升级进程变了，推的线程每一步看几个 stat）、全量对时、`upgrade` 操作回执之前。比 v39 旧的网页拒收这个 key 时只记日志。
 - **key `quota`**（v42，`app/web/web_quota.py` 的 `view`）：网页的「账号与额度」读它，见[账号与额度](#账号与额度)。有额度快照（`<状态目录>/quota/`）才推；来源都没了（关了 `COVEY_QUOTA`、删了配置）就推一次 `sources: []`，网页收起这一页。`ops` 里有 `quota_refresh`（没有可读的来源时没有）。
-  - `sources[]`：每个来源 `{id, kind, title, link?, collected_at, ttl, stale_after, read_at, failing, why, usable, total, next_available_at, low, dry, expand, relogin[], accounts[]}`（`why`：上次没读到时的原因，读到了是空串；比它旧的页面不认、照常画）。agy 的两份模型组快照（`agy.gemini`、`agy.3p`）并成一个来源 `agy`；别的来源一份一个。`failing`：上次读没成功，数字是更早的；`low`：这个来源整体见底（能用的号每个都有一个窗口剩不到 20%，或者一个都不能用）；`dry`：一个能用的号都没有、有的会自己恢复（`next_available_at` 是最早恢复时刻）；`expand`：网页默认展开（agy，或外接来源里有号要重新登录、用完）。`relogin`：要重新登录的号的显示名。
-  - `accounts[]`：`{name, login?, state, available_at, pools[]}`。`login` 是 agy 这个号登录的 Google 邮箱（从它自己的 `cli.log` 读，快照格式的 `accounts[].login`；**唯一不脱敏的文字**，其余文字照旧过白名单）。`pools[]`：`{key, label, active, state, available_at, windows[]}`，agy 一个号一份额度，列这个号有读数的模型池（最近一次 `/usage` 报了的组，组的列表跟着 `/usage` 现读）和近 7 天跑过的模型池（`turns.jsonl` 的 group），都没有就取任何号跑过的，再没有就是 Gemini，别的来源一个号一个池（`key`、`label` 是空串）；`windows[]`：`{kind, label, left, resets_at?, checked_at?, ceiling?}`，`left` 是剩下的比例（读不到是 null，不是 0）。
+  - `sources[]`：每个来源 `{id, kind, title, link?, collected_at, ttl, stale_after, read_at, failing, why, usable, total, next_available_at, low, dry, expand, relogin[], mode?, actions?, only?, manual?, switched?, switch_rule?, accounts[]}`（`why`：上次没读到时的原因，读到了是空串；比它旧的页面不认、照常画；v108 只加不改补上 `mode`、`actions`、`only`、`manual`、`switched`、`switch_rule`，见[数据约定 v108](#数据约定-v108账号与额度手动切号)）。agy 的两份模型组快照（`agy.gemini`、`agy.3p`）并成一个来源 `agy`；别的来源一份一个。`failing`：上次读没成功，数字是更早的；`low`：这个来源整体见底（能用的号每个都有一个窗口剩不到 20%，或者一个都不能用）；`dry`：一个能用的号都没有、有的会自己恢复（`next_available_at` 是最早恢复时刻）；`expand`：网页默认展开（agy，或外接来源里有号要重新登录、用完）。`relogin`：要重新登录的号的显示名。
+  - `accounts[]`：`{name, login?, state, available_at, pinned?, topics?, probed_at?, pools[]}`。`login` 是 agy 这个号登录的 Google 邮箱（从它自己的 `cli.log` 读，快照格式的 `accounts[].login`；**唯一不脱敏的文字**，其余文字照旧过白名单）。`pools[]`：`{key, label, active, pinned?, topics?, state, available_at, windows[]}`，agy 一个号一份额度，列这个号有读数的模型池（最近一次 `/usage` 报了的组，组的列表跟着 `/usage` 现读）、近 7 天跑过的模型池（`turns.jsonl` 的 group）或当前挂着话题的模型池，都没有就取任何号跑过的，再没有就是 Gemini，别的来源一个号一个池（`key`、`label` 是空串）；`windows[]`：`{kind, label, left, resets_at?, checked_at?, ceiling?}`，`left` 是剩下的比例（读不到是 null，不是 0）。
   - `relogin[]`：`{source, name}`，所有要重新登录的号。`read_at`：最近一次读的时刻。`refresh`：`{at, busy, cooldown}`，页面上最近一次「刷新」开始的时刻、读完没有、冷却秒数（300）。`at`：这份条目生成的时刻，不算进 `rev`。
   - 页面自己算和时间有关的：`checked_at` 比 `stale_after` 早的数字变灰，窗口 `resets_at` 过了而读数在它之前就当读不到。
-  - 单独一个请求推：快照文件和 `refresh.json` 变了（推的线程每一步看几个 stat）、全量对时、`quota_refresh` 回执之前。比 v42 旧的网页拒收这个 key 时只记日志。
+  - 单独一个请求推：快照文件和 `refresh.json` 变了（推的线程每一步看几个 stat）、全量对时、`quota_refresh` 和 `quota_account` 回执之前。比 v42 旧的网页拒收这个 key 时只记日志。
 - **key `schedules`**（v48，`app/panels/schedules.py` 的 `view`）：网页的「周期任务」读它，见[周期任务](usage.md#周期任务)。有过周期任务才推（一个都没有、也从没推过时不推，页面照 `ops` 画一个空的「周期任务」）；`COVEY_SCHEDULES` 或管家关了推一次 `{on: false}`（推过才推），网页不画入口。
   - `limits`：`title` 标题最多几个字（20）、`prompt` 要做的事最多几个字（2000）、`count` 最多几个（30）、`hours_max` 每隔几小时最多几（12）。没收到这个条目时页面用这几个默认值。
   - 表单不问交给谁：每次到点都交给管家，由它判断。最早一版的页面画过“交给”下拉，那时的字段见下面的 `target`。
@@ -469,6 +469,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `usage_report_dm`（v104） | 不带 `topic_key`、`project_key`，`payload` 只有 `files`（恰好一张经 `/api/uploads` 传完的 `image/png`，不超过 10 MB），只认用户，单走 `usage-report` 车道：把网页画好的用量战报图发到用户和机器人的飞书私聊，不发群、不走代发，见[数据约定 v104](#数据约定-v104战报图一键发到飞书私聊) |
 | `history_search`（v105） | 不带 `topic_key`、`project_key`，`payload` 是 `{query, project_key?, limit?}`，只认用户，单走 `history-search` 车道（同时最多 2 条）：在这台机器留着的每一轮里搜（`jobs/` 和老对话全文索引），按话题聚合经回执 `data` 返回，只读，见[数据约定 v105](#数据约定-v105搜更早的对话) |
 | `feedback_submit`（v107） | 可带 `topic_key`（反馈的是这个话题），不带 `project_key`，`payload` 是 `{category, text, job_id?, files?, masked?}`，只认用户，单走 `feedback` 车道：记一条一键反馈、附上脱敏的诊断材料，转给管家安排只读排查，这条反馈经回执 `data` 返回，见[数据约定 v107](#数据约定-v107一键反馈) |
+| `quota_account`（v108） | 不带 `topic_key`、`project_key`，`payload` 是 `{source, action, name?, groups?, move?}`，只认用户，单走 `quota` 车道：执行号池手动切号（`use`）、停用/恢复（`pause`/`resume`）、只用这个号（`only`）、回到自动（`auto`）或带 2 分钟冷却的单号探测（`probe`），做完立刻重写并推送 `quota` 快照，见[数据约定 v108](#数据约定-v108账号与额度手动切号) |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
@@ -570,7 +571,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 ### 账号与额度
 
-数据约定 v42。代码在 `app/web/web_quota.py`，快照的格式和来源见 [quota.md](quota.md)。页面只读 `settings` 的 `quota` 条目，只发一种操作 `quota_refresh`。
+数据约定 v42（v108 补手动切号）。代码在 `app/web/web_quota.py`，快照的格式和来源见 [quota.md](quota.md)。页面读 `settings` 的 `quota` 条目，发 `quota_refresh`（全量刷新）与 `quota_account`（v108，手动切号与单号探测，按 `settings.ops` 门控）。
 
 - **页面**：照挑定的样张（手机上的样子见上文“手机设置各页”）。标题行右边是最近一次读的时刻和「刷新」；有号要重新登录时下面一行红条（只有事实，没有按钮）；再下面一张表，列是账号、5 小时剩余、周剩余。只有日窗口（`day`）的来源（比如每个模型一份每日额度）另起一张表，列是账号、日剩余，和上面那张对齐（样张 B）；`other` 窗口不画；同一种窗口有几个（网关的“Fable 周”和“周”）取剩得最少的那个。
 - **颜色和字**：剩余不到 20% 红色；用完写“用完”，后面写恢复时刻（“11月27日 03:30 恢复”）；标题行右边的读数时刻、侧栏那一行的恢复时刻也这样写；读不到写“—”、不画条；读数时刻比 `stale_after` 早的数字灰色（悬停看读数时刻），比 `ttl` 的两倍还旧的来源整份写“—”。窗口已重置、还没有新读数写“—”，时刻那里写“已重置”（悬停说几点重置、重置前剩多少）；剩 100% 又没有重置时刻的窗口（还没开始计时）时刻那里写“未开始计时”。号现在用不了（一个窗口用完、冷却中）时，另一列只是窗口本身的读数：灰色、不标红，悬停说这个号为什么用不了。每格悬停列出这一种的每个窗口（周、Fable 周）剩多少、几点重置、停派线。
@@ -950,6 +951,31 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 车道：`doc_unbind`、`doc_append_excerpt` 和建档、绑定走同一条（`note_doc`），解绑后马上换绑也按发出的顺序执行；`doc_fetch_view`、`doc_comments` 单走 `note_view`，读得慢也不挡写入。
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
+
+### 数据约定 v109：账号与额度手动切号
+
+配了两个及以上 Antigravity 账号时，以前网页「账号与额度」只能只读看数和全量刷新，没法按组切在用号、停用异常号、锁定只用或单号探测。v109 在保持所有字段只加不改的前提下，补齐号池写操作 `quota_account` 与快照控制字段；不新增环境变量开关，按 `settings.ops` 和来源的 `actions` 自动生效。
+
+**发件 `quota_account`**
+
+- **请求**：`POST /api/outbox`，`{op_id, kind: "quota_account", payload}`，不带 `topic_key` 和 `project_key`，只认用户本人（`is_owner`），按 `settings.ops` 门控（和 `quota_refresh` 一样由 `quota_watch.wanted()` 控制）。`kind` 长度 13 字节，放得进 `varchar(16)`。单走 `quota` 车道（顺序执行、不挡聊天操作），执行后立刻重写快照并在回执前推送最新的 `quota` 条目（`BEFORE_ACK` + K5）。
+- **`payload`（`QuotaAccountPayload`）**：只认 `source`、`action`、`name`、`groups`、`move` 五个字段，多出未知字段两端均拒绝：
+  - `source`：必填，来源 id（正则 `^[a-z0-9][a-z0-9._-]{0,40}$`，Antigravity 为 `"agy"`）。
+  - `action`：必填，`QUOTA_ACTIONS` 之一：`use`（设为在用）、`pause`（停用）、`resume`（恢复）、`only`（只用这个号）、`auto`（回到自动）、`probe`（单号查一下额度）。
+  - `name`：`action` 为 `use`、`pause`、`resume`、`only`、`probe` 时必填（去掉首尾空白后 1–20 字，支持账号名或脱敏别名）；`auto` 时不传或为空串。
+  - `groups`：仅 `action === "use"` 时可选，1–8 个模型组 id（正则 `^[a-z0-9][a-z0-9_-]{0,20}$`，如 `["gemini"]`、`["3p"]`、`["gemini", "3p"]`）；不传默认切换全部组；其他 `action` 不允许传 `groups`。
+  - `move`：仅 `action === "use"` 时可选布尔，缺省 `true`（交接强切：只写 `manual` 让 `session_refusal` 把旧号上在切换前绑定的会话下一轮开新并交接，不把旧号设为暂停以保留自动换号容灾）；`false` 为平滑切换（只管新会话，老会话留在原号）；其他 `action` 不允许传 `move`。
+- **后端防呆与冷却**：
+  - 停用最后一个可用号时后端直接回 `failed` 拒绝。
+  - 已暂停、地区/资格冷却中或需要重新登录的号，设为在用或锁定只用时回 `failed` 拒绝。
+  - 单号 `probe` 带 2 分钟冷却（复用 `FRESH_READ` = 120 秒），冷却期内不重复调 `agy -p /usage`，回 `done` 并告知剩余秒数；不加定时轮询。
+
+**`quota` 设置条目新增可选字段（只加不改）**
+
+- `QuotaSource` 新增：`mode`（`auto` / `manual` / `locked`）、`actions`（该来源支持的动作列表，只读网关不带或为空）、`only`（`locked` 时锁定的账号别名）、`manual`（各组手动指定 `{to, at, move}`）、`switched`（各组最近一次换号 `{at, from, to, why}`）、`switch_rule`（`reset` / `order`）。
+- `QuotaAccount` 新增：`pinned`（任一模型组被手动指定到该号时为 `true`）、`topics`（该号各组当前共挂着的活跃话题数，按 `sessions.json` 与 `<状态目录>/topics/*/agy_session_id`、`topic.json` 实时统计）、`probed_at`（该号最近一次探测 `/usage` 的时刻，秒）。
+- `QuotaPool` 新增：`pinned`（该组是否手动指定到该号）、`topics`（该号在该模型组当前挂着的话题数，供切换浮层动态估算受影响老会话数）。
+- **兼容规则**：所有新字段均可选，旧网页忽略即可；旧 Bridge 的 `settings.ops` 不含 `quota_account` 且来源不带 `actions`，新网页不画操作菜单。
 
 ### 数据约定 v108：问题卡提速与等你账快捷跳转
 
@@ -1403,5 +1429,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v106 | 插件会话里开的直答话题在网页上接着说（[数据约定 v106](#数据约定-v106插件会话里开的直答话题在网页上接着说)）：`OUTSIDE_TOPIC_OPS` 放开补充、回答、换配置、恢复、改排队、置顶、改名、托管、笔记、导出、停回看、停长命令、代发草稿和网页签；`say` 多可选 `reply_external`（缺省只留网页，`true` 做完才发回那个会话）；`outside` 多 `chat_type`、`can_reply_external`；旧网页不发，可选 |
 | v107 | 一键反馈（[数据约定 v107](#数据约定-v107一键反馈)）：发件多 `feedback_submit`（可带话题和这一轮、最多 3 张用户自己打过码的截图，记下的这条经回执 `data` 返回），设置条目多 `feedback`（我的反馈，最近 50 条），网页服务端多 `GET /api/feedback`；不建表，旧网页不发、不推，可选 |
 | v108 | 问题卡提速与等你账快捷跳转（[数据约定 v108](#数据约定-v108问题卡提速与等你账快捷跳转)）：问题条目多可选 `questions[].must_owner` 标记一档高危与 `owner_asked`，`asks` 多可选 `waiting_keys` 传 `owner_ledger` 顺序；旧网页忽略、旧 Covey 保守降级 |
+| v109 | 账号与额度手动切号（[数据约定 v108](#数据约定-v109账号与额度手动切号)）：发件多 `quota_account`（`use` / `pause` / `resume` / `only` / `auto` / `probe`，不带话题和专项，仅用户可点、按 `settings.ops` 门控、单走 `quota` 车道并在回执前推送更新后的 `quota` 条目）；`quota` 条目只加不改补 `mode`、`actions`、`pinned`、`topics` 及展示字段 `only`、`manual`、`switched`、`switch_rule`、`probed_at`；不建表，旧网页忽略新字段 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。
