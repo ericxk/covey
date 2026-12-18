@@ -136,7 +136,7 @@ from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
-from covey.core.attachments import message_words, parse_attachment_block, split_message_words
+from covey.core.attachments import message_words, parse_attachment_block, reword, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
@@ -492,24 +492,31 @@ class Ops:
     def topic(self, state, chat, key, *, allow_butler: bool = False):
         """(app, ctx) of the owner's topic ``key``; ValueError when it is not one (unknown, another chat's, retired, the butler's).
         A project's lead is one too (``lead_topic``), so its question is answered and its task stopped from the page as on its card.
-        ``allow_butler``: the butler's own topic and its parallel tracks count too, entered by their topic.json as ``Topics.target``
-        enters a topic (no card names them, so it gives none). Only the ops the butler's page has take it (answer, stop, withdraw and
-        edit a queued message); the others (a browser tab, 到点回来看, 托管, a long command…) have nothing of the butler's to act on."""
+        ``allow_butler``: the butler's own topic counts too (``butler_line``). Only the ops the butler's page has take it (stop,
+        withdraw and edit a queued message; an answer goes on in the topic that asked, ``answer``); the others (a browser tab,
+        到点回来看, 托管, a long command…) have nothing of the butler's to act on. A parallel track's key is none the page sends (its items are the butler's, app/web/web_collect.py): an
+        op finds the track itself (``_butler_family``), and a row naming one is refused, so nothing is pushed under its key."""
         key = str(key or "")
-        if allow_butler and is_butler_root_or_track(key, chat):
-            try:
-                data = load_topic(state, key)
-            except (OSError, ValueError):
-                data = {}
-            app = self.env.topics.apps.get(data.get("harness_id"))
-            if app is None or data.get("chat_id") != chat or data.get("retired"):
-                raise ValueError("管家这条线现在读不到，或已经结束")
-            return app, dataclasses.replace(topic_target(app, chat, data), topic_id=key)
+        if allow_butler and is_butler_root(key, chat):
+            return self.butler_line(state, chat, key)
         found = self.env.topics.target(state, key, chat)
         if found is None:
             return self.lead_topic(state, chat, key)
         app, ctx, _ = found
         return app, dataclasses.replace(ctx, topic_id=key)
+
+    def butler_line(self, state, chat, key):
+        """(app, ctx) of the butler's own topic or one of its parallel tracks ``key`` (core/butler_tracks.py), entered by its
+        topic.json as ``Topics.target`` enters a topic (no card names them, so it gives none): an op of the butler's page, once it
+        found the track its task or question is on. ValueError when it cannot be read, is another chat's or retired."""
+        try:
+            data = load_topic(state, key)
+        except (OSError, ValueError):
+            data = {}
+        app = self.env.topics.apps.get(data.get("harness_id"))
+        if app is None or data.get("chat_id") != chat or data.get("retired"):
+            raise ValueError("管家这条线现在读不到，或已经结束")
+        return app, dataclasses.replace(topic_target(app, chat, data), topic_id=key)
 
     def lead_topic(self, state, chat, key):
         """(app, ctx) of the project's lead ``key`` in ``chat``: ``Topics.target`` gives none for a lead (its Traits row is no card
@@ -969,8 +976,10 @@ class Ops:
             raise ValueError("没有问题编号")
         record = read_object(state / "questions" / (token + ".json"))
         asked = str(record.get("topic_id") or "")
-        # The butler's page names the butler's own topic for a question of any of its parallel tracks (app/web/web_collect.py).
-        mine = asked == topic or (is_butler_root(topic, chat) and is_butler_root_or_track(asked, chat))
+        # The butler's page names the butler's own topic for a question of any of its parallel tracks (app/web/web_collect.py): a
+        # row naming a track itself is none the page sends (``topic``).
+        track_row = is_butler_root_or_track(topic, chat) and not is_butler_root(topic, chat)
+        mine = not track_row and (asked == topic or (is_butler_root(topic, chat) and is_butler_root_or_track(asked, chat)))
         if not record or record.get("chat_id") != chat or (topic and not mine):
             raise ValueError("这个问题不认识，或不属于你的私聊")
         if payload.get("restore") is True or payload.get("aside") is True:
@@ -989,7 +998,7 @@ class Ops:
             raise ValueError("这个问题还在专项负责人手上，到时间会转给你")
         # Answered in the topic that asked: a question of a butler's parallel track goes on in that track, as its card's answer does.
         topic = asked or topic
-        app, ctx = self.topic(state, chat, topic, allow_butler=True)
+        app, ctx = self.butler_line(state, chat, topic) if is_butler_root_or_track(topic, chat) else self.topic(state, chat, topic)
         note = payload.get("note")
         note = str(note).strip() if isinstance(note, str) else ""
         # Files sent with the answer (data contract v100), saved under the topic's incoming_media as a say's are: a file that
@@ -1629,7 +1638,7 @@ class Ops:
             actual = next((member for member in _butler_family(topic, chat)[1:] if waits(member)), topic)
             waiting = actual != topic
         if actual != topic:
-            app, ctx = self.topic(state, chat, actual, allow_butler=True)
+            app, ctx = self.butler_line(state, chat, actual)
             topic = actual
         from covey.app.launch.launch import close_open_launches
         starts = bool(board_read.launch_card(state, topic, chat))
@@ -1709,7 +1718,7 @@ class Ops:
             raise ValueError(f"任务 #{job_id} 已经开始执行，如需停下请点停止")
         if member != topic:  # Queued on one of the butler's parallel tracks: withdrawn as a message of that track.
             topic = member
-            app, _ = self.topic(state, chat, topic, allow_butler=True)
+            app, _ = self.butler_line(state, chat, topic)
         message = PREFIX + str(row.get("op_id"))
         remember_topic_message(state, topic, chat, message)
         stop_ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
@@ -1720,7 +1729,10 @@ class Ops:
 
     def queue_edit(self, state, chat, row, payload) -> str:
         """Edit the user words of one unstarted queued task in place (data contract v75), keeping order and attachments. On the
-        butler's page it may be queued on any of its parallel tracks (``_butler_family``), as for ``cancel_queued_job``."""
+        butler's page it may be queued on any of its parallel tracks (``_butler_family``), as for ``cancel_queued_job``. Only the
+        owner's words are put anew: what the Bridge added around them in the model's text (a group sender's label, the attachments'
+        local paths, the quoted message, the mentions, the supplements merged in) stays (``reword``). A queued turn the Bridge wrote
+        the words of (web_turns.owner_queued: a 转交, a wake-up) is no bubble, and is not edited."""
         raw_job = str(payload.get("job_id") or "").strip()
         if not raw_job.isdigit() or int(raw_job) <= 0:
             raise ValueError("任务编号不合法")
@@ -1745,11 +1757,13 @@ class Ops:
             raise ValueError(f"排队任务 #{job_id} 已撤回，无法修改")
         if is_answer_continuation(target):
             raise ValueError("这是问题卡的回答任务，不能按排队消息修改")
+        if not web_turns.owner_queued(target):
+            raise ValueError("这是转交或自动唤醒的任务，不是你发的消息，不能修改；不需要的话可以撤回")
         if job_stage(target) != "queued":
             raise ValueError(f"任务 #{job_id} 已经开始执行，无法修改")
         if member != topic:  # Queued on one of the butler's parallel tracks: its card and history are that track's.
             topic = member
-            app, ctx = self.topic(state, chat, topic, allow_butler=True)
+            app, ctx = self.butler_line(state, chat, topic)
         lock = getattr(target, "execution_lock", None)
         if lock is None:
             raise ValueError(f"任务 #{job_id} 当前状态不支持原地修改")
@@ -1764,23 +1778,24 @@ class Ops:
             if not new_words and not extra_block:
                 raise ValueError("内容不能为空；如不需要执行请点撤回")
             full_text = "\n\n".join(part for part in (new_words, extra_block) if part)
-            old_prompt = str(getattr(target, "prompt_text", "") or "")
-            merged_suffix = marker + old_prompt.split(marker, 1)[1] if marker in old_prompt else ""
-            base_prompt = full_text if chat == self.runtime.access.owner_space() else self.owner_label(state, chat) + "\n\n" + full_text
-            new_prompt = base_prompt + merged_suffix
+            head, merged_marker, merged = str(getattr(target, "prompt_text", "") or "").partition(marker)
+            label = "" if chat == self.runtime.access.owner_space() else self.owner_label(state, chat)
+            # The model's text keeps what the Bridge added after the words (a Feishu message's local paths, its quote, its
+            # mentions: user_text has its words and an attachment summary only); a page's message has the same blocks in both.
+            new_prompt = reword(head, label, new_words) + merged_marker + merged
             target.user_text = full_text
             target.prompt_text = new_prompt
             snapshot = getattr(target, "history_snapshot", None)
             if isinstance(snapshot, list):
                 for item in reversed(snapshot):
                     if isinstance(item, dict) and item.get("role") == "user" and item.get("message_id") == target.message_id:
-                        item["content"] = full_text
+                        item["content"] = reword(str(item.get("content") or ""), new_words)
                         item.pop("display_content", None)
                         break
             upsert_job_record(state, target.message_id, user_text=full_text, prompt_text=new_prompt)
             detached.update_queued(state, target)
             history_path = getattr(target, "history_path", None) or (state / "topics" / topic / "history.jsonl")
-            update_history_message(Path(history_path), str(target.message_id or ""), full_text)
+            update_history_message(Path(history_path), str(target.message_id or ""), new_words)
         cards = getattr(app, "cards", None)
         if cards is not None and callable(getattr(cards, "refresh_queued_request", None)) and getattr(target, "progress", None):
             def _refresh_queued():

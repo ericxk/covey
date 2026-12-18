@@ -660,7 +660,7 @@ class PushTest(WebCase):
         self.sync.push_once(T0 + 1)
         self.assertNotIn(track, [item["key"] for item in self.web.items("topic")])
         with mock.patch.dict(os.environ, {butler_tracks.ENV: "0"}):
-            self.assertEqual(app_collect.Collector.track_turns(self.sync.collector, self.state, BUTLER, [], [T0]), [])
+            self.assertEqual(app_collect.Collector.track_turns(self.sync.collector, self.state, BUTLER, [], [T0], {}), [])
             items = self.sync.collector.topic_items(self.state, CHAT, BUTLER, sorted(
                 app_collect.topic_job_records(self.state, BUTLER), key=app_collect.board_read.job_number), T0 + 2)
         self.assertFalse([item for item in items if item["type"] == "turn" and ":t1-" in item["key"]])
@@ -2080,6 +2080,108 @@ class ButlerSayTest(WebCase):
         self.assertEqual(acks["op-b10"][0], "failed")
         self.assertEqual((self.app.lesser, self.app.answers), ([], []))
         self.assertEqual(read_object(self.state / "questions" / "tok-butler-009.json")["status"], "pending")
+
+
+class ButlerTracksPageTest(WebCase):
+    """The butler's parallel tracks (core/butler_tracks.py slots 1..SLOTS) on the butler's page, which is all of them: what one of
+    them does is the butler's, read once a build (Collector.track_reads)."""
+
+    def setUp(self):
+        super().setUp()
+        from covey.core import butler_tracks
+        self.enterContext(mock.patch.dict(os.environ, {butler_tracks.ENV: "1"}))
+        self.track = butler_tracks.track_topic_id(CHAT, 1)
+        self.butler_topic()
+        write_topic(self.state, topic_id=self.track, chat_id=CHAT, harness_id="claude", main_thread=True)
+
+    def butler(self):
+        return next(item["data"] for item in reversed(self.web.items("topic")) if item["key"] == BUTLER)
+
+    def asks(self):
+        return [item["data"] for item in self.web.items("settings") if item["key"] == web_sync.ASKS_KEY][-1]
+
+    def test_a_track_that_asks_while_the_butler_is_idle_is_the_butlers_wait_at_once(self):
+        """The quick look read the butler's own topic alone (Collector.family_live): a track asking while slot 0 was idle reached the
+        page with the next full pass only, a minute later; the butler said 已完成 (its tone read slot 0 alone), and 等你 named the
+        track's key, a topic the page has not (its jump to what waits found nothing). It is the butler's 等你 now, at once, and
+        one however many of its lines ask."""
+        self.sync.push_once(T0)
+        self.assertEqual(self.butler()["tone"], "done")
+        hot = len(self.web.upserts)
+        write_job(self.state, "k-track-8", topic_id=self.track, chat_id=CHAT, job_id=8, status="waiting_user", model="opus",
+                  message_id="om_t8")
+        self.question("tok-track-wait", topic_id=self.track, job_id=8)
+        self.sync.push_hot(T0 + 1)
+        pushed = [item for batch in self.web.upserts[hot:] for item in batch["items"]]
+        asked = {item["key"]: item["data"] for item in pushed if item["type"] == "question"}
+        self.assertEqual((asked["tok-track-wait"]["topic_key"], asked["tok-track-wait"]["state"]), (BUTLER, "open"))
+        butler = [item["data"] for item in pushed if item["type"] == "topic" and item["key"] == BUTLER][-1]
+        self.assertEqual((butler["tone"], butler["view"]["pressing"]), ("waiting", True))
+        self.assertNotIn(self.track, [item["key"] for item in self.web.items("topic")])
+        self.assertEqual((self.asks()["waiting"], self.asks()["waiting_keys"]), (1, [BUTLER]))
+        self.question("tok-butler-wait", topic_id=BUTLER, created_at=T0 + 2)  # Its own topic asks too: one 等你 still.
+        self.sync.push_hot(T0 + 3)
+        self.assertEqual((self.asks()["waiting"], self.asks()["waiting_keys"]), (1, [BUTLER]))
+
+    def test_a_track_at_work_while_the_butler_is_idle_is_the_butler_at_work(self):
+        self.sync.push_once(T0)
+        write_job(self.state, "k-track-9", topic_id=self.track, chat_id=CHAT, job_id=9, status="running", model="opus",
+                  message_id="om_t9")
+        self.sync.push_hot(T0 + 1)
+        self.assertEqual((self.butler()["tone"], self.butler()["view"]["group"]), ("running", "running"))
+
+    def test_a_tracks_answered_question_keeps_its_choices_on_the_butlers_line(self):
+        """A track's answer reached the butler's page as its words alone (the track's questions were not handed to its lines): a
+        question over several lines was read back from the answer text as two, its second line taken for the choice."""
+        stem = "用哪个库？\n- A 是老库\n- B 是新库"
+        questions = [{"id": "q1", "question": stem, "options": [{"label": "A"}, {"label": "B"}]},
+                     {"id": "q2", "question": "要不要部署？", "options": [{"label": "要"}, {"label": "不要"}]}]
+        answers = {"q1": {"answers": ["B"]}, "q2": {"answers": ["要"]}}
+        self.question("tok-track-done", topic_id=self.track, status="answered", questions=questions, answers=answers,
+                      created_at=T0 - 60)
+        record = read_object(self.state / "questions" / "tok-track-done.json")
+        _, text, _ = answer_words.answer_message(record, answers, "", [])
+        write_job(self.state, "k-track-answer", topic_id=self.track, chat_id=CHAT, job_id=20, status="done",
+                  message_id="answer-tok-track-done")
+        history = self.state / "topics" / self.track / "history.jsonl"
+        append_history(history, "user", text)
+        append_history(history, "assistant", "好，用 B", {"message_id": "om_reply"})
+        self.sync.push_once(T0)
+        owner = next(item["data"] for item in self.web.items("turn") if item["data"].get("track") == 1
+                     and item["data"]["role"] == "owner")
+        self.assertEqual(owner["answers"], [{"question": "用哪个库？ - A 是老库 - B 是新库", "choice": "B"},
+                                            {"question": "要不要部署？", "choice": "要"}])
+
+    def test_a_message_queued_on_a_track_is_a_bubble_until_it_starts_and_its_lines_keep_their_keys(self):
+        """A track's line is kept on the page by its key (``t<slot>-<n>``), never dropped past the butler's last_seq: a message queued
+        on an idle track was drawn as a line (the turn about to start), and withdrawn it stayed for good, the lines after it taking
+        a number less and leaving their old items behind. Every message queued on a track is a bubble until its turn starts (one
+        with no words too), withdrawn it is neither, and no line is taken back: one that starts goes in after the answer before it."""
+        history = self.state / "topics" / self.track / "history.jsonl"
+        write_job(self.state, "om_t1", topic_id=self.track, chat_id=CHAT, job_id=5, status="done", model="opus", message_id="om_t1")
+        append_history(history, "user", "先查额度", {"message_id": "om_t1"})
+        append_history(history, "user", "顺便清缓存", {"message_id": "om_t2"})
+        append_history(history, "assistant", "额度还剩三成", {"job_id": 5})
+        append_history(history, "user", "再看日志", {"message_id": "om_t4"})
+        for job_id, mid, words, ahead in ((6, "om_t2", "顺便清缓存", 0), (7, "om_t3", "", 6), (8, "om_t4", "再看日志", 7)):
+            write_job(self.state, mid, topic_id=self.track, chat_id=CHAT, job_id=job_id, status="queued", model="opus", message_id=mid,
+                      user_text=words, steer_target_job_id=ahead, created_at=at(-5))
+
+        def looked(step):
+            self.sync.push_once(T0 + step)
+            lines = {item["key"].rpartition(":")[2]: item["data"]["body"] for item in self.web.items("turn")
+                     if item["data"].get("track") == 1}
+            return [(q["job_id"], q["text"]) for q in self.butler().get("queued_jobs", [])], lines
+
+        queued, lines = looked(1)
+        self.assertEqual(queued, [("6", "顺便清缓存"), ("7", app_collect.EMPTY_QUEUED), ("8", "再看日志")])  # Same time: by number.
+        self.assertEqual(lines, {"t1-1": "先查额度", "t1-2": "额度还剩三成"})
+        write_job(self.state, "om_t2", status="cancelled", never_started=True)  # Withdrawn from the page.
+        write_job(self.state, "om_t3", status="cancelled", never_started=True)
+        write_job(self.state, "om_t4", status="running")
+        queued, lines = looked(2)
+        self.assertEqual(queued, [])
+        self.assertEqual(lines, {"t1-1": "先查额度", "t1-2": "额度还剩三成", "t1-3": "再看日志"})
 
 
 class NoReplyToTheWebMessageTest(WebCase):

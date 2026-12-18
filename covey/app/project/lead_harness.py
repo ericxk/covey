@@ -40,7 +40,7 @@ from covey.core.locks import LOCK
 from covey.core.state import Unreadable, read_for_write, write_json
 from covey.core.store import directory_store
 from covey.core.text import cut
-from covey.core.topics import load_topic, move_topic_message, remember_topic_message, topic_file
+from covey.core.topics import load_topic, message_topic, move_topic_message, remember_topic_message, topic_file
 
 # Said where a model cannot run a lead: on the 换配置 card, by the web page's switch, to the butler's topic_start.
 CANNOT_LEAD = "负责人只能用能接 Bridge 工具的 Harness（和管家能选的一样），它要用这些工具派话题，并在上面守住只读"
@@ -227,9 +227,11 @@ def target(topics, state_dir, topic_id, chat, project=None):
         return None
     message = projects.card_message(record)
     if not message:
-        # No 专项卡: the lead's own alias, which app/butler/butler_projects.py lead_target keeps the lead's (never a Feishu message id).
+        # No 专项卡: the lead's own alias, which app/butler/butler_projects.py lead_target keeps the lead's (never a Feishu message id);
+        # written only when it names another topic (the project loop asks every few seconds: not a write each time).
         message = projects.LEAD_ALIAS_PREFIX + str(record["id"])
-        move_topic_message(state, topic_id, chat, message)
+        if message_topic(state, chat, message) != topic_id:
+            move_topic_message(state, topic_id, chat, message)
     context = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
     return (app, context, topic, record) if context.topic_id == topic_id else None
 
@@ -457,7 +459,8 @@ def consume_pending(env, state_dir, topic_id: str, chat: str = "", *, notify: bo
             sync.task_ended(topic_id)
         except Exception as exc:  # noqa: BLE001 - best-effort UI refresh
             env.runtime.log(f"pending switch web sync failed: {type(exc).__name__}")
-    if notify:
+    # Said on the 专项卡's thread; a chat no Feishu message reaches (the web page alone) has the page's word for it.
+    if notify and env.runtime.access.feishu_deliverable(chat_id):
         try:
             now_app = env.topics.apps.get(harness) or app
             note = f"专项「{named(record)['name'] or '专项'}」" + switch_receipt(env.topics.apps, *switched, lead=True)
@@ -483,7 +486,8 @@ def lapsed(env, state, topic_id: str, chat: str, row: dict) -> None:
         label = str(row.get("label") or "新的配置")  # Every row is written with its label (``intent``).
         note = (f"专项「{named(record)['name'] or '专项'}」：之前安排的换配置（换成 {label}）{minutes} 分钟里一直没能生效，"
                 "已作废，负责人还用原来的配置；要换的话请重新点「换配置」。")
-        app.messenger.reply(ctx, chat_id, note, app.key("switch-lapsed", str(row.get("op_id") or topic_id)), voice=app.voice)
+        if env.runtime.access.feishu_deliverable(chat_id):  # A chat no Feishu message reaches: the page's 换配置 shows it gone.
+            app.messenger.reply(ctx, chat_id, note, app.key("switch-lapsed", str(row.get("op_id") or topic_id)), voice=app.voice)
         env.runtime.log(f"pending switch lapsed topic={topic_id[:12]} to={row.get('harness_id')}")
     except Exception as exc:  # noqa: BLE001 - the loop goes on; the record says it is gone or it is tried again
         env.runtime.log(f"pending switch lapse not told topic={topic_id[:12]}: {type(exc).__name__}")

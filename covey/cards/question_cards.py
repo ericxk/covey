@@ -586,18 +586,15 @@ def option_letter(index) -> str:
 
 def brief_questions(record):
     """The questions of a form drawn BRIEF, as one Markdown element: how to answer them, then each question's number, header,
-    opening words and options."""
-    from covey.core.butler import is_butler_topic
-
+    opening words and options. Every question can be answered on the web page too, the butler's and a lead's included
+    (docs/web.md 答题)."""
     questions = record["questions"]
     count = len(questions)
-    # The butler's own questions are answered in Feishu only (docs/web.md 答题).
-    allow_web = not is_butler_topic(record.get("topic_id"), record.get("chat_id"))
-    web_url = str(record.get(WEB_URL) or "").strip() if allow_web else ""
+    web_url = str(record.get(WEB_URL) or "").strip()
     if web_url:
         how_line = grey(BRIEF_HOW + "，或到") + f"[网页工作台]({web_url})" + grey("逐题作答。")
     else:
-        how_line = grey(BRIEF_HOW + (BRIEF_WEB if allow_web else "") + "。")
+        how_line = grey(BRIEF_HOW + BRIEF_WEB + "。")
     lines = [f"**{BRIEF_HEAD.format(n=count)}**", how_line]
     used = sum(len(line.encode()) for line in lines)
     for i, q in enumerate(questions):
@@ -611,7 +608,7 @@ def brief_questions(record):
             if web_url:
                 more_line = grey(f"还有 {count - i} 题没有列出，到") + f"[网页工作台]({web_url})" + grey("看全部")
             else:
-                more_line = grey(f"还有 {count - i} 题没有列出" + ("，到网页工作台看全部" if allow_web else ""))
+                more_line = grey(f"还有 {count - i} 题没有列出，到网页工作台看全部")
             lines.append(more_line)
             break
         lines.append(line)

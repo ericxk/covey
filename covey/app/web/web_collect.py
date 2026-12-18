@@ -156,6 +156,7 @@ WAKE_LINE_CHARS = 60
 WAKE_TEXT_CHARS = 1200
 WAKE_RECORD_HEAD = re.compile(r"^\s*(调度记录|调度|记录)\s*[:：]\s*")
 EDIT_PREFIX = "edit-"  # The message id of the owner's edit sent into a running task (app/steer/source_watch.py): edit-<message id>-<stamp>.
+EMPTY_QUEUED = "[消息]"  # A queued bubble's words when its message has none the page can show (no words, no attachment).
 UNSTARTED_WORDS = "没开工，已取消"  # The line under the owner's words whose task was cancelled before it started (its record's reason after it).
 # The line under the owner's words whose task waits for 开始 on its launch card (``start_turn``); the page puts 等你： before it.
 START_WORDS = "在启动卡上点开始，这一轮才会开工"
@@ -328,7 +329,10 @@ def _question_blocks_queue(records, questions) -> bool:
 
 def active_live_job(records, questions, top_level=False):
     """The one active turn shown in ``turns``: running first, then an answer continuation waiting to start, then a
-    waiting_user turn holding back queued follow-ups on an ordinary topic, else the oldest queued task or waiting turn."""
+    waiting_user turn holding back queued follow-ups on an ordinary topic, else the oldest queued task or waiting turn. On the
+    butler's and a lead's page (``top_level``) a turn waiting for an answer stays the active one before the owner's messages
+    queued after it (web_turns.owner_queued): those are queued bubbles to withdraw or reword (``queued_jobs_of``), not a turn
+    drawn as if it ran, until one starts."""
     job = next((record for record in reversed(records) if record.get("status") in LIVE), None)
     if job is not None:
         return job
@@ -340,7 +344,8 @@ def active_live_job(records, questions, top_level=False):
                     if record.get("status") == "waiting_user" and not board_read.set_aside(record, questions)), None)
     if not top_level and _question_blocks_queue(records, questions):
         return waiting
-    job = next((record for record in records if record.get("status") == "queued"), None)
+    job = next((record for record in records if record.get("status") == "queued"
+                and not (top_level and waiting is not None and web_turns.owner_queued(record))), None)
     return job if job is not None else waiting
 
 
@@ -354,17 +359,15 @@ def queued_jobs_of(records, active, paused=False) -> tuple:
         if record is active or record.get("status") != "queued":
             continue
         mid = str(record.get("message_id") or "")
-        if projects.is_wake(mid) or is_answer_continuation(record):
-            continue
         jid = str(record.get("job_id") or "")
-        if not jid:
+        if not jid or not web_turns.owner_queued(record):
             continue
         words_raw, extra_raw = split_message_words(str(record.get("user_text") or ""))
         words = web_images.clean_card_fallback(web_images.scrub(words_raw)).strip()
         att_lines = [line.strip() for line in web_images.clean_card_fallback(web_images.scrub(extra_raw)).splitlines()
                      if line.strip()][:QUEUED_ATTACHMENTS_MAX] if extra_raw else []
-        if not words and not att_lines:
-            continue
+        # Held out of the turns all the same (``hidden_queued_mids``): one with no words to show is a bubble too.
+        words = words or ("" if att_lines else EMPTY_QUEUED)
         body_empty = not words and bool(att_lines)
         shown = "；".join(att_lines) if body_empty else words
         truncated = not body_empty and len(shown) > QUEUED_TEXT_CHARS
@@ -385,19 +388,47 @@ def queued_jobs_of(records, active, paused=False) -> tuple:
     return out[:QUEUED_JOBS_MAX], len(out)
 
 
+def track_queued(reads, queued_items, queued_total) -> tuple:
+    """(queued_jobs, queued_total) of the butler's page with its parallel tracks (``reads``: Collector.track_reads): a message
+    queued on a track is one of the page's queued bubbles beside slot 0's (``queued_items``, ``queued_total``), oldest first (one
+    without a time last, then by task number), and app/web/web_ops.py finds the track of each. Every one of them until its turn
+    starts (``paused``: none is drawn as the turn about to start), as ``track_turns`` holds them: a track's line the page got
+    stays there (it is kept by its key, never dropped past ``last_seq``), so no line is sent that a withdrawal would take back."""
+    merged, total = list(queued_items), queued_total
+    for records, _ in reads.values():
+        items, count = queued_jobs_of(records, None, paused=True)
+        merged += items
+        total += count
+    merged.sort(key=lambda item: (not item["created_at"], item["created_at"], int(item["job_id"])))
+    return merged[:QUEUED_JOBS_MAX], total
+
+
+def family_tone(tone, reads) -> str:
+    """The butler's ``tone`` with its parallel tracks (``reads``: Collector.track_reads): 等你 (waiting) when one of them asks the
+    owner, as the board counts it (core/board_read.py asks), else 在做 (running) when one runs and the butler's own topic is
+    neither running nor waiting; else its own topic's. Its 等你 and its 在做 are the page's (``view``) and the sidebar's."""
+    if tone == "waiting" or any(row.get("status") == "pending" and board_read.asks(row) for _, asked in reads.values() for row in asked):
+        return "waiting"
+    if tone not in ("running", "stuck") and any(record.get("status") in LIVE for records, _ in reads.values() for record in records):
+        return "running"
+    return tone
+
+
 def hidden_queued_mids(records, active, paused=False) -> set:
-    """Message ids of user rows held out of ``turns``: all jobs queued behind ``active`` and withdrawn queued jobs."""
+    """Message ids of user rows held out of ``turns``: the queued bubbles (``queued_jobs_of``: the owner's jobs queued behind
+    ``active``) and the queued jobs withdrawn before they started. A withdrawn one is told from a launch card closed without
+    开始 (its words stay, with UNSTARTED_WORDS under them) by its place in the queue: ``steer_target_job_id`` is set when a job
+    is queued (app/submission.py reserve_submission), 0 when none was ahead of it, and never for a launch card's."""
     hidden = set()
     for record in records:
         mid = str(record.get("message_id") or "")
         if not mid:
             continue
         if ((active is not None or paused) and record is not active
-                and record.get("status") == "queued" and not projects.is_wake(mid)
-                and not is_answer_continuation(record)):
+                and record.get("status") == "queued" and record.get("job_id") and web_turns.owner_queued(record)):
             hidden.add(mid)
         elif (record.get("status") == "cancelled" and record.get("never_started")
-              and not record.get("merged_into_job_id") and record.get("steer_target_job_id")):
+              and not record.get("merged_into_job_id") and record.get("steer_target_job_id") is not None):
             hidden.add(mid)
     return hidden
 
@@ -660,6 +691,7 @@ class _TurnCtx:
     tracks: tuple
     live_record: dict | None = None
     live_checkpoint: dict | None = None
+    track_reads: dict = dataclasses.field(default_factory=dict)  # ``Collector.track_reads`` of ``tracks``.
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1335,8 +1367,13 @@ class Collector:
                 self.asks = None
             else:  # The 直答话题 opened outside the owner's chats the page keeps wait for them as the chat's do (v106).
                 counts = dict(asked.counts())
-                waiting_keys = list(dict.fromkeys([*(str(k) for k in asked.waiting if k), *outside_keys]))
-                self.asks = {**counts, "waiting": counts.get("waiting", 0) + outside, "waiting_keys": waiting_keys}
+                # A question of one of the butler's parallel tracks is the butler's on the page (``build_each``): one 等你 for the
+                # butler however many of its tracks ask, under its own key (the page has no topic of a track's).
+                root = butler_topic_id(chat)
+                waits = [root if is_butler_root_or_track(str(k), chat) else str(k) for k in asked.waiting if k]
+                waiting_keys = list(dict.fromkeys([*waits, *outside_keys]))
+                folded = len(waits) - len(dict.fromkeys(waits))
+                self.asks = {**counts, "waiting": counts.get("waiting", 0) - folded + outside, "waiting_keys": waiting_keys}
             self.board_due, self.shared.board_at = False, now
 
     def read_group_boards(self, state, now, *, unseen=None, board=None) -> None:
@@ -2349,12 +2386,16 @@ class Collector:
     @staticmethod
     def family_live(state, chat, topics) -> tuple:
         """(which of ``topics`` has a task running or a question waiting, the ``board_marks`` of those tasks and questions): one index
-        query of the running tasks, one of the chat's pending questions (not one a topic: 16 of them each look, T1083)."""
-        wanted = set(topics)
+        query of the running tasks, one of the chat's pending questions (not one a topic: 16 of them each look, T1083). The butler's
+        other tracks (core/butler_tracks.py slots 1..SLOTS) are looked at with it and count as the butler: a track that runs or asks
+        while the butler's own topic is idle makes the butler's conversation hot (``build_each`` builds them as the butler)."""
+        root = butler_topic_id(chat)
+        wanted = set(topics) | (set(butler_tracks.family_ids(chat)) if root in topics else set())
         running = select_job_records(state, lambda record: record.get("topic_id") in wanted, chat_id=chat, status=frozenset(RUNNING), readonly=True)
         asking = [row for _, row in directory_store(state / "questions").query(
             lambda record: record.get("topic_id") in wanted, chat_id=chat, status="pending", readonly=True)]
-        return {row.get("topic_id") for row in (*running, *asking)} & wanted, board_marks(running, asking)
+        live = {row.get("topic_id") for row in (*running, *asking)} & wanted
+        return {root if is_butler_root_or_track(topic, chat) else topic for topic in live}, board_marks(running, asking)
 
     @staticmethod
     def recent(records, now) -> bool:
@@ -2393,6 +2434,10 @@ class Collector:
                 progress["stopping"] = True  # Asked to stop, not stopped yet; the page says 正在停… where it says 在做.
         raw_unseen = topic in self.unseen and not butler and not project
         tone = self.tone(records, latest, questions, raw_unseen, progress, starts)
+        tracks = tuple((slot, track) for slot, track in enumerate(butler_tracks.family_ids(chat)[1:], 1)) if butler else ()
+        reads = self.track_reads(state, tracks) if tracks else {}
+        if reads:
+            tone = family_tone(tone, reads)
         word = STATE_BY_TONE.get(tone, look.word("idle"))
         # A project's lead stands for its project's 有结果 (``unseen_keys``): one of its threads done and not seen, whatever the lead
         # itself is doing; the project's page marks it seen. An ordinary topic's is its own result, as its tone says.
@@ -2405,10 +2450,8 @@ class Collector:
         paused = not top_level and _question_blocks_queue(records, questions)
         active = active_live_job(records, questions, top_level=top_level)
         queued_items, queued_total = queued_jobs_of(records, active, paused=paused)
-        tracks = tuple((slot, track) for slot, track in enumerate(butler_tracks.family_ids(chat)[1:], 1)) if butler else ()
-        track_questions = []
-        if tracks:
-            queued_items, queued_total, track_questions = self.track_queued(state, chat, tracks, queued_items, queued_total)
+        if reads:
+            queued_items, queued_total = track_queued(reads, queued_items, queued_total)
         is_group = chat in self.scope and not (butler or project)
         is_answer_only = (not (butler or project) and isinstance(topic, str) and bool(topic)
                           and "/" not in topic and topic != ".." and data.get(agent_command.FIELD) is True)
@@ -2417,7 +2460,7 @@ class Collector:
             questions=questions, form=form, butler=butler, topic_data=data, topic_stamp=stamp,
             is_group=is_group, is_answer_only=is_answer_only, active=active,
             hidden=frozenset(hidden_queued_mids(records, active, paused=paused)), tracks=tracks,
-            live_record=live, live_checkpoint=live_cp,
+            live_record=live, live_checkpoint=live_cp, track_reads=reads,
         )
         turn_items, count, last_seq, context = self._topic_turn_items(ctx)
         number = int(label[1:]) if label[1:].isdigit() else 0
@@ -2550,33 +2593,25 @@ class Collector:
             made = owner_question(state, chat, web_pairing.question(row, topic, count, body["project_key"], number, records, questions))
             if made:
                 out.append(web_sync.item("question", row.get("token"), made))
-        for row, live_records in track_questions:  # The butler's parallel tracks ask on its page, as its own topic.
-            made = owner_question(state, chat, web_pairing.question(row, topic, count, "", 0, live_records))
-            if made:
-                out.append(web_sync.item("question", row.get("token"), made))
+        for track_records, asked in reads.values():  # The butler's parallel tracks ask on its page, as its own topic.
+            for row in asked:
+                made = owner_question(state, chat, web_pairing.question(row, topic, count, "", 0, track_records, asked))
+                if made:
+                    out.append(web_sync.item("question", row.get("token"), made))
         return out
 
     @staticmethod
-    def track_queued(state, chat, tracks, queued_items, queued_total) -> tuple:
-        """(queued_jobs, queued_total, [(question, its track's live records)]) of the butler's page with its parallel tracks
-        (core/butler_tracks.py slots 1..SLOTS, ``tracks`` [(slot, topic id)]): a message that queues behind a busy track is one of
-        the page's queued bubbles beside slot 0's (``queued_items``, ``queued_total``), oldest first, and a track's question is
-        the page's to answer (app/web/web_ops.py finds the track of either). One index query of the tracks' tasks not ended and
-        one of their questions, not one a track."""
+    def track_reads(state, tracks) -> dict:
+        """{track: (its job records by number, its questions oldest first)} of the butler's parallel tracks (core/butler_tracks.py
+        slots 1..SLOTS, ``tracks`` [(slot, topic id)]), read once a build of the butler's page: its tone (``family_tone``), its
+        queued bubbles (``track_queued``), its questions and its lines (``track_turns``) all take them. One read of each track's
+        jobs and one index query of the tracks' questions."""
         wanted = {track for _, track in tracks}
-        live_records = sorted(select_job_records(state, lambda record: record.get("topic_id") in wanted, chat_id=chat,
-                                                 status=NOT_ENDED, readonly=True), key=board_read.job_number)
-        by_track = {track: [record for record in live_records if record.get("topic_id") == track] for track in wanted}
-        merged, total = list(queued_items), queued_total
-        for mine in by_track.values():
-            # As the track's turns hide them (``track_turns``): its own reading of what runs, as a top-level conversation's.
-            items, count = queued_jobs_of(mine, active_live_job(mine, (), top_level=True))
-            merged += items
-            total += count
-        merged.sort(key=lambda item: item["created_at"])
         asked = sorted((row for _, row in directory_store(state / "questions").query(
-            lambda record: record.get("topic_id") in wanted, chat_id=chat, readonly=True)), key=lambda row: row.get("created_at") or 0)
-        return merged[:QUEUED_JOBS_MAX], total, [(row, by_track.get(str(row.get("topic_id") or ""), [])) for row in asked]
+            lambda record: record.get("topic_id") in wanted, readonly=True)),
+            key=lambda row: (row.get("created_at") or 0, str(row.get("token") or "")))
+        return {track: (sorted(topic_job_records(state, track, readonly=True), key=board_read.job_number),
+                        [row for row in asked if row.get("topic_id") == track]) for _, track in tracks}
 
     def harness_of(self, harness, model, data) -> dict:
         """A topic item's ``harness_title`` and ``actions`` (data contract v62, app/web/web_switch.py harness_fields) for the Harness and
@@ -3261,7 +3296,7 @@ class Collector:
             if tail is not None:
                 extra_turns.append(tail)
             if ctx.tracks:
-                extra_turns += self.track_turns(ctx.state, ctx.topic, ctx.tracks, list(cached.entries_anchors))
+                extra_turns += self.track_turns(ctx.state, ctx.topic, ctx.tracks, list(cached.entries_anchors), ctx.track_reads)
             if extra_turns:
                 extra_turns = [owner_turn(ctx.state, ctx.chat, turn) for turn in extra_turns]
                 self.put_ran_with(extra_turns, ctx.records, ctx.topic_data)
@@ -3328,7 +3363,7 @@ class Collector:
         if tail is not None:
             extra_turns.append(tail)
         if ctx.tracks:
-            extra_turns += self.track_turns(ctx.state, ctx.topic, ctx.tracks, list(meta["entries_anchors"]))
+            extra_turns += self.track_turns(ctx.state, ctx.topic, ctx.tracks, list(meta["entries_anchors"]), ctx.track_reads)
         if extra_turns:
             extra_turns = [owner_turn(ctx.state, ctx.chat, turn) for turn in extra_turns]
             self.put_ran_with(extra_turns, ctx.records, ctx.topic_data)
@@ -3376,27 +3411,31 @@ class Collector:
         if tail is not None:
             out.append(tail)
         if tracks:
-            out += self.track_turns(state, topic, tracks, list(meta["entries_anchors"]))
+            out += self.track_turns(state, topic, tracks, list(meta["entries_anchors"]), self.track_reads(state, tracks))
         return _dedup_running_turns(out), total
 
-    def track_turns(self, state, topic, tracks, anchors) -> list:
+    def track_turns(self, state, topic, tracks, anchors, reads) -> list:
         """The history lines of the butler's other tracks (core/butler_tracks.py: ``tracks`` is [(slot, topic id)] of slots 1..SLOTS) as
         lines of the butler's own conversation ``topic``, so the page shows the owner's words and the butler's answers of every track in one
         line of time, the butler speaking. Line n of slot k is the item ``<topic>:t<k>-<n>`` (``track``, ``track_seq``; fixed, as the
         tracks' histories only grow), its seq the number of the butler's own lines no later than it (``anchors``, their times sorted):
         never past the butler's ``last_seq``, so the page's drop of stale turns leaves it. The newest TURNS_KEPT of each track, the whole
-        process of its newest EXTRA_TURNS, as for the butler's own. A track's task still running shows once its answer is written."""
+        process of its newest EXTRA_TURNS, as for the butler's own, with the answers of its questions (``reads``: ``track_reads``). A
+        track's task still running shows once its answer is written. A message queued on the track is a queued bubble of the
+        butler's page (``track_queued``), not a line, from the moment it queues until its turn starts, and a withdrawn one never is:
+        a line the page got is never taken back (a line one number less would leave its old item there, as the page drops a turn
+        past ``last_seq`` only), and one that starts goes in after the answer before it, the lines after it sent again."""
         out = []
         for slot, track in tracks:
-            records = sorted(topic_job_records(state, track, readonly=True), key=board_read.job_number)
+            records, asked = reads[track]
             rows = self.rows(state, track)
             if not records and not rows:
                 continue
-            # A message queued behind the track's task is a queued bubble of the butler's page (``track_queued``), not a line yet.
-            hidden = hidden_queued_mids(records, active_live_job(records, (), top_level=True))
+            hidden = hidden_queued_mids(records, None, paused=True)  # As ``track_queued`` takes them.
             if hidden:
                 rows = [row for row in rows if str(row.get("message_id") or "") not in hidden]
-            entries = self.entries(rows, records, topic=topic, state=state, receipts=False)
+            entries = self.entries(rows, records, web_pairing.answered(asked, records), asked, topic=topic, state=state,
+                                   receipts=False)
             total = len(entries)
             before = web_pairing.retried(records, entries)
             for n, (at, data, entry_job) in enumerate(entries, 1):

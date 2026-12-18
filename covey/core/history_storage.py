@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import file_cache
+from covey.core.attachments import reword
 from covey.core.locks import resource_lock
 from covey.core.logs import append_private_text
 from covey.core.state import write_private_text
@@ -276,8 +277,10 @@ def restore_rounds(path: Path, lines: list[str]) -> None:
 
 
 @history_locked
-def update_history_message(path: Path, message_id: str, content: str) -> bool:
-    """Replace the newest user row matching ``message_id`` in place, for editing an unstarted queued message."""
+def update_history_message(path: Path, message_id: str, words: str) -> bool:
+    """Put what the user wrote of the newest user row matching ``message_id`` as ``words``, in place, for editing an unstarted
+    queued message: its content keeps the blocks the Bridge added after it (core/attachments.py reword), and the words the page
+    showed of it (``display_content``) go, the page showing the new ones."""
     if not message_id:
         return False
     try:
@@ -291,7 +294,7 @@ def update_history_message(path: Path, message_id: str, content: str) -> bool:
             continue
         if not isinstance(item, dict) or item.get("role") != "user" or item.get("message_id") != message_id:
             continue
-        item["content"] = content
+        item["content"] = reword(str(item.get("content") or ""), words)
         item.pop("display_content", None)
         lines[index] = json.dumps(item, ensure_ascii=False) + "\n"
         write_private_text(path, "".join(lines))

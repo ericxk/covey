@@ -297,17 +297,17 @@ class CardBudgetTest(unittest.TestCase):
         self.assertIn(BRIEF_WEB, text)
         self.assertIn(f'"name": "{SUPPLEMENT}"', text)
         self.assertIn("第 7 题", text)
-        with mock.patch("covey.core.butler.is_butler_topic", return_value=True):
-            butler_own = question_card(huge, "T9", "很多题")
-        self.assertNotIn(BRIEF_WEB, json.dumps(butler_own, ensure_ascii=False))  # The butler's: answered in Feishu only.
-        # With WEB_URL set on a non-butler record, the BRIEF card renders a clickable link to the web workbench.
+        # With WEB_URL set, the BRIEF card renders a clickable link to the web workbench: the butler's and a lead's own
+        # questions as any topic's, as they are answered on the page too (docs/web.md 答题).
         from covey.cards.question_cards import WEB_URL
+        from covey.core.butler import butler_topic_id
         linked_brief = question_card({**huge, WEB_URL: "https://example.com/covey"}, "T9", "很多题")
         self.assert_within(linked_brief)
         self.assertIn("[网页工作台](https://example.com/covey)", json.dumps(linked_brief, ensure_ascii=False))
-        with mock.patch("covey.core.butler.is_butler_topic", return_value=True):
-            butler_linked = question_card({**huge, WEB_URL: "https://example.com/covey"}, "T9", "很多题")
-        self.assertNotIn("https://example.com/covey", json.dumps(butler_linked, ensure_ascii=False))
+        butler = {**huge, "topic_id": butler_topic_id("oc_x"), "chat_id": "oc_x"}
+        self.assertIn(BRIEF_WEB, json.dumps(question_card(butler, "T9", "很多题"), ensure_ascii=False))
+        butler_linked = question_card({**butler, WEB_URL: "https://example.com/covey"}, "T9", "很多题")
+        self.assertIn("[网页工作台](https://example.com/covey)", json.dumps(butler_linked, ensure_ascii=False))
 
     def test_settled_and_repainted_the_card_stays_within(self):
         from covey.cards.question_cards import mirror_card, question_card

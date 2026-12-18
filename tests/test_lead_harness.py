@@ -5,6 +5,7 @@ side (data contract v36: the lead's ``config``, its ``switch``, a failed lead tu
 from __future__ import annotations
 
 import io
+import functools
 import json
 import os
 import tempfile
@@ -556,6 +557,38 @@ class CardSwitchTest(UpCase):
         self.assertEqual(after_idle["model"], "claude-model")
         self.assertFalse(session_file.exists(), "空闲恢复时应清掉备用模型的旧会话指针")
 
+    def test_the_butler_waiting_for_an_answer_keeps_its_harness_until_answered(self):
+        """No task runs the butler while it waits for the owner's answer, so a Harness picked in the settings rebound it at once: the
+        answer then went on on the new Harness with the old model (its question stuck in uncertain). It waits as a running turn
+        does: the same Harness's model moves, another Harness's comes once the question is answered."""
+        from covey.app import butler_harness
+
+        butler_id = butler.butler_topic_id(CHAT)
+        tpath = topic_file(self.state, butler_id)
+        write_json(tpath, {"topic_id": butler_id, "chat_id": CHAT, "main_thread": True, "harness_id": "claude", "model": "claude-model",
+                           "effort": "high", "binding_revision": 1, "workspace_name": "project", "workdir": self.topic()["workdir"]},
+                   ensure_ascii=False, indent=2)
+        butler_settings.save(self.state, butler_settings.Settings(harness="codex", model="codex-model", effort="high"))
+        sync = functools.partial(butler_harness.sync_topic_binding, self.state, self.app.topics.apps, CHAT, runtime=self.app.topics.runtime)
+        for waits in ({"job": "waiting_user"}, {"question": "pending"}):
+            with self.subTest(**waits):
+                if "job" in waits:
+                    upsert_job_record(self.state, "butler-wait", topic_id=butler_id, chat_id=CHAT, job_id=31, status="waiting_user")
+                else:
+                    upsert_job_record(self.state, "butler-wait", topic_id=butler_id, chat_id=CHAT, job_id=31, status="continued")
+                    write_json(self.state / "questions" / "tok-butler-wait1.json", {
+                        "token": "tok-butler-wait1", "chat_id": CHAT, "topic_id": butler_id, "status": "pending", "created_at": time.time(),
+                        "job_id": 31, "questions": [{"id": "q1", "question": "先做哪个？"}]})
+                with mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+                    self.assertFalse(sync())
+                self.assertEqual(json.loads(tpath.read_text())["harness_id"], "claude")
+        write_json(self.state / "questions" / "tok-butler-wait1.json", {
+            "token": "tok-butler-wait1", "chat_id": CHAT, "topic_id": butler_id, "status": "answered", "created_at": time.time(),
+            "job_id": 31, "questions": [{"id": "q1", "question": "先做哪个？"}]})
+        with mock.patch.object(self.app.topics.runtime.jobs, "in_topic", return_value=False):
+            self.assertTrue(sync())
+        self.assertEqual(json.loads(tpath.read_text())["harness_id"], "codex")
+
     def busy(self, number=19, harness="claude"):
         """The lead with a turn running (its job record): what makes a switch now not a plain rebind."""
         upsert_job_record(self.state, f"lead-busy-{number}", topic_id=self.lead, chat_id=CHAT, job_id=number,
@@ -696,6 +729,42 @@ class CardSwitchTest(UpCase):
         self.assertEqual(len(said), 1, said)
         self.assertIn("一直没能生效", said[0])
         self.assertEqual(self.topic()["harness_id"], "claude")
+
+    def test_with_no_feishu_a_pending_switch_made_or_dropped_says_nothing_to_feishu(self):
+        """A chat no Feishu message reaches (the web page alone): the lead's switch waiting for its turn to end, made or dropped
+        after PENDING_SWITCH_TTL, said so on the 专项卡's thread all the same, a lark-cli call that failed after up to 30 s in the
+        project loop's thread. The page's 换配置 shows it: nothing goes to Feishu."""
+        from covey.app.binding import PENDING_SWITCH, PENDING_SWITCH_TTL
+        said = []
+        for each in self.app.topics.apps.values():
+            each.messenger.reply = mock.Mock(side_effect=lambda *a, **k: said.append(a[2]))
+        self.enterContext(mock.patch.object(self.app.runtime.access, "feishu_deliverable", return_value=False))
+        self.busy()
+        self.page_switch("op-old", "codex:codex-model")
+        topic = self.topic()
+        topic[PENDING_SWITCH]["at"] -= PENDING_SWITCH_TTL + 5
+        write_json(topic_file(self.state, self.lead), topic, ensure_ascii=False, indent=2)
+        self.assertIsNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT))
+        self.assertNotIn(PENDING_SWITCH, self.topic())
+        self.page_switch("op-new", "codex:codex-model")
+        upsert_job_record(self.state, "lead-busy-19", topic_id=self.lead, chat_id=CHAT, job_id=19, status="done",
+                          harness_id="claude")
+        self.assertIsNotNone(lead_harness.consume_pending(self.env, self.state, self.lead, CHAT))
+        self.assertEqual(self.topic()["harness_id"], "codex")
+        self.assertEqual(said, [])
+
+    def test_a_project_with_no_card_is_reached_by_its_alias_written_once(self):
+        """A project with no 专项卡 is reached by the lead's alias (``target``): the project loop asks every few seconds, and each
+        call wrote the same alias file again under its lock on the network disk. Written when it names another topic only."""
+        from covey.core import topics as core_topics
+        record = {**self.project}
+        record.pop("card", None)
+        with mock.patch.object(lead_harness.projects, "lead_record", return_value=record), \
+                mock.patch.object(lead_harness, "move_topic_message", wraps=core_topics.move_topic_message) as moved:
+            for _ in range(3):
+                found = lead_harness.target(self.app.topics, self.state, self.lead, CHAT)
+                self.assertEqual(found[1].topic_id, self.lead)
+        self.assertEqual(moved.call_count, 1)
 
     def test_a_switch_replaced_meanwhile_is_not_made_from_the_old_read(self):
         """几处同时去换：读到旧那条待切的一方，换的时候核对它还是不是那一条，不是就不换，留给最新的那条。"""

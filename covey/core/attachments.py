@@ -429,6 +429,13 @@ def split_message_words(text: str) -> tuple[str, str]:
     return raw[:match.start()].strip(), raw[match.start():].strip()
 
 
+def reword(text: str, *words: str) -> str:
+    """A message's model text ``text`` with what the user wrote put as ``words`` (parts joined by a blank line, an empty one left
+    out), for editing an unstarted queued message: the blocks the Bridge added after it (``split_message_words``: the attachments'
+    local paths, the mentions, the quoted message, the document-link note) stay as they were."""
+    return "\n\n".join(part for part in (*words, split_message_words(text)[1]) if part)
+
+
 def message_words(text: str) -> str:
     """What the user wrote of a message's model text: the text before the blocks the Bridge added to it
     (attachments, failed downloads, the mentions with their open_ids, render_mentions, the quoted message, the

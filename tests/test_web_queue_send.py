@@ -227,6 +227,57 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.assertEqual(queued.user_text, att_block)
         self.assertEqual(queued.prompt_text, f"{att_block}\n\n用户在任务开始前补充：\n请顺便看下日志")
 
+    def test_queue_edit_of_a_feishu_message_keeps_its_local_paths_quote_and_mentions(self):
+        """A Feishu message keeps its words and an attachment summary in ``user_text``; the attachments' local paths, the quoted
+        message and the mentions are in its model text (``prompt_text``) and its history line alone. An edit rebuilt the model text
+        from ``user_text``: the task then ran without its pictures, its quote and who was meant, for good."""
+        self.topic(status="running", lines=(("user", "先跑任务一"),))
+        hpath = self.state / "topics" / TOPIC / "history.jsonl"
+        added = ("收到的附件（已下载到本地）：\n- 图片 1: `/fake/work/shot.png`\n\n提及信息：\n- @小王 (ou_wang)\n\n"
+                 "回复上下文：\n> 昨天那个报错")
+        model = f"看下这张图\n\n{added}"
+        append_history(hpath, "user", model, {"message_id": "om_fs", "display_content": "看下这张图\n附件：1 张图片"})
+        running = make_live_job(4, "om_run", started=True)
+        queued = make_live_job(5, "om_fs", started=False, steer_target=4, user_text="看下这张图\n附件：1 张图片",
+                               prompt_text=model, history_path=hpath)
+        self.jobs[TOPIC] = [running, queued]
+        write_job(self.state, "om_fs", topic_id=TOPIC, chat_id=CHAT, job_id=5, message_id="om_fs", status="queued",
+                  user_text=queued.user_text, prompt_text=model, steer_target_job_id=4, model="opus")
+
+        self.web.op("queue_edit", 1, "op-ef", TOPIC, job_id="5", text="看下这张图里的报错行")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[0]["state"], "done", self.web.acks[0])
+        self.assertEqual(queued.user_text, "看下这张图里的报错行")
+        self.assertEqual(queued.prompt_text, f"看下这张图里的报错行\n\n{added}")
+        self.assertEqual(read_job_record(job_path(self.state, "om_fs"))["prompt_text"], queued.prompt_text)
+        row = next(r for r in recent_history(hpath, 20) if r.get("message_id") == "om_fs")
+        self.assertEqual(row["content"], f"看下这张图里的报错行\n\n{added}")
+
+    def test_a_turn_the_bridge_queued_is_no_bubble_and_is_not_edited(self):
+        """The butler's 转交 (turn_source handover) keeps its whole envelope in its prompt and a short summary in its words, a lead's
+        or the Bridge's wake-up its orders: they were bubbles of the page, and an edit put the owner's words over the envelope for
+        good. They are lines as before, and the page's edit of one is refused."""
+        from covey.core import turn_source
+        self.topic(status="running")
+        handed = turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER)
+        running = make_live_job(4, "om_run", started=True)
+        queued = make_live_job(5, "handover-1", started=False, steer_target=4, user_text="开专项：迁移订单库",
+                               prompt_text="[转交信封] 开专项：迁移订单库……")
+        queued.turn_source = handed
+        self.jobs[TOPIC] = [running, queued]
+        self.web.op("queue_edit", 1, "op-eh", TOPIC, job_id="5", text="随便改")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[0]["state"], "failed")
+        self.assertIn("不是你发的消息", self.web.acks[0]["message"])
+        self.assertEqual(queued.prompt_text, "[转交信封] 开专项：迁移订单库……")
+        records = [{"job_id": 4, "message_id": "om_run", "status": "running"},
+                   {"job_id": 5, "message_id": "handover-1", "status": "queued", "user_text": "开专项", "turn_source": handed},
+                   {"job_id": 6, "message_id": "bg-wake-1", "status": "queued", "user_text": "长命令结束了"},
+                   {"job_id": 7, "message_id": "om_q7", "status": "queued", "user_text": "我的话"}]
+        from covey.app.web import web_collect
+        self.assertEqual([item["job_id"] for item in web_collect.queued_jobs_of(records, records[0])[0]], ["7"])
+        self.assertEqual(web_collect.hidden_queued_mids(records, records[0]), {"om_q7"})
+
     def test_queue_edit_refuses_empty_started_cancelled_and_left_group(self):
         self.topic(status="running")
         running = make_live_job(4, "om_run", started=True, user_text="在跑")
@@ -478,6 +529,25 @@ class ButlerQueueOpsTest(QueueOpsCase):
         self.sync.inbox_once()
         self.assertEqual((self.web.acks[-1]["state"], self.web.acks[-1]["message"]), ("failed", "那一轮（#9）已经结束，未停止当前任务 #6"))
 
+    def test_a_row_naming_a_parallel_track_itself_is_refused_and_nothing_goes_up_under_its_key(self):
+        """The page names the butler for every track (app/web/web_collect.py): a row naming a track's key went through all the same,
+        and the push after it built that track as a topic of its own (a ghost in the sidebar, in a lane of its own besides the
+        butler's). Refused, as before: the track is found under the butler's key alone."""
+        write_json(self.state / "questions" / "tok-track-q1.json", {
+            "token": "tok-track-q1", "chat_id": CHAT, "topic_id": self.track, "status": "pending", "created_at": T0,
+            "question_message_id": "om_q", "question_shown_at": T0, "questions": [{"id": "q1", "question": "先做哪个？"}]})
+        self.web.op("stop", 1, "op-bk1", self.track, target_job_id="6", room=True)
+        self.web.op("stop", 2, "op-bk2", self.track, job_id="7")
+        self.web.op("queue_edit", 3, "op-bk3", self.track, job_id="7", text="改")
+        self.web.op("answer", 4, "op-bk4", self.track, token="tok-track-q1", answers={"q1": "先做 A"})
+        self.sync.inbox_once()
+        refused = "这个话题不认识，或不在你的私聊里，或已经结束"
+        self.assertEqual(sorted((row["op_id"], row["state"], row["message"]) for row in self.web.acks),
+                         [("op-bk1", "failed", refused), ("op-bk2", "failed", refused), ("op-bk3", "failed", refused),
+                          ("op-bk4", "failed", "这个问题不认识，或不属于你的私聊")])
+        self.assertEqual((self.cancel_calls, self.queued.user_text), ([], "排在支线后面"))
+        self.assertNotIn(self.track, [item["key"] for item in self.web.items("topic")])
+
     def test_the_other_ops_still_refuse_the_butlers_topic(self):
         """Only answer, stop, withdraw and edit take the butler's topic (app/web/web_ops.py ``topic`` ``allow_butler``)."""
         self.sync.ops.browser = mock.Mock(op=mock.Mock(return_value="送到了"))
@@ -604,6 +674,32 @@ class WebQueueCollectAndPairingTest(WebCase):
         write_job(self.state, "om_t2", topic_id=track, chat_id=CHAT, job_id=4, message_id="om_t2", status="cancelled",
                   never_started=True, user_text="顺便清缓存", model="opus")
         self.assertEqual(looked(20)[0], [("3", "再查日志")])  # Withdrawn from the page: its bubble goes.
+
+    def test_a_message_queued_while_the_butler_waits_for_an_answer_is_a_bubble_not_its_turn_at_work(self):
+        """On the butler's page (a lead's too) a turn waiting for the owner's answer holds no queue back, so a message the owner sent
+        meanwhile (held a moment for more words, or waiting for a free slot) was taken for the turn at work: no bubble to withdraw
+        or reword, and a line drawn 在做 under the question. It is a bubble until its turn starts."""
+        from covey.core import butler
+        root = butler.butler_topic_id(CHAT)
+        write_topic(self.state, topic_id=root, chat_id=CHAT, harness_id="claude", main_thread=True, workspace_name="ws1",
+                    workdir=str(self.state))
+        hpath = self.state / "topics" / root / "history.jsonl"
+        append_history(hpath, "user", "整理账单", {"message_id": "om_b1"})
+        append_history(hpath, "assistant", "先确认一下：按月还是按周？", {"job_id": 1})
+        append_history(hpath, "user", "顺便查下额度", {"message_id": "om_b2"})
+        write_job(self.state, "om_b1", topic_id=root, chat_id=CHAT, job_id=1, message_id="om_b1", status="waiting_user",
+                  user_text="整理账单", model="opus", created_at=at(-60))
+        write_job(self.state, "om_b2", topic_id=root, chat_id=CHAT, job_id=2, message_id="om_b2", status="queued",
+                  user_text="顺便查下额度", model="opus", created_at=at(-5), steer_target_job_id=0)
+        write_json(self.state / "questions" / "tok-butler-ask.json", {
+            "token": "tok-butler-ask", "chat_id": CHAT, "topic_id": root, "status": "pending", "created_at": T0 - 50, "job_id": 1,
+            "question_message_id": "om_q", "question_shown_at": T0 - 50, "questions": [{"id": "q1", "question": "按月还是按周？"}]})
+        self.sync.push_once(T0 + 1)
+        item = next(item["data"] for item in reversed(self.web.items("topic")) if item["key"] == root)
+        self.assertEqual([(q["job_id"], q["text"]) for q in item.get("queued_jobs", [])], [("2", "顺便查下额度")])
+        turns = [turn["data"] for turn in self.web.items("turn") if turn["data"]["topic_key"] == root]
+        self.assertNotIn("顺便查下额度", [turn["body"] for turn in turns if turn["role"] == "owner"])
+        self.assertNotIn("running", [turn["status"] for turn in turns])
 
     def test_queued_jobs_stay_out_of_running_turn_and_align_when_executed(self):
         write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7,

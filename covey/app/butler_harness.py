@@ -21,10 +21,13 @@ from pathlib import Path
 from covey.core import butler as contract
 from covey.core import butler_settings, butler_tracks, devices, gates, scheduler_failover
 from covey.core.harness import backend_capabilities
+from covey.core.jobs import topic_job_records
 from covey.core.locks import LOCK, shared_file_lock
 from covey.core.roster import BUTLER_ORDER
 from covey.core.session_state import capture_session_state, compare_and_set_session
 from covey.core.state import Unreadable, read_for_write, write_json
+from covey.core.statuses import OPEN_QUESTIONS
+from covey.core.store import directory_store
 from covey.core.topics import topic_file
 from covey.core.workspaces import load_config
 
@@ -212,12 +215,23 @@ def unwritten_topic(state_dir, apps) -> dict:
     return {"harness_id": name, "model": eff["model"], "effort": eff["effort"], "workspace_name": space, "workdir": workdir}
 
 
+def waits(state, topic_id, chat_id) -> bool:
+    """Whether the butler's topic ``topic_id`` waits for the owner's answer: a job of it waiting_user, or a question of it open.
+    Two index queries."""
+    if topic_job_records(state, topic_id, readonly=True, chat_id=chat_id, status="waiting_user"):
+        return True
+    return any(True for _ in directory_store(Path(state) / "questions").query(chat_id=chat_id, topic_id=topic_id,
+                                                                             status=OPEN_QUESTIONS, readonly=True))
+
+
 def sync_topic_binding(state_dir, apps, chat_id: str, *, runtime=None) -> bool:
     """Sync the butler's topic.json (and idle parallel tracks on disk) to ``effective`` right after a settings change.
 
     Same-Harness model/effort updates apply immediately for the next turn without disturbing a running turn; a Harness
     change rebinds idle topics immediately (incrementing ``binding_revision`` and clearing the new Harness's session
-    pointer) while leaving a busy topic for ``Butler.keep_topic`` once idle. Returns whether the root topic changed.
+    pointer) while leaving a busy topic for ``Butler.keep_topic`` once idle. A topic waiting for the owner's answer (``waits``)
+    is busy too: no task runs it then, but its answer goes on with the turn that asked, on the Harness and model it asked
+    with. Returns whether the root topic changed.
     """
     if not chat_id:
         return False
@@ -240,7 +254,8 @@ def sync_topic_binding(state_dir, apps, chat_id: str, *, runtime=None) -> bool:
             continue
         if not saved or not saved.get("chat_id"):
             continue
-        busy = bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
+        held = waits(state, tid, chat_id)
+        busy = held or bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
         moved = str(saved.get("harness_id") or "") != target_harness
         failover_changed = bool(saved.get("failover_active")) != failover_flag
         if (moved or failover_changed) and busy:
@@ -256,7 +271,7 @@ def sync_topic_binding(state_dir, apps, chat_id: str, *, runtime=None) -> bool:
                 continue
             if not fresh or not fresh.get("chat_id"):
                 continue
-            busy = bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
+            busy = held or bool(jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
             moved = str(fresh.get("harness_id") or "") != target_harness
             failover_changed = bool(fresh.get("failover_active")) != failover_flag
             if (moved or failover_changed) and busy:

@@ -54,6 +54,7 @@ from covey.core import bg, history_index, projects, revisits, turn_source
 from covey.core.checkpoint import current as current_checkpoint
 from covey.core.look import WAITS
 from covey.core.metrics import run_seconds, timings_of
+from covey.core.scheduler import is_answer_continuation
 from covey.core.state import epoch_seconds
 from covey.core.statuses import NOT_ENDED
 from covey.core.text import COMMAND_TITLES, command_core, command_purpose, no_paths
@@ -766,6 +767,16 @@ def source_of(job, message_id="") -> str:
         return ""
     mid = str(message_id or (job.get("message_id") if isinstance(job, dict) else "") or "")
     return next((source for prefix, source in LEGACY_SOURCES if mid.startswith(prefix)), "")
+
+
+def owner_queued(job) -> bool:
+    """Whether queued task ``job`` (its record, or the live Job) is one of the page's queued bubbles (data contract v75), which the
+    owner may withdraw or reword: his own message (or one a lead or the butler sent on), not a turn whose words the Bridge wrote
+    (SYSTEM_SOURCES: a 转交 whose whole envelope is in its prompt, a short summary its words; a wake-up; a 周期任务) nor an answer's
+    continuation. Such a turn is not held back as a bubble either: it is a line of the conversation as before."""
+    record = job if isinstance(job, dict) else {"message_id": getattr(job, "message_id", ""),
+                                                 turn_source.FIELD: getattr(job, turn_source.FIELD, None)}
+    return source_of(record) not in SYSTEM_SOURCES and not is_answer_continuation(record)
 
 
 def system_words(source, text) -> str:
