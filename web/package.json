@@ -122,8 +122,6 @@
     "test:quota": "node --import ./scripts/alias.mjs --test scripts/quota.test.mjs",
     "test:scheduler-backup": "node --import ./scripts/alias.mjs --test scripts/scheduler-backup.test.mjs",
     "test:schedules": "node --import ./scripts/alias.mjs --test scripts/schedules.test.mjs",
-    "test:feedback": "node --import ./scripts/alias.mjs --test scripts/feedback.test.mjs",
-    "test:feedback-ui": "node --import ./scripts/alias.mjs --test scripts/feedback-ui.test.mjs",
     "test:browser": "node --import ./scripts/alias.mjs --test scripts/browser.test.mjs",
     "test:browser-tab": "node --import ./scripts/alias.mjs --test scripts/browser-web-tab.test.mjs",
     "test:pwa": "node --import ./scripts/alias.mjs --test scripts/pwa-manifest.test.mjs",

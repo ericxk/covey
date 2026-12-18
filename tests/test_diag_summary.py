@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from covey.app.turns import diag_summary
-from covey.app.card_actions import ACTIONS, BOT_ONLY
+from covey.app.card_actions import ACTIONS, BOT_ONLY, RETIRED, RETIRED_TEXT
 from covey.app.turns.diag_summary import DiagSummary, NOT_OWNER, summary
-from covey.cards.recovery import FEEDBACK_KIND, FEEDBACK_LABEL, REPORT_KIND, result_actions
+from covey.cards.recovery import REPORT_KIND, REPORT_LABEL, result_actions
 from covey.core.jobs import job_path
 from covey.core.state import write_json
 from covey.core.trace import ToolTrace
@@ -141,17 +141,23 @@ class ClickTests(unittest.TestCase):
 
 
 class ButtonTests(unittest.TestCase):
-    def test_feedback_comes_right_after_look_why_and_only_with_it_and_old_cards_still_copy(self):
+    def test_it_comes_right_after_look_why_and_only_with_it(self):
         row = result_actions(TOPIC, 42, "检查并继续", follow_ups=("diagnose",))
         self.assertEqual(buttons(row), [("检查并继续", "bridge_job_retry"), ("看原因", "bridge_job_diagnose"),
-                                        (FEEDBACK_LABEL, FEEDBACK_KIND)])
-        self.assertEqual(row["columns"][2]["elements"][0]["value"], {"kind": FEEDBACK_KIND, "topic_id": TOPIC, "job_id": 42})
-        self.assertNotIn(FEEDBACK_KIND, json.dumps(result_actions(TOPIC, 42, "检查并继续", follow_ups=("split",))))
-        self.assertEqual(ACTIONS[FEEDBACK_KIND].handler, "diag_summary.feedback_action")
-        self.assertIn(FEEDBACK_KIND, BOT_ONLY)
-        self.assertEqual(FEEDBACK_LABEL, "反馈问题")  # docs/ui.md 6: 2 to 5 characters, as every button.
-        self.assertNotIn(REPORT_KIND, json.dumps(row))  # 复制诊断: only on cards sent before, where it still works.
+                                        (REPORT_LABEL, REPORT_KIND)])
+        self.assertEqual(row["columns"][2]["elements"][0]["value"], {"kind": REPORT_KIND, "topic_id": TOPIC, "job_id": 42})
+        self.assertNotIn(REPORT_KIND, json.dumps(result_actions(TOPIC, 42, "检查并继续", follow_ups=("split",))))
         self.assertEqual(ACTIONS[REPORT_KIND].handler, "diag_summary.copy_action")
+        self.assertIn(REPORT_KIND, BOT_ONLY)
+        self.assertLessEqual(len(REPORT_LABEL), 5)  # docs/ui.md 6: 2 to 5 characters.
+
+    def test_the_retired_feedback_button_on_an_older_card_only_says_so(self):
+        # 一键反馈 is off: its 反馈问题 (on cards of the few hours it was on) answers one line and starts nothing.
+        self.assertEqual(ACTIONS["bridge_job_feedback"].handler, RETIRED)
+        self.assertIn("bridge_job_feedback", BOT_ONLY)
+        self.assertIn("一键反馈已下线", RETIRED_TEXT["bridge_job_feedback"])
+        row = result_actions(TOPIC, 42, "检查并继续", follow_ups=("diagnose", "split"))
+        self.assertNotIn("bridge_job_feedback", json.dumps(row))
 
 
 if __name__ == "__main__":

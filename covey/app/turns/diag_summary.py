@@ -12,9 +12,7 @@ redact) and cut short. No model is asked and no task runs.
 ``DiagSummary.copy_action`` takes the click on the Bridge (bot_only: the turn has ended, and its runner may be gone), the
 owner's only (the block names ids and errors: in a group, a member's click is refused on the card's topic with a line).
 The block is read and sent after the click is acknowledged (card_lanes.after_ack), keyed by the click (Feishu delivers it
-at least once: one message). Cards sent since 一键反馈 have 反馈问题 in its place (``feedback_action``, cards/recovery.py
-FEEDBACK_KIND): the same turn, the same owner's click, made a report (app/turns/feedback.py) whose material is this block;
-复制诊断 on a card sent before still answers as it did.
+at least once: one message).
 """
 from __future__ import annotations
 
@@ -42,7 +40,6 @@ ANSWER_CHARS = 300  # Of a failed answer's start.
 GIT_SECONDS = 3
 TITLE = "Covey 诊断摘要"
 NOT_OWNER = "只有机器人的用户能复制诊断摘要。"
-NOT_OWNER_FEEDBACK = "只有机器人的使用者能反馈问题。"
 
 
 def masked(value, limit=FIELD_CHARS) -> str:
@@ -191,44 +188,23 @@ class DiagSummary:
     def __init__(self, harness, *, runtime, messenger) -> None:
         self.harness, self.runtime, self.messenger = harness, runtime, messenger
         self.voice = harness.voice
-        self.feedback = None  # app/turns/feedback.py Feedback, the Bridge's one (app/unified.py sets it once built).
 
-    def clicked(self, ctx, event, refused):
-        """(chat, the click's id, the turn's record) of a click on the turn's card; None for a click on another topic's or one
-        without a turn number. ValueError (``refused`` for anyone but the owner, or no such turn) is said in the topic."""
+    def copy_action(self, ctx, event):
         raw = action_value(event)
         if not ctx.topic_id or raw.get("topic_id") != ctx.topic_id:
-            return None
+            return True
         chat = str(event.get("chat_id") or "")
         event_id = str(event.get("event_id") or event.get("message_id") or "")
         if not self.runtime.access.is_owner(str(event.get("operator_id") or "")):
-            raise ValueError(refused)
+            raise ValueError(NOT_OWNER)
         try:
             job_id = int(raw.get("job_id") or 0)
         except (TypeError, ValueError):
-            return None
+            return True
         record = self.harness.topic_record(ctx, chat, job_id)
         if not record:
             raise ValueError("当前话题找不到这一轮任务")
-        return chat, event_id, record
-
-    def copy_action(self, ctx, event):
-        found = self.clicked(ctx, event, NOT_OWNER)
-        if found is not None:
-            chat, event_id, record = found
-            after_ack(lambda: self.send(ctx, chat, record, event_id))
-        return True
-
-    def feedback_action(self, ctx, event):
-        """反馈问题 on the turn's card: checked as ``copy_action`` is, then a report of that turn (app/turns/feedback.py
-        from_card) once the click is acknowledged."""
-        found = self.clicked(ctx, event, NOT_OWNER_FEEDBACK)
-        if found is None:
-            return True
-        if self.feedback is None:
-            raise ValueError("这个进程收不了反馈，稍后再点一次")
-        chat, event_id, record = found
-        after_ack(lambda: self.feedback.from_card(ctx, chat, record, event_id))
+        after_ack(lambda: self.send(ctx, chat, record, event_id))
         return True
 
     def send(self, ctx, chat, record, event_id):

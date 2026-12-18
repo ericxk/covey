@@ -3,7 +3,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from
 import { ErrorBoundary } from 'react-error-boundary';
 import { Link, Navigate, NavLink, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, BarChart3, BookMarked, Bot, CalendarClock, Clock, Download, FolderTree, Gauge, Info, MessageSquarePlus, MessageSquareReply, Plug, Settings2, SlidersHorizontal,
+  ArrowLeft, BarChart3, BookMarked, Bot, CalendarClock, Clock, Download, FolderTree, Gauge, Info, MessageSquareReply, Plug, Settings2, SlidersHorizontal,
 } from 'lucide-react';
 import type {
   SettingsConfigPage,
@@ -15,7 +15,7 @@ import type {
   SettingsTopicPage,
   SettingsWorkspacePage,
 } from '@shared/api.interface';
-import { useFeedback, useMemoryMode, useQuota, useSchedules, useSettings, useSnapshot, useUpgrade } from '@client/src/hooks/use-workbench';
+import { useMemoryMode, useQuota, useSchedules, useSettings, useSnapshot, useUpgrade } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { SettingsHome } from './SettingsHome';
@@ -25,7 +25,6 @@ import { schedulesOn } from './schedules';
 import { QUOTA_TAB, capsuleOf, quotaOn, quotaSummary } from './quota';
 import { UPGRADE_TAB, upgradeMark, upgradeOn } from './upgrade';
 import { ABOUT_TAB, aboutOf } from './about';
-import { FEEDBACK_TAB, feedbackListVisible } from './feedback';
 import { canDo } from './webOps';
 import { Head } from './Shell';
 import * as RP from './reposPage';
@@ -60,7 +59,6 @@ const GroupsTab = lazyPage(() => import('./settings/LegacyTabs').then((m) => ({ 
 const LazyConfigTab = lazyPage(() => import('./settings/ConfigTab').then((m) => ({ default: m.ConfigTab })));
 const LazyMainTab = lazyPage(() => import('./settings/ConfigTab').then((m) => ({ default: m.MainTab })));
 const PluginsTab = lazyPage(() => import('./settings/PluginsTab').then((m) => ({ default: m.PluginsTab })));
-const FeedbackPanel = lazyPage(() => import('./FeedbackPanel').then((m) => ({ default: m.FeedbackPanel })));
 
 function preloadSettingsTab(key: string): void {
   const loaders: Record<string, { preload: () => Promise<unknown> }> = {
@@ -76,7 +74,6 @@ function preloadSettingsTab(key: string): void {
     plugins: PluginsTab,
     usage: UsagePanel,
     quota: QuotaPanel,
-    feedback: FeedbackPanel,
     upgrade: UpgradePanel,
     about: AboutTab,
   };
@@ -94,7 +91,6 @@ const TAB_ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   plugins: Plug,
   usage: BarChart3,
   quota: Gauge,
-  feedback: MessageSquarePlus,
   upgrade: Download,
   about: Info,
 };
@@ -204,9 +200,6 @@ const SettingsPage: React.FC = () => {
   const quotable: boolean = canDo(snap?.data.ops, 'quota_refresh');
   const qt = useQuota(quotable);
   const quotaShown: boolean = staticNav.quota;
-  const feedbackCap: boolean = canDo(snap?.data.ops, 'feedback_submit');
-  const fbQ = useFeedback(feedbackCap, tab === FEEDBACK_TAB.key);
-  const feedbackShown: boolean = feedbackListVisible(snap?.data.ops, fbQ.data);
   const pluginsOn: boolean = pluginsSupported(snap?.data.ops);
   const pluginsQ = usePluginsIndex(pluginsOn, tab === PLUGINS_TAB.key);
   const pluginsPending: number = pluginsOn ? pluginsAttentionCount(pluginsQ.data?.data) : 0;
@@ -229,11 +222,10 @@ const SettingsPage: React.FC = () => {
       autonomyTab: AUTONOMY_TAB,
       pluginsTab: PLUGINS_TAB,
       quotaTab: quotaShown ? QUOTA_TAB : null,
-      feedbackTab: feedbackShown ? FEEDBACK_TAB : null,
       upgradeTab: upgradeShown ? UPGRADE_TAB : null,
       aboutTab: about ? { key: ABOUT_TAB.key, label: '关于' } : null,
     }) : []
-  ), [snap, visibleBase, quotaShown, feedbackShown, upgradeShown, about]);
+  ), [snap, visibleBase, quotaShown, upgradeShown, about]);
 
   const groups = useMemo(() => groupSettingsTabs(tabs), [tabs]);
   const qMark: boolean = quotaOn(snap?.data.ops, qt.data) && !!capsuleOf(qt.data?.data);
@@ -290,8 +282,7 @@ const SettingsPage: React.FC = () => {
 
   const waiting: boolean = (tab === MEMORY_TAB.key && mem.mode === 'loading')
     || (tab === UPGRADE_TAB.key && upgradable && up.isLoading)
-    || (tab === QUOTA_TAB.key && quotable && (qt.isLoading || (qt.isError && !qt.data)))
-    || (tab === FEEDBACK_TAB.key && feedbackCap && fbQ.isLoading);
+    || (tab === QUOTA_TAB.key && quotable && (qt.isLoading || (qt.isError && !qt.data)));
 
   // /settings/about：当存在“更新”页时合并跳转到 /settings/upgrade?at=about 自动展开“关于与能力”
   if (snap && !waiting && tab === ABOUT_TAB.key && upgradeShown) {
@@ -429,8 +420,6 @@ const SettingsPage: React.FC = () => {
               <h2 className="st-ph">{QUOTA_TAB.label}</h2>
               <QuotaPanel />
             </>
-          ) : tab === FEEDBACK_TAB.key ? (
-            <FeedbackPanel />
           ) : (
             <>
               <h2 className="st-ph">{pageTitle}</h2>

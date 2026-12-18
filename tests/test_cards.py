@@ -1406,6 +1406,7 @@ class CardActionTableTest(unittest.TestCase):
         # bridge_fork, bridge_compact: retired buttons on older cards, answered here (app/clicks/task_controls.py retired_action).
         # bridge_project_triage_wrong, _fix, bridge_revisit_hint, bridge_board_seen, _revisit_cancel, _project_go, _recover: retired
         # buttons (T898), answered here and never forwarded to a task runner, which an older release might still run them in.
+        # bridge_job_feedback: 反馈问题 of 一键反馈, retired the same way.
         # bridge_job_look: 看看 looks at the task runner from outside (app/turns/stuck_check.py), which may be the stuck one.
         # bridge_question_ask: 先问一句 queues the topic's turn or a supplement of its running task (app/questions/questions.py).
         # bridge_job_backup: 用备用模型接着做 switches the topic and queues the turn on the backup model (app/turns/worker_failover.py).

@@ -53,9 +53,8 @@ ACTIONS = {
     # 复制诊断 beside 看原因 (app/turns/diag_summary.py): the Bridge replies in the topic with the turn's diagnosis block; it starts
     # no task, and the turn's runner may be gone.
     "bridge_job_report": CardAction("复制诊断", bot_only=True, handler="diag_summary.copy_action"),
-    # 反馈问题 in 复制诊断's place (cards/recovery.py FEEDBACK_KIND, app/turns/feedback.py): the turn made a report the Bridge
-    # hands to the butler; it starts no task of the topic's, and the turn's runner may be gone.
-    "bridge_job_feedback": CardAction("反馈问题", bot_only=True, handler="diag_summary.feedback_action"),
+    # 反馈问题 took 复制诊断's place on the cards of a few hours while 一键反馈 was on; it is off them again.
+    "bridge_job_feedback": CardAction("反馈问题", bot_only=True, handler=RETIRED),
     # 用备用模型接着做 (cards/recovery.py BACKUP_KIND, the 备用池): the topic switched to its backup model and the turn queued there.
     "bridge_job_backup": CardAction("用备用模型接着做", bot_only=True, handler="worker_failover.backup_action"),
     "bridge_fork": CardAction("侧聊或分叉", bot_only=True, handler=RETIRED),  # Off the cards.
@@ -227,6 +226,7 @@ RETIRED_TEXT = {
     "bridge_fork": "💬 侧聊和 🔀 分叉已下线：要从这个话题分出新话题，在私聊里跟管家说。",
     "bridge_compact": "压缩上下文已下线：会话快到模型窗口时，Claude Code 会自己压缩。",
     "bridge_turn_export": "📥 下载请求与结果已下线，这次点击没有打包任何东西。",
+    "bridge_job_feedback": "一键反馈已下线，这次点击没有记反馈，也没有转给管家：要查这一轮为什么停住，点旁边的「看原因」，或在这个话题里直接说。",
     "bridge_revisit_hint": "「让 Covey 30 分钟后回看」已下线，没有设回看：想让它过一会儿回来看，在这个话题里直接跟 Covey 说。",
     "bridge_board_seen": "看板上的「记为看过」已下线，没有记任何东西：点进话题看一眼就算看过，或在网页上记为看过。",
     "bridge_board_revisit_cancel": "看板上的「取消到点回来看」已下线，没有取消：想取消，到网页上取消，或跟管家说停掉那个话题。",

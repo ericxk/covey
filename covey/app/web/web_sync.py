@@ -60,8 +60,8 @@ from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.app.turns import worker_failover
 from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_PROVIDER, BACKUP_RESTORE,
                                         EFFORT, HARNESS, MODEL, PROVIDER, WORKER_BACKUP_RESTORE)
-from covey.core import (agent_command, avatars, board_read, channel_ids, feedback, file_cache, model_names, night_auto_advance, notes,
-                        projects, spaces, store, topic_gist, topic_pins, web_sync)
+from covey.core import (agent_command, avatars, board_read, channel_ids, file_cache, model_names, night_auto_advance, notes, projects,
+                        spaces, store, topic_gist, topic_pins, web_sync)
 from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root
 from covey.core.jobs import topic_job_records
 from covey.core.topics import topic_file, topic_files
@@ -414,7 +414,6 @@ class WebSync:
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
         self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
-        self.feedback_stamps, self.feedback_lock, self.feedback_failed = None, threading.Lock(), 0  # 我的反馈 (push_feedback).
         self.report_stamp, self.report_lock, self.report_failed = None, threading.Lock(), 0  # The 用量战报 item (push_report).
         self.plugins_stamps, self.plugins_lock, self.plugins_failed, self.plugins_wait = None, threading.Lock(), 0, 0.0
         self.plugins_building = 0  # Active plugin snapshot builds outside plugins_lock so background ticks coalesce cleanly.
@@ -1606,8 +1605,6 @@ class WebSync:
         self.push_usage_detail(now, full=full)
         passer.mark("schedules")
         self.push_schedules(chat, full=full)
-        passer.mark("feedback")
-        self.push_feedback(full=full)
         passer.mark("usage_report")
         self.push_report(full=full)
         passer.mark("catalog")
@@ -2663,45 +2660,6 @@ class WebSync:
         finally:
             self.schedules_lock.release()
 
-    def feedback_changed(self) -> None:
-        """A report's record changed (app/turns/feedback.py): the next step of the pass pushes 我的反馈 whatever its stamps say."""
-        self.feedback_stamps = None
-
-    def push_feedback(self, full=False) -> int:
-        """The ``settings`` item ``feedback`` (我的反馈, core/feedback.py listing, data contract v107), posted on its own as
-        ``push_schedules`` is: when a report's file moved (a stat each), on a full pass and before the ack of a ``feedback_submit``.
-        Nothing while there was never a report; never to a page older than FEEDBACK_FROM, which refuses the key and the batch with
-        it. How many went."""
-        state = getattr(self.env, "state_dir", None)
-        if not state or not self.page_says(web_sync.FEEDBACK_FROM):
-            return 0
-        if not self.feedback_lock.acquire(blocking=False):
-            return self.lock_held("feedback")
-        try:
-            full = self.catch_up("feedback", full)
-            stamps = feedback.stamps(state)
-            if (not full and stamps == self.feedback_stamps) or (not stamps and ("settings", web_sync.FEEDBACK_KEY) not in self.sent):
-                self.feedback_stamps = stamps
-                return 0
-            self.feedback_stamps = stamps
-            each = web_sync.item("settings", web_sync.FEEDBACK_KEY, feedback.listing(state), ver=self.ver_clock.next())
-            if self.sent.get((each["type"], each["key"])) == each["rev"]:
-                return 0
-            try:
-                self.upsert({"items": [each], "deleted": []})
-            except Exception as exc:  # noqa: BLE001 - logged; the next change or full look tries again
-                self.feedback_failed += 1
-                self.feedback_stamps = None
-                if self.feedback_failed == 1 or self.feedback_failed % 10 == 0:
-                    self.runtime.log(f"web feedback not pushed ({self.feedback_failed}): {type(exc).__name__}: {self.why(exc)}")
-                return 0
-            self.feedback_failed = 0
-            with self.backlog_lock:
-                self.mark_sent([each])
-            return 1
-        finally:
-            self.feedback_lock.release()
-
     def push_report(self, full=False) -> int:
         """The ``settings`` item ``usage_report`` (用量战报, data contract v99): ``latest.json`` as app/panels/usage_report.py's thread
         last wrote it (six periods, recomputed every 15 minutes), posted on its own when that file moved (one stat) or on a full pass.
@@ -2998,8 +2956,6 @@ class WebSync:
             return "history-search"
         if row.get("kind") == "usage_report_dm":  # Takes up to 10 MB from the page and sends it to Feishu: behind no chat's operation.
             return "usage-report"
-        if row.get("kind") == "feedback_submit":  # Takes up to three pictures from the page, then the butler's turn: behind none.
-            return "feedback"
         if row.get("kind") == "quota_account":  # Single-account probe or state switch: ordered on its own lane, behind no chat op.
             return "quota"
         if row.get("topic_key"):
@@ -3614,9 +3570,6 @@ class WebSync:
             return
         if kind in ("schedule_save", "schedule_remove"):
             self.push_schedules(chat, full=True)  # The page reads the schedule as it is now when it sees done.
-            return
-        if kind == "feedback_submit":
-            self.push_feedback(full=True)  # The page finds the new report in 我的反馈 when it sees done.
             return
         if kind == "launch":
             self.settings_due = True  # What the next launch preselects: the pass's next step pushes it.

@@ -1,9 +1,8 @@
 /** 页面的发件箱（POST /api/outbox、GET /api/outbox/:opId）：收下一条操作（形状校验在 workbench.outbox-check.ts）、查它的结果，和最近的发件 */
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
-import { HISTORY_SEARCH_EXPIRE_MS, HISTORY_SEARCH_REUSE_MS, HISTORY_SEARCH_RUN_MS, FEEDBACK_LIMITS, isOutboxKind, isSyncType, USAGE_REPORT_PNG_MAX_BYTES, type HistorySearchResult, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
+import { HISTORY_SEARCH_EXPIRE_MS, HISTORY_SEARCH_REUSE_MS, HISTORY_SEARCH_RUN_MS, isOutboxKind, isSyncType, USAGE_REPORT_PNG_MAX_BYTES, type HistorySearchResult, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
 import { Batcher, type Executes } from './workbench.guard';
-import { feedbackSubmitResultOf } from './workbench.feedback';
 import { annotate, historySearchDataOf, offlineNow, stopOf, stopRow } from './workbench.history-search';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
 import { noteOpResultOf } from './workbench.notes';
@@ -12,21 +11,20 @@ import { artifactFetchResultOf, imAssistResultOf, shareDocResultOf, stepsFetchRe
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
 
-/** 挂着等回执时多久查一次库（毫秒） */
-/** 发件的 op_id：只收字母、数字、下划线、冒号和连字符，最多 64 个（页面发的是 UUID）。不收点和斜杠：Covey 不拿它拼路径，
- * 这里也先把 `..`、`/abs` 这类挡在库外（Covey 的 app/web/web_ops.py OP_ID 同一条规则） */
+/** 发件的 op_id：只收字母、数字、下划线、冒号和连字符，最多 64 个（页面发的是 UUID）。不收点和斜杠，`..`、`/abs` 这类先挡在库外 */
 export const OP_ID_RE = /^[A-Za-z0-9_:-]{1,64}$/u;
+/** 挂着等回执时多久查一次库（毫秒） */
 export const OUTBOX_STEP_MS = 100;
 /** 只读 plugin_op 去重只看最近这么多条发件（seq 主键倒着取一小段），不扫整张表：2 秒内的发件远少于这个数 */
 export const PLUGIN_READ_DEDUPE_WINDOW = 512;
 /** 发件的 payload 给页面时去掉内部字段 _patched（K5）和 _data（v70 按需步骤回包、v88 产物内容等），只给 GET /api/outbox/:opId 用 */
 export const OUT_PAYLOAD = sql.raw(`payload - '_patched' - '_data' as payload`);
 /**
- * 按需回包的发件（v70 步骤、v71 分享、v80 插件、v82 笔记、v88 产物、v93 聊天区 AI 辅助、v105 搜更早的对话、v107 一键反馈）：结果放在回执的一次性 data 里，页面按 op_id 取。
+ * 按需回包的发件（v70 步骤、v71 分享、v80 插件、v82 笔记、v88 产物、v93 聊天区 AI 辅助、v105 搜更早的对话）：结果放在回执的一次性 data 里，页面按 op_id 取。
  * 它们不进话题的最近发件（不然页面会冒出回执气泡、还挤占那 20 条），已消费的 _data 十分钟后清掉。
  * 话题发件列表、话题轮次接口和清理任务都用这一份；以前各写一份，新加的 artifact_fetch 就漏在了轮次接口里。
  */
-export const ON_DEMAND_KINDS = ['steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'history_search', 'feedback_submit'] as const;
+export const ON_DEMAND_KINDS = ['steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'history_search'] as const;
 /** v105：还没被取走的搜索，离作废不到这么久就不再复用（毫秒），免得刚复用就记成 expired */
 const HISTORY_SEARCH_REUSE_SLACK_MS = 2000;
 export const ON_DEMAND_KINDS_SQL = sql.raw(`(${ON_DEMAND_KINDS.map((k: string) => `'${k}'`).join(', ')})`);
@@ -93,7 +91,6 @@ export class OutboxStore {
           else if (r.kind === 'im_assist') d = imAssistResultOf(parsedData);
           else if (r.kind === 'history_search') d = historySearchDataOf(parsedData);
           else if (r.kind === 'note_op') d = noteOpResultOf(parsedData);
-          else if (r.kind === 'feedback_submit') d = feedbackSubmitResultOf(parsedData);
           else if (r.kind === 'plugin_op') {
             d = isSensitivePluginDataExpired(action, acked_at, nowMs) ? undefined : pluginOpResultOf(parsedData);
           } else {
@@ -223,23 +220,6 @@ export class OutboxStore {
         throw new BadRequestException(`战报图要是不超过 ${USAGE_REPORT_PNG_MAX_BYTES / 1024 / 1024} MB 的 PNG`);
       }
     }
-    // v107：反馈的截图一次查库：每张都要传完、没过期，库里记的类型、大小和页面说的一样，是 PNG、JPEG、WebP，大小在上限内
-    // （checkOutbox 已理过 files、核过张数，重复的 id 已拒收）
-    if (req.kind === 'feedback_submit' && Array.isArray(payload.files) && payload.files.length) {
-      const files: SayFile[] = payload.files as SayFile[];
-      const ups = asRows<{ id: string; mime: string; size: number | string }>(await this.db.execute(sql`select id, mime, size
-        from uploads where id in (${sql.join(files.map((f: SayFile) => sql`${f.id}`), sql`, `)}) and done and expires_at > now()`));
-      const byId = new Map(ups.map((up) => [up.id, up]));
-      const fits = (f: SayFile): boolean => {
-        const up = byId.get(f.id);
-        const size: number = Number(up?.size);
-        return !!up && up.mime === f.mime && size === f.size && size > 0 && size <= FEEDBACK_LIMITS.image_bytes
-          && (FEEDBACK_LIMITS.image_mimes as readonly string[]).includes(up.mime);
-      };
-      if (!files.every(fits)) {
-        throw new BadRequestException(`截图要是传完的 PNG、JPEG 或 WebP，每张不超过 ${FEEDBACK_LIMITS.image_bytes / 1024 / 1024} MB，删掉重传`);
-      }
-    }
     const res = await this.db.execute(
       sql`insert into outbox(op_id, kind, topic_key, project_key, payload)
         values (${opId}, ${req.kind}, ${str(req.topic_key) || null}, ${str(req.project_key) || null},
@@ -288,8 +268,7 @@ export class OutboxStore {
   ): Promise<OutboxResponse> {
     const created: OutboxResponse = await this.addOutbox(req);
     const action: unknown = (req?.payload as Record<string, unknown> | undefined)?.action;
-    const waits: boolean = (req?.kind === 'plugin_op' && isPluginReadAction(action)) || req?.kind === 'history_search'
-      || req?.kind === 'feedback_submit';
+    const waits: boolean = (req?.kind === 'plugin_op' && isPluginReadAction(action)) || req?.kind === 'history_search';
     if (waitMs <= 0 || !waits || (created.state !== 'new' && created.state !== 'done')) {
       return created;
     }

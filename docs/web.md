@@ -429,8 +429,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `items[]`：开着的按 `next_at` 先后，停着的在后。每个 `{id, title, prompt, target, rule, rule_text, enabled, paused_why, next_at, running, created_at, updated_at, created_by, runs[]}`。`target` 总是 `{key: "butler", label: "管家", gone: false}`，只给第一版的页面画，现在的页面不画。`rule` 是 `{every, at, days, hours}`：`every` 是 `day`、`workday`（周一到周五）、`week`（`days` 里的那几天，1 是周一、7 是周日）、`hours`（每天从 `at` 起每 `hours` 小时到当天结束），`at` 是 `HH:MM`，时间都按 UTC+8；`rule_text` 是它的中文写法（“工作日 09:00”“周末 10:00”“每周一、三、五 18:30”“每天 09:00 起每 2 小时”），页面预览新规则时照同一个算法自己算（`web/shared/schedules.ts`）。`next_at` 是下一次的时刻（秒），停着时是 null；`paused_why` 是不是用户停的那种停用的原因（现在没有这种情况，留给旧记录）；`running` 是上一次起的那一轮、或管家从它交出去的那一轮还没结束。`created_by` 是 `web` 或 `butler`。
   - `runs[]`：最近 10 次，新的在前，`{at, fired_at, state, why, late, missed, topic_key}`。`at` 是本该跑的时刻；`state` 是 `queued`（排上了还没开始）、`running`（在跑；在等你回答时 `why` 写“在等你回答”；最近一次管家那一轮做完了、它交出去的那一轮还没完时也是 `running`，`why` 写“交给 T12 在做”）、`done`、`failed`（`why` 写原因）、`stopped`（已停止）、`skipped`（没起这一轮，`why` 写原因，如“上一次（昨天 09:00）还没跑完，这一次跳过”）；`late` 是补跑（本该那时跑，Covey 停着）；`missed` 是那之前还错过几次没补；`topic_key` 是那一轮在哪个话题（管家的是管家话题的 key）。
   - 单独一个请求推：记录文件变了（每个一次 stat）、每分钟一次（一轮的状态和“下一次”的字样会变）、全量对时、两个操作回执之前。比 v48 旧的网页拒收这个 key 时只记日志（第一次和每第十次）。
-- **key `feedback`**（v107，`core/feedback.py` 的 `listing`）：网页的「我的反馈」读它，字段见[数据约定 v107](#数据约定-v107一键反馈)。有过反馈才推；一条都没有、也从没推过时不推，`GET /api/feedback` 是 null。
-  - 单独一个请求推：反馈记录的文件变了（每个一次 stat）、全量对时、`feedback_submit` 回执之前。比 v107 旧的网页不推（它会拒收这个 key 连同那一批）。
 ### 网页发回的操作
 
 `web-inbox` 线程 GET `/sync/inbox?after=<seq>&wait=8&skip=<seq,…>`（取到新操作就立刻再取一次）。认 `wait` 的网页（回的 JSON 带 `"waited": true`，见[更快的取数](#更快的取数可选参数)）没有新操作时把请求挂住，等到有了再回，Covey 拿到回音马上再问；不认的旧网页马上回，Covey 照旧隔 `poll_seconds`（默认 0.5 秒）再问。`skip` 是还在车道里做、没回执的操作的 seq（最多 64 个，可选）：认它的网页不再把这几条发回来，Covey 交出操作后不等它们做完，马上再挂一次取件，下一次点击和慢的那条同时做；不认 `skip` 的网页照旧把它们发回来，Covey 这时隔 0.2 秒起、每次翻倍、最多 1 秒再问（`inbox_pause`），不空转。
@@ -468,7 +466,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `project_autonomy`（v102） | `project_key`，`payload` 同上，只认用户且开启专项：给专项单设托管，管它里面没单设的话题；写在专项记录的 `autonomy`，不改 `updated_at`（专项的排序不动）。回执前随 K5 推送更新后的专项条目，它的话题马上重建，在等的问题卡马上重看；回执写有几个话题单设过、保留各自的设置。已取消的专项回 failed |
 | `usage_report_dm`（v104） | 不带 `topic_key`、`project_key`，`payload` 只有 `files`（恰好一张经 `/api/uploads` 传完的 `image/png`，不超过 10 MB），只认用户，单走 `usage-report` 车道：把网页画好的用量战报图发到用户和机器人的飞书私聊，不发群、不走代发，见[数据约定 v104](#数据约定-v104战报图一键发到飞书私聊) |
 | `history_search`（v105） | 不带 `topic_key`、`project_key`，`payload` 是 `{query, project_key?, limit?}`，只认用户，单走 `history-search` 车道（同时最多 2 条）：在这台机器留着的每一轮里搜（`jobs/` 和老对话全文索引），按话题聚合经回执 `data` 返回，只读，见[数据约定 v105](#数据约定-v105搜更早的对话) |
-| `feedback_submit`（v107） | 可带 `topic_key`（反馈的是这个话题），不带 `project_key`，`payload` 是 `{category, text, job_id?, files?, masked?}`，只认用户，单走 `feedback` 车道：记一条一键反馈、附上脱敏的诊断材料，转给管家安排只读排查，这条反馈经回执 `data` 返回，见[数据约定 v107](#数据约定-v107一键反馈) |
 | `quota_account`（v109） | 不带 `topic_key`、`project_key`，`payload` 是 `{source, action, name?, groups?, move?}`，只认用户，单走 `quota` 车道：执行号池手动切号（`use`）、停用/恢复（`pause`/`resume`）、只用这个号（`only`）、回到自动（`auto`）或带 2 分钟冷却的单号探测（`probe`），做完立刻重写并推送 `quota` 快照，见[数据约定 v109](#数据约定-v109账号与额度手动切号) |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
@@ -986,61 +983,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **设置条目 `asks.waiting_keys`**（可选字符串数组，`app/web/web_collect.py` 与 `app/web/web_sync.py` 写入，`workbench.shapes.ts` 的 `asksOf` 透传）：先按私聊 `owner_ledger` 的「等你」顺序排列，再依次拼上外部直答与用户自开群话题（去重保序，超过 500 条上限时附带 `waiting_keys_truncated: true`）。网页 `Ctrl/⌘+Shift+J` 按此顺序在当前快照可见的等你话题中循环跳转；旧版 Covey 未下发时回退为网页现有的等你话题顺序。
 - **兼容性**：两处字段均可选，不建表、不改持久化结构、不新增 outbox kind；旧网页忽略新字段照常工作。
 
-### 数据约定 v107：一键反馈
-
-用户用 Covey 遇到问题时，以前要自己点“复制诊断”、自己找人、自己追进展。v107 起反馈有三个入口：停住的任务卡上的“反馈问题”、飞书私聊顶层的 `/反馈 <描述>`、网页的发件操作 `feedback_submit`；Covey 记一条反馈（编号 F1、F2……），带上脱敏的诊断材料转给管家，由管家交给管 Covey 问题的专项负责人或开一个新话题，先只读排查；状态往前走时私聊提醒反馈人一次（[一键反馈](usage.md#一键反馈)）。这一版只动 Covey、网页服务端和共用的接口定义（`web/shared/api.interface.ts` 的 v107 一段），网页上的提交表单、截图标注和「我的反馈」列表由下一步按这里的约定接上。
-
-**提交：发件 `feedback_submit`**
-
-- **请求**：`POST /api/outbox`，`{op_id, kind: "feedback_submit", topic_key?, payload}`，不带 `project_key`。`op_id` 和所有发件一样只收字母、数字、下划线、冒号和连字符，最多 64 个（`workbench.outbox.ts` 的 `OP_ID_RE`；页面发的是 UUID），点和斜杠一律 400，Covey 一侧 `app/web/web_ops.py` 的 `OP_ID` 再核一遍。网页服务端收到这个 kind 先把请求体从 `req.body` 上摘掉（`forgetBody`），平台的日志拦截器记不到还没脱敏的描述。`payload`（`FeedbackSubmitPayload`）只认这几个字段：
-  - `category`：`FEEDBACK_CATEGORIES` 之一，`bug` 出错了、`stuck` 停住了、`slow` 太慢、`ux` 不好用、`idea` 建议、`other` 其他。
-  - `text`：描述，去掉首尾空白后最多 2000 字（`FEEDBACK_LIMITS.text`）；没带 `topic_key` 时不能空，带了话题可以空（Covey 照样附上诊断摘要）。
-  - `job_id`：可选，这个话题的第几轮（正整数），要和 `topic_key` 一起带。
-  - `files`：可选，最多 3 张截图（`FEEDBACK_LIMITS.images`），每项 `{id, name, mime, size}`，先经 `/api/uploads` 传完；`mime` 只收 `image/png`、`image/jpeg`、`image/webp`，每张不超过 10 MB（`FEEDBACK_LIMITS.image_bytes`），同一个 `id` 不能出现两次。
-  - `masked`：带了截图就必须是 `true`，表示用户已在页面的标注里自己把密钥、账号这类信息涂掉。Covey 不替图片打码、不做“自动脱敏”，只核文件头。
-- **两头校验**：网页服务端 `workbench.feedback.ts` 的 `feedbackSubmitShape` 核形状、把 `payload` 理成只留认得的字段（`files` 每项只留四个字段，重复的 `id` 拒收），`workbench.outbox.ts` 落库前一次查库核每张截图：传完了、没过期，库里记的类型和大小与页面说的一样（大小大于 0），类型是 PNG、JPEG、WebP、不超过上限；不对回 400 和一句中文（如“截图要先在标注里把密钥、账号这类信息涂掉，确认打过码再交”）。Covey 一侧 `core/feedback.py` 的 `request` 再核一遍，说法相同；截图用 `web_files.fetch` 拉进这次提交自己新建的临时目录（`core/feedback.py` 的 `staging`：`<状态目录>/feedback/incoming/web-<随机>/`，名字由 Covey 自己起，从不拿 `op_id` 拼路径；放了超过一小时的旧目录下次提交时清掉），网页说超过 10 MB 的一段都不拉；文件头和页面说的类型对不上的回 failed“有一张截图的内容和它说的图片类型对不上（只收 PNG、JPEG、WebP）”。存进反馈目录时按文件头起名（`image-1.png`、`.jpg`、`.webp`），不用上传时的文件名；临时目录不管成没成都删掉，删不掉记日志。
-- **话题和这一轮**：只认用户（同 `history_search`）。话题和这一轮按 `steps_fetch` 的只读找法找（`app/web/web_ops.py` 的 `turn_record`）：管家的话题、负责人的话题和这个会话里的话题都认，代答的不认；这一轮按任务号在本机记录里找，话题后来换过 Harness 的旧轮次也找得到，找不到回 failed“这个话题里没有任务 #N”。机器人已退出的群里的话题（`LEFT_GROUP_OPS`）、插件会话里开的直答话题（`OUTSIDE_TOPIC_OPS`，在它自己的会话里找）也能反馈。
-- **车道**：单走 `feedback` 车道：提交时 Covey 要在飞书私聊里发一行、再排管家的一轮，可能要几秒，不挡别的操作。没接飞书的 Covey 不发这一行，管家这一轮排在用户的网页主空间里，消息号是 `web-feedback-F<n>`（和网页发的话同一种形状）；接了飞书但还不知道用户和机器人的私聊时不转，回执写“先在飞书里给机器人发一句话”。
-- **回执**：`done` 的 `message` 是一句回执，如“📮 已记下反馈 F3，转给管家安排只读排查；有进展会私聊告诉你。”，没转出去时写原因（“📮 已记下反馈 F3，但管家没开，没能转出去；……”）；`data` 是 `FeedbackSubmitResult`：`{feedback: FeedbackItem}`，就是刚记下的这一条。它和 v70 的按需回包一样只经 `GET /api/outbox/:opId` 取一次（`ON_DEMAND_KINDS`）：不进话题的最近发件、不出回执气泡，已取走的 `_data` 十分钟后清掉。`failed` 的 `message` 说哪里不对。
-- **不重发**：同一个 op_id 只做一次（收件箱先记 `inbox.json`），做到一半 Covey 重启的回“结果不确定”。转给管家这一步也不自动重发：记录里先写 `sending` 再发，发完写结果；Bridge 停在中间留下的 `sending` 过 10 分钟当“可能已发出”（`uncertain`），记下了却还没开始转（`handoff` 空着）的过 10 分钟当“没发出去”（`failed`）。网页服务端的发件表按 op_id 唯一，同一个 op_id 再发回 409。
-- **建议的页面流程**：截图先在页面里标注打码 → `POST /api/uploads` 传完 → `POST /api/outbox?wait=8`（和只读 `plugin_op`、`history_search` 一样建单后原地等回执，最多 8 秒，等到了响应里就带 `state: done` 和 `data`）→ 没等到的用返回的 `op_id` 轮询 `GET /api/outbox/:opId?wait=8` → `done` 后把 `data.feedback` 放到「我的反馈」最前，再等下一次 `GET /api/feedback` 校准；`failed` 原样显示 `message`。不带 `wait` 的和以前一样，立刻回 `new`。
-
-**我的反馈：设置条目 `feedback`，`GET /api/feedback`**
-
-- **接口**：`GET /api/feedback`，只认用户，带 ETag（`If-None-Match` 命中回 304）。回 `FeedbackResponse`：`{rev, data, at}`；Covey 还没推过（一条反馈都没有）是 `null`，页面画空列表。
-- **`data`（`FeedbackData`）**：`items` 最近 50 条、新的在前；`total` 全部条数；`categories` 是表单的分类选项 `[{key, words}]`；`limits` 是 `{text, images, image_bytes, image_mimes}`，没收到时用 `FEEDBACK_LIMITS`。
-- **`items[]`（`FeedbackItem`）**：
-
-| 字段 | 说明 |
-| --- | --- |
-| `id`、`n` | 反馈编号（`F12`）和它的数字 |
-| `state`、`state_words` | 状态和中文名，见下表 |
-| `category`、`category_words` | 分类和中文名 |
-| `text` | 用户写的描述；从停住的卡来的是“任务 #N 停住了：原因”。这一列和 `topic.label`、`conclusion`、`links[].label`、`history[].note` 都经过同一道处理：像密钥的字样（键值对、Bearer、裸的常见密钥前缀、网址里的账号密码、登录用的请求头、私钥块）存进记录前就换成“[已隐藏]”，推给网页时本机路径只留最后一段、飞书的 `ou_`/`on_`/`oc_` 号换成“[飞书 ID]”（`core/feedback.py` 的 `masked`、`shown`） |
-| `via` | 从哪来：`card` 任务卡、`slash` 飞书 `/反馈`、`web` 网页 |
-| `topic` | 反馈的话题 `{key, label}`（话题 id 和 T 号），没有是 `null` |
-| `job_id` | 反馈的那一轮，0 是没有 |
-| `images` | 带了几张截图；图只给排查的话题读，不回传网页 |
-| `conclusion` | 结论或不修的原因，还没有是空串 |
-| `links` | 在排查或修它的话题 `[{key, label}]` |
-| `handed` | 转给管家的结果：`sent` 转出去了；`no_butler` 管家没开、`failed` 没发出去、`uncertain` 可能已发出、`not_queued` 发出去了但管家这一轮没排上（这几种都不会自己再发）；`sending` 正在转 |
-| `history` | 每次状态变化 `[{state, words, at, note}]`，最多 20 条，`note` 是一句说明（交给了哪个话题、结论出自哪个话题） |
-| `created_at`、`updated_at` | 秒 |
-
-| `state` | 中文名 | 什么时候 |
-| --- | --- | --- |
-| `received` | 已收到 | 刚记下 |
-| `investigating` | 排查中 | 管家那一轮（连同它的自动重试和续接）开了话题、或用 `project_send` 交给了专项负责人，或有话题在检查点写了这个反馈编号。只认用户自己的话题：回复经过 Bridge 授权（`verified_reply_authorized`），话题在用户的主空间、私聊或个人群里，不是管家自己的话题、代答话题、和别人共用的群或插件会话里的话题 |
-| `concluded` | 有结论 | 排查的话题在检查点写了 `"feedback": {"id": "F3", "state": "concluded", "summary": …}`；没写时取管家开的话题做完那一轮回复的开头 |
-| `merged` | 修复已合入 | 关联话题在反馈之后写的交付，进度到了合入（`core/delivery_state.py`，和网页结果分层同一个读法）；自动上线停住时 `history` 的 `note` 和提醒都会说 |
-| `released` | 已上线 | 关联话题在反馈之后写的交付已部署生效；超过 3 天不再跟的提交不猜，本机跟不到的提交按 `deployed` 写的算 |
-| `wontfix` | 不修 | 排查的话题写了 `"state": "wontfix"` 和原因 |
-
-状态只往前走、可以跳步，`released`、`wontfix` 之后不再变（`core/feedback.py` 的 `TRANSITIONS`）。
-- **不给网页的**：反馈人的 open_id、会话 id、本机路径、诊断摘要和执行过程的原文都不推；它们只在 Covey 本机的 `<状态目录>/feedback/F<n>/brief.md` 里，给排查的话题读。
-- **页面怎么判断**：设置条目的 `ops` 里有 `feedback_submit`（v107 起每个 Covey 都有，管家没开也收，回执会说没转出去）才画提交入口；网页服务端不认 `GET /api/feedback`（回 404）时不画「我的反馈」。
-- **旧网页、旧 Covey**：不到 v107 的网页不发这条操作，网页服务端不认这个 kind 回 400；Covey 不给不到 v107 的页面推 `feedback`。`kind` 列是 `varchar(16)`，`feedback_submit` 15 个字符放得下。
-
 ### 数据约定 v106：插件会话里开的直答话题在网页上接着说
 
 v95 起，在别人私聊或群里用 `/agent` 开的直答话题能在网页上取回来看、停下，但不能接着说：补充、回答问题、换配置都回 `failed`。用户在飞书群聊、私聊里 @ 机器人开的话题都能在网页上接着说，这类话题也该一样。v106 放开它们，同时让用户决定每一句的回复去哪：默认只留在网页上，勾上「同时发回原会话」才发回那个会话。
@@ -1428,7 +1370,7 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v104 | 战报图一键发到飞书私聊（[数据约定 v104](#数据约定-v104战报图一键发到飞书私聊)）：发件多 `usage_report_dm`（`files` 恰好一张不超过 10 MB 的 PNG），Covey 只发到用户和机器人的飞书私聊；旧网页不发，可选 |
 | v105 | 搜更早的对话（[数据约定 v105](#数据约定-v105搜更早的对话)）：发件多 `history_search`，Covey 在本机留着的每一轮（`jobs/` 和老对话全文索引）里搜，按话题聚合经回执 `data` 返回，网页服务端标出库里已有的轮次（`seq`）和话题（`on_page`）；不建表、不加接口，旧网页不发，可选 |
 | v106 | 插件会话里开的直答话题在网页上接着说（[数据约定 v106](#数据约定-v106插件会话里开的直答话题在网页上接着说)）：`OUTSIDE_TOPIC_OPS` 放开补充、回答、换配置、恢复、改排队、置顶、改名、托管、笔记、导出、停回看、停长命令、代发草稿和网页签；`say` 多可选 `reply_external`（缺省只留网页，`true` 做完才发回那个会话）；`outside` 多 `chat_type`、`can_reply_external`；旧网页不发，可选 |
-| v107 | 一键反馈（[数据约定 v107](#数据约定-v107一键反馈)）：发件多 `feedback_submit`（可带话题和这一轮、最多 3 张用户自己打过码的截图，记下的这条经回执 `data` 返回），设置条目多 `feedback`（我的反馈，最近 50 条），网页服务端多 `GET /api/feedback`；不建表，旧网页不发、不推，可选 |
+| v107 | 一键反馈，已撤回：Covey 不再收发件 `feedback_submit`、不推设置条目 `feedback`，网页服务端去掉了 `GET /api/feedback`，还在发这个 kind 的旧网页回 400；页面按 `ops` 里没有 `feedback_submit` 不画入口 |
 | v108 | 问题卡提速与等你账快捷跳转（[数据约定 v108](#数据约定-v108问题卡提速与等你账快捷跳转)）：问题条目多可选 `questions[].must_owner` 标记一档高危与 `owner_asked`，`asks` 多可选 `waiting_keys` 传 `owner_ledger` 顺序；旧网页忽略、旧 Covey 保守降级 |
 | v109 | 账号与额度手动切号（[数据约定 v109](#数据约定-v109账号与额度手动切号)）：发件多 `quota_account`（`use` / `pause` / `resume` / `only` / `auto` / `probe`，不带话题和专项，仅用户可点、按 `settings.ops` 门控、单走 `quota` 车道并在回执前推送更新后的 `quota` 条目）；`quota` 条目只加不改补 `mode`、`actions`、`pinned`、`topics` 及展示字段 `only`、`manual`、`switched`、`switch_rule`、`probed_at`；不建表，旧网页忽略新字段 |
 

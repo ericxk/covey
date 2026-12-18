@@ -38,7 +38,7 @@ HELP = {
         "covey checkpoint step <序号|标题> doing|done|todo   改一步的状态；设 doing 时别的 doing 自动回 todo。",
         "covey checkpoint show                打印本轮检查点。",
         "covey checkpoint help <字段>          看某个字段的写法：phase completed artifacts external_tasks next_step steps ask "
-        "delivery acceptance show_images revisit topic_gist feedback，其余字段照本轮规则里讲它的那段写。",
+        "delivery acceptance show_images revisit topic_gist，其余字段照本轮规则里讲它的那段写。",
         "updated_at 自动补，不用写。写错时退出码 2，逐条列出哪个字段错在哪，原文件不动；只有提示（如步骤标题过长会被截短）时照常写入，"
         "退出码 0。")),
     "phase": BASICS,
@@ -68,10 +68,6 @@ HELP = {
     "topic_gist": ('topic_gist：{"essence":"本质，对象 + 要达成的事，一句话","goal":"现在的目标：要做成什么，不写进度和状态；'
                    '做完了照抄原来的目标","involves":"涉及的仓库、系统、环节","related":["相关话题的 T 号"],'
                    '"changed":"和上次比变了什么，第一次写就写“第一次”"}'),
-    "feedback": ('feedback：只在排查或修一条一键反馈时写。开工 {"id":"F12"}；查出结论 {"id":"F12","state":"concluded",'
-                 '"summary":"根因和修法，两三句"}；不用修 state 写 "wontfix"，summary 写原因。'
-                 "只认 id、state、summary 三个键，summary 要和 state 一起写。"
-                 "写了就把本话题记成这条反馈的排查或修复话题，结论、合入和上线会自动告诉反馈人。"),
 }
 ALIASES = {"completed": "phase", "artifacts": "phase", "external_tasks": "phase", "next_step": "phase",
            "questions": "ask", "question": "ask", "requires_user": "ask", "acceptance": "delivery", "unchanged": "revisit"}

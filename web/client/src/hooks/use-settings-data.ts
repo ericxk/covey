@@ -10,7 +10,7 @@ import type {
   MemoryKeyResponse,
   SchedulesResponse,
 } from '@shared/api.interface';
-import { fetchSettings, fetchTidy, fetchLedger, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules, fetchFeedback, type FeedbackFetchResult } from '@client/src/api/workbench';
+import { fetchSettings, fetchTidy, fetchLedger, fetchMemory, fetchMemoryKey, fetchUpgrade, fetchQuota, fetchSchedules } from '@client/src/api/workbench';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { pipelineNeedsFastPoll } from '@client/src/cv/deliveryPipeline';
 import { KEEP_MS, quietWhenHidden } from './query-shared';
@@ -189,28 +189,6 @@ export const useSchedules = (enabled = true) =>
     queryFn: fetchSchedules,
     enabled,
     refetchInterval: (q): number => (q.state.data?.data.items.some((x) => x.running) ? 5000 : 30000),
-    ...useAux(),
-    gcTime: KEEP_MS,
-    retry: 1,
-  });
-
-export const FEEDBACK_KEY = ['feedback'] as const;
-
-/** v107：我的反馈（弱 ETag）。旧服务端 404 后不再轮询；在反馈页且有未完结项时每 10 秒校准，其余降频至 30/60 秒 */
-export const useFeedback = (enabled = true, activeView = false) =>
-  useQuery<FeedbackFetchResult>({
-    queryKey: FEEDBACK_KEY,
-    queryFn: fetchFeedback,
-    enabled,
-    refetchInterval: (q): number | false => {
-      const res = q.state.data;
-      if (res && !res.supported) return false;
-      const items = res?.supported ? res.response?.data.items : undefined;
-      const hasOpen: boolean = Array.isArray(items) && items.some((it) => it.state !== 'released' && it.state !== 'wontfix');
-      const onPage: boolean = activeView || routeMatches((p: string) => p.startsWith('/settings/feedback'));
-      if (onPage) return hasOpen ? 10000 : 30000;
-      return 60000;
-    },
     ...useAux(),
     gcTime: KEEP_MS,
     retry: 1,

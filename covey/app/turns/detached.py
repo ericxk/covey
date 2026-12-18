@@ -543,7 +543,6 @@ def after_job(gateway, app, job, ctx) -> None:
     owner_send.collect(gateway, job, ctx)  # The turn's send_as_owner drafts: 代发草稿 cards (off without a 代答 sender).
     member_asks.collect(gateway, job, ctx)  # Active project member topic's ask_lead (or in-project back ask) -> project lead.
     butler_asks.collect(gateway, job, ctx)  # The turn's ask_butler: handed to the butler (off without COVEY_PROJECTS=1).
-    gateway.feedback.collect(job, ctx)  # The turn's checkpoint ``feedback``: the report it works on (app/turns/feedback.py).
     butler_asks.answered(gateway, job, ctx)  # Butler handover lifecycle receipts (waiting/done/failed) -> asking topic.
     member_asks.answered(gateway, job, ctx)  # Project lead response lifecycle receipts -> asking member topic.
     collab_after(gateway, job, ctx)  # 协作: an ask settled, a continuation's end, a turn's collab_ask (COVEY_COLLAB=1).

@@ -167,9 +167,6 @@ class CardRouting:
         if self.usage_report.handle_event(ctx, event, admitted, personal_group=personal_group):
             inbound_ledger.note(ctx.state_dir, message_id, 'command')
             return
-        if self.feedback.handle_event(ctx, event, admitted, personal_group=personal_group):  # /反馈 (app/turns/feedback.py).
-            inbound_ledger.note(ctx.state_dir, message_id, 'command')
-            return
         if any(feature.handle_event(ctx, event, admitted.owner) for feature in self.extension_features
                if hasattr(feature, 'handle_event')):
             inbound_ledger.note(ctx.state_dir, message_id, 'extension')

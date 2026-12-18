@@ -32,8 +32,6 @@ export const Sheet: React.FC<{
   closeOnEscape?: boolean;
   /** 路由 pathname 改变时是否自动关闭，默认 true */
   closeOnRouteChange?: boolean;
-  /** 是否允许用户通过点遮罩、下滑或按 Esc 关闭，默认 true；提交中等不可中断场景传 false */
-  dismissible?: boolean;
   children: React.ReactNode;
 }> = ({
   open,
@@ -45,7 +43,6 @@ export const Sheet: React.FC<{
   scrimClassName,
   closeOnEscape = true,
   closeOnRouteChange = true,
-  dismissible = true,
   children,
 }) => {
   const popupRef = useRef<HTMLDivElement | null>(null);
@@ -53,10 +50,6 @@ export const Sheet: React.FC<{
     open,
     onOpenChange: (next, details) => {
       if (next) return;
-      if (!dismissible) {
-        details.cancel();
-        return;
-      }
       if (details.reason === 'escape-key' && (!closeOnEscape || isDialogCoveredByHigherModal(popupRef.current))) {
         details.cancel();
         return;
@@ -75,11 +68,10 @@ export const Sheet: React.FC<{
 
   return (
     <>
-      {closeOnRouteChange && dismissible ? <RouteCloseGuard open={open} onClose={onClose} /> : null}
+      {closeOnRouteChange ? <RouteCloseGuard open={open} onClose={onClose} /> : null}
       <BaseDrawer.Root
         open={open}
         swipeDirection="down"
-        disablePointerDismissal={!dismissible}
         onOpenChange={pane.onOpenChange}
         actionsRef={pane.actionsRef}
       >
@@ -99,7 +91,7 @@ export const Sheet: React.FC<{
               </div>
               {done ? (
                 <div className="m-sheet-bar">
-                  <button type="button" className="m-sheet-x" disabled={!dismissible} onClick={onClose}>取消</button>
+                  <button type="button" className="m-sheet-x" onClick={onClose}>取消</button>
                   <BaseDrawer.Title render={<h2 />}>{title}</BaseDrawer.Title>
                   <button type="button" className="m-sheet-done" onClick={done.onClick} disabled={done.disabled}>
                     {done.label ?? '确定'}
@@ -121,7 +113,7 @@ export const Sheet: React.FC<{
                   >
                     {foot.primary.label ?? '确定'}
                   </button>
-                  <button type="button" className="btn" disabled={!dismissible} onClick={onClose}>{foot.cancel ?? '取消'}</button>
+                  <button type="button" className="btn" onClick={onClose}>{foot.cancel ?? '取消'}</button>
                 </div>
               ) : null}
             </BaseDrawer.Popup>

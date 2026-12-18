@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import {
-  BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Clock, Download, FolderTree, Gauge, Info, MessageSquarePlus, MessageSquareReply, Palette, Plug, Settings2, SlidersHorizontal,
+  BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Clock, Download, FolderTree, Gauge, Info, MessageSquareReply, Palette, Plug, Settings2, SlidersHorizontal,
 } from 'lucide-react';
 import type { SettingsNavGroup } from './settingsNav';
 import { ThemeSeg } from './settings/GeneralTab';
@@ -19,7 +19,6 @@ const ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   plugins: Plug,
   usage: BarChart3,
   quota: Gauge,
-  feedback: MessageSquarePlus,
   upgrade: Download,
   about: Info,
 };

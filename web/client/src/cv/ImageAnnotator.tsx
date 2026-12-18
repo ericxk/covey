@@ -33,7 +33,7 @@ import './imageAnnotator.css';
 export interface ImageAnnotatorProps {
   imageUrl: string;
   filename?: string;
-  /** 打开时默认选中的标注工具（常规附件默认画框，问题反馈默认马赛克打码） */
+  /** 打开时默认选中的标注工具，默认画框 */
   initialTool?: AnnotateTool;
   /** 导出单张大小上限（字节），默认沿用 UPLOAD_MAX_BYTES */
   maxBytes?: number;

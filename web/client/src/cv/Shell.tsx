@@ -123,23 +123,11 @@ import { GlobalNoteRail } from './GlobalNoteRail';
 // 插件中心、详情页和登录弹窗的样式（原来跟着只读收件箱抽屉一起进来，抽屉下线后在这里引入，载入顺序不变）
 import './plugins.css';
 import { usePhoneActionTarget } from './actions';
-import { useFeedbackDialogState } from './feedbackDialogState';
 import { whenIdle } from '@client/src/lib/idle';
 
 const LazyProjectAvatarPicker = React.lazy(() => import('./ProjectAvatarPicker').then((m) => ({ default: m.ProjectAvatarPicker })));
 const LazyAvatarLightbox = React.lazy(() => import('./AvatarLightbox').then((m) => ({ default: m.AvatarLightbox })));
 const LazyQuickSwitch = React.lazy(() => import('./QuickSwitch').then((m) => ({ default: m.QuickSwitch })));
-const LazyFeedbackDialog = React.lazy(() => import('./FeedbackDialog').then((m) => ({ default: m.FeedbackDialog })));
-
-const FeedbackDialogMount: React.FC = () => {
-  const { open } = useFeedbackDialogState();
-  if (!open) return null;
-  return (
-    <Suspense fallback={null}>
-      <LazyFeedbackDialog />
-    </Suspense>
-  );
-};
 
 const ProjectAvatarPicker: React.FC = () => (
   <Suspense fallback={null}>
@@ -1129,7 +1117,6 @@ const Shell: React.FC = () => {
       <ProjectAvatarPicker />
       <AvatarLightbox />
       <QuickSwitch />
-      <FeedbackDialogMount />
       <ShellWarmup />
       <BrowserShellSync desktop={desktop} viewportWidth={viewportWidth} snapRef={snapDataRef} />
       {desktop ? <SplitDragGhost /> : null}

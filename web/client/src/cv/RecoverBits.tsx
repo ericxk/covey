@@ -202,7 +202,7 @@ export const RecoverActions: React.FC<{
           <div
             className="rc-sheet"
             onClick={(e: React.MouseEvent<HTMLDivElement>) => {
-              if ((e.target as Element).closest('a, [data-close-sheet="1"]')) setMore(false);
+              if ((e.target as Element).closest('a')) setMore(false);
             }}
           >
             {rest.map((b: RecoverButton) => (

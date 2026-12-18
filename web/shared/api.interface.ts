@@ -6,8 +6,8 @@
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
 export const CONTRACT_VERSION = 109;
 
-/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v109）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；feedback_submit（v107）：一键反馈，可带 topic_key（反馈的是哪个话题）、不带 project_key，截图经 /api/uploads 传完、由用户在标注里自己打码，经回执 data 返回 FeedbackSubmitResult，见 FeedbackSubmitPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search', 'feedback_submit'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v109）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -1566,7 +1566,7 @@ export interface OutboxStatus {
    *  页面按 items 取一次增量（快照 ?since=、那个话题的轮次），不用再等 Covey 下一次推送；旧服务端、回执没带条目时没有这个键 */
   patched?: OutboxPatched;
   /** v70/v71/v80/v82/v88/v93/v105：按需拉取或导出操作（steps_fetch、share_doc、plugin_op、note_op、artifact_fetch、im_assist、history_search）随回执一次性返回的结果数据，常规列表接口不带此字段 */
-  data?: StepsFetchResult | ShareDocResult | PluginOpResultData | NoteOpResult | ArtifactFetchResult | ImAssistResult | HistorySearchResult | HistorySearchStopped | FeedbackSubmitResult;
+  data?: StepsFetchResult | ShareDocResult | PluginOpResultData | NoteOpResult | ArtifactFetchResult | ImAssistResult | HistorySearchResult | HistorySearchStopped;
   /** v105：history_search 被 Covey 取走的时刻（ISO）。还是 new 而有它，说明 Covey 在搜，页面接着等；还没取走、别的发件都没有 */
   picked_at?: string;
 }
@@ -3616,8 +3616,8 @@ export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', '
  * home_files 是主目录的文件（v52：AGENTS.md 全文、快照、仓库预览，不进设置快照），topic_archive 是历史话题目录（v68：超过 30 天、
  * 网页上已经删掉的话题，只有号、标题、专项和要点，搜索用，见 TopicArchive），browser 是网页签（v94：常驻浏览器的页面、驾驶权四态、
  * 直连实时通道的端口和令牌、看进度的最新一帧，见 BrowserData），topic_ledger 是编号总账（v98：每行几个号，见 TopicLedger），
- * usage_report 是用量战报（v99：六期的脱敏快照和成稿，见 UsageReportResponse），feedback 是我的反馈（v107：最近 50 条一键反馈的状态和经过，见 FeedbackData） */
-export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files', 'topic_archive', 'browser', 'topic_ledger', 'usage_report', 'feedback'] as const;
+ * usage_report 是用量战报（v99：六期的脱敏快照和成稿，见 UsageReportResponse） */
+export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files', 'topic_archive', 'browser', 'topic_ledger', 'usage_report'] as const;
 /** v43 记忆中心的键（≤41 字符，sync_state.name 是 varchar(64)）：
  *  memory:index    小键（侧栏角标只轮询它）：总数、待审核数、各范围摘要与每键 rev（v45 起没有体检、导入摘要、配额）
  *  memory:global   全局条目 + 待审核列表 + 最近 100 条变更记录
@@ -4416,87 +4416,6 @@ export interface SchedulesResponse {
   rev: string;
   data: SchedulesData;
   at: string;
-}
-
-/* ===== v107：一键反馈（docs/web.md 数据约定 v107，docs/usage.md 一键反馈） ===== */
-/** 分类：出错了、停住了、太慢、不好用、建议、其他（Covey 的 core/feedback.py CATEGORY_WORDS 同序同键） */
-export const FEEDBACK_CATEGORIES = ['bug', 'stuck', 'slow', 'ux', 'idea', 'other'] as const;
-export type FeedbackCategory = (typeof FEEDBACK_CATEGORIES)[number];
-/** 状态：已收到 → 排查中 → 有结论 → 修复已合入 → 已上线，或不修；只往前走，released、wontfix 是终态（core/feedback.py TRANSITIONS） */
-export const FEEDBACK_STATES = ['received', 'investigating', 'concluded', 'merged', 'released', 'wontfix'] as const;
-export type FeedbackState = (typeof FEEDBACK_STATES)[number];
-/** 反馈从哪来：任务卡上的「反馈问题」、飞书私聊 /反馈、网页 */
-export const FEEDBACK_VIAS = ['card', 'slash', 'web'] as const;
-export type FeedbackVia = (typeof FEEDBACK_VIAS)[number];
-/** 表单的上限（core/feedback.py TEXT_CHARS、IMAGES_MAX、IMAGE_BYTES、IMAGE_MIMES 同值）；Covey 推的 FeedbackData.limits 以它为准 */
-export const FEEDBACK_LIMITS = {
-  text: 2000,
-  images: 3,
-  image_bytes: 10 * 1024 * 1024,
-  image_mimes: ['image/png', 'image/jpeg', 'image/webp'],
-} as const;
-/** 发件 kind=feedback_submit（v107）：topic_key 可带（反馈的是这个话题；job_id 是它的哪一轮，要和 topic_key 一起带），不带 project_key。
- *  text 是描述（2000 字内，带了话题时可以空，Covey 照样附上诊断摘要）。files 是经 /api/uploads 传完的截图（PNG、JPEG、WebP，最多 3 张、
- *  每张 10 MB 内）；带了截图就要 masked: true，表示用户已在页面的标注里自己把密钥、账号这类信息涂掉（Covey 不替图片打码，只核文件头）。
- *  Covey 记一条反馈、附上脱敏诊断，转给管家安排只读排查；回执 message 说记下了没有、转出去没有，data 是 FeedbackSubmitResult */
-export interface FeedbackSubmitPayload {
-  category: FeedbackCategory;
-  text: string;
-  job_id?: number;
-  files?: SayFile[];
-  masked?: boolean;
-}
-/** 反馈的一次状态变化：words 是中文状态名，note 是一句说明（交给了哪个话题、结论出自哪个话题） */
-export interface FeedbackStep {
-  state: FeedbackState;
-  words: string;
-  at: number;
-  note: string;
-}
-/** 我的反馈的一行（Covey 的 core/feedback.py view）：不带 open_id、会话、本机路径和诊断摘要原文。时间是秒 */
-export interface FeedbackItem {
-  /** 反馈编号，形如 F12；n 是数字部分 */
-  id: string;
-  n: number;
-  state: FeedbackState;
-  state_words: string;
-  category: FeedbackCategory;
-  category_words: string;
-  text: string;
-  via: FeedbackVia;
-  /** 反馈的话题（key 是话题 id，label 是 T 号）；没有关联话题是 null */
-  topic: { key: string; label: string } | null;
-  /** 反馈的那一轮任务号，0 是没有 */
-  job_id: number;
-  /** 带了几张截图（图本身只给排查的话题看，不回传网页） */
-  images: number;
-  /** 结论或不修的原因；还没有是空串 */
-  conclusion: string;
-  /** 在排查或修它的话题 */
-  links: { key: string; label: string }[];
-  /** 转给管家的结果：sent 转出去了；no_butler、failed、uncertain、not_queued 是没转成（不会自己再发）；sending 是正在转；空串是旧记录 */
-  handed: string;
-  history: FeedbackStep[];
-  created_at: number;
-  updated_at: number;
-}
-/** settings 条目 feedback（v107）：最近 50 条，新的在前；total 是全部条数；categories 是表单的分类选项；limits 同 FEEDBACK_LIMITS。
- *  一条反馈都没有、也从没推过时 Covey 不推这个条目 */
-export interface FeedbackData {
-  items: FeedbackItem[];
-  total: number;
-  categories: { key: FeedbackCategory; words: string }[];
-  limits: { text: number; images: number; image_bytes: number; image_mimes: string[] };
-}
-/** GET /api/feedback：sync_state 里 name='feedback' 的那一行；Covey 没推过是 null（页面当一条都没有） */
-export interface FeedbackResponse {
-  rev: string;
-  data: FeedbackData;
-  at: string;
-}
-/** feedback_submit 回执的 data：记下的这条反馈 */
-export interface FeedbackSubmitResult {
-  feedback: FeedbackItem;
 }
 
 /* ===== v94：网页签（docs/web.md 数据约定 v94，docs/browser.md 网页签） ===== */

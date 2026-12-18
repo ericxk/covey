@@ -15,7 +15,7 @@ const STUBS = {
     'export const fetchOutboxStatus = async (opId, waitSec) => { n().gets.push({ opId, waitSec }); return n().status(opId); };',
   ].join('\n'),
   '@client/src/hooks/use-workbench': [
-    "export const FEEDBACK_KEY = ['feedback'], MEMORY_KEY = ['memory'], QUOTA_KEY = ['quota'], ROOM_KEY = ['room'], SCHEDULES_KEY = ['schedules'];",
+    "export const MEMORY_KEY = ['memory'], QUOTA_KEY = ['quota'], ROOM_KEY = ['room'], SCHEDULES_KEY = ['schedules'];",
     "export const SETTINGS_KEY = ['settings'], SNAPSHOT_KEY = ['snapshot'], TIDY_KEY = ['tidy'], UPGRADE_KEY = ['upgrade'];",
     "export const projectKey = (k) => ['project', k]; export const turnsKey = (k) => ['turns', k];",
   ].join('\n'),
@@ -63,7 +63,6 @@ const NEEDS_DATA = [
   { kind: 'steps_fetch', payload: { job_id: '7' }, data: STEPS },
   { kind: 'note_op', payload: { action: 'fetch' }, data: { meta: null } },
   { kind: 'share_doc', payload: { job_id: '7' }, data: { url: 'https://example.feishu.cn/docx/Share1' } },
-  { kind: 'feedback_submit', payload: { category: 'bug', text: '按钮卡住' }, data: { feedback: { id: 'F1', n: 1, state: 'received' } } },
 ];
 
 for (const c of NEEDS_DATA) {

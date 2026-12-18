@@ -311,11 +311,10 @@ class ContractTest(WebCase):
 
         self.assertEqual(web_sync.CONTRACT_VERSION, 109)
         self.assertIn("quota_account", web_sync.KINDS)
-        self.assertEqual(web_sync.FEEDBACK_FROM, 107)
-        self.assertIn("feedback_submit", page_ops(self.state))  # v107 一键反馈: every Covey takes it, with or without the butler.
         self.assertIn("usage_report_dm", web_sync.KINDS)
         self.assertIn("usage_report_dm", page_ops(self.state))
         self.assertIn("history_search", page_ops(self.state))  # v105 搜更早的对话: every Covey does it, with or without the index.
+        self.assertNotIn("feedback_submit", page_ops(self.state))  # v107 一键反馈 was withdrawn: no page draws it any more.
         self.assertEqual(web_sync.CATALOG_FROM, 103)
         self.assertIn("catalog", web_sync.TYPES)
         self.assertEqual(web_sync.LEDGER_FROM, 98)

@@ -2,13 +2,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, EyeOff, Filter, FolderKanban, Gauge, Globe, LayoutDashboard, MessageSquarePlus, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, EyeOff, Filter, FolderKanban, Gauge, Globe, LayoutDashboard, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Menu, MenuContent, MenuGroup, MenuItem, MenuLabel, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import { GlideMenu } from '@/components/ui/motion';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import type { BrowserControl, SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
-import { cachedOverlaySnapshot, hoverPrefetch, hoverProject, newOpId, projectMapOf, SNAPSHOT_KEY, topicMapOf, useCatalogStore, useQuota, useRawSnapshot, useSettings, useSnapshotLive, useSnapshotOps, useTidy, useWebOps } from '@client/src/hooks/use-workbench';
+import { cachedOverlaySnapshot, hoverPrefetch, hoverProject, newOpId, projectMapOf, SNAPSHOT_KEY, topicMapOf, useCatalogStore, useQuota, useRawSnapshot, useSettings, useSnapshotLive, useSnapshotOps, useTidy } from '@client/src/hooks/use-workbench';
 import { matchCatalogTopics } from '@client/src/data/catalogData';
 import { useTopicIndexStore } from '@client/src/lib/topicIndex';
 import { rememberTopicHint } from './archiveFetchState';
@@ -28,7 +28,6 @@ import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { setCollapsed, useCollapsed } from './store';
 import { openQuickSwitch } from './QuickSwitch';
-import { openFeedbackDialog } from './feedbackDialogState';
 import { pluginsSupported } from './plugins';
 import {
   SIDEBAR_APPS_CAP,
@@ -658,24 +657,6 @@ const SideApps: React.FC<{ mini: boolean }> = ({ mini }) => {
         </>
       ) : null}
     </section>
-  );
-};
-
-const SideFeedback: React.FC<{ mini: boolean }> = ({ mini }) => {
-  const ops = useWebOps();
-  if (!canDo(ops, 'feedback_submit')) return null;
-  return (
-    <button
-      type="button"
-      className="sidelink fb-sidebtn"
-      title="反馈问题或查看我的反馈"
-      aria-label="反馈问题"
-      data-testid="side-feedback-btn"
-      onClick={() => openFeedbackDialog()}
-    >
-      <MessageSquarePlus aria-hidden="true" />
-      {mini ? null : <span>反馈</span>}
-    </button>
   );
 };
 
@@ -3773,7 +3754,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
       {mini ? null : <SideMenu />}
       <div className="sidefoot">
         <SideSettings mini={mini} href={settingsHref} pending={pending} words={pendingWords(pend)} upMark={upMark} />
-        <SideFeedback mini={mini} />
         {!mini && upMark ? (
           <Link to="/settings/upgrade" className="short up-new" title="版本与更新">{upMark}</Link>
         ) : null}
