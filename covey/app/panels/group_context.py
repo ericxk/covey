@@ -1,29 +1,35 @@
-"""群里前面的消息 (COVEY_GROUP_CONTEXT, default on): a group message that starts a new topic goes to the model with the chat
-that came before it, as one block after its words (docs/architecture.md 谁被服务 · 群里前面的消息).
+"""群里前面的消息 (COVEY_GROUP_CONTEXT, default on): a group message carries earlier chat before it as one block after
+its words (docs/architecture.md 谁被服务 · 群里前面的消息).
 
-- In a thread (a reply thread, a topic group's topic): the thread's earlier messages.
-- At the group's top level, quoting nothing: the group's latest messages (``container_id_type=chat``).
+- In a new topic: in a thread (a reply thread, a topic group's topic) the thread's earlier messages; at the group's top
+  level quoting nothing, the group's latest messages (``container_id_type=chat``).
+- In an existing thread topic with history already: incremental catch-up of thread messages between the topic's last
+  seen cursor (``group-context.json`` or the latest user turn in ``history.jsonl``) and this message, keeping the same
+  10-message / 2500-char bounds and never repeating messages already in the topic's history.
 - Both are read as the bot where the app has ``im:message.group_msg`` (a tenant admin approves it), else as the user
   himself (``im:message.group_msg:get_as_user`` and his login in the profile; feishu/message_read.py IDENTITIES). Where
   neither may, it is remembered for DENIED_FOR seconds and not asked again meanwhile.
-- Never in a topic that has a history already (its session holds the chat), never the message quoted (its own block is in
-  the prompt), the message itself, a recalled one, the bot's own or a card.
-- What the block holds is what other people said: each line is one line (a message cannot start a line of its own that
-  poses as the Bridge's label), names who said it as the prompt names him (app/access.py speaker: by name where the group's
-  record has it, else by the id's end), and the block says it is background, not the owner's word. It goes
-  into the job's ``prompt_text`` only; the history line, ``user_text`` (what the memory reads as the owner's words) and the
-  cards keep the message as written.
+- Never the message quoted (its own block is in the prompt), the message itself, a recalled one, the bot's own or a
+  card. Each line is one line, names who said it as the prompt names them (app/access.py speaker), and says it is
+  background, not the owner's instruction. It goes into the job's ``prompt_text`` only.
 
-The read runs on the event thread outside every lock, with a short timeout, and any failure leaves the block out."""
+The read runs outside every lock, with a short timeout, and any failure leaves the block out."""
 from __future__ import annotations
 
+import json
 import threading
 import time
+from pathlib import Path
 
+from covey.core.history_storage import history_lines
+from covey.core.locks import resource_lock
 from covey.core.process_env import env_flag
+from covey.core.state import Unreadable, read_object, update_json
 from covey.feishu import forward, message_read
+from covey.feishu.events import with_parent
 
 SWITCH = "COVEY_GROUP_CONTEXT"
+CURSOR_FILE = "group-context.json"
 PAGE = 20  # Messages read: some of them are the message itself, cards, recalls.
 MAX_MESSAGES = 10
 PER_MESSAGE = 300  # Characters of one message.
@@ -60,10 +66,10 @@ def forget() -> None:
         _denied.clear()
 
 
-def _has_history(ctx) -> bool:
-    """Whether the topic of ``ctx`` has turns already; unknown counts as yes (nothing is read for it)."""
+def _has_history(path: Path) -> bool:
+    """Whether ``path`` (a topic's history.jsonl) has turns already; unknown counts as yes."""
     try:
-        return ctx.history_path.stat().st_size > 0
+        return path.stat().st_size > 0
     except FileNotFoundError:
         return False
     except OSError:
@@ -81,15 +87,93 @@ def _cut(text: str) -> str:
     return text if len(text) <= PER_MESSAGE else text[:PER_MESSAGE - 1] + "…"
 
 
-def _line(item, access, chat_id, skip, at):
+def _history_cursor_and_seen(history_path: Path) -> tuple[int | None, str, set[str]]:
+    """Read seen message IDs and the latest user-turn timestamp/ID from ``history_path``."""
+    seen: set[str] = set()
+    last_time: int | None = None
+    last_id = ""
+    if not history_path.is_file():
+        return None, "", seen
+    lines = history_lines(history_path)
+    try:
+        for raw in lines:
+            try:
+                row = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            mid = str(row.get("message_id") or "")
+            if mid:
+                seen.add(mid)
+            if row.get("role") == "user":
+                when = _millis(row.get("create_time"))
+                if when is not None and (last_time is None or when >= last_time):
+                    last_time = when
+                if mid:
+                    last_id = mid
+    except OSError:
+        return last_time, last_id, seen
+    finally:
+        lines.close()
+    return last_time, last_id, seen
+
+
+def read_cursor(topic_dir: Path) -> tuple[int | None, str, set[str]]:
+    """(last_group_msg_time, last_group_msg_id, seen_message_ids) for an existing topic directory, read-only."""
+    hist_time, hist_id, seen = _history_cursor_and_seen(topic_dir / "history.jsonl")
+    saved = read_object(topic_dir / CURSOR_FILE)
+    saved_time = _millis(saved.get("last_group_msg_time"))
+    saved_id = str(saved.get("last_group_msg_id") or "")
+    if saved_time is not None or saved_id:
+        best_time = saved_time
+        if hist_time is not None and (best_time is None or hist_time > best_time):
+            best_time = hist_time
+        return best_time, saved_id or hist_id, seen
+    return hist_time, hist_id, seen
+
+
+def save_cursor(topic_dir: Path, last_time: int | None, last_id: str) -> None:
+    """Advance ``topic_dir/group-context.json`` without moving the timestamp cursor backwards."""
+    if not topic_dir.is_dir() or (last_time is None and not last_id):
+        return
+    path = topic_dir / CURSOR_FILE
+
+    def edit(current: dict) -> dict:
+        prev_time = _millis(current.get("last_group_msg_time"))
+        next_time = last_time
+        if prev_time is not None and (next_time is None or prev_time > next_time):
+            next_time = prev_time
+        next_id = last_id or str(current.get("last_group_msg_id") or "")
+        return {"last_group_msg_time": next_time, "last_group_msg_id": next_id}
+
+    try:
+        with resource_lock("group-context", str(path)):
+            update_json(path, edit, ensure_ascii=False)
+    except (OSError, Unreadable):
+        return
+
+
+def _item_kind(item: dict) -> str:
+    raw = item.get("msg_type")
+    if raw is None:
+        raw = item.get("message_type")
+    return str(raw or "").lower()
+
+
+def _line(item, access, chat_id, skip, at, *, after_time=None, after_id=""):
     """The line of one message of group ``chat_id``'s chat, or None when it is not one to carry."""
     sender = item.get("sender") if isinstance(item.get("sender"), dict) else {}
     sid = str(sender.get("id") or "")
-    kind = str(item.get("msg_type") or item.get("message_type") or "").lower()
+    item_id = str(item.get("message_id") or "")
+    kind = _item_kind(item)
     when = _millis(item.get("create_time"))
-    if (str(item.get("message_id") or "") in skip or item.get("deleted") is True or sid in access.own_ids()
+    if (item_id in skip or item.get("deleted") is True or sid in access.own_ids()
             or (at is not None and when is not None and when > at)):
         return None
+    if after_time is not None and when is not None:
+        if when < after_time or (when == after_time and item_id == after_id):
+            return None
     if kind in ("text", "post"):
         text = " ".join(forward.message_text(item).split())
     else:
@@ -103,6 +187,83 @@ def _line(item, access, chat_id, skip, at):
     return f"- {who}：{_cut(text)}"
 
 
+def _select_lines(items, access, chat_id, skip, at, *, after_time=None, after_id="") -> tuple[list[str], int, int | None, int]:
+    window = list(items)
+    if after_id and after_time is None:
+        for idx, entry in enumerate(window):
+            if str(entry.get("message_id") or "") == after_id:
+                window = window[idx + 1:]
+                break
+    kept: list[str] = []
+    used = 0
+    newest_time: int | None = None
+    omitted = 0
+    for item in reversed(window):  # Newest first: past the limits the oldest go.
+        line = _line(item, access, chat_id, skip, at, after_time=after_time, after_id=after_id)
+        if line is None:
+            continue
+        if kept and (len(kept) >= MAX_MESSAGES or used + len(line) > TOTAL):
+            omitted += 1
+            break
+        when = _millis(item.get("create_time"))
+        if when is not None and (newest_time is None or when > newest_time):
+            newest_time = when
+        kept.append(line)
+        used += len(line)
+    return list(reversed(kept)), used, newest_time, omitted
+
+
+def _fetch_container(where: tuple[str, str], profile, log) -> list[dict] | None:
+    items, why = message_read.list_container_messages(*where, profile, PAGE, TIMEOUT)
+    if why == message_read.DENIED:
+        remember_denied(profile)
+        log(f"group context off for {DENIED_FOR // 60} min: the app cannot read the group's {where[0]} as the bot "
+            "(im:message.group_msg) or as the user (im:message.group_msg:get_as_user)")
+        return None
+    if why:
+        log(f"group context not read ({where[0]})")
+        return None
+    return items
+
+
+def preview(event, *, state_dir: Path | None, profile, access, topic_id: str = "", log=lambda _: None) -> list[str]:
+    """Read-only preview of earlier group or incremental thread lines before ``event`` (creates no files or cursor)."""
+    try:
+        return _preview(event, state_dir=state_dir, profile=profile, access=access, topic_id=topic_id, log=log)
+    except Exception as exc:  # noqa: BLE001 - a preview that breaks never blocks the gate
+        log(f"group context preview skipped ({type(exc).__name__})")
+        return []
+
+
+def _preview(event, *, state_dir: Path | None, profile, access, topic_id: str, log) -> list[str]:
+    normalized = with_parent(event)
+    if not enabled() or normalized.get("chat_type") != "group" or denied(profile):
+        return []
+    message_id = str(normalized.get("message_id") or "")
+    thread_id = str(normalized.get("thread_id") or "")
+    parent = str(normalized.get("parent_id") or "")
+    chat_id = str(normalized.get("chat_id") or "")
+    if not message_id or not chat_id:
+        return []
+    after_time: int | None = None
+    after_id = ""
+    seen: set[str] = set()
+    if topic_id and state_dir is not None:
+        topic_dir = Path(state_dir) / "topics" / topic_id
+        if _has_history(topic_dir / "history.jsonl"):
+            if not thread_id:
+                return []
+            after_time, after_id, seen = read_cursor(topic_dir)
+    where = ("thread", thread_id) if thread_id else ("chat", chat_id)
+    items = _fetch_container(where, profile, log)
+    if items is None:
+        return []
+    skip = {message_id, parent, after_id, *seen} - {""}
+    at = _millis(normalized.get("create_time"))
+    kept, _, _, _ = _select_lines(items, access, chat_id, skip, at, after_time=after_time, after_id=after_id)
+    return kept
+
+
 def block(event, ctx, access, log=lambda _: None) -> str:
     """The block of the chat before ``event`` (the message ``enrich_incoming_event`` returned) to put after its words,
     '\\n\\n' first; '' when there is none to carry. ``ctx`` is its topic's context."""
@@ -114,41 +275,46 @@ def block(event, ctx, access, log=lambda _: None) -> str:
 
 
 def _block(event, ctx, access, log) -> str:
-    if not enabled() or event.get("chat_type") != "group":
+    normalized = with_parent(event)
+    if not enabled() or normalized.get("chat_type") != "group":
         return ""
-    message_id = str(event.get("message_id") or event.get("id") or "")
-    thread_id = str(event.get("thread_id") or "")
-    parent = str(event.get("parent_id") or event.get("reply_to") or "")
-    chat_id = str(event.get("chat_id") or "")
-    if not message_id or not chat_id or _has_history(ctx):
+    message_id = str(normalized.get("message_id") or "")
+    thread_id = str(normalized.get("thread_id") or "")
+    parent = str(normalized.get("parent_id") or "")
+    chat_id = str(normalized.get("chat_id") or "")
+    if not message_id or not chat_id:
         return ""
-    profile = getattr(ctx, "profile", None)
-    if parent and not thread_id:
+    topic_dir = ctx.history_path.parent
+    has_history = _has_history(ctx.history_path)
+    at = _millis(normalized.get("create_time"))
+    if has_history and not thread_id:
+        return ""
+    if not has_history and parent and not thread_id:
+        save_cursor(topic_dir, at, message_id)
         return ""  # It quotes: the quoted message is in the prompt already.
+    profile = getattr(ctx, "profile", None)
     if denied(profile):
+        save_cursor(topic_dir, at, message_id)
         return ""
+    after_time: int | None = None
+    after_id = ""
+    seen: set[str] = set()
+    if has_history:
+        after_time, after_id, seen = read_cursor(topic_dir)
     where = ("thread", thread_id) if thread_id else ("chat", chat_id)
-    items, why = message_read.list_container_messages(*where, profile, PAGE, TIMEOUT)
-    if why == message_read.DENIED:
-        remember_denied(profile)
-        log(f"group context off for {DENIED_FOR // 60} min: the app cannot read the group's {where[0]} as the bot "
-            "(im:message.group_msg) or as the user (im:message.group_msg:get_as_user)")
+    items = _fetch_container(where, profile, log)
+    if items is None:
+        save_cursor(topic_dir, at, message_id)
         return ""
-    if why:
-        log(f"group context not read ({where[0]})")
-        return ""
-    skip = {message_id, parent}
-    at = _millis(event.get("create_time"))
-    kept, used = [], 0
-    for item in reversed(items):  # Newest first: past the limits the oldest go.
-        line = _line(item, access, chat_id, skip, at)
-        if line is None:
-            continue
-        if kept and (len(kept) >= MAX_MESSAGES or used + len(line) > TOTAL):
-            break
-        kept.append(line)
-        used += len(line)
+    skip = {message_id, parent, after_id, *seen} - {""}
+    kept, used, newest_time, omitted = _select_lines(items, access, chat_id, skip, at, after_time=after_time, after_id=after_id)
+    best_time = at
+    if newest_time is not None and (best_time is None or newest_time > best_time):
+        best_time = newest_time
+    save_cursor(topic_dir, best_time, message_id)
     if not kept:
         return ""
-    log(f"group context carried messages={len(kept)} chars={used}")
-    return "\n\n" + "\n".join([HEAD, *reversed(kept), TAIL])
+    mode = "incremental" if has_history else "initial"
+    extra = f" omitted={omitted}" if omitted else ""
+    log(f"group context carried mode={mode} messages={len(kept)} chars={used}{extra}")
+    return "\n\n" + "\n".join([HEAD, *kept, TAIL])

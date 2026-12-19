@@ -18,6 +18,7 @@ from typing import Any
 
 from covey.cards.review import render_history
 from covey.core.by_line import SENDER_HEAD
+from covey.core.group_reply import MAIN_MODEL_QUIET_RULE
 from covey.core.process_env import env_flag
 from covey.core import extensions, knowledge, notes, projects, schedules, topic_first, turn_source
 from covey.core import memory as core_memory
@@ -236,6 +237,7 @@ GROUP_RULES = (
     "群聊话题里谁说的看每条消息开头的“发送者”：“用户本人”是用户，“群成员”是群里的同事。本机的环境、配置和数据都是用户本人的；"
     "群成员说“我的环境”“我的配置”指他自己那边，别把本机数据当成他的，先问清或按代码共性排查。",
     "几个人接力同一个话题时，回复开头自然点名在回谁（如“张三，……”）；要用户本人拍板的事，问题里写清是谁提的。",
+    MAIN_MODEL_QUIET_RULE,
 )
 
 

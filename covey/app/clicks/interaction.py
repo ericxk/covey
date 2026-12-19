@@ -8,7 +8,7 @@ from pathlib import Path
 from covey.app import butler_reactions
 from covey.app.turns import policy_guard
 from covey.app.project import triage as triage_flow
-from covey.core import agent_command, background, inbound_ledger, timing, triage, waiting, web_sync
+from covey.core import agent_command, background, group_reply, inbound_ledger, timing, triage, waiting, web_sync
 from covey.core.loop_guard import LoopGuard
 from covey.core.butler_tool_specs import ALL_NAMES, BUTLER_PROJECT_NAMES, PROJECT_NAMES
 from covey.core import gates
@@ -62,6 +62,10 @@ def _show_answer_snapshot(cards, ctx, job, data):
     text = data.get('text', '')
     if text and job.activity_monitor is not None:
         job.activity_monitor.output()
+    if getattr(job, "group_card_hold", False) and group_reply.is_substantive_stream(text):
+        cards.reveal_group_held(ctx, job, "reply")
+    if not job.progress:
+        return
     def flush_answer():
         with card_lock(job.progress):
             if job.progress and not job.answer_finalized:
@@ -306,6 +310,8 @@ class Interaction:
             if kind == "question" and quick_held(job):
                 # A topic's follow-up's held card goes out first: its question is asked as on any task card.
                 self.cards.reveal_held(ctx, job, "question")
+            elif kind == "question" and getattr(job, "group_card_hold", False):
+                self.cards.reveal_group_held(ctx, job, "question")
             self.questions.dispatch_question_event(ctx, job, kind, data, rpc)
 
     def _policy_tolerated(self, ctx, job, data):

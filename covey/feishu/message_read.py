@@ -154,6 +154,7 @@ DENIED, FAILED = "denied", "failed"
 IDENTITIES = ("bot", "user")
 DENIED_FOR = 3600
 _denied_as: dict[tuple[str, str], float] = {}  # (profile, identity) -> when it may be tried again.
+_bot_allowed: dict[str, float] = {}  # profile -> until when bot group_msg reads are known available.
 _denied_lock = threading.Lock()
 
 
@@ -165,6 +166,19 @@ def denied_by(text: str) -> bool:
 def forget_denied() -> None:
     with _denied_lock:
         _denied_as.clear()
+        _bot_allowed.clear()
+
+
+def bot_group_msg_status(profile: str | None = None, now: float | None = None) -> bool | None:
+    """Auto-detected ``im:message.group_msg`` bot capability from recent container reads: True, False or None."""
+    ts = time.time() if now is None else float(now)
+    key = str(profile or "")
+    with _denied_lock:
+        if ts < _bot_allowed.get(key, 0):
+            return True
+        if ts < _denied_as.get((key, "bot"), 0):
+            return False
+    return None
 
 
 def list_container_messages(container_type: str, container_id: str, profile: str | None = None, page_size: int = 50,
@@ -179,9 +193,14 @@ def list_container_messages(container_type: str, container_id: str, profile: str
                 continue
         items, why = _list_as(identity, container_type, container_id, profile, page_size, timeout)
         if why != DENIED:
+            if identity == "bot" and why == "":
+                with _denied_lock:
+                    _bot_allowed[str(profile or "")] = time.time() + DENIED_FOR
             return items, why
         with _denied_lock:
             _denied_as[key] = time.time() + DENIED_FOR
+            if identity == "bot":
+                _bot_allowed.pop(str(profile or ""), None)
         _log.info("message list denied as %s; not asked as it again for %ss", identity, DENIED_FOR)
     return [], why
 

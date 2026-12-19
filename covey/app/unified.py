@@ -144,7 +144,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     PARTS = ('directory_picker', 'launch_model_picker', 'workspace_manager', 'harness_switch', 'rewind', 'proxy',
              'weekly_usage', 'usage_report', 'memory_accept', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'project_slash', 'projects', 'project_tidy', 'topic_promote',
-             'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
+             'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards', 'group_gate',
              'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'night_auto_advance', 'wait_remind', 'autonomy_recap',
              'batch_switch', 'first_import', 'daily_briefing')
 
@@ -242,6 +242,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.web.web_sync import WebSync
         from covey.app.web.web_login import WebLogin
         from covey.app.panels.group_boards import GroupBoards
+        from covey.app.panels.group_gate import GroupGate
         from covey.app.panels.group_menu import GroupMenu
         from covey.app.launch.harness_switch import HarnessSwitch
         from covey.app.panels import schedules, usage_report
@@ -449,6 +450,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # 手上的事, the pinned board and 早晚汇总 in each of those groups too (app/panels/group_boards.py).
             self.group_boards = GroupBoards(self.runtime, self.messenger, self.voice, self.titles, self.overview,
                                             digest=self.digest)
+            # Asynchronous pre-gate for pure-@ and unmentioned participated-thread group messages (app/panels/group_gate.py).
+            self.group_gate = GroupGate(self.runtime, self.topics, self._dispatch_group_gate)
             self.features = features  # Last: 'features' in the instance says the build is done.
 
     def proposal_decided(self, ctx, message_id):
@@ -1177,7 +1180,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         for feature in (self.butler, *self.extension_features):
             if hasattr(feature, 'close'):
                 feature.close()
-        for name in ('revisits', 'schedules'):  # 条件回看's and 条件触发's checks still running (their close).
+        for name in ('revisits', 'schedules', 'group_gate'):  # Pending background checks and debounce waits.
             if name in self.__dict__:
                 self.__dict__[name].close()
         self.channels.stop_all()

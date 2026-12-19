@@ -52,6 +52,8 @@ def observe(ctx, job, result) -> None:
         record = read_job_record(job_path(state, key))
         if not record or record.get("memory_observed") or proxy_topic(ctx):
             return
+        if record.get("quiet_skip"):
+            return
         carried = [row for row in record.get("memory_ids") or () if isinstance(row, dict)]
         memory_usage.carried(state, _refs(carried))
         memory_usage.listed(state, _refs(record.get("memory_listed")))

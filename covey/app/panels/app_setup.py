@@ -128,8 +128,11 @@ class AppSetup:
         online, lacking, full = survey(ctx.profile, app_id)
         offer = app_manifest.offered(lacking, full)
         review = [n for n in lacking if n.review]
+        group_msg_fields = ({"group_msg_scope": "im:message.group_msg" in (online.get("scopes") or ())}
+                            if not online.get("error") else {})
         self.save(ctx, checked_at=utc_now_iso(), version=online.get("version", ""), error=online.get("error", ""),
-                  lacking=[n.id for n in lacking], offered=[n.id for n in offer], slash=slash_summary)
+                  lacking=[n.id for n in lacking], offered=[n.id for n in offer], slash=slash_summary,
+                  **group_msg_fields)
         self.runtime.log(f"app setup check version={online.get('version') or '-'} error={online.get('error') or '-'} "
                          f"lacking={len(lacking)} offered={len(offer)} review={len(review)} full={len(full)}")
         if not offer:

@@ -67,7 +67,7 @@ from covey.app.panels import group_context
 from covey.app.project import project_context, project_loop
 from covey.app.nodes import devices as device_turns
 from covey.app.steer import source_watch
-from covey.core import agent_command, device_reap, inbound_ledger, placement, storage_watch, turn_words
+from covey.core import agent_command, device_reap, group_reply, inbound_ledger, placement, storage_watch, turn_words
 from covey.core.run_dir import run_dir
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import context_for_job, find_job_record, job_key, record_bridge_job_state, recover_stale_jobs
@@ -276,7 +276,8 @@ class BridgeApp:
         sender = str(event.get("sender_id") or "")
         chat_id = str(event.get("chat_id") or "")
         message_id = str(event.get("message_id") or event.get("id") or "")
-        if not sender or not chat_id or not message_id or not str(event.get("content") or "").strip():
+        pure_at = bool(event.get("_group_pure_at"))
+        if not sender or not chat_id or not message_id or (not pure_at and not str(event.get("content") or "").strip()):
             return
         access = self.runtime.access
         if not access.allows(sender, chat_id):
@@ -293,7 +294,13 @@ class BridgeApp:
                                              "hidden_mentions": access.own_ids(),
                                              "names": access.names_of(chat_id)} if group else {}))
         timing.mark("enrich")
-        if not enriched.text:
+        enriched_text = enriched.text
+        display_text = enriched.display_text or enriched.text
+        if pure_at:
+            enriched_text = (group_reply.PURE_AT_PLACEHOLDER + ("\n\n" + enriched_text if enriched_text else ""))
+            if not display_text or display_text == "[消息]":
+                display_text = "@机器人（查看上下文）"
+        if not enriched_text:
             if access.is_owner(sender):
                 # Nothing the model can read (a type of message not supported): said, as the owner has no other sign of it.
                 inbound_ledger.note(ctx.state_dir, message_id, "ignored", reason="no_text", event=event)
@@ -302,7 +309,7 @@ class BridgeApp:
             return
         ctx = ctx if routed else self.submission.event_context(ctx, enriched.event)
         timing.mark("context")
-        content = enriched.display_text or enriched.text
+        content = display_text
         attachments = getattr(enriched, "attachments", "")
         # A topic's message sent where its thread is not (引用直达 at the top level): its reactions say how it stands.
         top = butler_reactions.top_message(ctx, event) if supplement is None else ""
@@ -320,14 +327,18 @@ class BridgeApp:
                 and self.quick_ask(self, ctx, enriched.event, content)):
             timing.outcome("quick_ask")
             return
-        prompt = (access.sender_label(event) + "\n\n" + enriched.text) if group else enriched.text
+        batch_lines = event.get("_group_batch_lines")
+        body_text = enriched_text
+        if group and isinstance(batch_lines, list) and batch_lines:
+            body_text = "同话题串连续消息（合并判定）：\n" + "\n".join(str(line) for line in batch_lines) + "\n\n" + enriched_text
+        prompt = (access.sender_label(event) + "\n\n" + body_text) if group else enriched_text
         if supplement is not None:  # The butler's (app/butler/butler.py): a task of its family running may take the words.
             taken = supplement(ctx, prompt, message_id, content=content, sender=sender)
             if isinstance(taken, type(ctx)):
                 ctx = taken  # A supplement the task refused: a track of its own, queued in its topic (app/butler/butler_tracks.py).
             elif taken:
                 timing.outcome("supplement")
-                source_watch.note(self, ctx, event, message_id, chat_id, sender, enriched.text, steered=True)
+                source_watch.note(self, ctx, event, message_id, chat_id, sender, enriched_text, steered=True)
                 return
         # A turn of its own: one the topic's model settings refuse is said so (in its thread, or naming the topic at the top
         # level) before it is written into the history or anything is done for it; its ledger entry keeps why, for the web
@@ -338,18 +349,22 @@ class BridgeApp:
             inbound_ledger.note(ctx.state_dir, message_id, "not_queued", topic_id=ctx.topic_id, event=event, why=refused)
             return
         project_loop.heard(ctx.state_dir, ctx.topic_id, content)  # The owner's word in a project's thread: a receipt.
-        project_context.owner_files(ctx.state_dir, ctx.topic_id, chat_id, enriched.text, ctx.history_path.parent / "incoming_media",
+        project_context.owner_files(ctx.state_dir, ctx.topic_id, chat_id, enriched_text, ctx.history_path.parent / "incoming_media",
                                     self.runtime.log)  # A file to a project's lead: into its library (COVEY_PROJECT_MEMORY=1).
-        # The chat before a group message that starts a topic goes to the model only (not into the history line, nor the
-        # words the memory reads as the owner's); read here, outside every lock (app/panels/group_context.py).
+        # The chat before a group message goes to the model only (not into the history line, nor the words the memory
+        # reads as the owner's); read here, outside every lock (app/panels/group_context.py).
         sent = prompt + group_context.block(enriched.event, ctx, access, self.runtime.log) \
             if group and supplement is None and fetch_message_details else prompt
         append_history(ctx.history_path, "user", prompt, {**enriched.event, "display_content": content})
         timing.mark("history")
         # A topic's message while its task runs goes into that task (app/submission.py steers_on_arrival).
         apply_hold = hold if (hold and not self.runtime.jobs.topic_jobs(ctx.topic_id, chat_id)) else 0
+        group_defer = bool(event.get("_group_defer_card"))
+        group_listen = bool(event.get("_group_listen"))
         submit = dict(prompt_content=sent, received_at=received_at, sender_id=sender, steer=supplement is None,
-                      **({"hold": apply_hold} if apply_hold else {}), **({"top": top} if top else {}))
+                      **({"hold": apply_hold} if apply_hold else {}), **({"top": top} if top else {}),
+                      **({"group_card_hold": True} if group_defer else {}),
+                      **({"group_listen": True} if group_listen else {}))
         try:
             try:
                 job = self.submission.enqueue_chat_job(ctx, content, chat_id, message_id, **submit)
@@ -362,7 +377,7 @@ class BridgeApp:
                 raise
             self.note_inbound(ctx, message_id, job, event)
             # Gone into the task before it, it is watched as a supplement of that task (a recall or an edit follows).
-            source_watch.note(self, ctx, event, message_id, chat_id, sender, enriched.text,
+            source_watch.note(self, ctx, event, message_id, chat_id, sender, enriched_text,
                               steered=getattr(job, "cancelled_before_start", False) is True)
         except HarnessChanged:
             # 换配置 committed while this message was read: it goes to the topic's Harness now, once (its

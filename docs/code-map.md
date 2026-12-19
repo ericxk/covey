@@ -171,6 +171,7 @@
 | `app/panels/first_import.py` | 首次导入卡 at the Bridge: once the import ./install starts in the background is done, one card at the top of the … |
 | `app/panels/group_boards.py` | 手上的事, the pinned board and 早晚汇总 in each personal group |
 | `app/panels/group_context.py` | 群里前面的消息 (COVEY_GROUP_CONTEXT, default on) |
+| `app/panels/group_gate.py` | Asynchronous pre-gate for uncertain group chat entries (pure-@ without body, and unmentioned messages in … |
 | `app/panels/group_menu.py` | The menu card of a personal group |
 | `app/panels/memguard_alerts.py` | The memory watchdog's alerts, sent by the Bridge |
 | `app/panels/night_auto_advance.py` | 托管's watcher at the Bridge |
@@ -508,6 +509,7 @@
 | `core/gateways.py` | 模型网关的配置：一个网关是按协议面描述的 HTTP 模型上游（OpenAI Responses / Anthropic Messages / Gemini GenAI），可以有多个。 |
 | `core/git_guard.py` | 仓库出口检查's commit guard |
 | `core/glossary_words.py` | The retired words of docs/glossary.md (名词 · 不再用) as one pattern, read from the glossary itself |
+| `core/group_reply.py` | Group chat reply boundary, quiet-skip parsing, unmentioned rate limiting and desensitized gate audit log |
 | `core/groups.py` | The group records: one per group, `<state>/groups/<sha256(chat_id)>.json`, with `chat_id`, `active` … |
 | `core/harness.py` | Harness adapter contracts for the Feishu bridge |
 | `core/harness_probe.py` | Harness 能不能真的调通：跑一次最便宜的真实调用（claude -p、codex exec、agy -p），把失败分成几类。 |

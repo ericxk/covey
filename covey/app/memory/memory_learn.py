@@ -76,7 +76,7 @@ REPLY = 300
 KNOWN = 30  # Lines already known sent (the turn's carried ones first, then the ones of 全局).
 KNOWN_TEXT = 80
 MAX_PENDING = 8  # Turns waiting for the small model; past it a turn's words are not read.
-QUIET = ("not-finished", "no-cue", "handed-on", "learned", "collected")  # Reasons too common to log.
+QUIET = ("not-finished", "no-cue", "handed-on", "learned", "collected", "quiet-skip")  # Reasons too common to log.
 ASKS = ("记忆", "记住", "记下", "规矩", "以后", "长期")  # A question card that speaks of the memory: its answer is read without a cue.
 ASKED = 3  # Questions of a card sent, each with at most ASKED_OPTIONS options.
 ASKED_OPTIONS = 6
@@ -120,6 +120,8 @@ def reason_to_skip(runtime, ctx, job, record, checkpoint) -> str:
     chat = str(record.get("chat_id") or getattr(job, "chat_id", "") or "")
     if record.get("status") not in memory_collect.ENDED_WELL:
         return "not-finished"
+    if record.get("quiet_skip"):
+        return "quiet-skip"
     if "memory_learned" in record:
         return "learned"
     if "memory_notes" in record or checkpoint.get("memory") or checkpoint.get("memory_void"):

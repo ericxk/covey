@@ -26,7 +26,7 @@ from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
 from covey.core.paths import data_home_for, service_root, tmpdir_override, worktree_root_override
 from covey.core.process import paths_in_commands, paths_in_use
-from covey.core import bg, job_archive, memstore, project_library, project_memory, topic_pins, ui_samples, web_sync
+from covey.core import bg, group_reply, job_archive, memstore, project_library, project_memory, topic_pins, ui_samples, web_sync
 from covey.core.projects import CANCELLED, DONE, valid_id
 from covey.core.proxy import BATCH_TRANSITIONS
 from covey.core.run_dir import RUNS, runner_alive, runner_info
@@ -580,6 +580,17 @@ class MemoryFiles(Rule):
     def apply(self, run, plan):
         try:
             memstore.upkeep(run.state, now=run.now)
+        except OSError:
+            pass
+
+
+class GroupGateFiles(Rule):
+    """Group reply gate audit log and rate-limit state (core/group_reply.py upkeep): entries older than
+    TEMPORARY_DAYS trimmed daily. Not in the plan or the dry run."""
+
+    def apply(self, run, plan):
+        try:
+            group_reply.upkeep(run.state, now=run.now, days=TEMPORARY_DAYS)
         except OSError:
             pass
 
@@ -1564,6 +1575,7 @@ TEMPORARY, RUNS_DIRS, PROXY_BATCHES, JOURNALS = Temporary(), Runs(), ProxyBatche
 LOCKS, DIFFS, BACKUPS, STALE = Locks(), Diffs(), Backups(), Stale()
 TRACK_SESSIONS, PROJECT_RECORDS = TrackSessions(), ProjectRecords()
 PROJECT_LIBRARIES, PROJECT_MEMORIES, MEMORY_FILES = ProjectLibraries(), ProjectMemories(), MemoryFiles()
+GROUP_GATE_FILES = GroupGateFiles()
 ARCHIVE_JOBS = ArchiveJobs()
 WORKTREES, RELEASES, DEPLOY_RUNS = Worktrees(), Releases(), DeployRuns()
 QUESTION_SAMPLES = QuestionSamples()
@@ -1572,7 +1584,7 @@ QUESTION_SAMPLES = QuestionSamples()
 # Every rule, in the order of the plan's keys (then "backup", the run's own, named by maintain).
 RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, LOCKS, DIFFS,
          BACKUPS, STALE, JOURNALS, TRACK_SESSIONS, PROJECT_RECORDS, PROJECT_LIBRARIES, PROJECT_MEMORIES,
-         MEMORY_FILES, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS, QUESTION_SAMPLES)
+         MEMORY_FILES, GROUP_GATE_FILES, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS, QUESTION_SAMPLES)
 
 
 # The order the cleanup carries them out in. LOCKED first: each step under LOCK, only while no job is registered.
@@ -1582,7 +1594,7 @@ RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY
 # directories (T1138). Old backups go in maintain, stale records in close_stale.
 LOCKED = (HISTORY, CHECKPOINTS)
 FREE = (TRACK_SESSIONS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, PROJECT_LIBRARIES, PROJECT_MEMORIES, PROJECT_RECORDS, TRACES,
-        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, DIFFS, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS, QUESTION_SAMPLES)
+        SLIM_RECORDS, JOURNALS, MEMORY_FILES, GROUP_GATE_FILES, LOCKS, DIFFS, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS, QUESTION_SAMPLES)
 CLEANUP = LOCKED + FREE
 
 

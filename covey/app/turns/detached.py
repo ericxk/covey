@@ -34,9 +34,9 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import agy_tools, file_cache, storage_watch, timing
+from covey.core import agy_tools, file_cache, group_reply, storage_watch, timing
 from covey.core.procfs import process_alive
-from covey.core.state import read_json, write_json
+from covey.core.state import read_json, read_object, write_json
 from covey.core.store import directory_store, invalidate_directory
 from covey.app.channels.plain_presenter import (
     external_source_heading,
@@ -60,7 +60,7 @@ from covey.app.nodes import devices as device_turns
 from covey.core.jobs import (DEVICE_LOST_STATUS, SIGTERM_STATUS, context_for_job, context_for_record,
                                find_job_record, interrupted_fields, job_file, job_key, saved_job as rebuilt_job,
                                settle_ended_job_questions, upsert_job_record)
-from covey.core.topics import resolve_reply_target
+from covey.core.topics import resolve_reply_target, topic_file
 from covey.core.deliveries import lost
 from covey.core.statuses import RUNNING
 from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES, WAKE, ack, live_dirs,
@@ -536,9 +536,21 @@ def after_job(gateway, app, job, ctx) -> None:
     if getattr(gateway.runtime, "in_runner", False):
         return
     settle_plain_turn(gateway, app, job, ctx)  # External channel delivery & end reactions (runners have no plugins).
+    record = find_job_record(ctx.state_dir, job.message_id)
+    quiet_skip = isinstance(record, dict) and record.get("quiet_skip") is True
+    if quiet_skip:
+        from covey.app.panels import revisits
+        topic_id = str(record.get("topic_id") or getattr(job, "topic_id", "") or "")
+        chat_id = str(record.get("chat_id") or getattr(job, "chat_id", "") or "")
+        if topic_id:
+            revisits.keep_seen(ctx.state_dir, topic_id, chat_id, record)
+        if record.get("group_listen") is True or getattr(job, "group_listen", False):
+            thread_id = str(read_object(topic_file(ctx.state_dir, topic_id)).get("thread_id") or "") if topic_id else ""
+            group_reply.release_unmentioned_slot(ctx.state_dir, chat_id, thread_id)
     knowledge_collect.collect(gateway.runtime, job, ctx)  # The owner's 记一下 in a topic's turn (off without COVEY_KNOWLEDGE).
     memory_collect.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # The owner's 以后 / 别再 … (off without COVEY_MEMORY).
-    path_notes.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # 常用路径: covey repo add, the hint of an empty map.
+    if not quiet_skip:
+        path_notes.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # 常用路径: covey repo add, the hint of an empty map.
     memory_learn.after_turn(gateway, app, job, ctx)  # What the memory learns of the turn (core/memory.py learning).
     owner_send.collect(gateway, job, ctx)  # The turn's send_as_owner drafts: 代发草稿 cards (off without a 代答 sender).
     member_asks.collect(gateway, job, ctx)  # Active project member topic's ask_lead (or in-project back ask) -> project lead.
@@ -546,7 +558,8 @@ def after_job(gateway, app, job, ctx) -> None:
     butler_asks.answered(gateway, job, ctx)  # Butler handover lifecycle receipts (waiting/done/failed) -> asking topic.
     member_asks.answered(gateway, job, ctx)  # Project lead response lifecycle receipts -> asking member topic.
     collab_after(gateway, job, ctx)  # 协作: an ask settled, a continuation's end, a turn's collab_ask (COVEY_COLLAB=1).
-    promote_after(gateway, job, ctx)  # 转成专项提醒: an ordinary topic grown big offered a card, once (COVEY_PROJECT_NUDGE).
+    if not quiet_skip:
+        promote_after(gateway, job, ctx)  # 转成专项提醒: an ordinary topic grown big offered a card, once (COVEY_PROJECT_NUDGE).
     from covey.app import binding_switch
     # The owner's 换配置 of a busy topic or lead, made now or dropped past its time; while one stood, no backup moves the
     # topic over it.

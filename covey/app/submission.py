@@ -130,8 +130,9 @@ def quick_seconds(environ=None) -> int:
 
 def follow_up(job) -> bool:
     """Whether ``job`` follows a turn of its topic that answered: its history (as read when it was queued, back to the
-    topic's last reset) has an answer in it. A topic's first message is no follow-up."""
-    return any(isinstance(row, dict) and row.get("role") == "assistant" for row in job.history_snapshot or ())
+    topic's last reset) has a non-quiet-skip answer in it. A topic's first message is no follow-up."""
+    return any(isinstance(row, dict) and row.get("role") == "assistant" and not row.get("quiet_skip")
+               for row in job.history_snapshot or ())
 
 
 def quick_hold(ctx, job) -> int:
@@ -535,7 +536,9 @@ class Submission:
             # A butler turn of the 话题区 layout (core/placement.py Row.quiet): none yet either; its task runner
             # sends it once the turn has run CARD_AFTER seconds (Cards.reveal), the owner's message gets OnIt below.
             # A 协作 ask's (core/turn_source.py own_delivery): never one; its outcome is its collaboration record's.
-            job.card_deferred = placement.quiet(ctx.state_dir, job) or not turn_source.behavior(job).own_delivery
+            job.card_deferred = (placement.quiet(ctx.state_dir, job)
+                                 or not turn_source.behavior(job).own_delivery
+                                 or bool(getattr(job, "group_card_hold", False)))
             if not job.card_deferred and not ahead and not capacity_full and not held and not waiting_question:
                 if plan.get("follow_up"):
                     # A topic's follow-up that starts at once (追问只发答案卡): its card too, for a few seconds (quick_hold).
@@ -742,6 +745,8 @@ class Submission:
         job.handoff = dict(r["handoff"]) if isinstance(r.get("handoff"), dict) else {}
         job.web_reply = agent_command.web_reply(r)  # A page's turn on a 直答话题 opened outside: where its reply goes (v106).
         job.top_message = str(r.get("top_message") or "")  # Its reactions too, once it is queued (publish_submission).
+        job.group_card_hold = bool(r.get("group_card_hold"))
+        job.group_listen = bool(r.get("group_listen"))
         job.harness_id = r.get('harness_id') or r.get('backend') or self.harness.spec.name
         job.binding_revision = int(r.get('binding_revision') or ctx.options.get('binding_revision', 1))
         for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id"):
@@ -875,7 +880,7 @@ class Submission:
         *, prompt_content: str | None = None, recovery_context: dict | None = None, received_at=None, title: str = "",
         sender_id: str = "", hold: float = 0, policy_retry: dict | None = None, steer: bool = False,
         source: dict | None = None, top: str = "", handoff: dict | None = None, handoff_ref: dict | None = None,
-        web_reply: str = "",
+        web_reply: str = "", group_card_hold: bool = False, group_listen: bool = False,
     ) -> BridgeReplyJob | None:
         """Submit one message of ctx's topic as a new job of this Harness; ``sender_id`` is who sent it.
         ``hold``: seconds it waits before it starts (the butler's, app/butler/butler.py). ``policy_retry``: an
@@ -969,6 +974,10 @@ class Submission:
             job.turn_project_key = ""
         if top:
             job.top_message = top
+        if group_card_hold:
+            job.group_card_hold = True
+        if group_listen:
+            job.group_listen = True
         if hold:
             job.start_held_until = time.time() + hold
         from covey.app.project import project_loop

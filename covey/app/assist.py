@@ -65,8 +65,8 @@ class Feature:
     max_effort: str = ""  # Optional upper bound on reasoning effort for latency-sensitive editing ('' keeps the setting's).
 
 
-TRACK, TIDY, BACKFILL, LEARN, IMPORT, REPLY_POLISH, IM_ASSIST, REPORT_QUIP = (
-    "track", "tidy", "backfill", "learn", "import", "reply_polish", "im_assist", "report_quip")
+TRACK, TIDY, BACKFILL, LEARN, IMPORT, REPLY_POLISH, IM_ASSIST, REPORT_QUIP, GROUP_GATE = (
+    "track", "tidy", "backfill", "learn", "import", "reply_polish", "im_assist", "report_quip", "group_gate")
 FEATURES = {
     TRACK: Feature("分流"),
     TIDY: Feature("整理专项", batch=True),
@@ -82,6 +82,9 @@ FEATURES = {
     # 用量战报的一句短评 (app/panels/report_view.py): one short line from a few redacted numbers, warmed once a day in the
     # background or asked for on the page; heavy budgets add nothing to it, so capped to low as above.
     REPORT_QUIP: Feature("战报短评", max_effort="low"),
+    # 群聊前置回复判定 (app/panels/group_gate.py): lightweight JSON verdict on pure-@ or unmentioned group-thread
+    # messages; capped to low to keep gate latency bounded on background threads.
+    GROUP_GATE: Feature("群聊前置判定", max_effort="low"),
 }
 _HEAVY_EFFORTS = frozenset({"medium", "high", "xhigh", "max", "ultra"})
 # The web page's 后台活最近一次 lists these, in this order.

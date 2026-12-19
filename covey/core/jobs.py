@@ -165,6 +165,11 @@ class BridgeReplyJob:
     # before sends only its answer card (``quick_held``). 0 for every other job (a held butler turn waits
     # butler.CARD_AFTER). Saved, with card_deferred: the task runner sends the card.
     card_after: float = _state(0.0)
+    # Uncertain group entry (pure-@ or unmentioned listen): keeps task card deferred and suppresses timeout/step
+    # auto-reveal until substantive reply text or a question arrives (app/clicks/cards.py held_due).
+    group_card_hold: bool = _state(False)
+    # Unmentioned participated-thread group listen entry (releases rate-limit slot if main model stays silent).
+    group_listen: bool = _state(False)
     # The owner's message a retry or resume of such a turn reacts on and links in its 你问 block (app/clicks/task_controls.py
     # requeue): its own message id is the retry's, not a Feishu one. '' for every other job. Saved: its task runner reacts.
     reaction_message: str = _state("")
@@ -666,6 +671,10 @@ def record_bridge_job_state(
         payload["turn_project_key"] = str(job.turn_project_key)
     if getattr(job, "top_message", ""):
         payload["top_message"] = job.top_message  # A retry and a recovery card react there (app/clicks/task_controls.py).
+    if getattr(job, "group_card_hold", False):
+        payload["group_card_hold"] = True
+    if getattr(job, "group_listen", False):
+        payload["group_listen"] = True
     if getattr(job, "raw_reply_artifact_path", ""):
         payload["raw_reply_artifact_path"] = str(job.raw_reply_artifact_path)
     if getattr(job, "polished_reply", False):

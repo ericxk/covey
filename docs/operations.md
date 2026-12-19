@@ -159,6 +159,8 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ session_index.jsonl、system-rules-sessions/、native-session-guards/   会话指针与续接保护
 │  ├─ job-diffs/                   每轮的差异报告
 │  ├─ repo-checks.jsonl*           仓库出口检查查到的每一处（见 configuration.md 仓库出口检查；超过 4 MiB 换到 `.1`）
+│  ├─ group-gate-log.jsonl         群聊前置回复判定与安静跳过的脱敏审计日志（`core/group_reply.py`，保留 7 天，不进备份）
+│  ├─ group-gate-state.json        群聊未 @ 主动介入的串冷却与滑动窗口频控状态（`core/group_reply.py`，7 天清理，不进备份）
 │  ├─ artifact-drive/、artifact-deliveries/、artifact-upload/   产物上传到云空间的记录和中转
 │  └─ policy-stops/、policy-inbox/、policy-source*.json   官方拒绝的停止记录（见 policy-stop.md）
 ├─ 卡片与表单
@@ -584,6 +586,7 @@ Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`
 | 锁文件 `.locks/` | 记录已不存在或 7 天未改动的删除；`cards/.locks/` 里没人持有的都删；开着[本机运行锁](runtime-locks.md)时不扫也不删（锁在那个目录里），日志的 `locks=` 是真删掉的个数 |
 | `job-diffs/` | 超过 30 天的删除；总量超过 200 MiB 时从最旧的删，但只删云空间上传已确认的，一天内写的不删 |
 | 样张缓存 `question-samples/` | 活跃问题引用的始终保留；无活跃问题引用的超过 14 天、或所属话题目录已删除满 1 天时删除，并回收超过 1 小时未改动的空话题目录（`remove_question_samples`） |
+| 群聊前置判定 `group-gate-log.jsonl`、`group-gate-state.json` | 审计日志按行保留最近 7 天；频控状态里的过期串计数清理，空文件直接删；两份均不进每日备份 |
 | 备份 | 最多 7 份、合计不超过 400 MiB，超出时从最旧的删，最新一份总保留；重启打断留下的 `.tmp` 一天后删 |
 | 记忆的文件 `memory/`、`decisions.jsonl` | 变更记录 `memory/log.jsonl` 只留 90 天；每个 `decisions.jsonl` 把同一条决定的几行合成一行，作废满 30 天的去掉；`memory/topics.json`（有记忆的话题）照话题目录重做一遍，这是唯一一处逐个看话题目录的地方，启动时不看 |
 | 按月归档 `jobs/archive/<年-月>/`、`traces/archive/<年-月>/`（`COVEY_ARCHIVE_DAYS`，不设不归档） | 已结束超过这么多天、任务进程不在的任务记录，连同执行过程挪进当月目录（按最后更新的月份；每次最多 500 条，`archived=`）；近 30 天有任务的话题最新 100 轮、还有问题在等（待回答、送达未确认、不处理）、结果还没投递完、同一条重试链没有全部满期的都不挪。每条先在当月 `.manifest.jsonl` 记一行再改名，持记录锁和执行过程的写入锁；按键、按编号读时找得到，写之前挪回；别的时候不挪回：读一个话题以前的轮次（新一轮读上一轮、换配置查会话、负责人和管家读、网页画回来的老话题和取回的话题）都在归档里原地读（`core/jobs.py` 的 `topic_turns`、`topic_window`）。`--unarchive` 全部挪回；状态目录里还有归档时，`deploy_bridge.sh` 拒绝部署不认归档的版本（`pre.archive`） |

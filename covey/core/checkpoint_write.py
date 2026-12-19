@@ -43,7 +43,7 @@ TYPES = {
     "phase": str, "next_step": str, "question": str, "updated_at": str, "collab_gap": str,
     "completed": list, "artifacts": list, "external_tasks": list, "steps": list, "questions": list, "show_images": list,
     "memory_used": list, "memory": list, "memory_void": list, "remember": list, "criteria": list, "send_as_owner": list,
-    "requires_user": bool, "unchanged": bool,
+    "requires_user": bool, "unchanged": bool, "no_reply": bool,
     "delivery": dict, "acceptance": dict, "revisit": dict,
     "topic_gist": (dict, str), "ask_butler": (dict, str), "ask_lead": (dict, str),
     "collab_ask": (dict, list), "repo_purposes": (dict, list),

@@ -313,11 +313,11 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     # What the turn's session now has of the rules and of a lead's pack: only after a turn that ended well (app/memory/rules_sent.py).
     rules_sent.settle(ctx, job, turn.status, runtime.log)
     ended = turn.status in ("done", "waiting_user")
-    if ended:
+    if ended and not getattr(turn, "quiet_skip", False):
         context_summary.settle(ctx, job, harness, runtime.log)
     # What the reply names, looked at without a model: a turn that ended, and one whose second run was stopped (实查退回,
     # app/turns/fact_bounce.py), whose first reply goes out all the same and keeps its note.
-    if ended or (turn.verified_delivery is not None and turn.final_text):
+    if (ended or (turn.verified_delivery is not None and turn.final_text)) and not getattr(turn, "quiet_skip", False):
         job.fact_note = fact_check.settle(ctx, job, turn.final_text, runtime.log)
     if ended:
         project_lead.pack_settle(ctx, job, runtime.log)
@@ -565,12 +565,16 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
     external = bool(is_external_channel(job, ctx))
     feishu_ok = (not external) and (True if access is None or not hasattr(access, 'feishu_deliverable')
                                     else access.feishu_deliverable(job.chat_id))
-    if feishu_ok and quick_held(job) and not quick_answer(turn):
-        # A topic's follow-up whose card is still held back (app/clicks/cards.py Cards.reveal) that did not just answer: its
-        # card goes out now, and its failure, stop or question is said there as on any task card.
-        cards.reveal_held(ctx, job, "ended")
-    if feishu_ok:
-        show_outcome(cards, ctx, job, turn.status, runtime)
+    quiet_skip = bool(getattr(turn, "quiet_skip", False))
+    if not quiet_skip:
+        if feishu_ok and quick_held(job) and not quick_answer(turn):
+            # A topic's follow-up whose card is still held back (app/clicks/cards.py Cards.reveal) that did not just answer: its
+            # card goes out now, and its failure, stop or question is said there as on any task card.
+            cards.reveal_held(ctx, job, "ended")
+        elif feishu_ok and getattr(job, "group_card_hold", False) and not quick_answer(turn):
+            cards.reveal_group_held(ctx, job, "ended")
+        if feishu_ok:
+            show_outcome(cards, ctx, job, turn.status, runtime)
     # After the outcome is up, before the job is recorded finished.
     later = settle_repos(ctx, job, runtime, later=True, stopped=turn.status == "cancelled")
 

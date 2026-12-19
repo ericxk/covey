@@ -41,6 +41,8 @@ def reason_to_ignore(runtime, ctx, job, record) -> str:
     topic_id = str(record.get("topic_id") or getattr(job, "topic_id", "") or "")
     if record.get("status") not in ENDED_WELL:
         return "not-finished"
+    if record.get("quiet_skip"):
+        return "quiet-skip"
     if not turn_source.behavior(job, record).owner_words:
         return "not-owner-words"  # A 协作 turn's text is not the owner's (core/turn_source.py).
     if not runtime.access.owner_turn(str(record.get("chat_id") or getattr(job, "chat_id", "")),

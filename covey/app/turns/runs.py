@@ -37,7 +37,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
-from covey.core import agent_command, agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
+from covey.core import agent_command, agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, group_reply, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner, night_auto_rule,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
@@ -793,12 +793,13 @@ class Runs:
                 result,
                 failure_detail="上游返回区域受限（HTTP 400），已静默快重试 1 次仍失败；请检查代理出口节点后重试",
             )
-        bounce = question_bounce.due(self, ctx, job, session_id, result)
-        if bounce is not None:  # A card of small choices without their costs, or a plan asked about before it was given.
-            result = question_bounce.rerun(self, ctx, job, result, bounce, progress_callback, callbacks, system_rules)
-        elif (sent := fact_bounce.due(self, ctx, job, result)) is not None:  # Tests said passed but not run, a file nowhere.
-            result = question_bounce.rerun(self, ctx, job, result, sent, progress_callback, callbacks, system_rules,
-                                           fact_bounce.FACT)
+        if not self._is_group_quiet(ctx, job, result).skip:
+            bounce = question_bounce.due(self, ctx, job, session_id, result)
+            if bounce is not None:  # A card of small choices without their costs, or a plan asked about before it was given.
+                result = question_bounce.rerun(self, ctx, job, result, bounce, progress_callback, callbacks, system_rules)
+            elif (sent := fact_bounce.due(self, ctx, job, result)) is not None:  # Tests said passed but not run, a file nowhere.
+                result = question_bounce.rerun(self, ctx, job, result, sent, progress_callback, callbacks, system_rules,
+                                               fact_bounce.FACT)
         self._leave_checkpoint_question(ctx, job, result)
         return quota_failure.refine(self.harness.spec.name, ctx, self._quota_words(ctx, result))
 
@@ -955,12 +956,30 @@ class Runs:
                          max_total_bytes=RECENT_HISTORY_BUDGET_BYTES)
         return ctx, first_turn_message(user_text, bounded) + handoff
 
+    def _is_group_quiet(self, ctx: BridgeContext, job: ReplyJob, result: RunResult) -> group_reply.QuietSkip:
+        """Whether ``result`` is a group turn choosing quiet skip via ``[无需回复]`` or checkpoint ``no_reply``."""
+        if result.is_error or proxy_topic(ctx) or self.slim(ctx, job):
+            return group_reply.QuietSkip(False, "")
+        if not (self.team_group(ctx, job) or getattr(job, "group_card_hold", False) or getattr(job, "group_listen", False)):
+            return group_reply.QuietSkip(False, "")
+        cp = read_checkpoint(Path(job.checkpoint_path)) if getattr(job, "checkpoint_path", "") else {}
+        return group_reply.parse_no_reply(result.text, cp)
+
     def team_group(self, ctx: BridgeContext, job: ReplyJob | None) -> bool:
-        """Whether ``job``'s topic is an ordinary topic of a group open to its members (app/access.py active), whose rules
-        say who speaks there (app/prompts.py GROUP_RULES): not a 代答 topic; False without an access."""
+        """Whether ``job``'s topic is an ordinary topic of a group (app/access.py active or recorded non-personal
+        non-proxy group), whose rules say who speaks and the group reply boundary (app/prompts.py GROUP_RULES)."""
         access = getattr(getattr(self, "runtime", None), "access", None)
         chat = str(getattr(job, "chat_id", "") or "")
-        return bool(chat) and access is not None and not proxy_topic(ctx) and bool(access.active(chat))
+        if not chat or access is None or proxy_topic(ctx):
+            return False
+        if access.active(chat):
+            return True
+        group_fn = getattr(access, "group", None)
+        proxy_fn = getattr(access, "proxy_chat", None)
+        spaces_obj = getattr(access, "spaces", None)
+        if not callable(group_fn) or not callable(proxy_fn) or spaces_obj is None:
+            return False
+        return bool(group_fn(chat)) and chat not in spaces_obj.personal_groups and not proxy_fn(chat)
 
     def named_rows(self, chat_id: str, rows: list[dict]) -> list[dict]:
         """``rows`` (a topic's history) with each group message's ``speaker``: who said it as the Bridge names him now
@@ -1340,7 +1359,7 @@ class Runs:
         # and not while a native question of the turn is open: its card asks already, and a checkpoint made to ask here
         # would leave the turn 等你 with no card of its own.
         if (question_allowed and not result.is_error and not asks and job.checkpoint_path and not self.slim(ctx, job)
-                and not proxy_topic(ctx)):
+                and not proxy_topic(ctx) and not self._is_group_quiet(ctx, job, result).skip):
             words = turn_words.left_to_owner(result.text)
             if words and not self.questions.has_open_native_questions(ctx, job.job_id):
                 cp = ask_from_reply(Path(job.checkpoint_path), words)

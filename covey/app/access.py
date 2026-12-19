@@ -65,7 +65,8 @@ from covey.core.proxy import read_contacts, read_settings
 from covey.core import spaces
 from covey.core.spaces import CHAT_ID, OPEN_ID
 from covey.core.state import epoch_seconds, read_json, read_object, utc_now_iso, write_json
-from covey.core.topics import proxy_topic
+from covey.core.topics import message_topic, proxy_topic, retired_topic, topic_file
+from covey.feishu import app_config, message_read
 from covey.feishu.mentions import drop_mentions, mention_id, quote_label_lines
 from covey.feishu.transport import call, lark_argv
 
@@ -74,6 +75,7 @@ OWNER_CHATS = 'owner-chats.json'
 OWNER_IDENTITY = owner_identity.FILE_NAME
 MEMBER_PAGES = 5  # Pages of 100 a member list reads: a group of more than 500 lists its first 500.
 LOOK_AGAIN = 600  # Seconds before a member's @ looks again at a group it opened nothing in (``member_message``).
+GROUP_MSG_PROBE_TTL = 3600  # Seconds a positive or negative im:message.group_msg capability probe is cached.
 WEB_GROUPS_SECONDS = 30.0  # How long the web page's groups (``web_groups``) are kept before their folder is listed again.
 NAMES_FRESH = 7 * 86400  # Seconds a group's member list (core/spaces.py ``names_at``) is taken as it is (``learn_name``).
 NAMES_RETRY = 600  # Seconds before a group whose member list named no one (it failed, or left the speaker out) is asked again.
@@ -81,9 +83,13 @@ NAMES_RETRY = 600  # Seconds before a group whose member list named no one (it f
 
 @dataclasses.dataclass(frozen=True)
 class Admission:
-    """A message the Bridge serves: from the owner or not, in a group or a direct chat."""
+    """A message the Bridge serves: from the owner or not, in a group or a direct chat.
+    ``mentioned`` is True for direct chats and group messages that explicitly @ this bot;
+    ``group_listen`` is True for unmentioned messages in a participated active team-group thread."""
     owner: bool
     group: bool
+    mentioned: bool = True
+    group_listen: bool = False
 
 
 def is_proxy_chat(state_dir, chat_id) -> bool:
@@ -251,6 +257,7 @@ class Access:
         self._unreadable = set()  # Names whose last read failed, logged once until one is read again (``saved``).
         self._web_groups = None  # (monotonic time, ``web_groups``) as last listed.
         self._names_tried = {}  # chat_id -> monotonic time its member list last named no one (``learn_name``).
+        self._group_msg_probe = {}  # (profile, app_id) -> (expires_at monotonic, bool) auto-detection cache.
 
     def identify(self, *, app_id='', bot_open_id=''):
         self.app_id, self.bot_open_id = str(app_id or ''), str(bot_open_id or '')
@@ -385,6 +392,53 @@ class Access:
         return bool(own) and isinstance(mentions, list) and any(
             isinstance(m, dict) and mention_id(m) in own for m in mentions)
 
+    def participated_thread(self, event) -> str:
+        """Read-only topic ID when ``event`` belongs to a non-retired group thread this bot already participates in, else ''."""
+        state = self.runtime.state_dir
+        if state is None:
+            return ''
+        chat = str(event.get('chat_id') or '')
+        thread = str(event.get('thread_id') or '')
+        root = str(event.get('root_id') or '')
+        if not chat or not thread:
+            return ''
+        for identifier in (thread, root):
+            if not identifier:
+                continue
+            tid = message_topic(state, chat, identifier)
+            if tid and topic_file(state, tid).is_file() and not retired_topic(state, tid):
+                return tid
+        return ''
+
+    def has_group_msg(self, ctx=None) -> bool:
+        """Auto-detect whether this Feishu app has ``im:message.group_msg`` without any environment switch.
+        Checks (1) live bot read observations in feishu/message_read.py, (2) cached online scopes in
+        ``app-setup/state.json``, and (3) a cached online config read as the bot when still unknown."""
+        profile = str(getattr(ctx, 'profile', '') or '') if ctx is not None else ''
+        live = message_read.bot_group_msg_status(profile)
+        if live is not None:
+            return live
+        state = self.runtime.state_dir
+        if state is not None:
+            setup = read_object(state / 'app-setup' / 'state.json')
+            scope_flag = setup.get('group_msg_scope')
+            if isinstance(scope_flag, bool):
+                return scope_flag
+        if not profile or not self.app_id:
+            return False
+        key = (profile, self.app_id)
+        now = time.monotonic()
+        cached = self._group_msg_probe.get(key)
+        if cached is not None and now < cached[0]:
+            return cached[1]
+        online = app_config.online_config(profile, self.app_id)
+        if isinstance(online, dict) and not online.get('error'):
+            capable = 'im:message.group_msg' in (online.get('scopes') or ())
+            self._group_msg_probe[key] = (now + GROUP_MSG_PROBE_TTL, capable)
+            return capable
+        self._group_msg_probe[key] = (now + LOOK_AGAIN, False)
+        return False
+
     def admit(self, event, ctx=None):
         """The Admission of a message from Feishu, or None (logged) when it is not served. With ``ctx`` (the Bridge's,
         app/clicks/card_routing.py) a member's @ in a group no one opened may open it (``opens``)."""
@@ -392,12 +446,18 @@ class Access:
         group = event.get('chat_type') == 'group'
         owner = self.is_owner(sender)
         chat = str(event.get('chat_id') or '')
+        mentioned = (not group) or self.mentions_bot(event.get('mentions'))
+        group_listen = False
         reason = ('bot_sender' if event.get('sender_type') not in (None, '', 'user') else
                   'no_sender' if not sender else
                   'not_owner' if not group and not owner else
-                  'bot_identity_unknown' if group and not self.bot_open_id else
-                  self.unmentioned(event, chat, sender) if group and not self.mentions_bot(event.get('mentions')) else
-                  'group_inactive' if group and not owner and not self.opens(ctx, chat) else '')
+                  'bot_identity_unknown' if group and not self.bot_open_id else '')
+        if not reason and group and not mentioned:
+            reason = self.unmentioned(event, chat, sender, ctx=ctx)
+            if not reason and chat not in self.spaces.personal_groups:
+                group_listen = True
+        if not reason and group and mentioned and not owner and not self.opens(ctx, chat):
+            reason = 'group_inactive'
         if reason:
             self.ignore(event, reason)
             return None
@@ -408,7 +468,7 @@ class Access:
                 self.remember_account_chat(sender, chat)
             elif self.channel_enabled(FEISHU) and parse_channel(chat) == FEISHU:
                 self.remember_owner_chat(chat)
-        return Admission(owner=owner, group=group)
+        return Admission(owner=owner, group=group, mentioned=mentioned, group_listen=group_listen)
 
     def stranger(self, event) -> str:
         """The open_id of a person whose direct message ``admit`` refuses as not the owner's (``not_owner``) once the
@@ -419,15 +479,25 @@ class Access:
             return ''
         return sender
 
-    def unmentioned(self, event, chat_id, sender) -> str:
-        """Why a group message without the bot's @ is not served; '' for the owner's in a personal group, his own space
-        (it takes effect where Feishu sends every group message), unless it @s someone else."""
-        if not (sender and chat_id in self.spaces.personal_groups and self.is_owner(sender)):
+    def unmentioned(self, event, chat_id, sender, ctx=None) -> str:
+        """Why a group message without the bot's @ is not served; '' for the owner's in a personal group (unless it
+        @s someone else), or for a message in an already-participated active non-external team-group thread when
+        ``im:message.group_msg`` is auto-detected (those messages still pass through the group reply gate, including
+        messages mentioning colleagues)."""
+        if sender and chat_id in self.spaces.personal_groups and self.is_owner(sender):
+            mentions = event.get('mentions')
+            if isinstance(mentions, list) and mentions or '@_all' in str(event.get('content') or ''):
+                return 'for_others'  # It @s someone else: said to them.
+            return 'proxy_chat' if self.proxy_chat(chat_id) else ''
+        if self.proxy_chat(chat_id):
             return 'not_mentioned'
-        mentions = event.get('mentions')
-        if isinstance(mentions, list) and mentions or '@_all' in str(event.get('content') or ''):
-            return 'for_others'  # It @s someone else: said to them.
-        return 'proxy_chat' if self.proxy_chat(chat_id) else ''
+        if not (self.active(chat_id) and not self.group(chat_id).get('deactivated_at')):
+            return 'not_mentioned'
+        if not self.participated_thread(event):
+            return 'not_mentioned'
+        if not self.has_group_msg(ctx):
+            return 'not_mentioned'
+        return ''
 
     def proxy_chat(self, chat_id) -> bool:
         """Whether the proxy uses group ``chat_id`` (its own group or a whitelisted one): it sends as the owner there,

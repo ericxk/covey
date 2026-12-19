@@ -23,7 +23,7 @@ from covey.app.channels.plain_presenter import (
 )
 from covey.app.channels.text_router import AGENT_SIGNATURE
 from covey.app.clicks.agent_command import SLASH_STOPS, USAGE as AGENT_USAGE, first_text
-from covey.app.panels import strangers
+from covey.app.panels import group_gate, strangers
 from covey.app.butler import butler_tracks, relay_stops
 from covey.app.project import dispatch_cards
 from covey.app.questions.question_dedup import polarity
@@ -32,7 +32,7 @@ from covey.app.binding import JOB_STARTING, STALE_CARD, stale_job_card
 from covey.app.card_actions import action_value, card_object, click_kind, moved_card_text, tell_stale, ACTIONS
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, WITHDRAW_KIND
-from covey.core import agent_command, channel_ids, failure, inbound_ledger, job_archive, timing
+from covey.core import agent_command, channel_ids, failure, group_reply, inbound_ledger, job_archive, timing
 from covey.core.channels import CanonicalInboundEvent
 from covey.core.harness import BridgeContext
 from covey.core.jobs import JOB_STOP_ACTION_KIND, harness_of
@@ -145,19 +145,31 @@ class CardRouting:
             self.group_boards.owner_active(ctx, chat_id)
         bot_mentioned = False
         if admitted.group:
-            before_strip = str(event.get('content') or '')
-            event = access.strip(event)  # The prompt sees the text without the bot's @.
-            bot_mentioned = str(event.get('content') or '') != before_strip
+            if admitted.mentioned:
+                before_strip = str(event.get('content') or '')
+                event = access.strip(event)  # The prompt sees the text without the bot's @.
+                bot_mentioned = str(event.get('content') or '') != before_strip
+                if thread_id:
+                    group_reply.reset_thread_streak(ctx.state_dir, chat_id, thread_id)
+                if admitted.owner:
+                    # The owner's @ opens a group no one opened yet to its members (app/access.py owner_message).
+                    access.owner_message(ctx, chat_id, self.runtime.owner_open_id)
             if not admitted.owner:
                 event = access.member_text(event)
-            else:
-                # The owner's @ opens a group no one opened yet to its members (app/access.py owner_message); there are
-                # no text commands (the bot menu).
-                access.owner_message(ctx, chat_id, self.runtime.owner_open_id)
-        if admitted.group and not str(event.get('content') or '').strip():
-            timing.outcome('ignored')
-            access.ignore(event, 'empty')  # Only the bot's @ (an owner's may have opened the group).
-            return
+            if admitted.group_listen:
+                timing.outcome('group_gate')
+                self.group_gate.submit(ctx, event, admitted, pure_at=False)
+                return
+            has_text = bool(group_gate.extract_plain_text(event))
+            has_media = group_gate.has_attachments(event)
+            if not has_text and not has_media:
+                if admitted.mentioned:
+                    timing.outcome('group_gate')
+                    self.group_gate.submit(ctx, event, admitted, pure_at=True)
+                    return
+                timing.outcome('ignored')
+                access.ignore(event, 'empty')
+                return
         personal_group = admitted.group and access.agent_chat(chat_id, True)
         if self.menu.handle_slash(ctx, event, admitted, personal_group=personal_group):
             inbound_ledger.note(ctx.state_dir, message_id, 'command')
@@ -195,6 +207,19 @@ class CardRouting:
             return
         app, target = routed
         return app.handle_event(event, target)
+
+    def _dispatch_group_gate(self, ctx, event, admitted):
+        """Route an uncertain group message approved by ``GroupGate`` onto its topic outside the intake thread."""
+        message_id = str(event.get('message_id') or '')
+        with one_scan():
+            routed = self.topics.route_or_refuse(ctx, event)
+            if routed is None:
+                if admitted.owner and message_id:
+                    inbound_ledger.note(ctx.state_dir, message_id, 'refused',
+                                        reason='所在话题已冻结或它的 Harness 已下线，回复在话题里')
+                return None
+            app, target = routed
+            return app.handle_event(event, target)
 
     def _feishu_yields(self, ctx, event: dict[str, Any], is_owner: bool, bot_mentioned: bool = False) -> str:
         """The connected channel plugin the official bot leaves this message to, or ''. Only a text or post message Feishu

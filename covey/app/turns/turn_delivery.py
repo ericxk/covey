@@ -18,12 +18,13 @@ from covey.core.diff import append_diff_summary_note, finalize_job_diff
 from covey.core.saved_results import (FILE_BYTES, display_saved_reply, paused_question_delivery_key,
                                       saved_delivery_key, saved_delivery_kind)
 from covey.core.jobs import find_job_record, job_key, owner_stopped, quick_held, upsert_job_record
-from covey.core import (background, failure, memory_words, placement, projects, repo_check, reply_check, topic_repos,
-                        turn_source, turn_words, web_sync)
+from covey.core import (background, failure, group_reply, memory_words, placement, projects, repo_check, reply_check,
+                        topic_repos, turn_source, turn_words, web_sync)
+from covey.core.group_reply import GateLogEntry
 from covey.core.metrics import mark
 from covey.core.trace import changed_nothing
 from covey.feishu.outgoing_images import prepare_outgoing_markdown_images
-from covey.core.topics import proxy_topic
+from covey.core.topics import proxy_topic, read_topic
 from covey.cards.review import answer_lead, outcome_line
 from covey.core.proxy import NO_REPLY_MARK, SKIP_MARK
 from covey.core.history_storage import append_history
@@ -128,6 +129,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.silent = False  # A project lead's wake-up turn: its saved reply is not sent (app/project/project_loop.py silent).
         self.lead_quiet = False  # That one: its report notes go apart (app/project/project_loop.py report_out).
         self.quiet_revisit = False  # A revisit turn that found nothing new: not sent, not relayed (app/panels/revisits.py silent).
+        self.quiet_skip = False  # Group turn whose model chose [无需回复] / no_reply: silent, no card/unread/memory.
         # A lead's wake-up the owner was not in that failed: nothing said of it, the loop wakes the lead again with its
         # receipts (app/project/project_loop.py failure_held).
         self.held_failure = False
@@ -185,9 +187,24 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             # A quiet butler turn with no card that only handed work on: its Get reaction says it (D1).
             self.in_place = butler_reply.handed_quietly(self)
         self.quiet_revisit = standalone_verified and not self.in_place and (revisits.silent(self) or bg_commands.silent(self))
+        self.quiet_skip = bool(getattr(turn, "quiet_skip", False))
         # A lead's wake-up the owner was not in (W1-A C4): its reply is held back, its report notes go (report_out below).
-        self.lead_quiet = not self.quiet_revisit and standalone_verified and not self.in_place and project_loop.silent(self)
-        self.silent = self.quiet_revisit or self.lead_quiet
+        self.lead_quiet = (not self.quiet_revisit and not self.quiet_skip and standalone_verified
+                           and not self.in_place and project_loop.silent(self))
+        self.silent = self.quiet_revisit or self.lead_quiet or self.quiet_skip
+        if self.quiet_skip:
+            thread_id = ""
+            try:
+                thread_id = str(read_topic(ctx).get("thread_id") or "")
+            except (OSError, ValueError, AttributeError):
+                thread_id = ""
+            started_ts = (getattr(job, "timings", None) or {}).get("backend_requested")
+            elapsed_ms = round((time.time() - float(started_ts)) * 1000) if isinstance(started_ts, (int, float)) else 0
+            line = group_reply.append_gate_log(ctx.state_dir, GateLogEntry(
+                chat_id=str(job.chat_id or ""), thread_id=thread_id, message_id=str(job.message_id or ""),
+                mentioned=not bool(getattr(job, "group_listen", False)), decision="skip", via="model",
+                reason=str(getattr(turn, "quiet_skip_reason", "") or "模型判定无需回复"), ms=elapsed_ms))
+            self.runtime.log(line)
         if not turn_source.behavior(job).own_delivery:
             # A 协作 ask's turn (app/collab/collab_flow.py): whatever its end, nothing is sent; its saved reply counts as delivered
             # (rule 5: its record keeps it), and its collaboration record settles it once its runner is gone.
@@ -212,8 +229,15 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         # A polished reply's line keeps the reply as written, the polished one beside it: the web page shows the full one
         # first and can switch (data contract v97); Feishu got the polished one. Polishing only takes a completed reply,
         # whose delivered text is the final text.
-        append_history(ctx.history_path, "assistant", turn.final_text if self.plain_text else delivery_text,
-                       {"job_id": job.job_id, **({"plain_body": self.plain_text} if self.plain_text else {})})
+        history_meta: dict[str, Any] = {"job_id": job.job_id}
+        if self.plain_text:
+            history_meta["plain_body"] = self.plain_text
+        if self.quiet_skip:
+            history_meta["quiet_skip"] = True
+            skip_reason = str(getattr(turn, "quiet_skip_reason", "") or "")
+            if skip_reason:
+                history_meta["quiet_skip_reason"] = skip_reason
+        append_history(ctx.history_path, "assistant", turn.final_text if self.plain_text else delivery_text, history_meta)
         execution_status = turn.status
         delivery_failure = last_failure()
         if delivered and execution_status != 'waiting_user':
@@ -237,7 +261,11 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                              delivery_error=delivery_failure.category if delivery_failure and not delivered else '',
                              delivery_retry_after=delivery_failure.retry_after if delivery_failure and not delivered else 0,
                              **({"answer_message_id": self.answer_message} if self.answer_message else {}),
-                             **({"shown_shape": reply_check.shape_record(self.shown_text)} if delivered else {}),
+                             **({"quiet_skip": True,
+                                 "quiet_skip_reason": str(getattr(turn, "quiet_skip_reason", "") or "")}
+                                if self.quiet_skip else {}),
+                             **({"shown_shape": reply_check.shape_record(self.shown_text)}
+                                if delivered and not self.quiet_skip else {}),
                              **({"policy_retry_card": final_card} if self.retry_promised and updated else {}),
                              **auto_retry.schedule_fields(self.retry), **auto_retry.capped_fields(self.capped))
         if not self.deferred_plain_delivery:
@@ -248,10 +276,10 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         delivered = self.deliver_questions(delivered, updated, execution_status, final_card, delivery_text,
                                       question_omitted, standalone_verified, standalone_question)
         self.finish_card(delivered, execution_status, final_card, standalone_verified, standalone_question)
-        if self.relay is not None and not self.quiet_revisit and not self.web_only:
+        if self.relay is not None and not self.quiet_revisit and not self.quiet_skip and not self.web_only:
             # A turn the butler started or handed on: its outcome back at the top level (after_turn never raises).
             self.relay(self, delivered, execution_status)
-        if self.ledger is not None:
+        if self.ledger is not None and not self.quiet_skip:
             self.ledger(self, delivered, execution_status)
 
     def failure_fields(self):
@@ -288,6 +316,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         """The text shown for the result and the text kept as delivered, and whether the shown one
         leaves out a question that its form carries."""
         job, ctx, turn, runtime = self.job, self.ctx, self.turn, self.runtime
+        if getattr(turn, "quiet_skip", False):
+            return turn.final_text, turn.final_text, False
         question = str(read_checkpoint(Path(job.checkpoint_path)).get("question") or "")
         display_text = checkpoint_reply_display(turn.final_text, question,
             turn.status == "waiting_user" and job.checkpoint_question_deferred)
@@ -621,10 +651,45 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             except Exception as exc:
                 runtime.log("lead move failed: " + type(exc).__name__)
 
+    def _finish_quiet_skip_card(self):
+        """Clean up a process card when a group turn settles in quiet skip: recall if sent, else grey-text close."""
+        job, ctx, cards, runtime = self.job, self.ctx, self.cards, self.runtime
+        if not job.progress:
+            return
+        mid = str(getattr(job.progress, "message_id", "") or "")
+        recalled = False
+        if mid:
+            from covey.feishu.messenger import CardWriteOp, deliver_card
+            from covey.feishu.transport import CardErrorCode
+            res = deliver_card(cards.messenger, CardWriteOp.RECALL, ctx.profile, message_id=mid)
+            recalled = bool(res.ok or res.code == CardErrorCode.MESSAGE_RECALLED)
+        if recalled:
+            with card_lock(job.progress):
+                job.progress.disabled, job.progress.failed_off = True, False
+            runtime.log(f"quiet skip recalled process card job=#{job.job_id} mid={mid[-10:]}")
+            return
+        from covey.cards.elements import grey
+        note = grey("已查看，无需回复")
+        runtime.log(f"quiet skip recall unavailable job=#{job.job_id}; finishing card with grey note")
+        try:
+            self._paint(cards.render_stream_final(job, note, status="done"), "quiet-skip")
+        except Exception as exc:  # noqa: BLE001 - best-effort grey-text fallback
+            runtime.log(f"quiet skip grey card update failed: {type(exc).__name__}")
+        try:
+            self.steering.close_task_controls(ctx, job)
+            cards.finalize_trace(ctx, job, stopped=False)
+            cards.show_outcome(ctx, job, note, stopped=False, timed=False)
+        except Exception as exc:  # noqa: BLE001 - best-effort card close
+            runtime.log(f"quiet skip card close failed: {type(exc).__name__}")
+        close_streaming_reply_async(ctx, job.progress, cards)
+
     def finish_card(self, delivered, execution_status, final_card, standalone_verified, standalone_question):
         """The task card's last words: delivery receipt, failure notice and result controls, then
         it stops streaming."""
         if self.web_only or self.external_channel:
+            return
+        if self.quiet_skip:
+            self._finish_quiet_skip_card()
             return
         job, ctx, turn, prefix = self.job, self.ctx, self.turn, self.prefix
         cards, runtime, record_job_state, send_text = self.cards, self.runtime, self.record_job_state, self.send_text

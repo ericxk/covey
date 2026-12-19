@@ -120,13 +120,25 @@ class CarriedTests(GroupContextCase):
         self.chat.assert_not_called()
         self.assertNotIn(group_context.HEAD, self.prompt('t3'))
 
-    def test_a_topic_with_a_history_reads_nothing(self):
-        self.chat.return_value = ([item('p1', '前情', MEMBER)], '')
-        self.send(event('a1', '@Covey 开始'))
+    def test_a_topic_with_a_history_reads_nothing_for_flat_chat_and_catches_up_incrementally_in_a_thread(self):
+        self.chat.return_value = ([item('p1', '前情', MEMBER, at=1000)], '')
+        self.send(event('a1', '@Covey 开始', create_time='5000'))
         self.assertEqual(self.chat.call_count, 1)
-        self.send(event('a2', '@Covey 接着说', thread_id='omt_9', root_id='a1'))  # The topic of a1 is there.
+        # Flat non-thread follow-up on an existing topic still skips flat group chatter.
+        self.send(event('a2', '@Covey 接着说', root_id='a1', create_time='6000'))
         self.assertEqual((self.chat.call_count, self.thread.call_count), (1, 0))
         self.assertNotIn(group_context.HEAD, self.prompt('a2'))
+        # An existing thread topic incrementally pulls ONLY intermediate messages after the last cursor.
+        self.thread.return_value = [
+            item('p1', '老消息', MEMBER, at=1000),
+            item('a1', '@Covey 开始', 'owner', at=5000),
+            item('mid1', '中间同事补了一句报错', OTHER, at=6500),
+            item('a3', '@Covey 看看新报错', MEMBER, at=7000),
+        ]
+        self.send(event('a3', '@Covey 看看新报错', MEMBER, thread_id='omt_9', root_id='a1', create_time='7000'))
+        self.assertEqual(self.thread.call_count, 1)
+        self.assertIn('中间同事补了一句报错', self.prompt('a3'))
+        self.assertNotIn('老消息', self.prompt('a3'))
 
     def test_a_direct_chat_and_the_switch_off_leave_the_prompt_as_it_was(self):
         self.chat.return_value = ([item('p1', '前情', MEMBER)], '')

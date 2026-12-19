@@ -79,7 +79,10 @@ def held_due(job) -> bool:
     """Whether the held card of ``job`` (``job.card_deferred``) goes out now (Cards.reveal): once its run has
     lasted butler.CARD_AFTER seconds (a butler turn's), or ``job.card_after`` seconds (a topic's follow-up's,
     app/submission.py quick_hold), which also goes at its first step: a turn that works says so on its card at once,
-    one that only answers sends its answer card alone (追问只发答案卡)."""
+    one that only answers sends its answer card alone (追问只发答案卡). Suppressed while ``group_card_hold`` holds
+    an uncertain group entry silent until substantive reply output or a question."""
+    if getattr(job, "group_card_hold", False):
+        return False
     begun = run_start(getattr(job, "timings", None))
     if begun is None:
         return False
@@ -411,6 +414,19 @@ class Cards:
             return self._send_held(ctx, job, "", why=why)
         except Exception as exc:  # noqa: BLE001 - what follows goes as it does for a card that never went out
             self.runtime.log(f"held card not sent job=#{job.job_id} why={why}: {type(exc).__name__}")
+            return False
+
+    def reveal_group_held(self, ctx: BridgeContext, job: ReplyJob, why: str) -> bool:
+        """Reveal the deferred task card of an uncertain group entry once it produces substantive output, asks a
+        question or ends in a non-silent state. Never raises."""
+        if (not getattr(job, "group_card_hold", False) or not getattr(job, "card_deferred", False)
+                or getattr(job, "progress", None) or job.cancel_requested_at or job.answer_finalized):
+            return False
+        job.group_card_hold = False
+        try:
+            return self._send_held(ctx, job, "", why=why)
+        except Exception as exc:  # noqa: BLE001 - what follows goes as it does for a card that never went out
+            self.runtime.log(f"group held card not sent job=#{job.job_id} why={why}: {type(exc).__name__}")
             return False
 
     def _send_held(self, ctx, job, content, why=""):
