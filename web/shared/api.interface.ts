@@ -8,7 +8,7 @@ import type { SearchDeskState, SearchLayer, SearchStatus, SearchTimeRange } from
 export const CONTRACT_VERSION = 113;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v109）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；group_create、group_upgrade、group_downgrade、group_dissolve（v112）：分组的新建、开启负责人、降为分组和解散，见 GroupCreatePayload、GroupUpgradePayload；sidebar_prefs（v112）：侧栏偏好（手排和话题排序）跨设备同步的一次改动，不带 topic_key、project_key，见 SidebarPrefsPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search', 'group_create', 'group_upgrade', 'group_downgrade', 'group_dissolve', 'sidebar_prefs', 'topic_desk', 'mark_unseen', 'topic_custody'] as const;
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search', 'group_create', 'group_upgrade', 'group_downgrade', 'group_dissolve', 'sidebar_prefs', 'topic_desk', 'mark_unseen', 'topic_custody', 'branch_distill', 'branch_merge', 'branch_discard'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -1656,8 +1656,8 @@ export interface OutboxStatus {
   /** K5（T1082）：Covey 回执时随带写进库的条目（POST /openapi/sync/ack 的 items）。有它就说明这条操作改到的数据回执前已经在库里：
    *  页面按 items 取一次增量（快照 ?since=、那个话题的轮次），不用再等 Covey 下一次推送；旧服务端、回执没带条目时没有这个键 */
   patched?: OutboxPatched;
-  /** v70/v71/v80/v82/v88/v93/v105：按需拉取或导出操作（steps_fetch、share_doc、plugin_op、note_op、artifact_fetch、im_assist、history_search）随回执一次性返回的结果数据，常规列表接口不带此字段 */
-  data?: StepsFetchResult | ShareDocResult | PluginOpResultData | NoteOpResult | ArtifactFetchResult | ImAssistResult | HistorySearchResult | HistorySearchStopped;
+  /** v70/v71/v80/v82/v88/v93/v105/v112：按需拉取或导出操作（steps_fetch、share_doc、plugin_op、note_op、artifact_fetch、im_assist、history_search、branch_distill）随回执一次性返回的结果数据，常规列表接口不带此字段 */
+  data?: StepsFetchResult | ShareDocResult | PluginOpResultData | NoteOpResult | ArtifactFetchResult | ImAssistResult | HistorySearchResult | HistorySearchStopped | BranchDistillResult;
   /** v105：history_search 被 Covey 取走的时刻（ISO）。还是 new 而有它，说明 Covey 在搜，页面接着等；还没取走、别的发件都没有 */
   picked_at?: string;
 }
@@ -1909,12 +1909,74 @@ export interface TopicBranchOrigin {
 /** 网页带上下文另开话题时附带摘录的最大字数（与 Bridge web_launch.EXCERPT_CHARS 一致） */
 export const BRANCH_EXCERPT_MAX = 4000;
 
+/** 共创支线状态与并回模式常量（协议 v112 内可选能力，向后兼容） */
+export const BRANCH_STATES = ['exploring', 'merged', 'discarded'] as const;
+export type TopicBranchState = (typeof BRANCH_STATES)[number];
+export const BRANCH_MERGE_MODES = ['next_turn', 'immediate'] as const;
+export type BranchMergeMode = (typeof BRANCH_MERGE_MODES)[number];
+export const BRANCH_MERGE_TEXT_MAX = 4000;
+export const BRANCH_DISCARD_REASON_MAX = 300;
+export const BRANCH_DISTILL_TEXT_MAX = 2000;
+
+/** 支线自身当前状态（exploring 探索中 / merged 已并回 / discarded 已舍弃），旧 Covey 不推 */
+export interface TopicBranchMeta {
+  state: TopicBranchState;
+  updated_at?: number;
+  mode?: BranchMergeMode;
+  discard_reason?: string;
+}
+
+/** 挂在原话题下一轮背景里的待注入支线结论或舍弃参考（原话题发下一条消息时自动带上） */
+export interface PendingBranchNote {
+  id: string;
+  kind: 'merge' | 'discard_reason';
+  source_key: string;
+  source_number: number | null;
+  source_title: string;
+  preview: string;
+  text: string;
+  at: number;
+}
+
+/** branch_distill：按需提炼支线结论草稿（只读），payload 可空或带 job_id/seq */
+export interface BranchDistillPayload {
+  job_id?: string;
+  seq?: number;
+}
+
+/** branch_distill 回执 data：可编辑的 300–600 字支线结论草稿（辅助模型不可用时自动退回规则初稿） */
+export interface BranchDistillResult {
+  ok: boolean;
+  text: string;
+  fallback?: boolean;
+  fallback_reason?: string;
+  rounds?: number;
+  chars?: number;
+  ms?: number;
+}
+
+/** branch_merge：把编辑好的支线结论并回原话题（next_turn 附入下一轮背景 / immediate 立即排队继续） */
+export interface BranchMergePayload {
+  text: string;
+  mode: BranchMergeMode;
+  reuse_images?: string[];
+}
+
+/** branch_discard：一键舍弃支线并归档收起，可选附一句不采纳原因给原话题参考 */
+export interface BranchDiscardPayload {
+  reason?: string;
+}
+
 export interface SnapshotTopic {
   /** v43：同 TopicBrief；workspace 保留只读，旧话题显示用 */
   repos?: TopicRepo[];
   workspace?: string;
   /** 带上下文另开话题的来源话题（key、T 编号与标题）；普通非支线话题不带 */
   branched_from?: TopicBranchOrigin;
+  /** 支线话题状态（exploring / merged / discarded）；普通非支线话题与旧 Covey 不带 */
+  branch?: TopicBranchMeta;
+  /** 原话题待注入下一轮背景的支线结论或舍弃参考；无待注入项或旧 Covey 不带 */
+  pending_branch_notes?: PendingBranchNote[];
   key: string;
   number: number | null;
   title: string;

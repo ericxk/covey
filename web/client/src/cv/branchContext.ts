@@ -81,6 +81,16 @@ export function branchOriginLabel(origin: Pick<TopicBranchOrigin, 'number' | 'ti
   return typeof num === 'number' && Number.isInteger(num) && num > 0 ? `T${num}` : '原话题';
 }
 
+/** 判断 launchOnly 发射态输入框是否允许提交（显式尊重 canSubmit === false，用于旧版后端不支持支线时阻断发送与回车） */
+export function canLaunchSubmit(opts: {
+  text: string;
+  sending: boolean;
+  attachmentsReady: boolean;
+  canSubmit?: boolean;
+}): boolean {
+  return opts.canSubmit !== false && Boolean(opts.text.trim()) && !opts.sending && opts.attachmentsReady;
+}
+
 /** 判断话题是否允许作为「带上下文另开话题」的来源（仅私聊非退役普通话题且后端声明 supports_branch） */
 export function canBranchFromTopic(topic: SnapshotTopic | undefined, supportsBranch: boolean): boolean {
   return Boolean(

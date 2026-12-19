@@ -502,7 +502,11 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
         runtime = getattr(delivery, "runtime", None)
         access = getattr(runtime, "access", None)
         plain_route = resolve_plain_channel(runtime, job, delivery.ctx)
-        if plain_route is None and access is not None and not access.feishu_deliverable(job_field(job, "chat_id")):
+        from covey.app.access import topic_feishu_deliverable
+        if plain_route is None and not topic_feishu_deliverable(
+            access, getattr(delivery.ctx, "state_dir", None), job_field(job, "chat_id"),
+            str(job_field(job, "topic_id") or getattr(delivery.ctx, "topic_id", "")),
+        ):
             return None
         if not turn_source.behavior(job).own_delivery:
             return None  # A 协作 ask's turn: its answer is its collaboration's, never the top level's.

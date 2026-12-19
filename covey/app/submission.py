@@ -507,8 +507,11 @@ class Submission:
         )
 
         access = getattr(self.runtime, "access", None)
+        from covey.app.access import topic_feishu_deliverable
         external_channel = is_external_channel(job, ctx)
-        web_only = bool(external_channel) or (access is not None and not access.feishu_deliverable(job.chat_id))
+        web_only = bool(external_channel) or not topic_feishu_deliverable(
+            access, ctx.state_dir, job.chat_id, getattr(job, "topic_id", "") or getattr(ctx, "topic_id", ""),
+        )
         if plan.get("wait") == "launching":
             timing.outcome("launch_waiting")
             if not web_only:
@@ -695,7 +698,8 @@ class Submission:
         if ctx_ch and ctx_ch not in ("feishu", "web"):
             return ""
         access = getattr(self.runtime, "access", None)
-        if access is not None and hasattr(access, "feishu_deliverable") and not access.feishu_deliverable(chat_id):
+        from covey.app.access import topic_feishu_deliverable
+        if not topic_feishu_deliverable(access, ctx.state_dir, chat_id, getattr(ctx, "topic_id", "")):
             return ""
         opts = getattr(ctx, "options", None) or {}
         if opts.get("workspace_selection") and not workspace_locked(ctx):
@@ -883,7 +887,10 @@ class Submission:
                 if not report.ok:
                     self.runtime.log(f"refusal not said channel={adapter.channel_id} outcome={report.outcome}")
             return words
-        if not self.runtime.access.feishu_deliverable(chat_id):  # Another channel's chat whose plugin is away, no Feishu here.
+        from covey.app.access import topic_feishu_deliverable
+        if not topic_feishu_deliverable(
+            getattr(self.runtime, "access", None), ctx.state_dir, chat_id, getattr(ctx, "topic_id", ""),
+        ):
             self.runtime.log(f"refusal not said message={str(message_id)[-12:]}: no Feishu chat to say it in")
             return words
         self.messenger.reply(ctx, chat_id, said, self.voice.key("model-config-error", message_id), voice=self.voice)

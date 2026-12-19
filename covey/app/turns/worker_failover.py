@@ -260,8 +260,11 @@ def _after_turn(gateway, app, job, ctx, now):
     runtime.log(f"worker failover did not go on job=#{record.get('job_id')}: {said}")
     # A lead given its own is told on its 专项卡, as its 换配置 is.
     moved = resolve(topics, state, str(record.get("chat_id") or ""), record["topic_id"], roles=PAGE_ROLES, via_card=True)
+    from covey.app.access import topic_feishu_deliverable
     if (moved is not None and pool_rules.status(moved.data) is not None
-            and runtime.access.feishu_deliverable(str(record.get("chat_id") or ""))):  # Else the page shows the switch.
+            and topic_feishu_deliverable(
+                getattr(runtime, "access", None), state, str(record.get("chat_id") or ""), str(record.get("topic_id") or ""),
+            )):  # Else the page shows the switch.
         # Switched by itself and nothing queued: the topic says so, as a click's answer would (``WorkerFailover.carry``).
         moved.app.messenger.reply(moved.ctx, record["chat_id"], said, moved.app.key("worker-backup", record["key"]),
                                   voice=moved.app.voice)

@@ -385,7 +385,8 @@ class Interaction:
                                              by=by, note_only=note_only, source=source, quoted=quoted)
         except (ValueError, OSError, RuntimeError) as exc:
             inbound_ledger.note(ctx.state_dir, mid, "refused", topic_id=ctx.topic_id, reason=f"交互暂未完成：{exc}"[:80])
-            if self.runtime.access.feishu_deliverable(chat):  # Another channel's chat: the ledger line above says it.
+            from covey.app.access import topic_feishu_deliverable
+            if topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat, getattr(ctx, "topic_id", "")):
                 self.messenger.reply(ctx, chat, f"交互暂未完成：{exc}", self.voice.key("interaction-error", mid), voice=self.voice)
             butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)
             return True
@@ -467,7 +468,8 @@ class Interaction:
                     if not undelivered and triage_flow.ENV is not None and any(triage_flow.unshown(row) for _, row in rows)
                     else f"原结果或问题卡尚未送达，请先{retry_hint()} 重新投递；本条没有续接或排队。")
             inbound_ledger.note(ctx.state_dir, mid, "refused", topic_id=ctx.topic_id, reason="原结果或问题卡还没送达，本条没有续接或排队")
-            if self.runtime.access.feishu_deliverable(chat):  # Another channel's chat: the ledger line above says it.
+            from covey.app.access import topic_feishu_deliverable
+            if topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat, getattr(ctx, "topic_id", "")):
                 self.messenger.reply(ctx, chat, text, self.voice.key("answer-awaiting-result", mid), voice=self.voice)
             butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)
             return True

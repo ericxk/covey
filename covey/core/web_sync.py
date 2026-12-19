@@ -216,11 +216,12 @@ LEAD_OPS = (*BUTLER_OPS, "seen", "mark_unseen", "memory_undo", "revisit_cancel")
 TOPIC_OPS = ("say", "answer", "stop", "queue_edit", "switch", "recover", "seen", "mark_unseen", "dismiss", "topic_pin",
              "topic_rename", "topic_move", "topic_desk", "topic_custody", "topic_autonomy", "topic_fetch", "steps_fetch",
              "artifact_fetch", "share_doc", "note_op", "memory_undo", "revisit_cancel", "bg_stop", "browser_op",
-             "owner_send_act")
+             "owner_send_act", "branch_distill", "branch_merge", "branch_discard")
 ROLE_OPS = {"butler": BUTLER_OPS, "butler_track": BUTLER_OPS, "lead": LEAD_OPS, "topic": TOPIC_OPS, "channel": ()}
 # A topic of a group the bot is in: run in that group as one of the private chat's, but not moved into a project, given a 托管 of
 # its own or its 长命令 stopped from the page (each refused there, app/web/web_ops.py).
-GROUP_OFF = frozenset({"topic_move", "topic_autonomy", "bg_stop", "topic_desk", "mark_unseen", "topic_custody"})
+GROUP_OFF = frozenset({"topic_move", "topic_autonomy", "bg_stop", "topic_desk", "mark_unseen", "topic_custody",
+                       "branch_distill", "branch_merge", "branch_discard"})
 # A frozen topic (core/topics.py retired_topic): looked at and organized; nothing runs in it (app/web/web_ops.py Ops.topic refuses
 # it), save 换配置 off a Harness or provider that is gone (app/topics.py SWITCHABLE_RETIRED).
 RETIRED_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_fetch", "steps_fetch", "artifact_fetch", "share_doc",
@@ -281,7 +282,7 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
          "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy", "usage_report_dm", "history_search",
          "group_create", "group_upgrade", "group_downgrade", "group_dissolve", "sidebar_prefs",
-         "topic_desk", "mark_unseen", "topic_custody")
+         "topic_desk", "mark_unseen", "topic_custody", "branch_distill", "branch_merge", "branch_discard")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab", "catalog", "panel_event")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).
@@ -822,3 +823,18 @@ def fetch(state_dir, topic, now) -> bool:
         kept[topic] = float(now)
         write_json(path, kept, ensure_ascii=False)
     return new
+
+
+def unfetch(state_dir, topic) -> bool:
+    """Remove ``topic`` from fetched-back topics under its lock; whether it had been present."""
+    path = fetched_path(state_dir)
+    if not path.exists():
+        return False
+    with resource_lock("web-fetched", str(path)):
+        kept = {name: at for name, at in read_for_write(path).items()
+                if isinstance(at, (int, float)) and not isinstance(at, bool)}
+        if topic not in kept:
+            return False
+        kept.pop(topic, None)
+        write_json(path, kept, ensure_ascii=False)
+    return True

@@ -232,8 +232,12 @@ class TurnImages:
                     batch[top_index] = dataclasses.replace(batch[top_index], more=throttled_count)
             if files is not None:
                 self._persist_record({shown_images.RECORD: files})
-            if batch and self.access is not None and not self.access.feishu_deliverable(chat):
-                # A chat no Feishu message goes to (the web page's alone, another channel's): the page shows them (``files``).
+            from covey.app.access import topic_feishu_deliverable
+            if batch and not topic_feishu_deliverable(
+                self.access, getattr(self.ctx, "state_dir", None), chat,
+                getattr(self.job, "topic_id", "") or getattr(self.ctx, "topic_id", ""),
+            ):
+                # A chat or quiet branch no Feishu message goes to: the page shows them (``files``).
                 self.log(f"turn images on the page alone job=#{self.job.job_id}: {len(batch)}")
                 batch = []
             if batch:

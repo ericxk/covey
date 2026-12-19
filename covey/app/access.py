@@ -66,7 +66,7 @@ from covey.core.proxy import read_contacts, read_settings
 from covey.core import spaces
 from covey.core.spaces import CHAT_ID, OPEN_ID
 from covey.core.state import epoch_seconds, read_json, read_object, utc_now_iso, write_json
-from covey.core.topics import message_topic, proxy_topic, retired_topic, topic_file
+from covey.core.topics import is_branch_quiet, message_topic, proxy_topic, retired_topic, topic_file
 from covey.feishu import app_config, message_read
 from covey.feishu.mentions import drop_mentions, mention_id, quote_label_lines
 from covey.feishu.transport import call, lark_argv
@@ -244,6 +244,19 @@ def chat_members(profile, chat_id, log=lambda _: None):
     return found
 
 
+def topic_feishu_deliverable(access, state_dir, chat_id: str = '', topic_id: str = '') -> bool:
+    """Whether Feishu delivery should run for ``topic_id`` in ``chat_id``.
+
+    Returns False for Feishu-quiet branch topics (``delivery_mode == 'branch_quiet'`` without a real Feishu
+    thread root), and otherwise defers to ``access.feishu_deliverable(chat_id)``.
+    """
+    if state_dir and topic_id and is_branch_quiet(state_dir, topic_id):
+        return False
+    if access is None or not hasattr(access, 'feishu_deliverable'):
+        return True
+    return bool(access.feishu_deliverable(chat_id))
+
+
 class Access:
     """The policy above over one Bridge's state. ``lookup(profile, chat_id)`` reads a chat
     (``chat_info``; tests replace it), ``members`` its users; ``identify`` gives it this bot's open_id and app ID."""
@@ -289,6 +302,10 @@ class Access:
         if not chat:
             return True
         return parse_channel(chat) in (FEISHU, '')
+
+    def feishu_topic_deliverable(self, chat_id: str = '', topic_id: str = '') -> bool:
+        """Whether messages and cards for ``topic_id`` in ``chat_id`` should go through Feishu."""
+        return topic_feishu_deliverable(self, self.state_dir, chat_id, topic_id)
 
     def identity(self) -> owner_identity.OwnerIdentity | None:
         """Logical owner identity from ``owner-identity.json`` or derived in-memory from legacy Feishu state."""

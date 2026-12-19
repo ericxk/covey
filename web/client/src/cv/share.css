@@ -740,6 +740,11 @@
     white-space: nowrap;
   }
 
+  .shm-row > .shm-note {
+    flex: none;
+    white-space: nowrap;
+  }
+
   /* ---------- 页脚和按钮：主按钮在右下 ---------- */
   .shm-foot {
     display: flex;
@@ -1297,6 +1302,137 @@
     background: var(--bg-subtle);
     font: 11px/16px var(--mono);
   }
+
+  /* ---------- 共创支线提炼并回、舍弃弹窗与原话题待注入背景横幅 ---------- */
+  .shm-ta-tall {
+    min-height: 168px;
+    line-height: 1.6;
+  }
+
+  .shm-distill-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .shm-distill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg-subtle);
+    color: var(--t1);
+    font-size: 12px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+
+  .shm-distill-btn:hover:not(:disabled) {
+    border-color: var(--a1);
+    background: var(--hover);
+  }
+
+  .shm-distill-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .shm-distill-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .shm-distill-hint {
+    color: var(--t3);
+    font-size: 12px;
+    line-height: 18px;
+  }
+
+  .shm-distill-hint.is-warn {
+    color: var(--st-waiting);
+  }
+
+  .shm-modes {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .shm-mode {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    width: 100%;
+    min-height: 44px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--t1);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .shm-mode:hover {
+    background: var(--hover);
+  }
+
+  .shm-mode.is-on {
+    border-color: var(--a1);
+    background: var(--bg-subtle);
+  }
+
+  .shm-mode-dot {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    margin-top: 2px;
+    border: 2px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+  }
+
+  .shm-mode.is-on .shm-mode-dot {
+    border-color: var(--a1);
+    box-shadow: inset 0 0 0 4px var(--a1);
+  }
+
+  .shm-mode-main {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .shm-mode-t {
+    color: var(--t1);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+  }
+
+  .shm-mode-s {
+    color: var(--t3);
+    font-size: 12px;
+    line-height: 18px;
+  }
+
+  .shm-btn.danger {
+    border-color: var(--st-stopped);
+    background: var(--st-stopped);
+    color: var(--on-accent);
+  }
+
+  .shm-btn.danger:hover:not(:disabled) {
+    opacity: 0.9;
+  }
 }
 
 @layer phone {
@@ -1508,5 +1644,9 @@
 
   .cv.m .shp.touch .shp-search input {
     font-size: var(--fs-input);
+  }
+
+  .cv.m .shm-distill-btn {
+    min-height: var(--hit);
   }
 }

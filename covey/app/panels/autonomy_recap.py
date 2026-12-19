@@ -160,11 +160,17 @@ class AutonomyRecap:
                 ids.update((int(raw), raw))
         jobs = [job for _, job in directory_store(records_dir(state)).query(job_id=frozenset(ids), readonly=True)] if ids else []
         rows = [{**row, "url": web_links.conversation_url(row["topic"])} for row in digest.auto_rows(state, found, jobs)]
+        from covey.core.topics import is_branch_quiet
+
         waiting = sum(1 for row in pending
                       if held.since < wait_remind.shown_at(row) <= held.until and night_auto_advance.plan(row) is None
-                      and board_read.listed(row.get("topic_id"), chat) and board_read.question_state(state, row).asks_owner)
+                      and board_read.listed(row.get("topic_id"), chat)
+                      and not is_branch_quiet(state, row.get("topic_id"))
+                      and board_read.question_state(state, row).asks_owner)
         stopped = []
         for topic, why in held.fuses:
+            if is_branch_quiet(state, topic):
+                continue
             label, title = digest.topic_label(state, topic)
             stopped.append({"label": label, "title": title, "why": why, "url": web_links.conversation_url(topic)})
         return {"since": held.since, "until": held.until, "rows": rows, "waiting": waiting, "fuses": stopped,

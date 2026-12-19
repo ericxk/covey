@@ -436,6 +436,8 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
                 "excerpt": branch["excerpt"],
                 "source_running": branch["source_running"],
             }
+            extra_record["delivery_mode"] = "branch_quiet"
+            extra_record["branch"] = {"state": "exploring", "updated_at": now}
         record = {"op_id": op_id, "chat_id": chat, "title": _title(text), "why": why, "plan": plan,
                   **({"project_key": pid, "project_name": pname} if pid else {}),
                   **extra_record,
@@ -540,10 +542,10 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
         in_proj = f"（归入{kind_word}「{short_name}」）"
     if plan["start"]:
         answer = f"已开 {named}{in_proj}：直接开工"
-    elif env.runtime.access.feishu_deliverable(chat):
+    elif not branched and env.runtime.access.feishu_deliverable(chat):
         answer = f"已开 {named}{in_proj}：独立 worktree 要由启动卡创建，启动卡已按你的选择填好，在飞书话题里点开始任务"
     else:
-        answer = f"已开 {named}{in_proj}：独立 worktree 需先确认启动配置（当前未启用飞书，建议改用主目录直接开工）"
+        answer = f"已开 {named}{in_proj}：独立 worktree 需先确认启动配置（建议改用主目录直接开工）"
     record["answer"] = answer
     write_json(path, record, ensure_ascii=False)
     if plan["start"] and not record.get("remembered"):

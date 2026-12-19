@@ -877,9 +877,13 @@ class Questions:
             else:
                 write_private_text(new_path, json.dumps(replacement, ensure_ascii=False))
         self.paint_later(ctx, path)
-        if self.runtime.access.feishu_deliverable(chat):
+        from covey.app.access import topic_feishu_deliverable
+        if topic_feishu_deliverable(
+            getattr(self.runtime, "access", None), ctx.state_dir, chat,
+            str(replacement.get("topic_id") or getattr(ctx, "topic_id", "")),
+        ):
             self.publish_question_card(ctx, replacement)
-        else:  # No Feishu card for it (a deployment without Feishu, a 直答话题 opened outside): it waits on the page.
+        else:  # No Feishu card for it (quiet branch, no Feishu, outside 直答话题): it waits on the page.
             self.display.shown_on_page(ctx, replacement)
         self.runtime.log(f"night auto-advance override opened old={token[:10]} new={new_token[:10]}")
         return record, replacement

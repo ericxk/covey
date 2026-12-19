@@ -8,7 +8,7 @@
  *   劈分、合拢、标签跨组挪动、切焦与临时最大化都只改位置和显隐，不换父节点、零卸载，不丢滚动位与草稿。 */
 import React, { createContext, startTransition, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { UNSAFE_LocationContext, type Location, type NavigateOptions, type NavigationType, type To } from 'react-router-dom';
-import { PaneContext, type PaneContextValue } from '@client/src/cv/PaneContext';
+import { PaneContext, type OpenInSplitOptions, type PaneContextValue } from '@client/src/cv/PaneContext';
 import type { PaneCorner, PaneTarget } from '@client/src/cv/splitLayout';
 import { finishReplayedAnimations } from './revealAnimations';
 
@@ -73,6 +73,7 @@ export interface VisiblePaneSlot {
   onFocus?: () => void;
   navigateInPane?: (to: To | number, options?: NavigateOptions) => void;
   openInSplit?: (target: PaneTarget) => boolean;
+  openBranchInSplit?: (target: PaneTarget, options?: OpenInSplitOptions) => boolean;
 }
 
 /** 冻结挡板的比较：没放开（open=false）时一律当没变，父组件重画不往里传（纯函数，单测在 scripts/sensitivity.test.mjs） */
@@ -136,6 +137,7 @@ const Pane = React.memo(function Pane({
   const corner: PaneCorner = slot?.corner ?? 'bottom-right';
   const navigateInPane = slot?.navigateInPane;
   const openInSplit = slot?.openInSplit;
+  const openBranchInSplit = slot?.openBranchInSplit;
 
   const paneCtx = useMemo<PaneContextValue>(
     () => ({
@@ -148,8 +150,9 @@ const Pane = React.memo(function Pane({
       paneRootRef,
       navigateInPane,
       openInSplit,
+      openBranchInSplit,
     }),
-    [paneId, paneIndex, inSplit, active, focused, corner, navigateInPane, openInSplit],
+    [paneId, paneIndex, inSplit, active, focused, corner, navigateInPane, openInSplit, openBranchInSplit],
   );
 
   return (

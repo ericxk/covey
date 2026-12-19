@@ -67,7 +67,7 @@ from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import OPEN_FORMS, RUNNING
 from covey.core.store import directory_store
 from covey.core.topic_seen import read_seen, record_reads
-from covey.core.topics import label_title
+from covey.core.topics import is_branch_quiet, label_title
 
 PRIORITY = "board-priority.json"
 RESULT_AGE = 3 * 86400  # What ``read`` reaches back; a board result that ended before keep_since: on it this long.
@@ -247,10 +247,11 @@ def question_state(state, row) -> waiting.QuestionState:
     return waiting.classify_question(row)
 
 
-def pending_questions(state, chat) -> list:
+def pending_questions(state, chat, include_quiet=False) -> list:
     """``chat``'s pending questions shown, of the topics ``listed``, in the index's order."""
     return [row for _, row in directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
             if not row.get("display_pending") and listed(row.get("topic_id"), chat)
+            and (include_quiet or not is_branch_quiet(state, row.get("topic_id")))
             and not question_state(state, row).orphaned_live]
 
 
@@ -280,14 +281,15 @@ def avatar_of(state, topic_id, chat) -> str:
     return avatars.BUTLER
 
 
-def running_jobs(state, chat) -> list:
+def running_jobs(state, chat, include_quiet=False) -> list:
     """``chat``'s jobs in RUNNING of the topics ``listed``, newest first; only those records are read. The store's own
     records, not copies (core/store.py JsonDirectoryStore.query ``readonly``): the caller changes nothing in them."""
     return [record for record in select_job_records(state, None, chat_id=chat, status=frozenset(RUNNING), readonly=True)
-            if listed(record.get("topic_id"), chat)]
+            if listed(record.get("topic_id"), chat)
+            and (include_quiet or not is_branch_quiet(state, record.get("topic_id")))]
 
 
-def read(state, chat, now, keep=frozenset()) -> Read:
+def read(state, chat, now, keep=frozenset(), include_quiet=False) -> Read:
     """``chat`` now, one query of each index: ``Read``. ``keep``: topics whose older jobs are wanted too (the board
     record's ``results``: one on the board may have ended before RESULT_AGE). A job record whose indexed and carried
     fields (core/store.py) show it is none of those is not read (``may_be_read``): in a new process, a few hundred
@@ -298,10 +300,10 @@ def read(state, chat, now, keep=frozenset()) -> Read:
     cells = projects.cells(state, chat)
     # A project's cell is its lead's id (``groups``): the board record keeps results by cell, the older jobs wanted are its delegated members'.
     wanted = keep | frozenset(topic for topic, lead in cells.items() if lead in keep) if cells else keep
-    questions = pending_questions(state, chat)
+    questions = pending_questions(state, chat, include_quiet=include_quiet)
     # ``listed`` once a topic, not twice a record: it looks at the topic's topic.json (a stamp under the file cache's lock),
     # and three days of a chat's jobs are 1600 records of 300 topics.
-    shown = functools.cache(lambda topic: listed(topic, chat))
+    shown = functools.cache(lambda topic: listed(topic, chat) and (include_quiet or not is_branch_quiet(state, topic)))
     jobs = select_job_records(state, lambda record: shown(record.get("topic_id")) and (
         fresh(record, now) or record.get("topic_id") in wanted), chat_id=chat,
         narrow=lambda fields: may_be_read(fields, now, wanted, shown), readonly=True)
@@ -328,7 +330,8 @@ def read(state, chat, now, keep=frozenset()) -> Read:
             lead_attentions[lead_id] = att
     else:
         seen_map = read_seen(state)
-    return Read(questions, jobs, seen_map, times(Path(state) / PRIORITY), keep, cells, starts(state, chat),
+    return Read(questions, jobs, seen_map, times(Path(state) / PRIORITY), keep, cells,
+                starts(state, chat, include_quiet=include_quiet),
                 types.MappingProxyType(desk_entries), types.MappingProxyType(lead_attentions))
 
 
@@ -388,7 +391,7 @@ class Waits:
         return len(self.live) + len(self.stale)
 
 
-def waits(state, chat, now, off=()) -> Waits:
+def waits(state, chat, now, off=(), include_quiet=False) -> Waits:
     """等我 of ``chat`` now: the one count of what waits for the owner, which the 早晚汇总, the 看板, 手上的事, the
     butler's snapshot and the web page all take.
 
@@ -402,6 +405,8 @@ def waits(state, chat, now, off=()) -> Waits:
     found = {}
     for _, row in directory_store(Path(state) / "questions").query(chat_id=chat, status="pending"):
         topic, at = row.get("topic_id") or "", row.get("created_at")
+        if not include_quiet and is_branch_quiet(state, topic):
+            continue
         asks_owner = question_state(state, row).asks_owner
         if (asks_owner and topic not in off and isinstance(at, (int, float))
                 and at > (found[topic].since if topic in found else -1)):
@@ -409,13 +414,15 @@ def waits(state, chat, now, off=()) -> Waits:
             found[topic] = Wait(topic, "question", row, float(at),
                                 # One shown on the page alone has no card (core/waiting.py WEB_ONLY).
                                 str(row["mirror_message_id"] if row.get("mirror_message_id") else row.get("question_message_id") or ""))
-    for topic, wait in starts(state, chat).items():
+    for topic, wait in starts(state, chat, include_quiet=include_quiet).items():
         if topic not in found and topic not in off:
             found[topic] = wait
     waiting_topics: set[str] = set()
     for record in select_job_records(state, None, chat_id=chat, status=frozenset({"waiting_user"}), readonly=True):
         topic = str(record.get("topic_id") or "")
         if topic and topic not in found and topic not in off and not is_channel(topic):
+            if not include_quiet and is_branch_quiet(state, topic):
+                continue
             waiting_topics.add(topic)
     for topic in waiting_topics:
         # Read, not copied: a project's lead has a thousand jobs, and the one that waits is copied once it is the Wait's.
@@ -435,7 +442,7 @@ def waits(state, chat, now, off=()) -> Waits:
                  [wait for wait in rows if now - wait.since > QUESTION_AGE])
 
 
-def starts(state, chat) -> dict:
+def starts(state, chat, include_quiet=False) -> dict:
     """topic -> its Wait for 开始 (``kind`` "start") of ``chat``'s topics ``listed``: its newest job waiting for 开始
     (START), when the topic has a launch card that can still start it (``launch_card``, the Wait's ``card``); a
     topic without such a card waits for nothing the owner can act on. Index queries only: the jobs in START and the
@@ -443,7 +450,7 @@ def starts(state, chat) -> dict:
     newest = {}
     for record in select_job_records(state, None, chat_id=chat, status=frozenset({START})):
         topic = record.get("topic_id") or ""
-        if topic and listed(topic, chat):
+        if topic and listed(topic, chat) and (include_quiet or not is_branch_quiet(state, topic)):
             at = started_at(record)
             if at > (newest[topic].since if topic in newest else -1):
                 newest[topic] = Wait(topic, "start", record, at, "")
@@ -486,12 +493,14 @@ def job_number(record):
         return 0
 
 
-def topic_questions(state, chat, include_held=False) -> dict:
+def topic_questions(state, chat, include_held=False, include_quiet=False) -> dict:
     """topic_id -> its pending question records that wait for the owner (``asks``), plus held triage questions
     when ``include_held`` is True, oldest first."""
     found = {}
     rows = directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
     for _, row in sorted(rows, key=lambda item: item[1].get("created_at") or 0):
+        if not include_quiet and is_branch_quiet(state, row.get("topic_id")):
+            continue
         qstate = question_state(state, row)
         if qstate.asks_owner or (include_held and qstate.triage_held):  # As 等我 counts a question (``waits``).
             found.setdefault(row["topic_id"], []).append(row)
@@ -704,6 +713,8 @@ class Rules:
     read_top: float = 0.0
     relayed: object = None  # A job record -> whether its done conclusion went to the top level (app/butler/butler_relay.py).
     inline: object = None  # A job record -> when its conclusion was written on a top-level card, or None.
+    # Optional predicate (topic_id -> bool) allowing Feishu-quiet web branches with empty card_message_id on web workbench reads.
+    allow_web_only: object = None
 
 
 def rules(record, chat, now, seen, *, board=True, relayed=None, inline=None) -> Rules:
@@ -762,6 +773,7 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None,
         if (topic and topic not in waiting and now - wait.since <= QUESTION_AGE
                 and wait.since > (starting[topic].since if topic in starting else -1)):
             starting[topic] = wait
+    allow_web = rules.allow_web_only if callable(rules.allow_web_only) else None
     latest = {}
     for record in jobs:
         member = record.get("topic_id") or ""
@@ -769,8 +781,9 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None,
         if (member and not unrun(record)
                 and int(record.get("job_id") or 0) > int(latest.get(member, {}).get("job_id") or 0)):
             latest[member] = record
+        has_card = bool(record.get("card_message_id")) or (allow_web is not None and bool(allow_web(member)))
         if (topic and topic not in waiting and topic not in starting and record.get("status") in RUNNING
-                and record.get("card_message_id") and order(record) > order(running.get(topic, {}))):
+                and has_card and order(record) > order(running.get(topic, {}))):
             running[topic] = record
     desk_map = desk or {}
     att_map = lead_attentions if lead_attentions is not None else None
@@ -797,7 +810,12 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None,
             if manual and record.get("status") in BOARD_RESULTS:
                 result = (ended_at(record), None)
             else:
-                result = board_result(topic, record, seen, now, since=rules.since, relayed=rules.relayed,
+                check_record = (
+                    {**record, "card_message_id": "web_quiet"}
+                    if not record.get("card_message_id") and allow_web is not None and bool(allow_web(record.get("topic_id") or ""))
+                    else record
+                )
+                result = board_result(topic, check_record, seen, now, since=rules.since, relayed=rules.relayed,
                                       read_top=rules.read_top, keep_since=rules.keep_since, results=rules.results,
                                       stopped_since=rules.stopped_since, inline=rules.inline)
             if result is not None:

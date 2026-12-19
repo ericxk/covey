@@ -300,6 +300,9 @@ def area_target(state_dir, topic_id, chat=""):
     topic no request touched."""
     if not topic_id or not relays(state_dir, topic_id, chat):
         return None
+    from covey.core.topics import is_branch_quiet
+    if is_branch_quiet(state_dir, topic_id):
+        return None
     best = butler_opened.latest_for_topic(state_dir, topic_id)
     if best is None:
         # The ledger has nothing of it (cleared after 7 days): the request that opened it, from its origin.
@@ -352,6 +355,9 @@ def relay_target(state_dir, job):
     (the butler job's key)}; None for any other turn, the butler's own, or one whose butler job is not
     known."""
     topic_id, chat = str(job_field(job, "topic_id")), str(job_field(job, "chat_id"))
+    from covey.core.topics import is_branch_quiet
+    if is_branch_quiet(state_dir, topic_id):
+        return None
     if not relays(state_dir, topic_id, chat):
         return None
     message_id, job_id = _origin_job(state_dir, job)
@@ -377,6 +383,9 @@ def awaited_target(state_dir, job, outcome=""):
     so stalled member topics are never silent.
     Else a turn he asked for himself from outside the topic's thread (``asked_outside``)."""
     topic_id, chat = str(job_field(job, "topic_id")), str(job_field(job, "chat_id"))
+    from covey.core.topics import is_branch_quiet
+    if is_branch_quiet(state_dir, topic_id):
+        return None
     if not projects.enabled() or not projects.is_member_topic(state_dir, topic_id):
         return None
     return (_lead_handed(state_dir, job, topic_id, chat, outcome=outcome)

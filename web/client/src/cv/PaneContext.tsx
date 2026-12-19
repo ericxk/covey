@@ -10,6 +10,15 @@ import { useLocation, useNavigate, type Location, type NavigateOptions, type To 
 import type { PaneCorner, PaneTarget } from './splitLayout';
 import { scrollBehavior } from './scrollMotion';
 
+export interface OpenInSplitOptions {
+  /** 优先在当前窗格右侧劈出或复用到右邻居（桌面宽屏「带上下文另开话题」用） */
+  preferRight?: boolean;
+  /** 发起分屏的原窗格 id，默认按当前聚焦窗格 */
+  sourcePaneId?: string;
+  /** 同步地址栏时透传给目标路由的 history state（如摘录与来源提示） */
+  state?: unknown;
+}
+
 export interface PaneContextValue {
   /** 所在窗格分组的稳定 id（手机端与非分屏页为 'main'，桌面为 splitLayout 里的分组 id，如 'g1'） */
   paneId: string;
@@ -29,6 +38,8 @@ export interface PaneContextValue {
   navigateInPane?: (to: To | number, options?: NavigateOptions) => void;
   /** 在旁边打开（Option+点击 / ⌘K 送分屏 / 会话转管家）：返回是否真的在另一侧可见分屏中打开 */
   openInSplit?: (target: PaneTarget) => boolean;
+  /** 桌面宽屏下把支线草稿页放到右侧新窗格并排对照（窄窗/手机回落单栏） */
+  openBranchInSplit?: (target: PaneTarget, options?: OpenInSplitOptions) => boolean;
 }
 
 const DEFAULT_REF: React.RefObject<HTMLDivElement | null> = { current: null };
@@ -134,6 +145,8 @@ export interface TopicPaneActions {
   headActionLabel: string | null;
   openDrawer: () => void;
   onBranchTopic?: () => void;
+  onBranchMerge?: () => void;
+  onBranchDiscard?: () => void;
   onInvite?: () => void;
   runHeadAction: (() => void) | null;
   noteOpen?: boolean;
@@ -166,6 +179,8 @@ export function setTopicPaneActions(paneId: string, actions: TopicPaneActions | 
     && prev.headActionLabel === actions.headActionLabel
     && prev.openDrawer === actions.openDrawer
     && prev.onBranchTopic === actions.onBranchTopic
+    && prev.onBranchMerge === actions.onBranchMerge
+    && prev.onBranchDiscard === actions.onBranchDiscard
     && prev.onInvite === actions.onInvite
     && prev.runHeadAction === actions.runHeadAction
     && prev.noteOpen === actions.noteOpen

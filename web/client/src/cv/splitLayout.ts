@@ -1468,6 +1468,73 @@ export function openBesidePure(state: PaneLayoutStateV2, target: PaneTarget): Pa
   return tab ? splitTabPure(state, tab, focusedLeafOf(state).id, 'right') : state;
 }
 
+/**
+ * 桌面宽屏下点击「带上下文另开话题」专用：默认把新话题草稿页（/new?from=...）放到原话题所在窗格的右侧并排对照。
+ * - 原话题窗格右侧已有邻居窗格：把目标签移过去（或原地更新其 route）并聚焦该右窗格；
+ * - 右侧尚无邻居且总窗格未到上限（4）：在原话题窗格右侧直接劈出新窗格并打开目标签；
+ * - 已满 4 格且无右邻：退到任意相邻窗格，避免覆盖原话题；
+ * - 目标窗格达常驻签上限等极端阻断时返回原 state，由调用方退回当前窗格导航。
+ */
+export function openBranchInRightPanePure(
+  state: PaneLayoutStateV2,
+  target: PaneTarget,
+  sourceGroupId?: string,
+): PaneLayoutStateV2 {
+  const tab: WorkTab | null = targetToWorkTab(target);
+  if (!tab) return state;
+  const id: string = tabId(tab);
+  const src: PaneLeaf = (sourceGroupId ? findLeaf(state.root, sourceGroupId) : undefined) ?? focusedLeafOf(state);
+  const rightId: string | null = neighborGroupId(state.root, src.id, 'right');
+
+  const putIntoGroup = (destId: string): PaneLayoutStateV2 => {
+    const destLeaf: PaneLeaf | undefined = findLeaf(state.root, destId);
+    if (!destLeaf) return state;
+    const home: PaneLeaf | undefined = findGroupOfTab(state, id);
+    if (home && home.id === destId) {
+      return openTargetPure(state, target, { groupId: destId, preview: false }).state;
+    }
+    if (home) {
+      const moved: PaneLayoutStateV2 = moveTabPure(state, id, destId);
+      if (moved === state) return state;
+      return openTargetPure(moved, target, { groupId: destId, preview: false }).state;
+    }
+    if (!canAcceptNewTabInGroup(destLeaf, id)) return state;
+    return openTargetPure(state, target, { groupId: destId, preview: false }).state;
+  };
+
+  if (rightId) return putIntoGroup(rightId);
+
+  if (leavesOf(state.root).length < MAX_PANE_GROUPS && canSplitTo(state, tab, src.id)) {
+    const split: PaneLayoutStateV2 = splitTabPure(state, tab, src.id, 'right');
+    if (split !== state) {
+      return openTargetPure(split, target, { groupId: split.focusedGroupId, preview: false }).state;
+    }
+  }
+
+  const fallbackNeighbor: string | null = neighborGroupId(state.root, src.id, 'left')
+    ?? neighborGroupId(state.root, src.id, 'down')
+    ?? neighborGroupId(state.root, src.id, 'up');
+  if (fallbackNeighbor) return putIntoGroup(fallbackNeighbor);
+  return openTargetPure(state, target, { groupId: src.id, preview: false }).state;
+}
+
+/**
+ * 窗格内 replace 导航离开临时草稿签（如 /new 发射后落成新话题）：
+ * 在同一窗格打开新目标并顺手关掉旧草稿签，避免右窗格残留一张空的「新话题」标签。
+ */
+export function replaceTargetInGroupPure(
+  state: PaneLayoutStateV2,
+  oldTabId: string,
+  target: PaneTarget,
+  opts: OpenTabOpts = {},
+): { state: PaneLayoutStateV2; focusedExisting: boolean; blocked?: boolean } {
+  const opened = openTargetPure(state, target, opts);
+  if (opened.blocked || !oldTabId || oldTabId === paneTargetId(target)) return opened;
+  if (!findGroupOfTab(opened.state, oldTabId)) return opened;
+  const cleaned: PaneLayoutStateV2 = closeTabsPure(opened.state, [oldTabId], { force: true });
+  return { ...opened, state: cleaned };
+}
+
 /* ---------- 焦点、最大化与比例 ---------- */
 
 /** 按屏幕几何方向切焦（⌥ + 方向键）；最大化或只有一组时不动 */
@@ -2277,6 +2344,30 @@ export function openTargetBeside(target: PaneTarget): PaneLayoutStateV2 {
     return paneState;
   }
   return commit(withPendingTitle(openBesidePure(paneState, target), target), 'docs');
+}
+
+/** 桌面宽屏下「带上下文另开话题」：优先在原话题右侧分屏打开草稿页 */
+export function openBranchTargetInRightPane(target: PaneTarget, sourceGroupId?: string): PaneLayoutStateV2 {
+  const next: PaneLayoutStateV2 = openBranchInRightPanePure(paneState, target, sourceGroupId);
+  if (next === paneState) {
+    emitCapBlocked();
+    return paneState;
+  }
+  return commit(withPendingTitle(next, target), 'docs');
+}
+
+/** 窗格内 replace 导航并关闭旧的临时草稿签（如 /new 发射成新支线话题） */
+export function replaceTargetInGroup(
+  oldTabId: string,
+  target: PaneTarget,
+  opts: OpenTabOpts = {},
+): { state: PaneLayoutStateV2; focusedExisting: boolean; blocked?: boolean } {
+  const res = replaceTargetInGroupPure(paneState, oldTabId, target, opts);
+  if (res.blocked) {
+    emitCapBlocked();
+    return { state: paneState, focusedExisting: false, blocked: true };
+  }
+  return { state: commit(res.state, 'docs'), focusedExisting: res.focusedExisting };
 }
 
 /** 拖放、旁边打开这类不走路由的打开，也兑现约好的标题（新开的标签总是常驻签） */

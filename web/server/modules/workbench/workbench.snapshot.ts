@@ -66,7 +66,7 @@ import {
 } from './workbench.room-read';
 import { autoControlOf } from './workbench.shapes';
 import {
-  actionsOf, answersOf, asksOf, branchedFromOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, custodyOf, deliveryOf, deskClosedByOf, deskStateOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, inlineContextOf, leadAttentionOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
+  actionsOf, answersOf, asksOf, branchMetaOf, branchedFromOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, custodyOf, deliveryOf, deskClosedByOf, deskStateOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, inlineContextOf, leadAttentionOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, pendingBranchNotesOf, progressOf,
   projectNotesOf, progressNotesOf, questionItemsOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, sidebarOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
   workerFailoverOf,
   autonomyModeOf,
@@ -132,6 +132,9 @@ interface SnapTopicRow {
   repos?: unknown;
   /** 带上下文另开话题的来源话题（仅普通话题，有才带） */
   branched_from?: unknown;
+  /** 支线状态与原话题待注入支线背景（仅普通话题，有才带） */
+  branch?: unknown;
+  pending_branch_notes?: unknown;
   /** v61 群里的话题：所在的群、谁开的、网页能做的操作（私聊的话题三个都是 null） */
   chat?: unknown;
   started_by?: unknown;
@@ -299,6 +302,8 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   (t.data->>'title_custom') = 'true' as title_custom,
   ${repos} as repos,
   t.data->'branched_from' as branched_from,
+  t.data->'branch' as branch,
+  t.data->'pending_branch_notes' as pending_branch_notes,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
   t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'panel_refs' as panel_refs, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->'caps' as caps, t.data->'failover' as failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy,
@@ -433,6 +438,10 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     if (repos) out.repos = repos;
     const branchedFrom = branchedFromOf(r.branched_from);
     if (branchedFrom) out.branched_from = branchedFrom;
+    const branchMeta = branchMetaOf(r.branch);
+    if (branchMeta) out.branch = branchMeta;
+    const pendingBranch = pendingBranchNotesOf(r.pending_branch_notes);
+    if (pendingBranch) out.pending_branch_notes = pendingBranch;
     const chat = chatOf(r.chat);
     if (chat) out.chat = chat;
     const starter = starterOf(r.started_by);

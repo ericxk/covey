@@ -40,7 +40,7 @@ const NewTopicPage: React.FC = () => {
   const locState = (loc.state && typeof loc.state === 'object' ? loc.state : null) as BranchLocState | null;
   const savedDraft = useMemo(
     () => readBranchDraft(parsed.fromTopic, parsed.fromSeq),
-    [parsed.fromTopic, parsed.fromSeq],
+    [parsed.fromTopic, parsed.fromSeq, loc.key],
   );
   const sourceTopic: SnapshotTopic | undefined = useMemo(
     () => (parsed.fromTopic ? (snap?.topics ?? []).find((t: SnapshotTopic) => t.key === parsed.fromTopic) : undefined),
@@ -85,7 +85,7 @@ const NewTopicPage: React.FC = () => {
   const launchCatalog = useSettings().data?.data?.launch;
   const supportsProject: boolean = Boolean(launchCatalog?.supports_project);
   const supportsBranch: boolean = Boolean(launchCatalog?.supports_branch);
-  const branchUnsupported: boolean = Boolean(parsed.fromTopic && launchCatalog && !supportsBranch);
+  const branchUnsupported: boolean = Boolean(parsed.fromTopic && !supportsBranch);
   const availableContainers: SnapshotProject[] = useMemo(
     () => (snap?.projects ?? []).filter((p: SnapshotProject) => {
       if (p.status === '做完' || p.status === '已取消') return false;
@@ -219,7 +219,7 @@ const NewTopicPage: React.FC = () => {
                 </div>
               ) : (
                 <div className="lx-from-sub">
-                  AI 按需查阅原话题只读记录，不影响原话题{parsed.fromSeq ? ` · 承接第 ${parsed.fromSeq} 轮` : ''}
+                  静默支线只在网页工作台更新，不往飞书大厅发顶层卡 · AI 按需查阅原话题只读记录{parsed.fromSeq ? ` · 承接第 ${parsed.fromSeq} 轮` : ''}
                   {inheritedReposText ? ` · 参考${inheritedReposText}（只读）` : ''}
                 </div>
               )}

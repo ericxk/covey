@@ -50,7 +50,7 @@ import {
 
 const PLUGIN_READ_ACTION_SET = new Set<string>(PLUGIN_READ_ACTIONS);
 /** 结果随回执一起返回、页面要拿着数据用的按需拉取操作 */
-const RECEIPT_DATA_KINDS = new Set<OutboxKind>(['artifact_fetch', 'steps_fetch', 'note_op', 'share_doc']);
+const RECEIPT_DATA_KINDS = new Set<OutboxKind>(['artifact_fetch', 'steps_fetch', 'note_op', 'share_doc', 'branch_distill']);
 /** 已用轻提示告知用户“没有并进去、排在后面单独执行”的 op_id 去重表 */
 const apartNoticedOps = new Set<string>();
 

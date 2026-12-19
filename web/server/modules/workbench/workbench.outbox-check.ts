@@ -18,7 +18,10 @@ import {
   ARTIFACT_FETCH_MODES,
   ARTIFACT_KEY_RE,
   AUTONOMY_OVERRIDE_MODES,
+  BRANCH_DISCARD_REASON_MAX,
   BRANCH_EXCERPT_MAX,
+  BRANCH_MERGE_MODES,
+  BRANCH_MERGE_TEXT_MAX,
   BRANCH_TOPIC_KEY_RE,
   GROUP_TOPICS_MAX,
   HISTORY_SEARCH_LIMIT,
@@ -56,6 +59,10 @@ import {
   type HistorySearchPayload,
   type ArtifactFetchPayload,
   type AutonomyOverrideMode,
+  type BranchDiscardPayload,
+  type BranchDistillPayload,
+  type BranchMergeMode,
+  type BranchMergePayload,
   type ImAssistMessage,
   type ImAssistMode,
   type ImAssistPayload,
@@ -169,6 +176,79 @@ export function sayReuseImages(v: unknown): string[] {
     if (!out.includes(id)) out.push(id);
   }
   return out;
+}
+
+/** 共创支线提炼：要 topic_key（16–128 位十六进制）、不带 project_key，payload 可空或只带 job_id / seq */
+export function branchDistillShape(
+  payload: Record<string, unknown>,
+  topicKey: string,
+  projectKey: string,
+): BranchDistillPayload | { error: string } {
+  if (!topicKey || projectKey) return { error: 'branch_distill 要 topic_key、不带 project_key' };
+  if (!BRANCH_TOPIC_KEY_RE.test(topicKey)) return { error: 'branch_distill 的 topic_key 格式不对' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'job_id' && k !== 'seq');
+  if (extra.length) return { error: `branch_distill 不认识 ${extra[0]}` };
+  const out: BranchDistillPayload = {};
+  if (payload.job_id !== undefined && payload.job_id !== '') {
+    const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id)
+      ? String(payload.job_id)
+      : str(payload.job_id).trim();
+    if (!/^\d{1,12}$/u.test(job)) return { error: 'branch_distill 的 job_id 要是任务号' };
+    out.job_id = job;
+  }
+  if (payload.seq !== undefined && payload.seq !== null) {
+    if (typeof payload.seq !== 'number' || !Number.isInteger(payload.seq) || payload.seq < 1 || payload.seq > 1_000_000) {
+      return { error: 'branch_distill 的 seq 要是正整数' };
+    }
+    out.seq = payload.seq;
+  }
+  return out;
+}
+
+/** 共创支线并回：要 topic_key、不带 project_key，payload 含 text（≤4000 字）、mode（next_turn | immediate）与可选 reuse_images */
+export function branchMergeShape(
+  payload: Record<string, unknown>,
+  topicKey: string,
+  projectKey: string,
+): BranchMergePayload | { error: string } {
+  if (!topicKey || projectKey) return { error: 'branch_merge 要 topic_key、不带 project_key' };
+  if (!BRANCH_TOPIC_KEY_RE.test(topicKey)) return { error: 'branch_merge 的 topic_key 格式不对' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'text' && k !== 'mode' && k !== 'reuse_images');
+  if (extra.length) return { error: `branch_merge 不认识 ${extra[0]}` };
+  if (typeof payload.text !== 'string' || payload.text.includes('\0')) return { error: 'branch_merge 的 text 要是纯文字' };
+  const text: string = payload.text.trim();
+  if (!text) return { error: '并回结论不能为空' };
+  if ([...text].length > BRANCH_MERGE_TEXT_MAX) return { error: `并回结论最多 ${BRANCH_MERGE_TEXT_MAX} 字` };
+  const mode: string = payload.mode === undefined ? 'next_turn' : str(payload.mode).trim();
+  if (!(BRANCH_MERGE_MODES as readonly string[]).includes(mode)) {
+    return { error: 'branch_merge 的 mode 只能是 next_turn 或 immediate' };
+  }
+  let reuse: string[] = [];
+  if (payload.reuse_images !== undefined && payload.reuse_images !== null) {
+    try {
+      reuse = sayReuseImages(payload.reuse_images);
+    } catch (err) {
+      return { error: err instanceof Error ? err.message : 'reuse_images 不合法' };
+    }
+  }
+  return { text, mode: mode as BranchMergeMode, ...(reuse.length ? { reuse_images: reuse } : {}) };
+}
+
+/** 共创支线一键舍弃：要 topic_key、不带 project_key，payload 可空或带可选不采纳原因 reason（≤300 字） */
+export function branchDiscardShape(
+  payload: Record<string, unknown>,
+  topicKey: string,
+  projectKey: string,
+): BranchDiscardPayload | { error: string } {
+  if (!topicKey || projectKey) return { error: 'branch_discard 要 topic_key、不带 project_key' };
+  if (!BRANCH_TOPIC_KEY_RE.test(topicKey)) return { error: 'branch_discard 的 topic_key 格式不对' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'reason');
+  if (extra.length) return { error: `branch_discard 不认识 ${extra[0]}` };
+  if (payload.reason === undefined || payload.reason === null || payload.reason === '') return {};
+  if (typeof payload.reason !== 'string' || payload.reason.includes('\0')) return { error: '不采纳原因要是纯文字' };
+  const reason: string = payload.reason.trim();
+  if ([...reason].length > BRANCH_DISCARD_REASON_MAX) return { error: `不采纳原因最多 ${BRANCH_DISCARD_REASON_MAX} 字` };
+  return reason ? { reason } : {};
 }
 
 /** v71：导出选中的对话内容为飞书云文档：不带 project_key，payload 含 title 与 markdown（≤200 KB） */
@@ -1034,6 +1114,27 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   if (kind === 'im_assist') {
     // v93：聊天区的只读 AI 辅助；Covey 答一次、经回执 data 返回，不写记录。存进发件箱的是理过的 payload
     const shape = imAssistShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape);
+    return;
+  }
+  if (kind === 'branch_distill') {
+    const shape = branchDistillShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape);
+    return;
+  }
+  if (kind === 'branch_merge') {
+    const shape = branchMergeShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape);
+    return;
+  }
+  if (kind === 'branch_discard') {
+    const shape = branchDiscardShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     for (const k of Object.keys(payload)) delete payload[k];
     Object.assign(payload, shape);

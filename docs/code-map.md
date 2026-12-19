@@ -332,6 +332,7 @@
 | --- | --- |
 | `app/web/web_artifacts.py` | 网页按需打开一轮的产物: the page names one file of a turn's 产物 by its `key` and gets, with the operation's ack, what to … |
 | `app/web/web_autonomy.py` | The cards that went on by themselves lately, on the web page's 设置 |
+| `app/web/web_branch.py` | Web co-creation branch operations: distill conclusion, merge back to origin topic, and one-click discard |
 | `app/web/web_browser.py` | 网页签 at the Bridge: what the web page needs of the 常驻浏览器 to show a topic's page and let the owner drive it, in … |
 | `app/web/web_catalog.py` | 话题索引: one `catalog` row a topic for the page's list of every topic and its search |
 | `app/web/web_collect.py` | 网页工作台同步的收集: `Collector` reads the records of the owner's chat and makes the items (topics, turns, questions … |
@@ -449,6 +450,7 @@
 | `core/bg.py` | 长命令 (covey bg): data contract, safe file readers, process-group verification and per-topic records |
 | `core/bg_cli.py` | `covey bg`: start, list, stop and watch local 长命令 from inside a topic turn |
 | `core/board_read.py` | What the owner's private chat's topics are doing, as the records say it |
+| `core/branch_context.py` | Pending co-creation branch merge/discard notes attached to an origin topic's next turn, plus branch state … |
 | `core/browser_client.py` | Where the 常驻浏览器 lives and the client of its socket |
 | `core/browser_drive.py` | Who may drive one page of the 常驻浏览器: nobody, the topic's Harness or the owner, one at a time |
 | `core/browser_env.py` | Where the headless browser lives and how it starts, and which interpreter has Playwright (`playwright_python`) |

@@ -129,7 +129,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                 return
         # No card to say it on: the line says where the message goes as well. None in a chat no Feishu message goes to (the web
         # page's alone, a 直答话题 opened outside, data contract v106): the queued job's record says it there.
-        if not self.runtime.access.feishu_deliverable(chat):
+        from covey.app.access import topic_feishu_deliverable
+        if not topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat, getattr(ctx, "topic_id", "")):
             return
         line = queued_line(queued) if arrival else ""
         self.messenger.reply(ctx, chat, notice + (f"；{line}" if line else "") + "。", self.voice.key("queued-notice", mid),
@@ -291,11 +292,17 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             if record and queued.progress:
                 self.cards.replace_record_card(ctx, record, closed_card(
                     f"**#{queued.job_id} {note}**\n送没送到，看下面的补充卡。", f"#{queued.job_id} 已转为补充"))
-            if not self.show_steer_receipt(ctx, saved) and self.runtime.access.feishu_deliverable(chat):
+            from covey.app.access import topic_feishu_deliverable
+            if not self.show_steer_receipt(ctx, saved) and topic_feishu_deliverable(
+                getattr(self.runtime, "access", None), ctx.state_dir, chat, getattr(ctx, "topic_id", ""),
+            ):
                 self.messenger.reply(ctx, chat, note + "。", self.voice.key("queued-steer-ack", mid), voice=self.voice)
             return True
-        # Not in a chat no Feishu message goes to: the job's record (cancelled, merged into its task) says it there.
-        if not (queued.progress and self.show_steer_receipt(ctx, saved)) and self.runtime.access.feishu_deliverable(chat):
+        # Not in a chat or quiet branch no Feishu message goes to: the job's record says it there.
+        from covey.app.access import topic_feishu_deliverable
+        if not (queued.progress and self.show_steer_receipt(ctx, saved)) and topic_feishu_deliverable(
+            getattr(self.runtime, "access", None), ctx.state_dir, chat, getattr(ctx, "topic_id", ""),
+        ):
             self.messenger.reply(ctx, chat, note + "。", self.voice.key("queued-steer-ack", mid), voice=self.voice)
         return True
 
@@ -800,7 +807,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
     def _tell_handed_requeue_issue(self, ctx, chat, record, uncertain: bool = False) -> None:
         """Notify a topic thread when a cardless handed/web supplement could not be auto-requeued. Not in a chat no Feishu message
         goes to (the web page's alone, a 直答话题 opened outside, data contract v106): its record says it there."""
-        if not chat or not getattr(ctx, "reply_to_message_id", "") or not self.runtime.access.feishu_deliverable(chat):
+        from covey.app.access import topic_feishu_deliverable
+        if not chat or not getattr(ctx, "reply_to_message_id", "") or not topic_feishu_deliverable(
+            getattr(self.runtime, "access", None), ctx.state_dir, chat, getattr(ctx, "topic_id", ""),
+        ):
             return
         preview = " ".join(shown_preview(record).split())
         preview = preview[:40] + ("…" if len(preview) > 40 else "")
@@ -836,7 +846,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         """A lost supplement whose queuing raised may be a turn of its own already: never queued again (rule 6), so
         the owner hears it once under the message, as one the turn may have taken (app/butler/butler.py). Not in a chat no Feishu
         message goes to: its record says it there."""
-        if not mid or not chat or not self.runtime.access.feishu_deliverable(chat):
+        from covey.app.access import topic_feishu_deliverable
+        if not mid or not chat or not topic_feishu_deliverable(
+            getattr(self.runtime, "access", None), ctx.state_dir, chat, getattr(ctx, "topic_id", ""),
+        ):
             return
         try:
             self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), chat,
@@ -850,7 +863,11 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         before W2-B, the owner's stop, one that may have arrived: rule 6): said in a line in the topic's thread, never sent
         again by itself. A topic with no thread of its own (a project's lead) says nothing: its card lists them; nor one in a chat no
         Feishu message goes to (the web page's alone, a 直答话题 opened outside, data contract v106): its record says it there."""
-        if not traits_of(job).has_thread or not self.runtime.access.feishu_deliverable(job.chat_id):
+        from covey.app.access import topic_feishu_deliverable
+        if not traits_of(job).has_thread or not topic_feishu_deliverable(
+            getattr(self.runtime, "access", None), ctx.state_dir, job.chat_id,
+            getattr(job, "topic_id", "") or getattr(ctx, "topic_id", ""),
+        ):
             return
         preview = " ".join(shown_preview(record).split())
         preview = preview[:40] + ("…" if len(preview) > 40 else "")

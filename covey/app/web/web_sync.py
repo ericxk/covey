@@ -163,7 +163,8 @@ PACED = ("push",)  # The loops whose step times are logged by loop(); a touch lo
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "quota_account",
               "schedule_save", "schedule_remove", "sidebar_prefs")
 PATCHES = ("seen", "mark_unseen", "topic_desk", "topic_custody", "dismiss", "topic_pin", "topic_rename", "topic_move",
-           "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop", "topic_autonomy")
+           "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop", "topic_autonomy",
+           "branch_merge")
 # Metadata-only topic operations: patched from topic.json + small metadata files without rebuilding turns.
 LIGHT_TOPIC_PATCHES = frozenset({"topic_pin", "seen", "mark_unseen", "topic_desk", "topic_rename", "switch", "dismiss", "topic_autonomy"})
 # Operations on a topic's tasks that wait for the topic's answer before them to queue its new turn (``do_op``): that turn
@@ -246,6 +247,8 @@ PLUGIN_LANE_CONCURRENCY = {
     "history-search": 2,
     # A sandboxed panel's read-only calls (panel_call, data contract v110): up to a minute each, two at once, behind nothing else.
     "panel-call": 2,
+    # On-demand branch conclusion distillation: single-shot assist call, two at once, behind no chat op.
+    "branch-distill": 2,
 }
 
 
@@ -3090,7 +3093,7 @@ class WebSync:
     def is_memory_only_ledger_op(row) -> bool:
         """Whether ``row`` is an idempotent read-only op tracked in-memory for replay guards without writing inbox files."""
         kind = row.get("kind")
-        if kind in ("steps_fetch", "im_assist", "history_search"):
+        if kind in ("steps_fetch", "im_assist", "history_search", "branch_distill"):
             return True
         if kind == "note_op":
             payload = row.get("payload")
@@ -3154,6 +3157,8 @@ class WebSync:
             return "artifact-read"
         if row.get("kind") == "im_assist":
             return "im-assist"
+        if row.get("kind") == "branch_distill":
+            return "branch-distill"
         if row.get("kind") == "history_search":
             return "history-search"
         if row.get("kind") == "usage_report_dm":  # Takes up to 10 MB from the page and sends it to Feishu: behind no chat's operation.
@@ -3224,9 +3229,10 @@ class WebSync:
                                 self.patch_projects([note_key], kind)
                     finally:
                         self.bundle_local.bundle = None
-            elif kind not in ("steps_fetch", "share_doc", "artifact_fetch", "im_assist", "usage_report_dm", "history_search"):
+            elif kind not in ("steps_fetch", "share_doc", "artifact_fetch", "im_assist", "usage_report_dm", "history_search", "branch_distill"):
                 row_topic = self._butler_key(str(row["topic_key"])) if row.get("topic_key") else ""
-                touched = [row_topic] if row_topic else []
+                discarded_topic = row_topic if kind == "branch_discard" and state == "done" and row_topic else ""
+                touched = [] if discarded_topic else ([row_topic] if row_topic else [])
                 payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
                 # 切回原模型 is a settings row whose option is the topic it rebinds (app/web/web_settings.py apply_worker), sent
                 # with or without that topic_key: pushed with the ack as a switch is, or the bar stays until the next full pass.
@@ -3293,6 +3299,23 @@ class WebSync:
                             self.patch_topic(opened, kind)
                         if kind in PATCHES and state == "done" and row_topic:
                             self.patch_topic(row_topic, kind)
+                        if kind == "branch_merge" and state == "done":
+                            for extra_topic in touched:
+                                if extra_topic != row_topic:
+                                    self.patch_topic(extra_topic, kind)
+                        if discarded_topic:
+                            for extra_topic in touched:
+                                self.patch_topic(extra_topic, kind)
+                            try:
+                                self.client.request("POST", "/sync/upsert", {
+                                    "items": [],
+                                    "deleted": [{"type": "topic", "key": discarded_topic}],
+                                })
+                                with self.backlog_lock:
+                                    self.sent.pop(("topic", discarded_topic), None)
+                                    self.sent_ver.pop(("topic", discarded_topic), None)
+                            except WebError as exc:
+                                self.runtime.log(f"branch discard delete push deferred topic={discarded_topic[:12]}: {self.why(exc) or type(exc).__name__}")
                         if butler_switched:
                             owner_chat = self.runtime.access.owner_space()
                             if owner_chat:

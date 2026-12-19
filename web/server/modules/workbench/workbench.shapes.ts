@@ -9,6 +9,11 @@ import {
   ARTIFACT_TEXT_MAX_BYTES,
   AUTO_WAKE_KINDS,
   AUTONOMY_OVERRIDE_MODES,
+  BRANCH_DISCARD_REASON_MAX,
+  BRANCH_DISTILL_TEXT_MAX,
+  BRANCH_MERGE_MODES,
+  BRANCH_MERGE_TEXT_MAX,
+  BRANCH_STATES,
   BRANCH_TOPIC_KEY_RE,
   CHECKLIST_STATES,
   DESK_CLOSED_BYS,
@@ -75,7 +80,12 @@ import {
   type ShareDocResult,
   type TopicBgCommand,
   type TopicBoundSchedule,
+  type BranchDistillResult,
+  type BranchMergeMode,
+  type PendingBranchNote,
+  type TopicBranchMeta,
   type TopicBranchOrigin,
+  type TopicBranchState,
   type TopicCustody,
   type TopicRevisit,
   type TopicRevisitCheck,
@@ -785,6 +795,77 @@ export function branchedFromOf(v: unknown): TopicBranchOrigin | undefined {
   const number: number | null = typeof rawNum === 'number' && Number.isInteger(rawNum) && rawNum > 0 ? rawNum : null;
   const title: string = clip(d.title, 120);
   return { key, number, title };
+}
+
+/** 支线状态 {state, updated_at?, mode?, discard_reason?}；形状不对时返回 undefined */
+export function branchMetaOf(v: unknown): TopicBranchMeta | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const state: string = str(d.state).trim();
+  if (!(BRANCH_STATES as readonly string[]).includes(state)) return undefined;
+  const updatedAt: number | undefined = finite(d.updated_at);
+  const mode: string = str(d.mode).trim();
+  const reason: string = clip(d.discard_reason, BRANCH_DISCARD_REASON_MAX);
+  return {
+    state: state as TopicBranchState,
+    ...(updatedAt !== undefined && updatedAt > 0 ? { updated_at: updatedAt } : {}),
+    ...((BRANCH_MERGE_MODES as readonly string[]).includes(mode) ? { mode: mode as BranchMergeMode } : {}),
+    ...(reason ? { discard_reason: reason } : {}),
+  };
+}
+
+const PENDING_BRANCH_MAX = 5;
+/** 原话题待注入下一轮背景的支线结论/舍弃参考列表；形状不对或为空时返回 undefined */
+export function pendingBranchNotesOf(v: unknown): PendingBranchNote[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: PendingBranchNote[] = [];
+  for (const item of v.slice(0, PENDING_BRANCH_MAX)) {
+    if (!isObj(item)) continue;
+    const d: Record<string, unknown> = obj(item);
+    const id: string = clip(d.id, 32);
+    const kind: string = str(d.kind).trim();
+    const sourceKey: string = str(d.source_key).trim();
+    const text: string = clip(d.text, BRANCH_MERGE_TEXT_MAX);
+    if (!id || (kind !== 'merge' && kind !== 'discard_reason') || !BRANCH_TOPIC_KEY_RE.test(sourceKey) || !text) continue;
+    const rawNum: unknown = d.source_number;
+    const sourceNumber: number | null = typeof rawNum === 'number' && Number.isInteger(rawNum) && rawNum > 0 ? rawNum : null;
+    const sourceTitle: string = clip(d.source_title, 120);
+    const preview: string = clip(d.preview || text, 200);
+    const atVal: number | undefined = finite(d.at);
+    out.push({
+      id,
+      kind,
+      source_key: sourceKey,
+      source_number: sourceNumber,
+      source_title: sourceTitle,
+      preview,
+      text,
+      at: atVal !== undefined && atVal >= 0 ? atVal : 0,
+    });
+  }
+  return out.length ? out : undefined;
+}
+
+/** branch_distill 回执 data 校验：只认合法字段，确保可编辑草稿不超上限 */
+export function branchDistillResultOf(v: unknown): BranchDistillResult | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  if (typeof d.ok !== 'boolean') return undefined;
+  const text: string = clip(d.text, BRANCH_DISTILL_TEXT_MAX);
+  if (d.ok && !text) return undefined;
+  const fallbackReason: string = clip(d.fallback_reason, 200);
+  const rounds: number | undefined = finite(d.rounds);
+  const chars: number | undefined = finite(d.chars);
+  const ms: number | undefined = finite(d.ms);
+  return {
+    ok: d.ok,
+    text,
+    ...(typeof d.fallback === 'boolean' ? { fallback: d.fallback } : {}),
+    ...(fallbackReason ? { fallback_reason: fallbackReason } : {}),
+    ...(rounds !== undefined && rounds >= 0 ? { rounds: Math.floor(rounds) } : {}),
+    ...(chars !== undefined && chars >= 0 ? { chars: Math.floor(chars) } : {}),
+    ...(ms !== undefined && ms >= 0 ? { ms: Math.floor(ms) } : {}),
+  };
 }
 
 /** v43：话题用到的仓库 [{name, mode, worktree_tail?, branch?, rules_read}]；形状不对或为空时返回 undefined */

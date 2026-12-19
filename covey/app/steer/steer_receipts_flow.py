@@ -64,8 +64,12 @@ class SteerReceiptFlow:
                                                       and not record.get("merged"))
         if not lost or record.get("requeued_job_id") or requeuing(record):
             return True
-        if not self.runtime.access.feishu_deliverable(record.get("chat_id", "")):
-            return True  # A chat no Feishu message goes to (data contract v106): the delivery record says it on the page.
+        from covey.app.access import topic_feishu_deliverable
+        if not topic_feishu_deliverable(
+            getattr(self.runtime, "access", None), ctx.state_dir, record.get("chat_id", ""),
+            str(record.get("topic_id") or getattr(ctx, "topic_id", "")),
+        ):
+            return True  # Quiet branch or non-Feishu chat: the delivery record says it on the page.
         said = ("这条补充送达没有确认，不会自动重发" if status == "uncertain"
                 else f"这条补充没有送到：{stage_line(record)}")
         self.messenger.reply(ctx, record.get("chat_id", ""), f"{said}。需要的话再说一次。",

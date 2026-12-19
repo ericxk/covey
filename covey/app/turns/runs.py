@@ -1192,9 +1192,12 @@ class Runs:
         owner = lambda: self.owner_turn(ctx, job)  # noqa: E731
         lead = self.lead_turn(ctx, job)
         memory_fix = not lead and memory_turn.fix_rule(ctx, job, owner)
+        from covey.core import branch_context
+        branch_block, pending_ids = ("", []) if lead else branch_context.prompt_block(ctx.state_dir, topic)
+        job.pending_branch_ids = tuple(pending_ids)
         return turn_tail(memory_turn.tail(ctx, job, owner, lead=lead),
                          repos_turn.tail(ctx, job), note_docs_block(ctx.state_dir, topic), self.night_auto_note(ctx, job),
-                         MEMORY_FIX_RULE if memory_fix else "")
+                         MEMORY_FIX_RULE if memory_fix else "", branch_block)
 
     def _dead_subagents(self, ctx: BridgeContext, job: ReplyJob) -> dict | None:
         """What the subagents of the topic's last ended task delivered (app/turns/subagent_recovery.py), when that task failed

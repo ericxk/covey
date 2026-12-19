@@ -1372,9 +1372,9 @@ class Collector:
         False: the rules' defaults, the topics taken off still left out), so the page's 停住了 is the card's: 2026-12-03 the
         page drew every stop of three days red (a project's members its lead had stopped too) while the card said none."""
         began = time.monotonic()
-        read = board_read.read(state, chat, now, keep=pins.kept(state, chat) if pins.laid() else ())
+        read = board_read.read(state, chat, now, keep=pins.kept(state, chat) if pins.laid() else (), include_quiet=True)
         looked = pins.PinnedTopics(None, None)
-        looked.look(state, chat, now, read, board=pins.laid())
+        looked.look(state, chat, now, read, board=pins.laid(), include_quiet=True)
         unseen = unseen_keys(looked.unseen, read.cells)
         self.desk = dict(getattr(read, "desk", None) or {})
         self.seen_map = dict(getattr(read, "seen", None) or {})
@@ -1658,6 +1658,17 @@ class Collector:
         self.at = ""
         return groups, failed, kept
 
+    def _is_discarded_hidden(self, state, topic: str) -> bool:
+        """Whether ``topic`` is a discarded co-creation branch that should stay collapsed out of active views."""
+        data = self.kept_json(topic_file(state, topic), readonly=True)[0]
+        meta = data.get("branch") if isinstance(data, dict) else None
+        if not isinstance(meta, dict) or meta.get("state") != "discarded":
+            return False
+        updated = meta.get("updated_at")
+        cut_at = float(updated) if isinstance(updated, (int, float)) and not isinstance(updated, bool) else 0.0
+        fetched_at = self.fetched.get(topic)
+        return not (isinstance(fetched_at, (int, float)) and fetched_at > cut_at)
+
     def collect_hot(self, chat, now) -> list:
         """The quick look (WebSync.push_hot, every push_seconds and when this process wrote a job or a question): the topics that
         run, ask or wait for 开始 (three index queries), the ones that stopped a moment ago or the page just acted on, the butler's
@@ -1667,9 +1678,9 @@ class Collector:
         out = self.shared.alive_stuck()
         back = self.left - out  # A stuck read that came back: its topic is looked at again now.
         self.mark("indexes")
-        running = board_read.running_jobs(state, chat)
-        asking = board_read.pending_questions(state, chat)
-        starting = board_read.starts(state, chat)
+        running = board_read.running_jobs(state, chat, include_quiet=True)
+        asking = board_read.pending_questions(state, chat, include_quiet=True)
+        starting = board_read.starts(state, chat, include_quiet=True)
         records, family = self._looked_projects
         hot = {row.get("topic_id") for row in (*running, *asking) if row.get("topic_id")}
         hot |= set(starting)  # Waiting for 开始 on a launch card: 等我 as a question is.
@@ -1726,7 +1737,8 @@ class Collector:
                 touched |= prev_unseen ^ set(self.unseen)
                 if self.board is not None:
                     touched |= {t for t in set(prev_board) | set(self.board) if prev_board.get(t) != self.board.get(t)}
-        quick = [topic for topic in hot | self.hot | touched if topic not in family and topic not in out]
+        quick = [topic for topic in hot | self.hot | touched
+                 if topic not in family and topic not in out and not self._is_discarded_hidden(state, topic)]
         looked = [topic for topic in family if (topic in hot or topic in self.hot or topic in touched) and topic not in out]
         groups, _, _ = self.build_each(state, chat, [*quick, *looked], now, hot=set(quick) - touched)
         self.shared.built([topic for topic, _, mine in groups if topic in quick or mine])
@@ -1818,8 +1830,9 @@ class Collector:
                     jobs[topic] = found
             # so does one the page fetched back from the 历史话题目录 (topic_fetch, core/web_sync.py fetched).
             self.pass_left = [topic for topic, records_ in jobs.items()
-                              if topic in skip or topic in self.pinned or topic in self.fetched or topic in active_keep
-                              or self.recent(records_, now)]
+                              if (topic in skip or topic in self.pinned or topic in self.fetched or topic in active_keep
+                                  or self.recent(records_, now))
+                              and not self._is_discarded_hidden(state, topic)]
             kept = set(self.pass_left)
             last = {topic: max((epoch_seconds(record.get("updated_at")) or 0 for record in records_), default=0)
                     for topic, records_ in jobs.items()}
@@ -2168,7 +2181,10 @@ class Collector:
         else:
             self._closed_q_stamps.pop(q_key, None)
 
-        files = [history_stamp(state, topic), file_stamp(topic_file(state, topic))]
+        from covey.core import branch_context
+
+        files = [history_stamp(state, topic), file_stamp(topic_file(state, topic)),
+                 file_stamp(branch_context.pending_path(state, topic))]
         if topic == butler_topic_id(chat):
             files.extend((file_stamp(state / butler_settings.FILE), file_stamp(scheduler_failover.path(state))))
         if notes.TOPIC_KEY_RE.fullmatch(topic):
@@ -2247,7 +2263,10 @@ class Collector:
         from covey.core import project_proposals, topic_gist
         from covey.core.trace_store import trace_path
         questions = [row for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, readonly=True)]
-        files = [history_stamp(state, topic), file_stamp(topic_file(state, topic))]
+        from covey.core import branch_context
+
+        files = [history_stamp(state, topic), file_stamp(topic_file(state, topic)),
+                 file_stamp(branch_context.pending_path(state, topic))]
         if notes.TOPIC_KEY_RE.fullmatch(topic):
             files.append(file_stamp(notes.note_path(state, "topic", topic)))
         if project_proposals.enabled():
@@ -2630,6 +2649,8 @@ class Collector:
         if data.get("custom_title") and not (butler or project):
             body["title_custom"] = True  # v60: the owner named it (core/topics.py set_topic_title); ``title`` is that name.
         if kind == "topic":
+            from covey.core import branch_context
+
             body.update(autonomy_fields(state, topic, data, self.autonomy_now(state)))  # v102: its 托管 setting and 范围.
             origin = data.get("branched_from")
             origin_key = str(origin.get("key") or "").strip() if isinstance(origin, dict) else ""
@@ -2640,6 +2661,12 @@ class Collector:
                     "number": raw_num if type(raw_num) is int and raw_num > 0 else None,
                     "title": cut(origin.get("title"), 120),
                 }
+            branch_meta = branch_context.branch_meta_view(data.get("branch"))
+            if branch_meta is not None:
+                body["branch"] = branch_meta
+            pending_notes = branch_context.snapshot_pending(state, topic)
+            if pending_notes:
+                body["pending_branch_notes"] = pending_notes
             if not data.get("proxy") and desk_view is not None:
                 body["desk_state"] = desk_view.state
                 if desk_view.state == desk_state.STATE_CLOSED:
@@ -2995,7 +3022,7 @@ class Collector:
         (``looked``: app/panels/pins.py PinnedTopics, its topics taken off left out); None when it cannot be read. Its ``counts`` are
         the page's numbers (data contract v34 ``asks``) and its 停住了 the topics ``board_groups`` says it of."""
         try:
-            return owner_ledger.of(state, chat, now, looked, proposals=True).asks  # 等用户的账 (app/panels/owner_ledger.py).
+            return owner_ledger.of(state, chat, now, looked, proposals=True, include_quiet=True).asks  # 等用户的账 (app/panels/owner_ledger.py).
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
 

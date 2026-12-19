@@ -482,8 +482,11 @@ class QuestionDisplay:
         if is_external_channel(record, ctx) and not record.get("delivery_chat_id"):
             return ""
         chat, token = record.get("chat_id") or "", record.get("token") or ""
-        if not self.runtime.access.feishu_deliverable(chat):
-            return ""  # No Feishu here (the page shows the question), or a 直答话题 opened outside whose reply stays on the page.
+        from covey.app.access import topic_feishu_deliverable
+        if not topic_feishu_deliverable(
+            getattr(self.runtime, "access", None), ctx.state_dir, chat, str(record.get("topic_id") or ""),
+        ):
+            return ""  # No Feishu here (the page shows the question), or a quiet branch / outside 直答话题.
         place = placement.plan(ctx.state_dir, {"topic_id": record.get("topic_id"), "chat_id": chat})
         if (not place.row.question_copy or record.get("status") != "pending" or record.get("display_pending")):
             return ""

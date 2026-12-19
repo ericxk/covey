@@ -144,9 +144,11 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.answer_message = ""
         self.audit_file = False  # Feishu's audit refused the saved reply: it went as a file (AnswerParts.refused_as_file).
         access = getattr(runtime, "access", None)
+        from covey.app.access import topic_feishu_deliverable
         self.external_channel = is_external_channel(job, ctx)
         self.isolated_external = bool(self.external_channel and is_isolated_external(runtime, job, ctx))
-        feishu_ok = True if access is None or not hasattr(access, "feishu_deliverable") else access.feishu_deliverable(getattr(job, "chat_id", ""))
+        topic_id = getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "")
+        feishu_ok = topic_feishu_deliverable(access, getattr(ctx, "state_dir", None), getattr(job, "chat_id", ""), topic_id)
         self.web_only = (not self.external_channel) and (not feishu_ok)
 
     def deliver(self, snapshot):

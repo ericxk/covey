@@ -24,7 +24,7 @@ import {
 import { arr, asRows, clipBody, lastOfEach, missingColumn, missingTable, num, obj, str, touchesSnapshot, verOf } from './workbench.util';
 import { backfillTurnsRoomAt, turnRoomAtOf } from './workbench.room-read';
 import { backfillTopicsLatestSummary } from './workbench.snapshot';
-import { artifactFetchResultOf, imAssistResultOf, stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
+import { artifactFetchResultOf, branchDistillResultOf, imAssistResultOf, stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
 import { historySearchResultOf, INBOX_FRESH, markPicked, noteInbox } from './workbench.history-search';
 import { ON_DEMAND_KINDS_SQL } from './workbench.outbox';
 import { readRev } from './workbench.rev';
@@ -44,7 +44,7 @@ const STEPS_DATA_CLEAN_MS = 5 * 60_000;
 const READ_OUTBOX_CLEAN_MS = 5 * 60_000;
 const READ_OUTBOX_CLEAN_BATCH = 2000;
 /** 回执带的 data 要先按页面收的样子核一遍的发件：产物内容（v88）、聊天区 AI 辅助的结果（v93）和搜更早的对话的结果（v105） */
-const CHECKED_DATA_KINDS: readonly string[] = ['artifact_fetch', 'im_assist', 'history_search'];
+const CHECKED_DATA_KINDS: readonly string[] = ['artifact_fetch', 'im_assist', 'history_search', 'branch_distill'];
 /** v80：敏感插件回包（auth_* / secret_set 的 payload._data）60 秒强擦节流间隔（毫秒） */
 const PLUGIN_SENSITIVE_CLEAN_MS = 15_000;
 /** v76：删除墓碑表过期清理节流间隔（毫秒）与保留天数 */
@@ -1522,7 +1522,7 @@ export class WorkbenchSyncService {
         .filter((r: AckResult) => r.data !== undefined && r.data !== null && (r.kind === undefined || CHECKED_DATA_KINDS.includes(r.kind)))
         .map((r: AckResult) => str(r.op_id));
       const checkedKinds = new Map<string, string>(withData.length
-        ? asRows<{ op_id: string; kind: string }>(await this.db.execute(sql`select op_id, kind from outbox where kind in ('artifact_fetch', 'im_assist', 'history_search')
+        ? asRows<{ op_id: string; kind: string }>(await this.db.execute(sql`select op_id, kind from outbox where kind in ('artifact_fetch', 'im_assist', 'history_search', 'branch_distill')
             and op_id in (${sql.join(withData.map((x: string) => sql`${x}`), sql`, `)})`)).map((x: { op_id: string; kind: string }): [string, string] => [x.op_id, x.kind])
         : []);
       const prepared = results.map((r: AckResult) => {
@@ -1560,6 +1560,15 @@ export class WorkbenchSyncService {
                 this.logger.warn(`回执 ${str(r.op_id)} 的 AI 辅助结果不合约定（ok=${String(rawObj.ok).slice(0, 8)}，mode=${str(rawObj.mode).slice(0, 16)}），置为 failed`);
                 state = 'failed';
                 message = 'AI 辅助的结果格式不对，没能显示，请稍后再试';
+              }
+            } else if (bytes <= ACK_DATA_MAX_BYTES && checkedKind === 'branch_distill') {
+              const distilled = branchDistillResultOf(rawObj);
+              if (distilled) {
+                data = distilled as unknown as Record<string, unknown>;
+              } else {
+                this.logger.warn(`回执 ${str(r.op_id)} 的支线提炼结果不合约定，置为 failed`);
+                state = 'failed';
+                message = '支线提炼结果格式不对，请稍后再试';
               }
             } else if (bytes <= ACK_DATA_MAX_BYTES) {
               if (Array.isArray(rawObj.steps) && rawObj.steps.length > STEPS_FETCH_MAX_ACK) {
@@ -1728,7 +1737,7 @@ export class WorkbenchSyncService {
     try {
       await this.db.execute(sql`delete from outbox where seq in (
           select seq from outbox
-          where (((kind = 'plugin_op' and payload->>'action' in (${actions})) or kind in ('im_assist', 'history_search'))
+          where (((kind = 'plugin_op' and payload->>'action' in (${actions})) or kind in ('im_assist', 'history_search', 'branch_distill'))
               and state in ('done', 'failed')
               and payload->'_data' is null
               and acked_at < now() - interval '15 minutes'

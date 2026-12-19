@@ -459,12 +459,14 @@ def auto_answered_in(state, chat, since, until, *, off=frozenset()) -> list:
     (since, until], newest first: when it was answered, or its stamp's time for a record from before ``answered_at``. Read from
     the questions' index in memory (core/store.py): the 早晚汇总 (``auto_advanced_view``) and the page's 设置
     (app/web/web_autonomy.py) list the same cards."""
+    from covey.core.topics import is_branch_quiet
+
     found = []
     for _, record in directory_store(state / "questions").query(chat_id=chat, status="answered", readonly=True):
         if not night_auto_advance.auto_answered(record):
             continue
         topic = str(record.get("topic_id") or "")
-        if not topic or topic in off or not board_read.listed(topic, chat):
+        if not topic or topic in off or not board_read.listed(topic, chat) or is_branch_quiet(state, topic):
             continue
         raw = record.get("answered_at")  # Epoch seconds (core/store.py SETTLED_STAMPS); an ISO time in an older record.
         at = float(raw) if type(raw) in (int, float) else epoch_seconds(raw) or 0.0
@@ -672,7 +674,10 @@ class Digest:
     def revisit_view(self, ctx, chat, now):
         """到点回来看's rows on the 看板 (app/panels/revisits.py board_rows), each with its topic's link; {} without any (the switch
         off: the view is as before)."""
-        rows = revisits.board_rows(ctx.state_dir, chat, lambda at: clock_words(at, now))
+        from covey.core.topics import is_branch_quiet
+
+        rows = [row for row in revisits.board_rows(ctx.state_dir, chat, lambda at: clock_words(at, now))
+                if not is_branch_quiet(ctx.state_dir, row.get("topic"))]
         if not rows:
             return {}
         urls = self.urls(ctx, [(row["topic"], "") for row in rows])
@@ -682,7 +687,10 @@ class Digest:
 
     def bg_view(self, ctx, chat, now):
         """长命令's rows on the 看板 (app/panels/bg_commands.py list_active), each topic with its link; {} without any."""
-        grouped = bg_commands.list_active(ctx.state_dir, chat_id=chat, now=now)
+        from covey.core.topics import is_branch_quiet
+
+        grouped = {tid: views for tid, views in bg_commands.list_active(ctx.state_dir, chat_id=chat, now=now).items()
+                   if not is_branch_quiet(ctx.state_dir, tid)}
         if not grouped:
             return {}
         rows = []

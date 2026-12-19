@@ -4,14 +4,22 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  BRANCH_DISCARD_REASON_MAX,
   BRANCH_EXCERPT_MAX,
+  BRANCH_MERGE_TEXT_MAX,
   CONTRACT_VERSION,
 } from '../shared/api.interface.ts';
 import * as B from '../client/src/cv/branchContext.ts';
 import * as R from '../client/src/cv/launchRepos.ts';
+import * as S from '../client/src/cv/splitLayout.ts';
 import { buildBringBackPayload } from '../client/src/cv/shareFormat.ts';
 import { withTurnsConfig } from '../client/src/data/feedPage.ts';
-import { branchedFromOf } from '../server/modules/workbench/workbench.shapes.ts';
+import {
+  branchDistillResultOf,
+  branchedFromOf,
+  branchMetaOf,
+  pendingBranchNotesOf,
+} from '../server/modules/workbench/workbench.shapes.ts';
 import { checkOutbox } from '../server/modules/workbench/workbench.outbox-check.ts';
 
 const NEW_LAUNCH = {
@@ -253,4 +261,131 @@ test('界面文案与复审回归守卫：能力门控、等待态排队带回�
 
   const topicPageSrc = readFileSync(new URL('../client/src/cv/TopicPage.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(topicPageSrc, /m-conv-sub-from/u);
+});
+
+test('桌面右侧分屏另开支线与发射后关闭旧草稿签（openBranchInRightPanePure / replaceTargetInGroupPure）', () => {
+  const originKey = 'a1b2c3d4e5f60000';
+  const branchKey = 'b2c3d4e5f6070001';
+  const originTarget = S.parsePaneTarget(`/topics/${originKey}`);
+  const newBranchTarget = S.parsePaneTarget(`/new?from=${originKey}&seq=2`);
+  const createdBranchTarget = S.parsePaneTarget(`/topics/${branchKey}`);
+  assert.ok(originTarget && newBranchTarget && createdBranchTarget);
+
+  // 1. 单屏下打开原话题 -> 宽屏点「带上下文另开话题」在右侧劈出新窗格
+  const single = S.openTargetPure(S.createInitialPaneLayout(), originTarget, { preview: false }).state;
+  const split = S.openBranchInRightPanePure(single, newBranchTarget, single.focusedGroupId);
+  const leaves = S.leavesOf(split.root);
+  assert.equal(leaves.length, 2);
+  assert.equal(leaves[0].activeTabId, `topic:${originKey}`);
+  assert.equal(leaves[1].activeTabId, 'new:new');
+  assert.equal(split.focusedGroupId, leaves[1].id);
+  assert.equal(leaves[1].tabs.find((t) => t.type === 'new')?.route?.search, `?from=${originKey}&seq=2`);
+
+  // 2. 右侧窗格已存在时复用右窗格而不继续裂出第三栏
+  const newBranchTarget2 = S.parsePaneTarget(`/new?from=${originKey}&seq=5`);
+  assert.ok(newBranchTarget2);
+  const reused = S.openBranchInRightPanePure(split, newBranchTarget2, leaves[0].id);
+  assert.equal(S.leavesOf(reused.root).length, 2);
+  assert.equal(reused.focusedGroupId, leaves[1].id);
+  assert.equal(
+    S.leavesOf(reused.root)[1].tabs.find((t) => t.type === 'new')?.route?.search,
+    `?from=${originKey}&seq=5`,
+  );
+
+  // 3. 新话题发射完成后 replace 导航：右窗格落为新支线话题，旧 new:new 草稿签被干净关闭，左窗格原话题保留
+  const landed = S.replaceTargetInGroupPure(reused, 'new:new', createdBranchTarget, { groupId: leaves[1].id });
+  const afterLeaves = S.leavesOf(landed.state.root);
+  assert.equal(afterLeaves.length, 2);
+  assert.equal(afterLeaves[0].activeTabId, `topic:${originKey}`);
+  assert.equal(afterLeaves[1].activeTabId, `topic:${branchKey}`);
+  assert.equal(S.findGroupOfTab(landed.state, 'new:new'), undefined);
+});
+
+test('branch_distill / branch_merge / branch_discard 校验与快照字段整形', () => {
+  const tk = 'a1b2c3d4e5f60000';
+  // branch_distill
+  const dPayload = {};
+  checkOutbox('branch_distill', dPayload, { op_id: 'd1', kind: 'branch_distill', topic_key: tk, payload: dPayload });
+  assert.throws(
+    () => checkOutbox('branch_distill', { bad: 1 }, { op_id: 'd2', kind: 'branch_distill', topic_key: tk, payload: {} }),
+    /不认识/u,
+  );
+  assert.throws(
+    () => checkOutbox('branch_distill', {}, { op_id: 'd3', kind: 'branch_distill', topic_key: '', payload: {} }),
+    /topic_key/u,
+  );
+
+  // branch_merge
+  const mPayload = { text: '  结论草稿：采用方案 A  ', mode: 'next_turn' };
+  checkOutbox('branch_merge', mPayload, { op_id: 'm1', kind: 'branch_merge', topic_key: tk, payload: mPayload });
+  assert.equal(mPayload.text, '结论草稿：采用方案 A');
+  assert.equal(mPayload.mode, 'next_turn');
+  assert.throws(
+    () => checkOutbox('branch_merge', { text: '   ', mode: 'next_turn' }, { op_id: 'm2', kind: 'branch_merge', topic_key: tk, payload: {} }),
+    /不能为空/u,
+  );
+  assert.throws(
+    () => checkOutbox('branch_merge', { text: 'ok', mode: 'bad_mode' }, { op_id: 'm3', kind: 'branch_merge', topic_key: tk, payload: {} }),
+    /next_turn 或 immediate/u,
+  );
+  assert.throws(
+    () => checkOutbox('branch_merge', { text: 'x'.repeat(BRANCH_MERGE_TEXT_MAX + 1), mode: 'immediate' }, { op_id: 'm4', kind: 'branch_merge', topic_key: tk, payload: {} }),
+    /最多 4000 字/u,
+  );
+
+  // branch_discard
+  const xPayload = { reason: '  方案 B 改动过大  ' };
+  checkOutbox('branch_discard', xPayload, { op_id: 'x1', kind: 'branch_discard', topic_key: tk, payload: xPayload });
+  assert.equal(xPayload.reason, '方案 B 改动过大');
+  assert.throws(
+    () => checkOutbox('branch_discard', { reason: 'x'.repeat(BRANCH_DISCARD_REASON_MAX + 1) }, { op_id: 'x2', kind: 'branch_discard', topic_key: tk, payload: {} }),
+    /最多 300 字/u,
+  );
+
+  // shapes & withTurnsConfig hydration
+  assert.deepEqual(
+    branchMetaOf({ state: 'merged', updated_at: 1700000000, mode: 'next_turn' }),
+    { state: 'merged', updated_at: 1700000000, mode: 'next_turn' },
+  );
+  assert.equal(branchMetaOf({ state: 'invalid' }), undefined);
+
+  const notes = pendingBranchNotesOf([
+    { id: 'n1', kind: 'merge', source_key: tk, source_number: 11, source_title: '支线', preview: '摘要', text: '完整结论', at: 100 },
+  ]);
+  assert.equal(notes?.length, 1);
+  assert.equal(notes?.[0].source_number, 11);
+
+  const distilled = branchDistillResultOf({ ok: true, text: '提炼后的结论', fallback: false, rounds: 2, chars: 6, ms: 300 });
+  assert.equal(distilled?.text, '提炼后的结论');
+  assert.equal(branchDistillResultOf({ ok: true, text: '   ' }), undefined);
+
+  const hydrated = withTurnsConfig(
+    { config: undefined },
+    { branch: { state: 'exploring' }, pending_branch_notes: notes },
+  );
+  assert.deepEqual(hydrated?.branch, { state: 'exploring' });
+  assert.equal(hydrated?.pending_branch_notes?.length, 1);
+});
+
+test('T2907 遗留边界：launchOnly 支线在旧版后端缺 supports_branch 时显式阻断发送与回车', () => {
+  assert.equal(
+    B.canLaunchSubmit({ text: '排查子问题', sending: false, attachmentsReady: true, canSubmit: false }),
+    false,
+  );
+  assert.equal(
+    B.canLaunchSubmit({ text: '排查子问题', sending: false, attachmentsReady: true, canSubmit: undefined }),
+    true,
+  );
+  assert.equal(
+    B.canLaunchSubmit({ text: '   ', sending: false, attachmentsReady: true, canSubmit: true }),
+    false,
+  );
+
+  const composerSrc = readFileSync(new URL('../client/src/cv/Composer.tsx', import.meta.url), 'utf8');
+  assert.match(composerSrc, /if\s*\(canSubmit === false\)\s*return;/u);
+  assert.match(composerSrc, /canLaunchSubmit\(/u);
+
+  const newTopicSrc = readFileSync(new URL('../client/src/cv/NewTopic.tsx', import.meta.url), 'utf8');
+  assert.match(newTopicSrc, /const branchUnsupported:\s*boolean\s*=\s*Boolean\(parsed\.fromTopic && !supportsBranch\)/u);
+  assert.match(newTopicSrc, /canSubmit=\{branchUnsupported \? false : undefined\}/u);
 });

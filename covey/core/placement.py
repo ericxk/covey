@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from covey.core import agent_command, butler, desk_state, projects, turn_source, web_sync
+from covey.core import agent_command, butler, desk_state, projects, topics, turn_source, web_sync
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.jobs import job_field
 from covey.core.butler import Traits
@@ -29,6 +29,7 @@ TOP, THREAD, CARD, NONE = "top", "thread", "card", ""
 AREA, TOPICS = "area", "topics"  # The layouts.
 BUTLER_ROLE, TOPIC_ROLE, LEAD_ROLE, MEMBER_ROLE = "butler", "topic", "lead", "project_member"
 ANSWER_ROLE = "answer_only"  # A 直答话题 (core/agent_command.py): a topic by its Traits, this by its topic.json.
+BRANCH_QUIET_ROLE = "branch_quiet"  # A Feishu-quiet co-creation branch (delivery_mode == "branch_quiet").
 ROUTES = "routes"  # When an answer is its task card's body (``answer_on_card``).
 # Traits.name → role: the butler's topic is the butler whether its session runs (BUTLER) or not (BUTLER_OFF).
 ROLES = {"butler": BUTLER_ROLE, "butler_off": BUTLER_ROLE, "butler_track": BUTLER_ROLE, "butler_track_off": BUTLER_ROLE,
@@ -85,6 +86,9 @@ _TOPICS = Row(reply_top_level=False, answer=THREAD, answer_on_card=NONE, conclus
 # quiet turn of it says when it does not end well goes in its thread too (``aside``).
 _ANSWER_ONLY = Row(reply_top_level=False, answer=THREAD, answer_on_card=NONE, conclusion=NONE, stop=NONE,
                    question_copy=NONE, ask_block=False, status_card=False, quiet=True, task_card=NONE, plain=True)
+# A Feishu-quiet co-creation branch: keeps full web workbench turns/status while sending no Feishu cards, relays, or mirrors.
+_BRANCH_QUIET = Row(reply_top_level=False, answer=NONE, answer_on_card=NONE, conclusion=NONE, stop=NONE,
+                    question_copy=NONE, ask_block=False, status_card=False, quiet=True, task_card=NONE)
 TABLE = {
     (AREA, BUTLER_ROLE): Row(reply_top_level=False, answer=TOP, answer_on_card=ROUTES, conclusion=NONE,
                            stop=NONE, question_copy=TOP, ask_block=True, status_card=False, quiet=True),
@@ -148,11 +152,14 @@ def plan(state_dir, of) -> Placement:
     traits = butler.traits_of(of)
     where = layout()
     role = ROLES.get(traits.name, TOPIC_ROLE)
-    if role == TOPIC_ROLE and state_dir and agent_command.answer_only(state_dir, _topic_of(of)):
+    topic_id = _topic_of(of)
+    if role == TOPIC_ROLE and state_dir and topics.is_branch_quiet(state_dir, topic_id):
+        return Placement(traits, where, BRANCH_QUIET_ROLE, _BRANCH_QUIET)
+    if role == TOPIC_ROLE and state_dir and agent_command.answer_only(state_dir, topic_id):
         role = ANSWER_ROLE
     elif (role == TOPIC_ROLE and state_dir and projects.enabled()
-          and projects.is_member_topic(state_dir, _topic_of(of))
-          and desk_state.effective_custody(state_dir, _topic_of(of)) == desk_state.CUSTODY_DELEGATED):
+          and projects.is_member_topic(state_dir, topic_id)
+          and desk_state.effective_custody(state_dir, topic_id) == desk_state.CUSTODY_DELEGATED):
         role = MEMBER_ROLE
     return Placement(traits, where, role, TABLE[(where, role)])
 

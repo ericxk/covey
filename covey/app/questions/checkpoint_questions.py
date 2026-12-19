@@ -212,6 +212,7 @@ class CheckpointQuestions:
                     self.questions.triage.note(ctx, job, record)
                     continue
                 visible = question_dedup.drawn({**record, "display_pending": False})  # Its grey lines and extra question.
+                from covey.app.access import topic_feishu_deliverable
                 if is_isolated_external(self.runtime, job, ctx) or is_isolated_external(self.runtime, record, ctx):
                     shown = bool(self.questions.display.publish_private_external(ctx, record, visible=visible, job=job))
                     if shown:
@@ -226,7 +227,10 @@ class CheckpointQuestions:
                         reopen_after = True
                     else:
                         ok = False
-                elif not self.runtime.access.feishu_deliverable(job.chat_id):
+                elif not topic_feishu_deliverable(
+                    getattr(self.runtime, "access", None), ctx.state_dir, job.chat_id,
+                    getattr(job, "topic_id", "") or getattr(ctx, "topic_id", ""),
+                ):
                     self.questions.display.shown_on_page(ctx, record)
                     self.questions.display.commit_display(ctx, path, True)
                     reopen_after = True

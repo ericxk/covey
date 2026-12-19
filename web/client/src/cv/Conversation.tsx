@@ -1,11 +1,11 @@
 import React, { Suspense, createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
+import { usePaneContext, usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown, History, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CollabView, OutboxView, QuestionView, RoomRoleFilter, RoomScopeKind, SayFile, SnapshotProject, SnapshotResponse, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
 import { UPLOAD_MAX_FILES } from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
 import { cachedOverlaySnapshot, isRoomFetched, newOpId, openQuestionsByTopicOf, projectMapOf, SNAPSHOT_KEY, topicMapOf, useRoomTurns, useSettings, useSnapshot, useSnapshotLive, useSnapshotSelect, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
@@ -120,7 +120,7 @@ import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWind
 import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
 import { useGlobalNoteRailState } from './noteStore';
-import { paneViewOf, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
+import { paneViewOf, parsePaneTarget, usePaneLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
 import {
   clampSideComposerWidth,
   resolveSideComposerGate,
@@ -318,6 +318,8 @@ const ConversationInner: React.FC<ConversationProps & {
   snapSlice: ConvSnapSlice;
 }> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, composerLead, empty, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal, snap, snapSlice }) => {
   const desktop: boolean = useIsDesktop();
+  const wide: boolean = useIsWide();
+  const { paneId: convPaneId, openBranchInSplit: convOpenBranchInSplit } = usePaneContext();
   const qc = useQueryClient();
   const getLatestSnap = useCallback((): SnapshotResponse | undefined => {
     if (snap) return snap;
@@ -524,11 +526,19 @@ const ConversationInner: React.FC<ConversationProps & {
     topic: SnapshotTopic | undefined;
     topicKey: string;
     nav: ReturnType<typeof usePaneNavigate> | null;
+    openBranchInSplit: ReturnType<typeof usePaneContext>['openBranchInSplit'];
+    paneId: string;
+    desktop: boolean;
+    wide: boolean;
   }>({
     groups: [],
     topic: undefined,
     topicKey,
     nav: null,
+    openBranchInSplit: undefined,
+    paneId: 'main',
+    desktop: false,
+    wide: false,
   });
   const sendOutbox = useSendOutbox();
   const elCache = useRef<Map<string, React.ReactElement>>(new Map());
@@ -1315,7 +1325,7 @@ const ConversationInner: React.FC<ConversationProps & {
     };
   }, [shareKey, forwardKey, bringBackKey, groups, mode, topicWho, topicFace, room, snap, getLatestSnap, butlerKey, who, topic]);
 
-  branchRef.current = { groups, topic, topicKey, nav };
+  branchRef.current = { groups, topic, topicKey, nav, openBranchInSplit: convOpenBranchInSplit, paneId: convPaneId, desktop, wide };
   const branchEligible: boolean = mode === 'topic' && !room && canBranchFromTopic(topic, canLaunchBranch);
   const branchOrigin = mode === 'topic' && !room ? topic?.branched_from : undefined;
   const bringBackLabel: string | undefined = branchOrigin ? `带回 ${branchOriginLabel(branchOrigin)}` : undefined;
@@ -1344,14 +1354,19 @@ const ConversationInner: React.FC<ConversationProps & {
               ...(excerpt ? { excerpt } : {}),
               source: srcHint,
             });
-            void cur.nav?.(
-              buildBranchNewPath({
-                topicKey: cur.topicKey,
-                seq,
-                projectKey: cur.topic?.project_key,
-              }),
-              { state: { branchExcerpt: excerpt, branchSource: srcHint } },
-            );
+            const path: string = buildBranchNewPath({
+              topicKey: cur.topicKey,
+              seq,
+              projectKey: cur.topic?.project_key,
+            });
+            const locState = { branchExcerpt: excerpt, branchSource: srcHint };
+            if (cur.desktop && cur.wide && cur.openBranchInSplit) {
+              const target = parsePaneTarget(path);
+              if (target && cur.openBranchInSplit(target, { preferRight: true, sourcePaneId: cur.paneId, state: locState })) {
+                return;
+              }
+            }
+            void cur.nav?.(path, { state: locState });
           },
         }
       : {}),
@@ -1478,7 +1493,7 @@ const ConversationInner: React.FC<ConversationProps & {
   const prevRecentOpsRef = useRef<OutboxView[]>([]);
   const recentOps: OutboxView[] = useMemo(() => {
     const next: OutboxView[] = ownOutbox
-      .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'settings' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op' && o.kind !== 'artifact_fetch' && o.kind !== 'browser_op' && o.kind !== 'topic_fetch' && o.kind !== 'history_search')
+      .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'settings' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op' && o.kind !== 'artifact_fetch' && o.kind !== 'browser_op' && o.kind !== 'topic_fetch' && o.kind !== 'history_search' && o.kind !== 'branch_distill')
       .filter((o: OutboxView) => !(o.kind === 'answer' && o.payload?.aside !== true && o.payload?.restore !== true && o.payload?.hold_auto !== true && o.payload?.stop_auto !== true && o.payload?.override_auto !== true))
       .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
       .slice(0, 3);
@@ -2383,6 +2398,7 @@ const ConversationInner: React.FC<ConversationProps & {
       {bringBackKey && branchOrigin && shareData?.bringBackRound ? (
         <Suspense fallback={null}>
           <BringBackTopicModalLazy
+            sourceTopicKey={topicKey}
             sourceTitle={topic?.number ? `T${topic.number} ${shareData.title}`.trim() : shareData.title}
             target={branchOrigin}
             round={shareData.bringBackRound}

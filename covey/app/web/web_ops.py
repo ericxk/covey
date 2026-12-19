@@ -480,7 +480,9 @@ class Ops(GroupOps):
                        "group_upgrade": self.group_upgrade, "group_downgrade": self.group_downgrade,
                        "group_dissolve": self.group_dissolve, "sidebar_prefs": self.sidebar_prefs,
                        "topic_desk": self.topic_desk, "mark_unseen": self.mark_unseen,
-                       "topic_custody": self.topic_custody}.get(kind)
+                       "topic_custody": self.topic_custody,
+                       "branch_distill": self.branch_distill, "branch_merge": self.branch_merge,
+                       "branch_discard": self.branch_discard}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -3478,3 +3480,35 @@ class Ops(GroupOps):
         projects.update(state, pid, project_loop.reopen)
         self._note_projects(str(row.get("op_id") or ""), pid)
         return "已重新展开"
+
+    def branch_distill(self, state, chat, row, payload) -> str:
+        """On-demand distillation of a co-creation branch topic into an editable 300-600 char conclusion draft."""
+        from covey.app.web import web_branch
+
+        topic = str(row.get("topic_key") or "").strip()
+        if not topic or row.get("project_key"):
+            raise ValueError("branch_distill 要 topic_key，不带 project_key")
+        result = web_branch.distill(self.env, state, chat, topic, payload)
+        self._set_op_data(str(row.get("op_id") or ""), result)
+        return "已按最近结论整理初稿，可直接编辑" if result.get("fallback") else "已提炼支线结论"
+
+    def branch_merge(self, state, chat, row, payload) -> str:
+        """Merge an edited branch conclusion back into its origin topic (``next_turn`` or ``immediate``)."""
+        from covey.app.web import web_branch
+
+        if not row.get("topic_key") or row.get("project_key"):
+            raise ValueError("branch_merge 要 topic_key，不带 project_key")
+        receipt, touched = web_branch.merge(self, state, chat, row, payload)
+        self._note_topics(str(row.get("op_id") or ""), *touched)
+        return receipt
+
+    def branch_discard(self, state, chat, row, payload) -> str:
+        """Discard and archive a branch topic out of the main sidebar, optionally recording a rejection reason."""
+        from covey.app.web import web_branch
+
+        if not row.get("topic_key") or row.get("project_key"):
+            raise ValueError("branch_discard 要 topic_key，不带 project_key")
+        receipt, touched = web_branch.discard(self, state, chat, row, payload)
+        if touched:
+            self._note_topics(str(row.get("op_id") or ""), *touched)
+        return receipt

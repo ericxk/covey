@@ -95,8 +95,11 @@ def tick(gateway, ctx, *, now=None):
         if gateway.runtime.jobs.settling(record.get('message_id')):
             continue  # The first sender still owns this result.
         access = getattr(gateway.runtime, 'access', None)
+        from covey.app.access import topic_feishu_deliverable
         ext_channel = is_external_channel(record)
-        if access is not None and not access.feishu_deliverable(record.get('chat_id', '')) and not ext_channel:
+        if not ext_channel and not topic_feishu_deliverable(
+            access, ctx.state_dir, record.get('chat_id', ''), record.get('topic_id', ''),
+        ):
             settle_web_only(gateway, ctx, record, now=now)
             continue
         backend = record.get('backend')

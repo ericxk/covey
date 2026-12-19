@@ -76,6 +76,8 @@ class BridgeReplyJob:
     polished_reply: bool = _state(False)
     # The 实查 line shown under the reply (core/fact_check.py note), set once the turn has ended; '' for none.
     fact_note: str = _state("")
+    # Pending co-creation branch note IDs injected into this turn's tail, consumed only after done/waiting_user.
+    pending_branch_ids: tuple[str, ...] = _state(())
     recent_questions: list[str] = field(default_factory=list)
     # History as seen at enqueue time. The worker must build prompts from this
     # snapshot, not from a fresh read: with a queue backlog, re-reading would

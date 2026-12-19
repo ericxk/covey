@@ -99,19 +99,22 @@ def job_key(record) -> str:
     return str(record.get("key") or record.get("message_id") or record.get("job_id") or "")
 
 
-def of(state, chat, now, looked, *, proposals=False, off=None) -> Ledger:
+def of(state, chat, now, looked, *, proposals=False, off=None, include_quiet=False) -> Ledger:
     """The ledger of ``chat`` now from ``looked`` (app/panels/pins.py PinnedTopics after its ``look``; ``off``: the topics taken
     off the board, else the look's ``dismissed``), ``proposals`` in the owner's private chat. What every reader counts."""
     off = dict(looked.dismissed if off is None else off)
-    waits = board_read.waits(state, chat, now, off=off)
+    waits = board_read.waits(state, chat, now, off=off, include_quiet=include_quiet)
     asks = looked.asks(state, chat, waits, now, off, proposals=proposals)
-    return Ledger(waits, asks, dict(getattr(looked, "unseen", None) or {}), tuple(unshown(state, chat, now)))
+    return Ledger(waits, asks, dict(getattr(looked, "unseen", None) or {}),
+                  tuple(unshown(state, chat, now, include_quiet=include_quiet)))
 
 
-def unshown(state, chat, now) -> list:
+def unshown(state, chat, now, include_quiet=False) -> list:
     """The questions of ``chat`` whose card never went (newest first): pending, not shown (core/board_read.py ``asks`` is
     false of them) though nothing holds them back — not held for or answered by a project's lead (app/project/triage.py: a held one
     is the lead's), asked GRACE seconds ago or more and within MISSING_AGE. Index query only; never raises."""
+    from covey.core.topics import is_branch_quiet
+
     try:
         rows = directory_store(Path(state) / "questions").query(chat_id=chat, status="pending")
     except (OSError, ValueError):
@@ -119,6 +122,8 @@ def unshown(state, chat, now) -> list:
     found = []
     for _, row in rows:
         at = row.get("created_at")
+        if not include_quiet and is_branch_quiet(state, row.get("topic_id")):
+            continue
         if (not board_read.question_state(state, row).unshown_for_owner or not isinstance(at, (int, float))
                 or not GRACE <= now - at <= MISSING_AGE):
             continue

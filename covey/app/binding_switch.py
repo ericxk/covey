@@ -338,8 +338,9 @@ def consume_pending(env, state_dir, topic_id: str, chat: str = "", *, notify: bo
             sync.task_ended(topic_id)
         except Exception as exc:  # noqa: BLE001 - best-effort UI refresh
             env.runtime.log(f"pending switch web sync failed: {type(exc).__name__}")
-    # Said on the topic's thread (a lead's 专项卡); a chat no Feishu message reaches (the web page alone) has the page's word.
-    if notify and env.runtime.access.feishu_deliverable(chat_id):
+    # Said on the topic's thread (a lead's 专项卡); a chat or quiet branch no Feishu message reaches has the page's word.
+    from covey.app.access import topic_feishu_deliverable
+    if notify and topic_feishu_deliverable(getattr(env.runtime, "access", None), state_dir, chat_id, topic_id):
         lead = found.traits.role == ROLE_LEAD
         try:
             now_app = env.topics.apps.get(harness) or found.app
@@ -382,7 +383,8 @@ def lapsed(env, state, topic_id: str, chat: str, row: dict) -> None:
         who = project_words(found.project) + "：" if lead else ""
         note = (f"{who}之前安排的换配置（换成 {label}）{minutes} 分钟里一直没能生效，已作废，"
                 f"{'负责人' if lead else '话题'}还用原来的配置；要换的话请重新点「换配置」。")
-        if env.runtime.access.feishu_deliverable(chat_id):  # A chat no Feishu message reaches: the page's 换配置 shows it gone.
+        from covey.app.access import topic_feishu_deliverable
+        if topic_feishu_deliverable(getattr(env.runtime, "access", None), state, chat_id, topic_id):  # Quiet branch / no-Feishu chat: page shows it.
             found.app.messenger.reply(found.ctx, chat_id, note, found.app.key("switch-lapsed", str(row.get("op_id") or topic_id)),
                                       voice=found.app.voice)
         env.runtime.log(f"pending switch lapsed topic={topic_id[:12]} to={row.get('harness_id')}")

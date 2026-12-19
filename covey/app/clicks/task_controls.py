@@ -289,7 +289,11 @@ class TaskControls(Redelivery):
             )
             return report.ok
         access = getattr(self.runtime, "access", None)
-        if access is not None and not access.feishu_deliverable(str(record.get("chat_id") or "")):
+        from covey.app.access import topic_feishu_deliverable
+        if not topic_feishu_deliverable(
+            access, ctx.state_dir, str(record.get("chat_id") or ""),
+            str(record.get("topic_id") or getattr(ctx, "topic_id", "")),
+        ):
             return True
         self.top_stopped(ctx, record)  # A message quoted from outside the topic's thread: its OnIt never stays.
         cardless = placement.cardless(ctx.state_dir, record)
@@ -1034,8 +1038,9 @@ class TaskControls(Redelivery):
         with LOCK:
             self.runtime.jobs.register(job)  # Idle maintenance sees it before its card is sent.
         access = getattr(self.runtime, "access", None)
-        no_feishu_card = bool(is_external_channel(job, ctx)) or (
-            access is not None and not access.feishu_deliverable(chat_id)
+        from covey.app.access import topic_feishu_deliverable
+        no_feishu_card = bool(is_external_channel(job, ctx)) or not topic_feishu_deliverable(
+            access, ctx.state_dir, chat_id, getattr(job, "topic_id", "") or getattr(ctx, "topic_id", ""),
         )
         recorded = False
         try:

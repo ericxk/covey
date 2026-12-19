@@ -1413,12 +1413,14 @@ def _place(env, request, path, record, chat, token):
 
 
 def open_topic_root(env, path, record, chat, title, config, token, *, local_root="") -> bool:
-    """Allocate a topic's root message ID: send a Feishu topic card when Feishu is enabled for ``chat``,
+    """Allocate a topic's root message ID: send a Feishu topic card when Feishu is enabled for ``chat``
+    and the topic is not a Feishu-quiet branch (``delivery_mode == 'branch_quiet'``),
     otherwise assign a deterministic local root ID without calling Feishu."""
     if record.get("root_message_id"):
         return True
     access = getattr(getattr(env, "runtime", None), "access", None)
-    if access is not None and not access.feishu_deliverable(chat):
+    quiet_branch = record.get("delivery_mode") == "branch_quiet"
+    if quiet_branch or (access is not None and not access.feishu_deliverable(chat)):
         root = str(local_root or f"topic-{token}").strip()
         record.update(card_id="", root_message_id=root)
         save(path, record)
@@ -1485,6 +1487,10 @@ def bind_topic(env, app, request, path, record, args, event, config, kind="main"
                 data["repos"] = [dict(repo) for repo in plan["repos"]]
             if isinstance(record.get("branched_from"), dict) and record["branched_from"].get("key"):
                 data["branched_from"] = dict(record["branched_from"])
+            if record.get("delivery_mode") == "branch_quiet":
+                data["delivery_mode"] = "branch_quiet"
+            if isinstance(record.get("branch"), dict) and record["branch"].get("state"):
+                data["branch"] = dict(record["branch"])
             if plan["start"]:
                 data.update(model=plan["model"], effort=plan["effort"], model_settings_snapshot=True,
                             workspace_name=plan["workspace"], workdir=plan["workdir"],
@@ -1601,7 +1607,8 @@ def hand_line(env, ctx, chat, request, record, kind, owner, text, items, token):
     the request record's ``thread_message_id``: the hook under the owner's message opens the thread at it
     (app/butler/butler_reply.py hook_topics). Its key is the one the text always had, the card's that key's "-card"."""
     access = getattr(getattr(env, "runtime", None), "access", None)
-    if access is not None and not access.feishu_deliverable(chat):
+    from covey.app.access import topic_feishu_deliverable
+    if not topic_feishu_deliverable(access, env.state_dir, chat, getattr(ctx, "topic_id", "")):
         return
     from covey.app.turns.answer_cards import ask_url
 

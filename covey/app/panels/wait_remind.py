@@ -66,8 +66,11 @@ class WaitRemind:
         chat = self.runtime.access.owner_space()
         if not chat:
             return []
+        from covey.core.topics import is_branch_quiet
+
         rows = [row for _, row in directory_store(state / "questions").query(chat_id=chat, status="pending", readonly=True)]
         found = [row for row in rows if wait_remind.due(row, settings, now) and board_read.listed(row.get("topic_id"), chat)
+                 and not is_branch_quiet(state, row.get("topic_id"))
                  and board_read.question_state(state, row).asks_owner]
         if not found:
             return []

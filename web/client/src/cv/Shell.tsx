@@ -85,8 +85,10 @@ import {
   MIN_SPLIT_VIEWPORT_W,
   openBackgroundBrowserPreview,
   openBrowserTabBeside,
+  openBranchTargetInRightPane,
   openTargetBeside,
   openTargetInGroup,
+  replaceTargetInGroup,
   openWorkTabPermanent,
   paneGeometry,
   paneSlotKey,
@@ -824,6 +826,27 @@ const Shell: React.FC = () => {
     return paneViewOf(next, viewportWidth) === 'split' && next.focusedGroupId !== beforeFocusedId;
   }, [syncUrlFromSplit, viewportWidth]);
 
+  const onOpenBranchInSplit = useCallback((
+    target: PaneTarget,
+    options?: { preferRight?: boolean; sourcePaneId?: string; state?: unknown },
+  ): boolean => {
+    const beforeFocusedId: string = options?.sourcePaneId ?? getPaneLayout().focusedGroupId;
+    const wt: WorkTab | null = targetToWorkTab(target);
+    if (wt) {
+      const hint = wt.type === 'topic' ? readTopicHint(wt.key) : null;
+      openWorkTabPermanent(hint ? { ...wt, title: formatUnsyncedTabTitle(hint) } : wt);
+    }
+    const effW: number = viewportWidth > 0 ? viewportWidth : (typeof window !== 'undefined' ? window.innerWidth : 0);
+    if (effW > 0 && effW < 1024) {
+      const res = openTargetInGroup(target);
+      syncUrlFromSplit(res.state, false, options?.state);
+      return false;
+    }
+    const next: PaneLayoutStateV2 = openBranchTargetInRightPane(target, options?.sourcePaneId);
+    syncUrlFromSplit(next, false, options?.state);
+    return paneViewOf(next, effW || viewportWidth) === 'split' && next.focusedGroupId !== beforeFocusedId;
+  }, [syncUrlFromSplit, viewportWidth]);
+
   // 全局 Option/Alt + 点击任何站内工作链接直接分屏打开（侧栏、看板、问题卡上下文、对话内 T 号链接通用）
   const onShellClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>): void => {
     if (!desktop || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
@@ -875,11 +898,18 @@ const Shell: React.FC = () => {
       const samePaneTarget: boolean = paneTargetId(target) === paneTargetId(pane.target);
       if (wt && !(samePaneTarget && options?.replace)) openWorkTabPermanent(wt);
       const silentUnfocused: boolean = pane.id !== paneState.focusedGroupId && Boolean(options?.replace);
-      const res = openTargetInGroup(target, {
-        groupId: pane.id,
-        flash: !silentUnfocused,
-        preserveFocus: silentUnfocused,
-      });
+      const replaceNewTab: boolean = Boolean(options?.replace) && pane.target.kind === 'new' && target.kind !== 'new';
+      const res = replaceNewTab
+        ? replaceTargetInGroup(paneTargetId(pane.target), target, {
+            groupId: pane.id,
+            flash: !silentUnfocused,
+            preserveFocus: silentUnfocused,
+          })
+        : openTargetInGroup(target, {
+            groupId: pane.id,
+            flash: !silentUnfocused,
+            preserveFocus: silentUnfocused,
+          });
       if (!silentUnfocused) {
         syncUrlFromSplit(res.state, Boolean(options?.replace), options?.state);
       }
@@ -913,6 +943,7 @@ const Shell: React.FC = () => {
             onFocus: onFocusPane,
             navigateInPane: navByGroupId.get(pane.id),
             openInSplit: onOpenInSplit,
+            openBranchInSplit: onOpenBranchInSplit,
             overlay: <SplitDropOverlay paneId={pane.id} />,
           };
         })

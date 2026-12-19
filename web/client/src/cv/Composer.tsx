@@ -27,6 +27,7 @@ import { resolveMentionTrigger } from './room';
 import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from './mention';
 import type { MentionAttrs } from './mention';
 import { isMentionListInteracting } from './mentionEnv';
+import { canLaunchSubmit } from './branchContext';
 import './composer.css';
 import { useComposerFiles } from './ComposerFiles';
 import { useComposerKeys } from './useComposerKeys';
@@ -473,7 +474,7 @@ export const Composer: React.FC<{
         contextPrefix: outsideReply.contextPrefix,
       })
     : rawPlaceholder;
-  const sendLabel: string = fresh ? '开始任务' : baseLabel;
+  const sendLabel: string = fresh && baseLabel === '发送' ? '开始任务' : baseLabel;
   const noFiles = '';
   const { drag, pick, addFiles, onPaste: onFilePaste, dropProps, chips, fileInput } = useComposerFiles({ att, noFiles });
   // 纯文本/手机模式粘贴富链接（text/html <a href>）时自动转成 [文字](链接)，不影响文件粘贴与桌面富文本模式
@@ -703,6 +704,7 @@ export const Composer: React.FC<{
     const flushed: string | undefined = liveRich ? rich.current?.flush?.() : undefined;
     const text: string = flushed ?? textNow;
     if (box && fresh) {
+      if (canSubmit === false) return;
       if (!att.ready) {
         toast.message(att.items.some((a: Attachment) => a.phase === 'failed') ? '有附件没传上，重传或删掉再发' : '附件还在传，传完再发');
         return;
@@ -743,7 +745,7 @@ export const Composer: React.FC<{
   const sendable: boolean = onSubmit
     ? !!canSubmit
     : fresh
-      ? !!text.trim() && box?.phase !== 'sending' && att.ready
+      ? canLaunchSubmit({ text, sending: box?.phase === 'sending', attachmentsReady: att.ready, canSubmit })
       : hasDraft && att.ready && !route?.blocked;
   const onKeyDown = useComposerKeys({ big, setBig, route, sendOnEnter, modQueue, modSend, submit, caret, change, fromShown, onUpArrowRecall });
   const richOnKey = (e: KeyboardEvent): boolean => {

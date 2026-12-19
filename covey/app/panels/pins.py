@@ -419,7 +419,7 @@ class PinnedTopics:
         self.read_results = {}  # The record's results as ``look`` read them: preserves concurrent ``clear_result_seen``.
         self.hidden = frozenset()  # Routine-hidden topics (delegated/ephemeral/closed) excluded from Feishu pins.
 
-    def look(self, state, chat, now, read=None, *, board=True):
+    def look(self, state, chat, now, read=None, *, board=True, include_quiet=False):
         """The board for ``chat`` now, kept for ``tick``: its rows, and the topics the record has a pin of in
         ``chat``; ``dismissed`` is then the topics taken off, ``unseen`` its results not seen yet
         (core/board_read.py unseen). ``read``: core/board_read.py read already done for ``chat`` at ``now``, used
@@ -428,6 +428,8 @@ class PinnedTopics:
         ``board_results``. The topics taken off (``dismissed``) are the record's either way: 不管了 is the owner's word on a
         topic (the page's, the butler's, a card's), not a rule of the pins, so a deployment without the board keeps it too
         (2026-12-03: with the board off nothing could take a stopped topic off the page)."""
+        from covey.core.topics import is_branch_quiet
+
         with file_cache.reading():
             record = read_object(record_path(state, chat))
             ours = record.get("chat_id") == chat
@@ -440,10 +442,12 @@ class PinnedTopics:
             table = record.get("results") if board and ours and isinstance(record.get("results"), dict) else {}
             self.read_results = {k: dict(v) for k, v in table.items() if isinstance(v, dict)}
             if read is None or read.keep != frozenset(table):
-                read = board_read.read(state, chat, now, keep=table)
+                read = board_read.read(state, chat, now, keep=table, include_quiet=include_quiet)
             questions, self.priority = read.questions, read.priority
+            allow_web = functools.partial(is_branch_quiet, state) if include_quiet else None
             rules = board_read.Rules(self.since, self.keep_since, self.stopped_since, table, top_read(read.seen, chat),
-                                     functools.partial(butler_relay.relayed, state), functools.partial(butler_relay.inline_at, state))
+                                     functools.partial(butler_relay.relayed, state), functools.partial(butler_relay.inline_at, state),
+                                     allow_web_only=allow_web)
             found = board_read.groups(questions, read.jobs, read.seen, now, rules, read.cells, read.starts,
                                       desk=read.desk, lead_attentions=read.lead_attentions)
             # 要你处理's groups (``asks``): topic by topic, and a stop counts however long before the board it ended (``since``,

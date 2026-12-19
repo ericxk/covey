@@ -1154,8 +1154,11 @@ class AppFeelTest(unittest.TestCase):
         self.assertNotIn("setCompact", page)
         self.assertNotIn("onUserScroll", page)
         self.assertNotIn('className="a-ovlead"', page)
-        # 顶部去掉“目标 + 最新结论 + 现在”大框卡，在跑长命令/到点与条件回看/最近交给这里的周期任务固定在输入框上方常驻紧凑条，无条目零占位
-        self.assertRegex(page, r'composerLead=\{!hold \? <TopicAutoWakeBar topic=\{t\} /> : undefined\}')
+        # 顶部去掉“目标 + 最新结论 + 现在”大框卡，待注入支线背景与在跑长命令/到点与条件回看/最近交给这里的周期任务固定在输入框上方常驻紧凑条，无条目零占位
+        self.assertRegex(
+            page,
+            r'composerLead=\{\s*!hold \? \(\s*<>\s*<PendingBranchBanner notes=\{t\?\.pending_branch_notes\} />\s*<TopicAutoWakeBar topic=\{t\} />\s*</>\s*\) : undefined\s*\}',
+        )
         self.assertIn('<TopicWakeHeadChip topic={t} />', page)
         self.assertRegex(page, r'lead=\{\s*desktop && wide \? \(\s*<TopicOverview topicKey=\{key\} />')
         self.assertRegex(page, r'<TopicOverview topicKey=\{key\} mobile />\s*<MobileProgress topicKey=\{key\} />')

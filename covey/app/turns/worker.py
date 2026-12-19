@@ -295,10 +295,11 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
             return
         job.execution_started = True
     access = getattr(runtime, 'access', None)
+    from covey.app.access import topic_feishu_deliverable
     external = bool(is_external_channel(job, ctx))
     plain_route = resolve_plain_channel(runtime, job, ctx)
-    feishu_ok = (not external) and (True if access is None or not hasattr(access, 'feishu_deliverable')
-                                    else access.feishu_deliverable(job.chat_id))
+    topic_id = getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "")
+    feishu_ok = (not external) and topic_feishu_deliverable(access, getattr(ctx, "state_dir", None), job.chat_id, topic_id)
     if feishu_ok and butler_reactions.needs_begin(job):
         butler_reactions.begin(messenger, ctx.state_dir, ctx.profile, job, runtime.log)  # 排队中 off, OnIt on (多路并行).
     capabilities = backend_capabilities(getattr(harness, "backend", None), ctx)
@@ -323,6 +324,13 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
         job.fact_note = fact_check.settle(ctx, job, turn.final_text, runtime.log)
     if ended:
         project_lead.pack_settle(ctx, job, runtime.log)
+        pending_ids = getattr(job, "pending_branch_ids", ())
+        if pending_ids:
+            from covey.core import branch_context
+            try:
+                branch_context.consume_pending(ctx.state_dir, getattr(job, "topic_id", "") or ctx.topic_id, pending_ids)
+            except (OSError, ValueError) as exc:
+                runtime.log(f"pending branch context of job #{job.job_id} not settled: {type(exc).__name__}")
     if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler/butler_tracks.py).
         butler_tracks.release_pointer(ctx, job, harness, runtime, status=turn.status)
     if turn.status == "interrupted":
@@ -597,9 +605,10 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
     # answer card's and the relay's (core/metrics.py run_seconds; TurnDelivery.deliver's mark keeps this one).
     mark(job, 'execution_finished')
     access = getattr(runtime, 'access', None)
+    from covey.app.access import topic_feishu_deliverable
     external = bool(is_external_channel(job, ctx))
-    feishu_ok = (not external) and (True if access is None or not hasattr(access, 'feishu_deliverable')
-                                    else access.feishu_deliverable(job.chat_id))
+    topic_id = getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "")
+    feishu_ok = (not external) and topic_feishu_deliverable(access, getattr(ctx, "state_dir", None), job.chat_id, topic_id)
     quiet_skip = bool(getattr(turn, "quiet_skip", False))
     if not quiet_skip:
         if feishu_ok and quick_held(job) and not quick_answer(turn):

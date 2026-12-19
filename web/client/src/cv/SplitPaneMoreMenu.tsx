@@ -32,6 +32,8 @@ import {
   Rows2,
   Search,
   Share2,
+  Sparkles,
+  Trash2,
   UserPlus,
   Users,
   X,
@@ -718,6 +720,36 @@ export const SplitPaneMoreMenu: React.FC<{
                     >
                       <ArrowUpLeft className="sp-more-ic" aria-hidden="true" />
                       <span className="sp-more-tx">来自 {branchOriginLabel(topic.branched_from)}（回原话题）</span>
+                    </button>
+                  ) : null}
+                  {activeTopicActions?.onBranchMerge ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-branch-merge"
+                      onClick={() => {
+                        close();
+                        activeTopicActions.onBranchMerge?.();
+                      }}
+                    >
+                      <Sparkles className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">提炼并回原话题</span>
+                    </button>
+                  ) : null}
+                  {activeTopicActions?.onBranchDiscard ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-branch-discard"
+                      onClick={() => {
+                        close();
+                        activeTopicActions.onBranchDiscard?.();
+                      }}
+                    >
+                      <Trash2 className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">舍弃这条支线</span>
                     </button>
                   ) : null}
                   {activeTopicActions?.onBranchTopic ? (

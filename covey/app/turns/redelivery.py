@@ -134,6 +134,12 @@ class Redelivery:
         if not getattr(saved_job, "artifact_controls_attached", False) and hasattr(artifacts, "in_background"):
             artifacts.in_background(artifacts.publish_artifacts, ctx, saved_job, record, False)
 
+    def _topic_feishu_ok(self, ctx, chat_id) -> bool:
+        from covey.app.access import topic_feishu_deliverable
+        return topic_feishu_deliverable(
+            getattr(self.runtime, "access", None), getattr(ctx, "state_dir", None), chat_id, getattr(ctx, "topic_id", ""),
+        )
+
     def redeliver_verified_result(self, ctx, chat_id, record):
         set_failure(None)
         try:
@@ -152,6 +158,8 @@ class Redelivery:
                     sent = True
                 elif agent_command.web_reply(record) == agent_command.PAGE:
                     sent = True  # A page's turn on a 直答话题 opened outside: its reply is on the page, never sent to that chat.
+                elif not is_external_channel(record, delivery_ctx) and not self._topic_feishu_ok(ctx, chat_id):
+                    sent = True  # Quiet branch or Feishu-disabled chat: saved reply stays on the web workbench.
                 elif is_external_channel(record, delivery_ctx):
                     if isolated and (waiting or outcome.job_status != "done"):
                         # Isolated external sessions never send intermediate drafts, questions, or failure text back.
@@ -234,6 +242,8 @@ class Redelivery:
                     )
                     if agent_command.web_reply(current) == agent_command.PAGE:
                         sent = True  # On the page alone (redeliver_verified_result).
+                    elif not is_external_channel(current, delivery_ctx) and not self._topic_feishu_ok(ctx, chat_id):
+                        sent = True  # Quiet branch or Feishu-disabled chat: paused question stays on the web workbench.
                     elif is_external_channel(current, delivery_ctx):
                         if is_isolated_external(self.runtime, current, delivery_ctx):
                             sent = True
@@ -300,8 +310,8 @@ class Redelivery:
                 return QUESTION_STOPPED_UNSAID
             target_chat = owner_chat
             target_ctx = dataclasses.replace(delivery_ctx, reply_to_message_id="")
-        elif not self.runtime.access.feishu_deliverable(chat_id):
-            return QUESTION_STOPPED_UNSAID  # A chat no Feishu message goes to: the task's line on the page says it.
+        elif not self._topic_feishu_ok(ctx, chat_id):
+            return QUESTION_STOPPED_UNSAID  # A chat or quiet branch no Feishu message goes to: the task's line on the page says it.
         said = self.messenger.reply(target_ctx, target_chat, QUESTION_STOPPED.format(question=asked or QUESTION_UNREAD),
                                     key, voice=self.voice)
         return QUESTION_STOPPED_REPLY if said else QUESTION_STOPPED_UNSAID
@@ -345,8 +355,8 @@ class Redelivery:
                         key("redeliver", plain_text), kind="answer",
                     )
                     display_only_sent = bool(sent and visible != text)
-            elif not self.runtime.access.feishu_deliverable(chat_id):
-                sent = True  # A chat no Feishu message goes to (a deployment without Feishu): the saved reply is on the page.
+            elif not self._topic_feishu_ok(ctx, chat_id):
+                sent = True  # A chat or quiet branch no Feishu message goes to: the saved reply is on the page.
             else:
                 if self.cards.exceeds_stream_card_limit(visible):
                     sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)
@@ -360,7 +370,7 @@ class Redelivery:
             # A failed form must not leave the sole question removed from
             # the visible reply. Files always contain the canonical text. Only in Feishu, as the first send restores it: another
             # channel's chat or the page alone keeps what it got (app/turns/turn_delivery.py).
-            if not display_only_sent or not text.strip() or not self.runtime.access.feishu_deliverable(chat_id):
+            if not display_only_sent or not text.strip() or not self._topic_feishu_ok(ctx, chat_id):
                 return True
             # As the first send restores it (app/turns/turn_delivery.py deliver_questions); no task card here to paint.
             return saved_send.restore_original(delivery_ctx, saved_job, text, text, key=key("redeliver-original", text),

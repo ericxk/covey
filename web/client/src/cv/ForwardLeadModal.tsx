@@ -2,13 +2,21 @@
  * 网页工作台消息级「转给负责人」弹窗：
  * 选择任意可用专项的负责人，带上可选附言和该轮已同步的历史图片（经 reuse_images 免重传），直接发到负责人对话。
  */
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Send } from 'lucide-react';
+import { Send, Sparkles, Trash2 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { SnapshotProject, SnapshotTopic, TopicBranchOrigin } from '@shared/api.interface';
-import { newOpId, useSnapshot } from '@client/src/hooks/use-workbench';
+import {
+  BRANCH_DISCARD_REASON_MAX,
+  BRANCH_MERGE_TEXT_MAX,
+  type BranchDistillResult,
+  type BranchMergeMode,
+  type SnapshotProject,
+  type SnapshotTopic,
+  type TopicBranchOrigin,
+} from '@shared/api.interface';
+import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { branchOriginLabel } from './branchContext';
@@ -17,6 +25,7 @@ import { isRunning, isWaiting } from './lib';
 import { usePaneNavigate } from './PaneContext';
 import { sendOp } from './sendOp';
 import { buildBringBackPayload, buildForwardToLeadPayload, selectableLeadProjects, type ShareRound } from './shareFormat';
+import { canDo } from './webOps';
 import './share.css';
 
 export interface ForwardLeadModalProps {
@@ -156,20 +165,54 @@ export const ForwardLeadModal: React.FC<ForwardLeadModalProps> = ({ sourceTitle,
 };
 
 export interface BringBackTopicModalProps {
+  /** 当前支线话题 key（用于按需提炼与 branch_merge） */
+  sourceTopicKey?: string;
   sourceTitle: string;
   target: TopicBranchOrigin;
-  round: ShareRound;
+  /** 从单轮「带回」进入时传该轮；从支线页头「提炼并回」进入时可省略，打开后自动提炼草稿 */
+  round?: ShareRound | null;
+  /** 打开后是否自动调用 branch_distill 填充可编辑草稿 */
+  autoDistill?: boolean;
   onClose: () => void;
 }
 
-/** 支线话题回答尾行的「带回 Txxxx」弹窗：复用 ForwardLeadModal 骨架，经现有 say 发回原话题 */
-export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ sourceTitle, target, round, onClose }) => {
+/** 支线结论提炼与并回原话题弹窗：支持一键提炼 300–600 字可编辑草稿，并选择附入下一轮背景或立即排队续跑。 */
+export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
+  sourceTopicKey,
+  sourceTitle,
+  target,
+  round = null,
+  autoDistill = false,
+  onClose,
+}) => {
   const qc = useQueryClient();
   const paneNav = usePaneNavigate();
   const { data: snap } = useSnapshot();
-  const [note, setNote] = useState<string>('');
-  const [includeOwner, setIncludeOwner] = useState<boolean>(round.owner.length > 0 && !String(round.agent?.body || '').trim());
+  const settingsOps = useSettings().data?.data?.ops;
+  const supportsDistill: boolean = Boolean(sourceTopicKey && canDo(settingsOps, 'branch_distill'));
+  const supportsMerge: boolean = Boolean(sourceTopicKey && canDo(settingsOps, 'branch_merge'));
+
+  const [includeOwner, setIncludeOwner] = useState<boolean>(
+    Boolean(round && round.owner.length > 0 && !String(round.agent?.body || '').trim()),
+  );
+  const [mode, setMode] = useState<BranchMergeMode>(supportsMerge ? 'next_turn' : 'immediate');
   const [sending, setSending] = useState<boolean>(false);
+  const [distilling, setDistilling] = useState<boolean>(false);
+  const [distillHint, setDistillHint] = useState<string>('');
+  const [distillIsFallback, setDistillIsFallback] = useState<boolean>(false);
+
+  const initialRoundPayload = useMemo(
+    () => (round ? buildBringBackPayload([round], '', sourceTitle, includeOwner) : { text: '', reuseImages: [] as string[] }),
+    [round, sourceTitle, includeOwner],
+  );
+  const [draft, setDraft] = useState<string>(() => (round ? initialRoundPayload.text : ''));
+  const editedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (round && !editedRef.current && !distillHint) {
+      setDraft(initialRoundPayload.text);
+    }
+  }, [round, initialRoundPayload.text, distillHint]);
 
   const originTopic: SnapshotTopic | undefined = useMemo(
     () => (snap?.topics ?? []).find((item: SnapshotTopic) => item.key === target.key),
@@ -183,36 +226,97 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
   const originWaiting: boolean = Boolean(originTopic && isWaiting(originTopic));
   const originRunning: boolean = Boolean(originTopic && isRunning(originTopic));
 
-  const payload = useMemo(
-    () => buildBringBackPayload([round], note, sourceTitle, includeOwner),
-    [round, note, sourceTitle, includeOwner],
-  );
-
-  const submit = async (): Promise<void> => {
-    if (originReadOnly || sending || !payload.text.trim()) return;
-    setSending(true);
+  const runDistill = useCallback(async (): Promise<void> => {
+    if (!sourceTopicKey || !supportsDistill || distilling) return;
+    setDistilling(true);
+    setDistillHint('');
+    setDistillIsFallback(false);
     try {
       const res = await sendOp(
         {
           op_id: newOpId(),
-          kind: 'say',
-          topic_key: target.key,
-          payload: {
-            text: payload.text,
-            ...(originWaiting ? { delivery: 'queue' as const } : {}),
-            ...(payload.reuseImages.length ? { reuse_images: payload.reuseImages } : {}),
-          },
+          kind: 'branch_distill',
+          topic_key: sourceTopicKey,
+          payload: {},
         },
         qc,
       );
+      const data = res.data as BranchDistillResult | undefined;
+      if (res.phase === 'done' && data && data.ok && data.text) {
+        editedRef.current = true;
+        setDraft(data.text);
+        if (data.fallback) {
+          setDistillIsFallback(true);
+          setDistillHint(data.fallback_reason || '已按最近结论整理初稿，可直接修改');
+        } else {
+          const rCount: number = data.rounds ?? 0;
+          setDistillHint(rCount > 0 ? `已提炼 ${rCount} 轮支线对话，可直接删改` : '已提炼支线结论，可直接删改');
+        }
+      } else {
+        const msg: string = res.message || '未能提炼支线结论，可以直接手动填写';
+        setDistillIsFallback(true);
+        setDistillHint(msg);
+      }
+    } finally {
+      setDistilling(false);
+    }
+  }, [sourceTopicKey, supportsDistill, distilling, qc]);
+
+  const autoRanRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (autoDistill && supportsDistill && !autoRanRef.current) {
+      autoRanRef.current = true;
+      void runDistill();
+    }
+  }, [autoDistill, supportsDistill, runDistill]);
+
+  const trimmedDraft: string = draft.trim();
+  const draftChars: number = Array.from(trimmedDraft).length;
+  const effectiveMode: BranchMergeMode = supportsMerge ? mode : 'immediate';
+
+  const submit = async (): Promise<void> => {
+    if (originReadOnly || sending || distilling || !trimmedDraft) return;
+    setSending(true);
+    try {
+      const reuseImages: string[] = round ? initialRoundPayload.reuseImages : [];
+      const res = supportsMerge && sourceTopicKey
+        ? await sendOp(
+            {
+              op_id: newOpId(),
+              kind: 'branch_merge',
+              topic_key: sourceTopicKey,
+              payload: {
+                text: trimmedDraft,
+                mode: effectiveMode,
+                ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
+              },
+            },
+            qc,
+          )
+        : await sendOp(
+            {
+              op_id: newOpId(),
+              kind: 'say',
+              topic_key: target.key,
+              payload: {
+                text: trimmedDraft,
+                delivery: 'queue' as const,
+                ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
+              },
+            },
+            qc,
+          );
       if (res.phase === 'done') {
         const dest = `/topics/${encodeURIComponent(target.key)}`;
-        toast.success(`已带回 ${originLabel}`, {
-          action: { label: '去原话题看', onClick: () => paneNav(dest) },
-        });
+        toast.success(
+          effectiveMode === 'next_turn'
+            ? `已附入 ${originLabel} 下一轮背景`
+            : `已发给 ${originLabel} 继续`,
+          { action: { label: '去原话题看', onClick: () => paneNav(dest) } },
+        );
         onClose();
       } else {
-        toast.error(res.message || '带回失败，请稍后重试');
+        toast.error(res.message || '并回原话题没成功，请稍后重试');
       }
     } finally {
       setSending(false);
@@ -220,27 +324,41 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
   };
 
   const originSub: string = originMissing
-    ? '原话题不在最近列表中（可能已归档或删除），请先打开原话题确认状态后再带回'
+    ? '原话题不在当前列表中（可能已归档），请先打开原话题确认状态后再并回'
     : originRetired
-      ? '原话题已停用只读，不能直接带回'
+      ? '原话题已停用只读，不能直接并回'
       : originReadOnly
-        ? '原话题当前只读，不能发回'
+        ? '原话题当前只读，不能并回'
         : originWaiting
-          ? '原话题正在等你确认问题，带回的结论将排队在问题处理完后继续'
+          ? '原话题在等你确认问题；选“立即发给原话题继续”会自动排队等回答完再跑'
           : originRunning
-            ? '原话题正在运行，发送后将作为补充说明送入当前轮'
-            : '发送后将作为原话题的下一条消息继续';
+            ? '原话题正在运行；选“附入下一轮背景”不打断它，选“立即继续”会排在当前轮后'
+            : '原话题当前空闲，两种并回方式都可用';
+
+  const immediateDesc: string = originWaiting
+    ? '原话题正在等你确认问题，发送后会自动排在问题处理完再继续'
+    : originRunning
+      ? '原话题正在运行，发送后会自动排在当前轮次之后继续'
+      : '发送后立即让原话题开启新一轮继续推进';
+
+  const submitLabel: string = sending
+    ? '并回中…'
+    : effectiveMode === 'next_turn'
+      ? `附入 ${originLabel} 下一轮背景`
+      : originWaiting || originRunning
+        ? `排队发给 ${originLabel} 继续`
+        : `立即发给 ${originLabel} 继续`;
 
   return (
     <>
       <RouteCloseGuard open onClose={onClose} />
       <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
         <DialogContent
-          title={`把结论带回 ${originLabel}`}
+          title={`把结论并回 ${originLabel}`}
           size="md"
           noPadding
           className="shm-card shm-card-bui"
-          aria-label={`把结论带回 ${originLabel}`}
+          aria-label={`把结论并回 ${originLabel}`}
           data-testid="bring-back-modal"
         >
           <div className="shm-body">
@@ -260,31 +378,89 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
 
             <div className="shm-field">
               <div className="shm-label">
-                <span>附言（可选）</span>
-                {round.owner.length > 0 ? (
-                  <label className="shm-pick">
-                    <input
-                      type="checkbox"
-                      checked={includeOwner}
-                      onChange={(e) => setIncludeOwner(e.target.checked)}
-                      data-testid="bring-back-include-owner"
-                    />
-                    <span>一并带上原提问</span>
-                  </label>
-                ) : null}
+                <span>结论草稿（可自由编辑）</span>
+                <div className="shm-distill-bar">
+                  {round && round.owner.length > 0 && !distillHint ? (
+                    <label className="shm-pick">
+                      <input
+                        type="checkbox"
+                        checked={includeOwner}
+                        onChange={(e) => setIncludeOwner(e.target.checked)}
+                        data-testid="bring-back-include-owner"
+                      />
+                      <span>带上原提问</span>
+                    </label>
+                  ) : null}
+                  {supportsDistill ? (
+                    <button
+                      type="button"
+                      className="shm-distill-btn"
+                      disabled={distilling || sending}
+                      onClick={() => void runDistill()}
+                      data-testid="bring-back-distill-btn"
+                    >
+                      <Sparkles size={13} aria-hidden="true" />
+                      <span>{distilling ? '提炼中…' : distillHint ? '重新提炼' : '提炼结论'}</span>
+                    </button>
+                  ) : null}
+                </div>
               </div>
               <textarea
-                className="shm-ta"
-                value={note}
-                placeholder="写一句结论交代，比如：支线已验证通过，主线按这个方案继续（可不填）"
-                onChange={(e) => setNote(e.target.value)}
-                data-testid="bring-back-note"
+                className="shm-ta shm-ta-tall"
+                value={draft}
+                maxLength={BRANCH_MERGE_TEXT_MAX}
+                placeholder={distilling ? '正在把支线探索压成 300–600 字结论草稿…' : '点右上角「提炼结论」自动生成 300–600 字初稿，或直接写下要带回原话题的结论'}
+                onChange={(e) => {
+                  editedRef.current = true;
+                  setDraft(e.target.value);
+                }}
+                data-testid="bring-back-editor"
               />
+              <div className="shm-distill-meta">
+                <span className={`shm-distill-hint${distillIsFallback ? ' is-warn' : ''}`} data-testid="bring-back-distill-hint">
+                  {distilling
+                    ? '正在跨轮次提炼支线结论…'
+                    : distillHint || (round && initialRoundPayload.reuseImages.length ? `将自动附带 ${initialRoundPayload.reuseImages.length} 张历史图片（免重传）` : '建议控制在 300–600 字，只留结论、依据与下一步')}
+                </span>
+                <span className="shm-note" data-testid="bring-back-char-count">{draftChars} / {BRANCH_MERGE_TEXT_MAX} 字</span>
+              </div>
             </div>
 
-            <p className="shm-note">
-              将带回约 {payload.text.length} 字正文{payload.reuseImages.length ? `，并自动附带 ${payload.reuseImages.length} 张历史图片（免重传）` : ''}。
-            </p>
+            {supportsMerge ? (
+              <div className="shm-field">
+                <div className="shm-label">并回方式</div>
+                <div className="shm-modes" role="radiogroup" aria-label="选择并回方式">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={effectiveMode === 'next_turn'}
+                    className={`shm-mode${effectiveMode === 'next_turn' ? ' is-on' : ''}`}
+                    onClick={() => setMode('next_turn')}
+                    data-testid="bring-back-mode-next"
+                  >
+                    <span className="shm-mode-dot" aria-hidden="true" />
+                    <span className="shm-mode-main">
+                      <span className="shm-mode-t">附入原话题下一轮背景（不立刻重跑）</span>
+                      <span className="shm-mode-s">只挂到原话题背景，等你下次在原话题发话时自动带上</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={effectiveMode === 'immediate'}
+                    className={`shm-mode${effectiveMode === 'immediate' ? ' is-on' : ''}`}
+                    onClick={() => setMode('immediate')}
+                    data-testid="bring-back-mode-immediate"
+                  >
+                    <span className="shm-mode-dot" aria-hidden="true" />
+                    <span className="shm-mode-main">
+                      <span className="shm-mode-t">立即发给原话题继续</span>
+                      <span className="shm-mode-s">{immediateDesc}</span>
+                    </span>
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="shm-foot">
@@ -305,11 +481,108 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
             <button
               type="button"
               className="shm-btn pri"
-              disabled={originReadOnly || sending || !payload.text.trim()}
+              disabled={originReadOnly || sending || distilling || !trimmedDraft}
               onClick={() => void submit()}
               data-testid="bring-back-submit"
             >
-              <Send /> {sending ? '带回中…' : originWaiting ? `排队带回 ${originLabel}` : `带回 ${originLabel}`}
+              <Send /> {submitLabel}
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+};
+
+export interface DiscardBranchModalProps {
+  sourceTopicKey: string;
+  sourceLabel: string;
+  target: TopicBranchOrigin;
+  onClose: () => void;
+  onDiscarded?: () => void;
+}
+
+/** 支线一键舍弃确认弹窗：归档收起支线不污染主线，可选顺手记一句不采纳原因给原话题参考。 */
+export const DiscardBranchModal: React.FC<DiscardBranchModalProps> = ({
+  sourceTopicKey,
+  sourceLabel,
+  target,
+  onClose,
+  onDiscarded,
+}) => {
+  const qc = useQueryClient();
+  const [reason, setReason] = useState<string>('');
+  const [sending, setSending] = useState<boolean>(false);
+  const originLabel: string = branchOriginLabel(target);
+  const reasonChars: number = Array.from(reason.trim()).length;
+
+  const confirmDiscard = async (): Promise<void> => {
+    if (sending) return;
+    setSending(true);
+    try {
+      const cleanReason: string = reason.trim();
+      const res = await sendOp(
+        {
+          op_id: newOpId(),
+          kind: 'branch_discard',
+          topic_key: sourceTopicKey,
+          payload: cleanReason ? { reason: cleanReason } : {},
+        },
+        qc,
+      );
+      if (res.phase === 'done') {
+        toast.success(cleanReason ? `已舍弃 ${sourceLabel}，不采纳原因已记入 ${originLabel} 参考` : `已舍弃并归档收起 ${sourceLabel}`);
+        onClose();
+        onDiscarded?.();
+      } else {
+        toast.error(res.message || '舍弃支线没成功，请稍后重试');
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <>
+      <RouteCloseGuard open onClose={onClose} />
+      <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+        <DialogContent
+          title={`舍弃支线 ${sourceLabel}`}
+          size="sm"
+          noPadding
+          className="shm-card shm-card-bui"
+          aria-label={`舍弃支线 ${sourceLabel}`}
+          data-testid="discard-branch-modal"
+        >
+          <div className="shm-body">
+            <p className="shm-note">
+              舍弃后这条支线会归档收起、不再占侧栏列表，也不会污染 {originLabel}；如果正在执行会先自动停掉，后续仍可在搜索里查回。
+            </p>
+            <div className="shm-field">
+              <div className="shm-label">
+                <span>顺手记一句不采纳原因给 {originLabel} 参考（可选）</span>
+                <span className="shm-note">{reasonChars} / {BRANCH_DISCARD_REASON_MAX}</span>
+              </div>
+              <textarea
+                className="shm-ta"
+                value={reason}
+                maxLength={BRANCH_DISCARD_REASON_MAX}
+                placeholder="例如：这个方向的改造成本偏高，已放弃，原话题继续按主方案推进（可留空）"
+                onChange={(e) => setReason(e.target.value)}
+                data-testid="discard-branch-reason"
+              />
+            </div>
+          </div>
+          <div className="shm-foot">
+            <button type="button" className="shm-btn" onClick={onClose}>取消</button>
+            <button
+              type="button"
+              className="shm-btn danger"
+              disabled={sending}
+              onClick={() => void confirmDiscard()}
+              data-testid="discard-branch-submit"
+            >
+              <Trash2 size={14} aria-hidden="true" /> {sending ? '处理中…' : '确认舍弃'}
             </button>
           </div>
         </DialogContent>

@@ -301,9 +301,13 @@ def finish(gateway, ctx, path):
     from covey.app.channels.plain_presenter import is_external_channel, is_isolated_external, private_owner_chat
     isolated = is_isolated_external(gateway.runtime, record, target)
     notice_chat, notice_ctx = record['chat_id'], target
+    from covey.app.access import topic_feishu_deliverable
     if isolated:  # Someone else's chat: the stop is the owner's alone, in their private chat.
         notice_chat, notice_ctx = private_owner_chat(gateway.runtime), dataclasses.replace(target, reply_to_message_id='')
-    elif not gateway.runtime.access.feishu_deliverable(notice_chat):
+    elif not topic_feishu_deliverable(
+        getattr(gateway.runtime, "access", None), ctx.state_dir, notice_chat,
+        str(record.get("topic_id") or getattr(target, "topic_id", "")),
+    ):
         notice_chat = ''
     if notice_chat:
         sent = owner.messenger.reply(notice_ctx, notice_chat, body, send_key, voice=owner.voice)
