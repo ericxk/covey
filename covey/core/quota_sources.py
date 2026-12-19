@@ -85,10 +85,6 @@ class Source:
     pooled: bool = True  # Default pooled setting for plugin probe payloads that omit it.
 
 
-def enabled(environ=None) -> bool:
-    return True
-
-
 def config_path() -> Path:
     return data_home() / CONFIG_FILE
 
@@ -273,16 +269,12 @@ def plugin_sources(environ=None, paths=None) -> tuple:
 def claude_source(environ=None):
     """The source of the pool behind Claude Code's own login (an extension's ``claude`` or a plugin's ``claude_pool``),
     None without one."""
-    if not enabled(environ):
-        return None
     return next((s for s in plugin_sources(environ)[0] if s.claude), None)
 
 
 def sources(environ=None) -> tuple:
     """(sources, problem): the extensions' (``plugin_sources``) and the configured ones; ``problem`` says why some could
     not be used ('' when all could)."""
-    if not enabled(environ):
-        return [], ""
     found, problems = plugin_sources(environ)
     ids = {s.id for s in found}
     try:

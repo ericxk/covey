@@ -470,14 +470,13 @@ class Refresher:
             self.push()
 
         try:
-            if quota_sources.enabled(environ):
-                sides = [threading.Thread(target=side, args=(read, name), name=f"quota-refresh-{name}", daemon=True)
-                         for read, name in ((sources, "sources"), (agy, "agy"))]
-                for thread in sides:
-                    thread.start()
-                end = time.monotonic() + self.limit
-                for thread in sides:
-                    thread.join(max(0.0, end - time.monotonic()))
+            sides = [threading.Thread(target=side, args=(read, name), name=f"quota-refresh-{name}", daemon=True)
+                     for read, name in ((sources, "sources"), (agy, "agy"))]
+            for thread in sides:
+                thread.start()
+            end = time.monotonic() + self.limit
+            for thread in sides:
+                thread.join(max(0.0, end - time.monotonic()))
         finally:
             try:
                 write_json(self.path, {"at": began, "done_at": self.clock()})

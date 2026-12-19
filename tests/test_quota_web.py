@@ -280,8 +280,7 @@ class RefreshTest(Base):
         clock = [NOW]
         refresher = self.refresher(clock)
         calls = []
-        with mock.patch("covey.core.quota_sources.enabled", return_value=True), \
-                mock.patch("covey.core.quota_sources.sources", return_value=([quota_sources.Source("s", "command")], "")), \
+        with mock.patch("covey.core.quota_sources.sources", return_value=([quota_sources.Source("s", "command")], "")), \
                 mock.patch("covey.core.quota_sources.refresh", lambda state, found, **kw: calls.append(("refresh", found, kw))), \
                 mock.patch("covey.backends.agy.accounts.configured", return_value=True), \
                 mock.patch("covey.backends.agy.accounts.probe_accounts", lambda *a, **kw: calls.append(("probe", a[2:], kw))), \
@@ -306,8 +305,7 @@ class RefreshTest(Base):
     def test_a_reading_still_going_is_not_begun_again_and_one_that_fails_is_logged_and_ends(self):
         clock, gate = [NOW], threading.Event()
         refresher = self.refresher(clock)
-        with mock.patch("covey.core.quota_sources.enabled", return_value=True), \
-                mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
+        with mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
                 mock.patch("covey.core.quota_sources.refresh", lambda *a, **kw: gate.wait(10) and (_ for _ in ()).throw(OSError("x"))):
             refresher.ask()
             clock[0] = NOW + 400
@@ -320,8 +318,7 @@ class RefreshTest(Base):
     def test_the_page_is_pushed_as_each_side_ends_and_once_more_when_done(self):
         clock, pushed, gate = [NOW], [], threading.Event()
         refresher = self.refresher(clock, pushed=lambda: pushed.append((self.view()["refresh"]["busy"], gate.is_set())))
-        with mock.patch("covey.core.quota_sources.enabled", return_value=True), \
-                mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
+        with mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
                 mock.patch("covey.core.quota_sources.refresh", lambda *a, **kw: None), \
                 mock.patch("covey.backends.agy.accounts.configured", return_value=True), \
                 mock.patch("covey.backends.agy.accounts.probe_accounts", lambda *a, **kw: gate.wait(10)), \
@@ -339,8 +336,7 @@ class RefreshTest(Base):
     def test_a_side_reading_past_the_limit_does_not_keep_the_page_waiting(self):
         clock, gate, pushed = [NOW], threading.Event(), []
         refresher = self.refresher(clock, limit=0.3, pushed=lambda: pushed.append(1))
-        with mock.patch("covey.core.quota_sources.enabled", return_value=True), \
-                mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
+        with mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
                 mock.patch("covey.core.quota_sources.refresh", lambda *a, **kw: gate.wait(10)):
             began = time.monotonic()
             refresher.ask()
@@ -534,8 +530,7 @@ class PageTest(WebCase):
         self.put()
         self.sync.push_quota()
         started = threading.Event()
-        with mock.patch("covey.core.quota_sources.enabled", return_value=True), \
-                mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
+        with mock.patch("covey.core.quota_sources.sources", return_value=([], "")), \
                 mock.patch("covey.core.quota_sources.refresh", lambda *a, **kw: started.wait(10)), \
                 mock.patch("covey.backends.agy.accounts.configured", return_value=False), \
                 mock.patch("covey.backends.agy.accounts.snapshots", lambda *a, **kw: []):

@@ -68,7 +68,7 @@ def refine(harness, ctx, result, now=None):
     whose words said when it is back (``limit.reset_at``) says it on its card."""
     outcome = getattr(result, "outcome", None)
     if (harness not in declared(gates.QUOTA_REFINE) or outcome is None or outcome.status != "failed"
-            or outcome.error_code not in CODES or not quota_sources.enabled()):
+            or outcome.error_code not in CODES):
         return result
     now = time.time() if now is None else now
     found = None

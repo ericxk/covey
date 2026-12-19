@@ -549,7 +549,7 @@ def failure_of(record, state_dir=None) -> dict | None:
     if auto_retry.pending(record):
         kind = auto_retry.kind_of(record)
         now = failure.RETRY if failure.RETRY in actions else failure.CONTINUE
-        counted = auto_retry.KINDS[kind].counted or not auto_retry.long_ladder()
+        counted = auto_retry.KINDS[kind].counted
         at, attempt = record.get("auto_retry_at"), record.get("auto_retry_attempt")
         # A rate limit's or a server fault's: its place along the whole chain and the chain's limit (auto_retry.CHAIN_RETRIES),
         # as the title says it (core/failure.py chain_words), so the page does not count a second, shorter way.

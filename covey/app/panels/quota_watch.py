@@ -31,8 +31,6 @@ START_WAIT = 20  # Seconds after the Bridge starts before the first.
 def wanted(environ=None) -> bool:
     """Whether there is anything to read (see the module docstring): a Harness that reads its own sign-in counts whether
     or not it is signed in here (its read says; the page shows a source only once it has given a snapshot)."""
-    if not quota_sources.enabled(environ):
-        return False
     found, problem = quota_sources.sources(environ)
     return bool(found or problem or declared(gates.QUOTA_SOURCE)
                 or any(pool.configured(environ) for _, pool in account_pools.pools()))
@@ -79,8 +77,6 @@ class QuotaWatch:
     def tick(self, ctx) -> list:
         """One look: the due sources read (and the ones ``wake`` asked for) and the agy snapshots written; the source ids
         written."""
-        if not quota_sources.enabled():
-            return []
         with self.lock:
             forced, self.forced = self.forced, set()
         found, problem = account_pools.sources(self.apps)

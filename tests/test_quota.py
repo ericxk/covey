@@ -181,9 +181,6 @@ class Sources(unittest.TestCase):
         with self.plugin(fail=True):
             self.assertEqual(quota_sources.sources(), ([], "acme_ext: RuntimeError"))
             self.assertIsNone(quota_sources.claude_source())
-        with mock.patch.object(quota_sources, "enabled", return_value=False), self.plugin(good):
-            self.assertEqual(quota_sources.sources(), ([], ""))
-            self.assertIsNone(quota_sources.claude_source())
 
     def test_the_gateway_gets_the_key_in_headers_no_redirect_and_a_404_is_no_quota(self):
         source = quota_sources.Source("gateway-x", "gateway", url="https://gw.example.com/covey/quota", key="fake-key",
@@ -297,8 +294,6 @@ class Sources(unittest.TestCase):
         gateway = quota_sources.Source("gateway-acme", "gateway", url="https://gw.example.com/covey/quota", key="fake")
         with self.plugin(gateway):
             self.assertTrue(quota_watch.wanted())
-            with mock.patch.object(quota_sources, "enabled", return_value=False):
-                self.assertFalse(quota_watch.wanted())
         self.write([{"id": "vps", "kind": "command", "argv": self.script(
             f"print(json.dumps({json.dumps(snapshot(account('V1')))}))")}])
         logged = []
@@ -481,9 +476,6 @@ class GatewayFailure(unittest.TestCase):
             back = time.time() + 7200
             said = self.failed("quota_exhausted", limit={"reset_at": back})
             self.assertTrue(said.failure_detail.startswith("模型服务的额度用完了，最早 "), said.failure_detail)
-            self.assertEqual(self.failed("server_fault").outcome.error_code, "server_fault")
-        with mock.patch.object(quota_sources, "enabled", return_value=False):
-            self.keep(account("A1", "login_required"))
             self.assertEqual(self.failed("server_fault").outcome.error_code, "server_fault")
 
     def test_a_snapshot_older_than_half_a_minute_is_read_again_first(self):

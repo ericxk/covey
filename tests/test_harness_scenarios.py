@@ -1195,8 +1195,7 @@ def _app(backend, ctx):
 
 def _retries(kind):
     def offered(name, backend, ctx):
-        with mock.patch.object(auto_retry, "long_ladder", return_value=True):
-            return auto_retry.applies(_app(backend, ctx), ctx, kind)
+        return auto_retry.applies(_app(backend, ctx), ctx, kind)
     return offered
 
 

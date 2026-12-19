@@ -75,7 +75,7 @@ def register(ctx, job, turn, retry, now=None) -> bool:
         outcome = getattr(turn, "outcome", None)
         if (retry is not None or outcome is None or (outcome.status, outcome.error_code) != auto_retry.KINDS[auto_retry.QUOTA].outcome
                 or getattr(outcome, "policy_event", None) is not None or turn.verified_delivery is not None
-                or not job.topic_id or job.cancel_event.is_set() or not quota_sources.enabled()
+                or not job.topic_id or job.cancel_event.is_set()
                 or not turn_source.behavior(job).own_delivery):
             return False
         now = time.time() if now is None else now

@@ -15,7 +15,7 @@ multiply. A retry turn that made progress (``made_progress``) starts the chain's
 cut off by an old count; MAX_IDLE retries in a row at a reset with no progress stop the chain (the failure card
 stays). Whatever starts over, a chain's rate-limit and server-fault retries together stop at CHAIN_RETRIES, and none is
 planned more than CHAIN_SECONDS after the chain's first (``auto_total``, ``auto_since`` on the jobs, ``auto_retry_total``,
-``auto_retry_since`` on the record of a pending one); the card then says how many it made (``auto_retry_capped``). COVEY_AUTO_RETRY_LONG=0 gives back the old ladder (two tries, no fault kind, no reset, no jitter). The worker that delivered the failure, or the Bridge that marked the task interrupted (a
+``auto_retry_since`` on the record of a pending one); the card then says how many it made (``auto_retry_capped``). The worker that delivered the failure, or the Bridge that marked the task interrupted (a
 restart found it unfinished, or its task runner got a SIGTERM), writes the schedule into that job's
 record (``auto_retry_state`` "pending", ``auto_retry_at``, ``auto_retry_attempt``, ``auto_retry_kind``;
 none means rate-limited; ``auto_retry_reset_at``, ``auto_retry_progress``, ``auto_retry_idle``);
@@ -81,12 +81,11 @@ class Kind:
     failed_status: str  # The record's status line with no retry pending: turn_settle._settle_status's (core/result.py).
     moved: str  # How the failed task's card says its task went on.
     counted: bool = True  # Whether its status lines say "第 n/N 次" (not for a ladder a retry that made progress starts over).
-    legacy: tuple = ()  # Its delays with COVEY_AUTO_RETRY_LONG=0, () for a kind that did not exist then.
 
 
 KINDS = {
     RATE_LIMITED: Kind(("failed", "rate_limited"), gates.RATE_LIMITED, "auto_retry", (60, 180, 600, 1800, 3600, 3600),
-                       "模型服务限流", "自动重试", STATUS_MESSAGES["rate_limited"], "限流后自动重试", False, (60, 180)),
+                       "模型服务限流", "自动重试", STATUS_MESSAGES["rate_limited"], "限流后自动重试", False),
     # A 529, a 5xx or a dropped connection the Harness's own retries gave up on: gone in minutes, if at all.
     SERVER_FAULT: Kind(("failed", "server_fault"), gates.SERVER_FAULT, "auto_fault", (30, 120, 300), "模型服务临时故障",
                        "自动重试", STATUS_MESSAGES["server_fault"], "临时故障后自动重试"),
@@ -139,24 +138,18 @@ class Planned(NamedTuple):
     since: float = 0.0
 
 
-def long_ladder() -> bool:
-    """长阶梯重试、临时故障重试、按重置点重试与随机抖动默认开启。"""
-    return True
-
-
 def delays_of(kind):
     """Seconds before the first, the second, ... retry of ``kind``'s chain."""
-    spec = KINDS[kind]
-    return spec.delays if long_ladder() or not spec.legacy else spec.legacy
+    return KINDS[kind].delays
 
 
 def jitter() -> float:
-    return random.uniform(0, JITTER) if long_ladder() else 0.0
+    return random.uniform(0, JITTER)
 
 
 def chained(kind) -> bool:
     """Whether ``kind``'s retries count toward the chain's limit (CHAIN_RETRIES): a rate limit's and a server fault's."""
-    return kind in LONG_KINDS and long_ladder()
+    return kind in LONG_KINDS
 
 
 def count_words(kind, attempt, total=0):
@@ -165,8 +158,7 @@ def count_words(kind, attempt, total=0):
     from before the chain's limit has none: its own kind's count, as before); else ""."""
     if chained(kind) and total:
         return failure.chain_words(total)
-    spec = KINDS[kind]
-    return f"（第 {attempt}/{len(delays_of(kind))} 次）" if spec.counted or not long_ladder() else ""
+    return f"（第 {attempt}/{len(delays_of(kind))} 次）" if KINDS[kind].counted else ""
 
 
 def made_progress(job, now=None) -> bool:
@@ -190,8 +182,6 @@ def kind_of(record):
 
 def applies(app, ctx, kind):
     """Whether ``kind`` retries the tasks of ``app``'s Harness (in ``ctx``)."""
-    if kind in (SERVER_FAULT, QUOTA) and not long_ladder():
-        return False
     code = KINDS[kind].capability
     return not code or gates.retries(backend_capabilities(app.backend, ctx), code, ctx)
 
@@ -249,7 +239,7 @@ def plan_and_cap(harness, ctx, job, turn, now=None):
     spec = KINDS[kind]
     # This turn was itself an automatic retry (of any kind): did it get anywhere?
     retried = any(int(getattr(job, s.count, 0) or 0) for s in KINDS.values())
-    progress = kind in LONG_KINDS and long_ladder() and retried and made_progress(job, now)
+    progress = kind in LONG_KINDS and retried and made_progress(job, now)
     done = 0 if progress else int(getattr(job, spec.count, 0) or 0)
     idle = 0 if progress or not retried else int(getattr(job, IDLE, 0) or 0) + 1
     ladder = delays_of(kind)
@@ -262,7 +252,7 @@ def plan_and_cap(harness, ctx, job, turn, now=None):
     if (has_saved_reply(ctx, record) or record.get("result_retry_policy") == "native_answer_once"
             or record.get("paused_question_delivery") is not None):
         return None, 0  # 检查并继续 would redeliver or refuse it, not queue it again.
-    reset = limit_reset(turn, now) if kind in AT_RESET and long_ladder() else 0.0
+    reset = limit_reset(turn, now) if kind in AT_RESET else 0.0
     if kind == QUOTA and not reset:
         return None, 0  # A spent quota with no reset known, or one further off than MAX_RESET_WAIT: its card says when.
     if reset and idle >= MAX_IDLE:

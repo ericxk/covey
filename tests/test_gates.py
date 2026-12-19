@@ -325,8 +325,7 @@ class ReadersTest(unittest.TestCase):
     def test_a_spent_quota_is_refined_only_where_the_harness_says_so(self):
         from covey.core.result import ExecutionOutcome
         result = SimpleNamespace(outcome=ExecutionOutcome("failed", "rate_limited"), limit=None, failure_detail="")
-        with mock.patch.object(quota_failure.quota_sources, "enabled", return_value=True), \
-                mock.patch.object(quota_failure, "snapshot", return_value=None) as snapshot:
+        with mock.patch.object(quota_failure, "snapshot", return_value=None) as snapshot:
             for name in ("codex", "agy", "dsh"):
                 self.assertIs(quota_failure.refine(name, make_context(Path("/x")), result), result)
             snapshot.assert_not_called()

@@ -35,9 +35,6 @@ class ReturnTest(unittest.TestCase):
         self.ctx = SimpleNamespace(state_dir=self.state, profile="p")
         quota_return._last.clear()
         butler_settings.update(self.state, quiet_hours="off")  # Whatever the hour the suite runs at.
-        patch = mock.patch("covey.app.panels.quota_return.quota_sources.enabled", return_value=True)
-        patch.start()
-        self.addCleanup(patch.stop)
         self.addCleanup(mock.patch.stopall)
 
     def job(self, number, topic=None, backend="claude", **extra):

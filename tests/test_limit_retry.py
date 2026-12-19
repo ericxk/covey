@@ -237,16 +237,6 @@ class Planning(unittest.TestCase):
         self.assertIsNotNone(self.plan(self.job(auto_retry=3, auto_idle=2), self.turn()))
         self.assertEqual(auto_retry.chain_counts(auto_retry.schedule_fields(second), 3)[auto_retry.IDLE], 2)
 
-    def test_the_switch_off_is_the_old_ladder_with_no_fault_kind_no_reset_and_no_jitter(self):
-        with mock.patch.object(auto_retry, "long_ladder", return_value=False):
-            planned = auto_retry.plan(self.harness, self.ctx, self.job(), self.turn(limit={"reset_at": NOW + 600}), NOW)
-            self.assertEqual((planned.due_at - NOW, planned.reset_at), (60, 0.0))
-            self.assertEqual(auto_retry.plan(self.harness, self.ctx, self.job(auto_retry=1), self.turn(), NOW).due_at - NOW, 180)
-            self.assertIsNone(auto_retry.plan(self.harness, self.ctx, self.job(auto_retry=2), self.turn(), NOW))
-            self.assertIsNone(auto_retry.plan(self.harness, self.ctx, self.job(), self.turn("server_fault"), NOW))
-            self.assertEqual(auto_retry.plan(self.harness, self.ctx, self.job(auto_retry=1, **self.worked()), self.turn(), NOW).attempt, 2)
-            self.assertIn("第 2/2 次", auto_retry.status_line(NOW, 2, "rate_limited"))
-
     def test_the_status_line_says_when_it_goes_on_and_when_the_limit_resets(self):
         at = lambda value: dt.datetime.fromtimestamp(value).astimezone().strftime("%H:%M")
         self.assertEqual(auto_retry.status_line(NOW + 100, 2, "rate_limited"), f"模型服务限流，将于 {at(NOW + 100)} 自动重试")

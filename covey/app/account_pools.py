@@ -77,8 +77,6 @@ def sources(apps, environ=None) -> tuple:
     """(sources, problem) the quota watch and 刷新 read: one a Harness of ``apps`` (name -> the Bridge's app of each
     enabled Harness) that declares QUOTA_SOURCE, with the command its turns run, then core/quota_sources.py ``sources``
     (an extension's, a plugin's, quota-sources.json's) but one of the same id."""
-    if not quota_sources.enabled(environ):
-        return [], ""
     found = [_backend(name).quota_source(list(app.harness.context.backend_cmd))
              for name, app in sorted((apps or {}).items()) if name in declared(gates.QUOTA_SOURCE)]
     others, problem = quota_sources.sources(environ)

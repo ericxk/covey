@@ -327,8 +327,7 @@ class MultiSubpoolAndFailoverDecisionTests(unittest.TestCase):
             outcome=ExecutionOutcome("failed", "rate_limited", False, True, True, False, ""),
         )
         with mock.patch.object(quota_failure, "own_login", return_value=True), \
-                mock.patch.object(quota_failure, "snapshot", return_value=snap), \
-                mock.patch.object(quota_failure.quota_sources, "enabled", return_value=True):
+                mock.patch.object(quota_failure, "snapshot", return_value=snap):
             r_ok = quota_failure.refine("claude", ctx_ok, rate_res, now=now)
             self.assertEqual(r_ok.outcome.error_code, "rate_limited")  # Active opus subpool is healthy; must not mark exhausted.
             r_spent = quota_failure.refine("claude", ctx_spent, rate_res, now=now)
@@ -345,8 +344,7 @@ class MultiSubpoolAndFailoverDecisionTests(unittest.TestCase):
         }
         ctx_empty = SimpleNamespace(state_dir=self.state, model="", options={})
         with mock.patch.object(quota_failure, "own_login", return_value=True), \
-                mock.patch.object(quota_failure, "snapshot", return_value=all_spent), \
-                mock.patch.object(quota_failure.quota_sources, "enabled", return_value=True):
+                mock.patch.object(quota_failure, "snapshot", return_value=all_spent):
             r_all = quota_failure.refine("claude", ctx_empty, rate_res, now=now)
             self.assertEqual(r_all.outcome.error_code, "quota_exhausted")
             self.assertIn("还剩约 30 分钟", r_all.failure_detail)
