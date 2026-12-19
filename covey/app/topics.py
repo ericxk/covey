@@ -68,6 +68,9 @@ class Topics:
         self.messenger = messenger
         self.voice = harnesses[DEFAULT].voice
         self.default = DEFAULT
+        # The web workbench's sync (app/web/web_sync.py), set when the page is on: what changes a topic outside a turn of
+        # the gateway's (a queued task taken back on its card makes a waiting 换配置) tells the page at once.
+        self.web_sync = None
 
     def refuse_retired(self, ctx, event, topic_id) -> bool:
         """Whether ``topic_id`` is a frozen topic (core/topics.py retired_topic); then ``event`` (a message or a click in

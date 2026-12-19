@@ -137,8 +137,8 @@ from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advanc
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, reword, split_feishu_tail, split_message_words
 from covey.app.target_resolver import FAMILY, resolve
-from covey.core.butler import (COORDINATORS, ROLE_BUTLER, ROLE_LEAD, ROLE_TOPIC, butler_topic_id, is_butler_root,
-                               is_butler_root_or_track, kept_role, traits_at)
+from covey.core.butler import (COORDINATORS, ROLE_BUTLER, ROLE_LEAD, ROLE_TOPIC, ROLE_TRACK, butler_topic_id,
+                               is_butler_root, is_butler_root_or_track, kept_role, traits_at)
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
@@ -887,7 +887,9 @@ class Ops:
         mode = traits_at(state, topic, chat).switch_mode
         if mode == "global_sync":  # The butler's own: the shared setting.
             return web_switch.switch_butler(self.env, row.get("op_id"), chat, payload)
-        if mode == "none":  # A track of the butler's (the butler's own switches for it), the butler off, a 咨询通道.
+        # A track of the butler's (the butler's own switches for it, one kept from when tracks were on too: ``kept_role``),
+        # the butler off, a 咨询通道.
+        if mode == "none" or kept_role(state, topic, chat) == ROLE_TRACK:
             raise ValueError("这个对话没有自己的配置可换")
         return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
@@ -1076,7 +1078,9 @@ class Ops:
         token, topic = str(record.get("token") or ""), str(record.get("topic_id") or "")
         # The butler's and a lead's own questions have no 不处理 (docs/ui.md U4), on the page as on their cards. 撤销 of a lead's
         # question set aside before that rule reached the page still opens it again.
-        if kept_role(state, topic, chat) in FAMILY or (not restore and not traits_at(state, topic, chat).allow_question_aside):
+        # ``kept_role``: a lead kept from when projects were on is refused too, as its row (``traits_at``) reads it as a topic.
+        role = kept_role(state, topic, chat)
+        if role in FAMILY or (not restore and (role in COORDINATORS or not traits_at(state, topic, chat).allow_question_aside)):
             raise ValueError("管家和负责人问的题不能点不处理：请直接回答，或只写补充说明提交")
         status = record.get("status", "pending")
         if restore and status == "pending":

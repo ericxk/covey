@@ -319,6 +319,48 @@ class TopicBusySwitchTest(UpCase):
         self.assertEqual(sorted(path.name for path in (self.state / "topics").iterdir()), before)
 
 
+    def test_a_topic_json_without_its_place_is_no_target(self):
+        """普通话题根消息的别名丢了，topic.json 又缺工作目录：按“记录不可用”找不到它，不抛错。"""
+        from covey.app import target_resolver
+        lead_harness.rewrite(topic_file(self.state, self.key),
+                             lambda data: data.update(root_id="om_lost_root") or data.pop("workdir") or True)
+        self.assertIsNone(target_resolver.resolve(self.app.topics, self.state, CHAT, self.key))
+
+    def test_choosing_what_it_runs_with_over_a_switch_past_its_time_is_no_change(self):
+        """卡片上换配置选回现在的配置，而之前排的换配置已经过了时限：清掉它，但说“配置没有变化”，不说“已取消”。"""
+        from covey.cards.switch_form import UNCHANGED
+        self.assertEqual(self.page_switch("op-t-stale", "claude:claude-model")[0], "done")
+        lead_harness.rewrite(topic_file(self.state, self.key), lambda data: data[PENDING_SWITCH].update(
+            at=time.time() - PENDING_SWITCH_TTL - 10) or True)
+        found = binding_switch.target(self.app.topics, self.state, self.key, CHAT)
+        plan = binding_switch.SwitchPlan(*binding_switch.bound(self.topic()))
+        with self.assertRaisesRegex(ValueError, UNCHANGED):
+            binding_switch.kept(found.ctx, plan, lead=False)
+        self.assertNotIn(PENDING_SWITCH, self.topic())
+
+    def test_force_makes_the_switch_itself_and_a_queued_task_taken_back_on_its_card_tells_the_page(self):
+        """强切停下的排队任务不在撤回那一步抢先换配置（强切自己在回网页之后换）；在卡片上撤回最后一条排队任务时，
+        换完顺带叫网页刷新。"""
+        answer = self.start("t2", title="清理缓存", prompt="把缓存清一下")
+        self.assertTrue(answer["ok"], answer)
+        key = answer["data"]["topic_id"]
+        jobs = list(self.app.runtime.jobs.topic_jobs(key, CHAT))
+        self.assertEqual(len(jobs), 1)
+        found = binding_switch.target(self.app.topics, self.state, key, CHAT)
+        with mock.patch.object(found.app.controls, "cancel_reply_job_from_card") as cancel, \
+                mock.patch.object(binding_switch, "put_off", return_value=0):
+            binding_switch.stop_jobs(self.env, found.app, found.ctx, CHAT, "op-q", "web")
+        self.assertIs(cancel.call_args.kwargs["make_switch"], False)
+        self.app.topics.web_sync = sync = mock.Mock()
+        self.addCleanup(setattr, self.app.topics, "web_sync", None)
+        with mock.patch.object(binding_switch, "consume_pending") as made:
+            found.app.controls.cancel_reply_job_from_card(found.ctx, {"job_id": str(jobs[0].job_id),
+                                                                      "message_id": jobs[0].message_id},
+                                                          CHAT, "om_card_stop", queued_only=True)
+        made.assert_called_once()
+        self.assertIs(made.call_args.args[0].web_sync, sync)
+
+
 class LeadFollowTest(UpCase):
     """A lead the owner set on its own stays so whatever the butler's setting does, until 恢复跟随 on the page."""
 
@@ -388,6 +430,26 @@ class LeadFollowTest(UpCase):
                 state, words = Ops(self.env).run({"kind": "topic_pin", "op_id": "op-pin", "topic_key": self.lead,
                                                   "payload": {"pinned": True}})
         self.assertEqual((state, words), ("failed", "管家和负责人的对话不用置顶，在侧栏顶上和专项里"))
+
+    def test_with_projects_off_a_leads_question_still_has_no_set_aside(self):
+        """专项开关关着时，历史负责人问的题在网页上照样不能点不处理。"""
+        record = {"token": "q-lead-off", "topic_id": self.lead, "status": "pending"}
+        with mock.patch.object(projects, "enabled", return_value=False):
+            with self.assertRaisesRegex(ValueError, "不能点不处理"):
+                Ops(self.env).aside(self.state, CHAT, {}, record)
+
+
+class TrackSwitchTest(UpCase):
+    def test_with_tracks_off_a_kept_track_has_no_switch_of_its_own(self):
+        """并行支线开关关着时，历史支线（管家的第 2 路起）在网页上照样没有自己的配置可换。"""
+        from covey.core import butler_tracks
+        slot = butler_tracks.track_topic_id(CHAT, 1)
+        with mock.patch.object(butler_tracks, "enabled", return_value=False), \
+                mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
+            self.assertEqual(butler.kept_role(self.state, slot, CHAT), butler.ROLE_TRACK)
+            state, words = Ops(self.env).run({"kind": "switch", "op_id": "op-track", "topic_key": slot,
+                                              "payload": {"harness_id": "claude"}})
+        self.assertEqual((state, words), ("failed", "这个对话没有自己的配置可换"))
 
 
 if __name__ == "__main__":

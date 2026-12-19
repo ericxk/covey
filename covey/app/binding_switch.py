@@ -104,15 +104,17 @@ def bound(data, lead: bool = False) -> tuple:
 
 def kept(ctx, plan: SwitchPlan, lead: bool):
     """None when ``plan`` is not what the topic of ``ctx`` runs with now (its topic.json, ``{}`` when it cannot be read);
-    else ("cancelled", None) when a switch waited (``pending_switch``), taken back by choosing what it has, and ValueError
-    UNCHANGED when nothing did. Also the topic.json read: ``(outcome or None, data)``."""
+    else ("cancelled", None) when a switch waited in its time (``pending_in``), taken back by choosing what it has, and
+    ValueError UNCHANGED when nothing did: one past PENDING_SWITCH_TTL is dropped too, but nothing waited any more (as the
+    page's switch reads it, app/web/web_switch.py). Also the topic.json read: ``(outcome or None, data)``."""
     try:
         now_on = load_topic(Path(ctx.state_dir), ctx.topic_id)
     except (OSError, ValueError):
         now_on = {}
     if bound(now_on, lead) != plan.binding:
         return None, now_on
-    if clear_pending_switch(ctx):
+    live = pending_in(now_on) is not None
+    if clear_pending_switch(ctx) and live:
         return ("cancelled", None), now_on
     raise ValueError(UNCHANGED)
 
@@ -183,8 +185,9 @@ def stop_jobs(env, app, ctx, chat: str, op_id: str, by: str) -> None:
                      "operator_id": owner_id, "action_value": action}
             if not queued_only and runner_ipc.forward_card_action(env.runtime, stop_ctx, click, action):
                 continue
+            # The switch is made by ``force`` once they are out, after the page is answered: not by the last one's stop.
             app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message, operator=owner_id,
-                                                    queued_only=queued_only)
+                                                    queued_only=queued_only, make_switch=False)
 
 
 def force(env, app, ctx, chat: str, plan: SwitchPlan, op_id: str = "", by: str = "web", *, lead: bool = False) -> tuple:

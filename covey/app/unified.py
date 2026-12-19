@@ -388,6 +388,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.web_login = WebLogin(self.runtime, self.messenger, self.voice,
                                       lambda *args, **kwargs: self.web_sync.client.request(*args, **kwargs))
             self.web_sync = WebSync(self.runtime, self.butler_env, self.web_message, login=self.web_login)
+            self.topics.web_sync = self.web_sync
             self.topic_seen.on_seen = self.web_sync.topics_seen
             self.proxy.owner_send.on_change = self.web_sync.owner_send_changed
             # The owner's recalled or edited messages (app/steer/source_watch.py): one thread unless COVEY_SOURCE_WATCH=0.

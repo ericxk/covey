@@ -694,13 +694,16 @@ class TaskControls(Redelivery):
         others: int = 0,
         operator: str = "",
         queued_only: bool = False,
+        make_switch: bool = True,
     ) -> bool:
         """The stop of a task by its card or a stop word. ``others``: how many other tracks of the butler are still
         going (多路并行, app/butler/butler_tracks.py), said at the end of the text reply; 0 says nothing of it. An action ``by``
         RECALLED is the owner's recall of the task's message (app/steer/source_watch.py): the card says so, and no text reply
         goes out (it would quote a message that is gone). ``operator``: the open_id of who clicked, '' for a stop of no
         click; the record says whose stop it was (``stopper``). ``queued_only``: only cancel an unstarted queued job,
-        returning False without touching it if it has already started or cannot be found."""
+        returning False without touching it if it has already started or cannot be found. ``make_switch``: a 换配置 that
+        waited for the topic's queue is made once this was the last of it; False for the stops of 停止本轮并切换 itself
+        (app/binding_switch.py force), which makes it after the page is answered."""
         also = f"还有 {others} 件事在做。" if others > 0 else ""
         recalled = action.get("by") == RECALLED
         # The page's stop (app/web/web_ops.py Ops.stop) and a project card's stop (app/project/project_clicks.py
@@ -772,8 +775,10 @@ class TaskControls(Redelivery):
                                      self.voice.key("cancel-queued", message_id))
             butler_reactions.unqueue(self.messenger, ctx.state_dir, ctx.profile, job, self.runtime.log)
             try:  # The owner's 换配置 waiting for the topic's queue: made now when this was the last of it.
-                binding_switch.consume_pending(SimpleNamespace(topics=self.topics, runtime=self.runtime), ctx.state_dir,
-                                               str(job.topic_id or ""), chat_id)
+                if make_switch:
+                    env = SimpleNamespace(topics=self.topics, runtime=self.runtime,
+                                          web_sync=getattr(self.topics, "web_sync", None))
+                    binding_switch.consume_pending(env, ctx.state_dir, str(job.topic_id or ""), chat_id)
             except Exception as exc:  # noqa: BLE001 - the task is taken back; the topic's next turn's end makes the switch
                 self.runtime.log(f"pending switch after a queued task taken back failed job=#{job.job_id}: "
                                  f"{type(exc).__name__}")
