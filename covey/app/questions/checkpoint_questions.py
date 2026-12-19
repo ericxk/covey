@@ -162,7 +162,8 @@ class CheckpointQuestions:
         # said 可多选.
         questions = [{**q, "multiple": q.get("multiple") is True or q.get("multiSelect") is True} for q in questions]
         # 样张 (core/ui_samples.py, app/questions/question_samples.py): each option's file read/staged once, now, into the record.
-        questions = question_samples.carry_for_turn(ctx, questions)
+        # Only project_ask merges already-carried pending questions from Bridge's store; untrusted turns never pass pre-carried dicts.
+        questions = question_samples.carry_for_turn(ctx, questions, trust_kept=(origin == "project_ask"))
         job.checkpoint_question_deferred = True
         upsert_job_record(ctx.state_dir, job.message_id, checkpoint_question_deferred=True)
         with job.trace_lock:

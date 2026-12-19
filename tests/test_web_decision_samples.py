@@ -16,7 +16,15 @@ from covey.app.questions import question_samples
 from covey.app.project import project_tools
 from covey.app.web import web_collect, web_images, web_pairing
 from covey.cards import question_cards
-from covey.core import (checkpoint_write, decision_pack, device_transport as dt, maintenance_rules, ui_samples)
+from covey.core import (
+    ask_kinds,
+    backup,
+    checkpoint_write,
+    decision_pack,
+    device_transport as dt,
+    maintenance_rules,
+    ui_samples,
+)
 from covey.core.state import DAY
 
 
@@ -416,6 +424,314 @@ class WebProjectionHotCacheAndMaintenanceTest(unittest.TestCase):
         self.assertFalse(p_orphan.exists())
         self.assertFalse((question_samples.cache_root(self.state) / "topic-deleted").exists())
         self.assertEqual(maintenance_rules.QUESTION_SAMPLE_DAYS, 14)
+
+
+class Round2ReviewRegressionTest(unittest.TestCase):
+    """Targeted regressions for T2870 P1-2..P1-6 and P2 fixes (fail on 8cca16da, pass after Round 2)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+
+    def test_p1_2_unexpected_errors_are_contained_without_blocking_card(self):
+        # ValueError from NUL byte in Path.resolve() (8cca16da crashed with unhandled ValueError)
+        null_res = question_samples.stage_local_image(self.state, "t1", "/tmp/bad\x00path.png")
+        self.assertEqual(null_res["kind"], "image")
+        self.assertEqual(null_res["note"], ui_samples.NOT_ABSOLUTE)
+
+        # Unexpected PIL TypeError while decoding corrupt image
+        img = self.root / "weird.png"
+        _make_png(img, size=(64, 64))
+        with mock.patch("PIL.Image.open", side_effect=TypeError("corrupt tiff tag")):
+            bad_res = question_samples.stage_local_image(self.state, "t1", str(img))
+        self.assertEqual(bad_res["kind"], "image")
+        self.assertEqual(bad_res["note"], ui_samples.NOT_IMAGE)
+
+        # Non-dict remote stat item and deeply nested remote CardKit JSON (RecursionError)
+        ctx = SimpleNamespace(state_dir=self.state, topic_id="t1", device="mac-dev", remote_workdir="/work")
+        with mock.patch.object(question_samples.device_files, "link_to", return_value=mock.Mock()), \
+                mock.patch.object(question_samples.device_files, "look", return_value=["bad-item"]):
+            stat_res = question_samples.stage_remote_image(ctx, "/work/shot.png")
+        self.assertEqual(stat_res["note"], ui_samples.DEVICE_UNAVAILABLE)
+
+        deep_json = b"[" * 700 + b"]" * 700
+        fake_link = mock.Mock()
+        fake_link.get_file.return_value = deep_json
+        with mock.patch.object(question_samples.device_files, "look", return_value=[{
+            "exists": True, "is_file": True, "denied": False, "realpath": "/work/deep.json", "size": len(deep_json),
+        }]), mock.patch.object(question_samples.device_files, "link_to", return_value=fake_link):
+            card_res = question_samples.read_remote_card(ctx, "/work/deep.json", 0)
+        self.assertIn("note", card_res)
+        self.assertNotIn("elements", card_res)
+
+    def test_p1_3_ask_kinds_scans_decision_pack_and_sample_caption_for_high_risk(self):
+        base = {
+            "id": "q1",
+            "kind": "decision",
+            "question": "采用哪个方案？",
+            "options": [
+                {"label": "方案 A（推荐）", "description": "继续推进"},
+                {"label": "方案 B", "description": "暂缓"},
+            ],
+        }
+        cases = [
+            {**base, "background": "确认后直接部署上线到线上生产"},
+            {**base, "evidence": "将删除生产历史数据释放空间"},
+            {**base, "cost": "不选需要继续占用 GPU 集群跑一天"},
+            {**base, "decision_pack": {"plan_title": "直接对外发送群通知并发布上线"}},
+            {**base, "options": [
+                {"label": "方案 A（推荐）", "sample": {"path": "/tmp/a.png", "caption": "点击后部署上线"}},
+                {"label": "方案 B"},
+            ]},
+        ]
+        for item in cases:
+            with self.subTest(item=item):
+                self.assertTrue(ask_kinds.is_high_risk(item))
+                self.assertIsNone(decision_pack.extract(item))
+
+    def test_p1_4_rejects_forged_samples_scopes_cache_by_topic_and_validates_web_types(self):
+        forged_img = {"kind": "image", "cache": "other-topic/evil.png", "name": "../../etc/passwd", "w": "wide"}
+        forged_card = {"elements": [{"tag": "markdown", "content": "forged"}]}
+        self.assertTrue(ui_samples.option_sample_error(forged_img, "第 1 题"))
+        self.assertTrue(ui_samples.option_sample_error(forged_card, "第 1 题"))
+
+        with self.assertRaises(ValueError):
+            project_tools.ask_question({
+                "id": "q1",
+                "kind": "decision",
+                "question": "选？",
+                "options": [{"label": "A", "sample": forged_img}, {"label": "B"}],
+            }, 1)
+
+        src = self.root / "real.png"
+        _make_png(src, size=(120, 80))
+        staged = question_samples.stage_local_image(self.state, "topic-owner", str(src))
+        self.assertIsNotNone(question_samples.resolve_cached(self.state, staged["cache"], topic_id="topic-owner"))
+        self.assertIsNone(question_samples.resolve_cached(self.state, staged["cache"], topic_id="topic-other"))
+
+        # Default carry_for_turn does NOT trust forged pre-carried sample objects from topic checkpoints.
+        ctx = SimpleNamespace(state_dir=self.state, topic_id="topic-other", device="")
+        carried = question_samples.carry_for_turn(ctx, [{
+            "id": "q1",
+            "question": "选？",
+            "options": [{"label": "A", "sample": staged}, {"label": "B"}],
+        }])
+        self.assertNotIn("cache", carried[0]["options"][0]["sample"])
+        self.assertEqual(carried[0]["options"][0]["sample"]["note"], ui_samples.NOT_ABSOLUTE)
+
+        # web_pairing safely sanitizes malformed w/h and path-like name, and scopes cache lookup to current topic.
+        row = {
+            "token": "fedcba9876543210",
+            "status": "pending",
+            "topic_id": "topic-owner",
+            "chat_id": "oc_1",
+            "job_id": 1,
+            "card_id": "card_1",
+            "question_message_id": "om_1",
+            "blocking": True,
+            "created_at": time.time(),
+            "questions": [{
+                "id": "q1",
+                "kind": "decision",
+                "question": "选？",
+                "options": [{
+                    "label": "A",
+                    "sample": {"kind": "image", "cache": staged["cache"], "name": "../../etc/passwd", "w": "wide", "h": True},
+                }],
+            }],
+        }
+        imgs = web_images.WebImages(self.state)
+        projected = web_pairing.question(row, "topic-owner", 1, state=self.state, images=imgs, now=time.time())
+        sample_out = projected["questions"][0]["options"][0]["sample"]
+        self.assertEqual(sample_out["name"], "passwd")
+        self.assertNotIn("w", sample_out)
+        self.assertNotIn("h", sample_out)
+        cross = web_pairing.question({**row, "topic_id": "topic-other"}, "topic-other", 1, state=self.state, images=imgs, now=time.time())
+        self.assertTrue(cross["questions"][0]["options"][0]["sample"]["gone"])
+
+    def test_p1_5_remote_samples_share_one_connection_batch_look_and_circuit_break(self):
+        img_bytes = _make_png(self.root / "remote.png", size=(200, 120))
+        ctx = SimpleNamespace(state_dir=self.state, topic_id="topic-batch", device="mac-dev", remote_workdir="/work")
+        questions = [
+            {
+                "id": f"q{i}",
+                "kind": "decision",
+                "question": f"第 {i} 题选哪版？",
+                "options": [
+                    {"label": "A", "sample": f"/work/a{i}.png"},
+                    {"label": "B", "sample": f"/work/b{i}.png"},
+                ],
+            }
+            for i in (1, 2)
+        ]
+
+        # Online: 4 remote images across 2 questions -> 1 link_to + 1 batched look call.
+        fake_link = mock.Mock()
+        fake_link.get_file.return_value = img_bytes
+
+        def fake_look(_state, _alias, paths, _policy, **_kwargs):
+            return [
+                {"exists": True, "is_file": True, "denied": False, "realpath": p, "size": len(img_bytes)}
+                for p in paths
+            ]
+
+        with mock.patch.object(question_samples.device_files, "link_to", return_value=fake_link) as link_mock, \
+                mock.patch.object(question_samples.device_files, "look", side_effect=fake_look) as look_mock:
+            carried = question_samples.carry_for_turn(ctx, questions)
+        self.assertEqual(link_mock.call_count, 1)
+        self.assertEqual(look_mock.call_count, 1)
+        self.assertEqual(len(look_mock.call_args.args[2]), 4)
+        self.assertEqual(carried[1]["options"][1]["sample"]["kind"], "image")
+
+        # Offline: first failure short-circuits all remaining remote samples without reconnecting.
+        with mock.patch.object(question_samples.device_files, "link_to", side_effect=dt.DeviceError("offline")) as fail_link:
+            offline = question_samples.carry_for_turn(ctx, questions)
+        self.assertEqual(fail_link.call_count, 1)
+        for q in offline:
+            for opt in q["options"]:
+                self.assertEqual(opt["sample"]["note"], ui_samples.DEVICE_UNAVAILABLE)
+
+    def test_p1_6_and_p2_1_to_5_multiline_url_parity_strict_approval_and_ellipsis(self):
+        # P1-6: multiline background retains line breaks
+        q_multi = {
+            "id": "q1",
+            "kind": "decision",
+            "question": "保留多行背景？",
+            "context": "第一行现状\n第二行对比\n第三行风险",
+            "options": [{"label": "A（推荐）"}, {"label": "B"}],
+        }
+        pack = decision_pack.extract(q_multi)
+        self.assertEqual(pack["background"], "第一行现状\n第二行对比\n第三行风险")
+
+        # P2-1 & P2-2: exact daily_briefing.PLAN_URL parity + non-canonical IPs + *.localhost
+        self.assertEqual(decision_pack.valid_plan_url("https://docs.example.com?tab=1"), "https://docs.example.com?tab=1")
+        self.assertEqual(decision_pack.valid_plan_url("https://docs.example.com#sec"), "https://docs.example.com#sec")
+        for bad in (
+            "https://0x7f.1/plan",
+            "https://0177.0.0.1/plan",
+            "https://127.1/plan",
+            "https://10.0.1/plan",
+            "https://sub.localhost/plan",
+            "https://docs.example.com/a;b",
+            "https://docs.example.com/a%ZZ",
+        ):
+            with self.subTest(bad_url=bad):
+                self.assertEqual(decision_pack.valid_plan_url(bad), "")
+
+        # P2-3: strictest approval/secret predicate
+        for blocked in (
+            {"id": "q1", "kind": "decision", "question": "选？", "deploy": {}, "options": [{"label": "A"}]},
+            {"id": "q1", "kind": "decision", "question": "选？", "approval": {}, "options": [{"label": "A"}]},
+            {"id": "q1", "kind": "decision", "question": "选？", "isSecret": True, "options": [{"label": "A"}]},
+            {
+                "id": "q1", "kind": "decision", "question": "选？",
+                "options": [{"label": "A", "grants_approval": False}],
+            },
+        ):
+            with self.subTest(blocked=blocked):
+                self.assertFalse(decision_pack.eligible(blocked))
+
+        # P2-4: whole-token extraction never slices a port-bearing URL into a bare host
+        q_port = {
+            "id": "q1",
+            "kind": "decision",
+            "question": "选？",
+            "context": "内部预览 https://docs.example.com:8443/internal 供参考",
+            "options": [{"label": "A"}],
+        }
+        pack_port = decision_pack.extract(q_port)
+        self.assertNotIn("plan_url", pack_port)
+
+        # P2-5: project_tools truncation appends ellipsis while preserving newlines
+        long_bg = "第一行\n" + "甲" * 400
+        shaped = project_tools.ask_question({
+            "id": "q1",
+            "kind": "decision",
+            "question": "选？",
+            "background": long_bg,
+            "options": [{"label": "A"}, {"label": "B"}],
+        }, 1)
+        self.assertTrue(shaped["background"].endswith("…"))
+        self.assertIn("\n", shaped["background"])
+
+    def test_p2_8_oversized_pixel_header_rejected_before_decode_without_mutating_pil_global(self):
+        from PIL import Image, ImageOps
+
+        # Valid 1-bit 6000x6000 PNG: ~45 KB compressed on disk, 36M pixels (> MAX_PIXELS = 25M).
+        big = self.root / "huge_6000.png"
+        w, h = 6000, 6000
+        row = b"\x00" + bytes(w // 8)
+        raw = (
+            b"\x89PNG\r\n\x1a\n"
+            + _png_chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 1, 0, 0, 0, 0))
+            + _png_chunk(b"IDAT", zlib.compress(row * h, level=9))
+            + _png_chunk(b"IEND", b"")
+        )
+        big.write_bytes(raw)
+        before_limit = Image.MAX_IMAGE_PIXELS
+        observed_limits: list[object] = []
+        real_open = Image.open
+
+        def spy_open(*args, **kwargs):
+            observed_limits.append(Image.MAX_IMAGE_PIXELS)
+            return real_open(*args, **kwargs)
+
+        with mock.patch.object(Image, "open", side_effect=spy_open), \
+                mock.patch.object(ImageOps, "exif_transpose", side_effect=AssertionError("must not decode oversized image")):
+            res = question_samples.stage_local_image(self.state, "topic-big", str(big))
+        self.assertEqual(observed_limits, [before_limit])
+        self.assertEqual(Image.MAX_IMAGE_PIXELS, before_limit)
+        self.assertEqual(res["note"], ui_samples.IMAGE_TOO_BIG)
+        self.assertNotIn("cache", res)
+
+    def test_p2_12_13_15_16_cache_utime_cleanup_count_backup_and_feishu_copy(self):
+        # P2-12: dedup hit refreshes mtime so reused samples are not prematurely expired.
+        src = self.root / "reuse.png"
+        _make_png(src, size=(100, 80))
+        first = question_samples.stage_local_image(self.state, "topic-reuse", str(src))
+        cached = question_samples.resolve_cached(self.state, first["cache"])
+        old_ts = time.time() - 10 * DAY
+        os.utime(cached, (old_ts, old_ts))
+        question_samples.stage_local_image(self.state, "topic-reuse", str(src))
+        self.assertGreater(cached.stat().st_mtime, old_ts + DAY)
+
+        # P2-13: QuestionSamples.apply records only actually removed paths in plan[key].
+        missing = str(question_samples.cache_root(self.state) / "topic-reuse" / "already-gone.png")
+        rule = maintenance_rules.QUESTION_SAMPLES
+        run = maintenance_rules.Run(self.state, time.time() + 20 * DAY, 30)
+        plan = {rule.keys[0]: [str(cached), missing]}
+        rule.apply(run, plan)
+        self.assertEqual(plan[rule.keys[0]], [str(cached)])
+
+        # P2-15: registered in backup exclusion list.
+        self.assertIn("question-samples", backup.NOT_BACKED_UP)
+
+        # P2-16: Feishu card does not reference a non-existent button and links Web URL when present on record.
+        row = {
+            "token": "0123456789abcdef",
+            "status": "pending",
+            "topic_id": "topic-copy",
+            "chat_id": "oc_1",
+            "job_id": 1,
+            "card_id": "card_2",
+            "question_message_id": "om_2",
+            "blocking": True,
+            "created_at": time.time(),
+            question_cards.WEB_URL: "https://web.example.com",
+            "questions": [{
+                "id": "q1",
+                "kind": "decision",
+                "question": "选哪版？",
+                "options": [{"label": "A", "sample": first}, {"label": "B"}],
+            }],
+        }
+        card = question_cards.question_card(row, "T1", "文案核对")
+        card_text = json.dumps(card, ensure_ascii=False)
+        self.assertNotIn("点「打开网页」", card_text)
+        self.assertIn("[网页工作台](https://web.example.com)", card_text)
 
 
 if __name__ == "__main__":

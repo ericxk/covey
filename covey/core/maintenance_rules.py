@@ -1514,12 +1514,17 @@ class QuestionSamples(Rule):
     def apply(self, run, plan):
         folder = run.state / ui_samples.SAMPLE_CACHE_DIR
         if not folder.is_dir() or folder.is_symlink():
+            plan[self.keys[0]] = []
             return
         root = folder.resolve()
         active = _active_sample_caches(run.state)
         cutoff = run.cutoff(self.days)
         orphan_cutoff = run.now - DAY
+        dir_grace_cutoff = run.now - 3600
         topics_dir = run.state / "topics"
+        candidate_dirs = {Path(raw).parent for raw in plan.get(self.keys[0]) or ()}
+        old_dirs = {d for d in candidate_dirs if d.is_dir() and not d.is_symlink() and _untouched_since(d, dir_grace_cutoff)}
+        removed: list[str] = []
         touched_dirs: set[Path] = set()
         for raw in plan.get(self.keys[0]) or ():
             entry = Path(raw)
@@ -1537,14 +1542,21 @@ class QuestionSamples(Rule):
                 continue
             topic_gone = not (topics_dir / rel_parts[0]).exists()
             if _untouched_since(entry, cutoff) or (topic_gone and _untouched_since(entry, orphan_cutoff)):
-                entry.unlink(missing_ok=True)
+                try:
+                    entry.unlink(missing_ok=True)
+                except OSError:
+                    continue
+                removed.append(str(entry))
                 touched_dirs.add(entry.parent)
         for topic_dir in touched_dirs:
+            if topic_dir not in old_dirs:
+                continue
             try:
                 if topic_dir.is_dir() and not topic_dir.is_symlink() and not any(topic_dir.iterdir()):
                     topic_dir.rmdir()
             except OSError:
                 pass
+        plan[self.keys[0]] = removed
 
 
 HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS = History(), Checkpoints(), Traces(), SlimRecords()

@@ -105,14 +105,18 @@ def safe_sample_name(name: object, mime: str = "") -> str:
 
 
 def option_sample_error(raw, where: str) -> str:
-    """Validate optional ``option['sample']`` input at checkpoint / ``project_ask`` write time; '' when valid."""
+    """Validate optional ``option['sample']`` input at checkpoint / ``project_ask`` write time; '' when valid.
+
+    Only raw path strings or ``{"path": str, "caption"?: str}`` inputs are accepted from model turns; pre-carried
+    sample structures (``kind`` / ``elements`` / ``cache`` / ``note``) are refused so turns cannot forge cached refs."""
     if raw is None:
         return ""
     if isinstance(raw, str):
         return "" if raw.strip() else f"{where}的 sample 路径不能为空"
     if isinstance(raw, dict):
-        if "elements" in raw or "note" in raw or raw.get("kind") == "image":
-            return ""
+        extra = set(raw) - {"path", "caption"}
+        if extra:
+            return f"{where}的 sample 对象只允许 path 和 caption（不支持 {', '.join(sorted(extra))}）"
         path = raw.get("path")
         if not isinstance(path, str) or not path.strip():
             return f"{where}的 sample 对象要有非空 path"
@@ -303,11 +307,12 @@ def read(path, index: int) -> dict:
     return sample(data, index)
 
 
-def carry(questions, *, device=False, stage_image=None, read_remote_card=None) -> list:
+def carry(questions, *, device=False, stage_image=None, read_remote_card=None, trust_kept=True) -> list:
     """``questions`` with each option's ``sample`` path replaced by what the card or web page draws of it: the first MOST
     options with one, on a single-choice question only (the owner picks one of them); the others' taken off.
     Image samples use ``stage_image(path, caption)`` when provided; CardKit JSON samples on a remote ``device`` use
-    ``read_remote_card(path, index)`` when provided, else keep ``{"note": ON_DEVICE}``. Questions without samples stay as-is."""
+    ``read_remote_card(path, index)`` when provided, else keep ``{"note": ON_DEVICE}``. When ``trust_kept`` is False,
+    pre-shaped dicts from untrusted checkpoints are never trusted verbatim. Questions without samples stay as-is."""
     out = []
     for question in questions:
         if not has(question):
@@ -323,14 +328,16 @@ def carry(questions, *, device=False, stage_image=None, read_remote_card=None) -
             if not single or drawn >= MOST:
                 options.append(rest)
                 continue
-            already = kept(option)
+            already = kept(option) if trust_kept else {}
             if already:
                 options.append({**rest, FIELD: already})
                 drawn += 1
                 continue
             raw = option[FIELD]
             raw_path, caption = sample_input(raw)
-            if is_image_path(raw_path):
+            if not raw_path:
+                carried = {"note": NOT_ABSOLUTE}
+            elif is_image_path(raw_path):
                 if callable(stage_image):
                     carried = stage_image(raw_path, caption)
                 else:
@@ -341,9 +348,9 @@ def carry(questions, *, device=False, stage_image=None, read_remote_card=None) -
                         **({"caption": caption} if caption else {}),
                     }
             elif device:
-                carried = read_remote_card(raw_path or raw, drawn) if callable(read_remote_card) else {"note": ON_DEVICE}
+                carried = read_remote_card(raw_path, drawn) if callable(read_remote_card) else {"note": ON_DEVICE}
             else:
-                carried = read(raw_path or raw, drawn)
+                carried = read(raw_path, drawn)
             options.append({**rest, FIELD: carried})
             drawn += 1
         out.append({**question, "options": options})

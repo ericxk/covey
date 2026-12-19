@@ -463,6 +463,10 @@ def _question_source_topic(row, topic, records=()) -> str:
     return ""
 
 
+def _pos_int(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
 def _web_option_sample(option, state, images, topic: str, asked_at: float, now: float) -> dict | None:
     """Project an option's carried sample for the web workbench without ever exposing a local path."""
     carried = ui_samples.kept(option)
@@ -470,19 +474,19 @@ def _web_option_sample(option, state, images, topic: str, asked_at: float, now: 
         return None
     if carried.get("kind") == "image":
         base: dict = {"kind": "image"}
-        if carried.get("name"):
-            base["name"] = str(carried["name"])
-        if carried.get("caption"):
+        if isinstance(carried.get("name"), str) and carried["name"].strip():
+            base["name"] = ui_samples.safe_sample_name(carried["name"])
+        if isinstance(carried.get("caption"), str) and carried["caption"].strip():
             base["caption"] = web_images.scrub(carried["caption"])
         if carried.get("source") in ("local", "device"):
             base["source"] = str(carried["source"])
-        if carried.get("note"):
+        if isinstance(carried.get("note"), str) and carried["note"].strip():
             return {**base, "note": web_images.scrub(carried["note"])}
-        cached = question_samples.resolve_cached(state, carried.get("cache")) if state is not None else None
+        cached = question_samples.resolve_cached(state, carried.get("cache"), topic_id=topic) if state is not None else None
         if cached is None:
             return {**base, "gone": True, "note": "样张文件已清理或不可用"}
-        w = int(carried.get("w") or 0)
-        h = int(carried.get("h") or 0)
+        w = _pos_int(carried.get("w"))
+        h = _pos_int(carried.get("h"))
         if images is not None:
             refs = images.refs([(cached, "")], "sample", topic, asked_at, now or time.time(), stable=True)
             if refs:
@@ -491,16 +495,16 @@ def _web_option_sample(option, state, images, topic: str, asked_at: float, now: 
                     return {**base, "gone": True}
                 ident = str(ref.get("id") or "")
                 if ident:
-                    rw = int(ref.get("w") or w)
-                    rh = int(ref.get("h") or h)
+                    rw = _pos_int(ref.get("w")) or w
+                    rh = _pos_int(ref.get("h")) or h
                     return {**base, "image_id": ident, **({"w": rw} if rw > 0 else {}), **({"h": rh} if rh > 0 else {})}
             ident = images.known(cached, stable=True)
             if ident and ident in images.bad:
-                return {**base, "note": "样张图片编码失败，请在飞书查看"}
+                return {**base, "note": "样张图片编码失败，请重试或重新生成样张"}
         return {**base, "pending": True, **({"w": w} if w > 0 else {}), **({"h": h} if h > 0 else {})}
     if carried.get("elements"):
         return ui_samples.card_preview(carried)
-    if carried.get("note"):
+    if isinstance(carried.get("note"), str) and carried["note"].strip():
         return {"kind": "note", "note": web_images.scrub(carried["note"])}
     return None
 

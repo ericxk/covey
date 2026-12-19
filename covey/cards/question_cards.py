@@ -1065,8 +1065,8 @@ def question_fit(record, topic="", title="", *, rowed=False, outer=None, elsewhe
 
 # 样张 (core/ui_samples.py, docs/ui.md 12): what the open form's question card draws above its first question.
 SAMPLES_HEAD = "以下 {n} 版样张仅为静态预览（内部按钮不可点击），请在下方选择对应选项。"
-SAMPLES_IMAGE_HEAD = "以下 {n} 版样张已在网页工作台提供放大对比，请在下方选择对应选项。"
-SAMPLE_IMAGE_NOTE = "图片样张已同步到网页工作台，点「打开网页」可放大对比"
+SAMPLES_IMAGE_HEAD = "以下 {n} 版图片样张可在网页工作台放大对比，请在下方选择对应选项。"
+SAMPLE_IMAGE_NOTE = "图片样张可在网页工作台查看放大对比"
 SAMPLE_LEFT_OUT = "该样张超出卡片容量，未展示"
 SAMPLE_IN_TOPIC = "该样张超出当前卡片容量，请前往话题内问题卡查看"  # Left out of the top-level copy, drawn on the card in the topic.
 SAMPLES_LEFT_OUT = "以下 {n} 版样张超出卡片容量，未展示"
@@ -1082,15 +1082,17 @@ def sample_blocks(record, left_out=(), elsewhere=()):
     ``carry`` kept, or SAMPLE_LEFT_OUT for the ``left_out`` ones, by their order: SAMPLE_IN_TOPIC for one of them another
     card of the question draws, ``elsewhere``). Image samples emit a compact pointer note to the web workbench."""
     blocks = []
+    web_url = str(record.get(WEB_URL) or "").strip()
+    pointer = f"图片样张可在[网页工作台]({web_url})查看放大对比" if web_url else SAMPLE_IMAGE_NOTE
     for index, (head, kept) in enumerate(_sample_heads(record)):
         if kept.get("kind") == "image":
             shown = []
             if kept.get("note"):
                 why = str(kept["note"])
             elif kept.get("caption"):
-                why = f"{kept['caption']} · {SAMPLE_IMAGE_NOTE}"
+                why = f"{kept['caption']} · {pointer}"
             else:
-                why = SAMPLE_IMAGE_NOTE
+                why = pointer
             colors = {}
         else:
             shown = [] if index in left_out else kept.get("elements") or []

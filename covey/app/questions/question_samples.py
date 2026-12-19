@@ -11,9 +11,12 @@ import errno
 import hashlib
 import io
 import json
+import logging
 import os
 import re
 import stat
+import time
+from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
 from covey.app import artifact_policy
@@ -27,9 +30,11 @@ try:
 except ImportError:  # pragma: no cover - depends on the machine
     Image = ImageOps = None
 
+_log = logging.getLogger(__name__)
 _SLUG_BAD = re.compile(r"[^A-Za-z0-9._-]+")
 _SLUG_MAX = 64
 _ID_CHARS = 32
+REMOTE_BUDGET_SECONDS = 15.0
 _REL_CACHE = re.compile(r"^([A-Za-z0-9._-]{1,64})/([0-9a-f]{32}\.(?:png|jpg|jpeg|webp|gif|bmp|tif|tiff))$")
 _PIL_FORMATS = {
     "PNG": ("image/png", ".png"),
@@ -56,9 +61,10 @@ def safe_topic_slug(topic_id: object) -> str:
     return raw
 
 
-def resolve_cached(state_dir, rel_cache: object) -> Path | None:
+def resolve_cached(state_dir, rel_cache: object, topic_id: object = None) -> Path | None:
     """Resolve a stored relative cache token back to a verified regular file inside ``cache_root(state_dir)``.
 
+    When ``topic_id`` is provided, strictly requires the cached entry to live under that topic's own slug directory.
     Refuses path traversal, symlinks (``O_NOFOLLOW``), non-regular files and files outside size bounds.
     """
     if not isinstance(rel_cache, str):
@@ -68,6 +74,8 @@ def resolve_cached(state_dir, rel_cache: object) -> Path | None:
         return None
     slug, filename = match.group(1), match.group(2)
     if slug in (".", ".."):
+        return None
+    if topic_id is not None and slug != safe_topic_slug(topic_id):
         return None
     root = cache_root(state_dir)
     try:
@@ -97,20 +105,21 @@ def resolve_cached(state_dir, rel_cache: object) -> Path | None:
 
 
 def _verify_image_bytes(data: bytes) -> tuple[str, str, int, int] | str:
-    """Verify raster image magic bytes and pixel limits; returns ``(mime, ext, w, h)`` or an error note."""
+    """Verify raster image header dimensions BEFORE pixel decode (never mutating global ``Image.MAX_IMAGE_PIXELS``)."""
     if not data:
         return ui_samples.NOT_IMAGE
     if len(data) > ui_samples.IMAGE_MAX_BYTES:
         return ui_samples.IMAGE_TOO_BIG
     sniffed = plugin_media.sniff(data)
     if Image is not None:
-        prev_max = getattr(Image, "MAX_IMAGE_PIXELS", None)
-        Image.MAX_IMAGE_PIXELS = ui_samples.IMAGE_MAX_PIXELS
         try:
             with Image.open(io.BytesIO(data)) as source:
                 fmt = str(source.format or "").upper()
                 if fmt not in _PIL_FORMATS:
                     return ui_samples.NOT_IMAGE
+                raw_w, raw_h = source.size
+                if raw_w <= 0 or raw_h <= 0 or raw_w * raw_h > ui_samples.IMAGE_MAX_PIXELS:
+                    return ui_samples.IMAGE_TOO_BIG
                 source.seek(0)
                 transposed = ImageOps.exif_transpose(source)
                 width, height = transposed.size
@@ -121,10 +130,9 @@ def _verify_image_bytes(data: bytes) -> tuple[str, str, int, int] | str:
                 return mime, ext, int(width), int(height)
         except Image.DecompressionBombError:
             return ui_samples.IMAGE_TOO_BIG
-        except (OSError, ValueError, SyntaxError):
+        except Exception as exc:  # noqa: BLE001 - malformed TIFF/EXIF headers can raise TypeError/struct errors
+            _log.warning("question sample image decode failed: %s", type(exc).__name__)
             return ui_samples.NOT_IMAGE
-        finally:
-            Image.MAX_IMAGE_PIXELS = prev_max
     if sniffed is None:
         return ui_samples.NOT_IMAGE
     ext = ui_samples.MIME_EXT.get(sniffed, ".png")
@@ -153,8 +161,17 @@ def _store_sample(state_dir, topic_id: str, raw_name: str, data: bytes, *, sourc
     ensure_private_dir(folder)
     filename = f"{ident}{ext}"
     dest = folder / filename
-    if not dest.exists():
-        atomic_write_bytes(dest, data, prefix=".sample-", suffix=".tmp", notify=False)
+    if dest.exists():
+        try:
+            os.utime(dest, None)
+        except OSError:
+            pass
+    else:
+        try:
+            atomic_write_bytes(dest, data, prefix=".sample-", suffix=".tmp", notify=False)
+        except FileNotFoundError:
+            ensure_private_dir(folder)
+            atomic_write_bytes(dest, data, prefix=".sample-", suffix=".tmp", notify=False)
     return {
         "kind": "image",
         "id": ident,
@@ -169,124 +186,240 @@ def _store_sample(state_dir, topic_id: str, raw_name: str, data: bytes, *, sourc
     }
 
 
+def _safe_int_size(item: Mapping) -> int | None:
+    raw = item.get("size")
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    size = int(raw)
+    return size if size >= 0 else None
+
+
 def stage_local_image(state_dir, topic_id: str, raw_path: str, caption: str = "") -> dict:
     """Safely validate and copy a local image sample into ``<state>/question-samples/``. Never raises."""
-    if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path or not Path(raw_path).is_absolute():
-        return _fail_image(ui_samples.NOT_ABSOLUTE, source="local", caption=caption)
-    safe_name = ui_samples.safe_sample_name(raw_path)
-    if not ui_samples.is_image_path(raw_path):
-        return _fail_image(ui_samples.NOT_IMAGE, name=safe_name, source="local", caption=caption)
-    policy = artifact_policy.device_policy()
-    raw_obj = Path(raw_path)
+    safe_name = ""
     try:
-        resolved = raw_obj.resolve()
-    except (OSError, RuntimeError):
-        return _fail_image(ui_samples.NOT_READ, name=safe_name, source="local", caption=caption)
-    if policy.denied(PurePosixPath(raw_obj.as_posix())) or policy.denied(PurePosixPath(resolved.as_posix())):
-        return _fail_image(ui_samples.DENIED, name=safe_name, source="local", caption=caption)
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(raw_path, flags)
-    except OSError as exc:
-        why = ui_samples.DENIED if exc.errno == errno.ELOOP else ui_samples.NOT_READ
-        return _fail_image(why, name=safe_name, source="local", caption=caption)
-    try:
-        with os.fdopen(fd, "rb") as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode):
-                return _fail_image(ui_samples.NOT_READ, name=safe_name, source="local", caption=caption)
-            if not 0 < info.st_size <= ui_samples.IMAGE_MAX_BYTES:
-                return _fail_image(ui_samples.IMAGE_TOO_BIG, name=safe_name, source="local", caption=caption)
-            data = stream.read(ui_samples.IMAGE_MAX_BYTES + 1)
-    except OSError:
-        return _fail_image(ui_samples.NOT_READ, name=safe_name, source="local", caption=caption)
-    if len(data) > ui_samples.IMAGE_MAX_BYTES:
-        return _fail_image(ui_samples.IMAGE_TOO_BIG, name=safe_name, source="local", caption=caption)
-    try:
+        if not isinstance(raw_path, str) or not raw_path or "\x00" in raw_path or not Path(raw_path).is_absolute():
+            return _fail_image(ui_samples.NOT_ABSOLUTE, source="local", caption=caption)
+        safe_name = ui_samples.safe_sample_name(raw_path)
+        if not ui_samples.is_image_path(raw_path):
+            return _fail_image(ui_samples.NOT_IMAGE, name=safe_name, source="local", caption=caption)
+        policy = artifact_policy.device_policy()
+        raw_obj = Path(raw_path)
+        try:
+            resolved = raw_obj.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return _fail_image(ui_samples.NOT_READ, name=safe_name, source="local", caption=caption)
+        if policy.denied(PurePosixPath(raw_obj.as_posix())) or policy.denied(PurePosixPath(resolved.as_posix())):
+            return _fail_image(ui_samples.DENIED, name=safe_name, source="local", caption=caption)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(raw_path, flags)
+        except OSError as exc:
+            why = ui_samples.DENIED if exc.errno == errno.ELOOP else ui_samples.NOT_READ
+            return _fail_image(why, name=safe_name, source="local", caption=caption)
+        try:
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    return _fail_image(ui_samples.NOT_READ, name=safe_name, source="local", caption=caption)
+                if not 0 < info.st_size <= ui_samples.IMAGE_MAX_BYTES:
+                    return _fail_image(ui_samples.IMAGE_TOO_BIG, name=safe_name, source="local", caption=caption)
+                data = stream.read(ui_samples.IMAGE_MAX_BYTES + 1)
+        except OSError:
+            return _fail_image(ui_samples.NOT_READ, name=safe_name, source="local", caption=caption)
+        if len(data) > ui_samples.IMAGE_MAX_BYTES:
+            return _fail_image(ui_samples.IMAGE_TOO_BIG, name=safe_name, source="local", caption=caption)
         return _store_sample(state_dir, topic_id, raw_obj.name, data, source="local", caption=caption)
-    except OSError:
+    except Exception as exc:  # noqa: BLE001 - staging must never block question card emission
+        _log.warning("question sample local stage failed: %s", type(exc).__name__)
         return _fail_image(ui_samples.NOT_READ, name=safe_name, source="local", caption=caption)
 
 
-def stage_remote_image(ctx, raw_path: str, caption: str = "") -> dict:
+def stage_remote_image(ctx, raw_path: str, caption: str = "", *, link=None, stat_item=None) -> dict:
     """Safely pull an image sample from ``ctx.device`` into the hub's controlled sample cache. Never raises."""
+    safe_name = ""
+    try:
+        alias = str(getattr(ctx, "device", "") or "")
+        if not alias:
+            return stage_local_image(ctx.state_dir, ctx.topic_id, raw_path, caption)
+        if not isinstance(raw_path, str) or not raw_path.startswith("/") or "\x00" in raw_path:
+            return _fail_image(ui_samples.NOT_ABSOLUTE, source="device", caption=caption)
+        safe_name = ui_samples.safe_sample_name(raw_path)
+        if not ui_samples.is_image_path(raw_path):
+            return _fail_image(ui_samples.NOT_IMAGE, name=safe_name, source="device", caption=caption)
+        policy = artifact_policy.device_policy()
+        if policy.denied(PurePosixPath(raw_path)):
+            return _fail_image(ui_samples.DENIED, name=safe_name, source="device", caption=caption)
+        base = str(getattr(ctx, "remote_workdir", "") or "~")
+        try:
+            active_link = link if link is not None else device_files.link_to(ctx.state_dir, alias)
+            if stat_item is None:
+                found = device_files.look(ctx.state_dir, alias, [raw_path], policy, base=base, link=active_link)
+                item = found[0] if isinstance(found, list) and found else None
+            else:
+                item = stat_item
+            if not isinstance(item, Mapping):
+                return _fail_image(ui_samples.DEVICE_UNAVAILABLE, name=safe_name, source="device", caption=caption)
+            real = str(item.get("realpath") or "")
+            if item.get("denied") or (real and policy.denied(PurePosixPath(real))):
+                return _fail_image(ui_samples.DENIED, name=safe_name, source="device", caption=caption)
+            if not item.get("exists") or not item.get("is_file") or not real.startswith("/"):
+                return _fail_image(ui_samples.NOT_READ, name=safe_name, source="device", caption=caption)
+            size = _safe_int_size(item)
+            if size is None or not 0 < size <= ui_samples.IMAGE_MAX_BYTES:
+                return _fail_image(ui_samples.IMAGE_TOO_BIG, name=safe_name, source="device", caption=caption)
+            data = active_link.get_file(real, max_bytes=ui_samples.IMAGE_MAX_BYTES)
+        except dt.TooLarge:
+            return _fail_image(ui_samples.IMAGE_TOO_BIG, name=safe_name, source="device", caption=caption)
+        except (dt.DeviceError, OSError, ValueError) as exc:
+            _log.warning("question sample remote fetch failed: %s", type(exc).__name__)
+            return _fail_image(ui_samples.DEVICE_UNAVAILABLE, name=safe_name, source="device", caption=caption)
+        return _store_sample(ctx.state_dir, ctx.topic_id, PurePosixPath(real).name, data, source="device", caption=caption)
+    except Exception as exc:  # noqa: BLE001 - staging must never block question card emission
+        _log.warning("question sample remote stage failed: %s", type(exc).__name__)
+        return _fail_image(ui_samples.DEVICE_UNAVAILABLE, name=safe_name, source="device", caption=caption)
+
+
+def read_remote_card(ctx, raw_path: str, index: int, *, link=None, stat_item=None) -> dict:
+    """Pull a CardKit JSON sample from ``ctx.device``; falls back cleanly on error. Never raises."""
+    try:
+        alias = str(getattr(ctx, "device", "") or "")
+        if not alias or not isinstance(raw_path, str) or not raw_path.startswith("/") or "\x00" in raw_path:
+            return {"note": ui_samples.ON_DEVICE}
+        if PurePosixPath(raw_path).suffix.lower() != ".json":
+            return {"note": ui_samples.NOT_CARD}
+        policy = artifact_policy.device_policy()
+        if policy.denied(PurePosixPath(raw_path)):
+            return {"note": ui_samples.DENIED}
+        base = str(getattr(ctx, "remote_workdir", "") or "~")
+        try:
+            active_link = link if link is not None else device_files.link_to(ctx.state_dir, alias)
+            if stat_item is None:
+                found = device_files.look(ctx.state_dir, alias, [raw_path], policy, base=base, link=active_link)
+                item = found[0] if isinstance(found, list) and found else None
+            else:
+                item = stat_item
+            if not isinstance(item, Mapping):
+                return {"note": ui_samples.ON_DEVICE}
+            real = str(item.get("realpath") or "")
+            if item.get("denied") or (real and policy.denied(PurePosixPath(real))):
+                return {"note": ui_samples.DENIED}
+            if not item.get("exists") or not item.get("is_file") or not real.startswith("/"):
+                return {"note": ui_samples.NOT_READ}
+            size = _safe_int_size(item)
+            if size is None or size > ui_samples.FILE_BYTES:
+                shown = f"（文件 {size // 1000} KB，最多 {ui_samples.FILE_BYTES // 1000} KB）" if size is not None else ""
+                return {"note": f"{ui_samples.TOO_BIG}{shown}"}
+            raw = active_link.get_file(real, max_bytes=ui_samples.FILE_BYTES)
+            data = json.loads(raw.decode("utf-8"))
+            return ui_samples.sample(data, index)
+        except dt.TooLarge:
+            return {"note": f"{ui_samples.TOO_BIG}（最多 {ui_samples.FILE_BYTES // 1000} KB）"}
+        except (RecursionError, ValueError, UnicodeDecodeError, TypeError):
+            return {"note": ui_samples.NOT_CARD}
+        except (dt.DeviceError, OSError) as exc:
+            _log.warning("question sample remote card fetch failed: %s", type(exc).__name__)
+            return {"note": ui_samples.ON_DEVICE}
+    except Exception as exc:  # noqa: BLE001 - staging must never block question card emission
+        _log.warning("question sample remote card stage failed: %s", type(exc).__name__)
+        return {"note": ui_samples.ON_DEVICE}
+
+
+def _collect_remote_paths(questions, policy, trust_kept: bool = False) -> list[str]:
+    """Unique remote candidate sample paths worth batching into a single ``device_files.look`` call."""
+    paths: list[str] = []
+    seen: set[str] = set()
+    for question in questions if isinstance(questions, list) else ():
+        if not isinstance(question, dict) or question.get("multiple"):
+            continue
+        drawn = 0
+        for option in question.get("options") or ():
+            if not isinstance(option, dict) or not option.get(ui_samples.FIELD):
+                continue
+            if drawn >= ui_samples.MOST:
+                break
+            drawn += 1
+            if trust_kept and ui_samples.kept(option):
+                continue
+            raw_path, _ = ui_samples.sample_input(option.get(ui_samples.FIELD))
+            if not raw_path or not raw_path.startswith("/") or "\x00" in raw_path or raw_path in seen:
+                continue
+            suffix = PurePosixPath(raw_path).suffix.lower()
+            if suffix not in ui_samples.IMAGE_SUFFIXES and suffix != ".json":
+                continue
+            if policy.denied(PurePosixPath(raw_path)):
+                continue
+            seen.add(raw_path)
+            paths.append(raw_path)
+    return paths
+
+
+def carry_for_turn(ctx, questions, trust_kept: bool = False) -> list:
+    """Resolve and stage all question samples for a turn (local or remote device) via ``ui_samples.carry``.
+
+    Remote device turns reuse one transport connection, batch all paths into a single ``look``, short-circuit
+    immediately on the first device error, and enforce an overall time budget so card emission is never stalled.
+    """
     alias = str(getattr(ctx, "device", "") or "")
     if not alias:
-        return stage_local_image(ctx.state_dir, ctx.topic_id, raw_path, caption)
-    if not isinstance(raw_path, str) or not raw_path.startswith("/") or "\x00" in raw_path:
-        return _fail_image(ui_samples.NOT_ABSOLUTE, source="device", caption=caption)
-    safe_name = ui_samples.safe_sample_name(raw_path)
-    if not ui_samples.is_image_path(raw_path):
-        return _fail_image(ui_samples.NOT_IMAGE, name=safe_name, source="device", caption=caption)
-    policy = artifact_policy.device_policy()
-    if policy.denied(PurePosixPath(raw_path)):
-        return _fail_image(ui_samples.DENIED, name=safe_name, source="device", caption=caption)
-    base = str(getattr(ctx, "remote_workdir", "") or "~")
-    try:
-        found = device_files.look(ctx.state_dir, alias, [raw_path], policy, base=base)
-        item = found[0] if found else {}
-        real = str(item.get("realpath") or "")
-        if item.get("denied") or (real and policy.denied(PurePosixPath(real))):
-            return _fail_image(ui_samples.DENIED, name=safe_name, source="device", caption=caption)
-        if not item.get("exists") or not item.get("is_file") or not real.startswith("/"):
-            return _fail_image(ui_samples.NOT_READ, name=safe_name, source="device", caption=caption)
-        size = int(item.get("size") or 0)
-        if not 0 < size <= ui_samples.IMAGE_MAX_BYTES:
-            return _fail_image(ui_samples.IMAGE_TOO_BIG, name=safe_name, source="device", caption=caption)
-        data = device_files.link_to(ctx.state_dir, alias).get_file(real, max_bytes=ui_samples.IMAGE_MAX_BYTES)
-    except dt.TooLarge:
-        return _fail_image(ui_samples.IMAGE_TOO_BIG, name=safe_name, source="device", caption=caption)
-    except (dt.DeviceError, OSError, ValueError):
-        return _fail_image(ui_samples.DEVICE_UNAVAILABLE, name=safe_name, source="device", caption=caption)
-    try:
-        return _store_sample(ctx.state_dir, ctx.topic_id, PurePosixPath(real).name, data, source="device", caption=caption)
-    except OSError:
-        return _fail_image(ui_samples.NOT_READ, name=safe_name, source="device", caption=caption)
-
-
-def read_remote_card(ctx, raw_path: str, index: int) -> dict:
-    """Pull a CardKit JSON sample from ``ctx.device``; falls back cleanly to ``ui_samples.ON_DEVICE`` on error."""
-    alias = str(getattr(ctx, "device", "") or "")
-    if not alias or not isinstance(raw_path, str) or not raw_path.startswith("/") or "\x00" in raw_path:
-        return {"note": ui_samples.ON_DEVICE}
-    if PurePosixPath(raw_path).suffix.lower() != ".json":
-        return {"note": ui_samples.NOT_CARD}
-    policy = artifact_policy.device_policy()
-    if policy.denied(PurePosixPath(raw_path)):
-        return {"note": ui_samples.DENIED}
-    base = str(getattr(ctx, "remote_workdir", "") or "~")
-    try:
-        found = device_files.look(ctx.state_dir, alias, [raw_path], policy, base=base)
-        item = found[0] if found else {}
-        real = str(item.get("realpath") or "")
-        if item.get("denied") or (real and policy.denied(PurePosixPath(real))):
-            return {"note": ui_samples.DENIED}
-        if not item.get("exists") or not item.get("is_file") or not real.startswith("/"):
-            return {"note": ui_samples.NOT_READ}
-        size = int(item.get("size") or 0)
-        if size > ui_samples.FILE_BYTES:
-            return {"note": f"{ui_samples.TOO_BIG}（文件 {size // 1000} KB，最多 {ui_samples.FILE_BYTES // 1000} KB）"}
-        raw = device_files.link_to(ctx.state_dir, alias).get_file(real, max_bytes=ui_samples.FILE_BYTES)
-        data = json.loads(raw.decode("utf-8"))
-    except dt.TooLarge:
-        return {"note": f"{ui_samples.TOO_BIG}（最多 {ui_samples.FILE_BYTES // 1000} KB）"}
-    except (dt.DeviceError, OSError, ValueError, UnicodeDecodeError):
-        return {"note": ui_samples.ON_DEVICE}
-    return ui_samples.sample(data, index)
-
-
-def carry_for_turn(ctx, questions) -> list:
-    """Resolve and stage all question samples for a turn (local or remote device) via ``ui_samples.carry``."""
-    device = bool(getattr(ctx, "device", ""))
-    if device:
         return ui_samples.carry(
             questions,
-            device=True,
-            stage_image=lambda path, caption: stage_remote_image(ctx, path, caption),
-            read_remote_card=lambda path, idx: read_remote_card(ctx, path, idx),
+            device=False,
+            trust_kept=trust_kept,
+            stage_image=lambda path, caption: stage_local_image(ctx.state_dir, ctx.topic_id, path, caption),
         )
+
+    policy = artifact_policy.device_policy()
+    candidates = _collect_remote_paths(questions, policy, trust_kept=trust_kept)
+    deadline = time.monotonic() + REMOTE_BUDGET_SECONDS
+    state: dict = {"link": None, "stats": {}, "down": False}
+
+    if candidates:
+        base = str(getattr(ctx, "remote_workdir", "") or "~")
+        try:
+            link = device_files.link_to(ctx.state_dir, alias)
+            results = device_files.look(ctx.state_dir, alias, candidates, policy, base=base, link=link)
+            state["link"] = link
+            if isinstance(results, list):
+                for raw_path, item in zip(candidates, results):
+                    state["stats"][raw_path] = item
+        except Exception as exc:  # noqa: BLE001 - single failure short-circuits every sample in this turn
+            _log.warning("question sample remote batch look failed: %s", type(exc).__name__)
+            state["down"] = True
+
+    def fetch_image(path: str, caption: str) -> dict:
+        safe_name = ui_samples.safe_sample_name(path)
+        if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+            return _fail_image(ui_samples.NOT_ABSOLUTE, source="device", caption=caption)
+        if not ui_samples.is_image_path(path):
+            return _fail_image(ui_samples.NOT_IMAGE, name=safe_name, source="device", caption=caption)
+        if policy.denied(PurePosixPath(path)):
+            return _fail_image(ui_samples.DENIED, name=safe_name, source="device", caption=caption)
+        if state["down"] or time.monotonic() >= deadline:
+            return _fail_image(ui_samples.DEVICE_UNAVAILABLE, name=safe_name, source="device", caption=caption)
+        res = stage_remote_image(ctx, path, caption, link=state["link"], stat_item=state["stats"].get(path))
+        if res.get("note") == ui_samples.DEVICE_UNAVAILABLE:
+            state["down"] = True
+        return res
+
+    def fetch_card(path: str, index: int) -> dict:
+        if not isinstance(path, str) or not path.startswith("/") or "\x00" in path:
+            return {"note": ui_samples.ON_DEVICE}
+        if PurePosixPath(path).suffix.lower() != ".json":
+            return {"note": ui_samples.NOT_CARD}
+        if policy.denied(PurePosixPath(path)):
+            return {"note": ui_samples.DENIED}
+        if state["down"] or time.monotonic() >= deadline:
+            return {"note": ui_samples.ON_DEVICE}
+        res = read_remote_card(ctx, path, index, link=state["link"], stat_item=state["stats"].get(path))
+        if res.get("note") == ui_samples.ON_DEVICE:
+            state["down"] = True
+        return res
+
     return ui_samples.carry(
         questions,
-        device=False,
-        stage_image=lambda path, caption: stage_local_image(ctx.state_dir, ctx.topic_id, path, caption),
+        device=True,
+        trust_kept=trust_kept,
+        stage_image=fetch_image,
+        read_remote_card=fetch_card,
     )

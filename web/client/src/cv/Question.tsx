@@ -882,7 +882,7 @@ export const QuestionPanel: React.FC<{
     ) : null;
     const showLesserRow: boolean = !free(q) || !form.single || c.skip;
     const decisionPack = visibleDecisionPack(q);
-    const hideLegacyCtx: boolean = shouldHideLegacyContext(q, decisionPack);
+    const hideLegacyCtx: boolean = shouldHideLegacyContext(decisionPack);
     return (
       <div key={q.id} className="q-item" data-missing={flag ? '1' : undefined}>
         {q.header && (!multiQ || showAll) ? <div className="mini-note">{q.header}</div> : null}

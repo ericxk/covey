@@ -2,8 +2,11 @@ import type { QuestionDecisionPack, QuestionItem, QuestionKind, QuestionOption, 
 import { isRecommended, withoutRecommended } from './recommended';
 
 const DECISION_PACK_KINDS: ReadonlySet<QuestionKind> = new Set<QuestionKind>(['decision', 'owner_asked']);
-const PLAN_URL_RE = /^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+(?:\/[^\s"'<>`()（）[\]]*)?$/u;
-const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
+// 与 covey/core/daily_briefing.py PLAN_URL / BAD_ESCAPE 与服务端 workbench.shapes.ts 三层同口径
+const PLAN_HOST_LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+const PLAN_URL_RE = new RegExp(`^https://${PLAN_HOST_LABEL}(?:\\.${PLAN_HOST_LABEL})+(?:[/?#][A-Za-z0-9._~:/?#&=+%,-]*)?$`, 'u');
+const BAD_ESCAPE_RE = /%(?![0-9A-Fa-f]{2})/u;
+const IPV4_PART_RE = /^(?:0x[0-9a-f]+|[0-9]+)$/iu;
 
 export interface QuestionSampleEntry {
   optionIndex: number;
@@ -29,16 +32,28 @@ export interface QuestionSampleGallery {
   lightboxImages: SampleLightboxImage[];
 }
 
-/** 仅允许合规 https:// 域名链接，拦截 javascript:/data:/http:/内网 IP/本地回环与畸形字符 */
+function isNonCanonicalIpOrLocalHost(host: string): boolean {
+  if (!host || host === 'localhost' || host === 'localhost.localdomain' || host.endsWith('.localhost') || host.includes(':')) {
+    return true;
+  }
+  const labels: string[] = host.replace(/\.+$/u, '').split('.');
+  if (!labels.length || !labels[labels.length - 1]) return true;
+  if (IPV4_PART_RE.test(labels[labels.length - 1])) return true;
+  return labels.length <= 4 && labels.every((part: string) => IPV4_PART_RE.test(part));
+}
+
+/** 仅允许合规 https:// 域名链接，与后端 daily_briefing.PLAN_URL / 服务端 safeHttpsPlanUrl 严格同口径 */
 export function safePlanUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   const url: string = raw.trim();
-  if (!url || url.length > 512 || !PLAN_URL_RE.test(url) || /[\u0000-\u001f\u007f\\]/u.test(url)) return '';
+  if (!url || url.length > 512 || !PLAN_URL_RE.test(url) || BAD_ESCAPE_RE.test(url)) return '';
+  const rawHost: string = url.slice('https://'.length).split(/[/?#]/u, 1)[0].toLowerCase();
+  if (isNonCanonicalIpOrLocalHost(rawHost)) return '';
   try {
     const parsed = new URL(url);
     const host: string = parsed.hostname.toLowerCase();
-    if (parsed.protocol !== 'https:' || !host || host === 'localhost' || host === 'localhost.localdomain') return '';
-    if (parsed.username || parsed.password || parsed.port || IPV4_RE.test(host) || host.includes(':')) return '';
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return '';
+    if (isNonCanonicalIpOrLocalHost(host)) return '';
     return url;
   } catch {
     return '';
@@ -68,23 +83,68 @@ export function visibleDecisionPack(q: QuestionItem): QuestionDecisionPack | nul
   };
 }
 
-function foldSpaces(text: string): string {
-  return text.replace(/\s+/gu, ' ').trim();
+function normalizeLines(text: string): string {
+  const lines: string[] = [];
+  let blank = false;
+  for (const rawLine of text.replace(/\r\n?/gu, '\n').split('\n')) {
+    const cleaned: string = rawLine.replace(/[ \t]+/gu, ' ').trim();
+    if (!cleaned) {
+      if (lines.length && !blank) {
+        lines.push('');
+        blank = true;
+      }
+      continue;
+    }
+    lines.push(cleaned);
+    blank = false;
+  }
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  return lines.join('\n');
 }
 
-/** 决策包已展示背景时，避免下方旧 .q-ctx 重复再画一遍同一段背景；若 context 有额外长段落，返回该全文供决策包内联展开 */
+function stripPlanUrlFromContext(context: string, planUrl: string): string {
+  if (!planUrl) return context;
+  const idx: number = context.indexOf(planUrl);
+  if (idx < 0) return context;
+  const before: string = context.slice(0, idx).replace(/[：:（( \t]+$/u, '');
+  const after: string = context.slice(idx + planUrl.length).replace(/^[）) \t]+/u, '');
+  if (before && after && !before.endsWith('\n') && !after.startsWith('\n')) {
+    return `${before} ${after}`;
+  }
+  return `${before}${after}`;
+}
+
+/** 决策包已展示背景时，保留多行段落比对：只有当 context 在保留换行后仍有额外内容（如被截断、显式背景外另有长说明或旧数据压扁了换行）时才返回全文供展开 */
 export function extraContextForPack(q: QuestionItem, pack: QuestionDecisionPack | null): string {
   if (!pack?.background || !q.context) return '';
-  let ctx: string = foldSpaces(q.context);
-  if (pack.plan_url) {
-    ctx = foldSpaces(ctx.replace(pack.plan_url, '').replace(/[（(]\s*[）)]/gu, '').replace(/[：:]\s*$/u, ''));
-  }
-  const bg: string = foldSpaces(pack.background).replace(/…$/u, '');
-  if (!ctx || ctx === bg || bg.startsWith(ctx)) return '';
+  const stripped: string = pack.plan_url ? stripPlanUrlFromContext(q.context, pack.plan_url) : q.context;
+  const ctx: string = normalizeLines(stripped);
+  const bg: string = normalizeLines(pack.background);
+  if (!ctx || ctx === bg) return '';
   return q.context.trim();
 }
 
-export function shouldHideLegacyContext(q: QuestionItem, pack: QuestionDecisionPack | null): boolean {
+/** 展开全文时若显式背景与 context 并非同一段文本，合并保留两段以免丢信息 */
+export function expandedBackgroundForPack(pack: QuestionDecisionPack, fullContext: string): string {
+  if (!fullContext) return pack.background ?? '';
+  const bg: string = pack.background?.trim() ?? '';
+  if (!bg) return fullContext;
+  const bgHead: string = normalizeLines(bg).replace(/…$/u, '');
+  const ctxNorm: string = normalizeLines(fullContext);
+  if (!bgHead || ctxNorm.startsWith(bgHead) || ctxNorm.includes(bgHead)) return fullContext;
+  return `${bg}\n\n${fullContext}`;
+}
+
+/** 手机端默认两行收紧后，判断是否有较长或多行摘要需要展示「展开全文」 */
+export function packHasMobileOverflow(pack: QuestionDecisionPack): boolean {
+  for (const field of [pack.background, pack.evidence, pack.cost]) {
+    if (!field) continue;
+    if (field.includes('\n') || Array.from(field).length > 44) return true;
+  }
+  return false;
+}
+
+export function shouldHideLegacyContext(pack: QuestionDecisionPack | null): boolean {
   return Boolean(pack?.background);
 }
 

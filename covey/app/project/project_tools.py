@@ -753,7 +753,9 @@ def project_note(env, request):
 
 def _words(value, limit=0) -> str:
     text = value.strip() if isinstance(value, str) else ""
-    return text[:limit] if limit else text
+    if not limit or len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
 
 
 def ask_question(raw, index) -> dict:
@@ -792,18 +794,16 @@ def ask_question(raw, index) -> dict:
             item["description"] = _words(option.get("description"), 200)
         if isinstance(option, dict) and isinstance(option.get("grants_approval"), bool):
             item["grants_approval"] = option["grants_approval"]
-        if isinstance(option, dict) and option.get(ui_samples.FIELD):
+        if isinstance(option, dict) and option.get(ui_samples.FIELD) is not None:
             raw_sample = option[ui_samples.FIELD]
-            if isinstance(raw_sample, str) and raw_sample.strip():
+            why = ui_samples.option_sample_error(raw_sample, where)
+            if why:
+                raise ValueError(why)
+            if isinstance(raw_sample, str):
                 item[ui_samples.FIELD] = raw_sample.strip()
-            elif isinstance(raw_sample, dict):
-                carried = ui_samples.kept(option)
-                if carried:
-                    item[ui_samples.FIELD] = dict(carried)
-                else:
-                    path, caption = ui_samples.sample_input(raw_sample)
-                    if path:
-                        item[ui_samples.FIELD] = {"path": path, **({"caption": caption} if caption else {})}
+            else:
+                path, caption = ui_samples.sample_input(raw_sample)
+                item[ui_samples.FIELD] = {"path": path, **({"caption": caption} if caption else {})}
         options.append(item)
     if options:
         made["options"] = options

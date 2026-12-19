@@ -299,8 +299,8 @@ def words_in(text: str) -> list:
 
 
 def _texts(question) -> list:
-    """What a question says: its header, its text, each option's label and description (or the option itself, a string), its
-    context."""
+    """What a question says: its header, its text, each option's label, description and sample caption (or the option itself,
+    a string), its context, and any decision-pack text fields (top-level or nested under ``decision_pack``)."""
     if isinstance(question, str):
         return [question]
     if not isinstance(question, Mapping):
@@ -308,8 +308,18 @@ def _texts(question) -> list:
     found = [question.get("header"), question.get("question")]
     options = question.get("options")
     for option in options if isinstance(options, (list, tuple)) else ():
-        found += [option.get("label"), option.get("description")] if isinstance(option, Mapping) else [option]
-    found.append(question.get("context"))
+        if isinstance(option, Mapping):
+            found += [option.get("label"), option.get("description")]
+            sample = option.get("sample")
+            if isinstance(sample, Mapping):
+                found.append(sample.get("caption"))
+        else:
+            found.append(option)
+    found += [question.get("context"), question.get("background"), question.get("evidence"),
+              question.get("cost"), question.get("plan_title")]
+    pack = question.get("decision_pack")
+    if isinstance(pack, Mapping):
+        found += [pack.get("background"), pack.get("evidence"), pack.get("cost"), pack.get("plan_title")]
     return [text for text in found if isinstance(text, str) and text.strip()]
 
 

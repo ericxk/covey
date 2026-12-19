@@ -123,6 +123,7 @@ NOT_BACKED_UP = {
                               "project records when it is not there",
     "runs": "task runners' run directories: a restore starts no task",
     "panel-events": "sandboxed plugin panel tool/event jsonl streams per topic (app/plugins/panel_events.py, core/mcp_tap.py): runtime event cache not replayed on restore",
+    "question-samples": "controlled read-only cached visual samples for question cards (app/questions/question_samples.py, cleaned after 14 days by QuestionSamples): binary image cache left out of state backups",
     "inbound-messages": "marks against Feishu delivering a message twice, kept 7 days",
     "event-spool": "events taken in and not handled yet, which the next start hands over: a restore hands none over",
     "turn-ends": "turns handed to a task runner whose end the next start runs: a restore runs none",

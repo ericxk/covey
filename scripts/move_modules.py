@@ -81,10 +81,15 @@ def write_moved(moved: dict[str, str], path: Path = OLD_PATHS) -> None:
 class Rewriter:
     """Rewrites text by MOVED (old module name -> subpackage)."""
 
-    def __init__(self, moved: dict[str, str]):
+    def __init__(self, moved: dict[str, str], app_dir: Path | None = None):
         self.moved = dict(moved)
         self.subpackages = set(self.moved.values())
         self.members = {package: {n for n, p in self.moved.items() if p == package} for package in self.subpackages}
+        if app_dir is not None and app_dir.is_dir():
+            for package in self.subpackages:
+                folder = app_dir / package
+                if folder.is_dir():
+                    self.members[package] |= {p.stem for p in folder.glob("*.py") if p.stem != "__init__"}
         names = "|".join(sorted(self.moved, key=lambda n: (-len(n), n))) or r"(?!x)x"
         self.dotted = re.compile(rf"(?<![\w.])covey\.app\.({names})(?!\w)")
         self.path = re.compile(rf"(?<![\w-])app/({names})\.py(?!\w)")
@@ -233,7 +238,8 @@ def tracked(root: Path, paths=(), keep=()) -> list[Path]:
 
 def rewrite(root: Path, moved: dict[str, str], paths=(), keep=(), dry_run=False) -> dict[str, int]:
     """Rewrite the tracked files under ``root``: path relative to root -> places changed."""
-    rewriter = Rewriter(moved)
+    app_dir = root / "covey" / "app"
+    rewriter = Rewriter(moved, app_dir=app_dir if app_dir.is_dir() else APP)
     changed = {}
     for path in tracked(root, paths, keep):
         try:
@@ -251,7 +257,8 @@ def rewrite(root: Path, moved: dict[str, str], paths=(), keep=(), dry_run=False)
 
 
 def leftovers(root: Path, moved: dict[str, str], paths=(), keep=()) -> list[str]:
-    rewriter = Rewriter(moved)
+    app_dir = root / "covey" / "app"
+    rewriter = Rewriter(moved, app_dir=app_dir if app_dir.is_dir() else APP)
     found = []
     for path in tracked(root, paths, keep):
         try:

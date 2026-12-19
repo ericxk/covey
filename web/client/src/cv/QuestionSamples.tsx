@@ -5,6 +5,26 @@ import { notLoaded, type Got } from './imageGot';
 import { Lightbox, useImage, useNear } from './TurnImages';
 import { collectSampleGallery, type QuestionSampleEntry } from './questionDecision';
 
+const TEXT_ONLY_PREF_KEY = 'covey.qSamplesTextOnly';
+
+function readTextOnlyPref(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage.getItem(TEXT_ONLY_PREF_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeTextOnlyPref(on: boolean): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.setItem(TEXT_ONLY_PREF_KEY, on ? '1' : '0');
+    }
+  } catch {
+    // 无痕模式或存储受限时静默忽略
+  }
+}
+
 const SampleImagePreview: React.FC<{
   entry: QuestionSampleEntry;
   onOpen: () => void;
@@ -22,14 +42,6 @@ const SampleImagePreview: React.FC<{
       </div>
     );
   }
-  if (sample.gone || got === 'gone') {
-    return (
-      <div ref={ref} className="q-smp-stage is-empty">
-        <ImageOff aria-hidden="true" />
-        <span>{sample.note || '样张已过期，请在飞书查看'}</span>
-      </div>
-    );
-  }
   if (!readyId && sample.note) {
     return (
       <div ref={ref} className="q-smp-stage is-empty">
@@ -38,11 +50,19 @@ const SampleImagePreview: React.FC<{
       </div>
     );
   }
+  if (sample.gone || got === 'gone') {
+    return (
+      <div ref={ref} className="q-smp-stage is-empty">
+        <ImageOff aria-hidden="true" />
+        <span>{sample.note || '样张已过期或已清理'}</span>
+      </div>
+    );
+  }
   if (notLoaded(got)) {
     return (
       <div ref={ref} className="q-smp-stage is-err">
         <ImageOff aria-hidden="true" />
-        <span>样张加载失败，可在飞书查看</span>
+        <span>样张加载失败</span>
         <button type="button" className="q-smp-retry" onClick={again}>
           <RotateCw aria-hidden="true" />
           <span>重试加载</span>
@@ -71,7 +91,6 @@ const SampleImagePreview: React.FC<{
         ) : (
           <span className="q-smp-skel" aria-hidden="true" />
         )}
-        {sample.source === 'device' ? <span className="q-smp-src">设备同步</span> : null}
         <span className="q-smp-zoom" aria-hidden="true">
           <ZoomIn />
         </span>
@@ -83,17 +102,25 @@ const SampleImagePreview: React.FC<{
 /** 网页问题卡原生多图样张对比区：
  *  - 桌面 2–3 列、手机 2 列并排展示；点图打开受鉴权全屏灯箱支持缩放与左右切换
  *  - 卡片底栏按钮与下方选项选中态同步，无需跳回飞书即可比选拍板
- *  - 右上角提供前端降级开关「仅看文字 / 展开样张」，异常或网络受限时可一键退回紧凑链接列表 */
+ *  - 右上角提供前端降级开关「仅看文字 / 展开样张」（会话内持久记忆），异常或网络受限时可一键退回紧凑链接列表 */
 export const QuestionSamples: React.FC<{
   question: QuestionItem;
   pickedLabels: readonly string[];
   disabled: boolean;
   onPickOption: (option: QuestionOption) => void;
 }> = ({ question, pickedLabels, disabled, onPickOption }) => {
-  const [inlineOff, setInlineOff] = useState<boolean>(false);
+  const [inlineOff, setInlineOff] = useState<boolean>(() => readTextOnlyPref());
   const [lightboxAt, setLightboxAt] = useState<number | null>(null);
   const gallery = useMemo(() => collectSampleGallery(question), [question]);
   if (!gallery.entries.length) return null;
+
+  const toggleInlineOff = (): void => {
+    setInlineOff((prev: boolean) => {
+      const next: boolean = !prev;
+      writeTextOnlyPref(next);
+      return next;
+    });
+  };
 
   const hasImages: boolean = gallery.lightboxImages.length > 0;
   const cols: string = gallery.entries.length === 1
@@ -114,7 +141,7 @@ export const QuestionSamples: React.FC<{
           className="q-smp-toggle"
           data-testid="question-samples-toggle"
           aria-pressed={inlineOff}
-          onClick={() => setInlineOff((v: boolean) => !v)}
+          onClick={toggleInlineOff}
         >
           {inlineOff ? <ImageIcon aria-hidden="true" /> : <EyeOff aria-hidden="true" />}
           <span>{inlineOff ? '展开样张' : '仅看文字'}</span>
@@ -125,6 +152,8 @@ export const QuestionSamples: React.FC<{
         <ul className="q-smp-fallback" data-testid="question-samples-fallback">
           {gallery.entries.map((entry: QuestionSampleEntry) => {
             const selected: boolean = pickedLabels.includes(entry.option.label);
+            const fallbackNote: string = entry.sample.note
+              || (entry.sample.kind === 'note' ? '无法在网页预览，请在飞书查看' : '当前无法预览');
             return (
               <li key={entry.option.label} className="q-smp-fb-row" data-selected={selected ? '1' : undefined}>
                 <span className="q-smp-num">{entry.optionIndex + 1}</span>
@@ -139,12 +168,13 @@ export const QuestionSamples: React.FC<{
                     type="button"
                     className="q-smp-fb-btn"
                     data-testid={`question-sample-fb-open-${entry.optionIndex}`}
+                    aria-label={`查看 ${entry.cleanLabel} 原图`}
                     onClick={() => setLightboxAt(entry.galleryIndex)}
                   >
                     <span>查看原图</span>
                   </button>
                 ) : (
-                  <span className="q-smp-fb-note">{entry.sample.note || '可在飞书查看'}</span>
+                  <span className="q-smp-fb-note">{fallbackNote}</span>
                 )}
               </li>
             );
@@ -191,6 +221,9 @@ export const QuestionSamples: React.FC<{
                     <span className="q-smp-num">{entry.optionIndex + 1}</span>
                     <span className="q-smp-title" title={entry.cleanLabel}>{entry.cleanLabel}</span>
                     {entry.recommended ? <span className="tag rec">推荐</span> : null}
+                    {sample.kind === 'image' && sample.source === 'device' ? (
+                      <span className="q-smp-src-chip">设备同步</span>
+                    ) : null}
                   </div>
                   {sample.caption ? (
                     <p className="q-smp-cap" title={sample.caption}>{sample.caption}</p>
@@ -200,6 +233,7 @@ export const QuestionSamples: React.FC<{
                     className="q-smp-pick"
                     data-selected={selected ? '1' : undefined}
                     data-testid={`question-sample-pick-${entry.optionIndex}`}
+                    aria-label={selected ? `取消选择 ${entry.cleanLabel}` : `选择 ${entry.cleanLabel}`}
                     aria-pressed={selected}
                     disabled={disabled}
                     onClick={() => onPickOption(entry.option)}

@@ -16,10 +16,16 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = join(HERE, '..', 'client', 'src');
 const readSrc = (...parts) => readFileSync(join(SRC, ...parts), 'utf8');
 
-test('前后端方案链接校验：仅放行合规 https:// 域名，拦截脚本协议、本地回环、IP 与畸形字符', () => {
-  const good = 'https://docs.example.com/docx/X6iEdu9nJofjmAx2EKkc8yzEnpb';
-  assert.equal(Shapes.safeHttpsPlanUrl(good), good);
-  assert.equal(QD.safePlanUrl(good), good);
+test('前后端方案链接校验：与后端 daily_briefing.PLAN_URL 同口径，拦截非规范 IP、*.localhost 与非法字符', () => {
+  for (const good of [
+    'https://docs.example.com/docx/X6iEdu9nJofjmAx2EKkc8yzEnpb',
+    'https://docs.example.com?tab=1',
+    'https://docs.example.com#sec',
+    'https://docs.example.com/path/a_b-c.d~1?k=v&x=%20#top',
+  ]) {
+    assert.equal(Shapes.safeHttpsPlanUrl(good), good, `server should allow ${good}`);
+    assert.equal(QD.safePlanUrl(good), good, `client should allow ${good}`);
+  }
 
   for (const bad of [
     '',
@@ -28,11 +34,21 @@ test('前后端方案链接校验：仅放行合规 https:// 域名，拦截脚�
     'data:text/html,<b>x</b>',
     'file:///etc/passwd',
     'https://localhost/doc',
+    'https://sub.localhost/doc',
+    'https://localhost.localdomain/doc',
     'https://127.0.0.1/doc',
+    'https://127.1/doc',
+    'https://10.0.1/doc',
+    'https://0x7f.1/doc',
+    'https://0177.0.0.1/doc',
     'https://user:pass@example.com/doc',
     'https://docs.example.com:8443/doc',
     'https://docs.example.com/bad space',
     'https://docs.example.com/"quote"',
+    'https://docs.example.com/a;b',
+    'https://docs.example.com/a@b',
+    'https://docs.example.com/a%ZZ',
+    'https://docs.example.com/{brace}',
   ]) {
     assert.equal(Shapes.safeHttpsPlanUrl(bad), undefined, `server should reject ${bad}`);
     assert.equal(QD.safePlanUrl(bad), '', `client should reject ${bad}`);
@@ -158,8 +174,39 @@ test('前端 questionDecision.ts：仅 decision / owner_asked 显示决策包，
   const pack = QD.visibleDecisionPack(decisionItem);
   assert.ok(pack);
   assert.equal(pack.evidence, '实测省 60% 时间');
-  assert.equal(QD.shouldHideLegacyContext(decisionItem, pack), true);
+  assert.equal(QD.shouldHideLegacyContext(pack), true);
   assert.equal(QD.extraContextForPack(decisionItem, pack), '');
+
+  // P1-6：多行背景保留换行，且旧数据压扁换行或被截断时仍提供展开全文
+  const multiItem = {
+    id: 'q-multi',
+    kind: 'decision',
+    question: '保留多行背景？',
+    context: '第一行现状\n第二行对比\n第三行风险',
+    decision_pack: { background: '第一行现状\n第二行对比\n第三行风险' },
+    options: [{ label: 'A' }],
+  };
+  const multiPack = QD.visibleDecisionPack(multiItem);
+  assert.equal(multiPack?.background, '第一行现状\n第二行对比\n第三行风险');
+  assert.equal(QD.extraContextForPack(multiItem, multiPack), '');
+  assert.equal(
+    QD.extraContextForPack(multiItem, { background: '第一行现状 第二行对比 第三行风险' }),
+    '第一行现状\n第二行对比\n第三行风险',
+  );
+  assert.equal(
+    QD.expandedBackgroundForPack({ background: '简短摘要' }, '详细上下文说明'),
+    '简短摘要\n\n详细上下文说明',
+  );
+  assert.equal(QD.packHasMobileOverflow(multiPack), true);
+
+  // P2-5：服务端超长字段截断补省略号并保留背景内部换行
+  const clipped = Shapes.questionDecisionPackOf({
+    background: `第一行\n${'甲'.repeat(300)}`,
+    evidence: '乙'.repeat(400),
+  }, 'decision');
+  assert.ok(clipped?.background?.endsWith('…'));
+  assert.ok(clipped?.background?.includes('\n'));
+  assert.ok(clipped?.evidence?.endsWith('…'));
 
   // 一档确认卡与 owner_asked 对比
   assert.equal(QD.visibleDecisionPack({ ...decisionItem, kind: 'delete' }), null);
@@ -190,11 +237,29 @@ test('组件接线与安全外链/降级开关守卫', () => {
   assert.match(samplesSrc, /data-testid="question-samples-fallback"/u);
   assert.match(samplesSrc, /<Lightbox\b/u, '点图放大必须复用受鉴权 Lightbox 灯箱组件');
   assert.doesNotMatch(samplesSrc, /<img[^>]+src=\{?['"`]\/api\/images/u, '严禁直接用 <img src="/api/images/..."> 绕过 CSRF blob 池');
+  // P2-16：图片样张异常文案不得误导用户跳去飞书查看
+  assert.doesNotMatch(samplesSrc, /样张加载失败，可在飞书查看/u);
+  assert.doesNotMatch(samplesSrc, /样张已过期，请在飞书查看/u);
+  // P2-20：纯文字开关记住会话偏好
+  assert.match(samplesSrc, /sessionStorage/u);
+  // P2-22：设备同步标记移入卡片底栏而非压图左上角
+  assert.match(samplesSrc, /q-smp-src-chip/u);
+  assert.doesNotMatch(samplesSrc, /className="q-smp-src"/u);
+  // P2-24：!readyId && sample.note 必须位于 gone 判断之前，不被 useImage(undefined) 吞掉
+  assert.ok(
+    samplesSrc.indexOf('if (!readyId && sample.note)') < samplesSrc.indexOf("if (sample.gone || got === 'gone')"),
+    '无 image_id 的 note 分支应优先于 gone 判断',
+  );
 });
 
-test('question-decision.css 守卫：全部进 @layer ui/phone、零裸十六进制色值、手机触控热区 >= var(--hit)', () => {
+test('question-decision.css 守卫：全部进 @layer ui/phone、零裸十六进制色值、手机触控热区、换行与选中态', () => {
   const cssText = readSrc('cv', 'question-decision.css');
   assert.doesNotMatch(cssText, /#[0-9a-fA-F]{3,8}\b/u, '禁止在样式中写裸十六进制色值，必须全部走设计令牌');
+  assert.match(cssText, /white-space:\s*pre-wrap/u, '决策包正文必须保留多行换行');
+  assert.match(cssText, /\.q-smp-fb-row\[data-selected="1"\]/u, '仅看文字降级态必须高亮已选行');
+  assert.match(cssText, /\.q-smp-zoom[\s\S]*?var\(--ui-pri-bg\)[\s\S]*?var\(--ui-pri-fg\)/u, '放大角标需使用高对比令牌');
+  assert.match(cssText, /\.q-smp-stage\.is-err[\s\S]*?aspect-ratio:\s*auto/u, '失败态容器不得被 16:10 裁切重试按钮');
+  assert.match(cssText, /\.q-dpack-more[\s\S]*?min-width:\s*var\(--hit\)/u, '手机端展开/收起按钮宽高不得小于 var(--hit)');
 
   const root = postcss.parse(cssText);
   const topNodes = root.nodes.filter((n) => n.type !== 'comment');

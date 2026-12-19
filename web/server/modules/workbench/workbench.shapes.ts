@@ -1344,19 +1344,41 @@ export function autoControlOf(v: unknown): AutoControl | undefined {
 const QUESTION_KINDS: readonly QuestionKind[] = ['deploy', 'delete', 'spend', 'send', 'occupy', 'decision', 'blocked', 'other', 'owner_asked'];
 const DECISION_PACK_KINDS: ReadonlySet<QuestionKind> = new Set<QuestionKind>(['decision', 'owner_asked']);
 const SAMPLE_IMAGE_ID_RE = /^[0-9a-f]{16,64}$/iu;
-const PLAN_URL_RE = /^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+(?:\/[^\s"'<>`()（）[\]]*)?$/u;
-const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
+// 与 covey/core/daily_briefing.py PLAN_URL / BAD_ESCAPE 与 decision_pack.valid_plan_url 三层同口径
+const PLAN_HOST_LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+const PLAN_URL_RE = new RegExp(`^https://${PLAN_HOST_LABEL}(?:\\.${PLAN_HOST_LABEL})+(?:[/?#][A-Za-z0-9._~:/?#&=+%,-]*)?$`, 'u');
+const BAD_ESCAPE_RE = /%(?![0-9A-Fa-f]{2})/u;
+const IPV4_PART_RE = /^(?:0x[0-9a-f]+|[0-9]+)$/iu;
 
-/** v111：校验紧凑决策包的方案链接，只放行合规 https:// 域名，拒绝脚本协议、端口、凭据、IP 与本地地址 */
+function clipText(v: unknown, n: number): string {
+  const s: string = str(v).trim();
+  const chars: string[] = Array.from(s);
+  if (chars.length <= n) return s;
+  return `${chars.slice(0, Math.max(1, n - 1)).join('').trimEnd()}…`;
+}
+
+function isNonCanonicalIpOrLocalHost(host: string): boolean {
+  if (!host || host === 'localhost' || host === 'localhost.localdomain' || host.endsWith('.localhost') || host.includes(':')) {
+    return true;
+  }
+  const labels: string[] = host.replace(/\.+$/u, '').split('.');
+  if (!labels.length || !labels[labels.length - 1]) return true;
+  if (IPV4_PART_RE.test(labels[labels.length - 1])) return true;
+  return labels.length <= 4 && labels.every((part: string) => IPV4_PART_RE.test(part));
+}
+
+/** v111：校验紧凑决策包的方案链接，与后端 daily_briefing.PLAN_URL / decision_pack 严格同口径 */
 export function safeHttpsPlanUrl(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined;
   const raw: string = v.trim();
-  if (!raw || raw.length > 512 || !PLAN_URL_RE.test(raw) || /[\u0000-\u001f\u007f\\]/u.test(raw)) return undefined;
+  if (!raw || raw.length > 512 || !PLAN_URL_RE.test(raw) || BAD_ESCAPE_RE.test(raw)) return undefined;
+  const rawHost: string = raw.slice('https://'.length).split(/[/?#]/u, 1)[0].toLowerCase();
+  if (isNonCanonicalIpOrLocalHost(rawHost)) return undefined;
   try {
     const parsed = new URL(raw);
     const host: string = parsed.hostname.toLowerCase();
-    if (parsed.protocol !== 'https:' || !host || host === 'localhost' || host === 'localhost.localdomain') return undefined;
-    if (parsed.username || parsed.password || parsed.port || IPV4_RE.test(host) || host.includes(':')) return undefined;
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port) return undefined;
+    if (isNonCanonicalIpOrLocalHost(host)) return undefined;
     return raw;
   } catch {
     return undefined;
@@ -1376,22 +1398,22 @@ export function questionOptionSampleOf(v: unknown): QuestionOptionSample | undef
     const h: number | undefined = finite(d.h);
     if (w !== undefined && w > 0) out.w = Math.round(w);
     if (h !== undefined && h > 0) out.h = Math.round(h);
-    const name: string = clip(d.name, 80);
+    const name: string = clipText(d.name, 80);
     if (name) out.name = name;
-    const caption: string = clip(d.caption, 160);
+    const caption: string = clipText(d.caption, 160);
     if (caption) out.caption = caption;
     if (d.source === 'local' || d.source === 'device') out.source = d.source;
     if (d.pending === true) out.pending = true;
     if (d.gone === true) out.gone = true;
-    const note: string = clip(d.note, 200);
+    const note: string = clipText(d.note, 200);
     if (note) out.note = note;
     if (!out.image_id && !out.pending && !out.gone && !out.note) return undefined;
     return out;
   }
   if (d.kind === 'card') {
-    const title: string = clip(d.title, 120);
+    const title: string = clipText(d.title, 120);
     const lines: string[] = Array.isArray(d.lines)
-      ? d.lines.map((line: unknown) => clip(line, 160)).filter(Boolean).slice(0, 8)
+      ? d.lines.map((line: unknown) => clipText(line, 160)).filter(Boolean).slice(0, 8)
       : [];
     const count: number | undefined = finite(d.elements_count);
     if (!title && !lines.length) return undefined;
@@ -1403,7 +1425,7 @@ export function questionOptionSampleOf(v: unknown): QuestionOptionSample | undef
     };
   }
   if (d.kind === 'note') {
-    const note: string = clip(d.note, 200);
+    const note: string = clipText(d.note, 200);
     return note ? { kind: 'note', note } : undefined;
   }
   return undefined;
@@ -1413,11 +1435,11 @@ export function questionOptionSampleOf(v: unknown): QuestionOptionSample | undef
 export function questionDecisionPackOf(v: unknown, kind: QuestionKind | undefined): QuestionDecisionPack | undefined {
   if (!kind || !DECISION_PACK_KINDS.has(kind) || !isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);
-  const background: string = clip(d.background, 240);
-  const evidence: string = clip(d.evidence, 320);
-  const cost: string = clip(d.cost, 240);
+  const background: string = clipText(d.background, 240);
+  const evidence: string = clipText(d.evidence, 320);
+  const cost: string = clipText(d.cost, 240);
   const planUrl: string | undefined = safeHttpsPlanUrl(d.plan_url);
-  const planTitle: string = planUrl ? clip(d.plan_title, 60) : '';
+  const planTitle: string = planUrl ? clipText(d.plan_title, 60) : '';
   const out: QuestionDecisionPack = {
     ...(background ? { background } : {}),
     ...(evidence ? { evidence } : {}),

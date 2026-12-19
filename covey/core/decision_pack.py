@@ -1,10 +1,12 @@
 """Compact decision pack for high-value web question cards (``decision`` and ``owner_asked`` only).
 
 Provides a single boundary for validating and projecting the four optional summary fields shown above
-options on high-value decision cards: one-line background, core measured evidence, cost of not choosing
-the recommended option, and a verified ``https://`` link to the detailed plan document.
+options on high-value decision cards: background (preserving paragraph line breaks), core measured
+evidence, cost of not choosing the recommended option, and a verified ``https://`` link to the
+detailed plan document.
 
-Ordinary tier-1 confirmation cards (deploy, delete, spend, send, occupy, approval metadata) and simple
+Ordinary tier-1 confirmation cards (deploy, delete, spend, send, occupy, secret or any approval
+metadata — even empty ``deploy``/``approval`` mappings or ``grants_approval: false``) and simple
 follow-up questions (``other``, ``blocked``) never emit a decision pack so confirmation cards remain
 concise. Standard library and ``covey.core`` only.
 """
@@ -24,17 +26,61 @@ EVIDENCE_CHARS = 320
 COST_CHARS = 240
 PLAN_TITLE_CHARS = 60
 URL_CHARS = daily_briefing.URL_CHARS
-_PLAN_URL_SEARCH = re.compile(daily_briefing.PLAN_URL.pattern)
-_LOCAL_HOSTS = frozenset({"localhost", "localhost.localdomain"})
+_URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"'`()（）【】\[\]《》，。；！？]+", re.IGNORECASE)
+_IPV4_PART_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$", re.IGNORECASE)
 
 
-def _trim(value: object, limit: int) -> str:
+def _trim_line(value: object, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     text = " ".join(value.split())
     if len(text) <= limit:
         return text
     return text[: limit - 1].rstrip() + "…"
+
+
+def _trim_multiline(value: object, limit: int) -> str:
+    """Normalize horizontal whitespace inside each line while preserving paragraph line breaks."""
+    if not isinstance(value, str):
+        return ""
+    normalized = value.replace("\r\n", "\n").replace("\r", "\n")
+    lines: list[str] = []
+    blank = False
+    for raw_line in normalized.split("\n"):
+        cleaned = " ".join(raw_line.split())
+        if not cleaned:
+            if lines and not blank:
+                lines.append("")
+                blank = True
+            continue
+        lines.append(cleaned)
+        blank = False
+    while lines and not lines[-1]:
+        lines.pop()
+    text = "\n".join(lines)
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def _is_noncanonical_ip_or_local(host: str) -> bool:
+    """Reject localhost, *.localhost, localhost.localdomain, numeric TLDs and canonical/non-canonical IP literals."""
+    if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(".localhost") or ":" in host:
+        return True
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    labels = host.rstrip(".").split(".")
+    if not labels or not labels[-1]:
+        return True
+    # WHATWG IPv4 parsing treats 1..4 all-numeric labels (decimal/octal/hex) as IPv4, and ICANN forbids numeric TLDs.
+    if _IPV4_PART_RE.fullmatch(labels[-1]) is not None:
+        return True
+    if len(labels) <= 4 and all(_IPV4_PART_RE.fullmatch(part) is not None for part in labels):
+        return True
+    return False
 
 
 def valid_plan_url(value: object) -> str:
@@ -48,21 +94,30 @@ def valid_plan_url(value: object) -> str:
         return ""
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower()
-    if not host or host in _LOCAL_HOSTS or parsed.username or parsed.password or parsed.port is not None:
+    if parsed.scheme != "https" or parsed.username or parsed.password or parsed.port is not None:
         return ""
-    try:
-        ipaddress.ip_address(host)
+    if _is_noncanonical_ip_or_local(host):
         return ""
-    except ValueError:
-        pass
     return url
+
+
+def _has_any_approval_marker(question: Mapping) -> bool:
+    """Strictest approval/secret predicate aligned with ``question_cards``, ``night_auto_advance`` and ``butler_tools``."""
+    if question.get("isSecret"):
+        return True
+    if isinstance(question.get("deploy"), Mapping) or isinstance(question.get("approval"), Mapping):
+        return True
+    options = question.get("options")
+    return isinstance(options, (list, tuple)) and any(
+        isinstance(opt, Mapping) and "grants_approval" in opt for opt in options
+    )
 
 
 def eligible(question: Mapping) -> bool:
     """Whether ``question`` is a high-value decision card eligible for a compact decision pack."""
     if not isinstance(question, Mapping):
         return False
-    if ask_kinds.is_high_risk(question):
+    if _has_any_approval_marker(question) or ask_kinds.is_high_risk(question):
         return False
     return ask_kinds.question_kind(question) in ELIGIBLE_KINDS
 
@@ -89,7 +144,7 @@ def validate_fields(raw: Mapping, where: str) -> list[str]:
             continue
         if not valid_plan_url(raw_url):
             errors.append(
-                f"{where}的 plan_url 要是合规的 https:// 域名网址（不超过 {URL_CHARS} 字符，不带端口、账号、空格、引号或本地地址）"
+                f"{where}的 plan_url 要是合规的 https:// 域名网址（不超过 {URL_CHARS} 字符，不带端口、账号、空格、引号、IP 或本地地址）"
             )
             break
     return errors
@@ -115,17 +170,20 @@ def _recommended_cost(question: Mapping) -> str:
 
 
 def _extract_context_url(context: str) -> tuple[str, str]:
-    """Extract a single safe ``https://`` link embedded in ``context`` and strip only that raw URL from the summary."""
-    matches = [m for m in _PLAN_URL_SEARCH.finditer(context) if valid_plan_url(m.group(0))]
-    if len(matches) != 1:
+    """Extract a single safe whole-token ``https://`` link from ``context`` while preserving line breaks."""
+    matches = list(_URL_TOKEN_RE.finditer(context))
+    valid_matches = [(m, valid_plan_url(m.group(0))) for m in matches]
+    good = [(m, url) for m, url in valid_matches if url]
+    if len(good) != 1 or len(valid_matches) != 1:
         return "", context
-    url = valid_plan_url(matches[0].group(0))
-    if not url:
-        return "", context
-    before = context[: matches[0].start()].rstrip("：:（( ")
-    after = context[matches[0].end() :].lstrip("）) ")
-    cleaned = " ".join(part for part in (before, after) if part).strip()
-    return url, cleaned
+    match, url = good[0]
+    before = context[: match.start()].rstrip("：:（( \t")
+    after = context[match.end() :].lstrip("）) \t")
+    if before and after and not before.endswith("\n") and not after.startswith("\n"):
+        cleaned = f"{before} {after}"
+    else:
+        cleaned = f"{before}{after}"
+    return url, cleaned.strip()
 
 
 def extract(question: Mapping, scrub: Callable[[str], str] | None = None) -> dict[str, str] | None:
@@ -154,11 +212,11 @@ def extract(question: Mapping, scrub: Callable[[str], str] | None = None) -> dic
             context_text = stripped_context
 
     bg_source = clean_text(raw_bg) if isinstance(raw_bg, str) and raw_bg.strip() else context_text
-    background = _trim(bg_source, BACKGROUND_CHARS)
-    evidence = _trim(clean_text(raw_evidence) if isinstance(raw_evidence, str) else "", EVIDENCE_CHARS)
+    background = _trim_multiline(bg_source, BACKGROUND_CHARS)
+    evidence = _trim_line(clean_text(raw_evidence) if isinstance(raw_evidence, str) else "", EVIDENCE_CHARS)
     cost_source = raw_cost if isinstance(raw_cost, str) and raw_cost.strip() else _recommended_cost(question)
-    cost = _trim(clean_text(cost_source) if isinstance(cost_source, str) else "", COST_CHARS)
-    plan_title = _trim(clean_text(raw_title) if isinstance(raw_title, str) else "", PLAN_TITLE_CHARS) if plan_url else ""
+    cost = _trim_line(clean_text(cost_source) if isinstance(cost_source, str) else "", COST_CHARS)
+    plan_title = _trim_line(clean_text(raw_title) if isinstance(raw_title, str) else "", PLAN_TITLE_CHARS) if plan_url else ""
 
     out: dict[str, str] = {}
     if background:
