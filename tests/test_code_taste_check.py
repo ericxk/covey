@@ -320,6 +320,41 @@ class CodeTasteCheckTest(unittest.TestCase):
         self.assertEqual(self.codes("covey/drop.py", loop, changed_lines={7}), [])  # Only its own lines.
         self.assertEqual(self.codes("covey/drop.py", loop, changed_lines={4}), ["TASTE017"])
 
+    def test_taste017_loop_rule_reads_not_chains_name_pieces_and_real_marks_only(self):
+        loop = """
+            def collect(rows):
+                out = []
+                for row in rows:
+                    if len(row) > MAX_ROW:
+                        continue
+                    out.append(row)
+                return out
+        """
+        flagged = {
+            # A ``not`` turns the comparison round, a chain counts pair by pair, a key names a size too.
+            "negated_chain": loop.replace("len(row) > MAX_ROW", "not 0 < row.st_size <= MAX_ROW"),
+            "in_an_or": loop.replace("len(row) > MAX_ROW", 'row is None or not 0 < int(row.get("size") or 0) <= max_bytes'),
+            "pieces": loop.replace("len(row) > MAX_ROW", "row.nbytes > row_limit or len(row) >= capacity"),
+            # Not a mark: the function's own docstring, 策略 / 忽略, a dropdown, 还有 without a number, a text's ellipsis.
+            "docstring": loop.replace("out = []", '"""Rows over the limit are skipped."""\n                out = []'),
+            "strategy": loop.replace("return out", 'log("按策略忽略坏行")\n                return out'),
+            "dropdown": loop.replace("return out", "return out, dropdown"),
+            "sentence": loop.replace("return out", 'return out, "还有问题再说"'),
+            "text_ellipsis": loop.replace("return out", "return out, str(rows)[:40] + '…'"),
+        }
+        for name, code in flagged.items():
+            self.assertIn("TASTE017", self.codes(f"covey/{name}.py", code), name)
+        kept = {
+            "not_over": loop.replace("len(row) > MAX_ROW", "not (len(row) > MAX_ROW)"),
+            "calendar": loop.replace("len(row) > MAX_ROW", "row.calendar > MAX_ROW or row.account > MAX_ROW"),
+            "escape": loop.replace("len(row) > MAX_ROW", "len(row) > row.escape or len(row) > caption_width"),
+            "count_said": loop.replace("return out", 'return out, f"还有 {len(rows) - len(out)} 行没列"'),
+            "list_mark": loop.replace("return out", 'out.append("…")\n                return out'),
+            "named": loop.replace("continue", "dropped.append(row)\n                        continue"),
+        }
+        for name, code in kept.items():
+            self.assertNotIn("TASTE017", self.codes(f"covey/{name}.py", code), name)
+
     def test_a_full_scan_walks_the_python_web_package_but_not_the_root_front_end(self):
         for rel in ("covey/app/web/web_x.py", "web/deploy/tool.py", "covey/node_modules/m.py"):
             path = self.tmp / rel

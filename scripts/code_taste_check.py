@@ -22,7 +22,7 @@ Calibrated rules:
 - TASTE010 (warn): class ``__init__`` or dataclass field taking an optional ``Callable`` hook (``Optional[...]`` or ``...|None``)
 - TASTE017 (warn): unmarked slice truncation ``x[:N]`` (``N > 16``) without truncation cue (exempting ``cards/``), and
   a loop that drops an item over a limit with a bare ``if <size> > <limit>: continue`` in a function that neither
-  counts nor marks what it skipped (``SKIP_CUES``)
+  counts nor marks what it skipped (``SKIP_CUES``: a whole piece of a name, a phrase, not 策略 or a docstring)
 - TASTE018 (error): module top-level single-call <=3-line ``_private`` helper
 - TASTE019 (error): module top-level function with >10 parameters
 - TASTE020 (warn): a word list spelled as one string and split (``frozenset("a b c".split())``): write the literal
@@ -52,11 +52,21 @@ SWALLOW_ALL = frozenset({"BaseException", "GeneratorExit"})
 ENV_OWNERS = frozenset({"environ", "env"})
 LOG_CALLS = frozenset({"log", "warn", "warning", "error", "exception", "critical", "debug", "info", "print", "record", "report", "notify"})
 TRUNC_CUES = ("…", "...", "cut(", "safe_text(", "len(", "trunc", "clip(", "略")
-# A loop's ``if <size> > <limit>: continue`` (TASTE017): what a size and a limit are called, and what in the function
-# (a name, an attribute or a string) shows that it counts or marks what it skipped.
-SIZE_WORDS = ("size", "bytes", "len", "length", "chars", "lines", "count", "total")
-LIMIT_WORDS = ("limit", "max", "cap", "budget", "threshold")
-SKIP_CUES = ("truncat", "omit", "skip", "drop", "left_out", "overflow", "has_more", "…", "略", "还有", "另有")
+# A loop's ``if <size> > <limit>: continue`` (TASTE017): what a size and a limit are called, matched against each piece
+# of a snake_case or camelCase name (or a key such as ``item.get("size")``): ``st_size``, ``nbytes``, ``maxlen``,
+# ``line_count``, ``capacity`` are; ``calendar``, ``account``, ``escape``, ``caption`` are not.
+SIZE_PART = re.compile(r"[a-z]*(?:size|bytes|len|length|chars|lines)s?|(?:n|num)?(?:count|total)s?|counter")
+LIMIT_PART = re.compile(r"(?:max|limit|budget|threshold)[a-z]*|[a-z]*(?:max|limit|budget|threshold)s?|caps?|capped|capacity")
+# What in the function shows that it counts or marks what it skipped (SKIP_CUES): a piece of a name (SKIP_NAME), a
+# name with SKIP_NAMES in it, a string that says so (SKIP_TEXT; an f-string read with ``{}`` for its values), or an
+# ellipsis put in a list as the mark of the rest (``out + ["…"]``, ``out.append("…")``). Not 策略 or 忽略 (略), not a
+# dropdown, not 还有 in a sentence without a number after it, and not the function's docstring.
+SKIP_NAME = re.compile(r"(?:truncat|omit|skip|overflow)[a-z]*|drops?|dropped|dropping")
+SKIP_NAMES = ("left_out", "has_more")
+SKIP_TEXT = re.compile(r"\b(?:truncat\w*|omit\w*|skip\w*|drop(?:s|ped|ping)?|left out|overflow\w*|has_more)\b"
+                       r"|省略|略去|略过|(?:还有|另有)\s*(?:\{|%|\d)", re.IGNORECASE)
+ELLIPSES = ("…", "...", "⋯")
+SKIP_CUES = (SKIP_NAME, SKIP_NAMES, SKIP_TEXT, ELLIPSES)
 COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 SYS_PATH_EXEMPT = ("bin/", "scripts/", "covey/core/extensions.py")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
@@ -320,30 +330,52 @@ def _value_names(tree: ast.Module, called: set[int]) -> set[str]:
     return found
 
 
-def _names_in(expr: ast.AST) -> list[str]:
-    return [n.id.lower() if isinstance(n, ast.Name) else n.attr.lower()
-            for n in ast.walk(expr) if isinstance(n, (ast.Name, ast.Attribute))]
+def _pieces(name: str) -> list[str]:
+    """The lower-case pieces of a snake_case or camelCase name: ``st_size`` -> st, size; ``maxLen`` -> max, len."""
+    return [part for part in re.split(r"[^a-z]+", re.sub(r"(?<=[a-z])(?=[A-Z])", "_", name).lower()) if part]
+
+
+def _name_parts(expr: ast.AST) -> list[str]:
+    """``_pieces`` of each name, attribute and string key in ``expr``."""
+    found = []
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Name):
+            found += _pieces(node.id)
+        elif isinstance(node, ast.Attribute):
+            found += _pieces(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            found += _pieces(node.value)
+    return found
 
 
 def _over_limit(test: ast.AST) -> bool:
-    """``test`` holds a comparison of a size (``len(...)`` or a name with a SIZE_WORDS word) over a limit (a number of
-    100 or more, or a name with a LIMIT_WORDS word), either way round."""
+    """``test`` is true for an item whose size (``len(...)`` or a name with a SIZE_PART piece) is over a limit (a number
+    of 100 or more, or a name with a LIMIT_PART piece): ``size > limit`` either way round, each pair of a chained
+    comparison (``0 < size <= limit``) on its own, and under a ``not`` the other way (``not size <= limit``, ``not 0 <
+    size <= limit``); ``not size > limit`` keeps the item, it does not drop it."""
     def size(expr):
         return ((isinstance(expr, ast.Call) and getattr(expr.func, "id", "") == "len")
-                or any(word in name for name in _names_in(expr) for word in SIZE_WORDS))
+                or any(SIZE_PART.fullmatch(part) for part in _name_parts(expr)))
 
     def limit(expr):
         if isinstance(expr, ast.Constant):
             return type(expr.value) is int and expr.value >= 100
-        return any(word in name for name in _names_in(expr) for word in LIMIT_WORDS)
+        return any(LIMIT_PART.fullmatch(part) for part in _name_parts(expr))
 
-    for node in ast.walk(test):
-        if isinstance(node, ast.Compare) and len(node.ops) == 1:
-            op, left, right = node.ops[0], node.left, node.comparators[0]
-            if ((isinstance(op, (ast.Gt, ast.GtE)) and size(left) and limit(right))
-                    or (isinstance(op, (ast.Lt, ast.LtE)) and limit(left) and size(right))):
+    def over(left, op, right, negated):
+        above, below = ((ast.Lt, ast.LtE), (ast.Gt, ast.GtE)) if negated else ((ast.Gt, ast.GtE), (ast.Lt, ast.LtE))
+        return (isinstance(op, above) and size(left) and limit(right)) or (isinstance(op, below) and limit(left) and size(right))
+
+    def holds(node, negated):
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            return holds(node.operand, not negated)
+        if isinstance(node, ast.Compare):
+            sides = [node.left, *node.comparators]
+            if any(over(sides[i], op, sides[i + 1], negated) for i, op in enumerate(node.ops)):
                 return True
-    return False
+        return any(holds(child, negated) for child in ast.iter_child_nodes(node))
+
+    return holds(test, False)
 
 
 def _own_nodes(func: ast.FunctionDef | ast.AsyncFunctionDef):
@@ -358,18 +390,28 @@ def _own_nodes(func: ast.FunctionDef | ast.AsyncFunctionDef):
 
 
 def _marks_skips(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-    """``func`` names or says what it skipped (a SKIP_CUES word in a name, an attribute or a string of its own body)."""
+    """``func`` names or says what it skipped (SKIP_CUES) in its own body, its docstring left out."""
+    first = func.body[0] if func.body else None
+    doc = first.value if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) else None
     for node in _own_nodes(func):
-        if isinstance(node, ast.Name):
-            text = node.id.lower()
-        elif isinstance(node, ast.Attribute):
-            text = node.attr.lower()
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            text = node.value.lower()
-        else:
+        if node is doc:
             continue
-        if any(cue in text for cue in SKIP_CUES):
-            return True
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name = node.id if isinstance(node, ast.Name) else node.attr
+            if any(cue in name.lower() for cue in SKIP_NAMES) or any(SKIP_NAME.fullmatch(part) for part in _pieces(name)):
+                return True
+        elif isinstance(node, ast.JoinedStr):
+            if SKIP_TEXT.search("".join(v.value if isinstance(v, ast.Constant) else "{}" for v in node.values)):
+                return True
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if SKIP_TEXT.search(node.value):
+                return True
+        elif isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Call)):
+            items = node.elts if not isinstance(node, ast.Call) else (
+                node.args if isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "add", "insert") else ())
+            if any(isinstance(item, ast.Constant) and isinstance(item.value, str) and item.value.strip() in ELLIPSES
+                   for item in items):
+                return True
     return False
 
 

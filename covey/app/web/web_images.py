@@ -380,7 +380,8 @@ def resolve_local_files(state_dir, image_ids) -> list[tuple[str, Path]]:
             real = Path(raw_path).resolve()
             if state not in real.parents or not real.is_file():
                 continue
-            if not 0 < real.stat().st_size <= MAX_SOURCE:
+            # An id is given only to a file within MAX_SOURCE (``WebImages.known``): one over it changed since it was synced.
+            if not 0 < real.stat().st_size <= MAX_SOURCE:  # taste: ignore[TASTE017]
                 continue
         except OSError:
             continue

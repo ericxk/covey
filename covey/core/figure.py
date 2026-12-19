@@ -103,17 +103,20 @@ def read_canvas(path) -> dict | None:
         LOG.warning("忽略校验和不匹配的图解源码 %s", sidecar.name)
         return None
     kind = str(raw.get("kind") or "sandbox").strip().lower()
-    states = []
+    states, skipped = [], 0
     for item in raw.get("states") if isinstance(raw.get("states"), list) else ():
         if not isinstance(item, dict):
             continue
         label = str(item.get("label") or "").strip()
         value = str(item.get("value") or "").strip()
         if len(label) > MAX_LABEL or len(value) > MAX_LABEL:
+            skipped += 1
             continue
         states.append({"label": label, "value": value})
         if len(states) >= MAX_STATES:
             break
+    if skipped:
+        LOG.warning("图解源码 %s 有 %d 档的字超过 %d 个，没有画这几档", sidecar.name, skipped, MAX_LABEL)
     pick = raw.get("pick")
     pick = pick if isinstance(pick, int) and not isinstance(pick, bool) and 0 <= pick < max(1, len(states)) else 0
     theme = str(raw.get("theme") or "light")

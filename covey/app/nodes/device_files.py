@@ -370,8 +370,11 @@ def wanted_images(ctx, checkpoint, policy, *, field, suffixes, most, max_bytes, 
     kept = []
     for (raw, note, urgent), item in zip(candidates, found):
         real = str(item.get("realpath") or "")
-        if (not item.get("exists") or not item.get("is_file") or item.get("denied") or not real.startswith("/")
-                or policy.denied(PurePosixPath(real)) or not 0 < int(item.get("size") or 0) <= max_bytes):
+        # Left out as quietly as app/turns/turn_images.py ``wanted`` leaves such an image out on this machine: the same
+        # rule (core/shown_images.py ``problem``), which covey checkpoint also tells the writer of a checkpoint here.
+        if (not item.get("exists") or not item.get("is_file") or item.get("denied")  # taste: ignore[TASTE017]
+                or not real.startswith("/") or policy.denied(PurePosixPath(real))
+                or not 0 < int(item.get("size") or 0) <= max_bytes):
             continue
         kept.append((RemoteImage(ctx.device, real, int(item["size"]), float(item.get("mtime") or 0)), note, urgent))
         if len(kept) >= most:
