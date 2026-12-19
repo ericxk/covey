@@ -38,7 +38,7 @@ when something happened since it last looked, and the mechanical checks that sto
   ``owner_choice`` receipt, which always wakes the lead.
 - Receipts: ``after_runner`` (the Bridge, once a task's runner is gone: rule 8 keeps a task process to its own card and
   record) writes ``thread_end`` (the receipt kind keeps its name on disk) for a member's turn that ended and counts the tokens; ``heard`` (the Bridge, on the owner's
-  message in a member's topic) writes ``owner_said``; the loop writes ``stalled``; the Bridge's sweep of the held questions (app/project/triage.py, COVEY_PROJECT_TRIAGE=1) writes ``question``.
+  message in a member's topic) writes ``owner_said``; the loop writes ``stalled``; the Bridge's sweep of the held questions (app/project/triage.py) writes ``question``.
 - A lead that a wake would only see fail on a limit is not woken (``limit_wait``): its latest turn failed on a rate limit,
   a spent quota or a passing server fault and its automatic retry is to come (app/turns/auto_retry.py, at the reset when one is
   known), or none is to come and it ended less than LIMIT_REST ago, or its model draws on a gateway quota that is held
@@ -96,7 +96,7 @@ from covey.app.panels import revisits
 from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_end, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
-from covey.core import (avatars, board_read, collab, collab_records, fact_check, failure, file_cache, job_archive, project_checklist, projects,
+from covey.core import (avatars, board_read, collab, collab_records, desk_state, fact_check, failure, file_cache, job_archive, project_checklist, projects,
                         quota_hold, topic_first, triage, turn_source, waiting)
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
@@ -410,8 +410,9 @@ def lead_free(state_dir, record, now=None) -> bool:
 
 def lead_available(state_dir, record, now=None) -> bool:
     """Whether the lead can take a delegated member's question within triage's grace window (core/triage.py DEADLINE):
-    active, not guard-paused, not in consecutive wake failures (>=2), and not waiting out a quota/backend limit.
-    Healthy busy (a running or queued turn) is allowed so the lead handles the held question on its next wake."""
+    active, not guard-paused, not in consecutive wake failures (>=2), not waiting on a non-project_ask user question or
+    being cancelled, and not waiting out a quota/backend limit. Healthy busy (running or queued) is allowed so the lead
+    handles the held question on its next wake; any read error falls back to False (owner handles directly)."""
     try:
         now = time.time() if now is None else now
         lead = str(record.get("lead_topic_id") or "")
@@ -419,12 +420,16 @@ def lead_available(state_dir, record, now=None) -> bool:
             return False
         if projects.wakes_of(record).get("failed", 0) >= 2:
             return False
+        for job in jobs_of(state_dir, lead):
+            status = job.get("status")
+            if status == "cancel_requested" or (status == "waiting_user" and not asks_owner(state_dir, job)):
+                return False
     except Exception:  # noqa: BLE001 - owner card is the safe fallback
         return False
     try:
         return not limit_wait(state_dir, record, [], now)[0]
     except Exception:  # noqa: BLE001 - owner card is the safe fallback
-        return True
+        return False
 
 
 triage_flow.LEAD_FREE = lead_available  # app/project/triage.py _route asks it (it may not import this module: no import cycle).
@@ -466,11 +471,17 @@ def has_armed_revisit(state_dir, record) -> bool:
 
 
 def has_work(state_dir, record, pending) -> bool:
-    """Whether ``record``'s project has something to do: a task queued, running or waiting for the owner in the lead's or a member's
-    topic, a question waiting for an answer, open non-owner checklist items, or a receipt other than the stall reminder."""
-    topics = [str(record.get("lead_topic_id") or ""), *(topic for topic in record.get("threads") or () if isinstance(topic, str))]
+    """Whether ``record``'s project has something to do: a task queued, running or waiting for the owner in the lead's or a
+    delegated member's topic, a question waiting for an answer, open non-owner checklist items, or an active (non-passive)
+    receipt other than the stall reminder."""
+    delegated = [
+        topic for topic in record.get("threads") or ()
+        if isinstance(topic, str) and desk_state.effective_custody(state_dir, topic) == desk_state.CUSTODY_DELEGATED
+    ]
+    topics = [str(record.get("lead_topic_id") or ""), *delegated]
     return (open_turns(state_dir, topics) or has_question(state_dir, topics)
-            or bool(open_checklist_work(record)) or any(item.get("kind") != "stalled" for item in pending))
+            or bool(open_checklist_work(record))
+            or any(item.get("kind") != "stalled" and item.get("passive") is not True for item in pending))
 
 
 def movable(state_dir, topics, pending, record=None) -> bool:
@@ -1084,7 +1095,10 @@ def heard(state_dir, topic_id, text) -> None:
         if record.get("state") not in (projects.ACTIVE, projects.PAUSED, projects.DONE):
             return
         label = topic_label(Path(state_dir), topic_id) or topic_id[:8]
-        project_lead.add_receipt(state_dir, found.id, "owner_said", f"用户在 {label} 里说：{cut(text, SAID)}", thread=topic_id)
+        if desk_state.effective_custody(state_dir, topic_id) == desk_state.CUSTODY_OWNER:
+            project_lead.add_passive_receipt(state_dir, found.id, "owner_said", f"用户在 {label} 里说：{cut(text, SAID)}", thread=topic_id)
+        else:
+            project_lead.add_receipt(state_dir, found.id, "owner_said", f"用户在 {label} 里说：{cut(text, SAID)}", thread=topic_id)
         def change(data):
             data["owner_at"] = time.time()
             if projects.folded(data):
@@ -1531,7 +1545,7 @@ class ProjectLoop:
         self.mine.generation = self.generation if generation is None else generation
         now = time.time() if now is None else now
         with file_cache.reading(), one_scan():
-            if triage.enabled():  # COVEY_PROJECT_TRIAGE=1: receipts for the held questions, the owner's turn for the late ones.
+            if triage.enabled():  # Question triage: receipts for the held questions, the owner's turn for the late ones.
                 triage_flow.sweep(self.env, now, going=lambda: self.going("sweep"))
             if not self.going("projects"):
                 return
@@ -1679,7 +1693,9 @@ class ProjectLoop:
         if pending:
             fewer = topic_first.enabled()
             asks = rechecks(state, record, pending) if fewer else []
-            waking = rousing(state, record, pending, asks) if fewer else pending
+            waking = rousing(state, record, pending, asks) if fewer else [
+                item for item in pending if item.get("passive") is not True
+            ]
             due = bool(waking) and autowake_due(waking)
             if due and (settling(waking, now) or fewer and gathering(state, record, waking, now)):
                 return  # More may come in a moment (members ending together, questions held together): one turn reads them all.
@@ -2091,7 +2107,10 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
     once, as the turn it wakes is then the latest. A retry cancelled (the owner's 停止自动重试, a model switch) holds
     nothing."""
     lead = str(record.get("lead_topic_id") or "")
-    data = load_topic(Path(state_dir), lead)
+    try:
+        data = load_topic(Path(state_dir), lead)
+    except FileNotFoundError:
+        data = {}
     turns = sorted(jobs_of(state_dir, lead), key=lambda job: int(job.get("job_id") or 0), reverse=True)
     latest = turns[0] if turns else {}
     ended = board_read.ended_at(latest) if latest else 0.0

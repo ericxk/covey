@@ -234,6 +234,61 @@ class WorkbenchPhase1GroupsAndWebTest(WebCase):
         self.assertNotEqual(sig_open, sig_auto)
         self.assertGreater(time.time(), 0)
 
+    def test_k5_light_patch_ephemeral_and_pinned_closed_plus_ops_and_validation(self):
+        from covey.core import topic_pins
+
+        # Seed managed project PID (with delegated T_B and owner_driven T_C) + plain group GRP_ID.
+        proj = projects.new_record(chat_id=CHAT, name="专项P", mode=projects.MODE_PROJECT, project_id=PID)
+        proj["threads"] = [T_B, T_C]
+        projects.create(self.state, proj)
+        grp = projects.new_record(chat_id=CHAT, name="分组G", mode=projects.MODE_GROUP, project_id=GRP_ID)
+        projects.create(self.state, grp)
+        self._seed_topic(T_B, 98, project_id=PID, origin={"kind": "main", "by": "lead"})
+        desk_state.set_initial(self.state, T_B, desk_state=desk_state.STATE_OPEN,
+                               custody=desk_state.CUSTODY_DELEGATED, custody_by="lead_open", now=T0 - 100)
+        self._seed_topic(T_C, 97, project_id=PID, origin={"kind": "web"})
+        desk_state.set_initial(self.state, T_C, desk_state=desk_state.STATE_OPEN,
+                               custody=desk_state.CUSTODY_OWNER, custody_by="owner_open", now=T0 - 100)
+
+        # P1-10: ephemeral mark_unseen promotes to open; pinned manually-closed topic stays closed on seen.
+        t_eph = "e9" * 16
+        write_topic(self.state, topic_id=t_eph, chat_id=CHAT, harness_id="claude", topic_number=99,
+                    title="轻快问", workspace_name="ws1", answer_only=True)
+        write_job(self.state, "k-eph", topic_id=t_eph, chat_id=CHAT, job_id=99, status="done", model="opus",
+                  timings={"backend_started": T0 - 200, "execution_finished": T0 - 60})
+        topic_seen.record_reads(self.state, {t_eph: T0 - 30, T_C: T0 - 30}, now=T0 - 30)
+        topic_pins.set_pin(self.state, CHAT, T_C, True, at=T0 - 50, now=T0 - 50)
+        desk_state.set_desk(self.state, T_C, desk_state.STATE_CLOSED, now=T0 - 10)
+        self.sync.push_once(T0)
+
+        def latest_topic(key):
+            return next(item for item in reversed(self.web.items("topic")) if item["key"] == key)["data"]
+
+        # P1-12 #5: delegated child ops omit topic_desk & mark_unseen.
+        self.assertNotIn("topic_desk", latest_topic(T_B)["ops"])
+        self.assertNotIn("mark_unseen", latest_topic(T_B)["ops"])
+
+        self.web.op("mark_unseen", 10, "op-eph-mu", t_eph)
+        self.web.op("seen", 11, "op-pin-closed-seen", T_C)
+        self.sync.inbox_once()
+        self.assertEqual(latest_topic(t_eph)["desk_state"], "open")
+        self.assertEqual(latest_topic(T_C)["desk_state"], "closed")
+
+        # P1-12 #2: topic_desk(closed) clears unread cleanly.
+        self.web.op("topic_desk", 12, "op-eph-close", t_eph, state="closed")
+        self.sync.inbox_once()
+        self.assertFalse(latest_topic(t_eph)["unseen"])
+
+        # P2-1: topic_custody rejects note=None / NUL byte; group_upgrade rejects unknown payload key.
+        with self.assertRaises(ValueError):
+            self.sync.ops.topic_custody(self.state, CHAT, {"op_id": "v1", "topic_key": T_C},
+                                        {"custody": desk_state.CUSTODY_DELEGATED, "note": None})
+        with self.assertRaises(ValueError):
+            self.sync.ops.topic_custody(self.state, CHAT, {"op_id": "v2", "topic_key": T_C},
+                                        {"custody": desk_state.CUSTODY_DELEGATED, "note": "bad\x00note"})
+        with self.assertRaises(ValueError):
+            self.sync.ops.group_upgrade(self.state, CHAT, {"op_id": "v3", "project_key": GRP_ID}, {"extra_key": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

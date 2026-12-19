@@ -1,6 +1,7 @@
 """双态托管自动切换、负责人硬拦截、交回摘要唤醒与默认分流底线测试。"""
 from __future__ import annotations
 
+import json
 import os
 import threading
 import unittest
@@ -307,6 +308,160 @@ class CustodyAndAutoTriageTest(WebCase):
         }
         self.assertEqual(owner_ledger.ours(self.state, esc_still_trying), "triage")
         self.assertEqual(owner_ledger.ours(self.state, esc_exhausted), "")
+
+    def test_non_owner_stop_action_and_non_live_native_question_regression(self):
+        from covey.app.clicks import task_controls
+        from covey.app.questions import native_questions
+        from covey.core.jobs import JOB_STOP_ACTION_KIND
+
+        tc = object.__new__(task_controls.TaskControls)
+        tc.runtime = SimpleNamespace(access=SimpleNamespace(is_owner=lambda u: u == "ou_owner"), log=lambda _: None)
+        tc.cancel_reply_job_from_card = lambda *a, **kw: None
+        ctx = SimpleNamespace(state_dir=self.state, topic_id=T_DEL)
+        for by_val in ("lead", "guard", "project", "recall", "recalled"):
+            tc.stop_action(ctx, {"chat_id": CHAT, "message_id": "m1", "operator_id": "ou_owner", "event_id": f"e-{by_val}",
+                                 "action_value": {"kind": JOB_STOP_ACTION_KIND, "job_id": "1", "message_id": "m1", "by": by_val}})
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
+        tc.stop_action(ctx, {"chat_id": CHAT, "message_id": "m2", "operator_id": "ou_owner", "event_id": "e-card",
+                             "action_value": {"kind": JOB_STOP_ACTION_KIND, "job_id": "1", "message_id": "m1", "by": "card"}})
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
+
+        # Non-live native blocking question is never held into triage, and stranded() catches display_pending escalations.
+        esc_rec = {"token": "q-nl", "topic_id": T_DEL, "chat_id": CHAT, "job_id": 1, "job_key": "m1:1",
+                   "status": "pending", "blocking": True, "display_pending": True,
+                   "questions": [{"id": "q0", "question": "配色？", "options": [{"label": "蓝"}, {"label": "绿"}]}],
+                   "triage": {"state": triage.ESCALATED, "at": T0, "by": "timeout", "project": PID}}
+        self.assertTrue(triage_flow.stranded(esc_rec))
+        nq = object.__new__(native_questions.NativeQuestions)
+        held_calls, pub_calls = [], []
+        nq.hold = lambda *a, **kw: held_calls.append(True)
+        nq.runtime = SimpleNamespace(access=SimpleNamespace(feishu_deliverable=lambda c: True))
+        nq.cards = SimpleNamespace(close_streaming_reply=lambda *a: None, set_task_element=lambda *a: False)
+        nq.questions = SimpleNamespace(
+            triage=SimpleNamespace(route=lambda *a: triage_flow.LEAD),
+            publish_question_card=lambda *a, **kw: (pub_calls.append(True), True)[1],
+            display=SimpleNamespace(shown_on_page=lambda *a: True),
+        )
+        cp = self.state / "cp-nl.json"
+        write_json(cp, {})
+        job = SimpleNamespace(checkpoint_path=str(cp), chat_id=CHAT, topic_id=T_DEL, progress=None)
+        nq.show(ctx, job, None, self.state / "q-nl.json", {**esc_rec, "triage": {}}, False, False)
+        self.assertFalse(held_calls)
+        self.assertTrue(pub_calls)
+
+    def test_web_say_with_hidden_held_question_holds_note_instead_of_blind_answering(self):
+        tok = "q-held-blind-reg"
+        qpath = self.state / "questions" / f"{tok}.json"
+        write_json(qpath, {
+            "token": tok, "topic_id": T_DEL, "chat_id": CHAT, "job_id": 11, "job_key": "k-del-11",
+            "status": "pending", "blocking": True, "display_pending": True,
+            "questions": [{"id": "q0", "question": "选 A 还是 B？", "options": [{"label": "A"}, {"label": "B"}]}],
+            "triage": {"state": triage.HELD, "at": T0 - 10, "deadline": T0 + 110, "project": PID, "receipt": False},
+        })
+        held_notes, blind_calls = [], []
+        self.app.questions.hold_note = lambda where, chat, text, mid, rows, attachments="": held_notes.append(text)
+
+        def fake_show(env, rec):
+            cur = json.loads(qpath.read_text(encoding="utf-8"))
+            cur["display_pending"] = False
+            cur["question_message_id"] = "om_q_shown"
+            write_json(qpath, cur)
+            return True
+
+        with mock.patch.object(triage_flow, "show", fake_show), \
+                mock.patch.object(self.sync.ops, "answer_with_words", side_effect=lambda *a, **kw: blind_calls.append(a)):
+            self.web.op("say", 1, "op-blind", T_DEL, text="进展怎么样了？")
+            self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(blind_calls, [])
+        self.assertEqual(held_notes, ["进展怎么样了？"])
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
+
+    def test_triage_hard_gate_bypasses_handback_quiet_revisit_and_escalate_limits(self):
+        from covey.app.panels import revisits as revisits_panel
+        from covey.core import revisits, topic_seen
+
+        # All 7 adversarial hard-gate bypass payloads must return holdable=False.
+        def _holdable(extra: dict) -> bool:
+            return bool(triage_flow.holdable({"status": "pending", "blocking": True, "kind": "decision", **extra}))
+
+        for payload in (
+            {"questions": [{"id": "q0", "question": "格式？", "options": [{"label": "A"}, {"label": "B"}],
+                            "decision_pack": {"background": "需输入密钥和登录验证码"}}]},
+            {"questions": [{"id": "q0", "question": "方式？", "options": [{"label": "A"}, {"label": "B"}],
+                            "decision_pack": {"background": "自动执行 git push 合入主干"}}]},
+            {"questions": [{"id": "q0", "question": "配色", "options": [{"label": "蓝"}, {"label": "绿"}]}],
+             "extra_questions": [{"id": "q1", "question": "确认部署上线？", "options": [{"label": "是"}, {"label": "否"}]}]},
+            {"deploy": True, "questions": [{"id": "q0", "question": "配色", "options": [{"label": "蓝"}, {"label": "绿"}]}]},
+            {"questions": [{"id": "q0", "question": "选", "multiSelect": True, "options": [{"label": "A"}, {"label": "B"}]}]},
+            {"questions": [{"id": "q0", "question": "选", "allow_other": True, "options": [{"label": "A"}, {"label": "B"}]}]},
+            {"questions": [{"id": "q0", "question": "选", "options": [{"label": ""}, {"label": "B"}]}]},
+        ):
+            self.assertFalse(_holdable(payload), payload)
+
+        # handback re-holds shown low-risk choice and blocks display_pending high-risk question.
+        q_low = self.state / "questions" / "q-low-hb.json"
+        write_json(q_low, {"token": "q-low-hb", "topic_id": T_OWN, "chat_id": CHAT, "job_id": 21, "job_key": "k-own-21",
+                           "status": "pending", "blocking": True, "display_pending": False, "question_message_id": "om_l1",
+                           "questions": [{"id": "q0", "question": "选蓝或绿？", "options": [{"label": "蓝"}, {"label": "绿"}]}]})
+        custody.handback_to_lead(self.state, T_OWN, CHAT, note="你来答", env=self.env, now=T0)
+        self.assertEqual(len(triage_flow.held_questions(self.state, {T_OWN})), 1)
+        desk_state.set_custody(self.state, T_OWN, desk_state.CUSTODY_OWNER, by="owner_takeover", now=T0 + 1)
+        q_low.unlink()
+        write_json(self.state / "questions" / "q-hi-hb.json",
+                   {"token": "q-hi-hb", "topic_id": T_OWN, "chat_id": CHAT, "job_id": 22, "job_key": "k-own-22",
+                    "status": "pending", "blocking": True, "display_pending": True,
+                    "questions": [{"id": "q0", "kind": "deploy", "question": "部署？", "options": [{"label": "是"}, {"label": "否"}]}]})
+        with self.assertRaises(ValueError):
+            custody.handback_to_lead(self.state, T_OWN, CHAT, env=self.env, now=T0 + 2)
+
+        # lead_available fails closed on limit_wait exception and rejects waiting_user.
+        proj_rec = projects.read_record(self.state, PID)
+        with mock.patch("covey.app.project.project_loop.limit_wait", side_effect=RuntimeError("boom")):
+            self.assertFalse(project_loop.lead_available(self.state, proj_rec, now=T0))
+        write_job(self.state, "k-lead-wu", topic_id=LEAD, chat_id=CHAT, job_id=61, status="waiting_user", model="opus")
+        self.assertFalse(project_loop.lead_available(self.state, proj_rec, now=T0))
+
+        # Quiet unchanged revisit neither reopens a manually closed topic nor swallows mark_unseen.
+        t_q1, t_q2 = "f1" * 16, "f2" * 16
+        for tid in (t_q1, t_q2):
+            write_topic(self.state, topic_id=tid, chat_id=CHAT, harness_id="claude")
+            write_job(self.state, f"k-{tid[:4]}-1", topic_id=tid, chat_id=CHAT, job_id=1, status="done",
+                      timings={"execution_finished": T0 - 300})
+        topic_seen.record_reads(self.state, {t_q1: T0 - 200}, now=T0 - 200)
+        desk_state.mark_unseen(self.state, t_q1, seen_now=T0 - 200, now=T0 - 100)
+        desk_state.set_desk(self.state, t_q2, desk_state.STATE_CLOSED, now=T0 - 100)
+        for tid, mid in ((t_q1, "revisit-m1"), (t_q2, "revisit-m2")):
+            revisits.change(self.state, tid, lambda _, t=tid, m=mid: {
+                "topic_id": t, "chat_id": CHAT, "state": revisits.PENDING, "message": m,
+                "round": 1, "set_at": T0 - 250, "due_at": T0 - 20, "minutes": 10, "look": "看下",
+            })
+            cp = self.state / f"cp-{mid}.json"
+            write_json(cp, {"revisit": {"minutes": 10, "look": "继续"}, "unchanged": True})
+            rec = write_job(self.state, mid, topic_id=tid, chat_id=CHAT, job_id=2, message_id=mid, status="done",
+                            checkpoint_path=str(cp), timings={"execution_finished": T0 - 10},
+                            source={"kind": turn_source.BRIDGE_WAKE})
+            revisits_panel.settle(lambda _: None, self.state, rec, now=T0)
+        self.assertTrue(desk_state.is_manual_unseen(t_q1, topic_seen.read_seen(self.state), desk_state.read_entry(self.state, t_q1)))
+        self.assertEqual(desk_state.read_entry(self.state, t_q2).desk_state, desk_state.STATE_CLOSED)
+
+        # project_escalate preserves extended 200/500/160/200 caps.
+        q_esc = self.state / "questions" / "q-esc-cap.json"
+        write_json(q_esc, {"token": "q-esc-cap", "topic_id": T_DEL, "chat_id": CHAT, "job_id": 12, "job_key": "k-del-12",
+                           "status": "pending", "blocking": True, "display_pending": True,
+                           "questions": [{"id": "q0", "question": "选？", "options": [{"label": "A"}, {"label": "B"}]}],
+                           "triage": {"state": triage.HELD, "at": T0, "deadline": T0 + 120, "project": PID, "receipt": False}})
+        req_esc = SimpleNamespace(job_key="lead:1", args={"thread": T_DEL, "why": "理" * 180, "context": "背" * 400,
+                                                          "recommend": "推" * 140, "if_not": "代" * 180})
+        with mock.patch.object(project_tools, "lead", return_value=(PID, proj_rec)), \
+                mock.patch.object(project_tools, "held_topic", return_value=(SimpleNamespace(), SimpleNamespace(topic_id=T_DEL), CHAT)), \
+                mock.patch.object(triage_flow, "show", return_value=True):
+            project_tools.project_escalate(self.env, req_esc)
+        tr_saved = json.loads(q_esc.read_text(encoding="utf-8"))["triage"]
+        self.assertEqual(
+            {k: len(str(tr_saved.get(k) or "")) for k in ("why", "context", "recommend", "if_not")},
+            {"why": 180, "context": 400, "recommend": 140, "if_not": 180},
+        )
 
 
 if __name__ == "__main__":

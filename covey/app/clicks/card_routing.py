@@ -458,6 +458,11 @@ class CardRouting:
                         stopped_targets.extend((target_ctx, j) for j in open_jobs)
         for target_ctx, job in stopped_targets:
             saved_send.settle_plain_reaction(self.runtime, target_ctx, job, status='cancelled')
+        if stopped and self.runtime.access.is_owner(event.actor_id):
+            from covey.app.project import custody
+            for tid, cid in dict.fromkeys((target_ctx.topic_id, str(job.chat_id or '')) for target_ctx, job in stopped_targets):
+                if tid and cid:
+                    custody.on_owner_engage(ctx.state_dir, tid, cid, 'owner_spoke')
         reply_text = f'已停下 {stopped} 个任务。' if stopped else '当前没有在做的事。'
         if isolated:
             owner_chat = private_owner_chat(self.runtime)
@@ -606,6 +611,9 @@ class CardRouting:
             target_ctx, topic_chat, event.message_id, int(failed['job_id']), failure.DIAGNOSE,
         )
         if started is not None:
+            if self.runtime.access.is_owner(event.actor_id):
+                from covey.app.project import custody
+                custody.on_owner_engage(ctx.state_dir, target_ctx.topic_id, topic_chat, 'owner_spoke')
             self._send_plain_reply(event, f'已开始分析 {decision.topic_label} 失败原因（任务 #{started}）。', 'reason-started')
         else:
             summary = render_recovery_text(failed, state_dir=ctx.state_dir)

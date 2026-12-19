@@ -329,7 +329,7 @@ def settle(log, state, record, now=None) -> None:
     records.change(state, topic, edit)
     for line in said:
         log(line)
-    if any(line.startswith("revisit set ") for line in said):
+    if any(line.startswith("revisit set ") for line in said) and not quiet:
         desk_state.reopen_topic(state, topic, chat, promote_ephemeral=True)
     if quiet:
         keep_seen(state, topic, chat, record)
@@ -337,11 +337,14 @@ def settle(log, state, record, now=None) -> None:
 
 def keep_seen(state, topic, chat, record) -> None:
     """A quiet revisit turn's result read as seen when the topic's result before it was: the 看板 does not call it 有结果没看."""
+    seen_map = read_seen(state)
+    if desk_state.is_manual_unseen(topic, seen_map, desk_state.read_entry(state, topic)):
+        return  # Never swallow an explicit owner mark_unseen with a quiet background tick.
     end = ended_at(record)
     before = max((ended_at(other) for other in topic_job_records(state, topic, chat_id=chat)
                   if other.get("job_id") != record.get("job_id") and other.get("status") in ENDED and not unrun(other)
                   and ended_at(other) <= end), default=0.0)
-    if read_seen(state).get(topic, 0.0) >= before:
+    if seen_map.get(topic, 0.0) >= before:
         record_reads(state, {topic: end})
 
 

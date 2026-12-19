@@ -5443,7 +5443,10 @@ test('数据约定 v113：工作台在手态/托管态/手动未读在普通与 
     ['v113-bad-tc1', 'topic_custody', { topic_key: topicClosed, payload: { custody: 'owner_driven', note: '不允许带附言' } }],
     ['v113-bad-tc2', 'topic_custody', { topic_key: topicClosed, payload: { custody: 'delegated', note: '字'.repeat(501) } }],
     ['v113-bad-tc3', 'topic_custody', { topic_key: topicClosed, payload: { custody: 'weird' } }],
+    ['v113-bad-tc4', 'topic_custody', { topic_key: topicClosed, payload: { custody: 'delegated', note: null } }],
+    ['v113-bad-tc5', 'topic_custody', { topic_key: topicClosed, payload: { custody: 'delegated', note: '含\0空字节' } }],
     ['v113-bad-gu', 'group_upgrade', { project_key: 'grp113bb', payload: { delegate_members: 'yes' } }],
+    ['v113-bad-gu2', 'group_upgrade', { project_key: 'grp113bb', payload: { unknown_key: 1 } }],
     ['v113-bad-ans', 'answer', { topic_key: topicDelegated, payload: { token: 'q-inline-113', answers: { q0: '确认' }, from_project_inline: 'yes' } }],
   ];
   for (const [op, kind, body] of refused) {
@@ -5453,4 +5456,25 @@ test('数据约定 v113：工作台在手态/托管态/手动未读在普通与 
   const inbox = await (await open('inbox?after=0&limit=200', { key: SECOND_KEY })).json();
   assert.deepEqual(inbox.items.find((i) => i.op_id === 'v113-tc-del')?.payload, { custody: 'delegated', note: '已确认边界' });
   assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('v113-bad')));
+
+  // P1-9: Postgres HTTP/妙搭驱动将 float8 返回为数字字符串时，snapTopic 必须保留 desk_closed_at 与 custody_at
+  const reqCjs = createRequire(import.meta.url);
+  const { snapTopic } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.snapshot.js'));
+  const strRow = snapTopic({
+    key: 't-pg-str',
+    title: '字符串浮点测试',
+    state: '空闲',
+    kind: 'topic',
+    updated_at: String(now),
+    desk_state: 'closed',
+    desk_closed_at: String(now - 123.5),
+    desk_closed_by: 'owner',
+    custody: 'owner_driven',
+    custody_at: String(now - 456.25),
+    unseen: false,
+    manual_unseen: false,
+    round: 1,
+  });
+  assert.equal(strRow.desk_closed_at, now - 123.5);
+  assert.equal(strRow.custody_at, now - 456.25);
 });

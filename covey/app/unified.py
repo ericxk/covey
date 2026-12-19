@@ -394,6 +394,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.proxy.owner_send.on_change = self.web_sync.owner_send_changed
             # The sidebar's preferences (data contract v112): pushed once written (core/sidebar_store.py, WebSync.push_sidebar).
             sidebar_store.add_listener(self.web_sync.sidebar_changed)
+            # Working-desk state / manual unread / custody mutations (data contract v113): wake WebSync on non-web writes too.
+            from covey.core import desk_state as core_desk_state
+            core_desk_state.add_listener(self.web_sync.desk_changed)
             # The owner's recalled or edited messages (app/steer/source_watch.py): one thread unless COVEY_SOURCE_WATCH=0.
             self.source_watch = SourceWatch(self.runtime, self.topics, self.messenger, self.voice)
             # 到点回来看 (app/panels/revisits.py): the thread that queues a topic's turn at the time it asked, COVEY_REVISIT=1.

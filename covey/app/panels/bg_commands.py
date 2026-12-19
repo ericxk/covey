@@ -724,9 +724,10 @@ def settle(log, state: Path, record: dict, now: float | None = None, manager: Bg
     _notify_managers(state, topic_id, updated)
     for line in logs:
         log(line)
-    if updated is not None and updated.items and any(line.startswith("bg claimed ") for line in logs):
+    quiet_bg = wake_action == "clear" and wants_keep_seen and still_running_after
+    if updated is not None and updated.items and any(line.startswith("bg claimed ") for line in logs) and not quiet_bg:
         desk_state.reopen_topic(state, topic_id, chat_id, promote_ephemeral=True)
-    if wake_action == "clear" and wants_keep_seen and still_running_after:
+    if quiet_bg:
         revisits.keep_seen(state, topic_id, chat_id, settled_rec)
 
 

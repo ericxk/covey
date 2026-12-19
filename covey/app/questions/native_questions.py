@@ -297,15 +297,14 @@ class NativeQuestions:
                     shown = self.questions.display.shown_on_page(ctx, record)
                 record = self.questions.display.commit_display(ctx, path, shown and not job.cancel_event.is_set())
                 upsert_job_record(ctx.state_dir, job.message_id, question_delivery_ok=not record["display_pending"])
-                if not record.get("display_pending"):
-                    desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
+            if not record.get("display_pending"):
+                desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
             return
         if pause_question:
             rpc.wait_for_answer("\n".join(q["question"] for q in record["questions"]))
             return
-        if self.questions.triage.route(ctx, job, record) == LEAD:
-            self.hold(ctx, job, record)
-            return
+        # Non-live, non-paused native blocking questions have neither live runner control nor deferred checkpoint
+        # delivery (body_delivery_required is False); never hold them for triage to avoid an escalation blackhole.
         if is_isolated_external(self.runtime, job, ctx) or is_isolated_external(self.runtime, record, ctx):
             drawn = question_dedup.drawn(record)
             self.questions.display.publish_private_external(ctx, record, visible=drawn, job=job)

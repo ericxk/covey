@@ -52,7 +52,7 @@ from covey.cards.overview import DISMISS, DISMISS_MAX, UNDO, clock, lists, overv
 from covey.core.card_sequence import CardHandle, file_card, reserve
 from covey.core.jobs import job_path, read_job_record
 from covey.core.locks import resource_lock
-from covey.core import board_read, delivery_state, file_cache, look, memory_words, projects, turn_words, web_sync
+from covey.core import board_read, delivery_state, desk_state, file_cache, look, memory_words, projects, turn_words, web_sync
 from covey.core import progress as turn_progress
 from covey.core.loops import every
 from covey.core.state import read_object, write_json
@@ -318,13 +318,19 @@ class Overview:
         if not projects.enabled():
             return []
         waiting_topics = {wait.topic for wait in found_waits.all}
+        desk_entries = desk_state.read_all(state)
         rank = {"waiting": 0, "stopped": 1, "stuck": 2, "running": 3}
         found = []
         for record in projects.records(state, chat, readonly=True):
             if record.get("state") != projects.ACTIVE or projects.folded(record):
                 continue
             lead, card = str(record.get("lead_topic_id") or ""), projects.card_message(record)
-            topics = {topic for topic in (lead, *(record.get("threads") or ())) if isinstance(topic, str) and topic}
+            delegated = [
+                topic for topic in record.get("threads") or ()
+                if isinstance(topic, str) and topic
+                and desk_state.effective_custody(state, topic, entries=desk_entries) == desk_state.CUSTODY_DELEGATED
+            ]
+            topics = {topic for topic in (lead, *delegated) if isinstance(topic, str) and topic}
             if topics & waiting_topics:
                 tone = "waiting"
             elif topics & set(asks.stopped):

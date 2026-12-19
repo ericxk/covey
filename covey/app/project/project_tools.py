@@ -31,7 +31,7 @@ app/butler/butler_env.py describes them; app/butler/butler_tools.py puts them wi
   (core/projects.py update, under its record lock; no Feishu call). ``project_finish`` refuses a project 整理专项 made that the
   owner has not spoken to (in the lead's topic, through the butler's project_send, on the project's own cards or page:
   ``owner_lead_at``) and whose lead has opened or fed no topic (``finish_gate``, W2-C).
-- ``project_answer`` and ``project_escalate`` are phase 2's question triage (P2-5, COVEY_PROJECT_TRIAGE=1; they are listed
+- ``project_answer`` and ``project_escalate`` are question triage (always on when projects are on; they are listed
   to the lead only then, and answer that it is off otherwise): the lead answers a member topic's held choice question as the
   owner would (the question's own submit path, with a note that the lead answered) or hands it to the owner with a reason
   (app/project/triage.py). An answer stands on ``evidence`` the Bridge checks (app/project/triage.py grounds), with 协作 on or off (W0-2):
@@ -543,7 +543,8 @@ def project_topic_fork(env, request):
     if desk_state.effective_custody(env.state_dir, source_topic) == desk_state.CUSTODY_OWNER:
         src_app, src_ctx = found[0], found[1]
         src_records = butler_topics.chat_records(env.state_dir, source_topic, chat)
-        if butler_topics.live_turn(src_app, src_ctx, chat) is not None or any(r.get("status") in RUNNING for r in src_records):
+        if (butler_topics.live_turn(src_app, src_ctx, chat) is not None
+                or any(r.get("status") in (*RUNNING, "waiting_user") for r in src_records)):
             label = topic_label(Path(env.state_dir), source_topic) or source_topic[:8]
             return reply(False, custody.OWNER_DRIVEN_FORK_RUNNING_REFUSAL.format(label=label), refused="owner_driven")
     args = {"topic": source_topic, "title": request.args.get("title"),
@@ -1523,10 +1524,10 @@ def project_answer(env, request):
 def project_escalate(env, request):
     """Hand the member topic's held question to the owner now, with ``why`` on the card (app/project/triage.py escalate)."""
     pid, record = lead(env, request)
-    why = text_of(request.args, "why", limit=120)
+    why = text_of(request.args, "why", limit=200)
     # Optional, for the card the owner reads on a phone (cards/question_cards.py ``lead_notes``); absent: the card as before.
     extra = {key: " ".join(str(request.args.get(key) or "").split())[:limit]
-             for key, limit in (("context", 120), ("recommend", 100), ("if_not", 120))}
+             for key, limit in (("context", 500), ("recommend", 160), ("if_not", 200))}
     extra = {key: value for key, value in extra.items() if value}
     try:
         app, ctx, chat = held_topic(env, request, record)

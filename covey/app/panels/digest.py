@@ -396,8 +396,10 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
     if asks is not None:
         # 停住了 on the 看板 is what 要你处理 counts (core/board_read.py Asks): each topic whose result on the board stopped,
         # however long ago it ended; a stop it does not count (seen long ago, before the board, no task card) is not one.
+        # Blocked managed projects driven by lead_attention stay listed so owner-facing blockers are never silently dropped.
         ended = {topic: record for topic, record in ended.items()
-                 if look.record_tone(record) != "stopped" or topic in asks.stopped}
+                 if look.record_tone(record) != "stopped" or topic in asks.stopped
+                 or record.get("lead_attention") == "blocked"}
         ended.update({topic: record for topic, record in asks.stopped.items() if topic not in busy})
     done = []
     for topic, record in sorted(ended.items(), key=lambda item: ended_at(item[1]), reverse=True):
@@ -722,6 +724,12 @@ class Digest:
                 "running": {row.get("topic") for row in view.get("running") or () if not row.get("stuck")},
                 "stuck": {row.get("topic") for row in view.get("running") or () if row.get("stuck")},
                 "stopped": {row.get("topic") for row in view.get("done") or () if row.get("tone") == "stopped"}}
+        # Delegated children are intentionally hidden from top-level ``view["running"]``; fold their live runs back into
+        # their project block counts so the Feishu 看板 accurately reflects active delegated work.
+        for rec in board_read.running_jobs(ctx.state_dir, chat):
+            tid = rec.get("topic_id")
+            if isinstance(tid, str) and tid and tid not in rows["stuck"]:
+                rows["running"].add(tid)
         from covey.core import desk_state
         desk_entries = desk_state.read_all(ctx.state_dir)
         found = []
@@ -735,8 +743,7 @@ class Digest:
                 and desk_state.effective_custody(ctx.state_dir, topic, entries=desk_entries) == desk_state.CUSTODY_DELEGATED
             ]
             topics = [topic for topic in (record.get("lead_topic_id"), *delegated) if topic]
-            all_topics = {topic for topic in (record.get("lead_topic_id"), *(record.get("threads") or ()))
-                          if isinstance(topic, str) and topic}
+            all_topics = set(topics)
             # Its own state when it is not at work (core/projects.py pause_tone): 停住了 and why for a guard's pause (继续 on
             # its block), 已停止 for the owner's stop, 收起 for one folded away.
             paused = projects.pause_tone(record)

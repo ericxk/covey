@@ -645,7 +645,7 @@ SECONDARY |= {"project_goal", "project_remember",
               "project_topic_stop"}  # Stopping a member topic is as seldom as the butler's topic_stop, which is one too.
 SECONDARY |= {"project_ask_close"}  # Seldom (a card the owner settled elsewhere): agy reads its schema when it calls it.
 SECONDARY |= {DOWNGRADE_TOOL["name"]}  # 话题优先: at most once a project, in its first turns; agy reads its schema when it calls it.
-SECONDARY |= {"project_escalate"}  # Only when COVEY_PROJECT_TRIAGE=1 and a held question goes back to the owner.
+SECONDARY |= {"project_escalate"}  # When a held question goes back to the owner.
 SECONDARY |= {"project_topic_fork"}  # A lead forks a finished member topic occasionally; agy reads its schema when called.
 SECONDARY |= {"project_ask_butler"}  # A lead hands out-of-project derived requests to the butler occasionally; agy reads its schema when called.
 SECONDARY |= {PEER_SEND["name"]}  # A lead asks another project's lead now and then; agy reads its schema when called.

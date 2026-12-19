@@ -147,6 +147,7 @@ from covey.core.scheduler import is_answer_continuation, topic_waiting_for_quest
 from covey.core.state import read_for_write, read_object, write_json
 from covey.core.statuses import NOT_ENDED
 from covey.core.steer import SteerRefused, SteerUncertain
+from covey.core.store import directory_store
 from covey.core.topics import TITLE_CHARS, remember_topic_message, set_topic_title, topic_file, topic_title
 from covey.core.trace_store import load_trace, trace_path
 from covey.cards.question_cards import SET_ASIDE, SUPPLEMENT
@@ -664,27 +665,40 @@ class Ops(GroupOps):
             if stage == "paused":
                 raise ValueError(f"那一轮（#{target_job_id}）已暂停等待你的回答，这条补充未并入；请先查看问题再发送")
             target_live = target
-        # Owner typing in a delegated project member topic takes over custody and releases any HELD triage questions
-        # before checking ``asking`` / ``answer_with_words`` or queuing a turn.
         op_id = str(row.get("op_id") or "").strip()
-        if not lead:
-            self._engage_member(state, chat, topic, op_id, "owner_spoke")
-        # A topic's words while its question waits answer it (``answer_with_words``), unless explicitly queued for a
-        # later turn (``delivery == "queue"``, which pauses behind the open question until it is answered). A lead's
-        # words are always a turn of their own and its question waits on, as in Feishu.
-        asking = not lead and self.asking(state, chat, topic)
-        waiting_q = not lead and topic_waiting_for_question(state, chat, topic)
-        if panel is not None and waiting_q:
+        # Snapshot visible asking vs hidden HELD triage questions BEFORE engaging custody so releasing a previously
+        # hidden HELD card never causes the owner's casual message to blind-submit an answer to an unseen card.
+        held_before = (
+            {str(r.get("token") or "") for _, r in directory_store(state / "questions").query(
+                topic_id=topic, chat_id=chat, status="pending", readonly=True) if triage.held(r)}
+            if not lead else set()
+        )
+        asking_before = not lead and self.asking(state, chat, topic)
+        waiting_before = not lead and topic_waiting_for_question(state, chat, topic)
+        if panel is not None and waiting_before:
             delivery = "queue"
-        if asking and delivery != "queue" and target_live is None:
+        if asking_before and delivery != "queue" and target_live is None:
             attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
-            return self.answer_with_words(state, chat, topic, row, text, attachments=attachments_block)
+            said = self.answer_with_words(state, chat, topic, row, text, attachments=attachments_block)
+            self._engage_member(state, chat, topic, op_id, "owner_spoke")
+            return said
         message = PREFIX + op_id
         owner = self.runtime.access.owner_id()
         remember_topic_message(state, topic, chat, message)
         where = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         if where.topic_id != topic:
             raise ValueError("这个话题现在不能收话")
+        if held_before and not lead and delivery != "queue":
+            self._engage_member(state, chat, topic, op_id, "owner_spoke")
+            after_rows = [r for _, r in directory_store(state / "questions").query(
+                topic_id=topic, chat_id=chat, status="pending") if str(r.get("token") or "") in held_before]
+            if any(r.get("display_pending") and not triage.held(r) for r in after_rows):
+                raise ValueError("原本交给负责人的问题卡刚转回但尚未送达，这条消息未发送；请稍后刷新查看问题卡后再处理")
+            if after_rows:
+                attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
+                waiting_rows = sorted(after_rows, key=lambda r: float(r.get("created_at") or 0))
+                app.questions.hold_note(where, chat, text, message, waiting_rows, attachments=attachments_block)
+                return "话题已转为由你亲自跟进，原本交给负责人的问题卡已发到对话里；你刚才说的话已暂存为补充说明，选好答案后会一起带上"
         steering = app.steering
         # When target_job_id is given, only deliver to that running job; otherwise pick the active task for old clients.
         live = target_live if target_live is not None else supplement_target_of(
@@ -700,6 +714,8 @@ class Ops(GroupOps):
         refused = "" if steers else app.submission.precheck(where, chat, message)
         if refused:
             raise ValueError(refused)
+        if not lead:
+            self._engage_member(state, chat, topic, op_id, "owner_spoke")
         raw_text = text
         attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
         text = "\n\n".join(part for part in (raw_text, attachments_block) if part)
@@ -759,8 +775,8 @@ class Ops(GroupOps):
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
         if queued is None:
             raise ValueError("话题现在排不上这一轮，话已记进历史但没有开始")
-        if delivery == "queue" and waiting_q:
-            return ("话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行" if asking
+        if delivery == "queue" and waiting_before:
+            return ("话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行" if asking_before
                     else "话题还有未结束的问题待处理，已排到待执行队列，将在问题结束后按顺序执行")
         if apart:
             return (f"在做的任务 #{live.job_id} 的回复会发回原会话，这条只留在网页，没有并进去，排在它后面单独执行"
@@ -886,22 +902,30 @@ class Ops(GroupOps):
                 state, route.owner or topic or ctx.topic_id, text, files,
                 **({"reuse_ids": reuse_ids} if reuse_ids else {}),
             )
+        op_id = str(row.get("op_id") or "")
         if route.collab:
             said, refused = [], []
+            engaged = []
             for key in picked:
                 done = gateway.clarify(ctx, route.collab, key, text)
                 if done.get("refused"):
                     refused.append(f"{label(key)}：{done['refused']}")
                 else:
                     said.append(label(key))
+                    engaged.append(key)
             if not said:
                 raise ValueError("没有问出去：" + "；".join(refused))
+            for key in engaged:
+                self._engage_member(state, chat, key, op_id, "owner_spoke")
             return "已再问 " + "、".join(said) + ("；没问成：" + "；".join(refused) if refused else "")
         made = gateway.start(ctx, chat, root={"message_id": PREFIX + str(row.get("op_id")), "words": text},
                              integrator=route.owner, asks=[{"to": key, "question": text} for key in route.helpers],
                              owner_named=list(picked), asserted_by=turn_source.PARTY_OWNER)
         if made.get("refused"):
             raise ValueError(str(made["refused"]))
+        for key in dict.fromkeys((route.owner, *route.helpers)):
+            if key:
+                self._engage_member(state, chat, key, op_id, "owner_spoke")
         asks = "、".join(label(key) for key in route.helpers)
         return (f"这次协作之前已经发起过：{label(route.owner)} 汇总，问 {asks}" if made.get("again")
                 else f"已发起协作：{label(route.owner)} 汇总，问 {asks}")
@@ -938,9 +962,10 @@ class Ops(GroupOps):
             raise ValueError("这个负责人现在没在带专项（专项功能关着，或专项已降为普通分组），没有配置可换")
         if mode == "none" or kept == ROLE_TRACK:
             raise ValueError("这个对话没有自己的配置可换")
+        result = web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
         if kept != ROLE_LEAD:
             self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
-        return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
+        return result
 
     def lead_app(self, state, record):
         """The Harness app of the project's lead, whose topic is the page's say target as the project card's quoted reply is in Feishu
@@ -1293,16 +1318,28 @@ class Ops(GroupOps):
         entry = desk_state.read_entry(state, topic)
         records = topic_job_records(state, topic, chat_id=chat, readonly=True)
         last_ended = max((board_read.ended_at(rec) for rec in records if not board_read.unrun(rec)), default=0.0)
+        created_at = desk_state.topic_created_at(state, topic) if last_ended <= 0 else 0.0
         running = any(rec.get("status") in board_read.RUNNING for rec in records)
+        qs = [row for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, status="pending", readonly=True)]
+        waiting_non_idle = (
+            any(board_read.asks(row) for row in qs)
+            or any(rec.get("status") == board_read.START for rec in records)
+            or any(rec.get("status") == "waiting_user" and not board_read.set_aside(rec, qs) for rec in records)
+        )
+        latest = next((rec for rec in reversed(records) if not board_read.unrun(rec)), None)
+        stopped_unignored = bool(latest is not None and board_read.look.record_tone(latest) == "stopped")
         seen_map = topic_seen.read_seen(state)
         pinned = topic in topic_pins.read(state, chat)
         manual = desk_state.is_manual_unseen(topic, seen_map, entry)
         signals = desk_state.DeskSignals(
             last_ended_at=last_ended,
+            topic_created_at=created_at,
             seen_at=float(seen_map.get(topic, 0.0)),
             pinned=pinned,
             unseen=manual or (last_ended > 0 and float(seen_map.get(topic, 0.0)) < last_ended),
             running=running,
+            waiting_non_idle=waiting_non_idle,
+            stopped_unignored=stopped_unignored,
             has_revisit=desk_state.has_active_revisit(state, topic),
             has_bg=desk_state.has_active_bg(state, topic),
         )
@@ -1338,6 +1375,7 @@ class Ops(GroupOps):
         force_reopen = target == desk_state.STATE_OPEN and view.state != desk_state.STATE_OPEN
         _, changed = desk_state.set_desk(state, topic, target, now=now, force_reopen=force_reopen)
         if target == desk_state.STATE_CLOSED:
+            board_read.mark_seen(state, chat, topic, now)
             return "已结案收起" if (changed or view.state != desk_state.STATE_CLOSED) else "本来就已经结案了"
         return "已放回在手话题" if (changed or force_reopen) else "本来就在手头"
 
@@ -1393,14 +1431,18 @@ class Ops(GroupOps):
         target = payload.get("custody")
         if target not in desk_state.CUSTODIES:
             raise ValueError("topic_custody 的 custody 只能是 owner_driven 或 delegated")
-        raw_note = payload.get("note")
-        if raw_note is not None:
+        if "note" in payload:
+            raw_note = payload.get("note")
             if target != desk_state.CUSTODY_DELEGATED:
                 raise ValueError("只有交回负责人托管时才带附言 note")
             if not isinstance(raw_note, str):
                 raise ValueError("附言 note 要是文字")
+            if "\x00" in raw_note:
+                raise ValueError("附言 note 不能包含非法控制字符")
             if len(raw_note.strip()) > custody.HANDBACK_NOTE_MAX:
                 raise ValueError(f"交接附言太长（最多 {custody.HANDBACK_NOTE_MAX} 字）")
+        else:
+            raw_note = None
         topic = str(row.get("topic_key") or "")
         if not TOPIC_ID.fullmatch(topic):
             raise ValueError("没有话题编号")
@@ -1955,17 +1997,18 @@ class Ops(GroupOps):
             raise ValueError("这是问题卡的回答任务，不能按排队消息撤回")
         if job_stage(target) != "queued":
             raise ValueError(f"任务 #{job_id} 已经开始执行，如需停下请点停止")
-        if member != topic:  # Queued on one of the butler's parallel tracks: withdrawn as a message of that track.
+        from_track = member != topic
+        if from_track:  # Queued on one of the butler's parallel tracks: withdrawn as a message of that track.
             topic = member
             app, _ = self.butler_line(state, chat, topic)
-        else:
-            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         message = PREFIX + str(row.get("op_id"))
         remember_topic_message(state, topic, chat, message)
         stop_ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(target.job_id), "message_id": target.message_id, "by": "web"}
         if not app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message, queued_only=True):
             raise ValueError(f"任务 #{job_id} 已经开始执行，如需停下请点停止")
+        if not from_track:
+            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         return f"已撤回排队的任务 #{job_id}"
 
     def queue_edit(self, state, chat, row, payload) -> str:
@@ -2002,11 +2045,10 @@ class Ops(GroupOps):
             raise ValueError("这是转交或自动唤醒的任务，不是你发的消息，不能修改；不需要的话可以撤回")
         if job_stage(target) != "queued":
             raise ValueError(f"任务 #{job_id} 已经开始执行，无法修改")
-        if member != topic:  # Queued on one of the butler's parallel tracks: its card and history are that track's.
+        from_track = member != topic
+        if from_track:  # Queued on one of the butler's parallel tracks: its card and history are that track's.
             topic = member
             app, ctx = self.butler_line(state, chat, topic)
-        else:
-            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         lock = getattr(target, "execution_lock", None)
         if lock is None:
             raise ValueError(f"任务 #{job_id} 当前状态不支持原地修改")
@@ -2062,6 +2104,8 @@ class Ops(GroupOps):
                 except Exception as exc:  # noqa: BLE001 - best-effort Feishu card refresh after durable edit
                     self.runtime.log(f"queued card refresh failed job=#{job_id}: {type(exc).__name__}")
             after_ack(_refresh_queued, beside=True)
+        if not from_track:
+            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         return f"已修改排队的任务 #{job_id}"
 
     def stop_collab(self, state, chat, collab_id) -> str:
@@ -2113,12 +2157,18 @@ class Ops(GroupOps):
         record = next((each for each in topic_job_records(state, topic, chat_id=chat) if str(each.get("job_id")) == job_id), None)
         if record is None:
             raise ValueError(f"这个话题里没有任务 #{job_id}")
-        self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
-        desk_state.reopen_topic(state, topic, chat, promote_ephemeral=True)
+        op_id = str(row.get("op_id") or "")
+
+        def _mark_recovered() -> None:
+            self._engage_member(state, chat, topic, op_id, "owner_spoke")
+            desk_state.reopen_topic(state, topic, chat, promote_ephemeral=True)
+
         # 用备用模型接着做 (the 备用池, app/turns/worker_failover.py), as its card's button does: it runs on the backup's Harness,
         # so the one the turn ran on need not be enabled any more.
         if action == BACKUP:
-            return self.recover_backup(state, record, data)
+            res = self.recover_backup(state, record, data)
+            _mark_recovered()
+            return res
         app = getattr(self.env.topics, "apps", {}).get(record.get("backend"))
         if app is None:
             raise ValueError("这个任务的 Harness 现在不可用")
@@ -2138,9 +2188,11 @@ class Ops(GroupOps):
             if pending_policy:
                 if after.get("policy_retry_state") != "cancelled":
                     raise ValueError("换模型重试已经开始，没有停下；要停在跑的那一轮，点它的停止")
+                _mark_recovered()
                 return "不换模型重试了；需要时点「拆小再试」或「换个模型」"
             if after.get("auto_retry_state") != "cancelled":
                 raise ValueError("自动重试已经开始，没有停下；要停在跑的那一轮，点它的停止")
+            _mark_recovered()
             return "已停止自动重试；要接着做时点「检查并继续」"
         offered = (failure.failure_view(record) or {}).get("actions") or []
         if action in (failure.CONTINUE, failure.RETRY):
@@ -2156,6 +2208,7 @@ class Ops(GroupOps):
             moved = after.get("retried_by") and after.get("retried_by") != record.get("retried_by")
             sent = any(after.get(name) is True and record.get(name) is not True for name in ("delivery_ok", "question_delivery_ok"))
             if moved or sent:
+                _mark_recovered()
                 return said
             raise ValueError(said)
         if action not in offered:
@@ -2163,6 +2216,7 @@ class Ops(GroupOps):
         said, started = app.submission.follow_up_job(ctx, chat, message, int(job_id), action)
         if said or started is None:
             raise ValueError(said or "这一步没有排上，话题里有说明")
+        _mark_recovered()
         return f"{RECOVER_DONE[action]}（任务 #{started}）"
 
     def recover_backup(self, state, record, topic) -> str:

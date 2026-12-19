@@ -1,6 +1,7 @@
 """工作台一期看板、网页与飞书统一未读与可见性口径测试。"""
 from __future__ import annotations
 
+import json
 import os
 import time
 import unittest
@@ -194,6 +195,91 @@ class BoardProjectUnreadTest(unittest.TestCase):
         self.assertNotIn(T_OWN, proj_entry["topics"])
         grouped = board_card_groups({**dview, **pview})
         self.assertIn(T_OWN, [r["topic"] for r in grouped["result"]])
+
+    def test_lead_attention_readers_blocked_digest_pins_behind_and_paused_guard(self):
+        from covey.app.butler import butler as app_butler, butler_tools
+        from covey.app.panels import pins
+        from covey.app.web import web_collect, web_pairing
+        from covey.core import butler as core_butler, memstore, topic_gist
+
+        prev = core_butler.configure_state(self.state)
+        self.addCleanup(core_butler.configure_state, prev)
+        pid_b = "b2c3d4e5f6a1"
+        lead_b = projects.lead_topic_id(CHAT, pid_b)
+        write_json(self.state / "projects" / f"{PID}.json", {
+            "id": PID, "chat_id": CHAT, "name": "推理服务", "goal": "验证", "state": projects.ACTIVE,
+            "lead_topic_id": LEAD, "threads": [T_DEL],
+            "notes": [{"id": "n1", "at": self.now - 50, "kind": "milestone", "report": True, "text": "里程碑完成"}],
+        })
+        write_json(self.state / "projects" / f"{pid_b}.json", {
+            "id": pid_b, "chat_id": CHAT, "name": "训练集群", "goal": "验证", "state": projects.ACTIVE,
+            "lead_topic_id": lead_b, "threads": [],
+            "notes": [{"id": "n2", "at": self.now - 20, "kind": "blocked", "report": True, "text": "遇到阻塞"}],
+        })
+        write_topic(self.state, topic_id=lead_b, chat_id=CHAT, harness_id="claude", title="训练集群",
+                    project=projects.project_field(pid_b, projects.LEAD))
+        write_json(self.state / pins.RECORD, {"schema_version": 1, "chat_id": CHAT, "since": self.now - 3600,
+                                              "keep_since": self.now - 3600, "stopped_since": self.now - 3600,
+                                              "pins": [], "dismissed": {}, "results": {}})
+        env = SimpleNamespace(state_dir=self.state, chat=lambda: CHAT, now=lambda: self.now, butler_topic=lambda: "9" * 32)
+        tl = butler_tools.topics_list(env, SimpleNamespace(args={"group": "result"}, job_key=""))
+        self.assertEqual((tl.get("data") or {}).get("total"), 2)
+        sg = app_butler.snapshot_groups(SimpleNamespace(state_dir=self.state, butler_topic=lambda _c: "9" * 32), CHAT, self.now)
+        self.assertNotIn("01-01 08:00", json.dumps(sg, ensure_ascii=False))
+        dc_asked = digest.collect(self.state, CHAT, self.now, self.now - 3600, self.now, asked=True)
+        self.assertIn(lead_b, [r["topic"] for r in dc_asked["done"]])
+
+        # PinnedTopics.look() handles lead in behind without card_message_id (no KeyError).
+        write_job(self.state, "k-del-run", topic_id=T_DEL, chat_id=CHAT, job_id=50, status="running",
+                  card_message_id="om_run", timings={"started": self.now - 10})
+        write_job(self.state, "k-lead-nocard", topic_id=LEAD, chat_id=CHAT, job_id=51, status="done",
+                  timings={"execution_finished": self.now - 30})
+        pt = pins.PinnedTopics(SimpleNamespace(log=lambda _: None, access=SimpleNamespace(owner_space=lambda: CHAT)), SimpleNamespace())
+        pt.look(self.state, CHAT, self.now)
+        self.assertTrue(any(r["topic"] == LEAD for r in pt.behind))
+
+        # Guard-paused project is excluded from cells() / lead_handled().
+        projects.set_state(self.state, PID, projects.PAUSED, reason="护栏暂停")
+        self.assertNotIn(T_DEL, projects.cells(self.state, CHAT))
+
+        # inline_context scrubs secrets, paths, file://, ~/ and short codes while keeping decision_pack & sample.
+        fake_ghp = "ghp_" + "1234567890abcdef" * 2
+        fake_cli = "cli_" + "a1b2c3d4e5f67890"
+        fake_sk = "sk-" + "live-999888"
+        fake_jwt = "eyJ" + "hbGciOiJIUzI1NiJ9.secretpayload123"
+        topic_gist.save(self.state, T_DEL, {
+            "essence": "检查 file:///srv/work/demo/secret.txt [R9ATQ]",
+            "goal": f"token=Bearer {fake_jwt} {fake_ghp}",
+        })
+        memstore.add_decision(self.state, scope="topic", owner_key=T_DEL, title=f"api_key={fake_sk}",
+                              text="查看/Users/alice/.ssh/config ~/work/.env [RXWZZ]", said="owner", by="owner", now=self.now - 5)
+        rec_job = {"key": "k-del-52", "job_id": 52, "topic_id": T_DEL, "chat_id": CHAT, "status": "done",
+                   "final_text": f"查看/srv/work/demo/a.py password=hunter2 {fake_cli} `[R7K2M]`",
+                   "timings": {"execution_finished": self.now - 2}}
+        qrow = {
+            "token": "q-ic-sec", "topic_id": T_DEL, "chat_id": CHAT, "job_id": 52, "job_key": "k-del-52",
+            "status": "pending", "blocking": True, "display_pending": False, "question_message_id": "om_q_ic",
+            "created_at": self.now,
+            "triage": {"state": "escalated", "by": "lead", "at": self.now,
+                       "why": f"涉及 {fake_cli} file:///Users/alice/x.sh", "context": "含 ~/secret.env"},
+            "questions": [{
+                "id": "q0", "kind": "decision", "header": "方案", "question": "选哪版？",
+                "decision_pack": {"background": "决策背景", "cost": "低"},
+                "options": [
+                    {"label": "A", "sample": {"kind": "image", "name": "a.png", "caption": "样张", "note": "说明"}},
+                    {"label": "B"},
+                ],
+            }],
+        }
+        made = web_collect.owner_question(self.state, CHAT, web_pairing.question(
+            qrow, T_DEL, 1, project=PID, number=12, records=[rec_job], state=self.state, now=self.now))
+        blob = json.dumps(made["inline_context"], ensure_ascii=False)
+        for forbidden in ("/srv/work/demo", "/Users/alice", "file://", "~/work/.env", "~/secret.env",
+                          fake_jwt, fake_sk, fake_ghp[:14], "hunter2",
+                          fake_cli, "[R9ATQ]", "[RXWZZ]", "`[R7K2M]`"):
+            self.assertNotIn(forbidden, blob)
+        self.assertIn("decision_pack", made["questions"][0])
+        self.assertIn("sample", made["questions"][0]["options"][0])
 
 
 class LeadWebUnreadSyncTest(WebCase):

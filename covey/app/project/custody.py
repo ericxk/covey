@@ -9,10 +9,10 @@ from pathlib import Path
 
 from covey.app.project import project_lead, project_loop
 from covey.app.project import triage as triage_flow
-from covey.core import board_read, desk_state, memory_words, projects, topic_gist, topics, turn_source, waiting
+from covey.core import board_read, desk_state, memory_words, projects, topic_gist, topics, triage, turn_source, waiting
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import topic_job_records
-from covey.core.store import directory_store
+from covey.core.store import directory_store, update_question
 
 logger = logging.getLogger(__name__)
 
@@ -188,28 +188,64 @@ def handback_to_lead(
         raise ValueError("专项已经结束，无法交回负责人托管")
 
     state = Path(state_dir)
-    pending_rows = directory_store(state / "questions").query(topic_id=topic_id, chat_id=chat_id, status="pending")
-    low_risk_pending: list[dict] = []
-    for _, row in pending_rows:
-        if not waiting.classify_question(row).asks_owner:
+    stamp = float(now) if now is not None else __import__("time").time()
+    open_rows = directory_store(state / "questions").query(
+        topic_id=topic_id, chat_id=chat_id, status=frozenset({"pending", "submitting", "uncertain"})
+    )
+    low_risk_pending: list[tuple[Path, dict]] = []
+    for q_path, row in open_rows:
+        q_status = str(row.get("status") or "pending")
+        if q_status in ("submitting", "uncertain"):
+            raise ValueError("这个话题有正在提交的问题，先等提交完成再交回负责人")
+        if waiting.classify_question(row).orphaned_live:
             continue
         if not triage_flow.holdable(row):
             raise ValueError("这个话题还有必须你本人拍板的问题，先答完再交回负责人")
-        low_risk_pending.append(row)
+        low_risk_pending.append((Path(q_path), row))
 
     summary = build_handback_summary(state, topic_id, chat_id, note=cleaned_note)
     if low_risk_pending:
         summary += f"\n提示：该子话题还有 {len(low_risk_pending)} 张低危选择题待处理，请在接手后核对或推进。"
 
+    prev_entry = desk_state.read_entry(state, topic_id)
     desk_state.set_custody(
         state,
         topic_id,
         desk_state.CUSTODY_DELEGATED,
         by="owner_handoff",
         clear_unseen=True,
-        now=now,
+        now=stamp,
     )
-    if st == projects.PAUSED and record.get("state_reason") == projects.IDLE:
-        record = projects.update(state, place.id, project_loop.reopen)
-    project_lead.add_receipt(state, place.id, RECEIPT_HANDBACK, summary, thread=topic_id, at=now)
+    try:
+        for q_path, _ in low_risk_pending:
+            def _rehold(cur):
+                if cur.get("status", "pending") != "pending" or not triage_flow.holdable(cur):
+                    return None
+                if triage.held(cur):
+                    return None
+                return {
+                    **cur,
+                    "display_pending": True,
+                    "triage": {
+                        "state": triage.HELD,
+                        "at": stamp,
+                        "deadline": stamp + triage.DEADLINE,
+                        "project": place.id,
+                        "receipt": False,
+                    },
+                }
+            update_question(q_path, _rehold)
+        if st == projects.PAUSED and record.get("state_reason") == projects.IDLE:
+            record = projects.update(state, place.id, project_loop.reopen)
+        project_lead.add_receipt(state, place.id, RECEIPT_HANDBACK, summary, thread=topic_id, at=stamp)
+    except OSError:
+        desk_state.set_custody(
+            state,
+            topic_id,
+            prev_entry.custody if prev_entry and prev_entry.custody in desk_state.CUSTODIES else desk_state.CUSTODY_OWNER,
+            by=prev_entry.custody_by if prev_entry and prev_entry.custody_by in desk_state.CUSTODY_SOURCES else "owner_takeover",
+            open_desk=prev_entry is None or prev_entry.desk_state == desk_state.STATE_OPEN,
+            now=stamp,
+        )
+        raise
     return record, summary

@@ -15,13 +15,13 @@ from covey.app.answers import SKIPPED
 from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, SET_ASIDE, aside_offered, delegate_offered,
                                         question_must_owner)
 from pathlib import Path
-from covey.core import ask_kinds, board_read, decision_pack, desk_state, memstore, night_auto_advance, projects, topic_gist, triage, ui_samples, web_sync
+from covey.core import ask_kinds, board_read, decision_pack, desk_state, history_index, memory_words, memstore, night_auto_advance, projects, topic_gist, triage, ui_samples, web_sync
 from covey.core.history_storage import recent_history
 from covey.core.jobs import job_key, topic_job_records
 from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import ENDED, RUNNING
-from covey.core.text import cut, no_paths
+from covey.core.text import cut, local_links, no_paths
 from covey.core.topics import topic_file, topic_title
 
 PAIR_SLACK = 300  # Seconds after a task's record was last written that an answer line with no other task may still be its own (pair).
@@ -515,11 +515,40 @@ def _web_option_sample(option, state, images, topic: str, asked_at: float, now: 
 
 
 _ESCALATION_BY = frozenset({"lead", "timeout", "owner", "error"})
+_BEARER_TOKEN = re.compile(r"\bBearer\s+\S+", re.I)
+_JWT_TOKEN = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]{6,}")
+_CLI_APP_ID = re.compile(r"\bcli_[a-f0-9]{12,}\b", re.I)
+_BARE_FILE_URI = re.compile(r"file://[^\s<>\"'）)】，。；;]+", re.I)
+_TILDE_PATH = re.compile(r"(?<![A-Za-z0-9_.~/:-])~/(?:[A-Za-z0-9_.@+-]+/)*([A-Za-z0-9_.@+-]+)/?")
+_INLINE_MEM_CODE = re.compile(r"`\[[A-Z0-9]{5}\]`|\[[A-Z0-9]{5}\]")
 
 
-def _trim_paragraphs(text: str, limit: int) -> str:
+def scrub_inline_text(text: str, state=None, chat: str = "") -> str:
+    """脱敏清洗问题卡 ``inline_context`` 自由文本：隐藏密钥/凭据与飞书应用 ID、剥离三类本机路径、清理残留记忆短码。"""
+    cleaned = str(text or "")
+    if not cleaned:
+        return ""
+    cleaned = _BEARER_TOKEN.sub("Bearer [已隐藏]", cleaned)
+    cleaned = _JWT_TOKEN.sub("[已隐藏]", cleaned)
+    cleaned = history_index.scrub(cleaned)
+    cleaned = _CLI_APP_ID.sub("[已隐藏]", cleaned)
+    cleaned = web_images.scrub(cleaned)
+    cleaned = local_links(cleaned)
+    cleaned = _BARE_FILE_URI.sub(lambda m: m.group(0).rstrip("/").rsplit("/", 1)[-1] or "file", cleaned)
+    cleaned = _TILDE_PATH.sub(r"\1", cleaned)
+    cleaned = no_paths(cleaned)
+    if state:
+        cleaned = memory_words.for_chat(cleaned, state, chat, url="")
+    cleaned = _INLINE_MEM_CODE.sub("", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    return cleaned.strip()
+
+
+def _trim_paragraphs(text: str, limit: int, state=None, chat: str = "") -> str:
     """保留段落换行的定长截断，供问题卡内联前情摘要使用。"""
-    cleaned = no_paths(web_images.scrub(str(text or ""))).replace("\r\n", "\n").replace("\r", "\n").strip()
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    paragraphs = [scrub_inline_text(p, state, chat) for p in raw.split("\n")]
+    cleaned = "\n".join(paragraphs).strip()
     if not cleaned:
         return ""
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
@@ -528,7 +557,7 @@ def _trim_paragraphs(text: str, limit: int) -> str:
     return cleaned[: max(1, limit - 1)].rstrip() + "…"
 
 
-def _prev_summary_for(state, topic_id: str, row: dict, records) -> str:
+def _prev_summary_for(state, topic_id: str, row: dict, records, chat: str = "") -> str:
     """取提问前本轮或最近一轮助手正文摘要（<= 400 字，保留段落）。"""
     ask_job_id = row.get("job_id")
     raw = ""
@@ -555,7 +584,7 @@ def _prev_summary_for(state, topic_id: str, row: dict, records) -> str:
                     if cand:
                         raw = cand
                         break
-    return _trim_paragraphs(raw, 400)
+    return _trim_paragraphs(raw, 400, state=state, chat=chat)
 
 
 def _inline_context(row: dict, topic: str, count: int, project: str, number: int, records, state) -> dict | None:
@@ -563,26 +592,27 @@ def _inline_context(row: dict, topic: str, count: int, project: str, number: int
     if not state or not project:
         return None
     sample_topic = str(row.get("topic_id") or "").strip() or topic
+    chat = str(row.get("chat_id") or "").strip()
     container = projects.read_record(state, project, readonly=True)
     if not container or str(container.get("lead_topic_id") or "") == sample_topic:
         return None
     project_mode = projects.MODE_GROUP if projects.is_group(container) else projects.MODE_PROJECT
     custody = desk_state.effective_custody(state, sample_topic)
-    title = cut(no_paths(web_images.scrub(topic_title(state, sample_topic) or "")), 80)
+    title = cut(scrub_inline_text(topic_title(state, sample_topic) or "", state, chat), 80)
     gist_rec = topic_gist.read(state, sample_topic)
     essence = str(gist_rec.get("essence") or "").strip()
     goal = str(gist_rec.get("goal") or "").strip()
     if essence and goal and goal != essence:
-        gist_text = cut(no_paths(web_images.scrub(f"{essence}：{goal}")), 200)
+        gist_text = cut(scrub_inline_text(f"{essence}：{goal}", state, chat), 200)
     else:
-        gist_text = cut(no_paths(web_images.scrub(essence or goal)), 200)
-    prev_summary = _prev_summary_for(state, sample_topic, row, records)
+        gist_text = cut(scrub_inline_text(essence or goal, state, chat), 200)
+    prev_summary = _prev_summary_for(state, sample_topic, row, records, chat=chat)
     decs = memstore.decisions(state, "topic", sample_topic, statuses=("active", "done"))
     decs_sorted = sorted(decs, key=lambda item: float(item.at or 0.0), reverse=True)
     recent_decisions = []
     for entry in decs_sorted[:2]:
         text_val = entry.title if entry.title else entry.text
-        line = cut(no_paths(web_images.scrub(str(text_val or "").strip())), 120)
+        line = cut(scrub_inline_text(str(text_val or "").strip(), state, chat), 120)
         if line:
             recent_decisions.append(line)
     escalation = None
@@ -592,7 +622,7 @@ def _inline_context(row: dict, topic: str, count: int, project: str, number: int
         by = raw_by if raw_by in _ESCALATION_BY else "error"
         escalation = {"by": by}
         for key, cap in (("why", 200), ("context", 500), ("recommend", 160), ("if_not", 200)):
-            val = cut(no_paths(web_images.scrub(str(found.get(key) or "").strip())), cap)
+            val = cut(scrub_inline_text(str(found.get(key) or "").strip(), state, chat), cap)
             if val:
                 escalation[key] = val
     out = {
@@ -650,7 +680,7 @@ def question(row, topic, count, project="", number=0, records=(), rows=(), *, st
                                       for value in answers.values()))
     state_word = QUESTION_STATES.get(status, "answered")
     if state_word == "open" and triage.held(row):
-        state_word = "held"  # The lead has it first (COVEY_PROJECT_TRIAGE): not the owner's to answer, so not 等你 on the page.
+        state_word = "held"  # The lead has it first (project triage): not the owner's to answer, so not 等你 on the page.
     closed_at, closed_by = closed(row, state_word, records, rows)
     # 夜间自动推进 (core/night_auto_advance.py): when an open card goes on with its recommended options (epoch seconds), else None.
     plan = night_auto_advance.plan(row) if state_word == "open" else None
@@ -705,7 +735,7 @@ def lesser(row, state, closed_by) -> dict:
 def closed(row, state, records=(), rows=()) -> tuple:
     """(closed_at, closed_by) of a question record whose web ``state`` is ``state`` (data contract v9): when it stopped waiting
     (epoch seconds, None when not known) and how. ``closed_by``: owner (answered), feedback (a 补充说明 alone or feedback on the
-    questions), skipped (每题都选了不回答), lead (the project's lead answered it, COVEY_PROJECT_TRIAGE), night_auto (夜间自动推进
+    questions), skipped (每题都选了不回答), lead (the project's lead answered it via project triage), night_auto (夜间自动推进
     answered it with its recommended options, core/night_auto_advance.py), superseded (a later
     question of the topic folded it), stale (daily maintenance closed it), switched, rewound, lead_stop, web_stop or cancelled;
     "" while it is open or held. The time is the record's own (core/store.py SETTLED_STAMPS); a record from before it has none,

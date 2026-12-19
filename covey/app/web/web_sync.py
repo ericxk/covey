@@ -1247,6 +1247,18 @@ class WebSync:
         self.wake.set()
         self.touch_soon([tid])
 
+    def desk_changed(self, topics) -> None:
+        """Working-desk state / manual unread / custody mutated (core/desk_state.py): wake WebSync promptly."""
+        if not topics or not web_sync.enabled():
+            return
+        tids = [str(tid) for tid in topics if tid]
+        if not tids:
+            return
+        for tid in tids:
+            self.collector.touch(tid)
+        self.wake.set()
+        self.touch_soon(tids)
+
     def panel_heard(self, event) -> None:
         """A panel event was written (app/plugins/panel_events.py's listener, data contract v110): the quick look pushes it
         (push_panels), woken at most STREAM_WAKE_GAP apart as a running turn's traces are; its topic is built again when its
@@ -3536,13 +3548,15 @@ class WebSync:
                     body["title_custom"] = True
                 else:
                     body.pop("title_custom", None)
+                desk_entry = desk_state.read_entry(state, topic)
                 pinned = topic_pins.read(state, topic_chat)
                 if topic in pinned:
                     body["pinned_at"] = pinned[topic]
-                    if body.get("desk_state") in (desk_state.STATE_CLOSED, desk_state.STATE_EPHEMERAL):
-                        body["desk_state"] = desk_state.STATE_OPEN
-                        body.pop("desk_closed_at", None)
-                        body.pop("desk_closed_by", None)
+                    if desk_entry is None or desk_entry.desk_state != desk_state.STATE_CLOSED:
+                        if body.get("desk_state") in (desk_state.STATE_CLOSED, desk_state.STATE_EPHEMERAL):
+                            body["desk_state"] = desk_state.STATE_OPEN
+                            body.pop("desk_closed_at", None)
+                            body.pop("desk_closed_by", None)
                 else:
                     body.pop("pinned_at", None)
                 if kind == "seen":
@@ -3557,16 +3571,20 @@ class WebSync:
                     if body.get("tone") == "done":
                         body["tone"] = "result"
                         body["state"] = "有结果"
-                    if body.get("desk_state") == desk_state.STATE_CLOSED:
+                    if body.get("desk_state") in (desk_state.STATE_CLOSED, desk_state.STATE_EPHEMERAL):
                         body["desk_state"] = desk_state.STATE_OPEN
                         body.pop("desk_closed_at", None)
                         body.pop("desk_closed_by", None)
                 elif kind == "topic_desk":
-                    entry = desk_state.read_entry(state, topic)
-                    if entry is not None and entry.desk_state == desk_state.STATE_CLOSED:
+                    if desk_entry is not None and desk_entry.desk_state == desk_state.STATE_CLOSED:
                         body["desk_state"] = desk_state.STATE_CLOSED
-                        body["desk_closed_at"] = entry.closed_at
+                        body["desk_closed_at"] = desk_entry.closed_at
                         body["desk_closed_by"] = desk_state.CLOSED_BY_OWNER
+                        body["unseen"] = False
+                        body.pop("manual_unseen", None)
+                        if body.get("tone") == "result":
+                            body["tone"] = "done"
+                            body["state"] = "做完"
                     else:
                         body["desk_state"] = desk_state.STATE_OPEN
                         body.pop("desk_closed_at", None)
@@ -3780,8 +3798,12 @@ class WebSync:
                 # A card that went on by itself is drawn with its turn's status (web_pairing.auto_control), as the topic's build has it.
                 auto = night_auto_advance.auto_answered(record)
                 rec_jobs = topic_job_records(state, rec_topic, readonly=True) if is_restore or auto else ()
+                if is_restore:
+                    turn_count = sum(1 for _ in web_pairing.pair(self.collector.rows(state, rec_topic), rec_jobs))
+                else:
+                    turn_count = int(((self.topic_items.get(shown) or {}).get("data") or {}).get("last_seq") or 0)
                 made = owner_question(state, str(record.get("chat_id") or chat), web_pairing.question(
-                    record, shown, 0, found.id if found is not None else "",
+                    record, shown, turn_count, found.id if found is not None else "",
                     int(label[1:]) if label[1:].isdigit() else 0, rec_jobs,
                     state=state, images=self.images, now=time.time()))
                 if made:

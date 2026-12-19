@@ -607,17 +607,18 @@ def clip(text, limit):
 
 # Local absolute paths (Unix ``/a/b``, home ``~/a``, ``file://...``, Windows ``C:\a\b``): a page that may be hosted on
 # another machine gets the basename only, while URLs (``https://...``) and relative paths (``./install``) stay intact.
+# Use ASCII negative lookbehind so paths immediately following CJK characters are also scrubbed.
 _FILE_URI_PATH = re.compile(
     r"file://(?:localhost)?/+(?:[A-Za-z]:[/\\])?(?:[^\s\"'`<>()\[\]{}，、。；;：:/\\]+[/\\])*([^\s\"'`<>()\[\]{}，、。；;：:/\\]+)[/\\]?",
     re.I,
 )
 _HOME_PATH = re.compile(
-    r"(?<![\w.])~/(?:[^\s\"'`<>()\[\]{}，、。；;：:/\\]+/)*([^\s\"'`<>()\[\]{}，、。；;：:/\\]+)/?"
+    r"(?<![A-Za-z0-9_.])~/(?:[^\s\"'`<>()\[\]{}，、。；;：:/\\]+/)*([^\s\"'`<>()\[\]{}，、。；;：:/\\]+)/?"
 )
 _WIN_PATH = re.compile(
-    r"(?<![\w/\\])[A-Za-z]:[/\\](?:[^\s\"'`<>()\[\]{}，、。；;：:/\\]+[/\\])*([^\s\"'`<>()\[\]{}，、。；;：:/\\]+)[/\\]?"
+    r"(?<![A-Za-z0-9_/\\])[A-Za-z]:[/\\](?:[^\s\"'`<>()\[\]{}，、。；;：:/\\]+[/\\])*([^\s\"'`<>()\[\]{}，、。；;：:/\\]+)[/\\]?"
 )
-_LOCAL_PATH = re.compile(r"(?<![\w.~/])/(?:[\w.@+-]+/)+([\w.@+-]+)/?")
+_LOCAL_PATH = re.compile(r"(?<![A-Za-z0-9_.~/:-])/(?:[A-Za-z0-9_.@+-]+/)+([A-Za-z0-9_.@+-]+)/?")
 
 
 def no_paths(text) -> str:

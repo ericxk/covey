@@ -528,7 +528,7 @@ class Questions:
             append_history(ctx.history_path, "user", text, {"source_op": source_op} if source_op else None)
             # Commit answered before ack and collapse submitting -> answered into one deferred card repaint.
             self._commit_answer(ctx, chat, token, record, path, notes, feedback, paint=False)
-            if (record.get("answer_by") or {}).get("party", "owner") == "owner":
+            if (record.get("answer_by") or {}).get("party") == "owner":
                 desk_state.reopen_topic(ctx.state_dir, ctx.topic_id, chat, promote_ephemeral=True)
             self.paint_later(ctx, path)
             self.answering.discard(token)
@@ -547,7 +547,7 @@ class Questions:
         retried = original.get("policy_retry") if isinstance(original.get("policy_retry"), dict) else None
         # The answered task goes on as the task of whoever sent its message (app/access.py owner_turn).
         sender = str(original.get("sender_id") or "")
-        if (record.get("answer_by") or {}).get("party", "owner") == "owner":
+        if (record.get("answer_by") or {}).get("party") == "owner":
             desk_state.reopen_topic(ctx.state_dir, ctx.topic_id, chat, promote_ephemeral=True)
         # Persist submitting before ack for concurrency idempotency; the continuation after it.
         self.answering.add(token)

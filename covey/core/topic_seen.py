@@ -10,16 +10,47 @@ writes it (the Bridge's read event consumer), under one lock; a reader sees the 
 """
 from __future__ import annotations
 
+import logging
 import math
+import threading
 import time
 from pathlib import Path
 
-from covey.core.locks import resource_lock
+from covey.core.locks import defer_after_shared_lock, resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
 SEEN_FILE = "topic-seen.json"
 KEEP = 90 * 86400
 LIMIT = 2000
+
+logger = logging.getLogger(__name__)
+_listeners: list = []
+_listeners_lock = threading.Lock()
+
+
+def add_listener(callback) -> None:
+    """Register a callback ``callback(state_dir, moved_dict)`` fired outside the topic-seen lock when read times advance."""
+    with _listeners_lock:
+        if callback not in _listeners:
+            _listeners.append(callback)
+
+
+def remove_listener(callback) -> None:
+    with _listeners_lock:
+        if callback in _listeners:
+            _listeners.remove(callback)
+
+
+def _tell(state_dir: Path, moved: dict[str, float]) -> None:
+    if not moved:
+        return
+    with _listeners_lock:
+        callbacks = list(_listeners)
+    for cb in callbacks:
+        try:
+            cb(state_dir, moved)
+        except Exception as exc:  # noqa: BLE001 - listener failure must not break read-receipt persistence
+            logger.warning("topic-seen listener failed: %s", type(exc).__name__)
 
 
 def seen_path(state_dir: Path) -> Path:
@@ -59,4 +90,8 @@ def record_reads(state_dir: Path, reads: dict[str, float], *, now: float | None 
         seen = dict(kept)
         if seen != saved:
             write_json(path, seen)
-        return {topic: seconds for topic, seconds in moved.items() if topic in seen}
+        moved_kept = {topic: seconds for topic, seconds in moved.items() if topic in seen}
+    if moved_kept:
+        if not defer_after_shared_lock(lambda: _tell(Path(state_dir), moved_kept)):
+            _tell(Path(state_dir), moved_kept)
+    return moved_kept

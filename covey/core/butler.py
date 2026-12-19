@@ -344,7 +344,7 @@ def mcp_config(release: Path, state_dir: Path, job_key: str, python: str, lead: 
     server then lists the lead's tools (project_*) instead (app/project/project_lead.py), with COVEY_COLLAB handed on too (its
     project_checklist and project_answer's evidence, core/butler_tool_specs.py lead_tools) and COVEY_PROJECT_AUTOWAKE
     (whether project_topic_start says a topic's end wakes it). COVEY_TOPIC_FIRST goes to both while it is on (core/topic_first.py:
-    the butler's project descriptions, the lead's project_downgrade), and COVEY_PROJECT_TRIAGE as core/triage.py ``enabled``
+    the butler's project descriptions, the lead's project_downgrade) and project triage (always on with projects, core/triage.py)
     reads it ("0" unset with 话题优先 on: ``handed_value``), so the server lists what the Bridge runs."""
     env = {}
     handed = {STATE_ENV: str(state_dir), JOB_ENV: job_key,

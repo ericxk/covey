@@ -24,6 +24,7 @@ tools (project_*) are app/project/project_tools.py's, run by the same loop for t
 """
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -42,7 +43,7 @@ from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler.butler_env import reply
 from covey.app.panels.overview import UNSET_PHASES
-from covey.core import ask_kinds, butler_requests, butler, butler_settings, butler_tracks, collab, devices, principles, projects, triage, turn_words
+from covey.core import ask_kinds, butler_requests, butler, butler_settings, butler_tool_specs, butler_tracks, collab, devices, principles, projects, triage, turn_words
 from covey.core import job_archive, occupancy, topics
 from covey.core import limits
 from covey.core import butler_opened
@@ -198,6 +199,10 @@ class ButlerTools:
             return reply(False, REFUSED)
         if request.tool not in self.handlers:
             return reply(False, f"Bridge 没有工具 {request.tool}：这次调用没有执行。")
+        if row.role == butler.ROLE_LEAD:
+            allowed_lead = {tool["name"] for tool in butler_tool_specs.lead_tools(os.environ)}
+            if request.tool not in allowed_lead:
+                return reply(False, f"负责人不能调用 {request.tool}：这个工具不在负责人的工具列表里。")
         if request.tool in config_basis.CHECKED and config_basis.named(request.args):
             # The model names a Harness, model or budget on the owner's words only (T786); the Bridge's own callers
             # (the web page) pass the settings' and never come here.
@@ -487,11 +492,27 @@ def topics_list(env, request):
             if query not in " ".join((row["label"], row["title"], row["workspace"])).lower():
                 continue
         rows.append((group, moved, row, topic_id))
-    # A project's 有结果没看 is one row (core/board_read.py unseen: keyed by its lead's topic id, the record its thread's), as the
-    # 看板 and the web page list it; its thread is in the rows above as a topic of its own, not under result.
+    # A project's 有结果没看 is one row (core/board_read.py unseen: keyed by its lead's topic id), as the 看板 and web page
+    # list it; lead_attention sets record["topic_id"] == lead directly, while legacy tests may pass a member record.
     for lead, record in (unseen.items() if wanted in ("result", "all") else ()):
         member = str(record.get("topic_id") or "")
-        if member == lead or member not in records or member in skip:
+        if member == lead:
+            proj = projects.lead_record(state, lead, chat, readonly=True)
+            if not proj:
+                continue
+            if caller_lead and proj.get("id") != caller_lead[0]:
+                continue
+            name = str(proj.get("name") or "") or title(env, lead)
+            summary = board_read.ended_line(record, now) or cut(str(record.get("final_text") or "").strip(), ASK_CHARS)
+            moved = board_read.ended_at(record)
+            row = {"label": "专项", "title": name, "group": "result", "workspace": "", "harness": "",
+                   "said": cut("汇报：" + summary, ASK_CHARS) if summary else "最后：有新进展",
+                   "moved": moved, "topic_id": lead}
+            if query and query not in " ".join((row["label"], row["title"], row["said"])).lower():
+                continue
+            rows.append((row["group"], moved, row, lead))
+            continue
+        if member not in records or member in skip:
             continue
         row, _ = topic_row(env, member, records[member], [], {member}, now)
         name = projects.lead_record(state, lead, chat, readonly=True).get("name") or title(env, lead)
@@ -1078,18 +1099,27 @@ def question_answer(env, request):
         return reply(False, NO_OWNER_MESSAGE.format(topic=shown_name))
     fields = answer_fields(record, request.args.get("answers"), proxy_note(owner))
     if triage.held(record):
-        from covey.app.project import project_lead
+        from covey.app.project import project_lead, triage as triage_flow
         from covey.app.questions.question_display import question_card_lock
         from covey.core.store import update_question
 
+        if triage_flow.answering(record, time.time()):
+            return reply(False, f"没有代答 {shown_name}：负责人正在提交这个问题的回答，请稍候查看结果。", topic_id=topic_id)
         qpath = Path(env.state_dir) / "questions" / (record["token"] + ".json")
+        answering_conflict = [False]
         with question_card_lock(qpath):
-            updated = update_question(
-                qpath,
-                lambda row: {**triage.moved(row, triage.ESCALATED, why="用户通过管家直接回答", by="owner",
-                                            at=time.time()), "display_pending": False}
-                if triage.held(row) else None,
-            )
+            def _release_for_butler(row):
+                if triage_flow.answering(row, time.time()):
+                    answering_conflict[0] = True
+                    return None
+                if triage.held(row):
+                    return {**triage.moved(row, triage.ESCALATED, why="用户通过管家直接回答", by="owner",
+                                           at=time.time()), "display_pending": False}
+                return None
+
+            updated = update_question(qpath, _release_for_butler)
+        if answering_conflict[0]:
+            return reply(False, f"没有代答 {shown_name}：负责人正在提交这个问题的回答，请稍候查看结果。", topic_id=topic_id)
         if updated:
             record = updated
             info = triage.of(updated)

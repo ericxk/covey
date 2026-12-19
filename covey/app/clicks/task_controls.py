@@ -482,6 +482,8 @@ class TaskControls(Redelivery):
             app = SimpleNamespace(runtime=self.runtime, cards=self.cards, controls=self, harness=self.harness)
             stopped_policy = bool(policy_retry.cancel(app, ctx, record, "owner"))
         if stopped_auto or stopped_policy:
+            if operator_id and self.runtime.access.is_owner(operator_id):
+                custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
             by = by_line.line(ctx.state_dir, chat_id, operator_id, time.time())
             if stopped_auto:
                 text = f"已停止任务 #{job_id} 的自动重试。需要时点任务卡上的“检查并继续”。"
@@ -550,7 +552,10 @@ class TaskControls(Redelivery):
         if not (action and chat_id):
             return False
         operator = str(event.get("operator_id") or "")
-        if not operator or self.runtime.access.is_owner(operator):
+        raw_val = event.get("action_value")
+        raw_by = str(raw_val.get("by") or "") if isinstance(raw_val, dict) else ""
+        by = str(action.get("by") or raw_by)
+        if by in ("", "card", "word", "web") and operator and self.runtime.access.is_owner(operator):
             custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
         self.cancel_reply_job_from_card(ctx, action, chat_id, str(event.get("event_id") or event.get("message_id") or ""),
                                         others=int(action.get("others") or 0), operator=operator)
@@ -569,7 +574,8 @@ class TaskControls(Redelivery):
         others = str(raw.get("others") or "")  # Counted when the click arrived (app/clicks/card_routing.py count_others).
         also = {"others": int(others)} if others.isdigit() else {}
         operator = str(event.get("operator_id") or "")
-        if not operator or self.runtime.access.is_owner(operator):
+        by = str(raw.get("by") or "")
+        if by in ("", "card", "word", "web") and operator and self.runtime.access.is_owner(operator):
             custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
         self.cancel_reply_job_from_card(ctx, {"job_id": job_id, "message_id": ""}, chat_id,
                                         str(event.get("event_id") or event.get("message_id") or ""), **also,

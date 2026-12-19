@@ -233,17 +233,19 @@ SWITCH_OFF_KEEPS = frozenset({"switch", "say"})
 
 
 def topic_ops(role: str, *, group: bool = False, left: bool = False, outside: bool = False, retired: str = "",
-              movable: bool = True, autonomy: bool = True, custody_switch: bool = True) -> list:
+              movable: bool = True, autonomy: bool = True, custody_switch: bool = True, desk_ops: bool = True) -> list:
     """The ``ops`` of a topic item of ``role`` (ROLE_OPS), in its table's order: a group's topic without GROUP_OFF, one of a group the
     bot has left LEFT_GROUP_OPS, a 直答话题 opened outside OUTSIDE_TOPIC_OPS, a frozen one (``retired`` its reason) RETIRED_OPS
     and, off a gone Harness, its switch (SWITCH_OFF_KEEPS). ``movable``: it may go into a project now (projects on, not a
     代答 one); ``autonomy``: it may have a 托管 of its own (core/autonomy_scope.py excluded says nothing);
-    ``custody_switch``: whether ``topic_custody`` is offered (managed project member only)."""
+    ``custody_switch``: whether ``topic_custody`` is offered (managed project member only);
+    ``desk_ops``: whether ``topic_desk`` and ``mark_unseen`` are offered (not for delegated child or proxy topics)."""
     base = LEFT_GROUP_OPS if left else OUTSIDE_TOPIC_OPS if outside else ROLE_OPS.get(role, ())
     drop = set(GROUP_OFF) if group else set()
     drop |= set() if movable else {"topic_move"}
     drop |= set() if autonomy else {"topic_autonomy"}
     drop |= set() if custody_switch else {"topic_custody"}
+    drop |= set() if desk_ops else {"topic_desk", "mark_unseen"}
     kept = [kind for kind in base if kind not in drop]
     if not retired:
         return kept

@@ -2099,7 +2099,7 @@ class Collector:
         self._bound_schedules_cache[key] = bound
         return bound
 
-    def _desk_projection(self, state, chat, topic, records, *, data=None, now=None) -> tuple:
+    def _desk_projection(self, state, chat, topic, records, *, data=None, now=None, questions=None) -> tuple:
         """计算单个话题的在手态投影 ``(desk_view, manual_unseen, custody, custody_at)``。"""
         entries = self.desk if self.desk is not None else desk_state.read_all(state)
         seen_map = self.seen_map if self.seen_map is not None else topic_seen.read_seen(state)
@@ -2110,14 +2110,24 @@ class Collector:
         custody_val = desk_state.effective_custody(state, topic, entries=entries, topic_data=data)
         custody_at = entry.custody_at if (entry is not None and entry.custody_at > 0) else None
         last_ended = max((board_read.ended_at(rec) for rec in records if not board_read.unrun(rec)), default=0.0)
+        created_at = desk_state.topic_created_at(state, topic, topic_data=data) if last_ended <= 0 else 0.0
         running = any(rec.get("status") in RUNNING for rec in records)
         board_val = (self.board or {}).get(topic, "")
-        waiting_non_idle = board_val == "waiting" or any(rec.get("status") == board_read.START for rec in records)
+        if questions is not None:
+            has_q = any(waiting.classify_question(row).asks_owner for row in questions)
+            has_wait_job = any(
+                rec.get("status") == "waiting_user" and not board_read.set_aside(rec, questions)
+                for rec in records
+            )
+            waiting_non_idle = has_q or has_wait_job or any(rec.get("status") == board_read.START for rec in records)
+        else:
+            waiting_non_idle = board_val == "waiting" or any(rec.get("status") == board_read.START for rec in records)
         stopped_unignored = board_val == "stopped"
         has_rev = (topic in self.later) if self._later_ready else desk_state.has_active_revisit(state, topic)
         has_bg = (topic in self.bg_files and desk_state.has_active_bg(state, topic)) if self._later_ready else desk_state.has_active_bg(state, topic)
         signals = desk_state.DeskSignals(
             last_ended_at=last_ended,
+            topic_created_at=created_at,
             seen_at=float(seen_map.get(topic, 0.0)),
             pinned=topic in self.pinned,
             unseen=manual or topic in self.unseen,
@@ -2185,6 +2195,7 @@ class Collector:
         bg_stamp = self.bg_files.get(topic)
         desk_view, manual_unseen, custody_val, custody_at = self._desk_projection(state, chat, topic, records)
         desk_sig = (desk_view.state if desk_view is not None else "", desk_view.closed_by if desk_view is not None else "",
+                    desk_view.closed_at if desk_view is not None else None,
                     manual_unseen, custody_val or "", custody_at or 0.0)
         return (
             jobs_stamp,
@@ -2259,8 +2270,11 @@ class Collector:
                 file_stamp(project_lead.inbox_dir(state, pid)) if pid else None,
                 tuple(self.states.get(t) for t in members),
             )
-        desk_view, manual_unseen, custody_val, custody_at = self._desk_projection(state, chat, topic, records)
+        desk_view, manual_unseen, custody_val, custody_at = self._desk_projection(
+            state, chat, topic, records, questions=questions,
+        )
         desk_sig = (desk_view.state if desk_view is not None else "", desk_view.closed_by if desk_view is not None else "",
+                    desk_view.closed_at if desk_view is not None else None,
                     manual_unseen, custody_val or "", custody_at or 0.0)
         return web_sync.rev([[self._record_rev("job", "key", record) for record in records],
                              [self._record_rev("q", "token", row) for row in questions],
@@ -2531,7 +2545,7 @@ class Collector:
                 progress["stopping"] = True  # Asked to stop, not stopped yet; the page says 正在停… where it says 在做.
         data, stamp = self.kept_json(topic_file(state, topic), readonly=True)
         desk_view, manual_unseen, custody_val, custody_at = self._desk_projection(
-            state, chat, topic, records, data=data, now=now or time.time(),
+            state, chat, topic, records, data=data, now=now or time.time(), questions=questions,
         )
         raw_unseen = (topic in self.unseen or manual_unseen) and not butler and not project
         tone = self.tone(records, latest, questions, raw_unseen, progress if live is not None else None, starts)
@@ -2681,7 +2695,8 @@ class Collector:
                                          outside="outside" in body, retired=retired,
                                          movable=row.movable and not held and not data.get("proxy"),
                                          autonomy=not autonomy_scope.excluded(topic, data),
-                                         custody_switch=projects.managed_place(state, topic) is not None and not held and not data.get("proxy"))
+                                         custody_switch=projects.managed_place(state, topic) is not None and not held and not data.get("proxy"),
+                                         desk_ops=not data.get("proxy") and custody_val != desk_state.CUSTODY_DELEGATED)
         body["caps"] = {"switch_mode": row.switch_mode, "requires_bridge_tools": row.requires_bridge_tools,
                         "supports_work_mode": row.supports_work_mode, "allow_question_aside": row.allow_question_aside,
                         "question_blocks_input": row.question_blocks_input, "can_collab": row.can_collab,
@@ -4681,10 +4696,12 @@ class Collector:
             delegated_count = 0
             owner_driven_count = 0
             if not group:
-                att = self.shared.lead_attentions.get(lead) if lead in self.shared.lead_attentions else (
-                    board_read.lead_attention(state, record, topic_job_records(state, lead, readonly=True, chat_id=chat))
-                    if lead else None
-                )
+                if lead and (forced_this or lead not in self.shared.lead_attentions):
+                    att = board_read.lead_attention(state, record, topic_job_records(state, lead, readonly=True, chat_id=chat))
+                    with self.shared.lock:
+                        self.shared.lead_attentions[lead] = att
+                else:
+                    att = self.shared.lead_attentions.get(lead) if lead else None
                 lead_att_wire = {"at": att.at, "kind": att.kind} if att is not None else None
                 delegated_count = sum(
                     1 for m in members
@@ -5301,16 +5318,21 @@ def owner_question(state, chat, made):
                          if isinstance(q, dict) else q for q in made.get("questions") or ()]
     if isinstance(made.get("inline_context"), dict):
         ic = dict(made["inline_context"])
-        for key in ("topic_title", "topic_gist", "prev_summary"):
-            if key in ic:
-                ic[key] = clean(ic[key])
+        for key in ("topic_title", "topic_gist"):
+            if isinstance(ic.get(key), str):
+                ic[key] = web_pairing.scrub_inline_text(ic[key], state, chat)
+        if isinstance(ic.get("prev_summary"), str):
+            ic["prev_summary"] = web_pairing._trim_paragraphs(ic["prev_summary"], 400, state=state, chat=chat)
         if isinstance(ic.get("recent_decisions"), list):
-            ic["recent_decisions"] = [clean(line) for line in ic["recent_decisions"]]
+            ic["recent_decisions"] = [
+                cleaned for line in ic["recent_decisions"]
+                if isinstance(line, str) and (cleaned := web_pairing.scrub_inline_text(line, state, chat))
+            ]
         if isinstance(ic.get("escalation"), dict):
             esc = dict(ic["escalation"])
             for key in ("why", "context", "recommend", "if_not"):
-                if key in esc:
-                    esc[key] = clean(esc[key])
+                if isinstance(esc.get(key), str):
+                    esc[key] = web_pairing.scrub_inline_text(esc[key], state, chat)
             ic["escalation"] = esc
         made["inline_context"] = ic
     return made

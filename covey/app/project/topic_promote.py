@@ -142,11 +142,21 @@ def reason(records, record, start) -> str:
     return ""
 
 
+def _in_managed_project(state, topic):
+    """Return the project ``Place`` if ``topic`` belongs to a real managed project (not a light group), else None."""
+    place = projects.topic_project(state, topic)
+    if place is None:
+        return None
+    if projects.is_group(projects.read_record(state, place.id, readonly=True)):
+        return None
+    return place
+
+
 def eligible(state, topic, chat, access) -> bool:
     """An ordinary topic of the owner's private chat with a thread and a T number: not in a project, not taken out of one by
     the owner, not the butler's family (a lead is of it), not a 代答 topic, not a 咨询通道."""
     if (not topic or not projects.TOPIC_RE.fullmatch(topic) or collab.is_channel(topic) or butler.is_butler_topic(topic, chat)
-            or not access.agent_chat(chat) or projects.topic_project(state, topic) is not None
+            or not access.agent_chat(chat) or _in_managed_project(state, topic) is not None
             or proposals.never_auto(state, topic)):
         return False  # never_auto: the owner took it out of a project (移出) and wants it ordinary.
     try:
@@ -274,7 +284,7 @@ class TopicPromote:
     def build(self, ctx, state, chat, topic, message, view, why) -> None:
         """转成专项: the project of the topic (``gather``, keyed by the topic: a second try finds the same one), the card redrawn."""
         made, words = "", ""
-        current = projects.topic_project(state, topic)
+        current = _in_managed_project(state, topic)
         projects_ = getattr(self.env, "projects", None)
         if current is not None:
             words = f"这个话题已经在专项「{projects.read_record(state, current.id).get('name') or '专项'}」里了。"

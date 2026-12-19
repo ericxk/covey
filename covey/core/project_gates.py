@@ -64,6 +64,10 @@ APPROVAL_META = "审批确认"  # Structured deploy/approval/grants_approval met
 SECRET_INPUT = "敏感输入"  # Question marked isSecret=true.
 
 
+_SECRET_FLAGS = ("isSecret", "secret")
+_FREE_INPUT_FLAGS = ("allow_other", "free_text")
+
+
 def hits(questions) -> list:
     """The gate words in ``questions``, once each, in the order they come; SAMPLE first when an option carries a sample.
     Explicitly checks ``ask_kinds.is_high_risk`` (including structured deploy/approval/grants_approval metadata) and
@@ -74,11 +78,11 @@ def hits(questions) -> list:
         said = [word for text in _strings(question) for word in words(text)]
         if isinstance(question, dict):
             extra = ask_kinds._extra_field_texts(question)
-            said += [word for text in extra for _, word in ask_kinds.words_in(text)]
+            said += [word for text in extra for word in words(text)]
             if not said and ask_kinds.is_high_risk(question):
                 kind = ask_kinds.question_kind(question)
                 said.append(DECLARED.get(kind, APPROVAL_META))
-            if question.get("isSecret") is True:
+            if any(question.get(flag) for flag in _SECRET_FLAGS):
                 said.append(SECRET_INPUT)
         if not said and isinstance(question, dict):
             kind = ask_kinds.question_kind(question)
@@ -94,6 +98,15 @@ def hit(questions) -> str:
 
 
 def choice_only(questions) -> bool:
-    """Whether every question has options to pick from (a free-text question is the owner's, always)."""
-    return (isinstance(questions, (list, tuple)) and bool(questions) and all(
-        isinstance(q, dict) and isinstance(q.get("options"), list) and q["options"] for q in questions))
+    """Whether every question is a closed choice with non-empty option labels (free-text / allow_other stays owner-only)."""
+    if not (isinstance(questions, (list, tuple)) and bool(questions)):
+        return False
+    for q in questions:
+        if not isinstance(q, dict) or any(q.get(flag) for flag in _FREE_INPUT_FLAGS):
+            return False
+        opts = q.get("options")
+        if not isinstance(opts, list) or not opts:
+            return False
+        if not all(isinstance(o, dict) and str(o.get("label") or "").strip() for o in opts):
+            return False
+    return True

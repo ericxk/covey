@@ -354,7 +354,7 @@ class BridgeApp:
             timing.outcome("refused")
             inbound_ledger.note(ctx.state_dir, message_id, "not_queued", topic_id=ctx.topic_id, event=event, why=refused)
             return
-        if not again and not group and access.is_owner(sender):
+        if not group and access.is_owner(sender):
             custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
         project_loop.heard(ctx.state_dir, ctx.topic_id, content)  # The owner's word in a project's thread: a receipt.
         project_context.owner_files(ctx.state_dir, ctx.topic_id, chat_id, enriched_text, ctx.history_path.parent / "incoming_media",

@@ -650,7 +650,8 @@ class BoardTest(Case):
 
     def test_the_cells_of_a_chat_are_its_projects_threads_not_cancelled_ones(self):
         for pid, state, chat, threads in ((PID, "active", CHAT, [self.T1, self.T2]), (OTHER, "cancelled", CHAT, [self.T3]),
-                                          ("0123456789ab", "done", "oc_b", ["b1" * 16])):
+                                          ("0123456789ab", "done", "oc_b", ["b1" * 16]),
+                                          ("0123456789cd", "paused", "oc_p", ["p1" * 16])):
             record = {**projects.new_record(chat_id=chat, name="n", project_id=pid), "threads": threads}
             projects.create(self.state, record)
             for tid in threads:
@@ -658,7 +659,8 @@ class BoardTest(Case):
                             origin={"kind": "main", "by": "lead"}, project=projects.project_field(pid, projects.MEMBER))
             projects.set_state(self.state, pid, state) if state != "active" else None
         self.assertEqual(projects.cells(self.state, CHAT), {self.T1: LEAD, self.T2: LEAD})
-        self.assertEqual(projects.cells(self.state, "oc_b"), {"b1" * 16: projects.lead_topic_id("oc_b", "0123456789ab")})
+        self.assertEqual(projects.cells(self.state, "oc_b"), {})
+        self.assertEqual(projects.cells(self.state, "oc_p"), {})
         self.assertEqual(projects.cells(self.state, "oc_none"), {})
         self.assertEqual(projects.cells(None, CHAT), {})
 

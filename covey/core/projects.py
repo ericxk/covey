@@ -559,7 +559,7 @@ def cells(state_dir, chat_id) -> dict:
     raw_topics = raw_desk.get("topics") if isinstance(raw_desk, dict) and isinstance(raw_desk.get("topics"), dict) else {}
     found = {}
     for record in _records_iter(state_dir, chat_id, copy_result=False):
-        if record.get("state") == CANCELLED or not valid_id(record.get("id")) or not is_managed(record):
+        if record.get("state") != ACTIVE or not valid_id(record.get("id")) or not is_managed(record):
             continue
         lead = lead_topic_id(chat_id, record["id"])
         for topic_id in record.get("threads") or ():

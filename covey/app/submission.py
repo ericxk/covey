@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import gates
-from covey.core import agent_command, background, channel_ids, desk_state, devices, failure, home, placement, timing, turn_source, web_sync
+from covey.core import agent_command, background, board_read, channel_ids, desk_state, devices, failure, home, placement, timing, turn_source, web_sync
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record, topic_job_records
 from covey.core.message_ref import is_feishu_message_id
@@ -27,7 +27,7 @@ from covey.core.butler import HOLD_STATUS, is_butler_root_or_track, traits_of
 from covey.core.state import read_object, write_json
 from covey.core.turn_words import BOARD
 from covey.core.history_storage import recent_history
-from covey.core.topics import (START_AT_ONCE, bind_topic, label_title, proxy_topic, read_topic, rootless_context, topic_label,
+from covey.core.topics import (START_AT_ONCE, bind_topic, label_title, proxy_topic, read_topic, rootless_context, topic_file, topic_label,
                                workspace_locked)
 from covey.core.locks import LOCK, topic_lock
 from covey.core.workspaces import load_config, resolve_selection, topic_context, touch_workspace
@@ -341,16 +341,27 @@ class Submission:
         except (ValueError, TypeError):
             return True
 
+        operator_id = str(event.get("operator_id") or "")
+
         def run():
             text, started = self.follow_up_job(ctx, chat_id, event_id, job_id, name)
             if text:
                 self.messenger.reply(ctx, chat_id, text, self.voice.key("follow-up", event_id), voice=self.voice)
             elif started is not None:
+                if operator_id and self.runtime.access.is_owner(operator_id):
+                    from covey.app.project import custody
+                    custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
                 self.show_follow_up(ctx, chat_id, job_id, name, started)
+
+        def run_relay():
+            text, started = self.follow_up_job(ctx, chat_id, event_id, job_id, name)
+            if started is not None and operator_id and self.runtime.access.is_owner(operator_id):
+                from covey.app.project import custody
+                custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
+            return text, started
         if raw.get(relay_stops.RELAY):
             # On a stopped relay at the top level: the same follow-up, then its card redrawn in place (app/butler/relay_stops.py).
-            after_ack(lambda: relay_stops.clicked(self, ctx, event, raw,
-                                                  lambda: self.follow_up_job(ctx, chat_id, event_id, job_id, name)))
+            after_ack(lambda: relay_stops.clicked(self, ctx, event, raw, run_relay))
         else:
             after_ack(run)
         return True
@@ -996,8 +1007,15 @@ class Submission:
         if acts.owner_words:
             project_loop.owner_turn(ctx.state_dir, job.topic_id, chat_id, message_id)  # The owner's turn in a lead's topic.
         if job.topic_id and (acts.owner_words or turn_source.kind(job) in (turn_source.RELAY, turn_source.REPLY)):
-            has_prior = bool(topic_job_records(ctx.state_dir, job.topic_id, readonly=True, chat_id=chat_id))
-            desk_state.reopen_topic(ctx.state_dir, job.topic_id, chat_id, promote_ephemeral=has_prior)
+            from covey.core import agent_command
+            owner_space = self.runtime.access.owner_space()
+            t_data = read_object(topic_file(ctx.state_dir, job.topic_id))
+            if (not owner_space or chat_id == owner_space or agent_command.outside_chat(t_data) == chat_id) and not t_data.get("proxy"):
+                has_prior = any(
+                    not board_read.unrun(rec) and rec.get("quiet_skip") is not True
+                    for rec in topic_job_records(ctx.state_dir, job.topic_id, readonly=True, chat_id=chat_id)
+                )
+                desk_state.reopen_topic(ctx.state_dir, job.topic_id, chat_id, promote_ephemeral=has_prior)
         try:
             plan = self.submit_topic_job(ctx, job, steer=steer and acts.steers)
         except HarnessChanged:

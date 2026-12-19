@@ -34,7 +34,7 @@ from pathlib import Path
 
 from covey.app.butler import butler_search
 from covey.app.butler.butler_tools import when
-from covey.core import butler, butler_tracks, collab, job_archive, look, projects, topic_gist, turn_index
+from covey.core import butler, butler_tracks, collab, desk_state, job_archive, look, projects, topic_gist, turn_index
 from covey.core.jobs import job_file, jobs_dir
 from covey.core.state import read_object
 from covey.core.store import directory_store
@@ -217,6 +217,7 @@ class Scope:
         self.project_names: dict[str, str] = {}
         self.project_is_group: dict[str, bool] = {}
         self.meta_words: dict[str, tuple[tuple[str, str, bool], ...]] = {}
+        self.desk_entries = desk_state.read_all(self.state) if desk else {}
 
     def canonical_topic(self, record) -> str:
         topic = str(record.get("topic_id") or "")
@@ -295,8 +296,15 @@ class Scope:
             elif self.layer == "topic":
                 ok = (not is_butler) and (found is None or (found.role != projects.LEAD and is_group))
         if ok and self.desk:
-            raw_desk = self.read_topic(topic).get("desk_state")
-            current_desk = raw_desk if raw_desk in ("open", "closed", "ephemeral") else "open"
+            entry = self.desk_entries.get(topic)
+            if entry is not None:
+                current_desk = entry.desk_state
+            else:
+                raw_desk = self.read_topic(topic).get("desk_state")
+                current_desk = (
+                    raw_desk if raw_desk in ("open", "closed", "ephemeral")
+                    else desk_state.default_desk_state(self.state, topic, topic_data=self.read_topic(topic))
+                )
             ok = current_desk == self.desk
         self.wanted[topic] = ok
         return ok

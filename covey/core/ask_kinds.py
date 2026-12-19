@@ -411,9 +411,11 @@ def _has_approval_metadata(question) -> bool:
         return False
     if question.get("grants_approval") is True:
         return True
-    if isinstance(question.get("deploy"), Mapping) and bool(question["deploy"]):
+    deploy = question.get("deploy")
+    if deploy is True or (isinstance(deploy, Mapping) and bool(deploy)):
         return True
-    if isinstance(question.get("approval"), Mapping) and bool(question["approval"]):
+    approval = question.get("approval")
+    if approval is True or (isinstance(approval, Mapping) and bool(approval)):
         return True
     options = question.get("options")
     return isinstance(options, (list, tuple)) and any(

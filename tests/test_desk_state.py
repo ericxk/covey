@@ -167,10 +167,15 @@ class DeskStateCoreTest(unittest.TestCase):
         topic_seen.record_reads(self.state, {tid: T0 + 150}, now=T0 + 210)
         self.assertTrue(desk_state.is_manual_unseen(tid, topic_seen.read_seen(self.state), entry))
 
-        # Newer read receipt immediately clears effective manual unseen even before clear_unseen_mark runs.
+        # Newer read receipt immediately clears effective manual unseen AND purges unseen_mark on disk (P1-5).
         topic_seen.record_reads(self.state, {tid: T0 + 300}, now=T0 + 300)
         self.assertFalse(desk_state.is_manual_unseen(tid, topic_seen.read_seen(self.state), entry))
+        auto_cleared = desk_state.read_entry(self.state, tid)
+        self.assertIsNone(auto_cleared.unseen_mark)
+        self.assertGreaterEqual(auto_cleared.unseen_cleared_at, T0 + 300)
 
+        # Explicit clear_unseen_mark also clears an active manual mark.
+        desk_state.mark_unseen(self.state, tid, seen_now=T0 + 300, job_id=8, now=T0 + 301)
         self.assertTrue(desk_state.clear_unseen_mark(self.state, tid, now=T0 + 305))
         cleared = desk_state.read_entry(self.state, tid)
         self.assertIsNone(cleared.unseen_mark)
@@ -273,6 +278,94 @@ class DeskStateCoreTest(unittest.TestCase):
             self.assertNotIn("b" * 32, after)  # Old closed unprotected entry pruned.
             self.assertIn("c" * 32, after)
             self.assertIn("d" * 32, after)
+
+    def test_malformed_schema_rejected_without_wiping_other_entries(self):
+        desk_file = desk_state.path(self.state)
+        desk_file.write_text(json.dumps({"schema_version": 1, "topics": None}), encoding="utf-8")
+        with self.assertRaises(Unreadable):
+            desk_state.set_desk(self.state, "a" * 32, desk_state.STATE_CLOSED, now=T0)
+        desk_file.write_text(
+            json.dumps({"schema_version": 1, "topics": {"t-good": {"desk_state": "closed", "closed_at": T0}, "t-bad": "oops"}}),
+            encoding="utf-8",
+        )
+        with self.assertRaises(Unreadable):
+            desk_state.set_desk(self.state, "b" * 32, desk_state.STATE_OPEN, now=T0)
+        self.assertIn("t-good", desk_file.read_text(encoding="utf-8"))
+
+    def test_feishu_read_clears_unseen_mark_preventing_90d_ghost_resurrection(self):
+        tid = "7" * 32
+        desk_state.set_desk(self.state, tid, desk_state.STATE_CLOSED, now=T0 - 10)
+        desk_state.mark_unseen(self.state, tid, seen_now=T0 - 20, now=T0)
+        topic_seen.record_reads(self.state, {tid: T0 + 10}, now=T0 + 10)
+        t91 = T0 + 91 * DAY
+        topic_seen.record_reads(self.state, {"8" * 32: t91}, now=t91)
+        entry = desk_state.read_entry(self.state, tid)
+        self.assertIsNone(entry.unseen_mark)
+        self.assertFalse(desk_state.is_manual_unseen(tid, topic_seen.read_seen(self.state), entry))
+
+    def test_prune_aborts_when_pins_unreadable_and_batch_matches_inferred_custody(self):
+        (self.state / "topic-pins.json").write_text("{corrupt", encoding="utf-8")
+        old_topics = {
+            f"{i:032x}": {"desk_state": "closed", "closed_at": 100.0, "updated_at": 100.0 + i * 0.01}
+            for i in range(4)
+        }
+        desk_state.path(self.state).write_text(json.dumps({"schema_version": 1, "topics": old_topics}), encoding="utf-8")
+        with mock.patch.object(desk_state, "PRUNE_THRESHOLD", 3):
+            desk_state.set_desk(self.state, "f" * 32, desk_state.STATE_OPEN, now=T0)
+        self.assertEqual(len(desk_state.read_all(self.state)), 5)
+
+        t_old = "9" * 32
+        desk_state.set_desk(self.state, t_old, desk_state.STATE_CLOSED, now=T0)
+        changed = desk_state.set_custody_batch(
+            self.state, [t_old], desk_state.CUSTODY_OWNER, by="group_downgrade",
+            open_desk=True, only_if_currently=desk_state.CUSTODY_DELEGATED, now=T0 + 10,
+        )
+        self.assertEqual(changed, [])
+        self.assertEqual(desk_state.read_entry(self.state, t_old).desk_state, desk_state.STATE_CLOSED)
+
+    def test_legacy_multiturn_answer_only_defaults_open_and_created_at_settles(self):
+        from covey.core.jobs import job_key, upsert_job_record
+
+        t_single, t_multi = "a1" * 16, "a2" * 16
+        _write_topic(self.state, t_single, answer_only=True)
+        _write_topic(self.state, t_multi, answer_only=True)
+        upsert_job_record(self.state, job_key("ms1", 1), job_id=1, topic_id=t_single, chat_id="oc_owner", status="done")
+        upsert_job_record(self.state, job_key("mm1", 1), job_id=1, topic_id=t_multi, chat_id="oc_owner", status="done")
+        upsert_job_record(self.state, job_key("mm2", 2), job_id=2, topic_id=t_multi, chat_id="oc_owner", status="done")
+        self.assertEqual(desk_state.default_desk_state(self.state, t_single), desk_state.STATE_EPHEMERAL)
+        self.assertEqual(desk_state.default_desk_state(self.state, t_multi), desk_state.STATE_OPEN)
+        settled = desk_state.effective_desk(
+            None, desk_state.DeskSignals(last_ended_at=0.0, topic_created_at=T0 - 4 * DAY), now=T0,
+        )
+        self.assertEqual((settled.state, settled.closed_by), (desk_state.STATE_CLOSED, desk_state.CLOSED_BY_AUTO))
+
+    def test_quiet_skip_turn_never_reopens_closed_or_promotes_ephemeral(self):
+        from types import SimpleNamespace
+        from covey.app.butler import butler_relay
+        from covey.core.jobs import job_key, upsert_job_record
+
+        t_closed = "b1" * 16
+        _write_topic(self.state, t_closed, chat="oc_owner")
+        desk_state.set_desk(self.state, t_closed, desk_state.STATE_CLOSED, now=T0 - 10)
+        upsert_job_record(
+            self.state, job_key("om_qs", 1), job_id=1, topic_id=t_closed, chat_id="oc_owner",
+            message_id="om_qs", status="done", quiet_skip=True,
+        )
+        gw = SimpleNamespace(
+            runtime=SimpleNamespace(log=lambda _: None, access=SimpleNamespace(owner_space=lambda: "oc_owner")),
+        )
+        ctx = SimpleNamespace(state_dir=self.state)
+        job = SimpleNamespace(job_id=1, message_id="om_qs", topic_id=t_closed, chat_id="oc_owner")
+        butler_relay.after_runner(gw, job, ctx)
+        self.assertEqual(desk_state.read_entry(self.state, t_closed).desk_state, desk_state.STATE_CLOSED)
+
+        t_eph = "b2" * 16
+        _write_topic(self.state, t_eph, chat="oc_owner", answer_only=True)
+        upsert_job_record(self.state, job_key("om_q1", 1), job_id=1, topic_id=t_eph, chat_id="oc_owner", status="done")
+        upsert_job_record(
+            self.state, job_key("om_q2", 2), job_id=2, topic_id=t_eph, chat_id="oc_owner", status="done", quiet_skip=True,
+        )
+        self.assertEqual(desk_state.default_desk_state(self.state, t_eph), desk_state.STATE_EPHEMERAL)
 
 
 if __name__ == "__main__":

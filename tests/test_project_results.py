@@ -15,10 +15,11 @@ from support.records import state_dir, write_job, write_topic
 from test_project_lead import CHAT as WEB_CHAT, LEAD as WEB_LEAD, PID as WEB_PID
 from test_web_sync import T0, WebCase
 
-from covey.app.butler import butler
+from covey.app.butler import butler, butler_tools
+from covey.app.butler.butler_env import ButlerEnv
 from covey.app.panels import digest, overview, pins
 from covey.app.web import web_collect
-from covey.core import board_read, butler as core_butler, projects
+from covey.core import board_read, butler as core_butler, butler_requests, projects
 from covey.core.history_storage import append_history
 from covey.core.state import DAY, write_json
 from covey.core.topic_seen import read_seen
@@ -139,9 +140,18 @@ class ReadersTest(Case):
         # The 看板 (早晚汇总's view): one row each, not seen.
         view = digest.collect(self.state, CHAT, self.now, self.now - HOUR, self.now, board=True)
         self.assertEqual(sorted(row["topic"] for row in view["done"] if not row["seen"]), sorted([LEAD, LOOSE]))
-        # The butler's snapshot includes both LEAD (via lead_attention) and LOOSE.
+        # The butler's snapshot includes both LEAD (via lead_attention) and LOOSE with real timestamps.
         results = butler.snapshot_groups(SimpleNamespace(state_dir=self.state), CHAT, self.now)["result"]
         self.assertEqual(set(results), {LEAD, LOOSE})
+        self.assertNotIn("01-01 08:00", results[LEAD])
+        # topics_list(group="result"): the project is one row under its lead's id.
+        runtime = SimpleNamespace(log=lambda line: None, access=SimpleNamespace(owner_chat=lambda: CHAT, owner_space=lambda: CHAT))
+        env = ButlerEnv(runtime, SimpleNamespace(harnesses={}, default="claude", target=lambda *args: None), None, None,
+                        state_dir=self.state, profile="unit")
+        answer = butler_tools.topics_list(env, butler_requests.Request("r1", "topics_list", {"group": "result"}, "main-1", self.now))
+        self.assertEqual(answer["data"]["total"], 2)
+        line = next(line for line in answer["text"].splitlines() if line.endswith(LEAD))
+        self.assertTrue(line.startswith("专项 · 推理服务"), line)
 
     def test_reading_the_lead_sees_it_everywhere(self):
         self.seen(LEAD, self.now)

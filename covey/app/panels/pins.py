@@ -416,6 +416,8 @@ class PinnedTopics:
         self.cells = {}
         self.priority = {}
         self.read = {}  # The record's dismissed as the round read it: what ``dismiss`` wrote since is kept.
+        self.read_results = {}  # The record's results as ``look`` read them: preserves concurrent ``clear_result_seen``.
+        self.hidden = frozenset()  # Routine-hidden topics (delegated/ephemeral/closed) excluded from Feishu pins.
 
     def look(self, state, chat, now, read=None, *, board=True):
         """The board for ``chat`` now, kept for ``tick``: its rows, and the topics the record has a pin of in
@@ -436,6 +438,7 @@ class PinnedTopics:
             if self.stopped_since is None:
                 self.stopped_since = seconds(record.get("stopped_since") if ours else None, now) if board else None
             table = record.get("results") if board and ours and isinstance(record.get("results"), dict) else {}
+            self.read_results = {k: dict(v) for k, v in table.items() if isinstance(v, dict)}
             if read is None or read.keep != frozenset(table):
                 read = board_read.read(state, chat, now, keep=table)
             questions, self.priority = read.questions, read.priority
@@ -449,7 +452,7 @@ class PinnedTopics:
                 rules, since=0.0, stopped_since=None), None, read.starts, desk=read.desk)
             self.cells = read.cells
             self.rows = [aimed(state, chat, row) for row in rows_of(found, self.priority)]
-            self.behind = [{**entry(topic, "result", record["card_message_id"], at, record), "seen": first}
+            self.behind = [{**entry(topic, "result", record.get("card_message_id") or "", at, record), "seen": first}
                            for topic, (record, at, first) in found.behind.items()]
             # Kept in the record (``kept``) as a pinned result is, so a project's result not seen stays however long its work goes on.
             self.results = {row["topic"]: {"at": row["at"], "seen": row["seen"]} for row in (*self.behind, *self.rows)
@@ -459,6 +462,7 @@ class PinnedTopics:
             # a project's result behind its work brings it back too (its row first, so the cell's own row is the one ``shown``).
             self.dismissed = active_dismissed(record.get("dismissed") if ours else None, [*self.behind, *self.rows], self.asking)
             self.unseen = board_read.unseen(found, self.dismissed)
+            self.hidden = board_read.routine_hidden_topics(state, chat, read, now, unseen_topics=self.unseen)
             pins = record.get("pins") if ours and isinstance(record.get("pins"), list) else []
             return self.rows, {pin.get("topic_id") for pin in pins if isinstance(pin, dict) and pin.get("message_id")}
 
@@ -488,7 +492,14 @@ class PinnedTopics:
             # A status card its topic no longer uses (the 话题区) keeps no place: its turn's card goes.
             held = [pin for pin in pins if status_pinned(state, chat, pin.get("topic_id") or "")
                     or pin["message_id"] != card_message(state, pin.get("topic_id") or "")]
-            pinned, _ = choose(buffered(self.rows, held, self.priority, now), dismissed)
+            visible_rows = [
+                row for row in self.rows
+                if row["topic"] not in self.hidden
+                or row["group"] == "waiting"
+                or board_read.look.record_tone(row.get("record") or {}) == "stopped"
+                or (row["group"] == "running" and board_read.turn_progress.progress(row.get("record") or {}, now=now).get("maybe_stuck"))
+            ]
+            pinned, _ = choose(buffered(visible_rows, held, self.priority, now), dismissed)
             # A status card says where its topic is now, not where ``buffered`` keeps its pin.
             now_rows = {row["topic"]: row for row in self.rows}
             cards = self.status.ensure(ctx, chat, [{**now_rows.get(row["topic"], row),
@@ -599,6 +610,19 @@ class PinnedTopics:
             for topic in list(record["dismissed"]):
                 if topic in self.read and topic not in (theirs if isinstance(theirs, dict) else {}):
                     record["dismissed"].pop(topic)  # Put back (``undismiss``) since the round read it.
+            disk_results = disk.get("results") if disk.get("chat_id") == record["chat_id"] else None
+            if isinstance(disk_results, dict) and isinstance(record.get("results"), dict):
+                from covey.core import desk_state, topic_seen as core_topic_seen
+                seen_map = core_topic_seen.read_seen(path.parent)
+                desk_entries = desk_state.read_all(path.parent)
+                for topic, disk_val in disk_results.items():
+                    cur_val = record["results"].get(topic)
+                    if not (isinstance(disk_val, dict) and isinstance(cur_val, dict)):
+                        continue
+                    if disk_val.get("seen") is None and cur_val.get("seen") is not None:
+                        prev_seen = (self.read_results.get(topic) or {}).get("seen")
+                        if prev_seen is not None or desk_state.is_manual_unseen(topic, seen_map, desk_entries.get(topic)):
+                            record["results"][topic] = {**cur_val, "seen": None}
             write_json(path, record)
 
 

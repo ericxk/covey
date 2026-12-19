@@ -646,7 +646,8 @@ class TopLevelQuestionsTest(OverviewCase):
             write_topic(self.state, topic_id=lead, chat_id="oc_dm", harness_id="claude",
                         project=projects.project_field(pid, projects.LEAD))
             write_topic(self.state, topic_id=member, chat_id="oc_dm", harness_id="claude", topic_number=401,
-                        root_id="om_root_m", project=projects.project_field(pid, projects.MEMBER))
+                        root_id="om_root_m", origin={"kind": "main", "by": "lead"},
+                        project=projects.project_field(pid, projects.MEMBER))
             write_topic(self.state, topic_id=cancelled_lead, chat_id="oc_dm", harness_id="claude",
                         project=projects.project_field(cancelled_pid, projects.LEAD))
             write_topic(self.state, topic_id=paused_lead, chat_id="oc_dm", harness_id="claude",
@@ -674,11 +675,13 @@ class TopLevelQuestionsTest(OverviewCase):
             self.assertIn("5 等你", card_text)
             self.assertIn("1 在做", card_text)
 
-            # With a running member topic in the same project, both the member and the waiting lead count as 在做.
+            # With a running delegated member topic in the same project, the pinned board and project block count both
+            # the member and the waiting lead as 在做 (2), while the non-board flat desk list folds the delegated child
+            # into the project block (1).
             self.job("om_mem", 2, topic=member, card_message_id="om_card_mem", timings={"backend_started": NOW - 60})
             view_with_member = self.overview.view(self.ctx, "oc_dm", NOW)
             self.assertEqual(view_with_member["board"]["counts"]["running"], 2)
-            self.assertEqual(sizes(split(view_with_member))["running"], 2)
+            self.assertEqual(sizes(split(view_with_member))["running"], 1)
 
             # Feishu menu 看板 project block counts only active waiting lead in running, never paused ones.
             collected = digest.collect(self.state, "oc_dm", NOW, NOW - 3600, NOW)

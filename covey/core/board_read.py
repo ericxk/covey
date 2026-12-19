@@ -48,7 +48,9 @@ from __future__ import annotations
 import copy
 import dataclasses
 import functools
+import math
 import re
+import time
 import types
 from collections.abc import Mapping
 from itertools import islice
@@ -85,6 +87,8 @@ class LeadAttention:
     at: float
     kind: str
     job_key: str = ""
+    card_message_id: str = ""
+    summary: str = ""
 
 
 _ATT_RANK = {"reply": 0, "report": 1, "finish": 2, "blocked": 3}
@@ -92,15 +96,29 @@ _ATT_RANK = {"reply": 0, "report": 1, "finish": 2, "blocked": 3}
 
 def _ts_seconds(value) -> float:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    return float(epoch_seconds(value) or 0.0)
+        val = float(value)
+        return val if math.isfinite(val) and val > 0 else 0.0
+    if isinstance(value, str):
+        raw = value.strip()
+        if raw.endswith("z"):
+            raw = raw[:-1] + "Z"
+        val = float(epoch_seconds(raw) or 0.0)
+        return val if math.isfinite(val) and val > 0 else 0.0
+    return 0.0
 
 
 def lead_attention(state_dir, project_record, lead_jobs=()) -> LeadAttention | None:
     """计算带负责人专项最近一次应点亮专项未读的负责人面向用户动作；静默唤醒轮绝不触发。"""
     if not projects.is_managed(project_record):
         return None
-    candidates: list[tuple[float, int, str, str]] = []
+    jobs_list = list(lead_jobs or ())
+    card_obj = project_record.get("card") if isinstance(project_record.get("card"), Mapping) else {}
+    default_card = next(
+        (str(j.get("card_message_id") or "") for j in reversed(jobs_list)
+         if isinstance(j, Mapping) and j.get("card_message_id")),
+        str(card_obj.get("message_id") or ""),
+    )
+    candidates: list[tuple[float, int, str, str, str, str]] = []
     notes = project_record.get("notes")
     if isinstance(notes, list):
         for note in notes:
@@ -109,30 +127,33 @@ def lead_attention(state_dir, project_record, lead_jobs=()) -> LeadAttention | N
             note_at = _ts_seconds(note.get("at"))
             if note_at <= 0:
                 continue
+            note_text = str(note.get("text") or "").strip()
             raw_kind = str(note.get("kind") or "")
             if raw_kind == "blocked":
-                candidates.append((note_at, _ATT_RANK["blocked"], "blocked", ""))
+                candidates.append((note_at, _ATT_RANK["blocked"], "blocked", "", default_card, note_text))
             elif raw_kind == "finish":
-                candidates.append((note_at, _ATT_RANK["finish"], "finish", ""))
+                candidates.append((note_at, _ATT_RANK["finish"], "finish", "", default_card, note_text))
             elif raw_kind in ("milestone", "thread", "note", ""):
-                candidates.append((note_at, _ATT_RANK["report"], "report", ""))
+                candidates.append((note_at, _ATT_RANK["report"], "report", "", default_card, note_text))
     if projects.halted(project_record):
         halt_at = _ts_seconds(project_record.get("updated_at"))
         if halt_at > 0:
-            candidates.append((halt_at, _ATT_RANK["blocked"], "blocked", ""))
-    jobs_list = list(lead_jobs or ())
+            reason = str(project_record.get("state_reason") or "专项已暂停").strip()
+            candidates.append((halt_at, _ATT_RANK["blocked"], "blocked", "", default_card, reason))
     if project_record.get("state") == projects.DONE:
         state_job = str(project_record.get("state_job") or "")
-        done_at = 0.0
+        done_at, done_card, done_summary = 0.0, default_card, ""
         if state_job:
             for j in jobs_list:
                 if str(j.get("key") or "") == state_job or str(j.get("job_id") or "") == state_job:
                     done_at = ended_at(j)
+                    done_card = str(j.get("card_message_id") or "") or default_card
+                    done_summary = str(j.get("final_text") or "").strip()
                     break
         if done_at <= 0:
             done_at = _ts_seconds(project_record.get("updated_at"))
         if done_at > 0:
-            candidates.append((done_at, _ATT_RANK["finish"], "finish", state_job))
+            candidates.append((done_at, _ATT_RANK["finish"], "finish", state_job, done_card, done_summary))
     for job in jobs_list:
         if not isinstance(job, Mapping) or unrun(job):
             continue
@@ -141,17 +162,19 @@ def lead_attention(state_dir, project_record, lead_jobs=()) -> LeadAttention | N
             continue
         status = str(job.get("status") or "")
         key = str(job.get("key") or "")
+        card_id = str(job.get("card_message_id") or "") or default_card
+        summary = str(job.get("final_text") or "").strip()
         if status == "done" and (not projects.woken(job) or job.get(projects.OWNER_PRESENT) is True):
-            candidates.append((job_end, _ATT_RANK["reply"], "reply", key))
+            candidates.append((job_end, _ATT_RANK["reply"], "reply", key, card_id, summary))
         elif status in ("failed", "interrupted") and look.record_tone(job) == "stopped":
             retry = job.get("auto_retry")
             retry_active = isinstance(retry, Mapping) and retry.get("status") in ("pending", "submitting", "queued")
             if not job.get("retried_by") and not retry_active:
-                candidates.append((job_end, _ATT_RANK["blocked"], "blocked", key))
+                candidates.append((job_end, _ATT_RANK["blocked"], "blocked", key, card_id, summary))
     if not candidates:
         return None
     best = max(candidates, key=lambda item: (item[0], item[1]))
-    return LeadAttention(at=best[0], kind=best[2], job_key=best[3])
+    return LeadAttention(at=best[0], kind=best[2], job_key=best[3], card_message_id=best[4], summary=best[5])
 
 
 def lead_unseen(state_dir, project_record, lead_jobs, seen, dismissed=(), desk_entries=None) -> tuple[bool, LeadAttention | None]:
@@ -282,18 +305,13 @@ def read(state, chat, now, keep=frozenset()) -> Read:
         narrow=lambda fields: may_be_read(fields, now, wanted, shown), readonly=True)
     lead_attentions = {}
     if projects.enabled():
-        jobs_by_topic: dict[str, list] = {}
-        for rec in jobs:
-            tid = rec.get("topic_id")
-            if isinstance(tid, str) and tid:
-                jobs_by_topic.setdefault(tid, []).append(rec)
         for proj in projects.managed_records(state, chat, states=(projects.ACTIVE, projects.PAUSED, projects.DONE)):
             if not projects.is_managed(proj):
                 continue
             lead_id = str(proj.get("lead_topic_id") or "")
             if not lead_id:
                 continue
-            lead_jobs = jobs_by_topic.get(lead_id) or topic_job_records(state, lead_id, readonly=True, chat_id=chat)
+            lead_jobs = topic_job_records(state, lead_id, readonly=True, chat_id=chat)
             att = lead_attention(state, proj, lead_jobs)
             lead_attentions[lead_id] = att
     return Read(questions, jobs, read_seen(state), times(Path(state) / PRIORITY), keep, cells, starts(state, chat),
@@ -774,19 +792,40 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None,
     if att_map is not None:
         for lead_id, att in att_map.items():
             manual = desk_state.is_manual_unseen(lead_id, seen, desk_map.get(lead_id))
-            att_unseen = att is not None and float(seen.get(lead_id, 0.0)) < att.at
+            att_unseen = att is not None and att.at >= rules.since and float(seen.get(lead_id, 0.0)) < att.at
             if not (manual or att_unseen):
                 continue
             lead_records = members.get(lead_id) or []
-            rep = next((r for r in lead_records if att is not None and att.job_key and str(r.get("key") or "") == att.job_key), None)
-            if rep is None:
-                rep = lead_records[-1] if lead_records else {
-                    "topic_id": lead_id,
-                    "status": "failed" if (att is not None and att.kind == "blocked") else "done",
-                    "job_id": 0,
-                    "card_message_id": "",
+            at_val = att.at if att is not None and att.at > 0 else float(now)
+            iso_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at_val))
+            att_kind = att.kind if att is not None else "manual"
+            att_card = att.card_message_id if att is not None else ""
+            att_summary = att.summary if att is not None else ""
+            matched = next((r for r in lead_records if att is not None and att.job_key and str(r.get("key") or "") == att.job_key), None)
+            if matched is None and lead_records:
+                matched = lead_records[-1]
+            if matched is not None:
+                timings = dict(timings_of(matched))
+                timings["execution_finished"] = max(ended_at(matched), at_val)
+                rep = {
+                    **matched,
+                    "card_message_id": str(matched.get("card_message_id") or "") or att_card,
+                    "updated_at": iso_at,
+                    "timings": timings,
+                    "lead_attention": att_kind,
+                    **({"final_text": att_summary} if att_summary and not matched.get("final_text") else {}),
                 }
-            at_val = att.at if att is not None else float(now)
+            else:
+                rep = {
+                    "topic_id": lead_id,
+                    "status": "failed" if att_kind == "blocked" else "done",
+                    "job_id": 0,
+                    "card_message_id": att_card,
+                    "updated_at": iso_at,
+                    "timings": {"execution_finished": at_val},
+                    "final_text": att_summary,
+                    "lead_attention": att_kind,
+                }
             item = (rep, at_val, None)
             if lead_id in waiting or lead_id in starting or lead_id in running:
                 behind[lead_id] = item
@@ -815,32 +854,50 @@ def routine_hidden_topics(state, chat, read_data: Read, now: float, unseen_topic
     active_bgs = desk_state.active_bg_topics(state)
     unseen_set = set(unseen_topics or ())
     latest_ended: dict[str, float] = {}
+    latest_ended_rec: dict[str, dict] = {}
     running_set: set[str] = set()
+    waiting_set: set[str] = {
+        str(row.get("topic_id") or "") for row in read_data.questions if row.get("topic_id") and asks(row)
+    } | {str(tid) for tid in read_data.starts if tid}
     for rec in read_data.jobs:
         tid = rec.get("topic_id")
         if not isinstance(tid, str) or not tid or tid in hidden:
             continue
-        if rec.get("status") in RUNNING:
+        status = rec.get("status")
+        if status in RUNNING:
             running_set.add(tid)
+        elif status == "waiting_user":
+            t_qs = [q for q in read_data.questions if q.get("topic_id") == tid]
+            if not set_aside(rec, t_qs):
+                waiting_set.add(tid)
         elif not unrun(rec):
             end = ended_at(rec)
             if end > latest_ended.get(tid, 0.0):
                 latest_ended[tid] = end
-    candidates = set(latest_ended) | running_set | set(read_data.desk.keys())
+                latest_ended_rec[tid] = rec
+    stopped_set = {
+        tid for tid, rec in latest_ended_rec.items()
+        if look.record_tone(rec) == "stopped"
+    }
+    candidates = set(latest_ended) | running_set | waiting_set | set(read_data.desk.keys())
     for tid in candidates:
         if tid in hidden or traits_at(state, tid, chat).role == ROLE_LEAD:
             continue
         entry = read_data.desk.get(tid)
         default_st = desk_state.STATE_OPEN if entry is not None else desk_state.default_desk_state(state, tid)
-        if entry is None and default_st == desk_state.STATE_OPEN and latest_ended.get(tid, 0.0) <= 0:
+        created_at = desk_state.topic_created_at(state, tid) if latest_ended.get(tid, 0.0) <= 0 else 0.0
+        if entry is None and default_st == desk_state.STATE_OPEN and latest_ended.get(tid, 0.0) <= 0 and created_at <= 0:
             continue
         manual = desk_state.is_manual_unseen(tid, read_data.seen, entry)
         signals = desk_state.DeskSignals(
             last_ended_at=latest_ended.get(tid, 0.0),
+            topic_created_at=created_at,
             seen_at=float(read_data.seen.get(tid, 0.0)),
             pinned=tid in pinned,
             unseen=manual or tid in unseen_set,
             running=tid in running_set,
+            waiting_non_idle=tid in waiting_set,
+            stopped_unignored=tid in stopped_set,
             has_revisit=tid in active_revisits,
             has_bg=tid in active_bgs,
         )

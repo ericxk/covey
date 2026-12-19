@@ -74,7 +74,7 @@ from covey.core.jobs import find_job_record, job_field, job_key, jobs_dir, owner
 from covey.core.run_dir import EXIT as RUN_EXIT, STOP_RELAY, run_dir
 from covey.core.state import read_object, write_json
 from covey.core.store import directory_store
-from covey.core.topics import route_message, topic_title
+from covey.core.topics import route_message, topic_file, topic_title
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.trace import stage_notes, with_stage_notes
 
@@ -383,8 +383,16 @@ def after_runner(gateway, job, ctx) -> None:
             t_id = str(settled.get("topic_id") or "")
             c_id = str(settled.get("chat_id") or "")
             if t_id and status in ("done", "failed", "interrupted", "waiting_user"):
-                is_quiet = revisits.quiet_turn(state_path, settled) or bg_commands.quiet_turn(state_path, settled)
-                if not is_quiet:
+                from covey.core import agent_command
+                owner_space = gateway.runtime.access.owner_space()
+                t_data = read_object(topic_file(state_path, t_id))
+                desk_chat = (not owner_space or c_id == owner_space or agent_command.outside_chat(t_data) == c_id)
+                is_quiet = (
+                    settled.get("quiet_skip") is True
+                    or revisits.quiet_turn(state_path, settled)
+                    or bg_commands.quiet_turn(state_path, settled)
+                )
+                if desk_chat and not t_data.get("proxy") and not is_quiet:
                     if status == "waiting_user":
                         qs = [row for _, row in directory_store(state_path / "questions").query(job_id=settled.get("job_id"))
                               if row.get("topic_id") == t_id]

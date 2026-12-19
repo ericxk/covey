@@ -117,6 +117,9 @@ class GroupOps:
             raise ValueError(f"「{name}」已经有负责人了")
         if projects.state_of(record) != projects.ACTIVE:
             raise ValueError(f"分组「{name}」已经解散了")
+        extra = set(payload) - {"goal", "wake", "lead", "delegate_members"}
+        if extra:
+            raise ValueError(f"group_upgrade 不认识 {sorted(extra)[0]}")
         goal, wake, lead = payload.get("goal", ""), payload.get("wake", False), payload.get("lead")
         delegate_members = payload.get("delegate_members", False)
         if not isinstance(goal, str) or len(goal) > projects.GOAL_CHARS:
@@ -159,13 +162,32 @@ class GroupOps:
         self._note_projects(op_id, pid)
         members = [topic for topic in turned.get("threads") or () if isinstance(topic, str)]
         if delegate_members:
+            prev_entries = {tid: desk_state.read_entry(state, tid) for tid in (*members, lead_id) if tid}
             desk_state.set_custody_batch(
                 state, members, desk_state.CUSTODY_DELEGATED, by="group_upgrade",
                 clear_unseen=True, clear_lead_unseen=lead_id, now=now,
             )
-            for member in members:
-                revisits.drop(state, member, "group upgraded with delegate_members", self.runtime.log)
-                bg_commands.drop_for_project(state, member, self.runtime.log)
+            try:
+                for member in members:
+                    revisits.drop(state, member, "group upgraded with delegate_members", self.runtime.log)
+                    bg_commands.drop_for_project(state, member, self.runtime.log)
+            except OSError:
+                def _rollback(entries, _stamp):
+                    touched = []
+                    for tid, prev in prev_entries.items():
+                        if prev is None:
+                            if tid in entries:
+                                entries.pop(tid, None)
+                                touched.append(tid)
+                        else:
+                            entries[tid] = prev
+                            touched.append(tid)
+                    return len(touched), touched
+                try:
+                    desk_state._mutate(state, _rollback, now=now)
+                except OSError:
+                    pass
+                raise
         else:
             desk_state.set_custody_batch(
                 state, members, desk_state.CUSTODY_OWNER, by="group_upgrade",

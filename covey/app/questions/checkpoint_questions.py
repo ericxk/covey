@@ -198,6 +198,7 @@ class CheckpointQuestions:
             if (not saved.get("body_delivery_required") or saved.get("topic_id") != job.topic_id
                     or saved.get("chat_id") != job.chat_id):
                 continue
+            reopen_after = False
             with question_card_lock(path):
                 record = update_question(path, confirmed, expected={"pending"})
                 if record is None:
@@ -211,36 +212,36 @@ class CheckpointQuestions:
                     shown = bool(self.questions.display.publish_private_external(ctx, record, visible=visible, job=job))
                     if shown:
                         self.questions.display.commit_display(ctx, path, True)
-                        desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
+                        reopen_after = True
                     else:
                         ok = False
-                    continue
-                if is_external_channel(job, ctx) or is_external_channel(record, ctx):
+                elif is_external_channel(job, ctx) or is_external_channel(record, ctx):
                     shown = bool(self.questions.display.publish_plain(ctx, record, visible=visible))
                     if shown:
                         self.questions.display.commit_display(ctx, path, True)
-                        desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
+                        reopen_after = True
                     else:
                         ok = False
-                    continue
-                if not self.runtime.access.feishu_deliverable(job.chat_id):
+                elif not self.runtime.access.feishu_deliverable(job.chat_id):
                     self.questions.display.shown_on_page(ctx, record)
                     self.questions.display.commit_display(ctx, path, True)
-                    desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
-                    continue
-                # A question with samples goes on a card of its own: the task card is no place for two or three cards.
-                on_result_card = bool(use_result_card and not ui_samples.any_of(record.get("questions"))
-                                      and self.cards.set_task_element(
-                                          ctx, job, question_element(memory_words.question_view(visible, ctx.state_dir))))
-                shown = on_result_card
-                if not shown:
-                    shown = bool(self.questions.publish_question_card(ctx, record, visible=visible))
-                if shown:
-                    self.questions.display.commit_display(ctx, path, True,
-                                                          **({"card_id": job.progress.card_id} if on_result_card else {}))
-                    desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
+                    reopen_after = True
                 else:
-                    ok = False
+                    # A question with samples goes on a card of its own: the task card is no place for two or three cards.
+                    on_result_card = bool(use_result_card and not ui_samples.any_of(record.get("questions"))
+                                          and self.cards.set_task_element(
+                                              ctx, job, question_element(memory_words.question_view(visible, ctx.state_dir))))
+                    shown = on_result_card
+                    if not shown:
+                        shown = bool(self.questions.publish_question_card(ctx, record, visible=visible))
+                    if shown:
+                        self.questions.display.commit_display(ctx, path, True,
+                                                              **({"card_id": job.progress.card_id} if on_result_card else {}))
+                        reopen_after = True
+                    else:
+                        ok = False
+            if reopen_after:
+                desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
         return ok
 
     def undelivered_jobs(self, ctx, chat):

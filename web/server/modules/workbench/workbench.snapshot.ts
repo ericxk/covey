@@ -482,16 +482,22 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     if (deskState) {
       out.desk_state = deskState;
       if (deskState === 'closed') {
-        const closedAt = finite(r.desk_closed_at);
-        if (closedAt !== undefined && closedAt > 0) out.desk_closed_at = closedAt;
+        const closedAt =
+          r.desk_closed_at !== null && r.desk_closed_at !== undefined && r.desk_closed_at !== ''
+            ? Number(r.desk_closed_at)
+            : NaN;
+        if (Number.isFinite(closedAt) && closedAt > 0) out.desk_closed_at = closedAt;
         const closedBy = deskClosedByOf(r.desk_closed_by);
         if (closedBy) out.desk_closed_by = closedBy;
       }
     }
     const custody = custodyOf(r.custody);
     if (custody) out.custody = custody;
-    const custodyAt = finite(r.custody_at);
-    if (custodyAt !== undefined && custodyAt > 0) out.custody_at = custodyAt;
+    const custodyAt =
+      r.custody_at !== null && r.custody_at !== undefined && r.custody_at !== ''
+        ? Number(r.custody_at)
+        : NaN;
+    if (Number.isFinite(custodyAt) && custodyAt > 0) out.custody_at = custodyAt;
   }
   // 干活话题当前是否已切到备用模型；自己选过配置的负责人也会切，同样带；手动未读亦同时支持普通话题与负责人
   if (r.kind === 'topic' || r.kind === 'lead' || !r.kind) {

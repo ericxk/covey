@@ -170,9 +170,9 @@ class LeadFreeTest(Held):
         self.assertEqual(self.route(), flow.LEAD)
 
     def test_a_lead_that_cannot_take_it_now_leaves_it_to_the_owner_at_once(self):
-        # Healthy busy (running/queued/waiting_user) holds within DEADLINE for next wake; guard, limit, and >=2 consecutive
+        # Healthy busy (running/queued) holds within DEADLINE for next wake; waiting_user, guard, limit, and >=2 consecutive
         # wake failures escape to the owner immediately (project_loop.lead_available).
-        for number, status in enumerate(("running", "queued", "waiting_user")):
+        for number, status in enumerate(("running", "queued")):
             with self.subTest(healthy_busy=status):
                 key = f"lead-busy-{number}"
                 self.lead_turn(status, key)
@@ -180,6 +180,7 @@ class LeadFreeTest(Held):
                 self.assertEqual(self.route(), flow.LEAD)
                 self.lead_turn("cancelled", key)
         cases = {
+            "waiting_user": lambda key: self.lead_turn("waiting_user", key),
             "a guard": lambda key: projects.update(self.state, PID, lambda r: r.update(wakes={"idle": projects.IDLE_WAKES})),
             "consecutive failures": lambda key: projects.update(self.state, PID, lambda r: r.update(wakes={"failed": 2})),
             "a limit": lambda key: mock.patch.object(project_loop, "limit_wait", return_value=("retry", NOW + 60)).start(),
@@ -190,6 +191,8 @@ class LeadFreeTest(Held):
                 make(key)
                 self.write()
                 self.owners()
+                if name == "waiting_user":
+                    self.lead_turn("cancelled", key)
                 mock.patch.stopall()
                 mock.patch.dict(os.environ, SWITCH).start()
                 projects.update(self.state, PID, lambda r: r.update(wakes={}))

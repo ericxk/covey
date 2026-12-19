@@ -1,4 +1,4 @@
-"""专项的问题分流 (docs/projects.md 专项的问题分流, COVEY_PROJECTS=1 and COVEY_PROJECT_TRIAGE=1; phase 2's P2-5): a member topic's choice
+"""专项的问题分流 (docs/projects.md 专项的问题分流; 默认随专项开启): a member topic's choice
 question goes to the project's lead before the owner, and the owner sees it only when the lead cannot answer it.
 
 - ``Triage.route`` (a part of app/questions/questions.py Questions; asked by app/questions/native_questions.py ``show`` and app/questions/checkpoint_questions.py
@@ -72,19 +72,29 @@ def must_owner(questions) -> bool:
                if isinstance(question, dict))
 
 
+_OWNER_ONLY_QUESTION_FLAGS = ("multiple", "multiSelect", "multi_select", "isSecret", "secret", "allow_other", "free_text")
+
+
 def holdable(record) -> bool:
-    """Whether ``record``'s question may be held for the lead: pending, blocking, every question a single choice
-    with no sample, no high-risk kind or approval metadata, no secret input, no project gate hit and no unattended gate hit."""
+    """Whether ``record``'s question may be held for the lead: pending, blocking, no top-level approval metadata,
+    every question (including ``extra_questions``) a closed single choice with non-empty option labels, no sample,
+    no high-risk kind or approval metadata, no secret input, no project gate hit and no unattended gate hit."""
     questions = record.get("questions")
+    extra_questions = record.get("extra_questions") or ()
     if (record.get("status", "pending") != "pending" or record.get("blocking") is not True
-            or not project_gates.choice_only(questions) or ui_samples.any_of(questions)):
+            or ask_kinds._has_approval_metadata(record)
+            or not project_gates.choice_only(questions)
+            or (bool(extra_questions) and not project_gates.choice_only(extra_questions))):
         return False
-    for question in questions:
-        if (question.get("multiple") or question.get("isSecret") is True
+    all_questions = [*questions, *extra_questions]
+    if ui_samples.any_of(all_questions):
+        return False
+    for question in all_questions:
+        if (any(question.get(flag) for flag in _OWNER_ONLY_QUESTION_FLAGS)
                 or ask_kinds.is_high_risk(question)
                 or night_auto_advance.unattended_gate_hits(question)):
             return False
-    return not must_owner(questions) and not project_gates.hit(questions)
+    return not must_owner(all_questions) and not project_gates.hit(all_questions)
 
 
 # app/project/project_loop.py lead_free, which it sets here when it is imported (it imports this module, which may not import it
@@ -295,11 +305,11 @@ def unshown(record) -> bool:
 
 
 def stranded(record) -> bool:
-    """A checkpoint question (the card of a finished turn's form, not a live one) handed on to the owner whose card never went:
-    pending, ``display_pending``, escalated. Nothing else would send it: the task's record says 重新投递, and only a click on
-    the topic's task card runs that (T752: a card that failed at the hand-over stayed unsent for a day)."""
+    """A non-live question handed on to the owner whose card never went: pending, ``display_pending``, escalated.
+    Nothing else would send it: the task's record says 重新投递, and only a click on the topic's task card runs that
+    (T752: a card that failed at the hand-over stayed unsent for a day)."""
     return (isinstance(record, dict) and record.get("status", "pending") == "pending" and record.get("native_live_question") is not True
-            and record.get("body_delivery_required") is True and record.get("display_pending") is True
+            and record.get("display_pending") is True
             and triage.state(record) == triage.ESCALATED)
 
 
@@ -379,7 +389,9 @@ def show(env, record) -> bool:
         return False
     rebuilt = saved_job(original, chat, topic, original.get("reply_to_message_id") or ctx.reply_to_message_id,
                         checkpoint_question_deferred=original.get("checkpoint_question_deferred", False))
-    sent = bool(app.questions.deliver_checkpoint_questions(delivery_context(ctx, original, rebuilt), rebuilt, False))
+    delivered = bool(app.questions.deliver_checkpoint_questions(delivery_context(ctx, original, rebuilt), rebuilt, False))
+    after = read_object(question_path(state, record["token"]))
+    sent = delivered and not after.get("display_pending")
     if not sent:
         try:
             waits = not app.questions.checkpoints.result_delivered(ctx, record)
@@ -744,13 +756,16 @@ def answer(env, app, ctx, chat, project, answers, event_id, found=()) -> dict:
         raise ValueError(f"这个话题现在没有交给你的问题（可能已经转给用户，或超过 {triage.DEADLINE // 60} 分钟了）。")
     path, record = rows[-1]
     fields = answer_fields(record, answers, ground_note(found))
+    from covey.core.locks import resource_lock
+
     now = time.time()
-    taken = update_question(
-        path,
-        lambda row: {**row, "display_pending": False, "triage": {**triage.of(row), "answering": now}}
-        if triage.held(row) and desk_state.effective_custody(state, ctx.topic_id) == desk_state.CUSTODY_DELEGATED
-        else None,
-    )
+    with resource_lock("question-card", str(Path(path).absolute())):
+        taken = update_question(
+            path,
+            lambda row: {**row, "display_pending": False, "triage": {**triage.of(row), "answering": now}}
+            if triage.held(row) and desk_state.effective_custody(state, ctx.topic_id) == desk_state.CUSTODY_DELEGATED
+            else None,
+        )
     if taken is None:
         raise ValueError("这个问题已经不在你手上了（转给了用户，或已经有回答）。")
     try:

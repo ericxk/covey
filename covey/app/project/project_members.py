@@ -129,6 +129,9 @@ def join_topic(state, pid, topic, *, why="", by="tidy", log=None, quiet=False) -
     bg_commands.drop_for_project(state, topic, log)
     if topic not in (record.get("threads") or ()):
         projects.add_member(state, pid, topic)
+        entry = desk_state.read_entry(state, topic)
+        if entry is None or not entry.custody:
+            desk_state.set_custody(state, topic, desk_state.CUSTODY_OWNER, by="topic_move", open_desk=False)
         record = projects.log_join(state, pid, topic, by, why)
         if not quiet:
             title = cut(topic_title(state, topic), 30)
@@ -192,11 +195,18 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
     if not projects.enabled() and (projects.is_managed(old_rec) or projects.is_managed(new_rec)):
         # With 专项 off a project with a lead is no one's to change: no receipt is written for a lead that never reads it.
         raise ValueError("专项功能未开启，带负责人的专项里的话题不能移动")
+    was_delegated = desk_state.effective_custody(state, topic) == desk_state.CUSTODY_DELEGATED
+    prev_entry = desk_state.read_entry(state, topic)
+    was_ephemeral = (
+        (prev_entry is not None and prev_entry.desk_state == desk_state.STATE_EPHEMERAL)
+        or (prev_entry is None and desk_state.default_desk_state(state, topic) == desk_state.STATE_EPHEMERAL)
+    )
+    should_open = was_delegated or was_ephemeral
     if old_pid is not None:
         went = f"被用户移到了专项「{cut(new_rec.get('name') or new_pid, 30)}」" if new_pid else ""
         leave_topic(state, old_pid, topic, went=went)
         if projects.is_managed(old_rec):
-            desk_state.set_custody(state, topic, desk_state.CUSTODY_OWNER, by="topic_move", open_desk=True)
+            desk_state.set_custody(state, topic, desk_state.CUSTODY_OWNER, by="topic_move", open_desk=should_open)
             if triage_flow.ENV is not None:
                 old_chat = str(old_rec.get("chat_id") or "")
                 if old_chat:
@@ -209,7 +219,7 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
     if new_pid is not None:
         join_topic(state, new_pid, topic, by=by, log=log)
         if projects.is_managed(new_rec):
-            desk_state.set_custody(state, topic, desk_state.CUSTODY_OWNER, by="topic_move", open_desk=True)
+            desk_state.set_custody(state, topic, desk_state.CUSTODY_OWNER, by="topic_move", open_desk=should_open)
         else:
             entry = desk_state.read_entry(state, topic)
             if (entry is not None and entry.desk_state == desk_state.STATE_EPHEMERAL) or (

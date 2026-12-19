@@ -148,9 +148,11 @@ UNATTENDED_PATTERNS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
 
 
 def unattended_gate_hits(question: Mapping) -> list[str]:
-    """Words or patterns in ``question`` that unattended night auto-advance must never pick automatically."""
+    """Words or patterns in ``question`` (including structured ``decision_pack``/extra fields) that unattended auto-advance
+    or automatic triage must never pick automatically."""
     found: list[str] = []
-    for text in project_gates.texts([dict(question)]):
+    scan_texts = [*project_gates.texts([dict(question)]), *ask_kinds._extra_field_texts(question)]
+    for text in scan_texts:
         found.extend(word for word in UNATTENDED_WORDS if word in text)
         found.extend(match.group(0) for pattern in UNATTENDED_PATTERNS for match in pattern.finditer(text))
     return list(dict.fromkeys(found))

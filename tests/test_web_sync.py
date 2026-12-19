@@ -910,8 +910,11 @@ class PushTest(WebCase):
 
     def test_search_engineering_fields_and_old_turn_delivery_are_collected(self):
         """Unified search engineering fields: topic desk_state, search_artifacts, search_commits and delivery on ended turns beyond EXTRA_TURNS."""
+        from covey.core import desk_state
+
         write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7,
-                    origin={"title": "统一检索工程字段"}, workspace_name="covey", desk_state="closed")
+                    origin={"title": "统一检索工程字段"}, workspace_name="covey")
+        desk_state.set_desk(self.state, TOPIC, state=desk_state.STATE_CLOSED, now=T0)
         report = self.state / "search-delivery-report.md"
         report.write_text("# report\n", encoding="utf-8")
         hist = self.state / "topics" / TOPIC / "history.jsonl"

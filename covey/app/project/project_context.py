@@ -200,7 +200,7 @@ def remember_answer(state_dir, topic_id, record, log=None, *, owners=False, sett
     lead or the butler sent a waiting topic had been noted as the owner's). Only the record's
     ``questions``: the card's extra question (app/questions/question_dedup.py) is never a decision, its pick goes to ``settle``, which
     writes its rule only for ``owners`` too.
-    An answer the lead gave in the owner's place (COVEY_PROJECT_TRIAGE=1: the record is still ``held`` while it is saved,
+    An answer the lead gave in the owner's place (project triage: the record is still ``held`` while it is saved,
     app/project/triage.py ``answer``) is not the owner's word and is not noted; the 分流记录 and the decision log hold it, and the
     owner corrects it in the topic (the 分流记录's 不对 is retired, T898). A question the lead passed on (``escalated``) and the owner answered is noted as always.
     ``settles``: whether the extra question's pick writes its rule (WAVE12 C2: the owner's own click or web page answer;

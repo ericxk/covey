@@ -406,11 +406,10 @@ class Interaction:
             # The owner speaks in a topic whose question the project's lead holds: take over custody and release held cards
             # so the card goes out first and this message becomes a note rather than an unseen-card answer.
             held = {row.get("token") for _, row in rows if triage.held(row)}
-            called_spoke = False
             if by is None or self.runtime.access.is_owner(str(by)):
                 called_spoke = custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke", env=triage_flow.ENV)
-            if not called_spoke and triage_flow.ENV is not None:
-                triage_flow.owner_spoke(triage_flow.ENV, ctx.topic_id, chat)
+                if not called_spoke and triage_flow.ENV is not None:
+                    triage_flow.owner_spoke(triage_flow.ENV, ctx.topic_id, chat)
             rows = directory_store(ctx.state_dir / "questions").query(topic_id=ctx.topic_id, chat_id=chat, status="pending")
             released = {row.get("token") for _, row in rows if row.get("token") in held and not triage.held(row)}
         if any(row.get("native_live_question") is True for _, row in rows) and \

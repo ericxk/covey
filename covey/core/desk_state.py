@@ -12,10 +12,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from covey.core import bg, butler, collab, file_cache, projects, revisits, topic_pins, topics
+from covey.core import bg, butler, collab, file_cache, projects, revisits, topic_pins, topic_seen, topics
 from covey.core import state as cstate
 from covey.core.locks import defer_after_shared_lock, shared_file_lock
 from covey.core.state import write_json
+from covey.core.store import directory_store
 
 FILE = "desk-state.json"
 SCHEMA_VERSION = 1
@@ -89,6 +90,7 @@ class DeskSignals:
     """计算有效在手态所需的只读运行信号（零 I/O，由读端预先收集）。"""
 
     last_ended_at: float = 0.0
+    topic_created_at: float = 0.0
     seen_at: float = 0.0
     pinned: bool = False
     unseen: bool = False
@@ -109,14 +111,20 @@ def _float_or(value, default: float = 0.0) -> float:
     return float(value) if value > 0 else default
 
 
-def _parse_entry(raw) -> DeskEntry | None:
+def _parse_entry(raw, strict: bool = False, topic_id: str = "") -> DeskEntry | None:
     if not isinstance(raw, Mapping):
+        if strict:
+            raise cstate.Unreadable(f"desk-state.json 话题条目 {topic_id!r} 不是对象")
         return None
     state = raw.get("desk_state")
+    if strict and state is not None and state not in DESK_STATES:
+        raise cstate.Unreadable(f"desk-state.json 话题条目 {topic_id!r} desk_state 非法：{state!r}")
     desk_state = state if state in DESK_STATES else STATE_OPEN
     raw_closed = _float_or(raw.get("closed_at"), 0.0) if desk_state == STATE_CLOSED else 0.0
     closed_at = raw_closed if raw_closed > 0 else None
     mark_raw = raw.get("unseen_mark")
+    if strict and mark_raw is not None and not isinstance(mark_raw, Mapping):
+        raise cstate.Unreadable(f"desk-state.json 话题条目 {topic_id!r} unseen_mark 非法")
     mark = None
     if isinstance(mark_raw, Mapping):
         mark_at = _float_or(mark_raw.get("at"), 0.0)
@@ -125,6 +133,8 @@ def _parse_entry(raw) -> DeskEntry | None:
         if mark_at > 0:
             mark = UnseenMark(at=mark_at, job_id=job_id)
     custody_raw = raw.get("custody")
+    if strict and custody_raw not in (None, "") and custody_raw not in CUSTODIES:
+        raise cstate.Unreadable(f"desk-state.json 话题条目 {topic_id!r} custody 非法：{custody_raw!r}")
     custody = custody_raw if custody_raw in CUSTODIES else ""
     by_raw = raw.get("custody_by")
     custody_by = by_raw if by_raw in CUSTODY_SOURCES else ""
@@ -156,26 +166,34 @@ def _dump_entry(entry: DeskEntry) -> dict:
     }
 
 
-def _parse_map(data) -> dict[str, DeskEntry]:
+def _parse_map(data, strict: bool = False, file_exists: bool = False) -> dict[str, DeskEntry]:
+    if strict and file_exists:
+        if not isinstance(data, Mapping) or "topics" not in data or not isinstance(data.get("topics"), Mapping):
+            raise cstate.Unreadable("desk-state.json 缺少合法 topics 映射，拒绝覆盖写入")
     raw_topics = data.get("topics") if isinstance(data, Mapping) else None
     if not isinstance(raw_topics, Mapping):
         return {}
     out: dict[str, DeskEntry] = {}
     for topic_id, raw in raw_topics.items():
-        if isinstance(topic_id, str) and topic_id:
-            parsed = _parse_entry(raw)
-            if parsed is not None:
-                out[topic_id] = parsed
+        if not isinstance(topic_id, str) or not topic_id:
+            if strict:
+                raise cstate.Unreadable(f"desk-state.json 含非法话题键：{topic_id!r}")
+            continue
+        parsed = _parse_entry(raw, strict=strict, topic_id=topic_id)
+        if parsed is not None:
+            out[topic_id] = parsed
     return out
 
 
 def read_all(state_dir, strict: bool = False) -> dict[str, DeskEntry]:
-    """读取全部话题的 ``DeskEntry``；``strict=True`` 时读错抛 ``Unreadable``，绝不当成空表。"""
+    """读取全部话题的 ``DeskEntry``；``strict=True`` 时读错或结构畸形抛 ``Unreadable``，绝不当成空表。"""
     if not state_dir:
         return {}
     file = path(state_dir)
     if strict:
-        return _parse_map(cstate.read_for_write(file))
+        exists = file.exists()
+        raw = cstate.read_for_write(file)
+        return _parse_map(raw, strict=True, file_exists=exists)
     return _parse_map(file_cache.read_object_cached(file, copy_result=False))
 
 
@@ -202,6 +220,51 @@ def _topic_data(state_dir, topic_id: str, topic_data: Mapping | None = None) -> 
     return file_cache.read_object_cached(topics.topic_file(Path(state_dir), topic_id), copy_result=False)
 
 
+def topic_created_at(state_dir, topic_id: str, topic_data: Mapping | None = None) -> float:
+    """话题创建时间锚点（秒），供无历史结束轮次的话题作为 3 天自动沉降兜底锚点。"""
+    data = _topic_data(state_dir, topic_id, topic_data)
+    for key in ("started_at", "created_at", "updated_at"):
+        val = cstate.epoch_seconds(data.get(key))
+        if val is not None and val > 0:
+            return float(val)
+    return 0.0
+
+
+def _count_user_turns_at_least_two(state_dir, topic_id: str) -> int:
+    """统计 ``answer_only`` 存量话题的真实对话轮数（最多计数到 2 即可区分单轮轻快问与多轮老话题）。"""
+    if not state_dir or not isinstance(topic_id, str) or not topic_id or "/" in topic_id:
+        return 0
+    count = 0
+    ran_stages = ("execution_started", "started", "execution_finished", "delivered")
+    for _, rec in directory_store(Path(state_dir) / "jobs").query(topic_id=topic_id, readonly=True):
+        if rec.get("quiet_skip") is True:
+            continue
+        if rec.get("status") == "cancelled":
+            timings = rec.get("timings") if isinstance(rec.get("timings"), Mapping) else {}
+            if any(rec.get(k) for k in ("merged_into_job_id", "never_started")) or not any(
+                isinstance(timings.get(s), (int, float)) and not isinstance(timings.get(s), bool)
+                for s in ran_stages
+            ):
+                continue
+        count += 1
+        if count >= 2:
+            return count
+    history_path = Path(state_dir) / "topics" / topic_id / "history.jsonl"
+    if history_path.is_file():
+        hist_turns = 0
+        try:
+            with history_path.open("r", encoding="utf-8", errors="ignore") as fh:
+                for line in fh:
+                    if '"role": "user"' in line or '"role":"user"' in line:
+                        hist_turns += 1
+                        if hist_turns >= 2:
+                            return hist_turns
+        except OSError:
+            pass
+        count = max(count, hist_turns)
+    return count
+
+
 def default_desk_state(
     state_dir,
     topic_id: str,
@@ -213,8 +276,10 @@ def default_desk_state(
     origin = data.get("origin") if isinstance(data.get("origin"), Mapping) else {}
     if origin.get("requested_light") is True:
         return STATE_EPHEMERAL
-    if data.get("answer_only") is True and (user_turns is None or user_turns <= 1):
-        return STATE_EPHEMERAL
+    if data.get("answer_only") is True:
+        turns = _count_user_turns_at_least_two(state_dir, topic_id) if user_turns is None else user_turns
+        if turns <= 1:
+            return STATE_EPHEMERAL
     return STATE_OPEN
 
 
@@ -258,11 +323,12 @@ def effective_desk(
         or signals.has_bg
     ):
         return DeskView(state=STATE_OPEN)
-    seen_anchor = signals.seen_at if signals.seen_at >= signals.last_ended_at else 0.0
+    activity_anchor = signals.last_ended_at if signals.last_ended_at > 0 else signals.topic_created_at
+    seen_anchor = signals.seen_at if signals.seen_at >= activity_anchor else 0.0
     reopened_at = entry.reopened_at if entry is not None else 0.0
     unseen_cleared_at = entry.unseen_cleared_at if entry is not None else 0.0
     custody_anchor = entry.custody_at if entry is not None and entry.custody == CUSTODY_OWNER else 0.0
-    idle_since = max(signals.last_ended_at, seen_anchor, reopened_at, unseen_cleared_at, custody_anchor)
+    idle_since = max(activity_anchor, seen_anchor, reopened_at, unseen_cleared_at, custody_anchor)
     if idle_since > 0 and now - idle_since >= AUTO_SETTLE_SECONDS:
         return DeskView(state=STATE_CLOSED, closed_at=idle_since + AUTO_SETTLE_SECONDS, closed_by=CLOSED_BY_AUTO)
     return DeskView(state=STATE_OPEN)
@@ -311,7 +377,11 @@ def active_bg_topics(state_dir) -> frozenset[str]:
 def _prune(state_dir, entries: dict[str, DeskEntry], now: float) -> dict[str, DeskEntry]:
     if len(entries) <= PRUNE_THRESHOLD:
         return entries
-    protected: set[str] = set(topic_pins.all_pinned(state_dir))
+    try:
+        protected: set[str] = set(topic_pins.all_pinned(state_dir, strict=True))
+    except cstate.Unreadable:
+        logger.warning("desk-state prune skipped: topic-pins.json transiently unreadable")
+        return entries
     for record in projects.records(state_dir, states=(projects.ACTIVE, projects.PAUSED), readonly=True):
         lead = record.get("lead_topic_id")
         if isinstance(lead, str) and lead:
@@ -343,7 +413,9 @@ def _mutate(state_dir, edit, now: float | None = None):
     file = path(state_dir)
     changed_topics: tuple[str, ...] = ()
     with shared_file_lock(file):
-        entries = _parse_map(cstate.read_for_write(file))
+        exists = file.exists()
+        raw = cstate.read_for_write(file)
+        entries = _parse_map(raw, strict=True, file_exists=exists)
         result, touched = edit(entries, stamp)
         if touched:
             entries = _prune(state_dir, entries, stamp)
@@ -461,10 +533,15 @@ def reopen_topic(
     promote_ephemeral: bool = False,
     now: float | None = None,
 ) -> bool:
-    """对普通话题执行最佳努力重开/晋升：自动跳过管家、负责人与协作通道，遇磁盘异常记日志不阻断主链路。"""
+    """对普通话题执行最佳努力重开/晋升：自动跳过管家、负责人、协作通道、代答与托管子话题，遇磁盘异常记日志不阻断主链路。"""
     if not state_dir or not isinstance(topic_id, str) or not topic_id:
         return False
     if collab.is_channel(topic_id) or butler.traits_at(state_dir, topic_id, chat_id).coordinator:
+        return False
+    data = _topic_data(state_dir, topic_id)
+    if data.get("proxy"):
+        return False
+    if effective_custody(state_dir, topic_id, topic_data=data) == CUSTODY_DELEGATED:
         return False
     try:
         return reopen(state_dir, topic_id, promote_ephemeral=promote_ephemeral, now=now)
@@ -581,8 +658,10 @@ def set_custody_batch(
         for tid in targets:
             prev = entries.get(tid)
             current = prev.custody if prev is not None and prev.custody in CUSTODIES else ""
-            if only_if_currently and current and current != only_if_currently:
-                continue
+            if only_if_currently:
+                actual = current or projects.infer_custody(None, _topic_data(state_dir, tid))
+                if actual != only_if_currently:
+                    continue
             base = prev if prev is not None else DeskEntry()
             updated = replace(
                 base,
@@ -625,3 +704,38 @@ def _tell(topic_ids: tuple[str, ...]) -> None:
             callback(topic_ids)
         except Exception as exc:  # noqa: BLE001 - write already persisted; callers catch up on next pass
             logger.warning("desk-state listener failed: %s", type(exc).__name__)
+
+
+def _clear_unseen_marks_on_read(state_dir, moved: Mapping[str, float]) -> None:
+    """飞书或网页推进 ``topic-seen.json`` 时同步清理已被读过的 ``unseen_mark``，防止 90 天裁剪后幽灵未读复活。"""
+    if not state_dir or not moved:
+        return
+    entries = read_all(state_dir)
+    stale = {
+        tid: float(seen_at)
+        for tid, seen_at in moved.items()
+        if (entry := entries.get(tid)) is not None
+        and entry.unseen_mark is not None
+        and float(seen_at) >= entry.unseen_mark.at
+    }
+    if not stale:
+        return
+
+    def edit(cur: dict[str, DeskEntry], stamp: float):
+        touched: list[str] = []
+        for tid, seen_at in stale.items():
+            prev = cur.get(tid)
+            if prev is None or prev.unseen_mark is None or seen_at < prev.unseen_mark.at:
+                continue
+            cleared_at = max(prev.unseen_cleared_at, seen_at, stamp)
+            cur[tid] = replace(prev, unseen_mark=None, unseen_cleared_at=cleared_at, updated_at=stamp)
+            touched.append(tid)
+        return len(touched), touched
+
+    try:
+        _mutate(state_dir, edit)
+    except (cstate.Unreadable, OSError) as exc:
+        logger.warning("desk-state clear unseen_mark on read failed: %s", type(exc).__name__)
+
+
+topic_seen.add_listener(_clear_unseen_marks_on_read)

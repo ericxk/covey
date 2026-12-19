@@ -149,9 +149,18 @@ class BoardTest(AttachTest):
                                     {"waiting": [{"topic": "w" * 32}], "running": [], "done": []})
 
     def test_waiting_ones_first_folded_ones_last_and_the_rest_by_their_last_change(self):
+        from covey.core.state import write_json
+        from covey.core.topics import topic_file
+
         self.make("aaa111", "老的", updated_at=1000.0)
         self.make("bbb222", "新的", updated_at=3000.0)
         self.make("ccc333", "等你的", threads=["w" * 32], updated_at=500.0)
+        write_json(topic_file(self.state, "w" * 32), {
+            "topic_id": "w" * 32,
+            "chat_id": CHAT,
+            "project": {"id": "ccc333", "role": projects.MEMBER},
+            "origin": {"kind": "main", "by": "lead"},
+        })
         self.make("ddd444", "收起的", state="paused", state_reason=projects.IDLE, updated_at=9000.0)
         found = self.view()["projects"]
         self.assertEqual([entry["name"] for entry in found], ["等你的", "新的", "老的", "收起的"])
