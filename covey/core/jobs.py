@@ -170,6 +170,9 @@ class BridgeReplyJob:
     group_card_hold: bool = _state(False)
     # Unmentioned participated-thread group listen entry (releases rate-limit slot if main model stays silent).
     group_listen: bool = _state(False)
+    # Thread ID and claim token for an unmentioned listen turn so quiet-skip releases the exact slot idempotently.
+    group_listen_thread_id: str = _state("")
+    group_listen_token: str = _state("")
     # The owner's message a retry or resume of such a turn reacts on and links in its 你问 block (app/clicks/task_controls.py
     # requeue): its own message id is the retry's, not a Feishu one. '' for every other job. Saved: its task runner reacts.
     reaction_message: str = _state("")
@@ -350,6 +353,14 @@ def saved_job(record, chat_id, topic_id, reply_to_message_id, **fields):
     for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id", "web_reply"):
         if record.get(ch_field):
             setattr(job, ch_field, str(record[ch_field]))
+    if record.get("group_card_hold") is True:
+        job.group_card_hold = True
+    if record.get("group_listen") is True:
+        job.group_listen = True
+    if record.get("group_listen_thread_id"):
+        job.group_listen_thread_id = str(record["group_listen_thread_id"])
+    if record.get("group_listen_token"):
+        job.group_listen_token = str(record["group_listen_token"])
     for name, value in fields.items():
         setattr(job, name, value)
     return job
@@ -675,6 +686,10 @@ def record_bridge_job_state(
         payload["group_card_hold"] = True
     if getattr(job, "group_listen", False):
         payload["group_listen"] = True
+    if getattr(job, "group_listen_thread_id", ""):
+        payload["group_listen_thread_id"] = str(job.group_listen_thread_id)
+    if getattr(job, "group_listen_token", ""):
+        payload["group_listen_token"] = str(job.group_listen_token)
     if getattr(job, "raw_reply_artifact_path", ""):
         payload["raw_reply_artifact_path"] = str(job.raw_reply_artifact_path)
     if getattr(job, "polished_reply", False):

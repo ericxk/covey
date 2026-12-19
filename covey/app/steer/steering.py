@@ -139,6 +139,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         """The queued card of a message that arrived with none (app/submission.py publish_submission sends none for one that
         goes into the task before it) once it did not go in: it stays queued as the next round, its status line and
         ``notice`` saying so. Whether the card went out; the caller holds the execution lock."""
+        if getattr(queued, "group_card_hold", False) or getattr(queued, "card_deferred", False):
+            return False
         progress = self.cards.create_streaming_reply(
             ctx, queued, self.cards.render_stream_status(queued, "排队", [notice, queue_hint(queued)]),
             **({"status": line} if line else {}))

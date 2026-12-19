@@ -51,6 +51,7 @@ LIVE_KINDS = STOP_KINDS + ('bridge_steer', CHECK_KIND, WITHDRAW_KIND, INTERRUPT_
 
 # One empty marker per owner message (and bot menu click) taken in; maintenance drops those a week old.
 INBOUND_DIR = 'inbound-messages'
+_CLAIM_DEFERRED = object()  # Returned by _route_claimed_event when GroupGate took ownership of finish_claim/spool.
 
 
 class CardRouting:
@@ -119,7 +120,7 @@ class CardRouting:
             if message_id and inbound_ledger.release_if_uncommitted(ctx.state_dir, message_id):
                 self.runtime.log(f'released uncommitted inbound claim id={message_id[-10:]}')
             raise
-        if message_id:
+        if message_id and result is not _CLAIM_DEFERRED:
             inbound_ledger.finish_claim(ctx.state_dir, message_id)
         return result
 
@@ -151,6 +152,7 @@ class CardRouting:
                 bot_mentioned = str(event.get('content') or '') != before_strip
                 if thread_id:
                     group_reply.reset_thread_streak(ctx.state_dir, chat_id, thread_id)
+                    self.group_gate.cancel_batch(chat_id, thread_id)
                 if admitted.owner:
                     # The owner's @ opens a group no one opened yet to its members (app/access.py owner_message).
                     access.owner_message(ctx, chat_id, self.runtime.owner_open_id)
@@ -158,18 +160,25 @@ class CardRouting:
                 event = access.member_text(event)
             if admitted.group_listen:
                 timing.outcome('group_gate')
-                self.group_gate.submit(ctx, event, admitted, pure_at=False)
-                return
+                if self.group_gate.submit(ctx, event, admitted, pure_at=False, claimed=bool(message_id)):
+                    return _CLAIM_DEFERRED
+                return None
             has_text = bool(group_gate.extract_plain_text(event))
             has_media = group_gate.has_attachments(event)
-            if not has_text and not has_media:
+            needs_enrich = group_gate.needs_enrichment(event)
+            if not has_text and not has_media and not needs_enrich:
                 if admitted.mentioned:
                     timing.outcome('group_gate')
-                    self.group_gate.submit(ctx, event, admitted, pure_at=True)
-                    return
+                    if self.group_gate.submit(ctx, event, admitted, pure_at=True, claimed=bool(message_id)):
+                        return _CLAIM_DEFERRED
+                    return None
                 timing.outcome('ignored')
                 access.ignore(event, 'empty')
-                return
+                return None
+        return self._route_downstream(event, ctx, admitted, access, message_id, bot_mentioned=bot_mentioned)
+
+    def _route_downstream(self, event, ctx, admitted, access, message_id, *, bot_mentioned=False):
+        chat_id = str(event.get('chat_id') or '')
         personal_group = admitted.group and access.agent_chat(chat_id, True)
         if self.menu.handle_slash(ctx, event, admitted, personal_group=personal_group):
             inbound_ledger.note(ctx.state_dir, message_id, 'command')
@@ -203,23 +212,20 @@ class CardRouting:
         timing.mark('route')
         if routed is None:
             timing.outcome('refused')
-            inbound_ledger.note(ctx.state_dir, message_id, 'refused', reason='所在话题已冻结或它的 Harness 已下线，回复在话题里')
+            if admitted.owner and message_id:
+                inbound_ledger.note(ctx.state_dir, message_id, 'refused', reason='所在话题已冻结或它的 Harness 已下线，回复在话题里')
             return
         app, target = routed
         return app.handle_event(event, target)
 
     def _dispatch_group_gate(self, ctx, event, admitted):
-        """Route an uncertain group message approved by ``GroupGate`` onto its topic outside the intake thread."""
+        """Route an uncertain group message approved by ``GroupGate`` through the full downstream router."""
         message_id = str(event.get('message_id') or '')
+        access = self.runtime.access
         with one_scan():
-            routed = self.topics.route_or_refuse(ctx, event)
-            if routed is None:
-                if admitted.owner and message_id:
-                    inbound_ledger.note(ctx.state_dir, message_id, 'refused',
-                                        reason='所在话题已冻结或它的 Harness 已下线，回复在话题里')
-                return None
-            app, target = routed
-            return app.handle_event(event, target)
+            return self._route_downstream(
+                event, ctx, admitted, access, message_id, bot_mentioned=bool(admitted.mentioned),
+            )
 
     def _feishu_yields(self, ctx, event: dict[str, Any], is_owner: bool, bot_mentioned: bool = False) -> str:
         """The connected channel plugin the official bot leaves this message to, or ''. Only a text or post message Feishu

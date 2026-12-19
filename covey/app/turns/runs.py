@@ -960,26 +960,44 @@ class Runs:
         """Whether ``result`` is a group turn choosing quiet skip via ``[无需回复]`` or checkpoint ``no_reply``."""
         if result.is_error or proxy_topic(ctx) or self.slim(ctx, job):
             return group_reply.QuietSkip(False, "")
+        if not turn_source.behavior(job).own_delivery:
+            return group_reply.QuietSkip(False, "")
+        topic_id = str(getattr(job, "topic_id", "") or "")
+        if topic_id and agent_command.answer_only(ctx.state_dir, topic_id):
+            return group_reply.QuietSkip(False, "")
         if not (self.team_group(ctx, job) or getattr(job, "group_card_hold", False) or getattr(job, "group_listen", False)):
             return group_reply.QuietSkip(False, "")
+        has_q = bool(getattr(job, "paused_question_delivery", None)
+                     or getattr(job, "native_question_deferred", False)
+                     or getattr(job, "native_question_active", False))
         cp = read_checkpoint(Path(job.checkpoint_path)) if getattr(job, "checkpoint_path", "") else {}
-        return group_reply.parse_no_reply(result.text, cp)
+        return group_reply.parse_no_reply(result.text, cp, has_question=has_q)
 
     def team_group(self, ctx: BridgeContext, job: ReplyJob | None) -> bool:
         """Whether ``job``'s topic is an ordinary topic of a group (app/access.py active or recorded non-personal
         non-proxy group), whose rules say who speaks and the group reply boundary (app/prompts.py GROUP_RULES)."""
         access = getattr(getattr(self, "runtime", None), "access", None)
         chat = str(getattr(job, "chat_id", "") or "")
+        topic_id = str(getattr(job, "topic_id", "") or "")
         if not chat or access is None or proxy_topic(ctx):
+            return False
+        if job is not None and not turn_source.behavior(job).own_delivery:
+            return False
+        if is_butler_topic(topic_id, chat) or is_lead(topic_id, chat):
+            return False
+        if topic_id and agent_command.answer_only(ctx.state_dir, topic_id):
+            return False
+        group_fn = getattr(access, "group", None)
+        group_rec = group_fn(chat) if callable(group_fn) else {}
+        if isinstance(group_rec, dict) and group_rec.get("deactivated_at"):
             return False
         if access.active(chat):
             return True
-        group_fn = getattr(access, "group", None)
         proxy_fn = getattr(access, "proxy_chat", None)
         spaces_obj = getattr(access, "spaces", None)
         if not callable(group_fn) or not callable(proxy_fn) or spaces_obj is None:
             return False
-        return bool(group_fn(chat)) and chat not in spaces_obj.personal_groups and not proxy_fn(chat)
+        return bool(group_rec) and chat not in spaces_obj.personal_groups and not proxy_fn(chat)
 
     def named_rows(self, chat_id: str, rows: list[dict]) -> list[dict]:
         """``rows`` (a topic's history) with each group message's ``speaker``: who said it as the Bridge names him now

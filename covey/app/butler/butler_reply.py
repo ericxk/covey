@@ -337,6 +337,8 @@ def react_end(delivery) -> None:
     nothing on (never Get). Never raises."""
     from covey.app.butler_reactions import ending, top_of
     job, ctx, turn = delivery.job, delivery.ctx, delivery.turn
+    if getattr(turn, "quiet_skip", False):
+        return
     try:
         marked = placement.marked(ctx.state_dir, job)
         if delivery.reacted or delivery.react is None or not (marked or top_of(job)):

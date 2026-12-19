@@ -272,8 +272,8 @@ def settle(log, state, record, now=None) -> None:
     """What the turn of job ``record`` (ended) does to its topic's revisit, decided under the record's lock: the Bridge's
     after_runner and its thread may both see a revisit turn end, and only the first one acts."""
     message, record, waiting = lineage(state, record)
-    if waiting:
-        return  # A retry of a revisit turn that failed is to come: the watch waits for it.
+    if waiting or record.get("quiet_skip") is True:
+        return  # A retry of a revisit turn that failed is to come, or a group quiet-skip turn (no user movement).
     topic, chat = str(record.get("topic_id") or ""), str(record.get("chat_id") or "")
     status = str(record.get("status") or "")
     if not topic or status not in ENDED:

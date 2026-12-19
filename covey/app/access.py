@@ -46,6 +46,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -75,7 +76,9 @@ OWNER_CHATS = 'owner-chats.json'
 OWNER_IDENTITY = owner_identity.FILE_NAME
 MEMBER_PAGES = 5  # Pages of 100 a member list reads: a group of more than 500 lists its first 500.
 LOOK_AGAIN = 600  # Seconds before a member's @ looks again at a group it opened nothing in (``member_message``).
-GROUP_MSG_PROBE_TTL = 3600  # Seconds a positive or negative im:message.group_msg capability probe is cached.
+GROUP_MSG_PROBE_TTL = 600  # Seconds a positive or negative im:message.group_msg capability probe is cached.
+GROUP_MSG_PROBE_RETRY = 300  # Seconds before retrying a failed im:message.group_msg capability probe.
+APP_SETUP_FRESH = 86400  # Seconds an app-setup online scope snapshot is trusted as authoritative.
 WEB_GROUPS_SECONDS = 30.0  # How long the web page's groups (``web_groups``) are kept before their folder is listed again.
 NAMES_FRESH = 7 * 86400  # Seconds a group's member list (core/spaces.py ``names_at``) is taken as it is (``learn_name``).
 NAMES_RETRY = 600  # Seconds before a group whose member list named no one (it failed, or left the speaker out) is asked again.
@@ -257,7 +260,9 @@ class Access:
         self._unreadable = set()  # Names whose last read failed, logged once until one is read again (``saved``).
         self._web_groups = None  # (monotonic time, ``web_groups``) as last listed.
         self._names_tried = {}  # chat_id -> monotonic time its member list last named no one (``learn_name``).
+        self._group_msg_lock = threading.Lock()
         self._group_msg_probe = {}  # (profile, app_id) -> (expires_at monotonic, bool) auto-detection cache.
+        self._group_msg_inflight = set()  # (profile, app_id) currently running an async single-flight probe.
 
     def identify(self, *, app_id='', bot_open_id=''):
         self.app_id, self.bot_open_id = str(app_id or ''), str(bot_open_id or '')
@@ -410,33 +415,72 @@ class Access:
                 return tid
         return ''
 
+    def clear_group_msg_cache(self) -> None:
+        """Drop cached ``im:message.group_msg`` observations (e.g. right after app-setup grants new scopes)."""
+        with self._group_msg_lock:
+            self._group_msg_probe.clear()
+        self.files.pop('app-setup/state.json', None)
+
+    def _probe_group_msg_async(self, profile: str, app_id: str, key: tuple[str, str]) -> None:
+        try:
+            if self.runtime.shutdown.is_set():
+                return
+            online = app_config.online_config(profile, app_id)
+            now = time.monotonic()
+            if isinstance(online, dict) and not online.get('error'):
+                capable = 'im:message.group_msg' in (online.get('scopes') or ())
+                with self._group_msg_lock:
+                    self._group_msg_probe[key] = (now + GROUP_MSG_PROBE_TTL, capable)
+            else:
+                with self._group_msg_lock:
+                    self._group_msg_probe[key] = (now + GROUP_MSG_PROBE_RETRY, False)
+        except Exception as exc:  # noqa: BLE001 - isolate background capability probe failures
+            self.runtime.log(f'group_msg probe failed ({type(exc).__name__})')
+            with self._group_msg_lock:
+                self._group_msg_probe[key] = (time.monotonic() + GROUP_MSG_PROBE_RETRY, False)
+        finally:
+            with self._group_msg_lock:
+                self._group_msg_inflight.discard(key)
+
     def has_group_msg(self, ctx=None) -> bool:
         """Auto-detect whether this Feishu app has ``im:message.group_msg`` without any environment switch.
-        Checks (1) live bot read observations in feishu/message_read.py, (2) cached online scopes in
-        ``app-setup/state.json``, and (3) a cached online config read as the bot when still unknown."""
+        Never blocks the intake thread: reads fresh ``app-setup/state.json`` via ``saved()``, then the in-memory
+        online-config cache, then real group-container read observations, and triggers a single-flight background probe
+        on cache miss (returning False until populated)."""
+        if self.runtime.state_dir is not None:
+            setup = self.saved('app-setup/state.json')
+            scope_flag = setup.get('group_msg_scope')
+            setup_app = str(setup.get('app_id') or '')
+            checked_ts = epoch_seconds(setup.get('checked_at'))
+            fresh = checked_ts is None or (time.time() - checked_ts < APP_SETUP_FRESH)
+            if isinstance(scope_flag, bool) and fresh and (not setup_app or not self.app_id or setup_app == self.app_id):
+                return scope_flag
         profile = str(getattr(ctx, 'profile', '') or '') if ctx is not None else ''
+        key = (profile, self.app_id)
+        now = time.monotonic()
+        with self._group_msg_lock:
+            cached = self._group_msg_probe.get(key)
+            if cached is not None and now < cached[0]:
+                return cached[1]
         live = message_read.bot_group_msg_status(profile)
         if live is not None:
             return live
-        state = self.runtime.state_dir
-        if state is not None:
-            setup = read_object(state / 'app-setup' / 'state.json')
-            scope_flag = setup.get('group_msg_scope')
-            if isinstance(scope_flag, bool):
-                return scope_flag
-        if not profile or not self.app_id:
+        if not profile or not self.app_id or self.runtime.shutdown.is_set():
             return False
-        key = (profile, self.app_id)
-        now = time.monotonic()
-        cached = self._group_msg_probe.get(key)
-        if cached is not None and now < cached[0]:
-            return cached[1]
-        online = app_config.online_config(profile, self.app_id)
-        if isinstance(online, dict) and not online.get('error'):
-            capable = 'im:message.group_msg' in (online.get('scopes') or ())
-            self._group_msg_probe[key] = (now + GROUP_MSG_PROBE_TTL, capable)
-            return capable
-        self._group_msg_probe[key] = (now + LOOK_AGAIN, False)
+        with self._group_msg_lock:
+            cached = self._group_msg_probe.get(key)
+            if cached is not None and now < cached[0]:
+                return cached[1]
+            if key in self._group_msg_inflight:
+                return False
+            self._group_msg_inflight.add(key)
+        try:
+            thread = threading.Thread(target=self._probe_group_msg_async, args=(profile, self.app_id, key),
+                                      name='group-msg-probe', daemon=True)
+            thread.start()
+        except RuntimeError:
+            with self._group_msg_lock:
+                self._group_msg_inflight.discard(key)
         return False
 
     def admit(self, event, ctx=None):

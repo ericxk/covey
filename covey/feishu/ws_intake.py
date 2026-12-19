@@ -161,7 +161,14 @@ def _plain_text(message_type: str, content: Any, mentions: list[dict[str, str]])
     it reads lark-cli's rendering (the same model text for images and files)."""
     content = content if isinstance(content, str) else ''
     if message_type == 'post':
-        return _post_text(content, {m['key']: m['name'] for m in mentions if m['key'] and m['name']})
+        named: dict[str, str] = {}
+        for m in mentions:
+            if m.get('name'):
+                if m.get('key'):
+                    named[m['key']] = m['name']
+                if m.get('id'):
+                    named[m['id']] = m['name']
+        return _post_text(content, named)
     if message_type != 'text':
         return content
     try:

@@ -1143,8 +1143,8 @@ def after_runner(log, state_dir, job) -> None:
         key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
         record = find_job_record(Path(state_dir), key) or {}
         status = str(record.get("status") or "")
-        if status not in COUNTED or not turn_source.behavior(record).own_delivery:
-            return  # Nor a 协作 ask's turn: its collaboration writes the lead's receipt (app/collab/collab_flow.py), no thread_end.
+        if record.get("quiet_skip") is True or status not in COUNTED or not turn_source.behavior(record).own_delivery:
+            return  # Nor a 协作 ask's turn or group quiet-skip turn: no thread_end receipt.
         is_lead = found is not None and found.role == projects.LEAD
         is_member = found is not None and found.role == projects.MEMBER
         whole = ""

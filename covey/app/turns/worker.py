@@ -571,8 +571,8 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
             # A topic's follow-up whose card is still held back (app/clicks/cards.py Cards.reveal) that did not just answer: its
             # card goes out now, and its failure, stop or question is said there as on any task card.
             cards.reveal_held(ctx, job, "ended")
-        elif feishu_ok and getattr(job, "group_card_hold", False) and not quick_answer(turn):
-            cards.reveal_group_held(ctx, job, "ended")
+        elif feishu_ok and getattr(job, "group_card_hold", False) and (turn.status == "cancelled" or not quick_answer(turn)):
+            cards.reveal_group_held(ctx, job, "cancelled" if turn.status == "cancelled" else "ended")
         if feishu_ok:
             show_outcome(cards, ctx, job, turn.status, runtime)
     # After the outcome is up, before the job is recorded finished.

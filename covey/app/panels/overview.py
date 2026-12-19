@@ -233,7 +233,7 @@ class Overview:
             if key not in running:
                 record = read_job_record(job_path(state, key)) or {}
                 status = record.get("status")
-                if status in TERMINAL:
+                if status in TERMINAL and record.get("quiet_skip") is not True:
                     # Its line as the 看板 says it; no ``now``, so that the card changes with its content only. It opens its
                     # card in the topic's thread (the answer follows it there).
                     card = str(record.get("card_message_id") or "")

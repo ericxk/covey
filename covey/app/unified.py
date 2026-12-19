@@ -533,6 +533,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                     # 提交回答 said its answer is being sent: its follow-up queues the task (saved, so the next
                     # start runs it) before this process goes, rather than leaving that card wrong.
                     lambda: self.card_lanes is not None and self.card_lanes.drain(queues=self.runtime.card_queues),
+                    lambda: self.group_gate.close() or self.group_gate.drain(timeout=2.0),
                     lambda: self.runtime.jobs.cancel_all(),
                     lambda: self.stop_children(),
                     lambda: scheduler is not None and scheduler.join(timeout=15),

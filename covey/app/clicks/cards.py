@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import functools
+import threading
 import time
 
 from covey.app.clicks.task_card import (StreamingCard, StreamingReply, bind_record, body_anchor, bottom_anchor,
@@ -73,6 +74,21 @@ def held_steps(job) -> bool:
     """Whether the turn of ``job`` made a step its process panel shows (a tool call, a note, a sub-task)."""
     trace = getattr(job, "tool_trace", None)
     return bool(getattr(trace, "steps", None) or getattr(trace, "children", None))
+
+
+_reveal_locks_guard = threading.Lock()
+
+
+def _reveal_lock(job) -> threading.Lock:
+    lock = getattr(job, "_card_reveal_lock", None)
+    if lock is not None:
+        return lock
+    with _reveal_locks_guard:
+        lock = getattr(job, "_card_reveal_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            setattr(job, "_card_reveal_lock", lock)
+        return lock
 
 
 def held_due(job) -> bool:
@@ -401,55 +417,62 @@ class Cards:
             job.card_reply_to = placement.thread_card(ctx.state_dir, job)
             if not job.card_reply_to:
                 return False
-        return self._send_held(ctx, job, content)
+        with _reveal_lock(job):
+            if getattr(job, "progress", None) or not getattr(job, "card_deferred", False) or getattr(job, "group_card_hold", False):
+                return False
+            return self._send_held(ctx, job, content)
 
     def reveal_held(self, ctx: BridgeContext, job: ReplyJob, why: str) -> bool:
         """A topic's follow-up's held card (core/jobs.py quick_held) sent now, whatever ``reveal`` would say: the turn
         asks (``why`` "question", app/clicks/interaction.py), ended other than as a quick answer ("ended", app/turns/worker.py) or
         its answer did not go out ("undelivered", app/turns/turn_delivery.py), and what follows is said on it as on any task
         card. Never for a butler turn's (its own way, app/butler/quiet_delivery.py). Whether it went out; never raises."""
-        if not quick_held(job):
-            return False
-        try:
-            return self._send_held(ctx, job, "", why=why)
-        except Exception as exc:  # noqa: BLE001 - what follows goes as it does for a card that never went out
-            self.runtime.log(f"held card not sent job=#{job.job_id} why={why}: {type(exc).__name__}")
-            return False
+        with _reveal_lock(job):
+            if not quick_held(job):
+                return False
+            try:
+                return self._send_held(ctx, job, "", why=why)
+            except Exception as exc:  # noqa: BLE001 - what follows goes as it does for a card that never went out
+                self.runtime.log(f"held card not sent job=#{job.job_id} why={why}: {type(exc).__name__}")
+                return False
 
     def reveal_group_held(self, ctx: BridgeContext, job: ReplyJob, why: str) -> bool:
         """Reveal the deferred task card of an uncertain group entry once it produces substantive output, asks a
-        question or ends in a non-silent state. Never raises."""
-        if (not getattr(job, "group_card_hold", False) or not getattr(job, "card_deferred", False)
-                or getattr(job, "progress", None) or job.cancel_requested_at or job.answer_finalized):
-            return False
-        job.group_card_hold = False
-        try:
-            return self._send_held(ctx, job, "", why=why)
-        except Exception as exc:  # noqa: BLE001 - what follows goes as it does for a card that never went out
-            self.runtime.log(f"group held card not sent job=#{job.job_id} why={why}: {type(exc).__name__}")
-            return False
+        question or ends in a non-silent state. Serialized per job; never raises."""
+        with _reveal_lock(job):
+            if (not getattr(job, "group_card_hold", False) or not getattr(job, "card_deferred", False)
+                    or getattr(job, "progress", None) or job.answer_finalized):
+                return False
+            if job.cancel_requested_at and why not in ("ended", "cancelled", "undelivered"):
+                return False
+            job.group_card_hold = False
+            try:
+                return self._send_held(ctx, job, "", why=why, group_hold=True)
+            except Exception as exc:  # noqa: BLE001 - what follows goes as it does for a card that never went out
+                self.runtime.log(f"group held card not sent job=#{job.job_id} why={why}: {type(exc).__name__}")
+                return False
 
-    def _send_held(self, ctx, job, content, why=""):
+    def _send_held(self, ctx, job, content, why="", group_hold=False):
         """``reveal``'s and ``reveal_held``'s send: once, the job record getting its address."""
-        quick = quick_held(job)
+        quick = quick_held(job) and not group_hold
         job.card_deferred = False
         progress = self.create_streaming_reply(ctx, job, render_stream_status(job, content or "执行中"))
+        label = "group held" if group_hold else ("held" if quick else "main thread")
         if not progress:
-            self.runtime.log(f"{'held' if quick else 'main thread'} card not sent job=#{job.job_id}")
+            self.runtime.log(f"{label} card not sent job=#{job.job_id}")
             return False
         job.progress = progress
         try:
             upsert_job_record(ctx.state_dir, job_key(job.message_id, job.job_id), card_id=progress.card_id,
                               card_message_id=progress.message_id)
         except OSError as exc:  # The next state write saves it (core/jobs.py job_record_fields).
-            self.runtime.log(f"{'held' if quick else 'main thread'} card not recorded job=#{job.job_id}: "
-                             f"{type(exc).__name__}")
-        if not quick:
+            self.runtime.log(f"{label} card not recorded job=#{job.job_id}: {type(exc).__name__}")
+        if not quick and not group_hold:
             self.runtime.log(f"main thread card sent after {butler.CARD_AFTER}s job=#{job.job_id} "
                              f"card_id={progress.card_id}")
             return True
-        self.runtime.log(f"held card sent job=#{job.job_id} why={why or 'due'} card_id={progress.card_id}")
-        if why in ("", "question"):
+        self.runtime.log(f"{label} card sent job=#{job.job_id} why={why or 'due'} card_id={progress.card_id}")
+        if why in ("", "question", "reply"):
             # Running: the next status line write clears the body (app/turns/worker.py TurnProgress), and the steps it
             # made so far are drawn now, not with its next one.
             job.progress_body_cleared = job.body_clear_pending = True
@@ -463,24 +486,27 @@ class Cards:
         CARD_RESENDS times CARD_RESEND_EVERY seconds apart, its status line ``content``; the job record gets its
         address as ``reveal`` gives it. Not for a task stopping or delivering, nor one whose card was given up for
         text (StreamingCard.replace_card)."""
-        if not getattr(job, "card_missing", False) or job.cancel_requested_at or job.answer_finalized:
-            return False
-        now = time.monotonic()
-        if job.card_resends >= CARD_RESENDS or now < job.card_resend_after:
-            return False
-        job.card_resends += 1
-        job.card_resend_after = now + CARD_RESEND_EVERY
-        progress = self.create_streaming_reply(ctx, job, render_stream_status(job, content or "执行中"))
-        if not progress:
-            return False
-        job.progress = progress
-        try:
-            upsert_job_record(ctx.state_dir, job_key(job.message_id, job.job_id), card_id=progress.card_id,
-                              card_message_id=progress.message_id, last_card_error=job.last_card_error)
-        except OSError as exc:  # The next state write saves it (core/jobs.py job_record_fields).
-            self.runtime.log(f"task card not recorded job=#{job.job_id}: {type(exc).__name__}")
-        self.runtime.log(f"task card sent again job=#{job.job_id} try={job.card_resends} card_id={progress.card_id}")
-        return True
+        with _reveal_lock(job):
+            if (not getattr(job, "card_missing", False) or getattr(job, "progress", None)
+                    or getattr(job, "group_card_hold", False) or getattr(job, "card_deferred", False)
+                    or job.cancel_requested_at or job.answer_finalized):
+                return False
+            now = time.monotonic()
+            if job.card_resends >= CARD_RESENDS or now < job.card_resend_after:
+                return False
+            job.card_resends += 1
+            job.card_resend_after = now + CARD_RESEND_EVERY
+            progress = self.create_streaming_reply(ctx, job, render_stream_status(job, content or "执行中"))
+            if not progress:
+                return False
+            job.progress = progress
+            try:
+                upsert_job_record(ctx.state_dir, job_key(job.message_id, job.job_id), card_id=progress.card_id,
+                                  card_message_id=progress.message_id, last_card_error=job.last_card_error)
+            except OSError as exc:  # The next state write saves it (core/jobs.py job_record_fields).
+                self.runtime.log(f"task card not recorded job=#{job.job_id}: {type(exc).__name__}")
+            self.runtime.log(f"task card sent again job=#{job.job_id} try={job.card_resends} card_id={progress.card_id}")
+            return True
 
     def _start_top(self, ctx, job, content):
         """The first status line and the body's queued text cleared, in one batch (a queued card's 现在补给 #N its

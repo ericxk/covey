@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.app.availability import observe
-from covey.core import group_reply
+from covey.core import agent_command, group_reply, turn_source
 from covey.core.checkpoint import needs_owner, read_checkpoint
 from covey.core.harness import JobCancelled
 from covey.core.jobs import harness_of
@@ -156,28 +156,44 @@ def _group_quiet_eligible(ctx, job, runtime) -> bool:
     topic_id = str(getattr(job, "topic_id", "") or "")
     if not chat or is_butler_topic(topic_id, chat) or is_lead(topic_id, chat):
         return False
-    if ctx is not None and proxy_topic(ctx):
+    if not turn_source.behavior(job).own_delivery:
         return False
+    if ctx is not None:
+        if proxy_topic(ctx):
+            return False
+        state_dir = getattr(ctx, "state_dir", None)
+        if state_dir is not None and topic_id and agent_command.answer_only(state_dir, topic_id):
+            return False
     if getattr(job, "group_card_hold", False) or getattr(job, "group_listen", False):
         return True
     access = getattr(runtime, "access", None) if runtime is not None else None
     if access is None:
         return False
+    group_fn = getattr(access, "group", None)
+    group_rec = group_fn(chat) if callable(group_fn) else {}
+    if isinstance(group_rec, dict) and group_rec.get("deactivated_at"):
+        return False
     if access.active(chat):
         return True
-    group_fn = getattr(access, "group", None)
     proxy_fn = getattr(access, "proxy_chat", None)
     spaces_obj = getattr(access, "spaces", None)
     if not callable(group_fn) or not callable(proxy_fn) or spaces_obj is None:
         return False
-    return bool(group_fn(chat)) and chat not in spaces_obj.personal_groups and not proxy_fn(chat)
+    return bool(group_rec) and chat not in spaces_obj.personal_groups and not proxy_fn(chat)
 
 
 def _settle_status(turn, result, job, outcome, reply, is_error, *, ctx=None, runtime=None):
     """Set ``turn``'s reply, status and final text from how the turn ended."""
     main = traits_of(job)  # The Bridge's own texts below say the butler's words (worded).
     cp = read_checkpoint(Path(job.checkpoint_path)) if getattr(job, "checkpoint_path", "") else {}
-    group_eligible = not is_error and _group_quiet_eligible(ctx, job, runtime)
+    has_question = bool(getattr(job, "paused_question_delivery", None)
+                        or getattr(job, "native_question_deferred", False)
+                        or getattr(job, "native_question_active", False))
+    group_eligible = _group_quiet_eligible(ctx, job, runtime)
+    output_missing_no_reply = (
+        outcome is not None and outcome.error_code == "output_missing" and result.public_reply is None
+        and group_eligible and cp.get("no_reply") is True and not needs_owner(cp) and not has_question
+    )
     held = result.public_reply is not None and turn.verified_delivery is None
     # A reply the run wrote but whose save was refused or failed (storage_failed) is not the job's saved candidate:
     # the turn says its failure as its task card does (core/failure.py), never that a saved reply waits to be sent.
@@ -191,16 +207,23 @@ def _settle_status(turn, result, job, outcome, reply, is_error, *, ctx=None, run
     turn.failure_said = str(getattr(result, "backend_said", "") or "")
     turn.failure_error_id = str(getattr(result, "backend_error_id", "") or "")
     turn.limit = getattr(result, "limit", None)
-    if outcome is not None:
+    if output_missing_no_reply:
+        turn.status = "done"
+        turn.quiet_skip = True
+        turn.quiet_skip_reason = "checkpoint_no_reply"
+        turn.status_message = "无需回复，已安静跳过"
+        turn.allow_resume = False
+        turn.final_text = f"{group_reply.NO_REPLY_MARK} {turn.quiet_skip_reason}"
+    elif outcome is not None:
         turn.status = outcome.job_status
         turn.status_message = "任务完成" if turn.status == "done" else STATUS_MESSAGES.get(
             outcome.error_code, INCOMPLETE_STATUS)
         if outcome.policy_event is not None:
             turn.status_message = outcome.summary(result.failure_detail)
         if turn.verified_delivery is None and turn.status == "done":
-            if group_eligible and cp.get("no_reply") is True and not needs_owner(cp):
+            if not is_error and group_eligible and cp.get("no_reply") is True and not needs_owner(cp) and not has_question:
                 turn.quiet_skip = True
-                turn.quiet_skip_reason = "检查点标记无需回复"
+                turn.quiet_skip_reason = "checkpoint_no_reply"
                 turn.status_message = "无需回复，已安静跳过"
                 reply = f"{group_reply.NO_REPLY_MARK} {turn.quiet_skip_reason}"
             else:
@@ -210,8 +233,8 @@ def _settle_status(turn, result, job, outcome, reply, is_error, *, ctx=None, run
         if is_error:
             turn.status, turn.status_message = "failed", "后端调用失败"
         turn.final_text = reply
-    if group_eligible and turn.status == "done" and not getattr(turn, "quiet_skip", False):
-        qs = group_reply.parse_no_reply(turn.final_text, cp)
+    if not is_error and group_eligible and turn.status == "done" and not getattr(turn, "quiet_skip", False):
+        qs = group_reply.parse_no_reply(turn.final_text, cp, has_question=has_question)
         if qs.skip:
             turn.quiet_skip = True
             turn.quiet_skip_reason = qs.reason

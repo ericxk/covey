@@ -139,7 +139,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ state/                       状态服务（state-service.md）：库 covey.sqlite 和它的 WAL、日志 state.log、记录归谁 mode.json、表版本 meta.json、在哪听 service.json，停用标记 stopped.json 和库损坏标记 corrupt.json；不进每日备份，库的备份以后单独做
 │  └─ tmp/                         Bridge 和任务进程的 TMPDIR
 ├─ 话题与任务
-│  ├─ topics/<话题>/               topic.json、history.jsonl、收到的附件 incoming_media/、换配置的交接 handoff/；话题的记忆 memory.json、它的新字段 memory-v2.json、决定记录 decisions.jsonl
+│  ├─ topics/<话题>/               topic.json、history.jsonl、group-context.json（群话题串增量补拉游标）、收到的附件 incoming_media/、换配置的交接 handoff/；话题的记忆 memory.json、它的新字段 memory-v2.json、决定记录 decisions.jsonl
 │  ├─ topics/aliases/              消息和卡片 → 话题的别名
 │  ├─ jobs/、queued/               任务记录；存盘的排队任务，交给任务进程时删除
 │  ├─ runs/<任务键>/                任务进程的运行目录，见“任务进程”一节

@@ -586,7 +586,12 @@ class MemoryFiles(Rule):
 
 class GroupGateFiles(Rule):
     """Group reply gate audit log and rate-limit state (core/group_reply.py upkeep): entries older than
-    TEMPORARY_DAYS trimmed daily. Not in the plan or the dry run."""
+    TEMPORARY_DAYS trimmed daily."""
+    keys = ("trim_group_gate",)
+    title = "群聊门卫日志与频控清理"
+
+    def select(self, run):
+        return group_reply.plan_upkeep(run.state, now=run.now, days=TEMPORARY_DAYS)
 
     def apply(self, run, plan):
         try:
@@ -1602,5 +1607,5 @@ CLEANUP = LOCKED + FREE
 REMOVALS = tuple(key for rule in RULES for key in rule.keys if key.startswith("remove_"))
 # The order --dry-run lists them in.
 DRY_RUN = (BACKUPS, HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, TRACK_SESSIONS, PROXY_BATCHES, PROJECT_LIBRARIES,
-           PROJECT_MEMORIES, PROJECT_RECORDS,
+           PROJECT_MEMORIES, PROJECT_RECORDS, GROUP_GATE_FILES,
            RUNS_DIRS, LOCKS, DIFFS, STALE, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS, QUESTION_SAMPLES)

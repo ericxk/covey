@@ -32,7 +32,7 @@ from covey.core.locks import resource_lock
 from covey.core.web_profile import web_profile
 from covey.core.process import stop_group
 from covey.core.state import claim_once, read_object, utc_now_iso, write_json
-from covey.feishu import slash_commands
+from covey.feishu import message_read, slash_commands
 from covey.core.browser_env import PYTHON_ENV, playwright_python
 from covey.feishu.app_config import remove, survey
 from covey.feishu.transport import lark_argv, run_cli
@@ -130,9 +130,11 @@ class AppSetup:
         review = [n for n in lacking if n.review]
         group_msg_fields = ({"group_msg_scope": "im:message.group_msg" in (online.get("scopes") or ())}
                             if not online.get("error") else {})
-        self.save(ctx, checked_at=utc_now_iso(), version=online.get("version", ""), error=online.get("error", ""),
-                  lacking=[n.id for n in lacking], offered=[n.id for n in offer], slash=slash_summary,
-                  **group_msg_fields)
+        self.save(ctx, app_id=app_id, checked_at=utc_now_iso(), version=online.get("version", ""),
+                  error=online.get("error", ""), lacking=[n.id for n in lacking], offered=[n.id for n in offer],
+                  slash=slash_summary, **group_msg_fields)
+        if group_msg_fields:
+            self._refresh_group_msg_cache()
         self.runtime.log(f"app setup check version={online.get('version') or '-'} error={online.get('error') or '-'} "
                          f"lacking={len(lacking)} offered={len(offer)} review={len(review)} full={len(full)}")
         if not offer:
@@ -222,6 +224,12 @@ class AppSetup:
         online, lacking, full = survey(ctx.profile, app_id)
         offer = app_manifest.offered(lacking, full, review=review)
         if not offer:
+            group_msg_fields = ({"group_msg_scope": "im:message.group_msg" in (online.get("scopes") or ())}
+                                if not online.get("error") else {})
+            self.save(ctx, app_id=app_id, checked_at=utc_now_iso(), version=online.get("version", ""),
+                      error=online.get("error", ""), lacking=[n.id for n in lacking], offered=[],
+                      **group_msg_fields)
+            self._refresh_group_msg_cache()
             self.messenger.patch_or_tell(ctx.profile, message_id, cards.result_card({**view, "offer": view["offer"],
                                                                                       "still": [], "steps": {}}),
                                          voice=self.voice, what=f"「{cards.TITLE}」卡")
@@ -264,10 +272,23 @@ class AppSetup:
         elif outcome.get("event") != "done":
             result["failed"] = {"words": "浏览器", "detail": outcome.get("detail") or "没有结果", "changed": []}
         self.messenger.patch_or_tell(ctx.profile, message_id, cards.result_card(result), voice=self.voice, what=f"「{cards.TITLE}」卡")
-        self.save(ctx, last_run={"at": utc_now_iso(), "outcome": outcome.get("event", ""), "still": still,
-                                 "version": outcome.get("version", ""), "step": outcome.get("step", "")})
+        after_group_msg = ({"group_msg_scope": "im:message.group_msg" in (after.get("scopes") or ())}
+                           if not after.get("error") else {})
+        self.save(ctx, app_id=app_id, checked_at=utc_now_iso(), version=after.get("version", ""),
+                  error=after.get("error", ""), lacking=[n.id for n in lacking_now],
+                  last_run={"at": utc_now_iso(), "outcome": outcome.get("event", ""), "still": still,
+                            "version": outcome.get("version", ""), "step": outcome.get("step", "")},
+                  **after_group_msg)
+        self._refresh_group_msg_cache()
         self.runtime.log(f"app setup run outcome={outcome.get('event') or '-'} step={outcome.get('step') or '-'} "
                          f"version={outcome.get('version') or '-'} still={len(still)}")
+
+    def _refresh_group_msg_cache(self) -> None:
+        message_read.forget_denied()
+        access = getattr(self.runtime, "access", None)
+        clear = getattr(access, "clear_group_msg_cache", None)
+        if callable(clear):
+            clear()
 
     def follow(self, ctx, message_id, argv, folder, steps, state, progress):
         """Run the console process and follow its lines: the QR replied under the card, the steps on it. Its last

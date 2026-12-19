@@ -193,11 +193,12 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                            and not self.in_place and project_loop.silent(self))
         self.silent = self.quiet_revisit or self.lead_quiet or self.quiet_skip
         if self.quiet_skip:
-            thread_id = ""
-            try:
-                thread_id = str(read_topic(ctx).get("thread_id") or "")
-            except (OSError, ValueError, AttributeError):
-                thread_id = ""
+            thread_id = str(getattr(job, "group_listen_thread_id", "") or "")
+            if not thread_id:
+                try:
+                    thread_id = str(read_topic(ctx).get("thread_id") or "")
+                except (OSError, ValueError, AttributeError):
+                    thread_id = ""
             started_ts = (getattr(job, "timings", None) or {}).get("backend_requested")
             elapsed_ms = round((time.time() - float(started_ts)) * 1000) if isinstance(started_ts, (int, float)) else 0
             line = group_reply.append_gate_log(ctx.state_dir, GateLogEntry(
@@ -225,6 +226,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if not delivered and quick_held(job):
             # A quick answer that did not go out: its held card now, which says so with 重新投递 (finish_card).
             cards.reveal_held(ctx, job, "undelivered")
+        elif not delivered and getattr(job, "group_card_hold", False):
+            cards.reveal_group_held(ctx, job, "undelivered")
         # The task the line answers: the web page's turn finds its record by it (app/web/web_collect.py pair), not by guessing.
         # A polished reply's line keeps the reply as written, the polished one beside it: the web page shows the full one
         # first and can switch (data contract v97); Feishu got the polished one. Polishing only takes a completed reply,
@@ -443,7 +446,10 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if self.in_place:
             return True, True  # The saved reply is the card's body already (deliver).
         if self.silent:
-            self.runtime.log(f"wake-up reply kept, not sent job=#{job.job_id}")
+            if self.quiet_skip:
+                self.runtime.log(f"quiet skip kept, not sent job=#{job.job_id}")
+            else:
+                self.runtime.log(f"wake-up reply kept, not sent job=#{job.job_id}")
             return True, False  # Saved and counted as delivered: nothing redelivers it (app/project/project_loop.py silent).
         if self.held_failure:
             self.runtime.log(f"wake-up failure not told job=#{job.job_id}: its receipts go back to the lead")
@@ -666,10 +672,15 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if recalled:
             with card_lock(job.progress):
                 job.progress.disabled, job.progress.failed_off = True, False
+            try:
+                upsert_job_record(ctx.state_dir, job_key(job.message_id, job.job_id), card_message_id="", card_id="")
+            except (OSError, ValueError) as exc:
+                runtime.log(f"quiet skip card address clear failed job=#{job.job_id}: {type(exc).__name__}")
             runtime.log(f"quiet skip recalled process card job=#{job.job_id} mid={mid[-10:]}")
             return
         from covey.cards.elements import grey
-        note = grey("已查看，无需回复")
+        plain_note = "已查看，无需回复"
+        note = grey(plain_note)
         runtime.log(f"quiet skip recall unavailable job=#{job.job_id}; finishing card with grey note")
         try:
             self._paint(cards.render_stream_final(job, note, status="done"), "quiet-skip")
@@ -678,7 +689,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         try:
             self.steering.close_task_controls(ctx, job)
             cards.finalize_trace(ctx, job, stopped=False)
-            cards.show_outcome(ctx, job, note, stopped=False, timed=False)
+            cards.show_outcome(ctx, job, plain_note, stopped=False, timed=False)
         except Exception as exc:  # noqa: BLE001 - best-effort card close
             runtime.log(f"quiet skip card close failed: {type(exc).__name__}")
         close_streaming_reply_async(ctx, job.progress, cards)

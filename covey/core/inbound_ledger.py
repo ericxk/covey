@@ -63,6 +63,7 @@ REASONS = {
     "no_text": "消息里没有读得出的内容（不支持的消息类型）",
     "plugin_echo": "渠道插件以用户身份发的回复（带 Covey 尾标），不是用户的新话",
     "group_gate_skip": "群聊前置回复边界判定无需回复",
+    "group_gate_batched": "已合并进同话题串紧邻消息一并处理",
 }
 
 

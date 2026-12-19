@@ -829,7 +829,7 @@ class Collaboration:
                        if int(row.get("job_id") or 0) > after and turn_source.behavior(row).own_delivery),
                       key=lambda row: int(row.get("job_id") or 0))
         for row in rows:
-            if row.get("status") == "done":
+            if row.get("status") == "done" and row.get("quiet_skip") is not True:
                 text = self.reply_text(ctx, row)
                 if text:
                     self.answered(ctx, cid, ask_id, row, text, now)

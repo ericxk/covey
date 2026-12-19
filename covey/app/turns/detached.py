@@ -309,6 +309,7 @@ def release_done(gateway, app, job, ctx, directory: Path) -> None:
         runtime.jobs.finishing.add(job.message_id)
     app.runtime.unregister_reply_job(job)
     app.runtime.log(f"task runner done job=#{job.job_id}; its topic goes on while it finishes")
+    _keep_quiet_seen(ctx, job)
     tell_page(gateway, job, ctx)
 
     def watch():
@@ -493,6 +494,7 @@ def finish_detached(gateway, app, job, ctx, directory: Path) -> None:
             _sync_turn_records(ctx.state_dir, job, app.runtime.log)
             app.runtime.unregister_reply_job(job)
         for label, step in (
+            ("keep_quiet_seen", lambda: _keep_quiet_seen(ctx, job)),
             ("tell_page", lambda: tell_page(gateway, job, ctx)),
             ("close_forms", lambda: close_forms_sent_after_handoff(app, job, ctx, directory)),
         ):
@@ -526,6 +528,18 @@ def finish_detached(gateway, app, job, ctx, directory: Path) -> None:
     _compact_when_idle(gateway, app, job, ctx)
 
 
+def _keep_quiet_seen(ctx, job) -> None:
+    """Keep a quiet-skipped group turn read before ``tell_page`` notifies the web workbench (prevents unread flash)."""
+    record = find_job_record(ctx.state_dir, job.message_id)
+    if not (isinstance(record, dict) and record.get("quiet_skip") is True):
+        return
+    topic_id = str(record.get("topic_id") or getattr(job, "topic_id", "") or "")
+    chat_id = str(record.get("chat_id") or getattr(job, "chat_id", "") or "")
+    if topic_id:
+        from covey.app.panels import revisits
+        revisits.keep_seen(ctx.state_dir, topic_id, chat_id, record)
+
+
 def after_job(gateway, app, job, ctx) -> None:
     """What the Bridge does once ``job``'s turn has ended and its record is settled, in this order: the records and
     messages of other places a turn may lead to, which rule 8 keeps from a task runner (a task process changes only its
@@ -537,20 +551,22 @@ def after_job(gateway, app, job, ctx) -> None:
         return
     settle_plain_turn(gateway, app, job, ctx)  # External channel delivery & end reactions (runners have no plugins).
     record = find_job_record(ctx.state_dir, job.message_id)
-    quiet_skip = isinstance(record, dict) and record.get("quiet_skip") is True
-    if quiet_skip:
+    if isinstance(record, dict) and record.get("quiet_skip") is True:
         from covey.app.panels import revisits
         topic_id = str(record.get("topic_id") or getattr(job, "topic_id", "") or "")
         chat_id = str(record.get("chat_id") or getattr(job, "chat_id", "") or "")
         if topic_id:
             revisits.keep_seen(ctx.state_dir, topic_id, chat_id, record)
         if record.get("group_listen") is True or getattr(job, "group_listen", False):
-            thread_id = str(read_object(topic_file(ctx.state_dir, topic_id)).get("thread_id") or "") if topic_id else ""
-            group_reply.release_unmentioned_slot(ctx.state_dir, chat_id, thread_id)
+            thread_id = str(record.get("group_listen_thread_id") or getattr(job, "group_listen_thread_id", "") or "")
+            if not thread_id and topic_id:
+                thread_id = str(read_object(topic_file(ctx.state_dir, topic_id)).get("thread_id") or "")
+            token = str(record.get("group_listen_token") or getattr(job, "group_listen_token", "") or "")
+            group_reply.release_unmentioned_slot(ctx.state_dir, chat_id, thread_id, token=token)
+        return
     knowledge_collect.collect(gateway.runtime, job, ctx)  # The owner's 记一下 in a topic's turn (off without COVEY_KNOWLEDGE).
     memory_collect.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # The owner's 以后 / 别再 … (off without COVEY_MEMORY).
-    if not quiet_skip:
-        path_notes.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # 常用路径: covey repo add, the hint of an empty map.
+    path_notes.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # 常用路径: covey repo add, the hint of an empty map.
     memory_learn.after_turn(gateway, app, job, ctx)  # What the memory learns of the turn (core/memory.py learning).
     owner_send.collect(gateway, job, ctx)  # The turn's send_as_owner drafts: 代发草稿 cards (off without a 代答 sender).
     member_asks.collect(gateway, job, ctx)  # Active project member topic's ask_lead (or in-project back ask) -> project lead.
@@ -558,8 +574,7 @@ def after_job(gateway, app, job, ctx) -> None:
     butler_asks.answered(gateway, job, ctx)  # Butler handover lifecycle receipts (waiting/done/failed) -> asking topic.
     member_asks.answered(gateway, job, ctx)  # Project lead response lifecycle receipts -> asking member topic.
     collab_after(gateway, job, ctx)  # 协作: an ask settled, a continuation's end, a turn's collab_ask (COVEY_COLLAB=1).
-    if not quiet_skip:
-        promote_after(gateway, job, ctx)  # 转成专项提醒: an ordinary topic grown big offered a card, once (COVEY_PROJECT_NUDGE).
+    promote_after(gateway, job, ctx)  # 转成专项提醒: an ordinary topic grown big offered a card, once (COVEY_PROJECT_NUDGE).
     from covey.app import binding_switch
     # The owner's 换配置 of a busy topic or lead, made now or dropped past its time; while one stood, no backup moves the
     # topic over it.

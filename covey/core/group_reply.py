@@ -9,6 +9,7 @@ import datetime as _dt
 import hashlib
 import json
 import re
+import secrets
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +19,7 @@ from covey.core.checkpoint import needs_owner
 from covey.core.locks import resource_lock
 from covey.core.logs import append_private_text
 from covey.core.state import DAY, Unreadable, read_object, update_json, write_private_text
-from covey.core.text import cut
+from covey.core.text import cut, redact
 
 NO_REPLY_MARK = "[无需回复]"
 PURE_AT_PLACEHOLDER = "（仅 @ 了你，未写文字；请结合话题首帖、被引用消息或群里前面的消息判断是否需要回复）"
@@ -26,11 +27,11 @@ PURE_AT_PLACEHOLDER = "（仅 @ 了你，未写文字；请结合话题首帖、
 GATE_LOG_FILE = "group-gate-log.jsonl"
 GATE_STATE_FILE = "group-gate-state.json"
 GATE_LOG_DAYS = 7
-REASON_CHARS = 120
+REASON_CHARS = 64
 
-DEBOUNCE_SECONDS = 6.0
-DEBOUNCE_MAX_SECONDS = 30.0
-DEBOUNCE_MAX_BATCH = 20
+DEBOUNCE_SECONDS = 4.0
+DEBOUNCE_MAX_SECONDS = 12.0
+DEBOUNCE_MAX_BATCH = 5
 
 THREAD_CONSECUTIVE_LIMIT = 2
 THREAD_COOLDOWN_SECONDS = 600
@@ -77,8 +78,10 @@ GATE_SYSTEM_PROMPT = "\n".join((
     '{"reply": true或false, "reason": "不超过40字的中文简短原因", "intent": "一句话意图或空串"}',
 ))
 
-_NO_REPLY_RE = re.compile(r"^\[无需回复\](?:[\s：:—\-]+(.*))?$", re.DOTALL)
-_CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL | re.IGNORECASE)
+_NO_REPLY_LINE_RE = re.compile(r"^`?\[无需回复\]`?(?:[\s：:—\-]*(.*))?$")
+_FEISHU_ID_RE = re.compile(r"\b(?:ou|oc|om|omt|on|cli)_[A-Za-z0-9_-]{4,}\b")
+_RAW_SECRET_RE = re.compile(r"\b(?:sk|pk|rk|ak|ghp|gho|glpat|xox[baprs])-[A-Za-z0-9_-]{6,}\b", re.I)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 
 @dataclass(frozen=True)
@@ -110,23 +113,39 @@ class GateLogEntry:
     ms: int = 0
 
 
-def _clean_reason(raw: Any, fallback: str = "") -> str:
+def sanitize_reason(raw: Any, fallback: str = "") -> str:
+    """Collapse and redact a gate/quiet-skip reason so secrets, Feishu IDs and emails never reach logs."""
     collapsed = " ".join(str(raw or "").split())
-    return cut(collapsed, REASON_CHARS) if collapsed else fallback
+    if not collapsed:
+        return fallback
+    cleaned = redact(collapsed)
+    cleaned = _RAW_SECRET_RE.sub("[已隐藏]", cleaned)
+    cleaned = _FEISHU_ID_RE.sub("[id]", cleaned)
+    cleaned = _EMAIL_RE.sub("[email]", cleaned)
+    cleaned = " ".join(cleaned.split())
+    return cut(cleaned, REASON_CHARS) if cleaned else fallback
 
 
-def parse_no_reply(text: str, checkpoint: dict[str, Any] | None = None) -> QuietSkip:
-    """Whether a finished group turn decided not to reply (``[无需回复]`` prefix or checkpoint ``no_reply``)."""
+def parse_no_reply(text: str, checkpoint: dict[str, Any] | None = None, has_question: bool = False) -> QuietSkip:
+    """Whether a finished group turn decided not to reply (``[无需回复]`` line or checkpoint ``no_reply``).
+
+    Rejects multi-paragraph normal answers that happen to mention ``[无需回复]`` on their first line, and never copies
+    arbitrary un-marked reply text into ``reason`` (uses a fixed code for checkpoint-only skips).
+    """
     cp = checkpoint if isinstance(checkpoint, dict) else {}
-    if cp and needs_owner(cp):
+    if has_question or (cp and needs_owner(cp)):
         return QuietSkip(False, "")
-    cleaned = str(text or "").strip()
-    match = _NO_REPLY_RE.match(cleaned)
-    if match is not None:
-        return QuietSkip(True, _clean_reason(match.group(1), "模型判定无需回复"))
+    lines = [line.strip() for line in str(text or "").splitlines() if line.strip()]
+    if lines:
+        first_match = _NO_REPLY_LINE_RE.match(lines[0])
+        if first_match is not None:
+            tail = (first_match.group(1) or "").strip()
+            if len(lines) == 1:
+                return QuietSkip(True, sanitize_reason(tail, "模型判定无需回复"))
+            if not tail and len(lines) == 2 and len(lines[1]) <= REASON_CHARS:
+                return QuietSkip(True, sanitize_reason(lines[1], "模型判定无需回复"))
     if cp.get("no_reply") is True:
-        first_line = cleaned.splitlines()[0] if cleaned else ""
-        return QuietSkip(True, _clean_reason(first_line, "检查点标记无需回复"))
+        return QuietSkip(True, "checkpoint_no_reply")
     return QuietSkip(False, "")
 
 
@@ -135,38 +154,50 @@ def is_substantive_stream(text: str) -> bool:
     cleaned = str(text or "").lstrip()
     if not cleaned:
         return False
-    if cleaned.startswith(NO_REPLY_MARK) or NO_REPLY_MARK.startswith(cleaned):
+    probe = cleaned.lstrip("`")
+    if probe.startswith(NO_REPLY_MARK):
+        lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+        if len(lines) >= 3 or (len(lines) == 2 and len("".join(lines[1:])) >= 16):
+            return True
+        return False
+    if NO_REPLY_MARK.startswith(probe):
         return False
     return len(cleaned) >= 8
 
 
 def parse_gate_verdict(raw_text: str) -> GateVerdict:
-    """Parse strict JSON ``{"reply": bool, "reason": str, "intent": str}`` from assist output."""
+    """Parse strict JSON ``{"reply": bool, "reason": str, "intent": str}`` using ``raw_decode``."""
     text = str(raw_text or "").strip()
     if not text:
         return GateVerdict(reply=False, reason="empty_answer", valid=False)
-    fenced = _CODE_FENCE_RE.search(text)
-    candidate = fenced.group(1).strip() if fenced is not None else text
-    if not candidate.startswith("{"):
-        start, end = candidate.find("{"), candidate.rfind("}")
-        if 0 <= start < end:
-            candidate = candidate[start:end + 1]
-    try:
-        parsed = json.loads(candidate)
-    except ValueError:
-        return GateVerdict(reply=False, reason="invalid_json", valid=False)
-    if not isinstance(parsed, dict) or not isinstance(parsed.get("reply"), bool):
-        return GateVerdict(reply=False, reason="invalid_schema", valid=False)
-    return GateVerdict(
-        reply=parsed["reply"],
-        reason=_clean_reason(parsed.get("reason"), "ok"),
-        intent=_clean_reason(parsed.get("intent"), ""),
-        valid=True,
-    )
+    decoder = json.JSONDecoder()
+    at = text.find("{")
+    saw_json = False
+    while at >= 0:
+        try:
+            parsed, _ = decoder.raw_decode(text, at)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            saw_json = True
+            if isinstance(parsed.get("reply"), bool):
+                return GateVerdict(
+                    reply=parsed["reply"],
+                    reason=sanitize_reason(parsed.get("reason"), "ok"),
+                    intent=sanitize_reason(parsed.get("intent"), ""),
+                    valid=True,
+                )
+        at = text.find("{", at + 1)
+    return GateVerdict(reply=False, reason="invalid_schema" if saw_json else "invalid_json", valid=False)
 
 
 def _hash_key(value: str) -> str:
     return hashlib.blake2b(value.encode("utf-8"), digest_size=12).hexdigest()
+
+
+def new_claim_token() -> str:
+    """Unique token identifying one claimed unmentioned slot for idempotent targeted release."""
+    return secrets.token_hex(8)
 
 
 def _rate_reason(data: dict[str, Any], chat_key: str, thread_key: str, ts: float) -> str:
@@ -214,7 +245,31 @@ def _prune_rate_state(data: dict[str, Any], ts: float, retain_seconds: float) ->
                 "cooldown_until": cooldown,
                 "updated_at": updated,
             }
-    return {"groups": groups_out, "threads": threads_out}
+    claims_in = data.get("claims") if isinstance(data.get("claims"), list) else []
+    claims_out: list[dict[str, Any]] = []
+    for item in claims_in:
+        if not isinstance(item, dict):
+            continue
+        at = item.get("at")
+        if isinstance(at, (int, float)) and ts - float(at) < GROUP_HOUR_SECONDS:
+            claims_out.append({
+                "token": str(item.get("token") or ""),
+                "chat": str(item.get("chat") or ""),
+                "thread": str(item.get("thread") or ""),
+                "at": float(at),
+            })
+    out: dict[str, Any] = {"groups": groups_out, "threads": threads_out}
+    if claims_out:
+        out["claims"] = claims_out
+    return out
+
+
+def _remove_stamp(stamps: list[float], target_at: float) -> bool:
+    for idx in range(len(stamps) - 1, -1, -1):
+        if abs(stamps[idx] - target_at) < 1e-4:
+            stamps.pop(idx)
+            return True
+    return False
 
 
 def check_unmentioned_rate(state_dir: Path | None, chat_id: str, thread_id: str = "", now: float | None = None) -> str:
@@ -222,13 +277,22 @@ def check_unmentioned_rate(state_dir: Path | None, chat_id: str, thread_id: str 
     if state_dir is None or not chat_id:
         return ""
     ts = time.time() if now is None else float(now)
-    data = read_object(Path(state_dir) / GATE_STATE_FILE)
+    path = Path(state_dir) / GATE_STATE_FILE
+    if path.exists():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return "state_unreadable"
+        data = raw if isinstance(raw, dict) else {}
+    else:
+        data = {}
     chat_key = _hash_key(chat_id)
     thread_key = _hash_key(f"{chat_id}\0{thread_id}") if thread_id else ""
     return _rate_reason(data, chat_key, thread_key, ts)
 
 
-def claim_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: str = "", now: float | None = None) -> str:
+def claim_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: str = "",
+                           now: float | None = None, *, token: str = "") -> str:
     """Atomically verify and consume one unmentioned reply slot; returns '' on success or the blocking reason."""
     if state_dir is None or not chat_id:
         return ""
@@ -236,6 +300,7 @@ def claim_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: str 
     path = Path(state_dir) / GATE_STATE_FILE
     chat_key = _hash_key(chat_id)
     thread_key = _hash_key(f"{chat_id}\0{thread_id}") if thread_id else ""
+    claim_tok = token or new_claim_token()
     blocked = [""]
 
     def edit(raw: dict[str, Any]) -> dict[str, Any]:
@@ -244,42 +309,86 @@ def claim_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: str 
         if reason:
             blocked[0] = reason
             return clean
-        clean["groups"].setdefault(chat_key, []).append(round(ts, 3))
+        stamp = round(ts, 3)
+        clean["groups"].setdefault(chat_key, []).append(stamp)
+        claims = clean.setdefault("claims", [])
+        claims.append({"token": claim_tok, "chat": chat_key, "thread": thread_key, "at": stamp})
         if thread_key:
             prev = clean["threads"].get(thread_key) or {}
             prev_streak = int(prev.get("streak", 0) or 0)
+            prev_updated = float(prev.get("updated_at", 0) or 0)
             prev_cooldown = float(prev.get("cooldown_until", 0) or 0)
+            if prev_updated > 0 and ts - prev_updated >= THREAD_COOLDOWN_SECONDS:
+                prev_streak = 0
             streak = 1 if (prev_streak >= THREAD_CONSECUTIVE_LIMIT and prev_cooldown <= ts) else prev_streak + 1
             cooldown_until = round(ts + THREAD_COOLDOWN_SECONDS, 3) if streak >= THREAD_CONSECUTIVE_LIMIT else 0.0
-            clean["threads"][thread_key] = {"streak": streak, "cooldown_until": cooldown_until, "updated_at": round(ts, 3)}
+            clean["threads"][thread_key] = {"streak": streak, "cooldown_until": cooldown_until, "updated_at": stamp}
         return clean
 
     try:
         with resource_lock("group-gate-state", str(path)):
             update_json(path, edit, ensure_ascii=False)
     except (OSError, Unreadable):
-        return ""
+        return "state_unreadable"
     return blocked[0]
 
 
-def release_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: str = "", now: float | None = None) -> None:
-    """Release the most recently claimed unmentioned slot when the main model ended in quiet skip."""
+def release_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: str = "",
+                             now: float | None = None, *, token: str = "") -> bool:
+    """Release a claimed unmentioned slot when the main model ended in quiet skip.
+
+    When ``token`` is provided, releases that exact claim idempotently (a second call is a no-op). Without a token,
+    releases only the newest claim belonging to ``(chat_id, thread_id)`` so another thread's timestamp is never popped.
+    """
     if state_dir is None or not chat_id:
-        return
+        return False
     ts = time.time() if now is None else float(now)
     path = Path(state_dir) / GATE_STATE_FILE
+    if not path.exists():
+        return False
     chat_key = _hash_key(chat_id)
     thread_key = _hash_key(f"{chat_id}\0{thread_id}") if thread_id else ""
+    released = [False]
 
     def edit(raw: dict[str, Any]) -> dict[str, Any]:
         clean = _prune_rate_state(raw, ts, GATE_LOG_DAYS * DAY)
+        claims = clean.get("claims") if isinstance(clean.get("claims"), list) else []
+        match_idx = -1
+        if token:
+            for idx in range(len(claims) - 1, -1, -1):
+                item = claims[idx]
+                if item.get("token") == token and item.get("chat") == chat_key:
+                    match_idx = idx
+                    break
+            if match_idx < 0:
+                return clean
+        else:
+            for idx in range(len(claims) - 1, -1, -1):
+                item = claims[idx]
+                if item.get("chat") == chat_key and (not thread_key or item.get("thread") == thread_key):
+                    match_idx = idx
+                    break
+        target_thread = thread_key
         stamps = clean["groups"].get(chat_key)
-        if stamps:
+        if match_idx >= 0:
+            matched = claims.pop(match_idx)
+            if not claims:
+                clean.pop("claims", None)
+            if not target_thread:
+                target_thread = str(matched.get("thread") or "")
+            if stamps is not None:
+                _remove_stamp(stamps, float(matched["at"]))
+                if not stamps:
+                    clean["groups"].pop(chat_key, None)
+            released[0] = True
+        elif not token and not claims and stamps:
+            # Legacy state file written before claims tracking: release once for this chat.
             stamps.pop()
             if not stamps:
                 clean["groups"].pop(chat_key, None)
-        if thread_key and thread_key in clean["threads"]:
-            entry = clean["threads"][thread_key]
+            released[0] = True
+        if released[0] and target_thread and target_thread in clean["threads"]:
+            entry = clean["threads"][target_thread]
             streak = max(0, int(entry.get("streak", 0) or 0) - 1)
             entry["streak"] = streak
             if streak < THREAD_CONSECUTIVE_LIMIT:
@@ -291,7 +400,8 @@ def release_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: st
         with resource_lock("group-gate-state", str(path)):
             update_json(path, edit, ensure_ascii=False)
     except (OSError, Unreadable):
-        return
+        return False
+    return released[0]
 
 
 def reset_thread_streak(state_dir: Path | None, chat_id: str, thread_id: str, now: float | None = None) -> None:
@@ -325,7 +435,7 @@ def append_gate_log(state_dir: Path | None, entry: GateLogEntry, now: float | No
     msg_tail = str(entry.message_id or "")[-10:]
     decision = "reply" if entry.decision == "reply" else "skip"
     via = entry.via if entry.via in ("rule", "assist", "model") else "rule"
-    reason = _clean_reason(entry.reason, "-")
+    reason = sanitize_reason(entry.reason, "-")
     ms = max(0, int(entry.ms))
     row = {
         "at": round(ts, 3),
@@ -351,6 +461,39 @@ def append_gate_log(state_dir: Path | None, entry: GateLogEntry, now: float | No
         f"mentioned={'true' if entry.mentioned else 'false'} decision={decision} via={via} "
         f"reason={reason} ms={ms}"
     )
+
+
+def plan_upkeep(state_dir: Path, now: float | None = None, days: int = GATE_LOG_DAYS) -> list[str]:
+    """Read-only maintenance preview: paths of gate files containing entries older than ``days`` days."""
+    ts = time.time() if now is None else float(now)
+    cutoff = ts - max(1, int(days)) * DAY
+    selected: list[str] = []
+    log_path = Path(state_dir) / GATE_LOG_FILE
+    if log_path.is_file() and not log_path.is_symlink():
+        try:
+            fallback_mtime = log_path.stat().st_mtime
+            for line in log_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    parsed = json.loads(line)
+                except ValueError:
+                    selected.append(str(log_path))
+                    break
+                row_at = parsed.get("at") if isinstance(parsed, dict) else None
+                stamp = float(row_at) if isinstance(row_at, (int, float)) else fallback_mtime
+                if stamp < cutoff:
+                    selected.append(str(log_path))
+                    break
+        except OSError:
+            pass
+    state_path = Path(state_dir) / GATE_STATE_FILE
+    if state_path.is_file() and not state_path.is_symlink():
+        raw = read_object(state_path)
+        pruned = _prune_rate_state(raw, ts, max(1, int(days)) * DAY)
+        if pruned != raw or (not pruned.get("groups") and not pruned.get("threads")):
+            selected.append(str(state_path))
+    return selected
 
 
 def upkeep(state_dir: Path, now: float | None = None, days: int = GATE_LOG_DAYS) -> dict[str, int]:

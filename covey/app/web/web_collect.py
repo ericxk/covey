@@ -3725,6 +3725,8 @@ class Collector:
         seen_owner = False
         prev_was_user = False
         for row, job, asked in web_pairing.order_queued_users(web_pairing.pair(rows, records, questions)):
+            if row.get("quiet_skip") is True or (isinstance(job, dict) and job.get("quiet_skip") is True):
+                continue
             at = epoch_seconds(row.get("time")) or 0
             owner = row.get("role") == "user"
             if owner:

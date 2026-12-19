@@ -473,7 +473,9 @@ class Submission:
                 # A turn with no task card (core/placement.py Row.task_card NONE: a 直答话题's) has no receipt card for a
                 # 补充 either: a message sent while it runs is its next turn.
                 "steer": (steer and self.steering is not None and steers_on_arrival(job, ahead)
-                          and not placement.cardless(ctx.state_dir, job)),
+                          and not placement.cardless(ctx.state_dir, job)
+                          and not getattr(job, "group_card_hold", False)
+                          and not getattr(job, "group_listen", False)),
                 "follow_up": steer}
 
     def board_here(self, chat_id) -> bool:
@@ -563,7 +565,7 @@ class Submission:
                 ctx, job, render_stream_status(job, status, [queue_hint(job)] if ahead and not steering
                                                else [full_line] if full_line else []),
                 **({"status": line} if line else {}))
-            if steering and not web_only:
+            if steering and not web_only and not job.card_deferred:
                 job.card_missing = True
             card_notice = ""
             if not web_only and not job.progress and self.cards.streaming and not job.card_deferred and not steering:
@@ -621,9 +623,9 @@ class Submission:
             except RuntimeError:  # No thread to spare: here, as before.
                 timing.drop(repaint)
                 self._repaint_answered(answered)
-        if job.card_deferred:
+        if job.card_deferred and not getattr(job, "group_card_hold", False):
             butler_reactions.start(self.messenger, ctx.state_dir, ctx.profile, job, self.runtime.log)
-        if job.top_message and not steering:
+        if job.top_message and not steering and not getattr(job, "group_card_hold", False):
             # A message quoted from outside its topic's thread (引用直达): its card is in that thread, so the message says
             # it is queued: OnIt, or 排队中 while tasks of its topic or a full house are before it. One being sent into
             # the task before it says what became of it instead (Steering.steer_queued_job).
@@ -747,6 +749,8 @@ class Submission:
         job.top_message = str(r.get("top_message") or "")  # Its reactions too, once it is queued (publish_submission).
         job.group_card_hold = bool(r.get("group_card_hold"))
         job.group_listen = bool(r.get("group_listen"))
+        job.group_listen_thread_id = str(r.get("group_listen_thread_id") or "")
+        job.group_listen_token = str(r.get("group_listen_token") or "")
         job.harness_id = r.get('harness_id') or r.get('backend') or self.harness.spec.name
         job.binding_revision = int(r.get('binding_revision') or ctx.options.get('binding_revision', 1))
         for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id"):
@@ -881,6 +885,7 @@ class Submission:
         sender_id: str = "", hold: float = 0, policy_retry: dict | None = None, steer: bool = False,
         source: dict | None = None, top: str = "", handoff: dict | None = None, handoff_ref: dict | None = None,
         web_reply: str = "", group_card_hold: bool = False, group_listen: bool = False,
+        group_listen_thread_id: str = "", group_listen_token: str = "",
     ) -> BridgeReplyJob | None:
         """Submit one message of ctx's topic as a new job of this Harness; ``sender_id`` is who sent it.
         ``hold``: seconds it waits before it starts (the butler's, app/butler/butler.py). ``policy_retry``: an
@@ -901,7 +906,8 @@ class Submission:
         except (ValueError, OSError, RuntimeError) as exc:
             self.refuse(ctx, chat_id, message_id, exc, top=top)
             return None
-        early_target = self._early_reaction_target(ctx, chat_id, message_id, top=top, hold=hold)
+        early_target = ("" if (group_card_hold or group_listen)
+                        else self._early_reaction_target(ctx, chat_id, message_id, top=top, hold=hold))
         if early_target:
             butler_reactions.start_early(self.messenger, getattr(ctx, "profile", None), early_target, self.runtime.log)
         history_snapshot = recent_history(ctx.history_path)
@@ -978,6 +984,10 @@ class Submission:
             job.group_card_hold = True
         if group_listen:
             job.group_listen = True
+        if group_listen_thread_id:
+            job.group_listen_thread_id = str(group_listen_thread_id)
+        if group_listen_token:
+            job.group_listen_token = str(group_listen_token)
         if hold:
             job.start_held_until = time.time() + hold
         from covey.app.project import project_loop

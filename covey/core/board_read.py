@@ -379,6 +379,8 @@ def ended_line(record, now=None) -> str:
     (app/butler/relay_stops.py facts): why it stopped (core/failure.py; else who stopped it and the why they gave, or that
     its saved reply went out though its run did not end cleanly) and where, the first line of a result that is done,
     else ''. ``now`` only for a pending retry's wait."""
+    if record.get("quiet_skip") is True:
+        return ""
     status = record.get("status")
     if status == "done":
         return first_line(record.get("final_text"))
@@ -424,6 +426,8 @@ def unrun(record):
     """Whether ``record`` is a job cancelled before it ran: one taken out of the queue, merged into the task
     running (its message a supplement there, app/steer/steering.py), or never started. No turn of its topic: the topic's
     latest is the one before it."""
+    if record.get("quiet_skip") is True:
+        return True
     if record.get("status") != STOPPED:
         return False
     timings = timings_of(record)

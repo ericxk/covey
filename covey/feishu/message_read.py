@@ -143,18 +143,19 @@ def list_thread_messages(thread_id: str, profile: str | None = None, page_size: 
     return list_container_messages("thread", thread_id, profile, page_size, timeout)[0]
 
 
-# Feishu's answers for an app that lacks the permission to read a container's messages, as lark-cli prints them: the bot
-# reads a group's messages, its threads' too, only with ``im:message.group_msg``, which a tenant admin approves
-# (230027 "access denied for this bot operation" otherwise, lark-cli exit 3).
-DENIED_CODES = ("99991672", "99991663", "230027")
-DENIED, FAILED = "denied", "failed"
+# Feishu's answers for an app that lacks the permission to read a container's messages, as lark-cli prints them:
+# 99991672 / 99991663 mean the app itself lacks the scope (``im:message.group_msg``); 230027 can be per-chat denial.
+APP_SCOPE_DENIED_CODES = ("99991672", "99991663")
+CHAT_DENIED_CODES = ("230027",)
+DENIED_CODES = APP_SCOPE_DENIED_CODES + CHAT_DENIED_CODES
+DENIED, FAILED, SCOPE_DENIED = "denied", "failed", "scope_denied"
 # Who reads: the bot, else the user himself (``im:message.group_msg:get_as_user``, the 代答's, with his login in the
 # profile: docs/configuration.md COVEY_PROXY_PROFILE), who is in the groups the Bridge serves (app/access.py opens a group
 # only with him in it). An identity Feishu refused is not tried again for DENIED_FOR seconds.
 IDENTITIES = ("bot", "user")
 DENIED_FOR = 3600
 _denied_as: dict[tuple[str, str], float] = {}  # (profile, identity) -> when it may be tried again.
-_bot_allowed: dict[str, float] = {}  # profile -> until when bot group_msg reads are known available.
+_group_msg_observed: dict[str, tuple[bool, float]] = {}  # profile -> (capable, expires_at) from group container reads only.
 _denied_lock = threading.Lock()
 
 
@@ -163,65 +164,94 @@ def denied_by(text: str) -> bool:
     return any(code in text for code in DENIED_CODES) or "im:message.group_msg" in text
 
 
+def scope_denied_by(text: str) -> bool:
+    """Whether ``text`` indicates a global missing ``im:message.group_msg`` app scope (not a single-chat 230027)."""
+    return any(code in text for code in APP_SCOPE_DENIED_CODES) or "im:message.group_msg" in text
+
+
 def forget_denied() -> None:
     with _denied_lock:
         _denied_as.clear()
-        _bot_allowed.clear()
+        _group_msg_observed.clear()
 
 
 def bot_group_msg_status(profile: str | None = None, now: float | None = None) -> bool | None:
-    """Auto-detected ``im:message.group_msg`` bot capability from recent container reads: True, False or None."""
+    """Auto-detected ``im:message.group_msg`` bot capability observed on real group containers: True, False or None."""
     ts = time.time() if now is None else float(now)
     key = str(profile or "")
     with _denied_lock:
-        if ts < _bot_allowed.get(key, 0):
-            return True
-        if ts < _denied_as.get((key, "bot"), 0):
-            return False
+        seen = _group_msg_observed.get(key)
+        if seen is not None and ts < seen[1]:
+            return seen[0]
     return None
 
 
 def list_container_messages(container_type: str, container_id: str, profile: str | None = None, page_size: int = 50,
-                            timeout: float = 30) -> tuple[list[dict[str, Any]], str]:
-    """(the container's newest ``page_size`` messages oldest first, ''), or ([], DENIED) when neither identity
-    (IDENTITIES) may read them, or ([], FAILED) when they cannot be read. ``container_type``: ``thread`` or ``chat``."""
+                            timeout: float = 30, *, observe_group_msg: bool = False,
+                            max_pages: int = 1) -> tuple[list[dict[str, Any]], str]:
+    """(the container's newest messages oldest first, ''), or ([], DENIED) when neither identity (IDENTITIES) may read
+    them, or ([], FAILED) when they cannot be read. ``container_type``: ``thread`` or ``chat``."""
     why = DENIED
+    pages = max(1, int(max_pages))
     for identity in IDENTITIES:
         key = (str(profile or ""), identity)
         with _denied_lock:
             if time.time() < _denied_as.get(key, 0):
                 continue
-        items, why = _list_as(identity, container_type, container_id, profile, page_size, timeout)
-        if why != DENIED:
-            if identity == "bot" and why == "":
+        items, why = _list_as(identity, container_type, container_id, profile, page_size, timeout, pages)
+        if why not in (DENIED, SCOPE_DENIED):
+            if observe_group_msg and identity == "bot" and why == "":
                 with _denied_lock:
-                    _bot_allowed[str(profile or "")] = time.time() + DENIED_FOR
+                    _group_msg_observed[str(profile or "")] = (True, time.time() + DENIED_FOR)
             return items, why
         with _denied_lock:
             _denied_as[key] = time.time() + DENIED_FOR
-            if identity == "bot":
-                _bot_allowed.pop(str(profile or ""), None)
+            if observe_group_msg and identity == "bot" and why == SCOPE_DENIED:
+                _group_msg_observed[str(profile or "")] = (False, time.time() + DENIED_FOR)
         _log.info("message list denied as %s; not asked as it again for %ss", identity, DENIED_FOR)
-    return [], why
+    return [], DENIED
 
 
-def _list_as(identity, container_type, container_id, profile, page_size, timeout) -> tuple[list[dict[str, Any]], str]:
-    params = {"container_id_type": container_type, "container_id": container_id, "sort_type": "ByCreateTimeDesc",
-              "page_size": page_size}
-    argv = lark_argv(profile, "api", "GET", "/open-apis/im/v1/messages", "--as", identity,
-                     "--params", json.dumps(params, separators=(",", ":")), "--format", "json")
-    try:
-        payload = cli_json(argv, timeout=timeout)
-    except CliFailed as exc:
-        return [], DENIED if denied_by(f"{exc.proc.stdout or ''}\n{exc.proc.stderr or ''}") else FAILED
-    except (json.JSONDecodeError, OSError, subprocess.SubprocessError):
-        return [], FAILED
-    if not isinstance(payload, dict):
-        return [], FAILED
-    code = payload.get("code")
-    if code not in (None, 0, "0"):
-        return [], DENIED if denied_by(json.dumps(payload, ensure_ascii=False)) else FAILED
-    return list(reversed(message_items(payload))), ""
+def _list_as(identity, container_type, container_id, profile, page_size, timeout,
+             max_pages: int = 1) -> tuple[list[dict[str, Any]], str]:
+    collected: list[dict[str, Any]] = []
+    page_token = ""
+    for _ in range(max(1, int(max_pages))):
+        params: dict[str, Any] = {
+            "container_id_type": container_type,
+            "container_id": container_id,
+            "sort_type": "ByCreateTimeDesc",
+            "page_size": page_size,
+        }
+        if page_token:
+            params["page_token"] = page_token
+        argv = lark_argv(profile, "api", "GET", "/open-apis/im/v1/messages", "--as", identity,
+                         "--params", json.dumps(params, separators=(",", ":")), "--format", "json")
+        try:
+            payload = cli_json(argv, timeout=timeout)
+        except CliFailed as exc:
+            err_text = f"{exc.proc.stdout or ''}\n{exc.proc.stderr or ''}"
+            if denied_by(err_text):
+                return [], SCOPE_DENIED if scope_denied_by(err_text) else DENIED
+            return (list(reversed(collected)), "") if collected else ([], FAILED)
+        except (json.JSONDecodeError, OSError, subprocess.SubprocessError):
+            return (list(reversed(collected)), "") if collected else ([], FAILED)
+        if not isinstance(payload, dict):
+            return (list(reversed(collected)), "") if collected else ([], FAILED)
+        code = payload.get("code")
+        if code not in (None, 0, "0"):
+            err_text = json.dumps(payload, ensure_ascii=False)
+            if denied_by(err_text):
+                return [], SCOPE_DENIED if scope_denied_by(err_text) else DENIED
+            return (list(reversed(collected)), "") if collected else ([], FAILED)
+        collected.extend(message_items(payload))
+        data = data_of(payload)
+        has_more = isinstance(data, dict) and data.get("has_more") is True
+        next_token = str(data.get("page_token") or "") if isinstance(data, dict) else ""
+        if not has_more or not next_token:
+            break
+        page_token = next_token
+    return list(reversed(collected)), ""
 
 
 def message_items(detail: dict[str, Any]) -> list[dict[str, Any]]:

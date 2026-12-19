@@ -190,7 +190,7 @@ class BridgeApp:
             **fields,
         )
         timing.mark("state_write")
-        if status in {'done', 'waiting_user'} and fields.get('delivery_ok') is True:
+        if status in {'done', 'waiting_user'} and fields.get('delivery_ok') is True and not fields.get('quiet_skip'):
             # The butler's context past its threshold: its next turn compacts first.
             compact_butler(self.compaction, ctx, job)
             try:
@@ -311,13 +311,17 @@ class BridgeApp:
         timing.mark("context")
         content = display_text
         attachments = getattr(enriched, "attachments", "")
+        group_defer = bool(event.get("_group_defer_card"))
+        group_listen = bool(event.get("_group_listen"))
+        group_uncertain = group_defer or group_listen or pure_at
         # A topic's message sent where its thread is not (引用直达 at the top level): its reactions say how it stands.
-        top = butler_reactions.top_message(ctx, event) if supplement is None else ""
+        top = "" if group_uncertain else (butler_reactions.top_message(ctx, event) if supplement is None else "")
         self.runtime.log(f"received message id={message_id}" + (" top" if top else ""))
         # What it quotes: a top-level topic's question is answered only by a message quoting its card (WAVE12 C2).
         quoted = str(event.get("parent_id") or event.get("reply_to") or "")
-        if not again and self.workspace_command(ctx, content, chat_id, message_id, attachments, **({"top": top} if top else {}),
-                                                by=sender, **({"quoted": quoted} if quoted else {})):
+        if not again and not group_uncertain and self.workspace_command(
+                ctx, content, chat_id, message_id, attachments, **({"top": top} if top else {}),
+                by=sender, **({"quoted": quoted} if quoted else {})):
             timing.outcome("answer")  # An answer, a held note or why neither (app/clicks/interaction.py).
             return
         timing.mark("command")
@@ -330,7 +334,9 @@ class BridgeApp:
         batch_lines = event.get("_group_batch_lines")
         body_text = enriched_text
         if group and isinstance(batch_lines, list) and batch_lines:
-            body_text = "同话题串连续消息（合并判定）：\n" + "\n".join(str(line) for line in batch_lines) + "\n\n" + enriched_text
+            flat_lines = [" ".join(str(line).split()) for line in batch_lines if str(line).strip()]
+            if flat_lines:
+                body_text = "同话题串连续消息（合并判定）：\n" + "\n".join(flat_lines) + "\n\n" + enriched_text
         prompt = (access.sender_label(event) + "\n\n" + body_text) if group else enriched_text
         if supplement is not None:  # The butler's (app/butler/butler.py): a task of its family running may take the words.
             taken = supplement(ctx, prompt, message_id, content=content, sender=sender)
@@ -359,12 +365,15 @@ class BridgeApp:
         timing.mark("history")
         # A topic's message while its task runs goes into that task (app/submission.py steers_on_arrival).
         apply_hold = hold if (hold and not self.runtime.jobs.topic_jobs(ctx.topic_id, chat_id)) else 0
-        group_defer = bool(event.get("_group_defer_card"))
-        group_listen = bool(event.get("_group_listen"))
-        submit = dict(prompt_content=sent, received_at=received_at, sender_id=sender, steer=supplement is None,
+        listen_thread = str(event.get("thread_id") or "") if group_listen else ""
+        listen_token = str(event.get("_group_listen_token") or "") if group_listen else ""
+        submit = dict(prompt_content=sent, received_at=received_at, sender_id=sender,
+                      steer=(supplement is None and not group_uncertain),
                       **({"hold": apply_hold} if apply_hold else {}), **({"top": top} if top else {}),
                       **({"group_card_hold": True} if group_defer else {}),
-                      **({"group_listen": True} if group_listen else {}))
+                      **({"group_listen": True} if group_listen else {}),
+                      **({"group_listen_thread_id": listen_thread} if listen_thread else {}),
+                      **({"group_listen_token": listen_token} if listen_token else {}))
         try:
             try:
                 job = self.submission.enqueue_chat_job(ctx, content, chat_id, message_id, **submit)

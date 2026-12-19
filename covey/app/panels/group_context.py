@@ -110,7 +110,9 @@ def _history_cursor_and_seen(history_path: Path) -> tuple[int | None, str, set[s
                 when = _millis(row.get("create_time"))
                 if when is not None and (last_time is None or when >= last_time):
                     last_time = when
-                if mid:
+                    if mid:
+                        last_id = mid
+                elif when is None and last_time is None and mid:
                     last_id = mid
     except OSError:
         return last_time, last_id, seen
@@ -126,25 +128,26 @@ def read_cursor(topic_dir: Path) -> tuple[int | None, str, set[str]]:
     saved_time = _millis(saved.get("last_group_msg_time"))
     saved_id = str(saved.get("last_group_msg_id") or "")
     if saved_time is not None or saved_id:
-        best_time = saved_time
-        if hist_time is not None and (best_time is None or hist_time > best_time):
-            best_time = hist_time
-        return best_time, saved_id or hist_id, seen
+        return saved_time, saved_id, seen
     return hist_time, hist_id, seen
 
 
 def save_cursor(topic_dir: Path, last_time: int | None, last_id: str) -> None:
-    """Advance ``topic_dir/group-context.json`` without moving the timestamp cursor backwards."""
+    """Advance ``topic_dir/group-context.json`` without moving the timestamp cursor backwards or mismatching IDs."""
     if not topic_dir.is_dir() or (last_time is None and not last_id):
         return
     path = topic_dir / CURSOR_FILE
 
-    def edit(current: dict) -> dict:
+    def edit(current: dict) -> dict | None:
         prev_time = _millis(current.get("last_group_msg_time"))
-        next_time = last_time
-        if prev_time is not None and (next_time is None or prev_time > next_time):
-            next_time = prev_time
-        next_id = last_id or str(current.get("last_group_msg_id") or "")
+        prev_id = str(current.get("last_group_msg_id") or "")
+        if prev_time is not None:
+            if last_time is None or last_time < prev_time:
+                return None
+            if last_time == prev_time and (not last_id or last_id == prev_id):
+                return None
+        next_time = last_time if last_time is not None else prev_time
+        next_id = last_id or prev_id
         return {"last_group_msg_time": next_time, "last_group_msg_id": next_id}
 
     try:
@@ -187,25 +190,41 @@ def _line(item, access, chat_id, skip, at, *, after_time=None, after_id=""):
     return f"- {who}：{_cut(text)}"
 
 
+def _normalize_chronological(items) -> list[dict]:
+    indexed = list(enumerate(items))
+    if all(_millis(item.get("create_time")) is not None for _, item in indexed if isinstance(item, dict)):
+        indexed.sort(key=lambda pair: (_millis(pair[1].get("create_time")) or 0, pair[0]))
+    return [item for _, item in indexed]
+
+
 def _select_lines(items, access, chat_id, skip, at, *, after_time=None, after_id="") -> tuple[list[str], int, int | None, int]:
-    window = list(items)
-    if after_id and after_time is None:
+    window = _normalize_chronological(items)
+    after_pos = -1
+    if after_id:
         for idx, entry in enumerate(window):
             if str(entry.get("message_id") or "") == after_id:
-                window = window[idx + 1:]
+                after_pos = idx
                 break
+        if after_time is None and after_pos >= 0:
+            window = window[after_pos + 1:]
+            after_pos = -1
     kept: list[str] = []
     used = 0
     newest_time: int | None = None
     omitted = 0
-    for item in reversed(window):  # Newest first: past the limits the oldest go.
+    full = False
+    for idx in range(len(window) - 1, -1, -1):  # Newest first: past the limits the oldest go.
+        item = window[idx]
+        when = _millis(item.get("create_time"))
+        if after_time is not None and when is None and (after_pos < 0 or idx <= after_pos):
+            continue
         line = _line(item, access, chat_id, skip, at, after_time=after_time, after_id=after_id)
         if line is None:
             continue
-        if kept and (len(kept) >= MAX_MESSAGES or used + len(line) > TOTAL):
+        if full or (kept and (len(kept) >= MAX_MESSAGES or used + len(line) > TOTAL)):
+            full = True
             omitted += 1
-            break
-        when = _millis(item.get("create_time"))
+            continue
         if when is not None and (newest_time is None or when > newest_time):
             newest_time = when
         kept.append(line)
@@ -213,8 +232,10 @@ def _select_lines(items, access, chat_id, skip, at, *, after_time=None, after_id
     return list(reversed(kept)), used, newest_time, omitted
 
 
-def _fetch_container(where: tuple[str, str], profile, log) -> list[dict] | None:
-    items, why = message_read.list_container_messages(*where, profile, PAGE, TIMEOUT)
+def _fetch_container(where: tuple[str, str], profile, log, *, max_pages: int = 1) -> list[dict] | None:
+    items, why = message_read.list_container_messages(
+        *where, profile, PAGE, TIMEOUT, observe_group_msg=True, max_pages=max_pages,
+    )
     if why == message_read.DENIED:
         remember_denied(profile)
         log(f"group context off for {DENIED_FOR // 60} min: the app cannot read the group's {where[0]} as the bot "
@@ -255,7 +276,7 @@ def _preview(event, *, state_dir: Path | None, profile, access, topic_id: str, l
                 return []
             after_time, after_id, seen = read_cursor(topic_dir)
     where = ("thread", thread_id) if thread_id else ("chat", chat_id)
-    items = _fetch_container(where, profile, log)
+    items = _fetch_container(where, profile, log, max_pages=2 if thread_id else 1)
     if items is None:
         return []
     skip = {message_id, parent, after_id, *seen} - {""}
@@ -294,7 +315,6 @@ def _block(event, ctx, access, log) -> str:
         return ""  # It quotes: the quoted message is in the prompt already.
     profile = getattr(ctx, "profile", None)
     if denied(profile):
-        save_cursor(topic_dir, at, message_id)
         return ""
     after_time: int | None = None
     after_id = ""
@@ -302,9 +322,8 @@ def _block(event, ctx, access, log) -> str:
     if has_history:
         after_time, after_id, seen = read_cursor(topic_dir)
     where = ("thread", thread_id) if thread_id else ("chat", chat_id)
-    items = _fetch_container(where, profile, log)
+    items = _fetch_container(where, profile, log, max_pages=2 if thread_id else 1)
     if items is None:
-        save_cursor(topic_dir, at, message_id)
         return ""
     skip = {message_id, parent, after_id, *seen} - {""}
     kept, used, newest_time, omitted = _select_lines(items, access, chat_id, skip, at, after_time=after_time, after_id=after_id)
