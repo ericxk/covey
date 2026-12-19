@@ -721,11 +721,29 @@ export const PluginAuthDialog: React.FC<{
     body = (
       <div className="plg-device-box" data-testid="auth-external-verify-step">
         <p className="plg-auth-desc">{challenge.external_hint || challenge.message || '请在个人设备上完成安全校验后点下方按钮继续'}</p>
+        {countdown}
         {verifyHref ? (
-          <a href={verifyHref} target="_blank" rel="noopener noreferrer" className="btn">
-            <span>打开校验页面</span>
-            <ExternalLink aria-hidden="true" />
-          </a>
+          <div className="plg-qr-actions">
+            <a
+              href={verifyHref}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn sm pri"
+              data-testid="auth-external-open"
+            >
+              <ExternalLink aria-hidden="true" />
+              <span>打开校验页面</span>
+            </a>
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="auth-external-copy"
+              onClick={() => copyText(verifyHref, '已复制授权链接')}
+            >
+              <Copy aria-hidden="true" />
+              <span>复制链接</span>
+            </button>
+          </div>
         ) : null}
         {view?.checkNote ? (
           <p className="plg-auth-hint" role="status" data-testid="auth-check-note">{view.checkNote}</p>
