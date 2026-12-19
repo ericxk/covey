@@ -1550,7 +1550,7 @@ def auto_row(label, title, pick, tone, state, **fields):
 
 def autonomy_recap_cards():
     """托管小结 (cards/autonomy_recap.py): what went on by itself in a stretch of 托管, the topics stopped in it, the cards that
-    wait for the owner, 去账本核对 to the page's 托管."""
+    wait for the owner, 看托管记录 to the page's 托管."""
     from covey.cards.autonomy_recap import recap_card
 
     rows = [auto_row("T41", "导出报表", "CSV（推荐）", "running", "在做", level="trust", span="临时窗「开会 2 小时」"),

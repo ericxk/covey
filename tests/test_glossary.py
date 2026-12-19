@@ -203,28 +203,25 @@ DOC_JARGON = re.compile(r"兜底|(?<!出)现网|回包|撞上(?!限)|门禁|在�
 # The old names docs/glossary.md retired (名词 · 不再用) that the docs had used for its words: 数据约定, 记录, 公共模块, 能力槽,
 # 名额, 执行流程, 收尾检查, 连续几轮没有进展, 已上线待核实, 引用行. The glossary lists them in its rows and is not read for them.
 OLD_NAMES_IN_DOCS = re.compile(r"数据契约|账本|台账|底座|升槽|扩槽|测试槽|调度槽|执行闭环|收尾门禁|连续空转|已上线待验真|承接锚点|交回锚点")
-# A section that records decisions as they were taken (docs/ui.md 拍板记录) is history, like docs/history/: it keeps the
-# words of the day.
-HISTORY_SECTION = re.compile(r"^## .*拍板记录")
 # (path, a piece of the line as it is written, the one word it keeps, why): only that word, where the piece has it, is let
 # through; the same word elsewhere on the line is reported.
 DOC_JARGON_ALLOWED = (
     ("docs/ui.md", "畅享、尽享、赋能、无缝", "赋能", "第 7 节列出不许写的营销词，tests/test_copy.py 按这一行核对"),
     ("docs/reference.md", "状态标签（兜底 / 目录不存在 / 未确认）", "兜底", "工作区管理卡上的状态标签原文"),
     ("docs/projects.md", "现网第几代", "现网", "记忆写入按字面拦的写法（core/memory_gate.py、project_tools 的 SNAPSHOT）"),
-    ("docs/usage.md", "「去账本核对」", "账本", "托管小结卡上按钮的原字（cards/autonomy_recap.py 的 LEDGER）"),
     ("docs/glossary.md", "| 收尾门禁 |", "门禁", "名词表“不再用”一栏列着这个旧名"),
 )
 
 
 def prose(text):
-    """(line, text) of a Markdown file outside fenced code blocks, with inline code taken out."""
+    """(line, text) of a Markdown file outside fenced code blocks, each inline code a space: the words on either side of
+    it stay apart (兜`x`底 is not 兜底)."""
     fenced = False
     for number, line in enumerate(text.splitlines(), 1):
         if FENCE.match(line):
             fenced = not fenced
         elif not fenced:
-            yield number, INLINE_CODE.sub("", line)
+            yield number, INLINE_CODE.sub(" ", line)
 
 
 class PublicDocsTest(unittest.TestCase):
@@ -236,7 +233,7 @@ class PublicDocsTest(unittest.TestCase):
         for clean in ("放到 T42「标题」里做", "数据约定 v17", "12:31 的问题", "第 3 轮", "#1084", "cli_a1-20", "3/5 步",
                       "Python 3.9", "1.0.12", "75%-90%"):
             self.assertEqual(names(clean), [], clean)
-        self.assertEqual(list(prose("a T574\n```\n[2026-10-26T19:31] log\n```\nb `T574` c")), [(1, "a T574"), (5, "b  c")])
+        self.assertEqual(list(prose("a T574\n```\n[2026-10-26T19:31] log\n```\nb `T574` c")), [(1, "a T574"), (5, "b   c")])
 
     def test_no_public_doc_carries_topic_numbers_or_dates_of_how_it_came_about(self):
         found = []
@@ -462,12 +459,7 @@ class OwnerWordTest(unittest.TestCase):
 
 def doc_word_hits(rel, text):
     """(line number, line, what, match) of what ``RepoDocWordsTest`` refuses in one Markdown file of the repository."""
-    history = False
     for number, line in prose(text):
-        if line.startswith("## "):
-            history = bool(HISTORY_SECTION.match(line))
-        if history:
-            continue
         unquoted = QUOTED.sub(lambda quote: " " * len(quote.group()), line)  # same length: a match's place is the line's
         checks = [("a topic number", TOPIC_NUMBER, line), ("defensive filler", DEFENSIVE, unquoted),
                   ("jargon", DOC_JARGON, unquoted)]
@@ -514,8 +506,13 @@ class RepoDocWordsTest(unittest.TestCase):
         for clean in ("根据《周报》", "零点整", "不连外网", "写“兜底”这个词", "放到 T42 里做", "`现网` 是旧字段", "护栏和终态",
                       "收尾检查", "设备体检", "插件的能力槽", "内部信任契约", "dsh 出现网关里的模型", "话题撞上限", "```\n兜底\n```", "女主人", "主人公"):
             self.assertEqual(names(clean), [], clean)
+        # docs/ui.md 拍板记录 is read like any section: a record written later does not bring the words back.
         log = "## 12. 先选样张\n兜底\n## 13. 拍板记录\n### U1\n兜底\n## 14. 别的\n收口"
-        self.assertEqual([number for number, *_ in doc_word_hits("docs/ui.md", log)], [2, 7])
+        self.assertEqual([number for number, *_ in doc_word_hits("docs/ui.md", log)], [2, 5, 7])
+        # Inline code is a space, not nothing: the words on its two sides do not join into one.
+        self.assertEqual(names("这里有兜`x`底"), [])
+        entry = ("docs/x.md", "状态标签（兜底", "兜底", "界面上的标签原文")
+        self.assertEqual(len(doc_findings("docs/x.md", "状态标签（`x`兜底 / 未确认）", (entry,))[0]), 1)
 
     def test_a_listed_line_lets_only_its_own_word_pass(self):
         entry = ("docs/x.md", "状态标签（兜底", "兜底", "界面上的标签原文")
@@ -530,9 +527,9 @@ class RepoDocWordsTest(unittest.TestCase):
         self.assertIn("in '列表里兜底的在前", found[0])
         found, _ = doc_findings("docs/x.md", "状态标签（兜底 / 未确认）兜底", (entry,))
         self.assertEqual(len(found), 1)
-        kept = ("docs/x.md", "「去账本核对」", "账本", "卡上按钮的原字")
-        self.assertEqual(doc_findings("docs/x.md", "旁边有「去账本核对」", (kept,)), ([], {kept}))
-        self.assertEqual(len(doc_findings("docs/x.md", "旁边有「去账本核对」，账本在网页上", (kept,))[0]), 1)
+        kept = ("docs/x.md", "「调用台账」", "台账", "插件自己的叫法")  # An old name passes the same way.
+        self.assertEqual(doc_findings("docs/x.md", "旁边有「调用台账」", (kept,)), ([], {kept}))
+        self.assertEqual(len(doc_findings("docs/x.md", "旁边有「调用台账」，台账在网页上", (kept,))[0]), 1)
 
     def test_the_readmes_of_the_assets_are_read_at_any_depth(self):
         with tempfile.TemporaryDirectory() as folder:

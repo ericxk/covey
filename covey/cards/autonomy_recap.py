@@ -6,7 +6,7 @@ The view: ``since`` and ``until`` (the span, epoch seconds), ``rows`` (the 早�
 ``waiting`` (how many cards asked in the span did not go on and wait for the owner), ``fuses`` ([{label, title, why, url}]:
 the topics whose cap or 信任's hours stopped them) and ``web`` (the web page's 托管 settings, '' without the page). Its title bar says the span and the counts (none that is 0); the topics
 stopped come first, as 等你 rows (orange), then the rows that went on, SHOWN of each and the rest counted (a card holds 200
-nodes at most: cards/elements.py), and its last line what an answer the Bridge gave is not, with 去账本核对 to the page's list
+nodes at most: cards/elements.py), and its last line what an answer the Bridge gave is not, with 看托管记录 to the page's list
 where 停下来 and 改选 are."""
 from __future__ import annotations
 
@@ -18,8 +18,8 @@ from covey.core.text import literal, safe_text
 TITLE = "托管小结"
 ICON = "robot_outlined"
 SHOWN = 5  # Topics stopped, and rows that went on, listed each; the rest counted.
-LEDGER = "去账本核对"  # Its button: the page's 设置 → 托管, the cards that went on lately with 停下来 and 改选.
-NOT_YOURS = "自动推进的不算你同意，也不写进长期决定；要停下来或改选，在账本或原卡上点"
+LEDGER = "看托管记录"  # Its button: the page's 设置 → 托管, the cards that went on lately with 停下来 and 改选.
+NOT_YOURS = "自动推进的不算你同意，也不写进长期决定；要停下来或改选，在托管记录或原卡上点"
 
 
 def span_words(view) -> str:
@@ -87,5 +87,5 @@ def recap_text(view) -> str:
                                                    safe_text(row.get("state") or "", 24)) if part))
     if len(view["rows"]) > SHOWN:
         lines.append(f"另有 {len(view['rows']) - SHOWN} 笔")
-    lines.append(NOT_YOURS + (f"。账本：{view['web']}" if view.get("web") else "。"))
+    lines.append(NOT_YOURS + (f"。托管记录：{view['web']}" if view.get("web") else "。"))
     return "\n".join(lines)

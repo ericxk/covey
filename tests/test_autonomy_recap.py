@@ -618,19 +618,19 @@ class CardTest(unittest.TestCase):
     def test_the_card_says_the_span_the_counts_the_topics_stopped_and_the_rows(self):
         card = json.dumps(recap_card(view()), ensure_ascii=False)
         for words in ("托管小结", "1 自动推进", "2 等你", "**T13**", "**导出报表**", WHY, "https://x/t13", "**T12**", "**改登录页**",
-                      "标准托管 · 临时窗「开会 2 小时」按推荐选了「CSV（推荐）」", NOT_YOURS, "去账本核对",
+                      "标准托管 · 临时窗「开会 2 小时」按推荐选了「CSV（推荐）」", NOT_YOURS, "看托管记录",
                       "https://x/settings/autonomy", "另有 2 张问题卡没自动推进，在等你处理"):
             with self.subTest(words):
                 self.assertIn(words, card)
         text = recap_text(view())
         self.assertTrue(text.startswith("**托管小结**（"), text)
         self.assertIn("T13「导出报表」" + WHY, text)
-        self.assertIn("账本：https://x/settings/autonomy", text)
+        self.assertIn("。托管记录：https://x/settings/autonomy", text)
 
     def test_without_the_page_no_button_and_more_rows_than_shown_are_counted(self):
         many = view(web="", waiting=0, fuses=[], rows=view()["rows"] * (SHOWN + 2))
         card = json.dumps(recap_card(many), ensure_ascii=False)
-        self.assertNotIn("去账本核对", card)
+        self.assertNotIn("看托管记录", card)
         self.assertNotIn("0 等你", card)
         self.assertIn("另有 2 笔", card)
         self.assertIn("没有拦下要你处理的问题卡", card)

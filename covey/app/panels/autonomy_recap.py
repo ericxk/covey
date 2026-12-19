@@ -1,7 +1,7 @@
 """托管小结 at the Bridge (docs/usage.md 托管小结, core/autonomy_recap.py): one thread that every TICK seconds moves the ledger on
 (a stretch of 托管 begun or over, a topic stopped in it) and sends the recap held, once the quiet hours are over, as one compact
 card in the owner's private chat (cards/autonomy_recap.py): what went on by itself in its span, as the 早晚汇总 lists it, how
-many cards asked meanwhile did not and wait for him, the topics stopped, and 去账本核对.
+many cards asked meanwhile did not and wait for him, the topics stopped, and 看托管记录.
 
 - Nothing went on and no topic stopped: nothing is sent (0 笔静默).
 - A recap due in the quiet hours goes when they are over (one due as they end, a night's 托管时段 ending with them, as well:
