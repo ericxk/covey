@@ -3374,6 +3374,7 @@ class WebSync:
             state_dir = getattr(getattr(self, "env", None), "state_dir", None)
             shared = getattr(self, "shared", None)
             q_tokens_to_drop: set[str] = set()
+            topic_name = ("topic", discarded_topic)
             if shared is not None:
                 with shared.lock:
                     p_entry = shared.prints.pop(discarded_topic, None)
@@ -3386,8 +3387,8 @@ class WebSync:
                         for it in hp_entry[2]:
                             if isinstance(it, dict) and it.get("type") == "question" and it.get("key"):
                                 q_tokens_to_drop.add(str(it["key"]))
-                    shared.pushed_topics.discard(discarded_topic)
-                    shared.pass_seen.discard(discarded_topic)
+                    shared.pushed_topics.discard(topic_name)
+                    shared.pass_seen.discard(topic_name)
                     shared.dirty.discard(discarded_topic)
                     shared.settled_turns.pop(discarded_topic, None)
                     shared.history.pop(discarded_topic, None)
@@ -3395,11 +3396,11 @@ class WebSync:
                     shared.later.pop(discarded_topic, None)
                     shared.record_stats_cache.pop(discarded_topic, None)
                     shared.job_seqs.pop(discarded_topic, None)
+            sent_ver_at = getattr(self, "sent_ver_at", None)
+            candidate_questions: list[str] = []
             with self.backlog_lock:
-                topic_name = ("topic", discarded_topic)
                 self.topic_items.pop(discarded_topic, None)
                 self.sent.pop(topic_name, None)
-                sent_ver_at = getattr(self, "sent_ver_at", None)
                 whose_ver = getattr(self, "whose_ver", None)
                 whose_ver_at = getattr(self, "whose_ver_at", None)
                 if delete_ver:
@@ -3425,26 +3426,37 @@ class WebSync:
                         self.backlog.pop(name, None)
                 for name in list(self.sent):
                     kind_name, item_key = name
-                    drop = False
                     if kind_name == "turn" and item_key.split(":", 1)[0] == discarded_topic:
-                        drop = True
-                    elif kind_name == "question":
-                        if item_key in q_tokens_to_drop:
-                            drop = True
-                        elif state_dir:
-                            q_doc = read_object(Path(state_dir) / "questions" / f"{item_key}.json")
-                            q_tid = str(q_doc.get("topic_id") or "")
-                            if not q_doc or q_tid == discarded_topic:
-                                drop = True
-                        else:
-                            # No state_dir attached (minimal test harness): dropping question dedup cache is safe.
-                            drop = True
-                    if drop:
                         self.sent.pop(name, None)
                         self.sent_ver.pop(name, None)
                         if isinstance(sent_ver_at, dict):
                             sent_ver_at.pop(name, None)
+                    elif kind_name == "question":
+                        if item_key in q_tokens_to_drop or not state_dir:
+                            self.sent.pop(name, None)
+                            self.sent_ver.pop(name, None)
+                            if isinstance(sent_ver_at, dict):
+                                sent_ver_at.pop(name, None)
+                        else:
+                            candidate_questions.append(item_key)
                 self.sent_changed = True
+            # Inspect remaining question files outside backlog_lock so disk I/O never stalls concurrent push paths.
+            if state_dir and candidate_questions:
+                q_root = Path(state_dir) / "questions"
+                extra_drop_questions = [
+                    item_key for item_key in candidate_questions
+                    if not (q_doc := read_object(q_root / f"{item_key}.json"))
+                    or str(q_doc.get("topic_id") or "") == discarded_topic
+                ]
+                if extra_drop_questions:
+                    with self.backlog_lock:
+                        for item_key in extra_drop_questions:
+                            name = ("question", item_key)
+                            self.sent.pop(name, None)
+                            self.sent_ver.pop(name, None)
+                            if isinstance(sent_ver_at, dict):
+                                sent_ver_at.pop(name, None)
+                        self.sent_changed = True
         except WebError as exc:
             self.runtime.log(
                 f"branch discard delete push deferred topic={discarded_topic[:12]}: {self.why(exc) or type(exc).__name__}"

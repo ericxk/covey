@@ -149,23 +149,31 @@ const NewTopicPage: React.FC = () => {
   const pickTarget = (nextKey: string): void => {
     setUserEditedTarget(true);
     setPicked(nextKey);
-    internalNavRef.current = true;
     const next = new URLSearchParams(loc.search);
     if (nextKey) next.set('project', nextKey);
     else next.delete('project');
     const qs: string = next.toString();
-    void nav(qs ? `/new?${qs}` : '/new', { replace: true, state: loc.state });
+    const nextSearch: string = qs ? `?${qs}` : '';
+    const curSearch: string = loc.search ? `?${new URLSearchParams(loc.search).toString()}` : '';
+    if (nextSearch !== curSearch) {
+      internalNavRef.current = true;
+      void nav(qs ? `/new?${qs}` : '/new', { replace: true, state: loc.state });
+    }
   };
 
   const clearBranchOrigin = (): void => {
     if (parsed.fromTopic) clearBranchDraft(parsed.fromTopic, parsed.fromSeq);
-    internalNavRef.current = true;
     const next = new URLSearchParams(loc.search);
     next.delete('from');
     next.delete('seq');
     next.delete('excerpt');
     const qs: string = next.toString();
-    void nav(qs ? `/new?${qs}` : '/new', { replace: true });
+    const nextSearch: string = qs ? `?${qs}` : '';
+    const curSearch: string = loc.search ? `?${new URLSearchParams(loc.search).toString()}` : '';
+    if (nextSearch !== curSearch) {
+      internalNavRef.current = true;
+      void nav(qs ? `/new?${qs}` : '/new', { replace: true });
+    }
   };
 
   const fallbackNote: string = picked && !supportsProject && !selectedContainer

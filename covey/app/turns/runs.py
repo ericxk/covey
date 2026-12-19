@@ -579,7 +579,9 @@ class Runs:
         branch_ids = () if ctx.options.get(TOOL_LIMIT) == CONSULT else tuple(getattr(job, "pending_branch_ids", ()) or ())
         attachments = self._image_attachments(ctx, job.prompt_text or job.user_text, branch_ids=branch_ids)
         if ctx.device:
-            prompt, attachments, live.ctx = self._stage_attachments(ctx, job, prompt, attachments)
+            prompt, attachments, live.ctx = self._stage_attachments(
+                ctx, job, prompt, attachments, branch_ids=branch_ids,
+            )
         prompt, attachments = self._fit_images(live.ctx, job, caps, prompt, attachments)
         return prompt, rules, system, attachments
 
@@ -645,12 +647,22 @@ class Runs:
         config["mcpServers"] = plugin_inject.ordered_mcp_servers(servers, meta if isinstance(meta, dict) else {})
         return dataclasses.replace(ctx, options={**ctx.options, "mcp_config": config})
 
-    def _stage_attachments(self, ctx: BridgeContext, job: ReplyJob, prompt: str, attachments):
+    def _stage_attachments(self, ctx: BridgeContext, job: ReplyJob, prompt: str, attachments,
+                           branch_ids: tuple[str, ...] | list[str] | None = None):
         """(prompt, attachments, context) of a device turn with the files this turn's own message names put on the device
         (app/nodes/device_files.py): the prompt names the copies, any leftover hub incoming_media path is swept, an image
         gains its ``device_path``, and the directory they are in is the context's ``device_incoming`` (Codex's workspace
         reader may read it). Files left out are one line on the task card and in the log."""
-        staged = device_files.stage(ctx, job, prompt, attachments, source_text=job.prompt_text or job.user_text)
+        from covey.core import branch_context
+
+        source_text = job.prompt_text or job.user_text
+        state_dir = getattr(ctx, "state_dir", None)
+        topic_id = getattr(ctx, "topic_id", "")
+        if state_dir and topic_id:
+            extra_att = branch_context.pending_attachments_note(state_dir, topic_id, branch_ids)
+            if extra_att:
+                source_text = f"{source_text}\n\n{extra_att}" if source_text else extra_att
+        staged = device_files.stage(ctx, job, prompt, attachments, source_text=source_text)
         if staged.put or staged.skipped:
             self.runtime.log(f"device attachments job=#{job.job_id} device={ctx.device} put={len(staged.put)} "
                              f"skipped={len(staged.skipped)} bytes={sum(size for _, size, _ in staged.put)}")

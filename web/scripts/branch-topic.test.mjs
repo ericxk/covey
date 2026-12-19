@@ -527,7 +527,7 @@ test('T2931 二轮复审三轮补修守卫：单轮带回权限、满 12 签舍�
   assert.match(convSrc, /\(!canDo\(webOps, 'branch_merge'\) && canDo\(webOps, 'say'\) && topicAllows\(topic, 'say'\)\)/u);
 
   const modalSrc = readFileSync(new URL('../client/src/cv/ForwardLeadModal.tsx', import.meta.url), 'utf8');
-  assert.match(modalSrc, /const sourceBlocked: boolean = Boolean\(/u);
+  assert.match(modalSrc, /const sourceBlocked: boolean = Boolean\(\s*sourceTopicKey\s*&& \(!sourceTopic \|\|/u);
   assert.match(modalSrc, /const legacySayFallback: boolean = Boolean\(\s*!sourceBlocked && !canDo\(settingsOps, 'branch_merge'\) && canDo\(settingsOps, 'say'\) && topicAllows\(sourceTopic, 'say'\)/u);
   assert.match(modalSrc, /const canSubmitBringBack: boolean = supportsMerge \|\| legacySayFallback;/u);
   // R2-P1-7 & R2-P2-1 & R2-P2-3: 晚到自动提炼跳过 + 手动编辑保护覆盖 auto/manual + 附带图片提示
@@ -536,11 +536,11 @@ test('T2931 二轮复审三轮补修守卫：单轮带回权限、满 12 签舍�
   assert.doesNotMatch(modalSrc, /if \(source === 'auto' && manualEditDuringDistillRef\.current\)/u);
   assert.match(modalSrc, /将自动附带 \$\{imgCount\} 张历史图片/u);
 
-  // R2-P1-7 & R2-P2-5: TopicPage 旧版回退带 canDo(webOps, 'say')，NewTopic KeepAlive 复用重置，splitLayout recordHistory:false
+  // R2-P1-7 & R2-P2-5 & R3-P2-2: TopicPage 旧版回退带 canDo(webOps, 'say')，NewTopic 仅 URL 变更时置 internalNavRef，splitLayout recordHistory:false
   const topicPageSrc = readFileSync(new URL('../client/src/cv/TopicPage.tsx', import.meta.url), 'utf8');
   assert.match(topicPageSrc, /!canDo\(webOps, 'branch_merge'\) && canDo\(webOps, 'say'\) && topicAllows\(t, 'say'\)/u);
   const newTopicSrc = readFileSync(new URL('../client/src/cv/NewTopic.tsx', import.meta.url), 'utf8');
-  assert.match(newTopicSrc, /internalNavRef/u);
+  assert.match(newTopicSrc, /if \(nextSearch !== curSearch\) \{\s*internalNavRef\.current = true;/u);
   const splitSrc = readFileSync(new URL('../client/src/cv/splitLayout.ts', import.meta.url), 'utf8');
   assert.match(splitSrc, /opts\?: \{ force\?: boolean; recordHistory\?: boolean \}/u);
   assert.match(splitSrc, /opts\?\.recordHistory === false \? commit\(next\) : commitClose\(next\)/u);

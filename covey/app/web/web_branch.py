@@ -46,8 +46,7 @@ _URL_SECRET_QUERY_RE = re.compile(
 )
 _UNIX_ABS_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])/(?:mnt|home|Users|etc|usr|var|tmp|opt|srv|private|data|workspace|root)"
-    r"(?:/[^\s~:,，。；;：:)\]）】\"'<>`]+(?=/))*"
-    r"/[^\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+"
+    r"(?:/[^/\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+)+"
 )
 _TILDE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.-])~(?:/[^\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+)+")
 _WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.-])[A-Za-z]:[/\\](?:[^\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+)")
@@ -62,6 +61,10 @@ _AUTH_HEADER_RE = re.compile(
 _BEARER_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])(Bearer|Basic|Digest)(\s+)[A-Za-z0-9._~+/=-]{8,}"
 )
+_QUOTED_COOKIE_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])((?:[\"'])?(?:set-)?cookie(?:[\"'])?\s*[=:]\s*)"
+    r"([\"'])([A-Za-z0-9_.-]+=[^\"'\n]+)\2"
+)
 _COOKIE_HEADER_RE = re.compile(
     r"(?i)(?<![A-Za-z0-9_-])((?:set-)?cookie)(\s*[=:]\s*)"
     r"(?:[A-Za-z0-9_.-]+=[^;\s,\"'}\]]+(?:\s*;\s*[A-Za-z0-9_.-]+(?:=[^;\s,\"'}\]]+)?)*)"
@@ -72,11 +75,11 @@ _SECRET_KEY_NAME = (
 )
 _QUOTED_PAIR_RE = re.compile(
     rf"(?i)(?<![A-Za-z0-9_.-])((?:[\"'])?[A-Za-z0-9_.-]*{_SECRET_KEY_NAME}(?:[\"'])?\s*[=:]\s*)"
-    r"([\"'])([A-Za-z0-9._~+/=!@#$%^&*-]{6,})\2"
+    r"([\"'])([A-Za-z0-9._~+/=!@#$%^&*:-]{6,})\2"
 )
 _PLAIN_PAIR_RE = re.compile(
     rf"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*{_SECRET_KEY_NAME}\s*[=:]\s*)"
-    r"(?![\"'])([A-Za-z0-9._~+/=!@#$%^&*-]{6,})"
+    r"(?![\"'])([A-Za-z0-9._~+/=!@#$%^&*:-]{6,})"
 )
 _EXTRA_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:"
@@ -116,10 +119,12 @@ def _shorten_path_str(raw: str) -> str:
     parts = [p for p in cleaned.split("/") if p and not p.endswith(":")]
     if not parts:
         return "文件"
-    # Strip /home/<user> and /Users/<user> prefixes so local usernames never leak.
-    if parts[0].lower() in {"home", "users"} and len(parts) >= 3:
+    # Strip /home/<user> and /Users/<user> prefixes so local usernames never leak (two-segment home dir becomes "~").
+    if parts[0].lower() in {"home", "users"}:
+        if len(parts) <= 2:
+            return "~"
         parts = parts[2:]
-    elif len(parts) == 2 and parts[0].lower() in {"~", "etc", "root", "home", "users", "mnt", "var", "tmp", "private"}:
+    elif len(parts) == 2 and parts[0].lower() in {"~", "etc", "root", "mnt", "var", "tmp", "private"}:
         return parts[-1]
     return "/".join(parts[-2:]) if len(parts) >= 2 else parts[-1]
 
@@ -156,6 +161,7 @@ def _desensitize(text: str, state_dir: Path | None = None) -> str:
     work = _URL_SECRET_QUERY_RE.sub(r"\1[已隐藏]", work)
     work = _AUTH_HEADER_RE.sub(r"\1\2[已隐藏]", work)
     work = _BEARER_RE.sub(r"\1\2[已隐藏]", work)
+    work = _QUOTED_COOKIE_RE.sub(r"\1\2[已隐藏]\2", work)
     work = _COOKIE_HEADER_RE.sub(r"\1\2[已隐藏]", work)
     work = _QUOTED_PAIR_RE.sub(r"\1\2[已隐藏]\2", work)
     work = _PLAIN_PAIR_RE.sub(r"\1[已隐藏]", work)

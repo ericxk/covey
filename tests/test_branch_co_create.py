@@ -728,10 +728,16 @@ class BranchCoCreateTests(LaunchCase):
         write_json(qdir / "q-tid-1.json", {
             "token": "q-tid-1", "topic_id": tid, "chat_id": CHAT, "status": "cancelled",
         })
+        write_json(qdir / "q-tid-disk.json", {
+            "token": "q-tid-disk", "topic_id": tid, "chat_id": CHAT, "status": "cancelled",
+        })
+        write_json(qdir / "q-other-keep.json", {
+            "token": "q-other-keep", "topic_id": "other", "chat_id": CHAT, "status": "pending",
+        })
         pushed: list[dict] = []
         shared = web_collect.Shared()
-        shared.pushed_topics.add(tid)
-        shared.pass_seen.add(tid)
+        shared.pushed_topics.add(("topic", tid))
+        shared.pass_seen.add(("topic", tid))
         shared.dirty.add(tid)
         shared.prints[tid] = ("sig", [(("turn", f"{tid}:1"), "r2"), (("question", "q-tid-1"), "r4")])
         shared.hot_prints[tid] = ("sig2", 0.0, [{"type": "question", "key": "q-tid-1"}])
@@ -743,15 +749,18 @@ class BranchCoCreateTests(LaunchCase):
         shared.job_seqs[tid] = {1: 1}
 
         clock = sync_mod.PersistentVerClock(lambda: 5)
+        lock = threading.Lock()
         pusher = SimpleNamespace(
             env=self.env,
             shared=shared,
-            backlog_lock=threading.Lock(),
+            backlog_lock=lock,
             sent={
                 ("topic", tid): "r1",
                 ("turn", f"{tid}:1"): "r2",
                 ("turn", f"{tid}:2"): "r3",
                 ("question", "q-tid-1"): "r4",
+                ("question", "q-tid-disk"): "r5",
+                ("question", "q-other-keep"): "r6",
                 ("topic", "other"): "r9",
             },
             sent_ver={
@@ -759,6 +768,8 @@ class BranchCoCreateTests(LaunchCase):
                 ("turn", f"{tid}:1"): 2,
                 ("turn", f"{tid}:2"): 3,
                 ("question", "q-tid-1"): 4,
+                ("question", "q-tid-disk"): 5,
+                ("question", "q-other-keep"): 6,
                 ("topic", "other"): 9,
             },
             sent_ver_at={},
@@ -779,7 +790,16 @@ class BranchCoCreateTests(LaunchCase):
             runtime=SimpleNamespace(log=lambda _: None),
             why=lambda exc: str(exc),
         )
-        sync_mod.WebSync._purge_discarded_topic(pusher, tid)
+        lock_held_during_read: list[bool] = []
+        orig_read_object = sync_mod.read_object
+
+        def _spy_read_object(path, *a, **kw):
+            if Path(path).parent == qdir:
+                lock_held_during_read.append(lock.locked())
+            return orig_read_object(path, *a, **kw)
+
+        with mock.patch.object(sync_mod, "read_object", side_effect=_spy_read_object):
+            sync_mod.WebSync._purge_discarded_topic(pusher, tid)
         self.assertEqual(len(pushed), 1)
         deleted = pushed[0]["deleted"]
         self.assertEqual(len(deleted), 1)
@@ -792,11 +812,15 @@ class BranchCoCreateTests(LaunchCase):
         self.assertNotIn(("turn", f"{tid}:1"), pusher.sent)
         self.assertNotIn(("turn", f"{tid}:2"), pusher.sent)
         self.assertNotIn(("question", "q-tid-1"), pusher.sent)
+        self.assertNotIn(("question", "q-tid-disk"), pusher.sent)
+        self.assertIn(("question", "q-other-keep"), pusher.sent)
         self.assertIn(("topic", "other"), pusher.sent)
+        self.assertTrue(lock_held_during_read)
+        self.assertFalse(any(lock_held_during_read), "disk reads for questions must run outside backlog_lock")
         self.assertNotIn(tid, pusher.topic_items)
         self.assertEqual(list(pusher.backlog.keys()), [("topic", "other")])
-        self.assertNotIn(tid, shared.pushed_topics)
-        self.assertNotIn(tid, shared.pass_seen)
+        self.assertNotIn(("topic", tid), shared.pushed_topics)
+        self.assertNotIn(("topic", tid), shared.pass_seen)
         self.assertNotIn(tid, shared.dirty)
         self.assertNotIn(tid, shared.prints)
         self.assertNotIn(tid, shared.hot_prints)
@@ -1070,6 +1094,25 @@ class BranchCoCreateTests(LaunchCase):
         prose = "token: 消耗约 500 个，cookie: 过期导致重试失败"
         self.assertEqual(web_branch._desensitize(prose), prose)
 
+        # R3-P1-4: never swallow Chinese across two Unix paths; two-segment /home/<user> and /Users/<user> hide username as "~".
+        two_paths = web_branch._desensitize("在/home/" + "samplea/工作/secret.txt和/home/" + "sampleb/app.py之间")
+        self.assertEqual(two_paths, "在~/工作/secret.txt和app.py之间")
+        two_seg = web_branch._desensitize("home is /home/" + "samplea and /Users/" + "sampleb")
+        self.assertEqual(two_seg, "home is ~ and ~")
+
+        # R3-P2-1: secrets containing ":" and JSON quoted Cookie values are redacted while preserving JSON braces.
+        fake_colon_pw = "abc:" + "123456"
+        fake_plain_pw = "user:" + "pass123456"
+        fake_cookie_val = "sid=" + "abc123456; csrf=xyz987"
+        colon_json = web_branch._desensitize(f'{{"password": "{fake_colon_pw}"}}')
+        self.assertNotIn(fake_colon_pw, colon_json)
+        self.assertTrue(colon_json.endswith("}"))
+        colon_plain = web_branch._desensitize(f"password={fake_plain_pw}")
+        self.assertNotIn(fake_plain_pw, colon_plain)
+        cookie_json = web_branch._desensitize(f'{{"Cookie": "{fake_cookie_val}"}}')
+        self.assertNotIn("abc123456", cookie_json)
+        self.assertTrue(cookie_json.endswith("}"))
+
     def test_r2_p1_2_next_turn_reuse_images_reaches_runs_image_attachments(self):
         from covey.app.turns import runs as turns_runs
 
@@ -1109,6 +1152,35 @@ class BranchCoCreateTests(LaunchCase):
         # Scoped by bound branch_ids (and empty for CONSULT turns)
         self.assertEqual(len(turns_runs.Runs._image_attachments(origin_ctx, "继续", branch_ids=tuple(ids))), 1)
         self.assertEqual(turns_runs.Runs._image_attachments(origin_ctx, "咨询", branch_ids=()), [])
+
+        # R3-P1-3: remote device turns also pass pending_attachments_note into device_files.stage source_text.
+        seen_sources: list[str] = []
+
+        def _fake_stage(ctx_arg, job_arg, prompt_arg, atts_arg, *, source_text=None):
+            seen_sources.append(str(source_text or ""))
+            return SimpleNamespace(
+                prompt=prompt_arg,
+                attachments=[{**a, "device_path": "/remote/incoming/img.png"} for a in atts_arg],
+                put=[("img.png", 40, "/remote/incoming/img.png")],
+                skipped=[],
+                directory="/remote/incoming",
+                card_line=lambda dev: "",
+            )
+
+        import dataclasses
+
+        dev_ctx = dataclasses.replace(origin_ctx, device="mac-dev")
+        dev_job = BridgeReplyJob(
+            job_id=971, chat_id=CHAT, message_id="om_orig_dev", user_text="继续改登录表单",
+            prompt_text="继续改登录表单", timeout=60, topic_id=self.src_id,
+        )
+        with mock.patch("covey.app.turns.runs.device_files.stage", side_effect=_fake_stage):
+            _, staged_atts, _ = app.runs._stage_attachments(dev_ctx, dev_job, "继续改登录表单", atts, branch_ids=tuple(ids))
+            app.runs._stage_attachments(dev_ctx, dev_job, "咨询", [], branch_ids=())
+        self.assertEqual(len(seen_sources), 2)
+        self.assertIn(f"web-reuse-{img_id[:16]}", seen_sources[0])
+        self.assertNotIn(f"web-reuse-{img_id[:16]}", seen_sources[1])
+        self.assertEqual(staged_atts[0].get("device_path"), "/remote/incoming/img.png")
 
     def test_r2_p1_3_to_p2_4_guard_rails_and_cache_invalidation(self):
         from covey.app.project import project_members

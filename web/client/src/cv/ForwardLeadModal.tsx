@@ -194,8 +194,8 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
     [snap?.topics, sourceTopicKey],
   );
   const sourceBlocked: boolean = Boolean(
-    sourceTopic
-    && (sourceTopic.branch?.state === 'discarded' || sourceTopic.caps?.readonly_reason || sourceTopic.kind !== 'topic'),
+    sourceTopicKey
+    && (!sourceTopic || sourceTopic.branch?.state === 'discarded' || sourceTopic.caps?.readonly_reason || sourceTopic.kind !== 'topic'),
   );
   const supportsDistill: boolean = Boolean(
     sourceTopicKey && !sourceBlocked && canDo(settingsOps, 'branch_distill') && topicAllows(sourceTopic, 'branch_distill'),
