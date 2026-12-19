@@ -154,7 +154,8 @@ DENIED, FAILED, SCOPE_DENIED = "denied", "failed", "scope_denied"
 # only with him in it). An identity Feishu refused is not tried again for DENIED_FOR seconds.
 IDENTITIES = ("bot", "user")
 DENIED_FOR = 3600
-_denied_as: dict[tuple[str, str], float] = {}  # (profile, identity) -> when it may be tried again.
+_denied_as: dict[tuple[str, str], float] = {}  # (profile, identity) -> global scope denial expiry (99991672/99991663).
+_denied_container: dict[tuple[str, str, str], float] = {}  # (profile, identity, container_id) -> per-chat 230027 expiry.
 _group_msg_observed: dict[str, tuple[bool, float]] = {}  # profile -> (capable, expires_at) from group container reads only.
 _denied_lock = threading.Lock()
 
@@ -172,6 +173,7 @@ def scope_denied_by(text: str) -> bool:
 def forget_denied() -> None:
     with _denied_lock:
         _denied_as.clear()
+        _denied_container.clear()
         _group_msg_observed.clear()
 
 
@@ -193,22 +195,30 @@ def list_container_messages(container_type: str, container_id: str, profile: str
     them, or ([], FAILED) when they cannot be read. ``container_type``: ``thread`` or ``chat``."""
     why = DENIED
     pages = max(1, int(max_pages))
+    prof = str(profile or "")
+    cid = str(container_id or "")
     for identity in IDENTITIES:
-        key = (str(profile or ""), identity)
+        key = (prof, identity)
+        ckey = (prof, identity, cid)
+        now = time.time()
         with _denied_lock:
-            if time.time() < _denied_as.get(key, 0):
+            if now < _denied_as.get(key, 0) or now < _denied_container.get(ckey, 0):
                 continue
         items, why = _list_as(identity, container_type, container_id, profile, page_size, timeout, pages)
         if why not in (DENIED, SCOPE_DENIED):
             if observe_group_msg and identity == "bot" and why == "":
                 with _denied_lock:
-                    _group_msg_observed[str(profile or "")] = (True, time.time() + DENIED_FOR)
+                    _group_msg_observed[prof] = (True, time.time() + DENIED_FOR)
             return items, why
+        expiry = time.time() + DENIED_FOR
         with _denied_lock:
-            _denied_as[key] = time.time() + DENIED_FOR
-            if observe_group_msg and identity == "bot" and why == SCOPE_DENIED:
-                _group_msg_observed[str(profile or "")] = (False, time.time() + DENIED_FOR)
-        _log.info("message list denied as %s; not asked as it again for %ss", identity, DENIED_FOR)
+            if why == SCOPE_DENIED:
+                _denied_as[key] = expiry
+                if observe_group_msg and identity == "bot":
+                    _group_msg_observed[prof] = (False, expiry)
+            else:
+                _denied_container[ckey] = expiry
+        _log.info("message list denied as %s (%s); not asked again for %ss", identity, why, DENIED_FOR)
     return [], DENIED
 
 

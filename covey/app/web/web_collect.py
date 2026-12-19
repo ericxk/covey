@@ -2438,6 +2438,8 @@ class Collector:
             return []  # A topic with no task has nothing the page shows (and a name the page made up is not looked up).
         if not (butler or project) and not traits_at(state, topic, chat).live:
             return []  # A lead its project no longer has (core/butler.py LEAD_SEALED): kept, shown nowhere, no item of a topic's.
+        if not (butler or project) and records and all(r.get("quiet_skip") is True for r in records):
+            return []  # A brand-new pure-@ topic whose only turn settled in quiet_skip stays hidden on the page.
         asking = sorted(directory_store(state / "questions").query(chat_id=chat, topic_id=topic, readonly=True),
                         key=lambda pair: pair[1].get("created_at") or 0)
         questions = [row for _, row in asking]
@@ -3724,8 +3726,15 @@ class Collector:
         seen_mids, seen_jobs = set(), set()
         seen_owner = False
         prev_was_user = False
+        quiet_mids = {
+            str(rec.get("message_id") or "")
+            for rec in records
+            if isinstance(rec, dict) and rec.get("quiet_skip") is True and rec.get("message_id")
+        }
         for row, job, asked in web_pairing.order_queued_users(web_pairing.pair(rows, records, questions)):
-            if row.get("quiet_skip") is True or (isinstance(job, dict) and job.get("quiet_skip") is True):
+            if (row.get("quiet_skip") is True
+                    or (isinstance(job, dict) and job.get("quiet_skip") is True)
+                    or (row.get("role") == "user" and str(row.get("message_id") or "") in quiet_mids)):
                 continue
             at = epoch_seconds(row.get("time")) or 0
             owner = row.get("role") == "user"

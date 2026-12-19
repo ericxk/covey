@@ -239,12 +239,16 @@ def _prune_rate_state(data: dict[str, Any], ts: float, retain_seconds: float) ->
             continue
         updated = float(entry.get("updated_at", 0) or 0)
         cooldown = float(entry.get("cooldown_until", 0) or 0)
-        if max(updated, cooldown) >= ts - retain_seconds:
-            threads_out[str(key)] = {
+        reset_at = float(entry.get("reset_at", 0) or 0)
+        if max(updated, cooldown, reset_at) >= ts - retain_seconds:
+            saved_entry: dict[str, Any] = {
                 "streak": max(0, int(entry.get("streak", 0) or 0)),
                 "cooldown_until": cooldown,
                 "updated_at": updated,
             }
+            if reset_at > 0:
+                saved_entry["reset_at"] = reset_at
+            threads_out[str(key)] = saved_entry
     claims_in = data.get("claims") if isinstance(data.get("claims"), list) else []
     claims_out: list[dict[str, Any]] = []
     for item in claims_in:
@@ -318,11 +322,15 @@ def claim_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: str 
             prev_streak = int(prev.get("streak", 0) or 0)
             prev_updated = float(prev.get("updated_at", 0) or 0)
             prev_cooldown = float(prev.get("cooldown_until", 0) or 0)
+            prev_reset = float(prev.get("reset_at", 0) or 0)
             if prev_updated > 0 and ts - prev_updated >= THREAD_COOLDOWN_SECONDS:
                 prev_streak = 0
             streak = 1 if (prev_streak >= THREAD_CONSECUTIVE_LIMIT and prev_cooldown <= ts) else prev_streak + 1
             cooldown_until = round(ts + THREAD_COOLDOWN_SECONDS, 3) if streak >= THREAD_CONSECUTIVE_LIMIT else 0.0
-            clean["threads"][thread_key] = {"streak": streak, "cooldown_until": cooldown_until, "updated_at": stamp}
+            next_entry: dict[str, Any] = {"streak": streak, "cooldown_until": cooldown_until, "updated_at": stamp}
+            if prev_reset > 0:
+                next_entry["reset_at"] = prev_reset
+            clean["threads"][thread_key] = next_entry
         return clean
 
     try:
@@ -369,6 +377,7 @@ def release_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: st
                     match_idx = idx
                     break
         target_thread = thread_key
+        matched_at: float | None = None
         stamps = clean["groups"].get(chat_key)
         if match_idx >= 0:
             matched = claims.pop(match_idx)
@@ -376,8 +385,9 @@ def release_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: st
                 clean.pop("claims", None)
             if not target_thread:
                 target_thread = str(matched.get("thread") or "")
+            matched_at = float(matched["at"])
             if stamps is not None:
-                _remove_stamp(stamps, float(matched["at"]))
+                _remove_stamp(stamps, matched_at)
                 if not stamps:
                     clean["groups"].pop(chat_key, None)
             released[0] = True
@@ -389,11 +399,13 @@ def release_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: st
             released[0] = True
         if released[0] and target_thread and target_thread in clean["threads"]:
             entry = clean["threads"][target_thread]
-            streak = max(0, int(entry.get("streak", 0) or 0) - 1)
-            entry["streak"] = streak
-            if streak < THREAD_CONSECUTIVE_LIMIT:
-                entry["cooldown_until"] = 0.0
-            entry["updated_at"] = round(ts, 3)
+            reset_at = float(entry.get("reset_at", 0) or 0)
+            if matched_at is None or matched_at >= reset_at:
+                streak = max(0, int(entry.get("streak", 0) or 0) - 1)
+                entry["streak"] = streak
+                if streak < THREAD_CONSECUTIVE_LIMIT:
+                    entry["cooldown_until"] = 0.0
+                entry["updated_at"] = round(ts, 3)
         return clean
 
     try:
@@ -416,7 +428,8 @@ def reset_thread_streak(state_dir: Path | None, chat_id: str, thread_id: str, no
 
     def edit(raw: dict[str, Any]) -> dict[str, Any]:
         clean = _prune_rate_state(raw, ts, GATE_LOG_DAYS * DAY)
-        clean["threads"].pop(thread_key, None)
+        stamp = round(ts, 3)
+        clean["threads"][thread_key] = {"streak": 0, "cooldown_until": 0.0, "updated_at": stamp, "reset_at": stamp}
         return clean
 
     try:

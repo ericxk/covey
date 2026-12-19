@@ -128,8 +128,11 @@ class AppSetup:
         online, lacking, full = survey(ctx.profile, app_id)
         offer = app_manifest.offered(lacking, full)
         review = [n for n in lacking if n.review]
-        group_msg_fields = ({"group_msg_scope": "im:message.group_msg" in (online.get("scopes") or ())}
-                            if not online.get("error") else {})
+        group_msg_fields = (
+            {"group_msg_scope": "im:message.group_msg" in (online.get("scopes") or ()),
+             "group_msg_checked_at": utc_now_iso()}
+            if not online.get("error") else {}
+        )
         self.save(ctx, app_id=app_id, checked_at=utc_now_iso(), version=online.get("version", ""),
                   error=online.get("error", ""), lacking=[n.id for n in lacking], offered=[n.id for n in offer],
                   slash=slash_summary, **group_msg_fields)
@@ -224,8 +227,11 @@ class AppSetup:
         online, lacking, full = survey(ctx.profile, app_id)
         offer = app_manifest.offered(lacking, full, review=review)
         if not offer:
-            group_msg_fields = ({"group_msg_scope": "im:message.group_msg" in (online.get("scopes") or ())}
-                                if not online.get("error") else {})
+            group_msg_fields = (
+                {"group_msg_scope": "im:message.group_msg" in (online.get("scopes") or ()),
+                 "group_msg_checked_at": utc_now_iso()}
+                if not online.get("error") else {}
+            )
             self.save(ctx, app_id=app_id, checked_at=utc_now_iso(), version=online.get("version", ""),
                       error=online.get("error", ""), lacking=[n.id for n in lacking], offered=[],
                       **group_msg_fields)
@@ -272,8 +278,11 @@ class AppSetup:
         elif outcome.get("event") != "done":
             result["failed"] = {"words": "浏览器", "detail": outcome.get("detail") or "没有结果", "changed": []}
         self.messenger.patch_or_tell(ctx.profile, message_id, cards.result_card(result), voice=self.voice, what=f"「{cards.TITLE}」卡")
-        after_group_msg = ({"group_msg_scope": "im:message.group_msg" in (after.get("scopes") or ())}
-                           if not after.get("error") else {})
+        after_group_msg = (
+            {"group_msg_scope": "im:message.group_msg" in (after.get("scopes") or ()),
+             "group_msg_checked_at": utc_now_iso()}
+            if not after.get("error") else {}
+        )
         self.save(ctx, app_id=app_id, checked_at=utc_now_iso(), version=after.get("version", ""),
                   error=after.get("error", ""), lacking=[n.id for n in lacking_now],
                   last_run={"at": utc_now_iso(), "outcome": outcome.get("event", ""), "still": still,

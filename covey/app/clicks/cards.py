@@ -77,6 +77,7 @@ def held_steps(job) -> bool:
 
 
 _reveal_locks_guard = threading.Lock()
+_reveal_locks_by_id: dict[int, tuple[object, threading.Lock]] = {}  # Fallback only for __slots__ stubs.
 
 
 def _reveal_lock(job) -> threading.Lock:
@@ -87,7 +88,16 @@ def _reveal_lock(job) -> threading.Lock:
         lock = getattr(job, "_card_reveal_lock", None)
         if lock is None:
             lock = threading.Lock()
-            setattr(job, "_card_reveal_lock", lock)
+            try:
+                setattr(job, "_card_reveal_lock", lock)
+            except (AttributeError, TypeError):
+                key = id(job)
+                existing = _reveal_locks_by_id.get(key)
+                if existing is not None and existing[0] is job:
+                    return existing[1]
+                if len(_reveal_locks_by_id) > 256:
+                    _reveal_locks_by_id.clear()
+                _reveal_locks_by_id[key] = (job, lock)
         return lock
 
 
@@ -441,16 +451,24 @@ class Cards:
         question or ends in a non-silent state. Serialized per job; never raises."""
         with _reveal_lock(job):
             if (not getattr(job, "group_card_hold", False) or not getattr(job, "card_deferred", False)
-                    or getattr(job, "progress", None) or job.answer_finalized):
+                    or getattr(job, "progress", None)):
+                return False
+            if job.answer_finalized and why != "undelivered":
                 return False
             if job.cancel_requested_at and why not in ("ended", "cancelled", "undelivered"):
                 return False
             job.group_card_hold = False
             try:
-                return self._send_held(ctx, job, "", why=why, group_hold=True)
+                shown = self._send_held(ctx, job, "", why=why, group_hold=True)
             except Exception as exc:  # noqa: BLE001 - what follows goes as it does for a card that never went out
+                job.group_card_hold = True
+                job.card_deferred = True
                 self.runtime.log(f"group held card not sent job=#{job.job_id} why={why}: {type(exc).__name__}")
                 return False
+            if not shown:
+                job.group_card_hold = True
+                job.card_deferred = True
+            return shown
 
     def _send_held(self, ctx, job, content, why="", group_hold=False):
         """``reveal``'s and ``reveal_held``'s send: once, the job record getting its address."""
@@ -459,6 +477,8 @@ class Cards:
         progress = self.create_streaming_reply(ctx, job, render_stream_status(job, content or "执行中"))
         label = "group held" if group_hold else ("held" if quick else "main thread")
         if not progress:
+            if not group_hold:
+                job.card_missing = True
             self.runtime.log(f"{label} card not sent job=#{job.job_id}")
             return False
         job.progress = progress

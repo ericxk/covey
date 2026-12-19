@@ -563,6 +563,8 @@ def after_job(gateway, app, job, ctx) -> None:
                 thread_id = str(read_object(topic_file(ctx.state_dir, topic_id)).get("thread_id") or "")
             token = str(record.get("group_listen_token") or getattr(job, "group_listen_token", "") or "")
             group_reply.release_unmentioned_slot(ctx.state_dir, chat_id, thread_id, token=token)
+        from covey.app import binding_switch
+        binding_switch.after_turn(gateway, ctx.state_dir, topic_id, chat_id)
         return
     knowledge_collect.collect(gateway.runtime, job, ctx)  # The owner's 记一下 in a topic's turn (off without COVEY_KNOWLEDGE).
     memory_collect.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # The owner's 以后 / 别再 … (off without COVEY_MEMORY).

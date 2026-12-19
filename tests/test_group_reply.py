@@ -21,16 +21,17 @@ from covey.app.butler.track_judge import Failed
 from covey.app.clicks import cards as cards_mod, interaction as interaction_mod
 from covey.app.clicks.task_card import StreamingReply
 from covey.app.memory import knowledge_collect, memory_collect, memory_learn, memory_observe
-from covey.app.panels import group_context, group_gate, revisits
+from covey.app.panels import app_setup, group_context, group_gate, revisits
 from covey.app.submission import follow_up
 from covey.app.turns import detached, runs as runs_mod, turn_settle
+from covey.app.web import web_collect
 from covey.core import backup, board_read, group_reply, inbound_ledger, locks, maintenance, maintenance_rules, spaces, topics
 from covey.core.group_reply import GateLogEntry
 from covey.core.groups import activated, save_group
 from covey.core.harness import RunResult
 from covey.core.jobs import BridgeReplyJob, find_job_record, record_bridge_job_state, saved_job, upsert_job_record
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
-from covey.core.state import read_json, write_json
+from covey.core.state import read_json, utc_now_iso, write_json
 from covey.core.topic_seen import read_seen, record_reads
 from covey.feishu import app_config, event_spool, mentions as mentions_mod, message_read, ws_intake
 from covey.feishu.media import enrich_incoming_event
@@ -332,7 +333,8 @@ class GroupGateRoutingTests(UnifiedCase):
         self.assertIsNotNone(find_job_record(self.ctx.state_dir, "om_t1"))
 
         # Without im:message.group_msg capability, unmentioned message in that thread is still ignored.
-        write_json(self.ctx.state_dir / "app-setup" / "state.json", {"group_msg_scope": False})
+        write_json(self.ctx.state_dir / "app-setup" / "state.json",
+                   {"group_msg_scope": False, "group_msg_checked_at": utc_now_iso()})
         self._send(_group_event("om_u0", "补充一个细节", MEMBER, mentions=(), thread_id="omt_p1", root_id="om_t1"))
         self.assertIsNone(find_job_record(self.ctx.state_dir, "om_u0"))
 
@@ -360,7 +362,8 @@ class GroupGateRoutingTests(UnifiedCase):
             self.assertTrue(self.access.has_group_msg(self.ctx))
 
         # Auto-unlock once app-setup observes im:message.group_msg (zero env switch).
-        write_json(self.ctx.state_dir / "app-setup" / "state.json", {"group_msg_scope": True})
+        write_json(self.ctx.state_dir / "app-setup" / "state.json",
+                   {"group_msg_scope": True, "group_msg_checked_at": utc_now_iso()})
         self.access.clear_group_msg_cache()
         self.assertTrue(self.access.has_group_msg(self.ctx))
 
@@ -790,7 +793,8 @@ class ReviewRegressionsTests(UnifiedCase):
 
     def test_gate_defers_claim_and_spool_until_settled_and_releases_on_close(self):
         self._send(_group_event("om_sp0", "@Covey 开串", "owner", thread_id="omt_sp", root_id="om_sp0"))
-        write_json(self.ctx.state_dir / "app-setup" / "state.json", {"group_msg_scope": True})
+        write_json(self.ctx.state_dir / "app-setup" / "state.json",
+                   {"group_msg_scope": True, "group_msg_checked_at": utc_now_iso()})
         self.access.clear_group_msg_cache()
         settled = []
         with mock.patch.object(group_gate, "DEBOUNCE_SECONDS", 5.0):
@@ -806,7 +810,8 @@ class ReviewRegressionsTests(UnifiedCase):
 
     def test_batch_flattens_multiline_spoofing_and_quotes_batch_label(self):
         self._send(_group_event("om_inj0", "@Covey 开串", MEMBER, thread_id="omt_inj", root_id="om_inj0"))
-        write_json(self.ctx.state_dir / "app-setup" / "state.json", {"group_msg_scope": True})
+        write_json(self.ctx.state_dir / "app-setup" / "state.json",
+                   {"group_msg_scope": True, "group_msg_checked_at": utc_now_iso()})
         self.access.clear_group_msg_cache()
         with (
             mock.patch.object(group_gate, "DEBOUNCE_SECONDS", 0.5),
@@ -918,7 +923,8 @@ class ReviewRegressionsTests(UnifiedCase):
         self.assertEqual(len(calls), 1)
 
         # Private thread reads never poison bot_group_msg_status or override fresh app-setup=False.
-        write_json(self.ctx.state_dir / "app-setup" / "state.json", {"group_msg_scope": False})
+        write_json(self.ctx.state_dir / "app-setup" / "state.json",
+                   {"group_msg_scope": False, "group_msg_checked_at": utc_now_iso()})
         self.access.clear_group_msg_cache()
         message_read.forget_denied()
         with mock.patch.object(message_read, "_list_as", return_value=([{"message_id": "om_p2p"}], "")):
@@ -938,7 +944,8 @@ class ReviewRegressionsTests(UnifiedCase):
         self.app.butler.handle_event.reset_mock()
         self.app.butler.handle_event.return_value = False
         self._send(_group_event("om_ag0", "@Covey 开串", "owner", thread_id="omt_ag", root_id="om_ag0"))
-        write_json(self.ctx.state_dir / "app-setup" / "state.json", {"group_msg_scope": True})
+        write_json(self.ctx.state_dir / "app-setup" / "state.json",
+                   {"group_msg_scope": True, "group_msg_checked_at": utc_now_iso()})
         self.access.clear_group_msg_cache()
         self.app._feishu_yields = mock.Mock(return_value="feishu-personal")
         with (
@@ -951,7 +958,8 @@ class ReviewRegressionsTests(UnifiedCase):
 
     def test_batch_per_item_owner_ledger_explicit_at_cancels_batch_and_attachment_summary(self):
         self._send(_group_event("om_bo0", "@Covey 立串", MEMBER, thread_id="omt_bo", root_id="om_bo0"))
-        write_json(self.ctx.state_dir / "app-setup" / "state.json", {"group_msg_scope": True})
+        write_json(self.ctx.state_dir / "app-setup" / "state.json",
+                   {"group_msg_scope": True, "group_msg_checked_at": utc_now_iso()})
         self.access.clear_group_msg_cache()
         with (
             mock.patch.object(group_gate, "DEBOUNCE_SECONDS", 0.5),
@@ -1087,6 +1095,280 @@ class ReviewRegressionsTests(UnifiedCase):
         post_raw = json.dumps({"content": [[{"tag": "at", "user_id": "ou_bot"}]]})
         plain = ws_intake._plain_text("post", post_raw, [{"id": "ou_bot", "key": "@_user_1", "name": "Covey"}])
         self.assertEqual(plain, "@Covey")
+
+    def test_web_collect_hides_quiet_skip_user_rows_and_all_quiet_skip_topics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            chat = "oc_web_qs"
+            mixed_tid = "1" * 64
+            only_qs_tid = "2" * 64
+            now_iso = utc_now_iso()
+            rows = [
+                {"role": "user", "message_id": "om_vis", "time": now_iso, "display_content": "正常问题"},
+                {"role": "assistant", "message_id": "om_vis", "time": now_iso, "content": "正常答复"},
+                {"role": "user", "message_id": "om_qs1", "time": now_iso, "display_content": "未提问题的补充"},
+                {"role": "assistant", "message_id": "om_qs1", "time": now_iso,
+                 "content": "[无需回复] 同事聊完", "quiet_skip": True},
+            ]
+            mixed_records = [
+                {"job_id": 1, "key": "om_vis", "message_id": "om_vis", "chat_id": chat, "topic_id": mixed_tid,
+                 "status": "done", "updated_at": now_iso, "final_text": "正常答复"},
+                {"job_id": 2, "key": "om_qs1", "message_id": "om_qs1", "chat_id": chat, "topic_id": mixed_tid,
+                 "status": "done", "updated_at": now_iso, "quiet_skip": True, "final_text": "[无需回复] 同事聊完"},
+            ]
+            only_qs_records = [
+                {"job_id": 3, "key": "om_qs_only", "message_id": "om_qs_only", "chat_id": chat,
+                 "topic_id": only_qs_tid, "status": "done", "updated_at": now_iso, "quiet_skip": True},
+            ]
+            collector = object.__new__(web_collect.Collector)
+            collector.env = SimpleNamespace(state_dir=state)
+            collector.shared = None
+            collector.images = {}
+            collector.leads = {}
+            collector.now = time.time()
+            collector._owner_entry = (
+                lambda row, job, *a, **k: (0, {"role": "user", "mid": row.get("message_id")}, job)
+            )
+            collector.agent_entry = lambda row, topic, at: {"role": "agent", "mid": row.get("message_id")}
+            collector.mark_collab = lambda *a, **k: None
+            shown_entries = collector.entries(rows, mixed_records, topic=mixed_tid, state=None, receipts=False)
+            self.assertEqual([e[1]["mid"] for e in shown_entries], ["om_vis", "om_vis"])
+            self.assertEqual(collector.topic_items(state, chat, only_qs_tid, only_qs_records, time.time()), [])
+
+    def test_reveal_group_held_allows_undelivered_retries_on_failure_and_supports_slots(self):
+        fake_cards = cards_mod.Cards(
+            self.app.apps["claude"].harness,
+            runtime=self.app.runtime,
+            messenger=self.app.messenger,
+            record_job_state=lambda *_a, **_k: None,
+        )
+        fake_cards.create_streaming_reply = mock.Mock(
+            side_effect=[None, SimpleNamespace(card_id="card_1", message_id="om_card_1")]
+        )
+        fake_cards.record_card_address = mock.Mock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            job = make_reply_job("chat", root=root, with_progress=False)
+            job.group_card_hold, job.card_deferred = True, True
+            self.assertFalse(fake_cards.reveal_group_held(self.ctx, job, why="stream"))
+            self.assertTrue(job.group_card_hold)
+            self.assertTrue(job.card_deferred)
+            self.assertTrue(fake_cards.reveal_group_held(self.ctx, job, why="ended"))
+            self.assertFalse(job.group_card_hold)
+            self.assertIsNotNone(job.progress)
+
+            finalized_job = make_reply_job("chat", root=root, with_progress=False)
+            finalized_job.group_card_hold, finalized_job.card_deferred = True, True
+            finalized_job.answer_finalized = True
+            fake_cards.create_streaming_reply = mock.Mock(
+                return_value=SimpleNamespace(card_id="card_2", message_id="om_card_2")
+            )
+            self.assertFalse(fake_cards.reveal_group_held(self.ctx, finalized_job, why="ended"))
+            self.assertTrue(fake_cards.reveal_group_held(self.ctx, finalized_job, why="undelivered"))
+
+            non_group_job = make_reply_job("chat", root=root, with_progress=False)
+            non_group_job.group_card_hold, non_group_job.card_deferred = False, True
+            fake_cards.create_streaming_reply = mock.Mock(return_value=None)
+            self.assertFalse(fake_cards._send_held(self.ctx, non_group_job, "hi", why="stream", group_hold=False))
+            self.assertTrue(non_group_job.card_missing)
+
+        class _SlottedJob:
+            __slots__ = ("job_id", "message_id", "group_card_hold", "card_deferred", "progress",
+                         "answer_finalized", "cancel_requested_at", "card_missing")
+
+            def __init__(self):
+                self.job_id = 99
+                self.message_id = "om_slot_99"
+                self.group_card_hold = True
+                self.card_deferred = True
+                self.progress = None
+                self.answer_finalized = False
+                self.cancel_requested_at = 0.0
+                self.card_missing = False
+
+        slotted = _SlottedJob()
+        fake_cards.create_streaming_reply = mock.Mock(
+            return_value=SimpleNamespace(card_id="card_slot", message_id="om_card_slot")
+        )
+        self.assertTrue(fake_cards.reveal_group_held(self.ctx, slotted, why="ended"))
+        self.assertIsNotNone(slotted.progress)
+
+    def test_handoff_preserves_spool_on_dispatch_error_and_releases_token_when_not_enqueued(self):
+        self._send(_group_event("om_ho0", "@Covey 开串", "owner", thread_id="omt_ho", root_id="om_ho0"))
+        write_json(self.ctx.state_dir / "app-setup" / "state.json",
+                   {"group_msg_scope": True, "group_msg_checked_at": utc_now_iso()})
+        self.access.clear_group_msg_cache()
+
+        settled = []
+        with (
+            mock.patch.object(group_gate, "DEBOUNCE_SECONDS", 0.01),
+            mock.patch.object(assist, "ask", return_value=_envelope({"reply": True, "reason": "要看", "intent": "看"})),
+            mock.patch.object(self.app.group_gate, "dispatch", side_effect=RuntimeError("disk_transient")),
+        ):
+            with event_spool.settling(lambda: settled.append("om_ho1")):
+                self._send(_group_event("om_ho1", "先发一条", "owner", mentions=(),
+                                        thread_id="omt_ho", root_id="om_ho0"), drain=False)
+            self.app.group_gate.drain(timeout=5.0)
+        self.assertEqual(settled, [])
+        self.assertEqual(inbound_ledger.entry(self.ctx.state_dir, "om_ho1"), {})
+        replay = inbound_ledger.claim_in_flight(self.ctx.state_dir, "om_ho1")
+        self.assertEqual(replay.state, inbound_ledger.CLAIM_CLAIMED)
+        inbound_ledger.finish_claim(self.ctx.state_dir, "om_ho1")
+        state_after_err = read_json(self.ctx.state_dir / group_reply.GATE_STATE_FILE)
+        self.assertEqual(state_after_err.get("claims", []), [])
+
+        self.app._feishu_yields = mock.Mock(return_value="feishu-personal")
+        with (
+            mock.patch.object(group_gate, "DEBOUNCE_SECONDS", 0.01),
+            mock.patch.object(assist, "ask", return_value=_envelope({"reply": True, "reason": "要看", "intent": "看"})),
+        ):
+            self._send(_group_event("om_ho2", "第二条让路", "owner", mentions=(),
+                                    thread_id="omt_ho", root_id="om_ho0"), drain=True)
+        self.assertIsNone(find_job_record(self.ctx.state_dir, "om_ho2"))
+        state_after_yield = read_json(self.ctx.state_dir / group_reply.GATE_STATE_FILE)
+        self.assertEqual(state_after_yield.get("claims", []), [])
+
+    def test_single_chat_230027_does_not_blacklist_healthy_chats(self):
+        message_read.forget_denied()
+        calls = []
+
+        def fake_cli(argv, **_kw):
+            identity = argv[argv.index("--as") + 1]
+            cid = json.loads(argv[argv.index("--params") + 1])["container_id"]
+            calls.append((identity, cid))
+            if cid == "oc_bad_chat" and identity == "bot":
+                return {"code": 230027, "msg": "access denied for this bot operation"}
+            return {"code": 0, "data": {"items": [{"message_id": f"om_{cid}_{identity}"}], "has_more": False}}
+
+        with mock.patch.object(message_read, "cli_json", side_effect=fake_cli):
+            bad_items, bad_why = message_read.list_container_messages("chat", "oc_bad_chat", "prof_iso", 5, 10)
+            good_items, good_why = message_read.list_container_messages("chat", "oc_good_chat", "prof_iso", 5, 10)
+            bad_again, _ = message_read.list_container_messages("chat", "oc_bad_chat", "prof_iso", 5, 10)
+        self.assertEqual(bad_why, "")
+        self.assertEqual(good_why, "")
+        self.assertEqual([m["message_id"] for m in bad_items], ["om_oc_bad_chat_user"])
+        self.assertEqual([m["message_id"] for m in good_items], ["om_oc_good_chat_bot"])
+        self.assertEqual([m["message_id"] for m in bad_again], ["om_oc_bad_chat_user"])
+        self.assertEqual(calls, [
+            ("bot", "oc_bad_chat"), ("user", "oc_bad_chat"),
+            ("bot", "oc_good_chat"),
+            ("user", "oc_bad_chat"),
+        ])
+
+    def test_personal_group_pure_at_excluded_and_is_error_output_missing_not_silenced(self):
+        runs_inst = self.app.apps["claude"].runs
+        self.access.spaces = dataclasses.replace(spaces.DEFAULT, personal_groups=frozenset({"oc_pers_q"}))
+        pers_job = SimpleNamespace(chat_id="oc_pers_q", topic_id="3" * 64, group_card_hold=True, group_listen=False,
+                                   checkpoint_path="")
+        quiet_res = RunResult(text="[无需回复] 同事聊完", session_id="s1")
+        self.assertFalse(turn_settle._group_quiet_eligible(self.ctx, pers_job, self.app.runtime))
+        self.assertFalse(runs_inst._is_group_quiet(self.ctx, pers_job, quiet_res).skip)
+
+        self.access.proxy_chat = mock.Mock(return_value=True)
+        proxy_job = SimpleNamespace(chat_id="oc_proxy_q", topic_id="4" * 64, group_card_hold=True, group_listen=False,
+                                    checkpoint_path="")
+        self.assertFalse(turn_settle._group_quiet_eligible(self.ctx, proxy_job, self.app.runtime))
+        self.assertFalse(runs_inst._is_group_quiet(self.ctx, proxy_job, quiet_res).skip)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = FinalDeliveryHarness(root, card_update_ok=True, overflow=False)
+            harness.app.runtime.access = SimpleNamespace(
+                active=lambda c: c == "oc_team01",
+                group=lambda c: {"chat_id": c, "active": True, "external": False},
+                proxy_chat=lambda _c: False, spaces=spaces.DEFAULT,
+                feishu_deliverable=lambda _c="": True, owner_turn=lambda _c, s: s == "owner",
+            )
+            harness.app.cards.reveal_group_held = mock.Mock(return_value=True)
+            job = make_reply_job("chat", root=root, with_progress=False)
+            job.chat_id, job.topic_id, job.sender_id = "oc_team01", "5" * 64, "owner"
+            job.group_card_hold, job.card_deferred = True, True
+            tdir = harness.ctx.state_dir / "topics" / job.topic_id
+            tdir.mkdir(parents=True, exist_ok=True)
+            write_json(tdir / "topic.json", {"topic_id": job.topic_id, "chat_id": job.chat_id, "root_id": "om_r"})
+            job.history_path = tdir / "history.jsonl"
+            harness.ctx = make_context(root, profile=None, state_dir=harness.ctx.state_dir)
+            harness.ctx = harness.ctx.__class__(**{**vars(harness.ctx), "topic_id": job.topic_id, "history_path": job.history_path})
+            harness.app.record_job_state = lambda ctx, j, status, status_message="", **fields: record_bridge_job_state(
+                state_dir=ctx.state_dir, backend="claude", job=j, status=status, status_message=status_message,
+                workspace_name="default", workdir=root, history_path=j.history_path, session_path=j.session_path,
+                sessions_dir=j.sessions_dir, **fields,
+            )
+
+            def gen_errored_empty(_ctx, j, _sid, _prog):
+                write_json(Path(j.checkpoint_path), {"phase": "done", "no_reply": True, "requires_user": False})
+                return RunResult(
+                    "", "sid-err", is_error=True, error="backend_crash",
+                    outcome=ExecutionOutcome(
+                        "failed", "output_missing", identity_confirmed=True, cleanup_confirmed=True,
+                        protection_confirmed=True, resume_allowed=False,
+                    ),
+                )
+
+            harness.app.runs.generate_reply_for_worker = gen_errored_empty
+            harness.run(job)
+            rec = find_job_record(harness.ctx.state_dir, job.message_id)
+            self.assertNotEqual(rec.get("quiet_skip"), True)
+            self.assertNotEqual(rec.get("status"), "done")
+
+    def test_app_setup_error_does_not_revive_stale_scope_and_missing_timestamp_not_fresh(self):
+        write_json(self.ctx.state_dir / "app-setup" / "state.json", {"group_msg_scope": True})
+        self.access.clear_group_msg_cache()
+        self.assertFalse(self.access.has_group_msg(self.ctx))
+
+        stale_iso = "2020-01-01T00:00:00Z"
+        write_json(self.ctx.state_dir / "bot-identity.json", {"app_id": "cli_stale"})
+        write_json(self.ctx.state_dir / "app-setup" / "state.json", {
+            "app_id": "cli_stale",
+            "group_msg_scope": True,
+            "checked_at": stale_iso,
+            "group_msg_checked_at": stale_iso,
+        })
+        setup = app_setup.AppSetup(
+            self.app.runtime,
+            self.app.messenger,
+            None,
+            sync_slash=lambda _prof: {"ok": True},
+        )
+        with mock.patch.object(app_setup, "survey", return_value=({"error": "network_timeout"}, [], [])):
+            setup.check(self.ctx)
+        saved = read_json(self.ctx.state_dir / "app-setup" / "state.json")
+        self.assertEqual(saved.get("group_msg_checked_at"), stale_iso)
+        self.access.clear_group_msg_cache()
+        self.assertFalse(self.access.has_group_msg(self.ctx))
+
+    def test_late_token_release_after_explicit_at_reset_preserves_new_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            self.assertEqual(group_reply.claim_unmentioned_slot(state, "oc_cd", "omt_cd", now=1000.0, token="t1"), "")
+            self.assertEqual(group_reply.claim_unmentioned_slot(state, "oc_cd", "omt_cd", now=1010.0, token="t2"), "")
+            group_reply.reset_thread_streak(state, "oc_cd", "omt_cd", now=1020.0)
+            self.assertEqual(group_reply.claim_unmentioned_slot(state, "oc_cd", "omt_cd", now=1030.0, token="t3"), "")
+            self.assertEqual(group_reply.claim_unmentioned_slot(state, "oc_cd", "omt_cd", now=1040.0, token="t4"), "")
+            self.assertTrue(group_reply.release_unmentioned_slot(state, "oc_cd", "omt_cd", token="t1", now=1045.0))
+            self.assertEqual(
+                group_reply.claim_unmentioned_slot(state, "oc_cd", "omt_cd", now=1046.0, token="t5"),
+                "thread_cooldown",
+            )
+
+    def test_detached_after_job_consumes_pending_switch_on_quiet_skip(self):
+        tid = "6" * 64
+        upsert_job_record(
+            self.ctx.state_dir, "om_det_qs",
+            job_id=88, message_id="om_det_qs", chat_id="oc_team01", topic_id=tid,
+            status="done", quiet_skip=True,
+        )
+        job = SimpleNamespace(job_id=88, message_id="om_det_qs", chat_id="oc_team01", topic_id=tid,
+                              group_listen=False, group_listen_thread_id="", group_listen_token="")
+        gateway = SimpleNamespace(runtime=SimpleNamespace(in_runner=False, log=lambda _m: None))
+        with (
+            mock.patch("covey.app.binding_switch.after_turn", return_value=True) as switch_mock,
+            mock.patch.object(memory_learn, "after_turn") as learn_mock,
+        ):
+            detached.after_job(gateway, self.app, job, self.ctx)
+        switch_mock.assert_called_once_with(gateway, self.ctx.state_dir, tid, "oc_team01")
+        learn_mock.assert_not_called()
 
 
 if __name__ == "__main__":

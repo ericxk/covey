@@ -21,6 +21,7 @@ from covey.app.butler.track_judge import Failed
 from covey.app.panels import group_context
 from covey.core import group_reply, inbound_ledger
 from covey.core.group_reply import GateLogEntry
+from covey.core.jobs import find_job_record
 from covey.core.text import cut
 from covey.feishu import event_spool, forward, message_read
 from covey.feishu.events import with_parent
@@ -374,7 +375,8 @@ class GroupGate:
                         chat_id=chat_id, thread_id=thread_id, message_id=message_id,
                         mentioned=False, decision="skip", via="rule", reason=f"error_skip:{type(exc).__name__}", ms=0))
                     for item in items:
-                        _finish_item(ctx.state_dir, item, note_reason="group_gate_skip")
+                        if item.claimed:
+                            _finish_item(ctx.state_dir, item, note_reason="group_gate_skip")
 
     def _evaluate(self, ctx: Any, items: list[_Item], pure_at: bool, dropped: int) -> None:
         started = time.monotonic()
@@ -497,8 +499,6 @@ class GroupGate:
 
     def _handoff(self, ctx: Any, anchor_item: _Item, earlier_items: list[_Item] | tuple[_Item, ...], *,
                  pure_at: bool, batch_lines: tuple[str, ...], claim_token: str) -> None:
-        for item in earlier_items:
-            _finish_item(ctx.state_dir, item, note_reason="group_gate_batched")
         forwarded = dict(anchor_item.event)
         forwarded["_group_defer_card"] = True
         if pure_at:
@@ -511,17 +511,23 @@ class GroupGate:
             forwarded["_group_batch_lines"] = list(batch_lines)
         settle = anchor_item.settle
         anchor_item.settle = None
+        chat_id = str(forwarded.get("chat_id") or "")
+        thread_id = str(forwarded.get("thread_id") or "")
+        mid = str(forwarded.get("message_id") or "")
         try:
-            with event_spool.settling(settle):
+            with event_spool.settling(settle, on_error=lambda: None):
                 self.dispatch(ctx, forwarded, anchor_item.admitted)
         except Exception:
             if claim_token:
-                chat_id = str(forwarded.get("chat_id") or "")
-                thread_id = str(forwarded.get("thread_id") or "")
                 group_reply.release_unmentioned_slot(ctx.state_dir, chat_id, thread_id, token=claim_token)
             _release_item(ctx.state_dir, anchor_item)
+            for item in earlier_items:
+                _release_item(ctx.state_dir, item)
             raise
-        mid = str(forwarded.get("message_id") or "")
+        for item in earlier_items:
+            _finish_item(ctx.state_dir, item, note_reason="group_gate_batched")
+        if claim_token and mid and find_job_record(ctx.state_dir, mid) is None:
+            group_reply.release_unmentioned_slot(ctx.state_dir, chat_id, thread_id, token=claim_token)
         if anchor_item.claimed and mid:
             inbound_ledger.finish_claim(ctx.state_dir, mid)
             anchor_item.claimed = False

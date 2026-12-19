@@ -207,25 +207,40 @@ class PermissionTests(GroupContextCase):
         self.assertEqual(read.call_args.kwargs['timeout'], 10)
 
     def test_where_the_bot_is_refused_the_user_himself_reads_and_the_bot_is_not_asked_again_for_an_hour(self):
-        denied = CliFailed(SimpleNamespace(returncode=3, stdout='', stderr='{"error":{"code":230027,"message":"access denied"}}'))
+        scope_denied = CliFailed(SimpleNamespace(returncode=3, stdout='', stderr='{"error":{"code":99991672,"message":"missing scope"}}'))
+        chat_denied = CliFailed(SimpleNamespace(returncode=3, stdout='', stderr='{"error":{"code":230027,"message":"access denied"}}'))
         payload = {'code': 0, 'data': {'items': [{'message_id': 'a'}]}}
         identities = []
 
         def answer(argv, timeout):
             identities.append(argv[argv.index('--as') + 1])
             if identities[-1] == 'bot':
-                raise denied
+                raise scope_denied
             return payload
         with mock.patch.object(message_read, 'cli_json', side_effect=answer):
             self.assertEqual([m['message_id'] for m in self.read_chat('thread', 'omt_1', 'p')[0]], ['a'])
             self.assertEqual([m['message_id'] for m in self.read_chat('chat', 'oc_1', 'p')[0]], ['a'])
         self.assertEqual(identities, ['bot', 'user', 'user'])
-        with mock.patch.object(message_read, 'cli_json', side_effect=denied):  # Neither may: denied, both remembered.
+        with mock.patch.object(message_read, 'cli_json', side_effect=scope_denied):  # Neither may: denied, both remembered.
             message_read.forget_denied()
             self.assertEqual(self.read_chat('chat', 'oc_1', 'p'), ([], message_read.DENIED))
         with mock.patch.object(message_read, 'cli_json') as read:
             self.assertEqual(self.read_chat('chat', 'oc_1', 'p'), ([], message_read.DENIED))
         read.assert_not_called()
+
+        # Single-chat 230027 is cached per container only and never blacklists healthy chats.
+        message_read.forget_denied()
+        seen = []
+
+        def per_chat(argv, timeout):
+            seen.append(argv[argv.index('--as') + 1])
+            if 'oc_bad' in json.dumps(argv) and seen[-1] == 'bot':
+                raise chat_denied
+            return payload
+        with mock.patch.object(message_read, 'cli_json', side_effect=per_chat):
+            self.assertEqual([m['message_id'] for m in self.read_chat('chat', 'oc_bad', 'p')[0]], ['a'])
+            self.assertEqual([m['message_id'] for m in self.read_chat('chat', 'oc_good', 'p')[0]], ['a'])
+        self.assertEqual(seen, ['bot', 'user', 'bot'])
 
 
 class LeftOutTests(GroupContextCase):

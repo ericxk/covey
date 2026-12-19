@@ -965,6 +965,19 @@ class Runs:
         topic_id = str(getattr(job, "topic_id", "") or "")
         if topic_id and agent_command.answer_only(ctx.state_dir, topic_id):
             return group_reply.QuietSkip(False, "")
+        access = getattr(getattr(self, "runtime", None), "access", None)
+        chat = str(getattr(job, "chat_id", "") or "")
+        if access is not None and chat:
+            spaces_obj = getattr(access, "spaces", None)
+            if spaces_obj is not None and chat in spaces_obj.personal_groups:
+                return group_reply.QuietSkip(False, "")
+            proxy_fn = getattr(access, "proxy_chat", None)
+            if callable(proxy_fn) and proxy_fn(chat):
+                return group_reply.QuietSkip(False, "")
+            group_fn = getattr(access, "group", None)
+            group_rec = group_fn(chat) if callable(group_fn) else {}
+            if isinstance(group_rec, dict) and group_rec.get("deactivated_at"):
+                return group_reply.QuietSkip(False, "")
         if not (self.team_group(ctx, job) or getattr(job, "group_card_hold", False) or getattr(job, "group_listen", False)):
             return group_reply.QuietSkip(False, "")
         has_q = bool(getattr(job, "paused_question_delivery", None)

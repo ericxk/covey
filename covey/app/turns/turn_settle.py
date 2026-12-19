@@ -164,19 +164,26 @@ def _group_quiet_eligible(ctx, job, runtime) -> bool:
         state_dir = getattr(ctx, "state_dir", None)
         if state_dir is not None and topic_id and agent_command.answer_only(state_dir, topic_id):
             return False
+    access = getattr(runtime, "access", None) if runtime is not None else None
+    if access is not None:
+        spaces_obj = getattr(access, "spaces", None)
+        if spaces_obj is not None and chat in spaces_obj.personal_groups:
+            return False
+        proxy_fn = getattr(access, "proxy_chat", None)
+        if callable(proxy_fn) and proxy_fn(chat):
+            return False
+        group_fn = getattr(access, "group", None)
+        group_rec = group_fn(chat) if callable(group_fn) else {}
+        if isinstance(group_rec, dict) and group_rec.get("deactivated_at"):
+            return False
+    else:
+        group_fn, proxy_fn, spaces_obj, group_rec = None, None, None, {}
     if getattr(job, "group_card_hold", False) or getattr(job, "group_listen", False):
         return True
-    access = getattr(runtime, "access", None) if runtime is not None else None
     if access is None:
-        return False
-    group_fn = getattr(access, "group", None)
-    group_rec = group_fn(chat) if callable(group_fn) else {}
-    if isinstance(group_rec, dict) and group_rec.get("deactivated_at"):
         return False
     if access.active(chat):
         return True
-    proxy_fn = getattr(access, "proxy_chat", None)
-    spaces_obj = getattr(access, "spaces", None)
     if not callable(group_fn) or not callable(proxy_fn) or spaces_obj is None:
         return False
     return bool(group_rec) and chat not in spaces_obj.personal_groups and not proxy_fn(chat)
@@ -191,7 +198,8 @@ def _settle_status(turn, result, job, outcome, reply, is_error, *, ctx=None, run
                         or getattr(job, "native_question_active", False))
     group_eligible = _group_quiet_eligible(ctx, job, runtime)
     output_missing_no_reply = (
-        outcome is not None and outcome.error_code == "output_missing" and result.public_reply is None
+        not is_error and not str(getattr(result, "text", "") or "").strip()
+        and outcome is not None and outcome.error_code == "output_missing" and result.public_reply is None
         and group_eligible and cp.get("no_reply") is True and not needs_owner(cp) and not has_question
     )
     held = result.public_reply is not None and turn.verified_delivery is None

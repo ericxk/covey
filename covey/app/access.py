@@ -451,8 +451,11 @@ class Access:
             setup = self.saved('app-setup/state.json')
             scope_flag = setup.get('group_msg_scope')
             setup_app = str(setup.get('app_id') or '')
-            checked_ts = epoch_seconds(setup.get('checked_at'))
-            fresh = checked_ts is None or (time.time() - checked_ts < APP_SETUP_FRESH)
+            checked_raw = setup.get('group_msg_checked_at')
+            if checked_raw is None and not setup.get('error'):
+                checked_raw = setup.get('checked_at')
+            checked_ts = epoch_seconds(checked_raw)
+            fresh = checked_ts is not None and (time.time() - checked_ts < APP_SETUP_FRESH)
             if isinstance(scope_flag, bool) and fresh and (not setup_app or not self.app_id or setup_app == self.app_id):
                 return scope_flag
         profile = str(getattr(ctx, 'profile', '') or '') if ctx is not None else ''
