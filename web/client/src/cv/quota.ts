@@ -699,7 +699,7 @@ export interface AccountTopicsInfo {
 }
 
 /** 活跃话题统计口径说明（账号行悬停与切号确认弹窗共用） */
-export const ACTIVE_TOPICS_SCOPE = '仅统计进行中（运行、排队、等待、回看或长命令）或近 3 天有对话的未退役话题';
+export const ACTIVE_TOPICS_SCOPE = '仅统计在做、排队、等你、回看、长命令，或近 3 天有对话的未退役话题';
 
 /** 账号当前的活跃话题数（仅在后端推送 topics 且大于 0 时返回；为 0、只读网关与旧版本返回 null） */
 export function accountTopicsOf(a: QuotaAccount): AccountTopicsInfo | null {
