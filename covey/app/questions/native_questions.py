@@ -289,7 +289,8 @@ class NativeQuestions:
             cp = read_checkpoint(Path(job.checkpoint_path))
             cp.update(requires_user=True, question="\n".join(q["question"] for q in record["questions"]))
             write_private_text(Path(job.checkpoint_path), json.dumps(cp, ensure_ascii=False))
-        if live_question and self.questions.triage.route(ctx, job, record) == LEAD:
+        from covey.core.topics import is_branch_quiet
+        if live_question and not is_branch_quiet(ctx.state_dir, job.topic_id) and self.questions.triage.route(ctx, job, record) == LEAD:
             self.hold(ctx, job, record)
             return
         if live_question:

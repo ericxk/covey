@@ -207,7 +207,8 @@ class CheckpointQuestions:
                 record = update_question(path, confirmed, expected={"pending"})
                 if record is None:
                     continue
-                if self.questions.triage.route(ctx, job, record) == LEAD:
+                from covey.core.topics import is_branch_quiet
+                if not is_branch_quiet(ctx.state_dir, job.topic_id) and self.questions.triage.route(ctx, job, record) == LEAD:
                     # The project's lead has it: no card, and not a failure (the task's question_delivery_ok stays true).
                     self.questions.triage.note(ctx, job, record)
                     continue

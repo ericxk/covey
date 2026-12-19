@@ -344,6 +344,9 @@ def _branch_source(state_dir: Path, chat: str, payload: dict) -> dict | None:
         raise ValueError("直答话题不支持带上下文另开话题")
     if str(source_topic.get("retired") or "").strip():
         raise ValueError("已退役的话题不支持带上下文另开话题")
+    source_branch = source_topic.get("branch") if isinstance(source_topic.get("branch"), dict) else {}
+    if source_branch.get("state") == "discarded":
+        raise ValueError("已舍弃的支线不支持再带上下文另开话题")
     proj_meta = source_topic.get("project") if isinstance(source_topic.get("project"), dict) else {}
     registered_lead = any(
         from_topic in (str(rec.get("lead_topic_id") or ""), str(rec.get("former_lead_topic_id") or ""))

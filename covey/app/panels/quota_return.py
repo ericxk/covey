@@ -72,10 +72,13 @@ def register(ctx, job, turn, retry, now=None) -> bool:
     """Record the return of the quota ``turn`` (of ``job``) ended on, when it is one that is told of (see the module
     docstring) and ``retry`` (auto_retry.plan's) is None; True when recorded. Never raises."""
     try:
+        from covey.core.topics import is_branch_discarded, is_branch_quiet
+
         outcome = getattr(turn, "outcome", None)
         if (retry is not None or outcome is None or (outcome.status, outcome.error_code) != auto_retry.KINDS[auto_retry.QUOTA].outcome
                 or getattr(outcome, "policy_event", None) is not None or turn.verified_delivery is not None
                 or not job.topic_id or job.cancel_event.is_set()
+                or is_branch_quiet(ctx.state_dir, job.topic_id) or is_branch_discarded(ctx.state_dir, job.topic_id)
                 or not turn_source.behavior(job).own_delivery):
             return False
         now = time.time() if now is None else now

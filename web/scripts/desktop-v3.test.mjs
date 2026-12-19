@@ -398,7 +398,7 @@ test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去�
 
   const topicPage = read('cv/TopicPage.tsx');
   assert.doesNotMatch(topicPage, /className="a-ovlead"/u, '话题页不再用带内边距的 .a-ovlead 包装导致空态占位');
-  assert.match(topicPage, /composerLead=\{!hold \? <TopicAutoWakeBar topic=\{t\} \/> : undefined\}/u, '活跃自动拉起与后台守候固定停靠在输入框上方');
+  assert.match(topicPage, /composerLead=\{\s*!hold \?[\s\S]*?<TopicAutoWakeBar topic=\{t\} \/>[\s\S]*?: undefined/u, '活跃自动拉起与后台守候固定停靠在输入框上方');
   assert.match(topicPage, /<TopicWakeHeadChip topic=\{t\} \/>/u, '话题页头状态旁轻呼应挂起守候');
   const ov = read('cv/TopicOverview.tsx');
   assert.doesNotMatch(ov, /ov2-band|ov2-goal/u);

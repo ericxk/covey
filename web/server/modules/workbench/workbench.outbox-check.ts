@@ -190,13 +190,18 @@ export function branchDistillShape(
   if (extra.length) return { error: `branch_distill 不认识 ${extra[0]}` };
   const out: BranchDistillPayload = {};
   if (payload.job_id !== undefined && payload.job_id !== '') {
+    if (payload.job_id === null || typeof payload.job_id === 'boolean') {
+      return { error: 'branch_distill 的 job_id 要是正整数任务号' };
+    }
     const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id)
       ? String(payload.job_id)
-      : str(payload.job_id).trim();
-    if (!/^\d{1,12}$/u.test(job)) return { error: 'branch_distill 的 job_id 要是任务号' };
+      : typeof payload.job_id === 'string'
+        ? payload.job_id.trim()
+        : '';
+    if (!/^[1-9]\d{0,11}$/u.test(job)) return { error: 'branch_distill 的 job_id 要是正整数任务号' };
     out.job_id = job;
   }
-  if (payload.seq !== undefined && payload.seq !== null) {
+  if ('seq' in payload && payload.seq !== undefined) {
     if (typeof payload.seq !== 'number' || !Number.isInteger(payload.seq) || payload.seq < 1 || payload.seq > 1_000_000) {
       return { error: 'branch_distill 的 seq 要是正整数' };
     }

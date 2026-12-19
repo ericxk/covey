@@ -160,8 +160,10 @@ class JobDispatch:
             # again a while apart (app/project/project_loop.py limit_wait). Not a message and a card at each try.
             self.runtime.log(f'backend startup notice held job=#{job.job_id}: its lead did not start before either')
             return
-        app.messenger.reply(record_ctx, job.chat_id, notice, app.key('startup-failed', job.message_id), voice=app.voice)
-        app.controls.show_recovery_card(record_ctx, find_job_record(ctx.state_dir, job.message_id))
+        from covey.app.access import topic_feishu_deliverable
+        if topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, job.chat_id, job.topic_id):
+            app.messenger.reply(record_ctx, job.chat_id, notice, app.key('startup-failed', job.message_id), voice=app.voice)
+            app.controls.show_recovery_card(record_ctx, find_job_record(ctx.state_dir, job.message_id))
 
     def refuse_source(self, app, job, record_ctx) -> bool:
         """Whether ``job`` came from a source this release does not run (core/turn_source.py refusal: 协作's turns, a newer
@@ -223,7 +225,9 @@ class JobDispatch:
             upsert_job_record(ctx.state_dir, record['key'], status='interrupted', interrupted_at=utc_now_iso(),
                               status_message=notice)
             self.runtime.log(f"job #{record.get('job_id')} of retired harness={name} marked interrupted")
-            if record.get('chat_id') and record.get('topic_id') and record.get('kind') == 'chat':
+            from covey.app.access import topic_feishu_deliverable
+            if (record.get('chat_id') and record.get('topic_id') and record.get('kind') == 'chat'
+                    and topic_feishu_deliverable(getattr(self.runtime, 'access', None), ctx.state_dir, record['chat_id'], record['topic_id'])):
                 self.messenger.send_message(ctx.profile, record['chat_id'], f"任务 #{record.get('job_id')} 停住了：{notice}",
                                             self.voice.key('retired-stale', str(record['key'])),
                                             reply_to_message_id=str(record.get('reply_to_message_id') or ''), voice=self.voice)

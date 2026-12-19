@@ -1515,6 +1515,12 @@
     }
   }
 
+  @container topic-main (max-width: 979px) {
+    .cv:not(.m) .a-topic .a-hmeta > [data-fold="branch_discard"] {
+      display: none;
+    }
+  }
+
   @container topic-main (max-width: 939px) {
     .cv:not(.m) .a-topic .a-hmeta > [data-fold="pin"] {
       display: none;
@@ -1535,6 +1541,12 @@
 
   @container topic-main (max-width: 819px) {
     .cv:not(.m) .a-topic .hd .l1 .a-heta {
+      display: none;
+    }
+  }
+
+  @container topic-main (max-width: 799px) {
+    .cv:not(.m) .a-topic .a-hmeta > [data-fold="branch_merge"] {
       display: none;
     }
   }

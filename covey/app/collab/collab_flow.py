@@ -1224,6 +1224,10 @@ class Collaboration:
 
     def tell(self, ctx, chat, topic, text, key) -> None:
         """A line in ``topic``'s thread (at the top level for the butler's): best effort, once a ``key``."""
+        from covey.app.access import topic_feishu_deliverable
+
+        if not topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat, topic):
+            return
         try:
             root = self.thread_root(ctx, chat, topic)
             self.messenger.send_message(ctx.profile, chat, text, self.voice.key("collab", key), voice=self.voice,

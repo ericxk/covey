@@ -528,7 +528,8 @@ class Submission:
                     and start_at_once(self, ctx, job.chat_id, job.message_id)):
                 timing.outcome("started_at_once")
                 return
-            self.selection_card(ctx, job.chat_id, job.message_id)
+            if not web_only:
+                self.selection_card(ctx, job.chat_id, job.message_id)
             return
         ahead, capacity_full = plan["ahead"], plan["capacity_full"]
         full_line = holding_words(ctx.state_dir, plan.get("holding") or (), self.board_here(job.chat_id)) if capacity_full and not ahead else ""

@@ -444,6 +444,7 @@ def tell_page(gateway, job, ctx) -> None:
     invalidate_directory(Path(ctx.state_dir) / "jobs", job_file(ctx.state_dir, job.message_id).name)
     file_cache.drop(Path(ctx.state_dir) / "topics" / job.topic_id / "history.jsonl")
     file_cache.drop(Path(ctx.state_dir) / "topics" / job.topic_id / "topic.json")
+    file_cache.drop(Path(ctx.state_dir) / "topics" / job.topic_id / "pending-branch-context.json")
     sync.task_ended(job.topic_id)
 
 

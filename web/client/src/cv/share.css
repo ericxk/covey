@@ -151,6 +151,7 @@
 
   .shm-label {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -667,6 +668,11 @@
     color: var(--t3);
     font-size: 12px;
     line-height: 18px;
+  }
+
+  .shm-note.is-err {
+    color: var(--st-stopped);
+    font-weight: 500;
   }
 
   .shm-warn {
@@ -1311,6 +1317,7 @@
 
   .shm-distill-bar {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
   }
@@ -1348,6 +1355,13 @@
     margin-top: 4px;
   }
 
+  .shm-distill-meta > .shm-note {
+    flex: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .shm-distill-hint {
     color: var(--t3);
     font-size: 12px;
@@ -1356,6 +1370,10 @@
 
   .shm-distill-hint.is-warn {
     color: var(--st-waiting);
+  }
+
+  .shm-distill-hint.is-err {
+    color: var(--st-stopped);
   }
 
   .shm-modes {
@@ -1647,6 +1665,10 @@
   }
 
   .cv.m .shm-distill-btn {
+    min-height: var(--hit);
+  }
+
+  .cv.m .shm-foot .shm-btn {
     min-height: var(--hit);
   }
 }

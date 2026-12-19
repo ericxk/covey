@@ -1851,3 +1851,31 @@ class ManualControlTests(TurnSetup):
                          [(doctor_words.OK, "Antigravity 多账号已开（1 个号，仅单号运行）", "")])
         self.assertEqual(doctor_words.agy_rows({"accounts": 2, "error": ""}),
                          [(doctor_words.OK, "Antigravity 多账号已开（2 个号）", "")])
+
+    def test_topic_counts_excludes_discarded_co_create_branches(self):
+        # Discarded co-creation branches are not marked retired, yet must not inflate active account topic counts.
+        now = 1_800_100_000.0
+        sid_live = "60000000-0000-4000-8000-000000000001"
+        sid_disc = "60000000-0000-4000-8000-000000000002"
+        sessions_file = self.ctx.state_dir / agy_accounts.FOLDER / agy_accounts.SESSIONS_FILE
+        sessions_file.parent.mkdir(parents=True, exist_ok=True)
+        write_json(
+            sessions_file,
+            {"sessions": {sid_live: {"account": "主号", "at": now}, sid_disc: {"account": "主号", "at": now}}},
+            ensure_ascii=False,
+        )
+        for tid, sid, branch in (
+            ("t_branch_live", sid_live, {"state": "exploring", "updated_at": now - 60}),
+            ("t_branch_disc", sid_disc, {"state": "discarded", "updated_at": now - 30, "discard_reason": "放弃"}),
+        ):
+            folder = self.ctx.state_dir / "topics" / tid
+            folder.mkdir(parents=True)
+            (folder / agy_accounts.SESSION_FILE).write_text(sid, encoding="utf-8")
+            (folder / "topic.json").write_text(
+                json.dumps({"harness_id": "agy", "model": "gemini-4-neon", "branch": branch}),
+                encoding="utf-8",
+            )
+            hist = folder / "history.jsonl"
+            hist.write_text('{"role":"user","text":"hi"}\n', encoding="utf-8")
+            os.utime(hist, (now - 10, now - 10))
+        self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now), {"gemini": {"主号": 1}})

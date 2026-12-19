@@ -146,6 +146,7 @@ export interface TopicPaneActions {
   openDrawer: () => void;
   onBranchTopic?: () => void;
   onBranchMerge?: () => void;
+  branchMergeLabel?: string;
   onBranchDiscard?: () => void;
   onInvite?: () => void;
   runHeadAction: (() => void) | null;
@@ -180,6 +181,7 @@ export function setTopicPaneActions(paneId: string, actions: TopicPaneActions | 
     && prev.openDrawer === actions.openDrawer
     && prev.onBranchTopic === actions.onBranchTopic
     && prev.onBranchMerge === actions.onBranchMerge
+    && prev.branchMergeLabel === actions.branchMergeLabel
     && prev.onBranchDiscard === actions.onBranchDiscard
     && prev.onInvite === actions.onInvite
     && prev.runHeadAction === actions.runHeadAction

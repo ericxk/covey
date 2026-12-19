@@ -324,13 +324,6 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
         job.fact_note = fact_check.settle(ctx, job, turn.final_text, runtime.log)
     if ended:
         project_lead.pack_settle(ctx, job, runtime.log)
-        pending_ids = getattr(job, "pending_branch_ids", ())
-        if pending_ids:
-            from covey.core import branch_context
-            try:
-                branch_context.consume_pending(ctx.state_dir, getattr(job, "topic_id", "") or ctx.topic_id, pending_ids)
-            except (OSError, ValueError) as exc:
-                runtime.log(f"pending branch context of job #{job.job_id} not settled: {type(exc).__name__}")
     if turn.status != "waiting_user":  # A track of the butler keeps its session a while, or forgets it (app/butler/butler_tracks.py).
         butler_tracks.release_pointer(ctx, job, harness, runtime, status=turn.status)
     if turn.status == "interrupted":
@@ -340,6 +333,14 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     _deliver_turn(job, ctx, turn, snapshot, harness=harness, runtime=runtime, messenger=messenger, cards=cards,
                   artifacts=artifacts, questions=questions, steering=steering, record_job_state=record_job_state,
                   send_text=send_text, capabilities=capabilities)
+    if ended and not bool(getattr(turn, "quiet_skip", False)):
+        pending_ids = getattr(job, "pending_branch_ids", ())
+        if pending_ids:
+            from covey.core import branch_context
+            try:
+                branch_context.consume_pending(ctx.state_dir, getattr(job, "topic_id", "") or ctx.topic_id, pending_ids)
+            except (OSError, ValueError) as exc:
+                runtime.log(f"pending branch context of job #{job.job_id} not settled: {type(exc).__name__}")
     runtime.log(f"finished reply job #{job.job_id}")
 
 

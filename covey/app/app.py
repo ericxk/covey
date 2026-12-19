@@ -244,9 +244,11 @@ class BridgeApp:
                 from covey.app.turns import saved_send
                 saved_send.settle_plain_reaction(self.runtime, target, job, status="failed")
             elif not is_external_channel(job, target) and agent_command.web_reply(job) != agent_command.PAGE:
-                # Not into the chat of a 直答话题 opened outside for a page's turn there (v106): the page shows it.
-                self.messenger.reply(reply_ctx, job.chat_id, message,
-                                     self.key("unexpected", job.message_id), voice=self.voice)
+                from covey.app.access import topic_feishu_deliverable
+                # Not into the chat of a 直答话题 opened outside for a page's turn there (v106), nor Feishu-quiet branches.
+                if topic_feishu_deliverable(getattr(self.runtime, "access", None), target.state_dir, job.chat_id, job.topic_id):
+                    self.messenger.reply(reply_ctx, job.chat_id, message,
+                                         self.key("unexpected", job.message_id), voice=self.voice)
             self.controls.settle_relay(target, find_job_record(target.state_dir, job_key(job.message_id, job.job_id)) or {},
                                        RELAY_STOPPED, message)
         finally:

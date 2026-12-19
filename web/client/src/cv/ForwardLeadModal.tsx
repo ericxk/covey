@@ -189,13 +189,22 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
   const paneNav = usePaneNavigate();
   const { data: snap } = useSnapshot();
   const settingsOps = useSettings().data?.data?.ops;
-  const supportsDistill: boolean = Boolean(sourceTopicKey && canDo(settingsOps, 'branch_distill'));
-  const supportsMerge: boolean = Boolean(sourceTopicKey && canDo(settingsOps, 'branch_merge'));
+  const sourceTopic: SnapshotTopic | undefined = useMemo(
+    () => (sourceTopicKey ? (snap?.topics ?? []).find((item: SnapshotTopic) => item.key === sourceTopicKey) : undefined),
+    [snap?.topics, sourceTopicKey],
+  );
+  const supportsDistill: boolean = Boolean(
+    sourceTopicKey && canDo(settingsOps, 'branch_distill') && topicAllows(sourceTopic, 'branch_distill'),
+  );
+  const supportsMerge: boolean = Boolean(
+    sourceTopicKey && canDo(settingsOps, 'branch_merge') && topicAllows(sourceTopic, 'branch_merge'),
+  );
 
   const [includeOwner, setIncludeOwner] = useState<boolean>(
     Boolean(round && round.owner.length > 0 && !String(round.agent?.body || '').trim()),
   );
   const [mode, setMode] = useState<BranchMergeMode>(supportsMerge ? 'next_turn' : 'immediate');
+  const modeTouchedRef = useRef<boolean>(false);
   const [sending, setSending] = useState<boolean>(false);
   const [distilling, setDistilling] = useState<boolean>(false);
   const [distillHint, setDistillHint] = useState<string>('');
@@ -207,6 +216,24 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
   );
   const [draft, setDraft] = useState<string>(() => (round ? initialRoundPayload.text : ''));
   const editedRef = useRef<boolean>(false);
+  const unmountedRef = useRef<boolean>(false);
+  const distillSeqRef = useRef<number>(0);
+  const manualEditDuringDistillRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      distillSeqRef.current += 1;
+    };
+  }, []);
+
+  // settings 异步到达后若支持 branch_merge 且用户尚未手选方式，自动切到默认的「附入下一轮背景」
+  useEffect(() => {
+    if (supportsMerge && !modeTouchedRef.current) {
+      setMode('next_turn');
+    }
+  }, [supportsMerge]);
 
   useEffect(() => {
     if (round && !editedRef.current && !distillHint) {
@@ -226,8 +253,11 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
   const originWaiting: boolean = Boolean(originTopic && isWaiting(originTopic));
   const originRunning: boolean = Boolean(originTopic && isRunning(originTopic));
 
-  const runDistill = useCallback(async (): Promise<void> => {
-    if (!sourceTopicKey || !supportsDistill || distilling) return;
+  const runDistill = useCallback(async (source: 'auto' | 'manual' = 'manual'): Promise<void> => {
+    if (!sourceTopicKey || !supportsDistill) return;
+    const seq: number = distillSeqRef.current + 1;
+    distillSeqRef.current = seq;
+    manualEditDuringDistillRef.current = false;
     setDistilling(true);
     setDistillHint('');
     setDistillIsFallback(false);
@@ -240,42 +270,55 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
           payload: {},
         },
         qc,
+        undefined,
+        () => unmountedRef.current || distillSeqRef.current !== seq,
+        75_000,
       );
+      if (unmountedRef.current || distillSeqRef.current !== seq) return;
       const data = res.data as BranchDistillResult | undefined;
       if (res.phase === 'done' && data && data.ok && data.text) {
-        editedRef.current = true;
-        setDraft(data.text);
-        if (data.fallback) {
-          setDistillIsFallback(true);
-          setDistillHint(data.fallback_reason || '已按最近结论整理初稿，可直接修改');
+        if (source === 'auto' && manualEditDuringDistillRef.current) {
+          setDistillHint('你已手动编辑草稿，已保留当前内容（如需覆盖可点「重新提炼」）');
         } else {
-          const rCount: number = data.rounds ?? 0;
-          setDistillHint(rCount > 0 ? `已提炼 ${rCount} 轮支线对话，可直接删改` : '已提炼支线结论，可直接删改');
+          editedRef.current = true;
+          setDraft(data.text);
+          if (data.fallback) {
+            setDistillIsFallback(true);
+            setDistillHint(data.fallback_reason || '已按最近结论整理初稿，可直接修改');
+          } else {
+            const rCount: number = data.rounds ?? 0;
+            setDistillHint(rCount > 0 ? `已提炼 ${rCount} 轮支线对话，可直接删改` : '已提炼支线结论，可直接删改');
+          }
         }
       } else {
-        const msg: string = res.message || '未能提炼支线结论，可以直接手动填写';
+        const msg: string = res.phase === 'timeout'
+          ? '提炼等待超时，可以直接手动填写或点「重新提炼」'
+          : (res.message || '未能提炼支线结论，可以直接手动填写');
         setDistillIsFallback(true);
         setDistillHint(msg);
       }
     } finally {
-      setDistilling(false);
+      if (!unmountedRef.current && distillSeqRef.current === seq) {
+        setDistilling(false);
+      }
     }
-  }, [sourceTopicKey, supportsDistill, distilling, qc]);
+  }, [sourceTopicKey, supportsDistill, qc]);
 
   const autoRanRef = useRef<boolean>(false);
   useEffect(() => {
     if (autoDistill && supportsDistill && !autoRanRef.current) {
       autoRanRef.current = true;
-      void runDistill();
+      void runDistill('auto');
     }
   }, [autoDistill, supportsDistill, runDistill]);
 
   const trimmedDraft: string = draft.trim();
   const draftChars: number = Array.from(trimmedDraft).length;
+  const tooLong: boolean = draftChars > BRANCH_MERGE_TEXT_MAX;
   const effectiveMode: BranchMergeMode = supportsMerge ? mode : 'immediate';
 
   const submit = async (): Promise<void> => {
-    if (originReadOnly || sending || distilling || !trimmedDraft) return;
+    if (originReadOnly || sending || distilling || !trimmedDraft || tooLong) return;
     setSending(true);
     try {
       const reuseImages: string[] = round ? initialRoundPayload.reuseImages : [];
@@ -396,7 +439,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
                       type="button"
                       className="shm-distill-btn"
                       disabled={distilling || sending}
-                      onClick={() => void runDistill()}
+                      onClick={() => void runDistill('manual')}
                       data-testid="bring-back-distill-btn"
                     >
                       <Sparkles size={13} aria-hidden="true" />
@@ -408,21 +451,36 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
               <textarea
                 className="shm-ta shm-ta-tall"
                 value={draft}
-                maxLength={BRANCH_MERGE_TEXT_MAX}
-                placeholder={distilling ? '正在把支线探索压成 300–600 字结论草稿…' : '点右上角「提炼结论」自动生成 300–600 字初稿，或直接写下要带回原话题的结论'}
+                placeholder={
+                  distilling
+                    ? '正在把支线探索压成 300–600 字结论草稿…'
+                    : supportsDistill
+                      ? '点右上角「提炼结论」自动生成 300–600 字初稿，或直接写下要带回原话题的结论'
+                      : '写下要带回原话题的结论或摘要'
+                }
                 onChange={(e) => {
                   editedRef.current = true;
+                  if (distilling) manualEditDuringDistillRef.current = true;
                   setDraft(e.target.value);
                 }}
                 data-testid="bring-back-editor"
               />
               <div className="shm-distill-meta">
-                <span className={`shm-distill-hint${distillIsFallback ? ' is-warn' : ''}`} data-testid="bring-back-distill-hint">
-                  {distilling
-                    ? '正在跨轮次提炼支线结论…'
-                    : distillHint || (round && initialRoundPayload.reuseImages.length ? `将自动附带 ${initialRoundPayload.reuseImages.length} 张历史图片（免重传）` : '建议控制在 300–600 字，只留结论、依据与下一步')}
+                <span
+                  className={`shm-distill-hint${tooLong ? ' is-err' : distillIsFallback ? ' is-warn' : ''}`}
+                  data-testid="bring-back-distill-hint"
+                >
+                  {tooLong
+                    ? supportsDistill
+                      ? `已超出 ${BRANCH_MERGE_TEXT_MAX} 字上限，请精简或点「提炼结论」压缩后再并回`
+                      : `已超出 ${BRANCH_MERGE_TEXT_MAX} 字上限，请精简后再带回`
+                    : distilling
+                      ? '正在跨轮次提炼支线结论…'
+                      : distillHint || (round && initialRoundPayload.reuseImages.length ? `将自动附带 ${initialRoundPayload.reuseImages.length} 张历史图片（免重传）` : '建议控制在 300–600 字，只留结论、依据与下一步')}
                 </span>
-                <span className="shm-note" data-testid="bring-back-char-count">{draftChars} / {BRANCH_MERGE_TEXT_MAX} 字</span>
+                <span className={`shm-note${tooLong ? ' is-err' : ''}`} data-testid="bring-back-char-count">
+                  {draftChars} / {BRANCH_MERGE_TEXT_MAX} 字
+                </span>
               </div>
             </div>
 
@@ -435,7 +493,10 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
                     role="radio"
                     aria-checked={effectiveMode === 'next_turn'}
                     className={`shm-mode${effectiveMode === 'next_turn' ? ' is-on' : ''}`}
-                    onClick={() => setMode('next_turn')}
+                    onClick={() => {
+                      modeTouchedRef.current = true;
+                      setMode('next_turn');
+                    }}
                     data-testid="bring-back-mode-next"
                   >
                     <span className="shm-mode-dot" aria-hidden="true" />
@@ -449,7 +510,10 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
                     role="radio"
                     aria-checked={effectiveMode === 'immediate'}
                     className={`shm-mode${effectiveMode === 'immediate' ? ' is-on' : ''}`}
-                    onClick={() => setMode('immediate')}
+                    onClick={() => {
+                      modeTouchedRef.current = true;
+                      setMode('immediate');
+                    }}
                     data-testid="bring-back-mode-immediate"
                   >
                     <span className="shm-mode-dot" aria-hidden="true" />
@@ -481,7 +545,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
             <button
               type="button"
               className="shm-btn pri"
-              disabled={originReadOnly || sending || distilling || !trimmedDraft}
+              disabled={originReadOnly || sending || distilling || !trimmedDraft || tooLong}
               onClick={() => void submit()}
               data-testid="bring-back-submit"
             >

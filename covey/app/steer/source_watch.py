@@ -515,10 +515,14 @@ class SourceWatch:
 
     def say(self, base, chat_id, topic_id, text, name, suffix) -> None:
         """``text`` in the thread of the topic ``topic_id`` (at the top level of the chat for the butler's), once by the key ``name`` and ``suffix`` make."""
+        from covey.app.access import topic_feishu_deliverable
         from covey.core.butler import is_butler_topic
         from covey.core.state import read_object
         from covey.core.text import feishu_reply_id
         from covey.core.topics import topic_file
+
+        if not topic_feishu_deliverable(getattr(self.runtime, "access", None), base.state_dir, chat_id, topic_id):
+            return
 
         root = ""
         if topic_id and not is_butler_topic(topic_id, chat_id):

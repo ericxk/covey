@@ -3306,16 +3306,7 @@ class WebSync:
                         if discarded_topic:
                             for extra_topic in touched:
                                 self.patch_topic(extra_topic, kind)
-                            try:
-                                self.client.request("POST", "/sync/upsert", {
-                                    "items": [],
-                                    "deleted": [{"type": "topic", "key": discarded_topic}],
-                                })
-                                with self.backlog_lock:
-                                    self.sent.pop(("topic", discarded_topic), None)
-                                    self.sent_ver.pop(("topic", discarded_topic), None)
-                            except WebError as exc:
-                                self.runtime.log(f"branch discard delete push deferred topic={discarded_topic[:12]}: {self.why(exc) or type(exc).__name__}")
+                            self._purge_discarded_topic(discarded_topic)
                         if butler_switched:
                             owner_chat = self.runtime.access.owner_space()
                             if owner_chat:
@@ -3368,6 +3359,45 @@ class WebSync:
             self.follow_up(primary, touched, (kind, seq, ran))
         if beside:
             self.put_beside(row, functools.partial(card_lanes.run_follow_ups, beside, self.runtime.log))
+
+    def _purge_discarded_topic(self, discarded_topic: str) -> None:
+        """Push a versioned delete for a discarded branch and purge its turns/questions/backlog from sync caches."""
+        try:
+            delete_ver = self.ver_clock.tick() if hasattr(self, "ver_clock") else 0
+            del_row = {"type": "topic", "key": discarded_topic, **({"ver": delete_ver} if delete_ver else {})}
+            self.client.request("POST", "/sync/upsert", {
+                "items": [],
+                "deleted": [del_row],
+            })
+            now_mono = time.monotonic()
+            with self.backlog_lock:
+                topic_name = ("topic", discarded_topic)
+                tracked = set(self.topic_items.pop(discarded_topic, ()) or ())
+                self.sent.pop(topic_name, None)
+                if delete_ver:
+                    self.sent_ver[topic_name] = max(delete_ver, self.sent_ver.get(topic_name, 0))
+                    self.sent_ver_at[topic_name] = now_mono
+                    self.ver_clock.raise_floor(delete_ver)
+                else:
+                    self.sent_ver.pop(topic_name, None)
+                    self.sent_ver_at.pop(topic_name, None)
+                orphan_turns = [n for n in self.sent if n[0] == "turn" and n[1].split(":", 1)[0] == discarded_topic]
+                for name in list(tracked) + orphan_turns:
+                    if name == topic_name:
+                        continue
+                    self.sent.pop(name, None)
+                    self.sent_ver.pop(name, None)
+                    self.sent_ver_at.pop(name, None)
+                for name, (each, whose, _ver) in list(self.backlog.items()):
+                    if (whose == discarded_topic or name[1] == discarded_topic
+                            or str((each.get("data") or {}).get("topic_key") or "") == discarded_topic
+                            or (name[0] == "turn" and name[1].split(":", 1)[0] == discarded_topic)):
+                        self.backlog.pop(name, None)
+                self.sent_changed = True
+        except WebError as exc:
+            self.runtime.log(
+                f"branch discard delete push deferred topic={discarded_topic[:12]}: {self.why(exc) or type(exc).__name__}"
+            )
 
     def follow_up(self, primary, touched, mark) -> None:
         """An operation's follow-ups (``card_lanes.collecting``), then the push of what they made (an answer's new turn), which

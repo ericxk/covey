@@ -148,8 +148,9 @@ export const TopicHeadMore: React.FC<{
   onInvite?: () => void;
   onBranchTopic?: () => void;
   onBranchMerge?: () => void;
+  branchMergeLabel?: string;
   onBranchDiscard?: () => void;
-}> = ({ t, project, title, meta, drawerCount, canPin, canCopyLink, onOpenDrawer, onInvite, onBranchTopic, onBranchMerge, onBranchDiscard }) => {
+}> = ({ t, project, title, meta, drawerCount, canPin, canCopyLink, onOpenDrawer, onInvite, onBranchTopic, onBranchMerge, branchMergeLabel, onBranchDiscard }) => {
   const [open, setOpen] = useState<boolean>(false);
   const [view, setView] = useState<View>('menu');
   const [folded, setFolded] = useState<ReadonlySet<HeadFold>>(() => new Set<HeadFold>());
@@ -244,6 +245,42 @@ export const TopicHeadMore: React.FC<{
       </button>,
     );
   }
+  if (folded.has('branch_merge') && onBranchMerge) {
+    foldItems.push(
+      <button
+        key="branch_merge"
+        type="button"
+        role="menuitem"
+        className="wt-mi sp-more-item"
+        data-testid="topic-branch-merge-menu"
+        onClick={() => {
+          close();
+          onBranchMerge();
+        }}
+      >
+        <Sparkles className="sp-more-ic" aria-hidden="true" />
+        <span className="sp-more-tx">{branchMergeLabel === '带回原话题' ? '带回原话题' : '提炼并回原话题'}</span>
+      </button>,
+    );
+  }
+  if (folded.has('branch_discard') && onBranchDiscard) {
+    foldItems.push(
+      <button
+        key="branch_discard"
+        type="button"
+        role="menuitem"
+        className="wt-mi sp-more-item"
+        data-testid="topic-branch-discard-menu"
+        onClick={() => {
+          close();
+          onBranchDiscard();
+        }}
+      >
+        <Trash2 className="sp-more-ic" aria-hidden="true" />
+        <span className="sp-more-tx">舍弃这条支线</span>
+      </button>,
+    );
+  }
   if (folded.has('pin') && canPin) {
     foldItems.push(
       <button
@@ -278,7 +315,7 @@ export const TopicHeadMore: React.FC<{
       </a>,
     );
   }
-  const hasTail: boolean = canCopyLink || Boolean(onInvite) || Boolean(onBranchTopic) || Boolean(onBranchMerge) || Boolean(onBranchDiscard);
+  const hasTail: boolean = canCopyLink || Boolean(onInvite) || Boolean(onBranchTopic);
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
@@ -352,36 +389,6 @@ export const TopicHeadMore: React.FC<{
                 >
                   <Link2 className="sp-more-ic" aria-hidden="true" />
                   <span className="sp-more-tx">复制链接</span>
-                </button>
-              ) : null}
-              {onBranchMerge ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="wt-mi sp-more-item"
-                  data-testid="topic-branch-merge-menu"
-                  onClick={() => {
-                    close();
-                    onBranchMerge();
-                  }}
-                >
-                  <Sparkles className="sp-more-ic" aria-hidden="true" />
-                  <span className="sp-more-tx">提炼并回原话题</span>
-                </button>
-              ) : null}
-              {onBranchDiscard ? (
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="wt-mi sp-more-item"
-                  data-testid="topic-branch-discard-menu"
-                  onClick={() => {
-                    close();
-                    onBranchDiscard();
-                  }}
-                >
-                  <Trash2 className="sp-more-ic" aria-hidden="true" />
-                  <span className="sp-more-tx">舍弃这条支线</span>
                 </button>
               ) : null}
               {onBranchTopic ? (

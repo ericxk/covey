@@ -116,6 +116,7 @@ class Hub:
                     if topic:
                         file_cache.drop(self.state / "topics" / topic / "history.jsonl")
                         file_cache.drop(self.state / "topics" / topic / "topic.json")
+                        file_cache.drop(self.state / "topics" / topic / "pending-branch-context.json")
             store = self.store(header["f"])
             store.apply(header["r"], body, rev=header.get("rev"), mono=header["m"], origin="live")
             if header["f"] == "jobs" and (store.records.get(header["r"]) or {}).get("status") in ENDED:

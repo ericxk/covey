@@ -1741,8 +1741,8 @@ export class WorkbenchSyncService {
               and state in ('done', 'failed')
               and payload->'_data' is null
               and acked_at < now() - interval '15 minutes'
-            -- v105：页面没再来问、一直停在 new 的搜索（取件早就不给它了）
-            or (kind = 'history_search' and state = 'new' and _created_at < now() - interval '15 minutes'))
+            -- v105/v112：页面没再来问、一直停在 new 的只读搜索或支线提炼（取件早就不给它了）
+            or (kind in ('history_search', 'branch_distill') and state = 'new' and _created_at < now() - interval '15 minutes'))
             and seq < (select coalesce(max(seq), 0) from outbox)
           limit ${READ_OUTBOX_CLEAN_BATCH})`);
     } catch (e: unknown) {

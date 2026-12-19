@@ -855,9 +855,17 @@ DELIVERY_MODE = "delivery_mode"
 BRANCH_QUIET = "branch_quiet"
 
 
+def _valid_topic_key(topic_id: object) -> bool:
+    if not isinstance(topic_id, str) or not topic_id:
+        return False
+    if topic_id in (".", "..") or "/" in topic_id or "\\" in topic_id or "\x00" in topic_id or ".." in topic_id:
+        return False
+    return True
+
+
 def topic_delivery_mode(state_dir, topic_id) -> str:
     """``topic_id``'s topic.json ``delivery_mode`` (e.g. ``branch_quiet``), '' when absent or unreadable."""
-    if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not isinstance(topic_id, str) or not topic_id or "/" in topic_id:
+    if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not _valid_topic_key(topic_id):
         return ""
     raw = read_object(topic_file(Path(state_dir), topic_id)).get(DELIVERY_MODE)
     return raw.strip() if isinstance(raw, str) else ""
@@ -870,7 +878,7 @@ def is_branch_quiet(state_dir, topic_id) -> bool:
     root card, relay/stop card, or Feishu board unread noise. If a topic ever carries a real Feishu ``om_``
     root message ID, normal Feishu viewing/threading remains intact.
     """
-    if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not isinstance(topic_id, str) or not topic_id or "/" in topic_id:
+    if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not _valid_topic_key(topic_id):
         return False
     data = read_object(topic_file(Path(state_dir), topic_id))
     if data.get(DELIVERY_MODE) != BRANCH_QUIET:
@@ -880,7 +888,12 @@ def is_branch_quiet(state_dir, topic_id) -> bool:
 
 def topic_branch_meta(state_dir, topic_id) -> dict:
     """``topic_id``'s ``branch`` metadata dict from topic.json (state/updated_at/mode/discard_reason), {} when absent."""
-    if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not isinstance(topic_id, str) or not topic_id or "/" in topic_id:
+    if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not _valid_topic_key(topic_id):
         return {}
     raw = read_object(topic_file(Path(state_dir), topic_id)).get("branch")
     return dict(raw) if isinstance(raw, dict) else {}
+
+
+def is_branch_discarded(state_dir, topic_id) -> bool:
+    """Whether ``topic_id`` is a co-creation branch explicitly marked ``discarded``."""
+    return topic_branch_meta(state_dir, topic_id).get("state") == "discarded"

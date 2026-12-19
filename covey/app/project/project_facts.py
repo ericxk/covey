@@ -137,7 +137,13 @@ def member_topics(state_dir, record) -> tuple[list, int]:
     was left unended is taken as one at work. ``threads`` grows oldest first: a project of hundreds of topics read its first
     forty, weeks old, and its card said 话题 40 with what stopped long ago in front of what runs now. Each topic read costs a
     few opens on the network disk, so the cap stays."""
-    topics = list(dict.fromkeys(topic for topic in (record.get("threads") or ()) if isinstance(topic, str) and topic))
+    from covey.core.topics import is_branch_discarded, is_branch_quiet
+
+    topics = list(dict.fromkeys(
+        topic for topic in (record.get("threads") or ())
+        if isinstance(topic, str) and topic
+        and not is_branch_quiet(state_dir, topic) and not is_branch_discarded(state_dir, topic)
+    ))
     if len(topics) <= MEMBER_CAP:
         return topics, len(topics)
     state = Path(state_dir)

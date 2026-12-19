@@ -815,6 +815,13 @@ export function branchMetaOf(v: unknown): TopicBranchMeta | undefined {
 }
 
 const PENDING_BRANCH_MAX = 5;
+function clipWithEllipsis(v: unknown, max: number): string {
+  const s: string = str(v).trim();
+  const chars: string[] = [...s];
+  if (chars.length <= max) return s;
+  return max <= 1 ? '…' : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
+}
+
 /** 原话题待注入下一轮背景的支线结论/舍弃参考列表；形状不对或为空时返回 undefined */
 export function pendingBranchNotesOf(v: unknown): PendingBranchNote[] | undefined {
   if (!Array.isArray(v) || !v.length) return undefined;
@@ -825,12 +832,12 @@ export function pendingBranchNotesOf(v: unknown): PendingBranchNote[] | undefine
     const id: string = clip(d.id, 32);
     const kind: string = str(d.kind).trim();
     const sourceKey: string = str(d.source_key).trim();
-    const text: string = clip(d.text, BRANCH_MERGE_TEXT_MAX);
+    const text: string = clipWithEllipsis(d.text, BRANCH_MERGE_TEXT_MAX);
     if (!id || (kind !== 'merge' && kind !== 'discard_reason') || !BRANCH_TOPIC_KEY_RE.test(sourceKey) || !text) continue;
     const rawNum: unknown = d.source_number;
     const sourceNumber: number | null = typeof rawNum === 'number' && Number.isInteger(rawNum) && rawNum > 0 ? rawNum : null;
-    const sourceTitle: string = clip(d.source_title, 120);
-    const preview: string = clip(d.preview || text, 200);
+    const sourceTitle: string = clipWithEllipsis(d.source_title, 120);
+    const preview: string = clipWithEllipsis(d.preview || text, 200);
     const atVal: number | undefined = finite(d.at);
     out.push({
       id,
@@ -846,14 +853,14 @@ export function pendingBranchNotesOf(v: unknown): PendingBranchNote[] | undefine
   return out.length ? out : undefined;
 }
 
-/** branch_distill 回执 data 校验：只认合法字段，确保可编辑草稿不超上限 */
+/** branch_distill 回执 data 校验：只认合法字段，确保可编辑草稿不超上限且截断带省略号 */
 export function branchDistillResultOf(v: unknown): BranchDistillResult | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);
   if (typeof d.ok !== 'boolean') return undefined;
-  const text: string = clip(d.text, BRANCH_DISTILL_TEXT_MAX);
+  const text: string = clipWithEllipsis(d.text, BRANCH_DISTILL_TEXT_MAX);
   if (d.ok && !text) return undefined;
-  const fallbackReason: string = clip(d.fallback_reason, 200);
+  const fallbackReason: string = clipWithEllipsis(d.fallback_reason, 200);
   const rounds: number | undefined = finite(d.rounds);
   const chars: number | undefined = finite(d.chars);
   const ms: number | undefined = finite(d.ms);

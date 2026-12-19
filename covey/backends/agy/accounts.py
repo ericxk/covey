@@ -1538,9 +1538,9 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
     """``{group: {account_name: count}}`` of active non-retired Antigravity topics whose ``agy_session_id`` pointer
     currently binds to an account in ``sessions.json``. A topic counts as active when it is running, queued, waiting
     (excluding ``set_aside``-only waits), holds an active revisit or running ``bg`` command, or had conversation activity
-    in ``history.jsonl`` within the last ``ACTIVE_TOPIC_DAYS`` days. Skips retired topics, consultation channels and
-    topics bound to another Harness. Uses an in-process result cache and a mounted-topic binding index to avoid
-    rescanning cold topic folders every tick."""
+    in ``history.jsonl`` within the last ``ACTIVE_TOPIC_DAYS`` days. Skips retired topics, discarded co-creation
+    branches, consultation channels and topics bound to another Harness. Uses an in-process result cache and a
+    mounted-topic binding index to avoid rescanning cold topic folders every tick."""
     state_path = Path(state_dir)
     records = Records(state_path)
     sessions_sig = _path_sig(records.folder / SESSIONS_FILE)
@@ -1595,6 +1595,9 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
         except (OSError, ValueError):
             topic_data = {}
         if not isinstance(topic_data, dict) or topic_data.get("retired"):
+            return None
+        branch = topic_data.get("branch")
+        if isinstance(branch, dict) and branch.get("state") == "discarded":
             return None
         harness_id = str(topic_data.get("harness_id") or "")
         if harness_id and harness_id != "agy":

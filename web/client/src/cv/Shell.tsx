@@ -830,21 +830,25 @@ const Shell: React.FC = () => {
     target: PaneTarget,
     options?: { preferRight?: boolean; sourcePaneId?: string; state?: unknown },
   ): boolean => {
+    const effW: number = viewportWidth > 0 ? viewportWidth : (typeof window !== 'undefined' ? window.innerWidth : 0);
+    if (effW > 0 && effW < 1024) {
+      // 窄窗或手机不改分屏态，交由调用方单次单栏导航，避免改态后再二次导航
+      return false;
+    }
     const beforeFocusedId: string = options?.sourcePaneId ?? getPaneLayout().focusedGroupId;
     const wt: WorkTab | null = targetToWorkTab(target);
     if (wt) {
       const hint = wt.type === 'topic' ? readTopicHint(wt.key) : null;
       openWorkTabPermanent(hint ? { ...wt, title: formatUnsyncedTabTitle(hint) } : wt);
     }
-    const effW: number = viewportWidth > 0 ? viewportWidth : (typeof window !== 'undefined' ? window.innerWidth : 0);
-    if (effW > 0 && effW < 1024) {
-      const res = openTargetInGroup(target);
-      syncUrlFromSplit(res.state, false, options?.state);
-      return false;
+    const { state: next, opened } = openBranchTargetInRightPane(target, options?.sourcePaneId);
+    if (!opened) return false;
+    if (paneViewOf(next, effW || viewportWidth) === 'split' && next.focusedGroupId !== beforeFocusedId) {
+      syncUrlFromSplit(next, false, options?.state);
+      return true;
     }
-    const next: PaneLayoutStateV2 = openBranchTargetInRightPane(target, options?.sourcePaneId);
     syncUrlFromSplit(next, false, options?.state);
-    return paneViewOf(next, effW || viewportWidth) === 'split' && next.focusedGroupId !== beforeFocusedId;
+    return true;
   }, [syncUrlFromSplit, viewportWidth]);
 
   // 全局 Option/Alt + 点击任何站内工作链接直接分屏打开（侧栏、看板、问题卡上下文、对话内 T 号链接通用）

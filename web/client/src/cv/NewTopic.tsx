@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowUpLeft, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
@@ -67,8 +67,11 @@ const NewTopicPage: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [parsed.fromTopic, parsed.fromSeq]);
 
-  // 外部链接带着新的非空 ?project= 跳入时同步（用户改选「管家」删空 ?project= 时 parsed.projectKey 为空，不会触发回弹）
+  // 外部链接带着新的非空 ?project= 跳入时同步；仅在 URL 的 projectKey 真正变化时覆盖，防止切回「管家」异步导航过渡帧弹回原专项
+  const prevUrlProjectRef = useRef<string>(parsed.projectKey);
   useEffect(() => {
+    if (parsed.projectKey === prevUrlProjectRef.current) return;
+    prevUrlProjectRef.current = parsed.projectKey;
     if (parsed.projectKey && parsed.projectKey !== picked) {
       setPicked(parsed.projectKey);
       setUserEditedTarget(false);

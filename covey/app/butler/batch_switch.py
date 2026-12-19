@@ -517,6 +517,11 @@ class BatchSwitch:
         return "done", ""
 
     def tell(self, app, topic_ctx, chat, row) -> None:
+        from covey.app.access import topic_feishu_deliverable
+
+        access = getattr(getattr(getattr(self, "env", None), "runtime", None), "access", None)
+        if not topic_feishu_deliverable(access, topic_ctx.state_dir, chat, row.get("topic_id") or ""):
+            return
         text = (f"**🔁 已换配置**（用户在私聊的批量换配置卡上确认）\n模型：{row['from']['label']} → {row['to']['label']}\n"
                 "下一条消息由新会话接手，上下文不断：它拿到交接摘要和最近的问答；更换前的任务卡只能查看。")
         try:

@@ -769,18 +769,22 @@ class TaskControls(Redelivery):
                 self.runtime.log(f"job stop from the page: #{job_id} not running nor queued here")
             return not queued_only
         if job is None:
-            self.messenger.reply(
-                ctx,
-                chat_id,
-                f"任务 #{job_id} 当前不在运行或队列中，可能已经结束。",
-                self.voice.key("job-stop-stale", message_id),
-                voice=self.voice,
-            )
+            from covey.app.access import topic_feishu_deliverable
+            if topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat_id, getattr(ctx, "topic_id", "")):
+                self.messenger.reply(
+                    ctx,
+                    chat_id,
+                    f"任务 #{job_id} 当前不在运行或队列中，可能已经结束。",
+                    self.voice.key("job-stop-stale", message_id),
+                    voice=self.voice,
+                )
             return True
         if job.chat_id != chat_id or (ctx.topic_id and job.topic_id != ctx.topic_id):
             self.runtime.log(f"ignored job stop action for mismatched chat job=#{job.job_id} chat={chat_id}")
             return not queued_only
         ctx = context_for_job(ctx, job)
+        from covey.app.access import topic_feishu_deliverable
+        feishu_ok = topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat_id, job.topic_id)
         if job.cancel_event.is_set() and quiet:
             return bool(getattr(job, "cancelled_before_start", False)) if queued_only else True
         if job.cancel_event.is_set() and getattr(job.progress, "stop_shown", False):
@@ -788,13 +792,14 @@ class TaskControls(Redelivery):
             self.runtime.log(f"job stop again job=#{job.job_id}: its card says it is stopping")
             return True
         if job.cancel_event.is_set():
-            self.messenger.reply(
-                ctx,
-                chat_id,
-                f"任务 #{job.job_id} 已经在停了。",
-                self.voice.key("job-stop-duplicate", message_id),
-                voice=self.voice,
-            )
+            if feishu_ok:
+                self.messenger.reply(
+                    ctx,
+                    chat_id,
+                    f"任务 #{job.job_id} 已经在停了。",
+                    self.voice.key("job-stop-duplicate", message_id),
+                    voice=self.voice,
+                )
             return True
         if queued_only and job.execution_started:
             return False
@@ -833,7 +838,7 @@ class TaskControls(Redelivery):
             if quiet:
                 self.runtime.log(f"job cancelled {'for its recalled message' if recalled else 'from the page'} job=#{job.job_id}")
                 return True
-            if not getattr(job.progress, "stop_shown", False):  # Its card says it, the other tracks too (close_unstarted_job).
+            if feishu_ok and not getattr(job.progress, "stop_shown", False):  # Its card says it, the other tracks too (close_unstarted_job).
                 bg_note = bg_commands.remaining_stop_note(ctx.state_dir, job.topic_id) if owner_stopped(job) else ""
                 self.messenger.reply(ctx, chat_id, f"已撤下排着的 #{job.job_id}{stopped_brief(job)}，其他任务照常。{also}{guessed_note(action)}{bg_note}",
                                      self.voice.key("cancel-queued-ack", message_id), voice=self.voice)
@@ -857,7 +862,7 @@ class TaskControls(Redelivery):
                     allow_replacement=False,
                 )
             self.steering.close_task_controls(ctx, job)
-        elif not quiet:
+        elif feishu_ok and not quiet:
             bg_note = (bg_commands.remaining_stop_note(
                 ctx.state_dir, job.topic_id, topic_repos.task_dir_of(ctx.state_dir, job))
                 if owner_stopped(job) else "")

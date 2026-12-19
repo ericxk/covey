@@ -389,3 +389,76 @@ test('T2907 遗留边界：launchOnly 支线在旧版后端缺 supports_branch �
   assert.match(newTopicSrc, /const branchUnsupported:\s*boolean\s*=\s*Boolean\(parsed\.fromTopic && !supportsBranch\)/u);
   assert.match(newTopicSrc, /canSubmit=\{branchUnsupported \? false : undefined\}/u);
 });
+
+test('T2931 前端与服务端返修守卫：锁定签强关、URL 同步、&& 门控、超 4000 字拦截、提炼竞态与 44px 触控', () => {
+  const originKey = 'a1b2c3d4e5f60011';
+  const branchKey = 'b2c3d4e5f6070022';
+
+  // P0-6: 锁定支线签传 { force: true } 能彻底关闭并聚焦回左格原话题
+  const single = S.openTargetPure(S.createInitialPaneLayout(), S.parsePaneTarget(`/topics/${originKey}`), { preview: false }).state;
+  const splitDraft = S.openBranchInRightPanePure(single, S.parsePaneTarget(`/new?from=${originKey}`), single.focusedGroupId);
+  const rightId = S.leavesOf(splitDraft.root)[1].id;
+  const splitBranch = S.replaceTargetInGroupPure(splitDraft, 'new:new', S.parsePaneTarget(`/topics/${branchKey}`), { groupId: rightId }).state;
+  const pinnedBranch = S.setTabPinnedPure(splitBranch, `topic:${branchKey}`, true);
+  assert.equal(S.closeTabPure(pinnedBranch, `topic:${branchKey}`, rightId), pinnedBranch, '未传 force 时锁定签不误关');
+  const forceClosed = S.closeTabPure(pinnedBranch, `topic:${branchKey}`, rightId, { force: true });
+  assert.notEqual(forceClosed, pinnedBranch, '舍弃传 force:true 时强制关闭锁定支线签');
+  assert.equal(S.paneTargetPath(S.focusedPaneOf(forceClosed).target), `/topics/${originKey}`);
+
+  // P1-9: 右格已聚焦同 URL 草稿时再次点另开返回新状态（轻闪聚焦），不返回同引用误报 12 签上限
+  const leftId = S.leavesOf(splitDraft.root)[0].id;
+  const repeatSameUrl = S.openBranchInRightPanePure(splitDraft, S.parsePaneTarget(`/new?from=${originKey}`), leftId);
+  assert.notEqual(repeatSameUrl, splitDraft);
+  assert.equal(repeatSameUrl.flashGroupId, rightId);
+  assert.equal(repeatSameUrl.flashSeq, splitDraft.flashSeq + 1);
+
+  // P2-3: branch_distill 严格拦截 job_id:"0"/0/null 与 seq:null，shapes 截断带省略号
+  assert.throws(
+    () => checkOutbox('branch_distill', { job_id: '0' }, { op_id: 'd-zero', kind: 'branch_distill', topic_key: branchKey, payload: {} }),
+    /job_id/u,
+  );
+  assert.throws(
+    () => checkOutbox('branch_distill', { seq: null }, { op_id: 'd-seq-null', kind: 'branch_distill', topic_key: branchKey, payload: {} }),
+    /seq/u,
+  );
+  const longNote = pendingBranchNotesOf([
+    { id: 'n-long', kind: 'merge', source_key: branchKey, source_title: '长标题'.repeat(60), text: '正'.repeat(BRANCH_MERGE_TEXT_MAX + 50), at: 100 },
+  ]);
+  assert.ok(longNote?.[0].text.endsWith('…'));
+  assert.ok(longNote?.[0].source_title?.endsWith('…'));
+
+  // 源码守卫：P0-6 / P0-7 / P0-8 / P1-8 / P1-9 / P2-2 / P2-3
+  const topicPageSrc = readFileSync(new URL('../client/src/cv/TopicPage.tsx', import.meta.url), 'utf8');
+  assert.match(topicPageSrc, /closePaneTab\(`topic:\$\{t\.key\}`, paneId, \{ force: true \}\)/u);
+  assert.match(topicPageSrc, /routerNav\(paneTargetPath\(focusedPaneOf\(next\)\.target\), \{ replace: true \}\)/u);
+  assert.match(topicPageSrc, /replaceTargetInGroup\(`topic:\$\{t\.key\}`, destTarget/u);
+  assert.match(topicPageSrc, /canDo\(webOps, 'branch_merge'\) && topicAllows\(t, 'branch_merge'\)/u);
+  assert.match(topicPageSrc, /canDo\(webOps, 'branch_discard'\) && topicAllows\(t, 'branch_discard'\)/u);
+  assert.match(topicPageSrc, /data-fold="branch_merge"/u);
+  assert.match(topicPageSrc, /data-fold="branch_discard"/u);
+
+  const headMoreSrc = readFileSync(new URL('../client/src/cv/TopicHeadMore.tsx', import.meta.url), 'utf8');
+  assert.match(headMoreSrc, /folded\.has\('branch_merge'\)/u);
+  assert.match(headMoreSrc, /folded\.has\('branch_discard'\)/u);
+
+  const modalSrc = readFileSync(new URL('../client/src/cv/ForwardLeadModal.tsx', import.meta.url), 'utf8');
+  assert.match(modalSrc, /canDo\(settingsOps, 'branch_distill'\) && topicAllows\(sourceTopic, 'branch_distill'\)/u);
+  assert.match(modalSrc, /const tooLong: boolean = draftChars > BRANCH_MERGE_TEXT_MAX;/u);
+  assert.match(modalSrc, /disabled=\{originReadOnly \|\| sending \|\| distilling \|\| !trimmedDraft \|\| tooLong\}/u);
+  assert.match(modalSrc, /distillSeqRef/u);
+  assert.match(modalSrc, /manualEditDuringDistillRef/u);
+  assert.match(modalSrc, /75_000/u);
+
+  const splitSrc = readFileSync(new URL('../client/src/cv/splitLayout.ts', import.meta.url), 'utf8');
+  assert.match(splitSrc, /commit\(withPendingTitle\(res\.state, target\), 'all'\)/u);
+
+  const newTopicSrc = readFileSync(new URL('../client/src/cv/NewTopic.tsx', import.meta.url), 'utf8');
+  assert.match(newTopicSrc, /prevUrlProjectRef/u);
+
+  const shareCss = readFileSync(new URL('../client/src/cv/share.css', import.meta.url), 'utf8');
+  assert.match(shareCss, /\.shm-label\s*\{[^}]*flex-wrap:\s*wrap;/u);
+  assert.match(shareCss, /\.cv\.m \.shm-foot \.shm-btn\s*\{[^}]*min-height:\s*var\(--hit\);/u);
+
+  const syncSvcSrc = readFileSync(new URL('../server/modules/workbench/workbench.sync.service.ts', import.meta.url), 'utf8');
+  assert.match(syncSvcSrc, /'branch_distill'/u);
+});

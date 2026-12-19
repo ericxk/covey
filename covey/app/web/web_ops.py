@@ -651,6 +651,9 @@ class Ops(GroupOps):
             topic = self.aimed(topic, payload)
         if is_butler_root_or_track(topic, chat):
             return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), text, files, reuse_ids=reuse_ids))
+        from covey.core.topics import is_branch_discarded
+        if is_branch_discarded(state, topic):
+            raise ValueError("这条支线已经舍弃归档，不能继续发消息")
         lead = projects.lead_record(state, topic, chat)
         app = self.lead_app(state, lead) if lead else self.topic(state, chat, topic)[0]
         target_live = None
@@ -3481,10 +3484,18 @@ class Ops(GroupOps):
         self._note_projects(str(row.get("op_id") or ""), pid)
         return "已重新展开"
 
+    def _require_owner_branch_chat(self, chat: str) -> None:
+        owner = self.runtime.access.owner_space()
+        if not owner or chat != owner:
+            raise ValueError("支线操作只能在你的私聊话题里使用，不支持群聊或外部话题")
+        if hasattr(self.runtime.access, "owner_id") and self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能执行支线操作")
+
     def branch_distill(self, state, chat, row, payload) -> str:
         """On-demand distillation of a co-creation branch topic into an editable 300-600 char conclusion draft."""
         from covey.app.web import web_branch
 
+        self._require_owner_branch_chat(chat)
         topic = str(row.get("topic_key") or "").strip()
         if not topic or row.get("project_key"):
             raise ValueError("branch_distill 要 topic_key，不带 project_key")
@@ -3496,6 +3507,7 @@ class Ops(GroupOps):
         """Merge an edited branch conclusion back into its origin topic (``next_turn`` or ``immediate``)."""
         from covey.app.web import web_branch
 
+        self._require_owner_branch_chat(chat)
         if not row.get("topic_key") or row.get("project_key"):
             raise ValueError("branch_merge 要 topic_key，不带 project_key")
         receipt, touched = web_branch.merge(self, state, chat, row, payload)
@@ -3506,6 +3518,7 @@ class Ops(GroupOps):
         """Discard and archive a branch topic out of the main sidebar, optionally recording a rejection reason."""
         from covey.app.web import web_branch
 
+        self._require_owner_branch_chat(chat)
         if not row.get("topic_key") or row.get("project_key"):
             raise ValueError("branch_discard 要 topic_key，不带 project_key")
         receipt, touched = web_branch.discard(self, state, chat, row, payload)

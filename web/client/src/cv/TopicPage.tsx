@@ -1,5 +1,5 @@
 import React, { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { AppWindow, ArrowUpLeft, BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MessageSquarePlus, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
@@ -13,7 +13,7 @@ import { Head } from './Shell';
 import { MobileOfflineSlot } from './OfflineBar';
 import { formatTopicRulesSub } from './mobileLobby';
 import { clearInvalidLastWorkPath, makeWorkTab } from './workTabs';
-import { closePaneTab, focusedPaneOf, openBrowserTabBeside, paneTargetPath, parsePaneTarget, setWorkTabTitle } from './splitLayout';
+import { closePaneTab, focusedPaneOf, openBrowserTabBeside, paneTargetPath, parsePaneTarget, replaceTargetInGroup, setWorkTabTitle } from './splitLayout';
 import { Pill } from './ui';
 import { Sheet } from './m/Sheet';
 import { engineText, harnessTitle, toneWord, type ToneKey } from './lib';
@@ -340,7 +340,7 @@ const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
 
 /** 页头：桌面保留元信息、专项入口、抽屉钮与主按钮；手机瘦身为 3 槽（← ｜ T 号 + 单行标题 ｜ ⋯ 面板） */
 const TopicHead = React.memo(function TopicHead({
-  t, proj, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, panelCount, panelOpen, panelUnread, onTogglePanel, onInvite, onBranchMerge, onBranchDiscard, browserControl, onOpenBrowser,
+  t, proj, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, panelCount, panelOpen, panelUnread, onTogglePanel, onInvite, onBranchMerge, branchMergeLabel = '提炼并回', onBranchDiscard, browserControl, onOpenBrowser,
 }: {
   t: SnapshotTopic | undefined;
   proj: SnapshotProject | undefined;
@@ -365,6 +365,7 @@ const TopicHead = React.memo(function TopicHead({
   onTogglePanel: () => void;
   onInvite: () => void;
   onBranchMerge?: () => void;
+  branchMergeLabel?: string;
   onBranchDiscard?: () => void;
   browserControl?: BrowserControl | null;
   onOpenBrowser?: () => void;
@@ -660,18 +661,20 @@ const TopicHead = React.memo(function TopicHead({
                 <button
                   type="button"
                   className="btn sm"
+                  data-fold="branch_merge"
                   onClick={onBranchMerge}
                   data-testid="topic-branch-merge-btn"
-                  title={`提炼支线结论并回 ${originLabel}`}
+                  title={branchMergeLabel === '带回原话题' ? `把结论带回 ${originLabel}` : `提炼支线结论并回 ${originLabel}`}
                 >
                   <Sparkles size={13} aria-hidden="true" />
-                  <span>提炼并回</span>
+                  <span>{branchMergeLabel}</span>
                 </button>
               ) : null}
               {onBranchDiscard ? (
                 <button
                   type="button"
                   className="btn sm"
+                  data-fold="branch_discard"
                   onClick={onBranchDiscard}
                   data-testid="topic-branch-discard-btn"
                   title="舍弃并归档收起这条支线"
@@ -704,6 +707,7 @@ const TopicHead = React.memo(function TopicHead({
                 onInvite={t.kind === 'topic' && !isOutsideTopic(t) && topicAllows(t, 'say') ? onInvite : undefined}
                 onBranchTopic={canBranchTopic ? openBranchTopic : undefined}
                 onBranchMerge={onBranchMerge}
+                branchMergeLabel={branchMergeLabel}
                 onBranchDiscard={onBranchDiscard}
               />
               {noteSupported ? (
@@ -820,7 +824,7 @@ const TopicHead = React.memo(function TopicHead({
                   data-testid="mobile-branch-merge-btn"
                 >
                   <Sparkles size={13} aria-hidden="true" />
-                  <span>提炼并回</span>
+                  <span>{branchMergeLabel}</span>
                 </button>
               ) : null}
               {onBranchDiscard ? (
@@ -1043,8 +1047,12 @@ const TopicHead = React.memo(function TopicHead({
               >
                 <Sparkles aria-hidden="true" />
                 <span className="tm-item-tx">
-                  <span>提炼并回 {originLabel}</span>
-                  <span className="tm-item-sub">把这条支线压成可编辑结论草稿，附入原话题下一轮或立即继续</span>
+                  <span>{branchMergeLabel === '带回原话题' ? `带回 ${originLabel}` : `提炼并回 ${originLabel}`}</span>
+                  <span className="tm-item-sub">
+                    {branchMergeLabel === '带回原话题'
+                      ? '把这条支线的结论或摘要发回原话题继续推进'
+                      : '把这条支线压成可编辑结论草稿，附入原话题下一轮或立即继续'}
+                  </span>
                 </span>
               </button>
             ) : null}
@@ -1172,6 +1180,7 @@ const TopicPage: React.FC = () => {
   const paneActive: boolean = usePaneActive();
   const paneRoot = usePaneRootRef();
   const nav = usePaneNavigate();
+  const routerNav = useNavigate();
   const qc = useQueryClient();
   const topicBoxRef = useRef<HTMLDivElement | null>(null);
   const key: string = topicKeyOf(loc.pathname);
@@ -1559,19 +1568,32 @@ const TopicPage: React.FC = () => {
   const splitLaunchSupported: boolean = Boolean(useSettings().data?.data?.launch?.supports_branch);
   const canSplitBranch: boolean = canBranchFromTopic(t, splitLaunchSupported);
   const isActiveBranch: boolean = Boolean(t?.branched_from && t.kind === 'topic' && t.branch?.state !== 'discarded' && !t.caps?.readonly_reason);
-  const canBranchMerge: boolean = Boolean(isActiveBranch && (topicAllows(t, 'branch_merge') || canDo(webOps, 'branch_merge') || topicAllows(t, 'say')));
-  const canBranchDiscard: boolean = Boolean(isActiveBranch && (topicAllows(t, 'branch_discard') || canDo(webOps, 'branch_discard')));
+  const supportsBranchDistill: boolean = Boolean(isActiveBranch && canDo(webOps, 'branch_distill') && topicAllows(t, 'branch_distill'));
+  const supportsBranchMerge: boolean = Boolean(isActiveBranch && canDo(webOps, 'branch_merge') && topicAllows(t, 'branch_merge'));
+  const legacyBranchBringBack: boolean = Boolean(isActiveBranch && !canDo(webOps, 'branch_merge') && topicAllows(t, 'say'));
+  const canBranchMerge: boolean = supportsBranchMerge || legacyBranchBringBack;
+  const canBranchDiscard: boolean = Boolean(isActiveBranch && canDo(webOps, 'branch_discard') && topicAllows(t, 'branch_discard'));
+  const branchMergeLabel: string = supportsBranchDistill ? '提炼并回' : '带回原话题';
   const triggerBranchMerge = useCallback((): void => setBranchMergeOpen(true), []);
   const triggerBranchDiscard = useCallback((): void => setBranchDiscardOpen(true), []);
   const handleBranchDiscarded = useCallback((): void => {
     if (!t) return;
+    const dest: string = t.branched_from?.key ? `/topics/${encodeURIComponent(t.branched_from.key)}` : '/';
     if (desktop && inSplit) {
-      closePaneTab(`topic:${t.key}`, paneId);
+      const next = closePaneTab(`topic:${t.key}`, paneId, { force: true });
+      void routerNav(paneTargetPath(focusedPaneOf(next).target), { replace: true });
       return;
     }
-    const dest: string = t.branched_from?.key ? `/topics/${encodeURIComponent(t.branched_from.key)}` : '/';
+    if (desktop) {
+      const destTarget = parsePaneTarget(dest);
+      if (destTarget) {
+        const res = replaceTargetInGroup(`topic:${t.key}`, destTarget, { groupId: paneId, preview: false });
+        void routerNav(paneTargetPath(focusedPaneOf(res.state).target), { replace: true });
+        return;
+      }
+    }
     void nav(dest, { replace: true });
-  }, [t, desktop, inSplit, paneId, nav]);
+  }, [t, desktop, inSplit, paneId, routerNav, nav]);
   const openSplitBranch = useCallback((): void => {
     if (!t) return;
     const srcHint = {
@@ -1603,6 +1625,7 @@ const TopicPage: React.FC = () => {
       openDrawer,
       onBranchTopic: canSplitBranch ? openSplitBranch : undefined,
       onBranchMerge: canBranchMerge ? triggerBranchMerge : undefined,
+      branchMergeLabel: canBranchMerge ? branchMergeLabel : undefined,
       onBranchDiscard: canBranchDiscard ? triggerBranchDiscard : undefined,
       onInvite: !isOutsideTopic(t) && topicAllows(t, 'say') ? triggerInvite : undefined,
       runHeadAction: splitHeadAction ? runSplitHeadAction : null,
@@ -1614,7 +1637,7 @@ const TopicPage: React.FC = () => {
       togglePanel: hasPanel ? onTogglePanel : undefined,
     });
     return () => setTopicPaneActions(paneId, null);
-  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, canSplitBranch, openSplitBranch, canBranchMerge, triggerBranchMerge, canBranchDiscard, triggerBranchDiscard, triggerInvite, runSplitHeadAction, noteAllowed, noteOpen, noteUnsentCount, onToggleNote, hasPanel, panelOpen, panelUnread, onTogglePanel]);
+  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, canSplitBranch, openSplitBranch, canBranchMerge, branchMergeLabel, triggerBranchMerge, canBranchDiscard, triggerBranchDiscard, triggerInvite, runSplitHeadAction, noteAllowed, noteOpen, noteUnsentCount, onToggleNote, hasPanel, panelOpen, panelUnread, onTogglePanel]);
   // 非 /topics/<key> 路径（如分屏切焦或保活冻结过渡帧）直接空渲染，不误跳看板
   if (!key) return null;
   // 尚未常驻快照的老话题或直答话题：点开直接自动载入对话，有了再画正文
@@ -1668,6 +1691,7 @@ const TopicPage: React.FC = () => {
           onTogglePanel={onTogglePanel}
           onInvite={triggerInvite}
           onBranchMerge={canBranchMerge ? triggerBranchMerge : undefined}
+          branchMergeLabel={branchMergeLabel}
           onBranchDiscard={canBranchDiscard ? triggerBranchDiscard : undefined}
           browserControl={browserAllowed ? (browserSession?.control ?? null) : null}
           onOpenBrowser={browserAllowed && browserSession ? openTopicBrowser : undefined}
@@ -1700,7 +1724,7 @@ const TopicPage: React.FC = () => {
                     data-testid="split-branch-merge-btn"
                   >
                     <Sparkles size={13} aria-hidden="true" />
-                    <span>提炼并回</span>
+                    <span>{branchMergeLabel}</span>
                   </button>
                 ) : null}
                 {canBranchDiscard ? (
@@ -1816,7 +1840,7 @@ const TopicPage: React.FC = () => {
             sourceTopicKey={t.key}
             sourceTitle={t.number ? `T${t.number} ${t.title || ''}`.trim() : (t.title || '支线')}
             target={t.branched_from}
-            autoDistill
+            autoDistill={supportsBranchDistill}
             onClose={() => setBranchMergeOpen(false)}
           />
         </React.Suspense>

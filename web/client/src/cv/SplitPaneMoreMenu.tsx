@@ -734,7 +734,7 @@ export const SplitPaneMoreMenu: React.FC<{
                       }}
                     >
                       <Sparkles className="sp-more-ic" aria-hidden="true" />
-                      <span className="sp-more-tx">提炼并回原话题</span>
+                      <span className="sp-more-tx">{activeTopicActions.branchMergeLabel === '带回原话题' ? '带回原话题' : '提炼并回原话题'}</span>
                     </button>
                   ) : null}
                   {activeTopicActions?.onBranchDiscard ? (

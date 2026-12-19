@@ -1491,7 +1491,10 @@ export function openBranchInRightPanePure(
     if (!destLeaf) return state;
     const home: PaneLeaf | undefined = findGroupOfTab(state, id);
     if (home && home.id === destId) {
-      return openTargetPure(state, target, { groupId: destId, preview: false }).state;
+      const opened: PaneLayoutStateV2 = openTargetPure(state, target, { groupId: destId, preview: false, flash: true }).state;
+      return opened === state
+        ? settle(state, state.root, { focusedGroupId: destId, flashGroupId: destId, flashSeq: state.flashSeq + 1 })
+        : opened;
     }
     if (home) {
       const moved: PaneLayoutStateV2 = moveTabPure(state, id, destId);
@@ -2346,17 +2349,24 @@ export function openTargetBeside(target: PaneTarget): PaneLayoutStateV2 {
   return commit(withPendingTitle(openBesidePure(paneState, target), target), 'docs');
 }
 
-/** 桌面宽屏下「带上下文另开话题」：优先在原话题右侧分屏打开草稿页 */
-export function openBranchTargetInRightPane(target: PaneTarget, sourceGroupId?: string): PaneLayoutStateV2 {
+/** 桌面宽屏下「带上下文另开话题」：优先在原话题右侧分屏打开草稿页；已存在同 URL 时轻闪聚焦且不误报标签上限 */
+export function openBranchTargetInRightPane(
+  target: PaneTarget,
+  sourceGroupId?: string,
+): { state: PaneLayoutStateV2; opened: boolean } {
   const next: PaneLayoutStateV2 = openBranchInRightPanePure(paneState, target, sourceGroupId);
   if (next === paneState) {
+    const alreadyFocused: boolean = paneTargetPath(focusedPaneOf(paneState).target) === paneTargetPath(target);
+    if (alreadyFocused) {
+      return { state: paneState, opened: true };
+    }
     emitCapBlocked();
-    return paneState;
+    return { state: paneState, opened: false };
   }
-  return commit(withPendingTitle(next, target), 'docs');
+  return { state: commit(withPendingTitle(next, target), 'docs'), opened: true };
 }
 
-/** 窗格内 replace 导航并关闭旧的临时草稿签（如 /new 发射成新支线话题） */
+/** 窗格内 replace 导航并关闭旧签（如 /new 发射成新支线或舍弃支线后替换回原话题），走全量驱逐释放保活池 */
 export function replaceTargetInGroup(
   oldTabId: string,
   target: PaneTarget,
@@ -2367,7 +2377,7 @@ export function replaceTargetInGroup(
     emitCapBlocked();
     return { state: paneState, focusedExisting: false, blocked: true };
   }
-  return { state: commit(res.state, 'docs'), focusedExisting: res.focusedExisting };
+  return { state: commit(withPendingTitle(res.state, target), 'all'), focusedExisting: res.focusedExisting };
 }
 
 /** 拖放、旁边打开这类不走路由的打开，也兑现约好的标题（新开的标签总是常驻签） */
@@ -2438,8 +2448,8 @@ export function reopenLastClosedTab(): { state: PaneLayoutStateV2; reopened: Clo
   return { state: commit(next, 'docs'), reopened, evicted };
 }
 
-export function closePaneTab(id: string, groupId?: string): PaneLayoutStateV2 {
-  return commitClose(closeTabPure(paneState, id, groupId));
+export function closePaneTab(id: string, groupId?: string, opts?: { force?: boolean }): PaneLayoutStateV2 {
+  return commitClose(closeTabPure(paneState, id, groupId, opts));
 }
 
 export function closePaneTabs(ids: Iterable<string>): PaneLayoutStateV2 {
