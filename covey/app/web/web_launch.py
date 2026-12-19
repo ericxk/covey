@@ -26,6 +26,7 @@ owner's private chat, pushed for the page's chat box (``catalog``), and the page
 from __future__ import annotations
 
 import functools
+import logging
 import re
 import time
 from pathlib import Path
@@ -33,13 +34,13 @@ from types import SimpleNamespace
 
 from covey.core.state import keyed_json_path, read_object, write_json
 
+LOG = logging.getLogger(__name__)
 FOLDER = "launches"
 TITLE_CHARS = 40
 TEXT_CHARS = 20000
 EXCERPT_CHARS = 4000
 BRANCH_TITLE_CHARS = 120
 BRANCH_TOPIC_RE = re.compile(r"^[0-9a-f]{16,128}$")
-_DROPPED_REPO_KEYS = ("worktree", "branch", "base", "base_oid")
 
 
 def _title(text) -> str:
@@ -129,7 +130,7 @@ def catalog(env, ctx, chat, choices=None) -> dict:
                                            for mode in entry.get("work_modes") or ()}})
     # No ``devices`` (v43's 执行设备 choice) any more: a new topic starts in the home (用户 D2Y4T, core/devices.py START_RETIRED).
     from covey.core import projects
-    return {"models": models, "supports_project": bool(projects.enabled()),
+    return {"models": models, "supports_project": bool(projects.enabled()), "supports_branch": True,
             "preselect": {"model": found.model, "effort": plain_budget(ranked.get(found.model) or {}, found.effort), "work_mode": found.work_mode}}
 
 
@@ -266,11 +267,12 @@ def placed_files(staged, media_dir) -> list:
 
 
 def _readonly_repos(source_repos, requested_repos) -> list[dict]:
-    """Merge inherited source repositories and launch-requested repositories, stripping worktree metadata and forcing
-    every entry to read-only so a newly branched topic never writes into the source topic's worktree."""
+    """Merge inherited source repositories and launch-requested repositories using a strict read-only whitelist so a
+    newly branched topic never inherits source worktrees or runtime repo state (rules_read_at, dirty-write flags)."""
     out: list[dict] = []
     seen: set[str] = set()
-    for rows, default_source in ((source_repos, "touched"), (requested_repos, "declared")):
+    overflow = 0
+    for rows, from_request in ((source_repos, False), (requested_repos, True)):
         if not isinstance(rows, list):
             continue
         for repo in rows:
@@ -280,13 +282,18 @@ def _readonly_repos(source_repos, requested_repos) -> list[dict]:
             if not name or name in seen:
                 continue
             seen.add(name)
-            entry = {k: v for k, v in repo.items() if k not in _DROPPED_REPO_KEYS}
-            entry["name"] = name
-            entry["mode"] = "read"
-            entry["source"] = str(entry.get("source") or default_source)
-            out.append(entry)
             if len(out) >= REPOS_MAX:
-                return out
+                overflow += 1
+                continue
+            if from_request and repo.get("mode") == "write":
+                LOG.info("branch launch downgraded requested write repo %s to read-only", name)
+            path = str(repo.get("path") or "").strip()
+            entry: dict = {"name": name, "mode": "read", "source": "declared"}
+            if path:
+                entry["path"] = path
+            out.append(entry)
+    if overflow > 0:
+        LOG.warning("branch launch exceeded REPOS_MAX=%d; omitted %d extra repository(ies)", REPOS_MAX, overflow)
     return out
 
 
@@ -329,10 +336,20 @@ def _branch_source(state_dir: Path, chat: str, payload: dict) -> dict | None:
         raise ValueError("原话题不存在或无法读取") from None
     if not isinstance(source_topic, dict) or source_topic.get("chat_id") != chat:
         raise ValueError("原话题不认识，或不在你的私聊里")
+    if source_topic.get("main_thread"):
+        raise ValueError("不支持从管家对话直接带上下文另开话题")
     if source_topic.get("proxy"):
         raise ValueError("代答话题不支持带上下文另开")
+    if source_topic.get("answer_only"):
+        raise ValueError("直答话题不支持带上下文另开话题")
+    if str(source_topic.get("retired") or "").strip():
+        raise ValueError("已退役的话题不支持带上下文另开话题")
     proj_meta = source_topic.get("project") if isinstance(source_topic.get("project"), dict) else {}
-    if proj_meta.get("role") == projects.LEAD or projects.lead_record(state_dir, from_topic, chat):
+    registered_lead = any(
+        from_topic in (str(rec.get("lead_topic_id") or ""), str(rec.get("former_lead_topic_id") or ""))
+        for rec in projects.containers(state_dir, chat, readonly=True)
+    )
+    if proj_meta.get("role") == projects.LEAD or registered_lead or projects.lead_record(state_dir, from_topic, chat):
         raise ValueError("不支持从专项负责人对话直接带上下文另开话题")
     number = topic_number(state_dir, from_topic)
     title = cut(topic_title(state_dir, from_topic), BRANCH_TITLE_CHARS)
@@ -443,7 +460,8 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
         spec = record.get("branch_spec") if isinstance(record.get("branch_spec"), dict) else {}
         try:
             source_topic = load_topic(state_dir, str(branched["key"]))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            LOG.warning("branch launch could not reload source topic %s: %s", str(branched["key"])[:12], exc)
             source_topic = {}
         write_branch_handoff(
             state_dir,

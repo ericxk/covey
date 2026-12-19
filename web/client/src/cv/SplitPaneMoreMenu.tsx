@@ -11,6 +11,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   AppWindow,
   ArrowLeft,
+  ArrowUpLeft,
   ChevronRight,
   Columns2,
   ExternalLink,
@@ -19,6 +20,7 @@ import {
   ImageIcon,
   Link2,
   Merge,
+  MessageSquarePlus,
   MoreHorizontal,
   NotebookPen,
   PanelRight,
@@ -38,6 +40,8 @@ import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useLocation, useNavigate, type NavigateOptions, type To } from 'react-router-dom';
 import { useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
+import { branchOriginLabel } from './branchContext';
+import { rememberTopicHint } from './archiveFetchState';
 import { isOutsideTopic, topicAllows } from './groups';
 import {
   activityHref,
@@ -696,6 +700,40 @@ export const SplitPaneMoreMenu: React.FC<{
                       <ExternalLink className="sp-more-ic" aria-hidden="true" />
                       <span className="sp-more-tx">在飞书打开</span>
                     </a>
+                  ) : null}
+                  {topic.branched_from ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-branched-from"
+                      onClick={() => {
+                        const origin = topic.branched_from!;
+                        rememberTopicHint(origin.key, { number: origin.number, title: origin.title });
+                        close();
+                        paneNav(`/topics/${encodeURIComponent(origin.key)}`, {
+                          state: { topicHint: { number: origin.number, title: origin.title } },
+                        });
+                      }}
+                    >
+                      <ArrowUpLeft className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">来自 {branchOriginLabel(topic.branched_from)}（回原话题）</span>
+                    </button>
+                  ) : null}
+                  {activeTopicActions?.onBranchTopic ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-branch"
+                      onClick={() => {
+                        close();
+                        activeTopicActions.onBranchTopic?.();
+                      }}
+                    >
+                      <MessageSquarePlus className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">带上下文另开话题</span>
+                    </button>
                   ) : null}
                   {activeTopicActions?.onInvite ? (
                     <button

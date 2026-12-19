@@ -518,7 +518,7 @@ const ConversationInner: React.FC<ConversationProps & {
     }
   }, [topicKey]);
   const { data: convSettings } = useSettings();
-  const canLaunchBranch: boolean = Boolean(convSettings?.data?.launch);
+  const canLaunchBranch: boolean = Boolean(convSettings?.data?.launch?.supports_branch);
   const branchRef = useRef<{
     groups: Group[];
     topic: SnapshotTopic | undefined;

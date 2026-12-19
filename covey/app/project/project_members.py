@@ -134,7 +134,7 @@ def join_topic(state, pid, topic, *, why="", by="tidy", log=None, quiet=False) -
             title = cut(topic_title(state, topic), 30)
             project_lead.add_receipt(state, pid, JOINED, f"{BY_WORDS.get(by, BY_WORDS['tidy'])}把话题{f'「{title}」' if title else ''}"
                                      "归进了这个专项" + (f"：{cut(why, 120)}" if why else ""), thread=topic)
-    if projects.folded(record):
+    if not quiet and projects.folded(record):
         record = projects.update(state, pid, project_loop.reopen)
     return record
 

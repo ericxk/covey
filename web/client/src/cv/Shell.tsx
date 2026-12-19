@@ -729,14 +729,14 @@ const Shell: React.FC = () => {
     };
   }, [desktop, closedWorkTabs]);
 
-  const syncUrlFromSplit = useCallback((next: PaneLayoutStateV2, replace = false): void => {
+  const syncUrlFromSplit = useCallback((next: PaneLayoutStateV2, replace = false, state?: unknown): void => {
     const focusedTarget: PaneTarget = focusedPaneOf(next).target;
     const nextUrl: string = paneTargetPath(focusedTarget);
     const curUrl: string = paneTargetHash(focusedTarget)
       ? `${loc.pathname}${loc.search}${loc.hash}`
       : `${loc.pathname}${loc.search}`;
-    if (nextUrl !== curUrl) {
-      void navigate(nextUrl, replace ? { replace: true } : undefined);
+    if (nextUrl !== curUrl || state !== undefined) {
+      void navigate(nextUrl, { ...(replace ? { replace: true } : {}), ...(state !== undefined ? { state } : {}) });
     }
   }, [loc.pathname, loc.search, loc.hash, navigate]);
 
@@ -881,7 +881,7 @@ const Shell: React.FC = () => {
         preserveFocus: silentUnfocused,
       });
       if (!silentUnfocused) {
-        syncUrlFromSplit(res.state, Boolean(options?.replace));
+        syncUrlFromSplit(res.state, Boolean(options?.replace), options?.state);
       }
     };
 

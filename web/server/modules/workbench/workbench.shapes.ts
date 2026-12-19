@@ -9,6 +9,7 @@ import {
   ARTIFACT_TEXT_MAX_BYTES,
   AUTO_WAKE_KINDS,
   AUTONOMY_OVERRIDE_MODES,
+  BRANCH_TOPIC_KEY_RE,
   CHECKLIST_STATES,
   FAILURE_ACTIONS,
   FAILURE_HOWS,
@@ -761,14 +762,12 @@ export function configOf(v: unknown): TopicConfig | undefined {
 const clip = (v: unknown, n: number): string => Array.from(str(v).trim()).slice(0, n).join('');
 
 const REPOS_MAX = 20;
-const BRANCH_KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/u;
-
 /** 支线话题的来源元数据 {key, number, title}；缺 key 或形状不对时返回 undefined */
 export function branchedFromOf(v: unknown): TopicBranchOrigin | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);
   const key: string = str(d.key).trim();
-  if (!BRANCH_KEY_RE.test(key)) return undefined;
+  if (!BRANCH_TOPIC_KEY_RE.test(key)) return undefined;
   const rawNum: unknown = d.number;
   const number: number | null = typeof rawNum === 'number' && Number.isInteger(rawNum) && rawNum > 0 ? rawNum : null;
   const title: string = clip(d.title, 120);

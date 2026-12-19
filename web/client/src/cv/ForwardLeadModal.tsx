@@ -13,7 +13,8 @@ import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import { branchOriginLabel } from './branchContext';
 import { topicAllows } from './groups';
-import { isRunning } from './lib';
+import { isRunning, isWaiting } from './lib';
+import { usePaneNavigate } from './PaneContext';
 import { sendOp } from './sendOp';
 import { buildBringBackPayload, buildForwardToLeadPayload, selectableLeadProjects, type ShareRound } from './shareFormat';
 import './share.css';
@@ -164,7 +165,7 @@ export interface BringBackTopicModalProps {
 /** 支线话题回答尾行的「带回 Txxxx」弹窗：复用 ForwardLeadModal 骨架，经现有 say 发回原话题 */
 export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ sourceTitle, target, round, onClose }) => {
   const qc = useQueryClient();
-  const navigate = useNavigate();
+  const paneNav = usePaneNavigate();
   const { data: snap } = useSnapshot();
   const [note, setNote] = useState<string>('');
   const [includeOwner, setIncludeOwner] = useState<boolean>(round.owner.length > 0 && !String(round.agent?.body || '').trim());
@@ -176,7 +177,10 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
   );
   const originLabel: string = branchOriginLabel(target);
   const originTitle: string = originTopic?.title || target.title || originLabel;
-  const originReadOnly: boolean = Boolean(originTopic && !topicAllows(originTopic, 'say'));
+  const originMissing: boolean = !originTopic;
+  const originRetired: boolean = Boolean(originTopic?.caps?.readonly_reason);
+  const originReadOnly: boolean = originMissing || originRetired || Boolean(originTopic && !topicAllows(originTopic, 'say'));
+  const originWaiting: boolean = Boolean(originTopic && isWaiting(originTopic));
   const originRunning: boolean = Boolean(originTopic && isRunning(originTopic));
 
   const payload = useMemo(
@@ -195,6 +199,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
           topic_key: target.key,
           payload: {
             text: payload.text,
+            ...(originWaiting ? { delivery: 'queue' as const } : {}),
             ...(payload.reuseImages.length ? { reuse_images: payload.reuseImages } : {}),
           },
         },
@@ -203,7 +208,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
       if (res.phase === 'done') {
         const dest = `/topics/${encodeURIComponent(target.key)}`;
         toast.success(`已带回 ${originLabel}`, {
-          action: { label: '去原话题看', onClick: () => navigate(dest) },
+          action: { label: '去原话题看', onClick: () => paneNav(dest) },
         });
         onClose();
       } else {
@@ -213,6 +218,18 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
       setSending(false);
     }
   };
+
+  const originSub: string = originMissing
+    ? '原话题不在最近列表中（可能已归档或删除），请先打开原话题确认状态后再带回'
+    : originRetired
+      ? '原话题已停用只读，暂无法带回'
+      : originReadOnly
+        ? '原话题当前只读，暂无法发回'
+        : originWaiting
+          ? '原话题正在等你回答问题，带回的结论将排队在问题处理完后继续'
+          : originRunning
+            ? '原话题正在运行，发送后将作为补充说明送入当前轮'
+            : '发送后将作为原话题的下一条消息继续';
 
   return (
     <>
@@ -235,13 +252,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
                     {target.number ? `T${target.number} · ` : ''}
                     {originTitle}
                   </div>
-                  <div className="shm-row-sub">
-                    {originReadOnly
-                      ? '原话题当前只读，暂无法发回'
-                      : originRunning
-                        ? '原话题正在运行，发送后将作为补充说明送入当前轮'
-                        : '发送后将作为原话题的下一条消息继续'}
-                  </div>
+                  <div className="shm-row-sub" data-testid="bring-back-status">{originSub}</div>
                 </div>
                 {originTopic?.state ? <span className="shm-note">{originTopic.state}</span> : null}
               </div>
@@ -278,6 +289,19 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
 
           <div className="shm-foot">
             <button type="button" className="shm-btn" onClick={onClose}>取消</button>
+            {originMissing ? (
+              <button
+                type="button"
+                className="shm-btn"
+                onClick={() => {
+                  onClose();
+                  paneNav(`/topics/${encodeURIComponent(target.key)}`);
+                }}
+                data-testid="bring-back-open-origin"
+              >
+                去原话题确认
+              </button>
+            ) : null}
             <button
               type="button"
               className="shm-btn pri"
@@ -285,7 +309,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
               onClick={() => void submit()}
               data-testid="bring-back-submit"
             >
-              <Send /> {sending ? '带回中…' : `带回 ${originLabel}`}
+              <Send /> {sending ? '带回中…' : originWaiting ? `排队带回 ${originLabel}` : `带回 ${originLabel}`}
             </button>
           </div>
         </DialogContent>

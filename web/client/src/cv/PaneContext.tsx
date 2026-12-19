@@ -133,6 +133,7 @@ export interface TopicPaneActions {
   drawerCount: string;
   headActionLabel: string | null;
   openDrawer: () => void;
+  onBranchTopic?: () => void;
   onInvite?: () => void;
   runHeadAction: (() => void) | null;
   noteOpen?: boolean;
@@ -164,6 +165,7 @@ export function setTopicPaneActions(paneId: string, actions: TopicPaneActions | 
     && prev.drawerCount === actions.drawerCount
     && prev.headActionLabel === actions.headActionLabel
     && prev.openDrawer === actions.openDrawer
+    && prev.onBranchTopic === actions.onBranchTopic
     && prev.onInvite === actions.onInvite
     && prev.runHeadAction === actions.runHeadAction
     && prev.noteOpen === actions.noteOpen

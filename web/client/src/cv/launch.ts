@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { usePaneNavigate } from './PaneContext';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { LaunchData, LaunchModel, LaunchPayload, LaunchWorkspace, SayFile, SettingsOption, SnapshotResponse } from '@shared/api.interface';
@@ -144,7 +144,7 @@ export function useLaunchBox(
   const { data: settings } = useSettings();
   const st: Store = useStore();
   const qc = useQueryClient();
-  const nav = useNavigate();
+  const nav = usePaneNavigate();
   const [phase, setPhase] = useState<Phase>('idle');
   const [message, setMessage] = useState<string>('');
   const alive = useRef<boolean>(true);

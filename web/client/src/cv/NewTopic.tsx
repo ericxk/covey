@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowUpLeft, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useCatalogRow, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { useCatalogRow, useSettings, useSnapshot, useTurns } from '@client/src/hooks/use-workbench';
 import { usePaneLocation, usePaneNavigate } from './PaneContext';
 import { Head } from './Shell';
 import { RoleAvatar } from './RoleAvatar';
@@ -47,26 +47,45 @@ const NewTopicPage: React.FC = () => {
     [parsed.fromTopic, snap?.topics],
   );
   const catalogRow = useCatalogRow(parsed.fromTopic);
+  const localRepos = sourceTopic?.repos?.length
+    ? sourceTopic.repos
+    : (locState?.branchSource?.repos ?? savedDraft?.source?.repos ?? []);
+  const needSourceTurns: boolean = Boolean(parsed.fromTopic && !localRepos.length);
+  const { data: sourceTurns } = useTurns(parsed.fromTopic, needSourceTurns);
 
   const [picked, setPicked] = useState<string>(parsed.projectKey || sourceTopic?.project_key || '');
   const [userEditedTarget, setUserEditedTarget] = useState<boolean>(false);
   const [dropExcerpt, setDropExcerpt] = useState<boolean>(false);
+  const [excerptExpanded, setExcerptExpanded] = useState<boolean>(false);
 
-  // URL 切换来源话题或指定专项时同步归属并重置摘录移除态
+  // 仅在来源话题或锚点轮次切换时重置摘录与手工归属标记（切归属绝不复活已删摘录或把「管家」弹回原专项）
   useEffect(() => {
-    setPicked(parsed.projectKey || sourceTopic?.project_key || '');
-    setUserEditedTarget(false);
     setDropExcerpt(false);
-  }, [parsed.projectKey, parsed.fromTopic, parsed.fromSeq]);
+    setExcerptExpanded(false);
+    setUserEditedTarget(false);
+    setPicked(parsed.projectKey || sourceTopic?.project_key || '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parsed.fromTopic, parsed.fromSeq]);
 
-  // 快照稍后才补齐 sourceTopic 时，若用户未手工改过归属且 URL 未显式指定，则自动继承原话题分组/专项
+  // 外部链接带着新的非空 ?project= 跳入时同步（用户改选「管家」删空 ?project= 时 parsed.projectKey 为空，不会触发回弹）
   useEffect(() => {
-    if (!userEditedTarget && !parsed.projectKey && sourceTopic?.project_key) {
+    if (parsed.projectKey && parsed.projectKey !== picked) {
+      setPicked(parsed.projectKey);
+      setUserEditedTarget(false);
+    }
+  }, [parsed.projectKey, picked]);
+
+  // 快照稍后才补齐 sourceTopic 时，仅在用户从未手工改过且 URL 未显式指定时自动继承原话题分组/专项
+  useEffect(() => {
+    if (!userEditedTarget && !parsed.projectKey && !picked && sourceTopic?.project_key) {
       setPicked(sourceTopic.project_key);
     }
-  }, [userEditedTarget, parsed.projectKey, sourceTopic?.project_key]);
+  }, [userEditedTarget, parsed.projectKey, picked, sourceTopic?.project_key]);
 
-  const supportsProject: boolean = Boolean(useSettings().data?.data?.launch?.supports_project);
+  const launchCatalog = useSettings().data?.data?.launch;
+  const supportsProject: boolean = Boolean(launchCatalog?.supports_project);
+  const supportsBranch: boolean = Boolean(launchCatalog?.supports_branch);
+  const branchUnsupported: boolean = Boolean(parsed.fromTopic && launchCatalog && !supportsBranch);
   const availableContainers: SnapshotProject[] = useMemo(
     () => (snap?.projects ?? []).filter((p: SnapshotProject) => {
       if (p.status === '做完' || p.status === '已取消') return false;
@@ -81,18 +100,20 @@ const NewTopicPage: React.FC = () => {
   const selectedIsGroup: boolean = selectedContainer?.mode === 'group';
 
   const rawExcerpt: string = useMemo(() => {
-    if (!parsed.fromTopic || dropExcerpt) return '';
-    return clipBranchExcerpt(parsed.excerptParam || locState?.branchExcerpt || savedDraft?.excerpt || '');
-  }, [parsed.fromTopic, parsed.excerptParam, locState?.branchExcerpt, savedDraft?.excerpt, dropExcerpt]);
+    if (!parsed.fromTopic || dropExcerpt || branchUnsupported) return '';
+    return clipBranchExcerpt(locState?.branchExcerpt || savedDraft?.excerpt || '');
+  }, [parsed.fromTopic, dropExcerpt, branchUnsupported, locState?.branchExcerpt, savedDraft?.excerpt]);
+  const excerptChars: number = useMemo(() => Array.from(rawExcerpt).length, [rawExcerpt]);
+  const excerptNeedsToggle: boolean = excerptChars > 80 || rawExcerpt.includes('\n');
 
   const branchContext: BranchLaunchContext | null = useMemo(() => {
-    if (!parsed.fromTopic) return null;
+    if (!parsed.fromTopic || !supportsBranch) return null;
     return {
       from_topic: parsed.fromTopic,
       ...(parsed.fromSeq ? { from_seq: parsed.fromSeq } : {}),
       ...(rawExcerpt ? { excerpt: rawExcerpt } : {}),
     };
-  }, [parsed.fromTopic, parsed.fromSeq, rawExcerpt]);
+  }, [parsed.fromTopic, parsed.fromSeq, rawExcerpt, supportsBranch]);
 
   const box = useLaunchBox(selectedContainer?.key ?? null, branchContext, selectedIsGroup);
 
@@ -108,14 +129,12 @@ const NewTopicPage: React.FC = () => {
   const sourceHint: BranchSourceHint | null = parsed.fromTopic
     ? {
         key: parsed.fromTopic,
-        number: sourceTopic?.number ?? locState?.branchSource?.number ?? savedDraft?.source?.number ?? catalogRow?.number ?? null,
-        title: sourceTopic?.title || locState?.branchSource?.title || savedDraft?.source?.title || catalogRow?.title || '',
+        number: sourceTopic?.number ?? sourceTurns?.topic?.number ?? locState?.branchSource?.number ?? savedDraft?.source?.number ?? catalogRow?.number ?? null,
+        title: sourceTopic?.title || sourceTurns?.topic?.title || locState?.branchSource?.title || savedDraft?.source?.title || catalogRow?.title || '',
       }
     : null;
   const sourceLabel: string = sourceHint ? branchOriginLabel(sourceHint) : '';
-  const inheritedRepos = sourceTopic?.repos?.length
-    ? sourceTopic.repos
-    : (locState?.branchSource?.repos ?? savedDraft?.source?.repos ?? []);
+  const inheritedRepos = localRepos.length ? localRepos : (sourceTurns?.topic?.repos ?? []);
   const inheritedReposText: string = inheritedRepos.length ? repoLabel(inheritedRepos) : '';
 
   const pickTarget = (nextKey: string): void => {
@@ -194,13 +213,34 @@ const NewTopicPage: React.FC = () => {
                   <span>移除</span>
                 </button>
               </div>
-              <div className="lx-from-sub">
-                AI 按需查阅原话题只读记录，不影响原话题{parsed.fromSeq ? ` · 承接第 ${parsed.fromSeq} 轮` : ''}
-                {inheritedReposText ? ` · 参考${inheritedReposText}（只读）` : ''}
-              </div>
+              {branchUnsupported ? (
+                <div className="lx-from-warn" role="alert" data-testid="new-topic-branch-unsupported">
+                  当前 Covey 版本暂不支持带上下文另开话题，请先升级 Covey；或点击右上角“移除”改为普通新话题。
+                </div>
+              ) : (
+                <div className="lx-from-sub">
+                  AI 按需查阅原话题只读记录，不影响原话题{parsed.fromSeq ? ` · 承接第 ${parsed.fromSeq} 轮` : ''}
+                  {inheritedReposText ? ` · 参考${inheritedReposText}（只读）` : ''}
+                </div>
+              )}
               {rawExcerpt ? (
                 <div className="lx-from-excerpt" data-testid="new-topic-branch-excerpt">
-                  <div className="lx-from-excerpt-tx">{rawExcerpt}</div>
+                  <div className="lx-from-excerpt-main">
+                    <div className="lx-from-excerpt-meta">
+                      <span data-testid="new-topic-branch-excerpt-count">将随首轮带入摘录 · 共 {excerptChars} 字</span>
+                      {excerptNeedsToggle ? (
+                        <button
+                          type="button"
+                          className="lx-from-excerpt-more"
+                          onClick={() => setExcerptExpanded((v) => !v)}
+                          data-testid="new-topic-branch-excerpt-toggle"
+                        >
+                          {excerptExpanded ? '收起' : '展开全文'}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className={`lx-from-excerpt-tx${excerptExpanded ? ' is-expanded' : ''}`}>{rawExcerpt}</div>
+                  </div>
                   <button
                     type="button"
                     className="lx-from-excerpt-x"
@@ -242,8 +282,8 @@ const NewTopicPage: React.FC = () => {
             {selectedContainer ? (
               <div className="lx-scope-hint" data-testid="new-topic-project-hint">
                 {selectedIsGroup
-                  ? '归入该分组管理，不配负责人'
-                  : '第一轮自动带入该专项的目标、规矩与记忆，默认不叫醒负责人'}
+                  ? '归入该分组'
+                  : '归入该专项，新建时不打扰负责人'}
               </div>
             ) : fallbackNote ? (
               <div className="lx-scope-hint warn" role="status">{fallbackNote}</div>
@@ -253,9 +293,10 @@ const NewTopicPage: React.FC = () => {
             <Composer
               topicKey={draftKey}
               maxSeq={0}
-              placeholder={placeholder}
+              placeholder={branchUnsupported ? '请先升级 Covey，或点击上方“移除”改为普通新话题…' : placeholder}
               launch={box}
               launchOnly
+              canSubmit={branchUnsupported ? false : undefined}
               sendLabel={parsed.fromTopic ? '另开话题' : '开始任务'}
               extra={summaryTags(box.data, box.sel).join(' · ')}
               hint={`${SEND_KEY} ${parsed.fromTopic ? '另开话题' : '开始任务'} · ${BREAK_KEY} 换行 · 支持粘贴图片或拖入文件`}

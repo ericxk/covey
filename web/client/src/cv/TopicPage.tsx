@@ -389,7 +389,7 @@ const TopicHead = React.memo(function TopicHead({
   const meta: string = [groupLine(t), engineText(t), place, started].filter(Boolean).join(' · ');
   const act: HeadAction | null = headAction(tn);
   const shown: HeadAction | null = act && topicAllows(t, act.target === 'question' ? 'answer' : 'recover') ? act : null;
-  const canBranchTopic: boolean = canBranchFromTopic(t, Boolean(launch));
+  const canBranchTopic: boolean = canBranchFromTopic(t, Boolean(launch?.supports_branch));
   const openBranchTopic = (): void => {
     const srcHint = {
       key: t.key,
@@ -492,12 +492,6 @@ const TopicHead = React.memo(function TopicHead({
         </>
       ) : null}
       <TopicWakeHeadChip topic={t} compact />
-      {origin ? (
-        <>
-          <span className="m-conv-sub-sep">·</span>
-          <span className="m-conv-sub-from">来自 {originLabel}</span>
-        </>
-      ) : null}
     </>
   );
   const mobileExpand = desktop
@@ -1409,6 +1403,21 @@ const TopicPage: React.FC = () => {
     if (splitHeadTargetRef.current === 'question') scrollPaneToQuestion(paneRoot.current);
     else if (splitHeadTargetRef.current) scrollPaneToRecover(paneRoot.current);
   }, [paneRoot]);
+  const splitLaunchSupported: boolean = Boolean(useSettings().data?.data?.launch?.supports_branch);
+  const canSplitBranch: boolean = canBranchFromTopic(t, splitLaunchSupported);
+  const openSplitBranch = useCallback((): void => {
+    if (!t) return;
+    const srcHint = {
+      key: t.key,
+      number: t.number ?? null,
+      title: t.title || '',
+      ...(t.repos?.length ? { repos: t.repos } : {}),
+    };
+    saveBranchDraft({ from_topic: t.key, source: srcHint });
+    void nav(buildBranchNewPath({ topicKey: t.key, projectKey: t.project_key }), {
+      state: { branchSource: srcHint },
+    });
+  }, [t, nav]);
   useEffect(() => {
     if (!inSplit || !paneActive || !key || !t) {
       setTopicPaneActions(paneId, null);
@@ -1419,6 +1428,7 @@ const TopicPage: React.FC = () => {
       drawerCount,
       headActionLabel: splitHeadAction?.label ?? null,
       openDrawer,
+      onBranchTopic: canSplitBranch ? openSplitBranch : undefined,
       onInvite: !isOutsideTopic(t) && topicAllows(t, 'say') ? triggerInvite : undefined,
       runHeadAction: splitHeadAction ? runSplitHeadAction : null,
       noteOpen,
@@ -1429,7 +1439,7 @@ const TopicPage: React.FC = () => {
       togglePanel: hasPanel ? onTogglePanel : undefined,
     });
     return () => setTopicPaneActions(paneId, null);
-  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction, noteAllowed, noteOpen, noteUnsentCount, onToggleNote, hasPanel, panelOpen, panelUnread, onTogglePanel]);
+  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, canSplitBranch, openSplitBranch, triggerInvite, runSplitHeadAction, noteAllowed, noteOpen, noteUnsentCount, onToggleNote, hasPanel, panelOpen, panelUnread, onTogglePanel]);
   // 非 /topics/<key> 路径（如分屏切焦或保活冻结过渡帧）直接空渲染，不误跳看板
   if (!key) return null;
   // 尚未常驻快照的老话题或直答话题：点开直接自动载入对话，有了再画正文

@@ -1825,6 +1825,7 @@ export interface TopicWorkerFailover {
 }
 
 /** 支线话题的来源元数据（仅普通话题、由「带上下文另开话题」创建时透出，旧数据不带） */
+export const BRANCH_TOPIC_KEY_RE = /^[0-9a-f]{16,128}$/u;
 export interface TopicBranchOrigin {
   key: string;
   number: number | null;
@@ -3436,6 +3437,8 @@ export interface LaunchData {
   devices?: LaunchDevice[];
   /** 是否支持开新话题时直接归属到指定专项（旧版 Covey 不推） */
   supports_project?: boolean;
+  /** 是否支持带上下文另开话题（旧版 Covey 不推；保持 v112 双向兼容） */
+  supports_branch?: boolean;
   preselect: LaunchPreselect;
 }
 /** v43：启动、换配置带的仓库（≤10 项）：read 只读，write 可写 */

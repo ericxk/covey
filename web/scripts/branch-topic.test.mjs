@@ -41,16 +41,20 @@ test('branchContext：URL 构造、解析、摘录截断与可见性判定', () 
   const url = B.buildBranchNewPath({ topicKey: 'a1b2c3d4e5f60000', seq: 6, projectKey: 'grp111aa' });
   assert.equal(url, '/new?from=a1b2c3d4e5f60000&seq=6&project=grp111aa');
 
-  const parsed = B.parseBranchParams('?from=a1b2c3d4e5f60000&seq=6&project=grp111aa');
+  const parsed = B.parseBranchParams('?from=a1b2c3d4e5f60000&seq=6&project=grp111aa&excerpt=injected');
   assert.deepEqual(parsed, {
     fromTopic: 'a1b2c3d4e5f60000',
     fromSeq: 6,
     projectKey: 'grp111aa',
-    excerptParam: '',
   });
-  assert.equal(B.parseBranchParams('?from=abc&seq=0').fromSeq, null);
-  assert.equal(B.parseBranchParams('?from=abc&seq=-3').fromSeq, null);
-  assert.equal(B.parseBranchParams('?from=abc&seq=notnum').fromSeq, null);
+  // URL 不接受 excerpt 传参，且非法/大写/过短 from 一律置空并忽略 seq
+  assert.equal('excerptParam' in parsed, false);
+  assert.equal(B.parseBranchParams('?from=A1B2C3D4E5F60000&seq=2').fromTopic, '');
+  assert.equal(B.parseBranchParams('?from=abc&seq=2').fromTopic, '');
+  assert.equal(B.parseBranchParams('?from=abc&seq=2').fromSeq, null);
+  assert.equal(B.parseBranchParams('?from=a1b2c3d4e5f60000&seq=0').fromSeq, null);
+  assert.equal(B.parseBranchParams('?from=a1b2c3d4e5f60000&seq=-3').fromSeq, null);
+  assert.equal(B.parseBranchParams('?from=a1b2c3d4e5f60000&seq=notnum').fromSeq, null);
 
   assert.equal(B.branchOriginLabel({ number: 123, title: '主线' }), 'T123');
   assert.equal(B.branchOriginLabel({ number: null, title: '未编号' }), '原话题');
@@ -60,18 +64,27 @@ test('branchContext：URL 构造、解析、摘录截断与可见性判定', () 
   assert.equal(Array.from(clipped).length, BRANCH_EXCERPT_MAX);
   assert.ok(clipped.endsWith('…'));
 
-  const ordinary = { key: 't1', kind: 'topic' };
+  const ordinary = { key: 'a1b2c3d4e5f60000', kind: 'topic' };
   assert.equal(B.canBranchFromTopic(ordinary, true), true);
   assert.equal(B.canBranchFromTopic(ordinary, false), false);
+  assert.equal(B.canBranchFromTopic({ ...ordinary, caps: { readonly_reason: 'desk' } }, true), false);
+  assert.equal(B.canBranchFromTopic({ ...ordinary, caps: { readonly_reason: 'harness' } }, true), false);
   assert.equal(B.canBranchFromTopic({ key: 'b1', kind: 'butler' }, true), false);
   assert.equal(B.canBranchFromTopic({ key: 'l1', kind: 'lead' }, true), false);
   assert.equal(B.canBranchFromTopic({ key: 'g1', kind: 'topic', chat: { key: 'c1', name: '群' } }, true), false);
   assert.equal(B.canBranchFromTopic({ key: 'o1', kind: 'topic', outside: { title: '外部', chat_type: 'p2p' } }, true), false);
 
-  B.saveBranchDraft({ from_topic: 't1', from_seq: 3, excerpt: '关键片段', source: { key: 't1', number: 12, title: '原题' } });
-  assert.equal(B.readBranchDraft('t1', 3)?.excerpt, '关键片段');
-  B.clearBranchDraft('t1', 3);
-  assert.equal(B.readBranchDraft('t1', 3), null);
+  B.saveBranchDraft({
+    from_topic: 'a1b2c3d4e5f60000',
+    from_seq: 3,
+    excerpt: '关键片段',
+    source: { key: 'a1b2c3d4e5f60000', number: 12, title: '原题', repos: [{ name: 'covey', mode: 'read' }] },
+  });
+  const saved = B.readBranchDraft('a1b2c3d4e5f60000', 3);
+  assert.equal(saved?.excerpt, '关键片段');
+  assert.deepEqual(saved?.source?.repos, [{ name: 'covey', mode: 'read' }]);
+  B.clearBranchDraft('a1b2c3d4e5f60000', 3);
+  assert.equal(B.readBranchDraft('a1b2c3d4e5f60000', 3), null);
 });
 
 test('launchPayload：带上下文另开时附加可选字段，普通新话题不污染键集合', () => {
@@ -143,6 +156,8 @@ test('branchedFromOf 与 withTurnsConfig：合法透出、非法丢弃、轻快�
     { key: 'a1b2c3d4e5f60000', number: null, title: '' },
   );
   assert.equal(branchedFromOf({ key: '../bad', number: 1, title: 'x' }), undefined);
+  assert.equal(branchedFromOf({ key: 'A1B2C3D4E5F60000', number: 1, title: '大写拒绝' }), undefined);
+  assert.equal(branchedFromOf({ key: 'short123', number: 1, title: '过短拒绝' }), undefined);
   assert.equal(branchedFromOf(null), undefined);
 
   const hydrated = withTurnsConfig(
@@ -176,6 +191,14 @@ test('checkOutbox(launch)：放行合法支线字段并拦截异常形状', () =
     /from_topic/u,
   );
   assert.throws(
+    () => checkOutbox('launch', { ...base, from_topic: 'A1B2C3D4E5F60000' }, { op_id: 'b3u', kind: 'launch', payload: {} }),
+    /from_topic/u,
+  );
+  assert.throws(
+    () => checkOutbox('launch', { ...base, from_topic: 'short_key' }, { op_id: 'b3s', kind: 'launch', payload: {} }),
+    /from_topic/u,
+  );
+  assert.throws(
     () => checkOutbox('launch', { ...base, from_topic: 'a1b2c3d4e5f60000', from_seq: 0 }, { op_id: 'b4', kind: 'launch', payload: {} }),
     /正整数/u,
   );
@@ -189,7 +212,7 @@ test('checkOutbox(launch)：放行合法支线字段并拦截异常形状', () =
   );
 });
 
-test('界面文案守卫：不引入 fork/sidecar/分支树/轻分组 等底层或禁用词', () => {
+test('界面文案与复审回归守卫：能力门控、等待态排队带回、分屏入口与移动端热区', () => {
   const files = [
     '../client/src/cv/AnswerFoot.tsx',
     '../client/src/cv/TopicHeadMore.tsx',
@@ -202,4 +225,32 @@ test('界面文案守卫：不引入 fork/sidecar/分支树/轻分组 等底层�
     const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
     assert.doesNotMatch(src, /分支树|轻分组|\bsidecar\b|\bfork\b/iu, `${rel} 不得引入底层或禁用词`);
   }
+  const newTopicSrc = readFileSync(new URL('../client/src/cv/NewTopic.tsx', import.meta.url), 'utf8');
+  assert.match(newTopicSrc, /supports_branch/u);
+  assert.match(newTopicSrc, /new-topic-branch-unsupported/u);
+  assert.match(newTopicSrc, /useTurns\(parsed\.fromTopic/u);
+  assert.match(newTopicSrc, /归入该专项，新建时不打扰负责人/u);
+  assert.match(newTopicSrc, /归入该分组/u);
+  assert.doesNotMatch(newTopicSrc, /excerptParam/u);
+
+  const modalSrc = readFileSync(new URL('../client/src/cv/ForwardLeadModal.tsx', import.meta.url), 'utf8');
+  assert.match(modalSrc, /isWaiting\(originTopic\)/u);
+  assert.match(modalSrc, /delivery:\s*'queue'/u);
+  assert.match(modalSrc, /originMissing/u);
+  assert.match(modalSrc, /readonly_reason/u);
+  assert.match(modalSrc, /usePaneNavigate/u);
+
+  const splitSrc = readFileSync(new URL('../client/src/cv/SplitPaneMoreMenu.tsx', import.meta.url), 'utf8');
+  assert.match(splitSrc, /split-more-branched-from/u);
+  assert.match(splitSrc, /split-more-branch/u);
+
+  const launchCss = readFileSync(new URL('../client/src/cv/launch.css', import.meta.url), 'utf8');
+  assert.match(launchCss, /\.cv \.lx-from-link\{min-height:var\(--hit\)\}/u);
+  assert.match(launchCss, /\.cv \.lx-from-excerpt-x\{[^}]*padding:0/u);
+
+  const desktopCss = readFileSync(new URL('../client/src/cv/desktop-v4.css', import.meta.url), 'utf8');
+  assert.match(desktopCss, /\.a-hfrom\s*\{[^}]*height:\s*auto;/u);
+
+  const topicPageSrc = readFileSync(new URL('../client/src/cv/TopicPage.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(topicPageSrc, /m-conv-sub-from/u);
 });

@@ -9,6 +9,7 @@ import {
   ARTIFACT_KEY_RE,
   AUTONOMY_OVERRIDE_MODES,
   BRANCH_EXCERPT_MAX,
+  BRANCH_TOPIC_KEY_RE,
   GROUP_TOPICS_MAX,
   HISTORY_SEARCH_LIMIT,
   HISTORY_SEARCH_LIMIT_MOST,
@@ -775,10 +776,11 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
       if (typeof payload.project_key !== 'string' || !PROJECT_ID.test(payload.project_key)) throw new BadRequestException('launch 的 project_key 格式不对');
     }
     if (payload.from_topic !== undefined) {
-      if (typeof payload.from_topic !== 'string' || !isId(payload.from_topic.trim())) {
+      const cleanFrom: string = typeof payload.from_topic === 'string' ? payload.from_topic.trim() : '';
+      if (!BRANCH_TOPIC_KEY_RE.test(cleanFrom)) {
         throw new BadRequestException('launch 的 from_topic 格式不对');
       }
-      payload.from_topic = payload.from_topic.trim();
+      payload.from_topic = cleanFrom;
     }
     if (payload.from_seq !== undefined) {
       if (!payload.from_topic) throw new BadRequestException('launch 带 from_seq 时必须带 from_topic');

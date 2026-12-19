@@ -2,7 +2,7 @@
  * 网页「带上下文另开话题 + 结论带回原话题」的纯数据工具（单测可直接导入验证）。
  * 负责 URL 参数编解码、摘录安全裁剪、入口可见性判定与页面间临时草稿传递（不含任何底层术语）。
  */
-import { BRANCH_EXCERPT_MAX, type SnapshotTopic, type TopicBranchOrigin, type TopicRepo } from '@shared/api.interface';
+import { BRANCH_EXCERPT_MAX, BRANCH_TOPIC_KEY_RE, type SnapshotTopic, type TopicBranchOrigin, type TopicRepo } from '@shared/api.interface';
 
 export interface BranchLaunchContext {
   from_topic: string;
@@ -28,7 +28,6 @@ export interface ParsedBranchParams {
   fromTopic: string;
   fromSeq: number | null;
   projectKey: string;
-  excerptParam: string;
 }
 
 const DRAFT_STORAGE_PREFIX = 'covey.branchDraft.v1:';
@@ -61,19 +60,19 @@ export function buildBranchNewPath(opts: {
   return qs ? `/new?${qs}` : '/new';
 }
 
-/** 从 /new 的 query 字符串解析来源话题、锚点轮次、归属分组/专项与可选摘录 */
+/** 从 /new 的 query 字符串解析来源话题、锚点轮次与归属分组/专项（不接受 URL 传入 excerpt，避免隐藏提示词注入） */
 export function parseBranchParams(search: string): ParsedBranchParams {
   const params = new URLSearchParams(search);
-  const fromTopic: string = (params.get('from') ?? '').trim();
+  const rawFrom: string = (params.get('from') ?? '').trim();
+  const fromTopic: string = BRANCH_TOPIC_KEY_RE.test(rawFrom) ? rawFrom : '';
   const rawSeq: string = (params.get('seq') ?? '').trim();
   let fromSeq: number | null = null;
-  if (/^[1-9]\d{0,6}$/u.test(rawSeq)) {
+  if (fromTopic && /^[1-9]\d{0,6}$/u.test(rawSeq)) {
     const n = Number(rawSeq);
     if (Number.isInteger(n) && n >= 1 && n <= 1_000_000) fromSeq = n;
   }
   const projectKey: string = (params.get('project') ?? '').trim();
-  const excerptParam: string = clipBranchExcerpt(params.get('excerpt'));
-  return { fromTopic, fromSeq, projectKey, excerptParam };
+  return { fromTopic, fromSeq, projectKey };
 }
 
 /** 原话题短标签：优先 T 编号，未编号时退回「原话题」 */
@@ -82,9 +81,16 @@ export function branchOriginLabel(origin: Pick<TopicBranchOrigin, 'number' | 'ti
   return typeof num === 'number' && Number.isInteger(num) && num > 0 ? `T${num}` : '原话题';
 }
 
-/** 判断话题是否允许作为「带上下文另开话题」的来源（仅私聊普通话题且后端支持开新话题） */
-export function canBranchFromTopic(topic: SnapshotTopic | undefined, canLaunch: boolean): boolean {
-  return Boolean(canLaunch && topic && topic.kind === 'topic' && !topic.chat && !topic.outside);
+/** 判断话题是否允许作为「带上下文另开话题」的来源（仅私聊非退役普通话题且后端声明 supports_branch） */
+export function canBranchFromTopic(topic: SnapshotTopic | undefined, supportsBranch: boolean): boolean {
+  return Boolean(
+    supportsBranch
+    && topic
+    && topic.kind === 'topic'
+    && !topic.chat
+    && !topic.outside
+    && !topic.caps?.readonly_reason,
+  );
 }
 
 function draftKey(fromTopic: string, fromSeq: number | null): string {

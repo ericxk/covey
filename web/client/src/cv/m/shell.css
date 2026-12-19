@@ -431,10 +431,6 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .cv.m .m-conv-sub-from {
-    flex: none;
-    color: var(--t3);
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -4983,7 +4983,7 @@ test('带上下文另开话题与结论带回原话题：branched_from 透出、
 
   const okSayBack = await post('br-say-back', 'say', {
     topic_key: originKey,
-    payload: { text: '【带回自支线话题：T502 缓存细节排查】\n\n已验证完成，建议直接采用新方案。' },
+    payload: { text: '【带回自支线话题：T502 缓存细节排查】\n\n已验证完成，建议直接采用新方案。', delivery: 'queue' },
   });
   assert.equal(okSayBack.status < 300, true, await okSayBack.clone().text());
 
@@ -4991,6 +4991,8 @@ test('带上下文另开话题与结论带回原话题：branched_from 透出、
     ['br-bad-seq', { ...baseLaunch, from_seq: 2 }],
     ['br-bad-exc', { ...baseLaunch, excerpt: '缺原话题' }],
     ['br-bad-from', { ...baseLaunch, from_topic: '../bad' }],
+    ['br-bad-upper', { ...baseLaunch, from_topic: originKey.toUpperCase() }],
+    ['br-bad-short', { ...baseLaunch, from_topic: 'short_key' }],
     ['br-bad-zero', { ...baseLaunch, from_topic: originKey, from_seq: 0 }],
     ['br-bad-long', { ...baseLaunch, from_topic: originKey, excerpt: '长'.repeat(4001) }],
   ]) {

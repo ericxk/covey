@@ -911,7 +911,10 @@ class Runs:
             # A retry after a safety refusal (app/turns/policy_retry.py) starts from its own snapshot, the refused round
             # taken out: a switch handoff would bring that round back, and the switch notice, again.
             earlier = self._dedup_earlier_topic_root(earlier_history(history_snapshot, job.message_id, said), root_id, said)
-            return ctx, first_turn_message(user_text, earlier)
+            earlier, branch_add = branch_handoff(ctx, earlier)
+            bounded = capped(earlier, transcript_path=transcript_path_of(branch_add), ctx=ctx,
+                             max_total_bytes=RECENT_HISTORY_BUDGET_BYTES) if branch_add else earlier
+            return ctx, first_turn_message(user_text, bounded) + branch_add
         # The old model's summary is not asked for a turn generate_reply refuses below (a missing workdir, a member's
         # read-only turn on a Harness that cannot hold it).
         history_snapshot, handoff = self.switch.switch_handoff(
@@ -951,8 +954,9 @@ class Runs:
         if proxy_topic(ctx):
             earlier = brief_history(earlier)  # Each earlier batch by its messages; its rules are this batch's.
             return ctx, first_turn_message(user_text, earlier) + handoff
-        if not handoff and not earlier:
-            earlier, handoff = branch_handoff(ctx, earlier)
+        earlier, branch_add = branch_handoff(ctx, earlier)
+        if branch_add:
+            handoff = (handoff + branch_add) if handoff else branch_add
         # Bound every earlier message with a full-text path so recent history never crowds out the latest message.
         bounded = capped(earlier, transcript_path=transcript_path_of(handoff), ctx=ctx,
                          max_total_bytes=RECENT_HISTORY_BUDGET_BYTES)
