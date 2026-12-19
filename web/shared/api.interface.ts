@@ -3442,7 +3442,7 @@ export interface TopicFailover {
   restore_kind: string;
 }
 
-/* ---- v20：话题页换配置（outbox kind=switch，payload = SwitchPayload）、输入框附件 ---- */
+/* ---- v20：话题页换配置（outbox kind=switch，payload = SwitchRequest）、输入框附件 ---- */
 /** 负责人等这一轮结束后自动生效的换配置（运行中换引擎，或强制切换时旧的一轮还没停稳） */
 export interface PendingSwitchInfo {
   /** 要换成的模型，如「Codex · gpt-6」 */
@@ -3462,9 +3462,14 @@ export type TopicConfig = LaunchPreselect & {
  * 不带 force：同一引擎、同一工作模式只换模型或思考预算的下一轮起生效，换引擎或工作模式的等这一轮做完自动换（config 里出 pending_switch） */
 export type SwitchPayload = LaunchPreselect & {
   force?: boolean;
-  /** 只对负责人：true 恢复跟随管家的设置（去掉它单独换过的配置），其余字段不看 */
-  follow?: boolean;
+  follow?: false;
 };
+/** 只对负责人：恢复跟随管家的设置（去掉它单独换过的配置、等着生效的换配置和备用池记下的换模型），只带这一项 */
+export interface SwitchFollow {
+  follow: true;
+}
+/** outbox kind=switch 的 payload：换配置（SwitchPayload），或负责人的恢复跟随（SwitchFollow） */
+export type SwitchRequest = SwitchPayload | SwitchFollow;
 
 /** say 的 payload 里的一个附件（先经 /api/uploads 传完） */
 export interface SayFile {

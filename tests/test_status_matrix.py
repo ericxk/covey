@@ -314,6 +314,7 @@ def _make_controls(state_dir: Path, records: list[dict]) -> TaskControls:
         models=mock.Mock(),
         steering=mock.Mock(),
         record_job_state=mock.Mock(),
+        topics=mock.Mock(),
     )
 
 

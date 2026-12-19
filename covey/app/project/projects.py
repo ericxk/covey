@@ -70,7 +70,7 @@ NOTES = {"butler": "由管家转成专项", "rounds": "来回 {} 轮后转成专
 # The butler's topic.json fields a lead never takes: ``home`` and ``runs_template`` are where the butler started
 # (core/topics.py mark_home), a lead that starts in the home records its own.
 LEAD_DROPS = ("topic_id", "main_thread", "track", "project", "origin", "root_id", "thread_id", "topic_number", "retired",
-              "home", "runs_template")
+              "home", "runs_template", "work_mode")  # A lead runs with no work mode (core/butler.py LEAD), the butler's none.
 
 
 def mode() -> str:
@@ -376,8 +376,6 @@ class Projects:
         source = read_object(topic_file(state, origin["topic_id"])) if origin.get("topic_id") else {}
         data = {key: value for key, value in root.items() if key not in LEAD_DROPS}
         chosen = lead_harness.binding(self.env.topics.apps, root, origin.get("lead"), state_dir=state)
-        if (chosen["harness_id"], chosen["model"]) != (root.get("harness_id"), root.get("model")):
-            data.pop("work_mode", None)  # The butler's model's own mode, if any: not the lead's model's.
         data.update(harness_id=chosen["harness_id"], model=chosen["model"], effort=chosen["effort"])
         if chosen["source"] == "call":
             model_config_scope.mark(data, by="call")  # Its own from the start: the butler's setting changing never moves it.

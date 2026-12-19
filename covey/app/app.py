@@ -131,7 +131,7 @@ class BridgeApp:
                                      ctx, content, chat, mid, attachments, note_only=True, source=source))
         self.controls = TaskControls(harness, runtime=runtime, messenger=messenger, cards=self.cards,
                                      questions=self.questions, artifacts=self.artifacts, models=self.models,
-                                     steering=self.steering, record_job_state=record_job_state)
+                                     steering=self.steering, record_job_state=record_job_state, topics=topics)
         self.submission = Submission(harness, runtime=runtime, messenger=messenger, cards=self.cards, models=self.models,
                                      controls=self.controls, record_job_state=record_job_state, topics=topics,
                                      steering=self.steering)

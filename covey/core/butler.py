@@ -196,12 +196,12 @@ BUTLER_TRACK = dataclasses.replace(BUTLER, name="butler_track", role=ROLE_TRACK,
                                    bridge_compaction=False, can_collab=False)
 # The butler's topic with the butler off now (COVEY_BUTLER=0; its records stay): its topic is still no topic's, but its
 # session's ways are gone, so its texts read as a topic's again. The two old predicates, topic.json's flag and the
-# switch-gated id check, parted here; this row keeps what each call site did.
+# switch-gated id check, parted here; this row keeps what each call site did. Nothing runs it: no setting reaches it, no
+# backup takes it and no 协作 asks it.
 BUTLER_OFF = dataclasses.replace(BUTLER, name="butler_off", own_turn=False, answers_in_place=False, lists_supplements=False,
                                hold_seconds=0, wording=(), slim_card=False, linkify_body=False, bridge_compaction=False,
-                               failover_scope="none")
-BUTLER_TRACK_OFF = dataclasses.replace(BUTLER_OFF, name="butler_track_off", role=ROLE_TRACK, switch_mode="none",
-                                       can_collab=False)
+                               failover_scope="none", switch_mode="none", can_collab=False)
+BUTLER_TRACK_OFF = dataclasses.replace(BUTLER_OFF, name="butler_track_off", role=ROLE_TRACK)
 # What a text written for a topic says on a project's lead (which lives on its cards, not at the butler's top level):
 # "在私聊里再说一下" would send the owner to the butler instead of the lead.
 LEAD_WORDING = (("本话题前方", "负责人前方"), ("本话题的", "负责人的"), ("本话题", "这张卡或专项卡里"))
@@ -212,8 +212,9 @@ LEAD_WORDING = (("本话题前方", "负责人前方"), ("本话题的", "负责
 LEAD = dataclasses.replace(BUTLER, name="lead", hold_seconds=0, wording=LEAD_WORDING, role=ROLE_LEAD,
                            config_layer="project_override", switch_mode="defer_or_force", bridge_compaction=False,
                            failover_scope="scheduler_or_topic", renamable="project", autonomy_target="project")
+# A lead with the butler off: its own 换配置 still reaches it (no setting of the butler's is in it), no backup or 协作 does.
 LEAD_OFF = dataclasses.replace(LEAD, name="lead_off", own_turn=False, answers_in_place=False, lists_supplements=False,
-                               wording=(), slim_card=False, linkify_body=False, failover_scope="none")
+                               wording=(), slim_card=False, linkify_body=False, failover_scope="none", can_collab=False)
 # A 咨询通道 (core/collab.py channel_id, app/collab/collab_channel.py): an ask of a collaboration runs there, in a fork of its
 # helper's session, an ordinary topic's turn otherwise; nothing of it is in the chat: no thread, no T number, not on the
 # board, no relay, no card names it (its turn has no task card either: core/turn_source.py own_delivery). The page shows
@@ -221,18 +222,21 @@ LEAD_OFF = dataclasses.replace(LEAD, name="lead_off", own_turn=False, answers_in
 CHANNEL = dataclasses.replace(TOPIC, name="channel", switch_config=False, rewind=False, card_target=False, numbered=False,
                               listed=False, relays=False, has_thread=False, role=ROLE_CHANNEL, config_layer="none",
                               switch_mode="none", supports_work_mode=False, failover_scope="none",
-                              allow_question_aside=False, pinnable=False, renamable="none",
-                              movable=False, autonomy_target="none", allow_plugin_steer=False, can_collab=False)
+                              allow_question_aside=False, question_blocks_input=False, pinnable=False, renamable="none",
+                              movable=False, autonomy_target="none", writes_checkpoint=False, allow_plugin_steer=False,
+                              can_collab=False)
 
 
 _state = None  # The process's state directory (``configure_state``): whose records ``is_lead`` reads; None: none.
+_real_state = None  # ``_state`` with its links resolved (``traits_at``): a data root reached through a link is the same one.
 
 
 def configure_state(state_dir):
     """Set the state directory whose records ``is_lead`` reads, in this process (the Bridge and every task runner:
     app/butler/butler.py Butler.configure); None, none. The previous one, to restore."""
-    global _state
+    global _state, _real_state
     previous, _state = _state, (Path(state_dir) if state_dir else None)
+    _real_state = _state.resolve() if _state is not None else None
     return previous
 
 
@@ -263,14 +267,31 @@ def traits(topic_id, chat_id) -> Traits:
 
 def traits_at(state_dir, topic_id, chat_id) -> Traits:
     """``traits`` with the leads read from ``state_dir`` (None: none is a lead), for a caller that has its state directory at
-    hand whatever this process configured (app/target_resolver.py); the process's own is ``traits`` itself."""
-    if state_dir is not None and _state is not None and Path(state_dir) == _state:
+    hand whatever this process configured (app/target_resolver.py); the process's own is ``traits`` itself, reached by
+    another path to it too (a link to the data root)."""
+    if state_dir is not None and _state is not None and (Path(state_dir) == _state
+                                                         or Path(state_dir).resolve() == _real_state):
         return traits(topic_id, chat_id)
     if (state_dir is not None and topic_id and not collab.is_channel(topic_id)
             and projects.is_lead_topic(Path(state_dir), topic_id, str(chat_id or "") or None)):
         return LEAD if enabled() else LEAD_OFF
     row = traits(topic_id, chat_id)
     return TOPIC if row.role == ROLE_LEAD else row  # A lead of the process's state, not of ``state_dir``.
+
+
+def kept_role(state_dir, topic_id, chat_id) -> str:
+    """The role ``topic_id`` has by its records whichever switch is off now: the butler's own or one of its tracks by its
+    slot (core/butler_tracks.py), a project's lead by its topic.json (core/projects.py topic_project), else its row's
+    (``traits_at``). An op refused on the butler's line or on a lead stays refused on one kept from when its switch was on,
+    as it did before the rows (``traits`` reads such a topic as an ordinary one)."""
+    if is_butler_root(topic_id, chat_id):
+        return ROLE_BUTLER
+    if is_butler_root_or_track(topic_id, chat_id):
+        return ROLE_TRACK
+    found = projects.topic_project(Path(state_dir), topic_id) if state_dir is not None and topic_id else None
+    if found is not None and found.role == projects.LEAD:
+        return ROLE_LEAD
+    return traits_at(state_dir, topic_id, chat_id).role
 
 
 def traits_of(of) -> Traits:

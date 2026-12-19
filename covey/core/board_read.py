@@ -139,7 +139,7 @@ def pending_questions(state, chat) -> list:
 def speaker_of(state, topic_id, chat) -> str:
     """Who speaks for ``topic_id`` at ``chat``'s top level (core/look.py ``speaker``): 管家, 专项「名」· 负责人, or the
     topic's T number and title; '' for the butler's topic with the butler off (its answers are a topic's then)."""
-    row = traits(topic_id, chat)
+    row = traits_at(state, topic_id, chat)
     if row.coordinator and not row.own_turn:  # The butler off: its topics' answers are a topic's.
         return ""
     if row.role == ROLE_LEAD:
@@ -154,7 +154,7 @@ def avatar_of(state, topic_id, chat) -> str:
     """The picture of ``speaker_of``'s speaker (core/avatars.py): the butler's, the one kept for a project's lead; ''
     for a topic, whose T number is its badge (cards/ui.py topic_badge), and when it has no speaker or the lead's cannot
     be kept."""
-    row = traits(topic_id, chat)
+    row = traits_at(state, topic_id, chat)
     if not (row.coordinator and row.own_turn):
         return ""
     if row.role == ROLE_LEAD:
@@ -317,6 +317,8 @@ def topic_jobs(state, chat) -> dict:
     (core/collab.py is_channel: no topic of the owner's). The store's own records, not copies: every one of the chat's
     (11000 on a busy machine) at each start of the web page's full pass, which only reads them; nor must its caller change them."""
     topics = {}
+    # By ``traits``, not ``traits_at``: for a state not the process's that opens a topic.json per record. A lead of such a
+    # state stays in here; its callers leave the leads out by the project records (app/butler/butler_tools.py hidden_topics).
     for _, record in directory_store(records_dir(state)).query(chat_id=chat, readonly=True):
         topic_id = record.get("topic_id")
         if isinstance(topic_id, str) and topic_id and not traits(topic_id, chat).coordinator and not is_channel(topic_id):
@@ -329,7 +331,7 @@ def topic_jobs(state, chat) -> dict:
 def has_topics(state, chat) -> bool:
     """Whether ``chat`` ever had a topic: a job record of a topic that is not the butler's. The card that has nothing
     to list tells a first use from a clear board with it (cards/ui.py empty_words)."""
-    return any(isinstance(topic_id, str) and topic_id and not traits(topic_id, chat).coordinator
+    return any(isinstance(topic_id, str) and topic_id and not traits(topic_id, chat).coordinator  # As ``topic_jobs``.
                and not is_channel(topic_id)
                for topic_id in directory_store(records_dir(state)).field_values("topic_id", chat_id=chat))
 

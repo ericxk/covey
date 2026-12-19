@@ -229,7 +229,7 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
         reason = busy_reason(topics, ctx, chat)
         if reason:
             raise ValueError(reason)
-        # A pending switch applied (app/project/lead_harness.py consume_pending) only while it is still the one asked for.
+        # A pending switch applied (app/binding_switch.py consume_pending) only while it is still the one asked for.
         if "pending_at" in form and (topic.get(PENDING_SWITCH) or {}).get("at") != form["pending_at"]:
             raise ValueError(PENDING_MOVED)
         retiring = topic.get("retired") in ("harness", "provider")

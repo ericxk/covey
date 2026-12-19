@@ -137,7 +137,8 @@ from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advanc
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, reword, split_feishu_tail, split_message_words
 from covey.app.target_resolver import FAMILY, resolve
-from covey.core.butler import ROLE_BUTLER, ROLE_LEAD, ROLE_TOPIC, butler_topic_id, is_butler_root, is_butler_root_or_track, traits_at
+from covey.core.butler import (COORDINATORS, ROLE_BUTLER, ROLE_LEAD, ROLE_TOPIC, butler_topic_id, is_butler_root,
+                               is_butler_root_or_track, kept_role, traits_at)
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
@@ -554,7 +555,7 @@ class Ops:
             return lead_id
         if target.startswith("topic:"):
             tid = target[len("topic:"):]
-            if not TOPIC_ID.fullmatch(tid) or traits_at(state, tid, chat).coordinator:
+            if not TOPIC_ID.fullmatch(tid) or kept_role(state, tid, chat) in COORDINATORS:
                 raise ValueError("目标话题不合法")
             return tid
         raise ValueError("目标房间不合法")
@@ -883,8 +884,11 @@ class Ops:
         topic = str(row.get("topic_key") or "")
         if not self.runtime.access.is_owner(self.runtime.access.owner_id()):
             raise ValueError("只有机器人的使用者能换配置")
-        if traits_at(state, topic, chat).switch_mode == "global_sync":  # The butler's own: the shared setting.
+        mode = traits_at(state, topic, chat).switch_mode
+        if mode == "global_sync":  # The butler's own: the shared setting.
             return web_switch.switch_butler(self.env, row.get("op_id"), chat, payload)
+        if mode == "none":  # A track of the butler's (the butler's own switches for it), the butler off, a 咨询通道.
+            raise ValueError("这个对话没有自己的配置可换")
         return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
     def lead_app(self, state, record):
@@ -1072,8 +1076,7 @@ class Ops:
         token, topic = str(record.get("token") or ""), str(record.get("topic_id") or "")
         # The butler's and a lead's own questions have no 不处理 (docs/ui.md U4), on the page as on their cards. 撤销 of a lead's
         # question set aside before that rule reached the page still opens it again.
-        row_traits = traits_at(state, topic, chat)
-        if row_traits.role in FAMILY or (not restore and not row_traits.allow_question_aside):
+        if kept_role(state, topic, chat) in FAMILY or (not restore and not traits_at(state, topic, chat).allow_question_aside):
             raise ValueError("管家和负责人问的题不能点不处理：请直接回答，或只写补充说明提交")
         status = record.get("status", "pending")
         if restore and status == "pending":
@@ -1214,7 +1217,7 @@ class Ops:
             data = read_object(topic_file(state, topic))
             if not data or data.get("chat_id") != chat:
                 raise ValueError("这个话题不认识，或不在你的私聊里")
-            if not traits_at(state, topic, chat).pinnable:
+            if not traits_at(state, topic, chat).pinnable or kept_role(state, topic, chat) in COORDINATORS:
                 raise ValueError("管家和负责人的对话不用置顶，在侧栏顶上和专项里")
             if data.get("proxy") or data.get("retired") == "desk":
                 raise ValueError("这个话题不能置顶")
@@ -1428,7 +1431,7 @@ class Ops:
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat:
             raise ValueError("这个话题不认识，或不在你的私聊里")
-        if traits_at(state, topic, chat).renamable != "topic":
+        if traits_at(state, topic, chat).renamable != "topic" or kept_role(state, topic, chat) in COORDINATORS:
             raise ValueError("管家和负责人的对话不能改名；专项在专项卡上改名")
         cleaned = " ".join(title.split())
         if len(cleaned) > TITLE_CHARS:

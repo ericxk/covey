@@ -9,8 +9,9 @@
 - ``topic``: an ordinary topic's own topic.json, chosen when it was opened and by its own 换配置.
 
 An older release kept a lead's own as the butler's setting of the time (``LEGACY``, ``lead_own``), and let it go once the setting
-changed. Such a record still reads as its own while the setting is what it was then (``explicit``); the next look of the project
-writes it in this shape (``mark``), and one whose setting moved on since follows it, as it would have. Standard library only.
+changed. Such a record still reads as its own while the setting is what it was then (``explicit``), and where the setting is not
+at hand (a reader with no Harness apps, or the setting's Harness not enabled now): the next look of the project writes it in this
+shape (``mark``), and one whose setting moved on since follows it, as it would have. Standard library only.
 """
 from __future__ import annotations
 
@@ -26,30 +27,26 @@ def triple(data) -> tuple:
     return (str(data.get("harness_id", data.get("harness")) or ""), str(data.get("model") or ""), str(data.get("effort") or ""))
 
 
-def overridden(data) -> bool:
-    """Whether a lead's topic.json says it was given its own, in either shape: the backups of the butler's setting
-    (app/turns/scheduler_failover.py) leave such a lead alone, the 备用池 (core/worker_failover.py) takes it."""
-    return isinstance(data.get(OVERRIDE), dict) or isinstance(data.get(LEGACY), dict)
-
-
-def explicit(data, butler) -> bool:
+def explicit(data, butler=None) -> bool:
     """Whether the lead whose topic.json is ``data`` runs on its own rather than the butler's setting ``butler`` (the
-    configured primary, {harness, model, effort}): ``OVERRIDE``, or an older release's ``LEGACY`` while the setting is what it
-    was then."""
+    configured primary, {harness, model, effort}; None or {}: not at hand): ``OVERRIDE``, or an older release's ``LEGACY``
+    while the setting is what it was then, or is not at hand. The one judgement every reader takes: the backups of the
+    butler's setting (app/turns/scheduler_failover.py) leave such a lead alone, the 备用池 (core/worker_failover.py) takes it,
+    the page says its layer (``source``)."""
     if isinstance(data.get(OVERRIDE), dict):
         return True
     legacy = data.get(LEGACY)
-    return isinstance(legacy, dict) and bool(butler) and triple(legacy) == triple(butler)
+    return isinstance(legacy, dict) and (not butler or triple(legacy) == triple(butler))
 
 
-def source(layer: str, data) -> str:
+def source(layer: str, data, butler=None) -> str:
     """The layer (GLOBAL, PROJECT or TOPIC) the binding of a topic whose row's ``config_layer`` is ``layer`` comes from,
     ``data`` its topic.json: the butler's is the setting itself, a lead's the setting unless it was given its own
-    (``overridden``), an ordinary topic's its own."""
+    (``explicit`` against ``butler``), an ordinary topic's its own."""
     if layer == "global":
         return GLOBAL
     if layer == "project_override":
-        return PROJECT if overridden(data) else GLOBAL
+        return PROJECT if explicit(data, butler) else GLOBAL
     return TOPIC
 
 
@@ -61,7 +58,7 @@ def mark(data, by: str, now: float | None = None) -> None:
 
 def clear(data) -> bool:
     """``data`` (a lead's topic.json, changed in place) follows the butler's setting again (恢复跟随); whether it had its own."""
-    had = overridden(data)
+    had = explicit(data)
     data.pop(OVERRIDE, None)
     data.pop(LEGACY, None)
     return had

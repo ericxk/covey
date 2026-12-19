@@ -1402,7 +1402,8 @@ class StopToolTest(ToolsCase):
     def test_only_the_projects_own_topics_can_be_stopped(self):
         data, job = self.opened()
         write_topic(self.state, {"topic_id": "ef" * 16}, topic_id="ef" * 16, chat_id=CHAT, harness_id="claude",
-                    topic_number=77, origin={"title": "别的"}, root_id="om_other")
+                    topic_number=77, origin={"title": "别的"}, root_id="om_other", workspace_name="project",
+                    workdir=str(self.state))
         answer = self.tool("project_topic_stop", thread="T77")
         self.assertFalse(answer["ok"])
         self.assertIn("不是这个专项的话题", answer["text"])

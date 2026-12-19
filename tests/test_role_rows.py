@@ -4,17 +4,22 @@ topic_ops）、配置分三层（core/model_config_scope.py）、备用池接住
 强制时先停再换；负责人恢复跟随管家的设置。"""
 from __future__ import annotations
 
+import tempfile
+import time
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from covey.app import binding_switch
-from covey.app.binding import PENDING_SWITCH, pending_switch_of
+from covey.app.binding import PENDING_SWITCH, PENDING_SWITCH_TTL, pending_switch_of
 from covey.app.project import lead_harness
 from covey.app.web import web_switch
 from covey.app.web.web_ops import Ops
 from covey.core import butler, butler_settings, model_config_scope, projects, web_sync, worker_failover
-from covey.core.jobs import job_key, topic_job_records, upsert_job_record
-from covey.core.topics import load_topic
+from covey.core.jobs import find_job_record, job_key, topic_job_records, upsert_job_record
+from covey.core.state import write_json
+from covey.core.topics import load_topic, topic_file
 from test_project_upgrade import UpCase
 
 CHAT = "oc_owner_dm"
@@ -38,9 +43,27 @@ class RowsTest(unittest.TestCase):
             self.assertTrue(row.coordinator, row.name)
         for row in (butler.TOPIC, butler.CHANNEL):
             self.assertFalse(row.coordinator, row.name)
-        # With the butler off neither backup moves its topics, and none of them compacts.
+        # With the butler off neither backup moves its topics, none of them compacts or takes part in a 协作, and only a
+        # lead has a configuration of its own to switch.
         for row in (butler.BUTLER_OFF, butler.BUTLER_TRACK_OFF, butler.LEAD_OFF):
-            self.assertEqual((row.failover_scope, row.bridge_compaction), ("none", False), row.name)
+            self.assertEqual((row.failover_scope, row.bridge_compaction, row.can_collab), ("none", False, False), row.name)
+        self.assertEqual([row.switch_mode for row in (butler.BUTLER_OFF, butler.BUTLER_TRACK_OFF, butler.LEAD_OFF)],
+                         ["none", "none", "defer_or_force"])
+        # A 咨询通道's turn keeps no checkpoint and holds no input box: no topic of the owner's.
+        self.assertEqual((butler.CHANNEL.writes_checkpoint, butler.CHANNEL.question_blocks_input), (False, False))
+
+    def test_the_process_state_reached_through_a_link_reads_its_leads_as_the_process_does(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real, link = Path(tmp) / "data", Path(tmp) / "link"
+            real.mkdir()
+            link.symlink_to(real)
+            previous = butler.configure_state(real)
+            try:
+                with mock.patch.object(butler, "is_lead", return_value=True):
+                    self.assertIs(butler.traits_at(link, "a" * 32, CHAT).role, butler.ROLE_LEAD)
+                    self.assertIs(butler.traits_at(Path(tmp), "a" * 32, CHAT).role, butler.ROLE_TOPIC)  # Another one.
+            finally:
+                butler.configure_state(previous)
 
 
 class OpsTest(unittest.TestCase):
@@ -68,10 +91,12 @@ class OpsTest(unittest.TestCase):
         self.assertNotIn("topic_move", outside)
         self.assertNotIn("topic_move", web_sync.topic_ops("topic", movable=False))
         self.assertNotIn("topic_autonomy", web_sync.topic_ops("topic", autonomy=False))
-        off_harness = web_sync.topic_ops("topic", retired="harness")
-        self.assertIn("switch", off_harness)
-        self.assertNotIn("say", off_harness)
-        self.assertNotIn("switch", web_sync.topic_ops("topic", retired="desk"))
+        # Off a Harness gone from here: 换配置, and ``say`` still, whose input box carries it on the page of today.
+        for role in ("topic", "lead"):
+            self.assertTrue({"switch", "say"} <= set(web_sync.topic_ops(role, retired="harness")), role)
+            self.assertTrue({"switch", "say"} <= set(web_sync.topic_ops(role, retired="provider")), role)
+        desk = web_sync.topic_ops("topic", retired="desk")
+        self.assertFalse({"switch", "say"} & set(desk))
 
 
 class ScopeTest(unittest.TestCase):
@@ -80,14 +105,18 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(model_config_scope.source("project_override", data), model_config_scope.GLOBAL)
         model_config_scope.mark(data, by="web", now=5.0)
         self.assertEqual(data[model_config_scope.OVERRIDE], {"at": 5.0, "by": "web"})
-        self.assertTrue(model_config_scope.overridden(data))
+        self.assertTrue(model_config_scope.explicit(data))
         self.assertEqual(model_config_scope.source("project_override", data), model_config_scope.PROJECT)
         self.assertTrue(model_config_scope.clear(data))
         self.assertFalse(model_config_scope.clear(data))
         self.assertEqual(model_config_scope.source("global", data), model_config_scope.GLOBAL)
         self.assertEqual(model_config_scope.source("topic", data), model_config_scope.TOPIC)
+        # An older release's mark: its own while the setting is what it was then, or is not at hand; not once it moved.
         older = {"lead_own": {"harness": "claude", "model": "m", "effort": "high"}}
-        self.assertTrue(model_config_scope.overridden(older))
+        self.assertTrue(model_config_scope.explicit(older))
+        self.assertTrue(model_config_scope.explicit(older, {"harness": "claude", "model": "m", "effort": "high"}))
+        self.assertFalse(model_config_scope.explicit(older, {"harness": "claude", "model": "m2", "effort": "high"}))
+        self.assertEqual(model_config_scope.source("project_override", older, {"harness": "codex"}), model_config_scope.GLOBAL)
         model_config_scope.mark(older, by="legacy")
         self.assertNotIn("lead_own", older)
 
@@ -97,16 +126,61 @@ class PoolTest(unittest.TestCase):
 
     def unfit(self, row, topic):
         record = {"topic_id": "a" * 32, "chat_id": CHAT, "backend": "claude", "binding_revision": 1}
-        with mock.patch.object(worker_failover.butler, "traits", return_value=row), \
+        with mock.patch.object(worker_failover.butler, "traits_at", return_value=row), \
                 mock.patch.object(worker_failover.turn_source, "behavior", return_value=mock.Mock(own_delivery=True)):
-            return worker_failover.unfit(record, {"harness_id": "claude", "binding_revision": 1, **topic})
+            return worker_failover.unfit(Path("/state"), record, {"harness_id": "claude", "binding_revision": 1, **topic})
 
     def test_a_lead_given_its_own_is_moved_as_a_topic_and_one_that_follows_is_not(self):
         self.assertEqual(self.unfit(butler.TOPIC, {}), "")
         self.assertEqual(self.unfit(butler.LEAD, {model_config_scope.OVERRIDE: {"at": 1, "by": "web"}}), "")
-        self.assertEqual(self.unfit(butler.LEAD, {}), "a lead on the butler's setting")
-        self.assertEqual(self.unfit(butler.BUTLER, {}), "not an ordinary topic")
-        self.assertEqual(self.unfit(butler.CHANNEL, {}), "not an ordinary topic")
+        self.assertEqual(self.unfit(butler.LEAD, {}), worker_failover.LEAD_FOLLOWS)
+        self.assertEqual(self.unfit(butler.BUTLER, {}), worker_failover.NOT_ORDINARY)
+        self.assertEqual(self.unfit(butler.CHANNEL, {}), worker_failover.NOT_ORDINARY)
+
+    def test_a_lead_is_read_in_the_state_its_turn_ran_in(self):
+        """进程配置的是另一个状态目录时，备用池按任务所在的状态目录认负责人：跟随管家设置的照样不挪。"""
+        with tempfile.TemporaryDirectory() as there, tempfile.TemporaryDirectory() as here:
+            state, pid = Path(there), "p1234567890ab"
+            lead = projects.lead_topic_id(CHAT, pid)
+            topic = {"topic_id": lead, "chat_id": CHAT, "harness_id": "claude", "binding_revision": 1,
+                     "project": {"id": pid, "role": projects.LEAD}}
+            write_json(topic_file(state, lead), topic)
+            record = {"topic_id": lead, "chat_id": CHAT, "backend": "claude", "binding_revision": 1}
+            previous = butler.configure_state(Path(here))
+            try:
+                with mock.patch.object(projects, "enabled", return_value=True), \
+                        mock.patch.object(butler, "enabled", return_value=True), \
+                        mock.patch.object(worker_failover.turn_source, "behavior", return_value=mock.Mock(own_delivery=True)):
+                    self.assertIs(butler.traits(lead, CHAT), butler.TOPIC)
+                    self.assertEqual(worker_failover.unfit(state, record, topic), worker_failover.LEAD_FOLLOWS)
+            finally:
+                butler.configure_state(previous)
+
+
+class TurnEndTest(unittest.TestCase):
+    """A turn's end (app/turns/detached.py after_job) looks at the 换配置 that waits for it before any backup."""
+
+    def end(self, waiting):
+        from covey.app.turns import detached
+        parts = ("settle_plain_turn", "knowledge_collect", "memory_collect", "path_notes", "memory_learn", "owner_send",
+                 "member_asks", "butler_asks", "collab_after", "promote_after", "butler_relay", "scheduler_failover",
+                 "worker_failover")
+        gateway = SimpleNamespace(runtime=SimpleNamespace(in_runner=False, log=lambda *_: None))
+        job = SimpleNamespace(topic_id="a" * 32, chat_id=CHAT, message_id="om_end", job_id=1)
+        with mock.patch.multiple(detached, **{name: mock.DEFAULT for name in parts}) as patched, \
+                mock.patch.object(detached, "find_job_record", return_value=None), \
+                mock.patch.object(binding_switch, "after_turn", return_value=waiting) as looked:
+            detached.after_job(gateway, SimpleNamespace(), job, SimpleNamespace(state_dir=Path("/state")))
+        looked.assert_called_once_with(gateway, Path("/state"), "a" * 32, CHAT)
+        return patched
+
+    def test_no_backup_moves_a_topic_whose_switch_waits_and_both_look_when_none_does(self):
+        waits = self.end(True)
+        waits["scheduler_failover"].after_turn.assert_not_called()
+        waits["worker_failover"].after_turn.assert_not_called()
+        none = self.end(False)
+        none["scheduler_failover"].after_turn.assert_called_once()
+        none["worker_failover"].after_turn.assert_called_once()
 
 
 class TopicBusySwitchTest(UpCase):
@@ -189,6 +263,61 @@ class TopicBusySwitchTest(UpCase):
         stopped.assert_not_called()
         self.assertNotIn(PENDING_SWITCH, self.topic())
 
+    def as_it_is(self, op_id):
+        """换配置 with what the topic runs with now, as the page shows it."""
+        payload = dict(web_switch.topic_config(self.topic()))
+        payload.pop("pending_switch", None)
+        with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
+            return Ops(self.env).run({"kind": "switch", "op_id": op_id, "topic_key": self.key, "payload": payload})
+
+    def test_choosing_what_it_runs_with_again_takes_back_a_switch_that_waits(self):
+        """换引擎在等手上的任务时，再选回现在的配置：取消那次换配置，话题照旧；没有在等的时候选回来就是“配置没有变化”。"""
+        self.assertEqual(self.as_it_is("op-t-same")[0], "failed")
+        self.assertEqual(self.page_switch("op-t-wait", "claude:claude-model")[0], "done")
+        self.assertIsNotNone(pending_switch_of(self.state, self.key))
+        with mock.patch.object(binding_switch, "stop_jobs") as stopped:
+            state, words = self.as_it_is("op-t-back")
+        self.assertEqual((state, words), ("done", binding_switch.busy_words("cancelled", "", False, lead=False)))
+        stopped.assert_not_called()
+        self.assertNotIn(PENDING_SWITCH, self.topic())
+        self.done()
+        self.assertFalse(binding_switch.after_turn(self.env, self.state, self.key, CHAT))
+        self.assertEqual(self.topic()["harness_id"], "codex")
+
+    def test_the_turns_end_makes_a_switch_that_waits_and_drops_one_past_its_time(self):
+        """普通话题只在任务结束时看待切：还在时限里就换（返回 True，备用不动它）；过了时限的清掉并告诉用户，返回 False。"""
+        self.assertEqual(self.page_switch("op-t-end", "claude:claude-model")[0], "done")
+        self.assertTrue(binding_switch.after_turn(self.env, self.state, self.key, CHAT))  # Still busy: it waits on.
+        self.assertIsNotNone(pending_switch_of(self.state, self.key))
+        lead_harness.rewrite(lead_harness.topic_file(self.state, self.key), lambda data: data[PENDING_SWITCH].update(
+            at=time.time() - PENDING_SWITCH_TTL - 10) or True)
+        self.done()
+        with mock.patch.object(binding_switch, "lapsed", wraps=binding_switch.lapsed) as told:
+            self.assertFalse(binding_switch.after_turn(self.env, self.state, self.key, CHAT))
+        told.assert_called_once()
+        topic = self.topic()
+        self.assertNotIn(PENDING_SWITCH, topic)
+        self.assertEqual(topic["harness_id"], "codex")
+
+    def test_a_topic_whose_root_message_routes_elsewhere_is_not_reached(self):
+        """普通话题的根消息别名漂到了别的话题：按它的编号找不到它，不借别的话题的上下文（会话和历史）。"""
+        from covey.app import target_resolver
+        from covey.core.topics import move_topic_message
+        found = target_resolver.resolve(self.app.topics, self.state, CHAT, self.key)
+        self.assertEqual(found.ctx.topic_id, self.key)
+        move_topic_message(self.state, "f" * 32, CHAT, self.topic()["root_id"])
+        self.assertIsNone(target_resolver.resolve(self.app.topics, self.state, CHAT, self.key))
+
+    def test_a_topic_whose_root_message_no_alias_names_is_entered_by_its_topic_json(self):
+        """普通话题根消息的别名丢了（它的编号也不是由这条消息算出来的，比如按飞书话题串算的）：按它自己的 topic.json
+        进入，不拿那条没人认的消息去新建一个话题。"""
+        from covey.app import target_resolver
+        lead_harness.rewrite(topic_file(self.state, self.key), lambda data: data.update(root_id="om_lost_root") or True)
+        before = sorted(path.name for path in (self.state / "topics").iterdir())
+        found = target_resolver.resolve(self.app.topics, self.state, CHAT, self.key)
+        self.assertEqual((found.ctx.topic_id, found.ctx.history_path.parent.name), (self.key, self.key))
+        self.assertEqual(sorted(path.name for path in (self.state / "topics").iterdir()), before)
+
 
 class LeadFollowTest(UpCase):
     """A lead the owner set on its own stays so whatever the butler's setting does, until 恢复跟随 on the page."""
@@ -218,6 +347,47 @@ class LeadFollowTest(UpCase):
         self.assertEqual((topic["model"], topic["effort"]), ("claude-model", "high"))
         self.assertEqual(web_switch.topic_config(topic)["source"], "global")
         self.assertNotIn("work_mode", topic)
+
+    def test_follow_drops_a_work_mode_kept_and_a_move_to_the_backup_model(self):
+        """恢复跟随时把旧记录留下的工作模式和备用池的挪动记录一起清掉：配置跟管家一样也清，“切回原模型”不会再把单设带回来。"""
+        butler_settings.update(self.state, model="claude-model", effort="high")
+        path = lead_harness.topic_file(self.state, self.lead)
+        lead_harness.rewrite(path, lambda data: model_config_scope.mark(data, by="web") or data.update(
+            harness_id="claude", model="claude-model", effort="high", work_mode="focus") or True)
+        self.assertEqual(self.run_op("op-f-mode", {"follow": True})[0], "done")
+        self.assertNotIn("work_mode", load_topic(self.state, self.lead))
+        moved = worker_failover.mark({"harness_id": "claude", "model": "claude-own", "effort": "high", "work_mode": ""},
+                                     {"harness_id": "claude", "model": "claude-backup", "effort": "low", "work_mode": ""},
+                                     "rate_limited", automatic=True, job_id=7)
+        lead_harness.rewrite(path, lambda data: model_config_scope.mark(data, by="web") or data.update(
+            model="claude-backup", effort="low", **{worker_failover.FIELD: moved}) or True)
+        self.assertEqual(self.run_op("op-f-moved", {"follow": True})[0], "done")
+        topic = load_topic(self.state, self.lead)
+        self.assertNotIn(worker_failover.FIELD, topic)
+        self.assertEqual((topic["model"], topic["effort"]), ("claude-model", "high"))
+
+    def test_a_failed_turn_of_a_lead_that_follows_is_left_to_the_butlers_backup_unmarked(self):
+        """跟随管家设置的负责人这一轮失败：备用池不接，也不在任务记录上记“跳过”，留给管家那条备用。"""
+        from covey.app.turns import worker_failover as pool
+        butler_settings.update(self.state, worker_failover=butler_settings.WorkerFailover(
+            enabled=True, chain=(butler_settings.WorkerRoute("codex", "codex-model", ""),)))
+        upsert_job_record(self.state, "lead-fail-1", topic_id=self.lead, chat_id=CHAT, job_id=77, status="failed",
+                          backend="claude", model="claude-model", binding_revision=1, failure_code="rate_limited")
+        job = SimpleNamespace(message_id="lead-fail-1", job_id=77, topic_id=self.lead, chat_id=CHAT)
+        self.assertFalse(pool.after_turn(self.app, self.app.apps["claude"], job, SimpleNamespace(state_dir=self.state)))
+        record = find_job_record(self.state, "lead-fail-1")
+        self.assertNotIn(worker_failover.STATE, record)
+        self.assertNotIn(worker_failover.NOTE, record)
+
+    def test_with_projects_off_a_lead_is_still_refused_what_a_lead_is(self):
+        """专项开关关着时，按记录仍认得出历史负责人：网页上照样不能置顶、改名。"""
+        with mock.patch.object(projects, "enabled", return_value=False):
+            self.assertEqual(butler.traits_at(self.state, self.lead, CHAT).role, butler.ROLE_TOPIC)
+            self.assertEqual(butler.kept_role(self.state, self.lead, CHAT), butler.ROLE_LEAD)
+            with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
+                state, words = Ops(self.env).run({"kind": "topic_pin", "op_id": "op-pin", "topic_key": self.lead,
+                                                  "payload": {"pinned": True}})
+        self.assertEqual((state, words), ("failed", "管家和负责人的对话不用置顶，在侧栏顶上和专项里"))
 
 
 if __name__ == "__main__":

@@ -377,6 +377,7 @@ class QueueQuestionSubmissionAndControlsTest(unittest.TestCase):
                 models=SimpleNamespace(),
                 steering=SimpleNamespace(),
                 record_job_state=lambda *a, **k: None,
+                topics=mock.Mock(),
             )
 
             # Ordinary queued follow-up must not flip k1 from waiting_user to continued while question is open.

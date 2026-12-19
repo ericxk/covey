@@ -25,7 +25,7 @@ from pathlib import Path
 from covey.app import butler_harness
 from covey.app.binding import pending_in, switch_topic
 from covey.app.binding_switch import CANNOT_LEAD, rewrite, runs_lead, stale_questions
-from covey.core import file_cache, model_config_scope
+from covey.core import file_cache, model_config_scope, worker_failover
 from covey.core.butler import ROLE_LEAD
 from covey.core.text import cut
 from covey.core.topics import topic_file
@@ -78,12 +78,14 @@ def binding(apps, root, call=None, state_dir=None) -> dict:
 
 def same_harness(data, butler, failover: bool = False) -> bool:
     """``data`` (a lead's topic.json) given the butler's model and budget while it is on the butler's Harness still; a lead
-    runs with no work mode of its own (core/butler.py Traits ``supports_work_mode``), and one it was left with goes. Whether
-    it applies."""
+    runs with no work mode of its own (core/butler.py Traits ``supports_work_mode``), and one it was left with goes, as does
+    a move to the 备用池's model it made while it had its own (core/worker_failover.py FIELD: its 切回原模型 would take that
+    one back). Whether it applies."""
     if data.get("harness_id") != butler["harness"]:
         return False
     data.update(model=butler["model"], effort=butler["effort"])
     data.pop("work_mode", None)
+    data.pop(worker_failover.FIELD, None)
     if not failover:
         data.pop("failover_active", None)
     return True
@@ -115,26 +117,35 @@ def follow(topics, state_dir, record) -> str:
     in_failover = bool(eff.get("backup"))
     if not butler or not runs_lead(topics.apps.get(butler["harness"])):
         return ""
-    if model_config_scope.explicit(data, primary or butler):
-        if model_config_scope.LEGACY in data:  # Set on its own before the marks of model_config_scope: kept so from now on.
+    legacy = model_config_scope.LEGACY in data and model_config_scope.OVERRIDE not in data
+    if legacy and not primary:
+        return ""  # The setting an older release's mark is judged against cannot be read now (not the backup it runs on).
+    if model_config_scope.explicit(data, primary):
+        if legacy:  # Set on its own before the marks of model_config_scope: kept so from now on.
             def migrate(fresh) -> bool:
-                if model_config_scope.LEGACY not in fresh:
+                if model_config_scope.LEGACY not in fresh or model_config_scope.OVERRIDE in fresh:
                     return False
                 model_config_scope.mark(fresh, by="legacy")
                 return True
             rewrite(path, migrate)
         return ""
-    if model_config_scope.LEGACY in data:  # The butler's setting moved since that one: it follows from now on.
-        rewrite(path, lambda fresh: model_config_scope.clear(fresh))
-    if in_failover and model_config_scope.overridden(data):
-        return ""
-    if model_config_scope.triple(data) == model_config_scope.triple(butler):
+    if legacy:  # The butler's setting moved since that one: it follows from now on.
+        def let_go(fresh) -> bool:
+            # Read again under the lock: the owner's own choice since (``mark``, which drops this key) stays.
+            if model_config_scope.LEGACY not in fresh or model_config_scope.OVERRIDE in fresh:
+                return False
+            fresh.pop(model_config_scope.LEGACY)
+            return True
+        if not rewrite(path, let_go):
+            return ""  # Given its own meanwhile, or unreadable now: the next look sees which.
+        data = {key: value for key, value in data.items() if key != model_config_scope.LEGACY}
+    if model_config_scope.triple(data) == model_config_scope.triple(butler) and not data.get("work_mode"):
         return ""
     if data["harness_id"] == butler["harness"]:
         def follows(fresh) -> bool:
-            # Read again under the lock: the owner's own choice (换配置 while the lead ran, ``defer_switch``) may have come
-            # since the read above, and the butler's must not write over it.
-            if model_config_scope.overridden(fresh) or pending_in(fresh):
+            # Read again under the lock: the owner's own choice (换配置 while the lead ran, app/binding_switch.py ``defer``)
+            # may have come since the read above, and the butler's must not write over it.
+            if model_config_scope.explicit(fresh) or pending_in(fresh):
                 return False
             return same_harness(fresh, butler, failover=in_failover)
         if not rewrite(path, follows):
@@ -143,7 +154,7 @@ def follow(topics, state_dir, record) -> str:
         return "model"
     if stale_questions(state, lead):
         return "wait"
-    found = target(topics, state, lead, chat)
+    found = target(topics, state, lead, chat, switch=True)  # One frozen off a Harness gone from here moves too.
     if found is None:
         return "wait"
     _, context, topic, _ = found
@@ -157,15 +168,19 @@ def follow(topics, state_dir, record) -> str:
     return "harness"
 
 
-def target(topics, state_dir, topic_id, chat, project=None):
+def target(topics, state_dir, topic_id, chat, project=None, *, switch: bool = False):
     """(app, context, topic.json, project record) of a project's lead ``topic_id`` in ``chat``, for a 换配置 of it (the 专项卡's,
     app/launch/harness_switch.py, or the web page's, app/web/web_switch.py): the context that of the 专项卡's message, which routes to the
     lead (a reply to it is the lead's, quoting it at the chat's top level); a project with no card (a deployment with the web
     page alone sends none) is reached by the lead's own alias, as a say from the page reaches it (app/target_resolver.py
-    ``lead_context``). ``project``: the project's id the click named (None: the one ``topic_id`` leads). None when it is not a lead
-    of this chat (or projects are off), or its topic.json or its Harness's app is missing."""
-    from covey.app.target_resolver import resolve
-    found = resolve(topics, state_dir, chat, topic_id, roles=(ROLE_LEAD,), via_card=True, project=project)
+    ``lead_context``). ``project``: the project's id the click named (None: the one ``topic_id`` leads). ``switch``: a switch
+    that moves it off a Harness or provider gone from here takes it too, frozen for that (app/topics.py SWITCHABLE_RETIRED;
+    ``app`` None when its Harness has no app here), as an ordinary topic's 换配置 does (Topics.switch_target). None when it
+    is not a lead of this chat (or projects are off), or its topic.json or its Harness's app is missing."""
+    from covey.app.target_resolver import LIVE, resolve
+    from covey.app.topics import SWITCHABLE_RETIRED
+    found = resolve(topics, state_dir, chat, topic_id, roles=(ROLE_LEAD,), via_card=True, project=project,
+                    retired=SWITCHABLE_RETIRED if switch else LIVE, carrier=switch)
     return None if found is None else (found.app, found.ctx, found.data, found.project)
 
 

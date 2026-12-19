@@ -36,7 +36,7 @@ from covey.core.scheduler import is_answer_continuation
 from covey.core.statuses import OPEN_QUESTIONS, retry_pending
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.core.store import directory_store
-from covey.app import butler_reactions
+from covey.app import binding_switch, butler_reactions
 from covey.app.panels import bg_commands
 from covey.app.turns import auto_retry, policy_retry, saved_send, subagent_recovery
 from covey.app.project import project_loop
@@ -181,10 +181,12 @@ class TaskControls(Redelivery):
     - ``models``: the effort preset a retried job runs with.
     - ``steering``: a stopped task's 补充 forms close with its controls.
     - ``record_job_state``: the Harness's job-state recorder (late-bound: it sits above).
+    - ``topics``: the Harness apps and the topics, for the 换配置 a taken-back queued task let through
+      (app/binding_switch.py consume_pending).
     """
 
     def __init__(self, harness, *, runtime, messenger, cards, questions, artifacts, models, steering,
-                 record_job_state) -> None:
+                 record_job_state, topics) -> None:
         self.harness = harness
         self.runtime = runtime
         self.messenger = messenger
@@ -195,6 +197,7 @@ class TaskControls(Redelivery):
         self.models = models
         self.steering = steering
         self.record_job_state = record_job_state
+        self.topics = topics
 
     def not_queued(self, ctx, job, exc) -> None:
         """``job``'s record was written queued, then ``enqueue_reply_job`` raised ``exc`` (a submission's, a retry's):
@@ -768,6 +771,12 @@ class TaskControls(Redelivery):
                                      "你撤回了这条消息，它不会执行；其他任务继续。" if recalled else "本条消息不会执行；其他任务继续。",
                                      self.voice.key("cancel-queued", message_id))
             butler_reactions.unqueue(self.messenger, ctx.state_dir, ctx.profile, job, self.runtime.log)
+            try:  # The owner's 换配置 waiting for the topic's queue: made now when this was the last of it.
+                binding_switch.consume_pending(SimpleNamespace(topics=self.topics, runtime=self.runtime), ctx.state_dir,
+                                               str(job.topic_id or ""), chat_id)
+            except Exception as exc:  # noqa: BLE001 - the task is taken back; the topic's next turn's end makes the switch
+                self.runtime.log(f"pending switch after a queued task taken back failed job=#{job.job_id}: "
+                                 f"{type(exc).__name__}")
             if quiet:
                 self.runtime.log(f"job cancelled {'for its recalled message' if recalled else 'from the page'} job=#{job.job_id}")
                 return True

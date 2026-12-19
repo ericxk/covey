@@ -54,10 +54,14 @@ class Target:
 
 
 def lead_context(app, state, chat, key, record, *, via_card: bool):
-    """The context of the lead ``key`` of the project ``record``: by its 专项卡's message with ``via_card`` while it has one
-    (a reply goes to that card's thread), else by the lead's own alias, written only when it names another topic now (the
-    project loop asks every few seconds: not a write each time). None when that message routes to another topic."""
+    """The context of the lead ``key`` of the project ``record``: by its 专项卡's message with ``via_card`` while that message
+    is the lead's (app/project/project_cards.py ``_route``: a reply goes to that card's thread), else by the lead's own alias,
+    written only when it names another topic now (the project loop asks every few seconds: not a write each time). A card
+    message no alias names the lead's is never entered: a message no topic knows would start a topic of its own
+    (core/topics.py ``_place``). None when the alias routes to another topic."""
     message = projects.card_message(record) if via_card else ""
+    if message and message_topic(state, chat, message) != key:
+        message = ""
     if not message:
         message = projects.LEAD_ALIAS_PREFIX + str(record["id"])
         if message_topic(state, chat, message) != key:
@@ -90,7 +94,17 @@ def resolve(topics, state_dir, chat, key, *, roles=PAGE_ROLES, retired=LIVE, car
     if host is None:
         return None
     if row.role != butler.ROLE_LEAD:
-        return Target(app, dataclasses.replace(topic_target(host, chat, data), topic_id=key), data, row, {})
+        root = str(data.get("root_id") or "")
+        owner = message_topic(state, chat, root) if root else ""
+        if owner and owner != key:
+            return None  # Its root message is another topic's now: entered by it, this key would get that one's context.
+        if owner:
+            ctx = topic_target(host, chat, data)
+            return Target(app, ctx, data, row, {}) if ctx.topic_id == key else None
+        # No root message (the butler's and its tracks'), or one no alias names now: by its topic.json, named by its key.
+        # A message no topic knows would start a topic of its own (core/topics.py ``_place``).
+        ctx = host.submission.rootless_context(host.harness.context, {**data, "topic_id": key})
+        return Target(app, dataclasses.replace(ctx, topic_id=key), data, row, {})
     record = projects.lead_record(state, key, chat)
     if not record or record.get("chat_id") != chat or (project is not None and record.get("id") != project):
         return None

@@ -16,8 +16,9 @@
 - A project's lead (data contract v36): its ``config`` is pushed too, and ``switch`` changes it as the 专项卡's 换配置 does
   (app/launch/harness_switch.py): only a model a lead can run on (app/project/lead_harness.py ``can_lead``), its workspace and run mode as they
   are; the 已换配置 words go as a reply to the 专项卡. One with a turn queued or running is not refused: the payload's ``force`` true stops
-  that turn first (lead_harness.py ``force_switch``), else the switch is for its next turn or once this one is over (``defer_switch``);
-  a switch that waits is its ``config``'s ``pending_switch`` ({label, force, at}).
+  that turn first (app/binding_switch.py ``force``), else the switch is for its next turn or once this one is over (``defer``);
+  a switch that waits is its ``config``'s ``pending_switch`` ({label, force, at}), and choosing what it runs with now takes it
+  back. An ordinary topic busy is switched the same way. A lead has no work mode: the payload's is not read for it.
 - The repositories a topic uses (data contract v43 §4, ``repos?: {name, mode}[]``; ``asked_repos``): a payload that has ``repos``
   sets them (each checked as a new topic's are, app/butler/butler_topics.py ``declared_repos``; one the topic has keeps its worktree and
   what it read, a new one is declared; ``[]`` clears them), one without leaves them. Repositories alone are a change too: written
@@ -369,7 +370,7 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     from covey.app import binding_switch
     from covey.app.launch import model_usage
     from covey.app.project import lead_harness
-    from covey.app.binding import active_task, busy_reason, switch_receipt, switch_topic
+    from covey.app.binding import active_task, busy_reason, clear_pending_switch, pending_in, switch_receipt, switch_topic
     from covey.app.card_lanes import after_ack
     from covey.app.launch.harness_switch import done_text
     from covey.app.launch_models import available_models, run_choice
@@ -378,7 +379,8 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     from covey.core.menu_choice import budget_effort, chosen_work_mode
     from covey.core.topics import topic_label, update_repos
     state = Path(env.state_dir)
-    lead = lead_harness.target(env.topics, state, str(topic_id or ""), chat)  # A project's lead (v36), else None.
+    # A project's lead (v36), else None; one frozen off a Harness gone from here too, as an ordinary topic.
+    lead = lead_harness.target(env.topics, state, str(topic_id or ""), chat, switch=True)
     found = lead[:3] if lead else env.topics.switch_target(state, str(topic_id or ""), chat)
     if found is None:
         raise ValueError("这个话题不认识，或不在你的私聊里，或已经结束")
@@ -392,6 +394,8 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
     choices = available_models(env.topics, ctx)
     current = topic_config(topic, choices)
     harness, key, choice, budget, mode = model_choice(env, ctx, payload)
+    if lead:  # A lead runs with no work mode (core/butler.py LEAD): an older page's choice of one, or one it kept, is no change.
+        mode = current["work_mode"] = ""
     # A page that offered the 执行设备 as a choice (before T879) may send one: never applied here, so not taken in silence either.
     asked_device = str(payload.get("device") or "")
     if asked_device and asked_device != current["device"]:
@@ -415,6 +419,11 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
         place = _place(env, ctx, chat, current, workspace, str(payload.get("run_mode") or current["run_mode"]), harness, choice)
     same = (key, budget, mode, place) == (current["model"], current["effort"], current["work_mode"], None)
     if same and repos is None:
+        if pending_in(topic) is not None and clear_pending_switch(target):  # Choosing it again takes the switch back.
+            sync = getattr(env, "web_sync", None)
+            if sync is not None and callable(getattr(sync, "task_ended", None)):
+                sync.task_ended(target.topic_id)  # The page's 换配置 no longer shows what waited.
+            return binding_switch.busy_words("cancelled", "", False, lead=bool(lead))
         raise ValueError("配置没有变化")
     # A topic or lead with a turn queued or running is switched all the same (app/binding_switch.py): stopping it first only
     # with ``force`` (停止本轮并切换), else for its next turn or once nothing of it is queued or running. A new place or
@@ -457,7 +466,8 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
         target_label = str(choice.get("label") or f"{harness} · {model or '默认模型'}")
         plan = binding_switch.SwitchPlan(harness=harness, model=model, effort=effort, work_mode=work_mode, label=target_label)
         if force:
-            outcome, switched = binding_switch.force(env, app, target, chat, plan, op_id=str(op_id or ""), by="web")
+            outcome, switched = binding_switch.force(env, app, target, chat, plan, op_id=str(op_id or ""), by="web",
+                                                     lead=bool(lead))
         else:
             outcome, switched = binding_switch.defer(env, target, chat, plan, op_id=str(op_id or ""), by="web",
                                                      lead=bool(lead))
@@ -490,23 +500,27 @@ def switch(env, op_id, chat, topic_id, payload) -> str:
 
 
 def follow_again(env, lead) -> str:
-    """恢复跟随 of the lead ``lead`` (app/project/lead_harness.py target): its own choice (core/model_config_scope.py) and a
-    switch it waits to make dropped, then brought to the butler's setting at once as its project loop would
-    (lead_harness.py follow). The receipt; ValueError when it follows already or its topic.json cannot be written now."""
+    """恢复跟随 of the lead ``lead`` (app/project/lead_harness.py target): its own choice (core/model_config_scope.py), a
+    switch it waits to make, a work mode an older record kept and a move to the 备用池's model it made while it had its own
+    (core/worker_failover.py FIELD, whose 切回原模型 would bring that choice back) dropped, then brought to the butler's
+    setting at once as its project loop would (lead_harness.py follow). The receipt; ValueError when it follows already or
+    its topic.json cannot be written now."""
     from covey.app import binding_switch
     from covey.app.binding import PENDING_SWITCH
     from covey.app.project import lead_harness
-    from covey.core import model_config_scope
+    from covey.core import model_config_scope, worker_failover
     from covey.core.topics import topic_file
 
     state = Path(env.state_dir)
     _, ctx, topic, record = lead
-    if not model_config_scope.overridden(topic) and PENDING_SWITCH not in topic:
+    if not model_config_scope.explicit(topic) and PENDING_SWITCH not in topic:
         raise ValueError(FOLLOWS_ALREADY)
 
     def drop(fresh) -> bool:
         had = model_config_scope.clear(fresh)
-        return fresh.pop(PENDING_SWITCH, None) is not None or had
+        for left in (PENDING_SWITCH, "work_mode", worker_failover.FIELD):
+            had = fresh.pop(left, None) is not None or had
+        return had
     if not binding_switch.rewrite(topic_file(state, ctx.topic_id), drop):
         raise ValueError(binding_switch.RETUNE_MISSED)
     done = lead_harness.follow(env.topics, state, record)

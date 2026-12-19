@@ -111,23 +111,28 @@ def offer(pool: WorkerFailover, record, *, state_dir=None, now=None) -> WorkerRo
 
 
 STALE = "switched since"  # ``unfit``: the topic changed its binding after the turn ran (its card is stale).
+NOT_ORDINARY = "not an ordinary topic"  # ``unfit``: the butler's, a lead's with the butler off, a 咨询通道.
+LEAD_FOLLOWS = "a lead on the butler's setting"  # ``unfit``: its backup is the 备用调度模型 (app/turns/scheduler_failover.py).
+# What ``unfit`` says of a topic another backup takes, or none does by its row: nothing of the 备用池 is written on its turn.
+ELSEWHERE = frozenset({NOT_ORDINARY, LEAD_FOLLOWS})
 
 
-def unfit(record, topic) -> str:
-    """Why ``record``'s topic (its topic.json, ``topic``) is none the 备用池 moves; '' when it is an ordinary topic still on
-    the binding the turn ran on. The butler, a project's lead (their backup is the 备用调度模型, app/turns/scheduler_failover.py),
-    a 咨询通道, a 代答 topic (its model is the 代答 setting's), one on a device (its Harnesses are the device's), a frozen one and a
-    协作 ask's turn are not; nor a topic switched since (STALE). A lead given its own (core/model_config_scope.py) is
-    moved as an ordinary topic is (Traits ``failover_scope`` "scheduler_or_topic"); one on the butler's setting is not."""
-    scope = butler.traits(record.get("topic_id"), record.get("chat_id")).failover_scope
+def unfit(state_dir, record, topic) -> str:
+    """Why ``record``'s topic (its topic.json, ``topic``; its row read in ``state_dir``) is none the 备用池 moves; '' when it
+    is an ordinary topic still on the binding the turn ran on. The butler, a project's lead (their backup is the 备用调度模型,
+    app/turns/scheduler_failover.py), a 咨询通道, a 代答 topic (its model is the 代答 setting's), one on a device (its Harnesses
+    are the device's), a frozen one and a 协作 ask's turn are not; nor a topic switched since (STALE). A lead given its own
+    (core/model_config_scope.py) is moved as an ordinary topic is (Traits ``failover_scope`` "scheduler_or_topic"); one on the
+    butler's setting is not (LEAD_FOLLOWS)."""
+    scope = butler.traits_at(state_dir, record.get("topic_id"), record.get("chat_id")).failover_scope
     if scope not in ("topic", "scheduler_or_topic"):
-        return "not an ordinary topic"
+        return NOT_ORDINARY
     if not turn_source.behavior(record).own_delivery:
         return "a collaboration ask"
     if not topic:
         return "no topic"
-    if scope == "scheduler_or_topic" and not model_config_scope.overridden(topic):
-        return "a lead on the butler's setting"
+    if scope == "scheduler_or_topic" and not model_config_scope.explicit(topic):
+        return LEAD_FOLLOWS
     if topic.get("proxy"):
         return "a proxy topic"
     if topic.get("retired"):
@@ -365,7 +370,7 @@ def route_words(harness: str, model: str) -> str:
 def offered_candidates(state_dir, record) -> tuple:
     """All candidate routes by main-thread.json's failover pool for ``record`` when its topic is eligible (``unfit``)."""
     found = offers(butler_settings.load(state_dir).worker_failover, record, state_dir=state_dir)
-    if not found or unfit(record, read_object(topic_file(state_dir, record["topic_id"]))):
+    if not found or unfit(state_dir, record, read_object(topic_file(state_dir, record["topic_id"]))):
         return ()
     return found
 

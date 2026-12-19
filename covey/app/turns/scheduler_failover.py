@@ -203,8 +203,10 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
     if not is_sched:
         return False
     topic_data = load_topic(state_dir, topic_id)
-    if role == "lead" and model_config_scope.overridden(topic_data):
-        return False  # A lead given its own: the 备用池 (app/turns/worker_failover.py) moves it, as an ordinary topic.
+    # A lead given its own: the 备用池 (app/turns/worker_failover.py) moves it, as an ordinary topic. Read as the pool reads
+    # it (an older release's mark counts until the project loop settles it), so one of the two takes it, never both.
+    if role == "lead" and model_config_scope.explicit(topic_data):
+        return False
     record = find_job_record(state_dir, job.message_id)
     if not isinstance(record, dict):
         return False
@@ -385,7 +387,7 @@ def rebind_failover_topics(state_dir, apps, primary: dict, *, runtime=None) -> i
         is_sched, role = is_scheduler_topic(state, tid, chat_id)
         if not is_sched:
             continue
-        if role == "lead" and model_config_scope.overridden(data):
+        if role == "lead" and model_config_scope.explicit(data):
             continue
         if ((jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid))
                 or (chat_id and butler_harness.waits(state, tid, chat_id))):

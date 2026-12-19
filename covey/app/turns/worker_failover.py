@@ -64,7 +64,7 @@ def trouble(topics, state_dir, record, target, now=None) -> str:
             and not availability.usable(topics.runtime, state_dir, target.harness, now, model=target.model)):
         return "backup_unavailable"
     # A lead's backup takes the Bridge's tools as its own model does (core/butler.py Traits requires_bridge_tools).
-    tools = butler.traits(record.get("topic_id"), record.get("chat_id")).requires_bridge_tools
+    tools = butler.traits_at(state_dir, record.get("topic_id"), record.get("chat_id")).requires_bridge_tools
     ok, why = backup_usable(state_dir, app, pool_rules.triple(target), log=topics.runtime.log, tools=tools)
     return "" if ok else why
 
@@ -137,7 +137,7 @@ def go_on(topics, state_dir, record, target, *, automatic, reason, trees=(), ope
     if found is None:
         return None, "这个话题现在找不到了，没有换模型。"
     app, ctx, topic = found.app, found.ctx, found.data
-    why = pool_rules.unfit(record, topic)
+    why = pool_rules.unfit(state, record, topic)
     if why:
         return None, STALE_CARD if why == pool_rules.STALE else NO_OFFER
     name = pool_rules.route_words(target.harness, target.model)
@@ -192,7 +192,8 @@ def go_on(topics, state_dir, record, target, *, automatic, reason, trees=(), ope
 def after_turn(gateway, app, job, ctx, *, now=None) -> bool:
     """Move ``job``'s topic to its backup model when the 备用池 says so (module docstring): True when its turn went on there.
     Every reason it does not is logged, except that the pool is off, the turn did not fail on a limit or a refusal, or the
-    topic is the butler's or a lead's. Never raises: the steps of app/turns/detached.py after_job after it still run."""
+    topic is the butler's or a lead on the butler's setting. Never raises: the steps of app/turns/detached.py after_job
+    after it still run."""
     runtime, topics = getattr(gateway, "runtime", None), getattr(gateway, "topics", None)
     if runtime is None or topics is None or getattr(runtime, "in_runner", False):
         return False
@@ -219,9 +220,9 @@ def _after_turn(gateway, app, job, ctx, now):
     if refusal and record.get("policy_retry_state") in ("pending", "submitting", "queued"):
         return False  # The built-in retry on an older model goes first (app/turns/policy_retry.py); its own refusal may move.
     topic = read_object(topic_file(state, record["topic_id"]))
-    why = pool_rules.unfit(record, topic)
-    if why == "not an ordinary topic":
-        return False  # The butler's and a lead's backup is handled in app/turns/scheduler_failover.py.
+    why = pool_rules.unfit(state, record, topic)
+    if why in pool_rules.ELSEWHERE:
+        return False  # The butler's and a following lead's backup is handled in app/turns/scheduler_failover.py.
     why = why or ("moved already this round" if pool_rules.switched_in_round(state, record) else "")
     if why:
         stamp(state, record, pool_rules.SKIPPED, why)
@@ -257,12 +258,13 @@ def _after_turn(gateway, app, job, ctx, now):
     if went is not None:
         return True
     runtime.log(f"worker failover did not go on job=#{record.get('job_id')}: {said}")
-    moved = topics.target(state, record["topic_id"], str(record.get("chat_id") or ""))
-    if (moved is not None and pool_rules.status(moved[2]) is not None
+    # A lead given its own is told on its 专项卡, as its 换配置 is.
+    moved = resolve(topics, state, str(record.get("chat_id") or ""), record["topic_id"], roles=PAGE_ROLES, via_card=True)
+    if (moved is not None and pool_rules.status(moved.data) is not None
             and runtime.access.feishu_deliverable(str(record.get("chat_id") or ""))):  # Else the page shows the switch.
         # Switched by itself and nothing queued: the topic says so, as a click's answer would (``WorkerFailover.carry``).
-        moved[0].messenger.reply(moved[1], record["chat_id"], said, moved[0].key("worker-backup", record["key"]),
-                                 voice=moved[0].voice)
+        moved.app.messenger.reply(moved.ctx, record["chat_id"], said, moved.app.key("worker-backup", record["key"]),
+                                  voice=moved.app.voice)
     return False
 
 

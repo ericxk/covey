@@ -2569,9 +2569,12 @@ class Collector:
             )
             if config:
                 body["config"] = config
-        moved = worker_failover.page_status(data) if not (butler or project) else None
+        # 干活话题备用池: on a backup model now; the bar's 切回原模型 (docs/web.md). A lead given its own is moved by it too
+        # (core/model_config_scope.py): its page has the bar as well.
+        pooled = not (butler or project) or (bool(project) and model_config_scope.explicit(data))
+        moved = worker_failover.page_status(data) if pooled else None
         if moved:
-            body["worker_failover"] = moved  # 干活话题备用池: on a backup model now; the bar's 切回原模型 (docs/web.md).
+            body["worker_failover"] = moved
         # What the page may do on it and how it behaves, whatever its role (core/butler.py Traits; docs/web.md 话题的 ops 和 caps),
         # and the move to a backup model it is on in one shape whichever backup made it (``failover``).
         row = traits_at(state, topic, chat)
@@ -2699,7 +2702,7 @@ class Collector:
         备用调度模型: the butler, and a lead on the butler's setting), ``from`` and ``to`` labels, ``reason`` and its words, ``at``,
         ``reset_at`` (None when unknown) and ``restore_kind``, the 设置 row that undoes it. None when it is on none."""
         scope = row.failover_scope
-        if scope == "topic" or (scope == "scheduler_or_topic" and model_config_scope.overridden(data)):
+        if scope == "topic" or (scope == "scheduler_or_topic" and model_config_scope.explicit(data)):
             moved = worker_failover.page_status(data)
             if moved is None:
                 return None

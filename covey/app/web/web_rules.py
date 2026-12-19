@@ -49,8 +49,8 @@ SAVED_OF = {HARNESS: SAVED_NEW_SESSION,
 # When a row's change takes effect, in a few words: the grey line under it on the web page's 设置 (app/web/web_settings.py ``row``'s
 # ``when``). The same as its saved notice says (saved_notice), shorter.
 WHEN_TOPIC = '之后新开的话题生效，已有的话题不变'
-WHEN_BUTLER, WHEN_ROLES = '管家下一轮起生效', '管家和负责人下一轮起生效'
-WHEN_BUTLER_HARNESS, WHEN_ROLES_HARNESS = '管家手上这一轮做完后换，开新会话', '管家和负责人手上这一轮做完后换，各开新会话'
+WHEN_BUTLER, WHEN_ROLES = '管家下一轮起生效', '管家和跟随设置的负责人下一轮起生效'
+WHEN_BUTLER_HARNESS, WHEN_ROLES_HARNESS = '管家手上这一轮做完后换，开新会话', '管家和跟随设置的负责人手上这一轮做完后换，各开新会话'
 WHEN_ASSIST = '辅助模型下一次调用起生效'
 WHEN_BACKUP = '立即生效，仅管家和负责人主力模型撞额度或持续限流时启用'
 SAVED_BACKUP = '已保存：管家与负责人备用已更新，仅在管家和负责人主力模型受限时启用。'

@@ -378,7 +378,7 @@ def after_runner(gateway, job, ctx) -> None:
         if not butler.available():
             return
         topic, chat = job_field(job, "topic_id"), job_field(job, "chat_id")
-        if butler.traits(topic, chat).role not in (butler.ROLE_BUTLER, butler.ROLE_TRACK):
+        if butler.traits_at(ctx.state_dir, topic, chat).role not in (butler.ROLE_BUTLER, butler.ROLE_TRACK):
             return  # The butler's own and its tracks; quoting a lead's card stays the lead's (core/projects.py).
         state = Path(ctx.state_dir)
         key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))

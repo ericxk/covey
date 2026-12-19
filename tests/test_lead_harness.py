@@ -250,6 +250,35 @@ class FollowTest(UpCase):
         self.assertNotIn("lead_own", topic)
         self.assertEqual(topic["model"], "claude-opus-x")
 
+    def test_an_older_mark_stays_while_the_setting_it_is_judged_against_cannot_be_read(self):
+        """旧版本的单设标记要跟管家设置比对：管家正用着备用、自己的设置读不到时，不拿备用去比，标记原样留着，也不跟去备用。"""
+        lead_harness.rewrite(topic_file(self.state, self.lead), lambda data: data.update(
+            model="claude-own", lead_own={"harness": "claude", "model": "claude-old", "effort": "low"}) or True)
+        backup = {"harness": "claude", "model": "claude-backup", "effort": "low", "backup": True}
+        with mock.patch.object(lead_harness.butler_harness, "configured", return_value={}), \
+                mock.patch.object(lead_harness.butler_harness, "effective", return_value=backup):
+            self.assertEqual(self.follow(), "")
+        topic = self.topic()
+        self.assertEqual((topic["model"], topic["lead_own"]["model"]), ("claude-own", "claude-old"))
+        self.assertNotIn(model_config_scope.OVERRIDE, topic)
+
+    def test_dropping_an_older_mark_keeps_a_choice_the_owner_made_meanwhile(self):
+        """旧标记过期要清掉时在锁里再读一次：这期间用户刚在网页上给负责人单设的配置留着，不被清掉，也不被管家设置盖掉。"""
+        path = topic_file(self.state, self.lead)
+        lead_harness.rewrite(path, lambda data: data.update(
+            model="claude-own", lead_own={"harness": "claude", "model": "claude-old", "effort": "low"}) or True)
+        real, owner = lead_harness.rewrite, []
+
+        def owner_first(where, change):
+            if not owner:  # The owner's 换配置 lands once, between the look's read and its first write.
+                owner.append(real(where, lambda data: model_config_scope.mark(data, by="web") or data.update(model="claude-new") or True))
+            return real(where, change)
+        with mock.patch.object(lead_harness, "rewrite", side_effect=owner_first):
+            self.assertEqual(self.follow(), "")
+        topic = self.topic()
+        self.assertEqual((topic["model"], topic[model_config_scope.OVERRIDE]["by"]), ("claude-new", "web"))
+        self.assertNotIn("lead_own", topic)
+
     def test_the_loop_brings_active_and_paused_leads_along(self):
         from covey.app.project import project_loop
         butler_settings.update(self.state, model="claude-model")
@@ -908,6 +937,70 @@ class CardSwitchTest(UpCase):
         with self.assertRaisesRegex(ValueError, switch_form.UNCHANGED):
             binding_switch.defer(self.env, context, CHAT, plan, lead=True)
         self.assertNotIn(model_config_scope.OVERRIDE, self.topic())
+
+    def on_the_catalogs_model(self):
+        """The lead moved onto the catalog's claude model at its start budget, which ``page_switch`` asks for: a payload of
+        that model is then its configuration as it is."""
+        from covey.app.web import web_launch
+        models = {entry["key"]: entry for entry in
+                  web_launch.catalog(self.env, self.app.apps["claude"].harness.context, CHAT)["models"]}
+        budget = models["claude:claude-model"]["start_budget"]
+        lead_harness.rewrite(topic_file(self.state, self.lead),
+                             lambda data: data.update(harness_id="claude", model="claude-model", effort=budget) or True)
+
+    def test_a_work_mode_sent_for_a_lead_is_not_read_and_a_force_to_its_configuration_stops_nothing(self):
+        """负责人没有工作模式：旧页面带上 work_mode 再点“停止本轮并切换”、其余都和现在一样，回“配置没有变化”，不停在跑的这一轮。"""
+        from covey.app import launch_models
+        self.on_the_catalogs_model()
+        self.busy()
+        real = launch_models.available_models
+
+        def with_a_mode(*args, **kwargs):
+            return {key: {**entry, "work_modes": ("focus",)} for key, entry in real(*args, **kwargs).items()}
+        with mock.patch.object(binding_switch, "stop_jobs") as stopped, \
+                mock.patch.object(launch_models, "available_models", side_effect=with_a_mode):
+            state, words = self.page_switch("op-mode", "claude:claude-model", work_mode="focus", force=True)
+        self.assertEqual((state, words), ("failed", "配置没有变化"))
+        stopped.assert_not_called()
+        self.assertNotIn(PENDING_SWITCH, self.topic())
+        self.assertEqual(self.topic()["binding_revision"], 1)
+
+    def test_a_force_switch_not_made_by_the_time_the_turn_settled_is_not_said_done(self):
+        """强制只换思考预算，旧轮停下后待切却没换成（被别处清掉）：不报“已停止并切换”，也不说停稳后会换，如实说没生效。"""
+        self.busy()
+        _, context, topic, _ = lead_harness.target(self.app.topics, self.state, self.lead, CHAT)
+        wanted = "low" if topic.get("effort") != "low" else "medium"
+        plan = binding_switch.SwitchPlan(harness="claude", model=topic.get("model", ""), effort=wanted, label="Claude")
+
+        def stopped_and_dropped(*_args, **_kwargs):
+            upsert_job_record(self.state, "lead-busy-19", status="done")
+            binding_switch.clear_pending_switch(context)
+        with mock.patch.object(binding_switch, "stop_jobs", side_effect=stopped_and_dropped), \
+                self.assertRaisesRegex(ValueError, binding_switch.FORCE_MISSED):
+            binding_switch.force(self.env, self.app.apps["claude"], context, CHAT, plan, lead=True)
+        self.assertNotEqual(self.topic().get("effort"), wanted)
+
+    def test_a_lead_frozen_off_a_harness_gone_from_here_is_switched_on_the_page(self):
+        """负责人原来的引擎已停用（话题冻结）：网页上照样能给它换配置，换完解冻。"""
+        lead_harness.rewrite(topic_file(self.state, self.lead), lambda data: data.update(retired="harness") or True)
+        self.assertIsNone(lead_harness.target(self.app.topics, self.state, self.lead, CHAT))
+        self.assertIsNotNone(lead_harness.target(self.app.topics, self.state, self.lead, CHAT, switch=True))
+        state, words = self.page_switch("op-retired", "claude:claude-model")
+        self.assertEqual(state, "done", words)
+        topic = self.topic()
+        self.assertEqual(topic["model"], "claude-model")
+        self.assertFalse(topic.get("retired"))
+
+    def test_a_card_message_that_routes_to_another_topic_is_not_the_leads(self):
+        """专项卡那条消息的别名指到了别的话题：负责人改走自己的别名进入，不借那个话题的上下文。"""
+        from covey.core.topics import message_topic, move_topic_message
+        other = "f" * 32
+        move_topic_message(self.state, other, CHAT, self.card)
+        self.assertEqual(message_topic(self.state, CHAT, self.card), other)
+        found = lead_harness.target(self.app.topics, self.state, self.lead, CHAT)
+        self.assertIsNotNone(found)
+        self.assertEqual(found[1].topic_id, self.lead)
+        self.assertEqual(message_topic(self.state, CHAT, self.card), other)  # Not taken back from that topic.
 
     def test_a_force_switch_made_first_by_the_turns_end_says_it_is_done(self):
         """强制切换短等的时候旧轮退出了、它的结束回调先换好：回执说已停下并切换，不说“停稳后将自动切换”。"""

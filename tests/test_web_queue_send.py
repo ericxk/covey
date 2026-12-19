@@ -808,6 +808,7 @@ class TaskControlsQueuedOnlyTest(unittest.TestCase):
             models=SimpleNamespace(),
             steering=SimpleNamespace(close_task_controls=lambda *a, **k: None),
             record_job_state=lambda ctx, j, status, msg="": recorded.append((j.job_id, status, msg)),
+            topics=mock.Mock(),
         )
         controls.close_unstarted_job = lambda ctx, j, *a, **k: closed.append(j.job_id)
         return controls, recorded, closed, left
@@ -819,15 +820,19 @@ class TaskControlsQueuedOnlyTest(unittest.TestCase):
                                  timeout=60, topic_id=TOPIC)
             controls, recorded, closed, left = self._controls(job)
 
-            ok = controls.cancel_reply_job_from_card(
-                ctx, {"job_id": "12", "message_id": "web-q12", "by": "web"}, CHAT, "web-stop1", queued_only=True
-            )
+            with mock.patch("covey.app.binding_switch.consume_pending") as made:
+                ok = controls.cancel_reply_job_from_card(
+                    ctx, {"job_id": "12", "message_id": "web-q12", "by": "web"}, CHAT, "web-stop1", queued_only=True
+                )
             self.assertTrue(ok)
             self.assertTrue(job.cancelled_before_start)
             self.assertTrue(job.cancel_event.is_set())
             self.assertEqual(left, [12])
             self.assertEqual(closed, [12])
             self.assertEqual(recorded, [(12, "cancelled", "已取消排队，未执行")])
+            # The owner's 换配置 that waited for the topic's queue is made once its last queued task is taken back.
+            made.assert_called_once()
+            self.assertEqual(made.call_args.args[1:], (ctx.state_dir, TOPIC, CHAT))
 
     def test_queued_only_refuses_started_job_without_setting_cancel(self):
         with tempfile.TemporaryDirectory() as tmp:

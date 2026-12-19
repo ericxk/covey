@@ -108,7 +108,9 @@ def switch_settings(form, limit=None):
     choices = offered(form)
     settings = []
     if choices and model in choices:
-        settings += model_settings(choices, model, kinds=(HARNESS, PROVIDER, MODEL, BUDGET, WORK_MODE),
+        # A project's lead runs with no work mode (core/butler.py Traits ``supports_work_mode``): no row of it.
+        kinds = (HARNESS, PROVIDER, MODEL, BUDGET) + (() if form.get("lead") else (WORK_MODE,))
+        settings += model_settings(choices, model, kinds=kinds,
                                    revision=form["config_revision"], effort=form.get("selected_effort", ""),
                                    work_mode=form.get("selected_work_mode", ""), limit=limit,
                                    keep=(form["current"].get("key") or "",))

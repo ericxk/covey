@@ -492,7 +492,8 @@ class HarnessSwitch(CardActionQueue):
                 return
             try:
                 name, model, effort, choice = self.selection(target, record)
-                mode = chosen_work_mode(choice, record.get("selected_work_mode"))
+                # A lead runs with no work mode (core/butler.py LEAD): its card offers none, an older card's is not taken.
+                mode = "" if lead_of(record) else chosen_work_mode(choice, record.get("selected_work_mode"))
                 current = record["current"]
                 if record["selected_model"] == current["key"] and record.get("selected_effort") == current.get("budget"):
                     # The topic's own model and budget, untouched: kept exactly (a budget preset, a native default).
@@ -526,7 +527,8 @@ class HarnessSwitch(CardActionQueue):
                     plan = binding_switch.SwitchPlan(harness=name, model=model, effort=effort, work_mode=mode,
                                                      label=str(choice.get("label") or f"{name} · {model or '默认模型'}"))
                     if force:
-                        outcome, switched = binding_switch.force(env_like, app, target, chat, plan, op_id=click, by="project")
+                        outcome, switched = binding_switch.force(env_like, app, target, chat, plan, op_id=click, by="project",
+                                                                 lead=True)
                     else:
                         outcome, switched = binding_switch.defer(env_like, target, chat, plan, op_id=click, by="project",
                                                                  lead=True)
@@ -546,7 +548,8 @@ class HarnessSwitch(CardActionQueue):
                     self.topics.runtime.log(f"model usage save failed: {type(exc).__name__}; the switch is done")
             if busy and outcome != "switched":
                 words = binding_switch.busy_words(outcome, plan.label, force, lead=True) + "。"
-                title = "已换配置" if outcome in ("model", "applied") else "已安排强制换配置" if force else "已安排换配置"
+                title = ("已换配置" if outcome in ("model", "applied") else "已取消换配置" if outcome == "cancelled"
+                         else "已安排强制换配置" if force else "已安排换配置")
                 by = by_line.line(ctx.state_dir, chat, str(event.get("operator_id") or ""), time.time())
                 done = {**record, "status": "done"}
                 if not self.replace(ctx, path, record, done, notice_card(words, title, by=by), "switch-done"):

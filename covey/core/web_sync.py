@@ -210,14 +210,18 @@ GROUP_OFF = frozenset({"topic_move", "topic_autonomy", "bg_stop"})
 RETIRED_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_fetch", "steps_fetch", "artifact_fetch", "share_doc",
                "note_op")
 SWITCH_OFF_RETIRED = frozenset({"harness", "provider"})
+# compat: the web page's read-only bar (a topic without ``say``) has no 换配置 of its own until the page that mounts it there
+# lands with the server's forwarding of ``caps``: until then such a topic keeps ``say``, whose input box carries 换配置
+# (the Bridge still refuses a word to it, Ops.topic).
+SWITCH_OFF_KEEPS = frozenset({"switch", "say"})
 
 
 def topic_ops(role: str, *, group: bool = False, left: bool = False, outside: bool = False, retired: str = "",
               movable: bool = True, autonomy: bool = True) -> list:
     """The ``ops`` of a topic item of ``role`` (ROLE_OPS), in its table's order: a group's topic without GROUP_OFF, one of a group the
-    bot has left LEFT_GROUP_OPS, a 直答话题 opened outside OUTSIDE_TOPIC_OPS, a frozen one (``retired`` its reason) RETIRED_OPS and its
-    switch off a gone Harness. ``movable``: it may go into a project now (projects on, not a 代答 one); ``autonomy``: it may have a
-    托管 of its own (core/autonomy_scope.py excluded says nothing)."""
+    bot has left LEFT_GROUP_OPS, a 直答话题 opened outside OUTSIDE_TOPIC_OPS, a frozen one (``retired`` its reason) RETIRED_OPS
+    and, off a gone Harness, its switch (SWITCH_OFF_KEEPS). ``movable``: it may go into a project now (projects on, not a
+    代答 one); ``autonomy``: it may have a 托管 of its own (core/autonomy_scope.py excluded says nothing)."""
     base = LEFT_GROUP_OPS if left else OUTSIDE_TOPIC_OPS if outside else ROLE_OPS.get(role, ())
     drop = set(GROUP_OFF) if group else set()
     drop |= set() if movable else {"topic_move"}
@@ -225,7 +229,7 @@ def topic_ops(role: str, *, group: bool = False, left: bool = False, outside: bo
     kept = [kind for kind in base if kind not in drop]
     if not retired:
         return kept
-    allowed = set(RETIRED_OPS) | ({"switch"} if retired in SWITCH_OFF_RETIRED else set())
+    allowed = set(RETIRED_OPS) | (SWITCH_OFF_KEEPS if retired in SWITCH_OFF_RETIRED else set())
     return [kind for kind in kept if kind in allowed]
 
 

@@ -805,7 +805,7 @@ class ChecklistToolTest(ToolsCase):
     def test_the_topic_of_an_item_is_one_of_the_projects_and_reading_changes_nothing(self):
         outside = "a" * 32  # An ordinary topic of the owner's, in no project.
         write_topic(self.state, {"topic_id": outside}, topic_id=outside, chat_id=CHAT, harness_id="claude", topic_number=88,
-                    root_id="om_root88")
+                    root_id="om_root88", workspace_name="project", workdir=str(self.state))
         refused = self.tool("project_checklist", items=[{"criterion": "导出", "title": "导出", "topic": "T88"}])
         self.assertFalse(refused["ok"])
         self.assertIn("不是这个专项的话题", refused["text"])
@@ -1018,7 +1018,8 @@ class BriefToolTest(ToolsCase):
                 self.assertEqual(self.reload(), before)
         # A topic that is not the project's is no topic of an action, nor of an item's group.
         outside = "a" * 32
-        write_topic(self.state, {"topic_id": outside}, topic_id=outside, chat_id=CHAT, harness_id="claude", topic_number=88, root_id="om_root88")
+        write_topic(self.state, {"topic_id": outside}, topic_id=outside, chat_id=CHAT, harness_id="claude", topic_number=88,
+                    root_id="om_root88", workspace_name="project", workdir=str(self.state))
         for args in ({"actions": [{"title": "x", "topics": ["T88"]}]}, {"items": [{"id": "c1", "topics": ["T88"]}]}):
             self.assertIn("不是这个专项的话题", self.tool("project_checklist", **args)["text"])
         self.assertEqual(self.reload(), before)

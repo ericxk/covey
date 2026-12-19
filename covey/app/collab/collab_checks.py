@@ -63,7 +63,7 @@ def participant(state, chat, topic) -> collab.Participant | None:
     butler, a 代答 topic, a 咨询通道)."""
     if not isinstance(topic, str) or not topic or "/" in topic or collab.is_channel(topic):
         return None
-    role = butler.traits(topic, chat).role
+    role = butler.traits_at(state, topic, chat).role
     if role == butler.ROLE_BUTLER:
         return collab.Participant(topic, collab.BUTLER)
     if role == butler.ROLE_LEAD:
@@ -213,7 +213,7 @@ def helper_refusal(topics, state, chat, integrator, helper_key, *, owner_named) 
     shown = (label(state, chat, who) if who is not None else topic_label(Path(state), helper_key)) or helper_key[:8]
     if not data:
         return NOT_FOUND.format(name=shown)
-    if data.get("chat_id") != chat and not butler.traits(helper_key, chat).coordinator:
+    if data.get("chat_id") != chat and not butler.traits_at(state, helper_key, chat).coordinator:
         return OTHER_CHAT.format(label=shown)
     if data.get("proxy"):
         return PROXY.format(label=shown)

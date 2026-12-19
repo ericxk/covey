@@ -8,10 +8,12 @@ what was queued before it runs on the binding it was queued with, as app/turns/j
 wants. With ``force`` (停止本轮并切换) the running turn and those queued behind it are stopped first (``stop_jobs``), and
 the switch waits for them outside every lock (FORCE_SWITCH_WAIT) before it is made here or at the turn's end.
 
-A pending switch is made at the end of any turn of its topic (app/turns/detached.py after_job) and, for a lead, at its
-project loop's next look (app/project/project_loop.py), whichever comes first; one that stood PENDING_SWITCH_TTL without
-being made is dropped and the owner told (``lapsed``). app/binding.py switch_topic does the switch itself and keeps every
-check it has (a worktree being made, an answer being sent, a result not delivered). A role whose Traits row
+A pending switch is made at the end of any turn of its topic (app/turns/detached.py after_job), when the last turn queued
+before it is taken back (app/clicks/task_controls.py) and, for a lead, at its project loop's next look
+(app/project/project_loop.py), whichever comes first; one that stood PENDING_SWITCH_TTL without being made is dropped and
+the owner told (``lapsed``). Choosing again what the topic runs with now takes back the switch that waits (``kept``).
+app/binding.py switch_topic does the switch itself and keeps every check it has (a worktree being made, an answer being
+sent, a result not delivered). A role whose Traits row
 ``requires_bridge_tools`` (a lead) is switched only to a Harness that takes the Bridge's tools (``runs_lead``).
 """
 from __future__ import annotations
@@ -39,6 +41,7 @@ CANNOT_LEAD = "负责人只能用能接 Bridge 工具的 Harness（和管家能�
 FORCE_SWITCH_WAIT = 3.0  # Seconds ``force`` waits outside locks for a stopping turn to settle synchronously.
 FORCE_SWITCH_POLL = 0.15  # Poll interval while waiting for the stopping turn to exit.
 RETUNE_MISSED = "配置刚刚变过或暂时读不到，没有改；请重新打开换配置再选"
+FORCE_MISSED = "已停下当前轮，但这次换配置没能生效（期间被撤下或换成了别的），配置没有变；请重新打开换配置再选"
 SWITCHABLE = (ROLE_TOPIC, ROLE_LEAD)  # The Traits roles whose switch_mode is "defer_or_force".
 
 
@@ -85,6 +88,33 @@ class SwitchPlan:
     effort: str
     work_mode: str = ""
     label: str = ""
+
+    @property
+    def binding(self) -> tuple:
+        """(harness, model, effort, work mode), as ``bound`` reads a topic's."""
+        return self.harness, self.model, self.effort, self.work_mode
+
+
+def bound(data, lead: bool = False) -> tuple:
+    """(harness, model, effort, work mode) the topic whose topic.json is ``data`` runs with; ``lead``: a project's lead, whose
+    work mode is none whatever an older record kept (core/butler.py Traits ``supports_work_mode``)."""
+    return (str(data.get("harness_id") or ""), str(data.get("model") or ""), str(data.get("effort") or ""),
+            "" if lead else str(data.get("work_mode") or ""))
+
+
+def kept(ctx, plan: SwitchPlan, lead: bool):
+    """None when ``plan`` is not what the topic of ``ctx`` runs with now (its topic.json, ``{}`` when it cannot be read);
+    else ("cancelled", None) when a switch waited (``pending_switch``), taken back by choosing what it has, and ValueError
+    UNCHANGED when nothing did. Also the topic.json read: ``(outcome or None, data)``."""
+    try:
+        now_on = load_topic(Path(ctx.state_dir), ctx.topic_id)
+    except (OSError, ValueError):
+        now_on = {}
+    if bound(now_on, lead) != plan.binding:
+        return None, now_on
+    if clear_pending_switch(ctx):
+        return ("cancelled", None), now_on
+    raise ValueError(UNCHANGED)
 
 
 def intent(plan: SwitchPlan, *, force: bool, op_id: str, chat: str, by: str) -> dict:
@@ -157,15 +187,20 @@ def stop_jobs(env, app, ctx, chat: str, op_id: str, by: str) -> None:
                                                     queued_only=queued_only)
 
 
-def force(env, app, ctx, chat: str, plan: SwitchPlan, op_id: str = "", by: str = "web") -> tuple:
+def force(env, app, ctx, chat: str, plan: SwitchPlan, op_id: str = "", by: str = "web", *, lead: bool = False) -> tuple:
     """Stop the running and queued turns of the topic of ``ctx`` and switch it to ``plan`` (停止本轮并切换). ``by``: "web"
-    for the page, "project" for the 专项卡's 换配置 card.
+    for the page, "project" for the 专项卡's 换配置 card; ``lead``: the topic is a project's lead.
 
-    Persists ``pending_switch`` first so nothing wakes the topic on its old binding while the old runner exits (a lead's
-    project loop holds), stops the turns outside locks, then waits briefly for them to exit. ``("switched", pair)`` when
-    made here, ``("applied", None)`` when the turn's own end made it first, ``("pending", None)`` when it is left to
-    ``consume_pending``."""
+    Nothing is stopped for what the topic runs with already (``kept``: a switch that waits is taken back). Else persists
+    ``pending_switch`` first so nothing wakes the topic on its old binding while the old runner exits (a lead's project loop
+    holds), stops the turns outside locks, then waits briefly for them to exit. ``("switched", pair)`` when made here,
+    ``("applied", None)`` when the turn's own end made it first, ``("pending", None)`` when it is left to ``consume_pending``,
+    ``("cancelled", None)``; ValueError UNCHANGED for no change, FORCE_MISSED when the turns settled with the switch gone
+    unmade (dropped or replaced meanwhile)."""
     state = Path(ctx.state_dir)
+    outcome, _ = kept(ctx, plan, lead)
+    if outcome is not None:
+        return outcome
     save_pending_switch(ctx, intent(plan, force=True, op_id=op_id, chat=chat, by=by))
     stop_jobs(env, app, ctx, chat, str(op_id or ""), by)
     deadline = time.monotonic() + FORCE_SWITCH_WAIT
@@ -179,8 +214,10 @@ def force(env, app, ctx, chat: str, plan: SwitchPlan, op_id: str = "", by: str =
             now_on = load_topic(state, ctx.topic_id)
         except (OSError, ValueError):
             now_on = {}
-        if pending_in(now_on) is None and (now_on.get("harness_id"), now_on.get("model")) == (plan.harness, plan.model):
-            return "applied", None  # The turn's own end (app/turns/detached.py after_job) made it first, and said so.
+        if pending_in(now_on) is None:
+            if bound(now_on, lead) == plan.binding:
+                return "applied", None  # The turn's own end (app/turns/detached.py after_job) made it first, and said so.
+            raise ValueError(FORCE_MISSED)
     return "pending", None
 
 
@@ -188,28 +225,30 @@ def defer(env, ctx, chat: str, plan: SwitchPlan, op_id: str = "", by: str = "web
     """The owner's switch of the busy topic of ``ctx`` without stopping it: a new model or budget of the Harness and work
     mode it is on is written into its topic.json for its next turn (no rebind; a lead's is its own from then on,
     core/model_config_scope.py ``mark``); a new Harness or work mode is the topic's ``pending_switch`` until nothing of it is
-    queued or running (``consume_pending``), made at once if that is so already. ``("model", None)``, ``("switched", pair)``
-    or ``("pending", None)``; ValueError UNCHANGED for no change."""
+    queued or running (``consume_pending``), made at once if that is so already. ``("model", None)``, ``("switched", pair)``,
+    ``("pending", None)`` or ``("cancelled", None)`` (``kept``); ValueError UNCHANGED for no change."""
     state = Path(ctx.state_dir)
 
+    def same_session(data) -> bool:
+        harness, _, _, mode = bound(data, lead)
+        return (harness, mode) == (plan.harness, plan.work_mode)
+
     def retune(data) -> bool:
-        if (data.get("harness_id"), str(data.get("work_mode") or "")) != (plan.harness, plan.work_mode):
+        if not same_session(data):
             return False
         data.update(model=plan.model, effort=plan.effort, model_settings_snapshot=True)
         if lead:
             model_config_scope.mark(data, by=by)
+            data.pop("work_mode", None)
         data.pop("failover_active", None)
         data.pop(worker_failover.FIELD, None)  # The owner's choice ends a move to the backup model, as a switch does.
         data.pop(PENDING_SWITCH, None)  # A newer choice: what was waiting is no longer asked for.
         return True
-    try:
-        now_on = load_topic(state, ctx.topic_id)
-    except (OSError, ValueError):
-        now_on = {}
-    same = (now_on.get("harness_id"), str(now_on.get("work_mode") or "")) == (plan.harness, plan.work_mode)
-    if same and (str(now_on.get("model") or ""), str(now_on.get("effort") or "")) == (plan.model, plan.effort):
-        raise ValueError(UNCHANGED)
-    if same:  # A new work mode starts a new session as a switch does (app/binding.py switch_topic): it waits for the turn too.
+    outcome, now_on = kept(ctx, plan, lead)
+    if outcome is not None:
+        return outcome
+    # A new work mode starts a new session as a switch does (app/binding.py switch_topic): it waits for the turn too.
+    if same_session(now_on):
         if not rewrite(topic_file(state, ctx.topic_id), retune):  # Unreadable now, or moved to another Harness meanwhile.
             raise ValueError(RETUNE_MISSED)
         env.runtime.log(f"busy topic retuned for its next turn topic={ctx.topic_id[:12]} model={plan.model or '-'}")
@@ -222,6 +261,8 @@ def defer(env, ctx, chat: str, plan: SwitchPlan, op_id: str = "", by: str = "web
 def busy_words(outcome: str, label: str, force: bool, *, lead: bool) -> str:
     """What the owner is told of a switch of a busy topic not made by this call (``defer``, ``force``'s outcome other than
     "switched"); ``lead``: the topic is a project's lead."""
+    if outcome == "cancelled":
+        return f"已取消之前安排的换配置，{'负责人' if lead else '话题'}继续用现在的配置"
     if lead:
         if outcome == "model":
             return f"负责人下一轮起改用 {label}，这一轮照旧做完"
@@ -303,6 +344,21 @@ def consume_pending(env, state_dir, topic_id: str, chat: str = "", *, notify: bo
         except Exception as exc:  # noqa: BLE001 - switch already applied
             env.runtime.log(f"pending switch notice failed: {type(exc).__name__}")
     return switched
+
+
+def after_turn(env, state_dir, topic_id: str, chat: str) -> bool:
+    """At the end of a turn of ``topic_id`` (app/turns/detached.py after_job): its ``pending_switch`` made once nothing of it
+    is queued or running, or dropped and the owner told (``lapsed``) once it stood PENDING_SWITCH_TTL: an ordinary topic has
+    no other look than its turns' ends (a lead's project loop looks too). Whether one stood, in time, as the turn ended: no
+    backup moves the topic over the switch the owner asked for."""
+    try:
+        held = load_topic(Path(state_dir), topic_id) if topic_id else {}
+    except (OSError, ValueError):
+        held = {}
+    waiting = pending_in(held) is not None
+    if isinstance(held.get(PENDING_SWITCH), dict):  # One past its time too: ``consume_pending`` drops it and says so.
+        consume_pending(env, state_dir, topic_id, chat)
+    return waiting
 
 
 def lapsed(env, state, topic_id: str, chat: str, row: dict) -> None:

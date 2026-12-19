@@ -24,6 +24,24 @@
 
 `BUTLER_OFF` 的会话字段取话题的值。
 
+`role` 之后的字段是各角色在网页和配置上能做什么，后端的判断和网页条目的 `caps`（`app/web/web_collect.py`）读同一行。管家的并行支线、负责人、咨询通道各有一行（`BUTLER_TRACK`、`LEAD`、`CHANNEL`），找目标统一走 `app/target_resolver.py` 的 `resolve`：
+
+| 字段 | 管家 | 支线 | 负责人 | 话题 | 咨询通道 | 读者 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `switch_mode` | `global_sync`：改设置 | `none`：随管家 | `defer_or_force` | `defer_or_force` | `none` | `app/web/web_ops.py` 的 `switch`、`app/binding_switch.py` |
+| `config_layer` | `global` | `global` | `project_override` | `topic` | `none` | `core/model_config_scope.py` |
+| `failover_scope` | `scheduler` | `scheduler` | `scheduler_or_topic`：跟随设置时备用调度，单独换过时备用池 | `topic` | `none` | `app/turns/scheduler_failover.py`、`core/worker_failover.py` |
+| `requires_bridge_tools` | 是 | 是 | 是 | 否 | 否 | 换配置能选的模型、备用池挑的备用模型 |
+| `supports_work_mode` | 否 | 否 | 否 | 是 | 否 | 换配置卡、网页换配置 |
+| `bridge_compaction` | 是 | 否 | 否 | 否 | 否 | `compact_butler`、`idle_compaction` |
+| `allow_question_aside`、`question_blocks_input` | 否 | 否 | 否 | 是 | 否 | 问题的“不处理”、排队 |
+| `pinnable`、`movable` | 否 | 否 | 否 | 是 | 否 | 网页置顶、移进专项 |
+| `renamable`、`autonomy_target` | `none` | `none` | `project` | `topic` | `none` | 网页改名、托管 |
+| `writes_checkpoint`、`allow_plugin_steer` | 否 | 否 | 否 | 是 | 否 | `app/turns/runs.py`、`plugin_topic_steer` |
+| `can_collab` | 是 | 否 | 是 | 是 | 否 | 协作 |
+
+管家关着时（`BUTLER_OFF`、`BUTLER_TRACK_OFF`、`LEAD_OFF`）没有备用、不参与协作，管家和支线也没有配置可换；负责人自己的换配置照旧。开关关着时，`traits` 把历史支线和负责人读成普通话题，网页和管家工具里不许对它们做的操作（置顶、改名、不处理、跨话题目标、回答负责人的问题）改用 `kept_role` 按记录认角色，照旧拦住或找到它们。
+
 ## 路由的细节
 
 - **补充**：有任务没结束时，新消息用 `deliver_steer` 并进最新一轮，不发回执卡（开了[同时做几件事](butler.md#同时做几件事)时，并进哪件在做的事由分流定）。可能已送达的不重发（规则 6），在用户消息下说一句；卡上已列出的不再各说（`TurnDelivery.listed`）。
