@@ -226,7 +226,7 @@ class ProjectTalk:
         if not event_id:
             event_id = f"{event.get('message_id') or 'click'}-{uuid.uuid4().hex[:12]}"
         record = projects.read_record(ctx.state_dir, pid) if pid else None
-        if not record or not chat or record.get("chat_id") != chat:
+        if not projects.is_managed(record) or not chat or record.get("chat_id") != chat:  # A group has no lead to talk to.
             if chat and event_id:
                 after_ack(lambda: self.messenger.send_message(
                     ctx.profile, chat, "这个专项已经不在了。", self.voice.key("project-talk-missing", event_id),

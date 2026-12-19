@@ -791,10 +791,11 @@ def note_docs_block(state_dir, topic_id: str) -> str:
     """每轮动态块's line naming the Feishu docs bound as the topic's 笔记 and its project's 专项总记 (core/notes.py
     ``note_meta``, kept by the files' stamps), with how to read them when the owner brings them up; '' when neither is
     bound. At the tail, never in the rules: binding or unbinding one changes this line, the cached rules prefix stays.
-    A lead topic names its own project's; a cancelled project's members are ordinary topics again, its 专项总记 unnamed."""
+    A lead topic names its own project's; a cancelled project's members are ordinary topics again, its 专项总记 unnamed, and
+    so are a group's (it has none: core/projects.py managed_place)."""
     if not topic_id:
         return ""
-    found = projects.topic_project(state_dir, topic_id) if projects.enabled() else None
+    found = projects.managed_place(state_dir, topic_id)
     record = projects.read_record(state_dir, found.id, readonly=True) if found is not None else {}
     named = [("当前对话的笔记", notes.note_meta(state_dir, "topic", topic_id))]
     if record and projects.state_of(record) != projects.CANCELLED:

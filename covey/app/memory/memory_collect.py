@@ -106,7 +106,7 @@ def place(state_dir, topic_id, scope) -> tuple[str, str, str]:
     """(scope, owner key, its words) a line of the topic ``topic_id`` suggested for ``scope`` (``SCOPES``) is written in:
     ``topic`` the topic's own, ``project`` the topic's project when it has one; a project lead's topic has no line of its own
     (the project's), and ``global`` or no suggestion is the narrowest place there is, the project, else the topic."""
-    found = projects.topic_project(state_dir, topic_id) if projects.memory_enabled() else None
+    found = projects.managed_place(state_dir, topic_id) if projects.memory_enabled() else None  # A group's topic: its own.
     if found is not None and (scope != "topic" or found.role == projects.LEAD):
         return "project", found.id, PROJECT_WORDS
     return "topic", topic_id, TOPIC_WORDS
@@ -436,7 +436,7 @@ def _forget(state, topic_id, entry_id, scope="", ref="") -> None:
     if scope in PRINCIPLE_WORDS:
         principles.delete(state, entry_id)
         return
-    found = projects.topic_project(state, topic_id) if projects.memory_enabled() else None
+    found = projects.managed_place(state, topic_id) if projects.memory_enabled() else None
     if found is not None:
         project_memory.delete(state, found.id, entry_id)
     topic_memory.delete(state, topic_id, entry_id)

@@ -470,7 +470,8 @@ def sweep(env, now=None, going=None) -> None:
                 escalate(env, record, "问题分流已关闭", by="switch")
             elif answering:
                 escalate(env, record, "负责人的回答没有送到", by="error")
-            elif projects.read_record(state, found.get("project") or "").get("state") != projects.ACTIVE:
+            elif not projects.is_managed(held := projects.read_record(state, found.get("project") or "")) or (
+                    held.get("state") != projects.ACTIVE):  # A project turned into a group: no lead to hold it.
                 escalate(env, record, "专项现在没有在做", by="project")
             elif triage.expired(record, now):
                 escalate(env, record, "1 分钟没人处理", by="timeout")

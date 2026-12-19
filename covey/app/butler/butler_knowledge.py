@@ -176,7 +176,7 @@ def _project_of(state_dir, name):
     name = knowledge.clean_text(name)
     if not name:
         return ""
-    if projects.valid_id(name) and projects.read_record(state_dir, name):
+    if projects.valid_id(name) and projects.is_managed(projects.read_record(state_dir, name)):  # A group has no memory.
         return name
     return next((row["id"] for row in projects.records(state_dir) if str(row.get("name") or "") == name), "")
 

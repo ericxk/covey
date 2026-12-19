@@ -931,8 +931,8 @@ def _place(state_dir, op, n) -> tuple[str, str]:
     if scope not in memstore.SCOPES:
         raise ValueError(f"第 {n} 处没选记在哪个范围，这一批都没存")
     owner = _owner_of(op, scope)
-    if scope == "project" and (not projects.valid_id(owner) or not projects.read_record(state_dir, owner)):
-        raise ValueError(f"第 {n} 处要记进的专项不在了，这一批都没存")
+    if scope == "project" and (not projects.valid_id(owner) or not projects.is_managed(projects.read_record(state_dir, owner))):
+        raise ValueError(f"第 {n} 处要记进的专项不在了（或已降为普通分组，分组没有专项记忆），这一批都没存")
     if scope == "topic" and not memstore._ID.match(owner):
         raise ValueError(f"第 {n} 处的话题不对，这一批都没存")
     return scope, owner

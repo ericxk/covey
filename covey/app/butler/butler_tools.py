@@ -645,6 +645,7 @@ LEAD_OTHER_TOPIC = ("{label} 是专项「{name}」的话题：负责人只读本
 LEAD_UNLINKED = ("专项「{name}」的负责人轮次和本专项的转交没有关联：负责人只读本专项转过去的那几轮；"
                  "要那边的情况，用 project_peer_send 问它的负责人")
 LEAD_OWN = "这是本专项自己的负责人话题：本专项的情况看每轮带的“专项状态”，细节读它的子话题"
+LEAD_FORMER = "「{name}」已降为普通分组，这是它原来的负责人话题：不归别的专项读；分组里的话题照常能读"
 
 
 def lead_view(env, chat, project, topic_id, records, *, from_lead=False) -> tuple[list, set | None]:
@@ -656,6 +657,9 @@ def lead_view(env, chat, project, topic_id, records, *, from_lead=False) -> tupl
     project records do, as ``hidden_topics`` reads them, so a topic.json that cannot be read never opens a lead's or
     another project's turns."""
     found = projects.topic_project(env.state_dir, topic_id)
+    if (found is not None and found.role == projects.MEMBER and not from_lead
+            and projects.is_group(projects.read_record(env.state_dir, found.id, readonly=True))):
+        return records, None  # A group's topic is an ordinary one (``hidden_topics`` leaves it in).
     if found is None:
         for record in projects.records(env.state_dir, chat, readonly=True):
             pid = str(record.get("id") or "")
@@ -672,9 +676,12 @@ def lead_view(env, chat, project, topic_id, records, *, from_lead=False) -> tupl
         return records, None
     if owner == project:
         raise ValueError(LEAD_OWN)
-    name = (projects.read_record(env.state_dir, owner, readonly=True).get("name") if owner else "") or owner or "别的专项"
+    kept = projects.read_record(env.state_dir, owner, readonly=True) if owner else {}
+    name = kept.get("name") or owner or "别的专项"
     if role == projects.MEMBER:
         raise ValueError(LEAD_OTHER_TOPIC.format(label=label(env, topic_id), name=name))
+    if projects.is_group(kept):
+        raise ValueError(LEAD_FORMER.format(name=name))  # No lead to ask with project_peer_send.
     slot = butler_asks.linked_lead_turns(env.state_dir, project, chat).get(topic_id) or {}
     keys = slot.get("job_keys")
     if not keys:

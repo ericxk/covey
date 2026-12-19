@@ -213,8 +213,7 @@ def read_only_view(ctx, chat, helper, role, *, log=lambda _: None) -> str:
             from covey.app.project import project_lead
             from covey.core import projects
 
-            found = projects.topic_project(state, helper)
-            record = projects.read_record(state, found.id) if found is not None else {}
+            record = projects.lead_record(state, helper, chat or None)  # None for a lead that leads no project now.
             if not record:
                 return ""
             text = project_lead.read_only_pack(state, record)

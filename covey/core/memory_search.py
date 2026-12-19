@@ -206,8 +206,9 @@ def build(entries, *, topic_projects=None, usage=None, stamp=()) -> Index:
 
 
 def _topic_projects(state_dir) -> dict:
+    """{topic id: project id} of the projects with a lead (``records``: no group's) and their leads, {} with 专项 off."""
     found = {}
-    for record in projects.records(state_dir):
+    for record in projects.records(state_dir) if projects.enabled() else ():
         pid = record.get("id")
         if not projects.valid_id(pid):
             continue
@@ -459,7 +460,7 @@ def _topic_project(state_dir, topic_id) -> str:
     if not topic_id:
         return ""
     try:
-        found = projects.topic_project(state_dir, topic_id)
+        found = projects.managed_place(state_dir, topic_id)  # A group's topic searches as an ordinary one.
     except (OSError, ValueError):
         return ""
     return found.id if found is not None else ""

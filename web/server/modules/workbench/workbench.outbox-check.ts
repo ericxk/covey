@@ -399,9 +399,10 @@ export function groupUpgradeShape(payload: Record<string, unknown>, topicKey: st
     return `group_upgrade 的 goal 要是最多 ${PROJECT_GOAL_MAX} 字的文字`;
   }
   if (payload.wake !== undefined && typeof payload.wake !== 'boolean') return 'group_upgrade 的 wake 要是 true 或 false';
-  if (payload.lead === undefined) return null;
+  if (payload.lead === undefined || payload.lead === null) return null;
   const lead: Record<string, unknown> = obj(payload.lead);
-  if (typeof lead.harness !== 'string' || !lead.harness || Array.from(lead.harness).length > 64) return 'group_upgrade 的 lead 要带 harness';
+  const harness: string = typeof lead.harness === 'string' ? lead.harness.trim() : '';
+  if (!harness || Array.from(harness).length > 64) return 'group_upgrade 的 lead 要带 harness';
   const leadExtra = Object.keys(lead).filter((k: string) => !['harness', 'model', 'effort'].includes(k));
   if (leadExtra.length) return `group_upgrade 的 lead 不认识 ${leadExtra[0]}`;
   for (const k of ['model', 'effort'] as const) {

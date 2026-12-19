@@ -114,7 +114,9 @@ def kept(ctx, plan: SwitchPlan, lead: bool):
     if bound(now_on, lead) != plan.binding:
         return None, now_on
     live = pending_in(now_on) is not None
-    if clear_pending_switch(ctx) and live:
+    row = now_on.get(PENDING_SWITCH)
+    # Only the one read here: a choice asked since (a newer ``at``) is not taken back by this one's answer.
+    if clear_pending_switch(ctx, row.get("at") if isinstance(row, dict) else None) and live:
         return ("cancelled", None), now_on
     raise ValueError(UNCHANGED)
 

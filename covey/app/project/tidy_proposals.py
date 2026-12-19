@@ -100,7 +100,10 @@ class ProposalCards:
         MIN_CREATE are; its row on the 整理专项 card is redrawn. 1 when it changed."""
         state, kind, pid = Path(ctx.state_dir), record.get("kind"), str(record.get("project") or "")
         ids = list(record.get("projects") or ()) if kind == proposals.MERGE else [pid]
-        ended = [other for other in ids if projects.read_record(state, other).get("state") not in (projects.ACTIVE, projects.PAUSED)]
+        # One turned into a group since is as one ended: no proposal of a project is about a group.
+        ended = [other for other in ids
+                 if (found := projects.read_record(state, other)).get("state") not in (projects.ACTIVE, projects.PAUSED)
+                 or not projects.is_managed(found)]
         if ended:
             return int(self.retire(ctx, record, f"专项「{facts.project_name(state, ended[0])}」已经结束或并走了，这条不再提。"))
         if kind not in (proposals.SPLIT, proposals.LEAVE):

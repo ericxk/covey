@@ -277,7 +277,7 @@ class WordingTest(unittest.TestCase):
                 mock.patch.object(revisits.records, "enabled", return_value=False):
             self.assertEqual(Runs.waits_of(ctx, job), "")
         with mock.patch.object(revisits, "ordinary", return_value=False), \
-                mock.patch("covey.core.projects.topic_project", return_value=SimpleNamespace(id="p1")), \
+                mock.patch("covey.core.projects.managed_place", return_value=SimpleNamespace(id="p1")), \
                 mock.patch("covey.app.turns.runs.is_butler_topic", return_value=False):
             self.assertEqual(Runs.waits_of(ctx, job), prompts.WAIT_LEAD)
         self.assertEqual(Runs.waits_of(ctx, None), "")

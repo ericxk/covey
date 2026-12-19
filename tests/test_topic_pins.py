@@ -387,15 +387,16 @@ class TopicMoveAndProjectRenameTest(WebCase):
         self.runtime.access.is_owner = lambda open_id: False
         self.assertEqual(self.send_op("project_rename", 15, project_key=self.p1["id"], payload={"title": "别人改"})[0], "failed")
 
-    def test_page_ops_exposes_v66_ops_only_when_projects_enabled(self):
+    def test_page_ops_keeps_v66_ops_with_projects_off_for_groups(self):
+        """A group (v111) is renamed, given an avatar and has topics moved in and out with 专项 off too: the ops stay; what
+        needs a lead (托管, opening one, turning a project into a group) goes with the switch."""
         from covey.app.web.web_settings import page_ops
-        self.assertIn("topic_move", page_ops(self.state))
-        self.assertIn("project_rename", page_ops(self.state))
-        self.assertIn("project_avatar", page_ops(self.state))
-        with mock.patch.dict("os.environ", {"COVEY_PROJECTS": "0"}):
-            self.assertNotIn("topic_move", page_ops(self.state))
-            self.assertNotIn("project_rename", page_ops(self.state))
-            self.assertNotIn("project_avatar", page_ops(self.state))
+        for env in ("1", "0"):
+            with self.subTest(env), mock.patch.dict("os.environ", {"COVEY_PROJECTS": env}):
+                ops = page_ops(self.state)
+                self.assertTrue({"topic_move", "project_rename", "project_avatar", "group_create"} <= set(ops))
+                led = {"project_autonomy", "group_upgrade", "group_downgrade"}
+                self.assertEqual(led & set(ops), led if env == "1" else set())
 
     def test_project_avatar_change_and_active_collision_avoidance(self):
         from covey.core import avatars, projects

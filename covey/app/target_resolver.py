@@ -83,6 +83,9 @@ def resolve(topics, state_dir, chat, key, *, roles=PAGE_ROLES, retired=LIVE, car
     row = butler.traits_at(state, key, chat)
     if row.role not in roles:
         return None
+    kept = projects.topic_project(state, key) if row.role == butler.ROLE_TOPIC else None
+    if kept is not None and kept.role == projects.LEAD and projects.lead_topic_id(chat, kept.id) == key:
+        return None  # A lead that leads no project now (专项 off, or its project turned into a group): no one's to reach.
     try:
         data = load_topic(state, key)
     except (OSError, ValueError):
@@ -103,6 +106,10 @@ def resolve(topics, state_dir, chat, key, *, roles=PAGE_ROLES, retired=LIVE, car
             return Target(app, ctx, data, row, {}) if ctx.topic_id == key else None
         # No root message (the butler's and its tracks'), or one no alias names now: by its topic.json, named by its key.
         # A message no topic knows would start a topic of its own (core/topics.py ``_place``).
+        if "workdir" in data and not (isinstance(data["workdir"], str) and data["workdir"]):
+            # None or "" would be a path of its own (``Path("None")``, the current directory); one not written is a KeyError.
+            topics.runtime.log(f"topic={key[-8:]} has no usable context: workdir {type(data['workdir']).__name__}")
+            return None
         try:
             ctx = host.submission.rootless_context(host.harness.context, {**data, "topic_id": key})
         except (KeyError, ValueError) as exc:  # A topic.json without its workdir or workspace: no context to give.

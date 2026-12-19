@@ -891,9 +891,13 @@ class Ops(GroupOps):
         if mode == "global_sync":  # The butler's own: the shared setting.
             return web_switch.switch_butler(self.env, row.get("op_id"), chat, payload)
         # A track of the butler's (the butler's own switches for it, one kept from when tracks were on too: ``kept_role``),
-        # the butler off, a 咨询通道.
-        if mode == "none" or kept_role(state, topic, chat) == ROLE_TRACK:
+        # the butler off, a 咨询通道; a lead kept from when its project was one (专项 off now, or the project turned into a
+        # group, core/projects.py is_lead_topic): what it runs with is no one's to choose until it is a lead again.
+        kept = kept_role(state, topic, chat)
+        if mode == "none" or kept == ROLE_TRACK:
             raise ValueError("这个对话没有自己的配置可换")
+        if kept == ROLE_LEAD and not projects.is_lead_topic(state, topic, chat):
+            raise ValueError("这个负责人现在没在带专项（专项功能关着，或专项已降为普通分组），没有配置可换")
         return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
     def lead_app(self, state, record):
@@ -1462,6 +1466,8 @@ class Ops(GroupOps):
             raise ValueError("这个话题不认识，或不在你的私聊里")
         if is_butler_root(topic, chat):
             raise ValueError("大厅管家话题不能移动归属")
+        if kept_role(state, topic, chat) == ROLE_TRACK:
+            raise ValueError("管家的并行支线不能移动归属")
         found = projects.topic_project(state, topic)
         if (found is not None and found.role == projects.LEAD) or any(
             r.get("lead_topic_id") == topic for r in projects.records(state, chat)
@@ -1477,8 +1483,6 @@ class Ops(GroupOps):
         app/project/project_members.py move_topic)."""
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能调整话题归属")
-        if not projects.enabled():
-            raise ValueError("专项功能未开启，无法调整话题归属")
         topic = str(row.get("topic_key") or "")
         owner_chat = self.runtime.access.owner_space()
         self.movable_topic(state, chat, topic)
@@ -1489,11 +1493,16 @@ class Ops(GroupOps):
             target_rec = projects.read_record(state, raw_target)
             if not target_rec or target_rec.get("chat_id") != owner_chat:
                 raise ValueError("目标专项不认识，或不在你的私聊里")
+            if not projects.enabled() and not projects.is_group(target_rec):
+                raise ValueError("专项功能未开启，话题只能放进普通分组")
             if projects.state_of(target_rec) not in (projects.ACTIVE, projects.PAUSED):
                 raise ValueError("目标专项已经结束，不能再归入话题")
             target_pid = raw_target
         else:
             raise ValueError("目标专项编号格式不对")
+        if not projects.enabled() and not (projects.is_group(projects.topic_container(state, topic))
+                                           or projects.topic_project(state, topic) is None):
+            raise ValueError("专项功能未开启，带负责人的专项里的话题不能移动")
         before = project_members.scope_words(state, topic)
         changed, old_pid, new_pid = project_members.move_topic(state, topic, target_pid, by="owner", log=self.runtime.log)
         if not changed:
@@ -1554,9 +1563,7 @@ class Ops(GroupOps):
     def project_autonomy(self, state, chat, row, payload) -> str:
         """专项的托管设置 (v102): ``mode`` as ``topic_autonomy``'s, for the project's topics that have none of their own; written
         without moving the project (core/projects.py update without ``stamp``)."""
-        if not projects.enabled():
-            raise ValueError("专项功能未开启，无法改专项的托管设置")
-        record = self.owned_project(state, chat, row, "改专项的托管设置")
+        record = self.managed_project(state, chat, row, "改专项的托管设置")
         if projects.state_of(record) == projects.CANCELLED:
             raise ValueError("已取消的专项不能改托管设置")
         mode = autonomy_scope.parse_mode(payload.get("mode"), payload.get("confirm"))
@@ -1580,9 +1587,9 @@ class Ops(GroupOps):
 
     def project_rename(self, state, chat, row, payload) -> str:
         """Rename a project from the page (v66, core/projects.py set_name): writes name_by='owner' and preserves updated_at."""
-        if not projects.enabled():
-            raise ValueError("专项功能未开启，无法给专项改名")
         record = self.owned_project(state, chat, row, "给专项改名")
+        if not projects.enabled() and not projects.is_group(record):
+            raise ValueError("专项功能未开启，无法给专项改名")
         if projects.state_of(record) == projects.CANCELLED:
             raise ValueError("已取消的专项不能改名")
         title = payload.get("title")
@@ -1599,9 +1606,9 @@ class Ops(GroupOps):
 
     def project_avatar(self, state, chat, row, payload) -> str:
         """Change a project lead's avatar from the page (v66, core/avatars.py set_lead_name): shared with Feishu cards."""
-        if not projects.enabled():
-            raise ValueError("专项功能未开启，无法更换专项头像")
         record = self.owned_project(state, chat, row, "换专项头像")
+        if not projects.enabled() and not projects.is_group(record):
+            raise ValueError("专项功能未开启，无法更换专项头像")
         if projects.state_of(record) == projects.CANCELLED:
             raise ValueError("已取消的专项不能更换头像")
         avatar = payload.get("avatar")
@@ -1620,7 +1627,7 @@ class Ops(GroupOps):
     def forget(self, state, chat, row, payload) -> str:
         """One entry of a project's memory voided, as 删 on the project card does it (core/project_memory.py delete: a tombstone the lead's
         pack keeps for 30 days, so it is not noted again)."""
-        record = self.owned_project(state, chat, row, "作废专项记忆")
+        record = self.managed_project(state, chat, row, "作废专项记忆")
         pid, entry = str(record["id"]), str(payload.get("entry_id") or "")
         found = next((each for each in project_memory.live(state, record) if each["id"] == entry), None)
         ref = f"project:{pid}:{entry}"
@@ -2195,6 +2202,8 @@ class Ops(GroupOps):
         record = projects.read_record(state, pid)
         if not record or record.get("chat_id") != chat:
             raise ValueError("这个专项不认识，或不在你的私聊里")
+        if not projects.is_managed(record):
+            raise ValueError("普通分组没有专项总记")
         ended = projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED)
         if writes and ended:
             raise ValueError(ENDED_NOTE)
@@ -2844,8 +2853,11 @@ class Ops(GroupOps):
         return record
 
     def managed_project(self, state, chat, row, what) -> dict:
-        """``owned_project`` of a project with a lead (core/projects.py is_managed): a group has no 停止, 收尾 or 重开 of a
-        project (it is dissolved, or given a lead, app/web/web_group_ops.py)."""
+        """``owned_project`` of a project with a lead (core/projects.py is_managed) while 专项 is on: a group has no 停止, 收尾,
+        重开, 托管 or memory of a project (it is dissolved, or given a lead, app/web/web_group_ops.py), and with 专项 off no
+        project is worked on from the page."""
+        if not projects.enabled():
+            raise ValueError("专项功能未开启，不能" + what)
         record = self.owned_project(state, chat, row, what)
         if not projects.is_managed(record):
             raise ValueError("这是普通分组，没有负责人，不能" + what)

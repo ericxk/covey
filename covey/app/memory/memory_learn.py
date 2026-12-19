@@ -144,7 +144,7 @@ def reason_to_skip(runtime, ctx, job, record, checkpoint) -> str:
 def is_lead(state_dir, topic_id) -> bool:
     """Whether the topic is a project's lead's: it has no line of its own (app/memory/memory_collect.py place), so what is read of
     his words there is the project's."""
-    found = projects.topic_project(state_dir, topic_id)
+    found = projects.managed_place(state_dir, topic_id)
     return found is not None and found.role == projects.LEAD
 
 
@@ -288,7 +288,7 @@ def payload(ctx, record, said) -> dict:
 def _project_name(state_dir, topic_id) -> str:
     """The name of the project the topic belongs to (its lead's or a member), '' for none or with the project memory off."""
     try:
-        found = projects.topic_project(state_dir, topic_id) if projects.memory_enabled() else None
+        found = projects.managed_place(state_dir, topic_id) if projects.memory_enabled() else None
         record = projects.read_record(state_dir, found.id) if found is not None else None
     except (OSError, ValueError):
         return ""

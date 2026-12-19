@@ -60,7 +60,8 @@ def _harness_of(state, topic) -> str:
 
 def participant(state, chat, topic) -> collab.Participant | None:
     """``topic`` of ``chat`` as a participant, None when it is none (no topic.json, another chat's, a track of the
-    butler, a 代答 topic, a 咨询通道)."""
+    butler, a 代答 topic, a 咨询通道, a lead that leads no project now: the one a group had as a project, one kept from when
+    专项 was on). A topic of a group is an ordinary one of no project (core/projects.py managed_place)."""
     if not isinstance(topic, str) or not topic or "/" in topic or collab.is_channel(topic):
         return None
     role = butler.traits_at(state, topic, chat).role
@@ -69,12 +70,12 @@ def participant(state, chat, topic) -> collab.Participant | None:
     if role == butler.ROLE_LEAD:
         found = projects.topic_project(state, topic)
         return collab.Participant(topic, collab.LEAD, found.id if found else "")
-    if role == butler.ROLE_TRACK:
-        return None  # A track of the butler: the butler is slot 0's.
+    if role == butler.ROLE_TRACK or butler.kept_role(state, topic, chat) == butler.ROLE_LEAD:
+        return None  # A track of the butler (the butler is slot 0's), or a lead that leads none now.
     data = read_object(topic_file(Path(state), topic))
     if not data or data.get("chat_id") != chat or data.get("proxy"):
         return None
-    found = projects.topic_project(state, topic)
+    found = projects.managed_place(state, topic)
     return collab.Participant(topic, collab.TOPIC, found.id if found is not None and found.role == projects.MEMBER else "")
 
 

@@ -9,12 +9,14 @@ made, turned into a project with a lead and back, and dissolved, and the sidebar
   lead, the card and, only with a goal or ``wake``, the start receipt that wakes the lead (app/project/projects.py
   GROUP_UPGRADE_STEPS): without them the lead waits for the owner's first words and nothing runs. A group that was a
   project takes up its lead again (``former_lead_topic_id``).
-- ``group_downgrade`` (降为分组): the lead's queued and running tasks stop, its questions to the owner are put away
-  (app/project/project_end.py), and the record becomes a group in the same place: its topics stay, their tasks go on, and
-  they are ordinary topics again in Feishu at once (core/projects.py ``is_managed``). The lead's talk is kept
-  (``former_lead_topic_id``), and the 7 days of ``undo`` say until when the page offers 撤销 (``group_upgrade`` again).
+- ``group_downgrade`` (降为分组): the record becomes a group in the same place, then the lead's queued and running tasks
+  stop, its questions to the owner are put away (app/project/project_end.py), the receipts it had not read are settled
+  (none wakes it when it is opened again) and its pause card, when one waits, is closed: its topics stay, their tasks go
+  on, and they are ordinary topics again in Feishu at once (core/projects.py ``is_managed``). The lead's talk is kept
+  (``former_lead_topic_id``): ``group_upgrade`` takes it up again, whenever that is.
 - ``group_dissolve``: a group alone (a project with a lead is turned into a group first, or finished): every topic of it an
-  ordinary one again, none deleted, and the record cancelled as dissolved.
+  ordinary one again, none deleted, and the record cancelled as dissolved; one that could not be let go now leaves the group
+  as it is, to dissolve again.
 - ``sidebar_prefs``: one change of the sidebar's preferences, by what the owner meant (core/sidebar_store.py OPS).
 
 Every one is the owner's own (app/access.py is_owner). ``GroupOps`` is mixed into app/web/web_ops.py Ops, whose ``runtime``,
@@ -25,7 +27,7 @@ import hashlib
 import time
 
 from covey.app import binding_switch
-from covey.app.project import lead_harness, project_clicks, project_end, project_loop, project_members
+from covey.app.project import lead_harness, project_clicks, project_end, project_lead, project_loop, project_members
 from covey.core import avatars, projects, sidebar_store
 from covey.core.text import cut
 
@@ -84,6 +86,8 @@ class GroupOps:
         record, wrote = projects.create(state, made)
         if not wrote and not projects.is_group(record):
             raise ValueError("这个编号已经是别的专项")
+        if projects.state_of(record) != projects.ACTIVE:  # This op again, after the group it made was dissolved.
+            raise ValueError(f"分组「{cut(record.get('name'), 30)}」已经解散了")
         if avatar:
             avatars.set_lead_name(state, chat, pid, avatar)
         moved, left, refused = self.file_topics(state, chat, pid, list(dict.fromkeys(keys)))
@@ -114,6 +118,8 @@ class GroupOps:
         if not isinstance(wake, bool) or (lead is not None and not isinstance(lead, dict)):
             raise ValueError("开启负责人的参数不对")
         choice = lead_harness.wanted_of(lead)
+        if lead is not None and not choice:  # As the page's server checks it: a lead given names its Harness.
+            raise ValueError("开启负责人时选的 Harness 是空的")
         apps = self.env.topics.apps
         why = (lead_harness.refusal(apps, choice["harness"]) if choice
                else "" if any(binding_switch.runs_lead(app) for app in apps.values())
@@ -135,12 +141,17 @@ class GroupOps:
                         origin={**origin, "kind": "group", "lead": choice or None, "wake": bool(goal or wake)})
             if goal:
                 data["goal"] = goal
-            if card.get("closed"):  # The line the card of the project it was became: the lead's card is a new one.
-                data["card"] = {"card_id": "", "message_id": "", "sequence": 0}
-            data.pop("undo", None)
-        projects.update(state, pid, change)
+            if card.get("closed"):  # The line the card of the project it was became: the lead's card is a new one, sent
+                # under a key of its own (app/project/project_cards.py created: the key holds the generation).
+                data["card"] = {"card_id": "", "message_id": "", "sequence": 0,
+                                "generation": int(card.get("generation") or 0) + 1}
+        turned = projects.update(state, pid, change)
         ready = self.env.projects.advance(pid)  # The lead, the card, the receipt; a step left undone goes on (Projects.resume).
-        self._note_projects(str(row.get("op_id") or ""), pid)
+        op_id = str(row.get("op_id") or "")
+        self._note_projects(op_id, pid)
+        members = [topic for topic in turned.get("threads") or () if isinstance(topic, str)]
+        self.touch_topics(op_id, [lead_id, *members])  # The lead is the page's again, its topics a project's members.
+        self.look_again(state, members)  # They follow the project's 托管 now.
         waits = "负责人在准备" if not ready else "负责人开始梳理" if goal or wake else "负责人已就绪，等你发第一句话"
         return f"分组「{name}」已开启负责人：{waits}"
 
@@ -163,20 +174,29 @@ class GroupOps:
         def change(data):
             if not projects.is_managed(data) or data.get("state") not in (projects.ACTIVE, projects.PAUSED):
                 raise ValueError(f"专项「{name}」刚刚变了，没有降：刷新后再看")
-            was = {"state": str(data.get("state") or ""), "state_reason": str(data.get("state_reason") or "")}
             data.update(mode=projects.MODE_GROUP, former_lead_topic_id=data["lead_topic_id"], lead_topic_id="",
-                        state=projects.ACTIVE, state_reason="", downgraded_at=now,
-                        undo={"at": now, "until": round(now + project_end.UNDO_DAYS * 86400, 3), "was": was})
-            data.pop("pause_ask", None)
+                        state=projects.ACTIVE, state_reason="", downgraded_at=now)
+            ask = data.get("pause_ask")
+            sent = ask.get("card") if isinstance(ask, dict) and isinstance(ask.get("card"), dict) else {}
+            if not sent.get("message_id") or sent.get("closed"):  # One sent and open stays: app/project/project_cards.py
+                data.pop("pause_ask", None)  # ``ask`` writes it as one line (the pause no longer stands), a group's too.
         turned = projects.update(state, pid, change)
         stopped = 0
         if app is not None:
             stopped = project_clicks.stop_tasks(app.controls, ctx, [lead], chat, f"group-downgrade-{pid}",
                                                 by="project")
         project_end.put_away(state, turned, topics=self.env.topics, app=app, ctx=ctx, log=self.runtime.log)
-        self._note_projects(str(row.get("op_id") or ""), pid)
-        return (f"「{name}」已降为普通分组：负责人停下了（{stopped} 个任务正在停），组里 {len(turned.get('threads') or ())} 个话题"
-                f"照常；负责人的对话留着，{project_end.UNDO_DAYS} 天内点「开启负责人」可以接着用它")
+        try:  # Read by no lead now: opened again, the lead begins from the owner's words, not from these.
+            project_lead.settle_waiting(state, pid, "降为普通分组")
+        except OSError as exc:
+            self.runtime.log(f"group downgrade receipts not settled project={pid[:8]}: {type(exc).__name__}")
+        op_id = str(row.get("op_id") or "")
+        self._note_projects(op_id, pid)
+        members = [topic for topic in turned.get("threads") or () if isinstance(topic, str)]
+        self.touch_topics(op_id, [lead, *members])  # The lead is no project's now, its topics ordinary ones.
+        self.look_again(state, members)  # They follow the global 托管 now.
+        return (f"「{name}」已降为普通分组：负责人停下了（{stopped} 个任务正在停），组里 {len(members)} 个话题照常；"
+                "负责人的对话留着，以后点「开启负责人」可以接着用它")
 
     def group_dissolve(self, state, chat, row, payload) -> str:
         record = self.owned_project(state, chat, row, "解散分组")
@@ -188,6 +208,10 @@ class GroupOps:
         topics = [topic for topic in record.get("threads") or () if isinstance(topic, str)]
         # Every topic an ordinary one first: a dissolve that stops half way leaves a group still there to dissolve again.
         freed = [topic for topic in topics if project_clicks.release(state, topic, pid)]
+        held = [topic for topic in topics if (place := projects.topic_project(state, topic)) is not None and place.id == pid]
+        if held:
+            self.look_again(state, freed)
+            raise ValueError(f"分组「{name}」有 {len(held)} 个话题这次没能移出（topic.json 暂时写不了），分组先留着，稍后再点解散")
         now = round(time.time(), 3)
 
         def change(data):  # In project_end.end's write, the state already moved: ``dissolved`` tells a second dissolve.

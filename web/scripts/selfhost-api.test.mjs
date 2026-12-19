@@ -4822,9 +4822,12 @@ test('数据约定 v111：分组的 mode、侧栏偏好随快照带回；角色�
   const cookie = cookiePair(cookieOf(await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie }), 'covey_session'));
   const now = Date.now() / 1000;
   const lead = '0123456789abcdef0123456789abcdef';
+  const butlerKey = 'fedcba9876543210fedcba9876543210';
   const caps = { switch_mode: 'global_sync', requires_bridge_tools: true, supports_work_mode: false, allow_question_aside: false, question_blocks_input: true, can_collab: false, config_source: 'project' };
   const failover = { scope: 'scheduler', from: 'Codex · gpt-6', to: 'Claude · opus', reason: 'quota', reason_words: '额度用完', at: now - 60, reset_at: null, restore_kind: 'scheduler_backup_restore' };
-  const sidebar = { schema_version: 1, topic_sort: 'recent', group_order: ['grp111aa', 'bad key', 'grp111aa', 'prj111bb'], pin_order: [lead], bucket_orders: { grp111aa: [lead], 'Bad!': [lead] }, revision: 3, updated_at: now };
+  // 500 个格式不对的桶排在前面：先丢脏键再按上限留，合法的 grp111aa 不被挤掉
+  const dirtyBuckets = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`Bad!${i}`, [lead]]));
+  const sidebar = { schema_version: 1, topic_sort: 'recent', group_order: ['grp111aa', 'bad key', 'grp111aa', 'prj111bb'], pin_order: [lead], bucket_orders: { ...dirtyBuckets, grp111aa: [lead] }, revision: 3, updated_at: now };
   const pushed = await open('upsert', {
     method: 'POST',
     key: SECOND_KEY,
@@ -4836,6 +4839,12 @@ test('数据约定 v111：分组的 mode、侧栏偏好随快照带回；角色�
           title: '专项乙', kind: 'lead', state: '空闲', number: 0, project_key: 'prj111bb', updated_at: now,
           ops: ['say', 'switch', 'stop'], caps: { ...caps, extra: 1 }, failover,
           config: { model: 'claude:opus', effort: '', work_mode: '', workspace: '/w', run_mode: 'direct', source: 'project' },
+          worker_failover: { from: { harness: 'claude', model: 'opus' }, to: { harness: 'codex', model: 'gpt-6' }, reason: 'quota', at: now - 30 },
+        } },
+        { type: 'topic', key: butlerKey, rev: 'g1', data: {
+          // 网页只留最新的一个管家话题：比前面用例推过的都新（v83 那条推在 10 万秒后）
+          title: '管家', kind: 'butler', state: '空闲', number: 0, updated_at: now + 200_000, ops: ['say', 'switch'],
+          config: { model: 'claude:opus', effort: 'high', work_mode: '', workspace: '/w', run_mode: 'direct', source: 'global' },
         } },
         { type: 'settings', key: 'sidebar', rev: 'g1', data: sidebar },
       ],
@@ -4854,6 +4863,13 @@ test('数据约定 v111：分组的 mode、侧栏偏好随快照带回；角色�
   assert.deepEqual(leadTopic?.caps, caps);
   assert.deepEqual(leadTopic?.failover, failover);
   assert.equal(leadTopic?.config?.source, 'project');
+  assert.equal(leadTopic?.worker_failover?.to?.label, 'codex · gpt-6', '自己选过配置的负责人切到备用模型也转');
+  const butlerTopic = snap.topics.find((t) => t.key === butlerKey);
+  assert.equal(butlerTopic?.config?.model, 'claude:opus', '管家的配置也转');
+  assert.equal(butlerTopic?.config?.source, 'global');
+  const detail = await (await api('/api/projects/grp111aa', { cookie })).json();
+  assert.equal(detail.mode, 'group', '专项页和快照同一个口径');
+  assert.equal(detail.has_former_lead, true);
   assert.deepEqual(snap.sidebar, {
     schema_version: 1, topic_sort: 'recent', group_order: ['grp111aa', 'prj111bb'], pin_order: [lead], bucket_orders: { grp111aa: [lead] }, revision: 3, updated_at: now,
   });
@@ -4867,6 +4883,7 @@ test('数据约定 v111：分组的 mode、侧栏偏好随快照带回；角色�
     ['v111-sp1', 'sidebar_prefs', { payload: { op: 'reorder_bucket', bucket: 'grp111aa', keys: [lead] } }],
     ['v111-sp2', 'sidebar_prefs', { payload: { op: 'clear_order', scope: 'all' } }],
     ['v111-fl', 'switch', { topic_key: lead, payload: { follow: true } }],
+    ['v111-gu-null', 'group_upgrade', { project_key: 'grp111aa', payload: { lead: null } }],
   ];
   for (const [op, kind, body] of accepted) {
     const res = await post(op, kind, body);
@@ -4882,6 +4899,7 @@ test('数据约定 v111：分组的 mode、侧栏偏好随快照带回；角色�
     ['v111-bad7', 'sidebar_prefs', { payload: { op: 'reorder_groups', keys: [] } }],
     ['v111-bad8', 'sidebar_prefs', { payload: { op: 'clear_order', scope: 'groups', bucket: 'grp111aa' } }],
     ['v111-bad9', 'switch', { topic_key: lead, payload: { follow: true, model: 'claude:opus' } }],
+    ['v111-bad10', 'group_upgrade', { project_key: 'grp111aa', payload: { lead: { harness: '   ' } } }],
   ];
   for (const [op, kind, body] of refused) assert.equal((await post(op, kind, body)).status, 400, `${kind} ${JSON.stringify(body.payload)}`);
   const inbox = await (await open('inbox', { key: SECOND_KEY })).json();

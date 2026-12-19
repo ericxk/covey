@@ -854,10 +854,10 @@ class SettleTest(CardCase):
         def turn(record):
             record.update(mode=projects.MODE_GROUP, former_lead_topic_id=record["lead_topic_id"], lead_topic_id="")
         projects.update(self.state, PID, turn)  # What app/web/web_group_ops.py group_downgrade writes.
-        with mock.patch.object(self.writer, "settle", side_effect=RuntimeError("down")):
+        with mock.patch.object(self.writer, "write", side_effect=RuntimeError("down")):
             self.tick(1010.0)
             self.tick(1010.5)
-            self.assertEqual(self.writer.settle.call_count, 1, "the second tick waits")
+            self.assertEqual(self.writer.write.call_count, 1, "the second tick waits")
         self.tick(1013.0)
         self.assertEqual(ids(self.put.call_args.args[2]), ["pj_line"])
         self.assertIn("已转为普通分组", text(self.put.call_args.args[2]))

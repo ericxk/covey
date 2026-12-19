@@ -904,6 +904,9 @@ export interface ProjectDetailResponse {
   status: string;
   status_reason: string;
   lead_topic_key: string | null;
+  /** v111：同 SnapshotProject 的 mode、has_former_lead */
+  mode?: ProjectMode;
+  has_former_lead?: boolean;
   memory: MemoryItem[];
   library: LibraryItem[];
   topic_keys?: string[];
@@ -1696,7 +1699,8 @@ export interface GroupCreatePayload {
  * Harness、模型和思考预算（不填跟管家的设置）；填了 goal 或 wake=true 才让负责人先跑一轮，否则就绪后等你发第一句话 */
 export interface GroupUpgradePayload {
   goal?: string;
-  lead?: { harness: string; model?: string; effort?: string };
+  /** 不带或 null：按管家的设置选；带了 harness 就不能是空白 */
+  lead?: { harness: string; model?: string; effort?: string } | null;
   wake?: boolean;
 }
 export const PROJECT_GOAL_MAX = 2000;
@@ -1866,12 +1870,13 @@ export interface SnapshotTopic {
   view?: TopicView;
   /** 结果收件箱的层和交付走到哪了（只有普通话题，有才带；shared/deliveries.ts 的 deliveryStateOf 整形） */
   delivery_state?: DeliveryState;
-  /** 干活话题当前已切到备用模型（切回或换过别的配置后消失），供话题顶栏黄条与一键切回使用 */
+  /** 干活话题当前已切到备用模型（切回或换过别的配置后消失），供话题顶栏黄条与一键切回使用；自己选过配置的负责人（kind=lead）也带 */
   worker_failover?: TopicWorkerFailover;
   /** v13：成员话题什么时候进的专项（秒）。专项报告只算它进来以后结束的轮次，和专项卡的 token 同一个口径；没有就从专项开始算 */
   joined_at?: number;
   /** v20：话题现在的配置（只有 kind=topic、Covey 读得到模型目录时才有）。有它且设置里有 launch 时，输入框下的配置栏能点开换配置。
-   * v36 起专项负责人（kind=lead）也带：同一个面板只列 bridge_tools 的模型、不画工作区和运行方式（负责人留在它读的地方） */
+   * v36 起专项负责人（kind=lead）也带：同一个面板只列 bridge_tools 的模型、不画工作区和运行方式（负责人留在它读的地方）；
+   * v111 起管家（kind=butler）也带，和设置里管家的配置是同一份，config.source 说它来自哪一层 */
   config?: TopicConfig;
   /** v34：Covey 的定时回看（开了到点回来看、有预约才有）：几点（秒）、看什么；v35 起带 set_at（取消时核对）和 running（Covey 正在回看） */
   revisit?: TopicRevisit;
@@ -3483,7 +3488,8 @@ export const SIDEBAR_KEYS_MAX = 500;
 /** 手排里的编号：分组、专项的 id 或话题的 key（Covey core/sidebar_store.py KEY_RE） */
 export const SIDEBAR_KEY_RE = /^[0-9a-z]{6,128}$/u;
 /** 发件 kind=sidebar_prefs 的 payload，按意图改一处，不整包覆盖：两台设备各拖一行，两处都留下。reorder_* 的 keys 是拖动后这几项的新顺序
- * （稀疏：只给动过的和相邻的就行），Covey 把它们作为一段放到其中最靠前那项原来的位置，其余项不动 */
+ * ，Covey 把它们作为一段放到其中最靠前那项原来的位置，其余项不动。跨过几项拖时给从起点到落点的整段：[A,B,C,D,E] 把 A 拖到 D 后面
+ * 给 [B,C,D,A]；只给 [D,A] 会得到 [D,A,B,C,E] */
 export type SidebarPrefsPayload =
   | { op: 'set_sort'; sort: SidebarSort }
   | { op: 'reorder_groups'; keys: string[] }

@@ -235,11 +235,13 @@ class AnswerTest(Case):
         project_context.remember_answer(self.state, MEMBER, {"answers": "broken"}, self.logs.append, owners=True)
         self.assertEqual(self.logs, [])  # Nothing to note, nothing raised.
 
-    def test_a_record_that_is_gone_is_logged_not_raised(self):
+    def test_a_topic_whose_project_record_is_gone_notes_it_as_its_own(self):
         record = {"questions": [{"id": "a", "question": "用哪个？"}], "answers": {"a": {"answers": ["新库"]}}}
         os.unlink(projects.record_path(self.state, PID))
-        project_context.remember_answer(self.state, MEMBER, record, self.logs.append, owners=True)
-        self.assertEqual(len(self.logs), 1)
+        with mock.patch.object(project_context.core_memory, "enabled", return_value=True):
+            project_context.remember_answer(self.state, MEMBER, record, self.logs.append, owners=True)
+        self.assertEqual((self.logs, self.decisions()), ([], []))
+        self.assertEqual([row.text for row in memstore.decisions(self.state, "topic", MEMBER, statuses=None)], ["用哪个？→新库"])
 
     def test_a_question_about_another_projects_memory_is_history_from_the_start(self):
         # A topic of this project asked, on one card, how each line of another project's memory counts (a migration); the

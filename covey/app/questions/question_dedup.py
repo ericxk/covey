@@ -158,11 +158,12 @@ def enabled(ctx) -> bool:
 
 
 def project_of(state_dir, topic_id) -> str:
-    """The id of the project ``topic_id`` is a topic of (member or lead), '' for an ordinary topic."""
+    """The id of the project with a lead ``topic_id`` is a topic of (member or lead), '' for an ordinary topic, a group's
+    among them (core/projects.py managed_place)."""
     from covey.core import projects
 
     try:
-        found = projects.topic_project(Path(state_dir), str(topic_id or ""))
+        found = projects.managed_place(Path(state_dir), str(topic_id or ""))
     except Exception:  # noqa: BLE001 - an ordinary topic
         return ""
     return found.id if found is not None else ""

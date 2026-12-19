@@ -138,11 +138,10 @@ def lead(env, request) -> tuple:
     topic = str(job.get("topic_id") or "")
     if not topic or not butler.is_lead(topic, job.get("chat_id")):
         raise ValueError("只有专项的负责人能用这个工具")
-    found = projects.topic_project(state, topic)
-    record = projects.read_record(state, found.id) if found is not None else {}
+    record = projects.lead_record(state, topic, str(job.get("chat_id") or "") or None)  # A group's former lead: none.
     if not record:
-        raise ValueError("读不到这个专项的记录")
-    return found.id, record
+        raise ValueError("读不到这个专项的记录，或它已降为普通分组")
+    return str(record["id"]), record
 
 
 STATE_NAMES = {projects.PAUSED: "停住", projects.DONE: "做完（已收尾）", projects.CANCELLED: "已取消"}

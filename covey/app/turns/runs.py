@@ -312,7 +312,7 @@ class Runs:
         到点回来看 (revisits.may_revisit) and local 长命令 (core/topic_wake.py bg_refusal), or the lead's next turn."""
         from covey.app.panels import revisits
         from covey.app.prompts import WAIT_BG, WAIT_BG_REVISIT, WAIT_LEAD, WAIT_REVISIT
-        from covey.core.projects import topic_project
+        from covey.core.projects import managed_place
 
         topic = (job.topic_id if job is not None else "") or ctx.topic_id
         if job is None or not topic:
@@ -327,8 +327,8 @@ class Runs:
                 return WAIT_BG_REVISIT if bg_ok else WAIT_REVISIT
             if bg_ok:
                 return WAIT_BG
-            if not is_butler_topic(topic, job.chat_id) and topic_project(ctx.state_dir, topic) is not None:
-                return WAIT_LEAD
+            if not is_butler_topic(topic, job.chat_id) and managed_place(ctx.state_dir, topic) is not None:
+                return WAIT_LEAD  # A topic of a project with a lead: its lead takes what it waits on (a group has none).
         except (OSError, ValueError):
             pass
         return ""

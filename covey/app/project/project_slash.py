@@ -386,7 +386,7 @@ class ProjectSlash:
                           fallback_text=notice, event_id=event_id)
             return
         record = projects.read_record(state, pid) if pid else {}
-        if not record or record.get("chat_id") != chat:
+        if not projects.is_managed(record) or record.get("chat_id") != chat:  # One turned into a group has no lead.
             notice = "这个专项已经不在了，请另选一个专项。"
             self._repaint(ctx, chat, source, cards.picker_card(rows, text=text, notice=notice),
                           fallback_text=notice, event_id=event_id)
@@ -439,7 +439,7 @@ class ProjectSlash:
         if not pid:
             pid = str(fields.get("project_id") or "").strip()
         record = projects.read_record(state, pid) if pid else {}
-        if not record or record.get("chat_id") != chat:
+        if not projects.is_managed(record) or record.get("chat_id") != chat:  # One turned into a group has no lead.
             self.messenger.send_message(ctx.profile, chat, "这个专项已经不在了。",
                                         self.voice.key("project-pick-missing", f"{source}-{attempt}"), voice=self.voice)
             return

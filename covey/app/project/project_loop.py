@@ -653,7 +653,7 @@ def reported(state_dir, topic_id, key) -> bool:
     itself (``told_already``). What a wake-up turn changed (``acted``) no longer counts (W1-A C4): the owner hears of a
     wake-up only through its report notes (``report_out``) and its questions (project_ask). The web page shows such a turn's
     reply by it (app/web/web_collect.py)."""
-    found = projects.topic_project(state_dir, str(topic_id or ""))
+    found = projects.managed_place(state_dir, str(topic_id or ""))
     record = projects.read_record(state_dir, found.id) if found is not None else {}
     return found is not None and bool(report_rows(state_dir, found.id, record, key))
 
@@ -827,7 +827,7 @@ def report_out(delivery) -> bool:
     try:
         if not projects.enabled():
             return False
-        found = projects.topic_project(ctx.state_dir, str(job.topic_id or ""))
+        found = projects.managed_place(ctx.state_dir, str(job.topic_id or ""))
         if found is None or found.role != projects.LEAD:
             return False
         key = job_key(job.message_id, job.job_id)
@@ -1097,8 +1097,8 @@ def count_tokens(state_dir, project_id, key, used, also=None) -> bool:
 
 def consult_project(state_dir, record) -> str:
     """The project a consult's turn (``collab_ask``, ``record`` its job record) spends the budget of: its collaboration's
-    integrator's, else the helper it asked's, as they are now (core/projects.py topic_project; a lead's topic only when it is
-    the lead's); '' for none (the collaboration is gone, neither is in a project)."""
+    integrator's, else the helper it asked's, as they are now (core/projects.py managed_place: a group's topic is in none;
+    a lead's topic only when it is the lead's); '' for none (the collaboration is gone, neither is in a project)."""
     source = turn_source.of(record) or {}
     found = collab_records.read(state_dir, str(source.get("collab") or ""))
     if not found:
@@ -1106,7 +1106,7 @@ def consult_project(state_dir, record) -> str:
     ask = collab_records.ask_of(found, str(source.get("ask") or ""))
     chat = str(found.get("chat_id") or "")
     for key in ((found.get("integrator") or {}).get("key"), ask.get("to")):
-        place = projects.topic_project(state_dir, str(key or ""))
+        place = projects.managed_place(state_dir, str(key or ""))  # A group's topic spends no project's budget.
         if place is not None and (place.role != projects.LEAD or projects.is_lead_topic(state_dir, key, chat)):
             return place.id
     return ""
@@ -1139,7 +1139,7 @@ def after_runner(log, state_dir, job) -> None:
             return
         if collab.is_channel(topic):
             return consult_tokens(log, state_dir, job)
-        found = projects.topic_project(state_dir, topic)
+        found = projects.managed_place(state_dir, topic)  # A group's topic: no receipt, no library, no tokens.
         key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
         record = find_job_record(Path(state_dir), key) or {}
         status = str(record.get("status") or "")
@@ -2164,7 +2164,7 @@ def failure_held(log, state_dir, record, now=None) -> bool:
     try:
         if record.get("status") not in ("failed", "interrupted") or not projects.enabled() or not woken(state_dir, record):
             return False
-        found = projects.topic_project(state_dir, str(record.get("topic_id") or ""))
+        found = projects.managed_place(state_dir, str(record.get("topic_id") or ""))
         if found is None or found.role != projects.LEAD or projects.read_record(state_dir, found.id).get("state") != projects.ACTIVE:
             return False
         if not needs_owner(record):

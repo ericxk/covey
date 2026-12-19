@@ -96,18 +96,19 @@ def scope(state_dir, topic_id, workspace):
     nothing to read (see the module's docstring)."""
     state = Path(state_dir)
     data = _data(state_dir, topic_id)
-    found = projects.topic_project(state, topic_id) if topic_id else None
-    if found is not None and found.role == projects.MEMBER and projects.enabled():
+    # A topic of a project with a lead reads its project's; a group's topic is an ordinary one (core/projects.py managed_place).
+    found = projects.managed_place(state, topic_id) if topic_id else None
+    if found is not None and found.role == projects.MEMBER:
         name = str(projects.read_record(state, found.id, readonly=True).get("name") or "").strip()
 
         def same_project(other, record):
-            there = projects.topic_project(state, other)
+            there = projects.managed_place(state, other)
             return there is not None and there.id == found.id and there.role == projects.MEMBER
         return (f"专项「{name}」" if name else "这个专项"), same_project
     if not home_start(data):
 
         def ordinary(other, record):
-            return record.get("workspace_name") == workspace and projects.topic_project(state, other) is None
+            return record.get("workspace_name") == workspace and projects.managed_place(state, other) is None
         return f"工作区 {workspace} ", ordinary
     own = [repo for repo in of_topic(data) if works_with(repo)]  # Not one its steps only read.
     mine = {repo_of(repo.path) for repo in own} - {""}
@@ -115,7 +116,7 @@ def scope(state_dir, topic_id, workspace):
         return "", False
 
     def used(other, record):
-        if projects.topic_project(state, other) is not None:
+        if projects.managed_place(state, other) is not None:
             return False
         theirs = ({repo_of(repo.path) for repo in of_topic(_data(state_dir, other)) if works_with(repo)}
                   | {repo_of(record.get("workdir"))})

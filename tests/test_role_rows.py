@@ -326,6 +326,15 @@ class TopicBusySwitchTest(UpCase):
                              lambda data: data.update(root_id="om_lost_root") or data.pop("workdir") or True)
         self.assertIsNone(target_resolver.resolve(self.app.topics, self.state, CHAT, self.key))
 
+    def test_a_topic_json_whose_place_is_empty_is_no_target(self):
+        """工作目录写成 None 或空串（不是缺这个键）：同样找不到它，不拿 ``Path("None")`` 或当前目录当它的位置。"""
+        from covey.app import target_resolver
+        for empty in (None, ""):
+            with self.subTest(empty):
+                lead_harness.rewrite(topic_file(self.state, self.key),
+                                     lambda data: data.update(root_id="om_lost_root", workdir=empty) or True)
+                self.assertIsNone(target_resolver.resolve(self.app.topics, self.state, CHAT, self.key))
+
     def test_choosing_what_it_runs_with_over_a_switch_past_its_time_is_no_change(self):
         """卡片上换配置选回现在的配置，而之前排的换配置已经过了时限：清掉它，但说“配置没有变化”，不说“已取消”。"""
         from covey.cards.switch_form import UNCHANGED
@@ -337,6 +346,18 @@ class TopicBusySwitchTest(UpCase):
         with self.assertRaisesRegex(ValueError, UNCHANGED):
             binding_switch.kept(found.ctx, plan, lead=False)
         self.assertNotIn(PENDING_SWITCH, self.topic())
+
+    def test_choosing_what_it_runs_with_takes_back_only_the_switch_it_read_not_one_asked_since(self):
+        """卡片上换配置选回现在的配置时只撤回读到的那次换配置：读完之后又排进来的一次（``at`` 更新）留着。"""
+        from covey.cards.switch_form import UNCHANGED
+        self.assertEqual(self.page_switch("op-t-read", "claude:claude-model")[0], "done")
+        found = binding_switch.target(self.app.topics, self.state, self.key, CHAT)
+        plan = binding_switch.SwitchPlan(*binding_switch.bound(self.topic()))
+        read = self.topic()
+        read[PENDING_SWITCH] = {**read[PENDING_SWITCH], "at": read[PENDING_SWITCH]["at"] - 30}  # What it read: an older one.
+        with mock.patch.object(binding_switch, "load_topic", return_value=read), self.assertRaisesRegex(ValueError, UNCHANGED):
+            binding_switch.kept(found.ctx, plan, lead=False)
+        self.assertIn(PENDING_SWITCH, self.topic(), "the one asked since stays")
 
     def test_force_makes_the_switch_itself_and_a_queued_task_taken_back_on_its_card_tells_the_page(self):
         """强切停下的排队任务不在撤回那一步抢先换配置（强切自己在回网页之后换）；在卡片上撤回最后一条排队任务时，

@@ -46,6 +46,15 @@ class Case(UnifiedCase):
         self.flow = self.app.collab
         self.jobs = 0
 
+    def member_of(self, pid, *topics):
+        """``topics`` filed in project ``pid``, one with a lead (its record, as an upgrade writes it; a topic.json naming a
+        project with no record, or a group's, is of none: core/projects.py managed_place)."""
+        projects.create(self.state, projects.new_record(chat_id="chat", name="专项" + pid, project_id=pid))
+        for topic in topics:
+            data = load_topic(self.state, topic)
+            write_json(topic_file(self.state, topic), {**data, "project": {"id": pid, "role": projects.MEMBER}},
+                       ensure_ascii=False)
+
     def topic(self, mid, *, status="done", session=True):
         """A topic of the owner's private chat on Claude Code whose first turn ended ``status``: its id."""
         with mock.patch("covey.app.submission.start_at_once", return_value=False):
@@ -320,11 +329,10 @@ class ReceiverTest(Case):
     def test_another_project_unnamed_is_not_taken(self):
         from covey.app.collab import collab_checks as checks
 
+        self.enterContext(mock.patch.dict(os.environ, {projects.ENV: "1"}))  # 专项 off, no topic is of a project.
         helper, integrator = self.topic("om_h"), self.topic("om_i")
         who = checks.participant(self.state, "chat", integrator)
-        data = load_topic(self.state, helper)
-        write_json(topic_file(self.state, helper), {**data, "project": {"id": "p1p1p1", "role": projects.MEMBER}},
-                   ensure_ascii=False)
+        self.member_of("p1p1p1", helper)
         self.assertIn("跨专项", checks.helper_refusal(self.app.topics, self.state, "chat", who, helper, owner_named=False))
         self.assertEqual(checks.helper_refusal(self.app.topics, self.state, "chat", who, helper, owner_named=True), "")
 
@@ -839,10 +847,7 @@ class ReceiptTest(Case):
 
         self.enterContext(mock.patch.dict(os.environ, {projects.ENV: "1"}))
         helper, integrator = self.topic("om_h"), self.topic("om_i")
-        for topic in (helper, integrator):
-            data = load_topic(self.state, topic)
-            write_json(topic_file(self.state, topic), {**data, "project": {"id": "p1p1p1", "role": projects.MEMBER}},
-                       ensure_ascii=False)
+        self.member_of("p1p1p1", helper, integrator)
         self.end(self.root_turn(integrator, [{"to": self.label(helper), "question": "?"}]))
         [job] = self.queued()
         self.answer(job, "答复")

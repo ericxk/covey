@@ -28,13 +28,14 @@ wake-up is the project loop's, not this module's). Locks (rules 1 and 2): none i
 taken before LOCK (``set_topic_project`` takes LOCK inside it) and the card's lock before the record's."""
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import os
 import threading
 import time
 from pathlib import Path
 
-from covey.app import butler_harness
+from covey.app import binding, binding_switch, butler_harness
 from covey.app.panels import revisits
 from covey.app.butler import relay_targets
 from covey.app.project import dispatch_cards, lead_harness, project_cards, project_facts, project_lead, project_loop
@@ -108,13 +109,20 @@ def rounds_for_topic(state_dir, topic_id) -> int:
     return max(len(named) + opened, asked)
 
 
-def has_receipt(state_dir, pid, kind) -> bool:
-    """Whether the lead's inbox already has a receipt of ``kind`` (a step that crashed after writing one is not written twice)."""
+def has_receipt(state_dir, pid, kind, since=0.0) -> bool:
+    """Whether the lead's inbox already has a receipt of ``kind`` written at ``since`` or later (a step that crashed after
+    writing one is not written twice; a group opened again does not take the ``start`` of the lead it had as one before
+    for its own, a start is never archived: app/project/project_lead.py NEVER_ARCHIVED)."""
     try:
         paths = sorted(project_lead.inbox_dir(state_dir, pid).glob("*.json"))
     except OSError:
         return False
-    return any(read_object(path).get("kind") == kind for path in paths)
+    for path in paths:
+        item = read_object(path)
+        at = item.get("at")
+        if item.get("kind") == kind and (not since or isinstance(at, (int, float)) and at >= since - 0.001):
+            return True  # ``since`` is kept to the millisecond (app/web/web_group_ops.py group_upgrade).
+    return False
 
 
 def owner_message(state, record) -> str:
@@ -371,15 +379,16 @@ class Projects:
         lead, origin = record["lead_topic_id"], record.get("origin") or {}
         field = projects.project_field(pid, projects.LEAD)
         path = topic_file(state, lead)
-        if read_object(path).get("project") == field:
-            return True
         root = read_object(topic_file(state, butler.butler_topic_id(chat)))
         if not root.get("harness_id"):
             # The butler has not run in this chat yet (a project 整理专项 or the web page started): what its first message
             # would write, on the Harness it runs on now (app/butler_harness.py unwritten_topic).
             root = butler_harness.unwritten_topic(state, self.env.topics.apps)
-            if not root:
-                raise RuntimeError("no enabled Harness can run the lead: none takes the Bridge tools")
+        had = read_object(path)
+        if had.get("project") == field:
+            return self.lead_again(state, chat, had, root, origin)
+        if not root:
+            raise RuntimeError("no enabled Harness can run the lead: none takes the Bridge tools")
         source = read_object(topic_file(state, origin["topic_id"])) if origin.get("topic_id") else {}
         data = {key: value for key, value in root.items() if key not in LEAD_DROPS}
         chosen = lead_harness.binding(self.env.topics.apps, root, origin.get("lead"), state_dir=state)
@@ -413,6 +422,42 @@ class Projects:
         with LOCK:
             write_json(path, {**read_object(path), **data}, ensure_ascii=False, indent=2)
         self.env.runtime.log(f"project lead bound project={pid[:8]} harness={chosen['harness_id']} from={chosen['source']}")
+        return True
+
+    def lead_again(self, state, chat, had, root, origin) -> bool:
+        """``step_lead`` of a lead whose topic.json is bound already (``had``): a step run again, or a group that was a project
+        opened again (app/web/web_group_ops.py group_upgrade), which takes up the lead it had as it is, unless the owner named
+        one this time (``origin["lead"]``) or its Harness or provider went away meanwhile (topic.json ``retired``). Then the
+        lead runs as app/project/lead_harness.py ``binding`` picks: a new model or budget of its Harness written into its
+        topic.json, another Harness by app/binding.py switch_topic (a new session handed the conversation; the lead was
+        stopped when it was turned into a group). Named by the owner, it is the lead's own (core/model_config_scope.py
+        ``mark``); else it follows the butler's setting."""
+        retired = had.get("retired") in ("harness", "provider")
+        if not origin.get("lead") and not retired:
+            return True
+        apps, lead = self.env.topics.apps, str(had["topic_id"])
+        chosen = lead_harness.binding(apps, root, origin.get("lead"), state_dir=state)
+        own = chosen["source"] == "call"
+        if chosen["harness_id"] == had.get("harness_id") and not retired:
+            def retune(data) -> bool:
+                data.update(model=chosen["model"], effort=chosen["effort"], model_settings_snapshot=True)
+                data.pop(binding.PENDING_SWITCH, None)
+                if own:
+                    model_config_scope.mark(data, by="call")
+                return True
+            if not binding_switch.rewrite(topic_file(state, lead), retune):
+                raise RuntimeError("the lead's topic.json cannot be read now")
+        else:
+            app = apps.get(chosen["harness_id"])
+            base = getattr(getattr(app, "harness", None), "context", None)
+            if app is None or not dataclasses.is_dataclass(base):
+                raise RuntimeError(f"no app of {chosen['harness_id']!r} to switch the lead to")
+            form = {"harness_id": had.get("harness_id"), "binding_revision": had.get("binding_revision", 1), "job_id": None,
+                    "by": "call"}
+            binding.switch_topic(self.env.topics, dataclasses.replace(base, topic_id=lead), chat, form, chosen["harness_id"],
+                                 chosen["model"], chosen["effort"], following=not own)
+        self.env.runtime.log(f"project lead bound again topic={lead[:12]} harness={chosen['harness_id']} "
+                             f"from={chosen['source']}")
         return True
 
     def step_thread(self, record) -> bool:
@@ -569,7 +614,8 @@ class Projects:
         state, pid, origin = Path(self.env.state_dir), record["id"], record.get("origin") or {}
         if origin.get("kind") == "group" and not origin.get("wake"):
             return True  # A group's lead opened with no goal and no first turn asked for: it waits for the owner's words.
-        if not has_receipt(state, pid, "start"):
+        since = float(record.get("upgraded_at") or 0) if origin.get("kind") == "group" else 0.0
+        if not has_receipt(state, pid, "start", since):
             text = (self.handover(state, record) if origin.get("kind") == "upgrade"
                     else self.gathered(state, record) if origin.get("kind") in ("tidy", "group")
                     else self.started(state, record))

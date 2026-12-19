@@ -49,7 +49,8 @@ class Case(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.state = Path(tmp.name)
         patcher = mock.patch.dict(os.environ, {name: value for name, value in os.environ.items()
-                                               if not name.startswith(("COVEY_", "LARK_BRIDGE_"))} | UNSET_OFF, clear=True)
+                                               if not name.startswith(("COVEY_", "LARK_BRIDGE_"))} | UNSET_OFF
+                                    | {projects.ENV: "1"}, clear=True)  # A project's memory is its topics' with 专项 on.
         patcher.start()
         self.addCleanup(patcher.stop)
         for pid, name in ((PID, "网关"), (OTHER, "推理")):

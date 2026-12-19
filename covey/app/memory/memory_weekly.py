@@ -202,7 +202,7 @@ def hear(state_dir, record, said, *, now=None) -> bool:
             return False
         stamp = time.time() if now is None else now
         topic = str(record.get("topic_id") or "")
-        found = projects.topic_project(state_dir, topic) if topic and projects.enabled() else None
+        found = projects.managed_place(state_dir, topic) if topic else None
         number = record.get("topic_number")
         row = {"at": stamp, "topic": topic, "project": found.id if found is not None else "", "lines": lines,
                **({"number": number} if type(number) is int else {})}

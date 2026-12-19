@@ -85,8 +85,13 @@ def normal(data) -> dict:
     return out
 
 
-def read(state_dir) -> dict:
-    """The owner's sidebar preferences (``normal``), from the cached file: ``empty`` without one, or when it cannot be read now."""
+def read(state_dir, strict=False) -> dict:
+    """The owner's sidebar preferences (``normal``), from the cached file: ``empty`` without one, or when it cannot be read now.
+    ``strict`` (what is pushed to the page, app/web/web_sync.py push_sidebar): a file that is there and cannot be read now (a
+    network disk's passing error, a file half written or broken) raises core/state.py Unreadable (an OSError) instead, so it
+    is not taken for one with nothing in it."""
+    if strict:
+        return normal(cstate.read_for_write(path(state_dir)))  # No file: {}, so ``empty``.
     return normal(file_cache.read_object_cached(path(state_dir), copy_result=False))
 
 
@@ -123,8 +128,10 @@ def parse(payload) -> Change:
 def merge(order, keys) -> list:
     """``order`` with ``keys`` in their new order (a sparse hand order: only the keys the owner arranged). The keys named
     go as one block where the first of them stood (the front when none stood in it); every other key keeps its place, so
-    one the page does not show now (a project gone into history) is where it was when it comes back. At most ORDER_MAX:
-    the keys past it, at the end, go (logged)."""
+    one the page does not show now (a project gone into history) is where it was when it comes back. A drag across several
+    keys names the whole span from where it started to where it landed: A of [A, B, C, D, E] dropped after D is
+    [B, C, D, A] (giving [D, A] alone puts that block where A stood, [D, A, B, C, E]). At most ORDER_MAX: the keys past
+    it, at the end, go (logged)."""
     named = list(dict.fromkeys(keys))
     chosen = set(named)
     rest = [key for key in order if key not in chosen]

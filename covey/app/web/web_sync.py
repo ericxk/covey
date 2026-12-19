@@ -61,9 +61,9 @@ from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.app.turns import worker_failover
 from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_PROVIDER, BACKUP_RESTORE,
                                         EFFORT, HARNESS, MODEL, PROVIDER, WORKER_BACKUP_RESTORE)
-from covey.core import (agent_command, avatars, board_read, channel_ids, file_cache, model_names, night_auto_advance, notes, projects,
-                        sidebar_store, spaces, store, topic_gist, topic_pins, web_sync)
-from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root, is_butler_root_or_track
+from covey.core import (agent_command, avatars, board_read, channel_ids, file_cache, model_config_scope, model_names, night_auto_advance,
+                        notes, projects, sidebar_store, spaces, store, topic_gist, topic_pins, web_sync)
+from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root, is_butler_root_or_track, traits_at
 from covey.core.jobs import topic_job_records
 from covey.core.topics import topic_file, topic_files
 from covey.core.loops import Stuck, Worker
@@ -421,7 +421,8 @@ class WebSync:
         self.center_rest, self.center_broken = 0.0, 0  # No full build before (monotonic); builds that raised in a row.
         self.upgrade_stamps, self.upgrade_lock, self.upgrade_failed = None, threading.Lock(), 0  # The 版本与更新 item (push_upgrade).
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
-        self.sidebar_due = False  # The sidebar's preferences were written since the last push (push_sidebar).
+        # The sidebar's preferences (push_sidebar): written since the last push; one push at a time; pushes that failed in a row.
+        self.sidebar_due, self.sidebar_lock, self.sidebar_failed = False, threading.Lock(), 0
         self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
         self.report_stamp, self.report_lock, self.report_failed = None, threading.Lock(), 0  # The 用量战报 item (push_report).
@@ -891,6 +892,8 @@ class WebSync:
         self.shared.page_canvas_native = self.page_says(web_sync.CANVAS_NATIVE_FROM)
         if self.page_says(web_sync.PLUGINS_FROM):
             self.plugins_stamps = None
+        if self.page_says(web_sync.SIDEBAR_FROM):
+            self.sidebar_due = True  # A page new to v111 (or one back from an older build) gets the order at the pass's next step.
         health_lock = getattr(self, "health_lock", None)
         if health_lock is not None:
             with health_lock:
@@ -2192,36 +2195,58 @@ class WebSync:
             self.upgrade_lock.release()
 
     def sidebar_changed(self, prefs) -> None:
-        """core/sidebar_store.py's listener: the sidebar's preferences were written (with no lock held); the next step
-        pushes them (``push_sidebar``) and runs now."""
+        """core/sidebar_store.py's listener: the sidebar's preferences were written (with no lock held); the pass's next step
+        (PASS_PAUSE apart) pushes them (``push_sidebar``)."""
         self.sidebar_due = True
-        self.wake.set()
 
-    def push_sidebar(self, full=False) -> int:
+    def push_sidebar(self, full=False, wait=0.0) -> int:
         """The ``settings`` item ``sidebar`` (core/sidebar_store.py, data contract v111): the sidebar's preferences of every device,
-        posted on its own when they were written (``sidebar_changed``), on a full pass, and before the ack of ``sidebar_prefs``
-        (``before_ack``, so with the ack itself, K5). Only to a page that says v111 or newer (SIDEBAR_FROM: an older one's server
-        refuses the key and the batch with it); nothing while none was ever written and none was pushed. How many went."""
+        posted on its own when they were written (``sidebar_changed``), on a full pass, when the page first says v111 (``heard_answer``),
+        and before the ack of ``sidebar_prefs`` (``before_ack``, so with the ack itself, K5; ``wait``: seconds it waits for another
+        thread's push). Only to a page that says v111 or newer (SIDEBAR_FROM: an older one's server refuses the key and the batch
+        with it); nothing while none was ever written and none was pushed. As ``push_quota``: one at a time (``sidebar_lock``), its
+        version taken before the file is read, so a push of what was read earlier never goes over a later one's on the page; a file
+        that cannot be read now pushes nothing (an empty one would clear every device's order) and is tried again; a failure is
+        logged the first time and every tenth. How many went."""
         state = getattr(self.env, "state_dir", None)
-        if not state or not self.page_says(web_sync.SIDEBAR_FROM) or not (full or self.sidebar_due):
+        if not state or not self.page_says(web_sync.SIDEBAR_FROM):
             return 0
-        self.sidebar_due = False
-        prefs = sidebar_store.read(state)
-        name = ("settings", web_sync.SIDEBAR_KEY)
-        if not prefs["revision"] and name not in self.sent:
-            return 0
-        each = web_sync.item("settings", web_sync.SIDEBAR_KEY, prefs, ver=self.ver_clock.next())
-        if self.sent.get(name) == each["rev"]:
-            return 0
+        if not (self.sidebar_lock.acquire(timeout=wait) if wait > 0 else self.sidebar_lock.acquire(blocking=False)):
+            return self.lock_held("sidebar")
         try:
-            self.upsert({"items": [each], "deleted": []})
-        except Exception as exc:  # noqa: BLE001 - logged; the next write or full pass tries again
-            self.sidebar_due = True
-            self.runtime.log(f"web sidebar not pushed: {type(exc).__name__}: {self.why(exc)}")
-            return 0
-        with self.backlog_lock:
-            self.mark_sent([each])
-        return 1
+            full = self.catch_up("sidebar", full)
+            if not (full or self.sidebar_due):
+                return 0
+            self.sidebar_due = False
+            read_ver = self.ver_clock.next()
+            try:
+                prefs = sidebar_store.read(state, strict=True)
+            except OSError as exc:
+                self.sidebar_due = True
+                self.sidebar_failed += 1
+                if self.sidebar_failed == 1 or self.sidebar_failed % 10 == 0:
+                    self.runtime.log(f"web sidebar not read ({self.sidebar_failed}): {type(exc).__name__}")
+                return 0
+            name = ("settings", web_sync.SIDEBAR_KEY)
+            if not prefs["revision"] and name not in self.sent:
+                return 0
+            each = web_sync.item("settings", web_sync.SIDEBAR_KEY, prefs, ver=read_ver)
+            if self.sent.get(name) == each["rev"]:
+                return 0
+            try:
+                self.upsert({"items": [each], "deleted": []})
+            except Exception as exc:  # noqa: BLE001 - logged; the next write or full pass tries again
+                self.sidebar_due = True
+                self.sidebar_failed += 1
+                if self.sidebar_failed == 1 or self.sidebar_failed % 10 == 0:
+                    self.runtime.log(f"web sidebar not pushed ({self.sidebar_failed}): {type(exc).__name__}: {self.why(exc)}")
+                return 0
+            self.sidebar_failed = 0
+            with self.backlog_lock:
+                self.mark_sent([each])
+            return 1
+        finally:
+            self.sidebar_lock.release()
 
     def push_quota(self, full=False, wait=0.0) -> int:
         """The ``settings`` item ``quota`` (账号与额度, app/web/web_quota.py view, data contract v42), posted on its own as ``push_upgrade``
@@ -2409,8 +2434,8 @@ class WebSync:
             if found is not None and found.id not in names:
                 names[found.id] = str(projects.read_record(state, found.id).get("name") or "")
             project = names[found.id] if found is not None else ""
-            if found is not None and found.role == projects.LEAD:
-                title = f"{project or '专项'} · 负责人"
+            if found is not None and found.role == projects.LEAD and projects.is_lead_topic(state, topic):
+                title = f"{project or '专项'} · 负责人"  # Not the lead a group had as a project: no project's lead now.
             essence = str(topic_gist.read(state, topic).get("essence") or "")
             rows[topic] = (at, {"key": topic, "number": int(label[1:]) if label[1:].isdigit() else None, "title": title,
                                 "project": project, "at": at,
@@ -3474,6 +3499,7 @@ class WebSync:
                     topics.add(str((each.get("data") or {}).get("topic_key") or ""))
         self.settings_due, self.tidy_stamps, self.memory_stamps, self.center_stamps = True, None, None, None
         self.upgrade_stamps = self.quota_stamps = self.schedules_stamps = self.home_files_stamps = self.plugins_stamps = None
+        self.sidebar_due = True
         self.sent_changed = True
         self.touch_soon(topics)
 
@@ -3548,12 +3574,21 @@ class WebSync:
                 cfg = web_switch.butler_config(state, apps, data, menu) if kind_val == "butler" else web_switch.topic_config(source, menu)
                 if cfg:
                     body["config"] = cfg
+                    if isinstance(body.get("caps"), dict):  # Where the config comes from now (恢复跟随 moves it): as the build says.
+                        body["caps"] = {**body["caps"], "config_source": cfg["source"]}
                 # Any switch ends a move to the 备用池's backup model, 切回原模型 too (app/binding.py switch_topic): the bar goes.
-                moved = worker_failover.page_status(data) if plain else None
+                # An ordinary topic's, and a lead's given its own (Collector.topic_items ``pooled``).
+                pooled = plain or (kind_val == "lead" and model_config_scope.explicit(data))
+                moved = worker_failover.page_status(data) if pooled else None
                 if moved:
                     body["worker_failover"] = moved
                 else:
                     body.pop("worker_failover", None)
+                failover = self.collector.failover_of(state, data, traits_at(state, topic, topic_chat))
+                if failover:
+                    body["failover"] = failover
+                else:
+                    body.pop("failover", None)
         except Exception as exc:  # noqa: BLE001 - fall back to full build on any unexpected metadata shape
             self.runtime.log(f"web sync light topic patch fell back ({kind}): {type(exc).__name__}")
             return None
@@ -3699,7 +3734,7 @@ class WebSync:
                     and (is_restore or record.get("status", "pending") != "pending")):
                 # Its topic's number and project as Collector.topic_items gives them: a project's lead has no number.
                 found = projects.topic_project(state, rec_topic)
-                lead = found is not None and found.role == projects.LEAD and projects.enabled()
+                lead = projects.is_lead_topic(state, rec_topic)
                 label = "" if lead else board_read.topic_label(state, rec_topic)[0]
                 # A card that went on by itself is drawn with its turn's status (web_pairing.auto_control), as the topic's build has it.
                 auto = night_auto_advance.auto_answered(record)
@@ -3738,7 +3773,7 @@ class WebSync:
             self.push_upgrade(full=True)  # The page reads that the check is under way, or that the upgrade is, when it sees done.
             return
         if kind == "sidebar_prefs":
-            self.push_sidebar(full=True)  # The page reads the order it asked for when it sees done, every other device too.
+            self.push_sidebar(full=True, wait=SETTINGS_LOCK_WAIT)  # The page reads the order it asked for when it sees done, every other device too.
             return
         if kind in ("quota_refresh", "quota_account"):
             # The page reads that the reading is under way (or the snapshots as they are after an account action) when it

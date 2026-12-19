@@ -97,12 +97,15 @@ def _created(env, record) -> str:
     picture = avatar_of(state, lead, str(saved.get("chat_id") or ""), getattr(env, "profile", None), env.runtime.log)
     card = project_card(facts(state, saved, time.time(), titles_of(env.topics), avatar=picture))
     pending = (saved.get("card") or {}).get("pending_card_id") or ""
+    # The key holds the card's generation: a group opened again (app/web/web_group_ops.py group_upgrade) sends a new card
+    # under a key of its own, not the one its first card went with.
+    generation = int((saved.get("card") or {}).get("generation") or 0)
 
     def store(card_id, message, digest):
         projects.update_card(state, pid, card_id=card_id, message_id=message, sequence=0, created_at=time.time(),
                              digest=digest, wrote_at=time.time(), pending_card_id=None, closed=None)
     return publish(
-        env, state, saved["chat_id"], card, env.voice.key("project-card", pid + "-0"), card_id=pending,
+        env, state, saved["chat_id"], card, env.voice.key("project-card", f"{pid}-{generation}"), card_id=pending,
         on_created=lambda cid: projects.update_card(state, pid, pending_card_id=cid), record=store,
         topic=str(saved.get("lead_topic_id") or ""), route_chat=str(saved.get("chat_id") or ""),
         not_sent=f"project card not sent project={pid[:8]}", sent=f"project card sent project={pid[:8]} message=")
@@ -187,16 +190,16 @@ class ProjectCards:
         with file_cache.reading():
             # Every second: read as cached, none copied. A group's is a card left from the project it was (降为分组): shrunk.
             for record in projects.containers(ctx.state_dir, readonly=True):
+                if isinstance(record.get("pause_ask"), dict):  # A group's: the pause card of the project it was, closed.
+                    try:
+                        self.ask(ctx, record, now)
+                    except Exception as exc:  # noqa: BLE001 - the project's own card still refreshes
+                        self.runtime.log(f"project pause card failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
                 if projects.is_group(record):
                     card = record.get("card") if isinstance(record.get("card"), dict) else {}
                     if card.get("card_id") and card.get("message_id") and not card.get("closed"):
                         self.close_group(ctx, record, card, now)
                     continue
-                if isinstance(record.get("pause_ask"), dict):
-                    try:
-                        self.ask(ctx, record, now)
-                    except Exception as exc:  # noqa: BLE001 - the project's own card still refreshes
-                        self.runtime.log(f"project pause card failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
                 card = record.get("card") if isinstance(record.get("card"), dict) else {}
                 if not card.get("card_id") or not card.get("message_id"):
                     continue  # Still being sent (created), or no card yet.
@@ -206,7 +209,9 @@ class ProjectCards:
                     self.runtime.log(f"project card refresh failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
 
     def close_group(self, ctx, record, card, now) -> None:
-        """The card of a project turned into a group (app/web/web_group_ops.py downgrade): one line that says so. Never raises."""
+        """The card of a project turned into a group (app/web/web_group_ops.py downgrade): one line that says so, and closed
+        only while the record is that group with that card still: one opened again meanwhile (group_upgrade) has the card as
+        its project's, which ``refresh`` draws whole again over the line. Never raises."""
         pid = str(record["id"])
         seen = self.sched.setdefault(pid, {"digest": str(card.get("digest") or ""), "wrote": float(card.get("wrote_at") or 0),
                                            "next": 0.0, "failures": 0, "links": {}, "link_at": 0.0, "done_seen": 0.0,
@@ -214,7 +219,18 @@ class ProjectCards:
         if now < seen["next"]:
             return
         try:
-            self.settle(ctx, record, card, seen, now, reason=CLOSED_WORDS["group"])
+            if not projects.is_group(projects.read_record(ctx.state_dir, pid, readonly=True)):
+                return  # Opened again since this look read it.
+            built = settled_card(record.get("name"), reason=CLOSED_WORDS["group"])
+            if not self.write(ctx, record, card, seen, built, now):
+                return
+            seen["digest"] = digest_of(built)
+
+            def closed(data):
+                kept = data.get("card") if isinstance(data.get("card"), dict) else {}
+                if projects.is_group(data) and kept.get("card_id") == card.get("card_id"):
+                    kept.update(closed=True, settled_at=now, digest=seen["digest"])
+            projects.update(ctx.state_dir, pid, closed, stamp=False)
         except Exception as exc:  # noqa: BLE001 - tried again after the same wait as a failed write
             seen["failures"] += 1
             seen["next"] = now + min(BACKOFF, 2.0 ** seen["failures"])

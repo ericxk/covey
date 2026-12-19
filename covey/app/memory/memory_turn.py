@@ -470,7 +470,7 @@ def _turn_project(ctx, job) -> str:
 def lead_project(state_dir, topic) -> str:
     """The id of the project whose lead topic ``topic`` is ('' for any other topic, or when it cannot be read)."""
     try:
-        found = projects.topic_project(state_dir, topic) if topic else None
+        found = projects.managed_place(state_dir, topic) if topic else None  # A group's former lead leads none.
     except (OSError, ValueError):
         return ""
     return found.id if found is not None and found.role == projects.LEAD else ""

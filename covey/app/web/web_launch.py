@@ -266,13 +266,13 @@ def _target_project(state_dir: Path, chat: str, payload: dict) -> tuple[str, str
     if raw in (None, ""):
         return "", ""
     from covey.core import projects
-    if not projects.enabled():
-        raise ValueError("专项功能未开启，无法直接归入专项")
     if not isinstance(raw, str) or not projects.valid_id(raw):
         raise ValueError("目标专项编号格式不对")
     rec = projects.read_record(state_dir, raw)
     if not rec or rec.get("chat_id") != chat:
         raise ValueError("目标专项不认识，或不在你的私聊里")
+    if not projects.enabled() and not projects.is_group(rec):  # A group needs no 专项: a folder of the owner's topics.
+        raise ValueError("专项功能未开启，新话题只能直接放进普通分组")
     if projects.state_of(rec) not in (projects.ACTIVE, projects.PAUSED):
         raise ValueError("目标专项已经结束，不能再直接开话题")
     return raw, str(rec.get("name") or raw)

@@ -127,8 +127,8 @@ def project_mode(state_dir, found) -> tuple:
         except OSError:
             there = True
         return (found.id, None) if there else ("", INHERIT)
-    if projects.state_of(record) == projects.CANCELLED:
-        return "", INHERIT
+    if projects.state_of(record) == projects.CANCELLED or not projects.is_managed(record):
+        return "", INHERIT  # A group's topic follows the global setting: a group has no 托管 of its own.
     return found.id, mode_of(record)
 
 
@@ -302,7 +302,7 @@ def overrides(state_dir) -> dict:
             continue
         record = projects.read_record(state_dir, pid, readonly=True)
         mode = mode_of(record)
-        if mode == INHERIT or projects.state_of(record) == projects.CANCELLED:
+        if mode == INHERIT or projects.state_of(record) == projects.CANCELLED or not projects.is_managed(record):
             continue
         shown_projects.append({"id": pid, "name": str(record.get("name") or ""), "mode": mode, "updated_at": updated_of(record)})
     for topic in parts[TOPICS]:

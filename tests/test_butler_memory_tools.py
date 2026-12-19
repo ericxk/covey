@@ -90,7 +90,8 @@ class SaveTest(Case):
         self.assertEqual(memstore.entries(self.state), [])
         self.assertEqual([(item["type"], item["suggest"]["env"]["source"]) for item in memstore.review_items(self.state)],
                          [("env", "butler"), ("env", "butler")])
-        write_json(self.state / "projects" / f"{PID}.json", {"id": PID, "name": "评审", "chat_id": "oc"})
+        write_json(self.state / "projects" / f"{PID}.json",
+                   {"id": PID, "name": "评审", "chat_id": "oc", "lead_topic_id": projects.lead_topic_id("oc", PID)})
         kept = self.save(kind="note", scope="project", project=PID, text="评审工具装在 /opt/review/bin", said=said, quote=said)
         self.assertTrue(kept["ok"] and kept["text"].startswith("记下了"), kept)
 
@@ -126,7 +127,8 @@ class SaveTest(Case):
         self.assertEqual(memstore.decisions(self.state, "project", PID), [])
 
     def test_the_owners_words_the_same_as_a_leads_line_confirm_that_line_where_it_is(self):
-        write_json(self.state / "projects" / f"{PID}.json", {"id": PID, "name": "迁移", "chat_id": "oc"})
+        write_json(self.state / "projects" / f"{PID}.json",
+                   {"id": PID, "name": "迁移", "chat_id": "oc", "lead_topic_id": projects.lead_topic_id("oc", PID)})
         lead = memstore.add(self.state, kind="rule", scope="project", owner_key=PID, text="合并前先跑冒烟", said="summary", by="lead")
         answer = self.save(scope="project", project=PID, text="合并前先跑冒烟", said="以后合并前先跑冒烟", quote="以后合并前先跑冒烟")
         self.assertTrue(answer["ok"], answer)
@@ -205,7 +207,8 @@ class ReviseTest(Case):
     def test_retire_archives_a_rule_and_settles_a_decision(self):
         self.assertTrue(self.revise(key=self.entry.code.lower(), action="retire")["ok"])
         self.assertEqual(memstore.find(self.state, self.entry.ref).status, "archived")
-        write_json(self.state / "projects" / f"{PID}.json", {"id": PID, "name": "迁移", "chat_id": "oc"})
+        write_json(self.state / "projects" / f"{PID}.json",
+                   {"id": PID, "name": "迁移", "chat_id": "oc", "lead_topic_id": projects.lead_topic_id("oc", PID)})
         decision = memstore.add_decision(self.state, scope="project", owner_key=PID, text="选 Postgres")
         self.assertTrue(self.revise(key=decision.code, action="retire")["ok"])
         self.assertEqual(memstore.find(self.state, decision.ref).status, "done")

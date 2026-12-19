@@ -503,8 +503,9 @@ def progress_line(state_dir, record, now, members=None, stand=None, lead_now=Non
     its members (epoch seconds, 0 for none), ``revisit`` that time as the 看板 says it, ``revisit_fired`` one is being looked at.
     ``members`` (``member_view``'s), ``stand`` (``standing``'s) and ``lead_now`` (``lead_state``'s) when the caller read them
     already.
-    {} with 话题优先 off (core/topic_first.py), and for a project done, folded away or no longer one."""
-    if not topic_first.enabled() or not isinstance(record, dict):
+    {} with 话题优先 off (core/topic_first.py), for a project done, folded away or no longer one, and for a group (no lead,
+    no line of a lead's: core/projects.py is_managed)."""
+    if not topic_first.enabled() or not isinstance(record, dict) or not projects.is_managed(record):
         return {}
     if projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED) or projects.folded(record):
         return {}

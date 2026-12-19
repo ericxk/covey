@@ -219,7 +219,7 @@ class TopicsSwitchTest(BatchCase):
     def test_a_lead_switches_only_its_own_projects_topics(self):
         with mock.patch("covey.app.butler.butler_topics.lead_of", return_value=("p1", "专项")), \
                 mock.patch("covey.core.projects.topic_project",
-                           side_effect=lambda state, topic: SimpleNamespace(id="p1") if topic == self.topics[0] else None):
+                           side_effect=lambda state, topic: SimpleNamespace(id="p1", role="thread") if topic == self.topics[0] else None):
             answer = self.switch()
         self.assertTrue(answer["ok"], answer)
         rows = self.record()["rows"]

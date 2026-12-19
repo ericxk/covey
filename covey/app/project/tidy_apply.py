@@ -89,14 +89,16 @@ class Applier:
             said = [project_loop.room_words(room).rstrip("。"),
                     kept_autonomy(state, projects.read_record(state, made).get("threads") or ())]
             return True, "；".join([f"已建专项「{record.get('name')}」，专项卡在聊天区", *(part for part in said if part)])
+        current = projects.read_record(state, pid)
+        if not projects.is_managed(current):  # A proposal of a project turned into a group since: a group is the owner's.
+            return False, "这个专项已经结束，或已降为普通分组"
         if kind == proposals.JOIN:
             ok = self.join(ctx, record, chat)
             kept = kept_autonomy(state, record["topics"][:1]) if ok else ""
             return ok, ("已归进" + (f"；{kept}" if kept else "")) if ok else "没归进去：话题或专项已经变了"
         if kind == proposals.LEAVE:
             return True, self.leave(ctx, chat, record["topics"][0], pid)
-        current = projects.read_record(state, pid)
-        if not current or current.get("state") not in (projects.ACTIVE, projects.PAUSED):
+        if current.get("state") not in (projects.ACTIVE, projects.PAUSED):
             return False, "这个专项已经结束了"
         if kind == proposals.RENAME:
             if proposals.owner_named(current):
@@ -112,7 +114,7 @@ class Applier:
             dropped = []  # A project's own 托管 setting ends with it: its topics follow the kept one's (docs/usage.md 托管范围).
             for other in record["projects"][1:]:
                 gone = projects.read_record(state, other)
-                if not gone or gone.get("state") not in (projects.ACTIVE, projects.PAUSED):
+                if not projects.is_managed(gone) or gone.get("state") not in (projects.ACTIVE, projects.PAUSED):
                     continue
                 mode = autonomy_scope.mode_of(gone)
                 if mode != autonomy_scope.INHERIT:

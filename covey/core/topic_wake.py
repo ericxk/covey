@@ -51,12 +51,22 @@ def _is_butler_or_lead(state_dir, topic_id, chat_id) -> bool:
     return project_records.is_lead_topic(state_dir, topic_id, str(chat_id or "") or None)
 
 
+def _in_project(state_dir, topic_id) -> bool:
+    """Whether the topic.json of ``topic_id`` names a project it is in as more than a topic in a folder: a lead's (the one a
+    group had as a project too), or a member of a project with a lead, or of one whose record cannot be read now. A topic of
+    a group (core/projects.py is_group) is not: a group is the owner's folder of ordinary topics."""
+    found = project_records.topic_project(state_dir, topic_id)
+    return found is not None and not (
+        found.role == project_records.MEMBER
+        and project_records.is_group(project_records.read_record(state_dir, found.id, readonly=True)))
+
+
 def ordinary(state_dir, topic_id, chat_id) -> bool:
-    """Whether a topic is an ordinary one: not the butler's family (its leads too), not a project's, not 代答's, not a 直答话题
-    opened in another channel's chat (``_never_woken``), not a 协作 咨询通道. Who may ask for a revisit is ``may_revisit``;
-    app/panels/schedules.py's 周期任务 go by this one."""
+    """Whether a topic is an ordinary one: not the butler's family (its leads too), not a project's (a group's topic is an
+    ordinary one, ``_in_project``), not 代答's, not a 直答话题 opened in another channel's chat (``_never_woken``), not a 协作
+    咨询通道. Who may ask for a revisit is ``may_revisit``; app/panels/schedules.py's 周期任务 go by this one."""
     if (not topic_id or collab.is_channel(topic_id) or _is_butler_or_lead(state_dir, topic_id, chat_id)
-            or project_records.topic_project(state_dir, topic_id) is not None):
+            or _in_project(state_dir, topic_id)):
         return False
     return not _never_woken(state_dir, topic_id)
 

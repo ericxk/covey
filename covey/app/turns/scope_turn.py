@@ -64,7 +64,7 @@ def scoped(ctx, job, log):
         record = projects.read_record(ctx.state_dir, found.id, readonly=True) if found is not None else {}
         if record:
             projects.note_bound(ctx.state_dir, record)  # A record edited by hand: its line follows at its own turn.
-        own = projects.scope_of(record)
+        own = projects.scope_of(record if projects.is_managed(record) else {})  # A group sets nothing of its topics' skills.
         worked = _worked(ctx, data, repos, mapped)
         bound = projects.bound_skills(ctx.state_dir) + [name for repo in repos for name in repo.skills_allow]
         skills = skill_scope.policy([own, *(repomap.scope_of(repo) for repo, _ in worked)], bound)

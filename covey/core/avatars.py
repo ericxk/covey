@@ -88,7 +88,7 @@ def _active_counts(state_dir, leads, exclude_pid=None) -> dict:
         if pid == exclude_pid or name not in POOL:
             continue
         rec = projects.read_record(state_dir, pid)
-        if rec and projects.state_of(rec) in LIVE_STATES:
+        if projects.is_managed(rec) and projects.state_of(rec) in LIVE_STATES:  # A group holds no lead's avatar.
             counts[name] = counts.get(name, 0) + 1
     return counts
 

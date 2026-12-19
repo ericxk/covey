@@ -256,6 +256,22 @@ class FastPushAndLightPatchTest(WebCase):
         self.assertEqual(latest["model_name"], "")
         self.assertNotIn("repos", latest)
 
+    def test_a_switch_patch_redraws_the_failover_bar_and_where_the_config_comes_from(self):
+        """A switch ends a move to a backup and may move where the config comes from (恢复跟随): the light patch draws both
+        again as the full build does (``failover``, ``caps.config_source``), not the bar and source from before."""
+        self.topic(lines=())
+        self.sync.push_once(T0)
+        moved = {"from": "claude", "to": "codex", "reason": "额度用完"}
+        with mock.patch.object(web_collect.Collector, "build", side_effect=AssertionError("must not rebuild all turns")), \
+                mock.patch.object(web_collect.Collector, "failover_of", return_value=moved):
+            self.assertEqual(self.sync.patch_topic(TOPIC, "switch"), 1)
+        latest = self.web.items("topic")[-1]["data"]
+        self.assertEqual(latest.get("failover"), moved)
+        self.assertEqual(latest["caps"].get("config_source"), latest["config"]["source"])
+        with mock.patch.object(web_collect.Collector, "failover_of", return_value=None):
+            self.assertEqual(self.sync.patch_topic(TOPIC, "switch"), 1)
+        self.assertNotIn("failover", self.web.items("topic")[-1]["data"])
+
 
 class LockThrottleArchiveAndLedgerTest(WebCase):
     def test_plugins_and_settings_locks_not_held_across_http(self):

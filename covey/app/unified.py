@@ -391,6 +391,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.topics.web_sync = self.web_sync
             self.topic_seen.on_seen = self.web_sync.topics_seen
             self.proxy.owner_send.on_change = self.web_sync.owner_send_changed
+            # The sidebar's preferences (data contract v111): pushed once written (core/sidebar_store.py, WebSync.push_sidebar).
+            sidebar_store.add_listener(self.web_sync.sidebar_changed)
             # The owner's recalled or edited messages (app/steer/source_watch.py): one thread unless COVEY_SOURCE_WATCH=0.
             self.source_watch = SourceWatch(self.runtime, self.topics, self.messenger, self.voice)
             # 到点回来看 (app/panels/revisits.py): the thread that queues a topic's turn at the time it asked, COVEY_REVISIT=1.
@@ -734,8 +736,6 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.runtime.panel_events = panel_events
         if web_sync is not None:  # The page's panels (data contract v110): each event goes up as it is heard (WebSync.push_panels).
             panel_events.add_listener(web_sync.panel_heard)
-            # The sidebar's preferences (data contract v111): pushed once written (core/sidebar_store.py, WebSync.push_sidebar).
-            sidebar_store.add_listener(web_sync.sidebar_changed)
         # A background plugin's alerts (host.alert.*) and controlled bound-topic RPCs (host.topic.*).
         alerts = PluginAlerts(self.runtime, self.messenger, self.voice, self.plugin_manager.paths, ctx)
         topic_steer = PluginTopicSteer(

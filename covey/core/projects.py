@@ -252,8 +252,9 @@ def bound_path(state_dir) -> Path:
 
 
 def _bound_line(record) -> list:
-    """What ``record`` binds: its ``skills_allow``, sorted, while it is on; [] otherwise."""
-    return sorted(scope_of(record).allow) if state_of(record) in BINDING else []
+    """What ``record`` binds: its ``skills_allow``, sorted, while it is a project with a lead (``is_managed``: a group binds
+    none, the one it was as a project neither) that is on; [] otherwise."""
+    return sorted(scope_of(record).allow) if state_of(record) in BINDING and is_managed(record) else []
 
 
 def _bound_of(data):
@@ -596,23 +597,38 @@ def project_in(data):
 
 
 def is_lead_topic(state_dir, topic_id, chat_id=None) -> bool:
-    """Whether ``topic_id`` is a project's lead topic: COVEY_PROJECTS on, its topic.json says ``project.role`` lead, and
-    its id is the lead's of that project in its chat (``lead_topic_id``; ``chat_id`` when given, else the file's), so
-    a topic.json copied into another chat's topic is none. False when anything is missing."""
+    """Whether ``topic_id`` is a project's lead topic: COVEY_PROJECTS on, its topic.json says ``project.role`` lead, its id
+    is the lead's of that project in its chat (``lead_topic_id``; ``chat_id`` when given, else the file's), so a topic.json
+    copied into another chat's topic is none, and the record of that project, when there is one to read, has a lead
+    (``is_managed``): the lead a group had as a project (``former_lead_topic_id``) is none, as one kept from when
+    COVEY_PROJECTS was on is not. A lead whose record is gone or cannot be read now stays one (its turn says the record
+    is gone, app/project/project_lead.py; a moment's read error on the disk does not turn it into an ordinary topic).
+    False when anything else is missing."""
     if not enabled():
         return False
     found = topic_project(state_dir, topic_id)
-    return (found is not None and found.role == LEAD
-            and lead_topic_id(chat_id or found.chat_id, found.id) == topic_id)
+    if found is None or found.role != LEAD or lead_topic_id(chat_id or found.chat_id, found.id) != topic_id:
+        return False
+    record = read_record(state_dir, found.id, readonly=True)
+    return not record or is_managed(record)
+
+
+def managed_place(state_dir, topic_id):
+    """``topic_project`` of ``topic_id`` when COVEY_PROJECTS is on and its project has a lead (``is_managed``); None for a
+    topic in none, in a group (its member, or the lead it had as a project) or in a project whose record is gone, and with
+    COVEY_PROJECTS off. What every part of the leads' side goes by (receipts, the library, tokens, the project's memory,
+    托管, wake-ups): a group is a folder of the owner's topics and no more."""
+    if not enabled():
+        return None
+    found = topic_project(state_dir, topic_id)
+    return found if found is not None and is_managed(read_record(state_dir, found.id, readonly=True)) else None
 
 
 def is_member_topic(state_dir, topic_id) -> bool:
     """Whether ``topic_id`` is one of a project's members: COVEY_PROJECTS on, its topic.json says ``project.role``
     thread (what the code calls MEMBER) and that project has a lead (``is_managed``: a group's topic is an ordinary one)."""
-    if not enabled():
-        return False
-    found = topic_project(state_dir, topic_id)
-    return found is not None and found.role == MEMBER and is_managed(read_record(state_dir, found.id, readonly=True))
+    found = managed_place(state_dir, topic_id)
+    return found is not None and found.role == MEMBER
 
 
 def active_member(state_dir, topic_id, chat_id="") -> dict:

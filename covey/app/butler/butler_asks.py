@@ -2417,8 +2417,8 @@ def _deliver_cross_project_reply(gateway, state: Path, ask_path: Path, mine: dic
         return False
     source_proj = projects.read_record(state, source_pid, readonly=True) or {}
     source_state = projects.state_of(source_proj) if source_proj else ""
-    if not source_proj or (source_state != projects.ACTIVE and not projects.folded(source_proj)):
-        return False
+    if not projects.is_managed(source_proj) or (source_state != projects.ACTIVE and not projects.folded(source_proj)):
+        return False  # Gone, ended, or turned into a group: no lead to hand the answer back to.
     delivery_id = f"{target_pid or 'butler'}:{target_key or ask_key}"
     rid = "xproj-" + hashlib.sha256(f"{ask_key}:{delivery_id}".encode()).hexdigest()[:16]
     with resource_lock("butler-ask", str(ask_path)):

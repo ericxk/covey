@@ -1239,10 +1239,11 @@ export function sidebarOf(v: unknown): SettingsSidebar | undefined {
   if (revision === undefined || !Number.isInteger(revision) || revision < 1) return undefined;
   const sort = SIDEBAR_SORTS.find((each: SettingsSidebar['topic_sort']) => each === d.topic_sort) ?? SIDEBAR_SORTS[0];
   const buckets: Record<string, string[]> = {};
-  for (const [key, order] of Object.entries(obj(d.bucket_orders)).slice(0, SIDEBAR_BUCKETS_KEPT)) {
-    const kept: string[] = sidebarOrderOf(order);
-    if (SIDEBAR_KEY_RE.test(key) && kept.length) buckets[key] = kept;
-  }
+  // 先丢格式不对的桶和空的，再按上限留：脏键不占名额
+  const goodBuckets = Object.entries(obj(d.bucket_orders))
+    .map(([key, order]: [string, unknown]): [string, string[]] => [key, SIDEBAR_KEY_RE.test(key) ? sidebarOrderOf(order) : []])
+    .filter(([, kept]: [string, string[]]) => kept.length > 0);
+  for (const [key, kept] of goodBuckets.slice(0, SIDEBAR_BUCKETS_KEPT)) buckets[key] = kept;
   return {
     schema_version: finite(d.schema_version) ?? 1,
     topic_sort: sort,

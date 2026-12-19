@@ -161,6 +161,9 @@ export class WorkbenchQueryService {
       status: p.status,
       status_reason: str(d.status_reason),
       lead_topic_key: str(d.lead_topic_key) || null,
+      // v111：分组（mode=group，没有负责人）和降级前有过负责人（has_former_lead），与快照里的专项条目同一个口径
+      ...(d.mode === 'group' || d.mode === 'project' ? { mode: d.mode } : {}),
+      ...(d.has_former_lead === true ? { has_former_lead: true } : {}),
       memory: arr<MemoryItem>(d.memory),
       library: arr<LibraryItem>(d.library),
       ...(topicKeys.length ? { topic_keys: topicKeys } : {}),

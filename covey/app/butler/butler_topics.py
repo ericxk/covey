@@ -88,8 +88,8 @@ def lead_of(env, request):
     topic = str(job.get("topic_id") or "")
     if not topic or not butler.is_lead(topic, job.get("chat_id")):
         return None
-    found = projects.topic_project(Path(env.state_dir), topic)
-    return (found.id, projects.read_record(Path(env.state_dir), found.id).get("name") or "") if found else None
+    record = projects.lead_record(Path(env.state_dir), topic, str(job.get("chat_id") or "") or None, readonly=True)
+    return (str(record["id"]), str(record.get("name") or "")) if record else None
 
 
 def source_of(env, request, owner) -> dict | None:

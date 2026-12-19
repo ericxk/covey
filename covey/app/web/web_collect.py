@@ -795,7 +795,7 @@ def project_autonomy(record, autonomy) -> dict:
     """v102: a project's own 托管 setting (``autonomy``) and where it puts its topics that have none of their own
     (``effective_autonomy``): a cancelled project's setting reaches none (its topics are ordinary again), so it says the
     global one."""
-    mode = autonomy_scope.mode_of(record)
+    mode = autonomy_scope.INHERIT if projects.is_group(record) else autonomy_scope.mode_of(record)  # A group's: the global one.
     reaches = mode != autonomy_scope.INHERIT and projects.state_of(record) != projects.CANCELLED
     found = autonomy_scope.resolve(autonomy, project_mode=mode if reaches else autonomy_scope.INHERIT)
     return {"autonomy": mode, "effective_autonomy": autonomy_scope.view(dataclasses.replace(
@@ -1342,7 +1342,9 @@ class Collector:
         if reuse and kept is not None and kept[1] == chat and kept[2] == generation and began - kept[0] <= TOUCH_REUSE_SECONDS:
             _, _, _, records, self.leads, self.projects = kept
             return records, [butler_topic_id(chat), *self.leads]
-        records = self.shared.project_records(state, chat)
+        # With 专项 off a project with a lead is not the page's (its lead and topics are ordinary ones); a group is every Covey's.
+        records = [record for record in self.shared.project_records(state, chat)
+                   if projects.enabled() or projects.is_group(record)]
         self.leads = {str(record.get("lead_topic_id")): record for record in records if record.get("lead_topic_id")} if projects.enabled() else {}
         self.projects = {str(record.get("id")): record for record in records}
         with self.shared.lock:
@@ -2111,8 +2113,10 @@ class Collector:
             files.append(file_stamp(topic_gist.path(state, topic)))
         involved = tuple(sorted((cid, self._record_rev("collab", "id", record)) for cid, record in self.collab_now.items()
                                 if topic in parties(record))) if topic in self.collab_topics else ()
-        # With each project's own 托管 and state: a change of either changes the topic's ``effective_autonomy`` (v102).
-        joined = tuple(sorted((pid, projects.joined_at(record, topic), autonomy_scope.mode_of(record), projects.state_of(record))
+        # With each project's own 托管, state and mode: a change of any changes the topic's ``effective_autonomy`` (v102; a
+        # group's topic follows the global 托管, core/autonomy_scope.py).
+        joined = tuple(sorted((pid, projects.joined_at(record, topic), autonomy_scope.mode_of(record), projects.state_of(record),
+                               projects.is_group(record))
                               for pid, record in self.projects.items() if projects.joined_at(record, topic)))
         lead_project = self.leads.get(topic)
         lead_mark = None
@@ -2471,6 +2475,10 @@ class Collector:
         label, title = ("", BUTLER_TITLE) if butler else ("", LEAD_TITLE) if project else self.label_of(state, topic)
         data, stamp = self.kept_json(topic_file(state, topic), readonly=True)
         found = None if butler else project_of(data)  # projects.topic_project's reading of the same topic.json.
+        # With 专项 off a topic of a project with a lead shows as an ordinary one, and stays where it is (app/web/web_ops.py topic_move).
+        held = (found is not None and not projects.enabled()
+                and not projects.is_group(projects.read_record(state, found.id, readonly=True)))
+        found = None if held else found
         top_level = butler or project is not None
         paused = not top_level and _question_blocks_queue(records, questions)
         active = active_live_job(records, questions, top_level=top_level)
@@ -2581,7 +2589,7 @@ class Collector:
         retired = str(data.get("retired") or "")
         body["ops"] = web_sync.topic_ops(row.role, group=bool(group_meta), left=bool(group_meta.get("chat", {}).get("left")),
                                          outside="outside" in body, retired=retired,
-                                         movable=row.movable and projects.enabled() and not data.get("proxy"),
+                                         movable=row.movable and not held and not data.get("proxy"),
                                          autonomy=not autonomy_scope.excluded(topic, data))
         body["caps"] = {"switch_mode": row.switch_mode, "requires_bridge_tools": row.requires_bridge_tools,
                         "supports_work_mode": row.supports_work_mode, "allow_question_aside": row.allow_question_aside,
@@ -4532,23 +4540,26 @@ class Collector:
             if kept is not None and kept[0] == basis and not forced_this:
                 out.append(kept[1])
                 continue
-            try:
-                entries = project_memory.entries(state, record)
-                # The read a member topic's turn takes (app/project/project_context.py memory_view).
-                view = core_memory.project_view(entries, pid)
-                carried = {item["ref"] for item in view["kept"]}
-                def number(topic):
-                    return self.topic_number(state, topic)
-                memory = [self.memory_row(row, pid, carried, number) for row in entries if not row["deleted"]]
-                library = [self.library_row(state, row, number) for row in project_library.entries(state, pid)
-                           if not row.get("purged") and row.get("source") != "result"]  # Whole replies: the lead's (C7).
-                version = view["version"]
-            except Exception:  # noqa: BLE001 - the rest of the project is still worth pushing
-                memory, library, version = [], [], ""
+            group = projects.is_group(record)  # No memory, library, receipts, 进度一行 or 托管 of its own: a folder of topics.
+            memory, library, version = [], [], ""
+            if not group:
+                try:
+                    entries = project_memory.entries(state, record)
+                    # The read a member topic's turn takes (app/project/project_context.py memory_view).
+                    view = core_memory.project_view(entries, pid)
+                    carried = {item["ref"] for item in view["kept"]}
+                    def number(topic):
+                        return self.topic_number(state, topic)
+                    memory = [self.memory_row(row, pid, carried, number) for row in entries if not row["deleted"]]
+                    library = [self.library_row(state, row, number) for row in project_library.entries(state, pid)
+                               if not row.get("purged") and row.get("source") != "result"]  # Whole replies: the lead's (C7).
+                    version = view["version"]
+                except Exception:  # noqa: BLE001 - the rest of the project is still worth pushing
+                    memory, library, version = [], [], ""
             progress = owner_progress(state, chat, {"goal": project_lead.lead_goal(record), **progress_fields(
-                record, self.inbox_of(state, str(pid), readonly=True) if turn_source.enabled() else ())})
+                record, self.inbox_of(state, str(pid), readonly=True) if turn_source.enabled() and not group else ())})
             goal = progress.pop("goal")
-            line = self.progress_of(state, record) if first else {}
+            line = self.progress_of(state, record) if first and not group else {}
             try:
                 note_summary = notes.note_meta(state, "project", str(pid))
             except Exception as exc:  # noqa: BLE001 - a broken note file must never block project sync

@@ -44,6 +44,8 @@ class MemberRevisitTest(RevisitCase):
     """The topic is a project's member (its topic.json says so) and 到点回来看 is on."""
 
     def join(self):
+        """The topic joins a project with a lead (its record, as an upgrade writes it: a group's topic is an ordinary one)."""
+        projects.create(self.state, projects.new_record(chat_id="chat", name="专项", project_id="abc123def456"))
         set_topic_project(self.state, self.topic, "abc123def456", projects.MEMBER)
 
     def test_a_member_asks_for_a_look_and_its_turn_is_queued_at_its_time(self):
@@ -74,7 +76,7 @@ class MemberRevisitTest(RevisitCase):
         self.join()
         app, ctx = self.route("src")
         job = make_job(topic_id=self.topic, chat_id="chat")
-        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
+        with mock.patch.dict(os.environ, {topic_first.SWITCH: "0", projects.ENV: "1"}):  # A lead runs to be told.
             self.assertEqual((Runs._revisit_note(self.ctx, job), Runs.waits_of(self.ctx, job)), ("", WAIT_LEAD))
             self.assertNotIn(revisits.REVISIT_RULE, app.runs._system_notes(ctx, job))
             self.assertFalse(revisits.may_revisit(self.state, self.topic, "chat"))

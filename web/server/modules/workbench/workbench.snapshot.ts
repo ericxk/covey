@@ -393,9 +393,6 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     // 结果收件箱的层（待拍板、报错停住、已生效可用、排队上线中）和最新交付的提交走到哪了
     const delivery = deliveryStateOf(r.delivery_state);
     if (delivery) out.delivery_state = delivery;
-    // 干活话题当前是否已切到备用模型
-    const workerFailover = workerFailoverOf(r.worker_failover);
-    if (workerFailover) out.worker_failover = workerFailover;
     // v102：话题自己的托管设置和现在按哪一档托管
     const autonomy = autonomyModeOf(r.autonomy);
     if (autonomy) out.autonomy = autonomy;
@@ -404,6 +401,11 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     // v110：插件面板槽的入口（最多 PANEL_REFS_MAX 个，长的字截短补省略号）
     const panelRefs = panelRefsOf(r.panel_refs);
     if (panelRefs) out.panel_refs = panelRefs;
+  }
+  // 干活话题当前是否已切到备用模型；自己选过配置的负责人也会切，同样带
+  if (r.kind === 'topic' || r.kind === 'lead' || !r.kind) {
+    const workerFailover = workerFailoverOf(r.worker_failover);
+    if (workerFailover) out.worker_failover = workerFailover;
   }
   // 网页能做的操作、角色能力和正在用的备用模型：管家、负责人、普通话题都带
   const ops = opsOf(r.ops);
@@ -425,8 +427,8 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     const total = Number(r.queued_total);
     if (Number.isInteger(total) && total > queuedJobs.length) out.queued_total = total;
   }
-  // v20 话题现在的配置；v36 起负责人也带（它的换配置）。管家的不在这里换
-  const config = r.kind === 'topic' || r.kind === 'lead' || !r.kind ? configOf(r.config) : undefined;
+  // v20 话题现在的配置；v36 起负责人也带（它的换配置）；v111 起管家也带（和设置里的管家配置同步，config.source 说配置来自哪一层）
+  const config = configOf(r.config);
   if (config) out.config = config;
   // v34：约好到点回来看、等你确认的代发草稿（Covey 开关关着或没有时不推，这里也就没有）
   const revisit = revisitOf(r.revisit);

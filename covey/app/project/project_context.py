@@ -56,12 +56,13 @@ FILES_PER_MESSAGE = 5
 
 
 def member_record(ctx, job):
-    """(project id, its record) of the project ``job``'s topic is an ordinary topic of, that is not cancelled; None otherwise
-    (also with COVEY_PROJECTS or COVEY_PROJECT_MEMORY off, and for a 代答 topic)."""
+    """(project id, its record) of the project with a lead ``job``'s topic is an ordinary topic of, that is not cancelled; None
+    otherwise (a group's topic is an ordinary one: core/projects.py managed_place; also with COVEY_PROJECTS or
+    COVEY_PROJECT_MEMORY off, and for a 代答 topic)."""
     if not projects.memory_enabled() or proxy_topic(ctx):
         return None
     state = ctx.state_dir
-    found = projects.topic_project(state, getattr(job, "topic_id", "") or ctx.topic_id)
+    found = projects.managed_place(state, getattr(job, "topic_id", "") or ctx.topic_id)
     if found is None or found.role != projects.MEMBER:
         return None
     record = projects.read_record(state, found.id)
@@ -214,7 +215,9 @@ def remember_answer(state_dir, topic_id, record, log=None, *, owners=False, sett
                 or triage.state(record) in {triage.HELD, triage.ANSWERED}):
             return
         state = Path(state_dir)
-        found = projects.topic_project(state, topic_id)
+        # A topic of a project with a lead notes the answer in the project's memory (none with COVEY_PROJECT_MEMORY off); a
+        # group's, and every topic with 专项 off, in its own (core/projects.py managed_place).
+        found = projects.managed_place(state, topic_id)
         if found is not None and not projects.memory_enabled():
             return
         scope, owner = ("project", found.id) if found is not None else ("topic", str(topic_id or ""))

@@ -140,6 +140,7 @@ class WorkspaceGistsTests(unittest.TestCase):
         """A project's topics in the same workspace, or on the same repository, stay in the project: they came into the
         ordinary topics of a workspace (and of a repository) the project shared."""
         self.enterContext(mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}))
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="产品体验", project_id="0123456789ab"))
         self.topic("a" * 16, 1, "专项里的事")
         self.declared("a" * 16, [], home=False, project="0123456789ab")
         self.topic("b" * 16, 2, "同工作区不在专项")
