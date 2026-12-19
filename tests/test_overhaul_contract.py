@@ -254,6 +254,25 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertIn("out.panel_origin = panelOrigin", extras.group(0))  # The owner's turn says which panel its words came from.
         self.assertIn("t.data->'panel_refs' as panel_refs", SNAPSHOT_TS.read_text(encoding="utf-8"))
 
+    def test_the_groups_and_the_sidebar_are_the_same_on_both_sides(self):
+        # v111 分组和侧栏偏好: Covey checks a group_create, a group_upgrade and a sidebar_prefs (app/web/web_group_ops.py,
+        # core/sidebar_store.py); the page's server lets through only what its own copies of these say (workbench.outbox-check.ts).
+        from covey.app.web import web_group_ops
+        from covey.core import sidebar_store
+
+        api = API.read_text(encoding="utf-8")
+        self.assertEqual(web_sync.SIDEBAR_FROM, 111)
+        self.assertEqual(ts_array("PROJECT_MODES"), [projects.MODE_PROJECT, projects.MODE_GROUP])
+        self.assertEqual(ts_array("SIDEBAR_SORTS"), list(sidebar_store.SORTS))
+        self.assertEqual(ts_array("SIDEBAR_OPS"), list(sidebar_store.OPS))
+        self.assertEqual(ts_array("SIDEBAR_CLEAR_SCOPES"), list(sidebar_store.CLEAR_SCOPES))
+        self.assertEqual(ts_number("SIDEBAR_KEYS_MAX"), sidebar_store.KEYS_MAX)
+        self.assertEqual(re.search(r"^export const SIDEBAR_KEY_RE = /\^(.*)\$/u;$", api, re.M).group(1), sidebar_store.KEY_RE.pattern)
+        self.assertEqual(ts_number("GROUP_TOPICS_MAX"), web_group_ops.GROUP_TOPICS_MAX)
+        self.assertEqual(ts_number("PROJECT_GOAL_MAX"), projects.GOAL_CHARS)
+        fields = re.search(r"export interface SettingsSidebar \{(.*?)\n\}", api, re.S).group(1)
+        self.assertEqual(re.findall(r"^  (\w+):", fields, re.M), list(sidebar_store.empty()))
+
     def test_the_limits_written_twice_are_the_same(self):
         self.assertEqual((web_files.MAX_FILES, web_files.MAX_BYTES), (ts_number("UPLOAD_MAX_FILES"), ts_number("UPLOAD_MAX_BYTES")))
         self.assertEqual(web_report_dm.PNG_BYTES, ts_number("USAGE_REPORT_PNG_MAX_BYTES"))  # v104 usage_report_dm's picture.

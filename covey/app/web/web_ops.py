@@ -130,6 +130,7 @@ from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
 from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_assist, web_memory, web_panel_slot,
                            web_plugin_images, web_plugins, web_quota, web_report_dm, web_turns)
+from covey.app.web.web_group_ops import GroupOps
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
 from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -236,8 +237,8 @@ def check_upgrade(upgrader, checked=None) -> None:
         upgrader.log(f"web upgrade check not pushed: {type(exc).__name__}")
 
 
-class Ops:
-    """The page's operations done in this Bridge. ``env``: app/butler/butler_env.py ButlerEnv (runtime, topics, state_dir). ``hear(event)``: takes
+class Ops(GroupOps):
+    """The page's operations done in this Bridge (the groups' and the sidebar's: app/web/web_group_ops.py). ``env``: app/butler/butler_env.py ButlerEnv (runtime, topics, state_dir). ``hear(event)``: takes
     the owner's top-level message ``event`` as the Feishu consumer would give it and answers why it did not take it ('' when it did);
     None: the butler cannot be spoken to from the page."""
 
@@ -441,7 +442,9 @@ class Ops:
                        "plugin_op": self.plugin_op, "note_op": self.note_op,
                        "artifact_fetch": self.artifact_fetch, "im_assist": self.im_assist,
                        "browser_op": self.browser_op, "usage_report_dm": self.usage_report_dm,
-                       "history_search": self.history_search}.get(kind)
+                       "history_search": self.history_search, "group_create": self.group_create,
+                       "group_upgrade": self.group_upgrade, "group_downgrade": self.group_downgrade,
+                       "group_dissolve": self.group_dissolve, "sidebar_prefs": self.sidebar_prefs}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -1447,32 +1450,38 @@ class Ops:
 
     # -- topic_move --------------------------------------------------------------------------------------------------------
 
-    def topic_move(self, state, chat, row, payload) -> str:
-        """Move an ordinary private-chat topic into/between projects or out to independent (v66, app/project/project_members.py move_topic)."""
-        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
-            raise ValueError("只有机器人的使用者能调整话题归属")
-        if not projects.enabled():
-            raise ValueError("专项功能未开启，无法调整话题归属")
-        topic = str(row.get("topic_key") or "")
+    def movable_topic(self, state, chat, topic) -> None:
+        """ValueError unless ``topic`` is one of the owner's private chat (``chat`` it) that may go into a group or project
+        and out of one: not the butler's, a lead's, 代答 or retired."""
         if not TOPIC_ID.fullmatch(topic):
             raise ValueError("没有话题编号")
-        owner_chat = self.runtime.access.owner_space()
-        if chat != owner_chat:
+        if chat != self.runtime.access.owner_space():
             raise ValueError("群里的话题不能归入专项")
         data = read_object(topic_file(state, topic))
-        if not data or data.get("chat_id") != owner_chat:
+        if not data or data.get("chat_id") != chat:
             raise ValueError("这个话题不认识，或不在你的私聊里")
-        if is_butler_root(topic, owner_chat):
+        if is_butler_root(topic, chat):
             raise ValueError("大厅管家话题不能移动归属")
         found = projects.topic_project(state, topic)
         if (found is not None and found.role == projects.LEAD) or any(
-            r.get("lead_topic_id") == topic for r in projects.records(state, owner_chat)
+            r.get("lead_topic_id") == topic for r in projects.records(state, chat)
         ):
             raise ValueError("专项负责人主话题不能移动归属")
         if data.get("proxy"):
             raise ValueError("代答话题不能移动归属")
         if data.get("retired"):
             raise ValueError("已下线的话题不能移动归属")
+
+    def topic_move(self, state, chat, row, payload) -> str:
+        """Move an ordinary private-chat topic into/between projects and groups or out to independent (v66, v111 for groups,
+        app/project/project_members.py move_topic)."""
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能调整话题归属")
+        if not projects.enabled():
+            raise ValueError("专项功能未开启，无法调整话题归属")
+        topic = str(row.get("topic_key") or "")
+        owner_chat = self.runtime.access.owner_space()
+        self.movable_topic(state, chat, topic)
         raw_target = payload.get("project_key")
         if raw_target is None or raw_target == "":
             target_pid = None
@@ -1499,10 +1508,11 @@ class Ops:
         moved = project_members.scope_moved(before, project_members.scope_words(state, topic))
         kept += f"；{moved}" if moved else ""
         if new_pid is None:
-            return "已移出专项" + kept
-        raw_name = str((projects.read_record(state, new_pid) or {}).get("name") or new_pid)
+            return ("已移出分组" if projects.is_group(projects.read_record(state, old_pid)) else "已移出专项") + kept
+        target = projects.read_record(state, new_pid) or {}
+        raw_name = str(target.get("name") or new_pid)
         name = raw_name if len(raw_name) <= 30 else raw_name[:29] + "…"
-        return f"已归入专项「{name}」" + kept
+        return (f"已放进分组「{name}」" if projects.is_group(target) else f"已归入专项「{name}」") + kept
 
     # -- topic_autonomy, project_autonomy (v102) ----------------------------------------------------------------------------
 
@@ -2822,7 +2832,7 @@ class Ops:
     # -- 专项的收尾、停止 (data contract v34) -------------------------------------------------------------------------------
 
     def owned_project(self, state, chat, row, what) -> dict:
-        """The record of the row's project, the owner's (app/access.py is_owner) and in his chat; ValueError says why not."""
+        """The record of the row's project or group, the owner's (app/access.py is_owner) and in the owner's chat; ValueError says why not."""
         pid = str(row.get("project_key") or "")
         if not projects.valid_id(pid):
             raise ValueError("没有专项编号")
@@ -2833,13 +2843,21 @@ class Ops:
             raise ValueError(f"只有机器人的使用者能{what}")
         return record
 
+    def managed_project(self, state, chat, row, what) -> dict:
+        """``owned_project`` of a project with a lead (core/projects.py is_managed): a group has no 停止, 收尾 or 重开 of a
+        project (it is dissolved, or given a lead, app/web/web_group_ops.py)."""
+        record = self.owned_project(state, chat, row, what)
+        if not projects.is_managed(record):
+            raise ValueError("这是普通分组，没有负责人，不能" + what)
+        return record
+
     def project_stop(self, state, chat, row, payload) -> str:
         """停止 of a project from the page: what 停止专项 on its 专项卡 does to one that is on (``ACTIVE``: app/project/project_clicks.py
         stop_project) and what 停 on its pause card does to one a guard paused and put to the owner (``project_loop.answer_pause``):
         停住 as the owner's stop, the lead's and the member topics' queued and running tasks asked to stop (stop source ``project``,
         the owner's own, as on the card: his 继续 lets the lead hand them work again, app/project/project_tools.py owner_held). Any other
         state, or the pause card's choice made already, says why and does nothing."""
-        record = self.owned_project(state, chat, row, "停止专项")
+        record = self.managed_project(state, chat, row, "停止专项")
         pid, name = str(record["id"]), str(record.get("name") or "专项")[:30]
         ask = record.get("pause_ask") if isinstance(record.get("pause_ask"), dict) else None
         if record.get("state") == projects.ACTIVE:
@@ -2869,7 +2887,7 @@ class Ops:
         of his own choosing on a project that is on (the lead sums up and calls project_finish). The lead's own gates go first
         and refuse with their reason, nothing done: a member topic running or waiting for the owner (app/project/project_lead.py
         live_members), the 目标检查表 or 协作 gaps not dealt with (app/project/project_tools.py checklist_gate)."""
-        record = self.owned_project(state, chat, row, "收尾专项")
+        record = self.managed_project(state, chat, row, "收尾专项")
         pid, name = str(record["id"]), str(record.get("name") or "专项")[:30]
         if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
             raise ValueError(f"专项「{name}」已经{'做完' if record.get('state') == projects.DONE else '取消'}了，不用再收尾")
@@ -3137,7 +3155,7 @@ class Ops:
         """重新打开 of a project that is done, and 继续 of one a guard or the owner stopped (``projects.RESUMABLE``): on again.
         The project's item goes up with the ack (``_note_projects``): the page swaps its read-only bar for the input box as it
         sees done, not a full minute later at the next pass. Only the owner's (``owned_project``), as every other change of a project."""
-        record = self.owned_project(state, chat, row, "重开专项")
+        record = self.managed_project(state, chat, row, "重开专项")
         pid = str(record["id"])
         if record.get("state") == projects.CANCELLED:
             raise ValueError("这个专项已经取消，不能重开")

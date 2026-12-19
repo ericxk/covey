@@ -4813,3 +4813,80 @@ test('跨专项转交回执：handed 白名单放行 6 个下游可选字段、�
     state: '处理中',
   });
 });
+
+test('数据约定 v111：分组的 mode、侧栏偏好随快照带回；角色能力、备用模型、负责人的 ops 和配置来源照推照转；新发件动作和恢复跟随按形状放行', async () => {
+  const lr = await startLogin();
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const cookie = cookiePair(cookieOf(await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie }), 'covey_session'));
+  const now = Date.now() / 1000;
+  const lead = '0123456789abcdef0123456789abcdef';
+  const caps = { switch_mode: 'global_sync', requires_bridge_tools: true, supports_work_mode: false, allow_question_aside: false, question_blocks_input: true, can_collab: false, config_source: 'project' };
+  const failover = { scope: 'scheduler', from: 'Codex · gpt-6', to: 'Claude · opus', reason: 'quota', reason_words: '额度用完', at: now - 60, reset_at: null, restore_kind: 'scheduler_backup_restore' };
+  const sidebar = { schema_version: 1, topic_sort: 'recent', group_order: ['grp111aa', 'bad key', 'grp111aa', 'prj111bb'], pin_order: [lead], bucket_orders: { grp111aa: [lead], 'Bad!': [lead] }, revision: 3, updated_at: now };
+  const pushed = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'project', key: 'grp111aa', rev: 'g1', data: { title: '读书', status: '在做', mode: 'group', has_former_lead: true, lead_topic_key: '', topic_keys: [], updated_at: now } },
+        { type: 'project', key: 'prj111bb', rev: 'g1', data: { title: '专项乙', status: '在做', mode: 'weird', lead_topic_key: lead, topic_keys: [], updated_at: now } },
+        { type: 'topic', key: lead, rev: 'g1', data: {
+          title: '专项乙', kind: 'lead', state: '空闲', number: 0, project_key: 'prj111bb', updated_at: now,
+          ops: ['say', 'switch', 'stop'], caps: { ...caps, extra: 1 }, failover,
+          config: { model: 'claude:opus', effort: '', work_mode: '', workspace: '/w', run_mode: 'direct', source: 'project' },
+        } },
+        { type: 'settings', key: 'sidebar', rev: 'g1', data: sidebar },
+      ],
+    },
+  });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+  const snap = await (await api('/api/snapshot', { cookie })).json();
+  const group = snap.projects.find((p) => p.key === 'grp111aa');
+  assert.equal(group?.mode, 'group');
+  assert.equal(group?.has_former_lead, true);
+  const project = snap.projects.find((p) => p.key === 'prj111bb');
+  assert.equal(project?.mode, undefined, '不认识的 mode 不转');
+  assert.equal(project?.has_former_lead, undefined);
+  const leadTopic = snap.topics.find((t) => t.key === lead);
+  assert.deepEqual(leadTopic?.ops, ['say', 'switch', 'stop']);
+  assert.deepEqual(leadTopic?.caps, caps);
+  assert.deepEqual(leadTopic?.failover, failover);
+  assert.equal(leadTopic?.config?.source, 'project');
+  assert.deepEqual(snap.sidebar, {
+    schema_version: 1, topic_sort: 'recent', group_order: ['grp111aa', 'prj111bb'], pin_order: [lead], bucket_orders: { grp111aa: [lead] }, revision: 3, updated_at: now,
+  });
+
+  const post = (op, kind, body) => api('/api/outbox', { method: 'POST', cookie, body: { op_id: op, kind, ...body } });
+  const accepted = [
+    ['v111-gc', 'group_create', { payload: { name: '  读书  笔记 ', topic_keys: [lead], avatar: 'bot-teal' } }],
+    ['v111-gu', 'group_upgrade', { project_key: 'grp111aa', payload: { goal: '', wake: false, lead: { harness: 'claude', model: 'opus' } } }],
+    ['v111-gd', 'group_downgrade', { project_key: 'prj111bb', payload: {} }],
+    ['v111-gx', 'group_dissolve', { project_key: 'grp111aa', payload: {} }],
+    ['v111-sp1', 'sidebar_prefs', { payload: { op: 'reorder_bucket', bucket: 'grp111aa', keys: [lead] } }],
+    ['v111-sp2', 'sidebar_prefs', { payload: { op: 'clear_order', scope: 'all' } }],
+    ['v111-fl', 'switch', { topic_key: lead, payload: { follow: true } }],
+  ];
+  for (const [op, kind, body] of accepted) {
+    const res = await post(op, kind, body);
+    assert.equal(res.status < 300, true, `${kind}：${await res.clone().text()}`);
+  }
+  const refused = [
+    ['v111-bad1', 'group_create', { payload: { name: '   ' } }],
+    ['v111-bad2', 'group_create', { topic_key: lead, payload: { name: '读书' } }],
+    ['v111-bad3', 'group_upgrade', { project_key: 'grp111aa', payload: { wake: 'yes' } }],
+    ['v111-bad4', 'group_upgrade', { project_key: 'grp111aa', payload: { lead: { model: 'opus' } } }],
+    ['v111-bad5', 'group_dissolve', { project_key: 'grp111aa', payload: { now: true } }],
+    ['v111-bad6', 'sidebar_prefs', { payload: { op: 'set_sort', sort: 'alpha' } }],
+    ['v111-bad7', 'sidebar_prefs', { payload: { op: 'reorder_groups', keys: [] } }],
+    ['v111-bad8', 'sidebar_prefs', { payload: { op: 'clear_order', scope: 'groups', bucket: 'grp111aa' } }],
+    ['v111-bad9', 'switch', { topic_key: lead, payload: { follow: true, model: 'claude:opus' } }],
+  ];
+  for (const [op, kind, body] of refused) assert.equal((await post(op, kind, body)).status, 400, `${kind} ${JSON.stringify(body.payload)}`);
+  const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
+  const created = inbox.items.find((i) => i.op_id === 'v111-gc');
+  assert.deepEqual(created?.payload, { name: '读书 笔记', topic_keys: [lead], avatar: 'bot-teal' });
+  assert.equal(inbox.items.find((i) => i.op_id === 'v111-gd')?.project_key, 'prj111bb');
+  assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('v111-bad')));
+});

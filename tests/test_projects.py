@@ -61,8 +61,11 @@ class Case(unittest.TestCase):
         return topic_id
 
     def thread(self, topic_id=THREAD, pid=PID):
+        """A member topic of ``pid``: its topic.json, and the project's record when there is none yet (a topic is a member
+        only of a project with a lead, core/projects.py is_managed)."""
         write_topic(self.state, topic_id=topic_id, chat_id=CHAT, harness_id="claude",
                     project=projects.project_field(pid, projects.MEMBER))
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=pid))
         return topic_id
 
 
@@ -343,6 +346,7 @@ class PredicateTest(Case):
 
     def test_the_read_is_kept_until_the_file_changes_and_a_change_shows_at_once(self):
         lead = self.lead()
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=PID))
         with mock.patch.object(projects, "read_object", wraps=projects.read_object) as read:
             for _ in range(5):
                 self.assertTrue(projects.is_lead_topic(self.state, lead, CHAT))
@@ -517,6 +521,7 @@ class PlacementTest(Case):
     def test_an_upgrade_takes_effect_on_the_next_plan(self):
         topic = "cd" * 16
         self.topic(topic)
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=PID))
         self.assertEqual(self.plan(topic).role, "topic")
         topics.set_topic_project(self.state, topic, PID, "thread")
         self.assertEqual(self.plan(topic).role, "project_member")

@@ -251,10 +251,10 @@ def long_lived(state_dir, chat) -> list:
         return []
     state = Path(state_dir)
     ids = [butler.butler_topic_id(chat), *(butler_tracks.track_topic_id(chat, slot) for slot in range(1, butler_tracks.SLOTS + 1))]
-    for record in projects.records(state, chat):
-        pid = record.get("id") if isinstance(record, dict) else None
-        if isinstance(pid, str) and pid:
-            ids.append(projects.lead_topic_id(chat, pid))
+    for record in projects.containers(state, chat, readonly=True):  # A group's lead from before it became one too.
+        lead = projects.lead_of(record)
+        if lead:
+            ids.append(lead)
     return [topic_file(state, topic_id) for topic_id in ids]
 
 

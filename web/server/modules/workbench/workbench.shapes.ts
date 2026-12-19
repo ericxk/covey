@@ -56,6 +56,7 @@ import {
   type SessionMetrics,
   type SessionNext,
   type SettingsAsks,
+  type SettingsSidebar,
   type StepView,
   type StepsFetchResult,
   type ShareDocResult,
@@ -70,7 +71,10 @@ import {
   type FailureButton,
   type FailureHow,
   type TopicCommand,
+  type TopicCaps,
   type TopicConfig,
+  type TopicConfigSource,
+  type TopicFailover,
   type TopicChat,
   type TopicGist,
   type TopicOutside,
@@ -90,6 +94,8 @@ import {
   type TurnProgressNote,
   type TurnQuote,
   type TurnWake,
+  SIDEBAR_KEY_RE,
+  SIDEBAR_SORTS,
 } from '@shared/api.interface';
 import { isCanonicalTone, isTopicViewGroup, normalizeJobId, VIEW_SORT_KEYS } from '@shared/topicView';
 import { finite, isObj, obj, str, unescapeHtml } from './workbench.util';
@@ -677,6 +683,50 @@ function autoRetryOf(v: unknown): TurnAutoRetry | undefined {
 }
 
 /** v20：话题现在的配置。model、workspace 必须有；别的缺了按空串、direct、off 补，页面按它预选换配置面板 */
+const SWITCH_MODES: readonly TopicCaps['switch_mode'][] = ['global_sync', 'defer_or_force', 'none'];
+const CONFIG_SOURCES: readonly TopicConfigSource[] = ['global', 'project', 'topic'];
+const configSourceOf = (v: unknown): TopicConfigSource | undefined => CONFIG_SOURCES.find((each: TopicConfigSource) => each === v);
+
+/** 这个角色在网页上怎么表现（caps，管家、负责人、普通话题都带）；换配置的方式不认识就当没推 */
+export function capsOf(v: unknown): TopicCaps | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const mode = SWITCH_MODES.find((each: TopicCaps['switch_mode']) => each === d.switch_mode);
+  if (!mode) return undefined;
+  const reason: string = clip(d.readonly_reason, 200);
+  const source: TopicConfigSource | undefined = configSourceOf(d.config_source);
+  return {
+    switch_mode: mode,
+    requires_bridge_tools: d.requires_bridge_tools === true,
+    supports_work_mode: d.supports_work_mode === true,
+    allow_question_aside: d.allow_question_aside === true,
+    question_blocks_input: d.question_blocks_input === true,
+    can_collab: d.can_collab === true,
+    ...(reason ? { readonly_reason: reason } : {}),
+    ...(source ? { config_source: source } : {}),
+  };
+}
+
+/** 正在用的备用模型（failover，备用池和备用调度模型同一个形状）；范围不认识或缺原来、现在的模型就当没有 */
+export function failoverOf(v: unknown): TopicFailover | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const scope: TopicFailover['scope'] | undefined = d.scope === 'topic' || d.scope === 'scheduler' ? d.scope : undefined;
+  const from: string = clip(d.from, 120);
+  const to: string = clip(d.to, 120);
+  if (!scope || !from || !to) return undefined;
+  return {
+    scope,
+    from,
+    to,
+    reason: clip(d.reason, 40),
+    reason_words: clip(d.reason_words, 200),
+    at: moment(d.at),
+    reset_at: moment(d.reset_at),
+    restore_kind: clip(d.restore_kind, 40),
+  };
+}
+
 export function configOf(v: unknown): TopicConfig | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);
@@ -702,6 +752,7 @@ export function configOf(v: unknown): TopicConfig | undefined {
     workspace,
     run_mode: d.run_mode === 'worktree' ? 'worktree' : 'direct',
     ...(pendingSwitch ? { pending_switch: pendingSwitch } : {}),
+    ...(configSourceOf(d.source) ? { source: configSourceOf(d.source) } : {}),
   };
 }
 
@@ -1174,6 +1225,35 @@ export function topicViewOf(v: unknown): TopicView | undefined {
 }
 
 /** v34：Covey 算好的要你处理 {waiting, stopped, stuck}（settings 类条目 asks）：三个都是非负整数才认；v108 透传可选 waiting_keys */
+const SIDEBAR_ORDER_KEPT = 2000;
+const SIDEBAR_BUCKETS_KEPT = 500;
+const sidebarOrderOf = (v: unknown): string[] => (Array.isArray(v)
+  ? [...new Set(v.filter((x: unknown): x is string => typeof x === 'string' && SIDEBAR_KEY_RE.test(x)))].slice(0, SIDEBAR_ORDER_KEPT)
+  : []);
+
+/** v111：侧栏偏好（settings 小键 sidebar）。编号格式不对的丢掉，同 Covey core/sidebar_store.py 的上限；排序不认识的当默认那档 */
+export function sidebarOf(v: unknown): SettingsSidebar | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const revision: number | undefined = finite(d.revision);
+  if (revision === undefined || !Number.isInteger(revision) || revision < 1) return undefined;
+  const sort = SIDEBAR_SORTS.find((each: SettingsSidebar['topic_sort']) => each === d.topic_sort) ?? SIDEBAR_SORTS[0];
+  const buckets: Record<string, string[]> = {};
+  for (const [key, order] of Object.entries(obj(d.bucket_orders)).slice(0, SIDEBAR_BUCKETS_KEPT)) {
+    const kept: string[] = sidebarOrderOf(order);
+    if (SIDEBAR_KEY_RE.test(key) && kept.length) buckets[key] = kept;
+  }
+  return {
+    schema_version: finite(d.schema_version) ?? 1,
+    topic_sort: sort,
+    group_order: sidebarOrderOf(d.group_order),
+    pin_order: sidebarOrderOf(d.pin_order),
+    bucket_orders: buckets,
+    revision,
+    updated_at: finite(d.updated_at) ?? 0,
+  };
+}
+
 export function asksOf(v: unknown): SettingsAsks | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);

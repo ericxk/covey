@@ -498,14 +498,15 @@ def hidden_topics(state, chat, project="") -> frozenset:
     cached project records (no topic.json read a topic): every project's lead; for the lead of ``project`` ('' for the
     butler) also each other project's member topics (its ``threads``), those of its own project left in. A project the
     owner turned back (不要专项, ``DOWNGRADED``) keeps its ``threads`` for 撤销 while they are ordinary topics again, so
-    only its lead is left out. topic_read tells the same from the topic's own topic.json (``lead_view``)."""
+    only its lead is left out; a group's topics are ordinary ones, and only the lead it had before it became a group
+    (``former_lead_topic_id``) is left out. topic_read tells the same from the topic's own topic.json (``lead_view``)."""
     if not projects.enabled():
         return frozenset()
     leads, own, other = set(), set(), set()
-    for record in projects.records(state, chat, readonly=True):
+    for record in projects.containers(state, chat, readonly=True):
         pid = str(record.get("id") or "")
-        leads.add(str(record.get("lead_topic_id") or "") or projects.lead_topic_id(chat, pid))
-        if not project:
+        leads.add(projects.lead_of(record))
+        if not project or not projects.is_managed(record):
             continue
         if pid == project:
             own.update(record.get("threads") or ())
@@ -658,7 +659,7 @@ def lead_view(env, chat, project, topic_id, records, *, from_lead=False) -> tupl
     if found is None:
         for record in projects.records(env.state_dir, chat, readonly=True):
             pid = str(record.get("id") or "")
-            if (record.get("lead_topic_id") or projects.lead_topic_id(chat, pid)) == topic_id:
+            if record.get("lead_topic_id") == topic_id:
                 found = projects.TopicProject(pid, projects.LEAD, chat)
                 break
             if topic_id in (record.get("threads") or ()) and record.get("state_reason") != projects.DOWNGRADED:

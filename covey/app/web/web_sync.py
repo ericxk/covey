@@ -62,7 +62,7 @@ from covey.app.turns import worker_failover
 from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_PROVIDER, BACKUP_RESTORE,
                                         EFFORT, HARNESS, MODEL, PROVIDER, WORKER_BACKUP_RESTORE)
 from covey.core import (agent_command, avatars, board_read, channel_ids, file_cache, model_names, night_auto_advance, notes, projects,
-                        spaces, store, topic_gist, topic_pins, web_sync)
+                        sidebar_store, spaces, store, topic_gist, topic_pins, web_sync)
 from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root, is_butler_root_or_track
 from covey.core.jobs import topic_job_records
 from covey.core.topics import topic_file, topic_files
@@ -161,7 +161,7 @@ REREAD_MAX_LEFT = 2
 PACED = ("push",)  # The loops whose step times are logged by loop(); a touch logs its own (from its wake, not its wait).
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "quota_account",
-              "schedule_save", "schedule_remove")
+              "schedule_save", "schedule_remove", "sidebar_prefs")
 PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop",
            "topic_autonomy")
 # Metadata-only topic operations: patched from topic.json + small metadata files without rebuilding turns.
@@ -174,7 +174,8 @@ BUTLER_MODEL_SETTINGS_KINDS = frozenset({HARNESS, PROVIDER, MODEL, EFFORT, BACKU
                                          BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT})
 ANSWER_WAIT = 120  # Seconds they wait at most (a continuation waited 76 s on the network disk, 2026-12-11), then go on.
 # The operations whose projects (app/web/web_ops.py ``_note_projects``) are put right with the ack (patch_projects).
-PROJECT_PATCHES = ("topic_move", "project_rename", "project_avatar", "launch", "reopen", "project_stop", "project_finish", "project_autonomy")
+PROJECT_PATCHES = ("topic_move", "project_rename", "project_avatar", "launch", "reopen", "project_stop", "project_finish", "project_autonomy",
+                   "group_create", "group_upgrade", "group_downgrade", "group_dissolve")
 
 
 class PersistentVerClock(web_sync.VerClock):
@@ -420,6 +421,7 @@ class WebSync:
         self.center_rest, self.center_broken = 0.0, 0  # No full build before (monotonic); builds that raised in a row.
         self.upgrade_stamps, self.upgrade_lock, self.upgrade_failed = None, threading.Lock(), 0  # The 版本与更新 item (push_upgrade).
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
+        self.sidebar_due = False  # The sidebar's preferences were written since the last push (push_sidebar).
         self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
         self.report_stamp, self.report_lock, self.report_failed = None, threading.Lock(), 0  # The 用量战报 item (push_report).
@@ -1625,6 +1627,8 @@ class WebSync:
         self.push_upgrade(full=full)
         passer.mark("quota")
         self.push_quota(full=full)
+        passer.mark("sidebar")
+        self.push_sidebar(full=full)
         passer.mark("usage_detail")
         self.push_usage_detail(now, full=full)
         passer.mark("schedules")
@@ -2186,6 +2190,38 @@ class WebSync:
             return 0
         finally:
             self.upgrade_lock.release()
+
+    def sidebar_changed(self, prefs) -> None:
+        """core/sidebar_store.py's listener: the sidebar's preferences were written (with no lock held); the next step
+        pushes them (``push_sidebar``) and runs now."""
+        self.sidebar_due = True
+        self.wake.set()
+
+    def push_sidebar(self, full=False) -> int:
+        """The ``settings`` item ``sidebar`` (core/sidebar_store.py, data contract v111): the sidebar's preferences of every device,
+        posted on its own when they were written (``sidebar_changed``), on a full pass, and before the ack of ``sidebar_prefs``
+        (``before_ack``, so with the ack itself, K5). Only to a page that says v111 or newer (SIDEBAR_FROM: an older one's server
+        refuses the key and the batch with it); nothing while none was ever written and none was pushed. How many went."""
+        state = getattr(self.env, "state_dir", None)
+        if not state or not self.page_says(web_sync.SIDEBAR_FROM) or not (full or self.sidebar_due):
+            return 0
+        self.sidebar_due = False
+        prefs = sidebar_store.read(state)
+        name = ("settings", web_sync.SIDEBAR_KEY)
+        if not prefs["revision"] and name not in self.sent:
+            return 0
+        each = web_sync.item("settings", web_sync.SIDEBAR_KEY, prefs, ver=self.ver_clock.next())
+        if self.sent.get(name) == each["rev"]:
+            return 0
+        try:
+            self.upsert({"items": [each], "deleted": []})
+        except Exception as exc:  # noqa: BLE001 - logged; the next write or full pass tries again
+            self.sidebar_due = True
+            self.runtime.log(f"web sidebar not pushed: {type(exc).__name__}: {self.why(exc)}")
+            return 0
+        with self.backlog_lock:
+            self.mark_sent([each])
+        return 1
 
     def push_quota(self, full=False, wait=0.0) -> int:
         """The ``settings`` item ``quota`` (账号与额度, app/web/web_quota.py view, data contract v42), posted on its own as ``push_upgrade``
@@ -3700,6 +3736,9 @@ class WebSync:
             return
         if kind == "upgrade":
             self.push_upgrade(full=True)  # The page reads that the check is under way, or that the upgrade is, when it sees done.
+            return
+        if kind == "sidebar_prefs":
+            self.push_sidebar(full=True)  # The page reads the order it asked for when it sees done, every other device too.
             return
         if kind in ("quota_refresh", "quota_account"):
             # The page reads that the reading is under way (or the snapshots as they are after an account action) when it

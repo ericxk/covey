@@ -420,6 +420,8 @@ class MirrorTest(MirrorCase):
         write_json(topic_file(self.ctx.state_dir, member), {
             "topic_id": member, "chat_id": CHAT, "topic_number": 538, "harness_id": "claude",
             "project": {"id": "1a5e5c7675eb", "role": projects.MEMBER}})
+        # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
+        projects.create(self.ctx.state_dir, projects.new_record(chat_id=CHAT, name="专项", project_id="1a5e5c7675eb"))
         record = {**self.record, "token": "q-member", "topic_id": member}
         write_json(self.ctx.state_dir / "questions" / "q-member.json", record)
         self.assertEqual(display.mirror(self.tctx, record, "x"), "")  # Without COVEY_PROJECTS: a plain topic, none.
@@ -567,6 +569,8 @@ class MemberCopyTest(MirrorCase):
         write_json(topic_file(self.ctx.state_dir, self.member), {
             "topic_id": self.member, "chat_id": CHAT, "topic_number": 538, "harness_id": "claude",
             "project": {"id": "1a5e5c7675eb", "role": projects.MEMBER}})
+        # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
+        projects.create(self.ctx.state_dir, projects.new_record(chat_id=CHAT, name="专项", project_id="1a5e5c7675eb"))
         self.question = {**self.record, "token": "q-member", "topic_id": self.member, "question_message_id": "om_qcard"}
         write_json(self.ctx.state_dir / "questions" / "q-member.json", self.question)
         on = mock.patch.dict("os.environ", {projects.ENV: "1"})
@@ -1039,6 +1043,8 @@ class ButlerTopCopyNoRepeatTest(MirrorCase):
         write_json(topic_file(self.ctx.state_dir, member), {
             "topic_id": member, "chat_id": CHAT, "topic_number": 539, "harness_id": "claude",
             "project": {"id": "1a5e5c7675eb", "role": projects.MEMBER}})
+        # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
+        projects.create(self.ctx.state_dir, projects.new_record(chat_id=CHAT, name="专项", project_id="1a5e5c7675eb"))
         mkey = job_key("lead-1a5e5c7675eb-9", 99)
         upsert_job_record(self.ctx.state_dir, mkey, job_id=99, message_id="lead-1a5e5c7675eb-9",
                           chat_id=CHAT, topic_id=member, delivery_ok=True, verified_reply_authorized=True,

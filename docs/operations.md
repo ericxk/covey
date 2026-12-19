@@ -197,7 +197,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ autonomy-recap.json          托管小结：这段托管从几点开始、到期还没发的那份、发过哪几份（`core/autonomy_recap.py`，不进备份：恢复回去会把备份时压着的那份再发一次）
 │  ├─ memory-candidates.json       旧版晚间汇总里“你反复说的”候选和用户点的「记下」「不用」（旧版留下，只读兼容：晚间候选已下线，新版不再读写，备份照带）
 │  ├─ memory-usage.json、memory-tidy.json、memory-harvest.json   旧版每条记忆最后一次被用到的时间（只读）、每天整理记忆收起了什么（撤销用，`COVEY_MEMORY` 没关）、旧版读过的 Codex 和 Claude Code 自己的记忆
-│  ├─ projects/                    专项（`COVEY_PROJECTS`）：`<专项>.json`；`<专项>/` 里是记忆 `memory.json`（旧版也读写）、它的新字段 `memory-v2.json`、决定记录 `decisions.jsonl`、返工记录 `rework.jsonl`、资料库索引 `library.json` 和复制的文件 `library/`、收件箱 `inbox/` 和它移出的不会再变的回执 `inbox-archive/`；整理专项的记录 `tidy/`
+│  ├─ projects/                    专项（`COVEY_PROJECTS`）和网页上建的分组（`mode` 是 group，没有负责人）：`<专项>.json`；`<专项>/` 里是记忆 `memory.json`（旧版也读写）、它的新字段 `memory-v2.json`、决定记录 `decisions.jsonl`、返工记录 `rework.jsonl`、资料库索引 `library.json` 和复制的文件 `library/`、收件箱 `inbox/` 和它移出的不会再变的回执 `inbox-archive/`；整理专项的记录 `tidy/`
 │  ├─ owner-send/                  代发的草稿和发送记录
 │  ├─ butler-asks/                 话题转给管家的事（`COVEY_PROJECTS`）：每轮一个，转了什么、发没发出去
 │  ├─ patrol/                      已下线的“我本来想找你的事”留下的记录，不再写、不再读、也不再被维护清理，可以手动删
@@ -206,6 +206,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ panel-events/                沙箱插件面板按话题与面板落盘的事件流 jsonl（`core/mcp_tap.py`、`app/plugins/panel_events.py`），供网页右侧栏增量读取与补发
 │  ├─ question-samples/            网页问题卡的受控只读视觉样张缓存（`app/questions/question_samples.py`），按话题目录存图并由维护规则清理，不进备份
 │  ├─ topic-pins.json              网页工作台侧栏置顶的话题清单（按聊天记录置顶时间）
+│  ├─ sidebar-prefs.json           网页工作台侧栏跨设备同步的偏好：分组和专项的手排、置顶手排、组内话题手排、话题排序（core/sidebar_store.py）
 │  ├─ upgrade.json、upgrade/        这个机器人的升级器（能升级它的安装器写，见 deploy.md 日常升级）；网页「版本与更新」和定时自动升级最近一次查和升级的结果
 │  └─ app-setup/                   自动补齐飞书应用的状态和运行目录
 └─ 后端
@@ -578,7 +579,7 @@ Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`
 | 同时做几件事里这些事用过的 Claude 会话文件 | 按 `main-thread/tracks/` 记录里的 `session_id`，那一轮结束满 3 天、文件 3 天没改没读的删（`remove_track_sessions`）；不在记录里的不动 |
 | `runs/` 运行目录 | 任务进程已不在、最新文件早于 7 天的删除；任务记录和执行过程保留 |
 | 代答批次 `proxy/batches/` | 只删已结束且 30 天没改动的 |
-| 专项记录 `projects/`（`COVEY_PROJECTS`） | 只删状态是 `done` 或 `cancelled` 且 180 天没改动的，连同它的 `projects/<id>/` 目录（`remove_projects`）；`active`、`paused` 的不动 |
+| 专项记录 `projects/`（`COVEY_PROJECTS`，分组也在这里） | 只删状态是 `done` 或 `cancelled`（解散的分组也是 `cancelled`）且 180 天没改动的，连同它的 `projects/<id>/` 目录（`remove_projects`）；`active`、`paused` 的不动 |
 | 专项的记忆和资料库 `projects/<id>/memory.json`、`library/`（`COVEY_PROJECT_MEMORY`） | 已结束（做完、已取消）的专项，记忆条目写下 180 天后删（含墓碑，风格行留着，`trim_project_memory`；在做和停住的不动）；专项 `done` 且记录 30 天没改动后，资料库的文件删掉、索引留着名字和 sha256（`purge_project_files`）；单个专项的文件超过 200 MiB 时从最旧的删（话题的产物在前，用户发的文件在后）。备份收专项记录、记忆和资料库索引，不收资料库复制的文件 `library/` |
 | 锁文件 `.locks/` | 记录已不存在或 7 天未改动的删除；`cards/.locks/` 里没人持有的都删；开着[本机运行锁](runtime-locks.md)时不扫也不删（锁在那个目录里），日志的 `locks=` 是真删掉的个数 |
 | `job-diffs/` | 超过 30 天的删除；总量超过 200 MiB 时从最旧的删，但只删云空间上传已确认的，一天内写的不删 |
@@ -590,7 +591,7 @@ Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`
 
 维护不删除工作区目录或用户产物。
 
-**备份包含**话题（历史、Session 指针、收到的附件）、任务记录、排队任务、执行过程、检查点、问题、暂存的补充与投递记录、已验证结果和产物投递记录、启动卡和工作区管理卡状态、启动卡预选、`model-usage.json`、群记录、模型设置、后端观测，用户的原则 `principles.json`、知识条目 `knowledge/`、记忆 `memory/`、仓库地图 `repos.json`、它的观测记录 `path-observations.json` 和主目录设置 `home.json`、管家设置 `main-thread.json`、用户追加的管家和负责人做法 `rules/`、专项 `projects/`（不含资料库复制的文件）、手上的事和话题看板的记录（`pinned-overview.json`、`pinned-topics.json`、`board-priority.json`、`topic-seen.json`、`status-cards/`）、`digest.json`、私聊顶层告警的记录 `top-notices.json`、欢迎卡的记录 `welcome.json`、记忆的候选和记忆自己长的记录（`memory-candidates.json`、`memory-usage.json`、`memory-tidy.json`、`memory-harvest.json`）、网页工作台的操作记录 `web/` 与置顶清单 `topic-pins.json`、`owner-chat.json`、`owner-identity.json`、`migrations.json`，以及 `workspace-config.json`、`session_index.jsonl`、`bot-identity.json`，还有代答的 `proxy/settings.json`、`proxy/contacts/`、`proxy/style.md`、`proxy/owner-context.md`（清单是 `core/backup.py` 的 `BACKUP_DIRS`、`BACKUP_FILES`）。
+**备份包含**话题（历史、Session 指针、收到的附件）、任务记录、排队任务、执行过程、检查点、问题、暂存的补充与投递记录、已验证结果和产物投递记录、启动卡和工作区管理卡状态、启动卡预选、`model-usage.json`、群记录、模型设置、后端观测，用户的原则 `principles.json`、知识条目 `knowledge/`、记忆 `memory/`、仓库地图 `repos.json`、它的观测记录 `path-observations.json` 和主目录设置 `home.json`、管家设置 `main-thread.json`、用户追加的管家和负责人做法 `rules/`、专项 `projects/`（不含资料库复制的文件）、手上的事和话题看板的记录（`pinned-overview.json`、`pinned-topics.json`、`board-priority.json`、`topic-seen.json`、`status-cards/`）、`digest.json`、私聊顶层告警的记录 `top-notices.json`、欢迎卡的记录 `welcome.json`、记忆的候选和记忆自己长的记录（`memory-candidates.json`、`memory-usage.json`、`memory-tidy.json`、`memory-harvest.json`）、网页工作台的操作记录 `web/`、置顶清单 `topic-pins.json` 与侧栏偏好 `sidebar-prefs.json`、`owner-chat.json`、`owner-identity.json`、`migrations.json`，以及 `workspace-config.json`、`session_index.jsonl`、`bot-identity.json`，还有代答的 `proxy/settings.json`、`proxy/contacts/`、`proxy/style.md`、`proxy/owner-context.md`（清单是 `core/backup.py` 的 `BACKUP_DIRS`、`BACKUP_FILES`）。
 
 配了自托管目录 `COVEY_WEB_SELFHOST_DIR`（并且 `COVEY_WEB_CONFIG` 指向本机回环）时，每日备份还多一个成员 `selfhost-web/pglite.tar.gz`：向网页进程要的数据库导出（PGlite 的 `dumpDataDir`，几 MB，几秒；超过 256 MiB 不收），这一项做得成做不成都记在 `maintenance-status.json` 的 `web_backup`（`at`，`bytes` 或 `skipped`/`error` 的原因），不影响状态目录的备份；外部 Postgres 用 `pg_dump` 备份，不在这里。没配自托管时备份内容和状态文件和原来一样。网页的开放接口密钥文件和 TLS 私钥不进备份。状态目录的恢复（`restore_backup`）不碰 `selfhost-web/`；网页数据库用 `python3 -B -m covey.service.web_selfhost --restore-db <备份包或 pglite.tar.gz>` 恢复，见[网页工作台 · 备份与恢复](web.md#备份与恢复)。
 

@@ -2769,7 +2769,7 @@ class Collector:
             intervals = ()
         elif intervals is None:
             all_projects = list(self.projects.values()) if self.projects else (
-                projects.records(state, chat, readonly=True) if projects.enabled() else []
+                projects.containers(state, chat, readonly=True) if projects.enabled() else []
             )
             intervals = _topic_project_intervals(topic, all_projects)
         for turn in turns:
@@ -2802,8 +2802,10 @@ class Collector:
             turn["home_room"] = home_room
             turn["turn_project_key"] = tpk
             turn["room_at"] = room_at
+            # A turn of a group's topic stays in the butler's room: a group has no lead whose room would take it.
+            led = tpk and projects.is_managed(self.projects.get(tpk) or projects.read_record(state, tpk, readonly=True))
             turn["feed_scopes"] = compute_feed_scopes(
-                turn, home_room=home_room, turn_project_key=tpk, topic_data=topic_data,
+                turn, home_room=home_room, turn_project_key=tpk if led else "", topic_data=topic_data,
                 is_group=is_group, is_answer_only=is_answer_only,
             )
             if not turn.get("handoff_ref"):
@@ -3335,7 +3337,7 @@ class Collector:
             intervals_sig = None
         else:
             all_projects = list(self.projects.values()) if self.projects else (
-                projects.records(ctx.state, ctx.chat, readonly=True) if projects.enabled() else []
+                projects.containers(ctx.state, ctx.chat, readonly=True) if projects.enabled() else []
             )
             intervals_sig = tuple(_topic_project_intervals(ctx.topic, all_projects))
         if ctx.project is None:
@@ -4502,7 +4504,7 @@ class Collector:
         out = []
         clock = time.monotonic()
         first = topic_first.enabled()
-        for record in projects.records(state, chat, readonly=True) if records is None else records:
+        for record in projects.containers(state, chat, readonly=True) if records is None else records:
             pid = record["id"]
             members = [topic for topic in record.get("threads") or () if isinstance(topic, str)]
             lead = str(record.get("lead_topic_id") or "")
@@ -4554,6 +4556,10 @@ class Collector:
                 note_summary = None
             item = web_sync.item("project", pid, {
                 "title": str(record.get("name") or ""), "goal": goal, "status": word, "status_reason": why,
+                # A group (core/projects.py MODE_GROUP): no lead, its ``lead_topic_key`` ''; ``has_former_lead``: one turned
+                # back from a project keeps its lead's talk, and 开启负责人 takes it up again (data contract v111).
+                "mode": projects.MODE_GROUP if projects.is_group(record) else projects.MODE_PROJECT,
+                "has_former_lead": bool(record.get("former_lead_topic_id")),
                 "lead_topic_key": lead, "topic_keys": members, "memory": memory, "memory_version": version, "library": library,
                 "started_at": web_pairing.moment(record.get("created_at")), "updated_at": web_pairing.moment(record.get("updated_at")),
                 **progress, **({"progress": line} if line else {}),
@@ -4641,7 +4647,7 @@ class Collector:
         if state == projects.DONE:
             return "做完", "再说话会重开"
         if state == projects.CANCELLED:
-            return "已取消", ""
+            return "已取消", "已解散" if record.get("state_reason") == projects.DISSOLVED else ""
         if state == projects.PAUSED:
             if record.get("state_reason") == projects.IDLE:
                 return "收起", "没有新的事"

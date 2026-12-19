@@ -62,7 +62,8 @@ FLIP_AFTER = RENEW_DAYS * 86400  # A card this old is sent again: CardKit stops 
 MOVE_TRIES = 3  # Writes of "已移到新卡" tried on the old card before it is recalled.
 CONCLUSION_GRACE = 600.0  # A project done this long without a conclusion message is shrunk without its link.
 ANSWER_WAIT = 30.0  # How long after its finishing turn ended the card waits for that turn's answer id (written a moment later).
-CLOSED_WORDS = {"stopped": "专项已停住", "downgraded": "专项已降为普通话题", "merged": "专项已并入另一个专项"}
+CLOSED_WORDS = {"stopped": "专项已停住", "downgraded": "专项已降为普通话题", "merged": "专项已并入另一个专项",
+                "group": "已转为普通分组，话题都留在分组里；要再开负责人，在网页的分组页点「开启负责人」"}
 
 
 # Sending, taking over --------------------------------------------------------------------------------------------------
@@ -184,7 +185,13 @@ class ProjectCards:
             return
         now = time.time() if now is None else now
         with file_cache.reading():
-            for record in projects.records(ctx.state_dir, readonly=True):  # Every second: read as cached, none copied.
+            # Every second: read as cached, none copied. A group's is a card left from the project it was (降为分组): shrunk.
+            for record in projects.containers(ctx.state_dir, readonly=True):
+                if projects.is_group(record):
+                    card = record.get("card") if isinstance(record.get("card"), dict) else {}
+                    if card.get("card_id") and card.get("message_id") and not card.get("closed"):
+                        self.close_group(ctx, record, card, now)
+                    continue
                 if isinstance(record.get("pause_ask"), dict):
                     try:
                         self.ask(ctx, record, now)
@@ -197,6 +204,21 @@ class ProjectCards:
                     self.refresh(ctx, record, card, now)
                 except Exception as exc:  # noqa: BLE001 - the others still refresh
                     self.runtime.log(f"project card refresh failed project={str(record.get('id'))[:8]}: {type(exc).__name__}")
+
+    def close_group(self, ctx, record, card, now) -> None:
+        """The card of a project turned into a group (app/web/web_group_ops.py downgrade): one line that says so. Never raises."""
+        pid = str(record["id"])
+        seen = self.sched.setdefault(pid, {"digest": str(card.get("digest") or ""), "wrote": float(card.get("wrote_at") or 0),
+                                           "next": 0.0, "failures": 0, "links": {}, "link_at": 0.0, "done_seen": 0.0,
+                                           "old_next": 0.0, "looked_at": 0.0})
+        if now < seen["next"]:
+            return
+        try:
+            self.settle(ctx, record, card, seen, now, reason=CLOSED_WORDS["group"])
+        except Exception as exc:  # noqa: BLE001 - tried again after the same wait as a failed write
+            seen["failures"] += 1
+            seen["next"] = now + min(BACKOFF, 2.0 ** seen["failures"])
+            self.runtime.log(f"project card of a group not shrunk project={pid[:8]}: {type(exc).__name__}")
 
     def refresh(self, ctx, record, card, now) -> None:
         pid = str(record["id"])

@@ -76,12 +76,14 @@ def undo_open(record, now=None) -> bool:
 
 
 def cause(record) -> str:
-    """The cancel_reason of the questions of the ended project ``record``; '' for one that has not ended."""
+    """The cancel_reason of the questions of the ended project ``record``; '' for one that has not ended. A project turned
+    into a group (core/projects.py is_group, its lead kept as ``former_lead_topic_id``) ended as a project: its lead's
+    questions go as a cancelled one's do."""
     if record.get("state") == projects.DONE:
         return DONE
     if record.get("state") == projects.CANCELLED:
         return MERGED if record.get("state_reason") == projects.MERGED else CANCELLED
-    return ""
+    return CANCELLED if projects.is_group(record) and record.get("former_lead_topic_id") else ""
 
 
 def ended_lead(state_dir, topic_id) -> str:
@@ -93,7 +95,7 @@ def ended_lead(state_dir, topic_id) -> str:
     if found is None or found.role != projects.LEAD:
         return ""
     record = projects.read_record(state_dir, found.id)
-    return cause(record) if record.get("lead_topic_id") == topic_id else ""
+    return cause(record) if projects.lead_of(record) == topic_id else ""
 
 
 def put_away(state_dir, record, *, topics=None, app=None, ctx=None, spare="", log=None) -> list:
@@ -114,7 +116,7 @@ def put_away(state_dir, record, *, topics=None, app=None, ctx=None, spare="", lo
             drop_ask(state, spare)
         except (OSError, ValueError) as exc:
             say(f"project end ask not dropped job={spare[-12:]}: {type(exc).__name__}")
-    lead, chat = str(record.get("lead_topic_id") or ""), str(record.get("chat_id") or "")
+    lead, chat = projects.lead_of(record), str(record.get("chat_id") or "")
     if not (lead and chat):
         return []
     try:
@@ -193,7 +195,7 @@ def sweep(state_dir, topics=None, log=None) -> list:
                 if found is None or found.role != projects.LEAD:
                     continue
                 record = projects.read_record(state, found.id)
-                if record.get("lead_topic_id") == topic and cause(record):
+                if projects.lead_of(record) == topic and cause(record):
                     retired.extend(put_away(state, record, topics=topics, log=log))
             except Exception as exc:  # noqa: BLE001 - one project never stops the others
                 (log or (lambda line: None))(f"project end sweep failed topic={topic[:12]}: {type(exc).__name__}")

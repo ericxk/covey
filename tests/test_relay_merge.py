@@ -273,6 +273,8 @@ class WhoRelaysTest(MergeCase):
         member = "ef" * 16
         self.topic(lead, chat_id=CHAT, harness_id="claude", project=projects.project_field(pid, projects.LEAD))
         self.topic(member, chat_id=CHAT, harness_id="claude", project=projects.project_field(pid, projects.MEMBER))
+        # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="专项", project_id=pid))
         self.working("om_member", 20, topic=member)
         self.working("om_wake", 21, topic=lead)
         self.working("om_ask", 22, topic=OTHER)

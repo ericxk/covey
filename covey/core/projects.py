@@ -5,6 +5,15 @@ topic.json ``project`` field ({id, role}) that says a topic is a project's lead 
 record yet (upgrade, the card and the lead's runs are later packages); with COVEY_PROJECTS unset every predicate here
 is False and ``cells`` is empty, so nothing else in the product changes.
 
+Two modes (``mode``, ``MODES``): a 专项 (``MODE_PROJECT``, what a record without the field is) has a lead; a 分组
+(``MODE_GROUP``) is the owner's own folder of topics on the web page, with no lead, no card, no turn and no model: its
+``lead_topic_id`` is "" (``former_lead_topic_id`` keeps the one of a project turned into a group, for its history and a
+later 开启负责人 to take up again). Every reader here sees the projects with a lead alone (``is_managed``: ``records``,
+``active_count``, ``cells``, ``active_member``, ``is_member_topic``, ``lead_record``), so the leads' loop, the board, the
+quiet of Feishu and the butler's tools never meet a group; what the page and the owner's moves show and change reads both
+(``containers``, ``topic_container``). ``revision`` counts the moves of a record (``update`` of the project, not of its
+card's bookkeeping).
+
 Roles: a ``lead`` topic belongs to the butler's family (core/butler.py ``is_butler_topic`` counts it, ``is_butler_root``
 does not; its Traits row is LEAD); a member topic (``role`` "thread" on disk, ``MEMBER`` in the code) is an ordinary topic that core/placement.py gives
 its own role (project_member). The lead's topic id comes from the chat and the project (``lead_topic_id``), so it is never a
@@ -40,6 +49,9 @@ SCHEMA = 1
 ACTIVE, PAUSED, DONE, CANCELLED = "active", "paused", "done", "cancelled"
 MERGED = "merged"  # state_reason of a project 整理专项 merged into another (cancelled; its topics are the other's now).
 DOWNGRADED = "downgraded"  # The record's state_reason of a project the owner turned back (its state is cancelled).
+DISSOLVED = "dissolved"  # The record's state_reason of a group the owner dissolved (its state is cancelled).
+MODE_PROJECT, MODE_GROUP = "project", "group"  # A record's ``mode``: none written is MODE_PROJECT (every record before it).
+MODES = (MODE_PROJECT, MODE_GROUP)
 # Rule 4: the only way a project's state moves. cancelled is final; done goes back to active only when the owner speaks
 # in the project again (app/project/project_loop.py reopen).
 PROJECT_TRANSITIONS = {ACTIVE: {PAUSED, DONE, CANCELLED}, PAUSED: {ACTIVE, DONE, CANCELLED}, DONE: {ACTIVE}, CANCELLED: set()}
@@ -114,25 +126,45 @@ def record_path(state_dir, project_id) -> Path:
     return keyed_json_path(state_dir, FOLDER, project_id)
 
 
-def new_record(*, chat_id, name, goal="", project_id=None, origin=None, now=None) -> dict:
+def new_record(*, chat_id, name, goal="", project_id=None, origin=None, now=None, mode=MODE_PROJECT) -> dict:
     """A fresh active record of a project in ``chat_id``. ``origin`` says how it began (a mapping, e.g. the dispatch card
     it grew from); ``steps`` is for the upgrade to tick off what it has done (idempotence), ``card`` for the project's
-    card (sequence continues across writes, core/card_sequence.py)."""
+    card (sequence continues across writes, core/card_sequence.py). ``mode`` MODE_GROUP: a group, with no lead."""
     project_id = project_id or new_id()
     if not valid_id(project_id):
         raise ValueError(f"project id {project_id!r} is not 6 to 32 of 0-9a-z")
+    if mode not in MODES:
+        raise ValueError(f"project mode {mode!r} is not one of {MODES}")
     stamp = time.time() if now is None else now
+    lead = lead_topic_id(chat_id, project_id) if mode == MODE_PROJECT else ""
     return {
-        "schema_version": SCHEMA, "id": project_id, "chat_id": str(chat_id or ""),
+        "schema_version": SCHEMA, "id": project_id, "mode": mode, "chat_id": str(chat_id or ""),
         "name": " ".join(str(name or "").split())[:NAME_CHARS], "goal": str(goal or "")[:GOAL_CHARS],
-        "state": ACTIVE, "state_reason": "", "lead_topic_id": lead_topic_id(chat_id, project_id), "threads": [],
+        "state": ACTIVE, "state_reason": "", "lead_topic_id": lead, "former_lead_topic_id": "", "threads": [],
         "origin": dict(origin) if isinstance(origin, dict) else {}, "steps": {},
-        "card": {"card_id": "", "message_id": "", "sequence": 0},
+        "card": {"card_id": "", "message_id": "", "sequence": 0}, "revision": 1,
         "created_at": stamp, "updated_at": stamp,
         # For phase 3 (docs/architecture.md 专项); nothing reads them yet.
         "leader": {"kind": "temp", "profile": None}, "claims": [], "agreements": [],
         "place": {"chat_id": str(chat_id or "")},
     }
+
+
+def is_group(record) -> bool:
+    """Whether ``record`` is a group (``MODE_GROUP``): the owner's folder of topics, with no lead."""
+    return bool(record) and record.get("mode") == MODE_GROUP
+
+
+def is_managed(record) -> bool:
+    """Whether ``record`` is a project with a lead: not a group, and its ``lead_topic_id`` written. What every reader of
+    the leads' side (``records`` and the predicates below) takes; a group is the page's and the owner's moves' alone."""
+    return bool(record) and not is_group(record) and bool(record.get("lead_topic_id"))
+
+
+def lead_of(record) -> str:
+    """The lead topic of ``record``: a project's ``lead_topic_id``, a group's the one it had as a project
+    (``former_lead_topic_id``); '' for none."""
+    return str(record.get("former_lead_topic_id" if is_group(record) else "lead_topic_id") or "")
 
 
 def scope_of(record) -> skill_scope.Scope:
@@ -185,16 +217,27 @@ def _records_iter(state_dir, chat_id=None, copy_result: bool = True) -> list:
     return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
 
 
-def records(state_dir, chat_id=None, states=None, readonly=False) -> list:
-    """Every record (of ``chat_id`` alone, when given), the oldest first. One that cannot be read is left out. ``states``: only
-    those whose ``state`` is one of them (as written: one that names none is left out), and only they are copied, so a look
-    every few seconds at the few that are on does not copy the dozens done (12-09: 24 done, 1.4 MB, every 10 s).
-    ``readonly``: the cached records themselves, none copied, for a caller that changes nothing in them (``read_record``)."""
-    if readonly:
-        return [record for record in _records_iter(state_dir, chat_id, copy_result=False) if states is None or record.get("state") in states]
-    if states is None:
-        return _records_iter(state_dir, chat_id=chat_id, copy_result=True)
-    return [copy.deepcopy(record) for record in _records_iter(state_dir, chat_id, copy_result=False) if record.get("state") in states]
+def records(state_dir, chat_id=None, states=None, readonly=False, *, include_groups=False) -> list:
+    """Every record of a project with a lead (``is_managed``; with ``include_groups`` the groups too: ``containers``) of
+    ``chat_id`` alone, when given, the oldest first. One that cannot be read is left out. ``states``: only those whose
+    ``state`` is one of them (as written: one that names none is left out), and only they are copied, so a look every few
+    seconds at the few that are on does not copy the dozens done (12-09: 24 done, 1.4 MB, every 10 s). ``readonly``: the
+    cached records themselves, none copied, for a caller that changes nothing in them (``read_record``)."""
+    kept = [record for record in _records_iter(state_dir, chat_id, copy_result=False)
+            if (states is None or record.get("state") in states) and (include_groups or is_managed(record))]
+    return kept if readonly else [copy.deepcopy(record) for record in kept]
+
+
+def containers(state_dir, chat_id=None, states=None, readonly=False) -> list:
+    """``records`` with the groups: what the web page lists and the owner moves topics between."""
+    return records(state_dir, chat_id, states, readonly, include_groups=True)
+
+
+def topic_container(state_dir, topic_id) -> dict:
+    """The record of the group or project ``topic_id`` is in by its topic.json (``topic_project``), {} for a topic in none
+    or whose record cannot be read: what a move of the topic and the web page go by, a group as a project."""
+    found = topic_project(state_dir, topic_id)
+    return read_record(state_dir, found.id) if found is not None else {}
 
 
 # The skills every 专项 that is on binds (core/skill_scope.py): its ``skills_allow`` while it is in one of BINDING. Kept
@@ -300,7 +343,7 @@ def update(state_dir, project_id, change, *, stamp=True) -> dict:
     「HH:MM 停住」 and order, 等用户的账, 手上的事 and the digests read ``updated_at`` as the project's last move: the card
     redrawn each minute for its 用时 stamped every project on or paused with the minute (T1205). Nothing is written when
     ``change`` changed nothing. Unreadable (a KeyError too, nothing written) for a record that is there and cannot be read
-    now."""
+    now. A write with ``stamp`` moves ``revision`` on by one too (bookkeeping does not)."""
     path = record_path(state_dir, project_id)
     with _lock(path):
         record = _for_write(path)
@@ -320,6 +363,7 @@ def update(state_dir, project_id, change, *, stamp=True) -> dict:
             record["activated_at"] = now
         if stamp:
             record["updated_at"] = now
+            record["revision"] = int(before.get("revision") or 0) + 1
         write_json(path, record, ensure_ascii=False, indent=2)
     note_bound(state_dir, record)
     return record
@@ -343,6 +387,7 @@ def revive(state_dir, project_id, change) -> dict:
         now = time.time()
         record["updated_at"] = now
         record["activated_at"] = now
+        record["revision"] = int(record.get("revision") or 0) + 1
         write_json(path, record, ensure_ascii=False, indent=2)
     note_bound(state_dir, record)
     return record
@@ -441,13 +486,14 @@ def remove_member(state_dir, project_id, topic_id) -> dict:
 
 
 def lead_record(state_dir, topic_id, chat_id=None, readonly=False) -> dict:
-    """The record of the project whose lead topic is ``topic_id`` ({} for any other topic, and without COVEY_PROJECTS):
-    what the board's cell of a project (``cells``) and a click on its card (app/project/project_cards.py) are looked up by.
-    ``readonly``: as ``read_record``'s."""
+    """The record of the project whose lead topic is ``topic_id`` ({} for any other topic, a group's former lead too, and
+    without COVEY_PROJECTS): what the board's cell of a project (``cells``) and a click on its card
+    (app/project/project_cards.py) are looked up by. ``readonly``: as ``read_record``'s."""
     if not is_lead_topic(state_dir, topic_id, chat_id):
         return {}
     found = topic_project(state_dir, topic_id)
-    return read_record(state_dir, found.id, readonly=readonly) if found is not None else {}
+    record = read_record(state_dir, found.id, readonly=readonly) if found is not None else {}
+    return record if is_managed(record) else {}
 
 
 def card_message(record) -> str:
@@ -473,14 +519,14 @@ def update_card(state_dir, project_id, **fields) -> dict:
 
 
 def cells(state_dir, chat_id) -> dict:
-    """member topic id -> its project's lead topic id, for ``chat_id``'s projects that are not cancelled (a cancelled
-    one's members are ordinary topics again): the board's cell of a member is its lead's (core/board_read.py groups).
-    {} without COVEY_PROJECTS, reading nothing."""
+    """member topic id -> its project's lead topic id, for ``chat_id``'s projects with a lead (``is_managed``: a group's
+    topics are cells of their own) that are not cancelled (a cancelled one's members are ordinary topics again): the
+    board's cell of a member is its lead's (core/board_read.py groups). {} without COVEY_PROJECTS, reading nothing."""
     if not enabled() or not state_dir:
         return {}
     found = {}
     for record in _records_iter(state_dir, chat_id, copy_result=False):
-        if record.get("state") == CANCELLED or not valid_id(record.get("id")):
+        if record.get("state") == CANCELLED or not valid_id(record.get("id")) or not is_managed(record):
             continue
         lead = lead_topic_id(chat_id, record["id"])
         for topic_id in record.get("threads") or ():
@@ -561,12 +607,12 @@ def is_lead_topic(state_dir, topic_id, chat_id=None) -> bool:
 
 
 def is_member_topic(state_dir, topic_id) -> bool:
-    """Whether ``topic_id`` is one of a project's members: COVEY_PROJECTS on and its topic.json says ``project.role``
-    thread (what the code calls MEMBER)."""
+    """Whether ``topic_id`` is one of a project's members: COVEY_PROJECTS on, its topic.json says ``project.role``
+    thread (what the code calls MEMBER) and that project has a lead (``is_managed``: a group's topic is an ordinary one)."""
     if not enabled():
         return False
     found = topic_project(state_dir, topic_id)
-    return found is not None and found.role == MEMBER
+    return found is not None and found.role == MEMBER and is_managed(read_record(state_dir, found.id, readonly=True))
 
 
 def active_member(state_dir, topic_id, chat_id="") -> dict:
@@ -579,7 +625,7 @@ def active_member(state_dir, topic_id, chat_id="") -> dict:
     if found is None or found.role != MEMBER:
         return {}
     record = read_record(state, found.id)
-    if not record or record.get("state") != ACTIVE:
+    if not is_managed(record) or record.get("state") != ACTIVE:
         return {}
     if chat_id and str(record.get("chat_id") or "") not in ("", str(chat_id)):
         return {}
@@ -587,12 +633,13 @@ def active_member(state_dir, topic_id, chat_id="") -> dict:
 
 
 def active_count(state_dir) -> int:
-    """How many projects are on right now (``ACTIVE``; a stopped or folded one, ``PAUSED``, uses no turns and does not
-    count): the limit is ``MAX_ACTIVE``. Read-only: a new project asks it, through app/project/project_loop.py make_room, before
-    it is written. 0 without COVEY_PROJECTS."""
+    """How many projects with a lead are on right now (``ACTIVE``; a stopped or folded one, ``PAUSED``, uses no turns and
+    does not count, nor does a group): the limit is ``MAX_ACTIVE``. Read-only: a new project asks it, through
+    app/project/project_loop.py make_room, before it is written. 0 without COVEY_PROJECTS."""
     if not enabled() or not state_dir:
         return 0
-    return sum(1 for record in _records_iter(state_dir, copy_result=False) if (record.get("state") or ACTIVE) == ACTIVE)
+    return sum(1 for record in _records_iter(state_dir, copy_result=False)
+               if (record.get("state") or ACTIVE) == ACTIVE and is_managed(record))
 
 
 # Continuing runs and their guards (phase 2's P2-6, app/project/project_loop.py): the switches, the owner's numbers, the id of a

@@ -111,7 +111,7 @@ def project_target(state, chat, ref) -> tuple[str, str]:
         return "", NO_PROJECT.format(name=ref)
     if len(same) > 1:
         return "", SAME_NAME.format(count=len(same), name=ref)
-    return str(same[0].get("lead_topic_id") or projects.lead_topic_id(chat, same[0]["id"])), ""
+    return str(same[0]["lead_topic_id"]), ""  # ``records`` gives the projects with a lead alone.
 
 
 def resolve(state, chat, name, here="") -> str:
@@ -125,7 +125,8 @@ def resolve(state, chat, name, here="") -> str:
         return butler.butler_topic_id(chat)
     if text in ("负责人", "lead"):
         found = projects.topic_project(state, here) if here else None
-        return projects.lead_topic_id(chat, found.id) if found is not None else ""
+        record = projects.read_record(state, found.id, readonly=True) if found is not None else {}
+        return str(record["lead_topic_id"]) if projects.is_managed(record) else ""  # A group's topic has no lead.
     number = NUMBER.fullmatch(text)
     if not number:
         return ""

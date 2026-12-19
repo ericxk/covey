@@ -107,7 +107,8 @@ def join_topic(state, pid, topic, *, why="", by="tidy", log=None) -> dict:
     its ``joins`` (the card's 归入记录, ``by`` who took it in) and a ``joined`` receipt in the lead's inbox; a project folded
     away opens again (app/project/project_loop.py reopen). Its running turn goes on and a question waiting for the owner stays his; its
     到点回来看 is dropped (app/panels/revisits.py drop_for_project: a project's topic has none; with 话题优先 on a member's stays),
-    told to ``log`` when there is one.
+    told to ``log`` when there is one. A group (core/projects.py is_group) only files it: its topic.json and the record's
+    ``threads``, no 归入记录, no receipt (there is no lead) and its 到点回来看 and 长命令 kept, an ordinary topic's still.
     The record; ValueError when the project is over or the topic is a lead's or another project's."""
     from covey.app.project import project_loop
 
@@ -120,6 +121,8 @@ def join_topic(state, pid, topic, *, why="", by="tidy", log=None) -> dict:
     if found is None:
         with topic_lock(topic_ctx(state, topic)):
             set_topic_project(state, topic, pid, projects.MEMBER)
+    if projects.is_group(record):
+        return projects.add_member(state, pid, topic)
     revisits.drop_for_project(state, topic, log)
     from covey.app.panels import bg_commands
     bg_commands.drop_for_project(state, topic, log)
@@ -137,7 +140,8 @@ def join_topic(state, pid, topic, *, why="", by="tidy", log=None) -> dict:
 def leave_topic(state, pid, topic, *, why="", went="") -> bool:
     """移出: ``topic`` an ordinary topic again (app/project/project_clicks.py release), out of the record's ``threads``, and a ``left``
     receipt for the lead; whether it was the project's. ``went``: where 整理专项 takes it (拆去了新专项「X」), said to the lead
-    instead of the owner's 移出 (which keeps it out of projects for good)."""
+    instead of the owner's 移出 (which keeps it out of projects for good). Out of a group: the topic.json and the record's
+    ``threads`` alone (``join_topic``)."""
     record = projects.read_record(state, pid)
     if not record or topic not in (record.get("threads") or ()):
         found = projects.topic_project(state, topic)
@@ -145,6 +149,8 @@ def leave_topic(state, pid, topic, *, why="", went="") -> bool:
             return False
     project_clicks.release(state, topic, pid)
     projects.remove_member(state, pid, topic)
+    if projects.is_group(record):
+        return True
     projects.log_leave(state, pid, topic)
     title = cut(topic_title(state, topic), 30)
     named = f"「{title}」" if title else ""
@@ -155,8 +161,10 @@ def leave_topic(state, pid, topic, *, why="", went="") -> bool:
 
 
 def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool, str | None, str | None]:
-    """Move an ordinary topic into project ``target_pid``, between projects, or out to independent (``target_pid`` empty/None).
-    Validates both old and target projects before mutating either side so a rejected move never leaves the topic stranded.
+    """Move an ordinary topic into project ``target_pid``, between projects, or out to independent (``target_pid`` empty/None);
+    a group is a project here. Validates both old and target projects before mutating either side so a rejected move never
+    leaves the topic stranded. Out of a project for good (``never_auto``: 整理专项 never takes it in again) only when it goes
+    out of a project with a lead to no group or project: one taken out of a group was only filed there.
     Returns ``(changed, old_pid, new_pid)``."""
     import time
     from covey.core import project_proposals as proposals
@@ -170,10 +178,9 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
     new_pid = str(target_pid or "") or None
     if old_pid == new_pid:
         return False, old_pid, new_pid
-    if old_pid is not None:
-        old_rec = projects.read_record(state, old_pid)
-        if old_rec and projects.state_of(old_rec) not in (projects.ACTIVE, projects.PAUSED):
-            raise ValueError("已结束的专项不能移出话题")
+    old_rec = projects.read_record(state, old_pid) if old_pid is not None else {}
+    if old_rec and projects.state_of(old_rec) not in (projects.ACTIVE, projects.PAUSED):
+        raise ValueError("已结束的专项不能移出话题")
     new_rec = None
     if new_pid is not None:
         new_rec = projects.read_record(state, new_pid)
@@ -182,12 +189,13 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
     if old_pid is not None:
         went = f"被用户移到了专项「{cut(new_rec.get('name') or new_pid, 30)}」" if new_pid else ""
         leave_topic(state, old_pid, topic, went=went)
-        if new_pid is None:
+        if new_pid is None and not projects.is_group(old_rec):
             proposals.change_topic(state, topic, lambda flags: flags.update(
                 never_auto=True,
                 left=[*(flags.get("left") or []), {"project": old_pid, "at": time.time()}],
             ))
     if new_pid is not None:
         join_topic(state, new_pid, topic, by=by, log=log)
-        proposals.change_topic(state, topic, lambda flags: flags.pop("never_auto", None))
+        if not projects.is_group(new_rec):
+            proposals.change_topic(state, topic, lambda flags: flags.pop("never_auto", None))
     return True, old_pid, new_pid

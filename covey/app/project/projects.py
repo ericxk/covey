@@ -16,6 +16,10 @@
   not import each other).
 - **Gathered** (``gather``, 整理专项's 建专项, app/project/project_tidy.py): a project of topics that are there already (GATHER_STEPS: the
   record, the lead, the card, each topic a member, the start receipt naming them).
+- **A group's lead** (``GROUP_UPGRADE_STEPS``, app/web/web_group_ops.py upgrade): the owner opens a lead on a group of the web page
+  (core/projects.py MODE_GROUP); the record turns into a project in place (its id, its topics, their topic.json stay), then the
+  lead, the card and, only when the owner gave a goal or asked for a first turn (``wake``), the start receipt: without it the lead
+  waits for the owner's first words and nothing runs.
 - **Joined and left** (``join_topic``, ``leave_topic``, 整理专项) are app/project/project_members.py; the butler's tools ``projects_list``,
   ``project_send`` and ``projects_tidy`` are app/butler/butler_projects.py. This module is the flow of making a project.
 
@@ -62,7 +66,10 @@ UPGRADE_STEPS = ("record", "lead", "thread", "card", "merged", "route", "receipt
 START_STEPS = ("record", "lead", "card", "receipt")
 GATHER_STEPS = ("record", "lead", "card", "members", "receipt")  # 整理专项's 建专项: topics that are there already.
 JOIN_STEPS = ("record", "lead", "card", "members", "receipt")  # A direct start that takes in existing topics (``topics``).
-KINDS = {"upgrade": UPGRADE_STEPS, "direct": START_STEPS, "tidy": GATHER_STEPS}
+GROUP_UPGRADE_STEPS = ("lead", "card", "receipt")  # A group the owner opened a lead on (its record and topics are there).
+GROUPED_NOTE = ("这些话题是用户自己归进分组的，它们做完不等于专项完成：这一轮按用户给的目标（没给就先 project_goal 写下你理解的），"
+                "用 project_ask 说明每个话题做到哪、还剩什么、问用户下一步，然后等用户，不要收尾")
+KINDS = {"upgrade": UPGRADE_STEPS, "direct": START_STEPS, "tidy": GATHER_STEPS, "group": GROUP_UPGRADE_STEPS}
 RESUME_TICK = 30.0  # Seconds between two looks for a project whose steps a crash left unfinished.
 RESUME_AFTER = 60.0  # A project written to this recently is still being worked on (by a tool call): left alone.
 RESUME_GIVE_UP = 600.0  # The longest wait between two tries of one project.
@@ -560,9 +567,11 @@ class Projects:
         request as he wrote it, 整理专项's the topics it gathered. Once, whatever happened to the step before. It carries the
         owner's message the project came of (``owner_message``), so the lead's first turn is his (WAVE12 C5, W2-C)."""
         state, pid, origin = Path(self.env.state_dir), record["id"], record.get("origin") or {}
+        if origin.get("kind") == "group" and not origin.get("wake"):
+            return True  # A group's lead opened with no goal and no first turn asked for: it waits for the owner's words.
         if not has_receipt(state, pid, "start"):
             text = (self.handover(state, record) if origin.get("kind") == "upgrade"
-                    else self.gathered(state, record) if origin.get("kind") == "tidy"
+                    else self.gathered(state, record) if origin.get("kind") in ("tidy", "group")
                     else self.started(state, record))
             project_lead.add_receipt(state, pid, "start", text, thread=origin.get("topic_id") or "",
                                      message_id=owner_message(state, record))
@@ -602,15 +611,19 @@ class Projects:
 
     @staticmethod
     def gathered(state, record) -> str:
-        """What the lead of a project 整理专项 made is told: the goal and the topics it takes over, each with where it stands."""
-        parts = [f"用户同意把这几个已有的话题建成专项「{cut(record.get('name'), 30)}」，你接手跟进"]
+        """What the lead of a project 整理专项 made, or of a group the owner opened a lead on, is told: the goal and the topics
+        it takes over, each with where it stands."""
+        name = cut(record.get("name"), 30)
+        parts = [f"用户在网页上给分组「{name}」开了负责人，分组里的话题交给你跟进"
+                 if (record.get("origin") or {}).get("kind") == "group"
+                 else f"用户同意把这几个已有的话题建成专项「{name}」，你接手跟进"]
         if record.get("goal"):
             parts.append("目标：" + cut(record["goal"], 600))
         parts.extend(topic_line(state, topic) for topic in record.get("threads") or ())
         kept = kept_autonomy(state, record.get("threads") or ())
         if kept:
             parts.append(kept)
-        parts.append(GATHERED_NOTE)
+        parts.append(GROUPED_NOTE if (record.get("origin") or {}).get("kind") == "group" else GATHERED_NOTE)
         return "；".join(parts)
 
     def gather(self, *, chat, name, goal, topics, key, why="", owner_named=False) -> str:

@@ -850,6 +850,21 @@ class SettleTest(CardCase):
         self.assertGreater(card["sequence"], settled["sequence"])
         self.assertFalse(self.sent.called)  # No new message.
 
+    def test_a_project_turned_into_a_group_shrinks_to_its_line_once_and_a_failed_try_waits(self):
+        def turn(record):
+            record.update(mode=projects.MODE_GROUP, former_lead_topic_id=record["lead_topic_id"], lead_topic_id="")
+        projects.update(self.state, PID, turn)  # What app/web/web_group_ops.py group_downgrade writes.
+        with mock.patch.object(self.writer, "settle", side_effect=RuntimeError("down")):
+            self.tick(1010.0)
+            self.tick(1010.5)
+            self.assertEqual(self.writer.settle.call_count, 1, "the second tick waits")
+        self.tick(1013.0)
+        self.assertEqual(ids(self.put.call_args.args[2]), ["pj_line"])
+        self.assertIn("已转为普通分组", text(self.put.call_args.args[2]))
+        self.assertTrue(self.record()["card"]["closed"])
+        self.tick(1020.0)
+        self.assertEqual(self.put.call_count, 1)
+
     def test_without_a_conclusion_it_waits_then_shrinks_without_the_link(self):
         projects.set_state(self.state, PID, projects.DONE)
         self.tick(1010.0)

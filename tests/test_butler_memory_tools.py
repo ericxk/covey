@@ -14,7 +14,7 @@ from unittest import mock
 from support.records import write_job
 
 from covey.app.butler import butler_knowledge
-from covey.core import memory_gate, memory_review, memstore, project_memory
+from covey.core import memory_gate, memory_review, memstore, project_memory, projects
 from covey.core.state import write_json
 
 PID = "a1b2c3d4e5f6"
@@ -112,7 +112,9 @@ class SaveTest(Case):
         [note] = memstore.entries(self.state, scope="global", kinds=("note",))  # A note goes 全局 as asked: carried when related.
         self.assertEqual((note.repos, note.said), (("covey",), "owner"))
         self.assertEqual(memory_review.items(self.state), [])
-        write_json(self.state / "projects" / f"{PID}.json", {"id": PID, "name": "迁移", "chat_id": "oc"})
+        # A project with a lead (core/projects.py is_managed): a name finds no group, nor a record with no lead.
+        write_json(self.state / "projects" / f"{PID}.json",
+                   {"id": PID, "name": "迁移", "chat_id": "oc", "lead_topic_id": projects.lead_topic_id("oc", PID)})
         answer = self.save(kind="note", scope="project", project="迁移", text="rg 会扫 NAS", quote="记一下 rg 会扫 NAS")
         self.assertTrue(answer["ok"], answer)
         [note] = memstore.entries(self.state, scope="project", owner_key=PID, kinds=("note",))

@@ -418,6 +418,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - `avatar`（v30）是专项负责人已分配的头像文件名（不带 `.png`），和飞书卡片使用同一份分配，改专项名、排序或刷新页面不换头像。网页用自己的静态图片包按名取图，不接收任意图片路径；旧数据缺少或不认识这个名字时用中性图标。图片与来源说明在 `covey/assets/avatars/`；管家固定使用 `butler.png`。
 
 - `goal`（v11）是负责人用 `project_goal` 写的目标，没写过为空串（开专项时的那句话常常只是安排，不当目标显示）。另带 `started_at`。
+- `mode`（v111）：`group` 是用户在侧栏自己建的[分组](projects.md#分组)（没有负责人，`lead_topic_key` 是空串，没有专项卡），`project` 是带负责人的专项；旧 Covey 不推，当专项。`has_former_lead`（v111）为真：这个分组是从专项降下来的，原来那位负责人的对话还留着，「开启负责人」会接着用它。解散了的分组照样推一条：`status` 是已取消、`status_reason` 是“已解散”、`topic_keys` 为空，网页别再列它。
 - `memory` 每条带 `id`、`said_by`（你说的、它总结的）、`origin`（`{at}`）；`library` 每条带 `kind`（file、link、image、video）、`size`（知道才给）、`topic_number`（知道才给）。
 - `checklist`、`milestones`、`decisions`（v40，都可选，记录里没有就不带这个键）是「进度」（现在并进「简报」）的数据：
   - `checklist` 是负责人的目标检查表，每条 `{id, criterion, topic, needs, evidence, gap, state, at}`：`topic` 是交付话题的 key（还没派话题是空串），`needs` 是它等的条目 id，`state` 是 open、done、blocked、dropped 之一，`at` 是条目最后改动的时刻（不是完成时刻）。
@@ -592,6 +593,11 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `usage_report_dm`（v104） | 不带 `topic_key`、`project_key`，`payload` 只有 `files`（恰好一张经 `/api/uploads` 传完的 `image/png`，不超过 10 MB），只认用户，单走 `usage-report` 车道：把网页画好的用量战报图发到用户和机器人的飞书私聊，不发群、不走代发，见[数据约定 v104](#数据约定-v104战报图一键发到飞书私聊) |
 | `history_search`（v105） | 不带 `topic_key`、`project_key`，`payload` 是 `{query, project_key?, limit?}`，只认用户，单走 `history-search` 车道（同时最多 2 条）：在这台机器留着的每一轮里搜（`jobs/` 和老对话全文索引），按话题聚合经回执 `data` 返回，只读，见[数据约定 v105](#数据约定-v105搜更早的对话) |
 | `quota_account`（v109） | 不带 `topic_key`、`project_key`，`payload` 是 `{source, action, name?, groups?, move?}`，只认用户，单走 `quota` 车道：执行号池手动切号（`use`）、停用/恢复（`pause`/`resume`）、只用这个号（`only`）、回到自动（`auto`）或带 2 分钟冷却的单号探测（`probe`），做完立刻重写并推送 `quota` 快照，见[数据约定 v109](#数据约定-v109账号与额度手动切号) |
+| `group_create`（v111） | 不带 `topic_key`、`project_key`，`payload` 是 `{name, topic_keys?, avatar?}`（名字非空、60 字内；话题至多 20 个；头像来自 `PROJECT_AVATARS`），只认用户、只在私聊里，专项功能关着也能用：建一个[分组](projects.md#分组)，带上的话题一个个按移动话题放进去，放不进的回话里点名。分组编号由 `op_id` 算出（`app/web/web_group_ops.py` 的 `group_id`），重放找到同一个。回执前随 K5 推新的专项条目，放进去的话题紧跟着重推 |
+| `group_upgrade`（v111） | `project_key`，`payload` 是 `{goal?, wake?, lead?}`（`goal` 2000 字内，`lead` 是 `{harness, model?, effort?}`），只认用户且开启专项：给分组开启负责人，原地变成专项。先腾专项名额（腾不出回 failed，分组照旧）；只有带了 `goal` 或 `wake: true` 才叫醒负责人先跑一轮，否则回“负责人已就绪，等你发第一句话”，不花一轮模型。点名的 Harness 当不了负责人回 failed |
+| `group_downgrade`（v111） | `project_key`，`payload` 空，只认用户且开启专项：把在做或停住的专项降为分组。负责人排着和在跑的任务停下、它问你的问题收起，话题留在组里照跑；负责人的对话留着（条目的 `has_former_lead`），7 天里「开启负责人」接着用它。已是分组、做完或取消的回 failed |
+| `group_dissolve`（v111） | `project_key`，`payload` 空，只认用户：解散分组，话题全部回到独立话题，不删话题和对话。带负责人的专项回 failed（先降为分组或让负责人收尾），已解散的也回 failed |
+| `sidebar_prefs`（v111） | 不带 `topic_key`、`project_key`，`payload` 见[侧栏偏好](#数据约定-v111分组与侧栏偏好)，只认用户：改一处侧栏偏好，回执前推新的 `settings` 条目 `sidebar`；改了等于没改的回 done“侧栏顺序没变”，不加 `revision` |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；只认用户（`is_owner`），整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed。和 `tidy` 一样只认用户（`is_owner`） |
@@ -1099,6 +1105,18 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v111：分组与侧栏偏好
+
+v111 让用户在网页侧栏自己建[分组](projects.md#分组)（没有负责人的一组话题），并把侧栏的手排顺序和话题排序存到 Covey，换设备也一样。这一版只动 Covey、网页服务端和共用的接口定义（`web/shared/api.interface.ts` 的 v111 一段），页面上的分组和拖动排序另做。
+
+- **分组**：专项条目多 `mode`、`has_former_lead`（见[专项条目](#专项条目)）；发件多 `group_create`、`group_upgrade`、`group_downgrade`、`group_dissolve`（见[网页发回的操作](#网页发回的操作)）。`settings.ops` 里 `group_create`、`group_dissolve`、`sidebar_prefs` 总是有，`group_upgrade`、`group_downgrade` 要开着专项（`app/web/web_settings.py` 的 `page_ops`）。
+- **侧栏偏好**（`core/sidebar_store.py`，状态目录的 `sidebar-prefs.json`，进备份）：`settings` 条目 `sidebar`（`SettingsSidebar`）是 `{schema_version, topic_sort, group_order, pin_order, bucket_orders, revision, updated_at}`。`topic_sort` 是 `status`（默认）、`recent`、`number_desc`、`number_asc` 之一；三种手排只记用户拖过的编号（分组、专项的 id 或话题的 key），眼下不在页面上的照样占着位置，回来还在原处；`bucket_orders` 按分组或专项的 id 记它里面话题的手排。`revision` 每改一次加一，从没改过时 Covey 不推这一条，网页用本机存的。
+  - **按意图改，不整包写**：`sidebar_prefs` 的 `payload` 是 `{op, ...}` 五种之一（`SidebarPrefsPayload`）：`set_sort {sort}`；`reorder_groups {keys}`、`reorder_pins {keys}`、`reorder_bucket {bucket, keys}`，`keys` 是拖完以后这几项的新顺序（只给动过的和相邻的就行，一次至多 500 个），Covey 把它们作为一段放到其中最靠前那项原来的位置，其余项不动，所以两台设备各拖一行两处都留下；`clear_order {scope}`，`scope` 是 `groups`（分组和专项的手排）、`bucket`（带 `bucket`，一个分组里的手排）或 `all`（全部手排，排序不动）。
+  - **写**：在文件的跨进程锁里重新读一遍再写（读不出来就不写，回 failed），`revision` 只增不减，写完放开锁才通知网页同步去推（`add_listener`）。每条手排至多 2000 个编号，超了丢末尾的并记日志；记过手排的分组至多 500 个。
+  - **网页服务端**：快照和 `asks` 一样带回 `sidebar`（`workbench.snapshot.ts`、`workbench.shapes.ts` 的 `sidebarOf`，丢掉格式不对的编号），它变了快照版本也变（`workbench.rev.ts`、`workbench.util.ts` 的 `touchesSnapshot`）。
+- **网页服务端补齐转发**：管家、负责人的话题条目也带 `ops`（以前只有普通话题带），三种角色都带 `caps` 和正在用备用模型时的 `failover`，`config` 带 `source`（`workbench.shapes.ts` 的 `capsOf`、`failoverOf`、`configOf`）；发件 `switch` 收只带 `{follow: true}` 的负责人恢复跟随（带了别的键回 400），五个新发件动作按形状把关（`workbench.outbox-check.ts`）。
+- **旧网页**：比 v111 旧的网页不推 `sidebar`（`SIDEBAR_FROM`），不认 `mode` 的把分组当没有负责人的专项画。
+
 ### 数据约定 v110：插件面板槽
 
 插件可以在话题旁边挂一个沙箱面板（`contributes.panels`，单包由 `core/plugin_panel.py` 装配，事件由 `app/plugins/panel_events.py` 记下）。v110 把面板接到网页上：Covey 推面板的事件和单包、在话题上带面板清单，网页服务端存下来给页面读，页面上用户确认过的话经 `say` 发回话题，面板的只读调用经 `plugin_op` 转给插件后端。这一版只动 Covey、网页服务端、共用的接口定义（`web/shared/api.interface.ts` 的 v110 一段）和飞书链接卡；页面上的面板宿主、确认栏和来源小标由下一步按这里的约定接上。
@@ -1596,5 +1614,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v109 | 账号与额度手动切号（[数据约定 v109](#数据约定-v109账号与额度手动切号)）：发件多 `quota_account`（`use` / `pause` / `resume` / `only` / `auto` / `probe`，不带话题和专项，仅用户可点、按 `settings.ops` 门控、单走 `quota` 车道并在回执前推送更新后的 `quota` 条目）；`quota` 条目只加不改补 `mode`、`actions`、`pinned`、`topics` 及展示字段 `only`、`manual`、`switched`、`switch_rule`、`probed_at`；不建表，旧网页忽略新字段 |
 | v110 | 插件面板槽（[数据约定 v110](#数据约定-v110插件面板槽)）：同步类型多 `panel_event`（面板事件和单包，两张新表 `panel_events`、`panel_bundles`，托管平台的已有应用要跑迁移），普通话题多可选 `panel_refs`，`say` 多可选 `panel_origin`（模型收到 `<panel_action confirmed="user">` 块，有问题卡时排队），`plugin_op` 多只读的 `panel_call`（带话题），网页服务端多单包、快照、长轮询和自托管 SSE 四个接口；旧网页不推、不发，可选 |
 | v111 | 网页问题卡原生样张与紧凑决策包（[数据约定 v111](#数据约定-v111网页问题卡原生样张与紧凑决策包)）：问题条目多可选 `questions[].kind`、仅对 `decision` / `owner_asked` 产出的 `questions[].decision_pack`（`background` / `expanded_background` / `evidence` / `cost` / `plan_url` / `plan_title`）与选项可选 `sample`（经受控只读缓存与既有 `WebImages` 通道同步图片，或卡片 JSON 文本预览）；不建表、不加开关，旧网页忽略 |
+| v112 | 分组与侧栏偏好（[数据约定 v112](#数据约定-v112分组与侧栏偏好)）：专项条目多可选 `mode`、`has_former_lead`；发件多 `group_create`、`group_upgrade`、`group_downgrade`、`group_dissolve`、`sidebar_prefs`；`settings` 多 `sidebar` 条目并随快照带回；网页服务端补转话题的 `caps`、`failover`、管家和负责人的 `ops`、`config.source`，`switch` 收 `{follow: true}`；旧网页忽略 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

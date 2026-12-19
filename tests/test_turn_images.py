@@ -230,6 +230,8 @@ class SendTest(Case):
             write_json(self.ctx.state_dir / "topics" / "t476" / "topic.json",
                        {"chat_id": CHAT, "root_id": "om_topic_root", "topic_number": 476,
                         "project": {"id": "proj01", "role": projects.MEMBER}})
+            # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
+            projects.create(self.ctx.state_dir, projects.new_record(chat_id=CHAT, name="专项", project_id="proj01"))
             self.images(message="om_member")({FIELD: [str(self.image)], "requires_user": True}, final=True)
             self.assertEqual([what for where, what in self.sent() if where == "" and not what.startswith("note: ")], ["qr.png"])
 

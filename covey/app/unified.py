@@ -22,7 +22,7 @@ import threading
 import time
 from typing import Any
 
-from covey.core import env as cenv, inbound_ledger, owner_identity, paths, plugin_store
+from covey.core import env as cenv, inbound_ledger, owner_identity, paths, plugin_store, sidebar_store
 from covey.app import old_paths
 from covey.app.app import BridgeApp
 from covey.app.channels.plain_presenter import PlainPresenter
@@ -734,6 +734,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.runtime.panel_events = panel_events
         if web_sync is not None:  # The page's panels (data contract v110): each event goes up as it is heard (WebSync.push_panels).
             panel_events.add_listener(web_sync.panel_heard)
+            # The sidebar's preferences (data contract v111): pushed once written (core/sidebar_store.py, WebSync.push_sidebar).
+            sidebar_store.add_listener(web_sync.sidebar_changed)
         # A background plugin's alerts (host.alert.*) and controlled bound-topic RPCs (host.topic.*).
         alerts = PluginAlerts(self.runtime, self.messenger, self.voice, self.plugin_manager.paths, ctx)
         topic_steer = PluginTopicSteer(

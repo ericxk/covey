@@ -1185,6 +1185,9 @@ class AwaitedCase(Case):
         self.topic(self.lead_topic, chat_id=CHAT, harness_id="claude", project=projects.project_field(self.PID, projects.LEAD))
         self.topic(TOPIC, topic_id=TOPIC, topic_number=410, chat_id=CHAT,
                    project=projects.project_field(self.PID, projects.MEMBER))
+        # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="仓库评估", goal="评估", project_id=self.PID,
+                                                        now=time.time()))
 
     def lead_turn(self, message_id):
         """The lead's turn ``message_id`` that ran project_topic_start: its card at the top level."""

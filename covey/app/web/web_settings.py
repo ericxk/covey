@@ -267,14 +267,17 @@ def page_ops(state_dir=None) -> list:
     for the bot of ``state_dir`` (app/panels/self_upgrade.py config), so a page draws 版本与更新 only then; ``quota_refresh`` (v42)
     and ``quota_account`` (v109) only with a quota source to read (app/panels/quota_watch.py ``wanted``), so a page draws 账号与额度
     and account menus only then; ``schedule_save`` and ``schedule_remove`` (v48) unless
-    COVEY_SCHEDULES or the butler (who routes each of their turns) is off, so a page draws 周期任务 only then; ``owner_send_act`` (v79) only when 代发 is enabled."""
+    COVEY_SCHEDULES or the butler (who routes each of their turns) is off, so a page draws 周期任务 only then; ``owner_send_act`` (v79) only when 代发 is enabled;
+    ``group_upgrade`` and ``group_downgrade`` (v111) only with 专项 on (a group opens a lead then; ``group_create``,
+    ``group_dissolve`` and ``sidebar_prefs`` are every Covey's: a group needs no lead, no butler and no Feishu)."""
     from covey.app.proxy import owner_send
     from covey.core import butler, projects, schedules
 
     return [kind for kind in web_sync.KINDS if (kind != "upgrade" or self_upgrade.config(state_dir=state_dir) is not None)
             and (kind not in ("quota_refresh", "quota_account") or quota_watch.wanted())
             and (kind not in ("schedule_save", "schedule_remove") or (schedules.enabled() and butler.enabled()))
-            and (kind not in ("topic_move", "project_rename", "project_avatar", "project_autonomy") or projects.enabled())
+            and (kind not in ("topic_move", "project_rename", "project_avatar", "project_autonomy", "group_upgrade",
+                              "group_downgrade") or projects.enabled())
             and (kind != "owner_send_act" or owner_send.enabled())]
 
 

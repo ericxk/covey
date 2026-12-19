@@ -319,6 +319,8 @@ class ContractTest(WebCase):
         from covey.app.web.web_settings import page_ops
 
         self.assertEqual(web_sync.CONTRACT_VERSION, 111)
+        self.assertIn("sidebar_prefs", web_sync.KINDS)
+        self.assertEqual(web_sync.SIDEBAR_FROM, 111)
         self.assertIn("quota_account", web_sync.KINDS)
         self.assertEqual(web_sync.PANEL_FROM, 110)
         self.assertIn("panel_event", web_sync.TYPES)

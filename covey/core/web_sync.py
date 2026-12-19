@@ -36,7 +36,13 @@ from covey.core import channel_ids, env as cenv, file_cache, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v111: 网页问题卡原生样张与紧凑决策包，问题条目 ``questions[]``
+# The data contract this Covey speaks (docs/web.md 数据约定 v112: 分组与侧栏偏好，发件多 ``group_create``（不带 topic_key、
+# project_key，payload ``{name, topic_keys?, avatar?}``）、``group_upgrade``（带 project_key，payload ``{goal?, lead?, wake?}``）、
+# ``group_downgrade``、``group_dissolve``（都带 project_key，payload ``{}``）和 ``sidebar_prefs``（不带 topic_key、project_key，
+# payload ``{op, ...}``，五种操作），``switch`` 多接 ``{follow: true}``；专项条目多可选 ``mode``（``group`` | ``project``）和
+# ``has_former_lead``；设置条目多一个小键 ``sidebar``（侧栏偏好，只推给说了 v112 及以上的网页，``SIDEBAR_FROM``）；网页服务端照转
+# 话题条目的 ``caps``、``failover``、负责人和管家条目的 ``ops`` 与 ``config.source``；
+# v111: 网页问题卡原生样张与紧凑决策包，问题条目 ``questions[]``
 # 新增可选 ``kind``、仅对 ``decision`` / ``owner_asked`` 产出的可选 ``decision_pack``（``background``、``expanded_background``、
 # ``evidence``、``cost``、``plan_url``、``plan_title``，链接仅放行合规 https:// 域名）与选项可选 ``sample``（经受控只读缓存 ``question-samples/`` 与
 # 现有 ``WebImages`` 通道同步的图片 ``image_id``/尺寸/加载态，或 CardKit JSON 文本预览）；全部可选、渐进增强、旧网页忽略；
@@ -181,6 +187,9 @@ CATALOG_FROM = 103
 # (its ``isSyncType`` refuses the type and the whole batch with it). The other v110 fields (a topic's ``panel_refs``, a turn's
 # ``panel_origin``) are optional keys an older page's server leaves out of what it serves.
 PANEL_FROM = 110
+# 侧栏偏好 (docs/web.md 数据约定 v111): the ``settings`` item ``sidebar`` (core/sidebar_store.py) goes to a page that says this contract
+# or newer, never to an older one (its ``isSettingsKey`` refuses the key and the whole batch with it).
+SIDEBAR_FROM = 111
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
 # What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat), in
@@ -259,7 +268,8 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "bg_stop", "memory_edit", "upgrade",
          "quota_refresh", "quota_account", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
-         "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy", "usage_report_dm", "history_search")
+         "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy", "usage_report_dm", "history_search",
+         "group_create", "group_upgrade", "group_downgrade", "group_dissolve", "sidebar_prefs")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab", "catalog", "panel_event")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).
@@ -279,9 +289,10 @@ BROWSER_KEY = "browser"  # The ``settings`` item of the 网页签 (app/web/web_b
 # The ``settings`` item of 编号总账: where every T number went, counts only (app/web/web_ledger.py, app/web/web_sync.py push_ledger, v98).
 LEDGER_KEY = "topic_ledger"
 REPORT_KEY = "usage_report"  # The ``settings`` item of 用量战报: app/panels/usage_report.py's latest.json as it is (v99).
+SIDEBAR_KEY = "sidebar"  # The ``settings`` item of the sidebar's preferences of every device (core/sidebar_store.py, v111).
 SETTINGS_KEYS = (SETTINGS_KEY, USAGE_KEY, TIDY_KEY, ASKS_KEY, MEMORY_KEY, UPGRADE_KEY, QUOTA_KEY,
                  SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY, ARCHIVE_KEY, BROWSER_KEY, LEDGER_KEY,
-                 REPORT_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
+                 REPORT_KEY, SIDEBAR_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.
 # Data contract v43: the memory center's keys (web/shared/api.interface.ts MEMORY_KEY_RE, tests/golden/web_memory_v43.json), pushed by
 # app/web/web_sync.py push_memory_center (app/web/web_memory.py Center).
 MEMORY_KEY_RE = re.compile(r"^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$")

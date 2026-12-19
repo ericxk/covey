@@ -30,6 +30,7 @@ import {
   type QuestionView,
   type RunningNow,
   type SettingsAsks,
+  type SettingsSidebar,
   type SnapshotProject,
   type SnapshotReply,
   type SnapshotTopic,
@@ -65,8 +66,8 @@ import {
 } from './workbench.room-read';
 import { autoControlOf } from './workbench.shapes';
 import {
-  actionsOf, answersOf, asksOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
-  projectNotesOf, progressNotesOf, questionItemsOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
+  actionsOf, answersOf, asksOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
+  projectNotesOf, progressNotesOf, questionItemsOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, sidebarOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
   workerFailoverOf,
   autonomyModeOf,
   effectiveAutonomyOf,
@@ -151,6 +152,9 @@ interface SnapTopicRow {
   delivery_state?: unknown;
   /** 干活话题当前已切到备用模型（普通话题，Covey 推了才有） */
   worker_failover?: unknown;
+  /** 角色能力和正在用的备用模型（管家、负责人、普通话题都有，Covey 推了才有） */
+  caps?: unknown;
+  failover?: unknown;
   /** v102：话题自己的托管设置和托管现状（普通话题，Covey 推了才有） */
   autonomy?: unknown;
   effective_autonomy?: unknown;
@@ -279,7 +283,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   ${repos} as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'panel_refs' as panel_refs, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy, ${session} as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'panel_refs' as panel_refs, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->'caps' as caps, t.data->'failover' as failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${latestLateral}
   ) l on true
@@ -384,8 +388,6 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     if (chat) out.chat = chat;
     const starter = starterOf(r.started_by);
     if (starter) out.started_by = starter;
-    const ops = opsOf(r.ops);
-    if (ops) out.ops = ops;
     const outside = outsideOf(r.outside);
     if (outside) out.outside = outside;
     // 结果收件箱的层（待拍板、报错停住、已生效可用、排队上线中）和最新交付的提交走到哪了
@@ -403,6 +405,13 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     const panelRefs = panelRefsOf(r.panel_refs);
     if (panelRefs) out.panel_refs = panelRefs;
   }
+  // 网页能做的操作、角色能力和正在用的备用模型：管家、负责人、普通话题都带
+  const ops = opsOf(r.ops);
+  if (ops) out.ops = ops;
+  const caps = capsOf(r.caps);
+  if (caps) out.caps = caps;
+  const failover = failoverOf(r.failover);
+  if (failover) out.failover = failover;
   // v62：Harness 声明的名字、能做什么（门控表的键）；管家、负责人也带
   if (r.harness_title) out.harness_title = Array.from(r.harness_title).slice(0, 60).join('');
   // 跑在模型网关上的话题，供应商名（Antigravity · Flux · …的 Flux）：页头、输入框下那行和上下文浮层写出来，别看着像自带账号
@@ -915,6 +924,7 @@ export class SnapshotReads {
           ${agg(projectSql, 'x.updated_at desc, x.key')} as projects,
           ${agg(questionSql, 'x.key')} as questions,
           (select value from sync_state where name = 'asks' and ${gate}) as asks,
+          (select value from sync_state where name = 'sidebar' and ${gate}) as sidebar,
           ${deletedCol} as deleted,
           ${olderCountsCol} as older_counts,
           ${readCols}`);
@@ -973,7 +983,7 @@ export class SnapshotReads {
         throw e;
       }
     }
-    const row = asRows<{ c: string | Date; rev: string | null; synced: unknown; hit: boolean; topics: unknown; lights: unknown; projects: unknown; questions: unknown; asks: unknown; deleted: unknown; older_counts?: unknown; room_reads: unknown; room_unread_turns: unknown }>(res)[0];
+    const row = asRows<{ c: string | Date; rev: string | null; synced: unknown; hit: boolean; topics: unknown; lights: unknown; projects: unknown; questions: unknown; asks: unknown; sidebar: unknown; deleted: unknown; older_counts?: unknown; room_reads: unknown; room_unread_turns: unknown }>(res)[0];
     const olderCountsMap = new Map<string, number>();
     for (const entry of jsonRows<unknown[]>(row?.older_counts)) {
       if (!Array.isArray(entry) || entry.length < 2) continue;
@@ -1057,9 +1067,13 @@ export class SnapshotReads {
         ...(noteMeta ? { note_meta: noteMeta } : {}),
         ...(autonomy ? { autonomy } : {}),
         ...(effective ? { effective_autonomy: effective } : {}),
+        // v111：分组（没有负责人）和降成分组后留着原负责人的；旧 Covey 不推，当专项
+        ...(d.mode === 'group' || d.mode === 'project' ? { mode: d.mode } : {}),
+        ...(d.has_former_lead === true ? { has_former_lead: true } : {}),
       };
     });
     const asked: SettingsAsks | undefined = asksOf(settingsData(row?.asks));
+    const sidebar: SettingsSidebar | undefined = sidebarOf(settingsData(row?.sidebar));
     // K7：集合哈希。keys 按 key 排（话题增删才变，两个在跑的话题 updated_at 换先后不变）；问题按 key 排，带 rev 和改动时刻（内容变了也变）
     const keysHash: string = setHash(counted.map((t: Light) => t.key));
     const questionsHash: string = setHash(questionRows.map((q: QuestionSnapRow) => `${q.key}:${str(q.rev)}:${num(q.touched)}`));
@@ -1103,6 +1117,8 @@ export class SnapshotReads {
       ...(questionsSame ? {} : { questions: questionRows.map((q: QuestionSnapRow) => questionView(q)) }),
       // v34：Covey 算好的要你处理，和话题同一步推来；旧 Covey 没推过就不带，网页自己数
       ...(asked ? { asks: asked } : {}),
+      // v111：侧栏偏好，跨设备同一份；从没改过、旧 Covey 不推时不带，网页用本机存的
+      ...(sidebar ? { sidebar } : {}),
       ...(deleted.length ? { deleted } : {}),
       room_reads: roomReads,
       room_unread: roomUnread,

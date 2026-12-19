@@ -8,6 +8,7 @@ import {
   ARTIFACT_FETCH_MODES,
   ARTIFACT_KEY_RE,
   AUTONOMY_OVERRIDE_MODES,
+  GROUP_TOPICS_MAX,
   HISTORY_SEARCH_LIMIT,
   HISTORY_SEARCH_LIMIT_MOST,
   HISTORY_SEARCH_WORD_CHARS,
@@ -21,11 +22,17 @@ import {
   OWNER_SEND_PICKS_MAX,
   OWNER_SEND_TEXT_MAX,
   PROJECT_AVATARS,
+  PROJECT_GOAL_MAX,
   PROJECT_TITLE_MAX,
   PROXY_OPS,
   AUTONOMY_OPS,
   RECOVER_ACTIONS,
   SETTINGS_WHATS,
+  SIDEBAR_CLEAR_SCOPES,
+  SIDEBAR_KEY_RE,
+  SIDEBAR_KEYS_MAX,
+  SIDEBAR_OPS,
+  SIDEBAR_SORTS,
   TOPIC_TITLE_MAX,
   UPLOAD_MAX_BYTES,
   UPLOAD_MAX_FILES,
@@ -359,6 +366,71 @@ export function projectAvatarShape(payload: Record<string, unknown>, topicKey: s
     return { error: 'project_avatar 的 avatar 不在候选头像里' };
   }
   return { avatar: payload.avatar };
+}
+
+/** v111：新建分组：不带 topic_key、project_key，payload 是 name（非空，最多 PROJECT_TITLE_MAX 个字）、可选的 topic_keys（最多
+ * GROUP_TOPICS_MAX 个话题 key）和 avatar（须在 PROJECT_AVATARS 内）。话题能不能放进去由 Covey 一个个定 */
+export function groupCreateShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { name: string; topic_keys: string[]; avatar?: string } | { error: string } {
+  if (topicKey || projectKey) return { error: 'group_create 不带 topic_key、project_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'name' && k !== 'topic_keys' && k !== 'avatar');
+  if (extra.length) return { error: `group_create 不认识 ${extra[0]}` };
+  if (typeof payload.name !== 'string') return { error: 'group_create 的 name 要是文字' };
+  const name: string = payload.name.split(/\s+/u).filter(Boolean).join(' ');
+  if (!name) return { error: '分组名字不能为空' };
+  if (Array.from(name).length > PROJECT_TITLE_MAX) return { error: `名字太长（最多 ${PROJECT_TITLE_MAX} 个字）` };
+  const keys: unknown = payload.topic_keys ?? [];
+  if (!Array.isArray(keys) || keys.length > GROUP_TOPICS_MAX || !keys.every(isId)) {
+    return { error: `group_create 的 topic_keys 要是最多 ${GROUP_TOPICS_MAX} 个话题 key` };
+  }
+  if (payload.avatar === undefined) return { name, topic_keys: keys };
+  if (typeof payload.avatar !== 'string' || !(PROJECT_AVATARS as readonly string[]).includes(payload.avatar)) {
+    return { error: 'group_create 的 avatar 不在候选头像里' };
+  }
+  return { name, topic_keys: keys, avatar: payload.avatar };
+}
+
+/** v111：给分组开启负责人：要 project_key、不带 topic_key，payload 是可选的 goal（最多 PROJECT_GOAL_MAX 个字）、wake（真假）和
+ * lead（harness 必填，model、effort 可选，都是文字）。Harness 在不在、能不能当负责人由 Covey 定 */
+export function groupUpgradeShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): string | null {
+  if (!projectKey || topicKey) return 'group_upgrade 要 project_key、不带 topic_key';
+  const extra = Object.keys(payload).filter((k: string) => k !== 'goal' && k !== 'wake' && k !== 'lead');
+  if (extra.length) return `group_upgrade 不认识 ${extra[0]}`;
+  if (payload.goal !== undefined && (typeof payload.goal !== 'string' || Array.from(payload.goal).length > PROJECT_GOAL_MAX)) {
+    return `group_upgrade 的 goal 要是最多 ${PROJECT_GOAL_MAX} 字的文字`;
+  }
+  if (payload.wake !== undefined && typeof payload.wake !== 'boolean') return 'group_upgrade 的 wake 要是 true 或 false';
+  if (payload.lead === undefined) return null;
+  const lead: Record<string, unknown> = obj(payload.lead);
+  if (typeof lead.harness !== 'string' || !lead.harness || Array.from(lead.harness).length > 64) return 'group_upgrade 的 lead 要带 harness';
+  const leadExtra = Object.keys(lead).filter((k: string) => !['harness', 'model', 'effort'].includes(k));
+  if (leadExtra.length) return `group_upgrade 的 lead 不认识 ${leadExtra[0]}`;
+  for (const k of ['model', 'effort'] as const) {
+    if (lead[k] !== undefined && (typeof lead[k] !== 'string' || Array.from(lead[k] as string).length > 200)) return `group_upgrade 的 lead.${k} 要是文字`;
+  }
+  return null;
+}
+
+/** v111：侧栏偏好的一次改动（SidebarPrefsPayload）：不带 topic_key、project_key；op 是 SIDEBAR_OPS 之一，各带各的字段，多的不认 */
+export function sidebarPrefsShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): string | null {
+  if (topicKey || projectKey) return 'sidebar_prefs 不带 topic_key、project_key';
+  const op: string = str(payload.op);
+  if (!(SIDEBAR_OPS as readonly string[]).includes(op)) return 'sidebar_prefs 的 op 不认识';
+  const bucketOk = (v: unknown): boolean => typeof v === 'string' && SIDEBAR_KEY_RE.test(v);
+  const fields: string[] = op === 'set_sort' ? ['sort'] : op === 'clear_order' ? ['scope', 'bucket'] : op === 'reorder_bucket' ? ['keys', 'bucket'] : ['keys'];
+  const extra = Object.keys(payload).filter((k: string) => k !== 'op' && !fields.includes(k));
+  if (extra.length) return `sidebar_prefs 的 ${op} 不认识 ${extra[0]}`;
+  if (op === 'set_sort') return (SIDEBAR_SORTS as readonly string[]).includes(str(payload.sort)) ? null : 'sidebar_prefs 的 sort 不认识';
+  if (op === 'clear_order') {
+    if (!(SIDEBAR_CLEAR_SCOPES as readonly string[]).includes(str(payload.scope))) return 'sidebar_prefs 的 scope 不认识';
+    if (payload.scope === 'bucket') return bucketOk(payload.bucket) ? null : 'sidebar_prefs 清一个分组的手排要带 bucket';
+    return payload.bucket === undefined ? null : 'sidebar_prefs 只有 scope 是 bucket 才带 bucket';
+  }
+  const keys: unknown = payload.keys;
+  if (!Array.isArray(keys) || !keys.length || keys.length > SIDEBAR_KEYS_MAX || !keys.every(bucketOk)) {
+    return `sidebar_prefs 的 keys 要是 1 到 ${SIDEBAR_KEYS_MAX} 个编号`;
+  }
+  if (op === 'reorder_bucket' && !bucketOk(payload.bucket)) return 'sidebar_prefs 的 reorder_bucket 要带 bucket';
+  return null;
 }
 
 /** v102：话题或专项单独的托管设置（kind 是 topic_autonomy 要 topic_key、不带 project_key；project_autonomy 反过来）。
@@ -706,6 +778,12 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   if (kind === 'switch') {
     // v20：话题页换配置，同飞书 🔁 换配置的“确认更换”；校验交给 Covey，这里只挡形状不对的
     if (!str(req.topic_key) || str(req.project_key)) throw new BadRequestException('switch 要 topic_key、不带 project_key');
+    // v110：负责人恢复跟随管家的设置，只带 follow: true；能不能做由 Covey 定（只对负责人）
+    if (payload.follow === true) {
+      if (Object.keys(payload).some((k: string) => k !== 'follow')) throw new BadRequestException('switch 带 follow: true 时不能再带别的');
+      return;
+    }
+    if (payload.follow !== undefined && payload.follow !== false) throw new BadRequestException('switch 的 follow 只能是 true 或 false');
     {
       const v: unknown = payload.model;
       if (typeof v !== 'string' || !v || Array.from(v).length > 200) throw new BadRequestException('switch 的 model 要是 1–200 字的文字');
@@ -753,6 +831,29 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     const shape = projectAvatarShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     payload.avatar = shape.avatar;
+    return;
+  }
+  if (kind === 'group_create') {
+    const shape = groupCreateShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.name = shape.name;
+    payload.topic_keys = shape.topic_keys;
+    return;
+  }
+  if (kind === 'group_upgrade') {
+    const bad: string | null = groupUpgradeShape(payload, str(req.topic_key), str(req.project_key));
+    if (bad) throw new BadRequestException(bad);
+    return;
+  }
+  if (kind === 'group_downgrade' || kind === 'group_dissolve') {
+    // v111：降为分组、解散分组；能不能做由 Covey 按记录定（解散只对分组）
+    const bad: string | null = projectOpShape(kind, payload, str(req.topic_key), str(req.project_key));
+    if (bad) throw new BadRequestException(bad);
+    return;
+  }
+  if (kind === 'sidebar_prefs') {
+    const bad: string | null = sidebarPrefsShape(payload, str(req.topic_key), str(req.project_key));
+    if (bad) throw new BadRequestException(bad);
     return;
   }
   if (kind === 'topic_autonomy' || kind === 'project_autonomy') {

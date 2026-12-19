@@ -334,6 +334,7 @@
 | `app/web/web_catalog.py` | 话题索引: one `catalog` row a topic for the page's list of every topic and its search |
 | `app/web/web_collect.py` | 网页工作台同步的收集: `Collector` reads the records of the owner's chat and makes the items (topics, turns, questions … |
 | `app/web/web_files.py` | 网页上传的附件 |
+| `app/web/web_group_ops.py` | 分组和侧栏偏好的网页操作: the owner's groups of topics |
 | `app/web/web_history_search.py` | 搜更早的对话: the page's search over the words of every turn this machine keeps, for what the page's own database … |
 | `app/web/web_im_assist.py` | 网页聊天区的只读 AI 辅助: a summary of a stretch of a group chat or a thread, or a draft of the owner's reply, from the … |
 | `app/web/web_images.py` | The images of a turn on the web page |
@@ -647,6 +648,7 @@
 | `core/session_state.py` | A topic's native session id in its state file, read (read_session_id) and replaced only from the revision it … |
 | `core/shell_words.py` | How a shell command line falls into the simple commands it runs, read from its words alone (nothing runs) |
 | `core/shown_images.py` | Which files a checkpoint's `show_images` may name |
+| `core/sidebar_store.py` | 网页侧栏跨设备同步的偏好: the owner's hand order of the groups and projects, of the pinned topics and of the quiet topics … |
 | `core/skill_scope.py` | Which skills and instruction files a turn keeps, by its 专项 and its repositories |
 | `core/source_book.py` | The owner's messages the Bridge still acts on, kept so a recall or an edit of one is noticed |
 | `core/spaces.py` | Spaces: the chats the Bridge works in, and what each is for |
