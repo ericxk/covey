@@ -743,8 +743,9 @@ export interface QuestionOptionSample {
 
 /** v111：仅对高价值决策卡（decision / owner_asked）下发的紧凑决策包摘要，缺哪项就不下发、不占空间 */
 export interface QuestionDecisionPack {
+  /** 摘要背景（最多 240 字，保留段落换行，行首缩进与连续水平空白已压平） */
   background?: string;
-  /** 仅当背景被截断或显式 background 之外存在独立 context 内容时，由后端直接产出完整展开文本 */
+  /** 仅在存在 background 且背景被截断或显式 background 之外另有独立 context 时由后端下发的完整展开文本（最多 2000 字、超出加“…”，同样保留段落换行并压平行首缩进）；手机端摘要区发生两行截断溢出时也会触发「展开全文」 */
   expanded_background?: string;
   evidence?: string;
   cost?: string;

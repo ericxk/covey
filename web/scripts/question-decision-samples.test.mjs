@@ -417,6 +417,11 @@ test('question-decision.css 守卫：全部进 @layer ui/phone、零裸十六进
   assert.match(cssText, /\.q-smp-meta[\s\S]*?flex-wrap:\s*nowrap/u, 'P2-16：标题与推荐标签同行不挤到孤立二行');
   assert.doesNotMatch(cssText, /is-mobile-only/u, 'P1-2′：展开按钮由实测溢出决定，不再靠静态移动端显隐类');
   assert.match(cssText, /\.q-dpack-foot\.is-expand-only/u, 'P2-8：无方案链接仅展开按钮时收紧底栏间距');
+  assert.match(
+    cssText,
+    /@layer\s+phone[\s\S]*?\.q-dpack-foot\.is-expand-only\s*\{[^}]*margin-top:\s*-4px;/u,
+    'P2-3：手机端仅展开按钮底栏顶部外边距与 gap 精确相切（-4px），不压住最后一行正文',
+  );
   assert.match(cssText, /\.q-dpack-more[\s\S]*?min-width:\s*var\(--hit\)/u, '手机端展开/收起按钮宽高不得小于 var(--hit)');
 
   const root = postcss.parse(cssText);

@@ -1194,5 +1194,103 @@ class Round4ReviewRegressionTest(unittest.TestCase):
             self.assertIn("不能交由模型代定", ask_kinds.delegate_refusal([q_risk]))
 
 
+class Round5ReviewRegressionTest(unittest.TestCase):
+    """Fifth-round review regressions (P1 owner_question clean_pack & P2-1 indented clip); each test fails on 1965d018."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_p1_owner_question_cleans_expanded_background_and_drops_same_as_background(self):
+        (self.state / "owner-chat.json").write_text(json.dumps({"chat_id": "oc_owner"}), encoding="utf-8")
+        row = {
+            "token": "0123456789abcdef",
+            "status": "pending",
+            "topic_id": "topic-clean-r5",
+            "chat_id": "oc_owner",
+            "job_id": 1,
+            "card_id": "card_r5",
+            "question_message_id": "om_r5",
+            "blocking": True,
+            "created_at": time.time(),
+            "questions": [
+                {
+                    "id": "q-long",
+                    "kind": "decision",
+                    "question": "选哪版？",
+                    "context": "现状（见 msg:om_abc123XYZ）（按 c12），请主人确认。" + "详细对比说明内容。" * 35,
+                    "options": [{"label": "A"}, {"label": "B"}],
+                },
+                {
+                    "id": "q-same-after-clean",
+                    "kind": "decision",
+                    "question": "确认缓存策略？",
+                    "context": "先核对缓存策略（见 msg:om_deadbeef）",
+                    "decision_pack": {"background": "先核对缓存策略"},
+                    "options": [{"label": "A"}, {"label": "B"}],
+                },
+                {
+                    "id": "q-empty-after-clean",
+                    "kind": "decision",
+                    "question": "确认索引方案？",
+                    "decision_pack": {"background": "使用联合索引"},
+                    "options": [{"label": "A"}, {"label": "B"}],
+                },
+            ],
+        }
+        made = web_pairing.question(row, "topic-clean-r5", 1, state=self.state, now=time.time())
+        # Inject an expanded_background that cleans to empty string to exercise empty removal as well.
+        made["questions"][2]["decision_pack"]["expanded_background"] = "（见 msg:om_empty999）"
+        cleaned = web_collect.owner_question(self.state, "oc_owner", made)
+
+        pack_long = cleaned["questions"][0]["decision_pack"]
+        exp_long = pack_long.get("expanded_background", "")
+        self.assertTrue(exp_long)
+        for leaked in ("msg:om_abc123XYZ", "c12", "主人"):
+            self.assertNotIn(leaked, pack_long["background"])
+            self.assertNotIn(leaked, exp_long)
+        self.assertIn("请你确认", exp_long)
+        self.assertIn("详细对比说明内容", exp_long)
+
+        pack_same = cleaned["questions"][1]["decision_pack"]
+        self.assertEqual(pack_same.get("background"), "先核对缓存策略")
+        self.assertNotIn("expanded_background", pack_same)
+
+        pack_empty = cleaned["questions"][2]["decision_pack"]
+        self.assertEqual(pack_empty.get("background"), "使用联合索引")
+        self.assertNotIn("expanded_background", pack_empty)
+
+    def test_p2_1_delegate_refusal_normalizes_indented_lines_before_clipping(self):
+        indented_bg = "\n".join(f"{' ' * 20}第 {i:03d} 行日志" for i in range(100)) + "\n" + (" " * 20) + "先部署上线到生产"
+        self.assertGreater(len(indented_bg), 3000)
+        q_bg = {
+            "id": "q-bg",
+            "kind": "decision",
+            "question": "选哪套排查步骤？",
+            "decision_pack": {"background": indented_bg},
+            "options": [{"label": "方案 A"}, {"label": "方案 B"}],
+        }
+        pack = decision_pack.extract(q_bg)
+        self.assertIsNotNone(pack)
+        self.assertIn("先部署上线到生产", pack.get("expanded_background", ""))
+        self.assertIn("部署", ask_kinds.delegate_refusal([q_bg]))
+
+        indented_ev = "\n".join(f"{' ' * 24}样本 {i:02d}" for i in range(20)) + "\n" + (" " * 24) + "会删除线上数据"
+        self.assertGreater(len(indented_ev), 400)
+        q_ev = {
+            "id": "q-ev",
+            "kind": "decision",
+            "question": "选哪版？",
+            "decision_pack": {"evidence": indented_ev},
+            "options": [{"label": "A"}, {"label": "B"}],
+        }
+        self.assertIn("删除", ask_kinds.delegate_refusal([q_ev]))
+
+
 if __name__ == "__main__":
     unittest.main()

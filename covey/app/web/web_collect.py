@@ -5029,7 +5029,24 @@ def owner_question(state, chat, made):
     def clean_pack(pack):
         if not isinstance(pack, dict):
             return pack
-        return {**pack, **{key: clean(pack.get(key)) for key in ("background", "evidence", "cost", "plan_title") if key in pack}}
+        out = {
+            **pack,
+            **{
+                key: clean(pack.get(key))
+                for key in ("background", "expanded_background", "evidence", "cost", "plan_title")
+                if key in pack
+            },
+        }
+        if "expanded_background" in out:
+            exp = out.get("expanded_background")
+            bg = out.get("background")
+            exp_clean = exp.strip() if isinstance(exp, str) else ""
+            bg_clean = bg.strip() if isinstance(bg, str) else ""
+            if not exp_clean or not bg_clean or exp_clean == bg_clean:
+                out.pop("expanded_background", None)
+            else:
+                out["expanded_background"] = exp_clean
+        return out
 
     made["questions"] = [{**q, **{key: clean(q.get(key)) for key in ("header", "question", "context") if key in q},
                           **({"decision_pack": clean_pack(q["decision_pack"])} if isinstance(q.get("decision_pack"), dict) else {}),

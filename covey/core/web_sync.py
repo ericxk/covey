@@ -37,8 +37,8 @@ from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
 # The data contract this Covey speaks (docs/web.md 数据约定 v111: 网页问题卡原生样张与紧凑决策包，问题条目 ``questions[]``
-# 新增可选 ``kind``、仅对 ``decision`` / ``owner_asked`` 产出的可选 ``decision_pack``（``background``、``evidence``、``cost``、
-# ``plan_url``、``plan_title``，链接仅放行合规 https:// 域名）与选项可选 ``sample``（经受控只读缓存 ``question-samples/`` 与
+# 新增可选 ``kind``、仅对 ``decision`` / ``owner_asked`` 产出的可选 ``decision_pack``（``background``、``expanded_background``、
+# ``evidence``、``cost``、``plan_url``、``plan_title``，链接仅放行合规 https:// 域名）与选项可选 ``sample``（经受控只读缓存 ``question-samples/`` 与
 # 现有 ``WebImages`` 通道同步的图片 ``image_id``/尺寸/加载态，或 CardKit JSON 文本预览）；全部可选、渐进增强、旧网页忽略；
 # v110: 插件面板槽，同步类型多 ``panel_event``（面板事件进 panel_events 表、
 # 装配好的面板单包进 panel_bundles 表，都不进快照，表没建时服务端回 ``panel_events_missing``，只推给说了 v110 及以上的网页，

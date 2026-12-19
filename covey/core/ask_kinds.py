@@ -326,7 +326,20 @@ _SAMPLE_TEXT_LIMIT = 120
 def _clip_extra_text(value: object, limit: int) -> str:
     if not isinstance(value, str):
         return ""
-    text = value.strip()
+    lines: list[str] = []
+    blank = False
+    for raw_line in value.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        cleaned = " ".join(raw_line.split())
+        if not cleaned:
+            if lines and not blank:
+                lines.append("")
+                blank = True
+            continue
+        lines.append(cleaned)
+        blank = False
+    while lines and not lines[-1]:
+        lines.pop()
+    text = "\n".join(lines)
     if not text:
         return ""
     if len(text) <= limit:
