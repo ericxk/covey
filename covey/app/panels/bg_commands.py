@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.app.panels import revisits
-from covey.core import bg, procfs, revisits as revisit_records, topic_wake, turn_source, waiting
+from covey.core import bg, desk_state, procfs, revisits as revisit_records, topic_wake, turn_source, waiting
 from covey.core.board_read import launch_form
 from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history
@@ -724,6 +724,8 @@ def settle(log, state: Path, record: dict, now: float | None = None, manager: Bg
     _notify_managers(state, topic_id, updated)
     for line in logs:
         log(line)
+    if updated is not None and updated.items and any(line.startswith("bg claimed ") for line in logs):
+        desk_state.reopen_topic(state, topic_id, chat_id, promote_ephemeral=True)
     if wake_action == "clear" and wants_keep_seen and still_running_after:
         revisits.keep_seen(state, topic_id, chat_id, settled_rec)
 

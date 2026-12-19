@@ -58,7 +58,7 @@ REPOS_ARG = {"type": "array", "maxItems": limits.REPOS_MAX, "description": "可�
 LOCAL_ARG = {"type": "boolean", "description": "不用本机仓库和文件时填 false"}
 WHY_ARG = {"type": "string", "description": "一行配置原因"}
 # 轻量档: a quick read-only check opens on the lowest budget the model offers from low up.
-LIGHT_ARG = {"type": "boolean", "description": "只读快查、用户没点名模型时填 true"}
+LIGHT_ARG = {"type": "boolean", "description": "一次性只读快查/状态核对填 true（默认不进在手工作台，无指定模型时同时降轻思考档位）"}
 # 派活时挑带: the owner's 资料 the topic is to act on, by short code.
 MEMORY_ARG = {"type": "array", "maxItems": limits.MEMORY_PICKS_MAX, "items": {"type": "string"}, "description": "可选，要话题照做的资料短码"}
 
@@ -407,9 +407,8 @@ PROJECT_TOOLS = (
      "input_schema": {"type": "object", "required": ["summary"], "properties": {
          "summary": {"type": "string", "description": f"{limits.LIMIT_PROJECT_NOTE.within_words()}，第一行写结论，细节另起行"}}}},
 )
-# The lead's two tools of the question triage (COVEY_PROJECT_TRIAGE=1 in the server's environment: ``lead_tools``; app/project/triage.py):
-# a member topic's choice question is held for the lead, which answers it or hands it back to the owner.
-TRIAGE_ENV = "COVEY_PROJECT_TRIAGE"
+# The lead's two tools of the question triage (always on with projects: ``lead_tools``; app/project/triage.py):
+# a delegated member topic's low-risk single-choice question is held for the lead, which answers it or hands it back.
 TRIAGE_TOOLS = (
     {"name": "project_answer",
      "description": "按已有决定答话题转来的同一问题，每题必答，多选用数组；拿不准用 project_escalate。",
@@ -610,13 +609,11 @@ assert any(tool["name"] == "project_topic_start" and WOKEN in tool["description"
 
 
 def lead_tools(environ=None) -> tuple:
-    """The lead's tools; the two of the question triage with COVEY_PROJECT_TRIAGE=1 in ``environ``, project_answer asking for its
-    ``evidence`` (``with_evidence``, with 协作 on or off: W0-2); with COVEY_COLLAB=1 there also project_checklist and the 简报's
-    arguments (``with_brief``). An ``environ`` without
+    """The lead's tools: always includes the two question triage tools (project_answer with ``evidence``, project_escalate);
+    with COVEY_COLLAB=1 there also project_checklist and the 简报's arguments (``with_brief``). An ``environ`` without
     COVEY_PROJECT_AUTOWAKE=1 (the Bridge hands it on, core/butler.py mcp_config) has project_topic_start say no turn comes
     when its topic ends (NOT_WOKEN). With COVEY_TOPIC_FIRST on in ``environ``, project_downgrade last (TOPIC_FIRST_TOOLS)."""
     first = environ is not None and topic_first.enabled(environ)
-    triage = environ is not None and env_flag(TRIAGE_ENV, False, environ)
     collab = environ is not None and env_flag(COLLAB_ENV, True, environ)
     asked = tuple(map(with_evidence, TRIAGE_TOOLS))
     tools = PROJECT_TOOLS
@@ -624,7 +621,7 @@ def lead_tools(environ=None) -> tuple:
         tools = tuple({**tool, "description": tool["description"].replace(WOKEN, NOT_WOKEN)}
                       if tool["name"] == "project_topic_start" else tool for tool in tools)
     return (tuple(tool for tool in TOOLS if tool["name"] in LEAD_SHARED) + (tuple(map(with_brief, tools)) if collab else tools)
-            + PEER_TOOLS + (CHECKLIST_TOOLS if collab else ()) + (asked if triage else ()) + (TOPIC_FIRST_TOOLS if first else ()))
+            + PEER_TOOLS + (CHECKLIST_TOOLS if collab else ()) + asked + (TOPIC_FIRST_TOOLS if first else ()))
 
 
 # The butler's tools a turn seldom needs. A Harness that fits a turn's tools in a budget (Antigravity, backends/agy/home.py)

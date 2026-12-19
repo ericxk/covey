@@ -12,7 +12,7 @@ import json
 import time
 from pathlib import Path
 
-from covey.core import agent_command, autonomy_scope, butler, butler_settings, memory_words, night_auto_advance, question_gate
+from covey.core import agent_command, autonomy_scope, butler, butler_settings, desk_state, memory_words, night_auto_advance, question_gate
 from covey.core.butler import is_lead, traits
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, upsert_job_record
@@ -297,9 +297,14 @@ class NativeQuestions:
                     shown = self.questions.display.shown_on_page(ctx, record)
                 record = self.questions.display.commit_display(ctx, path, shown and not job.cancel_event.is_set())
                 upsert_job_record(ctx.state_dir, job.message_id, question_delivery_ok=not record["display_pending"])
+                if not record.get("display_pending"):
+                    desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
             return
         if pause_question:
             rpc.wait_for_answer("\n".join(q["question"] for q in record["questions"]))
+            return
+        if self.questions.triage.route(ctx, job, record) == LEAD:
+            self.hold(ctx, job, record)
             return
         if is_isolated_external(self.runtime, job, ctx) or is_isolated_external(self.runtime, record, ctx):
             drawn = question_dedup.drawn(record)
@@ -314,6 +319,8 @@ class NativeQuestions:
                 self.questions.publish_question_card(ctx, record, **({"visible": drawn} if drawn is not record else {}))
         elif not record.get("display_pending"):  # A form shown after the result is marked as that result goes out.
             self.questions.display.shown_on_page(ctx, record)
+        if not record.get("display_pending"):
+            desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
         if record["blocking"] and rpc is not None and not getattr(rpc, "native_blocking_questions", False):
             rpc.wait_for_answer("\n".join(q["question"] for q in record["questions"]))
 

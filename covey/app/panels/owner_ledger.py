@@ -159,7 +159,10 @@ def ours(state, record) -> str:
     to the owner, escalated), one whose turn's result must go first (core/board_read.py asks: the outbox sends that), or
     one whose task no longer waits on it."""
     if triage.state(record) == triage.ESCALATED:
-        return "triage"
+        from covey.app.project import triage as triage_flow
+
+        if int(triage.of(record).get("reshows") or 0) < triage_flow.RESHOW_TRIES:
+            return "triage"
     if record.get("body_delivery_required") and record.get("body_delivery_confirmed") is not True:
         return "result-first"
     job = find_job_record(Path(state), record.get("job_key")) if record.get("job_key") else None

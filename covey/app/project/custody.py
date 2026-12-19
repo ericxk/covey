@@ -1,0 +1,215 @@
+"""带负责人专项子话题的双态托管切换与交回闭环（``delegated`` / ``owner_driven``）：用户进子话题发话或干预时自动接管并释放分流问题卡，用户显式交回时抽取本地进展摘要并高优唤醒负责人。
+
+位于 ``app/project/`` 子包，只向同层与 ``covey/core/`` 导入；持 ``desk-state.json`` 叶级锁期间绝不套取 ``question`` / ``record`` / ``topic_lock`` / ``LOCK``，确保接管与代答并发无死锁、无双提交。
+"""
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from covey.app.project import project_lead, project_loop
+from covey.app.project import triage as triage_flow
+from covey.core import board_read, desk_state, memory_words, projects, topic_gist, topics, turn_source, waiting
+from covey.core.checkpoint import read_checkpoint
+from covey.core.jobs import topic_job_records
+from covey.core.store import directory_store
+
+logger = logging.getLogger(__name__)
+
+RECEIPT_HANDBACK = "handback"
+RECEIPT_TAKEN_OVER = "custody_taken_over"
+
+HANDBACK_NOTE_MAX = 500
+HANDBACK_REPLY_MAX = 300
+HANDBACK_ARTIFACTS_MAX = 5
+
+OWNER_DRIVEN_SEND_REFUSAL = (
+    "{label} 当前由用户亲自跟进，负责人不能直接派活或插话；"
+    "如需协作请在专项里告知用户，由用户自行处理或点「交回负责人托管」。"
+)
+OWNER_DRIVEN_ANSWER_REFUSAL = (
+    "{label} 当前由用户亲自跟进，负责人不能替用户答题；问题卡已保留在子话题原对话流里由用户本人处理。"
+)
+OWNER_DRIVEN_STOP_REFUSAL = (
+    "{label} 当前由用户亲自跟进，负责人不能停止它的任务；如需暂停请在专项里告知用户。"
+)
+OWNER_DRIVEN_FORK_RUNNING_REFUSAL = (
+    "{label} 当前由用户亲自跟进且正在运行，不能在运行中分叉；等本轮结束后再只读分叉，或另开新话题。"
+)
+
+
+def _clip(text: str, limit: int) -> str:
+    cleaned = " ".join(str(text or "").split())
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 1)].rstrip() + "…"
+
+
+def on_owner_engage(
+    state_dir,
+    topic_id: str,
+    chat_id: str,
+    reason: str = "owner_spoke",
+    *,
+    env=None,
+    now: float | None = None,
+) -> bool:
+    """用户亲自进入专项子话题发话或干预时切为 ``owner_driven``，放锁后释放 ``HELD`` 问题卡并记被动态势回执。"""
+    if not state_dir or not isinstance(topic_id, str) or not topic_id:
+        return False
+    place = projects.managed_place(state_dir, topic_id)
+    if place is None or place.role != projects.MEMBER:
+        return False
+    record = projects.read_record(state_dir, place.id, readonly=True)
+    if not record or projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED):
+        return False
+    was_delegated = desk_state.effective_custody(state_dir, topic_id) == desk_state.CUSTODY_DELEGATED
+    try:
+        if was_delegated or reason == "owner_takeover":
+            desk_state.set_custody(
+                state_dir,
+                topic_id,
+                desk_state.CUSTODY_OWNER,
+                by=reason,
+                open_desk=True,
+                now=now,
+            )
+        else:
+            desk_state.reopen_topic(state_dir, topic_id, chat_id, promote_ephemeral=True, now=now)
+    except OSError as exc:
+        logger.warning("custody switch skipped topic=%s: %s", topic_id[-8:], type(exc).__name__)
+        return False
+    # Release any HELD triage questions AFTER releasing desk-state.json lock (strict lock DAG).
+    triage_env = env if env is not None else triage_flow.ENV
+    if triage_env is not None and chat_id:
+        try:
+            triage_flow.owner_spoke(triage_env, topic_id, chat_id)
+        except Exception as exc:  # noqa: BLE001 - custody already switched; sweep will release any stray card
+            logger.warning("triage owner_spoke after custody switch failed topic=%s: %s", topic_id[-8:], type(exc).__name__)
+    if not was_delegated:
+        return False
+    label = topics.topic_label(Path(state_dir), topic_id) or topic_id[:8]
+    title = topics.topic_title(Path(state_dir), topic_id)
+    named = f"{label}「{title}」" if title else label
+    try:
+        project_lead.add_passive_receipt(
+            state_dir,
+            place.id,
+            RECEIPT_TAKEN_OVER,
+            f"{named} 已切为用户亲自跟进，暂停自动托管和代答。",
+            thread=topic_id,
+        )
+    except OSError as exc:
+        logger.warning("passive takeover receipt failed project=%s topic=%s: %s", place.id[:8], topic_id[-8:], type(exc).__name__)
+    return True
+
+
+def build_handback_summary(state_dir, topic_id: str, chat_id: str, note: str = "") -> str:
+    """零模型调用的本地交接摘要：拼装用户附言、话题要点、最近一轮实测结论、产物清单与用户亲管轮数。"""
+    state = Path(state_dir)
+    label = topics.topic_label(state, topic_id) or topic_id[:8]
+    title = topics.topic_title(state, topic_id)
+    named = f"{label}「{title}」" if title else label
+    lines = [f"{named} 已由用户交回负责人托管："]
+    cleaned_note = _clip(note, HANDBACK_NOTE_MAX)
+    if cleaned_note:
+        lines.append(f"用户附言：{cleaned_note}")
+    gist = topic_gist.gist_of(topic_gist.read(state, topic_id))
+    if gist:
+        gist_parts = [gist[field] for field in ("essence", "goal", "changed") if gist.get(field)]
+        if gist_parts:
+            lines.append("话题要点：" + "；".join(gist_parts))
+    records = sorted(
+        topic_job_records(state, topic_id, readonly=True, chat_id=chat_id or None),
+        key=board_read.job_number,
+    )
+    entry = desk_state.read_entry(state, topic_id)
+    since = entry.custody_at if entry is not None and entry.custody_at > 0 else 0.0
+    owner_turns = sum(
+        1
+        for rec in records
+        if not board_read.unrun(rec)
+        and turn_source.behavior(rec).owner_words
+        and (since <= 0 or board_read.started_at(rec) >= since)
+    )
+    if owner_turns > 0:
+        lines.append(f"亲管期间用户共推进 {owner_turns} 轮。")
+    latest = next(
+        (
+            rec
+            for rec in reversed(records)
+            if not board_read.unrun(rec) and rec.get("status") in ("done", "failed", "interrupted", "cancelled")
+        ),
+        None,
+    )
+    if latest is not None:
+        raw_reply = str(latest.get("final_text") or "") if latest.get("status") == "done" else board_read.ended_line(latest)
+        if raw_reply.strip():
+            readable = memory_words.for_chat(raw_reply, state, chat_id, url="") if chat_id else raw_reply
+            lines.append(f"最近一轮结论（#{latest.get('job_id')}）：{_clip(readable, HANDBACK_REPLY_MAX)}")
+        cp_path = str(latest.get("checkpoint_path") or "")
+        cp = read_checkpoint(Path(cp_path)) if cp_path else {}
+        raw_artifacts = cp.get("artifacts") if isinstance(cp, dict) else None
+        if isinstance(raw_artifacts, list):
+            names = [Path(str(item)).name for item in raw_artifacts if str(item or "").strip()]
+            if names:
+                shown = names[:HANDBACK_ARTIFACTS_MAX]
+                extra = f" 等 {len(names)} 个" if len(names) > HANDBACK_ARTIFACTS_MAX else ""
+                lines.append("产物：" + "、".join(shown) + extra)
+    lines.append("请评估下一步推进或收尾。")
+    return "\n".join(lines)
+
+
+def handback_to_lead(
+    state_dir,
+    topic_id: str,
+    chat_id: str,
+    note: str = "",
+    *,
+    env=None,
+    now: float | None = None,
+) -> tuple[dict, str]:
+    """将亲管子话题交回负责人托管：4 项前置校验、原子切态、抽取摘要并写入高优 ``handback`` 回执唤醒负责人。"""
+    cleaned_note = str(note or "").strip()
+    if len(cleaned_note) > HANDBACK_NOTE_MAX:
+        raise ValueError(f"交接附言太长（最多 {HANDBACK_NOTE_MAX} 字）")
+    place = projects.managed_place(state_dir, topic_id)
+    if place is None or place.role != projects.MEMBER:
+        container = projects.topic_container(state_dir, topic_id)
+        if projects.is_group(container):
+            raise ValueError("普通分组没有负责人，无法交回负责人托管；先开启负责人再托管")
+        raise ValueError("只有带负责人专项下的子话题才能交回负责人托管")
+    record = projects.read_record(state_dir, place.id)
+    st = projects.state_of(record)
+    if st == projects.PAUSED:
+        if record.get("state_reason") != projects.IDLE:
+            raise ValueError("专项当前已暂停，先恢复专项再交回")
+    elif st != projects.ACTIVE:
+        raise ValueError("专项已经结束，无法交回负责人托管")
+
+    state = Path(state_dir)
+    pending_rows = directory_store(state / "questions").query(topic_id=topic_id, chat_id=chat_id, status="pending")
+    low_risk_pending: list[dict] = []
+    for _, row in pending_rows:
+        if not waiting.classify_question(row).asks_owner:
+            continue
+        if not triage_flow.holdable(row):
+            raise ValueError("这个话题还有必须你本人拍板的问题，先答完再交回负责人")
+        low_risk_pending.append(row)
+
+    summary = build_handback_summary(state, topic_id, chat_id, note=cleaned_note)
+    if low_risk_pending:
+        summary += f"\n提示：该子话题还有 {len(low_risk_pending)} 张低危选择题待处理，请在接手后核对或推进。"
+
+    desk_state.set_custody(
+        state,
+        topic_id,
+        desk_state.CUSTODY_DELEGATED,
+        by="owner_handoff",
+        clear_unseen=True,
+        now=now,
+    )
+    if st == projects.PAUSED and record.get("state_reason") == projects.IDLE:
+        record = projects.update(state, place.id, project_loop.reopen)
+    project_lead.add_receipt(state, place.id, RECEIPT_HANDBACK, summary, thread=topic_id, at=now)
+    return record, summary

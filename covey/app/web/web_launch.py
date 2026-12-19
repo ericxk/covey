@@ -396,7 +396,7 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
     from covey.app.butler import butler_topics
     from covey.app.card_lanes import after_ack
     from covey.app.project import project_members
-    from covey.core import projects
+    from covey.core import desk_state, projects
     text = str(payload.get("text") or "").strip()
     if not text:
         raise ValueError("要先写这个话题做什么")
@@ -498,6 +498,20 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
             if joined_name:
                 record["project_name"] = joined_name
             write_json(path, record, ensure_ascii=False)
+    if record.get("topic_id") and not record.get("desk_initialized"):
+        try:
+            managed = bool(pid and record.get("joined") and projects.is_managed(projects.read_record(state_dir, pid, readonly=True)))
+            desk_state.set_initial(
+                state_dir,
+                record["topic_id"],
+                desk_state=desk_state.STATE_OPEN,
+                custody=desk_state.CUSTODY_OWNER if managed else "",
+                custody_by="owner_open" if managed else "",
+            )
+            record["desk_initialized"] = True
+            write_json(path, record, ensure_ascii=False)
+        except OSError as exc:
+            env.runtime.log(f"desk-state web launch init skipped topic={record['topic_id'][-8:]}: {type(exc).__name__}")
     message = "web-" + str(op_id)
     from covey.core.history_storage import append_history
     from covey.core.jobs import find_job_record

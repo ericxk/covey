@@ -273,6 +273,26 @@ class WebSyncContractTest(unittest.TestCase):
         fields = re.search(r"export interface SettingsSidebar \{(.*?)\n\}", api, re.S).group(1)
         self.assertEqual(re.findall(r"^  (\w+):", fields, re.M), list(sidebar_store.empty()))
 
+    def test_the_v113_desk_state_custody_and_inline_context_contract(self):
+        # v113 工作台一期状态、双态托管与内联问题上下文: 校验双端枚举、上限、3 个新 kind 与 snapshot 透传（compact=1 不剥离）.
+        from covey.app.project import custody
+        from covey.core import desk_state
+
+        self.assertEqual(ts_array("DESK_STATES"), [desk_state.STATE_OPEN, desk_state.STATE_CLOSED, desk_state.STATE_EPHEMERAL])
+        self.assertEqual(ts_array("DESK_CLOSED_BYS"), [desk_state.CLOSED_BY_OWNER, desk_state.CLOSED_BY_AUTO])
+        self.assertEqual(ts_array("TOPIC_CUSTODIES"), [desk_state.CUSTODY_DELEGATED, desk_state.CUSTODY_OWNER])
+        self.assertEqual(ts_array("LEAD_ATTENTION_KINDS"), ["report", "blocked", "finish", "reply"])
+        self.assertEqual(ts_number("TOPIC_CUSTODY_NOTE_MAX"), custody.HANDBACK_NOTE_MAX)
+        for kind in ("topic_desk", "mark_unseen", "topic_custody"):
+            self.assertLessEqual(len(kind.encode("utf-8")), 16)
+            self.assertIn(kind, web_sync.KINDS)
+            self.assertIn(kind, ts_array("OUTBOX_KINDS"))
+        snap_src = SNAPSHOT_TS.read_text(encoding="utf-8")
+        for col in ("desk_state", "desk_closed_at", "desk_closed_by", "manual_unseen", "custody", "custody_at"):
+            self.assertIn(f"as {col}", snap_src)
+        self.assertIn("inlineContextOf(d.inline_context)", snap_src)
+        self.assertIn("leadAttentionOf(d.lead_attention)", snap_src)
+
     def test_the_limits_written_twice_are_the_same(self):
         self.assertEqual((web_files.MAX_FILES, web_files.MAX_BYTES), (ts_number("UPLOAD_MAX_FILES"), ts_number("UPLOAD_MAX_BYTES")))
         self.assertEqual(web_report_dm.PNG_BYTES, ts_number("USAGE_REPORT_PNG_MAX_BYTES"))  # v104 usage_report_dm's picture.

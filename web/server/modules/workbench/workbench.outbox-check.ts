@@ -46,6 +46,8 @@ import {
   SIDEBAR_KEYS_MAX,
   SIDEBAR_OPS,
   SIDEBAR_SORTS,
+  TOPIC_CUSTODIES,
+  TOPIC_CUSTODY_NOTE_MAX,
   TOPIC_TITLE_MAX,
   UPLOAD_MAX_BYTES,
   UPLOAD_MAX_FILES,
@@ -60,6 +62,9 @@ import {
   type OutboxRequest,
   type OwnerSendActPayload,
   type SayFile,
+  type TopicCustody,
+  type TopicCustodyPayload,
+  type TopicDeskPayload,
   type UsageReportDmPayload,
 } from '@shared/api.interface';
 import {
@@ -402,16 +407,19 @@ export function groupCreateShape(payload: Record<string, unknown>, topicKey: str
   return { name, topic_keys: keys, avatar: payload.avatar };
 }
 
-/** v112：给分组开启负责人：要 project_key、不带 topic_key，payload 是可选的 goal（最多 PROJECT_GOAL_MAX 个字）、wake（真假）和
- * lead（harness 必填，model、effort 可选，都是文字）。Harness 在不在、能不能当负责人由 Covey 定 */
+/** v112/v113：给分组开启负责人：要 project_key、不带 topic_key，payload 是可选的 goal（最多 PROJECT_GOAL_MAX 个字）、wake（真假）、
+ * delegate_members（真假，默认 false）和 lead（harness 必填，model、effort 可选，都是文字）。Harness 在不在、能不能当负责人由 Covey 定 */
 export function groupUpgradeShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): string | null {
   if (!projectKey || topicKey) return 'group_upgrade 要 project_key、不带 topic_key';
-  const extra = Object.keys(payload).filter((k: string) => k !== 'goal' && k !== 'wake' && k !== 'lead');
+  const extra = Object.keys(payload).filter((k: string) => k !== 'goal' && k !== 'wake' && k !== 'lead' && k !== 'delegate_members');
   if (extra.length) return `group_upgrade 不认识 ${extra[0]}`;
   if (payload.goal !== undefined && (typeof payload.goal !== 'string' || Array.from(payload.goal).length > PROJECT_GOAL_MAX)) {
     return `group_upgrade 的 goal 要是最多 ${PROJECT_GOAL_MAX} 字的文字`;
   }
   if (payload.wake !== undefined && typeof payload.wake !== 'boolean') return 'group_upgrade 的 wake 要是 true 或 false';
+  if (payload.delegate_members !== undefined && typeof payload.delegate_members !== 'boolean') {
+    return 'group_upgrade 的 delegate_members 要是 true 或 false';
+  }
   if (payload.lead === undefined || payload.lead === null) return null;
   const lead: Record<string, unknown> = obj(payload.lead);
   const harness: string = typeof lead.harness === 'string' ? lead.harness.trim() : '';
@@ -422,6 +430,41 @@ export function groupUpgradeShape(payload: Record<string, unknown>, topicKey: st
     if (lead[k] !== undefined && (typeof lead[k] !== 'string' || Array.from(lead[k] as string).length > 200)) return `group_upgrade 的 lead.${k} 要是文字`;
   }
   return null;
+}
+
+/** v113：调整话题在手态（结案收起 / 放回在手话题）：要 topic_key、不带 project_key，payload 只有 state（open | closed） */
+export function topicDeskShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): TopicDeskPayload | { error: string } {
+  if (!topicKey || projectKey) return { error: 'topic_desk 要 topic_key、不带 project_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'state');
+  if (extra.length) return { error: `topic_desk 不认识 ${extra[0]}` };
+  if (payload.state !== 'open' && payload.state !== 'closed') return { error: 'topic_desk 的 state 只能是 open 或 closed' };
+  return { state: payload.state };
+}
+
+/** v113：手动把话题或专项负责人标为未读：要 topic_key、不带 project_key，payload 必须严格为空 */
+export function markUnseenShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): string | null {
+  if (!topicKey || projectKey) return 'mark_unseen 要 topic_key、不带 project_key';
+  if (Object.keys(payload).length) return 'mark_unseen 的 payload 要是空的';
+  return null;
+}
+
+/** v113：显式切换带负责人专项子话题的托管态：要 topic_key、不带 project_key，payload 是 custody（owner_driven | delegated）与可选 note（仅交回托管时可带，最多 500 字） */
+export function topicCustodyShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): TopicCustodyPayload | { error: string } {
+  if (!topicKey || projectKey) return { error: 'topic_custody 要 topic_key、不带 project_key' };
+  const extra = Object.keys(payload).filter((k: string) => k !== 'custody' && k !== 'note');
+  if (extra.length) return { error: `topic_custody 不认识 ${extra[0]}` };
+  if (typeof payload.custody !== 'string' || !(TOPIC_CUSTODIES as readonly string[]).includes(payload.custody)) {
+    return { error: 'topic_custody 的 custody 只能是 owner_driven 或 delegated' };
+  }
+  const custody = payload.custody as TopicCustody;
+  if (payload.note === undefined) return { custody };
+  if (custody !== 'delegated') return { error: '只有交回负责人托管（delegated）时才带 note' };
+  if (typeof payload.note !== 'string' || payload.note.includes('\0')) return { error: 'topic_custody 的 note 要是文字' };
+  const clean = payload.note.trim();
+  if (Array.from(clean).length > TOPIC_CUSTODY_NOTE_MAX) {
+    return { error: `topic_custody 的 note 最多 ${TOPIC_CUSTODY_NOTE_MAX} 字` };
+  }
+  return clean ? { custody, note: clean } : { custody };
 }
 
 /** v112：侧栏偏好的一次改动（SidebarPrefsPayload）：不带 topic_key、project_key；op 是 SIDEBAR_OPS 之一，各带各的字段，多的不认 */
@@ -929,6 +972,24 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     if (bad) throw new BadRequestException(bad);
     return;
   }
+  if (kind === 'topic_desk') {
+    const shape = topicDeskShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    payload.state = shape.state;
+    return;
+  }
+  if (kind === 'mark_unseen') {
+    const bad: string | null = markUnseenShape(payload, str(req.topic_key), str(req.project_key));
+    if (bad) throw new BadRequestException(bad);
+    return;
+  }
+  if (kind === 'topic_custody') {
+    const shape = topicCustodyShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape);
+    return;
+  }
   if (kind === 'topic_autonomy' || kind === 'project_autonomy') {
     const shape = autonomyShape(kind, payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
@@ -1118,6 +1179,9 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     return;
   }
   if (kind !== 'answer') return;
+  if (payload.from_project_inline !== undefined && typeof payload.from_project_inline !== 'boolean') {
+    throw new BadRequestException('answer 的 from_project_inline 要是 true 或 false');
+  }
   // 自动推进了的问题卡上的「停下来」「改选」：只看 token，能不能停、改由 Covey 定
   if ((payload.stop_auto === true || payload.override_auto === true) && str(payload.token)) return;
   if (!str(payload.token)) throw new BadRequestException('answer 要 token');

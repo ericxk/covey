@@ -21,7 +21,7 @@ from pathlib import Path
 
 from covey.core.roster import BUTLER_ORDER
 from covey.core import env as cenv
-from covey.core import butler_tracks, collab, metrics, projects, topic_first, triage
+from covey.core import butler_tracks, collab, metrics, projects, topic_first
 
 ENV = "COVEY_BUTLER"
 MCP_SERVER = "bridge"  # The MCP server's name in the butler's session: its tools are mcp__bridge__<tool> in Claude Code.
@@ -351,8 +351,6 @@ def mcp_config(release: Path, state_dir: Path, job_key: str, python: str, lead: 
               "COVEY_HISTORY_CMD": cenv.get("COVEY_HISTORY_CMD", "").strip(),  # HISTORY_ENV
               "COVEY_BUTLER_RULES": cenv.get("COVEY_BUTLER_RULES", "").strip(),  # BUTLER_RULES_ENV
               "COVEY_PROJECTS": cenv.get("COVEY_PROJECTS", "").strip(),  # PROJECTS_ENV: the butler's project tools
-              # TRIAGE_ENV: the lead's question tools; unset with 话题优先 on, "0" (core/triage.py handed_value).
-              "COVEY_PROJECT_TRIAGE": triage.handed_value(),
               # 话题优先 (core/topic_first.py): handed on whenever set (including 0/off) so the server matches the Bridge.
               "COVEY_TOPIC_FIRST": topic_first.handed_value(),
               "COVEY_PROJECT_TIDY": cenv.get("COVEY_PROJECT_TIDY", "").strip(),  # TIDY_ENV: the butler's projects_tidy

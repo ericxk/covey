@@ -598,6 +598,9 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `group_downgrade`（v112） | `project_key`，`payload` 空，只认用户且开启专项：把在做或停住的专项降为分组。负责人排着和在跑的任务停下、它问你的问题收起，话题留在组里照跑；负责人的对话留着（条目的 `has_former_lead`），以后「开启负责人」接着用它；在这之前它是封存的负责人（[分组](projects.md#分组)），网页不推它的话题条目，对它的 `recover`、`topic_fetch` 回 failed，`note_op` 只能查看；没结的回执结掉，挂着的自动重试取消，暂停卡收起。已是分组、做完或取消的回 failed |
 | `group_dissolve`（v112） | `project_key`，`payload` 空，只认用户：解散分组，话题全部回到独立话题，不删话题和对话。带负责人的专项回 failed（先降为分组或让负责人收尾），已解散的也回 failed |
 | `sidebar_prefs`（v112） | 不带 `topic_key`、`project_key`，`payload` 见[侧栏偏好](#数据约定-v112分组与侧栏偏好)，只认用户：改一处侧栏偏好，回执前推新的 `settings` 条目 `sidebar`；改了等于没改的回 done“侧栏顺序没变”，不加 `revision` |
+| `topic_desk`（v113） | `topic_key`，`payload` 是 `{state: "open" \| "closed"}`，只认用户、私聊或外渠直答话题：调整普通话题的在手态（手动结案收起或放回在手话题），写进状态目录的 `desk-state.json` 并走轻补丁即时更新；管家、负责人、负责人托管中的子话题、代答和已停用话题回 failed |
+| `mark_unseen`（v113） | `topic_key`，`payload` 空，只认用户、私聊或外渠直答话题：手动把普通话题或活跃、已结专项的负责人标为未读，不删减单调的 `topic-seen.json`；结案话题点标未读时同步放回在手话题；管家、负责人托管中的子话题、封存负责人、代答和已停用话题回 failed |
+| `topic_custody`（v113） | `topic_key`，`payload` 是 `{custody: "owner_driven" \| "delegated", note?}`（`note` 最多 500 字，仅 `delegated` 时可带），只认用户、私聊且开启专项：在带负责人专项的子话题上切换亲自跟进或交回负责人托管；普通分组与独立话题回 failed，交回时自动带进展摘要并高优叫醒负责人，回执前随 K5 推话题与专项条目 |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；只认用户（`is_owner`），整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed。和 `tidy` 一样只认用户（`is_owner`） |
@@ -1104,6 +1107,15 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 车道：`doc_unbind`、`doc_append_excerpt` 和建档、绑定走同一条（`note_doc`），解绑后马上换绑也按发出的顺序执行；`doc_fetch_view`、`doc_comments` 单走 `note_view`，读得慢也不挡写入。
   - 只能看的笔记：退群的话题，已结束（完成或取消）的专项的专项总记和负责人笔记，以及封存的负责人（专项降成了分组，或专项功能关着）的笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”或“……已经封存……”；暂停的专项照常能写。分组没有专项总记：分组条目不带 `note_meta`，`scope === 'project'` 指向分组回 failed；专项功能关着时 `scope === 'project'` 一律回 failed。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
+
+### 数据约定 v113：工作台一期状态、双态托管与内联问题上下文
+
+v113 补齐三层工作台一期的在手态、可逆手动未读、带负责人专项子话题的双态托管以及专项页内联问题卡所需上下文；不建新表、不加新接口、不加新环境变量开关，全部新增字段均为可选属性。
+
+- **话题在手态与手动未读**（`core/desk_state.py`，状态目录的 `desk-state.json`，进备份）：普通非代答话题条目多可选 `desk_state`（`open` / `closed` / `ephemeral`）、`desk_closed_at`、`desk_closed_by`（`owner` / `auto`）、`custody`（`delegated` / `owner_driven`）和 `custody_at`；普通话题和活跃、已结专项的负责人多可选 `manual_unseen`（手动标未读尚未读清时为 `true`）。已读且连续 3 天没有新动作的话题自动沉降为 `closed`（`desk_closed_by: "auto"`），置顶、未读、在做、等你、停住、挂着定时回看或本机长命令时豁免沉降。网页服务端在 `compact=1` 和静止话题上也完整保留这六个字段，不剥离。
+- **双态托管与负责人未读口径**：带负责人专项里由负责人开的子话题默认走 `delegated`（后台托管，低危单选自动交负责人按记忆分流处理，做完静默交回负责人、不点亮专项绿点）；用户在子话题发话或干预控制后自动切为 `owner_driven`（浮入在手工作台，释放待分流问题卡并拦住负责人再派活、代答或停任务）；普通分组（`mode: "group"`）与独立话题恒为 `owner_driven`。专项条目和 `GET /api/projects/:key`（仅 `mode === "project"`）多可选 `lead_attention`（`{at, kind}`，`kind` 为 `report` / `blocked` / `finish` / `reply`）、`delegated_count` 和 `owner_driven_count`，驱动专项未读的唯一来源是负责人面向用户的动作与手动未读；读负责人不再连带清掉亲管子话题的未读。
+- **问题卡整卡级内联上下文**：`QuestionView` 多可选 `inline_context`（`{custody, project_mode?, topic_title, topic_gist?, prev_summary?, recent_decisions?, escalation?, jump}`），只在带负责人专项或分组的子话题待答问题上带出，与 v111 的题级 `decision_pack` 和选项级 `sample` 互不覆盖。
+- **发件动作**：新增 `topic_desk`、`mark_unseen`、`topic_custody`（见[网页发回的操作](#网页发回的操作)）；`group_upgrade` 多可选布尔 `delegate_members`（默认 `false`，为 `true` 时把原成员一并切为负责人托管）；`answer` 多可选布尔 `from_project_inline`（不触发托管态切换）。`WebSync` 的轻补丁同时覆盖 `lead` 的 `seen` 与 `mark_unseen`。
 
 ### 数据约定 v112：分组与侧栏偏好
 
@@ -1615,5 +1627,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v110 | 插件面板槽（[数据约定 v110](#数据约定-v110插件面板槽)）：同步类型多 `panel_event`（面板事件和单包，两张新表 `panel_events`、`panel_bundles`，托管平台的已有应用要跑迁移），普通话题多可选 `panel_refs`，`say` 多可选 `panel_origin`（模型收到 `<panel_action confirmed="user">` 块，有问题卡时排队），`plugin_op` 多只读的 `panel_call`（带话题），网页服务端多单包、快照、长轮询和自托管 SSE 四个接口；旧网页不推、不发，可选 |
 | v111 | 网页问题卡原生样张与紧凑决策包（[数据约定 v111](#数据约定-v111网页问题卡原生样张与紧凑决策包)）：问题条目多可选 `questions[].kind`、仅对 `decision` / `owner_asked` 产出的 `questions[].decision_pack`（`background` / `expanded_background` / `evidence` / `cost` / `plan_url` / `plan_title`）与选项可选 `sample`（经受控只读缓存与既有 `WebImages` 通道同步图片，或卡片 JSON 文本预览）；不建表、不加开关，旧网页忽略 |
 | v112 | 分组与侧栏偏好（[数据约定 v112](#数据约定-v112分组与侧栏偏好)）：专项条目多可选 `mode`、`has_former_lead`；发件多 `group_create`、`group_upgrade`、`group_downgrade`、`group_dissolve`、`sidebar_prefs`；`settings` 多 `sidebar` 条目并随快照带回；网页服务端补转话题的 `caps`、`failover`、管家和负责人的 `ops`、`config.source`，`switch` 收 `{follow: true}`；旧网页忽略 |
+| v113 | 工作台一期状态、双态托管与内联问题上下文（[数据约定 v113](#数据约定-v113工作台一期状态双态托管与内联问题上下文)）：普通话题多可选 `desk_state`、`desk_closed_at`、`desk_closed_by`、`custody`、`custody_at`，话题与负责人多可选 `manual_unseen`（`compact=1` 保留）；专项条目与详情多可选 `lead_attention`、`delegated_count`、`owner_driven_count`；问题条目多整卡级可选 `inline_context`；发件多 `topic_desk`、`mark_unseen`、`topic_custody`，`group_upgrade` 多可选 `delegate_members`，`answer` 多可选 `from_project_inline`；不建表，旧网页忽略 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

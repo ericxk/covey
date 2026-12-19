@@ -11,7 +11,8 @@ import time
 from types import SimpleNamespace
 from pathlib import Path
 
-from covey.core import agent_command, by_line, placement, recovery, timing, topic_repos, turn_source, waiting
+from covey.app.project import custody
+from covey.core import agent_command, by_line, desk_state, placement, recovery, timing, topic_repos, turn_source, waiting
 from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
@@ -548,8 +549,11 @@ class TaskControls(Redelivery):
         chat_id = str(event.get("chat_id") or "")
         if not (action and chat_id):
             return False
+        operator = str(event.get("operator_id") or "")
+        if not operator or self.runtime.access.is_owner(operator):
+            custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
         self.cancel_reply_job_from_card(ctx, action, chat_id, str(event.get("event_id") or event.get("message_id") or ""),
-                                        others=int(action.get("others") or 0), operator=str(event.get("operator_id") or ""))
+                                        others=int(action.get("others") or 0), operator=operator)
         return True
 
     def dispatch_stop(self, ctx, event):
@@ -564,9 +568,12 @@ class TaskControls(Redelivery):
         chat_id = str(event.get("chat_id") or "")
         others = str(raw.get("others") or "")  # Counted when the click arrived (app/clicks/card_routing.py count_others).
         also = {"others": int(others)} if others.isdigit() else {}
+        operator = str(event.get("operator_id") or "")
+        if not operator or self.runtime.access.is_owner(operator):
+            custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
         self.cancel_reply_job_from_card(ctx, {"job_id": job_id, "message_id": ""}, chat_id,
                                         str(event.get("event_id") or event.get("message_id") or ""), **also,
-                                        operator=str(event.get("operator_id") or ""))
+                                        operator=operator)
         return True
 
     def stopper(self, action, operator=""):
@@ -847,6 +854,9 @@ class TaskControls(Redelivery):
                     automatic: int = 0, operator_id: str = "") -> str:
         """检查并继续 on the topic's failed task (``job_id``); ``automatic``: the n-th automatic retry
         of the kind the task's record schedules (app/turns/auto_retry.py), 0 for a click."""
+        if automatic == 0 and (not operator_id or self.runtime.access.is_owner(operator_id)):
+            custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
+            desk_state.reopen_topic(ctx.state_dir, ctx.topic_id, chat_id, promote_ephemeral=True)
         with topic_lock(ctx):  # One retry at a time; its Feishu calls delay only this topic.
             return self._retry_topic(ctx, chat_id, message_id, job_id=job_id, automatic=automatic,
                                      operator_id=operator_id)

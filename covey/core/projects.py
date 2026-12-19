@@ -519,19 +519,57 @@ def update_card(state_dir, project_id, **fields) -> dict:
     return update(state_dir, project_id, change, stamp=False)
 
 
+DESK_STATE_FILE = "desk-state.json"
+CUSTODY_DELEGATED = "delegated"
+CUSTODY_OWNER = "owner_driven"
+
+
+def infer_custody(entry, topic_data) -> str:
+    """按持久化的 ``desk-state.json`` 条目与 ``topic.json`` 兜底推断带负责人专项子话题的托管态。"""
+    if isinstance(entry, dict):
+        saved = entry.get("custody")
+        if saved in (CUSTODY_DELEGATED, CUSTODY_OWNER):
+            return saved
+    origin = topic_data.get("origin") if isinstance(topic_data, dict) and isinstance(topic_data.get("origin"), dict) else None
+    if not origin or origin.get("kind") == "web":
+        return CUSTODY_OWNER
+    if origin.get("by") == "lead":
+        return CUSTODY_DELEGATED
+    if origin.get("kind") == "main" and not origin.get("message_id") and origin.get("user_requested") is not True:
+        return CUSTODY_DELEGATED
+    return CUSTODY_OWNER
+
+
+def managed_records(state_dir, chat_id, states=(ACTIVE, PAUSED, DONE)) -> list:
+    """零拷贝读取 ``chat_id`` 下指定状态的带负责人专项记录（不重复走 ``records()`` 拷贝）。"""
+    if not enabled() or not state_dir:
+        return []
+    wanted = frozenset(states)
+    return [record for record in _records_iter(state_dir, chat_id, copy_result=False)
+            if is_managed(record) and record.get("state") in wanted]
+
+
 def cells(state_dir, chat_id) -> dict:
-    """member topic id -> its project's lead topic id, for ``chat_id``'s projects with a lead (``is_managed``: a group's
-    topics are cells of their own) that are not cancelled (a cancelled one's members are ordinary topics again): the
-    board's cell of a member is its lead's (core/board_read.py groups). {} without COVEY_PROJECTS, reading nothing."""
+    """member topic id -> its project's lead topic id, for ``chat_id``'s non-cancelled managed projects whose member
+    is in ``delegated`` custody (``owner_driven`` members and plain groups stay independent cells of their own).
+    {} without COVEY_PROJECTS, reading nothing."""
     if not enabled() or not state_dir:
         return {}
+    raw_desk = file_cache.read_object_cached(Path(state_dir) / DESK_STATE_FILE, copy_result=False)
+    raw_topics = raw_desk.get("topics") if isinstance(raw_desk, dict) and isinstance(raw_desk.get("topics"), dict) else {}
     found = {}
     for record in _records_iter(state_dir, chat_id, copy_result=False):
         if record.get("state") == CANCELLED or not valid_id(record.get("id")) or not is_managed(record):
             continue
         lead = lead_topic_id(chat_id, record["id"])
         for topic_id in record.get("threads") or ():
-            if isinstance(topic_id, str) and topic_id and topic_id != lead:
+            if not isinstance(topic_id, str) or not topic_id or topic_id == lead or "/" in topic_id:
+                continue
+            entry = raw_topics.get(topic_id)
+            tdata = None if (isinstance(entry, dict) and entry.get("custody") in (CUSTODY_DELEGATED, CUSTODY_OWNER)) else (
+                file_cache.read_object_cached(topic_file(state_dir, topic_id), copy_result=False)
+            )
+            if infer_custody(entry, tdata) == CUSTODY_DELEGATED:
                 found.setdefault(topic_id, lead)
     return found
 

@@ -69,7 +69,7 @@ class Case(unittest.TestCase):
 
     def thread(self, topic_id, title, number, **job):
         write_topic(self.state, {"topic_id": topic_id}, topic_id=topic_id, chat_id=CHAT, harness_id="claude",
-                    topic_number=number, origin={"title": title}, project=projects.project_field(PID, projects.MEMBER))
+                    topic_number=number, origin={"title": title, "by": "lead"}, project=projects.project_field(PID, projects.MEMBER))
         projects.add_member(self.state, PID, topic_id)
         if job:
             write_job(self.state, f"k-{topic_id[:4]}", topic_id=topic_id, chat_id=CHAT, job_id=number, **job)
@@ -702,14 +702,12 @@ class ConfigTest(Case):
 
     def test_the_server_lists_the_leads_tools_when_told_and_the_butlers_otherwise(self):
         names = lambda env: [tool["name"] for tool in butler_mcp.tool_list(env)]  # noqa: E731
-        off = {"COVEY_PROJECT_TRIAGE": "0", "COVEY_TOPIC_FIRST": "0", "COVEY_PROJECTS": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_KNOWLEDGE": "0", "COVEY_BUTLER_RULES": "0", "COVEY_COLLAB": "0"}
-        self.assertEqual(names({butler.LEAD_ENV: PID, **off, "COVEY_PROJECTS": "1"}), LEAD_NAMES)
+        off = {"COVEY_TOPIC_FIRST": "0", "COVEY_PROJECTS": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_KNOWLEDGE": "0", "COVEY_BUTLER_RULES": "0", "COVEY_COLLAB": "0"}
+        self.assertEqual(names({butler.LEAD_ENV: PID, **off, "COVEY_PROJECTS": "1"}), [*LEAD_NAMES, "project_answer", "project_escalate"])
         self.assertEqual(names(off), list(butler_tool_specs.NAMES))
         self.assertFalse(set(butler_tool_specs.PROJECT_NAMES) & set(names({**off, "COVEY_KNOWLEDGE": "1", "COVEY_BUTLER_RULES": "1"})))
-        self.assertNotIn("project_answer", names({butler.LEAD_ENV: PID, **off}))  # Triage off: defined, not listed.
-        self.assertNotIn("project_escalate", names({butler.LEAD_ENV: PID, **off}))
-        self.assertNotIn("project_answer", names({butler.LEAD_ENV: PID, "COVEY_TOPIC_FIRST": "0"}))  # Unset triage is off.
-        self.assertIn("project_answer", names({butler.LEAD_ENV: PID, "COVEY_PROJECT_TRIAGE": "1"}))
+        self.assertIn("project_answer", names({butler.LEAD_ENV: PID, "COVEY_TOPIC_FIRST": "0"}))
+        self.assertIn("project_escalate", names({butler.LEAD_ENV: PID, "COVEY_TOPIC_FIRST": "0"}))
         self.assertEqual(butler_tool_specs.listed(off), butler_tool_specs.TOOLS)
 
     def test_the_lead_has_none_of_the_tools_that_start_topics_for_the_owner_or_change_settings(self):
@@ -723,10 +721,11 @@ class ConfigTest(Case):
         self.assertTrue(answer["isError"])
         self.assertIn("没有开 project_note", answer["content"][0]["text"])
         server.submit.assert_not_called()
-        lead = butler_mcp.Server({butler.STATE_ENV: str(self.state), butler.JOB_ENV: "k", butler.LEAD_ENV: PID, "COVEY_PROJECT_TRIAGE": "0"},
+        lead = butler_mcp.Server({butler.STATE_ENV: str(self.state), butler.JOB_ENV: "k", butler.LEAD_ENV: PID},
                                submit=mock.Mock(return_value={"ok": True, "text": "好"}))
         self.assertFalse(lead.call({"name": "project_note", "arguments": {"text": "x"}})["isError"])
-        self.assertTrue(lead.call({"name": "project_answer", "arguments": {}})["isError"])  # Not listed: not callable.
+        self.assertFalse(lead.call({"name": "project_answer", "arguments": {"thread": "T1", "answers": {}, "evidence": []}})["isError"])
+        self.assertTrue(lead.call({"name": "topic_start", "arguments": {}})["isError"])  # Butler-only: not callable by lead.
 
 
 class ArgvTest(Case):
@@ -1857,11 +1856,11 @@ class RecordToolsTest(ToolsCase):
         # None of these count as handing out work for tidy projects' finish_gate.
         self.assertIn("收进来的话题做完不等于专项完成", project_tools.finish_gate(self.reload()))
 
-    def test_the_triage_tools_say_it_is_off_without_the_switch(self):
+    def test_the_triage_tools_are_enabled_by_default_and_validate_thread(self):
         for name, args in (("project_answer", {"thread": "T1", "answers": {}}), ("project_escalate", {"thread": "T1", "why": "x"})):
             answer = self.tool(name, **args)
             self.assertFalse(answer["ok"])
-            self.assertIn("问题分流没有开", answer["text"])
+            self.assertIn("没有找到话题 T1", answer["text"])
 
 
 class RefusalTest(ToolsCase):

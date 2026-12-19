@@ -4,7 +4,7 @@
 
 ## 使用者概览
 
-**默认行为。** 专项与各项进阶能力（负责人自动唤醒、停住问用户、专项记忆、话题优先、整理专项、转成专项、负责人话题串、目标检查表与多参与者协作）默认全部开启；**问题分流**（`COVEY_PROJECT_TRIAGE`）全员统一默认关闭，专项内话题的问题卡直接发给用户。专项由管家开启，要求部署启用管家（见[配置 · 默认能力与配置边界](configuration.md#默认能力与配置边界)）。
+**默认行为。** 专项与各项进阶能力（负责人自动唤醒、停住问用户、专项记忆、话题优先、整理专项、转成专项、负责人话题串、目标检查表、多参与者协作与托管子话题问题分流）默认全部开启，全员一致且不设单独开关。专项由管家开启，要求部署启用管家（见[配置 · 默认能力与配置边界](configuration.md#默认能力与配置边界)）。
 
 | 机制 | 默认行为与说明 |
 | --- | --- |
@@ -12,7 +12,7 @@
 | 停住后问用户 | 默认开启：专项被护栏停住时发卡问你继续、收尾还是停（[专项停住后问用户](#专项停住后问用户)） |
 | 专项记忆与资料库 | 默认开启：专项的话题每轮带上专项记忆（规矩全文，在办的决定和相关的资料）和资料库，你答的问题一题记一条（[专项记忆与资料库](#专项记忆与资料库)） |
 | 话题优先 | 默认开启：大多数事由一个话题从头做到尾，只读活并行用子 Agent，提问按三档走，成员话题也可约到点回来看（[话题优先](#话题优先)） |
-| 专项问题分流（`COVEY_PROJECT_TRIAGE`） | 全员默认关闭：专项的话题问的选择题直接发给用户；仅作内部保留项（[专项的问题分流](#专项的问题分流)） |
+| 专项问题分流 | 默认开启（无独立开关）：仅对带负责人专项下处于托管态的子话题低危单选生效，用户亲管子话题、普通分组与高危/样张/多选/自由文字题直接发给用户（[专项的问题分流](#专项的问题分流)） |
 | 派出的事转成专项 | 默认 `butler`：管家可以把一个派发出去的话题转成专项 |
 | 整理专项 | 默认 `suggest`：定期检查话题归属，把握高的直接归进已有专项，新建/合并/拆开先发提议卡问你（[整理专项](#整理专项)） |
 
@@ -264,20 +264,20 @@
 
 ## 专项的问题分流
 
-专项开启且显式开启问题分流（`COVEY_PROJECT_TRIAGE=1`，全员默认关闭）时，专项的话题问的选择题先交给负责人（`app/project/triage.py`、`core/triage.py`、`core/project_gates.py`）。默认关闭时，问题卡直接发给用户，问题记录里没有 `triage` 字段，负责人没有那两个工具。
+专项开启时，带负责人专项下处于托管态（`delegated`）子话题的低危单选题先交给负责人（`app/project/triage.py`、`core/triage.py`、`core/project_gates.py`）；用户亲管（`owner_driven`）子话题和普通分组话题的问题卡直接留在各自话题流里发给用户。
 
 - **谁交给负责人**：以下全部成立才交：
-  - 开关开着；问题是专项的话题（`topic.json` 的 `project.role` 是 `thread`）问的，专项是 `active`；
+  - 专项开启且问题是带负责人专项下托管态子话题（`effective_custody == "delegated"`）问的，专项是 `active`；
   - 问题挡着这一轮（`blocking`）；
-  - **每一道题都有选项**（有一道自由文字就直接给你）；
-  - 题目、标题、选项文字里没有硬闸词。
-  - 题目的类别不是照常要问用户的五类、用户说过要自己定或卡住需用户介入（`core/project_gates.py` 的 `PASS_THROUGH = ask_kinds.MUST_OWNER | {"blocked"}`：先按题面、选项和 `context` 的词判，命中五类就是那一类，声明成 `other` 也不降；声明成 `blocked` 时同样直通），这类题 0 秒直接给你；
-  - 负责人接得住（`project_loop.lead_free`：负责人话题没有在跑或排队的轮，只停在自己 `project_ask` 的问题上等你不算；没被叫醒护栏停住；不在限额等待里）。接不住的直接给你，卡上不写“已交负责人”。
-  - `Triage.route(ctx, job, record)` 在两个发卡的口子前调：原生的活问题和检查点、暂停的问题；它出任何错都按“给你”走。
-- **扣住是什么样**：问题记录加 `triage: {state: held, at, deadline: 现在+60 秒, project, receipt}`，`status` 仍是 `pending`，`display_pending` 仍是真，所以所有“待回答的问题”的列表都看不到它，也没有你能点的卡。话题的任务卡上那一行写“已交负责人”。`state` 只有 `held → answered_by_lead | escalated`（`TRIAGE_TRANSITIONS`），都是终态。
-- **扣住的问题不算没投出去**：任务记录的 `question_delivery_ok` 是真，所以 `undelivered_jobs` 不重投，恢复判定（`core/recovery.py` 的 `classify`）和问题卡已发出时一样。Bridge 重启时 `recover_question_delivery` 跳过扣住的问题，由 `sweep` 照常接着数 60 秒（`DEADLINE = 60`）。任务进程只写自己这道题的记录，扣住时不发卡也不碰收件箱，活问题的任务进程照常等答案。`tests/test_project_triage.py` 的 `HeldDeliveryTest`、`HeldLiveQuestionTest` 逐条验证。
-- **回执和 60 秒**：Bridge 的 `ProjectLoop` 每 10 秒扫一遍扣住的问题（`sweep`）：没有回执的，往专项收件箱写一条 `question` 回执（这种回执不用 `COVEY_PROJECT_AUTOWAKE` 也唤醒负责人；题目记录的 `triage.receipt` 记着它的 id）；到了 `deadline`（60 秒）、专项不再 `active` 的，发给你。问题一转给你（不管是谁转的），那条回执就标成已处理（回执的 `done`，`project_lead.settle_receipt`），不再为它叫醒负责人，还没读的负责人轮次也不再拿到它。平时只看还在等回答的扣住问题，加上上一次看时负责人的回答正在送的那几道（按名字重读）；进程起来后的第一遍和之后每 10 分钟（`FULL_SWEEP`）才看所有状态的问题：`questions/` 动辄上千条，每 10 秒全看一遍会占掉这条线程大半的时间。负责人的状态包里“交给你的话题问题”一段有每道题的 id、题目、选项和还剩几秒（`app/project/triage_view.py`）。
-- **负责人的两个工具**（只在开关开着时列给负责人）：
+  - **每一道题都是单选且带选项**（自由文字题、多选题和带样张的题直接给你）；
+  - 题目、标题、选项与补充说明里没有硬闸词、没有无人值守拦截词，也没有审批元数据（`deploy`、`approval`、`grants_approval`）或敏感输入标记；
+  - 题目的类别不是照常要问用户的五类、用户说过要自己定或卡住需用户介入（`core/project_gates.py` 的 `PASS_THROUGH = ask_kinds.MUST_OWNER | {"blocked"}`），这类题直接给你；
+  - 负责人可用（`project_loop.lead_available`：专项活跃、没被护栏停住、没有连续失败或限额等待；负责人健康忙碌时照常扣住等待下一轮消费）。不可用时直接给你，卡上不写“已交负责人”。
+  - `Triage.route(ctx, job, record)` 在所有原生问题与检查点问题发卡前统一调用；出错时按“给你”走。
+- **扣住是什么样**：问题记录加 `triage: {state: held, at, deadline: 现在+120 秒, project, receipt}`，`status` 仍是 `pending`，`display_pending` 仍是真，所以所有“待回答的问题”的列表都看不到它，也没有你能点的卡。话题的任务卡上那一行写“已交负责人”。`state` 只有 `held → answered_by_lead | escalated`（`TRIAGE_TRANSITIONS`），都是终态。
+- **扣住的问题不算没投出去**：任务记录的 `question_delivery_ok` 是真，所以 `undelivered_jobs` 不重投，恢复判定（`core/recovery.py` 的 `classify`）和问题卡已发出时一样。Bridge 重启时 `recover_question_delivery` 跳过扣住的问题，由 `sweep` 照常接着数 120 秒（`DEADLINE = 120`）。任务进程只写自己这道题的记录，扣住时不发卡也不碰收件箱，活问题的任务进程照常等答案。`tests/test_project_triage.py` 的 `HeldDeliveryTest`、`HeldLiveQuestionTest` 逐条验证。
+- **回执和 120 秒**：Bridge 的 `ProjectLoop` 每 10 秒扫一遍扣住的问题（`sweep`）：没有回执的，往专项收件箱写一条 `question` 回执（这种回执不用 `COVEY_PROJECT_AUTOWAKE` 也唤醒负责人；题目记录的 `triage.receipt` 记着它的 id）；到了 `deadline`（120 秒）、专项不再 `active` 或话题切为用户亲管的，发给你。问题一转给你（不管是谁转的），那条回执就标成已处理（回执的 `done`，`project_lead.settle_receipt`），不再为它叫醒负责人，还没读的负责人轮次也不再拿到它。平时只看还在等回答的扣住问题，加上上一次看时负责人的回答正在送的那几道（按名字重读）；进程起来后的第一遍和之后每 10 分钟（`FULL_SWEEP`）才看所有状态的问题：`questions/` 动辄上千条，每 10 秒全看一遍会占掉这条线程大半的时间。负责人的状态包里“交给你的话题问题”一段有每道题的 id、题目、选项和还剩几秒（`app/project/triage_view.py`）。
+- **负责人的两个工具**（随负责人始终提供）：
   - `project_answer(thread, answers)`：每题都要答，答案是选项原文，多选给数组；走 `Questions.submit_answer`，效果和你点“提交回答”一样，补充说明是“（负责人按专项记忆替用户答的）”；要写 `evidence`，见[分流的依据](#分流的依据)。提交前先把 `display_pending` 记成假并写 `answering`；提交失败就把问题转给你。
   - `project_escalate(thread, why[, context, recommend, if_not])`：问题卡马上按原来的口子发给你（话题串里一张，私聊顶层一份副本），卡上多一行“负责人转给你的理由：…”；写了 `context`（背景一句话，最多 120 字）卡上理由下面多一行灰字“背景：…”，写了 `recommend`（推荐的选项原文）多一行“负责人推荐：…”，再写 `if_not`（不选它的代价）就跟在后面一行；三个都不写，卡跟以前一样（到期按推荐执行不做，只是写给你看）。这三项记在题目的 `triage` 里，任务卡上的那一行换成“转给你了”；卡发不出去时任务记录记 `question_delivery_ok: false`，你那边是平常的“重新投递”。
 - **转给你的活问题由任务进程发卡**：原生的活问题（Claude 的 AskUserQuestion，轮还没结束、任务进程在等答案）转给你时（负责人转、60 秒超时、专项停了、你在话题里说话），Bridge 不自己发卡：活问题的后端控制和这一轮到提问为止写过的内容（进展说明和正在写的正文）只在任务进程里，Bridge 手上的 `RemoteControl` 两样都没有。`triage.show` 往任务进程的 inbox 写 `show_question`（`runner_ipc.show_in_runner`，最多等 20 秒确认），任务进程 `Questions.show_handed_on` 发问题卡、改任务卡那一行，再在私聊顶层发副本，副本上方带这一轮写过的内容，和没被扣过的问题一样。旧版本的任务进程不认这条消息、不回确认，按发不出去处理（任务记录 `question_delivery_ok: false`）。任务就在 Bridge 里跑时照样在本进程发。扣住期间私聊顶层不发任何东西（`NativeQuestions.mirror` 跳过扣住的问题）。任务结束时（停止、失败、做完）它没发出卡的问题（扣住的、卡没送到的）也随 `cancel_questions` 撤回；任务已经不在、却还挂着的活问题，在你往这个话题发下一条消息前撤回（`Questions.retire_orphaned_live_questions`），不再让每条消息都收到“原结果或问题控件尚未送达”。任务还在等、卡却没发出去的活问题（任务进程 20 秒没确认，或卡发失败），任务记录不记成失败（轮还在跑，只记 `question_delivery_ok: false`）；分流的巡检每 60 秒再让任务进程发一次卡，最多 5 次（`RESHOW_EVERY`、`RESHOW_TRIES`，次数记在题目的 `triage` 里）；你往这个话题发消息时也先再试一次，发出去了你这条就当回答或补充，还是发不出去就回一句“问题卡没发出来，可以先停止这个任务”（`triage.reshow`）。

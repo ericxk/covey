@@ -237,7 +237,8 @@ class JoinTest(TidyCase):
         self.assertTrue(any("已把" in line and "「DataLab Prompt 优化」" in line for line in view["did"]))
         self.assertEqual(projects.topic_project(self.state, topic).id, pid)
         self.assertIn(topic, projects.read_record(self.state, pid)["threads"])
-        self.assertEqual(projects.cells(self.state, CHAT)[topic], projects.lead_topic_id(CHAT, pid))
+        # Owner's existing topic joined into a project keeps owner_driven custody (does not fold into delegated cells).
+        self.assertNotIn(topic, projects.cells(self.state, CHAT))
         receipts = [read_object(path) for path in project_lead.inbox_dir(self.state, pid).glob("*.json")]
         self.assertEqual([item["kind"] for item in receipts], [members.JOINED])
         self.assertEqual(projects.read_record(self.state, pid)["joins"][-1]["by"], "tidy")

@@ -68,7 +68,7 @@ from covey.app.butler.relay_targets import areas_of, awaited_target, relay_targe
 from covey.cards.answer_card import alerts, unfinished_element
 from covey.cards.relay_card import DONE, STOPPED, WAITING
 from covey.cards.topic_actions import alone, relay_switch
-from covey.core import background, butler, failure, placement, recovery, turn_source
+from covey.core import background, butler, desk_state, failure, placement, recovery, turn_source, waiting
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, job_field, job_key, jobs_dir, owner_stopped
 from covey.core.run_dir import EXIT as RUN_EXIT, STOP_RELAY, run_dir
@@ -374,6 +374,26 @@ def after_runner(gateway, job, ctx) -> None:
     revisits.after_runner(gateway.runtime.log, ctx.state_dir, job)  # 到点回来看: settle the topic's next look before project receipts read it.
     bg_commands.after_runner(gateway.runtime.log, ctx.state_dir, job, manager=gateway.__dict__.get("bg_commands"))
     project_loop.after_runner(gateway.runtime.log, ctx.state_dir, job)  # A project's task: its tokens, a thread's receipt.
+    try:
+        state_path = Path(ctx.state_dir)
+        key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
+        settled = find_job_record(state_path, key)
+        if isinstance(settled, dict):
+            status = str(settled.get("status") or "")
+            t_id = str(settled.get("topic_id") or "")
+            c_id = str(settled.get("chat_id") or "")
+            if t_id and status in ("done", "failed", "interrupted", "waiting_user"):
+                is_quiet = revisits.quiet_turn(state_path, settled) or bg_commands.quiet_turn(state_path, settled)
+                if not is_quiet:
+                    if status == "waiting_user":
+                        qs = [row for _, row in directory_store(state_path / "questions").query(job_id=settled.get("job_id"))
+                              if row.get("topic_id") == t_id]
+                        if any(waiting.classify_question(row, job=settled, job_checked=True).asks_owner for row in qs):
+                            desk_state.reopen_topic(state_path, t_id, c_id, promote_ephemeral=True)
+                    else:
+                        desk_state.reopen_topic(state_path, t_id, c_id, promote_ephemeral=False)
+    except Exception as exc:  # noqa: BLE001 - desk reopen must not disrupt turn finalization
+        gateway.runtime.log(f"desk-state reopen after job #{job_field(job, 'job_id')} failed: {type(exc).__name__}")
     try:
         if not butler.available():
             return

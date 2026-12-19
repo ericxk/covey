@@ -30,7 +30,7 @@ from test_project_lead import CHAT, LEAD, NOW, ON, PID, Case, ToolsCase
 
 THREAD = "b" * 32
 TOKEN = "c" * 16
-SWITCH = {**ON, triage.ENV: "1"}
+SWITCH = {**ON}
 CHOICE = [{"id": "0", "header": "版本", "question": "用哪个库版本？", "multiple": False,
            "options": [{"label": "新版", "description": "推荐"}, {"label": "旧版", "description": "兼容"}]}]
 
@@ -115,15 +115,12 @@ class RouteTest(Held):
         self.assertEqual(self.route(), flow.OWNER)
         self.assertNotIn("triage", self.saved())
 
-    def test_with_the_switch_off_nothing_is_written(self):
+    def test_with_the_projects_switch_off_nothing_is_written(self):
         self.write()
-        with mock.patch.dict(os.environ, {triage.ENV: "0"}):
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):
+            self.assertFalse(triage.enabled())
             self.assertEqual(self.route(), flow.OWNER)
         self.assertNotIn("triage", self.saved())
-        os.environ[projects.ENV] = "0"
-        os.environ[triage.ENV] = "1"  # The projects switch is the first one.
-        self.assertFalse(triage.enabled())
-        self.assertEqual(self.route(), flow.OWNER)
 
     def test_a_late_redelivery_of_a_held_question_makes_it_the_owners_and_escalated(self):
         self.write()
@@ -173,10 +170,20 @@ class LeadFreeTest(Held):
         self.assertEqual(self.route(), flow.LEAD)
 
     def test_a_lead_that_cannot_take_it_now_leaves_it_to_the_owner_at_once(self):
-        cases = {"running": lambda key: self.lead_turn("running", key), "queued": lambda key: self.lead_turn("queued", key),
-                 "waiting on a question of its checkpoint": lambda key: self.lead_turn("waiting_user", key),
-                 "a guard": lambda key: projects.update(self.state, PID, lambda r: r.update(wakes={"idle": projects.IDLE_WAKES})),
-                 "a limit": lambda key: mock.patch.object(project_loop, "limit_wait", return_value=("retry", NOW + 60)).start()}
+        # Healthy busy (running/queued/waiting_user) holds within DEADLINE for next wake; guard, limit, and >=2 consecutive
+        # wake failures escape to the owner immediately (project_loop.lead_available).
+        for number, status in enumerate(("running", "queued", "waiting_user")):
+            with self.subTest(healthy_busy=status):
+                key = f"lead-busy-{number}"
+                self.lead_turn(status, key)
+                self.write()
+                self.assertEqual(self.route(), flow.LEAD)
+                self.lead_turn("cancelled", key)
+        cases = {
+            "a guard": lambda key: projects.update(self.state, PID, lambda r: r.update(wakes={"idle": projects.IDLE_WAKES})),
+            "consecutive failures": lambda key: projects.update(self.state, PID, lambda r: r.update(wakes={"failed": 2})),
+            "a limit": lambda key: mock.patch.object(project_loop, "limit_wait", return_value=("retry", NOW + 60)).start(),
+        }
         for number, (name, make) in enumerate(cases.items()):
             with self.subTest(name):
                 key = f"lead-k{number}"
@@ -185,7 +192,6 @@ class LeadFreeTest(Held):
                 self.owners()
                 mock.patch.stopall()
                 mock.patch.dict(os.environ, SWITCH).start()
-                self.lead_turn("cancelled", key)
                 projects.update(self.state, PID, lambda r: r.update(wakes={}))
         self.write()
         self.assertEqual(self.route(), flow.LEAD)  # All of it over: the lead takes it.
@@ -203,8 +209,11 @@ class LeadFreeTest(Held):
         self.write()
         self.assertTrue(self.triage.leads(self.ctx, self.saved()))
         self.lead_turn("running")
-        self.assertFalse(self.triage.leads(self.ctx, self.saved()))
+        self.assertTrue(self.triage.leads(self.ctx, self.saved()))  # Healthy busy still holds for lead's next wake.
         self.lead_turn("cancelled")
+        projects.update(self.state, PID, lambda r: r.update(wakes={"failed": 2}))
+        self.assertFalse(self.triage.leads(self.ctx, self.saved()))
+        projects.update(self.state, PID, lambda r: r.update(wakes={}))
         self.assertFalse(self.triage.leads(self.ctx, {**self.saved(), "questions": [{**CHOICE[0], "kind": "deploy"}]}))
 
 
@@ -451,7 +460,7 @@ class SweepTest(SweepCase):
         flow.sweep(self.env, time.time() + triage.DEADLINE + 1)
         record = self.saved()
         self.assertEqual((triage.state(record), record["triage"]["why"], record["display_pending"]),
-                         (triage.ESCALATED, "1 分钟没人处理", False))
+                         (triage.ESCALATED, f"{triage.DEADLINE // 60} 分钟没人处理", False))
         self.assertEqual(self.shown, [TOKEN])
         row = self.reload()["triage"][-1]
         self.assertEqual(row["kind"], "escalated")
@@ -512,8 +521,8 @@ class SweepTest(SweepCase):
         self.assertEqual((job["status"], job["question_delivery_ok"]), ("failed", False))
         self.assertEqual(triage.state(self.saved()), triage.ESCALATED)
 
-    def test_with_the_switch_off_the_sweep_sends_no_receipt(self):
-        with mock.patch.dict(os.environ, {triage.ENV: "0"}):
+    def test_with_the_projects_switch_off_the_sweep_sends_no_receipt(self):
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):
             flow.sweep(self.env, time.time())
         self.assertEqual(self.receipts(), [])
 
@@ -709,7 +718,7 @@ class ToolTest(ToolsCase):
         submit.assert_not_called()
         self.assertEqual(triage.state(read_object(self.path)), triage.HELD)
         self.assertIn("evidence 写专项记忆短码或 msg:<消息 id>", project_lead.lead_rules())
-        (tool,) = [tool for tool in butler_tool_specs.lead_tools({triage.ENV: "1"}) if tool["name"] == "project_answer"]
+        (tool,) = [tool for tool in butler_tool_specs.lead_tools({}) if tool["name"] == "project_answer"]
         self.assertIn("evidence", tool["input_schema"]["required"])
 
     def test_the_lead_hands_the_question_back_with_why(self):
@@ -751,12 +760,11 @@ class ToolTest(ToolsCase):
         self.assertFalse(again["ok"])
         self.assertIn("没有交给你", again["text"])
 
-    def test_without_the_switch_they_say_it_is_off(self):
-        os.environ[triage.ENV] = "0"
+    def test_without_projects_enabled_they_say_it_is_off(self):
+        os.environ[projects.ENV] = "0"
         for name, args in (("project_answer", {"thread": "T1", "answers": {"0": "新版"}}), ("project_escalate", {"thread": "T1", "why": "x"})):
-            answer = self.tool(name, **args)
-            self.assertFalse(answer["ok"])
-            self.assertIn("问题分流没有开", answer["text"])
+            with self.assertRaisesRegex(ValueError, "专项"):
+                self.tool(name, **args)
 
 
 class LeadSideTest(Held):
@@ -771,37 +779,22 @@ class LeadSideTest(Held):
         self.assertIn("新版 / 旧版", pack)
         self.assertIn("project_answer", pack)
 
-    def test_without_the_switch_the_pack_and_the_rules_are_what_they_were(self):
-        self.write()
-        self.route()
-        os.environ[triage.ENV] = "0"
-        self.assertNotIn("交给你的话题问题", project_lead.state_pack(self.state, self.reload(), "lead-1", full=False))
-        rules = project_lead.lead_rules()
-        self.assertIn(project_lead.NOT_YET, rules)
-        self.assertNotIn("project_answer", rules)
-
-    def test_with_the_switch_the_rules_say_how_to_triage_and_no_longer_that_it_is_off(self):
+    def test_with_projects_on_the_rules_always_include_triage(self):
         rules = project_lead.lead_rules()
         self.assertNotIn("分流还没开", rules)
         for word in ("project_answer", "project_escalate", "自由文字"):
             self.assertIn(word, rules)
         self.assertNotIn("不对", rules)  # The 分流记录's 不对 is retired (T898 U7): the owner says it in the topic.
 
-    def test_the_two_tools_are_listed_to_the_lead_only_with_the_switch(self):
+    def test_the_two_tools_are_always_listed_to_the_lead_and_not_the_butler(self):
         names = lambda environ: [tool["name"] for tool in butler_tool_specs.listed({butler.LEAD_ENV: PID, "COVEY_TOPIC_FIRST": "0", **environ})]  # noqa: E731
-        self.assertNotIn("project_answer", names({triage.ENV: "0"}))
-        self.assertNotIn("project_escalate", names({triage.ENV: "0"}))
-        self.assertIn("project_answer", names({triage.ENV: "1"}))
-        self.assertIn("project_escalate", names({triage.ENV: "1"}))
-        self.assertEqual(names({}), names({triage.ENV: "0"}))  # Unset is always off.
-        self.assertEqual(names({triage.ENV: "1"})[:-2], names({triage.ENV: "0"}))
-        self.assertNotIn("project_answer", [tool["name"] for tool in butler_tool_specs.listed({triage.ENV: "1"})])  # Not the butler's.
+        self.assertIn("project_answer", names({}))
+        self.assertIn("project_escalate", names({}))
+        self.assertNotIn("project_answer", [tool["name"] for tool in butler_tool_specs.listed({})])  # Not the butler's.
 
-    def test_the_server_is_told_the_switch_only_when_it_is_on(self):
+    def test_the_server_config_no_longer_hands_down_retired_triage_switch(self):
         config = lambda: butler.mcp_config(Path("/r"), self.state, "k", "python3", lead=PID)["mcpServers"]["bridge"]["env"]  # noqa: E731
-        self.assertIn(triage.ENV, config())
-        os.environ[triage.ENV] = "0"
-        self.assertEqual(config()[triage.ENV], "0")  # The server is told it is off: unset would mean on.
+        self.assertNotIn("COVEY_PROJECT_TRIAGE", config())
 
 
 class CardTest(Held):
@@ -877,6 +870,7 @@ class HeldFixture(QuestionFixture, unittest.TestCase):
         topic = state / "topics" / self.job.topic_id / "topic.json"
         data = json.loads(topic.read_text()) if topic.exists() else {}
         write_json(topic, {**data, "topic_id": self.job.topic_id, "chat_id": "oc_chat",
+                           "origin": {"kind": "main", "by": "lead"},
                            "project": projects.project_field(PID, projects.MEMBER)}, ensure_ascii=False)
         projects.update(state, PID, lambda data: data.update(lead_topic_id=LEAD, chat_id="oc_chat"))
         self.app.questions.checkpoints.result_delivered = lambda ctx, record: True
@@ -953,8 +947,8 @@ class HeldDeliveryTest(HeldFixture):
         self.assertFalse(saved["display_pending"])
         self.assertEqual(triage.state(saved), triage.ESCALATED)
 
-    def test_with_the_switch_off_the_card_goes_out_as_always(self):
-        os.environ[triage.ENV] = "0"
+    def test_with_the_projects_switch_off_the_card_goes_out_as_always(self):
+        os.environ[projects.ENV] = "0"
         self.assertTrue(self.deliver())
         self.assertTrue(self.app.questions.publish_question_card.called)
         self.assertNotIn("triage", json.loads(self.path.read_text()))
@@ -980,8 +974,8 @@ class HeldLiveQuestionTest(HeldFixture):
         self.assertEqual(triage.state(json.loads(self.path.read_text())), triage.HELD)
         self.assertTrue(find_job_record(self.state, self.job.message_id)["question_delivery_ok"])
 
-    def test_with_the_switch_off_the_form_is_sent_as_always(self):
-        os.environ[triage.ENV] = "0"
+    def test_with_the_projects_switch_off_the_form_is_sent_as_always(self):
+        os.environ[projects.ENV] = "0"
         self.record.update(native_live_question=True, display_pending=True, body_delivery_required=False)
         self.path.write_text(json.dumps(self.record))
         record = json.loads(self.path.read_text())
@@ -1131,20 +1125,20 @@ class PauseInterplayTest(Held):
 
 
 class ToolListInterplayTest(unittest.TestCase):
-    """The tool lists with the triage's switch off and on, and COVEY_DIRECTIONS (gone) doing nothing."""
-    BUTLER = {"COVEY_BUTLER_RULES": "1", "COVEY_PROJECTS": "1", triage.ENV: "0"}
+    """The tool lists with triage always on for leads, and COVEY_DIRECTIONS (gone) doing nothing."""
+    BUTLER = {"COVEY_BUTLER_RULES": "1", "COVEY_PROJECTS": "1"}
 
-    def test_off_nothing_of_the_new_features_is_listed(self):
+    def test_retired_directions_are_not_listed(self):
         listed = {tool["name"]: tool for tool in butler_tool_specs.listed(self.BUTLER)}
         self.assertFalse({"direction", "direction_by_owner"} & set(listed["topic_start"]["input_schema"]["properties"]))
         lead = [tool["name"] for tool in butler_tool_specs.listed({**self.BUTLER, butler_tool_specs.LEAD_ENV: PID})]
-        self.assertFalse({"project_answer", "project_escalate"} & set(lead))
+        self.assertTrue({"project_answer", "project_escalate"} <= set(lead))
 
     def test_on_each_adds_its_own_and_the_memory_kinds_are_there_too(self):
         start = {tool["name"]: tool for tool in butler_tool_specs.listed({**self.BUTLER, "COVEY_DIRECTIONS": "1"})}["topic_start"]["input_schema"]["properties"]
         self.assertTrue({"project", "harness", "model", "effort"} <= set(start))
         self.assertFalse({"direction", "direction_by_owner"} & set(start))  # COVEY_DIRECTIONS is not read any more.
-        lead = {tool["name"]: tool for tool in butler_tool_specs.listed({**self.BUTLER, butler_tool_specs.LEAD_ENV: PID, triage.ENV: "1"})}
+        lead = {tool["name"]: tool for tool in butler_tool_specs.listed({**self.BUTLER, butler_tool_specs.LEAD_ENV: PID})}
         self.assertTrue({"project_answer", "project_escalate", "project_remember", "project_topic_start"} <= set(lead))
         self.assertEqual(lead["project_remember"]["input_schema"]["properties"]["kind"]["enum"], ["rule", "note"])
         self.assertIn("harness", lead["project_topic_start"]["input_schema"]["properties"])
@@ -1223,8 +1217,8 @@ class ClosedTest(Held):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_the_sweep_with_the_switch_off_hands_every_held_question_to_the_owner(self):
-        with mock.patch.dict(os.environ, {triage.ENV: "0"}):
+    def test_the_sweep_with_projects_off_hands_every_held_question_to_the_owner(self):
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):
             flow.sweep(self.env, time.time())
         record = self.saved()
         self.assertEqual((triage.state(record), record["triage"]["why"], record["display_pending"]), (triage.ESCALATED, "问题分流已关闭", False))
@@ -1245,11 +1239,11 @@ class ClosedTest(Held):
         source = inspect.getsource(unified)
         self.assertLess(source.index("recover_question_delivery(ctx,"), source.index("settle_closed(self.butler_env)"))
 
-    def test_an_answer_on_its_way_is_left_alone_when_the_switch_goes_off(self):
+    def test_an_answer_on_its_way_is_left_alone_when_projects_switch_goes_off(self):
         data = self.saved()
         data["triage"]["answering"] = time.time()
         write_json(self.path, data, ensure_ascii=False)
-        with mock.patch.dict(os.environ, {triage.ENV: "0"}):
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):
             flow.sweep(self.env, time.time())
         self.assertEqual(triage.state(self.saved()), triage.HELD)
 
@@ -1504,9 +1498,9 @@ class StrandedCheckpointQuestionTest(HeldFixture):
         self.assertEqual(len([line for line in self.logs if "card gave up" in line]), 1)
         self.assertEqual((self.job_now()["status"], self.job_now()["question_delivery_ok"]), ("failed", False))
 
-    def test_with_the_switch_off_the_sweep_does_not_send_it_again(self):
+    def test_with_projects_off_the_sweep_does_not_send_it_again(self):
         self.escalate()
-        os.environ[triage.ENV] = "0"
+        os.environ[projects.ENV] = "0"
         self.app.questions.publish_question_card.return_value = True
         self.sweep(triage.of(self.saved())["at"] + 10 * flow.RESHOW_EVERY)
         self.assertEqual(self.app.questions.publish_question_card.call_count, 1)

@@ -59,10 +59,10 @@ import { SettingsReads } from './workbench.settings-read';
 import {
   LATEST_OWN, SnapshotReads, type PageOptions, type ProjectRow, type SnapshotOptions,
 } from './workbench.snapshot';
-import { actionsOf, backgroundOf, checklistOf, gapsOf, projectNotesOf, reposOf } from './workbench.shapes';
+import { actionsOf, backgroundOf, checklistOf, gapsOf, leadAttentionOf, projectNotesOf, reposOf } from './workbench.shapes';
 import { StatsReads } from './workbench.stats';
 import { WB_DB } from './workbench.tokens';
-import { arr, asRows, num, obj, oneLine, str } from './workbench.util';
+import { arr, asRows, finite, num, obj, oneLine, str } from './workbench.util';
 
 interface TopicRow {
   key: string;
@@ -154,6 +154,9 @@ export class WorkbenchQueryService {
     const actions: BriefAction[] | undefined = actionsOf(d.actions);
     const gaps: ProjectGap[] | undefined = gapsOf(d.gaps);
     const topicKeys: string[] = arr<string>(d.topic_keys);
+    const leadAttention = d.mode === 'group' ? undefined : leadAttentionOf(d.lead_attention);
+    const delegatedCount = d.mode === 'group' ? undefined : finite(d.delegated_count);
+    const ownerDrivenCount = d.mode === 'group' ? undefined : finite(d.owner_driven_count);
     return {
       key: p.key,
       title: p.title,
@@ -164,6 +167,10 @@ export class WorkbenchQueryService {
       // v112：分组（mode=group，没有负责人）和降级前有过负责人（has_former_lead），与快照里的专项条目同一个口径
       ...(d.mode === 'group' || d.mode === 'project' ? { mode: d.mode } : {}),
       ...(d.has_former_lead === true ? { has_former_lead: true } : {}),
+      // v113：驱动专项未读的负责人动作与托管/亲管子话题数（仅 mode !== 'group'）
+      ...(leadAttention !== undefined ? { lead_attention: leadAttention } : {}),
+      ...(delegatedCount !== undefined && delegatedCount >= 0 ? { delegated_count: Math.floor(delegatedCount) } : {}),
+      ...(ownerDrivenCount !== undefined && ownerDrivenCount >= 0 ? { owner_driven_count: Math.floor(ownerDrivenCount) } : {}),
       memory: arr<MemoryItem>(d.memory),
       library: arr<LibraryItem>(d.library),
       ...(topicKeys.length ? { topic_keys: topicKeys } : {}),

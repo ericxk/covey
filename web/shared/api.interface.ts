@@ -5,10 +5,10 @@ import type { SearchDeskState, SearchLayer, SearchStatus, SearchTimeRange } from
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 112;
+export const CONTRACT_VERSION = 113;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v109）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；group_create、group_upgrade、group_downgrade、group_dissolve（v112）：分组的新建、开启负责人、降为分组和解散，见 GroupCreatePayload、GroupUpgradePayload；sidebar_prefs（v112）：侧栏偏好（手排和话题排序）跨设备同步的一次改动，不带 topic_key、project_key，见 SidebarPrefsPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search', 'group_create', 'group_upgrade', 'group_downgrade', 'group_dissolve', 'sidebar_prefs'] as const;
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search', 'group_create', 'group_upgrade', 'group_downgrade', 'group_dissolve', 'sidebar_prefs', 'topic_desk', 'mark_unseen', 'topic_custody'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -776,6 +776,31 @@ export interface QuestionItem {
   decision_pack?: QuestionDecisionPack;
 }
 
+/** v113：问题卡转交用户的说明（仅 triage.state === 'escalated' 时出现） */
+export interface QuestionEscalationInfo {
+  by: 'lead' | 'timeout' | 'owner' | 'error';
+  why?: string;
+  context?: string;
+  recommend?: string;
+  if_not?: string;
+}
+
+/** v113：专项页内联弹出问题卡所需的整卡级上下文（与 v111 题级 decision_pack、选项级 sample 互不覆盖） */
+export interface QuestionInlineContext {
+  custody: TopicCustody;
+  project_mode?: ProjectMode;
+  topic_title: string;
+  topic_gist?: string;
+  prev_summary?: string;
+  recent_decisions?: string[];
+  escalation?: QuestionEscalationInfo;
+  jump: {
+    topic_key: string;
+    topic_number: number;
+    turn_key: string;
+  };
+}
+
 /** 一个 open 的问题（key 即问题 token） */
 export interface QuestionView {
   token: string;
@@ -815,6 +840,8 @@ export interface QuestionView {
   source_topic_key?: string;
   /** 自动推进（夜间托管或忙碌托管）替你选过的题才有：现在走到哪、还能不能「停下来」「改选」，和设置页「近期自动推进」同一份判断；旧 Covey 不推 */
   auto_control?: AutoControl;
+  /** v113：整卡级内联上下文（供专项页弹出问题卡时展示前情摘要、决定、转交说明与直达链接） */
+  inline_context?: QuestionInlineContext;
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据，老版本推送为 0 或省略） */
   ver?: number;
 }
@@ -908,6 +935,10 @@ export interface ProjectDetailResponse {
   /** v112：同 SnapshotProject 的 mode、has_former_lead */
   mode?: ProjectMode;
   has_former_lead?: boolean;
+  /** v113：驱动专项未读的最近一次负责人动作及托管/亲管子话题计数（仅 mode === 'project'） */
+  lead_attention?: LeadAttentionInfo | null;
+  delegated_count?: number;
+  owner_driven_count?: number;
   memory: MemoryItem[];
   library: LibraryItem[];
   topic_keys?: string[];
@@ -1692,6 +1723,36 @@ export interface SnapshotProject {
   mode?: ProjectMode;
   /** v112：从专项降成分组时留着原来负责人的对话，再开启负责人会接着用它；旧 Covey 不推 */
   has_former_lead?: boolean;
+  /** v113：驱动专项未读的最近一次负责人面向用户动作（汇报 / 受阻 / 验收 / 用户在场直答） */
+  lead_attention?: LeadAttentionInfo | null;
+  /** v113：当前专项下由负责人后台托管的子话题数 */
+  delegated_count?: number;
+  /** v113：当前专项下由用户亲自跟进的子话题数 */
+  owner_driven_count?: number;
+}
+
+/** v113：工作台一期在手态、结案来源、托管态与负责人提醒类型 */
+export const DESK_STATES = ['open', 'closed', 'ephemeral'] as const;
+export type DeskState = (typeof DESK_STATES)[number];
+export const DESK_CLOSED_BYS = ['owner', 'auto'] as const;
+export type DeskClosedBy = (typeof DESK_CLOSED_BYS)[number];
+export const TOPIC_CUSTODIES = ['delegated', 'owner_driven'] as const;
+export type TopicCustody = (typeof TOPIC_CUSTODIES)[number];
+export const LEAD_ATTENTION_KINDS = ['report', 'blocked', 'finish', 'reply'] as const;
+export type LeadAttentionKind = (typeof LEAD_ATTENTION_KINDS)[number];
+export interface LeadAttentionInfo {
+  at: number;
+  kind: LeadAttentionKind;
+}
+/** v113：调整话题在手态（发件 kind=topic_desk，要 topic_key、不带 project_key） */
+export interface TopicDeskPayload {
+  state: 'open' | 'closed';
+}
+/** v113：显式切换带负责人专项子话题的托管态（发件 kind=topic_custody，要 topic_key、不带 project_key；note 仅交回托管时可带，最多 500 字） */
+export const TOPIC_CUSTODY_NOTE_MAX = 500;
+export interface TopicCustodyPayload {
+  custody: TopicCustody;
+  note?: string;
 }
 
 /** v112：专项条目的 mode */
@@ -1713,6 +1774,8 @@ export interface GroupUpgradePayload {
   /** 不带或 null：按管家的设置选；带了 harness 就不能是空白 */
   lead?: { harness: string; model?: string; effort?: string } | null;
   wake?: boolean;
+  /** v113：可选，为 true 时把组里原有成员一并交由负责人托管；缺省 false 保留用户亲管 */
+  delegate_members?: boolean;
 }
 export const PROJECT_GOAL_MAX = 2000;
 /** group_downgrade（降为分组）、group_dissolve（解散分组，只对分组）：要 project_key、不带 topic_key，payload 空 */
@@ -1951,14 +2014,24 @@ export interface SnapshotTopic {
   note_meta?: NoteMeta;
   /** v110：这个话题能打开的插件面板（绑定在它上面且插件开着的），新的在前，最多 PANEL_REFS_MAX 个；没有就不带 */
   panel_refs?: PanelRefSummary[];
-  /** 预留：工作台生命周期态（open 在手 / closed 已结案 / ephemeral 临时），便于统一检索引擎直接接入筛选 */
-  desk_state?: 'open' | 'closed' | 'ephemeral';
   /** 话题最近产出产物文件名轻汇总（最多 8 个），供本地秒搜与侧栏筛选覆盖产物线索 */
   search_artifacts?: string[];
   /** 话题最近提交短号轻汇总（最多 8 个，不受 delivery_state 3 天窗口限制），供本地秒搜覆盖提交号线索 */
   search_commits?: string[];
   /** 精简快照下的轻量仓库名列表（最多 8 个，仅仓库名，不含大对象详情），供侧栏与 ⌘K 秒搜仓库 */
   search_repos?: string[];
+  /** v113：仅普通非代答话题下发，经过 3 天自动沉降计算后的有效在手态 */
+  desk_state?: DeskState;
+  /** v113：仅 desk_state === 'closed' 时下发，结案或自动沉降时间（epoch 秒） */
+  desk_closed_at?: number | null;
+  /** v113：仅 desk_state === 'closed' 时下发，手动结案（owner）或 3 天自动沉降（auto） */
+  desk_closed_by?: DeskClosedBy;
+  /** v113：仅手动标为未读且尚未读清时为 true（普通话题与负责人均可携带） */
+  manual_unseen?: boolean;
+  /** v113：仅普通话题下发，独立与普通分组恒为 owner_driven；带负责人专项子话题为 delegated 或 owner_driven */
+  custody?: TopicCustody;
+  /** v113：最近一次托管态切换时间（epoch 秒） */
+  custody_at?: number | null;
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
   ver?: number;
 }

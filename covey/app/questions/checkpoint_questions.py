@@ -7,7 +7,7 @@ from __future__ import annotations
 import dataclasses
 import json
 
-from covey.core import memory_words, ui_samples
+from covey.core import desk_state, memory_words, ui_samples
 from covey.core.checkpoint import normalize_questions
 from covey.core.jobs import transition_job_record, upsert_job_record
 from covey.core.locks import resource_lock
@@ -211,6 +211,7 @@ class CheckpointQuestions:
                     shown = bool(self.questions.display.publish_private_external(ctx, record, visible=visible, job=job))
                     if shown:
                         self.questions.display.commit_display(ctx, path, True)
+                        desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
                     else:
                         ok = False
                     continue
@@ -218,12 +219,14 @@ class CheckpointQuestions:
                     shown = bool(self.questions.display.publish_plain(ctx, record, visible=visible))
                     if shown:
                         self.questions.display.commit_display(ctx, path, True)
+                        desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
                     else:
                         ok = False
                     continue
                 if not self.runtime.access.feishu_deliverable(job.chat_id):
                     self.questions.display.shown_on_page(ctx, record)
                     self.questions.display.commit_display(ctx, path, True)
+                    desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
                     continue
                 # A question with samples goes on a card of its own: the task card is no place for two or three cards.
                 on_result_card = bool(use_result_card and not ui_samples.any_of(record.get("questions"))
@@ -235,6 +238,7 @@ class CheckpointQuestions:
                 if shown:
                     self.questions.display.commit_display(ctx, path, True,
                                                           **({"card_id": job.progress.card_id} if on_result_card else {}))
+                    desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
                 else:
                     ok = False
         return ok

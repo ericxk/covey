@@ -56,7 +56,7 @@ from covey.app.butler.butler_model_choice import resolve
 from covey.app.launch_models import available_models
 from covey.cards.topic_card import topic_card
 from covey.app.butler.relay_targets import said_message as said_message_of
-from covey.core import criteria, devices, butler, butler_settings, dispatch_records, projects, reply_check, triage, turn_source
+from covey.core import criteria, desk_state, devices, butler, butler_settings, dispatch_records, projects, reply_check, triage, turn_source
 from covey.core import lead_only, placement, topic_first
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.store import directory_store
@@ -1452,14 +1452,17 @@ def bind_topic(env, app, request, path, record, args, event, config, kind="main"
     it has no number yet)."""
     plan, title = record["plan"], record["title"]
     target = topic_context(app.harness.context, event, app.store.sessions_dir)
+    lead = lead_of(env, request)
+    requested_light = lead is None and kind == "main" and args.get("light") is True
     origin = {"kind": kind, "request": request.id, "job_key": request.job_key, "why": record["why"],
               "user_requested": args.get("user_requested") is True,
               # Uses this machine's repositories and files (app/turns/home_turn.py local): false only when the call said so.
               "local": args.get("local") is not False,
               # 轻量档 (app/turns/home_turn.py light): written only for a topic that opened on it, so any other's is as it was.
               **({"light": True} if plan.get("light") else {}),
+              **({"requested_light": True} if requested_light else {}),
+              **({"by": "lead"} if lead is not None else {}),
               "title": title, "at": record["at"], **said_in(env, request)}
-    lead = lead_of(env, request)
     if not record.get("topic_id"):
         # 派活时挑带 (app/memory/memory_picks.py): checked before the lock.
         taken, refused = memory_picks.check(env.state_dir, args.get("memory"), project=lead[0] if lead is not None else "")
@@ -1493,6 +1496,16 @@ def bind_topic(env, app, request, path, record, args, event, config, kind="main"
             write_json(target.history_path.parent / "topic.json", data, ensure_ascii=False, indent=2)
         record["topic_id"] = target.topic_id
         save(path, record)
+        try:
+            if lead is not None:
+                desk_state.set_initial(env.state_dir, target.topic_id, desk_state=desk_state.STATE_OPEN,
+                                       custody=desk_state.CUSTODY_DELEGATED, custody_by="lead_open")
+            elif requested_light:
+                desk_state.set_initial(env.state_dir, target.topic_id, desk_state=desk_state.STATE_EPHEMERAL)
+            elif kind == "main":
+                desk_state.set_initial(env.state_dir, target.topic_id, desk_state=desk_state.STATE_OPEN)
+        except OSError as exc:
+            env.runtime.log(f"desk-state init skipped topic={target.topic_id[-8:]}: {type(exc).__name__}")
         if plan["start"] and not plan.get("home_start"):  # The home is in no workspace list (launch_submit.home_binding).
             touch_workspace(target.state_dir, target.default_workdir, plan["workspace"])
     label = topic_label(Path(env.state_dir), record["topic_id"])
@@ -1890,11 +1903,20 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
             new_topic = load_topic(Path(env.state_dir), fork["topic_id"])
             new_topic["origin"] = {"kind": "main", "request": request.id, "job_key": request.job_key, "why": "",
                                    "user_requested": False, "title": title,
+                                   **({"by": "lead"} if lead is not None else {}),
                                    "at": record["at"], "fork_of": ctx.topic_id, **said_in(env, request)}
             if lead is not None:
                 new_topic["project"] = projects.project_field(lead[0], projects.MEMBER)
             write_json(Path(env.state_dir) / "topics" / fork["topic_id"] / "topic.json", new_topic,
                        ensure_ascii=False, indent=2)
+        try:
+            if lead is not None:
+                desk_state.set_initial(env.state_dir, fork["topic_id"], desk_state=desk_state.STATE_OPEN,
+                                       custody=desk_state.CUSTODY_DELEGATED, custody_by="lead_open")
+            else:
+                desk_state.set_initial(env.state_dir, fork["topic_id"], desk_state=desk_state.STATE_OPEN)
+        except OSError as exc:
+            env.runtime.log(f"desk-state fork init skipped topic={fork['topic_id'][-8:]}: {type(exc).__name__}")
     if "memory_said" not in record:  # 派活时挑带 (app/memory/memory_picks.py), once: before the fork's first turn.
         fork_ctx = env.topics.apps[new_topic["harness_id"]].submission.event_context(
             env.topics.apps[new_topic["harness_id"]].harness.context, {"chat_id": chat, "message_id": fork["root_id"]})

@@ -81,7 +81,6 @@
   "core/spaces.py:save_space",
   "core/topic_gist.py:mark_unreadable",
   "core/topic_gist.py:save",
-  "core/topic_seen.py:record_reads",
   "core/track_ledger.py:claim",
   "core/welcome.py:settle",
   "core/welcome.py:update",

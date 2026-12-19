@@ -82,7 +82,7 @@ BACKUP_FILES = {"workspace-config.json", "session_index.jsonl", "bot-identity.js
                 "model-usage.json", "proxy/settings.json", "proxy/style.md", "proxy/owner-context.md",
                 "principles.json", "main-thread.json", "owner-chat.json", "migrations.json",
                 "pinned-overview.json", "pinned-topics.json", "board-priority.json", "topic-seen.json", "topic-pins.json",
-                "sidebar-prefs.json",
+                "sidebar-prefs.json", "desk-state.json",
                 "digest.json",
                 "welcome.json", "memory-candidates.json", "top-notices.json", "memory-usage.json", "memory-tidy.json",
                 "memory-harvest.json", "repos.json", "home.json",

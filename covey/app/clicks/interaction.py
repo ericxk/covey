@@ -7,7 +7,7 @@ from pathlib import Path
 
 from covey.app import butler_reactions
 from covey.app.turns import policy_guard
-from covey.app.project import triage as triage_flow
+from covey.app.project import custody, triage as triage_flow
 from covey.core import agent_command, background, group_reply, inbound_ledger, timing, triage, waiting, web_sync
 from covey.core.loop_guard import LoopGuard
 from covey.core.butler_tool_specs import ALL_NAMES, BUTLER_PROJECT_NAMES, PROJECT_NAMES
@@ -402,12 +402,15 @@ class Interaction:
         # Handed on before this message and still not shown: owner_spoke below has not just tried them.
         unshown = {row.get("token") for _, row in rows if triage_flow.unshown(row)}
         released = set()  # Held for the lead until this message: shown to the owner just now, not yet seen (C2, second).
-        if triage_flow.ENV is not None and not note_only and any(triage.held(row) for _, row in rows):
-            # The owner speaks in a topic whose question the project's lead holds: it is theirs now (the card goes out first, so
-            # their message is a note for its answer, not a refusal for a card that was never shown, nor its answer: he has
-            # not seen it).
+        if not note_only and any(triage.held(row) for _, row in rows):
+            # The owner speaks in a topic whose question the project's lead holds: take over custody and release held cards
+            # so the card goes out first and this message becomes a note rather than an unseen-card answer.
             held = {row.get("token") for _, row in rows if triage.held(row)}
-            triage_flow.owner_spoke(triage_flow.ENV, ctx.topic_id, chat)
+            called_spoke = False
+            if by is None or self.runtime.access.is_owner(str(by)):
+                called_spoke = custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke", env=triage_flow.ENV)
+            if not called_spoke and triage_flow.ENV is not None:
+                triage_flow.owner_spoke(triage_flow.ENV, ctx.topic_id, chat)
             rows = directory_store(ctx.state_dir / "questions").query(topic_id=ctx.topic_id, chat_id=chat, status="pending")
             released = {row.get("token") for _, row in rows if row.get("token") in held and not triage.held(row)}
         if any(row.get("native_live_question") is True for _, row in rows) and \
@@ -487,6 +490,8 @@ class Interaction:
                 return False
         # An image sent as the answer reaches the model as its downloaded path; cards show only "附件：图片 1 张".
         if len(blocking) == 1 and len(blocking[0]["questions"]) == 1 and not note_only and blocking[0]["token"] not in released:
+            if by is None or self.runtime.access.is_owner(str(by)):
+                custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke", env=triage_flow.ENV)
             inbound_ledger.note(ctx.state_dir, mid, "answer", topic_id=ctx.topic_id)
             if not note_only:
                 source_watch.note_kind(self.runtime, self.harness.spec.name, ctx, mid, chat, by, content, "answer")
@@ -495,6 +500,8 @@ class Interaction:
                                **({"top": top} if top else {}), by=self.answerer(by, MESSAGE, mid))
             return True
         if blocking:
+            if not note_only and (by is None or self.runtime.access.is_owner(str(by))):
+                custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke", env=triage_flow.ENV)
             # Several answers are awaited, the words are not the owner's (``note_only``), or the one question was held for
             # the lead until this message (``released``, shown to him only now): keep the message for the first submitted
             # answer, marked whose it is.

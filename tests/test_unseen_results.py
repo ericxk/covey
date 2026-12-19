@@ -282,6 +282,7 @@ class AsksTest(unittest.TestCase):
             topic = f"{n:02d}" * 16
             number[topic] = n
             write_topic(self.state, topic_id=topic, chat_id=CHAT, topic_number=n, harness_id="claude", root_id=f"om_r{n}",
+                        origin={"kind": "main", "by": "lead"},
                         project=projects.project_field(pid, projects.MEMBER))
             projects.add_member(self.state, pid, topic)
             ended = {} if status == "running" else {"execution_finished": self.now - 1200}

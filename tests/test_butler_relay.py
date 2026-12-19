@@ -1184,6 +1184,7 @@ class AwaitedCase(Case):
         self.lead_topic = projects.lead_topic_id(CHAT, self.PID)
         self.topic(self.lead_topic, chat_id=CHAT, harness_id="claude", project=projects.project_field(self.PID, projects.LEAD))
         self.topic(TOPIC, topic_id=TOPIC, topic_number=410, chat_id=CHAT,
+                   origin={"kind": "main", "by": "lead"},
                    project=projects.project_field(self.PID, projects.MEMBER))
         # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="仓库评估", goal="评估", project_id=self.PID,

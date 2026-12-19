@@ -23,7 +23,7 @@ from covey.core.deliveries import (QUEUED_STEER, REQUEUE, delivery_path, deliver
                                    shown_preview, update_delivery)
 from covey.cards.steer_form import closed_card, latest_request
 from covey.core.jobs import upsert_job_record, find_job_record
-from covey.core import agent_command, background, timing
+from covey.core import agent_command, background, desk_state, timing
 from covey.core.butler import traits_of
 from covey.core import gates
 from covey.core.harness import backend_capabilities
@@ -393,6 +393,10 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             raise
         if marked and not (isinstance(saved, dict) and (saved.get("status") in ("sent", "read", "held") or saved.get("merged"))):
             self._owner_out(ctx, job)
+        elif not internal and owner_steer and isinstance(saved, dict) and (
+            saved.get("status") in ("sent", "read", "held") or saved.get("merged")
+        ):
+            desk_state.reopen_topic(ctx.state_dir, job.topic_id, job.chat_id, promote_ephemeral=True)
         return saved
 
     def _owner_in(self, ctx, job) -> bool:

@@ -55,13 +55,13 @@ from covey.app.panels import schedules, self_upgrade, usage_report
 from covey.app.web import (web_catalog, web_files, web_images, web_ledger, web_memory, web_pairing, web_panel_slot, web_plugins,
                            web_quota, web_switch, web_turns)
 from covey.app.web.web_browser import WebBrowser
-from covey.app.web.web_collect import Collector, Shared, autonomy_fields, bound_model, topic_view
+from covey.app.web.web_collect import Collector, Shared, autonomy_fields, bound_model, owner_question, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.app.turns import worker_failover
 from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_PROVIDER, BACKUP_RESTORE,
                                         EFFORT, HARNESS, MODEL, PROVIDER, WORKER_BACKUP_RESTORE)
-from covey.core import (agent_command, avatars, board_read, channel_ids, file_cache, model_config_scope, model_names, night_auto_advance,
+from covey.core import (agent_command, avatars, board_read, channel_ids, desk_state, file_cache, model_config_scope, model_names, night_auto_advance,
                         notes, projects, sidebar_store, spaces, store, topic_gist, topic_pins, web_sync)
 from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root, is_butler_root_or_track, traits_at
 from covey.core.jobs import topic_job_records, topic_window
@@ -162,10 +162,10 @@ PACED = ("push",)  # The loops whose step times are logged by loop(); a touch lo
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "quota_account",
               "schedule_save", "schedule_remove", "sidebar_prefs")
-PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop",
-           "topic_autonomy")
+PATCHES = ("seen", "mark_unseen", "topic_desk", "topic_custody", "dismiss", "topic_pin", "topic_rename", "topic_move",
+           "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop", "topic_autonomy")
 # Metadata-only topic operations: patched from topic.json + small metadata files without rebuilding turns.
-LIGHT_TOPIC_PATCHES = frozenset({"topic_pin", "seen", "topic_rename", "switch", "dismiss", "topic_autonomy"})
+LIGHT_TOPIC_PATCHES = frozenset({"topic_pin", "seen", "mark_unseen", "topic_desk", "topic_rename", "switch", "dismiss", "topic_autonomy"})
 # Operations on a topic's tasks that wait for the topic's answer before them to queue its new turn (``do_op``): that turn
 # is queued after the answer's ack, beside the topic's lane, and a stop or a switch is about it too.
 AFTER_ANSWER = ("stop", "switch")
@@ -174,8 +174,8 @@ BUTLER_MODEL_SETTINGS_KINDS = frozenset({HARNESS, PROVIDER, MODEL, EFFORT, BACKU
                                          BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT})
 ANSWER_WAIT = 120  # Seconds they wait at most (a continuation waited 76 s on the network disk, 2026-12-11), then go on.
 # The operations whose projects (app/web/web_ops.py ``_note_projects``) are put right with the ack (patch_projects).
-PROJECT_PATCHES = ("topic_move", "project_rename", "project_avatar", "launch", "reopen", "project_stop", "project_finish", "project_autonomy",
-                   "group_create", "group_upgrade", "group_downgrade", "group_dissolve")
+PROJECT_PATCHES = ("topic_move", "topic_custody", "project_rename", "project_avatar", "launch", "reopen", "project_stop",
+                   "project_finish", "project_autonomy", "group_create", "group_upgrade", "group_downgrade", "group_dissolve")
 
 
 class PersistentVerClock(web_sync.VerClock):
@@ -3249,6 +3249,8 @@ class WebSync:
                 if state == "done" and row_topic:
                     if kind == "seen":
                         self.shared.mark_seen(row_topic)
+                    elif kind == "mark_unseen":
+                        self.shared.mark_unseen(row_topic)
                     elif kind == "dismiss":
                         self.shared.mark_dismissed(row_topic)
                 self.expect_images(row, touched)
@@ -3288,7 +3290,7 @@ class WebSync:
                         if restored:
                             self.patch_topic(restored, "switch")  # Its binding and bar as topic.json now says (a light patch).
                         touched_pids = self.ops.pop_touched_projects(op_id)
-                        if state == "done" and touched_pids and (kind in PROJECT_PATCHES or kind == "say"):
+                        if state == "done" and touched_pids:
                             self.patch_projects(touched_pids, kind)
                 finally:
                     self.bundle_local.bundle = None
@@ -3537,20 +3539,54 @@ class WebSync:
                 pinned = topic_pins.read(state, topic_chat)
                 if topic in pinned:
                     body["pinned_at"] = pinned[topic]
+                    if body.get("desk_state") in (desk_state.STATE_CLOSED, desk_state.STATE_EPHEMERAL):
+                        body["desk_state"] = desk_state.STATE_OPEN
+                        body.pop("desk_closed_at", None)
+                        body.pop("desk_closed_by", None)
                 else:
                     body.pop("pinned_at", None)
                 if kind == "seen":
                     body["unseen"] = False
+                    body.pop("manual_unseen", None)
                     if body.get("tone") == "result":
                         body["tone"] = "done"
                         body["state"] = "做完"
+                elif kind == "mark_unseen":
+                    body["unseen"] = True
+                    body["manual_unseen"] = True
+                    if body.get("tone") == "done":
+                        body["tone"] = "result"
+                        body["state"] = "有结果"
+                    if body.get("desk_state") == desk_state.STATE_CLOSED:
+                        body["desk_state"] = desk_state.STATE_OPEN
+                        body.pop("desk_closed_at", None)
+                        body.pop("desk_closed_by", None)
+                elif kind == "topic_desk":
+                    entry = desk_state.read_entry(state, topic)
+                    if entry is not None and entry.desk_state == desk_state.STATE_CLOSED:
+                        body["desk_state"] = desk_state.STATE_CLOSED
+                        body["desk_closed_at"] = entry.closed_at
+                        body["desk_closed_by"] = desk_state.CLOSED_BY_OWNER
+                    else:
+                        body["desk_state"] = desk_state.STATE_OPEN
+                        body.pop("desk_closed_at", None)
+                        body.pop("desk_closed_by", None)
                 elif kind == "dismiss":
                     body["board"] = ""
                 elif kind == "topic_autonomy":
                     body.update(autonomy_fields(state, topic, data, self.collector.autonomy_now(state)))
                 by_member = (body.get("started_by") or {}).get("by") == "member"
                 board_val = body.get("board") if "board" in body else None
-                body["view"] = topic_view(str(body.get("tone") or "idle"), kind=kind_val, board=board_val, by_member=by_member)
+                body["view"] = topic_view(str(body.get("tone") or "idle"), kind=kind_val, board=board_val,
+                                          by_member=by_member, unseen=bool(body.get("unseen")))
+            elif kind_val == "lead" and kind in ("seen", "mark_unseen"):
+                if kind == "seen":
+                    body["unseen"] = False
+                    body.pop("manual_unseen", None)
+                else:
+                    body["unseen"] = True
+                    body["manual_unseen"] = True
+                body["view"] = topic_view(str(body.get("tone") or "idle"), kind="lead", unseen=bool(body.get("unseen")))
             if kind == "switch":
                 from covey.app.launch_models import provider_name
                 menu = self.collector.menu()
@@ -3744,10 +3780,10 @@ class WebSync:
                 # A card that went on by itself is drawn with its turn's status (web_pairing.auto_control), as the topic's build has it.
                 auto = night_auto_advance.auto_answered(record)
                 rec_jobs = topic_job_records(state, rec_topic, readonly=True) if is_restore or auto else ()
-                made = web_pairing.question(
+                made = owner_question(state, str(record.get("chat_id") or chat), web_pairing.question(
                     record, shown, 0, found.id if found is not None else "",
                     int(label[1:]) if label[1:].isdigit() else 0, rec_jobs,
-                    state=state, images=self.images, now=time.time())
+                    state=state, images=self.images, now=time.time()))
                 if made:
                     q_item = web_sync.item("question", token, made, ver=read_ver)
                     with self.backlog_lock:

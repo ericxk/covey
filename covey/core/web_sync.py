@@ -36,7 +36,13 @@ from covey.core import channel_ids, env as cenv, file_cache, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v112: 分组与侧栏偏好，发件多 ``group_create``（不带 topic_key、
+# The data contract this Covey speaks (docs/web.md 数据约定 v113: 工作台一期核心状态、双态自动托管与内联问题上下文，
+# 发件多 ``topic_desk``（要 topic_key，payload ``{state: "open" | "closed"}``）、``mark_unseen``（要 topic_key，payload ``{}``）与
+# ``topic_custody``（要 topic_key，payload ``{custody: "owner_driven" | "delegated", note?}``）；``group_upgrade`` 多可选布尔
+# ``delegate_members``，``answer`` 多可选布尔 ``from_project_inline``；话题条目多可选 ``desk_state``、``desk_closed_at``、
+# ``desk_closed_by``、``manual_unseen``、``custody``、``custody_at``；专项条目多可选 ``lead_attention``、``delegated_count``、
+# ``owner_driven_count``；问题条目整卡级多可选 ``inline_context``（与 v111 题级 ``decision_pack`` 与选项级 ``sample`` 互不覆盖）；
+# v112: 分组与侧栏偏好，发件多 ``group_create``（不带 topic_key、
 # project_key，payload ``{name, topic_keys?, avatar?}``）、``group_upgrade``（带 project_key，payload ``{goal?, lead?, wake?}``）、
 # ``group_downgrade``、``group_dissolve``（都带 project_key，payload ``{}``）和 ``sidebar_prefs``（不带 topic_key、project_key，
 # payload ``{op, ...}``，五种操作），``switch`` 多接 ``{follow: true}``；专项条目多可选 ``mode``（``group`` | ``project``）和
@@ -142,7 +148,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 112
+CONTRACT_VERSION = 113
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -200,20 +206,21 @@ LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch",
 # own (``topic_autonomy``): core/autonomy_scope.py ``excluded`` refuses every 直答话题.
 OUTSIDE_TOPIC_OPS = ("topic_fetch", "seen", "steps_fetch", "artifact_fetch", "stop", "say", "answer", "switch", "recover",
                      "queue_edit", "topic_pin", "topic_rename", "note_op", "share_doc", "revisit_cancel",
-                     "bg_stop", "owner_send_act", "browser_op")
+                     "bg_stop", "owner_send_act", "browser_op", "topic_desk", "mark_unseen")
 # What the page may do on a topic by its role (core/butler.py Traits.role): every topic item's ``ops`` (app/web/web_collect.py), the
 # same app/web/web_ops.py does. The butler's page and a lead's take words, answers, a stop, a queued message's edit, 换配置 and
-# recovery and the read-only fetches; a lead's has 看过 and its own 记忆 and 定时回看 too. The butler's page has no 看过 (its
+# recovery and the read-only fetches; a lead's has 看过, 标未读 and its own 记忆 and 定时回看 too. The butler's page has no 看过 (its
 # results are answers in place), neither has 置顶, 改名, 归属, 托管 (a lead's are its project's), 不管了, 长命令, 网页签 or 代发草稿.
 BUTLER_OPS = ("say", "answer", "stop", "queue_edit", "switch", "recover", "steps_fetch", "artifact_fetch", "share_doc", "note_op")
-LEAD_OPS = (*BUTLER_OPS, "seen", "memory_undo", "revisit_cancel")
-TOPIC_OPS = ("say", "answer", "stop", "queue_edit", "switch", "recover", "seen", "dismiss", "topic_pin", "topic_rename",
-             "topic_move", "topic_autonomy", "topic_fetch", "steps_fetch", "artifact_fetch", "share_doc", "note_op",
-             "memory_undo", "revisit_cancel", "bg_stop", "browser_op", "owner_send_act")
+LEAD_OPS = (*BUTLER_OPS, "seen", "mark_unseen", "memory_undo", "revisit_cancel")
+TOPIC_OPS = ("say", "answer", "stop", "queue_edit", "switch", "recover", "seen", "mark_unseen", "dismiss", "topic_pin",
+             "topic_rename", "topic_move", "topic_desk", "topic_custody", "topic_autonomy", "topic_fetch", "steps_fetch",
+             "artifact_fetch", "share_doc", "note_op", "memory_undo", "revisit_cancel", "bg_stop", "browser_op",
+             "owner_send_act")
 ROLE_OPS = {"butler": BUTLER_OPS, "butler_track": BUTLER_OPS, "lead": LEAD_OPS, "topic": TOPIC_OPS, "channel": ()}
 # A topic of a group the bot is in: run in that group as one of the private chat's, but not moved into a project, given a 托管 of
 # its own or its 长命令 stopped from the page (each refused there, app/web/web_ops.py).
-GROUP_OFF = frozenset({"topic_move", "topic_autonomy", "bg_stop"})
+GROUP_OFF = frozenset({"topic_move", "topic_autonomy", "bg_stop", "topic_desk", "mark_unseen", "topic_custody"})
 # A frozen topic (core/topics.py retired_topic): looked at and organized; nothing runs in it (app/web/web_ops.py Ops.topic refuses
 # it), save 换配置 off a Harness or provider that is gone (app/topics.py SWITCHABLE_RETIRED).
 RETIRED_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_fetch", "steps_fetch", "artifact_fetch", "share_doc",
@@ -226,15 +233,17 @@ SWITCH_OFF_KEEPS = frozenset({"switch", "say"})
 
 
 def topic_ops(role: str, *, group: bool = False, left: bool = False, outside: bool = False, retired: str = "",
-              movable: bool = True, autonomy: bool = True) -> list:
+              movable: bool = True, autonomy: bool = True, custody_switch: bool = True) -> list:
     """The ``ops`` of a topic item of ``role`` (ROLE_OPS), in its table's order: a group's topic without GROUP_OFF, one of a group the
     bot has left LEFT_GROUP_OPS, a 直答话题 opened outside OUTSIDE_TOPIC_OPS, a frozen one (``retired`` its reason) RETIRED_OPS
     and, off a gone Harness, its switch (SWITCH_OFF_KEEPS). ``movable``: it may go into a project now (projects on, not a
-    代答 one); ``autonomy``: it may have a 托管 of its own (core/autonomy_scope.py excluded says nothing)."""
+    代答 one); ``autonomy``: it may have a 托管 of its own (core/autonomy_scope.py excluded says nothing);
+    ``custody_switch``: whether ``topic_custody`` is offered (managed project member only)."""
     base = LEFT_GROUP_OPS if left else OUTSIDE_TOPIC_OPS if outside else ROLE_OPS.get(role, ())
     drop = set(GROUP_OFF) if group else set()
     drop |= set() if movable else {"topic_move"}
     drop |= set() if autonomy else {"topic_autonomy"}
+    drop |= set() if custody_switch else {"topic_custody"}
     kept = [kind for kind in base if kind not in drop]
     if not retired:
         return kept
@@ -269,7 +278,8 @@ KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings"
          "quota_refresh", "quota_account", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
          "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op",
          "artifact_fetch", "im_assist", "browser_op", "topic_autonomy", "project_autonomy", "usage_report_dm", "history_search",
-         "group_create", "group_upgrade", "group_downgrade", "group_dissolve", "sidebar_prefs")
+         "group_create", "group_upgrade", "group_downgrade", "group_dissolve", "sidebar_prefs",
+         "topic_desk", "mark_unseen", "topic_custody")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab", "catalog", "panel_event")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).

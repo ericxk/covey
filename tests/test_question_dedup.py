@@ -102,7 +102,8 @@ class Case(unittest.TestCase):
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="改造", project_id=PID, now=NOW))
         projects.create(self.state, projects.new_record(chat_id=CHAT, name="别的", project_id=OTHER, now=NOW))
         write_topic(self.state, topic_id=LEAD, chat_id=CHAT, project=projects.project_field(PID, projects.LEAD))
-        write_topic(self.state, topic_id=MEMBER, chat_id=CHAT, project=projects.project_field(PID, projects.MEMBER))
+        write_topic(self.state, topic_id=MEMBER, chat_id=CHAT, origin={"kind": "main", "by": "lead"},
+                    project=projects.project_field(PID, projects.MEMBER))
         write_topic(self.state, topic_id=PLAIN, chat_id=CHAT)
         self.logs = []
 
@@ -372,11 +373,12 @@ class RefuseInTheTurnTest(Case):
         self.assertIn("用户上次答过：", question_dedup.lead_line(older))  # A record saved before the status was kept: as before.
 
     def test_the_lead_may_have_it_says_triage_without_writing_anything(self):
-        environment(self, **{triage.ENV: "1"})
-        record = {"topic_id": MEMBER, "chat_id": CHAT, "questions": [MERGE], "blocking": True, "status": "pending"}
+        environment(self)
+        record = {"topic_id": MEMBER, "chat_id": CHAT, "questions": [COLOR], "blocking": True, "status": "pending"}
         projects.update(self.state, PID, lambda data: data.update(state=projects.ACTIVE, lead_topic_id=LEAD, threads=[MEMBER]))
         lead = flow.Triage(runtime=SimpleNamespace(log=self.logs.append), cards=None)
         self.assertTrue(lead.leads(self.ctx(), record))
+        self.assertFalse(lead.leads(self.ctx(), {**record, "questions": [MERGE]}))  # Unattended merge-to-main gate: owner's.
         self.assertFalse(lead.leads(self.ctx(), {**record, "questions": [DEPLOY]}))  # A gate word: the owner's.
         self.assertFalse(lead.leads(self.ctx(PLAIN), {**record, "topic_id": PLAIN}))
         self.assertFalse((self.state / "questions").exists())

@@ -66,14 +66,14 @@ import {
 } from './workbench.room-read';
 import { autoControlOf } from './workbench.shapes';
 import {
-  actionsOf, answersOf, asksOf, branchedFromOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
+  actionsOf, answersOf, asksOf, branchedFromOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, custodyOf, deliveryOf, deskClosedByOf, deskStateOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, inlineContextOf, leadAttentionOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, questionItemsOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, sidebarOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
   workerFailoverOf,
   autonomyModeOf,
   effectiveAutonomyOf,
 } from './workbench.shapes';
 import { panelRefsOf, turnPanelOriginOf } from './workbench.panels';
-import { arr, asRows, clipBody, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
+import { arr, asRows, clipBody, finite, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
 
 export interface ProjectRow {
   key: string;
@@ -162,10 +162,16 @@ interface SnapTopicRow {
   effective_autonomy?: unknown;
   /** 统一检索引擎轻字段（普通话题非空才带，体积极小，不破坏 compact 快照对 repos/gist 的精简契约） */
   workspace?: string | null;
-  desk_state?: string | null;
   search_commits?: unknown;
   search_artifacts?: unknown;
   search_repos?: unknown;
+  /** v113：工作台一期有效在手态、结案时间/来源、手动未读与托管态（compact=1 绝不剥离） */
+  desk_state?: string | null;
+  desk_closed_at?: number | string | null;
+  desk_closed_by?: string | null;
+  manual_unseen?: boolean | null;
+  custody?: string | null;
+  custody_at?: number | string | null;
 }
 export interface TurnRow {
   key: string;
@@ -296,8 +302,14 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
   t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'panel_refs' as panel_refs, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->'caps' as caps, t.data->'failover' as failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy,
-  t.data->>'workspace' as workspace, t.data->>'desk_state' as desk_state, t.data->'search_commits' as search_commits, t.data->'search_artifacts' as search_artifacts,
+  t.data->>'workspace' as workspace, t.data->'search_commits' as search_commits, t.data->'search_artifacts' as search_artifacts,
   ${searchRepos} as search_repos,
+  t.data->>'desk_state' as desk_state,
+  case when jsonb_typeof(t.data->'desk_closed_at') = 'number' then (t.data->>'desk_closed_at')::float8 end as desk_closed_at,
+  t.data->>'desk_closed_by' as desk_closed_by,
+  (t.data->>'manual_unseen') = 'true' as manual_unseen,
+  t.data->>'custody' as custody,
+  case when jsonb_typeof(t.data->'custody_at') = 'number' then (t.data->>'custody_at')::float8 end as custody_at,
   ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${latestLateral}
@@ -449,7 +461,6 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
       }
       return res.length ? res : undefined;
     };
-    if (r.desk_state === 'closed' || r.desk_state === 'ephemeral') out.desk_state = r.desk_state;
     const deliveryCommits = new Set<string>(
       (out.delivery_state?.commits ?? []).map((c: string) => c.slice(0, 8).toLowerCase()),
     );
@@ -466,11 +477,27 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
       ...(out.repos ?? []).map((x) => x.name),
     ]);
     if (ws && !repoNames.has(ws)) out.workspace = ws;
+    // v113：工作台一期有效在手态与托管态（compact=1 与静止话题均完整保留）
+    const deskState = deskStateOf(r.desk_state);
+    if (deskState) {
+      out.desk_state = deskState;
+      if (deskState === 'closed') {
+        const closedAt = finite(r.desk_closed_at);
+        if (closedAt !== undefined && closedAt > 0) out.desk_closed_at = closedAt;
+        const closedBy = deskClosedByOf(r.desk_closed_by);
+        if (closedBy) out.desk_closed_by = closedBy;
+      }
+    }
+    const custody = custodyOf(r.custody);
+    if (custody) out.custody = custody;
+    const custodyAt = finite(r.custody_at);
+    if (custodyAt !== undefined && custodyAt > 0) out.custody_at = custodyAt;
   }
-  // 干活话题当前是否已切到备用模型；自己选过配置的负责人也会切，同样带
+  // 干活话题当前是否已切到备用模型；自己选过配置的负责人也会切，同样带；手动未读亦同时支持普通话题与负责人
   if (r.kind === 'topic' || r.kind === 'lead' || !r.kind) {
     const workerFailover = workerFailoverOf(r.worker_failover);
     if (workerFailover) out.worker_failover = workerFailover;
+    if (r.manual_unseen === true) out.manual_unseen = true;
   }
   // 网页能做的操作、角色能力和正在用的备用模型：管家、负责人、普通话题都带
   const ops = opsOf(r.ops);
@@ -741,6 +768,7 @@ export function questionView(q: QuestionRow): QuestionView {
   const d: Record<string, unknown> = obj(q.data);
   const ver: number = verOf(q.ver);
   const autoControl: AutoControl | undefined = autoControlOf(d.auto_control);
+  const inlineContext = inlineContextOf(d.inline_context);
   return {
     token: q.key,
     topic_key: q.topic_key,
@@ -765,6 +793,7 @@ export function questionView(q: QuestionRow): QuestionView {
     ...(typeof d.topic_number === 'number' && d.topic_number > 0 ? { topic_number: d.topic_number } : {}),
     ...(typeof d.source_topic_key === 'string' && d.source_topic_key ? { source_topic_key: d.source_topic_key } : {}),
     ...(autoControl ? { auto_control: autoControl } : {}),
+    ...(inlineContext ? { inline_context: inlineContext } : {}),
     ...(ver > 0 ? { ver } : {}),
   };
 }
@@ -1105,6 +1134,9 @@ export class SnapshotReads {
       // v102：专项自己的托管设置和它里面没单设的话题按哪一档托管
       const autonomy = autonomyModeOf(d.autonomy);
       const effective = effectiveAutonomyOf(d.effective_autonomy);
+      const leadAttention = d.mode === 'group' ? undefined : leadAttentionOf(d.lead_attention);
+      const delegatedCount = d.mode === 'group' ? undefined : finite(d.delegated_count);
+      const ownerDrivenCount = d.mode === 'group' ? undefined : finite(d.owner_driven_count);
       const pver: number = verOf(p.ver);
       return {
         key: p.key,
@@ -1137,6 +1169,10 @@ export class SnapshotReads {
         // v112：分组（没有负责人）和降成分组后留着原负责人的；旧 Covey 不推，当专项
         ...(d.mode === 'group' || d.mode === 'project' ? { mode: d.mode } : {}),
         ...(d.has_former_lead === true ? { has_former_lead: true } : {}),
+        // v113：驱动专项未读的负责人动作与托管/亲管子话题数（仅 mode !== 'group'）
+        ...(leadAttention !== undefined ? { lead_attention: leadAttention } : {}),
+        ...(delegatedCount !== undefined && delegatedCount >= 0 ? { delegated_count: Math.floor(delegatedCount) } : {}),
+        ...(ownerDrivenCount !== undefined && ownerDrivenCount >= 0 ? { owner_driven_count: Math.floor(ownerDrivenCount) } : {}),
       };
     });
     const asked: SettingsAsks | undefined = asksOf(settingsData(row?.asks));

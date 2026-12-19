@@ -13,10 +13,10 @@ import re
 from pathlib import Path
 
 from covey.app.panels import revisits
-from covey.app.project import project_clicks, project_facts, project_lead
+from covey.app.project import project_clicks, project_facts, project_lead, triage as triage_flow
 from covey.app.butler.butler_env import arg_text
 from covey.app.project.project_clicks import topic_ctx
-from covey.core import autonomy_scope, butler_settings, night_auto_advance, projects
+from covey.core import autonomy_scope, butler_settings, desk_state, night_auto_advance, projects
 from covey.core.locks import topic_lock
 from covey.core.state import read_object
 from covey.core.text import cut
@@ -195,6 +195,12 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
     if old_pid is not None:
         went = f"被用户移到了专项「{cut(new_rec.get('name') or new_pid, 30)}」" if new_pid else ""
         leave_topic(state, old_pid, topic, went=went)
+        if projects.is_managed(old_rec):
+            desk_state.set_custody(state, topic, desk_state.CUSTODY_OWNER, by="topic_move", open_desk=True)
+            if triage_flow.ENV is not None:
+                old_chat = str(old_rec.get("chat_id") or "")
+                if old_chat:
+                    triage_flow.owner_spoke(triage_flow.ENV, topic, old_chat)
         if new_pid is None and not projects.is_group(old_rec):
             proposals.change_topic(state, topic, lambda flags: flags.update(
                 never_auto=True,
@@ -202,6 +208,14 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
             ))
     if new_pid is not None:
         join_topic(state, new_pid, topic, by=by, log=log)
+        if projects.is_managed(new_rec):
+            desk_state.set_custody(state, topic, desk_state.CUSTODY_OWNER, by="topic_move", open_desk=True)
+        else:
+            entry = desk_state.read_entry(state, topic)
+            if (entry is not None and entry.desk_state == desk_state.STATE_EPHEMERAL) or (
+                entry is None and desk_state.default_desk_state(state, topic) == desk_state.STATE_EPHEMERAL
+            ):
+                desk_state.set_desk(state, topic, desk_state.STATE_OPEN)
         if not projects.is_group(new_rec):
             proposals.change_topic(state, topic, lambda flags: flags.pop("never_auto", None))
     return True, old_pid, new_pid

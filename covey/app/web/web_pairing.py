@@ -14,13 +14,15 @@ from covey.app.web.web_said import NOT_ANSWERED  # turn.data answers' choice of 
 from covey.app.answers import SKIPPED
 from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, SET_ASIDE, aside_offered, delegate_offered,
                                         question_must_owner)
-from covey.core import ask_kinds, board_read, decision_pack, night_auto_advance, triage, ui_samples, web_sync
+from pathlib import Path
+from covey.core import ask_kinds, board_read, decision_pack, desk_state, memstore, night_auto_advance, projects, topic_gist, triage, ui_samples, web_sync
+from covey.core.history_storage import recent_history
 from covey.core.jobs import job_key, topic_job_records
 from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import ENDED, RUNNING
-from covey.core.text import cut
-from covey.core.topics import topic_file
+from covey.core.text import cut, no_paths
+from covey.core.topics import topic_file, topic_title
 
 PAIR_SLACK = 300  # Seconds after a task's record was last written that an answer line with no other task may still be its own (pair).
 # An answer line written more than this after the last moment its ended task's timings know of is not of that run: the record
@@ -512,6 +514,108 @@ def _web_option_sample(option, state, images, topic: str, asked_at: float, now: 
     return None
 
 
+_ESCALATION_BY = frozenset({"lead", "timeout", "owner", "error"})
+
+
+def _trim_paragraphs(text: str, limit: int) -> str:
+    """保留段落换行的定长截断，供问题卡内联前情摘要使用。"""
+    cleaned = no_paths(web_images.scrub(str(text or ""))).replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _prev_summary_for(state, topic_id: str, row: dict, records) -> str:
+    """取提问前本轮或最近一轮助手正文摘要（<= 400 字，保留段落）。"""
+    ask_job_id = row.get("job_id")
+    raw = ""
+    if ask_job_id is not None:
+        for rec in reversed(records or ()):
+            if str(rec.get("job_id") or "") == str(ask_job_id):
+                cand = str(rec.get("final_text") or "").strip()
+                if cand:
+                    raw = cand
+                break
+    if not raw:
+        for rec in reversed(records or ()):
+            if rec.get("status") == "done":
+                cand = str(rec.get("final_text") or "").strip()
+                if cand:
+                    raw = cand
+                    break
+    if not raw and state and topic_id:
+        hist = Path(state) / "topics" / topic_id / "history.jsonl"
+        if hist.is_file():
+            for entry in reversed(recent_history(hist, limit=8)):
+                if entry.get("role") == "assistant":
+                    cand = str(entry.get("content") or "").strip()
+                    if cand:
+                        raw = cand
+                        break
+    return _trim_paragraphs(raw, 400)
+
+
+def _inline_context(row: dict, topic: str, count: int, project: str, number: int, records, state) -> dict | None:
+    """构造整卡级 ``inline_context``（仅待答态且属于专项/分组子话题时产出，与题级 decision_pack / 选项级 sample 正交）。"""
+    if not state or not project:
+        return None
+    sample_topic = str(row.get("topic_id") or "").strip() or topic
+    container = projects.read_record(state, project, readonly=True)
+    if not container or str(container.get("lead_topic_id") or "") == sample_topic:
+        return None
+    project_mode = projects.MODE_GROUP if projects.is_group(container) else projects.MODE_PROJECT
+    custody = desk_state.effective_custody(state, sample_topic)
+    title = cut(no_paths(web_images.scrub(topic_title(state, sample_topic) or "")), 80)
+    gist_rec = topic_gist.read(state, sample_topic)
+    essence = str(gist_rec.get("essence") or "").strip()
+    goal = str(gist_rec.get("goal") or "").strip()
+    if essence and goal and goal != essence:
+        gist_text = cut(no_paths(web_images.scrub(f"{essence}：{goal}")), 200)
+    else:
+        gist_text = cut(no_paths(web_images.scrub(essence or goal)), 200)
+    prev_summary = _prev_summary_for(state, sample_topic, row, records)
+    decs = memstore.decisions(state, "topic", sample_topic, statuses=("active", "done"))
+    decs_sorted = sorted(decs, key=lambda item: float(item.at or 0.0), reverse=True)
+    recent_decisions = []
+    for entry in decs_sorted[:2]:
+        text_val = entry.title if entry.title else entry.text
+        line = cut(no_paths(web_images.scrub(str(text_val or "").strip())), 120)
+        if line:
+            recent_decisions.append(line)
+    escalation = None
+    if triage.state(row) == triage.ESCALATED:
+        found = triage.of(row)
+        raw_by = str(found.get("by") or "lead")
+        by = raw_by if raw_by in _ESCALATION_BY else "error"
+        escalation = {"by": by}
+        for key, cap in (("why", 200), ("context", 500), ("recommend", 160), ("if_not", 200)):
+            val = cut(no_paths(web_images.scrub(str(found.get(key) or "").strip())), cap)
+            if val:
+                escalation[key] = val
+    out = {
+        "custody": custody,
+        "project_mode": project_mode,
+        "topic_title": title,
+        "jump": {
+            "topic_key": sample_topic,
+            "topic_number": int(number or 0),
+            "turn_key": f"{topic}:{count + 1}",
+        },
+    }
+    if gist_text:
+        out["topic_gist"] = gist_text
+    if prev_summary:
+        out["prev_summary"] = prev_summary
+    if recent_decisions:
+        out["recent_decisions"] = recent_decisions
+    if escalation:
+        out["escalation"] = escalation
+    return out
+
+
 def question(row, topic, count, project="", number=0, records=(), rows=(), *, state=None, images=None, now=0.0):
     status = row.get("status", "pending")
     if status == "pending" and row.get("display_pending"):
@@ -551,12 +655,14 @@ def question(row, topic, count, project="", number=0, records=(), rows=(), *, st
     # 夜间自动推进 (core/night_auto_advance.py): when an open card goes on with its recommended options (epoch seconds), else None.
     plan = night_auto_advance.plan(row) if state_word == "open" else None
     source_topic = _question_source_topic(row, topic, records) if state_word == "open" else ""
+    inline_ctx = _inline_context(row, topic, count, project, number, records, state) if state_word == "open" else None
     return {"topic_key": topic, "turn_key": f"{topic}:{count + 1}" if status == "pending" else "", "questions": shown,
             "state": state_word, "answer": said, "asked_at": asked_at,
             "answered_at": closed_at if state_word == "answered" else None, "closed_at": closed_at, "closed_by": closed_by,
             "auto_advance_at": plan["at"] if plan else None,
             "project_key": project, "topic_number": number,
             **({"source_topic_key": source_topic} if source_topic else {}),
+            **({"inline_context": inline_ctx} if inline_ctx else {}),
             **lesser(row, state_word, closed_by), **auto_control(row, records)}
 
 

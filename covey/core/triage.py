@@ -1,21 +1,19 @@
-"""问题分流的记录和开关 (docs/projects.md 专项的问题分流, COVEY_PROJECT_TRIAGE=1): what a question record says about being held for a
-project's lead, and the switch. A member topic's choice question can be kept from the owner for ``DEADLINE`` seconds while the
-lead answers it from the project's memory or hands it back; the record's ``triage`` field is the whole of it, and nothing else
-about the question changes (its ``status`` stays ``pending``, so nothing that reads questions sees a new state).
+"""问题分流的记录与状态机 (docs/projects.md 专项的问题分流): what a question record says about being held for a
+project's lead. For a ``delegated`` member topic of an active managed project, a low-risk single-choice question is held
+for ``DEADLINE`` seconds while the lead answers it from the project's memory or hands it back; the record's ``triage``
+field is the whole of it, and nothing else about the question changes (its ``status`` stays ``pending``).
 
 ``triage`` = {state, at, deadline, project, receipt, why, by, answering}. ``state`` moves only along TRIAGE_TRANSITIONS
 (AGENTS.md rule 4): held → answered_by_lead | escalated, both final. Pure; the questions' own file is written by
 app/project/triage.py, under the question lock.
 
-Switch off, no record has the field and every function here says "not held". With 话题优先 on (COVEY_TOPIC_FIRST=1) the
-switch is off unless COVEY_PROJECT_TRIAGE is set on (``enabled``)."""
+Always follows ``projects.enabled()`` with no separate feature switch.
+"""
 from __future__ import annotations
 
 from covey.core import projects
-from covey.core.process_env import env_flag
 
-ENV = "COVEY_PROJECT_TRIAGE"  # Default off (legacy test-only override).
-DEADLINE = 60  # Seconds a question is held for the lead before it goes to the owner.
+DEADLINE = 120  # Seconds a question is held for the lead before it goes to the owner.
 ANSWERING = 60  # Seconds an answer the lead is sending is left alone by the timeout.
 HELD, ANSWERED, ESCALATED = "held", "answered_by_lead", "escalated"
 # What the topic's model reads before a lead's answer (app/answers.py answer_message): the answer is headed 用户补充回答 as
@@ -28,18 +26,8 @@ STATES = frozenset(TRIAGE_TRANSITIONS)
 
 
 def enabled() -> bool:
-    """问题分流全员统一默认关闭（话题选择题直接发给用户）；仅保留历史测试显式覆盖。"""
-    return projects.enabled() and env_flag(ENV, False)
-
-
-def handed_value(environ=None) -> str:
-    """透传给负责人 MCP 服务的 COVEY_PROJECT_TRIAGE 值；未设时统一传 "0"。"""
-    from covey.core import env as cenv
-
-    raw = cenv.get(ENV, None, environ)
-    if raw is not None:
-        return raw.strip()
-    return "0"
+    """问题分流随专项全员默认开启（无独立开关；仅对带负责人专项下 ``delegated`` 子话题的低危单选生效）。"""
+    return projects.enabled()
 
 
 def of(record) -> dict:

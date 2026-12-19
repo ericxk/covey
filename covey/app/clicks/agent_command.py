@@ -29,7 +29,7 @@ from covey.app.channels.plain_presenter import (
 )
 from covey.app.channels.text_router import DEFAULT_AGENT_PREFIX, normalize_agent_prefix, parse_model_binding
 from covey.app.launch.launch_submit import home_binding
-from covey.core import agent_command, inbound_ledger, plugin_manifest, plugin_store, timing, web_sync
+from covey.core import agent_command, desk_state, inbound_ledger, plugin_manifest, plugin_store, timing, web_sync
 from covey.core.channels import is_isolated_external_session
 from covey.core.locks import LOCK
 from covey.core.state import read_for_write, write_json
@@ -110,6 +110,10 @@ class AgentCommand:
             fresh = False
         if fresh:
             set_answer_only(target.state_dir, target.topic_id)
+            try:
+                desk_state.set_initial(target.state_dir, target.topic_id, desk_state=desk_state.STATE_EPHEMERAL)
+            except OSError as exc:
+                self.runtime.log(f"desk-state init skipped topic={target.topic_id[-8:]}: {type(exc).__name__}")
         timing.outcome("agent")
         self.runtime.log(f"agent topic={target.topic_id[-8:]} message={message[-10:]} marked={fresh}")
         app.handle_event(event, target, routed=True)
@@ -262,6 +266,10 @@ class AgentCommand:
         path = topic_file(target.state_dir, target.topic_id)
         if fresh:
             set_answer_only(target.state_dir, target.topic_id)
+            try:
+                desk_state.set_initial(target.state_dir, target.topic_id, desk_state=desk_state.STATE_EPHEMERAL)
+            except OSError as exc:
+                self.runtime.log(f"desk-state init skipped topic={target.topic_id[-8:]}: {type(exc).__name__}")
             if has_model:
                 workspace, binding = home_binding(target)
                 title = topic_title(target.state_dir, target.topic_id)

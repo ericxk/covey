@@ -603,7 +603,6 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_PROJECT_ASK`、`COVEY_PROJECT_MEMORY` | `core/projects.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_PROJECT_AUTOWAKE` | `core/projects.py`、`core/butler.py`、`core/butler_tool_specs.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_PROJECT_TIDY` | `core/project_proposals.py`、`core/butler.py`、`core/butler_tool_specs.py` | 内部过渡（默认 `suggest`，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
-| `COVEY_PROJECT_TRIAGE` | `core/triage.py`、`core/butler_tool_specs.py` | 内部过渡（全员默认关，话题选择题直接发给用户，仅供历史单测隔离） | 是：内部过渡 |
 | `COVEY_PROJECT_UPGRADE` | `app/project/projects.py` | 内部过渡（默认 `butler`，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_REVISIT` | `core/revisits.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |
 | `COVEY_SCHEDULES` | `core/schedules.py`、`core/butler.py`、`core/butler_tool_specs.py` | 内部过渡（默认开，仅供历史单测隔离，不推荐手设） | 是：内部过渡 |

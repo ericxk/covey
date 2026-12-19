@@ -127,7 +127,7 @@ HOUR = 3600
 DAY = 24 * HOUR  # Window for matching external topic watch notes.
 SUCCESS_ENDS = frozenset({"done", "waiting_user", "continued"})  # Lead wake-up outcomes that finished normally.
 PROGRESS_RECEIPTS = frozenset({"thread_end", "external_end", "owner_said", "collab_answered"})
-ACTION_REQUIRED_RECEIPTS = frozenset({"stalled", "question", "member_ask", "cross_project_reply"})
+ACTION_REQUIRED_RECEIPTS = frozenset({"stalled", "question", "handback", "member_ask", "cross_project_reply"})
 # The reply of a wake-up turn reaches no one (T1261: 六成 of a lead's replies, written as a third person's report, came back
 # as its own context): a few lines of what it did and what it waits for. What the owner is to read goes by project_note.
 WAKE_TEXT = ("[Bridge 唤醒] 收件箱有新回执，用户这一轮不在。按回执决定下一步："
@@ -145,7 +145,7 @@ RECEIPT_CHARS = project_lead.RECEIPT_CHARS  # Shared receipt budget so full-text
 END_SUMMARY_CHARS = 600  # Characters of a member's summary kept in a ``thread_end`` receipt.
 SAID_MIN = 80  # ... which its artifacts' paths leave at least (end_receipt).
 RETOLD = ("thread",)  # Only single-topic completion recaps are suppressed when the relay already told the owner.
-ALWAYS_WAKE = ("start", "owner_choice", "question", "member_ask", "cross_project_reply")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
+ALWAYS_WAKE = ("start", "owner_choice", "question", "handback", "member_ask", "cross_project_reply")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
 CHOICE_RECEIPT = {
     "continue": "用户看了停住的原因（{why}），选了继续：专项已经重新开始，叫醒次数清零。接着按专项状态判断下一步。",
     "finish": "用户看了停住的原因（{why}），选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，"
@@ -408,7 +408,26 @@ def lead_free(state_dir, record, now=None) -> bool:
         return True
 
 
-triage_flow.LEAD_FREE = lead_free  # app/project/triage.py _route asks it (it may not import this module: no import cycle).
+def lead_available(state_dir, record, now=None) -> bool:
+    """Whether the lead can take a delegated member's question within triage's grace window (core/triage.py DEADLINE):
+    active, not guard-paused, not in consecutive wake failures (>=2), and not waiting out a quota/backend limit.
+    Healthy busy (a running or queued turn) is allowed so the lead handles the held question on its next wake."""
+    try:
+        now = time.time() if now is None else now
+        lead = str(record.get("lead_topic_id") or "")
+        if not lead or record.get("state") != projects.ACTIVE or hold(record, now):
+            return False
+        if projects.wakes_of(record).get("failed", 0) >= 2:
+            return False
+    except Exception:  # noqa: BLE001 - owner card is the safe fallback
+        return False
+    try:
+        return not limit_wait(state_dir, record, [], now)[0]
+    except Exception:  # noqa: BLE001 - owner card is the safe fallback
+        return True
+
+
+triage_flow.LEAD_FREE = lead_available  # app/project/triage.py _route asks it (it may not import this module: no import cycle).
 
 
 def has_question(state_dir, topics) -> bool:
@@ -1281,6 +1300,11 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     if over > 0:  # A path too long even for the head and the 实查 line: the line cut here, ending as one.
         checked = checked[:len(checked) - over - 2] + "…）" if len(checked) > over + 2 else ""
     body = head + (f"：{said}" if said else "") + art_note + checked + tail
+    from covey.core import desk_state
+    if desk_state.effective_custody(state_dir, topic) == desk_state.CUSTODY_OWNER:
+        return project_lead.add_passive_receipt(state_dir, project_id, "thread_end", body, thread=topic,
+                                                relayed=relayed_to_owner(state_dir, key),
+                                                receipt_id=end_receipt_id(key), job=key)
     return project_lead.add_receipt(state_dir, project_id, "thread_end", body, thread=topic,
                                     relayed=relayed_to_owner(state_dir, key),
                                     receipt_id=end_receipt_id(key), job=key)
@@ -1308,7 +1332,11 @@ def asked_receipt(state_dir, project_id, topic, record) -> dict:
     titles = [title for title in titles if title][:ASKED_TITLES]
     head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} 在等用户回答"
     said = "；".join(titles) or (str(found.get("question") or "").strip() if isinstance(found, dict) else "")
-    return project_lead.add_receipt(state_dir, project_id, "asked", head + (f"：{cut(said, 300)}" if said else ""), thread=topic)
+    from covey.core import desk_state
+    text = head + (f"：{cut(said, 300)}" if said else "")
+    if desk_state.effective_custody(state_dir, topic) == desk_state.CUSTODY_OWNER:
+        return project_lead.add_passive_receipt(state_dir, project_id, "asked", text, thread=topic)
+    return project_lead.add_receipt(state_dir, project_id, "asked", text, thread=topic)
 
 
 def hold_end(data, key, topic, now) -> None:
@@ -1943,8 +1971,8 @@ def urgent(item) -> bool:
 
 def quick(item) -> bool:
     """Whether the receipt ``item`` is an urgent one gathered for QUICK_SECONDS all the same (``settling``): a held question,
-    a 协作 gap. A ``start`` and the owner's choice on a pause card (OWN_WAKES, his own doing) never wait."""
-    return item.get("kind") == "question" or collab.RECEIPT_WAKES.get(item.get("kind")) is True
+    a handback from the owner, a 协作 gap. A ``start`` and the owner's choice on a pause card (OWN_WAKES, his own doing) never wait."""
+    return item.get("kind") in ("question", "handback") or collab.RECEIPT_WAKES.get(item.get("kind")) is True
 
 
 def settling(pending, now) -> bool:
@@ -1980,6 +2008,8 @@ def rousing(state_dir, record, pending, asks=()) -> list:
     the only one at work, that topic's end wakes the lead, which reads his word with it. ``asks``: the lead's cards to look
     at again (``rechecks``); while there is one, his word and a member's question put to him (RECHECK_KINDS) wake it."""
     def wakes(item):
+        if item.get("passive") is True:
+            return False
         kind = item.get("kind")
         if asks and kind in RECHECK_KINDS:
             return True

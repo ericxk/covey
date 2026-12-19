@@ -62,6 +62,7 @@ class Case(unittest.TestCase):
 
     def thread(self, topic_id=THREAD, pid=PID):
         write_topic(self.state, topic_id=topic_id, chat_id=CHAT, harness_id="claude",
+                    origin={"kind": "main", "by": "lead"},
                     project=projects.project_field(pid, projects.MEMBER))
         return topic_id
 
@@ -528,11 +529,15 @@ class PlacementTest(Case):
         self.assertEqual(placement.plan(self.state, butler.traits(thread, CHAT)).role, "topic")
 
     def test_an_upgrade_takes_effect_on_the_next_plan(self):
+        from covey.core import desk_state
+
         topic = "cd" * 16
         self.topic(topic)
         self.project()
         self.assertEqual(self.plan(topic).role, "topic")
         topics.set_topic_project(self.state, topic, PID, "thread")
+        self.assertEqual(self.plan(topic).role, "topic")  # Existing owner topic stays owner_driven until delegated.
+        desk_state.set_custody(self.state, topic, desk_state.CUSTODY_DELEGATED, "owner_handoff", now=100.0)
         self.assertEqual(self.plan(topic).role, "project_member")
         topics.clear_topic_project(self.state, topic)
         self.assertEqual(self.plan(topic).role, "topic")
@@ -582,16 +587,21 @@ class BoardTest(Case):
     T1, T2, T3 = "a1" * 16, "a2" * 16, "a3" * 16
     CELLS = {"a1" * 16: LEAD, "a2" * 16: LEAD, "a3" * 16: LEAD}
 
-    def groups(self, jobs, questions=(), seen=None, cells=CELLS, rules=board_read.Rules()):
-        return board_read.groups(list(questions), jobs, seen or {}, self.NOW, rules, cells)
+    def groups(self, jobs, questions=(), seen=None, cells=CELLS, rules=board_read.Rules(), lead_attentions=None):
+        return board_read.groups(list(questions), jobs, seen or {}, self.NOW, rules, cells,
+                                 lead_attentions=lead_attentions)
 
     def question(self, topic, at, number=1):
         return {"topic_id": topic, "created_at": at, "question_message_id": f"om_q{number}", "token": f"q{number}"}
 
     def test_the_threads_are_one_cell(self):
+        # Delegated children never leak done into results[LEAD]; ordinary topics still appear.
         found = self.groups([job(1, self.T1, "done", 9000), job(2, self.T2, "done", 9500), job(3, "cd" * 16, "done", 9400)])
-        self.assertEqual(set(found.results), {LEAD, "cd" * 16})
+        self.assertEqual(set(found.results), {"cd" * 16})
         self.assertEqual(found.waiting, {})
+        att = {LEAD: board_read.LeadAttention(at=9500.0, kind="report")}
+        with_att = self.groups([job(1, self.T1, "done", 9000), job(3, "cd" * 16, "done", 9400)], lead_attentions=att)
+        self.assertEqual(set(with_att.results), {LEAD, "cd" * 16})
 
     def test_a_question_in_any_thread_waits_the_newest_one_and_hides_the_rest(self):
         found = self.groups([job(1, self.T1, "done", 9000), job(2, self.T2, "running", 9500)],
@@ -607,30 +617,34 @@ class BoardTest(Case):
         self.assertEqual(again.running[LEAD]["job_id"], 4)  # Nothing running: the queued one shows.
 
     def test_the_result_is_the_one_not_seen_that_ended_last_else_the_one_that_ended_last(self):
-        # Job ids are the Bridge's one count: thread 1's job 5 ended after thread 2's job 6.
+        # For ordinary topics, unseen results stay visible and seen timestamps are recorded accurately.
         jobs = [job(5, self.T1, "done", 9500), job(6, self.T2, "done", 9000)]
-        both_unseen = self.groups(jobs)
-        self.assertEqual(both_unseen.results[LEAD][0]["job_id"], 5)  # Ended last, not the highest job id.
-        seen = {self.T1: self.NOW - 10}  # The owner has read thread 1: thread 2's older one is the unseen result.
-        seen_one = self.groups(jobs, seen=seen)
-        self.assertEqual((seen_one.results[LEAD][0]["job_id"], seen_one.results[LEAD][2]), (6, None))
-        seen_both = self.groups(jobs, seen={self.T1: self.NOW - 10, self.T2: self.NOW - 10})
-        self.assertEqual(seen_both.results[LEAD][0]["job_id"], 5)
-        self.assertIsNotNone(seen_both.results[LEAD][2])
+        both_unseen = self.groups(jobs, cells=None)
+        self.assertEqual((both_unseen.results[self.T1][0]["job_id"], both_unseen.results[self.T1][2]), (5, None))
+        seen_one = self.groups(jobs, seen={self.T1: self.NOW - 10}, cells=None)
+        self.assertIsNotNone(seen_one.results[self.T1][2])
+        self.assertIsNone(seen_one.results[self.T2][2])
+        # Delegated children never feed results[LEAD]; lead_attentions drives LEAD unread directly.
+        self.assertNotIn(LEAD, self.groups(jobs).results)
+        att = {LEAD: board_read.LeadAttention(at=9500.0, kind="report")}
+        self.assertIn(LEAD, self.groups(jobs, lead_attentions=att).results)
+        self.assertNotIn(LEAD, self.groups(jobs, seen={LEAD: 9600.0}, lead_attentions=att).results)
 
     def test_unseen_counts_the_cell_once(self):
-        found = self.groups([job(5, self.T1, "done", 9500), job(6, self.T2, "done", 9000)])
+        att = {LEAD: board_read.LeadAttention(at=9500.0, kind="report")}
+        found = self.groups([job(5, self.T1, "done", 9500), job(6, self.T2, "done", 9000)], lead_attentions=att)
         self.assertEqual(list(board_read.unseen(found)), [LEAD])
         self.assertEqual(board_read.unseen(found, off={LEAD}), {})
+        self.assertEqual(list(board_read.unseen(self.groups([job(5, self.T1, "done", 9500)]))), [])
 
     def test_a_job_cancelled_before_it_ran_is_no_latest_of_its_thread(self):
-        stopped = {**job(7, self.T2, "cancelled", 9900), "never_started": True}
-        found = self.groups([job(5, self.T1, "done", 9500), stopped])
-        self.assertEqual(found.results[LEAD][0]["job_id"], 5)
+        stopped = {**job(7, self.T1, "cancelled", 9900), "never_started": True}
+        found = self.groups([job(5, self.T1, "done", 9500), stopped], cells=None)
+        self.assertEqual(found.results[self.T1][0]["job_id"], 5)
 
     def test_a_thread_outside_the_cells_is_its_own_cell_and_no_cells_is_the_old_grouping(self):
         jobs = [job(1, self.T1, "done", 9000), job(2, self.T2, "done", 9100)]
-        self.assertEqual(set(self.groups(jobs, cells={self.T1: LEAD}).results), {LEAD, self.T2})
+        self.assertEqual(set(self.groups(jobs, cells={self.T1: LEAD}).results), {self.T2})
         self.assertEqual(set(self.groups(jobs, cells=None).results), {self.T1, self.T2})
         self.assertEqual(set(self.groups(jobs, cells={}).results), {self.T1, self.T2})
 
@@ -639,6 +653,9 @@ class BoardTest(Case):
                                           ("0123456789ab", "done", "oc_b", ["b1" * 16])):
             record = {**projects.new_record(chat_id=chat, name="n", project_id=pid), "threads": threads}
             projects.create(self.state, record)
+            for tid in threads:
+                write_topic(self.state, topic_id=tid, chat_id=chat, harness_id="claude",
+                            origin={"kind": "main", "by": "lead"}, project=projects.project_field(pid, projects.MEMBER))
             projects.set_state(self.state, pid, state) if state != "active" else None
         self.assertEqual(projects.cells(self.state, CHAT), {self.T1: LEAD, self.T2: LEAD})
         self.assertEqual(projects.cells(self.state, "oc_b"), {"b1" * 16: projects.lead_topic_id("oc_b", "0123456789ab")})
@@ -648,17 +665,20 @@ class BoardTest(Case):
     def test_the_lead_itself_is_no_cell_of_its_own_threads_and_not_listed(self):
         self.lead()
         self.assertFalse(board_read.listed(LEAD, CHAT))
+        write_topic(self.state, topic_id=self.T1, chat_id=CHAT, harness_id="claude",
+                    origin={"kind": "main", "by": "lead"}, project=projects.project_field(PID, projects.MEMBER))
         projects.create(self.state, {**projects.new_record(chat_id=CHAT, name="n", project_id=PID), "threads": [LEAD, self.T1]})
         self.assertEqual(projects.cells(self.state, CHAT), {self.T1: LEAD})
 
     def test_through_the_board_one_pin_per_project(self):
         now = time.time()
-        for number, topic in ((1, self.T1), (2, self.T2)):
+        for number, topic, status in ((1, self.T1, "running"), (2, self.T2, "done")):
             write_topic(self.state, topic_id=topic, chat_id=CHAT, harness_id="claude", topic_number=number, root_id=f"om_r{number}",
-                        project=projects.project_field(PID, "thread"))
-            write_job(self.state, f"om_job{number}-{number}", chat_id=CHAT, topic_id=topic, job_id=number, status="done",
+                        origin={"kind": "main", "by": "lead"}, project=projects.project_field(PID, "thread"))
+            write_job(self.state, f"om_job{number}-{number}", chat_id=CHAT, topic_id=topic, job_id=number, status=status,
                       card_message_id=f"om_card{number}", harness_id="claude",
-                      timings={"backend_started": now - 600 - number, "execution_finished": now - 300 - number})
+                      timings={"backend_started": now - 600 - number,
+                               **({"execution_finished": now - 300 - number} if status == "done" else {})})
         write_topic(self.state, topic_id="cd" * 16, chat_id=CHAT, topic_number=3, harness_id="claude", root_id="om_r3")
         write_job(self.state, "om_job3-3", chat_id=CHAT, topic_id="cd" * 16, job_id=3, status="done", card_message_id="om_card3",
                   harness_id="claude", timings={"backend_started": now - 700, "execution_finished": now - 400})
@@ -668,14 +688,15 @@ class BoardTest(Case):
                                               "stopped_since": long_ago, "pins": [], "dismissed": {}, "results": {}})
         rows, _ = pins.PinnedTopics(None, None).look(self.state, CHAT, now)
         self.assertEqual(sorted(row["topic"] for row in rows), sorted([LEAD, "cd" * 16]))
-        self.assertEqual({row["topic"]: row["record"]["job_id"] for row in rows}[LEAD], 1)  # Ended last.
+        self.assertEqual({row["topic"]: row["record"]["job_id"] for row in rows}[LEAD], 1)  # Running delegated thread rolls up to LEAD.
         os.environ[projects.ENV] = "0"
         rows, _ = pins.PinnedTopics(None, None).look(self.state, CHAT, now)
         self.assertEqual(sorted(row["topic"] for row in rows), sorted([self.T1, self.T2, "cd" * 16]))
 
     def test_the_board_record_keeps_a_cells_older_result_and_read_reaches_it(self):
         old = time.time() - 5 * DAY
-        write_topic(self.state, topic_id=self.T1, chat_id=CHAT, harness_id="claude", topic_number=1, root_id="om_r1")
+        write_topic(self.state, topic_id=self.T1, chat_id=CHAT, harness_id="claude", topic_number=1, root_id="om_r1",
+                    origin={"kind": "main", "by": "lead"}, project=projects.project_field(PID, projects.MEMBER))
         record = write_job(self.state, "om_old-1", chat_id=CHAT, topic_id=self.T1, job_id=1, status="done",
                            card_message_id="om_card1", harness_id="claude", timings={"execution_finished": old})
         path = Path(self.state) / "jobs" / "om_old-1.json"

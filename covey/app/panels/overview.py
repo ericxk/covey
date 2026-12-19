@@ -222,13 +222,15 @@ class Overview:
         found, asks = ledger.waits, ledger.asks
         jobs = sorted([record for record in read.jobs if record.get("status") in RUNNING],
                       key=lambda record: int(record.get("job_id") or 0))
+        hidden = board_read.routine_hidden_topics(state, chat, read, now, unseen_topics=self.pins.unseen)
         # The topics' earlier turns as the read has them, for the estimate (core/progress.py).
         self.history = {}
         for record in read.jobs:
             self.history.setdefault(record.get("topic_id") or "", []).append(record)
         self.now = now
         running = {record.get("key") or str(record.get("job_id")): self.running_row(state, record, asks)
-                   for record in jobs}
+                   for record in jobs
+                   if (record.get("topic_id") not in hidden) or (record.get("topic_id") in asks.stuck)}
         for key, row in self.seen.items():
             if key not in running:
                 record = read_job_record(job_path(state, key)) or {}
@@ -250,8 +252,10 @@ class Overview:
         # A topic that runs again, asks or stopped: its row there says enough.
         busy = {row["topic"] for row in (*running.values(), *waiting, *stopped)}
         view = {"waiting": waiting, "stopped": stopped, "running": list(running.values()),
-                "ended": [self.tagged(row) for row in sorted((row for row in self.ended.values() if row["topic"] not in busy),
-                                                             key=lambda row: row["at"], reverse=True)]}
+                "ended": [self.tagged(row) for row in sorted(
+                    (row for row in self.ended.values()
+                     if row["topic"] not in busy and (row["topic"] not in hidden or row.get("tone") == "stopped")),
+                    key=lambda row: row["at"], reverse=True)]}
         proposals = self.proposal_rows(state, asks)
         if proposals:
             view["proposals"] = proposals
@@ -259,7 +263,7 @@ class Overview:
         if live_projects:
             view["projects"] = live_projects
         if board:
-            view["board"] = self.board(state, chat, found, looked, asks, stopped, live_projects)
+            view["board"] = self.board(state, chat, found, looked, asks, stopped, live_projects, hidden=hidden)
         url = web_sync.page_url()
         if url:
             view["web"] = url
@@ -341,7 +345,7 @@ class Overview:
             entry.pop("_at")
         return found
 
-    def board(self, state, chat, found, looked, asks, stopped, live_projects=()):
+    def board(self, state, chat, found, looked, asks, stopped, live_projects=(), hidden=frozenset()):
         """What the card shows over the pinned board: each state's count (要你处理 as ``asks`` counts it, core/board_read.py
         Asks; 有结果 the results on it not seen yet, 在做 the rest of what runs), how many are pinned, the rows without a pin
         by state (under 等你 every 等我 whose card is not pinned; under 停住了 the results that stopped and the projects a
@@ -349,7 +353,10 @@ class Overview:
         first); ``looked``: the board's look (PinnedTopics.look of the indexes as read for it)."""
         rows, held = looked
         off = self.pins.dismissed
-        rows = [row for row in rows if row["topic"] not in off]
+        rows = [row for row in rows if row["topic"] not in off
+                and (row["topic"] not in hidden or row["group"] == "waiting"
+                     or (row.get("record") or {}).get("topic_id") in asks.stopped
+                     or (row.get("record") or {}).get("topic_id") in asks.stuck)]
         listed = {group: [self.board_row(state, row, asks) for row in rows if row["group"] == group
                           and row["topic"] not in held] for group in GROUPS}
         pinned = {row["message_id"] for row in rows if row["group"] == "waiting" and row["topic"] in held}

@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import gates
-from covey.core import agent_command, background, channel_ids, devices, failure, home, placement, timing, turn_source, web_sync
+from covey.core import agent_command, background, channel_ids, desk_state, devices, failure, home, placement, timing, turn_source, web_sync
 from covey.core.channel_ids import is_owner_direct_message_id
-from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record
+from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record, topic_job_records
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.metrics import mark, run_start, took_text
 from covey.core.model_settings import recorded_model_settings, recorded_work_mode
@@ -995,6 +995,9 @@ class Submission:
         acts = turn_source.behavior(job)
         if acts.owner_words:
             project_loop.owner_turn(ctx.state_dir, job.topic_id, chat_id, message_id)  # The owner's turn in a lead's topic.
+        if job.topic_id and (acts.owner_words or turn_source.kind(job) in (turn_source.RELAY, turn_source.REPLY)):
+            has_prior = bool(topic_job_records(ctx.state_dir, job.topic_id, readonly=True, chat_id=chat_id))
+            desk_state.reopen_topic(ctx.state_dir, job.topic_id, chat_id, promote_ephemeral=has_prior)
         try:
             plan = self.submit_topic_job(ctx, job, steer=steer and acts.steers)
         except HarnessChanged:

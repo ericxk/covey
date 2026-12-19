@@ -13,6 +13,7 @@ from covey.core.deliveries import delivery_path, read_delivery, reconcile
 from covey.cards.steer_form import closed_card, steer_form
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
+from covey.app.project import custody
 from covey.core.jobs import upsert_job_record
 from covey.core.butler import traits, worded
 from covey.core.state import read_json
@@ -149,6 +150,8 @@ class SteerForms:
             if not self.close_merge_form(ctx, chat, SimpleNamespace(job_id=raw.get("job_id")), source, why):
                 raise ValueError(why + "，这条没有作为补充发出")
             return
+        if not str(event.get("operator_id") or "") or self.runtime.access.is_owner(str(event.get("operator_id") or "")):
+            custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke")
         self.steer_queued_job(ctx, chat, queued, mid, text=text, form=source, raw=raw)
 
     def submit_steer_form(self, ctx, chat, event, raw, fields, mid):
@@ -176,6 +179,8 @@ class SteerForms:
                     self.messenger.reply(ctx, chat, "任务已结束，这条补充没有发出。", self.voice.key("steer", delivery_id), voice=self.voice)
                 return
             try:
+                if not str(event.get("operator_id") or "") or self.runtime.access.is_owner(str(event.get("operator_id") or "")):
+                    custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke")
                 saved = self.deliver_steer(ctx, job, text, delivery_id, receipt={"kind": "browse", "source": source},
                                            later=later)
             except SteerRefused as exc:

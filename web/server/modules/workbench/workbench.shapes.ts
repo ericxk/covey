@@ -11,14 +11,19 @@ import {
   AUTONOMY_OVERRIDE_MODES,
   BRANCH_TOPIC_KEY_RE,
   CHECKLIST_STATES,
+  DESK_CLOSED_BYS,
+  DESK_STATES,
   FAILURE_ACTIONS,
   FAILURE_HOWS,
   HARNESS_ACTIONS,
   IM_ASSIST_ERROR_CODES,
   IM_ASSIST_MODES,
+  LEAD_ATTENTION_KINDS,
   OWNER_SEND_PICKS_MAX,
   OWNER_SEND_STATES,
   OWNER_SEND_TEXT_MAX,
+  PROJECT_MODES,
+  TOPIC_CUSTODIES,
   type ActionStoredState,
   type ArtifactFallbackReason,
   type AutoControl,
@@ -33,18 +38,25 @@ import {
   type BriefAction,
   type ChecklistItem,
   type ChecklistState,
+  type DeskClosedBy,
+  type DeskState,
   type FailureAction,
   type HarnessAction,
   type ImAssistErrorCode,
   type ImAssistMode,
   type ImAssistResult,
+  type LeadAttentionInfo,
+  type LeadAttentionKind,
   type OwnerSendCandidate,
   type OwnerSendDraft,
   type OwnerSendRecipient,
   type OwnerSendState,
   type ProjectGap,
+  type ProjectMode,
   type ProjectNote,
   type QuestionDecisionPack,
+  type QuestionEscalationInfo,
+  type QuestionInlineContext,
   type QuestionItem,
   type QuestionKind,
   type QuestionOption,
@@ -64,6 +76,7 @@ import {
   type TopicBgCommand,
   type TopicBoundSchedule,
   type TopicBranchOrigin,
+  type TopicCustody,
   type TopicRevisit,
   type TopicRevisitCheck,
   type TopicRevisitHit,
@@ -1587,4 +1600,96 @@ export function questionItemsOf(v: unknown): QuestionItem[] {
     });
   }
   return out;
+}
+
+const ESCALATION_BYS: readonly QuestionEscalationInfo['by'][] = ['lead', 'timeout', 'owner', 'error'];
+
+/** v113：保留段落换行的定长裁剪（供 inline_context.prev_summary 使用） */
+function clipParagraphs(v: unknown, max: number): string {
+  if (typeof v !== 'string') return '';
+  const cleaned = v.replace(/\r\n?/gu, '\n').replace(/\n{3,}/gu, '\n\n').trim();
+  if (!cleaned) return '';
+  const chars = Array.from(cleaned);
+  return chars.length <= max ? cleaned : `${chars.slice(0, Math.max(1, max - 1)).join('').trimEnd()}…`;
+}
+
+/** v113：话题有效在手态白名单清洗 */
+export function deskStateOf(v: unknown): DeskState | undefined {
+  return typeof v === 'string' && (DESK_STATES as readonly string[]).includes(v) ? (v as DeskState) : undefined;
+}
+
+/** v113：结案来源白名单清洗 */
+export function deskClosedByOf(v: unknown): DeskClosedBy | undefined {
+  return typeof v === 'string' && (DESK_CLOSED_BYS as readonly string[]).includes(v) ? (v as DeskClosedBy) : undefined;
+}
+
+/** v113：话题托管态白名单清洗 */
+export function custodyOf(v: unknown): TopicCustody | undefined {
+  return typeof v === 'string' && (TOPIC_CUSTODIES as readonly string[]).includes(v) ? (v as TopicCustody) : undefined;
+}
+
+/** v113：专项负责人提醒动作白名单清洗（null 透传为 null，缺省或非法返回 undefined） */
+export function leadAttentionOf(v: unknown): LeadAttentionInfo | null | undefined {
+  if (v === null) return null;
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const at: number | undefined = finite(d.at);
+  const kind: string = str(d.kind);
+  if (at === undefined || at <= 0 || !(LEAD_ATTENTION_KINDS as readonly string[]).includes(kind)) return undefined;
+  return { at, kind: kind as LeadAttentionKind };
+}
+
+/** v113：整卡级内联问题上下文白名单清洗，非法字段丢弃、缺必填字段时返回 undefined */
+export function inlineContextOf(v: unknown): QuestionInlineContext | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const custody: TopicCustody | undefined = custodyOf(d.custody);
+  if (!custody) return undefined;
+  if (!isObj(d.jump)) return undefined;
+  const jumpRaw: Record<string, unknown> = obj(d.jump);
+  const jumpTopic: string = clipText(jumpRaw.topic_key, 128);
+  const jumpTurn: string = clipText(jumpRaw.turn_key, 160);
+  const jumpNumRaw: number | undefined = finite(jumpRaw.topic_number);
+  if (!jumpTopic || !jumpTurn || jumpNumRaw === undefined || jumpNumRaw < 0) return undefined;
+  const projectMode: ProjectMode | undefined = typeof d.project_mode === 'string'
+    && (PROJECT_MODES as readonly string[]).includes(d.project_mode)
+    ? (d.project_mode as ProjectMode) : undefined;
+  const topicTitle: string = clipText(d.topic_title, 80);
+  const topicGist: string = clipText(d.topic_gist, 200);
+  const prevSummary: string = clipParagraphs(d.prev_summary, 400);
+  const recentDecisions: string[] = Array.isArray(d.recent_decisions)
+    ? d.recent_decisions.map((item: unknown) => clipText(item, 120)).filter(Boolean).slice(0, 2)
+    : [];
+  let escalation: QuestionEscalationInfo | undefined;
+  if (isObj(d.escalation)) {
+    const ed: Record<string, unknown> = obj(d.escalation);
+    const by: QuestionEscalationInfo['by'] | undefined = ESCALATION_BYS.find((item) => item === ed.by);
+    if (by) {
+      const why: string = clipText(ed.why, 200);
+      const context: string = clipText(ed.context, 500);
+      const recommend: string = clipText(ed.recommend, 160);
+      const ifNot: string = clipText(ed.if_not, 200);
+      escalation = {
+        by,
+        ...(why ? { why } : {}),
+        ...(context ? { context } : {}),
+        ...(recommend ? { recommend } : {}),
+        ...(ifNot ? { if_not: ifNot } : {}),
+      };
+    }
+  }
+  return {
+    custody,
+    ...(projectMode ? { project_mode: projectMode } : {}),
+    topic_title: topicTitle,
+    ...(topicGist ? { topic_gist: topicGist } : {}),
+    ...(prevSummary ? { prev_summary: prevSummary } : {}),
+    ...(recentDecisions.length ? { recent_decisions: recentDecisions } : {}),
+    ...(escalation ? { escalation } : {}),
+    jump: {
+      topic_key: jumpTopic,
+      topic_number: Math.floor(jumpNumRaw),
+      turn_key: jumpTurn,
+    },
+  };
 }

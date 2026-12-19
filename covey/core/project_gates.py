@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from covey.core import ask_kinds
+from covey.core import ask_kinds, ui_samples
 
 # Not of the five kinds (core/ask_kinds.py has those): secrets, quota, external auth/login/permission gates, and live service controls.
 # Chinese words match anywhere in the text.
@@ -60,17 +60,26 @@ def words(text) -> list:
 
 
 SAMPLE = "样张"  # A question that shows the owner samples of a card (core/ui_samples.py) asks his taste: always his.
+APPROVAL_META = "审批确认"  # Structured deploy/approval/grants_approval metadata with no trigger word in text.
+SECRET_INPUT = "敏感输入"  # Question marked isSecret=true.
 
 
 def hits(questions) -> list:
-    """The gate words in ``questions``, once each, in the order they come; SAMPLE first when an option carries a sample. A
-    question with none whose kind is the owner's (core/ask_kinds.py question_kind in MUST_OWNER: it declares one of the five
-    or ``owner_asked``) hits with what it declares (``DECLARED``)."""
+    """The gate words in ``questions``, once each, in the order they come; SAMPLE first when an option carries a sample.
+    Explicitly checks ``ask_kinds.is_high_risk`` (including structured deploy/approval/grants_approval metadata) and
+    ``isSecret`` before text scanning so metadata-only high-risk cards never bypass the gate."""
     asked = questions if isinstance(questions, (list, tuple)) else ()
-    found = [SAMPLE] if any(isinstance(q, dict) and any(isinstance(o, dict) and o.get("sample") for o in q.get("options") or ())
-                            for q in asked) else []
+    found = [SAMPLE] if ui_samples.any_of(asked) else []
     for question in asked:
         said = [word for text in _strings(question) for word in words(text)]
+        if isinstance(question, dict):
+            extra = ask_kinds._extra_field_texts(question)
+            said += [word for text in extra for _, word in ask_kinds.words_in(text)]
+            if not said and ask_kinds.is_high_risk(question):
+                kind = ask_kinds.question_kind(question)
+                said.append(DECLARED.get(kind, APPROVAL_META))
+            if question.get("isSecret") is True:
+                said.append(SECRET_INPUT)
         if not said and isinstance(question, dict):
             kind = ask_kinds.question_kind(question)
             said = [DECLARED[kind]] if kind in PASS_THROUGH else []

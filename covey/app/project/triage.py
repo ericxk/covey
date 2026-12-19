@@ -40,7 +40,7 @@ from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.butler import is_butler_topic
 from covey.cards.question_cards import triage_element
 from covey.core import memory as core_memory
-from covey.core import ask_kinds, limits, memory_words, night_auto_advance, project_gates, project_memory, projects, triage, turn_source
+from covey.core import ask_kinds, desk_state, limits, memory_words, night_auto_advance, project_gates, project_memory, projects, triage, turn_source, ui_samples
 from covey.core.jobs import find_job_record, saved_job, upsert_job_record
 from covey.core.state import keyed_json_path, read_object
 from covey.core.store import directory_store, update_question
@@ -73,11 +73,18 @@ def must_owner(questions) -> bool:
 
 
 def holdable(record) -> bool:
-    """Whether ``record``'s question may be held for the lead at all: pending, blocking, every question a choice (free text is
-    the owner's), none the owner's by kind (``must_owner``) and no gate word (core/project_gates.py)."""
+    """Whether ``record``'s question may be held for the lead: pending, blocking, every question a single choice
+    with no sample, no high-risk kind or approval metadata, no secret input, no project gate hit and no unattended gate hit."""
     questions = record.get("questions")
-    return (record.get("status", "pending") == "pending" and record.get("blocking") is True
-            and project_gates.choice_only(questions) and not must_owner(questions) and not project_gates.hit(questions))
+    if (record.get("status", "pending") != "pending" or record.get("blocking") is not True
+            or not project_gates.choice_only(questions) or ui_samples.any_of(questions)):
+        return False
+    for question in questions:
+        if (question.get("multiple") or question.get("isSecret") is True
+                or ask_kinds.is_high_risk(question)
+                or night_auto_advance.unattended_gate_hits(question)):
+            return False
+    return not must_owner(questions) and not project_gates.hit(questions)
 
 
 # app/project/project_loop.py lead_free, which it sets here when it is imported (it imports this module, which may not import it
@@ -114,12 +121,17 @@ class Triage:
     def _route(self, ctx, record) -> str:
         state, path = Path(ctx.state_dir), question_path(ctx.state_dir, record["token"])
         current = read_object(path) or record
+        topic_id = str(current.get("topic_id") or "")
         if triage.of(current):
-            if triage.held(current) and not triage.expired(current, time.time()):
+            if (triage.held(current) and not triage.expired(current, time.time())
+                    and desk_state.effective_custody(state, topic_id) == desk_state.CUSTODY_DELEGATED):
                 return LEAD
-            if triage.held(current):  # Held past its time (a redelivery came late): the owner's now.
-                update_question(path, lambda row: triage.moved(row, triage.ESCALATED, why="1 分钟没人处理", at=time.time())
+            if triage.held(current):  # Held past its time or owner took over: the owner's now.
+                why = f"{triage.DEADLINE // 60} 分钟没人处理" if triage.expired(current, time.time()) else "话题已切为用户亲自跟进"
+                update_question(path, lambda row: triage.moved(row, triage.ESCALATED, why=why, at=time.time())
                                 if triage.state(row) == triage.HELD else None)
+            return OWNER
+        if desk_state.effective_custody(state, topic_id) != desk_state.CUSTODY_DELEGATED:
             return OWNER
         project = self.project_of(state, current)
         if project is None or not holdable(current) or not lead_free(state, project):
@@ -141,6 +153,9 @@ class Triage:
             if not triage.enabled():
                 return False
             state = Path(ctx.state_dir)
+            topic_id = str(record.get("topic_id") or "")
+            if desk_state.effective_custody(state, topic_id) != desk_state.CUSTODY_DELEGATED:
+                return False
             project = self.project_of(state, record)
             return bool(project is not None and holdable(record) and lead_free(state, project))
         except Exception:  # noqa: BLE001 - the owner's, as route says when it fails
@@ -213,9 +228,10 @@ def escalate(env, record, why, *, by="lead", context="", recommend="", if_not=""
         if not triage.held(row) or (by != "error" and answering(row, now)):
             return None
         # A card 夜间自动推进 may answer gets its whole wait from now, when the owner first sees it (core/night_auto_advance.py).
+        limits_by_field = {"context": 500, "recommend": 160, "if_not": 200}
         return night_auto_advance.on_show({
-            **triage.moved(row, triage.ESCALATED, why=cut(why, 120), by=by, at=now,
-                           **{k: cut(v, 120) for k, v in (("context", context), ("recommend", recommend), ("if_not", if_not)) if v}),
+            **triage.moved(row, triage.ESCALATED, why=cut(why, 200), by=by, at=now,
+                           **{k: cut(v, limits_by_field[k]) for k, v in (("context", context), ("recommend", recommend), ("if_not", if_not)) if v}),
             "display_pending": True}, now)
     moved = update_question(path, hand_on)
     if moved is None:
@@ -473,15 +489,17 @@ def sweep(env, now=None, going=None) -> None:
             elif not projects.is_managed(held := projects.read_record(state, found.get("project") or "")) or (
                     held.get("state") != projects.ACTIVE):  # A project turned into a group: no lead to hold it.
                 escalate(env, record, "专项现在没有在做", by="project")
+            elif desk_state.effective_custody(state, str(record.get("topic_id") or "")) != desk_state.CUSTODY_DELEGATED:
+                escalate(env, record, "用户在话题里亲自跟进了", by="owner")
             elif triage.expired(record, now):
-                escalate(env, record, "1 分钟没人处理", by="timeout")
+                escalate(env, record, f"{triage.DEADLINE // 60} 分钟没人处理", by="timeout")
             else:
                 handed.discard(record.get("token"))
                 if not found.get("receipt"):
                     receipt(state, projects.read_record(state, found.get("project") or ""), record, now)
         except Exception as exc:  # noqa: BLE001 - the others are looked at all the same
             env.runtime.log(f"question triage sweep failed token={str(record.get('token'))[:8]}: {type(exc).__name__}")
-    for _, record in directory_store(state / "questions").query(status="pending", where=lambda row: reshow_due(row, now)):
+    for _, record in directory_store(state / "questions").query(status="pending", where=lambda row: reshow_due(row, now), readonly=True):
         if going is not None and not going():
             return
         if record.get("token") not in handed:
@@ -517,7 +535,7 @@ def receipt(state_dir, project, record, now) -> None:
     item = project_lead.add_receipt(state_dir, project["id"], RECEIPT,
                                     f"{label} 的任务 #{record.get('job_id')} 问：{cut(str(first.get('question') or ''), 160)}"
                                     + (f"（{before}）" if before else "")
-                                    + "（交给你：能答就 project_answer，不能就 project_escalate；1 分钟没处理会转给用户）",
+                                    + f"（交给你：能答就 project_answer，不能就 project_escalate；{triage.DEADLINE // 60} 分钟没处理会转给用户）",
                                     thread=str(record.get("topic_id") or ""), at=now)
     # Its id (W2-C): ``escalate`` settles that receipt once the question is the owner's. A question handed on meanwhile
     # (the record no longer held) has it settled here.
@@ -723,12 +741,16 @@ def answer(env, app, ctx, chat, project, answers, event_id, found=()) -> dict:
     state = Path(env.state_dir)
     rows = held_questions(state, {ctx.topic_id})
     if not rows:
-        raise ValueError("这个话题现在没有交给你的问题（可能已经转给用户，或超过 1 分钟了）。")
+        raise ValueError(f"这个话题现在没有交给你的问题（可能已经转给用户，或超过 {triage.DEADLINE // 60} 分钟了）。")
     path, record = rows[-1]
     fields = answer_fields(record, answers, ground_note(found))
     now = time.time()
-    taken = update_question(path, lambda row: {**row, "display_pending": False, "triage": {**triage.of(row), "answering": now}}
-                            if triage.held(row) else None)
+    taken = update_question(
+        path,
+        lambda row: {**row, "display_pending": False, "triage": {**triage.of(row), "answering": now}}
+        if triage.held(row) and desk_state.effective_custody(state, ctx.topic_id) == desk_state.CUSTODY_DELEGATED
+        else None,
+    )
     if taken is None:
         raise ValueError("这个问题已经不在你手上了（转给了用户，或已经有回答）。")
     try:

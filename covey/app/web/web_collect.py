@@ -28,7 +28,7 @@ from covey.app.proxy import owner_send
 from covey.cards import settings_rows
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import agent_command, bg, board_read, butler_tracks, channel_ids, collab, collab_records, delivery_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, turn_source, turn_words, ui_samples, waiting, web_sync
+from covey.core import agent_command, bg, board_read, butler_tracks, channel_ids, collab, collab_records, delivery_state, desk_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, topic_seen, turn_source, turn_words, ui_samples, waiting, web_sync
 from covey.core import butler_settings, model_config_scope, owner_send as owner_send_records, scheduler_failover
 from covey.core import worker_failover as pool_rules
 from covey.core import autonomy_scope, night_auto_advance, topic_pins
@@ -482,6 +482,7 @@ class Shared:
         self.states = {}  # topic id -> its state word, from its last build (a project's 等你 reads it).
         self.unpaired = {}  # topic id -> its answer turns with no task record, as last logged (count_unpaired).
         self.unseen = set()
+        self.lead_attentions = {}  # lead topic id -> board_read.LeadAttention | None, from read_board.
         self.board = None  # topic id -> its group on the board (``board_groups``), with the board off too (its rules' defaults).
         self.recent_seen = {}  # topic id -> monotonic time marked seen via web op, guarding in-flight board reads.
         self.recent_dismissed = {}  # topic id -> monotonic time dismissed via web op, guarding in-flight board reads.
@@ -640,6 +641,17 @@ class Shared:
                 self.unseen = self.unseen - {key}
             if self.board is not None and self.board.get(key) == "result":
                 self.board = {**self.board, key: "done"}
+
+    def mark_unseen(self, topic) -> None:
+        """Immediately reflect a web ``mark_unseen`` op in shared board state so follow-up reads do not swallow it."""
+        key = str(topic)
+        if not key:
+            return
+        with self.lock:
+            self.recent_seen.pop(key, None)
+            self.unseen = self.unseen | {key}
+            if self.board is not None and self.board.get(key) == "done":
+                self.board = {**self.board, key: "result"}
 
     def mark_dismissed(self, topic, now=None) -> None:
         """Immediately reflect a web ``dismiss`` op in shared board state so follow-up touch builds do not revert it."""
@@ -1248,6 +1260,8 @@ class Collector:
         self._schedule_index_src = None
         self._bound_schedules_cache = {}  # (chat, topic, id(records), len(records)) -> bound schedules in this look.
         self.pinned = {}  # This look's 置顶 of the chat (core/topic_pins.py read): topic id -> when it was pinned.
+        self.desk = None  # This look's desk-state.json map (core/desk_state.py read_all); None until read.
+        self.seen_map = None  # This look's topic-seen.json map (core/topic_seen.py read_seen); None until read.
         self._later_ready = False  # True once look_inputs() populated self.later/self.drafts/self.bg_files for this look.
         self._worktree_prefix = None  # Cached web_switch._worktree_prefix() for the current look.
         self._mem_words_sig = None  # Cached memory_words invalidation stamp for the current look.
@@ -1362,6 +1376,8 @@ class Collector:
         looked = pins.PinnedTopics(None, None)
         looked.look(state, chat, now, read, board=pins.laid())
         unseen = unseen_keys(looked.unseen, read.cells)
+        self.desk = dict(getattr(read, "desk", None) or {})
+        self.seen_map = dict(getattr(read, "seen", None) or {})
         asked = self.asked(state, chat, now, looked)
         outside_keys = self.outside_waiting_keys(state, chat) if asked is not None else []
         outside = len(outside_keys)
@@ -1370,6 +1386,7 @@ class Collector:
         board = board_groups([*looked.behind, *looked.rows], looked.dismissed, asked)
         self.read_group_boards(state, now, unseen=unseen, board=board)
         with self.shared.lock:
+            self.shared.lead_attentions = dict(getattr(read, "lead_attentions", None) or {})
             cutoff = began - 120.0
             for key in [k for k, at in self.shared.recent_seen.items() if at < cutoff]:
                 self.shared.recent_seen.pop(key, None)
@@ -1794,14 +1811,15 @@ class Collector:
                     jobs[topic] = topic_window(state, topic, chat_id=outside)
                     elsewhere.add(topic)
             # A pinned topic stays on the page however long it has been quiet (置顶, core/topic_pins.py), and so does one the page
-            # fetched back: not only the TOPIC_DAYS ones. Daily job archiving keeps their newest TURNS_KEPT in jobs/; one whose jobs
-            # all left before it was pinned or fetched has them read where they are (topic_window), none moved back.
-            for topic in sorted({*self.pinned, *self.fetched}):
+            # fetched back or one holding an active revisit / long command: not only the TOPIC_DAYS ones.
+            active_keep = desk_state.active_revisit_topics(state) | desk_state.active_bg_topics(state)
+            for topic in sorted({*self.pinned, *self.fetched, *active_keep}):
                 if not jobs.get(topic) and (found := topic_window(state, topic, chat_id=self.chat_for(topic, chat))):
                     jobs[topic] = found
             # so does one the page fetched back from the 历史话题目录 (topic_fetch, core/web_sync.py fetched).
             self.pass_left = [topic for topic, records_ in jobs.items()
-                              if topic in skip or topic in self.pinned or topic in self.fetched or self.recent(records_, now)]
+                              if topic in skip or topic in self.pinned or topic in self.fetched or topic in active_keep
+                              or self.recent(records_, now)]
             kept = set(self.pass_left)
             last = {topic: max((epoch_seconds(record.get("updated_at")) or 0 for record in records_), default=0)
                     for topic, records_ in jobs.items()}
@@ -1932,6 +1950,8 @@ class Collector:
             self._schedule_index = index_schedules(self.schedule_records) if self.schedule_records else None
         self._bound_schedules_cache.clear()
         self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send_on else {}
+        self.desk = desk_state.read_all(state)
+        self.seen_map = topic_seen.read_seen(state)
         self._later_ready = True
         pool_stamp = file_stamp(butler_settings.path(state))  # Read again only when main-thread.json changed.
         if pool_stamp != self._pool_stamp:
@@ -2079,6 +2099,39 @@ class Collector:
         self._bound_schedules_cache[key] = bound
         return bound
 
+    def _desk_projection(self, state, chat, topic, records, *, data=None, now=None) -> tuple:
+        """计算单个话题的在手态投影 ``(desk_view, manual_unseen, custody, custody_at)``。"""
+        entries = self.desk if self.desk is not None else desk_state.read_all(state)
+        seen_map = self.seen_map if self.seen_map is not None else topic_seen.read_seen(state)
+        entry = entries.get(topic)
+        manual = desk_state.is_manual_unseen(topic, seen_map, entry)
+        if topic in self.leads or topic == butler_topic_id(chat):
+            return None, manual, None, None
+        custody_val = desk_state.effective_custody(state, topic, entries=entries, topic_data=data)
+        custody_at = entry.custody_at if (entry is not None and entry.custody_at > 0) else None
+        last_ended = max((board_read.ended_at(rec) for rec in records if not board_read.unrun(rec)), default=0.0)
+        running = any(rec.get("status") in RUNNING for rec in records)
+        board_val = (self.board or {}).get(topic, "")
+        waiting_non_idle = board_val == "waiting" or any(rec.get("status") == board_read.START for rec in records)
+        stopped_unignored = board_val == "stopped"
+        has_rev = (topic in self.later) if self._later_ready else desk_state.has_active_revisit(state, topic)
+        has_bg = (topic in self.bg_files and desk_state.has_active_bg(state, topic)) if self._later_ready else desk_state.has_active_bg(state, topic)
+        signals = desk_state.DeskSignals(
+            last_ended_at=last_ended,
+            seen_at=float(seen_map.get(topic, 0.0)),
+            pinned=topic in self.pinned,
+            unseen=manual or topic in self.unseen,
+            running=running,
+            waiting_non_idle=waiting_non_idle,
+            stopped_unignored=stopped_unignored,
+            has_revisit=has_rev,
+            has_bg=has_bg,
+        )
+        default_st = desk_state.STATE_OPEN if entry is not None else desk_state.default_desk_state(state, topic, topic_data=data)
+        now_val = float(now if now is not None else (self.now or time.time()))
+        view = desk_state.effective_desk(entry, signals, now=now_val, default_state=default_st)
+        return view, manual, custody_val, custody_at
+
     def inputs(self, state, chat, topic, records):
         """What ``topic``'s items are built from (``topic_items``), as cheaply as it can be read: its job and question
         store stamps (no record copy or JSON rev), a stat of each file of its own the build reads (history.jsonl,
@@ -2130,6 +2183,9 @@ class Collector:
                 tuple(self.states.get(t) for t in members),
             )
         bg_stamp = self.bg_files.get(topic)
+        desk_view, manual_unseen, custody_val, custody_at = self._desk_projection(state, chat, topic, records)
+        desk_sig = (desk_view.state if desk_view is not None else "", desk_view.closed_by if desk_view is not None else "",
+                    manual_unseen, custody_val or "", custody_at or 0.0)
         return (
             jobs_stamp,
             len(records),
@@ -2141,6 +2197,7 @@ class Collector:
             tuple(self.room.relayed_at(record) for record in records),
             self.board.get(topic, "") if self.board is not None else None,
             topic in self.unseen,
+            desk_sig,
             self.later.get(topic),
             (bg_stamp, int(self.now // BG_STAT_SECONDS)) if bg_stamp else None,
             tuple(
@@ -2202,11 +2259,15 @@ class Collector:
                 file_stamp(project_lead.inbox_dir(state, pid)) if pid else None,
                 tuple(self.states.get(t) for t in members),
             )
+        desk_view, manual_unseen, custody_val, custody_at = self._desk_projection(state, chat, topic, records)
+        desk_sig = (desk_view.state if desk_view is not None else "", desk_view.closed_by if desk_view is not None else "",
+                    manual_unseen, custody_val or "", custody_at or 0.0)
         return web_sync.rev([[self._record_rev("job", "key", record) for record in records],
                              [self._record_rev("q", "token", row) for row in questions],
                              files, involved, joined, lead_mark,
                              [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
+                             desk_sig,
                              self.later.get(topic),
                              (self.bg_files.get(topic), int(self.now // BG_STAT_SECONDS)) if self.bg_files.get(topic) else None,
                              self._bound_schedules(topic, records, chat) if self.schedule_records else None,
@@ -2468,17 +2529,20 @@ class Collector:
                 progress["job_id"] = job_id
             if shown_live.get("status") == "cancel_requested":
                 progress["stopping"] = True  # Asked to stop, not stopped yet; the page says 正在停… where it says 在做.
-        raw_unseen = topic in self.unseen and not butler and not project
+        data, stamp = self.kept_json(topic_file(state, topic), readonly=True)
+        desk_view, manual_unseen, custody_val, custody_at = self._desk_projection(
+            state, chat, topic, records, data=data, now=now or time.time(),
+        )
+        raw_unseen = (topic in self.unseen or manual_unseen) and not butler and not project
         tone = self.tone(records, latest, questions, raw_unseen, progress if live is not None else None, starts)
         if reads:
             tone = family_tone(tone, reads)
         word = STATE_BY_TONE.get(tone, look.word("idle"))
-        # A project's lead stands for its project's 有结果 (``unseen_keys``): one of its threads done and not seen, whatever the lead
-        # itself is doing; the project's page marks it seen. An ordinary topic's is its own result, as its tone says.
-        unseen = topic in self.unseen if project else not butler and tone == "result"
+        # A project's lead unread is driven solely by ``lead_attention`` (4 owner-facing actions) and manual ``mark_unseen``.
+        # An ordinary topic's unseen follows its result tone or explicit manual ``mark_unseen``.
+        unseen = (topic in self.unseen or manual_unseen) if project else (not butler and (tone == "result" or manual_unseen))
         self.states[topic] = word
         label, title = ("", BUTLER_TITLE) if butler else ("", LEAD_TITLE) if project else self.label_of(state, topic)
-        data, stamp = self.kept_json(topic_file(state, topic), readonly=True)
         found = None if butler else project_of(data)  # projects.topic_project's reading of the same topic.json.
         # With 专项 off a topic of a project with a lead shows as an ordinary one, and stays where it is (app/web/web_ops.py topic_move).
         held = (found is not None and not projects.enabled()
@@ -2560,6 +2624,18 @@ class Collector:
                     "number": raw_num if type(raw_num) is int and raw_num > 0 else None,
                     "title": cut(origin.get("title"), 120),
                 }
+            if not data.get("proxy") and desk_view is not None:
+                body["desk_state"] = desk_view.state
+                if desk_view.state == desk_state.STATE_CLOSED:
+                    body["desk_closed_at"] = desk_view.closed_at
+                    if desk_view.closed_by:
+                        body["desk_closed_by"] = desk_view.closed_by
+                if custody_val:
+                    body["custody"] = custody_val
+                if custody_at is not None:
+                    body["custody_at"] = custody_at
+        if manual_unseen and kind in ("topic", "lead"):
+            body["manual_unseen"] = True
         if topic in self.pinned and not (butler or project):
             body["pinned_at"] = self.pinned[topic]  # v59: 置顶 on the page's sidebar, when (core/topic_pins.py).
         try:
@@ -2604,7 +2680,8 @@ class Collector:
         body["ops"] = web_sync.topic_ops(row.role, group=bool(group_meta), left=bool(group_meta.get("chat", {}).get("left")),
                                          outside="outside" in body, retired=retired,
                                          movable=row.movable and not held and not data.get("proxy"),
-                                         autonomy=not autonomy_scope.excluded(topic, data))
+                                         autonomy=not autonomy_scope.excluded(topic, data),
+                                         custody_switch=projects.managed_place(state, topic) is not None and not held and not data.get("proxy"))
         body["caps"] = {"switch_mode": row.switch_mode, "requires_bridge_tools": row.requires_bridge_tools,
                         "supports_work_mode": row.supports_work_mode, "allow_question_aside": row.allow_question_aside,
                         "question_blocks_input": row.question_blocks_input, "can_collab": row.can_collab,
@@ -2626,9 +2703,6 @@ class Collector:
                     self.log(f"web collect topic delivery_state failed topic={topic[:12]}: {type(exc).__name__}: {exc}")
             if found_delivery:
                 body["delivery_state"] = found_delivery
-        desk_state = data.get("desk_state")
-        if desk_state in ("open", "closed", "ephemeral"):
-            body["desk_state"] = desk_state
         if not (butler or project):
             # Lightweight topic-level artifact names and commit hashes gathered from already-built turns and records
             # so sidebar and quick-switch instant search cover engineering clues beyond the 3-day delivery_state window.
@@ -4601,18 +4675,39 @@ class Collector:
             forced_this = force is True or (isinstance(force, (set, frozenset)) and str(pid) in force)
             rec_rev = self._project_rev(record)
             pstate = record.get("state")
+            group = projects.is_group(record)  # No memory, library, receipts, 进度一行 or 托管 of its own: a folder of topics.
+            desk_entries = self.desk if self.desk is not None else desk_state.read_all(state)
+            lead_att_wire = None
+            delegated_count = 0
+            owner_driven_count = 0
+            if not group:
+                att = self.shared.lead_attentions.get(lead) if lead in self.shared.lead_attentions else (
+                    board_read.lead_attention(state, record, topic_job_records(state, lead, readonly=True, chat_id=chat))
+                    if lead else None
+                )
+                lead_att_wire = {"at": att.at, "kind": att.kind} if att is not None else None
+                delegated_count = sum(
+                    1 for m in members
+                    if desk_state.effective_custody(state, m, entries=desk_entries) == desk_state.CUSTODY_DELEGATED
+                )
+                owner_driven_count = len(members) - delegated_count
+            phase1_sig = (
+                (lead_att_wire["at"], lead_att_wire["kind"]) if lead_att_wire is not None else (0.0, ""),
+                delegated_count,
+                owner_driven_count,
+            )
             member_states = tuple(self.states.get(topic) for topic in members) if (first and pstate != projects.CANCELLED) else None
             kept = self.shared.project_rows.get(pid)
             if kept is not None and not forced_this and pstate in CLOSED_PROJECT_STATES:
                 checked_at = self.shared.project_stamps_at.get(pid, 0.0)
-                head_ok = kept[0][:3] == (rec_rev, word, why)
-                tail_ok = (len(kept[0]) == 5) if member_states is None else (len(kept[0]) == 6 and kept[0][5] == member_states)
+                head_ok = kept[0][:3] == (rec_rev, word, why) and len(kept[0]) >= 6 and kept[0][5] == phase1_sig
+                tail_ok = (len(kept[0]) == 6) if member_states is None else (len(kept[0]) == 7 and kept[0][6] == member_states)
                 if head_ok and tail_ok and clock - checked_at < PROJECTS_SECONDS:
                     out.append(kept[1])
                     continue
             autonomy = self.autonomy_now(state)
             # The global 范围 its 托管 follows: a change of it builds the item again (``project_autonomy``).
-            basis = (rec_rev, word, why, project_stamp(state, str(pid)), (autonomy.scope_mode, autonomy.default_level))
+            basis = (rec_rev, word, why, project_stamp(state, str(pid)), (autonomy.scope_mode, autonomy.default_level), phase1_sig)
             if member_states is not None:  # 进度一行 reads its members: built again when one of them changes state too.
                 basis += (member_states,)
             if pstate in CLOSED_PROJECT_STATES:
@@ -4621,7 +4716,6 @@ class Collector:
             if kept is not None and kept[0] == basis and not forced_this:
                 out.append(kept[1])
                 continue
-            group = projects.is_group(record)  # No memory, library, receipts, 进度一行 or 托管 of its own: a folder of topics.
             memory, library, version = [], [], ""
             if not group:
                 try:
@@ -4657,6 +4751,11 @@ class Collector:
                 "started_at": web_pairing.moment(record.get("created_at")), "updated_at": web_pairing.moment(record.get("updated_at")),
                 **progress, **({"progress": line} if line else {}),
                 **({"note_meta": note_summary} if note_summary is not None else {}),
+                **({
+                    "lead_attention": lead_att_wire,
+                    "delegated_count": delegated_count,
+                    "owner_driven_count": owner_driven_count,
+                } if not group else {}),
                 **project_autonomy(record, autonomy)})
             with self.shared.lock:
                 self.shared.project_rows[pid] = (basis, item)
@@ -5200,6 +5299,20 @@ def owner_question(state, chat, made):
                                        **({"sample": clean_sample(o["sample"])} if isinstance(o.get("sample"), dict) else {})}
                                       for o in q.get("options") or ()]}
                          if isinstance(q, dict) else q for q in made.get("questions") or ()]
+    if isinstance(made.get("inline_context"), dict):
+        ic = dict(made["inline_context"])
+        for key in ("topic_title", "topic_gist", "prev_summary"):
+            if key in ic:
+                ic[key] = clean(ic[key])
+        if isinstance(ic.get("recent_decisions"), list):
+            ic["recent_decisions"] = [clean(line) for line in ic["recent_decisions"]]
+        if isinstance(ic.get("escalation"), dict):
+            esc = dict(ic["escalation"])
+            for key in ("why", "context", "recommend", "if_not"):
+                if key in esc:
+                    esc[key] = clean(esc[key])
+            ic["escalation"] = esc
+        made["inline_context"] = ic
     return made
 
 
@@ -5664,11 +5777,9 @@ def topic_view(tone: str, *, kind: str = "topic", board: str | None = None, by_m
 
 
 def unseen_keys(found, cells) -> set:
-    """The page's 有结果 of a board look's ``found`` (core/board_read.py unseen, topic -> record): every topic's, and a project's
-    (its lead's topic id, a value of ``cells``) only when its thread's result is done: a thread that stopped is 停住了 on its
-    own row (core/board_read.py asking), not the project's 有结果."""
-    leads = set(cells.values())
-    return {topic for topic, record in found.items() if topic not in leads or record.get("status") == "done"}
+    """The page's 有结果 of a board look's ``found`` (core/board_read.py unseen, topic -> record): trusts ``board_read``'s
+    lead_unseen and topic unseen directly (delegated child done no longer enters ``found[lead]``)."""
+    return set(found.keys())
 
 
 def board_groups(rows, dismissed, asks=None) -> dict:

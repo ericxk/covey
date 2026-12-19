@@ -19,7 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from covey.core import agent_command, butler, projects, turn_source, web_sync
+from covey.core import agent_command, butler, desk_state, projects, turn_source, web_sync
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.jobs import job_field
 from covey.core.butler import Traits
@@ -150,7 +150,9 @@ def plan(state_dir, of) -> Placement:
     role = ROLES.get(traits.name, TOPIC_ROLE)
     if role == TOPIC_ROLE and state_dir and agent_command.answer_only(state_dir, _topic_of(of)):
         role = ANSWER_ROLE
-    elif role == TOPIC_ROLE and state_dir and projects.enabled() and projects.is_member_topic(state_dir, _topic_of(of)):
+    elif (role == TOPIC_ROLE and state_dir and projects.enabled()
+          and projects.is_member_topic(state_dir, _topic_of(of))
+          and desk_state.effective_custody(state_dir, _topic_of(of)) == desk_state.CUSTODY_DELEGATED):
         role = MEMBER_ROLE
     return Placement(traits, where, role, TABLE[(where, role)])
 

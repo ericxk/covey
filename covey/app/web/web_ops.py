@@ -119,21 +119,21 @@ from pathlib import Path
 from urllib.parse import quote
 
 from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs, worker_failover
-from covey.app.project import project_clicks, project_context, project_lead, project_loop, project_members, project_tools
+from covey.app.project import custody, project_clicks, project_context, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
 from covey.app.answers import (ATTACHMENTS, WEB, AnswerBy, AnswerIncomplete, answer_fields, delegate_fields, skip_all_fields,
                                submitted_answer)
 from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
-from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
+from covey.app.panels import bg_commands, pins, quota_watch, schedules, self_upgrade
 from covey.app import artifact_policy
 from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_assist, web_memory, web_panel_slot,
                            web_plugin_images, web_plugins, web_quota, web_report_dm, web_turns)
 from covey.app.web.web_group_ops import GroupOps
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
-from covey.core import agent_command, bg, board_read, by_line, channel_ids, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import agent_command, bg, board_read, by_line, channel_ids, desk_state, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, topic_seen, triage, turn_source, web_sync
 from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, reword, split_feishu_tail, split_message_words
@@ -289,7 +289,37 @@ class Ops(GroupOps):
         if not op_id or not ids:
             return
         with self._touched_lock:
-            self._touched_projects[op_id] = ids
+            existing = list(self._touched_projects.get(op_id) or ())
+            for pid in ids:
+                if pid not in existing:
+                    existing.append(pid)
+            self._touched_projects[op_id] = existing
+
+    def _note_topics(self, op_id: str, *tids) -> None:
+        ids = [str(t) for t in tids if t]
+        if not op_id or not ids:
+            return
+        with self._touched_lock:
+            existing = list(self._touched_topics.get(op_id) or ())
+            for tid in ids:
+                if tid not in existing:
+                    existing.append(tid)
+            self._touched_topics[op_id] = existing
+
+    def _engage_member(self, state, chat: str, topic: str, op_id: str, reason: str = "owner_spoke") -> bool:
+        if not topic or is_butler_root_or_track(topic, chat):
+            return False
+        place = projects.managed_place(state, topic)
+        if place is None or place.role != projects.MEMBER:
+            return False
+        switched = custody.on_owner_engage(state, topic, chat, reason, env=self.env)
+        if switched:
+            self._note_projects(op_id, place.id)
+            rec = projects.read_record(state, place.id, readonly=True) or {}
+            lead_id = str(rec.get("lead_topic_id") or "")
+            if lead_id:
+                self._note_topics(op_id, lead_id)
+        return switched
 
     def pop_touched_projects(self, op_id: str) -> list:
         with self._touched_lock:
@@ -447,7 +477,9 @@ class Ops(GroupOps):
                        "browser_op": self.browser_op, "usage_report_dm": self.usage_report_dm,
                        "history_search": self.history_search, "group_create": self.group_create,
                        "group_upgrade": self.group_upgrade, "group_downgrade": self.group_downgrade,
-                       "group_dissolve": self.group_dissolve, "sidebar_prefs": self.sidebar_prefs}.get(kind)
+                       "group_dissolve": self.group_dissolve, "sidebar_prefs": self.sidebar_prefs,
+                       "topic_desk": self.topic_desk, "mark_unseen": self.mark_unseen,
+                       "topic_custody": self.topic_custody}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -632,6 +664,11 @@ class Ops(GroupOps):
             if stage == "paused":
                 raise ValueError(f"那一轮（#{target_job_id}）已暂停等待你的回答，这条补充未并入；请先查看问题再发送")
             target_live = target
+        # Owner typing in a delegated project member topic takes over custody and releases any HELD triage questions
+        # before checking ``asking`` / ``answer_with_words`` or queuing a turn.
+        op_id = str(row.get("op_id") or "").strip()
+        if not lead:
+            self._engage_member(state, chat, topic, op_id, "owner_spoke")
         # A topic's words while its question waits answer it (``answer_with_words``), unless explicitly queued for a
         # later turn (``delivery == "queue"``, which pauses behind the open question until it is answered). A lead's
         # words are always a turn of their own and its question waits on, as in Feishu.
@@ -642,7 +679,6 @@ class Ops(GroupOps):
         if asking and delivery != "queue" and target_live is None:
             attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
             return self.answer_with_words(state, chat, topic, row, text, attachments=attachments_block)
-        op_id = str(row.get("op_id") or "").strip()
         message = PREFIX + op_id
         owner = self.runtime.access.owner_id()
         remember_topic_message(state, topic, chat, message)
@@ -902,6 +938,8 @@ class Ops(GroupOps):
             raise ValueError("这个负责人现在没在带专项（专项功能关着，或专项已降为普通分组），没有配置可换")
         if mode == "none" or kept == ROLE_TRACK:
             raise ValueError("这个对话没有自己的配置可换")
+        if kept != ROLE_LEAD:
+            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
     def lead_app(self, state, record):
@@ -1008,6 +1046,8 @@ class Ops(GroupOps):
     # -- answer ------------------------------------------------------------------------------------------------------------
 
     def answer(self, state, chat, row, payload) -> str:
+        if "from_project_inline" in payload and not isinstance(payload.get("from_project_inline"), bool):
+            raise ValueError("from_project_inline 要是布尔")
         token, topic = str(payload.get("token") or ""), str(row.get("topic_key") or "")
         if not TOKEN.fullmatch(token):
             raise ValueError("没有问题编号")
@@ -1243,8 +1283,154 @@ class Ops(GroupOps):
             web_sync.fetch(state, topic, time.time())
         changed = topic_pins.set_pin(state, chat, topic, pinned, at=payload.get("at"))
         if pinned:
+            desk_state.reopen_topic(state, topic, chat, promote_ephemeral=True)
             return "已置顶" if changed else "已经置顶了"
         return "已取消置顶" if changed else "本来就没置顶"
+
+    # -- topic_desk / mark_unseen / topic_custody (v113) -------------------------------------------------------------------
+
+    def _effective_desk_view(self, state, chat: str, topic: str, now: float) -> desk_state.DeskView:
+        entry = desk_state.read_entry(state, topic)
+        records = topic_job_records(state, topic, chat_id=chat, readonly=True)
+        last_ended = max((board_read.ended_at(rec) for rec in records if not board_read.unrun(rec)), default=0.0)
+        running = any(rec.get("status") in board_read.RUNNING for rec in records)
+        seen_map = topic_seen.read_seen(state)
+        pinned = topic in topic_pins.read(state, chat)
+        manual = desk_state.is_manual_unseen(topic, seen_map, entry)
+        signals = desk_state.DeskSignals(
+            last_ended_at=last_ended,
+            seen_at=float(seen_map.get(topic, 0.0)),
+            pinned=pinned,
+            unseen=manual or (last_ended > 0 and float(seen_map.get(topic, 0.0)) < last_ended),
+            running=running,
+            has_revisit=desk_state.has_active_revisit(state, topic),
+            has_bg=desk_state.has_active_bg(state, topic),
+        )
+        default_st = desk_state.STATE_OPEN if entry is not None else desk_state.default_desk_state(state, topic)
+        return desk_state.effective_desk(entry, signals, now=now, default_state=default_st)
+
+    def topic_desk(self, state, chat, row, payload) -> str:
+        """调整普通话题的在手态（结案收起 / 放回在手话题，数据约定 v113）。"""
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能调整话题在手状态")
+        extra = set(payload) - {"state"}
+        if extra:
+            raise ValueError(f"topic_desk 不认识 {sorted(extra)[0]}")
+        target = payload.get("state")
+        if target not in (desk_state.STATE_OPEN, desk_state.STATE_CLOSED):
+            raise ValueError("topic_desk 的 state 只能是 open 或 closed")
+        topic = str(row.get("topic_key") or "")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        data = read_object(topic_file(state, topic))
+        if chat != self.runtime.access.owner_space() and agent_command.outside_chat(data) != chat:
+            raise ValueError("群里的话题不能调整在手状态")
+        if not data or data.get("chat_id") != chat:
+            raise ValueError("这个话题不认识，或不在你的私聊里")
+        if kept_role(state, topic, chat) in COORDINATORS or projects.is_lead_topic(state, topic, chat):
+            raise ValueError("管家和负责人的对话不用调整在手状态")
+        if bool(data.get("proxy")) or bool(data.get("retired")):
+            raise ValueError("这个话题不能调整在手状态")
+        if desk_state.effective_custody(state, topic) == desk_state.CUSTODY_DELEGATED:
+            raise ValueError("这个子话题目前由负责人托管，先点「我来接管」再调整在手状态")
+        now = time.time()
+        view = self._effective_desk_view(state, chat, topic, now)
+        force_reopen = target == desk_state.STATE_OPEN and view.state != desk_state.STATE_OPEN
+        _, changed = desk_state.set_desk(state, topic, target, now=now, force_reopen=force_reopen)
+        if target == desk_state.STATE_CLOSED:
+            return "已结案收起" if (changed or view.state != desk_state.STATE_CLOSED) else "本来就已经结案了"
+        return "已放回在手话题" if (changed or force_reopen) else "本来就在手头"
+
+    def mark_unseen(self, state, chat, row, payload) -> str:
+        """手动把话题或活跃/已结专项负责人标为未读（数据约定 v113，不改单调 topic-seen.json）。"""
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能标为未读")
+        if payload:
+            raise ValueError("mark_unseen 的 payload 必须为空")
+        topic = str(row.get("topic_key") or "")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        data = read_object(topic_file(state, topic))
+        if chat != self.runtime.access.owner_space() and agent_command.outside_chat(data) != chat:
+            raise ValueError("群里的话题不能标为未读")
+        if not data or data.get("chat_id") != chat:
+            raise ValueError("这个话题不认识，或不在你的私聊里")
+        if is_butler_root_or_track(topic, chat):
+            raise ValueError("管家的对话没有未读标记")
+        lead_rec = projects.lead_record(state, topic, chat)
+        if lead_rec:
+            if projects.state_of(lead_rec) == projects.CANCELLED or not traits_at(state, topic, chat).live:
+                raise ValueError(SEALED_LEAD)
+            is_lead = True
+        else:
+            if kept_role(state, topic, chat) == ROLE_LEAD or not traits_at(state, topic, chat).live:
+                raise ValueError(SEALED_LEAD)
+            if bool(data.get("proxy")) or bool(data.get("retired")):
+                raise ValueError("这个话题不能标为未读")
+            if desk_state.effective_custody(state, topic) == desk_state.CUSTODY_DELEGATED:
+                raise ValueError("这个子话题由负责人托管，先点「我来接管」再标未读")
+            is_lead = False
+        now = time.time()
+        seen_now = float(topic_seen.read_seen(state).get(topic, 0.0))
+        latest_job = max(
+            (int(rec.get("job_id") or 0) for rec in topic_job_records(state, topic, chat_id=chat, readonly=True)
+             if not board_read.unrun(rec)),
+            default=0,
+        )
+        desk_state.mark_unseen(state, topic, now=now, seen_now=seen_now, job_id=latest_job, reopen_if_needed=not is_lead)
+        pins.clear_result_seen(state, chat, topic)
+        return "已标为未读"
+
+    def topic_custody(self, state, chat, row, payload) -> str:
+        """在带负责人专项子话题上显式切换托管态（我来接管 / 交回负责人托管，数据约定 v113）。"""
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能切换话题托管状态")
+        if chat != self.runtime.access.owner_space():
+            raise ValueError("只有私聊里的专项子话题才能切换托管状态")
+        extra = set(payload) - {"custody", "note"}
+        if extra:
+            raise ValueError(f"topic_custody 不认识 {sorted(extra)[0]}")
+        target = payload.get("custody")
+        if target not in desk_state.CUSTODIES:
+            raise ValueError("topic_custody 的 custody 只能是 owner_driven 或 delegated")
+        raw_note = payload.get("note")
+        if raw_note is not None:
+            if target != desk_state.CUSTODY_DELEGATED:
+                raise ValueError("只有交回负责人托管时才带附言 note")
+            if not isinstance(raw_note, str):
+                raise ValueError("附言 note 要是文字")
+            if len(raw_note.strip()) > custody.HANDBACK_NOTE_MAX:
+                raise ValueError(f"交接附言太长（最多 {custody.HANDBACK_NOTE_MAX} 字）")
+        topic = str(row.get("topic_key") or "")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        data = read_object(topic_file(state, topic))
+        if not data or data.get("chat_id") != chat:
+            raise ValueError("这个话题不认识，或不在你的私聊里")
+        if bool(data.get("proxy")) or bool(data.get("retired")):
+            raise ValueError("这个话题不能切换托管状态")
+        place = projects.managed_place(state, topic)
+        if place is None:
+            container = projects.topic_container(state, topic)
+            if projects.is_group(container):
+                raise ValueError("普通分组没有负责人，无法交回负责人托管；先开启负责人再托管")
+            raise ValueError("独立话题没有负责人，不能切换托管状态")
+        if place.role != projects.MEMBER:
+            raise ValueError("负责人主话题不能切换托管状态")
+        op_id = str(row.get("op_id") or "")
+        proj_rec = projects.read_record(state, place.id, readonly=True) or {}
+        lead_id = str(proj_rec.get("lead_topic_id") or "")
+        if target == desk_state.CUSTODY_OWNER:
+            switched = custody.on_owner_engage(state, topic, chat, "owner_takeover", env=self.env)
+            self._note_projects(op_id, place.id)
+            if lead_id:
+                self._note_topics(op_id, lead_id)
+            return "已切为亲自跟进，移入在手工作台" if switched else "本来就已经是你亲自跟进了"
+        custody.handback_to_lead(state, topic, chat, note=str(raw_note or "").strip(), env=self.env)
+        self._note_projects(op_id, place.id)
+        if lead_id:
+            self._note_topics(op_id, lead_id)
+        return "已交回负责人托管并同步进展摘要"
 
     # -- topic_fetch -------------------------------------------------------------------------------------------------------
 
@@ -1697,10 +1883,13 @@ class Ops(GroupOps):
             collab_part = self.collab
             settled_collab = collab_part.stop_topic(ctx, chat, topic, by="web") if hasattr(collab_part, "stop_topic") else 0
             if project_tools.put_off(self.env, app, ctx, chat):
+                self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
                 return "排着的自动重试和到点回来看已撤掉"
             if settled_collab:
+                self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
                 return "已停止该话题的协助交回"
             raise ValueError("这个话题现在没有在做、排队或等你的任务")
+        self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         said = []
         if job is not None:
             message = PREFIX + str(row.get("op_id"))
@@ -1769,6 +1958,8 @@ class Ops(GroupOps):
         if member != topic:  # Queued on one of the butler's parallel tracks: withdrawn as a message of that track.
             topic = member
             app, _ = self.butler_line(state, chat, topic)
+        else:
+            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         message = PREFIX + str(row.get("op_id"))
         remember_topic_message(state, topic, chat, message)
         stop_ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
@@ -1814,6 +2005,8 @@ class Ops(GroupOps):
         if member != topic:  # Queued on one of the butler's parallel tracks: its card and history are that track's.
             topic = member
             app, ctx = self.butler_line(state, chat, topic)
+        else:
+            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         lock = getattr(target, "execution_lock", None)
         if lock is None:
             raise ValueError(f"任务 #{job_id} 当前状态不支持原地修改")
@@ -1920,6 +2113,8 @@ class Ops(GroupOps):
         record = next((each for each in topic_job_records(state, topic, chat_id=chat) if str(each.get("job_id")) == job_id), None)
         if record is None:
             raise ValueError(f"这个话题里没有任务 #{job_id}")
+        self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
+        desk_state.reopen_topic(state, topic, chat, promote_ephemeral=True)
         # 用备用模型接着做 (the 备用池, app/turns/worker_failover.py), as its card's button does: it runs on the backup's Harness,
         # so the one the turn ran on need not be enabled any more.
         if action == BACKUP:

@@ -395,7 +395,7 @@ class TopicMoveAndProjectRenameTest(WebCase):
             with self.subTest(env), mock.patch.dict("os.environ", {"COVEY_PROJECTS": env}):
                 ops = page_ops(self.state)
                 self.assertTrue({"topic_move", "project_rename", "project_avatar", "group_create"} <= set(ops))
-                led = {"project_autonomy", "group_upgrade", "group_downgrade"}
+                led = {"project_autonomy", "group_upgrade", "group_downgrade", "topic_custody"}
                 self.assertEqual(led & set(ops), led if env == "1" else set())
 
     def test_project_avatar_change_and_active_collision_avoidance(self):

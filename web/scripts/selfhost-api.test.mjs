@@ -5126,7 +5126,7 @@ test('统一检索接口 E2E：/api/search?v=2 支持工程字段、容错、结
   assert.deepEqual(snapTs1.search_repos, ['covey-search']);
   assert.deepEqual(snapTs1.search_commits, ['ab12cd34']);
   assert.deepEqual(snapTs1.search_artifacts, ['engine-plan.md']);
-  assert.equal(snapTs1.desk_state, undefined, '默认 open 的 desk_state 省略不发以控体积');
+  assert.equal(snapTs1.desk_state, 'open', 'v113 普通话题完整透传 desk_state=open');
   assert.equal(snapTs2.desk_state, 'closed');
   const fullSnap = await (await api('/api/snapshot', { cookie })).json();
   const fullTs1 = fullSnap.topics.find((t) => t.key === 'ts_1');
@@ -5229,4 +5229,228 @@ test('统一检索接口 E2E：/api/search?v=2 支持工程字段、容错、结
   assert.equal(hsDone.state, 'done');
   assert.equal(hsDone.data.offset, 5);
   assert.equal(hsDone.data.groups[0].kind, 'butler');
+});
+
+test('数据约定 v113：工作台在手态/托管态/手动未读在普通与 compact=1 快照均完整透传，专项透传负责人动作与计数，问题卡透传 inline_context 并清洗脏值，3 个新发件动作按形状校验', async () => {
+  const lr = await startLogin();
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const cookie = cookiePair(cookieOf(await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie }), 'covey_session'));
+  const now = Date.now() / 1000;
+  const lead = '11223344556677889900aabbccddeeff';
+  const topicClosed = 'aabbccddeeff00112233445566778899';
+  const topicDelegated = '99887766554433221100ffeeddccbbaa';
+  const pushed = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        {
+          type: 'project',
+          key: 'prj113aa',
+          rev: 'p113',
+          data: {
+            title: '一期托管专项',
+            status: '在做',
+            mode: 'project',
+            lead_topic_key: lead,
+            topic_keys: [topicClosed, topicDelegated],
+            lead_attention: { at: now - 15, kind: 'report' },
+            delegated_count: 1,
+            owner_driven_count: 1,
+            updated_at: now,
+          },
+        },
+        {
+          type: 'project',
+          key: 'grp113bb',
+          rev: 'g113',
+          data: {
+            title: '普通分组不透传负责人动作',
+            status: '在做',
+            mode: 'group',
+            lead_topic_key: '',
+            topic_keys: [],
+            lead_attention: { at: now, kind: 'report' },
+            delegated_count: 2,
+            owner_driven_count: 3,
+            updated_at: now,
+          },
+        },
+        {
+          type: 'topic',
+          key: lead,
+          rev: 'l113',
+          data: {
+            title: '负责人',
+            kind: 'lead',
+            state: '空闲',
+            number: 0,
+            project_key: 'prj113aa',
+            unseen: true,
+            manual_unseen: true,
+            updated_at: now,
+          },
+        },
+        {
+          type: 'topic',
+          key: topicClosed,
+          rev: 'tc113',
+          data: {
+            title: '已沉降静止话题',
+            kind: 'topic',
+            state: '做完',
+            tone: 'done',
+            number: 1131,
+            project_key: 'prj113aa',
+            unseen: false,
+            desk_state: 'closed',
+            desk_closed_at: now - 100,
+            desk_closed_by: 'auto',
+            custody: 'owner_driven',
+            custody_at: now - 500,
+            updated_at: now - 200,
+          },
+        },
+        {
+          type: 'topic',
+          key: topicDelegated,
+          rev: 'td113',
+          data: {
+            title: '后台托管子话题',
+            kind: 'topic',
+            state: '等你',
+            tone: 'waiting',
+            number: 1132,
+            project_key: 'prj113aa',
+            unseen: false,
+            desk_state: 'open',
+            manual_unseen: true,
+            custody: 'delegated',
+            custody_at: now - 300,
+            updated_at: now - 10,
+          },
+        },
+        {
+          type: 'question',
+          key: 'q-inline-113',
+          rev: 'qi113',
+          data: {
+            topic_key: topicDelegated,
+            turn_key: `${topicDelegated}:1`,
+            state: 'open',
+            asked_at: now - 5,
+            project_key: 'prj113aa',
+            topic_number: 1132,
+            questions: [{ id: 'q0', question: '确认上线吗？', options: [{ label: '确认' }, { label: '暂缓' }], kind: 'confirm' }],
+            inline_context: {
+              custody: 'delegated',
+              project_mode: 'project',
+              topic_title: '后台托管子话题',
+              topic_gist: '验证一期状态机与内联问题卡',
+              prev_summary: '第一段进展。\n\n第二段结论。',
+              recent_decisions: ['先发测试环境', '只保留一个入口', '超出的第三条会被截掉'],
+              escalation: { by: 'lead', why: '涉及发布上线', recommend: '确认', if_not: '今天无法合入' },
+              jump: { topic_key: topicDelegated, topic_number: 1132, turn_key: `${topicDelegated}:1` },
+            },
+          },
+        },
+        {
+          type: 'question',
+          key: 'q-inline-bad',
+          rev: 'qb113',
+          data: {
+            topic_key: topicDelegated,
+            turn_key: `${topicDelegated}:2`,
+            state: 'open',
+            asked_at: now - 4,
+            project_key: 'prj113aa',
+            questions: [{ id: 'q0', question: '脏上下文测试', options: [{ label: '是' }] }],
+            inline_context: { custody: 'invalid_mode', topic_title: '坏值' },
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+
+  for (const qs of ['', '?compact=1']) {
+    const snap = await (await api(`/api/snapshot${qs}`, { cookie })).json();
+    const closed = snap.topics.find((t) => t.key === topicClosed);
+    assert.equal(closed?.desk_state, 'closed', `compact=${qs} 保留静止话题 desk_state`);
+    assert.equal(closed?.desk_closed_by, 'auto');
+    assert.equal(Math.round(closed?.desk_closed_at || 0), Math.round(now - 100));
+    assert.equal(closed?.custody, 'owner_driven');
+    assert.equal(Math.round(closed?.custody_at || 0), Math.round(now - 500));
+
+    const delTopic = snap.topics.find((t) => t.key === topicDelegated);
+    assert.equal(delTopic?.desk_state, 'open');
+    assert.equal(delTopic?.manual_unseen, true);
+    assert.equal(delTopic?.custody, 'delegated');
+
+    const leadTopic = snap.topics.find((t) => t.key === lead);
+    assert.equal(leadTopic?.manual_unseen, true);
+    assert.equal(leadTopic?.desk_state, undefined);
+
+    const proj = snap.projects.find((p) => p.key === 'prj113aa');
+    assert.deepEqual(proj?.lead_attention, { at: now - 15, kind: 'report' });
+    assert.equal(proj?.delegated_count, 1);
+    assert.equal(proj?.owner_driven_count, 1);
+
+    const grp = snap.projects.find((p) => p.key === 'grp113bb');
+    assert.equal(grp?.lead_attention, undefined, '普通分组不透传 lead_attention');
+    assert.equal(grp?.delegated_count, undefined);
+    assert.equal(grp?.owner_driven_count, undefined);
+
+    const qGood = snap.questions.find((q) => q.token === 'q-inline-113');
+    assert.equal(qGood?.inline_context?.custody, 'delegated');
+    assert.equal(qGood?.inline_context?.project_mode, 'project');
+    assert.equal(qGood?.inline_context?.prev_summary, '第一段进展。\n\n第二段结论。');
+    assert.deepEqual(qGood?.inline_context?.recent_decisions, ['先发测试环境', '只保留一个入口']);
+    assert.deepEqual(qGood?.inline_context?.escalation, { by: 'lead', why: '涉及发布上线', recommend: '确认', if_not: '今天无法合入' });
+    assert.deepEqual(qGood?.inline_context?.jump, { topic_key: topicDelegated, topic_number: 1132, turn_key: `${topicDelegated}:1` });
+
+    const qBad = snap.questions.find((q) => q.token === 'q-inline-bad');
+    assert.equal(qBad?.inline_context, undefined, '非法 inline_context 被静默清洗丢弃');
+  }
+
+  const detail = await (await api('/api/projects/prj113aa', { cookie })).json();
+  assert.deepEqual(detail.lead_attention, { at: now - 15, kind: 'report' });
+  assert.equal(detail.delegated_count, 1);
+  assert.equal(detail.owner_driven_count, 1);
+
+  const post = (op, kind, body) => api('/api/outbox', { method: 'POST', cookie, body: { op_id: op, kind, ...body } });
+  const accepted = [
+    ['v113-td-close', 'topic_desk', { topic_key: topicClosed, payload: { state: 'closed' } }],
+    ['v113-td-open', 'topic_desk', { topic_key: topicClosed, payload: { state: 'open' } }],
+    ['v113-mu', 'mark_unseen', { topic_key: lead, payload: {} }],
+    ['v113-tc-own', 'topic_custody', { topic_key: topicDelegated, payload: { custody: 'owner_driven' } }],
+    ['v113-tc-del', 'topic_custody', { topic_key: topicClosed, payload: { custody: 'delegated', note: '  已确认边界  ' } }],
+    ['v113-gu-del', 'group_upgrade', { project_key: 'grp113bb', payload: { delegate_members: true } }],
+    ['v113-ans-inl', 'answer', { topic_key: topicDelegated, payload: { token: 'q-inline-113', answers: { q0: '确认' }, from_project_inline: true } }],
+  ];
+  for (const [op, kind, body] of accepted) {
+    const res = await post(op, kind, body);
+    assert.equal(res.status, 201, `${op}: ${await res.clone().text()}`);
+  }
+  const refused = [
+    ['v113-bad-td1', 'topic_desk', { topic_key: topicClosed, payload: { state: 'ephemeral' } }],
+    ['v113-bad-td2', 'topic_desk', { payload: { state: 'closed' } }],
+    ['v113-bad-td3', 'topic_desk', { topic_key: topicClosed, project_key: 'prj113aa', payload: { state: 'closed' } }],
+    ['v113-bad-mu1', 'mark_unseen', { topic_key: topicClosed, payload: { extra: 1 } }],
+    ['v113-bad-mu2', 'mark_unseen', { payload: {} }],
+    ['v113-bad-tc1', 'topic_custody', { topic_key: topicClosed, payload: { custody: 'owner_driven', note: '不允许带附言' } }],
+    ['v113-bad-tc2', 'topic_custody', { topic_key: topicClosed, payload: { custody: 'delegated', note: '字'.repeat(501) } }],
+    ['v113-bad-tc3', 'topic_custody', { topic_key: topicClosed, payload: { custody: 'weird' } }],
+    ['v113-bad-gu', 'group_upgrade', { project_key: 'grp113bb', payload: { delegate_members: 'yes' } }],
+    ['v113-bad-ans', 'answer', { topic_key: topicDelegated, payload: { token: 'q-inline-113', answers: { q0: '确认' }, from_project_inline: 'yes' } }],
+  ];
+  for (const [op, kind, body] of refused) {
+    const res = await post(op, kind, body);
+    assert.equal(res.status, 400, `${op}: ${JSON.stringify(body.payload)}`);
+  }
+  const inbox = await (await open('inbox?after=0&limit=200', { key: SECOND_KEY })).json();
+  assert.deepEqual(inbox.items.find((i) => i.op_id === 'v113-tc-del')?.payload, { custody: 'delegated', note: '已确认边界' });
+  assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('v113-bad')));
 });

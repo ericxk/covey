@@ -74,7 +74,7 @@ from covey.core import background
 from covey.core import home as homes
 from covey.core import revisit_checks as checks
 from covey.core import revisits as records
-from covey.core import agent_command, schedules, topic_first, topic_wake, turn_source, waiting
+from covey.core import agent_command, desk_state, schedules, topic_first, topic_wake, turn_source, waiting
 from covey.core.board_read import ended_at, launch_form, unrun
 from covey.core.checkpoint import read_checkpoint
 from covey.core import gates
@@ -329,6 +329,8 @@ def settle(log, state, record, now=None) -> None:
     records.change(state, topic, edit)
     for line in said:
         log(line)
+    if any(line.startswith("revisit set ") for line in said):
+        desk_state.reopen_topic(state, topic, chat, promote_ephemeral=True)
     if quiet:
         keep_seen(state, topic, chat, record)
 

@@ -60,13 +60,13 @@ class SwitchesTests(unittest.TestCase):
             "COVEY_BUTLER_RULES": prompts.butler_on, "COVEY_WORKSPACE_GISTS": workspace_gists.count,
             "COVEY_COLLAB": turn_source.enabled, "COVEY_DEVICES": devices.enabled,
             "COVEY_PROJECT_NUDGE": topic_promote.enabled}
-        spelled = {spelling for name in (*readers, "COVEY_PROJECT_TRIAGE") for spelling in cenv.spellings(name)}
+        spelled = {spelling for name in readers for spelling in cenv.spellings(name)}
         clean = {key: value for key, value in os.environ.items() if key not in spelled}
         with mock.patch.dict(os.environ, clean, clear=True):
             for name, read in readers.items():
                 with self.subTest(name=name):
                     self.assertTrue(read())
-            self.assertFalse(triage.enabled())
+            self.assertTrue(triage.enabled())
 
     def test_the_retired_switches_a_colleague_kept_are_prunable_and_the_deploy_paths_shown(self):
         """Seen on a colleague's manifest: old switches no code reads (or that turned a feature off for him alone) were kept by

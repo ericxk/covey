@@ -53,7 +53,7 @@ CHECKLIST = {"items": [
      "at": NOW, "job": "lead-1"},
     {"id": "c2", "criterion": "对账一致", "topic": "", "needs": ["c1"], "evidence": "对账报告", "gap": "", "state": "done",
      "at": NOW, "job": "lead-1"}], "closed": {}, "next": "c3", "at": NOW, "job": "lead-1"}
-TRIAGE = {triage.ENV: "1"}
+TRIAGE = {}
 
 
 def checklist():
@@ -1143,12 +1143,9 @@ class PackTest(Case):
         self.assertIn("自上次唤醒以来的收件箱：\n" + "\n".join(map(project_lead.receipt_line, receipts)), pack)
         for words in ("project_checklist", "目标检查表", "collab_answered"):
             self.assertNotIn(words, rules)
-        # With the triage on, project_answer names its grounds with 协作 off too (W0-2): the owner's words and the rule for them.
+        # Question triage is always on with COVEY_PROJECTS=1; project_answer always names its grounds with 协作 off too (W0-2).
         self.assertIn(project_lead.OWNER_WORDS_HEAD, triaged)
         self.assertIn("用 project_answer 代答，evidence 写专项记忆短码或 msg:<消息 id>", triaged_rules)
-        with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "0"}):
-            self.assertNotIn("evidence", project_lead.lead_rules())
-            self.assertNotIn(project_lead.OWNER_WORDS_HEAD, project_lead.state_pack(self.state, record, "lead-1", full=True, receipts=receipts))
 
     def test_on_the_pack_shows_the_checklist_the_gaps_the_ids_the_owners_words_and_the_inbox_in_groups(self):
         mock.patch.dict(os.environ, {**COLLAB, **TRIAGE}).start()
@@ -1184,14 +1181,14 @@ class PackTest(Case):
         self.assertIn("目标检查表（2 条", consult)
         self.assertIn(project_lead.GAPS_HEAD, consult)
 
-    def test_without_the_triage_the_owners_words_are_not_listed_and_the_rules_ask_no_evidence(self):
+    def test_triage_is_always_active_with_projects_and_lists_owners_words_and_evidence_rule(self):
         mock.patch.dict(os.environ, COLLAB).start()
         self.addCleanup(mock.patch.stopall)
         _, receipts = self.world()
         pack = project_lead.state_pack(self.state, self.reload(), "lead-1", full=True, receipts=receipts)
-        self.assertNotIn("用户在专项里说过的话", pack)
+        self.assertIn("用户在专项里说过的话", pack)
         self.assertIn("目标检查表（2 条", pack)
-        self.assertNotIn("evidence 写专项记忆短码或 msg:<消息 id>", project_lead.lead_rules())
+        self.assertIn("evidence 写专项记忆短码或 msg:<消息 id>", project_lead.lead_rules())
         self.assertIn("project_checklist", project_lead.lead_rules())
 
     def test_the_new_words_retire_nothing_the_owner_retired(self):
@@ -1680,22 +1677,20 @@ class ListingTest(Case):
 
     def test_off_the_leads_tools_are_as_they_were(self):
         off_first = {"COVEY_TOPIC_FIRST": "0", turn_source.SWITCH: "0"}
-        self.assertEqual([tool["name"] for tool in butler_tool_specs.lead_tools({**off_first, "COVEY_PROJECT_TRIAGE": "0"})], LEAD_NAMES)
+        self.assertEqual([tool["name"] for tool in butler_tool_specs.lead_tools(off_first)], [*LEAD_NAMES, "project_answer", "project_escalate"])
         # project_answer asks for its evidence with 协作 off too (W0-2).
-        self.assertEqual(butler_tool_specs.lead_tools({**off_first, **TRIAGE})[-2:], tuple(map(butler_tool_specs.with_evidence, butler_tool_specs.TRIAGE_TOOLS)))
+        self.assertEqual(butler_tool_specs.lead_tools(off_first)[-2:], tuple(map(butler_tool_specs.with_evidence, butler_tool_specs.TRIAGE_TOOLS)))
         self.assertNotIn("project_checklist", [tool["name"] for tool in butler_mcp.tool_list({butler.LEAD_ENV: PID, turn_source.SWITCH: "0"})])
-        self.assertNotIn("project_answer", [tool["name"] for tool in butler_tool_specs.lead_tools(off_first)])  # Triage unset is off.
 
     def test_on_the_lead_has_project_checklist_and_project_answer_asks_for_evidence(self):
         off_first = {"COVEY_TOPIC_FIRST": "0"}
-        tools = butler_tool_specs.lead_tools({**off_first, **COLLAB, **TRIAGE})
+        tools = butler_tool_specs.lead_tools({**off_first, **COLLAB})
         self.assertEqual([tool["name"] for tool in tools], [*LEAD_NAMES, "project_checklist", "project_answer", "project_escalate"])
         answer = next(tool for tool in tools if tool["name"] == "project_answer")
         self.assertEqual(answer["input_schema"]["required"], ["thread", "answers", "evidence"])
         self.assertIn("evidence", answer["input_schema"]["properties"])
         self.assertIn(butler_tool_specs.EVIDENCE_NOTE, answer["description"])
         self.assertNotIn("evidence", butler_tool_specs.TRIAGE_TOOLS[0]["input_schema"]["properties"])  # Not changed in place.
-        self.assertEqual([tool["name"] for tool in butler_tool_specs.lead_tools({**off_first, **COLLAB, "COVEY_PROJECT_TRIAGE": "0"})], [*LEAD_NAMES, "project_checklist"])
         listed = [tool["name"] for tool in butler_mcp.tool_list({butler.LEAD_ENV: PID, **COLLAB})]
         self.assertIn("project_checklist", listed)
         self.assertNotIn("project_checklist", [tool["name"] for tool in butler_tool_specs.listed({**COLLAB, projects.ENV: "1"})])

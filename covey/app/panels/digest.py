@@ -287,6 +287,7 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
     read = board_read.read(state, chat, now, keep=kept(state, chat) if laid() else ())
     looked = board_look(state, chat, now, read)  # 有结果未看, as the board has it (core/board_read.py), and 要你处理.
     unseen, off = looked.unseen, looked.dismissed
+    hidden = board_read.routine_hidden_topics(state, chat, read, now, unseen_topics=unseen)
     jobs = [record for record in read.jobs if board_read.fresh(record, now) and record.get("topic_id") not in off]
     # 等你: 等我 as every reader counts it (core/board_read.py waits): the questions, the butler's and the leads' too,
     # and the tasks waiting for 开始, each with the card it is acted on; those waiting over QUESTION_AGE one line.
@@ -343,6 +344,8 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
         topic = record.get("topic_id") or ""
         if topic and topic not in busy and record.get("status") in RUNNING and (
                 topic not in running or order(record) > order(running[topic])):
+            if topic in hidden and (asks is None or topic not in asks.stuck):
+                continue
             running[topic] = record
     running_rows = []
     for topic, record in sorted(running.items(), key=lambda item: started_at(item[1]), reverse=True):
@@ -381,10 +384,13 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
         at = ended_at(record)
         if (topic and topic not in busy and record.get("status") in TERMINAL and not unrun(record)
                 and since < at <= slot and int(record.get("job_id") or 0) > int(ended.get(topic, {}).get("job_id") or 0)):
+            if topic in hidden and look.record_tone(record) != "stopped":
+                continue
             ended[topic] = record
     # Every result the owner has not seen is listed, however long ago it ended (the board's 有结果未看: its own
     # record, the one ``unseen`` has); the others only when they ended since the digest before. 已看: not unseen.
-    unseen = {topic: record for topic, record in unseen.items() if ended_at(record) <= slot}  # As of its time.
+    unseen = {topic: record for topic, record in unseen.items()
+              if ended_at(record) <= slot and (topic not in hidden or look.record_tone(record) == "stopped")}  # As of its time.
     older = sum(ended_at(record) <= since for record in unseen.values())
     ended.update(unseen)
     if asks is not None:
@@ -716,25 +722,34 @@ class Digest:
                 "running": {row.get("topic") for row in view.get("running") or () if not row.get("stuck")},
                 "stuck": {row.get("topic") for row in view.get("running") or () if row.get("stuck")},
                 "stopped": {row.get("topic") for row in view.get("done") or () if row.get("tone") == "stopped"}}
+        from covey.core import desk_state
+        desk_entries = desk_state.read_all(ctx.state_dir)
         found = []
         for record in projects.records(ctx.state_dir, chat):
             if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
                 continue
-            topics = [topic for topic in (record.get("lead_topic_id"), *(record.get("threads") or ())) if topic]
+            # Only delegated children belong inside the project block; owner_driven children stay on the owner's flat desk list.
+            delegated = [
+                topic for topic in record.get("threads") or ()
+                if isinstance(topic, str) and topic
+                and desk_state.effective_custody(ctx.state_dir, topic, entries=desk_entries) == desk_state.CUSTODY_DELEGATED
+            ]
+            topics = [topic for topic in (record.get("lead_topic_id"), *delegated) if topic]
+            all_topics = {topic for topic in (record.get("lead_topic_id"), *(record.get("threads") or ()))
+                          if isinstance(topic, str) and topic}
             # Its own state when it is not at work (core/projects.py pause_tone): 停住了 and why for a guard's pause (继续 on
             # its block), 已停止 for the owner's stop, 收起 for one folded away.
             paused = projects.pause_tone(record)
             lead = record.get("lead_topic_id") or ""
-            topic_set = set(topics)
-            running_count = len(rows["running"] & topic_set)
+            running_count = len(rows["running"] & all_topics)
             if (record.get("state") == projects.ACTIVE and not projects.folded(record)
                     and lead and lead in rows["waiting"] and lead not in rows["running"]):
                 running_count += 1
             found.append({"id": str(record.get("id") or ""), "name": record.get("name") or "",
                           "goal": record.get("goal") or "", "topics": topics,
-                          "waiting": len(rows["waiting"] & topic_set),
-                          "stopped": len(rows["stopped"] & topic_set),
-                          "stuck": len(rows["stuck"] & topic_set),
+                          "waiting": len(rows["waiting"] & all_topics),
+                          "stopped": len(rows["stopped"] & all_topics),
+                          "stuck": len(rows["stuck"] & all_topics),
                           "running": running_count,
                           "lead": lead, "_card": projects.card_message(record),
                           **({"folded": True} if paused == "idle" else

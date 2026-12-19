@@ -19,6 +19,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from support.records import write_topic
+
 from covey.app.butler import relay_send
 from covey.app.panels import schedules as schedule_panel
 from covey.app.project import project_lead
@@ -189,6 +191,8 @@ class HotDirAndJsonCacheTest(unittest.TestCase):
         proj_rec = projects.new_record(chat_id="oc_dm", name="测试专项", goal="验证缓存", project_id=pid)
         proj_rec["threads"] = ["a" * 32]
         projects.create(self.state, proj_rec)
+        write_topic(self.state, topic_id="a" * 32, chat_id="oc_dm", origin={"kind": "main", "by": "lead"},
+                    project=projects.project_field(pid, projects.MEMBER))
 
         inbox = project_lead.inbox_dir(self.state, pid)
         inbox.mkdir(parents=True)

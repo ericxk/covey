@@ -98,7 +98,7 @@ _shutil.rmtree = _rmtree_after_the_notes
 # (support/butler.py switch_on). So is COVEY_GROUP_CONTEXT, which reads the group's chat from Feishu (tests/test_group_context.py).
 UNSET_OFF = {"COVEY_BUTLER": "0", "COVEY_GROUP_CONTEXT": "0", "COVEY_PROJECT_TIDY": "off", "COVEY_PROJECT_UPGRADE": "off",
              **{name: "0" for name in ("COVEY_PROJECTS", "COVEY_PROJECT_AUTOWAKE", "COVEY_PROJECT_ASK", "COVEY_PROJECT_MEMORY",
-                                       "COVEY_PROJECT_TRIAGE", "COVEY_TOPIC_FIRST", "COVEY_REVISIT", "COVEY_SCHEDULES",
+                                       "COVEY_TOPIC_FIRST", "COVEY_REVISIT", "COVEY_SCHEDULES",
                                        "COVEY_MEMORY", "COVEY_KNOWLEDGE",
                                        "COVEY_PINNED_OVERVIEW", "COVEY_DISPATCH_CARD",
                                        "COVEY_BUTLER_TRACKS", "COVEY_BUTLER_RULES", "COVEY_WORKSPACE_GISTS",

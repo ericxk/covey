@@ -409,6 +409,8 @@ def _has_approval_metadata(question) -> bool:
     """Whether ``question`` carries structured approval flags (deploy/approval payload or option grants_approval)."""
     if not isinstance(question, Mapping):
         return False
+    if question.get("grants_approval") is True:
+        return True
     if isinstance(question.get("deploy"), Mapping) and bool(question["deploy"]):
         return True
     if isinstance(question.get("approval"), Mapping) and bool(question["approval"]):

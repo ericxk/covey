@@ -379,10 +379,9 @@ class MultiHopRelayHardeningTest(ToolsCase):
     def test_question_answer_reads_in_lock_triage_receipt_and_survives_receipt_io_error(self):
         from covey.app.project import triage as triage_app
 
-        enter_context(self, mock.patch.dict(os.environ, {triage.ENV: "1"}))
         write_topic(self.state, topic_id=THREAD, chat_id=CHAT, harness_id="claude", topic_number=45,
                     root_id="om_root_45", workdir=str(self.root), workspace_name="project",
-                    origin={"title": "锁内重读"}, project=projects.project_field(PID, projects.MEMBER))
+                    origin={"title": "锁内重读", "by": "lead"}, project=projects.project_field(PID, projects.MEMBER))
         remember_topic_message(self.state, THREAD, CHAT, "om_root_45")
         projects.add_member(self.state, PID, THREAD)
         write_job(self.state, "k-lock", topic_id=THREAD, chat_id=CHAT, job_id=45, message_id="m-lock",
@@ -450,10 +449,9 @@ class MultiHopRelayHardeningTest(ToolsCase):
         from covey.app.project import triage as triage_app
 
         # 1. Held triage question on a member topic: real question_answer releases triage, settles receipt, submits answer.
-        enter_context(self, mock.patch.dict(os.environ, {triage.ENV: "1"}))
         write_topic(self.state, topic_id=THREAD, chat_id=CHAT, harness_id="claude", topic_number=41,
                     root_id="om_root_41", workdir=str(self.root), workspace_name="project",
-                    origin={"title": "导出旧账单"}, project=projects.project_field(PID, projects.MEMBER))
+                    origin={"title": "导出旧账单", "by": "lead"}, project=projects.project_field(PID, projects.MEMBER))
         remember_topic_message(self.state, THREAD, CHAT, "om_root_41")
         projects.add_member(self.state, PID, THREAD)
         write_job(self.state, "k-held", topic_id=THREAD, chat_id=CHAT, job_id=41, message_id="m-held",
@@ -526,7 +524,7 @@ class MultiHopRelayHardeningTest(ToolsCase):
 
         write_topic(self.state, topic_id=THREAD, chat_id=CHAT, harness_id="claude", topic_number=42,
                     root_id="om_root_42", workdir=str(self.root), workspace_name="project", binding_revision=1,
-                    workspace_locked=False, origin={"title": "待开工"},
+                    workspace_locked=False, origin={"title": "待开工", "by": "lead"},
                     project=projects.project_field(PID, projects.MEMBER))
         remember_topic_message(self.state, THREAD, CHAT, "om_root_42")
         projects.add_member(self.state, PID, THREAD)
@@ -607,7 +605,7 @@ class ButlerVisibilityAndTriageTest(Held):
         self.assertEqual(lead_res["data"]["total"], 0)
 
     def test_external_auth_and_blocked_questions_bypass_triage_immediately(self):
-        self.assertEqual(triage.DEADLINE, 60)
+        self.assertEqual(triage.DEADLINE, 120)
         for text in ("需要飞书重新授权，请扫码继续？", "OAuth token 过期需要登录", "提示权限被拒 230027，怎么继续？"):
             with self.subTest(text=text):
                 self.write(questions=[{**CHOICE[0], "question": text}])

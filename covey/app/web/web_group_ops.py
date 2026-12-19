@@ -28,9 +28,10 @@ import hashlib
 import time
 
 from covey.app import binding_switch
-from covey.app.project import lead_harness, project_clicks, project_end, project_lead, project_loop, project_members
+from covey.app.panels import bg_commands, revisits
+from covey.app.project import lead_harness, project_clicks, project_end, project_lead, project_loop, project_members, triage as triage_flow
 from covey.app.turns import auto_retry
-from covey.core import avatars, projects, sidebar_store
+from covey.core import avatars, desk_state, projects, sidebar_store
 from covey.core.jobs import topic_job_records
 from covey.core.text import cut
 from covey.core.topics import load_topic
@@ -117,9 +118,10 @@ class GroupOps:
         if projects.state_of(record) != projects.ACTIVE:
             raise ValueError(f"分组「{name}」已经解散了")
         goal, wake, lead = payload.get("goal", ""), payload.get("wake", False), payload.get("lead")
+        delegate_members = payload.get("delegate_members", False)
         if not isinstance(goal, str) or len(goal) > projects.GOAL_CHARS:
             raise ValueError(f"目标要是 {projects.GOAL_CHARS} 字以内的文字")
-        if not isinstance(wake, bool) or (lead is not None and not isinstance(lead, dict)):
+        if not isinstance(wake, bool) or not isinstance(delegate_members, bool) or (lead is not None and not isinstance(lead, dict)):
             raise ValueError("开启负责人的参数不对")
         choice = lead_harness.wanted_of(lead)
         if lead is not None and not choice:  # As the page's server checks it: a lead given names its Harness.
@@ -156,6 +158,19 @@ class GroupOps:
         op_id = str(row.get("op_id") or "")
         self._note_projects(op_id, pid)
         members = [topic for topic in turned.get("threads") or () if isinstance(topic, str)]
+        if delegate_members:
+            desk_state.set_custody_batch(
+                state, members, desk_state.CUSTODY_DELEGATED, by="group_upgrade",
+                clear_unseen=True, clear_lead_unseen=lead_id, now=now,
+            )
+            for member in members:
+                revisits.drop(state, member, "group upgraded with delegate_members", self.runtime.log)
+                bg_commands.drop_for_project(state, member, self.runtime.log)
+        else:
+            desk_state.set_custody_batch(
+                state, members, desk_state.CUSTODY_OWNER, by="group_upgrade",
+                clear_lead_unseen=lead_id, now=now,
+            )
         self.touch_topics(op_id, [lead_id, *members])  # The lead is the page's again, its topics a project's members.
         self.look_again(state, members)  # They follow the project's 托管 now.
         waits = "负责人在准备" if not ready else "负责人开始梳理" if goal or wake else "负责人已就绪，等你发第一句话"
@@ -171,6 +186,10 @@ class GroupOps:
         if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
             raise ValueError(f"专项「{name}」已经{'做完' if record.get('state') == projects.DONE else '取消'}了，不用再降")
         lead = str(record.get("lead_topic_id") or "")
+        delegated_members = [
+            topic for topic in record.get("threads") or ()
+            if isinstance(topic, str) and desk_state.effective_custody(state, topic) == desk_state.CUSTODY_DELEGATED
+        ]
         try:  # The lead's app and context while it is still one (``topic`` finds a lead by its project).
             app, ctx = self.topic(state, chat, lead)
         except ValueError:
@@ -203,6 +222,15 @@ class GroupOps:
         op_id = str(row.get("op_id") or "")
         self._note_projects(op_id, pid)
         members = [topic for topic in turned.get("threads") or () if isinstance(topic, str)]
+        if delegated_members:
+            desk_state.set_custody_batch(
+                state, delegated_members, desk_state.CUSTODY_OWNER, by="group_downgrade",
+                open_desk=True, clear_lead_unseen=lead, now=now,
+            )
+        elif lead:
+            desk_state.clear_unseen_mark(state, lead, now=now)
+        for member in members:
+            triage_flow.owner_spoke(self.env, member, chat)
         # Its topics are ordinary ones now. The lead is sealed (core/butler.py LEAD_SEALED): no item of the page's, none built.
         self.touch_topics(op_id, members)
         self.look_again(state, members)  # They follow the global 托管 now.

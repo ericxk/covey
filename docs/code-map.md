@@ -212,6 +212,7 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `app/project/custody.py` | 带负责人专项子话题的双态托管切换与交回闭环（`delegated` / `owner_driven`）：用户进子话题发话或干预时自动接管并释放分流问题卡，用户显式交回时抽取本地进展摘要并高优唤醒负责人。 |
 | `app/project/dispatch_cards.py` | 派发卡, when COVEY_DISPATCH_CARD=1 |
 | `app/project/lead_harness.py` | What Harness, model and budget a project's lead runs with, COVEY_PROJECTS=1 |
 | `app/project/lead_thread.py` | 负责人话题串: what a project's lead hands its topics, said in the thread under its 专项卡, one message for each call … |
@@ -481,6 +482,7 @@
 | `core/deliveries.py` | Supplements sent into a running task: one delivery record each |
 | `core/delivery_pipeline.py` | 交付进度: where the changes are between landing on main and being live on this machine's Bridge and web page, and … |
 | `core/delivery_state.py` | 话题的交付状态: the layer of the 结果收件箱 a topic's result is in, and where the commits of its newest delivery are now |
+| `core/desk_state.py` | 在手工作集状态、可逆未读标记与双态托管存储（`<state>/desk-state.json`）：单文件集中管理话题的在手态、3 天动态沉降判定、与单调 `topic-seen.json` … |
 | `core/device_access.py` | The device channel (设备通道): what a topic's Harness does from the home on a device of devices.json, in one place |
 | `core/device_cli.py` | `covey device`: the command every Harness runs from its shell to use a device |
 | `core/device_link.py` | DeviceProcess: a Harness process that runs on a device, dressed as the `subprocess.Popen` the backends use |
@@ -682,7 +684,7 @@
 | `core/trace_store.py` | Process records on disk: one append-only file per task, outside the job record |
 | `core/track_ledger.py` | The family ledger of 多路并行: what the butler's other tracks answered, for the butler's next turn to read |
 | `core/track_route.py` | Where a new butler message goes when the family already has live tasks: the rule layer of the message router |
-| `core/triage.py` | 问题分流的记录和开关: what a question record says about being held for a project's lead, and the switch |
+| `core/triage.py` | 问题分流的记录与状态机: what a question record says about being held for a project's lead |
 | `core/ttft.py` | Numeric first-output timing |
 | `core/turn_cli.py` | Which Covey turn a command run from inside it belongs to |
 | `core/turn_index.py` | 老对话全文索引: a SQLite file with full-text search (FTS5, its trigram tokenizer) over the words of every job … |

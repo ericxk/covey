@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 from covey.core.locks import resource_lock
-from covey.core.state import read_object, write_json
+from covey.core.state import read_for_write, read_object, write_json
 
 SEEN_FILE = "topic-seen.json"
 KEEP = 90 * 86400
@@ -45,7 +45,9 @@ def record_reads(state_dir: Path, reads: dict[str, float], *, now: float | None 
     now = time.time() if now is None else now
     path = seen_path(state_dir)
     with resource_lock("topic-seen", path):
-        saved = read_seen(state_dir)
+        raw = read_for_write(path)
+        saved = {topic: seconds for topic, value in raw.items()
+                 if isinstance(topic, str) and topic and (seconds := _seconds(value)) is not None}
         seen = dict(saved)
         moved = {}
         for topic, value in reads.items():

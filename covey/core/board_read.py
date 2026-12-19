@@ -55,7 +55,7 @@ from itertools import islice
 from pathlib import Path
 
 from covey.core.jobs import find_job_record, records_dir, select_job_records, topic_job_records, topic_turns
-from covey.core import avatars, file_cache, look, projects, turn_words, waiting
+from covey.core import avatars, desk_state, file_cache, look, projects, turn_words, waiting
 from covey.core import progress as turn_progress
 from covey.core.butler import ROLE_LEAD, traits, traits_at
 from covey.core.collab import is_channel
@@ -79,14 +79,105 @@ START = "waiting_workspace"  # A job waiting for the owner to press 开始 on it
 
 
 @dataclasses.dataclass(frozen=True)
+class LeadAttention:
+    """驱动专项未读绿点的最近一次负责人面向用户动作（``report`` / ``blocked`` / ``finish`` / ``reply``）。"""
+
+    at: float
+    kind: str
+    job_key: str = ""
+
+
+_ATT_RANK = {"reply": 0, "report": 1, "finish": 2, "blocked": 3}
+
+
+def _ts_seconds(value) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return float(epoch_seconds(value) or 0.0)
+
+
+def lead_attention(state_dir, project_record, lead_jobs=()) -> LeadAttention | None:
+    """计算带负责人专项最近一次应点亮专项未读的负责人面向用户动作；静默唤醒轮绝不触发。"""
+    if not projects.is_managed(project_record):
+        return None
+    candidates: list[tuple[float, int, str, str]] = []
+    notes = project_record.get("notes")
+    if isinstance(notes, list):
+        for note in notes:
+            if not isinstance(note, dict) or note.get("report") is not True or not str(note.get("text") or "").strip():
+                continue
+            note_at = _ts_seconds(note.get("at"))
+            if note_at <= 0:
+                continue
+            raw_kind = str(note.get("kind") or "")
+            if raw_kind == "blocked":
+                candidates.append((note_at, _ATT_RANK["blocked"], "blocked", ""))
+            elif raw_kind == "finish":
+                candidates.append((note_at, _ATT_RANK["finish"], "finish", ""))
+            elif raw_kind in ("milestone", "thread", "note", ""):
+                candidates.append((note_at, _ATT_RANK["report"], "report", ""))
+    if projects.halted(project_record):
+        halt_at = _ts_seconds(project_record.get("updated_at"))
+        if halt_at > 0:
+            candidates.append((halt_at, _ATT_RANK["blocked"], "blocked", ""))
+    jobs_list = list(lead_jobs or ())
+    if project_record.get("state") == projects.DONE:
+        state_job = str(project_record.get("state_job") or "")
+        done_at = 0.0
+        if state_job:
+            for j in jobs_list:
+                if str(j.get("key") or "") == state_job or str(j.get("job_id") or "") == state_job:
+                    done_at = ended_at(j)
+                    break
+        if done_at <= 0:
+            done_at = _ts_seconds(project_record.get("updated_at"))
+        if done_at > 0:
+            candidates.append((done_at, _ATT_RANK["finish"], "finish", state_job))
+    for job in jobs_list:
+        if not isinstance(job, Mapping) or unrun(job):
+            continue
+        job_end = ended_at(job)
+        if job_end <= 0:
+            continue
+        status = str(job.get("status") or "")
+        key = str(job.get("key") or "")
+        if status == "done" and (not projects.woken(job) or job.get(projects.OWNER_PRESENT) is True):
+            candidates.append((job_end, _ATT_RANK["reply"], "reply", key))
+        elif status in ("failed", "interrupted") and look.record_tone(job) == "stopped":
+            retry = job.get("auto_retry")
+            retry_active = isinstance(retry, Mapping) and retry.get("status") in ("pending", "submitting", "queued")
+            if not job.get("retried_by") and not retry_active:
+                candidates.append((job_end, _ATT_RANK["blocked"], "blocked", key))
+    if not candidates:
+        return None
+    best = max(candidates, key=lambda item: (item[0], item[1]))
+    return LeadAttention(at=best[0], kind=best[2], job_key=best[3])
+
+
+def lead_unseen(state_dir, project_record, lead_jobs, seen, dismissed=(), desk_entries=None) -> tuple[bool, LeadAttention | None]:
+    """专项是否未看及其驱动动作：唯一真源，同时识别 4 类负责人动作与手动 ``mark_unseen``。"""
+    lead_id = str(project_record.get("lead_topic_id") or "")
+    if not lead_id or not projects.is_managed(project_record):
+        return False, None
+    att = lead_attention(state_dir, project_record, lead_jobs)
+    entry = (desk_entries or {}).get(lead_id) if desk_entries is not None else desk_state.read_entry(state_dir, lead_id)
+    if desk_state.is_manual_unseen(lead_id, seen, entry):
+        return True, att
+    if att is not None and float(seen.get(lead_id, 0.0)) < att.at and lead_id not in dismissed:
+        return True, att
+    return False, att
+
+
+@dataclasses.dataclass(frozen=True)
 class Read:
     """One ``read`` of a chat: ``questions`` its pending questions shown (not display_pending), in the index's
     order; ``jobs`` its jobs running, written within RESULT_AGE or of a topic in ``keep``, newest first
     (core/jobs.py select_job_records), the store's own records (``readonly``: every reader only reads them); both
     without the butler's topic (Traits.listed). ``seen``
-    topic-seen.json, ``priority`` board-priority.json. ``cells``: a project's thread topic -> its lead's topic id
-    (core/projects.py cells), {} without COVEY_PROJECTS; ``groups`` takes it, so a project is one cell. ``starts``:
-    topic -> its Wait for 开始 on a launch card (``starts``), which ``groups`` puts under waiting."""
+    topic-seen.json, ``priority`` board-priority.json. ``cells``: a project's delegated member -> its lead's topic id
+    (core/projects.py cells), {} without COVEY_PROJECTS; ``groups`` takes it. ``starts``:
+    topic -> its Wait for 开始 on a launch card (``starts``), which ``groups`` puts under waiting.
+    ``desk``: desk-state.json entries; ``lead_attentions``: lead_topic_id -> LeadAttention."""
     questions: list
     jobs: list
     seen: dict
@@ -94,6 +185,8 @@ class Read:
     keep: frozenset = frozenset()
     cells: dict = dataclasses.field(default_factory=dict)
     starts: dict = dataclasses.field(default_factory=dict)
+    desk: Mapping = types.MappingProxyType({})
+    lead_attentions: Mapping = types.MappingProxyType({})
 
 
 def listed(topic_id, chat) -> bool:
@@ -176,8 +269,9 @@ def read(state, chat, now, keep=frozenset()) -> Read:
     of the thousands. Nor copied: three days of a chat's jobs, 1600 records copied each look of the web page and 手上的事,
     took 0.3 s of the interpreter lock a time, and no reader changes them (``Read``)."""
     keep = frozenset(keep)
+    desk_entries = desk_state.read_all(state)
     cells = projects.cells(state, chat)
-    # A project's cell is its lead's id (``groups``): the board record keeps results by cell, the older jobs wanted are its threads'.
+    # A project's cell is its lead's id (``groups``): the board record keeps results by cell, the older jobs wanted are its delegated members'.
     wanted = keep | frozenset(topic for topic, lead in cells.items() if lead in keep) if cells else keep
     questions = pending_questions(state, chat)
     # ``listed`` once a topic, not twice a record: it looks at the topic's topic.json (a stamp under the file cache's lock),
@@ -186,7 +280,24 @@ def read(state, chat, now, keep=frozenset()) -> Read:
     jobs = select_job_records(state, lambda record: shown(record.get("topic_id")) and (
         fresh(record, now) or record.get("topic_id") in wanted), chat_id=chat,
         narrow=lambda fields: may_be_read(fields, now, wanted, shown), readonly=True)
-    return Read(questions, jobs, read_seen(state), times(Path(state) / PRIORITY), keep, cells, starts(state, chat))
+    lead_attentions = {}
+    if projects.enabled():
+        jobs_by_topic: dict[str, list] = {}
+        for rec in jobs:
+            tid = rec.get("topic_id")
+            if isinstance(tid, str) and tid:
+                jobs_by_topic.setdefault(tid, []).append(rec)
+        for proj in projects.managed_records(state, chat, states=(projects.ACTIVE, projects.PAUSED, projects.DONE)):
+            if not projects.is_managed(proj):
+                continue
+            lead_id = str(proj.get("lead_topic_id") or "")
+            if not lead_id:
+                continue
+            lead_jobs = jobs_by_topic.get(lead_id) or topic_job_records(state, lead_id, readonly=True, chat_id=chat)
+            att = lead_attention(state, proj, lead_jobs)
+            lead_attentions[lead_id] = att
+    return Read(questions, jobs, read_seen(state), times(Path(state) / PRIORITY), keep, cells, starts(state, chat),
+                types.MappingProxyType(desk_entries), types.MappingProxyType(lead_attentions))
 
 
 def asks(record) -> bool:
@@ -409,17 +520,30 @@ def ended_at(record):
 
 
 def mark_seen(state, chat, topic, now) -> bool:
-    """记为看过: ``topic``'s results in ``chat`` read as seen at ``now`` (or its last end, if later), as a read receipt
-    would (core/topic_seen.py); False when they were seen already. The 看板's button and the web page's. A project's lead
-    stands for its project's cell (``seen_at``): its threads' results that ended by ``now`` are seen with it, so its read
-    moves to ``now`` whenever it is before, not only when the lead's own turns ended after it."""
-    ended = max((ended_at(record) for record in topic_job_records(state, topic, readonly=True, chat_id=chat)
+    """记为看过: ``topic``'s results in ``chat`` read as seen at ``now`` (or its last end / lead attention / manual unseen
+    mark, if later), as a read receipt would (core/topic_seen.py); False when already seen and no manual unseen mark stood.
+    Never writes any child topic id into topic-seen.json."""
+    topic_jobs = topic_job_records(state, topic, readonly=True, chat_id=chat)
+    ended = max((ended_at(record) for record in topic_jobs
                  if record.get("status") not in RUNNING and not unrun(record)), default=0.0)
     read = read_seen(state)
+    entry = desk_state.read_entry(state, topic)
+    mark_at = entry.unseen_mark.at if entry is not None and entry.unseen_mark is not None else 0.0
     lead = traits_at(state, topic, chat).role == ROLE_LEAD
-    if topic in read and read[topic] >= (now if lead else ended):
+    att_at = 0.0
+    if lead:
+        proj = projects.lead_record(state, topic, chat, readonly=True)
+        if proj:
+            att = lead_attention(state, proj, topic_jobs)
+            att_at = att.at if att is not None else 0.0
+    floor = max(now, att_at) if lead else ended
+    already = topic in read and read[topic] >= floor and (mark_at <= 0 or read[topic] >= mark_at)
+    if already and mark_at <= 0:
         return False
-    return bool(record_reads(state, {topic: max(now, ended)}))
+    target = max(now, ended, att_at, (mark_at + 0.001) if mark_at > 0 else 0.0)
+    moved = bool(record_reads(state, {topic: target}))
+    cleared = desk_state.clear_unseen_mark(state, topic, now=now) if mark_at > 0 else False
+    return moved or cleared
 
 
 def unrun(record):
@@ -581,23 +705,14 @@ def order(record):
     return (record.get("status") not in (None, "queued"), int(record.get("job_id") or 0)) if record else (False, -1)
 
 
-def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None) -> Groups:
+def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None,
+           desk=None, lead_attentions=None) -> Groups:
     """The board's three groups of ``questions`` and ``jobs`` (a ``read``'s), a topic in the first it is in.
 
-    ``starts`` (a ``read``'s: topic -> its Wait for 开始, ``starts``): a topic with no question waiting that waits
-    for 开始 on its launch card waits too (``starting``), as a question would: within QUESTION_AGE, its launch card
-    the card the owner acts on. Without them (a caller that has none) no topic waits for 开始 on the board.
-
-    ``cells`` (a ``read``'s: a project's thread topic -> its lead's topic id, core/projects.py): the threads of one project
-    are one topic here, the lead's, so the board has a cell for the project and not one for each thread. In a cell the
-    newest question waits, the running job the board shows is the one running before one queued and then the latest
-    (``order``; job ids are the Bridge's one count, so they order jobs of different topics too), and the result is the
-    one of the cell's threads' latest jobs (as each would be a topic's) that the owner has not seen, a done one before
-    one that stopped (停住了 is counted thread by thread, ``asking``), the one that ended last of them, else the one that
-    ended last: an older result not seen is not lost behind a newer one seen, but only one is pinned. A project's cell
-    that waits or runs keeps its result not seen in ``behind``: a project's threads run one after another all day, and
-    one that is done must not be hidden behind the next one at work or the lead's question. With ``cells`` empty or none
-    of a topic's, a topic is its own cell and every rule is as it was before cells."""
+    ``cells`` maps delegated member topics to their project's lead topic id so delegated waiting/starting/running roll up
+    into the project's cell, while delegated members' ``done``/``cancelled`` turns never leak into ``results[lead]`` or
+    ``behind[lead]``. A project's unread state is driven solely by ``lead_attentions`` (the 4 owner-facing lead actions)
+    and ``desk`` manual unseen marks."""
     cell = (lambda topic: cells.get(topic, topic)) if cells else (lambda topic: topic)
     waiting, running, results = {}, {}, {}
     for record in questions:
@@ -621,30 +736,62 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None) -
         if (topic and topic not in waiting and topic not in starting and record.get("status") in RUNNING
                 and record.get("card_message_id") and order(record) > order(running.get(topic, {}))):
             running[topic] = record
+    desk_map = desk or {}
+    att_map = lead_attentions if lead_attentions is not None else None
+    lead_set = set((cells or {}).values()) | (set(att_map.keys()) if att_map is not None else set())
     members = {}
     for member, record in latest.items():
-        members.setdefault(cell(member), []).append(record)
+        topic = cell(member)
+        # Delegated children never feed results/behind of their project's lead cell.
+        if member != topic:
+            continue
+        members.setdefault(topic, []).append(record)
     behind = {}
     for topic, records in members.items():
-        busy = topic in waiting or topic in starting or topic in running
-        project = any(record.get("topic_id") != topic for record in records)
-        if busy and not project:
+        if att_map is not None and topic in att_map:
             continue
+        busy = topic in waiting or topic in starting or topic in running
+        if busy:
+            continue
+        manual = desk_state.is_manual_unseen(topic, seen, desk_map.get(topic))
         found = []
         for record in records:
-            result = board_result(topic, record, seen, now, since=rules.since, relayed=rules.relayed,
-                                  read_top=rules.read_top, keep_since=rules.keep_since, results=rules.results,
-                                  stopped_since=rules.stopped_since, inline=rules.inline)
+            if topic in lead_set and projects.woken(record) and record.get(projects.OWNER_PRESENT) is not True:
+                continue
+            if manual and record.get("status") in BOARD_RESULTS:
+                result = (ended_at(record), None)
+            else:
+                result = board_result(topic, record, seen, now, since=rules.since, relayed=rules.relayed,
+                                      read_top=rules.read_top, keep_since=rules.keep_since, results=rules.results,
+                                      stopped_since=rules.stopped_since, inline=rules.inline)
             if result is not None:
                 found.append((record, *result))
         if not found:
             continue
         best = max(found, key=lambda item: (item[2] is None, item[0].get("status") == "done", item[1],
                                             int(item[0].get("job_id") or 0)))
-        if not busy:
-            results[topic] = best
-        elif best[2] is None:
-            behind[topic] = best
+        results[topic] = best
+    if att_map is not None:
+        for lead_id, att in att_map.items():
+            manual = desk_state.is_manual_unseen(lead_id, seen, desk_map.get(lead_id))
+            att_unseen = att is not None and float(seen.get(lead_id, 0.0)) < att.at
+            if not (manual or att_unseen):
+                continue
+            lead_records = members.get(lead_id) or []
+            rep = next((r for r in lead_records if att is not None and att.job_key and str(r.get("key") or "") == att.job_key), None)
+            if rep is None:
+                rep = lead_records[-1] if lead_records else {
+                    "topic_id": lead_id,
+                    "status": "failed" if (att is not None and att.kind == "blocked") else "done",
+                    "job_id": 0,
+                    "card_message_id": "",
+                }
+            at_val = att.at if att is not None else float(now)
+            item = (rep, at_val, None)
+            if lead_id in waiting or lead_id in starting or lead_id in running:
+                behind[lead_id] = item
+            else:
+                results[lead_id] = item
     return Groups(waiting, running, results, starting, behind)
 
 
@@ -655,6 +802,52 @@ def unseen(found: Groups, off=()) -> dict:
     record is its thread's."""
     return {topic: record for topic, (record, _, first) in (*found.results.items(), *found.behind.items())
             if first is None and topic not in off}
+
+
+def routine_hidden_topics(state, chat, read_data: Read, now: float, unseen_topics=()) -> frozenset[str]:
+    """飞书看板、手上的事和早晚汇总顶层常规区应隐藏的话题集合：含 ``delegated`` 后台子话题及无异常的 ``ephemeral`` / ``closed`` 话题。"""
+    hidden: set[str] = set(read_data.cells.keys())
+    if not state:
+        return frozenset(hidden)
+    from covey.core import topic_pins
+    pinned = set(topic_pins.read(state, chat)) if chat else set()
+    active_revisits = desk_state.active_revisit_topics(state)
+    active_bgs = desk_state.active_bg_topics(state)
+    unseen_set = set(unseen_topics or ())
+    latest_ended: dict[str, float] = {}
+    running_set: set[str] = set()
+    for rec in read_data.jobs:
+        tid = rec.get("topic_id")
+        if not isinstance(tid, str) or not tid or tid in hidden:
+            continue
+        if rec.get("status") in RUNNING:
+            running_set.add(tid)
+        elif not unrun(rec):
+            end = ended_at(rec)
+            if end > latest_ended.get(tid, 0.0):
+                latest_ended[tid] = end
+    candidates = set(latest_ended) | running_set | set(read_data.desk.keys())
+    for tid in candidates:
+        if tid in hidden or traits_at(state, tid, chat).role == ROLE_LEAD:
+            continue
+        entry = read_data.desk.get(tid)
+        default_st = desk_state.STATE_OPEN if entry is not None else desk_state.default_desk_state(state, tid)
+        if entry is None and default_st == desk_state.STATE_OPEN and latest_ended.get(tid, 0.0) <= 0:
+            continue
+        manual = desk_state.is_manual_unseen(tid, read_data.seen, entry)
+        signals = desk_state.DeskSignals(
+            last_ended_at=latest_ended.get(tid, 0.0),
+            seen_at=float(read_data.seen.get(tid, 0.0)),
+            pinned=tid in pinned,
+            unseen=manual or tid in unseen_set,
+            running=tid in running_set,
+            has_revisit=tid in active_revisits,
+            has_bg=tid in active_bgs,
+        )
+        view = desk_state.effective_desk(entry, signals, now=now, default_state=default_st)
+        if view.state in (desk_state.STATE_EPHEMERAL, desk_state.STATE_CLOSED):
+            hidden.add(tid)
+    return frozenset(hidden)
 
 
 ACT = look.ACT_KEYS  # 要你处理: 等你, 停住了, 可能卡住 (core/look.py), the states every card counts as asking for the owner.

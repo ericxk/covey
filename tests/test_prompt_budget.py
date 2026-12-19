@@ -28,7 +28,7 @@ from covey.core.reply_check import ReplyShape, format_reminder
 # The butler's and a lead's MCP servers as a fully set up machine lists them (tests/test_agy.py measures the same).
 BUTLER_ENV = {"COVEY_BUTLER_RULES": "1", "COVEY_PROJECTS": "1", "COVEY_KNOWLEDGE": "1", "COVEY_HISTORY_CMD": "/absolute/history",
               "COVEY_PROJECT_TIDY": "suggest", "COVEY_SCHEDULES": "1", "COVEY_TOPIC_FIRST": "1"}
-LEAD_ENV = {"COVEY_PROJECT_LEAD": "p1", "COVEY_PROJECT_TRIAGE": "1", "COVEY_COLLAB": "1", "COVEY_PROJECT_AUTOWAKE": "1"}
+LEAD_ENV = {"COVEY_PROJECT_LEAD": "p1", "COVEY_COLLAB": "1", "COVEY_PROJECT_AUTOWAKE": "1"}
 
 CEILINGS = {
     # Rules every turn of the role carries.
@@ -36,7 +36,8 @@ CEILINGS = {
     "constraints.butler": 2400,
     "constraints.lead": 2300,
     "rules.butler": 9000,
-    "rules.lead": 9400,
+    # 9400 until COVEY_PROJECT_TRIAGE was retired (TRIAGE_RULES always included) and dual-mode custody rule added.
+    "rules.lead": 10400,
     # 6700 and 4600 until a topic's turn wrote its checkpoint with covey checkpoint: the JSON of each field went to the
     # command's help and its checks (core/checkpoint_cli.py, core/checkpoint_write.py). ``slim`` is now what a 轻量档 turn
     # carries (话题优先 on, no steps or image rule); it measured a mix no turn had (话题优先 off).
@@ -57,7 +58,8 @@ CEILINGS = {
     # contract, the memory's guide and the home block's command lines): parts that grow one by one add up here.
     "role.topic": 10900,  # 11900 until covey checkpoint, as checkpoint.topic.
     "role.butler": 12900,
-    "role.lead": 12500,
+    # 12500 until COVEY_PROJECT_TRIAGE was retired and dual-mode custody rule added (matches rules.lead).
+    "role.lead": 13400,
     # What a project member topic's rules add (app/prompts.py member_rules, a project name of 12 characters): it reports to
     # the lead, and asks the owner nothing in its words without a question card. 660 until a study, diagnosis or assessment
     # was told to hand its route choices (二档) and open items to the lead rather than ask them on a card: one line.

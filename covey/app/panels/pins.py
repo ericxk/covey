@@ -91,7 +91,7 @@ from covey.core import board_read, file_cache, placement, projects
 from covey.core.board_read import seconds, started_at, top_read
 from covey.core.locks import resource_lock
 from covey.core.butler import traits
-from covey.core.state import read_object, write_json
+from covey.core.state import Unreadable, read_for_write, read_object, write_json
 from covey.core.message_ref import is_feishu_message_id
 
 RECORD = "pinned-topics.json"
@@ -203,7 +203,7 @@ def rows_of(found, priority):
     rows += [entry(topic, "waiting", wait.card, wait.since, wait.record) for topic, wait in found.starting.items()]
     rows += [entry(topic, "running", record["card_message_id"], started_at(record), record)
              for topic, record in found.running.items()]
-    rows += [{**entry(topic, "result", record["card_message_id"], at, record), "seen": first}
+    rows += [{**entry(topic, "result", record.get("card_message_id") or "", at, record), "seen": first}
              for topic, (record, at, first) in found.results.items()]
     return ranked(rows, priority)
 
@@ -336,6 +336,28 @@ def last_click(dismissed, now):
     return {topic: at for topic, at in clicks.items() if at == last}
 
 
+def clear_result_seen(state, chat, topic) -> bool:
+    """清除 ``pinned-topics.json`` 里指定话题缓存的 ``results[topic].seen``，避免手动 ``mark_unseen`` 被旧缓存吞掉。"""
+    path = record_path(state, chat)
+    if not path.exists():
+        return False
+    with resource_lock("pinned-topics", str(path)):
+        try:
+            record = read_for_write(path)
+        except Unreadable:
+            return False
+        if record.get("chat_id") != chat:
+            return False
+        results = record.get("results")
+        if not isinstance(results, dict) or not isinstance(results.get(topic), dict):
+            return False
+        if results[topic].get("seen") is None:
+            return False
+        updated = {**results, topic: {**results[topic], "seen": None}}
+        write_json(path, {**record, "results": updated})
+        return True
+
+
 def undismiss(state, chat, taken):
     """Put back what one 不管了 took off: each topic of ``taken`` ({topic: the ``at`` it was taken off at}) whose entry
     is still that one (``at`` the same). One taken off again since (another ``at``), or already back (its question
@@ -419,11 +441,12 @@ class PinnedTopics:
             questions, self.priority = read.questions, read.priority
             rules = board_read.Rules(self.since, self.keep_since, self.stopped_since, table, top_read(read.seen, chat),
                                      functools.partial(butler_relay.relayed, state), functools.partial(butler_relay.inline_at, state))
-            found = board_read.groups(questions, read.jobs, read.seen, now, rules, read.cells, read.starts)
+            found = board_read.groups(questions, read.jobs, read.seen, now, rules, read.cells, read.starts,
+                                      desk=read.desk, lead_attentions=read.lead_attentions)
             # 要你处理's groups (``asks``): topic by topic, and a stop counts however long before the board it ended (``since``,
             # ``stopped_since`` are what the board pins, not what asks for the owner); seen or not as the board has it.
             self.topics = board_read.groups(questions, read.jobs, read.seen, now, dataclasses.replace(
-                rules, since=0.0, stopped_since=None), None, read.starts)
+                rules, since=0.0, stopped_since=None), None, read.starts, desk=read.desk)
             self.cells = read.cells
             self.rows = [aimed(state, chat, row) for row in rows_of(found, self.priority)]
             self.behind = [{**entry(topic, "result", record["card_message_id"], at, record), "seen": first}

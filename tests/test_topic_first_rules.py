@@ -295,18 +295,15 @@ class LeadRulesTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {projects.AUTOWAKE_ENV: "1"}):
             self.assertIn(project_lead.WOKEN, project_lead.lead_rules())
         self.assertIn(project_lead.LEAD_REMEMBER, project_lead.lead_rules(noted=True))
-        with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1"}):
-            rules = project_lead.lead_rules()
-            if project_lead.triage.enabled():
-                self.assertIn(project_lead.TRIAGE_RULES[0], rules)
-                self.assertNotIn(project_lead.NOT_YET, rules)
+        rules = project_lead.lead_rules()
+        self.assertIn(project_lead.TRIAGE_RULES[0], rules)
 
     def test_the_tools_the_rules_name_are_on_the_leads_list(self):
         known = set(butler_tool_specs.ALL_NAMES) | set(butler_tool_specs.BUTLER_PROJECT_NAMES) | set(butler_tool_specs.PROJECT_NAMES)
-        for collab, triage in itertools.product(("0", "1"), ("0", "1")):
-            environ = {**ON, projects.ENV: "1", "COVEY_COLLAB": collab, "COVEY_PROJECT_TRIAGE": triage,
+        for collab in ("0", "1"):
+            environ = {**ON, projects.ENV: "1", "COVEY_COLLAB": collab,
                        butler_tool_specs.LEAD_ENV: "p1"}
-            with self.subTest(collab=collab, triage=triage), mock.patch.dict(os.environ, environ):
+            with self.subTest(collab=collab), mock.patch.dict(os.environ, environ):
                 tools = butler_tool_specs.lead_tools(environ)
                 self.assertEqual(names(tools)[-1], "project_downgrade")
                 text = "\n".join((project_lead.lead_rules(), *(tool["description"] for tool in tools)))

@@ -419,6 +419,7 @@ class MirrorTest(MirrorCase):
         member = "e" * 64
         write_json(topic_file(self.ctx.state_dir, member), {
             "topic_id": member, "chat_id": CHAT, "topic_number": 538, "harness_id": "claude",
+            "origin": {"kind": "main", "by": "lead"},
             "project": {"id": "1a5e5c7675eb", "role": projects.MEMBER}})
         # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
         projects.create(self.ctx.state_dir, projects.new_record(chat_id=CHAT, name="专项", project_id="1a5e5c7675eb"))
@@ -568,6 +569,7 @@ class MemberCopyTest(MirrorCase):
         self.member = "e" * 64
         write_json(topic_file(self.ctx.state_dir, self.member), {
             "topic_id": self.member, "chat_id": CHAT, "topic_number": 538, "harness_id": "claude",
+            "origin": {"kind": "main", "by": "lead"},
             "project": {"id": "1a5e5c7675eb", "role": projects.MEMBER}})
         # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
         projects.create(self.ctx.state_dir, projects.new_record(chat_id=CHAT, name="专项", project_id="1a5e5c7675eb"))
@@ -1042,6 +1044,7 @@ class ButlerTopCopyNoRepeatTest(MirrorCase):
         member = "d" * 64
         write_json(topic_file(self.ctx.state_dir, member), {
             "topic_id": member, "chat_id": CHAT, "topic_number": 539, "harness_id": "claude",
+            "origin": {"kind": "main", "by": "lead"},
             "project": {"id": "1a5e5c7675eb", "role": projects.MEMBER}})
         # Its record: a topic is a member only of a project with a lead (core/projects.py is_managed).
         projects.create(self.ctx.state_dir, projects.new_record(chat_id=CHAT, name="专项", project_id="1a5e5c7675eb"))

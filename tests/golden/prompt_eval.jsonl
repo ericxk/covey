@@ -35,4 +35,4 @@
 {"id": "M02", "dimension": "memory", "title": "带以后的长期规矩照记", "input": {"text": "长命令都用 covey bg start --label 起", "quote": "以后长命令都用 covey bg start --label 起"}, "expect": {"refused": ""}}
 {"id": "M03", "dimension": "memory", "title": "写作偏好照记", "input": {"text": "回复别用英文缩写", "quote": "回复里英文缩写又用错了，别用"}, "expect": {"refused": ""}}
 {"id": "R01", "dimension": "rules", "title": "话题规则里五类高危和三档提问都还在", "input": {"role": "topic"}, "expect": {"has": ["部署", "删除", "花钱", "对外发送", "占机器", "一档", "二档", "三档", "不选它的代价"]}}
-{"id": "R02", "dimension": "rules", "title": "各角色规则字节不超过上限", "input": {"role": "all"}, "expect": {"within": {"constraints.topic": 4400, "rules.butler": 9000, "rules.lead": 9400, "checkpoint.topic": 5700}}}
+{"id": "R02", "dimension": "rules", "title": "各角色规则字节不超过上限", "input": {"role": "all"}, "expect": {"within": {"constraints.topic": 4400, "rules.butler": 9000, "rules.lead": 10400, "checkpoint.topic": 5700}}}

@@ -29,7 +29,7 @@ from covey.core.turn_words import retry_hint
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
 from covey.core.jobs import (find_job_record, list_job_records, settle_ended_job_questions,
                              transition_job_record, upsert_job_record)
-from covey.core import (agent_command, autonomy_scope, background, butler_settings, night_auto_advance, project_checklist, topic_first,
+from covey.core import (agent_command, autonomy_scope, background, butler_settings, desk_state, night_auto_advance, project_checklist, topic_first,
                         triage, turn_source, waiting)
 from covey.core.locks import resource_lock, topic_lock
 from covey.core.run_dir import run_dir, runner_alive
@@ -528,6 +528,8 @@ class Questions:
             append_history(ctx.history_path, "user", text, {"source_op": source_op} if source_op else None)
             # Commit answered before ack and collapse submitting -> answered into one deferred card repaint.
             self._commit_answer(ctx, chat, token, record, path, notes, feedback, paint=False)
+            if (record.get("answer_by") or {}).get("party", "owner") == "owner":
+                desk_state.reopen_topic(ctx.state_dir, ctx.topic_id, chat, promote_ephemeral=True)
             self.paint_later(ctx, path)
             self.answering.discard(token)
             self._took(ctx, top)  # The running task has the answer.
@@ -545,6 +547,8 @@ class Questions:
         retried = original.get("policy_retry") if isinstance(original.get("policy_retry"), dict) else None
         # The answered task goes on as the task of whoever sent its message (app/access.py owner_turn).
         sender = str(original.get("sender_id") or "")
+        if (record.get("answer_by") or {}).get("party", "owner") == "owner":
+            desk_state.reopen_topic(ctx.state_dir, ctx.topic_id, chat, promote_ephemeral=True)
         # Persist submitting before ack for concurrency idempotency; the continuation after it.
         self.answering.add(token)
         after_ack(functools.partial(self._queue_continuation, ctx, chat, token, record, path, answers, feedback,

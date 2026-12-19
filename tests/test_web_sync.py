@@ -318,7 +318,7 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 112)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 113)
         self.assertIn("sidebar_prefs", web_sync.KINDS)
         self.assertEqual(web_sync.SIDEBAR_FROM, 112)
         self.assertIn("quota_account", web_sync.KINDS)
@@ -4156,8 +4156,9 @@ class LeadTest(WebCase):
         self.sync.push_once(T0)
         by = {(item["type"], item["key"]): item["data"] for item in self.web.items()}
         topic = by[("topic", LEAD)]
+        # lead-1 is an unread owner-facing lead reply -> lead_attention marks lead unseen until owner reads it.
         self.assertEqual((topic["kind"], topic["title"], topic["project_key"], topic["number"], topic["unseen"], topic["round"]),
-                         ("lead", "负责人", PID, 0, False, 2))
+                         ("lead", "负责人", PID, 0, True, 2))
         turns = sorted((item["data"] for item in self.web.items("turn") if item["data"]["topic_key"] == LEAD), key=lambda turn: turn["seq"])
         self.assertEqual([(turn["role"], turn["body"]) for turn in turns if turn["role"] != "event"],
                          [("owner", "把页面改版做了"), ("agent", "好，我先拆一下")])

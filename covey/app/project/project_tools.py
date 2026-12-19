@@ -68,12 +68,12 @@ import time
 from pathlib import Path
 
 from covey.app.butler import butler_asks, butler_topics
-from covey.app.project import lead_thread, project_approvals, project_end, project_lead, project_peers, triage as triage_flow
+from covey.app.project import custody, lead_thread, project_approvals, project_end, project_lead, project_peers, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
 from covey.core import (ask_kinds, butler, decision_pack, memory, memory_gate, memstore, project_actions, project_memory,
                         projects, question_gate, quota_hold, reply_check, triage, ui_samples)
-from covey.core import checkpoint_write, topic_first
+from covey.core import checkpoint_write, desk_state, topic_first
 from covey.core import turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core import project_checklist as checklist
@@ -83,6 +83,7 @@ from covey.core import limits
 from covey.core.jobs import checkpoint_file, find_job_record, stopped_by_owner, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_private_text
+from covey.core.statuses import RUNNING
 from covey.core.store import directory_store
 from covey.core.text import cut, kept_lines, zi_count
 from covey.core.topics import topic_label
@@ -117,7 +118,6 @@ NOTE_PLACE = "写 project_note（专项卡上的进展）；记忆里只放长�
 REMEMBER_KINDS = "kind 要是 rule 或 note（rule 规矩：以后照做的；note 资料：供参考的事实、联系人、做法）。"
 REVISE_ACTIONS = ("update", "supersede", "retire")
 ACTED_KEPT = 40  # The record's ``acted`` rows kept: one a lead turn that handed out, stopped or answered.
-TRIAGE_OFF = "问题分流没有开：负责人不能替用户答题，也不能转交问题；话题里的问题会直接问用户。"
 CHECKLIST_OFF = "协作没有开（COVEY_COLLAB）：没有目标检查表，收尾照原来的规则。"
 BRIEF_OFF = "协作没有开（COVEY_COLLAB）：没有简报，不能带 background、action、item。"
 FINISH_NEXT = ("现在不能收尾。先安排补齐：独立的补做或验收用 project_topic_start 开新话题，原话题交付有缺口再用 project_topic_send 返工；核对过证据再用 project_checklist "
@@ -464,6 +464,9 @@ def project_topic_send(env, request):
         return reply(False, found)
     app, ctx, topic_data = found
     topic = ctx.topic_id
+    if topic in (record.get("threads") or ()) and desk_state.effective_custody(env.state_dir, topic) == desk_state.CUSTODY_OWNER:
+        label = topic_label(Path(env.state_dir), topic) or topic[:8]
+        return reply(False, custody.OWNER_DRIVEN_SEND_REFUSAL.format(label=label), refused="owner_driven")
     held, stopped = owner_held(env, request, record, topic, chat)
     if held:
         return reply(False, held, refused="owner_stopped")
@@ -537,6 +540,12 @@ def project_topic_fork(env, request):
     if source_topic not in (record.get("threads") or ()) or butler.is_lead(source_topic, chat):
         label = topic_label(Path(env.state_dir), source_topic) or source_topic[:8]
         return reply(False, f"{label} 不是这个专项的成员话题，不能从这里分叉。")
+    if desk_state.effective_custody(env.state_dir, source_topic) == desk_state.CUSTODY_OWNER:
+        src_app, src_ctx = found[0], found[1]
+        src_records = butler_topics.chat_records(env.state_dir, source_topic, chat)
+        if butler_topics.live_turn(src_app, src_ctx, chat) is not None or any(r.get("status") in RUNNING for r in src_records):
+            label = topic_label(Path(env.state_dir), source_topic) or source_topic[:8]
+            return reply(False, custody.OWNER_DRIVEN_FORK_RUNNING_REFUSAL.format(label=label), refused="owner_driven")
     args = {"topic": source_topic, "title": request.args.get("title"),
             "prompt": unforged(request.args.get("prompt")), "memory": request.args.get("memory"),
             **({"attachments": request.args["attachments"]} if "attachments" in request.args else {})}
@@ -706,6 +715,8 @@ def project_topic_stop(env, request):
     label = topic_label(Path(env.state_dir), topic) or topic[:8]
     if topic not in (record.get("threads") or ()):
         return reply(False, f"{label} 不是这个专项的话题，不能从这里停它。")
+    if desk_state.effective_custody(env.state_dir, topic) == desk_state.CUSTODY_OWNER:
+        return reply(False, custody.OWNER_DRIVEN_STOP_REFUSAL.format(label=label), refused="owner_driven")
     stopped, retired, launches, later = stop_topic(env, app, ctx, chat, request, by="lead", reason="lead_stop", note=STOP_NOTE)
     acted(env, pid, request, "stop")
     lead_thread.handed(env, pid, request, topic, "stop")
@@ -1483,13 +1494,14 @@ def project_answer(env, request):
     checked first, with 协作 (COVEY_COLLAB) on or off (W0-2: off, the lead had answered on nothing): none of the owner's that
     still holds (app/project/triage.py grounds), and nothing is answered (the question stays held; the refusal says to escalate)."""
     pid, record = lead(env, request)
-    if not triage.enabled():
-        return reply(False, TRIAGE_OFF)
     active(record, "替用户答题")
     try:
         app, ctx, chat = held_topic(env, request, record)
     except ValueError as exc:
         return reply(False, str(exc))
+    if desk_state.effective_custody(env.state_dir, ctx.topic_id) != desk_state.CUSTODY_DELEGATED:
+        label = topic_label(Path(env.state_dir), ctx.topic_id) or ctx.topic_id[:8]
+        return reply(False, custody.OWNER_DRIVEN_ANSWER_REFUSAL.format(label=label), refused="owner_driven")
     try:
         found = triage_flow.grounds(env, record, request.args.get("evidence"), asked=triage_flow.held_words(env, ctx.topic_id))
     except ValueError as exc:
@@ -1511,8 +1523,6 @@ def project_answer(env, request):
 def project_escalate(env, request):
     """Hand the member topic's held question to the owner now, with ``why`` on the card (app/project/triage.py escalate)."""
     pid, record = lead(env, request)
-    if not triage.enabled():
-        return reply(False, TRIAGE_OFF)
     why = text_of(request.args, "why", limit=120)
     # Optional, for the card the owner reads on a phone (cards/question_cards.py ``lead_notes``); absent: the card as before.
     extra = {key: " ".join(str(request.args.get(key) or "").split())[:limit]
@@ -1524,7 +1534,7 @@ def project_escalate(env, request):
         return reply(False, str(exc))
     rows = triage_flow.held_questions(env.state_dir, {ctx.topic_id})
     if not rows:
-        return reply(False, "这个话题现在没有交给你的问题（可能已经转给用户，或超过 1 分钟了）。")
+        return reply(False, f"这个话题现在没有交给你的问题（可能已经转给用户，或超过 {triage.DEADLINE // 60} 分钟了）。")
     sent = [triage_flow.escalate(env, row, why, by="lead", **extra) for _, row in rows]
     acted(env, pid, request, "escalate")
     label = topic_label(Path(env.state_dir), ctx.topic_id) or ctx.topic_id[:8]

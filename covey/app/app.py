@@ -64,7 +64,7 @@ from covey.app.turns.worker import process_bridge_reply_job
 from covey.core.harness import BridgeContext, HarnessBackend, HarnessSpec, SessionStore
 from covey.app import butler_reactions
 from covey.app.panels import group_context
-from covey.app.project import project_context, project_loop
+from covey.app.project import custody, project_context, project_loop
 from covey.app.nodes import devices as device_turns
 from covey.app.steer import source_watch
 from covey.core import agent_command, device_reap, group_reply, inbound_ledger, placement, storage_watch, turn_words
@@ -354,6 +354,8 @@ class BridgeApp:
             timing.outcome("refused")
             inbound_ledger.note(ctx.state_dir, message_id, "not_queued", topic_id=ctx.topic_id, event=event, why=refused)
             return
+        if not again and not group and access.is_owner(sender):
+            custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
         project_loop.heard(ctx.state_dir, ctx.topic_id, content)  # The owner's word in a project's thread: a receipt.
         project_context.owner_files(ctx.state_dir, ctx.topic_id, chat_id, enriched_text, ctx.history_path.parent / "incoming_media",
                                     self.runtime.log)  # A file to a project's lead: into its library (COVEY_PROJECT_MEMORY=1).

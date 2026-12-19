@@ -55,7 +55,7 @@ from covey.app.butler import butler_asks
 from covey.app.project import project_approvals, project_context
 from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, project_memory_lines
 from covey.app.project.triage_view import pack_block
-from covey.core import board_read, butler, collab, deliveries, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
+from covey.core import board_read, butler, collab, deliveries, desk_state, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
 from covey.core import memory as core_memory
 from covey.core import job_archive, occupancy, role_rules, turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, deployed, read_checkpoint, short_commit,
@@ -230,14 +230,12 @@ TOOL_RULES = (
     "话题检查通过后自己部署，你不再合并问；没说过的，合进主干的话题（仓库合入就自动上线的停在合入前）列在“合进待部署”，攒到合适时机用 project_ask"
     "（kind=deploy，填 deploy 并标 grants_approval）一次问，用户同意后拿到的授权凭证（72 小时内单次有效）派发时填 approval，"
     "话题只认 Bridge 写在交接说明开头的同意句。"
-    "其余几类由话题照规矩问用户。话题里问到用户的选择题，不由你答（分流还没开）。",
+    "其余几类由话题照规矩问用户。",
     "- 叫醒你的轮回复不发给用户，只写几行调度记录（调了什么、在等什么），不写给人看的汇报：要定用 project_ask，"
     "要报用 project_note 标 report，派活本身不另报。收件箱标“结论已由 Bridge 直接发给用户”的回执不再标 report 转述，"
     "只有新增判断或下一步要他定时才报一句。",
+    "- 子话题分 [托管] 与 [用户亲管]：[用户亲管] 由用户推进，禁派活、代答或停止（仅结束后可只读分叉）。",
 )
-NOT_YET = "话题里问到用户的选择题，不由你答（分流还没开）。"  # The tail of a TOOL_RULES line while COVEY_PROJECT_TRIAGE is off.
-
-
 def _line(rules, head) -> str:
     """The one line of ``rules`` that starts with ``head``."""
     [found] = [rule for rule in rules if rule.startswith(head)]
@@ -273,10 +271,10 @@ def topic_first_lines(rules) -> tuple:
     they are."""
     return tuple(new for rule in rules for new in TOPIC_FIRST_LINES.get(rule, (rule,)))
 TRIAGE_RULES = (
-    "- 分流：话题选择题会先交给你（专项状态“交给你的话题问题”），1 分钟内不处理则转给用户。"
-    "只依据有效的用户规矩、有出处的同范围决定或用户原话，用 project_answer 代答，evidence 写专项记忆短码或 msg:<消息 id>"
-    "（标“负责人记的”不能单独作依据），答案写选项原文；被拒就转给用户。用户不同意会在话题里说。",
-    f"- 拿不准、缺依据、涉及{ASK_SHORT}或撤不回的操作，用 project_escalate 转给用户并写清 why；自由文字题不交给你。" + OWNER_FIXED,
+    "- 分流：仅对 [托管] 子话题的低危单选生效（专项状态“交给你的话题问题”），2 分钟不处理则转用户。"
+    "只依据有效用户规矩、有出处的同范围决定或用户原话，用 project_answer 代答，evidence 写专项记忆短码或 msg:<消息 id>"
+    "（“负责人记的”不能单独作依据），答案写选项原文；被拒转用户。",
+    f"- 拿不准、缺依据、涉及{ASK_SHORT}或撤不回的操作，用 project_escalate 转给用户并写清 why；样张、自由文字与多选不交给你。" + OWNER_FIXED,
 )
 COLLAB_RULES = (
     f"- 目标检查表：第一轮用 project_checklist 拆分完成标准，每条带不超 {project_checklist.SHORT} 字短标题（title）、交付话题、依赖、证据和缺口；"
@@ -314,7 +312,7 @@ def lead_rules(style=None, practice=PRACTICE, *, noted: bool = False, state_dir=
     identity and tools are its version (``topic_first_lines``); off, they are as they were."""
     first = topic_first.enabled()
     rules = topic_first_lines(TOOL_RULES) if first else TOOL_RULES
-    tools = rules if not triage.enabled() else (*(rule.replace(NOT_YET, "") for rule in rules), *TRIAGE_RULES)
+    tools = (*rules, *TRIAGE_RULES)
     if noted:
         tools = tuple(rule.replace(OWNER_REMEMBER, LEAD_REMEMBER).replace(OWNER_FIXED, LEAD_FIXED) for rule in tools)
     if turn_source.enabled():
@@ -389,6 +387,19 @@ def receipt_order(item) -> tuple[float, str]:
     return when, str(item.get("id") or "")
 
 
+def _write_receipt(state_dir, project_id, item: dict, receipt_id: str = "") -> dict:
+    path = inbox_dir(state_dir, project_id) / (item["id"] + ".json")
+    if receipt_id:
+        with resource_lock("record", path):
+            existing = read_for_write(path) or dict(archived(state_dir, project_id).get(receipt_id))
+            if existing.get("id"):
+                return existing
+            write_json(path, item, ensure_ascii=False, indent=1)
+        return item
+    write_json(path, item, ensure_ascii=False, indent=1)
+    return item
+
+
 def add_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=False, message_id="",
                 receipt_id="", job="") -> dict:
     """One receipt in the inbox (what a member's turn did, a question held, what the owner said in a member topic): a file of
@@ -407,16 +418,21 @@ def add_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=F
             "text": clip_receipt(text, RECEIPT_CHARS), "at": stamp, "taken_by": "",
             **({"relayed": True} if relayed else {}), **({"message_id": str(message_id)} if message_id else {}),
             **({"job": str(job)} if job else {})}
-    path = inbox_dir(state_dir, project_id) / (item["id"] + ".json")
-    if rid:
-        with resource_lock("record", path):
-            existing = read_for_write(path) or dict(archived(state_dir, project_id).get(rid))
-            if existing.get("id"):
-                return existing
-            write_json(path, item, ensure_ascii=False, indent=1)
-        return item
-    write_json(path, item, ensure_ascii=False, indent=1)
-    return item
+    return _write_receipt(state_dir, project_id, item, rid)
+
+
+def add_passive_receipt(state_dir, project_id, kind, text, thread="", at=None, relayed=False,
+                        receipt_id="", job="") -> dict:
+    """写入一条被动入箱回执（``passive=True``）：供负责人下次自然唤醒时态势感知，绝不触发自动唤醒。"""
+    stamp = now_of(at)
+    thread = str(thread or "")
+    label = topic_label(Path(state_dir), thread) if thread else ""
+    rid = str(receipt_id or "").strip()
+    item = {"id": rid or f"{int(stamp * 1000):013d}-{secrets.token_hex(2)}", "kind": cut(kind, 20), "thread": thread,
+            **({"label": label} if label else {}),
+            "text": clip_receipt(text, RECEIPT_CHARS), "at": stamp, "taken_by": "", "passive": True,
+            **({"relayed": True} if relayed else {}), **({"job": str(job)} if job else {})}
+    return _write_receipt(state_dir, project_id, item, rid)
 
 
 RECEIPT_DONE = "done"  # {why, at}: a receipt the Bridge settled for the lead (app/project/triage.py: its question went to the owner).
@@ -887,7 +903,8 @@ def member_row(state_dir, topic_id) -> dict:
             "updated_at": float(updated_at),
             "turns": load["turns"], "ctx_pct": load["ctx_pct"], "ctx_tokens": load["ctx_tokens"],
             "steers": load["steers"], "queued": load["queued"], "running_minutes": load["running_minutes"],
-            "branch": load["branch"], "heavy": load["heavy"]}
+            "branch": load["branch"], "heavy": load["heavy"],
+            "custody": desk_state.effective_custody(state_dir, topic_id)}
 
 
 def member_rows(state_dir, record) -> list:
@@ -944,12 +961,14 @@ def thread_line(row, compact=False) -> str:
     status = row["status"]
     if row.get("live") and not row.get("waiting") and row.get("running_minutes", 0) >= 1:
         status = f"{status} {row['running_minutes']} 分"
+    custody = row.get("custody")
+    tag = "[托管] " if custody == desk_state.CUSTODY_DELEGATED else ("[用户亲管] " if custody == desk_state.CUSTODY_OWNER else "")
     if compact:
-        parts = [f"{row['label']} · {cut(row['title'], 24)} · {status}"]
+        parts = [f"{tag}{row['label']} · {cut(row['title'], 24)} · {status}"]
         if row["said"]:
             parts.append(cut(row["said"], 48))
         return "- " + " · ".join(parts)
-    parts = [f"{row['label']} · {cut(row['title'], 40)} · {status}"]
+    parts = [f"{tag}{row['label']} · {cut(row['title'], 40)} · {status}"]
     if row.get("turns", 0) >= 2:
         parts.append(f"{row['turns']} 轮")
     ctx_pct = row.get("ctx_pct")
@@ -1191,7 +1210,7 @@ OWNER_WORDS_HEAD = "用户在专项里说过的话（最近几条，替用户答
 OWNER_PREFIXES = DIRECT_MESSAGE_PREFIXES  # The message ids of the owner's own words: Feishu's, web's, external channels'.
 OWNER_WORDS_SHOWN = 5
 OWNER_WORDS_TEXT = 240
-FIRST_KINDS = (collab.RECEIPT_GAP, "question", "owner_choice", "start", "member_ask",
+FIRST_KINDS = (collab.RECEIPT_GAP, "question", "handback", "owner_choice", "start", "member_ask",
                butler_asks.CROSS_PROJECT_REPLY_KIND, "owner_said")  # The receipts the lead looks at first.
 # Never folded into a backlog's digest (``chosen``): each is the lead's to act on (a gap to close, a question to answer, the
 # owner's choice, word or start, a member's ask), and so is a member's question put to the owner (``asked``): with the
