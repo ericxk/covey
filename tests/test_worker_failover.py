@@ -19,7 +19,7 @@ from support.world import UnifiedCase, wait_for
 import test_web_settings as web_base
 from covey.app.binding import STALE_CARD
 from covey.app.launch import switch_handoff
-from covey.app.turns import auto_retry
+from covey.app.turns import auto_retry, quota_failure
 from covey.app.turns import worker_failover as moves
 from covey.app.butler.butler_env import ButlerEnv
 from covey.app.web import web_collect, web_settings, web_turns
@@ -248,6 +248,19 @@ class AutomaticMoveTest(WorkerFailoverCase):
         with mock.patch.object(rules, "decide", side_effect=OSError("nfs")):
             self.assertFalse(self.after(job))
         self.assertTrue(any("worker failover after turn failed" in line for line in self.logs), self.logs[-3:])
+
+    def test_a_claude_turn_called_without_a_moment_reads_the_gateways_snapshot_at_the_time_it_runs(self):
+        # app/turns/detached.py after_job passes no ``now``; the snapshot of Claude Code's pool takes a number.
+        self.pool(TO_CODEX)
+        write_topic(self.source, {**self.topic(), "harness_id": "claude", "model": "claude-model"})
+        job, _ = self.failed(code="quota_exhausted", backend="claude", model="claude-model")
+        with mock.patch.object(quota_failure.quota_sources, "claude_source", return_value=SimpleNamespace(id="pool")), \
+                mock.patch.object(quota_failure.quota_sources, "take", return_value={}) as take:
+            self.assertTrue(self.after(job))
+        [(_, _, at)] = [call.args for call in take.call_args_list]
+        self.assertIsInstance(at, float)
+        self.assertEqual([line for line in self.logs if "failed" in line], [])
+        self.assertEqual(self.topic()["harness_id"], "codex")
 
     def test_proxy_and_device_topics_are_offered_nothing_anywhere(self):
         self.pool(TO_CLAUDE)

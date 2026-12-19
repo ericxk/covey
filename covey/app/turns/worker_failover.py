@@ -18,6 +18,7 @@ never onto another Harness while a repository it writes has uncommitted changes:
 """
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from covey.app import availability
@@ -192,7 +193,9 @@ def after_turn(gateway, app, job, ctx, *, now=None) -> bool:
     if runtime is None or topics is None or getattr(runtime, "in_runner", False):
         return False
     try:
-        return _after_turn(gateway, app, job, ctx, now)
+        # One moment for the whole decision: the snapshot, the rest and the pick all read it, and the snapshot takes no None
+        # (app/turns/detached.py after_job passes none).
+        return _after_turn(gateway, app, job, ctx, time.time() if now is None else now)
     except Exception as exc:  # noqa: BLE001 - logged; the turn's failure card stays as it is
         runtime.log(f"worker failover after turn failed job=#{getattr(job, 'job_id', '?')}: {type(exc).__name__}: {exc}")
         return False
