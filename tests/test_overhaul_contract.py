@@ -223,7 +223,7 @@ class WebSyncContractTest(unittest.TestCase):
         def ts_regex(name):
             return re.search(rf"^export const {name} = /(.*)/;$", api, re.M).group(1)
 
-        self.assertEqual(web_sync.PANEL_FROM, web_sync.CONTRACT_VERSION)
+        self.assertLessEqual(web_sync.PANEL_FROM, web_sync.CONTRACT_VERSION)
         self.assertEqual(ts_regex("PANEL_ID_RE"), plugin_manifest.PANEL_ID_RE.pattern)
         self.assertEqual(ts_regex("PANEL_ACTION_RE"), web_sync.PANEL_ACTION_RE.pattern)
         self.assertEqual(ts_regex("PANEL_TOOL_RE"), plugin_manifest.MCP_TOOL_NAME_RE.pattern)

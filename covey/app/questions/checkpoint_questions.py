@@ -14,7 +14,7 @@ from covey.core.locks import resource_lock
 from covey.cards.elements import md
 from covey.cards.question_cards import question_element
 from covey.app.channels.plain_presenter import is_external_channel, is_isolated_external
-from covey.app.questions import question_dedup
+from covey.app.questions import question_dedup, question_samples
 from covey.app.questions.question_display import question_card_lock
 from covey.app.project.triage import LEAD
 from covey.core.store import directory_store, transition_question, update_question
@@ -161,8 +161,8 @@ class CheckpointQuestions:
         # "multiSelect" is taken too. Without either the card had a single select, though the question
         # said 可多选.
         questions = [{**q, "multiple": q.get("multiple") is True or q.get("multiSelect") is True} for q in questions]
-        # 样张 (core/ui_samples.py): each option's file read once, now, and what its card draws kept in the record.
-        questions = ui_samples.carry(questions, device=bool(getattr(ctx, "device", "")))
+        # 样张 (core/ui_samples.py, app/questions/question_samples.py): each option's file read/staged once, now, into the record.
+        questions = question_samples.carry_for_turn(ctx, questions)
         job.checkpoint_question_deferred = True
         upsert_job_record(ctx.state_dir, job.message_id, checkpoint_question_deferred=True)
         with job.trace_lock:

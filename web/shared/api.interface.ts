@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 110;
+export const CONTRACT_VERSION = 111;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v109）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search'] as const;
@@ -717,9 +717,44 @@ export function artifactsOf(v: unknown): ArtifactItem[] {
   }
   return out;
 }
+export type QuestionKind = 'deploy' | 'delete' | 'spend' | 'send' | 'occupy' | 'decision' | 'blocked' | 'other' | 'owner_asked';
+
+/** v111：问题卡单个选项附带的视觉样张（图片走受鉴权 /api/images/:id，卡片 JSON 走安全文本预览，绝不含本机路径） */
+export interface QuestionOptionSample {
+  kind: 'image' | 'card' | 'note';
+  /** 受鉴权图片通道 ID（16–64 位十六进制） */
+  image_id?: string;
+  w?: number;
+  h?: number;
+  name?: string;
+  caption?: string;
+  source?: 'local' | 'device';
+  /** 样张仍在后台异步上传中，页面非阻塞展示占位 */
+  pending?: boolean;
+  /** 样张缓存已清理或已过期 */
+  gone?: boolean;
+  /** 不可展示原因或同步失败提示 */
+  note?: string;
+  /** CardKit JSON 样张文本预览标题与正文行 */
+  title?: string;
+  lines?: string[];
+  elements_count?: number;
+}
+
+/** v111：仅对高价值决策卡（decision / owner_asked）下发的紧凑决策包摘要，缺哪项就不下发、不占空间 */
+export interface QuestionDecisionPack {
+  background?: string;
+  evidence?: string;
+  cost?: string;
+  plan_url?: string;
+  plan_title?: string;
+}
+
 export interface QuestionOption {
   label: string;
   description?: string;
+  /** v111：该选项附带的原生视觉样张 */
+  sample?: QuestionOptionSample;
 }
 export interface QuestionItem {
   id: string;
@@ -731,6 +766,10 @@ export interface QuestionItem {
   context?: string;
   /** v108：是否属于必须用户本人确认的题（五类一档高危、审批元数据、owner_asked 或敏感题）；false 时才允许按推荐代填 */
   must_owner?: boolean;
+  /** v111：问题分类 */
+  kind?: QuestionKind;
+  /** v111：仅 decision / owner_asked 题携带的紧凑决策包摘要 */
+  decision_pack?: QuestionDecisionPack;
 }
 
 /** 一个 open 的问题（key 即问题 token） */

@@ -27,7 +27,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import agent_command, bg, board_read, butler_tracks, channel_ids, collab, collab_records, delivery_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
+from covey.core import agent_command, bg, board_read, butler_tracks, channel_ids, collab, collab_records, delivery_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, turn_source, turn_words, ui_samples, waiting, web_sync
 from covey.core import butler_settings, owner_send as owner_send_records, scheduler_failover
 from covey.core import worker_failover as pool_rules
 from covey.core import autonomy_scope, night_auto_advance, topic_pins
@@ -2209,7 +2209,8 @@ class Collector:
                              self.pinned.get(topic), self.look_rev,
                              self._scope_rev(chat), self.reply_ready(chat),
                              self.delivery_print(state, chat, topic, records),
-                             self.shared.panels.stamp(topic) if self.shared.panels is not None else None])
+                             self.shared.panels.stamp(topic) if self.shared.panels is not None else None,
+                             self._images_sig() if any(ui_samples.any_image(row.get("questions")) for row in questions) else None])
 
     def delivery_print(self, state, chat, topic, records) -> tuple | None:
         """Where the commits of ``topic``'s newest delivery are as its Looker last measured them (core/delivery_state.py), for
@@ -2623,12 +2624,16 @@ class Collector:
                                       project=project, is_group=is_group, is_answer_only=is_answer_only)
             out += [web_sync.item("turn", f"{topic}:collab-{cid}", turn) for cid, turn in helpers]
         for row in questions:
-            made = owner_question(state, chat, web_pairing.question(row, topic, count, body["project_key"], number, records, questions))
+            made = owner_question(state, chat, web_pairing.question(
+                row, topic, count, body["project_key"], number, records, questions,
+                state=state, images=self.images, now=self.now or time.time()))
             if made:
                 out.append(web_sync.item("question", row.get("token"), made))
         for track_records, asked in reads.values():  # The butler's parallel tracks ask on its page, as its own topic.
             for row in asked:
-                made = owner_question(state, chat, web_pairing.question(row, topic, count, "", 0, track_records, asked))
+                made = owner_question(state, chat, web_pairing.question(
+                    row, topic, count, "", 0, track_records, asked,
+                    state=state, images=self.images, now=self.now or time.time()))
                 if made:
                     out.append(web_sync.item("question", row.get("token"), made))
         return out
@@ -5002,16 +5007,35 @@ def owner_turn(state, chat, turn) -> dict:
 
 
 def owner_question(state, chat, made):
-    """A question item's words (its ``header``, ``question``, ``context`` and the options' ``description``) as ``owner_turn``
-    shows a turn's, in plain words; its ids and the options' labels, which the page answers with, as they are."""
+    """A question item's words (its ``header``, ``question``, ``context``, ``decision_pack`` text fields and the options'
+    ``description`` / sample captions) as ``owner_turn`` shows a turn's, in plain words; its ids, URLs and option labels stay."""
     if not isinstance(made, dict):
         return made
 
     def clean(value):
         return memory_words.for_chat(value, state, chat, url="") if isinstance(value, str) else value
 
+    def clean_sample(sample):
+        if not isinstance(sample, dict):
+            return sample
+        out = dict(sample)
+        for key in ("caption", "note", "title"):
+            if key in out:
+                out[key] = clean(out[key])
+        if isinstance(out.get("lines"), list):
+            out["lines"] = [clean(line) for line in out["lines"]]
+        return out
+
+    def clean_pack(pack):
+        if not isinstance(pack, dict):
+            return pack
+        return {**pack, **{key: clean(pack.get(key)) for key in ("background", "evidence", "cost", "plan_title") if key in pack}}
+
     made["questions"] = [{**q, **{key: clean(q.get(key)) for key in ("header", "question", "context") if key in q},
-                          "options": [{**o, "description": clean(o.get("description"))} for o in q.get("options") or ()]}
+                          **({"decision_pack": clean_pack(q["decision_pack"])} if isinstance(q.get("decision_pack"), dict) else {}),
+                          "options": [{**o, "description": clean(o.get("description")),
+                                       **({"sample": clean_sample(o["sample"])} if isinstance(o.get("sample"), dict) else {})}
+                                      for o in q.get("options") or ()]}
                          if isinstance(q, dict) else q for q in made.get("questions") or ()]
     return made
 

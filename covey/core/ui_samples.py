@@ -1,15 +1,14 @@
-"""样张 (docs/ui.md 12 改外观先选样张): a checkpoint question's option may carry ``sample``, the absolute path of a JSON file
-with a card (schema 2.0) or the part of one being compared, so the owner picks how a card looks from the cards themselves
-(the owner, 2026-11-22: 给我不同的款式让我自己选择，这样一次性到位).
+"""样张 (docs/ui.md 12 改外观先选样张): a checkpoint question's option may carry ``sample``, either the absolute path of a
+CardKit JSON file (schema 2.0 or the part being compared) or an image file (or ``{"path", "caption"?}``), so the owner
+compares visual options directly on the card or the web workbench without bouncing back and forth.
 
 ``carry`` reads each option's file once, when the question is registered (app/questions/checkpoint_questions.py ``defer``), and keeps
-in its place what the question card draws, ``{"elements": [...], "colors": {...}}``, or why it cannot, ``{"note": ...}``:
-a card drawn again later draws the same, whatever became of the file. What is kept can do nothing (``inert``): every
-``behaviors`` (callbacks and links), a button's callback ``value``, ``confirm`` and a field's ``required`` is taken off, a
-``form`` becomes a plain column (its fields drawn, nothing sent), each ``element_id`` and ``name`` is renamed for its sample so two samples never share one, a ``header``
-becomes its title as a bold line, and an image whose key is a test's fake one a grey mark. A file over FILE_BYTES, or a
-sample over SAMPLE_BYTES or SAMPLE_NODES once inert, is not kept; what the whole card may hold is the card's to count
-(cards/question_cards.py ``fitted``).
+in its place what the question card draws (``{"elements": [...], "colors": {...}}`` for CardKit JSON), a controlled read-only
+cached image reference (``{"kind": "image", "id", "cache", "name", ...}`` via ``stage_image``), or why it cannot
+(``{"note": ...}``): a card drawn again later draws the same, whatever became of the source file. CardKit samples are made
+inert (``inert``): every ``behaviors``, button callback ``value``, ``confirm`` and ``required`` is taken off, a ``form``
+becomes a plain column, each ``element_id`` and ``name`` is renamed for its sample, a ``header`` becomes its title as a
+bold line, and fake test images become a grey mark.
 
 Standard library and core/card_limits.py only.
 """
@@ -17,26 +16,110 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from covey.core import card_limits
 
 FIELD = "sample"  # An option's: the path the turn wrote, then what ``carry`` kept.
 MOST = 4  # Options of one question that get their sample drawn; the docs ask for 2 or 3.
-FILE_BYTES = card_limits.UI_SAMPLE_FILE_BYTES  # A sample file larger than this is not read.
+FILE_BYTES = card_limits.UI_SAMPLE_FILE_BYTES  # A CardKit JSON sample file larger than this is not read.
 SAMPLE_BYTES = card_limits.UI_SAMPLE_BYTES  # One sample's JSON once inert; a card is at most 30 KB (scripts/cardkit_check.py LIMITS).
 SAMPLE_NODES = card_limits.UI_SAMPLE_NODES  # One sample's tagged nodes once inert; a card is at most 200.
 COLORS = 40  # Custom colours (config.style.color) a sample brings at most.
+# Image samples synced into the controlled read-only cache (<state>/question-samples/) and served via the authenticated web image channel.
+IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"})
+IMAGE_MAX_BYTES = 10 * 1024 * 1024
+IMAGE_MAX_PIXELS = 25_000_000
+SAMPLE_CACHE_DIR = "question-samples"
+CAPTION_CHARS = 120
+NAME_CHARS = 80
+CARD_PREVIEW_LINES = 8
+CARD_PREVIEW_CHARS = 480
+MIME_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/bmp": ".bmp",
+    "image/tiff": ".tif",
+}
 # What a click would do, and what only a form's field may say (CardKit refuses ``required`` outside a form).
 DROPPED = frozenset({"behaviors", "confirm", "form_action_type", "multi_url", "url", "required"})
 _FAKE_IMAGE = re.compile(r"fake|^img_?$", re.IGNORECASE)
+_FONT_TAG = re.compile(r"</?font\b[^>]*>", re.IGNORECASE)
+_SAFE_NAME_CHARS = re.compile(r"[^\w.\-\u4e00-\u9fff ]+")
 IMAGE_MARK = "<font color='grey'>［图］</font>"
 
 NOT_ABSOLUTE = "样张路径不是绝对路径"
 NOT_READ = "样张文件读不到"
 TOO_BIG = "样张太大，没有画"
 NOT_CARD = "样张文件不是卡片 JSON"
+NOT_IMAGE = "样张文件不是能显示的图片格式"
+IMAGE_TOO_BIG = "样张图片超过大小或像素上限，没有展示"
+DENIED = "样张文件属于受限目录或软链，不能展示"
 ON_DEVICE = "设备上的话题的样张文件 Bridge 读不到"
+DEVICE_UNAVAILABLE = "设备暂时不可达，样张未同步"
+
+
+def _clip(text: object, limit: int) -> str:
+    if not isinstance(text, str):
+        return ""
+    clean = " ".join(text.split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: max(1, limit - 1)].rstrip() + "…"
+
+
+def sample_input(raw) -> tuple[str, str]:
+    """Extract ``(path, caption)`` from an uncarried ``option['sample']`` (string path or ``{path, caption?}``)."""
+    if isinstance(raw, str):
+        return raw.strip(), ""
+    if isinstance(raw, dict) and not ("elements" in raw or "note" in raw or raw.get("kind") == "image"):
+        path = raw.get("path")
+        cap = raw.get("caption") if isinstance(raw.get("caption"), str) else raw.get("note")
+        return (path.strip() if isinstance(path, str) else ""), _clip(cap, CAPTION_CHARS)
+    return "", ""
+
+
+def is_image_path(path: object) -> bool:
+    """Whether ``path`` ends with a supported raster image suffix (SVG is intentionally excluded)."""
+    if not isinstance(path, str) or not path.strip():
+        return False
+    return PurePosixPath(path.strip()).suffix.lower() in IMAGE_SUFFIXES
+
+
+def safe_sample_name(name: object, mime: str = "") -> str:
+    """Return a sanitized display filename without directory separators, leading dots or control chars."""
+    raw = str(name or "").replace("\\", "/").rsplit("/", 1)[-1]
+    cleaned = _SAFE_NAME_CHARS.sub("_", raw).strip(" ._")
+    ext = MIME_EXT.get(mime, "")
+    if not cleaned:
+        return f"sample{ext}"
+    if len(cleaned) <= NAME_CHARS:
+        return cleaned
+    stem, dot, suffix = cleaned.rpartition(".")
+    if dot and suffix and len(suffix) <= 8:
+        keep = max(1, NAME_CHARS - len(suffix) - 2)
+        return f"{stem[:keep].rstrip(' ._')}….{suffix}"
+    return cleaned[: NAME_CHARS - 1].rstrip(" ._") + "…"
+
+
+def option_sample_error(raw, where: str) -> str:
+    """Validate optional ``option['sample']`` input at checkpoint / ``project_ask`` write time; '' when valid."""
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        return "" if raw.strip() else f"{where}的 sample 路径不能为空"
+    if isinstance(raw, dict):
+        if "elements" in raw or "note" in raw or raw.get("kind") == "image":
+            return ""
+        path = raw.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return f"{where}的 sample 对象要有非空 path"
+        if raw.get("caption") is not None and not isinstance(raw.get("caption"), str):
+            return f"{where}的 sample.caption 要是文字"
+        return ""
+    return f"{where}的 sample 要是绝对路径文字或包含 path 的对象"
 
 
 def has(question) -> bool:
@@ -51,9 +134,81 @@ def any_of(questions) -> bool:
 
 
 def kept(option) -> dict:
-    """What ``carry`` kept of ``option``'s sample: {"elements", "colors"} or {"note"}; {} without one (or one not carried)."""
+    """What ``carry`` kept of ``option``'s sample: CardKit ``{elements, colors}``, image ``{kind:'image', ...}`` or ``{note}``."""
     value = option.get(FIELD) if isinstance(option, dict) else None
-    return value if isinstance(value, dict) and ("elements" in value or "note" in value) else {}
+    if isinstance(value, dict) and ("elements" in value or "note" in value or value.get("kind") == "image"):
+        return value
+    return {}
+
+
+def has_image(question) -> bool:
+    """Whether any option of ``question`` carries a visual image sample (carried or uncarried image path)."""
+    if not isinstance(question, dict):
+        return False
+    for option in question.get("options") or ():
+        if not isinstance(option, dict):
+            continue
+        carried = kept(option)
+        if carried.get("kind") == "image":
+            return True
+        path, _ = sample_input(option.get(FIELD))
+        if is_image_path(path):
+            return True
+    return False
+
+
+def any_image(questions) -> bool:
+    """Whether any question in ``questions`` carries an image sample."""
+    return any(has_image(q) for q in questions if isinstance(q, dict)) if isinstance(questions, list) else False
+
+
+def _collect_card_lines(value, out: list[str]) -> None:
+    if len(out) >= CARD_PREVIEW_LINES:
+        return
+    if isinstance(value, list):
+        for child in value:
+            _collect_card_lines(child, out)
+            if len(out) >= CARD_PREVIEW_LINES:
+                return
+        return
+    if not isinstance(value, dict):
+        return
+    tag = value.get("tag")
+    if tag in ("markdown", "plain_text"):
+        raw = str(value.get("content") or "")
+        for part in raw.splitlines():
+            clean = _FONT_TAG.sub("", part).replace("**", "").strip()
+            if clean:
+                out.append(_clip(clean, 120))
+                if len(out) >= CARD_PREVIEW_LINES:
+                    return
+        return
+    if tag == "button":
+        label = str((value.get("text") or {}).get("content") or "").strip() if isinstance(value.get("text"), dict) else ""
+        if label:
+            out.append(f"[{_clip(label, 40)}]")
+        return
+    for key in ("text", "elements", "columns"):
+        if key in value:
+            _collect_card_lines(value[key], out)
+
+
+def card_preview(kept_sample: dict) -> dict | None:
+    """Convert a carried CardKit JSON sample into a safe, compact structured text preview for the web workbench."""
+    if not isinstance(kept_sample, dict) or not isinstance(kept_sample.get("elements"), list):
+        return None
+    elements = kept_sample["elements"]
+    lines: list[str] = []
+    _collect_card_lines(elements, lines)
+    bounded, used = [], 0
+    for line in lines:
+        if bounded and used + len(line) > CARD_PREVIEW_CHARS:
+            break
+        bounded.append(line)
+        used += len(line)
+    title = bounded[0] if bounded else "卡片样张"
+    body = bounded[1:] if len(bounded) > 1 else []
+    return {"kind": "card", "title": title, "lines": body, "elements_count": nodes(elements)}
 
 
 def _title(header) -> list:
@@ -148,10 +303,11 @@ def read(path, index: int) -> dict:
     return sample(data, index)
 
 
-def carry(questions, *, device=False) -> list:
-    """``questions`` with each option's ``sample`` path replaced by what the card draws of it (``read``): the first MOST
-    options with one, on a single-choice question only (the owner picks one of them); the others' taken off. ``device``: the
-    files are on a device the Bridge cannot read. Questions without samples are given back as they are."""
+def carry(questions, *, device=False, stage_image=None, read_remote_card=None) -> list:
+    """``questions`` with each option's ``sample`` path replaced by what the card or web page draws of it: the first MOST
+    options with one, on a single-choice question only (the owner picks one of them); the others' taken off.
+    Image samples use ``stage_image(path, caption)`` when provided; CardKit JSON samples on a remote ``device`` use
+    ``read_remote_card(path, index)`` when provided, else keep ``{"note": ON_DEVICE}``. Questions without samples stay as-is."""
     out = []
     for question in questions:
         if not has(question):
@@ -167,9 +323,28 @@ def carry(questions, *, device=False) -> list:
             if not single or drawn >= MOST:
                 options.append(rest)
                 continue
-            path = option[FIELD]
             already = kept(option)
-            options.append({**rest, FIELD: already or ({"note": ON_DEVICE} if device else read(path, drawn))})
+            if already:
+                options.append({**rest, FIELD: already})
+                drawn += 1
+                continue
+            raw = option[FIELD]
+            raw_path, caption = sample_input(raw)
+            if is_image_path(raw_path):
+                if callable(stage_image):
+                    carried = stage_image(raw_path, caption)
+                else:
+                    carried = {
+                        "kind": "image",
+                        "note": ON_DEVICE if device else NOT_READ,
+                        "source": "device" if device else "local",
+                        **({"caption": caption} if caption else {}),
+                    }
+            elif device:
+                carried = read_remote_card(raw_path or raw, drawn) if callable(read_remote_card) else {"note": ON_DEVICE}
+            else:
+                carried = read(raw_path or raw, drawn)
+            options.append({**rest, FIELD: carried})
             drawn += 1
         out.append({**question, "options": options})
     return out

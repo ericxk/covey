@@ -66,7 +66,7 @@ import {
 import { autoControlOf } from './workbench.shapes';
 import {
   actionsOf, answersOf, asksOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
-  projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
+  projectNotesOf, progressNotesOf, questionItemsOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
   workerFailoverOf,
   autonomyModeOf,
   effectiveAutonomyOf,
@@ -669,7 +669,7 @@ export function questionView(q: QuestionRow): QuestionView {
     token: q.key,
     topic_key: q.topic_key,
     turn_key: q.turn_key,
-    questions: arr(d.questions),
+    questions: questionItemsOf(d.questions),
     state: q.state,
     answer: d.answer ?? null,
     extras: d.extras === true,

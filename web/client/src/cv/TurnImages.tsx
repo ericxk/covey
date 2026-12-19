@@ -66,7 +66,7 @@ const avatarPool = createImagePool<[string, Size]>({
 /** 一张图的 blob: 地址、“再试一次”和解码出错时清缓存重拉；`on` 为 false 时先不取（还没滚到眼前）。
  *  挂载期间持有绑定具体缓存条目的租约句柄，绝不被容量上限或同 key 破图失效误伤；卸载后归还对应条目引用。
  *  缓存池里已经取到的图（进二级页再回来、窗口挪动后重挂）第一帧就画，不等滚到眼前、不先空一格。 */
-function useImage(
+export function useImage(
   id: string | undefined,
   v: Size,
   on = true,
@@ -140,7 +140,7 @@ function useImage(
 
 
 /** 元素进入视口附近才为 true（缩略图不一次全取） */
-function useNear<T extends Element>(): [React.RefObject<T>, boolean] {
+export function useNear<T extends Element>(): [React.RefObject<T>, boolean] {
   const ref = useRef<T>(null);
   const [near, setNear] = useState<boolean>(false);
   useEffect(() => {

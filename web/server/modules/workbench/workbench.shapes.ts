@@ -43,6 +43,11 @@ import {
   type OwnerSendState,
   type ProjectGap,
   type ProjectNote,
+  type QuestionDecisionPack,
+  type QuestionItem,
+  type QuestionKind,
+  type QuestionOption,
+  type QuestionOptionSample,
   type BreakdownKey,
   type QueuedJobView,
   type SessionBreakdown,
@@ -1333,5 +1338,134 @@ export function autoControlOf(v: unknown): AutoControl | undefined {
   if (stopped !== undefined) out.stopped_at = stopped;
   if (overridden !== undefined) out.overridden_at = overridden;
   if (typeof d.override_token === 'string' && /^[0-9a-f]{8,64}$/u.test(d.override_token)) out.override_token = d.override_token;
+  return out;
+}
+
+const QUESTION_KINDS: readonly QuestionKind[] = ['deploy', 'delete', 'spend', 'send', 'occupy', 'decision', 'blocked', 'other', 'owner_asked'];
+const DECISION_PACK_KINDS: ReadonlySet<QuestionKind> = new Set<QuestionKind>(['decision', 'owner_asked']);
+const SAMPLE_IMAGE_ID_RE = /^[0-9a-f]{16,64}$/iu;
+const PLAN_URL_RE = /^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+(?:\/[^\s"'<>`()（）[\]]*)?$/u;
+const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
+
+/** v111：校验紧凑决策包的方案链接，只放行合规 https:// 域名，拒绝脚本协议、端口、凭据、IP 与本地地址 */
+export function safeHttpsPlanUrl(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const raw: string = v.trim();
+  if (!raw || raw.length > 512 || !PLAN_URL_RE.test(raw) || /[\u0000-\u001f\u007f\\]/u.test(raw)) return undefined;
+  try {
+    const parsed = new URL(raw);
+    const host: string = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:' || !host || host === 'localhost' || host === 'localhost.localdomain') return undefined;
+    if (parsed.username || parsed.password || parsed.port || IPV4_RE.test(host) || host.includes(':')) return undefined;
+    return raw;
+  } catch {
+    return undefined;
+  }
+}
+
+/** v111：整形单个选项的视觉样张（只认 image / card / note；图片 ID 严验十六进制，绝不透传本机路径） */
+export function questionOptionSampleOf(v: unknown): QuestionOptionSample | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  if (d.kind === 'image') {
+    const out: QuestionOptionSample = { kind: 'image' };
+    if (typeof d.image_id === 'string' && SAMPLE_IMAGE_ID_RE.test(d.image_id.trim())) {
+      out.image_id = d.image_id.trim().toLowerCase();
+    }
+    const w: number | undefined = finite(d.w);
+    const h: number | undefined = finite(d.h);
+    if (w !== undefined && w > 0) out.w = Math.round(w);
+    if (h !== undefined && h > 0) out.h = Math.round(h);
+    const name: string = clip(d.name, 80);
+    if (name) out.name = name;
+    const caption: string = clip(d.caption, 160);
+    if (caption) out.caption = caption;
+    if (d.source === 'local' || d.source === 'device') out.source = d.source;
+    if (d.pending === true) out.pending = true;
+    if (d.gone === true) out.gone = true;
+    const note: string = clip(d.note, 200);
+    if (note) out.note = note;
+    if (!out.image_id && !out.pending && !out.gone && !out.note) return undefined;
+    return out;
+  }
+  if (d.kind === 'card') {
+    const title: string = clip(d.title, 120);
+    const lines: string[] = Array.isArray(d.lines)
+      ? d.lines.map((line: unknown) => clip(line, 160)).filter(Boolean).slice(0, 8)
+      : [];
+    const count: number | undefined = finite(d.elements_count);
+    if (!title && !lines.length) return undefined;
+    return {
+      kind: 'card',
+      ...(title ? { title } : {}),
+      ...(lines.length ? { lines } : {}),
+      ...(count !== undefined && count >= 0 ? { elements_count: Math.round(count) } : {}),
+    };
+  }
+  if (d.kind === 'note') {
+    const note: string = clip(d.note, 200);
+    return note ? { kind: 'note', note } : undefined;
+  }
+  return undefined;
+}
+
+/** v111：整形紧凑决策包；仅 decision / owner_asked 题放行，一档确认卡与普通追问一律返回 undefined */
+export function questionDecisionPackOf(v: unknown, kind: QuestionKind | undefined): QuestionDecisionPack | undefined {
+  if (!kind || !DECISION_PACK_KINDS.has(kind) || !isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const background: string = clip(d.background, 240);
+  const evidence: string = clip(d.evidence, 320);
+  const cost: string = clip(d.cost, 240);
+  const planUrl: string | undefined = safeHttpsPlanUrl(d.plan_url);
+  const planTitle: string = planUrl ? clip(d.plan_title, 60) : '';
+  const out: QuestionDecisionPack = {
+    ...(background ? { background } : {}),
+    ...(evidence ? { evidence } : {}),
+    ...(cost ? { cost } : {}),
+    ...(planUrl ? { plan_url: planUrl } : {}),
+    ...(planTitle ? { plan_title: planTitle } : {}),
+  };
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** v111：整形问题卡题目列表，向后兼容旧版无 kind/sample/decision_pack 的快照 */
+export function questionItemsOf(v: unknown): QuestionItem[] {
+  if (!Array.isArray(v)) return [];
+  const out: QuestionItem[] = [];
+  for (let idx = 0; idx < v.length && out.length < 32; idx += 1) {
+    const raw: unknown = v[idx];
+    if (!isObj(raw)) continue;
+    const d: Record<string, unknown> = obj(raw);
+    const kind: QuestionKind | undefined = QUESTION_KINDS.find((k: QuestionKind) => k === d.kind);
+    const options: QuestionOption[] = [];
+    if (Array.isArray(d.options)) {
+      for (const optRaw of d.options) {
+        if (!isObj(optRaw)) continue;
+        const od: Record<string, unknown> = obj(optRaw);
+        const label: string = str(od.label);
+        const desc: string = str(od.description);
+        const sample: QuestionOptionSample | undefined = questionOptionSampleOf(od.sample);
+        options.push({
+          label,
+          ...(desc ? { description: desc } : {}),
+          ...(sample ? { sample } : {}),
+        });
+      }
+    }
+    const header: string = str(d.header);
+    const context: string = str(d.context);
+    const decisionPack: QuestionDecisionPack | undefined = questionDecisionPackOf(d.decision_pack, kind);
+    out.push({
+      id: str(d.id) || String(idx),
+      ...(header ? { header } : {}),
+      question: str(d.question),
+      options,
+      ...(d.multiple === true ? { multiple: true } : {}),
+      ...(context ? { context } : {}),
+      ...(typeof d.must_owner === 'boolean' ? { must_owner: d.must_owner } : {}),
+      ...(kind ? { kind } : {}),
+      ...(decisionPack ? { decision_pack: decisionPack } : {}),
+    });
+  }
   return out;
 }

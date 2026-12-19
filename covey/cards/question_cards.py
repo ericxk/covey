@@ -1065,6 +1065,8 @@ def question_fit(record, topic="", title="", *, rowed=False, outer=None, elsewhe
 
 # 样张 (core/ui_samples.py, docs/ui.md 12): what the open form's question card draws above its first question.
 SAMPLES_HEAD = "以下 {n} 版样张仅为静态预览（内部按钮不可点击），请在下方选择对应选项。"
+SAMPLES_IMAGE_HEAD = "以下 {n} 版样张已在网页工作台提供放大对比，请在下方选择对应选项。"
+SAMPLE_IMAGE_NOTE = "图片样张已同步到网页工作台，点「打开网页」可放大对比"
 SAMPLE_LEFT_OUT = "该样张超出卡片容量，未展示"
 SAMPLE_IN_TOPIC = "该样张超出当前卡片容量，请前往话题内问题卡查看"  # Left out of the top-level copy, drawn on the card in the topic.
 SAMPLES_LEFT_OUT = "以下 {n} 版样张超出卡片容量，未展示"
@@ -1078,13 +1080,23 @@ def sample_blocks(record, left_out=(), elsewhere=()):
     """Each sample of ``record``'s questions (core/ui_samples.py ``kept``) as the card draws it: (elements, colours), its
     option's label in bold, the option's description in grey under it and then the sample, or why it is not drawn (a note
     ``carry`` kept, or SAMPLE_LEFT_OUT for the ``left_out`` ones, by their order: SAMPLE_IN_TOPIC for one of them another
-    card of the question draws, ``elsewhere``)."""
+    card of the question draws, ``elsewhere``). Image samples emit a compact pointer note to the web workbench."""
     blocks = []
     for index, (head, kept) in enumerate(_sample_heads(record)):
-        shown = [] if index in left_out else kept.get("elements") or []
-        why = ((SAMPLE_IN_TOPIC if index in elsewhere else SAMPLE_LEFT_OUT) if index in left_out
-               else kept.get("note", ""))
-        colors = (kept.get("colors") or {}) if shown else {}
+        if kept.get("kind") == "image":
+            shown = []
+            if kept.get("note"):
+                why = str(kept["note"])
+            elif kept.get("caption"):
+                why = f"{kept['caption']} · {SAMPLE_IMAGE_NOTE}"
+            else:
+                why = SAMPLE_IMAGE_NOTE
+            colors = {}
+        else:
+            shown = [] if index in left_out else kept.get("elements") or []
+            why = ((SAMPLE_IN_TOPIC if index in elsewhere else SAMPLE_LEFT_OUT) if index in left_out
+                   else kept.get("note", ""))
+            colors = (kept.get("colors") or {}) if shown else {}
         blocks.append(([md(head), *shown, *([note(why)] if why else [])], colors))
     return blocks
 
@@ -1125,10 +1137,12 @@ def _steps(record, form, elsewhere=()):
     if sampled:
         carried = _options_with_samples(record)
         drawable = [index for index, option in enumerate(carried) if ui_samples.kept(option).get("elements")]
+        image_only = bool(carried) and not drawable and all(ui_samples.kept(option).get("kind") == "image" for option in carried)
+        head_tmpl = SAMPLES_IMAGE_HEAD if image_only else SAMPLES_HEAD
         for gone in range(len(drawable) + 1):
             left_out = tuple(drawable[len(drawable) - gone:])
             blocks = sample_blocks(record, left_out, elsewhere)
-            shown = [note(SAMPLES_HEAD.format(n=len(carried)))]
+            shown = [note(head_tmpl.format(n=len(carried)))]
             colors = {}
             for elements, own in blocks:
                 shown += [{"tag": "hr"}, *elements]

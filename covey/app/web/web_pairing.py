@@ -8,12 +8,13 @@ import re
 import time
 from bisect import bisect_left, bisect_right
 
+from covey.app.questions import question_samples
 from covey.app.web import web_images, web_said
 from covey.app.web.web_said import NOT_ANSWERED  # turn.data answers' choice of a question the owner chose not to answer (data contract v4).
 from covey.app.answers import SKIPPED
 from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, SET_ASIDE, aside_offered, delegate_offered,
                                         question_must_owner)
-from covey.core import board_read, night_auto_advance, triage, web_sync
+from covey.core import ask_kinds, board_read, decision_pack, night_auto_advance, triage, ui_samples, web_sync
 from covey.core.jobs import job_key, topic_job_records
 from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
@@ -462,37 +463,93 @@ def _question_source_topic(row, topic, records=()) -> str:
     return ""
 
 
-def question(row, topic, count, project="", number=0, records=(), rows=()):
+def _web_option_sample(option, state, images, topic: str, asked_at: float, now: float) -> dict | None:
+    """Project an option's carried sample for the web workbench without ever exposing a local path."""
+    carried = ui_samples.kept(option)
+    if not carried:
+        return None
+    if carried.get("kind") == "image":
+        base: dict = {"kind": "image"}
+        if carried.get("name"):
+            base["name"] = str(carried["name"])
+        if carried.get("caption"):
+            base["caption"] = web_images.scrub(carried["caption"])
+        if carried.get("source") in ("local", "device"):
+            base["source"] = str(carried["source"])
+        if carried.get("note"):
+            return {**base, "note": web_images.scrub(carried["note"])}
+        cached = question_samples.resolve_cached(state, carried.get("cache")) if state is not None else None
+        if cached is None:
+            return {**base, "gone": True, "note": "样张文件已清理或不可用"}
+        w = int(carried.get("w") or 0)
+        h = int(carried.get("h") or 0)
+        if images is not None:
+            refs = images.refs([(cached, "")], "sample", topic, asked_at, now or time.time(), stable=True)
+            if refs:
+                ref = refs[0]
+                if ref.get("gone"):
+                    return {**base, "gone": True}
+                ident = str(ref.get("id") or "")
+                if ident:
+                    rw = int(ref.get("w") or w)
+                    rh = int(ref.get("h") or h)
+                    return {**base, "image_id": ident, **({"w": rw} if rw > 0 else {}), **({"h": rh} if rh > 0 else {})}
+            ident = images.known(cached, stable=True)
+            if ident and ident in images.bad:
+                return {**base, "note": "样张图片编码失败，请在飞书查看"}
+        return {**base, "pending": True, **({"w": w} if w > 0 else {}), **({"h": h} if h > 0 else {})}
+    if carried.get("elements"):
+        return ui_samples.card_preview(carried)
+    if carried.get("note"):
+        return {"kind": "note", "note": web_images.scrub(carried["note"])}
+    return None
+
+
+def question(row, topic, count, project="", number=0, records=(), rows=(), *, state=None, images=None, now=0.0):
     status = row.get("status", "pending")
     if status == "pending" and row.get("display_pending"):
         return None  # Held for a project's lead: not the owner's yet.
     if status == "pending" and not triage.held(row) and not board_read.asks(row):
         return None  # Its card not sent yet, or its result to go first: no 等我 on any card, so not open on the page either (T978).
+    asked_at = moment(row.get("created_at"))
     shown = []
     for index, each in enumerate(q for q in row.get("questions") or () if isinstance(q, dict)):
-        shown.append({"id": str(each.get("id") or index), "header": str(each.get("header") or ""), "question": str(each.get("question") or ""),
-                      "options": [{"label": str(o.get("label") or ""), "description": str(o.get("description") or "")}
-                                  for o in each.get("options") or () if isinstance(o, dict)],
+        kind = ask_kinds.question_kind(each)
+        pack = decision_pack.extract(each, scrub=web_images.scrub)
+        options = []
+        for o in each.get("options") or ():
+            if not isinstance(o, dict):
+                continue
+            item = {"label": str(o.get("label") or ""), "description": str(o.get("description") or "")}
+            sample = _web_option_sample(o, state, images, topic, asked_at, now)
+            if sample is not None:
+                item["sample"] = sample
+            options.append(item)
+        shown.append({"id": str(each.get("id") or index), "header": str(each.get("header") or ""),
+                      "question": str(each.get("question") or ""),
+                      "options": options,
                       "multiple": bool(each.get("multiple")),
                       "context": web_question_context(each),
-                      "must_owner": question_must_owner(each)})
+                      "must_owner": question_must_owner(each),
+                      "kind": kind,
+                      **({"decision_pack": pack} if pack else {})})
     answers = row.get("answers") if isinstance(row.get("answers"), dict) else {}
     said = web_images.scrub("；".join("、".join(str(a) for a in (value.get("answers") if isinstance(value, dict) else [value]) or ())
                                       for value in answers.values()))
-    state = QUESTION_STATES.get(status, "answered")
-    if state == "open" and triage.held(row):
-        state = "held"  # The lead has it first (COVEY_PROJECT_TRIAGE): not the owner's to answer, so not 等你 on the page.
-    closed_at, closed_by = closed(row, state, records, rows)
+    state_word = QUESTION_STATES.get(status, "answered")
+    if state_word == "open" and triage.held(row):
+        state_word = "held"  # The lead has it first (COVEY_PROJECT_TRIAGE): not the owner's to answer, so not 等你 on the page.
+    closed_at, closed_by = closed(row, state_word, records, rows)
     # 夜间自动推进 (core/night_auto_advance.py): when an open card goes on with its recommended options (epoch seconds), else None.
-    plan = night_auto_advance.plan(row) if state == "open" else None
-    source_topic = _question_source_topic(row, topic, records) if state == "open" else ""
+    plan = night_auto_advance.plan(row) if state_word == "open" else None
+    source_topic = _question_source_topic(row, topic, records) if state_word == "open" else ""
     return {"topic_key": topic, "turn_key": f"{topic}:{count + 1}" if status == "pending" else "", "questions": shown,
-            "state": state, "answer": said, "asked_at": moment(row.get("created_at")),
-            "answered_at": closed_at if state == "answered" else None, "closed_at": closed_at, "closed_by": closed_by,
+            "state": state_word, "answer": said, "asked_at": asked_at,
+            "answered_at": closed_at if state_word == "answered" else None, "closed_at": closed_at, "closed_by": closed_by,
             "auto_advance_at": plan["at"] if plan else None,
             "project_key": project, "topic_number": number,
             **({"source_topic_key": source_topic} if source_topic else {}),
-            **lesser(row, state, closed_by), **auto_control(row, records)}
+            **lesser(row, state_word, closed_by), **auto_control(row, records)}
 
 
 def auto_control(row, records=()) -> dict:

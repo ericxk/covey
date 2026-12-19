@@ -25,7 +25,8 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import ask_kinds, limits, night_auto_advance, question_gate, revisit_checks, revisits, shown_images, topic_gist
+from covey.core import (ask_kinds, decision_pack, limits, night_auto_advance, question_gate, revisit_checks, revisits,
+                        shown_images, topic_gist, ui_samples)
 from covey.core.checkpoint import (ACCEPTANCE_CHARS, ACCEPTANCE_FIELDS, DELIVERY_CHARS, DELIVERY_FIELDS, MAX_CHECKPOINT_BYTES,
                                    MAX_STEPS, STEP_STATES, STEP_TITLE_CHARS, checkpoint_steps, needs_owner, normalize_questions,
                                    shaped_option, step_words)
@@ -76,19 +77,35 @@ def question_error(raw, index, strict=False) -> str:
     kind = raw.get("kind")
     if (strict or kind is not None) and kind not in ask_kinds.QUESTION_KINDS:
         return f"{where}的 kind 只能是 {'、'.join(ask_kinds.QUESTION_KINDS)} 之一"
+    pack_errors = decision_pack.validate_fields(raw, where)
+    if pack_errors:
+        return pack_errors[0]
+    options = raw.get("options")
     if strict:
+        if isinstance(options, list):
+            for number, option in enumerate(options, 1):
+                if isinstance(option, dict) and ui_samples.FIELD in option:
+                    bad_sample = ui_samples.option_sample_error(option.get(ui_samples.FIELD), f"{where}的第 {number} 个选项")
+                    if bad_sample:
+                        return bad_sample
         return ""
     if raw.get("isSecret"):
         return f"{where}要的是密钥：问题卡不收密钥，请用户自己配好"
     if raw.get("multiple") not in (None, True, False):
         return f"{where}的 multiple 要是 true 或 false"
-    options = raw.get("options")
     if options is None:
         return ""
     if not isinstance(options, list):
         return f"{where}的 options 要是列表"
     unlabelled = [str(number) for number, option in enumerate(options, 1) if shaped_option(option) is None]
-    return f"{where}的第 {'、'.join(unlabelled)} 个选项没有 label" if unlabelled else ""
+    if unlabelled:
+        return f"{where}的第 {'、'.join(unlabelled)} 个选项没有 label"
+    for number, option in enumerate(options, 1):
+        if isinstance(option, dict) and ui_samples.FIELD in option:
+            bad_sample = ui_samples.option_sample_error(option.get(ui_samples.FIELD), f"{where}的第 {number} 个选项")
+            if bad_sample:
+                return bad_sample
+    return ""
 
 
 def card_errors(questions, strict=False) -> list[str]:

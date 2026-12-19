@@ -1149,6 +1149,15 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 **旧网页、旧 Covey**：Covey 不给不到 v110 的页面推 `panel_event`（旧网页服务端不认这个类型，会连同一批拒收）；话题条目里的 `panel_refs` 旧网页服务端存下也不投影给页面。不到 v110 的网页不发 `panel_origin` 和 `panel_call`；旧 Covey 收到带话题的 `panel_call` 回“plugin_op 不带 topic_key 和 project_key”，收到 `panel_origin` 不认这个字段、当普通的话发。新字段都是可选的。
 
+### 数据约定 v111：网页问题卡原生样张与紧凑决策包
+
+网页工作台上的问题卡新增两项渐进增强能力（全部可选、不建新表、不改既有发件协议、不加环境变量开关）：
+
+- **选项视觉样张（`questions[].options[].sample`）**：单选题的选项在登记问题时可携带图片绝对路径（或 `{"path", "caption"?}`）或卡片 JSON 样张（`core/ui_samples.py`、`app/questions/question_samples.py`）。图片样张经后缀、魔数、Pillow 像素上限（10 MB / 2500 万像素）、软链禁止（`O_NOFOLLOW`）和凭据目录黑名单（`artifact_policy.device_policy`）校验后，本机与设备话题分别复制到受控只读缓存 `<state>/question-samples/<topic_slug>/<sha256><ext>`，再由现有受鉴权 `WebImages` 通道（`/api/images/:id?v=thumb|full`）同步缩略图与原图；记录与同步数据里绝不暴露本机或设备路径。卡片 JSON 样张同时投影出安全文本预览（`kind: "card"`）。前端在选项上方提供桌面 2–3 列、手机 2 列并排样张对比网格，点图进全屏灯箱缩放与左右切换，底栏按钮同步选中下方选项，并自带“仅看文字 / 展开样张”前端降级开关与加载失败兜底重试。
+- **紧凑决策包摘要（`questions[].kind` 与 `questions[].decision_pack`）**：仅对高价值决策题（`kind` 为 `decision` 或 `owner_asked`，且非一档高危或审批）下发可选 `decision_pack`（`background`、`evidence`、`cost`、`plan_url`、`plan_title`），缺哪项就不下发、不占空间；普通一档确认卡与简单追问不展示决策包。`plan_url` 经前后端双端校验（`core/decision_pack.py`、`workbench.shapes.ts`、`questionDecision.ts`），只放行合规 `https://` 域名并以新标签页安全打开（`target="_blank" rel="noopener noreferrer"`）。
+- **生命周期清理与缓存联动**：日常维护新增 `QuestionSamples` 规则（`core/maintenance_rules.py`），自动清理超过 14 天或所属话题目录已删除且无活跃问题引用的样张缓存；`app/web/web_collect.py` 的 `hot_inputs` 对含图片样张的话题纳入 `_images_sig()`，样张后台上传完成后即时刷新等待中的网页问题卡。
+- **旧网页、旧 Covey**：新字段全部可选，旧网页忽略新字段照旧展示纯文字选项；旧 Covey 不下发新字段时网页问题卡按原样渲染。
+
 ### 数据约定 v109：账号与额度手动切号
 
 配了两个及以上 Antigravity 账号时，以前网页「账号与额度」只能只读看数和全量刷新，没法按组切在用号、停用异常号、锁定只用或单号探测。v109 在保持所有字段只加不改的前提下，补齐号池写操作 `quota_account` 与快照控制字段；不新增环境变量开关，按 `settings.ops` 和来源的 `actions` 自动生效。
@@ -1581,5 +1590,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v108 | 问题卡提速与等你账快捷跳转（[数据约定 v108](#数据约定-v108问题卡提速与等你账快捷跳转)）：问题条目多可选 `questions[].must_owner` 标记一档高危与 `owner_asked`，`asks` 多可选 `waiting_keys` 传 `owner_ledger` 顺序；旧网页忽略、旧 Covey 保守降级 |
 | v109 | 账号与额度手动切号（[数据约定 v109](#数据约定-v109账号与额度手动切号)）：发件多 `quota_account`（`use` / `pause` / `resume` / `only` / `auto` / `probe`，不带话题和专项，仅用户可点、按 `settings.ops` 门控、单走 `quota` 车道并在回执前推送更新后的 `quota` 条目）；`quota` 条目只加不改补 `mode`、`actions`、`pinned`、`topics` 及展示字段 `only`、`manual`、`switched`、`switch_rule`、`probed_at`；不建表，旧网页忽略新字段 |
 | v110 | 插件面板槽（[数据约定 v110](#数据约定-v110插件面板槽)）：同步类型多 `panel_event`（面板事件和单包，两张新表 `panel_events`、`panel_bundles`，托管平台的已有应用要跑迁移），普通话题多可选 `panel_refs`，`say` 多可选 `panel_origin`（模型收到 `<panel_action confirmed="user">` 块，有问题卡时排队），`plugin_op` 多只读的 `panel_call`（带话题），网页服务端多单包、快照、长轮询和自托管 SSE 四个接口；旧网页不推、不发，可选 |
+| v111 | 网页问题卡原生样张与紧凑决策包（[数据约定 v111](#数据约定-v111网页问题卡原生样张与紧凑决策包)）：问题条目多可选 `questions[].kind`、仅对 `decision` / `owner_asked` 产出的 `questions[].decision_pack`（`background` / `evidence` / `cost` / `plan_url` / `plan_title`）与选项可选 `sample`（经受控只读缓存与既有 `WebImages` 通道同步图片，或卡片 JSON 文本预览）；不建表、不加开关，旧网页忽略 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

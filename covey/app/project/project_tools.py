@@ -71,8 +71,8 @@ from covey.app.butler import butler_asks, butler_topics
 from covey.app.project import lead_thread, project_approvals, project_end, project_lead, project_peers, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
-from covey.core import (ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, question_gate,
-                        quota_hold, reply_check, triage)
+from covey.core import (ask_kinds, butler, decision_pack, memory, memory_gate, memstore, project_actions, project_memory,
+                        projects, question_gate, quota_hold, reply_check, triage, ui_samples)
 from covey.core import checkpoint_write, topic_first
 from covey.core import turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
@@ -762,9 +762,23 @@ def ask_question(raw, index) -> dict:
     where = f"第 {index} 题"
     qid, words, kind = " ".join(str(raw.get("id") or "").split()), _words(raw.get("question"), 500), raw.get("kind")
     made = {"id": qid, "question": words, "kind": kind}
-    for name, limit in (("header", 40), ("context", 300)):
+    for name, limit in (("header", 40), ("context", 300), ("background", decision_pack.BACKGROUND_CHARS),
+                        ("evidence", decision_pack.EVIDENCE_CHARS), ("cost", decision_pack.COST_CHARS),
+                        ("plan_title", decision_pack.PLAN_TITLE_CHARS)):
         if _words(raw.get(name)):
             made[name] = _words(raw.get(name), limit)
+    if decision_pack.valid_plan_url(raw.get("plan_url")):
+        made["plan_url"] = decision_pack.valid_plan_url(raw.get("plan_url"))
+    if isinstance(raw.get("decision_pack"), dict):
+        nested = {}
+        for name, limit in (("background", decision_pack.BACKGROUND_CHARS), ("evidence", decision_pack.EVIDENCE_CHARS),
+                            ("cost", decision_pack.COST_CHARS), ("plan_title", decision_pack.PLAN_TITLE_CHARS)):
+            if _words(raw["decision_pack"].get(name)):
+                nested[name] = _words(raw["decision_pack"].get(name), limit)
+        if decision_pack.valid_plan_url(raw["decision_pack"].get("plan_url")):
+            nested["plan_url"] = decision_pack.valid_plan_url(raw["decision_pack"].get("plan_url"))
+        if nested:
+            made["decision_pack"] = nested
     if raw.get("multiple") is True:
         made["multiple"] = True
     options, labels = [], set()
@@ -778,6 +792,18 @@ def ask_question(raw, index) -> dict:
             item["description"] = _words(option.get("description"), 200)
         if isinstance(option, dict) and isinstance(option.get("grants_approval"), bool):
             item["grants_approval"] = option["grants_approval"]
+        if isinstance(option, dict) and option.get(ui_samples.FIELD):
+            raw_sample = option[ui_samples.FIELD]
+            if isinstance(raw_sample, str) and raw_sample.strip():
+                item[ui_samples.FIELD] = raw_sample.strip()
+            elif isinstance(raw_sample, dict):
+                carried = ui_samples.kept(option)
+                if carried:
+                    item[ui_samples.FIELD] = dict(carried)
+                else:
+                    path, caption = ui_samples.sample_input(raw_sample)
+                    if path:
+                        item[ui_samples.FIELD] = {"path": path, **({"caption": caption} if caption else {})}
         options.append(item)
     if options:
         made["options"] = options

@@ -20,6 +20,9 @@ import { AutoControlActions } from './AutoControlActions';
 import { clearDraftAttachments, useAttachments } from './attachments';
 import { useComposerFiles } from './ComposerFiles';
 import { QuestionEditor, QuestionMoreMenu } from './QuestionInput';
+import { QuestionDecisionPack } from './QuestionDecisionPack';
+import { QuestionSamples } from './QuestionSamples';
+import { hasQuestionSamples, shouldHideLegacyContext, visibleDecisionPack } from './questionDecision';
 import { Sheet } from './m/Sheet';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { usePaneFocused } from './PaneContext';
@@ -53,6 +56,7 @@ import {
 } from './questionForm';
 import './autonomy.css';
 import './question-editor.css';
+import './question-decision.css';
 
 export { canDelegateQuestion, splitQuestionContext };
 
@@ -877,6 +881,8 @@ export const QuestionPanel: React.FC<{
       />
     ) : null;
     const showLesserRow: boolean = !free(q) || !form.single || c.skip;
+    const decisionPack = visibleDecisionPack(q);
+    const hideLegacyCtx: boolean = shouldHideLegacyContext(q, decisionPack);
     return (
       <div key={q.id} className="q-item" data-missing={flag ? '1' : undefined}>
         {q.header && (!multiQ || showAll) ? <div className="mini-note">{q.header}</div> : null}
@@ -886,7 +892,8 @@ export const QuestionPanel: React.FC<{
           {q.multiple ? <span className="t3 q-multi">（可多选）</span> : null}
           {flag ? <span className="q-flag"> · 还没处理</span> : null}
         </div>
-        {q.context ? (() => {
+        {decisionPack ? <QuestionDecisionPack question={q} pack={decisionPack} /> : null}
+        {q.context && !hideLegacyCtx ? (() => {
           const ctxInfo = splitQuestionContext(q.context);
           const ctxKey = `${activeToken}:${q.id}`;
           const expanded: boolean = Boolean(ctxOpen[ctxKey]);
@@ -910,6 +917,14 @@ export const QuestionPanel: React.FC<{
             </div>
           );
         })() : null}
+        {!free(q) && hasQuestionSamples(q) ? (
+          <QuestionSamples
+            question={q}
+            pickedLabels={c.picked}
+            disabled={locked}
+            onPickOption={(o: QuestionOption) => pickOption(q, qi, o)}
+          />
+        ) : null}
         {free(q) ? null : (
           <GlideMenu className="opts">
             {q.options.map((o: QuestionOption, i: number) => {

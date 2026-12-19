@@ -26,7 +26,7 @@ from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
 from covey.core.paths import data_home_for, service_root, tmpdir_override, worktree_root_override
 from covey.core.process import paths_in_commands, paths_in_use
-from covey.core import bg, job_archive, memstore, project_library, project_memory, topic_pins, web_sync
+from covey.core import bg, job_archive, memstore, project_library, project_memory, topic_pins, ui_samples, web_sync
 from covey.core.projects import CANCELLED, DONE, valid_id
 from covey.core.proxy import BATCH_TRANSITIONS
 from covey.core.run_dir import RUNS, runner_alive, runner_info
@@ -44,6 +44,7 @@ TEMPORARY_DAYS = 7
 WORKTREE_DAYS = 1
 KEEP_RELEASES = 2
 DEPLOY_RUN_DAYS = 14
+QUESTION_SAMPLE_DAYS = 14
 RELEASE_GRACE_SECONDS = 3600
 _WORKTREE_SCAN_LIMIT = 200
 _WORKTREE_NEW_LAYOUT = re.compile(r"T(\d+)-([0-9a-f]{8})")
@@ -1460,6 +1461,92 @@ class DeployRuns(Rule):
         plan[self.keys[0]] = removed
 
 
+def _active_sample_caches(state: Path) -> set[str]:
+    """Relative cache paths under ``question-samples/`` still referenced by an open or unsettled question."""
+    folder = state / "questions"
+    if not folder.is_dir():
+        return set()
+    active: set[str] = set()
+    open_states = frozenset({"pending", "set_aside", "submitting", "uncertain"})
+    for _, record in directory_store(folder).query(readonly=True):
+        if record.get("status", "pending") not in open_states:
+            continue
+        for q in record.get("questions") or ():
+            if not isinstance(q, dict):
+                continue
+            for opt in q.get("options") or ():
+                kept = ui_samples.kept(opt)
+                if kept.get("kind") == "image" and isinstance(kept.get("cache"), str) and kept["cache"]:
+                    active.add(kept["cache"])
+    return active
+
+
+class QuestionSamples(Rule):
+    """Controlled read-only question sample images under ``<state>/question-samples/`` no longer referenced by any
+    active question: removed after QUESTION_SAMPLE_DAYS (or 1 day after their topic directory is gone)."""
+    keys = ("remove_question_samples",)
+    days = QUESTION_SAMPLE_DAYS
+    title = f"清理超过 {QUESTION_SAMPLE_DAYS} 天或话题已删且无活跃问题引用的样张缓存（question-samples/）"
+
+    def select(self, run):
+        folder = run.state / ui_samples.SAMPLE_CACHE_DIR
+        if not folder.is_dir() or folder.is_symlink():
+            return []
+        active = _active_sample_caches(run.state)
+        cutoff = run.cutoff(self.days)
+        orphan_cutoff = run.now - DAY
+        topics_dir = run.state / "topics"
+        found: list[str] = []
+        for topic_dir in sorted(folder.iterdir()):
+            if topic_dir.is_symlink() or not topic_dir.is_dir():
+                continue
+            topic_gone = not (topics_dir / topic_dir.name).exists()
+            for entry in sorted(topic_dir.iterdir()):
+                if entry.is_symlink() or not entry.is_file():
+                    continue
+                rel = f"{topic_dir.name}/{entry.name}"
+                if rel in active:
+                    continue
+                if _untouched_since(entry, cutoff) or (topic_gone and _untouched_since(entry, orphan_cutoff)):
+                    found.append(str(entry))
+        return found
+
+    def apply(self, run, plan):
+        folder = run.state / ui_samples.SAMPLE_CACHE_DIR
+        if not folder.is_dir() or folder.is_symlink():
+            return
+        root = folder.resolve()
+        active = _active_sample_caches(run.state)
+        cutoff = run.cutoff(self.days)
+        orphan_cutoff = run.now - DAY
+        topics_dir = run.state / "topics"
+        touched_dirs: set[Path] = set()
+        for raw in plan.get(self.keys[0]) or ():
+            entry = Path(raw)
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            try:
+                resolved = entry.resolve()
+                rel_parts = resolved.relative_to(root).parts
+            except (OSError, ValueError):
+                continue
+            if len(rel_parts) != 2:
+                continue
+            rel = f"{rel_parts[0]}/{rel_parts[1]}"
+            if rel in active:
+                continue
+            topic_gone = not (topics_dir / rel_parts[0]).exists()
+            if _untouched_since(entry, cutoff) or (topic_gone and _untouched_since(entry, orphan_cutoff)):
+                entry.unlink(missing_ok=True)
+                touched_dirs.add(entry.parent)
+        for topic_dir in touched_dirs:
+            try:
+                if topic_dir.is_dir() and not topic_dir.is_symlink() and not any(topic_dir.iterdir()):
+                    topic_dir.rmdir()
+            except OSError:
+                pass
+
+
 HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS = History(), Checkpoints(), Traces(), SlimRecords()
 TEMPORARY, RUNS_DIRS, PROXY_BATCHES, JOURNALS = Temporary(), Runs(), ProxyBatches(), Journals()
 LOCKS, DIFFS, BACKUPS, STALE = Locks(), Diffs(), Backups(), Stale()
@@ -1467,12 +1554,13 @@ TRACK_SESSIONS, PROJECT_RECORDS = TrackSessions(), ProjectRecords()
 PROJECT_LIBRARIES, PROJECT_MEMORIES, MEMORY_FILES = ProjectLibraries(), ProjectMemories(), MemoryFiles()
 ARCHIVE_JOBS = ArchiveJobs()
 WORKTREES, RELEASES, DEPLOY_RUNS = Worktrees(), Releases(), DeployRuns()
+QUESTION_SAMPLES = QuestionSamples()
 
 
 # Every rule, in the order of the plan's keys (then "backup", the run's own, named by maintain).
 RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, LOCKS, DIFFS,
          BACKUPS, STALE, JOURNALS, TRACK_SESSIONS, PROJECT_RECORDS, PROJECT_LIBRARIES, PROJECT_MEMORIES,
-         MEMORY_FILES, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS)
+         MEMORY_FILES, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS, QUESTION_SAMPLES)
 
 
 # The order the cleanup carries them out in. LOCKED first: each step under LOCK, only while no job is registered.
@@ -1482,7 +1570,7 @@ RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY
 # directories (T1138). Old backups go in maintain, stale records in close_stale.
 LOCKED = (HISTORY, CHECKPOINTS)
 FREE = (TRACK_SESSIONS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, PROJECT_LIBRARIES, PROJECT_MEMORIES, PROJECT_RECORDS, TRACES,
-        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, DIFFS, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS)
+        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, DIFFS, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS, QUESTION_SAMPLES)
 CLEANUP = LOCKED + FREE
 
 
@@ -1491,4 +1579,4 @@ REMOVALS = tuple(key for rule in RULES for key in rule.keys if key.startswith("r
 # The order --dry-run lists them in.
 DRY_RUN = (BACKUPS, HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, TRACK_SESSIONS, PROXY_BATCHES, PROJECT_LIBRARIES,
            PROJECT_MEMORIES, PROJECT_RECORDS,
-           RUNS_DIRS, LOCKS, DIFFS, STALE, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS)
+           RUNS_DIRS, LOCKS, DIFFS, STALE, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS, QUESTION_SAMPLES)

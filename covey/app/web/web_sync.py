@@ -3668,7 +3668,10 @@ class WebSync:
                 # A card that went on by itself is drawn with its turn's status (web_pairing.auto_control), as the topic's build has it.
                 auto = night_auto_advance.auto_answered(record)
                 rec_jobs = topic_job_records(state, rec_topic, readonly=True) if is_restore or auto else ()
-                made = web_pairing.question(record, shown, 0, found.id if found is not None else "", int(label[1:]) if label[1:].isdigit() else 0, rec_jobs)
+                made = web_pairing.question(
+                    record, shown, 0, found.id if found is not None else "",
+                    int(label[1:]) if label[1:].isdigit() else 0, rec_jobs,
+                    state=state, images=self.images, now=time.time())
                 if made:
                     q_item = web_sync.item("question", token, made, ver=read_ver)
                     with self.backlog_lock:

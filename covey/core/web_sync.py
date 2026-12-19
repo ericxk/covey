@@ -36,7 +36,11 @@ from covey.core import channel_ids, env as cenv, file_cache, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v110: 插件面板槽，同步类型多 ``panel_event``（面板事件进 panel_events 表、
+# The data contract this Covey speaks (docs/web.md 数据约定 v111: 网页问题卡原生样张与紧凑决策包，问题条目 ``questions[]``
+# 新增可选 ``kind``、仅对 ``decision`` / ``owner_asked`` 产出的可选 ``decision_pack``（``background``、``evidence``、``cost``、
+# ``plan_url``、``plan_title``，链接仅放行合规 https:// 域名）与选项可选 ``sample``（经受控只读缓存 ``question-samples/`` 与
+# 现有 ``WebImages`` 通道同步的图片 ``image_id``/尺寸/加载态，或 CardKit JSON 文本预览）；全部可选、渐进增强、旧网页忽略；
+# v110: 插件面板槽，同步类型多 ``panel_event``（面板事件进 panel_events 表、
 # 装配好的面板单包进 panel_bundles 表，都不进快照，表没建时服务端回 ``panel_events_missing``，只推给说了 v110 及以上的网页，
 # ``PANEL_FROM``），话题条目多可选 ``panel_refs``（这个话题能开的面板），say 多可选 ``panel_origin``（面板确认栏发出的写动作，轮次上
 # 带回来），plugin_op 多只读的 ``panel_call``（要 topic_key）；
@@ -132,7 +136,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 110
+CONTRACT_VERSION = 111
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's

@@ -264,6 +264,7 @@
 | `app/questions/provenance.py` | Whether a turn's words are the owner's own |
 | `app/questions/question_dedup.py` | Before a question reaches the owner, the same question answered before |
 | `app/questions/question_display.py` | Where a question is shown |
+| `app/questions/question_samples.py` | Controlled read-only staging and resolution for question option visual samples |
 | `app/questions/questions.py` | Durable questions: the Questions component, answers and delivery recovery |
 
 ### app/steer
@@ -471,6 +472,7 @@
 | `core/criteria.py` | A topic's completion criteria (完成标准) |
 | `core/daily_briefing.py` | 群日报's files under <state>/daily-briefings/: what is read once at their edge and kept |
 | `core/danger_guard.py` | 本机高危命令拦截: four things a topic's own Harness does not do on this machine before the owner said yes, read from … |
+| `core/decision_pack.py` | Compact decision pack for high-value web question cards (`decision` and `owner_asked` only) |
 | `core/defaults.py` | Product defaults, separate from provider-native default metadata |
 | `core/deliveries.py` | Supplements sent into a running task: one delivery record each |
 | `core/delivery_pipeline.py` | 交付进度: where the changes are between landing on main and being live on this machine's Bridge and web page, and … |
@@ -681,7 +683,7 @@
 | `core/turn_source.py` | 轮次来源: what started a turn, as a field only the Bridge writes, so no reader guesses it from a message id or a … |
 | `core/turn_words.py` | The words the cards, the pinned board and the butler say about a turn and a topic, in one place |
 | `core/ui_command.py` | `covey ui`: `guide` prints how a ui block is written |
-| `core/ui_samples.py` | 样张: a checkpoint question's option may carry `sample`, the absolute path of a JSON file with a card (schema … |
+| `core/ui_samples.py` | 样张: a checkpoint question's option may carry `sample`, either the absolute path of a CardKit JSON file … |
 | `core/ui_spec.py` | 智能 UI 的 ui 块: a reply's ui fenced block is a JSON tree of components, checked here once (`parse` |
 | `core/updates.py` | Per-task coalesced UI updates, isolated from backend event handling |
 | `core/upgrader.py` | Where a bot's upgrader is |
