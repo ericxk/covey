@@ -398,7 +398,7 @@ const AccountRow: React.FC<{
           {showMeta ? (
             <div className="mq-meta">
               {topics ? (
-                <span className={`mq-meta-topics${topics.zero ? ' zero' : ''}`} title={topics.title}>
+                <span className="mq-meta-topics" title={topics.title}>
                   {topics.text}
                 </span>
               ) : null}
@@ -545,7 +545,7 @@ const PhoneAccount: React.FC<{
 
       {showMeta ? (
         <div className="mq-pa-meta">
-          {topics ? <span className={`mq-meta-topics${topics.zero ? ' zero' : ''}`}>{topics.text}</span> : null}
+          {topics ? <span className="mq-meta-topics" title={topics.title}>{topics.text}</span> : null}
           {topics && (probing || updatedText) ? <span aria-hidden="true">·</span> : null}
           {probing ? (
             <span className="mq-meta-probing">

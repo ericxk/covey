@@ -15,7 +15,7 @@ import { Button, IconButton } from '@client/src/components/ui/button';
 import { Dialog, DialogContent, DialogFooter } from '@client/src/components/ui/dialog';
 import { DrawerTitle, Sheet, SheetContent } from '@client/src/components/ui/drawer';
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from '@client/src/components/ui/menu';
-import { affectedTopicsForSwitch, groupQuotaBrief, maskEmail, type QuotaGroupOption } from './quota';
+import { ACTIVE_TOPICS_SCOPE, affectedTopicsForSwitch, groupQuotaBrief, maskEmail, type QuotaGroupOption } from './quota';
 import type { QuotaAccountRowMeta, QuotaSourceControls } from './quotaSelectors';
 
 export interface BusyAccountOp {
@@ -344,7 +344,7 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
     : hasBlocked
       ? '所选组暂不可切'
       : tier === 'handoff'
-        ? (aff.count > 0 ? `确认交接强切（${aff.count} 个话题）` : '确认交接强切')
+        ? (aff.count > 0 ? `确认交接强切（${aff.count} 个活跃话题）` : '确认交接强切')
         : '确认平滑切换';
 
   const handleConfirm = (): void => {
@@ -452,11 +452,11 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
             <p className="sw-tier-desc">
               {aff.count > 0 ? (
                 <>
-                  把「{aff.fromLabel}」上挂着的 <strong>{aff.count} 个老会话</strong>
-                  ，下一轮自动开新会话并带上交接切到「{account.name}」。
+                  把「{aff.fromLabel}」当前 <strong>{aff.count} 个活跃话题</strong>
+                  （以及更早的旧会话）在下一轮自动开新会话并带上交接切到「{account.name}」。
                 </>
               ) : (
-                <>当前其他号没有挂载的老会话，将直接把该组设为「{account.name}」。</>
+                <>其他号当前没有活跃话题，将直接把该组设为「{account.name}」（更早的旧会话日后续跑时也会自动交接）。</>
               )}
             </p>
             <div className="sw-failover-keep" data-testid="quota-failover-keep">
@@ -486,11 +486,11 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
             <p className="sw-tier-desc">
               {aff.count > 0 ? (
                 <>
-                  只让新开的话题用「{account.name}」，原有的 <strong>{aff.count} 个老会话</strong>
-                  继续留在「{aff.fromLabel}」原位续跑。
+                  只让新开的话题用「{account.name}」，「{aff.fromLabel}」当前 <strong>{aff.count} 个活跃话题</strong>
+                  （及其他已有会话）继续留在原号续跑。
                 </>
               ) : (
-                <>只把该组新会话切到「{account.name}」，不动任何历史会话。</>
+                <>只把该组新会话切到「{account.name}」，已有会话继续留在原号不动。</>
               )}
             </p>
             <span className="sw-tier-cost">
@@ -498,6 +498,9 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
             </span>
           </button>
         </div>
+        <p className="sw-scope" data-testid="quota-switch-scope">
+          活跃话题统计范围：{ACTIVE_TOPICS_SCOPE}。
+        </p>
       </div>
 
       <div className="sw-risk" data-testid="quota-switch-risk">

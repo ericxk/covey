@@ -47,7 +47,7 @@
 | `accounts[].available_at` | 否 | 不能用时最早几点能用（epoch 秒）；能用时 null。**能不能用由来源判断**（网关有保留线、保护线、按 Key 限号），Covey 不从百分比推 |
 | `accounts[].active` | 否 | 只对“一次只用一个号”的来源（agy）：当前在用的那个 |
 | `accounts[].pinned` | 否 | 该模型组是否手动指定到这个号（`true` 时才写） |
-| `accounts[].topics` | 否 | 这个号在该组当前挂着的活跃话题数（非负整数） |
+| `accounts[].topics` | 否 | 这个号在该组当前的活跃话题数（非负整数；仅统计未退役且运行/排队/等待、有活跃回看或长命令，或近 3 天有对话的话题） |
 | `accounts[].expires_at` | 否 | 订阅或一次性号的到期时刻 |
 | `accounts[].login` | 否 | 这个号登录用的邮箱（agy 从自己的 `cli.log` 读，页面上整个写出来）。像邮箱、80 字以内才留，其余丢掉；**这是唯一不脱敏的文字**，别的来源别往里写不该给用户看的东西 |
 | `accounts[].windows[].kind` | 是 | `5h`、`7d`、`day`、`other`：页面一种一列（`other` 不画），也用来排序；别的写法当 `other` |
@@ -202,7 +202,7 @@ json.dump({"schema": 1, "title": "Claude · 我的 VPS", "collected_at": time.ti
 
 **邮箱和模型池**：页面上 agy 每个号写它登录的 Google 邮箱：取这个号自己的 `antigravity-cli/cli.log`（本机原来的登录在真实 HOME 的 `~/.gemini/antigravity-cli/`，其余号在它 `home` 目录下同路径）最后一行 `OAuth: authenticated successfully as <邮箱>`，写进快照的 `accounts[].login`；读不到时用状态里记着的上一个，都没有才显示 `agy-accounts.json` 里的名字。**只读这份日志，绝不读 `antigravity-oauth-token` 这类令牌文件。** 页面上一个号一行，画它有读数的模型池（最近一次 `/usage` 报了的组）和近 7 天跑过的模型池（看 `turns.jsonl` 的 group，写在各份 agy 快照的 `recent` 里），几个池在同一格上下排；都没有的备用号取任何号跑过的池，都没跑过就是 Gemini。模型池不写死：Gemini、Claude/GPT 两组之外，`/usage` 报出别的组时（`backends/agy/accounts.py` 的 `groups_of`），下一次写快照就多一份 `agy.<组>`，组名用 agy 自己给的名字。
 
-**页面上的读数**：agy 一个模型组一份快照（来源 `agy.gemini`、`agy.3p`），按状态现做：谁在用、是否手动指定（`pinned`）、当前挂着几个活跃话题（`topics`）、号池模式（`mode`）和可用操作（`actions`）、谁用完到几点、谁要重新登录或暂停、谁因地区或资格不可用挡到几点，加上每个号最近一次 `/usage` 的读数（换号时查的、页面「刷新」查的，或单号按需「查一下额度」查的）。备用号从不定时去查，所以它的读数常是几小时前的，页面照实标出。
+**页面上的读数**：agy 一个模型组一份快照（来源 `agy.gemini`、`agy.3p`），按状态现做：谁在用、是否手动指定（`pinned`）、当前活跃话题数（`topics`，仅统计未退役且运行/排队/等待、有活跃回看或长命令，或近 3 天有对话的话题）、号池模式（`mode`）和可用操作（`actions`）、谁用完到几点、谁要重新登录或暂停、谁因地区或资格不可用挡到几点，加上每个号最近一次 `/usage` 的读数（换号时查的、页面「刷新」查的，或单号按需「查一下额度」查的）。备用号从不定时去查，所以它的读数常是几小时前的，页面照实标出。
 
 ## 页面和提醒
 

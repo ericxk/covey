@@ -851,9 +851,23 @@ test('方案 A 切号浮层数据：受影响老会话数汇总、各组剩余�
   assert.equal(await lock.run(async () => { calls += 1; return 'next'; }), 'next');
   assert.equal(calls, 2);
 
-  // 行级元数据选择器
+  // 行级元数据选择器：展示“N 个活跃话题”，悬停附带模型组明细与真实统计范围，0 个活跃话题行内隐藏
   const meta = QS.selectQuotaAccountMeta(s, s.accounts[0], NOW, NOW - 10);
-  assert.equal(meta.topics.text, '挂着 5 个话题');
+  assert.equal(meta.topics.text, '5 个活跃话题');
+  assert.equal(meta.topics.count, 5);
+  assert.equal(meta.topics.zero, false);
+  assert.equal(
+    meta.topics.title,
+    `Gemini 3 个活跃话题 · Claude / GPT 2 个活跃话题\n${Q.ACTIVE_TOPICS_SCOPE}`,
+  );
+  // 仅单池有活跃话题时，悬停只列有活跃话题的模型组
+  const metaSpare = QS.selectQuotaAccountMeta(s, s.accounts[1], NOW, 0);
+  assert.equal(metaSpare.topics.text, '1 个活跃话题');
+  assert.equal(metaSpare.topics.title, `Gemini 1 个活跃话题\n${Q.ACTIVE_TOPICS_SCOPE}`);
+  // 活跃话题数为 0 时行内不展示“挂着 0 个话题”（返回 null），无 topics 字段的只读网关也返回 null
+  assert.equal(QS.selectQuotaAccountMeta(s, s.accounts[2], NOW, 0).topics, null);
+  assert.equal(Q.accountTopicsOf(acct('零号', [pool([], { key: 'gemini', label: 'Gemini', topics: 0 })], { topics: 0 })), null);
+  assert.equal(Q.accountTopicsOf(acct('网关号', [pool([], { key: '', label: '' })])), null);
   assert.equal(meta.probeCooldownSec, 110);
   assert.equal(meta.isPaused, false);
 });
@@ -950,4 +964,11 @@ test('切号回归：浮层重渲染防重置、耗尽/冷却不可切、无损�
   assert.match(panel, /res\.settled/u, '等 quota 重拉落定后再释放按钮');
   assert.match(panel, /sourceId\?: string/u, '回执仅记 sourceId，撤销时查最新快照');
   assert.match(panel, /aria-label=\{badge\.dotMode === 'locked' \? '锁定只用' : '在用'\}/u, '手机锁定池圆点读屏区分锁定只用');
+  // 活跃话题文案与统计范围守卫：不再出现易误会的“挂着 N 个话题 / 老会话”，弹窗明示统计范围
+  assert.equal(read('quota.ts').includes('挂着'), false);
+  assert.equal(controls.includes('老会话'), false);
+  assert.equal(controls.includes('挂着'), false);
+  assert.match(controls, /ACTIVE_TOPICS_SCOPE/u);
+  assert.match(controls, /data-testid="quota-switch-scope"/u);
+  assert.match(controls, /确认交接强切（\$\{aff\.count\} 个活跃话题）/u);
 });

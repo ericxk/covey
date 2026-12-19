@@ -64,7 +64,7 @@
 .cv .mq-single-guide-btn:hover{background:var(--ui-brand-tint)}
 .cv .mq-single-guide-btn:focus-visible{outline:2px solid var(--ui-ring);outline-offset:2px}
 .cv .mq-single-guide-body{flex-basis:100%;margin:4px 0 0;padding:8px 10px;border-radius:var(--ui-r-ctl);background:var(--ui-surface);border:1px solid var(--ui-line);font-size:12px;line-height:1.6;color:var(--ui-ink-2)}
-/* 账号列：状态点 + 别称/短标签 + 邮箱 + 挂着话题数/更新时间 */
+/* 账号列：状态点 + 别称/短标签 + 邮箱 + 活跃话题数/更新时间 */
 .cv .mq-row.is-paused{background:var(--ui-inset)}
 .cv .mq-row.is-paused .mq-alias{color:var(--ui-ink-2)}
 .cv .mq-name{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--ui-ink);min-width:0}
@@ -84,7 +84,6 @@
 .cv .mq-stag.login{background:var(--ui-err-tint);color:var(--ui-err-ink);font-weight:600}
 .cv .mq-meta{display:flex;align-items:center;flex-wrap:wrap;gap:2px 6px;font-size:11px;line-height:1.45;color:var(--ui-ink-3);font-variant-numeric:tabular-nums}
 .cv .mq-meta-topics{color:var(--ui-ink-2);font-weight:500}
-.cv .mq-meta-topics.zero{color:var(--ui-ink-3);font-weight:400}
 .cv .mq-meta-stale{color:var(--ui-ink-3)}
 .cv .mq-meta-probing{color:var(--ui-brand-ink);display:inline-flex;align-items:center;gap:4px}
 .cv .mq-name .dot{width:8px;height:8px;border-radius:50%;background:var(--ui-brand-ink);flex:none}
@@ -179,6 +178,7 @@
 .cv .sw-failover-keep strong{font-weight:600}
 .cv .sw-failover-keep svg{width:14px;height:14px;flex:none;margin-top:2px}
 .cv .sw-tier-cost{padding-left:24px;font-size:11px;line-height:1.45;color:var(--ui-ink-3)}
+.cv .sw-scope{margin:0;font-size:11px;line-height:1.5;color:var(--ui-ink-3)}
 .cv .sw-risk{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:var(--ui-r-ctl);background:var(--ui-inset);border:1px solid var(--ui-line);font-size:12px;line-height:1.5;color:var(--ui-ink-3)}
 .cv .sw-risk strong{font-weight:600;color:var(--ui-ink-2)}
 .cv .sw-risk svg{width:14px;height:14px;flex:none;margin-top:2px;color:var(--ui-ink-3)}

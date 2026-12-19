@@ -92,14 +92,15 @@ import threading
 import time
 
 from covey.backends.agy.account_homes import CLI, GEMINI, PREFIX, TOKEN, AccountHome, signed_in, sweep
-from covey.core import env as cenv
-from covey.core import quota
+from covey.core import bg, env as cenv, quota, revisits, statuses, waiting
 from covey.core.agy_home import ScratchHome
 from covey.core.file_lock import file_lock
+from covey.core.jobs import select_job_records
 from covey.core.logs import line_log
 from covey.core.paths import data_home
 from covey.core.process import kill_group
 from covey.core.state import ensure_private_dir, read_json, write_json
+from covey.core.store import directory_store
 
 ACCOUNTS_CONFIG_ENV = "COVEY_AGY_ACCOUNTS"
 CONFIG_FILE = "agy-accounts.json"
@@ -149,10 +150,15 @@ SWITCH_RULES = ("reset", "order")  # agy-accounts.json's "switch": 重置时间�
 ACTIONS = quota.ACTIONS
 ACT_KINDS = ("use", "pause", "resume", "only", "auto")
 PROBE_COOLDOWN = FRESH_READ  # Single-account on-demand /usage probe cooldown (seconds).
-SESSION_FILE = "agy_session_id"  # Topic native session pointer filename for mounted-topic counting.
-TOPIC_COUNTS_TTL = 30.0  # In-process cache TTL (seconds) for mounted topic counts; also invalidated on file mtime change.
+SESSION_FILE = "agy_session_id"  # Topic native session pointer filename for active-topic counting.
+HISTORY_FILE = "history.jsonl"  # Topic conversation log filename for recent-activity mtime checks.
+ACTIVE_TOPIC_DAYS = 3  # Recent conversation window (days) counted as an active topic via history.jsonl mtime.
+ACTIVE_TOPIC_SECONDS = ACTIVE_TOPIC_DAYS * 86400
+TOPIC_COUNTS_TTL = 30.0  # In-process cache TTL (seconds) for active topic counts; also invalidated on state changes.
+TOPIC_BINDINGS_TTL = 300.0  # Max age (seconds) of the cached mounted-topic binding index before a full topics/ rescan.
 _TOPIC_COUNTS_LOCK = threading.Lock()
-_TOPIC_COUNTS_CACHE: dict[str, tuple[float, tuple, tuple, tuple, dict[str, dict[str, int]]]] = {}
+_TOPIC_COUNTS_CACHE: dict[str, tuple[float, float, tuple, tuple, tuple, tuple, dict[str, dict[str, int]]]] = {}
+_TOPIC_BINDINGS_CACHE: dict[str, tuple[float, tuple, tuple, frozenset[str]]] = {}
 _TOPIC_COUNTS_MAX = 32
 _TOPIC_SCAN_PARALLEL = 8
 _TOPIC_SCAN_THRESHOLD = 64
@@ -659,8 +665,10 @@ class Records:
                                   else 0)[-SESSIONS_LIMIT:]
                     rows = {sid: rows[sid] for sid in keep}
                 write_json(self.folder / SESSIONS_FILE, {"sessions": rows}, ensure_ascii=False)
+            cache_key = str(self.folder.parent.resolve())
             with _TOPIC_COUNTS_LOCK:
-                _TOPIC_COUNTS_CACHE.pop(str(self.folder.parent.resolve()), None)
+                _TOPIC_COUNTS_CACHE.pop(cache_key, None)
+                _TOPIC_BINDINGS_CACHE.pop(cache_key, None)
         except (OSError, ValueError) as exc:
             self.log(f"bind-error {type(exc).__name__}")
 
@@ -1435,67 +1443,125 @@ def _path_sig(path: Path) -> tuple[int, int] | None:
     return info.st_mtime_ns, info.st_size
 
 
-def topic_counts(state_dir, state=None) -> dict[str, dict[str, int]]:
-    """``{group: {account_name: count}}`` of active topics whose ``agy_session_id`` pointer currently binds to an
-    account in ``sessions.json``. Skips retired topics, consultation channels and topics bound to another Harness.
-    Uses an in-process cache invalidated by ``sessions.json`` / ``topics/`` mtime, ``state["groups"]`` or TTL."""
-    records = Records(state_dir)
+def _active_topic_ids(state_dir: Path) -> frozenset[str]:
+    """Topic ids currently running, queued, waiting on the owner/lead, or holding an active revisit or bg command."""
+    log = logging.getLogger(__name__)
+    active: set[str] = set()
+    jobs_by_key: dict[str, dict] = {}
+    waiting_user_jobs: list[tuple[str, dict]] = []
+    try:
+        jobs = select_job_records(state_dir, None, status=statuses.NOT_ENDED, readonly=True)
+    except OSError as exc:
+        log.warning("agy topic_counts jobs read failed: %s", type(exc).__name__)
+        jobs = []
+    for job in jobs:
+        key = str(job.get("key") or "")
+        if key:
+            jobs_by_key[key] = job
+        tid = str(job.get("topic_id") or "")
+        if not tid:
+            continue
+        if job.get("status") == "waiting_user":
+            waiting_user_jobs.append((tid, job))
+        else:
+            active.add(tid)
+
+    q_store = directory_store(state_dir / "questions")
+    try:
+        open_questions = q_store.query(status=statuses.OPEN_QUESTIONS, readonly=True)
+    except OSError as exc:
+        log.warning("agy topic_counts questions read failed: %s", type(exc).__name__)
+        open_questions = []
+    for _, row in open_questions:
+        tid = str(row.get("topic_id") or "")
+        if not tid or tid in active:
+            continue
+        if row.get("native_live_question") is True:
+            owner_job = jobs_by_key.get(str(row.get("job_key") or ""))
+            q_state = waiting.classify_question(row, job=owner_job, job_checked=True)
+        else:
+            q_state = waiting.classify_question(row)
+        if not q_state.orphaned_live:
+            active.add(tid)
+
+    for tid, job in waiting_user_jobs:
+        if tid in active:
+            continue
+        try:
+            topic_qs = [row for _, row in q_store.query(topic_id=tid, readonly=True)]
+        except OSError as exc:
+            log.warning("agy topic_counts topic questions read failed tid=%s: %s", tid[:12], type(exc).__name__)
+            active.add(tid)
+            continue
+        if not waiting.job_set_aside(job, topic_qs):
+            active.add(tid)
+
+    for record in revisits.records(state_dir):
+        tid = str(record.get("topic_id") or "")
+        if tid and record.get("state") in (revisits.PENDING, revisits.FIRED):
+            active.add(tid)
+
+    for record in bg.all_topic_records(state_dir):
+        if record.topic_id and any(
+            item.state == bg.STATE_RUNNING and not item.seen and not item.stopped for item in record.items
+        ):
+            active.add(record.topic_id)
+
+    return frozenset(active)
+
+
+def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
+    """``{group: {account_name: count}}`` of active non-retired Antigravity topics whose ``agy_session_id`` pointer
+    currently binds to an account in ``sessions.json``. A topic counts as active when it is running, queued, waiting
+    (excluding ``set_aside``-only waits), holds an active revisit or running ``bg`` command, or had conversation activity
+    in ``history.jsonl`` within the last ``ACTIVE_TOPIC_DAYS`` days. Skips retired topics, consultation channels and
+    topics bound to another Harness. Uses an in-process result cache and a mounted-topic binding index to avoid
+    rescanning cold topic folders every tick."""
+    state_path = Path(state_dir)
+    records = Records(state_path)
     sessions_sig = _path_sig(records.folder / SESSIONS_FILE)
     if sessions_sig is None:
         return {}
-    topics_root = Path(state_dir) / "topics"
+    topics_root = state_path / "topics"
     topics_sig = _path_sig(topics_root)
     if topics_sig is None:
         return {}
     state = records.read() if state is None else state
     groups_map = state.get("groups") if isinstance(state.get("groups"), dict) else {}
     groups_sig = tuple(sorted((str(k), str(v)) for k, v in groups_map.items()))
-    cache_key = str(Path(state_dir).resolve())
+    now_ts = time.time() if now is None else float(now)
+    cutoff = now_ts - ACTIVE_TOPIC_SECONDS
+    live_topics = _active_topic_ids(state_path)
+    live_sig = tuple(sorted(live_topics))
+    cache_key = str(state_path.resolve())
     now_mono = time.monotonic()
     with _TOPIC_COUNTS_LOCK:
         cached = _TOPIC_COUNTS_CACHE.get(cache_key)
-        if (cached is not None and now_mono - cached[0] < TOPIC_COUNTS_TTL
-                and cached[1] == sessions_sig and cached[2] == topics_sig and cached[3] == groups_sig):
-            return {g: dict(by_acct) for g, by_acct in cached[4].items()}
+        if (cached is not None
+                and now_mono - cached[0] < TOPIC_COUNTS_TTL
+                and abs(now_ts - cached[1]) < TOPIC_COUNTS_TTL
+                and cached[2] == sessions_sig
+                and cached[3] == topics_sig
+                and cached[4] == groups_sig
+                and cached[5] == live_sig):
+            return {g: dict(by_acct) for g, by_acct in cached[6].items()}
+        cached_bindings = _TOPIC_BINDINGS_CACHE.get(cache_key)
+        bound_tids = (
+            cached_bindings[3]
+            if cached_bindings is not None
+            and now_mono - cached_bindings[0] < TOPIC_BINDINGS_TTL
+            and cached_bindings[1] == sessions_sig
+            and cached_bindings[2] == topics_sig
+            else None
+        )
 
     sessions = records.sessions()
     if not sessions:
         return {}
-    try:
-        paths = [
-            entry.path for entry in os.scandir(topics_root)
-            if entry.name != "aliases" and not entry.name.startswith(("collab-", "."))
-        ]
-    except OSError:
-        return {}
 
-    usage_groups: dict[str, dict] = {}
-    for read in (state.get("usage") or {}).values():
-        if isinstance(read, dict) and isinstance(read.get("groups"), dict):
-            for gkey, ginfo in read["groups"].items():
-                if isinstance(gkey, str) and isinstance(ginfo, dict) and ginfo.get("models") and gkey not in usage_groups:
-                    usage_groups[gkey] = ginfo
-    catalog_models: dict = {}
-    if usage_groups:
-        try:
-            loaded = read_json(Path(state_dir) / "launch-models" / "agy.json", {})
-            if isinstance(loaded, dict) and isinstance(loaded.get("models"), dict):
-                catalog_models = loaded["models"]
-        except (OSError, ValueError):
-            catalog_models = {}
+    topics_root_str = str(topics_root)
 
-    def scan_one(folder_path: str) -> tuple[str, str] | None:
-        try:
-            with open(os.path.join(folder_path, SESSION_FILE), encoding="utf-8") as fh:
-                sid = fh.read().strip()
-        except OSError:
-            return None
-        if not sid:
-            return None
-        row = sessions.get(sid)
-        owner = str(row.get("account") or "") if isinstance(row, dict) else ""
-        if not owner:
-            return None
+    def read_active_meta(folder_path: str, owner: str) -> tuple[str, str] | None:
         try:
             topic_data = read_json(Path(folder_path) / "topic.json", {})
         except (OSError, ValueError):
@@ -1507,18 +1573,95 @@ def topic_counts(state_dir, state=None) -> dict[str, dict[str, int]]:
             return None
         return str(topic_data.get("model") or ""), owner
 
-    if len(paths) >= _TOPIC_SCAN_THRESHOLD:
-        with ThreadPoolExecutor(max_workers=_TOPIC_SCAN_PARALLEL, thread_name_prefix="agy-topics") as pool:
-            scanned = list(pool.map(scan_one, paths))
+    def is_recent(folder_path: str) -> bool:
+        try:
+            return os.stat(os.path.join(folder_path, HISTORY_FILE)).st_mtime >= cutoff
+        except OSError:
+            return False
+
+    def read_owner(folder_path: str) -> str:
+        try:
+            with open(os.path.join(folder_path, SESSION_FILE), encoding="utf-8") as fh:
+                sid = fh.read().strip()
+        except OSError:
+            return ""
+        if not sid:
+            return ""
+        row = sessions.get(sid)
+        return str(row.get("account") or "") if isinstance(row, dict) else ""
+
+    if bound_tids is not None:
+        candidates = list(
+            bound_tids | {tid for tid in live_topics if tid != "aliases" and not tid.startswith(("collab-", "."))}
+        )
+
+        def scan_candidate(tid: str) -> tuple[str, str] | None:
+            folder_path = os.path.join(topics_root_str, tid)
+            if tid not in live_topics and not is_recent(folder_path):
+                return None
+            owner = read_owner(folder_path)
+            if not owner:
+                return None
+            return read_active_meta(folder_path, owner)
+
+        if len(candidates) >= _TOPIC_SCAN_THRESHOLD:
+            with ThreadPoolExecutor(max_workers=_TOPIC_SCAN_PARALLEL, thread_name_prefix="agy-topics") as pool:
+                active_items = [item for item in pool.map(scan_candidate, candidates) if item is not None]
+        else:
+            active_items = [item for tid in candidates if (item := scan_candidate(tid)) is not None]
     else:
-        scanned = [scan_one(p) for p in paths]
+        try:
+            tids = [
+                entry.name for entry in os.scandir(topics_root)
+                if entry.name != "aliases" and not entry.name.startswith(("collab-", ".")) and entry.is_dir()
+            ]
+        except OSError:
+            return {}
+
+        def scan_full(tid: str) -> tuple[str, tuple[str, str] | None] | None:
+            folder_path = os.path.join(topics_root_str, tid)
+            owner = read_owner(folder_path)
+            if not owner:
+                return None
+            if tid not in live_topics and not is_recent(folder_path):
+                return tid, None
+            return tid, read_active_meta(folder_path, owner)
+
+        if len(tids) >= _TOPIC_SCAN_THRESHOLD:
+            with ThreadPoolExecutor(max_workers=_TOPIC_SCAN_PARALLEL, thread_name_prefix="agy-topics") as pool:
+                full_scanned = list(pool.map(scan_full, tids))
+        else:
+            full_scanned = [scan_full(tid) for tid in tids]
+
+        discovered_bound: list[str] = []
+        active_items = []
+        for entry_res in full_scanned:
+            if entry_res is None:
+                continue
+            tid, found = entry_res
+            discovered_bound.append(tid)
+            if found is not None:
+                active_items.append(found)
+        bound_tids = frozenset(discovered_bound)
+
+    usage_groups: dict[str, dict] = {}
+    for read in (state.get("usage") or {}).values():
+        if isinstance(read, dict) and isinstance(read.get("groups"), dict):
+            for gkey, ginfo in read["groups"].items():
+                if isinstance(gkey, str) and isinstance(ginfo, dict) and ginfo.get("models") and gkey not in usage_groups:
+                    usage_groups[gkey] = ginfo
+    catalog_models: dict = {}
+    if active_items and usage_groups and any(model not in groups_map for model, _ in active_items):
+        try:
+            loaded = read_json(state_path / "launch-models" / "agy.json", {})
+            if isinstance(loaded, dict) and isinstance(loaded.get("models"), dict):
+                catalog_models = loaded["models"]
+        except (OSError, ValueError):
+            catalog_models = {}
 
     model_groups: dict[str, str] = {}
     counts: dict[str, dict[str, int]] = {}
-    for found in scanned:
-        if found is None:
-            continue
-        model, owner = found
+    for model, owner in active_items:
         group = model_groups.get(model)
         if group is None:
             mapped = groups_map.get(model)
@@ -1527,14 +1670,19 @@ def topic_counts(state_dir, state=None) -> dict[str, dict[str, int]]:
         by_acct = counts.setdefault(group, {})
         by_acct[owner] = by_acct.get(owner, 0) + 1
 
+    done_mono = time.monotonic()
     with _TOPIC_COUNTS_LOCK:
         if len(_TOPIC_COUNTS_CACHE) >= _TOPIC_COUNTS_MAX and cache_key not in _TOPIC_COUNTS_CACHE:
             oldest = min(_TOPIC_COUNTS_CACHE, key=lambda k: _TOPIC_COUNTS_CACHE[k][0])
             _TOPIC_COUNTS_CACHE.pop(oldest, None)
         _TOPIC_COUNTS_CACHE[cache_key] = (
-            time.monotonic(), sessions_sig, topics_sig, groups_sig,
+            done_mono, now_ts, sessions_sig, topics_sig, groups_sig, live_sig,
             {g: dict(by_acct) for g, by_acct in counts.items()},
         )
+        if len(_TOPIC_BINDINGS_CACHE) >= _TOPIC_COUNTS_MAX and cache_key not in _TOPIC_BINDINGS_CACHE:
+            oldest_b = min(_TOPIC_BINDINGS_CACHE, key=lambda k: _TOPIC_BINDINGS_CACHE[k][0])
+            _TOPIC_BINDINGS_CACHE.pop(oldest_b, None)
+        _TOPIC_BINDINGS_CACHE[cache_key] = (done_mono, sessions_sig, topics_sig, bound_tids)
     return counts
 
 
@@ -1691,7 +1839,7 @@ def snapshots(state_dir, environ=None, now=None) -> list:
     environ = os.environ if environ is None else environ
     real = Path(environ.get("HOME") or Path.home())
     emails, used, written = logins(records, state, accounts, real), recent_use(state_dir, now), []
-    mounted = topic_counts(state_dir, state)
+    mounted = topic_counts(state_dir, state, now=now)
     alias_map = {account.name: alias_of(account, number) for number, account in enumerate(accounts, 1)}
     only = only_of(state, accounts)
     only_alias = alias_map[only.name] if only is not None else ""

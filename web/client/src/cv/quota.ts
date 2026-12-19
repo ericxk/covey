@@ -699,7 +699,10 @@ export interface AccountTopicsInfo {
   title: string;
 }
 
-/** 账号当前挂载的活跃话题数（仅在后端推送 topics 时返回，只读网关与旧版本返回 null） */
+/** 活跃话题统计口径说明（账号行悬停与切号确认弹窗共用） */
+export const ACTIVE_TOPICS_SCOPE = '仅统计进行中（运行、排队、等待、回看或长命令）或近 3 天有对话的未退役话题';
+
+/** 账号当前的活跃话题数（仅在后端推送 topics 且大于 0 时返回；为 0、只读网关与旧版本返回 null） */
 export function accountTopicsOf(a: QuotaAccount): AccountTopicsInfo | null {
   const poolHas: boolean = a.pools.some((p: QuotaPool) => typeof p.topics === 'number' && Number.isFinite(p.topics) && p.topics >= 0);
   const acctHas: boolean = typeof a.topics === 'number' && Number.isFinite(a.topics) && a.topics >= 0;
@@ -707,14 +710,16 @@ export function accountTopicsOf(a: QuotaAccount): AccountTopicsInfo | null {
   const count: number = acctHas
     ? Math.max(0, Math.floor(a.topics as number))
     : a.pools.reduce((sum: number, p: QuotaPool) => sum + (typeof p.topics === 'number' && p.topics > 0 ? Math.floor(p.topics) : 0), 0);
+  if (count <= 0) return null;
   const poolParts: string[] = a.pools
-    .filter((p: QuotaPool) => Boolean(p.label || p.key) && typeof p.topics === 'number' && Number.isFinite(p.topics))
-    .map((p: QuotaPool) => `${groupLabelOf(p.key, p.label)} 挂着 ${Math.max(0, Math.floor(p.topics as number))} 个话题`);
+    .filter((p: QuotaPool) => Boolean(p.label || p.key) && typeof p.topics === 'number' && Number.isFinite(p.topics) && p.topics > 0)
+    .map((p: QuotaPool) => `${groupLabelOf(p.key, p.label)} ${Math.floor(p.topics as number)} 个活跃话题`);
+  const head: string = poolParts.length ? poolParts.join(' · ') : `当前共 ${count} 个活跃话题`;
   return {
     count,
-    text: `挂着 ${count} 个话题`,
-    zero: count === 0,
-    title: poolParts.join(' · ') || `当前共挂着 ${count} 个活跃话题`,
+    text: `${count} 个活跃话题`,
+    zero: false,
+    title: `${head}\n${ACTIVE_TOPICS_SCOPE}`,
   };
 }
 
@@ -852,7 +857,7 @@ export interface AffectedSwitchTopics {
   fromLabel: string;
 }
 
-/** 按所选模型组汇总其他账号上当前挂着的老会话数（用于交接强切影响预估与主钮文案） */
+/** 按所选模型组汇总其他账号上当前的活跃话题数（用于交接强切影响预估与主钮文案） */
 export function affectedTopicsForSwitch(
   source: QuotaSource,
   targetName: string,

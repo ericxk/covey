@@ -27,7 +27,9 @@ from covey.core import extensions
 from covey.core.harness import UUID_RE, HarnessCapabilities, RunCallbacks, RunInputs, RunRequest
 from covey.backends.agy import account_homes as agy_homes
 from covey.backends.agy import accounts as agy_accounts
-from covey.core import quota
+from covey.core import bg, quota, revisits
+from covey.core.jobs import upsert_job_record
+from covey.core.state import write_json
 from support import FIXTURES, make_context
 
 RUN = "33333333-3333-4333-8333-333333333333"
@@ -1206,6 +1208,9 @@ class ManualControlTests(TurnSetup):
             folder.mkdir(parents=True)
             (folder / agy_accounts.SESSION_FILE).write_text(sid, encoding="utf-8")
             (folder / "topic.json").write_text(json.dumps(meta), encoding="utf-8")
+            hist = folder / "history.jsonl"
+            hist.write_text('{"role":"user","text":"hi"}\n', encoding="utf-8")
+            os.utime(hist, (now - 600, now - 600))
 
         agy_accounts.act(self.ctx.state_dir, "use", "副号", groups=["gemini"], move=True, by="web", now=now)
         agy_accounts.snapshots(self.ctx.state_dir, now=now)
@@ -1428,7 +1433,7 @@ class ManualControlTests(TurnSetup):
 
     def test_topic_counts_single_catalog_read_and_in_process_cache_invalidation(self):
         # launch-models/agy.json read at most once even with custom usage groups, cached across snapshot calls, invalidated on bind.
-        now = 1_800_000_000.0
+        now = time.time()
         records = agy_accounts.Records(self.ctx.state_dir)
         lm = self.ctx.state_dir / "launch-models"
         lm.mkdir(parents=True)
@@ -1443,6 +1448,9 @@ class ManualControlTests(TurnSetup):
             folder.mkdir(parents=True)
             (folder / agy_accounts.SESSION_FILE).write_text(sid, encoding="utf-8")
             (folder / "topic.json").write_text(json.dumps({"harness_id": "agy", "model": "custom-flash"}), encoding="utf-8")
+            hist = folder / "history.jsonl"
+            hist.write_text('{"role":"user","text":"hi"}\n', encoding="utf-8")
+            os.utime(hist, (now - 600, now - 600))
 
         reads = {"catalog": 0, "topics": 0}
         orig_read_json = agy_accounts.read_json
@@ -1470,5 +1478,151 @@ class ManualControlTests(TurnSetup):
         folder_new.mkdir(parents=True)
         (folder_new / agy_accounts.SESSION_FILE).write_text(sid_new, encoding="utf-8")
         (folder_new / "topic.json").write_text(json.dumps({"harness_id": "agy", "model": "custom-flash"}), encoding="utf-8")
+        hist_new = folder_new / "history.jsonl"
+        hist_new.write_text('{"role":"user","text":"hi"}\n', encoding="utf-8")
+        os.utime(hist_new, (now - 600, now - 600))
         third = agy_accounts.topic_counts(self.ctx.state_dir)
         self.assertEqual(third, {"flash": {"主号": 4, "副号": 1}})
+
+    def test_topic_counts_only_counts_active_topics_and_skips_stale_history(self):
+        now = time.time()
+        records = agy_accounts.Records(self.ctx.state_dir)
+
+        def make_topic(tid, sid, owner, *, model="gemini-4-neon", harness_id="agy", retired="",
+                       hist_age=None, bind_at=None):
+            if bind_at is None:
+                records.bind(sid, owner)
+            else:
+                with mock.patch("covey.backends.agy.accounts.time.time", return_value=bind_at):
+                    records.bind(sid, owner)
+            folder = self.ctx.state_dir / "topics" / tid
+            folder.mkdir(parents=True)
+            (folder / agy_accounts.SESSION_FILE).write_text(sid, encoding="utf-8")
+            meta = {"harness_id": harness_id, "model": model}
+            if retired:
+                meta["retired"] = retired
+            (folder / "topic.json").write_text(json.dumps(meta), encoding="utf-8")
+            if hist_age is not None:
+                hist = folder / "history.jsonl"
+                hist.write_text('{"role":"user","text":"ping"}\n', encoding="utf-8")
+                ts = now - hist_age
+                os.utime(hist, (ts, ts))
+
+        # Stale / missing history with no active runtime state must be excluded.
+        make_topic("t_stale", "10000000-0000-4000-8000-000000000001", "主号", hist_age=4 * 86400)
+        make_topic("t_no_hist", "10000000-0000-4000-8000-000000000002", "主号", hist_age=None)
+        # Recent history (2 days ago) counts even though sessions.json bind timestamp is 10 days old.
+        make_topic("t_recent", "10000000-0000-4000-8000-000000000003", "主号",
+                   hist_age=2 * 86400, bind_at=now - 10 * 86400)
+        # Active runtime signals keep topics with stale history counted.
+        make_topic("t_running", "10000000-0000-4000-8000-000000000004", "主号", hist_age=10 * 86400)
+        upsert_job_record(self.ctx.state_dir, "job-run", topic_id="t_running", job_id=101, status="running")
+        make_topic("t_queued", "10000000-0000-4000-8000-000000000005", "主号", hist_age=10 * 86400)
+        upsert_job_record(self.ctx.state_dir, "job-queue", topic_id="t_queued", job_id=102, status="queued")
+        make_topic("t_waiting", "10000000-0000-4000-8000-000000000006", "主号", hist_age=10 * 86400)
+        upsert_job_record(self.ctx.state_dir, "job-wait", topic_id="t_waiting", job_id=103, status="waiting_user")
+        # waiting_user whose only question is set_aside does not count as active waiting.
+        make_topic("t_set_aside", "10000000-0000-4000-8000-000000000007", "主号", hist_age=10 * 86400)
+        upsert_job_record(self.ctx.state_dir, "job-aside", topic_id="t_set_aside", job_id=104, status="waiting_user")
+        qdir = self.ctx.state_dir / "questions"
+        qdir.mkdir(parents=True, exist_ok=True)
+        write_json(qdir / "q-aside.json", {
+            "topic_id": "t_set_aside", "job_key": "job-aside", "job_id": 104,
+            "status": "set_aside", "question_message_id": "om_aside",
+        })
+        # Active revisit and running bg command keep topics on 副号 counted; exited bg does not.
+        make_topic("t_revisit", "10000000-0000-4000-8000-000000000008", "副号",
+                   model="claude-opus-5-5", hist_age=10 * 86400)
+        revisits.change(
+            self.ctx.state_dir, "t_revisit",
+            lambda _: revisits.armed("t_revisit", "chat-1", {"minutes": 30, "look": "check"}, by="job-1", round_=1, now=now),
+        )
+        make_topic("t_bg_live", "10000000-0000-4000-8000-000000000009", "副号",
+                   model="claude-opus-5-5", hist_age=10 * 86400)
+        live_cmd = bg.BgCommand(
+            id="bg-abcdef01", kind=bg.KIND_MANAGED, label="train", command=("echo", "ok"), command_text="echo ok",
+            cwd="/tmp", log_path="/tmp/out.log", task_dir="/tmp/run", pid=12345, start_ticks="100", boot_id="boot-1",
+            pgid=12345, started_at=now - 60, state=bg.STATE_RUNNING,
+        )
+        bg.change_topic_record(
+            self.ctx.state_dir, "t_bg_live",
+            lambda _: bg.TopicBgRecord(topic_id="t_bg_live", chat_id="chat-1", items=(live_cmd,)),
+        )
+        make_topic("t_bg_done", "10000000-0000-4000-8000-000000000010", "副号",
+                   model="claude-opus-5-5", hist_age=10 * 86400)
+        done_cmd = dataclasses.replace(live_cmd, id="bg-abcdef02", state=bg.STATE_EXITED, rc=0, ended_at=now - 10)
+        bg.change_topic_record(
+            self.ctx.state_dir, "t_bg_done",
+            lambda _: bg.TopicBgRecord(topic_id="t_bg_done", chat_id="chat-1", items=(done_cmd,)),
+        )
+        # Retired topic or topic bound to another Harness is excluded even when active/recent.
+        make_topic("t_retired_live", "10000000-0000-4000-8000-000000000011", "主号", retired="harness", hist_age=60)
+        upsert_job_record(self.ctx.state_dir, "job-ret", topic_id="t_retired_live", job_id=105, status="running")
+        make_topic("t_claude", "10000000-0000-4000-8000-000000000012", "主号", harness_id="claude", hist_age=60)
+
+        counts = agy_accounts.topic_counts(self.ctx.state_dir)
+        # 主号 gemini: t_recent + t_running + t_queued + t_waiting = 4 (excludes stale/no_hist/set_aside/retired/claude)
+        # 副号 3p: t_revisit + t_bg_live = 2 (excludes exited bg)
+        self.assertEqual(counts, {"gemini": {"主号": 4}, "3p": {"副号": 2}})
+
+        # Advancing now past the 3-day window drops t_recent while keeping live runtime topics.
+        later = agy_accounts.topic_counts(self.ctx.state_dir, now=now + 2 * 86400)
+        self.assertEqual(later, {"gemini": {"主号": 3}, "3p": {"副号": 2}})
+
+    def test_topic_counts_binding_index_avoids_rescanning_cold_topics_and_refreshes_on_live_state(self):
+        now = time.time()
+        records = agy_accounts.Records(self.ctx.state_dir)
+        # Cold unbound topic directories (other harnesses) should not be re-scanned once binding index is warm.
+        for i in range(6):
+            cold = self.ctx.state_dir / "topics" / f"t_other_{i}"
+            cold.mkdir(parents=True)
+            (cold / "topic.json").write_text(json.dumps({"harness_id": "claude"}), encoding="utf-8")
+        # One stale bound topic + one active bound topic.
+        for tid, sid, age in (
+            ("t_stale_bound", "20000000-0000-4000-8000-000000000001", 10 * 86400),
+            ("t_fresh_bound", "20000000-0000-4000-8000-000000000002", 300),
+        ):
+            records.bind(sid, "主号")
+            folder = self.ctx.state_dir / "topics" / tid
+            folder.mkdir(parents=True)
+            (folder / agy_accounts.SESSION_FILE).write_text(sid, encoding="utf-8")
+            (folder / "topic.json").write_text(json.dumps({"harness_id": "agy", "model": "gemini-4-neon"}), encoding="utf-8")
+            hist = folder / "history.jsonl"
+            hist.write_text('{"role":"user","text":"hi"}\n', encoding="utf-8")
+            os.utime(hist, (now - age, now - age))
+
+        self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir), {"gemini": {"主号": 1}})
+
+        # After 30s result TTL expires, binding index fast path skips scanning topics/ and only reads active topic.json.
+        reads = []
+        orig_read_json = agy_accounts.read_json
+        orig_scandir = os.scandir
+        topics_dir = self.ctx.state_dir / "topics"
+
+        def guard_topics_scandir(path="."):
+            if Path(path) == topics_dir:
+                raise AssertionError("should not full-rescan topics/")
+            return orig_scandir(path)
+
+        def spy_read_json(path, *args, **kwargs):
+            if str(path).endswith("topic.json"):
+                reads.append(Path(path).parent.name)
+            return orig_read_json(path, *args, **kwargs)
+
+        with (mock.patch("os.scandir", side_effect=guard_topics_scandir),
+              mock.patch.object(agy_accounts, "read_json", side_effect=spy_read_json)):
+            warm = agy_accounts.topic_counts(self.ctx.state_dir, now=now + 60)
+        self.assertEqual(warm, {"gemini": {"主号": 1}})
+        self.assertEqual(reads, ["t_fresh_bound"])
+
+        # When the stale bound topic starts running, live_sig invalidates result cache immediately (even at same now).
+        upsert_job_record(self.ctx.state_dir, "job-wake", topic_id="t_stale_bound", job_id=201, status="running")
+        with mock.patch("os.scandir", side_effect=guard_topics_scandir):
+            woken = agy_accounts.topic_counts(self.ctx.state_dir, now=now + 60)
+        self.assertEqual(woken, {"gemini": {"主号": 2}})
+
+        # Clearing agy_session_id (relay) is picked up on the next fast-path refresh.
+        (self.ctx.state_dir / "topics" / "t_fresh_bound" / agy_accounts.SESSION_FILE).unlink()
+        with mock.patch("os.scandir", side_effect=guard_topics_scandir):
+            after_unlink = agy_accounts.topic_counts(self.ctx.state_dir, now=now + 120)
+        self.assertEqual(after_unlink, {"gemini": {"主号": 1}})
