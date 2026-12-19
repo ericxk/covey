@@ -298,19 +298,40 @@ def words_in(text: str) -> list:
     return found
 
 
+def _flatten_strings(value) -> list[str]:
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, (list, tuple)):
+        out: list[str] = []
+        for item in value:
+            out.extend(_flatten_strings(item))
+        return out
+    if isinstance(value, Mapping):
+        out = []
+        for item in value.values():
+            out.extend(_flatten_strings(item))
+        return out
+    return []
+
+
 def _texts(question) -> list:
     """What a question says: its header, its text, each option's label and description (or the option itself, a string)
-    and its context."""
+    and its context. Flattens non-string list/dict payloads defensively so adversarial structures cannot hide gate words."""
     if isinstance(question, str):
         return [question]
     if not isinstance(question, Mapping):
         return []
-    found = [question.get("header"), question.get("question")]
+    found: list[str] = []
+    for key in ("header", "question", "context"):
+        found.extend(_flatten_strings(question.get(key)))
     options = question.get("options")
     for option in options if isinstance(options, (list, tuple)) else ():
-        found += [option.get("label"), option.get("description")] if isinstance(option, Mapping) else [option]
-    found.append(question.get("context"))
-    return [text for text in found if isinstance(text, str) and text.strip()]
+        if isinstance(option, Mapping):
+            found.extend(_flatten_strings(option.get("label")))
+            found.extend(_flatten_strings(option.get("description")))
+        else:
+            found.extend(_flatten_strings(option))
+    return found
 
 
 _EXTRA_FIELD_LIMITS = (
@@ -347,19 +368,21 @@ def _clip_extra_text(value: object, limit: int) -> str:
     return text[: limit - 1].rstrip() + "…"
 
 
-def _extra_field_texts(question) -> list:
-    """Web-only decision-pack and sample fields clipped to their display bounds and scanned solely for one-click
-    delegation refusal (never reclassifying question_kind, decision_pack eligibility, triage routing or question_gate)."""
+def _extra_field_texts(question, clip: bool = True) -> list:
+    """Web-only decision-pack and sample fields scanned for delegation / triage safety gates.
+    When ``clip=False``, scans unclipped text (up to 20,000 chars) so trailing high-risk words cannot hide past display caps."""
     if not isinstance(question, Mapping):
         return []
     out: list[str] = []
     seen: set[str] = set()
 
     def add(raw: object, limit: int) -> None:
-        clipped = _clip_extra_text(raw, limit)
-        if clipped and clipped not in seen:
-            seen.add(clipped)
-            out.append(clipped)
+        cap = limit if clip else 20000
+        for text in _flatten_strings(raw):
+            clipped = _clip_extra_text(text, cap)
+            if clipped and clipped not in seen:
+                seen.add(clipped)
+                out.append(clipped)
 
     pack = question.get("decision_pack")
     sources = (pack, question) if isinstance(pack, Mapping) else (question,)
@@ -385,15 +408,25 @@ def _extra_field_texts(question) -> list:
 def declared(question) -> str:
     """The kind ``question`` declares (its ``kind``, trimmed and lowercased) when it is one of ``QUESTION_KINDS``
     or names a known high-risk kind alias; '' else."""
-    kind = question.get("kind") if isinstance(question, Mapping) else None
-    kind = kind.strip().lower() if isinstance(kind, str) else ""
-    if not kind:
-        return ""
-    if kind in QUESTION_KINDS:
-        return kind
-    if kind in _DECLARED_ALIASES:
-        return _DECLARED_ALIASES[kind]
-    return classify(kind)
+    raw = question.get("kind") if isinstance(question, Mapping) else None
+    candidates = [raw] if isinstance(raw, str) else _flatten_strings(raw)
+    for item in candidates:
+        kind = item.strip().lower()
+        if not kind:
+            continue
+        if kind in QUESTION_KINDS:
+            return kind
+        if kind in _DECLARED_ALIASES:
+            return _DECLARED_ALIASES[kind]
+        found = classify(kind)
+        if found:
+            return found
+    return ""
+
+
+def compact_cjk_breaks(text: str) -> str:
+    """Join whitespace/newlines inserted between adjacent CJK characters so split gate phrases still match."""
+    return re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", str(text or ""))
 
 
 def question_kind(question) -> str:
@@ -401,25 +434,35 @@ def question_kind(question) -> str:
     lowered: when its words (``_texts``, through ``classify``) say one of the five, that one, even if it declares
     ``blocked``, ``other`` or ``owner_asked``; else the kind it declares when that is one of ``QUESTION_KINDS``; else
     ``other``."""
-    said = classify("\n".join(_texts(question)))
+    joined = "\n".join(_texts(question))
+    said = classify(joined) or classify(compact_cjk_breaks(joined))
     return said or declared(question) or OTHER
+
+
+def _truthy_meta(value) -> bool:
+    """Whether a structured approval/deploy metadata field is truthy (rejecting 'false'/'0'/'no'/'none'/empty)."""
+    if value is None or value is False:
+        return False
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "false", "0", "no", "off", "none")
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, (Mapping, list, tuple, set)):
+        return bool(value)
+    return True
 
 
 def _has_approval_metadata(question) -> bool:
     """Whether ``question`` carries structured approval flags (deploy/approval payload or option grants_approval)."""
     if not isinstance(question, Mapping):
         return False
-    if question.get("grants_approval") is True:
-        return True
-    deploy = question.get("deploy")
-    if deploy is True or (isinstance(deploy, Mapping) and bool(deploy)):
-        return True
-    approval = question.get("approval")
-    if approval is True or (isinstance(approval, Mapping) and bool(approval)):
+    if any(_truthy_meta(question.get(key)) for key in ("grants_approval", "deploy", "approval")):
         return True
     options = question.get("options")
     return isinstance(options, (list, tuple)) and any(
-        isinstance(option, Mapping) and option.get("grants_approval") is True for option in options
+        isinstance(option, Mapping) and _truthy_meta(option.get("grants_approval")) for option in options
     )
 
 

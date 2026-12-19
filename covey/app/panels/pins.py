@@ -475,7 +475,7 @@ class PinnedTopics:
         return board_read.asking(waits, self.topics, now, self.dismissed if off is None else off,
                                  board_read.halted_projects(state, chat),
                                  board_read.waiting_proposals(state) if proposals else None,
-                                 board_read.lead_handled(self.cells))
+                                 board_read.lead_handled(self.cells, state, chat))
 
     def tick(self, ctx, chat, index, now):
         """One round toward the board ``look`` found, once 手上的事 (``index``, its record) is pinned in ``chat``."""
@@ -639,9 +639,13 @@ def board_look(state, chat, now, read=None):
 def board_results(state, chat, now, read=None):
     """(有结果未看 of ``chat`` now, topic -> job record; the topics the owner took off the board, {topic: {group,
     at}}), as the board's own look finds them (``board_look``), for a reader without the board's loop (app/butler/butler.py,
-    app/butler/butler_tools.py)."""
+    app/butler/butler_tools.py). Routine hidden topics (delegated/ephemeral/closed without failure) are excluded."""
     looked = board_look(state, chat, now, read)
-    return looked.unseen, looked.dismissed
+    visible = {
+        topic: record for topic, record in looked.unseen.items()
+        if topic not in looked.hidden or board_read.look.record_tone(record) == "stopped"
+    }
+    return visible, looked.dismissed
 
 
 def taken_off(state, chat, now, read=None):

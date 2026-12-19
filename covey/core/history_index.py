@@ -48,9 +48,10 @@ LIVE = {"card_fts": "JOIN turns ON turns.rid = card_fts.rowid",
         "win_fts": "JOIN windows ON windows.wid = win_fts.rowid JOIN turns ON turns.rid = windows.rid"}
 EMPTY = "没有找到相关的历史轮次。换个说法，或少用几个词再试。"
 TOK = re.compile(r"[a-z0-9][a-z0-9_.\-/]*|[一-鿿]+")
-TOKEN = re.compile(r"\b(?:sk|ak|rk|pk|ghp|gho|ghs|xox[abprs]|glpat)[-_][A-Za-z0-9_\-]{12,}"
-                   r"|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{6,}"
-                   r"|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)"
+TOKEN = re.compile(r"(?<![A-Za-z0-9_])(?:sk|ak|rk|pk|ghp|gho|ghs|xox[abprs]|glpat)[-_][A-Za-z0-9_\-]{12,}"
+                   r"|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])"
+                   r"|(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{6,}"
+                   r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
                    r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.DOTALL)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, kind TEXT, size INT, mtime REAL);

@@ -98,7 +98,7 @@ interface SnapTopicRow {
   project_key: string | null;
   state: string;
   unseen: boolean;
-  updated_at: number;
+  updated_at: number | string;
   ver?: number | string;
   kind: string;
   harness: string | null;
@@ -107,7 +107,7 @@ interface SnapTopicRow {
   latest: string | null;
   latest_role: string | null;
   round: string | null;
-  started_at: number | null;
+  started_at: number | string | null;
   context: Record<string, unknown> | null;
   rdata: Record<string, unknown> | null;
   gist: unknown;
@@ -371,6 +371,18 @@ export interface PageOptions {
   before?: number | null;
 }
 
+/** 解析数据库浮点/数值列（兼容 PG float8/numeric 字符串），严格拒绝布尔、空串、NaN 和 Infinity */
+function finiteNumber(v: unknown): number | null {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string') {
+    const trimmed = v.trim();
+    if (!trimmed) return null;
+    const n = Number(trimmed);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
 function runningNow(d: Record<string, unknown>): RunningNow {
   const steps: StepView[] = arr<StepView>(d.steps);
   const plan: PlanItem[] = arr<PlanItem>(d.plan);
@@ -381,7 +393,7 @@ function runningNow(d: Record<string, unknown>): RunningNow {
     plan_done: plan.filter((x: PlanItem) => x.state === 'done').length,
     plan_total: plan.length,
     plan_doing: str(plan.find((x: PlanItem) => x.state === 'doing')?.title),
-    started_at: typeof d.started_at === 'number' ? d.started_at : null,
+    started_at: finiteNumber(d.started_at),
   };
 }
 
@@ -402,11 +414,13 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if (typeof r.board === 'string') out.board = r.board;
   const view: TopicView | undefined = topicViewOf(r.view);
   if (view) out.view = view;
-  if (r.joined_at !== null && r.joined_at !== undefined && Number(r.joined_at) > 0) out.joined_at = Number(r.joined_at);
+  const joinedAt = finiteNumber(r.joined_at);
+  if (joinedAt !== null && joinedAt > 0) out.joined_at = joinedAt;
   // v60 改名：title 是用户起的名字
   if ((r.kind === 'topic' || !r.kind) && r.title_custom === true) out.title_custom = true;
   // v59 置顶：只有普通话题有
-  if ((r.kind === 'topic' || !r.kind) && r.pinned_at !== null && r.pinned_at !== undefined && Number(r.pinned_at) > 0) out.pinned_at = Number(r.pinned_at);
+  const pinnedAt = finiteNumber(r.pinned_at);
+  if ((r.kind === 'topic' || !r.kind) && pinnedAt !== null && pinnedAt > 0) out.pinned_at = pinnedAt;
   // v43 话题用到的仓库与 v61 群里的话题：所在的群、谁开的、能做哪些操作（只有普通话题有）
   if (r.kind === 'topic' || !r.kind) {
     const repos = reposOf(r.repos);
@@ -482,22 +496,16 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     if (deskState) {
       out.desk_state = deskState;
       if (deskState === 'closed') {
-        const closedAt =
-          r.desk_closed_at !== null && r.desk_closed_at !== undefined && r.desk_closed_at !== ''
-            ? Number(r.desk_closed_at)
-            : NaN;
-        if (Number.isFinite(closedAt) && closedAt > 0) out.desk_closed_at = closedAt;
+        const closedAt = finiteNumber(r.desk_closed_at);
+        if (closedAt !== null && closedAt > 0) out.desk_closed_at = closedAt;
         const closedBy = deskClosedByOf(r.desk_closed_by);
         if (closedBy) out.desk_closed_by = closedBy;
       }
     }
     const custody = custodyOf(r.custody);
     if (custody) out.custody = custody;
-    const custodyAt =
-      r.custody_at !== null && r.custody_at !== undefined && r.custody_at !== ''
-        ? Number(r.custody_at)
-        : NaN;
-    if (Number.isFinite(custodyAt) && custodyAt > 0) out.custody_at = custodyAt;
+    const custodyAt = finiteNumber(r.custody_at);
+    if (custodyAt !== null && custodyAt > 0) out.custody_at = custodyAt;
   }
   // 干活话题当前是否已切到备用模型；自己选过配置的负责人也会切，同样带；手动未读亦同时支持普通话题与负责人
   if (r.kind === 'topic' || r.kind === 'lead' || !r.kind) {
@@ -894,7 +902,7 @@ export function snapTopic(r: SnapTopicRow): SnapshotTopic {
   const ver: number = verOf(r.ver);
   return {
     round: num(Number(r.round)),
-    started_at: typeof r.started_at === 'number' ? r.started_at : null,
+    started_at: finiteNumber(r.started_at),
     context: typeof ctx.used === 'number' && typeof ctx.limit === 'number' ? { used: ctx.used, limit: ctx.limit } : null,
     running: r.rdata ? runningNow(obj(r.rdata)) : null,
     key: r.key,
@@ -905,7 +913,7 @@ export function snapTopic(r: SnapTopicRow): SnapshotTopic {
     state: r.state,
     // 负责人的 unseen 是整个专项的「有结果」（子话题做完没看，shared/topicView.ts）；管家没有
     unseen: kind === 'butler' ? false : r.unseen,
-    updated_at: num(r.updated_at),
+    updated_at: finiteNumber(r.updated_at) ?? 0,
     harness: r.harness ?? '',
     model: r.model ?? '',
     ...(r.model_name ? { model_name: r.model_name } : {}),
@@ -1152,14 +1160,14 @@ export class SnapshotReads {
         status: p.status,
         status_reason: str(d.status_reason),
         lead_topic_key: str(d.lead_topic_key) || null,
-        started_at: typeof d.started_at === 'number' ? d.started_at : null,
+        started_at: finiteNumber(d.started_at),
         topic_keys: arr<string>(d.topic_keys),
         memory: compact ? [] : arr<MemoryItem>(d.memory),
         ...(/^[0-9a-f]{1,64}$/u.test(str(d.memory_version)) ? { memory_version: str(d.memory_version) } : {}),
         library: compact ? [] : arr<LibraryItem>(d.library),
         // K1b：compact 时 memory、library 是空数组，真的条数在这两个数里
         ...(compact ? { memory_count: num(p.memory_count), library_count: num(p.library_count) } : {}),
-        updated_at: num(p.updated_at),
+        updated_at: finiteNumber(p.updated_at) ?? 0,
         counts: countsOf(p.key),
         ...(olderCountsMap.get(p.key) ? { older_topic_count: olderCountsMap.get(p.key) } : {}),
         ...(pver > 0 ? { ver: pver } : {}),

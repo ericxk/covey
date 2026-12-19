@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+from covey.core import desk_state
 from covey.core.locks import defer_after_shared_lock, resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
@@ -44,6 +45,10 @@ def remove_listener(callback) -> None:
 def _tell(state_dir: Path, moved: dict[str, float]) -> None:
     if not moved:
         return
+    try:
+        desk_state.clear_unseen_marks_on_read(state_dir, moved)
+    except Exception as exc:  # noqa: BLE001 - listener failure must not break read-receipt persistence
+        logger.warning("topic-seen desk-state sync failed: %s", type(exc).__name__)
     with _listeners_lock:
         callbacks = list(_listeners)
     for cb in callbacks:

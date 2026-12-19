@@ -238,9 +238,12 @@ class BoardProjectUnreadTest(unittest.TestCase):
         pt.look(self.state, CHAT, self.now)
         self.assertTrue(any(r["topic"] == LEAD for r in pt.behind))
 
-        # Guard-paused project is excluded from cells() / lead_handled().
+        # Guard-paused project keeps delegated children folded in cells() (preventing top-level unread storm),
+        # while board_read.lead_handled() excludes paused/done projects so failures surface to the owner.
         projects.set_state(self.state, PID, projects.PAUSED, reason="护栏暂停")
-        self.assertNotIn(T_DEL, projects.cells(self.state, CHAT))
+        paused_cells = projects.cells(self.state, CHAT)
+        self.assertIn(T_DEL, paused_cells)
+        self.assertNotIn(T_DEL, board_read.lead_handled(paused_cells, self.state, CHAT))
 
         # inline_context scrubs secrets, paths, file://, ~/ and short codes while keeping decision_pack & sample.
         fake_ghp = "ghp_" + "1234567890abcdef" * 2
@@ -280,6 +283,89 @@ class BoardProjectUnreadTest(unittest.TestCase):
             self.assertNotIn(forbidden, blob)
         self.assertIn("decision_pack", made["questions"][0])
         self.assertIn("sample", made["questions"][0]["options"][0])
+
+    def test_paused_and_done_projects_keep_delegated_cells_isolated_while_lead_handled_only_active(self):
+        write_job(self.state, "k-del-iso", topic_id=T_DEL, chat_id=CHAT, job_id=61, status="done",
+                  card_message_id="om_del_iso", timings={"execution_finished": self.now - 100})
+        with mock.patch.dict(os.environ, {"COVEY_PROJECT_AUTOWAKE": "1"}):
+            rd_active = board_read.read(self.state, CHAT, self.now)
+            self.assertIn(T_DEL, rd_active.cells)
+            self.assertIn(T_DEL, board_read.lead_handled(rd_active.cells, self.state, CHAT))
+            self.assertNotIn(T_DEL, pins.board_results(self.state, CHAT, self.now, rd_active)[0])
+
+            for st, reason in ((projects.PAUSED, "idle"), (projects.DONE, "done")):
+                projects.set_state(self.state, PID, st, reason=reason)
+                rd = board_read.read(self.state, CHAT, self.now)
+                self.assertIn(T_DEL, rd.cells)
+                self.assertNotIn(T_DEL, board_read.lead_handled(rd.cells, self.state, CHAT))
+                self.assertNotIn(T_DEL, pins.board_results(self.state, CHAT, self.now, rd)[0])
+                projects.set_state(self.state, PID, projects.ACTIVE)
+
+    def test_blocked_lead_attention_preserves_summary_overview_and_no_halted_double_count(self):
+        from types import SimpleNamespace
+        from covey.app.panels import digest, overview
+        from covey.cards import board as board_card
+
+        projects.update(self.state, PID, lambda r: r.__setitem__(
+            "notes", [{"text": "卡在账号审批", "report": True, "kind": "blocked", "at": self.now - 30}]
+        ))
+        p_halt = projects.new_record(chat_id=CHAT, name="熔断专项", project_id="b2" * 6, now=self.now - 200)
+        p_halt["state"] = projects.PAUSED
+        p_halt["state_reason"] = "tokens"
+        projects.create(self.state, p_halt)
+        write_topic(self.state, topic_id=p_halt["lead_topic_id"], chat_id=CHAT, harness_id="claude",
+                    project=projects.project_field(p_halt["id"], projects.LEAD))
+
+        rd = board_read.read(self.state, CHAT, self.now)
+        unseen = pins.board_results(self.state, CHAT, self.now, rd)[0]
+        self.assertIn(LEAD, unseen)
+        self.assertIn("卡在账号审批", board_read.ended_line(unseen[LEAD], self.now))
+
+        ov = overview.Overview(SimpleNamespace(state_dir=self.state, log=lambda _m: None, owner_open_id="ou_owner"),
+                               SimpleNamespace(), None, {}).view(SimpleNamespace(state_dir=self.state, profile=None), CHAT, self.now)
+        self.assertIn(LEAD, [row.get("topic") for row in (ov.get("board") or {}).get("result", [])])
+
+        dc = digest.collect(self.state, CHAT, self.now, self.now - 3600, self.now, board=True, asked=True)
+        dig = digest.Digest.__new__(digest.Digest)
+        dig.runtime = SimpleNamespace(state_dir=self.state, log=lambda _m: None, access=SimpleNamespace(agent_groups=()))
+        dc.update(dig.projects_view(SimpleNamespace(state_dir=self.state), CHAT, dc))
+        found = board_card.groups(dc)
+        halted = board_card.halted(dc)
+        self.assertEqual(len(found["stopped"]), 0)
+        self.assertEqual(len(halted), 1)
+        self.assertEqual(board_card.state_counts(found, halted)["stopped"], 1)
+
+    def test_inline_context_multiline_pem_yaml_cjk_tokens_paths_and_memory_codes(self):
+        from covey.app.web import web_pairing
+
+        pem_body = "MIIEpAIBAAKCAQEA" + "secretline1234567890"
+        fake_cli = "cli_" + "a1b2c3d4e5f67890"
+        fake_ghp = "ghp_" + "1234567890abcdef" * 2
+        fake_sk = "sk-" + "1234567890abcdefghij1234567890"
+        fake_aws = "aws_secret_access_key=" + "AWS_RAW_SECRET_999"
+        colon_path = "/srv/work/project/repo/secret.py"
+        raw = (
+            "排查说明：\n"
+            "-----BEGIN RSA PRIVATE KEY-----\n"
+            f"{pem_body}\n"
+            "-----END RSA PRIVATE KEY-----\n"
+            "password: |\n"
+            "  yaml_secret_val_99\n"
+            f"飞书应用{fake_cli}需要配置，"
+            f"密钥{fake_ghp}泄露，"
+            f"请检查{fake_sk}是否过期，"
+            f"{fake_aws}，"
+            f"详见 /Users/alice/项目/机密/方案.md 和 path:{colon_path} "
+            "及 ~/work/机密/secret.env，"
+            "保留标签 [ERROR] 与 [HTTPS]，清理 6 位码 [R1A2B3]。"
+        )
+        trimmed = web_pairing._trim_paragraphs(raw, 2000, state=self.state, chat=CHAT)
+        for leaked in (pem_body, "yaml_secret_val_99", fake_cli, fake_ghp, fake_sk,
+                       "AWS_RAW_SECRET_999", "/Users/alice/项目", colon_path,
+                       "~/work/机密", "[R1A2B3]"):
+            self.assertNotIn(leaked, trimmed)
+        self.assertIn("[ERROR]", trimmed)
+        self.assertIn("[HTTPS]", trimmed)
 
 
 class LeadWebUnreadSyncTest(WebCase):

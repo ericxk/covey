@@ -305,16 +305,25 @@ def read(state, chat, now, keep=frozenset()) -> Read:
         narrow=lambda fields: may_be_read(fields, now, wanted, shown), readonly=True)
     lead_attentions = {}
     if projects.enabled():
+        seen_map = read_seen(state)
         for proj in projects.managed_records(state, chat, states=(projects.ACTIVE, projects.PAUSED, projects.DONE)):
             if not projects.is_managed(proj):
                 continue
             lead_id = str(proj.get("lead_topic_id") or "")
             if not lead_id:
                 continue
+            # Skip full job-history scans for aged DONE projects that are neither kept on board nor manually unseen.
+            if (proj.get("state") == projects.DONE
+                    and float(proj.get("updated_at") or 0) < now - RESULT_AGE
+                    and lead_id not in keep
+                    and not desk_state.is_manual_unseen(lead_id, seen_map, desk_entries.get(lead_id))):
+                continue
             lead_jobs = topic_job_records(state, lead_id, readonly=True, chat_id=chat)
             att = lead_attention(state, proj, lead_jobs)
             lead_attentions[lead_id] = att
-    return Read(questions, jobs, read_seen(state), times(Path(state) / PRIORITY), keep, cells, starts(state, chat),
+    else:
+        seen_map = read_seen(state)
+    return Read(questions, jobs, seen_map, times(Path(state) / PRIORITY), keep, cells, starts(state, chat),
                 types.MappingProxyType(desk_entries), types.MappingProxyType(lead_attentions))
 
 
@@ -510,6 +519,10 @@ def ended_line(record, now=None) -> str:
     else ''. ``now`` only for a pending retry's wait."""
     if record.get("quiet_skip") is True:
         return ""
+    if record.get("lead_attention") == "blocked":
+        summary = first_line(record.get("final_text"))
+        if summary:
+            return summary
     status = record.get("status")
     if status == "done":
         return first_line(record.get("final_text"))
@@ -818,7 +831,7 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None,
             else:
                 rep = {
                     "topic_id": lead_id,
-                    "status": "failed" if att_kind == "blocked" else "done",
+                    "status": "done",
                     "job_id": 0,
                     "card_message_id": att_card,
                     "updated_at": iso_at,
@@ -947,14 +960,22 @@ def stopped_results(found: Groups, off=(), handled=()) -> dict:
             if topic not in off and topic not in handled and look.record_tone(record) == "stopped"}
 
 
-def lead_handled(cells) -> frozenset:
-    """The topics whose stop is their project's lead's to deal with, not the owner's: the members of a project (``cells``, a
-    ``read``'s) when a member's ended turn wakes its lead (COVEY_PROJECT_AUTOWAKE=1: its ``thread_end`` receipt, and the lead
-    decides what to tell the owner, app/project/project_loop.py). Without it nothing wakes the lead, the receipt waits for the
-    owner's next word to it, and the stop stays his: none. 2026-11-24 T734: nine members of one project stopped in a day
-    (eight by an official refusal, several of them taken over by topics the lead opened, one stopped by the lead), and
-    要你处理 said 9 停住了 for what the lead had in hand."""
-    return frozenset(cells or ()) if cells and projects.autowake_enabled() else frozenset()
+def lead_handled(cells, state=None, chat=None) -> frozenset:
+    """The topics whose stop is their project's lead's to deal with, not the owner's: the members of an active
+    managed project (``cells``, a ``read``'s) when a member's ended turn wakes its lead (COVEY_PROJECT_AUTOWAKE=1: its
+    ``thread_end`` receipt, and the lead decides what to tell the owner, app/project/project_loop.py). Paused/done
+    projects keep their delegated members folded in ``cells`` to avoid top-level unread storms, yet no longer suppress
+    stopped failures here because their lead will not auto-wake to handle them."""
+    if not cells or not projects.autowake_enabled():
+        return frozenset()
+    if state is None or not chat:
+        return frozenset(cells)
+    active_leads = frozenset(
+        str(rec.get("lead_topic_id") or "")
+        for rec in projects.managed_records(state, chat, states=(projects.ACTIVE,))
+        if rec.get("lead_topic_id")
+    )
+    return frozenset(topic for topic, lead in cells.items() if lead in active_leads)
 
 
 def stuck_running(found: Groups, now, off=()) -> dict:

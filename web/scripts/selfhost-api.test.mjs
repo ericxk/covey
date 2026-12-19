@@ -5457,7 +5457,7 @@ test('数据约定 v113：工作台在手态/托管态/手动未读在普通与 
   assert.deepEqual(inbox.items.find((i) => i.op_id === 'v113-tc-del')?.payload, { custody: 'delegated', note: '已确认边界' });
   assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('v113-bad')));
 
-  // P1-9: Postgres HTTP/妙搭驱动将 float8 返回为数字字符串时，snapTopic 必须保留 desk_closed_at 与 custody_at
+  // Postgres HTTP/妙搭驱动将 float8 返回为数字字符串时，snapTopic 必须保留全部数值时间戳且拒绝布尔与 Infinity
   const reqCjs = createRequire(import.meta.url);
   const { snapTopic } = reqCjs(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.snapshot.js'));
   const strRow = snapTopic({
@@ -5465,7 +5465,10 @@ test('数据约定 v113：工作台在手态/托管态/手动未读在普通与 
     title: '字符串浮点测试',
     state: '空闲',
     kind: 'topic',
-    updated_at: String(now),
+    started_at: String(now - 900.5),
+    updated_at: String(now - 0.5),
+    joined_at: String(now - 800.25),
+    pinned_at: String(now - 700.75),
     desk_state: 'closed',
     desk_closed_at: String(now - 123.5),
     desk_closed_by: 'owner',
@@ -5475,6 +5478,35 @@ test('数据约定 v113：工作台在手态/托管态/手动未读在普通与 
     manual_unseen: false,
     round: 1,
   });
+  assert.equal(strRow.started_at, now - 900.5);
+  assert.equal(strRow.updated_at, now - 0.5);
+  assert.equal(strRow.joined_at, now - 800.25);
+  assert.equal(strRow.pinned_at, now - 700.75);
   assert.equal(strRow.desk_closed_at, now - 123.5);
   assert.equal(strRow.custody_at, now - 456.25);
+
+  const badNumRow = snapTopic({
+    key: 't-pg-bad-num',
+    title: '非法数值过滤测试',
+    state: '空闲',
+    kind: 'topic',
+    started_at: 'Infinity',
+    updated_at: true,
+    joined_at: 'Infinity',
+    pinned_at: 'NaN',
+    desk_state: 'closed',
+    desk_closed_at: true,
+    desk_closed_by: 'owner',
+    custody: 'owner_driven',
+    custody_at: true,
+    unseen: false,
+    manual_unseen: false,
+    round: 1,
+  });
+  assert.equal(badNumRow.started_at, null);
+  assert.equal(badNumRow.updated_at, 0);
+  assert.equal(badNumRow.joined_at, undefined);
+  assert.equal(badNumRow.pinned_at, undefined);
+  assert.equal(badNumRow.desk_closed_at, undefined);
+  assert.equal(badNumRow.custody_at, undefined);
 });

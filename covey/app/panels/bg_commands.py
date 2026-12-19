@@ -645,6 +645,10 @@ def settle(log, state: Path, record: dict, now: float | None = None, manager: Bg
 
     logs: list[str] = []
     still_running_after = False
+    try:
+        boot = procfs.boot_id()
+    except OSError:
+        boot = ""
 
     def edit(current: bg.TopicBgRecord):
         nonlocal still_running_after
@@ -713,7 +717,10 @@ def settle(log, state: Path, record: dict, now: float | None = None, manager: Bg
                 existing_ids.add(claimed.id)
                 logs.append(f"bg claimed topic={topic_id[-8:]} id={claimed.id} pid={claimed.pid} kind={claimed.kind}")
 
-        still_running_after = any(item.state == bg.STATE_RUNNING for item in kept)
+        still_running_after = any(
+            item.state == bg.STATE_RUNNING and bg.probe_identity(item, boot)[0]
+            for item in kept
+        )
         if not kept:
             return None
         return bg.TopicBgRecord(topic_id=topic_id, chat_id=chat_id or current.chat_id, items=tuple(kept))

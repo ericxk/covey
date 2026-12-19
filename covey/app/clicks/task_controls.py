@@ -545,6 +545,16 @@ class TaskControls(Redelivery):
     def paint_answered(self, ctx, chat, job_id, previous):
         paint_answered(self.cards, self.runtime.log, ctx, chat, job_id, previous)
 
+    def _live_stop_target(self, ctx, chat_id: str, job_id_raw, message_id: str = "") -> bool:
+        try:
+            job_id = int(job_id_raw or "0")
+        except (TypeError, ValueError):
+            return False
+        if job_id <= 0:
+            return False
+        job = self.runtime.jobs.find(job_id, message_id or "")
+        return job is not None and job.chat_id == chat_id and (not ctx.topic_id or job.topic_id == ctx.topic_id)
+
     def stop_action(self, ctx, event):
         """停止 on a running task's card; False when its value names no job (a retired card's click)."""
         action = parse_job_stop_action_value(event.get("action_value"))
@@ -555,10 +565,21 @@ class TaskControls(Redelivery):
         raw_val = event.get("action_value")
         raw_by = str(raw_val.get("by") or "") if isinstance(raw_val, dict) else ""
         by = str(action.get("by") or raw_by)
-        if by in ("", "card", "word", "web") and operator and self.runtime.access.is_owner(operator):
+        owner_live = (
+            by in ("", "card", "word", "web")
+            and bool(operator)
+            and self.runtime.access.is_owner(operator)
+            and self._live_stop_target(ctx, chat_id, action.get("job_id"), action.get("message_id") or "")
+        )
+        event_id = str(event.get("event_id") or "")
+        if not event_id:
+            event_id = str(event.get("message_id") or "")
+        cancelled = self.cancel_reply_job_from_card(
+            ctx, action, chat_id, event_id,
+            others=int(action.get("others") or 0), operator=operator,
+        )
+        if owner_live and cancelled:
             custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
-        self.cancel_reply_job_from_card(ctx, action, chat_id, str(event.get("event_id") or event.get("message_id") or ""),
-                                        others=int(action.get("others") or 0), operator=operator)
         return True
 
     def dispatch_stop(self, ctx, event):
@@ -575,11 +596,21 @@ class TaskControls(Redelivery):
         also = {"others": int(others)} if others.isdigit() else {}
         operator = str(event.get("operator_id") or "")
         by = str(raw.get("by") or "")
-        if by in ("", "card", "word", "web") and operator and self.runtime.access.is_owner(operator):
+        owner_live = (
+            by in ("", "card", "word", "web")
+            and bool(operator)
+            and self.runtime.access.is_owner(operator)
+            and self._live_stop_target(ctx, chat_id, job_id)
+        )
+        event_id = str(event.get("event_id") or "")
+        if not event_id:
+            event_id = str(event.get("message_id") or "")
+        cancelled = self.cancel_reply_job_from_card(
+            ctx, {"job_id": job_id, "message_id": ""}, chat_id,
+            event_id, **also, operator=operator,
+        )
+        if owner_live and cancelled:
             custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat_id, "owner_spoke")
-        self.cancel_reply_job_from_card(ctx, {"job_id": job_id, "message_id": ""}, chat_id,
-                                        str(event.get("event_id") or event.get("message_id") or ""), **also,
-                                        operator=operator)
         return True
 
     def stopper(self, action, operator=""):

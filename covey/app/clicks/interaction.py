@@ -575,6 +575,12 @@ class Interaction:
             if raw.get("mode") == "feedback":
                 if record.get("status") != "pending":
                     raise ValueError("该组问题已处理，请在本话题继续说明新要求")
+                from covey.core import triage as core_triage
+
+                if core_triage.answering(record, time.time()):
+                    raise ValueError("负责人正在提交这个问题的回答，请稍候查看结果")
+                if core_triage.held(record):
+                    raise ValueError("这个问题当前正由专项负责人处理，请稍候或先接管话题后再回答")
                 after_ack(lambda: self.messenger.publish_card(ctx, ui_chat, mid, question_feedback_card(record), voice=self.voice),
                           beside=True)
                 return True

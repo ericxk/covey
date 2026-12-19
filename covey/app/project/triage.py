@@ -82,6 +82,7 @@ def holdable(record) -> bool:
     questions = record.get("questions")
     extra_questions = record.get("extra_questions") or ()
     if (record.get("status", "pending") != "pending" or record.get("blocking") is not True
+            or (record.get("native_live_question") is False and record.get("body_delivery_required") is not True)
             or ask_kinds._has_approval_metadata(record)
             or not project_gates.choice_only(questions)
             or (bool(extra_questions) and not project_gates.choice_only(extra_questions))):

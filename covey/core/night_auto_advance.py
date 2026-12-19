@@ -151,10 +151,12 @@ def unattended_gate_hits(question: Mapping) -> list[str]:
     """Words or patterns in ``question`` (including structured ``decision_pack``/extra fields) that unattended auto-advance
     or automatic triage must never pick automatically."""
     found: list[str] = []
-    scan_texts = [*project_gates.texts([dict(question)]), *ask_kinds._extra_field_texts(question)]
-    for text in scan_texts:
-        found.extend(word for word in UNATTENDED_WORDS if word in text)
-        found.extend(match.group(0) for pattern in UNATTENDED_PATTERNS for match in pattern.finditer(text))
+    scan_texts = [*project_gates.texts([dict(question)]), *ask_kinds._extra_field_texts(question, clip=False)]
+    for raw in scan_texts:
+        compact = ask_kinds.compact_cjk_breaks(raw)
+        for text in ((raw, compact) if compact != raw else (raw,)):
+            found.extend(word for word in UNATTENDED_WORDS if word in text)
+            found.extend(match.group(0) for pattern in UNATTENDED_PATTERNS for match in pattern.finditer(text))
     return list(dict.fromkeys(found))
 
 
@@ -647,7 +649,7 @@ def recommended(question) -> list:
     if not isinstance(options, (list, tuple)):
         return []
     marked = [index for index, option in enumerate(options) if look.is_recommended(option)]
-    several = question.get("multiple") is True or question.get("multiSelect") is True
+    several = any(bool(question.get(k)) for k in ("multiple", "multiSelect", "multi_select"))
     return marked if marked and (several or len(marked) == 1) else []
 
 
@@ -656,9 +658,9 @@ def question_refusal(question, blocked=False) -> str:
     ``refusal`` asks of each question of a card, and what ``covey checkpoint`` tells a turn that marks one (core/checkpoint_write.py)."""
     if not isinstance(question, Mapping) or question.get(FLAG) is not True:
         return "提问时没写明允许自动推进"
-    if question.get("isSecret"):
+    if any(bool(question.get(k)) for k in ("isSecret", "secret")):
         return "要密钥"
-    if question.get("multiple") is True or question.get("multiSelect") is True:
+    if any(bool(question.get(k)) for k in ("multiple", "multiSelect", "multi_select")):
         return "多选题要用户本人选"
     kind = ask_kinds.question_kind(question)
     if kind != ask_kinds.OTHER and not (blocked and kind == ask_kinds.BLOCKED):

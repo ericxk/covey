@@ -847,11 +847,11 @@ def lead_notes(record):
     found = triage.of(record)
     elements = [{"tag": "markdown", "content": f"负责人转给你的理由：{found['why']}"}]
     if found.get("context"):
-        elements.append(note("背景：" + literal(compact_text(found["context"], CONTEXT_CHARS))))
+        elements.append(note("背景：" + literal(compact_text(found["context"], 500))))
     if found.get("recommend"):
-        line = f"**负责人推荐：{literal(compact_text(found['recommend'], 100))}**"
+        line = f"**负责人推荐：{literal(compact_text(found['recommend'], 160))}**"
         if found.get("if_not"):
-            line += f"\n不选它的代价：{literal(compact_text(found['if_not'], CONTEXT_CHARS))}"
+            line += f"\n不选它的代价：{literal(compact_text(found['if_not'], 200))}"
         elements.append({"tag": "markdown", "content": line})
     return elements
 

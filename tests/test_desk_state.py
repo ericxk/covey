@@ -367,6 +367,92 @@ class DeskStateCoreTest(unittest.TestCase):
         )
         self.assertEqual(desk_state.default_desk_state(self.state, t_eph), desk_state.STATE_EPHEMERAL)
 
+    def test_cold_import_topic_seen_clears_unseen_mark_and_remove_listener(self):
+        import subprocess
+        import sys
+        import time
+
+        tid = "c1" * 16
+        now = time.time()
+        desk_state.mark_unseen(self.state, tid, now - 200, now=now - 100)
+        repo_root = str(Path(__file__).resolve().parents[1])
+        code = (
+            f"import sys; sys.path.insert(0, {repo_root!r}); "
+            f"from pathlib import Path; from covey.core import topic_seen; "
+            f"topic_seen.record_reads(Path({str(self.state)!r}), {{{tid!r}: {now!r}}})"
+        )
+        subprocess.run([sys.executable, "-B", "-c", code], check=True)
+        self.assertIsNone(desk_state.read_entry(self.state, tid).unseen_mark)
+
+        seen_events = []
+        cb = lambda topics: seen_events.append(topics)
+        desk_state.add_listener(cb)
+        desk_state.set_desk(self.state, "c2" * 16, desk_state.STATE_CLOSED, now=now)
+        self.assertEqual(len(seen_events), 1)
+        desk_state.remove_listener(cb)
+        desk_state.set_desk(self.state, "c2" * 16, desk_state.STATE_OPEN, now=now + 1)
+        self.assertEqual(len(seen_events), 1)
+
+    def test_answer_only_assistant_json_strict_schema_and_batch_custody_at(self):
+        from covey.core import topic_pins
+        from covey.core.state import Unreadable
+
+        t_ao = "c3" * 16
+        _write_topic(self.state, t_ao, chat="oc_owner", answer_only=True)
+        hist = self.state / "topics" / t_ao / "history.jsonl"
+        hist.parent.mkdir(parents=True, exist_ok=True)
+        hist.write_text(
+            json.dumps({"role": "user", "text": "举例"}, ensure_ascii=False) + "\n"
+            + json.dumps({"role": "assistant", "text": '示例 {"role": "user", "content": "hi"}'}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(desk_state.default_desk_state(self.state, t_ao), desk_state.STATE_EPHEMERAL)
+
+        write_json(desk_state.path(self.state), {"schema_version": 99, "topics": {}})
+        with self.assertRaises(Unreadable):
+            desk_state.set_desk(self.state, "c4" * 16, desk_state.STATE_CLOSED, now=100.0)
+        write_json(desk_state.path(self.state), {
+            "schema_version": 1, "topics": {"c4" * 16: {"desk_state": "open", "unseen_mark": {"at": "bad"}}},
+        })
+        with self.assertRaises(Unreadable):
+            desk_state.set_desk(self.state, "c4" * 16, desk_state.STATE_CLOSED, now=100.0)
+        desk_state.path(self.state).unlink()
+
+        write_json(topic_pins.path(self.state), {"chats": None})
+        with self.assertRaises(Unreadable):
+            topic_pins.all_pinned(self.state, strict=True)
+
+        t_keep = "c5" * 16
+        desk_state.set_custody(self.state, t_keep, desk_state.CUSTODY_DELEGATED, by="lead_open", now=500.0)
+        desk_state.set_custody_batch(self.state, [t_keep], desk_state.CUSTODY_DELEGATED, by="group_upgrade", now=900.0)
+        self.assertEqual(desk_state.read_entry(self.state, t_keep).custody_at, 500.0)
+
+    def test_bg_commands_settle_probes_dead_pid_before_quiet_keep_seen(self):
+        import time
+        from covey.app.panels import bg_commands
+        from covey.core import bg, topic_seen, turn_source
+        from covey.core.jobs import job_key, upsert_job_record
+
+        t_bg, chat, now = "c6" * 16, "oc_owner", time.time()
+        _write_topic(self.state, t_bg, chat=chat)
+        topic_seen.record_reads(self.state, {t_bg: now - 200}, now=now - 200)
+        write_json(self.state / "bg" / f"{t_bg}.json", {
+            "schema_version": 1, "topic_id": t_bg, "chat_id": chat,
+            "items": [{"id": "bg1", "label": "build", "state": bg.STATE_RUNNING,
+                       "pid": 99999999, "pgid": 99999999, "started_at": now - 120}],
+        })
+        cp = self.state / "cp_bg_dead.json"
+        write_json(cp, {"unchanged": True})
+        rec = upsert_job_record(
+            self.state, job_key("bg-wake-dead", 2), job_id=2, topic_id=t_bg, chat_id=chat,
+            message_id="bg-wake-dead", status="done", checkpoint_path=str(cp),
+            timings={"execution_finished": now - 10},
+            **{turn_source.FIELD: {"kind": turn_source.BRIDGE_WAKE}},
+        )
+        before = topic_seen.read_seen(self.state).get(t_bg, 0.0)
+        bg_commands.settle(lambda _m: None, self.state, rec, now=now)
+        self.assertEqual(topic_seen.read_seen(self.state).get(t_bg, 0.0), before)
+
 
 if __name__ == "__main__":
     unittest.main()

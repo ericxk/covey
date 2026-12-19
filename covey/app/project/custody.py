@@ -216,14 +216,25 @@ def handback_to_lead(
         clear_unseen=True,
         now=stamp,
     )
+    from covey.core.locks import resource_lock
+
+    reheld_snapshots: list[tuple[Path, dict | None, bool, object]] = []
+    reopened_idle = False
     try:
         for q_path, _ in low_risk_pending:
+            snap_box: list[tuple[dict | None, bool, object]] = []
+
             def _rehold(cur):
                 if cur.get("status", "pending") != "pending" or not triage_flow.holdable(cur):
                     return None
                 if triage.held(cur):
                     return None
-                return {
+                snap_box.append((
+                    dict(cur["triage"]) if isinstance(cur.get("triage"), dict) else None,
+                    bool(cur.get("display_pending")),
+                    cur.get("mirror_state"),
+                ))
+                updated_q = {
                     **cur,
                     "display_pending": True,
                     "triage": {
@@ -234,18 +245,55 @@ def handback_to_lead(
                         "receipt": False,
                     },
                 }
-            update_question(q_path, _rehold)
+                # Drop stale top-level mirror_state so a future re-escalation repaints cleanly.
+                updated_q.pop("mirror_state", None)
+                return updated_q
+
+            with resource_lock("question-card", str(Path(q_path).absolute())):
+                moved_q = update_question(q_path, _rehold)
+            if moved_q is not None and snap_box:
+                reheld_snapshots.append((q_path, *snap_box[0]))
         if st == projects.PAUSED and record.get("state_reason") == projects.IDLE:
             record = projects.update(state, place.id, project_loop.reopen)
+            reopened_idle = True
         project_lead.add_receipt(state, place.id, RECEIPT_HANDBACK, summary, thread=topic_id, at=stamp)
-    except OSError:
-        desk_state.set_custody(
-            state,
-            topic_id,
-            prev_entry.custody if prev_entry and prev_entry.custody in desk_state.CUSTODIES else desk_state.CUSTODY_OWNER,
-            by=prev_entry.custody_by if prev_entry and prev_entry.custody_by in desk_state.CUSTODY_SOURCES else "owner_takeover",
-            open_desk=prev_entry is None or prev_entry.desk_state == desk_state.STATE_OPEN,
-            now=stamp,
-        )
+    except Exception:
+        for q_path, old_triage, old_dp, old_mirror in reversed(reheld_snapshots):
+            def _restore_q(cur, _ot=old_triage, _odp=old_dp, _om=old_mirror):
+                if cur.get("status", "pending") != "pending":
+                    return None
+                restored = {**cur, "display_pending": _odp}
+                if _ot is None:
+                    restored.pop("triage", None)
+                else:
+                    restored["triage"] = dict(_ot)
+                if _om is not None:
+                    restored["mirror_state"] = _om
+                return restored
+
+            try:
+                with resource_lock("question-card", str(Path(q_path).absolute())):
+                    update_question(q_path, _restore_q)
+            except Exception:  # noqa: BLE001 - best-effort rollback
+                pass
+        if reopened_idle:
+            try:
+                projects.set_state(state, place.id, projects.PAUSED, reason=projects.IDLE)
+            except Exception:  # noqa: BLE001 - best-effort rollback
+                pass
+
+        def _restore_desk(entries, _stamp):
+            if prev_entry is None:
+                if topic_id in entries:
+                    entries.pop(topic_id, None)
+                    return True, [topic_id]
+                return False, []
+            entries[topic_id] = prev_entry
+            return True, [topic_id]
+
+        try:
+            desk_state._mutate(state, _restore_desk, now=stamp)
+        except Exception:  # noqa: BLE001 - best-effort rollback
+            pass
         raise
     return record, summary

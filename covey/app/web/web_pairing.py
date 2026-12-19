@@ -515,19 +515,31 @@ def _web_option_sample(option, state, images, topic: str, asked_at: float, now: 
 
 
 _ESCALATION_BY = frozenset({"lead", "timeout", "owner", "error"})
-_BEARER_TOKEN = re.compile(r"\bBearer\s+\S+", re.I)
-_JWT_TOKEN = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]{6,}")
-_CLI_APP_ID = re.compile(r"\bcli_[a-f0-9]{12,}\b", re.I)
+_PEM_BLOCK = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE|SECRET|RSA|DSA|EC|OPENSSH) KEY-----.*?(?:-----END [A-Z0-9 ]*KEY-----|$)",
+    re.DOTALL,
+)
+_YAML_MULTILINE_SECRET = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])((?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\s*:\s*)[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*(?:\n|$))+"
+)
+_KV_SECRET = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])((?:aws_secret_access_key|aws_access_key_id|secret_access_key|api_secret|client_secret|access_token|refresh_token|private_key)\s*[:=]\s*)[\"']?[^\s\"'，。；;、）)\]}]+[\"']?"
+)
+_BEARER_TOKEN = re.compile(r"(?<![A-Za-z0-9_])Bearer\s+\S+", re.I)
+_JWT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]{6,}")
+_CLI_APP_ID = re.compile(r"(?<![A-Za-z0-9_])cli_[a-f0-9]{12,}(?![A-Za-z0-9_])", re.I)
 _BARE_FILE_URI = re.compile(r"file://[^\s<>\"'）)】，。；;]+", re.I)
-_TILDE_PATH = re.compile(r"(?<![A-Za-z0-9_.~/:-])~/(?:[A-Za-z0-9_.@+-]+/)*([A-Za-z0-9_.@+-]+)/?")
-_INLINE_MEM_CODE = re.compile(r"`\[[A-Z0-9]{5}\]`|\[[A-Z0-9]{5}\]")
+_INLINE_MEM_CODE = re.compile(r"`\[[RDN][0-9A-HJKMNP-TV-Z]{4,6}\]`|\[[RDN][0-9A-HJKMNP-TV-Z]{4,6}\]")
 
 
 def scrub_inline_text(text: str, state=None, chat: str = "") -> str:
-    """脱敏清洗问题卡 ``inline_context`` 自由文本：隐藏密钥/凭据与飞书应用 ID、剥离三类本机路径、清理残留记忆短码。"""
+    """脱敏清洗问题卡 ``inline_context`` 自由文本：支持跨行 PEM/YAML 密钥、ASCII 边界凭据、本机路径与记忆短码。"""
     cleaned = str(text or "")
     if not cleaned:
         return ""
+    cleaned = _PEM_BLOCK.sub("[已隐藏]", cleaned)
+    cleaned = _YAML_MULTILINE_SECRET.sub(r"\1[已隐藏]\n", cleaned)
+    cleaned = _KV_SECRET.sub(r"\1[已隐藏]", cleaned)
     cleaned = _BEARER_TOKEN.sub("Bearer [已隐藏]", cleaned)
     cleaned = _JWT_TOKEN.sub("[已隐藏]", cleaned)
     cleaned = history_index.scrub(cleaned)
@@ -535,7 +547,6 @@ def scrub_inline_text(text: str, state=None, chat: str = "") -> str:
     cleaned = web_images.scrub(cleaned)
     cleaned = local_links(cleaned)
     cleaned = _BARE_FILE_URI.sub(lambda m: m.group(0).rstrip("/").rsplit("/", 1)[-1] or "file", cleaned)
-    cleaned = _TILDE_PATH.sub(r"\1", cleaned)
     cleaned = no_paths(cleaned)
     if state:
         cleaned = memory_words.for_chat(cleaned, state, chat, url="")
@@ -545,10 +556,12 @@ def scrub_inline_text(text: str, state=None, chat: str = "") -> str:
 
 
 def _trim_paragraphs(text: str, limit: int, state=None, chat: str = "") -> str:
-    """保留段落换行的定长截断，供问题卡内联前情摘要使用。"""
+    """先整段跨行脱敏，再保留段落换行做定长截断，防止多行 PEM/YAML 私钥拆分后漏出。"""
     raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
-    paragraphs = [scrub_inline_text(p, state, chat) for p in raw.split("\n")]
-    cleaned = "\n".join(paragraphs).strip()
+    scrubbed = scrub_inline_text(raw, state, chat)
+    if not scrubbed:
+        return ""
+    cleaned = "\n".join(line.strip() for line in scrubbed.split("\n")).strip()
     if not cleaned:
         return ""
     cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)

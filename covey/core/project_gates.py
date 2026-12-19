@@ -35,13 +35,7 @@ DECLARED = {**{kind.key: kind.short for kind in ask_kinds.KINDS}, "owner_asked":
 
 def _strings(question) -> list:
     """The strings of one question a gate looks at: its header and text, each option's label and description, its context."""
-    if not isinstance(question, dict):
-        return []
-    found = [question.get("header"), question.get("question")]
-    for option in question.get("options") or ():
-        found += [option.get("label"), option.get("description")] if isinstance(option, dict) else [option]
-    found.append(question.get("context"))
-    return [text for text in found if isinstance(text, str) and text.strip()]
+    return ask_kinds._texts(question)
 
 
 def texts(questions) -> list:
@@ -51,11 +45,17 @@ def texts(questions) -> list:
 
 
 def words(text) -> list:
-    """The gate words in ``text``, once each: the five kinds' (core/ask_kinds.py words_in), then EXTRA's."""
-    found = [word for _, word in ask_kinds.words_in(text)]
-    found += [word for word in EXTRA_WORDS if word in text]
-    found += [match.group(1).lower() for match in _EXTRA_ASCII.finditer(text)]
-    found += [match.group(0) for pattern in EXTRA_PATTERNS for match in pattern.finditer(text)]
+    """The gate words in ``text``, once each: the five kinds' (core/ask_kinds.py words_in), then EXTRA's.
+    Scans both raw text and CJK-whitespace-compacted text so newline splits cannot evade gate phrases."""
+    raw = str(text or "")
+    compact = ask_kinds.compact_cjk_breaks(raw)
+    candidates = (raw, compact) if compact != raw else (raw,)
+    found: list[str] = []
+    for sample in candidates:
+        found += [word for _, word in ask_kinds.words_in(sample)]
+        found += [word for word in EXTRA_WORDS if word in sample]
+        found += [match.group(1).lower() for match in _EXTRA_ASCII.finditer(sample)]
+        found += [match.group(0) for pattern in EXTRA_PATTERNS for match in pattern.finditer(sample)]
     return list(dict.fromkeys(found))
 
 
@@ -77,7 +77,7 @@ def hits(questions) -> list:
     for question in asked:
         said = [word for text in _strings(question) for word in words(text)]
         if isinstance(question, dict):
-            extra = ask_kinds._extra_field_texts(question)
+            extra = ask_kinds._extra_field_texts(question, clip=False)
             said += [word for text in extra for word in words(text)]
             if not said and ask_kinds.is_high_risk(question):
                 kind = ask_kinds.question_kind(question)
@@ -98,15 +98,25 @@ def hit(questions) -> str:
 
 
 def choice_only(questions) -> bool:
-    """Whether every question is a closed choice with non-empty option labels (free-text / allow_other stays owner-only)."""
+    """Whether every question is a well-typed closed choice with >= 2 non-empty string options (single-option confirmation
+    cards, non-string fields, and free-text / allow_other inputs stay owner-only)."""
     if not (isinstance(questions, (list, tuple)) and bool(questions)):
         return False
     for q in questions:
         if not isinstance(q, dict) or any(q.get(flag) for flag in _FREE_INPUT_FLAGS):
             return False
+        if any(q.get(k) is not None and not isinstance(q.get(k), str) for k in ("header", "question", "context", "kind")):
+            return False
         opts = q.get("options")
-        if not isinstance(opts, list) or not opts:
+        if not isinstance(opts, list) or len(opts) < 2:
             return False
-        if not all(isinstance(o, dict) and str(o.get("label") or "").strip() for o in opts):
-            return False
+        for o in opts:
+            if not isinstance(o, dict):
+                return False
+            label = o.get("label")
+            if not isinstance(label, str) or not label.strip():
+                return False
+            desc = o.get("description")
+            if desc is not None and not isinstance(desc, str):
+                return False
     return True

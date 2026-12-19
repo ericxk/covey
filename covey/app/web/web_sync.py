@@ -3265,6 +3265,8 @@ class WebSync:
                         self.shared.mark_unseen(row_topic)
                     elif kind == "dismiss":
                         self.shared.mark_dismissed(row_topic)
+                    elif kind == "topic_desk" and (row.get("payload") or {}).get("state") == desk_state.STATE_CLOSED:
+                        self.shared.mark_seen(row_topic)
                 self.expect_images(row, touched)
                 for topic in touched:
                     self.collector.touch(topic)
@@ -3552,7 +3554,8 @@ class WebSync:
                 pinned = topic_pins.read(state, topic_chat)
                 if topic in pinned:
                     body["pinned_at"] = pinned[topic]
-                    if desk_entry is None or desk_entry.desk_state != desk_state.STATE_CLOSED:
+                    if (body.get("custody") != desk_state.CUSTODY_DELEGATED
+                            and (desk_entry is None or desk_entry.desk_state != desk_state.STATE_CLOSED)):
                         if body.get("desk_state") in (desk_state.STATE_CLOSED, desk_state.STATE_EPHEMERAL):
                             body["desk_state"] = desk_state.STATE_OPEN
                             body.pop("desk_closed_at", None)
@@ -3570,7 +3573,7 @@ class WebSync:
                     body["manual_unseen"] = True
                     if body.get("tone") == "done":
                         body["tone"] = "result"
-                        body["state"] = "有结果"
+                        body["state"] = "做完"
                     if body.get("desk_state") in (desk_state.STATE_CLOSED, desk_state.STATE_EPHEMERAL):
                         body["desk_state"] = desk_state.STATE_OPEN
                         body.pop("desk_closed_at", None)

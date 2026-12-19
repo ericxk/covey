@@ -34,8 +34,8 @@ from pathlib import Path
 
 from covey.app.butler import butler_search
 from covey.app.butler.butler_tools import when
-from covey.core import butler, butler_tracks, collab, desk_state, job_archive, look, projects, topic_gist, turn_index
-from covey.core.jobs import job_file, jobs_dir
+from covey.core import board_read, butler, butler_tracks, collab, desk_state, job_archive, look, projects, topic_gist, topic_pins, topic_seen, turn_index
+from covey.core.jobs import job_file, jobs_dir, topic_job_records
 from covey.core.state import read_object
 from covey.core.store import directory_store
 from covey.core.text import no_paths
@@ -217,7 +217,12 @@ class Scope:
         self.project_names: dict[str, str] = {}
         self.project_is_group: dict[str, bool] = {}
         self.meta_words: dict[str, tuple[tuple[str, str, bool], ...]] = {}
+        self.now = time.time()
         self.desk_entries = desk_state.read_all(self.state) if desk else {}
+        self.seen_map = topic_seen.read_seen(self.state) if desk else {}
+        self.pinned_topics = topic_pins.all_pinned(self.state) if desk else set()
+        self.active_revisits = desk_state.active_revisit_topics(self.state) if desk else frozenset()
+        self.active_bgs = desk_state.active_bg_topics(self.state) if desk else frozenset()
 
     def canonical_topic(self, record) -> str:
         topic = str(record.get("topic_id") or "")
@@ -296,18 +301,55 @@ class Scope:
             elif self.layer == "topic":
                 ok = (not is_butler) and (found is None or (found.role != projects.LEAD and is_group))
         if ok and self.desk:
-            entry = self.desk_entries.get(topic)
-            if entry is not None:
-                current_desk = entry.desk_state
-            else:
-                raw_desk = self.read_topic(topic).get("desk_state")
-                current_desk = (
-                    raw_desk if raw_desk in ("open", "closed", "ephemeral")
-                    else desk_state.default_desk_state(self.state, topic, topic_data=self.read_topic(topic))
-                )
-            ok = current_desk == self.desk
+            ok = self._effective_desk_for(topic) == self.desk
         self.wanted[topic] = ok
         return ok
+
+    def _effective_desk_for(self, topic: str) -> str:
+        """Compute effective desk_state including 3-day auto-settle to match web Postgres snapshot semantics."""
+        entry = self.desk_entries.get(topic)
+        data = self.read_topic(topic)
+        if entry is None:
+            raw_desk = data.get("desk_state")
+            if raw_desk in ("open", "closed", "ephemeral"):
+                return str(raw_desk)
+        default_st = desk_state.STATE_OPEN if entry is not None else desk_state.default_desk_state(
+            self.state, topic, topic_data=data
+        )
+        t_jobs = topic_job_records(self.state, topic, readonly=True)
+        running = False
+        waiting_non_idle = False
+        last_ended_at = 0.0
+        latest_ended = None
+        for rec in t_jobs:
+            status = rec.get("status")
+            if status in board_read.RUNNING:
+                running = True
+            elif status == "waiting_user":
+                waiting_non_idle = True
+            elif not board_read.unrun(rec):
+                end = board_read.ended_at(rec)
+                if end > last_ended_at:
+                    last_ended_at = end
+                    latest_ended = rec
+        stopped_unignored = latest_ended is not None and look.record_tone(latest_ended) == "stopped"
+        seen_at = float(self.seen_map.get(topic, 0.0))
+        manual = desk_state.is_manual_unseen(topic, self.seen_map, entry)
+        unseen = manual or (last_ended_at > 0 and seen_at < last_ended_at)
+        created_at = desk_state.topic_created_at(self.state, topic, topic_data=data) if last_ended_at <= 0 else 0.0
+        signals = desk_state.DeskSignals(
+            last_ended_at=last_ended_at,
+            topic_created_at=created_at,
+            seen_at=seen_at,
+            pinned=topic in self.pinned_topics,
+            unseen=unseen,
+            running=running,
+            waiting_non_idle=waiting_non_idle,
+            stopped_unignored=stopped_unignored,
+            has_revisit=topic in self.active_revisits,
+            has_bg=topic in self.active_bgs,
+        )
+        return desk_state.effective_desk(entry, signals, now=self.now, default_state=default_st).state
 
     def topic_words(self, topic) -> tuple[tuple[str, str, bool], ...]:
         """Topic-level engineering clues (title, topic_gist, repos, workspace, project name) read once per topic per search."""

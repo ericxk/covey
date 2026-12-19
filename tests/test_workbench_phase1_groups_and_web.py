@@ -289,6 +289,61 @@ class WorkbenchPhase1GroupsAndWebTest(WebCase):
         with self.assertRaises(ValueError):
             self.sync.ops.group_upgrade(self.state, CHAT, {"op_id": "v3", "project_key": GRP_ID}, {"extra_key": 1})
 
+        # topic_desk(closed) clears shared unseen so subsequent touch_once never rolls unread back.
+        t_rb = "e7" * 16
+        write_topic(self.state, topic_id=t_rb, chat_id=CHAT, harness_id="claude", topic_number=101,
+                    title="关闭回滚检查", workspace_name="ws1", answer_only=True)
+        write_job(self.state, "k-rb", topic_id=t_rb, chat_id=CHAT, job_id=101, status="done", model="opus",
+                  timings={"backend_started": T0 - 200, "execution_finished": T0 - 60})
+        self.sync.push_once(T0 + 5)
+        self.web.op("topic_desk", 13, "op-rb-close", t_rb, state="closed")
+        self.sync.inbox_once()
+        self.assertFalse(latest_topic(t_rb)["unseen"])
+        self.sync.touch_once(T0 + 6)
+        self.assertFalse(latest_topic(t_rb)["unseen"])
+
+        # Light patch for mark_unseen writes valid state="做完" (not "有结果").
+        self.web.op("mark_unseen", 14, "op-mu-st", T_C)
+        self.sync.inbox_once()
+        self.assertEqual(latest_topic(T_C)["state"], "做完")
+
+    def test_history_search_scope_and_group_upgrade_custody_order_rollback(self):
+        from unittest import mock
+        from covey.app.web import web_history_search
+
+        DAY = 86400.0
+        now = time.time()
+        t_old = "e6" * 16
+        write_topic(self.state, topic_id=t_old, chat_id=CHAT, harness_id="claude", topic_number=102,
+                    title="十天前旧任务", workspace_name="ws1", created_at=now - 12 * DAY)
+        write_job(self.state, "k-old-hs", topic_id=t_old, chat_id=CHAT, job_id=102, status="done", model="opus",
+                  timings={"backend_started": now - 11 * DAY, "execution_finished": now - 10 * DAY})
+        topic_seen.record_reads(self.state, {t_old: now - 9 * DAY}, now=now - 9 * DAY)
+        self.assertTrue(web_history_search.Scope(self.state, CHAT, {}, "", desk="closed").wants(t_old))
+        self.assertFalse(web_history_search.Scope(self.state, CHAT, {}, "", desk="open").wants(t_old))
+
+        # group_upgrade sets custody BEFORE calling projects.advance and rolls back to MODE_GROUP on failure.
+        grp = projects.new_record(chat_id=CHAT, name="待升格分组", mode=projects.MODE_GROUP, project_id="g9" * 6)
+        grp["threads"] = [T_A]
+        projects.create(self.state, grp)
+        self._seed_topic(T_A, 103, project_id=grp["id"], origin={"kind": "web"})
+        self.env.topics.apps = {"claude": self.app}
+        seen_during_advance = []
+        self.env.projects = SimpleNamespace(
+            advance=lambda _pid: (seen_during_advance.append(desk_state.effective_custody(self.state, T_A)), True)[1]
+        )
+        with mock.patch.object(web_group_ops.binding_switch, "runs_lead", return_value=True), \
+                mock.patch.object(project_loop, "make_room", return_value=SimpleNamespace(ok=True, words="")):
+            with mock.patch.object(desk_state, "set_custody_batch", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    self.sync.ops.group_upgrade(self.state, CHAT, {"op_id": "up-fail", "project_key": grp["id"]},
+                                                {"delegate_members": True})
+            self.assertTrue(projects.is_group(projects.read_record(self.state, grp["id"])))
+
+            self.sync.ops.group_upgrade(self.state, CHAT, {"op_id": "up-ok", "project_key": grp["id"]},
+                                        {"delegate_members": True})
+        self.assertEqual(seen_during_advance, [desk_state.CUSTODY_DELEGATED])
+
 
 if __name__ == "__main__":
     unittest.main()

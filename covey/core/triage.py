@@ -45,6 +45,13 @@ def held(record) -> bool:
     return isinstance(record, dict) and record.get("status", "pending") == "pending" and state(record) == HELD
 
 
+def answering(record, now) -> bool:
+    """Whether the project's lead is currently submitting an answer to this held question."""
+    found = of(record)
+    stamp = float(found.get("answering") or 0)
+    return found.get("state") == HELD and stamp > 0 and float(now) - stamp < ANSWERING
+
+
 def expired(record, now) -> bool:
     """Whether a held question has waited past its deadline (and no answer of the lead's is on its way)."""
     found = of(record)

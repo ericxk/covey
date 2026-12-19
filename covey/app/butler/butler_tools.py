@@ -1098,21 +1098,24 @@ def question_answer(env, request):
     if not owner.message_id:
         return reply(False, NO_OWNER_MESSAGE.format(topic=shown_name))
     fields = answer_fields(record, request.args.get("answers"), proxy_note(owner))
+    escalated_info = None
+    prev_state = None
+    qpath = Path(env.state_dir) / "questions" / (record["token"] + ".json")
     if triage.held(record):
-        from covey.app.project import project_lead, triage as triage_flow
         from covey.app.questions.question_display import question_card_lock
         from covey.core.store import update_question
 
-        if triage_flow.answering(record, time.time()):
+        if triage.answering(record, time.time()):
             return reply(False, f"没有代答 {shown_name}：负责人正在提交这个问题的回答，请稍候查看结果。", topic_id=topic_id)
-        qpath = Path(env.state_dir) / "questions" / (record["token"] + ".json")
         answering_conflict = [False]
+        saved_prev = []
         with question_card_lock(qpath):
             def _release_for_butler(row):
-                if triage_flow.answering(row, time.time()):
+                if triage.answering(row, time.time()):
                     answering_conflict[0] = True
                     return None
                 if triage.held(row):
+                    saved_prev.append((dict(triage.of(row)), bool(row.get("display_pending"))))
                     return {**triage.moved(row, triage.ESCALATED, why="用户通过管家直接回答", by="owner",
                                            at=time.time()), "display_pending": False}
                 return None
@@ -1122,20 +1125,8 @@ def question_answer(env, request):
             return reply(False, f"没有代答 {shown_name}：负责人正在提交这个问题的回答，请稍候查看结果。", topic_id=topic_id)
         if updated:
             record = updated
-            info = triage.of(updated)
-            project_id, receipt = info.get("project"), info.get("receipt")
-            try:
-                if project_id and isinstance(receipt, str) and receipt:
-                    project_lead.settle_receipt(env.state_dir, project_id, receipt, "用户已直接回答")
-                elif project_id and receipt:
-                    for item in project_lead.inbox_items(env.state_dir, project_id):
-                        if item.get("kind") == "question" and item.get("thread") == topic_id and not item.get("taken_by"):
-                            project_lead.settle_receipt(env.state_dir, project_id, item["id"], "用户已直接回答")
-            except Exception as exc:  # noqa: BLE001 - triage already escalated; keep submitting the answer
-                env.runtime.log(
-                    f"question_answer triage receipt settle failed token={record.get('token')} "
-                    f"project={project_id} receipt={receipt}: {type(exc).__name__}: {exc}"
-                )
+            escalated_info = triage.of(updated)
+            prev_state = saved_prev[0] if saved_prev else None
         else:
             record = read_object(qpath) or record
     try:
@@ -1146,8 +1137,37 @@ def question_answer(env, request):
         app.questions.submit_answer(ctx, chat, record["token"], fields, f"main-{request.id}",
                                     by=AnswerBy(party=PARTY_BUTLER, channel=TOOL, open_id=str(sender or ""),
                                                 message_id=owner.message_id))
-    except AnswerIncomplete as exc:
-        return reply(False, f"没有提交：{exc}")
+    except Exception as exc:
+        if prev_state is not None:
+            from covey.app.questions.question_display import question_card_lock
+            from covey.core.store import update_question
+
+            old_triage, old_dp = prev_state
+            with question_card_lock(qpath):
+                update_question(
+                    qpath,
+                    lambda row: {**row, "triage": dict(old_triage), "display_pending": old_dp}
+                    if row.get("status") == "pending" else None,
+                )
+        if isinstance(exc, AnswerIncomplete):
+            return reply(False, f"没有提交：{exc}")
+        raise
+    if escalated_info:
+        from covey.app.project import project_lead
+
+        project_id, receipt = escalated_info.get("project"), escalated_info.get("receipt")
+        try:
+            if project_id and isinstance(receipt, str) and receipt:
+                project_lead.settle_receipt(env.state_dir, project_id, receipt, "用户已直接回答")
+            elif project_id and receipt:
+                for item in project_lead.inbox_items(env.state_dir, project_id):
+                    if item.get("kind") == "question" and item.get("thread") == topic_id and not item.get("taken_by"):
+                        project_lead.settle_receipt(env.state_dir, project_id, item["id"], "用户已直接回答")
+        except Exception as exc:  # noqa: BLE001 - answer already submitted; receipt settle is best-effort
+            env.runtime.log(
+                f"question_answer triage receipt settle failed token={record.get('token')} "
+                f"project={project_id} receipt={receipt}: {type(exc).__name__}: {exc}"
+            )
     saved = read_object(Path(env.state_dir) / "questions" / (record["token"] + ".json"))
     given = saved.get("answers") if isinstance(saved.get("answers"), dict) else {}
     answered = "；".join(f"{q.get('question')} → {'、'.join((given.get(q.get('id')) or {}).get('answers', []))}"

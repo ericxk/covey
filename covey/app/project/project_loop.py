@@ -390,22 +390,8 @@ def lead_busy(state_dir, lead) -> bool:
 
 
 def lead_free(state_dir, record, now=None) -> bool:
-    """Whether the lead of the project ``record`` can take a member's question now (app/project/triage.py ``_route``, W1-A C4 ③): no
-    turn of it busy (``lead_busy``), no guard over it (``hold``) and no wait for a limit or a backend down (``limit_wait``).
-    When it cannot, the question goes to the owner at once instead of waiting its three minutes for a lead that will not
-    come. Never raises: False when the record or the lead's turns cannot be read (the owner's card is the safe answer); a
-    wait that cannot be worked out (the lead's topic.json unreadable) holds nothing, as before W1-A (the three minutes do)."""
-    try:
-        now = time.time() if now is None else now
-        lead = str(record.get("lead_topic_id") or "")
-        if not lead or record.get("state") != projects.ACTIVE or lead_busy(state_dir, lead) or hold(record, now):
-            return False
-    except Exception:  # noqa: BLE001 - see above
-        return False
-    try:
-        return not limit_wait(state_dir, record, [], now)[0]
-    except Exception:  # noqa: BLE001 - see above
-        return True
+    """Compat alias delegating to ``lead_available`` so no caller silently returns True on read errors."""
+    return lead_available(state_dir, record, now=now)
 
 
 def lead_available(state_dir, record, now=None) -> bool:
@@ -470,24 +456,33 @@ def has_armed_revisit(state_dir, record) -> bool:
     return False
 
 
-def has_work(state_dir, record, pending) -> bool:
-    """Whether ``record``'s project has something to do: a task queued, running or waiting for the owner in the lead's or a
-    delegated member's topic, a question waiting for an answer, open non-owner checklist items, or an active (non-passive)
-    receipt other than the stall reminder."""
+def _delegated_topics(state_dir, record) -> list[str]:
+    """The lead topic plus member topics currently delegated to the lead (excluding owner-driven threads)."""
     delegated = [
         topic for topic in record.get("threads") or ()
         if isinstance(topic, str) and desk_state.effective_custody(state_dir, topic) == desk_state.CUSTODY_DELEGATED
     ]
-    topics = [str(record.get("lead_topic_id") or ""), *delegated]
+    return [str(record.get("lead_topic_id") or ""), *delegated]
+
+
+def has_work(state_dir, record, pending) -> bool:
+    """Whether ``record``'s project has something to do: a task queued, running or waiting for the owner in the lead's or a
+    delegated member's topic, a question waiting for an answer, open non-owner checklist items, or an active (non-passive)
+    receipt other than the stall reminder."""
+    topics = _delegated_topics(state_dir, record)
     return (open_turns(state_dir, topics) or has_question(state_dir, topics)
             or bool(open_checklist_work(record))
             or any(item.get("kind") != "stalled" and item.get("passive") is not True for item in pending))
 
 
 def movable(state_dir, topics, pending, record=None) -> bool:
-    """Whether the project has work the lead or the Bridge can move: a task queued, a receipt (``pending``: the unread ones)
-    other than the stall reminder, or open non-owner checklist items with no pending user question and no armed member revisit."""
-    if any(item.get("kind") != "stalled" for item in pending):
+    """Whether the project has work the lead or the Bridge can move: a task queued, an active (non-passive) receipt
+    (``pending``: the unread ones) other than the stall reminder, or open non-owner checklist items with no pending user
+    question and no armed member revisit."""
+    if isinstance(topics, dict):
+        record = topics
+        topics = _delegated_topics(state_dir, record)
+    if any(item.get("kind") != "stalled" and item.get("passive") is not True for item in pending):
         return True
     if any(job.get("status") == "queued" for topic in topics for job in jobs_of(state_dir, topic)):
         return True
@@ -525,7 +520,7 @@ def resting(state_dir, record, pending) -> bool:
     awaited (``ProjectLoop.look`` folds such a one away after the idle days, ``rest``)."""
     if record.get(RETRY_HELD):
         return False  # 话题优先: a member turn's end still waits for its retry (``held_ends`` only looks at active projects).
-    topics = [str(record.get("lead_topic_id") or ""), *(record.get("threads") or ())]
+    topics = _delegated_topics(state_dir, record)
     return not has_work(state_dir, record, pending) or not (running_turns(state_dir, topics) or movable(state_dir, topics, pending, record))
 
 
@@ -1713,8 +1708,8 @@ class ProjectLoop:
                 # Without COVEY_PROJECT_AUTOWAKE=1 these wake no one: the lead reads them in its next turn, which the owner
                 # starts. Nothing else moving, the project rests and folds away after the idle days as one with nothing to
                 # do (T647 P0-6: it said 在做 and never folded); the owner's next word opens it again.
-                if (not projects.autowake_enabled() or fewer) and resting(state, record, []):
-                    return self.rest(record, state, now)  # 话题优先: a quiet receipt holds no project open either.
+                if (not projects.autowake_enabled() or fewer or not waking) and resting(state, record, []):
+                    return self.rest(record, state, now)  # 话题优先或仅有被动回执: a quiet receipt holds no project open either.
                 return
         if resting(state, record, pending):
             # Nothing to do, or only the owner's answer awaited (the lead can move nothing): no stall, and it folds away
@@ -1807,7 +1802,7 @@ class ProjectLoop:
         """Something to do and nothing moving: a reminder after ``projects.stall_seconds()`` of it (a ``stalled`` receipt, which wakes the lead),
         and as long again with nothing moving the project is paused. A task running is movement; a project with nothing to do never stalls,
         nor one that only waits for the owner's answer (``movable``: the owner, not the lead, moves it)."""
-        topics = [lead, *(record.get("threads") or ())]
+        topics = _delegated_topics(state, record)
         if running_turns(state, topics) or self.behind():
             return
         if not movable(state, topics, pending, record):
@@ -1829,7 +1824,8 @@ class ProjectLoop:
             if now - activity > projects.stall_seconds():
                 minutes = int((now - activity) // 60)
                 open_items = open_checklist_work(record)
-                if open_items and not pending:
+                active_pending = [item for item in pending if item.get("passive") is not True]
+                if open_items and not active_pending:
                     text = (f"专项还有未完成项（{'、'.join(open_items[:4])}），已经 {minutes} 分钟没有任务在跑、也没有等用户回答的问题："
                             "请检查外部依赖并推进下一步、发 project_ask 请用户定夺，或把等待用户的条目标成 waiting_on=owner。")
                 else:

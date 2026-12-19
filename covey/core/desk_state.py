@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import threading
@@ -12,7 +13,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from covey.core import bg, butler, collab, file_cache, projects, revisits, topic_pins, topic_seen, topics
+from covey.core import bg, butler, collab, file_cache, projects, revisits, topic_pins, topics
 from covey.core import state as cstate
 from covey.core.locks import defer_after_shared_lock, shared_file_lock
 from covey.core.state import write_json
@@ -129,6 +130,11 @@ def _parse_entry(raw, strict: bool = False, topic_id: str = "") -> DeskEntry | N
     if isinstance(mark_raw, Mapping):
         mark_at = _float_or(mark_raw.get("at"), 0.0)
         raw_job = mark_raw.get("job_id")
+        if strict:
+            if mark_at <= 0:
+                raise cstate.Unreadable(f"desk-state.json 话题条目 {topic_id!r} unseen_mark.at 非法")
+            if raw_job is not None and (isinstance(raw_job, bool) or not isinstance(raw_job, int) or raw_job < 0):
+                raise cstate.Unreadable(f"desk-state.json 话题条目 {topic_id!r} unseen_mark.job_id 非法")
         job_id = raw_job if isinstance(raw_job, int) and not isinstance(raw_job, bool) and raw_job > 0 else 0
         if mark_at > 0:
             mark = UnseenMark(at=mark_at, job_id=job_id)
@@ -170,6 +176,9 @@ def _parse_map(data, strict: bool = False, file_exists: bool = False) -> dict[st
     if strict and file_exists:
         if not isinstance(data, Mapping) or "topics" not in data or not isinstance(data.get("topics"), Mapping):
             raise cstate.Unreadable("desk-state.json 缺少合法 topics 映射，拒绝覆盖写入")
+        ver = data.get("schema_version")
+        if ver is not None and (isinstance(ver, bool) or not isinstance(ver, int) or ver > SCHEMA_VERSION or ver < 1):
+            raise cstate.Unreadable(f"desk-state.json schema_version={ver!r} 超出支持版本 {SCHEMA_VERSION}，拒绝覆盖写入")
     raw_topics = data.get("topics") if isinstance(data, Mapping) else None
     if not isinstance(raw_topics, Mapping):
         return {}
@@ -230,13 +239,27 @@ def topic_created_at(state_dir, topic_id: str, topic_data: Mapping | None = None
     return 0.0
 
 
+_TURN_CACHE_MAX = 4096
+_turn_count_cache: dict[tuple[str, str], tuple[tuple[object, object], int]] = {}
+_turn_count_lock = threading.Lock()
+
+
 def _count_user_turns_at_least_two(state_dir, topic_id: str) -> int:
-    """统计 ``answer_only`` 存量话题的真实对话轮数（最多计数到 2 即可区分单轮轻快问与多轮老话题）。"""
+    """统计 ``answer_only`` 存量话题的真实对话轮数（按文件 stamp 缓存并严格 JSON 解析，避免热路径反复扫盘与正文串误判）。"""
     if not state_dir or not isinstance(topic_id, str) or not topic_id or "/" in topic_id:
         return 0
+    state_path = Path(state_dir)
+    jobs_dir = state_path / "jobs"
+    history_path = state_path / "topics" / topic_id / "history.jsonl"
+    stamp = (file_cache.stamp(jobs_dir / ".index") or file_cache.stamp(jobs_dir), file_cache.stamp(history_path))
+    cache_key = (str(state_path.absolute()), topic_id)
+    with _turn_count_lock:
+        cached = _turn_count_cache.get(cache_key)
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
     count = 0
     ran_stages = ("execution_started", "started", "execution_finished", "delivered")
-    for _, rec in directory_store(Path(state_dir) / "jobs").query(topic_id=topic_id, readonly=True):
+    for _, rec in directory_store(jobs_dir).query(topic_id=topic_id, readonly=True):
         if rec.get("quiet_skip") is True:
             continue
         if rec.get("status") == "cancelled":
@@ -248,20 +271,29 @@ def _count_user_turns_at_least_two(state_dir, topic_id: str) -> int:
                 continue
         count += 1
         if count >= 2:
-            return count
-    history_path = Path(state_dir) / "topics" / topic_id / "history.jsonl"
-    if history_path.is_file():
+            break
+    if count < 2 and history_path.is_file():
         hist_turns = 0
         try:
             with history_path.open("r", encoding="utf-8", errors="ignore") as fh:
                 for line in fh:
-                    if '"role": "user"' in line or '"role":"user"' in line:
+                    if '"role"' not in line:
+                        continue
+                    try:
+                        parsed = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(parsed, Mapping) and parsed.get("role") == "user":
                         hist_turns += 1
                         if hist_turns >= 2:
-                            return hist_turns
+                            break
         except OSError:
             pass
         count = max(count, hist_turns)
+    with _turn_count_lock:
+        if len(_turn_count_cache) >= _TURN_CACHE_MAX:
+            _turn_count_cache.clear()
+        _turn_count_cache[cache_key] = (stamp, count)
     return count
 
 
@@ -663,11 +695,12 @@ def set_custody_batch(
                 if actual != only_if_currently:
                     continue
             base = prev if prev is not None else DeskEntry()
+            custody_changed = base.custody != custody
             updated = replace(
                 base,
                 custody=custody,
                 custody_by=by,
-                custody_at=stamp,
+                custody_at=stamp if custody_changed or base.custody_at <= 0 else base.custody_at,
                 desk_state=STATE_OPEN if open_desk else base.desk_state,
                 closed_at=None if open_desk else base.closed_at,
                 reopened_at=stamp if open_desk else base.reopened_at,
@@ -696,6 +729,13 @@ def add_listener(callback) -> None:
             _listeners.append(callback)
 
 
+def remove_listener(callback) -> None:
+    """反注册已添加的写后回调，供进程重建或测试清理使用。"""
+    with _listeners_lock:
+        if callback in _listeners:
+            _listeners.remove(callback)
+
+
 def _tell(topic_ids: tuple[str, ...]) -> None:
     with _listeners_lock:
         listeners = list(_listeners)
@@ -706,7 +746,7 @@ def _tell(topic_ids: tuple[str, ...]) -> None:
             logger.warning("desk-state listener failed: %s", type(exc).__name__)
 
 
-def _clear_unseen_marks_on_read(state_dir, moved: Mapping[str, float]) -> None:
+def clear_unseen_marks_on_read(state_dir, moved: Mapping[str, float]) -> None:
     """飞书或网页推进 ``topic-seen.json`` 时同步清理已被读过的 ``unseen_mark``，防止 90 天裁剪后幽灵未读复活。"""
     if not state_dir or not moved:
         return
@@ -736,6 +776,3 @@ def _clear_unseen_marks_on_read(state_dir, moved: Mapping[str, float]) -> None:
         _mutate(state_dir, edit)
     except (cstate.Unreadable, OSError) as exc:
         logger.warning("desk-state clear unseen_mark on read failed: %s", type(exc).__name__)
-
-
-topic_seen.add_listener(_clear_unseen_marks_on_read)

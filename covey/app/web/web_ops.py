@@ -666,20 +666,32 @@ class Ops(GroupOps):
                 raise ValueError(f"那一轮（#{target_job_id}）已暂停等待你的回答，这条补充未并入；请先查看问题再发送")
             target_live = target
         op_id = str(row.get("op_id") or "").strip()
-        # Snapshot visible asking vs hidden HELD triage questions BEFORE engaging custody so releasing a previously
-        # hidden HELD card never causes the owner's casual message to blind-submit an answer to an unseen card.
-        held_before = (
-            {str(r.get("token") or "") for _, r in directory_store(state / "questions").query(
-                topic_id=topic, chat_id=chat, status="pending", readonly=True) if triage.held(r)}
-            if not lead else set()
+        # Snapshot pending questions BEFORE engaging custody so releasing a hidden HELD card never causes the owner's
+        # casual message to blind-submit an answer, and an in-flight lead answer or undelivered card blocks cleanly.
+        pending_before = (
+            [r for _, r in directory_store(state / "questions").query(
+                topic_id=topic, chat_id=chat, status="pending", readonly=True)]
+            if not lead else []
         )
+        now_ts = time.time()
+        if not lead and any(triage.answering(r, now_ts) for r in pending_before):
+            raise ValueError("负责人正在提交这个问题的回答，这条消息未发送；请稍候查看结果后再继续")
+        held_before = {str(r.get("token") or "") for r in pending_before if triage.held(r)}
+        undelivered_before = [
+            r for r in pending_before
+            if r.get("display_pending") and not triage.held(r)
+        ]
         asking_before = not lead and self.asking(state, chat, topic)
         waiting_before = not lead and topic_waiting_for_question(state, chat, topic)
         if panel is not None and waiting_before:
             delivery = "queue"
+        if undelivered_before and not asking_before and delivery != "queue" and target_live is None:
+            raise ValueError("问题卡尚未送达，这条消息未发送；请稍后刷新查看问题卡后再处理")
         if asking_before and delivery != "queue" and target_live is None:
-            attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
-            said = self.answer_with_words(state, chat, topic, row, text, attachments=attachments_block)
+            if held_before:
+                self._engage_member(state, chat, topic, op_id, "owner_spoke")
+                raise ValueError("除了正在等你的问题，还有交给负责人的问题卡刚转回给你；这条消息未发送，请在问题卡上逐题作答")
+            said = self.answer_with_words(state, chat, topic, row, text, files=files, reuse_ids=reuse_ids)
             self._engage_member(state, chat, topic, op_id, "owner_spoke")
             return said
         message = PREFIX + op_id
@@ -692,7 +704,7 @@ class Ops(GroupOps):
             self._engage_member(state, chat, topic, op_id, "owner_spoke")
             after_rows = [r for _, r in directory_store(state / "questions").query(
                 topic_id=topic, chat_id=chat, status="pending") if str(r.get("token") or "") in held_before]
-            if any(r.get("display_pending") and not triage.held(r) for r in after_rows):
+            if any(triage.held(r) or r.get("display_pending") for r in after_rows):
                 raise ValueError("原本交给负责人的问题卡刚转回但尚未送达，这条消息未发送；请稍后刷新查看问题卡后再处理")
             if after_rows:
                 attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
@@ -1004,7 +1016,7 @@ class Ops(GroupOps):
         return AnswerBy(party=turn_source.PARTY_OWNER, channel=WEB, open_id=self.runtime.access.owner_id(),
                         message_id=PREFIX + str(row.get("op_id")))
 
-    def answer_with_words(self, state, chat, topic, row, text, attachments="") -> str:
+    def answer_with_words(self, state, chat, topic, row, text, attachments="", *, files=(), reuse_ids=()) -> str:
         """The owner's words to a topic waiting on a question, as a message in its thread in Feishu: the answer of the one question waiting
         (written, as the card's answer box takes it); several, or one the lead holds, are refused and stay open. Local attachment
         paths stay in the dedicated attachments field rather than ``answer_0`` so cards and decisions never record raw paths."""
@@ -1015,6 +1027,9 @@ class Ops(GroupOps):
         pending = sorted((record for _, record in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, status="pending")
                           if record.get("status", "pending") == "pending"),
                          key=lambda record: record.get("created_at") or 0)
+        now_ts = time.time()
+        if any(triage.answering(record, now_ts) for record in pending):
+            raise ValueError("负责人正在提交这个问题的回答，这条消息未发送；请稍候查看结果后再继续")
         if any(triage.held(record) for record in pending):
             raise ValueError("这个问题还在专项负责人手上，到时间会转给你")
         waiting = [record for record in pending if board_read_model.question_state(state, record).asks_owner]
@@ -1022,6 +1037,8 @@ class Ops(GroupOps):
             raise ValueError("问题卡片还没发出来，暂时无法作为问题回答提交")
         if len(waiting) != 1 or len(waiting[0].get("questions") or []) != 1:
             raise ValueError("有几道题在等你，请在题目里逐题回答；如果不想逐题答、只发补充说明，可在题目下方填写后提交")
+        if not attachments and (files or reuse_ids):
+            attachments = self.attach(state, topic, "", files, reuse_ids=reuse_ids)
         record = waiting[0]
         token = str(record.get("token"))
         app, ctx = self.topic(state, chat, topic)

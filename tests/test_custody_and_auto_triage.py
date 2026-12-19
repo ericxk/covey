@@ -108,7 +108,8 @@ class CustodyAndAutoTriageTest(WebCase):
         proj_rec = projects.read_record(self.state, PID)
         self.assertEqual(project_loop.rousing(self.state, proj_rec, passive), [])
 
-        # Web Ops.say on a delegated member flips custody BEFORE checking answer_with_words.
+        # Web Ops.say on a delegated member flips custody after answering a visible card (clean up the mocked held file).
+        (self.state / "questions" / "tokweb1.json").unlink()
         desk_state.set_custody(self.state, T_DEL, desk_state.CUSTODY_DELEGATED, by="lead_open", now=T0 + 5)
         with mock.patch.object(self.sync.ops, "asking", return_value=True), \
              mock.patch.object(self.sync.ops, "answer_with_words", return_value="已回答"), \
@@ -315,12 +316,20 @@ class CustodyAndAutoTriageTest(WebCase):
         from covey.core.jobs import JOB_STOP_ACTION_KIND
 
         tc = object.__new__(task_controls.TaskControls)
-        tc.runtime = SimpleNamespace(access=SimpleNamespace(is_owner=lambda u: u == "ou_owner"), log=lambda _: None)
-        tc.cancel_reply_job_from_card = lambda *a, **kw: None
+        live_job = SimpleNamespace(chat_id=CHAT, topic_id=T_DEL)
+        tc.runtime = SimpleNamespace(
+            access=SimpleNamespace(is_owner=lambda u: u == "ou_owner"),
+            jobs=SimpleNamespace(find=lambda jid, mid="": live_job if int(jid) == 1 else None),
+            log=lambda _: None,
+        )
+        tc.cancel_reply_job_from_card = lambda *a, **kw: True
         ctx = SimpleNamespace(state_dir=self.state, topic_id=T_DEL)
         for by_val in ("lead", "guard", "project", "recall", "recalled"):
             tc.stop_action(ctx, {"chat_id": CHAT, "message_id": "m1", "operator_id": "ou_owner", "event_id": f"e-{by_val}",
                                  "action_value": {"kind": JOB_STOP_ACTION_KIND, "job_id": "1", "message_id": "m1", "by": by_val}})
+        # Stale/ended job stop click must NOT switch custody either.
+        tc.stop_action(ctx, {"chat_id": CHAT, "message_id": "m1", "operator_id": "ou_owner", "event_id": "e-stale",
+                             "action_value": {"kind": JOB_STOP_ACTION_KIND, "job_id": "999", "message_id": "m1", "by": "card"}})
         self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
         tc.stop_action(ctx, {"chat_id": CHAT, "message_id": "m2", "operator_id": "ou_owner", "event_id": "e-card",
                              "action_value": {"kind": JOB_STOP_ACTION_KIND, "job_id": "1", "message_id": "m1", "by": "card"}})
@@ -462,6 +471,158 @@ class CustodyAndAutoTriageTest(WebCase):
             {k: len(str(tr_saved.get(k) or "")) for k in ("why", "context", "recommend", "if_not")},
             {"why": 180, "context": 400, "recommend": 140, "if_not": 180},
         )
+        from covey.cards import question_cards
+        notes_blob = json.dumps(question_cards.lead_notes(json.loads(q_esc.read_text(encoding="utf-8"))), ensure_ascii=False)
+        self.assertIn("背" * 350, notes_blob)
+        self.assertIn("推" * 130, notes_blob)
+        self.assertIn("代" * 170, notes_blob)
+
+    def test_questions_check_not_pending_and_butler_qa_rollback(self):
+        import time
+        from covey.app.answers import AnswerBy
+        from covey.app.butler import butler_tools
+        from covey.app.questions.questions import Questions
+
+        q_inst = Questions.__new__(Questions)
+        q_inst.answering = set()
+        q_inst.runtime = SimpleNamespace(jobs=SimpleNamespace(live_job=lambda *_a: None))
+        ctx = SimpleNamespace(topic_id=T_DEL, chat_id=CHAT, state_dir=self.state)
+        held_rec = {
+            "token": "tok-cnp", "topic_id": T_DEL, "chat_id": CHAT, "status": "pending",
+            "blocking": True, "display_pending": False, "question_message_id": "om_cnp",
+            "questions": [{"id": "0", "question": "A或B", "options": [{"label": "A"}, {"label": "B"}]}],
+            "triage": {"state": triage.HELD, "project": PID, "at": T0, "deadline": T0 + 120, "answering": time.time()},
+        }
+        with self.assertRaises(ValueError):
+            q_inst._check_not_pending(ctx, CHAT, held_rec, "tok-cnp")
+        q_inst._check_not_pending(ctx, CHAT, held_rec, "tok-cnp", by=AnswerBy(party=turn_source.PARTY_LEAD, channel="tool"))
+
+        qpath = self.state / "questions" / "tok-qa-rb.json"
+        write_json(qpath, {
+            **held_rec, "token": "tok-qa-rb", "display_pending": True,
+            "triage": {"state": triage.HELD, "project": PID, "at": T0, "deadline": T0 + 120},
+        })
+        fake_app = SimpleNamespace(questions=SimpleNamespace(
+            pending_questions=lambda _ctx, _chat, include_held=False: [json.loads(qpath.read_text(encoding="utf-8"))],
+            submit_answer=mock.Mock(side_effect=ValueError("invalid")),
+        ))
+        env_qa = SimpleNamespace(
+            state_dir=self.state, chat=lambda: CHAT,
+            topics=SimpleNamespace(target=lambda _s, _t, _c: (fake_app, ctx, {})),
+        )
+        with mock.patch("covey.app.butler.butler_tools.butler_topics.lead_of", return_value=(PID, {})):
+            resp = butler_tools.question_answer(
+                env_qa, SimpleNamespace(args={"topic": T_DEL, "token": "tok-qa-rb", "answers": {"0": "A"}}, job_key="lead:1"),
+            )
+        self.assertFalse(resp["ok"])
+        restored = json.loads(qpath.read_text(encoding="utf-8"))
+        self.assertTrue(restored.get("display_pending"))
+        self.assertTrue(triage.held(restored))
+
+    def test_web_ops_say_undelivered_and_answering_refusal(self):
+        import time
+        write_json(self.state / "questions" / "tok-sf.json", {
+            "token": "tok-sf", "topic_id": T_DEL, "chat_id": CHAT, "job_id": 81, "job_key": "k-sf",
+            "status": "pending", "blocking": True, "display_pending": True, "created_at": T0,
+            "questions": [{"id": "0", "question": "选A或B", "options": [{"label": "A"}, {"label": "B"}]}],
+            "triage": {"state": triage.HELD, "project": PID, "at": T0, "deadline": T0 + 120},
+        })
+        with mock.patch.object(triage_flow, "show", return_value=False):
+            self.web.op("say", 1, "op-sf-1", T_DEL, text="第一句")
+            self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "failed")
+            self.web.op("say", 2, "op-sf-2", T_DEL, text="第二句")
+            self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "failed")
+
+        (self.state / "questions" / "tok-sf.json").unlink()
+        desk_state.set_custody(self.state, T_DEL, desk_state.CUSTODY_DELEGATED, by="lead_open", now=T0 + 5)
+        write_json(self.state / "questions" / "tok-ans.json", {
+            "token": "tok-ans", "topic_id": T_DEL, "chat_id": CHAT, "job_id": 82, "job_key": "k-ans",
+            "status": "pending", "blocking": True, "display_pending": True, "created_at": T0,
+            "questions": [{"id": "0", "question": "选A或B", "options": [{"label": "A"}, {"label": "B"}]}],
+            "triage": {"state": triage.HELD, "project": PID, "at": T0, "deadline": T0 + 120, "answering": time.time()},
+        })
+        self.web.op("say", 3, "op-ans-1", T_DEL, text="我要接手")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
+
+    def test_promote_group_migration_handback_rollback_hard_gates_and_passive_movable(self):
+        from covey.app.project import projects as app_projects
+        from covey.core import night_auto_advance
+
+        gid, new_pid, t_grp = "g1" * 6, "p2" * 6, "c9" * 16
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="日常组", project_id=gid, now=T0 - 100,
+                                                        mode=projects.MODE_GROUP))
+        write_topic(self.state, topic_id=t_grp, chat_id=CHAT, harness_id="claude",
+                    project=projects.project_field(gid, projects.MEMBER))
+        projects.add_member(self.state, gid, t_grp)
+        new_rec, _ = projects.create(self.state, projects.new_record(
+            chat_id=CHAT, name="升格专项", project_id=new_pid, now=T0, mode=projects.MODE_PROJECT,
+            origin={"topics": [t_grp], "by": "owner"},
+        ))
+        mgr = app_projects.Projects(SimpleNamespace(state_dir=self.state, runtime=SimpleNamespace(log=lambda _m: None)))
+        self.assertTrue(mgr.step_members(new_rec))
+        self.assertIn(t_grp, projects.read_record(self.state, new_pid).get("threads") or [])
+        self.assertNotIn(t_grp, projects.read_record(self.state, gid).get("threads") or [])
+
+        # Non-live native question refused by handback, and add_receipt failure rolls back card + preserves unseen_mark.
+        q_nl = self.state / "questions" / "tok-hb-nl.json"
+        write_json(q_nl, {
+            "token": "tok-hb-nl", "topic_id": T_OWN, "chat_id": CHAT, "status": "pending",
+            "blocking": True, "display_pending": False, "question_message_id": "om_hbnl",
+            "native_live_question": False, "body_delivery_required": False, "created_at": T0,
+            "questions": [{"header": "选", "question": "配色", "options": [{"label": "蓝"}, {"label": "绿"}]}],
+        })
+        with self.assertRaises(ValueError):
+            custody.handback_to_lead(self.state, T_OWN, CHAT, env=self.env, now=T0)
+
+        t_rb = "c8" * 16
+        write_topic(self.state, topic_id=t_rb, chat_id=CHAT, harness_id="claude",
+                    project=projects.project_field(PID, projects.MEMBER), origin={"kind": "web"})
+        projects.add_member(self.state, PID, t_rb)
+        desk_state.set_custody(self.state, t_rb, desk_state.CUSTODY_OWNER, by="owner_takeover", now=T0 - 60)
+        desk_state.mark_unseen(self.state, t_rb, T0 - 100, now=T0 - 50)
+        q_rb = self.state / "questions" / "tok-hb-rb.json"
+        write_json(q_rb, {
+            "token": "tok-hb-rb", "topic_id": t_rb, "chat_id": CHAT, "status": "pending",
+            "blocking": True, "display_pending": False, "question_message_id": "om_hbrb", "created_at": T0,
+            "questions": [{"header": "选", "question": "A或B", "options": [{"label": "A"}, {"label": "B"}]}],
+        })
+        with mock.patch("covey.app.project.custody.project_lead.add_receipt", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                custody.handback_to_lead(self.state, t_rb, CHAT, env=self.env, now=T0)
+        self.assertNotEqual(triage.state(json.loads(q_rb.read_text(encoding="utf-8"))), triage.HELD)
+        self.assertIsNotNone(desk_state.read_entry(self.state, t_rb).unseen_mark)
+
+        # Remaining hard-gate payloads & night_auto_advance multi_select/secret.
+        for bad_q in (
+            {"questions": [{"header": "选", "question": "选一项", "options": [{"label": ["部署上线"]}, {"label": "取消"}]}]},
+            {"questions": [{"header": "选", "question": "选一项", "options": [{"label": "A"}, {"label": "B", "description": ["删除数据"]}]}]},
+            {"deploy": "prod", "questions": [{"header": "选", "question": "选一项", "options": [{"label": "A"}, {"label": "B"}]}]},
+            {"questions": [{"header": "选", "question": "选一项", "grants_approval": "true", "options": [{"label": "A"}, {"label": "B"}]}]},
+            {"questions": [{"header": "选", "question": "选一项", "decision_pack": {"cost": "约半天" * 100 + "，随后部署上线"}, "options": [{"label": "A"}, {"label": "B"}]}]},
+            {"questions": [{"header": "确认", "question": "继续吗", "options": [{"label": "确认继续（推荐）"}]}]},
+            {"questions": [{"header": "选", "question": "选一项", "kind": ["deploy"], "options": [{"label": "A"}, {"label": "B"}]}]},
+            {"questions": [{"header": "确认", "question": "是否合入\n主干？", "options": [{"label": "是"}, {"label": "否"}]}]},
+        ):
+            self.assertFalse(triage_flow.holdable({"status": "pending", "blocking": True, **bad_q}), bad_q)
+        self.assertTrue(night_auto_advance.question_refusal(
+            {"header": "选", "question": "多选", "multi_select": True, "options": [{"label": "A（推荐）"}, {"label": "B"}]}
+        ))
+        self.assertTrue(night_auto_advance.question_refusal(
+            {"header": "密", "question": "填", "secret": True, "options": [{"label": "A（推荐）"}, {"label": "B"}]}
+        ))
+
+        # Passive receipts do not make project movable or prevent resting, and lead_free fails closed.
+        write_job(self.state, "k-lead", topic_id=LEAD, chat_id=CHAT, job_id=1, status="done", model="opus")
+        proj_rec = projects.read_record(self.state, PID)
+        passive = [{"id": "r1", "kind": "custody_taken_over", "passive": True, "at": T0}]
+        self.assertFalse(project_loop.movable(self.state, proj_rec, passive))
+        self.assertTrue(project_loop.resting(self.state, proj_rec, passive))
+        with mock.patch("covey.app.project.project_loop.limit_wait", side_effect=RuntimeError("boom")):
+            self.assertFalse(project_loop.lead_free(self.state, proj_rec, now=T0))
 
 
 if __name__ == "__main__":

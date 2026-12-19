@@ -156,43 +156,53 @@ class GroupOps:
                 data["card"] = {"card_id": "", "message_id": "", "sequence": 0,
                                 "generation": int(card.get("generation") or 0) + 1,
                                 **({"old": card["old"]} if isinstance(card.get("old"), dict) else {})}
+        prev_snapshot = {
+            "mode": record.get("mode", projects.MODE_GROUP),
+            "lead_topic_id": record.get("lead_topic_id", ""),
+            "former_lead_topic_id": record.get("former_lead_topic_id", ""),
+            "steps": record.get("steps"),
+            "upgraded_at": record.get("upgraded_at"),
+            "origin": record.get("origin"),
+            "goal": record.get("goal"),
+            "card": record.get("card"),
+        }
         turned = projects.update(state, pid, change)
-        ready = self.env.projects.advance(pid)  # The lead, the card, the receipt; a step left undone goes on (Projects.resume).
         op_id = str(row.get("op_id") or "")
-        self._note_projects(op_id, pid)
         members = [topic for topic in turned.get("threads") or () if isinstance(topic, str)]
-        if delegate_members:
-            prev_entries = {tid: desk_state.read_entry(state, tid) for tid in (*members, lead_id) if tid}
-            desk_state.set_custody_batch(
-                state, members, desk_state.CUSTODY_DELEGATED, by="group_upgrade",
-                clear_unseen=True, clear_lead_unseen=lead_id, now=now,
-            )
+        # Set member custody BEFORE waking the lead via advance() so the lead never reads stale custody;
+        # if custody persistence fails, roll the project record back to MODE_GROUP cleanly.
+        try:
+            if delegate_members:
+                desk_state.set_custody_batch(
+                    state, members, desk_state.CUSTODY_DELEGATED, by="group_upgrade",
+                    clear_unseen=True, clear_lead_unseen=lead_id, now=now,
+                )
+            else:
+                desk_state.set_custody_batch(
+                    state, members, desk_state.CUSTODY_OWNER, by="group_upgrade",
+                    clear_lead_unseen=lead_id, now=now,
+                )
+        except Exception:
+            def _restore_group(data):
+                data["mode"] = prev_snapshot["mode"]
+                data["lead_topic_id"] = prev_snapshot["lead_topic_id"]
+                data["former_lead_topic_id"] = prev_snapshot["former_lead_topic_id"]
+                for field in ("steps", "upgraded_at", "origin", "goal", "card"):
+                    if prev_snapshot[field] is None:
+                        data.pop(field, None)
+                    else:
+                        data[field] = prev_snapshot[field]
             try:
-                for member in members:
-                    revisits.drop(state, member, "group upgraded with delegate_members", self.runtime.log)
-                    bg_commands.drop_for_project(state, member, self.runtime.log)
-            except OSError:
-                def _rollback(entries, _stamp):
-                    touched = []
-                    for tid, prev in prev_entries.items():
-                        if prev is None:
-                            if tid in entries:
-                                entries.pop(tid, None)
-                                touched.append(tid)
-                        else:
-                            entries[tid] = prev
-                            touched.append(tid)
-                    return len(touched), touched
-                try:
-                    desk_state._mutate(state, _rollback, now=now)
-                except OSError:
-                    pass
-                raise
-        else:
-            desk_state.set_custody_batch(
-                state, members, desk_state.CUSTODY_OWNER, by="group_upgrade",
-                clear_lead_unseen=lead_id, now=now,
-            )
+                projects.update(state, pid, _restore_group)
+            except Exception:  # noqa: BLE001 - best-effort rollback
+                pass
+            raise
+        if delegate_members:
+            for member in members:
+                revisits.drop(state, member, "group upgraded with delegate_members", self.runtime.log)
+                bg_commands.drop_for_project(state, member, self.runtime.log)
+        ready = self.env.projects.advance(pid)  # The lead, the card, the receipt; a step left undone goes on (Projects.resume).
+        self._note_projects(op_id, pid)
         self.touch_topics(op_id, [lead_id, *members])  # The lead is the page's again, its topics a project's members.
         self.look_again(state, members)  # They follow the project's 托管 now.
         waits = "负责人在准备" if not ready else "负责人开始梳理" if goal or wake else "负责人已就绪，等你发第一句话"

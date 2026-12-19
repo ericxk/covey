@@ -659,8 +659,8 @@ class BoardTest(Case):
                             origin={"kind": "main", "by": "lead"}, project=projects.project_field(pid, projects.MEMBER))
             projects.set_state(self.state, pid, state) if state != "active" else None
         self.assertEqual(projects.cells(self.state, CHAT), {self.T1: LEAD, self.T2: LEAD})
-        self.assertEqual(projects.cells(self.state, "oc_b"), {})
-        self.assertEqual(projects.cells(self.state, "oc_p"), {})
+        self.assertEqual(projects.cells(self.state, "oc_b"), {"b1" * 16: projects.lead_topic_id("oc_b", "0123456789ab")})
+        self.assertEqual(projects.cells(self.state, "oc_p"), {"p1" * 16: projects.lead_topic_id("oc_p", "0123456789cd")})
         self.assertEqual(projects.cells(self.state, "oc_none"), {})
         self.assertEqual(projects.cells(None, CHAT), {})
 

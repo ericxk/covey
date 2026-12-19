@@ -2193,7 +2193,9 @@ class Collector:
                 tuple(self.states.get(t) for t in members),
             )
         bg_stamp = self.bg_files.get(topic)
-        desk_view, manual_unseen, custody_val, custody_at = self._desk_projection(state, chat, topic, records)
+        desk_view, manual_unseen, custody_val, custody_at = self._desk_projection(
+            state, chat, topic, records, questions=(),
+        )
         desk_sig = (desk_view.state if desk_view is not None else "", desk_view.closed_by if desk_view is not None else "",
                     desk_view.closed_at if desk_view is not None else None,
                     manual_unseen, custody_val or "", custody_at or 0.0)

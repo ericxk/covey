@@ -340,11 +340,20 @@ class Questions:
         by = answer_by(by)
         return by is not None and (by.party == "" or by.party == PARTY_OWNER and by.channel in (CARD, WEB))
 
-    def _check_not_pending(self, ctx, chat, record, token):
+    def _check_not_pending(self, ctx, chat, record, token, by=None):
         if record["status"] == "cancelled":
             raise ValueError("该问题已取消；如需继续，请在原话题提出新的要求")
         if folded(record):
             raise QuestionFolded(folded_refusal(record))
+        actor = answer_by(by)
+        is_lead = actor is not None and actor.party == PARTY_LEAD
+        if not is_lead:
+            from covey.core import triage as core_triage
+
+            if core_triage.answering(record, time.time()):
+                raise ValueError("负责人正在提交这个问题的回答，请稍候查看结果")
+            if core_triage.held(record):
+                raise ValueError("这个问题当前正由专项负责人处理，请稍候或先接管话题后再回答")
         self.require_delivered_question(ctx, record)
         if record["status"] == "submitting" and token in self.answering:
             live = self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"])
@@ -367,8 +376,15 @@ class Questions:
         # holding question_card_lock across Feishu I/O never stalls repeat clicks' ack.
         with resource_lock("question", path):
             preview = scoped_question(ctx, chat, token)
+            actor = answer_by(by)
+            is_lead = actor is not None and actor.party == PARTY_LEAD
             if preview.get("status") != "pending":
-                self._check_not_pending(ctx, chat, preview, token)
+                self._check_not_pending(ctx, chat, preview, token, by=by)
+            elif not is_lead:
+                from covey.core import triage as core_triage
+
+                if core_triage.answering(preview, time.time()) or core_triage.held(preview):
+                    self._check_not_pending(ctx, chat, preview, token, by=by)
         if auto:
             record, answers = self._auto_take(ctx, chat, token, path, fields, event_id, by)
         else:
@@ -404,7 +420,7 @@ class Questions:
         # The card lock first: an answer clicked while its form is still being recorded waits for it.
         with question_card_lock(path), resource_lock("question", path):
             record = scoped_question(ctx, chat, token)
-            self._check_not_pending(ctx, chat, record, token)
+            self._check_not_pending(ctx, chat, record, token, by=by)
             if record.get("native_live_question") is True:
                 active = self.runtime.jobs.by_id.get(record["job_id"])
                 control = active.backend_control if active is not None else None
