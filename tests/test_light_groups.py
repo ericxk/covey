@@ -101,7 +101,7 @@ class GroupOpsTest(web.WebCase):
         self.env.topics.apps = {}  # No Harness reaches a lead here: a downgrade turns the record alone.
         self.seq = 0
 
-    def send(self, kind, *, topic="", project="", **payload):
+    def send(self, kind, topic="", project="", **payload):
         self.seq += 1
         self.web.op(kind, self.seq, f"op-group-{self.seq}", topic, project, **payload)
         self.assertEqual(self.sync.inbox_once(), 1)

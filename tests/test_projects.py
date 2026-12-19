@@ -61,12 +61,13 @@ class Case(unittest.TestCase):
         return topic_id
 
     def thread(self, topic_id=THREAD, pid=PID):
-        """A member topic of ``pid``: its topic.json, and the project's record when there is none yet (a topic is a member
-        only of a project with a lead, core/projects.py is_managed)."""
         write_topic(self.state, topic_id=topic_id, chat_id=CHAT, harness_id="claude",
                     project=projects.project_field(pid, projects.MEMBER))
-        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=pid))
         return topic_id
+
+    def project(self, pid=PID):
+        """The record of ``pid``, a project with a lead: a topic is a member only of one (core/projects.py is_managed)."""
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=pid))
 
 
 class IdTest(unittest.TestCase):
@@ -187,7 +188,7 @@ class RecordTest(Case):
         self.assertEqual(projects.read_record(self.state, PID)["goal"], "new")
 
     def test_add_thread_keeps_each_once_in_order_and_takes_topic_ids_only(self):
-        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=PID))
+        self.project()
         for topic in (THREAD, "cd" * 16, THREAD):
             record = projects.add_member(self.state, PID, topic)
         self.assertEqual(record["threads"], [THREAD, "cd" * 16])
@@ -198,7 +199,7 @@ class RecordTest(Case):
     def test_a_member_says_when_it_came_in_and_coming_again_moves_nothing(self):
         """2026-11-19 T552: the 专项报告 counted a member's turns from the project's start, the 专项卡 from when it came in;
         the record now says when (``joined``), and the page counts from there too."""
-        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=PID))
+        self.project()
         record = projects.add_member(self.state, PID, THREAD, now=500.0)
         self.assertEqual(projects.joined_at(record, THREAD), 500.0)
         record = projects.add_member(self.state, PID, THREAD, now=900.0)
@@ -218,7 +219,7 @@ class RecordTest(Case):
         self.assertEqual(projects.records(self.state / "none"), [])
 
     def test_concurrent_writers_lose_no_thread(self):
-        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=PID))
+        self.project()
         topics_ = [f"{n:032x}" for n in range(24)]
         errors = []
 
@@ -242,7 +243,7 @@ class RecordTest(Case):
         from covey.core import locks
 
         with mock.patch.object(locks, "shared_file_lock", wraps=locks.shared_file_lock) as shared:
-            projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=PID))
+            self.project()
         self.assertEqual(Path(shared.call_args[0][0]), projects.record_path(self.state, PID))
 
 
@@ -332,6 +333,7 @@ class PredicateTest(Case):
         self.assertTrue(projects.is_lead_topic(self.state, lead))  # The chat from the file.
         self.assertFalse(projects.is_lead_topic(self.state, lead, "oc_other"))
         self.assertFalse(projects.is_member_topic(self.state, lead))
+        self.project()
         self.thread()
         self.assertTrue(projects.is_member_topic(self.state, THREAD))
         self.assertFalse(projects.is_lead_topic(self.state, THREAD, CHAT))
@@ -346,7 +348,7 @@ class PredicateTest(Case):
 
     def test_the_read_is_kept_until_the_file_changes_and_a_change_shows_at_once(self):
         lead = self.lead()
-        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=PID))
+        self.project()
         with mock.patch.object(projects, "read_object", wraps=projects.read_object) as read:
             for _ in range(5):
                 self.assertTrue(projects.is_lead_topic(self.state, lead, CHAT))
@@ -502,6 +504,7 @@ class PlacementTest(Case):
             self.assertIs(p.TABLE[(p.TOPICS, role)], p.TABLE[(p.TOPICS, p.TOPIC_ROLE)])
 
     def test_a_topics_role_is_read_from_its_topic_json(self):
+        self.project()
         lead, thread = self.lead(), self.thread()
         plain = "cd" * 16
         self.topic(plain)
@@ -511,6 +514,7 @@ class PlacementTest(Case):
         self.assertIs(self.plan(thread).traits, butler.TOPIC)
 
     def test_a_job_or_a_record_or_topic_json_all_name_the_topic(self):
+        self.project()
         thread = self.thread()
         job_like = mock.Mock(topic_id=thread, chat_id=CHAT)
         for of in (job_like, {"topic_id": thread, "chat_id": CHAT}, write_job(self.state, "k", chat_id=CHAT, topic_id=thread)):
@@ -521,7 +525,7 @@ class PlacementTest(Case):
     def test_an_upgrade_takes_effect_on_the_next_plan(self):
         topic = "cd" * 16
         self.topic(topic)
-        projects.create(self.state, projects.new_record(chat_id=CHAT, name="n", project_id=PID))
+        self.project()
         self.assertEqual(self.plan(topic).role, "topic")
         topics.set_topic_project(self.state, topic, PID, "thread")
         self.assertEqual(self.plan(topic).role, "project_member")
@@ -546,6 +550,7 @@ class PlacementTest(Case):
         plan = self.plan(main)
         self.assertEqual((plan.role, plan.row.answer_on_card, plan.row.quiet), ("butler", placement.ROUTES, True))
         self.butler(False)
+        self.project()
         plan = self.plan(self.thread())
         self.assertEqual((plan.layout, plan.role, plan.row), (placement.TOPICS, "project_member",
                                                               placement.TABLE[(placement.TOPICS, "topic")]))
@@ -553,6 +558,7 @@ class PlacementTest(Case):
     def test_a_threads_conclusion_does_not_relay(self):
         from covey.app.butler.relay_targets import relays
 
+        self.project()
         thread, plain = self.thread(), "cd" * 16
         self.topic(plain)
         self.assertEqual((relays(self.state, thread, CHAT), relays(self.state, plain, CHAT)), (False, True))
