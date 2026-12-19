@@ -1,4 +1,4 @@
-"""侧栏偏好 (core/sidebar_store.py, docs/web.md 数据约定 v111): the page changes it by what the owner meant, under the file's
+"""侧栏偏好 (core/sidebar_store.py, docs/web.md 数据约定 v112): the page changes it by what the owner meant, under the file's
 cross-process lock and read again for the write, ``revision`` on by one per write and none for a change that changes
 nothing, a sparse hand order merged so two devices' moves both stay, the listeners told once the lock is let go, and the
 file in the backup."""

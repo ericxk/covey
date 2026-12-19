@@ -1489,7 +1489,7 @@ class Ops(GroupOps):
             raise ValueError("专项功能未开启，带负责人的专项里的话题不能移动")
 
     def topic_move(self, state, chat, row, payload) -> str:
-        """Move an ordinary private-chat topic into/between projects and groups or out to independent (v66, v111 for groups,
+        """Move an ordinary private-chat topic into/between projects and groups or out to independent (v66, v112 for groups,
         app/project/project_members.py move_topic)."""
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能调整话题归属")

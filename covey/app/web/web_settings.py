@@ -268,7 +268,7 @@ def page_ops(state_dir=None) -> list:
     and ``quota_account`` (v109) only with a quota source to read (app/panels/quota_watch.py ``wanted``), so a page draws 账号与额度
     and account menus only then; ``schedule_save`` and ``schedule_remove`` (v48) unless
     COVEY_SCHEDULES or the butler (who routes each of their turns) is off, so a page draws 周期任务 only then; ``owner_send_act`` (v79) only when 代发 is enabled;
-    ``project_autonomy``, ``group_upgrade`` and ``group_downgrade`` (v111) only with 专项 on (a group opens a lead then;
+    ``project_autonomy``, ``group_upgrade`` and ``group_downgrade`` (v112) only with 专项 on (a group opens a lead then;
     ``group_create``, ``group_dissolve``, ``sidebar_prefs``, and ``topic_move``, ``project_rename`` and ``project_avatar`` that
     a group takes too, are every Covey's: a group needs no lead, no butler and no Feishu; with 专项 off they refuse a project
     with a lead, app/web/web_ops.py)."""

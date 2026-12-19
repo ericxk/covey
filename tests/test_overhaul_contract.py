@@ -255,13 +255,13 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertIn("t.data->'panel_refs' as panel_refs", SNAPSHOT_TS.read_text(encoding="utf-8"))
 
     def test_the_groups_and_the_sidebar_are_the_same_on_both_sides(self):
-        # v111 分组和侧栏偏好: Covey checks a group_create, a group_upgrade and a sidebar_prefs (app/web/web_group_ops.py,
+        # v112 分组和侧栏偏好: Covey checks a group_create, a group_upgrade and a sidebar_prefs (app/web/web_group_ops.py,
         # core/sidebar_store.py); the page's server lets through only what its own copies of these say (workbench.outbox-check.ts).
         from covey.app.web import web_group_ops
         from covey.core import sidebar_store
 
         api = API.read_text(encoding="utf-8")
-        self.assertEqual(web_sync.SIDEBAR_FROM, 111)
+        self.assertEqual(web_sync.SIDEBAR_FROM, 112)
         self.assertEqual(ts_array("PROJECT_MODES"), [projects.MODE_PROJECT, projects.MODE_GROUP])
         self.assertEqual(ts_array("SIDEBAR_SORTS"), list(sidebar_store.SORTS))
         self.assertEqual(ts_array("SIDEBAR_OPS"), list(sidebar_store.OPS))

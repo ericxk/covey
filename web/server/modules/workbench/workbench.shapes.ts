@@ -1231,7 +1231,7 @@ const sidebarOrderOf = (v: unknown): string[] => (Array.isArray(v)
   ? [...new Set(v.filter((x: unknown): x is string => typeof x === 'string' && SIDEBAR_KEY_RE.test(x)))].slice(0, SIDEBAR_ORDER_KEPT)
   : []);
 
-/** v111：侧栏偏好（settings 小键 sidebar）。编号格式不对的丢掉，同 Covey core/sidebar_store.py 的上限；排序不认识的当默认那档 */
+/** v112：侧栏偏好（settings 小键 sidebar）。编号格式不对的丢掉，同 Covey core/sidebar_store.py 的上限；排序不认识的当默认那档 */
 export function sidebarOf(v: unknown): SettingsSidebar | undefined {
   if (!isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);

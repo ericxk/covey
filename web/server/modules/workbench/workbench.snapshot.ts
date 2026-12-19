@@ -427,7 +427,7 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     const total = Number(r.queued_total);
     if (Number.isInteger(total) && total > queuedJobs.length) out.queued_total = total;
   }
-  // v20 话题现在的配置；v36 起负责人也带（它的换配置）；v111 起管家也带（和设置里的管家配置同步，config.source 说配置来自哪一层）
+  // v20 话题现在的配置；v36 起负责人也带（它的换配置）；v112 起管家也带（和设置里的管家配置同步，config.source 说配置来自哪一层）
   const config = configOf(r.config);
   if (config) out.config = config;
   // v34：约好到点回来看、等你确认的代发草稿（Covey 开关关着或没有时不推，这里也就没有）
@@ -1069,7 +1069,7 @@ export class SnapshotReads {
         ...(noteMeta ? { note_meta: noteMeta } : {}),
         ...(autonomy ? { autonomy } : {}),
         ...(effective ? { effective_autonomy: effective } : {}),
-        // v111：分组（没有负责人）和降成分组后留着原负责人的；旧 Covey 不推，当专项
+        // v112：分组（没有负责人）和降成分组后留着原负责人的；旧 Covey 不推，当专项
         ...(d.mode === 'group' || d.mode === 'project' ? { mode: d.mode } : {}),
         ...(d.has_former_lead === true ? { has_former_lead: true } : {}),
       };
@@ -1119,7 +1119,7 @@ export class SnapshotReads {
       ...(questionsSame ? {} : { questions: questionRows.map((q: QuestionSnapRow) => questionView(q)) }),
       // v34：Covey 算好的要你处理，和话题同一步推来；旧 Covey 没推过就不带，网页自己数
       ...(asked ? { asks: asked } : {}),
-      // v111：侧栏偏好，跨设备同一份；从没改过、旧 Covey 不推时不带，网页用本机存的
+      // v112：侧栏偏好，跨设备同一份；从没改过、旧 Covey 不推时不带，网页用本机存的
       ...(sidebar ? { sidebar } : {}),
       ...(deleted.length ? { deleted } : {}),
       room_reads: roomReads,

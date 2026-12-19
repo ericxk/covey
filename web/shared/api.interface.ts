@@ -4,9 +4,9 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 111;
+export const CONTRACT_VERSION = 112;
 
-/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v109）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；group_create、group_upgrade、group_downgrade、group_dissolve（v111）：分组的新建、开启负责人、降为分组和解散，见 GroupCreatePayload、GroupUpgradePayload；sidebar_prefs（v111）：侧栏偏好（手排和话题排序）跨设备同步的一次改动，不带 topic_key、project_key，见 SidebarPrefsPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；quota_account（v109）：账号与额度的手动切号、停用恢复、锁定只用、回到自动与单号探测，不带 topic_key、project_key，见 QuotaAccountPayload；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；im_assist（v93）：聊天区的只读 AI 辅助（群或话题摘要、帮拟回复草稿），payload 是页面手上已有的几条消息正文，Covey 用辅助模型答一次、经回执 data 返回 ImAssistResult，不写任何记录、不调插件写接口，见 ImAssistPayload；browser_op（v94）：网页签对话题页面的操作（看进度续约、接管、交还附言、回答确认、点击按键整段发字），要 topic_key，见 BrowserOpPayload；topic_autonomy（v102）：话题单独的托管设置，要 topic_key，见 TopicAutonomyPayload；project_autonomy（v102）：专项单独的托管设置，要 project_key，见 ProjectAutonomyPayload；group_create、group_upgrade、group_downgrade、group_dissolve（v112）：分组的新建、开启负责人、降为分组和解散，见 GroupCreatePayload、GroupUpgradePayload；sidebar_prefs（v112）：侧栏偏好（手排和话题排序）跨设备同步的一次改动，不带 topic_key、project_key，见 SidebarPrefsPayload；usage_report_dm（v104）：把网页画好的用量战报图发到用户和机器人的飞书私聊（不发群），不带 topic_key、project_key，见 UsageReportDmPayload；history_search（v105）：搜更早的对话，Covey 在本机的任务记录和老对话全文索引里按正文搜，经回执 data 返回按话题聚合的 HistorySearchResult，不带 topic_key、project_key（专项写在 payload 里），见 HistorySearchPayload；v106：插件会话里开的直答话题（带 outside）也能 say、answer、switch、recover、queue_edit、topic_pin、topic_rename、topic_autonomy、note_op、share_doc、revisit_cancel、bg_stop、owner_send_act、browser_op，say 多 reply_external，见 SayPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'quota_account', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch', 'im_assist', 'browser_op', 'topic_autonomy', 'project_autonomy', 'usage_report_dm', 'history_search', 'group_create', 'group_upgrade', 'group_downgrade', 'group_dissolve', 'sidebar_prefs'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
@@ -904,7 +904,7 @@ export interface ProjectDetailResponse {
   status: string;
   status_reason: string;
   lead_topic_key: string | null;
-  /** v111：同 SnapshotProject 的 mode、has_former_lead */
+  /** v112：同 SnapshotProject 的 mode、has_former_lead */
   mode?: ProjectMode;
   has_former_lead?: boolean;
   memory: MemoryItem[];
@@ -1677,25 +1677,25 @@ export interface SnapshotProject {
   older_topic_count?: number;
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
   ver?: number;
-  /** v111：group 是分组（用户自己建的归类，没有负责人，lead_topic_key 为空，不耗模型）；project 是带负责人的专项。旧 Covey 不推，当 project */
+  /** v112：group 是分组（用户自己建的归类，没有负责人，lead_topic_key 为空，不耗模型）；project 是带负责人的专项。旧 Covey 不推，当 project */
   mode?: ProjectMode;
-  /** v111：从专项降成分组时留着原来负责人的对话，再开启负责人会接着用它；旧 Covey 不推 */
+  /** v112：从专项降成分组时留着原来负责人的对话，再开启负责人会接着用它；旧 Covey 不推 */
   has_former_lead?: boolean;
 }
 
-/** v111：专项条目的 mode */
+/** v112：专项条目的 mode */
 export const PROJECT_MODES = ['project', 'group'] as const;
 export type ProjectMode = (typeof PROJECT_MODES)[number];
-/** v111：group_create 一次最多放进新分组的话题数（Covey app/web/web_group_ops.py GROUP_TOPICS_MAX） */
+/** v112：group_create 一次最多放进新分组的话题数（Covey app/web/web_group_ops.py GROUP_TOPICS_MAX） */
 export const GROUP_TOPICS_MAX = 20;
-/** v111：新建分组（发件 kind=group_create，不带 topic_key、project_key）。name 非空、最多 PROJECT_TITLE_MAX 字；topic_keys 是要放进去的话题；
+/** v112：新建分组（发件 kind=group_create，不带 topic_key、project_key）。name 非空、最多 PROJECT_TITLE_MAX 字；topic_keys 是要放进去的话题；
  * avatar 来自 PROJECT_AVATARS。不要负责人、不发飞书卡、不耗模型 */
 export interface GroupCreatePayload {
   name: string;
   topic_keys?: string[];
   avatar?: ProjectAvatarName;
 }
-/** v111：给分组开启负责人（发件 kind=group_upgrade，要 project_key、不带 topic_key）。goal 最多 PROJECT_GOAL_MAX 字；lead 是负责人用的
+/** v112：给分组开启负责人（发件 kind=group_upgrade，要 project_key、不带 topic_key）。goal 最多 PROJECT_GOAL_MAX 字；lead 是负责人用的
  * Harness、模型和思考预算（不填跟管家的设置）；填了 goal 或 wake=true 才让负责人先跑一轮，否则就绪后等你发第一句话 */
 export interface GroupUpgradePayload {
   goal?: string;
@@ -1876,7 +1876,7 @@ export interface SnapshotTopic {
   joined_at?: number;
   /** v20：话题现在的配置（只有 kind=topic、Covey 读得到模型目录时才有）。有它且设置里有 launch 时，输入框下的配置栏能点开换配置。
    * v36 起专项负责人（kind=lead）也带：同一个面板只列 bridge_tools 的模型、不画工作区和运行方式（负责人留在它读的地方）；
-   * v111 起管家（kind=butler）也带，和设置里管家的配置是同一份，config.source 说它来自哪一层 */
+   * v112 起管家（kind=butler）也带，和设置里管家的配置是同一份，config.source 说它来自哪一层 */
   config?: TopicConfig;
   /** v34：Covey 的定时回看（开了到点回来看、有预约才有）：几点（秒）、看什么；v35 起带 set_at（取消时核对）和 running（Covey 正在回看） */
   revisit?: TopicRevisit;
@@ -2144,7 +2144,7 @@ export interface SnapshotResponse {
   questions: QuestionView[];
   /** v34：Covey 算好的要你处理（settings 类条目 asks，和话题同一步推来）；旧 Covey 没有，网页自己数 */
   asks?: SettingsAsks;
-  /** v111：侧栏偏好（settings 小键 sidebar）；旧 Covey、从没改过时没有，网页用本机存的 */
+  /** v112：侧栏偏好（settings 小键 sidebar）；旧 Covey、从没改过时没有，网页用本机存的 */
   sidebar?: SettingsSidebar;
   /** v38：下次取增量（?since=）用的游标：这次查询开始时数据库的时间往前留几秒。旧服务端没有 */
   cursor?: string;
@@ -3475,7 +3475,7 @@ export interface TopicFailover {
   restore_kind: string;
 }
 
-/* ---- v111：侧栏偏好（settings 小键 sidebar，发件 kind=sidebar_prefs） ---- */
+/* ---- v112：侧栏偏好（settings 小键 sidebar，发件 kind=sidebar_prefs） ---- */
 /** 侧栏话题的四档排序，第一档是默认（Covey core/sidebar_store.py SORTS） */
 export const SIDEBAR_SORTS = ['status', 'recent', 'number_desc', 'number_asc'] as const;
 export type SidebarSort = (typeof SIDEBAR_SORTS)[number];
@@ -3782,7 +3782,7 @@ export const PROXY_OPS = ['enable', 'disable', 'add', 'login', 'row', 'pause', '
  * home_files 是主目录的文件（v52：AGENTS.md 全文、快照、仓库预览，不进设置快照），topic_archive 是历史话题目录（v68：超过 30 天、
  * 网页上已经删掉的话题，只有号、标题、专项和要点，搜索用，见 TopicArchive），browser 是网页签（v94：常驻浏览器的页面、驾驶权四态、
  * 直连实时通道的端口和令牌、看进度的最新一帧，见 BrowserData），topic_ledger 是编号总账（v98：每行几个号，见 TopicLedger），
- * usage_report 是用量战报（v99：六期的脱敏快照和成稿，见 UsageReportResponse），sidebar 是侧栏偏好（v111：跨设备的手排和话题排序，
+ * usage_report 是用量战报（v99：六期的脱敏快照和成稿，见 UsageReportResponse），sidebar 是侧栏偏好（v112：跨设备的手排和话题排序，
  * 见 SettingsSidebar，随首屏快照带回） */
 export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'upgrade', 'quota', 'schedules', 'usage_detail', 'home_files', 'topic_archive', 'browser', 'topic_ledger', 'usage_report', 'sidebar'] as const;
 /** v43 记忆中心的键（≤41 字符，sync_state.name 是 varchar(64)）：

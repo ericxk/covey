@@ -142,7 +142,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 111
+CONTRACT_VERSION = 112
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -187,9 +187,9 @@ CATALOG_FROM = 103
 # (its ``isSyncType`` refuses the type and the whole batch with it). The other v110 fields (a topic's ``panel_refs``, a turn's
 # ``panel_origin``) are optional keys an older page's server leaves out of what it serves.
 PANEL_FROM = 110
-# 侧栏偏好 (docs/web.md 数据约定 v111): the ``settings`` item ``sidebar`` (core/sidebar_store.py) goes to a page that says this contract
+# 侧栏偏好 (docs/web.md 数据约定 v112): the ``settings`` item ``sidebar`` (core/sidebar_store.py) goes to a page that says this contract
 # or newer, never to an older one (its ``isSettingsKey`` refuses the key and the whole batch with it).
-SIDEBAR_FROM = 111
+SIDEBAR_FROM = 112
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op", "artifact_fetch")
 # What the page may do on a 直答话题 a channel plugin opened outside the owner's own chats (core/agent_command.py outside_chat), in
@@ -289,7 +289,7 @@ BROWSER_KEY = "browser"  # The ``settings`` item of the 网页签 (app/web/web_b
 # The ``settings`` item of 编号总账: where every T number went, counts only (app/web/web_ledger.py, app/web/web_sync.py push_ledger, v98).
 LEDGER_KEY = "topic_ledger"
 REPORT_KEY = "usage_report"  # The ``settings`` item of 用量战报: app/panels/usage_report.py's latest.json as it is (v99).
-SIDEBAR_KEY = "sidebar"  # The ``settings`` item of the sidebar's preferences of every device (core/sidebar_store.py, v111).
+SIDEBAR_KEY = "sidebar"  # The ``settings`` item of the sidebar's preferences of every device (core/sidebar_store.py, v112).
 SETTINGS_KEYS = (SETTINGS_KEY, USAGE_KEY, TIDY_KEY, ASKS_KEY, MEMORY_KEY, UPGRADE_KEY, QUOTA_KEY,
                  SCHEDULES_KEY, USAGE_DETAIL_KEY, HOME_FILES_KEY, ARCHIVE_KEY, BROWSER_KEY, LEDGER_KEY,
                  REPORT_KEY, SIDEBAR_KEY)  # web/shared/api.interface.ts SETTINGS_KEYS.

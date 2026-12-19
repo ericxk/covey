@@ -893,7 +893,7 @@ class WebSync:
         if self.page_says(web_sync.PLUGINS_FROM):
             self.plugins_stamps = None
         if self.page_says(web_sync.SIDEBAR_FROM):
-            self.sidebar_due = True  # A page new to v111 (or one back from an older build) gets the order at the pass's next step.
+            self.sidebar_due = True  # A page new to v112 (or one back from an older build) gets the order at the pass's next step.
         health_lock = getattr(self, "health_lock", None)
         if health_lock is not None:
             with health_lock:
@@ -2200,10 +2200,10 @@ class WebSync:
         self.sidebar_due = True
 
     def push_sidebar(self, full=False, wait=0.0) -> int:
-        """The ``settings`` item ``sidebar`` (core/sidebar_store.py, data contract v111): the sidebar's preferences of every device,
-        posted on its own when they were written (``sidebar_changed``), on a full pass, when the page first says v111 (``heard_answer``),
+        """The ``settings`` item ``sidebar`` (core/sidebar_store.py, data contract v112): the sidebar's preferences of every device,
+        posted on its own when they were written (``sidebar_changed``), on a full pass, when the page first says v112 (``heard_answer``),
         and before the ack of ``sidebar_prefs`` (``before_ack``, so with the ack itself, K5; ``wait``: seconds it waits for another
-        thread's push). Only to a page that says v111 or newer (SIDEBAR_FROM: an older one's server refuses the key and the batch
+        thread's push). Only to a page that says v112 or newer (SIDEBAR_FROM: an older one's server refuses the key and the batch
         with it); nothing while none was ever written and none was pushed. As ``push_quota``: one at a time (``sidebar_lock``), its
         version taken before the file is read, so a push of what was read earlier never goes over a later one's on the page; a file
         that cannot be read now pushes nothing (an empty one would clear every device's order) and is tried again; a failure is

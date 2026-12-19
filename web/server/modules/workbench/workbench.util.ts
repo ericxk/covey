@@ -154,7 +154,7 @@ export function unescapeHtml(s: string): string {
   return s.includes('&') ? s.replace(/&(amp|lt|gt|quot|apos|#39|#x27|#x2F|#47);/giu, (m: string, k: string) => ENTITIES[k] ?? ENTITIES[k.toLowerCase()] ?? m) : s;
 }
 
-/** 写进库会让快照变的条目（data_rev 加一）：专项、话题、轮次、问题，和设置条目里的 asks（快照里的“要你处理”）、sidebar（v111 侧栏偏好） */
+/** 写进库会让快照变的条目（data_rev 加一）：专项、话题、轮次、问题，和设置条目里的 asks（快照里的“要你处理”）、sidebar（v112 侧栏偏好） */
 export function touchesSnapshot(type: string, key: string): boolean {
   return type === 'project' || type === 'topic' || type === 'turn' || type === 'question' || (type === 'settings' && (key === 'asks' || key === 'sidebar'));
 }

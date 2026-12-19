@@ -1,4 +1,4 @@
-"""网页侧栏跨设备同步的偏好 (data contract v111, docs/web.md 侧栏偏好): the owner's hand order of the groups and projects,
+"""网页侧栏跨设备同步的偏好 (data contract v112, docs/web.md 侧栏偏好): the owner's hand order of the groups and projects,
 of the pinned topics and of the quiet topics inside each group or project, and the topic sort of the sidebar, in one small
 file of the state directory (``FILE``). What stays in one browser alone (the sidebar's width, what is folded, a filter) is
 not here.

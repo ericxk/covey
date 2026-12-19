@@ -388,7 +388,7 @@ class TopicMoveAndProjectRenameTest(WebCase):
         self.assertEqual(self.send_op("project_rename", 15, project_key=self.p1["id"], payload={"title": "别人改"})[0], "failed")
 
     def test_page_ops_keeps_v66_ops_with_projects_off_for_groups(self):
-        """A group (v111) is renamed, given an avatar and has topics moved in and out with 专项 off too: the ops stay; what
+        """A group (v112) is renamed, given an avatar and has topics moved in and out with 专项 off too: the ops stay; what
         needs a lead (托管, opening one, turning a project into a group) goes with the switch."""
         from covey.app.web.web_settings import page_ops
         for env in ("1", "0"):

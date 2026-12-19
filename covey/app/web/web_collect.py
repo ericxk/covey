@@ -4572,7 +4572,7 @@ class Collector:
             item = web_sync.item("project", pid, {
                 "title": str(record.get("name") or ""), "goal": goal, "status": word, "status_reason": why,
                 # A group (core/projects.py MODE_GROUP): no lead, its ``lead_topic_key`` ''; ``has_former_lead``: one turned
-                # back from a project keeps its lead's talk, and 开启负责人 takes it up again (data contract v111).
+                # back from a project keeps its lead's talk, and 开启负责人 takes it up again (data contract v112).
                 "mode": projects.MODE_GROUP if projects.is_group(record) else projects.MODE_PROJECT,
                 "has_former_lead": bool(record.get("former_lead_topic_id")),
                 "lead_topic_key": lead, "topic_keys": members, "memory": memory, "memory_version": version, "library": library,

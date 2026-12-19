@@ -1,4 +1,4 @@
-"""分组和侧栏偏好的网页操作 (docs/web.md 数据约定 v111): the owner's groups of topics (分组, core/projects.py MODE_GROUP; not a 群, core/groups.py)
+"""分组和侧栏偏好的网页操作 (docs/web.md 数据约定 v112): the owner's groups of topics (分组, core/projects.py MODE_GROUP; not a 群, core/groups.py)
 made, turned into a project with a lead and back, and dissolved, and the sidebar's preferences of every device
 (core/sidebar_store.py).
 

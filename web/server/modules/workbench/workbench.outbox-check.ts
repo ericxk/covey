@@ -368,7 +368,7 @@ export function projectAvatarShape(payload: Record<string, unknown>, topicKey: s
   return { avatar: payload.avatar };
 }
 
-/** v111：新建分组：不带 topic_key、project_key，payload 是 name（非空，最多 PROJECT_TITLE_MAX 个字）、可选的 topic_keys（最多
+/** v112：新建分组：不带 topic_key、project_key，payload 是 name（非空，最多 PROJECT_TITLE_MAX 个字）、可选的 topic_keys（最多
  * GROUP_TOPICS_MAX 个话题 key）和 avatar（须在 PROJECT_AVATARS 内）。话题能不能放进去由 Covey 一个个定 */
 export function groupCreateShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): { name: string; topic_keys: string[]; avatar?: string } | { error: string } {
   if (topicKey || projectKey) return { error: 'group_create 不带 topic_key、project_key' };
@@ -389,7 +389,7 @@ export function groupCreateShape(payload: Record<string, unknown>, topicKey: str
   return { name, topic_keys: keys, avatar: payload.avatar };
 }
 
-/** v111：给分组开启负责人：要 project_key、不带 topic_key，payload 是可选的 goal（最多 PROJECT_GOAL_MAX 个字）、wake（真假）和
+/** v112：给分组开启负责人：要 project_key、不带 topic_key，payload 是可选的 goal（最多 PROJECT_GOAL_MAX 个字）、wake（真假）和
  * lead（harness 必填，model、effort 可选，都是文字）。Harness 在不在、能不能当负责人由 Covey 定 */
 export function groupUpgradeShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): string | null {
   if (!projectKey || topicKey) return 'group_upgrade 要 project_key、不带 topic_key';
@@ -411,7 +411,7 @@ export function groupUpgradeShape(payload: Record<string, unknown>, topicKey: st
   return null;
 }
 
-/** v111：侧栏偏好的一次改动（SidebarPrefsPayload）：不带 topic_key、project_key；op 是 SIDEBAR_OPS 之一，各带各的字段，多的不认 */
+/** v112：侧栏偏好的一次改动（SidebarPrefsPayload）：不带 topic_key、project_key；op 是 SIDEBAR_OPS 之一，各带各的字段，多的不认 */
 export function sidebarPrefsShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): string | null {
   if (topicKey || projectKey) return 'sidebar_prefs 不带 topic_key、project_key';
   const op: string = str(payload.op);
@@ -779,7 +779,7 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   if (kind === 'switch') {
     // v20：话题页换配置，同飞书 🔁 换配置的“确认更换”；校验交给 Covey，这里只挡形状不对的
     if (!str(req.topic_key) || str(req.project_key)) throw new BadRequestException('switch 要 topic_key、不带 project_key');
-    // v111：负责人恢复跟随管家的设置，只带 follow: true；能不能做由 Covey 定（只对负责人）
+    // v112：负责人恢复跟随管家的设置，只带 follow: true；能不能做由 Covey 定（只对负责人）
     if (payload.follow === true) {
       if (Object.keys(payload).some((k: string) => k !== 'follow')) throw new BadRequestException('switch 带 follow: true 时不能再带别的');
       return;
@@ -847,7 +847,7 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     return;
   }
   if (kind === 'group_downgrade' || kind === 'group_dissolve') {
-    // v111：降为分组、解散分组；能不能做由 Covey 按记录定（解散只对分组）
+    // v112：降为分组、解散分组；能不能做由 Covey 按记录定（解散只对分组）
     const bad: string | null = projectOpShape(kind, payload, str(req.topic_key), str(req.project_key));
     if (bad) throw new BadRequestException(bad);
     return;

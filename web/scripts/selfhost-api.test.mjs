@@ -4814,7 +4814,7 @@ test('跨专项转交回执：handed 白名单放行 6 个下游可选字段、�
   });
 });
 
-test('数据约定 v111：分组的 mode、侧栏偏好随快照带回；角色能力、备用模型、负责人的 ops 和配置来源照推照转；新发件动作和恢复跟随按形状放行', async () => {
+test('数据约定 v112：分组的 mode、侧栏偏好随快照带回；角色能力、备用模型、负责人的 ops 和配置来源照推照转；新发件动作和恢复跟随按形状放行', async () => {
   const lr = await startLogin();
   const { id: lid } = await lr.json();
   const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
@@ -4876,35 +4876,35 @@ test('数据约定 v111：分组的 mode、侧栏偏好随快照带回；角色�
 
   const post = (op, kind, body) => api('/api/outbox', { method: 'POST', cookie, body: { op_id: op, kind, ...body } });
   const accepted = [
-    ['v111-gc', 'group_create', { payload: { name: '  读书  笔记 ', topic_keys: [lead], avatar: 'bot-teal' } }],
-    ['v111-gu', 'group_upgrade', { project_key: 'grp111aa', payload: { goal: '', wake: false, lead: { harness: 'claude', model: 'opus' } } }],
-    ['v111-gd', 'group_downgrade', { project_key: 'prj111bb', payload: {} }],
-    ['v111-gx', 'group_dissolve', { project_key: 'grp111aa', payload: {} }],
-    ['v111-sp1', 'sidebar_prefs', { payload: { op: 'reorder_bucket', bucket: 'grp111aa', keys: [lead] } }],
-    ['v111-sp2', 'sidebar_prefs', { payload: { op: 'clear_order', scope: 'all' } }],
-    ['v111-fl', 'switch', { topic_key: lead, payload: { follow: true } }],
-    ['v111-gu-null', 'group_upgrade', { project_key: 'grp111aa', payload: { lead: null } }],
+    ['v112-gc', 'group_create', { payload: { name: '  读书  笔记 ', topic_keys: [lead], avatar: 'bot-teal' } }],
+    ['v112-gu', 'group_upgrade', { project_key: 'grp111aa', payload: { goal: '', wake: false, lead: { harness: 'claude', model: 'opus' } } }],
+    ['v112-gd', 'group_downgrade', { project_key: 'prj111bb', payload: {} }],
+    ['v112-gx', 'group_dissolve', { project_key: 'grp111aa', payload: {} }],
+    ['v112-sp1', 'sidebar_prefs', { payload: { op: 'reorder_bucket', bucket: 'grp111aa', keys: [lead] } }],
+    ['v112-sp2', 'sidebar_prefs', { payload: { op: 'clear_order', scope: 'all' } }],
+    ['v112-fl', 'switch', { topic_key: lead, payload: { follow: true } }],
+    ['v112-gu-null', 'group_upgrade', { project_key: 'grp111aa', payload: { lead: null } }],
   ];
   for (const [op, kind, body] of accepted) {
     const res = await post(op, kind, body);
     assert.equal(res.status < 300, true, `${kind}：${await res.clone().text()}`);
   }
   const refused = [
-    ['v111-bad1', 'group_create', { payload: { name: '   ' } }],
-    ['v111-bad2', 'group_create', { topic_key: lead, payload: { name: '读书' } }],
-    ['v111-bad3', 'group_upgrade', { project_key: 'grp111aa', payload: { wake: 'yes' } }],
-    ['v111-bad4', 'group_upgrade', { project_key: 'grp111aa', payload: { lead: { model: 'opus' } } }],
-    ['v111-bad5', 'group_dissolve', { project_key: 'grp111aa', payload: { now: true } }],
-    ['v111-bad6', 'sidebar_prefs', { payload: { op: 'set_sort', sort: 'alpha' } }],
-    ['v111-bad7', 'sidebar_prefs', { payload: { op: 'reorder_groups', keys: [] } }],
-    ['v111-bad8', 'sidebar_prefs', { payload: { op: 'clear_order', scope: 'groups', bucket: 'grp111aa' } }],
-    ['v111-bad9', 'switch', { topic_key: lead, payload: { follow: true, model: 'claude:opus' } }],
-    ['v111-bad10', 'group_upgrade', { project_key: 'grp111aa', payload: { lead: { harness: '   ' } } }],
+    ['v112-bad1', 'group_create', { payload: { name: '   ' } }],
+    ['v112-bad2', 'group_create', { topic_key: lead, payload: { name: '读书' } }],
+    ['v112-bad3', 'group_upgrade', { project_key: 'grp111aa', payload: { wake: 'yes' } }],
+    ['v112-bad4', 'group_upgrade', { project_key: 'grp111aa', payload: { lead: { model: 'opus' } } }],
+    ['v112-bad5', 'group_dissolve', { project_key: 'grp111aa', payload: { now: true } }],
+    ['v112-bad6', 'sidebar_prefs', { payload: { op: 'set_sort', sort: 'alpha' } }],
+    ['v112-bad7', 'sidebar_prefs', { payload: { op: 'reorder_groups', keys: [] } }],
+    ['v112-bad8', 'sidebar_prefs', { payload: { op: 'clear_order', scope: 'groups', bucket: 'grp111aa' } }],
+    ['v112-bad9', 'switch', { topic_key: lead, payload: { follow: true, model: 'claude:opus' } }],
+    ['v112-bad10', 'group_upgrade', { project_key: 'grp111aa', payload: { lead: { harness: '   ' } } }],
   ];
   for (const [op, kind, body] of refused) assert.equal((await post(op, kind, body)).status, 400, `${kind} ${JSON.stringify(body.payload)}`);
   const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
-  const created = inbox.items.find((i) => i.op_id === 'v111-gc');
+  const created = inbox.items.find((i) => i.op_id === 'v112-gc');
   assert.deepEqual(created?.payload, { name: '读书 笔记', topic_keys: [lead], avatar: 'bot-teal' });
-  assert.equal(inbox.items.find((i) => i.op_id === 'v111-gd')?.project_key, 'prj111bb');
-  assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('v111-bad')));
+  assert.equal(inbox.items.find((i) => i.op_id === 'v112-gd')?.project_key, 'prj111bb');
+  assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('v112-bad')));
 });
