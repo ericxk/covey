@@ -6393,7 +6393,7 @@ class WebPlugins:
         if hook is None:
             raise ValueError(f"找不到插件：{pid}")
         if hook.get("visibility") == "internal":
-            raise ValueError("系统部署底座不可在网页停用")
+            raise ValueError("系统自带的部署模块不能在网页停用")
         if hook.get("visibility") == "environment":
             raise ValueError("运行环境适配插件随当前运行环境托管，不可在网页在线停用")
         res = service_plugins.turn(pid, enabled, root=mgr.repo_root)
@@ -6433,7 +6433,7 @@ class WebPlugins:
         if hook is None:
             raise ValueError(f"找不到插件：{pid}")
         if hook.get("visibility") == "internal":
-            raise ValueError("系统部署底座不可在网页重启")
+            raise ValueError("系统自带的部署模块不能在网页重启")
         if self.env.state_dir and home_switch.manifest_of(self.env.state_dir) is not None:
             state_dir = Path(self.env.state_dir)
             after_ack(lambda: _schedule_core_hook_restart(state_dir, self.runtime.log), beside=True)

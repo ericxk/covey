@@ -8,7 +8,7 @@ import * as SN from '../server/modules/workbench/workbench.notes.ts';
 const TOPIC = 'a'.repeat(32);
 const PROJECT = 'proj0001';
 
-test('数据契约 v82：版本号、note_op 与笔记枚举常量', () => {
+test('数据约定 v82：版本号、note_op 与笔记枚举常量', () => {
   assert.ok(API.CONTRACT_VERSION >= 82);
   assert.ok(API.OUTBOX_KINDS.includes('note_op'));
   assert.deepEqual([...API.NOTE_OP_ACTIONS].slice(0, 5), ['fetch', 'save', 'doc_create', 'doc_bind', 'doc_sync']);

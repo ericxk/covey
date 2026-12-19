@@ -235,7 +235,7 @@ export function groupTime(g: Group): number | null {
   return g.owner[0]?.started_at ?? g.agent?.started_at ?? g.agent?.ended_at ?? (rt?.room_at || null);
 }
 
-/** 这一条回答是否由系统自动唤醒/定时触发（优先认结构化 auto/source，老数据退回承接锚点与前缀） */
+/** 这一条回答是否由系统自动唤醒/定时触发（优先认结构化 auto/source，老数据退回引用行与前缀） */
 export function isAutoAgentTurn(t: Pick<TurnView, 'auto' | 'source' | 'body'>, replyRef?: ReplyRef): boolean {
   if (t.auto === true) return true;
   if (t.source) return AUTO_SOURCES.has(t.source);

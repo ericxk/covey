@@ -1,4 +1,4 @@
-/* 前后端共享的类型和 Covey ↔ 网页的数据约定。字段名照 docs/web.md「数据契约」（snake_case 保持不变）；
+/* 前后端共享的类型和 Covey ↔ 网页的数据约定。字段名照 docs/web.md「数据约定」（snake_case 保持不变）；
  * 发件箱操作、同步条目类型、设置 what、memory_edit 的动作和几项上限由 tests/test_overhaul_contract.py 和 Python 一侧对照。 */
 
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
@@ -1813,7 +1813,7 @@ export interface SnapshotTopic {
   bound_schedules?: TopicBoundSchedule[];
   /** v34 / v79：等你确认的代发草稿（开了代发、有草稿才有）；v79 补齐网页确认所需完整字段，并配合 settings.ops 里的 owner_send_act 支持在网页直接操作 */
   owner_send?: OwnerSendDraft[];
-  /** v47 会话体检：管家（kind=butler）和负责人（kind=lead）的会话离压缩或新开还有多远；跑过一轮才有（covey app/web/web_session.py） */
+  /** v47 会话状态：管家（kind=butler）和负责人（kind=lead）的会话离压缩或新开还有多远；跑过一轮才有（covey app/web/web_session.py） */
   session?: SessionHealth;
   /** v59：用户在网页侧栏「置顶」了它（秒，什么时候置顶的；置顶区按它从早到晚排）。只有普通话题（kind=topic）有，没置顶不带 */
   pinned_at?: number;
@@ -1982,7 +1982,7 @@ export interface ProjectAvatarPayload {
 export const PROJECT_TITLE_MAX = 60;
 
 /** v47：下一轮对会话做什么。what 是 compact（压缩）、rebuild（新开会话）或 none；when 是 now（正在压）、idle（空闲时后台压）、
- * before_turn（下一轮开头）、after_turn（这一轮还在做，结束时再定）或空串。code 见 docs/web.md「会话体检」 */
+ * before_turn（下一轮开头）、after_turn（这一轮还在做，结束时再定）或空串。code 见 docs/web.md「话题条目」里的会话状态 */
 export interface SessionNext {
   code: string;
   what: 'compact' | 'rebuild' | 'none';

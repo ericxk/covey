@@ -1,5 +1,5 @@
 /** 已自动推进问题卡的反悔控制按钮（「停下来」「改选」）：
- *  话题页结算卡与设置「托管与等待」近期自动推进账本共用同一 answer 操作通道与共享锁状态。 */
+ *  话题页结算卡与设置「托管与等待」近期自动推进记录共用同一 answer 操作通道与共享锁状态。 */
 import React, { useState } from 'react';
 import { toast } from 'sonner';
 import type { AutoControl } from '@shared/api.interface';

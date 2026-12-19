@@ -354,7 +354,7 @@ function runningNow(d: Record<string, unknown>): RunningNow {
   };
 }
 
-/** 话题的可选字段（v4 起陆续加的：要点、进度、停在哪、配置、回看、代发草稿、会话体检…）：有才带上，形状不对就不带 */
+/** 话题的可选字段（v4 起陆续加的：要点、进度、停在哪、配置、回看、代发草稿、会话状态…）：有才带上，形状不对就不带 */
 function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   const out: Partial<SnapshotTopic> = {};
   const gist = gistOf(r.gist);

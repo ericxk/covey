@@ -602,7 +602,7 @@ test('自动推进反悔动作（stop_auto / override_auto）：不造假回答�
   assert.equal(K.applyOptimistic(snap, ovBody), null);
 
   const stopPlan = K.pullPlan(stopBody, false);
-  assert.ok(stopPlan.all.some((p) => p.t === 'settings'), '停下来回执后应刷新设置页近期自动推进账本');
+  assert.ok(stopPlan.all.some((p) => p.t === 'settings'), '停下来回执后应刷新设置页近期自动推进记录');
   assert.ok(stopPlan.all.some((p) => p.t === 'turns' && p.key === 't1'));
 
   const stopExp = K.expectation(stopBody, new Set());

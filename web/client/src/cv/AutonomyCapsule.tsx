@@ -484,7 +484,7 @@ export const AutonomyCapsule: React.FC<{ compact?: boolean; hideWhenManual?: boo
               data-testid="autonomy-pop-settings-link"
               onClick={close}
             >
-              <span>管理范围、时段与账本</span>
+              <span>管理范围、时段与托管记录</span>
               <ChevronRight aria-hidden="true" />
             </Link>
           </div>

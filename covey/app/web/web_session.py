@@ -1,4 +1,4 @@
-"""会话状态 on the web page (docs/web.md 会话体检, data contract v47 / v74): how far the butler's, a lead's or an
+"""会话状态 on the web page (docs/web.md 话题条目, data contract v47 / v74): how far the butler's, a lead's or an
 ordinary topic's session is from its compaction, rebuild or model window, how often it was compacted, when it started
 and why, plus measured turn efficiency metrics and optional context breakdown captured at turn end.
 

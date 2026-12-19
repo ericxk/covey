@@ -14,7 +14,7 @@ import * as S from '../client/src/cv/settingsSearch.ts';
 import * as OT from '../client/src/cv/opTrack.ts';
 import * as PA from '../client/src/cv/pluginAuth.ts';
 
-test('数据契约 v81：版本号、plugin_op、工作台模板与 24 图标白名单、PLUGIN_ID_RE 与 isSettingsKey', () => {
+test('数据约定 v81：版本号、plugin_op、工作台模板与 24 图标白名单、PLUGIN_ID_RE 与 isSettingsKey', () => {
   assert.ok(API.CONTRACT_VERSION >= 81);
   assert.equal(API.PLUGIN_WORKBENCH_TEMPLATES.length, 5);
   assert.equal(API.PLUGIN_WORKBENCH_ICONS.length, 24);

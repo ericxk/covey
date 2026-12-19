@@ -350,7 +350,7 @@ test('topicText.saidLabel 区分忙碌托管自动推进与夜间自动推进，
   assert.equal(T.saidLabel({ by: 'auto', body: '' }, true), '夜间自动推进');
 });
 
-test('resolveAutonomyState 与新纯函数：覆盖倒计时 HH:MM:SS、进度条、近期账本、超时轻提醒、自定义分钟校验与免打扰恢复', async () => {
+test('resolveAutonomyState 与新纯函数：覆盖倒计时 HH:MM:SS、进度条、近期托管记录、超时轻提醒、自定义分钟校验与免打扰恢复', async () => {
   const A = await import(resolve(SRC, 'cv/autonomy.ts'));
   const DAY = Date.parse('2026-12-12T14:00:00+08:00') / 1000;
 
@@ -362,7 +362,7 @@ test('resolveAutonomyState 与新纯函数：覆盖倒计时 HH:MM:SS、进度�
   assert.equal(A.busyProgressPercent(60, 7200), 4, '极少剩余时保底 4% 细条可见');
   assert.equal(A.busyProgressPercent(0, 7200), 0);
 
-  // 2. 近期自动推进相对时间与账本摘要（含 0 条、有在做、超 20 条显式截断标记）
+  // 2. 近期自动推进相对时间与托管记录摘要（含 0 条、有在做、超 20 条显式截断标记）
   assert.equal(A.formatRelativeRecent(DAY - 20, DAY), '刚刚');
   assert.equal(A.formatRelativeRecent(DAY - 14 * 60, DAY), '14 分钟前');
   assert.equal(A.formatRelativeRecent(DAY - 2 * 3600, DAY), '2 小时前');

@@ -248,7 +248,7 @@ export interface AutonomyV2State {
 export interface AutonomyViewState {
   /** 后端是否已下发 config.autonomy（支持三档托管或 v2） */
   supported: boolean;
-  /** 后端是否已下发 config.autonomy_v2（契约 v101 完整值班仪表盘） */
+  /** 后端是否已下发 config.autonomy_v2（数据约定 v101 完整值班仪表盘） */
   v2Supported: boolean;
   v2: AutonomyV2State | null;
   /** 兼容旧版视图的有效档位（客户端时钟越过到期时间后即时回落） */
@@ -371,7 +371,7 @@ export interface AutonomyRecentSummary {
   truncated: boolean;
 }
 
-/** 近期自动推进账本摘要 */
+/** 近期自动推进记录摘要 */
 export function recentSummary(
   recent: readonly AutonomyRecentItem[],
   recentTotal: number,
@@ -1508,7 +1508,7 @@ export function autoControlPayload(token: string, action: 'stop' | 'override'): 
     : { token, stop_auto: true };
 }
 
-/* ---------- 契约 v101：11 个 settings { what: 'autonomy', op, ... } 操作构造 ---------- */
+/* ---------- 数据约定 v101：11 个 settings { what: 'autonomy', op, ... } 操作构造 ---------- */
 
 export function autonomyPausePayload(span: AutonomyPauseSpan): Record<string, unknown> {
   return { what: 'autonomy', op: 'pause', span };

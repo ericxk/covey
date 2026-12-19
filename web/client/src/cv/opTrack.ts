@@ -218,7 +218,7 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'project_autonomy') {
     return { all: [{ t: 'snapshot' }, { t: 'settings' }], follow: [{ t: 'snapshot' }, { t: 'settings' }], done: [{ t: 'snapshot' }, { t: 'settings' }] };
   }
-  // 停下来 / 改选自动推进的问题卡：同步刷新话题轮次、快照与设置页「近期自动推进」账本
+  // 停下来 / 改选自动推进的问题卡：同步刷新话题轮次、快照与设置页「近期自动推进」记录
   if (kind === 'answer' && (body.payload?.stop_auto === true || body.payload?.override_auto === true)) {
     const all: Pull[] = [...own, { t: 'snapshot' }, { t: 'settings' }];
     const follow: Pull[] = turnsActive && own.length ? [...own, { t: 'settings' }] : [{ t: 'snapshot' }, { t: 'settings' }];

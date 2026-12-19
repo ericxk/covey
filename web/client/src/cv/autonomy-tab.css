@@ -335,7 +335,7 @@
     transition: width var(--ui-dur-size) var(--ui-ease);
   }
 
-  /* ---------- 近期自动推进轻账本条 ---------- */
+  /* ---------- 近期自动推进记录轻条 ---------- */
   .cv .aut-audit {
     margin-top: var(--sp-3);
     border: 1px solid var(--ui-line);

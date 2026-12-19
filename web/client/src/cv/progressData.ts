@@ -3,7 +3,7 @@ import type { ChecklistItem, SnapshotTopic } from '@shared/api.interface';
 import { STATES } from './look.gen';
 import { isRunningTone, toneOf } from './lib';
 
-/** 满足了：done 或 dropped（收尾门禁放行的两种） */
+/** 满足了：done 或 dropped（收尾检查放行的两种） */
 export const isMet = (state: string | undefined): boolean => state === 'done' || state === 'dropped';
 
 /** 缺口里说下一步在用户手上（没写 waiting_on 时按文字推断）：和 Covey core/project_checklist.py 的 OWNER_GAP 保持一致 */

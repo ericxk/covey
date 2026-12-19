@@ -33,7 +33,7 @@ async function makeDb() {
   return { pg, db, captured };
 }
 
-test('契约版本不低于 83 且自托管 PGlite SCHEMA 幂等建出 room_read_state 与两张 turns 索引', async () => {
+test('数据约定版本不低于 83 且自托管 PGlite SCHEMA 幂等建出 room_read_state 与两张 turns 索引', async () => {
   assert.ok(CONTRACT_VERSION >= 83);
   const { pg } = await makeDb();
   try {

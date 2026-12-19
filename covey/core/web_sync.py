@@ -64,8 +64,8 @@ from covey.core.state import read_for_write, read_object, write_json
 # project_key），payload ``{mode, confirm?}``，mode 是 inherit / manual / light / standard / trust，信任要 confirm；话题条目和专项条目多
 # ``autonomy``（自己的设置）、``effective_autonomy``（按五层判定此刻落到哪一档、谁定的），设置条目 ``config.autonomy_v2`` 多 ``overrides``
 # （单独设过的专项和话题）；v101: 设置条目 ``config`` 多 ``autonomy_v2``（托管的周期时段、临时窗、
-# 全部暂停、三档程度和范围，此刻生效 ``now``），发件 ``settings`` 多 ``{what: "autonomy", op}``，问题条目和托管账本多 ``auto_advance_level``、
-# ``auto_advance_label``（账本是 ``level``、``label``），``config.autonomy`` 过渡期照旧；v100: 问题卡的回答 ``answer`` 可带 ``files`` / ``reuse_images``，同 ``say`` 的，
+# 全部暂停、三档程度和范围，此刻生效 ``now``），发件 ``settings`` 多 ``{what: "autonomy", op}``，问题条目和托管记录多 ``auto_advance_level``、
+# ``auto_advance_label``（托管记录是 ``level``、``label``），``config.autonomy`` 过渡期照旧；v100: 问题卡的回答 ``answer`` 可带 ``files`` / ``reuse_images``，同 ``say`` 的，
 # 存进话题的 incoming_media 交给模型，只传附件不写字时单题以附件摘要作答；回答那一轮多可选 ``attachments``（附件摘要行），答题表外单独画；
 # v99: ``settings`` 新增 ``usage_report`` 条目（用量战报六期的脱敏快照、
 # 挑中的配色文案和成稿，app/panels/usage_report.py，``REPORT_FROM``），网页 ``GET /api/usage/report`` 读它；
@@ -103,7 +103,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # ``from_activity``；服务端 ``GET /api/room`` 按 ``scope=butler|lead|activity`` 拆三路并新增 ``PUT /api/room/read`` 与快照 ``room_reads``/``room_unread``；
 # v82: 旁栏精读笔记与飞书云文档打通，``topic`` / ``project`` 新增可选轻量
 # ``note_meta`` 摘要，发件箱新增单一 ``note_op`` 动作承载 fetch/save/doc_create/doc_bind/doc_sync，经瞬态回执 ``data`` 返回并按 K5 刷新；
-# v81: 工作台通用 App 与聊天插件入驻契约，``plugin:index`` 轻量投影
+# v81: 工作台通用 App 与聊天插件的接入约定，``plugin:index`` 轻量投影
 # ``workbench[]`` 与内存 ``badge``/``dirty_rev``，新增 7 个读 ``plugin_op``（``im_chats``、``im_contacts_search``、``im_chats_search``、
 # ``im_open_dm``、``im_messages``、``im_members``、``workbench_view``）走 ``plugin-read`` 车道且免二次回推，新增 3 个写
 # ``plugin_op``（``im_send``、``im_reply``、``workbench_action``）走 ``plugins`` 车道并带三态出站回执与缺失权限透传，向后兼容 v80 页面；

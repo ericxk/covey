@@ -117,7 +117,7 @@ const PanelBody: React.FC<{ v: HealthView; eng: string; mobile: boolean; onClose
   </>
 );
 
-/** 内联会话体检详情正文（供分屏窗格头「⋯」菜单原地展开，避免双层 Portal 遮挡） */
+/** 内联会话状态详情正文（供分屏窗格头「⋯」菜单原地展开，避免双层 Portal 遮挡） */
 export const SessionPanelBody: React.FC<{ topic: SnapshotTopic; onClose: () => void }> = ({ topic, onClose }) => {
   const now: number = useTick(60_000);
   const v: HealthView | null = healthView(topic, now);

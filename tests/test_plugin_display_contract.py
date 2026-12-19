@@ -62,7 +62,7 @@ class ExtensionMetadataAndProviderSynthesisTest(unittest.TestCase):
         self._register_pkg(
             "demo_internal_base",
             """
-            TITLE = "示例部署底座"
+            TITLE = "示例部署模块"
             SUMMARY = "托管与共享环境基础配置"
             VISIBILITY = "internal"
             HOOKS = {"service_hosting": "demo_internal_base.hosting"}
@@ -83,7 +83,7 @@ class ExtensionMetadataAndProviderSynthesisTest(unittest.TestCase):
         # Runtime loading keeps internal deployment bases active.
         loaded = extensions.load(env_ok, self.root)
         self.assertEqual(len(loaded), 1)
-        self.assertEqual(loaded[0].title, "示例部署底座")
+        self.assertEqual(loaded[0].title, "示例部署模块")
         self.assertEqual(loaded[0].summary, "托管与共享环境基础配置")
         self.assertEqual(loaded[0].visibility, "internal")
 
@@ -137,7 +137,7 @@ class ExtensionMetadataAndProviderSynthesisTest(unittest.TestCase):
         self._register_pkg(
             "demo_base_ext",
             """
-            TITLE = "示例底座"
+            TITLE = "示例公共模块"
             SUMMARY = "不应出现在插件中心"
             VISIBILITY = "internal"
             HOOKS = {"service_hosting": "demo_base_ext.host"}
@@ -202,7 +202,7 @@ class ExtensionMetadataAndProviderSynthesisTest(unittest.TestCase):
         self._register_pkg(
             "demo_about_base",
             """
-            TITLE = "关于页隐藏底座"
+            TITLE = "关于页隐藏模块"
             SUMMARY = "仅 CLI 可见"
             VISIBILITY = "internal"
             """,
@@ -324,8 +324,8 @@ class WebPluginsDisplayContractTest(WebCase):
     def test_extensions_stay_off_the_web_list_and_a_stale_toggle_is_still_refused(self):
         internal_entry = {
             "id": "demo_base",
-            "name": "部署底座",
-            "summary": "纯部署底座",
+            "name": "部署模块",
+            "summary": "只管部署的模块",
             "visibility": "internal",
             "version": "bundled",
             "previous_version": "",
@@ -382,10 +382,10 @@ class WebPluginsDisplayContractTest(WebCase):
             listed = plugin_catalog.unified_catalog(self.paths, include_internal=True, include_core_hooks=True)
             self.assertEqual([it["id"] for it in listed["items"]], ["demo_base", "demo_ext"])
 
-            # Web toggle & restart explicitly reject internal base packages.
-            with self.assertRaisesRegex(ValueError, "系统部署底座不可在网页停用"):
+            # Web toggle & restart explicitly reject internal deploy modules.
+            with self.assertRaisesRegex(ValueError, "系统自带的部署模块不能在网页停用"):
                 self.sync.ops.web_plugins.execute({"action": "toggle", "plugin_id": "demo_base", "enabled": False})
-            with self.assertRaisesRegex(ValueError, "系统部署底座不可在网页重启"):
+            with self.assertRaisesRegex(ValueError, "系统自带的部署模块不能在网页重启"):
                 self.sync.ops.web_plugins.execute({"action": "restart", "plugin_id": "demo_base"})
 
     def test_environment_adapter_stays_off_the_web_list_and_a_stale_toggle_is_refused(self):

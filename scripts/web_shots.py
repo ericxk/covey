@@ -13,7 +13,7 @@ More, asked by name (``--pages pins,pinlist,assist,proxy,tidy,memory,quota,rail,
 stay as they are): 设置's 模型 with 辅助模型 and its latest outcomes (``assist``) and 代答 logged out (``proxy``), the 看板's 整理专项 after a 整理 that
 failed (``tidy``), the one-page 记忆 (``memory``: 待审核 on top, 全局, three projects, a topic's rule; ``demo_memory``), 设置's
 账号与额度 (``quota``: a gateway pool with one account spent on its week, opened; a source that stopped reading; ``demo_quota``)
-and the 看板 with every part of its right rail (``rail``: the same 额度 and a Covey 定时回看; ``demo_rail``), and the 会话体检 opened on the 大厅's head (``session``) and on a project's 对话 (``leadsession``),
+and the 看板 with every part of its right rail (``rail``: the same 额度 and a Covey 定时回看; ``demo_rail``), and the 会话状态 opened on the 大厅's head (``session``) and on a project's 对话 (``leadsession``),
 and 设置's 工作空间 with each machine's 监控图 (``devices``: five made-up machines, one tight, one offline, one idle, one whose CPU only
 began to be measured; ``demo_devices``), and 设置's 用量 on today (``usage``), on the last 30 days (``usage30``), with its calendar open (``usage_cal``) and at its table of
 days (``usage_table``): six weeks of made-up turns over the demo's topics and models, ``demo_usage``.
@@ -60,7 +60,7 @@ REPO = Path(__file__).resolve().parents[1]
 SHOTS_DIR = REPO / "docs" / "media" / "screenshots"
 CHAT = "oc_demo_owner"
 PID = "d3m0a1b2c3d4"
-# The butler on, as in a deployment that never set COVEY_BUTLER=0 (the tests' support package turns it off): its 会话体检 shows.
+# The butler on, as in a deployment that never set COVEY_BUTLER=0 (the tests' support package turns it off): its 会话状态 shows.
 SWITCHES = {"COVEY_PROJECTS": "1", "COVEY_REVISIT": "1", "COVEY_SCHEDULES": "1", "COVEY_MEMORY": "1",
             "COVEY_KNOWLEDGE": "1", "COVEY_PROJECT_MEMORY": "1", "COVEY_BUTLER": "1"}
 TITLES = {"claude": "Claude Code", "codex": "Codex"}  # The Harnesses the demo routes, as the Bridge's apps name them.

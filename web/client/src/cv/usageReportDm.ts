@@ -124,7 +124,7 @@ export async function uploadPngParts(
   };
 }
 
-/** 严格按 v104 契约构造 usage_report_dm 发件请求：不带话题与专项，payload 只留单张 files */
+/** 严格按数据约定 v104 构造 usage_report_dm 发件请求：不带话题与专项，payload 只留单张 files */
 export function buildUsageReportDmRequest(opId: string, file: SayFile): OutboxRequest {
   return {
     op_id: opId,

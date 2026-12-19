@@ -673,7 +673,7 @@ class PushTest(WebCase):
         self.assertFalse([item for item in items if item["type"] == "turn" and ":t1-" in item["key"]])
 
     def test_the_butler_carries_its_session_and_a_topic_does_not(self):
-        # Data contract v47 会话体检 (app/web/web_session.py): only once a turn ran on a session.
+        # Data contract v47 会话状态 (app/web/web_session.py): only once a turn ran on a session.
         self.topic()
         self.butler_topic()
         write_job(self.state, "k-butler-2", topic_id=BUTLER, chat_id=CHAT, job_id=4, status="done", model="opus", message_id="om_b2",

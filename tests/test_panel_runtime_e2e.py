@@ -48,7 +48,7 @@ def build_echo_sample_plugin(
     server_dir.mkdir(parents=True, exist_ok=True)
     tests_dir.mkdir(parents=True, exist_ok=True)
 
-    (plugin_root / "README.md").write_text("# Echo 样板面板\n\n最小零外联沙箱面板联调样板。\n", encoding="utf-8")
+    (plugin_root / "README.md").write_text("# Echo 样板面板\n\n最小的不连外网沙箱面板联调样板。\n", encoding="utf-8")
     (tests_dir / "test_smoke.py").write_text(
         "import unittest\n\nclass SmokeTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
         encoding="utf-8",
@@ -226,7 +226,7 @@ def build_echo_sample_plugin(
     panel_entry = {
         "id": "echo",
         "title": "Echo 样板",
-        "description": "最小沙箱面板样板，验证事件流、只读直调与零外联装配",
+        "description": "最小沙箱面板样板，验证事件流、只读直调与不连外网的装配",
         "icon": "activity",
         "entry": "panels/echo/index.html",
         "assets_dir": "panels/echo",

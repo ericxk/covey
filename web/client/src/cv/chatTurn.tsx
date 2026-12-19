@@ -36,7 +36,7 @@ import './autonomy.css';
 import './panel.css';
 
 /* 回答四块在话题页、管家页、专项负责人页完全一致：
-   1. 头行（头像、谁、时间）+ 承接锚点（回你 / 自己醒来 / 同步进展）；
+   1. 头行（头像、谁、时间）+ 引用行（回你 / 自己醒来 / 同步进展）；
    2. 正文（或运行中过程卡）；
    3. 附带条（开的话题、产物、改动、完成标准收成一排小块）；
    4. 尾行（左：执行过程入口或用时；右：紧凑操作）+ 展开态过程流 + 停住/停止说明。 */
@@ -228,7 +228,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   wakeTrigger?: TurnView | null;
   /** 运行中所属话题快照：把底部等待提示收进同一张轻量过程卡里 */
   liveTopic?: SnapshotTopic;
-  /** 回答上方的承接锚点：回你哪句或同步进展 */
+  /** 回答上方的引用行：回你哪句或同步进展 */
   replyRef?: ReplyRef;
   /** 全部动态中该条已在原所属房间读过：视觉轻度退让且不计入未读 */
   homeRead?: boolean;
@@ -476,7 +476,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
 
   return (
     <div className={`msg${live ? ' is-live' : ''}${homeRead ? ' is-home-read' : ''}`} data-seq={turn.seq} data-orig-seq={(turn as TurnView & { orig_seq?: number }).orig_seq || undefined} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} data-question-context={questionContextAttr || undefined} data-home-read={homeRead ? '1' : undefined} style={ring}>
-      {/* 第 1 块：头行 + 承接锚点 */}
+      {/* 第 1 块：头行 + 引用行 */}
       <div className="who">
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
         <b title={who}>{who}</b>

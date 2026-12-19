@@ -1,4 +1,4 @@
-"""会话体检 on the web page (app/web/web_session.py, data contract v47): the butler's and a lead's session, how often it was
+"""会话状态 on the web page (app/web/web_session.py, data contract v47): the butler's and a lead's session, how often it was
 compacted, why it is new and what the next turn does to it."""
 from __future__ import annotations
 

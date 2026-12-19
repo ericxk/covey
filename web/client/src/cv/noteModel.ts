@@ -72,7 +72,7 @@ export function noteKeyOf(scope: NoteScope, key: string): string {
   return `${scope}:${key}`;
 }
 
-/** 校验当前 Covey 后端是否支持旁栏笔记（按 NOTES_FROM 契约版本与 settings.ops 双重判定） */
+/** 校验当前 Covey 后端是否支持旁栏笔记（按 NOTES_FROM 数据约定版本与 settings.ops 双重判定） */
 export function isNotesSupported(
   contract: number | undefined,
   ops: readonly string[] | null | undefined,

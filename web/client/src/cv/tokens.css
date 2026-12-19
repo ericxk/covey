@@ -343,7 +343,7 @@
     --mcomp-bg: #232428;
     --mcomp-btn-bg: #2C2D32;
 
-    /* 会话体检构成条冷色刻度与图片标注暗画布衬底 */
+    /* 会话状态构成条冷色刻度与图片标注暗画布衬底 */
     --sx-tools: #6CAEFF;
     --sx-chat: #2DD4BF;
     --sx-sys: #94A3B8;
@@ -593,7 +593,7 @@
     --mcomp-bg: #FFFFFF;
     --mcomp-btn-bg: #F1F2F5;
 
-    /* 会话体检与图片标注 */
+    /* 会话状态与图片标注 */
     --sx-tools: #0A5ED2;
     --sx-chat: #0D9488;
     --sx-sys: #64748B;

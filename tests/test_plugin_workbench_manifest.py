@@ -18,7 +18,7 @@ def _base_manifest(**overrides) -> dict:
         "id": "demo-im-app",
         "name": "通用消息应用",
         "version": "1.0.0",
-        "description": "演示通用工作台应用与聊天插件入驻契约",
+        "description": "演示通用工作台应用与聊天插件的接入约定",
         "publisher": "covey-test",
         "homepage": "https://example.com/plugins/demo-im-app",
         "license": "MIT",
