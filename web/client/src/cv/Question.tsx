@@ -22,7 +22,7 @@ import { useComposerFiles } from './ComposerFiles';
 import { QuestionEditor, QuestionMoreMenu } from './QuestionInput';
 import { QuestionDecisionPack } from './QuestionDecisionPack';
 import { QuestionSamples } from './QuestionSamples';
-import { hasQuestionSamples, shouldHideLegacyContext, visibleDecisionPack } from './questionDecision';
+import { hasQuestionSamples, visibleDecisionPack } from './questionDecision';
 import { Sheet } from './m/Sheet';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { usePaneFocused } from './PaneContext';
@@ -882,7 +882,7 @@ export const QuestionPanel: React.FC<{
     ) : null;
     const showLesserRow: boolean = !free(q) || !form.single || c.skip;
     const decisionPack = visibleDecisionPack(q);
-    const hideLegacyCtx: boolean = shouldHideLegacyContext(decisionPack);
+    const hideLegacyCtx: boolean = Boolean(decisionPack?.background);
     return (
       <div key={q.id} className="q-item" data-missing={flag ? '1' : undefined}>
         {q.header && (!multiQ || showAll) ? <div className="mini-note">{q.header}</div> : null}

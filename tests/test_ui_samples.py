@@ -120,7 +120,8 @@ class CarryTest(unittest.TestCase):
         options = carried[0]["options"]
         self.assertEqual([ui_samples.kept(o)["elements"][0]["content"] for o in options], ["样张 0", "样张 1", "样张 2"])
         Path(self.files[0]).unlink()
-        self.assertEqual(ui_samples.carry(carried), carried)  # Kept: the file is not read again.
+        self.assertEqual(ui_samples.carry(carried, trust_kept=True), carried)  # Trusted caller keeps pre-carried sample.
+        self.assertEqual(ui_samples.kept(ui_samples.carry(carried)[0]["options"][0]), {"note": ui_samples.NOT_ABSOLUTE})
 
     def test_at_most_four_and_only_on_a_single_choice(self):
         options = ui_samples.carry([self.question(6)])[0]["options"]

@@ -299,8 +299,8 @@ def words_in(text: str) -> list:
 
 
 def _texts(question) -> list:
-    """What a question says: its header, its text, each option's label, description and sample caption (or the option itself,
-    a string), its context, and any decision-pack text fields (top-level or nested under ``decision_pack``)."""
+    """What a question says: its header, its text, each option's label and description (or the option itself, a string)
+    and its context."""
     if isinstance(question, str):
         return [question]
     if not isinstance(question, Mapping):
@@ -308,18 +308,32 @@ def _texts(question) -> list:
     found = [question.get("header"), question.get("question")]
     options = question.get("options")
     for option in options if isinstance(options, (list, tuple)) else ():
-        if isinstance(option, Mapping):
-            found += [option.get("label"), option.get("description")]
-            sample = option.get("sample")
-            if isinstance(sample, Mapping):
-                found.append(sample.get("caption"))
-        else:
-            found.append(option)
-    found += [question.get("context"), question.get("background"), question.get("evidence"),
-              question.get("cost"), question.get("plan_title")]
+        found += [option.get("label"), option.get("description")] if isinstance(option, Mapping) else [option]
+    found.append(question.get("context"))
+    return [text for text in found if isinstance(text, str) and text.strip()]
+
+
+def _extra_field_texts(question) -> list:
+    """Web-only decision-pack and sample fields scanned solely for one-click delegation refusal (never reclassifying
+    question_kind, decision_pack eligibility, triage routing or question_gate)."""
+    if not isinstance(question, Mapping):
+        return []
+    found = [question.get("background"), question.get("evidence"), question.get("cost"), question.get("plan_title")]
     pack = question.get("decision_pack")
     if isinstance(pack, Mapping):
         found += [pack.get("background"), pack.get("evidence"), pack.get("cost"), pack.get("plan_title")]
+    options = question.get("options")
+    for option in options if isinstance(options, (list, tuple)) else ():
+        if not isinstance(option, Mapping):
+            continue
+        sample = option.get("sample")
+        if isinstance(sample, str) and sample.strip():
+            found.append(sample.replace("\\", "/").rsplit("/", 1)[-1])
+        elif isinstance(sample, Mapping):
+            found += [sample.get("caption"), sample.get("name")]
+            raw_path = sample.get("path")
+            if isinstance(raw_path, str) and raw_path.strip():
+                found.append(raw_path.replace("\\", "/").rsplit("/", 1)[-1])
     return [text for text in found if isinstance(text, str) and text.strip()]
 
 
@@ -396,12 +410,18 @@ def polarity(text) -> str:
 
 def delegate_refusal(questions, extra_questions=()) -> str:
     """Why one-click delegation is refused for ``questions`` ('' when allowed): requires one question with at least two
-    options and zero high-risk items across the whole card."""
+    options and zero high-risk items across the whole card (including decision-pack and sample metadata fields)."""
     items = [q for q in (questions or ()) if isinstance(q, Mapping)]
     extra = [q for q in (extra_questions or ()) if isinstance(q, Mapping)]
-    risks = high_risk_kinds(items, extra)
-    if risks:
-        names = "、".join(BY_KEY[key].short for key in risks)
+    risks = set(high_risk_kinds(items, extra))
+    for q in (*items, *extra):
+        extra_text = "\n".join(_extra_field_texts(q))
+        if extra_text:
+            for key, _ in words_in(extra_text):
+                risks.add(key)
+    ordered_risks = tuple(key for key in ORDER if key in risks)
+    if ordered_risks:
+        names = "、".join(BY_KEY[key].short for key in ordered_risks)
         return f"这道题涉及{names}，不能交由模型代定，请本人选择或回复"
     if any(_has_approval_metadata(q) for q in (*items, *extra)):
         return "这道题涉及敏感确认，不能交由模型代定，请本人选择或回复"

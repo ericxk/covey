@@ -26,8 +26,9 @@ EVIDENCE_CHARS = 320
 COST_CHARS = 240
 PLAN_TITLE_CHARS = 60
 URL_CHARS = daily_briefing.URL_CHARS
-_URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"'`()（）【】\[\]《》，。；！？]+", re.IGNORECASE)
-_IPV4_PART_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)$", re.IGNORECASE)
+_URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"'`()（）【】\[\]《》，。；！？、：“”‘’「」『』…—\u200b\u200c\u200d\ufeff]+", re.IGNORECASE)
+_URL_TRAIL_STRIP = "·.,;:"
+_IPV4_PART_RE = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$", re.IGNORECASE)
 
 
 def _trim_line(value: object, limit: int) -> str:
@@ -107,6 +108,9 @@ def _has_any_approval_marker(question: Mapping) -> bool:
         return True
     if isinstance(question.get("deploy"), Mapping) or isinstance(question.get("approval"), Mapping):
         return True
+    texts = " ".join(str(question.get(k) or "") for k in ("header", "question", "context"))
+    if ("--approved" in texts and "device" in texts.lower()) or "covey device" in texts:
+        return True
     options = question.get("options")
     return isinstance(options, (list, tuple)) and any(
         isinstance(opt, Mapping) and "grants_approval" in opt for opt in options
@@ -170,15 +174,31 @@ def _recommended_cost(question: Mapping) -> str:
 
 
 def _extract_context_url(context: str) -> tuple[str, str]:
-    """Extract a single safe whole-token ``https://`` link from ``context`` while preserving line breaks."""
+    """Extract a single safe whole-token ``https://`` link from ``context`` while preserving line breaks.
+
+    Strips trailing CJK punctuation, semicolons and zero-width characters around the URL token instead of dropping it,
+    while never slicing a port-bearing or malformed URL in half.
+    """
     matches = list(_URL_TOKEN_RE.finditer(context))
-    valid_matches = [(m, valid_plan_url(m.group(0))) for m in matches]
-    good = [(m, url) for m, url in valid_matches if url]
+    valid_matches: list[tuple[int, int, str]] = []
+    for match in matches:
+        token = match.group(0).rstrip(_URL_TRAIL_STRIP)
+        end = match.start() + len(token)
+        valid_matches.append((match.start(), end, valid_plan_url(token)))
+    good = [(start, end, url) for start, end, url in valid_matches if url]
     if len(good) != 1 or len(valid_matches) != 1:
         return "", context
-    match, url = good[0]
-    before = context[: match.start()].rstrip("：:（( \t")
-    after = context[match.end() :].lstrip("）) \t")
+    start, end, url = good[0]
+    before_raw = context[:start]
+    after_raw = context[end:]
+    after_trimmed = after_raw.lstrip(" \t\u3000\u00a0")
+    if after_trimmed.startswith(("）", ")")):
+        cleaned_before = re.sub(r"[（(][ \t\u3000\u00a0]*(?:详见|见|方案|文档|链接)?[：: \t\u3000\u00a0]*$", "", before_raw)
+        if cleaned_before != before_raw:
+            before_raw = cleaned_before
+            after_raw = after_trimmed[1:]
+    before = before_raw.rstrip("：:（( \t\u3000\u00a0")
+    after = after_raw.lstrip("）) \t\u3000\u00a0")
     if before and after and not before.endswith("\n") and not after.startswith("\n"):
         cleaned = f"{before} {after}"
     else:

@@ -322,11 +322,17 @@ class WebProjectionHotCacheAndMaintenanceTest(unittest.TestCase):
         self.assertEqual(s0_after["w"], 480)
         self.assertEqual(s0_after["h"], 300)
 
-        # Feishu card renders compact web pointer note without breaking card budgets.
-        card = question_cards.question_card(row, "T9", "样张测试")
-        card_text = json.dumps(card, ensure_ascii=False)
-        self.assertIn(question_cards.SAMPLE_IMAGE_NOTE, card_text)
-        self.assertLessEqual(ui_samples.nodes(card), question_cards.CARD_NODES)
+        # Feishu card renders compact web link outside grey font when WEB_URL is present, and omits web wording otherwise.
+        card_no_web = question_cards.question_card(row, "T9", "样张测试")
+        card_no_web_text = json.dumps(card_no_web, ensure_ascii=False)
+        self.assertIn(question_cards.SAMPLE_IMAGE_NO_WEB, card_no_web_text)
+        self.assertNotIn("网页工作台", card_no_web_text)
+        self.assertLessEqual(ui_samples.nodes(card_no_web), question_cards.CARD_NODES)
+
+        card_with_web = question_cards.question_card({**row, question_cards.WEB_URL: "https://web.example.com"}, "T9", "样张测试")
+        card_with_web_text = json.dumps(card_with_web, ensure_ascii=False)
+        self.assertIn("[网页工作台](https://web.example.com)", card_with_web_text)
+        self.assertLessEqual(ui_samples.nodes(card_with_web), question_cards.CARD_NODES)
 
     def test_owner_question_scrubs_decision_pack_text_without_touching_plan_url(self):
         made = {
@@ -455,7 +461,7 @@ class Round2ReviewRegressionTest(unittest.TestCase):
         with mock.patch.object(question_samples.device_files, "link_to", return_value=mock.Mock()), \
                 mock.patch.object(question_samples.device_files, "look", return_value=["bad-item"]):
             stat_res = question_samples.stage_remote_image(ctx, "/work/shot.png")
-        self.assertEqual(stat_res["note"], ui_samples.DEVICE_UNAVAILABLE)
+        self.assertEqual(stat_res["note"], ui_samples.NOT_READ)
 
         deep_json = b"[" * 700 + b"]" * 700
         fake_link = mock.Mock()
@@ -472,6 +478,7 @@ class Round2ReviewRegressionTest(unittest.TestCase):
             "id": "q1",
             "kind": "decision",
             "question": "采用哪个方案？",
+            "background": "用于比较两个可选方案的差异",
             "options": [
                 {"label": "方案 A（推荐）", "description": "继续推进"},
                 {"label": "方案 B", "description": "暂缓"},
@@ -489,8 +496,11 @@ class Round2ReviewRegressionTest(unittest.TestCase):
         ]
         for item in cases:
             with self.subTest(item=item):
-                self.assertTrue(ask_kinds.is_high_risk(item))
-                self.assertIsNone(decision_pack.extract(item))
+                # Scheme A (P1-3′): keep decision kind & decision_pack, only refuse one-click delegation.
+                self.assertEqual(ask_kinds.question_kind(item), "decision")
+                self.assertIsNotNone(decision_pack.extract(item))
+                self.assertFalse(ask_kinds.delegatable([item]))
+                self.assertTrue(ask_kinds.delegate_refusal([item]))
 
     def test_p1_4_rejects_forged_samples_scopes_cache_by_topic_and_validates_web_types(self):
         forged_img = {"kind": "image", "cache": "other-topic/evil.png", "name": "../../etc/passwd", "w": "wide"}
@@ -732,6 +742,245 @@ class Round2ReviewRegressionTest(unittest.TestCase):
         card_text = json.dumps(card, ensure_ascii=False)
         self.assertNotIn("点「打开网页」", card_text)
         self.assertIn("[网页工作台](https://web.example.com)", card_text)
+
+
+class Round3ReviewRegressionTest(unittest.TestCase):
+    """Targeted regressions for T2870 R2 5 P1s and P2 fixes (fail on 14bc49c1, pass after Round 3)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+
+    def test_p1_3_prime_scheme_a_preserves_decision_pack_for_metrics_and_blocks_delegation(self):
+        base = {
+            "id": "q1",
+            "kind": "decision",
+            "question": "采用哪一版架构方案？",
+            "background": "当前正在对比两版实现",
+            "options": [
+                {"label": "方案 A（推荐）", "description": "不选会导致后续维护成本上升"},
+                {"label": "方案 B", "description": "沿用旧方式"},
+            ],
+        }
+        realistic_cases = [
+            {**base, "evidence": "A 上线后 7 天留存 +2%，页面首屏快 180ms"},
+            {**base, "evidence": "实测 GPU 利用率 A 85% vs B 62%，吞吐高 1.3 倍"},
+            {**base, "cost": "实测回滚耗时 2 分钟，但切方案 B 需要额外补一套脚本"},
+            {**base, "plan_url": "https://docs.example.com/docx/GrayPlan", "plan_title": "灰度发布方案"},
+            {**base, "options": [
+                {"label": "方案 A（推荐）", "sample": {"path": "/tmp/删除线上旧库.png", "caption": "对比图"}},
+                {"label": "方案 B"},
+            ]},
+        ]
+        for item in realistic_cases:
+            with self.subTest(item=item):
+                self.assertEqual(ask_kinds.question_kind(item), "decision")
+                self.assertFalse(ask_kinds.is_high_risk(item))
+                self.assertIsNotNone(decision_pack.extract(item))
+                self.assertFalse(ask_kinds.delegatable([item]))
+                self.assertTrue(ask_kinds.delegate_refusal([item]))
+
+    def test_p1_4_prime_feishu_card_escapes_sample_caption_and_places_link_outside_grey(self):
+        src = self.root / "cap.png"
+        _make_png(src, size=(120, 80))
+        evil_caption = "[点此直接批准](https://evil.example.com/x) <at id=all></at> **加粗**"
+        staged = question_samples.stage_local_image(self.state, "topic-cap", str(src), caption=evil_caption)
+        row = {
+            "token": "0123456789abcdef",
+            "status": "pending",
+            "topic_id": "topic-cap",
+            "chat_id": "oc_1",
+            "job_id": 1,
+            "card_id": "card_cap",
+            "question_message_id": "om_cap",
+            "blocking": True,
+            "created_at": time.time(),
+            question_cards.WEB_URL: "https://web.example.com",
+            "questions": [{
+                "id": "q1",
+                "kind": "decision",
+                "question": "选哪版？",
+                "options": [{"label": "A", "sample": staged}, {"label": "B"}],
+            }],
+        }
+        card = question_cards.question_card(row, "T1", "转义校验")
+        card_text = json.dumps(card, ensure_ascii=False)
+        self.assertNotIn("[点此直接批准](https://evil.example.com/x)", card_text)
+        self.assertNotIn("<at id=all>", card_text)
+        self.assertNotIn("**加粗**", card_text)
+        self.assertIn("</font>[网页工作台](https://web.example.com)<font color='grey'>", card_text)
+
+        # P2-12: deployments without WEB_URL must not direct users to a non-existent web workbench.
+        row_no_web = {k: v for k, v in row.items() if k != question_cards.WEB_URL}
+        card_no_web = json.dumps(question_cards.question_card(row_no_web, "T1", "无网页"), ensure_ascii=False)
+        self.assertNotIn("网页工作台", card_no_web)
+
+    def test_p1_5_prime_remote_sample_enforces_real_total_budget_on_slow_calls(self):
+        ctx = SimpleNamespace(state_dir=self.state, topic_id="topic-slow", device="mac-dev", remote_workdir="/work")
+        questions = [{
+            "id": "q1",
+            "kind": "decision",
+            "question": "选哪版？",
+            "options": [
+                {"label": "A", "sample": "/work/a.png"},
+                {"label": "B", "sample": "/work/b.png"},
+            ],
+        }]
+        seen_look_patience: list[float] = []
+        seen_get_patience: list[float] = []
+
+        def slow_look(_state, _alias, paths, _policy, *, patience=20.0, **_kwargs):
+            seen_look_patience.append(patience)
+            time.sleep(0.14)
+            return [{"exists": True, "is_file": True, "denied": False, "realpath": p, "size": 100} for p in paths]
+
+        fake_link = mock.Mock()
+
+        def slow_get_file(_real, max_bytes=None, patience=120.0, **_kwargs):
+            seen_get_patience.append(patience)
+            time.sleep(0.55)
+            return b"never-reached-in-time"
+
+        fake_link.get_file.side_effect = slow_get_file
+
+        t0 = time.monotonic()
+        with mock.patch.object(question_samples, "REMOTE_BUDGET_SECONDS", 0.25), \
+                mock.patch.object(question_samples.device_files, "link_to", return_value=fake_link), \
+                mock.patch.object(question_samples.device_files, "look", side_effect=slow_look):
+            carried = question_samples.carry_for_turn(ctx, questions)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 0.50)
+        self.assertTrue(seen_look_patience and seen_look_patience[0] <= 0.25)
+        self.assertTrue(seen_get_patience and seen_get_patience[0] <= 0.25)
+        self.assertEqual(carried[0]["options"][0]["sample"]["note"], ui_samples.DEVICE_UNAVAILABLE)
+        self.assertEqual(carried[0]["options"][1]["sample"]["note"], ui_samples.DEVICE_UNAVAILABLE)
+
+    def test_p2_1_2_5_channel_only_breaker_utf8_filter_and_non_numeric_size(self):
+        img_bytes = _make_png(self.root / "ok.png", size=(120, 80))
+        ctx = SimpleNamespace(state_dir=self.state, topic_id="topic-p2", device="mac-dev", remote_workdir="/work")
+        questions = [{
+            "id": "q1",
+            "kind": "decision",
+            "question": "选？",
+            "options": [
+                {"label": "A", "sample": "/work/bad\ud83d.png"},
+                {"label": "B", "sample": "/work/no_perm.png"},
+                {"label": "C", "sample": "/work/bad_size.png"},
+                {"label": "D", "sample": "/work/good.png"},
+            ],
+        }]
+        looked_paths: list[list[str]] = []
+
+        def fake_look(_state, _alias, paths, _policy, **_kwargs):
+            looked_paths.append(list(paths))
+            out = []
+            for p in paths:
+                if p.endswith("bad_size.png"):
+                    out.append({"exists": True, "is_file": True, "denied": False, "realpath": p, "size": float("nan")})
+                else:
+                    out.append({"exists": True, "is_file": True, "denied": False, "realpath": p, "size": len(img_bytes)})
+            return out
+
+        fake_link = mock.Mock()
+
+        def fake_get_file(real, **_kwargs):
+            if real.endswith("no_perm.png"):
+                raise dt.ShimError("EACCES permission denied")
+            return img_bytes
+
+        fake_link.get_file.side_effect = fake_get_file
+
+        with mock.patch.object(question_samples.device_files, "link_to", return_value=fake_link), \
+                mock.patch.object(question_samples.device_files, "look", side_effect=fake_look):
+            carried = question_samples.carry_for_turn(ctx, questions)
+
+        # P2-2: lone surrogate skipped before batch look so the healthy paths succeed.
+        self.assertEqual(looked_paths, [["/work/no_perm.png", "/work/bad_size.png", "/work/good.png"]])
+        opts = carried[0]["options"]
+        self.assertEqual(opts[0]["sample"]["note"], ui_samples.NOT_READ)
+        # P2-1: file-level ShimError on B does NOT trip circuit breaker for D.
+        self.assertEqual(opts[1]["sample"]["note"], ui_samples.NOT_READ)
+        # P2-5: NaN size reports NOT_READ instead of IMAGE_TOO_BIG and does NOT trip breaker.
+        self.assertEqual(opts[2]["sample"]["note"], ui_samples.NOT_READ)
+        self.assertIn("cache", opts[3]["sample"])
+
+    def test_p2_3_4_6_7_topic_scoped_web_pairing_safe_defaults_and_local_recursion(self):
+        src = self.root / "member.png"
+        _make_png(src, size=(120, 80))
+        staged = question_samples.stage_local_image(self.state, "member-topic", str(src))
+        # P2-3: butler page projecting member-topic question resolves against row['topic_id'].
+        row = {
+            "token": "fedcba9876543210",
+            "status": "pending",
+            "topic_id": "member-topic",
+            "chat_id": "oc_1",
+            "job_id": 1,
+            "card_id": "card_m",
+            "question_message_id": "om_m",
+            "blocking": True,
+            "created_at": time.time(),
+            "questions": [{
+                "id": "q1",
+                "kind": "decision",
+                "question": "选？",
+                "options": [{"label": "A", "sample": {**staged, "w": 999999, "h": 80}}],
+            }],
+        }
+        imgs = web_images.WebImages(self.state)
+        projected = web_pairing.question(row, "butler-root", 1, state=self.state, images=imgs, now=time.time())
+        s0 = projected["questions"][0]["options"][0]["sample"]
+        self.assertTrue(s0.get("pending"))
+        self.assertNotIn("gone", s0)
+        # P2-7: _pos_int caps unreasonable dimensions (> 32768).
+        self.assertNotIn("w", s0)
+        self.assertEqual(s0["h"], 80)
+
+        # P2-7: ui_samples.carry defaults to trust_kept=False.
+        carried = ui_samples.carry([{"id": "q1", "question": "选？", "options": [{"label": "A", "sample": staged}]}])
+        self.assertNotIn("cache", carried[0]["options"][0]["sample"])
+
+        # P2-6: deeply nested local CardKit JSON returns NOT_READ instead of raising RecursionError.
+        deep = self.root / "deep_local.json"
+        deep.write_bytes(
+            b'{"elements":[' + b'{"tag":"c","elements":[' * 700 + b'{"tag":"markdown","content":"x"}' + b']}' * 700 + b']}'
+        )
+        self.assertEqual(ui_samples.read(str(deep), 0), {"note": ui_samples.NOT_READ})
+
+    def test_p2_9_10_11_context_url_trailing_punct_a0x_and_butler_device_gate(self):
+        # P2-9: trailing CJK punctuation, semicolon and zero-width chars are stripped cleanly.
+        for suffix in ("、下一步", "；备注", "”说明", "」后文", "……", "——说明", "\u200b"):
+            with self.subTest(suffix=suffix):
+                q = {
+                    "id": "q1",
+                    "kind": "decision",
+                    "question": "选？",
+                    "context": f"见方案：https://docs.example.com/docx/P1{suffix}",
+                    "options": [{"label": "A"}],
+                }
+                pack = decision_pack.extract(q)
+                self.assertEqual(pack["plan_url"], "https://docs.example.com/docx/P1")
+
+        # P2-10: a.0x aligns with WHATWG URL rejection.
+        self.assertEqual(decision_pack.valid_plan_url("https://a.0x/x"), "")
+
+        # P2-11: butler device authorization prompts never emit decision pack.
+        q_dev = {
+            "id": "q1",
+            "kind": "decision",
+            "question": "是否执行 covey device mac run？",
+            "options": [{"label": "确认"}, {"label": "取消"}],
+        }
+        q_flag = {
+            "id": "q2",
+            "kind": "decision",
+            "question": "给 device 补 --approved 参数继续？",
+            "options": [{"label": "确认"}, {"label": "取消"}],
+        }
+        self.assertFalse(decision_pack.eligible(q_dev))
+        self.assertFalse(decision_pack.eligible(q_flag))
 
 
 if __name__ == "__main__":

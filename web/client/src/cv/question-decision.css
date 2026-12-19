@@ -44,8 +44,8 @@
 
   .cv .q-dpack-v {
     margin: 0;
-    font-size: var(--fs-xs);
-    line-height: 1.48;
+    font-size: 13px;
+    line-height: 1.5;
     color: var(--ui-ink);
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -63,11 +63,6 @@
   .cv .q-dpack-foot.has-sep {
     padding-top: 6px;
     border-top: 1px solid var(--ui-line);
-  }
-
-  .cv .q-dpack-foot.is-mobile-only,
-  .cv .q-dpack-more.is-mobile-only {
-    display: none;
   }
 
   .cv .q-dpack-more {
@@ -225,6 +220,7 @@
     position: relative;
     width: 100%;
     aspect-ratio: 16 / 10;
+    min-height: 120px;
     background: var(--ui-inset);
     border-bottom: 1px solid var(--ui-line);
     display: flex;
@@ -246,7 +242,6 @@
   }
 
   .cv .q-smp-stage.is-err {
-    aspect-ratio: auto;
     min-height: 120px;
     overflow: visible;
   }
@@ -386,8 +381,9 @@
   .cv .q-smp-meta {
     display: flex;
     align-items: flex-start;
-    flex-wrap: wrap;
-    gap: 4px 6px;
+    flex-wrap: nowrap;
+    gap: 6px;
+    min-height: 34px;
     min-width: 0;
   }
 
@@ -419,7 +415,20 @@
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    flex: 1 1 calc(100% - 28px);
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .cv .q-smp-meta .tag {
+    flex: none;
+  }
+
+  .cv .q-smp-foot-act {
+    margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
     min-width: 0;
   }
 
@@ -450,7 +459,6 @@
   }
 
   .cv .q-smp-pick {
-    margin-top: auto;
     width: 100%;
     min-height: 32px;
     padding: 0 10px;
@@ -599,14 +607,6 @@
       overflow: hidden;
     }
 
-    .cv .q-dpack-foot.is-mobile-only {
-      display: flex;
-    }
-
-    .cv .q-dpack-more.is-mobile-only {
-      display: inline-flex;
-    }
-
     .cv .q-dpack-link {
       min-height: var(--hit);
     }
@@ -625,6 +625,10 @@
 
     .cv .q-smp-grid[data-cols="1"] {
       grid-template-columns: minmax(0, 1fr);
+    }
+
+    .cv .q-smp-stage {
+      min-height: 112px;
     }
 
     .cv .q-smp-stage.is-pending,

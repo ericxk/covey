@@ -1348,7 +1348,7 @@ const SAMPLE_IMAGE_ID_RE = /^[0-9a-f]{16,64}$/iu;
 const PLAN_HOST_LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
 const PLAN_URL_RE = new RegExp(`^https://${PLAN_HOST_LABEL}(?:\\.${PLAN_HOST_LABEL})+(?:[/?#][A-Za-z0-9._~:/?#&=+%,-]*)?$`, 'u');
 const BAD_ESCAPE_RE = /%(?![0-9A-Fa-f]{2})/u;
-const IPV4_PART_RE = /^(?:0x[0-9a-f]+|[0-9]+)$/iu;
+const IPV4_PART_RE = /^(?:0x[0-9a-f]*|[0-9]+)$/iu;
 
 function clipText(v: unknown, n: number): string {
   const s: string = str(v).trim();

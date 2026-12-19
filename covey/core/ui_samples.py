@@ -302,12 +302,12 @@ def read(path, index: int) -> dict:
         if file.stat().st_size > FILE_BYTES:
             return {"note": f"{TOO_BIG}（文件 {file.stat().st_size // 1000} KB，最多 {FILE_BYTES // 1000} KB）"}
         data = json.loads(file.read_text(encoding="utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError):
+        return sample(data, index)
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
         return {"note": NOT_READ}
-    return sample(data, index)
 
 
-def carry(questions, *, device=False, stage_image=None, read_remote_card=None, trust_kept=True) -> list:
+def carry(questions, *, device=False, stage_image=None, read_remote_card=None, trust_kept=False) -> list:
     """``questions`` with each option's ``sample`` path replaced by what the card or web page draws of it: the first MOST
     options with one, on a single-choice question only (the owner picks one of them); the others' taken off.
     Image samples use ``stage_image(path, caption)`` when provided; CardKit JSON samples on a remote ``device`` use

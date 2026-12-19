@@ -279,14 +279,14 @@ class Policy:
     denied: Callable
 
 
-def look(state_dir, alias, paths, policy, *, base, root=None, link=None):
+def look(state_dir, alias, paths, policy, *, base, root=None, link=None, patience=STAT_SECONDS):
     """One ``stat`` of ``paths`` on ``alias`` (relative ones against ``base``, ``root`` the directory they may not leave):
     the answers, one per path, in order."""
     fields = {"paths": list(paths), "base": base, "deny_names": list(policy.names), "deny_dirs": list(policy.dirs)}
     if root:
         fields["root"] = root
     link = link or link_to(state_dir, alias)
-    return link.call("stat", patience=STAT_SECONDS, **fields).get("results") or []
+    return link.call("stat", patience=patience, **fields).get("results") or []
 
 
 def _copy_to(state_dir, key, alias, real, max_bytes):

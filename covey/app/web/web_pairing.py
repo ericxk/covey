@@ -463,8 +463,11 @@ def _question_source_topic(row, topic, records=()) -> str:
     return ""
 
 
+_MAX_IMAGE_DIM = 32768
+
+
 def _pos_int(value) -> int:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+    return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value <= _MAX_IMAGE_DIM else 0
 
 
 def _web_option_sample(option, state, images, topic: str, asked_at: float, now: float) -> dict | None:
@@ -516,6 +519,7 @@ def question(row, topic, count, project="", number=0, records=(), rows=(), *, st
     if status == "pending" and not triage.held(row) and not board_read.asks(row):
         return None  # Its card not sent yet, or its result to go first: no 等我 on any card, so not open on the page either (T978).
     asked_at = moment(row.get("created_at"))
+    sample_topic = str(row.get("topic_id") or "").strip() or topic
     shown = []
     for index, each in enumerate(q for q in row.get("questions") or () if isinstance(q, dict)):
         kind = ask_kinds.question_kind(each)
@@ -525,7 +529,7 @@ def question(row, topic, count, project="", number=0, records=(), rows=(), *, st
             if not isinstance(o, dict):
                 continue
             item = {"label": str(o.get("label") or ""), "description": str(o.get("description") or "")}
-            sample = _web_option_sample(o, state, images, topic, asked_at, now)
+            sample = _web_option_sample(o, state, images, sample_topic, asked_at, now)
             if sample is not None:
                 item["sample"] = sample
             options.append(item)

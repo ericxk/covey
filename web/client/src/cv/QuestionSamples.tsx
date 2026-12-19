@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, EyeOff, Image as ImageIcon, ImageOff, Loader2, RotateCw, ZoomIn } from 'lucide-react';
 import type { QuestionItem, QuestionOption } from '@shared/api.interface';
 import { notLoaded, type Got } from './imageGot';
@@ -6,6 +6,7 @@ import { Lightbox, useImage, useNear } from './TurnImages';
 import { collectSampleGallery, type QuestionSampleEntry } from './questionDecision';
 
 const TEXT_ONLY_PREF_KEY = 'covey.qSamplesTextOnly';
+const TEXT_ONLY_EVENT = 'covey:qSamplesTextOnly';
 
 function readTextOnlyPref(): boolean {
   try {
@@ -19,6 +20,7 @@ function writeTextOnlyPref(on: boolean): void {
   try {
     if (typeof window !== 'undefined') {
       window.sessionStorage.setItem(TEXT_ONLY_PREF_KEY, on ? '1' : '0');
+      window.dispatchEvent(new Event(TEXT_ONLY_EVENT));
     }
   } catch {
     // 无痕模式或存储受限时静默忽略
@@ -102,7 +104,7 @@ const SampleImagePreview: React.FC<{
 /** 网页问题卡原生多图样张对比区：
  *  - 桌面 2–3 列、手机 2 列并排展示；点图打开受鉴权全屏灯箱支持缩放与左右切换
  *  - 卡片底栏按钮与下方选项选中态同步，无需跳回飞书即可比选拍板
- *  - 右上角提供前端降级开关「仅看文字 / 展开样张」（会话内持久记忆），异常或网络受限时可一键退回紧凑链接列表 */
+ *  - 右上角提供前端降级开关「仅看文字 / 展开样张」（会话内持久记忆并跨卡片同步），异常或网络受限时可一键退回紧凑链接列表 */
 export const QuestionSamples: React.FC<{
   question: QuestionItem;
   pickedLabels: readonly string[];
@@ -112,14 +114,20 @@ export const QuestionSamples: React.FC<{
   const [inlineOff, setInlineOff] = useState<boolean>(() => readTextOnlyPref());
   const [lightboxAt, setLightboxAt] = useState<number | null>(null);
   const gallery = useMemo(() => collectSampleGallery(question), [question]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onSync = (): void => setInlineOff(readTextOnlyPref());
+    window.addEventListener(TEXT_ONLY_EVENT, onSync);
+    return () => window.removeEventListener(TEXT_ONLY_EVENT, onSync);
+  }, []);
+
   if (!gallery.entries.length) return null;
 
   const toggleInlineOff = (): void => {
-    setInlineOff((prev: boolean) => {
-      const next: boolean = !prev;
-      writeTextOnlyPref(next);
-      return next;
-    });
+    const next: boolean = !inlineOff;
+    writeTextOnlyPref(next);
+    setInlineOff(next);
   };
 
   const hasImages: boolean = gallery.lightboxImages.length > 0;
@@ -152,15 +160,15 @@ export const QuestionSamples: React.FC<{
         <ul className="q-smp-fallback" data-testid="question-samples-fallback">
           {gallery.entries.map((entry: QuestionSampleEntry) => {
             const selected: boolean = pickedLabels.includes(entry.option.label);
-            const fallbackNote: string = entry.sample.note
-              || (entry.sample.kind === 'note' ? '无法在网页预览，请在飞书查看' : '当前无法预览');
+            const fallbackNote: string = entry.sample.note || '当前无法预览';
+            const subText: string = entry.sample.caption || entry.sample.name || '';
             return (
               <li key={entry.option.label} className="q-smp-fb-row" data-selected={selected ? '1' : undefined}>
                 <span className="q-smp-num">{entry.optionIndex + 1}</span>
                 <span className="q-smp-fb-tx">
-                  <span className="q-smp-fb-title">{entry.cleanLabel}</span>
-                  {entry.sample.caption || entry.sample.name ? (
-                    <span className="q-smp-fb-sub">{entry.sample.caption || entry.sample.name}</span>
+                  <span className="q-smp-fb-title" title={entry.cleanLabel}>{entry.cleanLabel}</span>
+                  {subText ? (
+                    <span className="q-smp-fb-sub" title={subText}>{subText}</span>
                   ) : null}
                 </span>
                 {entry.galleryIndex >= 0 ? (
@@ -168,7 +176,7 @@ export const QuestionSamples: React.FC<{
                     type="button"
                     className="q-smp-fb-btn"
                     data-testid={`question-sample-fb-open-${entry.optionIndex}`}
-                    aria-label={`查看 ${entry.cleanLabel} 原图`}
+                    aria-label={`查看原图：${entry.cleanLabel}`}
                     onClick={() => setLightboxAt(entry.galleryIndex)}
                   >
                     <span>查看原图</span>
@@ -213,7 +221,7 @@ export const QuestionSamples: React.FC<{
                 ) : (
                   <div className="q-smp-stage is-empty">
                     <ImageOff aria-hidden="true" />
-                    <span>{sample.note || '无法在网页预览，请在飞书查看'}</span>
+                    <span>{sample.note || '当前样张暂不支持在网页预览'}</span>
                   </div>
                 )}
                 <div className="q-smp-foot">
@@ -221,26 +229,28 @@ export const QuestionSamples: React.FC<{
                     <span className="q-smp-num">{entry.optionIndex + 1}</span>
                     <span className="q-smp-title" title={entry.cleanLabel}>{entry.cleanLabel}</span>
                     {entry.recommended ? <span className="tag rec">推荐</span> : null}
-                    {sample.kind === 'image' && sample.source === 'device' ? (
-                      <span className="q-smp-src-chip">设备同步</span>
-                    ) : null}
                   </div>
                   {sample.caption ? (
                     <p className="q-smp-cap" title={sample.caption}>{sample.caption}</p>
                   ) : null}
-                  <button
-                    type="button"
-                    className="q-smp-pick"
-                    data-selected={selected ? '1' : undefined}
-                    data-testid={`question-sample-pick-${entry.optionIndex}`}
-                    aria-label={selected ? `取消选择 ${entry.cleanLabel}` : `选择 ${entry.cleanLabel}`}
-                    aria-pressed={selected}
-                    disabled={disabled}
-                    onClick={() => onPickOption(entry.option)}
-                  >
-                    {selected ? <Check className="q-smp-pick-ic" aria-hidden="true" /> : null}
-                    <span>{selected ? '已选这版' : '选这版'}</span>
-                  </button>
+                  <div className="q-smp-foot-act">
+                    {sample.kind === 'image' && sample.source === 'device' ? (
+                      <span className="q-smp-src-chip">设备同步</span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="q-smp-pick"
+                      data-selected={selected ? '1' : undefined}
+                      data-testid={`question-sample-pick-${entry.optionIndex}`}
+                      aria-label={`选这版：${entry.cleanLabel}`}
+                      aria-pressed={selected}
+                      disabled={disabled}
+                      onClick={() => onPickOption(entry.option)}
+                    >
+                      {selected ? <Check className="q-smp-pick-ic" aria-hidden="true" /> : null}
+                      <span>选这版</span>
+                    </button>
+                  </div>
                 </div>
               </article>
             );

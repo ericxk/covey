@@ -1066,7 +1066,9 @@ def question_fit(record, topic="", title="", *, rowed=False, outer=None, elsewhe
 # 样张 (core/ui_samples.py, docs/ui.md 12): what the open form's question card draws above its first question.
 SAMPLES_HEAD = "以下 {n} 版样张仅为静态预览（内部按钮不可点击），请在下方选择对应选项。"
 SAMPLES_IMAGE_HEAD = "以下 {n} 版图片样张可在网页工作台放大对比，请在下方选择对应选项。"
+SAMPLES_IMAGE_HEAD_NO_WEB = "以下 {n} 版为图片样张，请在下方选择对应选项。"
 SAMPLE_IMAGE_NOTE = "图片样张可在网页工作台查看放大对比"
+SAMPLE_IMAGE_NO_WEB = "图片样张暂不支持在飞书卡片内展示，请参考下方选项说明选择"
 SAMPLE_LEFT_OUT = "该样张超出卡片容量，未展示"
 SAMPLE_IN_TOPIC = "该样张超出当前卡片容量，请前往话题内问题卡查看"  # Left out of the top-level copy, drawn on the card in the topic.
 SAMPLES_LEFT_OUT = "以下 {n} 版样张超出卡片容量，未展示"
@@ -1080,25 +1082,30 @@ def sample_blocks(record, left_out=(), elsewhere=()):
     """Each sample of ``record``'s questions (core/ui_samples.py ``kept``) as the card draws it: (elements, colours), its
     option's label in bold, the option's description in grey under it and then the sample, or why it is not drawn (a note
     ``carry`` kept, or SAMPLE_LEFT_OUT for the ``left_out`` ones, by their order: SAMPLE_IN_TOPIC for one of them another
-    card of the question draws, ``elsewhere``). Image samples emit a compact pointer note to the web workbench."""
+    card of the question draws, ``elsewhere``). Image samples emit a compact pointer note (linking outside grey font when
+    ``WEB_URL`` is configured, and omitting web wording otherwise) with ``caption`` escaped via ``literal``."""
     blocks = []
     web_url = str(record.get(WEB_URL) or "").strip()
-    pointer = f"图片样张可在[网页工作台]({web_url})查看放大对比" if web_url else SAMPLE_IMAGE_NOTE
     for index, (head, kept) in enumerate(_sample_heads(record)):
         if kept.get("kind") == "image":
             shown = []
-            if kept.get("note"):
-                why = str(kept["note"])
-            elif kept.get("caption"):
-                why = f"{kept['caption']} · {pointer}"
-            else:
-                why = pointer
             colors = {}
-        else:
-            shown = [] if index in left_out else kept.get("elements") or []
-            why = ((SAMPLE_IN_TOPIC if index in elsewhere else SAMPLE_LEFT_OUT) if index in left_out
-                   else kept.get("note", ""))
-            colors = (kept.get("colors") or {}) if shown else {}
+            if kept.get("note"):
+                tail = [note(literal(str(kept["note"])))]
+            else:
+                cap = literal(str(kept["caption"])) if kept.get("caption") else ""
+                if web_url:
+                    lead = f"{cap} · 图片样张可在" if cap else "图片样张可在"
+                    tail = [md(grey(lead) + f"[网页工作台]({web_url})" + grey("查看放大对比"), size="notation")]
+                else:
+                    text = f"{cap} · {SAMPLE_IMAGE_NO_WEB}" if cap else SAMPLE_IMAGE_NO_WEB
+                    tail = [note(text)]
+            blocks.append(([md(head), *tail], colors))
+            continue
+        shown = [] if index in left_out else kept.get("elements") or []
+        why = ((SAMPLE_IN_TOPIC if index in elsewhere else SAMPLE_LEFT_OUT) if index in left_out
+               else kept.get("note", ""))
+        colors = (kept.get("colors") or {}) if shown else {}
         blocks.append(([md(head), *shown, *([note(why)] if why else [])], colors))
     return blocks
 
@@ -1140,7 +1147,8 @@ def _steps(record, form, elsewhere=()):
         carried = _options_with_samples(record)
         drawable = [index for index, option in enumerate(carried) if ui_samples.kept(option).get("elements")]
         image_only = bool(carried) and not drawable and all(ui_samples.kept(option).get("kind") == "image" for option in carried)
-        head_tmpl = SAMPLES_IMAGE_HEAD if image_only else SAMPLES_HEAD
+        has_web = bool(str(record.get(WEB_URL) or "").strip())
+        head_tmpl = (SAMPLES_IMAGE_HEAD if has_web else SAMPLES_IMAGE_HEAD_NO_WEB) if image_only else SAMPLES_HEAD
         for gone in range(len(drawable) + 1):
             left_out = tuple(drawable[len(drawable) - gone:])
             blocks = sample_blocks(record, left_out, elsewhere)

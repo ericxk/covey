@@ -1,19 +1,41 @@
-import React, { useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { QuestionDecisionPack as DecisionPackData, QuestionItem } from '@shared/api.interface';
-import { expandedBackgroundForPack, extraContextForPack, packHasMobileOverflow } from './questionDecision';
+import { expandedBackgroundForPack, extraContextForPack } from './questionDecision';
 
 /** 仅在高价值决策卡（decision / owner_asked）选项上方展示的紧凑决策包摘要：
- *  按「背景 / 实测依据 / 不选代价 / 方案文档」展示已有字段，保留多行背景换行，手机端默认两行收紧并可展开全文。 */
+ *  按「背景 / 实测依据 / 不选代价 / 方案文档」展示已有字段，保留多行背景换行，
+ *  通过真实 DOM 溢出测量（useLayoutEffect + ResizeObserver）按需显示「展开全文 / 收起」。 */
 export const QuestionDecisionPack: React.FC<{
   question: QuestionItem;
   pack: DecisionPackData | null;
 }> = ({ question, pack }) => {
   const [expanded, setExpanded] = useState<boolean>(false);
+  const [clampedOverflow, setClampedOverflow] = useState<boolean>(false);
+  const listRef = useRef<HTMLDListElement | null>(null);
+
+  const bg: string = pack?.background ?? '';
+  const ev: string = pack?.evidence ?? '';
+  const cost: string = pack?.cost ?? '';
+
+  useLayoutEffect(() => {
+    const el: HTMLDListElement | null = listRef.current;
+    if (!el || expanded) return undefined;
+    const measure = (): void => {
+      const nodes = el.querySelectorAll<HTMLElement>('.q-dpack-v');
+      const overflow: boolean = Array.from(nodes).some((node: HTMLElement) => node.scrollHeight > node.clientHeight + 1);
+      setClampedOverflow(overflow);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [bg, ev, cost, expanded]);
+
   if (!pack) return null;
   const fullContext: string = extraContextForPack(question, pack);
-  const mobileOverflow: boolean = packHasMobileOverflow(pack);
-  const showExpandBtn: boolean = Boolean(fullContext) || mobileOverflow;
+  const showExpandBtn: boolean = Boolean(fullContext) || clampedOverflow || expanded;
   const hasSummaryRows: boolean = Boolean(pack.background || pack.evidence || pack.cost);
   const showFoot: boolean = Boolean(pack.plan_url) || showExpandBtn;
   const backgroundText: string = expanded && fullContext
@@ -28,7 +50,7 @@ export const QuestionDecisionPack: React.FC<{
       aria-label="决策摘要"
     >
       {hasSummaryRows ? (
-        <dl className="q-dpack-list">
+        <dl ref={listRef} className="q-dpack-list">
           {pack.background ? (
             <div className="q-dpack-row">
               <dt className="q-dpack-k">背景</dt>
@@ -50,9 +72,7 @@ export const QuestionDecisionPack: React.FC<{
         </dl>
       ) : null}
       {showFoot ? (
-        <div
-          className={`q-dpack-foot${hasSummaryRows ? ' has-sep' : ''}${!pack.plan_url && !fullContext ? ' is-mobile-only' : ''}`}
-        >
+        <div className={hasSummaryRows ? 'q-dpack-foot has-sep' : 'q-dpack-foot'}>
           {pack.plan_url ? (
             <a
               href={pack.plan_url}
@@ -69,7 +89,7 @@ export const QuestionDecisionPack: React.FC<{
           {showExpandBtn ? (
             <button
               type="button"
-              className={`q-dpack-more${!fullContext ? ' is-mobile-only' : ''}`}
+              className="q-dpack-more"
               aria-expanded={expanded}
               data-testid="question-dpack-expand"
               onClick={() => setExpanded((v: boolean) => !v)}

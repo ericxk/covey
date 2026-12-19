@@ -41,6 +41,7 @@ test('前后端方案链接校验：与后端 daily_briefing.PLAN_URL 同口径�
     'https://10.0.1/doc',
     'https://0x7f.1/doc',
     'https://0177.0.0.1/doc',
+    'https://a.0x/x',
     'https://user:pass@example.com/doc',
     'https://docs.example.com:8443/doc',
     'https://docs.example.com/bad space',
@@ -174,10 +175,9 @@ test('前端 questionDecision.ts：仅 decision / owner_asked 显示决策包，
   const pack = QD.visibleDecisionPack(decisionItem);
   assert.ok(pack);
   assert.equal(pack.evidence, '实测省 60% 时间');
-  assert.equal(QD.shouldHideLegacyContext(pack), true);
   assert.equal(QD.extraContextForPack(decisionItem, pack), '');
 
-  // P1-6：多行背景保留换行，且旧数据压扁换行或被截断时仍提供展开全文
+  // P1-6 & P1-1′ & P2-15：多行背景保留换行，Unicode 空白、前缀覆盖与含首行/句中方案链接的截断展开均不重复
   const multiItem = {
     id: 'q-multi',
     kind: 'decision',
@@ -193,11 +193,48 @@ test('前端 questionDecision.ts：仅 decision / owner_asked 显示决策包，
     QD.extraContextForPack(multiItem, { background: '第一行现状 第二行对比 第三行风险' }),
     '第一行现状\n第二行对比\n第三行风险',
   );
+  // 全角空格与不换行空格与后端 Python str.split() 同口径，不出多余展开按钮
+  assert.equal(
+    QD.extraContextForPack(
+      { ...multiItem, context: '第一行\u3000现状\u00a0补充\n第二行' },
+      { background: '第一行 现状 补充\n第二行' },
+    ),
+    '',
+  );
+  // 显式背景已包含 context 前缀时不出展开按钮
+  assert.equal(
+    QD.extraContextForPack(
+      { ...multiItem, context: '核心背景摘要' },
+      { background: '核心背景摘要，含完整细节补充' },
+    ),
+    '',
+  );
+  // 显式 plan_url 且 context 含同一链接时不出多余展开按钮（P2-15）
+  assert.equal(
+    QD.extraContextForPack(
+      { ...multiItem, context: '方案文档：https://docs.example.com/docx/Plan1\n现状说明' },
+      { background: '方案文档\n现状说明', plan_url: 'https://docs.example.com/docx/Plan1' },
+    ),
+    '',
+  );
+  // P1-1′：首行与句中带 plan_url 的超长 context 截断后展开全文不重复拼接背景
+  const longBody = '现状：登录页需要直接看图比选，消除回跳飞书。'.repeat(12);
+  const firstLineUrlCtx = `方案文档：https://docs.example.com/docx/Plan1\n${longBody}`;
+  const midUrlCtx = `现状：登录页（见 https://docs.example.com/docx/Plan1）${longBody}`;
+  for (const fullCtx of [firstLineUrlCtx, midUrlCtx]) {
+    const truncatedBg = `${fullCtx.replace('https://docs.example.com/docx/Plan1', '').replace(/[：:（()）]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 120)}…`;
+    const expanded = QD.expandedBackgroundForPack(
+      { background: fullCtx.startsWith('方案文档') ? `方案文档\n${longBody.slice(0, 220)}…` : `现状：登录页 ${longBody.slice(0, 220)}…`, plan_url: 'https://docs.example.com/docx/Plan1' },
+      fullCtx,
+    );
+    assert.equal(expanded, fullCtx.trim(), `expanded should not duplicate background (${truncatedBg.slice(0, 20)})`);
+  }
   assert.equal(
     QD.expandedBackgroundForPack({ background: '简短摘要' }, '详细上下文说明'),
     '简短摘要\n\n详细上下文说明',
   );
-  assert.equal(QD.packHasMobileOverflow(multiPack), true);
+  assert.equal('shouldHideLegacyContext' in QD, false, '单次调用短助手应已内联到 Question.tsx');
+  assert.equal('packHasMobileOverflow' in QD, false, '应去掉字数猜测，改由 DOM 实测溢出');
 
   // P2-5：服务端超长字段截断补省略号并保留背景内部换行
   const clipped = Shapes.questionDecisionPackOf({
@@ -231,17 +268,22 @@ test('组件接线与安全外链/降级开关守卫', () => {
   assert.match(packSrc, /target="_blank"\s+rel="noopener noreferrer"/u, '方案链接必须安全新标签页打开');
   assert.match(packSrc, /data-testid="question-decision-pack"/u);
   assert.match(packSrc, /data-testid="question-plan-link"/u);
+  assert.match(packSrc, /useLayoutEffect/u, 'P1-2′：需在布局后实测溢出');
+  assert.match(packSrc, /ResizeObserver/u, 'P1-2′：视口变化需重新测溢出');
+  assert.match(packSrc, /scrollHeight\s*>\s*node\.clientHeight/u, 'P1-2′：按真实 scrollHeight 判溢出');
 
   const samplesSrc = readSrc('cv', 'QuestionSamples.tsx');
   assert.match(samplesSrc, /data-testid="question-samples-toggle"/u, '必须提供前端一键退回纯文字/链接的降级开关');
   assert.match(samplesSrc, /data-testid="question-samples-fallback"/u);
   assert.match(samplesSrc, /<Lightbox\b/u, '点图放大必须复用受鉴权 Lightbox 灯箱组件');
   assert.doesNotMatch(samplesSrc, /<img[^>]+src=\{?['"`]\/api\/images/u, '严禁直接用 <img src="/api/images/..."> 绕过 CSRF blob 池');
-  // P2-16：图片样张异常文案不得误导用户跳去飞书查看
-  assert.doesNotMatch(samplesSrc, /样张加载失败，可在飞书查看/u);
-  assert.doesNotMatch(samplesSrc, /样张已过期，请在飞书查看/u);
-  // P2-20：纯文字开关记住会话偏好
+  // P2-12/16：图片与降级提示不得误导用户跳去飞书查看
+  assert.doesNotMatch(samplesSrc, /请在飞书查看|可在飞书查看/u);
+  // P2-18：选项按钮固定「选这版：…」前缀，状态交给 aria-pressed
+  assert.match(samplesSrc, /aria-label=\{`选这版：\$\{entry\.cleanLabel\}`\}/u);
+  // P2-19：纯文字开关记住会话偏好且不在 setState updater 内写存储
   assert.match(samplesSrc, /sessionStorage/u);
+  assert.doesNotMatch(samplesSrc, /setInlineOff\(\([^)]*\)\s*=>\s*\{[\s\S]*writeTextOnlyPref/u);
   // P2-22：设备同步标记移入卡片底栏而非压图左上角
   assert.match(samplesSrc, /q-smp-src-chip/u);
   assert.doesNotMatch(samplesSrc, /className="q-smp-src"/u);
@@ -252,13 +294,15 @@ test('组件接线与安全外链/降级开关守卫', () => {
   );
 });
 
-test('question-decision.css 守卫：全部进 @layer ui/phone、零裸十六进制色值、手机触控热区、换行与选中态', () => {
+test('question-decision.css 守卫：全部进 @layer ui/phone、零裸十六进制色值、手机触控热区、13px 正文与舞台对齐', () => {
   const cssText = readSrc('cv', 'question-decision.css');
   assert.doesNotMatch(cssText, /#[0-9a-fA-F]{3,8}\b/u, '禁止在样式中写裸十六进制色值，必须全部走设计令牌');
+  assert.match(cssText, /\.q-dpack-v[\s\S]*?font-size:\s*13px/u, 'P2-21：桌面决策包正文保持 13px 可读字号');
   assert.match(cssText, /white-space:\s*pre-wrap/u, '决策包正文必须保留多行换行');
   assert.match(cssText, /\.q-smp-fb-row\[data-selected="1"\]/u, '仅看文字降级态必须高亮已选行');
   assert.match(cssText, /\.q-smp-zoom[\s\S]*?var\(--ui-pri-bg\)[\s\S]*?var\(--ui-pri-fg\)/u, '放大角标需使用高对比令牌');
-  assert.match(cssText, /\.q-smp-stage\.is-err[\s\S]*?aspect-ratio:\s*auto/u, '失败态容器不得被 16:10 裁切重试按钮');
+  assert.match(cssText, /\.q-smp-meta[\s\S]*?flex-wrap:\s*nowrap/u, 'P2-16：标题与推荐标签同行不挤到孤立二行');
+  assert.doesNotMatch(cssText, /is-mobile-only/u, 'P1-2′：展开按钮由实测溢出决定，不再靠静态移动端显隐类');
   assert.match(cssText, /\.q-dpack-more[\s\S]*?min-width:\s*var\(--hit\)/u, '手机端展开/收起按钮宽高不得小于 var(--hit)');
 
   const root = postcss.parse(cssText);

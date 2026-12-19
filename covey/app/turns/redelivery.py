@@ -19,6 +19,7 @@ from covey.app.turns import answer_cards, saved_send
 from covey.app.turns.outbox import PAUSED_REASON, needs_question, record_attempt
 from covey.cards.relay_card import STOPPED
 from covey.core import agent_command, placement
+from covey.core.butler import is_lead
 from covey.core.checkpoint import (checkpoint_reply_display, normalize_questions, question_summary, read_checkpoint,
                                   release_user_wait)
 from covey.core.jobs import saved_job as rebuilt_job
@@ -375,7 +376,15 @@ class Redelivery:
                 cp = read_checkpoint(Path(saved_job.checkpoint_path))
                 # As the turn wrote them, made into what a card takes (core/checkpoint.py normalize_questions).
                 questions = normalize_questions(cp.get("questions"), question_summary(cp))
-                self.questions.defer_checkpoint_question(delivery_ctx, saved_job, questions)
+                origin = (
+                    "project_ask"
+                    if cp.get("origin") == "project_ask"
+                    and is_lead(saved_job.topic_id or delivery_ctx.topic_id, saved_job.chat_id)
+                    else ""
+                )
+                self.questions.defer_checkpoint_question(
+                    delivery_ctx, saved_job, questions, **({"origin": origin} if origin else {}),
+                )
                 saved_job.checkpoint_question_error = ""
                 upsert_job_record(ctx.state_dir, record["key"], checkpoint_question_error="",
                                   checkpoint_question_registration_pending=False)
