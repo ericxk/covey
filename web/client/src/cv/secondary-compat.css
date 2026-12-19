@@ -902,10 +902,16 @@
     margin-left: -4px;
     border-radius: 50%;
     background: var(--ui-ok);
-    color: var(--ui-brand-fg);
+    color: var(--ui-pri-fg);
     font: 600 11px/14px var(--font);
     text-align: center;
     font-style: normal;
+  }
+
+  /* 浅色模式使用更深的绿底配白字，深浅色合并角标对比度均保持在 4.5 以上 */
+  .cv.light .rtl-ok {
+    background: var(--ui-ok-ink);
+    color: var(--ui-brand-fg);
   }
 
   .cv .rtl-due {

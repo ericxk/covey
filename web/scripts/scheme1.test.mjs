@@ -2040,3 +2040,25 @@ test('侧栏「等你」专区（置顶上方、纯等你口径、含网页签�
   assert.match(side, /useBrowserNeedHumanSig\(\)/u);
   assert.match(SG.SIDEBAR_FLIP_SELECTOR, /\.a-waiting > \.a-tp/u);
 });
+
+test('长命令标签真实省略号与超过 20 步过程默认折叠首屏可见守卫', async () => {
+  const PS = await import('../client/src/cv/processStream.ts');
+  assert.equal(PS.LONG_PROCESS_FOLD_AT, 20);
+  assert.equal(PS.initialChapterStepLimit(12, 12), PS.CHAPTER_STEP_PAGE, '总步数 <= 20 步保持原章节上限不折叠');
+  assert.equal(PS.initialChapterStepLimit(20, 20), PS.CHAPTER_STEP_PAGE, '恰好 20 步不触发默认折叠');
+  assert.equal(PS.initialChapterStepLimit(200, 200), PS.CHAPTER_STEP_INITIAL_KEEP, '200 步长过程默认折叠至首屏可完整露出折叠钮的最近步数');
+  assert.equal(PS.initialChapterStepLimit(5, 30), PS.CHAPTER_STEP_PAGE, '单段本身很短时不必再折');
+
+  const wf = readCv('Waterfall.tsx');
+  assert.match(wf, /initialChapterStepLimit\(ch\.steps\.length,\s*model\.totalSteps\)/u, 'Waterfall 须使用 initialChapterStepLimit 控制超长单章初始展示步数');
+  assert.match(wf, /data-testid="chapter-fold-steps-btn"/u, '展开超长单章后须提供收起较早步骤按钮');
+
+  const chatCss = readCv('chat-v4.css');
+  const chipMatch = /\.cv\s+\.ps-sname-chip\s*\{([^}]+)\}/u.exec(chatCss);
+  assert.ok(chipMatch, 'chat-v4.css 应定义 .cv .ps-sname-chip');
+  assert.match(chipMatch[1], /display:\s*(?:block|inline-block)/u, '.ps-sname-chip 必须是 block/inline-block 容器，不能用 inline-flex 导致省略号失效');
+  assert.match(chipMatch[1], /min-width:\s*0/u);
+  assert.match(chipMatch[1], /overflow:\s*hidden/u);
+  assert.match(chipMatch[1], /text-overflow:\s*ellipsis/u);
+  assert.match(chipMatch[1], /white-space:\s*nowrap/u);
+});

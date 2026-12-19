@@ -1304,11 +1304,12 @@
   }
 
   .cv .ps-sname {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 6px;
     min-width: 0;
+    max-width: 100%;
   }
 
   .cv .ps-sverb {
@@ -1318,9 +1319,11 @@
     flex: none;
   }
 
+  /* 必须是 block 容器才能触发真实 text-overflow: ellipsis，避免 flex 容器生硬半字截断 */
   .cv .ps-sname-chip {
-    display: inline-flex;
-    align-items: center;
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
     max-width: 100%;
     padding: 1px 8px;
     border-radius: var(--ui-r-chip);
@@ -1335,6 +1338,7 @@
   }
 
   .cv .ps-stag {
+    flex: none;
     padding: 0 6px;
     border-radius: var(--ui-r-chip);
     background: var(--ui-hover-2);

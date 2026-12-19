@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import type { QuestionView, TurnView } from '@shared/api.interface';
+import { isOpenQuestion } from '@shared/topicView';
 import { perFrame } from '@client/src/lib/idle';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { usePaneFocused } from './PaneContext';
@@ -72,6 +73,8 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   const [liveCardSeen, setLiveCardSeen] = useState<boolean>(true);
   const restored = useRef<boolean>(false);
   const restoredKey = useRef<string>(topicKey);
+  /** 已对某个待答长问题卡执行过首屏顶对齐的 token，避免用户下滑作答后被再次拉回顶部 */
+  const landedQuestionToken = useRef<string | null>(null);
   /** 恢复历史阅读位置时，若内容（Markdown/图片/末屏窗口）还在撑高，记住目标 scrollTop 等容器够高后落到位 */
   const pendingTop = useRef<number | null>(null);
   const userAt = useRef<number>(0);
@@ -82,6 +85,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   if (restoredKey.current !== topicKey) {
     restoredKey.current = topicKey;
     restored.current = false;
+    landedQuestionToken.current = null;
     pendingTop.current = null;
     userAt.current = 0;
   }
@@ -150,9 +154,27 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     el.scrollTop = target;
     fs.current = { ...F.start(follow, el.scrollTop), ownTop: el.scrollTop > 0 ? el.scrollTop : null };
   };
+  /** 待答问题卡高度接近或超过滚动视口时对齐问题卡顶部锚点，保留安全顶距；短问题卡返回 false 沿用滚底 */
+  const landOnTallQuestion = (el: HTMLElement): boolean => {
+    if (!question || !isOpenQuestion(question)) return false;
+    const panel: HTMLElement | null = el.querySelector<HTMLElement>('[data-question-anchor="1"]');
+    if (!panel) return false;
+    const panelRect: DOMRect = panel.getBoundingClientRect();
+    const elRect: DOMRect = el.getBoundingClientRect();
+    const target: number | null = F.tallQuestionLandingTop({
+      panelTop: panelRect.top - elRect.top + el.scrollTop,
+      panelHeight: panelRect.height,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    });
+    if (target === null) return false;
+    setOwnTop(el, target, false);
+    landedQuestionToken.current = question.token;
+    return true;
+  };
 
   // 打开会话时的首次定位：等真实数据到位且容器可见再落位（保留显式 ?seq/?turn/?collab 优先）；
-  // 有历史非底位置就恢复原位，否则（首次打开或上次停在底端）直达最新底部
+  // 有历史非底位置就恢复原位，否则有超屏未读停分界线、有超屏待答长问题卡对齐题干顶部，其余直达最新底部
   useLayoutEffect(() => {
     const el: HTMLDivElement | null = box.current;
     if (!el || !loaded || !dataReady || restored.current || hold || !paneActive || !isLayoutReady(el)) return;
@@ -169,8 +191,9 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
       pendingTop.current = maxTop >= s.top - 4 ? null : s.top;
     } else {
       pendingTop.current = null;
-      setOwnTop(el, el.scrollHeight, true);
-      landOnUnread(el);
+      if (!landOnUnread(el) && !landOnTallQuestion(el)) {
+        setOwnTop(el, el.scrollHeight, true);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, dataReady, topicKey, hold, paneActive, hasExplicitTarget]);
@@ -202,7 +225,10 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
         if (Math.abs(curEl.scrollTop - want) > 2) setOwnTop(curEl, want, false);
         pendingTop.current = maxTop >= saved.top - 4 ? null : saved.top;
       } else if (!saved || saved.bottom || fs.current.follow) {
-        setOwnTop(curEl, curEl.scrollHeight, true);
+        const shouldAlignTall = Boolean(question && isOpenQuestion(question) && landedQuestionToken.current !== question.token);
+        if (!shouldAlignTall || !landOnTallQuestion(curEl)) {
+          setOwnTop(curEl, curEl.scrollHeight, true);
+        }
       }
       syncLatest();
     };
@@ -253,6 +279,9 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
           syncRef.current();
         }, F.SETTLE_MS);
       }
+      return;
+    }
+    if (question && isOpenQuestion(question) && landedQuestionToken.current !== question.token && landOnTallQuestion(el)) {
       return;
     }
     const before: number = el.scrollTop;

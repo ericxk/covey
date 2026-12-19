@@ -937,6 +937,7 @@
     gap: var(--sp-3);
     padding-top: var(--sp-4);
     border-top: 1px solid var(--ui-line);
+    scroll-margin-top: var(--sp-4);
   }
   .cv .bo-tl-head {
     display: flex;
@@ -1190,7 +1191,8 @@
   .cv.m .bo-footer { gap: var(--hit-gap); padding-top: var(--sp-3); }
   .cv.m .bo-flink { min-height: var(--hit); padding: 0 var(--sp-2); font-size: 14px; }
 
-  /* 复盘与时间轴（ProjectReport.tsx）手机端适配 */
+  /* 复盘与时间轴（ProjectReport.tsx）手机端适配：锚点顶对齐留出吸顶页签缓冲 */
+  .cv.m .bo-tl { scroll-margin-top: calc(var(--hit) + var(--sp-2)); }
   .cv.m .bo-tl .rt-card,
   .cv.m .bo-tl .rpt-pva,
   .cv.m .bo-tl .rpt-tok { padding: var(--sp-3) 0 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
@@ -1223,7 +1225,8 @@
   }
   .cv.m .rtl-dayrow small { font-size: 12px; color: var(--t3); }
   .cv.m .rtl-dayrow.on { background: var(--accent-bg); color: var(--accent-t); }
-  .cv.m .rtl-body { position: relative; --nmw: 64px; --smw: 0px; }
+  /* 手机端时间轴右缘保留 12px 缓冲，避免右侧「现在」竖线与完成圆点贴边裁切 */
+  .cv.m .rtl-body { position: relative; --nmw: 64px; --smw: var(--sp-3); }
   .cv.m .rtl-row,
   .cv.m .rtl-row.lead { height: var(--hit); }
   .cv.m .rtl-nm { align-self: stretch; align-items: center; min-height: var(--hit); }

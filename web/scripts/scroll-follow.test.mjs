@@ -241,3 +241,36 @@ test('运行中过程卡仍在可视区时不重复弹出底部运行提示胶�
   assert.match(scrollSrc, /setLiveCardSeen\(F\.liveCardInView\(/u);
   assert.match(readFileSync(join(CV, 'Conversation.tsx'), 'utf8'), /shouldShowLivePill\(\{/u);
 });
+
+test('长待答问题卡首屏对齐顶部锚点，短问题卡维持原有滚底体验', () => {
+  // 手机长问题卡：滚到底部时题干被推到 -230px（视口上方），须对齐问题卡顶部并保留安全间距
+  assert.equal(
+    F.tallQuestionLandingTop({ panelTop: 133, panelHeight: 897, scrollHeight: 1094, clientHeight: 731 }),
+    121,
+    '长问题卡高度超过视口时返回顶部锚点减去安全顶距',
+  );
+  // 问题卡本身就在对话最顶部：不出现负 scrollTop
+  assert.equal(
+    F.tallQuestionLandingTop({ panelTop: 6, panelHeight: 880, scrollHeight: 920, clientHeight: 731 }),
+    0,
+    '贴顶的长问题卡夹紧到 0',
+  );
+  // 卡片高度接近视口、滚底后顶部只剩 4px（小于默认安全间距 12px）：同样顶对齐
+  assert.equal(
+    F.tallQuestionLandingTop({ panelTop: 204, panelHeight: 720, scrollHeight: 931, clientHeight: 731 }),
+    192,
+  );
+  // 短问题卡：滚到底部后顶部仍在视口内 190px 处，返回 null 维持滚底
+  assert.equal(
+    F.tallQuestionLandingTop({ panelTop: 294, panelHeight: 477, scrollHeight: 835, clientHeight: 731 }),
+    null,
+    '短问题卡维持原有滚底',
+  );
+  // 空容器或未挂载面板直接返回 null
+  assert.equal(F.tallQuestionLandingTop({ panelTop: 100, panelHeight: 0, scrollHeight: 800, clientHeight: 731 }), null);
+  assert.equal(F.tallQuestionLandingTop({ panelTop: 100, panelHeight: 500, scrollHeight: 800, clientHeight: 0 }), null);
+
+  const scrollSrc = readFileSync(join(CV, 'useFeedScroll.ts'), 'utf8');
+  assert.match(scrollSrc, /F\.tallQuestionLandingTop\(/u, 'useFeedScroll 须调用 tallQuestionLandingTop 处理长问题卡首屏对齐');
+  assert.match(scrollSrc, /isOpenQuestion\(question\)/u, '仅对待答状态问题卡触发首屏顶对齐');
+});

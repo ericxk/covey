@@ -200,6 +200,28 @@ export const touchDir = (from: number, y: number): 'up' | 'down' | null => {
   return null;
 };
 
+/** 问题卡过高导致滚底裁掉题干时，对齐问题卡顶部锚点保留的安全顶距（像素） */
+export const QUESTION_TOP_GAP = 12;
+
+/**
+ * 打开或初次挂载待答问题卡时判断首屏落位：
+ * 若按常规滚底会把问题卡顶部（题干、步骤签、第 1 选项）推到可视区上方或过近，则改为对齐问题卡顶部锚点；
+ * 短问题卡滚底后顶部仍在安全间距以内时返回 null，维持原有滚底体验。
+ */
+export function tallQuestionLandingTop(p: {
+  panelTop: number;
+  panelHeight: number;
+  scrollHeight: number;
+  clientHeight: number;
+  topGap?: number;
+}): number | null {
+  const gap: number = p.topGap ?? QUESTION_TOP_GAP;
+  if (p.clientHeight <= 0 || p.panelHeight <= 0) return null;
+  const bottomScrollTop: number = Math.max(0, p.scrollHeight - p.clientHeight);
+  if (p.panelTop - bottomScrollTop >= gap) return null;
+  return Math.max(0, Math.round(p.panelTop - gap));
+}
+
 /**
  * 是否推进未读游标与自动标记已读：
  * 仅当页面前台可见、窗格在屏可见且为当前聚焦窗格时才推进，非聚焦分屏跟随新输出也不偷标已读。

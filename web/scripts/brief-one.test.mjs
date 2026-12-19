@@ -570,3 +570,30 @@ test('9. 精简快照加载防闪错数（P1-2）+ 头部时间窗对齐（P2-1�
   assert.equal(bench.headSummary, '等你 4 · 近 7 天做完 2 件', '头部跟随 7 天自动降档且省去 0 分段');
   assert.equal(bench.stripText, '等你 4 · 近 7 天做完 2 件');
 });
+
+test('10. 脉络图定位、右缘缓冲与深浅色合并角标高对比度守卫', () => {
+  const briefSrc = readCv('ProjectBriefOne.tsx');
+  assert.match(briefSrc, /jumpToElement\(TIMELINE_ID,\s*false,\s*'start'\)/u, '#bo-timeline 锚点跳转须顶对齐');
+  assert.match(briefSrc, /jumpToElement\(TIMELINE_ID,\s*true,\s*'start'\)/u, '点击展开历史与用量须顶对齐');
+
+  const declsOf = (cssText, sel) => {
+    const out = new Map();
+    postcss.parse(cssText).walkRules((r) => {
+      if (r.selectors.some((s) => s.trim() === sel)) r.walkDecls((d) => out.set(d.prop, d.value));
+    });
+    return out;
+  };
+  const briefCss = readCv('briefone.css');
+  assert.ok(declsOf(briefCss, '.cv .bo-tl').get('scroll-margin-top'), '桌面端 .bo-tl 须声明 scroll-margin-top');
+  assert.match(declsOf(briefCss, '.cv.m .bo-tl').get('scroll-margin-top') ?? '', /--hit/u, '手机端 .bo-tl 须按页签高度预留 scroll-margin-top');
+  const mobileBody = declsOf(briefCss, '.cv.m .rtl-body');
+  assert.equal(mobileBody.get('--smw'), 'var(--sp-3)', '手机端时间轴右缘须保留 12px 缓冲避免圆点与现在竖线裁切');
+
+  const compatCss = readCv('secondary-compat.css');
+  const okDark = declsOf(compatCss, '.cv .rtl-ok');
+  const okLight = declsOf(compatCss, '.cv.light .rtl-ok');
+  assert.equal(okDark.get('background'), 'var(--ui-ok)');
+  assert.equal(okDark.get('color'), 'var(--ui-pri-fg)', '深色模式绿标配深墨色文字，确保对比度 >= 4.5');
+  assert.equal(okLight.get('background'), 'var(--ui-ok-ink)', '浅色模式绿标改用更深绿底配白字，确保对比度 >= 4.5');
+  assert.equal(okLight.get('color'), 'var(--ui-brand-fg)');
+});

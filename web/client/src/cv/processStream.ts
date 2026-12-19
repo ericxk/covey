@@ -24,6 +24,10 @@ export const STEPS_PAGE_SIZE = 80;
 export const CHAPTERS_PAGE_SIZE = 16;
 /** 单一章节内部工具过多时，单次展示的步骤数 */
 export const CHAPTER_STEP_PAGE = 60;
+/** 单轮过程步数超过该阈值时默认折叠较早步骤，让展开/收起按钮留在首屏可见区 */
+export const LONG_PROCESS_FOLD_AT = 20;
+/** 单轮步数超阈值时单章默认露出的最近步骤条数（手机 375/390 首屏可同时容纳顶栏、折叠钮与当前步骤） */
+export const CHAPTER_STEP_INITIAL_KEEP = 6;
 /** 叙事模式点「全部工具」时单次展开的跨章节总步骤预算，防止 16×80 一次挂载上千行 */
 export const NARRATIVE_TOTAL_STEP_BUDGET = 160;
 
@@ -521,6 +525,14 @@ export function slicePlainSteps(
     shown: steps.slice(steps.length - STEPS_ONLY_KEEP),
     earlierCount: steps.length - STEPS_ONLY_KEEP,
   };
+}
+
+/** 单章初始展示上限：单轮总步数超过 LONG_PROCESS_FOLD_AT 且本段步数多于默认保留数时先折起较早步骤 */
+export function initialChapterStepLimit(chapterStepCount: number, totalTurnSteps: number): number {
+  if (totalTurnSteps > LONG_PROCESS_FOLD_AT && chapterStepCount > CHAPTER_STEP_INITIAL_KEEP) {
+    return CHAPTER_STEP_INITIAL_KEEP;
+  }
+  return CHAPTER_STEP_PAGE;
 }
 
 /** 单一章节内部工具过多时按最近 visibleLimit 条分段，返回待展示步骤与剩余更早条数 */

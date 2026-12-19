@@ -101,10 +101,10 @@ export const ProjectBriefOne: React.FC<{
   const filesWaiting: boolean = (fullLoading || model.loading) && !(full.library?.length);
 
   const jumpToElement = useCallback(
-    (id: string, smooth: boolean): void => {
+    (id: string, smooth: boolean, block: ScrollLogicalPosition = 'center'): void => {
       const scope: ParentNode = paneRoot.current ?? document;
       const el: HTMLElement | null = scope.querySelector<HTMLElement>(`#${id}`);
-      el?.scrollIntoView({ behavior: smooth ? scrollBehavior() : 'auto', block: 'center' });
+      el?.scrollIntoView({ behavior: smooth ? scrollBehavior() : 'auto', block });
     },
     [paneRoot],
   );
@@ -123,13 +123,24 @@ export const ProjectBriefOne: React.FC<{
     [jumpToElement],
   );
 
-  // 旧 /report -> /brief#bo-timeline 自动展开并滚到历史与用量
+  const hasRep: boolean = Boolean(rep);
+  const hashAlignedRef = useRef<string>('');
+  // 旧 /report -> /brief#bo-timeline 自动展开，并在简报与复盘数据到位后顶对齐时间轴
   useEffect(() => {
-    if (loc.hash !== `#${TIMELINE_ID}`) return undefined;
+    if (loc.hash !== `#${TIMELINE_ID}`) {
+      hashAlignedRef.current = '';
+      return undefined;
+    }
     setHistoryOpen(true);
-    const id = window.setTimeout(() => jumpToElement(TIMELINE_ID, false), 80);
+    if (model.loading) return undefined;
+    const stage = `${p.key}:${hasRep ? 'rep' : 'base'}`;
+    if (hashAlignedRef.current === stage) return undefined;
+    const id = window.setTimeout(() => {
+      jumpToElement(TIMELINE_ID, false, 'start');
+      hashAlignedRef.current = stage;
+    }, 60);
     return () => window.clearTimeout(id);
-  }, [loc.hash, jumpToElement]);
+  }, [loc.hash, model.loading, hasRep, p.key, jumpToElement]);
 
   const go: BriefGo = {
     topic: (t: SnapshotTopic, quote: string) => {
@@ -175,7 +186,7 @@ export const ProjectBriefOne: React.FC<{
     const next: boolean = !historyOpen;
     setHistoryOpen(next);
     if (next) {
-      window.setTimeout(() => jumpToElement(TIMELINE_ID, true), 60);
+      window.setTimeout(() => jumpToElement(TIMELINE_ID, true, 'start'), 60);
     }
   };
 

@@ -982,6 +982,36 @@
   }
 }
 
+@layer desktop {
+  /* 电脑端用户气泡去向：短名（管家、负责人）保持单行不竖折，超长名称限宽省略并支持点击原地展开全称 */
+  .cv:not(.m) .um:not(.is-failed) .tm.tm-has-route {
+    flex-shrink: 0;
+  }
+
+  .cv:not(.m) .rt.rt-btn {
+    flex-shrink: 0;
+    margin: -2px 0;
+  }
+
+  .cv:not(.m) .rt .who-n {
+    display: block;
+    max-width: 240px;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    -webkit-line-clamp: unset;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cv:not(.m) .rt.is-open .who-n {
+    max-width: none;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    overflow: visible;
+    text-overflow: clip;
+  }
+}
+
 @layer phone {
   @media (max-width: 767px) {
     .cb-asks {

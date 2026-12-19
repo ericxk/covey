@@ -27,6 +27,7 @@ import {
   buildProcessModel,
   filterChaptersSlow,
   fmtStepDur,
+  initialChapterStepLimit,
   mergeFullProcess,
   sliceChapterSteps,
   sliceChapters,
@@ -991,8 +992,10 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                   const toolsExpanded: boolean = manualState !== undefined ? manualState : defaultExpanded;
                   const firstKind: string = ch.steps[0]?.step.kind ?? 'command';
                   const timeStr: string = shortWhen(ch.at);
-                  const visibleLimit: number = chStepLimits[ch.id] ?? CHAPTER_STEP_PAGE;
+                  const defaultChLimit: number = initialChapterStepLimit(ch.steps.length, model.totalSteps);
+                  const visibleLimit: number = chStepLimits[ch.id] ?? defaultChLimit;
                   const chSteps = slowOnly ? { shown: ch.steps, hidden: 0 } : sliceChapterSteps(ch.steps, visibleLimit);
+                  const canFoldChBack: boolean = !slowOnly && ch.steps.length > defaultChLimit && visibleLimit > defaultChLimit;
                   return (
                     <div
                       key={ch.id}
@@ -1025,36 +1028,56 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                                   {ch.lead ? '先执行' : '本段执行'} {ch.steps.length} 个工具 · 合计 {fmtStepDur(ch.toolSec)}
                                 </span>
                               </button>
-                              {chSteps.hidden > 0 ? (
+                              {chSteps.hidden > 0 || canFoldChBack ? (
                                 <div className="ps-ch-more">
-                                  <button
-                                    type="button"
-                                    className="ps-more-btn"
-                                    data-testid="chapter-more-steps-btn"
-                                    onClick={() => {
-                                      captureViewportAnchor();
-                                      setChStepLimits((prev: Record<string, number>) => ({
-                                        ...prev,
-                                        [ch.id]: (prev[ch.id] ?? CHAPTER_STEP_PAGE) + STEPS_PAGE_SIZE,
-                                      }));
-                                    }}
-                                  >
-                                    再展开较早 {Math.min(STEPS_PAGE_SIZE, chSteps.hidden)} 步（本段还剩 {chSteps.hidden} 步）
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="ps-more-btn"
-                                    data-testid="chapter-all-steps-btn"
-                                    onClick={() => {
-                                      captureViewportAnchor();
-                                      setChStepLimits((prev: Record<string, number>) => ({
-                                        ...prev,
-                                        [ch.id]: ch.steps.length,
-                                      }));
-                                    }}
-                                  >
-                                    本段全展开
-                                  </button>
+                                  {chSteps.hidden > 0 ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="ps-more-btn"
+                                        data-testid="chapter-more-steps-btn"
+                                        onClick={() => {
+                                          captureViewportAnchor();
+                                          setChStepLimits((prev: Record<string, number>) => ({
+                                            ...prev,
+                                            [ch.id]: (prev[ch.id] ?? defaultChLimit) + STEPS_PAGE_SIZE,
+                                          }));
+                                        }}
+                                      >
+                                        {visibleLimit > defaultChLimit ? '再展开较早' : '展开较早'} {Math.min(STEPS_PAGE_SIZE, chSteps.hidden)} 步（本段还剩 {chSteps.hidden} 步）
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ps-more-btn"
+                                        data-testid="chapter-all-steps-btn"
+                                        onClick={() => {
+                                          captureViewportAnchor();
+                                          setChStepLimits((prev: Record<string, number>) => ({
+                                            ...prev,
+                                            [ch.id]: ch.steps.length,
+                                          }));
+                                        }}
+                                      >
+                                        本段全展开
+                                      </button>
+                                    </>
+                                  ) : null}
+                                  {canFoldChBack ? (
+                                    <button
+                                      type="button"
+                                      className="ps-more-btn"
+                                      data-testid="chapter-fold-steps-btn"
+                                      onClick={() => {
+                                        notifyExpandUnfollow();
+                                        setChStepLimits((prev: Record<string, number>) => ({
+                                          ...prev,
+                                          [ch.id]: defaultChLimit,
+                                        }));
+                                      }}
+                                    >
+                                      收起较早步骤
+                                    </button>
+                                  ) : null}
                                 </div>
                               ) : null}
                               <div className={`ps-slist${live && chSteps.shown.length <= 8 ? ' ui-stagger' : ''}`}>

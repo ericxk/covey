@@ -241,6 +241,18 @@ test('3. 消息时间与去向裁切：时间独占短列、去向 minmax(0,1fr)
   assert.equal(rtOpen.get('-webkit-line-clamp'), 'unset', '点击展开后清除行数截断显示全称');
   const rtPhone = declsOf(collabRoot, '.cv.m .rt.rt-btn');
   assert.equal(rtPhone.get('min-height'), 'var(--hit)', '手机端去向点击区不少于 44px');
+
+  // 电脑端短名（管家、负责人）单行不竖折，超长名限宽省略且点击原地展开全称
+  const rtDesktopBtn = declsOf(collabRoot, '.cv:not(.m) .rt.rt-btn');
+  assert.equal(rtDesktopBtn.get('flex-shrink'), '0', '电脑端路由按钮不参与挤压收缩');
+  assert.equal(rtDesktopBtn.get('margin'), '-2px 0', '电脑端路由按钮不用横向负外边距避免 max-width:100% 扣宽截断短名');
+  const rtDesktopWho = declsOf(collabRoot, '.cv:not(.m) .rt .who-n');
+  assert.equal(rtDesktopWho.get('white-space'), 'nowrap', '电脑端路由名称单行不竖折');
+  assert.equal(rtDesktopWho.get('text-overflow'), 'ellipsis', '电脑端超长路由名称用省略号收口');
+  assert.ok(rtDesktopWho.get('max-width'), '电脑端路由名称须设合理最大宽');
+  const rtDesktopOpen = declsOf(collabRoot, '.cv:not(.m) .rt.is-open .who-n');
+  assert.equal(rtDesktopOpen.get('white-space'), 'normal', '电脑端点击展开后恢复多行显示全称');
+  assert.equal(rtDesktopOpen.get('max-width'), 'none');
 });
 
 test('4. 正文阅读去蓝与行距统一：整数刻度中性等宽（桌面 13px / 手机 14px）、真链接下划线、对话与精读 14/24 桌面 15/25 手机 16/24 小标题', () => {
