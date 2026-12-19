@@ -8,6 +8,7 @@ import {
   ARTIFACT_FETCH_MODES,
   ARTIFACT_KEY_RE,
   AUTONOMY_OVERRIDE_MODES,
+  BRANCH_EXCERPT_MAX,
   GROUP_TOPICS_MAX,
   HISTORY_SEARCH_LIMIT,
   HISTORY_SEARCH_LIMIT_MOST,
@@ -772,6 +773,30 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     if (payload.device !== undefined && (typeof payload.device !== 'string' || Array.from(payload.device).length > 64)) throw new BadRequestException('device 要是最多 64 字的文字');
     if (payload.project_key !== undefined) {
       if (typeof payload.project_key !== 'string' || !PROJECT_ID.test(payload.project_key)) throw new BadRequestException('launch 的 project_key 格式不对');
+    }
+    if (payload.from_topic !== undefined) {
+      if (typeof payload.from_topic !== 'string' || !isId(payload.from_topic.trim())) {
+        throw new BadRequestException('launch 的 from_topic 格式不对');
+      }
+      payload.from_topic = payload.from_topic.trim();
+    }
+    if (payload.from_seq !== undefined) {
+      if (!payload.from_topic) throw new BadRequestException('launch 带 from_seq 时必须带 from_topic');
+      if (typeof payload.from_seq !== 'number' || !Number.isInteger(payload.from_seq) || payload.from_seq < 1 || payload.from_seq > 1_000_000) {
+        throw new BadRequestException('launch 的 from_seq 要是正整数');
+      }
+    }
+    if (payload.excerpt !== undefined) {
+      if (!payload.from_topic) throw new BadRequestException('launch 带 excerpt 时必须带 from_topic');
+      if (typeof payload.excerpt !== 'string' || payload.excerpt.includes('\0')) {
+        throw new BadRequestException('launch 的 excerpt 要是纯文字');
+      }
+      const cleanExcerpt: string = payload.excerpt.trim();
+      if (Array.from(cleanExcerpt).length > BRANCH_EXCERPT_MAX) {
+        throw new BadRequestException(`launch 的 excerpt 最多 ${BRANCH_EXCERPT_MAX} 字`);
+      }
+      if (cleanExcerpt) payload.excerpt = cleanExcerpt;
+      else delete payload.excerpt;
     }
     if (typeof payload.work_mode !== 'string' || Array.from(payload.work_mode).length > 200) throw new BadRequestException('launch 的 work_mode 要是文字（可为空）');
     return;

@@ -1480,6 +1480,8 @@ def bind_topic(env, app, request, path, record, args, event, config, kind="main"
                 mark_home(data, title=title, now=record["at"], **marks)
             if plan.get("repos"):
                 data["repos"] = [dict(repo) for repo in plan["repos"]]
+            if isinstance(record.get("branched_from"), dict) and record["branched_from"].get("key"):
+                data["branched_from"] = dict(record["branched_from"])
             if plan["start"]:
                 data.update(model=plan["model"], effort=plan["effort"], model_settings_snapshot=True,
                             workspace_name=plan["workspace"], workdir=plan["workdir"],

@@ -406,6 +406,35 @@
   .cv.m.kb-open .mcomp {
     margin-bottom: 0;
   }
+  .cv.m .m-branch-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex: none;
+    min-height: var(--hit);
+    padding: 0 var(--sp-3);
+    border-bottom: 1px solid var(--line);
+    background: var(--s1);
+    color: var(--t2);
+    font-size: 13px;
+    line-height: 1.4;
+    text-decoration: none;
+  }
+  .cv.m .m-branch-bar svg {
+    flex: none;
+    color: var(--t3);
+  }
+  .cv.m .m-branch-bar-tx {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cv.m .m-conv-sub-from {
+    flex: none;
+    color: var(--t3);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1824,9 +1824,21 @@ export interface TopicWorkerFailover {
   job_id: number | string | null;
 }
 
+/** 支线话题的来源元数据（仅普通话题、由「带上下文另开话题」创建时透出，旧数据不带） */
+export interface TopicBranchOrigin {
+  key: string;
+  number: number | null;
+  title: string;
+}
+
+/** 网页带上下文另开话题时附带摘录的最大字数（与 Bridge web_launch.EXCERPT_CHARS 一致） */
+export const BRANCH_EXCERPT_MAX = 4000;
+
 export interface SnapshotTopic {
   /** v43：同 TopicBrief；workspace 保留只读，旧话题显示用 */
   repos?: TopicRepo[];
+  /** 带上下文另开话题的来源话题（key、T 编号与标题）；普通非支线话题不带 */
+  branched_from?: TopicBranchOrigin;
   key: string;
   number: number | null;
   title: string;
@@ -3437,8 +3449,14 @@ export interface LaunchPayload extends LaunchPreselect {
   repos?: LaunchRepo[];
   /** v25：第一轮带的附件（同 say 的 files，传完的） */
   files?: SayFile[];
-  /** 指定归属专项 id（省略或空表示管家独立话题） */
+  /** 指定归属专项或分组 id（省略或空表示管家独立话题） */
   project_key?: string;
+  /** 带上下文另开话题时的原话题 key（可选；后端按需导出只读对话记录并在首轮注入，不递增数据约定版本） */
+  from_topic?: string;
+  /** 可选锚点轮次 seq（带 from_topic 时有效） */
+  from_seq?: number;
+  /** 可选重点承接摘录（最多 BRANCH_EXCERPT_MAX 字，带 from_topic 时有效） */
+  excerpt?: string;
 }
 
 /** 角色能力：换配置怎么换、要不要能接 Bridge 工具的模型、有没有工作模式、问题卡能不能不处理、能不能邀请协作 */

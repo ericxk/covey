@@ -1,5 +1,6 @@
 import React, { useCallback, useContext, useState, useSyncExternalStore } from 'react';
 import {
+  ArrowUpLeft,
   BookmarkPlus,
   Check,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   FileText,
   Forward,
   GitCommitHorizontal,
+  MessageSquarePlus,
   MoreHorizontal,
   Paperclip,
   Share2,
@@ -391,10 +393,13 @@ export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = 
   );
 });
 
-/** 回答页脚上的「分享 / 转负责人」动作上下文：由 Conversation 稳定提供，避免打断 React.memo */
+/** 回答页脚上的「分享 / 转负责人 / 另开话题 / 带回原话题」动作上下文：由 Conversation 稳定提供，避免打断 React.memo */
 export interface TurnActions {
   onShare: (turnKey: string) => void;
   onForward: (turnKey: string) => void;
+  onBranch?: (turnKey: string) => void;
+  onBringBack?: (turnKey: string) => void;
+  bringBackLabel?: string;
 }
 export const TurnActionsCtx = React.createContext<TurnActions | null>(null);
 
@@ -573,6 +578,18 @@ export const AnswerFoot: React.FC<{
                             <Forward aria-hidden="true" />
                             <span>转发给负责人</span>
                           </MenuItem>
+                          {actions.onBranch ? (
+                            <MenuItem data-testid="turn-branch" onClick={() => actions.onBranch?.(turn.key)}>
+                              <MessageSquarePlus aria-hidden="true" />
+                              <span>另开话题聊</span>
+                            </MenuItem>
+                          ) : null}
+                          {actions.onBringBack && actions.bringBackLabel ? (
+                            <MenuItem data-testid="turn-bring-back" onClick={() => actions.onBringBack?.(turn.key)}>
+                              <ArrowUpLeft aria-hidden="true" />
+                              <span>{actions.bringBackLabel}</span>
+                            </MenuItem>
+                          ) : null}
                         </>
                       ) : null}
                       {hasMore ? (
@@ -694,6 +711,40 @@ export const AnswerFoot: React.FC<{
                       <span className="tm-item-sub">把这条结论转交给指定专项负责人</span>
                     </span>
                   </button>
+                  {actions.onBranch ? (
+                    <button
+                      type="button"
+                      className="tm-item"
+                      data-testid="turn-branch"
+                      onClick={() => {
+                        setSheetOpen(false);
+                        actions.onBranch?.(turn.key);
+                      }}
+                    >
+                      <MessageSquarePlus aria-hidden="true" />
+                      <span className="tm-item-tx">
+                        <span>另开话题聊</span>
+                        <span className="tm-item-sub">带上这段上下文新开话题，不打断原对话</span>
+                      </span>
+                    </button>
+                  ) : null}
+                  {actions.onBringBack && actions.bringBackLabel ? (
+                    <button
+                      type="button"
+                      className="tm-item"
+                      data-testid="turn-bring-back"
+                      onClick={() => {
+                        setSheetOpen(false);
+                        actions.onBringBack?.(turn.key);
+                      }}
+                    >
+                      <ArrowUpLeft aria-hidden="true" />
+                      <span className="tm-item-tx">
+                        <span>{actions.bringBackLabel}</span>
+                        <span className="tm-item-sub">把这条结论和附言发回原话题继续</span>
+                      </span>
+                    </button>
+                  ) : null}
                 </>
               ) : null}
             </div>

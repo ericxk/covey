@@ -7,7 +7,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Link2, MoreHorizontal, PanelRight, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Link2, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -146,7 +146,8 @@ export const TopicHeadMore: React.FC<{
   canCopyLink: boolean;
   onOpenDrawer: () => void;
   onInvite?: () => void;
-}> = ({ t, project, title, meta, drawerCount, canPin, canCopyLink, onOpenDrawer, onInvite }) => {
+  onBranchTopic?: () => void;
+}> = ({ t, project, title, meta, drawerCount, canPin, canCopyLink, onOpenDrawer, onInvite, onBranchTopic }) => {
   const [open, setOpen] = useState<boolean>(false);
   const [view, setView] = useState<View>('menu');
   const [folded, setFolded] = useState<ReadonlySet<HeadFold>>(() => new Set<HeadFold>());
@@ -275,7 +276,7 @@ export const TopicHeadMore: React.FC<{
       </a>,
     );
   }
-  const hasTail: boolean = canCopyLink || Boolean(onInvite);
+  const hasTail: boolean = canCopyLink || Boolean(onInvite) || Boolean(onBranchTopic);
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
@@ -349,6 +350,21 @@ export const TopicHeadMore: React.FC<{
                 >
                   <Link2 className="sp-more-ic" aria-hidden="true" />
                   <span className="sp-more-tx">复制链接</span>
+                </button>
+              ) : null}
+              {onBranchTopic ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wt-mi sp-more-item"
+                  data-testid="topic-head-more-branch"
+                  onClick={() => {
+                    close();
+                    onBranchTopic();
+                  }}
+                >
+                  <MessageSquarePlus className="sp-more-ic" aria-hidden="true" />
+                  <span className="sp-more-tx">带上下文另开话题</span>
                 </button>
               ) : null}
               {onInvite ? (

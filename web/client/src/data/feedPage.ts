@@ -371,6 +371,7 @@ interface HydratableTopic {
   config?: unknown;
   session?: unknown;
   repos?: unknown;
+  branched_from?: unknown;
   actions?: unknown;
   context?: unknown;
   queued_jobs?: unknown;
@@ -403,6 +404,7 @@ export function withTurnsConfig<T extends HydratableTopic>(
   const needConfig: boolean = t.config === undefined && full.config !== undefined;
   const needSession: boolean = t.session === undefined && full.session !== undefined;
   const needRepos: boolean = t.repos === undefined && full.repos !== undefined;
+  const needBranchedFrom: boolean = t.branched_from === undefined && full.branched_from !== undefined;
   const needActions: boolean = t.actions === undefined && full.actions !== undefined;
   const needContext: boolean = (t.context === undefined || t.context === null) && full.context !== undefined && full.context !== null;
   const needQueuedJobs: boolean = t.queued_jobs === undefined && full.queued_jobs !== undefined;
@@ -411,13 +413,14 @@ export function withTurnsConfig<T extends HydratableTopic>(
   const needFailure: boolean = t.latest_failure === undefined && full.latest_failure !== undefined;
   const needPanels: boolean = t.panel_refs === undefined && full.panel_refs !== undefined;
   const needGist: boolean = needFullGist(t.gist, full.gist);
-  if (!needConfig && !needSession && !needRepos && !needActions && !needContext
+  if (!needConfig && !needSession && !needRepos && !needBranchedFrom && !needActions && !needContext
     && !needQueuedJobs && !needQueuedTotal && !needProgress && !needFailure && !needPanels && !needGist) return t;
   return {
     ...t,
     ...(needConfig ? { config: full.config } : {}),
     ...(needSession ? { session: full.session } : {}),
     ...(needRepos ? { repos: full.repos } : {}),
+    ...(needBranchedFrom ? { branched_from: full.branched_from } : {}),
     ...(needActions ? { actions: full.actions } : {}),
     ...(needContext ? { context: full.context } : {}),
     ...(needQueuedJobs ? { queued_jobs: full.queued_jobs } : {}),

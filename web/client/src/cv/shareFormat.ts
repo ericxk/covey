@@ -356,20 +356,17 @@ export function roundsToMarkdown(title: string, subtitle: string, rounds: ShareR
   return composeShareMarkdown(title, subtitle, roundsToBodyMarkdown(rounds));
 }
 
-/** 构造发往特定专项负责人的转发正文与复用图片列表 */
-export function buildForwardToLeadPayload(
+function buildCarryPayload(
   rounds: ShareRound[],
   note: string,
-  sourceTitle: string,
-  includeOwner = true,
+  header: string,
+  includeOwner: boolean,
 ): { text: string; reuseImages: string[] } {
   const parts: string[] = [];
   const cleanNote = note.trim();
   if (cleanNote) parts.push(cleanNote);
 
-  const header = sourceTitle.trim() ? `【转发自网页对话：${sourceTitle.trim()}】` : '【转发自网页对话】';
   const bodyLines: string[] = [header];
-
   const usedRounds: ShareRound[] = rounds.map((r) => (includeOwner ? r : { ...r, owner: [] }));
   for (const r of usedRounds) {
     for (const o of r.owner) {
@@ -388,6 +385,28 @@ export function buildForwardToLeadPayload(
   const text = rawText.length > maxChars ? `${rawText.slice(0, maxChars)}\n\n…（已截断，原对话共 ${rawText.length} 字）` : rawText;
   const reuseImages = collectRoundImageIds(usedRounds, 9);
   return { text, reuseImages };
+}
+
+/** 构造发往特定专项负责人的转发正文与复用图片列表 */
+export function buildForwardToLeadPayload(
+  rounds: ShareRound[],
+  note: string,
+  sourceTitle: string,
+  includeOwner = true,
+): { text: string; reuseImages: string[] } {
+  const header = sourceTitle.trim() ? `【转发自网页对话：${sourceTitle.trim()}】` : '【转发自网页对话】';
+  return buildCarryPayload(rounds, note, header, includeOwner);
+}
+
+/** 构造从支线话题带回原话题的结论正文与复用图片列表（经现有 say 发回原话题） */
+export function buildBringBackPayload(
+  rounds: ShareRound[],
+  note: string,
+  sourceTitle: string,
+  includeOwner = false,
+): { text: string; reuseImages: string[] } {
+  const header = sourceTitle.trim() ? `【带回自支线话题：${sourceTitle.trim()}】` : '【带回自支线话题】';
+  return buildCarryPayload(rounds, note, header, includeOwner);
 }
 
 /** 筛选可接收转发的专项（排除已取消与缺少 lead_topic_key 的项，按状态活跃度与更新时间排序） */

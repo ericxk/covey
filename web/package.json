@@ -201,6 +201,7 @@
     "test:reply-variant": "node --import ./scripts/alias.mjs --test scripts/reply-variant.test.mjs",
     "test:handover-cross-project": "node --import ./scripts/alias.mjs --test scripts/handover-cross-project.test.mjs",
     "test:handed-back": "node --import ./scripts/alias.mjs --test scripts/handed-back.test.mjs",
+    "test:branch-topic": "node --import ./scripts/alias.mjs --test scripts/branch-topic.test.mjs",
     "test:sidebar-perf": "node --import ./scripts/alias.mjs --test scripts/sidebar-perf.test.mjs"
   },
   "dependencies": {

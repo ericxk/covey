@@ -7,6 +7,7 @@
  * Covey 那头照收带 repos 的旧请求（app/web/web_launch.py、app/web/web_switch.py），旧网页发来的不会出错。
  */
 import type { LaunchData, LaunchPayload, SayFile } from '@shared/api.interface';
+import { clipBranchExcerpt, type BranchLaunchContext } from './branchContext';
 
 type WithPlace = { workspace?: string; run_mode?: string; device?: string; repos?: unknown };
 
@@ -47,7 +48,8 @@ export function cleanRepoPayload<T extends WithPlace>(p: T): T {
 }
 
 /** 开新话题的 payload：旧 Covey 一字不变（含 run_mode: 设备上只能 direct），新 Covey 走清洗（从主目录开工）；
- *  仅当显式指定非空 projectKey 且后端支持时才带 project_key，避免给旧版或管家独立话题引入多余键 */
+ *  仅当显式指定非空 projectKey 且后端支持（或目标为无需专项开关的普通分组）时才带 project_key；
+ *  带上下文另开时仅在 from_topic 非空时附加 from_topic / from_seq / excerpt，不污染普通开新话题的键集合 */
 export function launchPayload(
   d: LaunchData,
   sel: Omit<LaunchPayload, 'text'>,
@@ -55,10 +57,21 @@ export function launchPayload(
   files: SayFile[],
   onDevice: boolean,
   projectKey?: string | null,
+  branch?: BranchLaunchContext | null,
+  allowGroupProject = false,
 ): LaunchPayload {
+  const fromTopic: string = branch?.from_topic?.trim() ?? '';
+  const fromSeq: number | undefined = fromTopic && typeof branch?.from_seq === 'number' && Number.isInteger(branch.from_seq) && branch.from_seq >= 1
+    ? branch.from_seq
+    : undefined;
+  const excerpt: string = fromTopic ? clipBranchExcerpt(branch?.excerpt) : '';
+  const canProject: boolean = Boolean(projectKey && (d.supports_project === true || allowGroupProject));
   const extra = {
     ...(files.length ? { files } : {}),
-    ...(projectKey && d.supports_project === true ? { project_key: projectKey } : {}),
+    ...(canProject ? { project_key: projectKey as string } : {}),
+    ...(fromTopic ? { from_topic: fromTopic } : {}),
+    ...(fromSeq !== undefined ? { from_seq: fromSeq } : {}),
+    ...(excerpt ? { excerpt } : {}),
   };
   if (isRepoMode(d)) return cleanRepoPayload({ ...sel, text, ...extra });
   return { ...sel, text, run_mode: onDevice ? 'direct' : sel.run_mode, ...extra };

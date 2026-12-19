@@ -1,7 +1,7 @@
 import React, { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { AppWindow, BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
+import { AppWindow, ArrowUpLeft, BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MessageSquarePlus, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BrowserControl, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
@@ -51,7 +51,8 @@ import {
   usePaneRootRef,
 } from './PaneContext';
 import { ArchiveFetch, clearTopicFetchSession, fetchFromChat, fetchWanted } from './ArchiveFetch';
-import { formatUnsyncedTabTitle, parseTopicHint, readTopicHint, type TopicHint } from './archiveFetchState';
+import { formatUnsyncedTabTitle, parseTopicHint, readTopicHint, rememberTopicHint, type TopicHint } from './archiveFetchState';
+import { branchOriginLabel, buildBranchNewPath, canBranchFromTopic, saveBranchDraft } from './branchContext';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { TopicDeliveryCapsule } from './TopicDeliveryCapsule';
@@ -388,6 +389,21 @@ const TopicHead = React.memo(function TopicHead({
   const meta: string = [groupLine(t), engineText(t), place, started].filter(Boolean).join(' · ');
   const act: HeadAction | null = headAction(tn);
   const shown: HeadAction | null = act && topicAllows(t, act.target === 'question' ? 'answer' : 'recover') ? act : null;
+  const canBranchTopic: boolean = canBranchFromTopic(t, Boolean(launch));
+  const openBranchTopic = (): void => {
+    const srcHint = {
+      key: t.key,
+      number: t.number ?? null,
+      title: t.title || '',
+      ...(t.repos?.length ? { repos: t.repos } : {}),
+    };
+    saveBranchDraft({ from_topic: t.key, source: srcHint });
+    void nav(buildBranchNewPath({ topicKey: t.key, projectKey: t.project_key }), {
+      state: { branchSource: srcHint },
+    });
+  };
+  const origin = t.branched_from;
+  const originLabel: string = origin ? branchOriginLabel(origin) : '';
   const go = (): void => {
     if (act?.target === 'question') scrollPaneToQuestion(paneRoot.current);
     else scrollPaneToRecover(paneRoot.current);
@@ -395,6 +411,21 @@ const TopicHead = React.memo(function TopicHead({
   const badgeEl: React.ReactNode = (
     <>
       <Pill tone={tn} text={desktop ? stateText : word} />
+      {origin ? (
+        <Link
+          to={`/topics/${encodeURIComponent(origin.key)}`}
+          state={{ topicHint: { number: origin.number, title: origin.title } }}
+          onClick={() => rememberTopicHint(origin.key, { number: origin.number, title: origin.title })}
+          className="tag a-hfrom"
+          data-testid="topic-branched-from"
+          title={origin.title
+            ? `来自 ${originLabel} · ${origin.title}（点击回到原话题）`
+            : `来自 ${originLabel}（点击回到原话题）`}
+        >
+          <ArrowUpLeft aria-hidden="true" />
+          <span>来自 {originLabel}</span>
+        </Link>
+      ) : null}
       {desktop && headEta.label ? (
         <span className="a-heta short" title={headEta.tip} data-testid="topic-head-eta">
           {headEta.label}
@@ -461,6 +492,12 @@ const TopicHead = React.memo(function TopicHead({
         </>
       ) : null}
       <TopicWakeHeadChip topic={t} compact />
+      {origin ? (
+        <>
+          <span className="m-conv-sub-sep">·</span>
+          <span className="m-conv-sub-from">来自 {originLabel}</span>
+        </>
+      ) : null}
     </>
   );
   const mobileExpand = desktop
@@ -475,6 +512,25 @@ const TopicHead = React.memo(function TopicHead({
             {badgeEl}
             {meta ? <span className="m-conv-exp-sub">{meta}</span> : null}
           </div>
+          {origin ? (
+            <div className="m-conv-proj-row">
+              <Link
+                to={`/topics/${encodeURIComponent(origin.key)}`}
+                state={{ topicHint: { number: origin.number, title: origin.title } }}
+                className="m-conv-proj-link"
+                data-testid="mobile-expand-branched-from"
+                onClick={() => {
+                  rememberTopicHint(origin.key, { number: origin.number, title: origin.title });
+                  close();
+                }}
+              >
+                <span className="m-conv-proj-link-tx">
+                  来自 {originLabel}{origin.title ? ` · ${origin.title}` : ''}
+                </span>
+                <ChevronRight size={16} aria-hidden="true" />
+              </Link>
+            </div>
+          ) : null}
           {proj ? (
             <div className="m-conv-proj-row">
               <Link
@@ -569,6 +625,7 @@ const TopicHead = React.memo(function TopicHead({
                 canCopyLink={tFlags.copyLink}
                 onOpenDrawer={onOpenDrawer}
                 onInvite={t.kind === 'topic' && !isOutsideTopic(t) && topicAllows(t, 'say') ? onInvite : undefined}
+                onBranchTopic={canBranchTopic ? openBranchTopic : undefined}
               />
               {noteSupported ? (
                 <button
@@ -660,6 +717,21 @@ const TopicHead = React.memo(function TopicHead({
         }
       />
       {!desktop ? <MobileOfflineSlot /> : null}
+      {!desktop && origin ? (
+        <Link
+          to={`/topics/${encodeURIComponent(origin.key)}`}
+          state={{ topicHint: { number: origin.number, title: origin.title } }}
+          onClick={() => rememberTopicHint(origin.key, { number: origin.number, title: origin.title })}
+          className="m-branch-bar"
+          data-testid="mobile-topic-branched-from"
+        >
+          <ArrowUpLeft size={14} aria-hidden="true" />
+          <span className="m-branch-bar-tx">
+            来自 {originLabel}{origin.title ? ` · ${origin.title}` : ''}
+          </span>
+          <ChevronRight size={14} aria-hidden="true" />
+        </Link>
+      ) : null}
       {!desktop ? (
         <Sheet
           open={moreOpen}
@@ -851,6 +923,23 @@ const TopicHead = React.memo(function TopicHead({
               >
                 <Link2 aria-hidden="true" />
                 <span className="tm-item-tx"><span>复制链接</span></span>
+              </button>
+            ) : null}
+            {canBranchTopic ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-branch"
+                onClick={() => {
+                  closeMore();
+                  openBranchTopic();
+                }}
+              >
+                <MessageSquarePlus aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>带上下文另开话题</span>
+                  <span className="tm-item-sub">带上本话题背景另起一条对话，不影响当前进度</span>
+                </span>
               </button>
             ) : null}
             {t.kind === 'topic' && !isOutsideTopic(t) && topicAllows(t, 'say') ? (

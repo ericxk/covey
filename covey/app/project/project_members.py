@@ -101,10 +101,11 @@ JOINED, LEFT = "joined", "left"  # The receipts the lead gets.
 BY_WORDS = {"start": "建专项时", "tidy": "整理专项", "rule": "整理专项", "lead": "负责人加话时", "butler": "管家", "owner": "用户在网页上"}
 
 
-def join_topic(state, pid, topic, *, why="", by="tidy", log=None) -> dict:
+def join_topic(state, pid, topic, *, why="", by="tidy", log=None, quiet=False) -> dict:
     """An ordinary topic becomes a topic of project ``pid``: ``project`` {id, role thread} in its topic.json (under its topic lock),
     in the record's ``threads`` (so the board and the Pins show it in the project's cell, core/projects.py cells), a line of
-    its ``joins`` (the card's 归入记录, ``by`` who took it in) and a ``joined`` receipt in the lead's inbox; a project folded
+    its ``joins`` (the card's 归入记录, ``by`` who took it in) and a ``joined`` receipt in the lead's inbox (omitted when
+    ``quiet`` is True so the lead is never woken); a project folded
     away opens again (app/project/project_loop.py reopen). Its running turn goes on and a question waiting for the owner stays his; its
     到点回来看 is dropped (app/panels/revisits.py drop_for_project: a project's topic has none; with 话题优先 on a member's stays),
     told to ``log`` when there is one. A group (core/projects.py is_group) only files it: its topic.json and the record's
@@ -129,9 +130,10 @@ def join_topic(state, pid, topic, *, why="", by="tidy", log=None) -> dict:
     if topic not in (record.get("threads") or ()):
         projects.add_member(state, pid, topic)
         record = projects.log_join(state, pid, topic, by, why)
-        title = cut(topic_title(state, topic), 30)
-        project_lead.add_receipt(state, pid, JOINED, f"{BY_WORDS.get(by, BY_WORDS['tidy'])}把话题{f'「{title}」' if title else ''}"
-                                 "归进了这个专项" + (f"：{cut(why, 120)}" if why else ""), thread=topic)
+        if not quiet:
+            title = cut(topic_title(state, topic), 30)
+            project_lead.add_receipt(state, pid, JOINED, f"{BY_WORDS.get(by, BY_WORDS['tidy'])}把话题{f'「{title}」' if title else ''}"
+                                     "归进了这个专项" + (f"：{cut(why, 120)}" if why else ""), thread=topic)
     if projects.folded(record):
         record = projects.update(state, pid, project_loop.reopen)
     return record

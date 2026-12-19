@@ -2551,6 +2551,15 @@ class Collector:
             body["title_custom"] = True  # v60: the owner named it (core/topics.py set_topic_title); ``title`` is that name.
         if kind == "topic":
             body.update(autonomy_fields(state, topic, data, self.autonomy_now(state)))  # v102: its 托管 setting and 范围.
+            origin = data.get("branched_from")
+            origin_key = str(origin.get("key") or "").strip() if isinstance(origin, dict) else ""
+            if origin_key and len(origin_key) <= 128:
+                raw_num = origin.get("number")
+                body["branched_from"] = {
+                    "key": origin_key,
+                    "number": raw_num if type(raw_num) is int and raw_num > 0 else None,
+                    "title": cut(origin.get("title"), 120),
+                }
         if topic in self.pinned and not (butler or project):
             body["pinned_at"] = self.pinned[topic]  # v59: 置顶 on the page's sidebar, when (core/topic_pins.py).
         try:

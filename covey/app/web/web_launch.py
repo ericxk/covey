@@ -26,6 +26,7 @@ owner's private chat, pushed for the page's chat box (``catalog``), and the page
 from __future__ import annotations
 
 import functools
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,6 +36,10 @@ from covey.core.state import keyed_json_path, read_object, write_json
 FOLDER = "launches"
 TITLE_CHARS = 40
 TEXT_CHARS = 20000
+EXCERPT_CHARS = 4000
+BRANCH_TITLE_CHARS = 120
+BRANCH_TOPIC_RE = re.compile(r"^[0-9a-f]{16,128}$")
+_DROPPED_REPO_KEYS = ("worktree", "branch", "base", "base_oid")
 
 
 def _title(text) -> str:
@@ -260,6 +265,95 @@ def placed_files(staged, media_dir) -> list:
     return out
 
 
+def _readonly_repos(source_repos, requested_repos) -> list[dict]:
+    """Merge inherited source repositories and launch-requested repositories, stripping worktree metadata and forcing
+    every entry to read-only so a newly branched topic never writes into the source topic's worktree."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for rows, default_source in ((source_repos, "touched"), (requested_repos, "declared")):
+        if not isinstance(rows, list):
+            continue
+        for repo in rows:
+            if not isinstance(repo, dict):
+                continue
+            name = str(repo.get("name") or "").strip()
+            if not name or name in seen:
+                continue
+            seen.add(name)
+            entry = {k: v for k, v in repo.items() if k not in _DROPPED_REPO_KEYS}
+            entry["name"] = name
+            entry["mode"] = "read"
+            entry["source"] = str(entry.get("source") or default_source)
+            out.append(entry)
+            if len(out) >= REPOS_MAX:
+                return out
+    return out
+
+
+def _branch_source(state_dir: Path, chat: str, payload: dict) -> dict | None:
+    """Validate optional ``from_topic`` / ``from_seq`` / ``excerpt`` on launch before opening any topic; returns the
+    validated source descriptor or None when not branching."""
+    from covey.core import projects
+    from covey.core.butler import is_butler_root_or_track
+    from covey.core.store import directory_store
+    from covey.core.text import cut
+    from covey.core.topics import load_topic, topic_number, topic_title
+
+    raw_from = payload.get("from_topic")
+    raw_seq = payload.get("from_seq")
+    raw_excerpt = payload.get("excerpt")
+    if raw_from in (None, ""):
+        if raw_seq not in (None, "") or raw_excerpt not in (None, ""):
+            raise ValueError("带原话题轮次或摘录时必须指定原话题")
+        return None
+    if not isinstance(raw_from, str) or not BRANCH_TOPIC_RE.fullmatch(raw_from.strip()):
+        raise ValueError("原话题编号格式不对")
+    from_topic = raw_from.strip()
+    from_seq: int | None = None
+    if raw_seq not in (None, ""):
+        if isinstance(raw_seq, bool) or not isinstance(raw_seq, int) or raw_seq < 1 or raw_seq > 1_000_000:
+            raise ValueError("原话题轮次编号要是正整数")
+        from_seq = raw_seq
+    excerpt = ""
+    if raw_excerpt not in (None, ""):
+        if not isinstance(raw_excerpt, str) or "\x00" in raw_excerpt:
+            raise ValueError("原话题摘录要是纯文字")
+        excerpt = raw_excerpt.strip()
+        if len(excerpt) > EXCERPT_CHARS:
+            raise ValueError(f"原话题摘录太长（最多 {EXCERPT_CHARS} 字）")
+    if is_butler_root_or_track(from_topic, chat):
+        raise ValueError("不支持从管家对话直接带上下文另开话题")
+    try:
+        source_topic = load_topic(state_dir, from_topic)
+    except (OSError, ValueError):
+        raise ValueError("原话题不存在或无法读取") from None
+    if not isinstance(source_topic, dict) or source_topic.get("chat_id") != chat:
+        raise ValueError("原话题不认识，或不在你的私聊里")
+    if source_topic.get("proxy"):
+        raise ValueError("代答话题不支持带上下文另开")
+    proj_meta = source_topic.get("project") if isinstance(source_topic.get("project"), dict) else {}
+    if proj_meta.get("role") == projects.LEAD or projects.lead_record(state_dir, from_topic, chat):
+        raise ValueError("不支持从专项负责人对话直接带上下文另开话题")
+    number = topic_number(state_dir, from_topic)
+    title = cut(topic_title(state_dir, from_topic), BRANCH_TITLE_CHARS)
+    if not title:
+        origin_meta = source_topic.get("origin") if isinstance(source_topic.get("origin"), dict) else {}
+        title = cut(origin_meta.get("title"), BRANCH_TITLE_CHARS)
+    source_running = any(
+        job.get("status") in {"running", "cancel_requested"}
+        for _, job in directory_store(state_dir / "jobs").query(topic_id=from_topic)
+    )
+    return {
+        "key": from_topic,
+        "number": number if isinstance(number, int) and number > 0 else None,
+        "title": title,
+        "source_topic": source_topic,
+        "from_seq": from_seq,
+        "excerpt": excerpt,
+        "source_running": source_running,
+    }
+
+
 def _target_project(state_dir: Path, chat: str, payload: dict) -> tuple[str, str]:
     """Validate optional ``project_key`` on launch before any side effects; returns ``(pid, name)`` or ``('', '')``."""
     raw = payload.get("project_key")
@@ -300,9 +394,35 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
         return record["answer"]
     if not record.get("plan"):
         pid, pname = _target_project(state_dir, chat, payload)
-        record = {"op_id": op_id, "chat_id": chat, "title": _title(text), "why": "你在网页上开的", "plan": plan_of(env, ctx, chat, payload),
+        branch = _branch_source(state_dir, chat, payload)
+        plan = plan_of(env, ctx, chat, payload)
+        now = time.time()
+        why = "你在网页上开的"
+        extra_record: dict = {}
+        if branch is not None:
+            ro_repos = _readonly_repos(branch["source_topic"].get("repos"), plan.get("repos"))
+            if ro_repos:
+                plan["repos"] = ro_repos
+            else:
+                plan.pop("repos", None)
+            src_label = f"T{branch['number']}" if branch["number"] else branch["key"][:12]
+            why = f"你在网页上从 {src_label} 带上下文另开的"
+            extra_record["branched_from"] = {
+                "key": branch["key"],
+                "number": branch["number"],
+                "title": branch["title"],
+                "at": now,
+                **({"from_seq": branch["from_seq"]} if branch["from_seq"] else {}),
+            }
+            extra_record["branch_spec"] = {
+                "from_seq": branch["from_seq"],
+                "excerpt": branch["excerpt"],
+                "source_running": branch["source_running"],
+            }
+        record = {"op_id": op_id, "chat_id": chat, "title": _title(text), "why": why, "plan": plan,
                   **({"project_key": pid, "project_name": pname} if pid else {}),
-                  "at": time.time(), "sequence": 0}
+                  **extra_record,
+                  "at": now, "sequence": 0}
         record["files"] = staged_files(env, op_id, record, payload, fetch)
         write_json(path, record, ensure_ascii=False)
     plan = record["plan"]
@@ -315,6 +435,32 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
     root = record["root_message_id"]
     event = {"chat_id": chat, "message_id": root, "root_id": root}
     label = butler_topics.bind_topic(env, app, request, path, record, {}, event, config, kind="web")
+    branched = record.get("branched_from") if isinstance(record.get("branched_from"), dict) else None
+    if branched and not record.get("branch_written"):
+        from covey.app.launch.switch_handoff import BranchHandoffSpec, write_branch_handoff
+        from covey.core.topics import load_topic
+
+        spec = record.get("branch_spec") if isinstance(record.get("branch_spec"), dict) else {}
+        try:
+            source_topic = load_topic(state_dir, str(branched["key"]))
+        except (OSError, ValueError):
+            source_topic = {}
+        write_branch_handoff(
+            state_dir,
+            state_dir / "topics" / str(record["topic_id"]),
+            source_topic if isinstance(source_topic, dict) else {},
+            BranchHandoffSpec(
+                source_topic_id=str(branched["key"]),
+                source_number=branched.get("number"),
+                source_title=str(branched.get("title") or ""),
+                from_seq=spec.get("from_seq"),
+                excerpt=str(spec.get("excerpt") or ""),
+                source_running=bool(spec.get("source_running")),
+            ),
+            readonly_repos=plan.get("repos") if isinstance(plan.get("repos"), list) else None,
+        )
+        record["branch_written"] = True
+        write_json(path, record, ensure_ascii=False)
     pid = str(record.get("project_key") or "")
     if pid and not record.get("joined") and not record.get("join_note"):
         # Re-verify project state right before joining; if the project ended mid-flight after bind_topic,
@@ -325,8 +471,11 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
             record["join_note"] = "目标专项已结束，已改为管家独立话题"
             write_json(path, record, ensure_ascii=False)
         else:
-            joined = project_members.join_topic(state_dir, pid, record["topic_id"], by="owner", log=env.runtime.log)
+            joined = project_members.join_topic(
+                state_dir, pid, record["topic_id"], by="owner", log=env.runtime.log, quiet=bool(branched),
+            )
             record["joined"] = True
+            record["project_is_group"] = projects.is_group(joined)
             joined_name = str(joined.get("name") or "")
             if joined_name:
                 record["project_name"] = joined_name
@@ -355,7 +504,8 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
     elif pid and record.get("joined"):
         raw_name = str(record.get("project_name") or pid)
         short_name = raw_name if len(raw_name) <= 30 else raw_name[:29] + "…"
-        in_proj = f"（归入专项「{short_name}」）"
+        kind_word = "分组" if record.get("project_is_group") else "专项"
+        in_proj = f"（归入{kind_word}「{short_name}」）"
     if plan["start"]:
         answer = f"已开 {named}{in_proj}：直接开工"
     elif env.runtime.access.feishu_deliverable(chat):

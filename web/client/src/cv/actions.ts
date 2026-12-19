@@ -29,6 +29,7 @@ export const ACTIONS: readonly ActionDef[] = [
   { id: 'topic.openProject', target: 'topic', label: '在专项里看', desktop: '话题页头', phone: '切换面板长按 / 话题列表行尾 / 页头 ⋯' },
   { id: 'topic.copyLink', target: 'topic', label: '复制链接', desktop: '侧栏右键', phone: '切换面板长按 / 话题列表行尾 / 页头 ⋯' },
   { id: 'topic.share', target: 'topic', label: '分享对话', desktop: '回复尾栏', phone: '回复尾栏 ⋯ 面板' },
+  { id: 'topic.branch', target: 'topic', label: '带上下文另开话题', desktop: '话题页头 ⋯ / 回答尾行 ⋯', phone: '页头 ⋯ 面板 / 回答尾行 ⋯ 面板' },
   { id: 'topic.stop', target: 'topic', label: '停止当前轮', desktop: '输入框停止钮', phone: '输入框停止钮' },
   { id: 'topic.openTab', target: 'topic', label: '在新标签页打开', desktop: '侧栏右键', desktopOnly: '手机内置浏览器单窗口直达，不另开标签页' },
   { id: 'project.newTopic', target: 'project', label: '新建话题', desktop: '侧栏 + / 右键 / 页头', phone: '切换面板 + / 长按菜单 / 页头 ⋯' },

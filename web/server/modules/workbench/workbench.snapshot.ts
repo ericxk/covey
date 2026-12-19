@@ -66,7 +66,7 @@ import {
 } from './workbench.room-read';
 import { autoControlOf } from './workbench.shapes';
 import {
-  actionsOf, answersOf, asksOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
+  actionsOf, answersOf, asksOf, branchedFromOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, questionItemsOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, sidebarOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
   workerFailoverOf,
   autonomyModeOf,
@@ -130,6 +130,8 @@ interface SnapTopicRow {
   title_custom: boolean | null;
   /** v43：话题实际用到的仓库（仅普通话题） */
   repos?: unknown;
+  /** 带上下文另开话题的来源话题（仅普通话题，有才带） */
+  branched_from?: unknown;
   /** v61 群里的话题：所在的群、谁开的、网页能做的操作（私聊的话题三个都是 null） */
   chat?: unknown;
   started_by?: unknown;
@@ -281,6 +283,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   case when jsonb_typeof(t.data->'pinned_at') = 'number' then (t.data->>'pinned_at')::float8 end as pinned_at,
   (t.data->>'title_custom') = 'true' as title_custom,
   ${repos} as repos,
+  t.data->'branched_from' as branched_from,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
   t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'panel_refs' as panel_refs, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->'caps' as caps, t.data->'failover' as failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy, ${session} as session, r.data as rdata
@@ -384,6 +387,8 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   if (r.kind === 'topic' || !r.kind) {
     const repos = reposOf(r.repos);
     if (repos) out.repos = repos;
+    const branchedFrom = branchedFromOf(r.branched_from);
+    if (branchedFrom) out.branched_from = branchedFrom;
     const chat = chatOf(r.chat);
     if (chat) out.chat = chat;
     const starter = starterOf(r.started_by);

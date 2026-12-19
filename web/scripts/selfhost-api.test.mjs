@@ -4908,3 +4908,101 @@ test('数据约定 v112：分组的 mode、侧栏偏好随快照带回；角色�
   assert.equal(inbox.items.find((i) => i.op_id === 'v112-gd')?.project_key, 'prj111bb');
   assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('v112-bad')));
 });
+
+test('带上下文另开话题与结论带回原话题：branched_from 透出、launch 可选字段校验与 say 带回', async () => {
+  const lr = await startLogin();
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const cookie = cookiePair(cookieOf(await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie }), 'covey_session'));
+  const originKey = 'a1b2c3d4e5f600001122334455667788';
+  const branchKey = 'b2c3d4e5f600112233445566778899aa';
+  const badBranchKey = 'c3d4e5f600112233445566778899aabb';
+  const now = Math.floor(Date.now() / 1000) + 120_000;
+  const pushed = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        {
+          type: 'topic',
+          key: originKey,
+          rev: 'br-o1',
+          data: { title: '数据合成主线', kind: 'topic', state: '空闲', number: 501, updated_at: now },
+        },
+        {
+          type: 'topic',
+          key: branchKey,
+          rev: 'br-b1',
+          data: {
+            title: '缓存细节排查',
+            kind: 'topic',
+            state: '做完',
+            number: 502,
+            updated_at: now + 10,
+            branched_from: { key: originKey, number: 501, title: '数据合成主线', extra_ignored: 'drop' },
+          },
+        },
+        {
+          type: 'topic',
+          key: badBranchKey,
+          rev: 'br-b2',
+          data: {
+            title: '坏来源元数据忽略',
+            kind: 'topic',
+            state: '空闲',
+            number: 503,
+            updated_at: now + 5,
+            branched_from: { key: '../evil', number: 1, title: 'bad' },
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+
+  const fullSnap = await (await api('/api/snapshot', { cookie })).json();
+  const compactSnap = await (await api('/api/snapshot?compact=1', { cookie })).json();
+  for (const snap of [fullSnap, compactSnap]) {
+    const origin = snap.topics.find((t) => t.key === originKey);
+    const branch = snap.topics.find((t) => t.key === branchKey);
+    const badBranch = snap.topics.find((t) => t.key === badBranchKey);
+    assert.equal(origin?.branched_from, undefined);
+    assert.deepEqual(branch?.branched_from, { key: originKey, number: 501, title: '数据合成主线' });
+    assert.equal(badBranch?.branched_from, undefined);
+  }
+  const turnsRes = await (await api(`/api/topics/${branchKey}/turns`, { cookie })).json();
+  assert.deepEqual(turnsRes.topic?.branched_from, { key: originKey, number: 501, title: '数据合成主线' });
+
+  const post = (op, kind, body) => api('/api/outbox', { method: 'POST', cookie, body: { op_id: op, kind, ...body } });
+  const baseLaunch = { text: '另开话题验证方案', model: 'claude:opus', effort: 'high', work_mode: '' };
+  const okLaunch = await post('br-launch-ok', 'launch', {
+    payload: { ...baseLaunch, from_topic: originKey, from_seq: 3, excerpt: '  这一轮需要单独深挖  ' },
+  });
+  assert.equal(okLaunch.status < 300, true, await okLaunch.clone().text());
+
+  const okSayBack = await post('br-say-back', 'say', {
+    topic_key: originKey,
+    payload: { text: '【带回自支线话题：T502 缓存细节排查】\n\n已验证完成，建议直接采用新方案。' },
+  });
+  assert.equal(okSayBack.status < 300, true, await okSayBack.clone().text());
+
+  for (const [op, payload] of [
+    ['br-bad-seq', { ...baseLaunch, from_seq: 2 }],
+    ['br-bad-exc', { ...baseLaunch, excerpt: '缺原话题' }],
+    ['br-bad-from', { ...baseLaunch, from_topic: '../bad' }],
+    ['br-bad-zero', { ...baseLaunch, from_topic: originKey, from_seq: 0 }],
+    ['br-bad-long', { ...baseLaunch, from_topic: originKey, excerpt: '长'.repeat(4001) }],
+  ]) {
+    assert.equal((await post(op, 'launch', { payload })).status, 400, op);
+  }
+
+  const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
+  const queuedLaunch = inbox.items.find((i) => i.op_id === 'br-launch-ok');
+  assert.equal(queuedLaunch?.payload?.from_topic, originKey);
+  assert.equal(queuedLaunch?.payload?.from_seq, 3);
+  assert.equal(queuedLaunch?.payload?.excerpt, '这一轮需要单独深挖');
+  const queuedBack = inbox.items.find((i) => i.op_id === 'br-say-back');
+  assert.equal(queuedBack?.topic_key, originKey);
+  assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('br-bad-')));
+});

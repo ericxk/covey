@@ -34,7 +34,7 @@ from covey.app.prompts import (GROUP_RULES, MEMORY_FIX_RULE, REMEMBER_RULE, brid
                                         resume_reminders, note_docs_block, turn_tail)
 from covey.app.turns.sessions import mark_system_rules, started_with_system_rules
 from covey.app.turns.recovery_cards import paint_answered
-from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, capped, relay_handoff, transcript_path_of
+from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, branch_handoff, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
 from covey.core import agent_command, agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, group_reply, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
@@ -951,6 +951,8 @@ class Runs:
         if proxy_topic(ctx):
             earlier = brief_history(earlier)  # Each earlier batch by its messages; its rules are this batch's.
             return ctx, first_turn_message(user_text, earlier) + handoff
+        if not handoff and not earlier:
+            earlier, handoff = branch_handoff(ctx, earlier)
         # Bound every earlier message with a full-text path so recent history never crowds out the latest message.
         bounded = capped(earlier, transcript_path=transcript_path_of(handoff), ctx=ctx,
                          max_total_bytes=RECENT_HISTORY_BUDGET_BYTES)

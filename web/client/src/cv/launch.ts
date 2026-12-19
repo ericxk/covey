@@ -6,6 +6,7 @@ import type { LaunchData, LaunchModel, LaunchPayload, LaunchWorkspace, SayFile, 
 import { newOpId, SNAPSHOT_KEY, useSettings } from '@client/src/hooks/use-workbench';
 import { pref, setPref } from './lib';
 import { formatModelName, formatModelOptions } from './modelName';
+import { clearBranchDraft, type BranchLaunchContext } from './branchContext';
 import { isRepoMode, launchPayload } from './launchRepos';
 import { opWords } from './opWords';
 import { sendOp, type OpResult } from './sendOp';
@@ -134,8 +135,12 @@ export interface LaunchBox {
   send: (text: string, onDone: () => void, files?: SayFile[]) => void;
 }
 
-/** 页面用的开新话题：没有 launch 块（旧 Covey）是 null；传 projectKey 时直接归属到该专项 */
-export function useLaunchBox(projectKey?: string | null): LaunchBox | null {
+/** 页面用的开新话题：没有 launch 块（旧 Covey）是 null；传 projectKey 时直接归属到该专项或分组；传 branch 时带上下文另开 */
+export function useLaunchBox(
+  projectKey?: string | null,
+  branch?: BranchLaunchContext | null,
+  allowGroupProject = false,
+): LaunchBox | null {
   const { data: settings } = useSettings();
   const st: Store = useStore();
   const qc = useQueryClient();
@@ -154,11 +159,11 @@ export function useLaunchBox(projectKey?: string | null): LaunchBox | null {
   const kept: Sel | null = st.touched && modelOf(data, st.touched.model) ? st.touched : null;
   const sel: Sel = kept ?? data.preselect;
   const edit = (f: (d: LaunchData, s: Sel) => Sel): void => put({ touched: f(data, sel) });
-  const targetProject: string | undefined = projectKey && data.supports_project ? projectKey : undefined;
+  const targetProject: string | undefined = projectKey && (data.supports_project || allowGroupProject) ? projectKey : undefined;
   const send = (text: string, onDone: () => void, files: SayFile[] = []): void => {
     const value: string = text.trim();
     if (!value || phase === 'sending') return;
-    const payload: LaunchPayload = launchPayload(data, sel, value, files, onDevice(data, sel), targetProject);
+    const payload: LaunchPayload = launchPayload(data, sel, value, files, onDevice(data, sel), targetProject, branch, allowGroupProject);
     setPhase('sending');
     setMessage('');
     void (async (): Promise<void> => {
@@ -179,6 +184,7 @@ export function useLaunchBox(projectKey?: string | null): LaunchBox | null {
         return;
       }
       put({ touched: null });
+      if (branch?.from_topic) clearBranchDraft(branch.from_topic, branch.from_seq ?? null);
       if (alive.current) onDone();
       show('done', r.message);
       // 等新话题推上来再跳：新 Covey 在回执里随带新话题条目（r.settled 拉一次快照即到）；

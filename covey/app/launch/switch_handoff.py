@@ -44,7 +44,7 @@ from covey.core.defaults import work_mode_tag
 from covey.core.harness import backend_capabilities, provides
 from covey.core.jobs import find_job_record, topic_turns
 from covey.core.session_guard import session_is_blocked
-from covey.core.state import epoch_seconds, write_private_text
+from covey.core.state import epoch_seconds, read_json, write_json, write_private_text
 from covey.core.history_storage import history_lines, maybe_save_full_text, recent_rounds, save_full_text
 from covey.core.topics import proxy_topic, read_topic, topic_traits
 
@@ -54,6 +54,9 @@ MESSAGE_CHARS = 2000  # Of each message in plain text.
 RECENT_HISTORY_BUDGET_BYTES = 16 * 1024  # Total UTF-8 bytes of "最近的对话" so old turns cannot crowd out the latest message.
 CUT = "…（完整内容见记录文件）"
 _TRANSCRIPT_PATH_RE = re.compile(r"^- 完整会话记录：([^\n（]+)", re.M)
+BRANCH_CONTEXT_FILE = "branch-context.json"
+BRANCH_EXCERPT_CHARS = 4000
+_SAFE_TAG_RE = re.compile(r"[^A-Za-z0-9._-]+")
 SUMMARY_CHARS = 4000  # Of the summary in the prompt; the file keeps it whole.
 WAITING = "正在请原模型写交接摘要（最多 3 分钟），写好后再开始本轮。"
 STOPPED = "已停止，没有写交接摘要。"
@@ -136,22 +139,9 @@ def _full_text_path(ctx, row: dict) -> str:
     return maybe_save_full_text(Path(history_path), mid, content, str(job.get("prompt_text") or ""))
 
 
-def write_transcript(ctx, topic):
-    """The topic's whole conversation as one Markdown file; returns (path, rounds)."""
-    switches = topic.get("switches") or []
-    lines = [f"# 话题完整会话记录（话题 {topic.get('topic_number') or topic.get('topic_id', '')[:12]}）", "",
-             f"生成时间：{time.strftime('%Y-%m-%d %H:%M:%S %Z')}；工作区：{topic.get('workspace_name')}（{topic.get('workdir')}）",
-             "按时间顺序记录本话题每条用户消息和每轮最终回复，不含工具调用过程。", ""]
-    if switches:
-        lines.append("配置更换记录：")
-        lines += [f"- {time.strftime('%m-%d %H:%M', time.localtime(s['at']))} "
-                  f"{_binding_label(s['from'])} → {_binding_label(s['to'])}"
-                  + (f"；工作目录 {s['from']['workdir']} → {s['to']['workdir']}" if moved(s) else "") for s in switches]
-        lines += ["", "之前各模型的原生会话记录（含工具调用细节，格式由各 Harness 自定）："]
-        lines += [f"- {_binding_label(s['from'])}：" + (s["from"].get("transcript") or
-                  (f"会话 {s['from']['session_id']}，文件未找到" if s["from"].get("session_id") else "没有原生会话"))
-                  for s in switches]
-        lines.append("")
+def _render_conversation_lines(ctx, topic, switches) -> tuple[list[str], int]:
+    """Render every user message and final reply from ``ctx.history_path`` as Markdown lines, returning (lines, rounds)."""
+    lines: list[str] = []
     # History times have whole seconds; a switch needs an idle topic, so its second starts the new binding.
     bindings = [(int(s["at"]), s["to"]) for s in switches]
     current = switches[0]["from"] if switches else {"title": "", "model": topic.get("model"), "effort": topic.get("effort")}
@@ -181,9 +171,205 @@ def write_transcript(ctx, topic):
             answered = True
             label = _binding_label(current) if current.get("title") else "回复"
             lines += [f"## 第 {rounds} 轮 · 回复（{label}） · {row.get('time', '')}", "", content, ""]
+    return lines, rounds
+
+
+def write_transcript(ctx, topic):
+    """The topic's whole conversation as one Markdown file; returns (path, rounds)."""
+    switches = topic.get("switches") or []
+    lines = [f"# 话题完整会话记录（话题 {topic.get('topic_number') or topic.get('topic_id', '')[:12]}）", "",
+             f"生成时间：{time.strftime('%Y-%m-%d %H:%M:%S %Z')}；工作区：{topic.get('workspace_name')}（{topic.get('workdir')}）",
+             "按时间顺序记录本话题每条用户消息和每轮最终回复，不含工具调用过程。", ""]
+    if switches:
+        lines.append("配置更换记录：")
+        lines += [f"- {time.strftime('%m-%d %H:%M', time.localtime(s['at']))} "
+                  f"{_binding_label(s['from'])} → {_binding_label(s['to'])}"
+                  + (f"；工作目录 {s['from']['workdir']} → {s['to']['workdir']}" if moved(s) else "") for s in switches]
+        lines += ["", "之前各模型的原生会话记录（含工具调用细节，格式由各 Harness 自定）："]
+        lines += [f"- {_binding_label(s['from'])}：" + (s["from"].get("transcript") or
+                  (f"会话 {s['from']['session_id']}，文件未找到" if s["from"].get("session_id") else "没有原生会话"))
+                  for s in switches]
+        lines.append("")
+    convo_lines, rounds = _render_conversation_lines(ctx, topic, switches)
+    lines.extend(convo_lines)
     path = ctx.history_path.parent / "handoff" / f"transcript-r{topic.get('binding_revision', 1)}.md"
     write_private_text(path, "\n".join(lines) + "\n")
     return path, rounds
+
+
+@dataclasses.dataclass(frozen=True)
+class BranchHandoffSpec:
+    """Immutable source snapshot metadata passed when exporting a read-only branch transcript."""
+    source_topic_id: str
+    source_number: int | None = None
+    source_title: str = ""
+    from_seq: int | None = None
+    excerpt: str = ""
+    source_running: bool = False
+
+
+def write_branch_handoff(
+    state_dir: Path,
+    target_topic_dir: Path,
+    source_topic: dict,
+    spec: BranchHandoffSpec,
+    *,
+    readonly_repos: list[dict] | None = None,
+) -> dict:
+    """Export a read-only transcript snapshot of ``spec.source_topic_id`` into ``target_topic_dir/handoff/`` and save
+    the first-turn context file so a newly branched topic can carry recent rounds and read full history on demand
+    without native session cloning."""
+    from types import SimpleNamespace
+
+    state_dir = Path(state_dir)
+    target_topic_dir = Path(target_topic_dir)
+    source_topic_id = spec.source_topic_id
+    source_history = state_dir / "topics" / source_topic_id / "history.jsonl"
+    source_ctx = SimpleNamespace(state_dir=state_dir, topic_id=source_topic_id, history_path=source_history)
+    switches = source_topic.get("switches") or []
+    source_number = spec.source_number
+    label = f"T{source_number}" if isinstance(source_number, int) and source_number > 0 else source_topic_id[:12]
+    safe_tag = _SAFE_TAG_RE.sub("-", label).strip("-") or source_topic_id[:12]
+    clean_title = str(spec.source_title or "").strip()
+    title_suffix = f"「{clean_title}」" if clean_title else ""
+    lines = [
+        f"# 原话题只读会话记录（来自话题 {label}{title_suffix}）",
+        "",
+        f"生成时间：{time.strftime('%Y-%m-%d %H:%M:%S %Z')}；原工作目录：{source_topic.get('workspace_name') or ''}（{source_topic.get('workdir') or ''}）",
+        "按时间顺序记录原话题截至另开时刻的每条用户消息和每轮最终回复，不含工具调用过程。此文件仅供只读查阅，不要修改原话题文件。",
+    ]
+    if spec.source_running:
+        lines.append("注意：另开时刻原话题有一轮正在运行中，以下记录截至另开时刻。")
+    repo_names: list[str] = []
+    if readonly_repos:
+        lines.append("")
+        lines.append("原话题关联仓库（一律按只读参考带入，切勿修改原话题工作区）：")
+        for repo in readonly_repos:
+            name = str(repo.get("name") or "").strip()
+            if not name:
+                continue
+            repo_names.append(name)
+            rpath = str(repo.get("path") or "").strip()
+            lines.append(f"- {name}（只读）" + (f"：{rpath}" if rpath else ""))
+    run_dir = str(source_topic.get("run_dir") or "").strip()
+    if run_dir:
+        lines += ["", f"原话题产物目录线索（只读参考）：{run_dir}"]
+    lines.append("")
+    convo_lines, rounds = _render_conversation_lines(source_ctx, source_topic, switches)
+    if convo_lines:
+        lines.extend(convo_lines)
+    else:
+        lines += ["（原话题截至另开时刻暂无历史对话记录。）", ""]
+    handoff_dir = target_topic_dir / "handoff"
+    transcript_path = handoff_dir / f"from-{safe_tag}.md"
+    write_private_text(transcript_path, "\n".join(lines) + "\n")
+    raw_recent = recent_rounds(source_history, HANDOFF_ROUNDS)
+    recent_rows: list[dict] = []
+    for row in raw_recent:
+        if not isinstance(row, dict) or row.get("role") not in {"user", "assistant"}:
+            continue
+        content = str(row.get("content") or "").strip()
+        if not content:
+            continue
+        kept = {"role": row["role"], "content": content}
+        for field in ("time", "message_id", "full_text_path", "sender_id", "chat_type"):
+            val = row.get(field)
+            if val not in (None, ""):
+                kept[field] = val
+        if "full_text_path" not in kept:
+            resolved_full = _full_text_path(source_ctx, row)
+            if resolved_full:
+                kept["full_text_path"] = resolved_full
+        recent_rows.append(kept)
+    clean_excerpt = str(spec.excerpt or "").strip()
+    if len(clean_excerpt) > BRANCH_EXCERPT_CHARS:
+        clean_excerpt = clean_excerpt[:BRANCH_EXCERPT_CHARS - 1].rstrip() + "…"
+    context = {
+        "key": source_topic_id,
+        "number": source_number if isinstance(source_number, int) and source_number > 0 else None,
+        "title": clean_title,
+        "at": time.time(),
+        "transcript_path": str(transcript_path),
+        "rounds": rounds,
+        "source_running": bool(spec.source_running),
+        "repos": repo_names,
+        "recent_rows": recent_rows,
+        **({"from_seq": spec.from_seq} if isinstance(spec.from_seq, int) and spec.from_seq > 0 else {}),
+        **({"excerpt": clean_excerpt} if clean_excerpt else {}),
+    }
+    write_json(handoff_dir / BRANCH_CONTEXT_FILE, context, ensure_ascii=False, indent=2)
+    return {"transcript_path": str(transcript_path), "rounds": rounds}
+
+
+def branch_note(context: dict, kept_rounds: int) -> str:
+    """First-turn prompt addendum explaining the origin topic, focused excerpt, recent rounds and read-only transcript."""
+    num = context.get("number")
+    src_key = str(context.get("key") or "")
+    label = f"T{num}" if isinstance(num, int) and num > 0 else (src_key[:12] or "原话题")
+    title = str(context.get("title") or "").strip()
+    named = f"「{title}」" if title else ""
+    origin = f"{label}{named}" if named else f"{label} "
+    parts = [
+        f"\n\n本话题是从原话题 {origin}带上下文另开的独立话题，由你处理用户的新问题；原话题保持原样不受影响。",
+    ]
+    from_seq = context.get("from_seq")
+    seq_part = f"（原话题第 {from_seq} 轮）" if isinstance(from_seq, int) and from_seq > 0 else ""
+    excerpt = str(context.get("excerpt") or "").strip()
+    if excerpt:
+        quoted = "\n".join(f"> {line}" if line else ">" for line in excerpt.splitlines())
+        parts.append(f"- 重点承接内容{seq_part}：\n\n{quoted}\n")
+    elif seq_part:
+        parts.append(f"- 触发位置：原话题第 {from_seq} 轮附近。")
+    tpath = str(context.get("transcript_path") or "").strip()
+    rounds = int(context.get("rounds") or 0)
+    if tpath:
+        if kept_rounds > 0:
+            recent_hint = (
+                f"上面的“最近的对话”是原话题 {label} 截至另开时刻的最近 {kept_rounds} 轮原文（每条最多 {MESSAGE_CHARS} 字），"
+                "不是本话题自己做完的轮次；需要更早的背景、决定或细节时先读这个文件，不要凭印象猜。文件较大时分段读取。"
+            )
+        else:
+            recent_hint = "原话题截至另开时刻还没有已完成的对话轮次；需要核对详情时可查看该文件。"
+        parts.append(
+            f"- 完整会话记录：{tpath}（原话题 {label} 只读记录，共 {rounds} 轮，按时间顺序记录每条用户消息和每轮最终回复，"
+            f"不含工具调用过程；仅供按需只读查阅，不要修改原话题文件）。{recent_hint}"
+        )
+    repos = [str(r).strip() for r in (context.get("repos") or ()) if str(r).strip()]
+    if repos:
+        parts.append(
+            f"- 引用仓库（一律只读参考）：{'、'.join(repos)}。不要复用或改动原话题的工作区；"
+            "如本话题确需改代码，请按常规另建本话题自己的 worktree。"
+        )
+    if context.get("source_running"):
+        parts.append("- 原话题在另开时刻有一轮仍在运行中，上述记录截至另开时刻。")
+    return "\n".join(parts)
+
+
+def branch_handoff(ctx, earlier: list[dict]) -> tuple[list[dict], str]:
+    """Return ``(recent_rows, branch_note)`` on the first fresh turn of a topic launched with ``branched_from``,
+    or ``(earlier, '')`` once the topic has prior turns of its own or is not branched."""
+    if earlier:
+        return earlier, ""
+    try:
+        topic = read_topic(ctx)
+    except (OSError, ValueError, KeyError):
+        return earlier, ""
+    origin = topic.get("branched_from")
+    if not isinstance(origin, dict) or not str(origin.get("key") or "").strip():
+        return earlier, ""
+    ctx_path = ctx.history_path.parent / "handoff" / BRANCH_CONTEXT_FILE
+    try:
+        context = read_json(ctx_path)
+    except (OSError, ValueError):
+        context = {}
+    if not isinstance(context, dict) or not context.get("key"):
+        context = dict(origin)
+    raw_rows = context.get("recent_rows")
+    recent_rows = [row for row in raw_rows if isinstance(row, dict)] if isinstance(raw_rows, list) else []
+    kept_rounds = sum(1 for row in recent_rows if row.get("role") == "assistant")
+    if kept_rounds == 0 and recent_rows:
+        kept_rounds = 1
+    return recent_rows, branch_note(context, min(kept_rounds, HANDOFF_ROUNDS))
 
 
 def moved(switch):

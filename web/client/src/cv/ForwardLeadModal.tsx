@@ -7,12 +7,15 @@ import { useNavigate } from 'react-router-dom';
 import { Send } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { SnapshotProject } from '@shared/api.interface';
+import type { SnapshotProject, SnapshotTopic, TopicBranchOrigin } from '@shared/api.interface';
 import { newOpId, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { RouteCloseGuard } from '@/components/ui/portal';
+import { branchOriginLabel } from './branchContext';
+import { topicAllows } from './groups';
+import { isRunning } from './lib';
 import { sendOp } from './sendOp';
-import { buildForwardToLeadPayload, selectableLeadProjects, type ShareRound } from './shareFormat';
+import { buildBringBackPayload, buildForwardToLeadPayload, selectableLeadProjects, type ShareRound } from './shareFormat';
 import './share.css';
 
 export interface ForwardLeadModalProps {
@@ -143,6 +146,146 @@ export const ForwardLeadModal: React.FC<ForwardLeadModalProps> = ({ sourceTitle,
             <button type="button" className="shm-btn" onClick={onClose}>取消</button>
             <button type="button" className="shm-btn pri" disabled={!chosen || sending} onClick={() => void submit()}>
               <Send /> {sending ? '转发中…' : chosen ? `发给「${chosen.title}」负责人` : '发给负责人'}
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+};
+
+export interface BringBackTopicModalProps {
+  sourceTitle: string;
+  target: TopicBranchOrigin;
+  round: ShareRound;
+  onClose: () => void;
+}
+
+/** 支线话题回答尾行的「带回 Txxxx」弹窗：复用 ForwardLeadModal 骨架，经现有 say 发回原话题 */
+export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ sourceTitle, target, round, onClose }) => {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const { data: snap } = useSnapshot();
+  const [note, setNote] = useState<string>('');
+  const [includeOwner, setIncludeOwner] = useState<boolean>(round.owner.length > 0 && !String(round.agent?.body || '').trim());
+  const [sending, setSending] = useState<boolean>(false);
+
+  const originTopic: SnapshotTopic | undefined = useMemo(
+    () => (snap?.topics ?? []).find((item: SnapshotTopic) => item.key === target.key),
+    [snap?.topics, target.key],
+  );
+  const originLabel: string = branchOriginLabel(target);
+  const originTitle: string = originTopic?.title || target.title || originLabel;
+  const originReadOnly: boolean = Boolean(originTopic && !topicAllows(originTopic, 'say'));
+  const originRunning: boolean = Boolean(originTopic && isRunning(originTopic));
+
+  const payload = useMemo(
+    () => buildBringBackPayload([round], note, sourceTitle, includeOwner),
+    [round, note, sourceTitle, includeOwner],
+  );
+
+  const submit = async (): Promise<void> => {
+    if (originReadOnly || sending || !payload.text.trim()) return;
+    setSending(true);
+    try {
+      const res = await sendOp(
+        {
+          op_id: newOpId(),
+          kind: 'say',
+          topic_key: target.key,
+          payload: {
+            text: payload.text,
+            ...(payload.reuseImages.length ? { reuse_images: payload.reuseImages } : {}),
+          },
+        },
+        qc,
+      );
+      if (res.phase === 'done') {
+        const dest = `/topics/${encodeURIComponent(target.key)}`;
+        toast.success(`已带回 ${originLabel}`, {
+          action: { label: '去原话题看', onClick: () => navigate(dest) },
+        });
+        onClose();
+      } else {
+        toast.error(res.message || '带回失败，请稍后重试');
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <>
+      <RouteCloseGuard open onClose={onClose} />
+      <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+        <DialogContent
+          title={`把结论带回 ${originLabel}`}
+          size="md"
+          noPadding
+          className="shm-card shm-card-bui"
+          aria-label={`把结论带回 ${originLabel}`}
+          data-testid="bring-back-modal"
+        >
+          <div className="shm-body">
+            <div className="shm-field">
+              <div className="shm-label">目标原话题</div>
+              <div className="shm-row shm-row-static" data-testid="bring-back-target">
+                <div className="shm-row-main">
+                  <div className="shm-row-title">
+                    {target.number ? `T${target.number} · ` : ''}
+                    {originTitle}
+                  </div>
+                  <div className="shm-row-sub">
+                    {originReadOnly
+                      ? '原话题当前只读，暂无法发回'
+                      : originRunning
+                        ? '原话题正在运行，发送后将作为补充说明送入当前轮'
+                        : '发送后将作为原话题的下一条消息继续'}
+                  </div>
+                </div>
+                {originTopic?.state ? <span className="shm-note">{originTopic.state}</span> : null}
+              </div>
+            </div>
+
+            <div className="shm-field">
+              <div className="shm-label">
+                <span>附言（可选）</span>
+                {round.owner.length > 0 ? (
+                  <label className="shm-pick">
+                    <input
+                      type="checkbox"
+                      checked={includeOwner}
+                      onChange={(e) => setIncludeOwner(e.target.checked)}
+                      data-testid="bring-back-include-owner"
+                    />
+                    <span>一并带上原提问</span>
+                  </label>
+                ) : null}
+              </div>
+              <textarea
+                className="shm-ta"
+                value={note}
+                placeholder="写一句结论交代，比如：支线已验证通过，主线按这个方案继续（可不填）"
+                onChange={(e) => setNote(e.target.value)}
+                data-testid="bring-back-note"
+              />
+            </div>
+
+            <p className="shm-note">
+              将带回约 {payload.text.length} 字正文{payload.reuseImages.length ? `，并自动附带 ${payload.reuseImages.length} 张历史图片（免重传）` : ''}。
+            </p>
+          </div>
+
+          <div className="shm-foot">
+            <button type="button" className="shm-btn" onClick={onClose}>取消</button>
+            <button
+              type="button"
+              className="shm-btn pri"
+              disabled={originReadOnly || sending || !payload.text.trim()}
+              onClick={() => void submit()}
+              data-testid="bring-back-submit"
+            >
+              <Send /> {sending ? '带回中…' : `带回 ${originLabel}`}
             </button>
           </div>
         </DialogContent>

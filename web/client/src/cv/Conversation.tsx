@@ -7,7 +7,7 @@ import type { CollabView, OutboxView, QuestionView, RoomRoleFilter, RoomScopeKin
 import { UPLOAD_MAX_FILES } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
-import { cachedOverlaySnapshot, isRoomFetched, newOpId, openQuestionsByTopicOf, projectMapOf, SNAPSHOT_KEY, topicMapOf, useRoomTurns, useSnapshot, useSnapshotLive, useSnapshotSelect, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
+import { cachedOverlaySnapshot, isRoomFetched, newOpId, openQuestionsByTopicOf, projectMapOf, SNAPSHOT_KEY, topicMapOf, useRoomTurns, useSettings, useSnapshot, useSnapshotLive, useSnapshotSelect, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, roomFloorOf, roomMinAt, withTurnsConfig } from '../data/feedPage';
 import { isOverlayPhase, pendingOps, type PendingOp } from '../data/pendingOps';
@@ -134,13 +134,16 @@ import {
   setSideComposerWidth,
   useSideComposerStore,
 } from './sideComposerStore';
-import { TurnActionsCtx, syncTopicStatusIndex } from './AnswerFoot';
+import { TurnActionsCtx, syncTopicStatusIndex, type TurnActions } from './AnswerFoot';
 import { ExcerptFloat } from './Md';
 import { pairTopicWakeTriggers } from './autoWake';
+import { branchOriginLabel, buildBranchNewPath, canBranchFromTopic, clipBranchExcerpt, saveBranchDraft } from './branchContext';
+import { stripLegacyGreyNote } from './replyVariant';
 import type { ShareRound, ShareSpeaker } from './shareFormat';
 
 const ShareModalLazy = React.lazy(() => import('./ShareModal').then((m) => ({ default: m.ShareModal })));
 const ForwardLeadModalLazy = React.lazy(() => import('./ForwardLeadModal').then((m) => ({ default: m.ForwardLeadModal })));
+const BringBackTopicModalLazy = React.lazy(() => import('./ForwardLeadModal').then((m) => ({ default: m.BringBackTopicModal })));
 /** hold 时画的行（空） */
 const NO_ROWS: FeedRow[] = [];
 /** 对象的短编号（元素缓存的签名里认“是不是同一个对象”） */
@@ -477,6 +480,7 @@ const ConversationInner: React.FC<ConversationProps & {
   const [hl, setHl] = useState<HlTarget | null>(null);
   const [shareKey, setShareKey] = useState<string | null>(null);
   const [forwardKey, setForwardKey] = useState<string | null>(null);
+  const [bringBackKey, setBringBackKey] = useState<string | null>(null);
   const [queueEditing, setQueueEditing] = useState<boolean>(false);
   const [escArmed, setEscArmed] = useState<boolean>(false);
   const [replyExtState, setReplyExtState] = useState<{ topicKey: string; enabled: boolean }>({ topicKey, enabled: false });
@@ -497,6 +501,7 @@ const ConversationInner: React.FC<ConversationProps & {
   useEffect(() => {
     setShareKey(null);
     setForwardKey(null);
+    setBringBackKey(null);
     setQueueEditing(false);
     setEscArmed(false);
     setReplyExtState((cur) => ({
@@ -512,10 +517,19 @@ const ConversationInner: React.FC<ConversationProps & {
       escTimerRef.current = 0;
     }
   }, [topicKey]);
-  const turnActions = useMemo(() => ({
-    onShare: (k: string) => setShareKey(k),
-    onForward: (k: string) => setForwardKey(k),
-  }), []);
+  const { data: convSettings } = useSettings();
+  const canLaunchBranch: boolean = Boolean(convSettings?.data?.launch);
+  const branchRef = useRef<{
+    groups: Group[];
+    topic: SnapshotTopic | undefined;
+    topicKey: string;
+    nav: ReturnType<typeof usePaneNavigate> | null;
+  }>({
+    groups: [],
+    topic: undefined,
+    topicKey,
+    nav: null,
+  });
   const sendOutbox = useSendOutbox();
   const elCache = useRef<Map<string, React.ReactElement>>(new Map());
   const quoteFns = useRef<WeakMap<RoomTurn, () => void>>(new WeakMap());
@@ -1245,7 +1259,7 @@ const ConversationInner: React.FC<ConversationProps & {
   };
 
   const shareData = useMemo(() => {
-    if (!shareKey && !forwardKey) return null;
+    if (!shareKey && !forwardKey && !bringBackKey) return null;
     const curSnap: SnapshotResponse | undefined = snap ?? getLatestSnap();
     const allRounds: ShareRound[] = [];
     for (const g of groups) {
@@ -1297,8 +1311,57 @@ const ConversationInner: React.FC<ConversationProps & {
       subtitle,
       shareRound: findRound(shareKey),
       forwardRound: findRound(forwardKey),
+      bringBackRound: findRound(bringBackKey),
     };
-  }, [shareKey, forwardKey, groups, mode, topicWho, topicFace, room, snap, getLatestSnap, butlerKey, who, topic]);
+  }, [shareKey, forwardKey, bringBackKey, groups, mode, topicWho, topicFace, room, snap, getLatestSnap, butlerKey, who, topic]);
+
+  branchRef.current = { groups, topic, topicKey, nav };
+  const branchEligible: boolean = mode === 'topic' && !room && canBranchFromTopic(topic, canLaunchBranch);
+  const branchOrigin = mode === 'topic' && !room ? topic?.branched_from : undefined;
+  const bringBackLabel: string | undefined = branchOrigin ? `带回 ${branchOriginLabel(branchOrigin)}` : undefined;
+  const turnActions: TurnActions = useMemo(() => ({
+    onShare: (k: string) => setShareKey(k),
+    onForward: (k: string) => setForwardKey(k),
+    ...(branchEligible
+      ? {
+          onBranch: (k: string) => {
+            const cur = branchRef.current;
+            const hit = cur.groups.find((g: Group) => g.agent?.key === k || g.owner.some((o) => o.key === k));
+            const seq: number | undefined = hit?.agent?.seq ?? hit?.owner[0]?.seq;
+            const rawExcerpt: string = stripLegacyGreyNote(String(hit?.agent?.body || ''))
+              || hit?.owner.map((o) => String(o.display ?? o.body ?? '')).join('\n')
+              || '';
+            const excerpt: string = clipBranchExcerpt(rawExcerpt, 1600);
+            const srcHint = {
+              key: cur.topicKey,
+              number: cur.topic?.number ?? null,
+              title: cur.topic?.title || '',
+              ...(cur.topic?.repos?.length ? { repos: cur.topic.repos } : {}),
+            };
+            saveBranchDraft({
+              from_topic: cur.topicKey,
+              ...(typeof seq === 'number' && seq >= 1 ? { from_seq: seq } : {}),
+              ...(excerpt ? { excerpt } : {}),
+              source: srcHint,
+            });
+            void cur.nav?.(
+              buildBranchNewPath({
+                topicKey: cur.topicKey,
+                seq,
+                projectKey: cur.topic?.project_key,
+              }),
+              { state: { branchExcerpt: excerpt, branchSource: srcHint } },
+            );
+          },
+        }
+      : {}),
+    ...(bringBackLabel
+      ? {
+          onBringBack: (k: string) => setBringBackKey(k),
+          bringBackLabel,
+        }
+      : {}),
+  }), [branchEligible, bringBackLabel]);
 
   const askEl = useRef<HTMLDivElement>(null);
   const askMounted: boolean = !!question && (hold || (!!data && !isPlaceholderData));
@@ -2314,6 +2377,16 @@ const ConversationInner: React.FC<ConversationProps & {
             sourceTitle={shareData.title}
             round={shareData.forwardRound}
             onClose={() => setForwardKey(null)}
+          />
+        </Suspense>
+      ) : null}
+      {bringBackKey && branchOrigin && shareData?.bringBackRound ? (
+        <Suspense fallback={null}>
+          <BringBackTopicModalLazy
+            sourceTitle={topic?.number ? `T${topic.number} ${shareData.title}`.trim() : shareData.title}
+            target={branchOrigin}
+            round={shareData.bringBackRound}
+            onClose={() => setBringBackKey(null)}
           />
         </Suspense>
       ) : null}
