@@ -695,7 +695,6 @@ export function poolBadgeOf(source: QuotaSource, a: QuotaAccount, p: QuotaPool):
 export interface AccountTopicsInfo {
   count: number;
   text: string;
-  zero: boolean;
   title: string;
 }
 
@@ -709,16 +708,15 @@ export function accountTopicsOf(a: QuotaAccount): AccountTopicsInfo | null {
   if (!acctHas && !poolHas) return null;
   const count: number = acctHas
     ? Math.max(0, Math.floor(a.topics as number))
-    : a.pools.reduce((sum: number, p: QuotaPool) => sum + (typeof p.topics === 'number' && p.topics > 0 ? Math.floor(p.topics) : 0), 0);
+    : a.pools.reduce((sum: number, p: QuotaPool) => sum + (typeof p.topics === 'number' && Number.isFinite(p.topics) && p.topics > 0 ? Math.floor(p.topics) : 0), 0);
   if (count <= 0) return null;
   const poolParts: string[] = a.pools
-    .filter((p: QuotaPool) => Boolean(p.label || p.key) && typeof p.topics === 'number' && Number.isFinite(p.topics) && p.topics > 0)
+    .filter((p: QuotaPool) => Boolean(p.label || p.key) && typeof p.topics === 'number' && Number.isFinite(p.topics) && Math.floor(p.topics) > 0)
     .map((p: QuotaPool) => `${groupLabelOf(p.key, p.label)} ${Math.floor(p.topics as number)} 个活跃话题`);
   const head: string = poolParts.length ? poolParts.join(' · ') : `当前共 ${count} 个活跃话题`;
   return {
     count,
     text: `${count} 个活跃话题`,
-    zero: false,
     title: `${head}\n${ACTIVE_TOPICS_SCOPE}`,
   };
 }

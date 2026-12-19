@@ -466,7 +466,7 @@ export const SwitchAccountDialog: React.FC<SwitchDialogProps> = ({
               </span>
             </div>
             <span className="sw-tier-cost">
-              不打断在跑一轮；老会话换新不带原缓存，多花一次本地交接上下文。
+              不打断在跑一轮；旧会话换新不带原缓存，多花一次本地交接上下文。
             </span>
           </button>
 

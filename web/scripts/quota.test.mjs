@@ -855,15 +855,19 @@ test('方案 A 切号浮层数据：受影响老会话数汇总、各组剩余�
   const meta = QS.selectQuotaAccountMeta(s, s.accounts[0], NOW, NOW - 10);
   assert.equal(meta.topics.text, '5 个活跃话题');
   assert.equal(meta.topics.count, 5);
-  assert.equal(meta.topics.zero, false);
+  assert.equal('zero' in meta.topics, false);
   assert.equal(
     meta.topics.title,
     `Gemini 3 个活跃话题 · Claude / GPT 2 个活跃话题\n${Q.ACTIVE_TOPICS_SCOPE}`,
   );
-  // 仅单池有活跃话题时，悬停只列有活跃话题的模型组
+  // 仅单池有活跃话题时，悬停只列有活跃话题的模型组；小于 1 的小数池向下取整为 0 后不拼进悬停明细
   const metaSpare = QS.selectQuotaAccountMeta(s, s.accounts[1], NOW, 0);
   assert.equal(metaSpare.topics.text, '1 个活跃话题');
   assert.equal(metaSpare.topics.title, `Gemini 1 个活跃话题\n${Q.ACTIVE_TOPICS_SCOPE}`);
+  const fractional = Q.accountTopicsOf(
+    acct('小数号', [pool([], { key: 'gemini', label: 'Gemini', topics: 0.5 })], { topics: 1 }),
+  );
+  assert.equal(fractional.title, `当前共 1 个活跃话题\n${Q.ACTIVE_TOPICS_SCOPE}`);
   // 活跃话题数为 0 时行内不展示“挂着 0 个话题”（返回 null），无 topics 字段的只读网关也返回 null
   assert.equal(QS.selectQuotaAccountMeta(s, s.accounts[2], NOW, 0).topics, null);
   assert.equal(Q.accountTopicsOf(acct('零号', [pool([], { key: 'gemini', label: 'Gemini', topics: 0 })], { topics: 0 })), null);

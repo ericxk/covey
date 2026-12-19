@@ -1626,3 +1626,135 @@ class ManualControlTests(TurnSetup):
         with mock.patch("os.scandir", side_effect=guard_topics_scandir):
             after_unlink = agy_accounts.topic_counts(self.ctx.state_dir, now=now + 120)
         self.assertEqual(after_unlink, {"gemini": {"主号": 1}})
+
+    def test_topic_counts_bindings_ttl_does_not_slide_and_promotes_live_bound_topics(self):
+        # Fast-path ticks preserve the original binding-index timestamp (so 300s full rescan triggers under 60s polling)
+        # and promote newly bound live topics so a bind-before-session-file race never drops counts after job completion.
+        now = 1_800_000_000.0
+        records = agy_accounts.Records(self.ctx.state_dir)
+        sid0 = "30000000-0000-4000-8000-000000000000"
+        sid1 = "30000000-0000-4000-8000-000000000001"
+        sid2 = "30000000-0000-4000-8000-000000000002"
+        records.bind(sid0, "主号")
+        records.bind(sid2, "副号")
+
+        def make_dir(tid, sid, age=60):
+            folder = self.ctx.state_dir / "topics" / tid
+            folder.mkdir(parents=True, exist_ok=True)
+            if sid is not None:
+                (folder / agy_accounts.SESSION_FILE).write_text(sid, encoding="utf-8")
+            (folder / "topic.json").write_text(json.dumps({"harness_id": "agy", "model": "gemini-4-neon"}), encoding="utf-8")
+            hist = folder / "history.jsonl"
+            hist.write_text('{"role":"user","text":"hi"}\n', encoding="utf-8")
+            os.utime(hist, (now - age, now - age))
+
+        make_dir("t_base", sid0)
+        make_dir("t_race", None)
+        make_dir("t_existing_idle", None)
+        upsert_job_record(self.ctx.state_dir, "job-race", topic_id="t_race", job_id=301, status="running")
+        # Simulate cross-process Turn.settle() binding sid1 before topics/t_race/agy_session_id is written.
+        records.bind(sid1, "主号")
+
+        fake_mono = [1000.0]
+        with mock.patch("covey.backends.agy.accounts.time.monotonic", side_effect=lambda: fake_mono[0]):
+            # Full scan runs at t=1000 before agy_session_id exists on t_race or t_existing_idle.
+            self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now), {"gemini": {"主号": 1}})
+            # Now agy_session_id lands on running t_race and idle t_existing_idle (same sessions.json / topics/ mtime).
+            (self.ctx.state_dir / "topics" / "t_race" / agy_accounts.SESSION_FILE).write_text(sid1, encoding="utf-8")
+            (self.ctx.state_dir / "topics" / "t_existing_idle" / agy_accounts.SESSION_FILE).write_text(sid2, encoding="utf-8")
+            # At +60s while t_race is still running, fast path discovers t_race via live_topics and promotes it into bound_tids.
+            fake_mono[0] = 1060.0
+            self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now + 60), {"gemini": {"主号": 2}})
+            # Job finishes: t_race leaves live_topics but stays counted immediately at +120s because it was promoted.
+            upsert_job_record(self.ctx.state_dir, "job-race", topic_id="t_race", job_id=301, status="done")
+            fake_mono[0] = 1120.0
+            self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now + 120), {"gemini": {"主号": 2}})
+            # Continuing 60s ticks must NOT slide the 300s binding TTL: at +300s, a full rescan picks up t_existing_idle.
+            for step in (3, 4):
+                fake_mono[0] = 1000.0 + step * 60.0
+                agy_accounts.topic_counts(self.ctx.state_dir, now=now + step * 60.0)
+            fake_mono[0] = 1300.0
+            self.assertEqual(
+                agy_accounts.topic_counts(self.ctx.state_dir, now=now + 300),
+                {"gemini": {"主号": 2, "副号": 1}},
+            )
+
+    def test_topic_counts_isolates_corrupt_files_and_does_not_create_jobs_dir(self):
+        # Read-only topic_counts must not create jobs/, and must survive bad UTF-8 pointers and malformed revisit/job fields.
+        now = 1_800_000_000.0
+        records = agy_accounts.Records(self.ctx.state_dir)
+        sid_ok = "40000000-0000-4000-8000-000000000001"
+        records.bind(sid_ok, "主号")
+
+        ok_dir = self.ctx.state_dir / "topics" / "t_ok"
+        ok_dir.mkdir(parents=True)
+        (ok_dir / agy_accounts.SESSION_FILE).write_text(sid_ok, encoding="utf-8")
+        (ok_dir / "topic.json").write_text(json.dumps({"harness_id": "agy", "model": "gemini-4-neon"}), encoding="utf-8")
+        hist = ok_dir / "history.jsonl"
+        hist.write_text('{"role":"user","text":"ok"}\n', encoding="utf-8")
+        os.utime(hist, (now - 60, now - 60))
+
+        # 1. Calling topic_counts on a state_dir without jobs/ must not create jobs/.
+        jobs_path = self.ctx.state_dir / "jobs"
+        self.assertFalse(jobs_path.exists())
+        self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now), {"gemini": {"主号": 1}})
+        self.assertFalse(jobs_path.exists())
+
+        # 2. Non-UTF-8 agy_session_id, malformed revisit due_at, and non-numeric job_id must not crash topic_counts().
+        bad_dir = self.ctx.state_dir / "topics" / "t_bad_utf8"
+        bad_dir.mkdir(parents=True)
+        (bad_dir / agy_accounts.SESSION_FILE).write_bytes(b"\xff\xfe\x00\x80")
+        (bad_dir / "topic.json").write_text(json.dumps({"harness_id": "agy", "model": "gemini-4-neon"}), encoding="utf-8")
+        bad_hist = bad_dir / "history.jsonl"
+        bad_hist.write_text('{"role":"user","text":"bad"}\n', encoding="utf-8")
+        os.utime(bad_hist, (now - 60, now - 60))
+
+        rdir = self.ctx.state_dir / "revisits"
+        rdir.mkdir(parents=True)
+        (rdir / "t_bad_rev.json").write_text(
+            json.dumps({"topic_id": "t_bad_rev", "state": "pending", "due_at": "not-a-float"}), encoding="utf-8"
+        )
+        jobs_path.mkdir(parents=True)
+        (jobs_path / "bad_job.json").write_text(
+            json.dumps({"key": "bad", "topic_id": "t_ok", "job_id": "oops", "status": "running"}), encoding="utf-8"
+        )
+        self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now + 1), {"gemini": {"主号": 1}})
+
+    def test_topic_counts_detects_inode_replace_and_honors_explicit_now_boundary(self):
+        # _path_sig includes st_ino for same-size same-mtime atomic replacement, and explicit `now` never uses 30s tolerance.
+        now = 1_800_000_000.0
+        sid1 = "50000000-0000-4000-8000-000000000001"
+        sid2 = "50000000-0000-4000-8000-000000000002"
+        sessions_file = self.ctx.state_dir / agy_accounts.FOLDER / agy_accounts.SESSIONS_FILE
+        sessions_file.parent.mkdir(parents=True, exist_ok=True)
+
+        for tid, sid, mtime in (
+            ("t_edge", sid1, now - 3 * 86400 + 5),
+            ("t_fresh", sid2, now - 60),
+        ):
+            folder = self.ctx.state_dir / "topics" / tid
+            folder.mkdir(parents=True)
+            (folder / agy_accounts.SESSION_FILE).write_text(sid, encoding="utf-8")
+            (folder / "topic.json").write_text(json.dumps({"harness_id": "agy", "model": "gemini-4-neon"}), encoding="utf-8")
+            hist = folder / "history.jsonl"
+            hist.write_text('{"role":"user","text":"hi"}\n', encoding="utf-8")
+            os.utime(hist, (mtime, mtime))
+
+        payload_a = {"sessions": {sid1: {"account": "主号", "at": now}, sid2: {"account": "主号", "at": now}}}
+        payload_b = {"sessions": {sid1: {"account": "副号", "at": now}, sid2: {"account": "副号", "at": now}}}
+        write_json(sessions_file, payload_a, ensure_ascii=False)
+        fixed_ns = sessions_file.stat().st_mtime_ns
+        os.utime(sessions_file, ns=(fixed_ns, fixed_ns))
+
+        # Initial count at `now`: both t_edge (5s inside 3d) and t_fresh count on 主号.
+        self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now), {"gemini": {"主号": 2}})
+        # Explicit now + 15 crosses t_edge's 3-day boundary and must recompute accurately (1, not cached 2).
+        self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now + 15), {"gemini": {"主号": 1}})
+
+        # Same-size, same-mtime atomic replacement changes st_ino -> must invalidate cache immediately even at same `now`.
+        tmp_path = sessions_file.with_suffix(".tmp_ino")
+        tmp_path.write_text(json.dumps(payload_b, ensure_ascii=False), encoding="utf-8")
+        os.utime(tmp_path, ns=(fixed_ns, fixed_ns))
+        self.assertEqual(tmp_path.stat().st_size, sessions_file.stat().st_size)
+        os.replace(tmp_path, sessions_file)
+        self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now), {"gemini": {"副号": 2}})
