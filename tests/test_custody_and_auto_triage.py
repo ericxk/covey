@@ -1,6 +1,7 @@
 """双态托管自动切换、负责人硬拦截、交回摘要唤醒与默认分流底线测试。"""
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import threading
@@ -260,7 +261,7 @@ class CustodyAndAutoTriageTest(WebCase):
         self.assertEqual(triage.DEADLINE, 120)
 
         def qrec(q: dict) -> dict:
-            return {"status": "pending", "blocking": True, "questions": [q]}
+            return {"status": "pending", "blocking": True, "body_delivery_required": True, "questions": [q]}
 
         # Low-risk single-choice is holdable.
         self.assertTrue(triage_flow.holdable(qrec({
@@ -392,7 +393,9 @@ class CustodyAndAutoTriageTest(WebCase):
 
         # All 7 adversarial hard-gate bypass payloads must return holdable=False.
         def _holdable(extra: dict) -> bool:
-            return bool(triage_flow.holdable({"status": "pending", "blocking": True, "kind": "decision", **extra}))
+            return bool(triage_flow.holdable({
+                "status": "pending", "blocking": True, "body_delivery_required": True, "kind": "decision", **extra,
+            }))
 
         for payload in (
             {"questions": [{"id": "q0", "question": "格式？", "options": [{"label": "A"}, {"label": "B"}],
@@ -411,7 +414,8 @@ class CustodyAndAutoTriageTest(WebCase):
         # handback re-holds shown low-risk choice and blocks display_pending high-risk question.
         q_low = self.state / "questions" / "q-low-hb.json"
         write_json(q_low, {"token": "q-low-hb", "topic_id": T_OWN, "chat_id": CHAT, "job_id": 21, "job_key": "k-own-21",
-                           "status": "pending", "blocking": True, "display_pending": False, "question_message_id": "om_l1",
+                           "status": "pending", "blocking": True, "body_delivery_required": True,
+                           "display_pending": False, "question_message_id": "om_l1",
                            "questions": [{"id": "q0", "question": "选蓝或绿？", "options": [{"label": "蓝"}, {"label": "绿"}]}]})
         custody.handback_to_lead(self.state, T_OWN, CHAT, note="你来答", env=self.env, now=T0)
         self.assertEqual(len(triage_flow.held_questions(self.state, {T_OWN})), 1)
@@ -497,14 +501,19 @@ class CustodyAndAutoTriageTest(WebCase):
             q_inst._check_not_pending(ctx, CHAT, held_rec, "tok-cnp")
         q_inst._check_not_pending(ctx, CHAT, held_rec, "tok-cnp", by=AnswerBy(party=turn_source.PARTY_LEAD, channel="tool"))
 
+        from covey.app.answers import AnswerIncomplete
+
         qpath = self.state / "questions" / "tok-qa-rb.json"
         write_json(qpath, {
-            **held_rec, "token": "tok-qa-rb", "display_pending": True,
+            **held_rec, "token": "tok-qa-rb", "display_pending": True, "body_delivery_required": True,
             "triage": {"state": triage.HELD, "project": PID, "at": T0, "deadline": T0 + 120},
         })
+        write_job(self.state, "om_qa_owner:1", topic_id=LEAD, chat_id=CHAT, job_id=1, status="running",
+                  message_id="om_qa_owner", user_text="帮我选A")
+        submit_mock = mock.Mock(side_effect=[AnswerIncomplete("选项不完整"), RuntimeError("submit boom")])
         fake_app = SimpleNamespace(questions=SimpleNamespace(
             pending_questions=lambda _ctx, _chat, include_held=False: [json.loads(qpath.read_text(encoding="utf-8"))],
-            submit_answer=mock.Mock(side_effect=ValueError("invalid")),
+            submit_answer=submit_mock,
         ))
         env_qa = SimpleNamespace(
             state_dir=self.state, chat=lambda: CHAT,
@@ -512,12 +521,54 @@ class CustodyAndAutoTriageTest(WebCase):
         )
         with mock.patch("covey.app.butler.butler_tools.butler_topics.lead_of", return_value=(PID, {})):
             resp = butler_tools.question_answer(
-                env_qa, SimpleNamespace(args={"topic": T_DEL, "token": "tok-qa-rb", "answers": {"0": "A"}}, job_key="lead:1"),
+                env_qa,
+                SimpleNamespace(id="qa-1", args={"topic": T_DEL, "token": "tok-qa-rb", "answers": {"0": "A"}},
+                                job_key="om_qa_owner:1"),
             )
-        self.assertFalse(resp["ok"])
-        restored = json.loads(qpath.read_text(encoding="utf-8"))
-        self.assertTrue(restored.get("display_pending"))
-        self.assertTrue(triage.held(restored))
+            self.assertFalse(resp["ok"])
+            self.assertEqual(submit_mock.call_count, 1)
+            restored = json.loads(qpath.read_text(encoding="utf-8"))
+            self.assertTrue(restored.get("display_pending"))
+            self.assertTrue(triage.held(restored))
+            with self.assertRaises(RuntimeError):
+                butler_tools.question_answer(
+                    env_qa,
+                    SimpleNamespace(id="qa-2", args={"topic": T_DEL, "token": "tok-qa-rb", "answers": {"0": "A"}},
+                                    job_key="om_qa_owner:1"),
+                )
+        self.assertEqual(submit_mock.call_count, 2)
+        restored2 = json.loads(qpath.read_text(encoding="utf-8"))
+        self.assertTrue(restored2.get("display_pending"))
+        self.assertTrue(triage.held(restored2))
+        # Rollback I/O failure must not mask the original AnswerIncomplete error.
+        submit_rb_err = mock.Mock(side_effect=AnswerIncomplete("缺选项"))
+        fake_app_rb = SimpleNamespace(questions=SimpleNamespace(
+            pending_questions=lambda _ctx, _chat, include_held=False: [json.loads(qpath.read_text(encoding="utf-8"))],
+            submit_answer=submit_rb_err,
+        ))
+        env_rb = SimpleNamespace(
+            state_dir=self.state, chat=lambda: CHAT,
+            topics=SimpleNamespace(target=lambda _s, _t, _c: (fake_app_rb, ctx, {})),
+        )
+        orig_uq = update_question
+        calls_uq = {"n": 0}
+
+        def fail_second_uq(p, fn, *a, **kw):
+            calls_uq["n"] += 1
+            if calls_uq["n"] >= 2:
+                raise OSError("rollback write failed")
+            return orig_uq(p, fn, *a, **kw)
+
+        with mock.patch("covey.app.butler.butler_tools.butler_topics.lead_of", return_value=(PID, {})), \
+                mock.patch("covey.core.store.update_question", fail_second_uq):
+            resp_rb = butler_tools.question_answer(
+                env_rb,
+                SimpleNamespace(id="qa-3", args={"topic": T_DEL, "token": "tok-qa-rb", "answers": {"0": "A"}},
+                                job_key="om_qa_owner:1"),
+            )
+        self.assertFalse(resp_rb["ok"])
+        self.assertIn("缺选项", resp_rb["text"])
+        self.assertEqual(submit_rb_err.call_count, 1)
 
     def test_web_ops_say_undelivered_and_answering_refusal(self):
         import time
@@ -567,14 +618,18 @@ class CustodyAndAutoTriageTest(WebCase):
         self.assertIn(t_grp, projects.read_record(self.state, new_pid).get("threads") or [])
         self.assertNotIn(t_grp, projects.read_record(self.state, gid).get("threads") or [])
 
-        # Non-live native question refused by handback, and add_receipt failure rolls back card + preserves unseen_mark.
+        # Realistic production non-live native question (omits native_live_question) and night-auto override card
+        # (body_delivery_required=False) are both refused by holdable() and handback_to_lead().
         q_nl = self.state / "questions" / "tok-hb-nl.json"
-        write_json(q_nl, {
+        q_nl_rec = {
             "token": "tok-hb-nl", "topic_id": T_OWN, "chat_id": CHAT, "status": "pending",
             "blocking": True, "display_pending": False, "question_message_id": "om_hbnl",
-            "native_live_question": False, "body_delivery_required": False, "created_at": T0,
+            "created_at": T0,
             "questions": [{"header": "选", "question": "配色", "options": [{"label": "蓝"}, {"label": "绿"}]}],
-        })
+        }
+        write_json(q_nl, q_nl_rec)
+        self.assertFalse(triage_flow.holdable(q_nl_rec))
+        self.assertFalse(triage_flow.holdable({**q_nl_rec, "body_delivery_required": False}))
         with self.assertRaises(ValueError):
             custody.handback_to_lead(self.state, T_OWN, CHAT, env=self.env, now=T0)
 
@@ -587,7 +642,8 @@ class CustodyAndAutoTriageTest(WebCase):
         q_rb = self.state / "questions" / "tok-hb-rb.json"
         write_json(q_rb, {
             "token": "tok-hb-rb", "topic_id": t_rb, "chat_id": CHAT, "status": "pending",
-            "blocking": True, "display_pending": False, "question_message_id": "om_hbrb", "created_at": T0,
+            "blocking": True, "body_delivery_required": True, "display_pending": False,
+            "question_message_id": "om_hbrb", "created_at": T0,
             "questions": [{"header": "选", "question": "A或B", "options": [{"label": "A"}, {"label": "B"}]}],
         })
         with mock.patch("covey.app.project.custody.project_lead.add_receipt", side_effect=OSError("disk full")):
@@ -596,7 +652,7 @@ class CustodyAndAutoTriageTest(WebCase):
         self.assertNotEqual(triage.state(json.loads(q_rb.read_text(encoding="utf-8"))), triage.HELD)
         self.assertIsNotNone(desk_state.read_entry(self.state, t_rb).unseen_mark)
 
-        # Remaining hard-gate payloads & night_auto_advance multi_select/secret.
+        # Remaining hard-gate payloads & night_auto_advance (all with night_auto=True, kind="other" to hit real branches).
         for bad_q in (
             {"questions": [{"header": "选", "question": "选一项", "options": [{"label": ["部署上线"]}, {"label": "取消"}]}]},
             {"questions": [{"header": "选", "question": "选一项", "options": [{"label": "A"}, {"label": "B", "description": ["删除数据"]}]}]},
@@ -607,13 +663,29 @@ class CustodyAndAutoTriageTest(WebCase):
             {"questions": [{"header": "选", "question": "选一项", "kind": ["deploy"], "options": [{"label": "A"}, {"label": "B"}]}]},
             {"questions": [{"header": "确认", "question": "是否合入\n主干？", "options": [{"label": "是"}, {"label": "否"}]}]},
         ):
-            self.assertFalse(triage_flow.holdable({"status": "pending", "blocking": True, **bad_q}), bad_q)
-        self.assertTrue(night_auto_advance.question_refusal(
-            {"header": "选", "question": "多选", "multi_select": True, "options": [{"label": "A（推荐）"}, {"label": "B"}]}
-        ))
-        self.assertTrue(night_auto_advance.question_refusal(
-            {"header": "密", "question": "填", "secret": True, "options": [{"label": "A（推荐）"}, {"label": "B"}]}
-        ))
+            self.assertFalse(triage_flow.holdable({
+                "status": "pending", "blocking": True, "body_delivery_required": True, **bad_q,
+            }), bad_q)
+        base_auto = {"night_auto": True, "kind": "other", "header": "选", "question": "选一项",
+                     "options": [{"label": "A（推荐）"}, {"label": "B"}]}
+        self.assertEqual(night_auto_advance.question_refusal({**base_auto, "multi_select": True}), "多选题要用户本人选")
+        self.assertEqual(night_auto_advance.question_refusal({**base_auto, "secret": True}), "要密钥")
+        self.assertEqual(night_auto_advance.question_refusal({**base_auto, "allow_other": True}), "带自由输入的题要用户本人填")
+        self.assertEqual(
+            night_auto_advance.question_refusal({**base_auto, "options": [{"label": "继续（推荐）"}]}),
+            "单选项或选项格式不支持自动推进",
+        )
+        self.assertEqual(
+            night_auto_advance.refusal({"deploy": "prod", "questions": [base_auto]}),
+            "是授权题",
+        )
+        self.assertEqual(
+            night_auto_advance.refusal({
+                "questions": [base_auto],
+                "extra_questions": [{"question": "是否部署到生产环境？", "options": [{"label": "是"}, {"label": "否"}]}],
+            }),
+            "附加题涉及需用户本人确认的操作",
+        )
 
         # Passive receipts do not make project movable or prevent resting, and lead_free fails closed.
         write_job(self.state, "k-lead", topic_id=LEAD, chat_id=CHAT, job_id=1, status="done", model="opus")
@@ -623,6 +695,182 @@ class CustodyAndAutoTriageTest(WebCase):
         self.assertTrue(project_loop.resting(self.state, proj_rec, passive))
         with mock.patch("covey.app.project.project_loop.limit_wait", side_effect=RuntimeError("boom")):
             self.assertFalse(project_loop.lead_free(self.state, proj_rec, now=T0))
+
+    def test_stop_task_runner_ipc_card_routing_e2e(self):
+        from covey.app import access as app_access, runner_ipc
+        from covey.app.clicks import card_routing, task_controls
+        from covey.app.project import project_clicks
+
+        owner_rt = SimpleNamespace(
+            state_dir=self.state, owner_open_id="ou_owner", owner_chat_id=CHAT,
+            in_runner=True, log=lambda _m: None,
+        )
+        acc = app_access.Access(owner_rt, SimpleNamespace(allow_team_spaces=False, personal_groups=frozenset()))
+        owner_rt.access = acc
+        cancelled = []
+        live_job = SimpleNamespace(job_id=77, message_id="om_job77", chat_id=CHAT, topic_id=T_DEL)
+        owner_rt.jobs = SimpleNamespace(
+            find=lambda jid, mid="": live_job if int(jid) == 77 else None,
+            by_id={77: live_job},
+        )
+
+        tc = object.__new__(task_controls.TaskControls)
+        tc.runtime = owner_rt
+        tc.cancel_reply_job_from_card = lambda _ctx, action, _chat, _eid, **_kw: (cancelled.append(action.get("by")), True)[1]
+
+        runner_app = SimpleNamespace(
+            handle_card_action_event=lambda ev, c, item=None: tc.stop_action(c, ev),
+        )
+        router = object.__new__(card_routing.CardRouting)
+        router.runtime = owner_rt
+        router.extension_features = ()
+        router.EARLY = ()
+        router.PANELS = ()
+        router.topics = SimpleNamespace(
+            refuse_retired=lambda _c, _e, _t: False,
+            route_or_refuse=lambda c, _e: (runner_app, dataclasses.replace(c, topic_id=T_DEL)),
+        )
+        router.job_route = lambda app, target, _ev, _raw: (app, target)
+        router.count_others = lambda *_a: None
+
+        inbox_root = self.state / "runner-test"
+        (inbox_root / runner_ipc.INBOX).mkdir(parents=True, exist_ok=True)
+        host = SimpleNamespace(
+            runtime=SimpleNamespace(owner_open_id="ou_owner", in_runner=False, jobs=owner_rt.jobs, log=lambda _m: None),
+            cancel_reply_job_from_card=mock.Mock(side_effect=AssertionError("must forward to runner")),
+        )
+        ctx = Ctx(topic_id=T_DEL, state_dir=self.state)
+        for by_val in ("project", "lead", "guard", "recall", "recalled", "collab"):
+            with mock.patch.object(runner_ipc, "runner_for", return_value=inbox_root):
+                project_clicks.stop_task(host, ctx, T_DEL, CHAT, live_job, f"ev-{by_val}", by=by_val)
+            items = list(runner_ipc.take(inbox_root / runner_ipc.INBOX))
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["event"]["operator_id"], "ou_owner")
+            outcome = router._handle_card_action_event(items[0]["event"], ctx)
+            self.assertEqual(outcome, "handled", f"by={by_val} refused with {outcome}")
+        self.assertEqual(len(cancelled), 6)
+        self.assertEqual(cancelled[:4], ["project", "lead", "guard", "recall"])
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
+
+    def test_handback_reheld_feishu_card_reescalate_repaints_in_place_and_idle_rollback(self):
+        tok = "a1b2c3d4e5f60708"
+        qpath = self.state / "questions" / f"{tok}.json"
+        write_json(qpath, {
+            "token": tok, "topic_id": T_OWN, "chat_id": CHAT, "job_id": 31, "job_key": "k-own-31",
+            "status": "pending", "blocking": True, "body_delivery_required": True, "body_delivery_confirmed": True,
+            "display_pending": False, "question_message_id": "om_q_pub", "card_id": "card_q_pub",
+            "mirror_message_id": "om_m_pub", "mirror_card_id": "card_m_pub", "mirror_state": "sent",
+            "created_at": T0,
+            "questions": [{"id": "q0", "question": "选方案A还是B？", "options": [{"label": "A"}, {"label": "B"}]}],
+        })
+        custody.handback_to_lead(self.state, T_OWN, CHAT, env=self.env, now=T0)
+        held_rec = json.loads(qpath.read_text(encoding="utf-8"))
+        self.assertTrue(triage.held(held_rec))
+        self.assertTrue(held_rec["display_pending"])
+        self.assertEqual(held_rec.get("mirror_state"), "sent")
+
+        painted_standalone, painted_mirror, painted_task = [], [], []
+        self.app.questions.paint_standalone_question = lambda _c, rec: painted_standalone.append(rec["token"])
+        self.app.questions.deliver_checkpoint_questions = mock.Mock(
+            side_effect=AssertionError("must repaint existing card via PUT instead of republishing"),
+        )
+        self.app.questions.display = SimpleNamespace(
+            commit_display=lambda _c, p, shown: update_question(p, lambda r: {**r, "display_pending": not shown}),
+            paint_task_card=lambda _c, rec: painted_task.append(rec["token"]),
+            paint_mirror=lambda _c, rec: painted_mirror.append(rec["token"]),
+            mirror=mock.Mock(side_effect=AssertionError("must repaint existing mirror via PUT")),
+        )
+        ok = triage_flow.escalate(self.env, held_rec, "请用户拍板", by="lead")
+        self.assertTrue(ok)
+        self.assertEqual(painted_standalone, [tok])
+        self.assertEqual(painted_mirror, [tok])
+        self.assertEqual(painted_task, [tok])
+        after_rec = json.loads(qpath.read_text(encoding="utf-8"))
+        self.assertFalse(after_rec.get("display_pending"))
+        self.assertEqual(triage.state(after_rec), triage.ESCALATED)
+
+        # Rollback of PAUSED/IDLE project restores idle and idle_reopened_at verbatim.
+        qpath.unlink()
+        desk_state.set_custody(self.state, T_OWN, desk_state.CUSTODY_OWNER, by="owner_takeover", now=T0 + 1)
+        projects.update(self.state, PID, lambda r: r.update({
+            "state": projects.PAUSED, "state_reason": projects.IDLE,
+            "idle": {"at": T0 - 500, "count": 2}, "idle_reopened_at": T0 - 900,
+        }))
+        with mock.patch("covey.app.project.custody.project_lead.add_receipt", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                custody.handback_to_lead(self.state, T_OWN, CHAT, env=self.env, now=T0 + 2)
+        rb_proj = projects.read_record(self.state, PID)
+        self.assertEqual(rb_proj.get("state"), projects.PAUSED)
+        self.assertEqual(rb_proj.get("state_reason"), projects.IDLE)
+        self.assertEqual(rb_proj.get("idle"), {"at": T0 - 500, "count": 2})
+        self.assertEqual(rb_proj.get("idle_reopened_at"), T0 - 900)
+
+    def test_set_aside_delegate_refusal_group_toctou_and_revisit_scope(self):
+        import time
+        from covey.app.questions.questions import Questions
+        from covey.core import ask_kinds, revisits
+
+        tok = "1122334455667788"
+        qpath = self.state / "questions" / f"{tok}.json"
+        ctx = Ctx(topic_id=T_DEL, state_dir=self.state)
+        q_inst = object.__new__(Questions)
+        q_inst.runtime = SimpleNamespace(log=lambda _m: None)
+        q_inst.checkpoints = SimpleNamespace(result_delivered=lambda _c, _r: True)
+        base_q = {
+            "token": tok, "topic_id": T_DEL, "chat_id": CHAT, "job_id": 44, "job_key": "k-44",
+            "status": "pending", "blocking": True, "display_pending": False, "question_message_id": "om_sa",
+            "questions": [{"id": "0", "question": "选A或B", "options": [{"label": "A"}, {"label": "B"}]}],
+        }
+        write_json(qpath, {**base_q, "triage": {"state": triage.HELD, "project": PID, "at": T0, "answering": time.time()}})
+        with self.assertRaises(ValueError):
+            q_inst.set_aside(ctx, CHAT, tok, "ev-sa-1")
+        write_json(qpath, {**base_q, "triage": {"state": triage.HELD, "project": PID, "at": T0}})
+        with self.assertRaises(ValueError):
+            q_inst.set_aside(ctx, CHAT, tok, "ev-sa-2")
+        self.assertEqual(json.loads(qpath.read_text(encoding="utf-8"))["status"], "pending")
+
+        # Atomic remove_member_if_group rejects concurrent upgrade to MODE_PROJECT and cleans joined for MODE_GROUP.
+        gid = "g7" * 6
+        t_mem = "f1" * 16
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="并发分组", project_id=gid, mode=projects.MODE_GROUP))
+        projects.add_member(self.state, gid, t_mem, now=T0)
+        projects.update(self.state, gid, lambda r: r.__setitem__("mode", projects.MODE_PROJECT))
+        self.assertFalse(projects.remove_member_if_group(self.state, gid, t_mem))
+        self.assertIn(t_mem, projects.read_record(self.state, gid)["threads"])
+        projects.update(self.state, gid, lambda r: r.__setitem__("mode", projects.MODE_GROUP))
+        self.assertTrue(projects.remove_member_if_group(self.state, gid, t_mem))
+        after_grp = projects.read_record(self.state, gid)
+        self.assertNotIn(t_mem, after_grp.get("threads") or [])
+        self.assertNotIn(t_mem, after_grp.get("joined") or {})
+
+        # delegate_refusal scans unclipped decision_pack, CJK newlines, zero-width chars, and CJK/ASCII newlines.
+        for bad_item in (
+            {"question": "选一项", "decision_pack": {"cost": "约半天" * 100 + "，随后部署上线"},
+             "options": [{"label": "A"}, {"label": "B"}]},
+            {"question": "部\n署\n上\n线", "options": [{"label": "A"}, {"label": "B"}]},
+            {"question": "部\u200b署上\u200b线", "options": [{"label": "A"}, {"label": "B"}]},
+            {"question": "是否合入\nmain？", "options": [{"label": "A"}, {"label": "B"}]},
+        ):
+            self.assertTrue(ask_kinds.delegate_refusal([bad_item]), bad_item)
+        # Mixed CJK/ASCII newline evasion ("是否推送\norigin？") is also caught by triage & night auto-advance gates.
+        push_q = {"night_auto": True, "kind": "other", "header": "确认", "question": "是否推送\norigin？",
+                  "options": [{"label": "是（推荐）"}, {"label": "否"}]}
+        self.assertFalse(triage_flow.holdable({
+            "status": "pending", "blocking": True, "body_delivery_required": True, "questions": [push_q],
+        }))
+        from covey.core import night_auto_advance
+        self.assertEqual(night_auto_advance.question_refusal(push_q), "涉及需用户本人确认的操作")
+
+        # has_armed_revisit ignores owner_driven member topics and detects delegated member topics.
+        proj_rec = projects.read_record(self.state, PID)
+        write_json(revisits.path(self.state, T_OWN), {
+            "topic_id": T_OWN, "chat_id": CHAT, "state": revisits.PENDING, "due_at": T0 + 300, "look": "看结果",
+        })
+        self.assertFalse(project_loop.has_armed_revisit(self.state, proj_rec))
+        write_json(revisits.path(self.state, T_DEL), {
+            "topic_id": T_DEL, "chat_id": CHAT, "state": revisits.PENDING, "due_at": T0 + 300, "look": "看结果",
+        })
+        self.assertTrue(project_loop.has_armed_revisit(self.state, proj_rec))
 
 
 if __name__ == "__main__":

@@ -255,7 +255,7 @@ class BoardProjectUnreadTest(unittest.TestCase):
             "goal": f"token=Bearer {fake_jwt} {fake_ghp}",
         })
         memstore.add_decision(self.state, scope="topic", owner_key=T_DEL, title=f"api_key={fake_sk}",
-                              text="查看/Users/alice/.ssh/config ~/work/.env [RXWZZ]", said="owner", by="owner", now=self.now - 5)
+                              text="查看/Users/alice/.ssh/config ~/work/.env [R8W2Z]", said="owner", by="owner", now=self.now - 5)
         rec_job = {"key": "k-del-52", "job_id": 52, "topic_id": T_DEL, "chat_id": CHAT, "status": "done",
                    "final_text": f"查看/srv/work/demo/a.py password=hunter2 {fake_cli} `[R7K2M]`",
                    "timings": {"execution_finished": self.now - 2}}
@@ -279,7 +279,7 @@ class BoardProjectUnreadTest(unittest.TestCase):
         blob = json.dumps(made["inline_context"], ensure_ascii=False)
         for forbidden in ("/srv/work/demo", "/Users/alice", "file://", "~/work/.env", "~/secret.env",
                           fake_jwt, fake_sk, fake_ghp[:14], "hunter2",
-                          fake_cli, "[R9ATQ]", "[RXWZZ]", "`[R7K2M]`"):
+                          fake_cli, "[R9ATQ]", "[R8W2Z]", "`[R7K2M]`"):
             self.assertNotIn(forbidden, blob)
         self.assertIn("decision_pack", made["questions"][0])
         self.assertIn("sample", made["questions"][0]["options"][0])
@@ -303,23 +303,37 @@ class BoardProjectUnreadTest(unittest.TestCase):
 
     def test_blocked_lead_attention_preserves_summary_overview_and_no_halted_double_count(self):
         from types import SimpleNamespace
+        from covey.app.butler import butler as app_butler
         from covey.app.panels import digest, overview
-        from covey.cards import board as board_card
+        from covey.cards import board as board_card, digest as digest_card
 
+        # Branch A: lead already has an older done job; newer blocked note summary must win over old final_text.
+        write_job(self.state, "k-lead-old", topic_id=LEAD, chat_id=CHAT, job_id=5, status="done",
+                  card_message_id="om_lead_old", final_text="上一轮旧总结：一切正常",
+                  timings={"execution_finished": self.now - 600})
         projects.update(self.state, PID, lambda r: r.__setitem__(
             "notes", [{"text": "卡在账号审批", "report": True, "kind": "blocked", "at": self.now - 30}]
         ))
+        # Guard-paused project with an old failed job + blocked note must stay single-counted (never double-counted).
         p_halt = projects.new_record(chat_id=CHAT, name="熔断专项", project_id="b2" * 6, now=self.now - 200)
         p_halt["state"] = projects.PAUSED
         p_halt["state_reason"] = "tokens"
+        p_halt["notes"] = [{"text": "额度耗尽", "report": True, "kind": "blocked", "at": self.now - 20}]
         projects.create(self.state, p_halt)
         write_topic(self.state, topic_id=p_halt["lead_topic_id"], chat_id=CHAT, harness_id="claude",
                     project=projects.project_field(p_halt["id"], projects.LEAD))
+        write_job(self.state, "k-halt-fail", topic_id=p_halt["lead_topic_id"], chat_id=CHAT, job_id=6, status="failed",
+                  card_message_id="om_halt_fail", timings={"execution_finished": self.now - 500})
+        # Aged DONE project with legacy ISO updated_at must not raise ValueError during board_read.read().
+        p_done_iso = projects.new_record(chat_id=CHAT, name="旧完结专项", project_id="d3" * 6, now=self.now - 200)
+        p_done_iso["state"] = projects.DONE
+        p_done_iso["updated_at"] = "2026-01-01T00:00:00Z"
+        projects.create(self.state, p_done_iso)
 
         rd = board_read.read(self.state, CHAT, self.now)
         unseen = pins.board_results(self.state, CHAT, self.now, rd)[0]
         self.assertIn(LEAD, unseen)
-        self.assertIn("卡在账号审批", board_read.ended_line(unseen[LEAD], self.now))
+        self.assertEqual(board_read.ended_line(unseen[LEAD], self.now), "卡在账号审批")
 
         ov = overview.Overview(SimpleNamespace(state_dir=self.state, log=lambda _m: None, owner_open_id="ou_owner"),
                                SimpleNamespace(), None, {}).view(SimpleNamespace(state_dir=self.state, profile=None), CHAT, self.now)
@@ -331,14 +345,25 @@ class BoardProjectUnreadTest(unittest.TestCase):
         dc.update(dig.projects_view(SimpleNamespace(state_dir=self.state), CHAT, dc))
         found = board_card.groups(dc)
         halted = board_card.halted(dc)
-        self.assertEqual(len(found["stopped"]), 0)
+        # ACTIVE blocked project surfaces in Feishu board's stopped group; PAUSED guard-halted stays in halted only.
+        self.assertEqual([r["topic"] for r in found["stopped"]], [LEAD])
         self.assertEqual(len(halted), 1)
-        self.assertEqual(board_card.state_counts(found, halted)["stopped"], 1)
+        self.assertEqual(board_card.state_counts(found, halted)["stopped"], 2)
+        active_proj_row = next(p for p in dc["projects"] if p["id"] == PID)
+        self.assertEqual(active_proj_row["stopped"], 1)
+        dtext = digest_card.digest_text(dc)
+        self.assertIn("受阻", dtext)
+        self.assertNotIn("托管专项 · 做完", dtext)
+        snap = app_butler.snapshot_groups(SimpleNamespace(state_dir=self.state), CHAT, self.now)
+        self.assertIn("受阻", snap["result"][LEAD])
+        self.assertNotIn("做完", snap["result"][LEAD])
 
     def test_inline_context_multiline_pem_yaml_cjk_tokens_paths_and_memory_codes(self):
         from covey.app.web import web_pairing
 
         pem_body = "MIIEpAIBAAKCAQEA" + "secretline1234567890"
+        pgp_body = "mQINBFPGPSECRETBLOCK987654321"
+        age_body = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQ"
         fake_cli = "cli_" + "a1b2c3d4e5f67890"
         fake_ghp = "ghp_" + "1234567890abcdef" * 2
         fake_sk = "sk-" + "1234567890abcdefghij1234567890"
@@ -349,23 +374,45 @@ class BoardProjectUnreadTest(unittest.TestCase):
             "-----BEGIN RSA PRIVATE KEY-----\n"
             f"{pem_body}\n"
             "-----END RSA PRIVATE KEY-----\n"
-            "password: |\n"
-            "  yaml_secret_val_99\n"
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
+            f"{pgp_body}\n"
+            "-----END PGP PRIVATE KEY BLOCK-----\n"
+            "-----BEGIN AGE-SECRET-KEY-----\n"
+            f"{age_body}\n"
+            "-----END AGE-SECRET-KEY-----\n"
+            "private_key: |\n"
+            "  line1_secret\n"
+            "\n"
+            "  line2_secret\n"
+            "next: ok\n"
+            "client_secret: |\n"
+            "  yaml_prefixed_secret\n"
+            "next2: ok\n"
+            "password: |2 # note\n"
+            "  yaml_indent_secret\n"
+            "next3: ok\n"
+            'access_token="secret part1 part2" keep_tail\n'
+            '{"aws_secret_access_key": "AWS_JSON_SECRET_123", "private_key": "raw_priv_abc", "passwd": "json_pw_999"}\n'
+            "Bearer tok_cn_987，请核对后续。\n"
             f"飞书应用{fake_cli}需要配置，"
             f"密钥{fake_ghp}泄露，"
             f"请检查{fake_sk}是否过期，"
             f"{fake_aws}，"
             f"详见 /Users/alice/项目/机密/方案.md 和 path:{colon_path} "
-            "及 ~/work/机密/secret.env，"
-            "保留标签 [ERROR] 与 [HTTPS]，清理 6 位码 [R1A2B3]。"
+            "及 ~/work/机密/secret.env 与 https://[::1]/a/b/c ，"
+            "保留标签 [ERROR] [HTTPS] [RETRY] [DRAFT] [README] [DANGER]，清理 6 位码 [R1A2B3]。"
         )
-        trimmed = web_pairing._trim_paragraphs(raw, 2000, state=self.state, chat=CHAT)
-        for leaked in (pem_body, "yaml_secret_val_99", fake_cli, fake_ghp, fake_sk,
+        trimmed = web_pairing._trim_paragraphs(raw, 4000, state=self.state, chat=CHAT)
+        for leaked in (pem_body, pgp_body, age_body, "line1_secret", "line2_secret",
+                       "yaml_prefixed_secret", "yaml_indent_secret", "[已隐藏]]",
+                       "secret part1", "part2", "AWS_JSON_SECRET_123", "raw_priv_abc", "json_pw_999",
+                       "tok_cn_987", fake_cli, fake_ghp, fake_sk,
                        "AWS_RAW_SECRET_999", "/Users/alice/项目", colon_path,
                        "~/work/机密", "[R1A2B3]"):
             self.assertNotIn(leaked, trimmed)
-        self.assertIn("[ERROR]", trimmed)
-        self.assertIn("[HTTPS]", trimmed)
+        for kept in ("next: ok", "next2: ok", "next3: ok", "keep_tail", "，请核对后续。",
+                     "https://[::1]/a/b/c", "[ERROR]", "[HTTPS]", "[RETRY]", "[DRAFT]", "[README]", "[DANGER]"):
+            self.assertIn(kept, trimmed)
 
 
 class LeadWebUnreadSyncTest(WebCase):

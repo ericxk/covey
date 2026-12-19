@@ -604,10 +604,8 @@ class Projects:
         for topic in (record.get("origin") or {}).get("topics") or ():
             found = projects.topic_project(state, topic)
             if found is not None and found.id != pid:
-                old_rec = projects.read_record(state, found.id, readonly=True)
-                if not projects.is_group(old_rec):
+                if not projects.remove_member_if_group(state, found.id, topic):
                     continue  # Another managed project's since it was proposed: left there.
-                projects.remove_member(state, found.id, topic)
             with topic_lock(topic_ctx(state, topic)):
                 set_topic_project(state, topic, pid, projects.MEMBER)
             revisits.drop_for_project(state, topic, self.env.runtime.log)

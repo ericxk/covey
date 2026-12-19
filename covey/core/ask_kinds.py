@@ -270,12 +270,16 @@ _DECLARED_ALIASES = {
 # One pattern each (what app/questions/question_dedup.py's CATEGORIES take), and each word on its own (what ``words_in`` reports).
 PATTERNS = {kind.key: re.compile("|".join([*map(re.escape, kind.zh), *kind.en]), re.IGNORECASE) for kind in KINDS}
 _EACH = {kind.key: tuple(re.compile(pattern, re.IGNORECASE) for pattern in kind.en) for kind in KINDS}
+# Long digit runs (e.g. 20k-digit logs) cause quadratic backtracking in the spend clause regex; collapse runs >=16 digits
+# to 12 digits so numeric-amount patterns still trigger without hurting latency.
+_LONG_DIGITS = re.compile(r"[0-9]{16,}")
 
 
 def classify(text: str) -> str:
     """The key of the first of the five (``ORDER``) whose words ``text`` holds; '' for none (or for no text)."""
     if not isinstance(text, str) or not text.strip():
         return ""
+    text = _LONG_DIGITS.sub("000000000000", text)
     return next((key for key in ORDER if PATTERNS[key].search(text)), "")
 
 
@@ -284,6 +288,7 @@ def words_in(text: str) -> list:
     words, then its patterns): the word as the text writes it, an English one in lower case. [] for no text."""
     if not isinstance(text, str) or not text.strip():
         return []
+    text = _LONG_DIGITS.sub("000000000000", text)
     found = []
     for key in ORDER:
         words = [word for word in BY_KEY[key].zh if word in text]
@@ -425,8 +430,12 @@ def declared(question) -> str:
 
 
 def compact_cjk_breaks(text: str) -> str:
-    """Join whitespace/newlines inserted between adjacent CJK characters so split gate phrases still match."""
-    return re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", str(text or ""))
+    """Strip zero-width evasion chars and collapse whitespace/newlines inserted between CJK or CJK/ASCII tokens."""
+    cleaned = re.sub(r"[\u200b-\u200d\ufeff]", "", str(text or ""))
+    cleaned = re.sub(r"(?<=[\u4e00-\u9fff])\s+(?=[\u4e00-\u9fff])", "", cleaned)
+    cleaned = re.sub(r"(?<=[\u4e00-\u9fff])[ \t]*\n[ \t]*(?=[A-Za-z0-9])", " ", cleaned)
+    cleaned = re.sub(r"(?<=[A-Za-z0-9])[ \t]*\n[ \t]*(?=[\u4e00-\u9fff])", " ", cleaned)
+    return cleaned
 
 
 def question_kind(question) -> str:
@@ -507,10 +516,13 @@ def delegate_refusal(questions, extra_questions=()) -> str:
     extra = [q for q in (extra_questions or ()) if isinstance(q, Mapping)]
     risks = set(high_risk_kinds(items, extra))
     for q in (*items, *extra):
-        extra_text = "\n".join(_extra_field_texts(q))
+        extra_text = "\n".join(_extra_field_texts(q, clip=False))
         if extra_text:
-            for key, _ in words_in(extra_text):
-                risks.add(key)
+            compact = compact_cjk_breaks(extra_text)
+            samples = (extra_text, compact) if compact != extra_text else (extra_text,)
+            for sample in samples:
+                for key, _ in words_in(sample):
+                    risks.add(key)
     ordered_risks = tuple(key for key in ORDER if key in risks)
     if ordered_risks:
         names = "、".join(BY_KEY[key].short for key in ordered_risks)

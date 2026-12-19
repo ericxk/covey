@@ -313,8 +313,11 @@ def read(state, chat, now, keep=frozenset()) -> Read:
             if not lead_id:
                 continue
             # Skip full job-history scans for aged DONE projects that are neither kept on board nor manually unseen.
+            raw_upd = proj.get("updated_at")
+            proj_upd = (float(raw_upd) if isinstance(raw_upd, (int, float)) and not isinstance(raw_upd, bool)
+                        else (epoch_seconds(raw_upd) or 0.0))
             if (proj.get("state") == projects.DONE
-                    and float(proj.get("updated_at") or 0) < now - RESULT_AGE
+                    and proj_upd < now - RESULT_AGE
                     and lead_id not in keep
                     and not desk_state.is_manual_unseen(lead_id, seen_map, desk_entries.get(lead_id))):
                 continue
@@ -826,7 +829,10 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None,
                     "updated_at": iso_at,
                     "timings": timings,
                     "lead_attention": att_kind,
-                    **({"final_text": att_summary} if att_summary and not matched.get("final_text") else {}),
+                    **({"status": "done"} if att_kind == "blocked" else {}),
+                    **({"final_text": att_summary} if att_summary and (
+                        att_kind in ("blocked", "report") or not matched.get("final_text")
+                    ) else {}),
                 }
             else:
                 rep = {
@@ -1053,5 +1059,12 @@ def asking(found_waits: Waits, found: Groups, now, off=(), halted=None, proposal
     proposals ``proposals`` names (``waiting_proposals``, the private chat's alone). A stop of a topic in ``handled``
     (``lead_handled``: a project's member, its lead woken for it) is not his; one that may be stuck still is, as it wakes no
     one."""
-    return Asks(tuple(wait.topic for wait in found_waits.all), stopped_results(found, off, handled),
-                stuck_running(found, now, off), dict(halted or {}), dict(proposals or {}))
+    halted_dict = dict(halted or {})
+    halted_leads = frozenset(
+        str(p.get("lead_topic_id") or "")
+        for p in halted_dict.values()
+        if isinstance(p, dict) and p.get("lead_topic_id")
+    )
+    return Asks(tuple(wait.topic for wait in found_waits.all),
+                stopped_results(found, off, frozenset(handled) | halted_leads),
+                stuck_running(found, now, off), halted_dict, dict(proposals or {}))

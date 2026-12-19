@@ -729,7 +729,7 @@ class Questions:
         the form again. Its task waits as it did. ValueError when it can no longer be set aside; False when it
         already is (the same click again)."""
         path = question_path(ctx, token)
-        with _topic_lock_for(ctx):
+        with _topic_lock_for(ctx), question_card_lock(path), resource_lock("question", path):
             record = scoped_question(ctx, chat, token)
             if folded(record):
                 raise QuestionFolded(folded_refusal(record))
@@ -737,6 +737,10 @@ class Questions:
                 return False
             if record.get("status") != "pending":
                 raise ValueError(SET_ASIDE_SETTLED)
+            if triage.answering(record, time.time()):
+                raise ValueError("负责人正在提交这个问题的回答，请稍候查看结果")
+            if triage.held(record):
+                raise ValueError("这个问题已交由负责人处理，当前不能标记不处理")
             if not aside_offered(record):
                 raise ValueError(SET_ASIDE_HELD)
             self.require_delivered_question(ctx, record)

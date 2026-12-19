@@ -322,6 +322,16 @@ class WorkbenchPhase1GroupsAndWebTest(WebCase):
         self.assertTrue(web_history_search.Scope(self.state, CHAT, {}, "", desk="closed").wants(t_old))
         self.assertFalse(web_history_search.Scope(self.state, CHAT, {}, "", desk="open").wants(t_old))
 
+        # Legacy topic.json["desk_state"]=="open" without desk-state.json still auto-settles after 3 days.
+        t_leg = "e5" * 16
+        write_topic(self.state, topic_id=t_leg, chat_id=CHAT, harness_id="claude", topic_number=104,
+                    title="存量开态老话题", workspace_name="ws1", created_at=now - 12 * DAY, desk_state="open")
+        write_job(self.state, "k-leg-hs", topic_id=t_leg, chat_id=CHAT, job_id=104, status="done", model="opus",
+                  timings={"backend_started": now - 11 * DAY, "execution_finished": now - 10 * DAY})
+        topic_seen.record_reads(self.state, {t_leg: now - 9 * DAY}, now=now - 9 * DAY)
+        self.assertTrue(web_history_search.Scope(self.state, CHAT, {}, "", desk="closed").wants(t_leg))
+        self.assertFalse(web_history_search.Scope(self.state, CHAT, {}, "", desk="open").wants(t_leg))
+
         # group_upgrade sets custody BEFORE calling projects.advance and rolls back to MODE_GROUP on failure.
         grp = projects.new_record(chat_id=CHAT, name="待升格分组", mode=projects.MODE_GROUP, project_id="g9" * 6)
         grp["threads"] = [T_A]

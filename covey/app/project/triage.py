@@ -82,7 +82,7 @@ def holdable(record) -> bool:
     questions = record.get("questions")
     extra_questions = record.get("extra_questions") or ()
     if (record.get("status", "pending") != "pending" or record.get("blocking") is not True
-            or (record.get("native_live_question") is False and record.get("body_delivery_required") is not True)
+            or (record.get("native_live_question") is not True and record.get("body_delivery_required") is not True)
             or ask_kinds._has_approval_metadata(record)
             or not project_gates.choice_only(questions)
             or (bool(extra_questions) and not project_gates.choice_only(extra_questions))):
@@ -384,35 +384,52 @@ def show(env, record) -> bool:
             return handed
         job = app.questions.runtime.jobs.live_job(topic, chat, record.get("job_id"))
         return bool(job is not None and app.questions.show_handed_on(ctx, job, record))
-    original = find_job_record(state, record.get("job_key")) or {}
-    if not original:
-        env.runtime.log(f"question triage card not sent token={token}: task record gone")
-        return False
-    rebuilt = saved_job(original, chat, topic, original.get("reply_to_message_id") or ctx.reply_to_message_id,
-                        checkpoint_question_deferred=original.get("checkpoint_question_deferred", False))
-    delivered = bool(app.questions.deliver_checkpoint_questions(delivery_context(ctx, original, rebuilt), rebuilt, False))
-    after = read_object(question_path(state, record["token"]))
-    sent = delivered and not after.get("display_pending")
-    if not sent:
-        try:
-            waits = not app.questions.checkpoints.result_delivered(ctx, record)
-        except Exception:  # noqa: BLE001 - only the reason in the log
-            waits = False
-        env.runtime.log(f"question triage card not sent token={token}: "
-                        + ("the task's result is not delivered yet" if waits else "the card did not go out"))
+    qpath = question_path(state, record["token"])
+    if record.get("question_message_id") and record.get("card_id"):
+        from covey.core.locks import resource_lock
+
+        with resource_lock("question-card", str(Path(qpath).absolute())):
+            latest = read_object(qpath) or record
+            try:
+                app.questions.paint_standalone_question(ctx, {**latest, "display_pending": False})
+            except Exception as exc:  # noqa: BLE001 - fall back to stranded reshow retry
+                env.runtime.log(f"question triage card repaint failed token={token}: {type(exc).__name__}")
+                return False
+            after = app.questions.display.commit_display(ctx, qpath, True) or read_object(qpath) or latest
+        sent = not after.get("display_pending")
+    else:
+        original = find_job_record(state, record.get("job_key")) or {}
+        if not original:
+            env.runtime.log(f"question triage card not sent token={token}: task record gone")
+            return False
+        rebuilt = saved_job(original, chat, topic, original.get("reply_to_message_id") or ctx.reply_to_message_id,
+                            checkpoint_question_deferred=original.get("checkpoint_question_deferred", False))
+        delivered = bool(app.questions.deliver_checkpoint_questions(delivery_context(ctx, original, rebuilt), rebuilt, False))
+        after = read_object(qpath)
+        sent = delivered and not after.get("display_pending")
+        if not sent:
+            try:
+                waits = not app.questions.checkpoints.result_delivered(ctx, record)
+            except Exception:  # noqa: BLE001 - only the reason in the log
+                waits = False
+            env.runtime.log(f"question triage card not sent token={token}: "
+                            + ("the task's result is not delivered yet" if waits else "the card did not go out"))
     if sent:
+        refreshed = read_object(qpath) or after
         try:
-            app.questions.display.paint_task_card(ctx, read_object(question_path(state, record["token"])))
+            app.questions.display.paint_task_card(ctx, refreshed)
         except Exception as exc:  # noqa: BLE001 - the card is out; the task card keeps its older line
             env.runtime.log(f"question triage task card not repainted: {type(exc).__name__}")
-        # The card above went to the topic's thread. The turn ended while the question was held, so its top-level
-        # copy (app/butler/butler_relay.py mirror_questions) was not made then: made now, with what the turn wrote above it,
-        # so the owner sees it in the private chat.
+        # The card above went to the topic's thread. If it already has a top-level copy, repaint it in place (PUT)
+        # instead of republishing under the same idempotency key; otherwise create the copy now.
         try:
-            job = find_job_record(state, record.get("job_key")) or None
-            notes = stage_notes((load_trace(state, job) or {}).get("steps")) if job else []
-            app.questions.display.mirror(ctx, read_object(question_path(state, record["token"])),
-                                         with_stage_notes((job or {}).get("final_text") or "", notes), job=job)
+            if refreshed.get("mirror_message_id"):
+                app.questions.display.paint_mirror(ctx, refreshed)
+            else:
+                job = find_job_record(state, record.get("job_key")) or None
+                notes = stage_notes((load_trace(state, job) or {}).get("steps")) if job else []
+                app.questions.display.mirror(ctx, refreshed,
+                                             with_stage_notes((job or {}).get("final_text") or "", notes), job=job)
         except Exception as exc:  # noqa: BLE001 - the card is in its thread and on the board
             env.runtime.log(f"question triage top-level copy failed: {type(exc).__name__}")
     return sent

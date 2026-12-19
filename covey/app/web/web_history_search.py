@@ -223,6 +223,13 @@ class Scope:
         self.pinned_topics = topic_pins.all_pinned(self.state) if desk else set()
         self.active_revisits = desk_state.active_revisit_topics(self.state) if desk else frozenset()
         self.active_bgs = desk_state.active_bg_topics(self.state) if desk else frozenset()
+        dismissed_rec = read_object(self.state / "pinned-topics.json") if desk else {}
+        raw_off = dismissed_rec.get("dismissed") if dismissed_rec.get("chat_id") == owner else {}
+        self.dismissed_at: dict[str, float] = {
+            k: float(v.get("at") or 0.0) if isinstance(v, dict) else float("inf")
+            for k, v in (raw_off.items() if isinstance(raw_off, dict) else ())
+            if isinstance(k, str)
+        }
 
     def canonical_topic(self, record) -> str:
         topic = str(record.get("topic_id") or "")
@@ -307,18 +314,23 @@ class Scope:
 
     def _effective_desk_for(self, topic: str) -> str:
         """Compute effective desk_state including 3-day auto-settle to match web Postgres snapshot semantics."""
+        if topic == self.butler_key:
+            return desk_state.STATE_OPEN
         entry = self.desk_entries.get(topic)
         data = self.read_topic(topic)
+        found = projects.project_in(data)
+        if found is not None and found.role == projects.LEAD:
+            return desk_state.STATE_OPEN
         if entry is None:
             raw_desk = data.get("desk_state")
-            if raw_desk in ("open", "closed", "ephemeral"):
+            if raw_desk in ("closed", "ephemeral"):
                 return str(raw_desk)
         default_st = desk_state.STATE_OPEN if entry is not None else desk_state.default_desk_state(
             self.state, topic, topic_data=data
         )
         t_jobs = topic_job_records(self.state, topic, readonly=True)
         running = False
-        waiting_non_idle = False
+        has_waiting = False
         last_ended_at = 0.0
         latest_ended = None
         for rec in t_jobs:
@@ -326,13 +338,24 @@ class Scope:
             if status in board_read.RUNNING:
                 running = True
             elif status == "waiting_user":
-                waiting_non_idle = True
+                has_waiting = True
             elif not board_read.unrun(rec):
                 end = board_read.ended_at(rec)
                 if end > last_ended_at:
                     last_ended_at = end
                     latest_ended = rec
-        stopped_unignored = latest_ended is not None and look.record_tone(latest_ended) == "stopped"
+        t_qs = ([q for _, q in directory_store(self.state / "questions").query(topic_id=topic, readonly=True)]
+                if has_waiting else ())
+        waiting_non_idle = has_waiting and any(
+            rec.get("status") == "waiting_user" and not board_read.set_aside(rec, t_qs)
+            for rec in t_jobs
+        )
+        dismissed_at = self.dismissed_at.get(topic, -1.0)
+        stopped_unignored = (
+            latest_ended is not None
+            and look.record_tone(latest_ended) == "stopped"
+            and last_ended_at > dismissed_at
+        )
         seen_at = float(self.seen_map.get(topic, 0.0))
         manual = desk_state.is_manual_unseen(topic, self.seen_map, entry)
         unseen = manual or (last_ended_at > 0 and seen_at < last_ended_at)

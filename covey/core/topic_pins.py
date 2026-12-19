@@ -77,8 +77,12 @@ def all_pinned(state_dir, strict: bool = False) -> set[str]:
     file = path(state_dir)
     record = read_for_write(file) if strict else read_object(file)
     if strict and file.exists():
-        if "chats" not in record or not isinstance(record.get("chats"), dict):
+        chats_raw = record.get("chats")
+        if "chats" not in record or not isinstance(chats_raw, dict):
             raise Unreadable(f"{file}: missing or invalid chats mapping")
+        for cid, entry in chats_raw.items():
+            if not isinstance(cid, str) or not isinstance(entry, dict):
+                raise Unreadable(f"{file}: invalid chat pins entry for {cid!r}")
     chats = record.get("chats") if isinstance(record.get("chats"), dict) else {}
     return {topic for chat in chats for topic in _chat_pins(record, chat)}
 

@@ -5509,4 +5509,19 @@ test('数据约定 v113：工作台在手态/托管态/手动未读在普通与 
   assert.equal(badNumRow.pinned_at, undefined);
   assert.equal(badNumRow.desk_closed_at, undefined);
   assert.equal(badNumRow.custody_at, undefined);
+
+  const negRow = snapTopic({
+    key: 't-pg-neg',
+    title: '负数时间戳过滤测试',
+    state: '空闲',
+    kind: 'topic',
+    started_at: -10,
+    updated_at: '-5',
+    unseen: false,
+    manual_unseen: false,
+    round: -2,
+  });
+  assert.equal(negRow.started_at, null);
+  assert.equal(negRow.updated_at, 0);
+  assert.equal(negRow.round, 0);
 });

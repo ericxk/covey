@@ -662,6 +662,10 @@ def question_refusal(question, blocked=False) -> str:
         return "要密钥"
     if any(bool(question.get(k)) for k in ("multiple", "multiSelect", "multi_select")):
         return "多选题要用户本人选"
+    if any(bool(question.get(k)) for k in ("allow_other", "free_text")):
+        return "带自由输入的题要用户本人填"
+    if not project_gates.choice_only([dict(question)]):
+        return "单选项或选项格式不支持自动推进"
     kind = ask_kinds.question_kind(question)
     if kind != ask_kinds.OTHER and not (blocked and kind == ask_kinds.BLOCKED):
         return "要用户本人定"
@@ -697,9 +701,18 @@ def refusal(record, found=None) -> str:
         return "改选重发的问题卡不自动推进"
     if record.get(FAILED) is True:
         return "自动推进试了几次没答上，等用户本人回"
+    if ask_kinds._has_approval_metadata(record):
+        return "是授权题"
     questions = record.get("questions")
     if not isinstance(questions, (list, tuple)) or not questions:
         return "没有题目"
+    for extra_q in record.get("extra_questions") or ():
+        if isinstance(extra_q, Mapping) and (
+            ask_kinds.is_high_risk(extra_q)
+            or project_gates.hits([dict(extra_q)])
+            or unattended_gate_hits(extra_q)
+        ):
+            return "附加题涉及需用户本人确认的操作"
     stamped = plan(record) or {}
     multi = found.multi if found is not None else stamped.get("multi") is True
     blocked = found.blocked if found is not None else stamped.get("blocked") is True

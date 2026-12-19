@@ -144,6 +144,14 @@ def _parse_entry(raw, strict: bool = False, topic_id: str = "") -> DeskEntry | N
     custody = custody_raw if custody_raw in CUSTODIES else ""
     by_raw = raw.get("custody_by")
     custody_by = by_raw if by_raw in CUSTODY_SOURCES else ""
+    if strict:
+        for ts_field in ("closed_at", "reopened_at", "unseen_cleared_at", "custody_at", "updated_at"):
+            ts_val = raw.get(ts_field)
+            if ts_val is not None and (
+                isinstance(ts_val, bool) or not isinstance(ts_val, (int, float))
+                or not math.isfinite(ts_val) or ts_val < 0
+            ):
+                raise cstate.Unreadable(f"desk-state.json 话题条目 {topic_id!r} {ts_field} 非法：{ts_val!r}")
     return DeskEntry(
         desk_state=desk_state,
         closed_at=closed_at,
@@ -251,7 +259,11 @@ def _count_user_turns_at_least_two(state_dir, topic_id: str) -> int:
     state_path = Path(state_dir)
     jobs_dir = state_path / "jobs"
     history_path = state_path / "topics" / topic_id / "history.jsonl"
-    stamp = (file_cache.stamp(jobs_dir / ".index") or file_cache.stamp(jobs_dir), file_cache.stamp(history_path))
+    stamp = (
+        file_cache.stamp(jobs_dir / ".journal"),
+        file_cache.stamp(jobs_dir),
+        file_cache.stamp(history_path),
+    )
     cache_key = (str(state_path.absolute()), topic_id)
     with _turn_count_lock:
         cached = _turn_count_cache.get(cache_key)
@@ -272,6 +284,7 @@ def _count_user_turns_at_least_two(state_dir, topic_id: str) -> int:
         count += 1
         if count >= 2:
             break
+    hist_ok = True
     if count < 2 and history_path.is_file():
         hist_turns = 0
         try:
@@ -288,12 +301,13 @@ def _count_user_turns_at_least_two(state_dir, topic_id: str) -> int:
                         if hist_turns >= 2:
                             break
         except OSError:
-            pass
+            hist_ok = False
         count = max(count, hist_turns)
-    with _turn_count_lock:
-        if len(_turn_count_cache) >= _TURN_CACHE_MAX:
-            _turn_count_cache.clear()
-        _turn_count_cache[cache_key] = (stamp, count)
+    if hist_ok:
+        with _turn_count_lock:
+            if len(_turn_count_cache) >= _TURN_CACHE_MAX:
+                _turn_count_cache.clear()
+            _turn_count_cache[cache_key] = (stamp, count)
     return count
 
 

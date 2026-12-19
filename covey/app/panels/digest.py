@@ -393,6 +393,7 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
               if ended_at(record) <= slot and (topic not in hidden or look.record_tone(record) == "stopped")}  # As of its time.
     older = sum(ended_at(record) <= since for record in unseen.values())
     ended.update(unseen)
+    halted_leads = {str(p.get("lead_topic_id") or "") for p in board_read.halted_projects(state, chat).values()}
     if asks is not None:
         # 停住了 on the 看板 is what 要你处理 counts (core/board_read.py Asks): each topic whose result on the board stopped,
         # however long ago it ended; a stop it does not count (seen long ago, before the board, no task card) is not one.
@@ -400,13 +401,25 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
         ended = {topic: record for topic, record in ended.items()
                  if look.record_tone(record) != "stopped" or topic in asks.stopped
                  or record.get("lead_attention") == "blocked"}
-        ended.update({topic: record for topic, record in asks.stopped.items() if topic not in busy})
+        ended.update({topic: record for topic, record in asks.stopped.items()
+                      if topic not in busy and topic not in halted_leads})
     done = []
     for topic, record in sorted(ended.items(), key=lambda item: ended_at(item[1]), reverse=True):
         took = run_seconds(record.get("timings"), now=ended_at(record))
         status = record["status"]
         line, meta, card = "", [f"用时 {turn_words.wait_words(took)}" if took is not None else ""], ""
-        if status in ("failed", "cancelled", "interrupted"):  # 停住了 on the 看板: why, where it stopped, what next.
+        row_state = turn_words.STATES.get(status, status)
+        row_tone = look.record_tone(record, seen=topic not in unseen)
+        if record.get("lead_attention") == "blocked":
+            line = board_read.ended_line(record, now)
+            card = str(record.get("card_message_id") or "")
+            if topic not in halted_leads:
+                row_state = "受阻"
+                row_tone = "stopped"
+                meta = [f"{clock_words(ended_at(record), now)} 受阻"]
+            else:
+                row_state = "停住"
+        elif status in ("failed", "cancelled", "interrupted"):  # 停住了 on the 看板: why, where it stopped, what next.
             failed = failure_view(record, now)
             line = board_read.ended_line(record, now)  # The same line 手上的事's 刚结束 row says.
             acts = (failed or {}).get("actions") or []
@@ -415,10 +428,10 @@ def collect(state, chat, slot, since, now, *, board=False, asked=False):
             card = str(record.get("card_message_id") or "")  # The 看板's row opens its task card (its buttons are there).
         elif status == "done":
             line = board_read.ended_line(record, now)
-        done.append({**row(topic, turn_words.STATES.get(status, status), f"用时 {took_text(took)}" if took is not None else "",
+        done.append({**row(topic, row_state, f"用时 {took_text(took)}" if took is not None else "",
                            topic not in unseen), "status": status, "line": line, "meta": meta, "card": card,
                      # 停住了, 已停止 (the owner's own stop), 有结果 or 做完 (core/look.py; cards/board.py groups by it).
-                     "tone": look.record_tone(record, seen=topic not in unseen)})
+                     "tone": row_tone})
     view = {"slot": slot, "since": since, "waiting": waiting, "stale": stale, "running": running_rows, "done": done,
             "older": older, "dismissable": bool(board and stale)}
     # What 对账 gave up sending (F-B14): nothing else says it, as a missing card is in no count (core/owner_ledger.py gave_up).
@@ -762,7 +775,9 @@ class Digest:
                           **({"folded": True} if paused == "idle" else
                              {"halted": projects.stop_reason(record) or True} if paused == "stopped" else
                              {"cancelled": True} if paused == "cancelled" else {}),
-                          "_at": float(record.get("updated_at") or 0)})
+                          "_at": (float(record.get("updated_at")) if isinstance(record.get("updated_at"), (int, float))
+                                  and not isinstance(record.get("updated_at"), bool)
+                                  else (epoch_seconds(record.get("updated_at")) or 0.0))})
         # What asks for him first (等你, the project's own 停住了, its topics' 停住了 and 可能卡住), then the ones at work, then
         # the rest, each the most recently changed first; folded away last (cards/board.py puts those and what is past its
         # SHOWN blocks in one fold).
@@ -850,7 +865,9 @@ class Digest:
             if line:
                 found.append({"id": str(record.get("id") or ""), "name": str(record.get("name") or ""), **line,
                               "_lead": str(record.get("lead_topic_id") or ""), "_card": projects.card_message(record),
-                              "_at": float(record.get("updated_at") or 0)})
+                              "_at": (float(record.get("updated_at")) if isinstance(record.get("updated_at"), (int, float))
+                                  and not isinstance(record.get("updated_at"), bool)
+                                  else (epoch_seconds(record.get("updated_at")) or 0.0))})
         found.sort(key=lambda entry: (project_facts.PROGRESS_RANK.get(entry["state"], len(project_facts.PROGRESS_RANK)),
                                       -entry["_at"]))
         urls = self.urls(ctx, [(entry["_lead"], entry["_card"]) for entry in found if entry["_lead"]])

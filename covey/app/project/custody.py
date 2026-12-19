@@ -11,7 +11,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.project import triage as triage_flow
 from covey.core import board_read, desk_state, memory_words, projects, topic_gist, topics, triage, turn_source, waiting
 from covey.core.checkpoint import read_checkpoint
-from covey.core.jobs import topic_job_records
+from covey.core.jobs import find_job_record, topic_job_records
 from covey.core.store import directory_store, update_question
 
 logger = logging.getLogger(__name__)
@@ -197,7 +197,8 @@ def handback_to_lead(
         q_status = str(row.get("status") or "pending")
         if q_status in ("submitting", "uncertain"):
             raise ValueError("这个话题有正在提交的问题，先等提交完成再交回负责人")
-        if waiting.classify_question(row).orphaned_live:
+        q_job = find_job_record(state, str(row.get("job_key") or "")) if row.get("native_live_question") is True else None
+        if waiting.classify_question(row, job=q_job, job_checked=row.get("native_live_question") is True).orphaned_live:
             continue
         if not triage_flow.holdable(row):
             raise ValueError("这个话题还有必须你本人拍板的问题，先答完再交回负责人")
@@ -245,14 +246,17 @@ def handback_to_lead(
                         "receipt": False,
                     },
                 }
-                # Drop stale top-level mirror_state so a future re-escalation repaints cleanly.
-                updated_q.pop("mirror_state", None)
+                # Only drop mirror_state when no top-level copy exists yet; an existing copy repaints via PUT.
+                if not cur.get("mirror_message_id"):
+                    updated_q.pop("mirror_state", None)
                 return updated_q
 
             with resource_lock("question-card", str(Path(q_path).absolute())):
                 moved_q = update_question(q_path, _rehold)
             if moved_q is not None and snap_box:
                 reheld_snapshots.append((q_path, *snap_box[0]))
+        prev_idle = record.get("idle")
+        prev_idle_reopened = record.get("idle_reopened_at")
         if st == projects.PAUSED and record.get("state_reason") == projects.IDLE:
             record = projects.update(state, place.id, project_loop.reopen)
             reopened_idle = True
@@ -277,8 +281,20 @@ def handback_to_lead(
             except Exception:  # noqa: BLE001 - best-effort rollback
                 pass
         if reopened_idle:
+            def _restore_idle(data):
+                data["state"] = projects.PAUSED
+                data["state_reason"] = projects.IDLE
+                if prev_idle is None:
+                    data.pop("idle", None)
+                else:
+                    data["idle"] = prev_idle
+                if prev_idle_reopened is None:
+                    data.pop("idle_reopened_at", None)
+                else:
+                    data["idle_reopened_at"] = prev_idle_reopened
+
             try:
-                projects.set_state(state, place.id, projects.PAUSED, reason=projects.IDLE)
+                projects.update(state, place.id, _restore_idle)
             except Exception:  # noqa: BLE001 - best-effort rollback
                 pass
 

@@ -24,6 +24,7 @@ Every one is the owner's own (app/access.py is_owner). ``GroupOps`` is mixed int
 ``env``, ``owned_project``, ``movable_topic``, ``topic``, ``look_again`` and touched lists it uses."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import time
 
@@ -141,9 +142,22 @@ class GroupOps:
         goal, now = goal.strip(), round(time.time(), 3)
         lead_id = str(record.get("former_lead_topic_id") or "") or projects.lead_topic_id(chat, pid)
 
+        prev_snapshot: dict = {}
+
         def change(data):
             if not projects.is_group(data) or projects.state_of(data) != projects.ACTIVE:
                 raise ValueError(f"分组「{name}」刚刚变了，没有开负责人：刷新后再看")
+            prev_snapshot.clear()
+            prev_snapshot.update({
+                "mode": data.get("mode", projects.MODE_GROUP),
+                "lead_topic_id": data.get("lead_topic_id", ""),
+                "former_lead_topic_id": data.get("former_lead_topic_id", ""),
+                "steps": copy.deepcopy(data.get("steps")),
+                "upgraded_at": data.get("upgraded_at"),
+                "origin": copy.deepcopy(data.get("origin")),
+                "goal": data.get("goal"),
+                "card": copy.deepcopy(data.get("card")),
+            })
             origin = data.get("origin") if isinstance(data.get("origin"), dict) else {}
             card = data.get("card") if isinstance(data.get("card"), dict) else {}
             data.update(mode=projects.MODE_PROJECT, lead_topic_id=lead_id, former_lead_topic_id="", steps={}, upgraded_at=now,
@@ -156,16 +170,6 @@ class GroupOps:
                 data["card"] = {"card_id": "", "message_id": "", "sequence": 0,
                                 "generation": int(card.get("generation") or 0) + 1,
                                 **({"old": card["old"]} if isinstance(card.get("old"), dict) else {})}
-        prev_snapshot = {
-            "mode": record.get("mode", projects.MODE_GROUP),
-            "lead_topic_id": record.get("lead_topic_id", ""),
-            "former_lead_topic_id": record.get("former_lead_topic_id", ""),
-            "steps": record.get("steps"),
-            "upgraded_at": record.get("upgraded_at"),
-            "origin": record.get("origin"),
-            "goal": record.get("goal"),
-            "card": record.get("card"),
-        }
         turned = projects.update(state, pid, change)
         op_id = str(row.get("op_id") or "")
         members = [topic for topic in turned.get("threads") or () if isinstance(topic, str)]

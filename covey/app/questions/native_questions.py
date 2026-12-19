@@ -164,8 +164,19 @@ class NativeQuestions:
             return {}  # No similarity to match by yet: nothing is matched (app/questions/question_dedup.py).
         try:
             state = ctx.state_dir
-            asking = {"topic_id": job.topic_id, "chat_id": job.chat_id, "job_id": job.job_id, "questions": questions,
-                      "blocking": data.get("isBlocking", True) is not False, "status": "pending"}
+            blocking = data.get("isBlocking", True) is not False
+            pause_q = (not defer_question and blocking and rpc is not None
+                       and not getattr(rpc, "native_blocking_questions", False)
+                       and bool(job.bridge_run_id))
+            live_q = (not defer_question and blocking and rpc is not None
+                      and getattr(rpc, "native_blocking_questions", False) is True
+                      and self.harness.spec.name in LIVE_QUESTIONS and bool(job.bridge_run_id))
+            asking = {
+                "topic_id": job.topic_id, "chat_id": job.chat_id, "job_id": job.job_id,
+                "questions": questions, "blocking": blocking, "status": "pending",
+                **({"native_live_question": True} if live_q else {}),
+                **({"body_delivery_required": True} if defer_question or pause_q else {}),
+            }
             refusing = not defer_question and question_dedup.in_turn(self.harness, rpc)
             rows = question_dedup.refused(state, job.topic_id) if refusing else []
             if any(row.get("request") == str(data.get("request_id")) for row in rows):

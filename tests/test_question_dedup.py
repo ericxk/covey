@@ -374,7 +374,8 @@ class RefuseInTheTurnTest(Case):
 
     def test_the_lead_may_have_it_says_triage_without_writing_anything(self):
         environment(self)
-        record = {"topic_id": MEMBER, "chat_id": CHAT, "questions": [COLOR], "blocking": True, "status": "pending"}
+        record = {"topic_id": MEMBER, "chat_id": CHAT, "questions": [COLOR], "blocking": True,
+                  "body_delivery_required": True, "status": "pending"}
         projects.update(self.state, PID, lambda data: data.update(state=projects.ACTIVE, lead_topic_id=LEAD, threads=[MEMBER]))
         lead = flow.Triage(runtime=SimpleNamespace(log=self.logs.append), cards=None)
         self.assertTrue(lead.leads(self.ctx(), record))

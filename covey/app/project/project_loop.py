@@ -254,7 +254,7 @@ def watchful_wait(state_dir, record, key) -> bool:
     lead = str(record.get("lead_topic_id") or "")
     topics = [lead, *members] if lead else members
     return (bool(record.get(RETRY_HELD)) or open_turns(state_dir, members)
-            or has_armed_revisit(state_dir, record) or has_question(state_dir, topics))
+            or has_armed_revisit(state_dir, record, delegated_only=False) or has_question(state_dir, topics))
 
 
 def idle_turn(record, key, job, now, waiting=False) -> None:
@@ -445,12 +445,16 @@ def open_checklist_work(record) -> list[str]:
     return [name for name in found if name]
 
 
-def has_armed_revisit(state_dir, record) -> bool:
-    """Whether any member topic of ``record`` has an active revisit timer armed."""
+def has_armed_revisit(state_dir, record, delegated_only: bool = True) -> bool:
+    """Whether any member topic of ``record`` (delegated-only by default) has an active revisit timer armed."""
     from covey.core import revisits as revisit_records
 
     for topic in record.get("threads") or ():
-        if isinstance(topic, str) and revisit_records.read(state_dir, topic).get("state") in (
+        if not isinstance(topic, str):
+            continue
+        if delegated_only and desk_state.effective_custody(state_dir, topic) != desk_state.CUSTODY_DELEGATED:
+            continue
+        if revisit_records.read(state_dir, topic).get("state") in (
                 revisit_records.PENDING, revisit_records.FIRED):
             return True
     return False

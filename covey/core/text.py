@@ -35,7 +35,7 @@ def redact(value):
                     continue
                 if char == quote:
                     quote = ""
-            elif char.isspace() or (not match.group("bearer") and char in ",;"):
+            elif char.isspace() or (not match.group("bearer") and char in ",;") or text[end] in "，。；、）】」":
                 break
             elif char in "\"'":
                 quote = char
@@ -619,7 +619,7 @@ _WIN_PATH = re.compile(
     r"(?<![A-Za-z0-9_/\\])[A-Za-z]:[/\\](?:[^\s\"'`<>()\[\]{}，、。；;：:/\\]+[/\\])*([^\s\"'`<>()\[\]{}，、。；;：:/\\]+)[/\\]?"
 )
 _LOCAL_PATH = re.compile(
-    r"(?<![A-Za-z0-9_.~/-])/(?:[^\s\"'`<>()\[\]{}（）【】「」，、。；;：:/\\]+/)+([^\s\"'`<>()\[\]{}（）【】「」，、。；;：:/\\]+)/?"
+    r"(?<![A-Za-z0-9_.~/\-\]])/(?:[^\s\"'`<>()\[\]{}（）【】「」，、。；;：:/\\]+/)+([^\s\"'`<>()\[\]{}（）【】「」，、。；;：:/\\]+)/?"
 )
 
 

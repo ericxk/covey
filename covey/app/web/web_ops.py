@@ -133,7 +133,7 @@ from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_
 from covey.app.web.web_group_ops import GroupOps
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
-from covey.core import agent_command, bg, board_read, by_line, channel_ids, desk_state, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, topic_seen, triage, turn_source, web_sync
+from covey.core import agent_command, bg, board_read, by_line, channel_ids, desk_state, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, topic_seen, triage, turn_source, waiting, web_sync
 from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, reword, split_feishu_tail, split_message_words
@@ -669,8 +669,16 @@ class Ops(GroupOps):
         # Snapshot pending questions BEFORE engaging custody so releasing a hidden HELD card never causes the owner's
         # casual message to blind-submit an answer, and an in-flight lead answer or undelivered card blocks cleanly.
         pending_before = (
-            [r for _, r in directory_store(state / "questions").query(
-                topic_id=topic, chat_id=chat, status="pending", readonly=True)]
+            [
+                r for _, r in directory_store(state / "questions").query(
+                    topic_id=topic, chat_id=chat, status="pending", readonly=True)
+                if not (
+                    r.get("native_live_question") is True
+                    and waiting.classify_question(
+                        r, job=find_job_record(state, str(r.get("job_key") or "")), job_checked=True,
+                    ).orphaned_live
+                )
+            ]
             if not lead else []
         )
         now_ts = time.time()

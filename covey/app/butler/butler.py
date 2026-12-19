@@ -61,7 +61,7 @@ from covey.core.harness import backend_capabilities
 from covey.core.jobs import context_for_job, harness_of, job_key, job_path, read_job_record, upsert_job_record
 from covey.core.locks import LOCK, shared_file_lock
 from covey.core.butler import is_butler_topic, butler_topic_id, mcp_config
-from covey.core.state import read_object, write_json
+from covey.core.state import epoch_seconds, read_object, write_json
 from covey.core.session_state import capture_session_state, compare_and_set_session
 from covey.core.status_line import step_text
 from covey.core.steer import SteerRefused, SteerUncertain
@@ -863,7 +863,8 @@ def snapshot_groups(ctx, chat, now) -> dict:
         member = str(record.get("topic_id") or "")
         if member and member != topic:  # A project's (keyed by its lead): which of its topics it is.
             title = f"{title}：{' '.join(part for part in topic_words(state, member) if part)}"
-        text = line(label, f"{title}：{RESULTS.get(record['status'], record['status'])}",
+        status_word = "受阻" if record.get("lead_attention") == "blocked" else RESULTS.get(record["status"], record["status"])
+        text = line(label, f"{title}：{status_word}",
                     time.strftime("%m-%d %H:%M", time.localtime(ended_at(record))))
         # Its conclusion quoted the owner's message at the top level (app/butler/butler_relay.py): kept whole on the line.
         mark = RELAYED if butler_relay.relayed(state, record) else ""
@@ -905,12 +906,15 @@ def project_rows(state, chat, now=None) -> dict:
     home = state  # ``state`` is each record's state in the loops below.
     for record in projects.records(state, chat):
         state = record.get("state") or projects.ACTIVE
-        if state == projects.DONE and now - float(record.get("updated_at") or 0) > DONE_SHOWN:
+        raw_upd = record.get("updated_at")
+        upd = (float(raw_upd) if isinstance(raw_upd, (int, float)) and not isinstance(raw_upd, bool)
+               else (epoch_seconds(raw_upd) or 0.0))
+        if state == projects.DONE and now - upd > DONE_SHOWN:
             continue
         if state not in (projects.ACTIVE, projects.PAUSED, projects.DONE):
             continue
         rank = 0 if state == projects.ACTIVE else 2 if projects.folded(record) else 1 if state == projects.PAUSED else 3
-        found.append((rank, -float(record.get("updated_at") or 0), record))
+        found.append((rank, -upd, record))
     for _, _, record in sorted(found, key=lambda item: item[:2]):
         state = record.get("state") or projects.ACTIVE
         word = "收起" if projects.folded(record) else PROJECT_STATE_WORDS[state]

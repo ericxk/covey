@@ -51,7 +51,7 @@ TOK = re.compile(r"[a-z0-9][a-z0-9_.\-/]*|[一-鿿]+")
 TOKEN = re.compile(r"(?<![A-Za-z0-9_])(?:sk|ak|rk|pk|ghp|gho|ghs|xox[abprs]|glpat)[-_][A-Za-z0-9_\-]{12,}"
                    r"|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])"
                    r"|(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{6,}"
-                   r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"
+                   r"|-----BEGIN (?:[A-Z0-9 ]|-(?!-))*(?:PRIVATE|SECRET|PGP)(?:[A-Z0-9 ]|-(?!-))*KEY(?:[A-Z0-9 ]|-(?!-))*-----.*?(?:-----END (?:[A-Z0-9 ]|-(?!-))*KEY(?:[A-Z0-9 ]|-(?!-))*-----|$)"
                    r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.DOTALL)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, kind TEXT, size INT, mtime REAL);

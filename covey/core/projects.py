@@ -483,7 +483,30 @@ def remove_member(state_dir, project_id, topic_id) -> dict:
         threads = record.get("threads")
         if isinstance(threads, list) and topic_id in threads:
             record["threads"] = [topic for topic in threads if topic != topic_id]
+        joined = record.get("joined")
+        if isinstance(joined, dict) and topic_id in joined:
+            record["joined"] = {k: v for k, v in joined.items() if k != topic_id}
     return update(state_dir, project_id, change)
+
+
+def remove_member_if_group(state_dir, project_id, topic_id) -> bool:
+    """Remove ``topic_id`` atomically under the project lock only while ``project_id`` is still a light group.
+    Returns True when the record was a light group, False if it is now a managed project (leaving its members intact)."""
+    allowed = [False]
+
+    def change(record):
+        if not is_group(record):
+            return
+        allowed[0] = True
+        threads = record.get("threads")
+        if isinstance(threads, list) and topic_id in threads:
+            record["threads"] = [topic for topic in threads if topic != topic_id]
+        joined = record.get("joined")
+        if isinstance(joined, dict) and topic_id in joined:
+            record["joined"] = {k: v for k, v in joined.items() if k != topic_id}
+
+    update(state_dir, project_id, change)
+    return allowed[0]
 
 
 def lead_record(state_dir, topic_id, chat_id=None, readonly=False) -> dict:

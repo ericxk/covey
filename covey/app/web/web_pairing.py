@@ -516,33 +516,36 @@ def _web_option_sample(option, state, images, topic: str, asked_at: float, now: 
 
 _ESCALATION_BY = frozenset({"lead", "timeout", "owner", "error"})
 _PEM_BLOCK = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*(?:PRIVATE|SECRET|RSA|DSA|EC|OPENSSH) KEY-----.*?(?:-----END [A-Z0-9 ]*KEY-----|$)",
+    r"-----BEGIN (?:[A-Z0-9 ]|-(?!-))*(?:PRIVATE|SECRET|RSA|DSA|EC|OPENSSH|PGP)(?:[A-Z0-9 ]|-(?!-))*KEY(?:[A-Z0-9 ]|-(?!-))*-----.*?(?:-----END (?:[A-Z0-9 ]|-(?!-))*KEY(?:[A-Z0-9 ]|-(?!-))*-----|$)",
     re.DOTALL,
 )
 _YAML_MULTILINE_SECRET = re.compile(
-    r"(?i)(?<![A-Za-z0-9_])((?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)\s*:\s*)[|>][-+]?[ \t]*\n(?:[ \t]+[^\n]*(?:\n|$))+"
+    r"""(?im)^([ \t]*)(["']?[A-Za-z0-9_.-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_.-]*["']?[ \t]*:[ \t]*)[|>][-+0-9]*[ \t]*(?:#[^\n]*)?\n(?:(?:\1[ \t]+\S[^\n]*|[ \t]*)\n)*(?:\1[ \t]+\S[^\n]*(?:\n|$))"""
 )
 _KV_SECRET = re.compile(
-    r"(?i)(?<![A-Za-z0-9_])((?:aws_secret_access_key|aws_access_key_id|secret_access_key|api_secret|client_secret|access_token|refresh_token|private_key)\s*[:=]\s*)[\"']?[^\s\"'，。；;、）)\]}]+[\"']?"
+    r"""(?i)(?<![A-Za-z0-9_])(["']?(?:[A-Za-z0-9_.-]*?(?:password|passwd|secret|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_.-]*|(?:[A-Za-z0-9_.-]*?[_-])?token)["']?[ \t]*[:=][ \t]*)(?!\[已隐藏\]|["']\[已隐藏\]["'])(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|[^\s"'，。；;、）)\]},]+)"""
 )
-_BEARER_TOKEN = re.compile(r"(?<![A-Za-z0-9_])Bearer\s+\S+", re.I)
+_BEARER_TOKEN = re.compile(r"(?<![A-Za-z0-9_])Bearer[ \t]+(?!\[已隐藏\])[A-Za-z0-9._~+/=-]+", re.I)
 _JWT_TOKEN = re.compile(r"(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_.-]{6,}")
 _CLI_APP_ID = re.compile(r"(?<![A-Za-z0-9_])cli_[a-f0-9]{12,}(?![A-Za-z0-9_])", re.I)
 _BARE_FILE_URI = re.compile(r"file://[^\s<>\"'）)】，。；;]+", re.I)
-_INLINE_MEM_CODE = re.compile(r"`\[[RDN][0-9A-HJKMNP-TV-Z]{4,6}\]`|\[[RDN][0-9A-HJKMNP-TV-Z]{4,6}\]")
+_INLINE_MEM_CODE = re.compile(
+    r"`\[[RDN](?=[A-HJKMNP-TV-Z]*[0-9])[0-9A-HJKMNP-TV-Z]{4,6}\]`"
+    r"|\[[RDN](?=[A-HJKMNP-TV-Z]*[0-9])[0-9A-HJKMNP-TV-Z]{4,6}\]"
+)
 
 
 def scrub_inline_text(text: str, state=None, chat: str = "") -> str:
-    """脱敏清洗问题卡 ``inline_context`` 自由文本：支持跨行 PEM/YAML 密钥、ASCII 边界凭据、本机路径与记忆短码。"""
+    """脱敏清洗问题卡 ``inline_context`` 自由文本：支持跨行 PEM/YAML 密钥、引号/JSON 凭据、本机路径与记忆短码。"""
     cleaned = str(text or "")
     if not cleaned:
         return ""
     cleaned = _PEM_BLOCK.sub("[已隐藏]", cleaned)
-    cleaned = _YAML_MULTILINE_SECRET.sub(r"\1[已隐藏]\n", cleaned)
+    cleaned = _YAML_MULTILINE_SECRET.sub(r"\1\2[已隐藏]\n", cleaned)
+    cleaned = history_index.scrub(cleaned)
     cleaned = _KV_SECRET.sub(r"\1[已隐藏]", cleaned)
     cleaned = _BEARER_TOKEN.sub("Bearer [已隐藏]", cleaned)
     cleaned = _JWT_TOKEN.sub("[已隐藏]", cleaned)
-    cleaned = history_index.scrub(cleaned)
     cleaned = _CLI_APP_ID.sub("[已隐藏]", cleaned)
     cleaned = web_images.scrub(cleaned)
     cleaned = local_links(cleaned)

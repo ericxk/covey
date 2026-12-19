@@ -453,6 +453,60 @@ class DeskStateCoreTest(unittest.TestCase):
         bg_commands.settle(lambda _m: None, self.state, rec, now=now)
         self.assertEqual(topic_seen.read_seen(self.state).get(t_bg, 0.0), before)
 
+    def test_turn_count_cache_busts_without_index_rewrite_and_strict_ts_and_pins(self):
+        from pathlib import Path
+        from unittest import mock
+        from covey.core import topic_pins
+        from covey.core.jobs import job_key, upsert_job_record
+        from covey.core.state import Unreadable
+
+        t_ao = "c7" * 16
+        _write_topic(self.state, t_ao, chat="oc_owner", answer_only=True)
+        jobs_dir = self.state / "jobs"
+        jobs_dir.mkdir(parents=True, exist_ok=True)
+        write_json(jobs_dir / ".index", {"version": 1, "entries": {}})
+        upsert_job_record(self.state, job_key("m1", 1), job_id=1, topic_id=t_ao, chat_id="oc_owner",
+                          message_id="m1", status="done", timings={"execution_finished": 100.0})
+        self.assertEqual(desk_state.default_desk_state(self.state, t_ao), desk_state.STATE_EPHEMERAL)
+        # Adding a 2nd job without rewriting jobs/.index must still bust the turn-count cache immediately.
+        upsert_job_record(self.state, job_key("m2", 2), job_id=2, topic_id=t_ao, chat_id="oc_owner",
+                          message_id="m2", status="done", timings={"execution_finished": 200.0})
+        self.assertEqual(desk_state.default_desk_state(self.state, t_ao), desk_state.STATE_OPEN)
+
+        # Transient OSError reading history.jsonl must NOT poison the cache.
+        t_err = "c8" * 16
+        _write_topic(self.state, t_err, chat="oc_owner", answer_only=True)
+        hist = self.state / "topics" / t_err / "history.jsonl"
+        hist.parent.mkdir(parents=True, exist_ok=True)
+        hist.write_text(
+            json.dumps({"role": "user", "text": "问1"}, ensure_ascii=False) + "\n"
+            + json.dumps({"role": "user", "text": "问2"}, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        orig_open = Path.open
+        flaky = {"fail": True}
+
+        def flaky_open(p, *args, **kwargs):
+            if p == hist and flaky["fail"]:
+                flaky["fail"] = False
+                raise OSError("transient nfs glitch")
+            return orig_open(p, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", flaky_open):
+            self.assertEqual(desk_state.default_desk_state(self.state, t_err), desk_state.STATE_EPHEMERAL)
+            self.assertEqual(desk_state.default_desk_state(self.state, t_err), desk_state.STATE_OPEN)
+
+        # Strict parsers reject illegal string timestamps and non-dict chat pin entries.
+        write_json(desk_state.path(self.state), {
+            "schema_version": 1, "topics": {"c9" * 16: {"desk_state": "open", "reopened_at": "bad-ts"}},
+        })
+        with self.assertRaises(Unreadable):
+            desk_state.set_desk(self.state, "c9" * 16, desk_state.STATE_CLOSED, now=100.0)
+        desk_state.path(self.state).unlink()
+        write_json(topic_pins.path(self.state), {"chats": {"oc_owner": "not-a-dict"}})
+        with self.assertRaises(Unreadable):
+            topic_pins.all_pinned(self.state, strict=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -79,7 +79,7 @@ export interface ProjectRow {
   key: string;
   title: string;
   status: string;
-  updated_at: number;
+  updated_at: number | string;
   ver?: number | string;
   data: Record<string, unknown>;
 }
@@ -383,6 +383,12 @@ function finiteNumber(v: unknown): number | null {
   return null;
 }
 
+/** 非负有限数（用于时间戳、计数与轮次等不能为负的列） */
+function nonNegFinite(v: unknown): number | null {
+  const n = finiteNumber(v);
+  return n !== null && n >= 0 ? n : null;
+}
+
 function runningNow(d: Record<string, unknown>): RunningNow {
   const steps: StepView[] = arr<StepView>(d.steps);
   const plan: PlanItem[] = arr<PlanItem>(d.plan);
@@ -393,7 +399,7 @@ function runningNow(d: Record<string, unknown>): RunningNow {
     plan_done: plan.filter((x: PlanItem) => x.state === 'done').length,
     plan_total: plan.length,
     plan_doing: str(plan.find((x: PlanItem) => x.state === 'doing')?.title),
-    started_at: finiteNumber(d.started_at),
+    started_at: nonNegFinite(d.started_at),
   };
 }
 
@@ -530,8 +536,8 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   const queuedJobs = queuedJobsOf(r.queued_jobs);
   if (queuedJobs) {
     out.queued_jobs = queuedJobs;
-    const total = Number(r.queued_total);
-    if (Number.isInteger(total) && total > queuedJobs.length) out.queued_total = total;
+    const total = nonNegFinite(r.queued_total);
+    if (total !== null && Number.isInteger(total) && total > queuedJobs.length) out.queued_total = total;
   }
   // v20 话题现在的配置；v36 起负责人也带（它的换配置）；v112 起管家也带（和设置里的管家配置同步，config.source 说配置来自哪一层）
   const config = configOf(r.config);
@@ -901,8 +907,8 @@ export function snapTopic(r: SnapTopicRow): SnapshotTopic {
   const ctx = obj(r.context);
   const ver: number = verOf(r.ver);
   return {
-    round: num(Number(r.round)),
-    started_at: finiteNumber(r.started_at),
+    round: nonNegFinite(r.round) ?? 0,
+    started_at: nonNegFinite(r.started_at),
     context: typeof ctx.used === 'number' && typeof ctx.limit === 'number' ? { used: ctx.used, limit: ctx.limit } : null,
     running: r.rdata ? runningNow(obj(r.rdata)) : null,
     key: r.key,
@@ -913,7 +919,7 @@ export function snapTopic(r: SnapTopicRow): SnapshotTopic {
     state: r.state,
     // 负责人的 unseen 是整个专项的「有结果」（子话题做完没看，shared/topicView.ts）；管家没有
     unseen: kind === 'butler' ? false : r.unseen,
-    updated_at: finiteNumber(r.updated_at) ?? 0,
+    updated_at: nonNegFinite(r.updated_at) ?? 0,
     harness: r.harness ?? '',
     model: r.model ?? '',
     ...(r.model_name ? { model_name: r.model_name } : {}),
@@ -1160,14 +1166,14 @@ export class SnapshotReads {
         status: p.status,
         status_reason: str(d.status_reason),
         lead_topic_key: str(d.lead_topic_key) || null,
-        started_at: finiteNumber(d.started_at),
+        started_at: nonNegFinite(d.started_at),
         topic_keys: arr<string>(d.topic_keys),
         memory: compact ? [] : arr<MemoryItem>(d.memory),
         ...(/^[0-9a-f]{1,64}$/u.test(str(d.memory_version)) ? { memory_version: str(d.memory_version) } : {}),
         library: compact ? [] : arr<LibraryItem>(d.library),
         // K1b：compact 时 memory、library 是空数组，真的条数在这两个数里
-        ...(compact ? { memory_count: num(p.memory_count), library_count: num(p.library_count) } : {}),
-        updated_at: finiteNumber(p.updated_at) ?? 0,
+        ...(compact ? { memory_count: nonNegFinite(p.memory_count) ?? 0, library_count: nonNegFinite(p.library_count) ?? 0 } : {}),
+        updated_at: nonNegFinite(p.updated_at) ?? 0,
         counts: countsOf(p.key),
         ...(olderCountsMap.get(p.key) ? { older_topic_count: olderCountsMap.get(p.key) } : {}),
         ...(pver > 0 ? { ver: pver } : {}),

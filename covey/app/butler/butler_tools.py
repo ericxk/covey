@@ -1143,12 +1143,15 @@ def question_answer(env, request):
             from covey.core.store import update_question
 
             old_triage, old_dp = prev_state
-            with question_card_lock(qpath):
-                update_question(
-                    qpath,
-                    lambda row: {**row, "triage": dict(old_triage), "display_pending": old_dp}
-                    if row.get("status") == "pending" else None,
-                )
+            try:
+                with question_card_lock(qpath):
+                    update_question(
+                        qpath,
+                        lambda row: {**row, "triage": dict(old_triage), "display_pending": old_dp}
+                        if row.get("status") == "pending" else None,
+                    )
+            except Exception:  # noqa: BLE001 - best-effort rollback must not mask the original error
+                pass
         if isinstance(exc, AnswerIncomplete):
             return reply(False, f"没有提交：{exc}")
         raise
