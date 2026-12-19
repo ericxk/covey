@@ -877,6 +877,9 @@ class Ops(GroupOps):
         gateway = self.collab_ready()
 
         def who(key):
+            from covey.core.topics import is_branch_discarded
+            if is_branch_discarded(state, key):
+                raise ValueError("已舍弃归档的支线不能参与协作")
             found = checks.participant(state, chat, key)
             if found is None:
                 raise ValueError(f"{str(key)[:12]} 不能参与协作（不在你的私聊里，或是代答话题）")
@@ -972,7 +975,10 @@ class Ops(GroupOps):
 
     def switch(self, state, chat, row, payload) -> str:
         from covey.app.web import web_switch
+        from covey.core.topics import is_branch_discarded
         topic = str(row.get("topic_key") or "")
+        if is_branch_discarded(state, topic):
+            raise ValueError("这条支线已经舍弃归档，不能切换配置")
         if not self.runtime.access.is_owner(self.runtime.access.owner_id()):
             raise ValueError("只有机器人的使用者能换配置")
         mode = traits_at(state, topic, chat).switch_mode
@@ -1114,6 +1120,9 @@ class Ops(GroupOps):
         mine = not track_row and (asked == topic or (is_butler_root(topic, chat) and is_butler_root_or_track(asked, chat)))
         if not record or record.get("chat_id") != chat or (topic and not mine):
             raise ValueError("这个问题不认识，或不属于你的私聊")
+        from covey.core.topics import is_branch_discarded
+        if is_branch_discarded(state, asked or topic):
+            raise ValueError("这条支线已经舍弃归档，不能继续回答问题")
         if payload.get("restore") is True or payload.get("aside") is True:
             return self.aside(state, chat, row, record, restore=payload.get("restore") is True)
         if payload.get("hold_auto") is True:
@@ -1260,6 +1269,8 @@ class Ops(GroupOps):
         from covey.app.web import web_launch
         if not self.runtime.access.is_owner(self.runtime.access.owner_id()):
             raise ValueError("只有机器人的使用者能开话题")
+        if any(payload.get(k) not in (None, "") for k in ("from_topic", "from_seq", "excerpt")):
+            self._require_owner_branch_chat(chat)
         op_id = row.get("op_id")
         answer = web_launch.launch(self.env, op_id, chat, payload, fetch=self.fetch)
         rec = read_object(web_launch.record_path(state, op_id))
@@ -2179,6 +2190,9 @@ class Ops(GroupOps):
             raise ValueError("没有任务编号")
         if not TOPIC_ID.fullmatch(topic):
             raise ValueError("没有话题编号")
+        from covey.core.topics import is_branch_discarded
+        if is_branch_discarded(state, topic):
+            raise ValueError("这条支线已经舍弃归档，不能恢复重试")
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat or data.get("retired"):
             raise ValueError("这个话题不认识，或不在你的私聊里，或已经结束")

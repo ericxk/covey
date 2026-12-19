@@ -3361,38 +3361,89 @@ class WebSync:
             self.put_beside(row, functools.partial(card_lanes.run_follow_ups, beside, self.runtime.log))
 
     def _purge_discarded_topic(self, discarded_topic: str) -> None:
-        """Push a versioned delete for a discarded branch and purge its turns/questions/backlog from sync caches."""
+        """Push a versioned delete for a discarded branch and purge its turns/questions/backlog/shared caches."""
         try:
-            delete_ver = self.ver_clock.tick() if hasattr(self, "ver_clock") else 0
+            clock = getattr(self, "ver_clock", None)
+            delete_ver = clock.next() if clock is not None else 0
             del_row = {"type": "topic", "key": discarded_topic, **({"ver": delete_ver} if delete_ver else {})}
             self.client.request("POST", "/sync/upsert", {
                 "items": [],
                 "deleted": [del_row],
             })
             now_mono = time.monotonic()
+            state_dir = getattr(getattr(self, "env", None), "state_dir", None)
+            shared = getattr(self, "shared", None)
+            q_tokens_to_drop: set[str] = set()
+            if shared is not None:
+                with shared.lock:
+                    p_entry = shared.prints.pop(discarded_topic, None)
+                    if isinstance(p_entry, tuple) and len(p_entry) >= 2 and isinstance(p_entry[1], (list, tuple, set)):
+                        for pair in p_entry[1]:
+                            if isinstance(pair, tuple) and len(pair) >= 1 and isinstance(pair[0], tuple) and pair[0][0] == "question":
+                                q_tokens_to_drop.add(str(pair[0][1]))
+                    hp_entry = shared.hot_prints.pop(discarded_topic, None)
+                    if isinstance(hp_entry, tuple) and len(hp_entry) >= 3 and isinstance(hp_entry[2], (list, tuple)):
+                        for it in hp_entry[2]:
+                            if isinstance(it, dict) and it.get("type") == "question" and it.get("key"):
+                                q_tokens_to_drop.add(str(it["key"]))
+                    shared.pushed_topics.discard(discarded_topic)
+                    shared.pass_seen.discard(discarded_topic)
+                    shared.dirty.discard(discarded_topic)
+                    shared.settled_turns.pop(discarded_topic, None)
+                    shared.history.pop(discarded_topic, None)
+                    shared.labels.pop(discarded_topic, None)
+                    shared.later.pop(discarded_topic, None)
+                    shared.record_stats_cache.pop(discarded_topic, None)
+                    shared.job_seqs.pop(discarded_topic, None)
             with self.backlog_lock:
                 topic_name = ("topic", discarded_topic)
-                tracked = set(self.topic_items.pop(discarded_topic, ()) or ())
+                self.topic_items.pop(discarded_topic, None)
                 self.sent.pop(topic_name, None)
+                sent_ver_at = getattr(self, "sent_ver_at", None)
+                whose_ver = getattr(self, "whose_ver", None)
+                whose_ver_at = getattr(self, "whose_ver_at", None)
                 if delete_ver:
                     self.sent_ver[topic_name] = max(delete_ver, self.sent_ver.get(topic_name, 0))
-                    self.sent_ver_at[topic_name] = now_mono
-                    self.ver_clock.raise_floor(delete_ver)
+                    if isinstance(sent_ver_at, dict):
+                        sent_ver_at[topic_name] = now_mono
+                    if isinstance(whose_ver, dict):
+                        whose_ver[discarded_topic] = max(delete_ver, whose_ver.get(discarded_topic, 0))
+                    if isinstance(whose_ver_at, dict):
+                        whose_ver_at[discarded_topic] = now_mono
+                    if clock is not None:
+                        clock.raise_floor(delete_ver)
                 else:
                     self.sent_ver.pop(topic_name, None)
-                    self.sent_ver_at.pop(topic_name, None)
-                orphan_turns = [n for n in self.sent if n[0] == "turn" and n[1].split(":", 1)[0] == discarded_topic]
-                for name in list(tracked) + orphan_turns:
-                    if name == topic_name:
-                        continue
-                    self.sent.pop(name, None)
-                    self.sent_ver.pop(name, None)
-                    self.sent_ver_at.pop(name, None)
+                    if isinstance(sent_ver_at, dict):
+                        sent_ver_at.pop(topic_name, None)
                 for name, (each, whose, _ver) in list(self.backlog.items()):
                     if (whose == discarded_topic or name[1] == discarded_topic
                             or str((each.get("data") or {}).get("topic_key") or "") == discarded_topic
                             or (name[0] == "turn" and name[1].split(":", 1)[0] == discarded_topic)):
+                        if name[0] == "question":
+                            q_tokens_to_drop.add(str(name[1]))
                         self.backlog.pop(name, None)
+                for name in list(self.sent):
+                    kind_name, item_key = name
+                    drop = False
+                    if kind_name == "turn" and item_key.split(":", 1)[0] == discarded_topic:
+                        drop = True
+                    elif kind_name == "question":
+                        if item_key in q_tokens_to_drop:
+                            drop = True
+                        elif state_dir:
+                            q_doc = read_object(Path(state_dir) / "questions" / f"{item_key}.json")
+                            q_tid = str(q_doc.get("topic_id") or "")
+                            if not q_doc or q_tid == discarded_topic:
+                                drop = True
+                        else:
+                            # No state_dir attached (minimal test harness): dropping question dedup cache is safe.
+                            drop = True
+                    if drop:
+                        self.sent.pop(name, None)
+                        self.sent_ver.pop(name, None)
+                        if isinstance(sent_ver_at, dict):
+                            sent_ver_at.pop(name, None)
                 self.sent_changed = True
         except WebError as exc:
             self.runtime.log(

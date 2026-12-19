@@ -574,9 +574,10 @@ class Runs:
                                               system=rules_sent.at_system(job))
                        + (("\n\n" + plugin_note) if plugin_note else "")
                        + tool_limits.note(ctx))
-        # Extract native image attachments only from this turn's own message so earlier_history, state_pack, rules,
-        # memory, and checkpoint notes never re-send historical images on fresh sessions or later turns.
-        attachments = self._image_attachments(ctx, job.prompt_text or job.user_text)
+        # Extract native image attachments only from this turn's own message (plus any pending branch notes bound in _turn_tail)
+        # so earlier_history, state_pack, rules, memory, and checkpoint notes never re-send historical images on fresh sessions.
+        branch_ids = () if ctx.options.get(TOOL_LIMIT) == CONSULT else tuple(getattr(job, "pending_branch_ids", ()) or ())
+        attachments = self._image_attachments(ctx, job.prompt_text or job.user_text, branch_ids=branch_ids)
         if ctx.device:
             prompt, attachments, live.ctx = self._stage_attachments(ctx, job, prompt, attachments)
         prompt, attachments = self._fit_images(live.ctx, job, caps, prompt, attachments)
@@ -1332,13 +1333,22 @@ class Runs:
         return prior
 
     @staticmethod
-    def _image_attachments(ctx: BridgeContext, prompt: str) -> list[dict[str, str]]:
+    def _image_attachments(ctx: BridgeContext, prompt: str,
+                           branch_ids: tuple[str, ...] | list[str] | None = None) -> list[dict[str, str]]:
         """The images the prompt names that the Harness hands its model: the topic's own and any other the Bridge saved in
         this state directory (a file handed on by its path, core/attachments.py received_dir), in the order named,
         excluding Feishu's legacy card-fallback rocket placeholder image."""
+        from covey.core import branch_context
         from covey.feishu.message_parts import is_card_fallback_image_file
 
-        items = native_image_attachments(prompt, ctx.history_path.parent / 'incoming_media', state_dir=ctx.state_dir)
+        source = prompt
+        state_dir = getattr(ctx, "state_dir", None)
+        topic_id = getattr(ctx, "topic_id", "")
+        if state_dir and topic_id:
+            extra_att = branch_context.pending_attachments_note(state_dir, topic_id, branch_ids)
+            if extra_att:
+                source = f"{source}\n\n{extra_att}" if source else extra_att
+        items = native_image_attachments(source, ctx.history_path.parent / 'incoming_media', state_dir=ctx.state_dir)
         return [item for item in items if not is_card_fallback_image_file(Path(item["path"]))]
 
     def _fit_images(self, ctx: BridgeContext, job: ReplyJob, caps, prompt: str, attachments: list[dict[str, str]]):

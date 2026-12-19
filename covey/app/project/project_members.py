@@ -142,7 +142,7 @@ def join_topic(state, pid, topic, *, why="", by="tidy", log=None, quiet=False) -
     return record
 
 
-def leave_topic(state, pid, topic, *, why="", went="") -> bool:
+def leave_topic(state, pid, topic, *, why="", went="", quiet=False) -> bool:
     """移出: ``topic`` an ordinary topic again (app/project/project_clicks.py release), out of the record's ``threads``, and a ``left``
     receipt for the lead; whether it was the project's. ``went``: where 整理专项 takes it (拆去了新专项「X」), said to the lead
     instead of the owner's 移出 (which keeps it out of projects for good). Out of a group: the topic.json and the record's
@@ -157,11 +157,12 @@ def leave_topic(state, pid, topic, *, why="", went="") -> bool:
     if projects.is_group(record):
         return True
     projects.log_leave(state, pid, topic)
-    title = cut(topic_title(state, topic), 30)
-    named = f"「{title}」" if title else ""
-    words = (f"话题{named}{went}，不再归这个专项" if went
-             else f"用户把话题{named}移出了这个专项，以后它不再归进来" + (f"：{cut(why, 120)}" if why else ""))
-    project_lead.add_receipt(state, pid, LEFT, words, thread=topic)
+    if not quiet:
+        title = cut(topic_title(state, topic), 30)
+        named = f"「{title}」" if title else ""
+        words = (f"话题{named}{went}，不再归这个专项" if went
+                 else f"用户把话题{named}移出了这个专项，以后它不再归进来" + (f"：{cut(why, 120)}" if why else ""))
+        project_lead.add_receipt(state, pid, LEFT, words, thread=topic)
     return True
 
 
@@ -195,6 +196,8 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
     if not projects.enabled() and (projects.is_managed(old_rec) or projects.is_managed(new_rec)):
         # With 专项 off a project with a lead is no one's to change: no receipt is written for a lead that never reads it.
         raise ValueError("专项功能未开启，带负责人的专项里的话题不能移动")
+    from covey.core.topics import is_branch_quiet
+    quiet_branch = is_branch_quiet(state, topic)
     was_delegated = desk_state.effective_custody(state, topic) == desk_state.CUSTODY_DELEGATED
     prev_entry = desk_state.read_entry(state, topic)
     was_ephemeral = (
@@ -204,7 +207,7 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
     should_open = was_delegated or was_ephemeral
     if old_pid is not None:
         went = f"被用户移到了专项「{cut(new_rec.get('name') or new_pid, 30)}」" if new_pid else ""
-        leave_topic(state, old_pid, topic, went=went)
+        leave_topic(state, old_pid, topic, went=went, quiet=quiet_branch)
         if projects.is_managed(old_rec):
             desk_state.set_custody(state, topic, desk_state.CUSTODY_OWNER, by="topic_move", open_desk=should_open)
             if triage_flow.ENV is not None:
@@ -217,7 +220,7 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
                 left=[*(flags.get("left") or []), {"project": old_pid, "at": time.time()}],
             ))
     if new_pid is not None:
-        join_topic(state, new_pid, topic, by=by, log=log)
+        join_topic(state, new_pid, topic, by=by, log=log, quiet=quiet_branch)
         if projects.is_managed(new_rec):
             desk_state.set_custody(state, topic, desk_state.CUSTODY_OWNER, by="topic_move", open_desk=should_open)
         else:

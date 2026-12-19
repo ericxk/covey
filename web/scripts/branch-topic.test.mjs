@@ -429,7 +429,7 @@ test('T2931 前端与服务端返修守卫：锁定签强关、URL 同步、&& �
 
   // 源码守卫：P0-6 / P0-7 / P0-8 / P1-8 / P1-9 / P2-2 / P2-3
   const topicPageSrc = readFileSync(new URL('../client/src/cv/TopicPage.tsx', import.meta.url), 'utf8');
-  assert.match(topicPageSrc, /closePaneTab\(`topic:\$\{t\.key\}`, paneId, \{ force: true \}\)/u);
+  assert.match(topicPageSrc, /closePaneTab\(`topic:\$\{t\.key\}`, paneId, \{ force: true, recordHistory: false \}\)/u);
   assert.match(topicPageSrc, /routerNav\(paneTargetPath\(focusedPaneOf\(next\)\.target\), \{ replace: true \}\)/u);
   assert.match(topicPageSrc, /replaceTargetInGroup\(`topic:\$\{t\.key\}`, destTarget/u);
   assert.match(topicPageSrc, /canDo\(webOps, 'branch_merge'\) && topicAllows\(t, 'branch_merge'\)/u);
@@ -444,7 +444,7 @@ test('T2931 前端与服务端返修守卫：锁定签强关、URL 同步、&& �
   const modalSrc = readFileSync(new URL('../client/src/cv/ForwardLeadModal.tsx', import.meta.url), 'utf8');
   assert.match(modalSrc, /canDo\(settingsOps, 'branch_distill'\) && topicAllows\(sourceTopic, 'branch_distill'\)/u);
   assert.match(modalSrc, /const tooLong: boolean = draftChars > BRANCH_MERGE_TEXT_MAX;/u);
-  assert.match(modalSrc, /disabled=\{originReadOnly \|\| sending \|\| distilling \|\| !trimmedDraft \|\| tooLong\}/u);
+  assert.match(modalSrc, /disabled=\{originReadOnly \|\| !canSubmitBringBack \|\| sending \|\| distilling \|\| !trimmedDraft \|\| tooLong\}/u);
   assert.match(modalSrc, /distillSeqRef/u);
   assert.match(modalSrc, /manualEditDuringDistillRef/u);
   assert.match(modalSrc, /75_000/u);
@@ -461,4 +461,92 @@ test('T2931 前端与服务端返修守卫：锁定签强关、URL 同步、&& �
 
   const syncSvcSrc = readFileSync(new URL('../server/modules/workbench/workbench.sync.service.ts', import.meta.url), 'utf8');
   assert.match(syncSvcSrc, /'branch_distill'/u);
+});
+
+test('T2931 二轮复审三轮补修守卫：单轮带回权限、满 12 签舍弃、job_id 整数化、晚到提炼保护与历史清零', () => {
+  const originKey = 'a1b2c3d4e5f60099';
+  const branchKey = 'b2c3d4e5f6070099';
+
+  // R2-P1-3: branch_distill 归一化 job_id 为 number（接受 number 或纯数字字符串）
+  const dpNum = { job_id: 42 };
+  checkOutbox('branch_distill', dpNum, { op_id: 'd-num', kind: 'branch_distill', topic_key: branchKey, payload: dpNum });
+  assert.equal(dpNum.job_id, 42);
+  assert.equal(typeof dpNum.job_id, 'number');
+  const dpStr = { job_id: '42' };
+  checkOutbox('branch_distill', dpStr, { op_id: 'd-str', kind: 'branch_distill', topic_key: branchKey, payload: dpStr });
+  assert.equal(dpStr.job_id, 42);
+  assert.equal(typeof dpStr.job_id, 'number');
+
+  // R2-P1-6: 单格已满 12 张锁定签 / 12 张普通签（board + 10 个话题 + 1 个支线 = 12）时，舍弃支线替换原话题先强关旧签不卡死也不驱逐无关标签
+  let stPinned = S.createInitialPaneLayout();
+  let stNormal = S.createInitialPaneLayout();
+  const fillerIds = ['board'];
+  for (let i = 1; i <= 10; i++) {
+    const k = `a1b2c3d4e5f601${String(i).padStart(2, '0')}`;
+    fillerIds.push(`topic:${k}`);
+    const target = S.parsePaneTarget(`/topics/${k}`);
+    stPinned = S.openTargetPure(stPinned, target, { preview: false }).state;
+    stNormal = S.openTargetPure(stNormal, target, { preview: false }).state;
+    stPinned = S.setTabPinnedPure(stPinned, `topic:${k}`, true);
+  }
+  stPinned = S.setTabPinnedPure(stPinned, 'board', true);
+  stPinned = S.openTargetPure(stPinned, S.parsePaneTarget(`/topics/${branchKey}`), { preview: false }).state;
+  stPinned = S.setTabPinnedPure(stPinned, `topic:${branchKey}`, true);
+  stNormal = S.openTargetPure(stNormal, S.parsePaneTarget(`/topics/${branchKey}`), { preview: false }).state;
+  assert.equal(S.leavesOf(stPinned.root)[0].tabs.length, 12);
+  assert.equal(S.leavesOf(stNormal.root)[0].tabs.length, 12);
+  assert.ok(S.findGroupOfTab(stPinned, `topic:${branchKey}`));
+  assert.ok(S.findGroupOfTab(stNormal, `topic:${branchKey}`));
+
+  const pinnedRes = S.replaceTargetInGroupPure(
+    stPinned, `topic:${branchKey}`, S.parsePaneTarget(`/topics/${originKey}`), { groupId: stPinned.focusedGroupId },
+  );
+  assert.equal(Boolean(pinnedRes.blocked), false);
+  assert.equal(S.findGroupOfTab(pinnedRes.state, `topic:${branchKey}`), undefined);
+  assert.ok(S.findGroupOfTab(pinnedRes.state, `topic:${originKey}`));
+  for (const id of fillerIds) {
+    assert.ok(S.findGroupOfTab(pinnedRes.state, id), `12 锁定签替换不应误删 ${id}`);
+  }
+
+  const normalRes = S.replaceTargetInGroupPure(
+    stNormal, `topic:${branchKey}`, S.parsePaneTarget(`/topics/${originKey}`), { groupId: stNormal.focusedGroupId },
+  );
+  assert.equal(Boolean(normalRes.blocked), false);
+  assert.equal(S.findGroupOfTab(normalRes.state, `topic:${branchKey}`), undefined);
+  assert.ok(S.findGroupOfTab(normalRes.state, `topic:${originKey}`));
+  for (const id of fillerIds) {
+    assert.ok(S.findGroupOfTab(normalRes.state, id), `12 普通签替换不应误驱逐 ${id}`);
+  }
+
+  // R2-P0-3: Conversation 单轮「带回」与 ForwardLeadModal 严格权限与已舍弃拦截
+  const convSrc = readFileSync(new URL('../client/src/cv/Conversation.tsx', import.meta.url), 'utf8');
+  assert.match(convSrc, /topic\.kind === 'topic'/u);
+  assert.match(convSrc, /topic\.branch\?\.state !== 'discarded'/u);
+  assert.match(convSrc, /!topic\.caps\?\.readonly_reason/u);
+  assert.match(convSrc, /\(canDo\(webOps, 'branch_merge'\) && topicAllows\(topic, 'branch_merge'\)\)/u);
+  assert.match(convSrc, /\(!canDo\(webOps, 'branch_merge'\) && canDo\(webOps, 'say'\) && topicAllows\(topic, 'say'\)\)/u);
+
+  const modalSrc = readFileSync(new URL('../client/src/cv/ForwardLeadModal.tsx', import.meta.url), 'utf8');
+  assert.match(modalSrc, /const sourceBlocked: boolean = Boolean\(/u);
+  assert.match(modalSrc, /const legacySayFallback: boolean = Boolean\(\s*!sourceBlocked && !canDo\(settingsOps, 'branch_merge'\) && canDo\(settingsOps, 'say'\) && topicAllows\(sourceTopic, 'say'\)/u);
+  assert.match(modalSrc, /const canSubmitBringBack: boolean = supportsMerge \|\| legacySayFallback;/u);
+  // R2-P1-7 & R2-P2-1 & R2-P2-3: 晚到自动提炼跳过 + 手动编辑保护覆盖 auto/manual + 附带图片提示
+  assert.match(modalSrc, /if \(!editedRef\.current\) \{\s*void runDistill\('auto'\);/u);
+  assert.match(modalSrc, /if \(manualEditDuringDistillRef\.current\)/u);
+  assert.doesNotMatch(modalSrc, /if \(source === 'auto' && manualEditDuringDistillRef\.current\)/u);
+  assert.match(modalSrc, /将自动附带 \$\{imgCount\} 张历史图片/u);
+
+  // R2-P1-7 & R2-P2-5: TopicPage 旧版回退带 canDo(webOps, 'say')，NewTopic KeepAlive 复用重置，splitLayout recordHistory:false
+  const topicPageSrc = readFileSync(new URL('../client/src/cv/TopicPage.tsx', import.meta.url), 'utf8');
+  assert.match(topicPageSrc, /!canDo\(webOps, 'branch_merge'\) && canDo\(webOps, 'say'\) && topicAllows\(t, 'say'\)/u);
+  const newTopicSrc = readFileSync(new URL('../client/src/cv/NewTopic.tsx', import.meta.url), 'utf8');
+  assert.match(newTopicSrc, /internalNavRef/u);
+  const splitSrc = readFileSync(new URL('../client/src/cv/splitLayout.ts', import.meta.url), 'utf8');
+  assert.match(splitSrc, /opts\?: \{ force\?: boolean; recordHistory\?: boolean \}/u);
+  assert.match(splitSrc, /opts\?\.recordHistory === false \? commit\(next\) : commitClose\(next\)/u);
+
+  // R2-P2-2: workbench.history-search INBOX_FRESH 过滤超 90 秒过期 branch_distill
+  const searchSrc = readFileSync(new URL('../server/modules/workbench/workbench.history-search.ts', import.meta.url), 'utf8');
+  assert.match(searchSrc, /const BRANCH_DISTILL_EXPIRE_S = 90;/u);
+  assert.match(searchSrc, /kind = 'branch_distill' and _created_at <= now\(\) - make_interval\(secs => \$\{BRANCH_DISTILL_EXPIRE_S\}\)/u);
 });

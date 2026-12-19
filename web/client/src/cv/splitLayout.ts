@@ -1522,8 +1522,9 @@ export function openBranchInRightPanePure(
 }
 
 /**
- * 窗格内 replace 导航离开临时草稿签（如 /new 发射后落成新话题）：
- * 在同一窗格打开新目标并顺手关掉旧草稿签，避免右窗格残留一张空的「新话题」标签。
+ * 窗格内 replace 导航离开旧签（如 /new 发射后落成新话题，或舍弃支线后回到原话题）：
+ * - 当旧签所在窗格至少还有 2 张签且目标尚未打开时，先强关旧签释放名额再打开新目标，防止满 12 签（尤其是全锁定签）卡死或挤掉无关标签；
+ * - 旧签是所在窗格唯一标签时先打开再强关旧签，确保分屏窗格不被误剪。
  */
 export function replaceTargetInGroupPure(
   state: PaneLayoutStateV2,
@@ -1531,8 +1532,15 @@ export function replaceTargetInGroupPure(
   target: PaneTarget,
   opts: OpenTabOpts = {},
 ): { state: PaneLayoutStateV2; focusedExisting: boolean; blocked?: boolean } {
+  const newId: string = paneTargetId(target);
+  const oldHome: PaneLeaf | undefined = oldTabId && oldTabId !== newId ? findGroupOfTab(state, oldTabId) : undefined;
+  const targetAlreadyOpen: boolean = Boolean(findGroupOfTab(state, newId));
+  if (oldHome && !targetAlreadyOpen && oldHome.tabs.length > 1) {
+    const freed: PaneLayoutStateV2 = closeTabPure(state, oldTabId, oldHome.id, { force: true });
+    return openTargetPure(freed, target, { ...opts, groupId: opts.groupId ?? oldHome.id });
+  }
   const opened = openTargetPure(state, target, opts);
-  if (opened.blocked || !oldTabId || oldTabId === paneTargetId(target)) return opened;
+  if (opened.blocked || !oldHome) return opened;
   if (!findGroupOfTab(opened.state, oldTabId)) return opened;
   const cleaned: PaneLayoutStateV2 = closeTabsPure(opened.state, [oldTabId], { force: true });
   return { ...opened, state: cleaned };
@@ -2448,8 +2456,13 @@ export function reopenLastClosedTab(): { state: PaneLayoutStateV2; reopened: Clo
   return { state: commit(next, 'docs'), reopened, evicted };
 }
 
-export function closePaneTab(id: string, groupId?: string, opts?: { force?: boolean }): PaneLayoutStateV2 {
-  return commitClose(closeTabPure(paneState, id, groupId, opts));
+export function closePaneTab(
+  id: string,
+  groupId?: string,
+  opts?: { force?: boolean; recordHistory?: boolean },
+): PaneLayoutStateV2 {
+  const next: PaneLayoutStateV2 = closeTabPure(paneState, id, groupId, opts);
+  return opts?.recordHistory === false ? commit(next) : commitClose(next);
 }
 
 export function closePaneTabs(ids: Iterable<string>): PaneLayoutStateV2 {

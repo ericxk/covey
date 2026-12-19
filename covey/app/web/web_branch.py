@@ -23,14 +23,12 @@ from covey.app.panels import bg_commands, pins
 from covey.app.turns import auto_retry
 from covey.app.web import web_files
 from covey.core import assist as assist_records
-from covey.core import branch_context, memory_words, projects, revisits, scan_io, topic_pins, web_sync
+from covey.core import branch_context, memory_words, projects, revisits, topic_pins, web_sync
 from covey.core.butler import is_butler_root_or_track
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import topic_job_records, upsert_job_record
-from covey.core.state import read_object
 from covey.core.statuses import NOT_ENDED
 from covey.core.store import directory_store, transition_question
-from covey.core.text import redact as redact_secrets
 from covey.core.topics import load_topic, topic_number, topic_title
 
 LOG = logging.getLogger(__name__)
@@ -40,17 +38,45 @@ DISTILL_HARD_MAX_CHARS = 1200
 FALLBACK_TARGET_CHARS = 560
 IMMEDIATE_DEDUP_SECONDS = 30.0
 
-# Path & secret redaction patterns (preserve newlines; handle CJK-adjacent paths, ~/, file://, /etc, Windows C:\)
+# Path & secret redaction patterns (preserve newlines & indentation; handle CJK-adjacent paths, ~/, file://, Windows C:\ and D:/)
 _FILE_URL_RE = re.compile(r"file://+[^\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+", re.I)
+_URL_CRED_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,15}://)([^/\s@\"'<>`]+)@")
+_URL_SECRET_QUERY_RE = re.compile(
+    r"(?i)([?&](?:token|access_token|api[_-]?key|secret|password|passwd|pwd|auth|key)=)([^&\s\"'<>`#]+)"
+)
 _UNIX_ABS_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])/(?:mnt|home|Users|etc|usr|var|tmp|opt|srv|private|data|workspace|root)"
-    r"(?:/[^\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+)+"
+    r"(?:/[^\s~:,，。；;：:)\]）】\"'<>`]+(?=/))*"
+    r"/[^\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+"
 )
 _TILDE_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.-])~(?:/[^\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+)+")
-_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.-])[A-Za-z]:\\(?:[^\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+)")
+_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_.-])[A-Za-z]:[/\\](?:[^\s,，。；;：:)\]）】\"'<>`\u4e00-\u9fff]+)")
 _PEM_BLOCK_RE = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|-----|$)",
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|-----|$)",
     re.I,
+)
+_AUTH_HEADER_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])((?:proxy-)?authorization)(\s*[=:]\s*)"
+    r"(?:(?:Bearer|Basic|Digest)\s+)?[A-Za-z0-9._~+/=-]{6,}"
+)
+_BEARER_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])(Bearer|Basic|Digest)(\s+)[A-Za-z0-9._~+/=-]{8,}"
+)
+_COOKIE_HEADER_RE = re.compile(
+    r"(?i)(?<![A-Za-z0-9_-])((?:set-)?cookie)(\s*[=:]\s*)"
+    r"(?:[A-Za-z0-9_.-]+=[^;\s,\"'}\]]+(?:\s*;\s*[A-Za-z0-9_.-]+(?:=[^;\s,\"'}\]]+)?)*)"
+)
+_SECRET_KEY_NAME = (
+    r"(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key"
+    r"|credentials?|auth[_-]?(?:key|token))"
+)
+_QUOTED_PAIR_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_.-])((?:[\"'])?[A-Za-z0-9_.-]*{_SECRET_KEY_NAME}(?:[\"'])?\s*[=:]\s*)"
+    r"([\"'])([A-Za-z0-9._~+/=!@#$%^&*-]{6,})\2"
+)
+_PLAIN_PAIR_RE = re.compile(
+    rf"(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*{_SECRET_KEY_NAME}\s*[=:]\s*)"
+    r"(?![\"'])([A-Za-z0-9._~+/=!@#$%^&*-]{6,})"
 )
 _EXTRA_TOKEN_RE = re.compile(
     r"(?<![A-Za-z0-9_-])(?:"
@@ -60,12 +86,18 @@ _EXTRA_TOKEN_RE = re.compile(
     r"|cli_[A-Za-z0-9]{12,}"
     r"|xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|AKIA[0-9A-Z]{16}"
+    r"|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"
     r")(?![A-Za-z0-9_-])"
 )
-_MEM_BRACKET_RE = re.compile(r"\s*\[[RDN][A-Z0-9]{4}(?:[\s,，、]+[RDN][A-Z0-9]{4})*\]")
-_MEM_PAREN_RE = re.compile(r"[（(]\s*(?:按|见|据|依)?\s*[RDN][A-Z0-9]{4}(?:[\s,，、]+[RDN][A-Z0-9]{4})*\s*[）)]")
-_MEM_BARE_RE = re.compile(r"(?<![A-Za-z0-9_])[RDN][A-Z0-9]{4}(?![A-Za-z0-9_])")
-_MEM_DIGIT_CHECK = re.compile(r"[0-9]")
+# Only Crockford base32 Covey short codes (no I/L/O/U); exclude common English bracket tags like [READY]/[DRAFT].
+_CROCKFORD_CODE = r"[RDN][0-9A-HJKMNP-TV-Z]{4}"
+_MEM_BRACKET_RE = re.compile(rf"[ \t]*\[({_CROCKFORD_CODE}(?:[\s,，、]+{_CROCKFORD_CODE})*)\]")
+_MEM_PAREN_RE = re.compile(rf"[（(]\s*(?:按|见|据|依|参见|对应)\s*{_CROCKFORD_CODE}(?:[\s,，、]+{_CROCKFORD_CODE})*\s*[）)]")
+_COMMON_BRACKET_WORDS = frozenset({
+    "READY", "DRAFT", "RETRY", "RESET", "ROUTE", "RANGE", "DELTA", "DELAY", "DEPTH", "NODES",
+    "NAMED", "NEWER", "DRIFT", "DRIVE", "DRAIN", "DREAM", "DRESS", "NANOS", "RATES", "RATIO",
+    "RANKS", "RAISE", "RAPID", "REACH", "REACT", "READS", "REFER", "REGEX", "REPLY", "RERUN",
+})
 
 DISTILL_SYSTEM = (
     "你是研发同事的支线结论提炼助手。请把用户在支线话题里探索的多轮对话与检查点整理成一段可直接并回原话题的可编辑中文结论草稿。\n"
@@ -84,14 +116,16 @@ def _shorten_path_str(raw: str) -> str:
     parts = [p for p in cleaned.split("/") if p and not p.endswith(":")]
     if not parts:
         return "文件"
-    # Keep basename alone for single-level system dirs like /etc/shadow so sensitive root dir doesn't survive.
-    if len(parts) == 2 and parts[0].lower() in {"~", "etc", "root", "home", "users", "mnt", "var", "tmp", "private"}:
+    # Strip /home/<user> and /Users/<user> prefixes so local usernames never leak.
+    if parts[0].lower() in {"home", "users"} and len(parts) >= 3:
+        parts = parts[2:]
+    elif len(parts) == 2 and parts[0].lower() in {"~", "etc", "root", "home", "users", "mnt", "var", "tmp", "private"}:
         return parts[-1]
     return "/".join(parts[-2:]) if len(parts) >= 2 else parts[-1]
 
 
 def _clip_multiline(text: str, limit: int) -> str:
-    clean = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    clean = str(text or "").replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if len(clean) <= limit:
         return clean
     if limit <= 1:
@@ -101,30 +135,43 @@ def _clip_multiline(text: str, limit: int) -> str:
 
 def _strip_memory_codes(text: str, state_dir: Path | None) -> str:
     work = memory_words.shown(text, state_dir) if state_dir is not None else text
-    work = _MEM_BRACKET_RE.sub("", work)
-    work = _MEM_PAREN_RE.sub("", work)
-    # Strip remaining bare 5-char R/D/N shortcodes containing at least one digit (e.g. D9K2M, RXWZZ handled via brackets).
-    return _MEM_BARE_RE.sub(lambda m: "" if _MEM_DIGIT_CHECK.search(m.group(0)) else m.group(0), work)
+
+    def _drop_bracket(m: re.Match) -> str:
+        tokens = [tok for tok in re.split(r"[\s,，、]+", m.group(1).strip()) if tok]
+        if tokens and all(tok not in _COMMON_BRACKET_WORDS for tok in tokens):
+            return ""
+        return m.group(0)
+
+    work = _MEM_BRACKET_RE.sub(_drop_bracket, work)
+    return _MEM_PAREN_RE.sub("", work)
 
 
 def _desensitize(text: str, state_dir: Path | None = None) -> str:
-    """Scrub secrets, private keys, tokens, memory shortcodes, and local absolute paths while preserving newlines."""
+    """Scrub secrets, private keys, URL credentials, tokens, memory shortcodes, and local paths while preserving indentation."""
     raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
     if not raw.strip():
         return ""
     work = _PEM_BLOCK_RE.sub("[已隐藏私钥]", raw)
-    work = scan_io.HEADER.sub(r"\1\2[已隐藏]", work)
-    work = scan_io.PAIR.sub(r"\1\2[已隐藏]", work)
-    work = redact_secrets(work)
+    work = _URL_CRED_RE.sub(r"\1[已隐藏]@", work)
+    work = _URL_SECRET_QUERY_RE.sub(r"\1[已隐藏]", work)
+    work = _AUTH_HEADER_RE.sub(r"\1\2[已隐藏]", work)
+    work = _BEARER_RE.sub(r"\1\2[已隐藏]", work)
+    work = _COOKIE_HEADER_RE.sub(r"\1\2[已隐藏]", work)
+    work = _QUOTED_PAIR_RE.sub(r"\1\2[已隐藏]\2", work)
+    work = _PLAIN_PAIR_RE.sub(r"\1[已隐藏]", work)
     work = _EXTRA_TOKEN_RE.sub("[已隐藏]", work)
     work = _strip_memory_codes(work, state_dir)
     work = _FILE_URL_RE.sub(lambda m: _shorten_path_str(m.group(0)), work)
     work = _WIN_PATH_RE.sub(lambda m: _shorten_path_str(m.group(0)), work)
     work = _TILDE_PATH_RE.sub(lambda m: _shorten_path_str(m.group(0)), work)
     work = _UNIX_ABS_RE.sub(lambda m: _shorten_path_str(m.group(0)), work)
-    # Clean residual empty lines / trailing spaces per line while preserving line breaks.
-    lines = [re.sub(r"[ \t]{2,}", " ", ln).rstrip() for ln in work.split("\n")]
-    return "\n".join(lines).strip()
+    # Preserve leading indentation for code blocks & nested Markdown lists; trim trailing spaces and blank edge lines.
+    lines = [ln.rstrip() for ln in work.split("\n")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    return "\n".join(lines)
 
 
 def _is_registered_lead(state_dir: Path, chat: str, topic_id: str, data: dict) -> bool:
@@ -209,14 +256,34 @@ def _latest_checkpoint_summary(state_dir: Path, topic_id: str, chat: str) -> dic
     return {}
 
 
-def _topic_session_id(state_dir: Path, topic_id: str, topic_data: dict) -> str:
+def _topic_session_id(state_dir: Path, topic_id: str, topic_data: dict, *, env=None) -> str:
     direct = str(topic_data.get("session_id") or "").strip()
     if direct:
         return direct
-    sess_file = state_dir / "topics" / topic_id / "session.json"
-    saved = str(read_object(sess_file).get("session_id") or "").strip()
-    if saved:
-        return saved
+    topic_dir = state_dir / "topics" / topic_id
+    harness_id = str(topic_data.get("harness_id") or "").strip()
+    apps = getattr(getattr(env, "topics", None), "apps", None) or {}
+    app = apps.get(harness_id)
+    spec_file = str(getattr(getattr(app, "spec", None), "session_filename", "") or "").strip()
+    candidates: list[str] = []
+    if spec_file:
+        candidates.append(spec_file)
+    if harness_id:
+        candidates.append(f"{harness_id}_session_id")
+    candidates.extend(("agy_session_id", "claude_session_id", "codex_session_id", "dsh_session_id", "acp_session_id"))
+    seen: set[str] = set()
+    for name in candidates:
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        p = topic_dir / name
+        try:
+            if p.is_file():
+                val = p.read_text(encoding="utf-8").strip()
+                if val:
+                    return val
+        except OSError:
+            continue
     records = topic_job_records(state_dir, topic_id, readonly=True)
     records.sort(key=lambda r: int(r.get("job_id") or 0))
     for rec in reversed(records):
@@ -235,15 +302,17 @@ def _session_digest_note(env, state_dir: Path, topic_id: str, topic_data: dict) 
     if not callable(fn):
         return ""
     topic_dir = state_dir / "topics" / topic_id
+    spec_file = str(getattr(getattr(app, "spec", None), "session_filename", "") or "").strip()
+    session_file = spec_file or (f"{harness_id}_session_id" if harness_id else "session_id")
     ctx = SimpleNamespace(
         state_dir=state_dir,
         topic_id=topic_id,
         history_path=topic_dir / "history.jsonl",
-        session_path=topic_dir / "session.json",
+        session_path=topic_dir / session_file,
         workdir=Path(str(topic_data.get("workdir") or state_dir)),
         options={},
     )
-    session_id = _topic_session_id(state_dir, topic_id, topic_data)
+    session_id = _topic_session_id(state_dir, topic_id, topic_data, env=env)
     try:
         params = [
             p for p in inspect.signature(fn).parameters.values()
@@ -355,7 +424,13 @@ def _validate_distill_payload(payload: dict) -> None:
         raise ValueError(f"branch_distill 不认识 {extra[0]}")
     if "job_id" in payload:
         jid = payload["job_id"]
-        if isinstance(jid, bool) or not isinstance(jid, int) or jid <= 0:
+        if isinstance(jid, bool):
+            raise ValueError("branch_distill 的 job_id 要是正整数")
+        if isinstance(jid, str):
+            raw_jid = jid.strip()
+            if not raw_jid.isdigit() or int(raw_jid) <= 0:
+                raise ValueError("branch_distill 的 job_id 要是正整数")
+        elif not isinstance(jid, int) or jid <= 0:
             raise ValueError("branch_distill 的 job_id 要是正整数")
     if "seq" in payload:
         seq = payload["seq"]
@@ -523,16 +598,31 @@ def _cleanup_discarded_resources(ops, state_dir: Path, chat: str, row: dict, top
     """Stop every queued/running job, cancel pending questions, revisits, auto-retries, and managed bg commands."""
     log = getattr(getattr(ops, "runtime", None), "log", None) or (lambda msg: LOG.info("%s", msg))
 
-    # 1. Stop every live/queued job for this branch (not just the single newest one).
+    # 1. Withdraw queued jobs with {"job_id": jid} and stop running jobs with empty {} (real Ops.stop contract).
     jobs_mgr = getattr(getattr(ops, "runtime", None), "jobs", None)
     live_jobs = list(jobs_mgr.topic_jobs(topic_id, chat)) if jobs_mgr is not None else []
-    for live_job in live_jobs:
-        jid = getattr(live_job, "job_id", None)
+    queued_jobs = [j for j in live_jobs if not getattr(j, "execution_started", False)]
+    running_jobs = [j for j in live_jobs if getattr(j, "execution_started", False)]
+    for q_job in queued_jobs:
+        jid = getattr(q_job, "job_id", None)
         stop_payload = {"job_id": int(jid)} if isinstance(jid, int) and jid > 0 else {}
         try:
             ops.stop(state_dir, chat, {**row, "topic_key": topic_id}, stop_payload)
-        except ValueError as exc:
-            log(f"branch discard stop skipped topic={topic_id[:12]} job={jid}: {exc}")
+        except (ValueError, AttributeError) as exc:
+            log(f"branch discard queued stop fallback topic={topic_id[:12]} job={jid}: {exc}")
+            cancel_ev = getattr(q_job, "cancel_event", None)
+            if cancel_ev is not None:
+                cancel_ev.set()
+            setattr(q_job, "cancelled_before_start", True)
+    for r_job in running_jobs:
+        jid = getattr(r_job, "job_id", None)
+        try:
+            ops.stop(state_dir, chat, {**row, "topic_key": topic_id}, {})
+        except (ValueError, AttributeError) as exc:
+            log(f"branch discard running stop fallback topic={topic_id[:12]} job={jid}: {exc}")
+        cancel_ev = getattr(r_job, "cancel_event", None)
+        if cancel_ev is not None and not cancel_ev.is_set():
+            cancel_ev.set()
 
     # 2. Cancel durable pending auto-retries and orphaned unended job records.
     for rec in topic_job_records(state_dir, topic_id, readonly=True, chat_id=chat):
@@ -575,11 +665,19 @@ def _cleanup_discarded_resources(ops, state_dir: Path, chat: str, row: dict, top
     except (OSError, ValueError) as exc:
         log(f"branch discard revisit cancel skipped topic={topic_id[:12]}: {type(exc).__name__}")
 
-    # 5. Stop managed covey bg commands attached to this branch.
+    # 5. Stop managed covey bg commands and unwatch external watches attached to this branch (real BgCommandView).
     try:
+        from covey.core import bg as core_bg
+
         for cmd in bg_commands.list_topic_commands(state_dir, topic_id, now=now):
-            if getattr(cmd, "running", False) and not getattr(cmd, "external", False):
-                bg_commands.stop_command(state_dir, topic_id, cmd.id, log=log)
+            item = getattr(cmd, "item", None)
+            bg_id = str(getattr(item, "id", "") or "").strip()
+            if not bg_id:
+                continue
+            if getattr(item, "kind", "") == core_bg.KIND_WATCH:
+                bg_commands.unwatch_command(state_dir, topic_id, bg_id, log=log)
+            elif getattr(cmd, "can_stop", False):
+                bg_commands.stop_command(state_dir, topic_id, bg_id, log=log)
     except (OSError, ValueError) as exc:
         log(f"branch discard bg cleanup skipped topic={topic_id[:12]}: {type(exc).__name__}")
 
@@ -636,7 +734,7 @@ def discard(ops, state_dir: Path, chat: str, row: dict, payload: dict) -> tuple[
         topic_id,
         state="discarded",
         now=now,
-        discard_reason=reason,
+        discard_reason="" if already_discarded else reason,
         origin_key=origin_key,
         preserve_reason=True,
     )

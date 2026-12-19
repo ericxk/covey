@@ -270,6 +270,10 @@ def tick(gateway, ctx):
         if owner is None or not stopped(record):
             cancel(owner, ctx, record, "unavailable")
             continue
+        from covey.core.topics import is_branch_discarded
+        if is_branch_discarded(ctx.state_dir, str(record.get("topic_id") or "")):
+            cancel(owner, ctx, record, "discarded")
+            continue
         reason, target = auto_retry.checked_target(gateway, owner, record, records)
         if reason:
             cancel(owner, ctx, record, reason)

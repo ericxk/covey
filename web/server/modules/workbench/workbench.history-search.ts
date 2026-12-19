@@ -45,8 +45,11 @@ export function noteInbox(): void {
   inboxAt = Date.now();
 }
 
-/** 取件只给发出不到 15 秒的搜索：过了的没人等了，Covey 回来也不补跑 */
-export const INBOX_FRESH = sql` and not (kind = 'history_search' and _created_at <= now() - make_interval(secs => ${HISTORY_SEARCH_EXPIRE_MS / 1000}))`;
+/** 提炼支线超过 90 秒页面已超时放弃，Covey 断线重连后不再补跑过期的 branch_distill */
+const BRANCH_DISTILL_EXPIRE_S = 90;
+
+/** 取件只给仍在等待窗口里的搜索与支线提炼：过了的没人等了，Covey 回来也不补跑 */
+export const INBOX_FRESH = sql` and not ((kind = 'history_search' and _created_at <= now() - make_interval(secs => ${HISTORY_SEARCH_EXPIRE_MS / 1000})) or (kind = 'branch_distill' and _created_at <= now() - make_interval(secs => ${BRANCH_DISTILL_EXPIRE_S})))`;
 
 /**
  * 给出去的发件里有搜索时记下取走的时刻（_picked_at）：页面据此知道 Covey 在搜，过了 HISTORY_SEARCH_RUN_MS 还没回执才算超时。

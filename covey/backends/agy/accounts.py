@@ -1534,6 +1534,18 @@ def _active_topic_ids(state_dir: Path) -> frozenset[str]:
     return frozenset(active)
 
 
+def invalidate_topic_counts(state_dir: Path | str) -> None:
+    """Drop in-process active-topic count cache for ``state_dir`` (e.g. after discarding an idle branch)."""
+    if not state_dir:
+        return
+    try:
+        cache_key = str(Path(state_dir).resolve())
+    except OSError:
+        return
+    with _TOPIC_COUNTS_LOCK:
+        _TOPIC_COUNTS_CACHE.pop(cache_key, None)
+
+
 def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
     """``{group: {account_name: count}}`` of active non-retired Antigravity topics whose ``agy_session_id`` pointer
     currently binds to an account in ``sessions.json``. A topic counts as active when it is running, queued, waiting
@@ -1556,8 +1568,10 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
     now_explicit = now is not None
     now_ts = time.time() if now is None else float(now)
     cutoff = now_ts - ACTIVE_TOPIC_SECONDS
+    from covey.core import branch_context
+
     live_topics = _active_topic_ids(state_path)
-    live_sig = tuple(sorted(live_topics))
+    live_sig = (branch_context.discard_epoch(), tuple(sorted(live_topics)))
     cache_key = str(state_path.resolve())
     now_mono = time.monotonic()
     with _TOPIC_COUNTS_LOCK:

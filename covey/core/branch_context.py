@@ -34,6 +34,12 @@ TITLE_CHARS = 120
 _HEX_ID_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
 _SAFE_TOPIC_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _INJECTED_TAG_RE = re.compile(r"(?m)^(\s*)\[")
+_discard_epoch = 0
+
+
+def discard_epoch() -> int:
+    """Monotonic counter bumped whenever any branch enters ``discarded`` (lets caches drop without app->backend imports)."""
+    return _discard_epoch
 
 
 def _validate_topic_id(topic_id: object) -> str:
@@ -158,7 +164,7 @@ def _cap_items(items: list[dict], prior_omitted: int = 0) -> tuple[list[dict], i
 
 
 def _quarantine_corrupt(path: Path, now: float) -> Path | None:
-    backup = path.with_name(f"{path.stem}.corrupt.{int(now)}.json")
+    backup = path.with_name(f"{path.stem}.corrupt.{int(now)}.{uuid.uuid4().hex[:6]}.json")
     try:
         path.replace(backup)
         LOG.warning("pending-branch-context quarantined corrupt file %s -> %s", path.name, backup.name)
@@ -265,15 +271,14 @@ def consume_pending(state_dir: Path, topic_id: str, item_ids: Sequence[str]) -> 
         return 0
     now = time.time()
     with resource_lock("branch-context", str(path)):
-        existing, prior_omitted = _read_existing_under_lock(path, now)
+        existing, _ = _read_existing_under_lock(path, now)
         kept = [it for it in existing if it["id"] not in wanted]
         removed = len(existing) - len(kept)
         if removed <= 0:
             return 0
         if kept:
+            # Consuming a delivered turn already showed prior omission notice; reset omitted_count so it never accumulates.
             doc: dict = {"schema_version": 1, "items": kept}
-            if prior_omitted > 0:
-                doc["omitted_count"] = prior_omitted
             write_json(path, doc, ensure_ascii=False, indent=2)
         else:
             try:
@@ -281,6 +286,20 @@ def consume_pending(state_dir: Path, topic_id: str, item_ids: Sequence[str]) -> 
             except FileNotFoundError:
                 pass
     return removed
+
+
+def pending_attachments_note(state_dir: Path | str, topic_id: str, item_ids: Sequence[str] | None = None) -> str:
+    """Return raw copied attachment lines for pending branch notes so ``Runs._image_attachments`` mounts them natively."""
+    items = list_pending(state_dir, topic_id)
+    if not items:
+        return ""
+    wanted = {str(x).strip() for x in item_ids if str(x).strip()} if item_ids is not None else None
+    notes = [
+        str(it.get("attachments_note") or "").strip()
+        for it in items
+        if (wanted is None or it["id"] in wanted) and str(it.get("attachments_note") or "").strip()
+    ]
+    return "\n\n".join(notes)
 
 
 def _source_label(item: dict) -> str:
@@ -319,10 +338,11 @@ def prompt_block(state_dir: Path, topic_id: str) -> tuple[str, list[str]]:
             lines.append(f"- 来自支线 {_source_label(it)}：\n{_quote_untrusted_text(it['text'])}")
             att = str(it.get("attachments_note") or "").strip()
             reuse = it.get("reuse_images") or []
-            if att:
-                lines.append(f"  附带历史图片：\n{_quote_untrusted_text(att)}")
-            elif reuse:
-                lines.append(f"  附带历史图片编号：{', '.join(reuse)}")
+            if reuse:
+                suffix = "（已同步为本轮附件）" if att else ""
+                lines.append(f"  附带历史图片编号：{', '.join(reuse)}{suffix}")
+            elif att:
+                lines.append("  已附带历史图片（已同步为本轮附件）")
         parts.append("\n".join(lines))
     if discards:
         lines = ["[已舍弃支线参考（仅本轮附入）]", boundary, "以下支线已被用户舍弃，记录原因避免在主线重复踩坑："]
@@ -421,4 +441,7 @@ def update_branch_state(
 
     with LOCK:
         updated = update_json(path, _mutate, ensure_ascii=False, indent=2)
+        if state == "discarded":
+            global _discard_epoch
+            _discard_epoch += 1
     return dict(updated.get("branch") or {})

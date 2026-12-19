@@ -36,6 +36,9 @@ def _never_woken(state_dir, topic_id) -> bool:
         data = load_topic(Path(state_dir), topic_id)
     except (OSError, ValueError):
         return True
+    branch = data.get("branch") if isinstance(data, dict) else None
+    if isinstance(branch, dict) and branch.get("state") == "discarded":
+        return True
     return bool(data.get("proxy")) or bool(agent_command.outside_chat(data))
 
 
@@ -128,6 +131,9 @@ def bg_refusal(state_dir, topic_id, chat_id, job_record=None) -> str:
         return "管家和专项负责人不能用长命令"
     if retired_topic(state_dir, topic_id):
         return "已停用的话题不能用长命令"
+    from covey.core.topics import is_branch_discarded
+    if is_branch_discarded(state_dir, topic_id):
+        return "已舍弃的支线不能用长命令"
     local_err = local_topic_refusal(state_dir, topic_id, chat_id)
     if local_err:
         return local_err.replace("能设", "能用长命令")

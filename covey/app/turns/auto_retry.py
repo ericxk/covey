@@ -574,6 +574,9 @@ def blocker(gateway, record, records, topic):
 
     if record.get("retried_by"):
         return "manual"
+    branch = topic.get("branch") if isinstance(topic, dict) else None
+    if isinstance(branch, dict) and branch.get("state") == "discarded":
+        return "discarded"
     if not butler.traits(record.get("topic_id"), record.get("chat_id")).live:
         return "sealed"  # A lead its project no longer has: nothing runs there (core/butler.py LEAD_SEALED).
     if topic.get("chat_id") != record.get("chat_id") or topic.get("harness_id") != record.get("backend") \

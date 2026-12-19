@@ -509,10 +509,15 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         (app/nodes/device_files.py ``stage_message``); the line about files left out is a reply in the topic."""
         if not (getattr(job, "device", "") or getattr(ctx, "device", "")):
             return text
-        return device_files.stage_message(
-            ctx, job, text, log=self.runtime.log,
-            say=lambda line: self.messenger.reply(ctx, job.chat_id, line, self.voice.key("device-steer-files", mid),
-                                                  voice=self.voice))
+        from covey.app.access import topic_feishu_deliverable
+        tid = getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "")
+        can_reply = topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, job.chat_id, tid)
+        say = (
+            (lambda line: self.messenger.reply(ctx, job.chat_id, line, self.voice.key("device-steer-files", mid), voice=self.voice))
+            if can_reply
+            else (lambda _line: None)
+        )
+        return device_files.stage_message(ctx, job, text, log=self.runtime.log, say=say)
 
     def merge_before_start(self, ctx, job, text, mid, path, *, asked="", owner_steer=True):
         """A task that has not started reads its request when it starts: the supplement joins the request.

@@ -1327,7 +1327,22 @@ const ConversationInner: React.FC<ConversationProps & {
 
   branchRef.current = { groups, topic, topicKey, nav, openBranchInSplit: convOpenBranchInSplit, paneId: convPaneId, desktop, wide };
   const branchEligible: boolean = mode === 'topic' && !room && canBranchFromTopic(topic, canLaunchBranch);
-  const branchOrigin = mode === 'topic' && !room ? topic?.branched_from : undefined;
+  const isActiveBranchTopic: boolean = Boolean(
+    mode === 'topic'
+    && !room
+    && topic?.branched_from
+    && topic.kind === 'topic'
+    && topic.branch?.state !== 'discarded'
+    && !topic.caps?.readonly_reason,
+  );
+  const canBringBackTopic: boolean = Boolean(
+    isActiveBranchTopic
+    && (
+      (canDo(webOps, 'branch_merge') && topicAllows(topic, 'branch_merge'))
+      || (!canDo(webOps, 'branch_merge') && canDo(webOps, 'say') && topicAllows(topic, 'say'))
+    ),
+  );
+  const branchOrigin = canBringBackTopic ? topic?.branched_from : undefined;
   const bringBackLabel: string | undefined = branchOrigin ? `带回 ${branchOriginLabel(branchOrigin)}` : undefined;
   const turnActions: TurnActions = useMemo(() => ({
     onShare: (k: string) => setShareKey(k),

@@ -193,12 +193,21 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
     () => (sourceTopicKey ? (snap?.topics ?? []).find((item: SnapshotTopic) => item.key === sourceTopicKey) : undefined),
     [snap?.topics, sourceTopicKey],
   );
+  const sourceBlocked: boolean = Boolean(
+    sourceTopic
+    && (sourceTopic.branch?.state === 'discarded' || sourceTopic.caps?.readonly_reason || sourceTopic.kind !== 'topic'),
+  );
   const supportsDistill: boolean = Boolean(
-    sourceTopicKey && canDo(settingsOps, 'branch_distill') && topicAllows(sourceTopic, 'branch_distill'),
+    sourceTopicKey && !sourceBlocked && canDo(settingsOps, 'branch_distill') && topicAllows(sourceTopic, 'branch_distill'),
   );
   const supportsMerge: boolean = Boolean(
-    sourceTopicKey && canDo(settingsOps, 'branch_merge') && topicAllows(sourceTopic, 'branch_merge'),
+    sourceTopicKey && !sourceBlocked && canDo(settingsOps, 'branch_merge') && topicAllows(sourceTopic, 'branch_merge'),
   );
+  // 仅旧版 Bridge（全局 ops 不含 branch_merge 但支持 say）才回退 say 路径，严禁新版 Bridge 上无权/已舍弃支线走 say 旁路
+  const legacySayFallback: boolean = Boolean(
+    !sourceBlocked && !canDo(settingsOps, 'branch_merge') && canDo(settingsOps, 'say') && topicAllows(sourceTopic, 'say'),
+  );
+  const canSubmitBringBack: boolean = supportsMerge || legacySayFallback;
 
   const [includeOwner, setIncludeOwner] = useState<boolean>(
     Boolean(round && round.owner.length > 0 && !String(round.agent?.body || '').trim()),
@@ -277,7 +286,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
       if (unmountedRef.current || distillSeqRef.current !== seq) return;
       const data = res.data as BranchDistillResult | undefined;
       if (res.phase === 'done' && data && data.ok && data.text) {
-        if (source === 'auto' && manualEditDuringDistillRef.current) {
+        if (manualEditDuringDistillRef.current) {
           setDistillHint('你已手动编辑草稿，已保留当前内容（如需覆盖可点「重新提炼」）');
         } else {
           editedRef.current = true;
@@ -308,7 +317,9 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
   useEffect(() => {
     if (autoDistill && supportsDistill && !autoRanRef.current) {
       autoRanRef.current = true;
-      void runDistill('auto');
+      if (!editedRef.current) {
+        void runDistill('auto');
+      }
     }
   }, [autoDistill, supportsDistill, runDistill]);
 
@@ -318,7 +329,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
   const effectiveMode: BranchMergeMode = supportsMerge ? mode : 'immediate';
 
   const submit = async (): Promise<void> => {
-    if (originReadOnly || sending || distilling || !trimmedDraft || tooLong) return;
+    if (originReadOnly || !canSubmitBringBack || sending || distilling || !trimmedDraft || tooLong) return;
     setSending(true);
     try {
       const reuseImages: string[] = round ? initialRoundPayload.reuseImages : [];
@@ -336,19 +347,21 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
             },
             qc,
           )
-        : await sendOp(
-            {
-              op_id: newOpId(),
-              kind: 'say',
-              topic_key: target.key,
-              payload: {
-                text: trimmedDraft,
-                delivery: 'queue' as const,
-                ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
+        : legacySayFallback
+          ? await sendOp(
+              {
+                op_id: newOpId(),
+                kind: 'say',
+                topic_key: target.key,
+                payload: {
+                  text: trimmedDraft,
+                  delivery: 'queue' as const,
+                  ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
+                },
               },
-            },
-            qc,
-          );
+              qc,
+            )
+          : { phase: 'failed' as const, message: '当前支线不支持并回原话题' };
       if (res.phase === 'done') {
         const dest = `/topics/${encodeURIComponent(target.key)}`;
         toast.success(
@@ -476,7 +489,14 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
                       : `已超出 ${BRANCH_MERGE_TEXT_MAX} 字上限，请精简后再带回`
                     : distilling
                       ? '正在跨轮次提炼支线结论…'
-                      : distillHint || (round && initialRoundPayload.reuseImages.length ? `将自动附带 ${initialRoundPayload.reuseImages.length} 张历史图片（免重传）` : '建议控制在 300–600 字，只留结论、依据与下一步')}
+                      : (() => {
+                          const imgCount: number = round ? initialRoundPayload.reuseImages.length : 0;
+                          const imgSuffix: string = imgCount ? `（将自动附带 ${imgCount} 张历史图片）` : '';
+                          if (distillHint) return `${distillHint}${imgSuffix}`;
+                          return imgCount
+                            ? `将自动附带 ${imgCount} 张历史图片（免重传）`
+                            : '建议控制在 300–600 字，只留结论、依据与下一步';
+                        })()}
                 </span>
                 <span className={`shm-note${tooLong ? ' is-err' : ''}`} data-testid="bring-back-char-count">
                   {draftChars} / {BRANCH_MERGE_TEXT_MAX} 字
@@ -545,7 +565,7 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
             <button
               type="button"
               className="shm-btn pri"
-              disabled={originReadOnly || sending || distilling || !trimmedDraft || tooLong}
+              disabled={originReadOnly || !canSubmitBringBack || sending || distilling || !trimmedDraft || tooLong}
               onClick={() => void submit()}
               data-testid="bring-back-submit"
             >

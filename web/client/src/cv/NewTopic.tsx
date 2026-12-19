@@ -57,15 +57,21 @@ const NewTopicPage: React.FC = () => {
   const [userEditedTarget, setUserEditedTarget] = useState<boolean>(false);
   const [dropExcerpt, setDropExcerpt] = useState<boolean>(false);
   const [excerptExpanded, setExcerptExpanded] = useState<boolean>(false);
+  const internalNavRef = useRef<boolean>(false);
 
-  // 仅在来源话题或锚点轮次切换时重置摘录与手工归属标记（切归属绝不复活已删摘录或把「管家」弹回原专项）
+  // 每次从外部进入 /new（含 KeepAlive 复用下 /new?project=P1 -> /new 或同原话题重开）重置归属与摘录状态；
+  // 本页内 pickTarget / clearBranchOrigin 触发的 replace 导航通过 internalNavRef 跳过，不弹回「管家」也不复活已删摘录
   useEffect(() => {
+    if (internalNavRef.current) {
+      internalNavRef.current = false;
+      return;
+    }
     setDropExcerpt(false);
     setExcerptExpanded(false);
     setUserEditedTarget(false);
     setPicked(parsed.projectKey || sourceTopic?.project_key || '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [parsed.fromTopic, parsed.fromSeq]);
+  }, [parsed.fromTopic, parsed.fromSeq, parsed.projectKey, loc.key]);
 
   // 外部链接带着新的非空 ?project= 跳入时同步；仅在 URL 的 projectKey 真正变化时覆盖，防止切回「管家」异步导航过渡帧弹回原专项
   const prevUrlProjectRef = useRef<string>(parsed.projectKey);
@@ -143,6 +149,7 @@ const NewTopicPage: React.FC = () => {
   const pickTarget = (nextKey: string): void => {
     setUserEditedTarget(true);
     setPicked(nextKey);
+    internalNavRef.current = true;
     const next = new URLSearchParams(loc.search);
     if (nextKey) next.set('project', nextKey);
     else next.delete('project');
@@ -152,6 +159,7 @@ const NewTopicPage: React.FC = () => {
 
   const clearBranchOrigin = (): void => {
     if (parsed.fromTopic) clearBranchDraft(parsed.fromTopic, parsed.fromSeq);
+    internalNavRef.current = true;
     const next = new URLSearchParams(loc.search);
     next.delete('from');
     next.delete('seq');

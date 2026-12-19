@@ -586,8 +586,14 @@ class Questions:
     def _device_message(self, ctx, chat, job, token, record, text, delivered):
         """(text, delivered) of an answer to a running task on a device with the files they name put there: the answer
         text, and the riders on the last answer of a native question (the attachments, the 补充说明 and the held notes)."""
-        say = lambda line: self.messenger.reply(ctx, chat, line, self.voice.key("device-answer-files", token),  # noqa: E731
-                                                voice=self.voice)
+        from covey.app.access import topic_feishu_deliverable
+        tid = getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "")
+        can_reply = topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat, tid)
+        say = (
+            (lambda line: self.messenger.reply(ctx, chat, line, self.voice.key("device-answer-files", token), voice=self.voice))
+            if can_reply
+            else (lambda _line: None)
+        )
         if delivered is not None and record.get("questions"):
             last = record["questions"][-1]["id"]
             given = (delivered.get(last) or {}).get("answers")

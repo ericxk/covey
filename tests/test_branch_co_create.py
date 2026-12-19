@@ -721,10 +721,31 @@ class BranchCoCreateTests(LaunchCase):
         import threading
         from covey.app.web import web_sync as sync_mod
 
+        state = Path(self.ctx.state_dir)
         tid = "a1b2c3d4e5f60999"
+        qdir = state / "questions"
+        qdir.mkdir(parents=True, exist_ok=True)
+        write_json(qdir / "q-tid-1.json", {
+            "token": "q-tid-1", "topic_id": tid, "chat_id": CHAT, "status": "cancelled",
+        })
         pushed: list[dict] = []
-        floors: list[int] = []
+        shared = web_collect.Shared()
+        shared.pushed_topics.add(tid)
+        shared.pass_seen.add(tid)
+        shared.dirty.add(tid)
+        shared.prints[tid] = ("sig", [(("turn", f"{tid}:1"), "r2"), (("question", "q-tid-1"), "r4")])
+        shared.hot_prints[tid] = ("sig2", 0.0, [{"type": "question", "key": "q-tid-1"}])
+        shared.settled_turns[tid] = (1, [])
+        shared.history[tid] = (1, [])
+        shared.labels[tid] = "旧支线"
+        shared.later[tid] = (1, None)
+        shared.record_stats_cache[tid] = (1, {})
+        shared.job_seqs[tid] = {1: 1}
+
+        clock = sync_mod.PersistentVerClock(lambda: 5)
         pusher = SimpleNamespace(
+            env=self.env,
+            shared=shared,
             backlog_lock=threading.Lock(),
             sent={
                 ("topic", tid): "r1",
@@ -742,24 +763,31 @@ class BranchCoCreateTests(LaunchCase):
             },
             sent_ver_at={},
             sent_changed=False,
+            whose_ver={tid: 5, "other": 9},
+            whose_ver_at={},
             topic_items={
-                tid: {("topic", tid), ("turn", f"{tid}:1"), ("turn", f"{tid}:2"), ("question", "q-tid-1")},
-                "other": {("topic", "other")},
+                tid: {"type": "topic", "key": tid, "data": {}},
+                "other": {"type": "topic", "key": "other", "data": {}},
             },
             backlog={
                 ("topic", tid): ({"type": "topic", "key": tid, "data": {}}, tid, 10),
                 ("turn", f"{tid}:1"): ({"type": "turn", "key": f"{tid}:1", "data": {}}, tid, 11),
                 ("topic", "other"): ({"type": "topic", "key": "other", "data": {}}, "other", 12),
             },
-            ver_clock=SimpleNamespace(tick=lambda: 42, raise_floor=lambda v: floors.append(v)),
+            ver_clock=clock,
             client=SimpleNamespace(request=lambda method, path, body: pushed.append(body) or {"ok": True}),
             runtime=SimpleNamespace(log=lambda _: None),
             why=lambda exc: str(exc),
         )
         sync_mod.WebSync._purge_discarded_topic(pusher, tid)
         self.assertEqual(len(pushed), 1)
-        self.assertEqual(pushed[0]["deleted"], [{"type": "topic", "key": tid, "ver": 42}])
-        self.assertEqual(floors, [42])
+        deleted = pushed[0]["deleted"]
+        self.assertEqual(len(deleted), 1)
+        self.assertEqual(deleted[0]["type"], "topic")
+        self.assertEqual(deleted[0]["key"], tid)
+        delete_ver = deleted[0]["ver"]
+        self.assertGreater(delete_ver, 5)
+        self.assertEqual(pusher.whose_ver[tid], delete_ver)
         self.assertNotIn(("topic", tid), pusher.sent)
         self.assertNotIn(("turn", f"{tid}:1"), pusher.sent)
         self.assertNotIn(("turn", f"{tid}:2"), pusher.sent)
@@ -767,6 +795,17 @@ class BranchCoCreateTests(LaunchCase):
         self.assertIn(("topic", "other"), pusher.sent)
         self.assertNotIn(tid, pusher.topic_items)
         self.assertEqual(list(pusher.backlog.keys()), [("topic", "other")])
+        self.assertNotIn(tid, shared.pushed_topics)
+        self.assertNotIn(tid, shared.pass_seen)
+        self.assertNotIn(tid, shared.dirty)
+        self.assertNotIn(tid, shared.prints)
+        self.assertNotIn(tid, shared.hot_prints)
+        self.assertNotIn(tid, shared.settled_turns)
+        self.assertNotIn(tid, shared.history)
+        self.assertNotIn(tid, shared.labels)
+        self.assertNotIn(tid, shared.later)
+        self.assertNotIn(tid, shared.record_stats_cache)
+        self.assertNotIn(tid, shared.job_seqs)
 
     def test_p1_2_p1_3_p1_4_p2_1_prompt_boundary_cache_and_corrupt_recovery(self):
         from covey.app.turns import detached
@@ -923,6 +962,316 @@ class BranchCoCreateTests(LaunchCase):
         task_dir = state / "web-qp-801"
         task_dir.mkdir(parents=True, exist_ok=True)
         self.assertIsNone(mg.target(self.ctx, {"task_dir": str(task_dir)}))
+
+    def test_r2_p0_2_discard_stops_real_running_job_and_bg_view(self):
+        from covey.app.panels import bg_commands
+        from covey.app.web import web_ops
+        from covey.core import bg as core_bg
+
+        state = Path(self.ctx.state_dir)
+        _, rec = self._launch_branch("op-r2-stop-01")
+        tid = rec["topic_id"]
+        running_job = BridgeReplyJob(
+            job_id=951, chat_id=CHAT, message_id="web-r2-run", user_text="执行中任务",
+            prompt_text="执行中任务", timeout=60, topic_id=tid,
+        )
+        running_job.execution_started = True
+        queued_job = BridgeReplyJob(
+            job_id=952, chat_id=CHAT, message_id="web-r2-q", user_text="排队中任务",
+            prompt_text="排队中任务", timeout=60, topic_id=tid,
+        )
+        queued_job.execution_started = False
+
+        # Register both real BridgeReplyJobs on the real JobRegistry and use real Ops.stop (no fake _stop_op).
+        self.app.runtime.access.owner_space = lambda: CHAT
+        ops = web_ops.Ops(self.env)
+        self.app.runtime.jobs.register(running_job)
+        self.app.runtime.jobs.register(queued_job)
+        cancel_queued_ids: list[int] = []
+        orig_cancel_queued = ops.cancel_queued_job
+
+        def _spy_cancel_queued(state_dir, chat, row, raw_jid):
+            cancel_queued_ids.append(int(raw_jid))
+            return orig_cancel_queued(state_dir, chat, row, raw_jid)
+
+        real_bg_managed = bg_commands.BgCommandView(
+            item=SimpleNamespace(id="bg_managed_01", kind="managed", status="running", label="压测"),
+            log_activity="running",
+            elapsed_seconds=12.0,
+            can_stop=True,
+        )
+        real_bg_watch = bg_commands.BgCommandView(
+            item=SimpleNamespace(id="bg_watch_01", kind=core_bg.KIND_WATCH, status="running", label="外部任务"),
+            log_activity="running",
+            elapsed_seconds=5.0,
+            can_stop=False,
+        )
+        stopped_bg: list[str] = []
+        unwatched_bg: list[str] = []
+
+        try:
+            with mock.patch.object(ops, "cancel_queued_job", side_effect=_spy_cancel_queued), \
+                 mock.patch.object(bg_commands, "list_topic_commands", return_value=[real_bg_managed, real_bg_watch]), \
+                 mock.patch.object(bg_commands, "stop_command", side_effect=lambda st, t, cid, **kw: stopped_bg.append(cid)), \
+                 mock.patch.object(bg_commands, "unwatch_command", side_effect=lambda st, t, cid, **kw: unwatched_bg.append(cid)):
+                web_branch.discard(ops, state, CHAT, {"op_id": "op-r2-d-real", "topic_key": tid}, {})
+        finally:
+            self.app.runtime.jobs.unregister(running_job)
+            self.app.runtime.jobs.unregister(queued_job)
+
+        self.assertIn(952, cancel_queued_ids)
+        self.assertNotIn(951, cancel_queued_ids)
+        self.assertTrue(running_job.cancel_event.is_set())
+        self.assertEqual(stopped_bg, ["bg_managed_01"])
+        self.assertEqual(unwatched_bg, ["bg_watch_01"])
+
+    def test_r2_p1_1_desensitize_secrets_paths_indent_and_prose(self):
+        fake_pass = "s3cr3t" + "Pass!"
+        fake_pg = "Super" + "Secret99"
+        fake_tok = "tok_" + "abcdef123456"
+        fake_jwt = "eyJhbGci" + "OiJIUzI1NiJ9.abc.def"
+        pgp_head = "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----"
+        pgp_tail = "-----END PGP " + "PRIVATE KEY BLOCK-----"
+        home_sample = "看 /home/" + "sampleuser/secret.yaml 和 /Users/" + "sampleuser/机密项目/secret.env"
+        win_sample = "D:/work/secret/config.yaml 与 C:/Users/" + "sampleuser/project/secret.env"
+
+        url_out = web_branch._desensitize(f"https://user:{fake_pass}@example.com/a?token={fake_tok}&x=1")
+        self.assertNotIn(fake_pass, url_out)
+        self.assertNotIn(fake_tok, url_out)
+
+        dsn_out = web_branch._desensitize(f"postgres://admin:{fake_pg}@db.example.com:5432/prod")
+        self.assertNotIn(fake_pg, dsn_out)
+
+        pgp_out = web_branch._desensitize(f"{pgp_head}\nABC123\n{pgp_tail}")
+        self.assertNotIn("BEGIN PGP PRIVATE KEY", pgp_out)
+        self.assertIn("[已隐藏私钥]", pgp_out)
+
+        win_out = web_branch._desensitize(win_sample)
+        self.assertNotIn("D:/work/secret", win_out)
+        self.assertNotIn("C:/Users/", win_out)
+
+        home_out = web_branch._desensitize(home_sample)
+        self.assertNotIn("sampleuser", home_out)
+        self.assertIn("secret.yaml", home_out)
+
+        py_out = web_branch._desensitize("def foo():\n    if True:\n        return 1")
+        self.assertIn("    if True:\n        return 1", py_out)
+
+        md_out = web_branch._desensitize("- 一级\n  - 二级\n    - 三级")
+        self.assertEqual(md_out, "- 一级\n  - 二级\n    - 三级")
+
+        tags = "[DEBUG] [READY] [DRAFT] [NOTES] RS232 D3D11 R2026 N1000 DNS01"
+        self.assertEqual(web_branch._desensitize(tags), tags)
+
+        json_out = web_branch._desensitize(f'{{"access_token": "{fake_jwt}"}}')
+        self.assertNotIn(fake_jwt[:12], json_out)
+        self.assertTrue(json_out.endswith("}"))
+
+        prose = "token: 消耗约 500 个，cookie: 过期导致重试失败"
+        self.assertEqual(web_branch._desensitize(prose), prose)
+
+    def test_r2_p1_2_next_turn_reuse_images_reaches_runs_image_attachments(self):
+        from covey.app.turns import runs as turns_runs
+
+        state = Path(self.ctx.state_dir)
+        _, rec = self._launch_branch("op-r2-img-01")
+        tid = rec["topic_id"]
+        img_id = "c" * 32
+        img_file = state / "web" / "images" / f"{img_id}.png"
+        img_file.parent.mkdir(parents=True, exist_ok=True)
+        img_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+        st = img_file.stat()
+        write_json(state / "web" / "images.json", {
+            "files": {str(img_file): [st.st_mtime, st.st_size, img_id]},
+        })
+        fake_ops = SimpleNamespace(
+            runtime=SimpleNamespace(log=self.app.runtime.log, jobs=SimpleNamespace(topic_jobs=lambda t, c: [])),
+            say=lambda *a, **kw: "ok",
+        )
+        web_branch.merge(
+            fake_ops, state, CHAT, {"op_id": "op-r2-img-m", "topic_key": tid},
+            {"text": "带真实图片并入下一轮", "mode": "next_turn", "reuse_images": [img_id]},
+        )
+        pending = branch_context.list_pending(state, self.src_id)
+        self.assertEqual(len(pending), 1)
+        self.assertTrue(pending[0].get("attachments_note"))
+        block, ids = branch_context.prompt_block(state, self.src_id)
+        self.assertNotIn(str(state), block)
+
+        app = self.app.topics.apps["claude"]
+        origin_ctx = app.submission.event_context(app.harness.context, {
+            "chat_id": CHAT, "message_id": "om_orig_u_img", "root_id": self.src_root,
+        })
+        atts = turns_runs.Runs._image_attachments(origin_ctx, "继续改登录表单")
+        self.assertEqual(len(atts), 1)
+        self.assertTrue(Path(atts[0]["path"]).is_file())
+        self.assertIn(f"web-reuse-{img_id[:16]}", atts[0]["path"])
+        # Scoped by bound branch_ids (and empty for CONSULT turns)
+        self.assertEqual(len(turns_runs.Runs._image_attachments(origin_ctx, "继续", branch_ids=tuple(ids))), 1)
+        self.assertEqual(turns_runs.Runs._image_attachments(origin_ctx, "咨询", branch_ids=()), [])
+
+    def test_r2_p1_3_to_p2_4_guard_rails_and_cache_invalidation(self):
+        from covey.app.project import project_members
+        from covey.app.questions import questions as q_mod
+        from covey.app.steer import steering as steer_mod
+        from covey.app.turns import auto_retry, policy_retry
+        from covey.app.web import web_ops
+        from covey.backends.agy import accounts as agy_accounts
+        from covey.core import projects, topic_wake
+
+        state = Path(self.ctx.state_dir)
+        _, rec = self._launch_branch("op-r2-guard-01", model_key="agy:gemini-pro")
+        tid = rec["topic_id"]
+        now = time.time()
+
+        # R2-P1-3: backend distill accepts string job_id ("42") cleanly without type error.
+        with mock.patch("covey.app.assist.ask", side_effect=Failed("off")):
+            distill_res = web_branch.distill(self.env, state, CHAT, tid, {"job_id": "42"})
+        self.assertTrue(distill_res["ok"])
+
+        # R2-P1-5: _topic_session_id reads real agy_session_id pointer file.
+        (state / "topics" / tid / "agy_session_id").write_text("11111111-2222-3333-4444-555555555555\n", encoding="utf-8")
+        self.assertEqual(
+            web_branch._topic_session_id(state, tid, load_topic(state, tid), env=self.env),
+            "11111111-2222-3333-4444-555555555555",
+        )
+
+        # R2-P1-5: Ops.launch rejects group chat branch launch (both via Ops.run with group topic_key and direct Ops.launch).
+        self.app.runtime.access.owner_space = lambda: CHAT
+        ops = web_ops.Ops(self.env)
+        group_chat = "oc_group_r2_launch"
+        group_tid = topic_key(group_chat, "om_grp_src")
+        write_json(topic_file(state, group_tid), {
+            "topic_id": group_tid, "topic_number": 98, "chat_id": group_chat,
+            "root_id": "om_grp_src", "harness_id": "claude",
+        })
+        with mock.patch.object(ops, "shown", return_value={group_chat: {"name": "测试群", "left": False}}):
+            st_gl, msg_gl = ops.run({
+                "op_id": "op-r2-gl", "kind": "launch", "topic_key": group_tid,
+                "payload": {"text": "群聊另开支线", "from_topic": self.src_id},
+            })
+        self.assertEqual(st_gl, "failed")
+        self.assertIn("私聊", msg_gl)
+        with self.assertRaises(ValueError) as gl_cm:
+            ops.launch(state, group_chat, {"op_id": "op-r2-gl2"}, {"text": "群聊另开支线", "from_topic": self.src_id})
+        self.assertIn("私聊", str(gl_cm.exception))
+
+        # R2-P1-7: quiet branch stays silent in questions._device_message, steering.device_text, and move_topic.
+        dev_replies: list[str] = []
+        spy_msg = SimpleNamespace(reply=lambda *a, **kw: dev_replies.append(str(a)))
+        q_obj = object.__new__(q_mod.Questions)
+        q_obj.runtime = self.app.runtime
+        q_obj.messenger = spy_msg
+        q_obj.voice = SimpleNamespace(key=lambda *a: "k")
+        q_ctx = SimpleNamespace(state_dir=state, topic_id=tid, device="mac")
+        q_job = BridgeReplyJob(job_id=961, chat_id=CHAT, message_id="m1", user_text="u", prompt_text="u", timeout=60, topic_id=tid)
+        with mock.patch("covey.app.questions.questions.device_files.stage_message", side_effect=lambda c, j, t, log=None, say=None: (say("leak"), t)[1]):
+            q_obj._device_message(q_ctx, CHAT, q_job, "tok1", {}, "回答", None)
+        st_obj = object.__new__(steer_mod.Steering)
+        st_obj.runtime = self.app.runtime
+        st_obj.messenger = spy_msg
+        st_obj.voice = SimpleNamespace(key=lambda *a: "k")
+        with mock.patch("covey.app.steer.steering.device_files.stage_message", side_effect=lambda c, j, t, log=None, say=None: (say("leak"), t)[1]):
+            st_obj.device_text(q_ctx, q_job, "补一句", "mid1")
+        self.assertEqual(dev_replies, [])
+
+        p1 = projects.new_record(chat_id=CHAT, name="专项甲", goal="目标甲", now=now)
+        p2 = projects.new_record(chat_id=CHAT, name="专项乙", goal="目标乙", now=now)
+        projects.create(state, p1)
+        projects.create(state, p2)
+        with mock.patch("covey.app.project.project_members.projects.enabled", return_value=True), \
+             mock.patch("covey.app.project.project_members.project_lead.add_receipt") as mock_receipt:
+            project_members.move_topic(state, tid, p1["id"])
+            project_members.move_topic(state, tid, p2["id"])
+            self.assertEqual(mock_receipt.call_count, 0)
+
+        # R2-P2-4: agy_accounts.topic_counts cache invalidated immediately on discard.
+        agy_records = agy_accounts.Records(state)
+        agy_records.bind("11111111-2222-3333-4444-555555555555", "acc1")
+        append_history(state / "topics" / tid / "history.jsonl", "user", "检查额度统计", {"message_id": "m-agy-1"})
+        agy_state = {"groups": {"gemini-pro": "g1"}}
+        agy_accounts.invalidate_topic_counts(state)
+        before_counts = agy_accounts.topic_counts(state, state=agy_state, now=now)
+        self.assertEqual(before_counts.get("g1", {}).get("acc1", 0), 1)
+
+        # R2-P1-4: 2nd discard with new non-empty reason keeps 1st discard_reason; all wake/retry/ops paths blocked.
+        fake_ops = SimpleNamespace(
+            runtime=SimpleNamespace(log=self.app.runtime.log, jobs=SimpleNamespace(topic_jobs=lambda t, c: [])),
+            stop=lambda *a, **kw: "ok", say=lambda *a, **kw: "ok",
+        )
+        web_branch.discard(fake_ops, state, CHAT, {"op_id": "op-r2-d1", "topic_key": tid}, {"reason": "首次原因"})
+        web_branch.discard(fake_ops, state, CHAT, {"op_id": "op-r2-d2", "topic_key": tid}, {"reason": "新原因覆盖"})
+        self.assertEqual(load_topic(state, tid)["branch"]["discard_reason"], "首次原因")
+
+        # Cache invalidated immediately without waiting for TTL.
+        after_counts = agy_accounts.topic_counts(state, state=agy_state, now=now)
+        self.assertEqual(after_counts.get("g1", {}).get("acc1", 0), 0)
+
+        # Ops.run blocks recover/answer/switch and Ops.say_collab blocks discarded branch.
+        write_json(state / "questions" / "tok-r2-x.json", {
+            "token": "tok-r2-x", "topic_id": tid, "chat_id": CHAT, "status": "pending",
+        })
+        for kind, pl in (
+            ("recover", {"action": "retry", "job_id": "1"}),
+            ("answer", {"token": "tok-r2-x", "answers": {}}),
+            ("switch", {"model": "claude:claude-sonnet", "effort": "high", "work_mode": ""}),
+        ):
+            st_k, msg_k = ops.run({"op_id": f"op-r2-{kind}", "kind": kind, "topic_key": tid, "payload": pl})
+            self.assertEqual(st_k, "failed", f"{kind} must fail on discarded branch")
+            self.assertIn("舍弃", msg_k)
+        with mock.patch.object(ops, "collab_ready", return_value=SimpleNamespace()):
+            with self.assertRaises(ValueError) as sc_cm:
+                ops.say_collab(
+                    state, CHAT, {"op_id": "op-r2-sc", "topic_key": self.src_id},
+                    {"text": "试图协作唤醒", "to": [tid]},
+                )
+            self.assertIn("舍弃", str(sc_cm.exception))
+
+        # topic_wake, auto_retry, policy_retry all refuse discarded branch.
+        self.assertTrue(topic_wake._never_woken(state, tid))
+        self.assertIn("舍弃", topic_wake.bg_refusal(state, tid, CHAT))
+        self.assertEqual(auto_retry.blocker(None, {"topic_id": tid, "chat_id": CHAT}, [], load_topic(state, tid)), "discarded")
+        cancelled_pol: list[str] = []
+        upsert_job_record(
+            state, "m-pol", topic_id=tid, chat_id=CHAT, job_id=963, status="failed",
+            backend="claude", kind="chat", policy_retry_state="pending",
+        )
+        fake_gw = SimpleNamespace(runtime=self.app.runtime, apps={"claude": self.app.topics.apps["claude"]})
+        with mock.patch.object(policy_retry, "guard_done", return_value=True), \
+             mock.patch.object(policy_retry, "stopped", return_value=True), \
+             mock.patch.object(policy_retry, "cancel", side_effect=lambda o, c, r, reason: cancelled_pol.append(reason)):
+            policy_retry.tick(fake_gw, self.ctx)
+        self.assertEqual(cancelled_pol, ["discarded"])
+
+        # R2-P2-3: same-second corrupt quarantines get unique names; consume_pending resets omitted_count.
+        ppath = branch_context.pending_path(state, self.src_id)
+        for idx in range(2):
+            ppath.parent.mkdir(parents=True, exist_ok=True)
+            ppath.write_text("{broken", encoding="utf-8")
+            branch_context.add_pending(
+                state, self.src_id, kind="merge", source_key=f"bk{idx}",
+                source_number=20 + idx, source_title="恢复", text=f"正文{idx}", at=1700000555.0,
+            )
+        corrupt_files = list(ppath.parent.glob("pending-branch-context.corrupt.1700000555.*.json"))
+        self.assertEqual(len(corrupt_files), 2)
+
+        # Fill above cap so omitted_count > 0, then consume one item and verify omitted_count resets to 0.
+        branch_context.add_pending(
+            state, self.src_id, kind="merge", source_key="cap1",
+            source_number=31, source_title="甲", text="甲" * 2800, at=1700000600.0,
+        )
+        e_keep = branch_context.add_pending(
+            state, self.src_id, kind="merge", source_key="cap2",
+            source_number=32, source_title="乙", text="乙" * 1800, at=1700000601.0,
+        )
+        e_drop = branch_context.add_pending(
+            state, self.src_id, kind="merge", source_key="cap3",
+            source_number=33, source_title="丙", text="丙" * 1800, at=1700000602.0,
+        )
+        self.assertGreater(read_object(ppath).get("omitted_count", 0), 0)
+        self.assertEqual(branch_context.consume_pending(state, self.src_id, [e_drop["id"]]), 1)
+        self.assertEqual(read_object(ppath).get("omitted_count", 0), 0)
+        self.assertEqual([it["id"] for it in branch_context.list_pending(state, self.src_id)], [e_keep["id"]])
 
 
 if __name__ == "__main__":

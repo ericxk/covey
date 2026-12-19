@@ -1940,7 +1940,7 @@ export interface PendingBranchNote {
 
 /** branch_distill：按需提炼支线结论草稿（只读），payload 可空或带 job_id/seq */
 export interface BranchDistillPayload {
-  job_id?: string;
+  job_id?: number;
   seq?: number;
 }
 

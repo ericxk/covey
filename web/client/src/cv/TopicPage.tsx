@@ -1570,7 +1570,7 @@ const TopicPage: React.FC = () => {
   const isActiveBranch: boolean = Boolean(t?.branched_from && t.kind === 'topic' && t.branch?.state !== 'discarded' && !t.caps?.readonly_reason);
   const supportsBranchDistill: boolean = Boolean(isActiveBranch && canDo(webOps, 'branch_distill') && topicAllows(t, 'branch_distill'));
   const supportsBranchMerge: boolean = Boolean(isActiveBranch && canDo(webOps, 'branch_merge') && topicAllows(t, 'branch_merge'));
-  const legacyBranchBringBack: boolean = Boolean(isActiveBranch && !canDo(webOps, 'branch_merge') && topicAllows(t, 'say'));
+  const legacyBranchBringBack: boolean = Boolean(isActiveBranch && !canDo(webOps, 'branch_merge') && canDo(webOps, 'say') && topicAllows(t, 'say'));
   const canBranchMerge: boolean = supportsBranchMerge || legacyBranchBringBack;
   const canBranchDiscard: boolean = Boolean(isActiveBranch && canDo(webOps, 'branch_discard') && topicAllows(t, 'branch_discard'));
   const branchMergeLabel: string = supportsBranchDistill ? '提炼并回' : '带回原话题';
@@ -1580,7 +1580,7 @@ const TopicPage: React.FC = () => {
     if (!t) return;
     const dest: string = t.branched_from?.key ? `/topics/${encodeURIComponent(t.branched_from.key)}` : '/';
     if (desktop && inSplit) {
-      const next = closePaneTab(`topic:${t.key}`, paneId, { force: true });
+      const next = closePaneTab(`topic:${t.key}`, paneId, { force: true, recordHistory: false });
       void routerNav(paneTargetPath(focusedPaneOf(next).target), { replace: true });
       return;
     }

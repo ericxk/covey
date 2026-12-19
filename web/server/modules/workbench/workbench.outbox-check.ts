@@ -199,7 +199,7 @@ export function branchDistillShape(
         ? payload.job_id.trim()
         : '';
     if (!/^[1-9]\d{0,11}$/u.test(job)) return { error: 'branch_distill 的 job_id 要是正整数任务号' };
-    out.job_id = job;
+    out.job_id = Number(job);
   }
   if ('seq' in payload && payload.seq !== undefined) {
     if (typeof payload.seq !== 'number' || !Number.isInteger(payload.seq) || payload.seq < 1 || payload.seq > 1_000_000) {
