@@ -65,6 +65,11 @@
     border-top: 1px solid var(--ui-line);
   }
 
+  .cv .q-dpack-foot.is-expand-only {
+    justify-content: flex-end;
+    margin-top: -2px;
+  }
+
   .cv .q-dpack-more {
     display: inline-flex;
     align-items: center;
@@ -609,6 +614,11 @@
 
     .cv .q-dpack-link {
       min-height: var(--hit);
+    }
+
+    .cv .q-dpack-foot.is-expand-only {
+      margin-top: -8px;
+      margin-bottom: -8px;
     }
 
     .cv .q-dpack-more {

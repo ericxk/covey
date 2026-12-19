@@ -22,6 +22,7 @@ from covey.core.look import is_recommended
 
 ELIGIBLE_KINDS = frozenset({ask_kinds.DECISION, "owner_asked"})
 BACKGROUND_CHARS = 240
+EXPANDED_BACKGROUND_CHARS = 2000
 EVIDENCE_CHARS = 320
 COST_CHARS = 240
 PLAN_TITLE_CHARS = 60
@@ -29,6 +30,7 @@ URL_CHARS = daily_briefing.URL_CHARS
 _URL_TOKEN_RE = re.compile(r"https?://[^\s<>\"'`()（）【】\[\]《》，。；！？、：“”‘’「」『』…—\u200b\u200c\u200d\ufeff]+", re.IGNORECASE)
 _URL_TRAIL_STRIP = "·.,;:"
 _IPV4_PART_RE = re.compile(r"^(?:0x[0-9a-f]*|[0-9]+)$", re.IGNORECASE)
+_COVEY_DEVICE_RE = re.compile(r"(?<![A-Za-z0-9_-])covey\s+device(?![A-Za-z0-9_-])", re.IGNORECASE)
 
 
 def _trim_line(value: object, limit: int) -> str:
@@ -40,7 +42,7 @@ def _trim_line(value: object, limit: int) -> str:
     return text[: limit - 1].rstrip() + "…"
 
 
-def _trim_multiline(value: object, limit: int) -> str:
+def _normalize_multiline(value: object) -> str:
     """Normalize horizontal whitespace inside each line while preserving paragraph line breaks."""
     if not isinstance(value, str):
         return ""
@@ -58,7 +60,11 @@ def _trim_multiline(value: object, limit: int) -> str:
         blank = False
     while lines and not lines[-1]:
         lines.pop()
-    text = "\n".join(lines)
+    return "\n".join(lines)
+
+
+def _trim_multiline(value: object, limit: int) -> str:
+    text = _normalize_multiline(value)
     if len(text) <= limit:
         return text
     return text[: limit - 1].rstrip() + "…"
@@ -109,7 +115,7 @@ def _has_any_approval_marker(question: Mapping) -> bool:
     if isinstance(question.get("deploy"), Mapping) or isinstance(question.get("approval"), Mapping):
         return True
     texts = " ".join(str(question.get(k) or "") for k in ("header", "question", "context"))
-    if ("--approved" in texts and "device" in texts.lower()) or "covey device" in texts:
+    if ("--approved" in texts and "device" in texts.lower()) or _COVEY_DEVICE_RE.search(texts):
         return True
     options = question.get("options")
     return isinstance(options, (list, tuple)) and any(
@@ -224,15 +230,33 @@ def extract(question: Mapping, scrub: Callable[[str], str] | None = None) -> dic
     raw_title = pack.get("plan_title") if isinstance(pack.get("plan_title"), str) and pack.get("plan_title").strip() else question.get("plan_title")
 
     plan_url = valid_plan_url(raw_url)
-    context_text = clean_text(raw_context) if raw_context else ""
-    if not plan_url and context_text:
-        embedded_url, stripped_context = _extract_context_url(context_text)
-        if embedded_url:
+    raw_context_text = clean_text(raw_context) if raw_context else ""
+    context_text = raw_context_text
+    if raw_context_text:
+        embedded_url, stripped_context = _extract_context_url(raw_context_text)
+        if not plan_url and embedded_url:
             plan_url = embedded_url
             context_text = stripped_context
+        elif plan_url and embedded_url == plan_url:
+            context_text = stripped_context
 
-    bg_source = clean_text(raw_bg) if isinstance(raw_bg, str) and raw_bg.strip() else context_text
-    background = _trim_multiline(bg_source, BACKGROUND_CHARS)
+    explicit_bg = _normalize_multiline(clean_text(raw_bg)) if isinstance(raw_bg, str) and raw_bg.strip() else ""
+    ctx_norm = _normalize_multiline(context_text)
+    if explicit_bg:
+        background = _trim_multiline(explicit_bg, BACKGROUND_CHARS)
+        if not ctx_norm or ctx_norm == explicit_bg or ctx_norm in explicit_bg:
+            expanded_full = explicit_bg if len(explicit_bg) > BACKGROUND_CHARS else ""
+        elif explicit_bg in ctx_norm:
+            expanded_full = ctx_norm
+        else:
+            expanded_full = f"{explicit_bg}\n\n{ctx_norm}"
+    else:
+        background = _trim_multiline(ctx_norm, BACKGROUND_CHARS)
+        expanded_full = ctx_norm if len(ctx_norm) > BACKGROUND_CHARS else ""
+    expanded_background = _trim_multiline(expanded_full, EXPANDED_BACKGROUND_CHARS) if expanded_full else ""
+    if expanded_background == background:
+        expanded_background = ""
+
     evidence = _trim_line(clean_text(raw_evidence) if isinstance(raw_evidence, str) else "", EVIDENCE_CHARS)
     cost_source = raw_cost if isinstance(raw_cost, str) and raw_cost.strip() else _recommended_cost(question)
     cost = _trim_line(clean_text(cost_source) if isinstance(cost_source, str) else "", COST_CHARS)
@@ -241,6 +265,8 @@ def extract(question: Mapping, scrub: Callable[[str], str] | None = None) -> dic
     out: dict[str, str] = {}
     if background:
         out["background"] = background
+        if expanded_background:
+            out["expanded_background"] = expanded_background
     if evidence:
         out["evidence"] = evidence
     if cost:

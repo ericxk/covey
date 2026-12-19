@@ -1,15 +1,13 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
-import type { QuestionDecisionPack as DecisionPackData, QuestionItem } from '@shared/api.interface';
-import { expandedBackgroundForPack, extraContextForPack } from './questionDecision';
+import type { QuestionDecisionPack as DecisionPackData } from '@shared/api.interface';
 
 /** 仅在高价值决策卡（decision / owner_asked）选项上方展示的紧凑决策包摘要：
- *  按「背景 / 实测依据 / 不选代价 / 方案文档」展示已有字段，保留多行背景换行，
- *  通过真实 DOM 溢出测量（useLayoutEffect + ResizeObserver）按需显示「展开全文 / 收起」。 */
+ *  按「背景 / 实测依据 / 不选代价 / 方案文档」展示已有字段，保留多行背景换行；
+ *  完整展开文本统一由后端 expanded_background 给出，结合真实 DOM 溢出测量（useLayoutEffect + ResizeObserver）按需显示「展开全文 / 收起」。 */
 export const QuestionDecisionPack: React.FC<{
-  question: QuestionItem;
   pack: DecisionPackData | null;
-}> = ({ question, pack }) => {
+}> = ({ pack }) => {
   const [expanded, setExpanded] = useState<boolean>(false);
   const [clampedOverflow, setClampedOverflow] = useState<boolean>(false);
   const listRef = useRef<HTMLDListElement | null>(null);
@@ -34,13 +32,12 @@ export const QuestionDecisionPack: React.FC<{
   }, [bg, ev, cost, expanded]);
 
   if (!pack) return null;
-  const fullContext: string = extraContextForPack(question, pack);
-  const showExpandBtn: boolean = Boolean(fullContext) || clampedOverflow || expanded;
+  const expandedBg: string = pack.expanded_background ?? '';
+  const showExpandBtn: boolean = Boolean(expandedBg) || clampedOverflow || expanded;
   const hasSummaryRows: boolean = Boolean(pack.background || pack.evidence || pack.cost);
   const showFoot: boolean = Boolean(pack.plan_url) || showExpandBtn;
-  const backgroundText: string = expanded && fullContext
-    ? expandedBackgroundForPack(pack, fullContext)
-    : (pack.background ?? '');
+  const expandOnlyFoot: boolean = !pack.plan_url && showExpandBtn;
+  const backgroundText: string = expanded && expandedBg ? expandedBg : (pack.background ?? '');
 
   return (
     <section
@@ -72,7 +69,7 @@ export const QuestionDecisionPack: React.FC<{
         </dl>
       ) : null}
       {showFoot ? (
-        <div className={hasSummaryRows ? 'q-dpack-foot has-sep' : 'q-dpack-foot'}>
+        <div className={expandOnlyFoot ? 'q-dpack-foot is-expand-only' : hasSummaryRows ? 'q-dpack-foot has-sep' : 'q-dpack-foot'}>
           {pack.plan_url ? (
             <a
               href={pack.plan_url}
@@ -85,7 +82,7 @@ export const QuestionDecisionPack: React.FC<{
               <ExternalLink className="q-dpack-link-ic" aria-hidden="true" />
               <span>{pack.plan_title || '查看详细方案文档'}</span>
             </a>
-          ) : <span />}
+          ) : null}
           {showExpandBtn ? (
             <button
               type="button"

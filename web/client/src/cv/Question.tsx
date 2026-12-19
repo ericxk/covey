@@ -892,7 +892,7 @@ export const QuestionPanel: React.FC<{
           {q.multiple ? <span className="t3 q-multi">（可多选）</span> : null}
           {flag ? <span className="q-flag"> · 还没处理</span> : null}
         </div>
-        {decisionPack ? <QuestionDecisionPack question={q} pack={decisionPack} /> : null}
+        {decisionPack ? <QuestionDecisionPack pack={decisionPack} /> : null}
         {q.context && !hideLegacyCtx ? (() => {
           const ctxInfo = splitQuestionContext(q.context);
           const ctxKey = `${activeToken}:${q.id}`;

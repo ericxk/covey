@@ -4,6 +4,7 @@
 // 跑：npm run test:question-decision-samples
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,7 @@ import * as Shapes from '../server/modules/workbench/workbench.shapes.ts';
 import * as QD from '../client/src/cv/questionDecision.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = join(HERE, '..', '..');
 const SRC = join(HERE, '..', 'client', 'src');
 const readSrc = (...parts) => readFileSync(join(SRC, ...parts), 'utf8');
 
@@ -175,74 +177,45 @@ test('前端 questionDecision.ts：仅 decision / owner_asked 显示决策包，
   const pack = QD.visibleDecisionPack(decisionItem);
   assert.ok(pack);
   assert.equal(pack.evidence, '实测省 60% 时间');
-  assert.equal(QD.extraContextForPack(decisionItem, pack), '');
+  assert.equal(pack.expanded_background, undefined);
 
-  // P1-6 & P1-1′ & P2-15：多行背景保留换行，Unicode 空白、前缀覆盖与含首行/句中方案链接的截断展开均不重复
-  const multiItem = {
+  // 单源展开契约：前端不再自己剥链接猜背景，仅按后端 expanded_background 透传与去重
+  const multiPack = QD.visibleDecisionPack({
     id: 'q-multi',
     kind: 'decision',
     question: '保留多行背景？',
-    context: '第一行现状\n第二行对比\n第三行风险',
-    decision_pack: { background: '第一行现状\n第二行对比\n第三行风险' },
+    decision_pack: {
+      background: '第一行现状\n第二行对比',
+      expanded_background: '第一行现状\n第二行对比\n第三行风险',
+    },
     options: [{ label: 'A' }],
-  };
-  const multiPack = QD.visibleDecisionPack(multiItem);
-  assert.equal(multiPack?.background, '第一行现状\n第二行对比\n第三行风险');
-  assert.equal(QD.extraContextForPack(multiItem, multiPack), '');
-  assert.equal(
-    QD.extraContextForPack(multiItem, { background: '第一行现状 第二行对比 第三行风险' }),
-    '第一行现状\n第二行对比\n第三行风险',
-  );
-  // 全角空格与不换行空格与后端 Python str.split() 同口径，不出多余展开按钮
-  assert.equal(
-    QD.extraContextForPack(
-      { ...multiItem, context: '第一行\u3000现状\u00a0补充\n第二行' },
-      { background: '第一行 现状 补充\n第二行' },
-    ),
-    '',
-  );
-  // 显式背景已包含 context 前缀时不出展开按钮
-  assert.equal(
-    QD.extraContextForPack(
-      { ...multiItem, context: '核心背景摘要' },
-      { background: '核心背景摘要，含完整细节补充' },
-    ),
-    '',
-  );
-  // 显式 plan_url 且 context 含同一链接时不出多余展开按钮（P2-15）
-  assert.equal(
-    QD.extraContextForPack(
-      { ...multiItem, context: '方案文档：https://docs.example.com/docx/Plan1\n现状说明' },
-      { background: '方案文档\n现状说明', plan_url: 'https://docs.example.com/docx/Plan1' },
-    ),
-    '',
-  );
-  // P1-1′：首行与句中带 plan_url 的超长 context 截断后展开全文不重复拼接背景
-  const longBody = '现状：登录页需要直接看图比选，消除回跳飞书。'.repeat(12);
-  const firstLineUrlCtx = `方案文档：https://docs.example.com/docx/Plan1\n${longBody}`;
-  const midUrlCtx = `现状：登录页（见 https://docs.example.com/docx/Plan1）${longBody}`;
-  for (const fullCtx of [firstLineUrlCtx, midUrlCtx]) {
-    const truncatedBg = `${fullCtx.replace('https://docs.example.com/docx/Plan1', '').replace(/[：:（()）]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 120)}…`;
-    const expanded = QD.expandedBackgroundForPack(
-      { background: fullCtx.startsWith('方案文档') ? `方案文档\n${longBody.slice(0, 220)}…` : `现状：登录页 ${longBody.slice(0, 220)}…`, plan_url: 'https://docs.example.com/docx/Plan1' },
-      fullCtx,
-    );
-    assert.equal(expanded, fullCtx.trim(), `expanded should not duplicate background (${truncatedBg.slice(0, 20)})`);
-  }
-  assert.equal(
-    QD.expandedBackgroundForPack({ background: '简短摘要' }, '详细上下文说明'),
-    '简短摘要\n\n详细上下文说明',
-  );
+  });
+  assert.equal(multiPack?.background, '第一行现状\n第二行对比');
+  assert.equal(multiPack?.expanded_background, '第一行现状\n第二行对比\n第三行风险');
+  // expanded_background 与 background 相同时自动剥离，绝不出多余展开按钮
+  const sameExpPack = QD.visibleDecisionPack({
+    id: 'q-same',
+    kind: 'decision',
+    question: '同文不展开？',
+    decision_pack: { background: '同样内容', expanded_background: '同样内容' },
+    options: [{ label: 'A' }],
+  });
+  assert.equal(sameExpPack?.expanded_background, undefined);
+  assert.equal('extraContextForPack' in QD, false, 'P1-b/c：前端不再自行剥链接比对 context');
+  assert.equal('expandedBackgroundForPack' in QD, false, 'P1-b/c：前端不再自行拼接展开文本');
   assert.equal('shouldHideLegacyContext' in QD, false, '单次调用短助手应已内联到 Question.tsx');
   assert.equal('packHasMobileOverflow' in QD, false, '应去掉字数猜测，改由 DOM 实测溢出');
 
-  // P2-5：服务端超长字段截断补省略号并保留背景内部换行
+  // P2-5：服务端超长字段截断补省略号并保留背景与展开正文内部换行
   const clipped = Shapes.questionDecisionPackOf({
     background: `第一行\n${'甲'.repeat(300)}`,
+    expanded_background: `第一行\n${'甲'.repeat(2100)}`,
     evidence: '乙'.repeat(400),
   }, 'decision');
   assert.ok(clipped?.background?.endsWith('…'));
   assert.ok(clipped?.background?.includes('\n'));
+  assert.ok(clipped?.expanded_background?.endsWith('…'));
+  assert.ok(clipped?.expanded_background?.includes('\n'));
   assert.ok(clipped?.evidence?.endsWith('…'));
 
   // 一档确认卡与 owner_asked 对比
@@ -258,6 +231,142 @@ test('前端 questionDecision.ts：仅 decision / owner_asked 显示决策包，
   assert.equal(gallery.entries[2].galleryIndex, 1);
 });
 
+test('端到端 55+3 条真实边界用例（Python decision_pack → 服务端 questionItemsOf → 前端 visibleDecisionPack）：0 重复、0 多余展开', () => {
+  const pyScript = `
+import json
+from covey.core import decision_pack
+from covey.app.web import web_images
+from covey.app.web.web_pairing import web_question_context
+
+U = "https://x.feishu.cn/docx/abc"
+para = "现状：登录页首屏 2.8 秒，主要耗在三个串行接口。方案 A 把三个接口合并成一个聚合接口，预计降到 1.1 秒；方案 B 只做前端并发请求，预计 1.6 秒，改动小但后端压力不变。"
+cases = [
+    ("url_in_parens_mid", {"context": f"先看方案（{U}）后定"}),
+    ("url_in_parens_end_period", {"context": f"详见方案（{U}）。"}),
+    ("url_tail_colon", {"context": f"方案文档：{U}"}),
+    ("explicit_bg_diff_ctx", {"context": "上下文里有独立的一段重要信息 X", "decision_pack": {"background": "一句话背景"}}),
+    ("explicit_url_ctx_has_url_mid", {"context": f"看 {U} 里的结论", "decision_pack": {"plan_url": U}}),
+    ("long_ctx", {"context": "甲" * 300}),
+    ("multiline_ctx", {"context": "第一段。\\n\\n第二段：要点一\\n- 要点二"}),
+    ("two_urls", {"context": "A https://a.feishu.cn/docx/1 B https://b.feishu.cn/docx/2"}),
+    ("multiline_crlf_indent", {"context": "现状：\\r\\n  - 慢 3 倍\\r\\n\\r\\n\\r\\n  - 内存涨 2G\\r\\n结论：先回滚"}),
+    ("paren_url_then_newline", {"context": f"方案（{U}）\\n第二行说明"}),
+    ("explicit_bg_diff_multiline_ctx", {"context": "上下文第一行\\n上下文第二行", "decision_pack": {"background": "显式背景一句"}}),
+    ("ctx_is_prefix_of_bg", {"context": "现状：A 接口慢。", "decision_pack": {"background": "现状：A 接口慢。原因是 B 缓存失效，影响 C 页面。"}}),
+    ("bg_is_prefix_of_ctx", {"context": "现状：A 接口慢。原因是 B 缓存失效。", "decision_pack": {"background": "现状：A 接口慢。"}}),
+    ("toplevel_bg_diff_ctx", {"context": "上下文另一段", "background": "顶层背景字段"}),
+    ("long_multiline_ctx", {"context": "第一行说明\\n" + "乙" * 300 + "\\n最后一行"}),
+    ("long_ctx_url_at_start", {"context": f"方案 {U} 。" + "丙" * 300}),
+    ("long_ctx_paren_url_mid", {"context": "丁" * 100 + f"（{U}）" + "戊" * 200}),
+    ("fullwidth_space", {"context": "第一点\\u3000第二点\\u3000第三点"}),
+    ("nbsp", {"context": "版本\\u00a0A\\u00a0更快"}),
+    ("tab_multi_space", {"context": "列一\\t\\t列二    列三"}),
+    ("explicit_bg_eq_ctx_minus_url", {"context": f"先看方案（{U}）后定", "decision_pack": {"background": "先看方案 后定"}}),
+    ("long_explicit_bg_diff_ctx", {"context": "上下文补充说明", "decision_pack": {"background": "己" * 300}}),
+    ("long_explicit_bg_ctx_contains", {"context": "庚" * 300 + "尾巴", "decision_pack": {"background": "庚" * 300}}),
+    ("ctx_has_url_explicit_url_other", {"context": f"参考 {U} 的第 3 节", "decision_pack": {"plan_url": "https://y.feishu.cn/docx/zzz"}}),
+    ("half_width_paren_url", {"context": f"see plan ({U}) then decide"}),
+    ("url_line_alone", {"context": f"第一行\\n{U}\\n第三行"}),
+    ("long_ctx_doc_link_first_line", {"context": f"方案文档：{U}\\n{para}\\n{para}\\n{para}"}),
+    ("long_ctx_link_mid_sentence", {"context": f"{para}详见（{U}）。{para}{para}"}),
+    ("crlf_indent_multiline", {"context": "现状：\\r\\n  - 慢 3 倍\\r\\n\\r\\n\\r\\n  - 内存涨 2G\\r\\n结论：先观察"}),
+    ("long_ctx_paren_url_wrap", {"context": f"{para}（{U}）{para}{para}"}),
+    ("long_ctx_fullwidth_nbsp", {"context": ("第一点\\u3000说明\\u00a0补充。" * 30)}),
+    ("ctx_prefix_of_explicit_bg_long", {"context": para, "decision_pack": {"background": para + "另外补充：回滚预案已演练。"}}),
+    ("explicit_url_ctx_same_url_long", {"context": f"方案文档：{U}\\n{para}{para}", "decision_pack": {"plan_url": U}}),
+    ("explicit_url_ctx_same_url_short", {"context": f"方案文档：{U}\\n现状说明", "decision_pack": {"plan_url": U}}),
+    ("explicit_url_ctx_same_url_mid", {"context": f"先看（{U}）再定", "decision_pack": {"plan_url": U}}),
+    ("same_url_twice", {"context": f"方案：{U}\\n复盘见同一文档 {U} 第 2 节"}),
+    ("same_url_twice_explicit", {"context": f"方案：{U}\\n复盘见同一文档 {U} 第 2 节", "decision_pack": {"plan_url": U}}),
+    ("same_url_twice_long", {"context": f"方案：{U}\\n{para}{para}复盘见 {U}"}),
+    ("url_comma_cn", {"context": f"方案见 {U}，请先看第 2 节"}),
+    ("url_period_cn_end", {"context": f"方案见 {U}。"}),
+    ("url_period_cn_mid", {"context": f"方案见 {U}。第二句"}),
+    ("url_dunhao", {"context": f"方案见 {U}、评审记录另附"}),
+    ("url_colon_cn", {"context": f"方案 {U}：重点看第 2 节"}),
+    ("url_semicolon_ascii", {"context": f"方案见 {U}; 第二句"}),
+    ("url_dot_ascii_end", {"context": f"方案见 {U}."}),
+    ("url_quote_cn", {"context": f"“{U}”是方案文档"}),
+    ("url_ellipsis", {"context": f"方案见 {U}……后续补充"}),
+    ("url_dash_cn", {"context": f"方案 {U}——主文档"}),
+    ("url_zwsp", {"context": f"方案见 {U}\\u200b第二句"}),
+    ("url_comma_cn_long", {"context": f"方案见 {U}，{para}{para}"}),
+    ("url_period_cn_long", {"context": f"{para}方案见 {U}。{para}"}),
+    ("list_indent", {"context": "现状：\\n  1. 接口慢\\n    - 子项 A\\n    - 子项 B\\n  2. 内存涨"}),
+    ("list_indent_tab", {"context": "对比：\\n\\t- A 快\\n\\t\\t- 但贵\\n\\t- B 慢"}),
+    ("list_indent_with_url", {"context": f"现状：\\n  - 方案见 {U}\\n  - 内存涨 2G"}),
+    ("list_indent_long", {"context": "现状：\\n" + "\\n".join(f"  - 第 {i} 项：" + "说明" * 10 for i in range(12))}),
+    ("explicit_url_ctx_same_url_over_240", {"context": f"方案文档：{U}\\n{para}{para}{para}", "decision_pack": {"plan_url": U}}),
+    ("long_explicit_bg_only", {"decision_pack": {"background": "辛" * 280}}),
+    ("explicit_url_and_bg_eq_ctx", {"context": f"先看方案（{U}）后定", "decision_pack": {"plan_url": U, "background": "先看方案 后定"}}),
+]
+out = []
+for name, extra in cases:
+    q = {"kind": "decision", "question": "q", "options": [{"label": "A"}, {"label": "B"}], **extra}
+    pack = decision_pack.extract(q, scrub=web_images.scrub)
+    out.append({
+        "name": name,
+        "item": {"id": "q1", "kind": "decision", "question": "q", "context": web_question_context(q), "options": [],
+                 **({"decision_pack": pack} if pack else {})},
+    })
+print(json.dumps(out, ensure_ascii=False))
+`;
+  const raw = execFileSync('python3', ['-B', '-c', pyScript], { cwd: REPO_ROOT, encoding: 'utf8' });
+  const cases = JSON.parse(raw);
+  assert.equal(cases.length, 58);
+
+  const PUNCT = /(?:[\s（(）):：，。；;、“”「」…—·.,]|\u200b|\u200c|\u200d|\ufeff)/gu;
+  const squash = (s) => (s ?? '').replace(PUNCT, '');
+  const noUrl = (s, u) => (u ? (s ?? '').split(u).join('') : (s ?? ''));
+  const count = (hay, needle) => {
+    if (!needle) return 0;
+    let n = 0;
+    let i = hay.indexOf(needle);
+    while (i >= 0) {
+      n += 1;
+      i = hay.indexOf(needle, i + 1);
+    }
+    return n;
+  };
+
+  let eligibleCount = 0;
+  for (const { name, item: rawItem } of cases) {
+    const [shaped] = Shapes.questionItemsOf([rawItem]);
+    const pack = QD.visibleDecisionPack(shaped);
+    if (!pack) {
+      assert.equal(name, 'multiline_crlf_indent', `${name} unexpectedly dropped pack`);
+      continue;
+    }
+    eligibleCount += 1;
+    const collapsed = pack.background ?? '';
+    const expanded = pack.expanded_background ?? '';
+    const shown = expanded || collapsed;
+    const url = pack.plan_url ?? '';
+    const ctx = shaped.context ?? '';
+    const ctxSq = squash(noUrl(ctx, url));
+    const bgSq = squash(noUrl(collapsed, url)).replace(/…$/u, '');
+    const shownSq = squash(noUrl(shown, url));
+
+    if (expanded) {
+      assert.notEqual(squash(expanded), squash(collapsed), `${name}: 多余展开按钮（展开前后相同）`);
+      const probe = bgSq.slice(0, 12);
+      if (new Set([...probe]).size >= 2 && probe.length >= 2) {
+        assert.ok(
+          count(shownSq, probe) <= Math.max(1, count(ctxSq, probe)),
+          `${name}: 展开后背景重复`,
+        );
+      }
+      if (ctxSq.includes(bgSq)) {
+        assert.ok(shownSq.length <= ctxSq.length + 2, `${name}: 展开文本多出重复内容`);
+      }
+    }
+    if (ctx) assert.ok(shownSq.includes(ctxSq), `${name}: context 正文未完整可见`);
+    if (collapsed) assert.ok(shownSq.includes(bgSq) || squash(shown).includes(bgSq), `${name}: 显式背景在展开后丢失`);
+    if (ctx.includes('\n')) assert.ok(shown.includes('\n'), `${name}: 换行丢失`);
+  }
+  assert.equal(eligibleCount, 57);
+});
+
 test('组件接线与安全外链/降级开关守卫', () => {
   const questionSrc = readSrc('cv', 'Question.tsx');
   assert.match(questionSrc, /<QuestionDecisionPack\b/u);
@@ -268,6 +377,10 @@ test('组件接线与安全外链/降级开关守卫', () => {
   assert.match(packSrc, /target="_blank"\s+rel="noopener noreferrer"/u, '方案链接必须安全新标签页打开');
   assert.match(packSrc, /data-testid="question-decision-pack"/u);
   assert.match(packSrc, /data-testid="question-plan-link"/u);
+  assert.match(packSrc, /pack\.expanded_background/u, 'P1-b/c：直接消费后端 expanded_background 单一来源');
+  assert.doesNotMatch(packSrc, /extraContextForPack|expandedBackgroundForPack/u, 'P1-b/c：不再在组件内猜背景重复');
+  assert.match(packSrc, /is-expand-only/u, 'P2-8：无方案链接仅展开按钮时走紧凑底栏样式');
+  assert.doesNotMatch(packSrc, /:\s*<span\s*\/>/u, 'P2-8：不再留空占位 span 撑开底栏');
   assert.match(packSrc, /useLayoutEffect/u, 'P1-2′：需在布局后实测溢出');
   assert.match(packSrc, /ResizeObserver/u, 'P1-2′：视口变化需重新测溢出');
   assert.match(packSrc, /scrollHeight\s*>\s*node\.clientHeight/u, 'P1-2′：按真实 scrollHeight 判溢出');
@@ -303,6 +416,7 @@ test('question-decision.css 守卫：全部进 @layer ui/phone、零裸十六进
   assert.match(cssText, /\.q-smp-zoom[\s\S]*?var\(--ui-pri-bg\)[\s\S]*?var\(--ui-pri-fg\)/u, '放大角标需使用高对比令牌');
   assert.match(cssText, /\.q-smp-meta[\s\S]*?flex-wrap:\s*nowrap/u, 'P2-16：标题与推荐标签同行不挤到孤立二行');
   assert.doesNotMatch(cssText, /is-mobile-only/u, 'P1-2′：展开按钮由实测溢出决定，不再靠静态移动端显隐类');
+  assert.match(cssText, /\.q-dpack-foot\.is-expand-only/u, 'P2-8：无方案链接仅展开按钮时收紧底栏间距');
   assert.match(cssText, /\.q-dpack-more[\s\S]*?min-width:\s*var\(--hit\)/u, '手机端展开/收起按钮宽高不得小于 var(--hit)');
 
   const root = postcss.parse(cssText);

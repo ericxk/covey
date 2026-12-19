@@ -313,28 +313,60 @@ def _texts(question) -> list:
     return [text for text in found if isinstance(text, str) and text.strip()]
 
 
+_EXTRA_FIELD_LIMITS = (
+    ("background", 2000),
+    ("expanded_background", 2000),
+    ("evidence", 320),
+    ("cost", 240),
+    ("plan_title", 60),
+)
+_SAMPLE_TEXT_LIMIT = 120
+
+
+def _clip_extra_text(value: object, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text:
+        return ""
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
 def _extra_field_texts(question) -> list:
-    """Web-only decision-pack and sample fields scanned solely for one-click delegation refusal (never reclassifying
-    question_kind, decision_pack eligibility, triage routing or question_gate)."""
+    """Web-only decision-pack and sample fields clipped to their display bounds and scanned solely for one-click
+    delegation refusal (never reclassifying question_kind, decision_pack eligibility, triage routing or question_gate)."""
     if not isinstance(question, Mapping):
         return []
-    found = [question.get("background"), question.get("evidence"), question.get("cost"), question.get("plan_title")]
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(raw: object, limit: int) -> None:
+        clipped = _clip_extra_text(raw, limit)
+        if clipped and clipped not in seen:
+            seen.add(clipped)
+            out.append(clipped)
+
     pack = question.get("decision_pack")
-    if isinstance(pack, Mapping):
-        found += [pack.get("background"), pack.get("evidence"), pack.get("cost"), pack.get("plan_title")]
+    sources = (pack, question) if isinstance(pack, Mapping) else (question,)
+    for field, limit in _EXTRA_FIELD_LIMITS:
+        for src in sources:
+            add(src.get(field), limit)
     options = question.get("options")
     for option in options if isinstance(options, (list, tuple)) else ():
         if not isinstance(option, Mapping):
             continue
         sample = option.get("sample")
         if isinstance(sample, str) and sample.strip():
-            found.append(sample.replace("\\", "/").rsplit("/", 1)[-1])
+            add(sample.replace("\\", "/").rsplit("/", 1)[-1], _SAMPLE_TEXT_LIMIT)
         elif isinstance(sample, Mapping):
-            found += [sample.get("caption"), sample.get("name")]
+            add(sample.get("caption"), _SAMPLE_TEXT_LIMIT)
+            add(sample.get("name"), _SAMPLE_TEXT_LIMIT)
             raw_path = sample.get("path")
             if isinstance(raw_path, str) and raw_path.strip():
-                found.append(raw_path.replace("\\", "/").rsplit("/", 1)[-1])
-    return [text for text in found if isinstance(text, str) and text.strip()]
+                add(raw_path.replace("\\", "/").rsplit("/", 1)[-1], _SAMPLE_TEXT_LIMIT)
+    return out
 
 
 def declared(question) -> str:

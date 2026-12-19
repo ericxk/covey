@@ -231,15 +231,6 @@ def _run_with_budget(deadline: float, fn):
     return box.get("value")
 
 
-def _close_quietly(link) -> None:
-    close = getattr(link, "close", None)
-    if callable(close):
-        try:
-            close()
-        except Exception as exc:  # noqa: BLE001 - cleanup must never mask timeout/error
-            _log.warning("question sample remote link close failed: %s", type(exc).__name__)
-
-
 def stage_local_image(state_dir, topic_id: str, raw_path: str, caption: str = "") -> dict:
     """Safely validate and copy a local image sample into ``<state>/question-samples/``. Never raises."""
     safe_name = ""
@@ -340,8 +331,6 @@ def _remote_image_attempt(ctx, raw_path: str, caption: str, *, link=None, stat_i
             return _fail_image(ui_samples.NOT_READ, name=safe_name, source="device", caption=caption), False
         except (*_CHANNEL_ERRORS, dt.DeviceError) as exc:
             _log.warning("question sample remote fetch failed: %s", type(exc).__name__)
-            if isinstance(exc, TimeoutError):
-                _close_quietly(active_link)
             return _fail_image(ui_samples.DEVICE_UNAVAILABLE, name=safe_name, source="device", caption=caption), True
         except (OSError, ValueError) as exc:
             _log.warning("question sample remote fetch failed: %s", type(exc).__name__)
@@ -420,8 +409,6 @@ def _remote_card_attempt(ctx, raw_path: str, index: int, *, link=None, stat_item
             return {"note": ui_samples.NOT_CARD}, False
         except (*_CHANNEL_ERRORS, dt.DeviceError) as exc:
             _log.warning("question sample remote card fetch failed: %s", type(exc).__name__)
-            if isinstance(exc, TimeoutError):
-                _close_quietly(active_link)
             return {"note": ui_samples.ON_DEVICE}, True
         except OSError as exc:
             _log.warning("question sample remote card fetch failed: %s", type(exc).__name__)
@@ -506,8 +493,6 @@ def carry_for_turn(ctx, questions, trust_kept: bool = False) -> list:
                     state["stats"][raw_path] = item
         except Exception as exc:  # noqa: BLE001 - batch connect/look failure short-circuits remote samples in this turn
             _log.warning("question sample remote batch look failed: %s", type(exc).__name__)
-            if isinstance(exc, TimeoutError):
-                _close_quietly(state.get("link"))
             state["down"] = True
 
     def fetch_image(path: str, caption: str) -> dict:

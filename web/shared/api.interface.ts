@@ -744,6 +744,8 @@ export interface QuestionOptionSample {
 /** v111：仅对高价值决策卡（decision / owner_asked）下发的紧凑决策包摘要，缺哪项就不下发、不占空间 */
 export interface QuestionDecisionPack {
   background?: string;
+  /** 仅当背景被截断或显式 background 之外存在独立 context 内容时，由后端直接产出完整展开文本 */
+  expanded_background?: string;
   evidence?: string;
   cost?: string;
   plan_url?: string;

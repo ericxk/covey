@@ -7,7 +7,6 @@ const PLAN_HOST_LABEL = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
 const PLAN_URL_RE = new RegExp(`^https://${PLAN_HOST_LABEL}(?:\\.${PLAN_HOST_LABEL})+(?:[/?#][A-Za-z0-9._~:/?#&=+%,-]*)?$`, 'u');
 const BAD_ESCAPE_RE = /%(?![0-9A-Fa-f]{2})/u;
 const IPV4_PART_RE = /^(?:0x[0-9a-f]*|[0-9]+)$/iu;
-const URL_TRAIL_PUNCT_RE = /^(?:[，。；！？、：；“”‘’「」『』…—·.,;:]|\u200b|\u200c|\u200d|\ufeff)+/u;
 
 export interface QuestionSampleEntry {
   optionIndex: number;
@@ -70,6 +69,8 @@ export function visibleDecisionPack(q: QuestionItem): QuestionDecisionPack | nul
   if (!isDecisionPackKind(q.kind) || !q.decision_pack) return null;
   const raw: QuestionDecisionPack = q.decision_pack;
   const background: string = typeof raw.background === 'string' ? raw.background.trim() : '';
+  const rawExpanded: string = background && typeof raw.expanded_background === 'string' ? raw.expanded_background.trim() : '';
+  const expandedBackground: string = rawExpanded && rawExpanded !== background ? rawExpanded : '';
   const evidence: string = typeof raw.evidence === 'string' ? raw.evidence.trim() : '';
   const cost: string = typeof raw.cost === 'string' ? raw.cost.trim() : '';
   const planUrl: string = safePlanUrl(raw.plan_url);
@@ -77,80 +78,12 @@ export function visibleDecisionPack(q: QuestionItem): QuestionDecisionPack | nul
   if (!background && !evidence && !cost && !planUrl) return null;
   return {
     ...(background ? { background } : {}),
+    ...(expandedBackground ? { expanded_background: expandedBackground } : {}),
     ...(evidence ? { evidence } : {}),
     ...(cost ? { cost } : {}),
     ...(planUrl ? { plan_url: planUrl } : {}),
     ...(planTitle ? { plan_title: planTitle } : {}),
   };
-}
-
-function normalizeLines(text: string): string {
-  const lines: string[] = [];
-  let blank = false;
-  for (const rawLine of text.replace(/\r\n?/gu, '\n').split('\n')) {
-    // 对齐后端 Python str.split()：合并所有 Unicode 水平空白（含全角空格、不换行空格）
-    const cleaned: string = rawLine.replace(/[^\S\n]+/gu, ' ').trim();
-    if (!cleaned) {
-      if (lines.length && !blank) {
-        lines.push('');
-        blank = true;
-      }
-      continue;
-    }
-    lines.push(cleaned);
-    blank = false;
-  }
-  while (lines.length && !lines[lines.length - 1]) lines.pop();
-  return lines.join('\n');
-}
-
-function stripPlanUrlFromContext(context: string, planUrl: string): string {
-  if (!planUrl) return context;
-  let out: string = context;
-  let idx: number = out.indexOf(planUrl);
-  while (idx >= 0) {
-    let beforeRaw: string = out.slice(0, idx);
-    let afterRaw: string = out.slice(idx + planUrl.length).replace(URL_TRAIL_PUNCT_RE, '');
-    const afterTrimmed: string = afterRaw.replace(/^[ \t\u3000\u00a0]+/u, '');
-    if (afterTrimmed.startsWith('）') || afterTrimmed.startsWith(')')) {
-      const cleanedBefore: string = beforeRaw.replace(/[（(][ \t\u3000\u00a0]*(?:详见|见|方案|文档|链接)?[：: \t\u3000\u00a0]*$/u, '');
-      if (cleanedBefore !== beforeRaw) {
-        beforeRaw = cleanedBefore;
-        afterRaw = afterTrimmed.slice(1);
-      }
-    }
-    const before: string = beforeRaw.replace(/[：:（( \t\u3000\u00a0]+$/u, '');
-    const after: string = afterRaw.replace(/^[）) \t\u3000\u00a0]+/u, '');
-    if (before && after && !before.endsWith('\n') && !after.startsWith('\n')) {
-      out = `${before} ${after}`;
-    } else {
-      out = `${before}${after}`;
-    }
-    idx = out.indexOf(planUrl);
-  }
-  return out;
-}
-
-/** 决策包已展示背景时，保留多行段落与 Unicode 空白对齐比对：先剥离已放到底栏的 plan_url，若背景已完整覆盖 context 则不展示展开按钮 */
-export function extraContextForPack(q: QuestionItem, pack: QuestionDecisionPack | null): string {
-  if (!pack?.background || !q.context) return '';
-  const stripped: string = pack.plan_url ? stripPlanUrlFromContext(q.context, pack.plan_url) : q.context;
-  const ctx: string = normalizeLines(stripped);
-  const bg: string = normalizeLines(pack.background);
-  if (!ctx || ctx === bg || (!bg.endsWith('…') && bg.startsWith(ctx))) return '';
-  return q.context.trim();
-}
-
-/** 展开全文时先对 fullContext 剥离 plan_url 再比对：若背景正是全文前缀或子串，直接展示全文避免重复拼接；仅当显式背景与 context 完全独立时才合并两段 */
-export function expandedBackgroundForPack(pack: QuestionDecisionPack, fullContext: string): string {
-  if (!fullContext) return pack.background ?? '';
-  const bg: string = pack.background?.trim() ?? '';
-  if (!bg) return fullContext;
-  const bgHead: string = normalizeLines(bg).replace(/…$/u, '').trim();
-  const strippedFull: string = pack.plan_url ? stripPlanUrlFromContext(fullContext, pack.plan_url) : fullContext;
-  const ctxNorm: string = normalizeLines(strippedFull);
-  if (!bgHead || ctxNorm.startsWith(bgHead) || ctxNorm.includes(bgHead)) return fullContext.trim();
-  return `${bg}\n\n${fullContext.trim()}`;
 }
 
 export function hasQuestionSamples(q: QuestionItem): boolean {

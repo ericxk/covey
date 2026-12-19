@@ -1436,12 +1436,15 @@ export function questionDecisionPackOf(v: unknown, kind: QuestionKind | undefine
   if (!kind || !DECISION_PACK_KINDS.has(kind) || !isObj(v)) return undefined;
   const d: Record<string, unknown> = obj(v);
   const background: string = clipText(d.background, 240);
+  const rawExpanded: string = background ? clipText(d.expanded_background, 2000) : '';
+  const expandedBackground: string = rawExpanded && rawExpanded !== background ? rawExpanded : '';
   const evidence: string = clipText(d.evidence, 320);
   const cost: string = clipText(d.cost, 240);
   const planUrl: string | undefined = safeHttpsPlanUrl(d.plan_url);
   const planTitle: string = planUrl ? clipText(d.plan_title, 60) : '';
   const out: QuestionDecisionPack = {
     ...(background ? { background } : {}),
+    ...(expandedBackground ? { expanded_background: expandedBackground } : {}),
     ...(evidence ? { evidence } : {}),
     ...(cost ? { cost } : {}),
     ...(planUrl ? { plan_url: planUrl } : {}),

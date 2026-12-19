@@ -983,5 +983,216 @@ class Round3ReviewRegressionTest(unittest.TestCase):
         self.assertFalse(decision_pack.eligible(q_flag))
 
 
+class Round4ReviewRegressionTest(unittest.TestCase):
+    """Fourth-round review regressions (P1-a, P1-b/c, P2-3, P2-4); each test fails on f386dfea."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.state = self.root / "state"
+        self.state.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_p1_a_timeout_never_closes_shared_ssh_transport(self):
+        ctx = SimpleNamespace(state_dir=self.state, topic_id="topic-ssh", device="mac-dev", remote_workdir="/work")
+        questions = [{
+            "id": "q1",
+            "kind": "decision",
+            "question": "选哪版？",
+            "options": [
+                {"label": "A", "sample": "/work/a.png"},
+                {"label": "B", "sample": "/work/b.json"},
+            ],
+        }]
+        fake_link = mock.Mock()
+        fake_link.close = mock.Mock()
+
+        def slow_get_file(_real, max_bytes=None, patience=120.0, **_kwargs):
+            time.sleep(0.45)
+            return b"never-in-time"
+
+        def slow_look(_state, _alias, paths, _policy, **_kwargs):
+            time.sleep(0.45)
+            return [{"exists": True, "is_file": True, "denied": False, "realpath": p, "size": 100} for p in paths]
+
+        fake_link.get_file.side_effect = slow_get_file
+        stat_ok = {"exists": True, "is_file": True, "denied": False, "realpath": "/work/a.png", "size": 100}
+        card_stat_ok = {"exists": True, "is_file": True, "denied": False, "realpath": "/work/b.json", "size": 100}
+
+        with mock.patch.object(question_samples, "REMOTE_BUDGET_SECONDS", 0.15), \
+                mock.patch.object(question_samples.device_files, "link_to", return_value=fake_link), \
+                mock.patch.object(question_samples.device_files, "look", side_effect=slow_look):
+            carried = question_samples.carry_for_turn(ctx, questions)
+            img_res = question_samples.stage_remote_image(ctx, "/work/a.png", link=fake_link, stat_item=stat_ok)
+            card_res = question_samples.read_remote_card(ctx, "/work/b.json", 0, link=fake_link, stat_item=card_stat_ok)
+
+        self.assertEqual(carried[0]["options"][0]["sample"]["note"], ui_samples.DEVICE_UNAVAILABLE)
+        self.assertEqual(carried[0]["options"][1]["sample"]["note"], ui_samples.ON_DEVICE)
+        self.assertEqual(img_res["note"], ui_samples.DEVICE_UNAVAILABLE)
+        self.assertEqual(card_res["note"], ui_samples.ON_DEVICE)
+        # Shared SshTransport uses ControlMaster across all topics on the device; timeout must never call close().
+        fake_link.close.assert_not_called()
+
+    def test_p1_b_c_expanded_background_single_source_all_55_cases(self):
+        url = "https://x.feishu.cn/docx/abc"
+        para = (
+            "现状：登录页首屏 2.8 秒，主要耗在三个串行接口。"
+            "方案 A 把三个接口合并成一个聚合接口，预计降到 1.1 秒；"
+            "方案 B 只做前端并发请求，预计 1.6 秒，改动小但后端压力不变。"
+        )
+        cases = [
+            ("url_in_parens_mid", {"context": f"先看方案（{url}）后定"}, False),
+            ("url_in_parens_end_period", {"context": f"详见方案（{url}）。"}, False),
+            ("url_tail_colon", {"context": f"方案文档：{url}"}, False),
+            ("explicit_bg_diff_ctx", {"context": "上下文里有独立的一段重要信息 X", "decision_pack": {"background": "一句话背景"}}, True),
+            ("explicit_url_ctx_has_url_mid", {"context": f"看 {url} 里的结论", "decision_pack": {"plan_url": url}}, False),
+            ("long_ctx", {"context": "甲" * 300}, True),
+            ("multiline_ctx", {"context": "第一段。\n\n第二段：要点一\n- 要点二"}, False),
+            ("two_urls", {"context": "A https://a.feishu.cn/docx/1 B https://b.feishu.cn/docx/2"}, False),
+            ("multiline_crlf_indent", {"context": "现状：\r\n  - 慢 3 倍\r\n\r\n\r\n  - 内存涨 2G\r\n结论：先回滚"}, None),
+            ("paren_url_then_newline", {"context": f"方案（{url}）\n第二行说明"}, False),
+            ("explicit_bg_diff_multiline_ctx", {"context": "上下文第一行\n上下文第二行", "decision_pack": {"background": "显式背景一句"}}, True),
+            ("ctx_is_prefix_of_bg", {"context": "现状：A 接口慢。", "decision_pack": {"background": "现状：A 接口慢。原因是 B 缓存失效，影响 C 页面。"}}, False),
+            ("bg_is_prefix_of_ctx", {"context": "现状：A 接口慢。原因是 B 缓存失效。", "decision_pack": {"background": "现状：A 接口慢。"}}, True),
+            ("toplevel_bg_diff_ctx", {"context": "上下文另一段", "background": "顶层背景字段"}, True),
+            ("long_multiline_ctx", {"context": "第一行说明\n" + "乙" * 300 + "\n最后一行"}, True),
+            ("long_ctx_url_at_start", {"context": f"方案 {url} 。" + "丙" * 300}, True),
+            ("long_ctx_paren_url_mid", {"context": "丁" * 100 + f"（{url}）" + "戊" * 200}, True),
+            ("fullwidth_space", {"context": "第一点\u3000第二点\u3000第三点"}, False),
+            ("nbsp", {"context": "版本\u00a0A\u00a0更快"}, False),
+            ("tab_multi_space", {"context": "列一\t\t列二    列三"}, False),
+            ("explicit_bg_eq_ctx_minus_url", {"context": f"先看方案（{url}）后定", "decision_pack": {"background": "先看方案 后定"}}, False),
+            ("long_explicit_bg_diff_ctx", {"context": "上下文补充说明", "decision_pack": {"background": "己" * 300}}, True),
+            ("long_explicit_bg_ctx_contains", {"context": "庚" * 300 + "尾巴", "decision_pack": {"background": "庚" * 300}}, True),
+            ("ctx_has_url_explicit_url_other", {"context": f"参考 {url} 的第 3 节", "decision_pack": {"plan_url": "https://y.feishu.cn/docx/zzz"}}, False),
+            ("half_width_paren_url", {"context": f"see plan ({url}) then decide"}, False),
+            ("url_line_alone", {"context": f"第一行\n{url}\n第三行"}, False),
+            ("long_ctx_doc_link_first_line", {"context": f"方案文档：{url}\n{para}\n{para}\n{para}"}, True),
+            ("long_ctx_link_mid_sentence", {"context": f"{para}详见（{url}）。{para}{para}"}, True),
+            ("crlf_indent_multiline", {"context": "现状：\r\n  - 慢 3 倍\r\n\r\n\r\n  - 内存涨 2G\r\n结论：先观察"}, False),
+            ("long_ctx_paren_url_wrap", {"context": f"{para}（{url}）{para}{para}"}, True),
+            ("long_ctx_fullwidth_nbsp", {"context": ("第一点\u3000说明\u00a0补充。" * 30)}, True),
+            ("ctx_prefix_of_explicit_bg_long", {"context": para, "decision_pack": {"background": para + "另外补充：回滚预案已演练。"}}, False),
+            ("explicit_url_ctx_same_url_long", {"context": f"方案文档：{url}\n{para}{para}", "decision_pack": {"plan_url": url}}, False),
+            ("explicit_url_ctx_same_url_short", {"context": f"方案文档：{url}\n现状说明", "decision_pack": {"plan_url": url}}, False),
+            ("explicit_url_ctx_same_url_mid", {"context": f"先看（{url}）再定", "decision_pack": {"plan_url": url}}, False),
+            ("same_url_twice", {"context": f"方案：{url}\n复盘见同一文档 {url} 第 2 节"}, False),
+            ("same_url_twice_explicit", {"context": f"方案：{url}\n复盘见同一文档 {url} 第 2 节", "decision_pack": {"plan_url": url}}, False),
+            ("same_url_twice_long", {"context": f"方案：{url}\n{para}{para}复盘见 {url}"}, True),
+            ("url_comma_cn", {"context": f"方案见 {url}，请先看第 2 节"}, False),
+            ("url_period_cn_end", {"context": f"方案见 {url}。"}, False),
+            ("url_period_cn_mid", {"context": f"方案见 {url}。第二句"}, False),
+            ("url_dunhao", {"context": f"方案见 {url}、评审记录另附"}, False),
+            ("url_colon_cn", {"context": f"方案 {url}：重点看第 2 节"}, False),
+            ("url_semicolon_ascii", {"context": f"方案见 {url}; 第二句"}, False),
+            ("url_dot_ascii_end", {"context": f"方案见 {url}."}, False),
+            ("url_quote_cn", {"context": f"“{url}”是方案文档"}, False),
+            ("url_ellipsis", {"context": f"方案见 {url}……后续补充"}, False),
+            ("url_dash_cn", {"context": f"方案 {url}——主文档"}, False),
+            ("url_zwsp", {"context": f"方案见 {url}\u200b第二句"}, False),
+            ("url_comma_cn_long", {"context": f"方案见 {url}，{para}{para}"}, False),
+            ("url_period_cn_long", {"context": f"{para}方案见 {url}。{para}"}, False),
+            ("list_indent", {"context": "现状：\n  1. 接口慢\n    - 子项 A\n    - 子项 B\n  2. 内存涨"}, False),
+            ("list_indent_tab", {"context": "对比：\n\t- A 快\n\t\t- 但贵\n\t- B 慢"}, False),
+            ("list_indent_with_url", {"context": f"现状：\n  - 方案见 {url}\n  - 内存涨 2G"}, False),
+            ("list_indent_long", {"context": "现状：\n" + "\n".join(f"  - 第 {i} 项：" + "说明" * 10 for i in range(12))}, True),
+            # Additional edges: explicit same URL > 240 chars, explicit > 240 bg without context, explicit url + matching bg.
+            ("explicit_url_ctx_same_url_over_240", {"context": f"方案文档：{url}\n{para}{para}{para}", "decision_pack": {"plan_url": url}}, True),
+            ("long_explicit_bg_only", {"decision_pack": {"background": "辛" * 280}}, True),
+            ("explicit_url_and_bg_eq_ctx", {"context": f"先看方案（{url}）后定", "decision_pack": {"plan_url": url, "background": "先看方案 后定"}}, False),
+        ]
+        for name, extra, want_expanded in cases:
+            with self.subTest(case=name):
+                q = {"kind": "decision", "question": "选哪版？", "options": [{"label": "A"}, {"label": "B"}], **extra}
+                pack = decision_pack.extract(q, scrub=web_images.scrub)
+                if want_expanded is None:
+                    self.assertIsNone(pack)
+                    continue
+                self.assertIsNotNone(pack)
+                bg = pack.get("background", "")
+                exp = pack.get("expanded_background", "")
+                self.assertEqual(bool(exp), want_expanded, f"{name}: bg={bg!r} exp={exp!r}")
+                if exp:
+                    self.assertNotEqual(exp, bg)
+                    if not bg.endswith("…"):
+                        self.assertIn(bg, exp)
+                if name == "explicit_url_ctx_same_url_short":
+                    self.assertNotIn(url, bg)
+                    self.assertEqual(pack.get("plan_url"), url)
+                if name == "explicit_url_ctx_same_url_over_240":
+                    self.assertNotIn(url, exp)
+                    self.assertEqual(exp.count("登录页首屏"), 3)
+                if name == "long_explicit_bg_diff_ctx":
+                    self.assertEqual(exp, "己" * 300 + "\n\n上下文补充说明")
+
+    def test_p2_3_covey_device_word_boundary_preserves_devices_and_device_files(self):
+        for allowed in (
+            "这次 covey devices 页面改版选哪版？",
+            "用 covey device-files 还是 scp 同步附件？",
+            "重构 covey device_files 模块怎么拆？",
+        ):
+            with self.subTest(question=allowed):
+                q = {
+                    "id": "q1",
+                    "kind": "decision",
+                    "question": allowed,
+                    "context": "两种界面方案对比",
+                    "options": [{"label": "方案 A"}, {"label": "方案 B"}],
+                }
+                self.assertTrue(decision_pack.eligible(q))
+                self.assertIsNotNone(decision_pack.extract(q))
+
+        for blocked in (
+            "是否执行 covey device mac run？",
+            "确认允许 COVEY  DEVICE status？",
+        ):
+            with self.subTest(blocked=blocked):
+                q = {
+                    "id": "q2",
+                    "kind": "decision",
+                    "question": blocked,
+                    "options": [{"label": "允许"}, {"label": "拒绝"}],
+                }
+                self.assertFalse(decision_pack.eligible(q))
+
+    def test_p2_4_delegate_refusal_clips_extra_fields_against_quadratic_digits(self):
+        q_digits = {
+            "id": "q1",
+            "kind": "decision",
+            "question": "选哪版排布？",
+            "decision_pack": {
+                "evidence": "9" * 20000,
+                "cost": "8" * 20000,
+                "plan_title": "7" * 20000,
+            },
+            "options": [
+                {"label": "A", "sample": {"path": "/tmp/a.png", "caption": "6" * 20000}},
+                {"label": "B"},
+            ],
+        }
+        t0 = time.perf_counter()
+        refusal = ask_kinds.delegate_refusal([q_digits])
+        elapsed = time.perf_counter() - t0
+        self.assertEqual(refusal, "")
+        self.assertLess(elapsed, 0.25, f"delegate_refusal took {elapsed:.3f}s on 20k-digit extra fields")
+
+        # High-risk wording inside visible display bounds is still refused.
+        for extra in (
+            {"decision_pack": {"evidence": "实测数据正常，" + "甲" * 180 + "但需要删除线上旧库"}},
+            {"decision_pack": {"background": "背景说明，" + "乙" * 500 + "最后要删库重建"}},
+            {"options": [{"label": "A", "sample": {"path": "/tmp/a.png", "caption": "点击立即部署线上"}}, {"label": "B"}]},
+        ):
+            q_risk = {
+                "id": "q2",
+                "kind": "decision",
+                "question": "选哪版？",
+                "options": [{"label": "A"}, {"label": "B"}],
+                **extra,
+            }
+            self.assertIn("不能交由模型代定", ask_kinds.delegate_refusal([q_risk]))
+
+
 if __name__ == "__main__":
     unittest.main()
