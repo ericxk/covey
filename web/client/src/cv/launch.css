@@ -37,7 +37,7 @@
 .cv .lx-from-link:hover{color:var(--a1)}
 .cv .lx-from-link svg{flex:none;color:var(--a1)}
 .cv .lx-from-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.cv .lx-from-clear{display:inline-flex;align-items:center;gap:3px;flex:none;min-height:24px;padding:2px 8px;border:1px solid var(--line2);border-radius:6px;background:transparent;color:var(--t3);font-size:12px;cursor:pointer}
+.cv .lx-from-clear{display:inline-flex;align-items:center;gap:4px;flex:none;min-height:24px;padding:2px 8px;border:1px solid var(--line2);border-radius:6px;background:transparent;color:var(--t3);font-size:12px;cursor:pointer}
 .cv .lx-from-clear:hover{color:var(--t1);background:var(--hover)}
 .cv .lx-from-sub{margin-top:4px;font-size:12px;line-height:1.5;color:var(--t3)}
 .cv .lx-from-warn{margin-top:6px;font-size:12px;line-height:1.5;color:var(--wait)}

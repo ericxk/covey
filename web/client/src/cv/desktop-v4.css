@@ -1398,7 +1398,7 @@
   .cv:not(.m) .a-topic .hd .l1 .a-hfrom {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     flex: none;
     height: auto;
     min-height: 24px;

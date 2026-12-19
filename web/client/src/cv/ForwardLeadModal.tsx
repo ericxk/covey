@@ -222,11 +222,11 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({ source
   const originSub: string = originMissing
     ? '原话题不在最近列表中（可能已归档或删除），请先打开原话题确认状态后再带回'
     : originRetired
-      ? '原话题已停用只读，暂无法带回'
+      ? '原话题已停用只读，不能直接带回'
       : originReadOnly
-        ? '原话题当前只读，暂无法发回'
+        ? '原话题当前只读，不能发回'
         : originWaiting
-          ? '原话题正在等你回答问题，带回的结论将排队在问题处理完后继续'
+          ? '原话题正在等你确认问题，带回的结论将排队在问题处理完后继续'
           : originRunning
             ? '原话题正在运行，发送后将作为补充说明送入当前轮'
             : '发送后将作为原话题的下一条消息继续';
