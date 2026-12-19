@@ -3,7 +3,17 @@
  * 能不能做由 Covey 定（不行它回 failed），这里只挡形状不对的。纯函数，不碰库；单测在 scripts/recover.test.mjs、v34.test.mjs 等。
  */
 import { BadRequestException } from '@nestjs/common';
-import { searchTerms } from '@shared/search';
+import {
+  SEARCH_DESK_STATES,
+  SEARCH_LAYERS,
+  SEARCH_STATUSES,
+  SEARCH_TIME_RANGES,
+  searchTerms,
+  type SearchDeskState,
+  type SearchLayer,
+  type SearchStatus,
+  type SearchTimeRange,
+} from '@shared/search';
 import {
   ARTIFACT_FETCH_MODES,
   ARTIFACT_KEY_RE,
@@ -13,6 +23,7 @@ import {
   GROUP_TOPICS_MAX,
   HISTORY_SEARCH_LIMIT,
   HISTORY_SEARCH_LIMIT_MOST,
+  HISTORY_SEARCH_OFFSET_MOST,
   HISTORY_SEARCH_WORD_CHARS,
   IM_ASSIST_INTENT_MAX_CHARS,
   IM_ASSIST_MESSAGES_MAX,
@@ -461,22 +472,27 @@ const PROJECT_KEY_RE = /^[0-9a-z]{6,32}$/u;
 // eslint-disable-next-line no-control-regex
 const HISTORY_SEARCH_UNFIT_RE = /[\x00-\x08\x0e-\x1f\x7f-\x9f]|\p{Cs}/u;
 
+const HISTORY_SEARCH_KEYS = new Set<string>([
+  'query', 'project_key', 'limit', 'scope', 'layer', 'status', 'time', 'after', 'desk', 'offset',
+]);
+const HISTORY_SEARCH_MAX_AFTER = 4_102_444_800;
+
 /**
- * v105：搜更早的对话：不带 topic_key、project_key；payload 只认 query、project_key、limit。query 照页面的 ⌘K 拆词（shared/search.ts searchTerms），
- * 存进发件箱的是拆好的词用空格连起来（大小写、全角半角、多余空格不同的同一句搜索是同一单，workbench.outbox.ts 据此 30 秒内复用），
- * limit 不给就填默认值。只写 T 号、或不是话题号的词都不到 HISTORY_SEARCH_WORD_CHARS 个字的打回：前者页面按号直查，后者会把老对话全文索引整个读一遍。
+ * v105+：搜更早的对话：不带 topic_key、project_key；payload 支持 query 及可选 project_key、limit、scope、layer、status、time、after、desk、offset。
+ * query 照 ⌘K 拆词（shared/search.ts searchTerms），存进发件箱的是拆好的词用空格连起来（等价查询 30 秒内复用）；
+ * 放开单字词与仅看管家（scope='butler' / layer='butler'），只写纯 T 号仍走按号直查。
  * Covey 的 app/web/web_history_search.py request 再核一遍，说法相同
  */
 export function historySearchShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): HistorySearchPayload | { error: string } {
   if (topicKey || projectKey) return { error: 'history_search 不带 topic_key、project_key（专项写在 payload 的 project_key）' };
-  const extra = Object.keys(payload).filter((k: string) => k !== 'query' && k !== 'project_key' && k !== 'limit');
+  const extra = Object.keys(payload).filter((k: string) => !HISTORY_SEARCH_KEYS.has(k));
   if (extra.length) return { error: `history_search 不认识 ${extra[0]}` };
   if (typeof payload.query === 'string' && HISTORY_SEARCH_UNFIT_RE.test(payload.query)) return { error: '搜的词里有控制字符或不完整的字，删掉再搜' };
   const terms = typeof payload.query === 'string' ? searchTerms(payload.query) : [];
   if (!terms.length) return { error: '搜更早的对话要带要搜的词' };
   const words = terms.filter((t) => !t.code);
   if (!words.length || Math.max(...words.map((t) => Array.from(t.text).length)) < HISTORY_SEARCH_WORD_CHARS) {
-    return { error: `搜更早的对话至少要有一个 ${HISTORY_SEARCH_WORD_CHARS} 个字以上的词（只写 T 号的直接按号找）` };
+    return { error: '搜更早的对话至少要带一个不是 T 号的词（只写 T 号的直接按号找）' };
   }
   const project: unknown = payload.project_key === undefined ? '' : payload.project_key;
   if (project !== '' && !(typeof project === 'string' && PROJECT_KEY_RE.test(project))) return { error: 'history_search 的 project_key 不对' };
@@ -484,7 +500,36 @@ export function historySearchShape(payload: Record<string, unknown>, topicKey: s
   if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > HISTORY_SEARCH_LIMIT_MOST) {
     return { error: `history_search 的 limit 要是 1 到 ${HISTORY_SEARCH_LIMIT_MOST} 的整数` };
   }
-  return { query: terms.map((t) => t.text).join(' '), ...(project ? { project_key: project as string } : {}), limit };
+  const scope: unknown = payload.scope === undefined ? '' : payload.scope;
+  if (scope !== '' && scope !== 'all' && scope !== 'butler') return { error: 'history_search 的 scope 不对' };
+  const layer: unknown = payload.layer === undefined ? '' : payload.layer;
+  if (layer !== '' && !(SEARCH_LAYERS as readonly unknown[]).includes(layer)) return { error: 'history_search 的 layer 不对' };
+  const status: unknown = payload.status === undefined ? '' : payload.status;
+  if (status !== '' && !(SEARCH_STATUSES as readonly unknown[]).includes(status)) return { error: 'history_search 的 status 不对' };
+  const time: unknown = payload.time === undefined ? '' : payload.time;
+  if (time !== '' && !(SEARCH_TIME_RANGES as readonly unknown[]).includes(time)) return { error: 'history_search 的 time 不对' };
+  const after: unknown = payload.after === undefined ? 0 : payload.after;
+  if (typeof after !== 'number' || !Number.isInteger(after) || after < 0 || after > HISTORY_SEARCH_MAX_AFTER) {
+    return { error: 'history_search 的 after 不对' };
+  }
+  const desk: unknown = payload.desk === undefined ? '' : payload.desk;
+  if (desk !== '' && !(SEARCH_DESK_STATES as readonly unknown[]).includes(desk)) return { error: 'history_search 的 desk 不对' };
+  const offset: unknown = payload.offset === undefined ? 0 : payload.offset;
+  if (typeof offset !== 'number' || !Number.isInteger(offset) || offset < 0 || offset > HISTORY_SEARCH_OFFSET_MOST) {
+    return { error: `history_search 的 offset 要是 0 到 ${HISTORY_SEARCH_OFFSET_MOST} 的整数` };
+  }
+  return {
+    query: terms.map((t) => t.text).join(' '),
+    ...(project ? { project_key: project as string } : {}),
+    limit,
+    ...(scope === 'butler' ? { scope: 'butler' as const } : {}),
+    ...(layer && layer !== 'all' ? { layer: layer as SearchLayer } : {}),
+    ...(status && status !== 'all' ? { status: status as SearchStatus } : {}),
+    ...(time && time !== 'all' ? { time: time as SearchTimeRange } : {}),
+    ...(after > 0 ? { after } : {}),
+    ...(desk && desk !== 'all' ? { desk: desk as SearchDeskState } : {}),
+    ...(offset > 0 ? { offset } : {}),
+  };
 }
 
 /** v104：战报图一键发到飞书私聊：不带 topic_key、project_key，payload 只有 files，恰好一张 image/png、不超过 USAGE_REPORT_PNG_MAX_BYTES。

@@ -1,6 +1,7 @@
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
 import type { CreateShareRequest, CreateShareResponse, ShareMeta } from '@shared/shareHtml';
 import { ledgerOf } from '@shared/topicLedger';
+import type { SearchFilters } from '@shared/search';
 import { snapshotQuery, type SnapshotAsk } from '@client/src/data/snapshotQuery';
 import { buildHeader, noteServed } from '@client/src/data/webBuild';
 import type {
@@ -201,10 +202,31 @@ export function flushRoomReadKeepalive(body: RoomReadRequest): void {
   }
 }
 
-/** v68：按会话聚合的搜索（?v=2）。是打字时要的，按交互排（意图 user）；signal 在换了词时取消上一次。
+export interface SearchRequestOpts extends SearchFilters {
+  offset?: number;
+  limit?: number;
+}
+
+/** v68+：按会话聚合的统一全库搜索（?v=2），支持 scope/layer/status/time/after/desk 筛选与 offset/limit 分页；
  *  万一碰上还没升级的服务端（回的是旧的平铺数组），照旧拼成一会话一组 */
-export async function fetchSearchResult(q: string, signal?: AbortSignal): Promise<SearchResult> {
-  const res = await axiosForBackend({ url: '/api/search', method: 'GET', params: { q, v: 2 }, ...extra({ intent: 'user', signal }) });
+export async function fetchSearchResult(
+  q: string,
+  signalOrOpts?: AbortSignal | SearchRequestOpts,
+  maybeSignal?: AbortSignal,
+): Promise<SearchResult> {
+  const isSig: boolean = Boolean(signalOrOpts && 'aborted' in signalOrOpts);
+  const opts: SearchRequestOpts | undefined = isSig ? undefined : (signalOrOpts as SearchRequestOpts | undefined);
+  const signal: AbortSignal | undefined = isSig ? (signalOrOpts as AbortSignal) : maybeSignal;
+  const params: Record<string, string | number> = { q, v: 2 };
+  if (opts?.scope && opts.scope !== 'all') params.scope = opts.scope;
+  if (opts?.layer && opts.layer !== 'all') params.layer = opts.layer;
+  if (opts?.status && opts.status !== 'all') params.status = opts.status;
+  if (opts?.time && opts.time !== 'all') params.time = opts.time;
+  if (opts?.after && opts.after > 0) params.after = opts.after;
+  if (opts?.desk && opts.desk !== 'all') params.desk = opts.desk;
+  if (opts?.offset && opts.offset > 0) params.offset = opts.offset;
+  if (opts?.limit && opts.limit > 0) params.limit = opts.limit;
+  const res = await axiosForBackend({ url: '/api/search', method: 'GET', params, ...extra({ intent: 'user', signal }) });
   const data: unknown = res.data;
   if (!Array.isArray(data)) return data as SearchResult;
   const groups = new Map<string, SearchGroup>();

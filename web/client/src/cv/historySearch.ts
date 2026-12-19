@@ -21,7 +21,17 @@ import {
   type SnapshotTopic,
   type TopicKind,
 } from '@shared/api.interface';
-import { searchTerms, type SearchTerm } from '@shared/search';
+import {
+  matchesDeskState,
+  matchesSearchLayer,
+  matchesSearchStatus,
+  matchesSearchTime,
+  normalizeSearchFilters,
+  searchTerms,
+  timeRangeCutoff,
+  type SearchFilters,
+  type SearchTerm,
+} from '@shared/search';
 import { errorText } from './format';
 import { archivePath, convPath } from './convPath';
 import { canDo } from './webOps';
@@ -53,8 +63,12 @@ export interface HistorySearchValidation {
 export const historySearchSupported = (ops: readonly string[] | null | undefined): boolean =>
   canDo(ops, 'history_search');
 
-/** 前端先核一遍要搜的词：纯 T 号走按号直查，单字或控制字符温和提示、不发请求 */
-export function checkHistorySearchQuery(raw: string): HistorySearchValidation {
+/** 设置条目的 ops 包含 history_search_v2 时，本机 Covey 支持单字词、结构化筛选与 offset 翻页；旧版降级为 v105 最小字段与 2 字下限 */
+export const historySearchV2Supported = (ops: readonly string[] | null | undefined): boolean =>
+  canDo(ops, 'history_search_v2');
+
+/** 前端先核一遍要搜的词：纯 T 号走按号直查，单字（旧版不足 2 字）或控制字符温和提示、不发请求 */
+export function checkHistorySearchQuery(raw: string, v2 = true): HistorySearchValidation {
   if (HISTORY_SEARCH_UNFIT_RE.test(raw)) {
     return { ok: false, query: '', terms: [], reason: 'unfit', message: '搜的词里有控制字符或不完整的字，删掉再搜' };
   }
@@ -69,33 +83,64 @@ export function checkHistorySearchQuery(raw: string): HistorySearchValidation {
       query: '',
       terms,
       reason: 'tcode_only',
-      message: '只写 T 号时已直接按编号查找；加一个 2 个字以上的词可搜更早的对话',
+      message: '只写 T 号时已直接按编号查找；再加一个关键词可搜更早的对话',
     };
   }
+  const minChars: number = v2 ? HISTORY_SEARCH_WORD_CHARS : 2;
   const longest: number = Math.max(...words.map((t: SearchTerm) => Array.from(t.text).length));
-  if (longest < HISTORY_SEARCH_WORD_CHARS) {
+  if (longest < minChars) {
     return {
       ok: false,
       query: '',
       terms,
       reason: 'too_short',
-      message: `搜更早的对话至少要有一个 ${HISTORY_SEARCH_WORD_CHARS} 个字以上的词`,
+      message: `搜更早的对话至少要有一个 ${minChars} 个字以上的词`,
     };
   }
   return { ok: true, query: terms.map((t: SearchTerm) => t.text).join(' '), terms, reason: null, message: '' };
 }
 
-/** 构造发件请求：不带顶层 topic_key、project_key；限定专项时放到 payload.project_key */
+export interface HistorySearchRequestOpts extends SearchFilters {
+  projectKey?: string | null;
+  limit?: number;
+  offset?: number;
+  /** 为假时向旧 Bridge 降级，只发 v105 认识的 {query, project_key, limit} */
+  v2?: boolean;
+}
+
+/** 构造发件请求：不带顶层 topic_key、project_key；限定专项放 payload.project_key，v2 能力就绪时透传结构化筛选与 offset，旧版自动降级为最小字段 */
 export function buildHistorySearchRequest(
   opId: string,
   query: string,
-  opts: { projectKey?: string | null; limit?: number } = {},
+  opts: HistorySearchRequestOpts = {},
 ): OutboxRequest {
   const pk: string = typeof opts.projectKey === 'string' ? opts.projectKey.trim() : '';
+  const limitPart = typeof opts.limit === 'number' && Number.isInteger(opts.limit) && opts.limit >= 1 ? { limit: opts.limit } : {};
+  const projectPart = pk && pk !== 'all' && pk !== 'butler' && PROJECT_KEY_RE.test(pk) ? { project_key: pk } : {};
+  if (opts.v2 === false) {
+    const legacyPayload: HistorySearchPayload = {
+      query: query.trim(),
+      ...projectPart,
+      ...limitPart,
+    };
+    return {
+      op_id: opId,
+      kind: 'history_search',
+      payload: legacyPayload as unknown as Record<string, unknown>,
+    };
+  }
+  const filters = normalizeSearchFilters(opts);
   const payload: HistorySearchPayload = {
     query: query.trim(),
-    ...(pk && pk !== 'all' && pk !== 'butler' && PROJECT_KEY_RE.test(pk) ? { project_key: pk } : {}),
-    ...(typeof opts.limit === 'number' && Number.isInteger(opts.limit) && opts.limit >= 1 ? { limit: opts.limit } : {}),
+    ...projectPart,
+    ...limitPart,
+    ...(filters.scope === 'butler' ? { scope: 'butler' as const } : {}),
+    ...(filters.layer !== 'all' ? { layer: filters.layer } : {}),
+    ...(filters.status !== 'all' ? { status: filters.status } : {}),
+    ...(filters.time !== 'all' ? { time: filters.time } : {}),
+    ...(filters.after > 0 ? { after: filters.after } : {}),
+    ...(filters.desk !== 'all' ? { desk: filters.desk } : {}),
+    ...(typeof opts.offset === 'number' && Number.isInteger(opts.offset) && opts.offset > 0 ? { offset: opts.offset } : {}),
   };
   return {
     op_id: opId,
@@ -245,7 +290,15 @@ export async function runHistorySearch(
   input: {
     query: string;
     projectKey?: string | null;
+    scope?: string;
+    layer?: SearchFilters['layer'];
+    status?: SearchFilters['status'];
+    time?: SearchFilters['time'];
+    after?: number;
+    desk?: SearchFilters['desk'];
+    offset?: number;
     limit?: number;
+    v2?: boolean;
     signal: AbortSignal;
     onPhase?: (phase: 'connecting' | 'searching', opId: string) => void;
   },
@@ -263,7 +316,15 @@ export async function runHistorySearch(
   const clientOpId: string = deps.newOpId();
   const req: OutboxRequest = buildHistorySearchRequest(clientOpId, input.query, {
     projectKey: input.projectKey,
+    scope: input.scope,
+    layer: input.layer,
+    status: input.status,
+    time: input.time,
+    after: input.after,
+    desk: input.desk,
+    offset: input.offset,
     limit: input.limit,
+    v2: input.v2,
   });
   const startedAt: number = now();
 
@@ -421,7 +482,7 @@ export function historyHighlightTerms(
   return out.length ? out : [...fallback];
 }
 
-/** 按所选范围过滤 history_search 话题组：管家/私聊范围只保留 chat === '' 且非专项负责人、非现有专项的话题 */
+/** 按所选范围过滤 history_search 话题组：管家/私聊范围保留管家自身与 chat === '' 且非现有专项的话题 */
 export function historyGroupInScope(
   g: Pick<HistorySearchGroup, 'kind' | 'project_key' | 'chat'>,
   scope: string | null | undefined,
@@ -429,6 +490,7 @@ export function historyGroupInScope(
 ): boolean {
   if (!scope || scope === 'all') return true;
   if (scope === 'butler') {
+    if (g.kind === 'butler') return true;
     if (g.chat !== '' || g.kind !== 'topic') return false;
     return !g.project_key || !projectIds?.has(g.project_key);
   }
@@ -559,7 +621,13 @@ export interface MergeSearchInput {
   recent: readonly SearchGroup[];
   history: HistorySearchResult | null;
   scope?: string;
+  filters?: SearchFilters;
+  now?: number;
   projectIds?: ReadonlySet<string>;
+  /** 轻分组（mode="group"）的 key 集合：改用负向排除，避免冷启动 snapshot 未到时误清空服务端 project_topic 命中，并与历史专项保持全端口径一致 */
+  groupProjectIds?: ReadonlySet<string>;
+  /** 本机 Covey 是否支持 history_search_v2（默认 false 走保守客户端兜底：老 Bridge 返回的不在快照内、缺少 tone/desk_state 的归档老话题按筛选拒收） */
+  historyV2?: boolean;
   snapTopics?: ReadonlyMap<string, SnapshotTopic>;
   /** 搜索页顶部已有直达条的话题 key：仅在没有任何正文命中时隐藏该话题卡片 */
   directKey?: string | null;
@@ -584,11 +652,38 @@ export interface MergedSearchView {
  */
 export function mergeSearchResults(input: MergeSearchInput): MergedSearchView {
   const scope: string = input.scope || 'all';
+  const filters = normalizeSearchFilters(input.filters);
+  const cutoff: number = timeRangeCutoff(filters.time, input.now ?? Math.floor(Date.now() / 1000), filters.after);
   const projectIds: ReadonlySet<string> | undefined = input.projectIds;
+  const groupProjectIds: ReadonlySet<string> | undefined = input.groupProjectIds;
+  const historyV2: boolean = input.historyV2 === true;
   const snapTopics: ReadonlyMap<string, SnapshotTopic> | undefined = input.snapTopics;
   const snapKeys: ReadonlySet<string> | undefined = snapTopics ? new Set<string>(snapTopics.keys()) : undefined;
   const history: HistorySearchResult | null = input.history;
   const historyTerms: SearchTerm[] = historyHighlightTerms(history?.terms, input.recentTerms ?? []);
+  const passesFilters = (
+    kind: TopicKind,
+    projectKey: string | null,
+    at: number,
+    tone: string | undefined,
+    deskState: string | undefined,
+    strictUnknown = false,
+  ): boolean => {
+    if (!matchesSearchLayer(kind, projectKey, filters.layer, groupProjectIds)) return false;
+    if (filters.status !== 'all') {
+      if (tone === undefined) {
+        if (strictUnknown) return false;
+      } else if (!matchesSearchStatus(tone, filters.status)) {
+        return false;
+      }
+    }
+    if (!matchesSearchTime(at, cutoff)) return false;
+    if (filters.desk !== 'all') {
+      if (deskState === undefined && strictUnknown) return false;
+      if (!matchesDeskState(deskState, filters.desk)) return false;
+    }
+    return true;
+  };
 
   const byKey = new Map<string, {
     group: UnifiedSearchGroup;
@@ -603,6 +698,9 @@ export function mergeSearchResults(input: MergeSearchInput): MergedSearchView {
 
   for (const g of input.recent) {
     if (!recentGroupInScope(g, scope, projectIds, snapTopics)) continue;
+    const snap: SnapshotTopic | undefined = snapTopics?.get(g.topic_key);
+    const tone: string | undefined = g.tone ?? snap?.view?.tone ?? snap?.tone;
+    if (!passesFilters(g.kind, g.project_key, g.at, tone, snap?.desk_state)) continue;
     const seenSeqs = new Set<number>();
     const seenJobs = new Set<string>();
     const hits: UnifiedSearchHit[] = [];
@@ -626,7 +724,6 @@ export function mergeSearchResults(input: MergeSearchInput): MergedSearchView {
         roundNote: null,
       });
     }
-    const snap: SnapshotTopic | undefined = snapTopics?.get(g.topic_key);
     const chat: string = g.chat ?? (snap ? snap.chat?.key ?? '' : '');
     byKey.set(g.topic_key, {
       group: {
@@ -656,6 +753,9 @@ export function mergeSearchResults(input: MergeSearchInput): MergedSearchView {
 
   for (const hg of history?.groups ?? []) {
     if (!historyGroupInScope(hg, scope, projectIds)) continue;
+    const snap: SnapshotTopic | undefined = snapTopics?.get(hg.topic_key);
+    const tone: string | undefined = snap?.view?.tone ?? snap?.tone;
+    if (!passesFilters(hg.kind, hg.project_key, hg.at, tone, snap?.desk_state, !historyV2)) continue;
     const onPage: boolean = hg.on_page !== undefined ? hg.on_page : Boolean(snapKeys?.has(hg.topic_key));
     let entry = byKey.get(hg.topic_key);
     if (!entry) {

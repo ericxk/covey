@@ -328,6 +328,7 @@ class ContractTest(WebCase):
         self.assertIn("usage_report_dm", web_sync.KINDS)
         self.assertIn("usage_report_dm", page_ops(self.state))
         self.assertIn("history_search", page_ops(self.state))  # v105 搜更早的对话: every Covey does it, with or without the index.
+        self.assertIn("history_search_v2", page_ops(self.state))  # 统一检索二轮能力标记：前端据此决定发扩展筛选/offset 还是降级旧 Bridge。
         self.assertNotIn("feedback_submit", page_ops(self.state))  # v107 一键反馈 was withdrawn: no page draws it any more.
         self.assertEqual(web_sync.CATALOG_FROM, 103)
         self.assertIn("catalog", web_sync.TYPES)
@@ -409,6 +410,71 @@ class ContractTest(WebCase):
         self.assertEqual(self.contract_lines(), [f"web contract: page reports v58 (this Bridge v{web_sync.CONTRACT_VERSION})",
                                                  f"web contract: page reports v59 (this Bridge v{web_sync.CONTRACT_VERSION})"])
         self.assertEqual(self.sync.page_contract, 59)
+
+    def test_workspace_and_old_turn_delivery_paths_are_scrubbed_before_push(self):
+        from covey.app.web import web_collect
+
+        self.assertEqual(web_collect._clean_workspace_name("/srv/work/team-a/covey-repo/"), "covey-repo")
+        self.assertEqual(web_collect._clean_workspace_name("~/work/my-app"), "my-app")
+        self.assertEqual(web_collect._clean_workspace_name("C:\\Users\\alice\\demo"), "demo")
+        self.assertEqual(
+            web_collect.launch_choice({"form_defaults": {"workspace": "/srv/work/team-a/covey-repo"}})["workspace"],
+            "covey-repo",
+        )
+        tid = "c9" * 16
+        write_topic(self.state, topic_id=tid, chat_id=CHAT, topic_number=77, harness_id="claude",
+                    workspace_name="/srv/work/team-a/covey-repo")
+        cp = self.state / "checkpoints" / "k-deliv.json"
+        cp.parent.mkdir(exist_ok=True)
+        cp.write_text(json.dumps({
+            "delivery": {
+                "commit": "ab12cd34",
+                "deployed": "/srv/work/team-a/covey-repo/deploy.sh",
+                "verified": "ok at /var/log/covey-test/private.log",
+            },
+        }, ensure_ascii=False), encoding="utf-8")
+        write_job(self.state, "k-deliv", chat_id=CHAT, topic_id=tid, job_id=770, status="done",
+                  user_text="交付检查", final_text="已交付", checkpoint_path=str(cp))
+        self.sync.push_once(T0)
+        topic_item = next(item for item in self.web.items("topic") if item["key"] == tid)
+        self.assertEqual(topic_item["data"].get("workspace"), "covey-repo")
+        self.assertNotIn("/srv/work/", topic_item["data"].get("workspace", ""))
+        # Old-turn dress path: delivery fields also pass through no_paths().
+        collector = web_collect.Collector(self.env)
+        collector.now = T0
+        old_turn = {"topic_key": tid, "seq": 1, "role": "agent", "status": "done", "body": "已交付"}
+        collector.dress(
+            self.state,
+            tid,
+            old_turn,
+            {
+                "job_id": 770,
+                "status": "done",
+                "delivery": {
+                    "commit": "ab12cd34",
+                    "deployed": "/srv/work/team-a/covey-repo/deploy.sh",
+                    "verified": "ok at /var/log/covey-test/private.log",
+                },
+            },
+            recent=False,
+            before={},
+            wakes={},
+        )
+        delivery_json = json.dumps(old_turn.get("delivery") or {}, ensure_ascii=False)
+        self.assertNotIn("/srv/work/", delivery_json)
+        self.assertNotIn("/var/log/", delivery_json)
+        self.assertIn("deploy.sh", delivery_json)
+        # Bare root paths collapse to empty string; file:// URI and absolute artifact names collapse to basename.
+        for bare in ("/", "~/", r"C:\\", "C:/"):
+            self.assertEqual(web_collect._clean_workspace_name(bare), "", bare)
+        self.assertEqual(web_collect._clean_workspace_name("file:///srv/work/team-a/deliverable.md"), "deliverable.md")
+        raw_turn = [{"type": "turn", "key": f"{tid}:1", "data": {
+            "artifacts": [{"name": "/srv/work/team-a/secret-deliverable.md"}, {"name": "file:///srv/work/b.pdf"}],
+        }}]
+        with mock.patch.object(collector, "_topic_turn_items", return_value=(raw_turn, 1, 1, None)):
+            built = collector.topic_items(self.state, CHAT, tid, [{"job_id": 770, "status": "done"}], T0)
+        topic_built = next(item for item in built if item["type"] == "topic")
+        self.assertEqual(topic_built["data"].get("search_artifacts"), ["secret-deliverable.md", "b.pdf"])
 
 
 class PushTest(WebCase):
@@ -841,6 +907,42 @@ class PushTest(WebCase):
         self.sync.push_once(T0)
         data = next(item for item in self.web.items("topic") if item["key"] == TOPIC)["data"]
         self.assertEqual((data["state"], data["tone"]), ("已停止", "cancelled"))
+
+    def test_search_engineering_fields_and_old_turn_delivery_are_collected(self):
+        """Unified search engineering fields: topic desk_state, search_artifacts, search_commits and delivery on ended turns beyond EXTRA_TURNS."""
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="claude", topic_number=7,
+                    origin={"title": "统一检索工程字段"}, workspace_name="covey", desk_state="closed")
+        report = self.state / "search-delivery-report.md"
+        report.write_text("# report\n", encoding="utf-8")
+        hist = self.state / "topics" / TOPIC / "history.jsonl"
+        # First turn is older than EXTRA_TURNS (20) so dress() marks recent=False yet keeps lightweight delivery.
+        write_job(self.state, "k-old-1", topic_id=TOPIC, chat_id=CHAT, job_id=101, status="done", model="opus",
+                  message_id="m_old_1",
+                  delivery={"commit": "a1b2c3d4e5f6", "deployed": "local", "verified": "unit ok"})
+        append_history(hist, "user", "第一轮旧交付", {"message_id": "m_old_1"})
+        append_history(hist, "assistant", "第一轮已提交", {"message_id": "m_old_1", "job_id": 101})
+        for idx in range(2, 24):
+            mid = f"m_turn_{idx}"
+            jid = 100 + idx
+            extra = {"result_file_path": str(report)} if idx == 23 else {}
+            write_job(self.state, f"k-turn-{idx}", topic_id=TOPIC, chat_id=CHAT, job_id=jid, status="done", model="opus",
+                      message_id=mid, **extra)
+            append_history(hist, "user", f"第 {idx} 轮提问", {"message_id": mid})
+            append_history(hist, "assistant", f"第 {idx} 轮回复", {"message_id": mid, "job_id": jid})
+
+        self.sync.push_once(T0)
+        topic_data = next(item for item in self.web.items("topic") if item["key"] == TOPIC)["data"]
+        self.assertEqual(topic_data.get("desk_state"), "closed")
+        self.assertIn("search-delivery-report.md", topic_data.get("search_artifacts") or [])
+        self.assertIn("a1b2c3d4e5f6", topic_data.get("search_commits") or [])
+        turns_by_job = {
+            str(item["data"].get("job_id")): item["data"]
+            for item in self.web.items("turn")
+            if item["data"].get("topic_key") == TOPIC and item["data"].get("role") == "agent"
+        }
+        old_turn = turns_by_job.get("101")
+        self.assertIsNotNone(old_turn)
+        self.assertEqual(old_turn.get("delivery"), {"commit": "a1b2c3d4e5f6", "deployed": "local", "verified": "unit ok"})
 
 
 class StuckTest(WebCase):

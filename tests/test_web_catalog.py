@@ -413,6 +413,18 @@ class CatalogPushTest(CatalogCase):
         self.assertEqual([path.name for path, _ in also], [f"{PID}.json"], "its project's record: a rename shows")
         self.assertEqual((row["title"], row["project_key"]), ("迁移账单 · 负责人", PID), "专项 off: no page has it")
 
+    def test_downgraded_group_former_lead_has_no_catalog_row(self):
+        """A project downgraded into a light group (mode='group') seals its former lead; web_catalog must omit it so it never
+        leaks into topic_catalog or layer='topic' archived search results."""
+        self.topic()
+        write_job(self.state, "k-lead-down", topic_id=LEAD, chat_id=CHAT, job_id=12, status="done")
+        projects.update(self.state, PID, lambda record: record.update(
+            mode=projects.MODE_GROUP, lead_topic_id="", former_lead_topic_id=LEAD,
+        ))
+        row, also = web_catalog.row(self.state, CHAT, LEAD, web_catalog.Member(1.0))
+        self.assertIsNone(row)
+        self.assertEqual([path.name for path, _ in also], [f"{PID}.json"])
+
 
 class MembersTest(CatalogCase):
     def test_a_group_s_topic_carries_its_key_and_a_channel_s_is_left_out(self):

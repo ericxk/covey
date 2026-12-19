@@ -1,5 +1,6 @@
 /* 前后端共享的类型和 Covey ↔ 网页的数据约定。字段名照 docs/web.md「数据约定」（snake_case 保持不变）；
  * 发件箱操作、同步条目类型、设置 what、memory_edit 的动作和几项上限由 tests/test_overhaul_contract.py 和 Python 一侧对照。 */
+import type { SearchDeskState, SearchLayer, SearchStatus, SearchTimeRange } from './search';
 
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
@@ -1056,8 +1057,9 @@ export interface ImAssistResult {
 export const HISTORY_SEARCH_LIMIT = 20;
 export const HISTORY_SEARCH_LIMIT_MOST = 50;
 export const HISTORY_SEARCH_HITS_SHOWN = 3;
-/** 不是话题号的词里，最长的那个至少几个字（只写 T 号的直接按号找，见 GET /api/catalog?number=） */
-export const HISTORY_SEARCH_WORD_CHARS = 2;
+/** 不是话题号的词里，最长的那个至少几个字（放开单字词，短词归档扫描由服务端时间与行数预算保护；只写 T 号的仍走按号直查） */
+export const HISTORY_SEARCH_WORD_CHARS = 1;
+export const HISTORY_SEARCH_OFFSET_MOST = 500;
 /** 网页服务端：发出多久还没被 Covey 取走就作废（毫秒）；取走以后多久还没回执算超时；同样的搜索多久之内复用上一次的结果 */
 export const HISTORY_SEARCH_EXPIRE_MS = 15_000;
 export const HISTORY_SEARCH_RUN_MS = 45_000;
@@ -1075,11 +1077,18 @@ export const HISTORY_SEARCH_STOPS = ['offline', 'expired', 'timeout'] as const;
 export type HistorySearchStop = (typeof HISTORY_SEARCH_STOPS)[number];
 /** history_search 的 payload：不带 topic_key、project_key。query 照 ⌘K 输入框原样给（shared/search.ts 拆词，空格分开的几个词都要中，
  *  T12、#12 只认话题号；控制字符和不成对的代理码点回 400），服务端存的是拆好再用空格连起来的词；project_key 只搜这个专项的话题和它的负责人；
- *  limit 最多回几个话题 */
+ *  scope='butler' 仅看管家与私聊独立话题；layer/status/time/after/desk 为可选结构化筛选；limit/offset 控制单页与翻页 */
 export interface HistorySearchPayload {
   query: string;
   project_key?: string;
   limit?: number;
+  scope?: 'all' | 'butler';
+  layer?: SearchLayer;
+  status?: SearchStatus;
+  time?: SearchTimeRange;
+  after?: number;
+  desk?: SearchDeskState;
+  offset?: number;
 }
 /** 命中的一轮（一条任务记录：用户的话和这一轮的结果、检查点、状态行）。job_id 是任务编号，同网页库里 Agent 那一轮 data.job_id
  *  （没有像样编号的老记录是空串：照常显示，只是对不上网页库、不带 seq）；
@@ -1096,13 +1105,13 @@ export interface HistorySearchHit {
   /** 网页服务端补的：网页库里有这一轮（Agent 那一轮，同 topic_key、job_id）时它的 seq，页面据此去掉和近期结果重复的、点开直接跳过去；没有就不带 */
   seq?: number;
 }
-/** 一个话题一组（同 SearchGroup 的排法）：kind 是 lead 时是专项负责人，标题写“专项名 · 负责人”；chat 是群话题的群 key（私聊是空串）；
+/** 一个话题一组（同 SearchGroup 的排法）：kind 是 butler 时是大厅管家，lead 时是专项负责人，标题写“专项名 · 负责人”；chat 是群话题的群 key（私聊是空串）；
  *  count 是这个话题命中的轮数，hits 是其中最新的至多 HISTORY_SEARCH_HITS_SHOWN 轮，at 是最新那一轮的时间（秒） */
 export interface HistorySearchGroup {
   topic_key: string;
   number: number | null;
   title: string;
-  kind: 'topic' | 'lead';
+  kind: 'topic' | 'lead' | 'butler';
   project_key: string | null;
   chat: string;
   count: number;
@@ -1112,7 +1121,7 @@ export interface HistorySearchGroup {
   on_page?: boolean;
 }
 /** history_search 回执 data（state 是 done）：terms 是认下的词（页面拿它高亮）；groups 按最新命中的话题在前，最多 limit 个；total 是命中的轮数，
- *  more 是话题多于 limit；archive 见 HISTORY_SEARCH_ARCHIVE，不是 searched 时 archive_note 是给人看的一句原因；ms 是 Covey 搜了多久 */
+ *  more 是话题多于当前页或归档短词扫描触达预算；archive 见 HISTORY_SEARCH_ARCHIVE，不是 searched 时 archive_note 是给人看的一句原因；ms 是 Covey 搜了多久 */
 export interface HistorySearchResult {
   terms: string[];
   groups: HistorySearchGroup[];
@@ -1121,6 +1130,8 @@ export interface HistorySearchResult {
   archive: HistorySearchArchive;
   archive_note: string;
   ms: number;
+  offset?: number;
+  truncated?: boolean;
 }
 /** history_search 没搜成（state 是 failed）时网页服务端写进 data 的：为什么（HISTORY_SEARCH_STOPS），Covey 最近一次来取件或推数据的时刻（秒，
  *  不知道是 null）；message 是给人看的一句。Covey 自己回的 failed（词不对、不是使用者、旧版 Covey 不认）不带 data */
@@ -1838,6 +1849,7 @@ export const BRANCH_EXCERPT_MAX = 4000;
 export interface SnapshotTopic {
   /** v43：同 TopicBrief；workspace 保留只读，旧话题显示用 */
   repos?: TopicRepo[];
+  workspace?: string;
   /** 带上下文另开话题的来源话题（key、T 编号与标题）；普通非支线话题不带 */
   branched_from?: TopicBranchOrigin;
   key: string;
@@ -1939,6 +1951,14 @@ export interface SnapshotTopic {
   note_meta?: NoteMeta;
   /** v110：这个话题能打开的插件面板（绑定在它上面且插件开着的），新的在前，最多 PANEL_REFS_MAX 个；没有就不带 */
   panel_refs?: PanelRefSummary[];
+  /** 预留：工作台生命周期态（open 在手 / closed 已结案 / ephemeral 临时），便于统一检索引擎直接接入筛选 */
+  desk_state?: 'open' | 'closed' | 'ephemeral';
+  /** 话题最近产出产物文件名轻汇总（最多 8 个），供本地秒搜与侧栏筛选覆盖产物线索 */
+  search_artifacts?: string[];
+  /** 话题最近提交短号轻汇总（最多 8 个，不受 delivery_state 3 天窗口限制），供本地秒搜覆盖提交号线索 */
+  search_commits?: string[];
+  /** 精简快照下的轻量仓库名列表（最多 8 个，仅仓库名，不含大对象详情），供侧栏与 ⌘K 秒搜仓库 */
+  search_repos?: string[];
   /** Bridge 读盘起始时刻分配的单调版本号（防旧数据覆写新数据） */
   ver?: number;
 }
@@ -2280,8 +2300,8 @@ export interface SearchHit {
 
 /* ---- v68：按会话聚合的搜索（GET /api/search?v=2）。不带 v=2 的旧页面照旧拿 SearchHit[] ---- */
 
-/** 话题这一级哪里中了：号、标题、要点、专项名、群名 */
-export type SearchField = 'number' | 'title' | 'gist' | 'project' | 'chat';
+/** 话题这一级哪里中了：号、标题、要点、专项名、群名、仓库、提交号、交付状态、产物 */
+export type SearchField = 'number' | 'title' | 'gist' | 'project' | 'chat' | 'repo' | 'commit' | 'delivery' | 'artifact';
 /** 一个会话里命中的一轮：最新的几轮，snippet 是命中处前后一段 */
 export interface SearchTurnHit {
   seq: number;
@@ -2303,6 +2323,11 @@ export interface SearchGroup {
   hits: SearchTurnHit[];
   at: number;
   chat?: string;
+  tone?: string;
+  repos?: string[];
+  commits?: string[];
+  artifacts?: string[];
+  delivery_label?: string;
 }
 /** 专项名或目标命中 */
 export interface SearchProjectHit {
@@ -2332,8 +2357,15 @@ export interface SearchResult {
   groups: SearchGroup[];
   projects: SearchProjectHit[];
   archived: SearchArchiveHit[];
-  /** 会话多于 SEARCH_GROUPS_MOST 个、只给了最新的那些 */
+  /** 会话多于当前页上限、可继续翻页 */
   more: boolean;
+  /** 符合条件的总会话数（分页用） */
+  total_groups?: number;
+  offset?: number;
+  limit?: number;
+  next_offset?: number | null;
+  /** 单字高频查询触及轮次扫描上限（如 8,000 条）时为 true，前端给出缩小范围的温和提示 */
+  truncated?: boolean;
 }
 export const SEARCH_GROUPS_MOST = 40;
 export const SEARCH_TURNS_SHOWN = 3;

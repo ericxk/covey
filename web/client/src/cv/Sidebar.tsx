@@ -8,6 +8,7 @@ import { Menu, MenuContent, MenuGroup, MenuItem, MenuLabel, MenuRadioGroup, Menu
 import { GlideMenu } from '@/components/ui/motion';
 import { RouteCloseGuard } from '@/components/ui/portal';
 import type { BrowserControl, SnapshotProject, SnapshotResponse, SnapshotTopic, TopicCatalogRow } from '@shared/api.interface';
+import { compactSearchText, searchTerms, termMatchQuality, type SearchTerm } from '@shared/search';
 import { cachedOverlaySnapshot, hoverPrefetch, hoverProject, newOpId, projectMapOf, SNAPSHOT_KEY, topicMapOf, useCatalogStore, useQuota, useRawSnapshot, useSettings, useSnapshotLive, useSnapshotOps, useTidy } from '@client/src/hooks/use-workbench';
 import { matchCatalogTopics } from '@client/src/data/catalogData';
 import { useTopicIndexStore } from '@client/src/lib/topicIndex';
@@ -46,7 +47,7 @@ import {
   type WorkbenchAppItem,
 } from './workbenchApps';
 import { WorkbenchIcon } from './WorkbenchIcon';
-import type { QuickScope } from './quickSwitch';
+import { buildSearchPageUrl, olderInScope, topicInScope, type QuickScope } from './quickSwitch';
 import { ThemeToggle } from './ThemeToggle';
 import brandMark from './brand/covey.svg';
 import { haltWords, isHalted } from './projectData';
@@ -59,11 +60,12 @@ import { SIDE_PANE } from './panes';
 import { selectQuotaCapsule } from './quotaSelectors';
 import {
   isLeadTopic,
+  openQuestionKeys,
   selectProjectStatus,
   selectRoleActivity,
   selectTopicView,
 } from './topicSelectors';
-import { getSearchIndex } from './searchIndex';
+import { getSearchIndex, matchSidebarProject, matchSidebarTopicTier } from './searchIndex';
 import { canDo } from './webOps';
 import { PinButton, usePinTopic } from './PinBits';
 import { SideMenu, onButlerMenu, onProjectMenu, onRowMenu, stopRename, stopRenameIf, useRenaming, useSideMenuOpen } from './SideMenu';
@@ -2153,16 +2155,28 @@ const SideSearch = React.memo(function SideSearch({ mini, value, onChange, scope
   useEffect(() => {
     if (!composing.current) setRaw(value);
   }, [value]);
-  // 输入的是 T 号、近期快照或全部话题索引里有这个话题：回车直接打开它（O(1) 直达，不常驻订阅全量快照）
+  // 输入的是 T 号、近期快照或全部话题索引里有这个话题：回车直接打开它（O(1) 直达，不常驻订阅全量快照，并遵守当前作用域与共享索引缓存）
   const directKey = (q: string): string | undefined => {
     const n: number | null = topicNumberOf(q);
     if (n === null) return undefined;
     const data: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
-    if (data) {
-      const hit: SnapshotTopic | undefined = getSearchIndex(data.topics, data.projects).byNumber.get(n)?.topic;
-      if (hit) return hit.key;
+    const idx = data ? getSearchIndex(data.topics, data.projects, openQuestionKeys(data)) : null;
+    if (idx) {
+      const hit: SnapshotTopic | undefined = idx.byNumber.get(n)?.topic;
+      if (hit) {
+        if (scopeMeta && !topicInScope(hit, scopeMeta.scope, idx.projectIds)) return undefined;
+        return hit.key;
+      }
     }
-    return useTopicIndexStore.getState().byNumber.get(n);
+    const oldKey: string | undefined = useTopicIndexStore.getState().byNumber.get(n);
+    if (!oldKey) return undefined;
+    if (scopeMeta) {
+      const row: TopicCatalogRow | undefined = useCatalogStore.getState().rows.find((r: TopicCatalogRow) => r.key === oldKey);
+      if (!row || !olderInScope({ chat: row.chat, project_key: row.project_key }, scopeMeta.scope, idx?.projectIds ?? new Set())) {
+        return undefined;
+      }
+    }
+    return oldKey;
   };
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   // ⌘K 是全站的快速切换（QuickSwitch.tsx）；这个框只在侧栏里即时筛
@@ -2234,7 +2248,9 @@ const SideSearch = React.memo(function SideSearch({ mini, value, onChange, scope
             e.preventDefault();
             clear();
             nav(`/topics/${encodeURIComponent(hitKey)}`);
-          } else if (q) nav(`/search?q=${encodeURIComponent(q)}`, { replace: loc.pathname === '/search' });
+          } else if (q) {
+            nav(buildSearchPageUrl(q, scopeMeta ? { scope: scopeMeta.scope } : undefined), { replace: loc.pathname === '/search' });
+          }
         }}
         placeholder={scopeMeta ? '筛组内话题…' : '筛专项或话题'}
         aria-label="搜索"
@@ -3053,31 +3069,47 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     })),
   });
 
-  const kw: string = treeQuery.trim().toLowerCase();
-  const filtering: boolean = kw.length > 0;
+  const kw: string = treeQuery.trim();
+  const sideTerms: SearchTerm[] = searchTerms(treeQuery);
+  const sideTermCompacts: string[] = sideTerms.map((t: SearchTerm) => compactSearchText(t.text));
+  const filtering: boolean = sideTerms.length > 0;
+  const sideSearchIndex = filtering ? getSearchIndex(data.topics, data.projects, qKeys) : null;
   const matchStatus = (t: SnapshotTopic): boolean => (!activeOnly || hot(t));
-  const matchQuery = (t: SnapshotTopic, extra = ''): boolean => {
-    if (!kw) return true;
-    const code: string = t.number ? `t${t.number}` : '';
-    const hay: string = `${code} ${t.number ?? ''} ${t.title} ${t.chat?.name ?? ''} ${extra}`.toLowerCase();
-    return hay.includes(kw);
+  const topicMatchTier = (t: SnapshotTopic): number => (
+    sideSearchIndex ? matchSidebarTopicTier(sideSearchIndex, t, sideTerms, sideTermCompacts) : 0
+  );
+  // 单遍过滤并按命中分档稳定排序：每个话题只算一次 tier，避免 filter + sort 重复打分
+  const filterAndSortKids = (list: readonly SnapshotTopic[], checkStatus: boolean): SnapshotTopic[] => {
+    const ranked: Array<{ t: SnapshotTopic; tier: number; idx: number }> = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const t: SnapshotTopic = list[i];
+      if (checkStatus && !matchStatus(t)) continue;
+      const tier: number = topicMatchTier(t);
+      if (tier >= 0) ranked.push({ t, tier, idx: i });
+    }
+    if (ranked.length > 1) ranked.sort((a, b) => a.tier - b.tier || a.idx - b.idx);
+    return ranked.map((x) => x.t);
   };
-  const matchTopic = (t: SnapshotTopic, extra = ''): boolean => matchStatus(t) && matchQuery(t, extra);
 
   const allowButler: boolean = Boolean(data.butler_key) && (effectiveScope === 'all' || effectiveScope === 'butler');
   const allowProject = (key: string): boolean => effectiveScope === 'all' || effectiveScope === key;
   const allowChats: boolean = effectiveScope === 'all';
 
   const projMatch = (p: SnapshotProject): boolean => (
-    kw ? `${p.title} ${p.goal ?? ''}`.toLowerCase().includes(kw) : false
+    filtering ? matchSidebarProject(p, sideTerms) : false
   );
-  // 文字搜索过滤后的专项树、群聊与独立话题：搜到历史专项名/目标或其下话题时穿透「只看活跃」，确保历史专项随时可搜
+  const chatNameMatch = (name: string): boolean => {
+    if (!filtering || sideTerms.some((x: SearchTerm) => x.code)) return false;
+    const low: string = name.toLowerCase();
+    return sideTerms.every((x: SearchTerm) => termMatchQuality(x.text, low) >= 0);
+  };
+  // 文字搜索过滤后的专项树、群聊与独立话题：共用 searchIndex 拆词、topic_gist/工程字段与容错匹配；搜到历史专项时穿透「只看活跃」
   const filteredLive = filtering
     ? live
         .filter((x: SideProject) => allowProject(x.p.key))
         .map((x: SideProject) => ({
           x,
-          kids: x.topics.filter((t: SnapshotTopic) => matchTopic(t, x.p.title)),
+          kids: filterAndSortKids(x.topics, true),
           projHit: projMatch(x.p),
         }))
         .filter((it) => it.kids.length > 0 || it.projHit)
@@ -3087,20 +3119,23 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         .filter((x: SideProject) => allowProject(x.p.key))
         .map((x: SideProject) => ({
           x,
-          kids: x.topics.filter((t: SnapshotTopic) => matchQuery(t, x.p.title)),
+          kids: filterAndSortKids(x.topics, false),
           projHit: projMatch(x.p),
         }))
         .filter((it) => it.kids.length > 0 || it.projHit)
     : null;
   const filteredChats = filtering && allowChats
     ? chats
-        .map((g: SideGroup) => ({ g, kids: g.topics.filter((t: SnapshotTopic) => matchTopic(t, g.name)), grpHit: kw ? g.name.toLowerCase().includes(kw) : false }))
+        .map((g: SideGroup) => ({ g, kids: filterAndSortKids(g.topics, true), grpHit: chatNameMatch(g.name) }))
         .filter((it) => it.kids.length > 0 || (!activeOnly && it.grpHit))
     : null;
   const filteredLoose: SnapshotTopic[] = filtering && (effectiveScope === 'all' || effectiveScope === 'butler')
-    ? sortSideTopics([...numbered, ...unnumbered].filter((t: SnapshotTopic) => matchTopic(t)), topicSort, { stoppedKeys: alertStoppedKeys, retiredStoppedKeys, qKeys })
+    ? filterAndSortKids(
+        sortSideTopics([...numbered, ...unnumbered], topicSort, { stoppedKeys: alertStoppedKeys, retiredStoppedKeys, qKeys }),
+        true,
+      )
     : [];
-  const filteredOlder: TopicCatalogRow[] = filtering && catalogRows.length > 0
+  const filteredOlder: TopicCatalogRow[] = filtering && !activeOnly && catalogRows.length > 0
     ? matchCatalogTopics(catalogRows, new Set<string>(topics.map((t: SnapshotTopic) => t.key)), treeQuery, {
         projectKey: effectiveScope === 'all' ? null : effectiveScope === 'butler' ? '__loose__' : effectiveScope,
         excludeGroups: effectiveScope === 'butler',
@@ -3413,9 +3448,14 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                 </div>
               ) : null}
               {kw ? (
-                <Link to={`/search?q=${encodeURIComponent(treeQuery.trim())}`} className="s1-fullsearch">
+                <Link
+                  to={effectiveScope !== 'all'
+                    ? `/search?q=${encodeURIComponent(kw)}&scope=${encodeURIComponent(effectiveScope)}`
+                    : `/search?q=${encodeURIComponent(kw)}`}
+                  className="s1-fullsearch"
+                >
                   <Search aria-hidden="true" />
-                  <span>全站搜索对话与记忆 “{treeQuery.trim()}”</span>
+                  <span>全站搜索对话与记忆 “{kw}”</span>
                 </Link>
               ) : null}
             </>

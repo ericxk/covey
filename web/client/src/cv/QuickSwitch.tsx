@@ -5,8 +5,18 @@ import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useSt
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { AlertCircle, ArrowRight, Clock, Columns2, FileText, FolderKanban, History, Info, LayoutGrid, Loader2, RefreshCw, Search, StickyNote, X } from 'lucide-react';
-import type { SearchResult, SnapshotProject, TopicCatalogRow } from '@shared/api.interface';
-import { searchTerms } from '@shared/search';
+import type { SearchGroup, SearchResult, SnapshotProject, TopicCatalogRow } from '@shared/api.interface';
+import {
+  hasActiveSearchFilters,
+  localTodayStartSec,
+  searchTerms,
+  type SearchDeskState,
+  type SearchFilters,
+  type SearchLayer,
+  type SearchStatus,
+  type SearchTimeRange,
+} from '@shared/search';
+import { fetchSearchResult } from '@client/src/api/workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, useCatalogNumber, useCatalogStore, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { useHistorySearch, type UseHistorySearchReturn } from '@client/src/hooks/use-history-search';
@@ -19,7 +29,9 @@ import { codeHref, hrefIn, KIND_WORD, kindOf } from './memoryCenter';
 import { pluginsSupported } from './plugins';
 import { collectWorkbenchApps, orderWorkbenchApps, useWorkbenchAppsPrefs, type WorkbenchAppItem } from './workbenchApps';
 import { WorkbenchIcon } from './WorkbenchIcon';
+import { HScroll } from './m/HScroll';
 import {
+  buildSearchPageUrl,
   flatItems,
   keepActiveAfterExpand,
   parseAtScope,
@@ -33,7 +45,7 @@ import {
   type VisibleQuickSection,
 } from './quickSwitch';
 import { getSearchIndex, searchMemoryIndexed, type IndexedProject, type SnapshotSearchIndex } from './searchIndex';
-import { archiveNoticeOf, historySearchSupported } from './historySearch';
+import { archiveNoticeOf, checkHistorySearchQuery, historySearchSupported, historySearchV2Supported, isAbortError } from './historySearch';
 import { openQuestionKeys } from './topicSelectors';
 import { Marked } from './Marked';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -66,8 +78,10 @@ const useOpened = (): boolean =>
     () => opened,
   );
 
-/** 停笔多久再问服务端 */
+/** 停笔多久再问服务端；近期命中不足时再多停片刻自动衔接本机更早对话 */
 const DEBOUNCE_MS = 220;
+const AUTO_HISTORY_IDLE_MS = 480;
+const QS_AUTO_HISTORY_THRESHOLD = 3;
 
 const ICONS: Record<QuickItem['kind'], React.ReactNode> = {
   topic: null,
@@ -89,9 +103,21 @@ export interface ScopeChipOption {
 export interface QuickSwitchSearchState {
   scope: QuickScope;
   setScope: React.Dispatch<React.SetStateAction<QuickScope>>;
+  layer: SearchLayer;
+  setLayer: React.Dispatch<React.SetStateAction<SearchLayer>>;
+  status: SearchStatus;
+  setStatus: React.Dispatch<React.SetStateAction<SearchStatus>>;
+  time: SearchTimeRange;
+  setTime: React.Dispatch<React.SetStateAction<SearchTimeRange>>;
+  desk: SearchDeskState;
+  setDesk: React.Dispatch<React.SetStateAction<SearchDeskState>>;
+  filters: SearchFilters;
+  hasFilters: boolean;
+  resetFilters: () => void;
   q: string;
   setQ: React.Dispatch<React.SetStateAction<string>>;
   effectiveQ: string;
+  effectiveScope: QuickScope;
   parsed: ReturnType<typeof parseAtScope>;
   scopeOptions: ScopeChipOption[];
   activeScopeOpt: ScopeChipOption | undefined;
@@ -100,6 +126,10 @@ export interface QuickSwitchSearchState {
   terms: ReturnType<typeof searchTerms>;
   waiting: boolean;
   server: SearchResult | null;
+  serverHasMore: boolean;
+  loadingMoreServer: boolean;
+  serverLoadError: string | null;
+  loadMoreServer: (manual?: boolean) => void;
   hasButler: boolean;
   projects: readonly SnapshotProject[];
   canHistory: boolean;
@@ -109,15 +139,27 @@ export interface QuickSwitchSearchState {
   reset: () => void;
 }
 
-/** ⌘K 实时过滤内核（本地索引 + @负责人作用域 + 220ms 服务端补搜） */
+/** ⌘K 实时过滤内核（统一本地索引 + @负责人作用域 + 结构化筛选 + 220ms 服务端补搜与分页 + 命中不足自动衔接历史） */
 export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = true): QuickSwitchSearchState {
   const [scope, setScope] = useState<QuickScope>(startScope);
+  const [layer, setLayer] = useState<SearchLayer>('all');
+  const [status, setStatus] = useState<SearchStatus>('all');
+  const [time, setTime] = useState<SearchTimeRange>('all');
+  const [desk, setDesk] = useState<SearchDeskState>('all');
   const [q, setQ] = useState<string>('');
   const [asked, setAsked] = useState<string>('');
+  const [extraServerGroups, setExtraServerGroups] = useState<SearchGroup[]>([]);
+  const [serverNextOffset, setServerNextOffset] = useState<number | null>(null);
+  const [loadingMoreServer, setLoadingMoreServer] = useState<boolean>(false);
+  const [serverLoadError, setServerLoadError] = useState<string | null>(null);
+  const autoTriedRef = useRef<string>('');
+  const loadMoreCtrlRef = useRef<AbortController | null>(null);
+  const failedOffsetRef = useRef<number | null>(null);
   const { data: snap } = useSnapshot();
   const catalog: readonly TopicCatalogRow[] = useCatalogStore((s) => s.rows);
   const ops = useSettings().data?.data?.ops;
   const canHistory: boolean = historySearchSupported(ops);
+  const canHistoryV2: boolean = historySearchV2Supported(ops);
   const pluginsIdx = usePluginsIndex(enabled && pluginsSupported(ops), false);
   const appsPrefs = useWorkbenchAppsPrefs();
   const apps: readonly WorkbenchAppItem[] = useMemo(
@@ -143,7 +185,15 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   );
   const effectiveQ: string = (scope === 'all' ? parsed.rest : q).trim();
   const effectiveScope: QuickScope = scope !== 'all' ? scope : (parsed.scope ?? 'all');
-  const historySearch: UseHistorySearchReturn = useHistorySearch(effectiveQ, effectiveScope, enabled && canHistory);
+  const afterSec: number = useMemo(() => (time === 'today' ? localTodayStartSec() : 0), [time]);
+  const filters: SearchFilters = useMemo(
+    () => ({ scope: effectiveScope, layer, status, time, ...(afterSec > 0 ? { after: afterSec } : {}), desk }),
+    [effectiveScope, layer, status, time, afterSec, desk],
+  );
+  const hasFilters: boolean = hasActiveSearchFilters(filters);
+  const historySearch: UseHistorySearchReturn = useHistorySearch(effectiveQ, effectiveScope, enabled && canHistory, filters, canHistoryV2);
+  const triggerHistory = historySearch.trigger;
+  const historyPhase = historySearch.state.phase;
   const deferredParsed = useMemo(
     () => (deferredScope === 'all' ? parseAtScope(deferredQ, projects, hasButler, searchIndex.projects) : { scope: null, rest: deferredQ, prefix: null }),
     [deferredScope, deferredQ, projects, hasButler, searchIndex.projects],
@@ -183,9 +233,74 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
     const id: number = window.setTimeout(() => setAsked(effectiveQ), DEBOUNCE_MS);
     return () => window.clearTimeout(id);
   }, [effectiveQ, enabled]);
-  const { data: found, isFetching } = useSearchResult(enabled ? asked : '');
-  const server: SearchResult | null = enabled && asked && asked === effectiveQ ? found ?? null : null;
-  // 只输了一个号（12、T12）而近期快照和已拉的更早话题里都没有它：直接按号问索引，号对上的置顶，不等预热翻到、也不等正文搜索
+
+  const serverQueryOpts = useMemo(
+    () => ({
+      scope: effectiveScope,
+      layer,
+      status,
+      time,
+      ...(afterSec > 0 ? { after: afterSec } : {}),
+      desk,
+    }),
+    [effectiveScope, layer, status, time, afterSec, desk],
+  );
+  const { data: found, isFetching, isError, isPlaceholderData } = useSearchResult(enabled ? asked : '', serverQueryOpts);
+  const server: SearchResult | null = enabled && asked && asked === effectiveQ && !isPlaceholderData && !isError ? (found ?? null) : null;
+
+  useEffect(() => () => {
+    loadMoreCtrlRef.current?.abort();
+    loadMoreCtrlRef.current = null;
+  }, []);
+
+  // 换词或切筛选时清空服务端已翻页追加的数据与报错记录；清空输入时允许同词再次自动衔接历史
+  const filterKey = `${effectiveQ}|${effectiveScope}|${layer}|${status}|${time}|${desk}`;
+  useEffect(() => {
+    loadMoreCtrlRef.current?.abort();
+    loadMoreCtrlRef.current = null;
+    failedOffsetRef.current = null;
+    setExtraServerGroups([]);
+    setServerNextOffset(null);
+    setLoadingMoreServer(false);
+    setServerLoadError(null);
+    if (!effectiveQ) autoTriedRef.current = '';
+  }, [filterKey, effectiveQ]);
+
+  const effectiveNextOffset: number | null = serverNextOffset !== null
+    ? serverNextOffset
+    : (server?.more ? (server.next_offset ?? server.groups.length) : null);
+  const serverHasMore: boolean = Boolean(server && effectiveNextOffset !== null && effectiveNextOffset > 0);
+
+  const loadMoreServer = useCallback((manual = false): void => {
+    if (!enabled || !effectiveQ || !serverHasMore || loadingMoreServer || effectiveNextOffset === null) return;
+    if (!manual && failedOffsetRef.current === effectiveNextOffset) return;
+    loadMoreCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    loadMoreCtrlRef.current = ctrl;
+    failedOffsetRef.current = null;
+    setLoadingMoreServer(true);
+    setServerLoadError(null);
+    void fetchSearchResult(effectiveQ, { ...serverQueryOpts, offset: effectiveNextOffset }, ctrl.signal)
+      .then((res: SearchResult) => {
+        if (ctrl.signal.aborted) return;
+        setExtraServerGroups((prev: SearchGroup[]) => {
+          const seen = new Set<string>([...(server?.groups ?? []).map((g) => g.topic_key), ...prev.map((g) => g.topic_key)]);
+          const added = res.groups.filter((g: SearchGroup) => !seen.has(g.topic_key));
+          return added.length ? [...prev, ...added] : prev;
+        });
+        setServerNextOffset(res.more ? (res.next_offset ?? effectiveNextOffset + res.groups.length) : 0);
+      })
+      .catch((err: unknown) => {
+        if (ctrl.signal.aborted || isAbortError(err)) return;
+        failedOffsetRef.current = effectiveNextOffset;
+        setServerLoadError('加载更多对话结果没成功，请点击重试');
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingMoreServer(false);
+      });
+  }, [enabled, effectiveQ, serverHasMore, loadingMoreServer, effectiveNextOffset, serverQueryOpts, server?.groups]);
+
+  // 只输了一个号（12、T12）而近期快照和已拉的更早话题里都没有它：直接按号问索引，号对上的置顶
   const lookupNumber: number | null = useMemo(() => {
     const only = searchTerms(asked);
     const n: number | null = only.length === 1 ? only[0].number : null;
@@ -195,7 +310,7 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   }, [asked, topics, catalog]);
   const numberRows: readonly TopicCatalogRow[] = useCatalogNumber(
     enabled ? lookupNumber : null,
-    scope === 'all' || scope === 'butler' ? null : scope,
+    effectiveScope === 'all' || effectiveScope === 'butler' ? null : effectiveScope,
   ).rows;
   const catalogRows: readonly TopicCatalogRow[] = useMemo(
     () => (numberRows.length ? [...numberRows, ...catalog] : catalog),
@@ -203,16 +318,18 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   );
   const sections: QuickSection[] = useMemo(() => {
     if (!enabled) return [];
-    const mem = memIdx?.on && deferredEffectiveQ && deferredScope === 'all'
+    const mem = memIdx?.on && deferredEffectiveQ && deferredScope === 'all' && !hasFilters
       ? searchMemoryIndexed(memIdx.titles, deferredEffectiveQ, 4, searchIndex.projectIds)
       : [];
     return quickSections({
       q: deferredScope === 'all' ? deferredQ : deferredEffectiveQ,
       scope: deferredScope,
+      filters,
       topics,
       projects,
       hasButler,
       server,
+      extraServerGroups,
       now,
       index: searchIndex,
       qKeys,
@@ -220,18 +337,50 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
       catalog: catalogRows,
       history: historySearch.state.result,
       canHistorySearch: canHistory,
+      historyV2: canHistoryV2,
       historyBusy: historySearch.busy,
       historyPhaseText: historySearch.phaseText,
       memory: mem.map((m) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
     });
-  }, [enabled, deferredQ, deferredEffectiveQ, deferredScope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps, catalogRows, historySearch.state.result, historySearch.busy, historySearch.phaseText, canHistory]);
+  }, [enabled, deferredQ, deferredEffectiveQ, deferredScope, filters, hasFilters, topics, projects, hasButler, memIdx, server, extraServerGroups, now, searchIndex, qKeys, apps, catalogRows, historySearch.state.result, historySearch.busy, historySearch.phaseText, canHistory, canHistoryV2]);
   const items: QuickItem[] = useMemo(() => flatItems(sections), [sections]);
   const terms = useMemo(() => searchTerms(deferredEffectiveQ), [deferredEffectiveQ]);
+
+  // 近 30 天命中不足时自动无缝衔接本机历史检索（占位期不触发；只依赖稳定 trigger 与原始值，避免悬停/按键重置 480ms 计时器）
+  const recentHitCount: number = useMemo(() => {
+    let n = 0;
+    for (const s of sections) {
+      if (s.key === 'topics' || s.key === 'turns') n += s.items.length;
+    }
+    return n;
+  }, [sections]);
+  useEffect(() => {
+    if (!enabled || !canHistory || !effectiveQ || !server || isFetching || isPlaceholderData) return undefined;
+    if (!canHistoryV2 && layer === 'butler') return undefined;
+    if (historyPhase !== 'idle') return undefined;
+    if (autoTriedRef.current === filterKey) return undefined;
+    const check = checkHistorySearchQuery(effectiveQ, canHistoryV2);
+    if (!check.ok) return undefined;
+    const needAuto: boolean = time === 'all' ? recentHitCount < QS_AUTO_HISTORY_THRESHOLD : recentHitCount === 0;
+    if (!needAuto) return undefined;
+    const id: number = window.setTimeout(() => {
+      autoTriedRef.current = filterKey;
+      triggerHistory({ query: effectiveQ, scope: effectiveScope, filters, silentTCode: true, silentTooShort: true, auto: true });
+    }, AUTO_HISTORY_IDLE_MS);
+    return () => window.clearTimeout(id);
+  }, [enabled, canHistory, canHistoryV2, layer, effectiveQ, server, isFetching, isPlaceholderData, historyPhase, triggerHistory, filterKey, time, recentHitCount, effectiveScope, filters]);
 
   const pickScope = (next: QuickScope, focusEl?: HTMLInputElement | null): void => {
     setScope(next);
     if (q.trimStart().startsWith('@')) setQ('');
     focusEl?.focus();
+  };
+
+  const resetFilters = (): void => {
+    setLayer('all');
+    setStatus('all');
+    setTime('all');
+    setDesk('all');
   };
 
   const handleInputChange = (val: string, isComposing = false): void => {
@@ -248,18 +397,37 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
 
   const reset = (): void => {
     historySearch.cancel();
+    loadMoreCtrlRef.current?.abort();
+    failedOffsetRef.current = null;
+    autoTriedRef.current = '';
     setScope('all');
+    resetFilters();
     setQ('');
     setAsked('');
+    setExtraServerGroups([]);
+    setServerNextOffset(null);
+    setServerLoadError(null);
   };
 
-  const waiting: boolean = enabled && !!effectiveQ && (asked !== effectiveQ || (isFetching && !server));
+  const waiting: boolean = enabled && !!effectiveQ && (asked !== effectiveQ || isPlaceholderData || (isFetching && !server));
   return {
     scope,
     setScope,
+    layer,
+    setLayer,
+    status,
+    setStatus,
+    time,
+    setTime,
+    desk,
+    setDesk,
+    filters,
+    hasFilters,
+    resetFilters,
     q,
     setQ,
     effectiveQ,
+    effectiveScope,
     parsed,
     scopeOptions,
     activeScopeOpt,
@@ -268,6 +436,10 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
     terms,
     waiting,
     server,
+    serverHasMore,
+    loadingMoreServer,
+    serverLoadError,
+    loadMoreServer,
     hasButler,
     projects,
     canHistory,
@@ -372,7 +544,11 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   const { viewportWidth } = useSplitViewport();
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   const qs = useQuickSwitchSearch(startScope, true);
-  const { scope, setScope, q, effectiveQ, parsed, scopeOptions, activeScopeOpt, sections, terms, waiting, server, hasButler, projects, canHistory, historySearch } = qs;
+  const {
+    scope, setScope, layer, setLayer, status, setStatus, time, setTime, filters, hasFilters, resetFilters,
+    q, effectiveQ, effectiveScope, parsed, scopeOptions, activeScopeOpt, sections, terms, waiting, server,
+    serverHasMore, loadingMoreServer, serverLoadError, loadMoreServer, hasButler, projects, canHistory, historySearch,
+  } = qs;
   const [active, setActive] = useState<number>(0);
   const [renderLimit, setRenderLimit] = useState<number>(QUICK_SCOPED_RENDER_BATCH);
   const composing = useRef<boolean>(false);
@@ -395,7 +571,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     setActive(0);
     setRenderLimit(QUICK_SCOPED_RENDER_BATCH);
     if (list.current) list.current.scrollTop = 0;
-  }, [q, scope]);
+  }, [q, scope, layer, status, time]);
   useEffect(() => {
     if (!navMoved.current) return;
     list.current?.querySelector<HTMLElement>(`[data-i="${pick}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -525,7 +701,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     }
     if ((e.metaKey || e.ctrlKey) && effectiveQ) {
       onClose(false);
-      nav(`/search?q=${encodeURIComponent(effectiveQ)}`);
+      nav(buildSearchPageUrl(effectiveQ, { ...filters, scope: effectiveScope }));
       return;
     }
     if (desktop && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
@@ -601,6 +777,72 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
           </div>
         </div>
       ) : null}
+      <div className="qs-filters-bar">
+        <HScroll className="qs-filters-hs" label="按层级、状态与时间筛选">
+          <div className="qs-filters" role="group" aria-label="按层级、状态与时间筛选" data-testid="qs-filters">
+        <select
+          className={`qs-filter-sel${layer !== 'all' ? ' on' : ''}`}
+          aria-label="按层级筛选"
+          data-testid="qs-filter-layer"
+          value={layer}
+          onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+            setLayer(e.target.value as SearchLayer);
+            input.current?.focus();
+          }}
+        >
+          <option value="all">全部层级</option>
+          <option value="project">专项</option>
+          <option value="topic">普通话题</option>
+          <option value="project_topic">专项的话题</option>
+          {hasButler ? <option value="butler">管家</option> : null}
+        </select>
+        <select
+          className={`qs-filter-sel${status !== 'all' ? ' on' : ''}`}
+          aria-label="按状态筛选"
+          data-testid="qs-filter-status"
+          value={status}
+          onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+            setStatus(e.target.value as SearchStatus);
+            input.current?.focus();
+          }}
+        >
+          <option value="all">全部状态</option>
+          <option value="waiting">待处理</option>
+          <option value="running">在做</option>
+          <option value="result">已产出</option>
+          <option value="stopped">报错停住</option>
+        </select>
+        <select
+          className={`qs-filter-sel${time !== 'all' ? ' on' : ''}`}
+          aria-label="按时间筛选"
+          data-testid="qs-filter-time"
+          value={time}
+          onChange={(e: React.ChangeEvent<HTMLSelectElement>) => {
+            setTime(e.target.value as SearchTimeRange);
+            input.current?.focus();
+          }}
+        >
+          <option value="all">全部时间</option>
+          <option value="today">今天</option>
+          <option value="7d">近 7 天</option>
+          <option value="30d">近 30 天</option>
+        </select>
+        {hasFilters ? (
+          <button
+            type="button"
+            className="qs-filter-reset"
+            data-testid="qs-filter-reset"
+            onClick={() => {
+              resetFilters();
+              input.current?.focus();
+            }}
+          >
+            重置筛选
+          </button>
+        ) : null}
+          </div>
+        </HScroll>
+      </div>
       <div
         className="qs-list"
         id="qs-list"
@@ -608,9 +850,11 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
         ref={list}
         aria-label="结果"
         onScroll={(e: React.UIEvent<HTMLDivElement>) => {
-          if (!sliced.hasMore) return;
           const el: HTMLDivElement = e.currentTarget;
-          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) loadMore();
+          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) {
+            if (sliced.hasMore) loadMore();
+            else if (serverHasMore && !loadingMoreServer && !serverLoadError) loadMoreServer(false);
+          }
         }}
       >
         {visibleSections.map((s: VisibleQuickSection) => (
@@ -654,6 +898,22 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
                 继续显示更多（还有 {s.hiddenCount} 条）
               </button>
             ) : null}
+            {s.key === 'turns' && (serverHasMore || historySearch.canLoadMore) ? (
+              <button
+                type="button"
+                className="qs-load-more"
+                data-testid="qs-server-load-more"
+                disabled={loadingMoreServer || historySearch.state.loadingMore}
+                onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
+                onClick={() => {
+                  if (serverHasMore) loadMoreServer(true);
+                  else historySearch.loadMore();
+                  input.current?.focus();
+                }}
+              >
+                {loadingMoreServer || historySearch.state.loadingMore ? '正在加载更多对话…' : '加载更多对话结果'}
+              </button>
+            ) : null}
           </div>
         ))}
         {effectiveQ && !visibleItems.some((x: QuickItem) => x.kind !== 'all' && x.kind !== 'history') && !waiting && !historySearch.busy ? (
@@ -667,6 +927,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       </div>
       {(() => {
         const notice = historySearch.state.phase === 'done' ? archiveNoticeOf(historySearch.state.result) : null;
+        const hasRecentItems: boolean = sections.some((s: QuickSection) => (s.key === 'topics' || s.key === 'turns') && s.items.length > 0);
         if (historySearch.busy) {
           return (
             <div className="qs-hs-bar" role="status" aria-live="polite" data-testid="qs-history-status">
@@ -674,6 +935,26 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
               <span className="hs-bar-tx">{historySearch.phaseText}</span>
               <button type="button" className="hs-act" data-testid="qs-history-cancel" onClick={historySearch.cancel}>
                 取消
+              </button>
+            </div>
+          );
+        }
+        if (serverLoadError || historySearch.state.loadMoreError) {
+          return (
+            <div className="qs-hs-bar is-error" role="alert" data-testid="qs-load-more-error">
+              <span className="hs-bar-ic"><AlertCircle aria-hidden="true" /></span>
+              <span className="hs-bar-tx">{serverLoadError || historySearch.state.loadMoreError}</span>
+              <button
+                type="button"
+                className="hs-act"
+                data-testid="qs-load-more-retry"
+                onClick={() => {
+                  if (serverLoadError) loadMoreServer(true);
+                  else historySearch.loadMore();
+                }}
+              >
+                <RefreshCw aria-hidden="true" />
+                重试
               </button>
             </div>
           );
@@ -687,10 +968,16 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
           );
         }
         if (historySearch.state.phase === 'failed') {
+          const soft: boolean = historySearch.state.autoTriggered && hasRecentItems;
           return (
-            <div className="qs-hs-bar is-error" role="alert" data-testid="qs-history-error">
-              <span className="hs-bar-ic"><AlertCircle aria-hidden="true" /></span>
-              <span className="hs-bar-tx">{historySearch.state.message}</span>
+            <div
+              className={`qs-hs-bar${soft ? ' is-muted' : ' is-error'}`}
+              role={soft ? 'status' : 'alert'}
+              aria-live={soft ? 'polite' : undefined}
+              data-testid={soft ? 'qs-history-soft-error' : 'qs-history-error'}
+            >
+              <span className="hs-bar-ic">{soft ? <Info aria-hidden="true" /> : <AlertCircle aria-hidden="true" />}</span>
+              <span className="hs-bar-tx">{soft ? `更早对话暂未连上：${historySearch.state.message}` : historySearch.state.message}</span>
               {!historySearch.state.unsupported ? (
                 <button type="button" className="hs-act" data-testid="qs-history-retry" onClick={() => historySearch.trigger()}>
                   <RefreshCw aria-hidden="true" />
@@ -716,6 +1003,14 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
                   重试
                 </button>
               ) : null}
+            </div>
+          );
+        }
+        if (historySearch.truncated && !historySearch.canLoadMore) {
+          return (
+            <div className="qs-hs-bar is-muted" role="status" aria-live="polite" data-testid="qs-history-truncated">
+              <span className="hs-bar-ic"><Info aria-hidden="true" /></span>
+              <span className="hs-bar-tx">仅扫描了近期归档记录，可补充更具体的关键词缩小范围</span>
             </div>
           );
         }

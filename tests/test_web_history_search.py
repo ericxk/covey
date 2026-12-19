@@ -54,13 +54,25 @@ class RequestTest(unittest.TestCase):
         for payload, words in (({"query": "报错", "topic": "x"}, "history_search 不认识 topic"),
                                ({}, "要带要搜的词"), ({"query": "  "}, "要带要搜的词"), ({"query": 12}, "要带要搜的词"),
                                ({"query": "a\0b"}, "控制字符或不完整的字"),
-                               ({"query": "T514"}, "至少要有一个 2 个字以上的词"), ({"query": "a b"}, "至少要有一个 2 个字以上的词"),
+                               ({"query": "T514"}, "至少要带一个不是 T 号的词"),
                                ({"query": "报错", "project_key": "P/1"}, "project_key 不对"),
                                ({"query": "报错", "project_key": None}, "project_key 不对"),
                                ({"query": "报错", "limit": 0}, "limit 要是 1 到 50"), ({"query": "报错", "limit": 51}, "limit 要是 1 到 50"),
-                               ({"query": "报错", "limit": True}, "limit 要是 1 到 50"), ({"query": "报错", "limit": 2.0}, "limit 要是 1 到 50")):
+                               ({"query": "报错", "limit": True}, "limit 要是 1 到 50"), ({"query": "报错", "limit": 2.0}, "limit 要是 1 到 50"),
+                               ({"query": "报错", "scope": "other"}, "scope 不对"),
+                               ({"query": "报错", "layer": "bad"}, "layer 不对"),
+                               ({"query": "报错", "status": "bad"}, "status 不对"),
+                               ({"query": "报错", "time": "90d"}, "time 不对"),
+                               ({"query": "报错", "after": -1}, "after 不对"),
+                               ({"query": "报错", "desk": "archived"}, "desk 不对"),
+                               ({"query": "报错", "offset": -1}, "offset 要是 0 到 500"),
+                               ({"query": "报错", "offset": 501}, "offset 要是 0 到 500")):
             with self.subTest(payload=payload), self.assertRaisesRegex(ValueError, words):
                 hs.request(payload)
+        # Single-character words and structured filters are accepted and normalized.
+        single = ask("锁", scope="butler", layer="topic", status="result", time="7d", desk="open", offset=10)
+        self.assertEqual((single.scope, single.layer, single.status, single.time_range, single.desk, single.offset),
+                         ("butler", "topic", "result", "7d", "open", 10))
 
     def test_white_space_digits_and_unfit_characters_as_the_page_has_them(self):
         # The same cases in web/scripts/history-search.test.mjs: the page's server and Covey split them alike.
@@ -120,9 +132,12 @@ class SearchTest(Fixture, unittest.TestCase):
         self.topic("a1" * 16, 1, ("先看看 sqlite 的报错", "看完了：锁超时", None, 100),
                    ("再查一次", "Sqlite 的报错是 database is locked", {"next_step": "换 WAL"}, 200))
         self.topic("b2" * 16, 2, ("整理清单", "清单在本地", {"phase": "整理 SQLite 报错清单"}, 300), origin={"title": "清单"})
-        # The butler's own turn, a 咨询通道's, another chat's and a group the page does not show: never searched.
-        write_job(self.state, "main-1", chat_id=CHAT, topic_id=butler.butler_topic_id(CHAT), job_id=90, status="done",
-                  user_text="sqlite 报错", final_text="sqlite 报错")
+        # The butler's own turn is included in default scope="all"; a 咨询通道's, another chat's and a group the page does not show: never searched.
+        bmain = butler.butler_topic_id(CHAT)
+        stamp_butler = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1793462400 + 50))
+        with mock.patch.object(jobs, "utc_now_iso", return_value=stamp_butler):
+            write_job(self.state, "main-1", chat_id=CHAT, topic_id=bmain, job_id=90, status="done",
+                      user_text="sqlite 报错", final_text="sqlite 报错", created_at=stamp_butler)
         write_job(self.state, "ch-1", chat_id=CHAT, topic_id=collab.CHANNEL_PREFIX + "x1-abcdef01", job_id=91, status="done",
                   user_text="sqlite 报错", final_text="sqlite 报错")
         self.topic("c3" * 16, 3, ("sqlite 报错", "别人的", None, 400), chat="oc_other")
@@ -130,14 +145,16 @@ class SearchTest(Fixture, unittest.TestCase):
 
     def test_every_word_in_a_turn_of_what_the_page_shows(self):
         self.seed()
+        bmain = butler.butler_topic_id(CHAT)
         found = self.search("SQLite 报错")
         self.assertEqual(found["terms"], ["sqlite", "报错"])
-        self.assertEqual(found["total"], 3)
+        self.assertEqual(found["total"], 4)
         self.assertEqual((found["archive"], found["archive_note"], found["more"]), (hs.NONE, "", False))
         self.assertIsInstance(found["ms"], int)
-        # Newest first: T2's turn (in its checkpoint), then T1's two turns, newest first.
-        self.assertEqual([group["topic_key"] for group in found["groups"]], ["b2" * 16, "a1" * 16])
-        t2, t1 = found["groups"]
+        # Newest first: T2's turn (in its checkpoint), then T1's two turns, then butler's turn.
+        self.assertEqual([group["topic_key"] for group in found["groups"]], ["b2" * 16, "a1" * 16, bmain])
+        t2, t1, bgrp = found["groups"]
+        self.assertEqual((bgrp["kind"], bgrp["title"], bgrp["count"]), ("butler", "大厅 · 管家", 1))
         self.assertEqual({key: t2[key] for key in ("number", "title", "kind", "project_key", "chat", "count")},
                          {"number": 2, "title": "清单", "kind": "topic", "project_key": None, "chat": "", "count": 1})
         self.assertEqual(t2["hits"], [{"job_id": "3", "turn": 1, "role": "agent", "where": "检查点阶段",
@@ -158,7 +175,7 @@ class SearchTest(Fixture, unittest.TestCase):
         found = self.search("sqlite 报错")
         self.assertEqual([(group["topic_key"], group["chat"]) for group in found["groups"]][0], ("e5" * 16, "c_group00001"))
         self.assertNotIn("f6" * 16, [group["topic_key"] for group in found["groups"]])
-        self.assertEqual(self.search("sqlite 报错", shown={})["total"], 3)  # The page shows no group: none searched.
+        self.assertEqual(self.search("sqlite 报错", shown={})["total"], 4)  # The page shows no group: group excluded, butler kept.
 
     def test_a_checkpoint_s_dict_is_shown_as_its_values(self):
         gist = {"essence": "修网页搜索摘录", "goal": "摘录里不见花括号", "involves": "core/turn_index.py", "related": ["T12"]}
@@ -199,7 +216,8 @@ class SearchTest(Fixture, unittest.TestCase):
         lead = projects.lead_topic_id(CHAT, PID)
         write_json(projects.record_path(self.state, PID), {"name": "数据库", "chat_id": CHAT, "lead_topic_id": lead})
         self.topic(lead, None, ("负责人那里也说 sqlite 报错", "好", None, 650), project={"id": PID, "role": projects.LEAD})
-        found = self.search("sqlite 报错", project_key=PID)
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            found = self.search("sqlite 报错", project_key=PID)
         self.assertEqual([(g["topic_key"], g["kind"], g["project_key"], g["number"], g["title"]) for g in found["groups"]],
                          [(lead, "lead", PID, None, "数据库 · 负责人"), ("e5" * 16, "topic", PID, 5, "话题 5 的第一句")])
         self.assertEqual(found["total"], 2)
@@ -211,10 +229,208 @@ class SearchTest(Fixture, unittest.TestCase):
         found = self.search("sqlite", limit=3)
         self.assertEqual((found["total"], found["more"]), (9, True))
         self.assertEqual([group["number"] for group in found["groups"]], [5, 4, 3])
-        with self.assertRaises(ValueError):  # One character alone is not searched for; with a longer word it is.
-            self.search("次")
+        # Pagination via offset returns the remaining topics cleanly without duplicates.
+        page2 = self.search("sqlite", limit=3, offset=3)
+        self.assertEqual([group["number"] for group in page2["groups"]], [2, 1])
+        self.assertFalse(page2["more"])
+        # Single-character word search is now supported directly.
+        single = self.search("次")
+        self.assertEqual([g["number"] for g in single["groups"]], [1])
+        self.assertEqual(single["groups"][0]["count"], 5)
         one = self.search("sqlite 次")["groups"][0]
         self.assertEqual((one["count"], [hit["turn"] for hit in one["hits"]]), (5, [5, 4, 3]))
+
+    def test_butler_scope_layers_status_time_desk_and_fuzzy_engineering_fields(self):
+        # Independent topic with repo, gist.json, commit hash, artifact and desk_state=closed
+        tid_loose = "a1" * 16
+        self.topic(
+            tid_loose,
+            10,
+            ("排查 web_history_search 性能", "已交付", {"artifacts": ["/abs/search_report.md"], "delivery": {"commit": "a1b2c3d4e5f6", "deployed": "deployed"}}, 1000),
+            origin={"title": "统一全库检索优化"},
+            repos=[{"name": "covey-core", "branch": "feat/search"}],
+            desk_state="closed",
+        )
+        write_json(self.state / "topics" / tid_loose / "gist.json", {
+            "essence": "打通侧栏与全站检索引擎",
+            "goal": "补齐仓库与产物字段",
+            "involves": "web_history_search.py",
+        })
+        # Project member topic (failed/stopped)
+        tid_proj = "b2" * 16
+        write_json(projects.record_path(self.state, PID), {"name": "体验专项", "chat_id": CHAT, "lead_topic_id": projects.lead_topic_id(CHAT, PID)})
+        write_topic(self.state, topic_id=tid_proj, chat_id=CHAT, topic_number=11, harness_id="claude", project={"id": PID, "role": projects.MEMBER})
+        stamp_p1 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1793462400 + 1100))
+        with mock.patch.object(jobs, "utc_now_iso", return_value=stamp_p1):
+            write_job(self.state, "k-p1", chat_id=CHAT, topic_id=tid_proj, job_id=20, status="failed", user_text="检索报错", final_text="报错停住了",
+                      created_at=stamp_p1)
+        # Project lead topic
+        lead = projects.lead_topic_id(CHAT, PID)
+        self.topic(lead, None, ("负责人统筹检索改造", "收到", None, 1200), project={"id": PID, "role": projects.LEAD})
+        # Group topic
+        self.topic("g3" * 16, 12, ("群里聊检索", "好", None, 1300), chat=GROUP)
+        # Butler main + parallel track slot
+        bmain = butler.butler_topic_id(CHAT)
+        bslot = butler_tracks._slots(CHAT)[1]
+        stamp_b1 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1793462400 + 1150))
+        stamp_b2 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1793462400 + 1160))
+        with mock.patch.object(jobs, "utc_now_iso", return_value=stamp_b1):
+            write_job(self.state, "b-main", chat_id=CHAT, topic_id=bmain, job_id=30, status="done", user_text="管家查检索", final_text="管家已记下",
+                      created_at=stamp_b1)
+        with mock.patch.object(jobs, "utc_now_iso", return_value=stamp_b2):
+            write_job(self.state, "b-slot", chat_id=CHAT, topic_id=bslot, job_id=31, status="done", user_text="管家平行槽检索", final_text="平行槽回复",
+                      created_at=stamp_b2)
+
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            # 1. scope="butler" excludes group & project topics and includes butler + private loose topics
+            butler_scope = self.search("检索", scope="butler")
+            keys_bs = {g["topic_key"] for g in butler_scope["groups"]}
+            self.assertIn(bmain, keys_bs)
+            self.assertIn(tid_loose, keys_bs)
+            self.assertNotIn("g3" * 16, keys_bs)
+            self.assertNotIn(tid_proj, keys_bs)
+            self.assertNotIn(lead, keys_bs)
+            bgroup = next(g for g in butler_scope["groups"] if g["topic_key"] == bmain)
+            self.assertEqual((bgroup["kind"], bgroup["title"], bgroup["count"]), ("butler", "大厅 · 管家", 2))
+
+            # 2. Layer filters: butler / project / topic / project_topic
+            self.assertEqual([g["kind"] for g in self.search("检索", layer="butler")["groups"]], ["butler"])
+            self.assertEqual([g["kind"] for g in self.search("检索", layer="project")["groups"]], ["lead"])
+            self.assertEqual([g["topic_key"] for g in self.search("检索", layer="project_topic")["groups"]], [tid_proj])
+            self.assertEqual({g["topic_key"] for g in self.search("检索", layer="topic")["groups"]}, {tid_loose, "g3" * 16})
+
+            # 3. Status & desk_state & time after filters
+            self.assertEqual([g["topic_key"] for g in self.search("检索", status="stopped")["groups"]], [tid_proj])
+            self.assertEqual([g["topic_key"] for g in self.search("检索", desk="closed")["groups"]], [tid_loose])
+            self.assertNotIn(tid_loose, {g["topic_key"] for g in self.search("检索", desk="open")["groups"]})
+            self.assertEqual([g["topic_key"] for g in self.search("检索", after=1793462400 + 1250)["groups"]], ["g3" * 16])
+
+            # 4. Engineering fields + fuzzy tolerance (separator-free, typo, short/long commit hash, gist.json, repo, artifact)
+            self.assertEqual([g["topic_key"] for g in self.search("covey-core search_report.md")["groups"]], [tid_loose])
+            self.assertEqual([g["topic_key"] for g in self.search("web-history-search")["groups"]], [tid_loose])
+            self.assertEqual([g["topic_key"] for g in self.search("a1b2c3d4e5f67890")["groups"]], [tid_loose])
+            self.assertEqual([g["topic_key"] for g in self.search("打通侧栏 产物字段")["groups"]], [tid_loose])
+        self.assertEqual([g["topic_key"] for g in self.search("全库检索")["groups"]], [tid_loose])  # CJK ordered-window fuzzy
+        self.assertEqual([g["topic_key"] for g in self.search("coveycore")["groups"]], [tid_loose])  # compact match
+
+    def test_r2_status_enum_archive_latest_status_and_post_status_fuzzy(self):
+        # P0-3 (B1): 真实状态枚举全覆盖（waiting_user / waiting_workspace / cancel_requested / continued）
+        for idx, (tid, st) in enumerate((
+            ("11" * 16, "waiting_user"),
+            ("22" * 16, "waiting_workspace"),
+            ("33" * 16, "cancel_requested"),
+            ("44" * 16, "continued"),
+        ), start=1):
+            write_topic(self.state, topic_id=tid, chat_id=CHAT, topic_number=100 + idx, harness_id="claude")
+            write_job(self.state, f"st-{idx}", chat_id=CHAT, topic_id=tid, job_id=200 + idx, status=st,
+                      user_text="枚举验收词", final_text="状态覆盖")
+        self.assertEqual({g["topic_key"] for g in self.search("枚举验收词", status="waiting")["groups"]}, {"11" * 16, "22" * 16})
+        self.assertEqual({g["topic_key"] for g in self.search("枚举验收词", status="running")["groups"]}, {"33" * 16})
+        self.assertEqual({g["topic_key"] for g in self.search("枚举验收词", status="result")["groups"]}, {"44" * 16})
+
+        # P0-3 (B2): 归档话题命中早期 failed 轮，但最新归档轮已 done 时，status='stopped' 不得误判，status='result' 应命中
+        t_rec = "55" * 16
+        write_topic(self.state, topic_id=t_rec, chat_id=CHAT, topic_number=110, harness_id="claude")
+        write_job(self.state, "rec-1", chat_id=CHAT, topic_id=t_rec, job_id=301, status="failed",
+                  user_text="归档恢复诊断词", final_text="首次失败")
+        write_job(self.state, "rec-2", chat_id=CHAT, topic_id=t_rec, job_id=302, status="done",
+                  user_text="再次运行", final_text="后续已恢复完成")
+        for key in ("rec-1", "rec-2"):
+            path = job_file(self.state, key)
+            self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)), lambda _cur: True))
+        store.flush_notes()
+        with mock.patch.object(procfs, "filesystem", return_value="ext4"):
+            folder = self.state / turn_index.DIR
+            folder.mkdir(exist_ok=True)
+            gen = turn_index.next_generation(folder)
+            counts = turn_index.build(self.state, gen)
+            turn_index._point(folder, gen, counts)
+            self.assertEqual([g["topic_key"] for g in self.search("归档恢复诊断词", status="stopped")["groups"]], [])
+            self.assertEqual([g["topic_key"] for g in self.search("归档恢复诊断词", status="result")["groups"]], [t_rec])
+
+            # P0-3 (B7): status='stopped' 下精确结果全为 done 被筛空时，容错补召回仍需触发并命中 stopped 话题
+            for i in range(6):
+                tid = f"6{i}" * 16
+                write_topic(self.state, topic_id=tid, chat_id=CHAT, topic_number=120 + i, harness_id="claude")
+                write_job(self.state, f"dn-{i}", chat_id=CHAT, topic_id=tid, job_id=400 + i, status="done",
+                          user_text="web_history_serach 常规巡检", final_text="完成")
+            t_stop = "77" * 16
+            write_topic(self.state, topic_id=t_stop, chat_id=CHAT, topic_number=130, harness_id="claude")
+            write_job(self.state, "st-fz", chat_id=CHAT, topic_id=t_stop, job_id=450, status="failed",
+                      user_text="排查 web_history_search 报错", final_text="停住")
+            for key in [*(f"dn-{i}" for i in range(6)), "st-fz"]:
+                path = job_file(self.state, key)
+                self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)), lambda _cur: True))
+            store.flush_notes()
+            gen2 = turn_index.next_generation(folder)
+            counts2 = turn_index.build(self.state, gen2)
+            turn_index._point(folder, gen2, counts2)
+            self.assertEqual([g["topic_key"] for g in self.search("web_history_serach", status="stopped")["groups"]], [t_stop])
+
+    def test_r2_truncated_more_false_path_scrub_proxy_filter_and_ident_fuzzy(self):
+        # P0-2 (B6) + P1-1 (B5) + P1-3 (B3): 摘录脱敏绝对路径、路径内/冒号标识符错字容错、排除私聊 proxy 话题
+        tid_ok = "81" * 16
+        self.topic(
+            tid_ok, 201,
+            ("检查脚本", "查看 /srv/work/team-a/covey/app/web/web_history_search.py 与 npm run build:selfhost 报错", None, 900),
+        )
+        tid_priv_proxy = "82" * 16
+        self.topic(
+            tid_priv_proxy, 202,
+            ("代答私聊命中", "查看 web_history_search.py", None, 910),
+            proxy={"contact": "c_priv"},
+        )
+        res_path = self.search("web_history_serach")
+        self.assertEqual([g["topic_key"] for g in res_path["groups"]], [tid_ok])
+        snip = res_path["groups"][0]["hits"][0]["snippet"]
+        self.assertNotIn("/srv/work/", snip)
+        self.assertNotIn("team-a", snip)
+        self.assertIn("web_history_search.py", snip)
+        res_colon = self.search("build:selfhsot")
+        self.assertEqual([g["topic_key"] for g in res_colon["groups"]], [tid_ok])
+
+        # P0-5 (B4): 归档扫描截断但实际总话题数不超过 limit 时，more 必须为 False、truncated 为 True，避免死循环翻页
+        for i in range(3):
+            tid = f"9{i}" * 16
+            write_topic(self.state, topic_id=tid, chat_id=CHAT, topic_number=300 + i, harness_id="claude")
+            write_job(self.state, f"tr-{i}", chat_id=CHAT, topic_id=tid, job_id=500 + i, status="done",
+                      user_text="短词截断探针", final_text="记录")
+            path = job_file(self.state, f"tr-{i}")
+            self.assertTrue(job_archive.archive_one(self.state, path.name, job_archive.month_of(read_job_record(path)), lambda _cur: True))
+        store.flush_notes()
+        with mock.patch.object(procfs, "filesystem", return_value="ext4"):
+            folder = self.state / turn_index.DIR
+            folder.mkdir(exist_ok=True)
+            gen = turn_index.next_generation(folder)
+            counts = turn_index.build(self.state, gen)
+            turn_index._point(folder, gen, counts)
+            with mock.patch.object(hs, "SHORT_SCAN_ROWS", 2):
+                got = self.search("短词", limit=10, offset=0)
+            self.assertTrue(got["truncated"])
+            self.assertFalse(got["more"])
+
+    def test_light_group_mode_alignment_in_scope_and_layer_filters(self):
+        gid = "grp111aa"
+        sealed_lead = projects.lead_topic_id(CHAT, gid)
+        write_json(projects.record_path(self.state, gid), {
+            "id": gid,
+            "mode": projects.MODE_GROUP,
+            "name": "读书分组",
+            "chat_id": CHAT,
+            "lead_topic_id": "",
+            "former_lead_topic_id": sealed_lead,
+        })
+        tid_grp = "g7" * 16
+        self.topic(tid_grp, 401, ("轻分组阅读笔记", "好", None, 1000), project={"id": gid, "role": projects.MEMBER})
+        self.topic(sealed_lead, None, ("封存旧负责人阅读笔记", "好", None, 1010), project={"id": gid, "role": projects.LEAD})
+        # scope=<group_key> 聚焦轻分组内话题，且不带封存旧负责人
+        self.assertEqual([g["topic_key"] for g in self.search("阅读笔记", project_key=gid)["groups"]], [tid_grp])
+        # scope="butler" 不混入已归入轻分组的话题
+        self.assertEqual([g["topic_key"] for g in self.search("阅读笔记", scope="butler")["groups"]], [])
+        # layer="topic" 包含轻分组普通话题；layer="project" 与 "project_topic" 均不混入轻分组及其封存旧负责人
+        self.assertEqual([g["topic_key"] for g in self.search("阅读笔记", layer="topic")["groups"]], [tid_grp])
+        self.assertEqual([g["topic_key"] for g in self.search("阅读笔记", layer="project")["groups"]], [])
+        self.assertEqual([g["topic_key"] for g in self.search("阅读笔记", layer="project_topic")["groups"]], [])
 
     def test_the_same_search_within_30_seconds_is_not_done_again(self):
         req = ask("sqlite 报错")
@@ -233,12 +449,20 @@ class SearchTest(Fixture, unittest.TestCase):
 class EdgeTest(Fixture, unittest.TestCase):
     def test_the_butlers_slots_stay_out_with_parallel_tracks_switched_off(self):
         self.topic("a1" * 16, 1, ("sqlite 报错", "好", None, 100))
+        bmain = butler.butler_topic_id(CHAT)
         slot = butler_tracks._slots(CHAT)[1]
         write_job(self.state, "track-1", chat_id=CHAT, topic_id=slot, job_id=80, status="done", user_text="sqlite 报错",
                   final_text="sqlite 报错")
         for on in (True, False):
             with self.subTest(tracks=on), mock.patch.object(butler_tracks, "enabled", return_value=on):
-                self.assertEqual([g["topic_key"] for g in self.search("sqlite 报错")["groups"]], ["a1" * 16])
+                groups = self.search("sqlite 报错")["groups"]
+                keys = [g["topic_key"] for g in groups]
+                self.assertNotIn(slot, keys)  # Parallel track slot never leaks as its own topic key.
+                self.assertEqual(set(keys), {bmain, "a1" * 16})
+                bgrp = next(g for g in groups if g["topic_key"] == bmain)
+                self.assertEqual(bgrp["kind"], "butler")
+                # Filtering to regular topics keeps butler slots out cleanly.
+                self.assertEqual([g["topic_key"] for g in self.search("sqlite 报错", layer="topic")["groups"]], ["a1" * 16])
 
     def test_a_groups_topic_without_its_topic_json_is_still_the_groups(self):
         write_job(self.state, "k-g", chat_id=GROUP, topic_id="e5" * 16, job_id=5, status="done", user_text="sqlite 报错",
@@ -283,6 +507,21 @@ class ArchivedTest(Fixture, unittest.TestCase):
         folder.mkdir(exist_ok=True)
         target = turn_index.next_generation(folder)
         turn_index._point(folder, target, turn_index.build(self.state, target))
+
+    def test_archived_compact_anchor_recall_and_centered_snippet(self):
+        tid = "f1" * 16
+        body = "welcome to weblog " + "铺垫说明文字" * 40 + " 修复了 web_history_search 核心函数。"
+        self.topic(tid, 61, ("问归档", body, None, 900))
+        self.archive(1)
+        self.index()
+        # P1-3: separator-free query recalls archived underscore identifier via 3-char head/tail anchors
+        res_compact = self.search("webhistorysearch")
+        self.assertEqual([g["topic_key"] for g in res_compact["groups"]], [tid])
+        # P1-3: snippet centers on the real compact match instead of an earlier "we" prefix
+        res_hyph = self.search("web-history-search")
+        self.assertEqual([g["topic_key"] for g in res_hyph["groups"]], [tid])
+        snip = res_hyph["groups"][0]["hits"][0]["snippet"]
+        self.assertIn("web_history_search", snip)
 
     def seed(self):
         self.topic("a1" * 16, 1, ("先看看 sqlite 的报错", "锁超时", None, 100), ("再查", "sqlite 报错还在", None, 200),
@@ -410,7 +649,10 @@ class OpTest(WebCase):
     def test_what_is_refused(self):
         got = self.run_op({"query": "sqlite"}, topic_key="a1" * 16)
         self.assertEqual((got["state"], got["message"]), ("failed", "history_search 不带 topic_key 和 project_key（专项写在 payload 的 project_key）"))
-        self.assertEqual(self.run_op({"query": "x"})["message"], "搜更早的对话至少要有一个 2 个字以上的词（只写 T 号的直接按号找）")
+        self.assertEqual(self.run_op({"query": "T7"})["message"], "搜更早的对话至少要带一个不是 T 号的词（只写 T 号的直接按号找）")
+        # Single-character word succeeds over the op lane.
+        single = self.run_op({"query": "换"})
+        self.assertEqual((single["state"], single["message"]), ("done", "找到 1 轮（1 个话题）"))
         self.runtime.access.is_owner = lambda uid: False
         self.assertEqual(self.run_op({"query": "sqlite"})["message"], "只有机器人的使用者能搜更早的对话")
 
@@ -479,6 +721,39 @@ class ThreadsTest(unittest.TestCase):
         keeper.say("")
         self.assertNotIn(str(state), turn_index._waiting)
         self.assertEqual(turn_index.status(state), "")
+
+
+class RoundThreeRegressionTest(Fixture, unittest.TestCase):
+    def test_no_paths_covers_home_file_uri_windows_and_turn_index_workspace(self):
+        from covey.core.text import no_paths
+
+        self.assertEqual(no_paths("~/work/demo/secret.md"), "secret.md")
+        self.assertEqual(no_paths("file:///srv/work/demo/secret.md"), "secret.md")
+        self.assertEqual(no_paths("file://localhost/srv/work/b.py"), "b.py")
+        self.assertEqual(no_paths(r"C:\Work\demo\report.md"), "report.md")
+        self.assertEqual(no_paths("C:/Work/demo/out.txt"), "out.txt")
+        self.assertEqual(no_paths("查看 `/srv/work/demo/a.py` 与 path=/srv/work/demo/b.py"), "查看 `a.py` 与 path=b.py")
+        self.assertEqual(no_paths("https://example.com/a/b/c.html 与 ./install"), "https://example.com/a/b/c.html 与 ./install")
+        ws_words = turn_index.words({"workspace_name": "/srv/work/demo/covey-repo", "final_text": "完成"}, {})
+        self.assertIn(("仓库", "covey-repo", True), ws_words)
+        for bare in ("/", "~/", r"C:\\"):
+            bare_words = turn_index.words({"workspace_name": bare, "final_text": "完成"}, {})
+            self.assertFalse(any(w == "仓库" for w, _, _ in bare_words), bare)
+
+    def test_projects_off_hides_sealed_leads_and_treats_members_as_ordinary(self):
+        lead = projects.lead_topic_id(CHAT, PID)
+        tid_member = "f2" * 16
+        write_json(projects.record_path(self.state, PID), {"name": "数据库专项", "chat_id": CHAT, "lead_topic_id": lead})
+        self.topic(lead, None, ("负责人记录 停用专项验收词", "好", None, 700), project={"id": PID, "role": projects.LEAD})
+        self.topic(tid_member, 62, ("成员记录 停用专项验收词", "好", None, 710), project={"id": PID, "role": projects.MEMBER})
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):
+            all_res = self.search("停用专项验收词")
+            self.assertEqual([(g["topic_key"], g["kind"], g["project_key"]) for g in all_res["groups"]],
+                             [(tid_member, "topic", None)])
+            self.assertEqual(self.search("停用专项验收词", layer="project")["groups"], [])
+            self.assertEqual(self.search("停用专项验收词", layer="project_topic")["groups"], [])
+            self.assertEqual([g["topic_key"] for g in self.search("停用专项验收词", layer="topic")["groups"]], [tid_member])
+            self.assertEqual(self.search("停用专项验收词", project_key=PID)["groups"], [])
 
 
 if __name__ == "__main__":

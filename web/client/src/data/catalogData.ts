@@ -3,7 +3,7 @@
  * 抽取近期快照外的更早话题、本地过滤匹配、全站与专项总数口径。无 React/DOM 依赖，可直接单测。
  */
 import type { SnapshotTopic, TopicCatalogPage, TopicCatalogRow, TopicLedger } from '@shared/api.interface';
-import { searchTerms, type SearchTerm } from '@shared/search';
+import { searchTerms, termsHitTopic, type SearchLayer, type SearchTerm } from '@shared/search';
 
 const cmpCatalogDesc = (a: TopicCatalogRow, b: TopicCatalogRow): number =>
   (b.at - a.at) || (a.key < b.key ? 1 : a.key > b.key ? -1 : 0);
@@ -100,17 +100,16 @@ export interface CatalogMatchOpts {
   excludeGroups?: boolean;
   /** 专项名查找表，便于关键词同时命中专项标题 */
   projectTitles?: ReadonlyMap<string, string>;
+  /** 按层级过滤（topic / project_topic；butler / project 不含普通话题目录行） */
+  layer?: SearchLayer;
+  /** 轻分组 key 集合（mode='group'）：归入普通话题层，其余非空 project_key（含历史专项）归入专项的话题层 */
+  groupProjectIds?: ReadonlySet<string>;
+  /** 时间下界（Unix 秒，0 表示不限） */
+  after?: number;
   limit?: number;
 }
 
-function rowMatchesTerm(r: TopicCatalogRow, term: SearchTerm, projectTitle: string): boolean {
-  if (term.code) return r.number !== null && r.number === term.number;
-  if (term.number !== null && r.number !== null && r.number === term.number) return true;
-  const hay: string = `${r.title} ${projectTitle} ${r.essence}`.toLowerCase();
-  return hay.includes(term.text);
-}
-
-/** 在更早话题索引中按空格分词匹配（每词必中 T 号、标题、专项名或要点），T 号精确命中置顶，其余按最后活动新的在前 */
+/** 在更早话题索引中按统一拆词与容错匹配（每词必中 T 号、标题、专项名或要点），T 号精确命中置顶，其余按最后活动新的在前 */
 export function matchCatalogTopics(
   catalogRows: readonly TopicCatalogRow[],
   excludeKeys: ReadonlySet<string>,
@@ -119,10 +118,13 @@ export function matchCatalogTopics(
 ): TopicCatalogRow[] {
   const terms: SearchTerm[] = searchTerms(rawQuery);
   if (terms.length === 0) return [];
+  if (opts.layer === 'butler' || opts.layer === 'project') return [];
   const exactNums = new Set<number>(terms.flatMap((t: SearchTerm) => (t.number !== null ? [t.number] : [])));
+  const after: number = opts.after ?? 0;
   const hits: TopicCatalogRow[] = [];
   for (const r of catalogRows) {
     if (excludeKeys.has(r.key)) continue;
+    if (after > 0 && r.at < after) continue;
     if (opts.excludeGroups && r.chat) continue;
     if (opts.chat && r.chat !== opts.chat) continue;
     if (opts.projectKey === '__loose__') {
@@ -130,8 +132,14 @@ export function matchCatalogTopics(
     } else if (opts.projectKey) {
       if (r.project_key !== opts.projectKey) continue;
     }
+    const inManagedProject: boolean = Boolean(
+      r.project_key && !(opts.groupProjectIds && opts.groupProjectIds.has(r.project_key)),
+    );
+    if (opts.layer === 'topic' && inManagedProject) continue;
+    if (opts.layer === 'project_topic' && !inManagedProject) continue;
     const pTitle: string = r.project_key ? (opts.projectTitles?.get(r.project_key) ?? '') : '';
-    if (terms.every((t: SearchTerm) => rowMatchesTerm(r, t, pTitle))) hits.push(r);
+    const hay: string = `${r.title} ${pTitle} ${r.essence}`.toLowerCase();
+    if (termsHitTopic(terms, r.number, hay)) hits.push(r);
   }
   hits.sort((a: TopicCatalogRow, b: TopicCatalogRow) => {
     const ae: number = a.number !== null && exactNums.has(a.number) ? 1 : 0;

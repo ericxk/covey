@@ -114,6 +114,9 @@ class Case(unittest.TestCase):
 class PlaceTest(unittest.TestCase):
     """The three places: in COVEY_LOCK_ROOT, in a state directory on a local disk, none on a network disk."""
 
+    def test_schema_is_v4_for_engineering_fields(self):
+        self.assertEqual(turn_index.SCHEMA, 4)
+
     def test_in_the_lock_directory_when_it_is_set(self):
         state = state_dir(self)
         with tempfile.TemporaryDirectory() as parent:
@@ -215,7 +218,7 @@ class SearchTest(Case):
         self.assertEqual(record, {key: value for key, value in read_job_record(job_file(self.state, second)).items()
                                   if key in turn_index.RECORD})
         self.assertEqual(words, [("结果", "归档话题能取回", True), ("检查点产物", "/absolute/data/图.png", True),
-                                 ("用户的话", "第 2 轮", False)])
+                                 ("用户的话", "第 2 轮", False), ("仓库", "DataLab", True)])
         self.assertEqual(self.index().counts(), (4, 3))
         self.assertEqual(running, "k4")
 
@@ -272,8 +275,35 @@ class SearchTest(Case):
         for key in ("essence", "options", "true", "false", "'", "{"):  # Keys, flags and Python's dict literal: in no turn.
             self.assertEqual(self.found(key), [], key)
         [(_, words)] = turn_index.older(self.state, ["改好了"], [CHAT]).turns
-        self.assertEqual(words, [tuple(item) for item in turn_index.words({"final_text": "改好了", "user_text": "第 1 轮"},
-                                                                          CHECKPOINT)])
+        self.assertEqual(words, [tuple(item) for item in turn_index.words(
+            {"final_text": "改好了", "user_text": "第 1 轮", "workspace_name": "DataLab"},
+            CHECKPOINT,
+        )])
+
+    def test_engineering_fields_and_budgeted_short_scan(self):
+        for n in range(1, 5):
+            key = f"k-eng-{n}"
+            write_job(
+                self.state,
+                key,
+                chat_id=CHAT,
+                topic_id="t-eng",
+                job_id=n,
+                status="done",
+                user_text=f"排查锁问题 第{n}次",
+                final_text=f"完成第 {n} 轮",
+                workspace_name="covey-core",
+                result_file_path=f"/abs/run/report_{n}.md",
+                delivery={"commit": f"abc123{n}999", "deployed": "deployed"},
+            )
+        self.built()
+        self.assertEqual(self.found("covey-core"), [1, 2, 3, 4])
+        self.assertEqual(self.found("report_3.md"), [3])
+        self.assertEqual(self.found("abc1232999"), [2])
+        # Budgeted short scan inspects newest rows first and sets truncated=True when capped.
+        limited = turn_index.older(self.state, ["锁"], [CHAT], max_rows=2)
+        self.assertTrue(limited.truncated)
+        self.assertEqual([rec["job_id"] for rec, _ in limited.turns], [4, 3])
 
 
 class WordsTest(unittest.TestCase):

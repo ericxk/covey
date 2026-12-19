@@ -54,7 +54,7 @@ import { PanelStore, type PanelRoute, type PanelStreamMode } from './workbench.p
 import { RoomReads, type RoomQueryOptions, type ServerRoomResponse } from './workbench.room';
 import { RoomReadStore } from './workbench.room-read';
 import type { CatalogPageOptions } from './workbench.catalog';
-import { SearchReads } from './workbench.search';
+import { SearchReads, type SearchQueryOptions } from './workbench.search';
 import { SettingsReads } from './workbench.settings-read';
 import {
   LATEST_OWN, SnapshotReads, type PageOptions, type ProjectRow, type SnapshotOptions,
@@ -214,9 +214,9 @@ export class WorkbenchQueryService {
     return this.finder.catalog.page(opts);
   }
 
-  /** v68：按会话聚合的搜索（workbench.search.ts）；aborted 为真时不再起后面的查询 */
-  search(q: string, aborted: () => boolean = () => false): Promise<SearchResult> {
-    return this.finder.search(q, aborted);
+  /** v68+：按会话聚合的统一全库搜索（workbench.search.ts）；支持结构化筛选与翻页，aborted 为真时不再起后面的查询 */
+  search(q: string, aborted: () => boolean = () => false, opts?: SearchQueryOptions): Promise<SearchResult> {
+    return this.finder.search(q, aborted, opts);
   }
 
   /** 旧页面（不带 v=2）的平铺结果 */

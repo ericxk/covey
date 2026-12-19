@@ -160,6 +160,12 @@ interface SnapTopicRow {
   /** v102：话题自己的托管设置和托管现状（普通话题，Covey 推了才有） */
   autonomy?: unknown;
   effective_autonomy?: unknown;
+  /** 统一检索引擎轻字段（普通话题非空才带，体积极小，不破坏 compact 快照对 repos/gist 的精简契约） */
+  workspace?: string | null;
+  desk_state?: string | null;
+  search_commits?: unknown;
+  search_artifacts?: unknown;
+  search_repos?: unknown;
 }
 export interface TurnRow {
   key: string;
@@ -273,6 +279,9 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
           and u.key = (select w.key from turns w where not (${sql.raw(QUIET_TOPIC)}) and w.topic_key = t.key and ${ownTurn('w')} order by w.seq desc, ${sql.raw(turnTrackOrder('w', 'desc'))}, w.key desc limit 1)
         limit 1`
     : LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`);
+  const searchRepos = compact
+    ? sql.raw(`case when ${ORDINARY_TOPIC} and jsonb_typeof(t.data->'repos') = 'array' then (select jsonb_agg(r->>'name') from jsonb_array_elements(t.data->'repos') r where coalesce(r->>'name', '') <> '') else null end`)
+    : sql.raw(`null`);
   return sql`select t.key, t.number, t.title, t.project_key, t.state, t.unseen, t.updated_at${verCol},
   coalesce(nullif(t.data->>'kind', ''), 'topic') as kind, t.data->>'harness' as harness, t.data->>'model' as model,
   t.data->>'model_name' as model_name, ${latest} as latest, ${latestRole} as latest_role, l.status as latest_status, l.lkey as latest_key, l.ljob as latest_job, ${latestFailure} as latest_failure,
@@ -286,7 +295,10 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true, withLa
   t.data->'branched_from' as branched_from,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops, t.data->'outside' as outside,
   t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'panel_refs' as panel_refs, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->'caps' as caps, t.data->'failover' as failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy, ${session} as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'bound_schedules' as bound_schedules, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, t.data->'panel_refs' as panel_refs, t.data->'delivery_state' as delivery_state, t.data->'worker_failover' as worker_failover, t.data->'caps' as caps, t.data->'failover' as failover, t.data->>'autonomy' as autonomy, t.data->'effective_autonomy' as effective_autonomy,
+  t.data->>'workspace' as workspace, t.data->>'desk_state' as desk_state, t.data->'search_commits' as search_commits, t.data->'search_artifacts' as search_artifacts,
+  ${searchRepos} as search_repos,
+  ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${latestLateral}
   ) l on true
@@ -406,6 +418,54 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
     // v110：插件面板槽的入口（最多 PANEL_REFS_MAX 个，长的字截短补省略号）
     const panelRefs = panelRefsOf(r.panel_refs);
     if (panelRefs) out.panel_refs = panelRefs;
+    // 统一检索轻字段：仅非空时透传并收紧条数与单条长度控体积；所有路径类值只保留末尾短名不泄露本机绝对路径
+    const cleanShortName = (raw: string, maxLen: number): string => {
+      let s: string = raw.trim();
+      if (!s) return '';
+      if (/^file:\/\//iu.test(s)) {
+        s = s.replace(/^file:\/\/(?:localhost)?/iu, '');
+      }
+      if (s.startsWith('/') || s.startsWith('~') || /^[a-zA-Z]:[/\\]?/u.test(s) || s.includes('/') || s.includes('\\')) {
+        const tail: string = s.replace(/[/\\]+$/u, '');
+        const parts: string[] = tail.split(/[/\\]/u).filter(Boolean);
+        if (!parts.length || (parts.length === 1 && (parts[0] === '~' || /^[a-zA-Z]:$/u.test(parts[0])))) return '';
+        s = parts[parts.length - 1] ?? '';
+      }
+      return s.slice(0, maxLen);
+    };
+    const shortList = (raw: unknown, maxLen: number, maxItems: number, basenameOnly = false): string[] | undefined => {
+      const vals: unknown = typeof raw === 'string' ? safeJson(raw) : raw;
+      if (!Array.isArray(vals)) return undefined;
+      const seen = new Set<string>();
+      const res: string[] = [];
+      for (const item of vals) {
+        const rawStr: string = str(item).trim();
+        const s: string = basenameOnly ? cleanShortName(rawStr, maxLen) : rawStr.slice(0, maxLen);
+        if (s && !seen.has(s)) {
+          seen.add(s);
+          res.push(s);
+          if (res.length >= maxItems) break;
+        }
+      }
+      return res.length ? res : undefined;
+    };
+    if (r.desk_state === 'closed' || r.desk_state === 'ephemeral') out.desk_state = r.desk_state;
+    const deliveryCommits = new Set<string>(
+      (out.delivery_state?.commits ?? []).map((c: string) => c.slice(0, 8).toLowerCase()),
+    );
+    const rawCommits: string[] | undefined = shortList(r.search_commits, 8, 3);
+    const sc: string[] | undefined = rawCommits?.filter((c: string) => !deliveryCommits.has(c.toLowerCase()));
+    if (sc && sc.length) out.search_commits = sc;
+    const sa: string[] | undefined = shortList(r.search_artifacts, 32, 3, true);
+    if (sa) out.search_artifacts = sa;
+    const sr: string[] | undefined = shortList(r.search_repos, 24, 3, true);
+    if (sr) out.search_repos = sr;
+    const ws: string = cleanShortName(str(r.workspace), 24);
+    const repoNames = new Set<string>([
+      ...(sr ?? []),
+      ...(out.repos ?? []).map((x) => x.name),
+    ]);
+    if (ws && !repoNames.has(ws)) out.workspace = ws;
   }
   // 干活话题当前是否已切到备用模型；自己选过配置的负责人也会切，同样带
   if (r.kind === 'topic' || r.kind === 'lead' || !r.kind) {

@@ -333,3 +333,338 @@ test('负责人调度（v68）：服务端把轮次的 wake 原样交给页面�
   assert.equal(wakeOf(['x']), undefined);
   assert.equal(wakeOf(undefined), undefined);
 });
+
+test('统一引擎（PGlite 零扩展）：工程字段、多词容错模糊、结构化筛选、预留 desk_state 与翻页', async () => {
+  const { pg, ex, put } = await db();
+  try {
+    await put(`insert into projects(key, title, status, data, updated_at) values ($1, $2, '在做', $3, $4)`,
+      ['p_eng', 'Covey 检索架构升级', JSON.stringify({ goal: '统一三处检索并支持容错匹配' }), NOW]);
+    const addTopic = (key, number, title, projectKey, data, at) =>
+      put(`insert into topics(key, number, title, project_key, data, updated_at) values ($1, $2, $3, $4, $5, $6)`,
+        [key, number, title, projectKey, JSON.stringify(data), at]);
+    const addTurn = (key, topicKey, seq, role, body, data) =>
+      put(`insert into turns(key, topic_key, seq, role, body, data) values ($1, $2, $3, $4, $5, $6)`,
+        [key, topicKey, seq, role, body, JSON.stringify(data)]);
+
+    await addTopic('t_eng', 2892, '统一检索引擎落地', 'p_eng', {
+      kind: 'topic',
+      state: '在做',
+      tone: 'running',
+      repos: [{ name: 'covey-core', branch: 'topic/T2892' }],
+      workspace: 'covey-wt',
+      search_commits: ['deadbeef1234'],
+      search_artifacts: ['unified-search-report.md'],
+      delivery_state: { label: '已验证', commits: ['cafe00112233'] },
+      gist: {
+        essence: '补齐高频工程字段索引',
+        goal: 'PGlite 与托管库零扩展兼容',
+        involves: ['web_history_search.py', 'workbench.search.ts'],
+        changed: ['searchIndex.ts'],
+        related: ['T2881'],
+      },
+      desk_state: 'open',
+    }, NOW - 120);
+
+    await addTopic('t_dm', 2893, '私聊账单排查', null, {
+      kind: 'topic',
+      state: '出错',
+      tone: 'stopped',
+      repos: [{ name: 'billing-svc' }],
+      desk_state: 'closed',
+    }, NOW - 12 * 86400);
+
+    await addTopic('t_grp', 2894, '群聊账单讨论', null, {
+      kind: 'topic',
+      state: '等你',
+      tone: 'waiting',
+      chat: { key: 'oc_grp1', name: '项目群' },
+      desk_state: 'open',
+    }, NOW - 300);
+
+    await addTopic('t_butler', null, '管家', null, {
+      kind: 'butler',
+      state: '做完',
+      tone: 'done',
+    }, NOW - 60);
+
+    await addTopic('t_lead', null, '负责人', 'p_eng', {
+      kind: 'lead',
+      state: '在做',
+      tone: 'running',
+    }, NOW - 90);
+
+    await addTurn('u_eng_1', 't_eng', 1, 'agent', '已完成 web_history_search 与 PGlite 搜索验证', {
+      ended_at: NOW - 100,
+      artifacts: [{ name: 'perf-benchmark-v2.json', path: 'misc/perf-benchmark-v2.json' }],
+      delivery: { commit: 'f00dbabe9999', deployed: 'local-selfhost', verified: '19/19 通过' },
+    });
+    await addTurn('u_butler_1', 't_butler', 1, 'agent', '管家提醒：核对账单和上线窗口', {
+      ended_at: NOW - 50,
+    });
+    await addTurn('u_dm_1', 't_dm', 1, 'agent', '账单任务因网络超时停住', {
+      ended_at: NOW - 12 * 86400,
+    });
+    await addTurn('u_grp_1', 't_grp', 1, 'agent', '群里也在讨论账单核对', {
+      ended_at: NOW - 290,
+    });
+    await addTurn('u_lead_1', 't_lead', 1, 'agent', '负责人安排了统一检索复审', {
+      ended_at: NOW - 80,
+    });
+
+    const s = new SearchReads(ex);
+
+    // 1. 高频工程字段：仓库、提交号（短前缀互配）、话题产物、轮次产物、轮次交付、完整 topic_gist
+    const byRepo = await s.search('covey-core');
+    assert.deepEqual(byRepo.groups.map((g) => [g.topic_key, g.fields]), [['t_eng', ['repo']]]);
+    const byCommitShort = await s.search('deadbeef');
+    assert.deepEqual(byCommitShort.groups.map((g) => [g.topic_key, g.fields]), [['t_eng', ['commit']]]);
+    const byTurnCommit = await s.search('f00dbabe');
+    assert.equal(byTurnCommit.groups[0].topic_key, 't_eng');
+    assert.ok(byTurnCommit.groups[0].fields.includes('commit'));
+    assert.match(byTurnCommit.groups[0].hits[0].snippet, /f00dbabe/i);
+    const byTurnArtifact = await s.search('perf-benchmark-v2');
+    assert.equal(byTurnArtifact.groups[0].topic_key, 't_eng');
+    assert.ok(byTurnArtifact.groups[0].fields.includes('artifact'));
+    assert.match(byTurnArtifact.groups[0].hits[0].snippet, /perf-benchmark-v2/i);
+    const byDelivery = await s.search('local-selfhost');
+    assert.equal(byDelivery.groups[0].topic_key, 't_eng');
+    assert.ok(byDelivery.groups[0].fields.includes('delivery'));
+    const byGistInvolves = await s.search('web_history_search.py searchIndex');
+    assert.equal(byGistInvolves.groups[0].topic_key, 't_eng');
+    const byCodeAndGist = await s.search('T2892 searchIndex');
+    assert.equal(byCodeAndGist.groups[0].topic_key, 't_eng');
+
+    // 2. 零扩展容错模糊匹配：分隔符归一、ASCII 1 编辑距离错字、中文隔字与邻字互换
+    const bySep = await s.search('web-history-search');
+    assert.equal(bySep.groups[0].topic_key, 't_eng');
+    const byTypo = await s.search('workbenhc.search');
+    assert.equal(byTypo.groups[0].topic_key, 't_eng');
+    const byCjkFuzzy = await s.search('统检引擎');
+    assert.equal(byCjkFuzzy.groups[0].topic_key, 't_eng');
+
+    // 3. 结构化筛选：scope=butler 放开并含管家对话、排除群聊与活跃专项
+    const noAbort = () => false;
+    const butlerScope = await s.search('账单', noAbort, { scope: 'butler' });
+    assert.deepEqual(
+      butlerScope.groups.map((g) => g.topic_key).sort(),
+      ['t_butler', 't_dm'],
+      'scope=butler 应包含管家本身和私聊散话题，排除群聊 t_grp',
+    );
+    const onlyButlerLayer = await s.search('账单', noAbort, { layer: 'butler' });
+    assert.deepEqual(onlyButlerLayer.groups.map((g) => g.topic_key), ['t_butler']);
+    const onlyProjectLayer = await s.search('复审', noAbort, { layer: 'project' });
+    assert.deepEqual(onlyProjectLayer.groups.map((g) => g.topic_key), ['t_lead']);
+    const onlySubtopic = await s.search('统一', noAbort, { layer: 'project_topic' });
+    assert.deepEqual(onlySubtopic.groups.map((g) => g.topic_key), ['t_eng']);
+    const onlyStopped = await s.search('账单', noAbort, { status: 'stopped' });
+    assert.deepEqual(onlyStopped.groups.map((g) => g.topic_key), ['t_dm']);
+    const onlyRecent7d = await s.search('账单', noAbort, { after: NOW - 7 * 86400 });
+    assert.ok(!onlyRecent7d.groups.some((g) => g.topic_key === 't_dm'), '12 天前的 t_dm 应被近 7 天筛选排除');
+    assert.ok(onlyRecent7d.groups.some((g) => g.topic_key === 't_butler'));
+
+    // 4. 预留 desk_state 筛选口
+    const closedOnly = await s.search('账单', noAbort, { desk: 'closed' });
+    assert.deepEqual(closedOnly.groups.map((g) => g.topic_key), ['t_dm']);
+    const openOnly = await s.search('账单', noAbort, { desk: 'open' });
+    assert.ok(openOnly.groups.every((g) => g.topic_key !== 't_dm'));
+
+    // 5. 翻页（offset / limit / total_groups / next_offset）
+    for (let i = 0; i < 6; i += 1) {
+      await addTopic(`pg_${i}`, 4000 + i, `分页专项任务 ${i}`, null, { kind: 'topic', state: '做完', tone: 'done' }, NOW - 500 + i * 10);
+      await addTurn(`pg_u_${i}`, `pg_${i}`, 1, 'agent', `统一分页标记项 ${i}`, { ended_at: NOW - 500 + i * 10 });
+    }
+    const page1 = await s.search('统一分页标记项', noAbort, { limit: 2, offset: 0 });
+    assert.equal(page1.groups.length, 2);
+    assert.equal(page1.total_groups, 6);
+    assert.equal(page1.more, true);
+    assert.equal(page1.next_offset, 2);
+    const page2 = await s.search('统一分页标记项', noAbort, { limit: 2, offset: page1.next_offset });
+    assert.equal(page2.groups.length, 2);
+    assert.equal(page2.next_offset, 4);
+    const page3 = await s.search('统一分页标记项', noAbort, { limit: 2, offset: page2.next_offset });
+    assert.equal(page3.groups.length, 2);
+    assert.equal(page3.more, false);
+    assert.equal(page3.next_offset, null);
+    const allIds = [...page1.groups, ...page2.groups, ...page3.groups].map((g) => g.topic_key);
+    assert.equal(new Set(allIds).size, 6, '三页合并不应有重复或漏项');
+  } finally {
+    await pg.close();
+  }
+});
+
+test('二轮回归：跨分隔符正文召回与摘要居中、JSONB 键名零误报、30 会话跨页零重复与精确 T 号置顶、两阶段边界一致', async () => {
+  const { pg, ex, put } = await db();
+  try {
+    const addTopic = (key, number, title, projectKey, data, at) =>
+      put(`insert into topics(key, number, title, project_key, data, updated_at) values ($1, $2, $3, $4, $5, $6)`,
+        [key, number, title, projectKey, JSON.stringify(data), at]);
+    const addTurn = (key, topicKey, seq, role, body, data) =>
+      put(`insert into turns(key, topic_key, seq, role, body, data) values ($1, $2, $3, $4, $5, $6)`,
+        [key, topicKey, seq, role, body, JSON.stringify(data)]);
+    const s = new SearchReads(ex);
+    const noAbort = () => false;
+
+    // 1) S2 & S3: webhistorysearch 跨分隔符命中正文 web_history_search，且首阶段长正文摘要居中带回命中词
+    const longPrefix = '前置铺垫背景说明'.repeat(55);
+    await addTopic('t_sep', 910, '普通标题', null, { kind: 'topic', state: '做完', tone: 'done' }, NOW - 50);
+    await addTurn('u_sep', 't_sep', 1, 'agent', `${longPrefix} 关键模块 web_history_search 与提交 ab12cd3 已落地。`, { ended_at: NOW - 50 });
+    const noSep = await s.search('webhistorysearch', noAbort);
+    assert.deepEqual(noSep.groups.map((g) => g.topic_key), ['t_sep']);
+    const hyphenRes = await s.search('web-history-search', noAbort);
+    assert.deepEqual(hyphenRes.groups.map((g) => g.topic_key), ['t_sep']);
+    assert.match(hyphenRes.groups[0].hits[0].snippet, /web_history_search/u);
+
+    // 2) S4: JSONB 键名（worktree_tail / commits）绝不误报，同时 gist.related 正常可搜
+    await addTopic('t_jsonb', 911, '常规排查', null, {
+      kind: 'topic',
+      state: '做完',
+      tone: 'done',
+      repos: [{ name: 'alpha', worktree_tail: '' }],
+      delivery_state: { layer: 'ready', label: '已就绪', commits: ['cc11dd22'] },
+      gist: { essence: '常规说明', related: ['REF8842', 'T8842'] },
+    }, NOW - 40);
+    assert.equal((await s.search('worktree_tail', noAbort)).groups.length, 0);
+    assert.equal((await s.search('commits', noAbort)).groups.length, 0);
+    assert.deepEqual((await s.search('REF8842', noAbort)).groups.map((g) => g.topic_key), ['t_jsonb']);
+    assert.deepEqual((await s.search('8842', noAbort)).groups.map((g) => g.topic_key), ['t_jsonb']);
+
+    // 3) S5 & S6: 30 个同词会话跨 3 页零重复、total_groups 恒定 30、精确 T999 号第 1 页置顶、触顶偏移自动停页
+    for (let i = 1; i <= 29; i += 1) {
+      await addTopic(`t_p_${i}`, 2000 + i, `分页验收主题 ${i}`, null, { kind: 'topic', state: '做完', tone: 'done' }, NOW - 500 + i);
+      await addTurn(`u_p_${i}`, `t_p_${i}`, 1, 'agent', `分页验收锚点词 999 轮次 ${i}`, { ended_at: NOW - 500 + i });
+    }
+    await addTopic('t_exact_999', 999, '最老但编号精确匹配 999', null, { kind: 'topic', state: '做完', tone: 'done' }, NOW - 99999);
+    await addTurn('u_exact_999', 't_exact_999', 1, 'agent', '分页验收锚点词', { ended_at: NOW - 99999 });
+    const p1 = await s.search('分页验收锚点词 999', noAbort, { limit: 10, offset: 0 });
+    const p2 = await s.search('分页验收锚点词 999', noAbort, { limit: 10, offset: 10 });
+    const p3 = await s.search('分页验收锚点词 999', noAbort, { limit: 10, offset: 20 });
+    assert.equal(p1.total_groups, 30);
+    assert.equal(p2.total_groups, 30);
+    assert.equal(p3.total_groups, 30);
+    assert.equal(p1.groups[0].topic_key, 't_exact_999', '编号精确命中应排在第 1 页首位');
+    const all30 = [...p1.groups, ...p2.groups, ...p3.groups].map((g) => g.topic_key);
+    assert.equal(all30.length, 30);
+    assert.equal(new Set(all30).size, 30, '跨 3 页零重复零漏项');
+    const atCap = await s.search('分页验收锚点词', noAbort, { limit: 10, offset: 2000 });
+    assert.equal(atCap.more, false);
+    assert.equal(atCap.next_offset, null);
+
+    // 4) S7: 精确命中数恰好等于 limit=5 且后有容错命中时，第 1 页 more=true、total_groups=6、第 2 页返回容错项
+    for (let i = 1; i <= 5; i += 1) {
+      await addTopic(`t_ex_${i}`, 3000 + i, `精确边界 ${i}`, null, { kind: 'topic', state: '做完', tone: 'done' }, NOW - 200 + i);
+      await addTurn(`u_ex_${i}`, `t_ex_${i}`, 1, 'agent', 'exact_bound_token', { ended_at: NOW - 200 + i });
+    }
+    await addTopic('t_fz_1', 3099, '容错边界 1', null, { kind: 'topic', state: '做完', tone: 'done' }, NOW - 300);
+    await addTurn('u_fz_1', 't_fz_1', 1, 'agent', 'exact_bound_tokne', { ended_at: NOW - 300 });
+    const b1 = await s.search('exact_bound_token', noAbort, { limit: 5, offset: 0 });
+    assert.equal(b1.more, true);
+    assert.equal(b1.total_groups, 6);
+    const b2 = await s.search('exact_bound_token', noAbort, { limit: 5, offset: 5 });
+    assert.deepEqual(b2.groups.map((g) => g.topic_key), ['t_fz_1']);
+
+    // 5) 轻分组（v112 mode='group'）在 scope / layer 筛选中的归属对齐
+    await put(`insert into projects(key, title, status, data, updated_at) values ($1, $2, '在做', $3, $4)`,
+      ['grp111aa', '读书分组', JSON.stringify({ mode: 'group', goal: '' }), NOW - 10]);
+    await addTopic('t_grp_member', 4010, '轻分组读书笔记', 'grp111aa', { kind: 'topic', state: '做完', tone: 'done' }, NOW - 10);
+    await addTopic('t_grp_sealed_lead', null, '封存负责人', 'grp111aa', { kind: 'lead', state: '做完', tone: 'done' }, NOW - 9);
+    await addTurn('u_grp_m', 't_grp_member', 1, 'agent', '分组对齐词 读书计划', { ended_at: NOW - 10 });
+    await addTurn('u_grp_l', 't_grp_sealed_lead', 1, 'agent', '分组对齐词 旧负责人记录', { ended_at: NOW - 9 });
+    assert.deepEqual((await s.search('分组对齐词', noAbort, { scope: 'grp111aa' })).groups.map((g) => g.topic_key), ['t_grp_member']);
+    assert.deepEqual((await s.search('分组对齐词', noAbort, { scope: 'butler' })).groups.map((g) => g.topic_key), []);
+    assert.deepEqual((await s.search('分组对齐词', noAbort, { layer: 'topic' })).groups.map((g) => g.topic_key), ['t_grp_member']);
+    assert.deepEqual((await s.search('分组对齐词', noAbort, { layer: 'project_topic' })).groups.map((g) => g.topic_key), []);
+    assert.deepEqual((await s.search('分组对齐词', noAbort, { layer: 'project' })).groups.map((g) => g.topic_key), []);
+    assert.equal((await s.search('读书分组', noAbort, { layer: 'project' })).projects.length, 0, 'layer=project 不列出无负责人轻分组');
+    assert.equal((await s.search('读书分组', noAbort, { layer: 'all' })).projects.length, 1, 'layer=all 仍可按名字搜到轻分组');
+  } finally {
+    await pg.close();
+  }
+});
+
+test('三轮回归：反引号/等号/file:///产物路径全脱敏、单字按范围先收窄并透出 truncated、>200 组分页总数恒定零跳变', async () => {
+  const { pg, ex, put } = await db();
+  const s = new SearchReads(ex);
+  const noAbort = () => false;
+  const addTopic = (key, number, title, projectKey, data, updatedAt) => put(
+    `insert into topics(key, number, title, project_key, state, updated_at, data) values ($1, $2, $3, $4, $5, $6, $7)`,
+    [key, number, title, projectKey, data.state ?? '做完', updatedAt, JSON.stringify(data)],
+  );
+  const addTurn = (key, topicKey, seq, role, body, data, updatedAt = null) => put(
+    `insert into turns(key, topic_key, seq, role, status, body, data, _updated_at) values ($1, $2, $3, $4, 'done', $5, $6, coalesce(to_timestamp($7), now()))`,
+    [key, topicKey, seq, role, body, JSON.stringify(data), updatedAt],
+  );
+  const NOW = Math.floor(Date.now() / 1000);
+  try {
+    // 1) P0-1: 反引号、path=、file://、中文标点、~/、Windows 路径及 artifactNamesFrom / artifacts_text 全部脱敏为短名
+    await addTopic('t_r3_path', 5001, '路径脱敏边界', null, {
+      kind: 'topic',
+      state: '做完',
+      tone: 'done',
+      search_artifacts: ['/srv/work/team-a/secret-deliverable.md', 'file:///srv/work/team-b/second.pdf'],
+    }, NOW - 10);
+    await addTurn(
+      'u_r3_path_1',
+      't_r3_path',
+      1,
+      'agent',
+      '脱敏哨兵 查看 `/srv/work/team-a/secret-backtick.md` 和 path=/srv/work/team-a/a.py 以及 file:///srv/work/team-a/b.py，/workspace/foo/c.ts。另外 ~/work/demo/d.md 与 C:\\Work\\demo\\e.txt 及 https://example.com/a/b/c.html 与 ./install',
+      {
+        ended_at: NOW - 10,
+        artifacts: [{ name: '/srv/work/team-a/turn-art.md' }],
+      },
+      NOW - 10,
+    );
+    const resPath = await s.search('脱敏哨兵', noAbort);
+    assert.equal(resPath.groups.length, 1);
+    const snipPath = resPath.groups[0].hits[0].snippet;
+    assert.ok(!snipPath.includes('/srv/work/'), `摘要不应泄露 /srv/work/: ${snipPath}`);
+    assert.ok(!snipPath.includes('/workspace/'), `摘要不应泄露 /workspace/: ${snipPath}`);
+    assert.ok(!snipPath.includes('file://'), `摘要不应泄露 file://: ${snipPath}`);
+    assert.ok(!snipPath.includes('~/work/'), `摘要不应泄露 ~/work/: ${snipPath}`);
+    assert.ok(!snipPath.includes('C:\\Work\\'), `摘要不应泄露 Windows 目录: ${snipPath}`);
+    assert.ok(snipPath.includes('secret-backtick.md') && snipPath.includes('a.py') && snipPath.includes('b.py') && snipPath.includes('c.ts'));
+    const resArt = await s.search('secret-deliverable.md', noAbort);
+    assert.equal(resArt.groups.length, 1);
+    assert.deepEqual(resArt.groups[0].artifacts, ['secret-deliverable.md', 'second.pdf']);
+    const resTurnArt = await s.search('turn-art.md', noAbort);
+    assert.equal(resTurnArt.groups.length, 1);
+    assert.ok(!resTurnArt.groups[0].hits[0].snippet.includes('/srv/work/'), resTurnArt.groups[0].hits[0].snippet);
+
+    // 2) P1-5 (S11): >200 精确话题（200 较新纯正文 + 10 较旧标题+正文双命中 = 210 唯一）+ 1 容错，第 1 页和第 6 页 total_groups 恒定 210，不双计、不跳变
+    for (let i = 1; i <= 200; i += 1) {
+      await addTopic(`t_w_new_${i}`, 6000 + i, `常规记录 ${i}`, null, { kind: 'topic', state: '做完', tone: 'done' }, NOW - 500 + i);
+      await addTurn(`u_w_new_${i}`, `t_w_new_${i}`, 1, 'agent', `窗口基线词 正文编号 ${i}`, { ended_at: NOW - 500 + i }, NOW - 500 + i);
+    }
+    for (let i = 1; i <= 10; i += 1) {
+      await addTopic(`t_w_old_${i}`, 6300 + i, `窗口基线词 双命中标题 ${i}`, null, { kind: 'topic', state: '做完', tone: 'done' }, NOW - 900 + i);
+      await addTurn(`u_w_old_${i}`, `t_w_old_${i}`, 1, 'agent', `窗口基线词 双命中正文 ${i}`, { ended_at: NOW - 900 + i }, NOW - 900 + i);
+    }
+    await addTopic('t_w_fuzzy', 6499, '近似噪音', null, { kind: 'topic', state: '做完', tone: 'done' }, NOW - 950);
+    await addTurn('u_w_fuzzy', 't_w_fuzzy', 1, 'agent', '窗口基错词 容错候选', { ended_at: NOW - 950 }, NOW - 950);
+    const w1 = await s.search('窗口基线词', noAbort, { limit: 40, offset: 0 });
+    const w6 = await s.search('窗口基线词', noAbort, { limit: 40, offset: 200 });
+    assert.equal(w1.total_groups, 210, '第 1 页应按精确并集去重计数为 210，不双计 10 个重叠话题');
+    assert.equal(w6.total_groups, 210, '第 6 页不应在扩窗后触发容错造成总数跳变');
+    assert.ok(!w6.groups.some((g) => g.topic_key === 't_w_fuzzy'), '精确命中 >=40 时翻页不应突现容错噪音');
+
+    // 3) P1-2 (S12): 单字查询先按 scope/layer 收窄话题再套 8,000 行扫描上限，低频专项不漏命中，超上限透出 truncated=true
+    await put(`insert into projects(key, title, status, data, updated_at) values
+      ('p_quiet_r3', '安静专项', '在做', '{"mode":"project"}', $1),
+      ('p_busy_r3', '繁忙专项', '在做', '{"mode":"project"}', $1)`, [NOW]);
+    await addTopic('t_quiet_r3', 7001, '低频专项旧讨论', 'p_quiet_r3', { kind: 'topic', state: '做完', tone: 'done' }, NOW - 50000);
+    await addTurn('u_quiet_r3', 't_quiet_r3', 1, 'agent', '安静专项里的 检 字记录', { ended_at: NOW - 50000 }, NOW - 50000);
+    await addTopic('t_busy_r3', 7002, '高频刷屏话题', 'p_busy_r3', { kind: 'topic', state: '做完', tone: 'done' }, NOW);
+    await put(`insert into turns(key, topic_key, seq, role, status, body, data, _updated_at)
+      select 'u_busy_r3_' || g, 't_busy_r3', g, 'agent', 'done', '日常记录无关键字 ' || g,
+        jsonb_build_object('ended_at', $1 - 8060 + g), to_timestamp($1 - 8060 + g)
+      from generate_series(1, 8050) g`, [NOW]);
+    const quietRes = await s.search('检', noAbort, { scope: 'p_quiet_r3' });
+    assert.deepEqual(quietRes.groups.map((g) => g.topic_key), ['t_quiet_r3'], '低频专项搜单字不应被其他专项 8,050 条无关轮次挤掉');
+    assert.equal(quietRes.truncated, undefined);
+    const busyRes = await s.search('罕', noAbort, { scope: 'p_busy_r3' });
+    assert.equal(busyRes.groups.length, 0);
+    assert.equal(busyRes.truncated, true, '限定范围内超过 8,000 条轮次触发预算截断时应透出 truncated=true');
+  } finally {
+    await pg.close();
+  }
+});

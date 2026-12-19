@@ -2517,7 +2517,7 @@ class Collector:
         kind = "butler" if butler else "lead" if project else "topic"
         body = {
             "number": number, "title": title, "project_key": (project["id"] if project else found.id if found else ""), "state": word,
-            "workspace": choice["workspace"], "harness": choice["harness"],
+            "workspace": _clean_workspace_name(choice["workspace"]), "harness": choice["harness"],
             "model": choice["model"], "model_name": choice["model_name"], "updated_at": updated, "unseen": unseen,
             "kind": kind, "round": ran_count}
         body.update(self.harness_of(choice["harness"], choice["model"], data))  # v62: harness_title and actions.
@@ -2626,6 +2626,54 @@ class Collector:
                     self.log(f"web collect topic delivery_state failed topic={topic[:12]}: {type(exc).__name__}: {exc}")
             if found_delivery:
                 body["delivery_state"] = found_delivery
+        desk_state = data.get("desk_state")
+        if desk_state in ("open", "closed", "ephemeral"):
+            body["desk_state"] = desk_state
+        if not (butler or project):
+            # Lightweight topic-level artifact names and commit hashes gathered from already-built turns and records
+            # so sidebar and quick-switch instant search cover engineering clues beyond the 3-day delivery_state window.
+            art_names: list[str] = []
+            art_seen: set[str] = set()
+            commit_hashes: list[str] = []
+            commit_seen: set[str] = set()
+            if isinstance(body.get("delivery_state"), dict):
+                for raw_commit in body["delivery_state"].get("commits") or ():
+                    cs = str(raw_commit or "").strip().lower()
+                    if cs and cs not in commit_seen and len(commit_hashes) < 8:
+                        commit_seen.add(cs)
+                        commit_hashes.append(cs)
+            for item in reversed(turn_items):
+                td = item.get("data") if isinstance(item, dict) else None
+                if not isinstance(td, dict):
+                    continue
+                for art in td.get("artifacts") or ():
+                    if not isinstance(art, dict):
+                        continue
+                    aname = _clean_workspace_name(art.get("name"))
+                    if aname and aname not in art_seen and len(art_names) < 8:
+                        art_seen.add(aname)
+                        art_names.append(aname)
+                td_deliv = td.get("delivery")
+                if isinstance(td_deliv, dict):
+                    for part in str(td_deliv.get("commit") or "").replace(",", " ").split():
+                        cs = part.strip().lower()[:12]
+                        if len(cs) >= 6 and cs not in commit_seen and len(commit_hashes) < 8:
+                            commit_seen.add(cs)
+                            commit_hashes.append(cs)
+            for rec in reversed(records):
+                if len(commit_hashes) >= 8:
+                    break
+                rdeliv = rec.get("delivery")
+                if isinstance(rdeliv, dict):
+                    for part in str(rdeliv.get("commit") or "").replace(",", " ").split():
+                        cs = part.strip().lower()[:12]
+                        if len(cs) >= 6 and cs not in commit_seen and len(commit_hashes) < 8:
+                            commit_seen.add(cs)
+                            commit_hashes.append(cs)
+            if art_names:
+                body["search_artifacts"] = art_names
+            if commit_hashes:
+                body["search_commits"] = commit_hashes
         if (kind == "topic" and self.shared.panels is not None and "outside" not in body
                 and not web_panel_slot.topic_refusal(
                     state, topic, chat, data=data,
@@ -3599,6 +3647,16 @@ class Collector:
             if ("steps" in extra or "progress_notes" in extra) and expired:
                 extra = {key: value for key, value in extra.items() if key not in ("steps", "total_steps", "progress_notes")}  # Not the cached dict: others read it.
             turn.update(extra)
+            if not recent and "delivery" not in turn:
+                raw_delivery = entry_job.get("delivery")
+                if isinstance(raw_delivery, dict):
+                    kept_delivery = {
+                        k: no_paths(raw_delivery[k]).strip()
+                        for k in ("commit", "deployed", "verified")
+                        if isinstance(raw_delivery.get(k), str) and no_paths(raw_delivery[k]).strip()
+                    }
+                    if kept_delivery:
+                        turn["delivery"] = kept_delivery
             self.fold_usage(state, turn, before.get(id(entry_job)) or ())
             # The memory notes are written after the turn has ended (app/memory/memory_collect.py), maybe within the same
             # second as its end: read them from the record every time, not from the cache.
@@ -5224,6 +5282,23 @@ def note_row(row) -> dict:
             "kind": str(row.get("kind") or "note"), "text": str(row["text"])}
 
 
+def _clean_workspace_name(raw) -> str:
+    """Keep only a short display name for workspace; never expose an absolute local directory path."""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text.lower().startswith("file://"):
+        text = text[7:]
+        if text.lower().startswith("localhost/"):
+            text = text[len("localhost"):]
+    if text.startswith(("/", "~")) or "/" in text or "\\" in text or re.fullmatch(r"[A-Za-z]:[/\\]*", text):
+        tail = text.rstrip("/\\")
+        if not tail or tail == "~" or re.fullmatch(r"[A-Za-z]:", tail):
+            return ""
+        text = tail.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+    return no_paths(text).strip()
+
+
 def launch_choice(form) -> dict:
     """What the launch form ``form`` (core/board_read.py launch_form) would start its topic with now, from the selects it recorded
     (app/launch/launch.py form_draft): {harness, model, model_name, label, effort, workspace}; {} without a form."""
@@ -5235,9 +5310,12 @@ def launch_choice(form) -> dict:
     harness, _, model = key.partition(":")
     harness, model = str(entry.get("harness") or harness or form.get("harness_id") or ""), str(entry.get("model") or model)
     defaults = form.get("form_defaults") if isinstance(form.get("form_defaults"), dict) else {}
+    raw_ws = defaults.get("workspace")
+    if not raw_ws:
+        raw_ws = defaults.get("path")
     return {"harness": harness, "model": model, "model_name": str(entry.get("display_name") or "") or model_name(model),
             "label": str(entry.get("label") or ""), "effort": str(form.get("selected_effort") or ""),
-            "workspace": str(defaults.get("path") or defaults.get("workspace") or "")}
+            "workspace": _clean_workspace_name(raw_ws)}
 
 
 def _orphan_lead(row) -> bool:

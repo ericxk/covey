@@ -1,6 +1,7 @@
 import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, Inject, Logger, NotFoundException, Optional, Param, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { NeedLogin } from '@lark-apaas/fullstack-nestjs-core';
+import { normalizeSearchFilters } from '@shared/search';
 import type {
   LocateResponse,
   OutboxRequest,
@@ -567,7 +568,7 @@ export class WorkbenchController {
     return respond<TopicCatalogPage>(req, res, () => this.svc.catalog(page));
   }
 
-  /** v68：带 v=2 是按会话聚合的 SearchResult；不带的旧页面照旧拿平铺的 SearchHit[]。页面关掉这次请求后不再起后面的查询 */
+  /** v68+：带 v=2 是按会话聚合的统一全库搜索（支持 scope/layer/status/time/after/desk 筛选与 offset/limit 翻页）；不带的旧页面照旧拿平铺的 SearchHit[] */
   @Get('search')
   search(
     @Req() req: Request,
@@ -575,13 +576,33 @@ export class WorkbenchController {
     @Query('q') q?: string,
     @Query('limit') limit?: string,
     @Query('v') v?: string,
+    @Query('scope') scope?: string,
+    @Query('layer') layer?: string,
+    @Query('status') status?: string,
+    @Query('time') time?: string,
+    @Query('after') after?: string,
+    @Query('desk') desk?: string,
+    @Query('offset') offset?: string,
   ): Promise<SearchHit[] | SearchResult> {
     mustBeOwner(req);
     const text: string = String(q ?? '');
     if (v !== '2') return timed(res, () => this.svc.searchLegacy(text, Number(limit) || 30));
     let closed = false;
     res.once('close', () => { closed = true; });
-    return timed(res, () => this.svc.search(text, () => closed));
+    const limNum: number | undefined = limit !== undefined && /^\d+$/u.test(limit.trim())
+      ? Math.min(Math.max(Number(limit.trim()), 1), 100)
+      : undefined;
+    const offNum: number | undefined = offset !== undefined && /^\d+$/u.test(offset.trim())
+      ? Math.min(Number(offset.trim()), 2000)
+      : undefined;
+    const filters = normalizeSearchFilters({ scope, layer, status, time, after, desk });
+    return timed(res, () =>
+      this.svc.search(text, () => closed, {
+        ...filters,
+        limit: limNum,
+        offset: offNum,
+      }),
+    );
   }
 
   /** v31：记忆的“查看原文”：那道题或那条消息在哪个话题的哪一轮 */

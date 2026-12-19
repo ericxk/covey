@@ -143,7 +143,7 @@ function hitOf(v: unknown): HistorySearchHit | undefined {
 function groupOf(v: unknown): HistorySearchGroup | undefined {
   if (!isObj(v)) return undefined;
   const o: Record<string, unknown> = obj(v);
-  if (!TOPIC_KEY_RE.test(str(o.topic_key)) || (o.kind !== 'topic' && o.kind !== 'lead')) return undefined;
+  if (!TOPIC_KEY_RE.test(str(o.topic_key)) || (o.kind !== 'topic' && o.kind !== 'lead' && o.kind !== 'butler')) return undefined;
   if (o.number !== null && !(Number.isInteger(o.number) && (o.number as number) > 0)) return undefined;
   if (o.project_key !== null && typeof o.project_key !== 'string') return undefined;
   if (typeof o.title !== 'string' || typeof o.chat !== 'string' || !Number.isInteger(o.count) || (o.count as number) < 1) return undefined;
@@ -174,6 +174,8 @@ export function historySearchResultOf(v: unknown): HistorySearchResult | undefin
   if (!Number.isInteger(o.total) || (o.total as number) < 0 || typeof o.more !== 'boolean') return undefined;
   if (!(HISTORY_SEARCH_ARCHIVE as readonly unknown[]).includes(o.archive) || typeof o.archive_note !== 'string') return undefined;
   if (!Number.isInteger(o.ms) || (o.ms as number) < 0) return undefined;
+  if (o.offset !== undefined && (!Number.isInteger(o.offset) || (o.offset as number) < 0)) return undefined;
+  if (o.truncated !== undefined && typeof o.truncated !== 'boolean') return undefined;
   const groups: Array<HistorySearchGroup | undefined> = o.groups.map(groupOf);
   if (groups.some((g) => g === undefined)) return undefined;
   return {
@@ -184,6 +186,8 @@ export function historySearchResultOf(v: unknown): HistorySearchResult | undefin
     archive: o.archive as HistorySearchArchive,
     archive_note: Array.from(o.archive_note).slice(0, NOTE_CHARS).join(''),
     ms: o.ms as number,
+    ...(typeof o.offset === 'number' && o.offset > 0 ? { offset: o.offset } : {}),
+    ...(o.truncated === true ? { truncated: true } : {}),
   };
 }
 

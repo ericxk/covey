@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from '@t
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { QuestionView, ReportResponse, SearchResult, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse, UsageDetailResponse, UsageReportResponse, UsageResponse } from '@shared/api.interface';
 import { isOpenQuestion } from '@shared/topicView';
-import { fetchMe, fetchReport, fetchSearchResult, fetchStats, fetchSnapshot, fetchUsage, fetchUsageDetail, fetchUsageReport, type Intent } from '@client/src/api/workbench';
+import { fetchMe, fetchReport, fetchSearchResult, fetchStats, fetchSnapshot, fetchUsage, fetchUsageDetail, fetchUsageReport, type Intent, type SearchRequestOpts } from '@client/src/api/workbench';
 import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@shared/api.interface';
 import { bootEntry, loadBootSync, siteOf, SNAP_WHO, storeNow, validBootSync, waitLateBoot, type IdbEntry, type IdbSyncMeta } from '@client/src/data/snapCache';
 import {
@@ -659,11 +659,22 @@ export function useTopicByNumber(): Map<number, SnapshotTopic> {
   }, [topics]);
 }
 
-/** v68：按会话聚合的搜索（搜索页、⌘K 共用一份缓存）；换了词时上一次的请求取消 */
-export const useSearchResult = (q: string) =>
+/** v68+：按会话聚合的统一全库搜索（搜索页、⌘K 共用缓存，支持结构化筛选与翻页）；换词时取消上一次请求 */
+export const useSearchResult = (q: string, opts?: SearchRequestOpts) =>
   useQuery<SearchResult>({
-    queryKey: ['search2', q.trim()],
-    queryFn: ({ signal }) => fetchSearchResult(q.trim(), signal),
+    queryKey: [
+      'search2',
+      q.trim(),
+      opts?.scope ?? 'all',
+      opts?.layer ?? 'all',
+      opts?.status ?? 'all',
+      opts?.time ?? 'all',
+      opts?.after ?? 0,
+      opts?.desk ?? 'all',
+      opts?.offset ?? 0,
+      opts?.limit ?? 0,
+    ],
+    queryFn: ({ signal }) => fetchSearchResult(q.trim(), opts, signal),
     enabled: q.trim().length > 0,
     placeholderData: keepPreviousData,
     staleTime: 10000,

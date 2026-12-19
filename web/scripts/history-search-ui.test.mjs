@@ -40,7 +40,7 @@ test('入口门控：仅 settings.ops 包含 history_search 时展示入口', ()
   assert.equal(historySearchSupported(['say', 'history_search']), true);
 });
 
-test('查询校验：纯 T 号走按号直查，单字与控制字符/不成对代理在前端温和提示不发请求', () => {
+test('查询校验：纯 T 号走按号直查，单字词已放开，控制字符/不成对代理仍在前端温和拦截', () => {
   assert.equal(checkHistorySearchQuery('   ').ok, false);
   assert.equal(checkHistorySearchQuery('   ').reason, 'empty');
 
@@ -50,11 +50,10 @@ test('查询校验：纯 T 号走按号直查，单字与控制字符/不成对�
     assert.equal(res.reason, 'tcode_only', raw);
   }
 
-  for (const raw of ['锁', 'a', '5', '第 二', 'T12 锁']) {
+  for (const [raw, expected] of [['锁', '锁'], ['a', 'a'], ['5', '5'], ['第 二', '第 二'], ['T12 锁', 't12 锁']]) {
     const res = checkHistorySearchQuery(raw);
-    assert.equal(res.ok, false, raw);
-    assert.equal(res.reason, 'too_short', raw);
-    assert.match(res.message, /2 个字以上/);
+    assert.equal(res.ok, true, raw);
+    assert.equal(res.query, expected, raw);
   }
 
   for (const raw of ['熔断\x01日志', '控制\x7f符', '半个代理\ud800字']) {
@@ -69,13 +68,13 @@ test('查询校验：纯 T 号走按号直查，单字与控制字符/不成对�
   assert.equal(digits.ok, true);
   assert.equal(digits.query, '514');
 
-  // T 号加 2 字词允许发 history_search，且标准化为小写空格连接
+  // T 号加词允许发 history_search，且标准化为小写空格连接
   const combo = checkHistorySearchQuery('T 514   熔断');
   assert.equal(combo.ok, true);
   assert.equal(combo.query, 't514 熔断');
 });
 
-test('发件载荷：不带顶层 topic_key 与 project_key，按专项筛选时写 payload.project_key', () => {
+test('发件载荷：不带顶层 topic_key 与 project_key，透传 scope=butler、结构化筛选与 offset 分页', () => {
   const globalReq = buildHistorySearchRequest('op_1', '  熔断  ');
   assert.deepEqual(globalReq, {
     op_id: 'op_1',
@@ -85,8 +84,24 @@ test('发件载荷：不带顶层 topic_key 与 project_key，按专项筛选时
   assert.equal('topic_key' in globalReq, false);
   assert.equal('project_key' in globalReq, false);
 
-  const butlerReq = buildHistorySearchRequest('op_2', '熔断', { projectKey: 'butler' });
-  assert.deepEqual(butlerReq.payload, { query: '熔断' });
+  const butlerReq = buildHistorySearchRequest('op_2', '熔断', {
+    projectKey: 'butler',
+    scope: 'butler',
+    layer: 'butler',
+    status: 'result',
+    time: '7d',
+    desk: 'open',
+    offset: 20,
+  });
+  assert.deepEqual(butlerReq.payload, {
+    query: '熔断',
+    scope: 'butler',
+    layer: 'butler',
+    status: 'result',
+    time: '7d',
+    desk: 'open',
+    offset: 20,
+  });
 
   const scopedReq = buildHistorySearchRequest('op_3', '熔断', { projectKey: '2837148da5c3', limit: 20 });
   assert.equal('project_key' in scopedReq, false);
@@ -890,13 +905,18 @@ test('静态源码核查：不打字自动发、全进层样式、不暴露环�
   assert.match(qsSrc, /historySearchSupported\(/);
   assert.doesNotMatch(searchSrc + qsSrc + hookSrc, /VITE_HISTORY_SEARCH|COVEY_HISTORY_SEARCH/);
 
-  // 2) 只在回车（带 IME 防护，且对单字 too_short 静默）或点按钮时触发，onChange 不调用 trigger
+  // 2) 回车与手动按钮均支持，近期不足自动无缝衔接本机历史，服务端正式透传 scope='butler' 与翻页，onChange 不触发
   assert.match(searchSrc, /!e\.nativeEvent\.isComposing && !composing\.current && e\.keyCode !== 229/);
   assert.match(searchSrc, /silentTCode: true, silentTooShort: true/);
   assert.match(searchSrc, /data-testid="history-search-btn"/);
+  assert.match(searchSrc, /data-testid="search-filters"/);
+  assert.match(searchSrc, /data-testid="search-load-more"/);
+  assert.match(searchSrc, /AUTO_HISTORY_THRESHOLD/);
   assert.match(searchSrc, /useCatalogNumber\(/);
-  assert.match(searchSrc, /HISTORY_SEARCH_LIMIT_MOST/);
-  assert.match(hookSrc, /targetScope === 'butler' \? HISTORY_SEARCH_LIMIT_MOST : undefined/);
+  assert.match(qsSrc, /data-testid="qs-filters"/);
+  assert.match(qsSrc, /QS_AUTO_HISTORY_THRESHOLD/);
+  assert.match(hookSrc, /targetScope === 'butler' \? 'butler' : undefined/);
+  assert.match(hookSrc, /loadMore/);
   assert.match(hookSrc, /\)\.catch\(\(\) => \{/);
 
   // 3) Conversation 过滤掉 history_search 发件行并展示第 N 轮提示条（兼容网页新建话题，不写死飞书原话题）
@@ -916,4 +936,171 @@ test('静态源码核查：不打字自动发、全进层样式、不暴露环�
   assert.match(searchSrc, /<Marked text=\{snippetText\(h\.snippet\)\}/);
   assert.match(quickSwitchLogicSrc, /sub:\s*snippetText\(top\.snippet\)/);
   assert.match(quickSwitchLogicSrc, /sub:\s*snippetText\(g\.hits\[0\]\.snippet\)/);
+
+  // 6) 二轮与三轮审查回归守卫：旧 Bridge 能力标记降级、isPlaceholderData 占位防串台、HScroll 移动端横滑、手机端 16px 防缩放、不绕过自动历史阈值、无滚底风暴
+  assert.match(searchSrc, /historySearchV2Supported\(/);
+  assert.match(qsSrc, /historySearchV2Supported\(/);
+  assert.match(searchSrc, /isPlaceholderData/);
+  assert.match(qsSrc, /isPlaceholderData/);
+  assert.match(searchSrc, /<HScroll\s+className="sr-filter-scroll"/);
+  assert.match(searchSrc, /data-testid="search-scan-truncated"/);
+  assert.match(qsSrc, /<HScroll\s+className="qs-filters-hs"/);
+  assert.match(hookSrc, /!v2 && nf\.layer === 'butler'/);
+  assert.match(hookSrc, /HISTORY_SEARCH_OFFSET_MOST/);
+  assert.match(hookSrc, /loadMoreError/);
+  assert.match(qsSrc, /failedOffsetRef/);
+  assert.match(qsSrc, /!serverLoadError/);
+  assert.match(cssSrc, /\.cv\.m\s+\.qs-filter-sel\s*\{[^}]*font-size:\s*var\(--fs-input\)/);
+  assert.doesNotMatch(searchSrc, /单页上限/);
+});
+
+test('二轮回归：旧 Bridge 缺少 history_search_v2 时降级最小载荷与 2 字下限，且 ⌘K 翻页 turnsCap 不吞已加载组', async () => {
+  const { historySearchV2Supported } = await import('@client/src/cv/historySearch');
+  assert.equal(historySearchV2Supported(['history_search']), false);
+  assert.equal(historySearchV2Supported(['history_search', 'history_search_v2']), true);
+  assert.equal(checkHistorySearchQuery('锁', true).ok, true);
+  assert.equal(checkHistorySearchQuery('锁', false).ok, false);
+  assert.equal(checkHistorySearchQuery('锁', false).reason, 'too_short');
+  assert.equal(checkHistorySearchQuery('锁超时', false).ok, true);
+
+  // 旧 Bridge 降级请求只发 {query, project_key, limit}，不发 scope/layer/status/time/after/desk/offset
+  const legacyReq = buildHistorySearchRequest('op-legacy', '锁超时', {
+    projectKey: 'p123456',
+    scope: 'butler',
+    layer: 'butler',
+    status: 'stopped',
+    time: '7d',
+    after: 1000,
+    desk: 'closed',
+    offset: 20,
+    limit: 20,
+    v2: false,
+  });
+  assert.deepEqual(legacyReq.payload, { query: '锁超时', project_key: 'p123456', limit: 20 });
+
+  // ⌘K 翻页后 30 组 history 结果全部露出，不被 turnsCap=12/24 吞掉
+  const manyHistoryGroups = Array.from({ length: 30 }, (_, idx) => ({
+    topic_key: `kh_${idx}`,
+    number: 500 + idx,
+    title: `历史对话 ${idx}`,
+    kind: 'topic',
+    project_key: null,
+    chat: '',
+    on_page: false,
+    count: 1,
+    at: 1_790_000_000 + idx,
+    hits: [{ job_id: `jh_${idx}`, turn: 1, role: 'agent', where: '结果', snippet: `命中翻页词 ${idx}`, at: 1_790_000_000 + idx, archived: true }],
+  }));
+  const secs = quickSections({
+    topics: [],
+    projects: [],
+    hasButler: true,
+    memory: [],
+    server: { terms: ['翻页词'], groups: [], projects: [], archived: [], more: false },
+    now: 1_796_401_000,
+    q: '翻页词',
+    canHistorySearch: true,
+    historyV2: true,
+    history: sampleResult({ terms: ['翻页词'], groups: manyHistoryGroups, total: 30, more: false }),
+  });
+  const turnItems = secs.find((s) => s.key === 'turns')?.items ?? [];
+  assert.equal(turnItems.length, 30, '⌘K 历史翻页后 30 组应全部展示而非被截断在 12 条');
+});
+
+test('三轮回归：负向 groupProjectIds 消除冷启动清空与历史专项分裂；老 Bridge 未知状态归档按筛选拒收', () => {
+  const now = 1_765_000_000;
+  // 1) P1-1: 冷启动快照未到达（groupProjectIds 为空 Set）时，layer='project_topic' 保留服务端返回的专项话题，不误清空
+  const coldStart = mergeSearchResults({
+    recent: [{
+      topic_key: 't_proj_cold',
+      number: 901,
+      title: '冷启动专项话题',
+      kind: 'topic',
+      project_key: 'p_managed_cold',
+      fields: ['title'],
+      count: 1,
+      hits: [{ seq: 1, role: 'agent', by: null, snippet: '命中正文', at: now - 10 }],
+      at: now - 10,
+      chat: '',
+      tone: 'done',
+    }],
+    history: null,
+    scope: 'all',
+    filters: { layer: 'project_topic' },
+    now,
+    projectIds: new Set(),
+    groupProjectIds: new Set(),
+    snapTopics: new Map(),
+  });
+  assert.deepEqual(coldStart.groups.map((g) => g.topic_key), ['t_proj_cold']);
+
+  // 已删/历史专项老话题（不在当前 snap.projects 中，也不在 groupProjectIds 中）：归 project_topic，不渗入 topic
+  const histTopic = {
+    topic_key: 't_deleted_proj',
+    number: 902,
+    title: '历史专项老话题',
+    kind: 'topic',
+    project_key: 'p_deleted_old',
+    fields: ['title'],
+    count: 1,
+    hits: [{ seq: 1, role: 'agent', by: null, snippet: '历史正文', at: now - 20 }],
+    at: now - 20,
+    chat: '',
+    tone: 'done',
+  };
+  const lightGroupTopic = {
+    topic_key: 't_light_grp',
+    number: 903,
+    title: '轻分组话题',
+    kind: 'topic',
+    project_key: 'grp_notes',
+    fields: ['title'],
+    count: 1,
+    hits: [{ seq: 1, role: 'agent', by: null, snippet: '轻分组正文', at: now - 15 }],
+    at: now - 15,
+    chat: '',
+    tone: 'done',
+  };
+  const groupProjectIds = new Set(['grp_notes']);
+  assert.deepEqual(
+    mergeSearchResults({ recent: [histTopic, lightGroupTopic], history: null, filters: { layer: 'topic' }, now, groupProjectIds }).groups.map((g) => g.topic_key),
+    ['t_light_grp'],
+  );
+  assert.deepEqual(
+    mergeSearchResults({ recent: [histTopic, lightGroupTopic], history: null, filters: { layer: 'project_topic' }, now, groupProjectIds }).groups.map((g) => g.topic_key),
+    ['t_deleted_proj'],
+  );
+
+  // 2) P1-4: 老 Bridge（historyV2=false 或省略）返回不在 snapTopics 中的归档老话题时，status/desk 筛选严格拒收；historyV2=true 时信任服务端筛选放行
+  const archivedHistory = {
+    terms: ['检索'],
+    groups: [{
+      topic_key: 't_old_archived',
+      number: 55,
+      title: '老的归档话题',
+      kind: 'topic',
+      project_key: null,
+      chat: '',
+      count: 1,
+      at: now - 100,
+      hits: [{ job_id: '55', turn: 1, role: 'agent', where: '结果', snippet: '检索完成', at: now - 100, archived: true }],
+    }],
+    total: 1,
+    more: false,
+    archive: 'searched',
+    archive_note: '',
+    ms: 5,
+  };
+  assert.equal(
+    mergeSearchResults({ recent: [], history: archivedHistory, filters: { status: 'stopped' }, now, snapTopics: new Map(), historyV2: false }).groups.length,
+    0,
+  );
+  assert.equal(
+    mergeSearchResults({ recent: [], history: archivedHistory, filters: { desk: 'closed' }, now, snapTopics: new Map(), historyV2: false }).groups.length,
+    0,
+  );
+  assert.equal(
+    mergeSearchResults({ recent: [], history: archivedHistory, filters: { status: 'stopped' }, now, snapTopics: new Map(), historyV2: true }).groups.length,
+    1,
+  );
 });

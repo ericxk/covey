@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   archivePath,
+  buildSearchPageUrl,
   convPath,
   flatItems,
   keepActiveAfterExpand,
@@ -21,8 +22,15 @@ import {
   quickSections,
   sliceVisibleSections,
   stepQuickSwitchIndex,
+  topicHit,
 } from '../client/src/cv/quickSwitch.ts';
-import { markParts, searchTerms } from '../shared/search.ts';
+import {
+  getSearchIndex,
+  matchSidebarProject,
+  matchSidebarTopicTier,
+  searchTopicsIndexed,
+} from '../client/src/cv/searchIndex.ts';
+import { allowsOlderCatalog, markParts, searchTerms } from '../shared/search.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const src = (f) => readFileSync(join(CV, f), 'utf8');
@@ -175,7 +183,7 @@ test('作用域与 @负责人 语法：限定管家或指定专项时同步过�
   assert.deepEqual(butlerRes.map((x) => x.key), ['topics', 'turns', 'all']);
   assert.deepEqual(butlerRes[0].items.map((i) => i.id), ['t:d', 't:a', 't:old_b']);
   assert.deepEqual(butlerRes[1].items.map((i) => i.id), ['g:x1']);
-  assert.equal(butlerRes.at(-1).items[0].to, '/search?q=%E5%8F%91%E5%B8%83');
+  assert.equal(butlerRes.at(-1).items[0].to, '/search?q=%E5%8F%91%E5%B8%83&scope=butler');
 
   // 通过显式 scope='p1' 限定只看专项 p1 下的话题（含更早）与负责人正文
   const projRes = quickSections({ ...base, q: '发布', scope: 'p1', server });
@@ -504,7 +512,7 @@ test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切
   const qcss = src('chat-v4.css');
   assert.match(qcss, /\.cv \.qs-in input\s*\{[^}]*min-width:\s*0;[\s\S]{0,160}text-overflow:\s*ellipsis;/u);
   assert.match(qcss, /\.cv \.qs-in\s*>\s*kbd\s*\{[^}]*flex:\s*none;/u);
-  assert.match(src('Search.tsx'), /useSearchResult\(term\)/);
+  assert.match(src('Search.tsx'), /useSearchResult\(term,\s*activeFilters\)/);
   assert.match(src('Conversation.tsx'), /<ActRow\b/u);
   assert.match(src('ActRow.tsx'), /aria-expanded=\{open\}/u);
   assert.match(src('TopicPage.tsx'), /<ArchiveFetch topicKey=\{key\} here=\{false\}/);
@@ -684,4 +692,152 @@ test('对话里提到（kind=turn）摘录统一经 snippetText 清洗并保持�
   assert.equal(appItem?.sub, '路径 /srv/covey/app | **原样说明**');
   const projItem = secs.find((s) => s.key === 'projects')?.items.find((i) => i.id === 'j:p_md');
   assert.equal(projItem?.sub, '- 保持原样 | 路径 /srv/a/b');
+});
+
+test('统一侧栏与 ⌘K 索引：多词、完整 topic_gist、仓库/提交号/产物/交付状态与容错匹配三处一致', () => {
+  const richProjects = [
+    { key: 'p_eng', title: '统一检索重构', goal: '全库模糊查询与筛选', status: '在做', updated_at: 200, counts: { topics: 3, waiting: 1, running: 1 } },
+  ];
+  const richTopics = [
+    topic('eng_1', 2892, '统一检索引擎落地', {
+      project_key: 'p_eng',
+      state: '在做',
+      updated_at: 1000 * 86400 - 300,
+      repos: [{ name: 'covey', branch: 'topic/T2892' }, { name: 'covey-web' }],
+      workspace: 'covey-worktree',
+      search_commits: ['a1b2c3d4e5f6'],
+      search_artifacts: ['search-delivery-report.md'],
+      delivery_state: { label: '已验证', commits: ['99887766aabb'] },
+      gist: {
+        essence: '合并侧栏、快切与搜索页拆词排序',
+        goal: '零扩展兼容 PGlite 与 Postgres',
+        involves: ['web_history_search.py', 'workbench.search.ts'],
+        changed: ['searchIndex.ts'],
+        related: ['T2881'],
+      },
+      desk_state: 'open',
+    }),
+    topic('eng_2', 2893, '老版本账单核对', {
+      project_key: null,
+      state: '出错',
+      tone: 'stopped',
+      updated_at: 1000 * 86400 - 15 * 86400,
+      repos: [{ name: 'billing-core' }],
+      desk_state: 'closed',
+    }),
+    { ...topic('butler', null, '管家'), kind: 'butler', updated_at: 1000 * 86400 - 60, state: '等你' },
+  ];
+  const idx = getSearchIndex(richTopics, richProjects);
+
+  // 1. 侧栏与 ⌘K 共用索引：支持多词 + topic_gist 全字段 + 仓库 + 提交号 + 产物 + 交付状态 + 容错
+  for (const q of [
+    '统一 零扩展',
+    'covey-web a1b2c3d',
+    '99887766',
+    'search-delivery-report',
+    'webhistorysearch',
+    'searchIndex 已验证',
+    'workbenhc.search',
+  ]) {
+    const terms = searchTerms(q);
+    assert.ok(matchSidebarTopicTier(idx, richTopics[0], terms) >= 0, `侧栏应命中: ${q}`);
+    assert.deepEqual(searchTopicsIndexed(idx, terms, 10).map((t) => t.key), ['eng_1'], `⌘K 应命中: ${q}`);
+  }
+  assert.equal(matchSidebarProject(richProjects[0], searchTerms('检索 模糊')), true, '侧栏专项同步支持多词命中目标');
+
+  // 2. 结构化筛选：层级 / 状态 / 时间范围 / 预留 desk_state
+  const now = 1000 * 86400;
+  assert.deepEqual(
+    searchTopicsIndexed(idx, [], 10, { layer: 'project_topic', now }).map((t) => t.key),
+    ['eng_1'],
+  );
+  assert.deepEqual(
+    searchTopicsIndexed(idx, [], 10, { layer: 'topic', now }).map((t) => t.key),
+    ['eng_2'],
+  );
+  assert.deepEqual(
+    searchTopicsIndexed(idx, [], 10, { status: 'stopped', now }).map((t) => t.key),
+    ['eng_2'],
+  );
+  assert.deepEqual(
+    searchTopicsIndexed(idx, [], 10, { time: '7d', now }).map((t) => t.key),
+    ['eng_1'],
+  );
+  assert.deepEqual(
+    searchTopicsIndexed(idx, [], 10, { desk: 'closed', now }).map((t) => t.key),
+    ['eng_2'],
+  );
+
+  // 3. quickSections 携带结构化筛选时透传给「全部结果」链接，且 layer='butler' 展示管家入口
+  const butlerOnly = quickSections({
+    topics: richTopics,
+    projects: richProjects,
+    hasButler: true,
+    memory: [],
+    server: null,
+    now,
+    q: '管家',
+    filters: { layer: 'butler', status: 'waiting', time: '7d' },
+  });
+  const allItem = butlerOnly.find((s) => s.key === 'all')?.items[0];
+  assert.ok(allItem);
+  assert.equal(allItem.to, buildSearchPageUrl('管家', { scope: 'all', layer: 'butler', status: 'waiting', time: '7d' }));
+  assert.match(allItem.to, /layer=butler/u);
+  assert.match(allItem.to, /status=waiting/u);
+  assert.match(allItem.to, /time=7d/u);
+
+  // 4. 侧栏组件源码确认已接入统一索引而非字面 includes，且保留作用域、只看活跃隐藏更早与单遍打分
+  const side = src('Sidebar.tsx');
+  assert.match(side, /getSearchIndex\(/u);
+  assert.match(side, /matchSidebarTopicTier\(/u);
+  assert.match(side, /matchSidebarProject\(/u);
+  assert.match(side, /buildSearchPageUrl\(q,\s*scopeMeta/u);
+  assert.match(side, /filtering && !activeOnly && catalogRows\.length > 0/u);
+  assert.match(side, /filterAndSortKids/u);
+
+  // 5. 二轮回归：exactOlderItems 尊重 layer 筛选，topicHit 覆盖 search_repos，allowsOlderCatalog 在任意 status != all 时拒绝
+  assert.equal(topicHit({ ...richTopics[0], repos: undefined, workspace: undefined, search_repos: ['solo-repo'] }, searchTerms('solo-repo'), ''), true);
+  for (const st of ['waiting', 'running', 'result', 'stopped']) {
+    assert.equal(allowsOlderCatalog({ status: st }), false, `status=${st} 不得混入无状态的 catalog 更早话题`);
+  }
+  const exactArchived = quickSections({
+    topics: [],
+    projects: richProjects,
+    hasButler: true,
+    memory: [],
+    server: {
+      terms: ['t777'],
+      groups: [],
+      projects: [],
+      archived: [
+        { key: 'arch_proj', number: 777, title: '专项老话题', project: '统一检索', essence: '要点', at: now - 3600, chat: '', project_key: 'p_search' },
+      ],
+      more: false,
+    },
+    now,
+    q: 'T777',
+    filters: { layer: 'topic' },
+  });
+  const topicSec = exactArchived.find((s) => s.key === 'topics');
+  assert.equal(topicSec?.items.length ?? 0, 0, 'layer=topic 时 exactOlderItems 不得放行带 project_key 的专项老话题');
+
+  // 6. 轻分组（v112 mode='group'）前端索引与 quickSections 对齐
+  const groupProj = { key: 'grp_read', title: '读书轻分组', goal: '', status: '在做', mode: 'group', updated_at: now - 5 };
+  const groupTopic = { ...richTopics[1], key: 'grp_t1', number: 888, title: '轻分组笔记', project_key: 'grp_read', tone: 'done' };
+  const gIdx = getSearchIndex([...richTopics, groupTopic], [...richProjects, groupProj]);
+  assert.deepEqual(searchTopicsIndexed(gIdx, searchTerms('轻分组笔记'), 10, { scope: 'grp_read', now }).map((t) => t.key), ['grp_t1']);
+  assert.deepEqual(searchTopicsIndexed(gIdx, searchTerms('轻分组笔记'), 10, { scope: 'butler', now }).map((t) => t.key), []);
+  assert.deepEqual(searchTopicsIndexed(gIdx, searchTerms('轻分组笔记'), 10, { layer: 'topic', now }).map((t) => t.key), ['grp_t1']);
+  assert.deepEqual(searchTopicsIndexed(gIdx, searchTerms('轻分组笔记'), 10, { layer: 'project_topic', now }).map((t) => t.key), []);
+  const grpProjLayer = quickSections({
+    topics: [...richTopics, groupTopic],
+    projects: [...richProjects, groupProj],
+    hasButler: true,
+    memory: [],
+    server: null,
+    now,
+    q: '读书轻分组',
+    filters: { layer: 'project' },
+  });
+  assert.equal(grpProjLayer.find((s) => s.key === 'projects')?.items.length ?? 0, 0, 'layer=project 不把轻分组当专项');
 });

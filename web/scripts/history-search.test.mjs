@@ -73,7 +73,7 @@ test('入参照 ⌘K 拆词后理成一句：大小写、全角、多余空格�
   assert.deepEqual(payload, { query: 'sqlite 锁超时', limit: 50 });
 });
 
-test('带话题或专项、多带别的键、没词、只写 T 号或全是单字、专项 key 或 limit 不对都打回', () => {
+test('带话题或专项、多带别的键、没词、只写纯 T 号、专项 key / limit / 筛选参数不对都打回；单字词与结构化筛选放行', () => {
   const check = (payload, req = {}) => () => checkOutbox('history_search', payload, { op_id: 'hs', kind: 'history_search', ...req });
   assert.throws(check({ query: 'sqlite' }, { topic_key: 't1' }), /不带 topic_key、project_key/u);
   assert.throws(check({ query: 'sqlite' }, { project_key: PROJECT }), /专项写在 payload 的 project_key/u);
@@ -81,12 +81,33 @@ test('带话题或专项、多带别的键、没词、只写 T 号或全是单�
   assert.throws(check({}), /要带要搜的词/u);
   assert.throws(check({ query: '   ' }), /要带要搜的词/u);
   assert.throws(check({ query: 'sql\0ite' }), /搜的词里有控制字符或不完整的字，删掉再搜/u);
-  assert.throws(check({ query: 'T514' }), /至少要有一个 2 个字以上的词（只写 T 号的直接按号找）/u);
-  assert.throws(check({ query: '#514 锁' }), /至少要有一个 2 个字以上的词/u);
-  assert.throws(check({ query: '第 二' }), /至少要有一个 2 个字以上的词/u);
+  assert.throws(check({ query: 'T514' }), /至少要带一个不是 T 号的词（只写 T 号的直接按号找）/u);
   assert.throws(check({ query: 'sqlite', project_key: 'P01' }), /project_key 不对/u);
   for (const project_key of [7, null]) assert.throws(check({ query: 'sqlite', project_key }), /project_key 不对/u);
   for (const limit of [0, 51, 1.5, '20', null]) assert.throws(check({ query: 'sqlite', limit }), /limit 要是 1 到 50 的整数/u);
+  assert.throws(check({ query: 'sqlite', scope: 'team' }), /scope 不对/u);
+  assert.throws(check({ query: 'sqlite', layer: 'unknown' }), /layer 不对/u);
+  assert.throws(check({ query: 'sqlite', status: 'bad' }), /status 不对/u);
+  assert.throws(check({ query: 'sqlite', time: '90d' }), /time 不对/u);
+  assert.throws(check({ query: 'sqlite', desk: 'archived' }), /desk 不对/u);
+  assert.throws(check({ query: 'sqlite', offset: -1 }), /offset 要是 0 到 500 的整数/u);
+  assert.throws(check({ query: 'sqlite', offset: 501 }), /offset 要是 0 到 500 的整数/u);
+
+  // 单字词、仅看管家 scope='butler'、层级/状态/时间/desk_state 与 offset 分页均放行并规范化
+  assert.deepEqual(
+    historySearchShape({ query: '#514 锁', scope: 'butler', layer: 'butler', status: 'result', time: '7d', desk: 'open', offset: 20 }, '', ''),
+    { query: 't514 锁', limit: HISTORY_SEARCH_LIMIT, scope: 'butler', layer: 'butler', status: 'result', time: '7d', desk: 'open', offset: 20 },
+  );
+  assert.deepEqual(historySearchShape({ query: '锁' }, '', ''), { query: '锁', limit: HISTORY_SEARCH_LIMIT });
+  // kind='butler' 的回执组和分页/截断元数据可正常通过形状校验
+  const withButler = historySearchResultOf(result({
+    groups: [group({ kind: 'butler', topic_key: 'butler_main', number: null, title: '大厅 · 管家', project_key: null })],
+    offset: 20,
+    truncated: true,
+  }));
+  assert.equal(withButler.groups[0].kind, 'butler');
+  assert.equal(withButler.offset, 20);
+  assert.equal(withButler.truncated, true);
 });
 
 test('Covey 从没露过面：这一单当场记成 offline 写进发件表（failed、带 _data），不进 inbox 也不让页面白等', async () => {

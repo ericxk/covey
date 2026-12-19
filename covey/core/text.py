@@ -605,13 +605,33 @@ def clip(text, limit):
     return text if len(text) <= limit else re.sub(r"\\+$|&[#\w]*$", "", text[:limit]) + "…"
 
 
-# An absolute path of two parts or more: a page that may be hosted on another machine gets its last part only.
+# Local absolute paths (Unix ``/a/b``, home ``~/a``, ``file://...``, Windows ``C:\a\b``): a page that may be hosted on
+# another machine gets the basename only, while URLs (``https://...``) and relative paths (``./install``) stay intact.
+_FILE_URI_PATH = re.compile(
+    r"file://(?:localhost)?/+(?:[A-Za-z]:[/\\])?(?:[^\s\"'`<>()\[\]{}，、。；;：:/\\]+[/\\])*([^\s\"'`<>()\[\]{}，、。；;：:/\\]+)[/\\]?",
+    re.I,
+)
+_HOME_PATH = re.compile(
+    r"(?<![\w.])~/(?:[^\s\"'`<>()\[\]{}，、。；;：:/\\]+/)*([^\s\"'`<>()\[\]{}，、。；;：:/\\]+)/?"
+)
+_WIN_PATH = re.compile(
+    r"(?<![\w/\\])[A-Za-z]:[/\\](?:[^\s\"'`<>()\[\]{}，、。；;：:/\\]+[/\\])*([^\s\"'`<>()\[\]{}，、。；;：:/\\]+)[/\\]?"
+)
 _LOCAL_PATH = re.compile(r"(?<![\w.~/])/(?:[\w.@+-]+/)+([\w.@+-]+)/?")
 
 
 def no_paths(text) -> str:
     """``text`` with each absolute local path as its last part ("…/worktrees/T1/covey-internal 不在…" -> "covey-internal 不在…")."""
-    return _LOCAL_PATH.sub(r"\1", str(text or ""))
+    out = str(text or "")
+    if "file://" in out.lower():
+        out = _FILE_URI_PATH.sub(r"\1", out)
+    if "~/" in out:
+        out = _HOME_PATH.sub(r"\1", out)
+    if ":\\" in out or ":/" in out:
+        out = _WIN_PATH.sub(r"\1", out)
+    if "/" in out:
+        out = _LOCAL_PATH.sub(r"\1", out)
+    return out
 
 
 _SEGMENTS = re.compile(r"&&|\|\||[;|\n]")

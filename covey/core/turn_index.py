@@ -67,7 +67,7 @@ from covey.core.text import cut
 # checkpoint a passing error kept out, so it is built again. 3: a checkpoint field that is a dict or holds one is kept as its
 # values (``plain``); a generation of 2 kept Python's dict literal of it ("{'essence': …}"), braces, quotes and keys, which a
 # search showed and matched, so it is built again and not read meanwhile.
-SCHEMA = 3
+SCHEMA = 4  # v4: index words() also captures workspace_name, artifact basenames and old-turn delivery fields.
 DIR = "turn-index"  # <state>/turn-index/ on a local disk, turn-index-<state key>/ in COVEY_LOCK_ROOT.
 LOCK_ROOT, LOCAL = "lock_root", "local"  # Where (``place``).
 LOCK = ".lock"  # Held by the one Bridge that keeps the index (in COVEY_LOCK_ROOT when set, core/file_lock.py).
@@ -122,10 +122,12 @@ class Stopped(Exception):
 @dataclasses.dataclass(frozen=True)
 class Older:
     """What the index found: ``turns``, each (its record's RECORD fields, its words), or why it could not look (``missing``);
-    ``waiting`` when that is only for now (being built), not for good on this machine."""
+    ``waiting`` when that is only for now (being built), not for good on this machine; ``truncated`` when a caller's scan budget
+    cut a short-needle scan short so newer turns were checked without reading every archived row."""
     turns: tuple = ()
     missing: str = ""
     waiting: bool = False
+    truncated: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -211,18 +213,56 @@ def plain(value) -> str:
 
 def words(record, checkpoint) -> list[tuple[str, str, bool]]:
     """(where, text, made) of each field topics_search reads of a turn: its result, each field of its checkpoint but SKIPPED
-    (``checkpoint``: the file's fields; a list's items one by one, each as ``plain`` has it), its status line and the owner's
-    words; made is True for what the turn wrote, False for the owner's words (user_text, and the checkpoint's OWNERS). Not
-    prompt_text: that is what the Harness got, the owner's words with what the Bridge put around them."""
+    (``checkpoint``: the file's fields; a list's items one by one, each as ``plain`` has it), its status line, the owner's
+    words, and engineering fields on the record (workspace/repo name, artifact file names, delivery summary fallback); made is
+    True for what the turn wrote, False for the owner's words (user_text, and the checkpoint's OWNERS). Not prompt_text: that
+    is what the Harness got, the owner's words with what the Bridge put around them."""
     found = [("结果", str(record.get("final_text") or ""), True)]
+    cp_artifacts: set[str] = set()
+    has_cp_delivery = False
     for key, value in checkpoint.items():
         if key in SKIPPED:
             continue
+        if key == "delivery" and value:
+            has_cp_delivery = True
         name = "检查点" + CHECKPOINT_NAMES.get(key, key)
         for item in value if isinstance(value, list) else [value]:
-            found.append((name, plain(item), key not in OWNERS))
+            text = plain(item)
+            if key == "artifacts" and text:
+                cp_artifacts.add(Path(text).name)
+            found.append((name, text, key not in OWNERS))
     found.append(("状态", str(record.get("status_message") or ""), True))
     found.append(("用户的话", str(record.get("user_text") or ""), False))
+    workspace = str(record.get("workspace_name") or "").strip()
+    if workspace:
+        if workspace.lower().startswith("file://"):
+            workspace = workspace[7:]
+            if workspace.lower().startswith("localhost/"):
+                workspace = workspace[len("localhost"):]
+        if workspace.startswith(("/", "~")) or "/" in workspace or "\\" in workspace or (
+            len(workspace) == 2 and workspace[0].isalpha() and workspace[1] == ":"
+        ):
+            tail = workspace.rstrip("/\\")
+            if not tail or tail == "~" or (len(tail) == 2 and tail[0].isalpha() and tail[1] == ":"):
+                workspace = ""
+            else:
+                workspace = tail.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+        if workspace:
+            found.append(("仓库", workspace, True))
+    for field in ("result_file_path", "diff_artifact_path", "raw_reply_artifact_path"):
+        raw_path = str(record.get(field) or "").strip()
+        if not raw_path:
+            continue
+        base = Path(raw_path).name
+        if base and base not in cp_artifacts:
+            cp_artifacts.add(base)
+            found.append(("产物", base, True))
+    if not has_cp_delivery:
+        delivery = record.get("delivery")
+        if isinstance(delivery, dict) and delivery:
+            delivery_text = plain(delivery)
+            if delivery_text:
+                found.append(("交付", delivery_text, True))
     return [(where, text, made) for where, text, made in found if text]
 
 
@@ -683,11 +723,12 @@ def next_generation(folder) -> Path:
     return Path(folder) / f"v{SCHEMA}-g{max(time.time_ns() // 1000, max(taken, default=0) + 1)}.sqlite"
 
 
-def older(state_dir, needles, chats, skip=frozenset()) -> Older:
+def older(state_dir, needles, chats, skip=frozenset(), max_rows=0, max_ms=0) -> Older:
     """The turns of ``chats`` the index has whose words may hold one of ``needles`` (as Clue.find looks for them: a superset,
     which the caller checks), but those whose record file name is in ``skip`` (the caller read them in jobs/). A needle shorter
     than a trigram is looked for in the kept words of every turn of ``chats`` instead. The kept words are read CHUNK rows at a
-    time, and only of the turns not skipped."""
+    time, and only of the turns not skipped. When ``max_rows`` or ``max_ms`` is positive, rows are checked newest first (``rid``
+    descending) and scanning stops with ``truncated=True`` once the budget is reached."""
     folder, where = place(state_dir)
     if folder is None:
         return Older(missing=where)
@@ -697,35 +738,55 @@ def older(state_dir, needles, chats, skip=frozenset()) -> Older:
     needles = sorted({fold(needle) for needle in needles if needle})
     long, short = [needle for needle in needles if len(needle) >= 3], tuple(needle for needle in needles if len(needle) < 3)
     turns = []
+    truncated = False
+    budgeted = max_rows > 0 or max_ms > 0
+    deadline = (time.monotonic() + max_ms / 1000.0) if max_ms > 0 else 0.0
+    checked = 0
     try:
         conn = sqlite3.connect(str(path), timeout=READ_SECONDS)
         try:
             conn.execute("PRAGMA query_only=ON")
             wanted = _wanted(conn, long, short, sorted(chats), skip)
-            rids = sorted(wanted)
+            if budgeted:
+                rids = [rid for rid, _ in sorted(wanted.items(), key=lambda kv: (kv[1][0], kv[0]), reverse=True)]
+            else:
+                rids = sorted(wanted)
             for start in range(0, len(rids), CHUNK):
+                if (max_rows > 0 and checked >= max_rows) or (deadline and time.monotonic() >= deadline):
+                    truncated = True
+                    break
                 part = rids[start:start + CHUNK]
+                order = " ORDER BY job DESC, rid DESC" if budgeted else ""
                 # Each statement read to its end: no read transaction is held while the words are unpacked.
-                for rid, data in conn.execute(f"SELECT rid, data FROM turns WHERE rid IN ({','.join('?' * len(part))})",
-                                              part).fetchall():
+                for rid, data in conn.execute(
+                    f"SELECT rid, data FROM turns WHERE rid IN ({','.join('?' * len(part))}){order}",
+                    part,
+                ).fetchall():
+                    checked += 1
                     kept = json.loads(zlib.decompress(data))
                     found = [tuple(item) for item in kept["words"]]
-                    if wanted[rid] and not any(needle in fold(text) for needle in wanted[rid] for _, text, _ in found):
-                        continue
-                    turns.append((kept["record"], found))
+                    short_needles = wanted[rid][1]
+                    if short_needles and not any(needle in fold(text) for needle in short_needles for _, text, _ in found):
+                        pass
+                    else:
+                        turns.append((kept["record"], found))
+                    if (max_rows > 0 and checked >= max_rows) or (deadline and time.monotonic() >= deadline):
+                        if checked < len(rids):
+                            truncated = True
+                        break
         finally:
             conn.close()
     except sqlite3.Error as exc:
         return Older(missing=f"本机的老对话全文索引这次没读成（{exc}）")
     except UnicodeEncodeError:  # A needle with a lone surrogate cannot go to SQLite; callers that check their words never send one.
         return Older(missing="要搜的词里有不完整的字，老对话全文索引这次没搜")
-    return Older(tuple(turns))
+    return Older(tuple(turns), truncated=truncated)
 
 
 def _wanted(conn, long, short, chats, skip) -> dict:
-    """rid -> the short needles to look for in its words (() when its trigrams hold a long one, which the caller checks) of the
-    turns of ``chats`` with words, but those whose file name is in ``skip``. Row ids and names only: no words are read here;
-    every turn of ``chats`` only when there is a short needle, else those the trigrams found."""
+    """rid -> (job_number, short_needles) (() when its trigrams hold a long one, which the caller checks) of the
+    turns of ``chats`` with words, but those whose file name is in ``skip``. Row ids, names and job numbers only: no words are
+    read here; every turn of ``chats`` only when there is a short needle, else those the trigrams found."""
     marks = ",".join("?" * len(chats))
     hits = []
     if long:
@@ -736,15 +797,15 @@ def _wanted(conn, long, short, chats, skip) -> dict:
             parts.append("(" + " AND ".join('"' + gram.replace('"', '""') + '"' for gram in grams) + ")")
         hits = [rid for (rid,) in conn.execute("SELECT rowid FROM words WHERE words MATCH ?", (" OR ".join(parts),))]
     if short:
-        rows = conn.execute(f"SELECT rid, name FROM turns WHERE digest IS NOT NULL AND chat IN ({marks})", chats).fetchall()
+        rows = conn.execute(f"SELECT rid, name, job FROM turns WHERE digest IS NOT NULL AND chat IN ({marks})", chats).fetchall()
     else:
         rows = []
         for start in range(0, len(hits), CHUNK):
             part = hits[start:start + CHUNK]
-            rows += conn.execute(f"SELECT rid, name FROM turns WHERE rid IN ({','.join('?' * len(part))}) AND chat IN ({marks}) "
+            rows += conn.execute(f"SELECT rid, name, job FROM turns WHERE rid IN ({','.join('?' * len(part))}) AND chat IN ({marks}) "
                                  "AND digest IS NOT NULL", [*part, *chats]).fetchall()
     hits = set(hits)
-    return {rid: () if rid in hits else short for rid, name in rows if name not in skip}
+    return {rid: (job or 0, () if rid in hits else short) for rid, name, job in rows if name not in skip}
 
 
 def status(state_dir) -> str:

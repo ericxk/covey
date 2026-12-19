@@ -94,7 +94,10 @@ def row(state, owner_chat, topic, member, stamp=None) -> tuple:
         also = ((path, file_cache.stamp(path)),)
         record = read_whole(path)
         # The page has it whole while its project's record (专项 on) names it in the owner's chat: web_collect.py known_leads.
-        if projects.enabled() and record.get("lead_topic_id") == topic and record.get("chat_id") == owner_chat:
+        # A light group's sealed former lead (mode="group") is hidden everywhere and never listed in topic_catalog either.
+        if projects.is_group(record) or (
+            projects.enabled() and record.get("lead_topic_id") == topic and record.get("chat_id") == owner_chat
+        ):
             return None, also
         title = f"{' '.join(str(record.get('name') or '').split()) or '专项'} · 负责人"
     else:

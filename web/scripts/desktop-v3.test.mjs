@@ -517,7 +517,7 @@ test('桌面侧栏与专项一览结构守卫（方案 B）：管家置顶于对
   const sideTree = read('cv/sideTree.ts');
   assert.match(sideTree, /st\.closed \|\| st\.ownerStopped \|\| quietLong/u, 'p2done 须将手动停止的空闲专项归入历史专项');
   assert.match(side, /const historyProjects: SideProject\[\] = effectiveScope === 'all' \? old : \[\];/u, '开启只看活跃时仍保留历史专项折叠入口');
-  assert.match(side, /const filteredOld = filtering[\s\S]*?matchQuery\(t, x\.p\.title\)[\s\S]*?\.filter\(\(it\) => it\.kids\.length > 0 \|\| it\.projHit\)/u, '侧栏搜索命中历史专项名、目标或其话题时不受只看活跃遮挡');
+  assert.match(side, /const filteredOld = filtering[\s\S]*?filterAndSortKids\(x\.topics,\s*false\)[\s\S]*?projMatch\(x\.p\)[\s\S]*?\.filter\(\(it\) => it\.kids\.length > 0 \|\| it\.projHit\)/u, '侧栏搜索命中历史专项名、目标或其话题时不受只看活跃遮挡');
 
   const projPage = read('cv/ProjectsPage.tsx');
   assert.match(projPage, /data-testid="projects-filter-history"/u, '/projects 须提供历史专项直达筛选');

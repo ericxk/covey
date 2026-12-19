@@ -5008,3 +5008,225 @@ test('带上下文另开话题与结论带回原话题：branched_from 透出、
   assert.equal(queuedBack?.topic_key, originKey);
   assert.ok(!inbox.items.some((i) => String(i.op_id).startsWith('br-bad-')));
 });
+
+test('统一检索接口 E2E：/api/search?v=2 支持工程字段、容错、结构化筛选与翻页；history_search 放开单字词与管家范围', async () => {
+  const lr = await startLogin();
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const cookie = cookiePair(cookieOf(await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie }), 'covey_session'));
+  const now = Math.floor(Date.now() / 1000);
+  const up = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'project', key: 'p_srch', rev: 'sr1', data: { title: '检索增强专项', goal: '统一三处检索', status: '在做', updated_at: now } },
+        {
+          type: 'topic',
+          key: 'ts_1',
+          rev: 'sr1',
+          data: {
+            number: 8801,
+            title: '全库检索引擎改造',
+            kind: 'topic',
+            project_key: 'p_srch',
+            state: '在做',
+            tone: 'running',
+            repos: [{ name: 'covey-search', branch: 'topic/T2892' }],
+            search_commits: ['ab12cd34ef56'],
+            search_artifacts: ['engine-plan.md'],
+            delivery_state: { label: '已验证', commits: ['ab12cd34'] },
+            gist: { essence: '合并侧栏与快切', involves: ['web_history_search.py'] },
+            desk_state: 'open',
+            updated_at: now - 30,
+          },
+        },
+        {
+          type: 'topic',
+          key: 'ts_2',
+          rev: 'sr1',
+          data: {
+            number: 8802,
+            title: '旧检索问题复盘',
+            kind: 'topic',
+            project_key: null,
+            state: '出错',
+            tone: 'stopped',
+            desk_state: 'closed',
+            updated_at: now - 15 * 86400,
+          },
+        },
+        {
+          type: 'topic',
+          key: 'ts_butler',
+          rev: 'sr1',
+          data: {
+            number: null,
+            title: '管家',
+            kind: 'butler',
+            project_key: null,
+            state: '做完',
+            tone: 'done',
+            updated_at: now - 20,
+          },
+        },
+        {
+          type: 'turn',
+          key: 'ts_1:1',
+          rev: 'sr1',
+          data: {
+            topic_key: 'ts_1',
+            seq: 1,
+            role: 'agent',
+            status: 'done',
+            body: '已完成 web_history_search 升级',
+            ended_at: now - 25,
+            artifacts: [{ name: 'bench-report.json', path: 'out/bench-report.json' }],
+            delivery: { commit: 'ab12cd34', deployed: 'local-host', verified: '全绿' },
+          },
+        },
+        {
+          type: 'turn',
+          key: 'ts_2:1',
+          rev: 'sr1',
+          data: {
+            topic_key: 'ts_2',
+            seq: 1,
+            role: 'agent',
+            status: 'failed',
+            body: '检索报错需要跟进',
+            ended_at: now - 15 * 86400,
+          },
+        },
+        {
+          type: 'turn',
+          key: 'ts_butler:1',
+          rev: 'sr1',
+          data: {
+            topic_key: 'ts_butler',
+            seq: 1,
+            role: 'agent',
+            status: 'done',
+            body: '管家记录了检索任务进度',
+            ended_at: now - 15,
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(up.status < 300, true, await up.clone().text());
+
+  // 0. 精简快照（compact=1）在不破坏 repos 剥离的前提下透传轻量工程搜索字段与非默认 desk_state，并清洗绝对路径
+  const compactSnap = await (await api('/api/snapshot?compact=1', { cookie })).json();
+  const snapTs1 = compactSnap.topics.find((t) => t.key === 'ts_1');
+  const snapTs2 = compactSnap.topics.find((t) => t.key === 'ts_2');
+  assert.ok(snapTs1 && snapTs2);
+  assert.equal(snapTs1.repos, undefined, '精简快照仍不带完整 repos 大对象');
+  assert.deepEqual(snapTs1.search_repos, ['covey-search']);
+  assert.deepEqual(snapTs1.search_commits, ['ab12cd34']);
+  assert.deepEqual(snapTs1.search_artifacts, ['engine-plan.md']);
+  assert.equal(snapTs1.desk_state, undefined, '默认 open 的 desk_state 省略不发以控体积');
+  assert.equal(snapTs2.desk_state, 'closed');
+  const fullSnap = await (await api('/api/snapshot', { cookie })).json();
+  const fullTs1 = fullSnap.topics.find((t) => t.key === 'ts_1');
+  assert.equal(fullTs1?.search_repos, undefined, '非 compact 快照已有完整 repos，不重复算 search_repos');
+
+  // 1. 工程字段（提交号 / 产物）+ 容错分隔符匹配
+  const byCommit = await (await api('/api/search?v=2&q=ab12cd34', { cookie })).json();
+  assert.equal(byCommit.groups[0].topic_key, 'ts_1');
+  const byArtifact = await (await api('/api/search?v=2&q=bench-report', { cookie })).json();
+  assert.equal(byArtifact.groups[0].topic_key, 'ts_1');
+  const byFuzzy = await (await api('/api/search?v=2&q=web-history-search', { cookie })).json();
+  assert.equal(byFuzzy.groups[0].topic_key, 'ts_1');
+
+  // 2. 结构化筛选（layer / status / time / desk / scope=butler）与分页（offset / limit）
+  const onlyButler = await (await api('/api/search?v=2&q=%E6%A3%80%E7%B4%A2&layer=butler', { cookie })).json();
+  assert.deepEqual(onlyButler.groups.map((g) => g.topic_key), ['ts_butler']);
+  const onlyStopped = await (await api('/api/search?v=2&q=%E6%A3%80%E7%B4%A2&status=stopped', { cookie })).json();
+  assert.deepEqual(onlyStopped.groups.map((g) => g.topic_key), ['ts_2']);
+  const only7d = await (await api('/api/search?v=2&q=%E6%A3%80%E7%B4%A2&time=7d', { cookie })).json();
+  assert.ok(!only7d.groups.some((g) => g.topic_key === 'ts_2'));
+  const onlyClosed = await (await api('/api/search?v=2&q=%E6%A3%80%E7%B4%A2&desk=closed', { cookie })).json();
+  assert.deepEqual(onlyClosed.groups.map((g) => g.topic_key), ['ts_2']);
+  const p1 = await (await api('/api/search?v=2&q=%E6%A3%80%E7%B4%A2&limit=1&offset=0', { cookie })).json();
+  assert.equal(p1.groups.length, 1);
+  assert.equal(p1.next_offset, 1);
+  assert.equal(p1.more, true);
+  const p2 = await (await api('/api/search?v=2&q=%E6%A3%80%E7%B4%A2&limit=1&offset=1', { cookie })).json();
+  assert.equal(p2.groups.length, 1);
+  assert.notEqual(p2.groups[0].topic_key, p1.groups[0].topic_key);
+
+  // 3. history_search 放开单字词 + 透传 scope=butler / 结构化筛选 / offset + 回执接纳 kind='butler'
+  await open('inbox?after=0&limit=1', { key: SECOND_KEY });
+  const hsPost = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: {
+      op_id: 'hs-single-butler',
+      kind: 'history_search',
+      payload: {
+        query: '锁',
+        limit: 10,
+        offset: 5,
+        scope: 'butler',
+        layer: 'butler',
+        status: 'result',
+        time: '30d',
+        desk: 'open',
+      },
+    },
+  });
+  assert.equal(hsPost.status, 201, await hsPost.clone().text());
+  const row = (await (await open('inbox?after=0&limit=200', { key: SECOND_KEY })).json()).items
+    .find((x) => x.op_id === 'hs-single-butler');
+  assert.ok(row);
+  assert.deepEqual(row.payload, {
+    query: '锁',
+    limit: 10,
+    offset: 5,
+    scope: 'butler',
+    layer: 'butler',
+    status: 'result',
+    time: '30d',
+    desk: 'open',
+  });
+  const ackRes = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      results: [{
+        seq: row.seq,
+        op_id: 'hs-single-butler',
+        state: 'done',
+        message: '找到 1 轮（1 个话题）',
+        data: {
+          terms: ['锁'],
+          total: 1,
+          more: false,
+          offset: 5,
+          truncated: false,
+          archive: 'searched',
+          archive_note: '',
+          ms: 4,
+          groups: [{
+            topic_key: 'ts_butler',
+            number: null,
+            title: '大厅 · 管家',
+            kind: 'butler',
+            project_key: null,
+            chat: '',
+            count: 1,
+            at: now - 15,
+            hits: [{ job_id: '101', turn: 1, role: 'agent', where: '回复', snippet: '管家记了锁排查', at: now - 15, archived: false }],
+          }],
+        },
+      }],
+    },
+  });
+  assert.equal(ackRes.status, 201);
+  const hsDone = await (await api('/api/outbox/hs-single-butler', { cookie })).json();
+  assert.equal(hsDone.state, 'done');
+  assert.equal(hsDone.data.offset, 5);
+  assert.equal(hsDone.data.groups[0].kind, 'butler');
+});

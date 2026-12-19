@@ -12,7 +12,14 @@
 import { Logger } from '@nestjs/common';
 import { sql, type SQL } from 'drizzle-orm';
 import type { SearchArchiveHit, TopicCatalogPage, TopicCatalogRow } from '@shared/api.interface';
-import type { SearchTerm } from '@shared/search';
+import {
+  allowsOlderCatalog,
+  fuzzyRecallNeedles,
+  termsHitTopic,
+  timeRangeCutoff,
+  type NormalizedSearchFilters,
+  type SearchTerm,
+} from '@shared/search';
 import type { Executes } from './workbench.guard';
 import { asRows, missingTable, num, str } from './workbench.util';
 
@@ -118,30 +125,51 @@ export class CatalogReads {
   }
 
   /**
-   * 搜索里网页上没有对话的老话题（不在 topics 表的索引行）：每个词都中号、标题、专项名或要点（同 shared/search.ts termsHitTopic），
-   * 号对上的在前，其余最后活动新的在前，最多 most 条。表没建或还没有行是 null：调用方退回读历史话题目录
+   * 搜索里网页上没有对话的老话题（不在 topics 表的索引行）：先走精确 SQL 召回，命中不足时用鸽巢半段做一次有上限的容错候选召回
+   * 并由 shared/search.ts termsHitTopic 精确校验，同时支持 scope / layer / status / time 结构化筛选。
+   * 表没建或还没有行是 null：调用方退回读历史话题目录
    */
-  async search(terms: SearchTerm[], most: number): Promise<SearchArchiveHit[] | null> {
+  async search(terms: SearchTerm[], most: number, filters?: NormalizedSearchFilters): Promise<SearchArchiveHit[] | null> {
     if (this.skipped()) return null;
+    if (filters && !allowsOlderCatalog(filters)) return [];
     const hay: SQL = sql`lower(c.title || ' ' || coalesce(p.title, '') || ' ' || c.essence)`;
     const each: SQL[] = terms.map((t: SearchTerm) => {
       if (t.code) return sql`c.number = ${t.number}`;
       const text: SQL = sql`position(${t.text} in ${hay}) > 0`;
       return t.number !== null ? sql`(c.number = ${t.number} or ${text})` : text;
     });
+    const extraWhere: SQL[] = [OLDER];
+    if (filters) {
+      if (filters.scope === 'butler') {
+        extraWhere.push(sql`c.chat = '' and (c.project_key is null or c.project_key = '')`);
+      } else if (filters.scope && filters.scope !== 'all') {
+        extraWhere.push(sql`c.project_key = ${filters.scope}`);
+      }
+      if (filters.layer === 'topic') extraWhere.push(sql`(c.project_key is null or c.project_key = '' or coalesce(p.data->>'mode', 'project') = 'group')`);
+      else if (filters.layer === 'project_topic') extraWhere.push(sql`c.project_key is not null and c.project_key <> '' and coalesce(p.data->>'mode', 'project') <> 'group'`);
+      const cutoff: number = timeRangeCutoff(filters.time, Math.floor(Date.now() / 1000), filters.after);
+      if (cutoff > 0) extraWhere.push(sql`c.at >= ${cutoff}`);
+    }
     const numbers: number[] = terms.flatMap((t: SearchTerm) => (t.number !== null ? [t.number] : []));
     // 号对上的排前面；没有像号的词就不加这一项（Postgres 不认 order by 一个常量）。没号的行这一项是 null，desc 会把 null 排最前，
     // 当成“没对上”：不然标题里带“12”的没号老话题会排到 T12 前面
     const exact: SQL = numbers.length
       ? sql`coalesce(c.number in (${sql.join(numbers.map((n: number) => sql`${n}`), sql`, `)}), false) desc, `
       : sql``;
+    const mapRow = (r: {
+      key: string; number: number | null; title: string; project: string | null; essence: string; at: number; chat: string; project_key: string | null;
+    }): SearchArchiveHit => ({
+      key: str(r.key), number: r.number === null || r.number === undefined ? null : num(r.number), title: str(r.title),
+      project: str(r.project), essence: str(r.essence), at: num(r.at),
+      chat: str(r.chat), project_key: r.project_key ? str(r.project_key) : null,
+    });
     try {
       const rows = asRows<{
         key: string; number: number | null; title: string; project: string | null; essence: string; at: number; chat: string; project_key: string | null;
       }>(
         await this.db.execute(sql`select c.key, c.number, c.title, p.title as project, c.essence, c.at, c.chat, c.project_key
           from topic_catalog c left join projects p on p.key = c.project_key
-          where ${sql.join(each, sql` and `)} and not exists (select 1 from topics t where t.key = c.key)
+          where ${sql.join([...each, ...extraWhere], sql` and `)}
           order by ${exact}c.at desc, c.key desc limit ${most}`),
       );
       if (!rows.length && !this.filled) {
@@ -149,11 +177,38 @@ export class CatalogReads {
         if (!this.filled) return null;
       }
       this.filled = true;
-      return rows.map((r) => ({
-        key: str(r.key), number: r.number === null || r.number === undefined ? null : num(r.number), title: str(r.title),
-        project: str(r.project), essence: str(r.essence), at: num(r.at),
-        chat: str(r.chat), project_key: r.project_key ? str(r.project_key) : null,
-      }));
+      const out: SearchArchiveHit[] = rows.map(mapRow);
+      if (out.length < most) {
+        const pieces: string[] = fuzzyRecallNeedles(terms);
+        if (pieces.length) {
+          const seen = new Set<string>(out.map((r: SearchArchiveHit) => r.key));
+          const recallOr: SQL = sql`(${sql.join(pieces.map((pc: string) => sql`position(${pc} in ${hay}) > 0`), sql` or `)})`;
+          const codeWhere: SQL[] = terms
+            .filter((t: SearchTerm) => t.code && t.number !== null)
+            .map((t: SearchTerm) => sql`c.number = ${t.number}`);
+          const excludeExact: SQL[] = seen.size
+            ? [sql`c.key not in (${sql.join([...seen].map((k: string) => sql`${k}`), sql`, `)})`]
+            : [];
+          const cands = asRows<{
+            key: string; number: number | null; title: string; project: string | null; essence: string; at: number; chat: string; project_key: string | null;
+          }>(
+            await this.db.execute(sql`select c.key, c.number, c.title, p.title as project, c.essence, c.at, c.chat, c.project_key
+              from topic_catalog c left join projects p on p.key = c.project_key
+              where ${sql.join([recallOr, ...codeWhere, ...excludeExact, ...extraWhere], sql` and `)}
+              order by ${exact}c.at desc, c.key desc limit 200`),
+          );
+          for (const raw of cands) {
+            const mapped: SearchArchiveHit = mapRow(raw);
+            if (seen.has(mapped.key)) continue;
+            const text: string = `${mapped.title} ${mapped.project} ${mapped.essence}`.toLowerCase();
+            if (!termsHitTopic(terms, mapped.number, text)) continue;
+            seen.add(mapped.key);
+            out.push(mapped);
+            if (out.length >= most) break;
+          }
+        }
+      }
+      return out;
     } catch (e) {
       if (!missingTable(e)) throw e;
       this.markMissing();
