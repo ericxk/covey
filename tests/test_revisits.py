@@ -330,6 +330,7 @@ class FlowTest(RevisitCase):
         self.assertEqual(self.app.digest.claim(self.ctx, {"chat_id": "chat"}, raw, True), "board_retired")
         self.assertEqual(self.record()["state"], records.PENDING)  # Still set: the topic's own checkpoint changes it.
 
+    @mock.patch.dict(os.environ, {projects.ENV: "1"})  # With 专项 off a member is an ordinary topic.
     def test_a_topic_that_became_a_projects_loses_its_revisit_at_the_next_look_and_is_not_shown_meanwhile(self):
         """The owner, 2026-11-23: T675 asked for a look at 14:48, was taken into a project at 15:23, and "该回来看了" hung on the page
         for good: the record was never removed and nothing filtered on ``ordinary``."""
@@ -343,6 +344,7 @@ class FlowTest(RevisitCase):
         self.assertEqual(self.record(), {})
         self.assertIn("revisit removed topic=", "\n".join(self.logs))
 
+    @mock.patch.dict(os.environ, {projects.ENV: "1"})  # With 专项 off a member is an ordinary topic.
     def test_a_project_topics_fired_record_is_removed_too_and_an_ordinary_topics_stays(self):
         self.end(self.first, revisit={"minutes": 5})
         records.change(self.state, self.topic, lambda data: {**data, "state": records.FIRED, "fired_at": time.time()})
@@ -427,6 +429,7 @@ class FlowTest(RevisitCase):
         self.end(self.owner_turn())
         self.assertNotEqual(self.record(), {})  # Set after that turn ended.
 
+    @mock.patch.dict(os.environ, {projects.ENV: "1"})  # With 专项 off a member is an ordinary topic.
     def test_a_project_topics_turn_that_ends_removes_what_an_older_release_left(self):
         self.end(self.first, revisit={"minutes": 5})
         set_topic_project(self.state, self.topic, "abc123def456", projects.MEMBER)

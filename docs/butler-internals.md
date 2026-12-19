@@ -39,8 +39,9 @@
 | `renamable`、`autonomy_target` | `none` | `none` | `project` | `topic` | `none` | 网页改名、托管 |
 | `writes_checkpoint`、`allow_plugin_steer` | 否 | 否 | 否 | 是 | 否 | `app/turns/runs.py`、`plugin_topic_steer` |
 | `can_collab` | 是 | 否 | 是 | 是 | 否 | 协作 |
+| `live` | 是 | 是 | 是；封存的 `LEAD_SEALED` 否 | 是 | 是 | `app/turns/job_dispatch.py`、`app/topics.py`、`app/target_resolver.py` |
 
-管家关着时（`BUTLER_OFF`、`BUTLER_TRACK_OFF`、`LEAD_OFF`）没有备用、不参与协作，管家和支线也没有配置可换；负责人自己的换配置照旧。开关关着时，`traits` 把历史支线和负责人读成普通话题，网页和管家工具里不许对它们做的操作（置顶、改名、不处理、跨话题目标、回答负责人的问题）改用 `kept_role` 按记录认角色，照旧拦住或找到它们。
+管家关着时（`BUTLER_OFF`、`BUTLER_TRACK_OFF`、`LEAD_OFF`）没有备用、不参与协作，管家和支线也没有配置可换；负责人自己的换配置照旧。开关关着时，`traits` 把历史支线读成普通话题，网页和管家工具里不许对它们做的操作（置顶、改名、不处理、跨话题目标）改用 `kept_role` 按记录认角色，照旧拦住或找到它们。负责人的专项没了负责人（降成了分组，或专项功能关着）时是 `LEAD_SEALED`：照样算管家这一家（不是普通话题，哪里都不列），但 `live` 是否，什么都不在它那里开跑（`app/turns/job_dispatch.py` 开跑前、`app/topics.py` 的 `route_or_refuse`、自动重试、网页的检查并继续），目标解析、管家工具都不认它，配置、备用、协作、改名、托管都没有，笔记只能看（`core/projects.py` 的 `lead_standing`）。
 
 ## 路由的细节
 
@@ -102,7 +103,7 @@
 `core/placement.py`：布局 × 角色 → 格子 `Row`。调用处只读格子；只有这一轮知道的事（开没开话题、多快、是不是用户自己停的）留在调用处。
 
 - **布局**（`layout()`）：管家开着是 `area`（话题挂在提问下面），否则 `topics`。
-- **角色**（`ROLES`）：`butler`（`BUTLER`、`BUTLER_OFF`）、`topic`；专项开着时再有 `lead`（`LEAD`、`LEAD_OFF`）和 `project_member`（读 `topic.json` 的 `project.role`），见[架构 · 专项](architecture.md#专项)；不论布局，`topic.json` 写着 `answer_only` 的话题是 `answer_only`（[直答话题](usage.md#直答话题)，先于专项的角色读）。
+- **角色**（`ROLES`）：`butler`（`BUTLER`、`BUTLER_OFF`）、`topic`；负责人是 `lead`（`LEAD`、`LEAD_OFF`、`LEAD_SEALED`），专项开着时再有 `project_member`（读 `topic.json` 的 `project.role`），见[架构 · 专项](architecture.md#专项)；不论布局，`topic.json` 写着 `answer_only` 的话题是 `answer_only`（[直答话题](usage.md#直答话题)，先于专项的角色读）。
 - **位置**：`TOP` 聊天区新消息、不引用任何卡；`THREAD` 上下文的回复目标（话题串）；`NONE` 不发。
 - `plan(state_dir, of)` 返回 `Placement`（`traits`、`layout`、`role`、`row`）。
 

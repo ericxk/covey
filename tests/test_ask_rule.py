@@ -335,7 +335,9 @@ class WordingTest(unittest.TestCase):
             with mock.patch.object(topic_first, "enabled", return_value=True):
                 self.assertEqual(Runs._bg_note(ctx_mem, job_mem), "\n\n" + bg_commands.BG_RULE)
             with mock.patch.object(topic_first, "enabled", return_value=False):
-                self.assertEqual(Runs._bg_note(ctx_mem, job_mem), "")
+                with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+                    self.assertEqual(Runs._bg_note(ctx_mem, job_mem), "")
+                self.assertEqual(Runs._bg_note(ctx_mem, job_mem), "\n\n" + bg_commands.BG_RULE)  # 专项 off: ordinary.
 
             # Disallowed topics & turns: butler, lead, group chat, read-only, consult, proxy, device.
             ctx_butler, job_butler = make_topic(butler_topic_id("oc_dm"))

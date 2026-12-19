@@ -767,7 +767,7 @@ def waiting_leads(state, chat, found_waits: Waits) -> frozenset[str]:
     return frozenset(
         wait.topic for wait in found_waits.all
         if wait.topic and wait.topic not in inactive
-        and (wait.topic in active_leads or traits_at(state, wait.topic, chat).role == ROLE_LEAD)
+        and (wait.topic in active_leads or projects.is_lead_topic(state, wait.topic, chat))
     )
 
 

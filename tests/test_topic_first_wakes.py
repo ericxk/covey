@@ -80,7 +80,7 @@ class MemberRevisitTest(RevisitCase):
             self.assertEqual((Runs._revisit_note(self.ctx, job), Runs.waits_of(self.ctx, job)), ("", WAIT_LEAD))
             self.assertNotIn(revisits.REVISIT_RULE, app.runs._system_notes(ctx, job))
             self.assertFalse(revisits.may_revisit(self.state, self.topic, "chat"))
-        with mock.patch.dict(os.environ, TOPIC_FIRST):
+        with mock.patch.dict(os.environ, {**TOPIC_FIRST, projects.ENV: "1"}):
             self.assertIn(revisits.REVISIT_RULE, Runs._revisit_note(self.ctx, job))
             # The rules at the system level (one session keeps them) have the same note, the turn's message then none.
             self.assertIn(revisits.REVISIT_RULE, app.runs._system_notes(ctx, job))

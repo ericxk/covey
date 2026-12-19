@@ -386,7 +386,7 @@ class Projects:
             root = butler_harness.unwritten_topic(state, self.env.topics.apps)
         had = read_object(path)
         if had.get("project") == field:
-            return self.lead_again(state, chat, had, root, origin)
+            return self.lead_again(state, chat, lead, had, root, origin)
         if not root:
             raise RuntimeError("no enabled Harness can run the lead: none takes the Bridge tools")
         source = read_object(topic_file(state, origin["topic_id"])) if origin.get("topic_id") else {}
@@ -424,38 +424,50 @@ class Projects:
         self.env.runtime.log(f"project lead bound project={pid[:8]} harness={chosen['harness_id']} from={chosen['source']}")
         return True
 
-    def lead_again(self, state, chat, had, root, origin) -> bool:
-        """``step_lead`` of a lead whose topic.json is bound already (``had``): a step run again, or a group that was a project
-        opened again (app/web/web_group_ops.py group_upgrade), which takes up the lead it had as it is, unless the owner named
-        one this time (``origin["lead"]``) or its Harness or provider went away meanwhile (topic.json ``retired``). Then the
-        lead runs as app/project/lead_harness.py ``binding`` picks: a new model or budget of its Harness written into its
-        topic.json, another Harness by app/binding.py switch_topic (a new session handed the conversation; the lead was
-        stopped when it was turned into a group). Named by the owner, it is the lead's own (core/model_config_scope.py
-        ``mark``); else it follows the butler's setting."""
+    def lead_again(self, state, chat, lead, had, root, origin) -> bool:
+        """``step_lead`` of the lead ``lead`` whose topic.json is bound already (``had``): a step run again, or a group that was
+        a project opened again (app/web/web_group_ops.py group_upgrade), which takes up the lead it had as it is, unless the
+        owner named one this time (``origin["lead"]``) or its Harness or provider went away meanwhile (topic.json
+        ``retired``). Then the lead runs as app/project/lead_harness.py ``binding`` picks: a new model or budget of its Harness
+        written into its topic.json, another Harness (or one frozen off a Harness or provider gone from here) by app/binding.py
+        switch_topic in the lead's own context (its topic.json's: its history and workdir, Submission.rootless_context; a new
+        session handed the conversation; the lead was stopped when it was turned into a group). Named by the owner, it is
+        the lead's own (core/model_config_scope.py ``mark``); else it follows the butler's setting, the 备用调度模型 while the
+        butler is on it (``failover_active``, as app/project/lead_harness.py follow brings it). What it was moved to before
+        (a 备用池 model, a work mode, the scheduler's backup) does not stay with it."""
         retired = had.get("retired") in ("harness", "provider")
         if not origin.get("lead") and not retired:
             return True
-        apps, lead = self.env.topics.apps, str(had["topic_id"])
+        apps = self.env.topics.apps
         chosen = lead_harness.binding(apps, root, origin.get("lead"), state_dir=state)
         own = chosen["source"] == "call"
         if chosen["harness_id"] == had.get("harness_id") and not retired:
+            backup = not own and bool(butler_harness.effective(state, apps).get("backup"))
+
             def retune(data) -> bool:
-                data.update(model=chosen["model"], effort=chosen["effort"], model_settings_snapshot=True)
+                if not lead_harness.same_harness(data, {"harness": chosen["harness_id"], "model": chosen["model"],
+                                                        "effort": chosen["effort"]}, failover=backup):
+                    return False  # On another Harness meanwhile: the step runs again (Projects.resume) and sees it.
+                data["model_settings_snapshot"] = True
                 data.pop(binding.PENDING_SWITCH, None)
                 if own:
                     model_config_scope.mark(data, by="call")
                 return True
             if not binding_switch.rewrite(topic_file(state, lead), retune):
-                raise RuntimeError("the lead's topic.json cannot be read now")
+                raise RuntimeError("the lead's topic.json cannot be read now, or it moved meanwhile")
         else:
             app = apps.get(chosen["harness_id"])
-            base = getattr(getattr(app, "harness", None), "context", None)
-            if app is None or not dataclasses.is_dataclass(base):
+            if app is None or not dataclasses.is_dataclass(getattr(getattr(app, "harness", None), "context", None)):
                 raise RuntimeError(f"no app of {chosen['harness_id']!r} to switch the lead to")
+            host = apps.get(had.get("harness_id")) or app  # One frozen off a Harness gone from here: the new one carries it.
+            try:
+                ctx = host.submission.rootless_context(host.harness.context, {**had, "topic_id": lead})
+            except (KeyError, ValueError) as exc:  # A topic.json without its workdir: no context to switch it in.
+                raise RuntimeError(f"the lead's topic.json gives no context: {type(exc).__name__}") from exc
             form = {"harness_id": had.get("harness_id"), "binding_revision": had.get("binding_revision", 1), "job_id": None,
                     "by": "call"}
-            binding.switch_topic(self.env.topics, dataclasses.replace(base, topic_id=lead), chat, form, chosen["harness_id"],
-                                 chosen["model"], chosen["effort"], following=not own)
+            binding.switch_topic(self.env.topics, ctx, chat, form, chosen["harness_id"], chosen["model"], chosen["effort"],
+                                 following=not own)
         self.env.runtime.log(f"project lead bound again topic={lead[:12]} harness={chosen['harness_id']} "
                              f"from={chosen['source']}")
         return True

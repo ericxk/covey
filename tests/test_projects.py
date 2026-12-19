@@ -395,19 +395,24 @@ class FlagOffTest(Case):
             self.assertFalse(projects.enabled(), flag)
             self.assertFalse(butler.is_butler_topic(lead, CHAT), flag)
 
-    def test_traits_and_placement_are_the_old_ones(self):
+    def test_a_member_is_an_ordinary_topic_and_a_lead_kept_from_before_is_sealed(self):
+        """A lead kept from when the flag was on is no ordinary topic either: nothing starts in it and nothing shows it
+        (core/butler.py LEAD_SEALED) until the flag is on again."""
         lead, thread = self.lead(), self.thread()
         self.assertEqual((butler.traits(lead, CHAT), butler.traits(thread, CHAT)),
-                         (butler.TOPIC, butler.TOPIC))
-        for topic in (lead, thread):
-            plan = placement.plan(self.state, {"topic_id": topic, "chat_id": CHAT})
-            self.assertEqual((plan.role, plan.row), (placement.TOPIC_ROLE, placement.TABLE[(placement.AREA, "topic")]))
+                         (butler.LEAD_SEALED, butler.TOPIC))
+        self.assertEqual(placement.plan(self.state, {"topic_id": lead, "chat_id": CHAT}).role, placement.LEAD_ROLE)
+        plan = placement.plan(self.state, {"topic_id": thread, "chat_id": CHAT})
+        self.assertEqual((plan.role, plan.row), (placement.TOPIC_ROLE, placement.TABLE[(placement.AREA, "topic")]))
         main = butler.butler_topic_id(CHAT)
         self.assertEqual((butler.traits(main, CHAT), placement.plan(self.state, {"topic_id": main, "chat_id": CHAT}).role),
                          (butler.BUTLER, placement.BUTLER_ROLE))
 
-    def test_no_stat_is_made_for_a_topic_with_the_flag_off(self):
-        with mock.patch.object(projects, "topic_project") as read:
+    def test_no_project_record_is_read_for_a_topic_with_the_flag_off(self):
+        """One stat of its topic.json tells a lead kept from before (core/projects.py lead_standing); no record is read."""
+        self.lead()
+        with mock.patch.object(projects, "read_record") as read:
+            butler.traits(projects.lead_topic_id(CHAT, PID), CHAT)
             butler.is_butler_topic("ab" * 16, CHAT)
             butler.traits("ab" * 16, CHAT)
             placement.plan(self.state, {"topic_id": "ab" * 16, "chat_id": CHAT})

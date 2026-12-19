@@ -274,7 +274,8 @@ def _target_project(state_dir: Path, chat: str, payload: dict) -> tuple[str, str
     if not projects.enabled() and not projects.is_group(rec):  # A group needs no 专项: a folder of the owner's topics.
         raise ValueError("专项功能未开启，新话题只能直接放进普通分组")
     if projects.state_of(rec) not in (projects.ACTIVE, projects.PAUSED):
-        raise ValueError("目标专项已经结束，不能再直接开话题")
+        raise ValueError("目标分组已经解散，不能再往里开话题" if projects.is_group(rec)
+                         else "目标专项已经结束，不能再直接开话题")
     return raw, str(rec.get("name") or raw)
 
 

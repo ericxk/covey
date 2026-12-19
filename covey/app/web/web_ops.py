@@ -160,6 +160,9 @@ WEB_STOP_NOTE = "你在网页上停了这个话题"
 # A note_op that writes to the note of a project that has ended (``_note_target``): its doc is still the owner's in
 # Feishu, so the page can open it there.
 ENDED_NOTE = "这个专项已经结束，它的笔记现在只能查看；要改请直接到飞书文档里改"
+# A page op on a project's lead its project no longer has (core/butler.py LEAD_SEALED): kept as it was, nothing is done to it.
+SEALED_LEAD = "这是专项原来的负责人对话，已经封存（专项降成了普通分组，或专项功能关着）：现在不能对它做什么"
+SEALED_NOTE = "这是专项原来的负责人对话，已经封存，它的笔记现在只能查看；要改请直接到飞书文档里改"
 GROUP_STOP_NOTE = "在网页上停了这个话题"  # The same in a group's topic (data contract v61): the group reads the cards, not the owner; who and when follow it (``stop_note``).
 
 
@@ -890,14 +893,15 @@ class Ops(GroupOps):
         mode = traits_at(state, topic, chat).switch_mode
         if mode == "global_sync":  # The butler's own: the shared setting.
             return web_switch.switch_butler(self.env, row.get("op_id"), chat, payload)
-        # A track of the butler's (the butler's own switches for it, one kept from when tracks were on too: ``kept_role``),
-        # the butler off, a 咨询通道; a lead kept from when its project was one (专项 off now, or the project turned into a
-        # group, core/projects.py is_lead_topic): what it runs with is no one's to choose until it is a lead again.
+        # A lead kept from when its project was one (专项 off now, or the project turned into a group: core/butler.py
+        # LEAD_SEALED, whose row has no switch either), told so first; a track of the butler's (the butler's own switches for
+        # it, one kept from when tracks were on too: ``kept_role``), the butler off, a 咨询通道: what it runs with is no one's
+        # to choose.
         kept = kept_role(state, topic, chat)
-        if mode == "none" or kept == ROLE_TRACK:
-            raise ValueError("这个对话没有自己的配置可换")
         if kept == ROLE_LEAD and not projects.is_lead_topic(state, topic, chat):
             raise ValueError("这个负责人现在没在带专项（专项功能关着，或专项已降为普通分组），没有配置可换")
+        if mode == "none" or kept == ROLE_TRACK:
+            raise ValueError("这个对话没有自己的配置可换")
         return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
     def lead_app(self, state, record):
@@ -1259,6 +1263,8 @@ class Ops(GroupOps):
             raise ValueError("这个话题不认识，或不在你的私聊里")
         if data.get("proxy"):
             raise ValueError("代答的话题不在网页上")
+        if not traits_at(state, topic, chat).live:
+            raise ValueError(SEALED_LEAD)
         # Quiet a month, its records may all have gone to jobs/archive/ (core/job_archive.py): the build of the op's touch reads
         # them where they are (core/jobs.py topic_window), none moved back.
         return "已取回网页，稍等就能看到它的对话" if web_sync.fetch(state, topic, time.time()) else "已经取回过了，正在刷新它的对话"
@@ -1456,7 +1462,7 @@ class Ops(GroupOps):
 
     def movable_topic(self, state, chat, topic) -> None:
         """ValueError unless ``topic`` is one of the owner's private chat (``chat`` it) that may go into a group or project
-        and out of one: not the butler's, a lead's, 代答 or retired."""
+        and out of one: not the butler's, a lead's, 代答 or retired, nor, with 专项 off, one of a project with a lead."""
         if not TOPIC_ID.fullmatch(topic):
             raise ValueError("没有话题编号")
         if chat != self.runtime.access.owner_space():
@@ -1477,6 +1483,10 @@ class Ops(GroupOps):
             raise ValueError("代答话题不能移动归属")
         if data.get("retired"):
             raise ValueError("已下线的话题不能移动归属")
+        if (not projects.enabled() and found is not None
+                and not projects.is_group(projects.read_record(state, found.id, readonly=True))):
+            # Every move of a topic comes here first: the page's topic_move and the topics a new group takes in (group_create).
+            raise ValueError("专项功能未开启，带负责人的专项里的话题不能移动")
 
     def topic_move(self, state, chat, row, payload) -> str:
         """Move an ordinary private-chat topic into/between projects and groups or out to independent (v66, v111 for groups,
@@ -1500,9 +1510,6 @@ class Ops(GroupOps):
             target_pid = raw_target
         else:
             raise ValueError("目标专项编号格式不对")
-        if not projects.enabled() and not (projects.is_group(projects.topic_container(state, topic))
-                                           or projects.topic_project(state, topic) is None):
-            raise ValueError("专项功能未开启，带负责人的专项里的话题不能移动")
         before = project_members.scope_words(state, topic)
         changed, old_pid, new_pid = project_members.move_topic(state, topic, target_pid, by="owner", log=self.runtime.log)
         if not changed:
@@ -1908,6 +1915,8 @@ class Ops(GroupOps):
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat or data.get("retired"):
             raise ValueError("这个话题不认识，或不在你的私聊里，或已经结束")
+        if not traits_at(state, topic, chat).live:
+            raise ValueError(SEALED_LEAD)
         record = next((each for each in topic_job_records(state, topic, chat_id=chat) if str(each.get("job_id")) == job_id), None)
         if record is None:
             raise ValueError(f"这个话题里没有任务 #{job_id}")
@@ -2159,6 +2168,11 @@ class Ops(GroupOps):
         if lead and lead.get("chat_id") == chat:
             name = f"专项「{str(lead.get('name') or lead['id'])}」负责人"
             return name, name, lead
+        if not traits_at(state, topic, chat).live:  # Sealed: named by the group (or project) it led.
+            kept = projects.topic_container(state, topic)
+            if kept.get("chat_id") == chat:
+                name = f"「{str(kept.get('name') or kept['id'])}」原来的负责人"
+                return name, name, {}
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat:
             raise ValueError("这个话题不认识，或不在你的会话里")
@@ -2191,11 +2205,16 @@ class Ops(GroupOps):
             ended = bool(lead) and projects.state_of(lead) not in (projects.ACTIVE, projects.PAUSED)
             if writes and ended:
                 raise ValueError(ENDED_NOTE)
+            sealed = not traits_at(state, topic, chat).live  # A lead its project no longer has, 专项 off too.
+            if writes and sealed:
+                raise ValueError(SEALED_NOTE)
             source_url = f"{base}/topics/{quote(topic, safe='')}" if base else ""
-            return topic, source_title, source_url, not (left or ended)
+            return topic, source_title, source_url, not (left or ended or sealed)
 
         if row.get("topic_key"):
             raise ValueError("专项总记不能同时带 topic_key")
+        if not projects.enabled():
+            raise ValueError("专项功能没开，专项总记现在打不开；要看请直接到飞书文档里看")
         pid = str(row.get("project_key") or "").strip()
         if not projects.valid_id(pid):
             raise ValueError("没有合法的专项编号")

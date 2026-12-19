@@ -23,11 +23,12 @@ from covey.app.project import (project_context, project_facts, project_lead, pro
 from covey.app.questions import question_dedup
 from covey.app.turns import scheduler_failover
 from covey.app.turns.runs import Runs
-from covey.app.web import web_group_ops, web_launch, web_memory
+from covey.app.web import web_collect, web_group_ops, web_launch, web_memory
 from covey.app.web.web_settings import page_ops
 from covey.core import (autonomy_scope, avatars, butler, butler_tracks, memory as core_memory, memory_search, memstore, placement, projects,
-                        sidebar_store, topic_wake, topics, web_sync)
+                        sidebar_store, topic_wake, topics, web_sync, worker_failover)
 from covey.core.jobs import job_key
+from covey.core.state import write_json
 
 import test_projects as base
 import test_web_sync as web
@@ -151,6 +152,17 @@ class GroupOpsTest(web.WebCase):
             self.topic()
             self.assertEqual(self.send("group_create", name="读书", topic_keys=[web.TOPIC])[0], "done")
 
+    def test_a_group_is_offered_no_note_of_a_project(self):
+        self.topic()
+        self.project_with_lead()
+        self.assertEqual(self.send("group_create", name="读书")[0], "done")
+        gid = web_group_ops.group_id(f"op-group-{self.seq}")
+        with mock.patch.object(web_collect.notes, "note_meta", return_value={"rev": 3}) as meta:
+            self.sync.push_once(web.T0 + 50)
+        self.assertNotIn("note_meta", self.pushed("project", gid))
+        self.assertEqual(self.pushed("project", base.PID)["note_meta"], {"rev": 3})
+        self.assertNotIn(("project", gid), [call.args[1:] for call in meta.call_args_list], "not even read")
+
     def test_only_the_owner_makes_or_changes_a_group(self):
         self.runtime.owner_open_id = "ou_someone"
         state, said = self.send("group_create", name="读书")
@@ -248,6 +260,21 @@ class GroupOpsTest(web.WebCase):
             self.assertIn("topic_move", self.pushed("topic", web.OTHER)["ops"])
             self.assertNotIn("topic_move", self.pushed("topic", web.TOPIC)["ops"], "a project's topic stays where it is")
 
+    def test_with_projects_off_a_new_group_takes_in_no_topic_of_a_project_with_a_lead_and_no_note_of_one_opens(self):
+        self.topic()
+        self.project_with_lead()  # Left from when 专项 was on, web.TOPIC in it.
+        told = list(project_lead.peek_receipts(self.state, base.PID))
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):
+            state, said = self.send("group_create", name="读书", topic_keys=[web.TOPIC])
+            self.assertEqual(state, "done")
+            self.assertIn("没放进的", said)
+            self.assertIn("专项功能未开启", said)
+            state, said = self.send("note_op", project=base.PID, action="save", scope="project", markdown="改一下")
+            self.assertEqual(state, "failed")
+            self.assertIn("专项功能没开", said)
+        self.assertEqual(topics.topic_project(self.state, web.TOPIC).id, base.PID)
+        self.assertEqual(list(project_lead.peek_receipts(self.state, base.PID)), told, "no receipt for a lead that is off")
+
     def test_a_track_of_the_butler_goes_into_no_group(self):
         track = butler_tracks.track_topic_id(web.CHAT, 1)
         write_topic(self.state, topic_id=track, chat_id=web.CHAT, harness_id="claude", workdir="/w", workspace_name="ws", track=1)
@@ -269,8 +296,11 @@ class GroupOpsTest(web.WebCase):
         self.assertEqual(state, "failed")
         self.assertIn("1 个话题这次没能移出", said)
         self.assertEqual(projects.state_of(projects.read_record(self.state, gid)), projects.ACTIVE)
+        self.assertEqual(projects.read_record(self.state, gid)["threads"], [web.TOPIC], "the one let go is out of it now")
         self.assertEqual(self.send("group_dissolve", project=gid)[0], "done")
         self.assertIsNone(topics.topic_project(self.state, web.TOPIC))
+        with self.assertRaisesRegex(ValueError, "目标分组已经解散"):
+            web_launch._target_project(self.state, web.CHAT, {"project_key": gid})
 
     def test_a_replayed_create_of_a_dissolved_group_says_so(self):
         self.send("group_create", name="读书")
@@ -299,11 +329,16 @@ class GroupOpsTest(web.WebCase):
         self.topic()
         self.project_with_lead()
         project_lead.add_receipt(self.state, base.PID, "note", "还没读的回执")
+        lead = projects.lead_topic_id(web.CHAT, base.PID)
+        write_job(self.state, "lead-turn", topic_id=lead, chat_id=web.CHAT, job_id=3, status="running", message_id="om_lt")
+        self.assertEqual(len(project_lead.take_receipts(self.state, base.PID, "lead-turn")), 2)  # Its running turn has them.
         projects.update(self.state, base.PID, lambda record: record.update(
             pause_ask={"reason": "budget", "at": 1.0, "card": {"card_id": "card-p", "message_id": "om_p"}}))
         self.sync.push_once(web.T0)
         self.assertEqual(self.send("group_downgrade", project=base.PID)[0], "done")
         self.assertEqual(list(project_lead.peek_receipts(self.state, base.PID)), [])
+        self.assertTrue(all(item.get(project_lead.RECEIPT_DONE) for item in project_lead.inbox_items(self.state, base.PID)),
+                        "those its turn took too: one that ends badly gives none back")
         self.assertEqual(projects.read_record(self.state, base.PID)["pause_ask"]["card"]["message_id"], "om_p", "left to close")
         self.assertGreater(self.sync.touch_once(), 0, "the lead and the topics are built again beside the ack")
 
@@ -488,6 +523,19 @@ class ContainerTest(base.Case):
             self.assertEqual(prompts.note_docs_block(self.state, base.THREAD), "")
             self.assertEqual(prompts.note_docs_block(self.state, GROUPED), "")
 
+    def test_with_projects_off_every_lead_is_kept_out_of_the_butlers_lists_and_a_member_is_an_ordinary_topic(self):
+        with mock.patch.dict(os.environ, {projects.ENV: "0", "COVEY_TOPIC_FIRST": "0"}):
+            self.assertIn(self.lead_id, butler_tools.hidden_topics(self.state, CHAT))
+            self.assertIs(butler.traits_at(self.state, self.lead_id, CHAT), butler.LEAD_SEALED)
+            self.assertTrue(topic_wake.may_revisit(self.state, base.THREAD, CHAT), "no lead wakes it: it asks for its own")
+        with mock.patch.dict(os.environ, {"COVEY_TOPIC_FIRST": "0"}):
+            self.assertFalse(topic_wake.may_revisit(self.state, base.THREAD, CHAT), "its lead wakes it")
+
+    def test_with_projects_off_a_member_asks_no_lead(self):
+        self.assertEqual(collab_checks.resolve(self.state, CHAT, "负责人", here=base.THREAD), self.lead_id)
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):
+            self.assertEqual(collab_checks.resolve(self.state, CHAT, "负责人", here=base.THREAD), "")
+
     def test_a_group_has_no_progress_line_no_project_memory_to_write_and_no_workspace_of_its_own(self):
         write_job(self.state, job_key("om_run", 3), chat_id=CHAT, topic_id=GROUPED, job_id=3, message_id="om_run",
                   status="running")
@@ -515,7 +563,7 @@ class ContainerTest(base.Case):
     def test_the_lead_a_group_had_leads_nothing_and_no_tool_or_message_reaches_it_as_one(self):
         self.turn()
         self.assertFalse(projects.is_lead_topic(self.state, self.lead_id, CHAT))
-        self.assertIs(butler.traits_at(self.state, self.lead_id, CHAT).role, butler.ROLE_TOPIC)
+        self.assertIs(butler.traits_at(self.state, self.lead_id, CHAT), butler.LEAD_SEALED)
         self.assertEqual(butler.kept_role(self.state, self.lead_id, CHAT), butler.ROLE_LEAD, "still sealed as one")
         key = job_key("om_lead", 1)
         write_job(self.state, key, chat_id=CHAT, topic_id=self.lead_id, job_id=1, message_id="om_lead", status="running")
@@ -523,7 +571,8 @@ class ContainerTest(base.Case):
         env = SimpleNamespace(state_dir=self.state)
         with self.assertRaises(ValueError):
             project_tools.lead(env, request)
-        self.assertIsNone(butler_topics.lead_of(env, request))
+        with self.assertRaisesRegex(ValueError, "负责人记录异常"):  # Its tools are refused, never run as a topic's.
+            butler_topics.lead_of(env, request)
         self.assertEqual(scheduler_failover.is_scheduler_topic(self.state, self.lead_id, CHAT), (False, ""))
         apps = {"claude": SimpleNamespace(submission=SimpleNamespace(rootless_context=mock.Mock()), harness=SimpleNamespace(context=None))}
         self.assertIsNone(target_resolver.resolve(SimpleNamespace(apps=apps, default="claude"), self.state, CHAT, self.lead_id))
@@ -583,6 +632,49 @@ class GroupAgainTest(UpCase):
         self.assertEqual((call.args[1].topic_id, call.args[4], call.args[5]), (lead, "codex", "gpt-x"))
         self.assertFalse(call.kwargs["following"], "named by the owner: the lead's own")
 
+    def test_opened_again_on_its_harness_the_lead_drops_what_it_was_moved_to_and_its_older_card_still_points_on(self):
+        lead = self.opened_and_turned()
+        moved = {"from": {"harness_id": "claude", "model": "claude-x"}, "to": {"harness_id": "claude", "model": "claude-y"}}
+        write_json(topics.topic_file(self.state, lead), {**topics.load_topic(self.state, lead), "work_mode": "plan",
+                                                         "failover_active": True, worker_failover.FIELD: moved})
+        older = {"card_id": "card-older", "message_id": "om_older"}
+        projects.update(self.state, GID, lambda record: record["card"].update(old=older))
+        said, record = self.op("group_upgrade", lead={"harness": "claude", "model": "claude-sonnet-x"})
+        data = topics.load_topic(self.state, lead)
+        self.assertEqual(data["model"], "claude-sonnet-x")
+        for gone in ("work_mode", "failover_active", worker_failover.FIELD):
+            self.assertNotIn(gone, data)
+        self.assertEqual(record["card"].get("old"), older)
+
+    def test_opened_again_on_another_harness_the_lead_is_switched_in_its_own_topic(self):
+        """The switch runs in the lead's own context (its topic.json, its history and workdir), not the Bridge's."""
+        lead = self.opened_and_turned()
+        before = topics.load_topic(self.state, lead)
+        self.env.topics.apps = {**self.env.topics.apps, "codex": self.env.topics.apps["claude"]}
+        with mock.patch.object(web_group_ops.lead_harness, "refusal", return_value=""):
+            said, record = self.op("group_upgrade", lead={"harness": "codex", "model": "gpt-x"})
+        self.assertEqual(said, "分组「读书」已开启负责人：负责人已就绪，等你发第一句话")
+        after = topics.load_topic(self.state, lead)
+        self.assertEqual((after["harness_id"], after["model"]), ("codex", "gpt-x"))
+        self.assertEqual(after["binding_revision"], before.get("binding_revision", 1) + 1)
+        self.assertEqual(after["workdir"], before["workdir"])
+        self.assertFalse((self.state / "topic.json").exists(), "nothing written beside the topics")
+        self.assertTrue(projects.is_lead_topic(self.state, lead, UP_CHAT))
+
+    def test_a_lead_frozen_off_a_harness_gone_is_let_go_when_its_group_is_opened_again(self):
+        lead = self.opened_and_turned()
+        path = topics.topic_file(self.state, lead)
+        data = topics.load_topic(self.state, lead)
+        data.pop("topic_id", None)  # Older topic.json files name no topic_id of their own.
+        data["retired"] = "harness"
+        write_json(path, data)
+        said, record = self.op("group_upgrade")
+        self.assertEqual(said, "分组「读书」已开启负责人：负责人已就绪，等你发第一句话")
+        after = topics.load_topic(self.state, lead)
+        self.assertNotIn("retired", after)
+        self.assertEqual(after["binding_revision"], data.get("binding_revision", 1) + 1)
+        self.assertFalse((self.state / "topic.json").exists())
+
     def test_a_group_opened_again_while_a_look_shrank_its_card_keeps_the_card_its_project_draws(self):
         said, record = self.group()
         self.op("group_downgrade")
@@ -594,3 +686,91 @@ class GroupAgainTest(UpCase):
         card = projects.read_record(self.state, GID)["card"]
         self.assertFalse(card.get("closed"))
         self.assertEqual(card["card_id"], record["card"]["card_id"])
+
+
+class SealedLeadTest(UpCase):
+    """The lead a group had as a project (core/butler.py LEAD_SEALED): its talk is kept as it was, and until the group gets
+    a lead again nothing starts in it (a message, a queued turn, a retry), no page op or tool of the butler's reaches it,
+    nothing shows it and its notes are only looked at."""
+
+    group = GroupLeadTest.group
+    op = GroupAgainTest.op
+
+    def sealed(self):
+        """A group given a lead whose failed turn waits for its automatic retry, then the lead taken away: the lead."""
+        said, record = self.group()
+        lead = record["lead_topic_id"]
+        write_job(self.state, "lead-failed", chat_id=UP_CHAT, topic_id=lead, job_id=7, message_id="om_lead_failed",
+                  status="failed", backend="claude", failure_code="timeout", auto_retry_state="pending",
+                  auto_retry_attempt=1, auto_retry_kind="transient", auto_retry_at=time.time() + 600)
+        self.op("group_downgrade")
+        return lead
+
+    def test_no_message_queued_turn_or_retry_starts_in_it(self):
+        from covey.app.topics import SEALED_NOTICE
+        from covey.app.turns import auto_retry
+        from covey.core.jobs import find_job_record
+        from covey.core.topics import remember_topic_message, route_message
+        from support import make_job
+
+        lead = self.sealed()
+        self.assertEqual(find_job_record(self.state, "lead-failed")["auto_retry_state"], "cancelled",
+                         "the downgrade drops the retry it had waiting")
+        self.assertIs(butler.traits_at(self.state, lead, UP_CHAT), butler.LEAD_SEALED)
+        remember_topic_message(self.state, lead, UP_CHAT, "om_lead_said")
+        route_message(self.state, UP_CHAT, "om_lead_said", lead, holder=lead)
+        event = {"chat_id": UP_CHAT, "chat_type": "p2p", "message_id": "om_again", "parent_id": "om_lead_said",
+                 "root_id": "om_lead_said", "content": '{"text":"接着做"}', "message_type": "text"}
+        with mock.patch.object(self.app.topics.messenger, "reply") as replied:
+            self.assertIsNone(self.app.topics.route_or_refuse(self.ctx, event))
+        self.assertEqual(replied.call_args.args[2], SEALED_NOTICE)
+        app = self.env.topics.apps["claude"]
+        own = app.submission.rootless_context(app.harness.context, {**topics.load_topic(self.state, lead), "topic_id": lead})
+        job = make_job(topic_id=lead, chat_id=UP_CHAT, message_id="om_queued", job_id=8, harness_id="claude",
+                       workdir=own.workdir, workspace_name=own.workspace_name, history_path=own.history_path,
+                       session_path=own.session_path, sessions_dir=own.sessions_dir)
+        with mock.patch.object(app.backend, "run", side_effect=AssertionError("nothing runs in a sealed lead")):
+            self.app.process_reply_job(job, self.ctx)  # The Bridge's hand-off (app/turns/job_dispatch.py).
+        self.assertEqual(find_job_record(self.state, "om_queued")["status"], "cancelled")
+        record = find_job_record(self.state, "lead-failed")
+        self.assertEqual(auto_retry.blocker(self.app, {**record, "auto_retry_state": "pending"}, [record],
+                                            topics.load_topic(self.state, lead)), "sealed")
+
+    def test_no_page_op_or_butlers_tool_reaches_it_and_its_note_is_only_looked_at(self):
+        from covey.app.web import web_ops
+
+        lead = self.sealed()
+        ops = web_ops.Ops(self.env)
+        row = {"topic_key": lead, "op_id": "op-sealed"}
+        with mock.patch.object(self.app.runtime.access, "is_owner", return_value=True), \
+                mock.patch.object(self.app.runtime.access, "owner_space", return_value=UP_CHAT), \
+                mock.patch.object(self.app.runtime.access, "owner_chat", return_value=UP_CHAT):
+            with self.assertRaisesRegex(ValueError, "已经封存"):
+                ops.recover(self.state, UP_CHAT, row, {"action": "retry", "job_id": "7"})
+            with self.assertRaisesRegex(ValueError, "已经封存"):
+                ops.topic_fetch(self.state, UP_CHAT, row, {})
+            with self.assertRaisesRegex(ValueError, "已经封存"):
+                ops.note_op(self.state, UP_CHAT, row, {"action": "save", "scope": "topic", "markdown": "改一下"})
+        env = SimpleNamespace(state_dir=self.state, topics=self.env.topics, runtime=self.app.runtime, chat=lambda: UP_CHAT)
+        with self.assertRaisesRegex(ValueError, "已经封存"):
+            butler_tools.resolve(env, UP_CHAT, lead)
+        with self.assertRaisesRegex(ValueError, "已经封存"):
+            butler_tools.topic_priority(env, SimpleNamespace(args={"topic": lead}))
+
+    def test_nothing_shows_it_on_the_board_or_the_page_and_its_handed_turn_stays_the_leads(self):
+        from covey.app.web import web_collect, web_said
+        from covey.core import board_read, butler_opened
+        from covey.core.jobs import topic_window
+
+        lead = self.sealed()
+        write_job(self.state, "lead-done", chat_id=UP_CHAT, topic_id=lead, job_id=9, message_id="om_lead_done",
+                  status="done")
+        self.assertNotIn(lead, board_read.topic_jobs(self.state, UP_CHAT))
+        collector = web_collect.Collector(self.env, shared=web_collect.Shared(), log=lambda line: None)
+        now = time.time()
+        collector.look_begins(UP_CHAT, now)
+        self.assertEqual(collector.topic_items(self.state, UP_CHAT, lead, topic_window(self.state, lead, chat_id=UP_CHAT),
+                                               now), [])
+        butler_opened.save(butler_opened.keyed_json_path(self.state, butler_opened.OPENED, "tok-sealed"),
+                           {"chat_id": UP_CHAT, "job_key": "lead-done"})
+        self.assertEqual(web_said.Origins(self.state, UP_CHAT).read(web_said.HANDED + "tok-sealed")[1], "lead")

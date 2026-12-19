@@ -262,6 +262,24 @@ class FollowTest(UpCase):
         self.assertEqual((topic["model"], topic["lead_own"]["model"]), ("claude-own", "claude-old"))
         self.assertNotIn(model_config_scope.OVERRIDE, topic)
 
+    def test_a_lead_taken_onto_the_butlers_backup_is_marked_on_it_by_every_way_it_gets_there(self):
+        """管家正用着备用调度模型：负责人同 Harness 跟过去、本来就在备用模型上、换 Harness 跟过去，都记下 failover_active
+        （网页的备用提示条、管家切回原模型时一起切回都看它）；管家回到自己的模型，负责人跟回来，标记也去掉。"""
+        backup = {"harness": "claude", "model": "claude-backup", "effort": "low", "backup": True}
+        with mock.patch.object(lead_harness.butler_harness, "effective", return_value=backup):
+            self.assertEqual(self.follow(), "model")
+            self.assertIs(self.topic().get("failover_active"), True)
+            lead_harness.rewrite(topic_file(self.state, self.lead), lambda data: data.pop("failover_active") and True)
+            self.assertEqual(self.follow(), "")  # On it already, with no mark (an older release moved it): marked now.
+            self.assertIs(self.topic().get("failover_active"), True)
+        self.assertEqual(self.follow(), "model")
+        self.assertNotIn("failover_active", self.topic())
+        across = {"harness": "codex", "model": "codex-model", "effort": "high", "backup": True}
+        with mock.patch.object(lead_harness.butler_harness, "effective", return_value=across):
+            self.assertEqual(self.follow(), "harness", self.logs[-3:])
+        topic = self.topic()
+        self.assertEqual((topic["harness_id"], topic.get("failover_active")), ("codex", True))
+
     def test_dropping_an_older_mark_keeps_a_choice_the_owner_made_meanwhile(self):
         """旧标记过期要清掉时在锁里再读一次：这期间用户刚在网页上给负责人单设的配置留着，不被清掉，也不被管家设置盖掉。"""
         path = topic_file(self.state, self.lead)

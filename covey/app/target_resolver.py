@@ -81,11 +81,8 @@ def resolve(topics, state_dir, chat, key, *, roles=PAGE_ROLES, retired=LIVE, car
         return None
     state = Path(state_dir)
     row = butler.traits_at(state, key, chat)
-    if row.role not in roles:
+    if row.role not in roles or not row.live:  # A sealed lead (专项 off, or its project turned into a group): no one's to reach.
         return None
-    kept = projects.topic_project(state, key) if row.role == butler.ROLE_TOPIC else None
-    if kept is not None and kept.role == projects.LEAD and projects.lead_topic_id(chat, kept.id) == key:
-        return None  # A lead that leads no project now (专项 off, or its project turned into a group): no one's to reach.
     try:
         data = load_topic(state, key)
     except (OSError, ValueError):

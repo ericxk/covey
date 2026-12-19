@@ -170,6 +170,10 @@ class Traits:
     writes_checkpoint: bool = True  # Its turns keep a topic's checkpoint contract and gist (app/turns/runs.py).
     allow_plugin_steer: bool = True  # A plugin may steer words into it (app/plugins/plugin_topic_steer.py).
     can_collab: bool = True  # It may ask or be asked in a 协作 (app/collab/collab_checks.py).
+    # Its role is in service: False for a lead its project no longer has (``LEAD_SEALED``), kept as it was: no turn starts in
+    # it (app/turns/job_dispatch.py, app/topics.py route_or_refuse, the retries), the page, the board and the butler's lists
+    # show none of it, and its notes are only looked at.
+    live: bool = True
 
     @property
     def coordinator(self) -> bool:
@@ -215,6 +219,12 @@ LEAD = dataclasses.replace(BUTLER, name="lead", hold_seconds=0, wording=LEAD_WOR
 # A lead with the butler off: its own 换配置 still reaches it (no setting of the butler's is in it), no backup or 协作 does.
 LEAD_OFF = dataclasses.replace(LEAD, name="lead_off", own_turn=False, answers_in_place=False, lists_supplements=False,
                                wording=(), slim_card=False, linkify_body=False, failover_scope="none", can_collab=False)
+# A lead its project no longer has (core/projects.py lead_standing SEALED_LEAD): the lead a group had as a project, kept for the
+# group's next lead, and every lead with COVEY_PROJECTS off. Still of the butler's family (no ordinary topic: it is listed
+# nowhere, no card names it), but nothing runs in it, nothing reaches it and nothing of it is changed: no setting, no backup,
+# no 协作, no 改名 or 托管 of the project's (the group's are the group's own).
+LEAD_SEALED = dataclasses.replace(LEAD_OFF, name="lead_sealed", config_layer="none", switch_mode="none", renamable="none",
+                                  autonomy_target="none", live=False)
 # A 咨询通道 (core/collab.py channel_id, app/collab/collab_channel.py): an ask of a collaboration runs there, in a fork of its
 # helper's session, an ordinary topic's turn otherwise; nothing of it is in the chat: no thread, no T number, not on the
 # board, no relay, no card names it (its turn has no task card either: core/turn_source.py own_delivery). The page shows
@@ -250,14 +260,16 @@ def traits(topic_id, chat_id) -> Traits:
     """The row of ``topic_id`` in ``chat_id``: BUTLER, BUTLER_OFF with the butler off (``enabled``: COVEY_BUTLER=0),
     TOPIC for every other (an old front-desk topic too: retired, core/topics.py retired_topic; a
     project's thread too). A track of the butler's (slots 1.. with COVEY_BUTLER_TRACKS on) is BUTLER_TRACK, BUTLER_TRACK_OFF
-    with the butler off; a project's lead topic is LEAD, LEAD_OFF with the butler off; a 咨询通道 is CHANNEL. A lead is found
-    in the state directory ``configure_state`` set (``traits_at`` names one)."""
+    with the butler off; a project's lead topic is LEAD, LEAD_OFF with the butler off, LEAD_SEALED once its project has none
+    (core/projects.py lead_standing: a group's former lead, every lead with COVEY_PROJECTS off); a 咨询通道 is CHANNEL. A lead
+    is found in the state directory ``configure_state`` set (``traits_at`` names one)."""
     if not topic_id:
         return TOPIC
     if collab.is_channel(topic_id):
         return CHANNEL
-    if is_lead(topic_id, chat_id):
-        return LEAD if enabled() else LEAD_OFF
+    row = _lead_row(_state, topic_id, chat_id) if _state is not None else None
+    if row is not None:
+        return row
     if not is_butler_topic(topic_id, chat_id):
         return TOPIC
     if not is_butler_root(topic_id, chat_id):
@@ -272,11 +284,21 @@ def traits_at(state_dir, topic_id, chat_id) -> Traits:
     if state_dir is not None and _state is not None and (Path(state_dir) == _state
                                                          or Path(state_dir).resolve() == _real_state):
         return traits(topic_id, chat_id)
-    if (state_dir is not None and topic_id and not collab.is_channel(topic_id)
-            and projects.is_lead_topic(Path(state_dir), topic_id, str(chat_id or "") or None)):
-        return LEAD if enabled() else LEAD_OFF
+    found = (_lead_row(Path(state_dir), topic_id, chat_id) if state_dir is not None and topic_id
+             and not collab.is_channel(topic_id) else None)
+    if found is not None:
+        return found
     row = traits(topic_id, chat_id)
     return TOPIC if row.role == ROLE_LEAD else row  # A lead of the process's state, not of ``state_dir``.
+
+
+def _lead_row(state_dir, topic_id, chat_id):
+    """The row of ``topic_id`` as a project's lead in ``state_dir`` (core/projects.py lead_standing): LEAD (LEAD_OFF with the
+    butler off) while its project has one, LEAD_SEALED once it has none; None for a topic that is no lead."""
+    standing = projects.lead_standing(state_dir, topic_id, str(chat_id or "") or None)
+    if standing == projects.LIVE_LEAD:
+        return LEAD if enabled() else LEAD_OFF
+    return LEAD_SEALED if standing == projects.SEALED_LEAD else None
 
 
 def kept_role(state_dir, topic_id, chat_id) -> str:

@@ -64,10 +64,11 @@ def participant(state, chat, topic) -> collab.Participant | None:
     专项 was on). A topic of a group is an ordinary one of no project (core/projects.py managed_place)."""
     if not isinstance(topic, str) or not topic or "/" in topic or collab.is_channel(topic):
         return None
-    role = butler.traits_at(state, topic, chat).role
+    row = butler.traits_at(state, topic, chat)
+    role = row.role
     if role == butler.ROLE_BUTLER:
         return collab.Participant(topic, collab.BUTLER)
-    if role == butler.ROLE_LEAD:
+    if role == butler.ROLE_LEAD and row.live:
         found = projects.topic_project(state, topic)
         return collab.Participant(topic, collab.LEAD, found.id if found else "")
     if role == butler.ROLE_TRACK or butler.kept_role(state, topic, chat) == butler.ROLE_LEAD:
@@ -125,9 +126,10 @@ def resolve(state, chat, name, here="") -> str:
     if text in ("管家", "butler"):
         return butler.butler_topic_id(chat)
     if text in ("负责人", "lead"):
-        found = projects.topic_project(state, here) if here else None
+        # A group's topic has no lead, nor has any topic with 专项 off (managed_place None).
+        found = projects.managed_place(state, here) if here else None
         record = projects.read_record(state, found.id, readonly=True) if found is not None else {}
-        return str(record["lead_topic_id"]) if projects.is_managed(record) else ""  # A group's topic has no lead.
+        return str(record["lead_topic_id"]) if projects.is_managed(record) else ""
     number = NUMBER.fullmatch(text)
     if not number:
         return ""

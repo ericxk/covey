@@ -2,9 +2,9 @@
 
 The layout is the deployment's and the owner's (``layout``): "topics" with the butler off (core/butler.py
 ``enabled``), else "area" (the 话题区). The role is the topic's: the butler ("butler", BUTLER_OFF too) or a topic
-("topic") by core/butler.py Traits, and with COVEY_PROJECTS on a project's lead ("lead", LEAD_OFF too: Traits) or
-one of its members ("project_member": topic.json's ``project.role``, core/projects.py, read by a stat and kept until
-the file changes, so a topic upgraded into a project is one from its next ``plan`` on), and a 直答话题 ("answer_only":
+("topic") by core/butler.py Traits, and a project's lead ("lead", LEAD_OFF and LEAD_SEALED too: Traits) or, with
+COVEY_PROJECTS on, one of its members ("project_member": topic.json's ``project.role``, core/projects.py, read by a stat and
+kept until the file changes, so a topic upgraded into a project is one from its next ``plan`` on), and a 直答话题 ("answer_only":
 topic.json's ``answer_only``, core/agent_command.py, read the same way; it comes before a project's role). The front-desk
 layout and role (desk_topics) were retired and their topics frozen (core/migrate.py desk-retire).
 
@@ -32,7 +32,7 @@ ANSWER_ROLE = "answer_only"  # A 直答话题 (core/agent_command.py): a topic b
 ROUTES = "routes"  # When an answer is its task card's body (``answer_on_card``).
 # Traits.name → role: the butler's topic is the butler whether its session runs (BUTLER) or not (BUTLER_OFF).
 ROLES = {"butler": BUTLER_ROLE, "butler_off": BUTLER_ROLE, "butler_track": BUTLER_ROLE, "butler_track_off": BUTLER_ROLE,
-         "topic": TOPIC_ROLE, "lead": LEAD_ROLE, "lead_off": LEAD_ROLE}
+         "topic": TOPIC_ROLE, "lead": LEAD_ROLE, "lead_off": LEAD_ROLE, "lead_sealed": LEAD_ROLE}
 # MEMBER_ROLE and ANSWER_ROLE are no Traits row's: each is a topic (TOPIC) by its Traits, what it is by its topic.json (``plan``).
 
 

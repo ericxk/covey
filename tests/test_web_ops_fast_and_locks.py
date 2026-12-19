@@ -256,6 +256,31 @@ class FastPushAndLightPatchTest(WebCase):
         self.assertEqual(latest["model_name"], "")
         self.assertNotIn("repos", latest)
 
+    def test_a_switch_patch_names_the_model_the_full_build_does_and_lets_a_frozen_topic_go(self):
+        """Set back to its Harness's default (no model of its own, no switch: a lead a group opened again on the same
+        Harness), the item names its last task's model as the full build does, not the one it showed before; a topic a
+        switch let go off a gone Harness (``retired`` dropped) is built whole again, its ops and caps no longer frozen."""
+        self.topic(lines=())
+        tfile = topic_file(self.state, TOPIC)
+        write_json(tfile, {**json.loads(tfile.read_text()), "model": "claude-sonnet-4-6"})
+        self.sync.push_once(T0)
+        self.assertEqual(self.web.items("topic")[-1]["data"]["model"], "claude-sonnet-4-6")
+        write_json(tfile, {**json.loads(tfile.read_text()), "model": ""})
+        with mock.patch.object(web_collect.Collector, "build", side_effect=AssertionError("must not rebuild all turns")):
+            self.assertEqual(self.sync.patch_topic(TOPIC, "switch"), 1)
+        self.assertEqual(self.web.items("topic")[-1]["data"]["model"], "opus")  # Its task's (test_web_sync topic).
+        write_json(tfile, {**json.loads(tfile.read_text()), "retired": "harness"})
+        self.assertEqual(self.sync.patch_topic(TOPIC, "stop"), 1)  # Built whole (no light patch for a stop).
+        frozen = self.web.items("topic")[-1]["data"]
+        self.assertEqual(frozen["caps"].get("readonly_reason"), "harness")
+        data = json.loads(tfile.read_text())
+        data.pop("retired")
+        write_json(tfile, data)
+        self.assertEqual(self.sync.patch_topic(TOPIC, "switch"), 1)
+        latest = self.web.items("topic")[-1]["data"]
+        self.assertNotIn("readonly_reason", latest["caps"])
+        self.assertGreater(set(latest["ops"]), set(frozen["ops"]))
+
     def test_a_switch_patch_redraws_the_failover_bar_and_where_the_config_comes_from(self):
         """A switch ends a move to a backup and may move where the config comes from (恢复跟随): the light patch draws both
         again as the full build does (``failover``, ``caps.config_source``), not the bar and source from before."""

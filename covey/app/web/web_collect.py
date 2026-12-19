@@ -1816,13 +1816,14 @@ class Collector:
             # project's lead the page no longer has whole (not one of ``self.leads``: its record gone): none of the readings above
             # takes a lead (is_butler_topic), as the 历史话题目录 listed it once, an old project's lead is still found.
             store_ = directory_store(records_dir(state))
+            # A sealed lead (core/butler.py LEAD_SEALED: a group's former one, every lead with 专项 off) has none: it is shown nowhere.
             orphans = {topic for topic in store_.field_values("topic_id", chat_id=chat) - set(jobs)
-                       if topic not in self.leads and traits_at(state, topic, chat).role == ROLE_LEAD}
+                       if topic not in self.leads and _orphan_lead(traits_at(state, topic, chat))}
             led = {}
             for _, record in store_.query(chat_id=chat, topic_id=frozenset(orphans), readonly=True) if orphans else ():
                 led[record["topic_id"]] = max(led.get(record["topic_id"], 0), epoch_seconds(record.get("updated_at")) or 0)
             led.update({topic: at for topic, (chat_id, at) in shelved.items() if topic not in jobs and topic not in self.leads
-                        and topic not in led and chat_id == chat and traits_at(state, topic, chat_id).role == ROLE_LEAD})
+                        and topic not in led and chat_id == chat and _orphan_lead(traits_at(state, topic, chat_id))})
             with self.shared.lock:
                 where = {**{topic: chat_id for topic, (chat_id, _) in shelved.items()}, **self.shared.chat_of}
             self.catalog = web_catalog.members({**last, **led}, self.archived, elsewhere, where, self.scope)
@@ -2435,6 +2436,8 @@ class Collector:
         project = self.leads.get(topic)  # The record of the project this topic leads (COVEY_PROJECTS=1).
         if not records and not ((butler or project) and self.rows(state, topic)):
             return []  # A topic with no task has nothing the page shows (and a name the page made up is not looked up).
+        if not (butler or project) and not traits_at(state, topic, chat).live:
+            return []  # A lead its project no longer has (core/butler.py LEAD_SEALED): kept, shown nowhere, no item of a topic's.
         asking = sorted(directory_store(state / "questions").query(chat_id=chat, topic_id=topic, readonly=True),
                         key=lambda pair: pair[1].get("created_at") or 0)
         questions = [row for _, row in asking]
@@ -4560,11 +4563,12 @@ class Collector:
                 record, self.inbox_of(state, str(pid), readonly=True) if turn_source.enabled() and not group else ())})
             goal = progress.pop("goal")
             line = self.progress_of(state, record) if first and not group else {}
+            note_summary = None  # A group has no 专项总记 (app/web/web_ops.py _note_target refuses one): none offered.
             try:
-                note_summary = notes.note_meta(state, "project", str(pid))
+                if not group:
+                    note_summary = notes.note_meta(state, "project", str(pid))
             except Exception as exc:  # noqa: BLE001 - a broken note file must never block project sync
                 self.log(f"web collect project note_meta failed project={str(pid)[:12]}: {type(exc).__name__}")
-                note_summary = None
             item = web_sync.item("project", pid, {
                 "title": str(record.get("name") or ""), "goal": goal, "status": word, "status_reason": why,
                 # A group (core/projects.py MODE_GROUP): no lead, its ``lead_topic_key`` ''; ``has_former_lead``: one turned
@@ -5214,6 +5218,12 @@ def launch_choice(form) -> dict:
     return {"harness": harness, "model": model, "model_name": str(entry.get("display_name") or "") or model_name(model),
             "label": str(entry.get("label") or ""), "effort": str(form.get("selected_effort") or ""),
             "workspace": str(defaults.get("path") or defaults.get("workspace") or "")}
+
+
+def _orphan_lead(row) -> bool:
+    """Whether a topic of ``row`` (core/butler.py Traits) is a lead the 话题索引 lists by its records: a lead whose record the
+    page no longer has whole, not a sealed one."""
+    return row.role == ROLE_LEAD and row.live
 
 
 def bound_model(topic, latest) -> str:

@@ -5,13 +5,16 @@ topic.json). A new topic is bound to the default Harness until its launch card
 selects another; once it has run, its binding changes only by a model switch.
 A frozen topic (core/topics.py retired_topic: a front-desk one, or one on a removed Harness or provider, which
 core/migrate.py froze) is refused: its messages and clicks get its notice (``refuse_retired``). So is one bound to a
-Harness this Bridge has no app for (one it does not enable, or does not know), never rerouted (``RetiredHarness``).
+Harness this Bridge has no app for (one it does not enable, or does not know), never rerouted (``RetiredHarness``), and a
+project's lead its project no longer has (core/butler.py LEAD_SEALED: a message quoting its old words or the old 专项卡
+starts nothing there, ``SEALED_NOTICE``).
 """
 from __future__ import annotations
 
 import dataclasses
 
 from covey.app.target_resolver import WORKERS, resolve, topic_target
+from covey.core import butler
 from covey.core.jobs import topic_job_records, upsert_job_record
 from covey.core.roster import NAMES
 from covey.core.state import write_json
@@ -48,6 +51,10 @@ def route_locked(ctx):
                 or any(r.get('status') not in {'waiting_workspace', 'cancelled'}
                        for r in topic_job_records(ctx.state_dir, ctx.topic_id)))
 
+
+# What a message to a project's lead its project no longer has is told (``route_or_refuse``): the lead's talk is kept, not run.
+SEALED_NOTICE = ("这是专项原来的负责人对话，已经封存：专项降成了普通分组，或专项功能关着，这里不再接着做。"
+                 "要接着用它，在网页上给那个分组点「开启负责人」；别的事直接发给管家。")
 
 # Retired reasons that can be migrated to another active Harness via 换配置 (front-desk topics stay permanently frozen).
 SWITCHABLE_RETIRED = frozenset({"", "harness", "provider"})
@@ -113,12 +120,22 @@ class Topics:
         return None if found is None else (found.app, found.ctx, found.data)
 
     def route_or_refuse(self, ctx, event):
-        """route(), or None once a message or click in a frozen topic, or in one bound to a Harness this Bridge has no
-        app for, got its notice: neither history nor a job is written, and that topic's session can never run here. A
-        frozen topic's notice comes first: one on a removed Harness has no app either."""
+        """route(), or None once a message or click in a frozen topic, in one bound to a Harness this Bridge has no app
+        for, or in a sealed lead (``SEALED_NOTICE``) got its notice: neither history nor a job is written, and that topic's
+        session can never run here. A frozen topic's notice comes first: one on a removed Harness has no app either."""
         try:
             routed = self.route(ctx, event)
-            return None if self.refuse_retired(ctx, event, routed[1].topic_id) else routed
+            topic_id = routed[1].topic_id
+            if self.refuse_retired(ctx, event, topic_id):
+                return None
+            if topic_id and not butler.traits_at(ctx.state_dir, topic_id, event.get('chat_id')).live:
+                self.runtime.log(f"message refused topic={topic_id[:12]} "
+                                 f"message={str(event.get('message_id') or '')[-10:]} outcome=sealed_lead")
+                # Keyed on the message (a click's is its card's): a redelivered one, or a second click, gets no second notice.
+                self.messenger.reply(routed[1], str(event.get('chat_id') or ''), SEALED_NOTICE,
+                                     self.voice.key('sealed-lead', str(event.get('message_id') or '')), voice=self.voice)
+                return None
+            return routed
         except RetiredHarness as exc:
             if self.refuse_retired(ctx, event, getattr(exc.topic, 'topic_id', '')):
                 return None

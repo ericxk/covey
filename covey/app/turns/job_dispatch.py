@@ -9,9 +9,9 @@ from covey.app.turns import detached
 from covey.app.project import project_loop
 from covey.app.availability import check_or_raise
 from covey.app.launch.launch_submit import recover_worktree_launches
-from covey.app.topics import retired_notice
+from covey.app.topics import SEALED_NOTICE, retired_notice
 from covey.app.target_resolver import topic_target
-from covey.core import failure, timing, turn_source
+from covey.core import butler, failure, timing, turn_source
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import (context_for_job, find_job_record, harness_of, running_job_records,
                                       upsert_job_record)
@@ -72,6 +72,14 @@ class JobDispatch:
                     app.record_job_state(record_ctx, job, 'failed', '话题绑定与入队快照不一致，未执行任务')
                     app.runtime.unregister_reply_job(job)
                     project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
+                    return
+                if not butler.traits_at(ctx.state_dir, job.topic_id, job.chat_id).live:
+                    # A lead its project no longer has (a group's former lead, a lead with 专项 off): whatever queued it (an
+                    # answer to a question of its, a retry, a word from before), nothing runs there.
+                    job.cancelled_before_start = True
+                    app.record_job_state(record_ctx, job, 'cancelled', SEALED_NOTICE)
+                    app.runtime.unregister_reply_job(job)
+                    self.runtime.log(f'sealed lead refused job=#{job.job_id} topic={job.topic_id[:12]}')
                     return
             if self.refuse_source(app, job, record_ctx):
                 return

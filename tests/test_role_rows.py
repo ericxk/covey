@@ -59,9 +59,12 @@ class RowsTest(unittest.TestCase):
             link.symlink_to(real)
             previous = butler.configure_state(real)
             try:
-                with mock.patch.object(butler, "is_lead", return_value=True):
-                    self.assertIs(butler.traits_at(link, "a" * 32, CHAT).role, butler.ROLE_LEAD)
-                    self.assertIs(butler.traits_at(Path(tmp), "a" * 32, CHAT).role, butler.ROLE_TOPIC)  # Another one.
+                lead = projects.lead_topic_id(CHAT, "a1b2c3d4e5f6")
+                write_json(topic_file(real, lead), {"topic_id": lead, "chat_id": CHAT,
+                                                    "project": projects.project_field("a1b2c3d4e5f6", projects.LEAD)})
+                with mock.patch.object(projects, "enabled", return_value=True):
+                    self.assertIs(butler.traits_at(link, lead, CHAT).role, butler.ROLE_LEAD)
+                    self.assertIs(butler.traits_at(Path(tmp), lead, CHAT).role, butler.ROLE_TOPIC)  # Another one.
             finally:
                 butler.configure_state(previous)
 
@@ -443,9 +446,9 @@ class LeadFollowTest(UpCase):
         self.assertNotIn(worker_failover.NOTE, record)
 
     def test_with_projects_off_a_lead_is_still_refused_what_a_lead_is(self):
-        """专项开关关着时，按记录仍认得出历史负责人：网页上照样不能置顶、改名。"""
+        """专项开关关着时，按记录仍认得出历史负责人（封存着）：网页上照样不能置顶、改名。"""
         with mock.patch.object(projects, "enabled", return_value=False):
-            self.assertEqual(butler.traits_at(self.state, self.lead, CHAT).role, butler.ROLE_TOPIC)
+            self.assertIs(butler.traits_at(self.state, self.lead, CHAT), butler.LEAD_SEALED)
             self.assertEqual(butler.kept_role(self.state, self.lead, CHAT), butler.ROLE_LEAD)
             with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
                 state, words = Ops(self.env).run({"kind": "topic_pin", "op_id": "op-pin", "topic_key": self.lead,

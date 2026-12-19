@@ -10,13 +10,14 @@ made, turned into a project with a lead and back, and dissolved, and the sidebar
   GROUP_UPGRADE_STEPS): without them the lead waits for the owner's first words and nothing runs. A group that was a
   project takes up its lead again (``former_lead_topic_id``).
 - ``group_downgrade`` (降为分组): the record becomes a group in the same place, then the lead's queued and running tasks
-  stop, its questions to the owner are put away (app/project/project_end.py), the receipts it had not read are settled
-  (none wakes it when it is opened again) and its pause card, when one waits, is closed: its topics stay, their tasks go
-  on, and they are ordinary topics again in Feishu at once (core/projects.py ``is_managed``). The lead's talk is kept
-  (``former_lead_topic_id``): ``group_upgrade`` takes it up again, whenever that is.
+  stop, a retry it had waiting is dropped, its questions to the owner are put away (app/project/project_end.py), every
+  receipt of its inbox is settled (those a turn of it took too: none wakes it when it is opened again) and its pause card,
+  when one waits, is closed: its topics stay, their tasks go on, and they are ordinary topics again in Feishu at once
+  (core/projects.py ``is_managed``). The lead's talk is kept sealed (``former_lead_topic_id``, core/butler.py LEAD_SEALED:
+  nothing starts in it or shows it): ``group_upgrade`` takes it up again, whenever that is.
 - ``group_dissolve``: a group alone (a project with a lead is turned into a group first, or finished): every topic of it an
-  ordinary one again, none deleted, and the record cancelled as dissolved; one that could not be let go now leaves the group
-  as it is, to dissolve again.
+  ordinary one again, none deleted, and the record cancelled as dissolved; one that could not be let go now (or whose
+  topic.json cannot be read now) leaves the group there with it, the others out of it at once, to dissolve again.
 - ``sidebar_prefs``: one change of the sidebar's preferences, by what the owner meant (core/sidebar_store.py OPS).
 
 Every one is the owner's own (app/access.py is_owner). ``GroupOps`` is mixed into app/web/web_ops.py Ops, whose ``runtime``,
@@ -28,8 +29,11 @@ import time
 
 from covey.app import binding_switch
 from covey.app.project import lead_harness, project_clicks, project_end, project_lead, project_loop, project_members
+from covey.app.turns import auto_retry
 from covey.core import avatars, projects, sidebar_store
+from covey.core.jobs import topic_job_records
 from covey.core.text import cut
+from covey.core.topics import load_topic
 
 GROUP_TOPICS_MAX = 20  # Topics one group_create may file.
 SORT_WORDS = {"status": "状态优先", "recent": "最近活动", "number_desc": "编号倒序", "number_asc": "编号正序"}
@@ -142,9 +146,11 @@ class GroupOps:
             if goal:
                 data["goal"] = goal
             if card.get("closed"):  # The line the card of the project it was became: the lead's card is a new one, sent
-                # under a key of its own (app/project/project_cards.py created: the key holds the generation).
+                # under a key of its own (app/project/project_cards.py created: the key holds the generation). A card sent
+                # again before (``old``) is still told to point at the newest one (ProjectCards.retire_old).
                 data["card"] = {"card_id": "", "message_id": "", "sequence": 0,
-                                "generation": int(card.get("generation") or 0) + 1}
+                                "generation": int(card.get("generation") or 0) + 1,
+                                **({"old": card["old"]} if isinstance(card.get("old"), dict) else {})}
         turned = projects.update(state, pid, change)
         ready = self.env.projects.advance(pid)  # The lead, the card, the receipt; a step left undone goes on (Projects.resume).
         op_id = str(row.get("op_id") or "")
@@ -185,6 +191,10 @@ class GroupOps:
         if app is not None:
             stopped = project_clicks.stop_tasks(app.controls, ctx, [lead], chat, f"group-downgrade-{pid}",
                                                 by="project")
+        if ctx is not None:  # A retry it had waiting runs no more (its tick would cancel it too: auto_retry.blocker).
+            for job in topic_job_records(state, lead, chat_id=chat):
+                if auto_retry.pending(job):
+                    auto_retry.cancel(app, ctx, job, "sealed")
         project_end.put_away(state, turned, topics=self.env.topics, app=app, ctx=ctx, log=self.runtime.log)
         try:  # Read by no lead now: opened again, the lead begins from the owner's words, not from these.
             project_lead.settle_waiting(state, pid, "降为普通分组")
@@ -193,7 +203,8 @@ class GroupOps:
         op_id = str(row.get("op_id") or "")
         self._note_projects(op_id, pid)
         members = [topic for topic in turned.get("threads") or () if isinstance(topic, str)]
-        self.touch_topics(op_id, [lead, *members])  # The lead is no project's now, its topics ordinary ones.
+        # Its topics are ordinary ones now. The lead is sealed (core/butler.py LEAD_SEALED): no item of the page's, none built.
+        self.touch_topics(op_id, members)
         self.look_again(state, members)  # They follow the global 托管 now.
         return (f"「{name}」已降为普通分组：负责人停下了（{stopped} 个任务正在停），组里 {len(members)} 个话题照常；"
                 "负责人的对话留着，以后点「开启负责人」可以接着用它")
@@ -206,12 +217,32 @@ class GroupOps:
         if record.get("state") != projects.ACTIVE:
             raise ValueError(f"分组「{name}」已经解散了")
         topics = [topic for topic in record.get("threads") or () if isinstance(topic, str)]
-        # Every topic an ordinary one first: a dissolve that stops half way leaves a group still there to dissolve again.
+        # Every topic an ordinary one first: a dissolve that stops half way leaves a group still there to dissolve again,
+        # with the topics it let go out of its ``threads`` (on the page at once) and the others in it.
         freed = [topic for topic in topics if project_clicks.release(state, topic, pid)]
-        held = [topic for topic in topics if (place := projects.topic_project(state, topic)) is not None and place.id == pid]
+        held = []
+        for topic in topics:
+            try:  # Read as it is now: one that cannot be read now (a network disk's passing error) is not taken for let go.
+                place = projects.project_in(load_topic(state, topic))
+            except FileNotFoundError:
+                continue  # Its topic.json is gone: in no group.
+            except ValueError:
+                continue  # Not JSON (files are replaced whole, so it stays so): in no group by any reading, as release says.
+            except OSError as exc:
+                self.runtime.log(f"group dissolve topic={topic[:12]} not read: {type(exc).__name__}")
+                held.append(topic)
+                continue
+            if place is not None and place.id == pid:
+                held.append(topic)
         if held:
-            self.look_again(state, freed)
-            raise ValueError(f"分组「{name}」有 {len(held)} 个话题这次没能移出（topic.json 暂时写不了），分组先留着，稍后再点解散")
+            gone = [topic for topic in topics if topic not in held]
+            for topic in gone:
+                projects.remove_member(state, pid, topic)
+            op_id = str(row.get("op_id") or "")
+            self._note_projects(op_id, pid)
+            self.touch_topics(op_id, gone)
+            self.look_again(state, gone)
+            raise ValueError(f"分组「{name}」有 {len(held)} 个话题这次没能移出（topic.json 暂时读写不了），分组先留着，稍后再点解散")
         now = round(time.time(), 3)
 
         def change(data):  # In project_end.end's write, the state already moved: ``dissolved`` tells a second dissolve.

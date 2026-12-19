@@ -53,12 +53,17 @@ def _is_butler_or_lead(state_dir, topic_id, chat_id) -> bool:
 
 def _in_project(state_dir, topic_id) -> bool:
     """Whether the topic.json of ``topic_id`` names a project it is in as more than a topic in a folder: a lead's (the one a
-    group had as a project too), or a member of a project with a lead, or of one whose record cannot be read now. A topic of
-    a group (core/projects.py is_group) is not: a group is the owner's folder of ordinary topics."""
+    group had as a project too, every one with COVEY_PROJECTS off), or, with COVEY_PROJECTS on, a member of a project with a
+    lead, or of one whose record cannot be read now. A topic of a group (core/projects.py is_group) is not: a group is the
+    owner's folder of ordinary topics; nor is a member with COVEY_PROJECTS off: no lead wakes it then, so it asks for its own
+    revisits and runs its own 长命令 as an ordinary topic does."""
     found = project_records.topic_project(state_dir, topic_id)
-    return found is not None and not (
-        found.role == project_records.MEMBER
-        and project_records.is_group(project_records.read_record(state_dir, found.id, readonly=True)))
+    if found is None:
+        return False
+    if found.role != project_records.MEMBER:
+        return True
+    return project_records.enabled() and not project_records.is_group(
+        project_records.read_record(state_dir, found.id, readonly=True))
 
 
 def ordinary(state_dir, topic_id, chat_id) -> bool:

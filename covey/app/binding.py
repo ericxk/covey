@@ -270,7 +270,9 @@ def switch_topic(topics, ctx, chat, form, name, model, effort, work_mode="", *, 
             model_config_scope.clear(topic)
         elif lead and not failover:
             model_config_scope.mark(topic, by=str(form.get("by") or "switch"))
-        if not following or not butler_harness.effective(ctx.state_dir, topics.apps).get("backup"):
+        if following and butler_harness.effective(ctx.state_dir, topics.apps).get("backup"):
+            topic["failover_active"] = True  # Brought to the butler's 备用调度模型: taken back with it (scheduler_failover).
+        else:
             topic.pop("failover_active", None)
         if failover:
             topic[worker_failover.FIELD] = worker_failover.mark(outgoing, incoming, failover["reason"],

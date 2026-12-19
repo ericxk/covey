@@ -596,21 +596,30 @@ def project_in(data):
     return None
 
 
-def is_lead_topic(state_dir, topic_id, chat_id=None) -> bool:
-    """Whether ``topic_id`` is a project's lead topic: COVEY_PROJECTS on, its topic.json says ``project.role`` lead, its id
-    is the lead's of that project in its chat (``lead_topic_id``; ``chat_id`` when given, else the file's), so a topic.json
-    copied into another chat's topic is none, and the record of that project, when there is one to read, has a lead
-    (``is_managed``): the lead a group had as a project (``former_lead_topic_id``) is none, as one kept from when
-    COVEY_PROJECTS was on is not. A lead whose record is gone or cannot be read now stays one (its turn says the record
-    is gone, app/project/project_lead.py; a moment's read error on the disk does not turn it into an ordinary topic).
-    False when anything else is missing."""
-    if not enabled():
-        return False
+LIVE_LEAD, SEALED_LEAD = "live", "sealed"  # What ``lead_standing`` says of a lead's topic.
+
+
+def lead_standing(state_dir, topic_id, chat_id=None) -> str:
+    """What ``topic_id`` is as a project's lead, "" when it is none: its topic.json says ``project.role`` lead and its id is
+    the lead's of that project in its chat (``lead_topic_id``; ``chat_id`` when given, else the file's: a topic.json copied
+    into another chat's topic is none). LIVE_LEAD with COVEY_PROJECTS on while that project has a lead (``is_managed``), or
+    its record is gone or cannot be read now (its turn says the record is gone, app/project/project_lead.py; a moment's read
+    error on the disk does not seal it). SEALED_LEAD the lead a group had as a project (``former_lead_topic_id``) and every
+    lead with COVEY_PROJECTS off: its talk is kept as it was, nothing starts in it, nothing shows it (core/butler.py
+    LEAD_SEALED), until the group gets a lead again or the switch is on again."""
     found = topic_project(state_dir, topic_id)
     if found is None or found.role != LEAD or lead_topic_id(chat_id or found.chat_id, found.id) != topic_id:
-        return False
+        return ""
+    if not enabled():
+        return SEALED_LEAD
     record = read_record(state_dir, found.id, readonly=True)
-    return not record or is_managed(record)
+    return LIVE_LEAD if not record or is_managed(record) else SEALED_LEAD
+
+
+def is_lead_topic(state_dir, topic_id, chat_id=None) -> bool:
+    """Whether ``topic_id`` is the lead of a project that has one (``lead_standing`` LIVE_LEAD): False with COVEY_PROJECTS
+    off, for a sealed lead and for any other topic."""
+    return enabled() and lead_standing(state_dir, topic_id, chat_id) == LIVE_LEAD
 
 
 def managed_place(state_dir, topic_id):

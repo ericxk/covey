@@ -55,7 +55,7 @@ from covey.app.panels import schedules, self_upgrade, usage_report
 from covey.app.web import (web_catalog, web_files, web_images, web_ledger, web_memory, web_pairing, web_panel_slot, web_plugins,
                            web_quota, web_switch, web_turns)
 from covey.app.web.web_browser import WebBrowser
-from covey.app.web.web_collect import Collector, Shared, autonomy_fields, topic_view
+from covey.app.web.web_collect import Collector, Shared, autonomy_fields, bound_model, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.app.turns import worker_failover
@@ -64,7 +64,7 @@ from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MOD
 from covey.core import (agent_command, avatars, board_read, channel_ids, file_cache, model_config_scope, model_names, night_auto_advance,
                         notes, projects, sidebar_store, spaces, store, topic_gist, topic_pins, web_sync)
 from covey.core.butler import butler_topic_id, enabled as butler_on, is_butler_root, is_butler_root_or_track, traits_at
-from covey.core.jobs import topic_job_records
+from covey.core.jobs import topic_job_records, topic_window
 from covey.core.topics import topic_file, topic_files
 from covey.core.loops import Stuck, Worker
 from covey.core.state import Unreadable, epoch_seconds, read_object, write_json
@@ -3521,6 +3521,8 @@ class WebSync:
                 return None
             topic_chat = str(data.get("chat_id") or chat)
             body = dict(base_item["data"])
+            if str(data.get("retired") or "") != str((body.get("caps") or {}).get("readonly_reason") or ""):
+                return None  # Frozen or let go since its last build (a switch off a gone Harness): its ops are the build's.
             kind_val = str(body.get("kind") or "topic")
             plain = kind_val == "topic"
             if plain:
@@ -3558,7 +3560,10 @@ class WebSync:
                 harness_id = str(source.get("harness_id") or "") or old_harness
                 bound = str(source.get("model") or "")
                 if not bound and harness_id == old_harness and not source.get("switches"):
-                    bound = str(body.get("model") or "")
+                    # Named by no binding of its own: its last task's, as the full build reads it (web_collect.py bound_model),
+                    # not the model this item showed before (a lead set back to its Harness's default names none).
+                    ran = topic_window(state, topic, chat_id=topic_chat)
+                    bound = bound_model(data, next((record for record in reversed(ran) if not board_read.unrun(record)), None))
                 body["harness"] = harness_id
                 body["model"] = bound
                 body["model_name"] = model_names.model_name(bound)

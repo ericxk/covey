@@ -156,7 +156,9 @@ class TopicWakeGateTest(unittest.TestCase):
         with mock.patch.object(topic_first, "enabled", return_value=True):
             self.assertEqual(topic_wake.bg_refusal(self.state, topic_mem, "oc_owner"), "")
         with mock.patch.object(topic_first, "enabled", return_value=False):
-            self.assertTrue(topic_wake.bg_refusal(self.state, topic_mem, "oc_owner"))
+            with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+                self.assertTrue(topic_wake.bg_refusal(self.state, topic_mem, "oc_owner"))
+            self.assertEqual(topic_wake.bg_refusal(self.state, topic_mem, "oc_owner"), "")  # 专项 off: an ordinary topic.
 
         # Group chat refused.
         topic_grp = "c" * 32

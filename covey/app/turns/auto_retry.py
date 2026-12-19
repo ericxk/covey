@@ -42,7 +42,7 @@ from covey.cards.recovery import (FOLLOW_UP_NOTES, FOLLOW_UPS, OTHER_HARNESS, PO
                                   backup_note, failure_details, interrupted_summary, result_actions, result_note, retry_status,
                                   switch_route)
 from covey.core import gates
-from covey.core import failure, turn_source, worker_failover
+from covey.core import butler, failure, turn_source, worker_failover
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import find_job_record, job_key, select_job_records, update_job_record_if
 from covey.core.metrics import run_seconds
@@ -109,6 +109,7 @@ CANCELLED = {
     "unavailable": "自动重试没有执行：本话题或它的 Harness 已不可用。",
     "refused": "自动重试没有执行。需要时点“检查并继续”。",
     "uncertain": "自动重试没有确认是否已提交，不会再自动重试；请先查看本话题，需要时再点“检查并继续”。",
+    "sealed": "自动重试已取消：专项降成了普通分组（或专项功能关着），原来的负责人对话封存了，不再接着做。",
 }
 
 
@@ -573,6 +574,8 @@ def blocker(gateway, record, records, topic):
 
     if record.get("retried_by"):
         return "manual"
+    if not butler.traits(record.get("topic_id"), record.get("chat_id")).live:
+        return "sealed"  # A lead its project no longer has: nothing runs there (core/butler.py LEAD_SEALED).
     if topic.get("chat_id") != record.get("chat_id") or topic.get("harness_id") != record.get("backend") \
             or stale_job_card(topic, record):
         return "model_switch"

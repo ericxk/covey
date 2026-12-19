@@ -64,6 +64,8 @@ TICK = 0.3
 WORKERS = 4  # Calls of different turns running at once; a turn's own calls run one after another.
 DRAIN_SECONDS = 5  # At a stop, how long the calls running may take to finish (the rest are orphans the next start answers).
 REFUSED = "只接受正在跑的管家任务的调用：这次调用没有执行。"
+# A topic id that names a project's lead its project no longer has (core/butler.py LEAD_SEALED): ``resolve`` finds it for none.
+SEALED_REF = "这是专项原来的负责人对话，已经封存（专项降成了普通分组，或专项功能关着）：不读它，也不对它做什么"
 RECENT = TOOLS_AGE  # recent: what moved in the last three days (not the unseen results: ``result``).
 # A topic's group: the first of these it is in; result is 有结果没看, the board's (core/board_read.py unseen).
 GROUPS = ("waiting", "result", "running", "recent")
@@ -191,8 +193,8 @@ class ButlerTools:
         """None for a call the Bridge runs, else its answer."""
         chat = self.env.chat()
         record = read_job_record(job_file(self.env.state_dir, request.job_key)) if request.job_key else None
-        if (not chat or not record or not butler.traits_at(self.env.state_dir, record.get("topic_id"), chat).coordinator
-                or record.get("status") not in RUNNING):
+        row = butler.traits_at(self.env.state_dir, record.get("topic_id"), chat) if chat and record else None
+        if row is None or not row.coordinator or not row.live or record.get("status") not in RUNNING:
             return reply(False, REFUSED)
         if request.tool not in self.handlers:
             return reply(False, f"Bridge 没有工具 {request.tool}：这次调用没有执行。")
@@ -245,6 +247,8 @@ def _lead_resolve(env, chat, ref):
     if re.fullmatch("[0-9a-f]{16,128}", ref) and topic_data(env, ref).get("chat_id") == chat:
         found = projects.topic_project(env.state_dir, ref)
         if found is not None and found.role == projects.LEAD:
+            if not butler.traits_at(env.state_dir, ref, chat).live:
+                raise ValueError(SEALED_REF)
             return ref, sorted(topic_job_records(env.state_dir, ref), key=job_number)
     all_projects = projects.records(env.state_dir, chat)
     matches = [rec for rec in all_projects
@@ -332,6 +336,8 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
     id when ``allow_lead`` is True, an external-channel topic when ``allow_external`` is True, or a registered
     open-group topic when ``allow_group`` is True for read-only inspection); ValueError otherwise."""
     ref = str(ref or "").strip()
+    if re.fullmatch("[0-9a-f]{16,128}", ref) and not butler.traits_at(env.state_dir, ref, chat).live:
+        raise ValueError(SEALED_REF)
     records = topic_jobs(env.state_dir, chat) if records is None else records
     match = re.fullmatch(r"[Tt]?(\d+)", ref)
     if match:
@@ -499,14 +505,15 @@ def hidden_topics(state, chat, project="") -> frozenset:
     butler) also each other project's member topics (its ``threads``), those of its own project left in. A project the
     owner turned back (不要专项, ``DOWNGRADED``) keeps its ``threads`` for 撤销 while they are ordinary topics again, so
     only its lead is left out; a group's topics are ordinary ones, and only the lead it had before it became a group
-    (``former_lead_topic_id``) is left out. topic_read tells the same from the topic's own topic.json (``lead_view``)."""
-    if not projects.enabled():
-        return frozenset()
+    (``former_lead_topic_id``) is left out. With COVEY_PROJECTS off every lead is still left out (sealed, core/butler.py
+    LEAD_SEALED), and no project's topics are another's. topic_read tells the same from the topic's own topic.json
+    (``lead_view``)."""
+    on = projects.enabled()
     leads, own, other = set(), set(), set()
     for record in projects.containers(state, chat, readonly=True):
         pid = str(record.get("id") or "")
         leads.add(projects.lead_of(record))
-        if not project or not projects.is_managed(record):
+        if not on or not project or not projects.is_managed(record):
             continue
         if pid == project:
             own.update(record.get("threads") or ())

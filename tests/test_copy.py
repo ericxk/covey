@@ -142,6 +142,7 @@ BUTTON_EXEMPT = (  # (where: a path or a sample's prefix, the name, why)
     ("covey/app/butler/butler_knowledge.py", "改记进记忆", "a button of the web page's 待审核"),
     ("covey/app/project/project_cards.py", "开启负责人", "a button of the web page's group (分组), not of a card"),
     ("covey/app/web/web_group_ops.py", "开启负责人", "the same"),
+    ("covey/app/topics.py", "开启负责人", "the same: what a message to a group's former lead is told"),
     ("covey/app/proxy/proxy.py", "网页端登录", "代答's button, its label passed in a variable"),
     ("covey/app/proxy/proxy_commands.py", "网页端登录", "the same"),
     ("covey/cards/proxy_resend.py", "按建议回复", "代答's resend card's button, its label in a variable"),

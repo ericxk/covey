@@ -80,13 +80,17 @@ def same_harness(data, butler, failover: bool = False) -> bool:
     """``data`` (a lead's topic.json) given the butler's model and budget while it is on the butler's Harness still; a lead
     runs with no work mode of its own (core/butler.py Traits ``supports_work_mode``), and one it was left with goes, as does
     a move to the 备用池's model it made while it had its own (core/worker_failover.py FIELD: its 切回原模型 would take that
-    one back). Whether it applies."""
+    one back). ``failover``: the butler's setting it takes is the 备用调度模型's (app/butler_harness.py effective ``backup``),
+    which it then says it is on (``failover_active``: the page's bar, and app/turns/scheduler_failover.py
+    rebind_failover_topics takes it back with the butler); else it is on none. Whether it applies."""
     if data.get("harness_id") != butler["harness"]:
         return False
     data.update(model=butler["model"], effort=butler["effort"])
     data.pop("work_mode", None)
     data.pop(worker_failover.FIELD, None)
-    if not failover:
+    if failover:
+        data["failover_active"] = True
+    else:
         data.pop("failover_active", None)
     return True
 
@@ -140,6 +144,15 @@ def follow(topics, state_dir, record) -> str:
             return ""  # Given its own meanwhile, or unreadable now: the next look sees which.
         data = {key: value for key, value in data.items() if key != model_config_scope.LEGACY}
     if model_config_scope.triple(data) == model_config_scope.triple(butler) and not data.get("work_mode"):
+        if in_failover and data.get("failover_active") is not True:
+            # On the backup's model already (moved before the flag was kept, or by hand): marked as on it, so the page shows
+            # its bar and the butler's return to its own model takes it back too.
+            def mark(fresh) -> bool:
+                if model_config_scope.explicit(fresh) or fresh.get("failover_active") is True:
+                    return False
+                fresh["failover_active"] = True
+                return True
+            rewrite(path, mark)
         return ""
     if data["harness_id"] == butler["harness"]:
         def follows(fresh) -> bool:

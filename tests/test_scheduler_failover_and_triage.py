@@ -478,7 +478,7 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
         with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}), \
                 mock.patch.object(self.codex_app.controls, "requeue", return_value=(True, "ok")), \
                 mock.patch.object(quota_failure, "own_login", return_value=False), \
-                mock.patch.object(projects, "is_lead_topic", return_value=True):
+                mock.patch.object(projects, "lead_standing", return_value=projects.LIVE_LEAD):
             self.assertTrue(turn_failover.after_turn(self.gateway, self.claude_app, job, self.ctx))
 
         # lead_harness.follow keeps pinned lead on its explicit choice while following lead tracks effective backup.

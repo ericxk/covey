@@ -163,8 +163,9 @@ def leave_topic(state, pid, topic, *, why="", went="") -> bool:
 def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool, str | None, str | None]:
     """Move an ordinary topic into project ``target_pid``, between projects, or out to independent (``target_pid`` empty/None);
     a group is a project here. Validates both old and target projects before mutating either side so a rejected move never
-    leaves the topic stranded. Out of a project for good (``never_auto``: 整理专项 never takes it in again) only when it goes
-    out of a project with a lead to no group or project: one taken out of a group was only filed there.
+    leaves the topic stranded; with 专项 off neither may be a project with a lead. Out of a project for good (``never_auto``:
+    整理专项 never takes it in again) only when it goes out of a project with a lead to no group or project: one taken out of a
+    group was only filed there.
     Returns ``(changed, old_pid, new_pid)``."""
     import time
     from covey.core import project_proposals as proposals
@@ -186,6 +187,9 @@ def move_topic(state, topic, target_pid, *, by="owner", log=None) -> tuple[bool,
         new_rec = projects.read_record(state, new_pid)
         if not new_rec or projects.state_of(new_rec) not in (projects.ACTIVE, projects.PAUSED):
             raise ValueError("目标专项不存在或已经结束")
+    if not projects.enabled() and (projects.is_managed(old_rec) or projects.is_managed(new_rec)):
+        # With 专项 off a project with a lead is no one's to change: no receipt is written for a lead that never reads it.
+        raise ValueError("专项功能未开启，带负责人的专项里的话题不能移动")
     if old_pid is not None:
         went = f"被用户移到了专项「{cut(new_rec.get('name') or new_pid, 30)}」" if new_pid else ""
         leave_topic(state, old_pid, topic, went=went)

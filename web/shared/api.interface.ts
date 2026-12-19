@@ -1686,7 +1686,7 @@ export interface SnapshotProject {
 /** v111：专项条目的 mode */
 export const PROJECT_MODES = ['project', 'group'] as const;
 export type ProjectMode = (typeof PROJECT_MODES)[number];
-/** v111：group_create 一次最多放进新分组的话题数（Covey app/web/web_groups.py GROUP_TOPICS_MAX） */
+/** v111：group_create 一次最多放进新分组的话题数（Covey app/web/web_group_ops.py GROUP_TOPICS_MAX） */
 export const GROUP_TOPICS_MAX = 20;
 /** v111：新建分组（发件 kind=group_create，不带 topic_key、project_key）。name 非空、最多 PROJECT_TITLE_MAX 字；topic_keys 是要放进去的话题；
  * avatar 来自 PROJECT_AVATARS。不要负责人、不发飞书卡、不耗模型 */

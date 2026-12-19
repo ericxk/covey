@@ -79,17 +79,24 @@ from covey.feishu.messenger import CardWriteOp, deliver_card
 NO_CHAT = "还不知道用户和机器人的私聊（用户还没在私聊里发过消息），没有执行。"
 
 
+# A call from a lead's turn whose project's record cannot be read, or that has no lead now (``lead_of``).
+LEAD_RECORD_ODD = "负责人记录异常：这个负责人的专项记录现在读不到（或专项已降为普通分组、专项功能关着），这次调用没有执行"
+
+
 def lead_of(env, request):
-    """The project a lead's call ``request`` is for, as (project id, its name); None when its job is not a project's lead's
-    (COVEY_PROJECTS off: never). The lead's topic_start and topic_send open and feed the project's threads."""
-    if not projects.enabled():
-        return None
+    """The project a lead's call ``request`` is for, as (project id, its name); None when its job is not a lead's (the
+    butler's, or a topic's). A job of a topic whose topic.json says lead (core/butler.py kept_role) whose project's record
+    cannot be read now, or that has no lead now (a group's former lead, a lead with COVEY_PROJECTS off), is refused
+    (ValueError LEAD_RECORD_ODD): never taken for the butler's, which reads every project's topics. The lead's topic_start
+    and topic_send open and feed the project's threads."""
     job = find_job_record(Path(env.state_dir), request.job_key) or {}
-    topic = str(job.get("topic_id") or "")
-    if not topic or not butler.is_lead(topic, job.get("chat_id")):
+    topic, chat = str(job.get("topic_id") or ""), str(job.get("chat_id") or "")
+    if not topic or butler.kept_role(Path(env.state_dir), topic, chat) != butler.ROLE_LEAD:
         return None
-    record = projects.lead_record(Path(env.state_dir), topic, str(job.get("chat_id") or "") or None, readonly=True)
-    return (str(record["id"]), str(record.get("name") or "")) if record else None
+    record = projects.lead_record(Path(env.state_dir), topic, chat or None, readonly=True)
+    if not record:
+        raise ValueError(LEAD_RECORD_ODD)
+    return str(record["id"]), str(record.get("name") or "")
 
 
 def source_of(env, request, owner) -> dict | None:

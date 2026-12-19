@@ -779,7 +779,7 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   if (kind === 'switch') {
     // v20：话题页换配置，同飞书 🔁 换配置的“确认更换”；校验交给 Covey，这里只挡形状不对的
     if (!str(req.topic_key) || str(req.project_key)) throw new BadRequestException('switch 要 topic_key、不带 project_key');
-    // v110：负责人恢复跟随管家的设置，只带 follow: true；能不能做由 Covey 定（只对负责人）
+    // v111：负责人恢复跟随管家的设置，只带 follow: true；能不能做由 Covey 定（只对负责人）
     if (payload.follow === true) {
       if (Object.keys(payload).some((k: string) => k !== 'follow')) throw new BadRequestException('switch 带 follow: true 时不能再带别的');
       return;

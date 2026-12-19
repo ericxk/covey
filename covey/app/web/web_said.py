@@ -19,7 +19,7 @@ from covey.app.answers import ANSWER_START, FEEDBACK_START, SKIPPED, answer_part
 from covey.app.butler import butler_handoff
 from covey.app.steer.source_watch import EDIT_HEAD, RECALL_HEAD
 from covey.app.web import web_images
-from covey.core import butler_opened, night_auto_advance, projects, triage, turn_source
+from covey.core import butler, butler_opened, night_auto_advance, projects, triage, turn_source
 from covey.core.attachments import ATTACHMENTS_HEADER, FAILED_HEADER, redact_inline_attachments
 from covey.core.jobs import find_job_record
 from covey.core.text import cut
@@ -138,7 +138,9 @@ class Origins:
         job = find_job_record(self.state, key) if key else None
         if not job:
             return "owner", ""  # Its records are gone: the line stays the owner's, as the page had it.
-        role = "lead" if projects.is_lead_topic(self.state, str(job.get("topic_id") or ""), job.get("chat_id") or self.chat) else "butler"
+        # A lead's words stay a lead's once its project is a group, or 专项 is off (kept_role: by its topic.json).
+        role = ("lead" if butler.kept_role(self.state, str(job.get("topic_id") or ""), job.get("chat_id") or self.chat)
+                == butler.ROLE_LEAD else "butler")
         is_owner = bool(butler_job_owner_message(self.state, key)) or turn_source.level(job) == turn_source.LEVEL_OWNER
         return ("owner", role) if is_owner else (role, "")
 

@@ -441,10 +441,12 @@ def settle_receipt(state_dir, project_id, receipt_id, why) -> bool:
 
 
 def settle_waiting(state_dir, project_id, why) -> int:
-    """Every receipt no turn of the lead has read for good (``peek_receipts``'s, all of them) settled (``settle_receipt``):
-    the lead of a project turned into a group (app/web/web_group_ops.py group_downgrade) is woken by none of them, nor when the
-    group is opened again. How many were settled now; one that cannot be read raises core/state.py Unreadable (an OSError)."""
-    return sum(settle_receipt(state_dir, project_id, item["id"], why) for _, item in _waiting(state_dir, project_id, ""))
+    """Every receipt of the inbox not settled yet settled (``settle_receipt``), those a turn of the lead has taken too (one
+    still running may yet end badly and give them back, ``gives_back``): the lead of a project turned into a group
+    (app/web/web_group_ops.py group_downgrade) is woken by none of them, nor when the group is opened again. How many were
+    settled now; one that cannot be read raises core/state.py Unreadable (an OSError)."""
+    return sum(settle_receipt(state_dir, project_id, item["id"], why) for _, item in _inbox_records(state_dir, project_id)
+               if item.get("id") and not item.get(RECEIPT_DONE))
 
 
 def gives_back(job) -> bool:
