@@ -207,14 +207,22 @@ LEGACY_WRITE_OP_MAP = MappingProxyType({
 
 
 @dataclass(frozen=True)
+class ApiErrorDetail:
+    """Optional structured cursor/resync detail attached to an ``ApiError``."""
+
+    reason: str = ""
+    generation: str = ""
+    min_seq: int | None = None
+    head_seq: int | None = None
+
+
+@dataclass(frozen=True)
 class ApiError:
     """Structured error body returned by ``/api/v1/*`` endpoints."""
 
     code: str
     message: str
-    generation: str = ""
-    min_seq: int | None = None
-    head_seq: int | None = None
+    detail: ApiErrorDetail | None = None
 
 
 def is_write_op(kind: str) -> bool:

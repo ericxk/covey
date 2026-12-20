@@ -17,7 +17,7 @@ export default defineConfig({
   plugins: [react()],
   css: {
     postcss: {
-      plugins: [tailwindcss(), autoprefixer()],
+      plugins: [tailwindcss({ base: V2_ROOT }), autoprefixer()],
     },
   },
   resolve: {

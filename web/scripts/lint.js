@@ -95,7 +95,11 @@ function canRunStylelint() {
 }
 
 async function runDefaultLint() {
-  const commands = ['npm run eslint', 'npm run type:check', 'npm run type:check:v2'];
+  const commands = ['npm run eslint', 'npm run type:check'];
+
+  if (fs.existsSync(path.join(cwd, 'tsconfig.v2.json'))) {
+    commands.push('npm run type:check:v2');
+  }
 
   if (canRunStylelint()) {
     commands.push('npm run stylelint');

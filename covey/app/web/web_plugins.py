@@ -415,6 +415,7 @@ HOOK_LABELS: dict[str, str] = {
     "quota_sources": "账号与额度数据源",
     "agy_models": "Antigravity 扩展模型目录",
     "agy_turn": "Antigravity 请求拦截与网关接入",
+    "hub_tunnel": "本机工作台反向隧道接入",
 }
 
 
