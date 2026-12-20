@@ -17,16 +17,20 @@ none) a ``flock`` on a file in the local directory. Standard library only."""
 from __future__ import annotations
 
 import contextlib
+import errno
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
 import socket
 import stat
 import sys
 import threading
 import time
+
+from covey.state import fs
 
 FOLDER = "state"
 DATABASE = "covey.sqlite"
@@ -36,8 +40,15 @@ META = "meta.json"
 SERVICE = "service.json"
 STOPPED = "stopped.json"
 CORRUPT = "corrupt.json"
+REPLICA = "replica"
+EPOCHS = "epochs"
+CLEAN_LOCAL = "clean_local.json"
+SHIP_STATE = "ship_state.json"
+ORPHANED = "orphaned"
 PRIVATE = "/tmp/covey-state-{uid}"
 SOCKET_MAX = 100  # sun_path is 108 bytes on Linux and 104 on macOS.
+MIN_FALLBACK_BYTES = 1 << 30
+_DIR_OPEN_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def clip(text: str, limit: int) -> str:
@@ -45,14 +56,31 @@ def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def service_key(state_dir) -> str:
+def service_key(state_dir, mountinfo: str | os.PathLike[str] | None = None) -> str:
     """The key of a state directory: what core/process.py ``service_key`` gives (the Manager names a service's manifest
     by it), made here because this package imports nothing of core."""
-    return hashlib.sha256(str(Path(state_dir).expanduser().resolve()).encode()).hexdigest()[:24]  # taste: ignore[TASTE017]
+    expanded = os.path.expanduser(os.fspath(state_dir))
+    if mountinfo is not None:
+        normalized = fs.safe_resolve(expanded, fs.read_mountinfo(mountinfo))
+    elif sys.platform.startswith("linux"):
+        normalized = fs.safe_resolve(expanded, fs.read_mountinfo(fs.MOUNTINFO_PATH))
+    else:
+        normalized = str(Path(expanded).resolve())
+    return hashlib.sha256(normalized.encode()).hexdigest()[:24]  # taste: ignore[TASTE017]
 
 
 def folder(state_dir) -> Path:
     return Path(state_dir) / FOLDER
+
+
+def replica_dir(state_dir) -> Path:
+    """Network-tier replica root under ``<state>/state/replica``."""
+    return folder(state_dir) / REPLICA
+
+
+def epochs_dir(state_dir) -> Path:
+    """Immutable per-epoch replica directory under ``<state>/state/replica/epochs``."""
+    return replica_dir(state_dir) / EPOCHS
 
 
 def lock_dir(lock_root: str | None) -> Path:
@@ -77,6 +105,11 @@ def corrupt_fallback(lock_root: str | None, key: str) -> Path:
     return lock_dir(lock_root) / f"state-{key}.corrupt"
 
 
+def heal_path(lock_root: str | None, key: str) -> Path:
+    """Self-heal attempt counter kept in the local lock directory, outside the local DB folder."""
+    return lock_dir(lock_root) / f"state-{key}.heal.json"
+
+
 def private(directory: Path) -> Path:
     """``directory``, made (0700, its parent must be there) when missing, and checked: a directory of this user with mode
     0700, not a link. ValueError otherwise: another user could put a socket of theirs in our place."""
@@ -86,6 +119,181 @@ def private(directory: Path) -> Path:
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise ValueError(f"{directory} must be a directory of this user with mode 0700")
     return directory
+
+
+def ensure_private_dir(path: Path, allow_unsticky_parent: bool = False) -> Path:
+    """Create (including missing parents) and validate an owner-only 0700 non-symlink directory using O_NOFOLLOW."""
+    target = Path(path)
+    if not target.is_absolute() or ".." in target.parts or len(target.parts) < 2:
+        raise ValueError(f"private directory must be an absolute normalized path: {target}")
+    parent = target.parent
+    if not parent.exists():
+        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    euid = os.geteuid()
+    parent_st = os.stat(parent)
+    shared_parent = bool(parent_st.st_mode & 0o022) or parent_st.st_uid != euid
+    if not allow_unsticky_parent and bool(parent_st.st_mode & 0o022) and not (parent_st.st_mode & stat.S_ISVTX):
+        raise ValueError(f"unsafe shared parent without sticky bit: {parent}")
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(target, 0o700)
+    dir_fd = os.open(target, _DIR_OPEN_FLAGS)
+    try:
+        info = os.fstat(dir_fd)
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != euid:
+            raise ValueError(f"{target} must be a directory owned by uid {euid}")
+        mode = stat.S_IMODE(info.st_mode)
+        if mode != 0o700:
+            if shared_parent or allow_unsticky_parent:
+                raise ValueError(f"{target} must have mode 0700 under shared parent (got {oct(mode)})")
+            os.fchmod(dir_fd, 0o700)
+    finally:
+        os.close(dir_fd)
+    return target
+
+
+def _select_local_root(
+    candidates: list[tuple[Path, int, bool]],
+    mountinfo: str | os.PathLike[str] | None,
+) -> Path:
+    """Pick the first writable non-network candidate root using pure stdlib fs inspection (zero env reads)."""
+    errors: list[str] = []
+    for path, min_bytes, allow_memory in candidates:
+        info = fs.inspect(path, mountinfo=mountinfo)
+        if info.readonly or not info.writable:
+            errors.append(f"{path}: readonly/unwritable")
+            continue
+        if info.tier == "network":
+            errors.append(f"{path}: network({info.fstype})")
+            continue
+        if info.tier == "memory" and not allow_memory:
+            errors.append(f"{path}: memory({info.fstype})")
+            continue
+        if min_bytes > 0 and 0 <= info.avail_bytes < min_bytes:
+            errors.append(f"{path}: low-space({info.avail_bytes})")
+            continue
+        return path
+    raise OSError("no writable local directory available: " + "; ".join(errors))
+
+
+def default_local_dirs(
+    state_dir: Path | str,
+    mountinfo: str | os.PathLike[str] | None = None,
+    platform: str | None = None,
+) -> tuple[Path, Path]:
+    """Pure stdlib, zero-env fallback ``(local_db_dir, log_dir)`` shared by ``state/cli.py`` and ``state/server.py``.
+
+    On local disks both resolve in-place to ``<state>/state``. On network disks both resolve onto a host-local
+    persistent disk using ``pwd.getpwuid`` and ``fs.inspect`` (never reading environment variables).
+    """
+    state_folder = folder(state_dir)
+    info = fs.inspect(state_dir, mountinfo=mountinfo)
+    if info.tier != "network":
+        return state_folder, state_folder
+
+    plat = sys.platform if platform is None else platform
+    uid = os.getuid()
+    key = service_key(state_dir, mountinfo=mountinfo)
+    pw_home: Path | None = None
+    try:
+        raw_dir = pwd.getpwuid(uid).pw_dir
+        if raw_dir:
+            pw_home = Path(raw_dir)
+    except (KeyError, OSError):
+        pw_home = None
+
+    if plat == "darwin":
+        state_candidates: list[tuple[Path, int, bool]] = []
+        log_candidates: list[tuple[Path, int, bool]] = []
+        if pw_home is not None:
+            state_candidates.append((pw_home / "Library" / "Application Support" / "Covey", 0, False))
+            log_candidates.append((pw_home / "Library" / "Logs" / "Covey", 0, False))
+        var_state = Path(f"/private/var/tmp/covey-state-u{uid}")
+        tmp_state = Path(f"/tmp/covey-state-u{uid}")
+        state_candidates.extend([(var_state, MIN_FALLBACK_BYTES, False), (var_state, 0, False), (tmp_state, 0, True)])
+        var_log = Path(f"/private/var/tmp/covey-logs-u{uid}")
+        tmp_log = Path(f"/tmp/covey-logs-u{uid}")
+        log_candidates.extend([(var_log, MIN_FALLBACK_BYTES, False), (var_log, 0, False), (tmp_log, 0, True)])
+        state_root = _select_local_root(state_candidates, mountinfo)
+        logs_root = _select_local_root(log_candidates, mountinfo)
+        return state_root / "state" / key, logs_root / key
+
+    candidates: list[tuple[Path, int, bool]] = []
+    if pw_home is not None:
+        candidates.append((pw_home / ".local" / "state" / "covey", 0, False))
+    var_tmp = Path(f"/var/tmp/covey-state-u{uid}")
+    plain_tmp = Path(f"/tmp/covey-state-u{uid}")
+    candidates.extend([
+        (var_tmp, MIN_FALLBACK_BYTES, False),
+        (plain_tmp, 0, False),
+        (var_tmp, 0, False),
+        (plain_tmp, 0, True),
+    ])
+    state_root = _select_local_root(candidates, mountinfo)
+    return state_root / "state" / key, state_root / "logs" / key
+
+
+def fsync_dir(directory: Path) -> None:
+    """Best-effort fsync of a directory entry table, propagating storage/IO errors while ignoring unsupported FS."""
+    try:
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError as exc:
+        if exc.errno in (errno.EINVAL, errno.EBADF, errno.EPERM, errno.EACCES, errno.ENOSYS):
+            return
+        raise
+    try:
+        os.fsync(fd)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.EBADF, errno.EROFS, errno.ENOSYS):
+            raise
+    finally:
+        os.close(fd)
+
+
+def save_atomic_bytes(path: Path, raw: bytes, mode: int = 0o600) -> None:
+    """Write ``raw`` to ``path`` atomically via temporary sibling, fsync and os.replace."""
+    target = Path(path)
+    temporary = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, mode)
+    try:
+        try:
+            view = memoryview(raw)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temporary, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
+def parse_flip_hold(raw) -> dict | None:
+    """Normalize ``mode.json['flip_hold']``: ``False``/``None`` mean unheld; a dict or ``True`` means held."""
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        return {"legacy": True}
+    if isinstance(raw, dict):
+        return raw if raw else None
+    return None
+
+
+def flip_hold_active(mode_doc: dict | None, now: float | None = None) -> bool:
+    """Whether ``mode_doc`` currently holds an unexpired ``flip_hold`` lease."""
+    if not isinstance(mode_doc, dict):
+        return False
+    hold = parse_flip_hold(mode_doc.get("flip_hold"))
+    if hold is None:
+        return False
+    expires_at = hold.get("expires_at")
+    if isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool):
+        check_now = time.time() if now is None else now
+        if check_now >= float(expires_at):
+            return False
+    return True
 
 
 def load(path: Path) -> dict | None:

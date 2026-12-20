@@ -46,6 +46,8 @@ class Answer:
     code: str
     message: str
     epoch: int | None
+    generation: str | None = None
+    mode: str | None = None
 
 
 def parse(raw: dict | None, request_id: int) -> Answer:
@@ -55,7 +57,12 @@ def parse(raw: dict | None, request_id: int) -> Answer:
     result = raw.get("result") if isinstance(raw.get("result"), dict) else {}
     raw_epoch = raw.get("epoch")
     epoch = raw_epoch if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) else None
-    return Answer(bool(raw.get("ok")), result, str(error.get("code") or "internal"), str(error.get("message") or ""), epoch)
+    raw_gen = raw.get("generation")
+    generation = raw_gen if isinstance(raw_gen, str) and raw_gen else None
+    raw_mode = raw.get("mode")
+    mode = raw_mode if isinstance(raw_mode, str) and raw_mode else None
+    return Answer(bool(raw.get("ok")), result, str(error.get("code") or "internal"), str(error.get("message") or ""),
+                  epoch, generation, mode)
 
 
 def _send_and_read(sock: socket.socket, frame: bytes, request_id: int, timeout: float) -> Answer:
@@ -89,7 +96,7 @@ def connect(path: Path | str, timeout: float) -> socket.socket:
 
 
 def introduce(sock: socket.socket, role: str, release: str, timeout: float) -> dict:
-    said = exchange(sock, 0, "hello", {"proto_min": version.CLIENT_PROTO, "proto_max": version.CLIENT_PROTO, "role": role,
+    said = exchange(sock, 0, "hello", {"proto_min": version.PROTO_MIN, "proto_max": version.CLIENT_PROTO, "role": role,
                                        "release": release, "pid": os.getpid()}, timeout)
     if not said.ok:
         raise Refused(said.code, said.message)
@@ -133,6 +140,16 @@ class Client:
     def epoch_changed(self) -> bool:
         """Whether this thread's last answer came from a different service epoch than its previous one."""
         return getattr(self.local, "epoch_changed", False)
+
+    @property
+    def generation(self) -> str | None:
+        """The database's generation in this thread's last answer."""
+        return getattr(self.local, "generation", None)
+
+    @property
+    def generation_changed(self) -> bool:
+        """Whether this thread's last answer came from a different database generation than its previous one."""
+        return getattr(self.local, "generation_changed", False)
 
     def connection(self, timeout: float) -> socket.socket:
         sock = getattr(self.local, "sock", None)
@@ -180,6 +197,10 @@ class Client:
             previous = getattr(self.local, "epoch", None)
             self.local.epoch_changed = previous is not None and answer.epoch != previous
             self.local.epoch = answer.epoch
+        if answer.generation is not None:
+            prev_gen = getattr(self.local, "generation", None)
+            self.local.generation_changed = prev_gen is not None and answer.generation != prev_gen
+            self.local.generation = answer.generation
         if not answer.ok:
             raise Refused(answer.code, answer.message)
         return answer.result

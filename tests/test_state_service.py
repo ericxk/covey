@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import gzip
+import hashlib
 import io
 import json
 import os
@@ -29,7 +31,7 @@ from support import REPO
 from support.processes import leftover_check
 from support.state_service import Home, end_group
 
-from covey.state import cli, client, db, place, server, version, wire
+from covey.state import cli, client, db, fs, lease, place, recover, schema, server, version, wal_ship, wire
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
 
@@ -803,3 +805,816 @@ class CommandTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SchemaAndPureFunctionsTest(unittest.TestCase):
+    """23+1 schema DDL, summary projection whitelist, 5 frozen pure decision functions and wire/cursor primitives."""
+
+    def test_schema_creates_24_tables_41_indexes_and_partial_unique_channel_bindings(self):
+        conn = sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        for sql in (*schema.SCHEMA_V1_DDL, *schema.SCHEMA_V2_DDL):
+            conn.execute(sql)
+        tables = [
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        ]
+        indexes = [
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        ]
+        unique_indexes = sorted(
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND sql LIKE 'CREATE UNIQUE%'"
+            ).fetchall()
+        )
+        self.assertEqual(len(tables), 24)
+        self.assertEqual(set(tables), set(schema.TABLES))
+        self.assertEqual(len(indexes), 41)
+        self.assertEqual(unique_indexes, ["idx_cb_entity_msg", "idx_memories_short_code", "idx_topics_number"])
+        self.assertEqual(conn.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        # Pre-send browse-cards carry empty message_id and must not collide; non-empty duplicates still fail.
+        for _ in range(2):
+            conn.execute(
+                "INSERT INTO channel_bindings(channel_id, binding_kind, entity_type, entity_id, message_id) "
+                "VALUES ('feishu', 'browse_card', 'topic', 't1', '')"
+            )
+        conn.execute(
+            "INSERT INTO channel_bindings(channel_id, binding_kind, entity_type, entity_id, message_id) "
+            "VALUES ('feishu', 'browse_card', 'topic', 't1', 'om_1')"
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO channel_bindings(channel_id, binding_kind, entity_type, entity_id, message_id) "
+                "VALUES ('feishu', 'browse_card', 'topic', 't1', 'om_1')"
+            )
+
+    def test_summary_projection_preserves_provenance_keys_and_wire_codes_include_cursor_and_generation(self):
+        self.assertIn("cursor_expired", wire.CODES)
+        self.assertIn("generation_changed", wire.CODES)
+        q_row = {
+            "token": "q1",
+            "topic_id": "t1",
+            "status": "pending",
+            "questions_json": "[huge]",
+            "payload_json": json.dumps(
+                {"summary": "why", "source_topics": ["t0"], "auto_linked": True, "heavy": "x" * 500}
+            ),
+        }
+        summary = schema.project_row("questions", q_row, columns="summary")
+        self.assertNotIn("questions_json", summary)
+        self.assertEqual(json.loads(summary["payload_json"]), {"summary": "why", "source_topics": ["t0"], "auto_linked": True})
+        self.assertEqual(schema.project_row("questions", q_row, columns="full")["questions_json"], "[huge]")
+
+        cp_row = {
+            "job_key": "k1",
+            "topic_id": "t1",
+            "phase": "p",
+            "payload_json": json.dumps(
+                {"summary": "bg", "source_topics": ["t2"], "source_topics_auto": ["t3"], "extra": 1}
+            ),
+        }
+        cp_summary = schema.project_row("checkpoints", cp_row, columns="summary")
+        self.assertEqual(
+            json.loads(cp_summary["payload_json"]),
+            {"summary": "bg", "source_topics": ["t2"], "source_topics_auto": ["t3"]},
+        )
+
+    def test_five_frozen_pure_decision_functions(self):
+        # 1. lease.decide_takeover
+        me = lease.OwnerIdentity("boot-a", "pid:[1]", "net:[1]", 100, 500, "host-a", "svc-me")
+        dead_same = lease.ClaimInfo(1, None, True, "boot-a", "pid:[1]", "net:[1]", 99, 400, "svc-old", holder_alive=False)
+        live_same = lease.ClaimInfo(1, None, True, "boot-a", "pid:[1]", "net:[1]", 99, 400, "svc-old", holder_alive=True)
+        diff_pidns = lease.ClaimInfo(1, None, True, "boot-a", "pid:[2]", "net:[1]", 99, 400, "svc-other", holder_alive=False)
+        malformed = lease.ClaimInfo(1, None, False)
+        hb_ok = lease.HeartbeatState(hb_seq=3, state="healthy", epoch=1, slot=1, read_error=False)
+        hb_none = lease.HeartbeatState(hb_seq=None, state="", epoch=1, slot=None, read_error=False)
+        hb_err = lease.HeartbeatState(hb_seq=3, state="healthy", epoch=1, slot=1, read_error=True)
+
+        self.assertEqual(lease.decide_takeover(None, None, me, 0.0, 60.0), "takeover")
+        self.assertEqual(lease.decide_takeover(dead_same, hb_ok, me, 0.0, 60.0), "takeover")
+        self.assertEqual(lease.decide_takeover(live_same, hb_ok, me, 10.0, 60.0), "observe")
+        self.assertEqual(lease.decide_takeover(diff_pidns, hb_ok, me, 10.0, 60.0), "observe")
+        self.assertEqual(lease.decide_takeover(diff_pidns, hb_ok, me, 60.0, 60.0), "takeover")
+        self.assertEqual(lease.decide_takeover(malformed, hb_none, me, 59.0, 60.0), "observe")
+        self.assertEqual(lease.decide_takeover(malformed, hb_none, me, 60.0, 60.0), "takeover")
+        self.assertEqual(lease.decide_takeover(diff_pidns, hb_err, me, 120.0, 60.0), "reset")
+
+        # 2. lease.write_gate
+        self.assertEqual(lease.write_gate(140.0, 100.0, 45.0, "healthy"), "allow")
+        self.assertEqual(lease.write_gate(144.9, 100.0, 45.0, "degraded_quota"), "allow")
+        self.assertEqual(lease.write_gate(145.0, 100.0, 45.0, "healthy"), "enter_ro")
+        self.assertEqual(lease.write_gate(145.0, 100.0, 45.0, "degraded_io"), "enter_ro")
+        self.assertEqual(lease.write_gate(101.0, 100.0, 45.0, "degraded_ro"), "reject_degraded_ro")
+        self.assertEqual(lease.write_gate(101.0, 100.0, 45.0, "unclaimed_ro"), "reject_unclaimed_ro")
+        self.assertEqual(lease.write_gate(101.0, 100.0, 45.0, "fenced"), "fenced")
+        self.assertEqual(lease.write_gate(101.0, 100.0, 45.0, "observing"), "reject_not_ready")
+
+        # 3. wal_ship.decide_checkpoint
+        self.assertEqual(wal_ship.decide_checkpoint(100, 100, wal_ship.TRUNCATE_BYTES, 0.0, True), "none")
+        self.assertEqual(wal_ship.decide_checkpoint(99, 100, wal_ship.TRUNCATE_BYTES, 120.0, False), "none")
+        self.assertEqual(wal_ship.decide_checkpoint(0, 0, 0, 120.0, False), "none")
+        self.assertEqual(wal_ship.decide_checkpoint(100, 100, 4096, 1.0, False), "none")
+        self.assertEqual(wal_ship.decide_checkpoint(100, 100, wal_ship.TRUNCATE_BYTES, 0.0, False), "truncate")
+        self.assertEqual(wal_ship.decide_checkpoint(100, 100, 4096, wal_ship.TRUNCATE_IDLE, False), "truncate")
+
+        # 4. recover.pick_authority
+        good2 = {
+            "epoch": 2,
+            "generation": "g2",
+            "base_snapshot": {"path": "ep-00000002/snapshots/s.sqlite.gz"},
+            "wal_segments": [],
+            "inherited_wal_segments": [],
+        }
+        good1 = {
+            "epoch": 1,
+            "generation": "g1",
+            "base_snapshot": {"path": "ep-00000001/snapshots/s.sqlite.gz"},
+            "wal_segments": [],
+            "inherited_wal_segments": [],
+        }
+        bad3 = {"epoch": 3, "generation": "g3", "base_snapshot": None}
+        self.assertEqual(recover.pick_authority([3, 2, 1], {3: bad3, 2: good2, 1: good1}), (2, good2))
+        self.assertEqual(recover.pick_authority([3], {3: bad3}), (None, None))
+
+        # 5. db.check_cursor
+        self.assertEqual(db.check_cursor("g1", "g1", 0, 1), "ok")
+        self.assertEqual(db.check_cursor("g1", "g1", 99, 100), "ok")
+        self.assertEqual(db.check_cursor("g1", "g1", 98, 100), "cursor_expired")
+        self.assertEqual(db.check_cursor("g0", "g1", 100, 100), "generation_changed")
+
+    def test_tiered_pragmas_no_ckpt_on_close_change_cond_and_cli_adaptive_wait(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            database = db.open_database(folder, tiered=True)
+            pragma = lambda name: database.conn.execute(f"PRAGMA {name}").fetchone()[0]  # noqa: E731
+            self.assertEqual(
+                (pragma("locking_mode"), pragma("journal_mode"), pragma("synchronous"), pragma("wal_autocheckpoint"),
+                 pragma("mmap_size")),
+                ("exclusive", "wal", 1, 0, 0),
+            )
+            self.assertGreaterEqual(pragma("cache_size"), -128 * 1024)
+            database.conn.execute("BEGIN IMMEDIATE")
+            database.append_change("kv_settings", "core:k", "upsert", 1, 0)
+            database.conn.execute("COMMIT")
+            wal_path = Path(f"{database.path}-wal")
+            self.assertGreater(wal_path.stat().st_size, 0)
+            database.close()
+            if hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
+                self.assertTrue(wal_path.exists() and wal_path.stat().st_size > 0, "NO_CKPT_ON_CLOSE preserves WAL")
+
+        # Verify change_cond notifies waiting subscriber on commit and changes.since validates cursors.
+        home = Home(self)
+        home.folder.mkdir(mode=0o700)
+        log = mock.Mock()
+        log.path = home.folder / place.LOG
+        svc = server.Service(home.state, str(home.locks), log, tiered=False)
+        svc.database = db.open_database(home.folder)
+        self.addCleanup(svc.database.conn.close)
+        woken = []
+
+        def waiter():
+            with svc.change_cond:
+                svc.change_cond.wait_for(lambda: svc.last_change_seq >= 1, timeout=2.0)
+                woken.append(svc.last_change_seq)
+
+        t = threading.Thread(target=waiter)
+        t.start()
+        time.sleep(0.05)
+        put = svc.op_kv_put({"namespace": "core", "key": "a", "value": {"x": 1}})
+        t.join(2.0)
+        self.assertEqual(woken, [put["seq"]])
+        since = svc.op_changes_since({"generation": svc.database.generation, "after_seq": 0})
+        self.assertEqual(len(since["rows"]), 1)
+        with self.assertRaises(server.RpcError) as wrong_gen:
+            svc.op_changes_since({"generation": "other-gen", "after_seq": 0})
+        self.assertEqual(wrong_gen.exception.code, "generation_changed")
+        svc.database.meta["min_changes_seq"] = "10"
+        with self.assertRaises(server.RpcError) as expired:
+            svc.op_changes_since({"generation": svc.database.generation, "after_seq": 5})
+        self.assertEqual(expired.exception.code, "cursor_expired")
+
+        # Verify cli.resolve_dirs uses pure stdlib place.default_local_dirs without local_paths.
+        local_dir, log_dir = cli.resolve_dirs(home.state)
+        self.assertEqual((local_dir, log_dir), (home.folder, home.folder))
+
+        # Verify channel.reserve_card_seq, backup.create and volatile unclean WAL validation.
+        seq1 = svc.op_reserve_card_seq({"channel_id": "feishu", "card_id": "c1", "field": "seq"})
+        seq2 = svc.op_reserve_card_seq({"channel_id": "feishu", "card_id": "c1", "field": "config_seq"})
+        self.assertEqual((seq1["seq"], seq1["config_seq"]), (1, 0))
+        self.assertEqual((seq2["seq"], seq2["config_seq"]), (1, 1))
+        backup_dest = home.root / "backup.sqlite"
+        binfo = svc.op_backup_create({"dest": str(backup_dest)})
+        self.assertTrue(backup_dest.is_file())
+        self.assertTrue(wal_ship.verify_sqlite_integrity(backup_dest))
+        self.assertEqual(binfo["sha256"], wal_ship.sha256_file(backup_dest))
+
+        # Volatile unclean restart rejects corrupted -wal bytes.
+        bad_wal_db = home.root / "volatile.sqlite"
+        bad_wal_db.write_bytes(backup_dest.read_bytes())
+        Path(f"{bad_wal_db}-wal").write_bytes(b"corrupt-wal-header" * 10)
+        self.assertFalse(recover.validate_local_db(bad_wal_db, volatile=True, was_clean=False))
+
+        # Verify cli.start widens wait window when ping reports observing/recovering before turning warm.
+        pings = [
+            {"warm": False, "recovering": True, "lease_state": "observing", "pid": 123},
+            {"warm": True, "recovering": False, "lease_state": "healthy", "pid": 123},
+        ]
+        fake_child = mock.Mock(pid=123, poll=mock.Mock(return_value=None), wait=mock.Mock(return_value=0))
+        with mock.patch.object(cli, "answering", return_value=False), \
+                mock.patch.object(cli.subprocess, "Popen", return_value=fake_child), \
+                mock.patch.object(cli.client, "ping", side_effect=pings), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.start(home.state, str(home.locks)), 0)
+
+
+class TieredChaosTest(unittest.TestCase):
+    """Seven chaos tests covering dual-slot lease fencing, chained WAL shipping, cold recovery and staged load."""
+
+    def _make_tiered_env(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        state_dir = root / "nfs_state"
+        local_dir = root / "local_db"
+        log_dir = root / "local_log"
+        locks = tempfile.TemporaryDirectory(prefix="covey-chaos-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
+        self.addCleanup(locks.cleanup)
+        state_dir.mkdir(mode=0o700)
+        local_dir.mkdir(mode=0o700)
+        log_dir.mkdir(mode=0o700)
+        return state_dir, local_dir, log_dir, Path(locks.name)
+
+    def _start_tiered_service(self, state_dir: Path, local_dir: Path, log_dir: Path, locks: Path) -> tuple[server.Service, threading.Thread, list[str]]:
+        logs: list[str] = []
+        log = mock.Mock(side_effect=logs.append)
+        log.path = log_dir / place.LOG
+        log.tidy = mock.Mock()
+        svc = server.Service(state_dir, str(locks), log, local_dir=local_dir, log_dir=log_dir, tiered=True)
+        done: list[int] = []
+
+        def run_svc():
+            done.append(svc.run())
+
+        thread = threading.Thread(target=run_svc, daemon=True)
+        thread.start()
+
+        def stop_svc():
+            if thread.is_alive():
+                svc.drain("test cleanup")
+                thread.join(10)
+
+        self.addCleanup(stop_svc)
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            if svc.warm and svc.socket is not None:
+                break
+            if not thread.is_alive():
+                self.fail(f"tiered service exited early (code={done}): {logs}")
+            time.sleep(0.02)
+        self.assertTrue(svc.warm, f"service did not warm up: {logs}")
+        svc._done_codes = done
+        return svc, thread, logs
+
+    def test_chaos_1_quota_full_dual_slot_hb_stays_writable_and_catches_up(self):
+        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
+        epochs = place.epochs_dir(state_dir)
+        log = mock.Mock()
+        mgr = lease.LeaseManager(epochs, lease.current_identity(), log, hb_interval=0.05)
+        self.addCleanup(mgr.close)
+        claimed, ep = mgr.observe_and_claim(threading.Event())
+        self.assertTrue(claimed)
+        self.assertEqual(ep, 1)
+
+        # Dual slots are preallocated as real 4096-byte files; in-place pwrite preserves both inodes.
+        slot0, slot1 = lease.hb_slot_paths(epochs, ep)
+        self.assertEqual((slot0.stat().st_size, slot1.stat().st_size), (4096, 4096))
+        inodes_before = (slot0.stat().st_ino, slot1.stat().st_ino)
+
+        outcome = recover.recover_network_db(state_dir, local_dir, str(locks), place.service_key(state_dir), True, ep, log)
+        self.addCleanup(outcome.database.close)
+        shipper = wal_ship.WalShipper(local_dir, epochs, ep, outcome.database.generation, log, wal_cycle=outcome.wal_cycle)
+        snap = shipper.take_snapshot(
+            lambda: shipper.try_truncate_wal(outcome.database.conn, 0.0, force=True, pin_for_snapshot=True)
+        )
+        self.assertIsNotNone(snap)
+        mgr.set_state("healthy")
+
+        # Write under simulated EDQUOT on WAL segment creation while dual-slot pwrite heartbeats keep succeeding.
+        outcome.database.conn.execute("BEGIN IMMEDIATE")
+        outcome.database.conn.execute(
+            "INSERT INTO kv_settings(namespace, key, value_json, schema_version, revision, updated_at) "
+            "VALUES ('core', 'quota_k', '{\"v\":42}', 1, 1, 1.0)"
+        )
+        outcome.database.conn.execute("COMMIT")
+
+        with mock.patch.object(place, "save_atomic_bytes", side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")):
+            self.assertEqual(shipper.ship_once(), "quota")
+        mgr.set_state("degraded_quota")
+        self.assertTrue(mgr.beat_once())
+        self.assertTrue(mgr.beat_once())
+        self.assertEqual((slot0.stat().st_ino, slot1.stat().st_ino), inodes_before, "in-place pwrite keeps inodes")
+        self.assertGreaterEqual(lease.read_heartbeat(epochs, ep).hb_seq, 3)
+
+        # Still writable while hb advances, and TRUNCATE stays locked while unshipped bytes remain.
+        self.assertEqual(mgr.check_write_gate(), "allow")
+        self.assertGreater(shipper.unshipped_bytes(), 0)
+        truncated, _ = shipper.try_truncate_wal(outcome.database.conn, wal_ship.TRUNCATE_IDLE + 10.0)
+        self.assertFalse(truncated, "must not TRUNCATE while unshipped WAL frames remain")
+
+        # Quota lifts: WAL shipper catches up within capped retry window and cold recovery restores 100% of writes.
+        self.assertEqual(shipper.ship_once(), "shipped")
+        self.assertEqual(shipper.unshipped_bytes(), 0)
+        self.assertTrue(shipper.flush_sync())
+        mgr.set_state("healthy")
+
+        cold_local = local_dir.parent / "cold_recover_1"
+        cold = recover.recover_network_db(state_dir, cold_local, str(locks), place.service_key(state_dir), True, 2, log)
+        self.addCleanup(cold.database.close)
+        row = cold.database.conn.execute(
+            "SELECT value_json FROM kv_settings WHERE namespace='core' AND key='quota_k'"
+        ).fetchone()
+        self.assertEqual(row, ('{"v":42}',))
+
+    def test_chaos_2_hb_failure_45s_enters_ro_and_reclaim_collision_dumps_orphan_exits_78(self):
+        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
+        svc, thread, _ = self._start_tiered_service(state_dir, local_dir, log_dir, locks)
+        self.assertIsNotNone(svc.lease_mgr)
+
+        # Initial write succeeds while lease renewal is fresh.
+        res = client.request(svc.socket, "kv.put", {"namespace": "core", "key": "before_iso", "value": "ok"})
+        self.assertEqual(res["revision"], 1)
+
+        # Simulate 45s without successful heartbeat renewal -> pure-memory DB write_gate immediately enters degraded_ro.
+        svc.lease_mgr.last_hb_lease_start_mono = time.monotonic() - (lease.ISOLATION_RO_SECONDS + 1.0)
+        with self.assertRaises(client.Refused) as caught:
+            client.request(svc.socket, "kv.put", {"namespace": "core", "key": "blocked", "value": "no"})
+        self.assertEqual(caught.exception.code, "busy")
+        self.assertIn("replica_isolated", caught.exception.message)
+        self.assertEqual(svc.lease_state, "degraded_ro")
+        # Reads remain served while in degraded_ro.
+        got = client.request(svc.socket, "kv.get", {"namespace": "core", "key": "before_iso"})
+        self.assertEqual(got["value"], "ok")
+
+        # Sub-case A: leaving degraded_ro succeeds ONLY by atomically claiming ep-<E+1>.claim.
+        prev_epoch = svc.lease_mgr.epoch
+        self.assertEqual(svc.lease_mgr.try_reclaim_from_ro(), "reclaimed")
+        self.assertEqual(svc.lease_mgr.epoch, prev_epoch + 1)
+        self.assertTrue(lease.claim_path(place.epochs_dir(state_dir), prev_epoch + 1).is_file())
+        svc.shipper.retarget_epoch(svc.lease_mgr.epoch, svc.database.generation)
+        res2 = client.request(svc.socket, "kv.put", {"namespace": "core", "key": "after_reclaim", "value": "yes"})
+        self.assertEqual(res2["revision"], 1)
+
+        # Sub-case B: enter degraded_ro again while a peer legally took ep-<E+1>.claim -> EEXIST dumps orphan DB & exits 78.
+        svc.lease_mgr.enter_read_only("simulated_partition")
+        competitor = lease.OwnerIdentity("boot-other", "pid:[999]", "net:[999]", 77, 1, "peer", "svc-peer")
+        self.assertTrue(lease.try_acquire_claim(place.epochs_dir(state_dir), svc.lease_mgr.epoch + 1, competitor))
+        self.assertEqual(svc.lease_mgr.try_reclaim_from_ro(), "fenced")
+        svc.jobs.put(server.Job(svc._handle_fenced_on_db_thread))
+        thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(svc._done_codes, [db.FENCED])
+
+        orphans = sorted((local_dir / place.ORPHANED).glob("ep-*.sqlite"))
+        self.assertEqual(len(orphans), 1)
+        conn = sqlite3.connect(str(orphans[0]))
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+        self.assertEqual(
+            conn.execute("SELECT value_json FROM kv_settings WHERE namespace='core' AND key='after_reclaim'").fetchone(),
+            ('"yes"',),
+        )
+        changes_logs = sorted((local_dir / place.ORPHANED).glob("ep-*.changes.jsonl"))
+        self.assertEqual(len(changes_logs), 1)
+        self.assertIn("after_reclaim", changes_logs[0].read_text(encoding="utf-8"))
+        exits = place.marks(state_dir, str(locks))["exits"]
+        self.assertEqual([item["code"] for item in exits], [db.FENCED])
+
+    def test_chaos_3_same_uts_diff_pid_ns_samestat_retry_and_malformed_claims(self):
+        state_dir, _, _, _ = self._make_tiered_env()
+        epochs = place.epochs_dir(state_dir)
+        epochs.mkdir(mode=0o700, parents=True)
+
+        # 3a: Same UTS host + boot_id + net_ns, DIFFERENT pid_ns -> never fast-kill live peer container.
+        id_a = lease.OwnerIdentity("boot-shared", "pid:[100]", "net:[42]", 999999, 123, "shared-uts", "svc-a")
+        id_b = lease.OwnerIdentity("boot-shared", "pid:[200]", "net:[42]", 10, 456, "shared-uts", "svc-b")
+        self.assertTrue(lease.try_acquire_claim(epochs, 1, id_a))
+        claim_a = lease.read_claim(lease.claim_path(epochs, 1), 1)
+        self.assertFalse(lease.same_container(claim_a, id_b))
+        self.assertEqual(lease.decide_takeover(claim_a, None, id_b, observed_mono=5.0, ttl=60.0), "observe")
+
+        # 3b: NFS retransmission false EEXIST on os.link recognized via samestat BEFORE unlink(tmp).
+        real_link = os.link
+
+        def flaky_retransmit_link(src, dst):
+            real_link(src, dst)
+            raise FileExistsError(errno.EEXIST, "simulated NFS retry")
+
+        with mock.patch.object(os, "link", side_effect=flaky_retransmit_link):
+            self.assertTrue(lease.try_acquire_claim(epochs, 2, id_b))
+        self.assertEqual(list(epochs.glob(".claim.*.tmp")), [], "no leftover temp claim file")
+        # Real competitor inode collision still returns False.
+        self.assertFalse(lease.try_acquire_claim(epochs, 2, id_a))
+
+        # 3c: 0-byte and malformed .claim files are never deleted or modified; missing .hb uses None sentinel; CRC error resets.
+        zero_claim = lease.claim_path(epochs, 3)
+        bad_claim = lease.claim_path(epochs, 4)
+        zero_claim.write_bytes(b"")
+        bad_claim.write_text("{corrupt", encoding="utf-8")
+        self.assertFalse(lease.read_claim(zero_claim, 3).valid)
+        self.assertFalse(lease.read_claim(bad_claim, 4).valid)
+        self.assertIsNone(lease.read_heartbeat(epochs, 4).hb_seq)
+        # Corrupt heartbeat slot causes read_error=True -> decide_takeover returns "reset".
+        slot0, _ = lease.hb_slot_paths(epochs, 4)
+        slot0.write_bytes(b"\xff" * lease.HB_SLOT_SIZE)
+        bad_hb = lease.read_heartbeat(epochs, 4)
+        self.assertTrue(bad_hb.read_error)
+        self.assertEqual(lease.decide_takeover(lease.read_claim(bad_claim, 4), bad_hb, id_b, 999.0, 60.0), "reset")
+        slot0.unlink()
+
+        mgr = lease.LeaseManager(epochs, id_b, mock.Mock(), ttl=0.05, observe_poll=0.01)
+        self.addCleanup(mgr.close)
+        claimed, ep = mgr.observe_and_claim(threading.Event())
+        self.assertTrue(claimed)
+        self.assertEqual(ep, 5)
+        self.assertEqual(zero_claim.read_bytes(), b"", "0B claim must never be deleted or modified")
+        self.assertEqual(bad_claim.read_text(encoding="utf-8"), "{corrupt", "malformed claim must never be deleted")
+
+    def test_chaos_4_short_snapshot_pin_finally_and_shutdown_cancel_snapshot_rpo_zero(self):
+        state_dir, local_dir, _, locks = self._make_tiered_env()
+        epochs = place.epochs_dir(state_dir)
+        log = mock.Mock()
+        mgr = lease.LeaseManager(epochs, lease.current_identity(), log)
+        self.addCleanup(mgr.close)
+        claimed, ep = mgr.observe_and_claim(threading.Event())
+        self.assertTrue(claimed)
+        outcome = recover.recover_network_db(state_dir, local_dir, str(locks), place.service_key(state_dir), True, ep, log)
+        self.addCleanup(outcome.database.close)
+        shipper = wal_ship.WalShipper(local_dir, epochs, ep, outcome.database.generation, log, wal_cycle=outcome.wal_cycle)
+
+        # 4a: Exception during local static copy MUST release snapshot_pin and snapshot_in_flight in finally.
+        real_open = open
+
+        def fail_on_snap_tmp(path, mode="r", *args, **kwargs):
+            if str(path).endswith("snap.tmp.sqlite") and "w" in mode:
+                raise OSError(errno.EIO, "copy failed")
+            return real_open(path, mode, *args, **kwargs)
+
+        with mock.patch("builtins.open", side_effect=fail_on_snap_tmp):
+            with self.assertRaises(OSError):
+                shipper.take_snapshot(
+                    lambda: shipper.try_truncate_wal(outcome.database.conn, 0.0, force=True, pin_for_snapshot=True)
+                )
+        self.assertFalse(shipper.snapshot_pin, "snapshot_pin must release in finally on error")
+        self.assertFalse(shipper.snapshot_in_flight, "snapshot_in_flight must clear in finally on error")
+
+        # Normal snapshot releases snapshot_pin BEFORE integrity_check / gzip / NFS upload.
+        pin_during_integrity = []
+        orig_integrity = wal_ship.verify_sqlite_integrity
+
+        def spy_integrity(path):
+            pin_during_integrity.append(shipper.snapshot_pin)
+            return orig_integrity(path)
+
+        with mock.patch.object(wal_ship, "verify_sqlite_integrity", side_effect=spy_integrity):
+            snap = shipper.take_snapshot(
+                lambda: shipper.try_truncate_wal(outcome.database.conn, 0.0, force=True, pin_for_snapshot=True)
+            )
+        self.assertIsNotNone(snap)
+        self.assertEqual(pin_during_integrity, [False], "snapshot_pin must be released before integrity_check/gzip/upload")
+        self.assertTrue(lease.claim_path(epochs, ep).is_file(), "GC must never delete .claim files")
+
+        # 4b: Graceful shutdown sets cancel_snapshot preempting slow snapshot and flushes WAL with RPO=0.
+        outcome.database.conn.execute("BEGIN IMMEDIATE")
+        outcome.database.conn.execute(
+            "INSERT INTO kv_settings(namespace, key, value_json, schema_version, revision, updated_at) "
+            "VALUES ('core', 'rpo_zero', '{\"saved\":true}', 1, 1, 1.0)"
+        )
+        outcome.database.conn.execute("COMMIT")
+
+        entered_gzip = threading.Event()
+        orig_gzip_write = gzip.GzipFile.write
+
+        def slow_gzip_write(gz_self, data):
+            entered_gzip.set()
+            time.sleep(0.05)
+            return orig_gzip_write(gz_self, data)
+
+        snap_result: list = []
+        with mock.patch.object(wal_ship, "SNAP_CHUNK_BYTES", 4096), \
+                mock.patch.object(gzip.GzipFile, "write", slow_gzip_write):
+            bg = threading.Thread(
+                target=lambda: snap_result.append(
+                    shipper.take_snapshot(
+                        lambda: shipper.try_truncate_wal(outcome.database.conn, 0.0, force=True, pin_for_snapshot=True)
+                    )
+                )
+            )
+            bg.start()
+            self.assertTrue(entered_gzip.wait(5.0))
+            # Write one more transaction while snapshot is unpinned in gzip, then preempt via flush_sync!
+            outcome.database.conn.execute("BEGIN IMMEDIATE")
+            outcome.database.conn.execute(
+                "INSERT INTO kv_settings(namespace, key, value_json, schema_version, revision, updated_at) "
+                "VALUES ('core', 'tail_write', '{\"tail\":99}', 1, 1, 2.0)"
+            )
+            outcome.database.conn.execute("COMMIT")
+            self.assertTrue(shipper.flush_sync(budget=wal_ship.FLUSH_BUDGET))
+            bg.join(5.0)
+            self.assertFalse(bg.is_alive())
+
+        self.assertEqual(snap_result, [None], "in-flight snapshot must abort on cancel_snapshot")
+        self.assertFalse((local_dir / "snap.tmp.sqlite").exists())
+        self.assertFalse((local_dir / "snap.tmp.sqlite.gz").exists())
+        manifest = place.load(lease.epoch_dir(epochs, ep) / "manifest.json")
+        self.assertTrue(manifest["clean_shutdown"])
+
+        cold_local = local_dir.parent / "cold_rpo"
+        cold = recover.recover_network_db(state_dir, cold_local, str(locks), place.service_key(state_dir), True, 2, log)
+        self.addCleanup(cold.database.close)
+        rows = dict(cold.database.conn.execute("SELECT key, value_json FROM kv_settings WHERE namespace='core'").fetchall())
+        self.assertEqual(rows["rpo_zero"], '{"saved":true}')
+        self.assertEqual(rows["tail_write"], '{"tail":99}')
+        self.assertEqual(cold.database.generation, outcome.database.generation, "clean_shutdown keeps generation")
+
+    def test_chaos_5_two_tier_full_disk_cold_recovery_and_inherited_manifest(self):
+        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
+        epochs = place.epochs_dir(state_dir)
+        log = mock.Mock()
+
+        # Epoch 1 creates baseline snapshot + 3 distinct WAL cycles (verifying close+unlink per-cycle replay).
+        mgr1 = lease.LeaseManager(epochs, lease.current_identity("svc-1"), log)
+        self.addCleanup(mgr1.close)
+        self.assertEqual(mgr1.observe_and_claim(threading.Event()), (True, 1))
+        out1 = recover.recover_network_db(state_dir, local_dir, str(locks), place.service_key(state_dir), True, 1, log)
+        ship1 = wal_ship.WalShipper(local_dir, epochs, 1, out1.database.generation, log, wal_cycle=out1.wal_cycle)
+        self.assertIsNotNone(
+            ship1.take_snapshot(lambda: ship1.try_truncate_wal(out1.database.conn, 0.0, force=True, pin_for_snapshot=True))
+        )
+        for cycle_idx in (1, 2, 3):
+            out1.database.conn.execute("BEGIN IMMEDIATE")
+            out1.database.conn.execute(
+                "INSERT INTO kv_settings(namespace, key, value_json, schema_version, revision, updated_at) "
+                "VALUES ('core', ?, ?, 1, 1, ?)",
+                (f"c{cycle_idx}", json.dumps({"cycle": cycle_idx}), float(cycle_idx)),
+            )
+            out1.database.conn.execute("COMMIT")
+            self.assertEqual(ship1.ship_once(), "shipped")
+            ok_trunc, _ = ship1.try_truncate_wal(out1.database.conn, 0.0, force=True)
+            self.assertTrue(ok_trunc)
+        self.assertTrue(ship1.flush_sync())
+        out1.database.close()
+        mgr1.close()
+
+        # Tier-1 tight quota: Epoch 2 can claim ep-2 + .hb and write inherited manifest (no own snapshot yet),
+        # stays writable, writes new data, drains gracefully -> Epoch 3 recovers BOTH ep-1 and ep-2 data (RPO=0).
+        local2 = local_dir.parent / "local_ep2"
+        mgr2 = lease.LeaseManager(epochs, lease.current_identity("svc-2"), log, ttl=0.05, observe_poll=0.01)
+        self.addCleanup(mgr2.close)
+        self.assertEqual(mgr2.observe_and_claim(threading.Event()), (True, 2))
+        out2 = recover.recover_network_db(state_dir, local2, str(locks), place.service_key(state_dir), True, 2, log)
+        ship2 = wal_ship.WalShipper(
+            local2,
+            epochs,
+            2,
+            out2.database.generation,
+            log,
+            wal_cycle=out2.wal_cycle,
+            base_snapshot=out2.base_snapshot,
+            inherited_wal_segments=list(out2.inherited_wal_segments),
+            own_snapshot_published=False,
+        )
+        m2 = ship2.write_manifest(clean_shutdown=False)
+        self.assertTrue(m2["base_snapshot"]["path"].startswith("ep-00000001/"))
+        self.assertEqual(len(m2["inherited_wal_segments"]), 3)
+        self.assertFalse(m2["own_snapshot_published"])
+        out2.database.conn.execute("BEGIN IMMEDIATE")
+        out2.database.conn.execute(
+            "INSERT INTO kv_settings(namespace, key, value_json, schema_version, revision, updated_at) "
+            "VALUES ('core', 'ep2_write', '{\"from\":2}', 1, 1, 4.0)"
+        )
+        out2.database.conn.execute("COMMIT")
+        self.assertTrue(ship2.flush_sync())
+        out2.database.close()
+        mgr2.close()
+
+        # Tier-2 thoroughly full disk: even ep-3.claim raises EDQUOT -> service starts in unclaimed_ro (reads ok, writes busy).
+        local3 = local_dir.parent / "local_ep3"
+        with mock.patch.object(lease, "LEASE_TTL", 0.05), \
+                mock.patch.object(lease, "OBSERVE_POLL", 0.01), \
+                mock.patch.object(lease, "try_acquire_claim", side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")):
+            svc3, _, _ = self._start_tiered_service(state_dir, local3, log_dir, locks)
+            self.assertEqual(svc3.lease_state, "unclaimed_ro")
+            self.assertEqual(client.request(svc3.socket, "kv.get", {"namespace": "core", "key": "c3"})["value"], {"cycle": 3})
+            self.assertEqual(client.request(svc3.socket, "kv.get", {"namespace": "core", "key": "ep2_write"})["value"], {"from": 2})
+            with self.assertRaises(client.Refused) as ro_err:
+                client.request(svc3.socket, "kv.put", {"namespace": "core", "key": "blocked_ro", "value": 1})
+            self.assertEqual(ro_err.exception.code, "busy")
+            self.assertIn("replica_unclaimed_ro", ro_err.exception.message)
+
+        # Quota clears: claiming from unclaimed_ro promotes service to writable healthy state.
+        self.assertEqual(svc3.lease_mgr.try_reclaim_from_ro(), "claimed")
+        svc3._promote_from_unclaimed_ro()
+        self.assertEqual(svc3.lease_state, "healthy")
+        wrote = client.request(svc3.socket, "kv.put", {"namespace": "core", "key": "after_promote", "value": "ok"})
+        self.assertEqual(wrote["revision"], 1)
+
+    def test_chaos_6_legacy_v1_adoption_interrupt_self_heal_wal_merge_and_meta_sync(self):
+        state_dir, local_dir, _, locks = self._make_tiered_env()
+        folder = place.folder(state_dir)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        epochs = place.epochs_dir(state_dir)
+        epochs.mkdir(mode=0o700, parents=True, exist_ok=True)
+        log = mock.Mock()
+
+        # Build a real v1 database with an uncheckpointed -wal carrying a committed meta key.
+        legacy_db = folder / place.DATABASE
+        conn = sqlite3.connect(str(legacy_db), timeout=0, isolation_level=None)
+        no_ckpt = getattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE", None)
+        if no_ckpt is not None and hasattr(conn, "setconfig"):
+            conn.setconfig(no_ckpt, True)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        conn.execute("INSERT INTO meta VALUES ('schema_version', '1'), ('epoch', '5'), ('generation', 'legacy-gen-1')")
+        conn.execute("COMMIT")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("INSERT INTO meta VALUES ('wal_only_key', 'from-legacy-wal')")
+        conn.execute("COMMIT")
+        self.assertGreater(Path(f"{legacy_db}-wal").stat().st_size, 0)
+        conn.close()
+        place.save(folder / place.META, {"schema_version": 1, "generation": "legacy-gen-1"})
+
+        # Simulate interrupted previous adoption: ep-1.claim + corrupt/incomplete ep-1/manifest.json (no valid manifest).
+        lease.try_acquire_claim(epochs, 1, lease.OwnerIdentity("b", "p", "n", 1, 1, "h", "dead-adopt"))
+        ep1_dir = lease.epoch_dir(epochs, 1)
+        ep1_dir.mkdir(mode=0o700, exist_ok=True)
+        (ep1_dir / "manifest.json").write_text("{truncated", encoding="utf-8")
+
+        # Start v2 adoption into ep-2 (never overwriting ep-1), merging -wal and upgrading to 24 tables.
+        mgr = lease.LeaseManager(epochs, lease.current_identity("v2-adopt"), log, ttl=0.05, observe_poll=0.01)
+        self.addCleanup(mgr.close)
+        self.assertEqual(mgr.observe_and_claim(threading.Event()), (True, 2))
+        outcome = recover.recover_network_db(state_dir, local_dir, str(locks), place.service_key(state_dir), True, 2, log)
+        self.addCleanup(outcome.database.close)
+        self.assertEqual(outcome.source, "legacy_v1")
+        self.assertEqual(outcome.database.meta["schema_version"], str(version.SCHEMA_VERSION))
+        self.assertEqual(outcome.database.meta["wal_only_key"], "from-legacy-wal")
+        tables = [
+            r[0]
+            for r in outcome.database.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        ]
+        self.assertEqual(len(tables), 24)
+
+        # Verify best-effort meta.json sync under EDQUOT does not crash/exit 73, then succeeds once quota clears.
+        with mock.patch.object(place, "save", side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")):
+            self.assertFalse(recover.finalize_legacy_state(folder, outcome.database.generation, log))
+        self.assertTrue(recover.finalize_legacy_state(folder, outcome.database.generation, log))
+        self.assertEqual(place.load(folder / place.META)["schema_version"], version.SCHEMA_VERSION)
+        self.assertFalse((folder / place.DATABASE).exists())
+        self.assertTrue((folder / f"{place.DATABASE}.v1-archived").is_file())
+        self.assertTrue((folder / f"{place.DATABASE}-wal.v1-archived").is_file())
+
+        # Verify heal counter isolation (<lock_dir>/state-<key>.heal.json allows 2 per 10m, 3rd escalates).
+        key = place.service_key(state_dir)
+        self.assertEqual(recover.record_heal_attempt(str(locks), key, now=1000.0), (True, 1))
+        self.assertEqual(recover.record_heal_attempt(str(locks), key, now=1010.0), (True, 2))
+        self.assertEqual(recover.record_heal_attempt(str(locks), key, now=1020.0), (False, 3))
+        self.assertTrue(place.heal_path(str(locks), key).is_file())
+        self.assertFalse((folder / place.CORRUPT).exists(), "network local heal counter must not write NFS corrupt.json")
+
+    def test_chaos_7_database_load_staged_atomic_swap_and_sync_baseline_snapshot(self):
+        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
+        svc, _, _ = self._start_tiered_service(state_dir, local_dir, log_dir, locks)
+        old_gen = svc.database.generation
+        old_epoch = svc.database.epoch
+
+        # Build a valid v2 staging database on the same filesystem as local_dir.
+        def build_staging(name: str, corrupt: bool = False, schema_ver: int = version.SCHEMA_VERSION) -> tuple[Path, str]:
+            path = local_dir / name
+            if corrupt:
+                path.write_bytes(b"corrupted staging payload" * 100)
+                return path, wal_ship.sha256_file(path)
+            c = sqlite3.connect(str(path), timeout=0, isolation_level=None)
+            c.execute("PRAGMA journal_mode=WAL")
+            for sql in (*schema.SCHEMA_V1_DDL, *schema.SCHEMA_V2_DDL):
+                c.execute(sql)
+            c.execute("BEGIN IMMEDIATE")
+            c.executemany(
+                "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)",
+                [("schema_version", str(schema_ver)), ("epoch", "1"), ("generation", "stage-gen"), ("min_changes_seq", "1")],
+            )
+            c.execute(
+                "INSERT INTO kv_settings(namespace, key, value_json, schema_version, revision, updated_at) "
+                "VALUES ('core', 'staged_item', '{\"imported\":true}', 1, 1, 10.0)"
+            )
+            # Pre-send browse-card placeholders with empty message_id must coexist cleanly.
+            c.execute(
+                "INSERT INTO channel_bindings(channel_id, binding_kind, entity_type, entity_id, message_id) "
+                "VALUES ('feishu', 'browse_card', 'topic', 't1', ''), ('feishu', 'browse_card', 'topic', 't1', '')"
+            )
+            c.execute("COMMIT")
+            c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            c.close()
+            for suffix in ("-wal", "-shm"):
+                with contextlib.suppress(FileNotFoundError):
+                    Path(f"{path}{suffix}").unlink()
+            return path, wal_ship.sha256_file(path)
+
+        staging, sha = build_staging("staging.sqlite")
+
+        # Gate 1: refused without active flip_hold.
+        with self.assertRaises(client.Refused) as no_hold:
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
+        self.assertEqual(no_hold.exception.code, "conflict")
+
+        # Gate 2: refused with expired flip_hold.
+        client.request(svc.socket, "mode.flip", {"flip_hold": {"holder_pid": os.getpid(), "expires_at": time.time() - 10}})
+        with self.assertRaises(client.Refused) as exp_hold:
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
+        self.assertEqual(exp_hold.exception.code, "conflict")
+
+        # Gate 3: refused when mode == 'db'.
+        client.request(svc.socket, "mode.flip", {"to": "db", "flip_hold": {"holder_pid": os.getpid(), "expires_at": time.time() + 300}})
+        with self.assertRaises(client.Refused) as wrong_mode:
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
+        self.assertEqual(wrong_mode.exception.code, "mode_changed")
+
+        # Activate valid mode='file' + unexpired flip_hold.
+        client.request(svc.socket, "mode.flip", {"to": "file", "flip_hold": {"holder_pid": os.getpid(), "expires_at": time.time() + 300}})
+
+        # Gate 4: refused on SHA-256 mismatch, sidecar -wal, corrupt DB, wrong schema_version and degraded_ro.
+        with self.assertRaises(client.Refused) as bad_sha:
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": "0" * 64})
+        self.assertEqual(bad_sha.exception.code, "conflict")
+
+        Path(f"{staging}-wal").write_bytes(b"sidecar")
+        with self.assertRaises(client.Refused) as has_wal:
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
+        self.assertEqual(has_wal.exception.code, "bad_request")
+        Path(f"{staging}-wal").unlink()
+
+        bad_db, bad_db_sha = build_staging("corrupt.sqlite", corrupt=True)
+        with self.assertRaises(client.Refused) as corrupt_err:
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(bad_db), "expected_sha256": bad_db_sha})
+        self.assertEqual(corrupt_err.exception.code, "corrupt")
+
+        old_schema_db, old_schema_sha = build_staging("old_schema.sqlite", schema_ver=1)
+        with self.assertRaises(client.Refused) as schema_err:
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(old_schema_db), "expected_sha256": old_schema_sha})
+        self.assertEqual(schema_err.exception.code, "bad_request")
+
+        # Gate 5: refused when staging_path lives on a different filesystem (e.g. /dev/shm tmpfs vs /var/tmp overlay).
+        if os.path.isdir("/dev/shm") and os.stat("/dev/shm").st_dev != os.stat(local_dir).st_dev:
+            other_fs = locks / "cross_fs.sqlite"
+            other_fs.write_bytes(staging.read_bytes())
+            with self.assertRaises(client.Refused) as xdev_err:
+                client.request(svc.socket, "database.load_staged", {"staging_path": str(other_fs), "expected_sha256": sha})
+            self.assertEqual(xdev_err.exception.code, "bad_request")
+            other_fs.unlink()
+
+        # Gate 6: refused while in degraded_ro isolation.
+        svc.lease_mgr.enter_read_only("test_gate")
+        with self.assertRaises(client.Refused) as ro_load:
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
+        self.assertEqual(ro_load.exception.code, "busy")
+        self.assertEqual(svc.lease_mgr.try_reclaim_from_ro(), "reclaimed")
+        svc.shipper.retarget_epoch(svc.lease_mgr.epoch, svc.database.generation)
+        svc.lease_mgr.set_state("healthy")
+
+        # Happy path: atomic swap, epoch+1, new generation, synchronous baseline snapshot into ep-<E>/manifest.json.
+        loaded = client.request(svc.socket, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
+        self.assertTrue(loaded["loaded"])
+        self.assertEqual(loaded["epoch"], old_epoch + 1)
+        self.assertNotEqual(loaded["generation"], old_gen)
+        self.assertIsNotNone(loaded["snapshot"])
+        self.assertFalse(staging.exists(), "staging file was atomically replaced into live covey.sqlite")
+
+        # Live queries immediately serve staged data; old generation cursor returns generation_changed.
+        got = client.request(svc.socket, "kv.get", {"namespace": "core", "key": "staged_item"})
+        self.assertEqual(got["value"], {"imported": True})
+        with self.assertRaises(client.Refused) as gen_err:
+            client.request(svc.socket, "changes.since", {"generation": old_gen, "after_seq": 0})
+        self.assertEqual(gen_err.exception.code, "generation_changed")
+
+        # Cold recovery on a brand-new local directory restores 100% of staged rows from the synchronously published snapshot.
+        fresh_local = local_dir.parent / "cold_after_staged"
+        cold = recover.recover_network_db(state_dir, fresh_local, str(locks), place.service_key(state_dir), True, svc.lease_mgr.epoch + 1, mock.Mock())
+        self.addCleanup(cold.database.close)
+        self.assertEqual(
+            cold.database.conn.execute("SELECT value_json FROM kv_settings WHERE namespace='core' AND key='staged_item'").fetchone(),
+            ('{"imported":true}',),
+        )
+        self.assertEqual(
+            cold.database.conn.execute("SELECT COUNT(*) FROM channel_bindings WHERE message_id = ''").fetchone(),
+            (2,),
+        )

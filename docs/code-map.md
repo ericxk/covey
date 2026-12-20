@@ -784,11 +784,15 @@
 | --- | --- |
 | `state/cli.py` | `covey state`: `serve` runs the state service of a state directory |
 | `state/client.py` | A client of the state service, the standard library only |
-| `state/db.py` | The state service's database |
+| `state/db.py` | The state service's database: SQLite WAL engine, schema migrations and cursor checks |
 | `state/fs.py` | Cross-platform read-only filesystem tier inspection (Linux mountinfo and macOS statfs) |
+| `state/lease.py` | Immutable epoch claims, preallocated dual-slot heartbeats and split-brain fencing without network flock |
 | `state/place.py` | Where a state service's files are and its single-instance lock |
-| `state/server.py` | The state service: `serve` runs it for one state directory, in a session of its own, until it is drained … |
+| `state/recover.py` | Claim-first cold recovery, cross-epoch manifest inheritance, legacy v1 adoption and orphan export |
+| `state/schema.py` | SQLite schema DDL (23 domain tables plus meta) and summary projection helpers for the state service |
+| `state/server.py` | The state service: single-process SQLite WAL server with automatic local/network tiering |
 | `state/version.py` | The state service's numbers |
+| `state/wal_ship.py` | Chained-checksum WAL shipping, cycle-boundary truncation and short-window snapshot freezing |
 | `state/wire.py` | The state service's protocol on its socket |
 
 ### backends/acp

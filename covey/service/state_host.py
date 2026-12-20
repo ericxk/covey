@@ -32,6 +32,7 @@ import threading
 import time
 
 from covey.core import env as cenv
+from covey.core import local_paths
 from covey.core.file_lock import LOCK_ROOT_ENV, open_root
 from covey.core.process import open_log_fd
 from covey.core.state import read_json
@@ -40,12 +41,13 @@ from covey.state import client, db, place, version
 CHECK = 5.0  # Seconds between two looks of the Manager or a Bridge.
 PING = 1.0
 BACKOFF = (1, 2, 5, 10, 30)
+FENCED_BACKOFF = (60, 120, 240, 300)  # Independent long backoff for exit 78 (FENCED), never reset by STEADY.
 STEADY = 300  # A service that ran this long and ended starts its backoff over.
 RECENT = 600  # Exits older than this say nothing about now.
 LOST_WINDOW = 30.0
 LOST_LIMIT = 3
 FULL_WAIT = 60.0
-HANDOVER_WAIT = 30.0
+HANDOVER_WAIT = 35.0
 SLOW_START = 60.0  # A service this launcher started that runs this long without answering is said in the log.
 ENTRY = Path("bin") / "covey_state.py"
 RELEASE = Path(__file__).resolve().parents[2]
@@ -99,14 +101,40 @@ def target_of(manifest: dict, environ) -> Target | None:
 
 def launch(target: Target) -> subprocess.Popen:
     """``serve`` for ``target`` from its release, in a session of its own (a Manager or Bridge that goes leaves it
-    running), its output appended to ``state/state.log``."""
+    running), with local-disk ``state.log`` and ``--local-dir``/``--log-dir`` passed for v2+ releases."""
     folder = place.folder(target.state_dir)
     with contextlib.suppress(OSError):
         folder.mkdir(mode=0o700, exist_ok=True)
-    with open_log_fd(folder / place.LOG) as fd:
-        return subprocess.Popen([target.python, "-B", str(target.release / ENTRY), "serve", "--state-dir",
-                                 str(target.state_dir), "--lock-root", target.lock_root or ""], env=dict(target.env),
-                                stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, start_new_session=True, cwd="/")
+    try:
+        log_path = local_paths.state_log(target.state_dir, probe_write=False)
+    except OSError:
+        log_path = folder / place.LOG
+    try:
+        local_dir = local_paths.state_db_dir(target.state_dir, probe_write=False)
+    except OSError:
+        local_dir = folder
+    argv = [
+        target.python,
+        "-B",
+        str(target.release / ENTRY),
+        "serve",
+        "--state-dir",
+        str(target.state_dir),
+        "--lock-root",
+        target.lock_root or "",
+    ]
+    if release_numbers(target.release).get("SERVICE_VERSION", 0) >= 2:
+        argv.extend(["--local-dir", str(local_dir), "--log-dir", str(log_path.parent)])
+    with open_log_fd(log_path) as fd:
+        return subprocess.Popen(
+            argv,
+            env=dict(target.env),
+            stdin=subprocess.DEVNULL,
+            stdout=fd,
+            stderr=fd,
+            start_new_session=True,
+            cwd="/",
+        )
 
 
 def hold(target: Target, now: float, include_exits: bool = True) -> tuple[str, float]:
@@ -134,6 +162,17 @@ def hold(target: Target, now: float, include_exits: bool = True) -> tuple[str, f
     if not recent:
         return "", 0
     last = recent[0]
+    if last.get("code") == db.FENCED:
+        fenced_streak = 0
+        for item in recent:
+            if item.get("code") != db.FENCED:
+                break
+            fenced_streak += 1
+        wait = FENCED_BACKOFF[min(fenced_streak - 1, len(FENCED_BACKOFF) - 1)]
+        until = last["at"] + wait
+        if until <= now:
+            return "", 0
+        return f"it was fenced {fenced_streak} times in a row: {last.get('why')}", until
     if last.get("code") == db.FULL:
         until = last["at"] + FULL_WAIT
         if until <= now:
@@ -141,7 +180,11 @@ def hold(target: Target, now: float, include_exits: bool = True) -> tuple[str, f
         return f"the disk was full at its last exit: {last.get('why')}", until
     streak = []
     for item in recent:
-        if (item.get("code") == db.LOST) != (last.get("code") == db.LOST):
+        code = item.get("code")
+        if last.get("code") == db.LOST:
+            if code != db.LOST:
+                break
+        elif code in (db.LOST, db.FENCED, db.FULL):
             break
         streak.append(item)
     if last.get("code") == db.LOST:
@@ -168,6 +211,7 @@ class Keeper:
         self.work = None  # The thread doing what the last pass decided.
         self.child, self.started = None, 0.0  # The process this launcher started last, and when (time.monotonic()).
         self.failures = 0
+        self.fenced_streak = 0
         self.retry_at = 0.0  # time.monotonic() before which this launcher starts none.
         self.said = ""
 
@@ -192,7 +236,7 @@ class Keeper:
             wanted = release_numbers(target.release).get("SERVICE_VERSION", 0)
             raw_ver = answer.get("service_version")
             running = raw_ver if isinstance(raw_ver, int) and not isinstance(raw_ver, bool) else 0
-            if running < wanted <= self.own_version and not answer.get("busy"):
+            if running < wanted <= self.own_version and not answer.get("busy") and answer.get("warm", True):
                 self.run(self.replace, target, answer)
                 return "replacing"
             return "running"
@@ -239,20 +283,30 @@ class Keeper:
 
     def reap(self, child: subprocess.Popen, started: float) -> None:
         """Wait for ``child`` (no zombie) and back off when it ended early: 0 is a drain or another service that took the
-        single instance first, 75 a lost lock taken again at once (its exits limit that, ``hold``)."""
+        single instance first, 75 a lost lock taken again at once (``hold`` limits 3 in 30s), 78 (FENCED) takes the
+        independent FENCED_BACKOFF ladder and is never reset by STEADY."""
         code = child.wait()
         ran = time.monotonic() - started
         with self.lock:
             if child is not self.child:
                 return
             self.child = None
-            if ran >= STEADY:
-                self.failures = 0
-            if code in (0, db.LOST):
-                return
-            self.failures += 1
-            wait = BACKOFF[min(self.failures, len(BACKOFF)) - 1]
-            self.retry_at = time.monotonic() + wait
+            if code == db.FENCED:
+                self.fenced_streak += 1
+                wait = FENCED_BACKOFF[min(self.fenced_streak - 1, len(FENCED_BACKOFF) - 1)]
+                self.retry_at = time.monotonic() + wait
+            else:
+                if ran >= STEADY:
+                    self.failures = 0
+                if code == 0:
+                    self.fenced_streak = 0
+                    return
+                if code == db.LOST:
+                    return
+                self.fenced_streak = 0
+                self.failures += 1
+                wait = BACKOFF[min(self.failures, len(BACKOFF)) - 1]
+                self.retry_at = time.monotonic() + wait
         self.say(f"pid={child.pid} exited {code} after {ran:.0f}s; started again in {wait}s at the earliest")
 
     def replace(self, target: Target, answer: dict) -> None:
@@ -338,9 +392,17 @@ def report(state_dir: Path, environment, release: Path | None = None) -> dict:
         exits = marks["exits"]
         return {"status": "down", "socket": str(path), "problem": str(exc), "stopped": marks["stopped"],
                 "corrupt": marks["corrupt"], "exits": exits[-3:], "exits_total": len(exits)}
-    row = {"status": "up", "socket": str(path),
-           **{name: answer.get(name) for name in ("pid", "service_version", "epoch", "generation", "mode", "uptime",
-                                                  "busy")}}
+    row = {
+        "status": "up",
+        "socket": str(path),
+        **{
+            name: answer.get(name)
+            for name in ("pid", "service_version", "epoch", "generation", "mode", "uptime", "busy")
+        },
+    }
+    for extra in ("warm", "lease_state", "replica_state"):
+        if extra in answer:
+            row[extra] = answer[extra]
     wanted = release_numbers(release).get("SERVICE_VERSION") if release else None
     running = row["service_version"]
     if wanted and isinstance(running, int) and not isinstance(running, bool) and running < wanted:

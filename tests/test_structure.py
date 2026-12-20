@@ -690,7 +690,7 @@ class McpCoreTest(unittest.TestCase):
 
 STATE = PACKAGE / "state"
 # The modules of covey/state that are not the service: what they change takes no new SERVICE_VERSION.
-STATE_NOT_SERVICE = {"__init__.py", "client.py", "cli.py", "fs.py"}
+STATE_NOT_SERVICE = {"__init__.py", "client.py", "cli.py"}
 STATE_ENV_NAMES = frozenset({"environ", "environb", "getenv", "getenvb"})
 
 

@@ -621,7 +621,7 @@ Bridge 的参数：默认 Harness（Codex）和 Bridge 自己的写在服务命�
 | `--harness` | `bin/covey_bridge.py` | `unified`（唯一的选项） | 否 |
 | `--state-dir`、`--days`、`--home`、`--data-root`、`--covey`、`--again`、`--json` | `core/first_import.py`（`bin/covey_import.py run｜plan｜undo｜status`，[首次导入](install.md#首次导入)） | 无；`--days` 90，`--data-root` 取 `COVEY_DATA_HOME` | 否 |
 | `--state-dir`、`--workspace`、`--since`、`--groups`、`--days`、`--json` | `core/history_index.py`（`covey history search｜build｜stats`，`bin/covey_history.py`；本机历史检索） | 无；`--groups` 5，`--days` 90 | 否 |
-| `--state-dir`、`--lock-root`、`--json` | `state/cli.py`（`covey state status｜start｜stop`，`bin/covey_state.py`；[状态服务](state-service.md)） | 无；`--lock-root` 不给时用运行中的服务记下的，那里也没有就用 `/tmp/covey-state-<uid>` | 否 |
+| `--state-dir`、`--lock-root`、`--local-dir`、`--log-dir`、`--wait`、`--json` | `state/cli.py`（`covey state serve｜status｜start｜stop`，`bin/covey_state.py`；[状态服务](state-service.md)） | 无；`--lock-root` 不给时用运行中的服务记下的，那里也没有就用 `/tmp/covey-state-<uid>`；`--local-dir` 与 `--log-dir` 不给时优先读 `service.json` 再按盘型回退本机持久盘；`--wait` 默认 25 秒（观察窗自动放宽至 85 秒） | 否 |
 | `--no-import` | `service/installer.py`（`./install`：新服务不设本机历史命令、不在后台做首次导入） | 关 | 否 |
 | `--state-dir`、`--workdir`、`--profile` | `app/harnesses.py`（每个 Harness；非默认的由 Bridge 填） | 状态目录、当前目录、`COVEY_PROFILE` | 否 |
 | `--harness-config`、`--owner`、`--app-id`、`--pairing-file` | `app/unified.py`（`--harness-config` 另有 `service/plugins.py` 的 `deploy-check` 读，部署前扩展检查用） | 空 | 否 |

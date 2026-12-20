@@ -16,8 +16,20 @@ HEADER = struct.Struct(">I")
 MAX_FRAME = 8 * 1024 * 1024
 PAGE_BYTES = 4 * 1024 * 1024
 PAGE_ROWS = 500
-CODES = frozenset({"bad_request", "unknown_op", "proto_unsupported", "not_found", "conflict", "mode_changed", "too_large",
-                   "busy", "corrupt", "internal"})
+CODES = frozenset({
+    "bad_request",
+    "unknown_op",
+    "proto_unsupported",
+    "not_found",
+    "conflict",
+    "mode_changed",
+    "cursor_expired",
+    "generation_changed",
+    "too_large",
+    "busy",
+    "corrupt",
+    "internal",
+})
 
 
 class TooLarge(ValueError):

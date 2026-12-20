@@ -105,6 +105,21 @@ class HoldTest(unittest.TestCase):
         self.exits((1, 1000.0 - state_host.RECENT - 1))
         self.assertEqual(state_host.hold(self.target, 1000.0), ("", 0), "an old exit says nothing of now")
 
+    def test_fenced_exit_78_uses_independent_long_backoff_ladder(self):
+        self.assertEqual(state_host.FENCED_BACKOFF, (60, 120, 240, 300))
+        for count, expected_wait in ((1, 60), (2, 120), (3, 240), (4, 300), (6, 300)):
+            self.exits(*[(db.FENCED, 900.0 + idx) for idx in range(count)])
+            last_at = 900.0 + count - 1
+            why, until = state_host.hold(self.target, last_at + 1.0)
+            self.assertIn(f"fenced {count} times", why)
+            self.assertEqual(until, last_at + expected_wait)
+            self.assertEqual(state_host.hold(self.target, last_at + expected_wait), ("", 0))
+        # Fenced streak is strictly isolated from preceding LOST or ordinary exits.
+        self.exits((db.LOST, 980.0), (1, 985.0), (db.FENCED, 990.0))
+        why, until = state_host.hold(self.target, 991.0)
+        self.assertIn("fenced 1 times", why)
+        self.assertEqual(until, 990.0 + 60)
+
 
 class KeeperTest(unittest.TestCase):
     def setUp(self):
@@ -247,6 +262,30 @@ class KeeperTest(unittest.TestCase):
         second = self.home.ping()
         self.assertNotEqual(second["pid"], first["pid"])
         self.assertEqual(second["epoch"], first["epoch"] + 1)
+
+    def test_fenced_78_backoff_is_independent_and_not_reset_by_steady_uptime(self):
+        keeper = self.keeper()
+        for expected_streak, expected_wait in ((1, 60), (2, 120), (3, 240), (4, 300), (5, 300)):
+            child = mock.Mock(pid=7000 + expected_streak, wait=mock.Mock(return_value=db.FENCED))
+            keeper.child = child
+            # Even after running longer than STEADY, exit 78 MUST NOT reset fenced_streak to 1s.
+            keeper.reap(child, time.monotonic() - state_host.STEADY - 10.0)
+            self.assertEqual(keeper.fenced_streak, expected_streak)
+            self.assertEqual(keeper.failures, 0, "exit 78 must not mix with ordinary failures")
+            self.assertGreaterEqual(keeper.retry_at, time.monotonic() + expected_wait - 1.0)
+        # Clean exit 0 resets fenced_streak.
+        clean = mock.Mock(pid=8000, wait=mock.Mock(return_value=0))
+        keeper.child = clean
+        keeper.reap(clean, time.monotonic())
+        self.assertEqual(keeper.fenced_streak, 0)
+
+    def test_tend_does_not_replace_warming_service(self):
+        keeper = self.keeper(version.SERVICE_VERSION + 1)
+        warming = {"pid": 99, "service_version": version.SERVICE_VERSION, "busy": False, "warm": False}
+        newer = {Path(REPO): {"SERVICE_VERSION": version.SERVICE_VERSION + 1, "SCHEMA_VERSION": version.SCHEMA_VERSION,
+                              "CLIENT_PROTO": version.CLIENT_PROTO}}
+        with mock.patch.object(client, "ping", return_value=warming), mock.patch.dict(state_host.NUMBERS, newer):
+            self.assertEqual(keeper.tend(self.target), "running", "must not replace while warm=False")
 
 
 class ManagerTest(unittest.TestCase):
@@ -432,6 +471,30 @@ class EntryTest(unittest.TestCase):
             self.assertIs(state_host.launch(target), fake_proc)
         self.assertIn(popen.call_args.kwargs["stdout"], closed)
         self.assertEqual(storage_watch.snapshot()["full"]["error"], "Disk quota exceeded")
+
+    def test_launch_passes_local_and_log_dirs_with_probe_write_false(self):
+        from covey.core import local_paths
+
+        home = Home(self)
+        target = state_host.Target(home.state, Path(REPO), sys.executable, str(home.locks), ())
+        fake_proc = mock.Mock(pid=65432)
+        with mock.patch.object(local_paths, "state_log", wraps=local_paths.state_log) as spy_log, \
+                mock.patch.object(local_paths, "state_db_dir", wraps=local_paths.state_db_dir) as spy_db, \
+                mock.patch.object(state_host.subprocess, "Popen", return_value=fake_proc) as popen:
+            self.assertIs(state_host.launch(target), fake_proc)
+        spy_log.assert_called_once_with(target.state_dir, probe_write=False)
+        spy_db.assert_called_once_with(target.state_dir, probe_write=False)
+        cmd = popen.call_args.args[0]
+        self.assertIn("--local-dir", cmd)
+        self.assertIn("--log-dir", cmd)
+        # For v1 releases, --local-dir / --log-dir are omitted for backward compatibility.
+        old_numbers = {Path(REPO): {"SERVICE_VERSION": 1, "SCHEMA_VERSION": 1, "CLIENT_PROTO": 1}}
+        with mock.patch.dict(state_host.NUMBERS, old_numbers), \
+                mock.patch.object(state_host.subprocess, "Popen", return_value=fake_proc) as popen_v1:
+            self.assertIs(state_host.launch(target), fake_proc)
+        cmd_v1 = popen_v1.call_args.args[0]
+        self.assertNotIn("--local-dir", cmd_v1)
+        self.assertNotIn("--log-dir", cmd_v1)
 
 
 if __name__ == "__main__":
