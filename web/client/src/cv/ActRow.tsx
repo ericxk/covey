@@ -21,6 +21,7 @@ import { Md } from './Md';
 import { ReplyVariantBar, useReplyVariant } from './ReplyVariant';
 import { RoleAvatar } from './RoomBits';
 import { TopicBadge } from './RoleAvatar';
+import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
 import { handoverGoes, parseHandoverLine, speaker, type HandoverGo, type ParsedHandover, type RoomTurn, type Speaker } from './room';
 import { isFailedTurn, isRunningTurn } from './topicSelectors';
 import { firstParagraph, liveCardPresentation, liveEtaDisplay, liveProgressNote, resolveTurnLiveProgress, stripMarkdownInline } from './topicText';
@@ -259,9 +260,15 @@ export const ActRow = React.memo(function ActRow({
       : isLead
         ? (here ? '负责人' : sp.name)
         : (topicNum ? '' : (sp.title || topic?.title || '话题'));
-    const sourceKey: string = qView?.source_topic_key && qView.source_topic_key !== t.topic_key ? qView.source_topic_key : '';
+    const primaryRef = qView?.source_topics?.find((s) => s.topic_key && s.topic_key !== t.topic_key);
+    const sourceKey: string = primaryRef?.topic_key || (qView?.source_topic_key && qView.source_topic_key !== t.topic_key ? qView.source_topic_key : '');
     const sourceTopic: SnapshotTopic | undefined = sourceKey ? topicMap.get(sourceKey) : undefined;
-    const sourceLabel: string = sourceTopic?.number ? `看 T${sourceTopic.number} 说明` : '看来源说明';
+    const sourceNumber: number = primaryRef?.number || sourceTopic?.number || 0;
+    const sourceTitle: string = primaryRef?.title || sourceTopic?.title || '';
+    const extraSourceCount: number = Math.max(0, (qView?.source_topics?.length ?? 0) - 1) + (qView?.source_topics_omitted ?? 0);
+    const sourceLabel: string = sourceNumber
+      ? `看 T${sourceNumber}${extraSourceCount > 0 ? ` 等 ${extraSourceCount + 1} 处` : ''} 说明`
+      : '看来源说明';
     const goTo: string = isButler
       ? '/butler'
       : isLead && proj
@@ -281,19 +288,30 @@ export const ActRow = React.memo(function ActRow({
             <RoleAvatar who={{ kind: 'butler' }} zoom />
           ) : isLead ? (
             <RoleAvatar who={{ kind: 'lead', avatar: sp.avatar ?? proj?.avatar }} zoom />
+          ) : topicNum ? (
+            <TopicChip number={topicNum} topicKey={t.topic_key} />
           ) : (
             <TopicBadge number={topicNum} />
           )}
         </span>
-        {whoLabel ? <b className="act-who">{whoLabel}</b> : null}
+        {whoLabel ? <b className="act-who"><TopicText text={whoLabel} /></b> : null}
         <span className="act-wait short">等你</span>
-        <span className="act-first">问你：{stripMarkdownInline(t.body, 160)}</span>
+        <span className="act-first">问你：<TopicText text={stripMarkdownInline(t.body, 160)} /></span>
         <span className="act-at short">{atText}</span>
-        {sourceKey && sourceTopic ? (
+        {primaryRef && primaryRef.number > 0 ? (
+          <TopicChip
+            number={primaryRef.number}
+            topicKey={sourceTopic ? primaryRef.topic_key : undefined}
+            title={sourceTitle || undefined}
+            inferred={primaryRef.inferred}
+            badge={extraSourceCount > 0 ? `等 ${extraSourceCount + 1} 处` : undefined}
+            testId="act-question-source"
+          />
+        ) : sourceKey && sourceTopic ? (
           <Link
             className="act-src short"
             to={`/topics/${encodeURIComponent(sourceKey)}`}
-            title={sourceTopic.title ? `查看 ${sourceTopic.title}` : '查看来源话题说明'}
+            title={sourceTitle ? `查看 ${sourceTitle}` : '查看来源话题说明'}
             data-testid="act-question-source"
           >
             {sourceLabel}
@@ -331,15 +349,30 @@ export const ActRow = React.memo(function ActRow({
         data-topic-key={t.topic_key || undefined}
         data-testid="lead-wake"
       >
-        <button type="button" className="act-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
+        <div
+          className="act-head"
+          onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+            if (!isInteractiveClickTarget(e.target)) setOpen(!open);
+          }}
+        >
+          <button
+            type="button"
+            className="cv-fold-btn"
+            aria-expanded={open}
+            aria-label={open ? '收起调度记录' : '展开调度记录'}
+            onClick={() => setOpen(!open)}
+          >
+            {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
+          </button>
           <span className="act-lbl short">调度</span>
-          <span className="act-first">{line}</span>
+          <span className="act-first"><TopicText text={line} /></span>
           <span className="act-at short">{atText}</span>
-        </button>
+        </div>
         {open ? (
           <div className="act-body">
-            <p className="act-why">{why ? `自动唤醒：${why}；` : '自动唤醒；'}这一轮没发给你，下面是负责人记的调度记录。</p>
+            <p className="act-why">
+              {why ? <>自动唤醒：<TopicText text={why} />；</> : '自动唤醒；'}这一轮没发给你，下面是负责人记的调度记录。
+            </p>
             {wakeMetaBits.length > 0 ? (
               <div className="act-wake-meta" data-testid="lead-wake-meta">
                 {wakeMetaBits.join(' · ')}
@@ -455,21 +488,38 @@ export const ActRow = React.memo(function ActRow({
       >
         <div className="act-line">
           <div className="act-head-wrap">
-            <button
-              type="button"
+            <div
               className="act-head"
-              aria-expanded={open}
-              aria-label={isRelay && topic?.number ? `T${topic.number} ${title}` : title}
-              data-testid={running && !isRelay ? 'act-lead-live-toggle' : undefined}
-              onClick={() => setOpen(!open)}
+              onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+                if (!isInteractiveClickTarget(e.target)) setOpen(!open);
+              }}
             >
-              {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
+              <button
+                type="button"
+                className="cv-fold-btn"
+                aria-expanded={open}
+                aria-label={isRelay && topic?.number ? `${open ? '收起' : '展开'} T${topic.number} ${title}` : `${open ? '收起' : '展开'} ${title}`}
+                data-testid={running && !isRelay ? 'act-lead-live-toggle' : undefined}
+                onClick={() => setOpen(!open)}
+              >
+                {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
+              </button>
               <span className="act-av">
-                {isRelay ? <TopicBadge number={topic?.number} /> : <RoleAvatar who={{ kind: 'lead', avatar: sp.avatar }} />}
+                {isRelay ? (
+                  topic?.number ? (
+                    <TopicChip number={topic.number} topicKey={t.topic_key} />
+                  ) : (
+                    <TopicBadge number={topic?.number} />
+                  )
+                ) : (
+                  <RoleAvatar who={{ kind: 'lead', avatar: sp.avatar }} />
+                )}
               </span>
-              <b className="act-who">{title}</b>
+              <b className="act-who"><TopicText text={title} /></b>
               <span className={`act-st${failed ? ' is-bad' : running ? ' is-run' : ''} short`}>{statusWord}</span>
-              <span className="act-first">{open ? '' : running ? livePreview : firstParagraph(variant.activeBody, 120)}</span>
+              <span className="act-first">
+                {open ? '' : <TopicText text={running ? livePreview : firstParagraph(variant.activeBody, 120)} />}
+              </span>
               {homeRead ? <span className="act-home-read-mark short">原房已读</span> : null}
               {running && elapsed !== null ? (
                 <span className={`act-dur short${liveMeta?.stuck ? ' is-stuck' : ''}`} data-testid="act-live-elapsed">
@@ -477,7 +527,7 @@ export const ActRow = React.memo(function ActRow({
                 </span>
               ) : null}
               <span className="act-at short">{atText}</span>
-            </button>
+            </div>
             {desktop ? (
               <span className="act-acts">
                 {quoteTurn && !showReplyAction ? (
@@ -586,17 +636,30 @@ export const ActRow = React.memo(function ActRow({
         data-testid="act-system"
       >
         {sys.hasMore ? (
-          <button type="button" className="act-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-            {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
+          <div
+            className="act-head"
+            onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+              if (!isInteractiveClickTarget(e.target)) setOpen(!open);
+            }}
+          >
+            <button
+              type="button"
+              className="cv-fold-btn"
+              aria-expanded={open}
+              aria-label={open ? '收起系统事件' : '展开系统事件'}
+              onClick={() => setOpen(!open)}
+            >
+              {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
+            </button>
             <span className="act-lbl short">{sys.label}</span>
-            <span className="act-first">{sys.summary}</span>
+            <span className="act-first"><TopicText text={sys.summary} /></span>
             <span className="act-at short">{atText}</span>
-          </button>
+          </div>
         ) : (
           <div className="act-head is-static">
             <span className="act-dot" aria-hidden="true" />
             <span className="act-lbl short">{sys.label}</span>
-            <span className="act-first">{sys.summary}</span>
+            <span className="act-first"><TopicText text={sys.summary} /></span>
             <span className="act-at short">{atText}</span>
           </div>
         )}
@@ -619,7 +682,7 @@ export const ActRow = React.memo(function ActRow({
     >
       <div className="act-head is-static">
         <span className="act-dot" aria-hidden="true" />
-        <span className="act-first">{stripMarkdownInline(t.body, 160)}</span>
+        <span className="act-first"><TopicText text={stripMarkdownInline(t.body, 160)} /></span>
         <span className="act-at short">{atText}</span>
       </div>
     </div>
@@ -706,16 +769,24 @@ export const ActCluster = React.memo(function ActCluster({
       data-testid="act-cluster"
       data-count={cluster.items.length}
     >
-      <button
-        type="button"
+      <div
         className="act-cl-head"
-        aria-expanded={open}
-        onClick={() => setStored(!open)}
+        onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+          if (!isInteractiveClickTarget(e.target)) setStored(!open);
+        }}
       >
-        {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
-        <span className="act-cl-sum">{cluster.summary}</span>
+        <button
+          type="button"
+          className="cv-fold-btn"
+          aria-expanded={open}
+          aria-label={open ? '收起动态组' : '展开动态组'}
+          onClick={() => setStored(!open)}
+        >
+          {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
+        </button>
+        <span className="act-cl-sum"><TopicText text={cluster.summary} /></span>
         {timeRange ? <span className="act-at short">{timeRange}</span> : null}
-      </button>
+      </div>
       {open ? (
         <div className="act-cl-list" data-testid="act-cluster-list">
           {cluster.items.map((item: ActRowItem) => (

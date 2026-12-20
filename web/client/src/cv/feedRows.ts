@@ -213,6 +213,11 @@ function collectPromotedSubtopicTurns(
     seenQuestionTokens.add(q.token);
     const askedAt: number | null = typeof q.asked_at === 'number' && q.asked_at > 0 ? q.asked_at : null;
     if (q.source_topic_key) linkContext(q.token, q.source_topic_key, askedAt);
+    if (q.source_topics?.length) {
+      for (const src of q.source_topics) {
+        if (src.topic_key) linkContext(q.token, src.topic_key, askedAt);
+      }
+    }
     if (isSubtopicKey(q.topic_key, ctx, leads)) linkContext(q.token, q.topic_key, askedAt);
   }
   for (const sq of synthQuestions) {

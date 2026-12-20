@@ -28,6 +28,8 @@ import {
   OWNER_SEND_STATES,
   OWNER_SEND_TEXT_MAX,
   PROJECT_MODES,
+  QUESTION_SOURCE_TOPICS_MAX,
+  QUESTION_SUMMARY_MAX_CHARS,
   TOPIC_CUSTODIES,
   type ActionStoredState,
   type ArtifactFallbackReason,
@@ -66,6 +68,7 @@ import {
   type QuestionKind,
   type QuestionOption,
   type QuestionOptionSample,
+  type QuestionSourceRef,
   type BreakdownKey,
   type QueuedJobView,
   type SessionBreakdown,
@@ -1780,4 +1783,38 @@ export function inlineContextOf(v: unknown): QuestionInlineContext | undefined {
       turn_key: jumpTurn,
     },
   };
+}
+
+/** v115：整卡级总背景导语清洗（保留段落换行，超长截断加省略号） */
+export function questionSummaryOf(v: unknown): string | undefined {
+  const s: string = clipParagraphs(v, QUESTION_SUMMARY_MAX_CHARS);
+  return s || undefined;
+}
+
+/** v115：问题卡多来源话题列表白名单清洗（去重并受 QUESTION_SOURCE_TOPICS_MAX 约束） */
+export function questionSourcesOf(v: unknown): QuestionSourceRef[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: QuestionSourceRef[] = [];
+  const seen = new Set<string>();
+  for (const raw of v) {
+    if (!isObj(raw)) continue;
+    const d: Record<string, unknown> = obj(raw);
+    const topicKey: string = clipText(d.topic_key, 128);
+    if (!topicKey || seen.has(topicKey)) continue;
+    const numRaw: number | undefined = finite(d.number);
+    const number: number = numRaw !== undefined && numRaw > 0 ? Math.floor(numRaw) : 0;
+    const title: string = clipText(d.title, 120);
+    const custody: TopicCustody | '' = custodyOf(d.custody) ?? '';
+    seen.add(topicKey);
+    out.push({
+      topic_key: topicKey,
+      number,
+      title,
+      ...(custody ? { custody } : {}),
+      ...(d.inferred === true ? { inferred: true } : {}),
+      ...(d.auto_linked === true ? { auto_linked: true } : {}),
+    });
+    if (out.length >= QUESTION_SOURCE_TOPICS_MAX) break;
+  }
+  return out.length ? out : undefined;
 }

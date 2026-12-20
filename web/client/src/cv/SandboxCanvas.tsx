@@ -28,6 +28,7 @@ import { NativeChartView } from './NativeChartView';
 import { NativeFlowView, type NativeCanvasSelection } from './NativeFlowView';
 import { NativeTableView } from './NativeTableView';
 import { NoteExcerptCtx } from './noteExcerptCtx';
+import { TopicText } from './TopicChip';
 import { dispatchNoteComposerInsert } from './noteStore';
 import { useUi } from './store';
 import { FigureImages, Lightbox, type DrawnImage } from './TurnImages';
@@ -432,7 +433,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
       <div className="cv-canvas-hd">
         <div className="cv-canvas-hd-top">
           <figcaption className="cv-canvas-title" title={displayCaption}>
-            {displayCaption}
+            <TopicText text={displayCaption} />
           </figcaption>
           <div className="cv-canvas-acts">
             {canvasStates.length > 1 ? (
@@ -528,7 +529,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
         </div>
         {isNative ? (
           nativeSpec?.subtitle ? (
-            <div className="cv-canvas-sub">{nativeSpec.subtitle}</div>
+            <div className="cv-canvas-sub"><TopicText text={nativeSpec.subtitle} /></div>
           ) : null
         ) : (
           <div className="cv-canvas-warn" data-testid="canvas-trust-hint">
@@ -585,8 +586,8 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
         <div className="cv-canvas-sel" data-testid="canvas-selection-bar">
           <div className="cv-canvas-sel-main">
             <span className="cv-canvas-sel-tx" title={selected.detail || selected.label}>
-              <strong>{selected.label}</strong>
-              {selected.detail && selected.detail !== selected.label ? selected.detail : ''}
+              <strong><TopicText text={selected.label} /></strong>
+              {selected.detail && selected.detail !== selected.label ? <TopicText text={selected.detail} /> : ''}
             </span>
             <div className="cv-canvas-sel-acts">
               {excerptCtx ? (
@@ -633,8 +634,8 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
             <dl className="cv-canvas-sel-meta">
               {selected.meta.map((m: NativeKvItem, idx: number) => (
                 <div key={`${m.k}-${idx}`} className="cv-canvas-sel-kv">
-                  <dt>{m.k}</dt>
-                  <dd>{m.v}</dd>
+                  <dt><TopicText text={m.k} /></dt>
+                  <dd><TopicText text={m.v} /></dd>
                 </div>
               ))}
             </dl>
@@ -643,7 +644,7 @@ export const SandboxCanvas: React.FC<SandboxCanvasProps> = ({
       ) : null}
 
       {isNative && nativeFootNote ? (
-        <div className="cv-canvas-note">{nativeFootNote}</div>
+        <div className="cv-canvas-note"><TopicText text={nativeFootNote} /></div>
       ) : null}
 
       {!isNative && scriptError ? (

@@ -56,6 +56,7 @@
   .cv .mc-line .mc-main{flex:1;width:auto}
   .cv .mc-main.static{cursor:default}
   .cv .mc-t1{display:flex;align-items:center;gap:8px;min-width:0}
+  .cv .mc-t1>.cv-fold-btn{margin-left:auto}
   .cv .mc-title{min-width:0;flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px;font-weight:500;color:var(--ui-ink)}
   .cv .mc-title.wrap{white-space:normal;overflow-wrap:anywhere}
   .cv .mc-meta{display:block;font-size:12px;line-height:18px;color:var(--ui-ink-2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -68,7 +69,7 @@
   .cv .mc-act.danger{color:var(--ui-err-ink)}
   .cv .mc-body{padding:0 4px 10px}
   .cv .mc-body .mc-sub{margin-bottom:4px}
-  .cv .mc-body a,.cv .mc-rv a{color:var(--ui-ink);text-decoration:underline;text-underline-offset:2px}
+  .cv .mc-body a:not(.t-chip),.cv .mc-rv a:not(.t-chip){color:var(--ui-ink);text-decoration:underline;text-underline-offset:2px}
   .cv .mc-text{margin:0 0 6px;font-size:14px;line-height:22px;color:var(--ui-ink);white-space:pre-wrap;overflow-wrap:anywhere}
   .cv .mc-sub{margin:0;font-size:12px;line-height:18px;color:var(--ui-ink-2);overflow-wrap:anywhere}
   .cv .mc-empty{margin:0;padding:16px 4px;font-size:13px;color:var(--ui-ink-2)}
@@ -202,7 +203,7 @@
   .cv .pm-dt:focus-visible{outline:2px solid var(--ui-ring);outline-offset:1px}
   .cv .pm-dt .mc-off{margin-left:auto}
   .cv .pm-dsub{margin:0;padding:0 0 8px;font-size:12px;line-height:18px;color:var(--ui-ink-2);overflow-wrap:anywhere}
-  .cv .pm-dsub a{color:var(--ui-ink);text-decoration:underline;text-underline-offset:2px}
+  .cv .pm-dsub a:not(.t-chip){color:var(--ui-ink);text-decoration:underline;text-underline-offset:2px}
 
   /* 迁移项的专项组 */
   .cv .mc-grps{display:flex;flex-direction:column;gap:6px;margin-top:6px}

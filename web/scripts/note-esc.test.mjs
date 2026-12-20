@@ -398,6 +398,7 @@ const STUBS = {
   './CanvasDocView': 'export const CanvasDocView = () => null;',
   './PanelDocView': 'export const PanelDocView = () => null;',
   './SandboxPanelHost': 'export const SandboxPanelHost = () => null;',
+  './TopicChip': 'export const TopicChip = ({ number }) => `T${number}`; export const TopicText = ({ text }) => text ?? null; export const isInteractiveClickTarget = () => false;',
   './panelModel': [
     'export const resolveTopicPanels = (t) => (Array.isArray(t?.panel_refs) ? t.panel_refs : []);',
     'export const parsePanelDeepLink = () => null;',

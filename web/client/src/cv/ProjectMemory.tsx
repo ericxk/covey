@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { toast } from 'sonner';
-import { Plus, Search } from 'lucide-react';
+import { ChevronDown, ChevronRight, Plus, Search } from 'lucide-react';
 import type { MemoryEntry, MemoryGlobalData, MemoryIndex, MemoryProjectData, SnapshotProject } from '@shared/api.interface';
 import { useMemoryIndex, useMemoryKeys, useMemoryMode, useSnapshot } from '@client/src/hooks/use-workbench';
 import { MemoryCanvas, type CanvasHandle, type SaveState } from './MemoryCanvas';
@@ -11,6 +11,7 @@ import { mmdd } from './memoryShared';
 import { batchOp, displayText, inScope, pendingConfirm, type CanvasScope } from './memoryCanvas';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { pref, setPref } from './lib';
+import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
 import './memorycenter.css';
 import './project-page.css';
 
@@ -51,8 +52,8 @@ const PhonePending: React.FC<{ project: string; entries: MemoryEntry[]; run: Ctx
       <h3>待你确认 · {rows.length} 条<small>负责人记下的规矩，确认后就是你定的</small></h3>
       {rows.map((e: MemoryEntry) => (
         <div key={e.key} className="pm-prow">
-          <p>{displayText(e)}</p>
-          {e.why ? <small>为什么：{e.why}</small> : null}
+          <p><TopicText text={displayText(e)} /></p>
+          {e.why ? <small>为什么：<TopicText text={e.why} /></small> : null}
           <div className="pm-pacts">
             <button type="button" className="btn pri" disabled={busy === e.key} onClick={() => take(e)}>确认入规矩</button>
             <button type="button" className="btn" disabled={busy === e.key} onClick={() => ignore(e.key)}>忽略</button>
@@ -91,14 +92,40 @@ const Decisions: React.FC<{ rows: MemoryEntry[]; focus: string }> = ({ rows, foc
             const from: string = [e.origin?.topic_number ? `T${e.origin.topic_number}` : '', e.origin?.at ? mmdd(e.origin.at) : ''].filter(Boolean).join(' · ');
             return (
               <li key={e.key} id={`pm-d-${e.code}`} className={`pm-drow${focus && e.code.toLowerCase() === focus.toLowerCase() ? ' hit' : ''}`}>
-                <button type="button" className="pm-dt" aria-expanded={on} onClick={() => setOne(on ? '' : e.key)}>
-                  {decisionWords(e)}
+                <div
+                  className="pm-dt"
+                  onClick={(ev: React.MouseEvent<HTMLDivElement>) => {
+                    if (isInteractiveClickTarget(ev.target)) return;
+                    setOne(on ? '' : e.key);
+                  }}
+                >
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <TopicText text={decisionWords(e)} />
+                  </span>
                   {e.status === 'done' ? <span className="mc-off short">办完了</span> : null}
-                </button>
+                  <button
+                    type="button"
+                    className="cv-fold-btn"
+                    aria-expanded={on}
+                    aria-label={on ? '收起决定详情' : '展开决定详情'}
+                    onClick={() => setOne(on ? '' : e.key)}
+                  >
+                    {on ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+                  </button>
+                </div>
                 {on ? (
                   <p className="pm-dsub">
-                    {e.why ? <>为什么：{e.why} · </> : null}
-                    出处：{e.origin?.topic_key ? <Link to={`/topics/${encodeURIComponent(e.origin.topic_key)}`}>{from || '话题'}</Link> : from || '问题卡'}
+                    {e.why ? <>为什么：<TopicText text={e.why} /> · </> : null}
+                    出处：{e.origin?.topic_number ? (
+                      <>
+                        <TopicChip number={e.origin.topic_number} topicKey={e.origin.topic_key ?? undefined} />
+                        {e.origin.at ? ` · ${mmdd(e.origin.at)}` : ''}
+                      </>
+                    ) : e.origin?.topic_key ? (
+                      <Link to={`/topics/${encodeURIComponent(e.origin.topic_key)}`}>{from || '话题'}</Link>
+                    ) : (
+                      from || '问题卡'
+                    )}
                   </p>
                 ) : null}
               </li>

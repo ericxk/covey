@@ -25,6 +25,7 @@ import { isRunning, isWaiting } from './lib';
 import { usePaneNavigate } from './PaneContext';
 import { sendOp } from './sendOp';
 import { buildBringBackPayload, buildForwardToLeadPayload, selectableLeadProjects, type ShareRound } from './shareFormat';
+import { TopicChip, TopicText } from './TopicChip';
 import { canDo } from './webOps';
 import './share.css';
 
@@ -423,8 +424,12 @@ export const BringBackTopicModal: React.FC<BringBackTopicModalProps> = ({
               <div className="shm-row shm-row-static" data-testid="bring-back-target">
                 <div className="shm-row-main">
                   <div className="shm-row-title">
-                    {target.number ? `T${target.number} · ` : ''}
-                    {originTitle}
+                    {target.number ? (
+                      <>
+                        <TopicChip number={target.number} topicKey={target.key} />{' · '}
+                      </>
+                    ) : null}
+                    <TopicText text={originTitle} />
                   </div>
                   <div className="shm-row-sub" data-testid="bring-back-status">{originSub}</div>
                 </div>
@@ -640,11 +645,16 @@ export const DiscardBranchModal: React.FC<DiscardBranchModalProps> = ({
         >
           <div className="shm-body">
             <p className="shm-note">
-              舍弃后这条支线会归档收起、不再占侧栏列表，也不会污染 {originLabel}；如果正在执行会先自动停掉，后续仍可在搜索里查回。
+              舍弃后这条支线会归档收起、不再占侧栏列表，也不会污染{' '}
+              {target.number ? <TopicChip number={target.number} topicKey={target.key} /> : originLabel}
+              ；如果正在执行会先自动停掉，后续仍可在搜索里查回。
             </p>
             <div className="shm-field">
               <div className="shm-label">
-                <span>顺手记一句不采纳原因给 {originLabel} 参考（可选）</span>
+                <span>
+                  顺手记一句不采纳原因给{' '}
+                  {target.number ? <TopicChip number={target.number} topicKey={target.key} /> : originLabel} 参考（可选）
+                </span>
                 <span className="shm-note">{reasonChars} / {BRANCH_DISCARD_REASON_MAX}</span>
               </div>
               <textarea

@@ -9,6 +9,7 @@ import {
   addPayload, byWords, checkDraft, editPayload, edited, filterGroups, hitRanges, kindLabel, placeOptions, previewOptions,
   noticeAction, roomOf, roomPercent, roomWords, scopeOptions, sizeOf, sizeTitle, whenWords, type Notice, type ScopeFilter,
 } from './mainMemory';
+import { TopicText, isInteractiveClickTarget } from './TopicChip';
 import './mainmemory.css';
 
 /* 设置页「记忆」（v37）：用户的主记忆，全局和各工作区的原则、知识条目和待确认的候选。和飞书设置卡「记忆」改的是同一份
@@ -37,8 +38,8 @@ function useMemoryOp(): (payload: MemoryEditPayload) => Promise<OpResult> {
 const failWords = (r: OpResult): string =>
   r.phase === 'unsent' ? `没发出去：${r.message || '网络不通'}` : r.phase === 'timeout' ? 'Covey 还没回音，稍后刷新看看' : r.message || '没办成';
 
-/** 正文，搜索词标出来 */
-const Hit: React.FC<{ text: string; query: string }> = ({ text, query }) => {
+/** 纯文本片段标出搜索命中词 */
+const HitPlain: React.FC<{ text: string; query: string }> = ({ text, query }) => {
   const ranges: [number, number][] = hitRanges(text, query);
   if (!ranges.length) return <>{text}</>;
   const out: React.ReactNode[] = [];
@@ -51,6 +52,14 @@ const Hit: React.FC<{ text: string; query: string }> = ({ text, query }) => {
   out.push(text.slice(at));
   return <>{out}</>;
 };
+
+/** 正文，搜索词标出来并把 T 号转为话题链接 */
+const Hit: React.FC<{ text: string; query: string }> = ({ text, query }) => (
+  <TopicText
+    text={text}
+    renderPlain={(part: string, key: number) => <HitPlain key={key} text={part} query={query} />}
+  />
+);
 
 /** 自己长高的文本框（最高 320px，再长就滚） */
 const Grow = React.forwardRef<HTMLTextAreaElement, React.TextareaHTMLAttributes<HTMLTextAreaElement> & { value: string }>((props, outer) => {
@@ -245,7 +254,16 @@ const Row: React.FC<RowProps> = ({ e, data, query, editing, receipt, onEdit, onC
   }
   return (
     <li className={`mm2-row${e.carried ? '' : ' out'}${e.pinned ? ' pinned' : ''}`} data-key={e.key} data-testid="memory-row">
-      <div className="mm2-main" onDoubleClick={e.editable ? onEdit : undefined}>
+      <div
+        className="mm2-main"
+        onDoubleClick={
+          e.editable
+            ? (ev: React.MouseEvent<HTMLDivElement>) => {
+                if (!isInteractiveClickTarget(ev.target)) onEdit();
+              }
+            : undefined
+        }
+      >
         <div className="mm2-tags">
           {e.pinned ? <span className="mm2-tag pin"><Pin />常驻</span> : null}
           <span className={`mm2-tag ${e.kind}`}>{kindLabel(e, data.kinds)}</span>
@@ -256,7 +274,7 @@ const Row: React.FC<RowProps> = ({ e, data, query, editing, receipt, onEdit, onC
         {e.why ? <p className="mm2-why">原因：<Hit text={e.why} query={query} /></p> : null}
         <div className="mm2-meta">
           <span>{byWords(e.by)}</span>
-          {e.origin ? <span>{e.origin}</span> : null}
+          {e.origin ? <span><TopicText text={e.origin} /></span> : null}
           {e.at ? <span>{whenWords(e.at)}</span> : null}
           {e.edited ? <span>改过</span> : null}
           <span title={sizeTitle(e)}>{sizeOf(e)} 字</span>
@@ -372,12 +390,12 @@ const Candidates: React.FC<{ rows: MainMemoryCandidate[]; receipts: Record<strin
                 <span className="mm2-tag">{c.workspace ? `工作区 ${c.workspace}` : '全局'}</span>
                 {c.carried ? <span className="mm2-tag" title="还没确认，先作为“它总结的”带进下一轮">已在带上</span> : null}
               </div>
-              <p className="mm2-text">{c.text}</p>
+              <p className="mm2-text"><TopicText text={c.text} /></p>
               <div className="mm2-meta">
-                {c.from ? <span>{c.from}</span> : null}
+                {c.from ? <span><TopicText text={c.from} /></span> : null}
                 {c.at ? <span>{whenWords(c.at)}</span> : null}
               </div>
-              {c.error ? <p className="mm2-receipt failed"><X />{c.error}</p> : null}
+              {c.error ? <p className="mm2-receipt failed"><X /><TopicText text={c.error} /></p> : null}
               {r && r.phase !== 'sending' ? <p className={`mm2-receipt ${r.phase}`}>{r.phase === 'done' ? <Check /> : <X />}{r.message}</p> : null}
             </div>
             <div className="mm2-acts show">

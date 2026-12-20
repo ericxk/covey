@@ -11,6 +11,18 @@ import { hasRich, richBlocks, type RichBlock } from './richBlocks';
 import { prepareCjkMarkdown, stripSentinelFromMdast } from './markdownCjk';
 import { cleanNodeText, extractTurnContextFromElement, NoteExcerptCtx } from './noteExcerptCtx';
 import { decodeCoveyTopicHref } from './artifactModel';
+import { TopicChip } from './TopicChip';
+import {
+  COVEY_TOPIC_CODE_SCHEME,
+  COVEY_TOPIC_NUM_SCHEME,
+  COVEY_TOPIC_SCHEME,
+  HAS_TOPIC_NUM_RE,
+  TOPIC_NUM_RE,
+  decodeCoveyTopicNumHref,
+  isCoveyTopicScheme,
+  matchInlineCodeTopic,
+  parseTopicLabelNumber,
+} from './topicRef';
 
 interface MdNode {
   type: string;
@@ -18,15 +30,31 @@ interface MdNode {
   url?: string;
   children?: MdNode[];
 }
-const SKIP: readonly string[] = ['code', 'inlineCode', 'link', 'linkReference', 'definition', 'html'];
-const T_NUMBER = /\bT(\d{1,6})\b/gu;
-const SCHEME = 'covey-topic:';
+const SKIP: readonly string[] = ['code', 'link', 'linkReference', 'definition', 'html'];
 
-/** 把正文里的 T12 变成指向那个话题的链接（快照里查得到的才变；代码块不转） */
+/**
+ * 把正文和纯编号行内代码里的 T12 变成指向那个话题的链接（代码块、已有链接及带后缀的代码片段不误伤）：
+ * - 已命中本地编号索引的普通正文 T 号走 covey-topic:<key>；
+ * - 未命中近 30 天快照的更早 T 号走 covey-topic-num:<number>，由 TopicChip 渲染轻虚线可点芯片并按需解析跳转；
+ * - 行内代码仅在整段内容精确匹配纯 T 号（如 `T2594`）时转成 covey-topic-code:<number> 保留等宽代码浅底样式。
+ */
 function linkify(node: MdNode, byNumber: ReadonlyMap<number, string>): void {
   if (!node.children || SKIP.includes(node.type)) return;
   const out: MdNode[] = [];
   for (const child of node.children) {
+    if (child.type === 'inlineCode') {
+      const codeNum: number | null = matchInlineCodeTopic(child.value);
+      if (codeNum !== null) {
+        out.push({
+          type: 'link',
+          url: `${COVEY_TOPIC_CODE_SCHEME}${codeNum}`,
+          children: [{ type: 'text', value: `T${codeNum}` }],
+        });
+      } else {
+        out.push(child);
+      }
+      continue;
+    }
     if (child.type !== 'text' || !child.value) {
       linkify(child, byNumber);
       out.push(child);
@@ -34,11 +62,13 @@ function linkify(node: MdNode, byNumber: ReadonlyMap<number, string>): void {
     }
     const text: string = child.value;
     let last = 0;
-    for (const m of text.matchAll(T_NUMBER)) {
-      const key: string | undefined = byNumber.get(Number(m[1]));
-      if (!key || m.index === undefined) continue;
+    for (const m of text.matchAll(TOPIC_NUM_RE)) {
+      if (m.index === undefined) continue;
+      const num: number = Number(m[1]);
+      const key: string | undefined = byNumber.get(num);
+      const url: string = key ? `${COVEY_TOPIC_SCHEME}${encodeURIComponent(key)}` : `${COVEY_TOPIC_NUM_SCHEME}${num}`;
       if (m.index > last) out.push({ type: 'text', value: text.slice(last, m.index) });
-      out.push({ type: 'link', url: `${SCHEME}${encodeURIComponent(key)}`, children: [{ type: 'text', value: m[0] }] });
+      out.push({ type: 'link', url, children: [{ type: 'text', value: m[0] }] });
       last = m.index + m[0].length;
     }
     if (last === 0) out.push(child);
@@ -65,7 +95,7 @@ function softBreaks(node: MdNode): void {
   node.children = out;
 }
 
-const urlTransform = (url: string): string => (url.startsWith(SCHEME) ? url : defaultUrlTransform(url));
+const urlTransform = (url: string): string => (isCoveyTopicScheme(url) ? url : defaultUrlTransform(url));
 
 const EXCERPT_BLOCK_SELECTOR = '.mdans:not(.mdsaid) .prose p, .mdans:not(.mdsaid) .prose h1, .mdans:not(.mdsaid) .prose h2, .mdans:not(.mdsaid) .prose h3, .mdans:not(.mdsaid) .prose h4';
 const EXCERPT_EXCLUDE_SELECTOR = 'pre, table, .a-qa, [data-note-ui="1"]';
@@ -448,9 +478,25 @@ const COMPONENTS = {
   // 代码块：语言标签、复制、diff 按行着色、按需高亮
   pre: CodeBlock,
   a: ({ href, children }: { href?: string; children?: React.ReactNode }) => {
-    if (href?.startsWith(SCHEME)) {
+    if (href?.startsWith(COVEY_TOPIC_CODE_SCHEME)) {
+      const num: number | null = decodeCoveyTopicNumHref(href, COVEY_TOPIC_CODE_SCHEME);
+      if (num === null) return <span>{children}</span>;
+      return <TopicChip number={num} codeLike />;
+    }
+    if (href?.startsWith(COVEY_TOPIC_NUM_SCHEME)) {
+      const num: number | null = decodeCoveyTopicNumHref(href, COVEY_TOPIC_NUM_SCHEME);
+      if (num === null) return <span>{children}</span>;
+      return <TopicChip number={num} />;
+    }
+    if (href?.startsWith(COVEY_TOPIC_SCHEME)) {
       const key: string | null = decodeCoveyTopicHref(href);
       if (!key) return <span>{children}</span>;
+      const labelNum: number | null = typeof children === 'string'
+        ? parseTopicLabelNumber(children)
+        : Array.isArray(children) && children.length === 1 && typeof children[0] === 'string'
+          ? parseTopicLabelNumber(children[0])
+          : null;
+      if (labelNum !== null) return <TopicChip number={labelNum} topicKey={key} />;
       // 真实的路由地址：能新标签打开、能复制链接；普通点击由路由接管
       return <Link to={`/topics/${encodeURIComponent(key)}`}>{children}</Link>;
     }
@@ -576,7 +622,7 @@ function useThrottledStreamText(value: string, active: boolean, delayMs: number)
 }
 
 /** 正文里有没有像 T12 这样的编号（没有就和编号表无关：表换了也不用重画、缓存也不用分版本） */
-const HAS_T = /\bT\d{1,6}\b/u;
+const HAS_T = HAS_TOPIC_NUM_RE;
 
 /**
  * 渲染结果按正文缓存（T1081）：react-markdown 自己不缓存，以前同一段话每次重画（快照一变、回到大厅重新挂上）都要整段重新解析、
@@ -606,12 +652,13 @@ function renderText(
     const hit: Cached | undefined = cache.get(k);
     if (hit && hit.sig === sig) return hit.node;
   }
+  const allowTopicLinks: boolean = !disableTopicLinks && !inLink;
   const byNumber: ReadonlyMap<number, string> =
-    !disableTopicLinks && !inLink && idx ? idx.byNumber : new Map<number, string>();
+    allowTopicLinks && idx ? idx.byNumber : new Map<number, string>();
   const prepared = prepareCjkMarkdown(text);
   const plugin = () => (tree: MdNode) => {
     if (prepared.sentinel) stripSentinelFromMdast(tree, prepared.sentinel);
-    if (byNumber.size) linkify(tree, byNumber);
+    if (allowTopicLinks) linkify(tree, byNumber);
     if (said || breaks) softBreaks(tree);
   };
   const node: React.ReactNode = (

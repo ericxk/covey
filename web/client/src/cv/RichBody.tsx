@@ -10,6 +10,8 @@ import { matchTurnCanvas } from './canvasDoc';
 import { UiBlock } from './UiBlock';
 import type { UiSpec } from './uiSpec';
 import { HScroll } from './m/HScroll';
+import { TopicChip, TopicText } from './TopicChip';
+import { matchInlineCodeTopic } from './topicRef';
 
 /**
  * 富文本块的样子（covey docs/ui.md 富文本块，T943）。切块在 richBlocks.ts（和 Bridge 一样的规则），这里只画：
@@ -25,13 +27,22 @@ const TONE_ICONS: Record<Tone, React.FC<{ className?: string }>> = {
   caution: OctagonAlert,
 };
 
-/** 标题里的 Markdown 只认行内代码，粗体记号去掉（标题本来就加粗） */
+/** 标题里的 Markdown 认行内代码和独立 T 号，粗体记号去掉（标题本来就加粗） */
 const Inline: React.FC<{ text: string }> = ({ text }) => (
   <>
     {text
       .replace(/\*\*/gu, '')
       .split(/(`[^`]+`)/u)
-      .map((part: string, i: number) => (part.startsWith('`') && part.endsWith('`') && part.length > 2 ? <code key={i}>{part.slice(1, -1)}</code> : part))}
+      .map((part: string, i: number) => {
+        if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+          const inner: string = part.slice(1, -1);
+          const codeNum: number | null = matchInlineCodeTopic(inner);
+          return codeNum !== null
+            ? <TopicChip key={i} number={codeNum} codeLike />
+            : <code key={i}>{inner}</code>;
+        }
+        return <TopicText key={i} text={part} />;
+      })}
   </>
 );
 
@@ -88,9 +99,9 @@ export const RichBody: React.FC<{ blocks: RichBlock[]; render: (md: string) => R
             <dl key={i} className="mdm" data-n={items.length <= 4 ? items.length : items.length <= 6 ? 3 : 4} aria-label="指标">
               {items.map(([label, value, delta], k: number) => (
                 <div key={k} className="mdm-i">
-                  <dt>{label}</dt>
-                  <dd className="mdm-v">{value}</dd>
-                  {delta ? <dd className="mdm-d">{delta}</dd> : null}
+                  <dt><TopicText text={label} /></dt>
+                  <dd className="mdm-v"><TopicText text={value} /></dd>
+                  {delta ? <dd className="mdm-d"><TopicText text={delta} /></dd> : null}
                 </div>
               ))}
             </dl>

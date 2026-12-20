@@ -9,6 +9,7 @@ import { RETRY_MS, createImagePool, gotOf, notLoaded, retryAfterMs, type Got, ty
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 import { singleSentImageSpec, stripSentImageLine, ULTRA_WIDE_IMAGE_RATIO } from './recallState';
 import { extractTurnContextFromElement, NoteExcerptCtx } from './noteExcerptCtx';
+import { TopicText } from './TopicChip';
 import './lightbox.css';
 
 /** 一轮带的图片（Covey 数据约定 v19）：用户发的图（sent）、任务用 show_images 推给用户的图（shown）。
@@ -334,7 +335,7 @@ export const ShownImages: React.FC<{ images: TurnImage[] }> = ({ images }) => {
         {images.map((img: TurnImage, i: number) => (
           <figure key={`${img.id}-${i}`} className="tis-fig">
             <Tile img={img} cls="fig" style={figSize(img)} onOpen={() => setAt(i)} />
-            {img.note ? <figcaption>{img.note}</figcaption> : null}
+            {img.note ? <figcaption><TopicText text={img.note} /></figcaption> : null}
           </figure>
         ))}
       </div>
@@ -360,11 +361,11 @@ export const FigureImages: React.FC<{ caption: string; states: readonly [string,
   const at: number = Math.min(chosen, Math.max(0, shown.length - 1)); // 快照里少了几档时不越界
   const img: DrawnImage | undefined = shown[at];
   const [got, again, onBroken] = useImage(img?.id, 'full', near && !!img);
-  if (!img) return <p className="mdf-cap">{caption}</p>;
+  if (!img) return <p className="mdf-cap"><TopicText text={caption} /></p>;
   return (
     <figure ref={figRef} className="mdf mdf-legacy" data-testid="legacy-figure">
       <div className="mdf-legacy-hd">
-        <figcaption className="mdf-legacy-cap" title={caption}>{caption}</figcaption>
+        <figcaption className="mdf-legacy-cap" title={caption}><TopicText text={caption} /></figcaption>
         {excerptCtx ? (
           <button
             type="button"
@@ -518,7 +519,9 @@ export const Lightbox: React.FC<{
         >
       <div className="lbx-top" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
         <span className="lbx-n" data-testid="lbx-counter">{n > 1 ? `${safeAt + 1} / ${n}` : ''}</span>
-        <span className="lbx-note">{img.note || (img.w && img.h ? `${img.w} × ${img.h}` : '')}</span>
+        <span className="lbx-note">
+          {img.note ? <TopicText text={img.note} /> : (img.w && img.h ? `${img.w} × ${img.h}` : '')}
+        </span>
         {hasBlob ? (
           <a className="lbx-btn" href={blobUrl} target="_blank" rel="noreferrer" title="新标签页打开" aria-label="新标签页打开">
             <ExternalLink />

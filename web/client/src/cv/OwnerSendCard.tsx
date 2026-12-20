@@ -22,6 +22,7 @@ import { newOpId, useSettings, useWebOps } from '@client/src/hooks/use-workbench
 import { shortWhen } from './format';
 import { opWords } from './opWords';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
+import { TopicText, isInteractiveClickTarget } from './TopicChip';
 import { useOutboxOp, type OpResult, type OutboxOp } from './sendOp';
 import { topicPath } from './topicsList';
 import { useTick } from './ui';
@@ -179,12 +180,12 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
       data-draft-state={effectiveState}
     >
       <div className="os-summary">
-        <button
-          type="button"
+        <div
           className="os-summary-btn"
-          aria-expanded={ui.expanded}
           data-testid="owner-send-summary-toggle"
-          onClick={() => dispatch({ type: 'toggle_expand' })}
+          onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+            if (!isInteractiveClickTarget(e.target)) dispatch({ type: 'toggle_expand' });
+          }}
         >
           <span className="os-summary-top">
             <span className={`os-state tone-${meta.tone} short`} data-testid="owner-send-state-badge">
@@ -201,10 +202,10 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
           </span>
           {!ui.expanded ? (
             <p className={`os-preview${effectiveState === 'unsent' || effectiveState === 'uncertain' ? ' is-alert' : ''}`}>
-              {previewLine}
+              <TopicText text={previewLine} />
             </p>
           ) : null}
-        </button>
+        </div>
 
         <div className="os-summary-side">
           {variant === 'board' ? (
@@ -249,7 +250,7 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
             {draft.why ? (
               <div className="os-meta-row" data-testid="owner-send-why">
                 <span className="os-meta-k short">原因</span>
-                <span className="os-meta-v">{draft.why}</span>
+                <span className="os-meta-v"><TopicText text={draft.why} /></span>
               </div>
             ) : null}
           </div>
@@ -258,7 +259,7 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
             <div className="os-alert is-danger" role="alert" data-testid="owner-send-unsent-reason">
               <AlertTriangle aria-hidden="true" />
               <div className="os-alert-body">
-                <span>上次没发出：{draft.reason || '发送受阻，核对后可重新发送'}</span>
+                <span>上次没发出：<TopicText text={draft.reason || '发送受阻，核对后可重新发送'} /></span>
                 {draft.reason && draft.reason.includes('登录') ? (
                   <span>若网页登录已过期，可在飞书机器人菜单「代答」里重新扫码登录。</span>
                 ) : null}
@@ -271,7 +272,7 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
               <AlertTriangle aria-hidden="true" />
               <div className="os-alert-body">
                 <span>
-                  发送结果待核对：{draft.reason || '发送工具没有返回明确结果'}。消息可能已发出，不会自动重发，请到飞书会话核对。
+                  发送结果待核对：<TopicText text={draft.reason || '发送工具没有返回明确结果'} />。消息可能已发出，不会自动重发，请到飞书会话核对。
                 </span>
               </div>
             </div>
@@ -325,7 +326,7 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
                   <p className="os-ro-note">候选列表为空，请刷新或去飞书原卡查看。</p>
                 )}
               </div>
-              {serverText ? <pre className="os-readonly-body">{serverText}</pre> : null}
+              {serverText ? <pre className="os-readonly-body"><TopicText text={serverText} /></pre> : null}
             </>
           ) : effectiveState === 'drafted' || effectiveState === 'unsent' ? (
             <>
@@ -387,7 +388,7 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
                 </div>
               ) : (
                 <pre className="os-readonly-body" data-testid="owner-send-readonly-body">
-                  {serverText || '（正文为空）'}
+                  {serverText ? <TopicText text={serverText} /> : '（正文为空）'}
                 </pre>
               )}
 
@@ -416,7 +417,7 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
             </>
           ) : (
             <pre className="os-readonly-body" data-testid="owner-send-readonly-body">
-              {serverText || '（正文为空）'}
+              {serverText ? <TopicText text={serverText} /> : '（正文为空）'}
             </pre>
           )}
 

@@ -254,6 +254,25 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertIn("out.panel_origin = panelOrigin", extras.group(0))  # The owner's turn says which panel its words came from.
         self.assertIn("t.data->'panel_refs' as panel_refs", SNAPSHOT_TS.read_text(encoding="utf-8"))
 
+    def test_question_provenance_and_by_number_contract_reach_both_servers(self):
+        # v115: Bridge's web_pairing.question writes summary, source_topics (up to MAX_SOURCE_TOPICS) and source_topics_omitted
+        # into questions.data; web/server must forward them via questionView and expose GET /api/topics/by-number/:number.
+        from covey.app.web import web_pairing
+
+        api = API.read_text(encoding="utf-8")
+        snap = SNAPSHOT_TS.read_text(encoding="utf-8")
+        ctrl = (REPO / "web/server/modules/workbench/workbench.controller.ts").read_text(encoding="utf-8")
+        self.assertEqual(ts_number("QUESTION_SOURCE_TOPICS_MAX"), web_pairing.MAX_SOURCE_TOPICS)
+        self.assertRegex(api, r"(?m)^  summary\?: string;$")
+        self.assertRegex(api, r"(?m)^  source_topics\?: QuestionSourceRef\[\];$")
+        self.assertRegex(api, r"(?m)^  source_topics_omitted\?: number;$")
+        self.assertIn("export type TopicByNumberResponse =", api)
+        qview = re.search(r"^export function questionView\(.*?^}", snap, re.M | re.S)
+        self.assertIsNotNone(qview, "workbench.snapshot.ts has no questionView")
+        for needle in ("questionSummaryOf(d.summary)", "questionSourcesOf(d.source_topics)", "source_topics_omitted"):
+            self.assertIn(needle, qview.group(0))
+        self.assertIn("@Get('topics/by-number/:number')", ctrl)
+
     def test_the_groups_and_the_sidebar_are_the_same_on_both_sides(self):
         # v112 分组和侧栏偏好: Covey checks a group_create, a group_upgrade and a sidebar_prefs (app/web/web_group_ops.py,
         # core/sidebar_store.py); the page's server lets through only what its own copies of these say (workbench.outbox-check.ts).

@@ -8,7 +8,7 @@ export const isTopicPath = (pathname: string): boolean => /^\/topics\/[^/]+$/u.t
 /** 话题 key 从路径里取（不用 useParams）：话题页在保活池里，藏着时路由已经换到别处，useParams 会跟着变成空；
  *  保活池给它的位置是它离开时的那一个（冻住），按位置取才稳 */
 export function topicKeyOf(pathname: string): string {
-  const m: RegExpExecArray | null = /^\/topics\/([^/]+)/u.exec(pathname);
+  const m: RegExpExecArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
   if (!m) return '';
   try {
     return decodeURIComponent(m[1]);

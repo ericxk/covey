@@ -32,6 +32,7 @@ import { isStoppedTemplateTurn } from './recallState';
 import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
 import { TurnAutoWakeRow } from './TopicAutoWakeBar';
 import { resolveTurnAutoWake } from './autoWake';
+import { TopicText } from './TopicChip';
 import './autonomy.css';
 import './panel.css';
 
@@ -52,9 +53,9 @@ export const AnswerTable: React.FC<{ answers: TurnAnswer[]; label?: string; bare
       <tbody>
         {answers.map((a: TurnAnswer, i: number) => (
           <tr key={i}>
-            <td className="q"><span className="a-qq" title={a.question}>{a.question}</span></td>
+            <td className="q"><span className="a-qq" title={a.question}><TopicText text={a.question} /></span></td>
             <td className="ar" aria-hidden="true">→</td>
-            <td className={`a${a.choice === '没答' || a.choice === '跳过' ? ' skip' : ''}`}>{a.choice}</td>
+            <td className={`a${a.choice === '没答' || a.choice === '跳过' ? ' skip' : ''}`}><TopicText text={a.choice} /></td>
           </tr>
         ))}
       </tbody>
@@ -103,7 +104,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
         {o.panel_origin ? (
           <div className="um-panel-origin" data-testid="turn-panel-origin">
             <Shield aria-hidden="true" />
-            <span>来自面板「{o.panel_origin.panel_title || o.panel_origin.panel_id}」</span>
+            <span>来自面板「<TopicText text={o.panel_origin.panel_title || o.panel_origin.panel_id} />」</span>
           </div>
         ) : null}
         {label ? (
@@ -116,7 +117,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
           </span>
         ) : null}
         {raw ? (
-          <div className="a-saytx">{o.body}</div>
+          <div className="a-saytx"><TopicText text={o.body} /></div>
         ) : qa ? (
           <>
             <AnswerTable answers={qa} label={saidLabel(o, true)} bare />
@@ -136,7 +137,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
         ) : null}
         {!raw && o.quote?.text && quote ? (
           <div className="um-quote" data-testid="owner-quote">
-            <div className="um-quote-head">{o.quote.label || '引用内容'}</div>
+            <div className="um-quote-head"><TopicText text={o.quote.label || '引用内容'} /></div>
             <div className="um-quote-body">
               <Md body={quoteOpen || !quote.truncated ? o.quote.text : quote.collapsed} said />
             </div>
@@ -169,7 +170,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
         <div className="um-ops" data-testid="owner-op-notes">
           {opNotes.map((op: OutboxView) => (
             <span key={op.op_id} className={`um-op${isOutboxFailed(op) ? ' bad' : ''}`} role={isOutboxFailed(op) ? 'alert' : undefined}>
-              {opLine(op)}
+              <TopicText text={opLine(op)} />
             </span>
           ))}
         </div>
@@ -495,7 +496,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         <div className="msg-ref" data-testid="reply-ref">
           <CornerUpLeft aria-hidden="true" />
           <span>
-            {`回你${replyRef.at ? ` ${shortWhen(replyRef.at)}` : ''}${replyRef.text ? `「${replyRef.text}」` : ''}`}
+            <TopicText text={`回你${replyRef.at ? ` ${shortWhen(replyRef.at)}` : ''}${replyRef.text ? `「${replyRef.text}」` : ''}`} />
           </span>
         </div>
       ) : resolveTurnAutoWake(turn, wakeTrigger) ? (

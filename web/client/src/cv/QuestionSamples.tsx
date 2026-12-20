@@ -4,6 +4,7 @@ import type { QuestionItem, QuestionOption } from '@shared/api.interface';
 import { notLoaded, type Got } from './imageGot';
 import { Lightbox, useImage, useNear } from './TurnImages';
 import { collectSampleGallery, type QuestionSampleEntry } from './questionDecision';
+import { TopicText } from './TopicChip';
 
 const TEXT_ONLY_PREF_KEY = 'covey.qSamplesTextOnly';
 const TEXT_ONLY_EVENT = 'covey:qSamplesTextOnly';
@@ -166,9 +167,9 @@ export const QuestionSamples: React.FC<{
               <li key={entry.option.label} className="q-smp-fb-row" data-selected={selected ? '1' : undefined}>
                 <span className="q-smp-num">{entry.optionIndex + 1}</span>
                 <span className="q-smp-fb-tx">
-                  <span className="q-smp-fb-title" title={entry.cleanLabel}>{entry.cleanLabel}</span>
+                  <span className="q-smp-fb-title" title={entry.cleanLabel}><TopicText text={entry.cleanLabel} /></span>
                   {subText ? (
-                    <span className="q-smp-fb-sub" title={subText}>{subText}</span>
+                    <span className="q-smp-fb-sub" title={subText}><TopicText text={subText} /></span>
                   ) : null}
                 </span>
                 {entry.galleryIndex >= 0 ? (
@@ -182,7 +183,7 @@ export const QuestionSamples: React.FC<{
                     <span>查看原图</span>
                   </button>
                 ) : (
-                  <span className="q-smp-fb-note">{fallbackNote}</span>
+                  <span className="q-smp-fb-note"><TopicText text={fallbackNote} /></span>
                 )}
               </li>
             );
@@ -209,11 +210,11 @@ export const QuestionSamples: React.FC<{
                   />
                 ) : sample.kind === 'card' ? (
                   <div className="q-smp-card-preview">
-                    {sample.title ? <div className="q-smp-cp-title">{sample.title}</div> : null}
+                    {sample.title ? <div className="q-smp-cp-title"><TopicText text={sample.title} /></div> : null}
                     {sample.lines?.length ? (
                       <ul className="q-smp-cp-lines">
                         {sample.lines.map((line: string, idx: number) => (
-                          <li key={idx}>{line}</li>
+                          <li key={idx}><TopicText text={line} /></li>
                         ))}
                       </ul>
                     ) : null}
@@ -221,17 +222,17 @@ export const QuestionSamples: React.FC<{
                 ) : (
                   <div className="q-smp-stage is-empty">
                     <ImageOff aria-hidden="true" />
-                    <span>{sample.note || '当前样张暂不支持在网页预览'}</span>
+                    <span><TopicText text={sample.note || '当前样张暂不支持在网页预览'} /></span>
                   </div>
                 )}
                 <div className="q-smp-foot">
                   <div className="q-smp-meta">
                     <span className="q-smp-num">{entry.optionIndex + 1}</span>
-                    <span className="q-smp-title" title={entry.cleanLabel}>{entry.cleanLabel}</span>
+                    <span className="q-smp-title" title={entry.cleanLabel}><TopicText text={entry.cleanLabel} /></span>
                     {entry.recommended ? <span className="tag rec">推荐</span> : null}
                   </div>
                   {sample.caption ? (
-                    <p className="q-smp-cap" title={sample.caption}>{sample.caption}</p>
+                    <p className="q-smp-cap" title={sample.caption}><TopicText text={sample.caption} /></p>
                   ) : null}
                   <div className="q-smp-foot-act">
                     {sample.kind === 'image' && sample.source === 'device' ? (

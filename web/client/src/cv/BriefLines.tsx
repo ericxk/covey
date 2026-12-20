@@ -25,6 +25,7 @@ import { liveProgressNote } from './topicText';
 import { ownerQuote } from './progressData';
 import { waited } from './briefOne';
 import { TONE_CLS, ITEM_WORD, itemKind, itemName } from './briefData';
+import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
 import {
   DONE_PREVIEW_LIMIT,
   DONE_WINDOWS,
@@ -116,8 +117,8 @@ export const WaitingSection: React.FC<{
                 <div className="bl-whead">
                   <i className="bl-dot tone-waiting" aria-hidden="true" />
                   <div className="bl-wtx">
-                    <b className="bl-wtitle">{g.title}</b>
-                    {g.sub ? <span className="bl-wsub">{g.sub}</span> : null}
+                    <b className="bl-wtitle"><TopicText text={g.title} /></b>
+                    {g.sub ? <span className="bl-wsub"><TopicText text={g.sub} /></span> : null}
                   </div>
                 </div>
                 {live && g.since ? (
@@ -155,11 +156,11 @@ export const WaitingSection: React.FC<{
                     <div key={sub.key} className="bl-wchild">
                       <div className="bl-wtx">
                         <span className="bl-wchild-title">
-                          {sub.actionTitle ? `${sub.where} · ` : ''}
-                          {sub.item ? itemName(sub.item) : sub.what}
+                          {sub.actionTitle ? <><TopicText text={sub.where} /> · </> : null}
+                          <TopicText text={sub.item ? itemName(sub.item) : sub.what} />
                         </span>
                         {sub.item && sub.what && sub.what !== itemName(sub.item) ? (
-                          <span className="bl-wsub">{sub.what}</span>
+                          <span className="bl-wsub"><TopicText text={sub.what} /></span>
                         ) : null}
                       </div>
                       {live && sub.since ? (
@@ -507,12 +508,16 @@ const DetailBranchMiniRail: React.FC<{
                 <div className={`bl-mnode${n.itemKind === 'done' ? '' : ' is-milestone'}`}>
                   <span className="bl-mnode-top">
                     {prevMulti ? <span className="bl-merge-lbl short">汇流</span> : null}
-                    <span className="bl-mnode-title">{n.name}</span>
+                    <span className="bl-mnode-title"><TopicText text={n.name} /></span>
                     <span className="bl-mnode-st short">{ITEM_WORD[n.itemKind]}</span>
                   </span>
                   {n.topic ? (
                     <span className="bl-mnode-sub">
-                      {n.topic.number ? `T${n.topic.number} ` : ''}{n.topic.title}
+                      {n.topic.number ? (
+                        <TopicChip number={n.topic.number} topicKey={n.topic.key} title={n.topic.title || undefined} />
+                      ) : (
+                        <Link to={topicUrl(n.topic)}>{n.topic.title || '查看话题'}</Link>
+                      )}
                       {n.extraTopics > 0 ? ` · +${n.extraTopics}` : ''}
                     </span>
                   ) : null}
@@ -567,12 +572,16 @@ const DetailBranchMiniRail: React.FC<{
                     </svg>
                     <div className={`bl-mnode${n.itemKind === 'done' ? '' : ' is-milestone'}`}>
                       <span className="bl-mnode-top">
-                        <span className="bl-mnode-title">{n.name}</span>
+                        <span className="bl-mnode-title"><TopicText text={n.name} /></span>
                         <span className="bl-mnode-st short">{ITEM_WORD[n.itemKind]}</span>
                       </span>
                       {n.topic ? (
                         <span className="bl-mnode-sub">
-                          {n.topic.number ? `T${n.topic.number} ` : ''}{n.topic.title}
+                          {n.topic.number ? (
+                            <TopicChip number={n.topic.number} topicKey={n.topic.key} title={n.topic.title || undefined} />
+                          ) : (
+                            <Link to={topicUrl(n.topic)}>{n.topic.title || '查看话题'}</Link>
+                          )}
                           {n.extraTopics > 0 ? ` · +${n.extraTopics}` : ''}
                         </span>
                       ) : null}
@@ -606,7 +615,7 @@ const LineDetailContent: React.FC<{
     {note ? (
       <p className="bl-det-note">
         <span className="bl-det-lbl">负责人现状</span>
-        <span>{note}</span>
+        <span><TopicText text={note} /></span>
       </p>
     ) : null}
 
@@ -674,13 +683,13 @@ const LineDetailContent: React.FC<{
               <div key={it.id} className={`bl-det-item pb-k-${k}`}>
                 <div className="bl-det-itop">
                   <span className="bl-det-ist short">{ITEM_WORD[k]}</span>
-                  <b>{itemName(it)}</b>
+                  <b><TopicText text={itemName(it)} /></b>
                 </div>
                 {it.criterion && it.criterion !== itemName(it) ? (
-                  <p className="bl-det-icrit">{it.criterion}</p>
+                  <p className="bl-det-icrit"><TopicText text={it.criterion} /></p>
                 ) : null}
-                {it.evidence ? <p className="bl-det-iev">依据：{it.evidence}</p> : null}
-                {it.gap ? <p className="bl-det-igap">缺口：{it.gap}</p> : null}
+                {it.evidence ? <p className="bl-det-iev">依据：<TopicText text={it.evidence} /></p> : null}
+                {it.gap ? <p className="bl-det-igap">缺口：<TopicText text={it.gap} /></p> : null}
               </div>
             );
           })}
@@ -706,7 +715,7 @@ const LineDetailContent: React.FC<{
               </a>
             ) : (
               <span key={`${idx}:${f.name}`} className="bl-deliv-link is-plain">
-                {deliverableDisplayName(f)}
+                <TopicText text={deliverableDisplayName(f)} />
               </span>
             )
           ))}
@@ -773,16 +782,9 @@ export const DoingSection: React.FC<{
         data-line-id={line.id}
       >
         <div
-          role="button"
-          tabIndex={0}
-          aria-expanded={desktop ? expanded : sheetLine?.id === line.id}
           className="bl-line-hit"
-          onClick={() => onRowClick(line)}
-          onKeyDown={(e: React.KeyboardEvent) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              onRowClick(line);
-            }
+          onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+            if (!isInteractiveClickTarget(e.target)) onRowClick(line);
           }}
         >
           <div className="bl-line-head">
@@ -790,17 +792,26 @@ export const DoingSection: React.FC<{
               <i className="bl-dot" aria-hidden="true" />
               <span>{line.statusWord}</span>
             </span>
-            <b className="bl-line-title">{line.title}</b>
+            <b className="bl-line-title"><TopicText text={line.title} /></b>
             {line.lastAt ? (
               <span className="bl-line-time short">{shortWhen(line.lastAt, now)}</span>
             ) : null}
-            <span className="bl-line-chev" aria-hidden="true">
+            <button
+              type="button"
+              className="bl-line-chev cv-fold-btn"
+              aria-expanded={desktop ? expanded : sheetLine?.id === line.id}
+              aria-label={desktop ? (expanded ? '收起详情' : '展开详情') : '查看详情'}
+              onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                e.stopPropagation();
+                onRowClick(line);
+              }}
+            >
               {desktop ? (
-                expanded ? <ChevronUp /> : <ChevronDown />
+                expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />
               ) : (
-                <ChevronRight />
+                <ChevronRight aria-hidden="true" />
               )}
-            </span>
+            </button>
           </div>
 
           {desktop ? (
@@ -825,7 +836,7 @@ export const DoingSection: React.FC<{
           {line.note ? (
             <p className="bl-note">
               <span className="bl-note-who">负责人：</span>
-              {line.note}
+              <TopicText text={line.note} />
             </p>
           ) : null}
         </div>
@@ -1107,24 +1118,33 @@ export const DoneSection: React.FC<{
                 data-testid="brief-done-row"
               >
                 <div
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={desktop ? expanded : sheetLine?.id === line.id}
                   className="bl-drow-hit"
-                  onClick={() => onRowClick(line)}
-                  onKeyDown={(e: React.KeyboardEvent) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      onRowClick(line);
-                    }
+                  onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+                    if (!isInteractiveClickTarget(e.target)) onRowClick(line);
                   }}
                 >
                   <div className="bl-dtop">
                     <Check className="bl-dok" aria-hidden="true" />
-                    <b className="bl-dtitle">{line.title}</b>
+                    <b className="bl-dtitle"><TopicText text={line.title} /></b>
                     {line.doneAt ? (
                       <span className="bl-line-time short">{shortWhen(line.doneAt, now)}</span>
                     ) : null}
+                    <button
+                      type="button"
+                      className="bl-line-chev cv-fold-btn"
+                      aria-expanded={desktop ? expanded : sheetLine?.id === line.id}
+                      aria-label={desktop ? (expanded ? '收起交付详情' : '展开交付详情') : '查看交付详情'}
+                      onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                        e.stopPropagation();
+                        onRowClick(line);
+                      }}
+                    >
+                      {desktop ? (
+                        expanded ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />
+                      ) : (
+                        <ChevronRight aria-hidden="true" />
+                      )}
+                    </button>
                   </div>
                   <div className="bl-dmid">
                     <DoneCompactChain line={line} desktop={desktop} />
@@ -1150,14 +1170,14 @@ export const DoneSection: React.FC<{
                               className="bl-deliv-chip is-plain short"
                               title={f.name}
                             >
-                              <span>{deliverableDisplayName(f)}</span>
+                              <span><TopicText text={deliverableDisplayName(f)} /></span>
                             </span>
                           )
                         ))}
                       </span>
                     ) : null}
                   </div>
-                  {line.note ? <p className="bl-dnote">{line.note}</p> : null}
+                  {line.note ? <p className="bl-dnote"><TopicText text={line.note} /></p> : null}
                 </div>
 
                 {expanded ? (

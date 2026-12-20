@@ -34,7 +34,7 @@
     .ur-story-tag, .ur-story-chip, .mc-arc-badge,
     .mq-stag, .mq-mode-badge, .mq-pool-tag, .mq-meta-topics, .mq-single-guide-btn,
     .mq-receipt-undo, .mq-menu-hint, .sw-rec-pill, .sw-gopt-name, .sw-tier-name,
-    .pa-live-pill
+    .pa-live-pill, .t-chip-tag
   ) {
     white-space: nowrap;
     flex-shrink: 0;

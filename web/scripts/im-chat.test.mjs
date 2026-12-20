@@ -3848,6 +3848,7 @@ test('机器人卡片四处视觉残留回归：实心徽章免转链与零嵌�
   const stubMdTable = new URL('./__stub-md-table.mjs', import.meta.url).href;
   const stubRichBody = new URL('./__stub-rich-body.mjs', import.meta.url).href;
   const stubTopicIndex = new URL('./__stub-topic-index.mjs', import.meta.url).href;
+  const stubWorkbenchApi = new URL('./__stub-workbench-api.mjs', import.meta.url).href;
 
   globalThis.__testTopicIdx = {
     sig: '101:topic-101,202:topic-202,303:topic-303',
@@ -3875,8 +3876,11 @@ test('机器人卡片四处视觉残留回归：实心徽章免转链与零嵌�
       if (specifier === './RichBody' && context.parentURL?.includes('Md.tsx')) {
         return { url: stubRichBody, shortCircuit: true };
       }
-      if (specifier === '@client/src/lib/topicIndex' && context.parentURL?.includes('Md.tsx')) {
+      if (specifier === '@client/src/lib/topicIndex' && (context.parentURL?.includes('Md.tsx') || context.parentURL?.includes('TopicChip.tsx'))) {
         return { url: stubTopicIndex, shortCircuit: true };
+      }
+      if (specifier === '@client/src/api/workbench' && context.parentURL?.includes('TopicChip.tsx')) {
+        return { url: stubWorkbenchApi, shortCircuit: true };
       }
       if (specifier.startsWith('@/')) {
         const hit = findTsFile(new URL(`client/src/${specifier.slice(2)}`, webRoot).href);
@@ -3930,7 +3934,14 @@ test('机器人卡片四处视觉残留回归：实心徽章免转链与零嵌�
         return {
           format: 'module',
           shortCircuit: true,
-          source: 'export const useTopicIndexStore = (sel) => sel(globalThis.__testTopicIdx);',
+          source: 'export const useTopicIndexStore = (sel) => sel(globalThis.__testTopicIdx); export const mergeCatalogTopicIndex = () => {};',
+        };
+      }
+      if (url === stubWorkbenchApi) {
+        return {
+          format: 'module',
+          shortCircuit: true,
+          source: 'export const fetchTopicByNumber = async (n) => ({ found: false, number: n });',
         };
       }
       if (url.endsWith('.tsx')) {

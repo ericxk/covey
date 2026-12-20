@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import type { QuestionDecisionPack as DecisionPackData } from '@shared/api.interface';
+import { TopicText } from './TopicChip';
 
 /** 仅在高价值决策卡（decision / owner_asked）选项上方展示的紧凑决策包摘要：
  *  按「背景 / 实测依据 / 不选代价 / 方案文档」展示已有字段，保留多行背景换行；
@@ -51,19 +52,19 @@ export const QuestionDecisionPack: React.FC<{
           {pack.background ? (
             <div className="q-dpack-row">
               <dt className="q-dpack-k">背景</dt>
-              <dd className="q-dpack-v">{backgroundText}</dd>
+              <dd className="q-dpack-v"><TopicText text={backgroundText} /></dd>
             </div>
           ) : null}
           {pack.evidence ? (
             <div className="q-dpack-row">
               <dt className="q-dpack-k">实测依据</dt>
-              <dd className="q-dpack-v">{pack.evidence}</dd>
+              <dd className="q-dpack-v"><TopicText text={pack.evidence} /></dd>
             </div>
           ) : null}
           {pack.cost ? (
             <div className="q-dpack-row is-cost">
               <dt className="q-dpack-k">不选代价</dt>
-              <dd className="q-dpack-v">{pack.cost}</dd>
+              <dd className="q-dpack-v"><TopicText text={pack.cost} /></dd>
             </div>
           ) : null}
         </dl>

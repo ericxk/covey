@@ -30,6 +30,7 @@ import type {
   StatsResponse,
   StepsFetchResult,
   TidyResponse,
+  TopicByNumberResponse,
   TopicCatalogPage,
   TopicLedgerResponse,
   UsageDetailResponse,
@@ -489,6 +490,60 @@ export async function fetchCatalog(o: FetchCatalogOpts = {}): Promise<TopicCatal
   } catch (err: unknown) {
     const status: number | undefined = (err as { response?: { status?: number } } | null)?.response?.status;
     if (status === 404 || status === 501) return EMPTY_CATALOG;
+    throw err;
+  }
+}
+
+/** v115：按 T 号反查真实话题（GET /api/topics/by-number/:number）；旧服务端 404/501 时自动回退查 /api/catalog?number=N */
+export async function fetchTopicByNumber(
+  number: number,
+  o: { signal?: AbortSignal; intent?: Intent } = {},
+): Promise<TopicByNumberResponse> {
+  const clean: number = Math.trunc(number);
+  if (!Number.isInteger(clean) || clean < 1 || clean > 999_999) {
+    return { found: false, number: clean };
+  }
+  const fallbackCatalog = async (): Promise<TopicByNumberResponse> => {
+    const page: TopicCatalogPage = await fetchCatalog({ number: clean, limit: 1, signal: o.signal, intent: o.intent ?? 'user' });
+    const hit = page.rows.find((r) => r.number === clean && r.key);
+    if (!hit) return { found: false, number: clean };
+    return {
+      found: true,
+      key: hit.key,
+      number: clean,
+      title: hit.title,
+      project_key: hit.project_key,
+      kind: 'topic',
+      in_board: false,
+      source: 'catalog',
+    };
+  };
+  try {
+    const res = await axiosForBackend({
+      url: `/api/topics/by-number/${clean}`,
+      method: 'GET',
+      ...extra({ intent: o.intent ?? 'user', signal: o.signal }),
+    });
+    noteDegraded(res.headers);
+    if (res.status === 404 || res.status === 501) return fallbackCatalog();
+    throwIfHttpError(res);
+    const d = res.data as Partial<TopicByNumberResponse> | null | undefined;
+    if (d && d.found === true && typeof d.key === 'string' && d.key) {
+      return {
+        found: true,
+        key: d.key,
+        number: typeof d.number === 'number' && Number.isFinite(d.number) ? d.number : clean,
+        title: typeof d.title === 'string' ? d.title : '',
+        project_key: typeof d.project_key === 'string' && d.project_key ? d.project_key : null,
+        kind: d.kind === 'butler' ? 'butler' : d.kind === 'lead' ? 'lead' : 'topic',
+        in_board: d.in_board === true,
+        source: d.source === 'topics' || d.source === 'archive' ? d.source : 'catalog',
+      };
+    }
+    return { found: false, number: clean };
+  } catch (err: unknown) {
+    const status: number | undefined = (err as { response?: { status?: number } } | null)?.response?.status;
+    if (status === 404 || status === 501) return fallbackCatalog();
     throw err;
   }
 }

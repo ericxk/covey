@@ -277,3 +277,30 @@ test('1 万个话题：第一页、翻到深处和搜索的耗时（打印出来
     await pg.close();
   }
 });
+
+test('按号单条直查（findByNumber，v115）：命中返回完整目录行，缺失返回 null，表未建时安全降级返回 null', async () => {
+  const { pg, ex } = await db();
+  try {
+    await row(pg, 'cat1402', 1402, '历史迁移排查', NOW - 45 * DAY, { project: 'p1', essence: '查清原因', chat: '' });
+    const reads = new CatalogReads(ex);
+    assert.deepEqual(await reads.findByNumber(1402), {
+      key: 'cat1402',
+      number: 1402,
+      title: '历史迁移排查',
+      project_key: 'p1',
+      essence: '查清原因',
+      at: NOW - 45 * DAY,
+      chat: '',
+    });
+    assert.equal(await reads.findByNumber(9999), null);
+  } finally {
+    await pg.close();
+  }
+
+  const missing = await db({ withCatalog: false });
+  try {
+    assert.equal(await new CatalogReads(missing.ex).findByNumber(1402), null, 'topic_catalog 尚未建表时不得抛错');
+  } finally {
+    await missing.pg.close();
+  }
+});

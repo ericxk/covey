@@ -21,6 +21,7 @@ import {
   type BranchSourceHint,
 } from './branchContext';
 import { repoLabel } from './launchRepos';
+import { TopicText } from './TopicChip';
 import './launch.css';
 
 /** 新话题草稿页：从侧栏 + 或任意话题「带上下文另开话题 / 另开话题聊」进入，支持继承原话题分组或专项归属（不叫醒负责人）与换模型。 */
@@ -258,7 +259,7 @@ const NewTopicPage: React.FC = () => {
                         </button>
                       ) : null}
                     </div>
-                    <div className={`lx-from-excerpt-tx${excerptExpanded ? ' is-expanded' : ''}`}>{rawExcerpt}</div>
+                    <div className={`lx-from-excerpt-tx${excerptExpanded ? ' is-expanded' : ''}`}><TopicText text={rawExcerpt} /></div>
                   </div>
                   <button
                     type="button"

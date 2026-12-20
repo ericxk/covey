@@ -34,8 +34,8 @@
 .cv .a-mdet{padding:0 10px 8px}
 .cv .a-mfull{font-size:13px;line-height:1.6;color:var(--t1);overflow-wrap:anywhere;white-space:pre-wrap}
 .cv .a-mmeta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-top:8px;font-size:12px;color:var(--t3)}
-.cv .a-mmeta a{color:var(--accent-t)}
-.cv .a-mmeta a:hover{text-decoration:underline}
+.cv .a-mmeta a:not(.t-chip){color:var(--accent-t)}
+.cv .a-mmeta a:not(.t-chip):hover{text-decoration:underline}
 .cv .a-mmeta .sp{flex:1}
 .cv .a-mwrong{background:none;border:0;padding:2px 0;font-size:12px;color:var(--t2);cursor:pointer}
 .cv .a-mwrong:hover{color:var(--fail);text-decoration:underline}

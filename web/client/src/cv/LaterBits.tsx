@@ -9,6 +9,7 @@ import { useOutboxOp, type OpResult } from './sendOp';
 import { useTick } from './ui';
 import { canCancelRevisit, draftWords, revisitMark, revisitWords } from './laterWords';
 import { topicAllows } from './groups';
+import { TopicText } from './TopicChip';
 import './webops.css';
 
 /* 页面上取消办好的定时回看（内存，这一页）：Covey 回执前已推了新数据，但页面的快照下一次取到才换；这之前不画它，免得“取消了”还挂着 */
@@ -53,7 +54,7 @@ export const LaterLine: React.FC<{ t: LaterTopic }> = ({ t }) => {
   return (
     <span className="v34-later">
       <CalendarClock />
-      <span className="v34-lt">{revisitWords(r, now)}</span>
+      <span className="v34-lt"><TopicText text={revisitWords(r, now)} /></span>
       {topicAllows(t, 'revisit_cancel') && canCancelRevisit(ops, r) && op.phase !== 'done' ? (
         <button type="button" className="btn sm txt v34-cancel" disabled={op.busy} title="不让 Covey 到点自动回看这个话题"
           onClick={() => {
@@ -64,7 +65,7 @@ export const LaterLine: React.FC<{ t: LaterTopic }> = ({ t }) => {
           取消
         </button>
       ) : null}
-      {op.line && op.phase !== 'done' ? <span className={`t3 v34-said${op.phase === 'failed' || op.phase === 'unsent' ? ' bad' : ''}`} role="status">{op.line}</span> : null}
+      {op.line && op.phase !== 'done' ? <span className={`t3 v34-said${op.phase === 'failed' || op.phase === 'unsent' ? ' bad' : ''}`} role="status"><TopicText text={op.line} /></span> : null}
     </span>
   );
 };
@@ -78,7 +79,7 @@ export const DraftLines: React.FC<{ drafts: OwnerSendDraft[] | undefined }> = ({
       {drafts.map((d: OwnerSendDraft) => (
         <span className="v34-draft" key={d.id}>
           <Send />
-          <span className="v34-dt">代发草稿 {draftWords(d)}</span>
+          <span className="v34-dt">代发草稿 <TopicText text={draftWords(d)} /></span>
           {d.link || feishu ? (
             <a className="v34-go" href={d.link || feishu} target="_blank" rel="noopener noreferrer">去飞书确认</a>
           ) : <span className="t3">在飞书话题的草稿卡上确认</span>}

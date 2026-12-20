@@ -76,6 +76,7 @@ import {
 } from './memoryCenter';
 import { mmdd } from './memoryShared';
 import { displayText } from './memoryCanvas';
+import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
 import './memorycenter.css';
 import { Counter } from './ui';
 
@@ -136,21 +137,48 @@ const EntryRow: React.FC<{ e: MemoryEntry; ctx: Ctx; meta?: string; shelf?: bool
   }, [ctx.focus, e.code]);
   const quote: string = e.origin?.quote ?? '';
   const showQuote: boolean = !!quote && !e.text.includes(quote.replace(/[。，,.\s]+$/u, ''));
-  const from: string = [e.origin?.topic_number ?? e.topic_number ? `T${e.origin?.topic_number ?? e.topic_number}` : '', e.origin?.at ? mmdd(e.origin.at) : ''].filter(Boolean).join(' · ');
+  const originNum: number | undefined = e.origin?.topic_number ?? e.topic_number ?? undefined;
+  const from: string = [originNum ? `T${originNum}` : '', e.origin?.at ? mmdd(e.origin.at) : ''].filter(Boolean).join(' · ');
   return (
     <li className={`mc-row${ctx.focus === e.code ? ' hit' : ''}${shelf ? ' shelf' : ''}`} id={`mc-${e.code}`}>
-      <button type="button" className="mc-main" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="mc-t1"><span className="mc-title wrap">{decision ? meta : displayText(e)}</span></span>
-        {meta && !decision ? <span className="mc-meta">{meta}</span> : null}
-      </button>
+      <div
+        className="mc-main"
+        onClick={(ev: React.MouseEvent<HTMLDivElement>) => {
+          if (isInteractiveClickTarget(ev.target)) return;
+          setOpen(!open);
+        }}
+      >
+        <span className="mc-t1">
+          <span className="mc-title wrap"><TopicText text={decision ? (meta ?? '') : displayText(e)} /></span>
+          <button
+            type="button"
+            className="cv-fold-btn"
+            aria-expanded={open}
+            aria-label={open ? '收起记忆详情' : '展开记忆详情'}
+            onClick={() => setOpen(!open)}
+          >
+            {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          </button>
+        </span>
+        {meta && !decision ? <span className="mc-meta"><TopicText text={meta} /></span> : null}
+      </div>
       {open ? (
         <div className="mc-body">
-          {decision ? <p className="mc-text">{e.text || e.title}</p> : null}
-          {e.why ? <p className="mc-sub">为什么：{e.why}</p> : null}
-          {showQuote ? <p className="mc-sub">你的原话：“{quote}”</p> : null}
+          {decision ? <p className="mc-text"><TopicText text={e.text || e.title} /></p> : null}
+          {e.why ? <p className="mc-sub">为什么：<TopicText text={e.why} /></p> : null}
+          {showQuote ? <p className="mc-sub">你的原话：“<TopicText text={quote} />”</p> : null}
           {from || e.origin?.topic_key ? (
             <p className="mc-sub">
-              出处：{e.origin?.topic_key ? <Link to={`/topics/${encodeURIComponent(e.origin.topic_key)}`}>{from || '话题'}</Link> : from}
+              出处：{originNum ? (
+                <>
+                  <TopicChip number={originNum} topicKey={e.origin?.topic_key ?? undefined} />
+                  {e.origin?.at ? ` · ${mmdd(e.origin.at)}` : ''}
+                </>
+              ) : e.origin?.topic_key ? (
+                <Link to={`/topics/${encodeURIComponent(e.origin.topic_key)}`}>{from || '话题'}</Link>
+              ) : (
+                from
+              )}
             </p>
           ) : null}
           <div className="mc-acts">
@@ -171,10 +199,27 @@ export const hitRowOf = (ctx: Ctx, locate: (h: SearchHit) => void, _withCode: bo
   }
   return (
     <li key={h.key} className="mc-row">
-      <button type="button" className="mc-main" onClick={() => locate(h)} data-testid="memory-hit">
-        <span className="mc-t1"><span className="mc-title wrap">{h.entry ? displayText(h.entry) : h.title}</span></span>
-        <span className="mc-meta">{h.line}</span>
-      </button>
+      <div
+        className="mc-main"
+        data-testid="memory-hit"
+        onClick={(ev: React.MouseEvent<HTMLDivElement>) => {
+          if (isInteractiveClickTarget(ev.target)) return;
+          locate(h);
+        }}
+      >
+        <span className="mc-t1">
+          <span className="mc-title wrap"><TopicText text={h.entry ? displayText(h.entry) : h.title} /></span>
+          <button
+            type="button"
+            className="cv-fold-btn"
+            aria-label="定位到这条记忆"
+            onClick={() => locate(h)}
+          >
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </span>
+        <span className="mc-meta"><TopicText text={h.line} /></span>
+      </div>
     </li>
   );
 };
@@ -201,7 +246,7 @@ const PathReviewCard: React.FC<{ r: MemoryReviewItem; p: MemoryReviewPath; ctx: 
           <input value={note} maxLength={220} placeholder="一句话用途（可不写）" aria-label="用途" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNote(e.target.value)} />
           <Counter n={charCount(note.trim())} max={200} />
         </label>
-      ) : p.note ? <p className="mc-sub">用途：{p.note}</p> : null}
+      ) : p.note ? <p className="mc-sub">用途：<TopicText text={p.note} /></p> : null}
       <div className="mc-rv-acts">
         <button type="button" className="mc-btn pri" disabled={busy || charCount(note.trim()) > 200} onClick={() => void ctx.run(r.key, acceptPathOp(r, editable ? note : ''), '已采纳')}>采纳</button>
         <button type="button" className="mc-btn" disabled={busy} onClick={() => void ctx.run(r.key, rejectOp(r), '已不要')}>不要</button>
@@ -240,7 +285,7 @@ const ArchiveColumn: React.FC<{
         )}
       </div>
       {single ? (
-        <p className="mc-arc-text" data-testid="memory-archive-item">{entries[0].text}</p>
+        <p className="mc-arc-text" data-testid="memory-archive-item"><TopicText text={entries[0].text} /></p>
       ) : (
         <ul className="mc-arc-list">
           {entries.map((item: ArchiveEntryView) => (
@@ -248,7 +293,7 @@ const ArchiveColumn: React.FC<{
               <div className="mc-arc-meta">
                 <ArchiveEntryTags item={item} crossScope={crossScope} />
               </div>
-              <p className="mc-arc-text">{item.text}</p>
+              <p className="mc-arc-text"><TopicText text={item.text} /></p>
             </li>
           ))}
         </ul>
@@ -262,20 +307,19 @@ const ArchiveReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; scope?: strin
   const busy: boolean = rc?.phase === 'sending';
   const line: string = reviewLine(r, ctx.pool);
   const view: ArchiveReviewView = archiveReviewOf(r, ctx.pool, ctx.index.titles);
-  const from: string = r.from?.topic_number ? `T${r.from.topic_number}` : '';
-  const source = from ? (
-    <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span>
+  const source = r.from?.topic_number ? (
+    <span className="mc-sub">出处：<TopicChip number={r.from.topic_number} topicKey={r.from.topic_key ?? undefined} /></span>
   ) : null;
   const hasKeep: boolean = !!view.keep;
   const showCardScope: boolean = !!view.scopeBadge && view.scopeKey !== scope;
   return (
     <li className="mc-rv" data-testid="memory-review-archive">
       <div className="mc-t1">
-        <span className="mc-title wrap">{view.title}</span>
+        <span className="mc-title wrap"><TopicText text={view.title} /></span>
         {showCardScope ? <span className="mc-off" data-testid="memory-archive-card-scope">{view.scopeBadge}</span> : null}
       </div>
       <div className="mc-meta wrap">{line}</div>
-      {view.why ? <p className="mc-text mc-arc-why" data-testid="memory-archive-why">{view.why}</p> : null}
+      {view.why ? <p className="mc-text mc-arc-why" data-testid="memory-archive-why"><TopicText text={view.why} /></p> : null}
       {view.items.length || view.keep ? (
         <div className={`mc-arc-grid${hasKeep ? ' paired' : ''}`}>
           {view.items.length ? <ArchiveColumn tone="drop" badge="将收起" entries={view.items} crossScope={view.crossScope} /> : null}
@@ -305,20 +349,19 @@ const PlainReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }
   const busy: boolean = rc?.phase === 'sending';
   const left: MemoryEntry | undefined = r.conflict_with ? ctx.pool.entries.find((e: MemoryEntry) => e.key === r.conflict_with) : undefined;
   const line: string = reviewLine(r, ctx.pool);
-  const from: string = r.from?.topic_number ? `T${r.from.topic_number}` : '';
-  const source = from ? (
-    <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span>
+  const source = r.from?.topic_number ? (
+    <span className="mc-sub">出处：<TopicChip number={r.from.topic_number} topicKey={r.from.topic_key ?? undefined} /></span>
   ) : null;
   const tag = reviewTag(r);
   const tagEl = tag ? <span className={`mc-rtag ${tag.tone}`} data-testid="memory-review-tag">{tag.word}</span> : null;
   if (r.type === 'conflict') {
     return (
       <li className="mc-rv">
-        <div className="mc-t1">{tagEl}<span className="mc-title wrap">{r.title}</span></div>
+        <div className="mc-t1">{tagEl}<span className="mc-title wrap"><TopicText text={r.title} /></span></div>
         <div className="mc-meta wrap">{line}</div>
         <div className="mc-pair">
-          <div><span className="mc-sub">已有的</span><b>{left?.title ?? r.conflict_with}</b><p>{left?.text ?? ''}</p></div>
-          <div><span className="mc-sub">新来的</span><b>{r.title}</b><p>{r.text}</p></div>
+          <div><span className="mc-sub">已有的</span><b><TopicText text={left?.title ?? r.conflict_with ?? ''} /></b><p><TopicText text={left?.text ?? ''} /></p></div>
+          <div><span className="mc-sub">新来的</span><b><TopicText text={r.title} /></b><p><TopicText text={r.text} /></p></div>
         </div>
         {source}
         <div className="mc-rv-acts">
@@ -332,12 +375,12 @@ const PlainReviewCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx }> = ({ r, ctx }
   }
   return (
     <li className="mc-rv">
-      <div className="mc-t1">{tagEl}<span className="mc-title wrap">{titleShown(r) ? r.title : r.text}</span></div>
+      <div className="mc-t1">{tagEl}<span className="mc-title wrap"><TopicText text={titleShown(r) ? r.title : r.text} /></span></div>
       <div className="mc-meta wrap">{line}</div>
-      {titleShown(r) && r.text ? <p className="mc-text">{r.text}</p> : null}
-      {r.quote ? <p className="mc-sub">你的原话：“{r.quote}”</p> : null}
+      {titleShown(r) && r.text ? <p className="mc-text"><TopicText text={r.text} /></p> : null}
+      {r.quote ? <p className="mc-sub">你的原话：“<TopicText text={r.quote} />”</p> : null}
       {r.items?.length ? (
-        <ul className="mc-tidy">{r.items.map((e: MemoryEntry) => <li key={e.key}>{e.title}</li>)}</ul>
+        <ul className="mc-tidy">{r.items.map((e: MemoryEntry) => <li key={e.key}><TopicText text={e.title} /></li>)}</ul>
       ) : null}
       {source}
       <div className="mc-rv-acts">
@@ -421,8 +464,14 @@ const LogView: React.FC<{ rows: MemoryLogItem[]; ctx: Ctx }> = ({ rows, ctx }) =
           <li key={`${l.at}:${i}`} className="mc-row">
             <div className="mc-line">
               <div className="mc-main static">
-                <span className="mc-t1"><span className="mc-title wrap">{w.who}{w.action}{w.title ? `「${w.title}」` : ''}</span></span>
-                <span className="mc-meta wrap">{[at(l.at), w.because].filter(Boolean).join(' · ')}</span>
+                <span className="mc-t1">
+                  <span className="mc-title wrap">
+                    {w.who}{w.action}{w.title ? <>「<TopicText text={w.title} />」</> : null}
+                  </span>
+                </span>
+                <span className="mc-meta wrap">
+                  {at(l.at)}{w.because ? <> · <TopicText text={w.because} /></> : null}
+                </span>
               </div>
               {l.undo_token ? (
                 <span className="mc-acts">

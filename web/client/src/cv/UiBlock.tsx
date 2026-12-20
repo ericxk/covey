@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { MISSING, evaluate, fill, namesOf, show, truthy, type Names, type UiNode, type UiSpec, type Value } from './uiSpec';
+import { TopicText } from './TopicChip';
 
 /**
  * 智能 UI 的 ui 块（covey docs/ui.md 2.6）：回答里的组件树在本页原生画出来，输入的值存在这一块自己的状态里，
@@ -60,7 +61,7 @@ const Chart: React.FC<{ node: UiNode; names: Names }> = ({ node, names }) => {
             );
           })}
         </svg>
-        <figcaption>{labels.map((l: string, i: number) => `${l} ${show(series[0].values[i])}`).join(' · ')}</figcaption>
+        <figcaption><TopicText text={labels.map((l: string, i: number) => `${l} ${show(series[0].values[i])}`).join(' · ')} /></figcaption>
       </figure>
     );
   }
@@ -114,7 +115,7 @@ const Chart: React.FC<{ node: UiNode; names: Names }> = ({ node, names }) => {
         ))}
       </svg>
       {series.length > 1 || node.title ? (
-        <figcaption>{[fill(node.title ?? '', names), ...series.map((s) => s.name)].filter(Boolean).join(' · ')}</figcaption>
+        <figcaption><TopicText text={[fill(node.title ?? '', names), ...series.map((s) => s.name)].filter(Boolean).join(' · ')} /></figcaption>
       ) : null}
     </figure>
   );
@@ -176,14 +177,14 @@ const Node: React.FC<{ node: UiNode; names: Names; values: Names; set: (id: stri
     case 'card':
       return (
         <section className="uib-card">
-          {node.title ? <div className="uib-h">{fill(node.title, names)}</div> : null}
+          {node.title ? <div className="uib-h"><TopicText text={fill(node.title, names)} /></div> : null}
           {kids()}
         </section>
       );
     case 'heading':
-      return <div className="uib-h">{fill(node.text, names)}</div>;
+      return <div className="uib-h"><TopicText text={fill(node.text, names)} /></div>;
     case 'text':
-      return <p className="uib-text">{fill(node.text, names)}</p>;
+      return <p className="uib-text"><TopicText text={fill(node.text, names)} /></p>;
     case 'markdown':
     case 'callout':
       return <div className={node.type === 'callout' ? 'uib-callout' : undefined}>{render(fill(node.text, names))}</div>;
@@ -192,9 +193,11 @@ const Node: React.FC<{ node: UiNode; names: Names; values: Names; set: (id: stri
       const tone = String(('tone_expr' in node ? evaluate(node.tone_expr, names) : node.tone) ?? '');
       return (
         <div className="uib-metric">
-          <div className="uib-k">{fill(node.label ?? '', names)}</div>
+          <div className="uib-k"><TopicText text={fill(node.label ?? '', names)} /></div>
           <div className={`uib-v ${TONES[tone] ?? ''}`}>
-            {fill(node.prefix ?? '', names)}{show(v)}<span className="uib-u">{fill(node.suffix ?? '', names)}</span>
+            <TopicText text={fill(node.prefix ?? '', names)} />
+            <TopicText text={show(v)} />
+            <span className="uib-u"><TopicText text={fill(node.suffix ?? '', names)} /></span>
           </div>
         </div>
       );
@@ -203,7 +206,10 @@ const Node: React.FC<{ node: UiNode; names: Names; values: Names; set: (id: stri
       return (
         <dl className="uib-kv">
           {(node.items ?? []).map((it: UiNode, i: number) => (
-            <div key={i}><dt>{fill(it.label ?? '', names)}</dt><dd>{show('expr' in it ? evaluate(it.expr, names) : (it.value as Value))}</dd></div>
+            <div key={i}>
+              <dt><TopicText text={fill(it.label ?? '', names)} /></dt>
+              <dd><TopicText text={show('expr' in it ? evaluate(it.expr, names) : (it.value as Value))} /></dd>
+            </div>
           ))}
         </dl>
       );
@@ -212,7 +218,7 @@ const Node: React.FC<{ node: UiNode; names: Names; values: Names; set: (id: stri
       const ratio: number | null = raw === null ? null : Math.max(0, Math.min(1, raw / (node.max || 1)));
       return (
         <div className="uib-progress">
-          <span className="uib-k">{fill(node.label ?? '', names)}</span>
+          <span className="uib-k"><TopicText text={fill(node.label ?? '', names)} /></span>
           <div className="uib-bar"><i style={{ width: `${(ratio ?? 0) * 100}%` }} /></div>
           <span className="uib-tab">{ratio === null ? MISSING : `${Math.round(ratio * 100)}%`}</span>
         </div>
@@ -222,10 +228,10 @@ const Node: React.FC<{ node: UiNode; names: Names; values: Names; set: (id: stri
       return (
         <div className="uib-table">
           <table>
-            <thead><tr>{node.columns.map((c: unknown, i: number) => <th key={i}>{fill(typeof c === 'object' && c ? (c as UiNode).label : c, names)}</th>)}</tr></thead>
+            <thead><tr>{node.columns.map((c: unknown, i: number) => <th key={i}><TopicText text={fill(typeof c === 'object' && c ? (c as UiNode).label : c, names)} /></th>)}</tr></thead>
             <tbody>
               {node.rows.map((row: unknown[], r: number) => (
-                <tr key={r}>{row.map((cell: unknown, i: number) => <td key={i}>{fill(cell, names)}</td>)}</tr>
+                <tr key={r}>{row.map((cell: unknown, i: number) => <td key={i}><TopicText text={fill(cell, names)} /></td>)}</tr>
               ))}
             </tbody>
           </table>
@@ -247,8 +253,8 @@ export const UiBlock: React.FC<{ spec: UiSpec; render: Render }> = ({ spec, rend
   const set = (id: string, v: Value): void => setValues((old: Names) => ({ ...old, [id]: v }));
   return (
     <section className="uib" aria-label={spec.title}>
-      <div className="uib-title">{spec.title}</div>
-      {spec.summary ? <div className="uib-sum">{spec.summary}</div> : null}
+      <div className="uib-title"><TopicText text={spec.title} /></div>
+      {spec.summary ? <div className="uib-sum"><TopicText text={spec.summary} /></div> : null}
       <Node node={spec.root} names={names} values={names} set={set} render={render} />
     </section>
   );

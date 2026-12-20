@@ -18,6 +18,7 @@ import { useCollapsed } from './store';
 import { noteDocKey, panelDocKey, parseDocKey } from './docRoute';
 import { ProgressRail } from './TopicOverview';
 import { TopicBadge } from './RoleAvatar';
+import { TopicText } from './TopicChip';
 import { selectTopicView } from './topicSelectors';
 import {
   closePaneTab,
@@ -139,7 +140,7 @@ const ProjectProgressSummary: React.FC<{ project: SnapshotProject; snap: Snapsho
       {project.goal ? (
         <div className="a-rgoal">
           <span className="a-rgoal-l">目标</span>
-          <p className="a-rgoal-t">{project.goal}</p>
+          <p className="a-rgoal-t"><TopicText text={project.goal} /></p>
         </div>
       ) : null}
       <div className="a-rbig">

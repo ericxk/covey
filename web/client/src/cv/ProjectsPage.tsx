@@ -23,6 +23,8 @@ import { asks, isHalted, leadOf, projectNote, projectPill, stoppedSet, toneCount
 import { ACT_CLS, ACT_WORD, briefOf, type ActionView, type ActState, type Brief } from './briefData';
 import { cut } from './progressData';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
+import { TopicText, isInteractiveClickTarget } from './TopicChip';
+import { usePaneNavigate } from './PaneContext';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { countScopeLive, GROUP_EXPAND_STEP, nextExtraOnRevealCalm, selectGroupTopics, useStoppedSeenMap } from './sideGroupTopics';
 import { applySavedOrder, useSideOrder } from './sidePrefs';
@@ -109,23 +111,34 @@ interface View {
 /** 简报卡（v41）：背景一句、每个动作一行（状态和负责人那句话）、话题数和检查表数；点了进专项的「简报」。
  * 负责人还没写简报的专项只写检查表数（有检查表时），目标在上面的 .pl-goal 里 */
 const BriefBlock: React.FC<{ b: Brief; base: string }> = ({ b, base }) => {
+  const nav = usePaneNavigate();
   const foot: string = `${b.members.length} 个话题（${b.liveN} 在做）${b.total ? ` · 检查表 ${b.met}/${b.total} 项` : ''}`;
   if (!b.has) {
     return b.total ? <Link to={base} className="pb-oc"><div className="pb-ocf">检查表 {b.met}/{b.total} 项 · 还没有简报</div></Link> : null;
   }
   return (
-    <Link to={`${base}/brief`} className="pb-oc">
-      {b.background ? <div className="pb-ocl" title={b.background}><b>背景：</b>{cut(b.background, 80)}</div> : null}
+    <div
+      className="pb-oc"
+      onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+        if (!isInteractiveClickTarget(e.target)) nav(`${base}/brief`);
+      }}
+    >
+      {b.background ? <div className="pb-ocl" title={b.background}><b>背景：</b><TopicText text={cut(b.background, 80)} /></div> : null}
       {b.actions.map((v: ActionView) => (
         <div key={v.action.id} className="pb-orow">
           <span className="pb-on">{v.n}</span>
-          <span className="pb-otx" title={v.action.title}>{v.action.title}</span>
+          <span className="pb-otx" title={v.action.title}><TopicText text={v.action.title} /></span>
           <ActPill state={v.state} />
-          {v.state !== 'done' && v.action.note ? <span className="pb-onote" title={v.action.note}>{cut(v.action.note, 24)}</span> : null}
+          {v.state !== 'done' && v.action.note ? <span className="pb-onote" title={v.action.note}><TopicText text={cut(v.action.note, 24)} /></span> : null}
         </div>
       ))}
-      <div className="pb-ocf">{b.actions.length} 个动作 · {foot}<span className="pb-ogo short">查看简报 ›</span></div>
-    </Link>
+      <div className="pb-ocf">
+        {b.actions.length} 个动作 · {foot}
+        <Link to={`${base}/brief`} className="pb-ogo short" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+          查看简报 ›
+        </Link>
+      </div>
+    </div>
   );
 };
 

@@ -100,6 +100,7 @@ function loadAnswerFoot({ desktop = true, initialMore = false } = {}) {
     './format': { fmtDur: (s) => `${s}秒`, fmtTok: (n) => String(n) },
     './deliveryWords': { criteriaSummary: () => ({ text: '', unmet: false }), deliveryBits: () => [] },
     './replyVariant': { stripLegacyGreyNote: (s) => s },
+    './TopicChip': { TopicText: ({ text }) => text ?? null, TopicChip: ({ number }) => `T${number}` },
     '@client/src/lib/clipboard': { copyText: async () => true },
   });
 }

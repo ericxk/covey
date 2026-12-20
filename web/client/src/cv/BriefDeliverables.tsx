@@ -2,6 +2,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Copy,
   ExternalLink,
   FileText,
@@ -18,6 +20,7 @@ import {
   type BriefDeliverables,
   type DeliverableFilter,
 } from './briefLines';
+import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
 
 export const isHttpUrl = (s: string | undefined): boolean => Boolean(s && /^https?:\/\//iu.test(s));
 
@@ -82,16 +85,18 @@ export const BriefFileRow: React.FC<{ f: LibraryItem; now: number }> = ({ f, now
       <span className="bl-ftx">
         {isHttpUrl(f.link) ? (
           <a className="bl-fname" href={f.link} target="_blank" rel="noreferrer" title={f.link}>
-            <span>{name}</span>
+            <span>{f.name === '交付' && f.topic_number ? f.name : name}</span>
             <ExternalLink className="bl-fext" aria-hidden="true" />
           </a>
         ) : (
           <span className="bl-fname" title={copyValue}>
-            {name}
+            <TopicText text={name} />
           </span>
         )}
         <span className="bl-fmeta">
-          {f.topic_number && name === f.name ? <span className="mono short">T{f.topic_number}</span> : null}
+          {f.topic_number && (isHttpUrl(f.link) || name === f.name) ? (
+            <TopicChip number={f.topic_number} />
+          ) : null}
           {size ? <span className="short">{size}</span> : null}
           {atText ? <span className="short">{atText}</span> : null}
         </span>
@@ -186,18 +191,29 @@ export const BriefBottomSummary: React.FC<{
               return (
                 <li key={key} className="bl-drow" data-testid="brief-decision-item">
                   {long ? (
-                    <button
-                      type="button"
+                    <div
                       className="bl-drow-btn"
-                      aria-expanded={expanded}
-                      onClick={() => setOpenNotes((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+                        if (!isInteractiveClickTarget(e.target)) {
+                          setOpenNotes((prev) => ({ ...prev, [key]: !prev[key] }));
+                        }
+                      }}
                     >
-                      <span className={`bl-dtxt${expanded ? '' : ' is-clamped'}`}>{n.text}</span>
+                      <span className={`bl-dtxt${expanded ? '' : ' is-clamped'}`}><TopicText text={n.text} /></span>
                       {n.at ? <span className="bl-dtime short">{shortWhen(n.at, now)}</span> : null}
-                    </button>
+                      <button
+                        type="button"
+                        className="cv-fold-btn"
+                        aria-expanded={expanded}
+                        aria-label={expanded ? '收起记录' : '展开记录'}
+                        onClick={() => setOpenNotes((prev) => ({ ...prev, [key]: !prev[key] }))}
+                      >
+                        {expanded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                      </button>
+                    </div>
                   ) : (
                     <>
-                      <span className="bl-dtxt">{n.text}</span>
+                      <span className="bl-dtxt"><TopicText text={n.text} /></span>
                       {n.at ? <span className="bl-dtime short">{shortWhen(n.at, now)}</span> : null}
                     </>
                   )}

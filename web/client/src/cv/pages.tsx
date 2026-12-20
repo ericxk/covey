@@ -50,6 +50,7 @@ export const ButlerPage = page(() => import('./ButlerPage'));
 export const ActivityPage = page(() => import('./ActivityPage'));
 export const MobileLobbyPage = page(() => import('./MobileLobbyPage'));
 export const TopicPage = page(() => import('./TopicPage'));
+export const TopicByNumberPage = page(() => import('./TopicByNumberPage'));
 export const TopicsPage = page(() => import('./TopicsPage'));
 export const ProjectsPage = page(() => import('./ProjectsPage'));
 export const ProjectPage = page(() => import('./ProjectPage'));
@@ -71,6 +72,7 @@ export function preloadRoute(pathname: string): void {
   else if (clean === '/butler') target = ButlerPage;
   else if (clean === '/activity') target = ActivityPage;
   else if (clean === '/topics') target = TopicsPage;
+  else if (clean.startsWith('/topics/num/')) target = TopicByNumberPage;
   else if (clean.startsWith('/topics/')) target = TopicPage;
   else if (clean === '/projects') target = ProjectsPage;
   else if (clean.startsWith('/projects/')) target = ProjectPage;

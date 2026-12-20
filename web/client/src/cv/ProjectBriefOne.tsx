@@ -31,6 +31,7 @@ import { briefGoalToggle, cleanGoalText } from './briefOne';
 import { linesOf, type BriefLinesModel, type DoneWindow } from './briefLines';
 import { DoingSection, DoneSection, WaitingSection, type BriefGo } from './BriefLines';
 import { BriefAllFilesPanel, BriefBottomSummary } from './BriefDeliverables';
+import { TopicText } from './TopicChip';
 import { ProjectTimeline } from './ProjectReport';
 import { TIMELINE_ID } from './reportView';
 import { scrollBehavior } from './scrollMotion';
@@ -229,7 +230,7 @@ export const ProjectBriefOne: React.FC<{
                 <div className={`bo-goal-row${goalOpen ? ' is-open' : ''}`}>
                   <p ref={goalRef} className={`bo-goal-text${goalOpen ? '' : ' is-clamped'}`}>
                     <span className="bo-goal-lbl">目标：</span>
-                    {goalText}
+                    <TopicText text={goalText} />
                   </p>
                   {goalToggle.show ? (
                     <button
@@ -247,7 +248,7 @@ export const ProjectBriefOne: React.FC<{
                 {goalOpen && bgText ? (
                   <div className="bo-bg-box" data-testid="brief-bg-box">
                     <span className="bo-bg-lbl">背景</span>
-                    <p>{bgText}</p>
+                    <p><TopicText text={bgText} /></p>
                   </div>
                 ) : null}
               </div>
@@ -255,7 +256,7 @@ export const ProjectBriefOne: React.FC<{
               <div className="bo-goal-wrap">
                 <div className="bo-bg-box" data-testid="brief-bg-box">
                   <span className="bo-bg-lbl">背景</span>
-                  <p>{bgText}</p>
+                  <p><TopicText text={bgText} /></p>
                 </div>
               </div>
             ) : null}

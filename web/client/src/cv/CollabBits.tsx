@@ -13,6 +13,7 @@ import { Who } from './RoomBits';
 import { useSendAndWait } from './sendOp';
 import { STOPPING_WORD } from './opWords';
 import { stripMarkdownInline } from './topicText';
+import { TopicText } from './TopicChip';
 import './collab.css';
 
 /* 协作往返（汇总方的话题页、大厅）和协助方的回执（协助方的话题页），包 E，docs/web.md 协作与三层记忆 */
@@ -36,7 +37,7 @@ const Evidence: React.FC<{ e: CollabEvidence; snap: SnapshotResponse | undefined
     {e.link ? (
       <a href={e.link} target="_blank" rel="noreferrer">{e.text}<ExternalLink /></a>
     ) : (
-      <span>{e.text}</span>
+      <span><TopicText text={e.text} /></span>
     )}
     {e.topic_key ? (
       <Link className="cb-src" to={turnHref(e.topic_key, e.seq, snap, butler)}>
@@ -67,7 +68,7 @@ const AskRow: React.FC<{
         ) : null}
       </div>
       {l.text ? <div className="cb-q"><Md body={l.text} dim={false} /></div> : null}
-      {l.ask.reason && !reply ? <div className="cb-why" data-testid="ask-reason">原因：{l.ask.reason}</div> : null}
+      {l.ask.reason && !reply ? <div className="cb-why" data-testid="ask-reason">原因：<TopicText text={l.ask.reason} /></div> : null}
       {l.ask.late ? (
         <div className="cb-late">
           <div className="cb-late-h">超时后到达的答复（仅记录，不触发新回复）：</div>
@@ -196,14 +197,14 @@ export const CollabReceipt: React.FC<{
   const said: string = stripMarkdownInline(rows.find((t: TurnView) => t.role === 'event')?.body ?? '');
   const title: React.ReactNode = r.name && r.integrator
     ? <>{PHASE_WORD[r.phase]} <WhoKey k={r.integrator} snap={snap} butler={butler} /></>
-    : r.name ? `${PHASE_WORD[r.phase]} ${r.name}` : said || PHASE_WORD[r.phase];
+    : r.name ? <>{PHASE_WORD[r.phase]} <TopicText text={r.name} /></> : <TopicText text={said || PHASE_WORD[r.phase]} />;
   return (
     <div className={`cb-rcpt ph-${r.phase}`} data-seq={r.seq || undefined} data-topic-key={topicKey || undefined} data-collab={r.collab} data-testid="collab-receipt">
       <div className="cb-rline">
         <span className={`cb-dot ph-${r.phase}`} />
         <b>{title}</b>
         {r.word ? <span className="t3">{r.word}</span> : null}
-        {r.reason && r.phase === 'off' ? <span className="cb-why" data-testid="receipt-reason">{r.reason}</span> : null}
+        {r.reason && r.phase === 'off' ? <span className="cb-why" data-testid="receipt-reason"><TopicText text={r.reason} /></span> : null}
         <span className="sp" />
         {c ? <Link className="rm-act" to={collabHref(c, snap, butler)}>看这次协作 ›</Link> : null}
         {c ? (
@@ -219,7 +220,7 @@ export const CollabReceipt: React.FC<{
         <div className="cb-rbody">
           {r.asked ? (
             <div className="cb-q">
-              <div className="cb-q-h"><b>{r.name || '汇总方'} 问：</b></div>
+              <div className="cb-q-h"><b>{r.name ? <TopicText text={r.name} /> : '汇总方'} 问：</b></div>
               <Md body={r.asked} dim={false} />
             </div>
           ) : null}

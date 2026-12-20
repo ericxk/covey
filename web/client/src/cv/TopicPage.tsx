@@ -62,6 +62,7 @@ import { WorkerFailoverBar } from './WorkerFailoverBar';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
 import { TopicHeadMore } from './TopicHeadMore';
+import { TopicChip, TopicText } from './TopicChip';
 import { canDo } from './webOps';
 
 const BringBackTopicModalLazy = React.lazy(() =>
@@ -94,14 +95,18 @@ const PendingBranchBanner: React.FC<{ notes: readonly PendingBranchNote[] | unde
       {expanded ? (
         <div className="br-pending-list" data-testid="pending-branch-list">
           {notes.map((item: PendingBranchNote) => {
-            const label: string = item.source_number ? `T${item.source_number}` : '支线';
             const kindWord: string = item.kind === 'discard_reason' ? '已舍弃参考' : '并回结论';
             return (
               <div key={item.id} className="br-pending-row">
                 <div className="br-pending-meta">
-                  {label}{item.source_title ? ` · ${item.source_title}` : ''}（{kindWord}）
+                  {item.source_number ? (
+                    <TopicChip number={item.source_number} topicKey={item.source_key || undefined} />
+                  ) : (
+                    '支线'
+                  )}
+                  {item.source_title ? <> · <TopicText text={item.source_title} /></> : null}（{kindWord}）
                 </div>
-                <div className="br-pending-tx">{item.text}</div>
+                <div className="br-pending-tx"><TopicText text={item.text} /></div>
               </div>
             );
           })}

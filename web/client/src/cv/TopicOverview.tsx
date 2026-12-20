@@ -27,6 +27,7 @@ import { RAIL_TABS, RAIL_TAB_KEY, changes, deliverables, readTab, tabCount, type
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { briefOf } from './memoryCenter';
 import { etaText, isHelperTurn, lastAgent, liveProgressNote, topicGoal } from './topicText';
+import { TopicText } from './TopicChip';
 
 /** 一个话题此刻的进度：v4 的 progress 优先，没有就从 v3 的 plan / steps 和轮次里凑 */
 interface ProgressView {
@@ -266,7 +267,7 @@ const ChangesPanel: React.FC<{ rows: ChangeRow[] }> = ({ rows }) =>
       {rows.map((r: ChangeRow) => (
         <li key={r.round}>
           <b>第 {r.round} 轮{r.at ? ` · ${shortWhen(r.at)}` : ''}</b>
-          <span>{r.bits.join(' · ')}</span>
+          <span><TopicText text={r.bits.join(' · ')} /></span>
         </li>
       ))}
     </ul>
@@ -309,7 +310,7 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
       {goal ? (
         <div className="a-rgoal" data-testid="topic-drawer-goal">
           <span className="a-rgoal-l">目标</span>
-          <p className="a-rgoal-t">{goal}</p>
+          <p className="a-rgoal-t"><TopicText text={goal} /></p>
         </div>
       ) : null}
       <div className="a-rtabs" role="tablist" aria-label="右栏">
@@ -340,7 +341,7 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
           {!v.live && eta ? <span>预计{eta}</span> : null}
         </div>
       )}
-      {note.text ? <p className={note.stuck ? 'a-stuck' : 'a-slow'}>{note.text}</p> : null}
+      {note.text ? <p className={note.stuck ? 'a-stuck' : 'a-slow'}><TopicText text={note.text} /></p> : null}
       {v.plan.length ? (
         <ol className="a-steps">
           {v.plan.map((s: PlanItem, i: number) => {
@@ -352,7 +353,7 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
                   {s.state === 'done' ? <Check /> : fail ? <AlertTriangle /> : cur ? <Loader2 className="spin" /> : <i className="a-hole" />}
                 </span>
                 <span className="a-sn">
-                  {s.title}
+                  <TopicText text={s.title} />
                   {fail ? <em>出错，待继续</em> : cur ? <em>{stuck ? '可能卡住' : '在做'}</em> : null}
                 </span>
               </li>

@@ -5,6 +5,7 @@ import type { SnapshotTopic, StartedTopic, TurnNote } from '@shared/api.interfac
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { harnessName, isRunning, isWaiting } from './lib';
 import { MemoryWrong } from './MemoryWrong';
+import { TopicText } from './TopicChip';
 
 /* 一轮回答下面的小东西：记忆行、派出去的话题胶囊。对话（聊天样式）和话题时间线共用。 */
 const NOTE_WORD: Record<string, string> = { remembered: '记下了', voided: '作废了', undone: '已撤销', skipped_ask: '没再问', reference: '参考了', superseded: '收起了', pending: '待审核' };
@@ -16,8 +17,8 @@ export const Notes: React.FC<{ notes: TurnNote[]; topicKey?: string; jobId?: str
       <div className="mem" key={`${n.entry_id ?? ''}${i}`}>
         <Sparkles />
         <span>
-          {NOTE_WORD[n.kind] ?? '记忆'}：{n.text}
-          {n.scope ? ` · ${n.scope}` : ''}
+          {NOTE_WORD[n.kind] ?? '记忆'}：<TopicText text={n.text} />
+          {n.scope ? <> · <TopicText text={n.scope} /></> : null}
         </span>
         {n.kind === 'remembered' || n.kind === 'superseded' || n.kind === 'pending' ? <MemoryWrong topicKey={topicKey ?? ''} jobId={jobId} entryId={n.entry_id} /> : null}
       </div>

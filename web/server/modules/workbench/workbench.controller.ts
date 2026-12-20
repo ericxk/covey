@@ -21,6 +21,7 @@ import type {
   SettingsResponse,
   StepsFetchResult,
   TidyResponse,
+  TopicByNumberResponse,
   TopicLedgerResponse,
   StatsResponse,
   UsageDetailResponse,
@@ -425,6 +426,21 @@ export class WorkbenchController {
     stampBuild(res);
     noteTab(req.headers[WEB_BUILD_HEADER.toLowerCase()]);
     return respond(req, res, () => this.svc.snapshotFor(since ? String(since) : null, opts));
+  }
+
+  /** v115：按 T 号反查话题（依次命中近期 topics、全量 topic_catalog 与历史 topic_archive，供 /topics/num/:number 与老话题芯片按需跳转） */
+  @Get('topics/by-number/:number')
+  topicByNumber(
+    @Req() req: Request,
+    @Res() res: Response,
+    @Param('number') numberRaw: string,
+  ): Promise<void> {
+    mustBeOwner(req);
+    const raw: string = typeof numberRaw === 'string' ? numberRaw : '';
+    if (!/^[1-9]\d{0,5}$/u.test(raw)) {
+      throw new BadRequestException('话题号要是 1 到 999999 的整数');
+    }
+    return respond<TopicByNumberResponse>(req, res, () => this.svc.topicByNumber(Number(raw)));
   }
 
   /** K2（T1082）：不带 after 时 limit（1..200）取最近几轮、before（seq）往前翻，响应带 has_more */

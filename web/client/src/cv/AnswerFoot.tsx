@@ -40,6 +40,7 @@ import { useFold } from './foldMemory';
 import { fmtDur, fmtTok, fmtWindow } from './format';
 import { criteriaSummary, deliveryBits } from './deliveryWords';
 import { stripLegacyGreyNote } from './replyVariant';
+import { TopicText } from './TopicChip';
 import './webops.css';
 import './launch.css';
 import './act.css';
@@ -111,7 +112,7 @@ export const TurnRuntimeMeta: React.FC<{
 
   const memItem = (r: TurnMemoryRow, i: number): React.ReactNode => (
     <span key={`${r.code}-${i}`}>
-      {r.code ? <Link to={codeHref(r.code)}>{r.title || '查看这条记忆'}</Link> : r.title}
+      {r.code ? <Link to={codeHref(r.code)}>{r.title || '查看这条记忆'}</Link> : <TopicText text={r.title} />}
     </span>
   );
 
@@ -456,12 +457,12 @@ export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = 
         <div className="att-panel" data-testid="att-delivery-panel">
           <div className="att-panel-row">
             <span className="att-panel-k">改动</span>
-            <span className="att-panel-v">{delivBits.join(' ｜ ')}</span>
+            <span className="att-panel-v"><TopicText text={delivBits.join(' ｜ ')} /></span>
           </div>
           {turn.delivery?.verified ? (
             <div className="att-panel-row">
               <span className="att-panel-k">自检</span>
-              <span className="att-panel-v">{turn.delivery.verified}</span>
+              <span className="att-panel-v"><TopicText text={turn.delivery.verified} /></span>
             </div>
           ) : null}
         </div>
@@ -473,8 +474,8 @@ export const TurnAttachments: React.FC<{ turn: TurnView; topicKey?: string }> = 
             <div className="att-panel-row" key={i}>
               <span className={`att-crit-st${c.state === '满足' ? '' : ' no'}`}>{c.state}</span>
               <span className="att-panel-v">
-                {c.item}
-                {c.evidence ? `（${c.evidence}）` : ''}
+                <TopicText text={c.item} />
+                {c.evidence ? <>（<TopicText text={c.evidence} />）</> : null}
               </span>
             </div>
           ))}
@@ -528,7 +529,7 @@ export const AnswerFoot: React.FC<{
 
   const memItem = (r: TurnMemoryRow, i: number): React.ReactNode => (
     <span key={`${r.code}-${i}`}>
-      {r.code ? <Link to={codeHref(r.code)}>{r.title || '查看这条记忆'}</Link> : r.title}
+      {r.code ? <Link to={codeHref(r.code)}>{r.title || '查看这条记忆'}</Link> : <TopicText text={r.title} />}
     </span>
   );
 
@@ -728,7 +729,7 @@ export const AnswerFoot: React.FC<{
       {handedBack ? (
         <div className="afoot-handed" data-testid="turn-handed-back" role="note">
           <CornerDownRight className="afoot-handed-ic" aria-hidden="true" />
-          <span className="afoot-handed-t">{handedBack}</span>
+          <span className="afoot-handed-t"><TopicText text={handedBack} /></span>
         </div>
       ) : null}
 
@@ -860,7 +861,7 @@ export const AnswerFoot: React.FC<{
                             {r.title || '查看这条记忆'}
                           </Link>
                         ) : (
-                          <span key={`m-${i}`}>{r.title}</span>
+                          <span key={`m-${i}`}><TopicText text={r.title} /></span>
                         ),
                       )}
                     </div>

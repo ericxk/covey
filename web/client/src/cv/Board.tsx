@@ -19,6 +19,7 @@ import { Head, SyncDot } from './Shell';
 import { ConclusionBand, Dot, RollNum, StateBar, StepCells, TodoBar, useTick } from './ui';
 import { type ToneKey } from './lib';
 import { STATES } from './look.gen';
+import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
 import { FALLBACK_FAILURE, liveEtaDisplay, mobileRunMeta, progressNote, splitTitle } from './topicText';
 import { askCounts, asks, askSum, BOARD_SWITCH_GATE_MS, boardLayoutSignature, groupShare, haltWords, projectResultTopic, type Asks } from './projectData';
 import {
@@ -150,19 +151,19 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
   const f = t.latest_failure;
   const actDelivery: SelectedDeliveryView = selectTopicDelivery(t, { tone });
   const since: string = waitText(Math.max(60, now - t.updated_at));
-  let line: React.ReactNode;
+  let line: string;
   let meta: string;
   if (tone === 'waiting') {
-    line = <>要你定：{item ? item.question : oneLineText(t.latest, 120) || '在等你的回复'}</>;
+    line = `要你定：${item ? item.question : oneLineText(t.latest, 120) || '在等你的回复'}`;
     meta = `等了 ${since}`;
   } else if (tone === 'stopped') {
-    line = <>原因：{f ? splitTitle(f.title)[0] : '上一轮没做完'}</>;
+    line = `原因：${f ? splitTitle(f.title)[0] : '上一轮没做完'}`;
     meta = `${shortWhen(t.updated_at, now)} 停住`;
   } else {
     // 可能卡住：多久没动静从最后动静算（阈值是 Covey 的设置，不写死）
     const note = progressNote(t.progress, now);
     const quiet: string = note.text || `${waitText(Math.max(60, now - (t.progress?.last_activity_at ?? t.updated_at)))}没有新动静`;
-    line = <>{t.progress?.last_activity ? `${t.progress.last_activity}，` : ''}{quiet}</>;
+    line = `${t.progress?.last_activity ? `${t.progress.last_activity}，` : ''}${quiet}`;
     meta = t.progress?.plan_total ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total} 步` : '';
   }
   // 管家的题直达管家页，负责人与普通话题的题直达对应会话页作答
@@ -195,7 +196,7 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
           {auto.levelLabel}
         </span>
       ) : null}
-      <span className="nb-auto-txt">{auto.boardText}</span>
+      <span className="nb-auto-txt"><TopicText text={auto.boardText} /></span>
       {auto.kind === 'countdown' && q.auto_advance_holdable && !heldHere && !butler && canAnswer ? (
         <button
           type="button"
@@ -233,7 +234,7 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
           <span className="nb-mtitle">{whoName(t, p)}</span>
           <GroupTag t={t} />
         </div>
-        <p className="nb-clamp2">{line}</p>
+        <p className="nb-clamp2"><TopicText text={line} /></p>
         {autoStrip}
         {quick && q && item ? (
           <>
@@ -327,7 +328,7 @@ export const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: Snapshot
         ) : null}
       </div>
       <Link to={where} className="nb-actt" title={t.kind === 'topic' && t.number ? `${tno(t)} ${t.title}` : undefined}><Who t={t} p={p} /></Link>
-      <p className="nb-clamp2">{line}</p>
+      <p className="nb-clamp2"><TopicText text={line} /></p>
       {autoStrip}
       {quick && q && item ? (
         <div className="nb-opts">
@@ -409,7 +410,7 @@ export const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
         <span className="nb-meta">{shortWhen(p.updated_at)} 停住</span>
       </div>
       <Link to={base} className="nb-actt"><RoleAvatar name={p.avatar} size={22} /><span className="nb-who">{p.title}</span></Link>
-      <p className="nb-clamp2">原因：{p.status_reason || '已自动暂停'}</p>
+      <p className="nb-clamp2">原因：<TopicText text={p.status_reason || '已自动暂停'} /></p>
       <div className="nb-btns">
         {op.phase === 'done' ? null : (
           <button type="button" className="btn sm pri" disabled={op.busy} onClick={() => void reopenProject(op, p.key)}>
@@ -504,18 +505,17 @@ export const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: Re
     return (
       <div
         className="nb-mrun tone-running"
-        role="link"
-        tabIndex={0}
-        onClick={() => nav(where)}
-        onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(where); }}
+        onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+          if (!isInteractiveClickTarget(e.target)) nav(where);
+        }}
       >
         <span className="nb-mr1">
           <Dot tone={v.queued ? 'queued' : 'running'} />
-          {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : t.number ? <TopicBadge number={t.number} /> : null}
-          <b className="nb-mrt">{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
+          {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : t.number ? <TopicChip number={t.number} topicKey={t.key} /> : null}
+          <Link to={where} className="nb-mrt"><b>{isLead ? whoName(t, p) : t.title}</b><GroupTag t={t} /></Link>
         </span>
         <span className="nb-mr2">
-          <span className="nb-mrs">{step}</span>
+          <span className="nb-mrs"><TopicText text={step} /></span>
           {rightText ? (
             <span
               className="nb-mrp"
@@ -548,17 +548,16 @@ export const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: Re
     <div className={`nb-run-wrap${isLead ? ' is-lead' : ''}`}>
       <div
         className="nb-trow tone-running"
-        role="link"
-        tabIndex={0}
-        onClick={() => nav(where)}
-        onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(where); }}
+        onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+          if (!isInteractiveClickTarget(e.target)) nav(where);
+        }}
         {...(isLead ? {} : hoverPrefetch(qc, t.key))}
       >
         <StatusBadge status={v.queued ? 'idle' : 'running'} label={v.queued ? '排队' : '在做'} />
-        {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
+        {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : t.number ? <TopicChip number={t.number} topicKey={t.key} /> : <TopicBadge number={t.number} />}
         <span className="nb-tt">
-          <b>{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
-          <small>{step}</small>
+          <Link to={where}><b>{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b></Link>
+          <small><TopicText text={step} /></small>
         </span>
         <span className="nb-eta" title={runEta.tip || undefined}>{eta}</span>
         {total ? <StepCells done={done} total={total} /> : <span />}
@@ -596,21 +595,33 @@ export const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; del
   const line: string = project
     ? (done ? `${done.number ? `T${done.number} ` : ''}${done.title}` : '专项里有话题做完了')
     : t.latest_role !== 'owner' ? oneLineText(t.latest, 90) : '';
+  const lineNode: React.ReactNode = project && done && done.number
+    ? (
+      <>
+        <TopicChip number={done.number} topicKey={done.key} />
+        {done.title ? <> <TopicText text={done.title} /></> : null}
+      </>
+    )
+    : line ? <TopicText text={line} /> : null;
   // 专项这一条用专项头像，不用 T 号徽标：T 号属于做完的那个话题，写在后面
-  const badge: React.ReactNode = project ? <RoleAvatar name={project.avatar} size={22} /> : <TopicBadge number={t.number} />;
+  const badge: React.ReactNode = project
+    ? <RoleAvatar name={project.avatar} size={22} />
+    : t.number
+      ? <TopicChip number={t.number} topicKey={t.key} />
+      : <TopicBadge number={t.number} />;
+  const rowHref: string = topicPath(t);
   if (!desktop) {
     return (
       <div
         className={`nb-row nb-res nb-mres${delivery.held ? ' is-held' : ''}`}
-        role="link"
-        tabIndex={0}
-        onClick={() => nav(topicPath(t))}
-        onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}
+        onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+          if (!isInteractiveClickTarget(e.target)) nav(rowHref);
+        }}
       >
         <div className="nb-mres-head">
           <div className="nb-mres-top">
             {project || t.number ? badge : null}
-            <b className="nb-rowt">{title}</b>
+            <Link to={rowHref} className="nb-rowt"><b>{title}</b></Link>
           </div>
           {seen ? (
             <span className="nb-meta nb-right short">已看过</span>
@@ -625,11 +636,11 @@ export const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; del
             </button>
           )}
         </div>
-        {t.chat || delivery.phase || line ? (
+        {t.chat || delivery.phase || lineNode ? (
           <div className="nb-mres-meta">
             <GroupTag t={t} />
             <DeliveryPhaseTag dv={delivery} />
-            {line ? <div className="nb-mres-sub">{line}</div> : null}
+            {lineNode ? <div className="nb-mres-sub">{lineNode}</div> : null}
           </div>
         ) : null}
       </div>
@@ -638,18 +649,17 @@ export const ResultRow: React.FC<{ t: SnapshotTopic; snap: SnapshotResponse; del
   return (
     <div
       className={`nb-row nb-res${delivery.held ? ' is-held' : ''}`}
-      role="link"
-      tabIndex={0}
-      onClick={() => nav(topicPath(t))}
-      onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}
+      onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+        if (!isInteractiveClickTarget(e.target)) nav(rowHref);
+      }}
     >
       <div className="nb-rowh">
         <StatusBadge status="done" label={delivery.phase || '有结果'} />
         {badge}
-        <b className="nb-rowt">{title}</b>
+        <Link to={rowHref} className="nb-rowt"><b>{title}</b></Link>
         <GroupTag t={t} />
         <DeliveryPhaseTag dv={delivery} />
-        <span className="nb-rowl nb-inl">{line}</span>
+        <span className="nb-rowl nb-inl">{lineNode}</span>
         {seen ? (
           <span className="nb-meta nb-right">已记为看过</span>
         ) : (
@@ -775,7 +785,7 @@ const BoardConclusionRender: React.FC<BoardConclusionProps & { syncedAtIso: stri
     >
       {ledgerDrawer}
       {/* 只有 1 件时下面的卡就是它，结论带不再重复 */}
-      {act > 1 && firstLine ? <TodoBar>{oneLineText(firstLine, 60)}</TodoBar> : null}
+      {act > 1 && firstLine ? <TodoBar><TopicText text={oneLineText(firstLine, 60)} /></TodoBar> : null}
       <StateBar legend={false} parts={stateParts} />
     </ConclusionBand>
   );

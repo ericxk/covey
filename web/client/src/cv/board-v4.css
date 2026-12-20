@@ -738,10 +738,16 @@
     font-size: 14px;
     font-weight: 500;
     color: var(--ui-ink);
+    text-decoration: none;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+  }
+
+  .cv .nb-rowt:hover {
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 
   .cv .nb-right {

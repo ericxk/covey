@@ -47,7 +47,7 @@
     color: var(--ui-ink-3);
   }
 
-  .cv button.act-head:hover,
+  .cv .act-head:not(.is-static):hover,
   .cv .act-cl-head:hover {
     background: var(--ui-hover);
     color: var(--ui-ink);

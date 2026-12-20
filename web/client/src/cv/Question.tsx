@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, FileText, MoreHorizontal, OctagonX, Paperclip, Plus, SkipForward, Sparkles, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { GlideMenu, Odometer, SlideSwap } from '@/components/ui/motion';
-import { UPLOAD_MAX_FILES, type OutboxView, type QuestionItem, type QuestionOption, type QuestionView, type SettingsConfigPage, type SettingsError, type SnapshotTopic } from '@shared/api.interface';
+import { UPLOAD_MAX_FILES, type OutboxView, type QuestionItem, type QuestionOption, type QuestionSourceRef, type QuestionView, type SettingsConfigPage, type SettingsError, type SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
@@ -22,6 +22,7 @@ import { useComposerFiles } from './ComposerFiles';
 import { QuestionEditor, QuestionMoreMenu } from './QuestionInput';
 import { QuestionDecisionPack } from './QuestionDecisionPack';
 import { QuestionSamples } from './QuestionSamples';
+import { TopicChip, TopicText } from './TopicChip';
 import { hasQuestionSamples, visibleDecisionPack } from './questionDecision';
 import { Sheet } from './m/Sheet';
 import { usePaneActive } from '@client/src/lib/keepAlive';
@@ -818,7 +819,7 @@ export const QuestionPanel: React.FC<{
           <Check className="qh-ic-ok" aria-hidden="true" />
           <span>{foldHead}</span>
           <span className="t3 qh-preview">
-            {question.questions[0]?.question ?? ''}
+            <TopicText text={question.questions[0]?.question ?? ''} />
           </span>
           <button
             type="button"
@@ -885,10 +886,10 @@ export const QuestionPanel: React.FC<{
     const hideLegacyCtx: boolean = Boolean(decisionPack?.background);
     return (
       <div key={q.id} className="q-item" data-missing={flag ? '1' : undefined}>
-        {q.header && (!multiQ || showAll) ? <div className="mini-note">{q.header}</div> : null}
+        {q.header && (!multiQ || showAll) ? <div className="mini-note"><TopicText text={q.header} /></div> : null}
         <div className="qt">
           {multiQ ? `${qi + 1}. ` : ''}
-          {q.question}
+          <TopicText text={q.question} />
           {q.multiple ? <span className="t3 q-multi">（可多选）</span> : null}
           {flag ? <span className="q-flag"> · 还没处理</span> : null}
         </div>
@@ -901,7 +902,7 @@ export const QuestionPanel: React.FC<{
             <div className="q-ctx">
               <div className="q-ctx-body">
                 <span className="q-ctx-lbl">背景：</span>
-                {expanded || !ctxInfo.long ? ctxInfo.text : ctxInfo.preview}
+                <TopicText text={expanded || !ctxInfo.long ? ctxInfo.text : ctxInfo.preview} />
               </div>
               {ctxInfo.long ? (
                 <button
@@ -1042,16 +1043,92 @@ export const QuestionPanel: React.FC<{
           收起 <ChevronDown className="qh-chev" aria-hidden="true" />
         </button>
       </div>
-      {sourceTopic ? (
-        <div className="q-src" data-testid="question-source-bar">
-          <FileText className="q-src-ic" aria-hidden="true" />
-          <span className="q-src-txt" title={sourceTopic.title || undefined}>
-            说明来自 <b>{sourceTopic.number ? `T${sourceTopic.number}` : '来源话题'}</b>
-            {sourceTopic.title ? ` · ${sourceTopic.title}` : ''}
-          </span>
-          {onJumpToSource || sourceTopic.canOpen ? (
-            <div className="q-src-acts">
-              {onJumpToSource ? (
+      {question.summary ? (
+        <div className="q-summary" data-testid="question-summary">
+          <span className="q-summary-lbl">背景说明</span>
+          <div className="q-summary-body"><TopicText text={question.summary} /></div>
+        </div>
+      ) : null}
+      {(() => {
+        const refs: QuestionSourceRef[] = question.source_topics?.length
+          ? question.source_topics
+          : sourceTopic
+            ? [{ topic_key: sourceTopic.key, number: sourceTopic.number ?? 0, title: sourceTopic.title }]
+            : [];
+        const omitted: number = question.source_topics_omitted ?? 0;
+        if (!refs.length && !onJumpToSource) return null;
+        return (
+          <div className="q-src" data-testid="question-source-bar">
+            <FileText className="q-src-ic" aria-hidden="true" />
+            <div className="q-src-list">
+              <span className="q-src-lbl">{refs.length > 1 ? '依据来源' : '说明来自'}</span>
+              {refs.map((ref: QuestionSourceRef) => {
+                const badge: string | undefined = ref.inferred
+                  ? '推断'
+                  : ref.custody === 'delegated'
+                    ? '托管'
+                    : ref.custody === 'owner_driven'
+                      ? '亲管'
+                      : undefined;
+                if (ref.number > 0) {
+                  const safeKey: string | undefined = question.source_topics?.length
+                    ? ref.topic_key
+                    : sourceTopic?.canOpen
+                      ? ref.topic_key
+                      : undefined;
+                  return (
+                    <TopicChip
+                      key={ref.topic_key}
+                      number={ref.number}
+                      topicKey={safeKey}
+                      title={ref.title || undefined}
+                      inferred={ref.inferred}
+                      badge={badge}
+                      testId="question-source-chip"
+                    />
+                  );
+                }
+                if (!question.source_topics?.length && sourceTopic) {
+                  return sourceTopic.canOpen ? (
+                    <Link
+                      key={ref.topic_key}
+                      className="q-src-link short"
+                      to={`/topics/${encodeURIComponent(ref.topic_key)}`}
+                      title={ref.title || undefined}
+                      data-testid="question-source-link"
+                    >
+                      {ref.title || '来源话题'}
+                    </Link>
+                  ) : (
+                    <span
+                      key={ref.topic_key}
+                      className="q-src-link short"
+                      title={ref.title || undefined}
+                    >
+                      {ref.title || '来源话题'}
+                    </span>
+                  );
+                }
+                return (
+                  <Link
+                    key={ref.topic_key}
+                    className="q-src-link short"
+                    to={`/topics/${encodeURIComponent(ref.topic_key)}`}
+                    title={ref.title || undefined}
+                    data-testid="question-source-link"
+                  >
+                    {ref.title || '来源话题'}
+                  </Link>
+                );
+              })}
+              {omitted > 0 ? (
+                <span className="q-src-more" data-testid="question-source-omitted">
+                  +{omitted} 个来源
+                </span>
+              ) : null}
+            </div>
+            {onJumpToSource ? (
+              <div className="q-src-acts">
                 <button
                   type="button"
                   className="q-src-btn short"
@@ -1060,20 +1137,11 @@ export const QuestionPanel: React.FC<{
                 >
                   看上方说明
                 </button>
-              ) : null}
-              {sourceTopic.canOpen ? (
-                <Link
-                  className="q-src-link short"
-                  to={`/topics/${encodeURIComponent(sourceTopic.key)}`}
-                  data-testid="question-source-link"
-                >
-                  打开话题 ›
-                </Link>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+              </div>
+            ) : null}
+          </div>
+        );
+      })()}
       {multiQ && !showAll ? (
         <>
           <div className="q-step-tabs" role="tablist" aria-label="题目切换" data-testid="question-step-tabs">
@@ -1544,11 +1612,11 @@ const AutoSettledPanel: React.FC<{ question: QuestionView }> = ({ question }) =>
       {s.answerText ? (
         <div className="q-auto-settled-ans">
           <b>按推荐项继续</b>
-          <span>{s.answerText}</span>
+          <span><TopicText text={s.answerText} /></span>
         </div>
       ) : null}
       <div className="q-auto-settled-foot">
-        <div className="q-auto-boundary">{s.boundary}</div>
+        <div className="q-auto-boundary"><TopicText text={s.boundary} /></div>
         <AutoControlActions token={question.token} topicKey={question.topic_key} control={ctl} />
       </div>
     </div>
@@ -1572,7 +1640,18 @@ const AsidePanel: React.FC<{ form: QuestionForm }> = ({ form }) => {
       </div>
       <div className="t3 q-aside-note">
         这些题已标记为跳过，会在下一轮开始时告知模型；此前可随时撤销。
-        {question.questions[0] ? ` 第一题：${question.questions[0].question.length > 40 ? `${question.questions[0].question.slice(0, 40)}…` : question.questions[0].question}` : ''}
+        {question.questions[0] ? (
+          <>
+            {' 第一题：'}
+            <TopicText
+              text={
+                question.questions[0].question.length > 40
+                  ? `${question.questions[0].question.slice(0, 40)}…`
+                  : question.questions[0].question
+              }
+            />
+          </>
+        ) : null}
       </div>
       <PhaseLine form={form} />
     </div>

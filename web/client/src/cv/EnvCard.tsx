@@ -1,9 +1,9 @@
 /** 待审核里“写进 AGENTS.md”的建议卡：先看预览，点了才写（从 HomeDoc.tsx 搬出来，T1171）。 */
 import React, { useState } from 'react';
-import { Link } from 'react-router-dom';
 import type { HomeFiles, MemoryReviewItem, SettingsHomePage } from '@shared/api.interface';
 import { ReceiptLine, type Ctx, type Receipt } from './MemoryCenter';
 import { ENV_HERE_WORDS, agentsTail, keepInMemoryOp, rejectOp, titleShown, writeAgentsOp } from './memoryCenter';
+import { TopicChip, TopicText } from './TopicChip';
 
 /* ---------- AGENTS.md 建议（待审核 type env） ---------- */
 /** 「写入 AGENTS.md」先在下面展开预览（AGENTS.md 最后几行 + 要加的那一行），确认时带着预览时的 sha（终端里改过就不写）；
@@ -19,18 +19,19 @@ export const EnvCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; home: SettingsHo
       : !home.agents ? '主目录还没有 AGENTS.md，先在下面写一些内容保存'
         : home.agents.error ? `AGENTS.md ${home.agents.error}` : docBusy;
   const tail = agentsTail(agents ?? null);
-  const from: string = r.from?.topic_number ? `T${r.from.topic_number}` : '';
   return (
     <li className="mc-rv ws-env" data-testid="workspace-review-env">
       <div className="mc-t1">
         <span className="mc-off short">AGENTS.md 建议</span>
-        <span className="mc-title wrap">{titleShown(r) ? r.title : r.text}</span>
+        <span className="mc-title wrap"><TopicText text={titleShown(r) ? r.title : r.text} /></span>
       </div>
       <div className="mc-meta wrap">{ENV_HERE_WORDS}</div>
       <p className="mc-text mono wrap">{line}</p>
-      {why ? <span className="mc-sub">建议写入原因：{why}</span> : null}
-      {r.quote ? <span className="mc-sub">你的原话：“{r.quote}”</span> : null}
-      {from ? <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span> : null}
+      {why ? <span className="mc-sub">建议写入原因：<TopicText text={why} /></span> : null}
+      {r.quote ? <span className="mc-sub">你的原话：“<TopicText text={r.quote} />”</span> : null}
+      {r.from?.topic_number ? (
+        <span className="mc-sub">出处：<TopicChip number={r.from.topic_number} topicKey={r.from.topic_key ?? undefined} /></span>
+      ) : null}
       {open ? (
         <div className="ws-preview" data-testid="workspace-env-preview">
           {!agents ? <span className="mc-sub">读取 AGENTS.md…</span> : (

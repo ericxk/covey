@@ -12,6 +12,7 @@ import {
   choice, dismissible, failedRun, failWords, isOpen, look, nextWords, outcome, panelWords, progressShare, remember, shown,
   wantsSettings, TIDY_SHOW_ALL, TIDY_WORD, type TidyChoice, type TidyLastRun, type TidyLook, type TidyProposal, type TidyTopic,
 } from './tidyData';
+import { TopicText, isInteractiveClickTarget } from './TopicChip';
 import './tidy.css';
 
 /** 点「知道了」时全部建议的样子（tidyData.ts remember）；点收起时要你定的是哪几条（tidyData.ts startOpen） */
@@ -126,7 +127,7 @@ const TopicList: React.FC<{ topics: TidyTopic[] }> = ({ topics }) => {
       {list.map((t: TidyTopic) => (
         <li key={t.key}>
           <Link to={`/topics/${encodeURIComponent(t.key)}`} className="nb-tno">{t.label}</Link>
-          <span className="td-tt">{t.title}</span>
+          <span className="td-tt"><TopicText text={t.title} /></span>
         </li>
       ))}
       {fold ? (
@@ -141,8 +142,8 @@ const TopicList: React.FC<{ topics: TidyTopic[] }> = ({ topics }) => {
 /** 最近一次没整理成（T884）：红字原因（整理卡上那句，带问的是哪个 Harness），下一步，再试没用时「去设置」换辅助模型 */
 const FailNote: React.FC<{ r: TidyLastRun }> = ({ r }) => (
   <div className="td-fail" role="alert">
-    <p className="td-fail-w">{failWords(r)}</p>
-    <p className="td-fail-n">{nextWords(r)}</p>
+    <p className="td-fail-w"><TopicText text={failWords(r)} /></p>
+    <p className="td-fail-n"><TopicText text={nextWords(r)} /></p>
     {wantsSettings(r) ? <Link className="btn sm td-fail-go" to="/settings/config">去设置</Link> : null}
   </div>
 );
@@ -161,9 +162,9 @@ const RunBar: React.FC<{ l: TidyLook }> = ({ l }) => {
 /** 来源、原因、目标、话题：要你定的一块里直接摆出来，定好的一行点开才有 */
 const Facts: React.FC<{ p: TidyProposal }> = ({ p }) => (
   <>
-    {p.from ? <p className="td-from">{p.from}</p> : null}
-    {p.why ? <p className="td-why">原因：{p.why}</p> : null}
-    {p.goal ? <p className="td-goal">目标：{p.goal}</p> : null}
+    {p.from ? <p className="td-from"><TopicText text={p.from} /></p> : null}
+    {p.why ? <p className="td-why">原因：<TopicText text={p.why} /></p> : null}
+    {p.goal ? <p className="td-goal">目标：<TopicText text={p.goal} /></p> : null}
     {p.topics.length ? <TopicList topics={p.topics} /> : null}
   </>
 );
@@ -198,7 +199,7 @@ const OpenCard: React.FC<{ p: TidyProposal; onDecided: (id: string) => void }> =
     <article className="td-a">
       <div className="td-head">
         <span className="td-tag">{p.tag}</span>
-        <b className="td-title">{p.headline}</b>
+        <b className="td-title"><TopicText text={p.headline} /></b>
       </div>
       <Facts p={p} />
       {ph?.phase !== 'done' ? (
@@ -207,7 +208,7 @@ const OpenCard: React.FC<{ p: TidyProposal; onDecided: (id: string) => void }> =
           <button type="button" className="btn sm txt" disabled={busy} onClick={() => void decide('decline')}>不用</button>
         </div>
       ) : null}
-      {ph ? <p className={`td-settled${ph.phase === 'failed' ? ' st-failed' : ''}`} role={ph.phase === 'failed' ? 'alert' : 'status'}>{ph.message}</p> : null}
+      {ph ? <p className={`td-settled${ph.phase === 'failed' ? ' st-failed' : ''}`} role={ph.phase === 'failed' ? 'alert' : 'status'}><TopicText text={ph.message} /></p> : null}
     </article>
   );
 };
@@ -223,21 +224,36 @@ const SettledRow: React.FC<{ p: TidyProposal; project: string; said: boolean }> 
   const bad: boolean = o.tone === 'bad';
   return (
     <div className={`td-row${open ? ' open' : ''}${project ? ' has-go' : ''}`}>
-      <button type="button" className="td-rt" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} title={note}>
+      <div
+        className="td-rt"
+        title={note}
+        onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+          if (!isInteractiveClickTarget(e.target)) setOpen(!open);
+        }}
+      >
         <span className="td-tag">{p.tag}</span>
-        <span className="td-rh">{p.headline}</span>
+        <span className="td-rh"><TopicText text={p.headline} /></span>
         {p.topics.length > 1 ? <span className="td-rn">{p.topics.length} 个话题</span> : null}
         <span className={`td-out ${o.tone}`}>{o.word}</span>
-        <ChevronDown className="td-chev" />
-      </button>
+        <button
+          type="button"
+          className="cv-fold-btn"
+          aria-expanded={open}
+          aria-controls={id}
+          aria-label={open ? '收起整理建议' : '展开整理建议'}
+          onClick={() => setOpen(!open)}
+        >
+          <ChevronDown className="td-chev" aria-hidden="true" />
+        </button>
+      </div>
       <span className="td-go-slot">
         {project ? <Link className="td-go" to={`/projects/${encodeURIComponent(project)}`}>去专项 ›</Link> : null}
       </span>
-      {said && !open && note ? <p className={`td-said${bad ? ' st-failed' : ''}`}>{note}</p> : null}
+      {said && !open && note ? <p className={`td-said${bad ? ' st-failed' : ''}`}><TopicText text={note} /></p> : null}
       {open ? (
         <div className="td-detail" id={id}>
           <Facts p={p} />
-          {note ? <p className={`td-settled${bad ? ' st-failed' : ''}`}>{note}</p> : null}
+          {note ? <p className={`td-settled${bad ? ' st-failed' : ''}`}><TopicText text={note} /></p> : null}
         </div>
       ) : null}
     </div>
@@ -304,17 +320,25 @@ export const TidyPanel: React.FC = () => {
   if (!open) {
     return (
       <div className={`td-line${l.open.length ? ' asking' : ''}`}>
-        <button type="button" className="td-lm" onClick={unfold} aria-expanded={false}>
+        <div
+          className="td-lm"
+          onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+            if (!isInteractiveClickTarget(e.target)) unfold();
+          }}
+        >
           <span className="td-tag">整理专项</span>
           {w.state ? <span className="td-state">{w.state}</span> : null}
           {w.count ? <span className="td-cnt td-mn">{w.count}</span> : null}
-          {w.head ? <b>{w.head}</b> : null}
+          {w.head ? <b><TopicText text={w.head} /></b> : null}
           {w.more ? <span className="td-cnt td-lmore">{w.more}</span> : null}
-          {w.run ? <span className="td-cnt td-lm-note">{w.run}</span> : null}
+          {w.run ? <span className="td-cnt td-lm-note"><TopicText text={w.run} /></span> : null}
           {w.failed ? <span className="td-cnt st-failed">{w.failed}</span> : null}
-          {w.fail ? <span className="td-cnt td-lm-note st-failed">{w.fail}</span> : null}
-          <span className="td-open"><span className="td-ot">展开</span><ChevronDown /></span>
-        </button>
+          {w.fail ? <span className="td-cnt td-lm-note st-failed"><TopicText text={w.fail} /></span> : null}
+          <button type="button" className="td-open" onClick={unfold} aria-expanded={false}>
+            <span className="td-ot">展开</span>
+            <ChevronDown aria-hidden="true" />
+          </button>
+        </div>
         {canGo ? <button type="button" className="td-x" onClick={dismiss} title="暂时收起，有新建议时重新显示">知道了</button> : null}
       </div>
     );

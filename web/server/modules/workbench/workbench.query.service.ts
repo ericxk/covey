@@ -38,6 +38,7 @@ import type {
   StatsResponse,
   StepsFetchResult,
   TidyResponse,
+  TopicByNumberResponse,
   TopicCatalogPage,
   TopicLedgerResponse,
   TopicBrief,
@@ -62,7 +63,7 @@ import {
 import { actionsOf, backgroundOf, checklistOf, gapsOf, leadAttentionOf, projectNotesOf, reposOf } from './workbench.shapes';
 import { StatsReads } from './workbench.stats';
 import { WB_DB } from './workbench.tokens';
-import { arr, asRows, finite, num, obj, oneLine, str } from './workbench.util';
+import { arr, asRows, finite, num, obj, oneLine, safeJson, str } from './workbench.util';
 
 interface TopicRow {
   key: string;
@@ -214,6 +215,65 @@ export class WorkbenchQueryService {
     if (!t) throw new NotFoundException('网页上找不到原文（可能太早，或只在飞书里）');
     const kind: TopicKind = t.kind === 'butler' ? 'butler' : t.kind === 'lead' ? 'lead' : 'topic';
     return { topic_key: topicKey, kind, project_key: t.project_key || null, seq, turn_key: turnKey };
+  }
+
+  /** v115：按 T 号反查话题（依次命中 topics 近期表、topic_catalog 全量索引与历史 topic_archive 回退） */
+  async topicByNumber(number: number): Promise<TopicByNumberResponse> {
+    if (!Number.isInteger(number) || number < 1 || number > 999_999) {
+      return { found: false, number };
+    }
+    const live = asRows<{ key: string; number: number; title: string; project_key: string | null; kind: string }>(
+      await this.db.execute(sql`select key, number, title, project_key, coalesce(nullif(data->>'kind', ''), 'topic') as kind
+        from topics where number = ${number} order by updated_at desc, key desc limit 1`),
+    )[0];
+    if (live && str(live.key)) {
+      const kind: TopicKind = live.kind === 'butler' ? 'butler' : live.kind === 'lead' ? 'lead' : 'topic';
+      return {
+        found: true,
+        key: str(live.key),
+        number: num(live.number, number),
+        title: str(live.title),
+        project_key: live.project_key ? str(live.project_key) : null,
+        kind,
+        in_board: true,
+        source: 'topics',
+      };
+    }
+    const cat = await this.finder.catalog.findByNumber(number);
+    if (cat && cat.key) {
+      return {
+        found: true,
+        key: cat.key,
+        number: cat.number ?? number,
+        title: cat.title,
+        project_key: cat.project_key,
+        kind: 'topic',
+        in_board: false,
+        source: 'catalog',
+      };
+    }
+    const archRow = asRows<{ value: unknown }>(
+      await this.db.execute(sql`select value from sync_state where name = 'topic_archive' limit 1`),
+    )[0];
+    if (archRow) {
+      const value: Record<string, unknown> = obj(typeof archRow.value === 'string' ? safeJson(archRow.value) : archRow.value);
+      for (const raw of arr<unknown>(obj(value.data).topics)) {
+        const item: Record<string, unknown> = obj(raw);
+        if (num(item.number) === number && str(item.key)) {
+          return {
+            found: true,
+            key: str(item.key),
+            number,
+            title: str(item.title),
+            project_key: str(item.project_key) || null,
+            kind: 'topic',
+            in_board: false,
+            source: 'archive',
+          };
+        }
+      }
+    }
+    return { found: false, number };
   }
 
   /** v103：话题索引的一页（workbench.catalog.ts），全部话题按最后活动新的在前 */

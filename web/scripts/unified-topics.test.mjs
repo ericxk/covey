@@ -236,7 +236,9 @@ test('外壳与外围接入检查：预热退避续拉、仅拉齐才解除标�
   assert.doesNotMatch(conv, /网页仅显示最近 100 轮对话/u);
 
   const mem = read('cv/MemoryPanel.tsx');
-  assert.match(mem, /useTopicIndexStore/u);
+  assert.match(mem, /<TopicChip\b/u);
+  const chip = read('cv/TopicChip.tsx');
+  assert.match(chip, /useTopicIndexStore/u);
 
   const aut = read('cv/settings/AutonomyScopePanel.tsx');
   assert.doesNotMatch(aut, /历史话题（不在近期快照中）/u);

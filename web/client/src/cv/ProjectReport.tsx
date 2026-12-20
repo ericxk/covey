@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import { Check, ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
 import type { ReportResponse, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { usePaneNavigate } from './PaneContext';
 import { metrics, type ProjectMetrics } from './projectData';
 import { buildReport, ticks, type Lane, type ReportModel, type Round } from './reportData';
 import { DONE_SHOWN, PLAN_EXPLAIN, PLAN_PREVIEW, TIMELINE_ID, WAIT_LABEL, defaultWindow, doneMarks, groupLanes, lastAt, laneTip, phoneDefault, phoneWindows, planDeltaText, planMins, planSummary, segments, selectPlanList, tickLabels, timelineFoldLabel, windows, type DoneMark, type Overrun, type PhoneWindows, type PlanFilter, type PlanSummary, type Seg, type Window } from './reportView';
@@ -11,6 +10,8 @@ import { dayKey, fmtDur, fmtTok, hhmm, shortWhen } from './format';
 import { retroOf, waited, type Retro } from './briefOne';
 import { selectTopicView } from './topicSelectors';
 import { Sheet } from './m/Sheet';
+import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
+import { parseTopicLabelNumber } from './topicRef';
 
 const GREY = 'var(--bar-actual)';
 const mins = (sec: number): string => `${Math.max(0, Math.round(sec / 60))} 分`;
@@ -50,7 +51,7 @@ const trackProps = (l: Lane, w: Window, now: number, onTip: OnTip | undefined, l
   },
 } : {});
 
-const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onOpen: (key: string) => void; onTip?: OnTip }> = ({ l, w, now, desktop, onOpen, onTip }) => {
+const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onTip?: OnTip }> = ({ l, w, now, desktop, onTip }) => {
   const span: number = Math.max(w.w1 - w.w0, 60);
   const pct = (v: number): number => Math.min(100, Math.max(0, ((v - w.w0) / span) * 100));
   const segs: Seg[] = segments(l.rounds).filter((g: Seg) => g.e >= w.w0 && g.s <= w.w1);
@@ -62,10 +63,10 @@ const LaneRow: React.FC<{ l: Lane; w: Window; now: number; desktop: boolean; onO
   const name: string = l.title ? `${l.label} ${l.title}` : l.label;
   return (
     <div className="rtl-row">
-      <a className="rtl-nm" role="button" title={`${name}（点开话题）`} onClick={() => onOpen(l.key)}>
+      <Link className="rtl-nm" to={`/topics/${encodeURIComponent(l.key)}`} title={`${name}（点开话题）`}>
         <span className="n">{l.label}</span>
         {desktop ? <span>{l.title}</span> : null}
-      </a>
+      </Link>
       <div className="rtl-tr" {...trackProps(l, w, now, desktop ? undefined : onTip, `${name}：${l.rounds.length} 轮，点一下看这一处的时间`)}>
         {segs.map((g: Seg, i: number) => {
           const a: number = pct(g.s);
@@ -214,7 +215,6 @@ const Fold: React.FC<{
  * 手机（手机端重构第 3 批）：时间范围是「今天 / 7 天 / 全部」加「日期」面板；一行 44px，点轨道弹小卡写那一处的起止时刻（不靠悬停的 title）；
  * 做完的勾聚在「做完 N」那一行、同一刻的合成 ✓×N，勾和预计做完的标记都夹在轨道里、不伸出“现在”那条线 */
 const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: number; desktop: boolean }> = ({ model, lead, now, desktop }) => {
-  const nav = usePaneNavigate();
   const opts: Window[] = useMemo(() => windows(model.t0, now), [model.t0, now]);
   const popts: PhoneWindows = useMemo(() => phoneWindows(model.t0, now), [model.t0, now]);
   const [key, setKey] = useState<string>(() => (desktop ? defaultWindow(model.lanes, opts) : phoneDefault(model.lanes, popts)));
@@ -243,15 +243,12 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
   const span: number = Math.max(w.w1 - w.w0, 60);
   const pct = (v: number): number => Math.min(100, Math.max(0, ((v - w.w0) / span) * 100));
   const leadRounds: Round[] = lead ? lead.rounds.filter((r: Round) => r.e >= w.w0 && r.s <= w.w1) : [];
-  const onOpen = (k: string): void => {
-    void nav(`/topics/${encodeURIComponent(k)}`);
-  };
   const toggle = (k: string): void => setOpen((o) => ({ ...o, [k]: !o[k] }));
   const nowIn: boolean = now >= w.w0 && now <= w.w1 + 60;
   // 手机端宽度较窄，限制刻度数防止日期标签重叠
   const axis: number[] = ticks(w.w0, w.w1, desktop ? 6 : 4);
   const axisText: string[] = tickLabels(axis, now);
-  const row = (l: Lane) => <LaneRow key={l.key} l={l} w={w} now={now} desktop={desktop} onOpen={onOpen} onTip={onTip} />;
+  const row = (l: Lane) => <LaneRow key={l.key} l={l} w={w} now={now} desktop={desktop} onTip={onTip} />;
   const hasMainTracks: boolean = Boolean(lead || g.live.length || g.done.length);
   const hasFolds: boolean = Boolean(moreDone.length || g.older.length || g.idle.length);
   const doneFold = timelineFoldLabel('done', moreDone.length, w.key, !!open.done);
@@ -325,7 +322,7 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
             ) : null}
           </div>
         ) : null}
-        {tip ? <div className="rtl-tip" role="status" style={{ top: tip.top }}>{tip.text}</div> : null}
+        {tip ? <div className="rtl-tip" role="status" style={{ top: tip.top }}><TopicText text={tip.text} /></div> : null}
       </div>
     </div>
   );
@@ -405,6 +402,23 @@ const TokenTable: React.FC<{ model: ReportModel; desktop: boolean; overs: Set<st
     });
   const colour = (lane: Lane, live: boolean, failed: boolean): string => (live ? 'var(--run)' : failed ? 'var(--fail)' : lane.lead ? 'var(--a1)' : GREY);
   const nameOf = (l: Lane): string => (l.lead ? '负责人' : l.title ? `${l.label} ${l.title}` : l.label);
+  const renderLaneName = (l: Lane): React.ReactNode => {
+    if (l.lead) return '负责人';
+    const num: number | null = parseTopicLabelNumber(l.label);
+    if (num !== null) {
+      return (
+        <>
+          <TopicChip number={num} topicKey={l.key} />
+          {l.title ? <> <TopicText text={l.title} /></> : null}
+        </>
+      );
+    }
+    return (
+      <Link to={`/topics/${encodeURIComponent(l.key)}`} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+        {nameOf(l)}
+      </Link>
+    );
+  };
   const cols: number = desktop ? 6 : 4;
   return (
     <div className="card rt-card rpt-tok" style={{ minWidth: 0 }}>
@@ -416,7 +430,13 @@ const TokenTable: React.FC<{ model: ReportModel; desktop: boolean; overs: Set<st
         <p className="rpt-big">
           {groups.length > 2 ? (
             <>
-              共 {fmtTok(total)}，<b>前 {top3.length} 个话题占 {share}%</b>：{top3.map((g: TokenGroup) => `${nameOf(g.lane)}（${g.rounds.length} 轮）`).join('、')}。
+              共 {fmtTok(total)}，<b>前 {top3.length} 个话题占 {share}%</b>：
+              {top3.map((g: TokenGroup, i: number) => (
+                <React.Fragment key={g.lane.key}>
+                  {i > 0 ? '、' : null}
+                  {renderLaneName(g.lane)}（{g.rounds.length} 轮）
+                </React.Fragment>
+              ))}。
             </>
           ) : (
             <>共 {fmtTok(total)}。</>
@@ -432,17 +452,31 @@ const TokenTable: React.FC<{ model: ReportModel; desktop: boolean; overs: Set<st
             const c: string = colour(g.lane, g.live, g.failed && !g.live);
             return (
               <div key={g.lane.key} className={`rpt-li${unfolded ? ' open' : ''}`}>
-                <button type="button" className="rpt-lh" aria-expanded={unfolded} onClick={() => toggle(g.lane.key)}>
+                <div
+                  className="rpt-lh"
+                  onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+                    if (!isInteractiveClickTarget(e.target)) toggle(g.lane.key);
+                  }}
+                >
                   <span className="rpt-l1">
+                    <button
+                      type="button"
+                      className="cv-fold-btn"
+                      aria-expanded={unfolded}
+                      aria-label={unfolded ? '收起各轮明细' : '展开各轮明细'}
+                      onClick={() => toggle(g.lane.key)}
+                    >
+                      {unfolded ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                    </button>
                     <i className="dot" style={{ background: c }} aria-hidden="true" />
-                    <span className="tt">{nameOf(g.lane)}</span>
+                    <span className="tt">{renderLaneName(g.lane)}</span>
                     <span className="v mono">{g.tokens ? fmtTok(g.tokens) : '—'}</span>
                   </span>
                   <span className="rpt-l2">
                     <span className="rpt-bar"><i style={{ width: `${(g.tokens / max) * 100}%`, background: c }} /></span>
                     <span className="m">{g.rounds.length} 轮 · {g.seconds ? mins(g.seconds) : g.live ? '在跑' : '—'}{overs.has(g.lane.key) ? <span className="rpt-flag">超时</span> : null}</span>
                   </span>
-                </button>
+                </div>
                 {unfolded ? g.rounds.map((r: Round) => (
                   <div key={`${g.lane.key}:${r.turn.seq}`} className="rpt-lsub">
                     <span>第 {r.n} 轮 · {shortWhen(r.s)}</span>
@@ -480,12 +514,18 @@ const TokenTable: React.FC<{ model: ReportModel; desktop: boolean; overs: Set<st
               const Chev = unfolded ? ChevronDown : ChevronRight;
               return (
                 <React.Fragment key={lane.key}>
-                  <tr className="grp" onClick={() => toggle(lane.key)} title={unfolded ? '收起各轮' : '点开看各轮的输入、输出'}>
+                  <tr
+                    className="grp"
+                    onClick={(e: React.MouseEvent<HTMLTableRowElement>) => {
+                      if (!isInteractiveClickTarget(e.target)) toggle(lane.key);
+                    }}
+                    title={unfolded ? '收起各轮' : '点开看各轮的输入、输出'}
+                  >
                     <td>
                       <div className="nm">
                         <Chev />
                         <i className="dot" style={{ background: c }} />
-                        <span className="tt">{nameOf(lane)}</span>
+                        <span className="tt">{renderLaneName(lane)}</span>
                         {desktop ? <span className="t3" style={{ flex: 'none' }}>{g.rounds.length} 轮</span> : null}
                         {desktop && overs.has(lane.key) ? <span className="rpt-flag">超时</span> : null}
                       </div>
@@ -764,7 +804,7 @@ export const ProjectTimeline: React.FC<{
             <>
               <span>找你 <b>{retro.asked}</b> 次{retro.byLead ? `（代答 ${retro.byLead}）` : ''}</span>
               {retro.rework ? <span>返工 <b>{retro.rework}</b></span> : null}
-              {retro.longest[0] ? <span>最长等你 <b>{waited(retro.longest[0].sec)}</b>（{retro.longest[0].who}）</span> : null}
+              {retro.longest[0] ? <span>最长等你 <b>{waited(retro.longest[0].sec)}</b>（<TopicText text={retro.longest[0].who} />）</span> : null}
             </>
           ) : null}
         </span>
@@ -789,7 +829,7 @@ export const ProjectTimeline: React.FC<{
               {top ? (
                 <div className="bo-top3">
                   {retro.longest.map((x, i: number) => (
-                    <span key={i}>第 {i + 1} 长：{x.who} 等你 {waited(x.sec)}</span>
+                    <span key={i}>第 {i + 1} 长：<TopicText text={x.who} /> 等你 {waited(x.sec)}</span>
                   ))}
                 </div>
               ) : null}
@@ -818,7 +858,7 @@ export const ProjectTimeline: React.FC<{
               {noTopics ? null : <PlanVsActual model={model} sum={sum} desktop={desktop} />}
             </div>
           ) : null}
-          {p.status_reason ? <p className="t3 bo-tl-reason">{p.status_reason}</p> : null}
+          {p.status_reason ? <p className="t3 bo-tl-reason"><TopicText text={p.status_reason} /></p> : null}
         </div>
       ) : null}
     </section>

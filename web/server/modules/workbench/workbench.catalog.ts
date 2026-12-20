@@ -216,6 +216,24 @@ export class CatalogReads {
     }
   }
 
+  /** v115：按 T 号查单条全量索引行（命中 idx_topic_catalog_number）；表未建时优雅返回 null */
+  async findByNumber(number: number): Promise<TopicCatalogRow | null> {
+    if (this.skipped() || !Number.isInteger(number) || number < 1) return null;
+    try {
+      const hits: CatalogDbRow[] = asRows<CatalogDbRow>(await this.db.execute(sql`select c.key, c.number, c.title, c.project_key, c.essence, c.at, c.chat
+        from topic_catalog c where c.number = ${number} order by c.at desc, c.key desc limit 1`));
+      if (hits.length) {
+        this.filled = true;
+        return rowOf(hits[0]);
+      }
+      return null;
+    } catch (e) {
+      if (!missingTable(e)) throw e;
+      this.markMissing();
+      return null;
+    }
+  }
+
   private skipped(): boolean {
     return this.missingAt > 0 && Date.now() - this.missingAt < RETRY_MS;
   }

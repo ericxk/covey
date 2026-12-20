@@ -5530,3 +5530,134 @@ test('数据约定 v113：工作台在手态/托管态/手动未读在普通与 
   assert.equal(negRow.updated_at, 0);
   assert.equal(negRow.round, 0);
 });
+
+test('数据约定 v115：GET /api/topics/by-number/:number 按号解析（topics/catalog/archive/缺失/非法）与问题卡 summary + source_topics 透传', async () => {
+  const lr = await startLogin();
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const cookie = cookiePair(cookieOf(await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie }), 'covey_session'));
+  const now = Math.floor(Date.now() / 1000);
+  const prjKey = 'prj115aa';
+  const liveKey = 't115live000000000000000000000001';
+  const catKey = 't115cat0000000000000000000000002';
+  const arcKey = 't115arc0000000000000000000000003';
+  const leadKey = 't115lead000000000000000000000004';
+
+  const up = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'project', key: prjKey, rev: 'r115p', data: { key: prjKey, title: '统一链接专项', mode: 'project', status: '进行中', updated_at: now } },
+        { type: 'topic', key: liveKey, rev: 'r115l', data: { key: liveKey, number: 5115, title: '近期在板话题', kind: 'topic', state: '空闲', project_key: prjKey, updated_at: now } },
+        { type: 'topic', key: leadKey, rev: 'r115ld', data: { key: leadKey, number: 5116, title: '专项负责人', kind: 'lead', state: '等你回复', project_key: prjKey, updated_at: now } },
+        { type: 'catalog', key: catKey, rev: 'r115c', data: { key: catKey, number: 1402, title: '超 30 天老话题', project_key: prjKey, essence: '目录索引命中', at: now - 40 * 86400, chat: '' } },
+        {
+          type: 'settings',
+          key: 'topic_archive',
+          rev: 'r115a',
+          data: {
+            topics: [
+              { key: arcKey, number: 808, title: '仅在归档目录的话题', project: '旧专项标题（非键）', project_key: '', essence: '', at: now - 90 * 86400 },
+            ],
+            cut: 0,
+          },
+        },
+        {
+          type: 'question',
+          key: 'q-v115-open',
+          rev: 'r115q',
+          data: {
+            token: 'q-v115-open',
+            topic_key: leadKey,
+            state: 'open',
+            asked_at: now,
+            summary: '汇总 T5115 与 T1402 两处改造，需要你拍板上线节奏',
+            source_topics: [
+              { topic_key: liveKey, number: 5115, title: '近期在板话题', custody: 'delegated', auto_linked: true, secret: 'drop-me' },
+              { topic_key: catKey, number: 1402, title: '超 30 天老话题', inferred: true },
+            ],
+            source_topics_omitted: 2,
+            questions: [
+              {
+                id: 'q0',
+                header: '发布节奏',
+                question: '是否随 T5115 一并发布？',
+                options: [{ label: '一并发布（推荐）' }, { label: '分批发布' }],
+              },
+            ],
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(up.status < 300, true, await up.clone().text());
+
+  // 1. 鉴权守卫：无会话 401
+  assert.equal((await api('/api/topics/by-number/5115')).status, 401);
+
+  // 2. 命中近期 topics 表
+  const rLive = await api('/api/topics/by-number/5115', { cookie });
+  assert.equal(rLive.status, 200);
+  assert.deepEqual(await rLive.json(), {
+    found: true,
+    number: 5115,
+    key: liveKey,
+    title: '近期在板话题',
+    kind: 'topic',
+    project_key: prjKey,
+    in_board: true,
+    source: 'topics',
+  });
+
+  // 3. 命中超 30 天 topic_catalog 表
+  const rCat = await api('/api/topics/by-number/1402', { cookie });
+  assert.equal(rCat.status, 200);
+  assert.deepEqual(await rCat.json(), {
+    found: true,
+    number: 1402,
+    key: catKey,
+    title: '超 30 天老话题',
+    kind: 'topic',
+    project_key: prjKey,
+    in_board: false,
+    source: 'catalog',
+  });
+
+  // 4. 命中历史 sync_state('topic_archive')，且不把 project 标题误当成 project_key
+  const rArc = await api('/api/topics/by-number/808', { cookie });
+  assert.equal(rArc.status, 200);
+  assert.deepEqual(await rArc.json(), {
+    found: true,
+    number: 808,
+    key: arcKey,
+    title: '仅在归档目录的话题',
+    kind: 'topic',
+    project_key: null,
+    in_board: false,
+    source: 'archive',
+  });
+
+  // 5. 不存在的话题号返回 found: false
+  const rMiss = await api('/api/topics/by-number/888888', { cookie });
+  assert.equal(rMiss.status, 200);
+  assert.deepEqual(await rMiss.json(), { found: false, number: 888888 });
+
+  // 6. 非法编号返回 400
+  for (const bad of ['0', '-5', 'abc', '1000000', 'T5115']) {
+    const rBad = await api(`/api/topics/by-number/${bad}`, { cookie });
+    assert.equal(rBad.status, 400, `非法编号 ${bad} 应返回 400`);
+  }
+
+  // 7. 快照问题卡透传 summary、source_topics（清洗未知键）与 source_topics_omitted
+  const snap = await (await api('/api/snapshot', { cookie })).json();
+  const q115 = snap.questions.find((q) => q.token === 'q-v115-open');
+  assert.ok(q115, '快照应包含 v115 问题卡');
+  assert.equal(q115.summary, '汇总 T5115 与 T1402 两处改造，需要你拍板上线节奏');
+  assert.equal(q115.source_topics_omitted, 2);
+  assert.deepEqual(q115.source_topics, [
+    { topic_key: liveKey, number: 5115, title: '近期在板话题', custody: 'delegated', auto_linked: true },
+    { topic_key: catKey, number: 1402, title: '超 30 天老话题', inferred: true },
+  ]);
+});

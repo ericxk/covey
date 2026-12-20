@@ -11,6 +11,7 @@ import { STEP_CLS } from './lib';
 import { firstStagger, type FirstStagger } from './firstStagger';
 import { fmtDur, shortWhen } from './format';
 import { Md } from './Md';
+import { TopicText, isInteractiveClickTarget } from './TopicChip';
 import { plainReceipt } from './opWords';
 import { scrollBehavior } from './scrollMotion';
 import { sendOp, type OpResult } from './sendOp';
@@ -201,7 +202,7 @@ const StepRow = React.memo(function StepRow({
       </button>
       {expanded ? (
         <div className="ps-sdet">
-          {fullName !== parts.name ? <div className="ps-sdet-n">{fullName}</div> : null}
+          {fullName !== parts.name ? <div className="ps-sdet-n"><TopicText text={fullName} /></div> : null}
           {extraCmd ? <code className="ps-sdet-c">{extraCmd}</code> : null}
           <div className="ps-sdet-m">
             {totalSteps > 1 ? (
@@ -711,11 +712,11 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
       <div className="ps-head">
         <div className="ps-head-top">
           {collapsible && canExpandBody ? (
-            <button
-              type="button"
+            <div
               className="ps-head-main"
-              onClick={toggleCard}
-              aria-expanded={cardOpen}
+              onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+                if (!isInteractiveClickTarget(e.target)) toggleCard();
+              }}
               title={cardOpen ? '收起过程' : '展开过程'}
             >
               <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
@@ -726,10 +727,10 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                   {liveEta}
                 </span>
               ) : null}
-              {!cardOpen && liveHeadline ? <span className="ps-now">{liveHeadline}</span> : null}
-              {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
+              {!cardOpen && liveHeadline ? <span className="ps-now"><TopicText text={liveHeadline} /></span> : null}
+              {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}><TopicText text={liveWaitSub} /></span> : null}
               {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}
-            </button>
+            </div>
           ) : (
             <div className="ps-head-main static">
               <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
@@ -740,8 +741,8 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                   {liveEta}
                 </span>
               ) : null}
-              {live && liveHeadline && !hasNarrative ? <span className="ps-now">{liveHeadline}</span> : null}
-              {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
+              {live && liveHeadline && !hasNarrative ? <span className="ps-now"><TopicText text={liveHeadline} /></span> : null}
+              {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}><TopicText text={liveWaitSub} /></span> : null}
               {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}
             </div>
           )}

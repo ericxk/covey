@@ -31,6 +31,7 @@ import {
   type TopicWakeKind,
   type TopicWakeState,
 } from './autoWake';
+import { TopicText, isInteractiveClickTarget } from './TopicChip';
 import './topic-auto-wake.css';
 
 function useTopicWake(topic: SnapshotTopic | undefined): { state: TopicWakeState; now: number } {
@@ -92,7 +93,7 @@ const BgWakeDetailItem: React.FC<{ topicKey: string; cmd: TopicBgCommand; now: n
       <div className="twk-item-hd">
         <span className="twk-item-lead">
           <Terminal aria-hidden="true" />
-          <b className="twk-item-title" title={cmd.command || title}>{title}</b>
+          <b className="twk-item-title" title={cmd.command || title}><TopicText text={title} /></b>
           {cmd.label ? <span className="twk-mono">{cmd.id}</span> : null}
         </span>
         <span className="twk-item-right">
@@ -191,8 +192,8 @@ const RevisitWakeDetailItem: React.FC<{ topicKey: string; revisit: TopicRevisit;
           ) : null}
         </span>
       </div>
-      {goalText ? <div className="twk-desc">{goalText}</div> : null}
-      {revisit.note ? <div className="twk-desc is-sub">{revisit.note}</div> : null}
+      {goalText ? <div className="twk-desc"><TopicText text={goalText} /></div> : null}
+      {revisit.note ? <div className="twk-desc is-sub"><TopicText text={revisit.note} /></div> : null}
       {revisit.check ? (
         <div className="twk-check-box">
           <div className="twk-meta">
@@ -206,7 +207,7 @@ const RevisitWakeDetailItem: React.FC<{ topicKey: string; revisit: TopicRevisit;
       ) : null}
       {revisit.hit?.said ? (
         <div className="twk-meta">
-          <span>检查结果：{revisit.hit.said}</span>
+          <span>检查结果：<TopicText text={revisit.hit.said} /></span>
         </div>
       ) : null}
       {op.line && op.phase !== 'done' ? (
@@ -233,7 +234,7 @@ const ScheduleWakeDetailItem: React.FC<{ schedule: TopicBoundSchedule; now: numb
       <div className="twk-item-hd">
         <span className="twk-item-lead">
           <Repeat aria-hidden="true" />
-          <b className="twk-item-title">{schedule.title}</b>
+          <b className="twk-item-title"><TopicText text={schedule.title} /></b>
           <span className="twk-meta-tag short">最近交给这里的周期任务</span>
         </span>
         <span className="twk-item-right">
@@ -246,7 +247,7 @@ const ScheduleWakeDetailItem: React.FC<{ schedule: TopicBoundSchedule; now: numb
       <div className="twk-meta">
         {schedule.rule_text ? <span>{schedule.rule_text}</span> : null}
         <span>到点由管家判断去向</span>
-        {schedule.paused_why ? <span className="twk-err-txt">暂停原因：{schedule.paused_why}</span> : null}
+        {schedule.paused_why ? <span className="twk-err-txt">暂停原因：<TopicText text={schedule.paused_why} /></span> : null}
       </div>
     </div>
   );
@@ -273,28 +274,34 @@ export const TopicAutoWakeBar: React.FC<{ topic: SnapshotTopic | undefined }> = 
     <div className="twk-dock" data-testid="topic-auto-wake-bar" data-wake-kind={state.primaryKind ?? undefined}>
       <section className={`twk-bar tone-${state.tone}${open ? ' is-open' : ''}`} aria-label="在等什么">
         <div className="twk-hd">
-          <button
-            type="button"
+          <div
             className="twk-toggle"
-            aria-expanded={open}
-            data-testid="twk-toggle-btn"
-            onClick={() => setOpen((v: boolean) => !v)}
+            onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+              if (!isInteractiveClickTarget(e.target)) setOpen((v: boolean) => !v);
+            }}
           >
             <span className={`twk-tag tone-${state.tone} short`}>
               <WakeKindIcon kind={state.primaryKind} />
               <span>{state.tag}</span>
             </span>
-            <span className="twk-headline" title={state.headline}>{state.headline}</span>
+            <span className="twk-headline" title={state.headline}><TopicText text={state.headline} /></span>
             {state.extraCount > 0 ? (
               <span className="twk-cnt short" title={`共 ${state.totalCount} 项`}>
                 +{state.extraCount}
               </span>
             ) : null}
             <span className="twk-time short">{state.timing}</span>
-            <span className="twk-chev" aria-hidden="true">
-              {open ? <ChevronDown /> : <ChevronRight />}
-            </span>
-          </button>
+            <button
+              type="button"
+              className="cv-fold-btn twk-chev"
+              aria-expanded={open}
+              aria-label={open ? '收起等待详情' : '展开等待详情'}
+              data-testid="twk-toggle-btn"
+              onClick={() => setOpen((v: boolean) => !v)}
+            >
+              {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            </button>
+          </div>
           {showQuickCancel && singleRevisit ? (
             <button
               type="button"
@@ -409,7 +416,7 @@ export const TurnAutoWakeRow: React.FC<{
           <span>{wake.label}</span>
         </span>
         {wake.summary && !open ? (
-          <span className="twk-turn-sum" title={wake.summary}>{wake.summary}</span>
+          <span className="twk-turn-sum" title={wake.summary}><TopicText text={wake.summary} /></span>
         ) : null}
         {hasDetail ? (
           <button
@@ -427,7 +434,7 @@ export const TurnAutoWakeRow: React.FC<{
       {hasDetail ? (
         <Fold open={open}>
           <div className="twk-turn-detail" data-testid="turn-auto-wake-detail">
-            {wake.detail}
+            <TopicText text={wake.detail} />
           </div>
         </Fold>
       ) : null}

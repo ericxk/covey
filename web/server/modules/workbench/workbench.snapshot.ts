@@ -66,7 +66,7 @@ import {
 } from './workbench.room-read';
 import { autoControlOf } from './workbench.shapes';
 import {
-  actionsOf, answersOf, asksOf, branchMetaOf, branchedFromOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, custodyOf, deliveryOf, deskClosedByOf, deskStateOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, inlineContextOf, leadAttentionOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, pendingBranchNotesOf, progressOf,
+  actionsOf, answersOf, asksOf, branchMetaOf, branchedFromOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, custodyOf, deliveryOf, deskClosedByOf, deskStateOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, inlineContextOf, leadAttentionOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, pendingBranchNotesOf, progressOf, questionSourcesOf, questionSummaryOf,
   projectNotesOf, progressNotesOf, questionItemsOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, sidebarOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
   workerFailoverOf,
   autonomyModeOf,
@@ -798,6 +798,11 @@ export function questionView(q: QuestionRow): QuestionView {
   const ver: number = verOf(q.ver);
   const autoControl: AutoControl | undefined = autoControlOf(d.auto_control);
   const inlineContext = inlineContextOf(d.inline_context);
+  const summary: string | undefined = questionSummaryOf(d.summary);
+  const sourceTopics = questionSourcesOf(d.source_topics);
+  const sourceTopicsOmitted: number = typeof d.source_topics_omitted === 'number' && Number.isInteger(d.source_topics_omitted) && d.source_topics_omitted > 0
+    ? d.source_topics_omitted
+    : 0;
   return {
     token: q.key,
     topic_key: q.topic_key,
@@ -820,7 +825,10 @@ export function questionView(q: QuestionRow): QuestionView {
     asked_at: typeof d.asked_at === 'number' ? d.asked_at : null,
     ...(typeof d.project_key === 'string' && d.project_key ? { project_key: d.project_key } : {}),
     ...(typeof d.topic_number === 'number' && d.topic_number > 0 ? { topic_number: d.topic_number } : {}),
+    ...(summary ? { summary } : {}),
     ...(typeof d.source_topic_key === 'string' && d.source_topic_key ? { source_topic_key: d.source_topic_key } : {}),
+    ...(sourceTopics ? { source_topics: sourceTopics } : {}),
+    ...(sourceTopicsOmitted > 0 ? { source_topics_omitted: sourceTopicsOmitted } : {}),
     ...(autoControl ? { auto_control: autoControl } : {}),
     ...(inlineContext ? { inline_context: inlineContext } : {}),
     ...(ver > 0 ? { ver } : {}),

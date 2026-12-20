@@ -1,14 +1,13 @@
 import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { toast } from 'sonner';
-import type { LocateResponse, MemoryItem, SnapshotTopic } from '@shared/api.interface';
+import type { LocateResponse, MemoryItem } from '@shared/api.interface';
 import { fetchLocate } from '@client/src/api/workbench';
-import { newOpId, useSnapshot, useTopicByNumber } from '@client/src/hooks/use-workbench';
-import { useTopicIndexStore } from '@client/src/lib/topicIndex';
+import { newOpId, useSnapshot } from '@client/src/hooks/use-workbench';
 import { toDate } from './format';
 import { participantOf } from './collab';
-import { topicHref } from './lib';
+import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
 import {
   appliesText, canForget, carriedCount, carriedWord, isLayered, isLive, layers, originOf, quoteOf, replacedBy, sourceOf, summary, VALID_WORD, whoCounts,
   type Layer, type LayerKey, type Part, type Who,
@@ -69,8 +68,6 @@ function useOpenOrigin(): (m: MemoryItem) => Promise<void> {
 const Row: React.FC<{
   m: MemoryItem; all: MemoryItem[]; scope: MemoryScope; open: boolean; onToggle: () => void; onJump: (id: string) => void;
 }> = ({ m, all, scope, open, onToggle, onJump }) => {
-  const byNum = useTopicByNumber();
-  const byNumAll = useTopicIndexStore((s) => s.byNumber);
   const openOrigin = useOpenOrigin();
   const [busy, setBusy] = useState<boolean>(false);
   const sendWait = useSendAndWait();
@@ -80,8 +77,6 @@ const Row: React.FC<{
   const forgettable: boolean = canForget(m, 'project_key' in scope ? 'project' : 'topic');
   const next: MemoryItem | undefined = replacedBy(m, all);
   const n: number | undefined = m.origin?.topic_number;
-  const from: SnapshotTopic | undefined = n ? byNum.get(n) : undefined;
-  const fromHref: string | null = from ? topicHref(from) : (n && byNumAll.has(n) ? `/topics/${encodeURIComponent(byNumAll.get(n)!)}` : null);
   const forget = async (): Promise<void> => {
     if (!m.id || !('project_key' in scope)) return;
     setBusy(true);
@@ -90,18 +85,33 @@ const Row: React.FC<{
   };
   return (
     <div className={`a-mem${open ? ' open' : ''}${live ? '' : ' gone'}`} data-mem={m.id}>
-      <button type="button" className="a-mrow" onClick={onToggle} aria-expanded={open}>
+      <div
+        className="a-mrow"
+        onClick={(ev: React.MouseEvent<HTMLDivElement>) => {
+          if (isInteractiveClickTarget(ev.target)) return;
+          onToggle();
+        }}
+      >
         <span className={`tag ${src.you ? 'you' : 'ai'}`}>{src.tag}</span>
-        <span className="a-msum">{summary(m.text)}</span>
+        <span className="a-msum"><TopicText text={summary(m.text)} /></span>
         {live ? null : <span className="a-mvalid">{VALID_WORD[m.valid ?? ''] ?? m.valid}</span>}
         <span className="a-mat">{when(m.at)}</span>
-      </button>
-      {cond && !open ? <div className="a-mapp" title="适用范围和条件">适用：{cond}</div> : null}
+        <button
+          type="button"
+          className="cv-fold-btn"
+          aria-expanded={open}
+          aria-label={open ? '收起记忆详情' : '展开记忆详情'}
+          onClick={onToggle}
+        >
+          {open ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+        </button>
+      </div>
+      {cond && !open ? <div className="a-mapp" title="适用范围和条件">适用：<TopicText text={cond} /></div> : null}
       {open ? (
         <div className="a-mdet">
-          <div className="a-mfull">{m.text}</div>
-          {quoteOf(m) ? <div className="a-mapp full a-mquote"><b>原话</b>{quoteOf(m)}</div> : null}
-          {cond ? <div className="a-mapp full"><b>适用</b>{cond}</div> : null}
+          <div className="a-mfull"><TopicText text={m.text} /></div>
+          {quoteOf(m) ? <div className="a-mapp full a-mquote"><b>原话</b><span><TopicText text={quoteOf(m)} /></span></div> : null}
+          {cond ? <div className="a-mapp full"><b>适用</b><span><TopicText text={cond} /></span></div> : null}
           {next ? (
             <div className="a-mapp full">
               <b>被替代</b>
@@ -110,7 +120,7 @@ const Row: React.FC<{
           ) : null}
           <div className="a-mmeta">
             <span>{src.detail}</span>
-            {n ? (fromHref ? <Link to={fromHref} className="mono short">来自 T{n}</Link> : <span className="mono short">来自 T{n}</span>) : null}
+            {n ? <span className="short">来自 <TopicChip number={n} /></span> : null}
             {m.at ? <span>{when(m.at)} 记下</span> : null}
             <span>{VALID_WORD[m.valid ?? 'active'] ?? m.valid}</span>
             {carriedWord(m) ? <span>{carriedWord(m)}</span> : null}
