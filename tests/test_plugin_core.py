@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import base64
+import contextlib
+import errno
 import json
 import os
 import shutil
@@ -592,6 +594,60 @@ class LogFileWrittenBesideTheOperation(unittest.TestCase):
     def texts(self) -> list:
         return [line.split("] ", 1)[1] for line in self.log_file.read_text(encoding="utf-8").splitlines()]
 
+    @contextlib.contextmanager
+    def trace_ring_io(self, ring: plugin_logs.PluginLogRing, *, fail_closes: int = 0, fail_writes: int = 0):
+        """Track open/close counts for ``ring`` on the writer thread and inject ``EDQUOT`` like NFSv4."""
+        real_open = plugin_logs.PluginLogRing._open
+        real_write = os.write
+        real_close = os.close
+        active_fds: set[int] = set()
+        closed_fds: set[int] = set()
+        stats: dict[str, object] = {
+            "opens": 0,
+            "closes": 0,
+            "double_closes": [],
+            "fail_closes": fail_closes,
+            "fail_writes": fail_writes,
+        }
+
+        def opened(this):
+            fd = real_open(this)
+            if this is ring:
+                stats["opens"] = int(stats["opens"]) + 1
+                active_fds.add(fd)
+                closed_fds.discard(fd)
+            return fd
+
+        def fake_write(fd, data):
+            if threading.current_thread().name == "plugin-log-writer" and fd in active_fds:
+                if int(stats["fail_writes"]) > 0:
+                    stats["fail_writes"] = int(stats["fail_writes"]) - 1
+                    raise OSError(errno.EDQUOT, "Disk quota exceeded")
+            return real_write(fd, data)
+
+        def fake_close(fd):
+            if threading.current_thread().name == "plugin-log-writer":
+                if fd in active_fds:
+                    active_fds.remove(fd)
+                    closed_fds.add(fd)
+                    stats["closes"] = int(stats["closes"]) + 1
+                    real_close(fd)  # Linux/NFSv4 releases the fd even when close() reports EDQUOT.
+                    if int(stats["fail_closes"]) > 0:
+                        stats["fail_closes"] = int(stats["fail_closes"]) - 1
+                        raise OSError(errno.EDQUOT, "Disk quota exceeded")
+                    return
+                if fd in closed_fds:
+                    stats["closes"] = int(stats["closes"]) + 1
+                    stats["double_closes"].append(fd)
+                    real_close(fd)
+                    return
+            return real_close(fd)
+
+        with mock.patch.object(plugin_logs.PluginLogRing, "_open", opened), \
+                mock.patch.object(plugin_logs.os, "write", fake_write), \
+                mock.patch.object(plugin_logs.os, "close", fake_close):
+            yield stats
+
     def test_appends_go_on_while_the_disk_holds_the_write_and_reach_the_file_in_order_after_it(self):
         entered, released = threading.Event(), threading.Event()
         self.addCleanup(released.set)
@@ -679,6 +735,138 @@ class LogFileWrittenBesideTheOperation(unittest.TestCase):
                               text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.texts(), [f"line-{i}" for i in range(200)])
+
+    def test_close_quota_error_on_normal_write_closes_once_suppresses_and_recovers(self):
+        with self.trace_ring_io(self.ring, fail_closes=3) as stats, \
+                self.assertLogs("covey.core.plugin_logs", "WARNING") as logged:
+            for i in range(3):
+                self.ring.append(f"quota-fail-{i}")
+                self.assertTrue(plugin_logs.flush(5))
+            self.assertEqual(stats["opens"], 3)
+            self.assertEqual(stats["closes"], 3)
+            self.assertEqual(stats["double_closes"], [])
+            self.assertEqual(len(logged.records), 1, "EDQUOT on close must be suppressed after one warning")
+            self.assertEqual(logged.records[0].levelno, 30)  # logging.WARNING, not ERROR traceback
+            self.assertIsNone(logged.records[0].exc_info)
+            self.assertIn("OSError", logged.output[0])
+
+            # Quota recovers: writes go through and reset _failing so a later outage warns once again.
+            self.ring.append("recovered-1")
+            self.assertTrue(plugin_logs.flush(5))
+            stats["fail_closes"] = 1
+            self.ring.append("quota-again")
+            self.assertTrue(plugin_logs.flush(5))
+            self.ring.append("recovered-2")
+            self.assertTrue(plugin_logs.flush(5))
+
+        self.assertEqual(stats["opens"], 6)
+        self.assertEqual(stats["closes"], 6)
+        self.assertEqual(stats["double_closes"], [])
+        self.assertEqual(len(logged.records), 2)
+        self.assertTrue(all(r.levelno == 30 and r.exc_info is None for r in logged.records))
+        written = self.texts()
+        self.assertIn("recovered-1", written)
+        self.assertIn("recovered-2", written)
+
+    def test_close_quota_error_on_rotation_never_double_closes_and_recovers_rotation(self):
+        rotate_log = self.log_file.with_name("rotate-2m.log")
+        backup_log = rotate_log.with_name("rotate-2m.log.1")
+        rotate_log.parent.mkdir(parents=True, exist_ok=True)
+        rotate_log.write_bytes(b"a" * plugin_logs.MAX_FILE_BYTES)
+        os.chmod(rotate_log, 0o600)
+        ring = plugin_logs.PluginLogRing("rotate-2m", log_path=rotate_log)
+
+        with self.trace_ring_io(ring, fail_closes=2) as stats, \
+                self.assertLogs("covey.core.plugin_logs", "WARNING") as logged:
+            ring.append("rotate-fail-1")
+            self.assertTrue(plugin_logs.flush(5))
+            ring.append("rotate-fail-2")
+            self.assertTrue(plugin_logs.flush(5))
+
+            self.assertEqual(stats["opens"], 2)
+            self.assertEqual(stats["closes"], 2)
+            self.assertEqual(stats["double_closes"], [], "fd must never be closed twice after rotation close error")
+            self.assertEqual(len(logged.records), 1)
+            self.assertEqual(logged.records[0].levelno, 30)
+            self.assertIsNone(logged.records[0].exc_info)
+            self.assertFalse(backup_log.exists(), "rotation must not have replaced the file while close failed")
+
+            # Quota recovers: next write rotates the full 2 MiB file to .1 and writes to a fresh 0o600 file.
+            ring.append("after-recovery")
+            self.assertTrue(plugin_logs.flush(5))
+
+            self.assertTrue(backup_log.is_file())
+            self.assertEqual(backup_log.stat().st_size, plugin_logs.MAX_FILE_BYTES)
+            self.assertEqual(stat.S_IMODE(rotate_log.stat().st_mode), 0o600)
+            lines = [line.split("] ", 1)[1] for line in rotate_log.read_text(encoding="utf-8").splitlines()]
+            self.assertEqual(lines, ["after-recovery"])
+
+            # Subsequent growth past 2 MiB rotates cleanly again.
+            with rotate_log.open("ab") as fh:
+                fh.write(b"b" * plugin_logs.MAX_FILE_BYTES)
+            ring.append("second-rotation")
+            self.assertTrue(plugin_logs.flush(5))
+
+        self.assertEqual(stats["double_closes"], [])
+        self.assertEqual(stats["opens"], stats["closes"])
+        self.assertEqual(len(logged.records), 1)
+        self.assertIn("after-recovery", backup_log.read_text(encoding="utf-8"))
+        lines = [line.split("] ", 1)[1] for line in rotate_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(lines, ["second-rotation"])
+
+    def test_write_error_with_failing_cleanup_close_closes_once_and_does_not_leak_traceback(self):
+        with self.trace_ring_io(self.ring, fail_closes=2, fail_writes=2) as stats, \
+                self.assertLogs("covey.core.plugin_logs", "WARNING") as logged:
+            for i in range(2):
+                self.ring.append(f"write-fail-{i}")
+                self.assertTrue(plugin_logs.flush(5))
+            self.ring.append("after-write-recovery")
+            self.assertTrue(plugin_logs.flush(5))
+
+        self.assertEqual(stats["opens"], 3)
+        self.assertEqual(stats["closes"], 3)
+        self.assertEqual(stats["double_closes"], [])
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].levelno, 30)
+        self.assertIsNone(logged.records[0].exc_info)
+        self.assertEqual(self.texts(), ["after-write-recovery"])
+
+    def test_rotation_replace_error_recovers_on_next_write(self):
+        rotate_log = self.log_file.with_name("rotate-replace.log")
+        backup_log = rotate_log.with_name("rotate-replace.log.1")
+        ring = plugin_logs.PluginLogRing("rotate-replace", log_path=rotate_log, max_file_bytes=4096)
+        rotate_log.parent.mkdir(parents=True, exist_ok=True)
+        rotate_log.write_bytes(b"r" * 4096)
+        os.chmod(rotate_log, 0o600)
+
+        real_replace = os.replace
+        fail_replace = [1]
+
+        def flaky_replace(src, dst):
+            if Path(src) == rotate_log and fail_replace[0]:
+                fail_replace[0] -= 1
+                raise OSError(errno.EDQUOT, "Disk quota exceeded")
+            return real_replace(src, dst)
+
+        with self.trace_ring_io(ring) as stats, \
+                mock.patch.object(plugin_logs.os, "replace", flaky_replace), \
+                self.assertLogs("covey.core.plugin_logs", "WARNING") as logged:
+            ring.append("replace-fail")
+            self.assertTrue(plugin_logs.flush(5))
+            self.assertFalse(backup_log.exists())
+            ring.append("replace-recovered")
+            self.assertTrue(plugin_logs.flush(5))
+
+        self.assertEqual(stats["opens"], 3)  # 1 failed rotate open + 2 opens (old + fresh) on recovery
+        self.assertEqual(stats["closes"], 3)
+        self.assertEqual(stats["double_closes"], [])
+        self.assertEqual(len(logged.records), 1)
+        self.assertEqual(logged.records[0].levelno, 30)
+        self.assertIsNone(logged.records[0].exc_info)
+        self.assertTrue(backup_log.is_file())
+        self.assertEqual(backup_log.stat().st_size, 4096)
+        lines = [line.split("] ", 1)[1] for line in rotate_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(lines, ["replace-recovered"])
 
 
 if __name__ == "__main__":

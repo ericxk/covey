@@ -192,8 +192,10 @@ class PluginLogRing:
                     if chunk:
                         os.write(fd, b"".join(chunk))
                         chunk = []
-                    os.close(fd)
-                    fd = -1
+                    # Clear fd before os.close: on NFSv4 close() may raise EDQUOT after the kernel already released
+                    # the descriptor, so finally must never close it a second time.
+                    closing, fd = fd, -1
+                    os.close(closing)
                     os.replace(self.log_path, self.log_path.with_name(self.log_path.name + ".1"))
                     fd = self._open()
                     size = 0
@@ -201,6 +203,8 @@ class PluginLogRing:
                 size += len(line)
             if chunk:
                 os.write(fd, b"".join(chunk))
+            closing, fd = fd, -1
+            os.close(closing)
         except OSError as exc:
             if not self._failing:
                 LOG.warning("plugin %s: log file not written (%s), %d lines kept in memory only; said once until a write goes "
@@ -209,7 +213,11 @@ class PluginLogRing:
             return
         finally:
             if fd >= 0:
-                os.close(fd)
+                closing, fd = fd, -1
+                try:
+                    os.close(closing)
+                except OSError as close_exc:
+                    LOG.debug("plugin %s: failed to close log fd during cleanup (%s)", self.plugin_id, close_exc)
         self._failing = False
 
     def _open(self) -> int:
@@ -226,7 +234,10 @@ class PluginLogRing:
         try:
             os.fchmod(fd, 0o600)
         except OSError:
-            os.close(fd)
+            try:
+                os.close(fd)
+            except OSError as close_exc:
+                LOG.debug("plugin %s: failed to close log fd after fchmod error (%s)", self.plugin_id, close_exc)
             raise
         return fd
 
