@@ -20,6 +20,7 @@ import {
 } from '@client/src/data/pendingOps';
 import { isUnconfirmedPhase, isVerdictPhase } from '@client/src/data/opCore';
 import { bindSeenOp, failSeenSent, flushDrafts, getDraft, setDraft } from '@client/src/lib/conv-store';
+import { subscribeSyncedAt } from '@client/src/lib/syncMeta';
 import { errorText } from './format';
 import { AWAITING_CONFIRM_WORD, OP_WAIT_MS, opWords, type OpPhase } from './opWords';
 import { ANSWER_FAILURE_TOAST_OPTIONS } from './toastConfig';
@@ -620,16 +621,46 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
       }
       return;
     }
-    // 仍在发件箱等待执行（state === 'new'）：恢复为 waiting 并清掉旧报错，再接回 trackOp（上面核对过还是原来那条，
-    // 这里接上的就是它本身，不会新登记一条）。托管档位至少等到发起时定下的截止时间：这页自己先等满不算超时，
-    // 不然这页先写成待确认、落盘盖掉库里那条“等回执”，别的页跟着提前放开
+    // 仍在发件箱等待执行（state === 'new'）：已经进入“等 Covey 确认”的不再翻回“已发出”或重开 60 秒轮询，
+    // 等下一次同步推进或低频复查拿到明确结论；仍在原始等待窗内（或托管档位锁窗内）的才续接 trackOp
+    const nowMs: number = Date.now();
+    const shared: boolean = isSharedOp(op);
+    if (op.phase === 'awaiting_confirm') {
+      if (op.error) pendingOps.patch(op.opId, { error: undefined, settled: false });
+      return;
+    }
+    if (!shared && nowMs - op.createdAt >= OP_WAIT_MS) {
+      pendingOps.apply(op.opId, 'timeout');
+      return;
+    }
     pendingOps.apply(op.opId, 'queued');
     if (op.error) pendingOps.patch(op.opId, { error: undefined, settled: false });
-    const ms: number | undefined = isSharedOp(op) ? Math.max(OP_WAIT_MS, scopeLockEnd(op) - Date.now()) : undefined;
+    const ms: number = shared
+      ? Math.max(OP_WAIT_MS, scopeLockEnd(op) - nowMs)
+      : Math.max(1_000, OP_WAIT_MS - (nowMs - op.createdAt));
     void trackOp(qc, req, { quiet: op.kind === 'seen', ms });
   } finally {
     rechecking.delete(op.opId);
   }
+}
+
+/** 前台存在“等 Covey 确认”或失联的未确认操作时，低频复查回执的间隔（毫秒） */
+export const AWAITING_RECHECK_MS = 10_000;
+/** 收到 Covey 新同步（synced_at 前进）时主动复查未确认操作的最小冷却间隔（毫秒） */
+export const SYNC_RECHECK_COOLDOWN_MS = 5_000;
+
+function isRecheckableOp(op: PendingOp): boolean {
+  return op.phase === 'awaiting_confirm'
+    || op.restored === true
+    || (op.phase === 'waiting' && !activeTracks.has(op.opId));
+}
+
+/** 当前是否存在需要主动复查回执的未确认操作（超时待确认、恢复条目或丢了跟踪器的等待项） */
+export function hasRecheckableOps(): boolean {
+  for (const op of pendingOps.unconfirmedDurable()) {
+    if (isRecheckableOp(op)) return true;
+  }
+  return false;
 }
 
 /** 身份校验通过后调用：把从 IndexedDB 恢复的未确认操作接回回执检查与视图收敛 */
@@ -639,16 +670,70 @@ export function resumePendingOps(qc: QueryClient): void {
   }
 }
 
-/** 切回前台或恢复联网时调用：先从 IndexedDB 补上别的标签页存下的在途操作（托管档位，pendingOps.pullShared），
- *  再重查所有处于 awaiting_confirm 或未在轮询中的未确认操作 */
+/** 切回前台、恢复联网或 Covey 恢复同步时调用：先从 IndexedDB 补上别的标签页存下的在途操作（托管档位，pendingOps.pullShared），
+ *  再重查所有处于 awaiting_confirm、恢复态或未在轮询中的未确认操作 */
 export function recheckAwaitingOps(qc: QueryClient): void {
   void pendingOps.pullShared().then(() => {
     for (const op of pendingOps.unconfirmedDurable()) {
-      if (op.phase === 'awaiting_confirm' || op.restored) {
+      if (isRecheckableOp(op)) {
         void recheckSingleOp(qc, op);
       }
     }
   });
+}
+
+/** 前台常驻时监听未确认操作与 Covey 同步恢复：有 awaiting_confirm / 失联等待操作时，
+ *  在 synced_at 前进（带冷却）或低频定时器到点时主动复查回执；无待确认操作或切到后台时自动停表零开销 */
+export function watchAwaitingOps(qc: QueryClient): () => void {
+  let timer: number | undefined;
+  let lastAutoAt = 0;
+  const visible = (): boolean => typeof document === 'undefined' || document.visibilityState !== 'hidden';
+  const stop = (): void => {
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+  const arm = (): void => {
+    if (!visible() || !hasRecheckableOps()) {
+      stop();
+      return;
+    }
+    if (timer !== undefined) return;
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      if (!visible() || !hasRecheckableOps()) return;
+      lastAutoAt = Date.now();
+      recheckAwaitingOps(qc);
+      arm();
+    }, AWAITING_RECHECK_MS);
+  };
+  const offOps: () => void = pendingOps.subscribeAll(arm);
+  const offSync: () => void = subscribeSyncedAt((syncedAt: string | null) => {
+    if (!syncedAt || !visible() || !hasRecheckableOps()) return;
+    const nowMs: number = Date.now();
+    if (nowMs - lastAutoAt < SYNC_RECHECK_COOLDOWN_MS) return;
+    lastAutoAt = nowMs;
+    stop();
+    recheckAwaitingOps(qc);
+    arm();
+  });
+  const onVis = (): void => {
+    if (visible()) arm();
+    else stop();
+  };
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', onVis);
+  }
+  arm();
+  return () => {
+    stop();
+    offOps();
+    offSync();
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', onVis);
+    }
+  };
 }
 
 export interface OutboxOp {

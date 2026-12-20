@@ -42,7 +42,7 @@ from covey.app.answers import TOOL, AnswerBy, AnswerIncomplete, answer_fields
 from covey.core.turn_source import PARTY_BUTLER
 from covey.app.butler.butler_env import reply
 from covey.app.panels.overview import UNSET_PHASES
-from covey.core import ask_kinds, butler_requests, butler, butler_settings, butler_tracks, devices, principles, projects, triage, turn_words
+from covey.core import ask_kinds, butler_requests, butler, butler_settings, butler_tracks, collab, devices, principles, projects, triage, turn_words
 from covey.core import job_archive, occupancy, topics
 from covey.core import limits
 from covey.core import butler_opened
@@ -331,21 +331,39 @@ def with_archived(env, topic_id, hot):
     return list(islice(topic_turns(env.state_dir, topic_id), job_archive.TURNS_KEPT))[::-1]
 
 
+def _chat_topic_records(state_dir, chat, topic_id) -> list:
+    """Hot job records of one topic in ``chat``, oldest first, via the indexed per-topic query instead of scanning the whole chat."""
+    return sorted(topic_job_records(state_dir, topic_id, readonly=True, chat_id=chat), key=job_number)
+
+
 def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=False, allow_group=False):
     """(topic_id, its records) of the owner's topic ``ref`` names (T12, 412, a topic id, a project id / lead topic
     id when ``allow_lead`` is True, an external-channel topic when ``allow_external`` is True, or a registered
     open-group topic when ``allow_group`` is True for read-only inspection); ValueError otherwise."""
     ref = str(ref or "").strip()
-    if re.fullmatch("[0-9a-f]{16,128}", ref) and not butler.traits_at(env.state_dir, ref, chat).live:
+    is_hex = bool(re.fullmatch("[0-9a-f]{16,128}", ref))
+    if is_hex and not butler.traits_at(env.state_dir, ref, chat).live:
         raise ValueError(SEALED_REF)
-    records = topic_jobs(env.state_dir, chat) if records is None else records
     match = re.fullmatch(r"[Tt]?(\d+)", ref)
     if match:
         wanted = int(match.group(1))
-        for topic_id in records:
-            if number(env, topic_id) == wanted:
-                return topic_id, with_archived(env, topic_id, records[topic_id])
-        found = archived_topic(env, chat, butler_topics.numbered_topic(env.state_dir, chat, wanted))
+        if records is not None:
+            for topic_id in records:
+                if number(env, topic_id) == wanted:
+                    return topic_id, with_archived(env, topic_id, records[topic_id])
+            tid = butler_topics.numbered_topic(env.state_dir, chat, wanted)
+        else:
+            # Resolve T-numbers via the cached number index + single-topic job lookup instead of loading every topic in chat.
+            tid = butler_topics.numbered_topic(env.state_dir, chat, wanted)
+            if not tid:
+                legacy = butler_topics._numbered.get((str(env.state_dir), "", wanted))
+                if legacy and topic_data(env, legacy).get("topic_number") == wanted:
+                    tid = legacy
+            if tid and not butler.traits(tid, chat).coordinator and not collab.is_channel(tid):
+                hot = _chat_topic_records(env.state_dir, chat, tid)
+                if hot:
+                    return tid, with_archived(env, tid, hot)
+        found = archived_topic(env, chat, tid)
         if found is not None:
             return found
         if allow_external or allow_group:
@@ -356,8 +374,14 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
         elif refusal := _group_readonly_refusal(env, chat, ref, wanted_number=wanted):
             raise ValueError(refusal)
         raise ValueError(f"用户的私聊里没有话题 T{wanted}")
-    if ref in records and (allow_lead or not butler.traits_at(env.state_dir, ref, chat).role == butler.ROLE_LEAD):
-        return ref, with_archived(env, ref, records[ref])
+    if records is not None:
+        if ref in records and (allow_lead or butler.traits_at(env.state_dir, ref, chat).role != butler.ROLE_LEAD):
+            return ref, with_archived(env, ref, records[ref])
+    elif is_hex and not butler.traits(ref, chat).coordinator and not collab.is_channel(ref):
+        if allow_lead or butler.traits_at(env.state_dir, ref, chat).role != butler.ROLE_LEAD:
+            hot = _chat_topic_records(env.state_dir, chat, ref)
+            if hot:
+                return ref, with_archived(env, ref, hot)
     if allow_lead:
         lead = _lead_resolve(env, chat, ref)
         if lead is not None:
@@ -369,8 +393,8 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
     elif refusal := _group_readonly_refusal(env, chat, ref):
         raise ValueError(refusal)
     found = (archived_topic(env, chat, ref)
-             if re.fullmatch("[0-9a-f]{16,128}", ref)
-             and (allow_lead or not butler.traits_at(env.state_dir, ref, chat).role == butler.ROLE_LEAD)
+             if is_hex
+             and (allow_lead or butler.traits_at(env.state_dir, ref, chat).role != butler.ROLE_LEAD)
              and butler_tracks.track_of(ref, chat) is None
              else None)
     if found is not None:

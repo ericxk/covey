@@ -5,7 +5,7 @@ import { useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { useTrackedOp } from './sendOp';
 import { bindLocalImagesToTurn, keepLocalImages, localImagesOf, removePending, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
 import { fmtWindow, shortWhen } from './format';
-import { shouldDropPendingBubble } from '@client/src/data/pendingOps';
+import { ANSWER_RUNNING_HOLD_MS, ECHO_GRACE_MS, shouldDropPendingBubble } from '@client/src/data/pendingOps';
 import { Md } from './Md';
 import { AnswerTable } from './chatTurn';
 import { QuestionPanel, type QuestionForm, type QuestionSourceTopic } from './Question';
@@ -190,8 +190,10 @@ export const PendingList: React.FC<{
 }> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, hasCustomEmpty = false, queueBubbleOn = false, queuedJobs, topicRunning = false, openQuestionToken = '', outsideTarget = null, onResend, canResendFor, resendLabelFor, onRestore, canRestoreFor, fixFor, onFix, onDelete }) {
   const pending: Pending[] = usePending(topicKey);
   useEffect(() => {
-    if (!pending.length || !loaded) return;
+    if (!pending.length || !loaded) return undefined;
+    const nowMs: number = Date.now();
     const gone: string[] = [];
+    let nextDropIn = Infinity;
     for (const p of pending) {
       // Covey 拒收的不自动收：等你重试、放回输入框或删掉（回来的那一行是旧 Covey 写进历史的残留，不算发出去了）
       if ((p.phase === 'failed' && p.rejected) || outbox.some((o: OutboxView) => o.op_id === p.id && o.state === 'failed')) continue;
@@ -208,9 +210,36 @@ export const PendingList: React.FC<{
         && p.kind === 'answer'
         && (!openQuestionToken || openQuestionToken !== p.answerToken),
       );
-      if (echoed || inQueue || shouldDropPendingBubble(p, row?.state, Date.now(), { keepWhileRunning })) gone.push(p.id);
+      if (echoed || inQueue || shouldDropPendingBubble(p, row?.state, nowMs, { keepWhileRunning })) {
+        gone.push(p.id);
+        continue;
+      }
+      const hasDoneAt: boolean = typeof p.doneAt === 'number' && Number.isFinite(p.doneAt);
+      if (row?.state === 'done' || hasDoneAt) {
+        const base: number = hasDoneAt ? (p.doneAt as number) : p.at;
+        const limit: number = p.kind === 'answer' && keepWhileRunning ? ANSWER_RUNNING_HOLD_MS : ECHO_GRACE_MS;
+        const left: number = base + limit - nowMs + 50;
+        if (left > 0 && left < nextDropIn) nextDropIn = left;
+      }
     }
     if (gone.length) removePending(topicKey, gone);
+    if (!Number.isFinite(nextDropIn)) return undefined;
+    const timer: number = window.setTimeout(() => {
+      const dueNow: number = Date.now();
+      const due: string[] = [];
+      for (const p of pending) {
+        if ((p.phase === 'failed' && p.rejected) || outbox.some((o: OutboxView) => o.op_id === p.id && o.state === 'failed')) continue;
+        const row: OutboxView | undefined = outbox.find((o: OutboxView) => o.op_id === p.id);
+        const keepWhileRunning: boolean = Boolean(
+          topicRunning
+          && p.kind === 'answer'
+          && (!openQuestionToken || openQuestionToken !== p.answerToken),
+        );
+        if (shouldDropPendingBubble(p, row?.state, dueNow, { keepWhileRunning })) due.push(p.id);
+      }
+      if (due.length) removePending(topicKey, due);
+    }, nextDropIn);
+    return () => window.clearTimeout(timer);
   }, [pending, turns, outbox, loaded, topicKey, room, queuedJobs, topicRunning, openQuestionToken]);
   const visiblePending: Pending[] = visiblePendingItems(pending, { turns, queuedJobs, queueBubbleOn, room });
   return (

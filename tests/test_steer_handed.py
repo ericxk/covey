@@ -266,6 +266,26 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
         self.assertEqual(rec["requeue_state"], "queued")
         self.assertIsNotNone(rec.get("requeued_job_id"))
 
+    def test_web_supplement_requeue_preserves_source_op_on_job_and_history(self):
+        import json
+        from covey.core.jobs import find_job_record
+
+        op_id = "op-web-requeue-1"
+        mid = f"web-{op_id}"
+        self.hand(mid)
+        # Simulate history without the original web-<op_id> user row so _requeue writes the requeued user row itself.
+        if self.ctx_topic.history_path.exists():
+            self.ctx_topic.history_path.write_text("", encoding="utf-8")
+        self.ended()
+        again, = self.others()
+        self.assertTrue(again.message_id.startswith("requeue-"))
+        saved = find_job_record(self.ctx_topic.state_dir, again.message_id)
+        self.assertEqual((saved or {}).get("source_op"), op_id)
+        rows = [json.loads(line) for line in self.ctx_topic.history_path.read_text(encoding="utf-8").splitlines() if line]
+        user_rows = [row for row in rows if row.get("role") == "user" and row.get("message_id") == again.message_id]
+        self.assertEqual(len(user_rows), 1)
+        self.assertEqual(user_rows[0].get("source_op"), op_id)
+
 
 if __name__ == "__main__":
     unittest.main()

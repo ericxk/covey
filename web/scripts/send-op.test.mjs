@@ -43,9 +43,10 @@ globalThis.document = {
   createTextNode: () => ({}),
   addEventListener: (type, fn) => docListeners.set(type, fn),
 };
-const { recheckAwaitingOps, resumeOp, sendOp, sendQuiet } = await import('../client/src/cv/sendOp.ts');
+const { AWAITING_RECHECK_MS, SYNC_RECHECK_COOLDOWN_MS, hasRecheckableOps, recheckAwaitingOps, resumeOp, sendOp, sendQuiet, watchAwaitingOps } = await import('../client/src/cv/sendOp.ts');
 const PO = await import('../client/src/data/pendingOps.ts');
 const CS = await import('../client/src/lib/conv-store.ts');
+const { setSyncedAt } = await import('../client/src/lib/syncMeta.ts');
 const { seenToken } = await import('../client/src/data/topicSeen.ts');
 
 afterEach(() => {
@@ -532,4 +533,89 @@ test('别的标签页发起的托管档位：这页切回前台查回执遇到 5
   } finally {
     for (const o of PO.pendingOps.topicOps('t-scope')) PO.pendingOps.remove(o.opId);
   }
+});
+
+test('前台常驻时“等 Covey 确认”随 synced_at 前进自动复查：Covey 仍未办时保持 awaiting_confirm 不闪回，确认 done 后不靠切标签或刷新即可自动收敛', async () => {
+  const realNow = Date.now;
+  let now = 9_000_000;
+  Date.now = () => now;
+  const qc = new QueryClient();
+  const opId = 'say-awaiting-foreground';
+  const stop = watchAwaitingOps(qc);
+  try {
+    PO.pendingOps.upsert({
+      opId,
+      kind: 'say',
+      outboxKind: 'say',
+      topicKey: 't-fg',
+      viewKey: 't-fg',
+      phase: 'awaiting_confirm',
+      message: '',
+      createdAt: now - 70_000,
+      updatedAt: now - 10_000,
+      settled: false,
+      intent: { type: 'say', text: '把何启琦简历也发我看看', baseSeq: 2, targetTopicKey: 't-fg' },
+    });
+    assert.equal(hasRecheckableOps(), true);
+
+    // 第一次同步推进时服务端仍为 new：保持 awaiting_confirm 不闪回 waiting，且不另开 60 秒轮询
+    net.status = (id) => ({ op_id: id, kind: 'say', state: 'new', message: '', created_at: '' });
+    setSyncedAt('2026-12-20T11:22:30.000Z');
+    for (let i = 0; i < 10; i += 1) await nextTick();
+    assert.equal(net.gets.filter((g) => g.opId === opId).length, 1);
+    assert.equal(PO.pendingOps.get(opId)?.phase, 'awaiting_confirm', '仍为 new 时保持等 Covey 确认，不闪回已发出');
+
+    // 冷却期内再次推进 synced_at 不重复轰炸 /api/outbox/:opId
+    now += SYNC_RECHECK_COOLDOWN_MS - 500;
+    setSyncedAt('2026-12-20T11:22:32.000Z');
+    for (let i = 0; i < 10; i += 1) await nextTick();
+    assert.equal(net.gets.filter((g) => g.opId === opId).length, 1);
+
+    // 冷却后 Bridge 回执 done 并推新 synced_at：无需切后台/刷新即自动收敛到 done
+    now += 1_000;
+    net.status = (id) => ({ op_id: id, kind: 'say', state: 'done', message: '已开下一轮', created_at: '' });
+    setSyncedAt('2026-12-20T11:23:25.000Z');
+    for (let i = 0; i < 10; i += 1) await nextTick();
+    assert.equal(net.gets.filter((g) => g.opId === opId).length, 2);
+    const updated = PO.pendingOps.get(opId);
+    assert.equal(updated?.phase, 'done');
+    assert.equal(updated?.message, '已开下一轮');
+    assert.equal(typeof updated?.doneAt, 'number');
+    assert.equal(hasRecheckableOps(), false, '收敛后不再残留待复查条目');
+
+    // 失联的 waiting 条目（无 activeTracks 且超时）同样被 recheckAwaitingOps 接管
+    const orphanId = 'say-orphan-waiting';
+    PO.pendingOps.upsert({
+      opId: orphanId,
+      kind: 'say',
+      outboxKind: 'say',
+      topicKey: 't-fg',
+      viewKey: 't-fg',
+      phase: 'waiting',
+      message: '',
+      createdAt: now - 70_000,
+      updatedAt: now - 70_000,
+      settled: false,
+      intent: { type: 'say', text: '补问一句', baseSeq: 3, targetTopicKey: 't-fg' },
+    });
+    assert.equal(hasRecheckableOps(), true);
+    net.status = (id) => ({ op_id: id, kind: 'say', state: 'new', message: '', created_at: '' });
+    recheckAwaitingOps(qc);
+    for (let i = 0; i < 10; i += 1) await nextTick();
+    assert.equal(PO.pendingOps.get(orphanId)?.phase, 'awaiting_confirm');
+    assert.ok(AWAITING_RECHECK_MS > 0);
+  } finally {
+    stop();
+    Date.now = realNow;
+    for (const o of PO.pendingOps.topicOps('t-fg')) PO.pendingOps.remove(o.opId);
+  }
+});
+
+test('shouldDropPendingBubble：即使已被挤出话题最新 20 条 outbox（rowState 缺失），已带 doneAt 的气泡在宽限期满后仍能干净回收', () => {
+  const t0 = 1_700_000_000_000;
+  const doneAt = t0 + 10_000;
+  const p = { at: t0, doneAt, kind: 'say' };
+  assert.equal(PO.shouldDropPendingBubble(p, undefined, doneAt + PO.ECHO_GRACE_MS - 1_000), false, '宽限期内保留等回显');
+  assert.equal(PO.shouldDropPendingBubble(p, undefined, doneAt + PO.ECHO_GRACE_MS + 500), true, '宽限期满后即使缺少 outbox 行也回收');
+  assert.equal(PO.shouldDropPendingBubble({ at: t0, kind: 'say' }, undefined, t0 + PO.ECHO_GRACE_MS + 500), false, '未确认 done 不提前回收');
 });

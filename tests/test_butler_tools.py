@@ -1288,5 +1288,42 @@ class QuestionAnswerTest(QuestionFixture, unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text())["status"], "pending")
 
 
+class ResolveFastPathTest(unittest.TestCase):
+    """resolve() looks up a single topic by T-number or hex id without loading every job record of the chat."""
+
+    def test_resolve_uses_single_topic_lookup_without_scanning_chat_jobs(self):
+        from covey.core.jobs import upsert_job_record
+
+        state = state_dir(self)
+        chat = "oc_chat_fast"
+        tid = "a1" * 16
+        legacy_tid = "b2" * 16
+        other_tid = "c3" * 16
+        write_topic(state, topic_id=tid, chat_id=chat, topic_number=42, harness_id="agy", root_id="om_42")
+        write_topic(state, topic_id=legacy_tid, topic_number=43, harness_id="agy", root_id="om_43")
+        write_topic(state, topic_id=other_tid, chat_id="oc_other", topic_number=44, harness_id="agy", root_id="om_44")
+        upsert_job_record(state, "web-op-42", job_id=420, message_id="web-op-42", chat_id=chat,
+                          topic_id=tid, status="done", user_text="查 T42")
+        upsert_job_record(state, "web-op-43", job_id=430, message_id="web-op-43", chat_id=chat,
+                          topic_id=legacy_tid, status="done", user_text="查无 chat_id 旧话题")
+        upsert_job_record(state, "web-op-44", job_id=440, message_id="web-op-44", chat_id="oc_other",
+                          topic_id=other_tid, status="done", user_text="其他会话话题")
+        env = ButlerEnv(runtime(chat), SimpleNamespace(harnesses={}), None, None, state_dir=state, profile="unit")
+        with mock.patch.object(butler_tools, "topic_jobs", side_effect=AssertionError("must not scan all chat jobs")):
+            got_num, recs_num = butler_tools.resolve(env, chat, "T42")
+            got_hex, recs_hex = butler_tools.resolve(env, chat, tid)
+            got_legacy, recs_legacy = butler_tools.resolve(env, chat, "T43")
+            with self.assertRaises(ValueError):
+                butler_tools.resolve(env, chat, "T44")
+            with self.assertRaises(ValueError):
+                butler_tools.resolve(env, chat, other_tid)
+        self.assertEqual(got_num, tid)
+        self.assertEqual([r["job_id"] for r in recs_num], [420])
+        self.assertEqual(got_hex, tid)
+        self.assertEqual([r["job_id"] for r in recs_hex], [420])
+        self.assertEqual(got_legacy, legacy_tid)
+        self.assertEqual([r["job_id"] for r in recs_legacy], [430])
+
+
 if __name__ == "__main__":
     unittest.main()

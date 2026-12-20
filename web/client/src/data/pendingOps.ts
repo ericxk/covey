@@ -1544,8 +1544,9 @@ export function shouldDropPendingBubble(
   nowMs: number = Date.now(),
   opts?: { keepWhileRunning?: boolean },
 ): boolean {
-  if (rowState !== 'done') return false;
-  const base: number = typeof p.doneAt === 'number' && Number.isFinite(p.doneAt) ? p.doneAt : p.at;
+  const hasDoneAt: boolean = typeof p.doneAt === 'number' && Number.isFinite(p.doneAt);
+  if (rowState !== 'done' && !hasDoneAt) return false;
+  const base: number = hasDoneAt ? (p.doneAt as number) : p.at;
   const limit: number = p.kind === 'answer' && opts?.keepWhileRunning ? ANSWER_RUNNING_HOLD_MS : ECHO_GRACE_MS;
   return nowMs - base > limit;
 }

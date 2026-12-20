@@ -13,7 +13,7 @@ from covey.cards.steer_receipts import INTERRUPT_KIND, REQUEUE_KIND, receipt_car
 from covey.core import agent_command, butler_opened
 from covey.core.deliveries import QUEUED_STEER, REQUEUE, offers, on_arrival, read_delivery, reconcile, update_delivery
 from covey.core.history_storage import append_history, history_lines
-from covey.core.jobs import find_job_record
+from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.statuses import RUNNING
 from covey.core.locks import resource_lock
 from covey.app import butler_reactions
@@ -201,11 +201,17 @@ class SteerReceiptFlow:
         saved = update_delivery(path, requeue_state="queued", requeued_job_id=job.job_id) or record
         new_mid = str(job.message_id or "")
         origin_mid = str(record.get("mid") or "")
+        bare_origin = origin_mid.removeprefix(QUEUED_STEER) if origin_mid else ""
+        source_op = bare_origin[4:].strip() if bare_origin.startswith("web-") else ""
+        if source_op and new_mid:
+            try:
+                upsert_job_record(ctx.state_dir, new_mid, source_op=source_op)
+            except OSError as exc:
+                self.runtime.log(f"requeued source_op not recorded: {type(exc).__name__}")
         history_path = getattr(ctx, "history_path", None)
         shown_text = str(record["shown"]) if record.get("shown") else str(again["text"])
         if shown_text and isinstance(history_path, Path) and history_path.parent.exists():
             try:
-                bare_origin = origin_mid.removeprefix(QUEUED_STEER) if origin_mid else ""
                 receipt = record.get("receipt")
                 receipt_key = str(receipt.get("key") or "") if isinstance(receipt, dict) else ""
                 known_mids = {mid for mid in (new_mid, origin_mid, bare_origin, receipt_key) if mid}
@@ -227,6 +233,7 @@ class SteerReceiptFlow:
                 if not seen:
                     meta = {"message_id": new_mid, **({"chat_id": chat} if chat else {}),
                             **({"sender_id": again["sender_id"]} if again.get("sender_id") else {}),
+                            **({"source_op": source_op} if source_op else {}),
                             **({"panel_origin": again["panel_origin"]} if isinstance(again.get("panel_origin"), dict) else {})}
                     append_history(history_path, "user", shown_text, meta)
             except OSError as exc:

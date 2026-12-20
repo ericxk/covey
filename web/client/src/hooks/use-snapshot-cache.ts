@@ -4,7 +4,7 @@ import type { SnapshotResponse } from '@shared/api.interface';
 import type { TurnsWire } from '@client/src/api/workbench';
 import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/data/snapCache';
 import { pendingOps } from '@client/src/data/pendingOps';
-import { recheckAwaitingOps, resumePendingOps } from '@client/src/cv/sendOp';
+import { recheckAwaitingOps, resumePendingOps, watchAwaitingOps } from '@client/src/cv/sendOp';
 import { clearImChatCache } from '@client/src/cv/imChat';
 import { clearNoteDraftScope, scanAndCleanLegacyNoteDrafts, setNoteDraftScope } from '@client/src/cv/noteStore';
 import { setSyncedAt, getSyncedAt } from '@client/src/lib/syncMeta';
@@ -155,12 +155,14 @@ export function useSnapshotCache(): void {
     const onOnline = (): void => {
       recheckAwaitingOps(qc);
     };
+    const stopWatchAwaiting: () => void = watchAwaitingOps(qc);
     document.addEventListener('visibilitychange', onHide);
     window.addEventListener('online', onOnline);
     window.addEventListener('pagehide', onPageHide);
     return () => {
       kickSaveRef.current = null;
       off();
+      stopWatchAwaiting();
       document.removeEventListener('visibilitychange', onHide);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('pagehide', onPageHide);

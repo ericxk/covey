@@ -17,5 +17,15 @@ export function setSyncedAt(v: string | null | undefined): void {
 
 export const getSyncedAt = (): string | null => useSyncMetaStore.getState().syncedAt;
 
+/** 订阅同步时刻变化：仅在服务端推来新 synced_at 时回调 */
+export function subscribeSyncedAt(fn: (syncedAt: string | null) => void): () => void {
+  let prev: string | null = useSyncMetaStore.getState().syncedAt;
+  return useSyncMetaStore.subscribe((state: SyncMeta) => {
+    if (state.syncedAt === prev) return;
+    prev = state.syncedAt;
+    fn(state.syncedAt);
+  });
+}
+
 /** 最后同步时刻（只有它变了才重画） */
 export const useSyncedAt = (): string | null => useSyncMetaStore((s: SyncMeta) => s.syncedAt);
