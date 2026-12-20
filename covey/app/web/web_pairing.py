@@ -515,10 +515,6 @@ def _web_option_sample(option, state, images, topic: str, asked_at: float, now: 
 
 
 _ESCALATION_BY = frozenset({"lead", "timeout", "owner", "error"})
-_PEM_BLOCK = re.compile(
-    r"-----BEGIN (?:[A-Z0-9 ]|-(?!-))*(?:PRIVATE|SECRET|RSA|DSA|EC|OPENSSH|PGP)(?:[A-Z0-9 ]|-(?!-))*KEY(?:[A-Z0-9 ]|-(?!-))*-----.*?(?:-----END (?:[A-Z0-9 ]|-(?!-))*KEY(?:[A-Z0-9 ]|-(?!-))*-----|$)",
-    re.DOTALL,
-)
 _YAML_MULTILINE_SECRET = re.compile(
     r"""(?im)^([ \t]*)(["']?[A-Za-z0-9_.-]*?(?:password|passwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key)[A-Za-z0-9_.-]*["']?[ \t]*:[ \t]*)[|>][-+0-9]*[ \t]*(?:#[^\n]*)?\n(?:(?:\1[ \t]+\S[^\n]*|[ \t]*)\n)*(?:\1[ \t]+\S[^\n]*(?:\n|$))"""
 )
@@ -540,11 +536,11 @@ def scrub_inline_text(text: str, state=None, chat: str = "") -> str:
     cleaned = str(text or "")
     if not cleaned:
         return ""
-    cleaned = _PEM_BLOCK.sub("[已隐藏]", cleaned)
+    cleaned = history_index.scrub_pem(cleaned)
     cleaned = _YAML_MULTILINE_SECRET.sub(r"\1\2[已隐藏]\n", cleaned)
+    cleaned = _BEARER_TOKEN.sub("Bearer [已隐藏]", cleaned)
     cleaned = history_index.scrub(cleaned)
     cleaned = _KV_SECRET.sub(r"\1[已隐藏]", cleaned)
-    cleaned = _BEARER_TOKEN.sub("Bearer [已隐藏]", cleaned)
     cleaned = _JWT_TOKEN.sub("[已隐藏]", cleaned)
     cleaned = _CLI_APP_ID.sub("[已隐藏]", cleaned)
     cleaned = web_images.scrub(cleaned)

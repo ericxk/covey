@@ -51,8 +51,10 @@ TOK = re.compile(r"[a-z0-9][a-z0-9_.\-/]*|[一-鿿]+")
 TOKEN = re.compile(r"(?<![A-Za-z0-9_])(?:sk|ak|rk|pk|ghp|gho|ghs|xox[abprs]|glpat)[-_][A-Za-z0-9_\-]{12,}"
                    r"|(?<![A-Za-z0-9_])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_])"
                    r"|(?<![A-Za-z0-9_])eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{6,}"
-                   r"|-----BEGIN (?:[A-Z0-9 ]|-(?!-))*(?:PRIVATE|SECRET|PGP)(?:[A-Z0-9 ]|-(?!-))*KEY(?:[A-Z0-9 ]|-(?!-))*-----.*?(?:-----END (?:[A-Z0-9 ]|-(?!-))*KEY(?:[A-Z0-9 ]|-(?!-))*-----|$)"
-                   r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)", re.DOTALL)
+                   r"|(?<=://)[^/\s:@]+:[^/\s@]+(?=@)")
+_PEM_HEAD = re.compile(r"-----BEGIN ([A-Z0-9 -]{1,64})-----")
+_PEM_END = re.compile(r"-----END [A-Z0-9 -]{1,64}-----")
+_PEM_KEY_WORDS = ("PRIVATE", "SECRET", "RSA", "DSA", "EC", "OPENSSH", "PGP")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS files(path TEXT PRIMARY KEY, kind TEXT, size INT, mtime REAL);
 CREATE TABLE IF NOT EXISTS turns(rid INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT, src TEXT, file TEXT, start INT, end INT,
@@ -98,10 +100,31 @@ def fts_available() -> bool:
         return False
 
 
+def scrub_pem(text: str) -> str:
+    """隐藏私钥 PEM 块（含 PGP/AGE），保留 CERTIFICATE/PUBLIC KEY，线性扫描且不吞后续凭据。"""
+    if "-----BEGIN " not in text:
+        return text
+    out, pos = [], 0
+    for match in _PEM_HEAD.finditer(text):
+        if match.start() < pos:
+            continue
+        label = match.group(1)
+        if not ("KEY" in label and "PUBLIC" not in label and any(w in label for w in _PEM_KEY_WORDS)):
+            continue
+        out.append(text[pos:match.start()])
+        out.append("[已隐藏]")
+        end = _PEM_END.search(text, match.end())
+        pos = end.end() if end else len(text)
+    if not out:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def scrub(text) -> str:
     """``text`` with what looks like a secret hidden: core/text.py ``redact`` (token=, password:, Bearer …) and TOKEN's shapes
     (sk-…, ghp_…, AKIA…, JWTs, private key blocks, a URL's user:password)."""
-    return TOKEN.sub("[已隐藏]", redact(text))
+    return TOKEN.sub("[已隐藏]", redact(scrub_pem("" if text is None else str(text))))
 
 
 def analyze(text) -> list[str]:

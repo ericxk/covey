@@ -83,7 +83,10 @@ PROJECT_GO = "点「找负责人」或打开专项卡继续"  # What a project a
 def board_row_tone(row, unseen) -> str:
     """The core/look.py STATES key of a result ``row`` of the board (app/panels/pins.py board): its record's tone, a done one
     有结果 until the owner has seen it (``unseen``: the board's 有结果未看)."""
-    return look.record_tone(row.get("record") or {}, seen=row["topic"] not in unseen)
+    record = row.get("record") or {}
+    if record.get("lead_attention") == "blocked":
+        return "stopped"
+    return look.record_tone(record, seen=row["topic"] not in unseen)
 
 
 def dismissable():
@@ -249,6 +252,15 @@ class Overview:
         waiting = [self.waiting_row(state, wait, lead=wait.topic in waiting_leads and wait.topic not in running_topics)
                    for wait in found.all]
         stopped = self.stopped_rows(state, asks)
+        halted_leads = {str(p.get("lead_topic_id") or "") for p in asks.projects.values() if isinstance(p, dict)}
+        stopped_topics = {row["topic"] for row in stopped if not row.get("project")}
+        for row in (*looked[0], *self.pins.behind):
+            rec = row.get("record") or {}
+            topic = row["topic"]
+            if (row["group"] == "result" and rec.get("lead_attention") == "blocked"
+                    and topic not in off and topic not in halted_leads and topic not in stopped_topics):
+                stopped.append(self.board_row(state, row, asks))
+                stopped_topics.add(topic)
         # A topic that runs again, asks or stopped: its row there says enough.
         busy = {row["topic"] for row in (*running.values(), *waiting, *stopped)}
         view = {"waiting": waiting, "stopped": stopped, "running": list(running.values()),
@@ -259,7 +271,7 @@ class Overview:
         proposals = self.proposal_rows(state, asks)
         if proposals:
             view["proposals"] = proposals
-        live_projects = self.project_rows(state, chat, found, asks)
+        live_projects = self.project_rows(state, chat, found, asks, extra_stopped=stopped_topics)
         if live_projects:
             view["projects"] = live_projects
         if board:
@@ -312,12 +324,13 @@ class Overview:
                          "rows": topics})
         return rows
 
-    def project_rows(self, state, chat, found_waits, asks):
+    def project_rows(self, state, chat, found_waits, asks, extra_stopped=frozenset()):
         """Active non-folded projects of ``chat`` for 1-click direct chat with their leads on 手上的事 (both pinned-board
         and non-board modes). Uses ``found_waits``/``asks`` and record fields only (no extra member-topic reads, no clock-dependent text)."""
         if not projects.enabled():
             return []
         waiting_topics = {wait.topic for wait in found_waits.all}
+        stopped_set = set(asks.stopped) | set(extra_stopped)
         desk_entries = desk_state.read_all(state)
         rank = {"waiting": 0, "stopped": 1, "stuck": 2, "running": 3}
         found = []
@@ -333,7 +346,7 @@ class Overview:
             topics = {topic for topic in (lead, *delegated) if isinstance(topic, str) and topic}
             if topics & waiting_topics:
                 tone = "waiting"
-            elif topics & set(asks.stopped):
+            elif topics & stopped_set:
                 tone = "stopped"
             elif topics & set(asks.stuck):
                 tone = "stuck"
@@ -386,7 +399,9 @@ class Overview:
         stuck = sum(row["group"] == "running" and (row.get("record") or {}).get("topic_id") in asks.stuck for row in rows)
         waiting_leads = board_read.waiting_leads(state, chat, found)
         running_job_topics = {(row.get("record") or {}).get("topic_id") for row in rows if row["group"] == "running"}
-        counts = {**asks.counts(), "result": tones.count("result"),
+        ask_counts = asks.counts()
+        ask_counts["stopped"] += sum(1 for row in stopped if not row.get("project") and row["topic"] not in asks.stopped)
+        counts = {**ask_counts, "result": tones.count("result"),
                   "running": sum(row["group"] == "running" for row in rows) - stuck + len(waiting_leads - running_job_topics)}
         undo = last_click(off, self.now)  # 撤销最近一次: his latest 不管了 click, if still on.
         proposals = self.proposal_rows(state, asks)  # Never pinned: each is a row here.

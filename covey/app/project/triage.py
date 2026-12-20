@@ -42,6 +42,7 @@ from covey.cards.question_cards import triage_element
 from covey.core import memory as core_memory
 from covey.core import ask_kinds, desk_state, limits, memory_words, night_auto_advance, project_gates, project_memory, projects, triage, turn_source, ui_samples
 from covey.core.jobs import find_job_record, saved_job, upsert_job_record
+from covey.core.locks import resource_lock
 from covey.core.state import keyed_json_path, read_object
 from covey.core.store import directory_store, update_question
 from covey.core.text import cut
@@ -386,8 +387,6 @@ def show(env, record) -> bool:
         return bool(job is not None and app.questions.show_handed_on(ctx, job, record))
     qpath = question_path(state, record["token"])
     if record.get("question_message_id") and record.get("card_id"):
-        from covey.core.locks import resource_lock
-
         with resource_lock("question-card", str(Path(qpath).absolute())):
             latest = read_object(qpath) or record
             try:
@@ -424,7 +423,10 @@ def show(env, record) -> bool:
         # instead of republishing under the same idempotency key; otherwise create the copy now.
         try:
             if refreshed.get("mirror_message_id"):
-                app.questions.display.paint_mirror(ctx, refreshed)
+                with resource_lock("question-card", str(Path(qpath).absolute())):
+                    latest = read_object(qpath) or refreshed
+                    if latest.get("mirror_message_id"):
+                        app.questions.display.paint_mirror(ctx, latest)
             else:
                 job = find_job_record(state, record.get("job_key")) or None
                 notes = stage_notes((load_trace(state, job) or {}).get("steps")) if job else []

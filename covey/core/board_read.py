@@ -89,6 +89,7 @@ class LeadAttention:
     job_key: str = ""
     card_message_id: str = ""
     summary: str = ""
+    job: Mapping | None = dataclasses.field(default=None, compare=False, hash=False, repr=False)
 
 
 _ATT_RANK = {"reply": 0, "report": 1, "finish": 2, "blocked": 3}
@@ -118,7 +119,7 @@ def lead_attention(state_dir, project_record, lead_jobs=()) -> LeadAttention | N
          if isinstance(j, Mapping) and j.get("card_message_id")),
         str(card_obj.get("message_id") or ""),
     )
-    candidates: list[tuple[float, int, str, str, str, str]] = []
+    candidates: list[tuple[float, int, str, str, str, str, Mapping | None]] = []
     notes = project_record.get("notes")
     if isinstance(notes, list):
         for note in notes:
@@ -130,30 +131,31 @@ def lead_attention(state_dir, project_record, lead_jobs=()) -> LeadAttention | N
             note_text = str(note.get("text") or "").strip()
             raw_kind = str(note.get("kind") or "")
             if raw_kind == "blocked":
-                candidates.append((note_at, _ATT_RANK["blocked"], "blocked", "", default_card, note_text))
+                candidates.append((note_at, _ATT_RANK["blocked"], "blocked", "", default_card, note_text, None))
             elif raw_kind == "finish":
-                candidates.append((note_at, _ATT_RANK["finish"], "finish", "", default_card, note_text))
+                candidates.append((note_at, _ATT_RANK["finish"], "finish", "", default_card, note_text, None))
             elif raw_kind in ("milestone", "thread", "note", ""):
-                candidates.append((note_at, _ATT_RANK["report"], "report", "", default_card, note_text))
+                candidates.append((note_at, _ATT_RANK["report"], "report", "", default_card, note_text, None))
     if projects.halted(project_record):
         halt_at = _ts_seconds(project_record.get("updated_at"))
         if halt_at > 0:
             reason = str(project_record.get("state_reason") or "专项已暂停").strip()
-            candidates.append((halt_at, _ATT_RANK["blocked"], "blocked", "", default_card, reason))
+            candidates.append((halt_at, _ATT_RANK["blocked"], "blocked", "", default_card, reason, None))
     if project_record.get("state") == projects.DONE:
         state_job = str(project_record.get("state_job") or "")
-        done_at, done_card, done_summary = 0.0, default_card, ""
+        done_at, done_card, done_summary, done_rec = 0.0, default_card, "", None
         if state_job:
             for j in jobs_list:
                 if str(j.get("key") or "") == state_job or str(j.get("job_id") or "") == state_job:
                     done_at = ended_at(j)
                     done_card = str(j.get("card_message_id") or "") or default_card
                     done_summary = str(j.get("final_text") or "").strip()
+                    done_rec = j
                     break
         if done_at <= 0:
             done_at = _ts_seconds(project_record.get("updated_at"))
         if done_at > 0:
-            candidates.append((done_at, _ATT_RANK["finish"], "finish", state_job, done_card, done_summary))
+            candidates.append((done_at, _ATT_RANK["finish"], "finish", state_job, done_card, done_summary, done_rec))
     for job in jobs_list:
         if not isinstance(job, Mapping) or unrun(job):
             continue
@@ -165,16 +167,16 @@ def lead_attention(state_dir, project_record, lead_jobs=()) -> LeadAttention | N
         card_id = str(job.get("card_message_id") or "") or default_card
         summary = str(job.get("final_text") or "").strip()
         if status == "done" and (not projects.woken(job) or job.get(projects.OWNER_PRESENT) is True):
-            candidates.append((job_end, _ATT_RANK["reply"], "reply", key, card_id, summary))
+            candidates.append((job_end, _ATT_RANK["reply"], "reply", key, card_id, summary, job))
         elif status in ("failed", "interrupted") and look.record_tone(job) == "stopped":
             retry = job.get("auto_retry")
             retry_active = isinstance(retry, Mapping) and retry.get("status") in ("pending", "submitting", "queued")
             if not job.get("retried_by") and not retry_active:
-                candidates.append((job_end, _ATT_RANK["blocked"], "blocked", key, card_id, summary))
+                candidates.append((job_end, _ATT_RANK["blocked"], "blocked", key, card_id, summary, job))
     if not candidates:
         return None
     best = max(candidates, key=lambda item: (item[0], item[1]))
-    return LeadAttention(at=best[0], kind=best[2], job_key=best[3], card_message_id=best[4], summary=best[5])
+    return LeadAttention(at=best[0], kind=best[2], job_key=best[3], card_message_id=best[4], summary=best[5], job=best[6])
 
 
 def lead_unseen(state_dir, project_record, lead_jobs, seen, dismissed=(), desk_entries=None) -> tuple[bool, LeadAttention | None]:
@@ -818,6 +820,8 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None,
             att_card = att.card_message_id if att is not None else ""
             att_summary = att.summary if att is not None else ""
             matched = next((r for r in lead_records if att is not None and att.job_key and str(r.get("key") or "") == att.job_key), None)
+            if matched is None and att is not None and isinstance(att.job, Mapping):
+                matched = att.job
             if matched is None and lead_records:
                 matched = lead_records[-1]
             if matched is not None:
@@ -829,7 +833,9 @@ def groups(questions, jobs, seen, now, rules=Rules(), cells=None, starts=None,
                     "updated_at": iso_at,
                     "timings": timings,
                     "lead_attention": att_kind,
-                    **({"status": "done"} if att_kind == "blocked" else {}),
+                    **({"status": "done"} if att_kind == "blocked" and (
+                        att_summary or matched.get("status") == "done"
+                    ) else {}),
                     **({"final_text": att_summary} if att_summary and (
                         att_kind in ("blocked", "report") or not matched.get("final_text")
                     ) else {}),

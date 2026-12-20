@@ -774,16 +774,23 @@ class CustodyAndAutoTriageTest(WebCase):
         self.app.questions.deliver_checkpoint_questions = mock.Mock(
             side_effect=AssertionError("must repaint existing card via PUT instead of republishing"),
         )
+
+        def _paint_task_and_settle(_c, rec):
+            painted_task.append(rec["token"])
+            # R4-P1-6: Simulate concurrent answer during paint_task_card; paint_mirror must re-read latest under lock.
+            update_question(qpath, lambda r: {**r, "status": "submitting"})
+            update_question(qpath, lambda r: {**r, "status": "answered"})
+
         self.app.questions.display = SimpleNamespace(
             commit_display=lambda _c, p, shown: update_question(p, lambda r: {**r, "display_pending": not shown}),
-            paint_task_card=lambda _c, rec: painted_task.append(rec["token"]),
-            paint_mirror=lambda _c, rec: painted_mirror.append(rec["token"]),
+            paint_task_card=_paint_task_and_settle,
+            paint_mirror=lambda _c, rec: painted_mirror.append((rec["token"], rec.get("status"))),
             mirror=mock.Mock(side_effect=AssertionError("must repaint existing mirror via PUT")),
         )
         ok = triage_flow.escalate(self.env, held_rec, "请用户拍板", by="lead")
         self.assertTrue(ok)
         self.assertEqual(painted_standalone, [tok])
-        self.assertEqual(painted_mirror, [tok])
+        self.assertEqual(painted_mirror, [(tok, "answered")])
         self.assertEqual(painted_task, [tok])
         after_rec = json.loads(qpath.read_text(encoding="utf-8"))
         self.assertFalse(after_rec.get("display_pending"))
@@ -860,6 +867,16 @@ class CustodyAndAutoTriageTest(WebCase):
         }))
         from covey.core import night_auto_advance
         self.assertEqual(night_auto_advance.question_refusal(push_q), "涉及需用户本人确认的操作")
+
+        # R4-P1-5: occupy[6] bounded quantifier prevents Chinese/ASCII ReDoS in ask_kinds & question_dedup without mutating words_in.
+        from covey.app.questions import question_dedup
+
+        self.assertEqual(ask_kinds.words_in("花 10000000000000000 元"), [("spend", "10000000000000000 元")])
+        self.assertEqual(ask_kinds.classify("申请 8 张 H100"), "occupy")
+        t0 = time.monotonic()
+        self.assertEqual(ask_kinds.classify("一" * 4000), "")
+        self.assertEqual(question_dedup.category("9" * 4000 + "X"), "other")
+        self.assertLess(time.monotonic() - t0, 0.05)
 
         # has_armed_revisit ignores owner_driven member topics and detects delegated member topics.
         proj_rec = projects.read_record(self.state, PID)

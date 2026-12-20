@@ -219,7 +219,7 @@ KINDS = (
              "全量跑批", "全集跑批", "正式跑批", "全量评测", "全量回放"),
             (r"常驻(?!内存)", r"GPU", rf"{_W}nohup{_E}", rf"{_W}daemons?{_E}", rf"{_W}scale[\s-]?(?:up|down|out|in){_E}",
              rf"{_W}full[\s-]+(?:batch|eval|evaluation|benchmark|replay){_E}",
-             rf"(?:开|占|租|申|用|跑|起|拉起|[0-9一二两三四五六七八九十几]+\s*(?:台|张|块|颗|卡)){_GAP}{{0,8}}?(?:A100|H100|H200|H800|A800|B200|V100|L40S?|RTX\s*\d{{4}}){_E}",
+             rf"(?:开|占|租|申|用|跑|起|拉起|(?<![0-9一二两三四五六七八九十几])[0-9一二两三四五六七八九十几]{{1,12}}\s*(?:台|张|块|颗|卡)){_GAP}{{0,8}}?(?:A100|H100|H200|H800|A800|B200|V100|L40S?|RTX\s*\d{{4}}){_E}",
              rf"{_W}(?:A100|H100|H200|H800|A800|B200|V100|L40S?|RTX\s*\d{{4}}){_E}{_GAP}{{0,8}}?(?:实例|机器|节点|整机|集群|卡|服务器)",
              rf"{_W}kubectl\s+scale{_E}",
              r"占(?:用)?\s*[0-9一二两三四五六七八九十几]+\s*(?:台|张|块|卡|机(?!器人|制|会|型)|个节点|个实例|个副本)",
@@ -270,16 +270,10 @@ _DECLARED_ALIASES = {
 # One pattern each (what app/questions/question_dedup.py's CATEGORIES take), and each word on its own (what ``words_in`` reports).
 PATTERNS = {kind.key: re.compile("|".join([*map(re.escape, kind.zh), *kind.en]), re.IGNORECASE) for kind in KINDS}
 _EACH = {kind.key: tuple(re.compile(pattern, re.IGNORECASE) for pattern in kind.en) for kind in KINDS}
-# Long digit runs (e.g. 20k-digit logs) cause quadratic backtracking in the spend clause regex; collapse runs >=16 digits
-# to 12 digits so numeric-amount patterns still trigger without hurting latency.
-_LONG_DIGITS = re.compile(r"[0-9]{16,}")
-
-
 def classify(text: str) -> str:
     """The key of the first of the five (``ORDER``) whose words ``text`` holds; '' for none (or for no text)."""
     if not isinstance(text, str) or not text.strip():
         return ""
-    text = _LONG_DIGITS.sub("000000000000", text)
     return next((key for key in ORDER if PATTERNS[key].search(text)), "")
 
 
@@ -288,7 +282,6 @@ def words_in(text: str) -> list:
     words, then its patterns): the word as the text writes it, an English one in lower case. [] for no text."""
     if not isinstance(text, str) or not text.strip():
         return []
-    text = _LONG_DIGITS.sub("000000000000", text)
     found = []
     for key in ORDER:
         words = [word for word in BY_KEY[key].zh if word in text]

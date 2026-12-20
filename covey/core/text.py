@@ -24,6 +24,7 @@ def redact(value):
     for match in _SECRET.finditer(shadow):
         if match.start() < start:
             continue
+        bearer = bool(match.group("bearer"))
         end, quote = match.end(), ""
         # Shell/JSON values may contain spaces, escaped quotes or adjacent quoted fragments.
         # An unfinished quote hides through the end rather than exposing the rest of the value.
@@ -35,9 +36,12 @@ def redact(value):
                     continue
                 if char == quote:
                     quote = ""
-            elif char.isspace() or (not match.group("bearer") and char in ",;") or text[end] in "，。；、）】」":
+            elif (char.isspace() or (not bearer and char in ",;") or (bearer and char == ")")
+                  or text[end] in "，。；、）】」"):
                 break
             elif char in "\"'":
+                if bearer and end > match.end():
+                    break
                 quote = char
             end += 1
         if end == match.end():

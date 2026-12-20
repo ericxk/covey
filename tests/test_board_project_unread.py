@@ -337,7 +337,14 @@ class BoardProjectUnreadTest(unittest.TestCase):
 
         ov = overview.Overview(SimpleNamespace(state_dir=self.state, log=lambda _m: None, owner_open_id="ou_owner"),
                                SimpleNamespace(), None, {}).view(SimpleNamespace(state_dir=self.state, profile=None), CHAT, self.now)
-        self.assertIn(LEAD, [row.get("topic") for row in (ov.get("board") or {}).get("result", [])])
+        ov_stopped = [row.get("topic") for row in (ov.get("board") or {}).get("stopped", [])]
+        ov_result = [row.get("topic") for row in (ov.get("board") or {}).get("result", [])]
+        self.assertIn(LEAD, ov_stopped)
+        self.assertEqual(ov_stopped.count(p_halt["lead_topic_id"]), 1)
+        self.assertNotIn(LEAD, ov_result)
+        self.assertNotIn(p_halt["lead_topic_id"], ov_result)
+        self.assertEqual((ov.get("board") or {}).get("counts", {}).get("stopped"), 2)
+        self.assertEqual((ov.get("board") or {}).get("counts", {}).get("result"), 0)
 
         dc = digest.collect(self.state, CHAT, self.now, self.now - 3600, self.now, board=True, asked=True)
         dig = digest.Digest.__new__(digest.Digest)
@@ -357,6 +364,19 @@ class BoardProjectUnreadTest(unittest.TestCase):
         snap = app_butler.snapshot_groups(SimpleNamespace(state_dir=self.state), CHAT, self.now)
         self.assertIn("受阻", snap["result"][LEAD])
         self.assertNotIn("做完", snap["result"][LEAD])
+
+        # ACTIVE lead job that failed with empty final_text & no blocked summary must preserve failed status & failure text.
+        p_fail = projects.new_record(chat_id=CHAT, name="无摘要失败专项", project_id="f4" * 6, now=self.now - 200)
+        projects.create(self.state, p_fail)
+        write_topic(self.state, topic_id=p_fail["lead_topic_id"], chat_id=CHAT, harness_id="claude",
+                    project=projects.project_field(p_fail["id"], projects.LEAD))
+        write_job(self.state, "k-fail-nosum", topic_id=p_fail["lead_topic_id"], chat_id=CHAT, job_id=7,
+                  status="failed", failure_code="timeout", status_message="连接上游超时", final_text="",
+                  card_message_id="om_fail_nosum", timings={"execution_finished": self.now - 10})
+        rd_fail = board_read.read(self.state, CHAT, self.now)
+        unseen_fail = pins.board_results(self.state, CHAT, self.now, rd_fail)[0]
+        self.assertEqual(unseen_fail[p_fail["lead_topic_id"]].get("status"), "failed")
+        self.assertTrue(board_read.ended_line(unseen_fail[p_fail["lead_topic_id"]], self.now))
 
     def test_inline_context_multiline_pem_yaml_cjk_tokens_paths_and_memory_codes(self):
         from covey.app.web import web_pairing
@@ -413,6 +433,46 @@ class BoardProjectUnreadTest(unittest.TestCase):
         for kept in ("next: ok", "next2: ok", "next3: ok", "keep_tail", "，请核对后续。",
                      "https://[::1]/a/b/c", "[ERROR]", "[HTTPS]", "[RETRY]", "[DRAFT]", "[README]", "[DANGER]"):
             self.assertIn(kept, trimmed)
+
+        # R4-P1-1: Quoted or parenthesised Bearer tokens must not swallow trailing text in web_pairing or core/text.
+        from covey.core import history_index, text as core_text
+
+        for sample, hidden, tail in (
+            ('curl -H "Authorization: Bearer tok123" https://api.example.com/v1/items',
+             "tok123", '" https://api.example.com/v1/items'),
+            ('{"Authorization": "Bearer secret_tok_123", "env": "prod", "region": "us-east-1"}',
+             "secret_tok_123", '", "env": "prod", "region": "us-east-1"}'),
+            ('请求头写了"Bearer tok123"，请确认是否保留接口', "tok123", '"，请确认是否保留接口'),
+            ('(Authorization: Bearer tok123) 尾部保留', "tok123", ') 尾部保留'),
+        ):
+            for fn in (web_pairing.scrub_inline_text, core_text.redact):
+                out = fn(sample)
+                self.assertNotIn(hidden, out)
+                self.assertIn(tail, out)
+
+        # R4-P1-2: Unclosed PEM headers stay linear (no O(N^3) ReDoS), keep non-key blocks without swallowing later secrets,
+        # and still hide PGP/AGE private keys.
+        bad_pem = "-----BEGIN " + "PRIVATE KEY " * 200 + "X"
+        t0 = time.monotonic()
+        web_pairing.scrub_inline_text(bad_pem)
+        history_index.scrub(bad_pem)
+        self.assertLess(time.monotonic() - t0, 0.05)
+        fake_sk = "sk" + "-abcdefghijkl1234"
+        cert_and_keys = (
+            "-----BEGIN CERTIFICATE-----\nCERT_OK_BODY\n-----END CERTIFICATE-----\n"
+            "-----BEGIN PGP PRIVATE KEY BLOCK-----\nPGP_HI_SECRET\n-----END PGP PRIVATE KEY BLOCK-----\n"
+            "-----BEGIN AGE-SECRET-KEY-----\nAGE_HI_SECRET\n-----END AGE-SECRET-KEY-----\n"
+            f"-----BEGIN CERTIFICATE-----\nTRUNC_CERT_OK\n{fake_sk}\n"
+            "-----BEGIN RSA PRIVATE KEY-----\nRSA_AFTER_TRUNC_SECRET"
+        )
+        for fn in (web_pairing.scrub_inline_text, history_index.scrub):
+            out = fn(cert_and_keys)
+            self.assertIn("CERT_OK_BODY", out)
+            self.assertIn("TRUNC_CERT_OK", out)
+            self.assertNotIn("PGP_HI_SECRET", out)
+            self.assertNotIn("AGE_HI_SECRET", out)
+            self.assertNotIn(fake_sk, out)
+            self.assertNotIn("RSA_AFTER_TRUNC_SECRET", out)
 
 
 class LeadWebUnreadSyncTest(WebCase):

@@ -301,8 +301,9 @@ class SearchTest(Fixture, unittest.TestCase):
 
             # 3. Status & desk_state & time after filters
             self.assertEqual([g["topic_key"] for g in self.search("检索", status="stopped")["groups"]], [tid_proj])
-            self.assertEqual([g["topic_key"] for g in self.search("检索", desk="closed")["groups"]], [tid_loose])
-            self.assertNotIn(tid_loose, {g["topic_key"] for g in self.search("检索", desk="open")["groups"]})
+            with mock.patch("covey.app.web.web_history_search.time.time", return_value=1793462400 + 2000):
+                self.assertEqual([g["topic_key"] for g in self.search("检索", desk="closed")["groups"]], [tid_loose])
+                self.assertNotIn(tid_loose, {g["topic_key"] for g in self.search("检索", desk="open")["groups"]})
             self.assertEqual([g["topic_key"] for g in self.search("检索", after=1793462400 + 1250)["groups"]], ["g3" * 16])
 
             # 4. Engineering fields + fuzzy tolerance (separator-free, typo, short/long commit hash, gist.json, repo, artifact)

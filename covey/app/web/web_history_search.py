@@ -358,7 +358,15 @@ class Scope:
         )
         seen_at = float(self.seen_map.get(topic, 0.0))
         manual = desk_state.is_manual_unseen(topic, self.seen_map, entry)
-        unseen = manual or (last_ended_at > 0 and seen_at < last_ended_at)
+        recent_unseen = (
+            latest_ended is not None
+            and last_ended_at > 0
+            and last_ended_at > dismissed_at
+            and latest_ended.get("status") != "cancelled"
+            and (self.now - last_ended_at) <= board_read.RESULT_AGE
+            and seen_at < last_ended_at
+        )
+        unseen = manual or recent_unseen
         created_at = desk_state.topic_created_at(self.state, topic, topic_data=data) if last_ended_at <= 0 else 0.0
         signals = desk_state.DeskSignals(
             last_ended_at=last_ended_at,

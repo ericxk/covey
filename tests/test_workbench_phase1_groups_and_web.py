@@ -332,6 +332,31 @@ class WorkbenchPhase1GroupsAndWebTest(WebCase):
         self.assertTrue(web_history_search.Scope(self.state, CHAT, {}, "", desk="closed").wants(t_leg))
         self.assertFalse(web_history_search.Scope(self.state, CHAT, {}, "", desk="open").wants(t_leg))
 
+        # R4-P1-4: Dismissed failed, cancelled, and >RESULT_AGE done topics without topic-seen.json settle to closed;
+        # an explicit manual unseen mark still keeps an aged topic open.
+        t_dis, t_can, t_aged, t_man = "d1" * 16, "d2" * 16, "d3" * 16, "d4" * 16
+        for idx, (tid, status, extra) in enumerate((
+            (t_dis, "failed", {}),
+            (t_can, "cancelled", {"cancel_requested_by": "card"}),
+            (t_aged, "done", {}),
+            (t_man, "done", {}),
+        ), 105):
+            write_topic(self.state, topic_id=tid, chat_id=CHAT, harness_id="claude", topic_number=idx,
+                        title=f"老话题-{status}", workspace_name="ws1", created_at=now - 6 * DAY)
+            write_job(self.state, f"k-r4-{idx}", topic_id=tid, chat_id=CHAT, job_id=idx, status=status, model="opus",
+                      timings={"backend_started": now - 5 * DAY - 60, "execution_finished": now - 5 * DAY}, **extra)
+        write_json(self.state / "pinned-topics.json", {
+            "schema_version": 1, "chat_id": CHAT, "dismissed": {t_dis: {"at": now - 4 * DAY}},
+        })
+        desk_state.mark_unseen(self.state, t_man, 0.0, reopen_if_needed=False, now=now - 10)
+        scope_closed = web_history_search.Scope(self.state, CHAT, {}, "", desk="closed")
+        scope_open = web_history_search.Scope(self.state, CHAT, {}, "", desk="open")
+        for tid in (t_dis, t_can, t_aged):
+            self.assertTrue(scope_closed.wants(tid), tid)
+            self.assertFalse(scope_open.wants(tid), tid)
+        self.assertTrue(scope_open.wants(t_man))
+        self.assertFalse(scope_closed.wants(t_man))
+
         # group_upgrade sets custody BEFORE calling projects.advance and rolls back to MODE_GROUP on failure.
         grp = projects.new_record(chat_id=CHAT, name="待升格分组", mode=projects.MODE_GROUP, project_id="g9" * 6)
         grp["threads"] = [T_A]
