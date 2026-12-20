@@ -48,6 +48,7 @@ from support import INHERITED_DATA_HOME, REPO  # The repository on the path, a s
 
 from covey.app import availability
 from covey.app.harnesses import Harness, components
+from covey.backends.agy import accounts as agy_accounts
 from covey.core import acp_agents, agy_home, gateways, paths as core_paths, plugin_manifest, plugin_store, roster
 from covey.core.harness import (LEAD, READ, TOOL_LIMIT, RunCallbacks, RunInputs, RunRequest, RunResult,
                                 backend_capabilities)
@@ -97,7 +98,7 @@ def signed_in(name, ctx):
         done = subprocess.run([ctx.backend_cmd[0], "login", "status"], capture_output=True, text=True, timeout=20)
         if done.returncode:
             return "没登录"
-    if name == "agy" and not agy_home.signed_in():
+    if name == "agy" and not agy_home.signed_in() and not agy_accounts.configured():
         return "没登录"
     return ""
 
@@ -421,6 +422,23 @@ class VerdictTest(unittest.TestCase):
         self.addCleanup(alive.kill)
         self.assertFalse(stop_held(self.result(status="cancelled"), [alive])[0])  # Its process is still there.
 
+    def test_agy_accounts_view_links_config_and_signed_in_accepts_configured_pool(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original, data = root / "orig", root / "data"
+            original.mkdir()
+            self.assertFalse(agy_accounts_view(original, data))
+            cfg = original / agy_accounts.CONFIG_FILE
+            cfg.write_text(json.dumps({"accounts": [{"name": "副号2", "home": "/absolute/c"}]}), encoding="utf-8")
+            self.assertTrue(agy_accounts_view(original, data))
+            linked = data / agy_accounts.CONFIG_FILE
+            self.assertTrue(linked.is_symlink())
+            self.assertEqual(linked.resolve(), cfg.resolve())
+            with (mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(data)}),
+                  mock.patch.object(availability, "local_check", return_value={"status": "available"}),
+                  mock.patch.object(agy_home, "signed_in", return_value=False)):
+                self.assertEqual(signed_in("agy", mock.Mock()), "")
+
 
 def plugin_view(original: Path, data: Path) -> list:
     """Under ``data`` (a run's own data root), the machine's enabled plugins that contribute a model gateway or an ACP agent,
@@ -458,6 +476,19 @@ def plugin_view(original: Path, data: Path) -> list:
     return sorted(kept)
 
 
+def agy_accounts_view(original: Path, data: Path) -> bool:
+    """Link the machine's ``agy-accounts.json`` (when present) read-only into ``data`` so agy smoke follows the
+    machine's enabled account directory instead of falling back to a disabled real HOME login."""
+    source = original / agy_accounts.CONFIG_FILE
+    if not source.is_file():
+        return False
+    data.mkdir(parents=True, exist_ok=True)
+    target = data / agy_accounts.CONFIG_FILE
+    if not target.exists() and not target.is_symlink():
+        target.symlink_to(source)
+    return True
+
+
 @unittest.skipUnless(ON, "opt-in: BRIDGE_REAL_MODEL_SMOKE=1 (spends a little model quota)")
 class HarnessSmoke(unittest.TestCase):
     @classmethod
@@ -479,7 +510,10 @@ class HarnessSmoke(unittest.TestCase):
         root = Path(tempfile.mkdtemp(prefix=f"covey-smoke-{name}-", dir=base))
         self.addCleanup(shutil.rmtree, root, True)
         # The machine's plugin gateways and ACP agents come along, read-only (plugin_view): read before the data root moves.
-        plugin_view(Path(INHERITED_DATA_HOME).expanduser() if INHERITED_DATA_HOME else core_paths.data_home(), root / "data")
+        original = Path(INHERITED_DATA_HOME).expanduser() if INHERITED_DATA_HOME else core_paths.data_home()
+        plugin_view(original, root / "data")
+        if name == "agy":
+            agy_accounts_view(original, root / "data")
         # The Bridge's data root and dsh's home for this run only; the sign-ins (HOME, CODEX_HOME) stay the machine's.
         self.enterContext(mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(root / "data"),
                                                        "DSH_HOME": str(root / "dsh-home")}))

@@ -108,9 +108,15 @@ def home_of(ctx, env, model, environ=None) -> tuple[dict, str]:
     account = accounts.pick(state, listed, group, now, real)
     if accounts.held(state, account, group, now, real):
         back = accounts.back_at(state, listed, group, now, real)
-        raise AskFailed("quota_exhausted", said_of(
-            f"Antigravity 的 {len(listed)} 个号的 {accounts.label_of(group)} 额度都用完了、暂停了或要重新登录"
-            + (f"，最早 {accounts.when(back, now)} 恢复" if back else "")))
+        if len(listed) == 1:
+            msg = f"Antigravity 当前账号的 {accounts.label_of(group)} 额度用完了、暂停了或要重新登录" + (
+                f"，{accounts.when(back, now)} 恢复" if back else ""
+            )
+        else:
+            msg = f"Antigravity 的 {len(listed)} 个号的 {accounts.label_of(group)} 额度都用完了、暂停了或要重新登录" + (
+                f"，最早 {accounts.when(back, now)} 恢复" if back else ""
+            )
+        raise AskFailed("quota_exhausted", said_of(msg))
     return (env if account.home is None else {**env, "HOME": str(account.home)}), account.name
 
 

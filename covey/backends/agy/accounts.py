@@ -11,11 +11,14 @@ runs out midway no longer goes on in another (``Turn.switch`` gives the core not
 account already the group's active one and a reset a moment off (``Turn.settle``), so the core's retry starts it again
 there within a minute or two (app/turns/auto_retry.py QUOTA), in a new conversation as above.
 
-Off unless the data home's ``agy-accounts.json`` (or the file COVEY_AGY_ACCOUNTS names) lists two accounts or more::
+Off unless the data home's ``agy-accounts.json`` (or the file COVEY_AGY_ACCOUNTS names) lists at least one enabled
+account::
 
     {"accounts": [{"name": "主号"}, {"name": "副号", "home": "/absolute/.agy-accounts/b"}]}
 
-The account without ``home`` is this machine's own login (the real HOME); each ``home`` is an account directory signed
+With one enabled account, turns still run under that account's ``home`` (when set) and quota snapshots stay active on
+the page without rotation; with two or more, automatic failover and manual switching apply. The account without
+``home`` is this machine's own login (the real HOME); each ``home`` is an account directory signed
 in with ``agy-as`` (backends/agy/account_homes.py), whose turns run in a HOME made for the turn (``AccountHome``: the
 real home's entries linked, the login the account's, the conversations shared). The list's order breaks ties (``rank``);
 with ``"switch": "order"`` (the default ``"reset"``) it is the order accounts are taken in (``ordered``, 名单顺序).
@@ -200,8 +203,7 @@ def config_path(environ=None) -> Path:
 
 def load(environ=None) -> list[Account]:
     """The configured accounts (``Accounts``, ``by_order`` with ``"switch": "order"``); [] when there is no file, it is
-    turned off or lists fewer than two (one account is the machine's own login: nothing to switch to). ValueError when
-    it cannot be used."""
+    turned off or lists no enabled account. ValueError when it cannot be used."""
     path = config_path(environ)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -230,11 +232,11 @@ def load(environ=None) -> list[Account]:
             accounts.append(Account(name, Path(home).expanduser() if home else None))
     if sum(account.home is None for account in accounts) > 1:
         raise ValueError(f"{path}：只能有一个账号不写 home（本机原来的登录）")
-    return accounts if len(accounts) >= 2 else []
+    return accounts
 
 
 def configured(environ=None) -> bool:
-    """Whether the accounts are on (two or more); False for a file that cannot be used too."""
+    """Whether the accounts are on (one or more enabled); False for a file that cannot be used too."""
     try:
         return bool(load(environ))
     except ValueError:
@@ -564,6 +566,10 @@ def exhausted_words(group, back, count, only="", now=None, refused=False) -> str
     """What a turn of ``group`` that found no account left says: whose quota (``refused``: one of them held for its region
     or eligibility), and when the first is back."""
     label = label_of(group)
+    if not only and count == 1:
+        why = "额度用完了、要重新登录或地区不可用" if refused else "额度用完了或要重新登录"
+        tail = f"，{when(back, now)} 恢复" if back else "，不会自己恢复（重新登录后再试）"
+        return f"当前账号的 {label} {why}{tail}"
     why = "额度都用完了、要重新登录或地区不可用" if refused else "额度都用完了或要重新登录"
     whom = f"只用{only}：它的 {label} 额度用完了" if only else f"{count} 个号的 {label} {why}"
     return whom + (f"，最早 {when(back, now)} 恢复" if back else "，没有会自己恢复的号（要重新登录的号登录后再试）")
@@ -1023,7 +1029,7 @@ class Turn:
 
     def _none_left(self, code, now, head):
         state = self.records.read()
-        only = only_of(state, self.accounts)
+        only = only_of(state, self.accounts) if len(self.accounts) >= 2 else None
         back = back_at(state, self.accounts, self.group, now, self.real)
         self.exhausted = {"group": self.group, "back": back, "count": len(self.accounts),
                           "only": only.name if only else "", "head": head,
@@ -1091,7 +1097,7 @@ def refusal(state_dir, model, environ=None, now=None) -> dict | None:
     if not 0 <= since < HOLD_RECHECK:
         return None
     real = Path((os.environ if environ is None else environ).get("HOME") or Path.home())
-    only = only_of(state, accounts)
+    only = only_of(state, accounts) if len(accounts) >= 2 else None
     if any(not held(state, account, group, now, real) for account in ([only] if only else accounts)):
         return None
     back = back_at(state, accounts, group, now, real)
@@ -1193,7 +1199,7 @@ def probe_one(
     env = os.environ if environ is None else environ
     accounts = load(env)
     if not accounts:
-        raise ValueError("Antigravity 多账号未开启（需配置至少两个账号）")
+        raise ValueError("Antigravity 账号池未开启（需在 agy-accounts.json 配置至少一个启用账号）")
     account = find_account(accounts, name)
     if account is None:
         raise ValueError("没有这个账号")
@@ -1259,7 +1265,9 @@ def act(
     env = os.environ if environ is None else environ
     accounts = load(env)
     if not accounts:
-        raise ValueError("Antigravity 多账号未开启（需配置至少两个账号）")
+        raise ValueError("Antigravity 账号池未开启（需在 agy-accounts.json 配置至少一个启用账号）")
+    if len(accounts) < 2 and action in ("use", "pause", "only"):
+        raise ValueError("当前仅启用 1 个账号，不支持切换、暂停或锁定只用（需启用至少两个账号）")
     ts = time.time() if now is None else float(now)
     real = Path(env.get("HOME") or Path.home())
     records = Records(state_dir)
@@ -1809,8 +1817,8 @@ def snapshot(state, accounts, group, now, real=None, emails=None, topics=None) -
     for mounted topic counts. An account held out for its region or eligibility is ``cooling`` until it is asked again,
     not one to sign in again (a sign-in changes nothing of a region), the snapshot's ``warning`` saying why; one whose
     latest /usage said nothing after its last read is ``unknown``, its windows that read's."""
-    only = only_of(state, accounts)
-    manual_acc, _ = manual_of(state, accounts, group)
+    only = only_of(state, accounts) if len(accounts) >= 2 else None
+    manual_acc, _ = manual_of(state, accounts, group) if len(accounts) >= 2 else (None, None)
     if only is not None:
         active = only.name
         mode = "locked"
@@ -1881,7 +1889,7 @@ def snapshots(state_dir, environ=None, now=None) -> list:
     emails, used, written = logins(records, state, accounts, real), recent_use(state_dir, now), []
     mounted = topic_counts(state_dir, state, now=now)
     alias_map = {account.name: alias_of(account, number) for number, account in enumerate(accounts, 1)}
-    only = only_of(state, accounts)
+    only = only_of(state, accounts) if len(accounts) >= 2 else None
     only_alias = alias_map[only.name] if only is not None else ""
     rule = "order" if ordered(accounts) else "reset"
     probed = {}
@@ -1900,7 +1908,7 @@ def snapshots(state_dir, environ=None, now=None) -> list:
                  "from": alias_map.get(moved.get("from")) or quota.scrub(moved.get("from"), quota.ALIAS_CHARS),
                  "to": alias_map.get(moved.get("to")) or quota.scrub(moved.get("to"), quota.ALIAS_CHARS),
                  "why": quota.scrub(moved.get("why"), 80)} if moved.get("at") else None)
-        manual_acc, manual_row = manual_of(state, accounts, group)
+        manual_acc, manual_row = manual_of(state, accounts, group) if len(accounts) >= 2 else (None, None)
         manual_info = ({"to": alias_map[manual_acc.name], "at": float(manual_row.get("at") or 0),
                         "move": bool(manual_row.get("move"))}
                        if only is None and manual_acc is not None and manual_row is not None else None)

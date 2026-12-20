@@ -271,7 +271,11 @@ def agy_rows(agy) -> list:
         return []
     if agy.get("error"):
         return [(NOTE, f"Antigravity 多账号的配置用不了：{agy['error']}", "看 docs/quota.md「Antigravity 多账号」")]
-    return [(OK, f"Antigravity 多账号已开（{int(agy['accounts'])} 个号）", "")] if agy.get("accounts") else []
+    count = int(agy["accounts"]) if agy.get("accounts") else 0
+    if not count:
+        return []
+    label = f"Antigravity 多账号已开（1 个号，仅单号运行）" if count == 1 else f"Antigravity 多账号已开（{count} 个号）"
+    return [(OK, label, "")]
 
 
 def agy_tools_rows(found, log) -> list:

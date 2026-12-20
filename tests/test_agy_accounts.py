@@ -199,8 +199,15 @@ class ReadTests(unittest.TestCase):
         self.write({"enabled": False, "accounts": [{"name": "主号"}, {"name": "副号", "home": "/absolute/b"}]})
         self.assertEqual(agy_accounts.load(), [])
         self.write({"accounts": [{"name": "主号"}]})
-        self.assertEqual(agy_accounts.load(), [])  # One account: the machine's own login, nothing to switch to.
-        self.write({"accounts": [{"name": "主号"}, {"name": "副号", "home": "/absolute/b", "enabled": False}]})
+        self.assertEqual(agy_accounts.load(), [agy_accounts.Account("主号", None)])
+        self.assertTrue(agy_accounts.configured())
+        self.write({"accounts": [{"name": "主号", "enabled": False}, {"name": "副号", "home": "/absolute/b"}]})
+        self.assertEqual(agy_accounts.load(), [agy_accounts.Account("副号", Path("/absolute/b"))])
+        self.assertTrue(agy_accounts.configured())
+        self.write({"accounts": [{"name": "主号", "enabled": False}, {"name": "副号", "home": "/absolute/b", "enabled": False}]})
+        self.assertEqual(agy_accounts.load(), [])
+        self.assertFalse(agy_accounts.configured())
+        self.write({"accounts": []})
         self.assertEqual(agy_accounts.load(), [])
         self.assertFalse(agy_accounts.configured())
         for bad in ({"accounts": [{"name": "a"}, {"name": "a", "home": "/b"}]},
@@ -1758,3 +1765,89 @@ class ManualControlTests(TurnSetup):
         self.assertEqual(tmp_path.stat().st_size, sessions_file.stat().st_size)
         os.replace(tmp_path, sessions_file)
         self.assertEqual(agy_accounts.topic_counts(self.ctx.state_dir, now=now), {"gemini": {"副号": 2}})
+
+    def test_single_enabled_account_runs_its_home_keeps_snapshots_and_guards_actions(self):
+        # Disabling the default-HOME main account leaves only the spare account with explicit home:
+        # turns, judge, snapshots, probing and session handoff must keep targeting it without falling back to real HOME.
+        now = 1_800_000_000.0
+        self.config.write_text(json.dumps({
+            "switch": "order",
+            "accounts": [
+                {"name": "副号", "home": str(self.own)},
+                {"name": "主号", "enabled": False},
+            ],
+        }, ensure_ascii=False))
+        self.assertEqual(agy_accounts.load(), [agy_accounts.Account("副号", self.own)])
+        self.assertTrue(agy_accounts.configured())
+
+        # 1. Native turn runs in 副号's AccountHome, never falling back to disabled 主号 (real HOME).
+        self.accounts(b=usage(gemini_5h=0.95, gemini_week=0.98, third_5h=1.0))
+        result, runs, notes = self.run_turn()
+        self.assertFalse(result.is_error, result.text)
+        self.assertEqual(len(runs), 1)
+        self.assertNotEqual(runs[0]["home"], str(self.real))
+        self.assertEqual(runs[0]["cli"], str(self.own_cli.resolve()))
+        self.assertEqual(notes, [])
+
+        # 2. Old conversation bound to disabled 主号 is refused for handoff onto 副号.
+        records = agy_accounts.Records(self.ctx.state_dir)
+        records.bind("77777777-7777-4777-8777-777777777777", "主号")
+        why = agy_accounts.session_refusal(self.ctx.state_dir, "77777777-7777-4777-8777-777777777777", "gemini-4-neon", now=now)
+        self.assertIn("原会话在主号上", why)
+        self.assertIn("已不在账号列表里", why)
+
+        # 3. Single-account judge.home_of targets 副号's home and formats single-account hold wording.
+        from covey.backends.agy import judge as agy_judge
+        env_out, picked_name = agy_judge.home_of(self.ctx, {"HOME": str(self.real)}, "gemini-4-neon")
+        self.assertEqual((env_out["HOME"], picked_name), (str(self.own), "副号"))
+
+        # 4. Probing only probes enabled 副号 (never touches disabled 主号); act guards multi-account actions.
+        probed_all = agy_accounts.probe_accounts(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), which="all", now=now)
+        self.assertEqual(probed_all, ["副号"])
+        probed_one = agy_accounts.probe_one(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), "副号", by="web", now=now + 200)
+        self.assertTrue(probed_one["ok"])
+        for blocked_action in ("use", "pause", "only"):
+            with self.assertRaisesRegex(ValueError, "仅启用 1 个账号"):
+                agy_accounts.act(self.ctx.state_dir, blocked_action, "副号", by="web", now=now + 210)
+
+        # 5. Stale only/manual in state are cleared from snapshot display; actions=[] and web_quota keeps the single row.
+        records.change(lambda s: (s.__setitem__("only", "副号"), s["manual"].__setitem__("gemini", {"to": "副号", "at": now, "move": True})))
+        written = agy_accounts.snapshots(self.ctx.state_dir, now=now + 210)
+        self.assertEqual(sorted(written), ["agy.3p", "agy.gemini"])
+        store = quota.Store(self.ctx.state_dir)
+        gem = store.read("agy.gemini")
+        self.assertEqual(gem["snapshot"]["mode"], "auto")
+        self.assertEqual(gem["snapshot"]["actions"], [])
+        self.assertEqual(gem["only"], "")
+        self.assertIsNone(gem["manual"])
+        self.assertEqual([a["alias"] for a in gem["snapshot"]["accounts"]], ["副号"])
+        self.assertTrue(gem["snapshot"]["accounts"][0]["active"])
+
+        from covey.app.web import web_quota
+        view = web_quota.view(self.ctx.state_dir, now=now + 210)
+        agy_panel = next((s for s in view["sources"] if s["id"] == "agy"), None)
+        self.assertIsNotNone(agy_panel)
+        self.assertEqual([a["name"] for a in agy_panel["accounts"]], ["副号"])
+        self.assertEqual(agy_panel["usable"], 1)
+        self.assertEqual(agy_panel["total"], 1)
+
+        # 6. Single-account quota exhaustion uses natural singular wording (no "1 个号的...都用完了") and arms refusal.
+        reset = time.time() + 3600
+        self.accounts(spent={"b": "after-steps"}, b=usage(gemini_5h=0.0, reset_5h=reset))
+        spent_res, _, _ = self.run_turn()
+        self.assertEqual(spent_res.outcome.error_code, "quota_exhausted")
+        self.assertIn("当前账号的 Gemini 额度用完了", spent_res.failure_detail)
+        self.assertNotIn("1 个号的", spent_res.failure_detail)
+        ref = agy_accounts.refusal(self.ctx.state_dir, "gemini-4-neon")
+        self.assertIsNotNone(ref)
+        self.assertIn("当前账号的 Gemini 额度用完了", ref["detail"])
+        with self.assertRaises(agy_judge.AskFailed) as ctx_err:
+            agy_judge.home_of(self.ctx, {"HOME": str(self.real)}, "gemini-4-neon")
+        self.assertIn("Antigravity 当前账号的 Gemini", ctx_err.exception.detail)
+
+        # 7. doctor_words reports single-account mode clearly.
+        from covey.service import doctor_words
+        self.assertEqual(doctor_words.agy_rows({"accounts": 1, "error": ""}),
+                         [(doctor_words.OK, "Antigravity 多账号已开（1 个号，仅单号运行）", "")])
+        self.assertEqual(doctor_words.agy_rows({"accounts": 2, "error": ""}),
+                         [(doctor_words.OK, "Antigravity 多账号已开（2 个号）", "")])
