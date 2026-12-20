@@ -15,7 +15,7 @@ import re
 
 from covey.cards import ui
 from covey.cards.elements import button_row, callback, card, md, note, panel_header, plain
-from covey.core.owner_send import digest, placeholders
+from covey.core.owner_send import digest, placeholders, target_group
 from covey.core.text import cut, literal
 
 SEND = "bridge_owner_send"
@@ -105,7 +105,15 @@ def recipient_line(record) -> str:
     if who.get("chat_id"):
         return f"**发给**：会话 `{who['chat_id']}`"
     asked = record.get("to") or {}
-    shown = asked.get("name") or masked(asked.get("email") or "") or asked.get("open_id") or ""
+    group_name = target_group(asked)
+    if group_name:
+        return f"**发给**：{literal(group_name)}（群）"
+    shown = ""
+    for field in ("name", "email", "open_id", "chat_id"):
+        raw = str(asked.get(field) or "").strip()
+        if raw:
+            shown = masked(raw) if field == "email" else raw
+            break
     return "**发给**：" + (literal(shown) if shown else "（没写）")
 
 
@@ -116,19 +124,44 @@ def owner_send_card(record, view) -> dict:
     heading, form = STATES.get(state, STATES["drafted"])
     text = str(record.get("text") or "")
     elements = [md(recipient_line(record))]
-    if record.get("topic_label"):
-        elements.append(note(f"来自 {literal(record['topic_label'])}"))
+    topic_lbl = str(record.get("topic_label") or "").strip()
+    source_lbl = str(record.get("draft_source") or "").strip()
+    if topic_lbl and source_lbl:
+        elements.append(note(f"来自 {literal(topic_lbl)}（{literal(source_lbl)}）"))
+    elif topic_lbl:
+        elements.append(note(f"来自 {literal(topic_lbl)}"))
+    elif source_lbl:
+        elements.append(note(f"来自 {literal(source_lbl)}"))
     if record.get("why"):
         elements.append(note("为什么发：" + literal(record["why"])))
+    if view.get("auth_notice") and state in ("drafted", "choose"):
+        elements.append(md(f"{ui.dot('stopped')} {literal(str(view['auth_notice']))}"))
     if state == "choose":
-        elements.append(md(f"按“{literal((record.get('to') or {}).get('name', ''))}”找到多个人，点要发给的那位："))
-        for index, candidate in enumerate((record.get("candidates") or [])[:PICKS]):
-            label = masked(" · ".join(str(candidate.get(k)) for k in ("name", "department", "email") if candidate.get(k)))
+        candidates = (record.get("candidates") or [])[:PICKS]
+        asked = record.get("to") or {}
+        query_label = target_group(asked) or str(asked.get("name") or "")
+        all_groups = bool(candidates) and all(c.get("kind") == "group" for c in candidates)
+        mixed = bool(candidates) and any(c.get("kind") == "group" for c in candidates) and not all_groups
+        if all_groups:
+            elements.append(md(f"按“{literal(query_label)}”找到多个群，点要发到的那个群："))
+        elif mixed:
+            elements.append(md(f"按“{literal(query_label)}”找到多个收件对象，点要发给的那一个："))
+        else:
+            elements.append(md(f"按“{literal(query_label)}”找到多个人，点要发给的那位："))
+        for index, candidate in enumerate(candidates):
+            parts = [str(candidate.get(k)) for k in ("name", "department", "email") if candidate.get(k)]
+            label = masked(" · ".join(parts))
+            if mixed and candidate.get("kind") == "group":
+                label = f"[群] {label}"
             elements.append(button_row([{"tag": "button", "type": "default", "size": "medium", "text": plain(label[:60]),
                                          "behaviors": callback(_value(PICK, record, pick=index))}]))
     if state == "unresolved":
-        elements.append(md("没能按话题给的收件人找到对方（" + literal(record.get("reason") or "查不到") + "）。"
-                           "这条没有发；可以在话题里告诉它对方的邮箱，让它重写草稿。"))
+        if target_group(record.get("to") or {}):
+            elements.append(md("没能按话题给的群名找到对应群（" + literal(record.get("reason") or "查不到") + "）。"
+                               "这条没有发；可以在话题里补充更准确的群名或会话 ID，让它重写草稿。"))
+        else:
+            elements.append(md("没能按话题给的收件人找到对方（" + literal(record.get("reason") or "查不到") + "）。"
+                               "这条没有发；可以在话题里告诉它对方的邮箱，让它重写草稿。"))
     if form and view.get("confirm"):
         if view.get("hide"):
             elements.append(note("正文飞书不让卡片显示（被它的内容审核拦下），请到本话题这一轮的回答里核对正文；发出的是话题写的原文。"))
@@ -190,7 +223,7 @@ def owner_send_card(record, view) -> dict:
     if state in lines:
         elements.append(note(lines[state]))
     if state == "unsent" and "登录" in str(record.get("reason") or ""):
-        elements.append(note("若网页端未登录，可点机器人菜单「代答」，在代答卡上点“去登录”扫码。"))
+        elements.append(note("请先到工作台「设置 → 插件」扫码登录，再点“重新发送”。"))
     if view.get("notice"):
         elements.append(ui.receipt(view["notice"]))
     sub, tag, color = BARS.get(state, BARS["drafted"])

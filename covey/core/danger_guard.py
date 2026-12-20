@@ -61,9 +61,13 @@ LARK_FLAGS = frozenset({"--help", "-h", "--dry-run"})  # Nothing is sent (unless
 API_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 SHORTCUT = re.compile(r"\+[a-z][\w-]*\Z")  # ``+messages-send``; not a value such as ``--receive-id +123``.
 IM_SHORTCUTS = frozenset({"+messages-send", "+messages-reply", "+messages-edit"})
-IM_METHODS = {"messages": frozenset({"create", "delete", "forward", "merge_forward", "patch", "update", "urgent_app",
-                                     "urgent_phone", "urgent_sms"}),
+IM_METHODS = {"messages": frozenset({"create", "reply", "delete", "forward", "merge_forward", "patch", "update",
+                                     "urgent_app", "urgent_phone", "urgent_sms"}),
               "images": frozenset({"create"}), "files": frozenset({"create"}), "threads": frozenset({"forward"})}
+IM_USER_SEND_SHORTCUTS = frozenset({"+messages-send", "+messages-reply"})
+IM_USER_SEND_METHODS = frozenset({"create", "reply"})
+API_IM_MESSAGE_SEND = re.compile(r"/open-apis/im/v\d+/messages(?:/[^/\s]+/reply)?(?:\?|\Z)")
+LARK_TEXT_VALUE_FLAGS = frozenset({"--text", "--content", "--body", "--query", "--data", "--params", "--title", "--subject"})
 MAIL_SHORTCUTS = frozenset({"+draft-send", "+send-receipt", "+share-to-chat"})
 MAIL_CONFIRMED = frozenset({"+send", "+reply", "+reply-all", "+forward"})  # A draft unless --confirm-send.
 MAIL_METHODS = {"user_mailbox.drafts": frozenset({"send"})}
@@ -157,19 +161,39 @@ WORDS = {
 }
 ASK = ("确实要做就先用问题卡问用户：检查点写 requires_user 和 questions，给这道题一个 id，写清要执行的命令；用户本人答应后，"
        "在命令前加 COVEY_APPROVED=<那道题的 id> 重跑。")
+OWNER_SEND_REDIRECT = (
+    "不要用 lark-cli --as user 发飞书消息，也无需申请 send_as_user 权限；"
+    '请改在检查点写 send_as_owner：[{"id":"稳定标识","to":{"name":"姓名"} 或 {"email":"邮箱"} 或 {"group":"群名"},'
+    '"text":"完整正文","why":"一句话说明原因"}]，本轮结束后会自动出代发草稿卡让用户点一下发出。'
+)
 
 
 @dataclass(frozen=True)
 class Hit:
     """What one call would do that the guard stops: its kind (SEND, SECRET, PUSH, DELETE), in words for the model
-    (``what``), and the ``COVEY_APPROVED`` it came with ('' none)."""
+    (``what``), the ``COVEY_APPROVED`` it came with ('' none), and whether it should redirect to ``send_as_owner``."""
     kind: str
     what: str
     approval: str = ""
+    owner_send_redirect: bool = False
 
 
-def words(hit: Hit, why_not: str = "") -> str:
+def owner_send_enabled(environ) -> bool:
+    """Whether this deployment has an owner-send sender enabled (v1 plugin or legacy ``proxy_sender`` hook), read from
+    ``environ`` without importing extensions or app modules."""
+    try:
+        from covey.core import app_manifest
+
+        return app_manifest.proxy_sender_in_env(cenv.get("COVEY_STATE", "", environ), environ)
+    except Exception:  # noqa: BLE001 - unreadable plugin metadata falls back to standard refusal
+        return False
+
+
+def words(hit: Hit, why_not: str = "", redirect_owner_send: bool = False) -> str:
     """The refusal of ``hit`` for the model: what, why, and how to ask; ``why_not``: why its approval did not hold."""
+    if redirect_owner_send:
+        tail = f"（COVEY_APPROVED={hit.approval} 没能放行：{why_not}）" if why_not else ""
+        return f"Covey 拦下了这一步（{hit.what}）：{OWNER_SEND_REDIRECT}{tail}"
     tail = f"COVEY_APPROVED={hit.approval} 没能放行：{why_not}" if why_not else ASK
     return f"Covey 拦下了这一步（{hit.what}）：{WORDS[hit.kind]}{tail}"
 
@@ -190,13 +214,19 @@ def decide(found, environ) -> str:
     owner said yes to, each with its own ``COVEY_APPROVED`` (``cat a && cat b`` with a yes for the first is refused)."""
     hits = [found] if isinstance(found, Hit) else [hit for hit in found or () if hit]
     checked = {}
+    can_owner_send: bool | None = None
     for hit in hits:
+        redirect = False
+        if hit.kind == SEND and hit.owner_send_redirect:
+            if can_owner_send is None:
+                can_owner_send = owner_send_enabled(environ)
+            redirect = can_owner_send
         if not hit.approval:
-            return words(hit)
+            return words(hit, redirect_owner_send=redirect)
         if hit.approval not in checked:
             checked[hit.approval] = approval_refusal(hit.approval, environ)
         if checked[hit.approval]:
-            return words(hit, checked[hit.approval])
+            return words(hit, checked[hit.approval], redirect_owner_send=redirect)
     return ""
 
 
@@ -248,6 +278,39 @@ def lark_send(args) -> str:
     else:
         return ""
     return f"lark-cli {domain} {shortcut or typed}" if sends else ""
+
+
+def lark_as_user(args) -> bool:
+    """Whether lark-cli ``args`` explicitly pass ``--as user`` or ``--as=user`` as an option."""
+    for at, token in enumerate(args):
+        if at and args[at - 1] in LARK_TEXT_VALUE_FLAGS:
+            continue
+        low = token.lower()
+        if low == "--as=user":
+            return True
+        if low == "--as" and at + 1 < len(args) and args[at + 1].lower() == "user":
+            return True
+    return False
+
+
+def lark_user_im_send(args) -> bool:
+    """Whether lark-cli ``args`` send an IM message as the user (``--as user``), which should redirect to ``send_as_owner``."""
+    if not lark_as_user(args) or not lark_send(args):
+        return False
+    found = lark_words(args)
+    if not found:
+        return False
+    domain, rest = found[0], found[1:]
+    if domain == "im":
+        shortcut = rest[0] if rest and SHORTCUT.match(rest[0]) else ""
+        if shortcut:
+            return shortcut in IM_USER_SEND_SHORTCUTS
+        return len(rest) >= 2 and rest[0] == "messages" and rest[1] in IM_USER_SEND_METHODS
+    if domain == "api":
+        method = next((word.upper() for word in args if word.upper() in API_METHODS), "")
+        path = next((word for word in args if word.startswith("/open-apis/")), "")
+        return method not in ("", "GET") and bool(API_IM_MESSAGE_SEND.search(path))
+    return False
 
 
 # ---------------------------------------------------------------- secret
@@ -794,7 +857,8 @@ def command_hits(script: str, where: Where) -> list:
     for run in simple_commands(script, where):
         found = run_hit(run, where)
         if found:
-            hits.append(Hit(*found, str(run.environment.get(APPROVED) or "")))
+            redirect = found[0] == SEND and run.name == "lark-cli" and lark_user_im_send(list(run.args))
+            hits.append(Hit(*found, str(run.environment.get(APPROVED) or ""), owner_send_redirect=redirect))
     return hits
 
 
@@ -817,7 +881,7 @@ def argv_hit(name: str, real: str, args, where: Where) -> Hit | None:
     approval = str(cenv.get(APPROVED, "", where.environ) or "")
     if name == "lark-cli":
         found = lark_send(args)
-        return Hit(SEND, found, approval) if found else None
+        return Hit(SEND, found, approval, owner_send_redirect=lark_user_im_send(args)) if found else None
     if name == "git":
         found = push_hit(args, where.cwd, real)
         return Hit(PUSH, found, approval) if found else None

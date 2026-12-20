@@ -565,10 +565,12 @@ class Runs:
             # A 协作 ask: no checkpoint file, no context or repository note; its limit's words last.
             prompt += collab_channel.record_note(ctx) + tool_limits.note(ctx)
         else:
-            # 代发's rule at the tail, only when the turn may send (app/proxy/owner_send.py turn_note), never in the owner's words.
+            # 代发规则：常驻轻规则已随 _system_notes 进系统规则，此处按需补完整说明、草稿列表或在无系统规则时兜底轻规则。
             prompt += (self._checkpoint_note(ctx, job, resumed=not fresh and not live.rules_session) + self._turn_tail(ctx, job)
                        + self._context_note(ctx, job, session_id)
-                       + self._repo_note(ctx, job) + owner_send.turn_note(ctx, job, getattr(self.runtime, "access", None))
+                       + self._repo_note(ctx, job)
+                       + owner_send.turn_note(ctx, job, getattr(self.runtime, "access", None),
+                                              system=rules_sent.at_system(job))
                        + (("\n\n" + plugin_note) if plugin_note else "")
                        + tool_limits.note(ctx))
         # Extract native image attachments only from this turn's own message so earlier_history, state_pack, rules,
@@ -1289,10 +1291,11 @@ class Runs:
         return "\n\n" + butler_asks.rule(member=member)
 
     def _system_notes(self, ctx: BridgeContext, job: ReplyJob) -> str:
-        """The rules of the notes above that are the same every turn (话题要点, 到点回来看, 长命令, 话题转交管家), for the rules at the
-        system level (WAVE12 C9: they were in every turn's message); '' for none."""
+        """The rules of the notes above that are the same every turn (话题要点, 到点回来看, 长命令, 话题转交管家, 代发轻规则), for the rules at the
+        system level (they were in every turn's message); '' for none."""
         rules = [TOPIC_GIST_RULE if self._gist_note(ctx, job) else "", self._revisit_note(ctx, job).strip(),
-                 self._bg_note(ctx, job).strip(), self._ask_note(ctx, job).strip()]
+                 self._bg_note(ctx, job).strip(), self._ask_note(ctx, job).strip(),
+                 owner_send.short_rule(ctx, job, getattr(self.runtime, "access", None))]
         return "\n\n".join(rule for rule in rules if rule)
 
     def _collab_note(self, ctx: BridgeContext, job: ReplyJob) -> str:

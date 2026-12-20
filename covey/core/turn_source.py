@@ -150,6 +150,15 @@ BEHAVIOR = {
     PLUGIN_STEER: Behavior(owner_words=False, answers_questions=False, steers=True, read_only=False, own_delivery=True,
                            owner_send=False, joinable=False),
 }
+# 专项负责人派发（LEAD）与管家转交（RELAY）的轮次允许起草代发草稿卡：每条草稿须由用户本人亲点卡片「发送」才发出，
+# 并在卡面标出来源话题；不放开协作答复等其他代理来源。
+OWNER_SEND_AGENT_KINDS = frozenset({LEAD, RELAY})
+DRAFT_SOURCE_LABELS = {LEAD: "专项负责人派发", RELAY: "管家转交"}
+
+
+def draft_source_label(*items) -> str:
+    """Human-readable origin label shown on an owner-send draft card for delegated turns, '' for direct owner turns."""
+    return DRAFT_SOURCE_LABELS.get(kind(*items), "")
 
 
 def enabled() -> bool:

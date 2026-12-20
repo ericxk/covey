@@ -201,10 +201,11 @@ def find_proxy_plugin(state_dir=None, action="proxy_send"):
         paths = plugin_paths_for(state_dir)
     except Exception:  # noqa: BLE001 - treat unreadable store as no plugin sender
         return None
-    return plugin_cache.kept(("proxy_plugin", paths, action), lambda: _proxy_plugin(paths, action))
+    return plugin_cache.kept(("proxy_plugin", paths, action), lambda: find_proxy_plugin_in(paths, action))
 
 
-def _proxy_plugin(paths, action):
+def find_proxy_plugin_in(paths, action="proxy_send"):
+    """Scan ``paths`` directly for the first enabled v1 plugin declaring ``connector.write_actions`` with ``action``."""
     from covey.core import plugin_store
 
     plugins_map = plugin_store.read_registry(paths)
@@ -241,6 +242,28 @@ def proxy_sender(state_dir=None):
     except Exception:  # noqa: BLE001 - fall through to v1 plugin check
         pass
     return find_proxy_plugin(state_dir) is not None
+
+
+def proxy_sender_in_env(state_dir, environ) -> bool:
+    """Whether ``state_dir`` and ``environ``'s data path have an enabled owner-send/proxy sender (v1 plugin or legacy hook)."""
+    from pathlib import Path
+    from covey.core import env as cenv, extensions, plugin_store
+
+    try:
+        if any("proxy_sender" in extension.hooks for extension in extensions.manifests()):
+            return True
+    except Exception:  # noqa: BLE001 - fall through to v1 plugin check
+        pass
+    state = str(state_dir or "").strip()
+    if environ is os.environ:
+        return find_proxy_plugin(state or None) is not None
+    data_home = str(cenv.get("COVEY_DATA_HOME", "", environ) or "").strip()
+    if not state and not data_home:
+        return False
+    state_path = Path(state).expanduser().resolve() if state else Path(data_home).expanduser().resolve() / "state"
+    data_path = Path(data_home).expanduser().resolve() if data_home else state_path.parent
+    paths = plugin_store.PluginPaths(data_home=data_path, state_dir=state_path)
+    return find_proxy_plugin_in(paths, "proxy_send") is not None
 
 
 def required(env=None, *, bottom_menu=False):

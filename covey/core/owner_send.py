@@ -37,24 +37,31 @@ WITHDRAW = "withdraw"
 WITHDRAW_MOST = 10  # Withdrawals taken from one checkpoint.
 
 TRANSITIONS = {
-    "drafted": ("sending", "declined", "superseded"),
-    "sending": ("sent", "uncertain", "unsent"),
+    "drafted": ("sending", "declined", "superseded", "unsent"),
+    "sending": ("sent", "uncertain", "unsent", "drafted"),
     "unsent": ("sending", "declined", "superseded"),
     "sent": (), "uncertain": (), "declined": (), "superseded": (),
 }
 ENDED = ("sent", "uncertain", "unsent", "declined")
 OPEN = ("drafted", "unsent")  # Waiting for the owner on its card: what a newer draft supersedes and a withdrawal takes back.
-TARGETS = ("email", "open_id", "chat_id", "name")
+TARGETS = ("email", "open_id", "chat_id", "group", "chat_name", "name")
 
-# Told to a topic's every turn while 代发 is on (app/proxy/owner_send.py turn_note), after the checkpoint rules.
+# 常驻所有允许代发的话题轮次（1–2 句短规则，防止漏触发时误走 lark-cli --as user 或要求申请 send_as_user）。
+SHORT_RULE = (
+    "凡以用户本人身份给同事或群发飞书消息，一律在检查点写 send_as_owner 出代发草稿卡（用户点卡确认后才发出），"
+    "不要跑 lark-cli --as user 发消息，也不要要求申请 send_as_user 权限。"
+)
+
+# 命中日常触发词或存在未发草稿时补全完整字段说明（app/proxy/owner_send.py turn_note）。
 RULE = (
-    "以用户本人的身份给别人发飞书消息（通知同事、把结果发给某人）时，不要用 lark-cli、不要申请 send_as_user 授权、也不要只写文件让用户转发："
-    '在检查点里写 send_as_owner：[{"id":"稳定标识","to":{"email":"对方邮箱"} 或 {"name":"姓名"} 或 {"chat_id":"oc_…"},'
-    '"text":"完整正文（纯文本）","why":"一句话：为什么要以用户本人的身份发"}]，最多 3 条；正文里有密钥、AK 时改写 "text_file":"正文文件的绝对路径"，'
-    "不要把密钥写进检查点。收件人优先写邮箱：@ 消息里的 open_id 是机器人应用的，用户本人的身份查不到。"
-    "本轮结束后话题里会出一张代发草稿卡，用户确认（可改正文）后才以用户本人的身份发出，结果会在话题里说，并在之后的轮次告诉你；"
+    "以用户本人的身份给同事或群发飞书消息时，不要跑 lark-cli --as user、不要要求申请 send_as_user 权限、也不要只写文件让用户转发："
+    '在检查点里写 send_as_owner：[{"id":"稳定标识","to":{"name":"同事姓名"} 或 {"email":"对方邮箱"} 或 {"group":"群名"} 或 {"chat_id":"oc_…"},'
+    '"text":"完整正文（纯文本）","why":"一句话：为什么要以用户本人的身份发"}]，最多 3 条；发群消息可写 {"group":"群名"}（或 {"chat_name":"群名"}），'
+    '正文里有密钥、AK 时改写 "text_file":"正文文件的绝对路径"，不要把密钥写进检查点。'
+    "给个人发优先写姓名或邮箱：@ 消息里的 open_id 是机器人应用的，用户本人的身份查不到。"
+    "本轮结束后话题里会出一张代发草稿卡（同名同事或重名群会在卡上给出候选点选），用户确认（可改正文）后才以用户本人的身份发出，结果会在话题里说，并在之后的轮次告诉你；"
     "在回复里说明草稿已备好、等用户在卡上确认，不要说已经发出。正文里不要留【…】、{{…}}、TODO、xx月 这类没填的占位符，卡上会拒绝发送。"
-    "改一条还没发的草稿，用它原来的 id 重写；给同一个人的新草稿会替换之前轮次给他、还没发的旧卡。"
+    "改一条还没发的草稿，用它原来的 id 重写；给同一个人或群的新草稿会替换之前轮次给它、还没发的旧卡。"
     '不再要发的草稿（用户说不用找他了、计划变了），写 {"id":"原来的 id","withdraw":true} 撤回，用户那张卡会收起；'
     "只从检查点里删掉不算撤回，没写 withdraw 就不要说撤回了。"
 )
@@ -241,17 +248,35 @@ def find_by_short_id(state_dir, tag: str) -> dict | None:
     return max(pool, key=lambda r: float(r.get("created_at") or 0.0))
 
 
+def target_group(to) -> str:
+    """The group name a draft's ``to`` names (``group`` or ``chat_name``), '' for none."""
+    if not isinstance(to, dict):
+        return ""
+    for key in ("group", "chat_name"):
+        value = str(to.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
 def recipient_keys(record) -> set[str]:
-    """Who ``record`` (or a draft) goes to, as keys two drafts to the same person or chat share: the e-mail, open_id
-    and chat id it was given and the recipient they were resolved to; a name only when it has nothing else."""
+    """Who ``record`` (or a draft) goes to, as keys two drafts to the same person or chat share: the e-mail, open_id,
+    user_id and chat id it was given and the recipient they were resolved to; a group name or name only when it has
+    nothing else."""
     keys = set()
     for who in (record.get("to") or {}, record.get("recipient") or {}):
-        for kind in ("email", "open_id", "chat_id"):
+        for kind in ("email", "open_id", "user_id", "chat_id"):
             value = str(who.get(kind) or "").strip()
             if value:
                 keys.add(f"{kind}:{value.lower() if kind == 'email' else value}")
-    name = str((record.get("to") or {}).get("name") or "").strip()
-    return keys or ({f"name:{name}"} if name else set())
+    if keys:
+        return keys
+    to = record.get("to") or {}
+    group = target_group(to)
+    if group:
+        return {f"group:{group}"}
+    name = str(to.get("name") or "").strip()
+    return {f"name:{name}"} if name else set()
 
 
 OPEN_WORDS = {

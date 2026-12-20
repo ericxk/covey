@@ -5532,7 +5532,7 @@ def draft_view(row: dict) -> dict:
         else:
             raw_to = row.get("to")
             if isinstance(raw_to, dict):
-                for field in ("name", "email", "chat_id", "open_id"):
+                for field in ("group", "chat_name", "name", "email", "chat_id", "open_id"):
                     val = str(raw_to.get(field) or "").strip()
                     if val:
                         to_label = val

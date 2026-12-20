@@ -608,5 +608,110 @@ class ShimTests(unittest.TestCase):
         self.assertEqual(rm.resolve(), (self.real / 'rm').resolve())
 
 
+class OwnerSendRedirectTests(Places):
+    """When an owner-send sender is enabled, lark-cli ``--as user`` IM sends redirect to ``send_as_owner`` instead of
+    telling the model to ask for ``COVEY_APPROVED``; bot sends, mail sends and disabled deployments keep the original flow."""
+
+    def enable_plugin_sender(self):
+        from covey.core import plugin_store
+
+        paths = plugin_store.PluginPaths(data_home=self.state.parent, state_dir=self.state)
+        plugin_store.ensure_layout(paths)
+        vdir = paths.plugin_version_dir('demo-im', '1.0.0')
+        vdir.mkdir(parents=True, exist_ok=True)
+        (vdir / 'covey-plugin.json').write_text(json.dumps({
+            'manifest_version': 1, 'id': 'demo-im', 'name': '示例消息插件', 'version': '1.0.0',
+            'description': '示例代发插件', 'publisher': 'test', 'homepage': 'https://example.com/demo-im',
+            'license': 'MIT', 'official_protocol': True,
+            'engines': {'covey': '>=0.3.1', 'plugin_protocol': 1},
+            'runtime': {'kind': 'python_venv', 'entry': ['run.py'], 'activation': 'on_startup'},
+            'contributes': {'connector': {'id': 'demo-im', 'capabilities': ['status', 'write_actions'],
+                                          'write_actions': ['proxy_send', 'owner_send']}},
+            'permissions': {'network_hosts': ['api.example.com'], 'local_data': False,
+                            'write_confirmation': 'confirm_always', 'risk_level': 'low', 'summary': ['测试代发']},
+        }, ensure_ascii=False))
+        (vdir / 'run.py').write_text('# stub\n')
+        paths.registry_file.write_text(json.dumps({
+            'schema_version': 1, 'plugins': {
+                'demo-im': {'id': 'demo-im', 'name': '示例消息插件', 'current_version': '1.0.0', 'enabled': True},
+            },
+        }, ensure_ascii=False))
+        self.registry_file = paths.registry_file
+
+    def decide_cmd(self, command):
+        return guard.decide(self.hit(command), self.env)
+
+    def test_user_im_send_redirects_when_owner_send_is_enabled_across_hooks_and_shim(self):
+        self.enable_plugin_sender()
+        redirected = (
+            'lark-cli --as user im +messages-send --chat-id oc_x --text hi',
+            'lark-cli im +messages-send --as=user --text hi',
+            'lark-cli --as user im +messages-reply --message-id om_x --text ok',
+            'lark-cli --as user im messages create --params {}',
+            'lark-cli --as user im messages reply --params {}',
+            'lark-cli --as user api POST /open-apis/im/v1/messages --data {}',
+            'lark-cli --as user api POST /open-apis/im/v1/messages/om_x/reply --data {}',
+        )
+        for command in redirected:
+            with self.subTest(command=command):
+                said = self.decide_cmd(command)
+                self.assertIn('send_as_owner', said)
+                self.assertIn('不要用 lark-cli --as user', said)
+                self.assertIn('send_as_user', said)
+                self.assertNotIn('COVEY_APPROVED=<那道题的 id>', said)
+                self.assertNotIn('问题卡', said)
+
+        # Claude hook, AGY hook and lark-cli shim all emit the redirect guidance.
+        out, err = io.StringIO(), io.StringIO()
+        bash = {'tool_name': 'Bash', 'tool_input': {'command': redirected[0]}, 'cwd': str(self.repo)}
+        with mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
+            code = guard.main(['--hook', 'claude'], stdin=io.StringIO(json.dumps(bash)), environ=self.env)
+        self.assertEqual(code, 2)
+        self.assertIn('send_as_owner', err.getvalue())
+        self.assertNotIn('COVEY_APPROVED=<那道题的 id>', err.getvalue())
+
+        out, err = io.StringIO(), io.StringIO()
+        agy_call = {'toolCall': {'name': 'run_command', 'args': {'CommandLine': redirected[0], 'Cwd': str(self.repo)}}}
+        with mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
+            code = guard.main(['--hook', 'agy'], stdin=io.StringIO(json.dumps(agy_call)), environ=self.env)
+        self.assertEqual(code, 0)
+        reason = json.loads(out.getvalue())['reason']
+        self.assertIn('send_as_owner', reason)
+        self.assertNotIn('COVEY_APPROVED=<那道题的 id>', reason)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch('sys.stdout', out), mock.patch('sys.stderr', err):
+            code = guard.main(['--shim', 'lark-cli', '/usr/bin/lark-cli', '--as', 'user', 'im', '+messages-send', '--text', 'hi'],
+                              environ=self.env)
+        self.assertEqual(code, guard.REFUSED)
+        self.assertIn('send_as_owner', err.getvalue())
+        self.assertNotIn('COVEY_APPROVED=<那道题的 id>', err.getvalue())
+
+    def test_bot_im_send_mail_send_and_disabled_sender_keep_approval_flow(self):
+        self.enable_plugin_sender()
+        kept_approval = (
+            'lark-cli im +messages-send --chat-id oc_x --text hi',
+            'lark-cli --as bot im +messages-send --chat-id oc_x --text hi',
+            'lark-cli im +messages-send --text "--as user"',
+            'lark-cli --as user mail +send --to a@example.com --confirm-send',
+            'lark-cli --as user mail +draft-send --draft-id d',
+            'lark-cli --as user im messages delete --params {}',
+        )
+        for command in kept_approval:
+            with self.subTest(command=command):
+                said = self.decide_cmd(command)
+                self.assertIn('问题卡', said)
+                self.assertIn('COVEY_APPROVED=<那道题的 id>', said)
+                self.assertNotIn('send_as_owner', said)
+
+        # Without any enabled sender, --as user IM send keeps the standard approval flow.
+        self.registry_file.unlink()
+        with mock.patch('covey.core.extensions.manifests', return_value=()):
+            said = self.decide_cmd('lark-cli --as user im +messages-send --chat-id oc_x --text hi')
+        self.assertIn('问题卡', said)
+        self.assertIn('COVEY_APPROVED=<那道题的 id>', said)
+        self.assertNotIn('send_as_owner', said)
+
+
 if __name__ == '__main__':
     unittest.main()

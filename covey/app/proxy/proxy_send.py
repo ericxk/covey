@@ -23,6 +23,16 @@ from covey.feishu.transport import CliFailed, cli_json, lark_argv
 READ_BACKS = 4  # A sent reply the sender gave no om_ for: read back once a poll, on this many polls (repo review F5).
 NO_SENDER = "没有代答发送器（没有启用提供它的扩展或插件）"
 PLUGIN_LOGIN_POLL_SECONDS = 300
+PLUGIN_SEARCH_TIMEOUT = 15.0
+PLUGIN_LOGIN_HINT = "请先到工作台「设置 → 插件」扫码登录，再点“重新发送”"
+
+
+class PluginSearchError(RuntimeError):
+    """Search RPC failure on a v1 proxy plugin; ``auth`` flags login or expired-session errors."""
+
+    def __init__(self, message: str, auth: bool = False) -> None:
+        super().__init__(message)
+        self.auth = auth
 
 
 def available(state_dir=None) -> bool:
@@ -130,22 +140,132 @@ class PluginProxySender:
         mgr = getattr(self.proxy.runtime, "plugins", None)
         return getattr(mgr, "supervisor", None) if mgr is not None else None
 
+    @staticmethod
+    def _im_workbench_caps(manifest: plugin_manifest.Manifest) -> dict | None:
+        entries = manifest.contributes().get("workbench")
+        if not isinstance(entries, list):
+            return None
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("template") == "im_chat":
+                caps = entry.get("capabilities")
+                return caps if isinstance(caps, dict) else {}
+        return None
+
+    def can_search(self, ctx) -> bool:
+        """Whether an enabled v1 proxy plugin with ``im_chat`` search capabilities and a live supervisor is ready."""
+        found = self._resolve_plugin(getattr(ctx, "state_dir", None))
+        if found is None or self._supervisor() is None:
+            return False
+        caps = self._im_workbench_caps(found[1])
+        if caps is None:
+            return False
+        return bool(caps.get("search_contacts")) or bool(caps.get("search_chats"))
+
+    def _call_read(self, ctx, method: str, params: dict) -> dict:
+        found = self._resolve_plugin(getattr(ctx, "state_dir", None))
+        if found is None:
+            raise PluginSearchError(NO_SENDER)
+        pid, manifest = found
+        supervisor = self._supervisor()
+        if supervisor is None:
+            raise PluginSearchError(f"插件运行管理器尚未就绪（{pid}）")
+        try:
+            resp = supervisor.call(pid, method, params, timeout=PLUGIN_SEARCH_TIMEOUT)
+        except plugin_rpc.PluginRpcError as exc:
+            if exc.code == plugin_rpc.ERR_METHOD_NOT_FOUND:
+                raise
+            if exc.code == plugin_rpc.ERR_AUTH_EXPIRED or exc.kind == "auth_expired":
+                raise PluginSearchError(
+                    f"插件 {manifest.name} 未登录或登录已过期，{PLUGIN_LOGIN_HINT}", auth=True,
+                ) from None
+            raise PluginSearchError(str(exc) or f"{method} 调用失败") from None
+        except (plugin_rpc.RpcTimeoutError, plugin_rpc.RpcClosedError) as exc:
+            raise PluginSearchError(str(exc) or "插件通信中断") from None
+        if not isinstance(resp, dict):
+            raise PluginSearchError("插件返回格式异常")
+        return resp
+
+    def search_contacts(self, ctx, query: str, limit: int = 10) -> list[dict]:
+        """Search contacts via the enabled v1 plugin's ``im.contacts_search`` (falling back to ``im.search``)."""
+        found = self._resolve_plugin(getattr(ctx, "state_dir", None))
+        if found is None:
+            raise PluginSearchError(NO_SENDER)
+        caps = self._im_workbench_caps(found[1]) or {}
+        if caps.get("search_contacts"):
+            try:
+                resp = self._call_read(ctx, "im.contacts_search", {"query": query, "include_bots": False, "limit": limit})
+                return [row for row in (resp.get("contacts") or ()) if isinstance(row, dict)]
+            except plugin_rpc.PluginRpcError as exc:
+                if exc.code != plugin_rpc.ERR_METHOD_NOT_FOUND:
+                    raise PluginSearchError(str(exc) or "查联系人失败") from None
+        try:
+            resp = self._call_read(
+                ctx, "im.search", {"query": query, "scope": "contacts", "limit": limit, "include_remote": True},
+            )
+        except plugin_rpc.PluginRpcError as exc:
+            raise PluginSearchError(str(exc) or "插件不支持查联系人") from None
+        return [row for row in (resp.get("contacts") or ()) if isinstance(row, dict)]
+
+    def search_chats(self, ctx, query: str, limit: int = 10) -> list[dict]:
+        """Search group chats via the enabled v1 plugin's ``im.chats_search`` (falling back to ``im.search``)."""
+        found = self._resolve_plugin(getattr(ctx, "state_dir", None))
+        if found is None:
+            raise PluginSearchError(NO_SENDER)
+        caps = self._im_workbench_caps(found[1]) or {}
+        if caps.get("search_chats"):
+            try:
+                resp = self._call_read(ctx, "im.chats_search", {"query": query, "limit": limit})
+                return [row for row in (resp.get("chats") or ()) if isinstance(row, dict)]
+            except plugin_rpc.PluginRpcError as exc:
+                if exc.code != plugin_rpc.ERR_METHOD_NOT_FOUND:
+                    raise PluginSearchError(str(exc) or "查群聊失败") from None
+        try:
+            resp = self._call_read(
+                ctx, "im.search", {"query": query, "scope": "chats", "limit": limit, "include_remote": True},
+            )
+        except plugin_rpc.PluginRpcError as exc:
+            raise PluginSearchError(str(exc) or "插件不支持查群聊") from None
+        return [row for row in (resp.get("chats") or ()) if isinstance(row, dict)]
+
+    def chat_info(self, ctx, chat_id: str) -> dict | None:
+        """Look up one chat's metadata via ``im.chat_info`` when declared; None when unsupported."""
+        found = self._resolve_plugin(getattr(ctx, "state_dir", None))
+        if found is None:
+            return None
+        caps = self._im_workbench_caps(found[1]) or {}
+        if not caps.get("chat_info"):
+            return None
+        try:
+            resp = self._call_read(ctx, "im.chat_info", {"chat_id": chat_id})
+        except plugin_rpc.PluginRpcError as exc:
+            if exc.code == plugin_rpc.ERR_METHOD_NOT_FOUND:
+                return None
+            raise PluginSearchError(str(exc) or "查会话信息失败") from None
+        chat = resp.get("chat") if isinstance(resp.get("chat"), dict) else resp
+        return chat if isinstance(chat, dict) and chat else None
+
     def web_send(self, ctx, settings, contact, batch, reply):
         found = self._resolve_plugin(ctx.state_dir)
         if found is None:
             return {"ok": False, "submitted": False, "type": "launch", "error": NO_SENDER}
-        pid, _ = found
+        pid, manifest = found
         supervisor = self._supervisor()
         if supervisor is None:
             return {"ok": False, "submitted": False, "type": "launch", "error": f"插件运行管理器尚未就绪（{pid}）"}
         attempts = int(batch.get("attempts") or 1)
-        payload = {
+        rec_kind = str(contact.get("kind") or "").strip()
+        payload: dict = {
             "ref": f"proxy-{batch['id']}-{attempts}",
             "chat_id": str(contact.get("chat_id") or ""),
             "user_id": str(contact.get("target") or ""),
             "text": str(reply or ""),
         }
-        if contact.get("kind") == "group" and batch.get("messages"):
+        if rec_kind in ("p2p", "group"):
+            payload["kind"] = rec_kind
+        if contact.get("allow_open_p2p") is True and rec_kind != "group":
+            payload["allow_open_p2p"] = True
+        messages = batch.get("messages") or ()
+        if rec_kind == "group" and any(isinstance(m, dict) and m.get("id") for m in messages):
             anchor = records.anchor(batch)
             payload["reply_to"] = str(anchor.get("id") or "")
             payload["root_id"] = str(anchor.get("root_id") or "")
@@ -154,7 +274,10 @@ class PluginProxySender:
             resp = supervisor.call(pid, "connector.send_proxy", payload, is_write=True)
         except plugin_rpc.PluginRpcError as exc:
             if exc.code == plugin_rpc.ERR_AUTH_EXPIRED or exc.kind == "auth_expired":
-                return {"ok": False, "submitted": False, "type": "auth", "error": str(exc) or "插件登录态已失效"}
+                return {
+                    "ok": False, "submitted": False, "type": "auth",
+                    "error": str(exc) or f"插件 {manifest.name} 未登录或登录已过期，{PLUGIN_LOGIN_HINT}",
+                }
             if exc.code in (plugin_rpc.ERR_SEND_NOT_SENT, plugin_rpc.ERR_RATE_LIMITED) or exc.sent == "no":
                 return {"ok": False, "submitted": False, "type": "failed", "error": str(exc) or "发送未完成"}
             return {"ok": False, "submitted": True, "type": "unknown_result", "error": str(exc) or "发送结果不确定"}
@@ -176,8 +299,10 @@ class PluginProxySender:
         err = str(resp.get("error_text") or "").strip()
         err_code = str(resp.get("error_code") or "").strip()
         if outcome == "NOT_SENT":
-            kind = "auth" if err_code == "auth_expired" else "failed"
-            return {"ok": False, "submitted": False, "type": kind, "error": err or "代答未发出"}
+            is_auth = err_code in ("auth_expired", "web_not_ready")
+            if is_auth and "登录" not in err:
+                err = f"插件 {manifest.name} 未登录或登录已过期，{PLUGIN_LOGIN_HINT}"
+            return {"ok": False, "submitted": False, "type": "auth" if is_auth else "failed", "error": err or "代答未发出"}
         return {"ok": False, "submitted": True, "type": "unknown_result", "error": err or "代答状态不确定"}
 
     def problems(self, ctx, settings):
@@ -186,15 +311,26 @@ class PluginProxySender:
             return [NO_SENDER]
         pid, manifest = found
         out: list[str] = []
+        auth_state = ""
         supervisor = self._supervisor()
         if supervisor is not None:
             snap = supervisor.get_managed(pid).snapshot()
             proc_status = str(snap.get("status") or "")
             auth_state = str(snap.get("auth_state") or "")
             if proc_status in ("error_paused", "incompatible"):
-                out.append(f"插件 {manifest.name} 处于异常状态（{proc_status}），请到设置 → 插件查看")
+                out.append(f"插件 {manifest.name} 处于异常状态（{proc_status}），请到工作台「设置 → 插件」查看")
             if auth_state in ("expired", "signed_out"):
-                out.append(f"插件 {manifest.name} 未登录或登录已失效，请到设置 → 插件完成扫码登录")
+                out.append(f"插件 {manifest.name} 未登录或登录已过期，请先到工作台「设置 → 插件」扫码登录")
+        if auth_state not in ("signed_in", "expired", "signed_out") and manifest.auth is not None:
+            try:
+                paths = app_manifest.plugin_paths_for(getattr(ctx, "state_dir", None))
+                owned, shared = plugin_store.connections_for_plugin(paths, pid)
+                prov = manifest.auth.connection_provider
+                conns = [c for c in owned + shared if not prov or c.get("provider") == prov]
+                if conns and all(c.get("auth_state") in ("expired", "signed_out") for c in conns):
+                    out.append(f"插件 {manifest.name} 未登录或登录已过期，请先到工作台「设置 → 插件」扫码登录")
+            except Exception as exc:  # noqa: BLE001 - unreadable connection state does not block send
+                self.proxy.runtime.log(f"plugin proxy problems auth read failed plugin={pid}: {type(exc).__name__}")
         return out
 
 
@@ -301,6 +437,14 @@ class ProxySend:
             raise RuntimeError(NO_SENDER)
         return self.sender.run_tool(settings, args, cwd=cwd, timeout=timeout, on_line=on_line)
 
+    def is_plugin_sender(self, state_dir=None) -> bool:
+        """Whether the active proxy/owner-send sender is an enabled v1 plugin."""
+        return app_manifest.find_proxy_plugin(state_dir) is not None
+
+    def plugin_searcher(self, state_dir=None) -> PluginProxySender | None:
+        """Return ``PluginProxySender`` when an enabled v1 proxy plugin is active, else None."""
+        return self._plugin_sender if self.is_plugin_sender(state_dir) else None
+
     def problems(self, ctx, settings):
         """What keeps the sender from sending, for 代答 状态 and the 代答设置 card."""
         active = self._active_sender(getattr(ctx, "state_dir", None))
@@ -335,7 +479,12 @@ class ProxySend:
     def read_back(self, settings, contact, batch, tries=4):
         """The owner's message carrying ``batch``'s reply (core/proxy.py incoming: its id, time…), {} when
         it does not show in ``tries`` reads 15 s apart. In a group it replies to the message sender replied to."""
-        anchor = records.anchor(batch)["id"]
+        messages_in = batch.get("messages") or ()
+        anchor = (
+            records.anchor(batch)["id"]
+            if any(isinstance(m, dict) and m.get("id") for m in messages_in)
+            else ""
+        )
         for attempt in range(tries):
             if attempt and self.proxy.runtime.shutdown.wait(15):
                 break
@@ -346,7 +495,7 @@ class ProxySend:
             for message in messages:
                 if (message["sender_id"] == settings["owner_user_id"]
                         and records.squash(message["content"]) == records.squash(batch["reply"])
-                        and (contact["kind"] == "p2p" or message["reply_to"] == anchor)):
+                        and (contact["kind"] == "p2p" or not anchor or message["reply_to"] == anchor)):
                     return message
         return {}
 

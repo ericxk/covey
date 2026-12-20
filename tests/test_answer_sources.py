@@ -614,11 +614,13 @@ class OwnerSendAllowedTest(unittest.TestCase):
             "his answer's continuation": ({"turn_source": turn_source.stamp("answer", origin={"question": TOKEN})}, ""),
             "the butler's hand-on of his message": (
                 {"sender_id": "", "turn_source": turn_source.stamp("relay", asserted_by="owner", origin={"message_id": "om_1"})}, ""),
+            "a lead's work": ({"sender_id": "", "turn_source": turn_source.stamp("lead", origin={"topic": "l"})}, ""),
+            "the butler's hand-on without direct message id": ({"sender_id": "", "turn_source": turn_source.stamp("relay")}, ""),
             "a group member's turn": ({"sender_id": "ou_member", "chat_id": "oc_group"}, "not-owner"),
-            "a lead's work": ({"turn_source": turn_source.stamp("lead", origin={"topic": "l"})}, "not-his"),
-            "the butler's hand-on of nothing of his": ({"turn_source": turn_source.stamp("relay")}, "not-his"),
             "a wake-up": ({"turn_source": turn_source.stamp("wake")}, "source"),
             "a lead's answer for him": ({"turn_source": turn_source.stamp("answer_for")}, "source"),
+            "a bridge wake": ({"turn_source": turn_source.make("bridge_wake", asserted_by="bridge")}, "source"),
+            "a plugin steer": ({"turn_source": turn_source.make("plugin_steer", asserted_by="plugin")}, "source"),
             "a 协作 ask": ({"turn_source": turn_source.make("collab_ask", asserted_by="topic")}, "source"),
             "a 协作 reply": ({"turn_source": turn_source.make("collab_reply", asserted_by="bridge")}, "not-his"),
         }
@@ -640,10 +642,18 @@ class OwnerSendAllowedTest(unittest.TestCase):
                 mock.patch.object(owner_send.records, "open_lines", return_value=[]), \
                 mock.patch.object(owner_send.records, "turn_lines", return_value=[]):
             mine = SimpleNamespace(topic_id="t" * 64, chat_id="oc_owner", sender_id=OWNER, turn_source={}, read_only=False,
-                                   user_text="把结论发给张三")  # Words that may send: only then is the rule told (C9).
-            lead = SimpleNamespace(**{**vars(mine), "turn_source": turn_source.stamp("lead")})
-            self.assertIn(owner_send.records.RULE, owner_send.turn_note(self.ctx, mine, self.access))
-            self.assertEqual(owner_send.turn_note(self.ctx, lead, self.access), "")
+                                   user_text="把结论发给张三")
+            lead = SimpleNamespace(**{**vars(mine), "sender_id": "", "turn_source": turn_source.stamp("lead")})
+            relay = SimpleNamespace(**{**vars(mine), "sender_id": "", "turn_source": turn_source.stamp("relay")})
+            wake = SimpleNamespace(**{**vars(mine), "turn_source": turn_source.stamp("wake")})
+            reply = SimpleNamespace(**{**vars(mine), "turn_source": turn_source.make("collab_reply", asserted_by="bridge")})
+            other = SimpleNamespace(**{**vars(mine), "chat_id": "oc_group", "sender_id": "ou_member"})
+            for allowed_turn in (mine, lead, relay):
+                self.assertEqual(owner_send.short_rule(self.ctx, allowed_turn, self.access), owner_send.records.SHORT_RULE)
+                self.assertIn(owner_send.records.RULE, owner_send.turn_note(self.ctx, allowed_turn, self.access))
+            for blocked_turn in (wake, reply, other):
+                self.assertEqual(owner_send.short_rule(self.ctx, blocked_turn, self.access), "")
+                self.assertEqual(owner_send.turn_note(self.ctx, blocked_turn, self.access), "")
 
 
 class RaceTest(QuestionFixture, unittest.TestCase):

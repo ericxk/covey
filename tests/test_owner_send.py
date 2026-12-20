@@ -70,7 +70,20 @@ class DraftParseTests(unittest.TestCase):
         drafted = {"to": {"email": "ZhangSan@example.com"}, "recipient": {"open_id": "ou_zs", "chat_id": "oc_zs", "name": "张三"}}
         self.assertEqual(records.recipient_keys(drafted), {"email:zhangsan@example.com", "open_id:ou_zs", "chat_id:oc_zs"})
         self.assertEqual(records.recipient_keys({"to": {"name": "张三"}}), {"name:张三"})
+        self.assertEqual(records.recipient_keys({"to": {"group": "研发群"}}), {"group:研发群"})
+        self.assertEqual(records.recipient_keys({"to": {"chat_name": "项目群"}}), {"group:项目群"})
+        self.assertEqual(records.recipient_keys({"recipient": {"user_id": "71001", "name": "新人"}}), {"user_id:71001"})
         self.assertEqual(records.recipient_keys({}), set())
+
+    def test_group_and_chat_name_targets(self):
+        found = records.drafts({records.FIELD: [
+            {"id": "g1", "to": {"group": " 研发群 "}, "text": "发版了", "why": "同步"},
+            {"id": "g2", "to": {"chat_name": "项目群"}, "text": "开会", "why": "提醒"},
+        ]})
+        self.assertEqual(found[0]["to"], {"group": "研发群"})
+        self.assertEqual(found[1]["to"], {"chat_name": "项目群"})
+        self.assertEqual(records.target_group(found[0]["to"]), "研发群")
+        self.assertEqual(records.target_group(found[1]["to"]), "项目群")
 
 
 def walk(node):
@@ -874,6 +887,300 @@ class WebActTests(OwnerSendCase):
             self.owner.collect(SimpleNamespace(message_id="om_w2", job_id=12, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
         # Superseding old draft + creating new draft both trigger on_change.
         self.assertGreaterEqual(self.changed.count(TOPIC), 2)
+
+
+class PluginOwnerSendTests(OwnerSendCase):
+    """End-to-end zero-config v1 plugin search, group send, allow_open_p2p, login hints and LEAD/RELAY drafting."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.dict("os.environ", {"COVEY_DATA_HOME": ""}))
+        self._install_demo_plugin()
+        # Clear legacy COVEY_PROXY_PROFILE to prove zero-config operation without lark-cli profile.
+        from covey.core import proxy as proxy_records
+        proxy_records.write_settings(self.state, {**proxy_records.read_settings(self.state), "user_profile": ""})
+        self.snap = {"status": "running", "auth_state": "signed_in"}
+        self.rpc_calls: list[tuple[str, str, dict, bool]] = []
+        self.rpc_handler = mock.Mock(side_effect=self._default_rpc)
+        self.fake_sup = mock.MagicMock()
+        self.fake_sup.get_managed.return_value.snapshot.side_effect = lambda: dict(self.snap)
+        self.fake_sup.call.side_effect = self._call_rpc
+        self.app.runtime.plugins = SimpleNamespace(supervisor=self.fake_sup)
+
+    def _install_demo_plugin(self, *, workbench_caps=None):
+        from covey.core import plugin_store
+
+        paths = plugin_store.PluginPaths(data_home=self.state.parent, state_dir=self.state)
+        plugin_store.ensure_layout(paths)
+        vdir = paths.plugin_version_dir("demo-im", "1.0.0")
+        vdir.mkdir(parents=True, exist_ok=True)
+        manifest = {
+            "manifest_version": 1, "id": "demo-im", "name": "示例消息插件", "version": "1.0.0",
+            "description": "通用测试消息插件", "publisher": "test", "homepage": "https://example.com/demo-im",
+            "license": "MIT", "official_protocol": True,
+            "engines": {"covey": ">=0.3.1", "plugin_protocol": 1},
+            "runtime": {"kind": "python_venv", "entry": ["run.py"], "activation": "on_startup"},
+            "contributes": {
+                "connector": {"id": "demo-im", "capabilities": ["status", "auth", "write_actions"],
+                              "connection_provider": "demo-web", "write_actions": ["proxy_send", "owner_send"]},
+                "workbench": [{
+                    "id": "messages", "title": "消息", "short_title": "消息", "icon": "message-square",
+                    "template": "im_chat", "badge_mode": "dot",
+                    "capabilities": workbench_caps if workbench_caps is not None else {
+                        "search_contacts": True, "search_chats": True, "chat_info": True,
+                    },
+                }],
+            },
+            "permissions": {
+                "network_hosts": ["api.example.com"], "local_data": False,
+                "write_confirmation": "confirm_always", "risk_level": "low", "summary": ["测试代发与查人查群"],
+            },
+        }
+        (vdir / "covey-plugin.json").write_text(json.dumps(manifest, ensure_ascii=False))
+        (vdir / "run.py").write_text("# stub\n")
+        paths.registry_file.write_text(json.dumps({
+            "schema_version": 1, "plugins": {
+                "demo-im": {"id": "demo-im", "name": "示例消息插件", "current_version": "1.0.0", "enabled": True},
+            },
+        }, ensure_ascii=False))
+        self.plugin_paths = paths
+
+    def _call_rpc(self, pid, method, params=None, **kwargs):
+        self.rpc_calls.append((pid, method, dict(params or {}), bool(kwargs.get("is_write", False))))
+        return self.rpc_handler(pid, method, params or {}, **kwargs)
+
+    @staticmethod
+    def _default_rpc(_pid, method, params, **_kwargs):
+        if method == "im.contacts_search":
+            q = params.get("query", "")
+            if q in ("新人", "newbie@example.com"):
+                return {"contacts": [{"contact_id": "71001", "kind": "user", "name": "新人", "subtitle": "架构组"}]}
+            if q == "张三":
+                return {"contacts": [
+                    {"contact_id": "71002", "open_id": "ou_zs", "kind": "user", "name": "张三",
+                     "subtitle": "算法部", "existing_chat_id": "oc_zs"},
+                ]}
+            return {"contacts": []}
+        if method == "im.chats_search":
+            q = params.get("query", "")
+            if q == "算法群":
+                return {"chats": [{"chat_id": "76001", "open_chat_id": "oc_algo", "chat_type": "group",
+                                   "title": "算法群", "member_count": 18}]}
+            if q == "研发":
+                return {"chats": [
+                    {"chat_id": "76002", "open_chat_id": "oc_dev1", "chat_type": "group", "title": "研发一组", "member_count": 12},
+                    {"chat_id": "76003", "open_chat_id": "oc_dev2", "chat_type": "group", "title": "研发二组", "member_count": 25},
+                ]}
+            return {"chats": []}
+        if method == "im.chat_info":
+            return {"chat": {"chat_id": params.get("chat_id"), "open_chat_id": "oc_info",
+                             "chat_type": "group", "title": "值班群"}}
+        if method == "connector.send_proxy":
+            return {"outcome": "SENT", "message_id": "om_plugin_sent", "create_time": 1700000000000}
+        raise AssertionError(f"unexpected rpc {method}")
+
+    def test_zero_config_new_p2p_sends_allow_open_p2p_and_auto_proxy_does_not(self):
+        self.finished([{"id": "new1", "to": {"name": "新人"}, "text": "你好，同步一下进度", "why": "首次联系"}])
+        self.owner.collect(self.job, self.ctx)
+        record = records.read(self.state, records.record_id(KEY, "new1"))
+        self.assertEqual(record["status"], "drafted")
+        self.assertEqual(record["recipient"]["user_id"], "71001")
+        self.assertEqual(record["recipient"]["chat_id"], "")
+
+        self.assertEqual(self.click(record, SEND, box="你好，同步一下进度", text=records.digest("你好，同步一下进度")), "owner_send")
+        sent = records.read(self.state, record["id"])
+        self.assertEqual(sent["status"], "sent")
+        send_calls = [c for c in self.rpc_calls if c[1] == "connector.send_proxy"]
+        self.assertEqual(len(send_calls), 1)
+        payload = send_calls[0][2]
+        self.assertEqual(payload["kind"], "p2p")
+        self.assertEqual(payload["user_id"], "71001")
+        self.assertEqual(payload["chat_id"], "")
+        self.assertIs(payload["allow_open_p2p"], True)
+
+        # Auto-proxy replies through PluginProxySender never set allow_open_p2p.
+        self.rpc_calls.clear()
+        res = self.proxy.web.web_send(
+            self.ctx, {}, {"kind": "p2p", "target": "ou_zs", "chat_id": "oc_zs"},
+            {"id": "b1", "attempts": 1, "messages": [{"id": "om_1", "type": "text", "position": "1"}]}, "收到",
+        )
+        self.assertTrue(res["ok"])
+        auto_payload = [c for c in self.rpc_calls if c[1] == "connector.send_proxy"][0][2]
+        self.assertNotIn("allow_open_p2p", auto_payload)
+
+    def test_group_name_search_multi_group_pick_and_group_send(self):
+        # Single group match via {"group": ...} sends kind="group" without allow_open_p2p or reply_to.
+        self.finished([{"id": "g1", "to": {"group": "算法群"}, "text": "版本已上线", "why": "群内同步"}], key="om_g1")
+        self.owner.collect(SimpleNamespace(message_id="om_g1", job_id=10, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        rec = records.read(self.state, records.record_id("om_g1", "g1"))
+        self.assertEqual(rec["status"], "drafted")
+        self.assertEqual(rec["recipient"]["kind"], "group")
+        self.assertEqual(rec["recipient"]["chat_id"], "oc_algo")
+        self.assertIn("（群）", json.dumps(module.owner_send_card(rec, rec["view"]), ensure_ascii=False))
+
+        self.assertEqual(self.click(rec, SEND, box="版本已上线", text=records.digest("版本已上线")), "owner_send")
+        self.assertEqual(records.read(self.state, rec["id"])["status"], "sent")
+        payload = [c for c in self.rpc_calls if c[1] == "connector.send_proxy"][-1][2]
+        self.assertEqual(payload["kind"], "group")
+        self.assertEqual(payload["chat_id"], "oc_algo")
+        self.assertEqual(payload["user_id"], "")
+        self.assertNotIn("allow_open_p2p", payload)
+        self.assertNotIn("reply_to", payload)
+
+        # Multiple matching groups via {"chat_name": ...} offer group candidates to pick.
+        self.finished([{"id": "g2", "to": {"chat_name": "研发"}, "text": "请看方案", "why": "群讨论"}], key="om_g2")
+        self.owner.collect(SimpleNamespace(message_id="om_g2", job_id=11, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        multi = records.read(self.state, records.record_id("om_g2", "g2"))
+        self.assertEqual(multi["view"]["state"], "choose")
+        self.assertEqual(len(multi["candidates"]), 2)
+        card_json = json.dumps(module.owner_send_card(multi, multi["view"]), ensure_ascii=False)
+        self.assertIn("找到多个群", card_json)
+        self.assertIn("研发二组 · 25 人", card_json)
+        self.assertEqual(self.click(multi, PICK, pick=1), "owner_send_pick")
+        picked = records.read(self.state, multi["id"])
+        self.assertEqual(picked["recipient"]["chat_id"], "oc_dev2")
+        self.assertEqual(picked["recipient"]["kind"], "group")
+
+    def test_email_lookup_without_email_field_and_fallback_to_im_search_and_chat_info(self):
+        # Contact row carries department in subtitle and omits email: single hit still resolves cleanly.
+        self.finished([{"id": "e1", "to": {"email": "newbie@example.com"}, "text": "发邮件查人", "why": "同步"}], key="om_e1")
+        self.owner.collect(SimpleNamespace(message_id="om_e1", job_id=12, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        self.assertEqual(records.read(self.state, records.record_id("om_e1", "e1"))["recipient"]["user_id"], "71001")
+
+        # chat_id lookup uses plugin im.chat_info without COVEY_PROXY_PROFILE.
+        self.finished([{"id": "c1", "to": {"chat_id": "oc_info"}, "text": "值班同步", "why": "群通知"}], key="om_c1")
+        self.owner.collect(SimpleNamespace(message_id="om_c1", job_id=13, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        rec_c = records.read(self.state, records.record_id("om_c1", "c1"))
+        self.assertEqual((rec_c["recipient"]["kind"], rec_c["recipient"]["name"]), ("group", "值班群"))
+
+        # When im.chats_search returns ERR_METHOD_NOT_FOUND, falls back to im.search.
+        from covey.core import plugin_rpc
+
+        def fallback_rpc(_pid, method, params, **_kwargs):
+            if method == "im.chats_search":
+                raise plugin_rpc.PluginRpcError(plugin_rpc.ERR_METHOD_NOT_FOUND, "not implemented")
+            if method == "im.search":
+                return {"chats": [{"chat_id": "oc_agg", "chat_type": "group", "title": "聚合群"}]}
+            return self._default_rpc(_pid, method, params)
+
+        self.rpc_handler.side_effect = fallback_rpc
+        self.finished([{"id": "g3", "to": {"group": "聚合群"}, "text": "聚合查群", "why": "测试"}], key="om_g3")
+        self.owner.collect(SimpleNamespace(message_id="om_g3", job_id=14, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        self.assertEqual(records.read(self.state, records.record_id("om_g3", "g3"))["recipient"]["chat_id"], "oc_agg")
+
+    def test_signed_out_keeps_draft_as_unsent_with_clear_login_guidance_and_resends_after_login(self):
+        from covey.core import plugin_rpc
+
+        self.snap = {"status": "running", "auth_state": "signed_out"}
+
+        def rpc_when_out(pid, method, params, **kwargs):
+            if self.snap["auth_state"] != "signed_in" and method.startswith("im."):
+                raise plugin_rpc.PluginRpcError(plugin_rpc.ERR_AUTH_EXPIRED, "未登录", kind="auth_expired")
+            return self._default_rpc(pid, method, params, **kwargs)
+
+        self.rpc_handler.side_effect = rpc_when_out
+        self.finished([{"id": "u1", "to": {"name": "张三"}, "text": "明天联调", "why": "提醒"}], key="om_u1")
+        self.owner.collect(SimpleNamespace(message_id="om_u1", job_id=15, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        rec = records.read(self.state, records.record_id("om_u1", "u1"))
+        # Saved as unsent (NOT declined), with clear workbench plugin login guidance and no COVEY_PROXY_PROFILE error.
+        self.assertEqual(rec["status"], "unsent")
+        self.assertIn("设置 → 插件", rec["reason"])
+        self.assertNotIn("COVEY_PROXY_PROFILE", rec["reason"])
+        self.assertNotIn("send_as_user", rec["reason"])
+        card_json = json.dumps(module.owner_send_card(rec, rec["view"]), ensure_ascii=False)
+        self.assertIn("工作台「设置 → 插件」扫码登录", card_json)
+        self.assertIn("重新发送", card_json)
+
+        # Clicking resend before logging in stays unsent without calling connector.send_proxy.
+        self.rpc_calls.clear()
+        self.assertEqual(self.click(rec, SEND, box="明天联调", text=records.digest("明天联调")), "owner_send")
+        self.assertEqual([c for c in self.rpc_calls if c[1] == "connector.send_proxy"], [])
+        self.assertEqual(records.read(self.state, rec["id"])["status"], "unsent")
+
+        # After scanning QR to sign in, clicking resend resolves recipient and sends!
+        self.snap = {"status": "running", "auth_state": "signed_in"}
+        rec = records.read(self.state, rec["id"])
+        self.assertEqual(self.click(rec, SEND, box="明天联调", text=records.digest("明天联调")), "owner_send")
+        final = records.read(self.state, rec["id"])
+        self.assertEqual(final["status"], "sent")
+        self.assertEqual(final["recipient"]["chat_id"], "oc_zs")
+
+    def test_expired_login_with_cached_recipient_shows_pre_notice_and_blocks_send_until_relogin(self):
+        self.snap = {"status": "running", "auth_state": "expired"}
+        self.finished([{"id": "x1", "to": {"name": "张三"}, "text": "查收文档", "why": "交付"}], key="om_x1")
+        self.owner.collect(SimpleNamespace(message_id="om_x1", job_id=16, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        rec = records.read(self.state, records.record_id("om_x1", "x1"))
+        self.assertEqual(rec["status"], "drafted")
+        self.assertIn("扫码登录", rec["view"].get("auth_notice", ""))
+        card_json = json.dumps(module.owner_send_card(rec, rec["view"]), ensure_ascii=False)
+        self.assertIn("设置 → 插件", card_json)
+
+        # Sending while expired is caught by pre-check without invoking connector.send_proxy.
+        self.rpc_calls.clear()
+        self.assertEqual(self.click(rec, SEND, box="查收文档", text=records.digest("查收文档")), "owner_send")
+        self.assertEqual([c for c in self.rpc_calls if c[1] == "connector.send_proxy"], [])
+        unsent = records.read(self.state, rec["id"])
+        self.assertEqual(unsent["status"], "unsent")
+        self.assertIn("设置 → 插件", unsent["reason"])
+
+    def test_lead_and_relay_turns_draft_cards_with_source_label(self):
+        from covey.core import turn_source
+
+        for key, source, expected_label in (
+            ("om_lead1", turn_source.stamp("lead", origin={"topic": "l1"}), "专项负责人派发"),
+            ("om_relay1", turn_source.stamp("relay"), "管家转交"),
+        ):
+            with self.subTest(source=expected_label):
+                self.finished([{"id": f"d-{key}", "to": {"name": "张三"}, "text": "同步结论", "why": "推进"}],
+                              key=key, sender_id="", turn_source=source)
+                self.owner.collect(
+                    SimpleNamespace(message_id=key, job_id=20, topic_id=TOPIC, chat_id="oc_owner",
+                                    sender_id="", turn_source=source),
+                    self.ctx,
+                )
+                rec = records.read(self.state, records.record_id(key, f"d-{key}"))
+                self.assertEqual(rec["status"], "drafted")
+                self.assertEqual(rec["draft_source"], expected_label)
+                card_json = json.dumps(module.owner_send_card(rec, rec["view"]), ensure_ascii=False)
+                self.assertIn(f"来自 T9「通知」（{expected_label}）", card_json)
+
+    def test_resend_after_login_switches_to_choose_when_multiple_candidates_match(self):
+        from covey.core import plugin_rpc
+
+        self.snap = {"status": "running", "auth_state": "signed_out"}
+
+        def rpc_multi(pid, method, params, **kwargs):
+            if self.snap["auth_state"] != "signed_in" and method.startswith("im."):
+                raise plugin_rpc.PluginRpcError(plugin_rpc.ERR_AUTH_EXPIRED, "未登录", kind="auth_expired")
+            return self._default_rpc(pid, method, params, **kwargs)
+
+        self.rpc_handler.side_effect = rpc_multi
+        self.finished([{"id": "m1", "to": {"group": "研发"}, "text": "群同步", "why": "同步"}], key="om_m1")
+        self.owner.collect(SimpleNamespace(message_id="om_m1", job_id=21, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        rec = records.read(self.state, records.record_id("om_m1", "m1"))
+        self.assertEqual(rec["status"], "unsent")
+
+        # After signing in, clicking resend resolves 2 groups and switches card to choose instead of guessing.
+        self.snap = {"status": "running", "auth_state": "signed_in"}
+        self.assertEqual(self.click(rec, SEND, box="群同步", text=records.digest("群同步")), "owner_send")
+        chosen_wait = records.read(self.state, rec["id"])
+        self.assertEqual(chosen_wait["status"], "drafted")
+        self.assertEqual(chosen_wait["view"]["state"], "choose")
+        self.assertEqual(len(chosen_wait["candidates"]), 2)
+
+    def test_legacy_cli_fallback_supports_group_name_only_when_no_plugin_search(self):
+        # Remove plugin registry so no plugin search is available, and provide COVEY_PROXY_PROFILE.
+        self.plugin_paths.registry_file.unlink()
+        from covey.core import plugin_cache, proxy as proxy_records
+        plugin_cache.changed()
+        proxy_records.write_settings(self.state, {**proxy_records.read_settings(self.state), "user_profile": "me"})
+        self.finished([{"id": "lg1", "to": {"group": "旧群"}, "text": "回退查群", "why": "兼容"}], key="om_lg1")
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli",
+                        lark(chats=[{"chat_id": "oc_old_grp", "name": "旧群"}])):
+            self.owner.collect(SimpleNamespace(message_id="om_lg1", job_id=22, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        rec = records.read(self.state, records.record_id("om_lg1", "lg1"))
+        self.assertEqual((rec["status"], rec["recipient"]["kind"], rec["recipient"]["chat_id"]),
+                         ("drafted", "group", "oc_old_grp"))
 
 
 if __name__ == "__main__":

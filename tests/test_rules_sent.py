@@ -559,21 +559,62 @@ class CompactionsTest(unittest.TestCase):
 
 
 class OwnerSendNoteTest(unittest.TestCase):
-    def note(self, job, waiting=(), ended=()):
+    def note(self, job, waiting=(), ended=(), *, system=False):
         with mock.patch.object(owner_send, "enabled", return_value=True), \
                 mock.patch.object(owner_send, "allowed", return_value=""), \
                 mock.patch.object(owner_send.records, "open_lines", return_value=list(waiting)), \
                 mock.patch.object(owner_send.records, "turn_lines", return_value=list(ended)):
-            return owner_send.turn_note(SimpleNamespace(state_dir=Path("/absolute/state"), topic_id=TOPIC), job)
+            return owner_send.turn_note(SimpleNamespace(state_dir=Path("/absolute/state"), topic_id=TOPIC), job, system=system)
 
     def test_the_rule_only_with_a_draft_open_or_words_that_may_send(self):
         plain = SimpleNamespace(topic_id=TOPIC, chat_id="oc", user_text="把 README 的错字改了", prompt_text="")
-        self.assertEqual(self.note(plain), "")
-        self.assertIn(owner_send.records.RULE, self.note(SimpleNamespace(**{**vars(plain), "user_text": "做完通知一下张三"})))
-        self.assertIn(owner_send.records.RULE, self.note(plain, waiting=["- 草稿 a（给 张三）：等你确认"]))
-        ended = self.note(plain, ended=["- 草稿 a（给 张三）：已发出，11-28 09:00"])
+        # Without system rules carrying SHORT_RULE, every allowed turn still gets the permanent short rule.
+        plain_note = self.note(plain)
+        self.assertIn(owner_send.records.SHORT_RULE, plain_note)
+        self.assertNotIn(owner_send.records.RULE, plain_note)
+        # When system rules already carry SHORT_RULE, an untriggered turn does not repeat it in the prompt tail.
+        self.assertEqual(self.note(plain, system=True), "")
+        for phrase in ("做完通知一下张三", "跟张三说一下进度", "把报告同步给研发群", "私聊李四确认下",
+                       "联系王五安排发布", "提醒老赵明天开会", "帮我转达给产品同学", "群里问一下最新状态"):
+            with self.subTest(phrase=phrase):
+                hit = self.note(SimpleNamespace(**{**vars(plain), "user_text": phrase}), system=True)
+                self.assertIn(owner_send.records.RULE, hit)
+                self.assertIn('{"group":"群名"}', hit)
+        self.assertIn(owner_send.records.RULE, self.note(plain, waiting=["- 草稿 a（给 张三）：等你确认"], system=True))
+        ended = self.note(plain, ended=["- 草稿 a（给 张三）：已发出，11-28 09:00"], system=True)
         self.assertNotIn(owner_send.records.RULE, ended)
         self.assertIn("之前的代发草稿：\n- 草稿 a（给 张三）：已发出", ended)
+
+    def test_short_rule_reaches_all_harnesses_via_system_notes_or_turn_note(self):
+        from covey.backends.agy.bridge import AGY_SPEC
+        from covey.core import gates
+
+        for spec, mode in ((CLAUDE_SPEC, gates.COMPACTION), (CODEX_SPEC, gates.START),
+                           (AGY_SPEC, gates.TURN), (CODEX_SPEC, "")):
+            with self.subTest(harness=spec.name, system_rules=mode):
+                root = Path(tempfile.mkdtemp(prefix=f"owner-send-{spec.name}-"))
+                self.addCleanup(shutil.rmtree, root, True)
+                backend = RecordingBackend()
+                if mode:
+                    backend.declare(system_rules=mode)
+                app = harness_app(spec, backend, ClaudeSessionStore())
+                quiet(app)
+                ctx = make_context(root, topic_id=TOPIC)
+                job = make_job(job_id=1, message_id=f"om-{spec.name}", topic_id=TOPIC, chat_id="oc",
+                               user_text="把 README 的错字改了")
+                job.checkpoint_path = str(root / "cp.json")
+                live = SimpleNamespace(ctx=ctx, rules_session=False)
+                with mock.patch.object(owner_send, "enabled", return_value=True), \
+                        mock.patch.object(owner_send, "allowed", return_value=""):
+                    prompt, rules, system, _ = app.runs._prompt(live, job, None)
+                if mode:
+                    self.assertTrue(system)
+                    self.assertIn(owner_send.records.SHORT_RULE, rules)
+                    self.assertNotIn(owner_send.records.SHORT_RULE, prompt)
+                else:
+                    self.assertFalse(system)
+                    self.assertIn(owner_send.records.SHORT_RULE, prompt)
+                self.assertNotIn(owner_send.records.RULE, f"{rules}\n{prompt}")
 
     def test_it_follows_the_checkpoint_note_not_the_owners_words_and_the_history_is_told_apart(self):
         root = Path(tempfile.mkdtemp(prefix="rules-sent-"))

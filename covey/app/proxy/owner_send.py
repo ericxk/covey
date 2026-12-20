@@ -51,8 +51,8 @@ from covey.app.channels.plain_presenter import (
     resolve_plain_channel,
 )
 from covey.app.form_cards import replace_form_card
-from covey.app.proxy.proxy_commands import chat_info, search_people
-from covey.app.proxy.proxy_send import available
+from covey.app.proxy.proxy_commands import chat_info, search_groups, search_people
+from covey.app.proxy.proxy_send import PLUGIN_LOGIN_HINT, PluginSearchError, available
 from covey.cards.owner_send import (ASK, ASK_FIELD, ASK_LABEL, DROP, PICK, PICKS, SEND, TEXT_FIELD, editable,
                                     owner_send_card, top_card)
 from covey.core import owner_send as records
@@ -62,6 +62,7 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import context_for_job, find_job_record
 from covey.core.locks import resource_lock
 from covey.core.message_ref import is_feishu_message_id
+from covey.core.text import cut
 from covey.core.topics import proxy_topic, remember_topic_message, topic_label
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.feishu.transport import last_failure
@@ -118,7 +119,9 @@ def allowed(job, ctx, access=None) -> str:
                 or getattr(ctx, "topic_id", "") or "")
     if not turn_source.behavior(job).owner_send:
         return "source"
-    if turn_source.of(job) is not None and turn_source.level(job) != turn_source.LEVEL_OWNER:
+    if (turn_source.of(job) is not None
+            and turn_source.level(job) != turn_source.LEVEL_OWNER
+            and turn_source.kind(job) not in turn_source.OWNER_SEND_AGENT_KINDS):
         return "not-his"
     if proxy_topic(ctx):
         return "proxy-topic"
@@ -134,10 +137,14 @@ def allowed(job, ctx, access=None) -> str:
     return ""
 
 
-# The words of a turn that may have to tell someone something as the owner (``turn_note``): only then, or with a draft
-# still open, is the rule told (WAVE12 C9: its 700 characters followed the owner's words in every turn).
-TRIGGER = re.compile(r"发给|发送给|通知|转告|告诉.{0,6}(?:同事|他|她|一声)|发消息|发条|发一条|发个消息|发邮件|代发|"
-                     r"以.{0,4}身份|send_as_owner")
+# 命中日常发消息说法或存在待确认草稿时，在 turn_note 里补全完整的 send_as_owner 字段说明；
+# 未命中时仍由 SHORT_RULE 常驻（经 Runs._system_notes 或 turn_note(system=False)）。
+TRIGGER = re.compile(
+    r"发给|发送给|通知|转告|转达|同步给|同步一下|私聊|私信|联系|提醒|问一下|问问|催一下|催催|"
+    r"告诉.{0,8}(?:同事|他|她|一声|一下|群)|跟.{1,10}(?:说|同步|讲|沟通|确认|打个招呼)|"
+    r"和.{1,10}(?:说一声|说一下|同步|沟通)|群里|发到.{0,12}群|在.{0,12}群.{0,6}(?:发|说|通知|同步|问)|"
+    r"发消息|发条|发一条|发个消息|发句话|发封|发邮件|代发|以.{0,4}身份|send_as_owner"
+)
 
 
 def triggered(job) -> bool:
@@ -145,20 +152,31 @@ def triggered(job) -> bool:
     return bool(TRIGGER.search(f"{getattr(job, 'prompt_text', '') or ''}\n{getattr(job, 'user_text', '') or ''}"))
 
 
-def turn_note(ctx, job, access=None) -> str:
-    """What a topic's turn is told at its message's tail while 代发 is on: the rule, with the drafts still open, when there
-    is one or the turn's words ask to tell someone something (``triggered``); what became of the topic's drafts that ended
-    lately (core/owner_send.py turn_lines) whenever there are some. '' else, off, or for a turn that may draft none
-    (``allowed``: a 代答 topic, the butler's chat, an agent's words, a group member's turn). Never in the owner's words
-    (app/turns/runs.py: a history whose last row is them is told apart again). Read only: a task runner calls it."""
+def short_rule(ctx, job, access=None) -> str:
+    """Permanent 1–2 sentence owner-send rule injected into system rules for every turn allowed to draft."""
+    try:
+        topic = str(getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "") or "")
+        if not enabled(ctx.state_dir) or not topic or allowed(job, ctx, access):
+            return ""
+        return records.SHORT_RULE
+    except Exception:  # noqa: BLE001 - a turn never fails for its note
+        return ""
+
+
+def turn_note(ctx, job, access=None, *, system: bool = False) -> str:
+    """What a topic's turn is told at its message's tail while 代发 is on: the full rule with open drafts when there
+    is one or the turn's words match ``TRIGGER``; otherwise the short rule unless ``system`` already carries it; plus
+    recent ended outcomes (core/owner_send.py turn_lines). '' when off or disallowed."""
     try:
         topic = str(getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "") or "")
         if not enabled(ctx.state_dir) or not topic or allowed(job, ctx, access):
             return ""
         waiting = records.open_lines(ctx.state_dir, topic)
         lines = records.turn_lines(ctx.state_dir, topic)
-        rule = (records.RULE + ("\n" + records.OPEN_HEAD + "\n" + "\n".join(waiting) if waiting else "")
-                if waiting or triggered(job) else "")
+        if waiting or triggered(job):
+            rule = records.RULE + ("\n" + records.OPEN_HEAD + "\n" + "\n".join(waiting) if waiting else "")
+        else:
+            rule = "" if system else records.SHORT_RULE
         ended = "之前的代发草稿：\n" + "\n".join(lines) if lines else ""
         text = "\n".join(part for part in (rule, ended) if part)
         return "\n\n" + text if text else ""
@@ -203,20 +221,202 @@ def person(candidate) -> dict:
             "email": candidate.get("email") or ""}
 
 
-def resolve(profile, to) -> tuple[dict, list, str]:
-    """(recipient, candidates, why neither) of a draft's ``to`` with the owner's login ``profile``: a chat by its id; a
-    person by e-mail, by an open_id of the owner's app, else by name (several of that name: the candidates to choose)."""
+def _first_str(mapping: dict, *keys: str) -> str:
+    """First non-empty stripped string value among ordered schema keys on an external boundary payload."""
+    for key in keys:
+        value = str(mapping.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _group_from_cli(candidate) -> dict:
+    """A proxy_commands ``group`` as the recipient a record keeps."""
+    members = candidate.get("members")
+    detail = f"{members} 人" if isinstance(members, int) and not isinstance(members, bool) and members > 0 else ""
+    return {"kind": "group", "open_id": "", "chat_id": _first_str(candidate, "chat_id", "target"),
+            "name": str(candidate.get("name") or ""), "department": detail, "email": ""}
+
+
+def _plugin_person(row: dict) -> dict | None:
+    """Normalize one ``im.contacts_search`` / ``im.search`` contact row into an owner-send recipient."""
+    if str(row.get("kind") or "").strip().lower() == "bot":
+        return None
+    contact_id = _first_str(row, "contact_id", "user_id")
+    open_id = str(row.get("open_id") or "").strip()
+    if not open_id and contact_id.startswith("ou_"):
+        open_id = contact_id
+    user_id = str(row.get("user_id") or "").strip() or contact_id or open_id
+    if not open_id and not user_id:
+        return None
+    name = str(row.get("name") or "").strip()
+    subtitle = str(row.get("subtitle") or "").strip()
+    email = str(row.get("email") or "").strip()
+    department = str(row.get("department") or "").strip()
+    if not email and "@" in subtitle and " " not in subtitle:
+        email = subtitle
+    elif not department and subtitle and subtitle != email:
+        department = subtitle
+    chat_id = _first_str(row, "open_chat_id", "existing_chat_id", "chat_id")
+    return {
+        "kind": "p2p",
+        "open_id": open_id,
+        "user_id": user_id,
+        "chat_id": chat_id,
+        "name": name,
+        "department": department,
+        "email": email,
+    }
+
+
+def _plugin_group(row: dict) -> dict | None:
+    """Normalize one ``im.chats_search`` / ``im.search`` chat row into a group owner-send recipient."""
+    chat_type = (_first_str(row, "chat_type", "kind") or "group").lower()
+    if chat_type == "p2p":
+        return None
+    chat_id = _first_str(row, "open_chat_id", "chat_id")
+    name = _first_str(row, "title", "name")
+    if not chat_id:
+        return None
+    parts: list[str] = []
+    count = row.get("member_count")
+    if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+        parts.append(f"{count} 人")
+    subtitle = _first_str(row, "subtitle", "description")
+    if subtitle:
+        parts.append(subtitle)
+    return {
+        "kind": "group",
+        "open_id": "",
+        "chat_id": chat_id,
+        "name": name,
+        "department": " · ".join(parts),
+        "email": "",
+    }
+
+
+def _resolve_via_plugin(searcher, ctx, to) -> tuple[dict, list, str]:
+    """Resolve ``to`` through an enabled v1 plugin's standard IM search RPCs."""
+    if to.get("chat_id"):
+        cid = str(to["chat_id"]).strip()
+        try:
+            info = searcher.chat_info(ctx, cid)
+        except PluginSearchError as exc:
+            if exc.auth:
+                return {}, [], str(exc)
+            info = None
+        if info:
+            kind = "p2p" if _first_str(info, "chat_type", "chat_mode").lower() == "p2p" else "group"
+            return {
+                "kind": kind,
+                "open_id": "",
+                "chat_id": _first_str(info, "open_chat_id", "chat_id") or cid,
+                "name": _first_str(info, "title", "name"),
+                "department": "",
+                "email": "",
+            }, [], ""
+        return {
+            "kind": "group" if records.target_group(to) else "p2p",
+            "open_id": "",
+            "chat_id": cid,
+            "name": records.target_group(to) or str(to.get("name") or "").strip(),
+            "department": "",
+            "email": "",
+        }, [], ""
+
+    group_query = records.target_group(to)
+    if group_query:
+        try:
+            raw_chats = searcher.search_chats(ctx, group_query, limit=PICKS * 2)
+        except PluginSearchError as exc:
+            return {}, [], str(exc)
+        found = [g for g in (_plugin_group(row) for row in raw_chats) if g]
+        exact = [g for g in found if g["name"] == group_query]
+        pool = exact or found
+        if len(pool) == 1:
+            return pool[0], [], ""
+        if len(pool) > 1:
+            return {}, pool[:PICKS], ""
+        return {}, [], f"按群名“{group_query}”没查到群"
+
+    tried: list[str] = []
+    for kind in ("email", "open_id", "name"):
+        query = to.get(kind)
+        if not query:
+            continue
+        try:
+            raw_people = searcher.search_contacts(ctx, query, limit=PICKS * 2)
+        except PluginSearchError as exc:
+            if exc.auth:
+                return {}, [], str(exc)
+            tried.append(f"按{kind}查失败：{cut(str(exc), 60)}")
+            continue
+        found = [p for p in (_plugin_person(row) for row in raw_people) if p]
+        if kind == "email":
+            with_email = [p for p in found if p.get("email")]
+            if with_email:
+                found = [p for p in with_email if p["email"].lower() == query.lower()]
+        elif kind == "open_id":
+            with_oid = [p for p in found if p.get("open_id")]
+            if with_oid:
+                found = [p for p in with_oid if p["open_id"] == query]
+        elif kind == "name":
+            exact = [p for p in found if p["name"] == query]
+            found = exact or found
+        if len(found) == 1:
+            return found[0], [], ""
+        if len(found) > 1:
+            return {}, found[:PICKS], ""
+        if kind == "name":
+            # 若模型把群名写进 name 且按人未查到，兜底查一次群名避免误判找不到。
+            try:
+                raw_groups = searcher.search_chats(ctx, query, limit=PICKS * 2)
+            except PluginSearchError as exc:
+                if exc.auth:
+                    return {}, [], str(exc)
+                raw_groups = []
+            groups = [g for g in (_plugin_group(row) for row in raw_groups) if g]
+            exact_groups = [g for g in groups if g["name"] == query]
+            gpool = exact_groups or groups
+            if len(gpool) == 1:
+                return gpool[0], [], ""
+            if len(gpool) > 1:
+                return {}, gpool[:PICKS], ""
+        tried.append(f"按{kind}没查到")
+    return {}, [], "；".join(tried) or "没有收件人"
+
+
+def resolve(profile, to, *, searcher=None, ctx=None, is_plugin: bool = False) -> tuple[dict, list, str]:
+    """(recipient, candidates, why neither) of a draft's ``to``: prefers enabled v1 plugin search RPCs when
+    ``searcher`` and ``ctx`` are available, falling back to legacy ``profile`` (COVEY_PROXY_PROFILE) otherwise."""
+    if searcher is not None and ctx is not None and searcher.can_search(ctx):
+        return _resolve_via_plugin(searcher, ctx, to)
     if not profile:
+        if is_plugin:
+            return {}, [], f"插件尚未就绪或未登录，{PLUGIN_LOGIN_HINT}"
         return {}, [], "没有配置用户本人身份的 lark-cli profile（COVEY_PROXY_PROFILE）"
     if to.get("chat_id"):
         try:
             chat = chat_info(profile, to["chat_id"])
         except RuntimeError as exc:
-            return {}, [], f"查不到会话 {to['chat_id']}：{str(exc)[:80]}"
+            return {}, [], f"查不到会话 {to['chat_id']}：{cut(str(exc), 80)}"
         if not chat:
             return {}, [], f"查不到会话 {to['chat_id']}"
         return {"kind": "group" if chat.get("chat_mode") == "group" else "p2p", "chat_id": to["chat_id"],
                 "name": chat.get("name") or ""}, [], ""
+    group_query = records.target_group(to)
+    if group_query:
+        try:
+            found = [_group_from_cli(c) for c in search_groups(profile, group_query)]
+        except RuntimeError as exc:
+            return {}, [], f"按群名查失败：{cut(str(exc), 60)}"
+        exact = [g for g in found if g["name"] == group_query]
+        pool = exact or found
+        if len(pool) == 1:
+            return pool[0], [], ""
+        if len(pool) > 1:
+            return {}, pool[:PICKS], ""
+        return {}, [], f"按群名“{group_query}”没查到群"
     tried = []
     for kind in ("email", "open_id", "name"):
         query = to.get(kind)
@@ -225,7 +425,7 @@ def resolve(profile, to) -> tuple[dict, list, str]:
         try:
             found = [person(c) for c in search_people(profile, query)]
         except RuntimeError as exc:
-            tried.append(f"按{kind}查失败：{str(exc)[:60]}")
+            tried.append(f"按{kind}查失败：{cut(str(exc), 60)}")
             continue
         if kind == "email":
             found = [p for p in found if p["email"].lower() == query.lower()]
@@ -343,6 +543,33 @@ class OwnerSend:
                      if older.get("ref") == draft["ref"] and older.get("job_key") != job_key and not draft["problem"]
                      and older.get("status") in REPEATS and records.digest(older.get("text")) == text), {})
 
+    def _plugin_problem_hint(self, ctx, settings) -> tuple[str, bool]:
+        """Return ``(message, is_auth)`` when an enabled v1 proxy plugin is not logged in or unhealthy, else ``('', False)``."""
+        web = self.proxy.web
+        if not hasattr(web, "is_plugin_sender") or not web.is_plugin_sender(ctx.state_dir):
+            return "", False
+        problems = [str(p).strip() for p in (web.problems(ctx, settings) or ()) if str(p).strip()]
+        if not problems:
+            return "", False
+        first = problems[0]
+        is_auth = "登录" in first or "扫码" in first
+        if is_auth and "重新发送" not in first:
+            first = f"{first}，再点“重新发送”"
+        return first, is_auth
+
+    def _resolve_target(self, ctx, settings, to) -> tuple[dict, list, str, bool]:
+        web = self.proxy.web
+        is_plugin = bool(hasattr(web, "is_plugin_sender") and web.is_plugin_sender(ctx.state_dir))
+        searcher = web.plugin_searcher(ctx.state_dir) if is_plugin and hasattr(web, "plugin_searcher") else None
+        recipient, candidates, reason = resolve(
+            settings.get("user_profile", ""), to, searcher=searcher, ctx=ctx, is_plugin=is_plugin,
+        )
+        auth_blocked = bool(
+            not recipient and not candidates and reason
+            and ("登录" in reason or "扫码" in reason or (is_plugin and "未就绪" in reason))
+        )
+        return recipient, candidates, reason, auth_blocked
+
     def open(self, ctx, job_record, draft, kept=frozenset()) -> None:
         """One draft: its record (once: a turn read twice drafts once; none when it repeats a waiting or sent one,
         ``repeated``), the topic's older open draft of the same id superseded, the recipient looked up, the card sent in
@@ -369,12 +596,14 @@ class OwnerSend:
                 for name in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id")
                 if job_record.get(name)
             }
+            draft_source = turn_source.draft_source_label(job_record)
             record = {"id": draft_id, "short_id": short_id, "ref": draft["ref"], "status": "drafted",
                       "job_key": job_record.get("key"), "job_id": job_record.get("job_id"),
                       "topic_id": topic, "chat_id": str(job_record.get("chat_id") or ""),
                       "reply_to": ctx.reply_to_message_id, "to": draft["to"], "text": draft["text"], "why": draft["why"],
                       "topic_label": topic_label(Path(state_dir), topic) if topic else "", "created_at": now,
                       "updated_at": now, "history": [["drafted", now, ""]], **ch_fields,
+                      **({"draft_source": draft_source} if draft_source else {}),
                       # A page's turn on a 直答话题 opened outside (data contract v106): 先问一句 goes on the way that turn went.
                       **({agent_command.WEB_REPLY: agent_command.web_reply(job_record)} if agent_command.web_reply(job_record) else {})}
             records.write(state_dir, record)
@@ -382,23 +611,35 @@ class OwnerSend:
         for older in records.topic_records(state_dir, topic):
             if older["id"] != draft_id and older.get("ref") == draft["ref"] and older.get("status") in records.OPEN:
                 self.supersede(ctx, record, older, "话题出了同一 id 的新草稿")
+        settings = self.proxy.settings(ctx)
+        plugin_hint, _plugin_auth = self._plugin_problem_hint(ctx, settings)
+        auth_blocked = False
         if draft["problem"]:
             recipient, candidates, reason = {}, [], draft["problem"]
         else:
-            recipient, candidates, reason = resolve(self.proxy.settings(ctx).get("user_profile", ""), draft["to"])
-        state = "drafted" if recipient else "choose" if candidates else "unresolved"
+            recipient, candidates, reason, auth_blocked = self._resolve_target(ctx, settings, draft["to"])
+        if recipient:
+            state = "drafted"
+        elif candidates:
+            state = "choose"
+        elif not draft["problem"] and (auth_blocked or plugin_hint):
+            # 插件未登录/过期导致暂时查不到收件人时，草稿仍保存为 unsent，方便扫码后直接点「重新发送」。
+            state = "unsent"
+            reason = plugin_hint or reason
+        else:
+            state = "unresolved"
         isolated = is_isolated_external(self.proxy.runtime, job_record, ctx)
         owner_chat = private_owner_chat(self.proxy.runtime) if isolated else ""
         plain_route = None if isolated else resolve_plain_channel(self.proxy.runtime, job_record, ctx)
         use_plain = (not isolated) and (plain_route is not None or bool(is_external_channel(job_record, ctx)))
-        # Kept for the web page alone, no Feishu call: an isolated turn with no private chat to send it to, or a chat no card goes
-        # to (a deployment without Feishu; a page's turn on a 直答话题 opened in another channel's chat whose reply stays on the
-        # page, data contract v106, whose card went to that chat's id and failed).
         private_web_only = not owner_chat and not use_plain and (
             isolated or not self.proxy.runtime.access.feishu_deliverable(str(job_record.get("chat_id") or "")))
+        fallback_label = str(recipient.get("name") or "").strip()
+        if not fallback_label:
+            fallback_label = records.target_group(draft["to"]) or str(draft["to"].get("name") or "").strip()
         with self.lock(ctx, draft_id):
             record = {**records.read(state_dir, draft_id), "recipient": recipient, "candidates": candidates,
-                      "reason": reason, "to_label": recipient.get("name") or draft["to"].get("name") or ""}
+                      "reason": reason, "to_label": fallback_label}
             if isolated:
                 record["topic_label"] = external_source_heading(state_dir, topic)
                 if owner_chat:
@@ -407,9 +648,14 @@ class OwnerSend:
             if state == "unresolved":
                 record = records.move(state_dir, record, "declined", reason=reason, recipient={}, candidates=[],
                                       to_label=record["to_label"]) or record
+            elif state == "unsent":
+                record = records.move(state_dir, record, "unsent", reason=reason, recipient={}, candidates=[],
+                                      to_label=record["to_label"]) or record
             else:
                 records.write(state_dir, record)
-            view = {"state": state}
+            view: dict = {"state": state}
+            if plugin_hint and state in ("drafted", "choose"):
+                view["auth_notice"] = plugin_hint
             if use_plain or private_web_only:
                 records.write(state_dir, {**record, "view": view})
                 card_id = ""
@@ -421,12 +667,12 @@ class OwnerSend:
                                        card=owner_send_card(record, view)).card_id
                 if not card_id:
                     # Refused, maybe by Feishu's audit of what the text holds: once more without the text.
-                    view = {"state": state, "hide": True}
+                    view = {**view, "hide": True}
                     card_id = deliver_card(self.proxy.messenger, CardWriteOp.CREATE, ctx.profile,
                                            card=owner_send_card(record, view)).card_id
                 if not card_id:
                     self.proxy.runtime.log(f"owner send card not created draft={draft_id[:8]}")
-                    if state in ("drafted", "choose"):
+                    if state in ("drafted", "choose", "unsent"):
                         records.write(state_dir, {**record, "view": view})
                     message_id = ""
                 else:
@@ -442,7 +688,7 @@ class OwnerSend:
                         if owner_chat:
                             remember_topic_message(state_dir, topic, owner_chat, message_id)
         if private_web_only:
-            if state in ("drafted", "choose"):
+            if state in ("drafted", "choose", "unsent"):
                 self._notify_change(topic)
             return
         if use_plain:
@@ -456,13 +702,15 @@ class OwnerSend:
                     plain_text = render_owner_send_draft(
                         tag, recipient=who, text=str(record.get("text") or ""), why=str(record.get("why") or ""),
                     )
+                    if state == "unsent" and reason:
+                        plain_text += f"\n（暂未就绪：{reason}）"
                 presenter = getattr(self.proxy.runtime, "plain_presenter", None) or PlainPresenter()
                 presenter.deliver_text(adapter, target, delivery_key=f"owner-send:{draft_id}", text=plain_text, kind="ask")
-            if state in ("drafted", "choose"):
+            if state in ("drafted", "choose", "unsent"):
                 self._notify_change(topic)
             return
         if not card_id:
-            if state in ("drafted", "choose"):
+            if state in ("drafted", "choose", "unsent"):
                 self._notify_change(topic)
             return
         self.proxy.runtime.log(f"owner send drafted draft={draft_id[:8]} job=#{job_record.get('job_id')} state={state} "
@@ -475,7 +723,7 @@ class OwnerSend:
                     self.supersede(ctx, record, older, f"话题给{record.get('to_label') or '对方'}写了新的草稿")
         if message_id and not owner_chat:
             self.top_line(ctx, record, state=state)
-        if state in ("drafted", "choose"):
+        if state in ("drafted", "choose", "unsent"):
             self._notify_change(topic)
 
     def top_line(self, ctx, record, state="drafted") -> None:
@@ -617,7 +865,8 @@ class OwnerSend:
                 return {"state": state}, "owner_send_stale", record
             record = {**record, "recipient": candidates[pick], "candidates": [], "to_label": candidates[pick].get("name") or ""}
             records.write(ctx.state_dir, record)
-            return {"state": "drafted"}, "owner_send_pick", record
+            next_view = {"state": "drafted", **({"auth_notice": shown["auth_notice"]} if shown.get("auth_notice") else {})}
+            return next_view, "owner_send_pick", record
         if kind == DROP and not (value.get("confirm") and shown.get("confirm")):
             # 不发送 asks in place (U38), also from an older card; 取消 draws the card as it was. Only 确认不发 on a card that
             # asked drops it: nothing is dropped here.
@@ -627,7 +876,7 @@ class OwnerSend:
             moved = records.move(ctx.state_dir, record, "declined", reason="用户点了不发",
                                  by=str(event.get("operator_id") or ""))
             return ({"state": "declined"}, "owner_send_drop", moved) if moved else ({"state": status}, "owner_send_stale", record)
-        if state == "choose" or not record.get("recipient"):
+        if state == "choose" or (not record.get("recipient") and status != "unsent"):
             return {"state": state}, "owner_send_stale", record
         if value.get("text") != records.digest(record.get("text")):
             return {"state": state, "notice": CHANGED}, "owner_send_stale", record
@@ -724,7 +973,8 @@ class OwnerSend:
                 if not isinstance(pick, int) or isinstance(pick, bool) or not 0 <= pick < len(candidates):
                     return False, "收件人选项不合法，请刷新后重试"
                 chosen = candidates[pick]
-                next_view = {"state": "drafted", **({"hide": True} if shown.get("hide") else {})}
+                next_view = {"state": "drafted", **({"hide": True} if shown.get("hide") else {}),
+                             **({"auth_notice": shown["auth_notice"]} if shown.get("auth_notice") else {})}
                 updated = {**record, "recipient": chosen, "candidates": [], "to_label": str(chosen.get("name") or ""),
                            "updated_at": time.time(), "view": next_view}
                 records.write(ctx.state_dir, updated)
@@ -743,7 +993,7 @@ class OwnerSend:
                     records.write(ctx.state_dir, {**moved, "view": next_view})
                 updated = moved
             else:
-                if state == "choose" or not record.get("recipient"):
+                if state == "choose" or (not record.get("recipient") and status != "unsent"):
                     return False, "请先选择收件人再发送"
                 given_digest = str(data.get("digest") or "").strip()
                 if not given_digest or given_digest != records.digest(record.get("text")):
@@ -903,20 +1153,68 @@ class OwnerSend:
         settings = proxy.settings(ctx)
         recipient = record.get("recipient") or {}
         text = record["text"]
-        contact = {"key": f"owner-send:{draft_id}", "kind": "p2p", "target": recipient.get("open_id") or "",
-                   "chat_id": recipient.get("chat_id") or "", "name": recipient.get("name") or ""}
-        batch = {"id": draft_id, "messages": [{"chat_id": recipient.get("chat_id") or ""}],
+        plugin_hint, plugin_auth = self._plugin_problem_hint(ctx, settings)
+        result: dict | None = None
+        if plugin_hint:
+            result = {
+                "ok": False, "submitted": False,
+                "type": "auth" if plugin_auth else "failed",
+                "error": plugin_hint,
+            }
+        elif not recipient:
+            # 起草时因插件未登录尚未查出收件人：用户扫码后点「重新发送」，在此先补查收件人。
+            resolved, candidates, reason, auth_blocked = self._resolve_target(ctx, settings, record.get("to") or {})
+            if resolved:
+                recipient = resolved
+                with self.lock(ctx, draft_id):
+                    current = records.read(ctx.state_dir, draft_id) or record
+                    new_label = str(recipient.get("name") or "").strip() or str(current.get("to_label") or "")
+                    record = {**current, "recipient": recipient, "candidates": [], "to_label": new_label}
+                    records.write(ctx.state_dir, record)
+            elif candidates:
+                failed = None
+                with self.lock(ctx, draft_id):
+                    moved = records.move(ctx.state_dir, record, "drafted", candidates=candidates, reason="")
+                    if moved:
+                        next_view = {"state": "choose", **({"hide": True} if (record.get("view") or {}).get("hide") else {})}
+                        if moved.get("card_id"):
+                            if not self.publish(ctx, moved, next_view):
+                                failed = (last_failure(), self.proxy.messenger.last_outcome())
+                        else:
+                            records.write(ctx.state_dir, {**moved, "view": next_view})
+                if moved:
+                    self.notify_not_updated(ctx, record, failed, where="已找到多个候选收件人，只是卡面没刷新")
+                    self._notify_change(moved.get("topic_id"))
+                return
+            else:
+                result = {
+                    "ok": False, "submitted": False,
+                    "type": "auth" if auth_blocked else "failed",
+                    "error": reason or "没找到收件人",
+                }
+        rec_kind = "group" if recipient.get("kind") == "group" else "p2p"
+        target_uid = "" if rec_kind == "group" else _first_str(recipient, "open_id", "user_id")
+        contact = {
+            "key": f"owner-send:{draft_id}",
+            "kind": rec_kind,
+            "target": target_uid,
+            "chat_id": str(recipient.get("chat_id") or ""),
+            "name": str(recipient.get("name") or ""),
+            **({"allow_open_p2p": True} if rec_kind == "p2p" else {}),
+        }
+        batch = {"id": draft_id, "messages": [],
                  "send_started_at": record.get("send_started_at") or time.time(), "reply": text}
-        if not proxy.web_lock.acquire(timeout=WEB_WAIT):
-            result = {"ok": False, "submitted": False, "type": "busy",
-                      "error": "发送工具一直被占用（代答在发或在扫码登录）"}
-        else:
-            try:
-                result = proxy.web.web_send(ctx, settings, contact, batch, text)
-            except Exception as exc:  # noqa: BLE001 - it may have run: counted as maybe sent
-                result = {"ok": False, "submitted": True, "type": "error", "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
-            finally:
-                proxy.web_lock.release()
+        if result is None:
+            if not proxy.web_lock.acquire(timeout=WEB_WAIT):
+                result = {"ok": False, "submitted": False, "type": "busy",
+                          "error": "发送工具一直被占用（代答在发或在扫码登录）"}
+            else:
+                try:
+                    result = proxy.web.web_send(ctx, settings, contact, batch, text)
+                except Exception as exc:  # noqa: BLE001 - it may have run: counted as maybe sent
+                    result = {"ok": False, "submitted": True, "type": "error", "error": f"{type(exc).__name__}: {cut(str(exc), 200)}"}
+                finally:
+                    proxy.web_lock.release()
         found = {}
         if not result.get("ok") and result.get("submitted") and contact["chat_id"] and settings.get("owner_user_id"):
             found = proxy.web.read_back(settings, contact, batch, tries=2)
