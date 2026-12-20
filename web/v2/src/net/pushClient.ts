@@ -163,9 +163,15 @@ export async function registerServiceWorker(opts?: {
     throw err;
   }
 
-  const onControllerChange = (): void => {
+  let fallbackReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const triggerReload = (): void => {
     if (disposed || reloading) return;
     reloading = true;
+    if (fallbackReloadTimer !== null) {
+      clearTimeout(fallbackReloadTimer);
+      fallbackReloadTimer = null;
+    }
     if (opts?.onControllerChange) {
       opts.onControllerChange();
     } else if (typeof window !== 'undefined') {
@@ -176,9 +182,21 @@ export async function registerServiceWorker(opts?: {
   const applyUpdate = (): void => {
     if (disposed || reloading) return;
     const waiting = registration.waiting;
-    if (!waiting) return;
-    sw.addEventListener('controllerchange', onControllerChange, { once: true });
+    if (!waiting) {
+      triggerReload();
+      return;
+    }
+    sw.addEventListener('controllerchange', triggerReload, { once: true });
     waiting.postMessage({ type: 'SKIP_WAITING' });
+    fallbackReloadTimer = setTimeout(triggerReload, 3_000);
+    if (
+      typeof fallbackReloadTimer === 'object' &&
+      fallbackReloadTimer !== null &&
+      'unref' in fallbackReloadTimer &&
+      typeof fallbackReloadTimer.unref === 'function'
+    ) {
+      fallbackReloadTimer.unref();
+    }
   };
 
   const onUpdateFound = (): void => {
@@ -201,8 +219,12 @@ export async function registerServiceWorker(opts?: {
   const dispose = (): void => {
     if (disposed) return;
     disposed = true;
+    if (fallbackReloadTimer !== null) {
+      clearTimeout(fallbackReloadTimer);
+      fallbackReloadTimer = null;
+    }
     if (opts?.onNavigate) sw.removeEventListener('message', onMessage);
-    sw.removeEventListener('controllerchange', onControllerChange);
+    sw.removeEventListener('controllerchange', triggerReload);
     registration.removeEventListener('updatefound', onUpdateFound);
   };
 
@@ -280,6 +302,7 @@ export function createPushClient(hub: HubClient): PushClient {
       if (!handle) {
         throw new Error('无法注册 Service Worker');
       }
+      handle.dispose();
       const readyReg = await waitForServiceWorkerReady(
         opts?.readyTimeoutMs ?? DEFAULT_SW_READY_TIMEOUT_MS,
       );

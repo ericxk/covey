@@ -288,6 +288,7 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
   const { num: rawNum } = useParams<{ num: string }>();
   const location = useLocation();
   const navigate = useNavigate();
+  const conn = useConnMeta();
   const parsed = parseTopicNumberParam(rawNum);
   const localId = useTopicIdByNumber(parsed);
   const [error, setError] = React.useState<string | null>(null);
@@ -296,6 +297,10 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
   React.useEffect(() => {
     setError(null);
     if (localId || parsed === null) return undefined;
+    // 冷启动等待首屏 bootstrap 完成再决定是否按号拉取，避免命中已下发话题时多发一次请求。
+    if (!conn.bootstrapped && conn.connState !== 'offline' && conn.connState !== 'halted') {
+      return undefined;
+    }
     const ctrl = new AbortController();
     hubClient
       .getTopicByNumber(parsed, ctrl.signal)
@@ -311,7 +316,7 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
         setError(err instanceof Error ? err.message : '未能解析该话题编号');
       });
     return () => ctrl.abort();
-  }, [hubClient, localId, navigate, parsed, rawNum, suffix]);
+  }, [conn.bootstrapped, conn.connState, hubClient, localId, navigate, parsed, rawNum, suffix]);
 
   if (parsed === null) {
     return (
@@ -520,6 +525,13 @@ function AuthPageView({
   const submittedPairTokenRef = React.useRef<string | null>(null);
   const approvalAbortRef = React.useRef<AbortController | null>(null);
 
+  const stopApprovalPolling = React.useCallback((clearCode = true): void => {
+    approvalAbortRef.current?.abort();
+    approvalAbortRef.current = null;
+    setPollingApproval(false);
+    if (clearCode) setApprovalCode(null);
+  }, []);
+
   React.useEffect(() => {
     return () => {
       approvalAbortRef.current?.abort();
@@ -528,11 +540,10 @@ function AuthPageView({
   }, []);
 
   const finishAuth = React.useCallback(async () => {
-    approvalAbortRef.current?.abort();
-    approvalAbortRef.current = null;
+    stopApprovalPolling(false);
     await onAuthenticated();
     navigate(returnTo, { replace: true });
-  }, [navigate, onAuthenticated, returnTo]);
+  }, [navigate, onAuthenticated, returnTo, stopApprovalPolling]);
 
   React.useEffect(() => {
     if (!isPairRoute) return;
@@ -560,7 +571,7 @@ function AuthPageView({
   }, [authClient, finishAuth, isPairRoute, location.search, navigate, returnTo]);
 
   const handlePasskeyLogin = async (): Promise<void> => {
-    approvalAbortRef.current?.abort();
+    stopApprovalPolling();
     setBusy(true);
     setStatus(null);
     try {
@@ -578,7 +589,7 @@ function AuthPageView({
 
   const handlePairSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    approvalAbortRef.current?.abort();
+    stopApprovalPolling();
     setBusy(true);
     setStatus(null);
     try {
@@ -596,7 +607,7 @@ function AuthPageView({
 
   const handlePasswordSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    approvalAbortRef.current?.abort();
+    stopApprovalPolling();
     setBusy(true);
     setStatus(null);
     try {
@@ -614,15 +625,12 @@ function AuthPageView({
   };
 
   const handleCancelApproval = (): void => {
-    approvalAbortRef.current?.abort();
-    approvalAbortRef.current = null;
-    setPollingApproval(false);
-    setApprovalCode(null);
+    stopApprovalPolling();
     setStatus({ tone: 'info', text: '已取消等待审批码确认' });
   };
 
   const handleRequestApproval = async (): Promise<void> => {
-    approvalAbortRef.current?.abort();
+    stopApprovalPolling(false);
     const ctrl = new AbortController();
     approvalAbortRef.current = ctrl;
 
@@ -630,7 +638,7 @@ function AuthPageView({
     setStatus(null);
     try {
       const req = await authClient.requestApprovalCode();
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted || approvalAbortRef.current !== ctrl) return;
       setApprovalCode(req.code);
       setPollingApproval(true);
       setBusy(false);
@@ -643,7 +651,7 @@ function AuthPageView({
         signal: ctrl.signal,
         expiresAt: req.expires_at,
       });
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted || approvalAbortRef.current !== ctrl) return;
       setPollingApproval(false);
 
       if (result.status === 'approved') {
@@ -658,7 +666,7 @@ function AuthPageView({
         setStatus({ tone: 'error', text: '审批码已过期，请重新申请' });
       }
     } catch (err) {
-      if (ctrl.signal.aborted) return;
+      if (ctrl.signal.aborted || approvalAbortRef.current !== ctrl) return;
       setPollingApproval(false);
       setApprovalCode(null);
       setStatus({
@@ -668,8 +676,8 @@ function AuthPageView({
     } finally {
       if (approvalAbortRef.current === ctrl) {
         approvalAbortRef.current = null;
+        setBusy(false);
       }
-      setBusy(false);
     }
   };
 

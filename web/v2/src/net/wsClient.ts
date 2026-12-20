@@ -171,6 +171,7 @@ export class HubWsClient {
     this.closeCurrentSocket();
     this.resyncInFlight = false;
     this.pendingResyncReason = null;
+    this.resyncAttempts = 0;
     this.graceUntil = 0;
     this.reconnectAttempts = 0;
     this.helloSentSubs.clear();
@@ -224,6 +225,7 @@ export class HubWsClient {
         changed = true;
       }
       if (opts.jobKey !== undefined && opts.jobKey !== prev.jobKey) {
+        if (prev.jobKey) this.jobStepSeqs.delete(prev.jobKey);
         prev.jobKey = opts.jobKey;
         changed = true;
       }
@@ -460,7 +462,6 @@ export class HubWsClient {
         this.reconnectAttempts = 0;
         this.graceUntil = 0;
         this.lastError = undefined;
-        this.setState('live');
 
         for (const sentChannel of this.helloSentSubs) {
           if (!this.subs.has(sentChannel)) {
@@ -477,6 +478,7 @@ export class HubWsClient {
         }
         this.helloSentSubs.clear();
 
+        this.setState('live');
         this.opts.onHelloOk?.(frame);
         this.armStableReset();
         break;

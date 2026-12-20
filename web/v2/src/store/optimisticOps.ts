@@ -47,6 +47,14 @@ export interface ReconcileOptions {
   now?: number;
 }
 
+function sameOpTarget(a: HubOpRequest['target'], b: HubOpRequest['target']): boolean {
+  return (
+    (a.topic_id ?? null) === (b.topic_id ?? null) &&
+    (a.project_id ?? null) === (b.project_id ?? null) &&
+    (a.job_id ?? null) === (b.job_id ?? null)
+  );
+}
+
 /** 根据常见本地写命令自动推导可逆的乐观 overlay；其余复杂命令仅追踪在途状态不猜字段。 */
 export function deriveOptimisticPatch(req: HubOpRequest): OptimisticPatch | undefined {
   const topicId = req.target.topic_id ?? undefined;
@@ -150,11 +158,40 @@ export class OptimisticOpsManager {
     return false;
   }
 
+  hasActiveOverlayFor(entity: WsEntityType, id: string): boolean {
+    const list = this.entityOps.get(this.entityKey(entity, id));
+    if (!list || list.length === 0) return false;
+    for (const opId of list) {
+      const rec = this.ops.get(opId);
+      if (rec?.patch && rec.status !== 'failed') return true;
+    }
+    return false;
+  }
+
   hasAckedOps(): boolean {
     for (const rec of this.ops.values()) {
       if (rec.status === 'acked') return true;
     }
     return false;
+  }
+
+  /** 返回当前代际下最早到期 acked 操作的剩余毫秒数；无符合条件记录时返回 null。 */
+  getNextAckExpiryMs(
+    maxAckAgeMs: number,
+    currentGeneration?: string,
+    now: number = Date.now(),
+  ): number | null {
+    let earliestAckedAt = Infinity;
+    for (const rec of this.ops.values()) {
+      if (rec.status !== 'acked' || rec.ackedAt === undefined) continue;
+      const isDifferentGen =
+        Boolean(currentGeneration && rec.settledGeneration) &&
+        rec.settledGeneration !== currentGeneration;
+      if (isDifferentGen) continue;
+      if (rec.ackedAt < earliestAckedAt) earliestAckedAt = rec.ackedAt;
+    }
+    if (!Number.isFinite(earliestAckedAt)) return null;
+    return Math.max(0, earliestAckedAt + maxAckAgeMs - now);
   }
 
   getAll(): readonly InflightOpRecord[] {
@@ -175,6 +212,9 @@ export class OptimisticOpsManager {
     const opId = options?.opId?.trim() || generateOpId();
     const existing = this.ops.get(opId);
     if (existing) {
+      if (existing.kind !== req.kind || !sameOpTarget(existing.target, req.target)) {
+        throw new Error(`操作号 ${opId} 已被其他写操作占用，不能跨目标复用`);
+      }
       if (existing.status === 'acked') {
         return { record: existing, affectedKey: null };
       }
@@ -259,10 +299,10 @@ export class OptimisticOpsManager {
     return { settled: false, affectedKey: null };
   }
 
-  /** 写命令失败：撤除乐观 overlay 还原真源实体，并保留 patch 供后续按原 opId 幂等重试。 */
+  /** 写命令失败：撤除乐观 overlay 还原真源实体，并保留 patch 供后续按原 opId 幂等重试；已 acked 操作不得回退。 */
   fail(opId: string, error: HubApiError): { affectedKey: string | null } {
     const prev = this.ops.get(opId);
-    if (!prev) return { affectedKey: null };
+    if (!prev || prev.status === 'acked') return { affectedKey: null };
     let affectedKey: string | null = null;
     if (prev.patch) {
       this.unlinkEntityOp(prev.patch.entity, prev.patch.id, opId);
@@ -313,6 +353,7 @@ export class OptimisticOpsManager {
         !isDifferentGen && rec.settledSeq !== undefined && rec.settledSeq <= seq;
       const isStaleOtherGen = settleOtherGenerations && isDifferentGen;
       const isExpiredFallback =
+        !isDifferentGen &&
         maxAckAgeMs !== undefined &&
         rec.ackedAt !== undefined &&
         now - rec.ackedAt >= maxAckAgeMs;
@@ -424,14 +465,16 @@ export async function executeOptimisticOp(
     store.acknowledgeOp(record.opId, res);
     return res;
   } catch (err) {
-    const apiError: HubApiError =
-      err instanceof HubRequestError
-        ? err.apiError
-        : {
-            code: 'hub_unavailable',
-            message: err instanceof Error ? err.message : String(err),
-          };
-    store.failOp(record.opId, apiError);
+    if (store.getOp?.(record.opId)?.status !== 'acked') {
+      const apiError: HubApiError =
+        err instanceof HubRequestError
+          ? err.apiError
+          : {
+              code: 'hub_unavailable',
+              message: err instanceof Error ? err.message : String(err),
+            };
+      store.failOp(record.opId, apiError);
+    }
     throw err;
   }
 }

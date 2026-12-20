@@ -513,3 +513,111 @@ test('EntityStore 区分同步 UI 通知与流式 rAF+50ms 后台兜底，并隔
   await new Promise((resolve) => setTimeout(resolve, 90));
   assert.equal(goodHits, 1);
 });
+
+test('同代 applyBootstrap 清空 tombstones、无原始 topic_desk 行支持乐观叠加，且防原型键与 NaN rev 投毒', () => {
+  const store = new EntityStore();
+  store.applyBootstrap({
+    generation: 'g-same',
+    head_seq: 10,
+    desk_topics: [
+      makeTopic(1),
+      { ...makeTopic(2), custody: 'lead' },
+    ],
+  });
+
+  // 1) 同代 delete(rev=6) -> 同代 applyBootstrap(head_seq=50, rev=2) -> delta(seq=51, rev=3) 必须成功生效
+  assert.equal(
+    store.applyDelta({
+      t: 'delta',
+      generation: 'g-same',
+      seq: 11,
+      entity: 'topic',
+      id: 't_1',
+      op: 'delete',
+      rev: 6,
+    }),
+    true,
+  );
+  store.applyBootstrap({
+    generation: 'g-same',
+    head_seq: 50,
+    desk_topics: [{ ...makeTopic(1), title: '重同步复活', rev: 2 }, { ...makeTopic(2), custody: 'lead' }],
+  });
+  assert.equal(
+    store.applyDelta({
+      t: 'delta',
+      generation: 'g-same',
+      seq: 51,
+      entity: 'topic',
+      id: 't_1',
+      op: 'upsert',
+      rev: 3,
+      patch: { title: '重同步后新增量' },
+    }),
+    true,
+  );
+  assert.equal(store.getEntity('topic', 't_1')?.title, '重同步后新增量');
+
+  // 2) 无既有 tables.topic_desk 行时，topic_desk 乐观操作仍能即时驱动 getEntity 与 deskTopicIds
+  assert.equal(store.getEntity('topic_desk', 't_1'), undefined);
+  assert.deepEqual(store.getDeskTopicIds(), ['t_1']);
+
+  const opOut = store.enqueueOp({
+    kind: 'topic_desk',
+    target: { topic_id: 't_1' },
+    payload: { in_desk: false },
+  });
+  const desk1a = store.getEntity('topic_desk', 't_1');
+  const desk1b = store.getEntity('topic_desk', 't_1');
+  assert.equal(desk1a?.in_desk, false);
+  assert.equal(Object.is(desk1a, desk1b), true, '合成叠加对象须保持引用稳定');
+  assert.deepEqual(store.getDeskTopicIds(), []);
+
+  const opIn = store.enqueueOp({
+    kind: 'topic_desk',
+    target: { topic_id: 't_2' },
+    payload: { in_desk: true },
+  });
+  assert.equal(store.getEntity('topic_desk', 't_2')?.in_desk, true);
+  assert.deepEqual(store.getDeskTopicIds(), ['t_2']);
+
+  store.failOp(opOut.opId, { code: 'bad_request', message: '回滚' });
+  store.failOp(opIn.opId, { code: 'bad_request', message: '回滚' });
+  assert.equal(store.getEntity('topic_desk', 't_1'), undefined);
+  assert.equal(store.getEntity('topic_desk', 't_2'), undefined);
+  assert.deepEqual(store.getDeskTopicIds(), ['t_1']);
+
+  // 3) 原型链键名与 NaN rev 防护、空队列 clearOps 零通知
+  assert.equal(
+    store.applyDelta({
+      t: 'delta',
+      generation: 'g-same',
+      seq: 52,
+      entity: 'toString',
+      id: 'x',
+      op: 'upsert',
+      rev: 1,
+    }),
+    false,
+  );
+  assert.equal(
+    store.applyDelta({
+      t: 'delta',
+      generation: 'g-same',
+      seq: 53,
+      entity: 'topic',
+      id: 't_1',
+      op: 'delete',
+      rev: Number.NaN,
+    }),
+    false,
+  );
+  assert.ok(store.getEntity('topic', 't_1'));
+  store.dismissFailedOps();
+  let emptyClearHits = 0;
+  store.subscribeKey('inflight', () => {
+    emptyClearHits += 1;
+  });
+  store.clearOps();
+  assert.equal(emptyClearHits, 0);
+});

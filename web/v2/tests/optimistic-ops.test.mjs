@@ -254,8 +254,8 @@ test('hubClient 拒绝 200 非 JSON 与损坏 JSON，兼容大小写 JSON/嵌套
     },
   );
 
-  // 4) 网关 502 HTML 页不得原样塞入错误文案，且空白 Retry-After 不得误算为 0
-  nextResponse = new Response('<html><head><title>502 Bad Gateway</title></head></html>', {
+  // 4) 网关 502 HTML 页（含极短标签）不得原样塞入错误文案，且空白 Retry-After 不得误算为 0
+  nextResponse = new Response('<p>502</p>', {
     status: 502,
     statusText: 'Bad Gateway',
     headers: { 'Content-Type': 'text/html', 'Retry-After': '   ' },
@@ -264,11 +264,19 @@ test('hubClient 拒绝 200 非 JSON 与损坏 JSON，兼容大小写 JSON/嵌套
     () => client.getBootstrap(),
     (err) => {
       assert.ok(err instanceof HubRequestError);
-      assert.doesNotMatch(err.message, /<html>/i);
+      assert.doesNotMatch(err.message, /<p>/i);
       assert.equal(err.retryAfterMs, undefined);
       return true;
     },
   );
+
+  // 4b) 非 JSON Accept 下直接返回文本响应
+  nextResponse = new Response('plain-ok', {
+    status: 200,
+    headers: { 'Content-Type': 'text/plain' },
+  });
+  const plainText = await client.request('/api/v1/health', { headers: { Accept: 'text/plain' } });
+  assert.equal(plainText, 'plain-ok');
 
   // 5) 非法写命令应返回异步 rejected Promise，可被 .catch() 接住而非同步 throw
   let caughtAsync = false;
@@ -318,7 +326,7 @@ test('optimisticOps 跨 generation 代际收口与防提前闪回，以及无 de
   assert.ok(inflightHits >= 1);
   assert.ok(entityHits >= 1);
 
-  // 场景 B：当前停在 gen-2(seq=500)，收到 gen-3(seq=10) ack 时不得因 500>=10 提前撤除
+  // 场景 B：当前停在 gen-2(seq=500)，收到 gen-3(seq=10) ack 时不得因 500>=10 提前撤除，且超时兜底不误杀跨代 acked
   store.applyBootstrap({
     generation: 'gen-2',
     head_seq: 500,
@@ -332,11 +340,87 @@ test('optimisticOps 跨 generation 代际收口与防提前闪回，以及无 de
   store.acknowledgeOp(op2.opId, { op_id: op2.opId, ok: true, generation: 'gen-3', seq: 10 });
   assert.equal(store.getInflightOps().length, 1);
   assert.equal(store.getEntity('topic', 't_7')?.title, '新代未到前保留');
+  assert.equal(store.settleExpiredOps(1000, Date.now() + 2000), 0, '跨代 acked 不得被超时兜底误杀');
+  assert.equal(store.getInflightOps().length, 1);
 
-  // 场景 C：不发 delta 的 acked 操作可通过超时兜底收口
+  // 场景 C：同代不发 delta 的 acked 操作可通过超时兜底收口
+  const op3 = store.enqueueOp({
+    kind: 'say',
+    target: { topic_id: 't_7' },
+    payload: { text: '无增量回执' },
+  });
+  store.acknowledgeOp(op3.opId, { op_id: op3.opId, ok: true, generation: 'gen-2', seq: 505 });
   const settled = store.settleExpiredOps(1000, Date.now() + 2000);
   assert.equal(settled, 1);
-  assert.equal(store.getInflightOps().length, 0);
+  assert.equal(store.getOp(op3.opId), undefined);
+  assert.equal(store.getOp(op2.opId)?.status, 'acked');
+});
+
+test('ackFallbackMs 定时器仅在 live 态生效、非 live 不误杀，且 fail 保护 acked / enqueue 拒绝跨目标复用 opId', async (t) => {
+  const store = new EntityStore('light', { ackFallbackMs: 40 });
+  t.after(() => store.dispose());
+  store.applyBootstrap({
+    generation: 'gen-live',
+    head_seq: 10,
+    desk_topics: [
+      {
+        id: 't_7',
+        number: 7,
+        title: '初始标题',
+        tone: 'idle',
+        project_id: null,
+        custody: 'owner',
+        pinned_at: null,
+        unread: false,
+        dismissed: false,
+        updated_at: 100,
+        rev: 1,
+      },
+      {
+        id: 't_8',
+        number: 8,
+        title: '另一话题',
+        tone: 'idle',
+        project_id: null,
+        custody: 'owner',
+        pinned_at: null,
+        unread: false,
+        dismissed: false,
+        updated_at: 100,
+        rev: 1,
+      },
+    ],
+  });
+
+  // 1) 非 live（resyncing）态下超过 ackFallbackMs 不得误杀 acked 叠加层
+  store.setConnState('resyncing');
+  const op = store.enqueueOp(
+    { kind: 'topic_rename', target: { topic_id: 't_7' }, payload: { title: '重同步期保留' } },
+    { opId: 'op-acked-guard' },
+  );
+  store.acknowledgeOp(op.opId, { op_id: op.opId, ok: true, generation: 'gen-live', seq: 25 });
+  await new Promise((resolve) => setTimeout(resolve, 75));
+  assert.equal(store.getOp(op.opId)?.status, 'acked');
+  assert.equal(store.getEntity('topic', 't_7')?.title, '重同步期保留');
+
+  // 2) failOp 不得覆写已 acked 状态；同 opId 换目标实体必须抛错
+  store.failOp(op.opId, { code: 'hub_unavailable', message: '迟到失败' });
+  assert.equal(store.getOp(op.opId)?.status, 'acked');
+  assert.equal(store.getEntity('topic', 't_7')?.title, '重同步期保留');
+
+  assert.throws(
+    () =>
+      store.enqueueOp(
+        { kind: 'topic_rename', target: { topic_id: 't_8' }, payload: { title: '换目标' } },
+        { opId: 'op-acked-guard' },
+      ),
+    /不能跨目标复用/,
+  );
+
+  // 3) 恢复 live 态后，定时器按到期阈值自动收口同代 acked 操作
+  store.setConnState('live');
+  await new Promise((resolve) => setTimeout(resolve, 65));
+  assert.equal(store.getOp(op.opId), undefined);
 });
 
 test('31 类无 patch 写命令在 reconcileSeq 自动收口时必须通知 inflight 订阅者', () => {

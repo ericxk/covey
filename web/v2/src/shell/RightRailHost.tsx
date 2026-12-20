@@ -18,7 +18,16 @@ import {
   useTurn,
   useTurnLive,
 } from '@v2/store';
-import { Badge, Button, cn, IconButton, Sheet, SheetContent, TopicTag } from '@v2/ui';
+import {
+  Badge,
+  Button,
+  cn,
+  IconButton,
+  RouteCloseGuard,
+  Sheet,
+  SheetContent,
+  TopicTag,
+} from '@v2/ui';
 import { buildTopicPath } from '../routeTable';
 
 const SLOT_TITLES: Record<Exclude<ReturnType<typeof useRightRail>['slot'], null>, string> = {
@@ -55,7 +64,13 @@ function useViewportKind(): { isMobile: boolean; isWide: boolean } {
   return vp;
 }
 
-function TopicCtxBody({ topicId }: { topicId: string }): React.ReactElement {
+function TopicCtxBody({
+  topicId,
+  closeOverlayOnNavigate,
+}: {
+  topicId: string;
+  closeOverlayOnNavigate: boolean;
+}): React.ReactElement {
   const topic = useTopic(topicId);
   const navigate = useNavigate();
   const store = useStore();
@@ -98,6 +113,7 @@ function TopicCtxBody({ topicId }: { topicId: string }): React.ReactElement {
               preview: false,
               topicNumber: topic.number,
             });
+            if (closeOverlayOnNavigate) store.closeRightRail();
             navigate(path);
           }}
         >
@@ -182,11 +198,15 @@ function RuntimeBody(): React.ReactElement {
 function SlotBody({
   slot,
   targetId,
+  closeOverlayOnNavigate,
 }: {
   slot: Exclude<ReturnType<typeof useRightRail>['slot'], null>;
   targetId: string;
+  closeOverlayOnNavigate: boolean;
 }): React.ReactElement {
-  if (slot === 'topic_ctx') return <TopicCtxBody topicId={targetId} />;
+  if (slot === 'topic_ctx') {
+    return <TopicCtxBody topicId={targetId} closeOverlayOnNavigate={closeOverlayOnNavigate} />;
+  }
   if (slot === 'runtime') return <RuntimeBody />;
   return (
     <div className="rounded-ctl border border-line bg-page p-4 text-[13px] text-ink-2">
@@ -222,16 +242,19 @@ export function RightRailHost(): React.ReactElement | null {
       rail.slot !== null ? rail.title || SLOT_TITLES[rail.slot] : lastActive?.title ?? '详情';
     if (activeSlot === null) return null;
     return (
-      <Sheet
-        open={rail.slot !== null}
-        onOpenChange={(open) => {
-          if (!open) store.closeRightRail();
-        }}
-      >
-        <SheetContent title={activeTitle} closable>
-          <SlotBody slot={activeSlot} targetId={activeTarget} />
-        </SheetContent>
-      </Sheet>
+      <>
+        <RouteCloseGuard open={rail.slot !== null} onClose={() => store.closeRightRail()} />
+        <Sheet
+          open={rail.slot !== null}
+          onOpenChange={(open) => {
+            if (!open) store.closeRightRail();
+          }}
+        >
+          <SheetContent title={activeTitle} closable>
+            <SlotBody slot={activeSlot} targetId={activeTarget} closeOverlayOnNavigate />
+          </SheetContent>
+        </Sheet>
+      </>
     );
   }
 
@@ -242,6 +265,7 @@ export function RightRailHost(): React.ReactElement | null {
 
   return (
     <>
+      <RouteCloseGuard open={!effectiveSplit} onClose={() => store.closeRightRail()} />
       {!effectiveSplit ? (
         <div
           aria-hidden="true"
@@ -281,7 +305,11 @@ export function RightRailHost(): React.ReactElement | null {
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-4">
-          <SlotBody slot={rail.slot} targetId={rail.targetId} />
+          <SlotBody
+            slot={rail.slot}
+            targetId={rail.targetId}
+            closeOverlayOnNavigate={!effectiveSplit}
+          />
         </div>
       </section>
     </>

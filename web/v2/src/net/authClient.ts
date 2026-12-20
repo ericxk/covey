@@ -267,9 +267,16 @@ export function createAuthClient(hub: HubClient): AuthClient {
       });
     },
 
-    pollApprovalStatus(requestId: string, signal?: AbortSignal): Promise<ApprovalStatusResponse> {
+    async pollApprovalStatus(
+      requestId: string,
+      signal?: AbortSignal,
+    ): Promise<ApprovalStatusResponse> {
+      const cleaned = requestId.trim();
+      if (!cleaned) {
+        throw new Error('无效的审批请求编号');
+      }
       return hub.request<ApprovalStatusResponse>(
-        `${AUTH_PREFIX}/approval/${encodeURIComponent(requestId)}`,
+        `${AUTH_PREFIX}/approval/${encodeURIComponent(cleaned)}`,
         { method: 'GET', signal },
       );
     },
@@ -278,6 +285,10 @@ export function createAuthClient(hub: HubClient): AuthClient {
       requestId: string,
       opts: WaitForApprovalOptions = {},
     ): Promise<ApprovalStatusResponse> {
+      const cleaned = requestId.trim();
+      if (!cleaned) {
+        throw new Error('无效的审批请求编号');
+      }
       const intervalMs = Math.max(100, opts.intervalMs ?? 1_500);
       const maxErrors = Math.max(1, opts.maxConsecutiveErrors ?? 5);
       const maxBackoffMs = Math.max(intervalMs, opts.maxBackoffMs ?? 10_000);
@@ -293,12 +304,12 @@ export function createAuthClient(hub: HubClient): AuthClient {
       for (;;) {
         if (opts.signal?.aborted) throw abortError();
         if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) {
-          return { request_id: requestId, status: 'expired' };
+          return { request_id: cleaned, status: 'expired' };
         }
 
         try {
           const status = await hub.request<ApprovalStatusResponse>(
-            `${AUTH_PREFIX}/approval/${encodeURIComponent(requestId)}`,
+            `${AUTH_PREFIX}/approval/${encodeURIComponent(cleaned)}`,
             { method: 'GET', signal: opts.signal },
           );
           consecutiveErrors = 0;
@@ -308,7 +319,7 @@ export function createAuthClient(hub: HubClient): AuthClient {
           const remaining =
             expiresAtMs !== undefined ? Math.max(0, expiresAtMs - Date.now()) : intervalMs;
           if (expiresAtMs !== undefined && remaining <= 0) {
-            return { request_id: requestId, status: 'expired' };
+            return { request_id: cleaned, status: 'expired' };
           }
           await sleepAbortable(Math.min(intervalMs, remaining), opts.signal);
         } catch (err) {
@@ -316,19 +327,34 @@ export function createAuthClient(hub: HubClient): AuthClient {
             throw err;
           }
           if (err instanceof HubRequestError && (err.status === 404 || err.status === 410)) {
-            return { request_id: requestId, status: 'expired' };
+            return { request_id: cleaned, status: 'expired' };
+          }
+          if (
+            err instanceof HubRequestError &&
+            (err.status === 400 || err.status === 401 || err.status === 403)
+          ) {
+            throw err;
           }
           consecutiveErrors += 1;
           if (consecutiveErrors >= maxErrors) {
             throw err;
           }
-          const backoff = Math.min(maxBackoffMs, intervalMs * Math.pow(2, consecutiveErrors - 1));
+          const fallbackDelay = Math.min(
+            maxBackoffMs,
+            intervalMs * Math.pow(2, consecutiveErrors - 1),
+          );
+          const delay =
+            err instanceof HubRequestError &&
+            err.status === 429 &&
+            err.retryAfterMs !== undefined
+              ? Math.max(intervalMs, err.retryAfterMs)
+              : fallbackDelay;
           const remaining =
-            expiresAtMs !== undefined ? Math.max(0, expiresAtMs - Date.now()) : backoff;
+            expiresAtMs !== undefined ? Math.max(0, expiresAtMs - Date.now()) : delay;
           if (expiresAtMs !== undefined && remaining <= 0) {
-            return { request_id: requestId, status: 'expired' };
+            return { request_id: cleaned, status: 'expired' };
           }
-          await sleepAbortable(Math.min(backoff, remaining), opts.signal);
+          await sleepAbortable(Math.min(delay, remaining), opts.signal);
         }
       }
     },

@@ -80,7 +80,7 @@ function createEmptyTables(): TableSet {
 }
 
 function isValidTone(value: unknown): value is ToneKey {
-  return typeof value === 'string' && value in STATE_LOOK;
+  return typeof value === 'string' && Object.hasOwn(STATE_LOOK, value);
 }
 
 function buildUpsertedRecord(
@@ -351,11 +351,43 @@ export class EntityStore implements OptimisticStoreTarget {
 
   getEntity<K extends WsEntityType>(entity: K, id: string): EntityRecordMap[K] | undefined {
     const raw = this.tables[entity].get(id);
-    if (!raw) return undefined;
+    const cacheKey = `${entity}:${id}`;
+    if (!raw) {
+      if (
+        entity === 'topic_desk' &&
+        this.optimistic.hasActiveOverlayFor('topic_desk', id) &&
+        this.tables.topic.has(id)
+      ) {
+        const topic = this.tables.topic.get(id)!;
+        const overlayVer = this.optimistic.getEntityOverlayVersion('topic_desk', id);
+        const entityVer = this.entityVersions.get(`topic:${id}`) ?? 0;
+        const cached = this.overlayCache.get(cacheKey);
+        if (cached && cached.entityVer === entityVer && cached.overlayVer === overlayVer) {
+          return cached.value as EntityRecordMap[K];
+        }
+        const synthesized: TopicDeskEntity = {
+          id,
+          topic_id: id,
+          in_desk: !topic.dismissed && topic.custody === 'owner',
+          custody: topic.custody,
+          unread: topic.unread,
+          closed: false,
+          updated_at: topic.updated_at,
+          rev: 0,
+        };
+        const overlaid = this.optimistic.applyOverlay(
+          'topic_desk',
+          id,
+          synthesized as unknown as Record<string, unknown>,
+        ) as unknown as EntityRecordMap[K];
+        this.overlayCache.set(cacheKey, { entityVer, overlayVer, value: overlaid });
+        return overlaid;
+      }
+      return undefined;
+    }
     const overlayVer = this.optimistic.getEntityOverlayVersion(entity, id);
     if (overlayVer === 0) return raw;
 
-    const cacheKey = `${entity}:${id}`;
     const entityVer = this.entityVersions.get(cacheKey) ?? 0;
     const cached = this.overlayCache.get(cacheKey);
     if (cached && cached.entityVer === entityVer && cached.overlayVer === overlayVer) {
@@ -490,6 +522,7 @@ export class EntityStore implements OptimisticStoreTarget {
       undefined,
       true,
     );
+    this.refreshAckFallbackTimer();
   }
 
   applyBootstrap(payload: BootstrapPayload): void {
@@ -502,9 +535,8 @@ export class EntityStore implements OptimisticStoreTarget {
 
     const nextTables = createEmptyTables();
     this.topicDeskAliases.clear();
-    if (generationChanged) {
-      this.tombstones.clear();
-    }
+    // applyBootstrap 为全量权威屏障且推进游标，同代/跨代均应清空历史墓碑防存活实体后续增量被误拒。
+    this.tombstones.clear();
 
     const put = <K extends WsEntityType>(type: K, list?: readonly EntityRecordMap[K][]): void => {
       if (!list) return;
@@ -587,9 +619,12 @@ export class EntityStore implements OptimisticStoreTarget {
       false,
     );
 
-    this.reconcileOptimisticSeq(payload.head_seq, payload.generation, {
-      settleOtherGenerations: true,
-    });
+    this.reconcileOptimisticSeq(
+      payload.head_seq,
+      payload.generation,
+      { settleOtherGenerations: true },
+      true,
+    );
     this.syncIndices(true);
     this.flush();
   }
@@ -612,13 +647,15 @@ export class EntityStore implements OptimisticStoreTarget {
       },
       false,
     );
-    this.reconcileOptimisticSeq(this.cursorMeta.seq, frame.generation, {
-      maxAckAgeMs: this.ackFallbackMs,
-    });
+    this.reconcileOptimisticSeq(
+      this.cursorMeta.seq,
+      frame.generation,
+      this.connMeta.connState === 'live' ? { maxAckAgeMs: this.ackFallbackMs } : undefined,
+    );
   }
 
   applyDelta(frame: Extract<WsServerFrame, { t: 'delta' }>): boolean {
-    if (!frame || !(frame.entity in this.tables)) {
+    if (!frame || typeof frame.entity !== 'string' || !Object.hasOwn(this.tables, frame.entity)) {
       return false;
     }
     if (this.cursorMeta.generation && frame.generation !== this.cursorMeta.generation) {
@@ -647,10 +684,15 @@ export class EntityStore implements OptimisticStoreTarget {
       this.reconcileOptimisticSeq(frame.seq, frame.generation);
     };
 
+    if (typeof frame.rev !== 'number' || !Number.isFinite(frame.rev)) {
+      advanceCursor();
+      return false;
+    }
+
     if (frame.op === 'delete') {
       const existingRev = typeof existing?.rev === 'number' ? existing.rev : -1;
       const minAcceptableRev = Math.max(existingRev, tombRev);
-      if (typeof frame.rev === 'number' && frame.rev < minAcceptableRev) {
+      if (frame.rev < minAcceptableRev) {
         advanceCursor();
         return false;
       }
@@ -832,6 +874,13 @@ export class EntityStore implements OptimisticStoreTarget {
   }
 
   clearOps(): void {
+    if (this.optimistic.getAll().length === 0) {
+      if (this.ackFallbackTimer !== null) {
+        clearTimeout(this.ackFallbackTimer);
+        this.ackFallbackTimer = null;
+      }
+      return;
+    }
     const affected = this.optimistic.clear();
     if (this.ackFallbackTimer !== null) {
       clearTimeout(this.ackFallbackTimer);
@@ -858,20 +907,29 @@ export class EntityStore implements OptimisticStoreTarget {
   }
 
   private refreshAckFallbackTimer(): void {
-    if (!this.optimistic.hasAckedOps()) {
-      if (this.ackFallbackTimer !== null) {
-        clearTimeout(this.ackFallbackTimer);
-        this.ackFallbackTimer = null;
-      }
-      return;
+    if (this.ackFallbackTimer !== null) {
+      clearTimeout(this.ackFallbackTimer);
+      this.ackFallbackTimer = null;
     }
-    if (this.ackFallbackTimer !== null || this.ackFallbackMs <= 0) return;
+    // 仅在实时连接处于 live 且开启兜底阈值时，按同代最早未到期 acked 操作重排定时器。
+    if (this.connMeta.connState !== 'live' || this.ackFallbackMs <= 0) return;
+    const delayMs = this.optimistic.getNextAckExpiryMs(
+      this.ackFallbackMs,
+      this.cursorMeta.generation,
+    );
+    if (delayMs === null) return;
     const timer = setTimeout(() => {
       this.ackFallbackTimer = null;
+      if (this.connMeta.connState !== 'live') return;
       this.settleExpiredOps(this.ackFallbackMs);
       this.refreshAckFallbackTimer();
-    }, this.ackFallbackMs);
-    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+    }, Math.max(1, delayMs));
+    if (
+      typeof timer === 'object' &&
+      timer !== null &&
+      'unref' in timer &&
+      typeof timer.unref === 'function'
+    ) {
       timer.unref();
     }
     this.ackFallbackTimer = timer;
@@ -881,9 +939,13 @@ export class EntityStore implements OptimisticStoreTarget {
     seq: number,
     generation?: string,
     opts?: ReconcileOptions,
+    skipIndexSync = false,
   ): number {
     const { settled, affectedKeys } = this.optimistic.reconcileSeq(seq, generation, opts);
-    if (settled === 0) return 0;
+    if (settled === 0) {
+      this.refreshAckFallbackTimer();
+      return 0;
+    }
     this.markDirty('inflight');
     let touchTopicIdx = false;
     for (const key of affectedKeys) {
@@ -893,7 +955,7 @@ export class EntityStore implements OptimisticStoreTarget {
         touchTopicIdx = true;
       }
     }
-    if (touchTopicIdx) {
+    if (touchTopicIdx && !skipIndexSync) {
       this.syncTopicIndices(false);
     }
     this.refreshAckFallbackTimer();
@@ -1159,8 +1221,26 @@ export class EntityStore implements OptimisticStoreTarget {
       }
     }
 
+    let nextByNumber = prev.byNumber;
+    const moved = getTopic(topicId);
+    if (moved && typeof moved.number === 'number' && Number.isFinite(moved.number) && moved.number >= 1) {
+      const num = Math.trunc(moved.number);
+      const prevWinner = prev.byNumber.get(num);
+      if (prevWinner && prevWinner !== topicId) {
+        const movedPos = nextAll.indexOf(topicId);
+        const winnerPos = nextAll.indexOf(prevWinner);
+        if (movedPos >= 0 && (winnerPos < 0 || movedPos < winnerPos)) {
+          const clonedMap = new Map(prev.byNumber);
+          clonedMap.set(num, topicId);
+          nextByNumber = clonedMap;
+          this.markDirty('index:byNumber');
+        }
+      }
+    }
+
     this.indices = {
       ...prev,
+      byNumber: nextByNumber,
       allTopicIds: nextAll,
       deskTopicIds: nextDesk,
       pinnedTopicIds: nextPinned,

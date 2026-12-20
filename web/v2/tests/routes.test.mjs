@@ -96,6 +96,10 @@ test('路由表完备且无重复路径，/topics/num/:num 优先匹配不被 /t
   assert.equal(sanitizeReturnTo('https://evil.com/x'), '/');
   assert.equal(sanitizeReturnTo('/login?next=1'), '/');
   assert.equal(sanitizeReturnTo('/pair?token=secret'), '/');
+  assert.equal(sanitizeReturnTo('/%6cogin?next=1'), '/');
+  assert.equal(sanitizeReturnTo('/%70air?token=secret'), '/');
+  assert.equal(sanitizeReturnTo('/%2f%2fevil.com/phish'), '/');
+  assert.equal(sanitizeReturnTo('/%5cevil.com/phish'), '/');
 });
 
 test('无头原语纯逻辑与 12 色话题索引：相邻 T 号不重色，计数与分段选择正确', () => {
@@ -170,6 +174,23 @@ test('authClient Base64URL 往返（含 padding/DataView/subarray）与审批码
   const waitPromise = auth.waitForApproval('req-hang', { intervalMs: 500, signal: ctrl.signal });
   setTimeout(() => ctrl.abort(), 30);
   await assert.rejects(() => waitPromise, (err) => err?.name === 'AbortError');
+
+  // 空或纯空白 requestId 必须拒绝且不得发出任何请求
+  let emptyFetchCalled = 0;
+  globalThis.fetch = async () => {
+    emptyFetchCalled += 1;
+    return new Response(JSON.stringify({ code: 'forbidden', message: '无权限' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  await assert.rejects(() => auth.pollApprovalStatus('   '), /无效的审批请求编号/);
+  await assert.rejects(() => auth.waitForApproval(''), /无效的审批请求编号/);
+  assert.equal(emptyFetchCalled, 0);
+
+  // 403 不可恢复错误立即终止，不重试 5 次
+  await assert.rejects(() => auth.waitForApproval('req-403', { intervalMs: 100 }));
+  assert.equal(emptyFetchCalled, 1);
 });
 
 test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备退订不误杀本机与 SW dispose/controllerchange', async (t) => {
@@ -236,6 +257,7 @@ test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备
   };
   let waitingPosted = null;
   let readyPromise = null;
+  let regRemoveCalls = 0;
   const fakeReg = {
     waiting: {
       postMessage(msg) {
@@ -262,7 +284,9 @@ test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备
       },
     },
     addEventListener() {},
-    removeEventListener() {},
+    removeEventListener() {
+      regRemoveCalls += 1;
+    },
   };
   readyPromise = Promise.resolve(fakeReg);
 
@@ -331,12 +355,13 @@ test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备
     globalThis.fetch = origFetch;
   });
 
-  // 1) VAPID 公钥轮换必须先退订旧订阅再重建
+  // 1) VAPID 公钥轮换必须先退订旧订阅再重建，且释放临时 SW 注册监听
   const push = createPushClient(createHubClient());
   const saved = await push.enableFromUserGesture({ label: '桌面' });
   assert.equal(oldSubUnsubCalls, 1);
   assert.equal(subscribeCalls, 1);
   assert.equal(saved.endpoint, 'https://push.example.com/local-device-new');
+  assert.ok(regRemoveCalls >= 1, 'enableFromUserGesture 必须释放临时 registerServiceWorker 监听');
 
   // 2) 退订其他设备不得误杀本机浏览器订阅
   oldSubUnsubCalls = 0;
@@ -372,6 +397,24 @@ test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备
   handle.dispose();
   fakeSw.emit('message', { data: { type: 'COVEY_NAVIGATE', url: '/topics/2' } });
   assert.equal(navHits, 1, 'dispose 后不得继续触发旧 message 回调');
+
+  // waiting 为 null 时（另一标签已激活）applyUpdate 仍直接兜底刷新
+  fakeReg.waiting = null;
+  let fallbackReloadHits = 0;
+  const handle2 = await registerServiceWorker({
+    onControllerChange: () => {
+      fallbackReloadHits += 1;
+    },
+  });
+  handle2.applyUpdate();
+  assert.equal(fallbackReloadHits, 1);
+  handle2.dispose();
+});
+
+test('App.tsx 经 navigateRef 隔离非稳定 useNavigate，不将 navigate 放入根依赖链', () => {
+  const appSource = readFileSync(join(V2_ROOT, 'src', 'App.tsx'), 'utf8');
+  assert.match(appSource, /navigateRef\s*=\s*React\.useRef\(navigate\)/u);
+  assert.doesNotMatch(appSource, /\[[^\]]*\bnavigate\b[^\]]*\]/u);
 });
 
 test('v2/src 零 @lark-apaas / @client / .cv 耦合', () => {

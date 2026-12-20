@@ -1,7 +1,7 @@
 /**
  * Covey v2 应用根组件：
- * 串联认证能力探测 -> /api/v1/bootstrap -> 单条 /api/v1/ws 游标增量流 -> 归一化 EntityStore -> 路由表，
- * 具备 AbortSignal 防竞态清理、同源单斜杠 returnTo 深链回跳、ErrorBoundary 兜底与 SW 安全更新。
+ * 串联认证能力探测 -> /api/v1/bootstrap -> 单条 /api/v1/ws 游标增量流 -> 归一化 EntityStore -> 路由表；
+ * 通过 navigateRef 稳定根回调，保证普通 SPA 切路由绝不断开 WS、不重拉 bootstrap、不重注 SW。
  */
 import * as React from 'react';
 import { ErrorBoundary, type FallbackProps } from 'react-error-boundary';
@@ -11,6 +11,7 @@ import {
   createAuthClient,
   createHubClient,
   createPushClient,
+  HubRequestError,
   HubWsClient,
   registerServiceWorker,
   type SwRegistrationHandle,
@@ -25,6 +26,18 @@ function readInitialTheme(): ThemeMode {
     return 'dark';
   }
   return 'light';
+}
+
+function createAbortError(): Error {
+  const err = new Error('请求已取消');
+  err.name = 'AbortError';
+  return err;
+}
+
+function isAbortOrUnauthorized(err: unknown): boolean {
+  if (err instanceof Error && err.name === 'AbortError') return true;
+  if (err instanceof HubRequestError && err.status === 401) return true;
+  return false;
 }
 
 function RootErrorFallback({ error, resetErrorBoundary }: FallbackProps): React.ReactElement {
@@ -58,40 +71,56 @@ function RootErrorFallback({ error, resetErrorBoundary }: FallbackProps): React.
   );
 }
 
+interface BootstrapFlight {
+  ctrl: AbortController;
+  waiters: number;
+  promise: Promise<void>;
+}
+
 function RuntimeApp(): React.ReactElement {
   const navigate = useNavigate();
   const location = useLocation();
 
   const store = React.useMemo(() => new EntityStore(readInitialTheme()), []);
   const mountedRef = React.useRef(true);
+  // react-router 在 <BrowserRouter> 下的 useNavigate() 随 pathname 变动，经 ref 隔离避免普通切页重拉 WS/SW。
+  const navigateRef = React.useRef(navigate);
+  navigateRef.current = navigate;
+
   const fullPathRef = React.useRef(`${location.pathname}${location.search}${location.hash}`);
   fullPathRef.current = `${location.pathname}${location.search}${location.hash}`;
   const pathnameRef = React.useRef(location.pathname);
   pathnameRef.current = location.pathname;
 
   const wsRef = React.useRef<HubWsClient | null>(null);
-  const bootstrapInFlightRef = React.useRef<{
-    promise: Promise<void>;
-    ctrl: AbortController;
-  } | null>(null);
+  const bootstrapFlightRef = React.useRef<BootstrapFlight | null>(null);
+  const resyncAbortRef = React.useRef<AbortController | null>(null);
 
   const abortBootstrap = React.useCallback((): void => {
-    const active = bootstrapInFlightRef.current;
+    const active = bootstrapFlightRef.current;
     if (!active) return;
-    bootstrapInFlightRef.current = null;
+    bootstrapFlightRef.current = null;
     active.ctrl.abort();
+  }, []);
+
+  const abortResync = React.useCallback((): void => {
+    const active = resyncAbortRef.current;
+    if (!active) return;
+    resyncAbortRef.current = null;
+    active.abort();
   }, []);
 
   const redirectToLogin = React.useCallback((): void => {
     abortBootstrap();
+    abortResync();
     wsRef.current?.stop();
     store.clearOps();
     if (pathnameRef.current === '/login' || pathnameRef.current === '/pair') return;
     const safeReturnTo = sanitizeReturnTo(fullPathRef.current);
     const loginUrl =
       safeReturnTo !== '/' ? `/login?returnTo=${encodeURIComponent(safeReturnTo)}` : '/login';
-    navigate(loginUrl, { replace: true });
-  }, [abortBootstrap, navigate, store]);
+    navigateRef.current(loginUrl, { replace: true });
+  }, [abortBootstrap, abortResync, store]);
 
   const hubClient = React.useMemo(
     () =>
@@ -111,78 +140,130 @@ function RuntimeApp(): React.ReactElement {
 
   const bootstrapAndConnect = React.useCallback(
     (outerSignal?: AbortSignal): Promise<void> => {
-      if (outerSignal?.aborted) return Promise.resolve();
-      const existing = bootstrapInFlightRef.current;
-      if (existing && !existing.ctrl.signal.aborted) {
-        return existing.promise;
+      if (outerSignal?.aborted) {
+        return Promise.reject(createAbortError());
       }
 
-      const ctrl = new AbortController();
-      const onOuterAbort = (): void => {
-        if (bootstrapInFlightRef.current?.ctrl === ctrl) {
-          bootstrapInFlightRef.current = null;
-        }
-        ctrl.abort();
-      };
-      if (outerSignal) {
-        outerSignal.addEventListener('abort', onOuterAbort, { once: true });
-      }
+      let flight = bootstrapFlightRef.current;
+      if (!flight || flight.ctrl.signal.aborted) {
+        const ctrl = new AbortController();
+        const nextFlight: BootstrapFlight = {
+          ctrl,
+          waiters: 0,
+          promise: Promise.resolve(),
+        };
+        nextFlight.promise = (async (): Promise<void> => {
+          try {
+            const payload = await hubClient.getBootstrap(ctrl.signal);
+            if (ctrl.signal.aborted || !mountedRef.current) {
+              throw createAbortError();
+            }
+            store.applyBootstrap(payload);
+            if (payload.auth_caps) setAuthCaps(payload.auth_caps);
 
-      const promise = (async (): Promise<void> => {
-        try {
-          const payload = await hubClient.getBootstrap(ctrl.signal);
-          if (ctrl.signal.aborted || !mountedRef.current) return;
-          store.applyBootstrap(payload);
-          if (payload.auth_caps) setAuthCaps(payload.auth_caps);
+            if (!wsRef.current) {
+              wsRef.current = new HubWsClient({
+                onStateChange: (state, meta) => {
+                  store.setConnState(state, {
+                    graceUntil: meta.graceUntil,
+                    attempts: meta.attempts,
+                    error: meta.error,
+                  });
+                },
+                onHelloOk: (frame) => store.applyHelloOk(frame),
+                onDelta: (frame) => {
+                  store.applyDelta(frame);
+                },
+                onTurnLive: (frame) => store.applyTurnLive(frame),
+                onTurnStep: (frame) => store.applyTurnStep(frame),
+                onResync: async () => {
+                  abortResync();
+                  const rCtrl = new AbortController();
+                  resyncAbortRef.current = rCtrl;
+                  try {
+                    const fresh = await hubClient.getBootstrap(rCtrl.signal);
+                    if (rCtrl.signal.aborted || !mountedRef.current) {
+                      throw createAbortError();
+                    }
+                    store.applyBootstrap(fresh);
+                    return { generation: fresh.generation, afterSeq: fresh.head_seq };
+                  } finally {
+                    if (resyncAbortRef.current === rCtrl) {
+                      resyncAbortRef.current = null;
+                    }
+                  }
+                },
+                onAuthExpired: () => {
+                  redirectToLogin();
+                },
+                onReplaced: () => {
+                  store.setConnState('offline', {
+                    error: '连接已被新会话接管，点击重新连接可恢复本页同步',
+                  });
+                },
+              });
+            }
 
-          if (!wsRef.current) {
-            wsRef.current = new HubWsClient({
-              onStateChange: (state, meta) => {
-                store.setConnState(state, {
-                  graceUntil: meta.graceUntil,
-                  attempts: meta.attempts,
-                  error: meta.error,
-                });
-              },
-              onHelloOk: (frame) => store.applyHelloOk(frame),
-              onDelta: (frame) => {
-                store.applyDelta(frame);
-              },
-              onTurnLive: (frame) => store.applyTurnLive(frame),
-              onTurnStep: (frame) => store.applyTurnStep(frame),
-              onResync: async () => {
-                const fresh = await hubClient.getBootstrap();
-                store.applyBootstrap(fresh);
-                return { generation: fresh.generation, afterSeq: fresh.head_seq };
-              },
-              onAuthExpired: () => {
-                redirectToLogin();
-              },
-              onReplaced: () => {
-                store.setConnState('offline', {
-                  error: '连接已被新会话接管，点击重新连接可恢复本页同步',
-                });
-              },
+            if (ctrl.signal.aborted || !mountedRef.current) {
+              throw createAbortError();
+            }
+            wsRef.current.start({
+              generation: payload.generation,
+              afterSeq: payload.head_seq,
             });
+          } finally {
+            if (bootstrapFlightRef.current === nextFlight) {
+              bootstrapFlightRef.current = null;
+            }
           }
+        })();
+        bootstrapFlightRef.current = nextFlight;
+        flight = nextFlight;
+      }
 
-          if (ctrl.signal.aborted || !mountedRef.current) return;
-          wsRef.current.start({
-            generation: payload.generation,
-            afterSeq: payload.head_seq,
-          });
-        } finally {
+      const activeFlight = flight;
+      activeFlight.waiters += 1;
+
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+
+        const finishWaiter = (): void => {
+          if (settled) return;
+          settled = true;
           outerSignal?.removeEventListener('abort', onOuterAbort);
-          if (bootstrapInFlightRef.current?.ctrl === ctrl) {
-            bootstrapInFlightRef.current = null;
-          }
-        }
-      })();
+          activeFlight.waiters = Math.max(0, activeFlight.waiters - 1);
+        };
 
-      bootstrapInFlightRef.current = { promise, ctrl };
-      return promise;
+        const onOuterAbort = (): void => {
+          if (settled) return;
+          finishWaiter();
+          // 仅当全部独立等待者都退出时才中止底层请求，避免影响其他并行调用方。
+          if (activeFlight.waiters === 0 && bootstrapFlightRef.current === activeFlight) {
+            bootstrapFlightRef.current = null;
+            activeFlight.ctrl.abort();
+          }
+          reject(createAbortError());
+        };
+
+        if (outerSignal) {
+          outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+        }
+
+        activeFlight.promise.then(
+          () => {
+            if (settled) return;
+            finishWaiter();
+            resolve();
+          },
+          (err) => {
+            if (settled) return;
+            finishWaiter();
+            reject(err);
+          },
+        );
+      });
     },
-    [hubClient, redirectToLogin, store],
+    [abortResync, hubClient, redirectToLogin, store],
   );
 
   React.useEffect(() => {
@@ -190,10 +271,11 @@ function RuntimeApp(): React.ReactElement {
     return () => {
       mountedRef.current = false;
       abortBootstrap();
+      abortResync();
       wsRef.current?.stop();
       store.dispose();
     };
-  }, [abortBootstrap, store]);
+  }, [abortBootstrap, abortResync, store]);
 
   React.useEffect(() => {
     if (typeof window === 'undefined' || !import.meta.env.PROD) return undefined;
@@ -208,7 +290,7 @@ function RuntimeApp(): React.ReactElement {
       },
       onNavigate: (url) => {
         if (disposed) return;
-        navigate(sanitizeReturnTo(url));
+        navigateRef.current(sanitizeReturnTo(url));
       },
     })
       .then((regHandle) => {
@@ -227,7 +309,7 @@ function RuntimeApp(): React.ReactElement {
       handle?.dispose();
       handle = null;
     };
-  }, [navigate]);
+  }, []);
 
   React.useEffect(() => {
     const ctrl = new AbortController();
@@ -246,27 +328,29 @@ function RuntimeApp(): React.ReactElement {
         return undefined;
       })
       .catch((err) => {
-        if (ctrl.signal.aborted) return;
+        if (ctrl.signal.aborted || isAbortOrUnauthorized(err)) return;
         const message = err instanceof Error ? err.message : '无法连接至本地 Hub 服务';
         store.setConnState('offline', { error: message });
       });
 
     return () => {
       ctrl.abort();
-      abortBootstrap();
+      abortResync();
       wsRef.current?.stop();
     };
-  }, [abortBootstrap, authClient, bootstrapAndConnect, redirectToLogin, store]);
+  }, [abortResync, authClient, bootstrapAndConnect, redirectToLogin, store]);
 
   const handleManualResync = React.useCallback(() => {
     if (wsRef.current) {
       void wsRef.current.manualResync().catch((err) => {
+        if (isAbortOrUnauthorized(err)) return;
         store.setConnState('offline', {
           error: err instanceof Error ? err.message : '重新连接失败',
         });
       });
     } else {
       void bootstrapAndConnect().catch((err) => {
+        if (isAbortOrUnauthorized(err)) return;
         store.setConnState('offline', {
           error: err instanceof Error ? err.message : '重新连接失败',
         });

@@ -232,7 +232,7 @@ export function AppShell({
             <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
               <div className="mx-auto max-w-[820px]">
                 <ErrorBoundary
-                  resetKeys={[location.pathname]}
+                  resetKeys={[location.pathname, location.search]}
                   fallbackRender={(fallbackProps) => (
                     <OutletErrorFallback
                       {...fallbackProps}

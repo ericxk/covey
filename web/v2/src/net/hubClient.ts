@@ -164,8 +164,10 @@ function parseRetryAfterMs(header: string | null): number | undefined {
     const seconds = Number(trimmed);
     if (Number.isFinite(seconds) && seconds >= 0) return Math.round(seconds * 1000);
   }
-  const dateMs = Date.parse(trimmed);
-  if (!Number.isNaN(dateMs)) return Math.max(0, dateMs - Date.now());
+  if (/^(?:[a-z]{3},\s+\d{1,2}\s+[a-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+gmt|\d{4}-\d{2}-\d{2}t)/iu.test(trimmed)) {
+    const dateMs = Date.parse(trimmed);
+    if (!Number.isNaN(dateMs)) return Math.max(0, dateMs - Date.now());
+  }
   return undefined;
 }
 
@@ -312,8 +314,10 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
 
     if (!res.ok) {
       const trimmedText = rawText.trim();
+      const isHtmlContentType = contentType.toLowerCase().includes('text/html');
       const safePlainFallback =
         !isJson &&
+        !isHtmlContentType &&
         trimmedText &&
         trimmedText.length <= 200 &&
         !HTML_SNIPPET_RE.test(trimmedText)
@@ -338,6 +342,10 @@ export function createHubClient(options: HubClientOptions = {}): HubClient {
           message: '服务端返回了非预期的响应格式',
         });
       }
+    }
+
+    if (res.status !== 204 && res.status !== 205 && !expectsJson && !isJson) {
+      return rawText as unknown as T;
     }
 
     return parsed as T;

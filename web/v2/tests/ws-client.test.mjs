@@ -439,3 +439,64 @@ test('频道订阅竞态防泄漏、二次变更重发 sub、jobStepSeqs 续传�
   assert.equal(client.getState(), 'offline');
   assert.equal(FakeWebSocket.instances.length, countBefore4009);
 });
+
+test('stop() 清零 resyncAttempts（熔断后重登可正常重试），onStateChange(live) 新订阅不重复发 sub', async (t) => {
+  withFakeWebSocket(t);
+  let resyncCalls = 0;
+  let shouldFail = true;
+
+  const client = new HubWsClient({
+    url: 'ws://127.0.0.1:18660/api/v1/ws',
+    pingIntervalMs: 60_000,
+    resyncBaseMs: 5,
+    onStateChange: (state) => {
+      if (state === 'live') {
+        client.subscribe('topic:on_live_sub');
+      }
+    },
+    onResync: async () => {
+      resyncCalls += 1;
+      if (shouldFail) throw new Error('boom');
+      return { generation: 'g3', afterSeq: 50 };
+    },
+  });
+  t.after(() => client.stop());
+
+  client.start({ generation: 'g1', afterSeq: 1 });
+  FakeWebSocket.instances[0].emitOpen();
+  FakeWebSocket.instances[0].emitFrame({
+    t: 'resync_required',
+    reason: 'cursor_expired',
+    generation: 'g2',
+    head_seq: 10,
+  });
+  await wait(70);
+  assert.equal(client.getState(), 'halted');
+  assert.equal(resyncCalls, MAX_RESYNC_ATTEMPTS);
+
+  // 熔断后执行 stop() 再 start()，resyncAttempts 必须归零，不再 0 次重试即熔断
+  client.stop();
+  assert.equal(client.getResyncAttempts(), 0);
+  shouldFail = false;
+  client.start({ generation: 'g2', afterSeq: 10 });
+  const sockAfterStop = FakeWebSocket.instances.at(-1);
+  sockAfterStop.emitOpen();
+  sockAfterStop.emitFrame({
+    t: 'resync_required',
+    reason: 'cursor_expired',
+    generation: 'g3',
+    head_seq: 50,
+  });
+  await wait(35);
+  assert.equal(resyncCalls, MAX_RESYNC_ATTEMPTS + 1);
+  assert.notEqual(client.getState(), 'halted');
+
+  const liveSock = FakeWebSocket.instances.at(-1);
+  liveSock.emitOpen();
+  liveSock.emitFrame({ t: 'hello_ok', generation: 'g3', head_seq: 50, min_seq: 1, server_time: 9 });
+  assert.equal(
+    liveSock.sent.filter((f) => f.t === 'sub' && f.channel === 'topic:on_live_sub').length,
+    1,
+    'onStateChange(live) 内新订阅只应发送 1 次 sub',
+  );
+});

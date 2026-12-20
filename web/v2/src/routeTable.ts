@@ -170,7 +170,20 @@ export function sanitizeReturnTo(raw: string | null | undefined): string {
     ) {
       return '/';
     }
-    const norm = parsed.pathname.replace(/\/{2,}/gu, '/').toLowerCase();
+    let decodedPathname: string;
+    try {
+      decodedPathname = decodeURIComponent(parsed.pathname);
+    } catch {
+      return '/';
+    }
+    if (
+      decodedPathname.includes('\\') ||
+      decodedPathname.startsWith('//') ||
+      CONTROL_CHAR_RE.test(decodedPathname)
+    ) {
+      return '/';
+    }
+    const norm = decodedPathname.replace(/\/{2,}/gu, '/').toLowerCase();
     if (norm === '/login' || norm.startsWith('/login/') || norm === '/pair' || norm.startsWith('/pair/')) {
       return '/';
     }

@@ -227,6 +227,8 @@ export function SlideSwap({ index, children, className }: SlideSwapProps): React
   React.useLayoutEffect(() => {
     if (!leaving) {
       setHeight(null);
+      const el: HTMLDivElement | null = current.current;
+      if (el) prevHeight.current = el.offsetHeight;
       return undefined;
     }
     const el: HTMLDivElement | null = current.current;

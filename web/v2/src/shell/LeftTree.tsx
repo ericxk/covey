@@ -266,6 +266,7 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
   const isCoarse = useIsCoarsePointer();
 
   const treeScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const aboveDeskRef = React.useRef<HTMLDivElement | null>(null);
   const deskListRef = React.useRef<HTMLDivElement | null>(null);
   const [scrollMargin, setScrollMargin] = React.useState(0);
 
@@ -276,7 +277,11 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
       if (!container || !listEl) return;
       const nextMargin = Math.max(
         0,
-        Math.round(listEl.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop),
+        Math.round(
+          listEl.getBoundingClientRect().top -
+            container.getBoundingClientRect().top +
+            container.scrollTop,
+        ),
       );
       setScrollMargin((prev) => (prev === nextMargin ? prev : nextMargin));
     };
@@ -284,9 +289,10 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
     if (typeof ResizeObserver === 'undefined') return undefined;
     const ro = new ResizeObserver(syncMargin);
     if (treeScrollRef.current) ro.observe(treeScrollRef.current);
+    if (aboveDeskRef.current) ro.observe(aboveDeskRef.current);
     if (deskListRef.current) ro.observe(deskListRef.current);
     return () => ro.disconnect();
-  }, [pinnedIds.length, projectIds.length, ui.expandedProjects]);
+  }, [isCoarse, pinnedIds.length, projectIds.length, ui.expandedProjects]);
 
   const rowHeight = isCoarse ? 46 : 34;
   const deskVirtualizer = useVirtualizer({
@@ -417,7 +423,8 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
 
       {/* 单滚动容器：统一承载一级导航、置顶、专项树与在手话题虚拟列表 */}
       <div ref={treeScrollRef} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 pb-2">
-        <nav className="flex flex-col gap-0.5" aria-label="核心视图">
+        <div ref={aboveDeskRef} className="flex shrink-0 flex-col gap-3">
+          <nav className="flex flex-col gap-0.5" aria-label="核心视图">
           <NavRow
             active={location.pathname === '/'}
             onClick={() => go('/', { id: 'cockpit', title: '驾驶舱', kind: 'cockpit' })}
@@ -482,6 +489,7 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
             ))
           )}
         </section>
+        </div>
 
         {/* 在手话题虚拟列表（共用外层单滚动容器，空态保留容器结构） */}
         <section aria-label="在手话题" className="flex shrink-0 flex-col">
