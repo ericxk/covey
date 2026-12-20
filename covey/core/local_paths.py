@@ -2,12 +2,14 @@
 
 Builds on ``covey.state.fs`` and ``covey.core.private_home`` with zero feature-switch environment variables:
 strips sandboxed ``HOME`` values, ignores task-shell ``XDG_*`` overrides, skips network/readonly/memory mounts
-(falling back to ``/var/tmp`` before ``/tmp``), and validates chosen local candidates with ``O_NOFOLLOW`` +
-owner/0700 checks plus an ``O_CREAT | O_EXCL`` probe write. Standard library only.
+(falling back to ``/var/tmp`` before ``/tmp``), and supports both pure read-only queries (default ``probe_write=False``,
+also exposed via ``python3 -m covey.core.local_paths``) and write-side validation (``probe_write=True`` with
+``O_NOFOLLOW`` + owner/0700 checks plus an ``O_CREAT | O_EXCL`` probe write). Standard library only.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+import argparse
+from collections.abc import Mapping, Sequence
 import contextlib
 from dataclasses import dataclass
 import hashlib
@@ -54,14 +56,28 @@ class _Candidate:
     warning: str = ""
 
 
-def service_key(state_dir: Path | str) -> str:
-    """Stable 24-hex identifier for a state directory, matching ``covey.state.place.service_key``."""
-    return place.service_key(state_dir)
+def _safe_key_path(path: Path | str, mountinfo: str | os.PathLike[str] | None = None) -> str:
+    """Normalize ``path`` for stable hashing without issuing metadata syscalls onto a hung network mount."""
+    expanded = os.path.expanduser(os.fspath(path))
+    if mountinfo is not None:
+        return fs.safe_resolve(expanded, fs.read_mountinfo(mountinfo))
+    if sys.platform.startswith("linux"):
+        return fs.safe_resolve(expanded, fs.read_mountinfo(fs.MOUNTINFO_PATH))
+    return str(Path(expanded).resolve())
 
 
-def data_key(data_home: Path | str) -> str:
+def service_key(state_dir: Path | str, mountinfo: str | os.PathLike[str] | None = None) -> str:
+    """Stable 24-hex identifier for a state directory, hash-compatible with ``core/process.py`` and ``state/place.py``.
+
+    On Linux, resolves symlinks via ``fs.safe_resolve`` so a hung hard-NFS mount cannot block key derivation while
+    remaining byte-identical to ``Path.resolve()`` for local paths and canonical network paths.
+    """
+    return hashlib.sha256(_safe_key_path(state_dir, mountinfo=mountinfo).encode()).hexdigest()[:24]  # taste: ignore[TASTE017]
+
+
+def data_key(data_home: Path | str, mountinfo: str | os.PathLike[str] | None = None) -> str:
     """Stable 16-hex identifier for a data home so sibling deployments never collide on local disk."""
-    return hashlib.sha256(str(Path(data_home).expanduser().resolve()).encode()).hexdigest()[:16]
+    return hashlib.sha256(_safe_key_path(data_home, mountinfo=mountinfo).encode()).hexdigest()[:16]
 
 
 def _safe_name(value: str, label: str) -> str:
@@ -104,31 +120,28 @@ def real_home(
     environ: Mapping[str, str] | None = None,
     mountinfo: str | os.PathLike[str] | None = None,
 ) -> Path | None:
-    """User's persistent local home directory.
+    """User's persistent local writable home directory, or ``None`` when neither ``$HOME`` nor ``pw_dir`` qualifies.
 
     First strips local or network sandbox ``HOME`` values via ``private_home.real_home``, then checks filesystem
-    tier and falls back to ``pwd.getpwuid(uid).pw_dir`` when ``$HOME`` lives on a network or read-only mount.
+    tier and falls back to ``pwd.getpwuid(uid).pw_dir`` when ``$HOME`` lives on a network, memory or read-only
+    mount. Returns ``None`` when both candidates are unavailable so callers never mistakenly write to network storage.
     """
     env = os.environ if environ is None else environ
     raw_home = env.get("HOME", "")
-    candidate: Path | None = None
+    candidates: list[Path] = []
     try:
-        candidate = private_home.real_home(raw_home)
+        candidates.append(private_home.real_home(raw_home))
     except RuntimeError:
-        candidate = _passwd_home()
+        pass
+    pw_home = _passwd_home()
+    if pw_home is not None and pw_home not in candidates:
+        candidates.append(pw_home)
 
-    if candidate is not None:
+    for candidate in candidates:
         info = fs.inspect(candidate, mountinfo=mountinfo)
         if info.tier == "local" and info.writable and not info.readonly:
             return Path(info.path)
-
-    pw_home = _passwd_home()
-    if pw_home is not None and (candidate is None or pw_home != candidate):
-        pw_info = fs.inspect(pw_home, mountinfo=mountinfo)
-        if pw_info.tier == "local" and pw_info.writable and not pw_info.readonly:
-            return Path(pw_info.path)
-        return pw_home
-    return candidate
+    return None
 
 
 def _check_parent_safety(parent: Path, allow_unsticky_parent: bool) -> bool:
@@ -307,10 +320,14 @@ def resolve_local_roots(
     environ: Mapping[str, str] | None = None,
     mountinfo: str | os.PathLike[str] | None = None,
     platform: str | None = None,
-    probe_write: bool = True,
+    probe_write: bool = False,
     require_exec: bool = False,
 ) -> LocalRoots:
-    """Resolve host-local state, database, log and cache roots for Linux or macOS."""
+    """Resolve host-local state, database, log and cache roots for Linux or macOS.
+
+    Defaults to ``probe_write=False`` (pure read-only selection without creating directories or probe files);
+    writers that need verified 0700 directories on disk should pass ``probe_write=True``.
+    """
     env = os.environ if environ is None else environ
     plat = sys.platform if platform is None else platform
     uid = os.getuid()
@@ -361,73 +378,146 @@ def state_db_dir(
     state_dir: Path | str,
     roots: LocalRoots | None = None,
     mountinfo: str | os.PathLike[str] | None = None,
+    probe_write: bool = False,
 ) -> Path:
     """SQLite state database directory: in-place ``<state>/state`` on local disks, local ``db_root/<key>`` on network disks."""
     info = fs.inspect(state_dir, mountinfo=mountinfo)
     if info.tier == "local":
         return Path(state_dir) / place.FOLDER
-    resolved = roots or resolve_local_roots(mountinfo=mountinfo)
-    return resolved.db_root / service_key(state_dir)
+    resolved = roots or resolve_local_roots(mountinfo=mountinfo, probe_write=probe_write)
+    return resolved.db_root / service_key(state_dir, mountinfo=mountinfo)
 
 
-def bridge_logs_dir(state_dir: Path | str, roots: LocalRoots | None = None) -> Path:
+def bridge_logs_dir(
+    state_dir: Path | str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
     """Host-local log directory for a Bridge instance."""
-    resolved = roots or resolve_local_roots()
+    resolved = roots or resolve_local_roots(probe_write=probe_write)
     return resolved.logs_root / service_key(state_dir)
 
 
-def bridge_log(state_dir: Path | str, roots: LocalRoots | None = None) -> Path:
+def bridge_log(
+    state_dir: Path | str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
     """Host-local path for ``bridge.log``."""
-    return bridge_logs_dir(state_dir, roots) / "bridge.log"
+    return bridge_logs_dir(state_dir, roots, probe_write=probe_write) / "bridge.log"
 
 
-def state_log(state_dir: Path | str, roots: LocalRoots | None = None) -> Path:
+def state_log(
+    state_dir: Path | str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
     """Host-local path for ``state.log``."""
-    return bridge_logs_dir(state_dir, roots) / place.LOG
+    return bridge_logs_dir(state_dir, roots, probe_write=probe_write) / place.LOG
 
 
-def service_logs_dir(data_home: Path | str, roots: LocalRoots | None = None) -> Path:
+def service_logs_dir(
+    data_home: Path | str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
     """Host-local log directory for Manager, boot watchdog and memory watchdog."""
-    resolved = roots or resolve_local_roots()
+    resolved = roots or resolve_local_roots(probe_write=probe_write)
     return resolved.logs_root / f"service-{data_key(data_home)}"
 
 
-def plugin_logs_root(data_home: Path | str, roots: LocalRoots | None = None) -> Path:
+def manager_log(
+    data_home: Path | str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
+    """Host-local path for ``manager.log``."""
+    return service_logs_dir(data_home, roots, probe_write=probe_write) / "manager.log"
+
+
+def plugin_logs_root(
+    data_home: Path | str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
     """Host-local parent log directory for v1 plugins belonging to ``data_home``."""
-    resolved = roots or resolve_local_roots()
+    resolved = roots or resolve_local_roots(probe_write=probe_write)
     return resolved.logs_root / f"plugins-{data_key(data_home)}"
 
 
-def plugin_log_dir(data_home: Path | str, plugin_id: str, roots: LocalRoots | None = None) -> Path:
+def plugin_log_file(
+    data_home: Path | str,
+    plugin_id: str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
+    """Host-local primary log file ``<plugin_id>.log`` for a single v1 plugin."""
+    return plugin_logs_root(data_home, roots, probe_write=probe_write) / f"{_safe_name(plugin_id, 'plugin_id')}.log"
+
+
+def plugin_log_dir(
+    data_home: Path | str,
+    plugin_id: str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
     """Host-local auxiliary log directory for a single v1 plugin."""
-    return plugin_logs_root(data_home, roots) / _safe_name(plugin_id, "plugin_id")
+    return plugin_logs_root(data_home, roots, probe_write=probe_write) / _safe_name(plugin_id, "plugin_id")
 
 
-def plugin_cache_dir(data_home: Path | str, plugin_id: str, roots: LocalRoots | None = None) -> Path:
+def plugin_cache_dir(
+    data_home: Path | str,
+    plugin_id: str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
     """Host-local rebuildable cache directory for a single v1 plugin."""
-    resolved = roots or resolve_local_roots()
+    resolved = roots or resolve_local_roots(probe_write=probe_write)
     return resolved.cache_root / f"plugins-{data_key(data_home)}" / _safe_name(plugin_id, "plugin_id")
 
 
-def core_cache_dir(data_home: Path | str, name: str, roots: LocalRoots | None = None) -> Path:
+def plugin_tmp_dir(
+    data_home: Path | str,
+    plugin_id: str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
+    """Host-local temporary directory (``<plugin_cache_dir>/tmp``) for a single v1 plugin."""
+    return plugin_cache_dir(data_home, plugin_id, roots, probe_write=probe_write) / "tmp"
+
+
+def core_cache_dir(
+    data_home: Path | str,
+    name: str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
     """Host-local rebuildable cache directory for a core subsystem (such as ``turn-index`` or ``launch-models``)."""
-    resolved = roots or resolve_local_roots()
+    resolved = roots or resolve_local_roots(probe_write=probe_write)
     return resolved.cache_root / f"core-{data_key(data_home)}" / _safe_name(name, "cache name")
 
 
-def browser_runtime_root(data_home: Path | str, roots: LocalRoots | None = None) -> Path:
+def browser_runtime_root(
+    data_home: Path | str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
     """Short host-local runtime directory shared by the persistent browser service and browser skill CLI."""
-    resolved = roots or resolve_local_roots()
+    resolved = roots or resolve_local_roots(probe_write=probe_write)
     return resolved.cache_root / f"browser-{data_key(data_home)}"
 
 
-def _explicit_tmpdir(environ: Mapping[str, str] | None = None) -> Path | None:
+def _explicit_tmpdir(
+    environ: Mapping[str, str] | None = None,
+    mountinfo: str | os.PathLike[str] | None = None,
+) -> Path | None:
     override = cenv.get("COVEY_TMPDIR", "", environ).strip()
     if not override or "\0" in override:
         return None
     try:
-        return Path(override).expanduser().resolve()
-    except RuntimeError:
+        return Path(_safe_key_path(override, mountinfo=mountinfo))
+    except (OSError, RuntimeError) as exc:
+        _LOG.warning("ignoring unresolvable COVEY_TMPDIR %r: %s", override, exc)
         return None
 
 
@@ -435,12 +525,13 @@ def runtime_tmp(
     state_dir: Path | str,
     environ: Mapping[str, str] | None = None,
     roots: LocalRoots | None = None,
+    probe_write: bool = False,
 ) -> Path:
     """Runtime ``TMPDIR``: explicit ``COVEY_TMPDIR`` when configured, else host-local ``<cache_root>/tmp/<key>``."""
     override = _explicit_tmpdir(environ)
     if override is not None:
         return override
-    resolved = roots or resolve_local_roots(environ=environ)
+    resolved = roots or resolve_local_roots(environ=environ, probe_write=probe_write)
     return resolved.cache_root / "tmp" / service_key(state_dir)
 
 
@@ -449,6 +540,7 @@ def deploy_tmp(
     stamp: str = "",
     environ: Mapping[str, str] | None = None,
     roots: LocalRoots | None = None,
+    probe_write: bool = False,
 ) -> Path:
     """Deployment ``TMPDIR`` on an executable host-local disk (honors explicit ``COVEY_TMPDIR``)."""
     override = _explicit_tmpdir(environ)
@@ -457,7 +549,7 @@ def deploy_tmp(
     if roots is not None and not roots.cache_fs.noexec:
         base = roots.cache_root / "deploy-tmp" / data_key(data_home)
     else:
-        resolved = resolve_local_roots(environ=environ, require_exec=True)
+        resolved = resolve_local_roots(environ=environ, probe_write=probe_write, require_exec=True)
         base = resolved.cache_root / "deploy-tmp" / data_key(data_home)
     return base / _safe_name(stamp, "stamp") if stamp else base
 
@@ -471,3 +563,44 @@ def resolve_existing_log(new_path: Path | str, legacy_path: Path | str) -> Path:
     if legacy.exists():
         return legacy
     return primary
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Read-only CLI entrypoint for shell scripts and standalone skill CLIs."""
+    parser = argparse.ArgumentParser(
+        prog="python3 -m covey.core.local_paths",
+        description="Read-only host-local path resolver (never creates directories or writes probe files).",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("bridge-log", help="Host-local path for bridge.log").add_argument("state_dir")
+    sub.add_parser("state-log", help="Host-local path for state.log").add_argument("state_dir")
+    sub.add_parser("manager-log", help="Host-local path for manager.log").add_argument("data_home")
+    deploy_parser = sub.add_parser("deploy-tmp", help="Host-local executable deployment TMPDIR")
+    deploy_parser.add_argument("data_home")
+    deploy_parser.add_argument("stamp", nargs="?", default="")
+    sub.add_parser("browser-runtime", help="Shared host-local browser runtime root").add_argument("data_home")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "bridge-log":
+            result = bridge_log(args.state_dir, probe_write=False)
+        elif args.command == "state-log":
+            result = state_log(args.state_dir, probe_write=False)
+        elif args.command == "manager-log":
+            result = manager_log(args.data_home, probe_write=False)
+        elif args.command == "deploy-tmp":
+            result = deploy_tmp(args.data_home, args.stamp, probe_write=False)
+        else:
+            result = browser_runtime_root(args.data_home, probe_write=False)
+    except ValueError as exc:
+        print(f"local_paths: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        print(f"local_paths: {exc}", file=sys.stderr)
+        return 1
+    print(result)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

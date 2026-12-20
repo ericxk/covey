@@ -1,16 +1,23 @@
 """Tests for covey/core/local_paths.py: sandbox HOME stripping, XDG filtering, fallback order and macOS layout."""
 from __future__ import annotations
 
+import contextlib
 import errno
+import hashlib
+import io
 import os
 from pathlib import Path
 import stat
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
-from covey.core import local_paths
-from covey.state import fs
+from covey.core import local_paths, process
+from covey.state import fs, place
+
+REPO = Path(__file__).resolve().parent.parent
 
 
 def _fs_info(
@@ -79,6 +86,66 @@ class RealHomeAndXdgFilterTest(unittest.TestCase):
         with mock.patch("covey.core.local_paths.pwd.getpwuid", return_value=mock.Mock(pw_dir=str(pw_home))):
             got = local_paths.real_home({"HOME": str(net_home / "alice")}, mountinfo=mountinfo)
         self.assertEqual(got, pw_home)
+
+    def test_real_home_returns_none_when_home_and_passwd_are_network_or_readonly(self):
+        net_root = self.root / "nfs-only"
+        ro_root = self.root / "ro-local"
+        ro_root.mkdir()
+        mountinfo = self.root / "mountinfo"
+        mountinfo.write_text(
+            f"1 1 0:1 / / rw - ext4 /dev/sda1 rw\n"
+            f"2 1 0:2 / {net_root} rw - nfs4 server:/ rw\n"
+            f"3 1 0:3 / {ro_root} ro - ext4 /dev/sda2 rw\n",
+            encoding="utf-8",
+        )
+        net_home = net_root / "user-a"
+        net_pw = net_root / "user-b"
+        ro_home = ro_root / "user-c"
+
+        # Same path on network mount.
+        with mock.patch("covey.core.local_paths.pwd.getpwuid", return_value=mock.Mock(pw_dir=str(net_home))):
+            self.assertIsNone(local_paths.real_home({"HOME": str(net_home)}, mountinfo=mountinfo))
+
+        # Distinct HOME and pw_dir both on network mount.
+        with mock.patch("covey.core.local_paths.pwd.getpwuid", return_value=mock.Mock(pw_dir=str(net_pw))):
+            self.assertIsNone(local_paths.real_home({"HOME": str(net_home)}, mountinfo=mountinfo))
+
+        # Network HOME + read-only local pw_dir, and read-only HOME + read-only pw_dir.
+        with mock.patch("covey.core.local_paths.pwd.getpwuid", return_value=mock.Mock(pw_dir=str(ro_home))):
+            self.assertIsNone(local_paths.real_home({"HOME": str(net_home)}, mountinfo=mountinfo))
+            self.assertIsNone(local_paths.real_home({"HOME": str(ro_home)}, mountinfo=mountinfo))
+
+        # resolve_local_roots cleanly falls back off network/read-only homes onto a local candidate.
+        fake_var_tmp = self.root / "var-tmp"
+        fake_var_tmp.mkdir()
+        orig_linux = local_paths._linux_candidates
+
+        def patched_candidates(kind, env, resolved_home, cur_uid):
+            return [
+                local_paths._Candidate(
+                    fake_var_tmp / item.path.name if str(item.path).startswith("/var/tmp/") else item.path,
+                    item.allow_unsticky_parent,
+                    item.min_bytes,
+                    item.allow_memory,
+                    item.warning,
+                )
+                for item in orig_linux(kind, env, resolved_home, cur_uid)
+            ]
+
+        with (
+            mock.patch("covey.core.local_paths.pwd.getpwuid", return_value=mock.Mock(pw_dir=str(net_pw))),
+            mock.patch("covey.core.local_paths._linux_candidates", side_effect=patched_candidates),
+        ):
+            roots = local_paths.resolve_local_roots(
+                environ={"HOME": str(net_home)},
+                mountinfo=mountinfo,
+                platform="linux",
+                probe_write=False,
+            )
+        self.assertEqual(roots.state_root, fake_var_tmp / f"covey-state-u{os.getuid()}")
+        self.assertEqual(roots.cache_root, fake_var_tmp / f"covey-cache-u{os.getuid()}")
+        self.assertEqual(roots.state_fs.tier, "local")
+        self.assertEqual(roots.cache_fs.tier, "local")
 
     def test_is_polluted_xdg_blocks_task_shell_sandbox_and_relative_values(self):
         task_dir = str(self.root / "runs" / "main-abc")
@@ -355,8 +422,11 @@ class ResolveRootsLinuxAndDarwinTest(unittest.TestCase):
         self.assertEqual(local_paths.bridge_log(state_dir, roots=roots), roots.logs_root / skey / "bridge.log")
         self.assertEqual(local_paths.state_log(state_dir, roots=roots), roots.logs_root / skey / "state.log")
         self.assertEqual(local_paths.service_logs_dir(data_dir, roots=roots), roots.logs_root / f"service-{dkey}")
+        self.assertEqual(local_paths.manager_log(data_dir, roots=roots), roots.logs_root / f"service-{dkey}" / "manager.log")
+        self.assertEqual(local_paths.plugin_log_file(data_dir, "demo", roots=roots), roots.logs_root / f"plugins-{dkey}" / "demo.log")
         self.assertEqual(local_paths.plugin_log_dir(data_dir, "demo", roots=roots), roots.logs_root / f"plugins-{dkey}" / "demo")
         self.assertEqual(local_paths.plugin_cache_dir(data_dir, "demo", roots=roots), roots.cache_root / f"plugins-{dkey}" / "demo")
+        self.assertEqual(local_paths.plugin_tmp_dir(data_dir, "demo", roots=roots), roots.cache_root / f"plugins-{dkey}" / "demo" / "tmp")
         self.assertEqual(local_paths.core_cache_dir(data_dir, "turn-index", roots=roots), roots.cache_root / f"core-{dkey}" / "turn-index")
         self.assertEqual(local_paths.browser_runtime_root(data_dir, roots=roots), roots.cache_root / f"browser-{dkey}")
 
@@ -390,13 +460,31 @@ class ResolveRootsLinuxAndDarwinTest(unittest.TestCase):
         )
         with mock.patch("covey.core.local_paths.resolve_local_roots", return_value=exec_roots) as mocked_resolve:
             got_deploy = local_paths.deploy_tmp(data_dir, "run1", {}, roots=noexec_roots)
-        mocked_resolve.assert_called_once_with(environ={}, require_exec=True)
+        mocked_resolve.assert_called_once_with(environ={}, probe_write=False, require_exec=True)
         self.assertEqual(got_deploy, base / "exec-cache" / "deploy-tmp" / dkey / "run1")
 
         # Path traversal guard on names.
         for bad in ("", ".", "..", "../escape", "a/b"):
             with self.assertRaises(ValueError):
                 local_paths.plugin_cache_dir(data_dir, bad, roots=roots)
+            with self.assertRaises(ValueError):
+                local_paths.plugin_log_file(data_dir, bad, roots=roots)
+            with self.assertRaises(ValueError):
+                local_paths.plugin_tmp_dir(data_dir, bad, roots=roots)
+
+        # macOS 29-character username: browser_runtime_root + /login/login.sock must stay within 104B AF_UNIX limit.
+        mac_home = Path("/Users") / ("u" * 29)
+        with mock.patch("covey.state.fs.inspect", side_effect=lambda p, mountinfo=None: _fs_info(p, fstype="apfs")):
+            mac_roots = local_paths.resolve_local_roots(
+                environ={"HOME": str(mac_home)},
+                platform="darwin",
+                probe_write=False,
+            )
+        mac_sock = local_paths.browser_runtime_root(data_dir, roots=mac_roots) / "login" / "login.sock"
+        self.assertEqual(mac_sock, mac_home / "Library" / "Caches" / "Covey" / f"browser-{dkey}" / "login" / "login.sock")
+        sock_bytes = len(os.fsencode(str(mac_sock)))
+        self.assertLessEqual(sock_bytes, 104)
+        self.assertLessEqual(sock_bytes + 1, 104)
 
         # resolve_existing_log prefers new path, falls back to legacy when only legacy exists.
         new_log = self.root / "new.log"
@@ -432,6 +520,239 @@ class ResolveRootsLinuxAndDarwinTest(unittest.TestCase):
         with mock.patch("covey.state.fs.inspect", side_effect=lambda p, mountinfo=None: _fs_info(p, tier="network", fstype="nfs4")):
             with self.assertRaises(OSError):
                 local_paths._select_candidate(candidates, None, probe_write=False, require_exec=False)
+
+    def test_service_key_and_data_key_match_process_hash_without_touching_hung_nfs(self):
+        real_state = self.root / "local-state"
+        real_state.mkdir()
+        link_state = self.root / "link-state"
+        link_state.symlink_to(real_state)
+        net_mount = self.root / "sim-nfs"
+        net_state = net_mount / "harness-demo"
+        net_state.mkdir(parents=True)
+
+        mountinfo = self.root / "mountinfo"
+        mountinfo.write_text(
+            f"1 1 0:1 / / rw - ext4 /dev/sda1 rw\n"
+            f"2 1 0:2 / {net_mount} rw - nfs4 server:/ rw\n"
+            f"3 1 0:3 / /hung-nfs rw - nfs4 hung.invalid:/ rw\n",
+            encoding="utf-8",
+        )
+
+        # Hash parity with core/process.py and state/place.py for local, symlinked-local and canonical NFS paths.
+        for sample in (real_state, link_state, net_state):
+            self.assertEqual(local_paths.service_key(sample, mountinfo=mountinfo), process.service_key(sample))
+            self.assertEqual(local_paths.service_key(sample, mountinfo=mountinfo), place.service_key(sample))
+            expected_data_key = hashlib.sha256(str(sample.resolve()).encode()).hexdigest()[:16]
+            self.assertEqual(local_paths.data_key(sample, mountinfo=mountinfo), expected_data_key)
+
+        # Local symlink pointing onto a hung NFS mount must resolve the local link without any lstat/readlink on /hung-nfs.
+        local_to_hung = self.root / "to-hung"
+        local_to_hung.symlink_to("/hung-nfs/team/state")
+        real_lstat = os.lstat
+        real_readlink = os.readlink
+
+        def guard_lstat(path, *args, **kwargs):
+            text = os.fspath(path)
+            if text == "/hung-nfs" or text.startswith("/hung-nfs/"):
+                raise AssertionError(f"lstat touched hung network mount: {text}")
+            return real_lstat(path, *args, **kwargs)
+
+        def guard_readlink(path, *args, **kwargs):
+            text = os.fspath(path)
+            if text == "/hung-nfs" or text.startswith("/hung-nfs/"):
+                raise AssertionError(f"readlink touched hung network mount: {text}")
+            return real_readlink(path, *args, **kwargs)
+
+        with (
+            mock.patch("covey.state.fs.os.lstat", side_effect=guard_lstat),
+            mock.patch("covey.state.fs.os.readlink", side_effect=guard_readlink),
+        ):
+            self.assertEqual(
+                local_paths.service_key("/hung-nfs/team/state", mountinfo=mountinfo),
+                hashlib.sha256(b"/hung-nfs/team/state").hexdigest()[:24],  # taste: ignore[TASTE017]
+            )
+            self.assertEqual(
+                local_paths.service_key(local_to_hung, mountinfo=mountinfo),
+                hashlib.sha256(b"/hung-nfs/team/state").hexdigest()[:24],  # taste: ignore[TASTE017]
+            )
+            self.assertEqual(
+                local_paths.data_key("/hung-nfs/team/data", mountinfo=mountinfo),
+                hashlib.sha256(b"/hung-nfs/team/data").hexdigest()[:16],
+            )
+
+    def test_query_helpers_default_probe_write_false_perform_zero_disk_writes(self):
+        fake_home = self.root / "uncreated-home"
+        xdg_state = self.root / "uncreated-xdg-state"
+        xdg_cache = self.root / "uncreated-xdg-cache"
+        state_dir = self.root / "inst-state"
+        data_dir = self.root / "inst-data"
+        net_state = self.root / "nfs" / "inst-state"
+
+        mountinfo = self.root / "mountinfo"
+        mountinfo.write_text(
+            f"1 1 0:1 / / rw - ext4 /dev/sda1 rw\n"
+            f"2 1 0:2 / {self.root / 'nfs'} rw - nfs4 server:/ rw\n",
+            encoding="utf-8",
+        )
+        env = {
+            "HOME": str(fake_home),
+            "XDG_STATE_HOME": str(xdg_state),
+            "XDG_CACHE_HOME": str(xdg_cache),
+        }
+        skey = local_paths.service_key(state_dir, mountinfo=mountinfo)
+        net_skey = local_paths.service_key(net_state, mountinfo=mountinfo)
+        dkey = local_paths.data_key(data_dir, mountinfo=mountinfo)
+        expected_logs = xdg_state / "covey" / "logs"
+        expected_db = xdg_state / "covey" / "state"
+        expected_cache = xdg_cache / "covey"
+
+        def fail_write(*args, **kwargs):
+            raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch("covey.state.fs.MOUNTINFO_PATH", str(mountinfo)),
+            mock.patch("covey.core.local_paths.os.mkdir", side_effect=fail_write),
+            mock.patch("covey.core.local_paths.os.open", side_effect=fail_write),
+            mock.patch("covey.core.local_paths.ensure_private_dir", side_effect=AssertionError("must not probe write")),
+        ):
+            roots = local_paths.resolve_local_roots(mountinfo=mountinfo)
+            self.assertEqual(roots.state_root, xdg_state / "covey")
+            self.assertEqual(roots.cache_root, expected_cache)
+            self.assertEqual(local_paths.state_db_dir(net_state, mountinfo=mountinfo), expected_db / net_skey)
+            self.assertEqual(local_paths.bridge_logs_dir(state_dir), expected_logs / skey)
+            self.assertEqual(local_paths.bridge_log(state_dir), expected_logs / skey / "bridge.log")
+            self.assertEqual(local_paths.state_log(state_dir), expected_logs / skey / "state.log")
+            self.assertEqual(local_paths.service_logs_dir(data_dir), expected_logs / f"service-{dkey}")
+            self.assertEqual(local_paths.manager_log(data_dir), expected_logs / f"service-{dkey}" / "manager.log")
+            self.assertEqual(local_paths.plugin_logs_root(data_dir), expected_logs / f"plugins-{dkey}")
+            self.assertEqual(local_paths.plugin_log_file(data_dir, "demo"), expected_logs / f"plugins-{dkey}" / "demo.log")
+            self.assertEqual(local_paths.plugin_log_dir(data_dir, "demo"), expected_logs / f"plugins-{dkey}" / "demo")
+            self.assertEqual(local_paths.plugin_cache_dir(data_dir, "demo"), expected_cache / f"plugins-{dkey}" / "demo")
+            self.assertEqual(local_paths.plugin_tmp_dir(data_dir, "demo"), expected_cache / f"plugins-{dkey}" / "demo" / "tmp")
+            self.assertEqual(local_paths.core_cache_dir(data_dir, "turn-index"), expected_cache / f"core-{dkey}" / "turn-index")
+            self.assertEqual(local_paths.browser_runtime_root(data_dir), expected_cache / f"browser-{dkey}")
+            self.assertEqual(local_paths.runtime_tmp(state_dir), expected_cache / "tmp" / skey)
+            self.assertEqual(local_paths.deploy_tmp(data_dir), expected_cache / "deploy-tmp" / dkey)
+            self.assertEqual(local_paths.deploy_tmp(data_dir, "20261220"), expected_cache / "deploy-tmp" / dkey / "20261220")
+
+        # Zero filesystem side effects from any default read-only call.
+        self.assertFalse(xdg_state.exists())
+        self.assertFalse(xdg_cache.exists())
+        self.assertFalse(fake_home.exists())
+
+        # Explicit probe_write=True creates 0700 roots and cleans up probe files.
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch("covey.state.fs.MOUNTINFO_PATH", str(mountinfo)),
+        ):
+            self.assertEqual(local_paths.bridge_log(state_dir, probe_write=True), expected_logs / skey / "bridge.log")
+            self.assertEqual(local_paths.deploy_tmp(data_dir, "20261220", probe_write=True), expected_cache / "deploy-tmp" / dkey / "20261220")
+        self.assertEqual(stat.S_IMODE(os.lstat(xdg_state / "covey").st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.lstat(expected_cache).st_mode), 0o700)
+        self.assertEqual(list((xdg_state / "covey").iterdir()), [])
+        self.assertEqual(list(expected_cache.iterdir()), [])
+
+
+class LocalPathsCliTest(unittest.TestCase):
+    def setUp(self):
+        # Place the CLI fixture on a real local executable filesystem when available, so tests stay isolated
+        # even when TMPDIR points at NFS or /dev/shm (tmpfs/noexec).
+        local_parent: str | None = None
+        for candidate in (tempfile.gettempdir(), "/var/tmp", "/tmp"):
+            info = fs.inspect(candidate)
+            if info.tier == "local" and info.writable and not info.readonly and not info.noexec:
+                local_parent = candidate
+                break
+        temp = tempfile.TemporaryDirectory(dir=local_parent, prefix="covey-local-paths-test-")
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.has_local_root = local_parent is not None
+
+    def test_cli_five_subcommands_output_paths_without_writing_disk(self):
+        fake_home = self.root / "cli-home"
+        xdg_state = self.root / "cli-xdg-state"
+        xdg_cache = self.root / "cli-xdg-cache"
+        state_dir = self.root / "cli-state"
+        data_dir = self.root / "cli-data"
+
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": str(fake_home),
+            "XDG_STATE_HOME": str(xdg_state),
+            "XDG_CACHE_HOME": str(xdg_cache),
+        }
+        skey = local_paths.service_key(state_dir)
+        dkey = local_paths.data_key(data_dir)
+        if self.has_local_root:
+            expected_state_logs = xdg_state / "covey" / "logs"
+            expected_cache = xdg_cache / "covey"
+        else:
+            fallback_roots = local_paths.resolve_local_roots(environ=env, probe_write=False, require_exec=True)
+            expected_state_logs = fallback_roots.logs_root
+            expected_cache = fallback_roots.cache_root
+        expected_cases = [
+            (["bridge-log", str(state_dir)], expected_state_logs / skey / "bridge.log"),
+            (["state-log", str(state_dir)], expected_state_logs / skey / "state.log"),
+            (["manager-log", str(data_dir)], expected_state_logs / f"service-{dkey}" / "manager.log"),
+            (["deploy-tmp", str(data_dir)], expected_cache / "deploy-tmp" / dkey),
+            (["deploy-tmp", str(data_dir), "20261220"], expected_cache / "deploy-tmp" / dkey / "20261220"),
+            (["browser-runtime", str(data_dir)], expected_cache / f"browser-{dkey}"),
+        ]
+
+        for argv, expected in expected_cases:
+            with self.subTest(argv=argv):
+                done = subprocess.run(
+                    [sys.executable, "-B", "-m", "covey.core.local_paths", *argv],
+                    cwd=REPO,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(done.returncode, 0, msg=done.stderr)
+                self.assertEqual(done.stderr, "")
+                self.assertEqual(done.stdout.splitlines(), [str(expected)])
+
+        # CLI queries must stay strictly read-only and create no directories.
+        self.assertFalse(xdg_state.exists())
+        self.assertFalse(xdg_cache.exists())
+        self.assertFalse(fake_home.exists())
+
+    def test_cli_rejects_invalid_arguments_and_reports_errors(self):
+        data_dir = self.root / "cli-data"
+        bad_cmd = subprocess.run(
+            [sys.executable, "-B", "-m", "covey.core.local_paths", "unknown-cmd", str(data_dir)],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(bad_cmd.returncode, 0)
+        self.assertEqual(bad_cmd.stdout, "")
+        self.assertTrue(bad_cmd.stderr.strip())
+
+        bad_stamp = subprocess.run(
+            [sys.executable, "-B", "-m", "covey.core.local_paths", "deploy-tmp", str(data_dir), "../escape"],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(bad_stamp.returncode, 2)
+        self.assertEqual(bad_stamp.stdout, "")
+        self.assertIn("stamp", bad_stamp.stderr)
+
+        out, err = io.StringIO(), io.StringIO()
+        with (
+            mock.patch("covey.core.local_paths.resolve_local_roots", side_effect=OSError("no writable local directory")),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            rc = local_paths.main(["bridge-log", str(data_dir)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("no writable local directory", err.getvalue())
 
 
 if __name__ == "__main__":
