@@ -68,9 +68,9 @@
 
 socket 上每帧为 4 字节大端长度 + UTF-8 JSON 对象（上限 8 MiB，分页单帧上限 4 MiB / 500 行）。
 
-- 握手与探活：`ping`（免握手，返回 `warm`、`recovering`、`tiered`、`lease_state`、`replica_state` 等）、`hello`（协商 `PROTO_MIN=1 .. PROTO_MAX=2`，客户端 `CLIENT_PROTO=2`）、`drain`；
-- 状态与配置：`status`（排空时先返 `busy`，非排空恢复期直接返回元信息）、`mode.reload`、`mode.flip`；
-- 数据与运维：`channel.reserve_card_seq`、`backup.create`、`changes.since`（校验代际与裁剪下界，变更流提交后通过 `change_cond` 通知监听者）、`kv.put`、`kv.get`；
+- 握手与探活：`ping`（免握手，返回 `warm`、`recovering`、`tiered`、`lease_state`、`replica_state`，网络盘模式下另附租约纪元 `lease_epoch` 与库逻辑纪元 `epoch` 区分）、`hello`（协商 `PROTO_MIN=1 .. PROTO_MAX=2`，客户端 `CLIENT_PROTO=2`）、`drain`；
+- 状态与配置：`status`（排空时先返 `busy`，非排空恢复期直接返回元信息）、`mode.reload`、`mode.flip`（网络盘模式下受 45 秒写前检查保护）；
+- 数据与运维：`channel.reserve_card_seq`（仅递增 `card_sequences`，不写 `changes`）、`backup.create`、`changes.since`（经 `covey.state.db.check_cursor` 校验代际与裁剪下界，变更流提交后通过 `change_cond` 通知监听者）、`kv.put`、`kv.get`；
 - 原子装库：`database.load_staged(staging_path, expected_sha256)` — 仅在 `mode == "file"` 且存在未过期 `flip_hold` 时放行，校验同文件系统、无 `-wal/-shm`、SHA-256、`PRAGMA integrity_check == ok`、`schema_version == 2` 与租约写检查，写入新 `generation` / `epoch+1` / `min_changes_seq=1` 并 `TRUNCATE` 后原子替换重开，网络盘模式同步上传首份基线快照更新 `manifest.json` 后才返回；
 - 错误码（`wire.CODES`）：`bad_request`、`unknown_op`、`proto_unsupported`、`not_found`、`conflict`、`mode_changed`、`cursor_expired`、`generation_changed`、`too_large`、`busy`、`corrupt`、`internal`。
 

@@ -151,7 +151,7 @@ def start(
     resolved_local, resolved_log_dir = resolve_dirs(state_dir, local_dir, log_dir)
     with contextlib.suppress(OSError):
         folder.mkdir(mode=0o700, exist_ok=True)
-    resolved_log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    place.ensure_private_dir(resolved_log_dir, allow_unsticky_parent=(resolved_log_dir.parts[:2] == ("/", "tmp")))
     log_path = resolved_log_dir / place.LOG
     fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:

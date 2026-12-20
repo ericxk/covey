@@ -128,8 +128,11 @@ def ensure_private_dir(path: Path, allow_unsticky_parent: bool = False) -> Path:
         raise ValueError(f"private directory must be an absolute normalized path: {target}")
     parent = target.parent
     if not parent.exists():
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ensure_private_dir(parent, allow_unsticky_parent=allow_unsticky_parent)
     euid = os.geteuid()
+    parent_lst = os.lstat(parent)
+    if stat.S_ISLNK(parent_lst.st_mode) and parent_lst.st_uid != 0:
+        raise ValueError(f"unsafe symlink parent: {parent}")
     parent_st = os.stat(parent)
     shared_parent = bool(parent_st.st_mode & 0o022) or parent_st.st_uid != euid
     if not allow_unsticky_parent and bool(parent_st.st_mode & 0o022) and not (parent_st.st_mode & stat.S_ISVTX):
@@ -149,6 +152,19 @@ def ensure_private_dir(path: Path, allow_unsticky_parent: bool = False) -> Path:
     finally:
         os.close(dir_fd)
     return target
+
+
+def ensure_dir_synced(directory: Path) -> None:
+    """Create ``directory`` (0700) along with missing parents and fsync each parent directory entry."""
+    target = Path(directory)
+    if target.is_dir():
+        return
+    parent = target.parent
+    if parent != target and not parent.is_dir():
+        ensure_dir_synced(parent)
+    target.mkdir(mode=0o700, exist_ok=True)
+    if parent != target:
+        fsync_dir(parent)
 
 
 def _select_local_root(
@@ -264,6 +280,7 @@ def save_atomic_bytes(path: Path, raw: bytes, mode: int = 0o600) -> None:
         finally:
             os.close(fd)
         os.replace(temporary, target)
+        fsync_dir(target.parent)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temporary)
@@ -319,6 +336,7 @@ def save(path: Path, data: dict) -> None:
             out.flush()
             os.fsync(out.fileno())
         os.replace(temporary, path)
+        fsync_dir(path.parent)
     except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temporary)

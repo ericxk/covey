@@ -23,9 +23,27 @@ from support.state_service import Home
 
 from covey.core import home as core_home
 from covey.service import doctor, manager, memguard, state_host
-from covey.state import client, db, place, version
+from covey.state import client, db, fs, place, version
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
+
+
+def _local_home(test: unittest.TestCase) -> Home:
+    """Keep local-disk service tests off network mounts even when TMPDIR points to NFS."""
+    if fs.inspect(tempfile.gettempdir()).tier != "network":
+        return Home(test)
+    local_dir = next(
+        (cand for cand in ("/dev/shm", "/var/tmp", "/tmp") if os.path.isdir(cand) and fs.inspect(cand).tier != "network"),
+        None,
+    )
+    if local_dir is None:
+        return Home(test)
+    orig_td = tempfile.TemporaryDirectory
+    with mock.patch(
+        "support.state_service.tempfile.TemporaryDirectory",
+        side_effect=lambda *a, **kw: orig_td(*a, dir=kw.pop("dir", local_dir), **kw),
+    ):
+        return Home(test)
 
 BRIDGE = Path(REPO) / "bin" / "covey_bridge.py"
 
@@ -57,7 +75,7 @@ class TargetTest(unittest.TestCase):
 
 class HoldTest(unittest.TestCase):
     def setUp(self):
-        self.home = Home(self)
+        self.home = _local_home(self)
         self.home.folder.mkdir(mode=0o700)
         self.target = state_host.Target(self.home.state, Path(REPO), sys.executable, str(self.home.locks), ())
 
@@ -119,11 +137,16 @@ class HoldTest(unittest.TestCase):
         why, until = state_host.hold(self.target, 991.0)
         self.assertIn("fenced 1 times", why)
         self.assertEqual(until, 990.0 + 60)
+        # Realistic spaced chain (t=0, 60, 180, 420, 720) exceeds RECENT=600 yet stays within FENCED_RECENT=1800.
+        self.exits((db.FENCED, 0.0), (db.FENCED, 60.0), (db.FENCED, 180.0), (db.FENCED, 420.0), (db.FENCED, 720.0))
+        why5, until5 = state_host.hold(self.target, 721.0)
+        self.assertIn("fenced 5 times", why5)
+        self.assertEqual(until5, 720.0 + 300)
 
 
 class KeeperTest(unittest.TestCase):
     def setUp(self):
-        self.home = Home(self)
+        self.home = _local_home(self)
         self.said = []
         self.target = state_host.Target(self.home.state, Path(REPO), sys.executable, str(self.home.locks),
                                         (("PATH", os.environ.get("PATH", "")),))
@@ -366,7 +389,7 @@ class WatchTest(unittest.TestCase):
 
 class ReportTest(unittest.TestCase):
     def setUp(self):
-        self.home = Home(self)
+        self.home = _local_home(self)
         self.environment = {"COVEY_LOCK_ROOT": str(self.home.locks)}
 
     def test_down_with_its_marks_and_last_exits(self):
@@ -421,7 +444,7 @@ class EntryTest(unittest.TestCase):
     def test_covey_state_runs_from_the_shim_and_the_entry(self):
         self.assertIn('state) shift; exec "{python}" -B "{bin}/covey_state.py" "$@" ;;', core_home.SHIM_TEXT)
         self.assertIn("covey_state.py", memguard.GROUP_PROTECTED_CMD_PATTERNS, "the watchdog leaves it alone")
-        home = Home(self)
+        home = _local_home(self)
         done = subprocess.run([sys.executable, "-B", str(Path(REPO) / "bin" / "covey_state.py"), "status", "--state-dir",
                                str(home.state), "--lock-root", str(home.locks), "--json"], capture_output=True, text=True,
                               timeout=60, cwd="/")
@@ -446,7 +469,7 @@ class EntryTest(unittest.TestCase):
 
         storage_watch.reset()
         self.addCleanup(storage_watch.reset)
-        home = Home(self)
+        home = _local_home(self)
         target = state_host.Target(home.state, Path(REPO), sys.executable, str(home.locks), ())
         fake_proc = mock.Mock(pid=54321)
 
@@ -475,7 +498,7 @@ class EntryTest(unittest.TestCase):
     def test_launch_passes_local_and_log_dirs_with_probe_write_false(self):
         from covey.core import local_paths
 
-        home = Home(self)
+        home = _local_home(self)
         target = state_host.Target(home.state, Path(REPO), sys.executable, str(home.locks), ())
         fake_proc = mock.Mock(pid=65432)
         with mock.patch.object(local_paths, "state_log", wraps=local_paths.state_log) as spy_log, \

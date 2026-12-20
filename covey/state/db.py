@@ -166,7 +166,7 @@ class Database:
         return int(cur.lastrowid)
 
     def reserve_card_seq(self, channel_id: str, card_id: str, field: str = "seq") -> dict:
-        """Atomically increment ``seq`` or ``config_seq`` in ``card_sequences`` inside a short ``BEGIN IMMEDIATE``."""
+        """Atomically increment ``seq`` or ``config_seq`` in ``card_sequences`` inside a short ``BEGIN IMMEDIATE`` (does not append to ``changes``)."""
         if field not in ("seq", "config_seq"):
             raise ValueError(f"unsupported sequence field: {field}")
         now = time.time()

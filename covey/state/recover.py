@@ -9,15 +9,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import time
+import urllib.parse
 import uuid
 
 from covey.state import db, fs, lease, place, version, wal_ship
 
 HEAL_LIMIT = 2
 HEAL_WINDOW = 600.0
+SNAP_NAME_RE = re.compile(r"^snap-(\d+)-c(\d+)-seq(\d+)\.sqlite\.gz$")
 
 
 @dataclass
@@ -164,12 +167,13 @@ def extract_verified_snapshot(epochs_dir: Path, snap_info: dict, dest_path: Path
         return False
 
     try:
-        ok = wal_ship.verify_sqlite_integrity(dest_path)
+        ok = wal_ship.verify_sqlite_integrity(dest_path, immutable=True)
     except sqlite3.Error:
         ok = False
     if not ok:
-        with contextlib.suppress(OSError):
-            dest_path.unlink()
+        for artifact in (dest_path, Path(f"{dest_path}-shm")):
+            with contextlib.suppress(OSError):
+                artifact.unlink()
     return ok
 
 
@@ -303,7 +307,7 @@ def validate_local_db(local_db_path: Path, volatile: bool, was_clean: bool) -> b
             if not ok:
                 return False
     try:
-        return wal_ship.verify_sqlite_integrity(local_db_path)
+        return wal_ship.verify_sqlite_integrity(local_db_path, immutable=not wal_file.exists())
     except sqlite3.Error:
         return False
 
@@ -330,7 +334,7 @@ def record_heal_attempt(lock_root: str | None, key: str, now: float | None = Non
 def dump_orphan_db(conn: sqlite3.Connection, local_dir: Path, epoch: int, log) -> tuple[Path, Path]:
     """Export a standalone openable orphan SQLite backup plus ``.changes.jsonl`` upon fencing (exit 78)."""
     orphan_dir = Path(local_dir) / place.ORPHANED
-    orphan_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    place.ensure_private_dir(orphan_dir, allow_unsticky_parent=(orphan_dir.parts[:2] == ("/", "tmp")))
     stamp = f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:8]}"  # taste: ignore[TASTE017]
     sqlite_dest = orphan_dir / f"ep-{epoch:08d}-{stamp}.sqlite"
     changes_dest = orphan_dir / f"ep-{epoch:08d}-{stamp}.changes.jsonl"
@@ -517,7 +521,18 @@ def _try_recover_from_manifests(
                     if cand_rel == snap_info.get("path"):
                         continue
                     if extract_verified_snapshot(epochs_dir, {"path": cand_rel}, staging_db):
-                        snap_info = {"path": cand_rel, "sha256": wal_ship.sha256_file(candidate), "base_cycle": 0}
+                        parsed = SNAP_NAME_RE.match(candidate.name)
+                        cand_snap_seq = int(parsed.group(1)) if parsed else 0
+                        cand_base_cycle = int(parsed.group(2)) if parsed else 0
+                        cand_base_seq = int(parsed.group(3)) if parsed else 0
+                        snap_info = {
+                            "path": cand_rel,
+                            "sha256": wal_ship.sha256_file(candidate),
+                            "snap_seq": cand_snap_seq,
+                            "base_cycle": cand_base_cycle,
+                            "base_seq": cand_base_seq,
+                            "source_epoch": auth_epoch,
+                        }
                         used_fallback_snap = True
                         recovered_snap = True
                         break
@@ -551,9 +566,38 @@ def _try_recover_from_manifests(
         pending_gen = mint_gen or bool(manifest.get("pending_generation_publish", False))
         resolved_manifest = dict(manifest)
         resolved_manifest["base_snapshot"] = snap_info
+        if used_fallback_snap:
+            resolved_manifest["inherited_wal_segments"] = []
+            resolved_manifest["wal_segments"] = []
         return auth_epoch, resolved_manifest, max_cycle, truncated, pending_gen
 
     return None
+
+
+def _read_local_meta(local_db: Path) -> dict[str, str] | None:
+    resolved = local_db.resolve()
+    encoded = urllib.parse.quote(os.fspath(resolved), safe="/")
+    uri = f"file:{encoded}?mode=ro&immutable=1" if not Path(f"{resolved}-wal").exists() else f"file:{encoded}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, timeout=0)
+        try:
+            return dict(conn.execute("SELECT k, v FROM meta").fetchall())
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+
+
+def _max_manifest_cycle(manifest: dict | None) -> int:
+    if not isinstance(manifest, dict):
+        return 0
+    snap = manifest.get("base_snapshot")
+    highest = int(snap.get("base_cycle") or 0) if isinstance(snap, dict) else 0
+    for key in ("inherited_wal_segments", "wal_segments"):
+        for seg in manifest.get(key, []) or ():
+            if isinstance(seg, dict) and isinstance(seg.get("cycle"), int) and not isinstance(seg.get("cycle"), bool):
+                highest = max(highest, seg["cycle"])
+    return highest
 
 
 def recover_network_db(
@@ -568,31 +612,117 @@ def recover_network_db(
     """Prepare the local SQLite database for a network-backed state directory following claim-first recovery order."""
     state_folder = place.folder(state_dir)
     epochs = place.epochs_dir(state_dir)
-    local_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    local_dir = Path(local_dir)
+    place.ensure_private_dir(local_dir, allow_unsticky_parent=(local_dir.parts[:2] == ("/", "tmp")))
     local_db = local_dir / place.DATABASE
 
     local_fs = fs.inspect(local_dir)
     clean_record = read_clean_local(local_dir)
     was_clean = bool(clean_record and clean_record.get("clean") is True)
-    if local_db.is_file() and not validate_local_db(local_db, local_fs.volatile, was_clean):
-        log(f"local database at {local_db} failed startup validation (volatile={local_fs.volatile}, clean={was_clean})")
-        allowed, count = record_heal_attempt(lock_root, key)
-        if not allowed:
-            raise db.Fatal("corrupt", f"local database damaged {count} times within {int(HEAL_WINDOW)}s")
-        for stale in (local_db, Path(f"{local_db}-wal"), Path(f"{local_db}-shm"), local_dir / place.SHIP_STATE):
-            with contextlib.suppress(FileNotFoundError):
-                stale.unlink()
+    ship_state = None
+    with contextlib.suppress(OSError, ValueError):
+        ship_state = place.load(local_dir / place.SHIP_STATE)
+
+    local_valid = False
+    local_meta: dict[str, str] = {}
+    if local_db.is_file():
+        if validate_local_db(local_db, local_fs.volatile, was_clean):
+            meta_found = _read_local_meta(local_db)
+            if meta_found is not None:
+                local_valid = True
+                local_meta = meta_found
+        if not local_valid:
+            log(f"local database at {local_db} failed startup validation (volatile={local_fs.volatile}, clean={was_clean})")
+            allowed, count = record_heal_attempt(lock_root, key)
+            if not allowed:
+                raise db.Fatal("corrupt", f"local database damaged {count} times within {int(HEAL_WINDOW)}s")
+            for stale in (local_db, Path(f"{local_db}-wal"), Path(f"{local_db}-shm"), local_dir / place.SHIP_STATE):
+                with contextlib.suppress(FileNotFoundError):
+                    stale.unlink()
 
     all_claims = lease.list_claims(epochs)
     prior_claims = [(ep, p) for ep, p in all_claims if (not claimed or ep < target_epoch)]
     manifests = load_manifests(epochs, prior_claims)
+    highest_prior_claim = prior_claims[0][0] if prior_claims else 0
+    auth_ep_preview, auth_manifest_preview = pick_authority(prior_claims, manifests)
+
+    # Identify the lease epoch & generation of an intact local copy from ship_state / clean_local records.
+    local_lease_epoch = 0
+    local_gen = ""
+    local_wal_cycle = 1
+    db_gen = local_meta.get("generation", "")
+    if local_valid and db_gen:
+        if (
+            isinstance(ship_state, dict)
+            and isinstance(ship_state.get("epoch"), int)
+            and not isinstance(ship_state.get("epoch"), bool)
+            and ship_state.get("generation") == db_gen
+        ):
+            local_lease_epoch = int(ship_state["epoch"])
+            local_gen = db_gen
+            if isinstance(ship_state.get("wal_cycle"), int) and not isinstance(ship_state.get("wal_cycle"), bool):
+                local_wal_cycle = max(1, int(ship_state["wal_cycle"]))
+        elif (
+            isinstance(clean_record, dict)
+            and isinstance(clean_record.get("epoch"), int)
+            and not isinstance(clean_record.get("epoch"), bool)
+            and clean_record.get("generation") == db_gen
+        ):
+            local_lease_epoch = int(clean_record["epoch"])
+            local_gen = db_gen
+
+    # Case 0: same-host restart after unclean/degraded_quota stop with no intervening peer epoch -> preserve unshipped local writes.
+    lineage_matches = (
+        auth_manifest_preview is None
+        or auth_ep_preview is None
+        or auth_ep_preview < local_lease_epoch
+        or auth_manifest_preview.get("generation") == local_gen
+    )
+    if local_valid and (not was_clean) and local_lease_epoch > 0 and local_lease_epoch == highest_prior_claim and lineage_matches:
+        _prepare_staged_db(
+            local_db,
+            target_epoch=target_epoch if claimed else 0,
+            mint_new_generation=False,
+            base_generation=local_gen,
+        )
+        with contextlib.suppress(FileNotFoundError):
+            (local_dir / place.SHIP_STATE).unlink()
+        place.fsync_dir(local_dir)
+        database = db.open_database(local_dir, tiered=True, skip_migrate=True)
+        mark_local_dirty(local_dir, target_epoch if claimed else local_lease_epoch, database.generation)
+        next_cycle = max(local_wal_cycle, _max_manifest_cycle(auth_manifest_preview)) + 1
+        log(f"resumed intact unshipped local database from ep-{local_lease_epoch:08d} (next_cycle={next_cycle})")
+        return RecoveryOutcome(
+            database=database,
+            auth_epoch=auth_ep_preview or 0,
+            wal_cycle=next_cycle,
+            base_snapshot=None,
+            inherited_wal_segments=(),
+            own_snapshot_published=False,
+            pending_generation_publish=False,
+            needs_initial_snapshot=True,
+            truncated=False,
+            source="local_resume",
+        )
+
+    # If a peer legally advanced past our unshipped local copy, archive the local copy to orphaned/ before cold recovery overwrites it.
+    if local_valid and (not was_clean) and local_lease_epoch > 0 and highest_prior_claim > local_lease_epoch:
+        try:
+            ro_uri = f"file:{urllib.parse.quote(os.fspath(local_db.resolve()), safe='/')}?mode=ro"
+            stale_conn = sqlite3.connect(ro_uri, uri=True, timeout=0)
+            try:
+                dump_orphan_db(stale_conn, local_dir, local_lease_epoch, log)
+            finally:
+                stale_conn.close()
+        except (OSError, sqlite3.Error) as exc:
+            log(f"failed to archive superseded unshipped local db ep-{local_lease_epoch:08d}: {exc}")
 
     # Case 1: authoritative replica exists under epochs/.
     recovered = _try_recover_from_manifests(epochs, prior_claims, manifests, local_dir, target_epoch if claimed else 0, log)
     if recovered is not None:
         auth_epoch, auth_manifest, max_cycle, truncated, pending_gen = recovered
         database = db.open_database(local_dir, tiered=True, skip_migrate=True)
-        mark_local_dirty(local_dir, database.epoch, database.generation)
+        mark_local_dirty(local_dir, target_epoch if claimed else auth_epoch, database.generation)
         inherited = tuple(
             list(auth_manifest.get("inherited_wal_segments", [])) + list(auth_manifest.get("wal_segments", []))
         )
@@ -613,7 +743,7 @@ def recover_network_db(
     if (state_folder / place.DATABASE).is_file():
         _adopt_legacy_v1_to_local(state_folder, local_dir, target_epoch if claimed else 0, log)
         database = db.open_database(local_dir, tiered=True, skip_migrate=True)
-        mark_local_dirty(local_dir, database.epoch, database.generation)
+        mark_local_dirty(local_dir, target_epoch if claimed else 0, database.generation)
         return RecoveryOutcome(
             database=database,
             auth_epoch=0,
@@ -635,7 +765,7 @@ def recover_network_db(
     _prepare_staged_db(staging_db, target_epoch=target_epoch if claimed else 1, mint_new_generation=False)
     _install_staged_db(staging_db, local_dir)
     database = db.open_database(local_dir, tiered=True, skip_migrate=True)
-    mark_local_dirty(local_dir, database.epoch, database.generation)
+    mark_local_dirty(local_dir, target_epoch if claimed else 0, database.generation)
     return RecoveryOutcome(
         database=database,
         auth_epoch=0,

@@ -13,7 +13,7 @@ SCHEMA_V1_DDL: tuple[str, ...] = (
 )
 
 _SCHEMA_V2_PART1: tuple[str, ...] = (
-    # 1. Global monotonic change log (excludes client_ops; bounded by retention rules updating meta.min_changes_seq).
+    # 1. Global monotonic change log (excludes client_ops and card_sequences; bounded by retention rules updating meta.min_changes_seq).
     """
     CREATE TABLE IF NOT EXISTS changes (
         seq          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -407,7 +407,7 @@ _SCHEMA_V2_PART2: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_cb_card_id ON channel_bindings(channel_id, card_id) WHERE card_id <> ''",
     "CREATE INDEX IF NOT EXISTS idx_cb_entity  ON channel_bindings(entity_type, entity_id, binding_kind)",
     "CREATE INDEX IF NOT EXISTS idx_cb_chat_thread ON channel_bindings(channel_id, chat_id, thread_id)",
-    # 22. Monotonic CardKit sequence counter per card.
+    # 22. Monotonic CardKit sequence counter per card (never appended to changes).
     """
     CREATE TABLE IF NOT EXISTS card_sequences (
         channel_id  TEXT    NOT NULL,

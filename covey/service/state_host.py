@@ -42,6 +42,7 @@ CHECK = 5.0  # Seconds between two looks of the Manager or a Bridge.
 PING = 1.0
 BACKOFF = (1, 2, 5, 10, 30)
 FENCED_BACKOFF = (60, 120, 240, 300)  # Independent long backoff for exit 78 (FENCED), never reset by STEADY.
+FENCED_RECENT = 1800  # Dedicated lookback window covering the full 60+120+240+300+ fenced backoff chain.
 STEADY = 300  # A service that ran this long and ended starts its backoff over.
 RECENT = 600  # Exits older than this say nothing about now.
 LOST_WINDOW = 30.0
@@ -156,23 +157,30 @@ def hold(target: Target, now: float, include_exits: bool = True) -> tuple[str, f
                 now + CHECK)
     if not include_exits:
         return "", 0
-    recent = [item for item in reversed(marks["exits"]) if isinstance(item, dict)
-              and isinstance(item.get("at"), (int, float)) and not isinstance(item.get("at"), bool)
-              and now - item["at"] < RECENT]
-    if not recent:
+    valid_exits = [
+        item for item in reversed(marks["exits"])
+        if isinstance(item, dict)
+        and isinstance(item.get("at"), (int, float))
+        and not isinstance(item.get("at"), bool)
+    ]
+    if not valid_exits:
         return "", 0
-    last = recent[0]
-    if last.get("code") == db.FENCED:
+    newest = valid_exits[0]
+    if newest.get("code") == db.FENCED and now - newest["at"] < FENCED_RECENT:
         fenced_streak = 0
-        for item in recent:
-            if item.get("code") != db.FENCED:
+        for item in valid_exits:
+            if item.get("code") != db.FENCED or now - item["at"] >= FENCED_RECENT:
                 break
             fenced_streak += 1
         wait = FENCED_BACKOFF[min(fenced_streak - 1, len(FENCED_BACKOFF) - 1)]
-        until = last["at"] + wait
+        until = newest["at"] + wait
         if until <= now:
             return "", 0
-        return f"it was fenced {fenced_streak} times in a row: {last.get('why')}", until
+        return f"it was fenced {fenced_streak} times in a row: {newest.get('why')}", until
+    recent = [item for item in valid_exits if now - item["at"] < RECENT]
+    if not recent:
+        return "", 0
+    last = recent[0]
     if last.get("code") == db.FULL:
         until = last["at"] + FULL_WAIT
         if until <= now:

@@ -5,13 +5,13 @@ import contextlib
 from dataclasses import dataclass
 import gzip
 import hashlib
-import json
 import os
 from pathlib import Path
 import sqlite3
 import struct
 import threading
 import time
+import urllib.parse
 
 from covey.state import lease, place, version
 
@@ -224,9 +224,13 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def verify_sqlite_integrity(path: Path) -> bool:
-    """Run full ``PRAGMA integrity_check`` on ``path`` in read-only mode."""
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=0)
+def verify_sqlite_integrity(path: Path, immutable: bool | None = None) -> bool:
+    """Run full ``PRAGMA integrity_check`` on ``path`` in read-only mode (auto-immutable when no ``-wal`` exists)."""
+    resolved = Path(path).resolve()
+    use_immutable = (not Path(f"{resolved}-wal").exists()) if immutable is None else bool(immutable)
+    encoded = urllib.parse.quote(os.fspath(resolved), safe="/")
+    uri = f"file:{encoded}?mode=ro&immutable=1" if use_immutable else f"file:{encoded}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=0)
     try:
         rows = conn.execute("PRAGMA integrity_check").fetchall()
         return rows == [("ok",)]
@@ -255,9 +259,12 @@ class WalShipper:
         self.wal_path = Path(f"{self.local_db_path}-wal")
         self.epochs_dir = Path(epochs_dir)
         self.log = log
+        # Strict lock order: _ship_lock -> _manifest_lock -> wal_rotate_lock; _snap_lock is leaf-only.
+        self._ship_lock = threading.Lock()
         self.wal_rotate_lock = threading.Lock()
         self._manifest_lock = threading.Lock()
         self._snap_lock = threading.Lock()
+        self._closed_for_shipping = False
 
         self.epoch = epoch
         self.generation = generation
@@ -307,7 +314,7 @@ class WalShipper:
         with self._manifest_lock:
             doc = self._build_manifest_locked(clean_shutdown=clean_shutdown)
             ep_dir = lease.epoch_dir(self.epochs_dir, self.epoch)
-            ep_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            place.ensure_dir_synced(ep_dir)
             place.save(ep_dir / "manifest.json", doc)
             self.manifest_pending = False
             return doc
@@ -341,13 +348,23 @@ class WalShipper:
         if saved.get("generation") != self.generation:
             self.needs_resync_snapshot = True
             return False
-        if not self.wal_path.exists():
-            return saved.get("shipped_offset", 0) == 0
-        raw = self.wal_path.read_bytes()
-        if not raw:
-            return saved.get("shipped_offset", 0) == 0
         try:
-            header = parse_wal_header(raw)
+            wal_size = self.wal_path.stat().st_size
+        except FileNotFoundError:
+            return saved.get("shipped_offset", 0) == 0
+        if wal_size == 0:
+            return saved.get("shipped_offset", 0) == 0
+        if wal_size < WAL_HEADER_SIZE:
+            self.needs_resync_snapshot = True
+            return False
+        try:
+            with open(self.wal_path, "rb") as handle:
+                hdr_bytes = handle.read(WAL_HEADER_SIZE)
+        except OSError:
+            self.needs_resync_snapshot = True
+            return False
+        try:
+            header = parse_wal_header(hdr_bytes)
         except ValueError:
             self.needs_resync_snapshot = True
             return False
@@ -356,7 +373,7 @@ class WalShipper:
         if header.salt1 != saved.get("salt1") or header.salt2 != saved.get("salt2"):
             self.needs_resync_snapshot = True
             return False
-        if len(raw) < int(saved.get("shipped_offset", 0)):
+        if wal_size < int(saved.get("shipped_offset", 0)):
             self.needs_resync_snapshot = True
             return False
         return True
@@ -371,111 +388,123 @@ class WalShipper:
 
     def ship_once(self, max_bytes: int = SHIP_CATCHUP_MAX_BYTES) -> str:
         """Ship one contiguous batch of checksum-verified WAL frames; returns ``shipped|idle|quota|io``."""
-        if self.manifest_pending:
-            try:
-                self.write_manifest(clean_shutdown=False)
-            except OSError as exc:
-                return "quota" if exc.errno in lease.FULL_ERRNOS else "io"
-
-        with self.wal_rotate_lock:
-            if not self.wal_path.exists():
+        with self._ship_lock:
+            if self._closed_for_shipping:
                 return "idle"
+            if self.needs_resync_snapshot or self.base_snapshot is None:
+                return "idle"
+            if self.manifest_pending:
+                try:
+                    self.write_manifest(clean_shutdown=False)
+                except OSError as exc:
+                    return "quota" if exc.errno in lease.FULL_ERRNOS else "io"
+
+            with self.wal_rotate_lock:
+                try:
+                    with open(self.wal_path, "rb") as handle:
+                        wal_size = os.fstat(handle.fileno()).st_size
+                        if wal_size < WAL_HEADER_SIZE:
+                            return "idle"
+                        hdr_bytes = handle.read(WAL_HEADER_SIZE)
+                        try:
+                            header = parse_wal_header(hdr_bytes)
+                        except ValueError as exc:
+                            self.log(f"invalid local wal header: {exc}")
+                            return "idle"
+
+                        cycle = self.wal_cycle
+                        if self.awaiting_wal_header:
+                            start_offset = WAL_HEADER_SIZE
+                            prev_c0, prev_c1 = header.cksum1, header.cksum2
+                            include_header = True
+                            first_frame = 1
+                            next_seg_seq = 1
+                        else:
+                            if self.wal_header is None or (header.salt1, header.salt2) != (
+                                self.wal_header.salt1,
+                                self.wal_header.salt2,
+                            ):
+                                self.needs_resync_snapshot = True
+                                return "idle"
+                            start_offset = self.shipped_offset
+                            prev_c0, prev_c1 = self.last_cksum
+                            include_header = False
+                            first_frame = self.frame_count + 1
+                            next_seg_seq = self.seg_seq + 1
+
+                        if start_offset >= wal_size:
+                            return "idle"
+                        frame_size = WAL_FRAME_HEADER_SIZE + header.page_size
+                        handle.seek(start_offset)
+                        window = handle.read(max(max_bytes, frame_size))
+                except FileNotFoundError:
+                    return "idle"
+                except OSError as exc:
+                    self.log(f"read local wal failed: {exc}")
+                    return "io"
+
+                scan = scan_valid_wal_frames(window, header, 0, prev_c0, prev_c1, max_bytes=max_bytes)
+                if scan.frame_count <= 0 or scan.end_offset <= 0:
+                    return "idle"
+
+                chunk = (hdr_bytes + window[: scan.end_offset]) if include_header else window[: scan.end_offset]
+                new_shipped_offset = start_offset + scan.end_offset
+                last_frame = first_frame + scan.frame_count - 1
+                epoch = self.epoch
+
+            # Compress and upload outside wal_rotate_lock so DB writes never stall on NFS.
+            compressed = gzip.compress(chunk, compresslevel=GZIP_LEVEL)
+            gz_sha = hashlib.sha256(compressed).hexdigest()
+            raw_sha = hashlib.sha256(chunk).hexdigest()
+            seg_name = f"wal-c{cycle:06d}-seg-{next_seg_seq:08d}-f{first_frame:08d}-{last_frame:08d}.wal.gz"
+            wal_dir = lease.epoch_dir(self.epochs_dir, epoch) / "wal"
+            seg_path = wal_dir / seg_name
+            rel_path = f"ep-{epoch:08d}/wal/{seg_name}"
+            seg_meta = {
+                "path": rel_path,
+                "sha256": gz_sha,
+                "raw_sha256": raw_sha,
+                "cycle": cycle,
+                "seg_seq": next_seg_seq,
+                "first_frame": first_frame,
+                "last_frame": last_frame,
+                "has_header": include_header,
+                "page_size": header.page_size,
+                "salt1": header.salt1,
+                "salt2": header.salt2,
+                "end_cksum1": scan.end_cksum1,
+                "end_cksum2": scan.end_cksum2,
+                "bytes": len(compressed),
+                "raw_bytes": len(chunk),
+            }
+
             try:
-                raw = self.wal_path.read_bytes()
+                place.ensure_dir_synced(wal_dir)
+                place.save_atomic_bytes(seg_path, compressed)
+                with self._manifest_lock:
+                    if self.epoch != epoch or self._closed_for_shipping:
+                        return "idle"
+                    self.wal_segments.append(seg_meta)
+                    doc = self._build_manifest_locked(clean_shutdown=False)
+                    place.save(lease.epoch_dir(self.epochs_dir, epoch) / "manifest.json", doc)
             except OSError as exc:
-                self.log(f"read local wal failed: {exc}")
+                with self._manifest_lock:
+                    if self.wal_segments and self.wal_segments[-1].get("path") == rel_path:
+                        self.wal_segments.pop()
+                if exc.errno in lease.FULL_ERRNOS:
+                    return "quota"
                 return "io"
-            if len(raw) < WAL_HEADER_SIZE:
-                return "idle"
-            try:
-                header = parse_wal_header(raw)
-            except ValueError as exc:
-                self.log(f"invalid local wal header: {exc}")
-                return "idle"
 
-            cycle = self.wal_cycle
-            if self.awaiting_wal_header:
-                start_offset = WAL_HEADER_SIZE
-                prev_c0, prev_c1 = header.cksum1, header.cksum2
-                include_header = True
-                first_frame = 1
-                next_seg_seq = 1
-            else:
-                if self.wal_header is None or (header.salt1, header.salt2) != (
-                    self.wal_header.salt1,
-                    self.wal_header.salt2,
-                ):
-                    self.needs_resync_snapshot = True
-                    return "idle"
-                start_offset = self.shipped_offset
-                prev_c0, prev_c1 = self.last_cksum
-                include_header = False
-                first_frame = self.frame_count + 1
-                next_seg_seq = self.seg_seq + 1
-
-            if start_offset >= len(raw):
-                return "idle"
-            scan = scan_valid_wal_frames(raw, header, start_offset, prev_c0, prev_c1, max_bytes=max_bytes)
-            if scan.frame_count <= 0 or scan.end_offset <= start_offset:
-                return "idle"
-
-            chunk = raw[: scan.end_offset] if include_header else raw[start_offset : scan.end_offset]
-            last_frame = first_frame + scan.frame_count - 1
-            epoch = self.epoch
-
-        # Compress and upload outside wal_rotate_lock so DB writes never stall on NFS.
-        compressed = gzip.compress(chunk, compresslevel=GZIP_LEVEL)
-        gz_sha = hashlib.sha256(compressed).hexdigest()
-        raw_sha = hashlib.sha256(chunk).hexdigest()
-        seg_name = f"wal-c{cycle:06d}-seg-{next_seg_seq:08d}-f{first_frame:08d}-{last_frame:08d}.wal.gz"
-        wal_dir = lease.epoch_dir(self.epochs_dir, epoch) / "wal"
-        seg_path = wal_dir / seg_name
-        rel_path = f"ep-{epoch:08d}/wal/{seg_name}"
-        seg_meta = {
-            "path": rel_path,
-            "sha256": gz_sha,
-            "raw_sha256": raw_sha,
-            "cycle": cycle,
-            "seg_seq": next_seg_seq,
-            "first_frame": first_frame,
-            "last_frame": last_frame,
-            "has_header": include_header,
-            "page_size": header.page_size,
-            "salt1": header.salt1,
-            "salt2": header.salt2,
-            "end_cksum1": scan.end_cksum1,
-            "end_cksum2": scan.end_cksum2,
-            "bytes": len(compressed),
-            "raw_bytes": len(chunk),
-        }
-
-        try:
-            wal_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            place.save_atomic_bytes(seg_path, compressed)
-            with self._manifest_lock:
-                if self.epoch != epoch:
-                    return "idle"
-                self.wal_segments.append(seg_meta)
-                doc = self._build_manifest_locked(clean_shutdown=False)
-                place.save(lease.epoch_dir(self.epochs_dir, epoch) / "manifest.json", doc)
-        except OSError as exc:
-            with self._manifest_lock:
-                if self.wal_segments and self.wal_segments[-1].get("path") == rel_path:
-                    self.wal_segments.pop()
-            if exc.errno in lease.FULL_ERRNOS:
-                return "quota"
-            return "io"
-
-        with self.wal_rotate_lock:
-            if self.wal_cycle == cycle and self.epoch == epoch:
-                self.wal_header = header
-                self.awaiting_wal_header = False
-                self.shipped_offset = scan.end_offset
-                self.frame_count = last_frame
-                self.seg_seq = next_seg_seq
-                self.last_cksum = (scan.end_cksum1, scan.end_cksum2)
-                self._save_ship_state_locked()
-        return "shipped"
+            with self.wal_rotate_lock:
+                if self.wal_cycle == cycle and self.epoch == epoch:
+                    self.wal_header = header
+                    self.awaiting_wal_header = False
+                    self.shipped_offset = new_shipped_offset
+                    self.frame_count = last_frame
+                    self.seg_seq = next_seg_seq
+                    self.last_cksum = (scan.end_cksum1, scan.end_cksum2)
+                    self._save_ship_state_locked()
+            return "shipped"
 
     def try_truncate_wal(
         self,
@@ -492,8 +521,9 @@ class WalShipper:
                 wal_end = self.wal_path.stat().st_size
             except FileNotFoundError:
                 wal_end = 0
-            # Re-verify under lock: never truncate if any unshipped frame arrived since outer inspection.
-            if wal_end > 0 and self.shipped_offset < wal_end:
+            # Re-verify under lock: never truncate if unshipped frames remain, except when folding all frames into a baseline resync snapshot.
+            allow_resync_fold = force and pin_for_snapshot and (self.needs_resync_snapshot or self.base_snapshot is None)
+            if wal_end > 0 and self.shipped_offset < wal_end and not allow_resync_fold:
                 return False, self.wal_cycle
             if not force:
                 if decide_checkpoint(self.shipped_offset, wal_end, wal_end, idle_s, self.snapshot_pin) != "truncate":
@@ -565,7 +595,7 @@ class WalShipper:
 
             if self.cancel_snapshot.is_set():
                 return None
-            if not verify_sqlite_integrity(snap_tmp):
+            if not verify_sqlite_integrity(snap_tmp, immutable=True):
                 raise RuntimeError("snapshot integrity_check failed")
             raw_sha = raw_hash.hexdigest()
 
@@ -594,7 +624,7 @@ class WalShipper:
 
             snap_name = f"snap-{snap_seq:08d}-c{snap_base_cycle:06d}-seq{base_seq}.sqlite.gz"
             snaps_dir = lease.epoch_dir(self.epochs_dir, epoch) / "snapshots"
-            snaps_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            place.ensure_dir_synced(snaps_dir)
             dest_gz = snaps_dir / snap_name
             dest_sha = snaps_dir / f"{snap_name}.sha256"
 
@@ -613,6 +643,7 @@ class WalShipper:
                     os.fsync(dst.fileno())
                 os.chmod(tmp_upload, 0o600)
                 os.replace(tmp_upload, dest_gz)
+                place.fsync_dir(snaps_dir)
             finally:
                 with contextlib.suppress(OSError):
                     os.unlink(tmp_upload)
@@ -630,7 +661,7 @@ class WalShipper:
             }
 
             with self._manifest_lock:
-                if self.epoch != epoch:
+                if self.epoch != epoch or self._closed_for_shipping or self.cancel_snapshot.is_set():
                     return None
                 self.base_snapshot = snap_info
                 self.inherited_wal_segments = []
@@ -644,7 +675,7 @@ class WalShipper:
             self.gc_epoch_dir()
             return snap_info
         finally:
-            for artifact in (snap_tmp, snap_gz_tmp):
+            for artifact in (snap_tmp, Path(f"{snap_tmp}-wal"), Path(f"{snap_tmp}-shm"), snap_gz_tmp):
                 with contextlib.suppress(OSError):
                     os.unlink(artifact)
             with self._snap_lock:
@@ -691,35 +722,78 @@ class WalShipper:
                 with contextlib.suppress(OSError):
                     (snaps_dir / f"{stale.name}.sha256").unlink()
 
-    def flush_sync(self, budget: float = FLUSH_BUDGET) -> bool:
+    def reset_for_staged_load(self, swap_fn) -> None:
+        """Atomically swap the local database under full shipper locks, clearing stale replica lineage until resync."""
+        with self._ship_lock, self._manifest_lock, self.wal_rotate_lock:
+            new_generation = swap_fn()
+            self.wal_cycle += 1
+            self.awaiting_wal_header = True
+            self.shipped_offset = 0
+            self.frame_count = 0
+            self.seg_seq = 0
+            self.wal_header = None
+            self.last_cksum = (0, 0)
+            self.generation = new_generation
+            self.base_snapshot = None
+            self.inherited_wal_segments = []
+            self.wal_segments = []
+            self.own_snapshot_published = False
+            self.pending_generation_publish = False
+            self.needs_resync_snapshot = True
+            self.manifest_pending = False
+
+    def flush_sync(self, budget: float = FLUSH_BUDGET, close_shipping: bool = False) -> bool:
         """Preempt any in-flight snapshot immediately and flush remaining WAL segments within ``budget`` seconds."""
         self.cancel_snapshot.set()
         deadline = time.monotonic() + budget
         while time.monotonic() < deadline:
             outcome = self.ship_once()
             if outcome == "idle":
-                try:
-                    self.write_manifest(clean_shutdown=True)
+                with self._ship_lock:
+                    if self._closed_for_shipping:
+                        return False
+                    if self.needs_resync_snapshot or self.base_snapshot is None:
+                        if close_shipping:
+                            self._closed_for_shipping = True
+                        return False
+                    try:
+                        self.write_manifest(clean_shutdown=True)
+                    except OSError as exc:
+                        self.log(f"clean_shutdown manifest write failed: {exc}")
+                        if close_shipping:
+                            self._closed_for_shipping = True
+                        return False
+                    if close_shipping:
+                        self._closed_for_shipping = True
                     return True
-                except OSError as exc:
-                    self.log(f"clean_shutdown manifest write failed: {exc}")
-                    return False
             if outcome != "shipped":
+                if close_shipping:
+                    with self._ship_lock:
+                        self._closed_for_shipping = True
                 return False
+        if close_shipping:
+            with self._ship_lock:
+                self._closed_for_shipping = True
         return False
 
-    def retarget_epoch(self, new_epoch: int, generation: str) -> None:
-        """Switch shipper to ``new_epoch`` (after reclaiming ``ep-<E+1>.claim`` from ``degraded_ro``) with manifest inheritance."""
-        with self._manifest_lock, self.wal_rotate_lock:
-            self.inherited_wal_segments = list(self.inherited_wal_segments) + list(self.wal_segments)
-            self.wal_segments = []
-            self.epoch = new_epoch
-            self.generation = generation
-            self.own_snapshot_published = False
-            self.snap_seq = 0
-            self.manifest_pending = True
-            self._save_ship_state_locked()
-        try:
-            self.write_manifest(clean_shutdown=False)
-        except OSError as exc:
-            self.log(f"inherited manifest write for ep-{new_epoch:08d} deferred: {exc}")
+    def retarget_epoch(self, new_epoch: int, generation: str) -> bool:
+        """Switch shipper to ``new_epoch`` (after reclaiming ``ep-<E+1>.claim`` from ``degraded_ro``) with manifest inheritance.
+
+        Returns ``True`` only once ``ep-<new_epoch>/manifest.json`` has been durably written.
+        """
+        with self._ship_lock:
+            with self._manifest_lock, self.wal_rotate_lock:
+                self.inherited_wal_segments = list(self.inherited_wal_segments) + list(self.wal_segments)
+                self.wal_segments = []
+                self.epoch = new_epoch
+                self.generation = generation
+                self.own_snapshot_published = False
+                self.snap_seq = 0
+                self.manifest_pending = True
+                self._save_ship_state_locked()
+            try:
+                self.write_manifest(clean_shutdown=False)
+                return True
+            except OSError as exc:
+                self.log(f"inherited manifest write for ep-{new_epoch:08d} deferred: {exc}")
+                return False

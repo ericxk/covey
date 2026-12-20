@@ -299,18 +299,28 @@ def read_claim(path: Path, epoch: int) -> ClaimInfo:
 
 
 def preallocate_hb_slots(epochs_dir: Path, epoch: int) -> tuple[int, int]:
-    """Preallocate both fixed 4096-byte heartbeat slots with real zero blocks and ``fsync`` (never sparse)."""
+    """Preallocate both fixed 4096-byte heartbeat slots atomically with real zero blocks and ``fsync`` (never sparse)."""
     slot0, slot1 = hb_slot_paths(epochs_dir, epoch)
     zeros = b"\x00" * HB_SLOT_SIZE
     fds: list[int] = []
     try:
         for slot_path in (slot0, slot1):
-            fd = os.open(slot_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-            fds.append(fd)
-            written = 0
-            while written < HB_SLOT_SIZE:
-                written += os.pwrite(fd, zeros[written:], written)
-            os.fsync(fd)
+            tmp_slot = epochs_dir / f".{slot_path.name}.{uuid.uuid4().hex}.tmp"
+            tmp_fd = os.open(tmp_slot, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+            try:
+                try:
+                    written = 0
+                    while written < HB_SLOT_SIZE:
+                        written += os.pwrite(tmp_fd, zeros[written:], written)
+                    os.fsync(tmp_fd)
+                finally:
+                    os.close(tmp_fd)
+                os.replace(tmp_slot, slot_path)
+            except BaseException:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_slot)
+                raise
+            fds.append(os.open(slot_path, os.O_RDWR | os.O_CLOEXEC))
         place.fsync_dir(epochs_dir)
     except BaseException:
         for fd in fds:
@@ -334,29 +344,34 @@ def write_hb_slot(fds: tuple[int, int], hb_seq: int, payload: dict) -> tuple[flo
 
 
 def read_heartbeat(epochs_dir: Path, epoch: int) -> HeartbeatState:
-    """Read both dual heartbeat slots for ``epoch`` and return the highest valid ``hb_seq`` (or ``None`` sentinel)."""
+    """Read both dual heartbeat slots for ``epoch`` and return the highest valid ``hb_seq`` (or ``None`` sentinel).
+
+    Storage I/O errors always report ``read_error=True`` so callers reset observation timers. A single torn/corrupt
+    slot when the sibling slot decodes cleanly uses the intact slot rather than livelocking takeover.
+    """
     slot0, slot1 = hb_slot_paths(epochs_dir, epoch)
     best: tuple[int, int, dict] | None = None
-    saw_error = False
+    saw_io_error = False
+    saw_decode_error = False
     for idx, path in enumerate((slot0, slot1)):
         try:
             raw = path.read_bytes()
         except FileNotFoundError:
             continue
         except OSError:
-            saw_error = True
+            saw_io_error = True
             continue
         try:
             doc = decode_hb_frame(raw)
         except ValueError:
-            saw_error = True
+            saw_decode_error = True
             continue
         if doc is None:
             continue
         seq = doc["hb_seq"]
         if best is None or seq > best[0]:
             best = (seq, idx, doc)
-    if saw_error:
+    if saw_io_error:
         return HeartbeatState(
             hb_seq=best[0] if best is not None else None,
             state=str(best[2].get("state") or "") if best is not None else "",
@@ -364,20 +379,25 @@ def read_heartbeat(epochs_dir: Path, epoch: int) -> HeartbeatState:
             slot=best[1] if best is not None else None,
             read_error=True,
         )
-    if best is None:
-        return HeartbeatState(hb_seq=None, state="", epoch=epoch, slot=None, read_error=False)
-    return HeartbeatState(
-        hb_seq=best[0],
-        state=str(best[2].get("state") or ""),
-        epoch=epoch,
-        slot=best[1],
-        read_error=False,
-    )
+    if best is not None:
+        return HeartbeatState(
+            hb_seq=best[0],
+            state=str(best[2].get("state") or ""),
+            epoch=epoch,
+            slot=best[1],
+            read_error=False,
+        )
+    if saw_decode_error:
+        return HeartbeatState(hb_seq=None, state="", epoch=epoch, slot=None, read_error=True)
+    return HeartbeatState(hb_seq=None, state="", epoch=epoch, slot=None, read_error=False)
 
 
 def try_acquire_claim(epochs_dir: Path, epoch: int, identity: OwnerIdentity) -> bool:
     """Atomically create immutable ``ep-<E>.claim`` via ``os.link`` (with ``samestat`` retry check and ``O_EXCL`` fallback)."""
-    epochs_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not epochs_dir.is_dir():
+        place.ensure_dir_synced(epochs_dir.parent)
+        epochs_dir.mkdir(mode=0o700, exist_ok=True)
+        place.fsync_dir(epochs_dir.parent)
     target = claim_path(epochs_dir, epoch)
     body = json.dumps(
         {
@@ -454,6 +474,48 @@ def has_newer_claim(epochs_dir: Path, epoch: int) -> bool:
     return any(ep > epoch for ep, _ in list_claims(epochs_dir))
 
 
+class _HbSlotHandle:
+    """Ref-counted wrapper over a dual-slot ``(fd0, fd1)`` pair so OS fds never close while ``beat_once`` holds them."""
+
+    def __init__(self, fds: tuple[int, int]):
+        self.fds = fds
+        self._lock = threading.Lock()
+        self._refs = 0
+        self._retired = False
+        self._closed = False
+
+    def acquire(self) -> tuple[int, int] | None:
+        with self._lock:
+            if self._retired or self._closed:
+                return None
+            self._refs += 1
+            return self.fds
+
+    def release(self) -> None:
+        to_close: tuple[int, int] | None = None
+        with self._lock:
+            self._refs -= 1
+            if self._refs <= 0 and self._retired and not self._closed:
+                self._closed = True
+                to_close = self.fds
+        if to_close is not None:
+            for fd in to_close:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+    def retire(self) -> None:
+        to_close: tuple[int, int] | None = None
+        with self._lock:
+            self._retired = True
+            if self._refs <= 0 and not self._closed:
+                self._closed = True
+                to_close = self.fds
+        if to_close is not None:
+            for fd in to_close:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+
 class LeaseManager:
     """Owns immutable epoch claims, dual-slot heartbeat renewal and fencing state for one state directory."""
 
@@ -477,38 +539,87 @@ class LeaseManager:
         self._lock = threading.Lock()
         self.epoch = 0
         self.lease_state = "observing"
-        self.hb_fds: tuple[int, int] | None = None
+        self._hb_handle: _HbSlotHandle | None = None
         self.hb_seq = 0
         self.last_hb_lease_start_mono = 0.0
         self.last_hb_error = ""
         self.fenced_event = threading.Event()
+        self._fenced_wake = None
         self._stop_hb = threading.Event()
         self._hb_thread: threading.Thread | None = None
+        # Persistent observation window state while retrying takeover from unclaimed_ro.
+        self._ro_tracked_epoch = -1
+        self._ro_last_hb_seq: int | None = None
+        self._ro_obs_start = 0.0
 
-    def _close_hb_fds_locked(self) -> None:
-        fds = self.hb_fds
-        self.hb_fds = None
-        if fds is not None:
-            for fd in fds:
-                with contextlib.suppress(OSError):
-                    os.close(fd)
+    @property
+    def hb_fds(self) -> tuple[int, int] | None:
+        with self._lock:
+            return self._hb_handle.fds if self._hb_handle is not None else None
 
-    def _activate_epoch_locked(self, epoch: int, fds: tuple[int, int], state: str) -> float:
-        self._close_hb_fds_locked()
+    def set_fenced_wake(self, wake) -> None:
+        """Register an immediate wakeup callback invoked once when the lease transitions to ``fenced``."""
+        with self._lock:
+            self._fenced_wake = wake
+
+    def _detach_hb_handle_locked(self) -> _HbSlotHandle | None:
+        handle = self._hb_handle
+        self._hb_handle = None
+        return handle
+
+    def _activate_epoch(self, epoch: int, fds: tuple[int, int], state: str, hb_seq: int = 1) -> float:
         payload = {
             "epoch": epoch,
             "service_id": self.identity.service_id,
             "pid": self.identity.pid,
             "state": state,
         }
-        t_start, _ = write_hb_slot(fds, 1, payload)
-        self.epoch = epoch
-        self.hb_fds = fds
-        self.hb_seq = 1
-        self.last_hb_lease_start_mono = t_start
-        self.last_hb_error = ""
-        self.lease_state = state
+        t_start, _ = write_hb_slot(fds, hb_seq, payload)
+        new_handle = _HbSlotHandle(fds)
+        with self._lock:
+            old_handle = self._detach_hb_handle_locked()
+            self.epoch = epoch
+            self._hb_handle = new_handle
+            self.hb_seq = hb_seq
+            self.last_hb_lease_start_mono = t_start
+            self.last_hb_error = ""
+            self.lease_state = state
+        if old_handle is not None:
+            old_handle.retire()
         return t_start
+
+    def _arm_existing_epoch(self, epoch: int, last_seq: int, initial_state: str) -> str:
+        """Attach to an epoch claim already owned by this exact process identity and arm its heartbeat slots."""
+        slot0, slot1 = hb_slot_paths(self.epochs_dir, epoch)
+        fds: tuple[int, int] | None = None
+        try:
+            if (
+                slot0.is_file()
+                and slot1.is_file()
+                and slot0.stat().st_size == HB_SLOT_SIZE
+                and slot1.stat().st_size == HB_SLOT_SIZE
+            ):
+                fd0 = os.open(slot0, os.O_RDWR | os.O_CLOEXEC)
+                try:
+                    fd1 = os.open(slot1, os.O_RDWR | os.O_CLOEXEC)
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        os.close(fd0)
+                    raise
+                fds = (fd0, fd1)
+            else:
+                fds = preallocate_hb_slots(self.epochs_dir, epoch)
+            self._activate_epoch(epoch, fds, initial_state, hb_seq=max(1, last_seq + 1))
+        except OSError as exc:
+            if fds is not None:
+                for fd in fds:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+            if exc.errno in FULL_ERRNOS:
+                self.log(f"re-arming self ep-{epoch:08d} hit full disk: {exc}")
+                return "full"
+            raise
+        return "ok"
 
     def _claim_and_arm(self, target_epoch: int, initial_state: str) -> str:
         """Attempt atomic claim + dual-slot preallocation + first heartbeat; returns ``ok``, ``exists`` or ``full``."""
@@ -529,8 +640,7 @@ class LeaseManager:
                 return "full"
             raise
         try:
-            with self._lock:
-                self._activate_epoch_locked(target_epoch, fds, initial_state)
+            self._activate_epoch(target_epoch, fds, initial_state, hb_seq=1)
         except OSError as exc:
             for fd in fds:
                 with contextlib.suppress(OSError):
@@ -540,6 +650,50 @@ class LeaseManager:
                 return "full"
             raise
         return "ok"
+
+    def _observe_step(
+        self,
+        tracked_epoch: int,
+        last_hb_seq: int | None,
+        obs_start: float,
+    ) -> tuple[str, int, int | None, float]:
+        """Run one takeover observation step through ``decide_takeover`` (shared by boot and ``unclaimed_ro`` retries)."""
+        claims = list_claims(self.epochs_dir)
+        now = time.monotonic()
+        if not claims:
+            return "takeover", 0, None, now
+
+        highest_epoch, highest_path = claims[0]
+        hb = read_heartbeat(self.epochs_dir, highest_epoch)
+        if highest_epoch != tracked_epoch:
+            tracked_epoch = highest_epoch
+            last_hb_seq = hb.hb_seq
+            obs_start = now
+        elif hb.read_error or hb.hb_seq != last_hb_seq:
+            last_hb_seq = hb.hb_seq
+            obs_start = now
+
+        claim = read_claim(highest_path, highest_epoch)
+        holder_alive: bool | None = None
+        if claim.valid and same_container(claim, self.identity):
+            holder_alive = same_container_process_alive(claim)
+        probe_claim = ClaimInfo(
+            epoch=claim.epoch,
+            path=claim.path,
+            valid=claim.valid,
+            boot_id=claim.boot_id,
+            pid_ns=claim.pid_ns,
+            net_ns=claim.net_ns,
+            pid=claim.pid,
+            proc_start=claim.proc_start,
+            service_id=claim.service_id,
+            holder_alive=holder_alive,
+        )
+        observed = 0.0 if hb.read_error else (now - obs_start)
+        decision = decide_takeover(probe_claim, hb, self.identity, observed, self.ttl)
+        if decision == "reset":
+            obs_start = now
+        return decision, highest_epoch, last_hb_seq, obs_start
 
     def observe_and_claim(self, stop_event: threading.Event) -> tuple[bool, int]:
         """Observe current highest claim (same-container fast path or monotonic TTL) then atomically claim next epoch.
@@ -555,54 +709,25 @@ class LeaseManager:
         obs_start = time.monotonic()
 
         while not stop_event.is_set():
-            claims = list_claims(self.epochs_dir)
-            if not claims:
-                outcome = self._claim_and_arm(1, "recovering")
-                if outcome == "ok":
-                    self.start_heartbeat()
-                    return True, 1
-                if outcome == "full":
-                    with self._lock:
-                        self.lease_state = "unclaimed_ro"
-                    return False, 0
-                continue
-
-            highest_epoch, highest_path = claims[0]
-            if highest_epoch != tracked_epoch:
-                tracked_epoch = highest_epoch
-                hb = read_heartbeat(self.epochs_dir, highest_epoch)
-                last_hb_seq = hb.hb_seq
-                obs_start = time.monotonic()
-            else:
-                hb = read_heartbeat(self.epochs_dir, highest_epoch)
-                if hb.read_error or hb.hb_seq != last_hb_seq:
-                    last_hb_seq = hb.hb_seq
-                    obs_start = time.monotonic()
-
-            claim = read_claim(highest_path, highest_epoch)
-            holder_alive: bool | None = None
-            if claim.valid and same_container(claim, self.identity):
-                holder_alive = same_container_process_alive(claim)
-            probe_claim = ClaimInfo(
-                epoch=claim.epoch,
-                path=claim.path,
-                valid=claim.valid,
-                boot_id=claim.boot_id,
-                pid_ns=claim.pid_ns,
-                net_ns=claim.net_ns,
-                pid=claim.pid,
-                proc_start=claim.proc_start,
-                service_id=claim.service_id,
-                holder_alive=holder_alive,
+            decision, highest_epoch, last_hb_seq, obs_start = self._observe_step(
+                tracked_epoch, last_hb_seq, obs_start
             )
-            observed = 0.0 if hb.read_error else (time.monotonic() - obs_start)
-            decision = decide_takeover(probe_claim, hb, self.identity, observed, self.ttl)
+            tracked_epoch = highest_epoch
 
-            if decision == "reset":
-                obs_start = time.monotonic()
-            elif decision == "self":
+            if decision == "self":
+                if self.epoch != highest_epoch or self.hb_fds is None:
+                    outcome = self._arm_existing_epoch(highest_epoch, last_hb_seq or 0, "recovering")
+                    if outcome == "full":
+                        with self._lock:
+                            self.lease_state = "unclaimed_ro"
+                            self._ro_tracked_epoch = tracked_epoch
+                            self._ro_last_hb_seq = last_hb_seq
+                            self._ro_obs_start = obs_start
+                        return False, highest_epoch
+                self.start_heartbeat()
                 return True, highest_epoch
-            elif decision == "takeover":
+
+            if decision == "takeover":
                 target_epoch = highest_epoch + 1
                 outcome = self._claim_and_arm(target_epoch, "recovering")
                 if outcome == "ok":
@@ -611,8 +736,12 @@ class LeaseManager:
                 if outcome == "full":
                     with self._lock:
                         self.lease_state = "unclaimed_ro"
+                        self._ro_tracked_epoch = tracked_epoch
+                        self._ro_last_hb_seq = last_hb_seq
+                        self._ro_obs_start = obs_start
                     return False, highest_epoch
                 # Another writer beat us to target_epoch; immediately loop to observe the new highest epoch.
+                tracked_epoch = -1
                 continue
 
             stop_event.wait(self.observe_poll)
@@ -636,49 +765,67 @@ class LeaseManager:
         with self._lock:
             state = self.lease_state
             epoch = self.epoch
-            fds = self.hb_fds
+            handle = self._hb_handle
             next_seq = self.hb_seq + 1
-        if fds is None or epoch <= 0 or state in ("degraded_ro", "unclaimed_ro", "fenced", "observing"):
+            if handle is None or epoch <= 0 or state in ("degraded_ro", "unclaimed_ro", "fenced", "observing"):
+                return False
+            fds = handle.acquire()
+        if fds is None:
             return False
 
         try:
-            if has_newer_claim(self.epochs_dir, epoch):
-                self._mark_fenced(f"newer claim detected past ep-{epoch:08d}")
+            try:
+                if has_newer_claim(self.epochs_dir, epoch):
+                    self._mark_fenced(f"newer claim detected past ep-{epoch:08d}")
+                    return False
+                with self._lock:
+                    if self.epoch != epoch or self.lease_state in ("degraded_ro", "unclaimed_ro", "fenced", "observing"):
+                        return False
+                    state = self.lease_state
+                payload = {
+                    "epoch": epoch,
+                    "service_id": self.identity.service_id,
+                    "pid": self.identity.pid,
+                    "state": state,
+                }
+                t_start, _ = write_hb_slot(fds, next_seq, payload)
+            except OSError as exc:
+                now = time.monotonic()
+                with self._lock:
+                    if self.epoch == epoch:
+                        self.last_hb_error = str(exc)
+                        if (
+                            self.last_hb_lease_start_mono > 0.0
+                            and (now - self.last_hb_lease_start_mono) >= self.isolation_ro_s
+                            and self.lease_state not in ("fenced", "unclaimed_ro")
+                        ):
+                            self.lease_state = "degraded_ro"
+                        elif self.lease_state == "healthy":
+                            self.lease_state = "degraded_io"
+                self.log(f"heartbeat pwrite/fsync failed at ep-{epoch:08d}: {exc}")
                 return False
-            payload = {
-                "epoch": epoch,
-                "service_id": self.identity.service_id,
-                "pid": self.identity.pid,
-                "state": state,
-            }
-            t_start, _ = write_hb_slot(fds, next_seq, payload)
-        except OSError as exc:
-            now = time.monotonic()
-            with self._lock:
-                self.last_hb_error = str(exc)
-                if self.last_hb_lease_start_mono > 0.0 and (now - self.last_hb_lease_start_mono) >= self.isolation_ro_s:
-                    self.lease_state = "degraded_ro"
-                elif self.lease_state == "healthy":
-                    self.lease_state = "degraded_io"
-            self.log(f"heartbeat pwrite/fsync failed at ep-{epoch:08d}: {exc}")
-            return False
 
-        with self._lock:
-            # Never silently pull out of degraded_ro/fenced without reclaiming ep-<E+1>.claim.
-            if self.epoch != epoch or self.lease_state in ("degraded_ro", "unclaimed_ro", "fenced"):
-                return False
-            self.hb_seq = next_seq
-            self.last_hb_lease_start_mono = t_start
-            self.last_hb_error = ""
-        return True
+            with self._lock:
+                # Never silently pull out of degraded_ro/fenced without reclaiming ep-<E+1>.claim.
+                if self.epoch != epoch or self.lease_state in ("degraded_ro", "unclaimed_ro", "fenced"):
+                    return False
+                self.hb_seq = next_seq
+                self.last_hb_lease_start_mono = t_start
+                self.last_hb_error = ""
+            return True
+        finally:
+            handle.release()
 
     def _mark_fenced(self, reason: str) -> None:
         with self._lock:
             already = self.lease_state == "fenced"
             self.lease_state = "fenced"
+            wake = self._fenced_wake
         self.fenced_event.set()
         if not already:
             self.log(f"fenced: {reason}")
+            if wake is not None:
+                wake()
 
     def check_write_gate(self, now_mono: float | None = None) -> str:
         """Pure in-memory write-gate check for the database thread (zero syscalls)."""
@@ -700,22 +847,54 @@ class LeaseManager:
         if changed:
             self.log(f"entered degraded_ro: {reason}")
 
-    def set_state(self, state: str) -> None:
+    def set_state(self, state: str) -> bool:
+        """Update lease state while forbidding silent exit from ``fenced``, ``degraded_ro`` or ``unclaimed_ro`` to writable states."""
         with self._lock:
             if self.lease_state == "fenced":
-                return
+                return False
+            if self.lease_state in ("degraded_ro", "unclaimed_ro") and state in (WRITABLE_LEASE_STATES | {"recovering"}):
+                return False
             self.lease_state = state
+            return True
+
+    def transition_if(
+        self,
+        allowed_from: frozenset[str] | tuple[str, ...],
+        target: str,
+        expected_epoch: int | None = None,
+    ) -> bool:
+        """Compare-and-swap state transition guarding background loops against stale local lease snapshots."""
+        with self._lock:
+            if self.lease_state == "fenced":
+                return False
+            if self.lease_state in ("degraded_ro", "unclaimed_ro") and target in (WRITABLE_LEASE_STATES | {"recovering"}):
+                return False
+            if expected_epoch is not None and self.epoch != expected_epoch:
+                return False
+            if self.lease_state not in allowed_from:
+                return False
+            self.lease_state = target
+            return True
+
+    def promote_writable(self, expected_epoch: int, target: str = "catching_up") -> bool:
+        """Dedicated exit from ``recovering`` to a writable state after ``ep-<E>/manifest.json`` is persisted."""
+        if target not in WRITABLE_LEASE_STATES:
+            raise ValueError(f"promote_writable requires a writable state, got {target!r}")
+        return self.transition_if(("recovering",), target, expected_epoch=expected_epoch)
 
     def try_reclaim_from_ro(self) -> str:
-        """Exit ``degraded_ro`` or ``unclaimed_ro`` ONLY by atomically claiming ``ep-<E+1>.claim`` (pierces negative dentry cache)."""
+        """Exit ``degraded_ro`` or ``unclaimed_ro`` ONLY by atomically claiming a new epoch into non-writable ``recovering``."""
         with self._lock:
             state = self.lease_state
             current_epoch = self.epoch
+            tracked_epoch = self._ro_tracked_epoch
+            last_hb_seq = self._ro_last_hb_seq
+            obs_start = self._ro_obs_start
 
         if state == "degraded_ro":
             target_epoch = current_epoch + 1
             try:
-                outcome = self._claim_and_arm(target_epoch, "catching_up")
+                outcome = self._claim_and_arm(target_epoch, "recovering")
             except OSError as exc:
                 self.log(f"reclaim ep-{target_epoch:08d} failed: {exc}")
                 return "retry"
@@ -724,23 +903,57 @@ class LeaseManager:
                 return "fenced"
             if outcome == "ok":
                 self.start_heartbeat()
-                self.log(f"reclaimed lease at ep-{target_epoch:08d} from degraded_ro")
+                self.log(f"reclaimed lease at ep-{target_epoch:08d} from degraded_ro (awaiting manifest)")
                 return "reclaimed"
             return "retry"
 
         if state == "unclaimed_ro":
             try:
-                claims = list_claims(self.epochs_dir)
-                highest = claims[0][0] if claims else 0
-                target_epoch = highest + 1
+                decision, highest_epoch, new_hb_seq, new_obs_start = self._observe_step(
+                    tracked_epoch, last_hb_seq, obs_start
+                )
+            except OSError as exc:
+                self.log(f"unclaimed_ro observe step failed: {exc}")
+                return "retry"
+            with self._lock:
+                self._ro_tracked_epoch = highest_epoch
+                self._ro_last_hb_seq = new_hb_seq
+                self._ro_obs_start = new_obs_start
+
+            if decision == "self":
+                try:
+                    outcome = self._arm_existing_epoch(highest_epoch, new_hb_seq or 0, "recovering")
+                except OSError as exc:
+                    self.log(f"unclaimed_ro re-arm ep-{highest_epoch:08d} failed: {exc}")
+                    return "retry"
+                if outcome == "ok":
+                    self.start_heartbeat()
+                    self.log(f"re-armed ep-{highest_epoch:08d} from unclaimed_ro")
+                    return "claimed"
+                return "retry"
+
+            if decision != "takeover":
+                return "retry"
+
+            target_epoch = highest_epoch + 1
+            try:
                 outcome = self._claim_and_arm(target_epoch, "recovering")
             except OSError as exc:
                 self.log(f"unclaimed_ro claim retry failed: {exc}")
                 return "retry"
             if outcome == "ok":
+                with self._lock:
+                    self._ro_tracked_epoch = -1
+                    self._ro_last_hb_seq = None
+                    self._ro_obs_start = 0.0
                 self.start_heartbeat()
                 self.log(f"claimed ep-{target_epoch:08d} from unclaimed_ro")
                 return "claimed"
+            if outcome == "exists":
+                with self._lock:
+                    self._ro_tracked_epoch = -1
+                    self._ro_last_hb_seq = None
+                    self._ro_obs_start = 0.0
             return "retry"
 
         return "noop"
@@ -759,4 +972,6 @@ class LeaseManager:
         if thread is not None and thread.is_alive():
             thread.join(2.0)
         with self._lock:
-            self._close_hb_fds_locked()
+            handle = self._detach_hb_handle_locked()
+        if handle is not None:
+            handle.retire()
