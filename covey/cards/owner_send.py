@@ -213,16 +213,20 @@ def owner_send_card(record, view) -> dict:
         label = "发出的原文：" if state == "sent" else "正文："
         if not view.get("hide"):
             elements.append(md(label + "\n" + "\n".join(literal(line) for line in masked(text).split("\n"))))
+    reason_text = str(record.get("reason") or "")
+    has_plugin_guide = "设置 → 插件" in reason_text
+    has_resend_hint = "重新发送" in reason_text
+    needs_plugin_note = state == "unsent" and "登录" in reason_text and not has_plugin_guide
     lines = {
-        "unsent": "没发出：" + literal(record.get("reason") or "发送失败")
-        + ("。" if view.get("confirm") else "。改好正文可以点“重新发送”。"),
+        "unsent": "没发出：" + literal(reason_text or "发送失败")
+        + ("。" if view.get("confirm") or has_resend_hint else "。改好正文可以点“重新发送”。"),
         "sent": f"{record.get('sent_at_text') or ''} 发出" + ("，读回确认" if record.get("message_id") else "") + "。",
-        "uncertain": "发送工具没给出结果（" + literal(record.get("reason") or "没有结果") + "），不会自动重发，请到会话里看一眼。",
+        "uncertain": "发送工具没给出结果（" + literal(reason_text or "没有结果") + "），不会自动重发，请到会话里看一眼。",
         "sending": "以你的身份发送中，约 1 分钟。",
     }
     if state in lines:
         elements.append(note(lines[state]))
-    if state == "unsent" and "登录" in str(record.get("reason") or ""):
+    if needs_plugin_note:
         elements.append(note("请先到工作台「设置 → 插件」扫码登录，再点“重新发送”。"))
     if view.get("notice"):
         elements.append(ui.receipt(view["notice"]))

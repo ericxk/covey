@@ -85,7 +85,9 @@ ASK_GONE = "⚠️ 先问一句没有问：写这条草稿的话题找不到了�
 WITHDRAWN = "话题撤回了这条草稿"
 WITHDRAWN_NOTICE = "话题撤回了这条草稿，不发了。"
 REPEATS = ("drafted", "unsent", "sending", "sent", "uncertain")  # An older draft of the same id and text: no second card.
-TOP_SETTLED = frozenset({"sent", "unsent", "uncertain", "declined", "superseded"})  # Settled states repainted on the top card.
+TOP_SETTLED = frozenset({
+    "sent", "unsent", "uncertain", "declined", "superseded", "choose", "drafted", "unresolved",
+})  # States repainted on the top card (excluding transient ``sending``).
 WEB_ACTIONS = ("send", "drop", "pick", "ask")
 WEB_SETTLED_REASONS = {
     "sending": "这条草稿正在发送中，请勿重复操作",
@@ -238,15 +240,41 @@ def _group_from_cli(candidate) -> dict:
             "name": str(candidate.get("name") or ""), "department": detail, "email": ""}
 
 
+def _split_platform_ids(raw_primary: str, raw_secondary: str, raw_open: str, *, open_prefix: str) -> tuple[str, str]:
+    """Keep both numeric/primary ID and open ID (e.g. ``ou_`` / ``oc_``) without discarding either."""
+    candidates = [v for v in (raw_primary, raw_secondary, raw_open) if v]
+    open_id = raw_open
+    if not open_id:
+        for val in candidates:
+            if val.startswith(open_prefix):
+                open_id = val
+                break
+    numeric_id = next((val for val in candidates if val.isdigit()), "")
+    primary_id = numeric_id or raw_primary or raw_secondary or open_id
+    return primary_id, open_id
+
+
+def _prefer_send_id(recipient: dict, primary_key: str, open_key: str) -> str:
+    """Prefer a pure numeric ID when calling a plugin sender; fall back to the open ID otherwise."""
+    primary = str(recipient.get(primary_key) or "").strip()
+    fallback = str(recipient.get(open_key) or "").strip()
+    if primary.isdigit():
+        return primary
+    if fallback.isdigit():
+        return fallback
+    return primary or fallback
+
+
 def _plugin_person(row: dict) -> dict | None:
     """Normalize one ``im.contacts_search`` / ``im.search`` contact row into an owner-send recipient."""
     if str(row.get("kind") or "").strip().lower() == "bot":
         return None
-    contact_id = _first_str(row, "contact_id", "user_id")
-    open_id = str(row.get("open_id") or "").strip()
-    if not open_id and contact_id.startswith("ou_"):
-        open_id = contact_id
-    user_id = str(row.get("user_id") or "").strip() or contact_id or open_id
+    user_id, open_id = _split_platform_ids(
+        str(row.get("user_id") or "").strip(),
+        str(row.get("contact_id") or "").strip(),
+        str(row.get("open_id") or "").strip(),
+        open_prefix="ou_",
+    )
     if not open_id and not user_id:
         return None
     name = str(row.get("name") or "").strip()
@@ -257,12 +285,18 @@ def _plugin_person(row: dict) -> dict | None:
         email = subtitle
     elif not department and subtitle and subtitle != email:
         department = subtitle
-    chat_id = _first_str(row, "open_chat_id", "existing_chat_id", "chat_id")
+    chat_id, open_chat_id = _split_platform_ids(
+        str(row.get("chat_id") or "").strip(),
+        str(row.get("existing_chat_id") or "").strip(),
+        str(row.get("open_chat_id") or "").strip(),
+        open_prefix="oc_",
+    )
     return {
         "kind": "p2p",
         "open_id": open_id,
         "user_id": user_id,
         "chat_id": chat_id,
+        **({"open_chat_id": open_chat_id} if open_chat_id else {}),
         "name": name,
         "department": department,
         "email": email,
@@ -274,7 +308,12 @@ def _plugin_group(row: dict) -> dict | None:
     chat_type = (_first_str(row, "chat_type", "kind") or "group").lower()
     if chat_type == "p2p":
         return None
-    chat_id = _first_str(row, "open_chat_id", "chat_id")
+    chat_id, open_chat_id = _split_platform_ids(
+        str(row.get("chat_id") or "").strip(),
+        "",
+        str(row.get("open_chat_id") or "").strip(),
+        open_prefix="oc_",
+    )
     name = _first_str(row, "title", "name")
     if not chat_id:
         return None
@@ -289,55 +328,62 @@ def _plugin_group(row: dict) -> dict | None:
         "kind": "group",
         "open_id": "",
         "chat_id": chat_id,
+        **({"open_chat_id": open_chat_id} if open_chat_id else {}),
         "name": name,
         "department": " · ".join(parts),
         "email": "",
     }
 
 
-def _resolve_via_plugin(searcher, ctx, to) -> tuple[dict, list, str]:
-    """Resolve ``to`` through an enabled v1 plugin's standard IM search RPCs."""
+def _resolve_via_plugin(searcher, ctx, to) -> tuple[dict, list, str, bool]:
+    """Resolve ``to`` through an enabled v1 plugin's standard IM search RPCs, returning ``(recipient, candidates, reason, auth_blocked)``."""
     if to.get("chat_id"):
         cid = str(to["chat_id"]).strip()
         try:
             info = searcher.chat_info(ctx, cid)
         except PluginSearchError as exc:
             if exc.auth:
-                return {}, [], str(exc)
-            info = None
-        if info:
-            kind = "p2p" if _first_str(info, "chat_type", "chat_mode").lower() == "p2p" else "group"
-            return {
-                "kind": kind,
-                "open_id": "",
-                "chat_id": _first_str(info, "open_chat_id", "chat_id") or cid,
-                "name": _first_str(info, "title", "name"),
-                "department": "",
-                "email": "",
-            }, [], ""
+                return {}, [], str(exc), True
+            return {}, [], f"查不到会话 {cid}（{cut(str(exc), 80)}），请改写群名或对方姓名", False
+        if not info:
+            return {}, [], f"查不到会话 {cid}，请改写群名或对方姓名", False
+        raw_type = _first_str(info, "chat_type", "chat_mode").lower()
+        if raw_type == "p2p":
+            kind = "p2p"
+        elif raw_type:
+            kind = "group"
+        else:
+            kind = "group" if records.target_group(to) else "p2p"
+        chat_id, open_chat_id = _split_platform_ids(
+            str(info.get("chat_id") or "").strip(),
+            cid,
+            str(info.get("open_chat_id") or "").strip(),
+            open_prefix="oc_",
+        )
         return {
-            "kind": "group" if records.target_group(to) else "p2p",
+            "kind": kind,
             "open_id": "",
-            "chat_id": cid,
-            "name": records.target_group(to) or str(to.get("name") or "").strip(),
+            "chat_id": chat_id or cid,
+            **({"open_chat_id": open_chat_id} if open_chat_id else {}),
+            "name": _first_str(info, "title", "name"),
             "department": "",
             "email": "",
-        }, [], ""
+        }, [], "", False
 
     group_query = records.target_group(to)
     if group_query:
         try:
             raw_chats = searcher.search_chats(ctx, group_query, limit=PICKS * 2)
         except PluginSearchError as exc:
-            return {}, [], str(exc)
+            return {}, [], str(exc), bool(exc.auth)
         found = [g for g in (_plugin_group(row) for row in raw_chats) if g]
         exact = [g for g in found if g["name"] == group_query]
         pool = exact or found
         if len(pool) == 1:
-            return pool[0], [], ""
+            return pool[0], [], "", False
         if len(pool) > 1:
-            return {}, pool[:PICKS], ""
-        return {}, [], f"按群名“{group_query}”没查到群"
+            return {}, pool[:PICKS], "", False
+        return {}, [], f"按群名“{group_query}”没查到群", False
 
     tried: list[str] = []
     for kind in ("email", "open_id", "name"):
@@ -348,7 +394,7 @@ def _resolve_via_plugin(searcher, ctx, to) -> tuple[dict, list, str]:
             raw_people = searcher.search_contacts(ctx, query, limit=PICKS * 2)
         except PluginSearchError as exc:
             if exc.auth:
-                return {}, [], str(exc)
+                return {}, [], str(exc), True
             tried.append(f"按{kind}查失败：{cut(str(exc), 60)}")
             continue
         found = [p for p in (_plugin_person(row) for row in raw_people) if p]
@@ -364,33 +410,33 @@ def _resolve_via_plugin(searcher, ctx, to) -> tuple[dict, list, str]:
             exact = [p for p in found if p["name"] == query]
             found = exact or found
         if len(found) == 1:
-            return found[0], [], ""
+            return found[0], [], "", False
         if len(found) > 1:
-            return {}, found[:PICKS], ""
+            return {}, found[:PICKS], "", False
         if kind == "name":
             # 若模型把群名写进 name 且按人未查到，兜底查一次群名避免误判找不到。
             try:
                 raw_groups = searcher.search_chats(ctx, query, limit=PICKS * 2)
             except PluginSearchError as exc:
                 if exc.auth:
-                    return {}, [], str(exc)
+                    return {}, [], str(exc), True
                 raw_groups = []
             groups = [g for g in (_plugin_group(row) for row in raw_groups) if g]
             exact_groups = [g for g in groups if g["name"] == query]
             gpool = exact_groups or groups
             if len(gpool) == 1:
-                return gpool[0], [], ""
+                return gpool[0], [], "", False
             if len(gpool) > 1:
-                return {}, gpool[:PICKS], ""
+                return {}, gpool[:PICKS], "", False
         tried.append(f"按{kind}没查到")
-    return {}, [], "；".join(tried) or "没有收件人"
+    return {}, [], "；".join(tried) or "没有收件人", False
 
 
 def resolve(profile, to, *, searcher=None, ctx=None, is_plugin: bool = False) -> tuple[dict, list, str]:
     """(recipient, candidates, why neither) of a draft's ``to``: prefers enabled v1 plugin search RPCs when
     ``searcher`` and ``ctx`` are available, falling back to legacy ``profile`` (COVEY_PROXY_PROFILE) otherwise."""
     if searcher is not None and ctx is not None and searcher.can_search(ctx):
-        return _resolve_via_plugin(searcher, ctx, to)
+        return _resolve_via_plugin(searcher, ctx, to)[:3]
     if not profile:
         if is_plugin:
             return {}, [], f"插件尚未就绪或未登录，{PLUGIN_LOGIN_HINT}"
@@ -561,12 +607,14 @@ class OwnerSend:
         web = self.proxy.web
         is_plugin = bool(hasattr(web, "is_plugin_sender") and web.is_plugin_sender(ctx.state_dir))
         searcher = web.plugin_searcher(ctx.state_dir) if is_plugin and hasattr(web, "plugin_searcher") else None
+        if searcher is not None and searcher.can_search(ctx):
+            return _resolve_via_plugin(searcher, ctx, to)
         recipient, candidates, reason = resolve(
             settings.get("user_profile", ""), to, searcher=searcher, ctx=ctx, is_plugin=is_plugin,
         )
         auth_blocked = bool(
             not recipient and not candidates and reason
-            and ("登录" in reason or "扫码" in reason or (is_plugin and "未就绪" in reason))
+            and ("登录" in reason or "扫码" in reason or (is_plugin and "尚未就绪" in reason))
         )
         return recipient, candidates, reason, auth_blocked
 
@@ -849,6 +897,7 @@ class OwnerSend:
             self.refresh_top(ctx, record, "declined")
             self._notify_change(record.get("topic_id"))
         elif outcome == "owner_send_pick":
+            self.refresh_top(ctx, record, "drafted")
             self._notify_change(record.get("topic_id"))
         return outcome
 
@@ -1042,6 +1091,7 @@ class OwnerSend:
 
         if action == "pick":
             self.notify_not_updated(ctx, updated, failed, where="已选好收件人，只是飞书草稿卡面没刷新", defer=True)
+            self.refresh_top(ctx, updated, "drafted")
             self._notify_change(updated.get("topic_id"))
             who = str(updated.get("to_label") or "对方")
             return True, f"已选收件人：{who}"
@@ -1183,7 +1233,28 @@ class OwnerSend:
                         else:
                             records.write(ctx.state_dir, {**moved, "view": next_view})
                 if moved:
+                    self.refresh_top(ctx, moved, "choose")
                     self.notify_not_updated(ctx, record, failed, where="已找到多个候选收件人，只是卡面没刷新")
+                    self._notify_change(moved.get("topic_id"))
+                return
+            elif not auth_blocked and not any(tok in reason for tok in ("查失败", "通信中断", "超时")):
+                # 扫码恢复后补查仍确认查无此人/群：转为 unresolved（declined）终态，避免无限重点「重新发送」。
+                failed = None
+                err_reason = reason or "没找到收件人"
+                with self.lock(ctx, draft_id):
+                    moved = records.move(ctx.state_dir, record, "declined", reason=err_reason, recipient={}, candidates=[])
+                    if moved:
+                        next_view = {"state": "unresolved", **({"hide": True} if (record.get("view") or {}).get("hide") else {})}
+                        if moved.get("card_id"):
+                            if not self.publish(ctx, moved, next_view):
+                                failed = (last_failure(), self.proxy.messenger.last_outcome())
+                        else:
+                            records.write(ctx.state_dir, {**moved, "view": next_view})
+                proxy.runtime.log(f"owner send draft={draft_id[:8]} status=declined reason={cut(err_reason, 80)}")
+                if moved:
+                    self.refresh_top(ctx, moved, "unresolved")
+                    self.say(ctx, moved)
+                    self.notify_not_updated(ctx, record, failed, where="未找到收件人，草稿已关闭，只是卡面没刷新")
                     self._notify_change(moved.get("topic_id"))
                 return
             else:
@@ -1193,12 +1264,23 @@ class OwnerSend:
                     "error": reason or "没找到收件人",
                 }
         rec_kind = "group" if recipient.get("kind") == "group" else "p2p"
-        target_uid = "" if rec_kind == "group" else _first_str(recipient, "open_id", "user_id")
+        is_plugin = bool(hasattr(proxy.web, "is_plugin_sender") and proxy.web.is_plugin_sender(ctx.state_dir))
+        if rec_kind == "group":
+            target_uid = ""
+        elif is_plugin:
+            target_uid = _prefer_send_id(recipient, "user_id", "open_id")
+        else:
+            target_uid = _first_str(recipient, "open_id", "user_id")
+        target_chat = (
+            _prefer_send_id(recipient, "chat_id", "open_chat_id")
+            if is_plugin
+            else _first_str(recipient, "open_chat_id", "chat_id")
+        )
         contact = {
             "key": f"owner-send:{draft_id}",
             "kind": rec_kind,
             "target": target_uid,
-            "chat_id": str(recipient.get("chat_id") or ""),
+            "chat_id": target_chat,
             "name": str(recipient.get("name") or ""),
             **({"allow_open_p2p": True} if rec_kind == "p2p" else {}),
         }
@@ -1216,8 +1298,9 @@ class OwnerSend:
                 finally:
                     proxy.web_lock.release()
         found = {}
-        if not result.get("ok") and result.get("submitted") and contact["chat_id"] and settings.get("owner_user_id"):
-            found = proxy.web.read_back(settings, contact, batch, tries=2)
+        read_back_chat = _first_str(recipient, "open_chat_id", "chat_id")
+        if not result.get("ok") and result.get("submitted") and read_back_chat and settings.get("owner_user_id"):
+            found = proxy.web.read_back(settings, {**contact, "chat_id": read_back_chat}, batch, tries=2)
         if result.get("ok") or found:
             status, fields = "sent", {"message_id": result.get("message_id") or found.get("id") or "",
                                       "sent_at_text": time.strftime("%H:%M")}
@@ -1252,6 +1335,7 @@ class OwnerSend:
             "sent": f"✅ 已以你的身份发给{who}（{record.get('sent_at_text', '')}）。",
             "unsent": f"⚠️ 代发给{who}的消息没发出：{record.get('reason') or '发送失败'}。处理好后在卡上点“重新发送”（要改正文就先在框里改）。",
             "uncertain": f"⚠️ 代发给{who}的消息可能已发出但没能确认，不会自动重发，请到会话里看一眼。",
+            "declined": f"⚠️ 代发给{who}的消息没发出（没找到收件人：{record.get('reason') or '查不到'}），已取消，请补充更准确的群名、姓名或邮箱后重新起草。",
         }[record["status"]]
         try:
             if is_isolated_external(self.proxy.runtime, record, ctx):

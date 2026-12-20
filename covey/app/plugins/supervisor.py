@@ -112,6 +112,43 @@ def _normalize_auth_state(raw: str, has_auth: bool) -> str:
     return "signed_out" if has_auth else "none"
 
 
+def _parse_auth_tracks(raw: Any) -> dict[str, str]:
+    """Normalize an ``auth_tracks`` / ``auth.status`` track list into ``{track_id: auth_state}``."""
+    if not isinstance(raw, list):
+        return {}
+    parsed: dict[str, str] = {}
+    for item in raw[: plugin_manifest.MAX_AUTH_TRACKS]:
+        if not isinstance(item, dict):
+            continue
+        tid = str(item.get("track_id") or "").strip()
+        if not tid:
+            continue
+        parsed[tid] = _normalize_auth_state(str(item.get("state", "")), True)
+    return parsed
+
+
+def _primary_auth_track(manifest: plugin_manifest.Manifest | None) -> tuple[str, str]:
+    """Return ``(track_id, connection_provider)`` for the primary track matching ``auth.connection_provider``."""
+    if manifest is None or manifest.auth is None or not manifest.auth.tracks:
+        return "", ""
+    primary_prov = manifest.auth.connection_provider
+    for spec in manifest.auth.tracks:
+        if (spec.connection_provider or primary_prov) == primary_prov:
+            return spec.id, primary_prov
+    first = manifest.auth.tracks[0]
+    return first.id, first.connection_provider or primary_prov
+
+
+def _track_provider(manifest: plugin_manifest.Manifest | None, track_id: str) -> str:
+    """Return the effective ``connection_provider`` declared for ``track_id``, or ``''`` if unknown."""
+    if manifest is None or manifest.auth is None or not track_id:
+        return ""
+    for spec in manifest.auth.tracks:
+        if spec.id == track_id:
+            return spec.connection_provider or manifest.auth.connection_provider
+    return ""
+
+
 def build_plugin_argv(paths: plugin_store.PluginPaths, plugin_id: str, record: dict[str, Any],
                       manifest: plugin_manifest.Manifest) -> tuple[list[str], Path]:
     """Resolve the executable argv and working directory for a subprocess plugin."""
@@ -158,6 +195,7 @@ class ManagedPlugin:
 
         self.status: str = "stopped"
         self.auth_state: str = "none"
+        self.auth_tracks: dict[str, str] = {}
         self.degraded: bool = False
         self.circuit_open: bool = False
         self.last_error: str = ""
@@ -208,6 +246,7 @@ class ManagedPlugin:
                 "plugin_id": self.plugin_id,
                 "status": self.status,
                 "auth_state": self.auth_state,
+                "auth_tracks": dict(self.auth_tracks),
                 "degraded": self.degraded,
                 "circuit_open": self.circuit_open,
                 "crash_count_10m": crashes,
@@ -562,6 +601,7 @@ class PluginSupervisor:
                 if manifest.is_declarative_only:
                     managed.status = "running"
                     managed.auth_state = "none"
+                    managed.auth_tracks = {}
                     managed.last_error = ""
                     return managed.snapshot()
                 if managed.circuit_open:
@@ -569,6 +609,7 @@ class PluginSupervisor:
                     raise RuntimeError(f"插件 {plugin_id} 处于连续崩溃熔断暂停态，请先恢复或修复配置")
 
                 managed.status = "starting"
+                managed.auth_tracks = {}
                 managed.stopping_intentionally = False
                 managed.last_error = ""
                 managed.strikes = 0
@@ -666,6 +707,7 @@ class PluginSupervisor:
 
         now = time.monotonic()
         auth_state = _normalize_auth_state(str(init_resp.get("auth_state", "")), manifest.auth is not None)
+        init_tracks = _parse_auth_tracks(init_resp.get("auth_tracks"))
         with managed.lock:
             overtaken = managed.run_epoch != epoch or plugin_id in self._held_stopped
             if not overtaken:
@@ -684,6 +726,8 @@ class PluginSupervisor:
                     managed.status = "needs_setup"
                 else:
                     managed.auth_state = auth_state
+                    if init_tracks:
+                        managed.auth_tracks = {**managed.auth_tracks, **init_tracks}
                     managed.status = "running"
                     managed.last_error = ""
                 if not client.is_alive:
@@ -781,7 +825,8 @@ class PluginSupervisor:
 
     def _handle_rpc_error(self, managed: ManagedPlugin, exc: plugin_rpc.PluginRpcError) -> None:
         if exc.code == plugin_rpc.ERR_AUTH_EXPIRED or exc.kind == "auth_expired":
-            self._handle_auth_expired(managed, str(exc))
+            track_id = str(exc.data.get("track_id") or "").strip() if isinstance(exc.data, dict) else ""
+            self._handle_auth_expired(managed, str(exc), track_id=track_id)
         elif exc.code == plugin_rpc.ERR_RATE_LIMITED or exc.kind in ("rate_limited", "risk_control"):
             cooldown = float(exc.retry_after_seconds or DEFAULT_RATE_LIMIT_COOLDOWN)
             with managed.lock:
@@ -792,10 +837,26 @@ class PluginSupervisor:
             managed.log_ring.append(f"触发限流/风控冷却 {int(cooldown)}s，暂停写动作", source="host", level="warn")
             self._persist_runtime()
 
-    def _handle_auth_expired(self, managed: ManagedPlugin, reason: str) -> None:
+    def _handle_auth_expired(self, managed: ManagedPlugin, reason: str, track_id: str = "") -> None:
         clean_reason = managed.log_ring.sanitize(reason)
+        with managed.lock:
+            manifest = managed.manifest
+        primary_id, primary_prov = _primary_auth_track(manifest)
+        is_multi_track = bool(manifest is not None and manifest.auth is not None and len(manifest.auth.tracks) > 1)
+        if is_multi_track and track_id and primary_id and track_id != primary_id:
+            # A secondary auth track expiring must not take down the primary sending track or stand the plugin down.
+            managed.log_ring.append(f"副轨 {track_id} 登录态失效（保留主轨运行）: {clean_reason}", source="host", level="warn")
+            sec_prov = _track_provider(manifest, track_id)
+            if sec_prov and sec_prov != primary_prov:
+                self._mark_connections_expired_and_alert(managed.plugin_id, clean_reason, provider=sec_prov, secondary=True)
+            with managed.lock:
+                managed.auth_tracks[track_id] = "expired"
+                managed._touch()
+            self._persist_runtime()
+            return
         managed.log_ring.append(f"登录态失效，停止自动重连并保留用户配置: {clean_reason}", source="host", level="warn")
-        self._mark_connections_expired_and_alert(managed.plugin_id, clean_reason)
+        expire_prov = primary_prov if (is_multi_track and track_id == primary_id and primary_prov) else ""
+        self._mark_connections_expired_and_alert(managed.plugin_id, clean_reason, provider=expire_prov)
         with managed.lock:
             managed.next_restart_at = 0.0
             managed.last_error = clean_reason
@@ -803,13 +864,25 @@ class PluginSupervisor:
             if managed.status == "running":
                 managed.status = "needs_setup"
             managed.auth_state = "expired"
+            if primary_id:
+                managed.auth_tracks[primary_id] = "expired"
             managed._touch()
         self._persist_runtime()
 
-    def _mark_connections_expired_and_alert(self, plugin_id: str, reason: str) -> None:
+    def _mark_connections_expired_and_alert(
+        self,
+        plugin_id: str,
+        reason: str,
+        *,
+        provider: str = "",
+        secondary: bool = False,
+    ) -> None:
         owned, _ = plugin_store.connections_for_plugin(self.paths, plugin_id)
+        if provider:
+            owned = [c for c in owned if c.get("provider") == provider]
         if not owned:
-            self._emit_alert(plugin_id, "auth_expired", f"插件 {plugin_id} 登录已失效，请重新登录（配置已保留）")
+            if not secondary:
+                self._emit_alert(plugin_id, "auth_expired", f"插件 {plugin_id} 登录已失效，请重新登录（配置已保留）")
             return
         now_ts = time.time()
         for conn in owned:
@@ -922,6 +995,18 @@ class PluginSupervisor:
                     managed.degraded = False
                     managed.rate_limit_until = 0.0
                     managed.last_error = ""
+                    managed._touch()
+                self._persist_runtime_later()
+        elif method == "auth.status":
+            tracks = _parse_auth_tracks(params.get("tracks"))
+            if tracks:
+                with managed.lock:
+                    managed.auth_tracks.update(tracks)
+                    primary_id, _ = _primary_auth_track(managed.manifest)
+                    if primary_id and tracks.get(primary_id) == "signed_in" and managed.status == "needs_setup":
+                        managed.stopping_intentionally = False
+                        alive = managed.client is not None and managed.client.is_alive and managed.client.initialized
+                        managed.status = "running" if alive else "stopped"
                     managed._touch()
                 self._persist_runtime_later()
         elif method == "plugin.status":
@@ -1155,16 +1240,30 @@ class PluginSupervisor:
         targets = [str(conn["owner_plugin_id"]), *[str(p) for p in (conn.get("shared_with") or ())]]
         notified: list[str] = []
         conn_secrets = plugin_secrets.read_connection_secrets(self.paths, connection_id)
+        conn_provider = str(conn.get("provider") or "").strip()
         for pid in dict.fromkeys(targets):
             managed = self.get_managed(pid)
             with managed.lock:
-                managed.auth_state = "signed_in"
+                client = managed.client
+                manifest = managed.manifest
+                primary_id, primary_prov = _primary_auth_track(manifest)
+                resumed_primary = True
+                if manifest is not None and manifest.auth is not None and manifest.auth.tracks:
+                    resumed_primary = False
+                    for spec in manifest.auth.tracks:
+                        spec_prov = spec.connection_provider or manifest.auth.connection_provider
+                        if (conn_provider and spec_prov == conn_provider) or (spec_prov and connection_id == f"{spec_prov}:{spec.id}"):
+                            managed.auth_tracks[spec.id] = "signed_in"
+                            if spec.id == primary_id:
+                                resumed_primary = True
+                    if not conn_provider and primary_prov:
+                        resumed_primary = True
+                if resumed_primary:
+                    managed.auth_state = "signed_in"
                 managed.backoff_index = 0
                 managed.crash_times.clear()
                 managed.circuit_open = False
-                client = managed.client
-                manifest = managed.manifest
-                if managed.status == "needs_setup":
+                if resumed_primary and managed.status == "needs_setup":
                     # Login expiry stood the plugin down on purpose (no restart, no heartbeat); signed in again,
                     # a crash from here on is a crash again.
                     managed.stopping_intentionally = False
@@ -1290,6 +1389,7 @@ class PluginSupervisor:
                 with managed.lock:
                     managed.status = "running"
                     managed.auth_state = "none"
+                    managed.auth_tracks = {}
                     managed.last_error = ""
                     managed._touch()
             elif new_activation == "on_startup":

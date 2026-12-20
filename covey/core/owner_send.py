@@ -8,8 +8,8 @@ id still waiting for the owner (``withdrawals``, T825). One record a draft: <sta
 the job and the draft's own id (``record_id``), so a turn read twice drafts once. Its status only moves by TRANSITIONS
 (rule 4):
 
-  drafted → sending | declined | superseded
-  sending → sent | uncertain | unsent
+  drafted → sending | declined | superseded | unsent
+  sending → sent | uncertain | unsent | drafted | declined
   unsent  → sending | declined | superseded
   sent, uncertain, declined, superseded: final (uncertain may have gone out and is never sent again, rules 1 and 6)
 """
@@ -38,7 +38,7 @@ WITHDRAW_MOST = 10  # Withdrawals taken from one checkpoint.
 
 TRANSITIONS = {
     "drafted": ("sending", "declined", "superseded", "unsent"),
-    "sending": ("sent", "uncertain", "unsent", "drafted"),
+    "sending": ("sent", "uncertain", "unsent", "drafted", "declined"),
     "unsent": ("sending", "declined", "superseded"),
     "sent": (), "uncertain": (), "declined": (), "superseded": (),
 }
@@ -265,10 +265,11 @@ def recipient_keys(record) -> set[str]:
     nothing else."""
     keys = set()
     for who in (record.get("to") or {}, record.get("recipient") or {}):
-        for kind in ("email", "open_id", "user_id", "chat_id"):
+        for kind in ("email", "open_id", "user_id", "chat_id", "open_chat_id"):
             value = str(who.get(kind) or "").strip()
             if value:
-                keys.add(f"{kind}:{value.lower() if kind == 'email' else value}")
+                norm_kind = "chat_id" if kind == "open_chat_id" else kind
+                keys.add(f"{norm_kind}:{value.lower() if norm_kind == 'email' else value}")
     if keys:
         return keys
     to = record.get("to") or {}

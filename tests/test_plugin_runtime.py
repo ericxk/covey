@@ -81,16 +81,15 @@ FAKE_PLUGIN_SCRIPT = textwrap.dedent(
                 sys.stdout.flush()
             sys.stderr.write(f"plugin boot secret={params.get('secrets', {}).get('api_key', '')}\\n")
             sys.stderr.flush()
-            send({
-                "jsonrpc": "2.0",
-                "id": rid,
-                "result": {
-                    "ok": True,
-                    "version": params.get("version", "1.0.0"),
-                    "capabilities": ["status", "auth"],
-                    "auth_state": behavior.get("init_auth_state", "ready"),
-                },
-            })
+            init_result = {
+                "ok": True,
+                "version": params.get("version", "1.0.0"),
+                "capabilities": ["status", "auth"],
+                "auth_state": behavior.get("init_auth_state", "ready"),
+            }
+            if "init_auth_tracks" in behavior:
+                init_result["auth_tracks"] = behavior["init_auth_tracks"]
+            send({"jsonrpc": "2.0", "id": rid, "result": init_result})
             if mode == "crash_after_init":
                 time.sleep(0.15)
                 sys.exit(int(behavior.get("exit_code", 2)))
@@ -125,6 +124,11 @@ FAKE_PLUGIN_SCRIPT = textwrap.dedent(
                     "data": params.get("data") or {},
                 },
             })
+            continue
+
+        if method == "emit_auth_status":
+            send({"jsonrpc": "2.0", "method": "auth.status", "params": {"tracks": params.get("tracks") or []}})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
             continue
 
         if method == "exit_auth":
@@ -729,6 +733,87 @@ class SupervisorAuthManagerTests(unittest.TestCase):
         self.assertIn("qr_matrix", w1)
         w2 = flow.poll(w0["session_id"])
         self.assertEqual(w2["state"], "succeeded")
+
+    def test_multi_track_auth_tracks_sync_and_secondary_expiry_keeps_primary_running(self):
+        vdir = install_fake_plugin(
+            self.paths,
+            "demo-multitrack",
+            "1.0.0",
+            behavior={
+                "init_auth_state": "signed_out",
+                "init_auth_tracks": [
+                    {"track_id": "primary_web", "state": "signed_in"},
+                    {"track_id": "secondary_ro", "state": "signed_out"},
+                ],
+            },
+        )
+        mpath = vdir / plugin_manifest.MANIFEST_FILENAME
+        manifest_data = json.loads(mpath.read_text(encoding="utf-8"))
+        manifest_data["auth"]["tracks"] = [
+            {"id": "primary_web", "label": "网页主轨", "connection_provider": "demo_proto", "unofficial": True},
+            {"id": "secondary_ro", "label": "只读副轨", "connection_provider": "demo_ro", "optional": True},
+        ]
+        manifest_data["permissions"]["connections"] = ["demo_proto", "demo_ro"]
+        mpath.write_text(json.dumps(manifest_data), encoding="utf-8")
+
+        plugin_store.bump_auth_epoch(self.paths, "demo_proto:default", "demo-multitrack", provider="demo_proto", auth_state="signed_in")
+        plugin_store.bump_auth_epoch(self.paths, "demo_ro:default", "demo-multitrack", provider="demo_ro", auth_state="signed_in")
+
+        sup = supervisor.PluginSupervisor(self.paths)
+        self.addCleanup(lambda: sup.stop_all(total_timeout=5.0))
+        snap = sup.start_plugin("demo-multitrack")
+        self.assertEqual(snap["status"], "running")
+        self.assertEqual(snap["auth_tracks"], {"primary_web": "signed_in", "secondary_ro": "signed_out"})
+
+        # Secondary track ERR_AUTH_EXPIRED must NOT flip primary_web or stand down the plugin.
+        with self.assertRaises(plugin_rpc.PluginRpcError):
+            sup.call(
+                "demo-multitrack",
+                "fail_with_code",
+                {"code": plugin_rpc.ERR_AUTH_EXPIRED, "message": "副轨过期", "data": {"track_id": "secondary_ro"}},
+            )
+        after_sec = sup.get_managed("demo-multitrack").snapshot()
+        self.assertEqual(after_sec["status"], "running")
+        self.assertEqual(after_sec["auth_tracks"]["primary_web"], "signed_in")
+        self.assertEqual(after_sec["auth_tracks"]["secondary_ro"], "expired")
+        self.assertEqual(plugin_store.get_connection(self.paths, "demo_proto:default")["auth_state"], "signed_in")
+        self.assertEqual(plugin_store.get_connection(self.paths, "demo_ro:default")["auth_state"], "expired")
+
+        # auth.status notification syncs track states into snapshot().
+        sup.call(
+            "demo-multitrack",
+            "emit_auth_status",
+            {"tracks": [{"track_id": "primary_web", "state": "signed_in"}, {"track_id": "secondary_ro", "state": "signed_in"}]},
+        )
+        deadline = time.monotonic() + 3.0
+        while sup.get_managed("demo-multitrack").snapshot()["auth_tracks"].get("secondary_ro") != "signed_in" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(sup.get_managed("demo-multitrack").snapshot()["auth_tracks"], {"primary_web": "signed_in", "secondary_ro": "signed_in"})
+
+        # Primary track ERR_AUTH_EXPIRED DOES mark primary_web expired and stands the plugin down to needs_setup.
+        with self.assertRaises(plugin_rpc.PluginRpcError):
+            sup.call(
+                "demo-multitrack",
+                "fail_with_code",
+                {"code": plugin_rpc.ERR_AUTH_EXPIRED, "message": "主轨过期", "data": {"track_id": "primary_web"}},
+            )
+        after_pri = sup.get_managed("demo-multitrack").snapshot()
+        self.assertEqual(after_pri["status"], "needs_setup")
+        self.assertEqual(after_pri["auth_tracks"]["primary_web"], "expired")
+        self.assertEqual(plugin_store.get_connection(self.paths, "demo_proto:default")["auth_state"], "expired")
+
+        # auth.status restoring primary_web brings the running process back out of needs_setup.
+        sup.call(
+            "demo-multitrack",
+            "emit_auth_status",
+            {"tracks": [{"track_id": "primary_web", "state": "signed_in"}, {"track_id": "secondary_ro", "state": "signed_out"}]},
+        )
+        deadline = time.monotonic() + 3.0
+        while sup.get_managed("demo-multitrack").snapshot()["status"] != "running" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        restored = sup.get_managed("demo-multitrack").snapshot()
+        self.assertEqual(restored["status"], "running")
+        self.assertEqual(restored["auth_tracks"]["primary_web"], "signed_in")
 
     def test_manager_static_view_settings_check_and_upgrade_auto_rollback(self):
         # Task runner static view reads manifests with zero subprocess spawns.

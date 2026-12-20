@@ -1939,7 +1939,7 @@ class Collector:
                     self.pinned.update({topic: at for topic, at in theirs.items() if self.outside_of(topic) == each})
         revisits_on = revisits.enabled()
         schedules_on = schedules.enabled()
-        owner_send_on = owner_send.enabled()
+        owner_send_on = owner_send.enabled(state)
         proposals_on = project_proposals.enabled()
         self._owner_send_on = owner_send_on
         self._proposals_on = proposals_on
@@ -3115,7 +3115,7 @@ class Collector:
         """``later_and_drafts`` of ``topic``, made again only when what it is made from moved: its 定时回看's file and its drafts as
         this look's folders say them (``look_inputs``: each folder listed again when its stamp moved), its topic.json (``stamp``:
         whether it may have one), the switches; and LATER_SECONDS after it was made, whatever they say."""
-        key = (revisits.enabled(), owner_send.enabled(), topic_first.enabled(), self.later.get(topic), self.drafts.get(topic), stamp)
+        key = (revisits.enabled(), owner_send.enabled(state), topic_first.enabled(), self.later.get(topic), self.drafts.get(topic), stamp)
         clock = time.monotonic()
         kept = self.shared.recall(self.shared.later, topic)
         if kept is not None and kept[0] == key and clock - kept[1] < LATER_SECONDS:
@@ -5598,10 +5598,21 @@ def draft_view(row: dict) -> dict:
         item["recipient"] = recipient
     # v95: the chat and the person the draft goes to, as the platform names them, so the page's chat area finds the draft for
     # the chat open in it (a plugin's chat row gives the same ids) and the owner confirms it with the chat in view.
-    for field, key in (("target_chat_id", "chat_id"), ("target_open_id", "open_id")):
-        val = str(recipient_raw.get(key) or "").strip()
-        if val and len(val) <= 128 and val.isascii() and not any(ch.isspace() for ch in val):
-            item[field] = val
+    for field, keys in (("target_chat_id", ("chat_id", "open_chat_id")), ("target_open_id", ("open_id", "user_id"))):
+        for key in keys:
+            val = str(recipient_raw.get(key) or "").strip()
+            if val and len(val) <= 128 and val.isascii() and not any(ch.isspace() for ch in val):
+                item[field] = val
+                break
+
+    draft_source = _clip_draft_words(str(row.get("draft_source") or ""), 60)
+    if draft_source:
+        item["draft_source"] = draft_source
+
+    if state in ("drafted", "choose"):
+        auth_notice = _clip_draft_words(str(view.get("auth_notice") or ""), 200)
+        if auth_notice:
+            item["auth_notice"] = auth_notice
 
     why = _clip_draft_words(str(row.get("why") or ""), owner_send_records.WHY_CHARS)
     if why:
@@ -5704,7 +5715,7 @@ def later_and_drafts(state, topic) -> dict:
             if note_raw:
                 revisit_item["note"] = note_raw
             out["revisit"] = revisit_item
-    if owner_send.enabled():
+    if owner_send.enabled(state):
         now = time.time()
         drafts = []
         for row in owner_send_records.topic_records(state, topic):

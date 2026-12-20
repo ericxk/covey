@@ -279,7 +279,7 @@ def page_ops(state_dir=None) -> list:
            and (kind not in ("quota_refresh", "quota_account") or quota_watch.wanted())
            and (kind not in ("schedule_save", "schedule_remove") or (schedules.enabled() and butler.enabled()))
            and (kind not in ("project_autonomy", "group_upgrade", "group_downgrade", "topic_custody") or projects.enabled())
-           and (kind != "owner_send_act" or owner_send.enabled())]
+           and (kind != "owner_send_act" or owner_send.enabled(state_dir))]
     # Capability flag for unified history_search (single-char words, structured filters, scope=butler, offset paging)
     # so web clients downgrade safely when paired with an older Bridge without bumping CONTRACT_VERSION.
     ops.append("history_search_v2")

@@ -25,6 +25,62 @@ NO_SENDER = "没有代答发送器（没有启用提供它的扩展或插件）"
 PLUGIN_LOGIN_POLL_SECONDS = 300
 PLUGIN_SEARCH_TIMEOUT = 15.0
 PLUGIN_LOGIN_HINT = "请先到工作台「设置 → 插件」扫码登录，再点“重新发送”"
+AUTH_BAD_STATES = frozenset({"expired", "signed_out", "error"})
+
+
+def _primary_auth_state(
+    pid: str,
+    manifest: plugin_manifest.Manifest,
+    snap: dict | None,
+    state_dir,
+    *,
+    log=None,
+) -> str:
+    """Resolve the sending track's auth state without conflating unrelated secondary tracks.
+
+    Checks ``snap['auth_tracks'][primary_id]`` for the track matching ``manifest.auth.connection_provider`` first;
+    when unreported, checks connections filtered by that provider, falling back to ``snap['auth_state']`` only for
+    single-track plugins.
+    """
+    auth = manifest.auth
+    tracks = auth.tracks if auth is not None else ()
+    is_multi_track = len(tracks) > 1
+    primary_prov = auth.connection_provider if auth is not None else ""
+    primary_id = ""
+    if tracks:
+        for spec in tracks:
+            if (spec.connection_provider or primary_prov) == primary_prov:
+                primary_id = spec.id
+                break
+        if not primary_id:
+            primary_id = tracks[0].id
+
+    if isinstance(snap, dict):
+        raw_tracks = snap.get("auth_tracks")
+        if primary_id and isinstance(raw_tracks, dict):
+            track_state = str(raw_tracks.get(primary_id) or "").strip()
+            if track_state == "signed_in" or track_state in AUTH_BAD_STATES:
+                return track_state
+        if not is_multi_track:
+            snap_state = str(snap.get("auth_state") or "").strip()
+            if snap_state == "signed_in" or snap_state in AUTH_BAD_STATES:
+                return snap_state
+
+    if auth is not None:
+        try:
+            paths = app_manifest.plugin_paths_for(state_dir)
+            owned, shared = plugin_store.connections_for_plugin(paths, pid)
+            conns = [c for c in owned + shared if not primary_prov or c.get("provider") == primary_prov]
+            if conns:
+                if any(c.get("auth_state") == "signed_in" for c in conns):
+                    return "signed_in"
+                bad_states = [str(c.get("auth_state") or "") for c in conns]
+                if all(st in AUTH_BAD_STATES for st in bad_states):
+                    return bad_states[0]
+        except Exception as exc:  # noqa: BLE001 - unreadable connection state does not block send
+            if log is not None:
+                log(f"plugin proxy auth state read failed plugin={pid}: {type(exc).__name__}")
+    return ""
 
 
 class PluginSearchError(RuntimeError):
@@ -241,8 +297,10 @@ class PluginProxySender:
             if exc.code == plugin_rpc.ERR_METHOD_NOT_FOUND:
                 return None
             raise PluginSearchError(str(exc) or "查会话信息失败") from None
-        chat = resp.get("chat") if isinstance(resp.get("chat"), dict) else resp
-        return chat if isinstance(chat, dict) and chat else None
+        if "chat" in resp:
+            chat = resp.get("chat")
+            return chat if isinstance(chat, dict) and chat else None
+        return resp if isinstance(resp, dict) and resp else None
 
     def web_send(self, ctx, settings, contact, batch, reply):
         found = self._resolve_plugin(ctx.state_dir)
@@ -311,26 +369,19 @@ class PluginProxySender:
             return [NO_SENDER]
         pid, manifest = found
         out: list[str] = []
-        auth_state = ""
         supervisor = self._supervisor()
-        if supervisor is not None:
-            snap = supervisor.get_managed(pid).snapshot()
+        snap = supervisor.get_managed(pid).snapshot() if supervisor is not None else None
+        if isinstance(snap, dict):
             proc_status = str(snap.get("status") or "")
-            auth_state = str(snap.get("auth_state") or "")
             if proc_status in ("error_paused", "incompatible"):
                 out.append(f"插件 {manifest.name} 处于异常状态（{proc_status}），请到工作台「设置 → 插件」查看")
-            if auth_state in ("expired", "signed_out"):
-                out.append(f"插件 {manifest.name} 未登录或登录已过期，请先到工作台「设置 → 插件」扫码登录")
-        if auth_state not in ("signed_in", "expired", "signed_out") and manifest.auth is not None:
-            try:
-                paths = app_manifest.plugin_paths_for(getattr(ctx, "state_dir", None))
-                owned, shared = plugin_store.connections_for_plugin(paths, pid)
-                prov = manifest.auth.connection_provider
-                conns = [c for c in owned + shared if not prov or c.get("provider") == prov]
-                if conns and all(c.get("auth_state") in ("expired", "signed_out") for c in conns):
-                    out.append(f"插件 {manifest.name} 未登录或登录已过期，请先到工作台「设置 → 插件」扫码登录")
-            except Exception as exc:  # noqa: BLE001 - unreadable connection state does not block send
-                self.proxy.runtime.log(f"plugin proxy problems auth read failed plugin={pid}: {type(exc).__name__}")
+        state = _primary_auth_state(
+            pid, manifest, snap, getattr(ctx, "state_dir", None), log=self.proxy.runtime.log,
+        )
+        if state == "error":
+            out.append(f"插件 {manifest.name} 登录状态异常，请先到工作台「设置 → 插件」重新扫码登录")
+        elif state in ("expired", "signed_out"):
+            out.append(f"插件 {manifest.name} 未登录或登录已过期，请先到工作台「设置 → 插件」扫码登录")
         return out
 
 
@@ -353,23 +404,12 @@ class PluginProxyLogin:
         pid, manifest = found
         mgr = getattr(self.proxy.runtime, "plugins", None)
         supervisor = getattr(mgr, "supervisor", None) if mgr is not None else None
-        if supervisor is not None:
-            snap = supervisor.get_managed(pid).snapshot()
-            state = str(snap.get("auth_state") or "")
-            if state == "signed_in":
-                return True
-            if state in ("expired", "signed_out"):
-                return False
-        if manifest.auth is not None:
-            try:
-                paths = app_manifest.plugin_paths_for(ctx.state_dir)
-                owned, shared = plugin_store.connections_for_plugin(paths, pid)
-                prov = manifest.auth.connection_provider
-                conns = [c for c in owned + shared if not prov or c.get("provider") == prov]
-                if conns:
-                    return any(c.get("auth_state") == "signed_in" for c in conns)
-            except Exception:  # noqa: BLE001 - best-effort read
-                pass
+        snap = supervisor.get_managed(pid).snapshot() if supervisor is not None else None
+        state = _primary_auth_state(pid, manifest, snap, ctx.state_dir)
+        if state == "signed_in":
+            return True
+        if state in AUTH_BAD_STATES:
+            return False
         return None
 
     def check_login(self, ctx, settings):

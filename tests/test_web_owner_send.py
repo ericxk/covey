@@ -120,6 +120,51 @@ class DraftCollectV79Test(WebCase):
         self.assertEqual(drafts[3]["reason"], "登录态过期")
         self.assertEqual(drafts[4]["reason"], "网络断开未收到回执")
 
+    def test_draft_view_exposes_draft_source_auth_notice_and_web_collect_passes_state(self):
+        # draft_view exposes draft_source, active auth_notice, and numeric user_id / open_chat_id fallbacks.
+        view_drafted = web_collect.draft_view({
+            "id": "a" * 32,
+            "status": "drafted",
+            "to_label": "新人",
+            "recipient": {"name": "新人", "kind": "p2p", "user_id": "71001", "open_chat_id": "oc_fallback"},
+            "text": "首次联系",
+            "draft_source": "专项负责人派发",
+            "view": {"state": "drafted", "auth_notice": "插件未登录，请先到工作台扫码"},
+        })
+        self.assertEqual(view_drafted["draft_source"], "专项负责人派发")
+        self.assertEqual(view_drafted["auth_notice"], "插件未登录，请先到工作台扫码")
+        self.assertEqual(view_drafted["target_open_id"], "71001")
+        self.assertEqual(view_drafted["target_chat_id"], "oc_fallback")
+
+        # auth_notice is omitted outside drafted/choose states.
+        view_unsent = web_collect.draft_view({
+            "id": "b" * 32,
+            "status": "unsent",
+            "to_label": "新人",
+            "text": "重试",
+            "draft_source": "管家转交",
+            "view": {"state": "unsent", "auth_notice": "不应在 unsent 透出"},
+        })
+        self.assertEqual(view_unsent["draft_source"], "管家转交")
+        self.assertNotIn("auth_notice", view_unsent)
+
+        # All three web_collect call sites and web_settings.page_ops forward state_dir to owner_send.enabled(state).
+        seen_args: list[tuple] = []
+
+        def fake_enabled(*args):
+            seen_args.append(args)
+            return True
+
+        with mock.patch.object(web_collect.revisits, "enabled", return_value=False), \
+                mock.patch.object(web_collect.owner_send, "enabled", side_effect=fake_enabled), \
+                mock.patch.object(web_collect.owner_send_records, "topic_records", return_value=[]):
+            web_collect.later_and_drafts(self.state, TOPIC)
+            self.sync.collector.look_inputs(self.state)
+            self.sync.collector.later_of(self.state, TOPIC, None)
+            web_settings.page_ops(state_dir=self.state)
+        self.assertEqual(len(seen_args), 5)
+        self.assertTrue(all(args == (self.state,) for args in seen_args), seen_args)
+
 
 class WebOwnerSendOpsTest(V34Case):
     def setUp(self):

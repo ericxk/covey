@@ -450,14 +450,93 @@ class ProxyAndAgentDecoupleTests(unittest.TestCase):
                 self.assertFalse(res_auth["submitted"])
                 self.assertEqual(res_auth["type"], "auth")
 
-                # Login tracker transitions expired -> signed_in and triggers send_again
+                # Login tracker transitions primary track expired -> signed_in and triggers send_again even when secondary track is signed_out
                 login = proxy_send.PluginProxyLogin(fake_proxy)
-                fake_sup.get_managed.return_value.snapshot.return_value = {"status": "running", "auth_state": "expired"}
+                fake_sup.get_managed.return_value.snapshot.return_value = {
+                    "status": "running",
+                    "auth_state": "expired",
+                    "auth_tracks": {"web_enhanced": "expired", "official_ro": "signed_in"},
+                }
                 self.assertFalse(login.check_login(ctx, {}))
                 login.status_next = 0.0
-                fake_sup.get_managed.return_value.snapshot.return_value = {"status": "running", "auth_state": "signed_in"}
+                fake_sup.get_managed.return_value.snapshot.return_value = {
+                    "status": "running",
+                    "auth_state": "signed_out",
+                    "auth_tracks": {"web_enhanced": "signed_in", "official_ro": "signed_out"},
+                }
                 self.assertTrue(login.check_login(ctx, {}))
                 self.assertEqual(sent_again, [True])
+
+    def test_multi_track_primary_auth_decoupling_and_error_state_detection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths, state_dir = _install_plugin(Path(tmp), _base_manifest())
+            fake_sup = mock.MagicMock()
+            fake_proxy = SimpleNamespace(
+                runtime=SimpleNamespace(plugins=SimpleNamespace(supervisor=fake_sup), log=lambda _m: None),
+                send_again=lambda _ctx: None,
+            )
+            ctx = SimpleNamespace(state_dir=state_dir)
+            sender = proxy_send.PluginProxySender(fake_proxy)
+            login = proxy_send.PluginProxyLogin(fake_proxy)
+
+            with mock.patch.dict("os.environ", {"COVEY_DATA_HOME": ""}):
+                # Multi-track: primary web_enhanced signed_in overrides intersection auth_state=signed_out/expired/error.
+                for overall in ("signed_out", "expired", "error"):
+                    fake_sup.get_managed.return_value.snapshot.return_value = {
+                        "status": "running",
+                        "auth_state": overall,
+                        "auth_tracks": {"web_enhanced": "signed_in", "official_ro": overall},
+                    }
+                    self.assertEqual(sender.problems(ctx, {}), [])
+                    self.assertIs(login._inspect_signed_in(ctx), True)
+
+                # Multi-track: primary track in error state is flagged by problems() and _inspect_signed_in().
+                fake_sup.get_managed.return_value.snapshot.return_value = {
+                    "status": "running",
+                    "auth_state": "error",
+                    "auth_tracks": {"web_enhanced": "error", "official_ro": "signed_in"},
+                }
+                probs = sender.problems(ctx, {})
+                self.assertEqual(len(probs), 1)
+                self.assertIn("登录", probs[0])
+                self.assertIs(login._inspect_signed_in(ctx), False)
+
+                # Multi-track without auth_tracks reported: NEVER falls back to intersection snap["auth_state"].
+                fake_sup.get_managed.return_value.snapshot.return_value = {
+                    "status": "running",
+                    "auth_state": "signed_out",
+                }
+                self.assertEqual(sender.problems(ctx, {}), [])
+                self.assertIsNone(login._inspect_signed_in(ctx))
+
+                # Multi-track without auth_tracks falls back to connections filtered by auth.connection_provider ("demo-web").
+                plugin_store.bump_auth_epoch(paths, "demo-cli:official_ro", "demo-conn", provider="demo-cli", auth_state="expired")
+                plugin_store.bump_auth_epoch(paths, "demo-web:web_enhanced", "demo-conn", provider="demo-web", auth_state="signed_in")
+                self.assertEqual(sender.problems(ctx, {}), [])
+                self.assertIs(login._inspect_signed_in(ctx), True)
+
+                plugin_store.set_connection_auth_state(paths, "demo-web:web_enhanced", "error")
+                self.assertEqual(len(sender.problems(ctx, {})), 1)
+                self.assertIs(login._inspect_signed_in(ctx), False)
+
+        # Single-track plugin falls back to snap["auth_state"] and treats "error" as a login abnormality.
+        with tempfile.TemporaryDirectory() as tmp2:
+            single_manifest = _base_manifest()
+            single_manifest["auth"]["tracks"] = []
+            _install_plugin(Path(tmp2), single_manifest)
+            state_dir2 = Path(tmp2) / "state"
+            fake_sup2 = mock.MagicMock()
+            fake_sup2.get_managed.return_value.snapshot.return_value = {"status": "running", "auth_state": "error"}
+            fake_proxy2 = SimpleNamespace(
+                runtime=SimpleNamespace(plugins=SimpleNamespace(supervisor=fake_sup2), log=lambda _m: None),
+                send_again=lambda _ctx: None,
+            )
+            ctx2 = SimpleNamespace(state_dir=state_dir2)
+            with mock.patch.dict("os.environ", {"COVEY_DATA_HOME": ""}):
+                probs2 = proxy_send.PluginProxySender(fake_proxy2).problems(ctx2, {})
+                self.assertEqual(len(probs2), 1)
+                self.assertIn("登录", probs2[0])
+                self.assertIs(proxy_send.PluginProxyLogin(fake_proxy2)._inspect_signed_in(ctx2), False)
 
     def test_text_router_custom_prefix_default_model_and_anti_recursion_footer(self):
         self.assertEqual(normalize_agent_prefix(" /ai "), "/ai")
