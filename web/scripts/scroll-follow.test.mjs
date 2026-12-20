@@ -233,8 +233,9 @@ test('运行中过程卡仍在可视区时不重复弹出底部运行提示胶�
   assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'latest', liveCardVisible: true }), false, '微微上滑、过程卡就在眼前时不重复弹出 LivePill');
   assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'latest', liveCardVisible: false }), true, '上翻看远历史把过程卡滚出视口后显示 LivePill');
   assert.equal(F.shouldShowLivePill({ hasRunningTurn: false, stage: 'none', liveCardVisible: false }), true, '尚未同步出运行轮次时显示 LivePill');
-  assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'none', liveCardVisible: false }), false, '已贴底且存在运行轮次时不显示 LivePill');
-  assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'unread', liveCardVisible: false }), false, '非 latest 阶段不误弹');
+  assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'none', liveCardVisible: true }), false, '过程卡就在可视区内时不重复弹出 LivePill');
+  assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'none', liveCardVisible: false }), true, '贴底但过程卡未挂出或不在视口内时保留 LivePill 兜底');
+  assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'unread', liveCardVisible: false }), true, '未读阶段只要过程卡不可见也保留 LivePill 兜底');
 
   const scrollSrc = readFileSync(join(CV, 'useFeedScroll.ts'), 'utf8');
   assert.match(scrollSrc, /querySelector<HTMLElement>\('\[data-testid="live-process-card"\]'\)/u);

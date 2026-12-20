@@ -56,8 +56,9 @@ from covey.core.look import WAITS
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.scheduler import is_answer_continuation
 from covey.core.state import epoch_seconds
-from covey.core.statuses import NOT_ENDED
+from covey.core.statuses import NOT_ENDED, RUNNING
 from covey.core.text import COMMAND_TITLES, command_core, command_purpose, no_paths
+from covey.core.trace import ToolTrace, finish_record_trace
 from covey.core.trace_store import load_trace
 from covey.core.turn_words import BRIDGE_DEFAULTS, BRIDGE_HEAD, bridge_title
 
@@ -287,8 +288,45 @@ def progress_notes_of(snapshot, max_items=PROGRESS_NOTES_KEPT, max_bytes=PROGRES
     return kept
 
 
-def full_process(snapshot, max_steps=FULL_STEPS_MAX, max_bytes=FULL_STEPS_BYTES) -> dict:
+def _has_open_trace(snapshot: dict) -> bool:
+    """Whether ``snapshot`` (or any nested child trace) still lacks ``ended_at`` or has live steps/agents."""
+    stack = [snapshot]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict):
+            continue
+        if node.get("ended_at") is None:
+            return True
+        steps = node.get("steps")
+        if isinstance(steps, dict) and any(isinstance(s, dict) and s.get("status") == "running" for s in steps.values()):
+            return True
+        agents = node.get("agents")
+        if isinstance(agents, dict) and any(
+            isinstance(a, dict) and a.get("status") in ("running", "pendingInit") for a in agents.values()
+        ):
+            return True
+        children = node.get("children")
+        if isinstance(children, dict):
+            stack.extend(children.values())
+    return False
+
+
+def _closed_snapshot(snapshot: dict, record: dict | None) -> dict:
+    """Close residual running steps/agents in an ended turn's historical trace without touching disk."""
+    if not isinstance(snapshot, dict) or not snapshot:
+        return snapshot if isinstance(snapshot, dict) else {}
+    status = str((record or {}).get("status") or "")
+    if status in RUNNING:
+        return snapshot
+    if not _has_open_trace(snapshot):
+        return snapshot
+    return finish_record_trace(ToolTrace.restore(snapshot), record or {}).snapshot()
+
+
+def full_process(snapshot, max_steps=FULL_STEPS_MAX, max_bytes=FULL_STEPS_BYTES, record=None) -> dict:
     """Full steps and progress notes for on-demand ``steps_fetch`` (data contract v70), bounded to fit one ack."""
+    if record is not None:
+        snapshot = _closed_snapshot(snapshot, record)
     limit_steps = max(1, int(max_steps))
     budget = max(4_096, min(int(max_bytes), ACK_DATA_SAFE_BYTES))
     rows, total = _tail_steps(snapshot, limit_steps)
@@ -509,7 +547,7 @@ def artifacts_of(state, record, now=None, checkpoint=None) -> list:
 def ended_figures(state, record) -> dict:
     """``figures`` of the ended turn the job ``record`` made, its trace read from disk; {} when it cannot be read."""
     try:
-        snapshot = load_trace(Path(state), record) or {}
+        snapshot = _closed_snapshot(load_trace(Path(state), record) or {}, record)
         return figures(record, snapshot, False, time.time())
     except (OSError, ValueError, KeyError, TypeError):
         return {}
@@ -656,6 +694,11 @@ def extras(state, record, running, now=None, snapshot=None, include_steps=True, 
         snapshot = load_trace(Path(state), record) or {} if snapshot is None else snapshot
     except (OSError, ValueError, KeyError, TypeError):
         snapshot = {}
+    if not running:
+        try:
+            snapshot = _closed_snapshot(snapshot, record)
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
     out = {}
     try:
         if include_steps:

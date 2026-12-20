@@ -1732,8 +1732,10 @@ test('专项页的负责人对话（T1144）：/api/room?project= 只取这个�
   await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [turn('bk:15', 'bk', 15, 'owner', t1 + 200)] } });
   const head = await (await api('/api/room?project=p9&limit=40', { cookie })).json();
   assert.ok(!head.turns.some((t) => t.key === 'bk:15'));
-  const mark = (await (await api('/api/room?limit=40', { cookie })).json()).cursor;
-  assert.ok(mark >= head.cursor);
+  const hallMarkCursor = (await (await api('/api/room?limit=40', { cookie })).json()).cursor;
+  assert.ok(hallMarkCursor >= head.cursor);
+  const mark = new Date().toISOString();
+  assert.ok(Date.parse(mark) - Date.parse(hallMarkCursor) >= 55_000, '房间游标往前留 60 秒重叠防并发漏行');
   await sleep(50);
   await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
     turn('bk:16', 'bk', 16, 'agent', t1 + 210, { handed: toLead }),
@@ -1744,7 +1746,7 @@ test('专项页的负责人对话（T1144）：/api/room?project= 只取这个�
   const inc = await (await api(`/api/room?project=p9&after=${encodeURIComponent(mark)}`, { cookie })).json();
   assert.deepEqual(inc.turns.map((t) => t.key).sort(), ['lead9:4']);
   assert.equal('has_more' in inc, false);
-  assert.ok(inc.cursor > mark);
+  assert.ok(inc.cursor > hallMarkCursor);
   // 大厅照旧：增量里有别的专项的，没有 bk:15（它没变）
   const hallInc = await (await api(`/api/room?after=${encodeURIComponent(mark)}`, { cookie })).json();
   assert.ok(hallInc.turns.some((t) => t.key === 't81:5') && !hallInc.turns.some((t) => t.key === 'bk:15'));
@@ -1794,7 +1796,8 @@ test('专项负责人对话页返回转交管家回执（分页与增量均透�
   assert.deepEqual(queued?.handover, { target: 'butler', phase: 'queued' });
 
   // 增量查询同样返回新落盘的等确认、完成与失败回执，过滤普通事件行
-  const cursor = paged.cursor;
+  assert.ok(typeof paged.cursor === 'string');
+  const mark = new Date().toISOString();
   await sleep(50);
   await open('upsert', {
     method: 'POST',
@@ -1811,7 +1814,7 @@ test('专项负责人对话页返回转交管家回执（分页与增量均透�
       ],
     },
   });
-  const inc = await (await api(`/api/room?project=pHO&after=${encodeURIComponent(cursor)}`, { cookie })).json();
+  const inc = await (await api(`/api/room?project=pHO&after=${encodeURIComponent(mark)}`, { cookie })).json();
   assert.deepEqual(inc.turns.map((t) => t.key).sort(), ['leadHO:7', 'leadHO:8']);
   assert.deepEqual(inc.turns.find((t) => t.key === 'leadHO:7')?.handover, { target: 'butler', phase: 'waiting_user' });
   assert.deepEqual(inc.turns.find((t) => t.key === 'leadHO:8')?.handover, { target: 'butler', phase: 'failed' });
@@ -1849,9 +1852,11 @@ test('大厅刷爆以后安静专项的负责人对话一条不少（T1144 防�
   const page = await (await api('/api/room?project=pQ&limit=40', { cookie })).json();
   assert.deepEqual([page.turns.map((t) => t.key).sort(), page.has_more], [[...want].sort(), false]);
   // 再刷 100 条别人的，负责人只多一句：增量里只有它，不被挤掉
+  assert.ok(typeof page.cursor === 'string');
+  const markQ = new Date().toISOString();
   await new Promise((r) => setTimeout(r, 50));
   await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [...noise(101, t2 + 3000), turn('leadQ:4', 'leadQ', 4, 'agent', t2 + 3500)] } });
-  const inc = await (await api(`/api/room?project=pQ&after=${encodeURIComponent(page.cursor)}`, { cookie })).json();
+  const inc = await (await api(`/api/room?project=pQ&after=${encodeURIComponent(markQ)}`, { cookie })).json();
   assert.deepEqual(inc.turns.map((t) => t.key), ['leadQ:4']);
   // 页面合成（cv/room.ts 的 buildRoom、onlyLead，专项页用的同一份）：负责人自己的与专项里话题的结论都在
   await import('./alias.mjs');

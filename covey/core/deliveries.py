@@ -130,13 +130,14 @@ def end_unread(state_dir, job_key, since=0.0):
 
 
 def unread_of(state_dir, job_key, since=0.0):
-    """The supplements of the running task ``job_key`` sent and not read yet (read only; ``end_unread`` is its end's):
-    files last written before ``since`` (the turn's start, less CLOCK_SLACK) are not read."""
+    """The supplements of the running task ``job_key`` sent or held and not read yet (read only; ``end_unread`` is its
+    end's): files last written before ``since`` (the turn's start, less CLOCK_SLACK) are not read."""
     found = []
     since = float(since or 0) - CLOCK_SLACK
     for path in written_since(state_dir, since):
         record = read_delivery(path)
-        if (isinstance(record, dict) and record.get("job_key") == job_key and record.get("status") == "sent"
+        if (isinstance(record, dict) and record.get("job_key") == job_key
+                and record.get("status") in {"sent", "held"}
                 and not record.get("merged") and not record.get("target_ended")):
             found.append(record)
     return found

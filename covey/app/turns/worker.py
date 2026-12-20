@@ -4,9 +4,11 @@ forms, the card's closing state)."""
 from __future__ import annotations
 
 from covey.core.trace import hands, task_trace
+from covey.core.trace_store import save_trace
 from covey.core.turn_words import SEED_NEXT, device_restarted, retry_hint, stop_line
 
 import contextlib
+import copy
 import dataclasses
 import datetime as _dt
 import functools
@@ -360,6 +362,39 @@ def settle_repos(ctx, job, runtime, *, later=False, stopped=False):
     return both
 
 
+def finalize_turn_trace(ctx, job, *, stopped: bool = False, log=None, close_updates: bool = False) -> dict | None:
+    """Close ``job.tool_trace`` and persist its final snapshot regardless of whether a Feishu task card exists.
+
+    Cardless turns (project leads, fast butler turns, pure-web turns, silent wake-ups) never reach
+    ``Cards.finalize_trace``; running this on the worker's settlement path keeps the trace on disk closed with
+    ``ended_at`` set and no step stuck in ``running``. Never raises so turn delivery is unaffected.
+    """
+    snapshot = None
+    trace = getattr(job, "tool_trace", None)
+    if trace is not None:
+        try:
+            with job.trace_lock:
+                trace.finish(stopped)
+                snapshot = copy.deepcopy(trace.snapshot())
+            key = job_key(job.message_id, job.job_id)
+            save_trace(ctx.state_dir, key, snapshot)
+            if getattr(job, "trace_step_count", None) != trace.total:
+                job.trace_step_count = trace.total
+                upsert_job_record(ctx.state_dir, key, tool_step_count=trace.total)
+        except Exception as exc:  # noqa: BLE001 - trace persistence must never block turn delivery
+            if log is not None:
+                log(f"final trace save failed job=#{job.job_id}: {type(exc).__name__}: {exc}")
+    if close_updates:
+        updates = getattr(job, "trace_card_updates", None)
+        if updates is not None and callable(getattr(updates, "close", None)):
+            try:
+                updates.close()
+            except Exception as exc:  # noqa: BLE001 - best-effort queue shutdown
+                if log is not None:
+                    log(f"trace queue close failed job=#{job.job_id}: {type(exc).__name__}: {exc}")
+    return snapshot
+
+
 def record_hands(ctx, job, log) -> None:
     """What the turn did with its hands (core/trace.py ``hands``) into its job record, for the 用量战报
     (app/panels/report_data.py). Here, once the backend is done and before anything is delivered, since every turn that
@@ -575,6 +610,9 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
             cards.reveal_group_held(ctx, job, "cancelled" if turn.status == "cancelled" else "ended")
         if feishu_ok:
             show_outcome(cards, ctx, job, turn.status, runtime)
+    # Close and persist the trace on disk before TurnDelivery records terminal status, so cardless turns
+    # (project leads, fast butler replies, pure-web and silent wake-ups) never leave running steps on disk.
+    finalize_turn_trace(ctx, job, stopped=turn.status == "cancelled", log=runtime.log)
     # After the outcome is up, before the job is recorded finished.
     later = settle_repos(ctx, job, runtime, later=True, stopped=turn.status == "cancelled")
 
@@ -607,6 +645,12 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
             )
     finally:
         noted_later(later, job, runtime)  # The repo map's file lock after the answer card, not before it.
+        updates = getattr(job, "trace_card_updates", None)
+        if updates is not None and callable(getattr(updates, "close", None)):
+            try:
+                updates.close()
+            except Exception as exc:  # noqa: BLE001 - best-effort trace worker shutdown
+                runtime.log(f"trace queue close failed job=#{job.job_id}: {type(exc).__name__}")
         job.supplements_listed = delivery.listed  # Those still held at its end too (settle_held_at_end).
         if capabilities.steer_reads:  # After the result: the scan never holds it back.
             try:

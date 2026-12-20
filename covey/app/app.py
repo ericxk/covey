@@ -60,7 +60,7 @@ from covey.app.clicks.task_controls import TaskControls
 from covey.app.turns.stuck_check import StuckCheck
 from covey.app.turns.diag_summary import DiagSummary
 from covey.app.turns.worker_failover import WorkerFailover
-from covey.app.turns.worker import process_bridge_reply_job
+from covey.app.turns.worker import finalize_turn_trace, process_bridge_reply_job
 from covey.core.harness import BridgeContext, HarnessBackend, HarnessSpec, SessionStore
 from covey.app import butler_reactions
 from covey.app.panels import group_context
@@ -220,6 +220,7 @@ class BridgeApp:
         except Exception as exc:  # noqa: BLE001 - surface unexpected worker failures to the originating topic.
             target = context_for_job(ctx, job)
             self.runtime.log(f"job #{job.job_id} failed unexpectedly: {type(exc).__name__}")
+            finalize_turn_trace(target, job, stopped=False, log=self.runtime.log, close_updates=True)
             message = f"任务 #{job.job_id} 出错了，结果没有发出来。到它的任务卡上点“检查并继续”接着做，或点“看原因”。"
             self.record_job_state(target, job, "failed", message)
             reply_ctx = (dataclasses.replace(target, reply_to_message_id="")

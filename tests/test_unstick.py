@@ -82,9 +82,9 @@ class UnstickTests(unittest.TestCase):
 
     def test_nothing_waits_or_it_is_not_hung_or_not_the_butlers_nothing_happens(self):
         now = time.time()
-        self.assertFalse(self.check(3600, now))  # Nothing waits behind it.
+        self.assertFalse(self.check(600, now))  # Nothing waits behind it and quiet < 15m: stays alive.
         self.supplement("om_read", status="read")
-        self.assertFalse(self.check(3600, now + 100))
+        self.assertFalse(self.check(600, now + 100))
         self.supplement("om_second")
         for extra in ({"waiting": True}, {"retry": {"attempt": 2}}, {"queue": {"ahead": 1}}, {"alive": False},
                       {"progress": {"command": {"since": now - 3600}}}):
@@ -96,6 +96,53 @@ class UnstickTests(unittest.TestCase):
             self.job.hung_looked = 0.0
             self.assertFalse(self.check(3600, now + 200))
         self.assertEqual(self.lines, [])
+
+    def test_web_held_supplements_are_recognized_as_waiting_without_feishu_reply(self):
+        now = time.time()
+        # Reproduce a stuck lead/butler turn before first output where web & butler supplements are stored as "held".
+        self.job.timings = {"submitted": now - 900, "backend_requested": now - 700}
+        self.supplement("web-9d7bd1d4-a7cd-45e2-9d50-acde64f452a6", status="held")
+        self.supplement("main-f2340fdad8255835a41b1d570dc9f562", status="held")
+        waiting = unstick.waiting_behind(self.state, self.job)
+        self.assertEqual(
+            sorted(item["message_id"] for item in waiting),
+            ["main-f2340fdad8255835a41b1d570dc9f562", "web-9d7bd1d4-a7cd-45e2-9d50-acde64f452a6"],
+        )
+        # At 3m: no bogus Feishu reply is sent to synthetic web-/main- message ids.
+        self.assertFalse(self.check(unstick.NOTICE_SECONDS + 10, now))
+        self.assertEqual(self.lines, [])
+        self.assertFalse(self.job.cancel_event.is_set())
+        # At 10m: stops promptly on the queued-waiting threshold instead of waiting 15m.
+        self.assertTrue(self.check(unstick.hung_seconds() + 5, now + unstick.LOOK_EVERY + 5))
+        self.assertTrue(self.job.cancel_event.is_set())
+        self.assertEqual(self.job.hung_stop["waiting"], 2)
+
+    def test_butler_main_and_parallel_track_idle_unstick_unified_at_15_minutes(self):
+        now = time.time()
+        for role_traits in (contract.BUTLER, contract.BUTLER_TRACK, contract.LEAD):
+            with self.subTest(role=role_traits.role):
+                job = SimpleNamespace(
+                    job_id=61, message_id="web-idle-1", topic_id="butler-idle", chat_id="oc_owner",
+                    user_text="看下状态", cancel_event=threading.Event(),
+                    timings={"submitted": now - 1000, "backend_requested": now - 950},
+                )
+                with mock.patch.object(unstick, "traits_of", return_value=role_traits):
+                    # Quiet under 15m with nothing queued: stays alive.
+                    self.assertFalse(unstick.check(self.ctx, job, facts(14 * 60, now), reply=self.reply,
+                                                   log=self.logs.append, now=now))
+                    self.assertFalse(job.cancel_event.is_set())
+                    # Waiting on command / user / retry: never idle-stopped even past 15m.
+                    for extra in ({"waiting": True}, {"retry": {"attempt": 1}},
+                                  {"progress": {"command": {"since": now - 1800}}}):
+                        job.hung_looked = 0.0
+                        self.assertFalse(unstick.check(self.ctx, job, facts(16 * 60, now + 60, **extra),
+                                                       reply=self.reply, log=self.logs.append, now=now + 60), extra)
+                    # Quiet >= 15m with truly no activity: auto-stops.
+                    job.hung_looked = 0.0
+                    self.assertTrue(unstick.check(self.ctx, job, facts(unstick.IDLE_HUNG_MINUTES * 60 + 5, now + 120),
+                                                  reply=self.reply, log=self.logs.append, now=now + 120))
+                    self.assertTrue(job.cancel_event.is_set())
+                    self.assertEqual(job.hung_stop["waiting"], 0)
 
     def test_off_with_zero_minutes_it_only_says_what_waits(self):
         self.supplement("om_second")

@@ -269,7 +269,8 @@ test('冷启缓存保护接线：useSnapshotLive 门控标签清理、专项自�
   const mobileTabs = readFileSync(join(CV, 'cv', 'TabBar.tsx'), 'utf8');
   assert.match(mobileTabs, /computeMobileBoardCounts\(snap, now, live, tidy\)/u);
   const convBits = readFileSync(join(CV, 'cv', 'ConvBits.tsx'), 'utf8');
-  assert.match(convBits, /const stuck: boolean = live && note\.stuck;/u);
+  assert.match(convBits, /liveProgressNote\(topic\.progress, now, live\)/u);
+  assert.match(convBits, /const stuck: boolean = live && meta\.stuck;/u);
 });
 
 test('数据等级（boot / live）：useSnapshotTier 导出、bootSafeTone 压平红警、liveProgressNote 屏蔽缓存态时间告警与顶栏温和提示', async () => {

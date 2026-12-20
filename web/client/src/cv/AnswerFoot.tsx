@@ -35,9 +35,9 @@ import { registerArtifactMeta } from './docCache';
 import { artifactDocPath, artifactRefKey } from './docRoute';
 import { useSplitViewport } from './splitLayout';
 import { codeHref, turnMemoryRows, type TurnMemoryRow } from './memoryCenter';
-import { harnessName, isRunning, isWaiting, turnStats } from './lib';
+import { ctxLimitOk, harnessName, isRunning, isWaiting, turnStats } from './lib';
 import { useFold } from './foldMemory';
-import { fmtDur, fmtTok } from './format';
+import { fmtDur, fmtTok, fmtWindow } from './format';
 import { criteriaSummary, deliveryBits } from './deliveryWords';
 import { stripLegacyGreyNote } from './replyVariant';
 import './webops.css';
@@ -54,11 +54,102 @@ export function handedBackText(turn: Pick<TurnView, 'handed_back'> | null | unde
 }
 
 /** 回答下面一行的“输入”：Harness ｜ 供应商 ｜ 模型 ｜ 思考 ｜ 工作区 */
-function inputBits(r: TurnRanWith | undefined): string[] {
+export function inputBits(r: TurnRanWith | undefined): string[] {
   if (!r) return [];
   return [r.harness, r.provider, r.model, r.effort ? `思考 ${r.effort}` : '', r.workspace]
     .filter((x): x is string => !!x);
 }
+
+/** 过程面板下面的数：token、速度、上下文（话题轮、无声唤醒轮、瘦身停止轮共用） */
+export const TurnFigures: React.FC<{ turn: TurnView }> = ({ turn }) => {
+  if (!turn.usage && !turn.speed && !turn.context) return null;
+  return (
+    <div className="a-figs" data-testid="turn-figures">
+      {turn.usage ? (
+        <span>
+          token {fmtTok(turn.usage.total)}
+          {turn.usage.input !== undefined ? ` · 输入 ${fmtTok(turn.usage.input)}` : ''}
+          {turn.usage.input !== undefined && turn.usage.cache_read ? `（其中缓存 ${fmtTok(turn.usage.cache_read)}）` : ''}
+          {turn.usage.output !== undefined ? ` · 输出 ${fmtTok(turn.usage.output)}` : ''}
+        </span>
+      ) : null}
+      {turn.speed ? <span>速度 {Math.round(turn.speed)} token/s</span> : null}
+      {turn.context ? (
+        <span>
+          上下文 {fmtTok(turn.context.used)}
+          {ctxLimitOk(turn.context) ? ` / ${fmtWindow(turn.context.limit)}（${Math.round((turn.context.used / turn.context.limit) * 100)}%）` : ''}
+        </span>
+      ) : null}
+    </div>
+  );
+};
+
+/** 这一轮是否带有可展开查看的模型配置或记忆信息 */
+export function hasTurnRuntimeMeta(turn: Pick<TurnView, 'ran_with' | 'memory'>): boolean {
+  if (inputBits(turn.ran_with).length > 0) return true;
+  const mem = turn.memory;
+  return Boolean(mem && (mem.count > 0 || mem.used.length > 0 || mem.codes.length > 0));
+}
+
+/** 轻量只读运行配置与记忆块：供瘦身停止轮与负责人无声唤醒轮复用，保持与回答尾行详情一致 */
+export const TurnRuntimeMeta: React.FC<{
+  turn: TurnView;
+  showInput?: boolean;
+  testId?: string;
+  className?: string;
+}> = ({ turn, showInput = true, testId, className }) => {
+  const [memOpen, setMemOpen] = useState<boolean>(false);
+  const bits: string[] = showInput ? inputBits(turn.ran_with) : [];
+  const mem = turn.memory && (turn.memory.count > 0 || turn.memory.used.length > 0 || turn.memory.codes.length > 0) ? turn.memory : null;
+  const memIndex = useMemoryIndex(memOpen).data?.data;
+  const memRows = mem ? turnMemoryRows(mem, memIndex?.titles) : null;
+  const memCount: number = mem ? Math.max(mem.count, mem.codes.length) : 0;
+  const memCanOpen: boolean = Boolean(memRows && (memRows.used.length > 0 || memRows.carried.length > 0));
+  const memText: string = mem ? `带了 ${memCount} 条记忆${mem.used.length ? ` · 用到 ${mem.used.length} 条` : ''}` : '';
+
+  if (bits.length === 0 && !mem) return null;
+
+  const memItem = (r: TurnMemoryRow, i: number): React.ReactNode => (
+    <span key={`${r.code}-${i}`}>
+      {r.code ? <Link to={codeHref(r.code)}>{r.title || '查看这条记忆'}</Link> : r.title}
+    </span>
+  );
+
+  return (
+    <div className={className} data-testid={testId}>
+      {bits.length > 0 ? (
+        <div className="afoot-row">
+          <b>输入</b>
+          <span className="afoot-bits">
+            {bits.map((x: string, j: number) => <span key={j} title="这一轮用的配置">{x}</span>)}
+          </span>
+        </div>
+      ) : null}
+      {mem && memRows ? (
+        <>
+          <div className="afoot-row">
+            <b>记忆</b>
+            <span className="afoot-bits">
+              {memCanOpen ? (
+                <button type="button" className="afoot-crit" aria-expanded={memOpen} onClick={() => setMemOpen(!memOpen)}>
+                  {memText}{memOpen ? ' · 收起' : ' · 展开'}
+                </button>
+              ) : <span>{memText}</span>}
+            </span>
+          </div>
+          {memOpen && memCanOpen ? (
+            <div className="afoot-list">
+              {memRows.used.length ? <b className="afoot-sub">用到</b> : null}
+              {memRows.used.map(memItem)}
+              {memRows.carried.length ? <b className="afoot-sub">{memRows.used.length ? '还带入了' : '带入了'}</b> : null}
+              {memRows.carried.map(memItem)}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  );
+};
 
 /** “输出”：用时 ｜ 速度 ｜ token ｜ 缓存命中 */
 function outputBits(t: TurnView): string[] {

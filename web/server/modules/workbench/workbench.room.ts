@@ -21,7 +21,7 @@ import {
 } from '@shared/api.interface';
 import { collabOf } from '@shared/collab';
 import type { Executes } from './workbench.guard';
-import { OUT_PAYLOAD } from './workbench.outbox';
+import { ON_DEMAND_KINDS_SQL, OUT_PAYLOAD } from './workbench.outbox';
 import {
   EFF_ROOM_AT,
   INDEPENDENT_TOPIC_KEYS_SQL,
@@ -29,7 +29,7 @@ import {
   RoomReadStore,
   effectiveHomeRoomSql,
 } from './workbench.room-read';
-import { dedupeRunningTurns, tombstonesOf, turnView, type PageOptions, type TurnRow } from './workbench.snapshot';
+import { CURSOR_OVERLAP_S, dedupeRunningTurns, tombstonesOf, turnView, type PageOptions, type TurnRow } from './workbench.snapshot';
 import { asRows, jsonRows, missingColumn, missingTable, num, str } from './workbench.util';
 
 /** 大厅与分房响应扩展：补充未过滤真实最大序号 last_seq（及多话题 last_seqs）与常规分页下界 floor */
@@ -63,9 +63,9 @@ const LEGACY_NO_FEED_SCOPES = sql.raw(`u.data->'feed_scopes' is null`);
 const HAS_ROOM_AT = sql.raw(`jsonb_typeof(u.data->'room_at') = 'number'`);
 const DIRECT_ROOM_AT = sql.raw(`((u.data->>'room_at')::double precision)`);
 
-/** 大厅与分房返回轮次时在库内裁剪已完成轮次的 steps / progress_notes 大数组，仅留计数供折叠摘要显示；在跑轮保留完整实时步骤 */
+/** 大厅与分房返回轮次时在库内裁剪终态轮次的 steps / progress_notes 大数组，仅留计数供折叠摘要显示；在跑与等用户轮保留完整步骤 */
 const ROOM_TURN_DATA: Frag = sql.raw(`case
-  when u.status = 'running' then u.data
+  when u.status in ('running', 'waiting') then u.data
   else (u.data - 'steps' - 'progress_notes' - 'total_steps')
     || case
       when (jsonb_typeof(u.data->'steps') = 'array' and jsonb_array_length(u.data->'steps') > 0)
@@ -247,7 +247,7 @@ export class RoomReads {
     const outboxSql = this.outboxWhereSql(scopeKind, butler, leadScope);
     const activityUnreadAt: number = roomRead?.at ?? 0;
 
-    const runQueries = (withVer: boolean): Promise<[unknown, unknown, unknown, unknown, unknown, unknown]> => {
+    const runQueries = (withVer: boolean): Promise<[unknown, unknown, unknown, unknown, unknown, unknown, unknown]> => {
       const cols = withVer
         ? sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, ${ROOM_TURN_DATA} as data, u.ver, u._updated_at as at`
         : sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, ${ROOM_TURN_DATA} as data, u._updated_at as at`;
@@ -255,7 +255,7 @@ export class RoomReads {
       return Promise.all([
         this.deltaTurnsQuery(scopeKind, butler, leadScope, roleFilter, unreadOnly, activityUnreadAt, cols, fresh),
         this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
-            from outbox where kind = 'say' and (${outboxSql})
+            from outbox where kind not in ${ON_DEMAND_KINDS_SQL} and (${outboxSql})
             order by seq desc limit 40`),
         this.db.execute(sql`select key, data, _updated_at as at from collabs${collabWhere.length ? sql` where ${sql.join(collabWhere, sql` and `)}` : sql``}
             order by updated_at desc limit 40`)
@@ -278,6 +278,7 @@ export class RoomReads {
           : Promise.resolve([]),
         filteredEvSql ? this.db.execute(filteredEvSql) : Promise.resolve([]),
         this.readLastSeqs(scopeKind, butler, leadScope),
+        this.db.execute(sql`select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c`),
       ]);
     };
 
@@ -287,37 +288,29 @@ export class RoomReads {
     let delRes: unknown;
     let filteredRes: unknown;
     let seqRes: unknown;
+    let cursorRes: unknown;
     try {
-      [turnRes, outRes, collabRes, delRes, filteredRes, seqRes] = await runQueries(!this.noVerColumn);
+      [turnRes, outRes, collabRes, delRes, filteredRes, seqRes, cursorRes] = await runQueries(!this.noVerColumn);
     } catch (e: unknown) {
       if (!this.noVerColumn && missingColumn(e)) {
         this.noVerColumn = true;
-        [turnRes, outRes, collabRes, delRes, filteredRes, seqRes] = await runQueries(false);
+        [turnRes, outRes, collabRes, delRes, filteredRes, seqRes, cursorRes] = await runQueries(false);
       } else {
         throw e;
       }
     }
     const { lastSeq, lastSeqs } = seqRes as { lastSeq?: number; lastSeqs: Record<string, number> };
     const rows: RoomRow[] = asRows<RoomRow>(turnRes);
-    const { turns, cursor: turnCursor } = this.roomTurns(rows, since);
-    let cursor: string | null = turnCursor;
+    const turns: TurnView[] = this.roomTurns(rows);
+    const cursorRow = asRows<{ c: string | Date }>(cursorRes)[0];
+    const cursor: string = new Date(cursorRow?.c ?? (Date.now() - CURSOR_OVERLAP_S * 1000)).toISOString();
     const collabs: CollabView[] = [];
     for (const r of asRows<{ key: string; data: unknown; at: string | Date }>(collabRes)) {
-      const at: string = new Date(r.at).toISOString();
-      if (!cursor || at > cursor) cursor = at;
       const c: CollabView | null = collabOf(r.key, r.data);
       if (c) collabs.push(c);
     }
     const delRows = asRows<{ type: string; key: string; topic_key: string | null; ver: number | string; at: string | Date }>(delRes);
-    for (const r of delRows) {
-      const at: string = new Date(r.at).toISOString();
-      if (!cursor || at > cursor) cursor = at;
-    }
     const filteredRows = asRows<{ type: string; key: string; topic_key: string | null; ver: number | string; at: string | Date }>(filteredRes);
-    for (const r of filteredRows) {
-      const at: string = new Date(r.at).toISOString();
-      if (!cursor || at > cursor) cursor = at;
-    }
     const visibleKeys = new Set<string>(turns.map((t: TurnView) => t.key));
     const deleted: SyncTombstone[] = this.mergeDeleted(tombstonesOf(delRows), tombstonesOf(filteredRows), visibleKeys);
     return {
@@ -492,19 +485,16 @@ export class RoomReads {
     return [...byKey.values()];
   }
 
-  /** 行 → TurnView（带 topic_key），按 key 去重并做单活去重；cursor 是这些行里最晚的 _updated_at */
-  private roomTurns(rows: RoomRow[], start: string | null): { turns: TurnView[]; cursor: string | null } {
-    let cursor: string | null = start;
+  /** 行 → TurnView（带 topic_key），按 key 去重并做单活去重 */
+  private roomTurns(rows: RoomRow[]): TurnView[] {
     const seen = new Set<string>();
     const turns: (TurnView & { topic_key: string })[] = [];
     for (const r of rows) {
-      const at: string = new Date(r.at).toISOString();
-      if (!cursor || at > cursor) cursor = at;
       if (seen.has(r.key)) continue;
       seen.add(r.key);
       turns.push({ ...turnView(r), topic_key: r.topic_key });
     }
-    return { turns: dedupeRunningTurns(turns), cursor };
+    return dedupeRunningTurns(turns);
   }
 
   /**
@@ -637,15 +627,16 @@ export class RoomReads {
       if (before !== null || unreadOnly) {
         return sql`select null::text as key, 0::bigint as lrn where false`;
       }
+      const liveOrder: Frag = sql.raw(`u.seq desc, ${turnTrack('u')} desc, ${turnTrackSeq('u')} desc, u.key desc`);
       if (scopeKind === 'butler') {
-        return sql`select u.key, row_number() over (order by u.seq desc, u.key desc) as lrn from turns u
+        return sql`select u.key, row_number() over (order by ${liveOrder}) as lrn from turns u
           where ${butlerExpr} <> '' and u.topic_key = ${butlerExpr} and u.role <> 'event' and u.status in ('running', 'waiting')
-          order by u.seq desc, u.key desc limit 20`;
+          order by ${liveOrder} limit 20`;
       }
       if (scopeKind === 'lead') {
-        return sql`select u.key, row_number() over (order by u.seq desc, u.key desc) as lrn from turns u
+        return sql`select u.key, row_number() over (order by ${liveOrder}) as lrn from turns u
           where ${leadExpr} <> '' and u.topic_key = ${leadExpr} and u.role <> 'event' and u.status in ('running', 'waiting')
-          order by u.seq desc, u.key desc limit 20`;
+          order by ${liveOrder} limit 20`;
       }
       if (roleFilter === 'topic') {
         return sql`select null::text as key, 0::bigint as lrn where false`;
@@ -655,9 +646,9 @@ export class RoomReads {
         : roleFilter === 'lead'
           ? sql`u.topic_key in ${LEAD_TOPIC_KEYS_SQL}`
           : sql`((${butlerExpr} <> '' and u.topic_key = ${butlerExpr}) or u.topic_key in ${LEAD_TOPIC_KEYS_SQL})`;
-      return sql`select u.key, row_number() over (order by u.seq desc, u.key desc) as lrn from turns u
+      return sql`select u.key, row_number() over (order by ${liveOrder}) as lrn from turns u
         where ${liveFilter} and u.role <> 'event' and u.status in ('running', 'waiting')
-        order by u.seq desc, u.key desc limit 40`;
+        order by ${liveOrder} limit 40`;
     };
 
     const outOlder = before === null ? sql`` : sql` and _created_at < to_timestamp(${before})`;
@@ -775,6 +766,7 @@ export class RoomReads {
           where not exists (select 1 from page_cands p where p.key = l.key)
         )
         select
+          now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as cursor_at,
           (select butler_key from meta) as butler_key,
           (select lead_key from meta) as lead_key,
           (select read_turn_key from meta) as read_turn_key,
@@ -789,7 +781,7 @@ export class RoomReads {
           ) x) as turns,
           (select coalesce(json_agg(o order by o.seq desc), '[]'::json) from (
             select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
-            from outbox where kind = 'say' and (${outboxWhere})${outOlder}
+            from outbox where kind not in ${ON_DEMAND_KINDS_SQL} and (${outboxWhere})${outOlder}
             order by seq desc limit ${before === null ? 40 : n}
           ) o) as outbox,
           ${collabsCol} as collabs,
@@ -850,6 +842,7 @@ export class RoomReads {
     }
 
     const row = asRows<{
+      cursor_at: string | Date | null;
       butler_key: string | null;
       lead_key: string | null;
       read_turn_key: string | null;
@@ -915,12 +908,12 @@ export class RoomReads {
         : (edge > 0 ? edge : undefined);
     }
 
-    const { turns, cursor: turnCursor } = this.roomTurns(rows, null);
-    let cursor: string | null = before === null ? turnCursor : null;
+    const turns: TurnView[] = this.roomTurns(rows);
+    const cursor: string | null = before === null
+      ? new Date(row?.cursor_at ?? (Date.now() - CURSOR_OVERLAP_S * 1000)).toISOString()
+      : null;
     const collabs: CollabView[] = [];
     for (const r of jsonRows<{ key: string; data: unknown; at: string | Date }>(row?.collabs)) {
-      const at: string = new Date(r.at).toISOString();
-      if (before === null && (!cursor || at > cursor)) cursor = at;
       const c: CollabView | null = collabOf(r.key, r.data);
       if (c) collabs.push(c);
     }
@@ -928,10 +921,6 @@ export class RoomReads {
     if (before === null) {
       const delRows = jsonRows<{ type: string; key: string; topic_key: string | null; ver: number | string; at: string | Date }>(row?.deleted);
       const filteredRows = jsonRows<{ type: string; key: string; topic_key: string | null; ver: number | string; at: string | Date }>(row?.filtered);
-      for (const r of [...delRows, ...filteredRows]) {
-        const at: string = new Date(r.at).toISOString();
-        if (!cursor || at > cursor) cursor = at;
-      }
       const visibleKeys = new Set<string>(turns.map((t: TurnView) => t.key));
       deleted = this.mergeDeleted(tombstonesOf(delRows), tombstonesOf(filteredRows), visibleKeys);
     }

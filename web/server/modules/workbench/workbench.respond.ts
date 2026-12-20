@@ -21,6 +21,8 @@ export interface SendOptions {
   t0?: bigint;
   /** 给弱 ETag，If-None-Match 对上了回 304 */
   etag?: boolean;
+  /** 算弱 ETag 时忽略的顶层时钟字段（如带 60 秒重叠游标的 cursor），正文仍原样下发 */
+  etagIgnore?: readonly string[];
   /** HTTP 状态码（默认 200，POST 接口可传 201） */
   status?: number;
 }
@@ -63,7 +65,13 @@ export function sendJson(req: Request, res: Response, payload: unknown, opts: Se
   }
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   if (opts.etag) {
-    const tag: string = weakEtag(body);
+    let tagBuf: Buffer = body;
+    if (opts.etagIgnore?.length && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const stripped: Record<string, unknown> = { ...(payload as Record<string, unknown>) };
+      for (const k of opts.etagIgnore) delete stripped[k];
+      tagBuf = Buffer.from(JSON.stringify(stripped), 'utf8');
+    }
+    const tag: string = weakEtag(tagBuf);
     res.setHeader('ETag', tag);
     res.setHeader('Cache-Control', 'private, no-cache');
     if (etagMatches(req.headers['if-none-match'], tag)) {

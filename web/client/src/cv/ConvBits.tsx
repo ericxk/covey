@@ -4,13 +4,13 @@ import type { OutboxView, QueuedJobView, SnapshotTopic, TurnAnswer, TurnView } f
 import { useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { useTrackedOp } from './sendOp';
 import { bindLocalImagesToTurn, keepLocalImages, localImagesOf, removePending, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
-import { fmtWindow, shortWhen } from './format';
+import { fmtDur, fmtWindow, shortWhen } from './format';
 import { ANSWER_RUNNING_HOLD_MS, ECHO_GRACE_MS, shouldDropPendingBubble } from '@client/src/data/pendingOps';
 import { Md } from './Md';
 import { AnswerTable } from './chatTurn';
 import { QuestionPanel, type QuestionForm, type QuestionSourceTopic } from './Question';
 import { bubbleWords } from './opWords';
-import { liveEtaDisplay, progressNote, saidLabel, shownText } from './topicText';
+import { liveCardPresentation, liveEtaDisplay, liveProgressNote, saidLabel, shownText } from './topicText';
 import { Dot, useTick } from './ui';
 import { oneLine, type Mark } from './jumpMarks';
 import { SentImages, withoutImageLine, type DrawnImage } from './TurnImages';
@@ -38,20 +38,38 @@ export const UnreadLine: React.FC = () => (
   </div>
 );
 
-/** 输入框上沿的运行胶囊（T753，学 Granola、Persona）：话题在跑时写它此刻在干什么（progressNote：在等一条命令跑完 · 已 59 分钟），
- *  没有细节时写阶段或“在做”；可能卡住时换成可能卡住的点。自己每秒刷新，不带着整段对话重画 */
+/** 输入框上沿的运行胶囊：话题在跑时与过程卡顶栏同源展示此刻阶段、首包等待/静默提醒与每秒计时；
+ *  仅自身每秒刷新，不带着整段对话重画 */
 export const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
-  // 写的是“已 1 分钟、已 30 秒”这种粗粒度，5 秒一刷就够
-  const now: number = useTick(5000);
+  const now: number = useTick(1000);
   const live: boolean = useSnapshotLive();
-  const note = progressNote(topic.progress, now);
-  const stuck: boolean = live && note.stuck;
-  const text: string = live || topic.progress?.stopping ? note.text : '';
+  const note = liveProgressNote(topic.progress, now, live);
+  const startedAt: number | null = topic.running?.started_at ?? null;
+  const stepLabel: string = (topic.running?.step_label || '').trim();
+  const meta = liveCardPresentation({
+    stopping: Boolean(topic.progress?.stopping),
+    stepHeadline: stepLabel,
+    note,
+    phase: topic.progress?.phase,
+    hasOutput: Boolean(stepLabel),
+    startedAt,
+    lastActivityAt: topic.progress?.last_activity_at,
+    now,
+    snapLive: live,
+  });
+  const elapsed: number | null = startedAt ? Math.max(0, now - startedAt) : null;
   const eta = liveEtaDisplay(topic.progress, { live, running: true });
+  const stuck: boolean = live && meta.stuck;
+  const text: string = meta.waitSub ? `${meta.headline} · ${meta.waitSub}` : meta.headline;
   return (
     <div className={`livepill${stuck ? ' stuck' : ''}`} role="status" data-testid="live-pill">
       <Dot tone={stuck ? 'stuck' : 'running'} />
-      <span className="livepill-txt">{text || topic.progress?.phase || '在做'}</span>
+      <span className="livepill-txt">{text}</span>
+      {elapsed !== null ? (
+        <span className="livepill-eta" data-testid="live-pill-elapsed">
+          · {fmtDur(elapsed)}
+        </span>
+      ) : null}
       {eta.label ? (
         <span className="livepill-eta" title={eta.tip} data-testid="live-pill-eta">
           · {eta.label}

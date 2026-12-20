@@ -152,6 +152,30 @@
     margin-left: auto;
   }
 
+  .cv .act-dur {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--ui-brand-ink);
+    font-variant-numeric: tabular-nums;
+    flex: none;
+  }
+
+  .cv .act-dur.is-stuck {
+    color: var(--ui-warn-ink);
+  }
+
+  .cv .act-wake-meta {
+    margin: 0 0 var(--sp-2);
+    color: var(--ui-ink-3);
+    font-size: var(--fs-note);
+    line-height: var(--lh-note);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cv .act-wake-mem {
+    margin-top: var(--sp-2);
+  }
+
   .cv .act-muted {
     color: var(--ui-ink-3);
     font-size: var(--fs-note);

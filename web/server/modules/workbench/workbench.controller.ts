@@ -491,7 +491,10 @@ export class WorkbenchController {
       ...(parsedRole ? { role: parsedRole } : {}),
       ...(flag(unreadOnly) ? { unreadOnly: true } : {}),
     };
-    return respond(req, res, () => this.svc.room(after ? String(after) : null, page, project ?? null, opts), { etag: true });
+    return respond(req, res, () => this.svc.room(after ? String(after) : null, page, project ?? null, opts), {
+      etag: true,
+      etagIgnore: ['cursor'],
+    });
   }
 
   /** v83：跨端分房已读水位单调防回退写入（支持单条与最多 20 项批量） */

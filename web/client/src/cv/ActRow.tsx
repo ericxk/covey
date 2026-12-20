@@ -7,10 +7,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react';
-import type { CollabView, QuestionView, RoomReadMark, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { CollabView, QuestionView, RoomReadMark, SnapshotProject, SnapshotResponse, SnapshotTopic, StepView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useWebOps } from '@client/src/hooks/use-workbench';
-import { AnswerFoot, TurnAttachments } from './AnswerFoot';
+import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
+import { AnswerFoot, inputBits, TurnAttachments, TurnFigures, TurnRuntimeMeta } from './AnswerFoot';
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { receiptOf, type QuoteRef } from './collab';
 import { clusterTimeText, rowMatchesTarget, type ActRowItem, type ClusterRow } from './feedRows';
@@ -23,10 +23,12 @@ import { RoleAvatar } from './RoomBits';
 import { TopicBadge } from './RoleAvatar';
 import { handoverGoes, parseHandoverLine, speaker, type HandoverGo, type ParsedHandover, type RoomTurn, type Speaker } from './room';
 import { isFailedTurn, isRunningTurn } from './topicSelectors';
-import { firstParagraph, stripMarkdownInline } from './topicText';
+import { firstParagraph, liveCardPresentation, liveEtaDisplay, liveProgressNote, resolveTurnLiveProgress, stripMarkdownInline } from './topicText';
 import { StartedChips } from './turnBits';
+import { useTick } from './ui';
 import type { HlTarget } from './useFeedWindow';
 import { ProcessStream } from './Waterfall';
+import { liveStepHeadline } from './processStream';
 import { canDo } from './webOps';
 import { autoWakeLabel, inferLegacyAutoWake } from './autoWake';
 import * as U from './unread';
@@ -109,7 +111,10 @@ export const ActRow = React.memo(function ActRow({
 }: ActRowProps) {
   const desktop: boolean = useIsDesktop();
   const ops = useWebOps();
+  const snapLive: boolean = useSnapshotLive();
   const t: RoomTurn = item.turn;
+  const isRowRunning: boolean = (item.actKind === 'relay' || item.actKind === 'lead_auto') && isRunningTurn(t);
+  const liveNow: number = useTick(isRowRunning ? 1000 : 0);
   // 展开态记在本页（cv/foldMemory.ts）：这一行因为轮询、窗口挪动、并组拆组重挂以后照旧开着
   const fold = useFoldScope();
   const [open, setOpenStored] = useFold(`act|${t.key}`, hl);
@@ -303,10 +308,21 @@ export const ActRow = React.memo(function ActRow({
     );
   }
 
-  // 负责人自动唤醒调度行：默认折叠，点开看调度记录与派出的话题
+  // 负责人自动唤醒调度行：默认折叠，点开看调度记录、模型配置、执行过程、用量与派出的话题
   if (item.actKind === 'wake') {
     const line: string = stripMarkdownInline(t.body.replace(/^负责人调度：/u, ''), 160);
     const why: string = (t.wake?.why ?? '').trim();
+    const wakeSt = turnStats(t);
+    const wakeElapsed: number | null = wakeSt?.seconds ?? t.seconds ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
+    const wakeMetaBits: string[] = [...inputBits(t.ran_with)];
+    if (wakeElapsed) wakeMetaBits.push(`用时 ${fmtDur(wakeElapsed)}`);
+    const wakeHasFigs: boolean = Boolean(t.usage || t.speed || t.context);
+    const wakeProgressNotesCount: number = t.progress_notes?.length ?? t.progress_notes_count ?? 0;
+    const wakeStepsOmitted: boolean = !t.steps?.length && ((t.steps_count ?? 0) > 0 || (t.progress_notes_count ?? 0) > 0);
+    const wakeHasSteps: boolean = Boolean(t.steps?.length || (t.total_steps ?? 0) > 0 || (t.steps_count ?? 0) > 0);
+    const wakeTopicKey: string = t.topic_key || topicKey;
+    const wakeCanLoadSteps: boolean = !wakeHasSteps && Boolean(wakeTopicKey && t.job_id) && (ops === undefined || canDo(ops, 'steps_fetch'));
+    const hasWakeProcess: boolean = Boolean(t.steps?.length || wakeStepsOmitted || wakeProgressNotesCount > 0 || wakeCanLoadSteps);
     return (
       <div
         className={`act act-wake${open ? ' open' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}`}
@@ -324,8 +340,34 @@ export const ActRow = React.memo(function ActRow({
         {open ? (
           <div className="act-body">
             <p className="act-why">{why ? `自动唤醒：${why}；` : '自动唤醒；'}这一轮没发给你，下面是负责人记的调度记录。</p>
+            {wakeMetaBits.length > 0 ? (
+              <div className="act-wake-meta" data-testid="lead-wake-meta">
+                {wakeMetaBits.join(' · ')}
+              </div>
+            ) : null}
             {t.wake?.text ? <Md body={t.wake.text} dim={false} /> : <p className="act-why">没写调度记录。</p>}
             {t.started_topics?.length ? <StartedChips items={t.started_topics} /> : null}
+            {hasWakeProcess ? (
+              <ProcessStream
+                turnKey={t.key}
+                stepsOmitted={wakeStepsOmitted}
+                topicKey={wakeTopicKey}
+                jobId={t.job_id}
+                steps={t.steps}
+                totalSteps={t.total_steps ?? t.steps_count}
+                progressNotes={t.progress_notes}
+                live={false}
+                brief
+                startedAt={t.started_at}
+                elapsed={wakeElapsed}
+                collapsible={false}
+                onStepsLoaded={onStepsLoaded}
+                footer={<TurnFigures turn={t} />}
+              />
+            ) : wakeHasFigs ? (
+              <TurnFigures turn={t} />
+            ) : null}
+            <TurnRuntimeMeta turn={t} showInput={false} className="act-wake-mem" />
           </div>
         ) : null}
       </div>
@@ -354,7 +396,10 @@ export const ActRow = React.memo(function ActRow({
       : '进专项 ›';
     const quoteTurn = onQuote ? () => onQuote(t) : undefined;
     const st = turnStats(t);
-    const elapsed: number | null = st?.seconds ?? t.seconds ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
+    const liveStartedAt: number | null = running ? (t.started_at ?? liveTopic?.running?.started_at ?? null) : (t.started_at ?? null);
+    const elapsed: number | null = running && liveStartedAt
+      ? Math.max(0, liveNow - liveStartedAt)
+      : (st?.seconds ?? t.seconds ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null));
     const progressNotesCount: number = t.progress_notes?.length ?? t.progress_notes_count ?? 0;
     const hasProgressNotes: boolean = progressNotesCount > 0;
     const stepsOmitted: boolean = !running && !t.steps?.length && ((t.steps_count ?? 0) > 0 || (t.progress_notes_count ?? 0) > 0);
@@ -372,9 +417,32 @@ export const ActRow = React.memo(function ActRow({
     const processEntry = hasProcess
       ? { label: processLabel, open: procOpen, onToggle: () => setProcOpen(!procOpen) }
       : undefined;
-    const livePreview: string = stripMarkdownInline(liveTopic?.running?.step_label || liveTopic?.progress?.phase || '', 120)
-      || firstParagraph(t.body, 120)
-      || '正在推进中，点开查看实时过程';
+    const cur: StepView | undefined = running && t.steps?.length
+      ? ([...t.steps].reverse().find((s: StepView) => s.status === 'running') ?? t.steps[t.steps.length - 1])
+      : undefined;
+    const turnProgress = running && liveTopic ? resolveTurnLiveProgress(t, liveTopic.progress, Boolean(t.stopping)) : undefined;
+    const liveNote = running && turnProgress ? liveProgressNote(turnProgress, liveNow, snapLive) : null;
+    const liveEta = running && turnProgress ? liveEtaDisplay(turnProgress, { live: snapLive, running: true, stopping: Boolean(t.stopping) }) : null;
+    const liveStepText: string = cur
+      ? liveStepHeadline(cur)
+      : stripMarkdownInline(liveTopic?.running?.step_label || '', 120);
+    const hasLiveOutput: boolean = Boolean(cur || liveStepText || hasProgressNotes || t.body?.trim() || t.usage || t.speed || t.context);
+    const liveMeta = running
+      ? liveCardPresentation({
+          stopping: Boolean(t.stopping),
+          stepHeadline: liveStepText,
+          note: liveNote,
+          phase: turnProgress?.phase ?? liveTopic?.progress?.phase,
+          hasOutput: hasLiveOutput,
+          startedAt: liveStartedAt,
+          lastActivityAt: turnProgress?.last_activity_at ?? liveTopic?.progress?.last_activity_at,
+          now: liveNow,
+          snapLive,
+        })
+      : null;
+    const livePreview: string = liveMeta
+      ? (liveMeta.waitSub ? `${liveMeta.headline} · ${liveMeta.waitSub}` : liveMeta.headline)
+      : (firstParagraph(t.body, 120) || '正在推进中，点开查看实时过程');
     return (
       <div
         className={`act act-turn${open ? ' open' : ''}${running ? ' is-running' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}${homeRead ? ' is-home-read' : ''}`}
@@ -403,6 +471,11 @@ export const ActRow = React.memo(function ActRow({
               <span className={`act-st${failed ? ' is-bad' : running ? ' is-run' : ''} short`}>{statusWord}</span>
               <span className="act-first">{open ? '' : running ? livePreview : firstParagraph(variant.activeBody, 120)}</span>
               {homeRead ? <span className="act-home-read-mark short">原房已读</span> : null}
+              {running && elapsed !== null ? (
+                <span className={`act-dur short${liveMeta?.stuck ? ' is-stuck' : ''}`} data-testid="act-live-elapsed">
+                  {fmtDur(elapsed)}
+                </span>
+              ) : null}
               <span className="act-at short">{atText}</span>
             </button>
             {desktop ? (
@@ -442,8 +515,13 @@ export const ActRow = React.memo(function ActRow({
                 liveBody={t.body}
                 live
                 brief
-                startedAt={t.started_at}
+                startedAt={liveStartedAt}
                 elapsed={elapsed}
+                liveHeadline={liveMeta?.headline}
+                liveWaitSub={liveMeta?.waitSub}
+                liveEta={liveEta?.label || undefined}
+                liveEtaTip={liveEta?.tip || undefined}
+                stuck={Boolean(liveMeta?.stuck)}
                 collapsible={false}
                 onStepsLoaded={onStepsLoaded}
               />
@@ -487,6 +565,7 @@ export const ActRow = React.memo(function ActRow({
                 elapsed={elapsed}
                 collapsible={false}
                 onStepsLoaded={onStepsLoaded}
+                footer={<TurnFigures turn={t} />}
               />
             ) : null}
           </div>

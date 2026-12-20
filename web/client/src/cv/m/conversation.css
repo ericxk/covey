@@ -1282,6 +1282,22 @@
     gap: 6px;
     flex-wrap: nowrap;
   }
+  .cv.m .ps-head-main .ps-dur {
+    flex: none;
+    white-space: nowrap;
+  }
+  .cv.m .ps-head-main:has(.ps-wait) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+    padding: 6px 0;
+  }
+  .cv.m .ps-head-main:has(.ps-wait) .ps-now {
+    flex: 1 1 auto;
+    min-width: 96px;
+  }
+  .cv.m .ps-head-main:has(.ps-wait) .ps-wait {
+    margin-left: 0;
+  }
   .cv.m .ps-head-main:has(.ps-eta) {
     gap: 4px;
   }

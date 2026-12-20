@@ -815,6 +815,11 @@
     margin-top: 6px;
     font-size: 12px;
   }
+  .cv .stopped-slim-meta {
+    margin: var(--sp-1) 0 0;
+    padding: var(--sp-1) 0 var(--sp-1) var(--sp-3);
+    border-left: 2px solid var(--ui-line);
+  }
 
   /* 通用划词轻工具条（SelectionToolbar）：随对话首屏加载，保证管家大厅、负责人房间与精读页风格一致 */
   .cv .sel-bar {

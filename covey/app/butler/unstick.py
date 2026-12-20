@@ -26,12 +26,14 @@ from pathlib import Path
 from covey.core.butler import traits_of
 from covey.core.deliveries import unread_of
 from covey.core.jobs import job_key
+from covey.core.message_ref import feishu_reply_id
 from covey.core.result import STATUS_MESSAGES
 from covey.core.run_dir import QUEUED
 from covey.core.text import cut, stamp
 
 HUNG_MINUTES = 10
-LEAD_IDLE_HUNG_MINUTES = 15  # Autonomous lead wake-ups with no owner message queued still unstick after this quiet span.
+IDLE_HUNG_MINUTES = 15  # Idle butler/track/lead turns with no queued message still unstick after this quiet span.
+LEAD_IDLE_HUNG_MINUTES = IDLE_HUNG_MINUTES
 NOTICE_SECONDS = 180
 LOOK_EVERY = 30
 HUNG_STATUS = STATUS_MESSAGES["request_hung"]  # core/failure.py names it request_hung from these words.
@@ -76,12 +78,12 @@ def queued_behind(state_dir, job) -> list:
 
 
 def waiting_behind(state_dir, job) -> list:
-    """What of the owner's waits behind ``job``'s turn: its unread supplements and the topic's queued messages, each
-    {message_id, chat_id}."""
+    """What of the owner's waits behind ``job``'s turn: its unread or held supplements and the topic's queued messages,
+    each {message_id, chat_id}."""
     since = (getattr(job, "timings", None) or {}).get("backend_requested", 0)
     supplements = [{"message_id": str(record.get("mid")), "chat_id": job.chat_id}
                    for record in unread_of(state_dir, job_key(job.message_id, job.job_id), since)
-                   if record.get("mid") and not record.get("internal")]  # Not the Bridge's own reminder (W2-A).
+                   if record.get("mid") and not record.get("internal")]  # Not the Bridge's own reminder.
     return supplements + queued_behind(state_dir, job)
 
 
@@ -118,23 +120,29 @@ def check(ctx, job, facts, *, reply=None, log=None, now=None) -> bool:
     job.hung_looked = now
     waiting = waiting_behind(ctx.state_dir, job)
     if not waiting:
-        # Autonomous lead wake-ups have no owner message queued behind them, yet can still hang on a stuck model request.
-        if not projects.woken(job) or quiet < float(LEAD_IDLE_HUNG_MINUTES * 60):
+        # Interactive coordinator turns (butler main, parallel tracks, project leads) with no message queued behind
+        # still unstick after IDLE_HUNG_MINUTES of true silence (never while waiting on commands, user, or retries).
+        if not hung_seconds() or quiet < float(IDLE_HUNG_MINUTES * 60):
             return False
         job.hung_stop = {"quiet": int(quiet), "waiting": 0}
         if log is not None:
-            log(f"hung lead wake-up stopped job=#{job.job_id} quiet_s={int(quiet)}")
+            kind = "hung lead wake-up" if projects.woken(job) else "hung idle turn"
+            log(f"{kind} stopped job=#{job.job_id} quiet_s={int(quiet)}")
         job.cancel_event.set()
         return True
     told = getattr(job, "hung_told", None)
     if told is None:
         told = job.hung_told = set()
     for item in waiting:
-        if item["message_id"] in told or reply is None:
+        mid = item["message_id"]
+        if mid in told or reply is None:
             continue
-        told.add(item["message_id"])
+        target_mid = feishu_reply_id(mid)
+        if not target_mid:
+            continue
+        told.add(mid)
         try:
-            reply(ctx, item["chat_id"], item["message_id"], waiting_words(job, quiet))
+            reply(ctx, item["chat_id"], target_mid, waiting_words(job, quiet))
         except Exception as exc:  # noqa: BLE001 - only the line is lost
             if log is not None:
                 log(f"hung turn notice not sent job=#{job.job_id}: {type(exc).__name__}")

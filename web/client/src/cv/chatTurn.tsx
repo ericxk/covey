@@ -7,7 +7,7 @@ import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnVi
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hasActiveStopForTurn, type PendingOp } from '@client/src/data/pendingOps';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
-import { AnswerFoot, handedBackText, TurnAttachments } from './AnswerFoot';
+import { AnswerFoot, handedBackText, hasTurnRuntimeMeta, TurnAttachments, TurnFigures, TurnRuntimeMeta } from './AnswerFoot';
 import { useFold } from './foldMemory';
 import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
 import type { ReplyRef } from './replyRef';
@@ -19,11 +19,11 @@ import { ProcessStream } from './Waterfall';
 import { liveStepHeadline } from './processStream';
 import { Pill, useTick } from './ui';
 import { canDo } from './webOps';
-import { ctxLimitOk, turnStats } from './lib';
-import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
-import { isAnswerBody, liveEtaDisplay, liveProgressNote, quotePreview, resolveTurnLiveProgress, saidLabel, shownText } from './topicText';
+import { turnStats } from './lib';
+import { fmtDur, shortWhen } from './format';
+import { isAnswerBody, liveCardPresentation, liveEtaDisplay, liveProgressNote, quotePreview, resolveTurnLiveProgress, saidLabel, shownText } from './topicText';
 import { Notes } from './turnBits';
-import { opLine, STOPPING_WORD } from './opWords';
+import { opLine } from './opWords';
 import { useTopicOverlayOps } from './sendOp';
 import { isFailedTurn, isOutboxFailed } from './topicSelectors';
 import { isHlMatch, type HlTarget } from './topicSlot';
@@ -178,30 +178,6 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
   );
 });
 
-/** 过程面板下面的数：token、速度、上下文 */
-const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
-  if (!turn.usage && !turn.speed && !turn.context) return null;
-  return (
-    <div className="a-figs">
-      {turn.usage ? (
-        <span>
-          token {fmtTok(turn.usage.total)}
-          {turn.usage.input !== undefined ? ` · 输入 ${fmtTok(turn.usage.input)}` : ''}
-          {turn.usage.input !== undefined && turn.usage.cache_read ? `（其中缓存 ${fmtTok(turn.usage.cache_read)}）` : ''}
-          {turn.usage.output !== undefined ? ` · 输出 ${fmtTok(turn.usage.output)}` : ''}
-        </span>
-      ) : null}
-      {turn.speed ? <span>速度 {Math.round(turn.speed)} token/s</span> : null}
-      {turn.context ? (
-        <span>
-          上下文 {fmtTok(turn.context.used)}
-          {ctxLimitOk(turn.context) ? ` / ${fmtWindow(turn.context.limit)}（${Math.round((turn.context.used / turn.context.limit) * 100)}%）` : ''}
-        </span>
-      ) : null}
-    </div>
-  );
-};
-
 /** 回答的那一轮：统一四块（头行 + 正文/运行中过程卡 + 附带条 + 尾行与展开态过程流） */
 export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, wakeTrigger, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr }: {
   turn: TurnView;
@@ -350,13 +326,23 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const turnProgress = live && liveTopic ? resolveTurnLiveProgress(turn, liveTopic.progress, turnStopping) : undefined;
   const liveNote = live && turnProgress ? liveProgressNote(turnProgress, now, snapLive) : null;
   const liveEta = live && turnProgress ? liveEtaDisplay(turnProgress, { live: snapLive, running: true, stopping: turnStopping }) : null;
-  const liveHeadline: string = turnStopping
-    ? STOPPING_WORD
-    : cur
-      ? liveStepHeadline(cur)
-      : liveNote?.text || turnProgress?.phase || '正在做';
-  const liveWaitSub: string = !turnStopping && cur && liveNote?.text && liveNote.text !== liveHeadline ? liveNote.text : '';
-  const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || !!liveEta?.label || hasFigs || turnStopping);
+  const curStepHeadline: string = cur ? liveStepHeadline(cur) : '';
+  const liveMeta = live
+    ? liveCardPresentation({
+        stopping: turnStopping,
+        stepHeadline: curStepHeadline,
+        note: liveNote,
+        phase: turnProgress?.phase,
+        hasOutput: Boolean(cur || hasLiveNotes || hasFigs),
+        startedAt: turn.started_at,
+        lastActivityAt: turnProgress?.last_activity_at,
+        now,
+        snapLive,
+      })
+    : null;
+  const liveHeadline: string = liveMeta?.headline ?? '正在做';
+  const liveWaitSub: string = liveMeta?.waitSub ?? '';
+  const hasLiveCard: boolean = live;
   const ring: React.CSSProperties = hl ? { boxShadow: JUMP_RING, borderRadius: 10 } : {};
 
   const processLabel: string = st
@@ -414,6 +400,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     else if (hasProgressNotes) slimParts.push(`进展 ${progressNotesCount}`);
     if (chipElapsed) slimParts.push(fmtDur(chipElapsed));
     const slimSummary: string = slimParts.join(' · ');
+    const hasSlimMeta: boolean = hasTurnRuntimeMeta(turn);
+    const canExpandSlim: boolean = chip || hasSlimMeta;
     return (
       <div
         className="msg msg-stopped-slim"
@@ -425,7 +413,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         style={ring}
       >
         <div className="stopped-slim-row">
-          {chip ? (
+          {canExpandSlim ? (
             <button
               type="button"
               className="stopped-slim-toggle"
@@ -452,7 +440,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
             </button>
           ) : null}
         </div>
-        {showProcess ? (
+        {open && hasProcessContent ? (
           <ProcessStream
             turnKey={turn.key}
             stepsOmitted={stepsOmitted}
@@ -467,8 +455,11 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
             elapsed={elapsed}
             collapsible={false}
             onStepsLoaded={onStepsLoaded}
-            footer={<Figures turn={turn} />}
+            footer={<TurnFigures turn={turn} />}
           />
+        ) : null}
+        {open && hasSlimMeta ? (
+          <TurnRuntimeMeta turn={turn} testId="stopped-slim-meta" className="stopped-slim-meta" />
         ) : null}
       </div>
     );
@@ -538,7 +529,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           liveWaitSub={liveWaitSub}
           liveEta={liveEta?.label || undefined}
           liveEtaTip={liveEta?.tip || undefined}
-          stuck={!!liveNote?.stuck}
+          stuck={Boolean(liveMeta?.stuck)}
           collapsible={true}
           onCardOpenChange={handleLiveCardOpenChange}
           onCardToggle={handleLiveCardToggle}
@@ -573,12 +564,6 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         </button>
       ) : null}
       {turn.images?.length ? <ShownImages images={turn.images} /> : null}
-      {live && !hasLiveCard ? (
-        <div className="typing">
-          <span className="dots" role="img" aria-label="在做"><i /><i /><i /></span>
-          {turn.stopping ? STOPPING_WORD : roomKey || brief ? (turn.steps?.length ? '正在做' : '在做…') : null}
-        </div>
-      ) : null}
       {turn.notes?.length ? <Notes notes={turn.notes} topicKey={turn.topic_key ?? topicKey} jobId={turn.job_id} /> : null}
 
       {/* 第 3 块：附带条（开的话题 / 产物 / 改动 / 完成标准）与纯管家转交回执小卡 */}
@@ -612,7 +597,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
             elapsed={elapsed}
             collapsible={false}
             onStepsLoaded={onStepsLoaded}
-            footer={<Figures turn={turn} />}
+            footer={<TurnFigures turn={turn} />}
           />
         </Fold>
       ) : null}

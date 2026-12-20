@@ -474,7 +474,7 @@ test('方案 1 叙事主线交织流（v69）：时间交织归组、慢步骤�
   assert.equal(slLive.shown.length, 3, '运行中非简略模式默认展示最近 3 段进展提升单屏信息密度');
   assert.equal(slLive.earlierCount, 21);
   const slLiveBrief = PS.sliceChapters(manyChs, { live: true, brief: true, expandedEarlier: false, slowOnly: false });
-  assert.equal(slLiveBrief.shown.length, 1);
+  assert.equal(slLiveBrief.shown.length, 3, '运行中三角色统一展示最近 3 段进展');
   const slAll = PS.sliceChapters(manyChs, { live: false, expandedEarlier: true, slowOnly: false });
   assert.equal(slAll.shown.length, 24);
   assert.equal(slAll.earlierCount, 0);

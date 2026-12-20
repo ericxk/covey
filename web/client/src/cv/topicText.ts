@@ -260,6 +260,63 @@ export function liveProgressNote(p: TopicProgress | undefined, now: number, live
   return progressNote(p, now);
 }
 
+/** 首包前无输出静默提醒线（3 分钟）：提醒用户仍在等待首包，不误判正在跑命令或已有进展的轮次 */
+export const PRE_OUTPUT_QUIET_WARN_SEC = 180;
+export const PRE_OUTPUT_WAIT_LABEL = '正在等待模型回应';
+
+export interface LiveCardPresentation {
+  headline: string;
+  waitSub: string;
+  stuck: boolean;
+}
+
+/** 运行中过程卡顶栏与底栏运行胶囊统一文案推导：消除首包前盲区并在静默超 3 分钟时给出柔和提醒 */
+export function liveCardPresentation(input: {
+  stopping: boolean;
+  stepHeadline?: string;
+  note: { text: string; stuck: boolean } | null;
+  phase?: string | null;
+  hasOutput: boolean;
+  startedAt?: number | null;
+  lastActivityAt?: number | null;
+  now: number;
+  snapLive: boolean;
+}): LiveCardPresentation {
+  if (input.stopping) {
+    return { headline: STOPPING_WORD, waitSub: '', stuck: false };
+  }
+  const stepHead: string = (input.stepHeadline || '').trim();
+  const noteText: string = (input.note?.text || '').trim();
+  const phase: string = (input.phase || '').trim();
+  if (stepHead) {
+    const waitSub: string = noteText && noteText !== stepHead ? noteText : '';
+    return { headline: stepHead, waitSub, stuck: Boolean(input.note?.stuck) };
+  }
+  const headline: string = noteText || phase || (input.hasOutput ? '正在做' : PRE_OUTPUT_WAIT_LABEL);
+  if (noteText) {
+    return { headline, waitSub: '', stuck: Boolean(input.note?.stuck) };
+  }
+  if (input.snapLive && !input.hasOutput) {
+    const base: number | null =
+      typeof input.lastActivityAt === 'number' && Number.isFinite(input.lastActivityAt) && input.lastActivityAt > 0
+        ? input.lastActivityAt
+        : typeof input.startedAt === 'number' && Number.isFinite(input.startedAt) && input.startedAt > 0
+          ? input.startedAt
+          : null;
+    if (base !== null) {
+      const quietSec: number = Math.max(0, input.now - base);
+      if (quietSec >= PRE_OUTPUT_QUIET_WARN_SEC) {
+        return {
+          headline,
+          waitSub: `已静默 ${waitText(quietSec)}，仍未收到首包`,
+          stuck: true,
+        };
+      }
+    }
+  }
+  return { headline, waitSub: '', stuck: false };
+}
+
 /** 对齐实时运行轮次与快照进度：快照 job_id 不匹配当前轮时丢弃过期进度，且停止态以实时 turn.stopping 或命中本轮 job_id 的在途停止意图为准 */
 export function resolveTurnLiveProgress(
   turn: Pick<TurnView, 'job_id' | 'stopping'>,

@@ -608,7 +608,11 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
 
   const hasCollapsibleToolGroups: boolean = model.mode === 'narrative' && model.chapters.some((c: ProcessChapter) => c.steps.length > 0);
   const showAllToolsAction: boolean = hasCollapsibleToolGroups || model.truncated;
-  const totalSecLabel: string = model.totalSec > 0 ? fmtDur(model.totalSec) : '';
+  const totalSecLabel: string = model.totalSec > 0
+    ? fmtDur(model.totalSec)
+    : (live && typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0
+      ? fmtDur(Math.max(0, now - startedAt))
+      : '');
   const splitLabel: string = !live && model.shownSteps > 0
     ? (model.thinkSec !== null
       ? `工具 ${fmtDur(model.toolSec)} · 思考 ${fmtDur(model.thinkSec)}`
@@ -666,7 +670,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
 
   const canLoadOlderTrace: boolean = !live && model.shownSteps === 0 && !!cacheKey;
   const canExpandBody: boolean = model.chapters.length > 0 || model.steps.length > 0 || canLoadOlderTrace || !!footer;
-  const defaultChapterKeep: number = live ? (brief ? 1 : 3) : 8;
+  const defaultChapterKeep: number = live ? 3 : 8;
   const expandEarlierLocal = (): void => {
     captureViewportAnchor();
     if (model.mode === 'narrative') {
@@ -701,7 +705,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   return (
     <div
       ref={cardRef}
-      className={`ps-card${live ? ' is-live' : ''}${stuck ? ' stuck' : ''}${!cardOpen ? ' folded' : ''}`}
+      className={`ps-card${live ? ' is-live' : ''}${stuck ? ' stuck' : ''}${!cardOpen || !canExpandBody ? ' folded' : ''}`}
       data-testid={live ? 'live-process-card' : 'process-stream-card'}
     >
       <div className="ps-head">

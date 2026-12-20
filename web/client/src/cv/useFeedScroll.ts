@@ -69,8 +69,8 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   const [latest, setLatest] = useState<boolean>(false);
   // 问题卡露在可视区里时「回到最新」不画（scrollFollow.ts questionInView）：窄屏话题页按钮会压住问题卡上沿
   const [askSeen, setAskSeen] = useState<boolean>(false);
-  // 运行中过程卡还在可视区里时不重复弹底部运行提示胶囊，避免挤压滚动区截断过程卡底边
-  const [liveCardSeen, setLiveCardSeen] = useState<boolean>(true);
+  // 运行中过程卡还在可视区里时不重复弹底部运行提示胶囊，初始为 false 避免过程卡未挂出前误藏 LivePill
+  const [liveCardSeen, setLiveCardSeen] = useState<boolean>(false);
   const restored = useRef<boolean>(false);
   const restoredKey = useRef<string>(topicKey);
   /** 已对某个待答长问题卡执行过首屏顶对齐的 token，避免用户下滑作答后被再次拉回顶部 */
@@ -413,7 +413,10 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   const lineKey: string | null = hall ? (roomTurns[U.lineBefore(roomTurns, anchor, unreadOpts)]?.key ?? null) : null;
   const stage: U.Stage = hall ? U.stageOf(latest, unread.n, lineBelow) : latest ? 'latest' : 'none';
   const hasLiveCardHint: boolean = Boolean(
-    running && lastTurn && (lastTurn.steps?.length || lastTurn.progress_notes?.length || lastTurn.body?.trim()),
+    running && (
+      turns.some((t: TurnView) => t.status === 'running')
+      || roomTurns.some((t: RoomTurn) => t.status === 'running')
+    ),
   );
   // 用浏览器原生 IntersectionObserver 异步监测问题卡、运行中过程卡与未读分界线可视状态，彻底消除滚动与流式期的同步布局强测
   useEffect(() => {
@@ -423,7 +426,11 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     const liveCard: HTMLElement | null = el.querySelector<HTMLElement>('[data-testid="live-process-card"]');
     const unreadLine: Element | null = hall ? el.querySelector('[data-unread-line]') : null;
     if (!panel) setAskSeen(false);
-    if (!liveCard) setLiveCardSeen(false);
+    if (!liveCard) {
+      setLiveCardSeen(false);
+    } else if (isLayoutReady(el)) {
+      setLiveCardSeen(F.liveCardInView(liveCard.getBoundingClientRect(), el.getBoundingClientRect()));
+    }
     if (!unreadLine) setLineBelow(false);
     if (!panel && !liveCard && !unreadLine) return undefined;
 

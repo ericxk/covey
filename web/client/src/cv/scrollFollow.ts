@@ -132,12 +132,12 @@ export const questionInView = (panel: Edges | null, view: Edges): boolean =>
 export const liveCardInView = (card: Edges | null, view: Edges): boolean =>
   !!card && card.top < view.bottom - 1 && card.bottom > view.top + 1;
 
-/** 运行中话题的底部提示条是否需要露出：尚未同步出运行轮次，或上翻历史把运行中过程卡滚出可视区后才显示 */
+/** 运行中话题的底部提示条是否需要露出：尚未同步出运行轮次，或运行中过程卡当前不在滚动区可视范围内时显示 */
 export const shouldShowLivePill = (p: {
   hasRunningTurn: boolean;
-  stage: string;
+  stage?: string;
   liveCardVisible: boolean;
-}): boolean => !p.hasRunningTurn || (p.stage === 'latest' && !p.liveCardVisible);
+}): boolean => !p.hasRunningTurn || !p.liveCardVisible;
 
 /** 专项负责人对话顶部「等你 · 去回答」单行跳转条显示条件：底部完整问题卡已挂载且滚出可视区时才显示 */
 export const shouldShowAskJump = (p: {
