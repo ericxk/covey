@@ -5375,6 +5375,8 @@ export interface PluginDetailData {
   toggle_disabled_reason?: string;
   status: PluginRunStatus;
   status_note?: string;
+  attention?: boolean;
+  attention_note?: string;
   error?: string;
   crash_count_10m?: number;
   pid_alive?: boolean;

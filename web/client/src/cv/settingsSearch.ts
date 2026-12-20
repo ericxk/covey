@@ -7,7 +7,7 @@ import type {
 } from '@shared/api.interface';
 import { ABOUT_TAB, aboutOf } from './about';
 import { formatModelName, formatModelSentence } from './modelName';
-import { PLUGIN_AUTH_META, PLUGIN_CAP_LABEL, PLUGIN_SOURCE_LABEL, PLUGIN_STATUS_META, PLUGINS_TAB, PLUGINS_TO } from './plugins';
+import { PLUGIN_AUTH_META, PLUGIN_CAP_LABEL, PLUGIN_SOURCE_LABEL, PLUGIN_STATUS_META, PLUGINS_TAB, PLUGINS_TO, pluginRowWord } from './plugins';
 import { AUTONOMY_TAB, GENERAL_TAB, aboutTargetPath } from './settingsNav';
 
 /** 一段怎么画：模型分组、单行下拉、时间行、扩展卡、群、白名单、代答开关、快捷跳转链接 */
@@ -446,12 +446,16 @@ export function searchGroups(
     const installedIds = new Set<string>();
     for (const p of pluginsIndex?.items ?? []) {
       installedIds.add(p.id);
-      const stLabel: string = PLUGIN_STATUS_META[p.status]?.label ?? p.status;
+      const rowWord: string = pluginRowWord(p)?.word ?? '';
+      const stLabel: string = rowWord === '有告警' ? '运行中 · 有告警' : (PLUGIN_STATUS_META[p.status]?.label ?? p.status);
       const authLabel: string = PLUGIN_AUTH_META[p.auth_state]?.label ?? '';
       const srcLabel: string = PLUGIN_SOURCE_LABEL[p.source] ?? p.source;
       const capLabels: string[] = (p.capabilities ?? []).map((c) => PLUGIN_CAP_LABEL[c] ?? c);
       const upgradeWord: string = p.upgradable_to ? `可升级 ${p.upgradable_to}` : '';
-      const value: string = [stLabel, p.auth_account ? `已登录 ${p.auth_account}` : authLabel, p.summary || p.status_note]
+      const desc: string = rowWord === '有告警'
+        ? (p.status_note || p.attention_note || p.summary)
+        : (p.summary || p.status_note || '');
+      const value: string = [stLabel, p.auth_account ? `已登录 ${p.auth_account}` : authLabel, desc]
         .filter(Boolean)
         .join(' · ');
       items.push({
@@ -460,7 +464,7 @@ export function searchGroups(
         label: p.name,
         value,
         to: `${PLUGINS_TO}/${encodeURIComponent(p.id)}`,
-        hay: norm([p.id, p.name, p.summary, p.status_note ?? '', stLabel, authLabel, srcLabel, ...capLabels, upgradeWord].join(' ')),
+        hay: norm([p.id, p.name, p.summary, p.status_note ?? '', p.attention_note ?? '', stLabel, rowWord, authLabel, srcLabel, ...capLabels, upgradeWord].join(' ')),
       });
     }
     for (const m of pluginsCatalog ?? []) {

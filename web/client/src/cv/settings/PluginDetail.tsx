@@ -1,7 +1,7 @@
 /**
  * 插件详情页（样张 A：单列点进去）：
  * - 页头：类别图标、名字、一句话、启停开关、⋯（查看日志、重启只给有常驻进程的、卸载在菜单里原地二次确认）；
- * - 出问题时页头下一条提示：说影响和下一步，只给一个按钮（出错、版本不兼容、要登录、要配置、有新版本要多给权限）；
+ * - 出问题时页头下一条提示：说影响和下一步，只给一个按钮（出错、版本不兼容、要登录、要配置、有新版本要多给权限、运行中业务告警）；
  * - 下面直接是这个插件的全部配置：一行账号、行内配置各成一组、插件设置页就地展开、清单字段、密钥；改一项存一项；
  * - 页脚一行：版本 · 发布方 · 权限与说明（点开几句人话）。回滚、自动升级开关、检查更新、插件 ID 和运行方式不上页面。
  */
@@ -772,6 +772,8 @@ export const PluginDetail: React.FC<{
   const feishuEnabled: boolean | undefined = settingsQ.data?.data?.feishu_enabled;
   const needsLogin: boolean = effectiveEnabled && authTracks.length > 0 && account.canLogin && account.tone !== 'done';
   const upgradeAsk: boolean = Boolean(detail.updates.available_version && detail.updates.upgrade_state === 'needs_permission');
+  const hasAlert: boolean = effectiveEnabled && status !== 'disabled' && Boolean(detail.attention ?? summaryItem?.attention);
+  const alertNote: string = (detail.status_note || detail.attention_note || summaryItem?.status_note || summaryItem?.attention_note || '').trim();
 
   // 出问题时页头下一条提示：说影响和下一步，只给一个按钮
   let banner: React.ReactNode = null;
@@ -814,6 +816,14 @@ export const PluginDetail: React.FC<{
         <Info aria-hidden="true" />
         <span>有新版本 {formatPluginVersion(detail.updates.available_version ?? '')}，要多给它一些权限</span>
         <button type="button" className="btn sm" disabled={offline} onClick={() => setUpgradeModalOpen(true)}>看看</button>
+      </div>
+    );
+  } else if (hasAlert) {
+    banner = (
+      <div className="plg-banner wait" role="status" data-testid="plugin-banner">
+        <AlertTriangle aria-hidden="true" />
+        <span>{alertNote ? `当前告警：${alertNote}` : '运行正常，但插件上报了需要关注的告警'}</span>
+        {!isBuiltin ? <button type="button" className="btn sm" onClick={() => setLogsOpen(true)}>查看日志</button> : null}
       </div>
     );
   }

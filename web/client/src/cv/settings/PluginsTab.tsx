@@ -1,7 +1,7 @@
 /**
  * 网页设置「插件」（样张 A：单列点进去）：
  * - 一张列表：上面「已安装」、下面「可安装」（市场里还没装的），一个搜索框；系统内置扩展不在这里露面；
- * - 每行：类别图标、名字、一句话，出问题时名字后面一个词（要登录、要配置、出错了…），右侧开关或“安装”；
+ * - 每行：类别图标、名字、一句话，出问题时名字后面一个词（要登录、要配置、有告警、出错了…），右侧开关或“安装”；
  * - 点一行进 /settings/plugins/:id，顶上是开关、下面直接是全部配置；安装回执带 op.next === 'auth' 时进页就拉起登录（一次性内存集合）；
  * - 市场目录 5 分钟前端缓存、250ms 防抖搜索；市场目录没校验过的不让装；旧 Bridge（settings.ops 不含 plugin_op）零插件请求、只读展示。
  */
@@ -31,6 +31,7 @@ import {
   marketSourceBanner,
   parsePluginsQuery,
   pluginKindOf,
+  pluginRowDesc,
   pluginRowWord,
   shouldAutoSyncEmptyMarket,
   sortInstalledPlugins,
@@ -201,7 +202,7 @@ export const PluginsTab: React.FC<{
   const shownInstalled: PluginIndexItem[] = pickedId
     ? installedPlugins.filter((it: PluginIndexItem) => it.id === pickedId)
     : q
-      ? installedPlugins.filter((it: PluginIndexItem) => `${it.name} ${it.summary} ${it.id}`.toLowerCase().includes(q))
+      ? installedPlugins.filter((it: PluginIndexItem) => `${it.name} ${it.summary} ${it.status_note ?? ''} ${it.attention_note ?? ''} ${it.id}`.toLowerCase().includes(q))
       : installedPlugins;
   // 可安装：市场里还没装的；装过的在上面一组，不在这里再列一遍
   const allAvailable: PluginCatalogItem[] = filteredMarket.filter(
@@ -330,6 +331,7 @@ export const PluginsTab: React.FC<{
 
   const renderInstalledRow = (item: PluginIndexItem): React.ReactNode => {
     const word = pluginRowWord(item);
+    const desc: string = pluginRowDesc(item);
     const picked: boolean = Boolean(pickedId && item.id === pickedId);
     return (
       <div
@@ -350,7 +352,7 @@ export const PluginsTab: React.FC<{
             <span className="plg-li-name">{item.name}</span>
             {word ? <span className={`plg-li-word ${word.tone}`} data-testid={`plugin-row-word-${item.id}`}>{word.word}</span> : null}
           </span>
-          {item.summary ? <span className="plg-li-desc">{item.summary}</span> : null}
+          {desc ? <span className="plg-li-desc" data-testid={`plugin-row-desc-${item.id}`}>{desc}</span> : null}
         </span>
         {/* 外层包裹拦住点击冒泡，避免开关禁用态（pointer-events: none）时点击穿透触发整行跳转 */}
         <span

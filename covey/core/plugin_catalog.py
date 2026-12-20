@@ -413,6 +413,8 @@ def project_installed_plugins(
                 run_status = _STATUS_RUNNING
             else:
                 run_status = _STATUS_STOPPED
+            if run_status == _STATUS_NEEDS_SETUP and not status_note and setup_reason:
+                status_note = setup_reason
 
         update_info = updates.get(plugin_id) or {}
         upgradable_to = str(update_info.get("version", ""))

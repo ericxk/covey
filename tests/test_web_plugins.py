@@ -18,7 +18,7 @@ from unittest import mock
 
 from covey.app.plugins.manager import PluginManager
 from covey.app.web import web_plugins, web_sync as app_web
-from covey.core import plugin_logs, plugin_market, plugin_ops, plugin_store
+from covey.core import plugin_cache, plugin_logs, plugin_market, plugin_ops, plugin_store
 from covey.core.state import read_object
 from test_web_sync import WebCase
 
@@ -1040,6 +1040,152 @@ class WebPluginsEndToEndTest(WebCase):
         with mock.patch.object(self.runtime.access, "is_owner", return_value=False):
             ack_non_owner = self._run_plugin_op(action="catalog_fetch")
             self.assertEqual(ack_non_owner["state"], "failed")
+
+    def test_running_plugin_alert_separates_from_needs_setup_and_reaches_detail(self):
+        wp = self.sync.ops.web_plugins
+        mgr = wp.manager()
+        paths = mgr.paths
+
+        def write_installed(pid: str, manifest_doc: dict) -> None:
+            vdir = paths.plugin_version_dir(pid, "1.0.0")
+            vdir.mkdir(parents=True, exist_ok=True)
+            (vdir / "covey-plugin.json").write_text(json.dumps(manifest_doc, ensure_ascii=False), encoding="utf-8")
+            plugin_store.upsert_installed(paths, pid, {
+                "id": pid,
+                "name": manifest_doc["name"],
+                "current_version": "1.0.0",
+                "source": "private",
+                "enabled": True,
+                "runtime_kind": "python_venv",
+                "activation": "on_startup",
+                "official_protocol": True,
+            })
+
+        write_installed("peer-checks", {
+            "manifest_version": 1,
+            "id": "peer-checks",
+            "name": "服务监控",
+            "version": "1.0.0",
+            "description": "服务掉线时私聊提醒你",
+            "publisher": "Example Team",
+            "homepage": "https://plugins.example.com/peer-checks",
+            "license": "MIT",
+            "official_protocol": True,
+            "engines": {"covey": ">=0.3.1", "plugin_protocol": 1},
+            "runtime": {"kind": "python_venv", "entry": ["python3", "run.py"], "python_requires": ">=3.10", "activation": "on_startup"},
+            "contributes": {"background_monitor": {"id": "peer-checks", "title": "服务监控"}},
+            "permissions": {
+                "network_hosts": [],
+                "local_data": True,
+                "connections": [],
+                "write_confirmation": "none",
+                "risk_level": "low",
+                "system_alerts": True,
+                "summary": ["常驻后台定时探活并发送告警通知"],
+            },
+        })
+        write_installed("cfg-plug", {
+            "manifest_version": 1,
+            "id": "cfg-plug",
+            "name": "必填配置插件",
+            "version": "1.0.0",
+            "description": "需要填写接口地址",
+            "publisher": "Example Team",
+            "homepage": "https://plugins.example.com/cfg-plug",
+            "license": "MIT",
+            "official_protocol": True,
+            "engines": {"covey": ">=0.3.1", "plugin_protocol": 1},
+            "runtime": {"kind": "python_venv", "entry": ["python3", "run.py"], "python_requires": ">=3.10", "activation": "on_startup"},
+            "contributes": {"connector": {"id": "cfg-plug", "capabilities": ["inbox"]}},
+            "configuration": {
+                "type": "object",
+                "title": "必填配置",
+                "required": ["endpoint"],
+                "properties": {"endpoint": {"type": "string", "title": "接口地址"}},
+            },
+            "permissions": {
+                "network_hosts": [],
+                "local_data": True,
+                "connections": [],
+                "write_confirmation": "none",
+                "risk_level": "low",
+                "summary": ["连接外部服务"],
+            },
+        })
+        plugin_cache.changed()
+
+        snaps_state: dict[str, dict] = {
+            "peer-checks": {
+                "plugin_id": "peer-checks",
+                "status": "running",
+                "auth_state": "none",
+                "last_error": "",
+                "pid_alive": True,
+                "crash_count_10m": 0,
+                "report": {"state": "error", "summary": "知识库每日包 不可用", "attention": True},
+            },
+            "cfg-plug": {
+                "plugin_id": "cfg-plug",
+                "status": "needs_setup",
+                "auth_state": "none",
+                "last_error": "",
+                "pid_alive": False,
+                "crash_count_10m": 0,
+                "report": {},
+            },
+        }
+        with mock.patch.object(mgr.supervisor, "all_snapshots", side_effect=lambda: {k: dict(v) for k, v in snaps_state.items()}):
+            stamp_alert = wp.stamps(now=100.0)
+            built = wp.build_all(now=100.0)
+            rows = {it["id"]: it for it in built[web_plugins.INDEX_KEY]["items"]}
+            peer_row = rows["peer-checks"]
+            peer_detail = built[web_plugins.ITEM_PREFIX + "peer-checks"]
+            self.assertEqual(peer_row["status"], "running")
+            self.assertTrue(peer_row["attention"])
+            self.assertEqual(peer_row["status_note"], "知识库每日包 不可用")
+            self.assertEqual(peer_row["attention_note"], "知识库每日包 不可用")
+            self.assertEqual(peer_detail["status"], "running")
+            self.assertTrue(peer_detail["attention"])
+            self.assertEqual(peer_detail["status_note"], "知识库每日包 不可用")
+            self.assertEqual(peer_detail["attention_note"], "知识库每日包 不可用")
+
+            cfg_row = rows["cfg-plug"]
+            cfg_detail = built[web_plugins.ITEM_PREFIX + "cfg-plug"]
+            self.assertEqual(cfg_row["status"], "needs_setup")
+            self.assertTrue(cfg_row["attention"])
+            self.assertEqual(cfg_row["attention_note"], "还缺必填设置")
+            self.assertEqual(cfg_row["status_note"], "缺少必填配置项 endpoint")
+            self.assertEqual(cfg_detail["status"], "needs_setup")
+            self.assertTrue(cfg_detail["attention"])
+            self.assertEqual(cfg_detail["attention_note"], "还缺必填设置")
+            self.assertEqual(cfg_detail["status_note"], "缺少必填配置项 endpoint")
+
+            # Running plugin alert with empty summary still carries an alert note rather than setup note, and moves stamps.
+            snaps_state["peer-checks"]["report"] = {"state": "error", "summary": "", "attention": True}
+            stamp_empty = wp.stamps(now=100.0)
+            self.assertNotEqual(stamp_alert, stamp_empty)
+            built_empty = wp.build_all(now=100.0)
+            peer_empty = next(it for it in built_empty[web_plugins.INDEX_KEY]["items"] if it["id"] == "peer-checks")
+            peer_empty_detail = built_empty[web_plugins.ITEM_PREFIX + "peer-checks"]
+            self.assertTrue(peer_empty["attention"])
+            self.assertEqual(peer_empty["attention_note"], "运行中上报了告警")
+            self.assertTrue(peer_empty_detail["attention"])
+            self.assertEqual(peer_empty_detail["attention_note"], "运行中上报了告警")
+
+            # Recovery clears attention and attention_note on both index and detail, and moves stamps again.
+            snaps_state["peer-checks"]["report"] = {"state": "ok", "summary": "全部巡检正常", "attention": False}
+            stamp_ok = wp.stamps(now=100.0)
+            self.assertNotEqual(stamp_empty, stamp_ok)
+            built_ok = wp.build_all(now=100.0)
+            peer_ok = next(it for it in built_ok[web_plugins.INDEX_KEY]["items"] if it["id"] == "peer-checks")
+            peer_ok_detail = built_ok[web_plugins.ITEM_PREFIX + "peer-checks"]
+            self.assertEqual(peer_ok["status"], "running")
+            self.assertFalse(peer_ok["attention"])
+            self.assertNotIn("attention_note", peer_ok)
+            self.assertEqual(peer_ok["status_note"], "全部巡检正常")
+            self.assertFalse(peer_ok_detail["attention"])
+            self.assertNotIn("attention_note", peer_ok_detail)
+            self.assertEqual(peer_ok_detail["status_note"], "全部巡检正常")
 
     def _publish_plugin_pkg(
         self,

@@ -1985,7 +1985,7 @@ class PluginsPageTest(unittest.TestCase):
     def test_one_list_plain_rows_and_no_builtin_section(self):
         tab = self.read("settings/PluginsTab.tsx")
         for marker in ('data-testid="plugins-installed-section"', 'data-testid="plugins-market-list"', "已安装 · ",
-                       "可安装 · ", "pluginRowWord(item)", "!isBuiltinExtension(it)", "<Switch",
+                       "可安装 · ", "pluginRowWord(item)", "pluginRowDesc(item)", "!isBuiltinExtension(it)", "<Switch",
                        "shouldAutoSyncEmptyMarket("):
             with self.subTest(marker=marker):
                 self.assertIn(marker, tab)
@@ -1998,7 +1998,7 @@ class PluginsPageTest(unittest.TestCase):
         for jargon in ("声明式能力", "核心钩子", "运行环境适配", "额度数据源"):
             self.assertNotIn(jargon, cap_block)
         word_fn = logic.split("export function pluginRowWord", 1)[1].split("\n}\n", 1)[0]
-        for word in ("已停用", "出错了", "版本不兼容", "要登录", "要配置", "有新版本"):
+        for word in ("已停用", "出错了", "版本不兼容", "要登录", "要配置", "有新版本", "有告警"):
             self.assertIn(f"'{word}'", word_fn)
         self.assertNotIn("运行中", word_fn)
         # 手机：不再一刀切把插件页的按钮拉到 44px，热区靠透明外边扩
@@ -2015,7 +2015,8 @@ class PluginsPageTest(unittest.TestCase):
         detail = self.read("settings/PluginDetail.tsx")
         for marker in ('data-testid="plugin-enable-switch"', 'data-testid="plugin-more-btn"', 'data-testid="plugin-uninstall-confirm"',
                        'data-testid="plugin-banner"', 'data-testid="plugin-perms-link"', 'data-testid="plugin-perms-dialog"',
-                       "<PluginSettingsPage\n            inline", "hasProcess && detail.enabled", "savesLater(field)"):
+                       "<PluginSettingsPage\n            inline", "hasProcess && detail.enabled", "savesLater(field)",
+                       "detail.attention", "当前告警："):
             with self.subTest(marker=marker):
                 self.assertIn(marker, detail)
         for gone in ("data-plugin-section=", "plugin-rollback", "auto_upgrade_set", "check_updates", "能力槽", "安全边界",

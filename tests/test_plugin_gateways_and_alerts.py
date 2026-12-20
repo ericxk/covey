@@ -768,7 +768,7 @@ class RuntimeGrantTests(unittest.TestCase):
             time.sleep(0.05)
         row = next(item for item in plugin_catalog.project_installed_plugins(
             paths, runtime_states=mgr.supervisor.all_snapshots()) if item["id"] == "seer")
-        self.assertEqual((row["status_note"], row["attention"]), ("3 个服务连不上", True))
+        self.assertEqual((row["status"], row["status_note"], row["attention"]), ("running", "3 个服务连不上", True))
         saved = mgr.save_config("seer", {"base_url": "https://api.example.com", "reply_prefix": ""})
         self.assertEqual((saved["ok"], saved["check_warning"]), (True, "版本旧了，缺遥测"))
 

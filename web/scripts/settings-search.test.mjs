@@ -282,3 +282,41 @@ test('托管与等待独立页搜索：托管、等待、夜间免打扰、早�
   }, tabs);
   assert.ok(S.filterGroups(legacyGroups, '夜间自动推进').some((g) => g.tab === 'autonomy'));
 });
+
+test('运行中插件上报业务告警时，设置搜索展示「运行中 · 有告警」和告警摘要且不误标要配置', () => {
+  const tabs = [...TABS, { key: 'plugins', label: '插件' }];
+  const index = {
+    v: 80,
+    attention_count: 1,
+    global_auto_upgrade: true,
+    items: [
+      {
+        id: 'peer-checks',
+        name: '服务监控',
+        summary: '服务掉线时私聊提醒你',
+        version: '1.0.1',
+        source: 'private',
+        capabilities: ['background_monitor'],
+        enabled: true,
+        status: 'running',
+        status_note: '知识库每日包 不可用',
+        auth_state: 'none',
+        attention: true,
+        attention_note: '知识库每日包 不可用',
+        updated_at: 1,
+      },
+    ],
+    markets: [],
+    active_ops: [],
+    rev: 'r1',
+  };
+  const groups = S.searchGroups(DATA, tabs, index);
+  const hit = S.filterGroups(groups, '知识库每日包').find((g) => g.id === 'plugins:all');
+  assert.ok(hit, '应能按告警摘要关键词搜到插件');
+  const peer = hit.items.find((it) => it.key === 'plugin:peer-checks');
+  assert.ok(peer && peer.kind === 'link');
+  assert.match(peer.value, /运行中 · 有告警/);
+  assert.match(peer.value, /知识库每日包 不可用/);
+  assert.doesNotMatch(peer.value, /要配置/);
+  assert.ok(S.filterGroups(groups, '有告警').some((g) => g.items.some((it) => it.key === 'plugin:peer-checks')));
+});

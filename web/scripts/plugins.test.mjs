@@ -447,9 +447,42 @@ test('插件列表：名字后面只在要人管时写一个词，权限说成�
   assert.deepEqual(P.pluginRowWord({ ...base, status: 'incompatible' }), { word: '版本不兼容', tone: 'fail' });
   assert.deepEqual(P.pluginRowWord({ ...base, status: 'needs_setup', auth_state: 'signed_out' }), { word: '要登录', tone: 'wait' });
   assert.deepEqual(P.pluginRowWord({ ...base, attention: true, auth_state: 'expired' }), { word: '要登录', tone: 'wait' });
+  assert.deepEqual(P.pluginRowWord({ ...base, auth_state: 'error' }), { word: '要登录', tone: 'wait' });
   assert.deepEqual(P.pluginRowWord({ ...base, status: 'needs_setup' }), { word: '要配置', tone: 'wait' });
-  assert.deepEqual(P.pluginRowWord({ ...base, upgrade_state: 'needs_permission' }), { word: '有新版本', tone: 'run' });
+  assert.deepEqual(P.pluginRowWord({ ...base, status: 'needs_setup', attention: true }), { word: '要配置', tone: 'wait' });
+  assert.deepEqual(P.pluginRowWord({ ...base, upgrade_state: 'needs_permission', attention: true }), { word: '有新版本', tone: 'run' });
   assert.equal(P.pluginRowWord({ ...base, upgrade_state: 'available' }), null, '没新增权限的新版本自己装，不打扰');
+  assert.deepEqual(
+    P.pluginRowWord({ ...base, attention: true }),
+    { word: '有告警', tone: 'wait' },
+    '运行中插件上报业务告警时标“有告警”，不再误显为“要配置”',
+  );
+  assert.deepEqual(
+    P.pluginRowWord({ ...base, auth_state: 'signed_out', attention: true }),
+    { word: '有告警', tone: 'wait' },
+    '运行中插件未登录但非 needs_setup 时，业务告警也不误显为“要登录”',
+  );
+  assert.equal(
+    P.pluginRowDesc({ ...base, summary: '服务掉线时私聊提醒你', attention: true, status_note: '知识库每日包 不可用' }),
+    '知识库每日包 不可用',
+    '运行中业务告警在列表第二行直接展示告警摘要',
+  );
+  assert.equal(
+    P.pluginRowDesc({ ...base, summary: '服务掉线时私聊提醒你', attention: true, attention_note: '知识库每日包 不可用' }),
+    '知识库每日包 不可用',
+    '缺少 status_note 时回退展示 attention_note',
+  );
+  assert.equal(
+    P.pluginRowDesc({ ...base, summary: '服务掉线时私聊提醒你', attention: false, status_note: '全部巡检正常' }),
+    '服务掉线时私聊提醒你',
+    '告警恢复后列表第二行回到插件简介',
+  );
+  assert.equal(
+    P.pluginRowDesc({ ...base, status: 'needs_setup', attention: true, summary: '连接外部服务', status_note: '缺少必填配置项 endpoint' }),
+    '连接外部服务',
+    '真正待配置条目仍保持原简介',
+  );
+  assert.equal(P.pluginNeedsAttention({ ...base, attention: true }), true, '运行中业务告警仍计入待处理角标与置顶排序');
 
   const plain = P.plainPermissionLines([
     { key: 'network_hosts', title: '访问网络域名', detail: '*.weixin.qq.com' },

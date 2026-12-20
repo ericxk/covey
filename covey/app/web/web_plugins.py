@@ -1925,6 +1925,8 @@ def _enforce_index_budget(data: dict[str, Any]) -> dict[str, Any]:
             item["summary"] = _clip_chars(item["summary"], 32)
         if "status_note" in item:
             item["status_note"] = _clip_chars(item["status_note"], 40)
+        if "attention_note" in item:
+            item["attention_note"] = _clip_chars(item["attention_note"], 40)
         for wb in item.get("workbench") or ():
             if isinstance(wb, dict) and "description" in wb:
                 wb["description"] = _clip_chars(wb["description"], 40)
@@ -1965,6 +1967,8 @@ def _enforce_detail_budget(data: dict[str, Any]) -> dict[str, Any]:
         data["error"] = _clip_chars(data["error"], 200)
     if "status_note" in data:
         data["status_note"] = _clip_chars(data["status_note"], 100)
+    if "attention_note" in data:
+        data["attention_note"] = _clip_chars(data["attention_note"], 100)
     meta = data.get("meta")
     if isinstance(meta, dict):
         if "risk_summary" in meta:
@@ -3485,6 +3489,13 @@ class WebPlugins:
                 int(snap.get("crash_count_10m") or 0),
                 bool(snap.get("pid_alive", False)),
                 str(snap.get("last_error") or ""),
+                (
+                    str(rep.get("state") or ""),
+                    str(rep.get("summary") or ""),
+                    bool(rep.get("attention", False)),
+                )
+                if isinstance((rep := snap.get("report")), dict)
+                else ("", "", False),
             )
             for pid, snap in sorted(mgr.supervisor.all_snapshots().items())
         )
@@ -3863,7 +3874,7 @@ class WebPlugins:
             account_title = (manifest.auth.title if manifest is not None and manifest.auth is not None else "") or "账号"
             attention_note = _attention_note(status, auth_state, upgrade_state, account_title)
             if not attention_note and extra.get("attention", entry.get("attention", False)):
-                attention_note = status_note or "需要你处理一下"
+                attention_note = status_note or "运行中上报了告警"
             attention = bool(attention_note)
 
             idx_row: dict[str, Any] = {
@@ -4081,6 +4092,7 @@ class WebPlugins:
                 "enabled": idx_row["enabled"],
                 "can_toggle": bool(caps_ui.get("can_toggle", True)),
                 "status": status,
+                "attention": attention,
                 "config_values": config_values,
                 "secrets": secrets_out,
                 "meta": meta_block,
@@ -4091,6 +4103,8 @@ class WebPlugins:
                 detail["toggle_disabled_reason"] = str(disabled_reasons["toggle"])
             if status_note:
                 detail["status_note"] = status_note
+            if attention_note:
+                detail["attention_note"] = _clip_chars(attention_note, 120)
             last_err = str(rt.get("last_error") or "").strip()
             if last_err:
                 detail["error"] = _clip_chars(mgr.supervisor.log_ring(pid).sanitize(last_err), 300)

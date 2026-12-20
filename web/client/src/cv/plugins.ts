@@ -177,11 +177,23 @@ export function pluginRowWord(
   if (!item.enabled || item.status === 'disabled') return { word: '已停用', tone: 'stop' };
   if (item.status === 'error' || item.status === 'error_paused') return { word: '出错了', tone: 'fail' };
   if (item.status === 'incompatible') return { word: '版本不兼容', tone: 'fail' };
-  const needsLogin: boolean = item.auth_state === 'signed_out' || item.auth_state === 'expired' || item.auth_state === 'error';
-  if (item.status === 'needs_setup' || (item.attention && needsLogin)) return { word: needsLogin ? '要登录' : '要配置', tone: 'wait' };
+  if (item.auth_state === 'expired' || item.auth_state === 'error') return { word: '要登录', tone: 'wait' };
+  if (item.status === 'needs_setup') return { word: item.auth_state === 'signed_out' ? '要登录' : '要配置', tone: 'wait' };
   if (item.upgrade_state === 'needs_permission') return { word: '有新版本', tone: 'run' };
-  if (item.attention) return { word: '要配置', tone: 'wait' };
+  if (item.attention) return { word: '有告警', tone: 'wait' };
   return null;
+}
+
+/** 列表行第二行文案：运行中上报业务告警时直接展示告警摘要，其余展示插件简介 */
+export function pluginRowDesc(
+  item: Pick<PluginIndexItem, 'enabled' | 'status' | 'auth_state' | 'attention' | 'summary'>
+    & Partial<Pick<PluginIndexItem, 'upgrade_state' | 'status_note' | 'attention_note'>>,
+): string {
+  if (pluginRowWord(item)?.word === '有告警') {
+    const note: string = (item.status_note || item.attention_note || '').trim();
+    if (note) return note;
+  }
+  return (item.summary || '').trim();
 }
 
 /** 权限清单说成人话：能力说明和额外权限（读家目录、发告警）逐条列，联网和本机目录各一行；数据目录、账号连接 id、外部写确认这类每个插件都一样的模板行不列 */
