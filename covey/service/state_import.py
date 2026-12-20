@@ -7,19 +7,26 @@ from dataclasses import dataclass
 import datetime
 import gzip
 import hashlib
+import io
 import json
+import math
 import os
 from pathlib import Path
 import re
 import sqlite3
+import stat
 import time
 import uuid
+import zlib
 
 from covey.core import memstore, migrate as core_migrate, project_memory
 from covey.state import schema, version
 
 DEFAULT_WORKERS = 16
 STAT_CHUNK_SIZE = 2000
+MAX_RAW_FILE_BYTES = 64 * 1024 * 1024
+MAX_DECOMPRESSED_BYTES = 128 * 1024 * 1024
+ATOMIC_SKIP_MIN_AGE_NS = 2_000_000_000
 RECEIPT_TTL_SECONDS = 60 * 86400
 SHORT_OP_TTL_SECONDS = 7 * 86400
 GZIP_MAGIC = b"\x1f\x8b"
@@ -35,7 +42,8 @@ IMPORT_TRACKING_TABLES_DDL: tuple[str, ...] = (
         ino         INTEGER NOT NULL,
         mtime_ns    INTEGER NOT NULL,
         size        INTEGER NOT NULL,
-        sha256_norm TEXT NOT NULL DEFAULT ''
+        sha256_norm TEXT NOT NULL DEFAULT '',
+        is_symlink  INTEGER NOT NULL DEFAULT 0
     )
     """,
     """
@@ -47,9 +55,10 @@ IMPORT_TRACKING_TABLES_DDL: tuple[str, ...] = (
     """,
     """
     CREATE TABLE IF NOT EXISTS import_dir_watermarks (
-        rel_dir  TEXT PRIMARY KEY,
-        mtime_ns INTEGER NOT NULL,
-        ctime_ns INTEGER NOT NULL
+        rel_dir         TEXT PRIMARY KEY,
+        mtime_ns        INTEGER NOT NULL,
+        ctime_ns        INTEGER NOT NULL,
+        scan_started_ns INTEGER NOT NULL DEFAULT 0
     )
     """,
 )
@@ -62,15 +71,11 @@ IMPORT_TRACKING_INDEXES_DDL: tuple[str, ...] = (
 IMPORT_TRACKING_DDL: tuple[str, ...] = IMPORT_TRACKING_TABLES_DDL + IMPORT_TRACKING_INDEXES_DDL
 
 # Directories written strictly via atomic create/replace/unlink where unchanged directory (mtime_ns, ctime_ns)
-# safely skips per-file stat during Round 2 incremental sync. Active/in-place directories are always rescanned.
+# aged past ATOMIC_SKIP_MIN_AGE_NS safely skips per-file stat during Round 2 incremental sync.
+# Hot or potentially in-place modified directories (including checkpoints, jobs, questions, topics) are always rescanned.
 ATOMIC_SKIP_DIRS: frozenset[str] = frozenset({
     "topics/aliases",
     "verified-results",
-    "checkpoints",
-    "artifact-drive",
-    "system-rules-sessions",
-    "interaction-deliveries",
-    "native-session-guards",
     "delivery-receipts",
     "inbound-messages",
     "stranger-replies",
@@ -223,6 +228,8 @@ WEB_KV_FILES: tuple[str, ...] = (
     "peer.json",
     "sent.json",
     "pair-login.json",
+    "node-joins.json",
+    "device-checks.json",
     "joins.json",
     "checks.json",
     "note-overwrite-tokens.json",
@@ -352,13 +359,15 @@ def _compact_json(value: object) -> str:
 
 def _parse_ts(value: object, fallback: float = 0.0) -> float:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        fval = float(value)
+        return fval if math.isfinite(fval) else fallback
     if isinstance(value, str):
         text = value.strip()
         if not text:
             return fallback
         try:
-            return float(text)
+            fval = float(text)
+            return fval if math.isfinite(fval) else fallback
         except ValueError:
             pass
         try:
@@ -371,11 +380,11 @@ def _parse_ts(value: object, fallback: float = 0.0) -> float:
 
 def _as_int(value: object, default: int = 0) -> int:
     if isinstance(value, bool):
-        return int(value)
+        return default
     if isinstance(value, int):
         return value
     if isinstance(value, float):
-        return int(value)
+        return int(value) if math.isfinite(value) else default
     if isinstance(value, str):
         try:
             return int(value.strip())
@@ -392,19 +401,103 @@ def _as_str(value: object, default: str = "") -> str:
     return str(value)
 
 
-def _read_text_or_gz(path: Path) -> tuple[str | None, str | None]:
-    """Read UTF-8 text (transparently decompressing gzip magic bytes); returns ``(text, error_reason)``."""
+def _split_safe_rel(rel_path: str) -> tuple[str, ...] | None:
+    """Split a relative POSIX path and reject absolute paths, ``..``, ``.``, backslashes or NUL bytes."""
+    if not isinstance(rel_path, str) or not rel_path or "\0" in rel_path or "\\" in rel_path or rel_path.startswith("/"):
+        return None
+    parts = tuple(rel_path.split("/"))
+    if any(part in ("", ".", "..") for part in parts):
+        return None
+    return parts
+
+
+def has_symlink_parent(root: Path, rel_path: str) -> bool:
+    """Return True if ``root`` or any parent directory component of ``rel_path`` is a symlink or path is unsafe."""
+    parts = _split_safe_rel(rel_path)
+    if parts is None:
+        return True
     try:
-        raw = path.read_bytes()
+        if root.is_symlink():
+            return True
+        cur = root
+        for part in parts[:-1]:
+            cur = cur / part
+            if cur.is_symlink():
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def has_symlink_component(root: Path, rel_path: str) -> bool:
+    """Return True if ``root`` or ANY component of ``rel_path`` (including the leaf) is a symlink or path is unsafe."""
+    parts = _split_safe_rel(rel_path)
+    if parts is None:
+        return True
+    try:
+        if root.is_symlink():
+            return True
+        cur = root
+        for part in parts:
+            cur = cur / part
+            if cur.is_symlink():
+                return True
+    except OSError:
+        return True
+    return False
+
+
+def safe_read_bytes(
+    root: Path,
+    rel_path: str,
+    max_bytes: int = MAX_RAW_FILE_BYTES,
+) -> tuple[bytes | None, str | None]:
+    """Read raw file bytes enforcing component-wise symlink checks, ``O_NOFOLLOW``, regular-file check and size cap."""
+    if has_symlink_component(root, rel_path):
+        return None, "symlink_skipped"
+    full = root / rel_path
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(os.fspath(full), flags)
+    except OSError as exc:
+        if exc.errno == getattr(os, "ELOOP", 40):
+            return None, "symlink_skipped"
+        return None, f"read_error:{exc}"
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "not_regular_file"
+        if st.st_size > max_bytes:
+            return None, f"file_too_large:{st.st_size}"
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            data = stream.read(max_bytes + 1)
     except OSError as exc:
         return None, f"read_error:{exc}"
+    finally:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+    if len(data) > max_bytes:
+        return None, f"file_too_large:{len(data)}"
+    return data, None
+
+
+def _read_text_or_gz(root: Path, rel_path: str) -> tuple[str | None, str | None]:
+    """Read UTF-8 text (safely decompressing gzip with size cap & no-symlink check); returns ``(text, error_reason)``."""
+    raw, err = safe_read_bytes(root, rel_path, max_bytes=MAX_RAW_FILE_BYTES)
+    if err is not None or raw is None:
+        return None, err
     if not raw:
         return None, "empty_file"
     if raw[:2] == GZIP_MAGIC:
         try:
-            raw = gzip.decompress(raw)
-        except (OSError, EOFError, ValueError) as exc:
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz_stream:
+                raw = gz_stream.read(MAX_DECOMPRESSED_BYTES + 1)
+        except (OSError, EOFError, ValueError, zlib.error) as exc:
             return None, f"corrupt_gzip:{exc}"
+        if len(raw) > MAX_DECOMPRESSED_BYTES:
+            return None, f"gzip_too_large:{len(raw)}"
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -414,9 +507,9 @@ def _read_text_or_gz(path: Path) -> tuple[str | None, str | None]:
     return text, None
 
 
-def _read_json_file(path: Path) -> tuple[object | None, str | None, str | None]:
-    """Read and parse a JSON or ``.json.gz`` file; returns ``(parsed, raw_text, error_reason)``."""
-    text, err = _read_text_or_gz(path)
+def _read_json_file(root: Path, rel_path: str) -> tuple[object | None, str | None, str | None]:
+    """Read and parse a JSON or ``.json.gz`` file under ``root``; returns ``(parsed, raw_text, error_reason)``."""
+    text, err = _read_text_or_gz(root, rel_path)
     if err is not None or text is None:
         return None, None, err
     try:
@@ -427,13 +520,15 @@ def _read_json_file(path: Path) -> tuple[object | None, str | None, str | None]:
 
 
 def _stat_file(base: Path, rel_path: str, unit_key: str) -> FileStamp | None:
+    if has_symlink_parent(base, rel_path):
+        return None
     full = base / rel_path
     try:
         st = os.lstat(full)
     except OSError:
         return None
-    is_link = os.path.islink(full)
-    if not is_link and not os.path.isfile(full):
+    is_link = stat.S_ISLNK(st.st_mode)
+    if not is_link and not stat.S_ISREG(st.st_mode):
         return None
     return FileStamp(
         rel_path=rel_path,
@@ -474,8 +569,10 @@ def _scan_flat_json_dir(
     suffixes: tuple[str, ...] = (".json",),
     pool: ThreadPoolExecutor | None = None,
 ) -> list[FileStamp]:
+    if has_symlink_component(root, rel_dir):
+        return []
     folder = root / rel_dir
-    if folder.is_symlink() or not folder.is_dir():
+    if not folder.is_dir():
         return []
     try:
         entries = list(os.scandir(folder))
@@ -491,9 +588,11 @@ def _scan_flat_json_dir(
 
 
 def _dir_mtime_ctime(root: Path, rel_dir: str) -> tuple[int, int] | None:
+    if has_symlink_component(root, rel_dir):
+        return None
     folder = root / rel_dir
     try:
-        if folder.is_symlink() or not folder.is_dir():
+        if not folder.is_dir():
             return None
         st = os.lstat(folder)
         return st.st_mtime_ns, st.st_ctime_ns
@@ -550,8 +649,10 @@ def _strip_json_stem(name: str) -> str:
 
 
 def _scan_projects_tree(root: Path) -> list[FileStamp]:
+    if has_symlink_component(root, "projects"):
+        return []
     folder = root / "projects"
-    if folder.is_symlink() or not folder.is_dir():
+    if not folder.is_dir():
         return []
     stamps: list[FileStamp] = []
     try:
@@ -584,7 +685,7 @@ def _scan_projects_tree(root: Path) -> list[FileStamp]:
             state_stamp = _stat_file(root, "projects/tidy/state.json", "kv:project_tidy:state")
             if state_stamp is not None:
                 stamps.append(state_stamp)
-            stamps.extend(_scan_flat_json_dir(root, "projects/tidy/proposals", lambda n: f"project_proposal:{_strip_json_stem(n)}"))
+            stamps.extend(_scan_flat_json_dir(root, "projects/tidy/proposals", lambda n: f"project_tidy_proposal:{_strip_json_stem(n)}"))
             stamps.extend(_scan_flat_json_dir(root, "projects/tidy/topics", lambda n: f"project_tidy_topic:{_strip_json_stem(n)}"))
             continue
         if name == "proposals":
@@ -702,7 +803,7 @@ def _scan_root_and_allowlisted_singletons(root: Path) -> list[FileStamp]:
 
     # devices/: strictly <alias>/{hello,profile,health,pending-reap}.json ONLY.
     dev_root = root / "devices"
-    if not dev_root.is_symlink() and dev_root.is_dir():
+    if not has_symlink_component(root, "devices") and dev_root.is_dir():
         try:
             for entry in os.scandir(dev_root):
                 alias = entry.name
@@ -719,7 +820,7 @@ def _scan_root_and_allowlisted_singletons(root: Path) -> list[FileStamp]:
 
     # nodes/: strictly registry.json, joins.json, <alias>/{latest,link,alerts}.json & alerts.jsonl (never tls/, raw/, minutes/).
     nodes_root = root / "nodes"
-    if not nodes_root.is_symlink() and nodes_root.is_dir():
+    if not has_symlink_component(root, "nodes") and nodes_root.is_dir():
         for fname, kind in (("registry.json", "node_registry"), ("joins.json", "node_joins")):
             stamp = _stat_file(root, f"nodes/{fname}", f"accounts_runtime:{kind}:default")
             if stamp is not None:
@@ -753,6 +854,8 @@ def scan_state_files_with_dirs(
 ) -> tuple[dict[str, FileStamp], dict[str, tuple[int, int]]]:
     """Fine-grained concurrent scan of all allowlisted files, recording atomic directory stamps for fast Round 2."""
     root = Path(state_dir)
+    if root.is_symlink():
+        return {}, {}
     pool_workers = max(1, min(workers, 24))
     dir_stamps: dict[str, tuple[int, int]] = {}
 
@@ -816,7 +919,7 @@ def scan_state_files_with_dirs(
 
     # Discover jobs/archive/<YYYY-MM> subdirectories.
     archive_root = root / "jobs" / "archive"
-    if not archive_root.is_symlink() and archive_root.is_dir():
+    if not has_symlink_component(root, "jobs/archive") and archive_root.is_dir():
         try:
             for month_entry in os.scandir(archive_root):
                 mname = month_entry.name
@@ -828,6 +931,8 @@ def scan_state_files_with_dirs(
     all_stamps: dict[str, FileStamp] = {}
     active_flat: list[tuple[str, object, tuple[str, ...]]] = []
     for rel_dir, unit_fn, suffixes in flat_specs:
+        if has_symlink_component(root, rel_dir):
+            continue
         if _is_atomic_skip_dir(rel_dir) and record_dir(rel_dir):
             continue
         active_flat.append((rel_dir, unit_fn, suffixes))
@@ -836,8 +941,10 @@ def scan_state_files_with_dirs(
         # Submit fine-grained tasks: flat directories (with chunked stat), topic subdir chunks, projects, memory, singletons.
         futures = []
         for rel_dir, unit_fn, suffixes in active_flat:
+            if has_symlink_component(root, rel_dir):
+                continue
             folder = root / rel_dir
-            if folder.is_symlink() or not folder.is_dir():
+            if not folder.is_dir():
                 continue
             try:
                 entries = list(os.scandir(folder))
@@ -853,7 +960,7 @@ def scan_state_files_with_dirs(
                     futures.append(pool.submit(_stat_dir_entries, chunk, rel_dir, unit_fn, suffixes))
 
         topics_folder = root / "topics"
-        if not topics_folder.is_symlink() and topics_folder.is_dir():
+        if not has_symlink_component(root, "topics") and topics_folder.is_dir():
             counter = _stat_file(root, "topics/counter.json", "meta:topic_counter")
             if counter is not None:
                 all_stamps[counter.rel_path] = counter
@@ -896,7 +1003,7 @@ class UnitResult:
     """All table operations, watermarks and warnings produced for one logical ``unit_key``."""
 
     unit_key: str
-    watermarks: tuple[tuple[str, int, int, int, str], ...]
+    watermarks: tuple[tuple[str, int, int, int, str, int], ...]
     ops: tuple[RowOp, ...]
     warnings: tuple[ImportWarning, ...]
     max_topic_number: int = 0
@@ -925,8 +1032,8 @@ def _hash_ops(ops: list[RowOp]) -> str:
     return digest.hexdigest()
 
 
-def _parse_jsonl_records(path: Path, rel_path: str, unit_key: str) -> tuple[list[tuple[int, dict]], list[ImportWarning]]:
-    text, err = _read_text_or_gz(path)
+def _parse_jsonl_records(root: Path, rel_path: str, unit_key: str) -> tuple[list[tuple[int, dict]], list[ImportWarning]]:
+    text, err = _read_text_or_gz(root, rel_path)
     if err is not None or text is None:
         if err == "empty_file":
             return [], []
@@ -954,10 +1061,10 @@ def _load_stamp_json(
     stamp: FileStamp,
     warnings: list[ImportWarning],
 ) -> tuple[dict | list | None, str | None]:
-    if stamp.is_symlink:
+    if stamp.is_symlink or has_symlink_component(root, stamp.rel_path):
         warnings.append(ImportWarning(stamp.rel_path, stamp.unit_key, "symlink_skipped"))
         return None, None
-    parsed, raw_text, err = _read_json_file(root / stamp.rel_path)
+    parsed, raw_text, err = _read_json_file(root, stamp.rel_path)
     if err is not None or parsed is None:
         warnings.append(ImportWarning(stamp.rel_path, stamp.unit_key, err or "parse_error"))
         return None, None
@@ -1093,8 +1200,55 @@ def _build_turn_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> Unit
         _extract_card_seq_ops(chosen_doc, ops, updated_at)
 
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), max_job_id=max_job_id, unit_hash=uhash)
+
+
+def _build_decision_memory_op(
+    scope: str,
+    owner_key: str,
+    did: str,
+    drow: dict,
+    mtime_s: float,
+    code_by_ref: dict[str, str],
+    usage_by_ref: dict[str, tuple[int, float]],
+) -> tuple[str, RowOp]:
+    """Build one ``memories`` row from a merged ``decisions.jsonl`` event matching ``memstore._decision_entry``."""
+    ref = f"decision:{owner_key}:{did}"
+    ucount, ulast = usage_by_ref.get(ref, (0, 0.0))
+    created_at = _parse_ts(drow.get("at"), mtime_s)
+    updated_at = _parse_ts(drow.get("updated_at"), _parse_ts(drow.get("edited_at"), created_at))
+    raw_text = drow.get("text")
+    if not raw_text:
+        q_part = drow.get("q")
+        a_part = drow.get("a")
+        raw_text = f"{memstore.clean(q_part)}→{memstore.clean(a_part)}" if q_part else a_part
+    body_text = memstore.clean(raw_text, memstore.DECISION_CHARS)
+    title_text = memstore.clean(drow.get("title"), memstore.TITLE_CHARS) or memstore.auto_title(drow.get("q") or body_text, "decision")
+    status_val = drow.get("status") if drow.get("status") in memstore.STATUSES else "active"
+    by_val = drow.get("by") if drow.get("by") in memstore.BY else "owner"
+    short_code = code_by_ref.get(ref)
+    if short_code is None and isinstance(drow.get("code"), str) and drow["code"]:
+        short_code = drow["code"]
+    op = _row_op("memories", {
+        "entry_id": ref,
+        "short_code": short_code,
+        "scope": scope,
+        "scope_id": owner_key,
+        "kind": "decision",
+        "status": status_val,
+        "by_who": by_val,
+        "title": title_text,
+        "body": body_text,
+        "repos_json": "[]",
+        "usage_count": ucount,
+        "last_used_at": ulast,
+        "meta_json": _compact_json(drow),
+        "revision": 1,
+        "created_at": created_at,
+        "updated_at": updated_at,
+    })
+    return ref, op
 
 
 def _merge_decision_events(events: list[tuple[int, dict]]) -> dict[str, dict]:
@@ -1254,8 +1408,18 @@ def _build_topic_unit(
                 raw_id = _as_str(entry.get("id"), f"idx{idx}")
                 ref = f"topic:{tid}:{raw_id}"
                 side = v2_entries.get(raw_id, {})
+                kind3, said, status3 = memstore.kind3_of(entry, None, source=memstore.TOPIC)
+                final_kind = side.get("kind") if side.get("kind") in memstore.KINDS else kind3
+                final_status = status3
+                if side.get("status") == "pending" and final_status == "active":
+                    final_status = "pending"
+                elif side.get("status") in ("archived", "done") and final_status == "active":
+                    final_status = str(side["status"])
+                body_text = memstore.clean(_as_str(entry.get("text"), ""), memstore.limit_of(final_kind))
+                title_text = memstore.clean(side.get("title"), memstore.TITLE_CHARS) or memstore.auto_title(body_text, final_kind)
+                default_by = "owner" if said == "owner" else "bridge"
+                by_val = side.get("by") if side.get("by") in memstore.BY else default_by
                 deleted = _parse_ts(entry.get("deleted"), 0.0)
-                status = _as_str(side.get("status"), "void" if deleted > 0 else "active")
                 created_at = _parse_ts(entry.get("at"), st.mtime_ns / 1e9)
                 updated_at = _parse_ts(side.get("edited_at"), deleted if deleted > 0 else created_at)
                 ucount, ulast = usage_by_ref.get(ref, (0, 0.0))
@@ -1265,11 +1429,11 @@ def _build_topic_unit(
                     "short_code": code_by_ref.get(ref),
                     "scope": "topic",
                     "scope_id": tid,
-                    "kind": _as_str(side.get("kind"), _as_str(entry.get("kind"), "note")),
-                    "status": status,
-                    "by_who": _as_str(side.get("by"), _as_str(entry.get("source"), "")),
-                    "title": _as_str(side.get("title"), ""),
-                    "body": _as_str(entry.get("text"), ""),
+                    "kind": final_kind,
+                    "status": final_status,
+                    "by_who": by_val,
+                    "title": title_text,
+                    "body": body_text,
                     "repos_json": _compact_json(side.get("repos") if isinstance(side.get("repos"), list) else []),
                     "usage_count": ucount,
                     "last_used_at": ulast,
@@ -1280,37 +1444,17 @@ def _build_topic_unit(
                 }))
     if "decisions.jsonl" in by_name:
         st = by_name["decisions.jsonl"]
-        if st.is_symlink:
+        if st.is_symlink or has_symlink_component(root, st.rel_path):
             warnings.append(ImportWarning(st.rel_path, unit_key, "symlink_skipped"))
         else:
-            events, w = _parse_jsonl_records(root / st.rel_path, st.rel_path, unit_key)
+            events, w = _parse_jsonl_records(root, st.rel_path, unit_key)
             warnings.extend(w)
             for did, drow in _merge_decision_events(events).items():
-                ref = f"decision:{tid}:{did}"
-                ucount, ulast = usage_by_ref.get(ref, (0, 0.0))
-                created_at = _parse_ts(drow.get("at"), st.mtime_ns / 1e9)
-                updated_at = _parse_ts(drow.get("updated_at"), created_at)
-                ops.append(_row_op("memories", {
-                    "entry_id": ref,
-                    "short_code": code_by_ref.get(ref),
-                    "scope": "topic",
-                    "scope_id": tid,
-                    "kind": "decision",
-                    "status": _as_str(drow.get("status"), "active"),
-                    "by_who": _as_str(drow.get("by"), ""),
-                    "title": _as_str(drow.get("title"), ""),
-                    "body": _as_str(drow.get("text"), ""),
-                    "repos_json": "[]",
-                    "usage_count": ucount,
-                    "last_used_at": ulast,
-                    "meta_json": _compact_json(drow),
-                    "revision": 1,
-                    "created_at": created_at,
-                    "updated_at": updated_at,
-                }))
+                _ref, op = _build_decision_memory_op("topic", tid, did, drow, st.mtime_ns / 1e9, code_by_ref, usage_by_ref)
+                ops.append(op)
 
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), max_topic_number=max_topic_num, unit_hash=uhash)
 
 
@@ -1372,9 +1516,10 @@ def _build_project_unit(
             return
         meta = meta_entries.get(raw_id, {})
         guard = side.get("guard") if isinstance(side.get("guard"), dict) else {}
-        kind3, _said, status3 = memstore.kind3_of(
+        meta_for_kind = {**meta, "carried": bool(guard.get("kept"))}
+        kind3, said, status3 = memstore.kind3_of(
             merged_entry,
-            {"carried": bool(guard.get("kept"))},
+            meta_for_kind,
             source=memstore.PROJECT,
         )
         if gone and status3 == "active":
@@ -1388,10 +1533,17 @@ def _build_project_unit(
         if ref in seen_memory_refs:
             return
         seen_memory_refs.add(ref)
+        final_kind = side.get("kind") if side.get("kind") in memstore.KINDS else kind3
+        final_status = status3
+        if side.get("status") == "pending" and final_status == "active":
+            final_status = "pending"
+        elif side.get("status") in ("archived", "done") and final_status == "active":
+            final_status = str(side["status"])
+        body_text = memstore.clean(_as_str(merged_entry.get("text"), ""), memstore.limit_of(final_kind))
+        title_text = memstore.clean(side.get("title"), memstore.TITLE_CHARS) or memstore.auto_title(body_text, final_kind)
+        default_by = "owner" if said == "owner" and merged_entry.get("source") != "lead" else "lead"
+        by_val = side.get("by") if side.get("by") in memstore.BY else default_by
         deleted = _parse_ts(merged_entry.get("deleted"), 0.0)
-        status = _as_str(side.get("status"), status3 if deleted == 0 else "void")
-        if gone and status == "active":
-            status = "done" if kind3 == "decision" else "archived"
         created_at = _parse_ts(merged_entry.get("at"), mtime_s)
         archived_at = _parse_ts(merged_entry.get("archived"), 0.0)
         fallback_upd = deleted if deleted > 0 else (archived_at if archived_at > 0 else created_at)
@@ -1402,11 +1554,11 @@ def _build_project_unit(
             "short_code": code_by_ref.get(ref),
             "scope": "project",
             "scope_id": pid,
-            "kind": _as_str(side.get("kind"), kind3),
-            "status": status,
-            "by_who": _as_str(side.get("by"), _as_str(merged_entry.get("source"), "")),
-            "title": _as_str(side.get("title"), ""),
-            "body": _as_str(merged_entry.get("text"), ""),
+            "kind": final_kind,
+            "status": final_status,
+            "by_who": by_val,
+            "title": title_text,
+            "body": body_text,
             "repos_json": _compact_json(side.get("repos") if isinstance(side.get("repos"), list) else []),
             "usage_count": ucount,
             "last_used_at": ulast,
@@ -1426,34 +1578,15 @@ def _build_project_unit(
 
     if "decisions.jsonl" in aux_by_name:
         st = aux_by_name["decisions.jsonl"]
-        if st.is_symlink:
+        if st.is_symlink or has_symlink_component(root, st.rel_path):
             warnings.append(ImportWarning(st.rel_path, unit_key, "symlink_skipped"))
         else:
-            events, w = _parse_jsonl_records(root / st.rel_path, st.rel_path, unit_key)
+            events, w = _parse_jsonl_records(root, st.rel_path, unit_key)
             warnings.extend(w)
             for did, drow in _merge_decision_events(events).items():
-                ref = f"decision:{pid}:{did}"
-                ucount, ulast = usage_by_ref.get(ref, (0, 0.0))
-                created_at = _parse_ts(drow.get("at"), st.mtime_ns / 1e9)
-                updated_at = _parse_ts(drow.get("updated_at"), created_at)
-                ops.append(_row_op("memories", {
-                    "entry_id": ref,
-                    "short_code": code_by_ref.get(ref),
-                    "scope": "project",
-                    "scope_id": pid,
-                    "kind": "decision",
-                    "status": _as_str(drow.get("status"), "active"),
-                    "by_who": _as_str(drow.get("by"), ""),
-                    "title": _as_str(drow.get("title"), ""),
-                    "body": _as_str(drow.get("text"), ""),
-                    "repos_json": "[]",
-                    "usage_count": ucount,
-                    "last_used_at": ulast,
-                    "meta_json": _compact_json(drow),
-                    "revision": 1,
-                    "created_at": created_at,
-                    "updated_at": updated_at,
-                }))
+                ref, op = _build_decision_memory_op("project", pid, did, drow, st.mtime_ns / 1e9, code_by_ref, usage_by_ref)
+                seen_memory_refs.add(ref)
+                ops.append(op)
 
     if main_stamp is not None:
         parsed, _ = _load_stamp_json(root, main_stamp, warnings)
@@ -1548,7 +1681,7 @@ def _build_project_unit(
         if st.is_symlink:
             warnings.append(ImportWarning(st.rel_path, unit_key, "symlink_skipped"))
         else:
-            events, w = _parse_jsonl_records(root / st.rel_path, st.rel_path, unit_key)
+            events, w = _parse_jsonl_records(root, st.rel_path, unit_key)
             warnings.extend(w)
             for line_no, row in events:
                 rat = _parse_ts(row.get("at"), st.mtime_ns / 1e9)
@@ -1568,7 +1701,7 @@ def _build_project_unit(
         if st.is_symlink:
             warnings.append(ImportWarning(st.rel_path, unit_key, "symlink_skipped"))
         else:
-            events, w = _parse_jsonl_records(root / st.rel_path, st.rel_path, unit_key)
+            events, w = _parse_jsonl_records(root, st.rel_path, unit_key)
             warnings.extend(w)
             latest_arch: dict[str, dict] = {}
             for line_no, row in events:
@@ -1611,7 +1744,7 @@ def _build_project_unit(
             if st.is_symlink:
                 warnings.append(ImportWarning(st.rel_path, unit_key, "symlink_skipped"))
             else:
-                events, w = _parse_jsonl_records(root / st.rel_path, st.rel_path, unit_key)
+                events, w = _parse_jsonl_records(root, st.rel_path, unit_key)
                 warnings.extend(w)
                 for line_no, row in events:
                     rid = _as_str(row.get("id"), f"{_strip_json_stem(fname)}:{line_no}")
@@ -1645,35 +1778,33 @@ def _build_project_unit(
         }))
 
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
-def _load_memory_aux_maps(root: Path) -> tuple[dict[str, str], dict[str, tuple[int, float]]]:
-    """Read ``memory/codes.json`` and merged usage files once so memories get authoritative short codes and usage."""
+def _load_memory_aux_maps(root: Path) -> tuple[dict[str, str], dict[str, tuple[int, float]], frozenset[str]]:
+    """Read ``memory/codes.json`` and merged usage files safely without traversing symlinks."""
     code_by_ref: dict[str, str] = {}
+    registered_codes: set[str] = set()
     aliases: dict[str, str] = {}
-    codes_path = root / "memory" / "codes.json"
-    if codes_path.is_file() and not codes_path.is_symlink():
-        parsed, _, err = _read_json_file(codes_path)
-        if err is None and isinstance(parsed, dict):
-            raw_codes = parsed.get("codes")
-            if isinstance(raw_codes, dict):
-                for code, ref in raw_codes.items():
-                    if isinstance(code, str) and code and isinstance(ref, str) and ref:
+    parsed_codes, _, err_codes = _read_json_file(root, "memory/codes.json")
+    if err_codes is None and isinstance(parsed_codes, dict):
+        raw_codes = parsed_codes.get("codes")
+        if isinstance(raw_codes, dict):
+            for code, ref in raw_codes.items():
+                if isinstance(code, str) and code:
+                    registered_codes.add(code)
+                    if isinstance(ref, str) and ref:
                         code_by_ref.setdefault(ref, code)
-            raw_aliases = parsed.get("aliases")
-            if isinstance(raw_aliases, dict):
-                for old_ref, target in raw_aliases.items():
-                    if isinstance(old_ref, str) and isinstance(target, str) and target:
-                        aliases[old_ref] = target
+        raw_aliases = parsed_codes.get("aliases")
+        if isinstance(raw_aliases, dict):
+            for old_ref, target in raw_aliases.items():
+                if isinstance(old_ref, str) and isinstance(target, str) and target:
+                    aliases[old_ref] = target
 
     usage_by_ref: dict[str, list[float]] = {}
     for rel, is_v2 in (("memory-usage.json", False), ("memory/usage.json", True)):
-        path = root / rel
-        if not path.is_file() or path.is_symlink():
-            continue
-        parsed, _, err = _read_json_file(path)
+        parsed, _, err = _read_json_file(root, rel)
         if err is not None or not isinstance(parsed, dict):
             continue
         refs = parsed.get("refs")
@@ -1694,7 +1825,7 @@ def _load_memory_aux_maps(root: Path) -> tuple[dict[str, str], dict[str, tuple[i
                 bucket[1] = last_ts
 
     merged_usage = {ref: (int(round(vals[0])), vals[1]) for ref, vals in usage_by_ref.items()}
-    return code_by_ref, merged_usage
+    return code_by_ref, merged_usage, frozenset(registered_codes)
 
 
 def _build_desk_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> UnitResult:
@@ -1727,36 +1858,43 @@ def _build_desk_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> Unit
     all_tids = sorted(set(desk_topics) | set(seen_map))
     for tid in all_tids:
         entry = desk_topics.get(tid, {})
-        desk_state_val = _as_str(entry.get("desk_state"), "open") or "open"
-        closed_raw = entry.get("closed_at")
-        closed_at = _parse_ts(closed_raw, 0.0) if (desk_state_val == "closed" and closed_raw is not None) else None
+        raw_state = entry.get("desk_state")
+        desk_state_val = raw_state if raw_state in ("open", "closed", "ephemeral") else "open"
+        closed_val = _parse_ts(entry.get("closed_at"), 0.0) if desk_state_val == "closed" else 0.0
+        closed_at = closed_val if closed_val > 0 else None
         unseen_raw = entry.get("unseen_mark")
         unseen_at = None
         unseen_job_id = None
-        if isinstance(unseen_raw, dict) and unseen_raw.get("at") is not None:
-            unseen_at = _parse_ts(unseen_raw.get("at"), 0.0)
-            if unseen_raw.get("job_id") is not None:
-                unseen_job_id = _as_int(unseen_raw.get("job_id"), 0)
+        if isinstance(unseen_raw, dict):
+            cand_at = _parse_ts(unseen_raw.get("at"), 0.0)
+            if cand_at > 0:
+                unseen_at = cand_at
+                raw_jid = unseen_raw.get("job_id")
+                unseen_job_id = raw_jid if (isinstance(raw_jid, int) and not isinstance(raw_jid, bool) and raw_jid > 0) else 0
         seen_at = seen_map.get(tid, 0.0)
+        if seen_at < 0:
+            seen_at = 0.0
         updated_at = _parse_ts(entry.get("updated_at"), seen_at if seen_at > 0 else latest_mtime)
+        custody_raw = entry.get("custody")
+        custody_val = custody_raw if custody_raw in ("delegated", "owner_driven") else ""
         ops.append(_row_op("topic_desk", {
             "topic_id": tid,
             "desk_state": desk_state_val,
             "closed_at": closed_at,
-            "reopened_at": _parse_ts(entry.get("reopened_at"), 0.0),
+            "reopened_at": max(0.0, _parse_ts(entry.get("reopened_at"), 0.0)),
             "unseen_mark_at": unseen_at,
             "unseen_mark_job_id": unseen_job_id,
-            "unseen_cleared_at": _parse_ts(entry.get("unseen_cleared_at"), 0.0),
-            "custody": _as_str(entry.get("custody"), ""),
+            "unseen_cleared_at": max(0.0, _parse_ts(entry.get("unseen_cleared_at"), 0.0)),
+            "custody": custody_val,
             "custody_by": _as_str(entry.get("custody_by"), ""),
-            "custody_at": _parse_ts(entry.get("custody_at"), 0.0),
+            "custody_at": max(0.0, _parse_ts(entry.get("custody_at"), 0.0)),
             "seen_at": seen_at,
             "revision": 1,
             "updated_at": updated_at,
         }))
 
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
@@ -1776,16 +1914,18 @@ def _build_topic_pins_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -
             if not isinstance(chat_id, str) or not isinstance(topics_obj, dict):
                 continue
             for tid, pinned_at in topics_obj.items():
-                if not isinstance(tid, str):
+                if not isinstance(tid, str) or not tid:
+                    continue
+                if isinstance(pinned_at, bool) or not isinstance(pinned_at, (int, float)) or not math.isfinite(pinned_at) or pinned_at <= 0:
                     continue
                 ops.append(_row_op("topic_pins", {
                     "chat_id": chat_id,
                     "topic_id": tid,
-                    "pinned_at": _parse_ts(pinned_at, st.mtime_ns / 1e9),
+                    "pinned_at": float(pinned_at),
                     "revision": 1,
                 }))
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
@@ -1821,7 +1961,7 @@ def _build_verified_result_unit(root: Path, unit_key: str, stamps: list[FileStam
             "updated_at": st.mtime_ns / 1e9,
         }))
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
@@ -1853,7 +1993,7 @@ def _build_checkpoint_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -
             "updated_at": _parse_ts(parsed.get("updated_at"), mtime),
         }))
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
@@ -1917,7 +2057,7 @@ def _build_question_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> 
             "updated_at": updated_at,
         }))
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
@@ -1927,6 +2067,7 @@ def _build_memory_special_unit(
     stamps: list[FileStamp],
     code_by_ref: dict[str, str],
     usage_by_ref: dict[str, tuple[int, float]],
+    registered_codes: frozenset[str] = frozenset(),
 ) -> UnitResult:
     warnings: list[ImportWarning] = []
     ops: list[RowOp] = []
@@ -1948,8 +2089,13 @@ def _build_memory_special_unit(
                     short_code = code_by_ref.get(ref)
                     if short_code is None:
                         cand = _as_str(entry.get("code"), "")
-                        if cand and cand not in code_by_ref.values():
+                        if cand and cand not in registered_codes and cand not in code_by_ref.values():
                             short_code = cand
+                    kind_val = entry.get("kind") if entry.get("kind") in memstore.KINDS else "rule"
+                    status_val = entry.get("status") if entry.get("status") in memstore.STATUSES else "active"
+                    by_val = entry.get("by") if entry.get("by") in memstore.BY else "owner"
+                    body_text = memstore.clean(_as_str(entry.get("text"), ""), memstore.limit_of(kind_val))
+                    title_text = memstore.clean(entry.get("title"), memstore.TITLE_CHARS) or memstore.auto_title(body_text, kind_val)
                     ucount, ulast = usage_by_ref.get(ref, (0, 0.0))
                     created_at = _parse_ts(entry.get("at"), st.mtime_ns / 1e9)
                     updated_at = _parse_ts(entry.get("edited_at"), _parse_ts(entry.get("status_at"), created_at))
@@ -1958,11 +2104,11 @@ def _build_memory_special_unit(
                         "short_code": short_code,
                         "scope": "global",
                         "scope_id": "",
-                        "kind": _as_str(entry.get("kind"), "note") or "note",
-                        "status": _as_str(entry.get("status"), "active") or "active",
-                        "by_who": _as_str(entry.get("by"), ""),
-                        "title": _as_str(entry.get("title"), ""),
-                        "body": _as_str(entry.get("text"), ""),
+                        "kind": kind_val,
+                        "status": status_val,
+                        "by_who": by_val,
+                        "title": title_text,
+                        "body": body_text,
                         "repos_json": _compact_json(entry.get("repos") if isinstance(entry.get("repos"), list) else []),
                         "usage_count": ucount,
                         "last_used_at": ulast,
@@ -2058,7 +2204,7 @@ def _build_memory_special_unit(
             if st.is_symlink:
                 warnings.append(ImportWarning(st.rel_path, unit_key, "symlink_skipped"))
                 continue
-            events, w = _parse_jsonl_records(root / st.rel_path, st.rel_path, unit_key)
+            events, w = _parse_jsonl_records(root, st.rel_path, unit_key)
             warnings.extend(w)
             for line_no, row in events:
                 at_ts = _parse_ts(row.get("at"), st.mtime_ns / 1e9)
@@ -2078,7 +2224,7 @@ def _build_memory_special_unit(
                 }))
 
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
@@ -2106,13 +2252,16 @@ def _build_web_inbox_unit(root: Path, unit_key: str, stamps: list[FileStamp]) ->
                         if isinstance(op_id, str) and isinstance(row, dict):
                             merged_ops[op_id] = dict(row)
         else:
-            if st.is_symlink:
+            if st.is_symlink or has_symlink_component(root, st.rel_path):
                 warnings.append(ImportWarning(st.rel_path, unit_key, "symlink_skipped"))
                 continue
-            events, w = _parse_jsonl_records(root / st.rel_path, st.rel_path, unit_key)
+            events, w = _parse_jsonl_records(root, st.rel_path, unit_key)
             warnings.extend(w)
             for _line_no, row in events:
-                if _as_int(row.get("gen"), wal_gen) != wal_gen:
+                ev_gen = row.get("gen")
+                if isinstance(ev_gen, bool) or ev_gen != wal_gen:
+                    continue
+                if base_url and row.get("base_url") not in (None, base_url):
                     continue
                 ev_op = row.get("op")
                 if ev_op == "set":
@@ -2155,7 +2304,7 @@ def _build_web_inbox_unit(root: Path, unit_key: str, stamps: list[FileStamp]) ->
         }))
 
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
@@ -2206,7 +2355,7 @@ def _build_pinned_topics_unit(root: Path, unit_key: str, stamps: list[FileStamp]
                     "updated_at": pat,
                 }))
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
@@ -2298,7 +2447,7 @@ def _build_channel_binding_unit(root: Path, unit_key: str, stamps: list[FileStam
         _extract_card_seq_ops(parsed, ops, updated_at)
 
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), unit_hash=uhash)
 
 
@@ -2332,6 +2481,8 @@ def _build_generic_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> U
                         "routes_to": _as_str(parsed.get("routes_to"), ""),
                         "updated_at": mtime,
                     }))
+            elif parsed is not None:
+                warnings.append(ImportWarning(st.rel_path, unit_key, "non_object_json"))
             continue
 
         if prefix == "kv":
@@ -2365,6 +2516,8 @@ def _build_generic_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> U
                     "created_at": created_at,
                     "updated_at": updated_at,
                 }))
+            elif parsed is not None:
+                warnings.append(ImportWarning(st.rel_path, unit_key, "non_object_json"))
             continue
 
         if prefix == "client_op":
@@ -2392,6 +2545,8 @@ def _build_generic_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> U
                     "created_at": created_at,
                     "expires_at": expires_at,
                 }))
+            elif parsed is not None:
+                warnings.append(ImportWarning(st.rel_path, unit_key, "non_object_json"))
             continue
 
         if prefix == "timer":
@@ -2411,6 +2566,8 @@ def _build_generic_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> U
                     "revision": max(1, _as_int(parsed.get("revision"), 1)),
                     "updated_at": updated_at,
                 }))
+            elif parsed is not None:
+                warnings.append(ImportWarning(st.rel_path, unit_key, "non_object_json"))
             continue
 
         if prefix == "workflow":
@@ -2434,33 +2591,38 @@ def _build_generic_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> U
                     "updated_at": updated_at,
                 }))
                 _extract_card_seq_ops(parsed, ops, updated_at)
+            elif parsed is not None:
+                warnings.append(ImportWarning(st.rel_path, unit_key, "non_object_json"))
             continue
 
-        if prefix in ("project_proposal", "project_tidy_topic"):
+        if prefix in ("project_proposal", "project_tidy_proposal", "project_tidy_topic"):
             parsed, _ = _load_stamp_json(root, st, warnings)
             if isinstance(parsed, dict):
-                item_kind = "proposal" if prefix == "project_proposal" else "tidy_topic"
+                item_kind = "tidy_topic" if prefix == "project_tidy_topic" else "proposal"
+                item_id = f"tidy:{rest}" if prefix == "project_tidy_proposal" else rest
                 created_at = _parse_ts(parsed.get("created_at"), mtime)
                 updated_at = _parse_ts(parsed.get("decided_at"), created_at)
                 ops.append(_row_op("project_items", {
                     "project_id": "_tidy",
                     "kind": item_kind,
-                    "item_id": rest,
+                    "item_id": item_id,
                     "status": _as_str(parsed.get("state"), ""),
                     "payload_json": _compact_json(parsed),
                     "revision": 1,
                     "created_at": created_at,
                     "updated_at": updated_at,
                 }))
+            elif parsed is not None:
+                warnings.append(ImportWarning(st.rel_path, unit_key, "non_object_json"))
             continue
 
         if prefix == "accounts_runtime":
             kind, _, item_key = rest.partition(":")
             if st.rel_path.endswith(".jsonl"):
-                if st.is_symlink:
+                if st.is_symlink or has_symlink_component(root, st.rel_path):
                     warnings.append(ImportWarning(st.rel_path, unit_key, "symlink_skipped"))
                     continue
-                events, w = _parse_jsonl_records(root / st.rel_path, st.rel_path, unit_key)
+                events, w = _parse_jsonl_records(root, st.rel_path, unit_key)
                 warnings.extend(w)
                 ops.append(_row_op("accounts_runtime", {
                     "kind": kind,
@@ -2481,7 +2643,7 @@ def _build_generic_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> U
                     }))
 
     uhash = _hash_ops(ops)
-    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash) for st in stamps)
+    watermarks = tuple((st.rel_path, st.ino, st.mtime_ns, st.size, uhash, 1 if st.is_symlink else 0) for st in stamps)
     return UnitResult(unit_key, watermarks, tuple(ops), tuple(warnings), counter_next=counter_next, unit_hash=uhash)
 
 
@@ -2491,6 +2653,7 @@ def parse_unit(
     stamps: list[FileStamp],
     code_by_ref: dict[str, str],
     usage_by_ref: dict[str, tuple[int, float]],
+    registered_codes: frozenset[str] = frozenset(),
 ) -> UnitResult:
     """Parse all files belonging to one logical ``unit_key`` into deterministic SQLite row ops."""
     if unit_key.startswith("turn:"):
@@ -2510,7 +2673,7 @@ def parse_unit(
     if unit_key.startswith("question:"):
         return _build_question_unit(root, unit_key, stamps)
     if unit_key in ("memory_global", "memory_codes", "memory_usage", "memory_review", "memory_log"):
-        return _build_memory_special_unit(root, unit_key, stamps, code_by_ref, usage_by_ref)
+        return _build_memory_special_unit(root, unit_key, stamps, code_by_ref, usage_by_ref, registered_codes)
     if unit_key == "web_inbox":
         return _build_web_inbox_unit(root, unit_key, stamps)
     if unit_key.startswith("pinned_topics:"):
@@ -2539,20 +2702,20 @@ def _open_staging(staging_db: Path, fresh: bool) -> sqlite3.Connection:
         for artifact in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
             with contextlib.suppress(FileNotFoundError):
                 artifact.unlink()
+    elif not db_path.is_file():
+        raise RuntimeError(f"staging_db 不存在，请先执行 round1：{db_path}")
     conn = sqlite3.connect(str(db_path), timeout=30, isolation_level=None)
     if fresh:
         conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
-    conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute("PRAGMA temp_store=MEMORY")
     conn.execute("PRAGMA mmap_size=0")
     conn.execute("PRAGMA wal_autocheckpoint=0")
     conn.execute("PRAGMA cache_size=-65536")
-    ddl = schema.SCHEMA_V1_DDL + schema.SCHEMA_V2_DDL
-    if not fresh:
-        ddl = ddl + IMPORT_TRACKING_DDL
-    for stmt in ddl:
-        conn.execute(stmt)
+    if fresh:
+        for stmt in schema.SCHEMA_V1_DDL + schema.SCHEMA_V2_DDL:
+            conn.execute(stmt)
     return conn
 
 
@@ -2565,6 +2728,13 @@ def _delete_unit_rows(conn: sqlite3.Connection, unit_key: str) -> None:
         pk_cols = TABLE_PK_COLS.get(table_name)
         if not pk_cols:
             continue
+        if table_name in ("card_sequences", "channel_bindings"):
+            still_shared = conn.execute(
+                "SELECT 1 FROM import_unit_rows WHERE table_name = ? AND pk_json = ? AND unit_key <> ? LIMIT 1",
+                (table_name, pk_json, unit_key),
+            ).fetchone()
+            if still_shared is not None:
+                continue
         pk_vals = json.loads(pk_json)
         if not isinstance(pk_vals, list) or len(pk_vals) != len(pk_cols):
             continue
@@ -2617,11 +2787,21 @@ def _insert_row_op(
         )
         return op.pk
 
+    # Explicit PK-only upsert (NEVER INSERT OR REPLACE) so secondary UNIQUE index collisions raise IntegrityError
+    # instead of silently deleting existing valid rows.
+    pk_cols = TABLE_PK_COLS[op.table]
+    pk_sql = ", ".join(pk_cols)
+    non_pk = [col for col in op.cols if col not in pk_cols]
+    if non_pk:
+        update_sql = ", ".join(f"{col} = excluded.{col}" for col in non_pk)
+        upsert_sql = f"INSERT INTO {op.table}({cols_sql}) VALUES ({placeholders}) ON CONFLICT({pk_sql}) DO UPDATE SET {update_sql}"
+    else:
+        upsert_sql = f"INSERT INTO {op.table}({cols_sql}) VALUES ({placeholders}) ON CONFLICT({pk_sql}) DO NOTHING"
+
     try:
-        conn.execute(f"INSERT OR REPLACE INTO {op.table}({cols_sql}) VALUES ({placeholders})", op.values)
+        conn.execute(upsert_sql, op.values)
         return op.pk
     except sqlite3.IntegrityError as exc:
-        # Handle rare historical duplicate topic_number or short_code cleanly while recording a warning.
         if op.table == "topics" and "topic_number" in op.cols:
             col_map = dict(zip(op.cols, op.values))
             extra = json.loads(_as_str(col_map.get("extra_json"), "{}"))
@@ -2629,14 +2809,14 @@ def _insert_row_op(
             col_map["topic_number"] = 0
             col_map["extra_json"] = _compact_json(extra)
             vals = tuple(col_map[c] for c in op.cols)
-            conn.execute(f"INSERT OR REPLACE INTO topics({cols_sql}) VALUES ({placeholders})", vals)
+            conn.execute(upsert_sql, vals)
             runtime_warnings.append(ImportWarning(unit_key, unit_key, "duplicate_topic_number", str(exc)))
             return op.pk
         if op.table == "memories" and "short_code" in op.cols:
             col_map = dict(zip(op.cols, op.values))
             col_map["short_code"] = None
             vals = tuple(col_map[c] for c in op.cols)
-            conn.execute(f"INSERT OR REPLACE INTO memories({cols_sql}) VALUES ({placeholders})", vals)
+            conn.execute(upsert_sql, vals)
             runtime_warnings.append(ImportWarning(unit_key, unit_key, "duplicate_short_code", str(exc)))
             return op.pk
         raise
@@ -2648,7 +2828,7 @@ def _apply_unit_batch(
     replace_existing: bool,
     runtime_warnings: list[ImportWarning],
     deferred_unit_rows: list[tuple[str, str, str]] | None = None,
-    deferred_watermarks: list[tuple[str, str, int, int, int, str]] | None = None,
+    deferred_watermarks: list[tuple[str, str, int, int, int, str, int]] | None = None,
 ) -> None:
     if not results:
         return
@@ -2669,13 +2849,13 @@ def _apply_unit_batch(
                             row_entry,
                         )
             if res.watermarks:
-                wm_rows = [(rp, res.unit_key, ino, mns, sz, sha) for rp, ino, mns, sz, sha in res.watermarks]
+                wm_rows = [(rp, res.unit_key, ino, mns, sz, sha, is_sym) for rp, ino, mns, sz, sha, is_sym in res.watermarks]
                 if deferred_watermarks is not None:
                     deferred_watermarks.extend(wm_rows)
                 else:
                     conn.executemany(
-                        "INSERT OR REPLACE INTO import_watermarks(rel_path, unit_key, ino, mtime_ns, size, sha256_norm) "
-                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        "INSERT OR REPLACE INTO import_watermarks(rel_path, unit_key, ino, mtime_ns, size, sha256_norm, is_symlink) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
                         wm_rows,
                     )
         conn.execute("COMMIT")
@@ -2751,21 +2931,25 @@ def _backfill_topic_aliases(conn: sqlite3.Connection) -> int:
     return len(updates)
 
 
-def _refresh_meta(conn: sqlite3.Connection, counter_next: int) -> None:
+def _refresh_meta(conn: sqlite3.Connection, counter_next: int, import_state: str = "") -> None:
     row_topic = conn.execute("SELECT COALESCE(MAX(topic_number), 0) FROM topics").fetchone()
     row_job = conn.execute("SELECT COALESCE(MAX(job_id), 0) FROM turns").fetchone()
     max_topic = int(row_topic[0]) if row_topic and row_topic[0] is not None else 0
     max_job = int(row_job[0]) if row_job and row_job[0] is not None else 0
 
     existing = dict(conn.execute("SELECT k, v FROM meta").fetchall())
+    prev_next_topic = _as_int(existing.get("next_topic_number"), 1)
+    prev_next_job = _as_int(existing.get("next_job_id"), 1)
     existing["schema_version"] = str(version.SCHEMA_VERSION)
     existing.setdefault("epoch", "1")
     existing.setdefault("generation", uuid.uuid4().hex)
     existing["min_changes_seq"] = "1"
-    existing["next_topic_number"] = str(max(1, counter_next, max_topic + 1))
-    existing["next_job_id"] = str(max(1, max_job + 1))
+    existing["next_topic_number"] = str(max(1, prev_next_topic, counter_next, max_topic + 1))
+    existing["next_job_id"] = str(max(1, prev_next_job, max_job + 1))
     existing["migrated_from_file_at"] = str(time.time())
     existing.setdefault("migrations_json", "{}")
+    if import_state:
+        existing["import_state"] = import_state
 
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -2854,12 +3038,13 @@ def run_round1(
     if run_migrate:
         core_migrate.migrate(root)
 
+    scan_started_ns = time.time_ns()
     stamps, dir_stamps = scan_state_files_with_dirs(root, workers=workers)
     units: dict[str, list[FileStamp]] = {}
     for stamp in stamps.values():
         units.setdefault(stamp.unit_key, []).append(stamp)
 
-    code_by_ref, usage_by_ref = _load_memory_aux_maps(root)
+    code_by_ref, usage_by_ref, registered_codes = _load_memory_aux_maps(root)
     conn = _open_staging(staging_db, fresh=True)
     all_warnings: list[ImportWarning] = []
     unit_hashes: dict[str, str] = {}
@@ -2868,10 +3053,13 @@ def run_round1(
         ordered_items = sorted(units.items(), key=lambda item: item[0])
         batch: list[UnitResult] = []
         deferred_unit_rows: list[tuple[str, str, str]] = []
-        deferred_watermarks: list[tuple[str, str, int, int, int, str]] = []
+        deferred_watermarks: list[tuple[str, str, int, int, int, str, int]] = []
         pool_workers = max(1, min(workers, 16))
         with ThreadPoolExecutor(max_workers=pool_workers) as pool:
-            for res in pool.map(lambda pair: parse_unit(root, pair[0], pair[1], code_by_ref, usage_by_ref), ordered_items):
+            for res in pool.map(
+                lambda pair: parse_unit(root, pair[0], pair[1], code_by_ref, usage_by_ref, registered_codes),
+                ordered_items,
+            ):
                 if res.counter_next > counter_next:
                     counter_next = res.counter_next
                 all_warnings.extend(res.warnings)
@@ -2899,7 +3087,7 @@ def run_round1(
             batch.clear()
 
         _backfill_topic_aliases(conn)
-        _refresh_meta(conn, counter_next=counter_next)
+        _refresh_meta(conn, counter_next=counter_next, import_state="round1")
         counts = _collect_table_counts(conn)
 
         # Append temporary tracking tables strictly at the tail of the DB file so Round 2 DROP + incremental_vacuum
@@ -2910,8 +3098,8 @@ def run_round1(
         try:
             if deferred_watermarks:
                 conn.executemany(
-                    "INSERT OR REPLACE INTO import_watermarks(rel_path, unit_key, ino, mtime_ns, size, sha256_norm) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    "INSERT OR REPLACE INTO import_watermarks(rel_path, unit_key, ino, mtime_ns, size, sha256_norm, is_symlink) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     deferred_watermarks,
                 )
             if deferred_unit_rows:
@@ -2921,8 +3109,8 @@ def run_round1(
                 )
             if dir_stamps:
                 conn.executemany(
-                    "INSERT OR REPLACE INTO import_dir_watermarks(rel_dir, mtime_ns, ctime_ns) VALUES (?, ?, ?)",
-                    [(rel_dir, mns, cns) for rel_dir, (mns, cns) in dir_stamps.items()],
+                    "INSERT OR REPLACE INTO import_dir_watermarks(rel_dir, mtime_ns, ctime_ns, scan_started_ns) VALUES (?, ?, ?, ?)",
+                    [(rel_dir, mns, cns, scan_started_ns) for rel_dir, (mns, cns) in dir_stamps.items()],
                 )
             conn.execute("COMMIT")
         except BaseException:
@@ -2983,29 +3171,61 @@ def run_round2(
     deleted_units: set[str] = set()
     counter_next = 1
     try:
-        old_marks: dict[str, tuple[str, int, int, int]] = {}
-        for rel_path, uk, ino, mns, sz in conn.execute(
-            "SELECT rel_path, unit_key, ino, mtime_ns, size FROM import_watermarks"
-        ).fetchall():
-            old_marks[rel_path] = (uk, int(ino), int(mns), int(sz))
-
-        old_dirs: dict[str, tuple[int, int]] = {
-            str(rel_dir): (int(mns), int(cns))
-            for rel_dir, mns, cns in conn.execute("SELECT rel_dir, mtime_ns, ctime_ns FROM import_dir_watermarks").fetchall()
+        meta_state_row = conn.execute("SELECT v FROM meta WHERE k = 'import_state'").fetchone()
+        if meta_state_row is not None and str(meta_state_row[0]) == "finalized":
+            raise RuntimeError("staging_db 已完成 Round 2 收尾（finalized），禁止重复执行 round2，请从 round1 重新预导入")
+        existing_tables = {
+            str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         }
+        if "import_watermarks" not in existing_tables or "import_unit_rows" not in existing_tables:
+            raise RuntimeError("staging_db 缺少 Round 1 追踪表（import_watermarks / import_unit_rows），请先执行 round1")
+
+        wm_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(import_watermarks)").fetchall()}
+        old_marks: dict[str, tuple[str, int, int, int, bool]] = {}
+        if "is_symlink" in wm_cols:
+            wm_rows = conn.execute(
+                "SELECT rel_path, unit_key, ino, mtime_ns, size, is_symlink FROM import_watermarks"
+            ).fetchall()
+            for rel_path, uk, ino, mns, sz, is_sym in wm_rows:
+                old_marks[rel_path] = (uk, int(ino), int(mns), int(sz), bool(is_sym))
+        else:
+            wm_rows = conn.execute(
+                "SELECT rel_path, unit_key, ino, mtime_ns, size FROM import_watermarks"
+            ).fetchall()
+            for rel_path, uk, ino, mns, sz in wm_rows:
+                old_marks[rel_path] = (uk, int(ino), int(mns), int(sz), False)
+
+        old_dirs: dict[str, tuple[int, int, int]] = {}
+        if "import_dir_watermarks" in existing_tables:
+            dir_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(import_dir_watermarks)").fetchall()}
+            if "scan_started_ns" in dir_cols:
+                for rel_dir, mns, cns, scan_ns in conn.execute(
+                    "SELECT rel_dir, mtime_ns, ctime_ns, scan_started_ns FROM import_dir_watermarks"
+                ).fetchall():
+                    old_dirs[str(rel_dir)] = (int(mns), int(cns), int(scan_ns))
+            else:
+                for rel_dir, mns, cns in conn.execute(
+                    "SELECT rel_dir, mtime_ns, ctime_ns FROM import_dir_watermarks"
+                ).fetchall():
+                    old_dirs[str(rel_dir)] = (int(mns), int(cns), 0)
+
         unchanged_dirs = frozenset(
             rel_dir
-            for rel_dir, prev_pair in old_dirs.items()
-            if _is_atomic_skip_dir(rel_dir) and _dir_mtime_ctime(root, rel_dir) == prev_pair
+            for rel_dir, (prev_mns, prev_cns, prev_scan_ns) in old_dirs.items()
+            if _is_atomic_skip_dir(rel_dir)
+            and prev_scan_ns > 0
+            and (prev_scan_ns - max(prev_mns, prev_cns)) >= ATOMIC_SKIP_MIN_AGE_NS
+            and _dir_mtime_ctime(root, rel_dir) == (prev_mns, prev_cns)
         )
 
+        scan_started_ns = time.time_ns()
         stamps, new_dir_stamps = scan_state_files_with_dirs(root, workers=workers, skip_dirs=unchanged_dirs)
-        # Re-hydrate unchanged atomic directories from previous watermarks without issuing per-file NFS getattr calls.
+        # Re-hydrate unchanged atomic directories from previous watermarks preserving exact is_symlink bit.
         if unchanged_dirs:
             prefixes = tuple(f"{d}/" for d in unchanged_dirs)
-            for rel_path, (uk, ino, mns, sz) in old_marks.items():
+            for rel_path, (uk, ino, mns, sz, is_sym) in old_marks.items():
                 if rel_path.startswith(prefixes) and rel_path not in stamps:
-                    stamps[rel_path] = FileStamp(rel_path, uk, ino, mns, sz, False)
+                    stamps[rel_path] = FileStamp(rel_path, uk, ino, mns, sz, is_sym)
 
         units_now: dict[str, list[FileStamp]] = {}
         for stamp in stamps.values():
@@ -3014,11 +3234,11 @@ def run_round2(
         # Detect added, modified or deleted files and collect all impacted unit keys.
         for rel_path, stamp in stamps.items():
             prev = old_marks.get(rel_path)
-            if prev is None or prev != (stamp.unit_key, stamp.ino, stamp.mtime_ns, stamp.size):
+            if prev is None or prev != (stamp.unit_key, stamp.ino, stamp.mtime_ns, stamp.size, stamp.is_symlink):
                 affected_units.add(stamp.unit_key)
                 if prev is not None and prev[0] != stamp.unit_key:
                     affected_units.add(prev[0])
-        for rel_path, (old_uk, _, _, _) in old_marks.items():
+        for rel_path, (old_uk, _, _, _, _) in old_marks.items():
             if rel_path not in stamps:
                 affected_units.add(old_uk)
                 prev_warnings.pop(rel_path, None)
@@ -3050,12 +3270,12 @@ def run_round2(
                 raise
 
         if to_parse:
-            code_by_ref, usage_by_ref = _load_memory_aux_maps(root)
+            code_by_ref, usage_by_ref, registered_codes = _load_memory_aux_maps(root)
             pool_workers = max(1, min(workers, 16))
             batch: list[UnitResult] = []
             with ThreadPoolExecutor(max_workers=pool_workers) as pool:
                 for res in pool.map(
-                    lambda uk: parse_unit(root, uk, units_now[uk], code_by_ref, usage_by_ref),
+                    lambda uk: parse_unit(root, uk, units_now[uk], code_by_ref, usage_by_ref, registered_codes),
                     to_parse,
                 ):
                     if res.counter_next > counter_next:
@@ -3075,11 +3295,12 @@ def run_round2(
             prev_warnings[w.rel_path] = w
 
         if new_dir_stamps and not finalize:
+            conn.execute(IMPORT_TRACKING_TABLES_DDL[2])
             conn.execute("BEGIN IMMEDIATE")
             try:
                 conn.executemany(
-                    "INSERT OR REPLACE INTO import_dir_watermarks(rel_dir, mtime_ns, ctime_ns) VALUES (?, ?, ?)",
-                    [(rel_dir, mns, cns) for rel_dir, (mns, cns) in new_dir_stamps.items()],
+                    "INSERT OR REPLACE INTO import_dir_watermarks(rel_dir, mtime_ns, ctime_ns, scan_started_ns) VALUES (?, ?, ?, ?)",
+                    [(rel_dir, mns, cns, scan_started_ns) for rel_dir, (mns, cns) in new_dir_stamps.items()],
                 )
                 conn.execute("COMMIT")
             except BaseException:
@@ -3090,12 +3311,10 @@ def run_round2(
         if any(uk.startswith(("topic:", "topic_alias:", "turn:", "channel_binding:")) for uk in affected_units):
             _backfill_topic_aliases(conn)
 
-        counter_path = root / "topics" / "counter.json"
-        if counter_path.is_file() and not counter_path.is_symlink():
-            parsed, _, err = _read_json_file(counter_path)
-            if err is None and isinstance(parsed, dict):
-                counter_next = max(counter_next, _as_int(parsed.get("next"), 1))
-        _refresh_meta(conn, counter_next=counter_next)
+        parsed_counter, _, err_counter = _read_json_file(root, "topics/counter.json")
+        if err_counter is None and isinstance(parsed_counter, dict):
+            counter_next = max(counter_next, _as_int(parsed_counter.get("next"), 1))
+        _refresh_meta(conn, counter_next=counter_next, import_state="finalized" if finalize else "round2")
         counts = _collect_table_counts(conn)
 
         if finalize:
@@ -3103,15 +3322,19 @@ def run_round2(
             conn.execute("DROP TABLE IF EXISTS import_unit_rows")
             conn.execute("DROP TABLE IF EXISTS import_dir_watermarks")
             conn.execute("PRAGMA incremental_vacuum").fetchall()
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-            conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+            ckpt = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if ckpt is None or tuple(ckpt) != (0, 0, 0):
+                raise RuntimeError(f"Round 2 收尾 wal_checkpoint(TRUNCATE) 未清空 WAL：{ckpt}")
+            jmode = conn.execute("PRAGMA journal_mode=DELETE").fetchone()
+            if jmode is None or str(jmode[0]).lower() != "delete":
+                raise RuntimeError(f"Round 2 收尾切换 journal_mode=DELETE 失败：{jmode}")
     finally:
         conn.close()
 
     if finalize:
-        for suffix in ("-wal", "-shm"):
-            with contextlib.suppress(FileNotFoundError):
-                Path(f"{staging_db}{suffix}").unlink()
+        leftover = [str(Path(f"{staging_db}{sfx}")) for sfx in ("-wal", "-shm") if Path(f"{staging_db}{sfx}").exists()]
+        if leftover:
+            raise RuntimeError(f"Round 2 收尾后仍残留 WAL/SHM 文件：{leftover}")
 
     duration = time.monotonic() - started
     final_warnings = list(prev_warnings.values())
