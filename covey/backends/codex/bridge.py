@@ -13,7 +13,7 @@ import shlex
 import sys
 from typing import Any
 
-from covey.core import env as cenv, gates, home
+from covey.core import env as cenv, gates, home, paths as core_paths
 from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGISTRY, for_device
 
 from covey.core.process_env import child_process_env, process_device
@@ -358,7 +358,7 @@ class CodexBackend(BackendRuntime):
         ]
 
     def on_startup(self, ctx: BridgeContext) -> None:
-        ensure_private_dir(ctx.state_dir / "tmp")
+        ensure_private_dir(core_paths.tmpdir(ctx.state_dir))
 
 
 HARNESS_REGISTRY.register("codex", CodexBackend)

@@ -60,6 +60,26 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(self.switch.lacks(Path(REPO)), [])
         self.assertEqual(self.switch.lacks(None), ["no release"])
 
+    def test_since_resets_to_zero_across_path_or_inode_migration_and_handles_same_path_rotation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            legacy_log = root / "legacy.log"
+            legacy_log.write_text("old-padding-" * 50 + "\n", encoding="utf-8")
+            marker = self.switch.Switch.mark(legacy_log)
+
+            # 1) Path switch (e.g. legacy <state>/bridge.log -> host-local bridge.log): must read from offset 0.
+            local_log = root / "local.log"
+            local_log.write_text("short new line\n", encoding="utf-8")
+            self.assertEqual(self.switch.Switch.since(local_log, marker), "short new line\n")
+
+            # 2) Same-path rotation onto .1 preserves tail from old_size + fresh file from 0.
+            local_marker = self.switch.Switch.mark(local_log)
+            with local_log.open("a", encoding="utf-8") as handle:
+                handle.write("before-rotate\n")
+            os.replace(local_log, root / "local.log.1")
+            local_log.write_text("after-rotate\n", encoding="utf-8")
+            self.assertEqual(self.switch.Switch.since(local_log, local_marker), "before-rotate\nafter-rotate\n")
+
 
 class BackupWaitTests(unittest.TestCase):
     def test_the_service_stops_only_once_the_daily_backup_being_written_is_done(self):

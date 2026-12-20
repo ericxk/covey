@@ -304,25 +304,66 @@ def group_members(pgid):
     return sorted(found)
 
 
+def _unescape_mount(raw):
+    return re.sub(r"\\([0-7]{3})", lambda match: chr(int(match.group(1), 8)), raw)
+
+
+def _read_mounts():
+    """Parse ``/proc/self/mountinfo`` (falling back to ``/proc/mounts``) into ``[(mount_point, fstype), ...]``."""
+    lines = None
+    for proc_path in ("/proc/self/mountinfo", "/proc/mounts"):
+        try:
+            with open(proc_path) as handle:
+                lines = handle.readlines()
+            break
+        except OSError:
+            continue
+    if not lines:
+        return []
+    entries = []
+    for line in lines:
+        if " - " in line:
+            left, _, right = line.partition(" - ")
+            lparts = left.split()
+            rparts = right.split()
+            if len(lparts) >= 5 and rparts:
+                entries.append((_unescape_mount(lparts[4]), rparts[0]))
+        else:
+            parts = line.split()
+            if len(parts) >= 3:
+                entries.append((_unescape_mount(parts[1]), parts[2]))
+    return entries
+
+
+def _match_mount(target, entries):
+    best, kind = "", ""
+    for mount, fstype in entries:
+        prefix = "/" if mount == "/" else mount.rstrip("/") + "/"
+        if (target == mount or target.startswith(prefix)) and len(mount) >= len(best):
+            best, kind = mount, fstype
+    norm = (kind or "").strip().lower()
+    is_net = (
+        bool(norm)
+        and norm not in ("tmpfs", "ramfs", "devtmpfs")
+        and norm not in LOCAL_FUSE_ALLOW
+        and (norm in NETWORK_FS or norm.startswith(NETWORK_FS_PREFIXES) or "fuse" in norm)
+    )
+    return norm, is_net
+
+
 def filesystem_of(path):
     """(filesystem type, whether it is a network one) of the mount holding ``path``; ("", False) when unknown."""
     try:
-        real = os.path.realpath(path)
-        best, kind = "", ""
-        with open("/proc/mounts") as handle:
-            for line in handle:
-                parts = line.split()
-                if len(parts) >= 3:
-                    mount = parts[1].replace("\\040", " ")
-                    if (real == mount or real.startswith(mount.rstrip("/") + "/")) and len(mount) >= len(best):
-                        best, kind = mount, parts[2]
-        norm = (kind or "").strip().lower()
-        is_net = (
-            bool(norm)
-            and norm not in ("tmpfs", "ramfs", "devtmpfs")
-            and norm not in LOCAL_FUSE_ALLOW
-            and (norm in NETWORK_FS or norm.startswith(NETWORK_FS_PREFIXES) or "fuse" in norm)
-        )
+        entries = _read_mounts()
+        if not entries:
+            return "", False
+        lexical = os.path.normpath(os.path.abspath(path))
+        kind, is_net = _match_mount(lexical, entries)
+        if is_net:
+            return kind, True
+        real = os.path.realpath(lexical)
+        if real != lexical:
+            return _match_mount(real, entries)
         return kind, is_net
     except OSError:
         return "", False

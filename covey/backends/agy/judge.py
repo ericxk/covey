@@ -41,7 +41,7 @@ import time
 from pathlib import Path
 
 from covey.backends.agy import accounts
-from covey.core import one_shot
+from covey.core import one_shot, paths as core_paths
 from covey.core.agy_home import ScratchHome, signed_in
 from covey.core.failure import said_of
 from covey.core.harness import AskFailed
@@ -144,7 +144,7 @@ def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, se
             ask_ctx = dataclasses.replace(ctx, model=model, effort=level)
             with backend.turn_context(ask_ctx, env) as (turn_ctx, turn_env, _switch):
                 cli_effort = "" if turn_ctx.options.get("agy_gateway_managed_effort") else level
-                with ScratchHome(Path(ctx.state_dir) / "tmp", turn_env) as home:
+                with ScratchHome(core_paths.tmpdir(Path(ctx.state_dir)), turn_env) as home:
                     yield argv(turn_ctx, turn_ctx.model, cli_effort, settings), line, {**turn_env, "HOME": str(home)}
             return
         home_env, account = home_of(ctx, env, model, environ)
@@ -153,7 +153,7 @@ def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, se
         asked["account"] = account
         if not signed_in(home_env):
             raise AskFailed("not_signed_in")
-        with ScratchHome(Path(ctx.state_dir) / "tmp", home_env) as home:
+        with ScratchHome(core_paths.tmpdir(Path(ctx.state_dir)), home_env) as home:
             yield argv(ctx, model, level, settings), line, {**home_env, "HOME": str(home)}
 
     while True:

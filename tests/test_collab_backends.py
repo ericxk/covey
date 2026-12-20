@@ -174,10 +174,12 @@ class CodexConsultTest(unittest.TestCase):
                                               '[model_providers.acme]\nbase_url = "https://acme.example/v1"\n'
                                               'env_key = "ACME_KEY"\nhttp_headers = { "X-A" = "b" }\n'
                                               '[projects."/x"]\ntrust_level = "trusted"\n')
+            from covey.core import paths as core_paths
+
             with consult.ConsultHome(state, {"CODEX_HOME": str(real), "PATH": "/bin"}) as env:
                 home = Path(env["CODEX_HOME"])
                 self.assertEqual(env["PATH"], "/bin")
-                self.assertTrue(str(home).startswith(str(state / "tmp")))
+                self.assertTrue(str(home).startswith(str(core_paths.tmpdir(state))))
                 linked = sorted(p.name for p in home.iterdir() if p.is_symlink())
                 self.assertEqual(linked, ["AGENTS.md", "archived_sessions", "auth.json", "session_index.jsonl", "sessions",
                                           "state_5.sqlite"])
@@ -210,7 +212,9 @@ class CodexConsultTest(unittest.TestCase):
                 ctx = make_context(Path(tmp), state_dir=state, model="gpt-x", options=options)
                 request = SimpleNamespace(context=ctx, check_cancelled=lambda: None)
                 self.assertEqual(backend.run(request), "result")
-        self.assertTrue(seen[0].startswith(str(state / "tmp" / "codex-consult-")))
+        from covey.core import paths as core_paths
+
+        self.assertTrue(seen[0].startswith(str(core_paths.tmpdir(state) / "codex-consult-")))
         self.assertEqual(seen[1], tmp)
 
 
@@ -245,10 +249,12 @@ class CodexReadingTest(unittest.TestCase):
                 (real / name).write_text("x")
             for name in ("sessions", "rules", "hooks", "plugins", "skills", "memories"):
                 (real / name).mkdir()
+            from covey.core import paths as core_paths
+
             with consult.ReadingHome(state, {"CODEX_HOME": str(real), "PATH": "/bin"}) as env:
                 home = Path(env["CODEX_HOME"])
                 self.assertEqual(env["PATH"], "/bin")
-                self.assertTrue(home.name.startswith("codex-read-") and home.parent == state / "tmp")
+                self.assertTrue(home.name.startswith("codex-read-") and home.parent == core_paths.tmpdir(state))
                 self.assertEqual(sorted(p.name for p in home.iterdir()),
                                  ["AGENTS.md", "auth.json", "config.toml", "history.jsonl", "session_index.jsonl",
                                   "sessions", "skills", "state_5.sqlite"])
@@ -275,10 +281,13 @@ class CodexReadingTest(unittest.TestCase):
                 request = SimpleNamespace(context=ctx, check_cancelled=lambda: None, session_id=session)
                 with mock.patch("covey.backends.codex.bridge.device_of", return_value="gpu1" if on_device else ""):
                     self.assertEqual(backend.run(request), "result")
-        self.assertTrue(seen[0].startswith(str(state / "tmp" / "codex-read-")))  # A group member's turn going on.
+        from covey.core import paths as core_paths
+
+        tmp_root = core_paths.tmpdir(state)
+        self.assertTrue(seen[0].startswith(str(tmp_root / "codex-read-")))  # A group member's turn going on.
         # Starting a thread (READ's first turn), an ordinary turn, a device's: the owner's home.
         self.assertEqual(seen[1:], [tmp] * 4)
-        self.assertFalse(list((state / "tmp").glob("codex-read-*")))
+        self.assertFalse(list(tmp_root.glob("codex-read-*")))
 
 class CapabilityTest(unittest.TestCase):
     def test_claude_codex_and_antigravity_declare_it_on_this_machine_and_not_on_a_device(self):

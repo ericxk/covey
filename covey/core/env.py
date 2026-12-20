@@ -15,6 +15,7 @@ one every older release reads.
 
 Standard library only (task processes and an extension's isolated interpreter import this).
 """
+import contextlib
 import os
 import sys
 
@@ -83,6 +84,21 @@ def get(name, default=None, environ=None):
 
 def has(name, environ=None):
     return get(name, None, environ) is not None
+
+
+@contextlib.contextmanager
+def preserve(name):
+    """Snapshot and restore every spelling of ``name`` in ``os.environ`` around a scoped call."""
+    names = spellings(name)
+    saved = {spelling: os.environ.get(spelling) for spelling in names}
+    try:
+        yield
+    finally:
+        for spelling, old_value in saved.items():
+            if old_value is None:
+                os.environ.pop(spelling, None)
+            else:
+                os.environ[spelling] = old_value
 
 
 def _rank(key, names):

@@ -160,14 +160,19 @@ def place(state_dir, environ=None) -> tuple[Path | None, str]:
     """(folder, where) of the index of ``state_dir``: LOCK_ROOT, LOCAL_CACHE, LOCAL, or (None, why not) when no local
     disk is available. ``environ``: the service's (doctor reads its manifest's); this process's by default."""
     from covey.core import local_paths
+    from covey.state import fs
 
     root = cenv.get(file_lock.LOCK_ROOT_ENV, None, environ)
     if root:
         return Path(root) / f"{DIR}-{service_key(Path(state_dir))}", LOCK_ROOT
     kind = procfs.filesystem(state_dir)
+    if kind is None and sys.platform == "darwin":
+        info = fs.inspect(state_dir)
+        if info.tier == "network":
+            kind = info.fstype or "network"
     if kind and procfs.network(kind):
         try:
-            return local_paths.state_cache_dir(state_dir, DIR, probe_write=False), LOCAL_CACHE
+            return local_paths.state_cache_dir(state_dir, DIR, environ=environ, probe_write=False), LOCAL_CACHE
         except OSError as exc:
             return None, f"状态目录在网络盘（{kind}）上，本机缓存目录也不可用（{exc}）"
     return Path(state_dir) / DIR, LOCAL
@@ -860,14 +865,19 @@ class Keeper:
                     self.say("本机的老对话全文索引正由另一个 Bridge 进程维护", waiting=True)
                     if shutdown.wait(RETRY_SECONDS):
                         return
-            self.keep(folder, shutdown)
+            self.keep(folder, shutdown, where=where)
         finally:
             os.close(fd)
 
     @staticmethod
     def _make(folder, where):
+        if where == LOCAL_CACHE:
+            from covey.core import local_paths
+            local_paths.prepare_local_dir(folder, probe_write=False)
+            return
         if where != LOCK_ROOT:
-            folder.mkdir(mode=0o700, exist_ok=True)
+            from covey.core.state import ensure_private_dir
+            ensure_private_dir(Path(folder))
             return
         root = file_lock.open_root()  # Checked as every lock file in it is (owner-private, no writable ancestor).
         try:
@@ -877,10 +887,18 @@ class Keeper:
         finally:
             os.close(root)
 
-    def keep(self, folder, shutdown):
+    def keep(self, folder, shutdown, where=LOCAL):
         started = time.monotonic()
         stop = shutdown.is_set
         while not shutdown.is_set():
+            if not Path(folder).is_dir():
+                try:
+                    self._make(folder, where)
+                except (OSError, ValueError) as exc:
+                    self.log(cut(f"turn index recreate failed: {type(exc).__name__}: {exc}", LOG_CHARS))
+                    if shutdown.wait(RETRY_SECONDS):
+                        return
+                    continue
             path = current(folder)
             index, why = _open(path) if path is not None else (None, "none")
             if why:
@@ -890,7 +908,7 @@ class Keeper:
                 self.say("本机的老对话全文索引还在建，建好前只搜近期的轮次", waiting=True)
                 if shutdown.wait(max(0.0, BUILD_DELAY - (time.monotonic() - started))):
                     return
-                if self.build(folder, shutdown) is None and shutdown.wait(RETRY_SECONDS):
+                if self.build(folder, shutdown, where=where) is None and shutdown.wait(RETRY_SECONDS):
                     return
                 continue
             self.say("")
@@ -934,9 +952,11 @@ class Keeper:
             if shutdown.wait(FOLLOW_SECONDS):
                 raise Stopped()
 
-    def build(self, folder, shutdown) -> Path | None:
+    def build(self, folder, shutdown, where=LOCAL) -> Path | None:
         """A new generation, written by a child process at low priority and then named by the pointer; None when it failed."""
         started = time.monotonic()
+        if not Path(folder).is_dir():
+            self._make(folder, where)
         target = next_generation(folder)
         _sweep(folder, current(folder))
         env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), *[item for item in os.environ.get("PYTHONPATH", "")

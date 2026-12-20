@@ -220,8 +220,8 @@ def _v1_plugin_sources(environ=None, paths=None) -> tuple[list, list]:
                 plugin_id, version, version_dir, data_dir, cache_dir, log_dir, create_dirs=False,
             )
             config_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
-            merged_env: dict[str, str] = dict(context_pairs)
-            merged_env.update(dict(config_pairs))
+            merged_env: dict[str, str] = dict(config_pairs)
+            merged_env.update(dict(context_pairs))
             env_pairs = tuple(merged_env.items())
             ids.add(spec.id)
             found.append(

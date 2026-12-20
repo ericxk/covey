@@ -18,7 +18,7 @@ import shlex
 import tempfile
 import time
 
-from covey.core import env as cenv, home, plugin_inject, skill_scope
+from covey.core import env as cenv, home, paths as core_paths, plugin_inject, skill_scope
 from covey.backends.gateway import connection
 from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay, with_loopback_no_proxy
 from covey.core import gates, gateways
@@ -298,7 +298,7 @@ class DshBackend(BackendRuntime):
         proto, needs_bridge = found.wire_for("dsh")
         catalog = connection.check_model(found, ctx.state_dir, proto, ctx.model, ctx.effort)
         use_relay = needs_bridge or found.auth_mode == "relay_lazy" or found.normalize_anthropic
-        tmp = ctx.state_dir / "tmp"
+        tmp = core_paths.tmpdir(Path(ctx.state_dir))
         ensure_private_dir(tmp)
         patch = ""
         try:
@@ -354,7 +354,7 @@ class DshBackend(BackendRuntime):
         return [f"dsh_cmd={ctx.backend_cmd} model={ctx.model} reasoning_effort={ctx.effort} home={native_home()}"]
 
     def on_startup(self, ctx):
-        ensure_private_dir(ctx.state_dir / "tmp")
+        ensure_private_dir(core_paths.tmpdir(Path(ctx.state_dir)))
 
 
 class HeadlessRows:

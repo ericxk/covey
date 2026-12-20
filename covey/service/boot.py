@@ -119,10 +119,31 @@ def has_login_block(rc: Path | str, config: Path | str | None = None) -> bool:
     return str(config) in block or sock_name in block
 
 
+def _ensure_private_dir(path: Path) -> None:
+    """Create missing segments of ``path`` one level at a time at ``0o700`` without touching existing parents."""
+    target = Path(path)
+    missing: list[Path] = []
+    probe = target
+    while not probe.exists():
+        missing.append(probe)
+        parent = probe.parent
+        if parent == probe:
+            break
+        probe = parent
+    for step in reversed(missing):
+        try:
+            os.mkdir(step, 0o700)
+        except FileExistsError:
+            if not step.is_dir():
+                raise
+        else:
+            os.chmod(step, 0o700)
+
+
 def install_standalone_hook(target: Path | str) -> Path:
     """Copy this standalone ``boot.py`` module to ``target`` (0o600, atomic replace) for out-of-tree execution."""
     dest = Path(target)
-    dest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _ensure_private_dir(dest.parent)
     data = Path(__file__).read_bytes()
     temporary = dest.with_name(f'.{dest.name}.covey-{os.getpid()}')
     temporary.write_bytes(data)
@@ -167,14 +188,25 @@ def mounted(root, mountpoint):
 
 
 def manager_log(root, log_path=None):
-    """The Manager's log (preferring ``boot.json["manager_log"]`` on host-local disk, falling back to
-    ``<root>/manager.log``), opened for appending; /dev/null when it cannot be opened."""
-    target = Path(log_path) if log_path else Path(root) / 'manager.log'
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        return os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
-    except OSError:
-        return subprocess.DEVNULL
+    """The Manager's log (preferring valid absolute ``boot.json["manager_log"]`` on host-local disk, falling back to
+    ``<root>/manager.log``), opened for appending; /dev/null when no candidate can be opened."""
+    candidates: list[Path] = []
+    if isinstance(log_path, (str, os.PathLike)):
+        raw = str(log_path).strip()
+        if raw:
+            parsed = Path(raw)
+            if parsed.is_absolute():
+                candidates.append(parsed)
+    fallback = Path(root) / 'manager.log'
+    if fallback not in candidates:
+        candidates.append(fallback)
+    for target in candidates:
+        try:
+            _ensure_private_dir(target.parent)
+            return os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+        except OSError:
+            continue
+    return subprocess.DEVNULL
 
 
 def process_matches(identity):

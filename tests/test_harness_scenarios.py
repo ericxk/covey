@@ -636,11 +636,12 @@ def consult_codex(case, run):
         run.rpcs.append(rpc)
         return rpc
 
+    from covey.core import paths as core_paths
     run.stack.enter_context(codex_server(factory=factory))
     one_turn(run, limited(run, CONSULT))
     [(home, there)] = homes
     params = dict(run.rpcs[-1].requests)
-    return (home.parent == run.ctx.state_dir / "tmp" and home.name.startswith("codex-consult-") and there
+    return (home.parent == core_paths.tmpdir(run.ctx.state_dir) and home.name.startswith("codex-consult-") and there
             and not home.exists() and params["thread/start"].get("sandbox") == "read-only"
             and params["turn/start"].get("sandboxPolicy") == {"type": "readOnly"})
 
@@ -969,19 +970,29 @@ def check_home_kept(case, names, cells=CELLS, adds=HOME_ADDS, scratch=SCRATCH_KE
     private home, patch or scratch directory of the turn but what ``scratch`` says."""
     for name in names:
         with case.subTest(name), DRIVER[name].run(case, "complete") as run:
+            from covey.core import paths as core_paths
+
             home = run.root / "home"
+            xdg_cache = run.root / "xdg-cache"
+            xdg_state = run.root / "xdg-state"
+            xdg_cache.mkdir(mode=0o700, exist_ok=True)
+            xdg_state.mkdir(mode=0o700, exist_ok=True)
             (home / ".gemini" / "config").mkdir(parents=True)
             (home / ".gemini" / "config" / "mcp_config.json").write_text('{"mcpServers": {}}')
             (home / "notes.txt").write_text("the owner's own file")
-            run.stack.enter_context(mock.patch.dict(os.environ, {"HOME": str(home)}))
+            run.stack.enter_context(mock.patch.dict(
+                os.environ,
+                {"HOME": str(home), "XDG_CACHE_HOME": str(xdg_cache), "XDG_STATE_HOME": str(xdg_state)},
+            ))
             before = tree(home)
             run.process()
             after = tree(home)
             added = sorted(path for path in after if path not in before)
             kept = scratch.get(name)
-            folder = run.ctx.state_dir / "tmp"
-            left = [path.name for path in (sorted(folder.iterdir()) if folder.is_dir() else [])
-                    if not (kept and kept.fullmatch(path.name) and path.is_file())]
+            left = []
+            for folder in {run.ctx.state_dir / "tmp", core_paths.tmpdir(run.ctx.state_dir)}:
+                left += [path.name for path in (sorted(folder.iterdir()) if folder.is_dir() else [])
+                         if not (kept and kept.fullmatch(path.name) and path.is_file())]
             case.assertEqual({path: after.get(path) for path in before}, before)
             case.assertEqual([path for path in added if not path.startswith(adds.get(name, ()))], [])
             case.assertEqual(left, [])

@@ -128,7 +128,7 @@ class DispatchTest(ServiceCase):
             web_service.start(sys.executable, web_home)
         popen.assert_called_once()
         self.assertTrue(expected_log.is_file(), "feishu web_service.start must open host-local log via open_log_fd")
-        self.assertFalse((web_home / web_service.LOG).exists(), "must not write legacy service.log under home")
+        self.assertFalse((web_home / "service.log").exists(), "must not write legacy service.log under home")
         self.assertEqual(web_service.LOG_BYTES, 4 * 1024 * 1024)
         self.assertEqual(web_service.LOG_KEEP, 3)
 

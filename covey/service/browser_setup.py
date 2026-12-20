@@ -392,22 +392,26 @@ def make_venv(venv, env, say, data_home=None):
     if subprocess.run([str(python), "-c", "import playwright"], capture_output=True).returncode != 0:
         say("    安装 Playwright（pip）")
         data_root = Path(data_home) if data_home is not None else Path(venv).parents[1]
-        cache_dir = local_paths.core_cache_dir(data_root, "pip-cache", probe_write=False)
-        tmp_dir = local_paths.deploy_tmp(data_root, "browser-setup", probe_write=False)
-        cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            cache_dir = local_paths.prepare_local_dir(local_paths.core_cache_dir(data_root, "pip-cache", probe_write=False))
+        except (OSError, ValueError):
+            cache_dir = Path(venv).parent / "pip-cache"
+            cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         reason = ""
-        for base in (direct(env), env) if has_proxy(env) else (env,):
-            child_env = {**base, "PIP_CACHE_DIR": str(cache_dir), "TMPDIR": str(tmp_dir),
-                         "TMP": str(tmp_dir), "TEMP": str(tmp_dir)}
-            done = subprocess.run([str(python), "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
-                                   "--default-timeout", "30", f"playwright=={PLAYWRIGHT_VERSION}"],
-                                  env=child_env, capture_output=True, text=True, timeout=600)
-            if done.returncode == 0:
-                break
-            reason = " ".join(done.stderr.split())[-200:]
-        else:
-            raise Unavailable("pip 装不了 Playwright：" + reason)
+        with local_paths.prepared_deploy_tmpdir(
+            data_root, f"browser-setup-{os.getpid()}", fallback=data_root / "tmp", environ=env
+        ) as tmp_dir:
+            for base in (direct(env), env) if has_proxy(env) else (env,):
+                child_env = {**base, "PIP_CACHE_DIR": str(cache_dir), "TMPDIR": str(tmp_dir),
+                             "TMP": str(tmp_dir), "TEMP": str(tmp_dir)}
+                done = subprocess.run([str(python), "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
+                                       "--default-timeout", "30", f"playwright=={PLAYWRIGHT_VERSION}"],
+                                      env=child_env, capture_output=True, text=True, timeout=600)
+                if done.returncode == 0:
+                    break
+                reason = " ".join(done.stderr.split())[-200:]
+            else:
+                raise Unavailable("pip 装不了 Playwright：" + reason)
     return str(python)
 
 
@@ -429,9 +433,11 @@ def prepare(data, env, say, *, live=None, runner=run_install, **options):
         say(f"    已有的浏览器 {own} 起不来（{why[:120]}），改用 Playwright 的 Chromium")
     if not chromium_installed(folder):
         say("    下载 Chromium（第一次约 200 MB，装在数据根下；觉得慢可以 Ctrl-C 后加 --no-browser 改用手机扫码）")
-        local_tmp = local_paths.deploy_tmp(Path(data), "browser-setup", probe_write=False)
-        local_tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
-        download_chromium(python, env, say, folder, env.get("TMPDIR") or str(local_tmp), live=live, runner=runner, **options)
+        with local_paths.prepared_deploy_tmpdir(
+            Path(data), f"browser-chromium-{os.getpid()}", fallback=Path(data) / "tmp", environ=env
+        ) as local_tmp:
+            dl_env = {**env, "TMPDIR": str(local_tmp), "TMP": str(local_tmp), "TEMP": str(local_tmp)}
+            download_chromium(python, dl_env, say, folder, str(local_tmp), live=live, runner=runner, **options)
     ok, why = browser_starts(python, env)
     libs = []
     if not ok and platform.system() == "Linux":

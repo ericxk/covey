@@ -353,15 +353,39 @@ class Installer:
 
     def _local_tmp(self) -> Path:
         """Executable host-local temporary directory for install/probe scratch (falls back to ``<data>/tmp``)."""
+        cached = getattr(self, "_install_tmp_dir", None)
+        if cached is not None:
+            return cached
         try:
-            folder = local_paths.deploy_tmp(self.data, "install", probe_write=False)
-            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            folder = local_paths.deploy_tmp(self.data, "install", environ=self.env, probe_write=False)
+            existed = folder.exists()
+            local_paths.prepare_local_dir(folder)
+            self._install_tmp_dir = folder
+            self._install_tmp_created = not existed
             return folder
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             self.note(f"本机临时目录不可用，回退到数据根 tmp：{exc}")
             fallback = self.data / "tmp"
             fallback.mkdir(parents=True, exist_ok=True)
+            self._install_tmp_dir = fallback
+            self._install_tmp_created = False
             return fallback
+
+    def _cleanup_local_tmp(self) -> None:
+        folder = getattr(self, "_install_tmp_dir", None)
+        if folder is None or not getattr(self, "_install_tmp_created", False):
+            return
+        try:
+            if self.args.keep_login and self.browser_home is not None and self.browser_home.is_relative_to(folder):
+                return  # Keep browser profile when --keep-login was requested.
+            if folder.is_dir() and any(folder.glob("link-qr-*.png")):
+                return  # Keep phone QR images written for --no-browser instructions.
+            shutil.rmtree(folder, ignore_errors=True)
+            if folder.parent.parent.name == "deploy-tmp":
+                with contextlib.suppress(OSError):
+                    folder.parent.rmdir()
+        except OSError:
+            pass
 
     def _probe_dir(self) -> Path:
         """Host-local cache directory for ``harness-probe`` results."""
@@ -395,9 +419,9 @@ class Installer:
             raise Fail(f"数据根不可写：{self.data}", next="换一个自己能写的目录：./install --data-home ~/covey-data")
         local_tmp = self._local_tmp()
         self.env["LARK_BRIDGE_DATA_HOME"] = str(self.data)
-        self.env.setdefault("TMPDIR", str(local_tmp))
-        self.env.setdefault("TMP", str(local_tmp))
-        self.env.setdefault("TEMP", str(local_tmp))
+        self.env["TMPDIR"] = str(local_tmp)
+        self.env["TMP"] = str(local_tmp)
+        self.env["TEMP"] = str(local_tmp)
         self.env["PLAYWRIGHT_BROWSERS_PATH"] = str(self.data / "browsers")
         self.workdir, made = self.choose_workdir()
         try:
@@ -1265,8 +1289,13 @@ class Installer:
             try:
                 venv = subprocess.run([python, "-c", "import sys; print(sys.prefix != sys.base_prefix)"], env=self.env,
                                       capture_output=True, text=True, timeout=30).stdout.strip() == "True"
-                pip_cache = local_paths.core_cache_dir(self.data, "pip-cache", probe_write=False)
-                pip_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+                try:
+                    pip_cache = local_paths.prepare_local_dir(
+                        local_paths.core_cache_dir(self.data, "pip-cache", environ=self.env, probe_write=False)
+                    )
+                except (OSError, ValueError):
+                    pip_cache = self.data / "tmp" / "pip-cache"
+                    pip_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
                 local_tmp = str(self._local_tmp())
                 pip_env = {**self.env, "PIP_CACHE_DIR": str(pip_cache),
                            "TMPDIR": local_tmp, "TMP": local_tmp, "TEMP": local_tmp}
@@ -1679,6 +1708,7 @@ class Installer:
             return 130
         finally:
             self.stop_web_build()
+            self._cleanup_local_tmp()
         for line in self.leftovers:
             self.say(f"还差：{line}")
         if not self.args.no_start and (self.app_id or not self.feishu_enabled()):

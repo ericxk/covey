@@ -428,9 +428,9 @@ class EntryTest(unittest.TestCase):
             raise OSError(errno.EDQUOT, "Disk quota exceeded")
 
         with mock.patch.object(core_process.os, "close", side_effect=failing_close), \
-                mock.patch.object(state_host.subprocess, "Popen", return_value=fake_proc):
+                mock.patch.object(state_host.subprocess, "Popen", return_value=fake_proc) as popen:
             self.assertIs(state_host.launch(target), fake_proc)
-        self.assertEqual(len(closed), 1)
+        self.assertIn(popen.call_args.kwargs["stdout"], closed)
         self.assertEqual(storage_watch.snapshot()["full"]["error"], "Disk quota exceeded")
 
 

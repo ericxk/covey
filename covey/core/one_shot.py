@@ -27,6 +27,7 @@ import threading
 import time
 from pathlib import Path
 
+from covey.core import paths as core_paths
 from covey.core.failure import said_of
 from covey.core.failure_rules import CLI_WORDS
 from covey.core.harness import AskFailed
@@ -159,7 +160,7 @@ def ask(ctx, name: str, *, cwd, limit: float, start, done, answer, skip=(), clas
     ``start(folder, env)``: the Harness's own, a context manager whose value is (argv, the words for standard input, the
     environment of the CLI in the HOME it makes); ``done``, ``skip``, ``classify``: ``run_lines``'s; ``answer(rows)``: the
     answer's text of what the CLI printed, AskFailed when it holds none."""
-    folder = Path(cwd) if cwd is not None else Path(ctx.state_dir) / name
+    folder = Path(cwd) if cwd is not None else core_paths.tmpdir(Path(ctx.state_dir)) / name
     ensure_private_dir(folder)
     with start(folder, child_process_env(folder)) as (argv, words, env):
         rows = run_lines(argv, words, env=env, cwd=str(folder), limit=limit, done=done, skip=skip, classify=classify)

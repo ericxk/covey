@@ -23,7 +23,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from covey.core import plugin_logs, plugin_manifest, plugin_ops, plugin_rpc, plugin_secrets, plugin_store
+from covey.core import plugin_logs, plugin_manifest, plugin_market, plugin_ops, plugin_rpc, plugin_secrets, plugin_store
 from covey.core.file_lock import file_lock
 from covey.core.process import is_owned, kill_group, process_identity
 from covey.core.state import ensure_private_dir, read_for_write, update_json, utc_now_iso
@@ -184,6 +184,14 @@ def build_plugin_argv(paths: plugin_store.PluginPaths, plugin_id: str, record: d
     raise ValueError(f"不支持由子进程监督器拉起的载体类型: {rt.kind}")
 
 
+def _parse_capabilities(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, list):
+        return {item: True for item in raw if isinstance(item, str) and item}
+    return {}
+
+
 class ManagedPlugin:
     """Runtime state machine for one installed subprocess plugin."""
 
@@ -299,8 +307,10 @@ class PluginSupervisor:
         self._request_handler: Callable[[str, str, dict[str, Any]], Any] | None = None
         self._alert_handler: Callable[[str, str, str], None] | None = None
         self._registry_change_handler: Callable[[str, str], None] | None = None
+        self._before_stop_handler: Callable[[str], None] | None = None
         self._in_progress_ops: dict[str, int] = {}
         self._held_stopped: dict[str, int] = {}
+        self._cleared_plugins: set[str] = set()
         self._persist_lock = threading.Lock()
         self._runtime_write_lock = threading.Lock()
         self._persist_wanted = False
@@ -311,6 +321,18 @@ class PluginSupervisor:
 
     def set_registry_change_handler(self, handler: Callable[[str, str], None] | None) -> None:
         self._registry_change_handler = handler
+
+    def set_before_stop_handler(self, handler: Callable[[str], None] | None) -> None:
+        self._before_stop_handler = handler
+
+    def _notify_before_stop(self, plugin_id: str) -> None:
+        handler = self._before_stop_handler
+        if handler is None:
+            return
+        try:
+            handler(plugin_id)
+        except Exception as exc:  # noqa: BLE001 - isolate before-stop cleanup listeners
+            LOG.warning("plugin %s before-stop handler failed: %s", plugin_id, exc)
 
     @contextlib.contextmanager
     def suspend_reconcile(self, plugin_id: str) -> Iterator[None]:
@@ -385,6 +407,7 @@ class PluginSupervisor:
             if record is None:
                 self._known_registry.pop(plugin_id, None)
             else:
+                self._cleared_plugins.discard(plugin_id)
                 self._known_registry[plugin_id] = _registry_entry_state(record)
             if not self._in_progress_ops:
                 self._registry_sig = sig
@@ -417,6 +440,14 @@ class PluginSupervisor:
             return managed
 
     def log_ring(self, plugin_id: str) -> plugin_logs.PluginLogRing:
+        with self._lock:
+            managed = self._plugins.get(plugin_id)
+            if managed is not None:
+                return managed.log_ring
+            if plugin_id in self._cleared_plugins or plugin_id in self._held_stopped:
+                ring = plugin_logs.PluginLogRing(plugin_id, log_path=None)
+                ring.disable_disk()
+                return ring
         return self.get_managed(plugin_id).log_ring
 
     def _emit_alert(self, plugin_id: str, kind: str, message: str) -> None:
@@ -603,8 +634,11 @@ class PluginSupervisor:
                     managed.status = "running"
                     managed.auth_state = "none"
                     managed.auth_tracks = {}
+                    managed.capabilities = {}
                     managed.last_error = ""
                     return managed.snapshot()
+                with self._lock:
+                    self._cleared_plugins.discard(plugin_id)
                 if managed.circuit_open:
                     managed.status = "error_paused"
                     raise RuntimeError(f"插件 {plugin_id} 处于连续崩溃熔断暂停态，请先恢复或修复配置")
@@ -716,8 +750,7 @@ class PluginSupervisor:
         now = time.monotonic()
         auth_state = _normalize_auth_state(str(init_resp.get("auth_state", "")), manifest.auth is not None)
         init_tracks = _parse_auth_tracks(init_resp.get("auth_tracks"))
-        raw_caps = init_resp.get("capabilities")
-        init_caps = dict(raw_caps) if isinstance(raw_caps, dict) else {}
+        init_caps = _parse_capabilities(init_resp.get("capabilities"))
         with managed.lock:
             overtaken = managed.run_epoch != epoch or plugin_id in self._held_stopped
             if not overtaken:
@@ -776,6 +809,7 @@ class PluginSupervisor:
             client = managed.client
             pending = managed.pending_client
             managed.client = None
+            managed.capabilities = {}
             managed.started_at = 0.0
             managed.next_restart_at = 0.0
             managed.strikes = 0
@@ -970,6 +1004,7 @@ class PluginSupervisor:
             if managed.client is not client:
                 return
             managed.client = None
+            managed.capabilities = {}
             managed.started_at = 0.0
             intentional = managed.stopping_intentionally
             managed.stopping_intentionally = False
@@ -1118,7 +1153,7 @@ class PluginSupervisor:
             plugin_id, version, version_dir, data_dir, cache_dir, log_dir, create_dirs=True,
         )
         env_pairs = plugin_manifest.resolve_plugin_env(env_mapping, candidate_config, manifest.configuration())
-        child_env = {**os.environ, **dict(context_pairs), **dict(env_pairs)}
+        child_env = {**os.environ, **dict(env_pairs), **dict(context_pairs)}
         payload_bytes = json.dumps(
             {"config": candidate_config, "secrets": candidate_secrets or {}},
             ensure_ascii=False,
@@ -1374,7 +1409,9 @@ class PluginSupervisor:
                     continue
 
             if new is None:
+                self._notify_before_stop(pid)
                 self.clear_plugin(pid)
+                plugin_market.cleanup_plugin_runtime_files(self.paths, pid)
                 known.pop(pid, None)
                 events.append(("uninstalled", pid))
                 changed_runtime = True
@@ -1382,6 +1419,7 @@ class PluginSupervisor:
 
             new_enabled, _, new_rt_kind, new_activation, _, _ = new
             if old is not None and old[0] and not new_enabled:
+                self._notify_before_stop(pid)
                 self.stop_plugin(pid, mark_disabled=True)
                 known[pid] = new
                 events.append(("disabled", pid))
@@ -1399,6 +1437,7 @@ class PluginSupervisor:
 
             # Newly installed+enabled, re-enabled, or version/runtime changed while enabled.
             if old is not None and old[0]:
+                self._notify_before_stop(pid)
                 self.stop_plugin(pid)
             self.reset_circuit(pid)
             if new_rt_kind == "declarative":
@@ -1618,10 +1657,16 @@ class PluginSupervisor:
         """Stop, disable & flush disk logs (preventing post-uninstall resurrection), clear secrets and remove state."""
         self.stop_plugin(plugin_id)
         with self._lock:
+            self._cleared_plugins.add(plugin_id)
             managed = self._plugins.pop(plugin_id, None)
         if managed is not None:
             managed.log_ring.disable_disk()
-            plugin_logs.flush(plugin_logs.FLUSH_SECONDS, plugin_id=plugin_id)
+            if not plugin_logs.flush(plugin_logs.FLUSH_SECONDS, plugin_id=plugin_id):
+                LOG.warning(
+                    "plugin %s: log writer did not flush within %.1fs before cleanup",
+                    plugin_id,
+                    plugin_logs.FLUSH_SECONDS,
+                )
             managed.log_ring.clear_secrets()
         self._persist_runtime()
 

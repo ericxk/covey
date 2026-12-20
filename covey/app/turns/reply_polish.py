@@ -34,7 +34,7 @@ from covey.app.butler import butler_handoff, track_judge
 from covey.app.butler.track_judge import Failed
 from covey.cards.elements import grey
 from covey.cards.web_links import conversation_url
-from covey.core import projects, reply_check, turn_source
+from covey.core import paths as core_paths, projects, reply_check, turn_source
 from covey.core.attachments import message_words
 from covey.core.butler import is_butler_topic, is_lead
 from covey.core.collab import is_channel
@@ -294,7 +294,7 @@ def polish_text(
                 payload,
                 topics=topics,
                 limit=call_limit,
-                cwd=Path(state_dir) / "tmp" / "reply-polish",
+                cwd=core_paths.tmpdir(Path(state_dir)) / "reply-polish",
                 state=state_dir,
                 log=log,
             )

@@ -1660,7 +1660,7 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
             plugin_market._build_venv(src / ".venv", req_file, data_home=self.paths.data_home)
         self.assertTrue(captured_envs)
         uv_cache = local_paths.core_cache_dir(self.paths.data_home, "uv", probe_write=False)
-        pip_cache = local_paths.core_cache_dir(self.paths.data_home, "pip", probe_write=False)
+        pip_cache = local_paths.core_cache_dir(self.paths.data_home, "pip-cache", probe_write=False)
         xdg_cache = local_paths.core_cache_dir(self.paths.data_home, "xdg", probe_write=False)
         self.addCleanup(shutil.rmtree, uv_cache.parent, ignore_errors=True)
         for env_seen in captured_envs:
@@ -1724,6 +1724,67 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         self.assertTrue(any(row.get("plugin_id") == "clean-plug" for row in recovered))
         self.assertFalse(cache_dir.exists())
         self.assertFalse(log_file.exists())
+
+    def test_disallowed_env_names_commit_uninstall_stage_order_and_node_cli_npm_cache(self) -> None:
+        import shutil
+        from covey.core import local_paths
+
+        # 1) P1-7: XDG_CACHE_HOME / TMPDIR / TMP / TEMP are disallowed in plugin env_from_config / turn_env.
+        for forbidden in ("XDG_CACHE_HOME", "TMPDIR", "TMP", "TEMP"):
+            self.assertIn(forbidden, plugin_manifest.DISALLOWED_PLUGIN_ENV_NAMES)
+
+        # 2) P1-6: commit_uninstall keeps stage_dir alive until AFTER _cleanup_plugin_runtime_files finishes.
+        mf_u = make_plugin_manifest("order-plug", "1.0.0")
+        pkg, sha, sz = build_tar_package(self.site / "order-plug-1.0.0.tar.gz", mf_u)
+        idx = self.site / "order-index.json"
+        write_static_index(idx, "order-mkt", "official", [{
+            "id": "order-plug",
+            "manifest": mf_u,
+            "packages": [{"platforms": ["any"], "url": pkg.as_uri(), "sha256": sha, "size_bytes": sz}],
+        }])
+        plugin_market.add_market_source(self.paths, "order-mkt", idx.as_uri(), trust_tier="official")
+        plugin_market.refresh_all_markets(self.paths, market_id="order-mkt", include_official=False)
+        plan = plugin_market.preview_install(self.paths, "order-plug", market_id="order-mkt", include_official=False)
+        plugin_market.commit_install(self.paths, plan["plan_id"], plan["plan_hash"], install_deps=False)
+
+        stage_alive_during_cleanup: list[bool] = []
+        real_cleanup = plugin_market.cleanup_plugin_runtime_files
+
+        def spy_cleanup(paths, pid):
+            markers = list(paths.staging_dir.glob("uninstall-*")) if paths.staging_dir.is_dir() else []
+            stage_alive_during_cleanup.append(any((m / "uninstall.json").is_file() for m in markers))
+            return real_cleanup(paths, pid)
+
+        with mock.patch.object(plugin_market, "cleanup_plugin_runtime_files", side_effect=spy_cleanup):
+            plugin_market.uninstall_plugin(self.paths, "order-plug", keep_data=True)
+        self.assertEqual(stage_alive_during_cleanup, [True], "stage_dir must remain until after runtime cleanup")
+
+        # 3) P1-11: node_cli npm ci receives host-local npm_config_cache / XDG_CACHE_HOME / TMPDIR.
+        node_dir = self.root / "node-plug"
+        node_dir.mkdir()
+        (node_dir / "package.json").write_text('{"name":"node-plug","version":"1.0.0"}\n', encoding="utf-8")
+        (node_dir / "package-lock.json").write_text('{"name":"node-plug","lockfileVersion":3}\n', encoding="utf-8")
+        (node_dir / "index.js").write_text("console.log('ok')\n", encoding="utf-8")
+        node_mf = make_plugin_manifest("node-plug", "1.0.0")
+        node_mf["runtime"] = {"kind": "node_cli", "entry": ["node", "index.js"], "activation": "on_call"}
+        node_mf["contributes"] = {"connector": {"id": "node-plug", "capabilities": ["status"]}}
+        (node_dir / "covey-plugin.json").write_text(json.dumps(node_mf, ensure_ascii=False), encoding="utf-8")
+        manifest = plugin_manifest.load_manifest(node_dir)
+        npm_envs: list[dict[str, str]] = []
+
+        def fake_npm(cmd, **kwargs):
+            npm_envs.append(dict(kwargs.get("env") or {}))
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(plugin_market.shutil, "which", return_value="/usr/bin/npm"), \
+                mock.patch.object(plugin_market.subprocess, "run", side_effect=fake_npm):
+            plugin_market._prepare_runtime(self.paths.plugin_install_root("node-plug"), node_dir, manifest,
+                                           data_home=self.paths.data_home)
+        self.assertEqual(len(npm_envs), 1)
+        npm_cache = local_paths.core_cache_dir(self.paths.data_home, "npm", probe_write=False)
+        self.addCleanup(shutil.rmtree, npm_cache.parent, ignore_errors=True)
+        self.assertEqual(npm_envs[0].get("npm_config_cache"), str(npm_cache))
+        self.assertIn("deploy-tmp", npm_envs[0].get("TMPDIR", ""))
 
 
 if __name__ == "__main__":

@@ -526,6 +526,27 @@ class ManagerTest(unittest.TestCase):
         self.manager.browser["child"].wait(5)
         self.assertTrue(any("no service wants it" in line for line in self.logged))
 
+    def test_m1_p1_keeps_socket_and_profile_lock_under_home_and_manager_never_respawns_live_child(self):
+        # P0-2: service_dir (socket + service.lock) and profile_lock stay under <data>/web-browser/
+        # for compatibility with linux-intranet-browser and un-restarted Managers, while disk_cache and log are local.
+        self.assertEqual(browser_client.service_dir(self.home), self.home / browser_client.SERVICE)
+        self.assertEqual(browser_client.profile_lock(self.home), self.home / browser_client.PROFILE_LOCK)
+        self.assertNotEqual(browser_client.disk_cache_dir(self.home).parent, self.home)
+        self.assertNotEqual(browser_client.log_file(self.home).parent, self.home / browser_client.SERVICE)
+
+        # P0-3: When state["child"] is still alive (poll() is None) and ping returns Unreachable,
+        # Manager._browser_pass must NOT overwrite state["child"] or respawn a duplicate process.
+        self.manifest()
+        live_child = mock.Mock(pid=99999)
+        live_child.poll.return_value = None
+        self.manager.browser["child"] = live_child
+        self.manager.browser["started"] = time.monotonic()
+        with mock.patch.object(browser_client, "ping", side_effect=browser_client.Unreachable("no sock")), \
+                mock.patch.object(browser_host, "start") as start_mock:
+            self.manager.ensure_browser()
+        start_mock.assert_not_called()
+        self.assertIs(self.manager.browser["child"], live_child)
+
 
 class FakePage:
     """Stands for a Playwright page in the service's own logic: what was done to it, in order, into ``done``."""

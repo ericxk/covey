@@ -15,7 +15,7 @@ import time
 from functools import cached_property
 from pathlib import Path
 
-from covey.core import env as cenv
+from covey.core import env as cenv, local_paths
 from covey.core.backup import backup_paths, backup_sets, old_backups
 from covey.core.checkpoint import artifact_key, upload_ledger
 from covey.core.history_storage import HISTORY_LOCK
@@ -417,15 +417,41 @@ class Temporary(Rule):
     def select(self, run):
         found, cutoff = [], run.cutoff(self.days)
         dirs = [run.state / name for name in self.folders]
+        shared = {Path("/"), Path("/tmp").resolve(), Path("/var/tmp").resolve(),
+                  Path("/dev/shm").resolve(), Path.home().resolve()}
+        seen_dirs = {folder.resolve() for folder in dirs}
+        candidates: list[Path] = []
         extra = tmpdir_override()
         if extra is not None:
-            shared = {Path("/"), Path("/tmp").resolve(), Path("/var/tmp").resolve(),
-                      Path("/dev/shm").resolve(), Path.home().resolve()}
-            if extra != (run.state / "tmp").resolve() and extra not in shared:
-                dirs.append(extra)
+            candidates.append(extra)
+        try:
+            candidates.append(local_paths.runtime_tmp(run.state, probe_write=False))
+        except OSError:
+            pass
+        try:
+            candidates.append(local_paths.state_cache_dir(run.state, "artifact-upload", probe_write=False))
+        except OSError:
+            pass
+        runs_log_dir: Path | None = None
+        try:
+            runs_log_dir = local_paths.bridge_logs_dir(run.state, probe_write=False) / "runs"
+            candidates.append(runs_log_dir)
+        except OSError:
+            runs_log_dir = None
+        for cand in candidates:
+            try:
+                resolved = cand.resolve()
+            except OSError:
+                continue
+            if resolved not in shared and resolved not in seen_dirs:
+                seen_dirs.add(resolved)
+                dirs.append(cand)
+        live_keys = run.live
         for folder in dirs:
             old = [p for p in sorted(folder.iterdir()) if not p.is_symlink() and _untouched_since(p, cutoff)] \
                 if folder.is_dir() else []
+            if runs_log_dir is not None and folder == runs_log_dir:
+                old = [p for p in old if p.stem not in live_keys]
             used = paths_in_use(folder) if old else set()  # A process's cwd or open file: still in use.
             found += [str(p) for p in old if p not in used]
         return found
@@ -457,6 +483,15 @@ class Runs(Rule):
         for name in plan[self.keys[0]]:
             folder = Path(name)
             if not runner_alive(folder) and bg.normalize_task_dir(folder) not in protected:
+                info = runner_info(folder)
+                raw_log = info.get("log_path") if isinstance(info, dict) else None
+                if isinstance(raw_log, str) and raw_log.strip():
+                    log_file = Path(raw_log)
+                    try:
+                        if not log_file.is_symlink() and log_file.is_file():
+                            log_file.unlink(missing_ok=True)
+                    except OSError:
+                        pass
                 shutil.rmtree(name, ignore_errors=True)
 
 

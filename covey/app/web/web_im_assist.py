@@ -15,7 +15,7 @@ from pathlib import Path
 from covey.app import assist
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
-from covey.core import assist as assist_records
+from covey.core import assist as assist_records, paths as core_paths
 
 MODES = ("summary", "draft")
 CHAT_KINDS = ("dm", "group", "topic")
@@ -177,7 +177,7 @@ def answer(req: Request, *, topics, state_dir, log) -> dict:
     started = time.monotonic()
     try:
         raw = assist.ask(assist.IM_ASSIST, system, data, topics=topics, limit=SECONDS,
-                         cwd=Path(state_dir) / "tmp" / "im-assist", manual=True, state=state_dir, log=log)
+                         cwd=core_paths.tmpdir(Path(state_dir)) / "im-assist", manual=True, state=state_dir, log=log)
         text = track_judge.answer_text(raw).strip()
     except Failed as exc:
         ms = round((time.monotonic() - started) * 1000)

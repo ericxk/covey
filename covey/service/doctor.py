@@ -453,10 +453,14 @@ def web_sync_duration(seconds: float) -> str:
 
 def web_sync_log_loops(state_dir, now: float) -> dict:
     """Read-only tail fallback for an older running Bridge whose health snapshot predates ``web_sync``."""
-    log_path = local_paths.resolve_existing_log(
-        local_paths.bridge_log(state_dir, probe_write=False),
-        Path(state_dir) / 'bridge.log',
-    )
+    legacy_log = Path(state_dir) / 'bridge.log'
+    try:
+        log_path = local_paths.resolve_existing_log(
+            local_paths.bridge_log(state_dir, probe_write=False),
+            legacy_log,
+        )
+    except OSError:
+        log_path = legacy_log
     try:
         with log_path.open('rb') as handle:
             handle.seek(0, os.SEEK_END)
@@ -563,13 +567,17 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
         return None
 
     state_dir = manifest.get('state_dir')
-    log_path = (
-        str(local_paths.resolve_existing_log(
-            local_paths.bridge_log(state_dir, probe_write=False),
-            Path(state_dir) / 'bridge.log',
-        ))
-        if state_dir else '<状态目录>/bridge.log'
-    )
+    if state_dir:
+        legacy_log = Path(state_dir) / 'bridge.log'
+        try:
+            log_path = str(local_paths.resolve_existing_log(
+                local_paths.bridge_log(state_dir, probe_write=False),
+                legacy_log,
+            ))
+        except OSError:
+            log_path = str(legacy_log)
+    else:
+        log_path = '<状态目录>/bridge.log'
     problems: list[dict] = []
     for level, prefix in (('fault', '网页同步持续失败：'), ('note', '网页同步近期出错：')):
         items = [(name, info) for name, info in failing.items() if info['level'] == level]

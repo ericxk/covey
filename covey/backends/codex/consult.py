@@ -27,6 +27,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from covey.core import paths as core_paths
 from covey.core.private_home import TempHome, link_entries, write_private
 
 try:
@@ -118,7 +119,7 @@ class ConsultHome(TempHome):
     PREFIX = "codex-consult-"
 
     def __init__(self, state_dir, env):
-        super().__init__(Path(state_dir) / "tmp")
+        super().__init__(core_paths.tmpdir(Path(state_dir)))
         self.state_dir, self.env = Path(state_dir), dict(env or {})
 
     @staticmethod

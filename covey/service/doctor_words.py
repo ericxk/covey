@@ -276,7 +276,7 @@ def agy_rows(agy) -> list:
     count = int(agy["accounts"]) if agy.get("accounts") else 0
     if not count:
         return []
-    label = f"Antigravity 多账号已开（1 个号，仅单号运行）" if count == 1 else f"Antigravity 多账号已开（{count} 个号）"
+    label = "Antigravity 多账号已开（1 个号，仅单号运行）" if count == 1 else f"Antigravity 多账号已开（{count} 个号）"
     return [(OK, label, "")]
 
 

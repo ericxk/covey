@@ -25,8 +25,38 @@ if [ ! -x "$PY" ]; then
   mkdir -p "$(dirname "$VENV")"
   python3 -m venv "$VENV"
 fi
+LOCAL_PIP_CACHE=""
+LOCAL_TMP_DIR=""
+if _LOCAL_OUT="$(python3 -B -I - "$ROOT" "$VENV" <<'PYLOCAL' 2>/dev/null
+import os
+from pathlib import Path
+import sys
+
+root, venv = Path(sys.argv[1]), Path(sys.argv[2])
+sys.path.insert(0, str(root))
+from covey.core import local_paths, paths
+
+data_home = paths.data_home_for(venv.parent) or venv.parent
+pip_dir = local_paths.prepare_local_dir(local_paths.core_cache_dir(data_home, "pip-cache", probe_write=False))
+tmp_dir = local_paths.prepare_local_dir(local_paths.deploy_tmp(data_home, f"install-console-browser-{os.getpid()}", probe_write=False))
+print(f"{pip_dir}\t{tmp_dir}")
+PYLOCAL
+)"; then
+  IFS=$'\t' read -r LOCAL_PIP_CACHE LOCAL_TMP_DIR <<< "$_LOCAL_OUT"
+fi
+cleanup_local_tmp() {
+  if [ -n "$LOCAL_TMP_DIR" ] && [ -d "$LOCAL_TMP_DIR" ]; then
+    rm -rf "$LOCAL_TMP_DIR" >/dev/null 2>&1 || true
+    rmdir "$(dirname "$LOCAL_TMP_DIR")" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_local_tmp EXIT
+if [ -n "$LOCAL_TMP_DIR" ]; then
+  export TMPDIR="$LOCAL_TMP_DIR" TMP="$LOCAL_TMP_DIR" TEMP="$LOCAL_TMP_DIR"
+fi
+PIP_CACHE_TARGET="${LOCAL_PIP_CACHE:-$(dirname "$VENV")/pip-cache}"
 if ! "$PY" -c 'import playwright' >/dev/null 2>&1; then
-  PIP_CACHE_DIR="$(dirname "$VENV")/pip-cache" "$PY" -m pip install --quiet "playwright==$PLAYWRIGHT_VERSION"
+  PIP_CACHE_DIR="$PIP_CACHE_TARGET" "$PY" -m pip install --quiet "playwright==$PLAYWRIGHT_VERSION"
 fi
 "$PY" -m playwright install chromium
 "$PY" - <<'PYCODE'

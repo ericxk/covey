@@ -246,24 +246,30 @@ def config_lock(root: Path):
 
 
 def manager_log_path(root: Path | str) -> Path:
-    """Host-local path for ``manager.log`` corresponding to Manager ``root``."""
-    return local_paths.manager_log(local_paths.data_home_for_service_root(root), probe_write=False)
+    """Host-local path for ``manager.log`` corresponding to Manager ``root`` (falls back to ``<root>/manager.log``)."""
+    try:
+        return local_paths.manager_log(local_paths.data_home_for_service_root(root), probe_write=False)
+    except OSError:
+        return Path(root) / "manager.log"
 
 
 def effective_console_log(manifest: dict) -> Path:
     """Console log path for ``manifest``: remaps legacy default ``<state>/bridge-console.log`` to host-local disk
     while preserving explicit custom ``--log`` paths."""
     state = Path(manifest["state_dir"])
-    local_default = local_paths.bridge_logs_dir(state, probe_write=False) / CONSOLE_LOG
+    legacy_default = state / CONSOLE_LOG
+    try:
+        local_default = local_paths.bridge_logs_dir(state, probe_write=False) / CONSOLE_LOG
+    except OSError:
+        local_default = legacy_default
     raw = str(manifest.get("log") or "").strip()
     if not raw:
         return local_default
     configured = Path(raw)
-    legacy_default = state / CONSOLE_LOG
     if configured == legacy_default or os.path.normpath(str(configured)) == os.path.normpath(str(legacy_default)):
         return local_default
     try:
-        if configured.expanduser().resolve() == legacy_default.expanduser().resolve():
+        if local_paths.safe_resolve_path(configured) == local_paths.safe_resolve_path(legacy_default):
             return local_default
     except OSError as exc:
         say(f"could not resolve console log {configured}: {exc}")
@@ -280,7 +286,10 @@ def register(root, state, command, *, workdir, profile="", log=None, environment
     environment = environment or {}
     validate_environment(environment)
     key = service_key(state)
-    default_log = local_paths.bridge_logs_dir(state, probe_write=False) / CONSOLE_LOG
+    try:
+        default_log = local_paths.bridge_logs_dir(state, probe_write=False) / CONSOLE_LOG
+    except OSError:
+        default_log = state / CONSOLE_LOG
     with config_lock(root):
         path = manifest_path(root, key)
         path.parent.mkdir(exist_ok=True, mode=0o700)
@@ -665,6 +674,8 @@ class Manager:
                                                                  f"{browser_host.code_version(want['release'], browser_host.CODE_SOURCES)}"))
             return
         if answer or want is None or now < state["retry_at"]:
+            return
+        if state["child"] is not None and state["child"].poll() is None:
             return
         state.update(child=browser_host.start(want["python"], home, want["env"], want["release"]), started=now)
         say(f"browser started pid={state['child'].pid} home={home} release={Path(want['release']).name}")

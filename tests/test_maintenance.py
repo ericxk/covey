@@ -1282,3 +1282,45 @@ class StorageGuardAndExtendedMaintenanceTest(unittest.TestCase):
                 maintenance_rules.WORKTREES.apply(maintenance_rules.Run(state, time.time(), 30), preview)
             self.assertTrue(unmerged_wt.is_dir())
             self.assertEqual(preview["remove_worktrees"], [])
+
+    def test_runs_apply_deletes_local_log_path_and_temporary_sweeps_local_tmp_and_orphan_run_logs(self):
+        import shutil
+        import time
+        from covey.core import local_paths, maintenance_rules
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state"
+            state.mkdir()
+            old_ts = time.time() - 10 * maintenance_rules.DAY
+
+            run_dir = state / "runs" / "job-dead-1"
+            run_dir.mkdir(parents=True)
+            runs_log_dir = local_paths.bridge_logs_dir(state, probe_write=False) / "runs"
+            runs_log_dir.mkdir(parents=True, exist_ok=True)
+            self.addCleanup(shutil.rmtree, runs_log_dir.parent, ignore_errors=True)
+            attached_log = runs_log_dir / "job-dead-1.log"
+            attached_log.write_text("runner output\n", encoding="utf-8")
+            orphan_log = runs_log_dir / "job-orphan-2.log"
+            orphan_log.write_text("orphan output\n", encoding="utf-8")
+            os.utime(orphan_log, (old_ts, old_ts))
+
+            (run_dir / "runner.json").write_text(
+                json.dumps({"key": "job-dead-1", "pid": 999999, "log_path": str(attached_log)}),
+                encoding="utf-8",
+            )
+            os.utime(run_dir / "runner.json", (old_ts, old_ts))
+            os.utime(run_dir, (old_ts, old_ts))
+
+            local_tmp = local_paths.runtime_tmp(state, probe_write=False)
+            local_tmp.mkdir(parents=True, exist_ok=True)
+            self.addCleanup(shutil.rmtree, local_tmp, ignore_errors=True)
+            stale_scratch = local_tmp / "stale-dir"
+            stale_scratch.mkdir()
+            os.utime(stale_scratch, (old_ts, old_ts))
+
+            plan = maintain(state, now=time.time() + 10 * maintenance_rules.DAY, apply=True, backup=False)
+            self.assertIn(str(run_dir), plan["remove_runs"])
+            self.assertFalse(run_dir.exists())
+            self.assertFalse(attached_log.exists(), "Runs.apply must unlink runner.json log_path on host-local disk")
+            self.assertFalse(orphan_log.exists(), "Temporary must sweep expired orphaned local runs/*.log files")
+            self.assertFalse(stale_scratch.exists(), "Temporary must sweep expired entries in host-local runtime_tmp")

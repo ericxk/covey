@@ -19,7 +19,7 @@ from covey.app import assist
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.app.panels import group_context
-from covey.core import group_reply, inbound_ledger
+from covey.core import group_reply, inbound_ledger, paths as core_paths
 from covey.core.group_reply import GateLogEntry
 from covey.core.jobs import find_job_record
 from covey.core.text import cut
@@ -463,7 +463,7 @@ class GroupGate:
                 json.dumps(payload, ensure_ascii=False),
                 topics=self.topics,
                 limit=GATE_TIMEOUT,
-                cwd=Path(state_dir) / "tmp" / "group-gate",
+                cwd=core_paths.tmpdir(Path(state_dir)) / "group-gate",
                 state=state_dir,
                 log=self.runtime.log,
             )

@@ -111,7 +111,7 @@ def root_tag(root):
 def cron_line(root):
     command = [sys.executable, '-B', str(entry_script('covey_service.py').resolve()), '--root', str(root), 'run']
     log = local_paths.service_logs_dir(local_paths.data_home_for_service_root(root), probe_write=False) / 'cron-manager.log'
-    return (f"@reboot cd / && mkdir -p {shlex.quote(str(log.parent))} && "
+    return (f"@reboot cd / && (umask 077 && mkdir -p {shlex.quote(str(log.parent))}) && "
             f"PATH={shlex.quote(os.environ.get('PATH', ''))} {shlex.join(command)} "
             f">> {shlex.quote(str(log))} 2>&1 {CRON_MARK} {root_tag(root)}")
 
@@ -244,12 +244,13 @@ def install_login_watchdog(
     root_path = Path(root).expanduser().resolve()
     py = Path(interpreter).resolve() if interpreter is not None else Path(sys.executable).resolve()
     named = runtime_locks_enabled()
-    adopt_lock_root(root_path)
-    command = [str(py), '-B', str(entry_script('covey_service.py').resolve()), '--root', str(root_path), 'run']
-    if runtime_locks_enabled():
-        os.close(open_lock(root_path / 'config.lock'))
-        if named:
-            command = ['/usr/bin/env', LOCK_ROOT_ENV + '=' + cenv.get(LOCK_ROOT_ENV), *command]
+    with cenv.preserve(LOCK_ROOT_ENV):
+        adopt_lock_root(root_path)
+        command = [str(py), '-B', str(entry_script('covey_service.py').resolve()), '--root', str(root_path), 'run']
+        if runtime_locks_enabled():
+            os.close(open_lock(root_path / 'config.lock'))
+            if named:
+                command = ['/usr/bin/env', LOCK_ROOT_ENV + '=' + cenv.get(LOCK_ROOT_ENV), *command]
     base_dir = Path(config_dir).expanduser() if config_dir is not None else login_watchdog_dir()
     base_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     hook_path = boot.install_standalone_hook(base_dir / LOGIN_WATCHDOG_HOOK)

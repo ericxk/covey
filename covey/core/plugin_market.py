@@ -8,6 +8,7 @@ Standard library only.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -1627,13 +1628,19 @@ def _prepare_runtime(install_root: Path, pkg_dir: Path, manifest: plugin_manifes
             npm_bin = shutil.which("npm")
             if not npm_bin:
                 raise MarketError("未找到 npm，无法安装 node_cli 插件冻结依赖")
-            done = subprocess.run(
-                [npm_bin, "ci", "--ignore-scripts"],
-                cwd=str(pkg_dir),
-                capture_output=True,
-                text=True,
-                timeout=VENV_INSTALL_TIMEOUT,
-            )
+            cache_root_home = data_home if data_home is not None else install_root.parent
+            with _runtime_install_env(cache_root_home, "plugin-npm", str(pkg_dir)) as child_env:
+                try:
+                    done = subprocess.run(
+                        [npm_bin, "ci", "--ignore-scripts"],
+                        cwd=str(pkg_dir),
+                        env=child_env,
+                        capture_output=True,
+                        text=True,
+                        timeout=VENV_INSTALL_TIMEOUT,
+                    )
+                except subprocess.TimeoutExpired as exc:
+                    raise MarketError(f"npm ci：{VENV_INSTALL_TIMEOUT} 秒内没有跑完") from exc
             if done.returncode != 0:
                 msg = done.stderr.strip()
                 raise MarketError(f"npm ci 出错: {msg[:240]}…" if len(msg) > 240 else f"npm ci 出错: {msg}")
@@ -1685,43 +1692,50 @@ def _run_venv_step(argv: list[str], label: str, child_env: dict[str, str] | None
         raise MarketError(f"{label}: {msg[:240]}…" if len(msg) > 240 else f"{label}: {msg}")
 
 
-def _build_venv(venv_dir: Path, req_file: Path | None, data_home: Path | None = None) -> None:
-    """Create ``venv_dir`` and install ``req_file`` into it, with ``uv`` when it is on PATH, else ``venv`` and ``pip``."""
+@contextlib.contextmanager
+def _runtime_install_env(cache_root_home: Path, tmp_bucket: str, target_desc: str):
+    """Build host-local cache and temp environment for plugin dependency installation (uv/pip/npm)."""
     from covey.core import local_paths
 
-    child_env: dict[str, str] | None = None
-    cache_root_home = data_home if data_home is not None else venv_dir.parent
-    try:
-        uv_cache = local_paths.core_cache_dir(cache_root_home, "uv", probe_write=False)
-        pip_cache = local_paths.core_cache_dir(cache_root_home, "pip", probe_write=False)
-        xdg_cache = local_paths.core_cache_dir(cache_root_home, "xdg", probe_write=False)
-        tmp_dir = local_paths.deploy_tmp(cache_root_home, "plugin-venv", probe_write=False)
-        for folder in (uv_cache, pip_cache, xdg_cache, tmp_dir):
-            ensure_private_dir(folder)
-        child_env = dict(os.environ)
-        child_env["UV_CACHE_DIR"] = str(uv_cache)
-        child_env["PIP_CACHE_DIR"] = str(pip_cache)
-        child_env["XDG_CACHE_HOME"] = str(xdg_cache)
-        child_env["TMPDIR"] = str(tmp_dir)
-        child_env["TMP"] = str(tmp_dir)
-        child_env["TEMP"] = str(tmp_dir)
-    except OSError as exc:
-        LOG.warning("local cache/tmp unavailable for plugin venv %s, inheriting env: %s", venv_dir, exc)
+    with local_paths.prepared_deploy_tmpdir(cache_root_home, tmp_bucket) as tmp_dir:
+        child_env: dict[str, str] | None = None
+        if tmp_dir is not None:
+            try:
+                uv_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "uv", probe_write=False))
+                pip_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "pip-cache", probe_write=False))
+                npm_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "npm", probe_write=False))
+                xdg_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "xdg", probe_write=False))
+                child_env = dict(os.environ)
+                child_env["UV_CACHE_DIR"] = str(uv_cache)
+                child_env["PIP_CACHE_DIR"] = str(pip_cache)
+                child_env["npm_config_cache"] = str(npm_cache)
+                child_env["XDG_CACHE_HOME"] = str(xdg_cache)
+                child_env["TMPDIR"] = str(tmp_dir)
+                child_env["TMP"] = str(tmp_dir)
+                child_env["TEMP"] = str(tmp_dir)
+            except (OSError, ValueError) as exc:
+                LOG.warning("local cache/tmp unavailable for plugin runtime %s, inheriting env: %s", target_desc, exc)
+        yield child_env
 
-    uv_bin = shutil.which("uv")
-    if uv_bin:
-        _run_venv_step([uv_bin, "venv", "--python", sys.executable, str(venv_dir)], "创建独立 venv 出错", child_env=child_env)
+
+def _build_venv(venv_dir: Path, req_file: Path | None, data_home: Path | None = None) -> None:
+    """Create ``venv_dir`` and install ``req_file`` into it, with ``uv`` when it is on PATH, else ``venv`` and ``pip``."""
+    cache_root_home = data_home if data_home is not None else venv_dir.parent
+    with _runtime_install_env(cache_root_home, "plugin-venv", str(venv_dir)) as child_env:
+        uv_bin = shutil.which("uv")
+        if uv_bin:
+            _run_venv_step([uv_bin, "venv", "--python", sys.executable, str(venv_dir)], "创建独立 venv 出错", child_env=child_env)
+            if req_file is not None:
+                _run_venv_step(
+                    [uv_bin, "pip", "install", "--python", str(venv_dir / "bin" / "python"), "-r", str(req_file)],
+                    "安装插件 Python 依赖失败",
+                    child_env=child_env,
+                )
+            return
+        _run_venv_step([sys.executable, "-m", "venv", str(venv_dir)], "创建独立 venv 出错", child_env=child_env)
         if req_file is not None:
-            _run_venv_step(
-                [uv_bin, "pip", "install", "--python", str(venv_dir / "bin" / "python"), "-r", str(req_file)],
-                "安装插件 Python 依赖失败",
-                child_env=child_env,
-            )
-        return
-    _run_venv_step([sys.executable, "-m", "venv", str(venv_dir)], "创建独立 venv 出错", child_env=child_env)
-    if req_file is not None:
-        _run_venv_step([str(venv_dir / "bin" / "pip"), "install", "-r", str(req_file)], "安装插件 Python 依赖失败",
-                       child_env=child_env)
+            _run_venv_step([str(venv_dir / "bin" / "pip"), "install", "-r", str(req_file)], "安装插件 Python 依赖失败",
+                           child_env=child_env)
 
 
 def _prune_old_versions(install_root: Path, keep_versions: set[str], keep_venvs: set[str]) -> None:
@@ -1982,7 +1996,7 @@ def prepare_uninstall(paths: plugin_store.PluginPaths, plugin_id: str, keep_data
     return stage_dir
 
 
-def _cleanup_plugin_runtime_files(paths: plugin_store.PluginPaths, plugin_id: str) -> None:
+def cleanup_plugin_runtime_files(paths: plugin_store.PluginPaths, plugin_id: str) -> None:
     """Unconditionally purge host-local cache and both new/legacy log files (including rotated copies) on uninstall."""
     for log_file in (paths.plugin_log_file(plugin_id), paths.legacy_plugin_log_file(plugin_id)):
         try:
@@ -2001,6 +2015,9 @@ def _cleanup_plugin_runtime_files(paths: plugin_store.PluginPaths, plugin_id: st
         paths.plugin_cache_dir(plugin_id),
     ):
         shutil.rmtree(folder, ignore_errors=True)
+
+
+_cleanup_plugin_runtime_files = cleanup_plugin_runtime_files
 
 
 def commit_uninstall(paths: plugin_store.PluginPaths, stage_dir: Path) -> dict[str, Any]:
@@ -2030,8 +2047,7 @@ def commit_uninstall(paths: plugin_store.PluginPaths, stage_dir: Path) -> dict[s
         plugin_secrets.shred_connection_secrets(paths, str(conn_id))
         plugin_store.remove_connection(paths, str(conn_id))
 
-    shutil.rmtree(stage_dir, ignore_errors=True)
-    _cleanup_plugin_runtime_files(paths, plugin_id)
+    cleanup_plugin_runtime_files(paths, plugin_id)
     if not keep_data:
         shutil.rmtree(paths.plugin_data_dir(plugin_id), ignore_errors=True)
         plugin_store.delete_config(paths, plugin_id)
@@ -2039,6 +2055,7 @@ def commit_uninstall(paths: plugin_store.PluginPaths, stage_dir: Path) -> dict[s
     plugin_store.prune_topic_bindings(paths, plugin_id, None)
     plugin_store.rebuild_active_skills(paths)
     plugin_store.rebuild_active_panels(paths)
+    shutil.rmtree(stage_dir, ignore_errors=True)
     return {
         "ok": True,
         "plugin_id": plugin_id,

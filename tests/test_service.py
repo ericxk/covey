@@ -778,7 +778,8 @@ class ServiceTests(unittest.TestCase):
             with core_process.open_log_fd(target) as fd:
                 self.assertIsInstance(fd, int)
                 self.assertGreaterEqual(fd, 0)
-        self.assertEqual(len(closes), 1)
+                opened_fd = fd
+        self.assertIn(opened_fd, closes)
         self.assertEqual(storage_watch.snapshot()['full']['error'], 'Disk quota exceeded')
 
     def test_manager_rotation_and_close_errors_never_skip_health_check_or_start(self):
@@ -1096,6 +1097,90 @@ class ServiceTests(unittest.TestCase):
         rows = mod.read([runner_log])
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0][3], 'runner')
+
+    def test_install_watchdog_no_lock_root_leak_boot_manager_log_validation_and_memguard_dry_run(self):
+        import argparse
+        import shutil
+        from covey.core import env as cenv, file_lock, local_paths
+        from covey.service import boot, install, memguard
+
+        # 1) P1-1: install_login_watchdog restores COVEY_LOCK_ROOT when unset in caller's shell.
+        data_home = self.root / 'leak-data'
+        svc_root = data_home / 'bridge-services'
+        (svc_root / 'services').mkdir(parents=True)
+        lock_root = self.root / 'private-locks'
+        lock_root.mkdir(mode=0o700)
+        (svc_root / 'services' / 'svc1.json').write_text(json.dumps({
+            'id': 'svc1',
+            'desired_state': 'running',
+            'environment': {file_lock.LOCK_ROOT_ENV: str(lock_root)},
+        }), encoding='utf-8')
+        expected_mgr_log = local_paths.manager_log(data_home, probe_write=False)
+        self.addCleanup(shutil.rmtree, expected_mgr_log.parent, ignore_errors=True)
+        cfg_dir = self.root / 'boot-no-leak'
+        rc_file = self.root / '.bashrc-no-leak'
+        saved = {k: os.environ.pop(k, None) for k in cenv.spellings(file_lock.LOCK_ROOT_ENV)}
+        try:
+            install.install_login_watchdog(svc_root, config_dir=cfg_dir, login_rc=rc_file, platform='linux')
+            for k in cenv.spellings(file_lock.LOCK_ROOT_ENV):
+                self.assertNotIn(k, os.environ, f'install_login_watchdog leaked {k} into os.environ')
+            install.install_login_watchdog(svc_root, config_dir=cfg_dir, login_rc=rc_file, platform='linux')
+            boot_cfg = json.loads((cfg_dir / install.LOGIN_WATCHDOG_CONFIG).read_text(encoding='utf-8'))
+            self.assertNotIn('/usr/bin/env', boot_cfg['command'])
+        finally:
+            for k, prev in saved.items():
+                if prev is not None:
+                    os.environ[k] = prev
+
+        # 2) P1-2: boot.manager_log rejects non-string, blank, and relative manager_log without crashing or touching cwd.
+        for bad in (12345, True, ['x'], '   ', 'relative/manager.log'):
+            fd = boot.manager_log(svc_root, bad)
+            try:
+                self.assertNotEqual(fd, subprocess.DEVNULL)
+                self.assertTrue((svc_root / 'manager.log').is_file())
+            finally:
+                if isinstance(fd, int) and fd >= 0:
+                    os.close(fd)
+        self.assertFalse((Path.cwd() / '   ').exists())
+
+        # 3) P1-3: memguard --dry-run must NOT create target dir or unlink legacy outbox/*.json,
+        #    and overwriting an existing outbox file must never raise SystemExit.
+        legacy_mg = svc_root / 'memory-guard'
+        (legacy_mg / 'outbox').mkdir(parents=True)
+        (legacy_mg / 'outbox' / 'alert-dry.json').write_text('{"kind":"warn"}\n', encoding='utf-8')
+        dry_target = self.root / 'dry-target-mg'
+        mg_cfg = self.root / 'dry-memguard.json'
+        mg_cfg.write_text(json.dumps({
+            'owner': memguard.OWNER,
+            'data_dir': str(legacy_mg),
+            'data_mount': '/mnt/net',
+        }), encoding='utf-8')
+        args = argparse.Namespace(
+            dry_run=True, data_dir=None, default_data_dir=None, kill=None,
+            search_kill_mib=None, group_kill_mib=None, group_protect=None,
+            alert_levels_mib=None, rg_guard=None,
+        )
+        with mock.patch.object(memguard, 'CONFIG', mg_cfg), \
+                mock.patch.object(memguard, '_resolve_default_data_dirs', return_value=(legacy_mg, dry_target, True)), \
+                mock.patch('builtins.print'):
+            memguard.cmd_enable(args)
+        self.assertTrue((legacy_mg / 'outbox' / 'alert-dry.json').is_file(), '--dry-run must not unlink outbox')
+        self.assertFalse(dry_target.exists(), '--dry-run must not create target data dir')
+
+        real_target = self.root / 'real-target-mg'
+        (real_target / 'outbox').mkdir(parents=True)
+        existing_outbox = real_target / 'outbox' / 'existing.json'
+        existing_outbox.write_text('{"existing":true}\n', encoding='utf-8')
+        memguard._write_file_atomic(existing_outbox, b'{"updated":true}\n', 0o600)
+        self.assertEqual(json.loads(existing_outbox.read_text(encoding='utf-8')), {'updated': True})
+        migrated = memguard.migrate_legacy_data_dir(
+            {'data_dir': str(legacy_mg), 'data_mount': '/mnt/net'},
+            legacy_default=legacy_mg,
+            local_default=real_target,
+            is_network=True,
+        )
+        self.assertEqual(migrated['data_dir'], str(real_target))
+        self.assertEqual(json.loads((real_target / 'outbox' / 'alert-dry.json').read_text(encoding='utf-8'))['kind'], 'warn')
 
 
 if __name__ == '__main__':

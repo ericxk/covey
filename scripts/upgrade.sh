@@ -326,15 +326,6 @@ command = [str(part) for part in manifest["command"]]
 # not the manifest's.
 env = {key: value for key, value in os.environ.items() if not persistable(key) and key not in ("BASH_ENV", "ENV")}
 env.update({key: value for key, value in saved.items() if isinstance(value, str)})
-try:
-    from covey.core import local_paths as _local_paths
-    _upgrade_tmp = _local_paths.deploy_tmp(data, stamp=time.strftime("%Y%m%d-%H%M%S"), environ=env, probe_write=False)
-    _upgrade_tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
-    env["TMPDIR"] = str(_upgrade_tmp)
-    env["TMP"] = str(_upgrade_tmp)
-    env["TEMP"] = str(_upgrade_tmp)
-except (ImportError, OSError) as _exc:
-    print(f"warning: host-local deploy TMPDIR unavailable, using inherited TMPDIR: {_exc}", file=sys.stderr)
 entry = Path(command[2]) if len(command) > 2 else None
 live_id, live_core, with_extensions = None, None, False
 try:
@@ -526,11 +517,15 @@ if args.allow_dropped_config:
 
 
 def run_deploy(*extra, run_dir):
-    try:
-        done = subprocess.run(["bash", *deploy, "--run-dir", str(run_dir), *extra, *tail], env=env, capture_output=True,
-                              text=True, timeout=1800)
-    except subprocess.TimeoutExpired:
-        stop(1, "部署脚本半小时没结束", f"看 {run_dir} 里的日志")
+    from covey.core import local_paths as _local_paths
+
+    with _local_paths.prepared_deploy_tmpdir(data, f"upgrade-{run_dir.name}", fallback=run_dir / "tmp", environ=env) as local_tmp:
+        deploy_env = {**env, "TMPDIR": str(local_tmp), "TMP": str(local_tmp), "TEMP": str(local_tmp)}
+        try:
+            done = subprocess.run(["bash", *deploy, "--run-dir", str(run_dir), *extra, *tail], env=deploy_env, capture_output=True,
+                                  text=True, timeout=1800)
+        except subprocess.TimeoutExpired:
+            stop(1, "部署脚本半小时没结束", f"看 {run_dir} 里的日志")
     try:
         return done.returncode, json.loads(done.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):

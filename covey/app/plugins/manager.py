@@ -52,9 +52,31 @@ class PluginManager:
         self.repo_root = repo_root
         self.supervisor = supervisor or PluginSupervisor(paths, covey_version=covey_version)
         self.supervisor.set_registry_change_handler(self._emit_lifecycle)
+        self.supervisor.set_before_stop_handler(self._emit_before_stop)
         self.auth = AuthFlowManager(paths, self.supervisor)
         self._lifecycle_lock = threading.RLock()
         self._lifecycle_listeners: list[Callable[[str, str], None]] = []
+        self._before_stop_listeners: list[Callable[[str], None]] = []
+
+    def add_before_stop_listener(self, listener: Callable[[str], None]) -> None:
+        """Register a ``(plugin_id)`` hook invoked before stopping or deleting a plugin's runtime files."""
+        with self._lifecycle_lock:
+            if listener not in self._before_stop_listeners:
+                self._before_stop_listeners.append(listener)
+
+    def remove_before_stop_listener(self, listener: Callable[[str], None]) -> None:
+        with self._lifecycle_lock:
+            if listener in self._before_stop_listeners:
+                self._before_stop_listeners.remove(listener)
+
+    def _emit_before_stop(self, plugin_id: str) -> None:
+        with self._lifecycle_lock:
+            listeners = list(self._before_stop_listeners)
+        for listener in listeners:
+            try:
+                listener(plugin_id)
+            except Exception as exc:  # noqa: BLE001 - isolate before-stop hooks from plugin operations
+                LOG.warning("plugin %s before-stop listener failed: %s", plugin_id, exc)
 
     def add_lifecycle_listener(self, listener: Callable[[str, str], None]) -> None:
         """Register a ``(event, plugin_id)`` listener for enable/disable/uninstall/install/rollback transitions."""
@@ -176,6 +198,7 @@ class PluginManager:
                             prev_rec = plugin_store.get_installed(self.paths, plugin_id)
                             was_enabled = bool(prev_rec and prev_rec.get("enabled"))
                             plugin_ops.update_step(self.paths, op_id, "stop", "running")
+                            self._emit_before_stop(plugin_id)
                             self.supervisor.stop_plugin(plugin_id)
                             plugin_ops.update_step(self.paths, op_id, "stop", "done")
                         elif own_op:
@@ -358,6 +381,7 @@ class PluginManager:
 
     def _auto_rollback_upgrade(self, plugin_id: str, was_enabled: bool) -> dict[str, Any]:
         with self.supervisor.hold_stopped(plugin_id):
+            self._emit_before_stop(plugin_id)
             self.supervisor.stop_plugin(plugin_id)
             self.supervisor.reset_circuit(plugin_id)
             rb = plugin_market.rollback_plugin(self.paths, plugin_id, record_bad_version=True)
@@ -394,6 +418,7 @@ class PluginManager:
                 try:
                     with self.supervisor.hold_stopped(plugin_id):
                         plugin_ops.update_step(self.paths, op_id, "stop", "running")
+                        self._emit_before_stop(plugin_id)
                         self.supervisor.stop_plugin(plugin_id)
                         plugin_ops.update_step(self.paths, op_id, "stop", "done")
                         plugin_ops.update_step(self.paths, op_id, "install", "running")
@@ -473,9 +498,11 @@ class PluginManager:
                     raise plugin_market.MarketError(err_text)
 
                 ran_before = self._running_package(plugin_id)
+                redactor = self.supervisor.log_ring(plugin_id)
                 try:
                     with self.supervisor.hold_stopped(plugin_id):
                         plugin_ops.update_step(self.paths, op_id, "stop", "running")
+                        self._emit_before_stop(plugin_id)
                         self.supervisor.clear_plugin(plugin_id)
                         plugin_ops.update_step(self.paths, op_id, "stop", "done")
                         plugin_ops.update_step(self.paths, op_id, "remove", "running")
@@ -483,7 +510,7 @@ class PluginManager:
                             on_step()
                         result = plugin_market.uninstall_plugin(self.paths, plugin_id, keep_data=keep_data)
                 except Exception as exc:  # noqa: BLE001
-                    err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
+                    err_text = redactor.sanitize(str(exc))
                     plugin_ops.update_step(self.paths, op_id, "remove", "failed", error=err_text)
                     self._restart_after_failed_op(plugin_id, ran_before)
                     self.supervisor.record_registry_state(plugin_id)
@@ -524,6 +551,7 @@ class PluginManager:
         """Hot-disable an installed v1 plugin, stopping its process group and removing active skill links."""
         with self.supervisor.suspend_reconcile(plugin_id):
             plugin_store.set_enabled(self.paths, plugin_id, False)
+            self._emit_before_stop(plugin_id)
             snap = self.supervisor.stop_plugin(plugin_id, mark_disabled=True)
             plugin_store.prune_topic_bindings(self.paths, plugin_id, None)
             plugin_store.rebuild_active_skills(self.paths)

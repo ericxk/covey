@@ -1,7 +1,7 @@
 """macOS 的 launchd 托管：``~/Library/LaunchAgents/<label>.plist`` 让 Manager 登录后自动跑、挂了自动拉起。
 
 只托管 Manager（和 systemd 单元、公司的 PID-1 钩子一样）：Bridge 的环境变量在服务清单里，Manager 启动它时带上，
-所以 plist 里只放 Manager 自己要的几项（PATH、数据根、服务根）。日志写到服务根下的 ``launchd.log``。
+所以 plist 里只放 Manager 自己要的几项（PATH、数据根、服务根）。日志优先写到本机持久盘服务日志目录 ``launchd.log``（不可用时回退到服务根下的 ``launchd.log``）。
 launchctl 的调用都经 ``run``（默认 subprocess.run），测试传假的。
 """
 from __future__ import annotations
@@ -29,11 +29,22 @@ def domain(uid=None):
     return f'gui/{os.getuid() if uid is None else uid}'
 
 
+def _launchd_log_path(root, environ=None) -> Path:
+    try:
+        return local_paths.service_logs_dir(
+            local_paths.data_home_for_service_root(root),
+            probe_write=False,
+            environ=environ,
+        ) / 'launchd.log'
+    except OSError:
+        return Path(root) / 'launchd.log'
+
+
 def plist_data(root, label=DEFAULT_LABEL, *, python=None, environ=None):
     environ = os.environ if environ is None else environ
     env = {k: v for k, v in environ.items() if k in PASS_ENV and v}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
-    log = str(local_paths.service_logs_dir(local_paths.data_home_for_service_root(root), probe_write=False) / 'launchd.log')
+    log = str(_launchd_log_path(root, environ=environ))
     return {
         'Label': label,
         'ProgramArguments': [python or sys.executable, '-B', str(entry_script('covey_service.py').resolve()),
@@ -61,8 +72,11 @@ def install(root, label=DEFAULT_LABEL, *, activate=False, run=subprocess.run, ho
     path = plist_path(label, home)
     path.parent.mkdir(parents=True, exist_ok=True)
     root.mkdir(parents=True, exist_ok=True)
-    log_path = local_paths.service_logs_dir(local_paths.data_home_for_service_root(root), probe_write=False) / 'launchd.log'
-    log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    log_path = _launchd_log_path(root, environ=environ)
+    try:
+        local_paths.prepare_local_dir(log_path.parent)
+    except (OSError, ValueError):
+        log_path = root / 'launchd.log'
     data = plistlib.dumps(plist_data(root, label, python=python, environ=environ))
     path.write_bytes(data)
     path.chmod(0o644)  # launchd 要求 plist 不能被组或其他人写

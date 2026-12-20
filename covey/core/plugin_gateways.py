@@ -77,6 +77,8 @@ class PluginLink:
     cache_dir: str = ""
     log_dir: str = ""
     tmp_dir: str = ""
+    plugin_version: str = ""
+    plugin_dir: str = ""
 
 
 @dataclass(frozen=True)
@@ -200,7 +202,7 @@ def _build(paths: plugin_store.PluginPaths) -> _Found:
                 relays.append(_relay(spec, paths, plugin_id))
                 continue
             try:
-                found_gateways.append(_gateway(spec, manifest, config, paths, plugin_id, version_dir,
+                found_gateways.append(_gateway(spec, manifest, config, paths, plugin_id, version, version_dir,
                                                _venv_dir(paths, plugin_id, record)))
             except (ValueError, OSError) as exc:
                 LOG.warning("skipping model gateway %s of plugin %s: %s", spec.id, plugin_id, exc)
@@ -223,7 +225,7 @@ def _relay(spec, paths, plugin_id) -> TurnRelay:
     )
 
 
-def _gateway(spec, manifest, config, paths, plugin_id, version_dir, venv_dir) -> Contributed:
+def _gateway(spec, manifest, config, paths, plugin_id, version, version_dir, venv_dir) -> Contributed:
     adapter = spec.adapter
     argv: tuple = ()
     if adapter is not None:
@@ -242,6 +244,8 @@ def _gateway(spec, manifest, config, paths, plugin_id, version_dir, venv_dir) ->
         cache_dir=str(paths.plugin_cache_dir(plugin_id).resolve()),
         log_dir=str(paths.plugin_log_dir(plugin_id).resolve()),
         tmp_dir=str(paths.plugin_tmp_dir(plugin_id).resolve()),
+        plugin_version=version,
+        plugin_dir=str(version_dir),
     )
     return Contributed(name=spec.id, fields_json=spec.fields_json, link=link, retry_429=spec.retry_429)
 
@@ -281,26 +285,37 @@ class CatalogError(ValueError):
 def run_adapter(gateway, call: str, *args: str, timeout: float | None = None) -> dict:
     """One run of ``gateway``'s adapter command with sub-command ``call``: the JSON object it printed. ValueError, in
     words for the owner, when it could not run, failed or printed something else (KeyRefused for EXIT_AUTH)."""
+    from covey.core import plugin_rpc
+
     link = gateway.plugin
-    child_env = {**os.environ, **dict(link.env), "COVEY_DATA_HOME": link.data_home, "COVEY_PLUGIN_DATA_DIR": link.data_dir}
-    dirs_to_create = [Path(link.data_dir)]
-    if link.cache_dir:
-        cache_path = Path(link.cache_dir)
-        tmp_path = Path(link.tmp_dir) if link.tmp_dir else cache_path / "tmp"
-        dirs_to_create.extend([cache_path, tmp_path])
-        child_env["COVEY_PLUGIN_CACHE_DIR"] = str(cache_path)
-        child_env["XDG_CACHE_HOME"] = str(cache_path)
-        child_env["TMPDIR"] = str(tmp_path)
-        child_env["TMP"] = str(tmp_path)
-        child_env["TEMP"] = str(tmp_path)
-    if link.log_dir:
-        log_path = Path(link.log_dir)
-        dirs_to_create.append(log_path)
-        child_env["COVEY_PLUGIN_LOG_DIR"] = str(log_path)
+    data_path = Path(link.data_dir)
+    fallback_paths = plugin_store.PluginPaths(Path(link.data_home)) if link.data_home else None
+    cache_path = Path(link.cache_dir) if link.cache_dir else (
+        fallback_paths.plugin_cache_dir(link.plugin_id) if fallback_paths is not None else data_path / "cache"
+    )
+    log_path = Path(link.log_dir) if link.log_dir else (
+        fallback_paths.plugin_log_dir(link.plugin_id) if fallback_paths is not None else data_path / "logs"
+    )
+    plugin_dir = Path(link.plugin_dir or link.cwd or data_path)
     limit = timeout if timeout is not None else link.timeout
     try:
-        for folder in dirs_to_create:
-            ensure_private_dir(folder)
+        context_pairs = plugin_rpc.plugin_context_env(
+            link.plugin_id,
+            link.plugin_version,
+            plugin_dir,
+            data_path,
+            cache_path,
+            log_path,
+            create_dirs=True,
+        )
+        child_env = {**os.environ, **dict(link.env), **dict(context_pairs), "COVEY_DATA_HOME": link.data_home}
+        if link.tmp_dir:
+            tmp_path = Path(link.tmp_dir)
+            ensure_private_dir(tmp_path)
+            tmp_text = str(tmp_path.resolve())
+            child_env["TMPDIR"] = tmp_text
+            child_env["TMP"] = tmp_text
+            child_env["TEMP"] = tmp_text
         done = subprocess.run([*link.adapter, call, *args], stdin=subprocess.DEVNULL, capture_output=True, env=child_env,
                               cwd=link.cwd or None, timeout=limit, start_new_session=True, check=False)
     except subprocess.TimeoutExpired:

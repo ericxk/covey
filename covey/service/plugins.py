@@ -27,6 +27,7 @@ Legacy Python extensions (``extensions/<pkg>/manifest.py``) remain fully compati
 from __future__ import annotations
 
 import argparse
+import contextlib
 import getpass
 import json
 import os
@@ -383,6 +384,15 @@ def _adopt_locks() -> str:
     return ""
 
 
+@contextlib.contextmanager
+def _adopted_locks():
+    from covey.core import env as cenv
+    from covey.core.file_lock import LOCK_ROOT_ENV
+
+    with cenv.preserve(LOCK_ROOT_ENV):
+        yield _adopt_locks()
+
+
 def _render_terminal_qr(qr_url: str) -> str:
     rows = qr.matrix(qr_url)
     border = 2
@@ -573,37 +583,37 @@ def _handle_market_cmd(args: argparse.Namespace, paths: plugin_store.PluginPaths
             f"{m['id']:<18} [{m['trust_tier']:<8}] {m['name']}  {m['url']}" for m in markets
         ) or "（无市场源）"}, 0
     if args.market_command == "add":
-        lock_err = _adopt_locks()
-        if lock_err:
-            return {"ok": False, "message": lock_err}, 1
-        entry = plugin_market.add_market_source(
-            paths,
-            args.market_id,
-            args.url,
-            name=args.name or "",
-            token_file=args.token_file or "",
-        )
-        return {"ok": True, "market": entry, "message": f"已添加市场源 {entry['id']}（{entry['url']}）"}, 0
+        with _adopted_locks() as lock_err:
+            if lock_err:
+                return {"ok": False, "message": lock_err}, 1
+            entry = plugin_market.add_market_source(
+                paths,
+                args.market_id,
+                args.url,
+                name=args.name or "",
+                token_file=args.token_file or "",
+            )
+            return {"ok": True, "market": entry, "message": f"已添加市场源 {entry['id']}（{entry['url']}）"}, 0
     if args.market_command == "remove":
-        lock_err = _adopt_locks()
-        if lock_err:
-            return {"ok": False, "message": lock_err}, 1
-        removed = plugin_market.remove_market_source(paths, args.market_id)
-        if not removed:
-            return {"ok": False, "message": f"未找到自定义市场源: {args.market_id}"}, 1
-        return {"ok": True, "message": f"已删除市场源 {args.market_id}"}, 0
+        with _adopted_locks() as lock_err:
+            if lock_err:
+                return {"ok": False, "message": lock_err}, 1
+            removed = plugin_market.remove_market_source(paths, args.market_id)
+            if not removed:
+                return {"ok": False, "message": f"未找到自定义市场源: {args.market_id}"}, 1
+            return {"ok": True, "message": f"已删除市场源 {args.market_id}"}, 0
     if args.market_command == "refresh":
-        lock_err = _adopt_locks()
-        if lock_err:
-            return {"ok": False, "message": lock_err}, 1
-        results = plugin_market.refresh_all_markets(paths, market_id=args.market_id or "")
-        ok = all(r["ok"] for r in results)
-        lines = [
-            f"{'●' if r['ok'] else '×'} {r['market_id']}: "
-            + ("离线缓存兜底" if r["offline_cache"] else ("已刷新" if r["ok"] else f"出错: {r['error']}"))
-            for r in results
-        ]
-        return {"ok": ok, "results": results, "message": "\n".join(lines)}, (0 if ok else 1)
+        with _adopted_locks() as lock_err:
+            if lock_err:
+                return {"ok": False, "message": lock_err}, 1
+            results = plugin_market.refresh_all_markets(paths, market_id=args.market_id or "")
+            ok = all(r["ok"] for r in results)
+            lines = [
+                f"{'●' if r['ok'] else '×'} {r['market_id']}: "
+                + ("离线缓存兜底" if r["offline_cache"] else ("已刷新" if r["ok"] else f"出错: {r['error']}"))
+                for r in results
+            ]
+            return {"ok": ok, "results": results, "message": "\n".join(lines)}, (0 if ok else 1)
     return {"ok": False, "message": "未知 market 子命令"}, 2
 
 
@@ -848,10 +858,11 @@ def _handle_preset_cmd(args: argparse.Namespace, as_json: bool) -> tuple[dict[st
         return result, 0
     if args.preset_command == "apply":
         if not args.dry_run:
-            lock_err = _adopt_locks()
-            if lock_err:
-                return {"ok": False, "message": lock_err}, 1
-        return apply_preset(args.source, dry_run=bool(args.dry_run), yes=bool(args.yes), as_json=as_json)
+            with _adopted_locks() as lock_err:
+                if lock_err:
+                    return {"ok": False, "message": lock_err}, 1
+                return apply_preset(args.source, dry_run=False, yes=bool(args.yes), as_json=as_json)
+        return apply_preset(args.source, dry_run=True, yes=bool(args.yes), as_json=as_json)
     return {"ok": False, "message": "未知 preset 子命令"}, 2
 
 
@@ -1021,20 +1032,22 @@ def main(argv=None) -> int:
 
         if args.command == "doctor":
             if args.fix:
-                lock_err = _adopt_locks()
-                if lock_err:
-                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
-                    return 1
-            result = doctor(fix=bool(args.fix))
+                with _adopted_locks() as lock_err:
+                    if lock_err:
+                        print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                        return 1
+                    result = doctor(fix=True)
+            else:
+                result = doctor(fix=False)
             print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
             return 0 if result["ok"] else 1
 
         if args.command in ("enable", "disable"):
-            lock_err = _adopt_locks()
-            if lock_err:
-                print(lock_err)
-                return 1
-            result = turn(args.package, args.command == "enable")
+            with _adopted_locks() as lock_err:
+                if lock_err:
+                    print(lock_err)
+                    return 1
+                result = turn(args.package, args.command == "enable")
             print(result["message"])
             return 0 if result["ok"] else 1
 
@@ -1049,24 +1062,24 @@ def main(argv=None) -> int:
             return code
 
         if args.command in ("install", "upgrade"):
-            lock_err = _adopt_locks()
-            if lock_err:
-                print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
-                return 1
-            target = args.target if args.command == "install" else args.plugin_id
-            market_id = getattr(args, "market", "")
-            plan = plugin_market.preview_install(paths, target, market_id=market_id)
-            if args.dry_run:
-                out = {"ok": True, "dry_run": True, "plan": plan}
-                print(json.dumps(out, ensure_ascii=False, indent=1) if as_json else _format_preview(plan))
-                return 0
-            if not as_json:
-                print(_format_preview(plan))
-            if not _confirm_or_refuse("确认执行安装/升级并接受以上权限与风险提示？", args.yes):
-                msg = "未确认（非交互模式请加 --yes），已取消且未改动现网"
-                print(json.dumps({"ok": False, "message": msg, "plan": plan}, ensure_ascii=False) if as_json else msg)
-                return 1
-            done = plugin_market.commit_install(paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True)
+            with _adopted_locks() as lock_err:
+                if lock_err:
+                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                    return 1
+                target = args.target if args.command == "install" else args.plugin_id
+                market_id = getattr(args, "market", "")
+                plan = plugin_market.preview_install(paths, target, market_id=market_id)
+                if args.dry_run:
+                    out = {"ok": True, "dry_run": True, "plan": plan}
+                    print(json.dumps(out, ensure_ascii=False, indent=1) if as_json else _format_preview(plan))
+                    return 0
+                if not as_json:
+                    print(_format_preview(plan))
+                if not _confirm_or_refuse("确认执行安装/升级并接受以上权限与风险提示？", args.yes):
+                    msg = "未确认（非交互模式请加 --yes），已取消且未改动现网"
+                    print(json.dumps({"ok": False, "message": msg, "plan": plan}, ensure_ascii=False) if as_json else msg)
+                    return 1
+                done = plugin_market.commit_install(paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True)
             msg = f"已装好 {done['plugin_id']} v{done['version']}"
             if done.get("origin_preserved") and done.get("origin_market_id"):
                 msg += f"（保留原市场源 {done['origin_market_id']}）"
@@ -1078,12 +1091,12 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "rollback":
-            lock_err = _adopt_locks()
-            if lock_err:
-                print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
-                return 1
-            # Same as the web page: the version rolled back from is skipped, or the next market sync reinstalls it.
-            done = plugin_market.rollback_plugin(paths, args.plugin_id, record_bad_version=True)
+            with _adopted_locks() as lock_err:
+                if lock_err:
+                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                    return 1
+                # Same as the web page: the version rolled back from is skipped, or the next market sync reinstalls it.
+                done = plugin_market.rollback_plugin(paths, args.plugin_id, record_bad_version=True)
             msg = f"已将 {done['plugin_id']} 从 v{done['rolled_back_from']} 回滚到 v{done['current_version']}"
             if done["config_restored"]:
                 msg += f"，恢复了升级时清掉的 {len(done['config_restored'])} 个旧配置项"
@@ -1091,21 +1104,21 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "uninstall":
-            lock_err = _adopt_locks()
-            if lock_err:
-                print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
-                return 1
-            blockers = plugin_market.check_uninstall_blockers(paths, args.plugin_id)
-            if blockers:
-                msg = "；".join(blockers)
-                print(json.dumps({"ok": False, "message": msg}, ensure_ascii=False) if as_json else msg)
-                return 1
-            prompt = f"确认卸载 {args.plugin_id}（将强制清除密钥{'并删除数据目录' if args.purge else '，保留本地数据目录'}）？"
-            if not _confirm_or_refuse(prompt, args.yes):
-                msg = "未确认（非交互模式请加 --yes），已取消卸载"
-                print(json.dumps({"ok": False, "message": msg}, ensure_ascii=False) if as_json else msg)
-                return 1
-            done = plugin_market.uninstall_plugin(paths, args.plugin_id, keep_data=not args.purge)
+            with _adopted_locks() as lock_err:
+                if lock_err:
+                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                    return 1
+                blockers = plugin_market.check_uninstall_blockers(paths, args.plugin_id)
+                if blockers:
+                    msg = "；".join(blockers)
+                    print(json.dumps({"ok": False, "message": msg}, ensure_ascii=False) if as_json else msg)
+                    return 1
+                prompt = f"确认卸载 {args.plugin_id}（将强制清除密钥{'并删除数据目录' if args.purge else '，保留本地数据目录'}）？"
+                if not _confirm_or_refuse(prompt, args.yes):
+                    msg = "未确认（非交互模式请加 --yes），已取消卸载"
+                    print(json.dumps({"ok": False, "message": msg}, ensure_ascii=False) if as_json else msg)
+                    return 1
+                done = plugin_market.uninstall_plugin(paths, args.plugin_id, keep_data=not args.purge)
             msg = f"已卸载 {done['plugin_id']}（密钥已彻底清除）"
             print(json.dumps({**done, "message": msg}, ensure_ascii=False, indent=1) if as_json else msg)
             return 0
@@ -1148,11 +1161,11 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "login":
-            lock_err = _adopt_locks()
-            if lock_err:
-                print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
-                return 1
-            result = _cli_login(paths, args.plugin_id, as_json=as_json)
+            with _adopted_locks() as lock_err:
+                if lock_err:
+                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                    return 1
+                result = _cli_login(paths, args.plugin_id, as_json=as_json)
             print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
             return 0 if result["ok"] else 1
 
@@ -1184,11 +1197,13 @@ def main(argv=None) -> int:
 
         if args.command == "dev-install":
             if not args.dry_run:
-                lock_err = _adopt_locks()
-                if lock_err:
-                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
-                    return 1
-            result = plugin_dev.dev_install_plugin(paths, args.plugin_dir, dry_run=bool(args.dry_run))
+                with _adopted_locks() as lock_err:
+                    if lock_err:
+                        print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                        return 1
+                    result = plugin_dev.dev_install_plugin(paths, args.plugin_dir, dry_run=False)
+            else:
+                result = plugin_dev.dev_install_plugin(paths, args.plugin_dir, dry_run=True)
             print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
             return 0 if result["ok"] else 1
 
@@ -1198,16 +1213,16 @@ def main(argv=None) -> int:
                 print(json.dumps({"ok": False, "message": msg}, ensure_ascii=False) if as_json else msg)
                 return 2
             if args.apply:
-                lock_err = _adopt_locks()
-                if lock_err:
-                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
-                    return 1
-                result = plugin_migrate.apply_legacy_migration(
-                    paths,
-                    home_dir=args.home,
-                    manifests=args.manifest,
-                    backup_dir=args.backup_dir,
-                )
+                with _adopted_locks() as lock_err:
+                    if lock_err:
+                        print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                        return 1
+                    result = plugin_migrate.apply_legacy_migration(
+                        paths,
+                        home_dir=args.home,
+                        manifests=args.manifest,
+                        backup_dir=args.backup_dir,
+                    )
             else:
                 result = plugin_migrate.plan_legacy_migration(
                     paths,

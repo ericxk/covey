@@ -123,13 +123,19 @@ def restore_sandbox_env(environ: Mapping[str, str]) -> dict[str, str]:
 
 
 def private_dir(path) -> Path:
-    """``path`` made owner-only (with any missing above it), or made owner-only again when it is there (core/state.py
-    ensure_private_dir's way)."""
-    path = Path(path)
-    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    """``path`` made owner-only (creating each missing ancestor step-by-step at 0700 so shared parents never get 0755)."""
+    target = Path(path)
+    missing: list[Path] = []
+    cursor = target
+    while not cursor.exists() and cursor.parent != cursor:
+        missing.append(cursor)
+        cursor = cursor.parent
+    for step in reversed(missing):
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(step, 0o700)
     with contextlib.suppress(OSError):
-        path.chmod(0o700)
-    return path
+        target.chmod(0o700)
+    return target
 
 
 def _skip(leave_out):

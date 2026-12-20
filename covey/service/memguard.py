@@ -1356,15 +1356,28 @@ def codex_rg():
     return found[0] if found else None
 
 
+def _write_file_atomic(path, data, mode):
+    """Atomically write ``data`` to ``path`` without requiring an ``OWNER`` marker (for outbox alert copies)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = path.parent / f'.{path.name}.{os.getpid()}.{time.time_ns()}.tmp'
+    try:
+        tmp.write_bytes(data if isinstance(data, bytes) else data.encode())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
 def atomic_write(path, data, mode):
     path = Path(path)
     if path.exists() and OWNER.encode() not in path.read_bytes():
         raise SystemExit(f'refusing to overwrite {path}: not installed by {OWNER}')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f'.{path.name}.{os.getpid()}.tmp'
-    tmp.write_bytes(data if isinstance(data, bytes) else data.encode())
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    _write_file_atomic(path, data, mode)
 
 
 def stop_daemon(timeout=30):
@@ -1406,7 +1419,16 @@ def start_daemon():
 _ensured = {'checked': -1e9, 'started': -1e9, 'child': None}
 
 
-def migrate_legacy_data_dir(cfg, *, legacy_default=None, local_default=None, is_network=False):
+def migrate_legacy_data_dir(
+    cfg,
+    *,
+    legacy_default=None,
+    local_default=None,
+    is_network=False,
+    dry_run=False,
+    unlink_old=True,
+    migrated_outbox=None,
+):
     """Migrate a legacy default ``<service_root>/memory-guard`` on a network disk to host-local disk and carry over
     pending ``outbox/*.json`` alerts without losing data; custom ``--data-dir`` values are left untouched."""
     if not isinstance(cfg, dict) or not legacy_default or not local_default or not is_network:
@@ -1427,28 +1449,48 @@ def migrate_legacy_data_dir(cfg, *, legacy_default=None, local_default=None, is_
             same_as_legacy = False
     if not same_as_legacy:
         return cfg
-    target.mkdir(parents=True, exist_ok=True, mode=0o700)
-    old_outbox = current / 'outbox'
-    if old_outbox.is_dir():
-        new_outbox = target / 'outbox'
-        new_outbox.mkdir(parents=True, exist_ok=True, mode=0o700)
-        for item in sorted(old_outbox.glob('*.json')):
-            dest = new_outbox / item.name
-            if dest.exists():
-                continue
+    if not dry_run:
+        try:
+            target.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError as exc:
+            print(f'memguard: could not create local data dir {target}: {exc}', file=sys.stderr)
+            return cfg
+        old_outbox = current / 'outbox'
+        if old_outbox.is_dir():
+            new_outbox = target / 'outbox'
             try:
-                data = item.read_bytes()
-                atomic_write(dest, data, 0o600)
-                try:
-                    item.unlink()
-                except OSError as exc:
-                    print(f'memguard: migrated {item.name} but could not unlink legacy copy: {exc}', file=sys.stderr)
+                new_outbox.mkdir(parents=True, exist_ok=True, mode=0o700)
             except OSError as exc:
-                print(f'memguard: could not migrate outbox alert {item}: {exc}', file=sys.stderr)
+                print(f'memguard: could not create local outbox {new_outbox}: {exc}', file=sys.stderr)
+                return cfg
+            for item in sorted(old_outbox.glob('*.json')):
+                dest = new_outbox / item.name
+                if dest.exists():
+                    continue
+                try:
+                    data = item.read_bytes()
+                    _write_file_atomic(dest, data, 0o600)
+                    if migrated_outbox is not None:
+                        migrated_outbox.append(item)
+                    if unlink_old:
+                        try:
+                            item.unlink()
+                        except OSError as exc:
+                            print(f'memguard: migrated {item.name} but could not unlink legacy copy: {exc}', file=sys.stderr)
+                except OSError as exc:
+                    print(f'memguard: could not migrate outbox alert {item}: {exc}', file=sys.stderr)
     updated = dict(cfg)
     updated['data_dir'] = str(target)
     updated['data_mount'] = mount_of(target)
     return updated
+
+
+def _unlink_migrated_outbox(items):
+    for item in items:
+        try:
+            item.unlink()
+        except OSError as exc:
+            print(f'memguard: migrated {item.name} but could not unlink legacy copy: {exc}', file=sys.stderr)
 
 
 def _resolve_default_data_dirs():
@@ -1482,22 +1524,46 @@ def ensure(check_every=30, start_every=60):
         _ensured['child'] = None  # Reaped: one that found another supervisor running exits at once.
     if not INSTALLED.exists() or not CONFIG.exists():
         return 'not_installed'
-    if query(CONFIG, timeout=2) is not None:
-        return 'running'
     try:
         cfg = json.loads(CONFIG.read_text())
     except (OSError, ValueError):
         return 'not_installed'
+    live = query(CONFIG, timeout=2) is not None
+    legacy, local_default, is_net = _resolve_default_data_dirs()
+    needs_migration = (
+        cfg.get('owner') == OWNER
+        and bool(cfg.get('enabled'))
+        and migrate_legacy_data_dir(cfg, legacy_default=legacy, local_default=local_default, is_network=is_net, dry_run=True) != cfg
+    )
+    if live and not needs_migration:
+        return 'running'
     if cfg.get('owner') != OWNER or not cfg.get('enabled'):
         return 'disabled'
-    legacy, local_default, is_net = _resolve_default_data_dirs()
-    migrated = migrate_legacy_data_dir(cfg, legacy_default=legacy, local_default=local_default, is_network=is_net)
-    if migrated != cfg:
+    if live and needs_migration:
         try:
-            atomic_write(CONFIG, json.dumps(migrated, ensure_ascii=False, indent=1) + '\n', 0o600)
-        except OSError as exc:
-            print(f'memguard: could not persist migrated config: {exc}', file=sys.stderr)
-    if now - _ensured['started'] < start_every:
+            stop_daemon()
+        except SystemExit as exc:
+            print(f'memguard: could not stop live daemon for local migration: {exc}', file=sys.stderr)
+            return 'running'
+    if needs_migration:
+        copied = []
+        migrated = migrate_legacy_data_dir(
+            cfg,
+            legacy_default=legacy,
+            local_default=local_default,
+            is_network=is_net,
+            dry_run=False,
+            unlink_old=False,
+            migrated_outbox=copied,
+        )
+        if migrated != cfg:
+            try:
+                atomic_write(CONFIG, json.dumps(migrated, ensure_ascii=False, indent=1) + '\n', 0o600)
+            except OSError as exc:
+                print(f'memguard: could not persist migrated config: {exc}', file=sys.stderr)
+            else:
+                _unlink_migrated_outbox(copied)
+    if not live and now - _ensured['started'] < start_every:
         return 'waiting'
     _ensured['started'] = now
     _ensured['child'] = spawn_daemon()
@@ -1505,18 +1571,17 @@ def ensure(check_every=30, start_every=60):
 
 
 def cmd_enable(args):
-    cfg = json.loads(CONFIG.read_text()) if CONFIG.exists() else {'owner': OWNER}
-    if cfg.get('owner') != OWNER:
-        raise SystemExit(f'{CONFIG} belongs to {cfg.get("owner")!r}')
+    raw_cfg = json.loads(CONFIG.read_text()) if CONFIG.exists() else {'owner': OWNER}
+    if raw_cfg.get('owner') != OWNER:
+        raise SystemExit(f'{CONFIG} belongs to {raw_cfg.get("owner")!r}')
+    cfg = dict(raw_cfg)
+    legacy, local_default, is_net = (None, None, False)
     if not args.data_dir:
         legacy, local_default, is_net = _resolve_default_data_dirs()
-        cfg = migrate_legacy_data_dir(cfg, legacy_default=legacy, local_default=local_default, is_network=is_net)
+        cfg = migrate_legacy_data_dir(cfg, legacy_default=legacy, local_default=local_default, is_network=is_net, dry_run=True)
     data_dir = Path(args.data_dir or cfg.get('data_dir') or args.default_data_dir or '')
     if not data_dir.is_absolute():
         raise SystemExit('--data-dir must be an absolute path')
-    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    if not os.access(data_dir, os.W_OK):
-        raise SystemExit(f'{data_dir} is not writable')
     cfg.update(enabled=True, data_dir=str(data_dir), data_mount=mount_of(data_dir))
     if args.kill is not None:
         cfg['kill_enabled'] = args.kill == 'on'
@@ -1550,8 +1615,26 @@ def cmd_enable(args):
         return 0
     source = Path(__file__).resolve().read_bytes()
     stop_daemon()
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError as exc:
+        raise SystemExit(f'could not create {data_dir}: {exc}') from exc
+    if not os.access(data_dir, os.W_OK):
+        raise SystemExit(f'{data_dir} is not writable')
+    copied = []
+    if not args.data_dir:
+        migrate_legacy_data_dir(
+            raw_cfg,
+            legacy_default=legacy,
+            local_default=local_default,
+            is_network=is_net,
+            dry_run=False,
+            unlink_old=False,
+            migrated_outbox=copied,
+        )
     atomic_write(INSTALLED, source, 0o644)
     atomic_write(CONFIG, json.dumps(full, ensure_ascii=False, indent=1) + '\n', 0o600)
+    _unlink_migrated_outbox(copied)
     print(json.dumps({'installed': plan['install'], 'daemon': start_daemon()}, ensure_ascii=False, indent=1,
                      default=str))
     return 0

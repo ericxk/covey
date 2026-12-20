@@ -402,13 +402,24 @@ class Switch:
         except (ImportError, OSError):
             return self.state / "bridge.log"
 
+    def _target_manager_log(self) -> Path:
+        try:
+            from covey.core import local_paths
+            data_home = local_paths.data_home_for_service_root(self.root)
+            target = local_paths.manager_log(data_home, probe_write=False)
+            local_paths.prepare_local_dir(target.parent)
+            return target
+        except (ImportError, OSError, ValueError):
+            fallback = self.root / "manager.log"
+            fallback.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            return fallback
+
     def replace_manager(self):
         """End the running Manager; the boot watchdog starts one from its boot configuration within its interval, else
         this starts one as the old one ran. The new one must run a release that takes the manifests' lock directory."""
         old = self.manager_process()
         argv, environment = (cmdline(old["pid"]), environ_of(old["pid"])) if old else (None, None)
-        mgr_log = self._manager_log()
-        offset = self.size(mgr_log)
+        offset = self.mark(self._manager_log())
         if old:
             os.kill(int(old["pid"]), signal.SIGTERM)
             deadline = time.time() + 60
@@ -433,7 +444,7 @@ class Switch:
             # Not the old one's lock directory: a Manager takes the manifests' when it starts (adopt_service_lock_root).
             environment = {name: value for name, value in environment.items()
                            if name not in self.cenv.spellings(self.LOCK_ROOT_ENV)}
-            mgr_log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            mgr_log = self._target_manager_log()
             with open(mgr_log, "ab") as out:
                 subprocess.Popen(argv, cwd="/", env=environment, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                  start_new_session=True)
@@ -459,8 +470,19 @@ class Switch:
             return 0
 
     @staticmethod
+    def mark(path: Path) -> tuple[str, int | None, int]:
+        """Record ``(realpath, inode, size)`` so ``since()`` detects both rotation and path migration cleanly."""
+        try:
+            real = os.path.realpath(path)
+            st = os.stat(path)
+            return real, st.st_ino, st.st_size
+        except OSError:
+            return str(path), None, 0
+
+    @staticmethod
     def since(path, offset):
-        """What ``path`` got after ``offset``; when it was rotated meanwhile (shorter now), its .1 from there and it all."""
+        """What ``path`` got after ``offset`` (an int byte offset or a ``mark()`` tuple); reads from 0 when rotated
+        across paths or inodes, and appends ``.1`` from ``offset`` when rotated on the same path."""
         def read(name, start):
             try:
                 with open(name, "rb") as file:
@@ -468,6 +490,24 @@ class Switch:
                     return file.read().decode("utf-8", "replace")
             except OSError:
                 return ""
+        if isinstance(offset, tuple):
+            old_path, old_ino, old_size = offset
+            try:
+                cur_real = os.path.realpath(path)
+                cur_st = os.stat(path)
+            except OSError:
+                return ""
+            if old_ino is None or cur_real != old_path:
+                return read(path, 0)
+            if cur_st.st_ino == old_ino:
+                return read(path, old_size if cur_st.st_size >= old_size else 0)
+            rotated = path.with_name(path.name + ".1")
+            try:
+                if os.stat(rotated).st_ino == old_ino:
+                    return read(rotated, old_size) + read(path, 0)
+            except OSError:
+                pass
+            return read(path, 0)
         if Switch.size(path) >= offset:
             return read(path, offset)
         return read(path.with_name(path.name + ".1"), offset) + read(path, 0)
@@ -532,7 +572,7 @@ class Switch:
         self.drain(self.args.drain_minutes)
         self.change(value)
         manager_process, offset = self.replace_manager()
-        bridge_offset = self.size(self._bridge_log())
+        bridge_offset = self.mark(self._bridge_log())
         self.start()
         self.verify(value, manager_process, offset, bridge_offset)
 

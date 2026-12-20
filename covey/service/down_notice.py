@@ -63,7 +63,7 @@ def _classify_storage_error(text: str) -> str:
     return ""
 
 
-def storage_failure_hint(failed=None, *, log_path=None, state_dir=None, since=None) -> str:
+def storage_failure_hint(failed=None, *, log_path=None, state_dir=None, since=None, environ=None) -> str:
     """Identify EDQUOT/ENOSPC from a pass error or the latest crash tail of the service's logs."""
     from covey.core import local_paths
 
@@ -75,8 +75,14 @@ def storage_failure_hint(failed=None, *, log_path=None, state_dir=None, since=No
         raw_candidates.append(Path(log_path))
     if state_dir:
         base = Path(state_dir)
-        local_dir = local_paths.bridge_logs_dir(base, probe_write=False)
-        for folder in (local_dir, base):
+        folders = [base]
+        try:
+            local_dir = local_paths.bridge_logs_dir(base, probe_write=False, environ=environ)
+        except OSError:
+            local_dir = None
+        if local_dir is not None and local_dir != base:
+            folders.insert(0, local_dir)
+        for folder in folders:
             for name in ("bridge-console.log", "bridge.log"):
                 raw_candidates.append(folder / name)
     for cand in local_paths.dedup_existing_paths(raw_candidates):

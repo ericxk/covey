@@ -17,9 +17,11 @@ import logging
 import os
 from pathlib import Path
 import pwd
+import shutil
 import stat
 import sys
 import threading
+import time
 
 from covey.core import env as cenv
 from covey.core import private_home
@@ -56,8 +58,8 @@ class _Candidate:
     warning: str = ""
 
 
-def _safe_key_path(path: Path | str, mountinfo: str | os.PathLike[str] | None = None) -> str:
-    """Normalize ``path`` for stable hashing without issuing metadata syscalls onto a hung network mount."""
+def safe_resolve_path(path: Path | str, mountinfo: str | os.PathLike[str] | None = None) -> str:
+    """Normalize ``path`` without issuing metadata syscalls onto a hung network mount."""
     expanded = os.path.expanduser(os.fspath(path))
     if mountinfo is not None:
         return fs.safe_resolve(expanded, fs.read_mountinfo(mountinfo))
@@ -72,12 +74,12 @@ def service_key(state_dir: Path | str, mountinfo: str | os.PathLike[str] | None 
     On Linux, resolves symlinks via ``fs.safe_resolve`` so a hung hard-NFS mount cannot block key derivation while
     remaining byte-identical to ``Path.resolve()`` for local paths and canonical network paths.
     """
-    return hashlib.sha256(_safe_key_path(state_dir, mountinfo=mountinfo).encode()).hexdigest()[:24]  # taste: ignore[TASTE017]
+    return hashlib.sha256(safe_resolve_path(state_dir, mountinfo=mountinfo).encode()).hexdigest()[:24]  # taste: ignore[TASTE017]
 
 
 def data_key(data_home: Path | str, mountinfo: str | os.PathLike[str] | None = None) -> str:
     """Stable 16-hex identifier for a data home so sibling deployments never collide on local disk."""
-    return hashlib.sha256(_safe_key_path(data_home, mountinfo=mountinfo).encode()).hexdigest()[:16]
+    return hashlib.sha256(safe_resolve_path(data_home, mountinfo=mountinfo).encode()).hexdigest()[:16]
 
 
 def _safe_name(value: str, label: str) -> str:
@@ -182,45 +184,55 @@ def ensure_private_dir(
 ) -> Path:
     """Create (if missing) and validate an owner-only ``0700`` non-symlink directory, with optional probe write.
 
-    For shared temporary parents without a sticky bit (such as ``/tmp`` on some Linux containers), pass
-    ``allow_unsticky_parent=True``: the target itself is still opened with ``O_NOFOLLOW`` and required to be an
-    existing or newly created ``0700`` directory owned by the effective uid.
+    Walks from the nearest existing safe ancestor step-by-step using ``os.mkdir(..., 0o700)`` and ``O_NOFOLLOW``
+    validation at every level so intermediate ancestors under shared parents (such as ``/var/tmp`` or ``/tmp``)
+    are never created with ``0o755`` under ``umask 0022``.
     """
     target = Path(path)
     if not target.is_absolute() or ".." in target.parts or len(target.parts) < 2:
         raise ValueError(f"private directory must be an absolute normalized path: {target}")
 
-    parent = target.parent
-    if not parent.exists():
-        # Verify the nearest existing ancestor before creating missing home subdirectories.
-        ancestor = parent
-        while not ancestor.exists() and ancestor.parent != ancestor:
-            ancestor = ancestor.parent
-        _check_parent_safety(ancestor, allow_unsticky_parent)
-        parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ancestor = target.parent if target.exists() or target.is_symlink() else target
+    while not ancestor.exists() and ancestor.parent != ancestor:
+        ancestor = ancestor.parent
+    shared_parent = _check_parent_safety(ancestor, allow_unsticky_parent)
+    rel_parts = target.relative_to(ancestor).parts
+    if not rel_parts:
+        raise ValueError(f"private directory must not be root: {target}")
 
-    shared_parent = _check_parent_safety(parent, allow_unsticky_parent)
-    with contextlib.suppress(FileExistsError):
-        os.mkdir(target, 0o700)
-
-    dir_fd = os.open(target, _DIR_OPEN_FLAGS)
-    try:
-        st = os.fstat(dir_fd)
-        euid = os.geteuid()
-        if not stat.S_ISDIR(st.st_mode) or st.st_uid != euid:
-            raise ValueError(f"{target} must be a directory owned by uid {euid}")
-        mode = stat.S_IMODE(st.st_mode)
-        if mode != 0o700:
-            if shared_parent or allow_unsticky_parent:
-                raise ValueError(f"{target} must have mode 0700 under shared parent (got {oct(mode)})")
-            os.fchmod(dir_fd, 0o700)
-            if stat.S_IMODE(os.fstat(dir_fd).st_mode) != 0o700:
-                raise ValueError(f"could not tighten {target} to mode 0700")
-        if probe_write:
-            _probe_dir_write(dir_fd)
-    finally:
-        os.close(dir_fd)
+    euid = os.geteuid()
+    step = ancestor
+    for idx, part in enumerate(rel_parts):
+        step = step / part
+        step_shared = shared_parent if idx == 0 else False
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(step, 0o700)
+        dir_fd = os.open(step, _DIR_OPEN_FLAGS)
+        try:
+            st = os.fstat(dir_fd)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != euid:
+                raise ValueError(f"{step} must be a directory owned by uid {euid}")
+            mode = stat.S_IMODE(st.st_mode)
+            if mode != 0o700:
+                if step_shared or (idx == 0 and allow_unsticky_parent and shared_parent):
+                    raise ValueError(f"{step} must have mode 0700 under shared parent (got {oct(mode)})")
+                os.fchmod(dir_fd, 0o700)
+                if stat.S_IMODE(os.fstat(dir_fd).st_mode) != 0o700:
+                    raise ValueError(f"could not tighten {step} to mode 0700")
+            if probe_write and idx == len(rel_parts) - 1:
+                _probe_dir_write(dir_fd)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(dir_fd)
     return target
+
+
+def prepare_local_dir(path: Path | str, probe_write: bool = False) -> Path:
+    """Create and verify a host-local ``0700`` directory step-by-step without ``0o755`` parent poisoning."""
+    target = Path(path)
+    if not target.is_absolute():
+        target = target.resolve()
+    return ensure_private_dir(target, allow_unsticky_parent=True, probe_write=probe_write)
 
 
 def _darwin_user_cache_dir() -> Path | None:
@@ -392,9 +404,10 @@ def bridge_logs_dir(
     state_dir: Path | str,
     roots: LocalRoots | None = None,
     probe_write: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> Path:
     """Host-local log directory for a Bridge instance."""
-    resolved = roots or resolve_local_roots(probe_write=probe_write)
+    resolved = roots or resolve_local_roots(environ=environ, probe_write=probe_write)
     return resolved.logs_root / service_key(state_dir)
 
 
@@ -402,27 +415,30 @@ def bridge_log(
     state_dir: Path | str,
     roots: LocalRoots | None = None,
     probe_write: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> Path:
     """Host-local path for ``bridge.log``."""
-    return bridge_logs_dir(state_dir, roots, probe_write=probe_write) / "bridge.log"
+    return bridge_logs_dir(state_dir, roots, probe_write=probe_write, environ=environ) / "bridge.log"
 
 
 def state_log(
     state_dir: Path | str,
     roots: LocalRoots | None = None,
     probe_write: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> Path:
     """Host-local path for ``state.log``."""
-    return bridge_logs_dir(state_dir, roots, probe_write=probe_write) / place.LOG
+    return bridge_logs_dir(state_dir, roots, probe_write=probe_write, environ=environ) / place.LOG
 
 
 def service_logs_dir(
     data_home: Path | str,
     roots: LocalRoots | None = None,
     probe_write: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> Path:
     """Host-local log directory for Manager, boot watchdog and memory watchdog."""
-    resolved = roots or resolve_local_roots(probe_write=probe_write)
+    resolved = roots or resolve_local_roots(environ=environ, probe_write=probe_write)
     return resolved.logs_root / f"service-{data_key(data_home)}"
 
 
@@ -430,9 +446,10 @@ def manager_log(
     data_home: Path | str,
     roots: LocalRoots | None = None,
     probe_write: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> Path:
     """Host-local path for ``manager.log``."""
-    return service_logs_dir(data_home, roots, probe_write=probe_write) / "manager.log"
+    return service_logs_dir(data_home, roots, probe_write=probe_write, environ=environ) / "manager.log"
 
 
 def plugin_logs_root(
@@ -491,9 +508,10 @@ def core_cache_dir(
     name: str,
     roots: LocalRoots | None = None,
     probe_write: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> Path:
     """Host-local rebuildable cache directory for a core subsystem (such as ``turn-index`` or ``launch-models``)."""
-    resolved = roots or resolve_local_roots(probe_write=probe_write)
+    resolved = roots or resolve_local_roots(environ=environ, probe_write=probe_write)
     return resolved.cache_root / f"core-{data_key(data_home)}" / _safe_name(name, "cache name")
 
 
@@ -515,7 +533,7 @@ def _explicit_tmpdir(
     if not override or "\0" in override:
         return None
     try:
-        return Path(_safe_key_path(override, mountinfo=mountinfo))
+        return Path(safe_resolve_path(override, mountinfo=mountinfo))
     except (OSError, RuntimeError) as exc:
         _LOG.warning("ignoring unresolvable COVEY_TMPDIR %r: %s", override, exc)
         return None
@@ -571,14 +589,62 @@ def data_home_for_service_root(root: Path | str) -> Path:
     return path.parent if path.name == "bridge-services" else path
 
 
+@contextlib.contextmanager
+def prepared_deploy_tmpdir(
+    data_home: Path | str,
+    stamp: str = "",
+    fallback: Path | str | None = None,
+    environ: Mapping[str, str] | None = None,
+    cleanup_fallback: bool = False,
+):
+    """Prepare an executable host-local deployment ``TMPDIR`` with ``0700`` validation, safe fallback and exit cleanup."""
+    env = os.environ if environ is None else environ
+    explicit = _explicit_tmpdir(env) is not None
+    fallback_path = Path(fallback) if fallback is not None else Path(data_home) / "tmp"
+    managed_key = ""
+    if not explicit:
+        with contextlib.suppress(OSError, ValueError):
+            managed_key = data_key(data_home)
+
+    chosen = fallback_path
+    created_here = False
+    try:
+        candidate = deploy_tmp(data_home, stamp=stamp, environ=env, probe_write=False)
+        existed = candidate.exists()
+        prepare_local_dir(candidate, probe_write=False)
+        chosen = candidate
+        created_here = not existed
+    except (OSError, ValueError) as exc:
+        _LOG.warning("host-local deploy TMPDIR unavailable, falling back to %s: %s", fallback_path, exc)
+        fb_existed = fallback_path.exists()
+        fallback_path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        chosen = fallback_path
+        created_here = not fb_existed
+    try:
+        yield chosen
+    finally:
+        if created_here and (chosen != fallback_path or cleanup_fallback):
+            shutil.rmtree(chosen, ignore_errors=True)
+            if (
+                not explicit
+                and chosen != fallback_path
+                and managed_key
+                and chosen.parent.name == managed_key
+                and chosen.parent.parent.name == "deploy-tmp"
+            ):
+                with contextlib.suppress(OSError):
+                    chosen.parent.rmdir()
+
+
 def state_cache_dir(
     state_dir: Path | str,
     name: str,
     roots: LocalRoots | None = None,
     probe_write: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> Path:
     """Host-local rebuildable cache directory scoped to one ``state_dir`` so sibling instances never collide."""
-    return core_cache_dir(state_dir, name, roots=roots, probe_write=probe_write)
+    return core_cache_dir(state_dir, name, roots=roots, probe_write=probe_write, environ=environ)
 
 
 def state_cache_file(
@@ -589,9 +655,12 @@ def state_cache_file(
     legacy_path: Path | str | None = None,
     roots: LocalRoots | None = None,
     probe_write: bool = False,
+    environ: Mapping[str, str] | None = None,
 ) -> Path:
     """Host-local cache file for ``state_dir``; writers always use local disk, readers fall back read-only to legacy."""
-    primary = state_cache_dir(state_dir, name, roots=roots, probe_write=probe_write) / _safe_name(filename, "cache filename")
+    primary = state_cache_dir(state_dir, name, roots=roots, probe_write=probe_write, environ=environ) / _safe_name(
+        filename, "cache filename"
+    )
     if for_write:
         return primary
     legacy = Path(legacy_path) if legacy_path is not None else Path(state_dir) / name / filename
@@ -623,16 +692,27 @@ def ensure_bridge_log_symlink(state_dir: Path | str, local_log: Path | str) -> b
     if legacy == target:
         return True
     try:
+        if legacy.exists() and target.exists():
+            with contextlib.suppress(OSError):
+                if os.path.samefile(legacy, target) and not legacy.is_symlink():
+                    return True
         if legacy.is_symlink():
             if os.readlink(legacy) == str(target):
                 return True
             legacy.unlink()
+        elif legacy.is_dir():
+            _LOG.warning("refusing to replace directory at %s with compat bridge.log symlink", legacy)
+            return False
         elif legacy.exists():
             backup = Path(state_dir) / "bridge.log.pre-m1"
-            if not backup.exists() and not backup.is_symlink():
-                os.replace(legacy, backup)
-            else:
-                legacy.unlink()
+            if backup.exists() or backup.is_symlink():
+                stamp = int(time.time())
+                backup = Path(state_dir) / f"bridge.log.pre-m1.{stamp}"
+                seq = 1
+                while backup.exists() or backup.is_symlink():
+                    backup = Path(state_dir) / f"bridge.log.pre-m1.{stamp}-{seq}"
+                    seq += 1
+            os.replace(legacy, backup)
         os.symlink(str(target), legacy)
         return True
     except OSError as exc:

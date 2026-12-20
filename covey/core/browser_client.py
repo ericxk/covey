@@ -51,11 +51,11 @@ def runtime_root(home_dir: Path, probe_write: bool = False) -> Path:
 
 
 def service_dir(home_dir: Path) -> Path:
-    return runtime_root(home_dir) / SERVICE
+    return Path(home_dir) / SERVICE
 
 
 def profile_lock(home_dir: Path) -> Path:
-    return runtime_root(home_dir) / PROFILE_LOCK
+    return Path(home_dir) / PROFILE_LOCK
 
 
 def disk_cache_dir(home_dir: Path) -> Path:
@@ -63,8 +63,11 @@ def disk_cache_dir(home_dir: Path) -> Path:
 
 
 def log_file(home_dir: Path) -> Path:
-    """Host-local log file for the persistent browser service."""
-    return local_paths.service_logs_dir(data_home_of(home_dir), probe_write=False) / "browser-service.log"
+    """Host-local log file for the persistent browser service (falls back to legacy ``service/service.log``)."""
+    try:
+        return local_paths.service_logs_dir(data_home_of(home_dir), probe_write=False) / "browser-service.log"
+    except OSError:
+        return service_dir(home_dir) / "service.log"
 
 
 @contextlib.contextmanager

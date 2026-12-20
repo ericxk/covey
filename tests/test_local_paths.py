@@ -249,8 +249,7 @@ class ResolveRootsLinuxAndDarwinTest(unittest.TestCase):
             items = orig_linux_candidates(kind, env, resolved_home, cur_uid)
             remapped = []
             for item in items:
-                text = str(item.path)
-                if text.startswith("/var/tmp/"):
+                if item.path.parent == Path("/var/tmp"):
                     remapped.append(local_paths._Candidate(
                         fake_var_tmp / item.path.name,
                         item.allow_unsticky_parent,
@@ -540,7 +539,10 @@ class ResolveRootsLinuxAndDarwinTest(unittest.TestCase):
 
         # Hash parity with core/process.py and state/place.py for local, symlinked-local and canonical NFS paths.
         for sample in (real_state, link_state, net_state):
-            self.assertEqual(local_paths.service_key(sample, mountinfo=mountinfo), process.service_key(sample))
+            self.assertEqual(
+                local_paths.service_key(sample, mountinfo=mountinfo),
+                process.service_key(sample, mountinfo=mountinfo),
+            )
             self.assertEqual(local_paths.service_key(sample, mountinfo=mountinfo), place.service_key(sample))
             expected_data_key = hashlib.sha256(str(sample.resolve()).encode()).hexdigest()[:16]
             self.assertEqual(local_paths.data_key(sample, mountinfo=mountinfo), expected_data_key)
@@ -753,6 +755,76 @@ class LocalPathsCliTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertEqual(out.getvalue(), "")
         self.assertIn("no writable local directory", err.getvalue())
+
+    def test_ensure_private_dir_and_core_mkdir_never_poison_shared_parent_under_umask_0022(self):
+        import stat
+        from covey.core import logs, process, state
+        from covey.service import install
+
+        shared_tmp = self.root / "shared-var-tmp"
+        shared_tmp.mkdir(mode=0o777)
+        os.chmod(shared_tmp, 0o1777)
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+
+        # 1) local_paths.ensure_private_dir creates every missing ancestor strictly 0o700 under sticky parent.
+        nested = shared_tmp / "covey-cache-u1" / "plugins-x" / "demo" / "tmp"
+        local_paths.ensure_private_dir(nested, probe_write=False)
+        for level in (shared_tmp / "covey-cache-u1", shared_tmp / "covey-cache-u1" / "plugins-x", nested.parent, nested):
+            self.assertEqual(stat.S_IMODE(level.stat().st_mode), 0o700, f"{level} poisoned under umask 0022")
+        # Subsequent strict probe on the top root under shared parent must pass (not raise ValueError 0o755).
+        local_paths.ensure_private_dir(shared_tmp / "covey-cache-u1", probe_write=True)
+
+        # 2) state.ensure_private_dir, process.open_log_fd, and logs.line_log also create 0o700 ancestors.
+        state_nested = shared_tmp / "covey-state-u2" / "logs" / "sub"
+        state.ensure_private_dir(state_nested)
+        local_paths.ensure_private_dir(shared_tmp / "covey-state-u2", probe_write=True)
+
+        log_path = shared_tmp / "covey-state-u3" / "logs" / "a.log"
+        with process.open_log_fd(log_path) as fd:
+            self.assertIsInstance(fd, int)
+        local_paths.ensure_private_dir(shared_tmp / "covey-state-u3", probe_write=True)
+
+        line_path = shared_tmp / "covey-state-u4" / "logs" / "b.log"
+        logs.line_log(line_path, max_bytes=1024)("hello")
+        local_paths.ensure_private_dir(shared_tmp / "covey-state-u4", probe_write=True)
+
+        # 3) prepared_deploy_tmpdir creates 0o700, degrades on error, and cleans up freshly created dir + empty parent.
+        data = self.root / "deploy-data"
+        data.mkdir()
+        fallback = self.root / "deploy-fallback"
+        with local_paths.prepared_deploy_tmpdir(data, "stamp-1", fallback=fallback) as td:
+            self.assertTrue(td.is_dir())
+            self.assertEqual(stat.S_IMODE(td.stat().st_mode), 0o700)
+            created_path = td
+        self.assertFalse(created_path.exists(), "prepared_deploy_tmpdir must clean up freshly created dir")
+        self.assertFalse(created_path.parent.exists(), "prepared_deploy_tmpdir must prune empty data_key parent")
+
+        with mock.patch.object(local_paths, "deploy_tmp", side_effect=OSError("disk full")):
+            with local_paths.prepared_deploy_tmpdir(data, "stamp-2", fallback=fallback) as fb:
+                self.assertEqual(fb, fallback)
+                self.assertTrue(fallback.is_dir())
+
+        # 4) cron_line sets umask 077 before mkdir -p.
+        self.assertIn("umask 077", install.cron_line(data / "bridge-services"))
+
+        # 5) ensure_bridge_log_symlink preserves second backup instead of deleting and skips directory target.
+        st_dir = self.root / "symlink-state"
+        st_dir.mkdir()
+        loc_log = self.root / "local-bridge.log"
+        loc_log.write_text("new\n", encoding="utf-8")
+        (st_dir / "bridge.log.pre-m1").write_text("first-old\n", encoding="utf-8")
+        (st_dir / "bridge.log").write_text("second-old\n", encoding="utf-8")
+        self.assertTrue(local_paths.ensure_bridge_log_symlink(st_dir, loc_log))
+        self.assertTrue((st_dir / "bridge.log").is_symlink())
+        extra_backups = list(st_dir.glob("bridge.log.pre-m1.*"))
+        self.assertEqual(len(extra_backups), 1)
+        self.assertEqual(extra_backups[0].read_text(encoding="utf-8"), "second-old\n")
+
+        dir_state = self.root / "symlink-dir-state"
+        (dir_state / "bridge.log").mkdir(parents=True)
+        self.assertFalse(local_paths.ensure_bridge_log_symlink(dir_state, loc_log))
+        self.assertTrue((dir_state / "bridge.log").is_dir())
 
 
 if __name__ == "__main__":

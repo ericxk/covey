@@ -494,9 +494,16 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # Its own log on host-local disk, kept by size; maintain a best-effort <state>/bridge.log compat symlink
             # for pre-M1 deploy scripts without ever blocking startup on full/degraded network storage.
             from covey.core import local_paths
-            from covey.core.logs import keep_log
-            log = local_paths.bridge_log(ctx.state_dir, probe_write=False)
+            from covey.core.logs import keep_log, rotate_stream_log
+            try:
+                log = local_paths.bridge_log(ctx.state_dir, probe_write=False)
+            except OSError:
+                log = ctx.state_dir / "bridge.log"
             log_to(log)
+            try:
+                rotate_stream_log(log)
+            except OSError:
+                pass
             local_paths.ensure_bridge_log_symlink(ctx.state_dir, log)
             threading.Thread(target=keep_log, args=(log, self.runtime.shutdown), name="bridge-log", daemon=True).start()
         self.log_start(ctx)

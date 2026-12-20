@@ -219,6 +219,8 @@ class PluginLogRing:
         where = f"plugin log {self.plugin_id}"
         try:
             fd = self._open()
+            if fd < 0:
+                return
             size = os.fstat(fd).st_size
             chunk: list[bytes] = []
             for line in lines:
@@ -238,8 +240,12 @@ class PluginLogRing:
                             raise
                         storage_watch.note_failure(close_exc, where, path=self.log_path)
                         rotate_close_exc = close_exc
+                    if self._disk_disabled:
+                        return
                     os.replace(self.log_path, self.log_path.with_name(self.log_path.name + ".1"))
                     fd = self._open()
+                    if fd < 0:
+                        return
                     size = 0
                 chunk.append(line)
                 size += len(line)
@@ -258,13 +264,14 @@ class PluginLogRing:
                     ):
                         self._last_heal_at = now
                         self._close_quota_streak = 0
-                        try:
-                            os.replace(self.log_path, self.log_path.with_name(self.log_path.name + ".1"))
-                        except OSError as heal_exc:
-                            LOG.debug("plugin %s: self-heal log rotation failed (%s)", self.plugin_id, heal_exc)
-                        else:
-                            LOG.info("plugin %s: rotated log to a fresh inode after repeated close quota errors",
-                                     self.plugin_id)
+                        if not self._disk_disabled:
+                            try:
+                                os.replace(self.log_path, self.log_path.with_name(self.log_path.name + ".1"))
+                            except OSError as heal_exc:
+                                LOG.debug("plugin %s: self-heal log rotation failed (%s)", self.plugin_id, heal_exc)
+                            else:
+                                LOG.info("plugin %s: rotated log to a fresh inode after repeated close quota errors",
+                                         self.plugin_id)
                 else:
                     self._close_quota_streak = 0
                 raise
@@ -294,13 +301,21 @@ class PluginLogRing:
     def _open(self) -> int:
         """The log file opened for appending, ``0o600`` (its folder made at the first open, and again once it is gone)."""
         assert self.log_path is not None
+        if self._disk_disabled:
+            return -1
         if not self._folder_made:
             ensure_private_dir(self.log_path.parent)
             self._folder_made = True
+        if self._disk_disabled:
+            return -1
         try:
             fd = os.open(self.log_path, _OPEN_FLAGS, 0o600)
         except FileNotFoundError:
+            if self._disk_disabled:
+                return -1
             ensure_private_dir(self.log_path.parent)
+            if self._disk_disabled:
+                return -1
             fd = os.open(self.log_path, _OPEN_FLAGS, 0o600)
         try:
             os.fchmod(fd, 0o600)

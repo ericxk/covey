@@ -38,6 +38,7 @@ from covey.core import (
     channel_ids,
     extensions,
     file_cache,
+    local_paths,
     look,
     mcp_tap,
     paths as cpaths,
@@ -3122,6 +3123,7 @@ class WebPlugins:
         self._dirty_last_push = 0.0
         self._dirty_timer: threading.Timer | None = None
         self._bound_supervisor_id: int | None = None
+        self._bound_manager_id: int | None = None
         self._bump = 0
         self._ops_cache: tuple[str, Any, list[dict[str, Any]]] | None = None
         self._updates_cache: tuple[Any, dict[str, dict[str, Any]]] | None = None
@@ -3171,23 +3173,34 @@ class WebPlugins:
         if hasattr(supervisor, "add_notification_listener"):
             supervisor.add_notification_listener(self._on_plugin_notification)
 
+    def _bind_manager(self, mgr: Any) -> None:
+        if hasattr(mgr, "supervisor"):
+            self._bind_supervisor(mgr.supervisor)
+        mgr_id = id(mgr)
+        with self._lock:
+            if self._bound_manager_id == mgr_id:
+                return
+            self._bound_manager_id = mgr_id
+        if hasattr(mgr, "add_before_stop_listener"):
+            mgr.add_before_stop_listener(self.close_panel_mcp)
+
     def bind_live(self) -> None:
         """Listen to the live PluginManager's notifications as soon as the Bridge attaches it, before its plugins start
         (app/unified.py ``_start_plugins``): bound on the first ``plugin_op`` only, the workbench.dirty and auth.status a plugin
         sent before the page's first operation reached no one."""
         live = getattr(self.runtime, "plugins", None)
         if live is not None and hasattr(live, "supervisor"):
-            self._bind_supervisor(live.supervisor)
+            self._bind_manager(live)
 
     def manager(self) -> PluginManager:
         """Resolve the live ``PluginManager`` attached to ``runtime.plugins``, or build a lazy fallback instance."""
         live = getattr(self.runtime, "plugins", None)
         if live is not None and hasattr(live, "supervisor") and hasattr(live, "auth") and hasattr(live, "paths"):
-            self._bind_supervisor(live.supervisor)
+            self._bind_manager(live)
             return live
         with self._lock:
             if self._fallback_manager is not None:
-                self._bind_supervisor(self._fallback_manager.supervisor)
+                self._bind_manager(self._fallback_manager)
                 return self._fallback_manager
             if live is not None and hasattr(live, "paths"):
                 paths = live.paths
@@ -3195,7 +3208,7 @@ class WebPlugins:
                 state_dir = Path(self.env.state_dir) if self.env.state_dir else None
                 paths = plugin_store.resolve_paths(state_dir=state_dir)
             self._fallback_manager = PluginManager(paths)
-            self._bind_supervisor(self._fallback_manager.supervisor)
+            self._bind_manager(self._fallback_manager)
             return self._fallback_manager
 
     def _on_plugin_notification(self, plugin_id: str, method: str, params: dict[str, Any]) -> None:
@@ -5800,14 +5813,26 @@ class WebPlugins:
             cache_upload_root = mgr.paths.plugin_cache_dir(pid) / OUTBOUND_UPLOAD_DIR
             self._sweep_expired_outbound_uploads(data_upload_root)
             self._sweep_expired_outbound_uploads(cache_upload_root)
+            try:
+                mgr.supervisor.ensure_started(pid)
+            except Exception as exc:  # noqa: BLE001 - cold-start plugin before reading capabilities
+                clean_err = mgr.supervisor.log_ring(pid).sanitize(str(exc))
+                return (
+                    f"插件启动失败，未能发送附件：{clean_err}",
+                    {
+                        "outcome": "NOT_SENT",
+                        "retryable": True,
+                        "error_code": "plugin_start_failed",
+                        "error_text": _clip_chars(clean_err, 240),
+                    },
+                    False,
+                )
             caps = mgr.supervisor.plugin_capabilities(pid)
             upload_root = cache_upload_root if caps.get("outbound_upload_in_cache_dir") is True else data_upload_root
             stage_dir = upload_root / f"op-{uuid.uuid4().hex}"
             try:
-                upload_root.mkdir(parents=True, exist_ok=True)
-                os.chmod(upload_root, 0o700)
-                stage_dir.mkdir(parents=True, exist_ok=True)
-                os.chmod(stage_dir, 0o700)
+                local_paths.ensure_private_dir(upload_root)
+                local_paths.ensure_private_dir(stage_dir)
                 fetched = web_files.fetch(self.fetch_upload, stage_dir, files_req)
                 staged_meta: list[dict[str, Any]] = []
                 for req_item, item in zip(files_req, fetched):

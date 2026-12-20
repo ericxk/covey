@@ -61,7 +61,9 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 with open(_os.path.join(_cache, "init_seen.json"), "w", encoding="utf-8") as _fh:
                     json.dump(_init_record, _fh, ensure_ascii=False)
             _res = {"ok": True, "version": params.get("version", "1.0.0"), "auth_state": "signed_in"}
-            if _data and _os.path.exists(_os.path.join(_data, "enable_cache_upload.flag")):
+            if _data and _os.path.exists(_os.path.join(_data, "enable_cache_upload_list.flag")):
+                _res["capabilities"] = ["outbound_upload_in_cache_dir"]
+            elif _data and _os.path.exists(_os.path.join(_data, "enable_cache_upload.flag")):
                 _res["capabilities"] = {"outbound_upload_in_cache_dir": True}
             send({
                 "jsonrpc": "2.0",
@@ -2156,6 +2158,27 @@ class WebPluginImOpsTest(WebCase):
         )
         self.assertFalse(stale_data.exists())
         self.assertFalse(stale_cache.exists())
+
+        # 4) P1-5 & P2-1: stop_plugin clears capabilities; list[str] capabilities form works;
+        #    cold-start _act_im_write calls ensure_started BEFORE choosing upload root so first send hits cache_dir.
+        self.mgr.supervisor.stop_plugin("demo-im")
+        self.assertEqual(self.mgr.supervisor.plugin_capabilities("demo-im"), {}, "stop_plugin must clear cached capabilities")
+        (data_dir / "enable_cache_upload.flag").unlink(missing_ok=True)
+        (data_dir / "enable_cache_upload_list.flag").write_text("1", encoding="utf-8")
+        res_cold = self._run_op(
+            action="im_send",
+            plugin_id="demo-im",
+            client_msg_id="cvm_cap_cold_0000000000003",
+            chat_id="c_group_1",
+            text="",
+            files=files_payload,
+        )
+        self.assertEqual(res_cold["state"], "done")
+        recorded_cold = json.loads((data_dir / "last_send_files.json").read_text(encoding="utf-8"))
+        self.assertTrue(
+            Path(recorded_cold[0]["path"]).resolve().is_relative_to((cache_dir / "outbound-uploads").resolve()),
+            f"cold-start list[str] opt-in plugin must receive cache_dir on first attachment, got {recorded_cold[0]['path']}",
+        )
 
 
 if __name__ == "__main__":

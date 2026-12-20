@@ -50,9 +50,11 @@ def _open_regular_file(
     existing_bases: list[Path] = []
     for candidate in raw_roots:
         try:
-            existing_bases.append(Path(candidate).resolve(strict=True))
+            resolved = Path(candidate).resolve(strict=True)
         except OSError:
             continue
+        if resolved.is_dir():
+            existing_bases.append(resolved)
     if not existing_bases:
         raise MediaRefused("插件数据目录不存在")
     matched_base: Path | None = None
@@ -69,17 +71,21 @@ def _open_regular_file(
     if not parts:
         raise MediaRefused(f"插件给的{label}路径是目录")
     base = matched_base
-    fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+    cloexec = getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | cloexec)
+    except OSError as exc:
+        raise MediaRefused("插件数据目录不存在") from exc
     try:
         for name in parts[:-1]:
             try:
-                nxt = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                nxt = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | cloexec, dir_fd=fd)
             except OSError as exc:
                 raise MediaRefused(f"{label}路径中间有软链或目录不存在") from exc
             os.close(fd)
             fd = nxt
         try:
-            leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | cloexec, dir_fd=fd)
         except OSError as exc:
             raise MediaRefused(f"{label}不存在或是软链" if label == "文件" else f"{label}文件不存在或是软链") from exc
     finally:

@@ -384,8 +384,12 @@ def log_files(state_dir: Path, since: float) -> tuple:
     """(bridge.log and its rotated copies changed since ``since``, oldest first; what kept the folder or a file from
     being looked at, in words). Scans both host-local and legacy directories and deduplicates by ``(st_dev, st_ino)``."""
     found, problems = [], []
-    local_dir = local_paths.bridge_logs_dir(state_dir, probe_write=False)
-    dirs = [local_dir] if local_dir == Path(state_dir) else [local_dir, Path(state_dir)]
+    legacy_dir = Path(state_dir)
+    try:
+        local_dir = local_paths.bridge_logs_dir(state_dir, probe_write=False)
+    except OSError:
+        local_dir = legacy_dir
+    dirs = [local_dir] if local_dir == legacy_dir else [local_dir, legacy_dir]
     any_listed = False
     list_errors: list[str] = []
     seen_inodes: set[tuple[int, int]] = set()
@@ -638,8 +642,11 @@ KILLED = ("killed", "kill_pending")  # A kill's results that took (not_enabled, 
 def memory_guard_part(home: Path, since: float) -> dict:
     """The memory watchdog's events in the window by kind, rule and result; ``kills`` the processes it did kill (a
     group kill's ``killed`` of them). Scans host-local and legacy directories deduplicated by ``(st_dev, st_ino)``."""
-    local_folder = local_paths.service_logs_dir(home, probe_write=False) / "memory-guard"
     legacy_folder = home / "bridge-services" / "memory-guard"
+    try:
+        local_folder = local_paths.service_logs_dir(home, probe_write=False) / "memory-guard"
+    except OSError:
+        local_folder = legacy_folder
     folders = [local_folder] if local_folder == legacy_folder else [local_folder, legacy_folder]
     groups, bad, present, unread = {}, 0, False, []
     seen_inodes: set[tuple[int, int]] = set()

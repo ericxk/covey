@@ -891,6 +891,40 @@ class GenerationTest(Case):
                             for line in logs), logs)
         self.assertTrue(any(line.startswith("turn index follow changed=1 rows=2 indexed=2") for line in logs), logs)
 
+    def test_local_cache_cold_start_creates_nested_parent_rebuilds_if_wiped_and_forwards_environ(self):
+        import shutil
+        import stat
+        import tempfile
+
+        local_base = "/var/tmp" if Path("/var/tmp").is_dir() else None
+        tmp_xdg = tempfile.TemporaryDirectory(dir=local_base)
+        self.addCleanup(tmp_xdg.cleanup)
+        custom_xdg = Path(tmp_xdg.name) / "custom-xdg-cache"
+        custom_xdg.mkdir(mode=0o700)
+        custom_env = {"XDG_CACHE_HOME": str(custom_xdg)}
+        with mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+            folder, where = turn_index.place(self.state, environ=custom_env)
+        self.assertEqual(where, turn_index.LOCAL_CACHE)
+        self.assertIsNotNone(folder)
+        self.assertTrue(folder.is_relative_to(custom_xdg / "covey"), f"environ XDG_CACHE_HOME ignored: {folder}")
+        self.assertFalse(folder.parent.exists(), "precondition: core-<key> parent does not exist yet")
+
+        # Cold-start Keeper._make must create nested parents 0o700 instead of raising FileNotFoundError.
+        turn_index.Keeper._make(folder, turn_index.LOCAL_CACHE)
+        self.assertTrue(folder.is_dir())
+        self.assertEqual(stat.S_IMODE(folder.parent.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+
+        # Wiping the cache folder at runtime before build must auto-recreate it cleanly.
+        shutil.rmtree(folder.parent)
+        self.assertFalse(folder.exists())
+        keeper = turn_index.Keeper(self.state, [].append)
+        shutdown = threading.Event()
+        self.turn("缓存重建验证")
+        built = keeper.build(folder, shutdown, where=turn_index.LOCAL_CACHE)
+        self.assertIsNotNone(built)
+        self.assertTrue(folder.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()

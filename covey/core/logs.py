@@ -13,7 +13,7 @@ from pathlib import Path
 
 from covey.core import storage_watch
 from covey.core.file_lock import file_lock
-from covey.core.state import PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, ensure_private_dir
+from covey.core.state import PRIVATE_FILE_MODE, ensure_private_dir
 
 
 # bridge.log and the Manager's logs go by size alone, never at a start (repo review E3: rotated at each of
@@ -224,7 +224,7 @@ def line_log(path: Path, *, max_bytes, keep=1, live=False):
                 rotate_live(path, max_bytes=max_bytes, keep=keep)
                 ensure_private_dir(path.parent)
             else:
-                path.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+                ensure_private_dir(path.parent)
                 if path.exists() and path.stat().st_size > max_bytes:
                     for number in range(keep, 1, -1):
                         previous = Path(f"{path}.{number - 1}")

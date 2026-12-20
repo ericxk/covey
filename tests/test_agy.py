@@ -2675,6 +2675,23 @@ class CoordinatorSkillsAndDynamicBudgetTests(unittest.TestCase):
         self.assertIsNone(alert2)
         self.assertEqual(agy_tools.active_left_out(state_dir), [])
 
+    def test_ask_ready_reads_host_local_launch_models_cache_without_legacy_file(self):
+        import shutil
+        from covey.backends.agy.bridge import AntigravityBackend
+        from covey.core import local_paths
+
+        state_dir = self.root / "state-ask-ready"
+        state_dir.mkdir()
+        local_cat = local_paths.state_cache_file(state_dir, "launch-models", "agy.json", for_write=True)
+        self.addCleanup(shutil.rmtree, local_cat.parent.parent, ignore_errors=True)
+        local_cat.parent.mkdir(parents=True, exist_ok=True)
+        local_cat.write_text(json.dumps({"models": {"customgw/model-x": {"display_name": "Model X"}}}), encoding="utf-8")
+        self.assertFalse((state_dir / "launch-models" / "agy.json").exists())
+        with mock.patch("covey.backends.agy.accounts.configured", return_value=False), \
+                mock.patch("covey.backends.agy.accounts.holding", return_value=False), \
+                mock.patch("covey.core.agy_home.signed_in", return_value=True):
+            self.assertEqual(AntigravityBackend.ask_ready(state_dir, "customgw/model-x"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

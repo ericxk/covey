@@ -52,7 +52,6 @@ from covey.feishu import web_client
 
 SOCKET = "web.sock"
 LOCK = "service.lock"
-LOG = "service.log"
 LOG_FILE = "feishu-web.log"
 LOG_BYTES = 4 * 1024 * 1024
 LOG_KEEP = 3
@@ -148,10 +147,13 @@ def ping(home, timeout=5):
 
 
 def log_path(home: Path | str) -> Path:
-    """Host-local log file for the Feishu web service."""
+    """Host-local log file for the Feishu web service, falling back to ``<home>/feishu-web.log`` on OSError."""
     home_path = Path(home)
     data_home = paths.data_home_for(home_path) or home_path
-    return local_paths.service_logs_dir(data_home, probe_write=False) / LOG_FILE
+    try:
+        return local_paths.service_logs_dir(data_home, probe_write=False) / LOG_FILE
+    except OSError:
+        return home_path / LOG_FILE
 
 
 def start(python, home, *, idle=IDLE_SECONDS, env=None):
@@ -572,12 +574,12 @@ def serve(home, *, idle=IDLE_SECONDS):
             name="feishu-web-log",
             daemon=True,
         ).start()
-        service = Service(home, None, idle=idle)
-        threading.Thread(target=service.accept, args=(server,), name="accept", daemon=True).start()
-        service.log(f"serving pid={os.getpid()} version={code_version()} idle={idle}s")
-        from playwright.sync_api import sync_playwright
-
         try:
+            service = Service(home, None, idle=idle)
+            threading.Thread(target=service.accept, args=(server,), name="accept", daemon=True).start()
+            service.log(f"serving pid={os.getpid()} version={code_version()} idle={idle}s")
+            from playwright.sync_api import sync_playwright
+
             with sync_playwright() as playwright:
                 started = time.time()
                 service.context = web_client.launch(playwright, home)

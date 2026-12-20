@@ -80,7 +80,7 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 unset HTTPS_PROXY
 exec python3 -I - "$ROOT" "$@" <<'PY'
-import argparse, ast, fcntl, glob, json, os, re, shlex, shutil, socket, stat, subprocess, sys, time
+import argparse, ast, atexit, fcntl, glob, json, os, re, shlex, shutil, socket, stat, subprocess, sys, time
 from pathlib import Path
 
 result = {"ok": False}
@@ -152,8 +152,41 @@ def resolve_local_path(code_dir, command, *extra_args):
     return Path(line) if line else None
 
 
-deploy_tmp_dir = resolve_local_path(sys.argv[1], "deploy-tmp", DATA, run.name) or (run / "tmp")
-deploy_tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+_deploy_tmp_candidate = resolve_local_path(sys.argv[1], "deploy-tmp", DATA, run.name)
+_deploy_tmp_fallback = run / "tmp"
+_deploy_tmp_created = False
+deploy_tmp_dir = _deploy_tmp_fallback
+if _deploy_tmp_candidate is not None:
+    try:
+        _existed = _deploy_tmp_candidate.exists()
+        _prep_code = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "from covey.core import local_paths; "
+            "local_paths.prepare_local_dir(sys.argv[2], probe_write=False)"
+        )
+        _prep = subprocess.run(["python3", "-B", "-I", "-c", _prep_code, str(sys.argv[1]), str(_deploy_tmp_candidate)],
+                               capture_output=True, text=True, timeout=15)
+        if _prep.returncode == 0:
+            deploy_tmp_dir = _deploy_tmp_candidate
+            _deploy_tmp_created = not _existed
+    except (OSError, subprocess.TimeoutExpired):
+        deploy_tmp_dir = _deploy_tmp_fallback
+if deploy_tmp_dir == _deploy_tmp_fallback:
+    _deploy_tmp_fallback.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
+def _cleanup_deploy_tmp():
+    if not _deploy_tmp_created or deploy_tmp_dir == _deploy_tmp_fallback:
+        return
+    shutil.rmtree(deploy_tmp_dir, ignore_errors=True)
+    if deploy_tmp_dir.parent.parent.name == "deploy-tmp":
+        try:
+            deploy_tmp_dir.parent.rmdir()
+        except OSError:
+            pass
+
+
+atexit.register(_cleanup_deploy_tmp)
 os.environ["TMPDIR"] = str(deploy_tmp_dir)
 os.environ["TMP"] = str(deploy_tmp_dir)
 os.environ["TEMP"] = str(deploy_tmp_dir)
@@ -270,7 +303,12 @@ def log_after_start(release_id, log=None, release_dir=None):
         if lines is None:
             continue
         if not any("bridge started pid=" in line for line in lines):
-            lines = (log_lines(log_str + ".1", tail=1024 * 1024) or []) + lines
+            rotated = log_lines(log_str + ".1", tail=1024 * 1024)
+            if rotated is None:
+                real_str = os.path.realpath(log_str)
+                if real_str != log_str:
+                    rotated = log_lines(real_str + ".1", tail=1024 * 1024)
+            lines = (rotated or []) + lines
         for i in range(len(lines) - 1, -1, -1):
             if "bridge started pid=" in lines[i]:
                 if f"release={release_id}" in lines[i]:

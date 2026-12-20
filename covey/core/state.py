@@ -25,14 +25,27 @@ PRIVATE_FILE_MODE = 0o600
 
 
 def ensure_private_dir(path: Path) -> None:
-    """``path`` made, private (0700). Watched (core/storage_watch.py): on NFS the chmod waits for the folder's lock, which a
-    listing of a big folder holds, and a mkdir for its parent's."""
-    with storage_watch.watched("建目录 " + storage_watch.named(path)):
-        path.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
-        try:
-            path.chmod(PRIVATE_DIR_MODE)
-        except OSError:
-            pass
+    """``path`` made, private (0700), creating each missing ancestor step-by-step at 0700 so shared parents never
+    receive 0755 directories under umask 0022. Watched (core/storage_watch.py)."""
+    target = Path(path)
+    with storage_watch.watched("建目录 " + storage_watch.named(target)):
+        missing: list[Path] = []
+        cursor = target
+        while not cursor.exists() and cursor.parent != cursor:
+            missing.append(cursor)
+            cursor = cursor.parent
+        for step in reversed(missing):
+            try:
+                os.mkdir(step, PRIVATE_DIR_MODE)
+            except FileExistsError:
+                continue
+            with suppress(OSError):
+                os.chmod(step, PRIVATE_DIR_MODE)
+        if not missing:
+            with suppress(OSError):
+                mode = target.stat().st_mode & 0o777
+                if mode & 0o077:
+                    target.chmod(mode & PRIVATE_DIR_MODE)
 
 
 def _umask():

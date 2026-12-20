@@ -26,8 +26,8 @@ from covey.app import assist
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.app.panels import report_data, report_points
-from covey.core import assist as assist_records, report_copy, report_motifs, report_stories
-from covey.core.state import read_for_write, read_object, write_json
+from covey.core import assist as assist_records, paths as core_paths, report_copy, report_motifs, report_stories
+from covey.core.state import ensure_private_dir, read_for_write, read_object, write_json
 
 FOLDER = "usage-report"
 PICKS, QUIPS = "picks.json", "quips.json"
@@ -226,8 +226,8 @@ def quip(state_dir, view, topics, manual=True, log=print) -> dict:
     ``manual``：用户自己点的（网页、管家）；后台预热是 False。日志只记原因和字数，不记句子。quips.json 读不出抛
     Unreadable，不覆盖它。"""
     basis = report_copy.quip_input(view, view["period"])
-    cwd = Path(state_dir) / "tmp" / "usage-report-quip"
-    cwd.mkdir(parents=True, exist_ok=True)
+    cwd = core_paths.tmpdir(Path(state_dir)) / "usage-report-quip"
+    ensure_private_dir(cwd)
     try:
         raw = assist.ask(assist.REPORT_QUIP, report_copy.bank()["assist_live_quip"]["system_prompt"] + report_copy.QUIP_RULES,
                          json.dumps(basis, ensure_ascii=False), topics=topics, limit=QUIP_SECONDS, cwd=cwd,

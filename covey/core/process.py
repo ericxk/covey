@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,7 +21,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable
 
-from covey.core import procfs, storage_watch
+from covey.core import local_paths, procfs, storage_watch
 
 
 @contextlib.contextmanager
@@ -33,9 +32,9 @@ def open_log_fd(path: Path | str, cloexec: bool = True):
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | (os.O_CLOEXEC if cloexec else 0)
     fd = -1
     try:
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        local_paths.prepare_local_dir(target.parent)
         fd = os.open(target, flags, 0o600)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         storage_watch.note_failure(exc, f"open_log {target.name}", path=target)
         yield subprocess.DEVNULL
         return
@@ -62,7 +61,7 @@ def log_to(path):
         opened = fd = -1
         retry_fresh = False
         try:
-            target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            local_paths.prepare_local_dir(target.parent)
             opened = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             fd = fcntl.fcntl(opened, fcntl.F_DUPFD_CLOEXEC, 3)  # Above 2: an fd 1 or 2 that was closed got it.
             if opened != fd and opened > 2:
@@ -123,8 +122,8 @@ def log_to(path):
             return
 
 
-def service_key(state: Path) -> str:
-    return hashlib.sha256(str(state.expanduser().resolve()).encode()).hexdigest()[:24]
+def service_key(state: Path, mountinfo: str | os.PathLike[str] | None = None) -> str:
+    return local_paths.service_key(state, mountinfo=mountinfo)
 
 
 def socket_address(name: str) -> str:

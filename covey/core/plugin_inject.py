@@ -380,18 +380,23 @@ def build_mcp_env(
 ) -> tuple[tuple[str, str], ...]:
     """Build the minimal non-secret environment mapping requested by ``mcp_servers[].env_keys``, always appending
     host-local cache/log/tmp variables (pre-created 0700) so legacy manifests stay off network storage."""
+    from covey.core import local_paths
+
     cache_dir = paths.plugin_cache_dir(plugin_id)
     tmp_dir = paths.plugin_tmp_dir(plugin_id)
     log_dir = paths.plugin_log_dir(plugin_id)
     for folder in (cache_dir, tmp_dir, log_dir):
-        plugin_store.ensure_private_dir(folder)
+        try:
+            local_paths.prepare_local_dir(folder, probe_write=False)
+        except (OSError, ValueError):
+            plugin_store.ensure_private_dir(folder)
     cache_text = str(cache_dir.resolve())
     tmp_text = str(tmp_dir.resolve())
     log_text = str(log_dir.resolve())
     values = {
         "COVEY_PLUGIN_ID": plugin_id,
         "COVEY_PLUGIN_VERSION": manifest.version,
-        "COVEY_PLUGIN_DIR": str(version_dir),
+        "COVEY_PLUGIN_DIR": str(version_dir.resolve()),
         "COVEY_PLUGIN_DATA_DIR": str(paths.plugin_data_dir(plugin_id).resolve()),
         "COVEY_PLUGIN_CACHE_DIR": cache_text,
         "COVEY_PLUGIN_LOG_DIR": log_text,

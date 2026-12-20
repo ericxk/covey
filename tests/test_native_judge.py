@@ -231,8 +231,11 @@ class CodexJudgeTest(Case):
         for flag in ("features.shell_tool=false", "features.multi_agent=false", "features.apps=false",
                      "features.plugins=false", "features.hooks=false", "features.memories=false", 'web_search="disabled"'):
             self.assertIn(flag, flags)
-        self.assertEqual(Path(record["cwd"]), self.state / "codex-judge")
-        self.assertTrue(record["home"].startswith(str(self.state / "tmp" / "codex-judge-")))
+        from covey.core import paths as core_paths
+
+        tmp_root = core_paths.tmpdir(self.state)
+        self.assertEqual(Path(record["cwd"]), tmp_root / "codex-judge")
+        self.assertTrue(record["home"].startswith(str(tmp_root / "codex-judge-")))
         self.assertFalse(Path(record["home"]).exists())  # Its own CODEX_HOME went with the question.
 
     def test_its_home_has_the_login_but_no_mcp_server_rule_hook_memory_or_global_instructions(self):
@@ -431,8 +434,10 @@ class AgyJudgeTest(Case):
         self.assertEqual(line["event"], "user")
         self.assertTrue(line["message"]["content"].startswith("只回一行 JSON\n\n"))
         self.assertIn(QUESTION, line["message"]["content"])
+        from covey.core import paths as core_paths
+
         home = Path(record["home"])
-        self.assertEqual(home.parent, self.state / "tmp")
+        self.assertEqual(home.parent, core_paths.tmpdir(self.state))
         self.assertFalse(home.exists())  # The scratch home, the conversation in it, went with the question.
         self.assertIn(agy_home.TOKEN, record["linked"])
         for name in ("conversations", "brain", "log"):

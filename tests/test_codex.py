@@ -1122,9 +1122,11 @@ class CodexHandoffSummaryTests(unittest.TestCase):
         for flag in ("features.shell_tool=false", "features.unified_exec=false", "features.multi_agent=false",
                      'web_search="disabled"', "features.apps=false", "features.hooks=false"):
             self.assertIn(flag, flags)
+        from covey.core import paths as core_paths
+
         # A home of its own: the login linked, the owner's config (and its MCP server) not, removed afterwards.
         self.assertEqual((started["home"].parent, started["home"].name[:len(handoff.HandoffHome.PREFIX)]),
-                         (self.ctx.state_dir / "tmp", handoff.HandoffHome.PREFIX))
+                         (core_paths.tmpdir(self.ctx.state_dir), handoff.HandoffHome.PREFIX))
         self.assertEqual(started["linked"], ["auth.json", "config.toml"])
         self.assertEqual(started["config"], 'model = "gpt-6-astra"\n')
         self.assertFalse(started["home"].exists())

@@ -200,7 +200,8 @@ class AntigravityBackend(BackendRuntime):
             if provider is not None and provider.external:
                 return "quota_exhausted" if quota_hold.blocks(state, "agy", model) is not None else ""
             if "/" in model and not (provider is not None and provider.prefix):
-                saved = read_object(Path(state) / "launch-models" / "agy.json").get("models")
+                from covey.core import local_paths
+                saved = read_object(local_paths.state_cache_file(state, "launch-models", "agy.json")).get("models")
                 if missing_gateway("agy", model, saved if isinstance(saved, dict) else ()):
                     return "model_unavailable"
             if accounts.configured():

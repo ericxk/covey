@@ -79,7 +79,6 @@ from covey.core.process import open_log_fd
 from covey.core.state import write_json
 
 LOCK = "service.lock"
-LOG = "service.log"
 STATE = "state.json"
 SHOTS = "shots"
 MAX_TOPICS = 6
@@ -470,8 +469,12 @@ class Host:
                     with contextlib.suppress(OSError):
                         (self.profile / name).unlink()
                 executable = cenv.get(browser_env.EXECUTABLE, "")
-                disk_cache = browser_client.disk_cache_dir(self.home)
-                disk_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+                from covey.core import local_paths
+                try:
+                    disk_cache = local_paths.prepare_local_dir(browser_client.disk_cache_dir(self.home))
+                except (OSError, ValueError):
+                    disk_cache = self.folder / "disk-cache"
+                    disk_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
                 self.context = await self.playwright.chromium.launch_persistent_context(
                     str(self.profile), headless=True, viewport=VIEWPORT, locale="zh-CN", timezone_id="Asia/Shanghai",
                     user_agent=USER_AGENT,

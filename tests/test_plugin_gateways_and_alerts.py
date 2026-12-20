@@ -291,6 +291,35 @@ else:
         self.assertEqual(connection.refresh_catalog(gateway, state, connection.RESPONSES), {})
         self.assertEqual(connection.saved_rows(gateway, state), [])
 
+    def test_gateway_adapter_receives_full_plugin_context_env_and_blocks_override(self):
+        adapter = '''#!/usr/bin/env python3
+import json, os
+print(json.dumps({
+    "ok": True,
+    "seen": {k: os.environ.get(k, "") for k in (
+        "COVEY_PLUGIN_ID", "COVEY_PLUGIN_VERSION", "COVEY_PLUGIN_PROTOCOL", "COVEY_PLUGIN_DIR",
+        "COVEY_PLUGIN_DATA_DIR", "COVEY_PLUGIN_CACHE_DIR", "COVEY_PLUGIN_LOG_DIR",
+        "XDG_CACHE_HOME", "TMPDIR", "TMP", "TEMP", "COVEY_DATA_HOME",
+    )},
+}))
+'''
+        row = {"id": "nimbus", "display": "Nimbus", "prefix": "nimbus/", "base_url": "http://127.0.0.1:18999",
+               "protocols": ["openai-responses"], "adapter": {"command": "adapter.py", "supports": ["ensure_ready"]}}
+        folder = self.install(manifest(gateways_rows=[row], secrets=[]), files={"adapter.py": adapter})
+        gateway = gateways.named("nimbus")
+        res = plugin_gateways.run_adapter(gateway, "ensure_ready")
+        seen = res["seen"]
+        self.assertEqual(seen["COVEY_PLUGIN_ID"], "nimbus")
+        self.assertEqual(seen["COVEY_PLUGIN_VERSION"], "1.0.0")
+        self.assertEqual(seen["COVEY_PLUGIN_PROTOCOL"], "1")
+        self.assertEqual(Path(seen["COVEY_PLUGIN_DIR"]).resolve(), folder.resolve())
+        self.assertEqual(seen["XDG_CACHE_HOME"], seen["COVEY_PLUGIN_CACHE_DIR"])
+        self.assertEqual(seen["TMPDIR"], seen["TMP"])
+        self.assertEqual(seen["TMPDIR"], seen["TEMP"])
+        self.assertTrue(Path(seen["COVEY_PLUGIN_CACHE_DIR"]).is_dir())
+        self.assertTrue(Path(seen["COVEY_PLUGIN_LOG_DIR"]).is_dir())
+        self.assertTrue(Path(seen["TMPDIR"]).is_dir())
+
     def test_secret_and_workbench_actions_trigger_configured_lifecycle_and_clear_resolve_cache(self):
         from covey.app.plugins import manager
 
