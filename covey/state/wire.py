@@ -1,8 +1,9 @@
 """The state service's protocol on its socket (docs/state-service.md): one frame is a 4-byte big-endian length and that
 many bytes of a UTF-8 JSON object, at most MAX_FRAME (a frame announced larger is refused unread: the connection ends).
 
-A request is ``{"id", "op", "args"}``; its answer ``{"id", "ok", "result" | "error": {"code", "message"}, "epoch",
-"generation", "mode"}``, the answers of one connection in the order of its requests. A client branches on the error's
+A request is ``{"id", "op", "args"}``; its answer ``{"id", "ok", "result" | "error": {"code", "message", ...}, "epoch",
+"generation", "mode"}`` (``error`` may carry an optional structured ``"detail"`` object), the answers of one connection
+in the order of its requests. A client branches on the error's
 ``code`` (CODES), never on its message. A list answered in one frame is cut by ``page``: at most a number of rows and
 PAGE_BYTES of them, half a frame, so that no answer comes near the frame's limit whatever the rows hold. Standard library
 only: a client of any release and the service use it."""
@@ -16,6 +17,8 @@ HEADER = struct.Struct(">I")
 MAX_FRAME = 8 * 1024 * 1024
 PAGE_BYTES = 4 * 1024 * 1024
 PAGE_ROWS = 500
+WATCH_WAIT_DEFAULT_MS = 25000
+WATCH_WAIT_MAX_MS = 30000
 CODES = frozenset({
     "bad_request",
     "unknown_op",

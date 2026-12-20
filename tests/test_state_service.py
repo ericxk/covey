@@ -456,7 +456,11 @@ class ServiceTest(unittest.TestCase):
             self.assertEqual(client.exchange(sock, 1, "status", {}, 5).code, "bad_request", "hello first")
             said = client.exchange(sock, 2, "hello", {"proto_min": 9, "proto_max": 9}, 5)
             self.assertEqual(said.code, "proto_unsupported")
-            self.assertEqual(client.introduce(sock, "test", "", 5)["proto"], version.PROTO_MAX)
+            self.assertEqual(client.introduce(sock, "test", "", 5)["proto"], version.CLIENT_PROTO)
+            self.assertEqual(
+                client.introduce(sock, "test", "", 5, proto_min=3, proto_max=3)["proto"],
+                version.PROTO_MAX,
+            )
             self.assertEqual(client.exchange(sock, 3, "nonsense", {}, 5).code, "unknown_op")
             status = client.exchange(sock, 4, "status", {}, 5).result
             self.assertEqual(status["lock_root"], str(self.home.locks))
@@ -2264,6 +2268,472 @@ class TieredChaosTest(unittest.TestCase):
         ep_b = svc_b.lease_mgr.epoch
         self.assertEqual(svc_b.lease_state, "degraded_quota")
         self.assertFalse((lease.epoch_dir(place.epochs_dir(state_b), ep_b) / "manifest.json").exists())
+
+
+class ChangesWatchAndDetailTest(unittest.TestCase):
+    """Protocol v3 handshake, structured error.detail, changes.watch dispatch, WATCHERS_MAX=16 and shutdown wakeups."""
+
+    def _start_local_service(self) -> tuple[Path, server.Service, threading.Thread]:
+        tmp = tempfile.TemporaryDirectory(dir=_local_temp_root())
+        self.addCleanup(tmp.cleanup)
+        state_dir = Path(tmp.name) / "state"
+        state_dir.mkdir(mode=0o700)
+        folder = place.folder(state_dir)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        locks_td = tempfile.TemporaryDirectory(prefix="covey-watch-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
+        self.addCleanup(locks_td.cleanup)
+        logs: list[str] = []
+        log = mock.Mock(side_effect=logs.append)
+        log.path = folder / place.LOG
+        log.tidy = mock.Mock()
+        svc = server.Service(state_dir, locks_td.name, log, tiered=False)
+        thread = threading.Thread(target=svc.run, daemon=True)
+        thread.start()
+
+        def cleanup() -> None:
+            if thread.is_alive():
+                svc.drain("test_cleanup")
+                thread.join(5.0)
+
+        self.addCleanup(cleanup)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if svc.socket is not None and svc.warm:
+                with contextlib.suppress(client.Unreachable, client.Refused):
+                    client.ping(svc.socket, timeout=0.5)
+                    break
+            time.sleep(0.02)
+        self.assertIsNotNone(svc.socket, f"local in-process state service failed to bind socket: {logs}")
+        return folder, svc, thread
+
+    def test_protocol_versions_and_v3_handshake_compatibility(self):
+        self.assertEqual(version.SERVICE_VERSION, 3)
+        self.assertEqual(version.PROTO_MIN, 1)
+        self.assertEqual(version.PROTO_MAX, 3)
+        self.assertEqual(version.SCHEMA_VERSION, 2)
+        self.assertEqual(version.CLIENT_PROTO, 2)
+        self.assertEqual(server.WATCHERS_MAX, 16)
+        self.assertNotIn("changes.watch", server.DATABASE_OPS)
+
+        _, svc, _ = self._start_local_service()
+        info = client.ping(svc.socket)
+        self.assertEqual((info["service_version"], info["proto_min"], info["proto_max"]), (3, 1, 3))
+
+        with client.connect(svc.socket, 5.0) as sock:
+            default_hello = client.introduce(sock, "bridge", "", 5.0)
+            self.assertEqual(default_hello["proto"], 2)
+            v3_hello = client.introduce(sock, "hub", "", 5.0, proto_min=3, proto_max=3)
+            self.assertEqual(v3_hello["proto"], 3)
+
+        # Against a v2-only service, default Client(CLIENT_PROTO=2) succeeds while explicit v3 hello is refused.
+        with mock.patch.object(version, "PROTO_MAX", 2):
+            with client.connect(svc.socket, 5.0) as sock:
+                self.assertEqual(client.introduce(sock, "bridge", "", 5.0)["proto"], 2)
+                with self.assertRaises(client.Refused) as err:
+                    client.introduce(sock, "hub", "", 5.0, proto_min=3, proto_max=3)
+                self.assertEqual(err.exception.code, "proto_unsupported")
+            with self.assertRaises(client.Refused) as watch_err:
+                client.changes_watch(svc.socket, info["generation"], after_seq=0, wait_ms=0)
+            self.assertEqual(watch_err.exception.code, "proto_unsupported")
+
+    def test_error_detail_structure_and_two_field_backward_compatibility(self):
+        _, svc, _ = self._start_local_service()
+        gen = svc.database.generation
+        put1 = client.request(svc.socket, "kv.put", {"namespace": "core", "key": "k1", "value": 1})
+        put2 = client.request(svc.socket, "kv.put", {"namespace": "core", "key": "k2", "value": 2})
+        self.assertEqual((put1["seq"], put2["seq"]), (1, 2))
+
+        # Errors with detail=None preserve the original two-field wire shape {"code", "message"}.
+        plain_reply = svc.reply(7, error=("not_found", "missing"))
+        self.assertEqual(plain_reply["error"], {"code": "not_found", "message": "missing"})
+        with self.assertRaises(client.Refused) as nf_err:
+            client.request(svc.socket, "kv.get", {"namespace": "core", "key": "absent"})
+        self.assertEqual(nf_err.exception.code, "not_found")
+        self.assertIsNone(nf_err.exception.detail)
+        with client.connect(svc.socket, 5.0) as sock:
+            client.introduce(sock, "probe", "", 5.0)
+            wire.send(sock, {"id": 11, "op": "kv.get", "args": {"namespace": "core", "key": "absent"}})
+            raw_nf = wire.receive(sock)
+        self.assertEqual(sorted(raw_nf["error"].keys()), ["code", "message"])
+
+        # generation_changed carries structured detail on both changes.since and changes.watch.
+        expected_gen_detail = {
+            "reason": "generation_changed",
+            "generation": gen,
+            "min_seq": 1,
+            "head_seq": 2,
+        }
+        for op, args in (
+            ("changes.since", {"generation": "stale-gen", "after_seq": 0}),
+            ("changes.watch", {"generation": "stale-gen", "after_seq": 0, "wait_ms": 5000}),
+        ):
+            with self.assertRaises(client.Refused) as caught:
+                client.request(svc.socket, op, args, proto_min=3, proto_max=3)
+            self.assertEqual(caught.exception.code, "generation_changed")
+            self.assertEqual(caught.exception.detail, expected_gen_detail)
+
+        # cursor_expired carries reason="trimmed" with generation, min_seq and head_seq.
+        svc.on_database("set_min_seq", lambda: svc.database.meta.__setitem__("min_changes_seq", "10") or {})
+        expected_trim_detail = {
+            "reason": "trimmed",
+            "generation": gen,
+            "min_seq": 10,
+            "head_seq": 2,
+        }
+        for op, args in (
+            ("changes.since", {"generation": gen, "after_seq": 8}),
+            ("changes.watch", {"generation": gen, "after_seq": 8, "wait_ms": 5000}),
+        ):
+            with self.assertRaises(client.Refused) as caught:
+                client.request(svc.socket, op, args, proto_min=3, proto_max=3)
+            self.assertEqual(caught.exception.code, "cursor_expired")
+            self.assertEqual(caught.exception.detail, expected_trim_detail)
+
+    def test_changes_watch_independent_dispatch_wakes_on_commit_and_clamps_args(self):
+        _, svc, _ = self._start_local_service()
+        gen = svc.database.generation
+        watcher = client.Client(svc.socket, "hub", proto_min=3, proto_max=3)
+        self.addCleanup(watcher.close)
+
+        # Must say hello before changes.watch.
+        with client.connect(svc.socket, 5.0) as sock:
+            ans = client.exchange(sock, 1, "changes.watch", {"generation": gen, "after_seq": 0, "wait_ms": 0}, 5.0)
+            self.assertEqual(ans.code, "bad_request")
+
+        # wait_ms <= 0 clamps to 0 and returns immediately without rows.
+        started = time.monotonic()
+        empty = watcher.changes_watch(gen, after_seq=0, wait_ms=-50)
+        self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(empty["rows"], [])
+        self.assertFalse(empty["more"])
+
+        # Blocking watch runs on connection thread: does NOT occupy DB thread and does NOT count as SLOW.
+        woken: dict = {}
+
+        def do_watch() -> None:
+            try:
+                woken["started"] = time.monotonic()
+                woken["res"] = watcher.changes_watch(gen, after_seq=0, wait_ms=5000)
+                woken["elapsed"] = time.monotonic() - woken["started"]
+            finally:
+                watcher.close()
+
+        with mock.patch.object(server, "SLOW", 0.08):
+            t = threading.Thread(target=do_watch)
+            t.start()
+            deadline = time.monotonic() + 2.0
+            while svc._watchers < 1 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.assertEqual(svc._watchers, 1)
+            time.sleep(0.15)  # Exceeds patched SLOW=0.08s while waiting on connection thread.
+            # DB thread stays responsive during active watch wait.
+            probe_start = time.monotonic()
+            st_mid = client.request(svc.socket, "status")
+            self.assertLess(time.monotonic() - probe_start, 0.5)
+            self.assertEqual(st_mid["slow_requests"], 0)
+            put = client.request(svc.socket, "kv.put", {"namespace": "core", "key": "live", "value": {"ok": True}})
+            t.join(3.0)
+        self.assertFalse(t.is_alive())
+        self.assertLess(woken["elapsed"], 2.0)
+        self.assertEqual([r["seq"] for r in woken["res"]["rows"]], [put["seq"]])
+        self.assertEqual(client.request(svc.socket, "status")["slow_requests"], 0)
+
+        # Already-available rows return immediately without waiting; limit clamps to [1, 500].
+        client.request(svc.socket, "kv.put", {"namespace": "core", "key": "live2", "value": 2})
+        t0 = time.monotonic()
+        clamped_low = client.changes_watch(svc.socket, gen, after_seq=0, limit=0, wait_ms=10000)
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertEqual(len(clamped_low["rows"]), 1)
+        self.assertTrue(clamped_low["more"])
+        clamped_high = client.changes_watch(svc.socket, gen, after_seq=0, limit=9999, wait_ms=0)
+        self.assertEqual(len(clamped_high["rows"]), 2)
+        self.assertFalse(clamped_high["more"])
+
+        # wire.page() byte cap is respected by changes.watch.
+        client.request(svc.socket, "kv.put", {"namespace": "core", "key": "big", "value": "x" * 200})
+        with mock.patch.object(wire, "PAGE_BYTES", 200):
+            paged = client.changes_watch(svc.socket, gen, after_seq=0, limit=500, wait_ms=0)
+        self.assertEqual(len(paged["rows"]), 1)
+        self.assertTrue(paged["more"])
+
+        # wait_ms > 30000 is clamped to 30.0s when passed to change_cond.wait_for.
+        seen_timeouts: list[float | None] = []
+        orig_wait_for = svc.change_cond.wait_for
+
+        def spy_wait_for(predicate, timeout=None):
+            seen_timeouts.append(timeout)
+            return orig_wait_for(predicate, timeout=0.01)
+
+        with mock.patch.object(svc.change_cond, "wait_for", side_effect=spy_wait_for):
+            clamped_wait = watcher.changes_watch(gen, after_seq=put["seq"] + 10, wait_ms=99999)
+        self.assertEqual(clamped_wait["rows"], [])
+        self.assertEqual(seen_timeouts, [30.0])
+
+        # Bad argument types return bad_request.
+        for bad_args in (
+            {"generation": "", "after_seq": 0, "wait_ms": 0},
+            {"generation": gen, "after_seq": True, "wait_ms": 0},
+            {"generation": gen, "after_seq": 0, "limit": "5", "wait_ms": 0},
+            {"generation": gen, "after_seq": 0, "wait_ms": False},
+        ):
+            with self.assertRaises(client.Refused) as bad:
+                client.request(svc.socket, "changes.watch", bad_args, proto_min=3, proto_max=3)
+            self.assertEqual(bad.exception.code, "bad_request")
+
+    def test_changes_watch_cursor_boundaries_and_load_staged_generation_wake(self):
+        folder, svc, _ = self._start_local_service()
+        gen = svc.database.generation
+
+        # Insert rows at seq=10, 11 and set min_changes_seq=10 to test the exact min_changes_seq - 1 boundary.
+        def seed_trimmed() -> dict:
+            conn = svc.database.conn
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "INSERT INTO changes(seq, entity_type, entity_id, op, revision, quiet, payload_json, ts) "
+                "VALUES (10, 'kv_settings', 'core:a', 'upsert', 1, 0, '{}', ?)",
+                (time.time(),),
+            )
+            conn.execute(
+                "INSERT INTO changes(seq, entity_type, entity_id, op, revision, quiet, payload_json, ts) "
+                "VALUES (11, 'kv_settings', 'core:b', 'upsert', 1, 0, '{}', ?)",
+                (time.time(),),
+            )
+            conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES ('min_changes_seq', '10')")
+            conn.execute("COMMIT")
+            svc.database.meta["min_changes_seq"] = "10"
+            svc.notify_change(11)
+            return {}
+
+        svc.on_database("seed_trimmed", seed_trimmed)
+
+        # after_seq == min_changes_seq - 1 (9) is a valid seamless cursor boundary.
+        joined = client.changes_watch(svc.socket, gen, after_seq=9, wait_ms=0)
+        self.assertEqual([r["seq"] for r in joined["rows"]], [10, 11])
+        self.assertEqual(joined["min_changes_seq"], 10)
+        self.assertEqual(joined["latest_seq"], 11)
+
+        # after_seq == min_changes_seq - 2 (8) fails with cursor_expired + structured detail.
+        with self.assertRaises(client.Refused) as expired:
+            client.changes_watch(svc.socket, gen, after_seq=8, wait_ms=5000)
+        self.assertEqual(expired.exception.code, "cursor_expired")
+        self.assertEqual(
+            expired.exception.detail,
+            {"reason": "trimmed", "generation": gen, "min_seq": 10, "head_seq": 11},
+        )
+
+        # A blocked changes.watch wakes immediately with generation_changed + detail upon database.load_staged.
+        client.request(
+            svc.socket,
+            "mode.flip",
+            {"flip_hold": {"by": "test", "expires_at": time.time() + 60.0}},
+        )
+        staging = folder / "staged.sqlite"
+        stg_conn = sqlite3.connect(str(staging), isolation_level=None)
+        try:
+            db.migrate(stg_conn)
+            stg_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            stg_conn.close()
+        for suffix in ("-wal", "-shm"):
+            with contextlib.suppress(FileNotFoundError):
+                Path(f"{staging}{suffix}").unlink()
+        staging_sha = wal_ship.sha256_file(staging)
+
+        caught_box: list[Exception] = []
+
+        def watch_until_gen_change() -> None:
+            try:
+                client.changes_watch(svc.socket, gen, after_seq=11, wait_ms=10000)
+            except Exception as exc:  # noqa: BLE001
+                caught_box.append(exc)
+
+        wt = threading.Thread(target=watch_until_gen_change)
+        wt.start()
+        deadline = time.monotonic() + 2.0
+        while svc._watchers < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(svc._watchers, 1)
+
+        loaded = client.request(
+            svc.socket,
+            "database.load_staged",
+            {"staging_path": str(staging), "expected_sha256": staging_sha},
+        )
+        wt.join(3.0)
+        self.assertFalse(wt.is_alive())
+        self.assertEqual(len(caught_box), 1)
+        exc = caught_box[0]
+        self.assertIsInstance(exc, client.Refused)
+        self.assertEqual(exc.code, "generation_changed")
+        self.assertEqual(
+            exc.detail,
+            {
+                "reason": "generation_changed",
+                "generation": loaded["generation"],
+                "min_seq": 1,
+                "head_seq": 0,
+            },
+        )
+
+    def test_watchers_max_16_overflow_busy_without_starving_clients_max(self):
+        _, svc, _ = self._start_local_service()
+        gen = svc.database.generation
+        results: list[dict | Exception] = [None] * server.WATCHERS_MAX
+
+        def run_watcher(idx: int) -> None:
+            try:
+                results[idx] = client.changes_watch(svc.socket, gen, after_seq=0, wait_ms=10000)
+            except Exception as exc:  # noqa: BLE001
+                results[idx] = exc
+
+        threads = [threading.Thread(target=run_watcher, args=(i,)) for i in range(server.WATCHERS_MAX)]
+        for t in threads:
+            t.start()
+        deadline = time.monotonic() + 3.0
+        while svc._watchers < server.WATCHERS_MAX and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(svc._watchers, server.WATCHERS_MAX)
+
+        # 17th watcher is immediately refused with busy.
+        t0 = time.monotonic()
+        with self.assertRaises(client.Refused) as overflow:
+            client.changes_watch(svc.socket, gen, after_seq=0, wait_ms=10000)
+        self.assertLess(time.monotonic() - t0, 0.5)
+        self.assertEqual(overflow.exception.code, "busy")
+
+        # Regular short-lived RPCs stay unaffected (CLIENTS_MAX=256 is not starved).
+        st = client.request(svc.socket, "status")
+        self.assertGreaterEqual(st["clients"], server.WATCHERS_MAX)
+        put = client.request(svc.socket, "kv.put", {"namespace": "core", "key": "wake_all", "value": 42})
+
+        for t in threads:
+            t.join(3.0)
+            self.assertFalse(t.is_alive())
+        for item in results:
+            self.assertIsInstance(item, dict)
+            self.assertEqual([r["seq"] for r in item["rows"]], [put["seq"]])
+
+        # Watcher slots are released cleanly and new watches succeed.
+        deadline = time.monotonic() + 1.0
+        while svc._watchers > 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(svc._watchers, 0)
+        again = client.changes_watch(svc.socket, gen, after_seq=put["seq"], wait_ms=0)
+        self.assertEqual(again["rows"], [])
+
+    def test_drain_fail_and_sigterm_wake_watchers_within_one_second_signal_safe(self):
+        # 1. Async-signal-safety regression: SIGTERM while holding BOTH change_cond and log.lock must never deadlock.
+        home = _local_home(self)
+        script = (
+            "import os, signal, sys\nfrom pathlib import Path\nfrom covey.state import place, server\n"
+            "state_dir, locks = Path(sys.argv[1]), sys.argv[2]\n"
+            "folder = place.folder(state_dir); folder.mkdir(mode=0o700, exist_ok=True)\n"
+            "log = server.Log(folder / place.LOG)\n"
+            "svc = server.Service(state_dir, locks, log)\n"
+            "signal.signal(signal.SIGTERM, svc.handle_signal)\n"
+            "with svc.change_cond:\n"
+            "    with log.lock:\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n"
+            "assert svc.signaled == 'SIGTERM', svc.signaled\n"
+            "print('OK')\n"
+        )
+        done = subprocess.run(
+            [sys.executable, "-B", "-c", script, str(home.state), str(home.locks)],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "OK"), done.stderr)
+
+        # 2. Service.fail() wakes blocked watcher immediately with busy.
+        _, svc, thread = self._start_local_service()
+        gen = svc.database.generation
+        fail_caught: list[Exception] = []
+
+        def watch_for_fail() -> None:
+            try:
+                client.changes_watch(svc.socket, gen, after_seq=0, wait_ms=30000)
+            except Exception as exc:  # noqa: BLE001
+                fail_caught.append(exc)
+
+        ft = threading.Thread(target=watch_for_fail)
+        ft.start()
+        deadline = time.monotonic() + 2.0
+        while svc._watchers < 1 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(svc._watchers, 1)
+        t_fail = time.monotonic()
+        svc.fail(db.Fatal("lost", "simulated disk loss"))
+        ft.join(2.0)
+        thread.join(2.0)
+        self.assertLess(time.monotonic() - t_fail, 1.0)
+        self.assertEqual(len(fail_caught), 1)
+        self.assertIsInstance(fail_caught[0], (client.Refused, client.Unreachable))
+        if isinstance(fail_caught[0], client.Refused):
+            self.assertEqual(fail_caught[0].code, "busy")
+
+        # 3. Real subprocess drain() wakes 30s watchers and exits within 1s.
+        home_drain = _local_home(self)
+        child_drain = home_drain.serve()
+        gen_d = home_drain.ping(child_drain.pid)["generation"]
+        drain_results: list[Exception] = []
+
+        def watch_proc(sock_path: Path, g: str, sink: list[Exception]) -> None:
+            try:
+                client.changes_watch(sock_path, g, after_seq=0, wait_ms=30000)
+            except Exception as exc:  # noqa: BLE001
+                sink.append(exc)
+
+        wts_d = [threading.Thread(target=watch_proc, args=(home_drain.socket, gen_d, drain_results)) for _ in range(3)]
+        for t in wts_d:
+            t.start()
+        deadline = time.monotonic() + 2.0
+        while client.request(home_drain.socket, "status")["clients"] < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)  # Ensure all 3 watchers have completed their initial short query and are sleeping on change_cond.
+        t_drain = time.monotonic()
+        self.assertEqual(client.request(home_drain.socket, "drain", {"by": "watch-test"}), {"draining": True})
+        rc_drain = child_drain.wait(5.0)
+        drain_elapsed = time.monotonic() - t_drain
+        for t in wts_d:
+            t.join(2.0)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(rc_drain, 0)
+        self.assertLess(drain_elapsed, 1.0)
+        self.assertEqual(len(drain_results), 3)
+        for err in drain_results:
+            self.assertIsInstance(err, (client.Refused, client.Unreachable))
+            if isinstance(err, client.Refused):
+                self.assertEqual(err.code, "busy")
+
+        # 4. Real subprocess SIGTERM wakes 30s watchers and exits cleanly within 1s.
+        home_sig = _local_home(self)
+        child_sig = home_sig.serve()
+        gen_s = home_sig.ping(child_sig.pid)["generation"]
+        sig_results: list[Exception] = []
+        wts_s = [threading.Thread(target=watch_proc, args=(home_sig.socket, gen_s, sig_results)) for _ in range(3)]
+        for t in wts_s:
+            t.start()
+        deadline = time.monotonic() + 2.0
+        while client.request(home_sig.socket, "status")["clients"] < 4 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.05)  # Ensure all 3 watchers have completed their initial short query and are sleeping on change_cond.
+        t_sig = time.monotonic()
+        os.kill(child_sig.pid, signal.SIGTERM)
+        rc_sig = child_sig.wait(5.0)
+        sig_elapsed = time.monotonic() - t_sig
+        for t in wts_s:
+            t.join(2.0)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(rc_sig, 0)
+        self.assertLess(sig_elapsed, 1.0)
+        self.assertIn("draining: SIGTERM", home_sig.log())
+        self.assertEqual(len(sig_results), 3)
+        for err in sig_results:
+            self.assertIsInstance(err, (client.Refused, client.Unreachable))
+            if isinstance(err, client.Refused):
+                self.assertEqual(err.code, "busy")
 
 
 if __name__ == "__main__":

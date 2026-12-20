@@ -32,6 +32,7 @@ FLUSH_BUDGET = wal_ship.FLUSH_BUDGET  # 8.0s hard shutdown WAL flush budget.
 DRAIN_WAIT = 15.0
 INSTANCE_WAIT = 20.0  # Strictly greater than DRAIN_WAIT + 2 so slow handovers complete cleanly.
 CLIENTS_MAX = 256
+WATCHERS_MAX = 16
 EXITS_KEPT = 10
 SLOW = 1.0  # A request that took longer is counted and logged: the disk, most likely.
 FAILED = 1  # The exit code for what db.EXIT_CODES does not name: lock contention or socket bind failure.
@@ -43,10 +44,11 @@ STOP = object()  # Last on the database thread's queue: what came before it is d
 class RpcError(Exception):
     """Typed protocol error mapped directly to ``wire.CODES`` without condemning the database."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, detail: dict | None = None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.detail = detail
 
 
 class Log:
@@ -104,7 +106,7 @@ class Job:
         self.run = run
         self.done = threading.Event()
         self.result = None
-        self.error = None  # (code, message) of wire.CODES
+        self.error = None  # (code, message) or (code, message, detail) of wire.CODES
 
 
 def record_exit(lock_root: str | None, key: str, code: int, why: str, log: Log) -> None:
@@ -173,6 +175,7 @@ class Service:
         # Lightweight notification condition variable for change-stream subscribers.
         self.change_cond = threading.Condition()
         self.last_change_seq = 0
+        self._watchers = 0
 
         self.started = time.time()
         self.last_request = time.monotonic()
@@ -219,6 +222,10 @@ class Service:
         with self.change_cond:
             if new_seq > self.last_change_seq:
                 self.last_change_seq = new_seq
+            self.change_cond.notify_all()
+
+    def _notify_watchers(self) -> None:
+        with self.change_cond:
             self.change_cond.notify_all()
 
     def wake(self) -> None:
@@ -269,12 +276,20 @@ class Service:
         proto = min(high, version.PROTO_MAX)
         return {"proto": proto, **self.ping()} if proto >= max(low, version.PROTO_MIN) else None
 
-    def reply(self, request_id, result: dict | None = None, error: tuple[str, str] | None = None) -> dict:
+    def reply(
+        self,
+        request_id,
+        result: dict | None = None,
+        error: tuple[str, str] | tuple[str, str, dict | None] | None = None,
+    ) -> dict:
         answer = {"id": request_id, "ok": error is None}
         if error is None:
             answer["result"] = result or {}
         else:
-            answer["error"] = {"code": error[0], "message": error[1]}
+            err_body: dict = {"code": error[0], "message": error[1]}
+            if len(error) > 2 and error[2] is not None:
+                err_body["detail"] = error[2]
+            answer["error"] = err_body
         return {
             **answer,
             "epoch": self.current_epoch,
@@ -354,6 +369,8 @@ class Service:
             if not self.warm or self.database is None:
                 return self.reply(request_id, self._status_snapshot()), introduced
             return self.reply(request_id, *self.on_database(op, lambda: self.status(args))), introduced
+        if op == "changes.watch":
+            return self.reply(request_id, *self.watch_changes(args)), introduced
         handler = DATABASE_OPS.get(op)
         if handler is None:
             return self.reply(request_id, error=("unknown_op", op)), introduced
@@ -361,7 +378,63 @@ class Service:
             return self.reply(request_id, error=("busy", "the service is recovering")), introduced
         return self.reply(request_id, *self.on_database(op, lambda: handler(self, args))), introduced
 
-    def on_database(self, op: str, run) -> tuple[dict | None, tuple[str, str] | None]:
+    def watch_changes(
+        self, args: dict
+    ) -> tuple[dict | None, tuple[str, str] | tuple[str, str, dict | None] | None]:
+        """Long-poll ``changes`` on the connection thread without holding the database thread or counting as SLOW."""
+        if self.is_draining():
+            return None, ("busy", "the service is draining")
+        if self.closed.is_set():
+            return None, ("busy", "the service is stopping")
+        if not self.warm or self.database is None:
+            return None, ("busy", "the service is recovering")
+        req_gen = args.get("generation")
+        after_seq = args.get("after_seq", 0)
+        raw_limit = args.get("limit", wire.PAGE_ROWS)
+        raw_wait = args.get("wait_ms", wire.WATCH_WAIT_DEFAULT_MS)
+        if not isinstance(req_gen, str) or not req_gen:
+            return None, ("bad_request", "changes.watch requires generation")
+        if not isinstance(after_seq, int) or isinstance(after_seq, bool):
+            return None, ("bad_request", "changes.watch after_seq must be an integer")
+        if not isinstance(raw_limit, int) or isinstance(raw_limit, bool):
+            return None, ("bad_request", "changes.watch limit must be an integer")
+        if not isinstance(raw_wait, int) or isinstance(raw_wait, bool):
+            return None, ("bad_request", "changes.watch wait_ms must be an integer")
+        limit = max(1, min(raw_limit, wire.PAGE_ROWS))
+        wait_ms = max(0, min(raw_wait, wire.WATCH_WAIT_MAX_MS))
+        query_args = {"generation": req_gen, "after_seq": after_seq, "limit": limit}
+
+        with self.change_cond:
+            if self._watchers >= WATCHERS_MAX:
+                return None, ("busy", f"too many change watchers (max {WATCHERS_MAX})")
+            self._watchers += 1
+        try:
+            result, error = self.on_database("changes.watch", lambda: self.op_changes_since(query_args))
+            if error is not None or result is None or result["rows"] or wait_ms == 0:
+                return result, error
+            with self.change_cond:
+                self.change_cond.wait_for(
+                    lambda: (
+                        self.last_change_seq > after_seq
+                        or self.current_generation != req_gen
+                        or self.is_draining()
+                        or self.stopping.is_set()
+                        or self.closed.is_set()
+                    ),
+                    timeout=wait_ms / 1000.0,
+                )
+            if self.is_draining():
+                return None, ("busy", "the service is draining")
+            if self.stopping.is_set() or self.closed.is_set():
+                return None, ("busy", "the service is stopping")
+            return self.on_database("changes.watch", lambda: self.op_changes_since(query_args))
+        finally:
+            with self.change_cond:
+                self._watchers -= 1
+
+    def on_database(
+        self, op: str, run
+    ) -> tuple[dict | None, tuple[str, str] | tuple[str, str, dict | None] | None]:
         """``run`` on the database thread: (result, None), or (None, error) when it failed or the service is closing."""
         if self.is_draining():
             return None, ("busy", "the service is draining")
@@ -493,9 +566,25 @@ class Service:
             raise RpcError("bad_request", "changes.since limit must be a positive integer")
         verdict, payload = self.database.read_changes_since(req_gen, after_seq, limit)
         if verdict == "generation_changed":
-            raise RpcError("generation_changed", f"generation {req_gen} != {payload['generation']}")
+            detail = {
+                "reason": "generation_changed",
+                "generation": payload["generation"],
+                "min_seq": payload["min_changes_seq"],
+                "head_seq": self.database.latest_change_seq(),
+            }
+            raise RpcError("generation_changed", f"generation {req_gen} != {payload['generation']}", detail=detail)
         if verdict == "cursor_expired":
-            raise RpcError("cursor_expired", f"after_seq {after_seq} < min_changes_seq - 1 ({payload['min_changes_seq'] - 1})")
+            detail = {
+                "reason": "trimmed",
+                "generation": payload["generation"],
+                "min_seq": payload["min_changes_seq"],
+                "head_seq": self.database.latest_change_seq(),
+            }
+            raise RpcError(
+                "cursor_expired",
+                f"after_seq {after_seq} < min_changes_seq - 1 ({payload['min_changes_seq'] - 1})",
+                detail=detail,
+            )
         return payload
 
     def op_kv_put(self, args: dict) -> dict:
@@ -765,6 +854,7 @@ class Service:
                     return
         finally:
             self.closed.set()
+            self._notify_watchers()
             self.finish_queued()
 
     def _close_database_on_stop(self) -> None:
@@ -818,7 +908,7 @@ class Service:
             return True
         except RpcError as exc:
             if job is not None:
-                job.error = (exc.code, exc.message)
+                job.error = (exc.code, exc.message, exc.detail) if exc.detail is not None else (exc.code, exc.message)
             return True
         except Exception as exc:  # noqa: BLE001 - every failure is answered, and one that condemns the database ends the service
             found = exc if isinstance(exc, db.Fatal) else db.fatal(exc)
@@ -890,6 +980,7 @@ class Service:
         try:
             if not self._tiered_bootstrap():
                 self.stopping.set()
+                self._notify_watchers()
                 self.wake()
                 self.closed.set()
                 self.finish_queued()
@@ -902,9 +993,11 @@ class Service:
             else:
                 self.code, self.why = FAILED, f"{type(exc).__name__}: {exc}"
                 self.stopping.set()
+                self._notify_watchers()
                 self.wake()
                 self.log(f"tiered bootstrap failed: {type(exc).__name__}: {exc}")
             self.closed.set()
+            self._notify_watchers()
             self.finish_queued()
         finally:
             self._sidecar_stop.set()
@@ -1082,6 +1175,9 @@ class Service:
                     self.state_dir, self.local_dir, self.lock_root, self.key, True, new_epoch, self.log
                 )
                 self.database = outcome.database
+                with self.change_cond:
+                    self.last_change_seq = self.database.latest_change_seq()
+                    self.change_cond.notify_all()
                 self._auth_epoch = outcome.auth_epoch
                 self.shipper.base_snapshot = outcome.base_snapshot
                 self.shipper.inherited_wal_segments = list(outcome.inherited_wal_segments)
@@ -1207,6 +1303,7 @@ class Service:
                 self.mark_corrupt(str(found))
         finally:
             self.stopping.set()
+            self._notify_watchers()
             self.wake()
         self.log(f"leaving ({found.kind}, exit {found.code}): {found}")
         if found.kind == "full":
@@ -1327,6 +1424,7 @@ class Service:
         self.stopping.set()
         if self.shipper is not None:
             self.shipper.cancel_snapshot.set()
+        self._notify_watchers()
         self.wake()
         if first:
             self.log(f"draining: {why}")
@@ -1480,6 +1578,7 @@ class Service:
         finally:
             if self.signaled is not None:
                 self.drain(self.signaled)
+            self._notify_watchers()
             listener.close()  # The path stays: the next service may have put its own there already.
             self.jobs.put(STOP)
             worker.join(DRAIN_WAIT)

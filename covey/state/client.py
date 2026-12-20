@@ -31,11 +31,11 @@ class Unreachable(OSError):
 
 
 class Refused(Exception):
-    """The service answered with an error: ``code`` (wire.CODES) and its message."""
+    """The service answered with an error: ``code`` (wire.CODES), its message and optional structured ``detail``."""
 
-    def __init__(self, code: str, message: str):
+    def __init__(self, code: str, message: str, detail: dict | None = None):
         super().__init__(f"{code}: {message}")
-        self.code, self.message = code, message
+        self.code, self.message, self.detail = code, message, detail
 
 
 @dataclass
@@ -48,6 +48,7 @@ class Answer:
     epoch: int | None
     generation: str | None = None
     mode: str | None = None
+    detail: dict | None = None
 
 
 def parse(raw: dict | None, request_id: int) -> Answer:
@@ -61,8 +62,10 @@ def parse(raw: dict | None, request_id: int) -> Answer:
     generation = raw_gen if isinstance(raw_gen, str) and raw_gen else None
     raw_mode = raw.get("mode")
     mode = raw_mode if isinstance(raw_mode, str) and raw_mode else None
+    raw_detail = error.get("detail")
+    detail = raw_detail if isinstance(raw_detail, dict) else None
     return Answer(bool(raw.get("ok")), result, str(error.get("code") or "internal"), str(error.get("message") or ""),
-                  epoch, generation, mode)
+                  epoch, generation, mode, detail)
 
 
 def _send_and_read(sock: socket.socket, frame: bytes, request_id: int, timeout: float) -> Answer:
@@ -95,11 +98,32 @@ def connect(path: Path | str, timeout: float) -> socket.socket:
     return sock
 
 
-def introduce(sock: socket.socket, role: str, release: str, timeout: float) -> dict:
-    said = exchange(sock, 0, "hello", {"proto_min": version.PROTO_MIN, "proto_max": version.CLIENT_PROTO, "role": role,
-                                       "release": release, "pid": os.getpid()}, timeout)
+def _watch_timeout(wait_ms: int, timeout: float | None) -> float:
+    if timeout is not None:
+        return timeout
+    if isinstance(wait_ms, int) and not isinstance(wait_ms, bool):
+        return TIMEOUT + max(0, min(wait_ms, wire.WATCH_WAIT_MAX_MS)) / 1000.0
+    return TIMEOUT
+
+
+def introduce(
+    sock: socket.socket,
+    role: str,
+    release: str,
+    timeout: float,
+    *,
+    proto_min: int = version.PROTO_MIN,
+    proto_max: int = version.CLIENT_PROTO,
+) -> dict:
+    said = exchange(
+        sock,
+        0,
+        "hello",
+        {"proto_min": proto_min, "proto_max": proto_max, "role": role, "release": release, "pid": os.getpid()},
+        timeout,
+    )
     if not said.ok:
-        raise Refused(said.code, said.message)
+        raise Refused(said.code, said.message, said.detail)
     return said.result
 
 
@@ -108,26 +132,65 @@ def ping(path: Path | str, timeout: float = 1.0) -> dict:
     with connect(path, timeout) as sock:
         answer = exchange(sock, 1, "ping", {}, timeout)
     if not answer.ok:
-        raise Refused(answer.code, answer.message)
+        raise Refused(answer.code, answer.message, answer.detail)
     return answer.result
 
 
-def request(path: Path | str, op: str, args: dict | None = None, *, role: str = "command",
-            timeout: float = TIMEOUT) -> dict:
+def request(
+    path: Path | str,
+    op: str,
+    args: dict | None = None,
+    *,
+    role: str = "command",
+    timeout: float = TIMEOUT,
+    proto_min: int = version.PROTO_MIN,
+    proto_max: int = version.CLIENT_PROTO,
+) -> dict:
     """One request on a connection of its own (with its handshake), closed after: a command's or a launcher's."""
     with connect(path, timeout) as sock:
-        introduce(sock, role, "", timeout)
+        introduce(sock, role, "", timeout, proto_min=proto_min, proto_max=proto_max)
         answer = exchange(sock, 1, op, args or {}, timeout)
     if not answer.ok:
-        raise Refused(answer.code, answer.message)
+        raise Refused(answer.code, answer.message, answer.detail)
     return answer.result
+
+
+def changes_watch(
+    path: Path | str,
+    generation: str,
+    after_seq: int = 0,
+    *,
+    limit: int = wire.PAGE_ROWS,
+    wait_ms: int = wire.WATCH_WAIT_DEFAULT_MS,
+    role: str = "watcher",
+    timeout: float | None = None,
+) -> dict:
+    """One-shot ``changes.watch`` over a protocol v3 handshake (``hello(proto_min=3, proto_max=3)``)."""
+    return request(
+        path,
+        "changes.watch",
+        {"generation": generation, "after_seq": after_seq, "limit": limit, "wait_ms": wait_ms},
+        role=role,
+        timeout=_watch_timeout(wait_ms, timeout),
+        proto_min=3,
+        proto_max=3,
+    )
 
 
 class Client:
     """Requests to the service at ``path`` from any thread, each thread on its own connection (see the module)."""
 
-    def __init__(self, path: Path | str, role: str, release: str = ""):
+    def __init__(
+        self,
+        path: Path | str,
+        role: str,
+        release: str = "",
+        *,
+        proto_min: int = version.PROTO_MIN,
+        proto_max: int = version.CLIENT_PROTO,
+    ):
         self.path, self.role, self.release = str(path), role, release
+        self.proto_min, self.proto_max = proto_min, proto_max
         self.local = threading.local()
         self.ids = itertools.count(1)
 
@@ -157,7 +220,7 @@ class Client:
             return sock
         sock = connect(self.path, timeout)
         try:
-            introduce(sock, self.role, self.release, timeout)
+            introduce(sock, self.role, self.release, timeout, proto_min=self.proto_min, proto_max=self.proto_max)
         except BaseException:
             sock.close()
             raise
@@ -184,6 +247,22 @@ class Client:
             time.sleep(pause)
             pause = min(pause * 2, BACKOFF[1])
 
+    def changes_watch(
+        self,
+        generation: str,
+        after_seq: int = 0,
+        *,
+        limit: int = wire.PAGE_ROWS,
+        wait_ms: int = wire.WATCH_WAIT_DEFAULT_MS,
+        timeout: float | None = None,
+    ) -> dict:
+        """Long-poll ``changes.watch`` on this thread's connection with socket timeout padded above ``wait_ms``."""
+        return self.call(
+            "changes.watch",
+            {"generation": generation, "after_seq": after_seq, "limit": limit, "wait_ms": wait_ms},
+            timeout=_watch_timeout(wait_ms, timeout),
+        )
+
     def once(self, op: str, args: dict, timeout: float) -> dict:
         request_id = next(self.ids)
         frame = wire.encode({"id": request_id, "op": op, "args": args})
@@ -202,6 +281,6 @@ class Client:
             self.local.generation_changed = prev_gen is not None and answer.generation != prev_gen
             self.local.generation = answer.generation
         if not answer.ok:
-            raise Refused(answer.code, answer.message)
+            raise Refused(answer.code, answer.message, answer.detail)
         return answer.result
 
