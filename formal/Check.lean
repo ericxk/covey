@@ -89,3 +89,19 @@ open WebOps in
   -- Before every caller went through nextPhase: the outbox row said done, then the POST's late reply set waiting again
   -- (as short: a rejection read from the outbox, then the receipt's wait ran out and drew it again).
   expect "a verdict once given stays on the page, each caller writing its own phase" (check stepBefore) (some 2)
+
+/-! ## Tiered state engine (formal/CoveyFormal/StateLog.lean) -/
+
+open StateLog in
+#eval do
+  -- Safe models: zero counterexamples within their exploration bounds.
+  expect "wal shipping keeps unshipped frames and chain intact" (checkWal {}) none
+  expect "immutable epoch and 45s/60s dual-slot lease prevent split-brain" (checkLease {}) none
+  expect "idempotent client_ops before expect_rev CAS prevents spurious conflict" (checkOps false) none
+  -- Six known buggy variants that must still produce finite counterexamples.
+  expect "bug_passive_checkpoint_while_degraded" (checkWal { allowPassiveWhenDegraded := true }) (some 3)
+  expect "bug_cas_before_idempotency" (checkOps true) (some 2)
+  expect "bug_shared_manifest_toctou" (checkLease { sharedManifest := true }) (some 9)
+  expect "bug_implicit_ckpt_on_close_while_degraded" (checkWal { implicitCkptOnClose := true }) (some 3)
+  expect "bug_mid_cycle_partial_replay" (checkWal { midCyclePartialReplay := true }) (some 2)
+  expect "bug_degraded_quota_without_hb_or_ro" (checkLease { allowQuotaWriteWithoutHbOrRo := true }) (some 7)

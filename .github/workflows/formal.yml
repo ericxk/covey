@@ -16,6 +16,7 @@ on:
       - covey/core/inbound_ledger.py
       - covey/core/scheduler.py
       - covey/core/statuses.py
+      - covey/state/**/*.py
       - web/client/src/data/opCore.ts
       - web/client/src/data/topicSeen.ts
       - web/scripts/formal-web-ops.test.mjs
@@ -31,6 +32,7 @@ on:
       - covey/core/inbound_ledger.py
       - covey/core/scheduler.py
       - covey/core/statuses.py
+      - covey/state/**/*.py
       - web/client/src/data/opCore.ts
       - web/client/src/data/topicSeen.ts
       - web/scripts/formal-web-ops.test.mjs

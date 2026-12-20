@@ -8,6 +8,7 @@
 | `CoveyFormal/Scheduler.lean` | `covey/core/scheduler.py` 的 `memory_eligible`、`dispatch_pass` | 一次派发不会让同一话题跑两个任务、不超过并发名额、普通话题不占留给管家和负责人的名额；普通任务只在同话题没有更早的任务、没有排着的回答时开跑 | 2808 种排队情形逐个对拍；hypothesis 跑更长的队列检查同样几条规则 |
 | `CoveyFormal/JobStatus.lean` | `covey/core/statuses.py` 的 `JOB_TRANSITIONS`、`merge_job_record` | 已结束的任务只会因安全守卫、投递失败后续接、投递修复改状态，且不会回到排队或运行中 | 转换表对拍；把五万多种晚到的写入逐个合并进各种任务记录，检查同样两条 |
 | `CoveyFormal/WebOps.lean` | 网页 `web/client/src/data/opCore.ts` 的 `nextPhase`、`retainOp`、`overlayFresh`，和 `topicSeen.ts` 的 `seenCovers` | 网页发出的操作，Covey 给了结论（办好、拒收）以后，晚到、重复、乱序的回执都不再改它：拒收的不会再画上去，办好的不会画成“没发出去”；服务端只给一个结论时，不管消息怎么先后、来几遍，页面都停在它上面；对账时还没确认的操作 24 小时内、服务端没对上之前一直留着，办好的默认最多再留一分钟（题已关且话题仍在跑、等待回答轮次推回的答题气泡放宽到 10 分钟，同样受有界上限约束），留着的都还画着；已读意图盖不住新一轮、另一个任务的结果 | 转移表、最多三条消息的每种先后、三档时限前后一毫秒的去留、已读覆盖逐条对拍（`formal-web-ops.test.mjs`，只读这两个文件、不装 npm 包）；`op-core.test.mjs` 拿同一张表当参照，用 fast-check 随机排回执、发件箱那一行、新旧快照和时间，驱动真的 `pendingOps` 薄仓核对 |
+| `CoveyFormal/StateLog.lean` | `covey/state/db.py` 的 `check_cursor`、`lease.py` 的 `decide_takeover`/`write_gate`、`wal_ship.py` 的 `decide_checkpoint`、`recover.py` 的 `pick_authority` 与幂等 `client_ops` / 乐观锁 `expect_rev` | 变更流严格单调且截断换代、裁剪后落后游标必返 `cursor_expired`；WAL 复制不覆写未复制帧、跨 Epoch 快照/WAL 链连续且恢复后立即可写；不可变 Epoch + 预分配双槽 `.hb.{0,1}` + DB 线程写前 45s 自检（早于跨机 60s 接管窗）与离开只读态强制抢占 `ep-<E+1>.claim` 穿透 30s 负 dentry 缓存，任意时刻最多一个可写主库且无迟到 RENAME 覆写；先查 `client_ops` 再查 `expect_rev` 防重试误报冲突 | 5 个纯决策函数穷举决策表逐条对拍（`tests/golden/formal/state_log.json`）；hypothesis 驱动 5 个纯函数及边界组合；`Check.lean` 保留 6 条已知错误变体反例 |
 
 另外两个文件：
 
@@ -35,7 +36,7 @@ python3 -B scripts/formal_check.py --write   # 改了模型之后：把导出的
 
 ## CI
 
-`.github/workflows/formal.yml`（Formal models）单独跑这套检查，不在普通 CI 里：只有改到 `formal/`、`tests/golden/formal/`、`tests/test_formal_*.py`、`tests/support/formal.py`、被建模的代码（核心的 `covey/core/inbound_ledger.py`、`scheduler.py`、`statuses.py`，网页的 `web/client/src/data/opCore.ts`、`topicSeen.ts`）、`web/scripts/formal-web-ops.test.mjs`、`scripts/formal_check.py` 或工作流本身时才触发，也可以在 Actions 页手动跑（workflow_dispatch）。
+`.github/workflows/formal.yml`（Formal models）单独跑这套检查，不在普通 CI 里：只有改到 `formal/`、`tests/golden/formal/`、`tests/test_formal_*.py`、`tests/support/formal.py`、被建模的代码（核心的 `covey/core/inbound_ledger.py`、`scheduler.py`、`statuses.py`，状态服务的 `covey/state/**/*.py`，网页的 `web/client/src/data/opCore.ts`、`topicSeen.ts`）、`web/scripts/formal-web-ops.test.mjs`、`scripts/formal_check.py` 或工作流本身时才触发，也可以在 Actions 页手动跑（workflow_dispatch）。
 
 - 缓存两样：`~/.elan`（按 `lean-toolchain` 的版本）和 `formal/.lake`（按源文件，源文件变了从同版本工具链最近一次的构建接着编）。
 - 步骤：装 elan → `scripts/formal_check.py --out formal-export` → 装 hypothesis 跑 `tests/test_formal_*.py` → 装 Node 22 跑 `web/scripts/formal-web-ops.test.mjs`（只读 `opCore.ts`、`topicSeen.ts`，它们只导入类型，不用 `npm ci`）。
@@ -54,6 +55,7 @@ python3 -B scripts/formal_check.py --write   # 改了模型之后：把导出的
 | `core/scheduler.py`：`memory_eligible`、`dispatch_pass`、`room_for`、`topic_limit` | `Scheduler.lean` 的 `memoryEligible`、`room`、`topicLimit`、`dispatchLoop` |
 | `core/statuses.py`：`JOB_TRANSITIONS`、`merge_job_record` | `JobStatus.lean` 的 `next`、`mergeStatus` |
 | 网页 `data/opCore.ts`：`nextPhase`、`retainOp`、`overlayFresh`、`PENDING_OP_TTL_MS`、`DONE_HOLD_MS`、`ANSWER_RUNNING_HOLD_MS`；`data/topicSeen.ts` 的 `seenCovers` | `WebOps.lean` 的 `step`、`retain`、`fresh`、`ttl`、`hold`、`longHold`、`doneHold`、`covers` |
+| `covey/state/{db,lease,wal_ship,recover}.py`：`check_cursor`、`decide_takeover`、`write_gate`、`decide_checkpoint`、`pick_authority` | `StateLog.lean` 的 `checkCursor`、`decideTakeover`、`writeGate`、`decideCheckpoint`、`pickAuthority`、`checkWal`、`checkLease`、`checkOps` |
 
 1. **先分清是不是改规则**：重构、改名、加日志、换实现但结果不变，不用动模型；跑 `tests/test_formal_*.py`（几秒）过了就行。
 2. **有意改规则**：先改模型、`python3 -B scripts/formal_check.py` 过证明和穷举，再 `--write` 重导用例，最后改代码到 `tests/test_formal_*.py` 通过；模型、用例、代码放在同一个提交里。改动让某个已知反例消失了（比如修好了它），把 `Check.lean` 里对应那行的预期改成 `none`，并在下面“模型找到的、写进测试的结论”里写一句。

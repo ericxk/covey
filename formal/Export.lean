@@ -105,10 +105,80 @@ def webOpsCases : String :=
   "{" ++ ",\n".intercalate [field "step" steps, field "runs" runs, field "retain" retains, field "fresh" freshes,
     field "covers" covered] ++ "}"
 
+/-! ## Tiered state engine decision tables (`formal/CoveyFormal/StateLog.lean`) -/
+
+open StateLog in
+def optionBoolJson : Option Bool → String
+  | none => "null"
+  | some b => jsonBool b
+
+open StateLog in
+def optionNatJson : Option Nat → String
+  | none => "null"
+  | some n => toString n
+
+open StateLog in
+def claimProbeJson : ClaimProbe → String
+  | .absent => "null"
+  | .present sameContainer sameService holderAlive =>
+    s!"\{\"same_container\": {jsonBool sameContainer}, \"same_service\": {jsonBool sameService}, \"holder_alive\": {optionBoolJson holderAlive}}"
+
+open StateLog in
+def stateLogCases : String :=
+  let cursorRows :=
+    [1, 2].flatMap fun reqGen =>
+    [1, 2].flatMap fun curGen =>
+    [0, 1, 2, 5].flatMap fun afterSeq =>
+    [0, 1, 2, 3, 6].map fun minSeq =>
+      let v := checkCursor reqGen curGen afterSeq minSeq
+      s!"[{reqGen}, {curGen}, {afterSeq}, {minSeq}, {quote v.name}]"
+  let probes : List ClaimProbe :=
+    [.absent] ++
+    ([false, true].flatMap fun sc =>
+     [false, true].flatMap fun ss =>
+     [none, some false, some true].map fun ha =>
+       .present sc ss ha)
+  let takeoverRows :=
+    probes.flatMap fun probe =>
+    [false, true].flatMap fun readErr =>
+    [0, 59, 60, 61].map fun obs =>
+      let d := decideTakeover probe readErr obs 60
+      s!"[{claimProbeJson probe}, {jsonBool readErr}, {obs}, 60, {quote d.name}]"
+  let gateRows :=
+    LeaseState.all.flatMap fun st =>
+    [0, 100].flatMap fun lastHb =>
+    [100, 144, 145, 160].map fun now =>
+      let d := writeGate now lastHb 45 st
+      s!"[{now}, {lastHb}, 45, {quote st.name}, {quote d.name}]"
+  let ckptRows :=
+    [0, 4096, truncateBytes].flatMap fun shipped =>
+    [0, 4096, truncateBytes].flatMap fun walEnd =>
+    [0, 4096, truncateBytes - 1, truncateBytes].flatMap fun walBytes =>
+    [0, 59, 60].flatMap fun idle =>
+    [false, true].map fun pin =>
+      let d := decideCheckpoint shipped walEnd walBytes idle pin
+      s!"[{shipped}, {walEnd}, {walBytes}, {idle}, {jsonBool pin}, {quote d.name}]"
+  let authInputs : List (List Nat × List Nat) :=
+    [([], []), ([1], []), ([1], [1]), ([1, 2, 3], [1, 2, 3]), ([3, 1, 2], [2]),
+     ([2, 2, 5, 3], [1, 3]), ([5, 4, 3, 2, 1], [1, 4]), ([5, 4, 3], [2, 6]),
+     ([1, 3, 2], [1, 3]), ([4, 4], [4]), ([1, 2, 3], [])]
+  let authRows := authInputs.map fun (claims, valid) =>
+    let picked := pickAuthority claims valid
+    s!"[{jsonList (claims.map toString)}, {jsonList (valid.map toString)}, {optionNatJson picked}]"
+  let field (name : String) (rows : List String) := s!"{quote name}: [\n  " ++ ",\n  ".intercalate rows ++ "\n]"
+  "{" ++ ",\n".intercalate [
+    field "check_cursor" cursorRows,
+    field "decide_takeover" takeoverRows,
+    field "write_gate" gateRows,
+    field "decide_checkpoint" ckptRows,
+    field "pick_authority" authRows
+  ] ++ "}"
+
 def main (args : List String) : IO Unit := do
   let dir := args.headD "."
   IO.FS.writeFile s!"{dir}/inbound_classify.json" (inboundCases ++ "\n")
   IO.FS.writeFile s!"{dir}/job_transitions.json" (transitions ++ "\n")
   IO.FS.writeFile s!"{dir}/scheduler_dispatch.json" (dispatchCases ++ "\n")
   IO.FS.writeFile s!"{dir}/web_ops.json" (webOpsCases ++ "\n")
-  IO.println s!"wrote {dir}/inbound_classify.json, job_transitions.json, scheduler_dispatch.json, web_ops.json"
+  IO.FS.writeFile s!"{dir}/state_log.json" (stateLogCases ++ "\n")
+  IO.println s!"wrote {dir}/inbound_classify.json, job_transitions.json, scheduler_dispatch.json, web_ops.json, state_log.json"

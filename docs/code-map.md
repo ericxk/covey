@@ -774,6 +774,8 @@
 | `service/plugin_migrate.py` | Detect and archive legacy manual plugin copies and duplicate user-level skills into a reversible backup |
 | `service/plugins.py` | Extensions and v1 plugins from the command line |
 | `service/state_host.py` | Starting the state service and finding it |
+| `service/state_import.py` | Two-round concurrent offline pre-importer for migrating file-mode state directories into SQLite v2 |
+| `service/state_verify.py` | Four-layer offline verification and CLI entrypoint for file-mode to SQLite v2 state migration |
 | `service/web_cli.py` | Terminal CLI for self-hosted web workbench login approval and one-time `/pair` links (`covey web`) |
 | `service/web_selfhost.py` | 自托管网页工作台的准备和托管参数: what configuring `COVEY_WEB_SELFHOST_DIR` asks of the Manager (`wanted`, `spec` |
 | `service/web_upgrade.py` | The self-hosted web page brought along when scripts/upgrade.sh upgrades the Bridge |
@@ -893,5 +895,5 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_briefing.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_danger_guard.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_mcp_tap.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_state.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_briefing.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_danger_guard.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_mcp_tap.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_state.py`、`covey_state_migrate.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->

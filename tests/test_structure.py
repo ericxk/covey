@@ -241,6 +241,7 @@ ENTRIES = {
     "covey_git_guard.py": "covey.core.git_guard",
     "covey_danger_guard.py": "covey.core.danger_guard",
     "covey_state.py": "covey.state.cli",
+    "covey_state_migrate.py": "covey.service.state_verify",
 }
 
 
