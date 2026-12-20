@@ -63,6 +63,7 @@ pnpm-lock.yaml
 # Agent files
 .agent/
 dist-selfhost/
+dist-v2/
 /data/
 
 # Environment files and keys: keep examples only.

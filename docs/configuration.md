@@ -26,7 +26,7 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
 
 它拒绝、什么都不改的情况：
 
-- 名字像凭据的（含 `SECRET`、`TOKEN`、`PASSWORD`、`CREDENTIAL`，或以 `KEY` 为一段；`COVEY_WEB_SELFHOST_TLS_KEY` 作为私钥文件路径本身允许保存）、不归清单管的（只收 `COVEY_*`、`LARK_*_BRIDGE_*`、`PATH`、`LANG`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`DSH_HOME` 和代理变量）、Manager 和开机守护自己设的（`COVEY_MANAGED` 等）；值带换行，或代理带用户名密码。
+- 名字像凭据的（含 `SECRET`、`TOKEN`、`PASSWORD`、`CREDENTIAL`，或以 `KEY` 为一段；`COVEY_WEB_SELFHOST_TLS_KEY`、`COVEY_HUB_TLS_KEY` 作为私钥文件路径本身允许保存）、不归清单管的（只收 `COVEY_*`、`LARK_*_BRIDGE_*`、`PATH`、`LANG`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`DSH_HOME` 和代理变量）、Manager 和开机守护自己设的（`COVEY_MANAGED` 等）；值带换行，或代理带用户名密码。
 - 部署预检（[部署新版本](deploy.md#部署新版本)）会挡的：已经不生效的权限变量设成了收紧的值、重启会打断的任务、正在建 worktree 的启动卡、正在发的代答批次、另一个部署正在进行（`deploy.lock`）。
 - `unset` 的变量 Manager 自己的环境里也有（第一次 `launch` 时那个终端带进去的）：只删清单里的，Bridge 照样拿到它，所以拒绝并提示先清掉 Manager 环境，见[服务清单里的环境变量](#服务清单里的环境变量)。
 - 服务 `stop` 着：先 `covey_service.py start`。
@@ -99,8 +99,8 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
 | 类别 | 变量 |
 | --- | --- |
 | 保存：固定白名单 | `PATH`、`LANG`、`CODEX_HOME`、`CLAUDE_CONFIG_DIR`、`DSH_HOME`，以及 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY` 和它们的小写形式 |
-| 保存：本项目的设置 | 所有 `COVEY_*` 和 `LARK_<名称>_BRIDGE_*`（部署参数），例如 `COVEY_DATA_HOME`、`COVEY_WEB_CONFIG`、`COVEY_WEB_SELFHOST_TLS_KEY` |
-| 不保存 | `COVEY_MANAGED`（Manager 启动 Bridge 时设置）、`COVEY_REQUIRED_MOUNT`（开机守护设置）、`COVEY_SERVICE_ROOT`（也不传给 Bridge）；名字像凭据的（含 `SECRET`、`TOKEN`、`PASSWORD`、`CREDENTIAL`，或以 `KEY` 为一段，`COVEY_WEB_SELFHOST_TLS_KEY` 路径参数除外）；其他所有变量 |
+| 保存：本项目的设置 | 所有 `COVEY_*` 和 `LARK_<名称>_BRIDGE_*`（部署参数），例如 `COVEY_DATA_HOME`、`COVEY_WEB_CONFIG`、`COVEY_WEB_SELFHOST_TLS_KEY`、`COVEY_HUB_TLS_KEY` |
+| 不保存 | `COVEY_MANAGED`（Manager 启动 Bridge 时设置）、`COVEY_REQUIRED_MOUNT`（开机守护设置）、`COVEY_SERVICE_ROOT`（也不传给 Bridge）；名字像凭据的（含 `SECRET`、`TOKEN`、`PASSWORD`、`CREDENTIAL`，或以 `KEY` 为一段，`COVEY_WEB_SELFHOST_TLS_KEY`、`COVEY_HUB_TLS_KEY` 路径参数除外）；其他所有变量 |
 
 - **终端里没有的变量，清单里也就没了。** 在没有代理变量的终端里重新注册，清单里的代理就会丢；终端里多出的 `LARK_*BRIDGE_*` 也会被保存。所以先[载入服务清单的环境](deploy.md#载入服务清单的环境)再改，重新注册前对比一遍（[部署新版本](deploy.md#部署新版本)第 3 步）。只改部署参数时用 `covey_service.py set`（[调整部署参数](#调整部署参数)），它从清单读、不看终端。
 - **清理 Manager 环境里的旧变量。** Bridge 的环境是 Manager 自己的环境加上清单里的变量（再加 `PYTHONDONTWRITEBYTECODE=1`、`COVEY_MANAGED=1`、`TMPDIR=<state>/tmp`）。Manager 是第一次 `launch` 时从那个终端拉起的，带着当时的变量一直跑；之后的 `launch` 只换清单，所以终端里去掉的变量还留在 Manager 的环境里。要清掉 Manager 环境里的旧变量：取 `"$SERVICE_ROOT/manager.json"` 里 `process.pid`，`kill -TERM -- -<pid>` 结束它的进程组（Bridge 和任务进程各在自己的会话里，不受影响），`pgrep -g <pid>` 确认没有残留，再在干净的终端里 `launch`。systemd 等托管方式拉起的 Manager 不带终端变量，重启单元即可。
@@ -568,6 +568,11 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_WEB_SELFHOST_PUBLIC_PORT` | `service/web_selfhost.py`（`public_port_of`） | 18443：公网 HTTPS 端口（1 到 65535） | 否 |
 | `COVEY_WEB_SELFHOST_BIND` | `service/web_selfhost.py`（`bind_of`） | `0.0.0.0`：公网 HTTPS 监听地址 | 否 |
 | `COVEY_WEB_SELFHOST_TLS_CERT`、`COVEY_WEB_SELFHOST_TLS_KEY` | `service/web_selfhost.py`（`own_tls`、`spec`） | 空：用自动生成的自签证书（`<数据根>/web/tls/`）。两个都写绝对路径才用自己的证书，私钥权限要 600 | 否 |
+| `COVEY_HUB_PORT` | `hub/config.py`（`port_of`） | 18650：本机 Hub 监听的回环 HTTP 端口（1 到 65535；过渡期与旧自托管并存时错峰用 18660） | 否 |
+| `COVEY_HUB_PUBLIC` | `hub/config.py`（`public_problem`、`public_names`） | 空：不开公网。一个或几个地址（IPv4、IPv6、域名，逗号分隔）：在回环 HTTP 外另开公网 HTTPS 监听 | 否 |
+| `COVEY_HUB_PUBLIC_PORT` | `hub/config.py`（`public_port_of`） | 18443：本机 Hub 公网 HTTPS 端口（1 到 65535；过渡期错峰用 18453） | 否 |
+| `COVEY_HUB_BIND` | `hub/config.py`（`bind_of`） | `0.0.0.0`：本机 Hub 公网 HTTPS 监听地址 | 否 |
+| `COVEY_HUB_TLS_CERT`、`COVEY_HUB_TLS_KEY` | `hub/config.py`（`own_tls`） | 空：用自动生成的自签证书（`<数据根>/hub/tls/`）。两个都写绝对路径才用自己的证书，私钥权限要 600 | 否 |
 | `COVEY_PROXY_PROFILE` | `app/proxy/proxy.py`、`feishu/docs.py` | 空：代答不可用；笔记飞书同步改探默认 profile | 否 |
 | `COVEY_PROXY_GROUP_NAME` | `app/proxy/proxy.py` | `代答`：第一次开启代答时新建的群名 | 否 |
 | `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`（配了锁根即自动启用本机实时通道）、`core/turn_index.py`（老对话全文索引放在锁根里）、`core/lock_root.py`、`service/install.py`、`service/manager.py`、`service/doctor.py`、`service/state_host.py`（状态服务的 socket 放在锁根里）、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)），老对话全文索引只在状态目录在本地盘时建在状态目录里；设了后同机服务共用锁目录、自动启用本机实时通道，老对话全文索引建在锁目录里 | 否 |

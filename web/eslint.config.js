@@ -8,6 +8,7 @@ module.exports = tseslint.config(
       'dist',
       'dist-selfhost',
       'dist-server',
+      'dist-v2',
       'node_modules',
       'source_package',
       'coverage/**',
@@ -74,5 +75,17 @@ module.exports = tseslint.config(
         },
       }
     }
+  },
+  // Covey 2.0 frontend (plain subdirectory web/v2/)
+  {
+    files: ['v2/**/*.{ts,tsx}'],
+    extends: [
+      ...tseslint.configs.recommended,
+    ],
+    languageOptions: {
+      parserOptions: {
+        project: './tsconfig.v2.json',
+      },
+    },
   },
 );

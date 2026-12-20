@@ -197,6 +197,13 @@ class CodeTasteCheckTest(unittest.TestCase):
         self.assertNotIn("TASTE005", self.codes("bin/cli.py", code))
         self.assertNotIn("TASTE005", self.codes("covey/core/extensions.py", code))
 
+    def test_taste005_exempts_extension_bin_entrypoints_only(self):
+        code = "import sys\nsys.path.insert(0, '/x')\n"
+        self.assertNotIn("TASTE005", self.codes("extensions/sample_ext/bin/sample_cli.py", code))
+        self.assertNotIn("TASTE005", self.codes("extensions/sample_ext/bin/sub/helper.py", code))
+        self.assertIn("TASTE005", self.codes("extensions/sample_ext/tunnel.py", code))
+        self.assertIn("TASTE005", self.codes("extensions/a/b/bin/nested.py", code))
+
     def test_taste008_only_checks_module_top_level_not_class_overrides(self):
         self.assertIn("TASTE008", self.codes("covey/stub.py", """
             def stub(x):

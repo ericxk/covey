@@ -740,6 +740,13 @@
 | `feishu/web_service.py` | Feishu web's browser service, for the acceptance page alone |
 | `feishu/ws_intake.py` | The bot's four events over one lark_oapi WebSocket instead of four lark-cli consumers |
 
+### hub
+
+| 文件 | 管什么 |
+| --- | --- |
+| `hub/config.py` | Deployment configuration for the local web hub: ports, public addresses, bind host and TLS paths |
+| `hub/protocol.py` | Shared HTTP/WebSocket protocol constants, error codes and canonical write commands for `covey-hub` |
+
 ### service
 
 | 文件 | 管什么 |

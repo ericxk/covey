@@ -58,6 +58,7 @@ say "1. 拷源码：$WEB → $STAGE（构建通过后再原子切换至 $TARGET�
 node "$WEB/scripts/sync-avatars.mjs" || die "拷头像失败（要用 covey 仓库里的 web/）"
 # data/、logs/ 留在 $TARGET 不动：手工 npm run start:selfhost、没设 COVEY_WEB_DB_DIR 时库就在 data/db
 (cd "$WEB" && tar --exclude=./node_modules --exclude='./dist' --exclude='./dist-*' --exclude=./data --exclude=./logs \
+  --exclude=./v2 --exclude=./vite.v2.config.ts --exclude=./tsconfig.v2.json \
   --exclude=./.env --exclude=./.env.local -cf - .) | (cd "$STAGE" && tar -xf -)
 # .env 由 .env.example 生成（本机的 .env 不带过去）
 [ -f "$STAGE/.env.example" ] && cp "$STAGE/.env.example" "$STAGE/.env"

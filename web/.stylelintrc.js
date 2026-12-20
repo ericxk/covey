@@ -5,6 +5,7 @@ module.exports = {
   ignoreFiles: [
     'node_modules/**',
     'dist/**',
+    'dist-v2/**',
     'build/**',
     'coverage/**',
     'source_package/**',

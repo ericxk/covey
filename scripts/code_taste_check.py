@@ -69,6 +69,7 @@ ELLIPSES = ("…", "...", "⋯")
 SKIP_CUES = (SKIP_NAME, SKIP_NAMES, SKIP_TEXT, ELLIPSES)
 COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 SYS_PATH_EXEMPT = ("bin/", "scripts/", "covey/core/extensions.py")
+SYS_PATH_EXEMPT_RE = re.compile(r"extensions/[^/]+/bin/.*")
 HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 IGNORE_RE = re.compile(r"#\s*taste:\s*ignore(?:\[([A-Z0-9,\s]+)\])?")
 
@@ -489,7 +490,10 @@ def check_file(path: Path, root: Path, changed_lines: set[int] | frozenset[int] 
                          end_lineno=node.end_lineno, col_offset=node.col_offset, force=(node.name in reduced_names))
 
     in_cards = "/cards/" in f"/{rel}" or rel.startswith("cards/")
-    sys_path_exempt = any(rel.startswith(prefix) or rel == prefix for prefix in SYS_PATH_EXEMPT)
+    sys_path_exempt = (
+        any(rel.startswith(prefix) or rel == prefix for prefix in SYS_PATH_EXEMPT)
+        or SYS_PATH_EXEMPT_RE.fullmatch(rel) is not None
+    )
 
     for node in ast.walk(tree):
         if isinstance(node, ast.ExceptHandler):

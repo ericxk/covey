@@ -245,8 +245,9 @@ class DeployTest(unittest.TestCase):
         self.assertFalse((repo / "deploy").exists())
         self.assertEqual((repo / "scripts" / "build.sh").read_bytes(), (deploy.WEB / "scripts" / "build.sh").read_bytes())
         self.assertIn('"name": "covey-web"', (repo / "package.json").read_text())
-        # 自托管的代码、页面、配置和网页单测不推（T1165）；妙搭构建要的照推
-        for gone in ("server/selfhost", "client/src/selfhost", "client/selfhost", "vite.selfhost.config.ts", "nest-cli.selfhost.json"):
+        # 自托管的代码、页面、配置、v2 目录和网页单测不推；妙搭构建要的照推
+        for gone in ("server/selfhost", "client/src/selfhost", "client/selfhost", "vite.selfhost.config.ts",
+                     "nest-cli.selfhost.json", "v2", "vite.v2.config.ts", "tsconfig.v2.json"):
             self.assertFalse((repo / gone).exists(), gone)
         self.assertEqual(sorted((repo / "scripts").glob("*.test.mjs")), [])
         for kept in ("client/src/index.tsx", "client/src/mountApp.tsx", "client/src/app.tsx", "server/main.ts", "vite.config.ts", "vite-vendor-chunks.ts", "scripts/alias.mjs"):
@@ -278,6 +279,24 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(files, [".env", ".spark/meta.json", "client/src/cv/Settings.tsx", "package.json", "scripts/alias.mjs", "scripts/build.sh",
                                  "scripts/platform.sh", "server/main.ts", "shared/api.interface.ts", "vite.config.ts"])
         self.assertFalse((repo / "client" / "src" / "selfhost").exists())  # 镜像删空的目录也收掉
+
+    def test_overlay_excludes_v2_dir_and_v2_configs(self):
+        src, repo = self.tmp / "web", self.tmp / "app"
+        def put(root: Path, rel: str, text: str = "x") -> None:
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text)
+        for rel in ("client/src/cv/Settings.tsx", "server/main.ts", "shared/api.interface.ts", "vite.config.ts",
+                    "package.json", ".env.example", "v2/index.html", "v2/src/main.tsx", "v2/src/shared/protocol.ts",
+                    "vite.v2.config.ts", "tsconfig.v2.json", "dist-v2/index.html"):
+            put(src, rel, "new")
+        for rel in (".spark/meta.json", "vite.v2.config.ts", "tsconfig.v2.json"):
+            put(repo, rel, "old")
+        deploy.overlay(src, repo)
+        files = sorted(p.relative_to(repo).as_posix() for p in repo.rglob("*") if p.is_file())
+        self.assertEqual(files, [".env", ".spark/meta.json", "client/src/cv/Settings.tsx", "package.json",
+                                 "server/main.ts", "shared/api.interface.ts", "vite.config.ts"])
+        self.assertFalse((repo / "v2").exists())
+        self.assertFalse((repo / "dist-v2").exists())
 
     def test_existing_app_needs_adopt_flag(self):
         code, text = self.run_deploy("--yes", "--app-id", "app_other01")

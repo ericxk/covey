@@ -51,7 +51,12 @@ TASK_ENV_KEYS = frozenset({TASK_DIR_ENV, *cenv.spellings(TASK_DIR_ENV), *(spelli
                                                                           for spelling in cenv.spellings(name))})
 SECRET_NAME = re.compile(r"SECRET|TOKEN|PASSWORD|CREDENTIAL|(^|_)KEY($|_)")
 # File paths whose name ends in _KEY (TLS private-key file path, never the key material itself).
-NON_SECRET_PATH_KEYS = frozenset({"COVEY_WEB_SELFHOST_TLS_KEY", "LARK_BRIDGE_WEB_SELFHOST_TLS_KEY"})
+NON_SECRET_PATH_KEYS = frozenset({
+    "COVEY_WEB_SELFHOST_TLS_KEY",
+    "LARK_BRIDGE_WEB_SELFHOST_TLS_KEY",
+    "COVEY_HUB_TLS_KEY",
+    "LARK_BRIDGE_HUB_TLS_KEY",
+})
 PROXY_ENV_KEYS = frozenset({"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
                           "http_proxy", "https_proxy", "all_proxy", "no_proxy"})
 # What the Manager gives a service's process as its output by default: a Bridge appends its own log to

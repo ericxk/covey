@@ -66,14 +66,14 @@ TABLES = ("projects", "topics", "turns", "questions", "outbox", "sync_state", "i
 TABLE_LISTS = (("items", "name"), ("tables", "table_name"))
 PAGE_FIELDS = frozenset({"has_more", "page_token", "next_page_token", "total"})
 # 覆盖进应用仓库时不带的：部署脚本自己、依赖和构建产物
-OVERLAY_SKIP = ("deploy", "node_modules", "dist", "README.md", "licenses")
+OVERLAY_SKIP = ("deploy", "node_modules", "dist", "README.md", "licenses", "v2")
 # 头像和 .env：.gitignore 把它们挡在 git 之外（头像从核心拷来，.env 从 .env.example 生成），但应用仓库里要有，所以强制 add
 FORCED = ("client/src/cv/avatars", ".env")
 # 这几个目录是网页自己的代码，应用仓库里多出来的文件（模板残留）删掉；其余目录只覆盖不删，平台的文件留着
 MIRROR_DIRS = ("client", "server", "shared")
 # 也不推的（按 web/ 里的相对路径）：自托管的代码、页面和配置，网页的单测。妙搭构建用不到它们（设置页的自托管面板按构建期常量
 # __SELFHOST__ 整段摇掉，见 vite.config.ts），推上去只是让应用仓库多带一千多行自托管代码和上万行单测。应用仓库里以前推上去的这些文件删掉
-OVERLAY_EXCLUDE = ("server/selfhost/**", "client/src/selfhost/**", "client/selfhost/**", "*.selfhost.*", "scripts/*.test.mjs")
+OVERLAY_EXCLUDE = ("server/selfhost/**", "client/src/selfhost/**", "client/selfhost/**", "*.selfhost.*", "*.v2.*", "scripts/*.test.mjs")
 RELEASE_WAIT_SECONDS = 900
 POLL_SECONDS = 3  # 查发布进度的间隔（--poll-seconds 的默认）
 # 查得太勤时 lark-cli 报的话（含飞书开放平台的频控码 99991400）：退避着再查，不算发布失败

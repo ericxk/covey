@@ -95,7 +95,7 @@ function canRunStylelint() {
 }
 
 async function runDefaultLint() {
-  const commands = ['npm run eslint', 'npm run type:check'];
+  const commands = ['npm run eslint', 'npm run type:check', 'npm run type:check:v2'];
 
   if (canRunStylelint()) {
     commands.push('npm run stylelint');
@@ -123,12 +123,15 @@ async function runSelectiveLint(inputFiles) {
 
   const clientTypeFiles = [];
   const serverTypeFiles = [];
+  const v2TypeFiles = [];
 
   for (const filePath of typeCheckFiles) {
     if (filePath.startsWith('client/')) {
       clientTypeFiles.push(filePath);
     } else if (filePath.startsWith('server/')) {
       serverTypeFiles.push(filePath);
+    } else if (filePath.startsWith('v2/')) {
+      v2TypeFiles.push(filePath);
     } else if (filePath.startsWith('shared/')) {
       clientTypeFiles.push(filePath);
       serverTypeFiles.push(filePath);
@@ -153,6 +156,10 @@ async function runSelectiveLint(inputFiles) {
 
   if (serverTypeFiles.length > 0) {
     tasks.push(runCommand(getBinName('npm'), ['run', 'type:check:server']));
+  }
+
+  if (v2TypeFiles.length > 0) {
+    tasks.push(runCommand(getBinName('npm'), ['run', 'type:check:v2']));
   }
 
   if (tasks.length === 0) {

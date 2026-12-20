@@ -70,6 +70,8 @@ HOOK_NAMES = {
                 "run_id=...) -> (env, switch) for account switching, or (ctx, env, switch) / (ctx, env) for a "
                 "prefixed provider that rewrites ctx.model/options and injects gateway env; prefixed providers nest "
                 "in enabled order and run alongside core agy-accounts.json)",
+    "hub_tunnel": "hub/config.py: optional outbound reverse-tunnel client for the local web hub (connects to the "
+                  "hub's local tunnel Unix socket so remote browsers reach the hub without exposing an inbound port)",
 }
 SETTING_NAMES = {
     "web_tenant_domain": "feishu/web_client.py: the Feishu tenant's host name, for the web login",

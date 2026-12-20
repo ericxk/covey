@@ -256,9 +256,10 @@ def present(table):
 
 # Packages a layer of covey/ must not import (repo review R3; service since round 2 B1). state/ is the 状态服务, below them
 # all: its process runs a release's covey/state alone, whatever release the rest of its callers run (StateServiceTest).
-LAYERS = {"backends": {"app", "feishu", "cards", "service"}, "cards": {"app", "feishu", "service"},
-          "core": {"app", "cards", "feishu", "service"}, "feishu": {"app", "cards"}, "service": {"app", "cards"},
-          "state": {"app", "backends", "cards", "core", "feishu", "service"}}
+LAYERS = {"backends": {"app", "feishu", "cards", "hub", "service"}, "cards": {"app", "feishu", "hub", "service"},
+          "core": {"app", "cards", "feishu", "hub", "service"}, "feishu": {"app", "cards", "hub"},
+          "hub": {"app", "backends", "cards", "feishu", "service"}, "service": {"app", "cards"},
+          "state": {"app", "backends", "cards", "core", "feishu", "hub", "service"}}
 
 def foreign_backends(source, package):
     """What a module of backends/<X> (``package``) imports from covey besides backends/<X>,
@@ -807,7 +808,7 @@ DOC_ROOTS = {"covey", "bin", "docs", "scripts", "tests", "integrations", "skills
 # the prefix; these
 # also start data-root paths (`cards/.locks`) and model IDs (`claude/claude-opus-5`), so only a file name with a
 # code suffix or a directory with its trailing / counts.
-DOC_SHORT_ROOTS = {"app", "core", "cards", "feishu", "service", "backends", "claude", "codex", "dsh", "gateway"}
+DOC_SHORT_ROOTS = {"app", "core", "cards", "feishu", "hub", "service", "backends", "claude", "codex", "dsh", "gateway"}
 CODE_SUFFIXES = (".py", ".sh", ".json", ".js", ".html", ".css", ".md")
 # Paths the docs name on purpose that are not in this repo.
 DOC_UNTRACKED_PATHS = {
