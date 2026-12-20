@@ -242,6 +242,7 @@ ENTRIES = {
     "covey_danger_guard.py": "covey.core.danger_guard",
     "covey_state.py": "covey.state.cli",
     "covey_state_migrate.py": "covey.service.state_verify",
+    "covey_hub.py": "covey.service.hub_host",
 }
 
 

@@ -28,7 +28,7 @@ from covey.core.paths import entry_script, service_root, tmpdir
 from covey.core.file_lock import LOCK_ROOT_ENV, file_lock, open_lock
 from covey.core.lock_root import adopt_lock_root
 from covey.core import browser_client, storage_watch
-from covey.service import browser_host, memguard, state_host, web_selfhost
+from covey.service import browser_host, hub_host, memguard, state_host, web_selfhost
 from covey.service.boot import serve
 from covey.service.down_notice import DownNotice
 from covey.core.process import (cleanup_group, instance_lock, is_owned, log_to, open_log_fd, process_identity, query,
@@ -343,6 +343,8 @@ class Manager:
         self.browser = {"child": None, "home": None, "checked": -BROWSER_CHECK, "failures": 0, "retry_at": 0.0, "started": 0.0}
         # The 状态服务 of each service (ensure_state): one Keeper a service, by its id.
         self.state_keepers, self.state_checked = {}, -state_host.CHECK
+        # The single covey-hub per data_home (ensure_hub): one HubKeeper per data_key.
+        self.hub_keepers, self.hub_checked = {}, -hub_host.CHECK
 
     def health_server(self, sock):
         serve(sock, lambda: {"process": process_identity(os.getpid()), "lag": time.monotonic() - self.last_tick},
@@ -734,6 +736,38 @@ class Manager:
             else:
                 self.reported.pop(key, None)
 
+    def ensure_hub(self):
+        """The single ``covey-hub`` per ``data_home`` (service/hub_host.py): started with ``python3 -B`` (preserving
+        real ``HOME``) and ``start_new_session=True`` so it survives Manager restarts, staggered to 18660/18453 while
+        ``COVEY_WEB_SELFHOST_DIR`` is set, and replaced via 0600 ctrl UDS drain when newer code ships."""
+        try:
+            self._hub_pass()
+        except Exception as exc:  # noqa: BLE001 - never the services' problem
+            if self.reported.get("hub") != type(exc).__name__:
+                say(f"hub: pass failed: {type(exc).__name__}: {exc}")
+            self.reported["hub"] = type(exc).__name__
+        else:
+            self.reported.pop("hub", None)
+
+    def _hub_pass(self):
+        now = time.monotonic()
+        if now - self.hub_checked < hub_host.CHECK:
+            return
+        self.hub_checked = now
+        base = outside_turn(os.environ)
+        lock_root = cenv.get(LOCK_ROOT_ENV, None) or None
+        for target in hub_host.wanted(self.root, base, service_environment, lock_root=lock_root):
+            key = f"hub:{target.data_key}"
+            try:
+                self.hub_keepers.setdefault(target.data_key, hub_host.HubKeeper(say)).tend(target)
+            except Exception as exc:  # noqa: BLE001 - one data_home's error never blocks other hubs
+                error = f"{type(exc).__name__}: {exc}"
+                if self.reported.get(key) != error:
+                    say(f"hub {target.data_key[:8]}: {error}")
+                self.reported[key] = error
+            else:
+                self.reported.pop(key, None)
+
     def stop_selfhost(self):
         """Stop the page's process group: SIGTERM, up to SELFHOST_STOP seconds (the page closes its database), then SIGKILL; and what
         it left in its session."""
@@ -798,6 +832,7 @@ class Manager:
                     self.ensure_selfhost()
                     self.ensure_browser()
                     self.ensure_state()
+                    self.ensure_hub()
                     self._rotate_log(manager_log_path(self.root), LOG_BYTES, LOG_KEEP, stream=True)
                 except OSError as exc:
                     # Storage that takes no writes or reads for a while (a full quota, a stalled mount) is no

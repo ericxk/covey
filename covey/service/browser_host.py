@@ -146,7 +146,7 @@ ERROR_HTML = """<!doctype html><meta charset="utf-8"><title>打不开 {host}</ti
 # the list of the code it started with; a longer list here reads as other code to every older Manager, which then replaces the
 # service again and again. Files added since are in CODE_SOURCES (``code``), which the Managers that know it compare instead.
 SOURCES = ("service/browser_host.py", "core/browser_drive.py", "core/browser_client.py")
-CODE_SOURCES = SOURCES + ("service/browser_live.py",)
+CODE_SOURCES = SOURCES + ("service/browser_live.py", "hub/ws_proto.py")
 # What the service's process gets of a service's environment (``wanted``): where things are, the proxies, the locale.
 BROWSER_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_CACHE_HOME", "XDG_STATE_HOME",
                               "COVEY_DATA_HOME", browser_env.PYTHON_ENV, browser_env.EXECUTABLE,

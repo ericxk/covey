@@ -744,8 +744,19 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `hub/auth.py` | Authentication, `covey_hub_session` cookies, CSRF/Origin guards and Ed25519 tunnel verification |
+| `hub/auth_store.py` | Lock-free 0600 atomic JSON storage for `covey-hub` devices, credentials, push subscriptions and pairing |
+| `hub/browser_proxy.py` | WebSocket reverse proxy for `/api/v1/browser/ws` forwarding to the persistent browser live channel |
 | `hub/config.py` | Deployment configuration for the local web hub: ports, public addresses, bind host and TLS paths |
+| `hub/http_proto.py` | Pure-stdlib asyncio HTTP/1.1 parser, response serializer and precompressed static asset server |
+| `hub/passkey.py` | WebAuthn Passkey registration and authentication with pure-stdlib CBOR and lazy `cryptography` |
 | `hub/protocol.py` | Shared HTTP/WebSocket protocol constants, error codes and canonical write commands for `covey-hub` |
+| `hub/server.py` | Asyncio HTTP/1.1 + WebSocket runtime server for per-`data_home` `covey-hub` |
+| `hub/state_bridge.py` | Non-blocking asyncio UDS client bridging `covey-hub` to mounted `covey-state` instances |
+| `hub/version.py` | Version constants and release source hashing for `covey-hub` hot handover |
+| `hub/webpush.py` | VAPID 0600 key management, RFC 8291 `aes128gcm` encryption and async Web Push delivery |
+| `hub/ws_hub.py` | Multiplexed `/api/v1/ws` cursor hub with 4-layer subscriptions, backpressure and graceful drain |
+| `hub/ws_proto.py` | RFC 6455 WebSocket handshake and frame codec shared by `covey-hub` and browser live channels |
 
 ### service
 
@@ -761,6 +772,7 @@
 | `service/doctor_baseline.py` | What the doctor checks of how a machine's deployments are set up, beside each service's own health |
 | `service/doctor_words.py` | The doctor's report said in plain Chinese for a person at a terminal, with the next step |
 | `service/down_notice.py` | The Manager tells the owner when his bot is down |
+| `service/hub_host.py` | Per-`data_home` `covey-hub` process supervisor, single-instance lock, hot handover and CLI entry |
 | `service/install.py` | Install an explicit boot registration without changing platform init files |
 | `service/install_probe.py` | ./install 对 Harness 做的一次真实探测：这里只负责调用和缓存，判断本身在 core/harness_probe.py（安装器、doctor、可用性检查共用一份）。 |
 | `service/installer.py` | ./install 的安装器本体：一遍跑完，手机扫码，官方斜杠命令自动注册，最后发一句话就有回答（docs/install.md）。 |
@@ -895,5 +907,5 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_briefing.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_danger_guard.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_mcp_tap.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_state.py`、`covey_state_migrate.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_briefing.py`、`covey_browser.py`、`covey_browser_mcp.py`、`covey_butler_mcp.py`、`covey_checkpoint.py`、`covey_codex_quota.py`、`covey_danger_guard.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_hub.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_mcp_tap.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_state.py`、`covey_state_migrate.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->
