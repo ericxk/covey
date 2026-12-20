@@ -46,7 +46,7 @@ from typing import Callable
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
-from covey.core import budgets, butler, butler_settings, gates, gateways, projects
+from covey.core import budgets, butler, butler_settings, gates, gateways, projects, providers
 from covey.core.harness import provides
 from covey.core.defaults import budget_of
 
@@ -136,7 +136,7 @@ def name_of(harness) -> str:
 
 _lock = threading.Lock()
 _settings: dict = {}  # state directory -> (monotonic time, Settings)
-_ready: dict = {}  # (state directory, harness) -> (monotonic time, reason)
+_ready: dict = {}  # (state directory, harness, model) -> (monotonic time, reason)
 
 
 def settings_of(state, *, fresh=False):
@@ -188,18 +188,32 @@ def tools_of(apps, name):
     return None, None
 
 
-def unusable(runtime, name, now=None) -> str:
-    """Why the Harness ``name`` cannot take a call now as far as the Bridge's memory says ('' it can): the availability
-    watch's last preflight (runtime.availability_health, refreshed each minute) and the latest task outcome it saw
-    (app/availability.py NOT_NOW, NOT_NOW_SECONDS). No file is read: the 分流 of every butler message asks this."""
+def unusable(runtime, name, now=None, model: str = "") -> str:
+    """Why the Harness ``name`` (scoped to ``model``'s provider) cannot take a call now as far as the Bridge's memory
+    says ('' it can): the availability watch's last preflight (runtime.availability_health, refreshed each minute;
+    prefixed external gateways without own_login ignore native authentication failures) and the latest task outcome it
+    saw for that provider (app/availability.py NOT_NOW, NOT_NOW_SECONDS). No file is read: the 分流 of every butler
+    message asks this."""
     from covey.app.availability import NOT_NOW, NOT_NOW_SECONDS
     health = getattr(runtime, "availability_health", None) or {}
     preflight = (health.get("preflight") or {}).get(name) or {}
-    if preflight.get("status") == "unavailable":
-        return "authentication_error" if preflight.get("reason") == "authentication" else "spawn_failed"
-    now = time.time() if now is None else now
     rows = [row for row in health.get("observations") or () if isinstance(row, dict) and row.get("backend") == name
             and isinstance(row.get("checked_at"), (int, float))]
+    if preflight.get("status") != "unavailable" and not rows:
+        return ""
+    table = providers.providers()
+    target_prov = providers.provider_of(name, model, table=table)
+    if preflight.get("status") == "unavailable":
+        external_gw = target_prov is not None and bool(target_prov.prefix) and not bool(target_prov.own_login)
+        if not (external_gw and preflight.get("reason") == "authentication"):
+            return "authentication_error" if preflight.get("reason") == "authentication" else "spawn_failed"
+    now = time.time() if now is None else now
+    if target_prov is not None:
+        rows = [
+            row for row in rows
+            if (prov := providers.provider_of(name, str(row.get("model") or ""), table=table)) is not None
+            and prov.key == target_prov.key
+        ]
     latest = max(rows, key=lambda row: row["checked_at"], default=None)
     if latest and latest.get("status") == "failed" and latest.get("error") in NOT_NOW \
             and now - latest["checked_at"] < NOT_NOW_SECONDS:
@@ -207,19 +221,20 @@ def unusable(runtime, name, now=None) -> str:
     return ""
 
 
-def ready(state, name, ctx, backend=None) -> str:
-    """The sign-in of a Harness that says it before it is chosen ('' signed in, or one that does not: core/gates.py
-    ASK_READY, ``backend.ask_ready(state)``: Antigravity's login on this machine, or with its accounts one of them not held
-    out of the Gemini group). Read at most once a READY_SECONDS."""
+def ready(state, name, ctx, backend=None, model: str = "") -> str:
+    """The readiness of a Harness that says it before it is chosen ('' ready, or one that does not: core/gates.py
+    ASK_READY, ``backend.ask_ready(state, model)``: Antigravity's login and account-pool quota for native models, or
+    gateway quota/availability for prefixed models). Read at most once a READY_SECONDS per (state, harness, model)."""
     if ctx is None or backend is None or not provides(backend, ctx, gates.ASK_READY):
         return ""
-    key = (str(state), name)
+    model = str(model or "")
+    key = (str(state), name, model)
     now = time.monotonic()
     with _lock:
         held = _ready.get(key)
         if held is not None and now - held[0] < READY_SECONDS:
             return held[1]
-    reason = str(backend.ask_ready(state) or "")
+    reason = str(backend.ask_ready(state, model) or "")
     with _lock:
         _ready[key] = (time.monotonic(), reason)
     return reason
@@ -256,10 +271,10 @@ def check(state, runtime, apps, name, feature, *, manual, data, now=None, follow
         return "not_enabled", "", None, ""
     if backend is None:
         return "not_one_shot", "", None, ""
-    bad = unusable(runtime, name, now)
+    bad = unusable(runtime, name, now, model=follow)
     if bad:
         return "unusable", bad, None, ""
-    bad = ready(state, name, ctx, backend)
+    bad = ready(state, name, ctx, backend, follow)
     if bad:
         return "unusable", bad, None, ""
     if not marked(data, name):

@@ -182,21 +182,35 @@ class AntigravityBackend(BackendRuntime):
         return accounts
 
     @staticmethod
-    def ask_ready(state) -> str:
-        """Its sign-in before a background question goes to it (app/assist.py ready): '' signed in; with its accounts
-        (two or more) "quota_exhausted" when every one is held out of the Gemini group; "not_signed_in" without a sign-in
+    def ask_ready(state, model: str = "") -> str:
+        """Readiness before a background question goes to agy (app/assist.py ready): '' ready; ``model_unavailable`` for
+        a retired or missing gateway prefix; for prefixed external providers without ``own_login``, skips Google's
+        account pool and OAuth and checks only ``quota_hold.blocks``; for native models, ``quota_exhausted`` when every
+        account is held out of the model's group (or single-login quota is held) and ``not_signed_in`` without a sign-in
         on this machine. '' when it cannot be told: the call says it."""
         try:
             from covey.backends.agy import accounts
+            from covey.core import quota_hold
             from covey.core.agy_home import signed_in
             from covey.core.process_env import child_process_env
+            model = str(model or "")
+            if model and retired_provider(model):
+                return "model_unavailable"
+            provider = provider_of("agy", model) if model else None
+            if provider is not None and provider.prefix and not provider.own_login:
+                return "quota_exhausted" if quota_hold.blocks(state, "agy", model) is not None else ""
+            if "/" in model and not (provider is not None and provider.prefix):
+                saved = read_object(Path(state) / "launch-models" / "agy.json").get("models")
+                if missing_gateway("agy", model, saved if isinstance(saved, dict) else ()):
+                    return "model_unavailable"
             if accounts.configured():
                 listed = accounts.load()
                 data = accounts.Records(state).read()
-                if all(accounts.held(data, account, "gemini", time.time()) for account in listed):
+                group = str((data.get("groups") or {}).get(model) or accounts.group_of(state, model))
+                if listed and all(accounts.held(data, account, group, time.time()) for account in listed):
                     return "quota_exhausted"
                 return ""
-            if accounts.holding(state, ""):
+            if accounts.holding(state, model):
                 return "quota_exhausted"
             return "" if signed_in(child_process_env(Path(state))) else "not_signed_in"
         except Exception:  # noqa: BLE001 - not known: the call says it

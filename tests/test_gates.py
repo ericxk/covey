@@ -245,7 +245,10 @@ class ReadersTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as state, \
                 mock.patch.object(AntigravityBackend, "ask_ready", return_value="not_signed_in") as ready:
             self.assertEqual(assist.ready(state, "agy", ctx, AntigravityBackend()), "not_signed_in")
-            ready.assert_called_once_with(state)
+            ready.assert_called_once_with(state, "")
+            ready.return_value = ""
+            self.assertEqual(assist.ready(state, "agy", ctx, AntigravityBackend(), "flux/gemini-4-neon"), "")
+            ready.assert_called_with(state, "flux/gemini-4-neon")
             self.assertEqual(assist.ready(state + "-c", "codex", ctx, CodexBackend()), "")
             self.assertEqual(assist.ready(state + "-n", "agy", ctx, None), "")
         with mock.patch("covey.backends.agy.accounts.configured", return_value=True), \

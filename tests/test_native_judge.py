@@ -618,6 +618,56 @@ class AgyJudgeTest(Case):
         self.sign_in()
         self.assertTrue(agy_home.signed_in({"HOME": str(self.home)}))
 
+    def test_external_gateway_model_never_falls_back_to_native_default_when_missing_from_catalog(self):
+        import contextlib
+        import dataclasses
+
+        flux = gateways.Gateway(
+            name="flux", display="Flux", base_url="https://flux.invalid", key_env="FLUX_KEY",
+            prefix="flux/", harnesses=("agy",),
+        )
+        native_only_catalog = {
+            "gemini-4-neon": {"display_name": "Gemini 4 Neon", "supported_reasoning_levels": [{"effort": "high"}]},
+        }
+        seen_turn = []
+
+        @contextlib.contextmanager
+        def fake_turn_context(ask_ctx, env, **kw):
+            seen_turn.append((ask_ctx.model, ask_ctx.effort))
+            bare = ask_ctx.model[len("flux/"):]
+            managed = ask_ctx.effort == "minimal"
+            next_opts = {**ask_ctx.options, "agy_gateway_managed_effort": True} if managed else ask_ctx.options
+            yield dataclasses.replace(ask_ctx, model=bare, options=next_opts), {**env, "AGY_LLM_GATEWAY_URL": "http://127.0.0.1:9"}, None
+
+        from support import make_context
+
+        backend = SimpleNamespace(model_catalog=lambda ctx: native_only_catalog, turn_context=fake_turn_context)
+        ctx = make_context(self.state, backend_cmd=[str(self.script)], options={"harness_id": "agy"})
+        self.rows(AGY_ROWS)
+        with mock.patch.object(gateways, "all_gateways", return_value=(flux,)):
+            self.assertEqual(
+                agy_judge.choose(native_only_catalog, environ={}, follow="flux/gemini-4-neon-261118", effort="medium"),
+                ("flux/gemini-4-neon-261118", "medium"),
+            )
+            self.assertEqual(agy_judge.model_of(backend, ctx, follow="flux/gemini-4-neon-261118"), "flux/gemini-4-neon-261118")
+            # No native sign-in exists: ask_once still routes via turn_context and succeeds on Flux.
+            text = agy_judge.ask_once(
+                backend, ctx, "只回一行 JSON", QUESTION, limit=10, settings=READ_ONLY_SETTINGS,
+                follow="flux/gemini-4-neon-261118", effort="medium",
+            )
+            self.assertEqual(json.loads(text)["route"], "new")
+            self.assertEqual(seen_turn[-1], ("flux/gemini-4-neon-261118", "medium"))
+            argv = self.recorded()[-1]["argv"]
+            self.assertEqual(argv[argv.index("--model") + 1:argv.index("--model") + 4],
+                             ["gemini-4-neon-261118", "--effort", "medium"])
+
+            # Gateway-managed effort (minimal) is omitted from agy CLI argv so agy does not reject it.
+            agy_judge.ask_once(
+                backend, ctx, "只回一行 JSON", QUESTION, limit=10, settings=READ_ONLY_SETTINGS,
+                follow="flux/gemini-4-neon-261118", effort="minimal",
+            )
+            self.assertNotIn("--effort", self.recorded()[-1]["argv"])
+
 
 class CapabilityTest(unittest.TestCase):
     def test_codex_and_agy_answer_one_question_on_this_machine_only(self):

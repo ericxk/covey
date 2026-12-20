@@ -49,8 +49,11 @@ from covey.core.providers import provider_of
 
 def choose(catalog, *, environ=None, follow: str = "", effort: str = "") -> tuple:
     """(model, effort) of a question from ``catalog`` ({model: {display_name, supported_reasoning_levels}}): '' for agy's
-    own (see the module docstring). ``follow``, ``effort``: the model and budget of the setting."""
-    if follow and (not catalog or follow in catalog):
+    own (see the module docstring). ``follow``, ``effort``: the model and budget of the setting. Prefixed external
+    provider models stay on their provider instead of falling back to native default when the catalog lacks their row."""
+    provider = provider_of("agy", follow) if follow else None
+    on_external = provider is not None and bool(provider.prefix)
+    if follow and (on_external or not catalog or follow in catalog):
         row = (catalog or {}).get(follow)
         levels = None if row is None else [level.get("effort") for level in row.get("supported_reasoning_levels") or ()
                                            if isinstance(level, dict)]
@@ -140,8 +143,9 @@ def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, se
         if provider is not None and provider.prefix:
             ask_ctx = dataclasses.replace(ctx, model=model, effort=level)
             with backend.turn_context(ask_ctx, env) as (turn_ctx, turn_env, _switch):
+                cli_effort = "" if turn_ctx.options.get("agy_gateway_managed_effort") else level
                 with ScratchHome(Path(ctx.state_dir) / "tmp", turn_env) as home:
-                    yield argv(turn_ctx, turn_ctx.model, level, settings), line, {**turn_env, "HOME": str(home)}
+                    yield argv(turn_ctx, turn_ctx.model, cli_effort, settings), line, {**turn_env, "HOME": str(home)}
             return
         home_env, account = home_of(ctx, env, model, environ)
         if asked["failed"] is not None and account == asked["account"]:

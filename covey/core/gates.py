@@ -60,7 +60,7 @@ COMPACT_SESSION = "compact_session"  # Compacts a session on its own, with no tu
 ONE_SHOT = "one_shot"
 # Several accounts with their quotas (``backend.account_pool()``: Antigravity's Google accounts, app/account_pools.py).
 ACCOUNT_POOL = "account_pool"
-# Says before a background question is sent whether its sign-in or its quota lets it run (``backend.ask_ready(state)``,
+# Says before a background question is sent whether its sign-in or its quota lets it run (``backend.ask_ready(state, model)``,
 # app/assist.py ready).
 ASK_READY = "ask_ready"
 # Its sign-in's own limits, read with no turn, as a quota source (``backend.quota_source(command)``: Codex's

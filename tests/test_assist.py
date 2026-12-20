@@ -20,7 +20,7 @@ from covey.app.butler import track_judge
 from covey.app.project import project_sorter
 from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
-from covey.core import butler_settings
+from covey.core import butler_settings, gateways
 from covey.core.harness import AskFailed, HarnessCapabilities
 from covey.core.track_route import LiveJob, Message, Quote
 
@@ -469,10 +469,6 @@ class ClaudeEnvelopeTest(unittest.TestCase):
         self.assertEqual(seen["env"]["RELAY"], "1")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class LaneTest(Case):
     """Breaks, coolings and the day's gate are kept for a lane (core/assist.py Lane: Harness, model, gateway): one lane's
     trouble never stops another, an old record's Harness-wide rows still hold, and the owner's call goes past once a minute."""
@@ -565,6 +561,179 @@ class LaneTest(Case):
         self.assertFalse(records.may_try(records.read(self.state, fresh=True), lane, now=NOW + records.TRY_SECONDS + 1))
 
 
+class ExternalGatewayIsolationTest(unittest.TestCase):
+    """External prefixed gateways (such as Flux on Antigravity) stay isolated from native Google account-pool quota,
+    native authentication preflight failures, native observations, and ready() cache entries on the same Harness."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        assist.forget()
+        self.addCleanup(assist.forget)
+        self.flux = gateways.Gateway(
+            name="flux", display="Flux", base_url="https://flux.invalid", key_env="FLUX_KEY",
+            prefix="flux/", harnesses=("agy", "claude", "codex"),
+        )
+        self.relay = gateways.Gateway(
+            name="super-relay", display="SuperRelay", base_url="https://relay.invalid", key_env="RELAY_KEY",
+            prefix="super-relay/", harnesses=("agy", "claude", "codex"),
+        )
+
+    def _agy_topics(self, *, health=None):
+        from covey.backends.agy.bridge import AntigravityBackend
+
+        ctx = SimpleNamespace(backend_cmd=["agy"], state_dir=self.state, options={"harness_id": "agy"}, device=None)
+        app = harness_app(AntigravityBackend(), ctx)
+        return topics_with(self.state, {"agy": app}, default="agy", health=health)
+
+    def test_external_gateway_passes_route_check_and_describe_when_native_agy_is_exhausted_and_unauthed(self):
+        from covey.backends.agy import accounts as agy_accounts
+
+        health = {
+            "preflight": {"agy": {"status": "unavailable", "reason": "authentication"}},
+            "observations": [{
+                "backend": "agy", "model": "gemini-4-neon", "status": "failed",
+                "error": "quota_exhausted", "checked_at": NOW - 30,
+            }],
+        }
+        topics = self._agy_topics(health=health)
+        butler_settings.update(
+            self.state,
+            harness="agy",
+            model="flux/gemini-4-neon-261118",
+            effort="xhigh",
+            assist=butler_settings.AssistChoice(harness="agy", model="flux/gemini-4-neon-261118", effort="medium"),
+        )
+        with mock.patch.object(gateways, "all_gateways", return_value=(self.flux, self.relay)), \
+                mock.patch.object(agy_accounts, "configured", return_value=True), \
+                mock.patch.object(agy_accounts, "load", return_value=["主号", "副号"]), \
+                mock.patch.object(agy_accounts, "held", return_value=True), \
+                mock.patch("covey.core.agy_home.signed_in", return_value=False), \
+                mock.patch("covey.core.butler.available", return_value=True):
+            # Named mode: Flux passes route(), check(), describe(), and available().
+            found = assist.route(topics, assist.TRACK, now=NOW)
+            self.assertIsNotNone(found.first)
+            self.assertEqual((found.first.name, found.first.follow), ("agy", "flux/gemini-4-neon-261118"))
+            self.assertEqual(
+                assist.check(self.state, topics.runtime, topics.apps, "agy", assist.TIDY,
+                             manual=False, data=records.empty(), now=NOW, follow="flux/gemini-4-neon-261118"),
+                ("", "", None, ""),
+            )
+            desc = assist.describe(topics)
+            self.assertEqual((desc["why"], desc["model"]), ("", "flux/gemini-4-neon-261118"))
+            self.assertNotIn("现在用不了", desc["words"])
+            self.assertIn("flux/gemini-4-neon-261118", desc["words"])
+            self.assertEqual(assist.available(topics), (True, ""))
+
+            # Auto mode following butler on Flux also passes.
+            butler_settings.update(self.state, assist=butler_settings.AssistChoice())
+            auto_route = assist.route(topics, assist.TRACK, now=NOW)
+            self.assertIsNotNone(auto_route.first)
+            self.assertEqual(auto_route.first.follow, "flux/gemini-4-neon-261118")
+
+    def test_native_agy_still_reports_quota_exhausted_and_executable_missing_blocks_all_providers(self):
+        from covey.backends.agy import accounts as agy_accounts
+
+        topics = self._agy_topics()
+        butler_settings.update(
+            self.state,
+            assist=butler_settings.AssistChoice(harness="agy", model="gemini-4-neon", effort="medium"),
+        )
+        with mock.patch.object(gateways, "all_gateways", return_value=(self.flux,)), \
+                mock.patch.object(agy_accounts, "configured", return_value=True), \
+                mock.patch.object(agy_accounts, "load", return_value=["主号"]), \
+                mock.patch.object(agy_accounts, "held", return_value=True):
+            found = assist.route(topics, assist.TRACK, now=NOW)
+            self.assertIsNone(found.first)
+            self.assertEqual((found.why, found.detail), ("unusable", "quota_exhausted"))
+            self.assertIn("额度用完了", assist.describe(topics)["words"])
+
+            # Missing executable still blocks external gateways (CLI binary itself is gone).
+            missing_rt = SimpleNamespace(availability_health={
+                "preflight": {"agy": {"status": "unavailable", "reason": "executable_missing"}},
+                "observations": [],
+            })
+            self.assertEqual(assist.unusable(missing_rt, "agy", NOW, model="flux/gemini-4-neon-261118"), "spawn_failed")
+            self.assertEqual(assist.unusable(missing_rt, "agy", NOW, model="gemini-4-neon"), "spawn_failed")
+
+    def test_observations_and_auth_preflight_are_isolated_by_provider(self):
+        from covey.core import providers
+
+        runtime = SimpleNamespace(availability_health={
+            "preflight": {"claude": {"status": "unavailable", "reason": "authentication"}},
+            "observations": [{
+                "backend": "agy", "model": "flux/gemini-4-neon-261118", "status": "failed",
+                "error": "rate_limited", "checked_at": NOW - 10,
+            }],
+        })
+        own_relay = providers.Provider("aster", "claude", "Aster", "aster/", "包装命令", own_login=True)
+        with mock.patch.object(gateways, "all_gateways", return_value=(self.flux, self.relay)):
+            self.assertEqual(assist.unusable(runtime, "agy", NOW, model="flux/gemini-4-neon-261118"), "rate_limited")
+            self.assertEqual(assist.unusable(runtime, "agy", NOW, model="super-relay/ssd"), "")
+            self.assertEqual(assist.unusable(runtime, "agy", NOW, model="gemini-4-neon"), "")
+            self.assertEqual(assist.unusable(runtime, "agy", NOW, model=""), "")
+            self.assertEqual(assist.unusable(runtime, "claude", NOW, model="flux/claude-opus-4-6"), "")
+            self.assertEqual(assist.unusable(runtime, "claude", NOW, model="claude-opus-4-6"), "authentication_error")
+            with mock.patch.object(providers, "providers", return_value=(*providers.providers(), own_relay)):
+                self.assertEqual(assist.unusable(runtime, "claude", NOW, model="aster/opus"), "authentication_error")
+
+    def test_ready_cache_does_not_leak_between_native_and_gateways_on_same_harness(self):
+        from covey.backends.agy import accounts as agy_accounts
+        from covey.backends.agy.bridge import AntigravityBackend
+
+        backend = AntigravityBackend()
+        ctx = SimpleNamespace(backend_cmd=["agy"], state_dir=self.state, options={"harness_id": "agy"}, device=None)
+        with mock.patch.object(gateways, "all_gateways", return_value=(self.flux, self.relay)), \
+                mock.patch.object(agy_accounts, "configured", return_value=True), \
+                mock.patch.object(agy_accounts, "load", return_value=["主号"]), \
+                mock.patch.object(agy_accounts, "held", return_value=True):
+            # Native first, then external gateway: cached quota_exhausted must not bleed into Flux.
+            self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "gemini-4-neon"), "quota_exhausted")
+            self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "flux/gemini-4-neon-261118"), "")
+
+            # Reverse order: cached healthy Flux must not hide native quota_exhausted.
+            assist.forget()
+            self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "flux/gemini-4-neon-261118"), "")
+            self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "gemini-4-neon"), "quota_exhausted")
+
+            # Verify per-model caching avoids redundant ask_ready calls while separating distinct gateways.
+            assist.forget()
+            with mock.patch.object(backend, "ask_ready", wraps=backend.ask_ready) as spy:
+                self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "flux/gemini-4-neon-261118"), "")
+                self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "flux/gemini-4-neon-261118"), "")
+                self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "super-relay/ssd"), "")
+                self.assertEqual(spy.call_count, 2)
+
+    def test_agy_ask_ready_respects_gateway_quota_hold_missing_or_retired_gateway_and_native_groups(self):
+        from covey.backends.agy import accounts as agy_accounts
+        from covey.backends.agy.bridge import AntigravityBackend
+        from covey.core import quota_hold
+
+        with mock.patch.object(gateways, "all_gateways", return_value=(self.flux, self.relay)):
+            # Active quota_hold on Flux blocks Flux alone, leaving SuperRelay unaffected.
+            with mock.patch.object(
+                quota_hold, "blocks",
+                side_effect=lambda state, harness, model: (self.flux, {}) if model.startswith("flux/") else None,
+            ):
+                self.assertEqual(AntigravityBackend.ask_ready(self.state, "flux/gemini-4-neon-261118"), "quota_exhausted")
+                self.assertEqual(AntigravityBackend.ask_ready(self.state, "super-relay/ssd"), "")
+
+            self.assertEqual(AntigravityBackend.ask_ready(self.state, "magpie/old-model"), "model_unavailable")
+            self.assertEqual(AntigravityBackend.ask_ready(self.state, "gonegw/some-model"), "model_unavailable")
+
+            # Native 3p model checks the 3p quota group rather than hardcoding gemini.
+            with mock.patch.object(agy_accounts, "configured", return_value=True), \
+                    mock.patch.object(agy_accounts, "load", return_value=["主号"]), \
+                    mock.patch.object(agy_accounts, "held", side_effect=lambda data, acc, grp, now: grp == "gemini"):
+                self.assertEqual(AntigravityBackend.ask_ready(self.state, "gemini-4-neon"), "quota_exhausted")
+                self.assertEqual(AntigravityBackend.ask_ready(self.state, "claude-sonnet-4"), "")
+
+
 def time_now():
     import time
     return time.time()
+
+
+if __name__ == "__main__":
+    unittest.main()
