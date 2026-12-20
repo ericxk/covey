@@ -97,7 +97,8 @@ def bridge_problems(row) -> list:
 def service_rows(row, state, root_arg) -> list:
     """The rows of one service of the report: itself, then what it has (switches, Claude Code's sessions, devices)."""
     state_arg = f" --state-dir {shlex.quote(state)}" if state else " --state-dir <状态目录>"
-    log = shlex.quote(f"{state.rstrip('/')}/bridge.log") if state else "<状态目录>/bridge.log"
+    raw_log = str(row.get("bridge_log") or "").strip()
+    log = shlex.quote(raw_log) if raw_log else (shlex.quote(f"{state.rstrip('/')}/bridge.log") if state else "<状态目录>/bridge.log")
     name = state.rstrip("/").rsplit("/", 1)[-1] if state else str(row.get("id") or "?")[:12]
     generation = f"第 {row['generation']} 代，" if row.get("generation") is not None else ""
     permission = "；".join(str(line) for line in row.get("permission_env") or ())
@@ -124,6 +125,7 @@ def service_rows(row, state, root_arg) -> list:
                          "（见 docs/troubleshooting.md）")
         rows.append((FAULT, f"机器人 {name} 有问题：{generation}{'；'.join(problems)}", next_step))
     rows += storage_rows(_dict(_dict(row.get("bridge")).get("storage")), state, log)
+    rows += storage_tier_rows(_dict(row.get("storage_tier")))
     rows += live_rows(_dict(_dict(row.get("bridge")).get("live")), log)
     rows += state_service_rows(_dict(row.get("state_service")), state_arg, root_arg)
     rows += turn_index_rows(_dict(row.get("turn_index")))
@@ -396,15 +398,39 @@ def state_service_rows(found, state_arg="", root_arg="") -> list:
     return [(NOTE, f"状态服务没在运行：{why}", f"python3 -B bin/covey_state.py status{state_arg}")]
 
 
+def storage_tier_rows(found) -> list:
+    """Host-local log/cache tier summary (service/doctor.py storage_tier_row); [] when absent."""
+    if not found:
+        return []
+    state_tier = str(found.get("state_tier") or "unknown")
+    state_fs = str(found.get("state_fs") or "")
+    logs_tier = str(found.get("logs_tier") or "unknown")
+    logs_fs = str(found.get("logs_fs") or "")
+    bridge_log = str(found.get("bridge_log") or "")
+    state_part = f"{state_tier}（{state_fs}）" if state_fs else state_tier
+    logs_part = f"{logs_tier}（{logs_fs}）" if logs_fs else logs_tier
+    warnings = [str(item) for item in found.get("warnings") or () if item]
+    line = f"存储分层与日志盘位：状态目录 {state_part}，日志 {logs_part}"
+    if bridge_log:
+        line += f"（{bridge_log}）"
+    if warnings:
+        return [(NOTE, f"{line}；告警：{'、'.join(warnings)}", "检查本机磁盘空间与 /var/tmp 权限，避免长期回退到内存盘")]
+    return [(INFO, line, "")]
+
+
 def turn_index_rows(found) -> list:
     """The 老对话全文索引's row (service/doctor.py turn_index_row): where it is and how big, still to be built, or why there is
-    none (a state directory on a network disk without COVEY_LOCK_ROOT); [] when the report has nothing of it."""
+    none (a state directory on a network disk without a local fallback); [] when the report has nothing of it."""
     if not found:
         return []
     if found.get("where") == "none":
         return [(NOTE, f"老对话全文索引没建：{found.get('why')}；管家按线索找话题只搜近期的轮次",
                  "给服务设本机运行锁目录 COVEY_LOCK_ROOT 就会建（docs/runtime-locks.md）")]
-    where = "本机运行锁目录里" if found.get("where") == "lock_root" else "状态目录里（本地盘）"
+    where_map = {
+        "lock_root": "本机运行锁目录里",
+        "local_cache": "本机缓存目录里",
+    }
+    where = where_map.get(str(found.get("where") or ""), "状态目录里（本地盘）")
     if not found.get("file"):
         return [(INFO, f"老对话全文索引还没建好：{where}，Bridge 启动两分钟后在后台建", "")]
     size = int(found.get("bytes") or 0) / 1e6

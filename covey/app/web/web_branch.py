@@ -458,13 +458,15 @@ def distill(env, state_dir: Path, chat: str, topic_id: str, payload: dict) -> di
     try:
         if topics is None:
             raise Failed("off")
+        from covey.core import paths as core_paths
+
         raw = assist.ask(
             assist.BRANCH_DISTILL,
             DISTILL_SYSTEM,
             corpus,
             topics=topics,
             limit=DISTILL_SECONDS,
-            cwd=Path(state_dir) / "tmp" / "branch-distill",
+            cwd=core_paths.tmpdir(Path(state_dir)) / "branch-distill",
             manual=True,
             state=state_dir,
             log=log,

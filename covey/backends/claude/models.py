@@ -7,7 +7,6 @@ import logging
 import subprocess
 import threading
 import time
-from pathlib import Path
 
 from covey.backends.claude.argv import stream_argv
 from covey.backends.claude.process import ClaudeProcess
@@ -52,14 +51,16 @@ def keep_gateway_models(ctx, catalog, now=None):
     that one was less than GATEWAY_KEEP ago; a probe that lists them is remembered. The gateway's models are the
     full model ids (claude-opus-5, or <gateway>/<model> where a gateway prefixes them); Claude Code's own entries
     are its tier aliases (default, opus, sonnet, haiku, fable)."""
+    from covey.core import local_paths
+
     now = time.time() if now is None else now
-    path = Path(ctx.state_dir) / "native-models" / "claude-gateway.json"
     rows = {slug: row for slug, row in catalog.items() if "/" in slug or "-" in slug}
     if rows:
-        write_json(path, {"at": now, "models": rows}, ensure_ascii=False)
+        write_json(local_paths.state_cache_file(ctx.state_dir, "native-models", "claude-gateway.json", for_write=True),
+                   {"at": now, "models": rows}, ensure_ascii=False)
         return catalog
     try:
-        saved = read_json(path)
+        saved = read_json(local_paths.state_cache_file(ctx.state_dir, "native-models", "claude-gateway.json"))
         if 0 <= now - saved["at"] <= GATEWAY_KEEP and isinstance(saved["models"], dict):
             return {**catalog, **saved["models"]}
     except (OSError, ValueError, KeyError, TypeError):
@@ -109,11 +110,13 @@ def cached_catalog(ctx):
 def saved_native_models(ctx):
     """Claude Code's own models (its tier aliases: no "/" or "-", see keep_gateway_models) in the launch list last
     written (app/launch_models.py refresh_catalog), as catalog rows; {} when there is none."""
+    from covey.core import local_paths
+
     state_dir = getattr(ctx, "state_dir", None)
     if not state_dir:
         return {}
     try:
-        saved = read_json(Path(state_dir) / "launch-models" / "claude.json")["models"]
+        saved = read_json(local_paths.state_cache_file(state_dir, "launch-models", "claude.json"))["models"]
     except (OSError, ValueError, KeyError, TypeError):
         return {}
     if not isinstance(saved, dict):

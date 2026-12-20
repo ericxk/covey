@@ -103,11 +103,35 @@ class RunnerAlive(RuntimeError):
         self.directory, self.info = Path(directory), info
 
 
-def register_runner(directory: Path, pid: int, release: Path, job_id, key: str, harness: str) -> None:
+def runner_log_path(state_dir: Path | str, directory: Path) -> Path:
+    """Task runner log path: ``<directory>/runner.log`` on local disks, host-local ``<logs_dir>/runs/<key>.log`` on network disks."""
+    from covey.core import local_paths
+    from covey.state import fs as state_fs
+
+    if state_fs.is_network(state_dir):
+        try:
+            return local_paths.bridge_logs_dir(state_dir, probe_write=False) / "runs" / f"{Path(directory).name}.log"
+        except OSError:
+            pass
+    return Path(directory) / LOG
+
+
+def register_runner(directory: Path, pid: int, release: Path, job_id, key: str, harness: str,
+                    log_path: Path | str | None = None) -> None:
     identity = process_identity(pid) or {"pid": pid}
-    write_json(Path(directory) / RUNNER, {
+    resolved_log = str(log_path) if log_path else ""
+    if not resolved_log:
+        existing = runner_info(directory)
+        if isinstance(existing, dict) and existing.get("log_path"):
+            resolved_log = str(existing["log_path"])
+    payload = {
         **identity, "release": str(release), "started_at": time.time(), "job_id": job_id,
-        "key": key, "harness": harness})
+        "key": key, "harness": harness,
+    }
+    default_log = str(Path(directory) / LOG)
+    if resolved_log and resolved_log != default_log:
+        payload["log_path"] = resolved_log
+    write_json(Path(directory) / RUNNER, payload)
 
 
 def registered(directory: Path, pid: int, release: Path, job_id, key: str, harness: str) -> bool:
@@ -157,12 +181,13 @@ def runner_argv(argv, ctx) -> list:
     return [*out, "--state-dir", str(ctx.state_dir), "--workdir", str(ctx.default_workdir)]
 
 
-def _spawn(runtime, directory: Path, *args):
+def _spawn(runtime, directory: Path, *args, log_file: Path | None = None):
     """A task runner of the bridge's own release in ``directory``: (process, release)."""
     # The runner is the bridge's own release: the same code from start to delivery.
     release = Path(runtime.script_path).resolve().parents[1]
     command = [sys.executable, "-B", str(release / "bin" / "covey_runner.py"), "--run-dir", str(directory), *args]
-    with open_log_fd(directory / LOG) as fd:
+    target_log = Path(log_file) if log_file is not None else Path(directory) / LOG
+    with open_log_fd(target_log) as fd:
         # Its own session: stopping the bridge's process group never reaches it. Its cwd is its run
         # directory, which exists: the bridge's (a NAS checkout) once failed to read at interpreter start.
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, cwd=directory,
@@ -197,13 +222,14 @@ def prestart_runner(runtime, job, ctx) -> None:
     if here(directory):
         return
     nonce = secrets.token_hex(8)
+    log_file = runner_log_path(ctx.state_dir, directory)
     try:
         ensure_private_dir(directory)
-        process, _ = _spawn(runtime, directory, "--await-handoff", nonce)
+        process, _ = _spawn(runtime, directory, "--await-handoff", nonce, log_file=log_file)
     except Exception as exc:  # noqa: BLE001 - never the submission's failure: the dispatch starts one as before
         runtime.log(f"task runner prestart unavailable: {type(exc).__name__}")
         return
-    job.early_runner = SimpleNamespace(process=process, nonce=nonce, started=time.monotonic())
+    job.early_runner = SimpleNamespace(process=process, nonce=nonce, started=time.monotonic(), log_path=log_file)
 
 
 def start_runner(runtime, name: str, job, ctx) -> Path:
@@ -236,7 +262,7 @@ def start_runner(runtime, name: str, job, ctx) -> Path:
         # Its runner.json first, then the handoff it waits for: the runner finds itself named there and leaves the file
         # alone (app/turns/runner.py). Written by both at once, a read of it failed on ByteFuse; the Bridge took this runner,
         # just handed its job, for dead and started a second one for the same job (T740).
-        _register(directory, process, release, job, name)
+        _register(directory, process, release, job, name, log_path=getattr(early, "log_path", None))
         try:
             write_json(directory / HANDOFF, handoff, ensure_ascii=False)
         except BaseException:
@@ -245,9 +271,10 @@ def start_runner(runtime, name: str, job, ctx) -> Path:
             raise
     else:
         write_json(directory / HANDOFF, handoff, ensure_ascii=False)
-        process, release = _spawn(runtime, directory)
+        log_file = runner_log_path(ctx.state_dir, directory)
+        process, release = _spawn(runtime, directory, log_file=log_file)
         try:
-            _register(directory, process, release, job, name)
+            _register(directory, process, release, job, name, log_path=log_file)
         except BaseException:
             (directory / HANDOFF).unlink(missing_ok=True)
             raise
@@ -271,11 +298,11 @@ def _handed(directory: Path) -> bool:
     return True
 
 
-def _register(directory: Path, process, release: Path, job, name: str) -> None:
+def _register(directory: Path, process, release: Path, job, name: str, log_path: Path | str | None = None) -> None:
     """register_runner for ``process``; a runner the bridge has no record of would run the job unwatched, so one whose
     record cannot be written is ended before it can take the job, and what failed is raised."""
     try:
-        register_runner(directory, process.pid, release, job.job_id, job.message_id, name)
+        register_runner(directory, process.pid, release, job.job_id, job.message_id, name, log_path=log_path)
     except BaseException:
         _abandon(process)
         raise
@@ -303,4 +330,9 @@ def compaction_launch(runtime, app, job, ctx) -> SimpleNamespace:
         return {"harness": app.spec.name, "argv": runner_argv(runtime.cli_argv, ctx),
                 "owner": runtime.access.owner_id(), "script_path": str(Path(runtime.script_path).resolve()),
                 "job": dump_job(job)}
-    return SimpleNamespace(handoff=handoff, spawn=lambda directory: _spawn(runtime, directory, idle_compaction.ARG)[0])
+    return SimpleNamespace(
+        handoff=handoff,
+        spawn=lambda directory: _spawn(
+            runtime, directory, idle_compaction.ARG, log_file=runner_log_path(ctx.state_dir, directory)
+        )[0],
+    )

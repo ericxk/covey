@@ -43,10 +43,30 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
         if method == "shutdown":
             break
         if method == "initialize":
+            import os as _os
+            _data = str(params.get("data_dir") or _os.environ.get("COVEY_PLUGIN_DATA_DIR") or "")
+            _init_record = {
+                "params_keys": sorted(params.keys()),
+                "cache_dir": params.get("cache_dir"),
+                "log_dir": params.get("log_dir"),
+                "env_cache_dir": _os.environ.get("COVEY_PLUGIN_CACHE_DIR"),
+                "env_log_dir": _os.environ.get("COVEY_PLUGIN_LOG_DIR"),
+                "env_xdg_cache": _os.environ.get("XDG_CACHE_HOME"),
+                "env_tmpdir": _os.environ.get("TMPDIR"),
+                "env_tmp": _os.environ.get("TMP"),
+                "env_temp": _os.environ.get("TEMP"),
+            }
+            _cache = params.get("cache_dir") or _os.environ.get("COVEY_PLUGIN_CACHE_DIR") or ""
+            if _cache and _os.path.isdir(_cache):
+                with open(_os.path.join(_cache, "init_seen.json"), "w", encoding="utf-8") as _fh:
+                    json.dump(_init_record, _fh, ensure_ascii=False)
+            _res = {"ok": True, "version": params.get("version", "1.0.0"), "auth_state": "signed_in"}
+            if _data and _os.path.exists(_os.path.join(_data, "enable_cache_upload.flag")):
+                _res["capabilities"] = {"outbound_upload_in_cache_dir": True}
             send({
                 "jsonrpc": "2.0",
                 "id": rid,
-                "result": {"ok": True, "version": params.get("version", "1.0.0"), "auth_state": "signed_in"},
+                "result": _res,
             })
             continue
         if method == "ping":
@@ -737,6 +757,13 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 size = os.path.getsize(path)
             elif key == "mismatch":
                 size += 7
+            elif key == "in_cache":
+                _cache = os.environ.get("COVEY_PLUGIN_CACHE_DIR") or ""
+                os.makedirs(os.path.join(_cache, "media"), exist_ok=True)
+                path = os.path.join(_cache, "media", "cached.png")
+                with open(path, "wb") as out:
+                    out.write(png_bytes())
+                size = os.path.getsize(path)
             send({"jsonrpc": "2.0", "id": rid, "result": {"file_path": path, "mime_type": "image/png", "size_bytes": size}})
             continue
 
@@ -2047,6 +2074,88 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual(mem["data"]["bot_count"], 1)
         self.assertEqual(mem["data"]["members"][0]["avatar_key"], "av_lin")
         self.assertEqual(mem["data"]["members"][0]["alias"], "linyu")
+
+    def test_outbound_uploads_defaults_to_data_dir_and_switches_to_cache_dir_only_with_capability(self):
+        import shutil
+        from covey.core import local_paths
+
+        self.sync.inbox_once()
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        self.web.uploads["d" * 24] = ({"name": "a.png", "mime": "image/png", "size": len(png_bytes), "done": True}, [png_bytes])
+        files_payload = [{"id": "d" * 24, "name": "a.png", "mime": "image/png", "size": len(png_bytes)}]
+
+        data_dir = self.paths.plugin_data_dir("demo-im")
+        cache_dir = local_paths.plugin_cache_dir(self.paths.data_home, "demo-im", probe_write=False)
+        self.addCleanup(shutil.rmtree, cache_dir.parent, ignore_errors=True)
+
+        # 1) Legacy plugin without capability declaration: outbound-uploads stays under data_dir,
+        #    while initialize still delivers cache_dir/log_dir and host pre-creates cache_dir/tmp.
+        res_legacy = self._run_op(
+            action="im_send",
+            plugin_id="demo-im",
+            client_msg_id="cvm_cap_legacy_0000000001",
+            chat_id="c_group_1",
+            text="",
+            files=files_payload,
+        )
+        self.assertEqual(res_legacy["state"], "done")
+        init_seen = json.loads((cache_dir / "init_seen.json").read_text(encoding="utf-8"))
+        self.assertEqual(init_seen["cache_dir"], str(cache_dir.resolve()))
+        self.assertEqual(init_seen["env_cache_dir"], str(cache_dir))
+        self.assertEqual(init_seen["env_xdg_cache"], str(cache_dir))
+        self.assertEqual(init_seen["env_tmpdir"], str(cache_dir / "tmp"))
+        self.assertEqual(init_seen["env_tmp"], str(cache_dir / "tmp"))
+        self.assertEqual(init_seen["env_temp"], str(cache_dir / "tmp"))
+        self.assertTrue((cache_dir / "tmp").is_dir())
+
+        recorded_legacy = json.loads((data_dir / "last_send_files.json").read_text(encoding="utf-8"))
+        self.assertTrue(
+            Path(recorded_legacy[0]["path"]).resolve().is_relative_to((data_dir / "outbound-uploads").resolve()),
+            f"undeclared plugin must keep outbound-uploads in data_dir, got {recorded_legacy[0]['path']}",
+        )
+
+        # 2) im.media reading from cache_dir passes dual-root plugin_media allowlist.
+        res_cached_media = self._run_op(
+            action="im_media",
+            plugin_id="demo-im",
+            chat_id="c_group_1",
+            msg_id="m_1",
+            resource_key="in_cache",
+            kind="image",
+        )
+        self.assertEqual(res_cached_media["state"], "done", res_cached_media)
+
+        # 3) Opt-in plugin declaring capabilities.outbound_upload_in_cache_dir=True gets cache_dir/outbound-uploads
+        #    and stale dirs in BOTH data_dir and cache_dir are swept.
+        (data_dir / "enable_cache_upload.flag").write_text("1", encoding="utf-8")
+        self.mgr.supervisor.stop_plugin("demo-im")
+        self.mgr.supervisor.start_plugin("demo-im")
+        self.assertEqual(self.mgr.supervisor.plugin_capabilities("demo-im"), {"outbound_upload_in_cache_dir": True})
+
+        stale_data = data_dir / "outbound-uploads" / "op-stale-data"
+        stale_cache = cache_dir / "outbound-uploads" / "op-stale-cache"
+        old_ts = time.time() - 7200
+        for stale in (stale_data, stale_cache):
+            stale.mkdir(parents=True, exist_ok=True)
+            (stale / "old.bin").write_bytes(b"stale")
+            os.utime(stale, (old_ts, old_ts))
+
+        res_optin = self._run_op(
+            action="im_send",
+            plugin_id="demo-im",
+            client_msg_id="cvm_cap_optin_00000000002",
+            chat_id="c_group_1",
+            text="",
+            files=files_payload,
+        )
+        self.assertEqual(res_optin["state"], "done")
+        recorded_optin = json.loads((data_dir / "last_send_files.json").read_text(encoding="utf-8"))
+        self.assertTrue(
+            Path(recorded_optin[0]["path"]).resolve().is_relative_to((cache_dir / "outbound-uploads").resolve()),
+            f"opt-in plugin must receive outbound-uploads in cache_dir, got {recorded_optin[0]['path']}",
+        )
+        self.assertFalse(stale_data.exists())
+        self.assertFalse(stale_cache.exists())
 
 
 if __name__ == "__main__":

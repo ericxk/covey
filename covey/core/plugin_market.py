@@ -1607,7 +1607,7 @@ def preview_install(
         raise
 
 
-def _prepare_runtime(install_root: Path, pkg_dir: Path, manifest: plugin_manifest.Manifest) -> str:
+def _prepare_runtime(install_root: Path, pkg_dir: Path, manifest: plugin_manifest.Manifest, data_home: Path | None = None) -> str:
     """Prepare isolated runtime environment (venv / executable bit / frozen node deps); return venv dir name."""
     rt = manifest.runtime
     if rt is None:
@@ -1665,7 +1665,7 @@ def _prepare_runtime(install_root: Path, pkg_dir: Path, manifest: plugin_manifes
         if venv_dir.exists():
             shutil.rmtree(venv_dir)
         try:
-            _build_venv(venv_dir, req_file if req_bytes.strip() else None)
+            _build_venv(venv_dir, req_file if req_bytes.strip() else None, data_home=data_home)
             (venv_dir / VENV_READY_MARKER).write_text(req_sha12 + "\n", encoding="utf-8")
         except BaseException:
             shutil.rmtree(venv_dir, ignore_errors=True)
@@ -1675,9 +1675,9 @@ def _prepare_runtime(install_root: Path, pkg_dir: Path, manifest: plugin_manifes
     return ""
 
 
-def _run_venv_step(argv: list[str], label: str) -> None:
+def _run_venv_step(argv: list[str], label: str, child_env: dict[str, str] | None = None) -> None:
     try:
-        done = subprocess.run(argv, capture_output=True, text=True, timeout=VENV_INSTALL_TIMEOUT)
+        done = subprocess.run(argv, capture_output=True, text=True, env=child_env, timeout=VENV_INSTALL_TIMEOUT)
     except subprocess.TimeoutExpired as exc:
         raise MarketError(f"{label}：{VENV_INSTALL_TIMEOUT} 秒内没有跑完") from exc
     if done.returncode != 0:
@@ -1685,20 +1685,43 @@ def _run_venv_step(argv: list[str], label: str) -> None:
         raise MarketError(f"{label}: {msg[:240]}…" if len(msg) > 240 else f"{label}: {msg}")
 
 
-def _build_venv(venv_dir: Path, req_file: Path | None) -> None:
+def _build_venv(venv_dir: Path, req_file: Path | None, data_home: Path | None = None) -> None:
     """Create ``venv_dir`` and install ``req_file`` into it, with ``uv`` when it is on PATH, else ``venv`` and ``pip``."""
+    from covey.core import local_paths
+
+    child_env: dict[str, str] | None = None
+    cache_root_home = data_home if data_home is not None else venv_dir.parent
+    try:
+        uv_cache = local_paths.core_cache_dir(cache_root_home, "uv", probe_write=False)
+        pip_cache = local_paths.core_cache_dir(cache_root_home, "pip", probe_write=False)
+        xdg_cache = local_paths.core_cache_dir(cache_root_home, "xdg", probe_write=False)
+        tmp_dir = local_paths.deploy_tmp(cache_root_home, "plugin-venv", probe_write=False)
+        for folder in (uv_cache, pip_cache, xdg_cache, tmp_dir):
+            ensure_private_dir(folder)
+        child_env = dict(os.environ)
+        child_env["UV_CACHE_DIR"] = str(uv_cache)
+        child_env["PIP_CACHE_DIR"] = str(pip_cache)
+        child_env["XDG_CACHE_HOME"] = str(xdg_cache)
+        child_env["TMPDIR"] = str(tmp_dir)
+        child_env["TMP"] = str(tmp_dir)
+        child_env["TEMP"] = str(tmp_dir)
+    except OSError as exc:
+        LOG.warning("local cache/tmp unavailable for plugin venv %s, inheriting env: %s", venv_dir, exc)
+
     uv_bin = shutil.which("uv")
     if uv_bin:
-        _run_venv_step([uv_bin, "venv", "--python", sys.executable, str(venv_dir)], "创建独立 venv 出错")
+        _run_venv_step([uv_bin, "venv", "--python", sys.executable, str(venv_dir)], "创建独立 venv 出错", child_env=child_env)
         if req_file is not None:
             _run_venv_step(
                 [uv_bin, "pip", "install", "--python", str(venv_dir / "bin" / "python"), "-r", str(req_file)],
                 "安装插件 Python 依赖失败",
+                child_env=child_env,
             )
         return
-    _run_venv_step([sys.executable, "-m", "venv", str(venv_dir)], "创建独立 venv 出错")
+    _run_venv_step([sys.executable, "-m", "venv", str(venv_dir)], "创建独立 venv 出错", child_env=child_env)
     if req_file is not None:
-        _run_venv_step([str(venv_dir / "bin" / "pip"), "install", "-r", str(req_file)], "安装插件 Python 依赖失败")
+        _run_venv_step([str(venv_dir / "bin" / "pip"), "install", "-r", str(req_file)], "安装插件 Python 依赖失败",
+                       child_env=child_env)
 
 
 def _prune_old_versions(install_root: Path, keep_versions: set[str], keep_venvs: set[str]) -> None:
@@ -1741,7 +1764,7 @@ def commit_install(
     install_root = paths.plugin_install_root(plugin_id)
     ensure_private_dir(install_root)
 
-    venv_name = _prepare_runtime(install_root, pkg_dir, manifest) if install_deps else ""
+    venv_name = _prepare_runtime(install_root, pkg_dir, manifest, data_home=paths.data_home) if install_deps else ""
     (pkg_dir / ".sha256-verified").write_text(str(plan["sha256"]) + "\n", encoding="utf-8")
 
     dest_version_dir = paths.plugin_version_dir(plugin_id, version)
@@ -1959,6 +1982,27 @@ def prepare_uninstall(paths: plugin_store.PluginPaths, plugin_id: str, keep_data
     return stage_dir
 
 
+def _cleanup_plugin_runtime_files(paths: plugin_store.PluginPaths, plugin_id: str) -> None:
+    """Unconditionally purge host-local cache and both new/legacy log files (including rotated copies) on uninstall."""
+    for log_file in (paths.plugin_log_file(plugin_id), paths.legacy_plugin_log_file(plugin_id)):
+        try:
+            log_file.unlink(missing_ok=True)
+        except OSError as exc:
+            LOG.debug("plugin %s: could not unlink log %s: %s", plugin_id, log_file, exc)
+        if log_file.parent.is_dir():
+            for rotated in log_file.parent.glob(f"{plugin_id}.log.*"):
+                try:
+                    rotated.unlink(missing_ok=True)
+                except OSError as exc:
+                    LOG.debug("plugin %s: could not unlink rotated log %s: %s", plugin_id, rotated, exc)
+    for folder in (
+        paths.plugin_log_dir(plugin_id),
+        paths.legacy_plugin_log_dir(plugin_id),
+        paths.plugin_cache_dir(plugin_id),
+    ):
+        shutil.rmtree(folder, ignore_errors=True)
+
+
 def commit_uninstall(paths: plugin_store.PluginPaths, stage_dir: Path) -> dict[str, Any]:
     """Phase 2 of uninstall: remove registry entry, shred all owned secrets unconditionally, clean staging."""
     marker_path = stage_dir / "uninstall.json"
@@ -1987,6 +2031,7 @@ def commit_uninstall(paths: plugin_store.PluginPaths, stage_dir: Path) -> dict[s
         plugin_store.remove_connection(paths, str(conn_id))
 
     shutil.rmtree(stage_dir, ignore_errors=True)
+    _cleanup_plugin_runtime_files(paths, plugin_id)
     if not keep_data:
         shutil.rmtree(paths.plugin_data_dir(plugin_id), ignore_errors=True)
         plugin_store.delete_config(paths, plugin_id)
@@ -2030,6 +2075,7 @@ def reconcile_uninstalls(paths: plugin_store.PluginPaths) -> list[dict[str, Any]
             for conn_id in marker.get("owned_connections") or ():
                 plugin_secrets.shred_connection_secrets(paths, str(conn_id))
                 plugin_store.remove_connection(paths, str(conn_id))
+            _cleanup_plugin_runtime_files(paths, plugin_id)
             if not bool(marker.get("keep_data", True)):
                 shutil.rmtree(paths.plugin_data_dir(plugin_id), ignore_errors=True)
                 plugin_store.delete_config(paths, plugin_id)

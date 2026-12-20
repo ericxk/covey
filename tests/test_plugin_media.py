@@ -86,6 +86,38 @@ class ReadPictureTest(unittest.TestCase):
             plugin_media.read_file(self.root, str(doc), 4)
         self.assertIn("超出范围", str(caught.exception))
 
+    def test_dual_roots_read_from_cache_skip_missing_root_and_still_block_symlinks(self):
+        base = Path(self.tmp.name)
+        cache_root = base / "cache" / "demo"
+        (cache_root / "avatars").mkdir(parents=True)
+        cached_pic = cache_root / "avatars" / "u1.png"
+        cached_pic.write_bytes(PNG)
+        cached_doc = cache_root / "media" / "notes.txt"
+        cached_doc.parent.mkdir(parents=True)
+        cached_doc.write_bytes(b"hello-cache")
+        missing_root = base / "not-created-yet"
+
+        # Sequence of roots works even when one root does not exist yet.
+        data, mime = plugin_media.read_picture((self.root, cache_root), str(cached_pic), 1024)
+        self.assertEqual((data, mime), (PNG, "image/png"))
+        self.assertEqual(plugin_media.read_file((missing_root, cache_root), str(cached_doc), 1024), b"hello-cache")
+        _, size, _ = plugin_media.inspect_file((self.root, missing_root), str(self.pic), 1024)
+        self.assertEqual(size, len(PNG))
+
+        # Symlink inside cache_root is still rejected by O_NOFOLLOW.
+        link = cache_root / "avatars" / "escape.png"
+        link.symlink_to(self.outside)
+        with self.assertRaises(plugin_media.MediaRefused) as caught:
+            plugin_media.read_picture((self.root, cache_root), str(link), 1024)
+        self.assertIn("软链", str(caught.exception))
+
+        # Outside both roots is rejected, and all-missing roots reports directory absent.
+        with self.assertRaises(plugin_media.MediaRefused):
+            plugin_media.read_picture((self.root, cache_root), str(self.outside), 1024)
+        with self.assertRaises(plugin_media.MediaRefused) as caught:
+            plugin_media.read_picture((missing_root,), str(cached_pic), 1024)
+        self.assertIn("不存在", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -73,10 +73,14 @@ def gateway_status(ctx, env):
     """The ``endpoint`` the claude command reports with ``--gateway-status`` (the personal gateway's
     wrapper), cached; '' when it reports none (a plain Claude Code). Unavailable, not cached, when the
     wrapper says its gateway failed."""
-    path = Path(ctx.state_dir) / "claude-upstream.json"
+    from covey.core import local_paths
+
+    legacy = Path(ctx.state_dir) / "claude-upstream.json"
+    read_path = local_paths.state_cache_file(ctx.state_dir, "claude-upstream", "claude-upstream.json", legacy_path=legacy)
+    write_path = local_paths.state_cache_file(ctx.state_dir, "claude-upstream", "claude-upstream.json", for_write=True)
     command = list(ctx.backend_cmd)
     try:
-        cached = read_json(path)
+        cached = read_json(read_path)
         if (isinstance(cached, dict) and cached.get("cmd") == command
                 and 0 <= time.time() - float(cached.get("at", 0)) < STATUS_TTL):
             return str(cached.get("endpoint") or "")
@@ -96,7 +100,7 @@ def gateway_status(ctx, env):
         status = {}
     endpoint = checked_url(status.get("endpoint")) if isinstance(status, dict) else ""
     try:
-        write_json(path, {"cmd": command, "endpoint": endpoint, "at": time.time()})
+        write_json(write_path, {"cmd": command, "endpoint": endpoint, "at": time.time()})
     except OSError:
         pass
     return endpoint

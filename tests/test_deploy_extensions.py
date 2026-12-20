@@ -62,7 +62,8 @@ class DeployExtensionTests(DeployFixture):
         self.assertEqual(out["pre"]["extension_checks"], ["acme_ext: wrong revision"])
         config, where = out["pre"]["extension_notes"][0].removeprefix("acme_ext: ").split()
         self.assertEqual(config, str(self.data / "harnesses.json"))
-        self.assertTrue(where.startswith(out["run_dir"]), where)  # Assembled in the run dir, not under releases/,
+        self.assertFalse(Path(where).is_relative_to(self.data / "releases"), where)  # Assembled in deploy-tmp, not under releases/,
+        self.assertIn("extension-check-release", where)
         self.assertFalse(Path(where).exists())  # and removed after.
         self.assertFalse((self.data / "releases").exists())
         code, out = self.check("--ext-repo", str(checked), "--allow-extension-checks")

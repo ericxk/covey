@@ -70,8 +70,16 @@ EXTRA_BIN = (".local/bin", ".claude/local", ".npm-global/bin", ".volta/bin", ".c
 # A Harness whose sign-in is a file under the home rather than a command's answer: Antigravity's Google sign-in (without it
 # agy waits a minute for a browser sign-in, and its words about it go to a stderr the hub never sees). Only looked at.
 SIGN_IN_FILES = {"agy": (".gemini", "antigravity-cli", "antigravity-oauth-token")}
-NETWORK_FS = {"nfs", "nfs4", "cifs", "smbfs", "smb3", "afs", "ceph", "lustre", "gpfs", "9p", "beegfs", "glusterfs",
-              "fuse.sshfs", "fuse.glusterfs", "fuse.cephfs", "fuse.nfs", "fuse.s3fs", "virtiofs"}
+# Kept in sync with covey/state/fs.py (verified by tests/test_fs.py) because device_shim cannot import covey.
+NETWORK_FS = frozenset({
+    "nfs", "nfs4", "cifs", "smbfs", "smb3", "afs", "afpfs", "ceph", "lustre", "gpfs", "9p", "beegfs", "glusterfs",
+    "virtiofs", "davfs", "webdav", "sshfs", "weka", "ocfs2", "gfs2", "ncpfs", "coda", "orangefs", "panfs",
+    "fuse", "osxfuse", "macfuse",
+})
+NETWORK_FS_PREFIXES = ("nfs", "cifs", "smb", "virtio_pfs", "pfuse", "fuse.")
+LOCAL_FUSE_ALLOW = frozenset({
+    "fuseblk", "fuse.ntfs", "fuse.ntfs-3g", "fuse.exfat", "fuse.encfs", "fuse.gocryptfs",
+})
 
 
 class Fail(Exception):
@@ -308,7 +316,14 @@ def filesystem_of(path):
                     mount = parts[1].replace("\\040", " ")
                     if (real == mount or real.startswith(mount.rstrip("/") + "/")) and len(mount) >= len(best):
                         best, kind = mount, parts[2]
-        return kind, kind in NETWORK_FS or kind.startswith("nfs")
+        norm = (kind or "").strip().lower()
+        is_net = (
+            bool(norm)
+            and norm not in ("tmpfs", "ramfs", "devtmpfs")
+            and norm not in LOCAL_FUSE_ALLOW
+            and (norm in NETWORK_FS or norm.startswith(NETWORK_FS_PREFIXES) or "fuse" in norm)
+        )
+        return kind, is_net
     except OSError:
         return "", False
 

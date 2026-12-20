@@ -46,7 +46,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import attention_briefing, attention_scan, failure, self_drive
+from covey.core import attention_briefing, attention_scan, failure, local_paths, self_drive
 from covey.core.quiet_hours import ZONE
 from covey.core.scan_io import (CHANNEL, DOC_TOKEN, EMAIL, FEISHU_ID, IPV4, PHONE, READ_SECONDS, RESOURCE, TOKEN, Reads,
                                 as_number, epoch, job_names, read_json, redact, short_path)
@@ -382,24 +382,43 @@ def frame_of(path: str, line: str, func: str) -> tuple:
 
 def log_files(state_dir: Path, since: float) -> tuple:
     """(bridge.log and its rotated copies changed since ``since``, oldest first; what kept the folder or a file from
-    being looked at, in words)."""
+    being looked at, in words). Scans both host-local and legacy directories and deduplicates by ``(st_dev, st_ino)``."""
     found, problems = [], []
-    try:
-        names = os.listdir(state_dir)
-    except OSError as exc:
-        return [], [f"状态目录列不出（{type(exc).__name__}）"]
-    for name in names:
-        number = 0 if name == "bridge.log" else (int(name[11:]) if re.fullmatch(r"bridge\.log\.\d+", name) else None)
-        if number is None:
-            continue
+    local_dir = local_paths.bridge_logs_dir(state_dir, probe_write=False)
+    dirs = [local_dir] if local_dir == Path(state_dir) else [local_dir, Path(state_dir)]
+    any_listed = False
+    list_errors: list[str] = []
+    seen_inodes: set[tuple[int, int]] = set()
+    for folder in dirs:
         try:
-            if os.stat(state_dir / name).st_mtime >= since:
-                found.append((number, state_dir / name))
-        except FileNotFoundError:  # Rotated away since it was listed.
+            names = os.listdir(folder)
+        except FileNotFoundError:
             continue
         except OSError as exc:
-            problems.append(f"{name}（{type(exc).__name__}）")
-    return [path for _, path in sorted(found, key=lambda row: -row[0])], problems
+            list_errors.append(f"{folder.name}（{type(exc).__name__}）")
+            continue
+        any_listed = True
+        for name in names:
+            number = 0 if name == "bridge.log" else (int(name[11:]) if re.fullmatch(r"bridge\.log\.\d+", name) else None)
+            if number is None:
+                continue
+            candidate = folder / name
+            try:
+                st = os.stat(candidate)
+            except FileNotFoundError:  # Rotated away since it was listed.
+                continue
+            except OSError as exc:
+                problems.append(f"{name}（{type(exc).__name__}）")
+                continue
+            identity = (st.st_dev, st.st_ino)
+            if identity in seen_inodes:
+                continue
+            seen_inodes.add(identity)
+            if st.st_mtime >= since:
+                found.append((number, st.st_mtime, candidate))
+    if not any_listed and list_errors:
+        return [], [f"状态目录列不出（{'、'.join(list_errors)}）"]
+    return [path for _, _, path in sorted(found, key=lambda row: (-row[0], row[1]))], problems
 
 
 class LogErrors:
@@ -618,47 +637,64 @@ KILLED = ("killed", "kill_pending")  # A kill's results that took (not_enabled, 
 
 def memory_guard_part(home: Path, since: float) -> dict:
     """The memory watchdog's events in the window by kind, rule and result; ``kills`` the processes it did kill (a
-    group kill's ``killed`` of them)."""
-    folder = home / "bridge-services" / "memory-guard"
+    group kill's ``killed`` of them). Scans host-local and legacy directories deduplicated by ``(st_dev, st_ino)``."""
+    local_folder = local_paths.service_logs_dir(home, probe_write=False) / "memory-guard"
+    legacy_folder = home / "bridge-services" / "memory-guard"
+    folders = [local_folder] if local_folder == legacy_folder else [local_folder, legacy_folder]
     groups, bad, present, unread = {}, 0, False, []
-    for name in GUARD_FILES:
-        try:
-            if (folder / name).stat().st_mtime < since:
+    seen_inodes: set[tuple[int, int]] = set()
+    for folder in folders:
+        for name in GUARD_FILES:
+            target = folder / name
+            try:
+                st = target.stat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                present = True
+                unread.append(f"{name}（{type(exc).__name__}）")
+                continue
+            identity = (st.st_dev, st.st_ino)
+            if identity in seen_inodes:
+                continue
+            seen_inodes.add(identity)
+            if st.st_mtime < since:
                 present = True
                 continue
-            handle = open(folder / name, encoding="utf-8", errors="replace")
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
+            try:
+                handle = open(target, encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                present = True
+                unread.append(f"{name}（{type(exc).__name__}）")
+                continue
             present = True
-            unread.append(f"{name}（{type(exc).__name__}）")
-            continue
-        present = True
-        with handle:
-            for line in handle:
-                try:
-                    event = json.loads(line)
-                except ValueError:
-                    bad += 1
-                    continue
-                at = epoch(event.get("time")) if isinstance(event, dict) else None
-                if at is None:
-                    bad += 1
-                    continue
-                if at < since:
-                    continue
-                kind, rule = kept(event.get("kind"), WORD, "other"), kept(event.get("rule"), WORD, "other")
-                result = kept(event.get("result"), WORD, "other")
-                group = groups.setdefault((kind, rule, result), {"kind": kind, "rule": rule, "result": result,
-                                                                 "count": 0, "kills": 0, "max_rss_mib": 0,
-                                                                 "comms": Counter(), "last": ""})
-                group["count"] += 1
-                if kind == "kill" and result in KILLED:
-                    group["kills"] += max(1, int(as_number(event.get("killed"))))
-                group["max_rss_mib"] = max(group["max_rss_mib"], int(as_number(event.get("rss_mib"))))
-                if event.get("comm"):
-                    group["comms"][kept(event.get("comm"), NAME)] += 1
-                group["last"] = local_iso(at)
+            with handle:
+                for line in handle:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        bad += 1
+                        continue
+                    at = epoch(event.get("time")) if isinstance(event, dict) else None
+                    if at is None:
+                        bad += 1
+                        continue
+                    if at < since:
+                        continue
+                    kind, rule = kept(event.get("kind"), WORD, "other"), kept(event.get("rule"), WORD, "other")
+                    result = kept(event.get("result"), WORD, "other")
+                    group = groups.setdefault((kind, rule, result), {"kind": kind, "rule": rule, "result": result,
+                                                                     "count": 0, "kills": 0, "max_rss_mib": 0,
+                                                                     "comms": Counter(), "last": ""})
+                    group["count"] += 1
+                    if kind == "kill" and result in KILLED:
+                        group["kills"] += max(1, int(as_number(event.get("killed"))))
+                    group["max_rss_mib"] = max(group["max_rss_mib"], int(as_number(event.get("rss_mib"))))
+                    if event.get("comm"):
+                        group["comms"][kept(event.get("comm"), NAME)] += 1
+                    group["last"] = local_iso(at)
     rows = sorted(groups.values(), key=lambda group: -group["count"])
     for group in rows:
         group["comms"] = [name for name, _ in group["comms"].most_common(3)]

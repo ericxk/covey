@@ -183,7 +183,11 @@ class GatewayTests(AcmeTestCase):
         # The cache keeps its time (the next refresh asks the gateway again) and each stand-in is in the relay log.
         self.assertEqual(json.loads(connection.cache_path(acme_gateway(), self.state).read_text())["updated_at"],
                          saved["updated_at"])
-        log = (self.state / "acme" / "relay.log").read_text()
+        import shutil
+        from covey.core import local_paths
+        relay_path = local_paths.bridge_logs_dir(self.state, probe_write=False) / "relay-acme.log"
+        self.addCleanup(shutil.rmtree, relay_path.parent, ignore_errors=True)
+        log = relay_path.read_text()
         self.assertEqual(log.count("acme catalog unavailable, the last one read stands in: "), 5)
         self.assertIn("模型目录暂时不可用（HTTP 502）", log)
         del os.environ["ACME_API_KEY"]  # No key is a refused key too.
@@ -506,10 +510,13 @@ class CodexAcmeTests(AcmeTestCase):
                                        "本轮共繁忙 3 次，重试 960 次，累计 1 小时 1 分"}),
             ("progress_note", {"id": "acme-busy-2", "title": "Acme 繁忙记录", "child_id": "child-thread",
                                "text": "Acme 繁忙（429），正在第 5 次重试，已持续 20 秒；本轮共繁忙 2 次，重试 9 次，累计 31 秒"})])
+        import shutil
+        from covey.core import local_paths
         state = self.root / "state"
         log = connection.relay_log(acme_gateway(), state)
         log("acme busy began code=-2004 message=业务申请资源不足")
-        path = state / "acme" / "relay.log"
+        path = local_paths.bridge_logs_dir(state, probe_write=False) / "relay-acme.log"
+        self.addCleanup(shutil.rmtree, path.parent, ignore_errors=True)
         self.assertRegex(path.read_text(encoding="utf-8"), r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d acme busy began code=-2004")
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertIsNone(BusyRelay("http://127.0.0.1:1").window)  # Codex's relay retries until the task ends.

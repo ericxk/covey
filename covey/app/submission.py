@@ -55,7 +55,9 @@ def _cached_model_label(state_dir: Path | None, harness: Any, model: str) -> str
     model = str(model or "").strip()
     if not state_dir or not harness_name or not title or not model:
         return ""
-    path = Path(state_dir) / "launch-models" / f"{harness_name}.json"
+    from covey.core import local_paths
+
+    path = local_paths.state_cache_file(state_dir, "launch-models", f"{harness_name}.json")
     try:
         st = path.stat()
     except OSError:

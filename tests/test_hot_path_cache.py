@@ -354,16 +354,18 @@ class HotDirAndJsonCacheTest(unittest.TestCase):
 
 
 @contextlib.contextmanager
-def _opens(folder: Path):
-    """The opens of files under ``folder`` while inside (a path each): Path.read_text goes through io.open, the file cache's
+def _opens(*folders: Path):
+    """The opens of files under ``folders`` while inside (a path each): Path.read_text goes through io.open, the file cache's
     reads through the builtin open."""
     seen = []
     real = io.open
-    prefix = str(folder) + os.sep
+    prefixes = tuple(str(folder) + os.sep for folder in folders)
 
     def counting(file, *args, **kwargs):
-        if isinstance(file, (str, os.PathLike)) and os.fspath(file).startswith(prefix):
-            seen.append(os.fspath(file))
+        if isinstance(file, (str, os.PathLike)):
+            text = os.fspath(file)
+            if any(text.startswith(prefix) for prefix in prefixes):
+                seen.append(text)
         return real(file, *args, **kwargs)
     with mock.patch("io.open", counting), mock.patch("builtins.open", counting):
         yield seen
@@ -604,7 +606,9 @@ class NasHotReadTest(unittest.TestCase):
         self.assertEqual(seen, [str(folder / "b01.json")])
 
     def test_the_web_pass_reads_the_markets_and_nodes_without_an_open_while_unchanged(self):
+        import shutil
         paths = plugin_store.PluginPaths(data_home=self.state)
+        self.addCleanup(shutil.rmtree, paths.market_cache_dir.parent, ignore_errors=True)
         market = paths.market_cache_dir / "covey-official.json"
         cstate.write_json(market, {"name": "官方", "plugins": [{"id": "a"}], "synced_at": 1700000000})
         registry = nodes.nodes_dir(self.state) / "registry.json"
@@ -619,13 +623,13 @@ class NasHotReadTest(unittest.TestCase):
         file_cache.enable("test-web-pass")
         with mock.patch.object(web_plugins.plugin_market, "configured_markets", return_value=markets):
             self.assertEqual(look(), (1, ["a1"]))
-            with _opens(self.state) as seen:
+            with _opens(self.state, paths.market_cache_dir) as seen:
                 for _ in range(5):
                     self.assertEqual(look(), (1, ["a1"]))
             self.assertEqual(seen, [])  # Was 10: the copy keeps nothing for this pass, each look opened both.
             _replace_elsewhere(market, {"name": "官方", "plugins": [{"id": "a"}, {"id": "b"}], "synced_at": 1700000100})
             _replace_elsewhere(registry, {"nodes": {"a1": {"added_at": 1}, "b2": {"added_at": 2}}})
-            with _opens(self.state) as seen:
+            with _opens(self.state, paths.market_cache_dir) as seen:
                 self.assertEqual(look(), (2, ["a1", "b2"]))
         self.assertEqual(sorted(seen), sorted([str(market), str(registry)]))
 

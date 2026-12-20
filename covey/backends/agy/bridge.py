@@ -361,7 +361,9 @@ class AntigravityBackend(BackendRuntime):
             return ""
 
     def _saved_catalog(self, ctx):
-        path = Path(ctx.state_dir) / "launch-models" / "agy.json"
+        from covey.core import local_paths
+
+        path = local_paths.state_cache_file(ctx.state_dir, "launch-models", "agy.json")
         try:
             saved = json.loads(path.read_text()).get("models") or {}
         except (OSError, ValueError, AttributeError):
@@ -395,8 +397,10 @@ class AntigravityBackend(BackendRuntime):
         catalog = {}
         tried = []
         try:
+            from covey.core import paths as core_paths
+
             while True:
-                with ScratchHome(Path(ctx.state_dir) / "tmp", env) as home:
+                with ScratchHome(core_paths.tmpdir(Path(ctx.state_dir)), env) as home:
                     done = subprocess.run([*ctx.backend_cmd, "models"], cwd=str(ctx.workdir), env={**env, "HOME": str(home)},
                                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=MODELS_SECONDS,
                                           start_new_session=True, check=False)
@@ -641,8 +645,10 @@ def _turn_context(ctx, env, *, run_id="", session_id="", request=None):
         return
     env = native_env(env)
     if "/" in str(ctx.model or "") and not _external_provider(ctx.model):
+        from covey.core import local_paths
+
         state_dir = getattr(ctx, "state_dir", None)
-        saved = read_object(Path(state_dir) / "launch-models" / "agy.json").get("models") if state_dir else None
+        saved = read_object(local_paths.state_cache_file(state_dir, "launch-models", "agy.json")).get("models") if state_dir else None
         missing = missing_gateway("agy", ctx.model, saved if isinstance(saved, dict) else ())
         if missing:
             raise ValueError(missing)

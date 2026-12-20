@@ -22,7 +22,8 @@ import subprocess
 import sys
 import time
 
-from covey.core import env as cenv, extensions
+from covey.core import env as cenv
+from covey.core import local_paths, extensions
 from covey.core.file_lock import LOCK_ROOT_ENV, open_lock, runtime_locks_enabled
 from covey.core.paths import entry_script, service_root
 from covey.core.state import read_json, write_durable_json as save
@@ -109,8 +110,9 @@ def root_tag(root):
 
 def cron_line(root):
     command = [sys.executable, '-B', str(entry_script('covey_service.py').resolve()), '--root', str(root), 'run']
-    log = Path(root) / 'cron-manager.log'
-    return (f"@reboot cd / && PATH={shlex.quote(os.environ.get('PATH', ''))} {shlex.join(command)} "
+    log = local_paths.service_logs_dir(local_paths.data_home_for_service_root(root), probe_write=False) / 'cron-manager.log'
+    return (f"@reboot cd / && mkdir -p {shlex.quote(str(log.parent))} && "
+            f"PATH={shlex.quote(os.environ.get('PATH', ''))} {shlex.join(command)} "
             f">> {shlex.quote(str(log))} 2>&1 {CRON_MARK} {root_tag(root)}")
 
 
@@ -252,11 +254,13 @@ def install_login_watchdog(
     base_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     hook_path = boot.install_standalone_hook(base_dir / LOGIN_WATCHDOG_HOOK)
     config_path = base_dir / LOGIN_WATCHDOG_CONFIG
+    mgr_log = local_paths.manager_log(local_paths.data_home_for_service_root(root_path), probe_write=False)
     save(config_path, {
         'schema_version': 1,
         'enabled': True,
         'mode': 'login-watchdog',
         'root': str(root_path),
+        'manager_log': str(mgr_log),
         'mountpoint': str(mountpoint or ''),
         'command': command,
         'watchdog_seconds': 120,

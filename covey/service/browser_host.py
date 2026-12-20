@@ -114,7 +114,7 @@ EVENTS_MAX = 50  # The owner's input events in one ``input``.
 TITLE_EVERY = 5  # Seconds between two changes of the view for a title alone (a page that ticks its title).
 CACHE_BYTES = 200 * 1024 * 1024
 CACHES = ("Default/Cache", "Default/Code Cache", "Default/GPUCache", "Default/Service Worker/CacheStorage",
-          "GrShaderCache", "GraphiteDawnCache", "ShaderCache")
+          "DawnGraphiteCache", "DawnWebGPUCache", "GrShaderCache", "GraphiteDawnCache", "ShaderCache")
 VIEWPORT = {"width": 1280, "height": 800}
 USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
               "Chrome/141.0.0.0 Safari/537.36")
@@ -149,8 +149,9 @@ ERROR_HTML = """<!doctype html><meta charset="utf-8"><title>打不开 {host}</ti
 SOURCES = ("service/browser_host.py", "core/browser_drive.py", "core/browser_client.py")
 CODE_SOURCES = SOURCES + ("service/browser_live.py",)
 # What the service's process gets of a service's environment (``wanted``): where things are, the proxies, the locale.
-BROWSER_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "COVEY_DATA_HOME", browser_env.PYTHON_ENV,
-                              browser_env.EXECUTABLE, "PLAYWRIGHT_BROWSERS_PATH", "LD_LIBRARY_PATH", "NO_PROXY", "no_proxy",
+BROWSER_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_CACHE_HOME", "XDG_STATE_HOME",
+                              "COVEY_DATA_HOME", browser_env.PYTHON_ENV, browser_env.EXECUTABLE,
+                              "PLAYWRIGHT_BROWSERS_PATH", "LD_LIBRARY_PATH", "NO_PROXY", "no_proxy",
                               browser_live.PORT_ENV})
 RELEASE = Path(__file__).resolve().parents[2]  # The release (checkout) this code is in.
 ENTRY = Path("bin") / "covey_browser.py"
@@ -410,9 +411,10 @@ class Host:
         """Hold the profile's lock, waiting up to PROFILE_WAIT seconds for a one-shot command or a login being saved."""
         self.home.mkdir(parents=True, exist_ok=True)
         os.chmod(self.home, 0o700)
-        # The file itself, never a host-local lock root's copy (core/file_lock.py open_lock): the extension's one-shot
-        # commands flock this very file, and a lock on another file keeps nobody out.
-        fd = os.open(self.home / browser_client.PROFILE_LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        lock_file = browser_client.profile_lock(self.home)
+        lock_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # Shared host-local profile lock coordinated with browser skill CLIs via browser_runtime_root.
+        fd = os.open(lock_file, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
         deadline = time.monotonic() + PROFILE_WAIT
         while True:
             if self.held_until > time.monotonic():  # Given up while this waited: a login is being saved.
@@ -468,9 +470,13 @@ class Host:
                     with contextlib.suppress(OSError):
                         (self.profile / name).unlink()
                 executable = cenv.get(browser_env.EXECUTABLE, "")
+                disk_cache = browser_client.disk_cache_dir(self.home)
+                disk_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
                 self.context = await self.playwright.chromium.launch_persistent_context(
                     str(self.profile), headless=True, viewport=VIEWPORT, locale="zh-CN", timezone_id="Asia/Shanghai",
-                    user_agent=USER_AGENT, args=["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage"],
+                    user_agent=USER_AGENT,
+                    args=["--disable-blink-features=AutomationControlled", "--disable-dev-shm-usage",
+                          f"--disk-cache-dir={disk_cache}"],
                     **({"executable_path": executable} if executable and Path(executable).is_file() else {}))
             except BaseException:
                 self.drop_profile()
@@ -672,7 +678,7 @@ class Host:
         if now - self.log_rotated_at >= 60:
             self.log_rotated_at = now
             with contextlib.suppress(OSError):
-                rotate_stream_log(self.folder / LOG, LOG_BYTES, LOG_KEEP)
+                rotate_stream_log(browser_client.log_file(self.home), LOG_BYTES, LOG_KEEP)
 
     async def look(self, session: Session) -> None:
         """The current page's address and title: a change bumps the view (a link followed, a page that set its title)."""
@@ -1502,7 +1508,7 @@ def start(python: str, home: Path, env: dict | None = None, release: Path = RELE
     with contextlib.suppress(OSError):
         folder.mkdir(parents=True, exist_ok=True)
         os.chmod(folder, 0o700)
-    with open_log_fd(folder / LOG) as fd:
+    with open_log_fd(browser_client.log_file(home)) as fd:
         return subprocess.Popen([python, "-B", str(Path(release) / ENTRY), "serve", "--home", str(home)], env=env,
                                 stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, start_new_session=True)
 

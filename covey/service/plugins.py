@@ -459,7 +459,11 @@ def _cli_login(paths: plugin_store.PluginPaths, plugin_id: str, as_json: bool = 
         argv = [node_bin, *entry[1:]] if entry[0] == "node" else [node_bin, *entry]
 
     data_dir = paths.plugin_data_dir(plugin_id)
-    child_env = plugin_rpc.build_plugin_env(plugin_id, version, vdir, data_dir, data_dir / ".home")
+    cache_dir = paths.plugin_cache_dir(plugin_id)
+    log_dir = paths.plugin_log_dir(plugin_id)
+    child_env = plugin_rpc.build_plugin_env(
+        plugin_id, version, vdir, data_dir, data_dir / ".home", cache_dir=cache_dir, log_dir=log_dir,
+    )
     protected = [paths.data_home, *([paths.state_dir] if paths.state_dir is not None else [])]
     host_pairs, refused = plugin_manifest.resolve_host_dirs(manifest.permissions.host_dirs, Path.home(), protected)
     child_env.update(dict(host_pairs))
@@ -479,6 +483,8 @@ def _cli_login(paths: plugin_store.PluginPaths, plugin_id: str, as_json: bool = 
                 "plugin_id": plugin_id,
                 "version": version,
                 "data_dir": str(data_dir.resolve()),
+                "cache_dir": str(cache_dir.resolve()),
+                "log_dir": str(log_dir.resolve()),
                 "config": plugin_store.read_config(paths, plugin_id),
                 "secrets": plugin_secrets.read_plugin_secrets(paths, plugin_id) if manifest.secrets else {},
                 "connections": {},
@@ -1130,7 +1136,11 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "logs":
-            lines = plugin_logs.read_disk_tail(paths.plugin_log_file(args.plugin_id), limit=args.limit)
+            lines = plugin_logs.read_disk_tail(
+                paths.plugin_log_file(args.plugin_id),
+                limit=args.limit,
+                fallback_path=paths.legacy_plugin_log_file(args.plugin_id),
+            )
             if as_json:
                 print(json.dumps({"ok": True, "plugin_id": args.plugin_id, "lines": lines}, ensure_ascii=False, indent=1))
             else:

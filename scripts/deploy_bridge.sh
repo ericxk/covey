@@ -131,8 +131,32 @@ if not args.run_dir and not os.environ.get("TMPDIR"):
 S = Path(args.state_dir or DATA / f"harness-{args.app_id}")
 HARNESS_CONFIG = args.harness_config or str(DATA / "harnesses.json")
 run = Path(args.run_dir or Path(os.environ["TMPDIR"]) / f"bridge-deploy-{time.strftime('%Y%m%d-%H%M%S')}").absolute()
-(run / "tmp").mkdir(parents=True, exist_ok=True)
-os.environ["TMPDIR"] = str(run / "tmp")
+run.mkdir(parents=True, exist_ok=True)
+
+
+def resolve_local_path(code_dir, command, *extra_args):
+    """Query ``covey.core.local_paths`` in an isolated interpreter from ``code_dir``; None on pre-M1 releases or error."""
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from covey.core import local_paths; "
+        "sys.exit(local_paths.main(sys.argv[2:]))"
+    )
+    try:
+        done = subprocess.run(["python3", "-B", "-I", "-c", code, str(code_dir), command, *map(str, extra_args)],
+                              capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if done.returncode != 0:
+        return None
+    line = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
+    return Path(line) if line else None
+
+
+deploy_tmp_dir = resolve_local_path(sys.argv[1], "deploy-tmp", DATA, run.name) or (run / "tmp")
+deploy_tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+os.environ["TMPDIR"] = str(deploy_tmp_dir)
+os.environ["TMP"] = str(deploy_tmp_dir)
+os.environ["TEMP"] = str(deploy_tmp_dir)
 BOOTSTRAP = ["--workdir", args.workdir, "--profile", args.profile, "--app-id", args.app_id, "--state-dir", str(S),
              "--harness-config", HARNESS_CONFIG, *args.bridge_options]
 # What bootstrap_harness_bridge.sh registers after the entry script, from the arguments above.
@@ -218,20 +242,40 @@ def log_lines(path, tail=0):
     return lines[1:] if tail and size > tail else lines
 
 
-def log_after_start(release_id, log=None):
-    """bridge.log lines after the last `bridge started` line of this release (None if not there yet). The new Bridge
-    rotates bridge.log by size as it starts (core/logs.py keep_log: copied to bridge.log.1, then emptied), so its start
-    line can be the last of bridge.log.1 and what follows it in bridge.log: without a start line in bridge.log, the tail
-    of bridge.log.1 is read before it (else a healthy start is taken for a failed one and rolled back)."""
-    log = str(log or S / "bridge.log")
-    lines = log_lines(log)
-    if lines is None:
-        return None, None
-    if not any("bridge started pid=" in line for line in lines):
-        lines = (log_lines(log + ".1", tail=1024 * 1024) or []) + lines
-    for i in range(len(lines) - 1, -1, -1):
-        if "bridge started pid=" in lines[i]:
-            return (lines[i], lines[i + 1:]) if f"release={release_id}" in lines[i] else (None, None)
+def log_after_start(release_id, log=None, release_dir=None):
+    """bridge.log lines after the last `bridge started` line of this release (None if not there yet). Probes both the
+    target release's host-local bridge.log and legacy ``<state>/bridge.log`` (deduplicated by inode) so upgrades to M1
+    and rollbacks to pre-M1 releases both verify cleanly. Also reads bridge.log.1 tail across startup rotation."""
+    candidates = []
+    if log is not None:
+        candidates.append(Path(log))
+    else:
+        target_dir = release_dir or globals().get("release")
+        primary = resolve_local_path(target_dir, "bridge-log", S) if target_dir else None
+        if primary is not None:
+            candidates.append(primary)
+        candidates.append(S / "bridge.log")
+    seen_inodes = set()
+    for candidate in candidates:
+        try:
+            st = candidate.stat()
+        except OSError:
+            continue
+        ident = (st.st_dev, st.st_ino)
+        if ident in seen_inodes:
+            continue
+        seen_inodes.add(ident)
+        log_str = str(candidate)
+        lines = log_lines(log_str)
+        if lines is None:
+            continue
+        if not any("bridge started pid=" in line for line in lines):
+            lines = (log_lines(log_str + ".1", tail=1024 * 1024) or []) + lines
+        for i in range(len(lines) - 1, -1, -1):
+            if "bridge started pid=" in lines[i]:
+                if f"release={release_id}" in lines[i]:
+                    return lines[i], lines[i + 1:]
+                break
     return None, None
 
 
@@ -401,7 +445,7 @@ def extension_checks():
     """(problems, notes, packages with a problem) of `covey_plugins.py deploy-check` run in the release this deploy would
     make: the existing one, else one assembled into the run dir's tmp/ and removed after (a check touches nothing outside
     the run dir)."""
-    probe = release if (release / "bin" / "covey_bridge.py").exists() else run / "tmp" / "extension-check-release"
+    probe = release if (release / "bin" / "covey_bridge.py").exists() else deploy_tmp_dir / "extension-check-release"
     try:
         if probe != release:
             shutil.rmtree(probe, ignore_errors=True)

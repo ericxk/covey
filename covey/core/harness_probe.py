@@ -24,7 +24,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from covey.core import agy_home
+from covey.core import agy_home, local_paths
 from covey.core.failure_rules import Rules, rule
 from covey.core.paths import data_home
 from covey.core.state import read_json, write_json
@@ -52,8 +52,8 @@ _PROXY_KEYS = ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy
 
 
 def probe_directory():
-    """数据根下放探测缓存的目录（登录和出口是整台机器的事，不分 Bridge 实例）。"""
-    return data_home() / 'harness-probe'
+    """本机缓存下放探测缓存的目录（登录和出口是整台机器的事，不分 Bridge 实例）。"""
+    return local_paths.core_cache_dir(data_home(), 'harness-probe', probe_write=False)
 
 
 def _argv(name, executable):

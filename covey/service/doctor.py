@@ -26,7 +26,9 @@ from covey.feishu import sdk as feishu_sdk
 from covey.core.paths import service_root
 from covey.core import claude_retention
 from covey.core import env as cenv
+from covey.core import local_paths
 from covey.core import web_sync as core_web_sync
+from covey.state import fs as state_fs
 from covey.core.file_lock import LOCK_ROOT_ENV
 from covey.core.ignored_env import loosened
 from covey.core.switches import retired_set, shown as switches_set
@@ -451,7 +453,10 @@ def web_sync_duration(seconds: float) -> str:
 
 def web_sync_log_loops(state_dir, now: float) -> dict:
     """Read-only tail fallback for an older running Bridge whose health snapshot predates ``web_sync``."""
-    log_path = Path(state_dir) / 'bridge.log'
+    log_path = local_paths.resolve_existing_log(
+        local_paths.bridge_log(state_dir, probe_write=False),
+        Path(state_dir) / 'bridge.log',
+    )
     try:
         with log_path.open('rb') as handle:
             handle.seek(0, os.SEEK_END)
@@ -558,7 +563,13 @@ def web_sync_row(manifest, health, now=None) -> dict | None:
         return None
 
     state_dir = manifest.get('state_dir')
-    log_path = f'{state_dir}/bridge.log' if state_dir else '<状态目录>/bridge.log'
+    log_path = (
+        str(local_paths.resolve_existing_log(
+            local_paths.bridge_log(state_dir, probe_write=False),
+            Path(state_dir) / 'bridge.log',
+        ))
+        if state_dir else '<状态目录>/bridge.log'
+    )
     problems: list[dict] = []
     for level, prefix in (('fault', '网页同步持续失败：'), ('note', '网页同步近期出错：')):
         items = [(name, info) for name, info in failing.items() if info['level'] == level]
@@ -721,6 +732,39 @@ def todo_row(manifest, health):
     return todo
 
 
+def storage_tier_row(manifest) -> dict | None:
+    """Read-only storage tier and host-local log/cache placement summary for one service."""
+    state_dir = manifest.get('state_dir')
+    if not state_dir:
+        return None
+    state_info = state_fs.inspect(state_dir)
+    try:
+        roots = local_paths.resolve_local_roots(probe_write=False)
+        resolved_log = local_paths.resolve_existing_log(
+            local_paths.bridge_log(state_dir, roots=roots, probe_write=False),
+            Path(state_dir) / 'bridge.log',
+        )
+        return {
+            'state_tier': state_info.tier,
+            'state_fs': state_info.fstype,
+            'logs_tier': roots.logs_fs.tier,
+            'logs_fs': roots.logs_fs.fstype,
+            'cache_tier': roots.cache_fs.tier,
+            'cache_fs': roots.cache_fs.fstype,
+            'bridge_log': str(resolved_log),
+            'warnings': list(roots.warnings),
+        }
+    except OSError as exc:
+        return {
+            'state_tier': state_info.tier,
+            'state_fs': state_info.fstype,
+            'logs_tier': 'unavailable',
+            'logs_fs': '',
+            'bridge_log': str(Path(state_dir) / 'bridge.log'),
+            'warnings': [str(exc)],
+        }
+
+
 def diagnose(root, *, check_events=True, probe=False):
     manager = manager_health(str(root))
     manager_ok = bool(manager and is_owned(manager.get('process')) and manager.get('lag', 999) < 120)
@@ -740,6 +784,9 @@ def diagnose(root, *, check_events=True, probe=False):
         row['switches'] = [list(pair) for pair in switches_set(manifest.get('environment') or {})]
         row['locks'] = locks_row(manifest)  # Said, never makes it degraded.
         row['turn_index'] = turn_index_row(manifest)  # Said, never makes it degraded.
+        if (tier_row := storage_tier_row(manifest)) is not None:
+            row['storage_tier'] = tier_row
+            row['bridge_log'] = tier_row['bridge_log']
         if (retention := retention_row(manifest)) is not None:
             row['claude_cleanup'] = retention  # Said on the 诊断 tab; never makes the service degraded.
         if (custom := agy_custom_row(manifest)) is not None:

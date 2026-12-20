@@ -485,7 +485,21 @@ class MultiHarnessInjectionAndBudgetTests(unittest.TestCase):
         acp_list = acp_bridge.mcp_servers(topic_ctx, offer_on)
         self.assertEqual(len(acp_list), 1)
         self.assertEqual(acp_list[0]["name"], "tool-plug")
-        self.assertEqual(acp_list[0]["env"], [{"name": "COVEY_PLUGIN_ID", "value": "tool-plug"}])
+        acp_env = {entry["name"]: entry["value"] for entry in acp_list[0]["env"]}
+        expected_cache = str(self.paths.plugin_cache_dir("tool-plug").resolve())
+        expected_log = str(self.paths.plugin_log_dir("tool-plug").resolve())
+        expected_tmp = str(self.paths.plugin_tmp_dir("tool-plug").resolve())
+        self.assertEqual(acp_env, {
+            "COVEY_PLUGIN_ID": "tool-plug",
+            "COVEY_PLUGIN_CACHE_DIR": expected_cache,
+            "COVEY_PLUGIN_LOG_DIR": expected_log,
+            "XDG_CACHE_HOME": expected_cache,
+            "TMPDIR": expected_tmp,
+            "TMP": expected_tmp,
+            "TEMP": expected_tmp,
+        })
+        for created in (expected_cache, expected_log, expected_tmp):
+            self.assertTrue(Path(created).is_dir(), f"host must pre-create {created}")
         self.assertEqual(acp_bridge.mcp_servers(topic_ctx, offer_off), [])
         for limit in (PROXY, READ, CONSULT):
             restricted = dataclasses.replace(topic_ctx, options={**topic_ctx.options, TOOL_LIMIT: limit})

@@ -297,7 +297,10 @@ def child(module: str, out: Path, scratch: Path, exec_dir: Path) -> None:
             written.difference_update(due)
         for path in due:
             if path not in skip and os.path.isfile(path):
-                emit("written", path, mode(path), content(path) if os.path.basename(path) != "runner.log" else "<log>")
+                is_runner_log = os.path.basename(path) == "runner.log" or (
+                    os.path.basename(os.path.dirname(path)) == "runs" and path.endswith(".log")
+                )
+                emit("written", path, mode(path), "<log>" if is_runner_log else content(path))
 
     def moved(real):
         def move(src, dst, *args, **kwargs):
@@ -351,8 +354,9 @@ def child(module: str, out: Path, scratch: Path, exec_dir: Path) -> None:
                     continue
                 file = Path(folder) / name
                 files_seen.add(os.path.abspath(file))
+                is_runner_log = name == "runner.log" or (os.path.basename(folder) == "runs" and name.endswith(".log"))
                 found.append(["file", os.path.join(rel, name), mode(file),
-                              content(file) if name != "runner.log" else "<log>"])
+                              "<log>" if is_runner_log else content(file)])
         if found:
             emit("tree", str(root), found)
         return files_seen

@@ -18,7 +18,7 @@
 - **适用场景**：需要把一组结构化只读查询或受控写动作直接暴露给各 Harness 调用。
 - **工程要点**：
   - `command` 必须指向 `${plugin_dir}/...` 或 `${plugin_venv}/...` 内的具体可执行文件，静态禁止 `sh`、`bash`、`curl`、`wget`、`env` 等裸命令。
-  - `args` 中引用 `${plugin_dir}/...` 文件时，校验规则 `V05` 会静态确认文件存在；`env_keys` 只能从宿主允许的 5 个 `COVEY_PLUGIN_*` 键中挑选。
+  - `args` 中引用 `${plugin_dir}/...` 文件时，校验规则 `V05` 会静态确认文件存在；`env_keys` 只能从宿主允许的 `MCP_ENV_KEYS` 白名单（含 `COVEY_PLUGIN_*`、`COVEY_PLUGIN_CACHE_DIR`、`COVEY_PLUGIN_LOG_DIR`、`XDG_CACHE_HOME`、`TMPDIR`）中挑选，宿主启动 MCP 时也会默认自动补注本机缓存、日志与临时目录变量。
   - 涉及外部副作用的工具必须配合 `permissions.write_confirmation`（`confirm_external` 或 `confirm_always`），且在受限只读轮会被宿主静态屏蔽注入。
   - 可选字段 `mount_mode`（`always` / `on_demand`）控制挂载时机：未关联面板的存量服务默认 `always`，被 `contributes.panels` 关联的服务默认 `on_demand`（未在当前话题激活时不占工具描述预算）。可选字段 `tools[]` 可按工具声明 `visibility`（`panel` / `model`）与 `side_effect`（`read_only` / `write`），供宿主区分面板只读白名单与模型可见工具。
 

@@ -5,7 +5,6 @@ import logging
 import re
 import threading
 import time
-from pathlib import Path
 from typing import NamedTuple
 
 from covey.core.harness import backend_capabilities
@@ -150,12 +149,14 @@ KEEP_UNANSWERED = 3600
 
 def _cached_gateway_model_ids(state_dir, gw, harness_name: str) -> set[str]:
     """Model ids a ready gateway's saved native-models cache currently offers to ``harness_name``."""
+    from covey.core import local_paths
+
     if not gw or not gateways.ready(gw):
         return set()
     proto, _bridged = gw.wire_for(harness_name)
     if not proto:
         return set()
-    saved = read_object(state_dir / 'native-models' / (gw.name + '.json'))
+    saved = read_object(local_paths.state_cache_file(state_dir, 'native-models', gw.name + '.json'))
     rows = saved.get('rows')
     if not isinstance(rows, list):
         return set()
@@ -188,9 +189,12 @@ def _cached_gateway_model_ids(state_dir, gw, harness_name: str) -> set[str]:
 
 def _prune_gateway_models(ctx, harness_name: str) -> None:
     """Drop stale entries of emptied, unready or removed gateways from ``launch-models/<harness>.json``."""
-    path = ctx.state_dir / 'launch-models' / (harness_name + '.json')
+    from covey.core import local_paths
+
+    read_path = local_paths.state_cache_file(ctx.state_dir, 'launch-models', harness_name + '.json')
+    write_path = local_paths.state_cache_file(ctx.state_dir, 'launch-models', harness_name + '.json', for_write=True)
     try:
-        saved = read_for_write(path)
+        saved = read_for_write(read_path)
     except Unreadable:
         return
     models = saved.get('models')
@@ -213,7 +217,7 @@ def _prune_gateway_models(ctx, harness_name: str) -> None:
                 continue
             kept[model] = row
     if kept != models:
-        write_json(path, {'updated_at': time.time(), 'models': kept}, ensure_ascii=False)
+        write_json(write_path, {'updated_at': time.time(), 'models': kept}, ensure_ascii=False)
 
 
 def refresh_catalog(app, ctx):
@@ -242,8 +246,13 @@ def refresh_catalog(app, ctx):
         # made starts at on every card, page and background call; ``default`` is the catalog's own, as it reported it.
         clean[model] = {'display_name': row.get('display_name') or model, **budgets.register(levels, recommendation),
                         'default': row.get('default_reasoning_level') or '', **({'family': family} if family else {})}
-    write_json(ctx.state_dir / 'launch-models' / (app.spec.name + '.json'), {'updated_at': time.time(), 'models': clean},
-               ensure_ascii=False)
+    from covey.core import local_paths
+
+    write_json(
+        local_paths.state_cache_file(ctx.state_dir, 'launch-models', app.spec.name + '.json', for_write=True),
+        {'updated_at': time.time(), 'models': clean},
+        ensure_ascii=False,
+    )
     return clean
 
 
@@ -283,7 +292,8 @@ def _menu(topics, ctx, table):
         # One the Bridge compacts: the 管家 tab's 压缩阈值 counts only there.
         modes = {**modes, 'compaction': True} if capabilities.compaction else modes
         try:
-            cached = read_json(ctx.state_dir / 'launch-models' / (name + '.json'))
+            from covey.core import local_paths
+            cached = read_json(local_paths.state_cache_file(ctx.state_dir, 'launch-models', name + '.json'))
             # A failed background probe must not keep removed models forever; one that got no answer keeps the
             # last answer an hour (KEEP_UNANSWERED).
             keep = KEEP_UNANSWERED if cached.get('unanswered_at', 0) > cached['updated_at'] else FRESH
@@ -368,8 +378,10 @@ def shown_model(state_dir, harness, model):
     model = str(model or "").strip()
     if not model:
         return ""
+    from covey.core import local_paths
+
     bare = re.sub(r"\[[^\]]*\]$", "", model)
-    rows = read_object(Path(state_dir) / 'launch-models' / (str(harness) + '.json')).get('models')
+    rows = read_object(local_paths.state_cache_file(state_dir, 'launch-models', str(harness) + '.json')).get('models')
     rows = rows if isinstance(rows, dict) else {}
     for key in (model, bare):
         row = rows.get(key)
@@ -383,8 +395,14 @@ def shown_model(state_dir, harness, model):
 
 def note_unanswered(ctx, name):
     """Mark ``name``'s cached catalog as not renewed for want of an answer: offered on (KEEP_UNANSWERED)."""
-    path = ctx.state_dir / 'launch-models' / (name + '.json')
-    cached = read_object(path)
+    from covey.core import local_paths
+
+    path = local_paths.state_cache_file(ctx.state_dir, 'launch-models', name + '.json', for_write=True)
+    if not path.exists():
+        legacy = ctx.state_dir / 'launch-models' / (name + '.json')
+        cached = read_object(legacy)
+    else:
+        cached = read_object(path)
     if 'updated_at' in cached:
         write_json(path, {**cached, 'unanswered_at': time.time()}, ensure_ascii=False)
 
@@ -476,7 +494,9 @@ def refresh_if_missing(topics, name: str, model: str) -> bool:
     ctx = getattr(getattr(app, 'harness', None), 'context', None)
     if ctx is None or not getattr(ctx, 'state_dir', None):
         return False
-    saved = read_object(Path(ctx.state_dir) / 'launch-models' / f'{name}.json').get('models')
+    from covey.core import local_paths
+
+    saved = read_object(local_paths.state_cache_file(ctx.state_dir, 'launch-models', f'{name}.json')).get('models')
     bare = re.sub(r'\[[^\]]*\]$', '', model)
     if isinstance(saved, dict) and (
         model in saved

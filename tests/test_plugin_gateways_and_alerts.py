@@ -275,7 +275,11 @@ else:
             self.assertEqual(set(connection.refresh_catalog(gateway, state, connection.RESPONSES)), {"pro-1"}, mode)
         with mock.patch.object(plugin_gateways.subprocess, "run", side_effect=subprocess.TimeoutExpired("adapter", 20)):
             self.assertEqual(set(connection.refresh_catalog(gateway, state, connection.RESPONSES)), {"pro-1"})
-        log = (state / "nimbus" / "relay.log").read_text()
+        import shutil
+        from covey.core import local_paths
+        relay_path = local_paths.bridge_logs_dir(state, probe_write=False) / "relay-nimbus.log"
+        self.addCleanup(shutil.rmtree, relay_path.parent, ignore_errors=True)
+        log = relay_path.read_text()
         self.assertEqual(log.count("nimbus catalog unavailable, the last one read stands in: "), 4)
         self.assertIn("Nimbus 的适配器 20 秒没有答复（discover）", log)
         (folder / "mode").write_text("refused")  # The gateway refused the key: the last directory must not stand in.

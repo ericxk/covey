@@ -17,13 +17,14 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from covey.core import paths
+from covey.core import local_paths, paths
 from covey.core.tool_limits_map import CONSULT, LEAD, PROXY, READ, limit as tool_limit
 
 HOME = "web-browser"
 PROFILE = "profile"
 PROFILE_LOCK = "web-linux.lock"  # The name the extension's one-shot commands have used for it from the start.
 SERVICE = "service"
+DISK_CACHE = "disk-cache"
 SOCKET = "browser.sock"
 MCP_SERVER = "bridge_browser"  # The turn's MCP server of the browser tools: mcp__bridge_browser__<tool> in Claude Code.
 NO_BROWSER_LIMITS = frozenset({CONSULT, PROXY, READ, LEAD})
@@ -38,8 +39,32 @@ def home(data_home: Path | None = None) -> Path:
     return Path(data_home or paths.data_home()) / HOME
 
 
+def data_home_of(home_dir: Path) -> Path:
+    """Data home corresponding to browser ``home_dir`` (``<data>/web-browser`` -> ``<data>``, else ``home_dir``)."""
+    path = Path(home_dir)
+    return path.parent if path.name == HOME else path
+
+
+def runtime_root(home_dir: Path, probe_write: bool = False) -> Path:
+    """Short host-local runtime root shared by the persistent browser service and browser skill CLI."""
+    return local_paths.browser_runtime_root(data_home_of(home_dir), probe_write=probe_write)
+
+
 def service_dir(home_dir: Path) -> Path:
-    return Path(home_dir) / SERVICE
+    return runtime_root(home_dir) / SERVICE
+
+
+def profile_lock(home_dir: Path) -> Path:
+    return runtime_root(home_dir) / PROFILE_LOCK
+
+
+def disk_cache_dir(home_dir: Path) -> Path:
+    return runtime_root(home_dir) / DISK_CACHE
+
+
+def log_file(home_dir: Path) -> Path:
+    """Host-local log file for the persistent browser service."""
+    return local_paths.service_logs_dir(data_home_of(home_dir), probe_write=False) / "browser-service.log"
 
 
 @contextlib.contextmanager

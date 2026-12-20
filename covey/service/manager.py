@@ -23,7 +23,7 @@ import time
 from urllib.parse import urlsplit
 
 from covey.core import env as cenv
-from covey.core import home
+from covey.core import home, local_paths
 from covey.core.paths import entry_script, service_root, tmpdir
 from covey.core.file_lock import LOCK_ROOT_ENV, file_lock, open_lock
 from covey.core.lock_root import adopt_lock_root
@@ -245,6 +245,31 @@ def config_lock(root: Path):
         yield
 
 
+def manager_log_path(root: Path | str) -> Path:
+    """Host-local path for ``manager.log`` corresponding to Manager ``root``."""
+    return local_paths.manager_log(local_paths.data_home_for_service_root(root), probe_write=False)
+
+
+def effective_console_log(manifest: dict) -> Path:
+    """Console log path for ``manifest``: remaps legacy default ``<state>/bridge-console.log`` to host-local disk
+    while preserving explicit custom ``--log`` paths."""
+    state = Path(manifest["state_dir"])
+    local_default = local_paths.bridge_logs_dir(state, probe_write=False) / CONSOLE_LOG
+    raw = str(manifest.get("log") or "").strip()
+    if not raw:
+        return local_default
+    configured = Path(raw)
+    legacy_default = state / CONSOLE_LOG
+    if configured == legacy_default or os.path.normpath(str(configured)) == os.path.normpath(str(legacy_default)):
+        return local_default
+    try:
+        if configured.expanduser().resolve() == legacy_default.expanduser().resolve():
+            return local_default
+    except OSError as exc:
+        say(f"could not resolve console log {configured}: {exc}")
+    return configured
+
+
 def register(root, state, command, *, workdir, profile="", log=None, environment=None, health_timeout=None,
              desired_state="running"):
     state, workdir = state.expanduser().resolve(), workdir.expanduser().resolve()
@@ -255,6 +280,7 @@ def register(root, state, command, *, workdir, profile="", log=None, environment
     environment = environment or {}
     validate_environment(environment)
     key = service_key(state)
+    default_log = local_paths.bridge_logs_dir(state, probe_write=False) / CONSOLE_LOG
     with config_lock(root):
         path = manifest_path(root, key)
         path.parent.mkdir(exist_ok=True, mode=0o700)
@@ -265,7 +291,7 @@ def register(root, state, command, *, workdir, profile="", log=None, environment
         old = read_json(path, {})
         manifest = {"schema_version": 1, "id": key, "state_dir": str(state),
                     "workdir": str(workdir), "command": list(command), "profile": profile,
-                    "log": str((log or state / CONSOLE_LOG).resolve()), "environment": environment,
+                    "log": str(Path(log).expanduser().resolve() if log else default_log), "environment": environment,
                     "desired_state": desired_state, "generation": int(old.get("generation", 0)) + 1,
                     "health_timeout": max(0, float(health_timeout if health_timeout is not None else old.get('health_timeout', 0)))}
         save(path, manifest)
@@ -456,7 +482,7 @@ class Manager:
 
     def _check_running(self, manifest, key, path, status, identity, now):
         """Record a live child: its health, and replace it once it has been wholly unresponsive too long."""
-        self._rotate_log(Path(manifest['log']), int(manifest.get('log_max_bytes', LOG_BYTES)), LOG_KEEP)
+        self._rotate_log(effective_console_log(manifest), int(manifest.get('log_max_bytes', LOG_BYTES)), LOG_KEEP)
         status.update(status="running", checked_at=now)
         # A process being alive does not prove subscription readiness.
         # Consumer recovery happens inside the bridge, preserving active jobs.
@@ -495,7 +521,7 @@ class Manager:
             previous_pid = 0
         if previous_pid and process_identity(previous_pid):
             raise RuntimeError("state has a live unmanaged PID; stop/adopt its owner explicitly")
-        log = Path(manifest["log"])
+        log = effective_console_log(manifest)
         self._rotate_log(log, int(manifest.get('log_max_bytes', LOG_BYTES)), LOG_KEEP)  # By size, not at each start.
         env = service_environment(os.environ, manifest["environment"])
         tmp = tmpdir(state, env)
@@ -745,7 +771,7 @@ class Manager:
                     self.ensure_selfhost()
                     self.ensure_browser()
                     self.ensure_state()
-                    self._rotate_log(self.root / 'manager.log', LOG_BYTES, LOG_KEEP, stream=True)
+                    self._rotate_log(manager_log_path(self.root), LOG_BYTES, LOG_KEEP, stream=True)
                 except OSError as exc:
                     # Storage that takes no writes or reads for a while (a full quota, a stalled mount) is no
                     # reason to stop supervising: the services go on and the next pass tries again.
@@ -1129,7 +1155,7 @@ def ensure_manager(root):
     if probe is None:
         return
     probe.close()
-    with open_log_fd(root / "manager.log") as fd:
+    with open_log_fd(manager_log_path(root)) as fd:
         subprocess.Popen([sys.executable, "-B", str(entry_script("covey_service.py")), "--root", str(root), "run"],
                          env=outside_turn(os.environ), stdin=subprocess.DEVNULL, stdout=fd, stderr=fd,
                          start_new_session=True)
@@ -1165,7 +1191,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = args.root.expanduser().resolve()
     if args.action == "run":
-        log_to(root / "manager.log")
+        log_to(manager_log_path(root))
         return Manager(root, interval=args.interval).run()
     if args.action != "status" and not (args.action == "prune-env" and not args.apply):
         adopt_lock_root(root)

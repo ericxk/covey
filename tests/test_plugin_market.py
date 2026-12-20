@@ -1632,6 +1632,99 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         self.assertEqual(plugin_store.reconcile_topic_bindings(self.paths), 1)
         self.assertEqual(read_object(self.paths.topic_bindings_file)["bindings"], {})
 
+    def test_build_venv_uses_host_local_cache_tmp_and_uninstall_cleans_logs_and_cache_unconditionally(self) -> None:
+        import shutil
+        from covey.core import local_paths
+
+        # 1) _build_venv injects host-local UV_CACHE_DIR / PIP_CACHE_DIR / XDG_CACHE_HOME and executable deploy-tmp.
+        src = self.root / "venv-plug-src"
+        src.mkdir(parents=True)
+        (src / "requirements.txt").write_text("# empty\n", encoding="utf-8")
+        mf = make_runtime_manifest("venv-plug", "1.0.0", "on_call")
+        mf["runtime"]["requirements"] = "requirements.txt"
+        (src / "covey-plugin.json").write_text(json.dumps(mf, ensure_ascii=False), encoding="utf-8")
+        captured_envs: list[dict[str, str]] = []
+
+        def fake_run(cmd, **kwargs):
+            captured_envs.append(dict(kwargs.get("env") or {}))
+            if "-m" in cmd and "venv" in cmd:
+                venv_bin = Path(cmd[-1]) / "bin"
+                venv_bin.mkdir(parents=True, exist_ok=True)
+                (venv_bin / "pip").write_text("#!/bin/sh\n", encoding="utf-8")
+                (venv_bin / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+
+        req_file = src / "requirements.txt"
+        with mock.patch.object(plugin_market.shutil, "which", return_value="/usr/bin/uv"), \
+                mock.patch.object(plugin_market.subprocess, "run", side_effect=fake_run):
+            plugin_market._build_venv(src / ".venv", req_file, data_home=self.paths.data_home)
+        self.assertTrue(captured_envs)
+        uv_cache = local_paths.core_cache_dir(self.paths.data_home, "uv", probe_write=False)
+        pip_cache = local_paths.core_cache_dir(self.paths.data_home, "pip", probe_write=False)
+        xdg_cache = local_paths.core_cache_dir(self.paths.data_home, "xdg", probe_write=False)
+        self.addCleanup(shutil.rmtree, uv_cache.parent, ignore_errors=True)
+        for env_seen in captured_envs:
+            self.assertEqual(env_seen.get("UV_CACHE_DIR"), str(uv_cache))
+            self.assertEqual(env_seen.get("PIP_CACHE_DIR"), str(pip_cache))
+            self.assertEqual(env_seen.get("XDG_CACHE_HOME"), str(xdg_cache))
+            self.assertEqual(env_seen.get("TMPDIR"), env_seen.get("TMP"))
+            self.assertEqual(env_seen.get("TMPDIR"), env_seen.get("TEMP"))
+            self.assertIn("deploy-tmp", env_seen.get("TMPDIR", ""))
+
+        # 2) Uninstall (even keep_data=True) unconditionally wipes new + legacy logs, log dirs, and cache_dir.
+        mf_u = make_plugin_manifest("clean-plug", "1.0.0")
+        pkg, sha, sz = build_tar_package(self.site / "clean-plug-1.0.0.tar.gz", mf_u)
+        idx = self.site / "clean-index.json"
+        write_static_index(idx, "clean-mkt", "official", [{
+            "id": "clean-plug",
+            "manifest": mf_u,
+            "packages": [{"platforms": ["any"], "url": pkg.as_uri(), "sha256": sha, "size_bytes": sz}],
+        }])
+        plugin_market.add_market_source(self.paths, "clean-mkt", idx.as_uri(), trust_tier="official")
+        plugin_market.refresh_all_markets(self.paths, market_id="clean-mkt", include_official=False)
+        plan = plugin_market.preview_install(self.paths, "clean-plug", market_id="clean-mkt", include_official=False)
+        plugin_market.commit_install(self.paths, plan["plan_id"], plan["plan_hash"], install_deps=False)
+
+        data_dir = self.paths.plugin_data_dir("clean-plug")
+        data_dir.mkdir(parents=True, exist_ok=True)
+        (data_dir / "keep.txt").write_text("user-data", encoding="utf-8")
+        cache_dir = self.paths.plugin_cache_dir("clean-plug")
+        log_file = self.paths.plugin_log_file("clean-plug")
+        log_dir = self.paths.plugin_log_dir("clean-plug")
+        legacy_log = self.paths.legacy_plugin_log_file("clean-plug")
+        legacy_dir = self.paths.legacy_plugin_log_dir("clean-plug")
+        self.addCleanup(shutil.rmtree, cache_dir.parent, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, log_file.parent, ignore_errors=True)
+
+        for folder in (cache_dir / "tmp", log_dir, legacy_dir):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "f.dat").write_text("x", encoding="utf-8")
+        for lf in (log_file, log_file.with_name("clean-plug.log.1"), legacy_log, legacy_log.with_name("clean-plug.log.1")):
+            lf.parent.mkdir(parents=True, exist_ok=True)
+            lf.write_text("log\n", encoding="utf-8")
+
+        plugin_market.uninstall_plugin(self.paths, "clean-plug", keep_data=True)
+        self.assertTrue((data_dir / "keep.txt").is_file(), "keep_data=True must preserve data_dir")
+        for gone in (cache_dir, log_file, log_file.with_name("clean-plug.log.1"), log_dir,
+                     legacy_log, legacy_log.with_name("clean-plug.log.1"), legacy_dir):
+            self.assertFalse(gone.exists(), f"uninstall must remove {gone}")
+
+        # 3) Crash-recovery reconcile_uninstalls also cleans up leftover logs and cache_dir.
+        (cache_dir / "sub").mkdir(parents=True, exist_ok=True)
+        (cache_dir / "sub" / "leftover").write_text("1", encoding="utf-8")
+        log_file.parent.mkdir(parents=True, exist_ok=True)
+        log_file.write_text("leftover\n", encoding="utf-8")
+        marker_dir = self.paths.staging_dir / "uninstall-clean-plug-recover"
+        marker_dir.mkdir(parents=True, exist_ok=True)
+        (marker_dir / "uninstall.json").write_text(
+            json.dumps({"plugin_id": "clean-plug", "stage": "committed", "keep_data": True}),
+            encoding="utf-8",
+        )
+        recovered = plugin_market.reconcile_uninstalls(self.paths)
+        self.assertTrue(any(row.get("plugin_id") == "clean-plug" for row in recovered))
+        self.assertFalse(cache_dir.exists())
+        self.assertFalse(log_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

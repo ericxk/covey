@@ -68,8 +68,8 @@ from covey.core.text import cut
 # values (``plain``); a generation of 2 kept Python's dict literal of it ("{'essence': …}"), braces, quotes and keys, which a
 # search showed and matched, so it is built again and not read meanwhile.
 SCHEMA = 4  # v4: index words() also captures workspace_name, artifact basenames and old-turn delivery fields.
-DIR = "turn-index"  # <state>/turn-index/ on a local disk, turn-index-<state key>/ in COVEY_LOCK_ROOT.
-LOCK_ROOT, LOCAL = "lock_root", "local"  # Where (``place``).
+DIR = "turn-index"  # <state>/turn-index/ on a local disk, turn-index-<state key>/ in COVEY_LOCK_ROOT, or host-local cache.
+LOCK_ROOT, LOCAL, LOCAL_CACHE = "lock_root", "local", "local_cache"  # Where (``place``).
 LOCK = ".lock"  # Held by the one Bridge that keeps the index (in COVEY_LOCK_ROOT when set, core/file_lock.py).
 BUILD_LOG = "build.log"  # What the last build child said.
 GENERATION = re.compile(r"v(\d+)-g(\d+)\.sqlite(?:-wal|-shm|-journal)?")
@@ -157,14 +157,19 @@ class Row:
 
 
 def place(state_dir, environ=None) -> tuple[Path | None, str]:
-    """(folder, where) of the index of ``state_dir``: LOCK_ROOT, LOCAL, or (None, why not) on a network disk. ``environ``: the
-    service's (doctor reads its manifest's); this process's by default."""
+    """(folder, where) of the index of ``state_dir``: LOCK_ROOT, LOCAL_CACHE, LOCAL, or (None, why not) when no local
+    disk is available. ``environ``: the service's (doctor reads its manifest's); this process's by default."""
+    from covey.core import local_paths
+
     root = cenv.get(file_lock.LOCK_ROOT_ENV, None, environ)
     if root:
         return Path(root) / f"{DIR}-{service_key(Path(state_dir))}", LOCK_ROOT
     kind = procfs.filesystem(state_dir)
     if kind and procfs.network(kind):
-        return None, f"状态目录在网络盘（{kind}）上，也没设本机运行锁目录 COVEY_LOCK_ROOT"
+        try:
+            return local_paths.state_cache_dir(state_dir, DIR, probe_write=False), LOCAL_CACHE
+        except OSError as exc:
+            return None, f"状态目录在网络盘（{kind}）上，本机缓存目录也不可用（{exc}）"
     return Path(state_dir) / DIR, LOCAL
 
 

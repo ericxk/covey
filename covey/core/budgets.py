@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from pathlib import Path
 
 from covey.core.defaults import EFFORT_ORDER, ORCHESTRATION_MODES, RECOMMENDED
 
@@ -93,8 +92,11 @@ def lookup(state_dir, harness, model) -> Budgets:
     """The registered 思考预算 of ``harness``'s ``model``, read from its cached catalog (no backend asked): what a job
     and a background call check a saved budget against. Not ``known`` when the catalog has no such model or cannot
     be read; the reason is in the catalog refresh's own log line."""
+    from covey.core import local_paths
+
     try:
-        rows = json.loads((Path(state_dir) / "launch-models" / f"{harness}.json").read_text(encoding="utf-8"))["models"]
+        catalog_file = local_paths.state_cache_file(state_dir, "launch-models", f"{harness}.json")
+        rows = json.loads(catalog_file.read_text(encoding="utf-8"))["models"]
         entry = rows.get(model) if isinstance(rows, dict) else None
     except (OSError, ValueError, KeyError, TypeError):
         entry = None

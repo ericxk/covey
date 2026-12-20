@@ -57,7 +57,8 @@ class SpecTests(unittest.TestCase):
                                         "COVEY_WEB_DB_DIR": str(self.root / "web" / "db"),
                                         "COVEY_WEB_KEY_FILE": str(self.root / "web" / "web-openapi.key"),
                                         "COVEY_WEB_DATABASE_URL_FILE": str(self.root / "web" / "database-url")})
-        self.assertEqual(found["log"], str(self.root / "web" / "logs" / "selfhost.log"))
+        from covey.core import local_paths
+        self.assertEqual(found["log"], str(local_paths.service_logs_dir(self.root, probe_write=False) / "selfhost.log"))
         for text, port in (("19000", 19000), ("0", 18650), ("70000", 18650), ("x", 18650)):
             self.assertEqual(web_selfhost.port_of({"COVEY_WEB_SELFHOST_PORT": text}), port)
 
@@ -208,7 +209,11 @@ class ManagerTests(unittest.TestCase):
         self.assertNotIn("SECRET_TOKEN", env)
         self.assertEqual(env["COVEY_WEB_PARENT_PID"], str(os.getpid()))  # The page ends itself once this Manager is gone.
         self.assertEqual((self.bin / "node-args").read_text().strip(), str(self.page / "server" / "selfhost" / "main.js"))
-        self.assertTrue((self.data / "web" / "logs" / "selfhost.log").exists())
+        import shutil
+        from covey.core import local_paths
+        selfhost_log = local_paths.service_logs_dir(self.data, probe_write=False) / "selfhost.log"
+        self.addCleanup(shutil.rmtree, selfhost_log.parent, ignore_errors=True)
+        self.assertTrue(selfhost_log.exists())
         self.manager.ensure_selfhost()
         self.assertIs(self.manager.selfhost["child"], child)  # Running: left alone.
         manifest(self.root)  # Switch off.

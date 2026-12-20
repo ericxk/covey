@@ -380,7 +380,9 @@ def ensure_libs(python, env, say, folder):
 
 # 总入口 ---------------------------------------------------------------------------------------------------------------
 
-def make_venv(venv, env, say):
+def make_venv(venv, env, say, data_home=None):
+    from covey.core import local_paths
+
     python = Path(venv) / "bin" / "python"
     if not python.exists():
         Path(venv).parent.mkdir(parents=True, exist_ok=True)
@@ -389,12 +391,18 @@ def make_venv(venv, env, say):
             raise Unavailable("建不了 Python 虚拟环境（Debian/Ubuntu 需要 python3-venv 包）：" + " ".join(done.stderr.split())[-150:])
     if subprocess.run([str(python), "-c", "import playwright"], capture_output=True).returncode != 0:
         say("    安装 Playwright（pip）")
-        cache = str(Path(venv).parent / "pip-cache")
+        data_root = Path(data_home) if data_home is not None else Path(venv).parents[1]
+        cache_dir = local_paths.core_cache_dir(data_root, "pip-cache", probe_write=False)
+        tmp_dir = local_paths.deploy_tmp(data_root, "browser-setup", probe_write=False)
+        cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         reason = ""
-        for e in (direct(env), env) if has_proxy(env) else (env,):
+        for base in (direct(env), env) if has_proxy(env) else (env,):
+            child_env = {**base, "PIP_CACHE_DIR": str(cache_dir), "TMPDIR": str(tmp_dir),
+                         "TMP": str(tmp_dir), "TEMP": str(tmp_dir)}
             done = subprocess.run([str(python), "-m", "pip", "install", "--quiet", "--disable-pip-version-check",
                                    "--default-timeout", "30", f"playwright=={PLAYWRIGHT_VERSION}"],
-                                  env={**e, "PIP_CACHE_DIR": cache}, capture_output=True, text=True, timeout=600)
+                                  env=child_env, capture_output=True, text=True, timeout=600)
             if done.returncode == 0:
                 break
             reason = " ".join(done.stderr.split())[-200:]
@@ -405,9 +413,11 @@ def make_venv(venv, env, say):
 
 def prepare(data, env, say, *, live=None, runner=run_install, **options):
     """The Python (with Playwright) and what its browser needs; a Prepared, or Unavailable with the reason."""
+    from covey.core import local_paths
+
     folder = Path(data) / "browsers"
     folder.mkdir(parents=True, exist_ok=True)
-    python = make_venv(Path(data) / "proxy-web" / "venv", env, say)
+    python = make_venv(Path(data) / "proxy-web" / "venv", env, say, data_home=data)
     env = {**env, "PLAYWRIGHT_BROWSERS_PATH": str(folder)}
     own = system_browser(env)
     if own:
@@ -419,7 +429,9 @@ def prepare(data, env, say, *, live=None, runner=run_install, **options):
         say(f"    已有的浏览器 {own} 起不来（{why[:120]}），改用 Playwright 的 Chromium")
     if not chromium_installed(folder):
         say("    下载 Chromium（第一次约 200 MB，装在数据根下；觉得慢可以 Ctrl-C 后加 --no-browser 改用手机扫码）")
-        download_chromium(python, env, say, folder, env.get("TMPDIR") or str(Path(data) / "tmp"), live=live, runner=runner, **options)
+        local_tmp = local_paths.deploy_tmp(Path(data), "browser-setup", probe_write=False)
+        local_tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+        download_chromium(python, env, say, folder, env.get("TMPDIR") or str(local_tmp), live=live, runner=runner, **options)
     ok, why = browser_starts(python, env)
     libs = []
     if not ok and platform.system() == "Linux":

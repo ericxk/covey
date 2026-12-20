@@ -48,7 +48,7 @@ _REGISTRY_ENTRY_FIELDS = tuple[bool, str, str, str, str, str]
 
 # Canonical host <-> plugin RPC and notification catalogs owned by the supervisor / auth / alert layers.
 HOST_TO_PLUGIN_RPCS: dict[str, str] = {
-    "initialize": "强制握手，下发协议版本、数据目录、配置、密钥与连接凭据",
+    "initialize": "强制握手，下发协议版本、数据/缓存/日志目录、配置、密钥与连接凭据，并接收插件声明的 capabilities",
     "ping": "宿主每 30 秒心跳探活（超时 5 秒，连续 3 次无响应重拉）",
     "settings.check": "校验候选配置与密钥连通性（每分钟上限 6 次，超时上限 15 秒）",
     "connector.status": "查询连接器状态与多轨登录态",
@@ -196,6 +196,7 @@ class ManagedPlugin:
         self.status: str = "stopped"
         self.auth_state: str = "none"
         self.auth_tracks: dict[str, str] = {}
+        self.capabilities: dict[str, Any] = {}
         self.degraded: bool = False
         self.circuit_open: bool = False
         self.last_error: str = ""
@@ -610,6 +611,7 @@ class PluginSupervisor:
 
                 managed.status = "starting"
                 managed.auth_tracks = {}
+                managed.capabilities = {}
                 managed.stopping_intentionally = False
                 managed.last_error = ""
                 managed.strikes = 0
@@ -625,6 +627,8 @@ class PluginSupervisor:
         try:
             argv, cwd = build_plugin_argv(self.paths, plugin_id, record, manifest)
             data_dir = self.paths.plugin_data_dir(plugin_id)
+            cache_dir = self.paths.plugin_cache_dir(plugin_id)
+            log_dir = self.paths.plugin_log_dir(plugin_id)
             private_home = data_dir / ".home"
             child_env = plugin_rpc.build_plugin_env(
                 plugin_id,
@@ -632,6 +636,8 @@ class PluginSupervisor:
                 cwd,
                 data_dir,
                 private_home,
+                cache_dir=cache_dir,
+                log_dir=log_dir,
             )
             child_env.update(self._host_dir_env(managed, manifest))
             if manifest.permissions.home_read:
@@ -672,6 +678,8 @@ class PluginSupervisor:
                 "plugin_id": plugin_id,
                 "version": manifest.version,
                 "data_dir": str(data_dir.resolve()),
+                "cache_dir": str(cache_dir.resolve()),
+                "log_dir": str(log_dir.resolve()),
                 "config": config,
                 "secrets": secrets_map,
                 "connections": connections_payload,
@@ -708,12 +716,15 @@ class PluginSupervisor:
         now = time.monotonic()
         auth_state = _normalize_auth_state(str(init_resp.get("auth_state", "")), manifest.auth is not None)
         init_tracks = _parse_auth_tracks(init_resp.get("auth_tracks"))
+        raw_caps = init_resp.get("capabilities")
+        init_caps = dict(raw_caps) if isinstance(raw_caps, dict) else {}
         with managed.lock:
             overtaken = managed.run_epoch != epoch or plugin_id in self._held_stopped
             if not overtaken:
                 managed.starting = False
                 managed.pending_client = None
                 managed.client = client
+                managed.capabilities = init_caps
                 managed.started_mono = now
                 managed.started_at = time.time()
                 managed.last_activity_mono = now
@@ -1100,8 +1111,14 @@ class PluginSupervisor:
             clean = managed.log_ring.sanitize(f"无法解析配置校验命令: {exc}", extra_secrets=extra_secrets)
             return {"ok": False, "skipped": False, "message": clean}
 
+        data_dir = self.paths.plugin_data_dir(plugin_id)
+        cache_dir = self.paths.plugin_cache_dir(plugin_id)
+        log_dir = self.paths.plugin_log_dir(plugin_id)
+        context_pairs = plugin_rpc.plugin_context_env(
+            plugin_id, version, version_dir, data_dir, cache_dir, log_dir, create_dirs=True,
+        )
         env_pairs = plugin_manifest.resolve_plugin_env(env_mapping, candidate_config, manifest.configuration())
-        child_env = {**os.environ, **dict(env_pairs)}
+        child_env = {**os.environ, **dict(context_pairs), **dict(env_pairs)}
         payload_bytes = json.dumps(
             {"config": candidate_config, "secrets": candidate_secrets or {}},
             ensure_ascii=False,
@@ -1588,12 +1605,23 @@ class PluginSupervisor:
             }
         return out
 
+    def plugin_capabilities(self, plugin_id: str) -> dict[str, Any]:
+        """Return a shallow copy of the ``capabilities`` dict reported by ``plugin_id`` during ``initialize``."""
+        with self._lock:
+            managed = self._plugins.get(plugin_id)
+        if managed is None:
+            return {}
+        with managed.lock:
+            return dict(managed.capabilities)
+
     def clear_plugin(self, plugin_id: str) -> None:
-        """Stop, clear secret redactor fingerprints and remove in-memory state for an uninstalled plugin."""
+        """Stop, disable & flush disk logs (preventing post-uninstall resurrection), clear secrets and remove state."""
         self.stop_plugin(plugin_id)
         with self._lock:
             managed = self._plugins.pop(plugin_id, None)
         if managed is not None:
+            managed.log_ring.disable_disk()
+            plugin_logs.flush(plugin_logs.FLUSH_SECONDS, plugin_id=plugin_id)
             managed.log_ring.clear_secrets()
         self._persist_runtime()
 

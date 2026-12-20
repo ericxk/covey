@@ -499,7 +499,25 @@ class Side:
         return job, self.gateway.runtime.jobs.queue.get_nowait()
 
     def run_dir_files(self, directory):
-        return sorted(str(p.relative_to(directory)) for p in Path(directory).rglob("*") if p.is_file())
+        return sorted(
+            str(p.relative_to(directory))
+            for p in Path(directory).rglob("*")
+            if p.is_file() and p.name != "runner.log"
+        )
+
+    @staticmethod
+    def runner_log_path(directory: Path) -> Path:
+        runner_json = directory / "runner.json"
+        if runner_json.is_file():
+            try:
+                info = json.loads(runner_json.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                info = None
+            if isinstance(info, dict):
+                raw = str(info.get("log_path") or "").strip()
+                if raw:
+                    return Path(raw)
+        return directory / "runner.log"
 
     def record(self, key):
         return json.loads((self.state / "jobs" / f"{key}.json").read_text())
@@ -625,7 +643,8 @@ class Side:
         self.fact("done_json", json.loads((directory / "done.json").read_text()) if (directory / "done.json").exists() else None)
         self.fact("alive_at_end", self.detached.alive(directory))
         self.fact("runner_events", read_lines(self.scratch / "runner-events.jsonl"))
-        self.fact("runner_log", (directory / "runner.log").read_text().splitlines())
+        log_file = self.runner_log_path(directory)
+        self.fact("runner_log", log_file.read_text().splitlines() if log_file.exists() else [])
 
     def adopt(self):
         import threading
@@ -666,7 +685,8 @@ class Side:
         self.fact("done_json", json.loads((directory / "done.json").read_text()) if (directory / "done.json").exists() else None)
         self.fact("alive_at_end", self.detached.alive(directory))
         self.fact("runner_events", read_lines(self.scratch / "runner-events.jsonl"))
-        self.fact("runner_log", (directory / "runner.log").read_text().splitlines())
+        log_file = self.runner_log_path(directory)
+        self.fact("runner_log", log_file.read_text().splitlines() if log_file.exists() else [])
 
     def rollback_start(self):
         """The new release: a topic whose workspace is on a device, as the launch card leaves it (topic.json), no job."""
@@ -715,7 +735,7 @@ class Side:
         self.fact("record_status", record.get("status"))
         directory = self.state / "runs" / "m2"
         self.fact("run_dir", directory.exists())
-        log = directory / "runner.log"
+        log = self.runner_log_path(directory)
         self.fact("runner_log", [line for line in log.read_text().splitlines() if not TIMING_LINE.match(line)] if log.exists() else [])
         self.fact("runner_notices", [r.get("text") for r in read_lines(self.scratch / "runner-events.jsonl")
                                      if r["what"] == "feishu.send_message"])

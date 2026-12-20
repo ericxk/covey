@@ -142,9 +142,10 @@ class AntigravityTests(unittest.TestCase):
         ctx = dataclasses.replace(self.ctx, options={**self.ctx.options, "mcp_config": config})
         result, _events, _replies, _sessions, record = self.run_agy("ok", ctx=ctx)
         self.assertFalse(result.is_error, result.text)
+        from covey.core import paths as core_paths
         home = Path(record["home"])
         self.assertNotEqual(home, self.root)
-        self.assertEqual(home.parent, self.root / "state" / "tmp")
+        self.assertEqual(home.parent, core_paths.tmpdir(self.root / "state"))
         self.assertFalse(home.exists())  # Removed with the turn, its links never followed.
         self.assertEqual(json.loads((real / "mcp_config.json").read_text()), owner)
         self.assertTrue((real / "config.json").exists() and (self.root / ".gitconfig").exists())
@@ -190,8 +191,9 @@ class AntigravityTests(unittest.TestCase):
         (self.root / ".gemini" / "antigravity-cli").mkdir(parents=True)
         config = mcp_config(Path(__file__).resolve().parents[1], self.root / "state", "om_1-1", sys.executable)
         ctx = dataclasses.replace(self.ctx, topic_id="topic-1", options={**self.ctx.options, "mcp_config": config})
+        from covey.core import paths as core_paths
         homes = [Path(self.run_agy("ok", ctx=ctx)[-1]["home"]) for _ in range(2)]
-        self.assertEqual(homes, [self.root / "state" / "tmp" / home_name("topic-1", self.root)] * 2)
+        self.assertEqual(homes, [core_paths.tmpdir(self.root / "state") / home_name("topic-1", self.root)] * 2)
         self.assertFalse(homes[0].exists())  # Removed with each turn all the same.
         other = Path(self.run_agy("ok", ctx=dataclasses.replace(ctx, topic_id="topic-2"))[-1]["home"])
         self.assertNotEqual(other, homes[0])
@@ -428,7 +430,8 @@ class AntigravityTests(unittest.TestCase):
         ctx = dataclasses.replace(self.ctx, topic_id="topic-1")
         result, *_rest, record = self.run_agy("ok", session=SID, ctx=ctx)
         self.assertFalse(result.is_error, result.text)
-        self.assertEqual(Path(record["home"]), self.root / "state" / "tmp" / home_name("topic-1", self.root))
+        from covey.core import paths as core_paths
+        self.assertEqual(Path(record["home"]), core_paths.tmpdir(self.root / "state") / home_name("topic-1", self.root))
         self.assertEqual(Path(record["conversations"]), (store("topic-1", self.root) / "conversations").resolve())
         self.assertTrue((store("topic-1", self.root) / "conversations" / f"{SID}.db").is_file())
         self.assertFalse((shared / f"{SID}.db").exists())
@@ -1649,8 +1652,9 @@ class AntigravityTests(unittest.TestCase):
         catalog = self.backend.refresh_model_catalog(self.ctx)
         # In a scratch HOME with the login and no conversation: through an LLM gateway even `agy models` goes on with
         # the conversations it finds as it starts (T1167), and it is gone after.
+        from covey.core import paths as core_paths
         seen = json.loads((self.root / "record.json.models").read_text())
-        self.assertEqual(Path(seen["home"]).parent, self.root / "state" / "tmp")
+        self.assertEqual(Path(seen["home"]).parent, core_paths.tmpdir(self.root / "state"))
         self.assertIsNone(seen["conversations"])
         self.assertFalse(Path(seen["home"]).exists())
         # The budgets its slugs name, from the lowest up; no default of its own (the card's is core/budgets.py's).
@@ -2002,8 +2006,9 @@ class AgyTurnHookTests(unittest.TestCase):
         result, *_rest = self.hooked(self.hook("after-steps", ""), ctx=ctx)
         self.assertFalse(result.is_error, result.text)
         first, second = self.runs()
+        from covey.core import paths as core_paths
         for index, run in enumerate((first, second)):
-            self.assertEqual(Path(run["home"]).parent, self.root / "state" / "tmp")
+            self.assertEqual(Path(run["home"]).parent, core_paths.tmpdir(self.root / "state"))
             self.assertFalse(Path(run["home"]).exists())  # Each removed: the first when the turn moved on.
             self.assertEqual(run["cli"], str((self.root / f"acct-{index}" / ".gemini" / "antigravity-cli").resolve()))
             self.assertIn("bridge", run["mcp"]["mcpServers"])

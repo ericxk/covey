@@ -102,6 +102,10 @@ INJECTED_ENV_KEYS = (
     "COVEY_PLUGIN_PROTOCOL",
     "COVEY_PLUGIN_DIR",
     "COVEY_PLUGIN_DATA_DIR",
+    "COVEY_PLUGIN_CACHE_DIR",
+    "COVEY_PLUGIN_LOG_DIR",
+    "XDG_CACHE_HOME",
+    "TMPDIR",
     "HOME",
 )
 _STRIPPED_EXACT = STRIPPED_EXACT
@@ -132,6 +136,41 @@ class RpcClosedError(PluginRpcError):
     """Raised when the plugin process or its NDJSON pipes are closed."""
 
 
+def plugin_context_env(
+    plugin_id: str,
+    version: str,
+    plugin_dir: Path,
+    data_dir: Path,
+    cache_dir: Path,
+    log_dir: Path,
+    create_dirs: bool = False,
+) -> tuple[tuple[str, str], ...]:
+    """Canonical non-secret context variables injected for every v1 plugin host spawn point."""
+    resolved_data = Path(data_dir)
+    resolved_cache = Path(cache_dir)
+    resolved_tmp = resolved_cache / "tmp"
+    resolved_log = Path(log_dir)
+    if create_dirs:
+        for folder in (resolved_data, resolved_cache, resolved_tmp, resolved_log):
+            ensure_private_dir(folder)
+    cache_text = str(resolved_cache.resolve())
+    tmp_text = str(resolved_tmp.resolve())
+    log_text = str(resolved_log.resolve())
+    return (
+        ("COVEY_PLUGIN_ID", plugin_id),
+        ("COVEY_PLUGIN_VERSION", version),
+        ("COVEY_PLUGIN_PROTOCOL", str(PROTOCOL_VERSION)),
+        ("COVEY_PLUGIN_DIR", str(Path(plugin_dir).resolve())),
+        ("COVEY_PLUGIN_DATA_DIR", str(resolved_data.resolve())),
+        ("COVEY_PLUGIN_CACHE_DIR", cache_text),
+        ("COVEY_PLUGIN_LOG_DIR", log_text),
+        ("XDG_CACHE_HOME", cache_text),
+        ("TMPDIR", tmp_text),
+        ("TMP", tmp_text),
+        ("TEMP", tmp_text),
+    )
+
+
 def build_plugin_env(
     plugin_id: str,
     version: str,
@@ -139,6 +178,8 @@ def build_plugin_env(
     data_dir: Path,
     private_home: Path,
     base_vars: Mapping[str, str] | None = None,
+    cache_dir: Path | None = None,
+    log_dir: Path | None = None,
 ) -> dict[str, str]:
     """Construct a sanitized minimal environment for a plugin subprocess (never passes secrets)."""
     source = os.environ if base_vars is None else base_vars
@@ -153,13 +194,29 @@ def build_plugin_env(
             continue
         if key in _SAFE_PASSTHROUGH or key.startswith("LC_"):
             child_vars[key] = value
-    ensure_private_dir(data_dir)
+    resolved_data = Path(data_dir)
+    resolved_cache = Path(cache_dir) if cache_dir is not None else resolved_data / ".cache"
+    resolved_tmp = resolved_cache / "tmp"
+    resolved_log = Path(log_dir) if log_dir is not None else resolved_data / ".logs"
+    ensure_private_dir(resolved_data)
     ensure_private_dir(private_home)
+    ensure_private_dir(resolved_cache)
+    ensure_private_dir(resolved_tmp)
+    ensure_private_dir(resolved_log)
+    cache_text = str(resolved_cache.resolve())
+    tmp_text = str(resolved_tmp.resolve())
+    log_text = str(resolved_log.resolve())
     child_vars["COVEY_PLUGIN_ID"] = plugin_id
     child_vars["COVEY_PLUGIN_VERSION"] = version
     child_vars["COVEY_PLUGIN_PROTOCOL"] = str(PROTOCOL_VERSION)
     child_vars["COVEY_PLUGIN_DIR"] = str(Path(plugin_dir).resolve())
-    child_vars["COVEY_PLUGIN_DATA_DIR"] = str(Path(data_dir).resolve())
+    child_vars["COVEY_PLUGIN_DATA_DIR"] = str(resolved_data.resolve())
+    child_vars["COVEY_PLUGIN_CACHE_DIR"] = cache_text
+    child_vars["COVEY_PLUGIN_LOG_DIR"] = log_text
+    child_vars["XDG_CACHE_HOME"] = cache_text
+    child_vars["TMPDIR"] = tmp_text
+    child_vars["TMP"] = tmp_text
+    child_vars["TEMP"] = tmp_text
     child_vars["HOME"] = str(Path(private_home).resolve())
     return child_vars
 

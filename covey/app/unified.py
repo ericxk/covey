@@ -491,11 +491,13 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         if instance is None:
             raise SystemExit("another bridge already owns this state directory")
         if cenv.get("COVEY_MANAGED") == "1":
-            # Its own log, kept by size: the Manager's file (any release's rotates at each start) keeps only what came
-            # before this (repo review E3).
+            # Its own log on host-local disk, kept by size; maintain a best-effort <state>/bridge.log compat symlink
+            # for pre-M1 deploy scripts without ever blocking startup on full/degraded network storage.
+            from covey.core import local_paths
             from covey.core.logs import keep_log
-            log = ctx.state_dir / "bridge.log"
+            log = local_paths.bridge_log(ctx.state_dir, probe_write=False)
             log_to(log)
+            local_paths.ensure_bridge_log_symlink(ctx.state_dir, log)
             threading.Thread(target=keep_log, args=(log, self.runtime.shutdown), name="bridge-log", daemon=True).start()
         self.log_start(ctx)
         # Before any child starts. One started from a topic's shell (a deploy, a Bridge tried by hand) had what only a turn's
@@ -947,10 +949,15 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             elif 'acp' in self.apps and self.topics.default != 'acp':
                 self.apps.pop('acp', None)
                 self.harnesses.pop('acp', None)
-                try:
-                    (ctx.state_dir / 'launch-models' / 'acp.json').unlink(missing_ok=True)
-                except OSError as exc:
-                    self.runtime.log(f'acp launch-models cleanup failed: {exc}')
+                from covey.core import local_paths
+                for stale_path in (
+                    local_paths.state_cache_file(ctx.state_dir, 'launch-models', 'acp.json', for_write=True),
+                    ctx.state_dir / 'launch-models' / 'acp.json',
+                ):
+                    try:
+                        stale_path.unlink(missing_ok=True)
+                    except OSError as exc:
+                        self.runtime.log(f'acp launch-models cleanup failed: {exc}')
                 self.runtime.log('acp harness detached (no active acp_agent)')
         if refresh_app is not None and self._catalog_refresh_active and not self.task_runner:
             from covey.app.launch_models import ensure_catalog_refresh

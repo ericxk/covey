@@ -665,15 +665,16 @@ class WebSettings:
         fixed paths only: nothing is listed or read here, so ``stamps`` stays a few stats. 设备's per-node files come from the
         registry (read again only when its mtime moved)."""
         from covey.app.web.web_panels import checks_path, joins_path
-        from covey.core import app_manifest, devices, nodes, proxy as proxy_records
+        from covey.core import app_manifest, devices, local_paths, nodes, proxy as proxy_records
         from covey.core.workspaces import config_path
         state = Path(ctx.state_dir)
         plugin_registry = app_manifest.plugin_paths_for(state).registry_file
+        local_launch_models = local_paths.state_cache_dir(state, "launch-models", probe_write=False)
         return {
             # 管家 and 新话题 rows, 辅助模型 (its record), the model choices (the launch card's forms, last launches, the model menu's
             # cache, the recent selections) and what the 工作区 names list reads; this bot's upgrader (``ops``' ``upgrade``, page_ops).
             CONFIG: [butler_settings.path(state), autonomy_scope.listing_path(state), core_failover.path(state), worker_failover.pool_rules.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
-                     state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json",
+                     state / "launch-defaults", local_launch_models, state / "launch-models", state / "model-settings", state / "model-usage.json",
                      state / self_upgrade.CONFIG, plugin_registry, *self.extension_paths(state)],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
                     devices.config_path()],  # The devices a path may be added on.

@@ -12,6 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from covey.core import local_paths
 from covey.core.paths import entry_script
 
 DEFAULT_LABEL = 'com.covey.manager'
@@ -32,7 +33,7 @@ def plist_data(root, label=DEFAULT_LABEL, *, python=None, environ=None):
     environ = os.environ if environ is None else environ
     env = {k: v for k, v in environ.items() if k in PASS_ENV and v}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
-    log = str(Path(root) / 'launchd.log')
+    log = str(local_paths.service_logs_dir(local_paths.data_home_for_service_root(root), probe_write=False) / 'launchd.log')
     return {
         'Label': label,
         'ProgramArguments': [python or sys.executable, '-B', str(entry_script('covey_service.py').resolve()),
@@ -60,6 +61,8 @@ def install(root, label=DEFAULT_LABEL, *, activate=False, run=subprocess.run, ho
     path = plist_path(label, home)
     path.parent.mkdir(parents=True, exist_ok=True)
     root.mkdir(parents=True, exist_ok=True)
+    log_path = local_paths.service_logs_dir(local_paths.data_home_for_service_root(root), probe_write=False) / 'launchd.log'
+    log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     data = plistlib.dumps(plist_data(root, label, python=python, environ=environ))
     path.write_bytes(data)
     path.chmod(0o644)  # launchd 要求 plist 不能被组或其他人写
@@ -69,7 +72,7 @@ def install(root, label=DEFAULT_LABEL, *, activate=False, run=subprocess.run, ho
         _launchctl(run, 'bootstrap', domain(), str(path), check=True)
         _launchctl(run, 'enable', f'{domain()}/{label}')
         started = True
-    return {'mode': 'launchd', 'label': label, 'plist': str(path), 'log': str(root / 'launchd.log'),
+    return {'mode': 'launchd', 'label': label, 'plist': str(path), 'log': str(log_path),
             'started': started, 'root': str(root), 'reboot_verified': False,
             'autostart': 'at login (launchd user agent; the Mac must be logged in)'}
 

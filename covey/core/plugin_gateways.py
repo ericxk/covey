@@ -74,6 +74,9 @@ class PluginLink:
     cwd: str = ""
     data_home: str = ""
     data_dir: str = ""
+    cache_dir: str = ""
+    log_dir: str = ""
+    tmp_dir: str = ""
 
 
 @dataclass(frozen=True)
@@ -236,6 +239,9 @@ def _gateway(spec, manifest, config, paths, plugin_id, version_dir, venv_dir) ->
         cwd=str(version_dir),
         data_home=str(paths.data_home),
         data_dir=str(paths.plugin_data_dir(plugin_id).resolve()),
+        cache_dir=str(paths.plugin_cache_dir(plugin_id).resolve()),
+        log_dir=str(paths.plugin_log_dir(plugin_id).resolve()),
+        tmp_dir=str(paths.plugin_tmp_dir(plugin_id).resolve()),
     )
     return Contributed(name=spec.id, fields_json=spec.fields_json, link=link, retry_429=spec.retry_429)
 
@@ -276,11 +282,26 @@ def run_adapter(gateway, call: str, *args: str, timeout: float | None = None) ->
     """One run of ``gateway``'s adapter command with sub-command ``call``: the JSON object it printed. ValueError, in
     words for the owner, when it could not run, failed or printed something else (KeyRefused for EXIT_AUTH)."""
     link = gateway.plugin
-    env = {**os.environ, **dict(link.env), "COVEY_DATA_HOME": link.data_home, "COVEY_PLUGIN_DATA_DIR": link.data_dir}
+    child_env = {**os.environ, **dict(link.env), "COVEY_DATA_HOME": link.data_home, "COVEY_PLUGIN_DATA_DIR": link.data_dir}
+    dirs_to_create = [Path(link.data_dir)]
+    if link.cache_dir:
+        cache_path = Path(link.cache_dir)
+        tmp_path = Path(link.tmp_dir) if link.tmp_dir else cache_path / "tmp"
+        dirs_to_create.extend([cache_path, tmp_path])
+        child_env["COVEY_PLUGIN_CACHE_DIR"] = str(cache_path)
+        child_env["XDG_CACHE_HOME"] = str(cache_path)
+        child_env["TMPDIR"] = str(tmp_path)
+        child_env["TMP"] = str(tmp_path)
+        child_env["TEMP"] = str(tmp_path)
+    if link.log_dir:
+        log_path = Path(link.log_dir)
+        dirs_to_create.append(log_path)
+        child_env["COVEY_PLUGIN_LOG_DIR"] = str(log_path)
     limit = timeout if timeout is not None else link.timeout
     try:
-        ensure_private_dir(Path(link.data_dir))
-        done = subprocess.run([*link.adapter, call, *args], stdin=subprocess.DEVNULL, capture_output=True, env=env,
+        for folder in dirs_to_create:
+            ensure_private_dir(folder)
+        done = subprocess.run([*link.adapter, call, *args], stdin=subprocess.DEVNULL, capture_output=True, env=child_env,
                               cwd=link.cwd or None, timeout=limit, start_new_session=True, check=False)
     except subprocess.TimeoutExpired:
         raise ValueError(f"{gateway.display} 的适配器 {limit:g} 秒没有答复（{call}）") from None

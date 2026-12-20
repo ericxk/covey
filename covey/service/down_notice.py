@@ -65,19 +65,21 @@ def _classify_storage_error(text: str) -> str:
 
 def storage_failure_hint(failed=None, *, log_path=None, state_dir=None, since=None) -> str:
     """Identify EDQUOT/ENOSPC from a pass error or the latest crash tail of the service's logs."""
+    from covey.core import local_paths
+
     hint = _classify_storage_error(str(failed or ""))
     if hint:
         return hint
-    candidates: list[Path] = []
+    raw_candidates: list[Path] = []
     if log_path:
-        candidates.append(Path(log_path))
+        raw_candidates.append(Path(log_path))
     if state_dir:
         base = Path(state_dir)
-        for name in ("bridge-console.log", "bridge.log"):
-            cand = base / name
-            if cand not in candidates:
-                candidates.append(cand)
-    for cand in candidates:
+        local_dir = local_paths.bridge_logs_dir(base, probe_write=False)
+        for folder in (local_dir, base):
+            for name in ("bridge-console.log", "bridge.log"):
+                raw_candidates.append(folder / name)
+    for cand in local_paths.dedup_existing_paths(raw_candidates):
         try:
             st = cand.stat()
             if since is not None and st.st_mtime < float(since) - _LOG_STALE_MARGIN:
@@ -171,14 +173,14 @@ def down_text(kind, status, failed, lasted, running=0, storage_hint="") -> str:
         return (f"⚠️ 机器人没起来：服务管理器已经连续 {int(status.get('failures') or 0)} 次启动它都失败了"
                 + (f"（最近一次退出码 {code}）" if code is not None else "") + f"{storage_note}，你现在发的消息没人接。"
                 + kept_words(running) + storage_action +
-                "它会继续自动重试，好了再告诉你。排查：在服务器上运行 covey_doctor.py，或看状态目录里的 "
+                "它会继续自动重试，好了再告诉你。排查：在服务器上运行 covey_doctor.py，或看本机日志目录里的 "
                 "bridge-console.log 和 bridge.log。")
     if kind == ERROR:
         said = " ".join(str(failed).split())
         said = said if len(said) <= ERROR_CHARS else said[:ERROR_CHARS - 1] + "…"
         return (f"⚠️ 服务管理器已经 {minutes(lasted)} 分钟启动不了机器人（{said}）{storage_note}。要是没有别的进程在运行它，"
                 "你现在发的消息没人接。" + kept_words(running) + storage_action + "它会继续重试，好了再告诉你。排查：在服务器上运行 covey_doctor.py，"
-                "或看服务根里的 manager.log。")
+                "或看本机服务日志目录里的 manager.log。")
     return (f"⚠️ 机器人已经 {minutes(lasted)} 分钟收不到飞书消息了（和飞书的连接断开或卡住），你现在发的消息可能没人接。"
             "它会自己重连，好了再告诉你。一直不好就在服务器上运行 covey_doctor.py。")
 

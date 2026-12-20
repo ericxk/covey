@@ -381,12 +381,34 @@ class Switch:
         report = self.manager.change_settings(self.root, self.state, {"COVEY_LOCK_ROOT": value})
         self.log.step("manifest-changed", changed=report.get("changed"), generation=report.get("generation"))
 
+    def _manager_log(self) -> Path:
+        try:
+            from covey.core import local_paths
+            data_home = local_paths.data_home_for_service_root(self.root)
+            return local_paths.resolve_existing_log(
+                local_paths.manager_log(data_home, probe_write=False),
+                self.root / "manager.log",
+            )
+        except (ImportError, OSError):
+            return self.root / "manager.log"
+
+    def _bridge_log(self) -> Path:
+        try:
+            from covey.core import local_paths
+            return local_paths.resolve_existing_log(
+                local_paths.bridge_log(self.state, probe_write=False),
+                self.state / "bridge.log",
+            )
+        except (ImportError, OSError):
+            return self.state / "bridge.log"
+
     def replace_manager(self):
         """End the running Manager; the boot watchdog starts one from its boot configuration within its interval, else
         this starts one as the old one ran. The new one must run a release that takes the manifests' lock directory."""
         old = self.manager_process()
         argv, environment = (cmdline(old["pid"]), environ_of(old["pid"])) if old else (None, None)
-        offset = self.size(self.root / "manager.log")
+        mgr_log = self._manager_log()
+        offset = self.size(mgr_log)
         if old:
             os.kill(int(old["pid"]), signal.SIGTERM)
             deadline = time.time() + 60
@@ -411,7 +433,8 @@ class Switch:
             # Not the old one's lock directory: a Manager takes the manifests' when it starts (adopt_service_lock_root).
             environment = {name: value for name, value in environment.items()
                            if name not in self.cenv.spellings(self.LOCK_ROOT_ENV)}
-            with open(self.root / "manager.log", "ab") as out:
+            mgr_log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            with open(mgr_log, "ab") as out:
                 subprocess.Popen(argv, cwd="/", env=environment, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
                                  start_new_session=True)
             started_here = True
@@ -475,7 +498,7 @@ class Switch:
         evidence["bridge"] = {"pid": bridge and bridge["pid"], "env": seen}
         if set(seen.values()) != ({value} if value else set()):
             problems.append(f"Bridge 环境里的锁目录不对：{seen}")
-        text = self.since(self.root / "manager.log", manager_offset)
+        text = self.since(self._manager_log(), manager_offset)
         took = [line for line in text.splitlines() if "用服务清单里的锁目录" in line]
         kept = [line for line in text.splitlines() if "manager keeps its own lock directory" in line]
         manager_env = {name: val for name, val in (environ_of(manager_process["pid"]) or {}).items() if name in names}
@@ -492,7 +515,7 @@ class Switch:
             evidence["state_fs_flocks"] = held
             if held:
                 problems.append(f"Covey 进程还在状态目录的文件系统上 flock：{held[:3]}")
-        errors = [line for line in self.since(self.state / "bridge.log", bridge_offset).splitlines()
+        errors = [line for line in self.since(self._bridge_log(), bridge_offset).splitlines()
                   if any(word in line for word in LOCK_ERRORS)]
         evidence["bridge_log_lock_errors"] = errors[-5:]
         if errors:
@@ -509,7 +532,7 @@ class Switch:
         self.drain(self.args.drain_minutes)
         self.change(value)
         manager_process, offset = self.replace_manager()
-        bridge_offset = self.size(self.state / "bridge.log")
+        bridge_offset = self.size(self._bridge_log())
         self.start()
         self.verify(value, manager_process, offset, bridge_offset)
 
@@ -620,7 +643,7 @@ class Switch:
                 return False
             try:
                 manager_process, offset = self.replace_manager()
-                bridge_offset = self.size(self.state / "bridge.log")
+                bridge_offset = self.size(self._bridge_log())
                 self.start()
                 self.verify(self.target, manager_process, offset, bridge_offset)
             except Exception as exc:  # noqa: BLE001 - the manifest changed: put the previous value back, whatever failed

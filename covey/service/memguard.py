@@ -1406,6 +1406,70 @@ def start_daemon():
 _ensured = {'checked': -1e9, 'started': -1e9, 'child': None}
 
 
+def migrate_legacy_data_dir(cfg, *, legacy_default=None, local_default=None, is_network=False):
+    """Migrate a legacy default ``<service_root>/memory-guard`` on a network disk to host-local disk and carry over
+    pending ``outbox/*.json`` alerts without losing data; custom ``--data-dir`` values are left untouched."""
+    if not isinstance(cfg, dict) or not legacy_default or not local_default or not is_network:
+        return cfg
+    raw = str(cfg.get('data_dir') or '').strip()
+    if not raw:
+        return cfg
+    current = Path(raw)
+    legacy = Path(legacy_default)
+    target = Path(local_default)
+    if current == target:
+        return cfg
+    same_as_legacy = os.path.normpath(str(current)) == os.path.normpath(str(legacy))
+    if not same_as_legacy:
+        try:
+            same_as_legacy = current.expanduser().resolve() == legacy.expanduser().resolve()
+        except OSError:
+            same_as_legacy = False
+    if not same_as_legacy:
+        return cfg
+    target.mkdir(parents=True, exist_ok=True, mode=0o700)
+    old_outbox = current / 'outbox'
+    if old_outbox.is_dir():
+        new_outbox = target / 'outbox'
+        new_outbox.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for item in sorted(old_outbox.glob('*.json')):
+            dest = new_outbox / item.name
+            if dest.exists():
+                continue
+            try:
+                data = item.read_bytes()
+                atomic_write(dest, data, 0o600)
+                try:
+                    item.unlink()
+                except OSError as exc:
+                    print(f'memguard: migrated {item.name} but could not unlink legacy copy: {exc}', file=sys.stderr)
+            except OSError as exc:
+                print(f'memguard: could not migrate outbox alert {item}: {exc}', file=sys.stderr)
+    updated = dict(cfg)
+    updated['data_dir'] = str(target)
+    updated['data_mount'] = mount_of(target)
+    return updated
+
+
+def _resolve_default_data_dirs():
+    """Return ``(legacy_default, local_default, is_network)`` when running inside the package, else ``(None, None, False)``."""
+    try:
+        from covey.core import local_paths
+        from covey.core.paths import service_root
+        from covey.state import fs as state_fs
+    except ImportError:
+        return None, None, False
+    legacy = service_root() / 'memory-guard'
+    try:
+        data_home = local_paths.data_home_for_service_root(service_root())
+        local_default = local_paths.service_logs_dir(data_home, probe_write=False) / 'memory-guard'
+        is_net = state_fs.is_network(legacy)
+    except OSError as exc:
+        print(f'memguard: local log dir unavailable, keeping legacy default: {exc}', file=sys.stderr)
+        return legacy, legacy, False
+    return legacy, local_default, is_net
+
+
 def ensure(check_every=30, start_every=60):
     """What the Manager calls on each pass (service/manager.py): every ``check_every`` seconds, start the installed
     watchdog when it is enabled and not running, at most once every ``start_every`` seconds. 'running', 'started',
@@ -1426,6 +1490,13 @@ def ensure(check_every=30, start_every=60):
         return 'not_installed'
     if cfg.get('owner') != OWNER or not cfg.get('enabled'):
         return 'disabled'
+    legacy, local_default, is_net = _resolve_default_data_dirs()
+    migrated = migrate_legacy_data_dir(cfg, legacy_default=legacy, local_default=local_default, is_network=is_net)
+    if migrated != cfg:
+        try:
+            atomic_write(CONFIG, json.dumps(migrated, ensure_ascii=False, indent=1) + '\n', 0o600)
+        except OSError as exc:
+            print(f'memguard: could not persist migrated config: {exc}', file=sys.stderr)
     if now - _ensured['started'] < start_every:
         return 'waiting'
     _ensured['started'] = now
@@ -1437,6 +1508,9 @@ def cmd_enable(args):
     cfg = json.loads(CONFIG.read_text()) if CONFIG.exists() else {'owner': OWNER}
     if cfg.get('owner') != OWNER:
         raise SystemExit(f'{CONFIG} belongs to {cfg.get("owner")!r}')
+    if not args.data_dir:
+        legacy, local_default, is_net = _resolve_default_data_dirs()
+        cfg = migrate_legacy_data_dir(cfg, legacy_default=legacy, local_default=local_default, is_network=is_net)
     data_dir = Path(args.data_dir or cfg.get('data_dir') or args.default_data_dir or '')
     if not data_dir.is_absolute():
         raise SystemExit('--data-dir must be an absolute path')
@@ -1584,9 +1658,7 @@ def main(argv=None, default_data_dir=None):
 if __name__ == '__main__':
     default = None
     if sys.argv[1:2] == ['enable']:
-        try:  # From the repository (bin/covey_memguard.py): the data goes under the service root by default.
-            from covey.core.paths import service_root
-            default = str(service_root() / 'memory-guard')
-        except ImportError:
-            pass  # The installed copy: its config names the data dir.
+        _, local_default, _ = _resolve_default_data_dirs()
+        if local_default is not None:
+            default = str(local_default)
     sys.exit(main(default_data_dir=default))

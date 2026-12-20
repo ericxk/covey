@@ -139,10 +139,16 @@ class PlaceTest(unittest.TestCase):
             self.assertEqual(turn_index.place(state), (state / "turn-index", turn_index.LOCAL))
 
     def test_none_on_a_network_disk_and_the_keeper_says_why(self):
+        from covey.core import local_paths
         state = state_dir(self)
         logs, shutdown = [], threading.Event()
         shutdown.set()
         with plain_env(), mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+            folder_cached, where_cached = turn_index.place(state)
+            self.assertEqual(where_cached, turn_index.LOCAL_CACHE)
+            self.assertEqual(folder_cached, local_paths.state_cache_dir(state, turn_index.DIR, probe_write=False))
+        with plain_env(), mock.patch.object(procfs, "filesystem", return_value="nfs4"), \
+                mock.patch.object(local_paths, "state_cache_dir", side_effect=OSError("no local cache")):
             folder, why = turn_index.place(state)
             self.assertIsNone(folder)
             self.assertIn("网络盘（nfs4）", why)
@@ -171,11 +177,17 @@ class DoctorTest(Case):
     """doctor's row: why there is none, still to be built, or where and how big; files only, never degraded."""
 
     def test_none_then_to_be_built_then_where_and_how_big(self):
+        from covey.core import local_paths
         from covey.service import doctor, doctor_words
         manifest = {"state_dir": str(self.state), "environment": {}}
         with mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+            local_cached = doctor.turn_index_row(manifest)
+        self.assertEqual(local_cached["where"], turn_index.LOCAL_CACHE)
+        self.assertEqual(doctor_words.turn_index_rows(local_cached)[0][0], doctor_words.INFO)
+        with mock.patch.object(procfs, "filesystem", return_value="nfs4"), \
+                mock.patch.object(local_paths, "state_cache_dir", side_effect=OSError("no local cache")):
             none = doctor.turn_index_row(manifest)
-        why = "状态目录在网络盘（nfs4）上，也没设本机运行锁目录 COVEY_LOCK_ROOT"
+        why = "状态目录在网络盘（nfs4）上，本机缓存目录也不可用（no local cache）"
         self.assertEqual(none, {"where": "none", "why": why})
         self.assertEqual(doctor_words.turn_index_rows(none)[0][:2],
                          (doctor_words.NOTE, f"老对话全文索引没建：{why}；管家按线索找话题只搜近期的轮次"))

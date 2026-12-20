@@ -50,7 +50,9 @@ class LaunchdTests(unittest.TestCase):
         self.assertIs(data['RunAtLoad'], True)
         self.assertEqual(data['ProgramArguments'][0], '/py/python3')
         self.assertEqual(data['ProgramArguments'][-3:], ['--root', str(self.root), 'run'])
-        self.assertEqual(data['StandardOutPath'], str(self.root / 'launchd.log'))
+        from covey.core import local_paths
+        expected_log = local_paths.service_logs_dir(local_paths.data_home_for_service_root(self.root), probe_write=False) / 'launchd.log'
+        self.assertEqual(data['StandardOutPath'], str(expected_log))
         self.assertEqual(data['EnvironmentVariables'],
                          {'PATH': '/opt/homebrew/bin:/usr/bin', 'COVEY_DATA_HOME': '/data',
                           'PYTHONDONTWRITEBYTECODE': '1'})

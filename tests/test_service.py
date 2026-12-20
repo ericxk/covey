@@ -393,8 +393,11 @@ class ServiceTests(unittest.TestCase):
             # Keep tests isolated from host HOME so real Manager runs never probe or spawn the host memguard.
             first_env = Path(f"/proc/{first['pid']}/environ").read_bytes().split(b'\0')
             self.assertIn(f'HOME={isolated_home}'.encode(), first_env)
-            # Its output goes to its own log on the mount, which the Manager rotates.
-            log = self.manager_root / 'manager.log'
+            # Its output goes to its host-local manager.log, which the Manager rotates.
+            from covey.service import manager as svc_manager
+            import shutil
+            log = svc_manager.manager_log_path(self.manager_root)
+            self.addCleanup(shutil.rmtree, log.parent, ignore_errors=True)
             self.assertEqual(Path(os.readlink(f"/proc/{first['pid']}/fd/2")).resolve(), log.resolve())
             self.assertEqual(log.stat().st_mode & 0o777, 0o600)
             service = wait_for(lambda: self.status().get('process'))
@@ -473,10 +476,15 @@ class ServiceTests(unittest.TestCase):
         # and manager.log stayed empty: it never wrote a line.
         import contextlib
         import io
+        import shutil
+        from covey.core import local_paths
         manifest = self.register()
-        console = self.state / 'bridge-console.log'
+        local_dir = local_paths.bridge_logs_dir(self.state, probe_write=False)
+        self.addCleanup(shutil.rmtree, local_dir, ignore_errors=True)
+        console = local_dir / 'bridge-console.log'
         self.assertEqual(manifest['log'], str(console))  # An older Manager rotates this one at each start.
-        bridge_log = self.state / 'bridge.log'
+        bridge_log = local_paths.bridge_log(self.state, probe_write=False)
+        bridge_log.parent.mkdir(parents=True, exist_ok=True)
         bridge_log.write_text('earlier lines\n')
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
@@ -491,7 +499,7 @@ class ServiceTests(unittest.TestCase):
             self.manager.reconcile(read_json(self.manager_root / 'services' / (manifest['id'] + '.json')))
             third = self.status()['process']
         self.assertEqual(bridge_log.read_text(), 'earlier lines\n')
-        self.assertEqual(sorted(p.name for p in self.state.glob('bridge*')), ['bridge-console.log', 'bridge.log'])
+        self.assertEqual(sorted(p.name for p in local_dir.glob('bridge*')), ['bridge-console.log', 'bridge.log'])
         key = manifest['id'][:8]
         lines = [line.split('] ', 1)[1] for line in said.getvalue().splitlines()]
         self.assertEqual(lines, [
@@ -505,13 +513,18 @@ class ServiceTests(unittest.TestCase):
     def test_the_bridge_appends_its_own_log_and_says_its_generation_and_release(self):
         # Repo review E3: a Bridge run by a Manager writes <state>/bridge.log itself and rotates it by size; what the
         # Manager gave it as output keeps only what came before. Its first line names the generation and code.
+        import shutil
+        from covey.core import local_paths
         repo = Path(__file__).resolve().parents[1]
         work, services = self.root / 'work', self.root / 'services'
         work.mkdir()
         state = self.state.resolve()
         (services / 'services').mkdir(parents=True)
         (services / 'services' / (service_key(state) + '.json')).write_text(json.dumps({'generation': 7}))
-        (state / 'bridge.log').write_text('earlier lines\n')
+        local_log = local_paths.bridge_log(state, probe_write=False)
+        self.addCleanup(shutil.rmtree, local_log.parent, ignore_errors=True)
+        local_log.parent.mkdir(parents=True, exist_ok=True)
+        local_log.write_text('earlier lines\n')
         script = ('import sys, threading; from pathlib import Path; from unittest import mock; sys.path.insert(0, sys.argv[1]); '
                   'from covey.app.unified import UnifiedBridgeApp; from covey.core import locks; '
                   'app = UnifiedBridgeApp(script_path=Path(sys.argv[1]) / "bin/covey_bridge.py"); '
@@ -524,12 +537,14 @@ class ServiceTests(unittest.TestCase):
             subprocess.run([sys.executable, '-B', '-c', script, str(repo), '--state-dir',
                             str(state), '--workdir', str(work), '--profile', 'unit'],
                            cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=console, stderr=console, timeout=120)
-        log = (state / 'bridge.log').read_text()
+        log = local_log.read_text()
         self.assertTrue(log.startswith('earlier lines\n'), log[:200])
         self.assertRegex(log, rf'\] bridge started pid=\d+ generation=7 release={repo.name}\n')
         # Its last words, after the Bridge took its log.
         self.assertIn(f'card locks in {state / "cards"}; log kept by size: True', log)
         self.assertNotIn('bridge started', (state / 'bridge-console.log').read_text())
+        self.assertTrue((state / 'bridge.log').is_symlink())
+        self.assertEqual((state / 'bridge.log').resolve(), local_log.resolve())
 
     def test_a_manager_whose_output_is_gone_still_replaces_the_bridge(self):
         from covey.service import manager
@@ -562,7 +577,7 @@ class ServiceTests(unittest.TestCase):
         with mock.patch.object(manager, 'log_to', side_effect=lambda path: order.append(path)), \
                 mock.patch.object(Manager, 'run', side_effect=lambda: order.append('run') or 0):
             self.assertEqual(manager.main(['--root', str(self.root / 'services'), 'run']), 0)
-        self.assertEqual(order, [(self.root / 'services').resolve() / 'manager.log', 'run'])
+        self.assertEqual(order, [manager.manager_log_path(self.root / 'services'), 'run'])
 
     def test_boot_mount_gate_does_not_touch_unmounted_root(self):
         with mock.patch.object(Path, 'read_text', return_value='1 0 0:1 / / rw - overlay overlay rw\n'):
@@ -870,6 +885,217 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('fresh-stdout', fresh)
         self.assertIn('fresh-stderr', fresh)
         self.assertNotIn('fresh-stdout', rotated.read_text(encoding='utf-8'))
+
+    def test_m1_p1_bridge_symlink_compat_old_deploy_liveness_edquot_and_health_dedup(self):
+        import shutil
+        from covey.core import health_scan, local_paths
+
+        local_log = local_paths.bridge_log(self.state, probe_write=False)
+        self.addCleanup(shutil.rmtree, local_log.parent, ignore_errors=True)
+        legacy = self.state / 'bridge.log'
+        legacy.write_text('old-pre-m1-line\n', encoding='utf-8')
+
+        # Simulate M1 Bridge startup writing to host-local log and maintaining best-effort <state>/bridge.log symlink.
+        # Run in a subprocess so log_to() dup2 on fd 1/2 does not alter the test runner's streams.
+        work, services = self.root / 'work-m1', self.root / 'services-m1'
+        work.mkdir()
+        (services / 'services').mkdir(parents=True)
+        (services / 'services' / (service_key(self.state.resolve()) + '.json')).write_text(json.dumps({'generation': 3}))
+        env = {**os.environ, 'COVEY_MANAGED': '1', 'COVEY_SERVICE_ROOT': str(services)}
+        repo = Path(__file__).resolve().parents[1]
+        script = (
+            "import sys; from pathlib import Path; from unittest import mock\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from covey.app.unified import UnifiedBridgeApp\n"
+            "app = UnifiedBridgeApp(script_path=Path(sys.argv[1]) / 'bin/covey_bridge.py')\n"
+            "def fake_init(ctx):\n"
+            "    print('ready event_key=k1', flush=True)\n"
+            "    print('ready event_key=k2', flush=True)\n"
+            "    sys.exit(0)\n"
+            "with mock.patch.object(app, 'init_target', side_effect=fake_init), \\\n"
+            "     mock.patch('covey.feishu.sdk.lark_cli_direct'):\n"
+            "    app.main(['--state-dir', sys.argv[2], '--workdir', sys.argv[3], '--profile', 'unit'])\n"
+        )
+        done = subprocess.run([sys.executable, '-B', '-c', script, str(repo), str(self.state.resolve()), str(work)],
+                              cwd=work, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertTrue(local_log.is_file(), 'M1 Bridge must write bridge.log on host-local disk')
+        self.assertTrue(legacy.is_symlink(), 'M1 Bridge must maintain <state>/bridge.log compat symlink')
+        self.assertEqual(legacy.resolve(), local_log.resolve())
+        backup = self.state / 'bridge.log.pre-m1'
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.read_text(encoding='utf-8'), 'old-pre-m1-line\n')
+
+        # Old deploy_bridge.sh liveness check reads ONLY <state>/bridge.log and must pass through the symlink.
+        old_lines = legacy.read_text(encoding='utf-8').splitlines()
+        start_idx = next((i for i, ln in enumerate(old_lines) if 'bridge started pid=' in ln and f'release={repo.name}' in ln), None)
+        self.assertIsNotNone(start_idx, f'old deploy_bridge.sh could not find start line via symlink: {old_lines}')
+        self.assertGreaterEqual(sum('ready event_key=' in ln for ln in old_lines[start_idx + 1:]), 2)
+
+        # health_scan.log_files must deduplicate symlink + real host-local file by (st_dev, st_ino).
+        scanned, _problems = health_scan.log_files(self.state, since=0.0)
+        inodes = {(p.stat().st_dev, p.stat().st_ino) for p in scanned}
+        self.assertEqual(len(scanned), len(inodes), f'duplicate symlinked logs scanned: {scanned}')
+        self.assertIn((local_log.stat().st_dev, local_log.stat().st_ino), inodes)
+
+        # Best-effort symlink failure (EDQUOT on full NFS) must never break M1 Bridge startup.
+        state_full = (self.root / 'full-nfs-state').resolve()
+        state_full.mkdir()
+        local_full = local_paths.bridge_log(state_full, probe_write=False)
+        self.addCleanup(shutil.rmtree, local_full.parent, ignore_errors=True)
+        full_script = (
+            "import errno, os, sys; from pathlib import Path; from unittest import mock\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from covey.app.unified import UnifiedBridgeApp\n"
+            "app = UnifiedBridgeApp(script_path=Path(sys.argv[1]) / 'bin/covey_bridge.py')\n"
+            "with mock.patch.object(os, 'symlink', side_effect=OSError(errno.EDQUOT, 'Disk quota exceeded')), \\\n"
+            "     mock.patch.object(app, 'init_target', side_effect=lambda ctx: sys.exit(0)), \\\n"
+            "     mock.patch('covey.feishu.sdk.lark_cli_direct'):\n"
+            "    app.main(['--state-dir', sys.argv[2], '--workdir', sys.argv[3], '--profile', 'unit'])\n"
+        )
+        done_full = subprocess.run([sys.executable, '-B', '-c', full_script, str(repo), str(state_full), str(work)],
+                                   cwd=work, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done_full.returncode, 0, done_full.stderr)
+        self.assertTrue(local_full.is_file())
+        self.assertIn(f'release={repo.name}', local_full.read_text(encoding='utf-8'))
+
+    def test_m1_p1_console_log_remap_boot_manager_log_and_memguard_migration(self):
+        import shutil
+        from covey.core import local_paths
+        from covey.service import boot, install, manager, memguard
+
+        # 1) Legacy default bridge-console.log in manifest auto-remaps to host-local; custom log stays untouched.
+        expected_local_console = local_paths.bridge_logs_dir(self.state, probe_write=False) / manager.CONSOLE_LOG
+        legacy_manifest = {'state_dir': str(self.state), 'log': str(self.state / manager.CONSOLE_LOG)}
+        self.assertEqual(manager.effective_console_log(legacy_manifest), expected_local_console)
+        custom_log = self.root / 'custom-console.log'
+        custom_manifest = {'state_dir': str(self.state), 'log': str(custom_log)}
+        self.assertEqual(manager.effective_console_log(custom_manifest), custom_log)
+
+        # 2) install_login_watchdog writes manager_log into boot.json and boot.py prefers it.
+        data_home = self.root / 'data-home'
+        svc_root = data_home / 'bridge-services'
+        svc_root.mkdir(parents=True)
+        expected_mgr_log = local_paths.manager_log(data_home, probe_write=False)
+        self.addCleanup(shutil.rmtree, expected_mgr_log.parent, ignore_errors=True)
+        boot_cfg_dir = self.root / 'boot-cfg'
+        boot_rc = self.root / '.bashrc'
+        install.install_login_watchdog(svc_root, config_dir=boot_cfg_dir, login_rc=boot_rc, platform='linux')
+        written_boot = json.loads((boot_cfg_dir / install.LOGIN_WATCHDOG_CONFIG).read_text(encoding='utf-8'))
+        self.assertEqual(written_boot.get('manager_log'), str(expected_mgr_log))
+        boot_log_target = self.root / 'custom-boot-logs' / 'manager.log'
+        fd = boot.manager_log(svc_root, boot_log_target)
+        try:
+            self.assertNotEqual(fd, subprocess.DEVNULL)
+            self.assertTrue(boot_log_target.is_file())
+        finally:
+            if isinstance(fd, int) and fd >= 0:
+                os.close(fd)
+
+        # 3) Legacy memguard.json pointing to network default migrates to host-local and moves outbox/*.json.
+        legacy_mg = svc_root / 'memory-guard'
+        (legacy_mg / 'outbox').mkdir(parents=True)
+        (legacy_mg / 'outbox' / 'alert-1.json').write_text('{"kind":"warn"}\n', encoding='utf-8')
+        mg_cfg = self.root / 'memguard.json'
+        mg_cfg.write_text(json.dumps({'data_dir': str(legacy_mg), 'data_mount': '/mnt/net'}), encoding='utf-8')
+        target_mg = local_paths.service_logs_dir(data_home, probe_write=False) / 'memory-guard'
+        self.addCleanup(shutil.rmtree, target_mg.parent, ignore_errors=True)
+        migrated = memguard.migrate_legacy_data_dir(
+            {'data_dir': str(legacy_mg), 'data_mount': '/mnt/net'},
+            legacy_default=legacy_mg,
+            local_default=target_mg,
+            is_network=True,
+        )
+        self.assertEqual(migrated['data_dir'], str(target_mg))
+        self.assertEqual(migrated['data_mount'], memguard.mount_of(target_mg))
+        self.assertTrue((target_mg / 'outbox' / 'alert-1.json').is_file())
+
+    def test_deploy_bridge_sh_dual_candidate_log_after_start_and_rollback_fallback(self):
+        import ast
+        import shutil
+        from covey.core import local_paths
+
+        repo = Path(__file__).resolve().parents[1]
+        script_text = (repo / 'scripts' / 'deploy_bridge.sh').read_text(encoding='utf-8')
+        py_src = script_text.split("exec python3 -I - \"$ROOT\" \"$@\" <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+        tree = ast.parse(py_src)
+        funcs = {node.name: ast.get_source_segment(py_src, node) for node in tree.body if isinstance(node, ast.FunctionDef)}
+        ns = {'os': os, 'subprocess': subprocess, 'Path': Path, 'S': self.state.resolve()}
+        for name in ('resolve_local_path', 'log_lines', 'log_after_start'):
+            exec(funcs[name], ns)
+
+        # 1) M1 target release: host-local bridge.log works even when <state>/bridge.log symlink is absent (EDQUOT).
+        local_log = local_paths.bridge_log(self.state.resolve(), probe_write=False)
+        self.addCleanup(shutil.rmtree, local_log.parent, ignore_errors=True)
+        local_log.parent.mkdir(parents=True, exist_ok=True)
+        local_log.write_text(
+            '[2026-12-21T01:00:00+08:00] bridge started pid=111 generation=1 release=rel-m1-new\n'
+            '[2026-12-21T01:00:01+08:00] ready event_key=k1\n',
+            encoding='utf-8',
+        )
+        self.assertFalse((self.state / 'bridge.log').exists())
+        start_line, after = ns['log_after_start']('rel-m1-new', release_dir=repo)
+        self.assertIsNotNone(start_line)
+        self.assertIn('release=rel-m1-new', start_line)
+        self.assertEqual(len(after), 1)
+
+        # 2) Rollback to a pre-M1 release (missing local_paths.py): degrades to <state>/bridge.log.
+        pre_m1_release = self.root / 'pre-m1-release'
+        pre_m1_release.mkdir()
+        (self.state / 'bridge.log').write_text(
+            '[2026-12-21T01:05:00+08:00] bridge started pid=222 generation=2 release=rel-pre-m1\n'
+            '[2026-12-21T01:05:01+08:00] ready event_key=k1\n',
+            encoding='utf-8',
+        )
+        rb_line, rb_after = ns['log_after_start']('rel-pre-m1', release_dir=pre_m1_release)
+        self.assertIsNotNone(rb_line)
+        self.assertIn('release=rel-pre-m1', rb_line)
+        self.assertEqual(len(rb_after), 1)
+
+    def test_network_runner_log_path_stuck_check_and_bridge_timing(self):
+        import importlib.util
+        import shutil
+        from covey.app.turns import runner_spawn, stuck_check
+        from covey.core import local_paths
+        from covey.state import fs as state_fs
+
+        state = self.state.resolve()
+        run_dir = state / 'runs' / 'k-net-1'
+        run_dir.mkdir(parents=True)
+        local_logs_dir = local_paths.bridge_logs_dir(state, probe_write=False)
+        self.addCleanup(shutil.rmtree, local_logs_dir, ignore_errors=True)
+
+        with mock.patch.object(state_fs, 'is_network', return_value=True):
+            runner_log = runner_spawn.runner_log_path(state, run_dir)
+        self.assertEqual(runner_log, local_logs_dir / 'runs' / 'k-net-1.log')
+        runner_log.parent.mkdir(parents=True, exist_ok=True)
+        runner_log.write_text('2026-12-21 01:10:00 runner log line\n', encoding='utf-8')
+        (run_dir / 'runner.json').write_text(json.dumps({
+            'pid': 999999,
+            'job_id': 42,
+            'log_path': str(runner_log),
+        }), encoding='utf-8')
+
+        # stuck_check.facts reads runner.json["log_path"] rather than only run_dir/"runner.log".
+        self.assertFalse((run_dir / 'runner.log').exists())
+        found = stuck_check.facts(state, {'key': 'k-net-1', 'job_id': 42})
+        self.assertTrue(any('runner log line' in line for line in found['log']), found)
+
+        # scripts/bridge_timing.py reads runner.json["log_path"] and classifies runs/<key>.log as side=="runner".
+        repo = Path(__file__).resolve().parents[1]
+        spec = importlib.util.spec_from_file_location('bridge_timing_mod', repo / 'scripts' / 'bridge_timing.py')
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        paths_found = mod.log_files(state)
+        self.assertIn(runner_log, paths_found)
+        self.assertEqual(mod.read([runner_log]), [])  # plain line has no timing tag, and read never crashed
+        runner_log.write_text(
+            '[2026-12-21T01:10:00.000+08:00] timing job=#42 phase=turn_end elapsed_ms=120\n',
+            encoding='utf-8',
+        )
+        rows = mod.read([runner_log])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][3], 'runner')
 
 
 if __name__ == '__main__':

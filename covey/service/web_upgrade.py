@@ -150,18 +150,23 @@ def update(data, manifest, release, say, check_only=False, run=subprocess.run, c
         except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
             say(f"[网页] 没更新上（Bridge 已经是新版，不用回滚）：归档目标核心失败：{exc}\n    单独重跑网页这一步：{command}")
             return FAILED
+    from covey.core import local_paths
+
     folder = _fresh_log_dir(Path(data))
-    (folder / "tmp").mkdir(parents=True, exist_ok=True)
+    local_tmp = local_paths.deploy_tmp(Path(data), stamp=folder.name, probe_write=False)
+    local_tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
     log = folder / "web.log"
     say(f"[网页] 把{WORDS}（{found['target']}）换成 {release.name} 的 web/，要几分钟；进度看 {log}")
-    env = {key: item for key, item in os.environ.items() if key not in DROPPED}
-    env["TMPDIR"] = str(folder / "tmp")
+    child_env = {key: item for key, item in os.environ.items() if key not in DROPPED}
+    child_env["TMPDIR"] = str(local_tmp)
+    child_env["TMP"] = str(local_tmp)
+    child_env["TEMP"] = str(local_tmp)
     error = ""
     try:
         with log.open("w") as out:
             out.write(f"$ {command}\n")
             out.flush()
-            code = run(found["argv"], cwd=str(release), env=env, stdin=subprocess.DEVNULL, stdout=out,
+            code = run(found["argv"], cwd=str(release), env=child_env, stdin=subprocess.DEVNULL, stdout=out,
                        stderr=subprocess.STDOUT, timeout=SECONDS).returncode
     except subprocess.TimeoutExpired:
         code = None

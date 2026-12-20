@@ -599,7 +599,9 @@ class ArchivedTest(Fixture, unittest.TestCase):
         self.assertEqual(turn_index.status(self.state), "本机的老对话全文索引还在建，建好前只搜近期的轮次")
         keeper.say("没有 trigram")
         self.assertEqual(self.search("sqlite")["archive"], hs.UNAVAILABLE)
-        with mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+        from covey.core import local_paths
+        with mock.patch.object(procfs, "filesystem", return_value="nfs4"), \
+                mock.patch.object(local_paths, "core_cache_dir", side_effect=OSError("no local cache")):
             found = self.search("sqlite")
         self.assertEqual(found["archive"], hs.UNAVAILABLE)
         self.assertIn("状态目录在网络盘（nfs4）上", found["archive_note"])

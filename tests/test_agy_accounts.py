@@ -438,8 +438,12 @@ class TurnSetup(unittest.TestCase):
             "FAKE_AGY_RECORD": str(self.root / "record.json"), "FAKE_PROBES": str(self.probes)}, clear=True)
         patcher.start()
         self.addCleanup(patcher.stop)
+        import shutil
+        from covey.core import local_paths
         self.ctx = make_context(self.root, model="gemini-4-neon", effort="", backend_cmd=[sys.executable, "-I", str(wrapper)])
         self.state = self.root / "state" / "agy-accounts"
+        self.accounts_log = local_paths.bridge_logs_dir(self.ctx.state_dir, probe_write=False) / "accounts.log"
+        self.addCleanup(shutil.rmtree, self.accounts_log.parent, ignore_errors=True)
 
     def accounts(self, spent=None, **usages):
         """FAKE_SPENT and FAKE_USAGE by account: ``main``, ``b``."""
@@ -500,7 +504,7 @@ class TurnTests(TurnSetup):
         rows = [json.loads(line) for line in (self.state / "turns.jsonl").read_text().splitlines()]
         self.assertEqual([(r["account"], r["group"]) for r in rows], [("主号", "gemini"), ("副号", "gemini"), ("主号", "3p")])
         self.assertEqual(rows[0]["run"], RUN)
-        log = (self.state / "accounts.log").read_text()
+        log = self.accounts_log.read_text()
         self.assertIn("switch run=33333333 from=主号 to=副号 code=quota_exhausted group=gemini", log)
         self.assertIn("turn run=33333333 account=副号 group=gemini", log)
 
@@ -516,7 +520,7 @@ class TurnTests(TurnSetup):
         self.assertEqual(run["cli"], str(self.own_cli.resolve()))
         self.assertEqual(run["argv"][run["argv"].index("--conversation") + 1], SID)
         self.assertIn(records.read().get("active", {}).get("gemini"), (None, "主号"))  # Left as it was.
-        self.assertIn("own=conversation", (self.state / "accounts.log").read_text())
+        self.assertIn("own=conversation", self.accounts_log.read_text())
         self.assertEqual(AntigravityBackend().session_refusal(self.ctx, SID), "")
         records.change(lambda s: s["spent"].setdefault("副号", {}).__setitem__("gemini", time.time() + 600))
         why = AntigravityBackend().session_refusal(self.ctx, SID)
@@ -541,7 +545,7 @@ class TurnTests(TurnSetup):
         result, runs, notes = self.run_turn("busy")
         self.assertEqual(result.outcome.error_code, "rate_limited")
         self.assertEqual((len(runs), notes), (1, []))
-        self.assertIn("why=quota-left", (self.state / "accounts.log").read_text())
+        self.assertIn("why=quota-left", self.accounts_log.read_text())
         self.assertEqual(self.state_now().get("active", {}).get("gemini", "主号"), "主号")
 
     def test_agys_own_words_count_when_usage_lags_or_says_nothing(self):
@@ -650,7 +654,7 @@ class TurnTests(TurnSetup):
                                                {"group": "gemini"}))
         self.assertAlmostEqual(back, reset, delta=2)
         self.assertEqual(self.probes.read_text(), "")  # Nothing asked, nothing started.
-        self.assertIn("refuse model=gemini-4-neon group=gemini", (self.state / "accounts.log").read_text())
+        self.assertIn("refuse model=gemini-4-neon group=gemini", self.accounts_log.read_text())
         self.assertIsNone(AntigravityBackend().start_refusal(dataclasses.replace(self.ctx, model="claude-opus-5-5")))
         state_dir = self.ctx.state_dir
         # One turn starts again to look once HOLD_RECHECK passed, or as soon as an account is free again.
@@ -715,7 +719,7 @@ class NearestResetTests(TurnSetup):
         state = self.state_now()
         self.assertEqual((state["login"]["副号"]["reason"], state["active"]), ("eligibility", {"gemini": "主号", "3p": "主号"}))
         self.assertIn("副号", state["unknown"])  # Its old reading is not shown as ok once the hold is over.
-        self.assertIn("hold run= account=副号 code=eligibility", (self.state / "accounts.log").read_text())
+        self.assertIn("hold run= account=副号 code=eligibility", self.accounts_log.read_text())
         self.fresh()
         del os.environ["FAKE_USAGE_SAYS"]
         records.change(lambda s: s["active"].update({"gemini": "副号", "3p": "副号"}))
@@ -735,7 +739,7 @@ class NearestResetTests(TurnSetup):
                                                 f"换副号2开新会话接着做（剩 30%，{agy_accounts.when(soon)} 重置）")
         self.assertEqual(self.probed(), ["b", "c", "main"])  # Both candidates asked.
         self.assertEqual(self.state_now()["active"]["gemini"], "副号2")  # Not 副号, the next in the list.
-        self.assertIn("rank run=33333333 group=gemini to=副号2 副号:0/", (self.state / "accounts.log").read_text())
+        self.assertIn("rank run=33333333 group=gemini to=副号2 副号:0/", self.accounts_log.read_text())
         # The next turn stays on 副号2 though 主号 is back: no going back and forth.
         self.accounts(main=usage(), b=usage(), c=usage(gemini_5h=0.3, reset_5h=soon))
         result, runs, notes = self.run_turn()
@@ -755,7 +759,7 @@ class NearestResetTests(TurnSetup):
                                                 f"换副号开新会话接着做（剩 60%，{agy_accounts.when(later)} 重置）")
         self.assertEqual(self.state_now()["active"]["gemini"], "副号")  # Not 副号2, whose quota resets sooner.
         self.assertIn("rank run=33333333 group=gemini rule=order to=副号 副号:0/1 副号2:0/2",
-                      (self.state / "accounts.log").read_text())
+                      self.accounts_log.read_text())
 
     def test_a_window_not_started_little_left_or_no_answer_come_after(self):
         now = time.time()
@@ -842,7 +846,7 @@ class MovedRulesTests(TurnSetup):
         note = turn.relayed["words"]
         self.assertTrue(note.startswith("主号的 Gemini 额度用完了（") and note.endswith("恢复），换副号开新会话接着做"), note)
         self.assertFalse(self.probes.exists())  # Nothing asked: the other topic did.
-        self.assertIn("followed run=33333333 from=主号 to=副号", (self.state / "accounts.log").read_text())
+        self.assertIn("followed run=33333333 from=主号 to=副号", self.accounts_log.read_text())
 
     def choose(self, **fields):
         """The owner's 只用这个号 (``only``) or 暂停 (``paused``) as the state keeps it (older pages set them)."""
@@ -1112,7 +1116,7 @@ class ManualControlTests(TurnSetup):
         self.assertEqual(state["manual"], {})
         self.assertEqual(agy_accounts.pick(state, listed, "gemini", now + 20, self.real).name, "主号")
         # accounts.log records manual lines.
-        log_text = (self.state / "accounts.log").read_text(encoding="utf-8")
+        log_text = self.accounts_log.read_text(encoding="utf-8")
         self.assertIn("manual by=web action=use account=副号 groups=gemini move=1", log_text)
         self.assertIn("manual by=web action=use account=副号 groups=gemini move=0", log_text)
         self.assertIn("manual by=web action=only account=主号", log_text)
@@ -1195,7 +1199,7 @@ class ManualControlTests(TurnSetup):
         third = agy_accounts.probe_one(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), "副号", by="web", now=now + 121)
         self.assertEqual((third["ok"], third["cooled"]), (True, False))
         self.assertEqual(len(self.probes.read_text().splitlines()), 2)
-        log_text = (self.state / "accounts.log").read_text(encoding="utf-8")
+        log_text = self.accounts_log.read_text(encoding="utf-8")
         self.assertIn("manual by=web action=probe account=副号 ok=1", log_text)
 
     def test_topic_counts_and_snapshots_emit_pinned_topics_mode_and_actions(self):

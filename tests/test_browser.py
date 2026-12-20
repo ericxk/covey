@@ -328,8 +328,11 @@ class TurnToolsTest(unittest.TestCase):
 
 STUB = r'''
 import json, os, socket, sys, time
+from pathlib import Path
+sys.path.insert(0, __REPO__)
+from covey.core import browser_client
 home = sys.argv[sys.argv.index("--home") + 1]
-folder = os.path.join(home, "service")
+folder = str(browser_client.service_dir(Path(home)))
 os.makedirs(folder, exist_ok=True)
 with open(os.path.join(folder, "stub-starts"), "a") as f:
     f.write(f"{os.getpid()} {sys.argv[2]} {os.environ.get('SECRET_TOKEN', '')}\n")
@@ -363,10 +366,13 @@ class ManagerTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         base = Path(tmp.name)
         self.root, self.data = base / "services-root", base / "data"
+        import shutil
         self.home = self.data / "web-browser"
+        self.addCleanup(shutil.rmtree, browser_client.runtime_root(self.home), ignore_errors=True)
+        self.addCleanup(shutil.rmtree, browser_client.log_file(self.home).parent, ignore_errors=True)
         python = self.data / "proxy-web" / "venv" / "bin" / "python"
         python.parent.mkdir(parents=True)
-        (base / "stub.py").write_text(STUB)
+        (base / "stub.py").write_text(STUB.replace("__REPO__", repr(str(Path(__file__).resolve().parents[1]))))
         python.write_text(f"#!/bin/sh\nexec {sys.executable} {base / 'stub.py'} \"$@\"\n")
         python.chmod(0o755)
         self.logged = []
@@ -770,14 +776,16 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(browser_host.sys, "stderr", _BrokenStream()):
             browser_host.log("still alive on quota full")
 
-        svc_log = self.host.folder / browser_host.LOG
+        import shutil
+        svc_log = browser_client.log_file(self.host.home)
+        self.addCleanup(shutil.rmtree, svc_log.parent, ignore_errors=True)
         svc_log.parent.mkdir(parents=True, exist_ok=True)
         svc_log.write_bytes(b"b" * 200)
         old_ino = svc_log.stat().st_ino
         self.host.log_rotated_at = -60.0
         with mock.patch.object(browser_host, "LOG_BYTES", 100), mock.patch.object(self.host, "write_state"):
             await self.host.tend_once()
-        backup = self.host.folder / f"{browser_host.LOG}.1"
+        backup = svc_log.with_name(f"{svc_log.name}.1")
         self.assertTrue(backup.is_file())
         self.assertEqual(backup.stat().st_ino, old_ino)
         self.assertNotEqual(svc_log.stat().st_ino, old_ino)

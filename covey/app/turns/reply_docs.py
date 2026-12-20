@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import time
+from pathlib import Path
 
 from covey.core import rich_md
 from covey.core.rich_md import card_markdown
@@ -155,8 +156,10 @@ def export_markdown_doc(state_dir, profile, markdown, *, title, log, folder_name
     if not body:
         raise ValueError("分享内容为空，无法生成飞书文档")
 
+    from covey.core import paths as core_paths
+
     folder = _share_folder(state_dir, profile, owner_id, folder_name, log)
-    with private_folder(state_dir, STATE + "/share-staging") as staging:
+    with private_folder(core_paths.tmpdir(Path(state_dir)), STATE + "/share-staging") as staging:
         name = "share.md"
         write_private_text(staging / name, card_markdown(body))
         imported = drive_call(profile, "+import", "--file", name, "--type", "docx", "--name", clean_title,

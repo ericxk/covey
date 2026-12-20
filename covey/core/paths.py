@@ -7,10 +7,14 @@ supplies --state-dir or the backend STATE_DIR.
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import subprocess
 from pathlib import Path
 import covey.core.env as cenv
+from covey.core import local_paths
+
+_LOG = logging.getLogger(__name__)
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -139,9 +143,15 @@ def tmpdir_override(environ=None) -> Path | None:
 
 
 def tmpdir(state_dir: Path, environ=None) -> Path:
-    """Service and task scratch root: COVEY_TMPDIR, else <state-dir>/tmp."""
+    """Service and task scratch root: COVEY_TMPDIR when set, else host-local ``runtime_tmp`` (falling back to ``<state-dir>/tmp``)."""
     override = tmpdir_override(environ)
-    return override if override is not None else Path(state_dir) / "tmp"
+    if override is not None:
+        return override
+    try:
+        return local_paths.runtime_tmp(state_dir, environ=environ, probe_write=False)
+    except OSError as exc:
+        _LOG.warning("local runtime_tmp unavailable for %s, falling back to state tmp: %s", state_dir, exc)
+        return Path(state_dir) / "tmp"
 
 
 def main() -> None:

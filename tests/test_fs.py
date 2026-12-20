@@ -375,5 +375,98 @@ class DarwinStatfsAbiTest(unittest.TestCase):
             self.assertEqual(info.fstype, "smbfs")
 
 
+class DeviceShimAndProcfsNetworkFsSyncTest(unittest.TestCase):
+    """Ensure self-contained device_shim.py and procfs.py agree with covey.state.fs on network filesystems."""
+
+    def _load_device_shim(self):
+        import importlib.util
+
+        shim_path = Path(__file__).resolve().parents[1] / "covey" / "core" / "device_shim.py"
+        spec = importlib.util.spec_from_file_location("_test_device_shim_isolated", shim_path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_device_shim_network_fs_constants_and_classification_match_state_fs(self):
+        shim = self._load_device_shim()
+        self.assertTrue(fs.NETWORK_FS.issubset(set(shim.NETWORK_FS)), sorted(fs.NETWORK_FS - set(shim.NETWORK_FS)))
+        self.assertEqual(tuple(getattr(shim, "NETWORK_FS_PREFIXES", ())), fs.NETWORK_FS_PREFIXES)
+        self.assertEqual(set(getattr(shim, "LOCAL_FUSE_ALLOW", ())), set(fs.LOCAL_FUSE_ALLOW))
+
+        samples = (
+            "nfs",
+            "nfs4",
+            "nfs3",
+            "cifs",
+            "smbfs",
+            "smb3",
+            "afpfs",
+            "webdav",
+            "virtiofs",
+            "virtio_pfs_010309",
+            "virtio_pfs_custom",
+            "pfuse_010309.bds_fuse.bin",
+            "pfuse_custom",
+            "fuse",
+            "fuse.sshfs",
+            "fuse.s3fs",
+            "fuse.juicefs",
+            "osxfuse",
+            "macfuse",
+            "ext4",
+            "xfs",
+            "btrfs",
+            "overlay",
+            "apfs",
+            "fuseblk",
+            "fuse.ntfs",
+            "fuse.ntfs-3g",
+            "fuse.exfat",
+            "fuse.encfs",
+            "fuse.gocryptfs",
+            "tmpfs",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve() / "item"
+            target.mkdir()
+            for kind in samples:
+                fake_mounts = f"src / ext4 rw 0 0\nsrc {target} {kind} rw 0 0\n"
+                with mock.patch("builtins.open", mock.mock_open(read_data=fake_mounts)):
+                    got_kind, is_net = shim.filesystem_of(str(target))
+                expected = fs.classify_tier(kind) == "network"
+                self.assertEqual(got_kind, kind)
+                self.assertEqual(is_net, expected, f"device_shim mismatch for fstype={kind!r}")
+
+    def test_procfs_network_and_filesystem_match_state_fs_and_preserve_missing_none(self):
+        from covey.core import procfs
+
+        self.assertTrue(fs.NETWORK_FS.issubset(set(procfs.NETWORK_FS)))
+        for kind in (
+            "nfs4",
+            "virtio_pfs_010309",
+            "pfuse_010309.bds_fuse.bin",
+            "fuse.juicefs",
+            "afpfs",
+            "webdav",
+            "ext4",
+            "overlay",
+            "fuseblk",
+            "fuse.ntfs",
+            "tmpfs",
+        ):
+            self.assertEqual(procfs.network(kind), fs.classify_tier(kind) == "network", kind)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            mountinfo = root / "mountinfo"
+            mountinfo.write_text(
+                _mount_line(1, "/", "rw", "ext4", "rw")
+                + _mount_line(2, str(root / "cloud"), "rw", "virtio_pfs_010309", "rw"),
+                encoding="utf-8",
+            )
+            self.assertEqual(procfs.filesystem(root / "cloud" / "state", mountinfo=mountinfo), "virtio_pfs_010309")
+            self.assertIsNone(procfs.filesystem(root, mountinfo=root / "does-not-exist"))
+
+
 if __name__ == "__main__":
     unittest.main()

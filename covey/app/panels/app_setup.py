@@ -302,9 +302,13 @@ class AppSetup:
     def follow(self, ctx, message_id, argv, folder, steps, state, progress):
         """Run the console process and follow its lines: the QR replied under the card, the steps on it. Its last
         ``done`` or ``failed`` line (``detail`` when it ended without one)."""
-        env = {**os.environ, "TMPDIR": str(folder)}
+        from covey.core import paths as core_paths
+
+        local_tmp = core_paths.tmpdir(Path(ctx.state_dir))
+        local_tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+        child_env = {**os.environ, "TMPDIR": str(local_tmp), "TMP": str(local_tmp), "TEMP": str(local_tmp)}
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                                text=True, cwd=str(folder), env=env, start_new_session=True)
+                                text=True, cwd=str(folder), env=child_env, start_new_session=True)
         timer = threading.Timer(RUN_SECONDS, lambda: stop_group(proc, 10))
         timer.daemon = True
         timer.start()

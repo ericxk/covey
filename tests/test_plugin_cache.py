@@ -139,7 +139,7 @@ class KeptWhileTheFilesStay(Base):
     def test_the_agents_the_model_labels_and_the_artifacts_ask_for_are_read_once(self):
         install(self.paths, acp_manifest(), ["bridge.py"], config={"endpoint": "http://127.0.0.1:9"})
         first = acp_agents.plugin_agents(self.paths)
-        self.assertEqual(dict(first["acme"].env), {"ACME_URL": "http://127.0.0.1:9"})
+        self.assertEqual(dict(first["acme"].env)["ACME_URL"], "http://127.0.0.1:9")
         providers.provider_of("acp", "acme/m1")  # The default data home's (COVEY_DATA_HOME): a key of its own.
         acp_agents.agent_dirs()
         seen = self.reads()
@@ -236,13 +236,13 @@ class BuiltAgainWhenAFileChanges(Base):
         acp_agents.plugin_agents(self.paths)
         self.assertEqual(seen, [])
         plugin_store.write_config(self.paths, "acme-agent", {"endpoint": "http://127.0.0.1:7"})
-        self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env), {"ACME_URL": "http://127.0.0.1:7"})
+        self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env)["ACME_URL"], "http://127.0.0.1:7")
         plugin_store.set_enabled(self.paths, "acme-agent", False)
         self.assertEqual(acp_agents.plugin_agents(self.paths), {})
         plugin_store.set_enabled(self.paths, "acme-agent", True)
         self.assertIn("acme", acp_agents.plugin_agents(self.paths))
         plugin_store.delete_config(self.paths, "acme-agent")
-        self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env), {"ACME_URL": "http://127.0.0.1:1"})
+        self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env)["ACME_URL"], "http://127.0.0.1:1")
         plugin_store.remove_installed(self.paths, "acme-agent")
         self.assertEqual(acp_agents.plugin_agents(self.paths), {})
         self.assertNotIn(".acme-home", acp_agents.agent_dirs(self.paths))
@@ -271,10 +271,10 @@ class BuiltAgainWhenAFileChanges(Base):
         with self.window_passed():
             self.assertEqual(acp_agents.plugin_agents(self.paths)["acme"].title, "Acme Two")
         plugin_store.write_config(self.paths, "acme-agent", {"endpoint": "http://127.0.0.1:9"})
-        self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env), {"ACME_URL": "http://127.0.0.1:9"})
+        self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env)["ACME_URL"], "http://127.0.0.1:9")
         replace_behind(self.paths.plugin_config_file("acme-agent"), lambda data: data.update(endpoint="http://127.0.0.1:5"))
         with self.window_passed():
-            self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env), {"ACME_URL": "http://127.0.0.1:5"})
+            self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env)["ACME_URL"], "http://127.0.0.1:5")
 
     def test_a_failed_manifest_read_is_not_kept(self):
         install(self.paths, acp_manifest(), ["bridge.py"])
@@ -383,7 +383,7 @@ class AStatIsReusedForASecond(Base):
         self.assertEqual(sent, [], "files stat'ed less than STAT_REUSE_SECONDS ago are not stat'ed again")
         # This process's write: seen at the very next use, within the window (``changed``).
         plugin_store.write_config(self.paths, "acme-agent", {"endpoint": "http://127.0.0.1:7"})
-        self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env), {"ACME_URL": "http://127.0.0.1:7"})
+        self.assertEqual(dict(acp_agents.plugin_agents(self.paths)["acme"].env)["ACME_URL"], "http://127.0.0.1:7")
         plugin_store.set_enabled(self.paths, "acme-agent", False)
         self.assertEqual(acp_agents.plugin_agents(self.paths), {})
         self.assertEqual(sent, [])

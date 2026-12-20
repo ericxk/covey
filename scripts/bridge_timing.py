@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
 import re
 import sys
 from collections import defaultdict
@@ -84,18 +85,86 @@ def feishu_delay(fields):
     return round(t0 - stamp)
 
 
+def _dedup_paths(candidates: list[Path]) -> list[Path]:
+    seen: set[tuple[int, int]] = set()
+    unique: list[Path] = []
+    for path in candidates:
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        ident = (st.st_dev, st.st_ino)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        unique.append(path)
+    return unique
+
+
+def _runner_log_for(run_dir: Path) -> Path | None:
+    runner_json = run_dir / "runner.json"
+    if runner_json.is_file():
+        try:
+            info = json.loads(runner_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            info = None
+        if isinstance(info, dict):
+            raw = str(info.get("log_path") or "").strip()
+            if raw:
+                candidate = Path(raw)
+                if candidate.exists():
+                    return candidate
+    legacy = run_dir / "runner.log"
+    return legacy if legacy.exists() else None
+
+
 def log_files(state: Path) -> list:
-    """Oldest first: bridge.log.4 .. bridge.log.1, bridge.log, then each runner.log."""
-    rotated = sorted(state.glob("bridge.log.*"), key=lambda p: -int(p.suffix[1:]) if p.suffix[1:].isdigit() else 0)
-    main = [state / "bridge.log"] if (state / "bridge.log").exists() else []
-    return rotated + main + sorted(state.glob("runs/*/runner.log"))
+    """Oldest first: rotated bridge.log.* and bridge.log (host-local and legacy, inode-deduped), then each runner log."""
+    bridge_dirs = [state]
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    try:
+        from covey.core import local_paths
+        local_dir = local_paths.bridge_logs_dir(state, probe_write=False)
+        if local_dir != state:
+            bridge_dirs = [local_dir, state]
+    except (ImportError, OSError):
+        pass
+
+    rotated_raw: list[tuple[int, Path]] = []
+    mains_raw: list[Path] = []
+    for folder in bridge_dirs:
+        if not folder.is_dir():
+            continue
+        for item in folder.glob("bridge.log.*"):
+            suffix = item.name[len("bridge.log."):]
+            if suffix.isdigit():
+                rotated_raw.append((int(suffix), item))
+        main_log = folder / "bridge.log"
+        if main_log.exists():
+            mains_raw.append(main_log)
+    rotated_raw.sort(key=lambda pair: (-pair[0], str(pair[1])))
+    bridge_logs = _dedup_paths([path for _, path in rotated_raw] + mains_raw)
+
+    runner_raw: list[Path] = []
+    runs_dir = state / "runs"
+    if runs_dir.is_dir():
+        for run_dir in sorted(runs_dir.iterdir()):
+            if not run_dir.is_dir():
+                continue
+            found = _runner_log_for(run_dir)
+            if found is not None:
+                runner_raw.append(found)
+    return bridge_logs + _dedup_paths(runner_raw)
 
 
 def read(paths) -> list:
-    """(time, kind, fields, side) of every timing line; side is 'runner' for a runner.log."""
+    """(time, kind, fields, side) of every timing line; side is 'runner' for runner logs (``runner.log`` or ``runs/<key>.log``)."""
     rows = []
     for path in paths:
-        side = "runner" if Path(path).name == "runner.log" else "bridge"
+        name = Path(path).name
+        side = "bridge" if (name == "bridge.log" or re.fullmatch(r"bridge\.log\.\d+", name)) else "runner"
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
                 for line in handle:

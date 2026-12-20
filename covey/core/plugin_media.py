@@ -8,6 +8,7 @@ verifies the leading magic bytes are one of the picture formats the web page dis
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import os
 import stat
 from pathlib import Path
@@ -32,23 +33,42 @@ def sniff(data: bytes) -> str | None:
     return None
 
 
-def _open_regular_file(root: Path, file_path: object, max_bytes: int, *, label: str = "文件") -> tuple[str, int, os.stat_result]:
-    """Validate and open a regular file inside ``root`` without following any symlink below ``root``."""
+def _open_regular_file(
+    roots: Path | Sequence[Path],
+    file_path: object,
+    max_bytes: int,
+    *,
+    label: str = "文件",
+) -> tuple[str, int, os.stat_result]:
+    """Validate and open a regular file inside one of ``roots`` without following any symlink below that root."""
     if not isinstance(file_path, str) or not file_path or "\x00" in file_path:
         raise MediaRefused(f"插件没给出{label}路径")
     path = Path(file_path)
     if not path.is_absolute() or os.path.normpath(file_path) != file_path:
         raise MediaRefused(f"插件给的{label}路径不是规范的绝对路径")
-    try:
-        base = root.resolve(strict=True)  # The data root itself may sit behind a link; nothing below it may.
-    except OSError as exc:
-        raise MediaRefused("插件数据目录不存在") from exc
-    try:
-        parts = path.relative_to(base).parts
-    except ValueError:
-        raise MediaRefused(f"{label}不在插件自己的数据目录里") from None
+    raw_roots = (roots,) if isinstance(roots, (str, os.PathLike)) else tuple(roots)
+    existing_bases: list[Path] = []
+    for candidate in raw_roots:
+        try:
+            existing_bases.append(Path(candidate).resolve(strict=True))
+        except OSError:
+            continue
+    if not existing_bases:
+        raise MediaRefused("插件数据目录不存在")
+    matched_base: Path | None = None
+    parts: tuple[str, ...] = ()
+    for base in existing_bases:
+        try:
+            parts = path.relative_to(base).parts
+            matched_base = base
+            break
+        except ValueError:
+            continue
+    if matched_base is None:
+        raise MediaRefused(f"{label}不在插件自己的数据目录里")
     if not parts:
         raise MediaRefused(f"插件给的{label}路径是目录")
+    base = matched_base
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for name in parts[:-1]:
@@ -76,16 +96,16 @@ def _open_regular_file(root: Path, file_path: object, max_bytes: int, *, label: 
     return str(base.joinpath(*parts)), leaf, info
 
 
-def inspect_file(root: Path, file_path: object, max_bytes: int, *, label: str = "图片") -> tuple[str, int, int]:
-    """Safely validate and stat a regular file inside ``root`` without reading its body: ``(path, size, mtime_ns)``."""
-    canonical, leaf, info = _open_regular_file(root, file_path, max_bytes, label=label)
+def inspect_file(roots: Path | Sequence[Path], file_path: object, max_bytes: int, *, label: str = "图片") -> tuple[str, int, int]:
+    """Safely validate and stat a regular file inside ``roots`` without reading its body: ``(path, size, mtime_ns)``."""
+    canonical, leaf, info = _open_regular_file(roots, file_path, max_bytes, label=label)
     os.close(leaf)
     return canonical, info.st_size, info.st_mtime_ns
 
 
-def read_file(root: Path, file_path: object, max_bytes: int, *, label: str = "文件") -> bytes:
-    """Read raw bytes of a regular file at ``file_path`` inside ``root`` without following symlinks below ``root``."""
-    _, leaf, _ = _open_regular_file(root, file_path, max_bytes, label=label)
+def read_file(roots: Path | Sequence[Path], file_path: object, max_bytes: int, *, label: str = "文件") -> bytes:
+    """Read raw bytes of a regular file at ``file_path`` inside ``roots`` without following symlinks below the root."""
+    _, leaf, _ = _open_regular_file(roots, file_path, max_bytes, label=label)
     try:
         with os.fdopen(leaf, "rb", closefd=False) as stream:
             data = stream.read(max_bytes + 1)
@@ -96,9 +116,9 @@ def read_file(root: Path, file_path: object, max_bytes: int, *, label: str = "�
     return data
 
 
-def read_picture(root: Path, file_path: object, max_bytes: int) -> tuple[bytes, str]:
-    """The bytes and type of the picture at ``file_path`` inside ``root`` (the plugin's data directory). MediaRefused otherwise."""
-    data = read_file(root, file_path, max_bytes, label="图片")
+def read_picture(roots: Path | Sequence[Path], file_path: object, max_bytes: int) -> tuple[bytes, str]:
+    """The bytes and type of the picture at ``file_path`` inside ``roots`` (data/cache directories). MediaRefused otherwise."""
+    data = read_file(roots, file_path, max_bytes, label="图片")
     mime = sniff(data)
     if mime is None:
         raise MediaRefused("文件内容不是能显示的图片格式")

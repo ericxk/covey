@@ -321,13 +321,13 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "im.threads": "拉取话题群的话题卡片列表与最新回复预览",
     "im.thread_messages": "拉取单个话题串的主贴与按位次正序排列的回复流",
     "im.members": "拉取群成员列表供 @ 补全与头像展示",
-    "im.media": "按消息与资源键下载图片、普通文件、语音或视频到插件数据目录并返回本地路径（图片带 variant：thumb 缩略档、full 原图）",
+    "im.media": "按消息与资源键下载图片、普通文件、语音或视频到插件数据或缓存目录并返回本地路径（图片带 variant：thumb 缩略档、full 原图）",
     "im.avatars": "批量拉取联系人与群头像（单次最多 20 个键）",
     "im.send": "在工作台聊天页向目标会话发送文本、图片、文件或新话题",
     "im.reply": "在工作台聊天页回复指定消息或话题（可附带图片或文件）",
     "im.mark_read": "仅在插件本地记录工作台已读游标与角标汇总（绝不上报上游平台已读态）",
     "im.merge_forward": "展开一条合并转发消息里的原消息列表（只读，嵌套过深时标 depth_limited）",
-    "im.emojis": "按表情 key 批量取表情图存到插件数据目录（单次最多 64 个键）",
+    "im.emojis": "按表情 key 批量取表情图存到插件数据或缓存目录（单次最多 64 个键）",
     "im.read_state": "只读查询消息的已读未读人数或单条消息的已读未读成员（绝不产生已读回执）",
     "im.forward": "把一条或几条消息逐条或合并转发到别的会话（写操作，三态回执）",
     "im.recall": "撤回使用者自己发出的一条消息（写操作）",
@@ -4992,7 +4992,8 @@ class WebPlugins:
         ``variant`` size (``full_later``: its thumbnail now, the full size behind it), noted as that resource's: put_bytes'
         answer. ValueError when it cannot be shown, TimeoutError while another upload holds the images."""
         try:
-            picture, mime = plugin_media.read_picture(mgr.paths.plugin_data_dir(pid), resp.get("file_path"), plugin_media.MAX_BYTES)
+            media_roots = (mgr.paths.plugin_data_dir(pid), mgr.paths.plugin_cache_dir(pid))
+            picture, mime = plugin_media.read_picture(media_roots, resp.get("file_path"), plugin_media.MAX_BYTES)
         except plugin_media.MediaRefused as exc:
             self.runtime.log(f"plugin {pid} im.media refused: {exc}")
             raise ValueError(f"图片没取到：{exc}") from None
@@ -5030,7 +5031,8 @@ class WebPlugins:
         if not isinstance(resp, dict) or _json_bytes(resp) > max_bytes:
             raise ValueError(f"{rpc_method} 返回格式异常")
         try:
-            raw_bytes = plugin_media.read_file(mgr.paths.plugin_data_dir(pid), resp.get("file_path"), plugin_media.MAX_BYTES)
+            media_roots = (mgr.paths.plugin_data_dir(pid), mgr.paths.plugin_cache_dir(pid))
+            raw_bytes = plugin_media.read_file(media_roots, resp.get("file_path"), plugin_media.MAX_BYTES)
         except plugin_media.MediaRefused as exc:
             self.runtime.log(f"plugin {pid} im.media file refused: {exc}")
             raise ValueError(f"文件没取到：{exc}") from None
@@ -5139,7 +5141,7 @@ class WebPlugins:
         read there without trusting the path the way ``im.media`` pictures are read and sent up as thumbnails only: the page's
         small-picture batch keeps those of at most 32 KiB in its database next to its hot cache, so no proxy endpoint is needed.
         Returns key → web image id for the keys asked for and shown, in the plugin's order; rows for keys not asked are ignored."""
-        data_dir = mgr.paths.plugin_data_dir(pid)
+        media_roots = (mgr.paths.plugin_data_dir(pid), mgr.paths.plugin_cache_dir(pid))
         shown: dict[str, str] = {}
         if self.put_image_files is not None:
             file_items: list[tuple[str, str, int, int]] = []
@@ -5150,7 +5152,7 @@ class WebPlugins:
                     continue
                 seen_keys.add(key)
                 try:
-                    safe_path, size, mtime_ns = plugin_media.inspect_file(data_dir, row.get("file_path"), plugin_media.MAX_BYTES)
+                    safe_path, size, mtime_ns = plugin_media.inspect_file(media_roots, row.get("file_path"), plugin_media.MAX_BYTES)
                 except plugin_media.MediaRefused as exc:
                     self.runtime.log(f"plugin {pid} {rpc_method} refused one: {exc}")
                     continue
@@ -5159,7 +5161,7 @@ class WebPlugins:
                 try:
                     uploaded = self.put_image_files(
                         [
-                            (safe_path, size, mtime_ns, lambda p=safe_path: plugin_media.read_picture(data_dir, p, plugin_media.MAX_BYTES))
+                            (safe_path, size, mtime_ns, lambda p=safe_path: plugin_media.read_picture(media_roots, p, plugin_media.MAX_BYTES))
                             for _, safe_path, size, mtime_ns in file_items
                         ],
                         thumb_only=True,
@@ -5178,7 +5180,7 @@ class WebPlugins:
                 continue
             seen_keys.add(key)
             try:
-                picture, mime = plugin_media.read_picture(data_dir, row.get("file_path"), plugin_media.MAX_BYTES)
+                picture, mime = plugin_media.read_picture(media_roots, row.get("file_path"), plugin_media.MAX_BYTES)
             except plugin_media.MediaRefused as exc:
                 self.runtime.log(f"plugin {pid} {rpc_method} refused one: {exc}")
                 continue
@@ -5794,8 +5796,12 @@ class WebPlugins:
                     },
                     False,
                 )
-            upload_root = mgr.paths.plugin_data_dir(pid) / OUTBOUND_UPLOAD_DIR
-            self._sweep_expired_outbound_uploads(upload_root)
+            data_upload_root = mgr.paths.plugin_data_dir(pid) / OUTBOUND_UPLOAD_DIR
+            cache_upload_root = mgr.paths.plugin_cache_dir(pid) / OUTBOUND_UPLOAD_DIR
+            self._sweep_expired_outbound_uploads(data_upload_root)
+            self._sweep_expired_outbound_uploads(cache_upload_root)
+            caps = mgr.supervisor.plugin_capabilities(pid)
+            upload_root = cache_upload_root if caps.get("outbound_upload_in_cache_dir") is True else data_upload_root
             stage_dir = upload_root / f"op-{uuid.uuid4().hex}"
             try:
                 upload_root.mkdir(parents=True, exist_ok=True)
@@ -7245,6 +7251,9 @@ class _PanelMcpSession:
         self._closed = False
         self.last_used_mono = time.monotonic()
         self._log_ring = spec.log_ring
+        for key, value in spec.env:
+            if key in ("COVEY_PLUGIN_CACHE_DIR", "COVEY_PLUGIN_LOG_DIR", "TMPDIR") and value:
+                plugin_store.ensure_private_dir(Path(value))
         child_env = {k: v for k, v in os.environ.items() if k in plugin_rpc.SAFE_PASSTHROUGH or k.startswith("LC_")}
         child_env.update(dict(spec.env))
         try:

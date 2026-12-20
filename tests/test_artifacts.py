@@ -215,8 +215,10 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
         self.assertIn("[result.txt](https://drive/file/box5)", listing)
         # The folder link is its own element, never glued to the last file line.
         self.assertNotIn("https://drive/folder/fld4", listing)
+        from covey.core import local_paths
+        upload_stage = local_paths.state_cache_dir(self.ctx.state_dir, "artifact-upload", probe_write=False)
         self.assertIn("https://drive/folder/fld4", notes[-1])
-        self.assertFalse(list((self.ctx.state_dir / "artifact-upload").iterdir()))
+        self.assertFalse(list(upload_stage.iterdir()) if upload_stage.exists() else [])
         self.file.write_text("changed")
         with patch:
             self.app.artifacts.upload_artifacts(self.ctx_topic, self.record)
@@ -401,9 +403,11 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
         with zipfile.ZipFile(io.BytesIO(self.uploaded["out.zip"])) as packed:
             self.assertEqual(packed.namelist(), ["out/a.txt", "out/sub/b.txt"])
             self.assertEqual(packed.read("out/sub/b.txt"), b"b")
-        # Packed in the state's staging folder, which is emptied; the workspace is untouched.
-        self.assertTrue(all(Path(cwd).parent == self.ctx.state_dir / "artifact-upload" for argv, cwd in calls if "+upload" in argv))
-        self.assertFalse(list((self.ctx.state_dir / "artifact-upload").iterdir()))
+        from covey.core import local_paths
+        upload_stage = local_paths.state_cache_dir(self.ctx.state_dir, "artifact-upload", probe_write=False)
+        # Packed in the host-local staging folder, which is emptied; the workspace is untouched.
+        self.assertTrue(all(Path(cwd).parent == upload_stage for argv, cwd in calls if "+upload" in argv))
+        self.assertFalse(list(upload_stage.iterdir()) if upload_stage.exists() else [])
         self.assertEqual(sorted(p.relative_to(out) for p in out.rglob("*")), listing)
         panel = drive_artifact_panel(drive_paths(self.record), self.record, self.ctx_topic.topic_id, ledger)
         self.assertEqual(panel["header"]["title"]["content"], "产物 2 个 · result.txt 等")
@@ -453,8 +457,10 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
         with patch:
             ledger = self.app.artifacts.upload_artifacts(self.ctx_topic, self.record)
         self.assertEqual(ledger["errors"], {artifact_key(str(out)): "目录超过 200 MB，未打包"})
+        from covey.core import local_paths
+        upload_stage = local_paths.state_cache_dir(self.ctx.state_dir, "artifact-upload", probe_write=False)
         self.assertEqual(list(self.uploaded), ["result.txt"])
-        self.assertFalse(list((self.ctx.state_dir / "artifact-upload").iterdir()))
+        self.assertFalse(list(upload_stage.iterdir()) if upload_stage.exists() else [])
         panel = drive_artifact_panel(drive_paths(self.record), self.record, self.ctx_topic.topic_id, ledger)
         listing = next(e["content"] for e in panel["elements"] if e["tag"] == "markdown")
         self.assertIn("out：目录超过 200 MB，未打包", listing)

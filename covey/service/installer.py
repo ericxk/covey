@@ -53,6 +53,7 @@ from pathlib import Path
 from covey.core import app_manifest, butler_settings, claude_retention, extensions, first_import, gateways, history_index, home, qr
 from covey.core import upgrader, welcome
 from covey.core import env as cenv
+from covey.core import local_paths
 from covey.core.paths import REPO_ROOT, data_home, main_checkout
 from covey.core.process import service_key
 from covey.core.state import read_json, write_json
@@ -350,11 +351,28 @@ class Installer:
         folder.mkdir(parents=True, exist_ok=True)
         return folder / f"{name}.log"
 
+    def _local_tmp(self) -> Path:
+        """Executable host-local temporary directory for install/probe scratch (falls back to ``<data>/tmp``)."""
+        try:
+            folder = local_paths.deploy_tmp(self.data, "install", probe_write=False)
+            folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+            return folder
+        except OSError as exc:
+            self.note(f"本机临时目录不可用，回退到数据根 tmp：{exc}")
+            fallback = self.data / "tmp"
+            fallback.mkdir(parents=True, exist_ok=True)
+            return fallback
+
+    def _probe_dir(self) -> Path:
+        """Host-local cache directory for ``harness-probe`` results."""
+        return local_paths.core_cache_dir(self.data, "harness-probe", probe_write=False)
+
     def run_logged(self, name, argv, **kwargs):
         """Run ``argv`` with its output in install-logs/<name>.log; (returncode, the log's last lines)."""
         path = self.log(name)
+        child_env = kwargs.pop("env", None) or self.env
         with open(path, "w") as sink:
-            done = subprocess.run(argv, env=self.env, stdout=sink, stderr=subprocess.STDOUT, **kwargs)
+            done = subprocess.run(argv, env=child_env, stdout=sink, stderr=subprocess.STDOUT, **kwargs)
         tail = " | ".join(path.read_text(errors="replace").strip().splitlines()[-3:])
         return done.returncode, tail
 
@@ -375,8 +393,11 @@ class Installer:
                        next="换一个自己能写的目录：./install --data-home ~/covey-data") from None
         if not os.access(self.data, os.W_OK):
             raise Fail(f"数据根不可写：{self.data}", next="换一个自己能写的目录：./install --data-home ~/covey-data")
+        local_tmp = self._local_tmp()
         self.env["LARK_BRIDGE_DATA_HOME"] = str(self.data)
-        self.env.setdefault("TMPDIR", str(self.data / "tmp"))
+        self.env.setdefault("TMPDIR", str(local_tmp))
+        self.env.setdefault("TMP", str(local_tmp))
+        self.env.setdefault("TEMP", str(local_tmp))
         self.env["PLAYWRIGHT_BROWSERS_PATH"] = str(self.data / "browsers")
         self.workdir, made = self.choose_workdir()
         try:
@@ -583,13 +604,15 @@ class Installer:
         self.step(3, "检查 Harness（各调用一次模型）")
         installed = [n for n in PROBED if self.locate(n)]
         extra = self.run_hooks("ext_ensure", "ext_detect")
+        probe_dir = self._probe_dir()
+        local_tmp = str(self._local_tmp())
         for name in installed:
-            result = self.probe(name, self.env, cwd=str(self.data / "tmp"), directory=self.data / "harness-probe")
+            result = self.probe(name, self.env, cwd=local_tmp, directory=probe_dir)
             if result.kind == install_probe.NETWORK and not self.proxied():
                 url = self.ask_proxy(name)
                 if url:
                     self.use_proxy(url)
-                    result = self.probe(name, self.env, cwd=str(self.data / "tmp"), directory=self.data / "harness-probe")
+                    result = self.probe(name, self.env, cwd=local_tmp, directory=probe_dir)
             if result.ok:
                 self.working.append(name)
                 self.note(f"{name}：能调通")
@@ -734,7 +757,7 @@ class Installer:
 
     def open_browser(self, python):
         if self.browser is None:
-            self.browser_home = Path(tempfile.mkdtemp(prefix="login-", dir=self.data / "tmp"))
+            self.browser_home = Path(tempfile.mkdtemp(prefix="login-", dir=self._local_tmp()))
             os.chmod(self.browser_home, 0o700)
             if self.args.browser_login_dir:  # 验收用：从已登录的副本开始，不画二维码
                 source = Path(self.args.browser_login_dir).expanduser()
@@ -781,7 +804,7 @@ class Installer:
         self.say(f"\n手机第 {self.phone_step} 步：{title}\n    用飞书手机端扫下面的码，或在手机浏览器里打开：{link}")
         with contextlib.suppress(ValueError):
             draw(qr.matrix(link))
-            path = self.data / "tmp" / f"link-qr-{self.phone_step}.png"
+            path = self._local_tmp() / f"link-qr-{self.phone_step}.png"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(qr.png(qr.matrix(link)))
             os.chmod(path, 0o600)
@@ -1242,8 +1265,14 @@ class Installer:
             try:
                 venv = subprocess.run([python, "-c", "import sys; print(sys.prefix != sys.base_prefix)"], env=self.env,
                                       capture_output=True, text=True, timeout=30).stdout.strip() == "True"
+                pip_cache = local_paths.core_cache_dir(self.data, "pip-cache", probe_write=False)
+                pip_cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+                local_tmp = str(self._local_tmp())
+                pip_env = {**self.env, "PIP_CACHE_DIR": str(pip_cache),
+                           "TMPDIR": local_tmp, "TMP": local_tmp, "TEMP": local_tmp}
                 code, tail = self.run_logged("feishu-sdk", [python, "-m", "pip", "install", "--quiet",
-                                                            *([] if venv else ["--user"]), *SDK_REQUIREMENTS], timeout=600)
+                                                            *([] if venv else ["--user"]), *SDK_REQUIREMENTS],
+                                             env=pip_env, timeout=600)
             except (OSError, subprocess.TimeoutExpired) as exc:
                 code, tail = 1, type(exc).__name__
             ok = code == 0 and has()
@@ -1450,8 +1479,9 @@ class Installer:
                 saved = runtime_environment(self.env)
             except ValueError:
                 saved = {}
+        local_tmp = str(self._local_tmp())
         env = service_environment(base, saved)
-        env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(self.data / "tmp"))
+        env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=local_tmp, TMP=local_tmp, TEMP=local_tmp)
         return env
 
     def check_service_env(self):
@@ -1463,8 +1493,10 @@ class Installer:
         if not suspects:
             return
         env = self.service_probe_env()
+        local_tmp = str(self._local_tmp())
+        service_probe_dir = self._probe_dir() / "service"
         for name, found in suspects.items():
-            result = self.probe(name, env, cwd=str(self.data / "tmp"), directory=self.data / "harness-probe" / "service",
+            result = self.probe(name, env, cwd=local_tmp, directory=service_probe_dir,
                                 refresh=True)
             if result.ok:
                 self.note(f"{name}：服务的环境里也能调通")
@@ -1522,8 +1554,9 @@ class Installer:
         """Where the install put things, built-in capabilities and common commands (docs/install.md 装好以后):
         printed before the last line once a service is registered."""
         state = self.service_state()
+        bridge_log = local_paths.bridge_log(state, probe_write=False)
         environment = self.registered_environment() or {}
-        lines = ["", "装在这里：", f"    数据根      {self.data}", f"    状态目录    {state}（日志 {state / 'bridge.log'}）"]
+        lines = ["", "装在这里：", f"    数据根      {self.data}", f"    状态目录    {state}（日志 {bridge_log}）"]
         if self.workdir:
             lines.append(f"    主目录      {self.workdir}")
         words = self.feature_words(environment)
@@ -1559,7 +1592,8 @@ class Installer:
         if found:
             self.leftovers.append("服务起来了但还没就绪，诊断这么说：\n" + "\n".join(f"    {line}" for line in found))
         else:
-            self.leftovers.append(f"服务起来了但还没就绪；诊断：{command}；日志：{self.service_state() / 'bridge.log'}")
+            bridge_log = local_paths.bridge_log(self.service_state(), probe_write=False)
+            self.leftovers.append(f"服务起来了但还没就绪；诊断：{command}；日志：{bridge_log}")
 
     def waits_for_answer(self):
         """Whether the run waits for the first answer (``wait_answer``): in a terminal, once the service is ready, for a

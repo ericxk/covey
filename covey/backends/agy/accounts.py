@@ -325,8 +325,10 @@ def holding(state_dir, model, now=None) -> dict | None:
 
 def display_name(state_dir, model) -> str:
     """The launch catalog's name of ``model`` (backends/agy/bridge.py model_catalog's file), '' when it has none."""
+    from covey.core import local_paths
+
     try:
-        row = read_json(Path(state_dir) / "launch-models" / "agy.json").get("models", {}).get(model)
+        row = read_json(local_paths.state_cache_file(state_dir, "launch-models", "agy.json")).get("models", {}).get(model)
     except (OSError, ValueError, AttributeError):
         return ""
     return str(row.get("display_name") or "") if isinstance(row, dict) else ""
@@ -608,8 +610,12 @@ class Records:
     """``<state>/agy-accounts/``: the state every task runner shares, the log and the turns' accounts."""
 
     def __init__(self, state_dir):
-        self.folder = Path(state_dir) / FOLDER
-        self.log = line_log(self.folder / "accounts.log", max_bytes=LOG_LIMIT, keep=2, live=True)
+        from covey.core import local_paths
+
+        self.state_dir = Path(state_dir)
+        self.folder = self.state_dir / FOLDER
+        log_path = local_paths.bridge_logs_dir(self.state_dir, probe_write=False) / "accounts.log"
+        self.log = line_log(log_path, max_bytes=LOG_LIMIT, keep=2, live=True)
 
     def read(self) -> dict:
         try:
@@ -776,7 +782,9 @@ def read_usage(records, command, account, real, environ, run="") -> dict | None:
     """/usage of ``account`` (``buckets``), kept in the state as its last read; None when it said nothing (then it
     is ``unknown``, never taken for signed out), or when agy refused the account's region or eligibility
     (ELIGIBILITY_WORDS: held out then, ``hold_out``)."""
-    cwd = records.folder / "probe"
+    from covey.core import paths as core_paths
+
+    cwd = core_paths.tmpdir(records.folder.parent) / "agy-probe"
     ensure_private_dir(cwd)
     started = time.monotonic()
     found, said = probe(command, real if account.home is None else account.home, cwd, environ)
@@ -880,9 +888,11 @@ class Turn:
         return self.env_of(self.current)
 
     def env_of(self, account) -> dict:
+        from covey.core import paths as core_paths
+
         if account.home is None:
             return self.env
-        tmp = Path(self.ctx.state_dir) / "tmp"
+        tmp = core_paths.tmpdir(self.ctx.state_dir)
         sweep(tmp)
         home = self.stack.enter_context(AccountHome(tmp, self.real, account.home, prefix=f"{PREFIX}{os.getpid()}-"))
         return {**self.env, "HOME": str(home)}
@@ -1709,8 +1719,10 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
                     usage_groups[gkey] = ginfo
     catalog_models: dict = {}
     if active_items and usage_groups and any(model not in groups_map for model, _ in active_items):
+        from covey.core import local_paths
+
         try:
-            loaded = read_json(state_path / "launch-models" / "agy.json", {})
+            loaded = read_json(local_paths.state_cache_file(state_path, "launch-models", "agy.json"), {})
             if isinstance(loaded, dict) and isinstance(loaded.get("models"), dict):
                 catalog_models = loaded["models"]
         except (OSError, ValueError):

@@ -80,6 +80,7 @@ class Agent:
     session_lost: tuple = ()
     question_requests: tuple = ()
     verified: tuple = ()  # Of VERIFIABLE.
+    plugin_dirs: tuple = ()  # Pre-created host-local/data directories for plugin-contributed ACP agents.
 
     @property
     def prefix(self) -> str:
@@ -253,8 +254,19 @@ def _plugin_agents(resolved_paths: plugin_store.PluginPaths) -> dict[str, Agent]
         except (ValueError, plugin_manifest.ManifestError, OSError) as exc:
             LOG.warning("skipping invalid acp_agent %s from plugin %s: %s", spec.id, plugin_id, exc)
             continue
+        from covey.core import plugin_rpc
+
         config = plugin_store.read_config(resolved_paths, plugin_id)
-        env_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
+        data_dir = resolved_paths.plugin_data_dir(plugin_id)
+        cache_dir = resolved_paths.plugin_cache_dir(plugin_id)
+        log_dir = resolved_paths.plugin_log_dir(plugin_id)
+        context_pairs = plugin_rpc.plugin_context_env(
+            plugin_id, version, version_dir, data_dir, cache_dir, log_dir, create_dirs=False,
+        )
+        config_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
+        merged_env: dict[str, str] = dict(context_pairs)
+        merged_env.update(dict(config_pairs))
+        env_pairs = tuple(merged_env.items())
         found[spec.id] = Agent(
             name=spec.id,
             command=command,
@@ -273,6 +285,7 @@ def _plugin_agents(resolved_paths: plugin_store.PluginPaths) -> dict[str, Agent]
             session_lost=spec.session_lost,
             question_requests=spec.question_requests,
             verified=spec.verified,
+            plugin_dirs=(str(data_dir), str(cache_dir), str(cache_dir / "tmp"), str(log_dir)),
         )
     return found
 

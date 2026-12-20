@@ -9,7 +9,7 @@ also exposed via ``python3 -m covey.core.local_paths``) and write-side validatio
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass
 import hashlib
@@ -563,6 +563,81 @@ def resolve_existing_log(new_path: Path | str, legacy_path: Path | str) -> Path:
     if legacy.exists():
         return legacy
     return primary
+
+
+def data_home_for_service_root(root: Path | str) -> Path:
+    """Derive the data home for a Manager service root (``<data>/bridge-services`` -> ``<data>``, else ``root``)."""
+    path = Path(root)
+    return path.parent if path.name == "bridge-services" else path
+
+
+def state_cache_dir(
+    state_dir: Path | str,
+    name: str,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
+    """Host-local rebuildable cache directory scoped to one ``state_dir`` so sibling instances never collide."""
+    return core_cache_dir(state_dir, name, roots=roots, probe_write=probe_write)
+
+
+def state_cache_file(
+    state_dir: Path | str,
+    name: str,
+    filename: str,
+    for_write: bool = False,
+    legacy_path: Path | str | None = None,
+    roots: LocalRoots | None = None,
+    probe_write: bool = False,
+) -> Path:
+    """Host-local cache file for ``state_dir``; writers always use local disk, readers fall back read-only to legacy."""
+    primary = state_cache_dir(state_dir, name, roots=roots, probe_write=probe_write) / _safe_name(filename, "cache filename")
+    if for_write:
+        return primary
+    legacy = Path(legacy_path) if legacy_path is not None else Path(state_dir) / name / filename
+    return resolve_existing_log(primary, legacy)
+
+
+def dedup_existing_paths(candidates: Iterable[Path | str]) -> list[Path]:
+    """Return existing paths in order, deduplicated by ``(st_dev, st_ino)`` so compat symlinks are never double-counted."""
+    seen: set[tuple[int, int]] = set()
+    unique: list[Path] = []
+    for raw in candidates:
+        path = Path(raw)
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        identity = (st.st_dev, st.st_ino)
+        if identity in seen:
+            continue
+        seen.add(identity)
+        unique.append(path)
+    return unique
+
+
+def ensure_bridge_log_symlink(state_dir: Path | str, local_log: Path | str) -> bool:
+    """Best-effort compat symlink ``<state>/bridge.log -> <local_log>`` for older deploy scripts; never blocks startup."""
+    legacy = Path(state_dir) / "bridge.log"
+    target = Path(local_log)
+    if legacy == target:
+        return True
+    try:
+        if legacy.is_symlink():
+            if os.readlink(legacy) == str(target):
+                return True
+            legacy.unlink()
+        elif legacy.exists():
+            backup = Path(state_dir) / "bridge.log.pre-m1"
+            if not backup.exists() and not backup.is_symlink():
+                os.replace(legacy, backup)
+            else:
+                legacy.unlink()
+        os.symlink(str(target), legacy)
+        return True
+    except OSError as exc:
+        _LOG.debug("could not maintain compat bridge.log symlink %s -> %s: %s", legacy, target, exc)
+        return False
 
 
 def main(argv: Sequence[str] | None = None) -> int:

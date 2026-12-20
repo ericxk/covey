@@ -115,7 +115,9 @@ def facts(state_dir, record, now=None, *, procs=processes) -> dict:
     info = runner_info(directory) if directory is not None else None
     alive = bool(directory is not None and runner_alive(directory))
     rows = procs(info["pid"]) if alive and isinstance(info, dict) and isinstance(info.get("pid"), int) else []
-    quiet, lines = log_tail(directory / LOG, now) if directory is not None else (None, [])
+    raw_log = str(info.get("log_path") or "").strip() if isinstance(info, dict) else ""
+    runner_log = Path(raw_log) if raw_log else (directory / LOG if directory is not None else None)
+    quiet, lines = log_tail(runner_log, now) if runner_log is not None else (None, [])
     snapshot = None
     try:
         snapshot = load_trace(state_dir, record) if key else None

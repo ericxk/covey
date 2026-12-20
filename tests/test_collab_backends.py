@@ -539,7 +539,9 @@ class AntigravityConsultTest(unittest.TestCase):
         with mock.patch("covey.backends.agy.home.write_consult_hooks", side_effect=OSError("disk")):
             with self.assertRaisesRegex(RuntimeError, "工具守卫"):
                 homes.env({"HOME": str(self.real)})
-        self.assertEqual(list((self.root / "state" / "tmp").iterdir()), [])
+        from covey.core import paths as core_paths
+        tmp_dir = core_paths.tmpdir(self.root / "state")
+        self.assertEqual(list(tmp_dir.iterdir()) if tmp_dir.exists() else [], [])
 
     def test_the_hook_lets_reading_tools_through_and_refuses_the_rest_and_what_it_cannot_read(self):
         import json

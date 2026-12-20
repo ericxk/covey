@@ -937,6 +937,89 @@ class LogFileWrittenBesideTheOperation(unittest.TestCase):
         lines = [line.split("] ", 1)[1] for line in rotate_log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(lines, ["replace-recovered"])
 
+    def test_high_throughput_disable_disk_and_flush_never_resurrect_uninstalled_log(self):
+        noisy_log = self.log_file.with_name("noisy-plug.log")
+        ring = plugin_logs.PluginLogRing("noisy-plug", log_path=noisy_log)
+        entered_open = threading.Event()
+        release_open = threading.Event()
+        real_open = plugin_logs.PluginLogRing._open
+        blocked_once = [False]
+
+        def slow_first_open(this):
+            if this is ring and not blocked_once[0]:
+                blocked_once[0] = True
+                entered_open.set()
+                release_open.wait(timeout=5.0)
+            return real_open(this)
+
+        with mock.patch.object(plugin_logs.PluginLogRing, "_open", slow_first_open):
+            # Enqueue a burst so the writer thread enters _write()/_open() while more lines stay queued.
+            for idx in range(50):
+                ring.append(f"burst-{idx}")
+            self.assertTrue(entered_open.wait(timeout=5.0), "writer thread should enter in-flight write")
+            for idx in range(50, 120):
+                ring.append(f"more-{idx}")
+
+            # Uninstall sequence: disable_disk() while a write is in flight, then flush(plugin_id=...).
+            ring.disable_disk()
+            flush_done = threading.Event()
+            flush_ok = [False]
+
+            def wait_flush():
+                flush_ok[0] = plugin_logs.flush(5.0, plugin_id="noisy-plug")
+                flush_done.set()
+
+            waiter = threading.Thread(target=wait_flush, daemon=True)
+            waiter.start()
+            # Must not claim flushed while the in-flight write is still blocked inside _open().
+            time.sleep(0.05)
+            self.assertFalse(flush_done.is_set(), "flush(plugin_id=...) must wait for in-flight write to finish")
+
+            release_open.set()
+            waiter.join(timeout=5.0)
+            self.assertTrue(flush_done.is_set())
+            self.assertTrue(flush_ok[0])
+
+        # Delete the log file and rotated siblings as uninstall does.
+        for candidate in list(noisy_log.parent.glob("noisy-plug.log*")):
+            candidate.unlink(missing_ok=True)
+
+        # Late appends after disable_disk() stay in memory only and never resurrect the disk file.
+        for idx in range(20):
+            ring.append(f"late-{idx}")
+        self.assertTrue(plugin_logs.flush(5.0, plugin_id="noisy-plug"))
+        self.assertFalse(noisy_log.exists(), "uninstalled plugin log file must never resurrect after disable_disk")
+        self.assertEqual(list(noisy_log.parent.glob("noisy-plug.log*")), [])
+        self.assertIn("late-19", [row["text"] for row in ring.tail(limit=5)["lines"]])
+
+    def test_plugin_paths_use_host_local_logs_cache_tmp_and_read_disk_tail_falls_back(self):
+        import shutil
+        from covey.core import local_paths, plugin_store
+
+        data_home = self.log_file.parent / "data-home"
+        data_home.mkdir(parents=True, exist_ok=True)
+        paths = plugin_store.PluginPaths(data_home)
+        self.addCleanup(shutil.rmtree, paths.logs_dir, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, paths.plugin_cache_dir("demo-plug").parent, ignore_errors=True)
+        self.addCleanup(shutil.rmtree, paths.market_cache_dir.parent, ignore_errors=True)
+        self.assertEqual(paths.plugin_cache_dir("demo-plug"), local_paths.plugin_cache_dir(data_home, "demo-plug"))
+        self.assertEqual(paths.plugin_tmp_dir("demo-plug"), local_paths.plugin_tmp_dir(data_home, "demo-plug"))
+        self.assertEqual(paths.plugin_log_dir("demo-plug"), local_paths.plugin_log_dir(data_home, "demo-plug"))
+        self.assertEqual(paths.logs_dir, local_paths.plugin_logs_root(data_home))
+        self.assertEqual(paths.plugin_log_file("demo-plug"), local_paths.plugin_log_file(data_home, "demo-plug"))
+        self.assertEqual(paths.market_cache_dir, local_paths.core_cache_dir(data_home, "market-cache"))
+
+        legacy = paths.legacy_plugin_log_file("demo-plug")
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text("[2026-12-21T00:00:00Z] legacy-line\n", encoding="utf-8")
+        new_log = paths.plugin_log_file("demo-plug")
+        if new_log.exists():
+            new_log.unlink()
+        self.assertEqual(
+            plugin_logs.read_disk_tail(new_log, limit=10, fallback_path=legacy),
+            ["[2026-12-21T00:00:00Z] legacy-line"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

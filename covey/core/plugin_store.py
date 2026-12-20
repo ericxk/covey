@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from covey.core import extensions, paths as core_paths, plugin_cache
+from covey.core import extensions, local_paths, paths as core_paths, plugin_cache
 from covey.core.file_lock import file_lock
 from covey.core.plugin_manifest import (AUTH_STATES, MANIFEST_FILENAME, Manifest, ManifestError, load_manifest,
                                         parse_manifest_bytes, validate_plugin_id)
@@ -65,7 +65,7 @@ class PluginPaths:
 
     @property
     def market_cache_dir(self) -> Path:
-        return self.root / "market-cache"
+        return local_paths.core_cache_dir(self.data_home, "market-cache", probe_write=False)
 
     @property
     def installed_dir(self) -> Path:
@@ -117,6 +117,10 @@ class PluginPaths:
 
     @property
     def logs_dir(self) -> Path:
+        return local_paths.plugin_logs_root(self.data_home, probe_write=False)
+
+    @property
+    def legacy_logs_dir(self) -> Path:
         return self.root / "logs"
 
     @property
@@ -164,9 +168,29 @@ class PluginPaths:
         _require_id(plugin_id)
         return self.data_dir / plugin_id
 
+    def plugin_cache_dir(self, plugin_id: str) -> Path:
+        _require_id(plugin_id)
+        return local_paths.plugin_cache_dir(self.data_home, plugin_id, probe_write=False)
+
+    def plugin_tmp_dir(self, plugin_id: str) -> Path:
+        _require_id(plugin_id)
+        return local_paths.plugin_tmp_dir(self.data_home, plugin_id, probe_write=False)
+
+    def plugin_log_dir(self, plugin_id: str) -> Path:
+        _require_id(plugin_id)
+        return local_paths.plugin_log_dir(self.data_home, plugin_id, probe_write=False)
+
     def plugin_log_file(self, plugin_id: str) -> Path:
         _require_id(plugin_id)
-        return self.logs_dir / f"{plugin_id}.log"
+        return local_paths.plugin_log_file(self.data_home, plugin_id, probe_write=False)
+
+    def legacy_plugin_log_file(self, plugin_id: str) -> Path:
+        _require_id(plugin_id)
+        return self.legacy_logs_dir / f"{plugin_id}.log"
+
+    def legacy_plugin_log_dir(self, plugin_id: str) -> Path:
+        _require_id(plugin_id)
+        return self.legacy_logs_dir / plugin_id
 
     def plugin_secret_file(self, plugin_id: str) -> Path:
         _require_id(plugin_id)

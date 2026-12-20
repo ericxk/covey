@@ -241,7 +241,7 @@ class FlowTest(InstallerCase):
             self.assertIn(f"[{n}/6]", self.text())
         self.assertIn("claude：没登录", self.text())
         self.assertTrue((self.root / "work").is_dir())
-        self.assertEqual(str(self.data / "tmp"), ins.env["TMPDIR"])
+        self.assertEqual(str(ins._local_tmp()), ins.env["TMPDIR"])
         self.assertEqual(str(self.data / "browsers"), ins.env["PLAYWRIGHT_BROWSERS_PATH"])
 
     def test_a_rerun_keeps_what_the_owner_enabled_and_only_names_a_failed_probe(self):
@@ -401,7 +401,7 @@ class NoBrowserTest(InstallerCase):
         self.assertIn("还差：手机第 3 步（回调订阅：卡片按钮）要在手机上扫上面的码", self.text())
         self.assertIn("建议把名称改成「Covey」", self.text())
         for n in (1, 2, 3):
-            self.assertTrue((self.data / "tmp" / f"link-qr-{n}.png").is_file())
+            self.assertTrue((ins._local_tmp() / f"link-qr-{n}.png").is_file())
 
     def test_the_closing_line_names_the_app_as_it_is_called_now_or_no_name(self):
         (self.fake / "phone").touch()
@@ -1149,8 +1149,9 @@ class StopTest(InstallerCase):
         with mock.patch.object(installer.Installer, "service_up", return_value=False), \
                 mock.patch.object(installer.Installer, "doctor_lines", return_value=[]):
             ins.wait_ready()
+        from covey.core import local_paths
         self.assertIn("--runtime-only", ins.leftovers[-1])
-        self.assertIn(str(self.data / "harness-cli_fake" / "bridge.log"), ins.leftovers[-1])
+        self.assertIn(str(local_paths.bridge_log(self.data / "harness-cli_fake", probe_write=False)), ins.leftovers[-1])
         done = subprocess.CompletedProcess([], 2, "Covey 诊断\n\n结论：有 1 项要看\n", "")
         with mock.patch.object(installer.subprocess, "run", return_value=done) as run:
             self.assertEqual(ins.doctor_lines(), ["Covey 诊断", "结论：有 1 项要看"])
@@ -1176,10 +1177,12 @@ class ClosingTest(InstallerCase):
             return "\n".join(ins.closing_lines())
 
     def test_a_new_service_names_its_places_its_features_and_the_commands_for_more(self):
+        from covey.core import local_paths
         self.registered({})
         text = self.closing()
         state = self.data / "harness-cli_fake"
-        for words in (f"数据根      {self.data}", f"状态目录    {state}（日志 {state / 'bridge.log'}）",
+        bridge_log = local_paths.bridge_log(state, probe_write=False)
+        for words in (f"数据根      {self.data}", f"状态目录    {state}（日志 {bridge_log}）",
                       f"主目录      {self.root / 'work'}",
                       "默认已开：管家、专项与整理、记忆与知识条目、到点回来看与定时、跨模型协作、多设备、置顶手上的事与话题看板、早晚汇总（可在网页设置调整）",
                       "./install --web",

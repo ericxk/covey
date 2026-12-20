@@ -21,7 +21,6 @@ import json
 import math
 import time
 import urllib.parse
-from pathlib import Path
 
 from covey.core import gateways, http_upstream
 from covey.core.gateways import (  # api_key lives in core/gateways.py where the app reads it too.
@@ -83,9 +82,12 @@ LOG_LIMIT = 1024 * 1024
 
 
 def relay_log(gateway, state_dir):
-    """Lines about busy runs in <state>/<name>/relay.log: counts, timing and the gateway's error code and
+    """Lines about busy runs in host-local ``relay-<name>.log``: counts, timing and the gateway's error code and
     message (emails masked), never headers or request bodies; one older file kept."""
-    return line_log(Path(state_dir) / gateway.name / "relay.log", max_bytes=LOG_LIMIT)
+    from covey.core import local_paths
+
+    path = local_paths.bridge_logs_dir(state_dir, probe_write=False) / f"relay-{gateway.name}.log"
+    return line_log(path, max_bytes=LOG_LIMIT)
 
 
 NO_REDIRECT = http_upstream.opener()  # 密钥只发往网关地址：3xx 就是答案，不跟随。
@@ -323,8 +325,10 @@ def row_description(row: dict) -> str:
     return text if len(text) <= DESCRIPTION_CHARS else text[:DESCRIPTION_CHARS - 1] + "…"
 
 
-def cache_path(gateway, state_dir):
-    return Path(state_dir) / "native-models" / (gateway.name + ".json")
+def cache_path(gateway, state_dir, for_write: bool = False):
+    from covey.core import local_paths
+
+    return local_paths.state_cache_file(state_dir, "native-models", gateway.name + ".json", for_write=for_write)
 
 
 def saved_rows(gateway, state_dir, max_age=None):
@@ -359,7 +363,7 @@ def refresh_catalog(gateway, state_dir, protocol):
             raise
         relay_log(gateway, state_dir)(f"{gateway.name} catalog unavailable, the last one read stands in: {error}")
     else:
-        write_json(cache_path(gateway, state_dir), {"updated_at": time.time(), "rows": rows}, ensure_ascii=False)
+        write_json(cache_path(gateway, state_dir, for_write=True), {"updated_at": time.time(), "rows": rows}, ensure_ascii=False)
     return parse_catalog(rows, protocol, protocol_mode=gateway.protocol_mode, default_protocols=gateway.protocols,
                          reasoning_levels=gateway.reasoning_levels)
 

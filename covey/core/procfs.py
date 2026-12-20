@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import subprocess
 
+from covey.state import fs
+
 
 @dataclass(frozen=True)
 class Stat:
@@ -87,30 +89,27 @@ def boot_id() -> str:
     return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
 
 
-# File system types on another machine: a SQLite file there has no locks it can trust (core/turn_index.py ``place``). The
-# device-side program keeps its own copy (core/device_shim.py NETWORK_FS: it imports nothing of the package).
-NETWORK_FS = frozenset({"nfs", "nfs4", "cifs", "smbfs", "smb3", "afs", "ceph", "lustre", "gpfs", "9p", "beegfs", "glusterfs",
-                        "fuse.sshfs", "fuse.glusterfs", "fuse.cephfs", "fuse.nfs", "fuse.s3fs", "virtiofs"})
+# File system types on another machine: delegated to covey.state.fs so all core callers share one source of truth.
+# The device-side program keeps its own stdlib-only copy (core/device_shim.py NETWORK_FS), checked in tests/test_fs.py.
+NETWORK_FS = fs.NETWORK_FS
 
 
 def filesystem(path, mountinfo="/proc/self/mountinfo"):
     """The type of the file system ``path`` is on (the longest mount point over it in ``mountinfo``); None when unknown."""
-    target, best, kind = os.path.realpath(path), "", None
     try:
         with open(mountinfo, encoding="utf-8", errors="replace") as file:
-            for line in file:
-                left, _, right = line.partition(" - ")
-                fields = left.split()
-                if len(fields) < 5 or not right.split():
-                    continue
-                point = fields[4].replace("\\040", " ")
-                if (target == point or target.startswith(point.rstrip("/") + "/")) and len(point) >= len(best):
-                    best, kind = point, right.split()[0]
+            mounts = fs.parse_mountinfo(file.read())
     except OSError:
         return None
-    return kind
+    if not mounts:
+        return None
+    resolved = fs.safe_resolve(path, mounts)
+    entry = fs.match_mount(resolved, mounts)
+    return entry.fstype if entry is not None else None
 
 
 def network(kind) -> bool:
     """Whether the file system type ``kind`` (``filesystem``'s) is on another machine."""
-    return kind in NETWORK_FS or kind.startswith("nfs")
+    if not kind:
+        return False
+    return fs.classify_tier(kind) == "network"

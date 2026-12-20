@@ -23,7 +23,7 @@ from pathlib import Path
 from covey.backends.claude import upstream
 from covey.backends.gateway.catalog import with_loopback_no_proxy
 from covey.backends.gateway.relay import Dropping, StreamGuard, UpstreamDropped, is_loopback, normalize_anthropic_messages
-from covey.core import plugin_gateways, quota_sources
+from covey.core import local_paths, plugin_gateways, quota_sources
 from covey.core.http_upstream import copy_headers, opener, pipe, send
 from covey.core.logs import line_log
 from covey.core.process import device_of
@@ -36,7 +36,8 @@ RELAY_UPSTREAM_ENV = "COVEY_CLAUDE_RELAY_UPSTREAM"
 
 
 def relay_log(state_dir, relay):
-    return line_log(Path(state_dir) / relay.name / "relay.log", max_bytes=LOG_LIMIT, keep=2, live=True)
+    path = local_paths.bridge_logs_dir(state_dir, probe_write=False) / f"relay-{relay.name}.log"
+    return line_log(path, max_bytes=LOG_LIMIT, keep=2, live=True)
 
 
 def configured(relay) -> dict | None:

@@ -940,7 +940,8 @@ class StorageGuardAndExtendedMaintenanceTest(unittest.TestCase):
                 self.assertEqual(topic_repos.topic_worktrees(954, "abcdef012345"),
                                  data / "worktrees" / "T954-abcdef01")
                 self.assertEqual(topic_repos.read_worktrees(), data / "worktrees" / "_read")
-                self.assertEqual(paths.tmpdir(state), state / "tmp")
+                from covey.core import local_paths
+                self.assertEqual(paths.tmpdir(state), local_paths.runtime_tmp(state, probe_write=False))
                 default_env = home.env(ctx)
                 self.assertEqual(default_env["GIT_PAGER"], "cat")
                 for var in ("TMPDIR", "TMP", "TEMP"):

@@ -490,6 +490,7 @@ def _rpc_server_source(plugin_id: str, include_channel: bool) -> str:
         from concurrent.futures import ThreadPoolExecutor
         import importlib.util
         import json
+        import os
         from pathlib import Path
         import sys
         import threading
@@ -531,6 +532,8 @@ def _rpc_server_source(plugin_id: str, include_channel: bool) -> str:
                 self.initialized = False
                 self.stopped = False
                 self.config: dict[str, Any] = {{}}
+                self.cache_dir = ""
+                self.log_dir = ""
                 self.auth_state = "{default_auth}"
                 self.auth_generation = 0
                 self._auth_sessions: dict[str, str] = {{}}
@@ -539,6 +542,9 @@ def _rpc_server_source(plugin_id: str, include_channel: bool) -> str:
                 if method == "initialize":
                     with self._lock:
                         self.config = dict(params.get("config") or {{}}) if isinstance(params.get("config"), dict) else {{}}
+                        host_env = os.environ
+                        self.cache_dir = str(params.get("cache_dir") or host_env.get("COVEY_PLUGIN_CACHE_DIR") or "")
+                        self.log_dir = str(params.get("log_dir") or host_env.get("COVEY_PLUGIN_LOG_DIR") or "")
                         self.initialized = True
                         state = self.auth_state
                     return {{"ok": True, "plugin_id": "{plugin_id}", "auth_state": state}}
@@ -665,7 +671,7 @@ def _rpc_smoke_source(plugin_id: str, entry_rel: str, include_channel: bool) -> 
             def test_rpc_lifecycle_tristate_and_concurrent_ping(self) -> None:
                 lines = [
                     json.dumps({{"jsonrpc": "2.0", "id": 1, "method": "ping", "params": {{}}}}),
-                    json.dumps({{"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {{"protocol": 1, "plugin_id": "{plugin_id}", "version": "0.1.0"}}}}),
+                    json.dumps({{"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {{"protocol": 1, "plugin_id": "{plugin_id}", "version": "0.1.0", "cache_dir": "", "log_dir": ""}}}}),
                     "{{not-json",
                     json.dumps({{"jsonrpc": "2.0", "id": 3, "method": "ping", "params": {{}}}}),
                     json.dumps({{"jsonrpc": "2.0", "id": 4, "method": "ping", "params": {{}}}}),
@@ -1357,6 +1363,7 @@ def _template_background_monitor(plugin_id: str, display: str) -> dict[str, str]
 
         from concurrent.futures import ThreadPoolExecutor
         import json
+        import os
         import sys
         import threading
         import time
@@ -1400,6 +1407,8 @@ def _template_background_monitor(plugin_id: str, display: str) -> dict[str, str]
                 self._worker: threading.Thread | None = None
                 self.initialized = False
                 self.config: dict[str, Any] = {{}}
+                self.cache_dir = ""
+                self.log_dir = ""
                 self._host_req_seq = 0
                 self._pending_host: dict[str, tuple[threading.Event, dict[str, Any]]] = {{}}
 
@@ -1446,6 +1455,9 @@ def _template_background_monitor(plugin_id: str, display: str) -> dict[str, str]
                 if method == "initialize":
                     with self._lock:
                         self.config = dict(params.get("config") or {{}}) if isinstance(params.get("config"), dict) else {{}}
+                        host_env = os.environ
+                        self.cache_dir = str(params.get("cache_dir") or host_env.get("COVEY_PLUGIN_CACHE_DIR") or "")
+                        self.log_dir = str(params.get("log_dir") or host_env.get("COVEY_PLUGIN_LOG_DIR") or "")
                         self.initialized = True
                         targets = list(self.config.get("targets") or ())
                     summary = f"已配置 {{len(targets)}} 个巡检目标" if targets else "未配置巡检目标，待命中"
@@ -1593,7 +1605,7 @@ def _template_background_monitor(plugin_id: str, display: str) -> dict[str, str]
                         proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\\n")
                         proc.stdin.flush()
 
-                    send({{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {{"protocol": 1, "config": {{}}}}}})
+                    send({{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {{"protocol": 1, "config": {{}}, "cache_dir": "", "log_dir": ""}}}})
                     init_reply = None
                     status_seen = False
                     while init_reply is None:
@@ -1955,6 +1967,7 @@ def _readme_text(plugin_id: str, display: str, template: str) -> str:
         ## 常见排障
 
         - 启动报导入错误：宿主以 `python -I` 启动，同目录模块请用 `importlib.util.spec_from_file_location` 或包相对导入。
+        - 目录分层约定：持久业务数据写入 `COVEY_PLUGIN_DATA_DIR`，可重建缓存与临时文件写入 `COVEY_PLUGIN_CACHE_DIR` / `TMPDIR`，插件运行日志写入 `COVEY_PLUGIN_LOG_DIR`。
         - 修改配置后不生效：确认 `settings_check` 返回 `{{"ok": true}}`，并查看 `python3 -B bin/covey_plugins.py logs {plugin_id}`。
         """)
 
@@ -2843,7 +2856,17 @@ def _run_subprocess_conformance(root: Path, manifest: plugin_manifest.Manifest, 
         tmp_path = Path(tmp)
         data_dir = tmp_path / "data"
         private_home = tmp_path / "home"
-        child_env = plugin_rpc.build_plugin_env(manifest.id, manifest.version, root, data_dir, private_home)
+        cache_dir = tmp_path / "cache"
+        log_dir = tmp_path / "logs"
+        child_env = plugin_rpc.build_plugin_env(
+            manifest.id,
+            manifest.version,
+            root,
+            data_dir,
+            private_home,
+            cache_dir=cache_dir,
+            log_dir=log_dir,
+        )
         proc = spawn_process(
             argv,
             cwd=str(root),
@@ -2930,6 +2953,8 @@ def _run_subprocess_conformance(root: Path, manifest: plugin_manifest.Manifest, 
                         "plugin_id": manifest.id,
                         "version": manifest.version,
                         "data_dir": str(data_dir.resolve()),
+                        "cache_dir": str(cache_dir.resolve()),
+                        "log_dir": str(log_dir.resolve()),
                         "config": {},
                         "secrets": {},
                         "connections": {},
@@ -3071,99 +3096,45 @@ def _run_subprocess_conformance(root: Path, manifest: plugin_manifest.Manifest, 
 
 def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest, timeout: float) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
-    clean_env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ")}
-
-    def run_cmd(raw_cmd: str, extra_args: list[str], stdin_text: str = "") -> subprocess.CompletedProcess[str]:
-        argv = list(plugin_manifest.resolve_plugin_command(raw_cmd, tuple(extra_args), root, None))
-        if argv[0] == sys.executable:
-            argv = [sys.executable, "-B", "-I", *[a for a in argv[1:] if a not in ("-B", "-I")]]
-        return subprocess.run(
-            argv,
-            cwd=str(root),
-            env=clean_env,
-            input=stdin_text,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
+    with tempfile.TemporaryDirectory(prefix="covey-decl-conformance-") as tmp:
+        tmp_path = Path(tmp)
+        data_dir = tmp_path / "data"
+        cache_dir = tmp_path / "cache"
+        log_dir = tmp_path / "logs"
+        clean_env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "LC_ALL", "TZ")}
+        clean_env.update(
+            plugin_rpc.plugin_context_env(
+                manifest.id,
+                manifest.version,
+                root,
+                data_dir,
+                cache_dir=cache_dir,
+                log_dir=log_dir,
+                create_dirs=True,
+            )
         )
 
-    if manifest.settings_check.command:
-        done = run_cmd(
-            manifest.settings_check.command,
-            list(manifest.settings_check.args),
-            stdin_text=json.dumps({"config": {}, "secrets": {}}),
-        )
-        ok = False
-        try:
-            data = json.loads(done.stdout)
-            ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("ok"), bool)
-        except ValueError:
-            ok = False
-        checks.append({
-            "name": "settings_check_command",
-            "ok": ok,
-            "detail": "配置校验短命令返回合法 JSON" if ok else f"配置校验命令异常: rc={done.returncode} out={done.stdout!r}",
-        })
+        def run_cmd(raw_cmd: str, extra_args: list[str], stdin_text: str = "") -> subprocess.CompletedProcess[str]:
+            argv = list(plugin_manifest.resolve_plugin_command(raw_cmd, tuple(extra_args), root, None))
+            if argv[0] == sys.executable:
+                argv = [sys.executable, "-B", "-I", *[a for a in argv[1:] if a not in ("-B", "-I")]]
+            return subprocess.run(
+                argv,
+                cwd=str(root),
+                env=clean_env,
+                input=stdin_text,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
 
-    if manifest.acp_agent is not None:
-        if manifest.acp_agent.models_command:
-            done = run_cmd(manifest.acp_agent.models_command[0], list(manifest.acp_agent.models_command[1:]))
-            ok = False
-            try:
-                data = json.loads(done.stdout)
-                ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("models"), list)
-            except ValueError:
-                ok = False
-            checks.append({
-                "name": "acp_models_command",
-                "ok": ok,
-                "detail": "ACP 模型列举返回合法 models 列表" if ok else f"ACP 模型列举异常: rc={done.returncode}",
-            })
-        payload = "\n".join([
-            "{not-json",
-            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "__conformance_unknown__", "params": {}}),
-        ]) + "\n"
-        done = run_cmd(manifest.acp_agent.entry, list(manifest.acp_agent.args), stdin_text=payload)
-        replies = []
-        for line in done.stdout.splitlines():
-            if line.strip():
-                try:
-                    replies.append(json.loads(line))
-                except ValueError:
-                    pass
-        ok = (
-            done.returncode == 0
-            and any(r.get("id") is None and isinstance(r.get("error"), dict) and r["error"].get("code") == -32700 for r in replies)
-            and any(r.get("id") == 1 and isinstance(r.get("result"), dict) for r in replies)
-            and any(r.get("id") == 2 and isinstance(r.get("error"), dict) and r["error"].get("code") == -32601 for r in replies)
-        )
-        checks.append({
-            "name": "acp_stdio_protocol",
-            "ok": ok,
-            "detail": "ACP stdio 握手、-32700 与 -32601 均正常" if ok else f"ACP stdio 协议不符: {replies!r}",
-        })
-
-    for gw in manifest.model_gateways:
-        if gw.adapter is None:
-            continue
-        supports = set(gw.adapter.supports)
-        if "resolve" in supports:
-            done = run_cmd(gw.adapter.command, [*gw.adapter.args, "resolve", "--protocol", "anthropic-messages"])
-            ok = False
-            try:
-                data = json.loads(done.stdout)
-                ok = done.returncode == 0 and isinstance(data, dict)
-            except ValueError:
-                ok = False
-            checks.append({
-                "name": f"gateway_{gw.id}_resolve",
-                "ok": ok,
-                "detail": f"网关 {gw.id} resolve 返回合法 JSON" if ok else f"网关 {gw.id} resolve 异常: rc={done.returncode}",
-            })
-        if "ensure_ready" in supports:
-            done = run_cmd(gw.adapter.command, [*gw.adapter.args, "ensure-ready"])
+        if manifest.settings_check.command:
+            done = run_cmd(
+                manifest.settings_check.command,
+                list(manifest.settings_check.args),
+                stdin_text=json.dumps({"config": {}, "secrets": {}}),
+            )
             ok = False
             try:
                 data = json.loads(done.stdout)
@@ -3171,37 +3142,107 @@ def _run_declarative_conformance(root: Path, manifest: plugin_manifest.Manifest,
             except ValueError:
                 ok = False
             checks.append({
-                "name": f"gateway_{gw.id}_ensure_ready",
+                "name": "settings_check_command",
                 "ok": ok,
-                "detail": f"网关 {gw.id} ensure-ready 返回合法 JSON" if ok else f"网关 {gw.id} ensure-ready 异常",
+                "detail": "配置校验短命令返回合法 JSON" if ok else f"配置校验命令异常: rc={done.returncode} out={done.stdout!r}",
             })
-        if "discover_models" in supports:
-            done = run_cmd(gw.adapter.command, [*gw.adapter.args, "discover"])
+
+        if manifest.acp_agent is not None:
+            if manifest.acp_agent.models_command:
+                done = run_cmd(manifest.acp_agent.models_command[0], list(manifest.acp_agent.models_command[1:]))
+                ok = False
+                try:
+                    data = json.loads(done.stdout)
+                    ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("models"), list)
+                except ValueError:
+                    ok = False
+                checks.append({
+                    "name": "acp_models_command",
+                    "ok": ok,
+                    "detail": "ACP 模型列举返回合法 models 列表" if ok else f"ACP 模型列举异常: rc={done.returncode}",
+                })
+            payload = "\n".join([
+                "{not-json",
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "__conformance_unknown__", "params": {}}),
+            ]) + "\n"
+            done = run_cmd(manifest.acp_agent.entry, list(manifest.acp_agent.args), stdin_text=payload)
+            replies = []
+            for line in done.stdout.splitlines():
+                if line.strip():
+                    try:
+                        replies.append(json.loads(line))
+                    except ValueError:
+                        pass
+            ok = (
+                done.returncode == 0
+                and any(r.get("id") is None and isinstance(r.get("error"), dict) and r["error"].get("code") == -32700 for r in replies)
+                and any(r.get("id") == 1 and isinstance(r.get("result"), dict) for r in replies)
+                and any(r.get("id") == 2 and isinstance(r.get("error"), dict) and r["error"].get("code") == -32601 for r in replies)
+            )
+            checks.append({
+                "name": "acp_stdio_protocol",
+                "ok": ok,
+                "detail": "ACP stdio 握手、-32700 与 -32601 均正常" if ok else f"ACP stdio 协议不符: {replies!r}",
+            })
+
+        for gw in manifest.model_gateways:
+            if gw.adapter is None:
+                continue
+            supports = set(gw.adapter.supports)
+            if "resolve" in supports:
+                done = run_cmd(gw.adapter.command, [*gw.adapter.args, "resolve", "--protocol", "anthropic-messages"])
+                ok = False
+                try:
+                    data = json.loads(done.stdout)
+                    ok = done.returncode == 0 and isinstance(data, dict)
+                except ValueError:
+                    ok = False
+                checks.append({
+                    "name": f"gateway_{gw.id}_resolve",
+                    "ok": ok,
+                    "detail": f"网关 {gw.id} resolve 返回合法 JSON" if ok else f"网关 {gw.id} resolve 异常: rc={done.returncode}",
+                })
+            if "ensure_ready" in supports:
+                done = run_cmd(gw.adapter.command, [*gw.adapter.args, "ensure-ready"])
+                ok = False
+                try:
+                    data = json.loads(done.stdout)
+                    ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("ok"), bool)
+                except ValueError:
+                    ok = False
+                checks.append({
+                    "name": f"gateway_{gw.id}_ensure_ready",
+                    "ok": ok,
+                    "detail": f"网关 {gw.id} ensure-ready 返回合法 JSON" if ok else f"网关 {gw.id} ensure-ready 异常",
+                })
+            if "discover_models" in supports:
+                done = run_cmd(gw.adapter.command, [*gw.adapter.args, "discover"])
+                ok = False
+                try:
+                    data = json.loads(done.stdout)
+                    ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("rows"), list)
+                except ValueError:
+                    ok = False
+                checks.append({
+                    "name": f"gateway_{gw.id}_discover",
+                    "ok": ok,
+                    "detail": f"网关 {gw.id} discover 返回合法 rows 列表" if ok else f"网关 {gw.id} discover 异常",
+                })
+
+        if manifest.quota_source is not None:
+            done = run_cmd(manifest.quota_source.command, list(manifest.quota_source.args))
             ok = False
             try:
                 data = json.loads(done.stdout)
-                ok = done.returncode == 0 and isinstance(data, dict) and isinstance(data.get("rows"), list)
+                ok = done.returncode == 0 and isinstance(data, dict) and ("status" in data or "schema" in data)
             except ValueError:
                 ok = False
             checks.append({
-                "name": f"gateway_{gw.id}_discover",
+                "name": "quota_source_probe",
                 "ok": ok,
-                "detail": f"网关 {gw.id} discover 返回合法 rows 列表" if ok else f"网关 {gw.id} discover 异常",
+                "detail": "额度探针返回合法 JSON 快照或 absent 状态" if ok else f"额度探针返回异常: rc={done.returncode}",
             })
-
-    if manifest.quota_source is not None:
-        done = run_cmd(manifest.quota_source.command, list(manifest.quota_source.args))
-        ok = False
-        try:
-            data = json.loads(done.stdout)
-            ok = done.returncode == 0 and isinstance(data, dict) and ("status" in data or "schema" in data)
-        except ValueError:
-            ok = False
-        checks.append({
-            "name": "quota_source_probe",
-            "ok": ok,
-            "detail": "额度探针返回合法 JSON 快照或 absent 状态" if ok else f"额度探针返回异常: rc={done.returncode}",
-        })
 
     checks.extend(_run_panel_conformance(root, manifest, timeout=timeout))
 
@@ -3320,7 +3361,17 @@ def _run_panel_conformance(root: Path, manifest: plugin_manifest.Manifest, timeo
         tmp_path = Path(tmp)
         data_dir = tmp_path / "data"
         private_home = tmp_path / "home"
-        clean_env = plugin_rpc.build_plugin_env(manifest.id, manifest.version, root, data_dir, private_home)
+        cache_dir = tmp_path / "cache"
+        log_dir = tmp_path / "logs"
+        clean_env = plugin_rpc.build_plugin_env(
+            manifest.id,
+            manifest.version,
+            root,
+            data_dir,
+            private_home,
+            cache_dir=cache_dir,
+            log_dir=log_dir,
+        )
 
         for server_id, panels in panels_by_mcp.items():
             spec = mcp_by_id.get(server_id)
@@ -3476,30 +3527,40 @@ def run_plugin_tests(plugin_dir: Path, timeout: int = 120) -> dict[str, Any]:
     if home_val is not None:
         clean_env["HOME"] = home_val
     started = time.monotonic()
-    try:
-        done = subprocess.run(
-            [sys.executable, "-B", "-I", "-m", "unittest", "discover", "-s", str(tests_dir), "-p", "test_*.py", "-v"],
-            cwd=str(root),
-            env=clean_env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        elapsed = int((time.monotonic() - started) * 1000)
-        msg = f"插件 {plugin_id} 单测超时（>{timeout}s）"
-        return {
-            "ok": False,
-            "plugin_id": plugin_id,
-            "path": str(root),
-            "tests_dir": str(tests_dir),
-            "test_files": test_files,
-            "returncode": 124,
-            "duration_ms": elapsed,
-            "output": str(exc.stdout or "") + str(exc.stderr or ""),
-            "message": msg,
-        }
+    with tempfile.TemporaryDirectory(prefix="covey-plugin-test-") as tmp:
+        tmp_path = Path(tmp)
+        cache_dir = tmp_path / "cache"
+        tmp_dir = tmp_path / "tmp"
+        cache_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        clean_env["XDG_CACHE_HOME"] = str(cache_dir)
+        clean_env["TMPDIR"] = str(tmp_dir)
+        clean_env["TMP"] = str(tmp_dir)
+        clean_env["TEMP"] = str(tmp_dir)
+        try:
+            done = subprocess.run(
+                [sys.executable, "-B", "-I", "-m", "unittest", "discover", "-s", str(tests_dir), "-p", "test_*.py", "-v"],
+                cwd=str(root),
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            elapsed = int((time.monotonic() - started) * 1000)
+            msg = f"插件 {plugin_id} 单测超时（>{timeout}s）"
+            return {
+                "ok": False,
+                "plugin_id": plugin_id,
+                "path": str(root),
+                "tests_dir": str(tests_dir),
+                "test_files": test_files,
+                "returncode": 124,
+                "duration_ms": elapsed,
+                "output": str(exc.stdout or "") + str(exc.stderr or ""),
+                "message": msg,
+            }
 
     elapsed = int((time.monotonic() - started) * 1000)
     combined = ((done.stdout or "") + ("\n" if done.stdout and done.stderr else "") + (done.stderr or "")).strip()

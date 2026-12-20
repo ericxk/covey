@@ -49,6 +49,7 @@ _OPEN_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC
 _cond = threading.Condition()
 _pending: collections.deque = collections.deque()  # (ring, entry) in the order appended, for the writer thread.
 _dropping: set = set()  # Rings with lines dropped since the writer last took the queue.
+_in_flight_rings: set = set()  # Rings currently being written by _write_loop (guarded by _cond).
 _queued = 0  # Lines put in the queue by this process, and of them through the writer (written or failed): ``flush``.
 _written = 0
 _writer_pid = None  # The process the writer thread runs in (a forked child starts its own).
@@ -114,6 +115,7 @@ class PluginLogRing:
         self._scoped_secrets: dict[str, tuple[str, ...]] = {}
         self._fingerprints: tuple[str, ...] = ()
         self._dropped = 0  # Lines not queued for the disk (the queue full) since the writer last took the count; under _cond.
+        self._disk_disabled = False  # Set before uninstall cleanup so queued or late appends never resurrect disk logs.
         self._folder_made = False  # Writer thread only: the log folder was made, and whether the last write failed.
         self._failing = False
         self._close_quota_streak = 0  # Writer thread only: consecutive write-ok + close-full errors (poisoned inode).
@@ -127,6 +129,28 @@ class PluginLogRing:
         with self._lock:
             self._scoped_secrets[scope] = kept
             self._fingerprints = _build_fingerprints(v for group in self._scoped_secrets.values() for v in group)
+
+    def disable_disk(self) -> None:
+        """Stop all future disk writes for this ring and drop any queued entries; memory ring stays intact."""
+        global _written
+        with self._lock:
+            with _cond:
+                self._disk_disabled = True
+                if _pending:
+                    kept: collections.deque = collections.deque()
+                    removed = 0
+                    for item in _pending:
+                        if item[0] is self:
+                            removed += 1
+                        else:
+                            kept.append(item)
+                    if removed:
+                        _pending.clear()
+                        _pending.extend(kept)
+                        _written += removed
+                _dropping.discard(self)
+                self._dropped = 0
+                _cond.notify_all()
 
     def clear_secrets(self) -> None:
         """Drop all secret fingerprints from memory (e.g. on plugin uninstall)."""
@@ -176,13 +200,15 @@ class PluginLogRing:
                 "text": sanitized,
             }
             self._ring.append(entry)
-            if self.log_path is not None:
+            if self.log_path is not None and not self._disk_disabled:
                 _queue(self, entry)  # Under the lock: the file keeps the ring's order.
             return dict(entry)
 
     def _write(self, entries: list[dict[str, Any]], dropped: int) -> None:
         """On the writer thread: ``entries`` appended to the log file, then a line saying ``dropped`` were left out."""
         assert self.log_path is not None
+        if self._disk_disabled:
+            return
         lines = [_disk_line(e["ts"], f"{e['source']}:{e['level']}", e["text"]) for e in entries]
         if dropped:
             lines.append(_disk_line(time.time(), "host:warn", f"写盘跟不上，这里少记了 {dropped} 行"))
@@ -343,8 +369,11 @@ def _queue(ring: PluginLogRing, entry: dict[str, Any]) -> None:
             _writer_pid = os.getpid()
             _pending.clear()
             _dropping.clear()
+            _in_flight_rings.clear()
             _written = _queued
             threading.Thread(target=_write_loop, name="plugin-log-writer", daemon=True).start()
+        if ring._disk_disabled:
+            return
         if len(_pending) >= QUEUE_LINES:
             ring._dropped += 1
             _dropping.add(ring)
@@ -359,7 +388,7 @@ def _write_loop() -> None:
     global _written
     while True:
         with _cond:
-            while not _pending:
+            while not _pending and not _dropping:
                 _cond.wait()
             batch = list(_pending)
             _pending.clear()
@@ -367,27 +396,46 @@ def _write_loop() -> None:
             for ring in _dropping:
                 ring._dropped = 0
             _dropping.clear()
-        by_ring: dict[PluginLogRing, list[dict[str, Any]]] = {}
-        for ring, entry in batch:
-            by_ring.setdefault(ring, []).append(entry)
-        for ring in dropped:
-            by_ring.setdefault(ring, [])
+            by_ring: dict[PluginLogRing, list[dict[str, Any]]] = {}
+            for ring, entry in batch:
+                if not ring._disk_disabled:
+                    by_ring.setdefault(ring, []).append(entry)
+            for ring in dropped:
+                if not ring._disk_disabled:
+                    by_ring.setdefault(ring, [])
+            _in_flight_rings.update(by_ring.keys())
         for ring, entries in by_ring.items():
             try:
-                ring._write(entries, dropped.get(ring, 0))
+                if not ring._disk_disabled:
+                    ring._write(entries, dropped.get(ring, 0))
             except Exception:  # noqa: BLE001 - one ring's fault must not end the writer of every plugin
                 LOG.exception("plugin %s: writing its log failed", ring.plugin_id)
+            finally:
+                with _cond:
+                    _in_flight_rings.discard(ring)
+                    _cond.notify_all()
         with _cond:
             _written += len(batch)
             _cond.notify_all()
 
 
-def flush(timeout: float = FLUSH_SECONDS) -> bool:
-    """Wait until the lines appended in this process before the call are through the writer (written, or their write
-    failed); False when ``timeout`` seconds were not enough (the disk is stuck)."""
+def flush(timeout: float = FLUSH_SECONDS, plugin_id: str | None = None) -> bool:
+    """Wait until lines appended before the call are through the writer (globally, or for ``plugin_id`` only);
+    False when ``timeout`` seconds were not enough (the disk is stuck)."""
     deadline = time.monotonic() + timeout
     with _cond:
         if _writer_pid != os.getpid():  # Nothing appended in this process (a forked child's counts are its parent's).
+            return True
+        if plugin_id is not None:
+            while (
+                any(ring.plugin_id == plugin_id for ring, _ in _pending)
+                or any(ring.plugin_id == plugin_id for ring in _dropping)
+                or any(ring.plugin_id == plugin_id for ring in _in_flight_rings)
+            ):
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return False
+                _cond.wait(left)
             return True
         target = _queued
         while _written < target:
@@ -408,10 +456,14 @@ def _flush_at_exit() -> None:
 atexit.register(_flush_at_exit)
 
 
-def read_disk_tail(log_path: Path, limit: int = 200) -> list[str]:
-    """Read the last ``limit`` lines from a plugin's persisted redacted disk log."""
+def read_disk_tail(log_path: Path, limit: int = 200, fallback_path: Path | None = None) -> list[str]:
+    """Read the last ``limit`` lines from a plugin's persisted redacted disk log, falling back read-only to ``fallback_path``."""
     cap = max(1, min(int(limit), DEFAULT_MAX_LINES))
     target = Path(log_path)
+    if not target.is_file() and fallback_path is not None:
+        legacy = Path(fallback_path)
+        if legacy.is_file():
+            target = legacy
     if not target.is_file():
         return []
     ring: collections.deque[str] = collections.deque(maxlen=cap)

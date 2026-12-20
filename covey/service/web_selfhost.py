@@ -35,7 +35,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from covey.core import env as cenv
-from covey.core import paths, web_backup, web_sync
+from covey.core import local_paths, paths, web_backup, web_sync
 from covey.core.locks import resource_lock
 from covey.core.state import read_json, read_object, update_json, write_json
 from covey.service import pairing
@@ -164,8 +164,9 @@ def spec(environ, data_home) -> dict | None:
                    COVEY_WEB_TLS_DIR=str(home / TLS_DIR))
         if cert and key:
             env.update(COVEY_WEB_TLS_CERT=cert, COVEY_WEB_TLS_KEY=key)
+    log = local_paths.service_logs_dir(Path(data_home), probe_write=False) / LOG_FILE
     return {"argv": ["node", str(Path(folder) / ENTRY)], "dir": folder, "port": port, "home": str(home),
-            "path": str((environ or {}).get("PATH") or ""), "env": env, "log": str(home / LOG_DIR / LOG_FILE), "public": public}
+            "path": str((environ or {}).get("PATH") or ""), "env": env, "log": str(log), "public": public}
 
 
 def wanted(root, environ, service_environment) -> dict | None:
@@ -319,9 +320,11 @@ def check(environ, data_home, *, timeout=3) -> dict:
             health = None
     except (OSError, ValueError, urllib.error.URLError):
         health = None
+    log = local_paths.service_logs_dir(Path(data_home), probe_write=False) / LOG_FILE
+    report["log"] = str(log)
     if health is None:
         add(f"网页进程没有回应（{report['url']}healthz）",
-            f"Manager 在跑时几秒内会拉起它；看 {home / LOG_DIR / LOG_FILE} 的最后几行，和 manager.log 里的 web selfhost 行")
+            f"Manager 在跑时几秒内会拉起它；看 {log} 的最后几行，和 manager.log 里的 web selfhost 行")
     else:
         report.update(pid=health.get("pid"), db=health.get("db"))
     names = public_names(environ)
@@ -350,8 +353,9 @@ def _check_public(report, environ, health, names, add, timeout):
             "fingerprint": str(seen.get("fingerprint") or ""), "not_after": str(seen.get("not_after") or "")}
     report["public"] = info
     if health is not None and not info["listening"]:
+        log_hint = report.get("log") or f"{report['home']}/{LOG_DIR}/{LOG_FILE}"
         add("公网 HTTPS 监听没开：" + (info["error"] or "网页进程没说原因"),
-            f"看 {report['home']}/{LOG_DIR}/{LOG_FILE}；自己的证书要写绝对路径且读得到，端口 {public['port']} 不能被占用")
+            f"看 {log_hint}；自己的证书要写绝对路径且读得到，端口 {public['port']} 不能被占用")
     if not cert.is_file():
         add(f"证书文件不在：{cert}", "自签证书由网页进程启动时生成，起来后再诊断一次；自己的证书检查路径")
     else:

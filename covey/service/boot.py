@@ -166,12 +166,13 @@ def mounted(root, mountpoint):
     return False
 
 
-def manager_log(root):
-    """The Manager's log on the mount, opened for appending (the Manager rotates it); /dev/null
-    when it cannot be opened, so a log problem never keeps the Manager from starting."""
+def manager_log(root, log_path=None):
+    """The Manager's log (preferring ``boot.json["manager_log"]`` on host-local disk, falling back to
+    ``<root>/manager.log``), opened for appending; /dev/null when it cannot be opened."""
+    target = Path(log_path) if log_path else Path(root) / 'manager.log'
     try:
-        Path(root).mkdir(parents=True, exist_ok=True, mode=0o700)
-        return os.open(Path(root) / 'manager.log', os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        return os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
     except OSError:
         return subprocess.DEVNULL
 
@@ -346,7 +347,7 @@ class _ManagerWatch:
         status['state'] = 'starting_manager'
         # A binding with no health response can be an existing manager
         # starting or blocked. Its singleton prevents duplicate owners.
-        log = manager_log(cfg['root'])
+        log = manager_log(cfg['root'], cfg.get('manager_log'))
         mountpoint = cfg.get('mountpoint') or ''
         child_env = {**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'}
         if mountpoint:

@@ -532,7 +532,11 @@ class LaunchConfigTests(UnifiedCase):
             refresh_once(self.app.topics, app, self.ctx)
         self.assertEqual(claude(), offered)
         self.assertTrue(any('error=RuntimeError detail=Claude 模型目录查询超时' in line for line in self.logs))
-        path.write_text(json.dumps({**json.loads(path.read_text()), 'updated_at': time.time() - 3601}))
+        from covey.core import local_paths
+        local_path = local_paths.state_cache_file(self.ctx.state_dir, 'launch-models', 'claude.json', for_write=True)
+        for target in (path, local_path):
+            if target.exists():
+                target.write_text(json.dumps({**json.loads(target.read_text()), 'updated_at': time.time() - 3601}))
         self.assertFalse(claude())
 
     def test_an_unexpected_refresh_error_is_logged_and_the_refresh_goes_on(self):

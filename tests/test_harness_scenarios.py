@@ -646,14 +646,16 @@ def consult_codex(case, run):
 
 
 def consult_agy(case, run):
+    from covey.core import paths as core_paths
     one_turn(run, limited(run, CONSULT))
     seen = launched(run)
     home, argv = Path(seen["home"]), seen["argv"]
-    return (home.parent == run.ctx.state_dir / "tmp" and not home.exists() and "--conversation" not in argv
+    tmp_dir = core_paths.tmpdir(run.ctx.state_dir)
+    return (home.parent == tmp_dir and not home.exists() and "--conversation" not in argv
             and "--dangerously-skip-permissions" not in argv and "--settings" in argv
             and json.loads(argv[argv.index("--settings") + 1]) == {**agy_bridge.READ_ONLY_SETTINGS,
                                                                     "allowNonWorkspaceAccess": True}
-            and not list((run.ctx.state_dir / "tmp").iterdir()))
+            and not (list(tmp_dir.iterdir()) if tmp_dir.exists() else []))
 
 
 # How each Harness that runs a 协作 ask (``collab``) is seen to start it held to reading, apart from the helper's own

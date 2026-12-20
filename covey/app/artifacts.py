@@ -342,8 +342,11 @@ class Artifacts:
 
     def _upload_one(self, ctx, ledger, key, source):
         # Upload a private snapshot so the recorded digest is exactly what Drive received.
-        # A directory's snapshot is its zip, written here and never in the workspace.
-        with private_folder(ctx.state_dir, "artifact-upload") as folder:
+        # A directory's snapshot is its zip, written in host-local cache and never in the workspace.
+        from covey.core import local_paths
+
+        cache_parent = local_paths.state_cache_dir(ctx.state_dir, "artifact-upload", probe_write=False).parent
+        with private_folder(cache_parent, "artifact-upload") as folder:
             directory = source.is_dir()
             name = (source.name or "artifact") + ".zip" if directory else source.name
             copy = folder / name
@@ -402,8 +405,11 @@ class Artifacts:
             return False
 
     def send_artifact(self, ctx, record, key, version=""):
+        from covey.core import local_paths
+
         source = resolve_artifact(record, key, state_dir=ctx.state_dir)
-        staging = private_staging(ctx.state_dir, "artifact-upload")
+        cache_parent = local_paths.state_cache_dir(ctx.state_dir, "artifact-upload", probe_write=False).parent
+        staging = private_staging(cache_parent, "artifact-upload")
         fd, name = tempfile.mkstemp(dir=staging, suffix=source.suffix)
         temp = Path(name)
         try:

@@ -247,11 +247,16 @@ def listed(text):
 
 
 def agent_env(agent, ctx):
+    for raw_dir in getattr(agent, "plugin_dirs", ()):
+        if raw_dir:
+            ensure_private_dir(Path(raw_dir))
     return {**child_process_env(ctx.workdir), **home.env(ctx), **dict(agent.env)}
 
 
-def catalog_path(ctx, agent):
-    return ctx.state_dir / "acp-models" / f"{agent.name}.json"
+def catalog_path(ctx, agent, for_write: bool = False):
+    from covey.core import local_paths
+
+    return local_paths.state_cache_file(ctx.state_dir, "acp-models", f"{agent.name}.json", for_write=for_write)
 
 
 def _normalize_catalog_map(raw_models) -> dict[str, dict]:
@@ -309,7 +314,9 @@ def probe(agent, ctx):
         if not found:
             raise ValueError(f"{agent.title} 的模型列表命令没有给出模型")
         return found
-    where = ctx.state_dir / "tmp" / "acp-probe"
+    from covey.core import paths as core_paths
+
+    where = core_paths.tmpdir(Path(ctx.state_dir)) / "acp-probe"
     ensure_private_dir(where)
     deadline = time.monotonic() + PROBE_SECONDS
 
@@ -613,7 +620,7 @@ class AcpBackend(BackendRuntime):
                     try:
                         models = probe(agent, ctx)
                         plain = {mid: row["display_name"] for mid, row in models.items()}
-                        write_json(catalog_path(ctx, agent),
+                        write_json(catalog_path(ctx, agent, for_write=True),
                                    {"updated_at": time.time(), "binary": list(fp) if fp else None,
                                     "models": plain, "details": models}, ensure_ascii=False)
                     except (ValueError, OSError) as exc:

@@ -45,12 +45,17 @@ import time
 from pathlib import Path
 
 from covey.core import env as cenv
-from covey.feishu import web_client
+from covey.core import local_paths, logs, paths
 from covey.core.file_lock import open_lock
+from covey.core.process import open_log_fd
+from covey.feishu import web_client
 
 SOCKET = "web.sock"
 LOCK = "service.lock"
 LOG = "service.log"
+LOG_FILE = "feishu-web.log"
+LOG_BYTES = 4 * 1024 * 1024
+LOG_KEEP = 3
 IDLE_SECONDS = 1800
 PARK = "about:blank"  # Where a parked tab goes when it opens a chat by itself or its list does not show.
 STUCK_SECONDS = 30  # A parked tab's chat list shows in 4-25 s a load; not in this long, it is stuck.
@@ -142,15 +147,22 @@ def ping(home, timeout=5):
     return call(home, {"cmd": "ping"}, timeout=timeout)
 
 
+def log_path(home: Path | str) -> Path:
+    """Host-local log file for the Feishu web service."""
+    home_path = Path(home)
+    data_home = paths.data_home_for(home_path) or home_path
+    return local_paths.service_logs_dir(data_home, probe_write=False) / LOG_FILE
+
+
 def start(python, home, *, idle=IDLE_SECONDS, env=None):
     """``serve`` on ``home`` started in its own session (a Bridge restart leaves it running); its output to
-    DIR/service.log. The Popen."""
+    host-local ``feishu-web.log`` via ``open_log_fd``. The Popen."""
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
     os.chmod(home, 0o700)
-    with open(home / LOG, "ab") as log:
+    with open_log_fd(log_path(home)) as fd:
         return subprocess.Popen([python, "-B", str(ENTRY), "serve", "--home", str(home), "--idle", str(idle)],
-                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
+                                stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, env=env,
                                 start_new_session=True)
 
 
@@ -552,20 +564,31 @@ def serve(home, *, idle=IDLE_SECONDS):
         print(f"another service holds {home / LOCK}", file=sys.stderr, flush=True)
         return 1
     with lock, listening(home) as server:
+        log_stop = threading.Event()
+        threading.Thread(
+            target=logs.keep_log,
+            args=(log_path(home), log_stop),
+            kwargs={"max_bytes": LOG_BYTES, "keep": LOG_KEEP},
+            name="feishu-web-log",
+            daemon=True,
+        ).start()
         service = Service(home, None, idle=idle)
         threading.Thread(target=service.accept, args=(server,), name="accept", daemon=True).start()
         service.log(f"serving pid={os.getpid()} version={code_version()} idle={idle}s")
         from playwright.sync_api import sync_playwright
 
-        with sync_playwright() as playwright:
-            started = time.time()
-            service.context = web_client.launch(playwright, home)
-            service.timing["launch_ms"] = round((time.time() - started) * 1000)
-            service.running = None
-            try:
-                while not service.stopping.is_set():
-                    service.step()
-            finally:
-                server.close()
-                service.context.close()
+        try:
+            with sync_playwright() as playwright:
+                started = time.time()
+                service.context = web_client.launch(playwright, home)
+                service.timing["launch_ms"] = round((time.time() - started) * 1000)
+                service.running = None
+                try:
+                    while not service.stopping.is_set():
+                        service.step()
+                finally:
+                    server.close()
+                    service.context.close()
+        finally:
+            log_stop.set()
     return 0

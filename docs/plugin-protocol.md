@@ -15,8 +15,8 @@
 ## 2. 进程隔离与 `python -I` 约束
 
 1. **隔离解释器**：`python_venv` 载体由宿主强制以 `python -I` 启动，不把当前工作目录加入 `sys.path`，也不读取外部 `PYTHONPATH` / `PYTHONSTARTUP`。插件内加载同目录辅助模块必须使用 `importlib.util.spec_from_file_location` 或显式包相对导入（`validate` 的 `V01` 静态拦截裸导入）。
-2. **环境清洗**：子进程默认只收到下方白名单环境变量和宿主注入的 6 个上下文变量；包含 `_KEY`、`_TOKEN`、`_SECRET`、`_PASSWORD` 后缀及 `LARK_BRIDGE_*` 前缀的宿主变量一律剥离。
-3. **凭据与数据目录隔离**：插件专属数据保存在 `COVEY_PLUGIN_DATA_DIR`（`0700`），私有 `HOME` 指向插件数据目录下的独立子目录；密钥仅通过宿主加密存储管理，经 `initialize` / `config.update` / `connection.resumed` 传递并在日志环形缓冲中自动脱敏。若需读取本机固定配置目录，须在 `permissions.host_dirs` 显式声明（禁止 `.ssh` 与 `.gnupg`）。
+2. **环境清洗**：子进程默认只收到下方白名单环境变量和宿主注入的 10 个规范上下文变量（另同步设 `TMP`、`TEMP`）；包含 `_KEY`、`_TOKEN`、`_SECRET`、`_PASSWORD` 后缀及 `LARK_BRIDGE_*` 前缀的宿主变量一律剥离。
+3. **凭据、缓存与目录分层隔离**：插件持久业务数据保存在 `COVEY_PLUGIN_DATA_DIR`（`0700`），私有 `HOME` 指向插件数据目录下的独立子目录；可重建缓存、临时文件与日志分别由宿主预建为 `0700` 目录并通过 `COVEY_PLUGIN_CACHE_DIR`、`XDG_CACHE_HOME`、`TMPDIR`（同步 `TMP`/`TEMP`）与 `COVEY_PLUGIN_LOG_DIR` 注入本机目录，`initialize` 参数同步下发 `cache_dir` 与 `log_dir`。宿主读取插件返回的媒体文件允许落在 `data_dir` 或 `cache_dir` 内（继续逐级 `O_NOFOLLOW` 拒绝符号链接与越界）；工作台聊天外发临时附件默认仍写入 `data_dir/outbound-uploads/`，仅在插件 `initialize` 响应显式返回 `capabilities.outbound_upload_in_cache_dir: true` 时改写至 `cache_dir/outbound-uploads/`。密钥仅通过宿主加密存储管理，经 `initialize` / `config.update` / `connection.resumed` 传递并在日志环形缓冲中自动脱敏。若需读取本机固定配置目录，须在 `permissions.host_dirs` 显式声明（禁止 `.ssh` 与 `.gnupg`）。
 4. **不反向导入核心**：插件目录严禁导入 `covey.*`、`extensions.*` 或跨插件包，保证任意插件都能独立测试、打包与拆仓分发。
 
 ## 3. 短命令协议速查
@@ -90,7 +90,7 @@
 | `contributes.channel.capabilities` | `asks`、`cardkit_stream`、`edit_message`、`files_in`、`files_out`、`format`、`images_in`、`images_out`、`impersonates_owner`、`max_text`、`menus`、`pins`、`reactions`、`recall`、`reply_window_hours`、`rich_cards`、`supports_group`、`threads`、`typing`、`voice_in` | 共 20 个允许键（与 `ChannelCapabilities` 一一对应） |
 | `contributes.connector` | `capabilities`、`connection_provider`、`id`、`read_tools`、`write_actions` | 子能力：`auth`、`inbox`、`read_tools`、`status`、`write_actions` |
 | `contributes.declarative` | `prompts`、`skills` | 技能键：`description_bytes_max`、`name`、`path`、`scopes`；作用域：`butler`、`lead`、`topic` |
-| `contributes.mcp_servers[]` | `args`、`command`、`eager_hint`、`env_keys`、`id`、`mount_mode`、`scopes`、`timeout_seconds`、`tools`、`transport` | `mount_mode`：`always`、`on_demand`（关联面板默认 `on_demand`）；`env_keys` 白名单：`COVEY_PLUGIN_ID`、`COVEY_PLUGIN_VERSION`、`COVEY_PLUGIN_DIR`、`COVEY_PLUGIN_DATA_DIR`、`COVEY_PLUGIN_PROTOCOL` |
+| `contributes.mcp_servers[]` | `args`、`command`、`eager_hint`、`env_keys`、`id`、`mount_mode`、`scopes`、`timeout_seconds`、`tools`、`transport` | `mount_mode`：`always`、`on_demand`（关联面板默认 `on_demand`）；`env_keys` 白名单：`COVEY_PLUGIN_ID`、`COVEY_PLUGIN_VERSION`、`COVEY_PLUGIN_DIR`、`COVEY_PLUGIN_DATA_DIR`、`COVEY_PLUGIN_CACHE_DIR`、`COVEY_PLUGIN_LOG_DIR`、`XDG_CACHE_HOME`、`TMPDIR`、`COVEY_PLUGIN_PROTOCOL` |
 | `contributes.mcp_servers[].tools[]` | `name`、`side_effect`、`visibility` | `visibility`：`panel`、`model`；`side_effect`：`read_only`、`write`（上限 64 项） |
 | `contributes.acp_agent` | `agent_dirs`、`approve_args`、`args`、`auth_method`、`display`、`drops_images`、`entry`、`env_from_config`、`error_map`、`id`、`model_args`、`models`、`models_command`、`permission`、`question_requests`、`quota_notice`、`session_lost`、`stderr_ignore`、`verified` | `permission`：`auto`、`safe`；`verified`：`read_only`、`consult` |
 | `contributes.quota_source` | `args`、`claude_pool`、`command`、`env_from_config`、`id`、`interval`、`pooled`、`timeout`、`title` | 间隔 45..86400s，超时上限 120s |
@@ -134,7 +134,7 @@
 
 | 方法名 | 归属模块 | 职责 |
 | --- | --- | --- |
-| `initialize` | `covey/app/plugins/supervisor.py` | 强制握手，下发协议版本、数据目录、配置、密钥与连接凭据 |
+| `initialize` | `covey/app/plugins/supervisor.py` | 强制握手，下发协议版本、数据/缓存/日志目录、配置、密钥与连接凭据，并接收插件声明的 capabilities |
 | `ping` | `covey/app/plugins/supervisor.py` | 宿主每 30 秒心跳探活（超时 5 秒，连续 3 次无响应重拉） |
 | `settings.check` | `covey/app/plugins/supervisor.py` | 校验候选配置与密钥连通性（每分钟上限 6 次，超时上限 15 秒） |
 | `connector.status` | `covey/app/plugins/supervisor.py` | 查询连接器状态与多轨登录态 |
@@ -159,13 +159,13 @@
 | `im.threads` | `covey/app/web/web_plugins.py` | 拉取话题群的话题卡片列表与最新回复预览 |
 | `im.thread_messages` | `covey/app/web/web_plugins.py` | 拉取单个话题串的主贴与按位次正序排列的回复流 |
 | `im.members` | `covey/app/web/web_plugins.py` | 拉取群成员列表供 @ 补全与头像展示 |
-| `im.media` | `covey/app/web/web_plugins.py` | 按消息与资源键下载图片、普通文件、语音或视频到插件数据目录并返回本地路径（图片带 variant：thumb 缩略档、full 原图） |
+| `im.media` | `covey/app/web/web_plugins.py` | 按消息与资源键下载图片、普通文件、语音或视频到插件数据或缓存目录并返回本地路径（图片带 variant：thumb 缩略档、full 原图） |
 | `im.avatars` | `covey/app/web/web_plugins.py` | 批量拉取联系人与群头像（单次最多 20 个键） |
 | `im.send` | `covey/app/web/web_plugins.py` | 在工作台聊天页向目标会话发送文本、图片、文件或新话题 |
 | `im.reply` | `covey/app/web/web_plugins.py` | 在工作台聊天页回复指定消息或话题（可附带图片或文件） |
 | `im.mark_read` | `covey/app/web/web_plugins.py` | 仅在插件本地记录工作台已读游标与角标汇总（绝不上报上游平台已读态） |
 | `im.merge_forward` | `covey/app/web/web_plugins.py` | 展开一条合并转发消息里的原消息列表（只读，嵌套过深时标 depth_limited） |
-| `im.emojis` | `covey/app/web/web_plugins.py` | 按表情 key 批量取表情图存到插件数据目录（单次最多 64 个键） |
+| `im.emojis` | `covey/app/web/web_plugins.py` | 按表情 key 批量取表情图存到插件数据或缓存目录（单次最多 64 个键） |
 | `im.read_state` | `covey/app/web/web_plugins.py` | 只读查询消息的已读未读人数或单条消息的已读未读成员（绝不产生已读回执） |
 | `im.forward` | `covey/app/web/web_plugins.py` | 把一条或几条消息逐条或合并转发到别的会话（写操作，三态回执） |
 | `im.recall` | `covey/app/web/web_plugins.py` | 撤回使用者自己发出的一条消息（写操作） |
@@ -229,7 +229,7 @@
 
 | 类别 | 变量规则 |
 | --- | --- |
-| 宿主注入变量 | `COVEY_PLUGIN_ID`、`COVEY_PLUGIN_VERSION`、`COVEY_PLUGIN_PROTOCOL`、`COVEY_PLUGIN_DIR`、`COVEY_PLUGIN_DATA_DIR`、`HOME` |
+| 宿主注入变量 | `COVEY_PLUGIN_ID`、`COVEY_PLUGIN_VERSION`、`COVEY_PLUGIN_PROTOCOL`、`COVEY_PLUGIN_DIR`、`COVEY_PLUGIN_DATA_DIR`、`COVEY_PLUGIN_CACHE_DIR`、`COVEY_PLUGIN_LOG_DIR`、`XDG_CACHE_HOME`、`TMPDIR`、`HOME` |
 | 安全透传白名单 | `HTTPS_PROXY`、`HTTP_PROXY`、`LANG`、`LANGUAGE`、`NO_PROXY`、`PATH`、`REQUESTS_CA_BUNDLE`、`SSL_CERT_DIR`、`SSL_CERT_FILE`、`TZ`、`http_proxy`、`https_proxy`、`no_proxy`（以及全部 `LC_*`） |
 | 精确剥离变量 | `COVEY_EXTENSIONS`、`COVEY_EXTENSION_PATH`、`COVEY_TASK_DIR`、`COVEY_WEB_CONFIG`、`LARK_BRIDGE_TASK_DIR` |
 | 按前缀剥离 | `LARK_BRIDGE_*` |

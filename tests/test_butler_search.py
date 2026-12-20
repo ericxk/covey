@@ -261,7 +261,9 @@ class ArchivedTest(Fixture, unittest.TestCase):
         found = self.call("topics_search", clues=[LINK])
         self.assertEqual(found["data"]["total"], 1)
         self.assertEqual(found["text"].splitlines()[1], "已按月归档的老轮次这次没搜：本机的老对话全文索引还没建好")
-        with mock.patch.object(procfs, "filesystem", return_value="nfs4"):
+        from covey.core import local_paths
+        with mock.patch.object(procfs, "filesystem", return_value="nfs4"), \
+                mock.patch.object(local_paths, "core_cache_dir", side_effect=OSError("no local cache")):
             found = self.call("topics_search", clues=["没有的词"])
         self.assertIn("已按月归档的老轮次这次没搜：状态目录在网络盘（nfs4）上", found["text"])
 

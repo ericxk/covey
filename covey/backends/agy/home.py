@@ -89,12 +89,13 @@ from covey.backends.agy.trajectory import check_listed
 from covey.core import agy_tools, device_tools, mcp_tap, plugin_inject, skill_scope
 from covey.core import env as cenv
 from covey.core import home as covey_home
+from covey.core import local_paths
 from covey.core.agy_home import ScratchHome
 from covey.core.butler import JOB_ENV, MCP_SERVER
 from covey.core.butler_tool_specs import HANDING, SECONDARY
 from covey.core.file_lock import open_lock, runtime_path
 from covey.core.harness import EXTERNAL
-from covey.core.paths import entry_script
+from covey.core.paths import entry_script, tmpdir as runtime_tmpdir
 from covey.core.tool_limits_map import CONSULT, DEVICE_TOOLS, LEAD, limit as tool_limit, reading
 from covey.core.private_home import TempHome, link_entries, write_private
 from covey.core.process import device_of
@@ -528,7 +529,7 @@ class PrivateHome(TempHome):
     def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None, conversation="",
                  plugin_meta=None, role_scope="", plugin_skills=(), strip_skills: bool | None = None, workdir=None,
                  guard=False, skill_policy: skill_scope.Policy = skill_scope.Policy()):
-        super().__init__(Path(state_dir) / "tmp")
+        super().__init__(runtime_tmpdir(Path(state_dir)))
         self.state_dir, self.home, self.config, self.env = Path(state_dir), Path(home), config, env
         self.name_home = Path(name_home) if name_home else self.home
         self.key = str(key or "")
@@ -620,7 +621,7 @@ class PrivateHome(TempHome):
             own = self.owner_servers(real / CONFIG / MCP_FILE)
             servers, self.listed = agy_servers(self.config, self.env, plugin_meta=self.plugin_meta,
                                                role_scope=self.role_scope, skill_bytes=self.skill_bytes,
-                                               cache=self.state_dir / KEPT_DIR)
+                                               cache=local_paths.state_cache_dir(self.state_dir, KEPT_DIR, probe_write=False))
             data = {"mcpServers": {**own, **servers}}
             write_private(path / GEMINI / CONFIG / MCP_FILE, json.dumps(data, ensure_ascii=False, indent=2))
         if first:
@@ -884,7 +885,7 @@ class Homes:
         """A 协作 ask's turn (CONSULT): a scratch home over ``env``'s HOME (core/agy_home.py ScratchHome: the login and
         the CLI's own files, no MCP server, hook, rule, plugin or setting of the owner's; its conversation goes with it)
         with consult_hook.py as its one hook. Raises when the hook cannot be written: the turn does not run without it."""
-        scratch = ScratchHome(Path(self.ctx.state_dir) / "tmp", env)
+        scratch = ScratchHome(runtime_tmpdir(Path(self.ctx.state_dir)), env)
         path = scratch.__enter__()
         self.home = scratch
         try:

@@ -18,7 +18,6 @@ import dataclasses
 import logging
 import shlex
 import time
-from pathlib import Path
 from typing import Any
 
 from covey.core import extensions, gates, gateways, home, topic_wake
@@ -140,11 +139,13 @@ def resolve_settings(model, effort, *, default_model=DEFAULT_MODEL, default_effo
 
 
 def launch_cached_catalog(state_dir) -> dict:
-    """Read fresh cached ``<state_dir>/launch-models/claude.json`` without spawning a CLI probe."""
+    """Read fresh cached ``launch-models/claude.json`` (host-local with legacy read fallback) without spawning a CLI probe."""
+    from covey.core import local_paths
+
     if not state_dir:
         return {}
     try:
-        cached = read_json(Path(state_dir) / "launch-models" / "claude.json")
+        cached = read_json(local_paths.state_cache_file(state_dir, "launch-models", "claude.json"))
         updated_at = float(cached["updated_at"])
         models = cached["models"]
     except (OSError, ValueError, KeyError, TypeError):

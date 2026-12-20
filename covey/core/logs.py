@@ -72,12 +72,14 @@ def rotate_stream_log(path: Path, max_bytes=LOG_BYTES, keep=LOG_KEEP) -> bool:
                 storage_watch.note_failure(close_exc, where, path=target)
 
 
-def keep_log(path: Path, stop: threading.Event, every=60):
+def keep_log(path: Path, stop: threading.Event, every=60, max_bytes=None, keep=None):
     """Rotate ``path`` by size (``rotate_stream_log``) now and every ``every`` seconds until ``stop`` is set."""
     target = Path(path)
     while True:
         try:
-            rotate_stream_log(target, LOG_BYTES, LOG_KEEP)
+            limit = LOG_BYTES if max_bytes is None else max_bytes
+            copies = LOG_KEEP if keep is None else keep
+            rotate_stream_log(target, limit, copies)
         except OSError as exc:
             storage_watch.note_failure(exc, f"keep_log {target.name}", path=target)
         if stop.wait(every):

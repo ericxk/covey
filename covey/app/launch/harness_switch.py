@@ -166,12 +166,13 @@ class HarnessSwitch(CardActionQueue):
         """Reuse the launch model catalog for switch-card opens while catalog files stay unchanged."""
         apps = getattr(self.topics, "apps", None) or {}
         names = tuple(sorted(apps))
+        from covey.core import local_paths
+
         state_dir = Path(ctx.state_dir)
-        folder = state_dir / "launch-models"
         stamps = []
         for name in names:
             try:
-                st = (folder / f"{name}.json").stat()
+                st = local_paths.state_cache_file(state_dir, "launch-models", f"{name}.json").stat()
                 stamps.append((name, st.st_ino, st.st_mtime_ns, st.st_size))
             except OSError:
                 stamps.append((name, None))

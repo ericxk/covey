@@ -112,6 +112,26 @@ class DispatchTest(ServiceCase):
         self.assertEqual((answer["ok"], answer["error"]), (False, "RuntimeError: boom"))
         self.assertIsNone(self.service.running)
 
+    def test_start_uses_host_local_log_via_open_log_fd_and_rotates_at_4mib(self):
+        import shutil
+        from covey.core import local_paths
+
+        data_home = self.home / "data-home"
+        (data_home / "bridge-services").mkdir(parents=True)
+        web_home = data_home / "feishu-web"
+        web_home.mkdir(parents=True)
+        expected_log = local_paths.service_logs_dir(data_home, probe_write=False) / "feishu-web.log"
+        self.addCleanup(shutil.rmtree, expected_log.parent, ignore_errors=True)
+        self.assertEqual(web_service.log_path(web_home), expected_log)
+
+        with mock.patch.object(web_service.subprocess, "Popen") as popen:
+            web_service.start(sys.executable, web_home)
+        popen.assert_called_once()
+        self.assertTrue(expected_log.is_file(), "feishu web_service.start must open host-local log via open_log_fd")
+        self.assertFalse((web_home / web_service.LOG).exists(), "must not write legacy service.log under home")
+        self.assertEqual(web_service.LOG_BYTES, 4 * 1024 * 1024)
+        self.assertEqual(web_service.LOG_KEEP, 3)
+
 
 class IdleTest(ServiceCase):
     def test_no_login_is_checked_and_idle_it_stops(self):

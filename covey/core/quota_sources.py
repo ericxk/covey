@@ -83,6 +83,7 @@ class Source:
     env: tuple = ()  # ((name, value), ...), non-secret config values for plugin commands.
     plugin_protocol: bool = False  # True for v1 plugin contributes.quota_source commands.
     pooled: bool = True  # Default pooled setting for plugin probe payloads that omit it.
+    plugin_dirs: tuple = ()  # Directories pre-created right before spawning a v1 plugin quota command.
 
 
 def config_path() -> Path:
@@ -209,8 +210,19 @@ def _v1_plugin_sources(environ=None, paths=None) -> tuple[list, list]:
             except (ValueError, plugin_manifest.ManifestError, OSError) as exc:
                 problems.append(f"{plugin_id}: 额度命令不可用（{exc}）")
                 continue
+            from covey.core import plugin_rpc
+
             config = plugin_store.read_config(resolved_paths, plugin_id)
-            env_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
+            data_dir = resolved_paths.plugin_data_dir(plugin_id)
+            cache_dir = resolved_paths.plugin_cache_dir(plugin_id)
+            log_dir = resolved_paths.plugin_log_dir(plugin_id)
+            context_pairs = plugin_rpc.plugin_context_env(
+                plugin_id, version, version_dir, data_dir, cache_dir, log_dir, create_dirs=False,
+            )
+            config_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
+            merged_env: dict[str, str] = dict(context_pairs)
+            merged_env.update(dict(config_pairs))
+            env_pairs = tuple(merged_env.items())
             ids.add(spec.id)
             found.append(
                 Source(
@@ -224,6 +236,7 @@ def _v1_plugin_sources(environ=None, paths=None) -> tuple[list, list]:
                     plugin_protocol=True,
                     pooled=spec.pooled,
                     claude=spec.claude_pool,
+                    plugin_dirs=(str(data_dir), str(cache_dir), str(cache_dir / "tmp"), str(log_dir)),
                 )
             )
         return tuple(found), tuple(problems)
@@ -360,6 +373,14 @@ def _get(source) -> bytes:
 
 
 def _run(source) -> bytes:
+    from covey.core.state import ensure_private_dir
+
+    for raw_dir in getattr(source, "plugin_dirs", ()):
+        if raw_dir:
+            try:
+                ensure_private_dir(Path(raw_dir))
+            except OSError as exc:
+                raise SourceError(f"插件目录建不了：{exc.strerror or type(exc).__name__}") from None
     child_env = {**os.environ, **dict(source.env)} if source.env else None
     try:
         process = subprocess.Popen(list(source.argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
