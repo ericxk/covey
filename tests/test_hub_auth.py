@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from covey.core import browser_client
-from covey.hub import auth, auth_store, config as hub_config, http_proto, passkey, server as hub_server, webpush
+from covey.hub import auth, auth_store, config as hub_config, http_proto, passkey, protocol, server as hub_server, webpush
 
 try:
     from cryptography.hazmat.primitives import hashes, serialization
@@ -504,6 +504,66 @@ class AuthServiceTest(unittest.TestCase):
         assert r_edq is not None and r_edq.status == 200
         self.assertEqual(kicked, [victim["device_id"]])
 
+    def test_r2_auth_store_recovery_pair_csp_nonce_peer_ip_and_scrypt_guard(self):
+        # 1. AuthStore transient read failure recovery never wipes existing data on first write.
+        with tempfile.TemporaryDirectory() as tmp:
+            dh = Path(tmp) / "data"
+            s1 = auth_store.AuthStore(dh)
+            dev_old, _ = s1.create_device(label="ExistingDevice")
+            s1.set_password_hash(auth.hash_password("KeepMyExistingSecret"))
+
+            with mock.patch.object(Path, "read_text", side_effect=OSError(errno.EIO, "transient read error")):
+                s2 = auth_store.AuthStore(dh)
+            self.assertTrue(s2._load_failed)
+            # Disk recovers; next write reloads before copying _doc so old device & password remain intact.
+            dev_new, _ = s2.create_device(label="NewDevice")
+            ids = {d["device_id"] for d in s2.list_devices()}
+            self.assertIn(dev_old["device_id"], ids)
+            self.assertIn(dev_new["device_id"], ids)
+            self.assertTrue(bool(s2.get_password_hash()))
+
+            # Non-UTF-8 bytes and non-dict JSON roots mark _load_failed without crashing reload().
+            s2.store_path.write_bytes(b"\xff\xfe\xfd")
+            s2.reload()
+            self.assertTrue(s2._load_failed)
+            s2.store_path.write_text("[]", encoding="utf-8")
+            s2.reload()
+            self.assertTrue(s2._load_failed)
+
+        # 2. GET /pair generates a random script nonce matched in response-level Content-Security-Policy.
+        pair_req = http_proto.HttpRequest(
+            "GET", "/pair?token=tok123", "/pair", (("token", "tok123"),), "HTTP/1.1", (("host", "127.0.0.1:18660"),)
+        )
+        pair_resp = self.svc.handle_http(pair_req)
+        assert pair_resp is not None and pair_resp.status == 200
+        wire_pair = http_proto.format_response(pair_resp, extra_headers=http_proto.security_headers()).decode("utf-8")
+        head_part, _, body_part = wire_pair.partition("\r\n\r\n")
+        csp_lines = [ln for ln in head_part.splitlines() if ln.lower().startswith("content-security-policy:")]
+        self.assertEqual(len(csp_lines), 1)
+        self.assertIn("script-src 'nonce-", csp_lines[0])
+        nonce = csp_lines[0].split("script-src 'nonce-", 1)[1].split("'", 1)[0]
+        self.assertTrue(len(nonce) >= 16)
+        self.assertIn(f'<script nonce="{nonce}">', body_part)
+
+        # 3. _peer_ip strips ports for IPv6 & unwraps IPv4-mapped dual-stack addresses.
+        pub_v4 = ".".join(("198", "51", "100", "7"))
+        self.assertEqual(auth._peer_ip("[::1]:54321"), "::1")
+        self.assertEqual(auth._peer_ip("::1:54321"), "::1")
+        self.assertEqual(auth._peer_ip(f"[::ffff:{pub_v4}]:54321"), pub_v4)
+        self.assertEqual(auth._peer_ip(f"::ffff:{pub_v4}:54321"), pub_v4)
+        self.assertEqual(auth._peer_ip(f"{pub_v4}:54321"), pub_v4)
+
+        # 4. _normalize_origin rejects userinfo; verify_password rejects oversized scrypt maxmem cleanly.
+        self.assertEqual(auth._normalize_origin("https://user:pass@localhost:8443"), "")
+        self.assertFalse(auth.verify_password("somepassword", "scrypt$65536$16$1$AAAA$AAAA"))
+        # Pure in-memory has_valid_session does not mutate timestamps or dirty the store.
+        dev_m, tok_m = self.store.create_device(label="MemOnly", now=100.0)
+        self.assertFalse(self.store.has_valid_session("forged-token", now=101.0))
+        self.assertTrue(self.store.has_valid_session(tok_m, now=500.0))
+        self.assertFalse(self.store._dirty_timestamps)
+        self.store.revoke_device(dev_m["device_id"], now=501.0)
+        self.assertFalse(self.store.has_valid_session(tok_m, now=502.0))
+
 
 @unittest.skipUnless(HAS_CRYPTO, "cryptography is required for Ed25519 tunnel and Web Push tests")
 class TunnelEd25519AndWebPushTest(unittest.TestCase):
@@ -667,6 +727,106 @@ class TunnelEd25519AndWebPushTest(unittest.TestCase):
                     # Unexpired 'a' is still remembered and rejected on replay.
                     with self.assertRaises(auth.TunnelAuthError):
                         tiny.verify(t_a, now=t0 + 50)
+
+                    # R2-P1-6: strict base64url charset, pre-parsed PEM cache, malformed PEM -> TunnelAuthError,
+                    # single assertion header, non-str machine_id and exp OverflowError.
+                    tok_clean = _make_ed25519_assertion(
+                        priv1, "k1", {"owner_uid": "owner-42", "machine_id": "devbox-1", "exp": now + 60, "jti": "j-b64"}
+                    )
+                    with self.assertRaises(auth.TunnelAuthError):
+                        verifier.verify(tok_clean + "!@#", now=now)
+
+                    bad_pem_verifier = auth.TunnelVerifier(
+                        owner_uid="owner-42",
+                        public_keys={"bad": b"-----BEGIN PUBLIC KEY-----\nnot-valid-pem\n-----END PUBLIC KEY-----\n"},
+                    )
+                    self.assertFalse(bad_pem_verifier.configured)
+                    with self.assertRaises(auth.TunnelAuthError):
+                        bad_pem_verifier.verify("bad.e30.AAAA", now=now)
+
+                    # Pre-parsed PEM is cached at __init__; verify() never calls load_pem_public_key per request.
+                    tok_pem = _make_ed25519_assertion(
+                        priv2, "k2", {"owner_uid": "owner-42", "machine_id": "devbox-1", "exp": now + 60, "jti": "j-pem"}
+                    )
+                    with mock.patch.object(serialization, "load_pem_public_key", side_effect=AssertionError("re-parsed")):
+                        verifier.verify(tok_pem, now=now)
+
+                    tok_ovf = _make_raw_ed25519_assertion(
+                        priv1,
+                        "k1",
+                        (
+                            '{"typ":"covey-owner-assert","aud":"covey-hub-owner","owner_uid":"owner-42",'
+                            f'"machine_id":"devbox-1","exp":{10**400},"jti":"j-ovf"}}'
+                        ).encode("utf-8"),
+                    )
+                    with self.assertRaises(auth.TunnelAuthError):
+                        verifier.verify(tok_ovf, now=now)
+
+                    tok_bad_mid = _make_raw_ed25519_assertion(
+                        priv1,
+                        "k1",
+                        json.dumps(
+                            {
+                                "typ": auth.TUNNEL_ASSERTION_TYP,
+                                "aud": auth.TUNNEL_ASSERTION_AUD,
+                                "owner_uid": "owner-42",
+                                "machine_id": 12345,
+                                "exp": now + 60,
+                                "jti": "j-mid",
+                            }
+                        ).encode("utf-8"),
+                    )
+                    with self.assertRaises(auth.TunnelAuthError):
+                        verifier.verify(tok_bad_mid, now=now)
+
+                    # R2-P1-3: Fake Cookie cannot bypass 64KiB UNAUTH_BODY_MAX; verified tunnel allows >64KiB
+                    # without double-verifying jti, while unverified tunnel rejects 403 before reading body.
+                    big_payload = b'{"x":"' + (b"a" * 70000) + b'"}'
+                    r_fk, w_fk = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                    w_fk.write(
+                        (
+                            f"POST /api/v1/auth/password HTTP/1.1\r\nHost: 127.0.0.1:{srv.bound_port}\r\n"
+                            f"Origin: http://127.0.0.1:{srv.bound_port}\r\nX-Covey-CSRF: 1\r\n"
+                            f"Cookie: {protocol.SESSION_COOKIE}=forged_cookie\r\n"
+                            f"Content-Length: {len(big_payload)}\r\nConnection: close\r\n\r\n"
+                        ).encode("ascii")
+                        + big_payload
+                    )
+                    await w_fk.drain()
+                    resp_fk = await asyncio.wait_for(r_fk.read(4096), 3.0)
+                    w_fk.close()
+                    self.assertIn(b"413 Payload Too Large", resp_fk)
+
+                    # Tunnel single-verify pass-through: valid assertion with >64KiB body passes tunnel check once
+                    # (reaches 401 unauthorized for missing session cookie rather than 403 jti replay or 413).
+                    tok_big = _make_ed25519_assertion(
+                        priv1, "k1", {"owner_uid": "owner-42", "machine_id": "devbox-1", "exp": now + 60, "jti": "j-big"}
+                    )
+                    st_tbig, _, _ = await _unix_http_request(
+                        tunnel_sock,
+                        (
+                            f"POST /api/v1/ping HTTP/1.1\r\nHost: hub.example.com\r\n"
+                            f"Origin: http://127.0.0.1:{srv.bound_port}\r\nX-Covey-CSRF: 1\r\n"
+                            f"X-Covey-Verified-Owner: {tok_big}\r\n"
+                            f"Content-Length: {len(big_payload)}\r\nConnection: close\r\n\r\n"
+                        ).encode("ascii")
+                        + big_payload,
+                    )
+                    self.assertEqual(st_tbig, 401)
+
+                    # Duplicate X-Covey-Verified-Owner header rejected 403.
+                    tok_dup = _make_ed25519_assertion(
+                        priv1, "k1", {"owner_uid": "owner-42", "machine_id": "devbox-1", "exp": now + 60, "jti": "j-dup"}
+                    )
+                    st_dup, _, _ = await _unix_http_request(
+                        tunnel_sock,
+                        (
+                            f"GET /healthz HTTP/1.1\r\nHost: hub.example.com\r\n"
+                            f"X-Covey-Verified-Owner: {tok_dup}\r\nX-Covey-Verified-Owner: {tok_dup}\r\n"
+                            f"Connection: close\r\n\r\n"
+                        ).encode("ascii"),
+                    )
+                    self.assertEqual(st_dup, 403)
                 finally:
                     await srv.stop(drain_timeout=0.3)
 
@@ -676,8 +836,10 @@ class TunnelEd25519AndWebPushTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_home = Path(tmp) / "data"
             vapid = webpush.VapidKeys(data_home)
-            # Plaintext http://, non-443 ports, userinfo and private/loopback/metadata IPs are rejected.
+            # Plaintext http://, non-443 ports, userinfo and private/loopback/metadata/NAT64/CGNAT IPs are rejected.
             private_v4 = ".".join(("10", "0", "0", "1"))
+            cgnat_v4 = ".".join(("100", "64", "0", "1"))
+            mcast_v4 = ".".join(("224", "0", "0", "1"))
             for bad_ep in (
                 "http://push.example.com/v1/abc",
                 "https://push.example.com:8443/v1/abc",
@@ -686,12 +848,27 @@ class TunnelEd25519AndWebPushTest(unittest.TestCase):
                 "https://169.254.169.254/latest/meta-data/",
                 "https://[::1]/internal",
                 f"https://{private_v4}/admin",
+                f"https://{cgnat_v4}/p",
+                f"https://[::ffff:{cgnat_v4}]/p",
+                f"https://[::ffff:{mcast_v4}]/p",
+                "https://[64:ff9b::127.0.0.1]/p",
+                f"https://[64:ff9b:1::{private_v4}]/p",
                 "https://localhost/push",
             ):
                 with self.assertRaises(webpush.WebPushError, msg=bad_ep):
                     webpush.validate_push_endpoint(bad_ep)
                 with self.assertRaises(webpush.WebPushError, msg=bad_ep):
                     vapid.auth_headers(bad_ep)
+
+            # Proxy mode pins CONNECT tunnel to pinned_ip while keeping SNI as original host, and rejects bad proxy URLs.
+            pool = webpush._ConnectionPool(timeout=5.0)
+            pub_ip = ".".join(("93", "184", "216", "34"))
+            prox_conn = pool._open("push.example.com", 443, pub_ip, "http://proxy.local:8080")
+            self.assertIsInstance(prox_conn, webpush._ProxiedPinnedHTTPSConnection)
+            self.assertEqual(prox_conn._tunnel_host, pub_ip)
+            self.assertEqual(prox_conn._sni_host, "push.example.com")
+            with self.assertRaises(webpush.WebPushError):
+                pool._open("push.example.com", 443, pub_ip, "http://proxy.local:notaport")
 
             # DNS returning any non-global IP alongside a public IP (rebinding) is rejected.
             mixed_dns = [
@@ -714,8 +891,13 @@ class TunnelEd25519AndWebPushTest(unittest.TestCase):
             bad_point = base64.urlsafe_b64encode(b"\x04" + b"\x00" * 64).rstrip(b"=").decode("ascii")
             with self.assertRaises(webpush.WebPushError):
                 webpush.encrypt_aes128gcm(b"hi", bad_point, auth_b64)
-            # Non-ASCII Retry-After digits never crash.
+            # Non-ASCII Retry-After digits never crash; -0000 RFC 5322 date parses as UTC regardless of host TZ.
             self.assertIsNone(webpush.parse_retry_after("\xb2"))
+            self.assertAlmostEqual(
+                webpush.parse_retry_after("Mon, 21 Dec 2026 00:00:30 -0000", now=1797811200.0) or -1.0,
+                30.0,
+                places=3,
+            )
 
     def test_vapid_0600_rfc8291_aes128gcm_and_429_retry_after(self):
         with tempfile.TemporaryDirectory() as tmp:

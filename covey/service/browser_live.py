@@ -217,6 +217,10 @@ def admit(request: Request, tickets: Tickets) -> Ticket:
     if (headers.get("upgrade", "").lower() != "websocket" or "upgrade" not in headers.get("connection", "").lower()
             or headers.get("sec-websocket-version") != "13" or not headers.get("sec-websocket-key")):
         raise Refused(400, "not a WebSocket handshake")
+    try:
+        ws_proto.validate_client_key(headers.get("sec-websocket-key", ""))
+    except ProtocolError as exc:
+        raise Refused(400, str(exc)) from None
     origin = headers.get("origin", "")
     if not origin:
         raise Refused(403, "no origin")
@@ -412,6 +416,12 @@ class LiveServer:
             if len(self.open) >= CONNECTIONS:
                 raise Refused(503, "too many connections")
             ticket = admit(request, self.tickets)
+            accept = accept_key(request.headers["sec-websocket-key"])
+        except ProtocolError as exc:
+            self.log(f"live channel refused 400: {exc}")
+            writer.write(response(400, str(exc).encode()))
+            await self.service.host.changed()
+            return None
         except Refused as exc:
             self.log(f"live channel refused {exc.status}: {exc}")
             writer.write(response(exc.status, str(exc).encode()))
@@ -420,7 +430,7 @@ class LiveServer:
         connection = Live(self, ticket, request, reader, writer)
         self.open.add(connection)
         writer.write(response(101, headers={"Upgrade": "websocket", "Connection": "Upgrade",
-                                            "Sec-WebSocket-Accept": accept_key(request.headers["sec-websocket-key"])}))
+                                            "Sec-WebSocket-Accept": accept}))
         return connection
 
     def hello(self, request: Request) -> bytes:

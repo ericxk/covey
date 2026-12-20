@@ -37,6 +37,8 @@ SOURCES = (
     "core/local_paths.py",
     "core/file_lock.py",
     "core/env.py",
+    "core/extensions.py",
+    "service/web_selfhost.py",
 )
 
 

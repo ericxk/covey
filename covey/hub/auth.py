@@ -12,8 +12,10 @@ import dataclasses
 import hashlib
 import hmac
 import html
+import ipaddress
 import json
 import math
+import re
 import secrets
 import threading
 import time
@@ -30,6 +32,7 @@ SCRYPT_N = 16384
 SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
+SCRYPT_MAXMEM = 32 * 1024 * 1024
 PASSWORD_MAX_BYTES = 1024
 APPROVAL_TTL = 300.0
 APPROVAL_CODE_DIGITS = 6
@@ -41,6 +44,7 @@ RATE_MAX_ATTEMPTS = 12
 RATE_MAX_KEYS = 4096
 RATE_GLOBAL_MAX_ATTEMPTS = 240
 SCRYPT_MAX_CONCURRENCY = 4
+_B64URL_STRICT_RE = re.compile(r"^[A-Za-z0-9_-]+={0,2}\Z")
 
 
 def hash_password(password: str) -> str:
@@ -82,30 +86,55 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
     if n_val <= 1 or n_val > 65536 or (n_val & (n_val - 1)) != 0 or not (1 <= r_val <= 16) or not (1 <= p_val <= 4):
         return False
+    if 128 * n_val * r_val + 128 * r_val * p_val > SCRYPT_MAXMEM:
+        return False
     if not expected or len(expected) > 128:
         return False
-    derived = hashlib.scrypt(
-        raw_bytes,
-        salt=salt,
-        n=n_val,
-        r=r_val,
-        p=p_val,
-        dklen=len(expected),
-    )
+    try:
+        derived = hashlib.scrypt(
+            raw_bytes,
+            salt=salt,
+            n=n_val,
+            r=r_val,
+            p=p_val,
+            maxmem=SCRYPT_MAXMEM,
+            dklen=len(expected),
+        )
+    except ValueError:
+        return False
     return hmac.compare_digest(derived, expected)
 
 
+def _normalize_ip_literal(host: str) -> str | None:
+    clean = host.split("%", 1)[0]
+    try:
+        ip = ipaddress.ip_address(clean)
+    except ValueError:
+        return None
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return str(ip.ipv4_mapped)
+    return str(ip)
+
+
 def _peer_ip(peer: str) -> str:
-    """Extract only the client IP address from ``peer`` (stripping ephemeral TCP source ports)."""
+    """Extract and normalize the client IP from ``peer`` (stripping ports and unwrapping ``::ffff:``)."""
     text = str(peer or "").strip()
     if not text:
         return "local"
     if text.startswith("[") and "]" in text:
-        return text[1 : text.index("]")]
-    if text.count(":") == 1:
+        host = text[1 : text.index("]")]
+        return _normalize_ip_literal(host) or host
+    direct = _normalize_ip_literal(text)
+    if direct is not None:
+        return direct
+    if ":" in text:
         host, port = text.rsplit(":", 1)
         if port.isascii() and port.isdigit():
-            return host
+            normalized = _normalize_ip_literal(host)
+            if normalized is not None:
+                return normalized
+            if text.count(":") == 1:
+                return host
     return text
 
 
@@ -119,7 +148,15 @@ def _normalize_origin(raw: str) -> str:
     except ValueError:
         return ""
     scheme = parts.scheme.lower()
-    if scheme not in ("http", "https") or not parts.hostname or parts.path not in ("", "/") or parts.query or parts.fragment:
+    if (
+        scheme not in ("http", "https")
+        or not parts.hostname
+        or parts.username is not None
+        or parts.password is not None
+        or parts.path not in ("", "/")
+        or parts.query
+        or parts.fragment
+    ):
         return ""
     if port is not None and (port <= 0 or port > 65535):
         return ""
@@ -166,6 +203,21 @@ class TunnelIdentity:
     jti: str
 
 
+def _decode_b64url_strict(text: str, label: str) -> bytes:
+    if not isinstance(text, str) or not text or not text.isascii() or not _B64URL_STRICT_RE.fullmatch(text):
+        raise TunnelAuthError(f"invalid base64url in {label}")
+    if "=" in text:
+        if len(text) % 4 != 0 or "=" in text.rstrip("="):
+            raise TunnelAuthError(f"invalid base64url padding in {label}")
+    elif len(text) % 4 == 1:
+        raise TunnelAuthError(f"invalid base64url length in {label}")
+    raw = text.encode("ascii")
+    try:
+        return base64.urlsafe_b64decode(raw + b"=" * ((-len(raw)) % 4))
+    except ValueError:
+        raise TunnelAuthError(f"invalid base64url in {label}") from None
+
+
 def _load_ed25519_public_key(raw: bytes | str):
     try:
         from cryptography.hazmat.primitives import serialization
@@ -175,19 +227,29 @@ def _load_ed25519_public_key(raw: bytes | str):
 
     data = raw.encode("utf-8") if isinstance(raw, str) else bytes(raw)
     if b"BEGIN PUBLIC KEY" in data:
-        key = serialization.load_pem_public_key(data)
+        try:
+            key = serialization.load_pem_public_key(data)
+        except (ValueError, TypeError) as exc:
+            raise TunnelAuthError(f"invalid Ed25519 PEM public key: {exc}") from None
         if not isinstance(key, ed25519.Ed25519PublicKey):
             raise TunnelAuthError("tunnel public key is not Ed25519")
         return key
     if len(data) == 32:
-        return ed25519.Ed25519PublicKey.from_public_bytes(data)
+        try:
+            return ed25519.Ed25519PublicKey.from_public_bytes(data)
+        except ValueError as exc:
+            raise TunnelAuthError(f"invalid Ed25519 public key bytes: {exc}") from None
     try:
-        decoded = base64.urlsafe_b64decode(data + b"=" * ((-len(data)) % 4))
-    except ValueError:
+        text_key = data.decode("ascii").strip()
+    except UnicodeDecodeError:
         raise TunnelAuthError("invalid Ed25519 public key encoding") from None
+    decoded = _decode_b64url_strict(text_key, "Ed25519 public key")
     if len(decoded) != 32:
         raise TunnelAuthError("Ed25519 public key must be 32 bytes or PEM")
-    return ed25519.Ed25519PublicKey.from_public_bytes(decoded)
+    try:
+        return ed25519.Ed25519PublicKey.from_public_bytes(decoded)
+    except ValueError as exc:
+        raise TunnelAuthError(f"invalid Ed25519 public key bytes: {exc}") from None
 
 
 class TunnelVerifier:
@@ -208,16 +270,26 @@ class TunnelVerifier:
         self.max_exp_ahead = min(max(1.0, float(max_exp_ahead)), self.jti_ttl)
         self.max_jti_entries = max(1, int(max_jti_entries))
         self._raw_keys: dict[str, bytes | str] = dict(public_keys or {})
+        self._parsed_keys: dict[str, object] = {}
+        self._key_errors: dict[str, str] = {}
+        for kid, raw_key in self._raw_keys.items():
+            clean_kid = str(kid).strip()
+            if not clean_kid:
+                continue
+            try:
+                self._parsed_keys[clean_kid] = _load_ed25519_public_key(raw_key)
+            except TunnelAuthError as exc:
+                self._key_errors[clean_kid] = str(exc)
         self._lock = threading.Lock()
         self._seen_jti: dict[str, float] = {}
 
     @property
     def configured(self) -> bool:
-        return bool(self.owner_uid and self._raw_keys)
+        return bool(self.owner_uid and self._parsed_keys)
 
     @property
     def key_ids(self) -> tuple[str, ...]:
-        return tuple(sorted(self._raw_keys))
+        return tuple(sorted(self._parsed_keys))
 
     def _prune_jti(self, now: float) -> None:
         expired = [jti for jti, exp_at in self._seen_jti.items() if exp_at < now]
@@ -226,7 +298,7 @@ class TunnelVerifier:
 
     def verify(self, header_value: str, now: float | None = None) -> TunnelIdentity:
         """Verify ``X-Covey-Verified-Owner``; raises ``TunnelAuthError`` (mapped to HTTP 403) on any defect."""
-        if not self.owner_uid or not self._raw_keys:
+        if not self.owner_uid or not (self._parsed_keys or self._key_errors):
             raise TunnelAuthError("tunnel verifier is not configured with owner_uid and public keys")
         token = str(header_value or "").strip()
         if not token or not token.isascii():
@@ -235,25 +307,23 @@ class TunnelVerifier:
         if len(parts) != 3 or not all(parts):
             raise TunnelAuthError(f"malformed {TUNNEL_OWNER_HEADER} assertion")
         kid, payload_b64, sig_b64 = parts
-        raw_key = self._raw_keys.get(kid)
-        if raw_key is None:
+        pub_key = self._parsed_keys.get(kid)
+        if pub_key is None:
+            if kid in self._key_errors:
+                raise TunnelAuthError(f"invalid tunnel signing key {kid!r}: {self._key_errors[kid]}")
             raise TunnelAuthError(f"unknown tunnel signing key id {kid!r}")
 
-        pub_key = _load_ed25519_public_key(raw_key)
         try:
             from cryptography.exceptions import InvalidSignature
         except ImportError as exc:
             raise TunnelAuthError(f"cryptography missing: {exc}") from None
 
-        try:
-            sig_bytes = base64.urlsafe_b64decode(sig_b64.encode("ascii") + b"=" * ((-len(sig_b64)) % 4))
-            payload_bytes = base64.urlsafe_b64decode(payload_b64.encode("ascii") + b"=" * ((-len(payload_b64)) % 4))
-        except ValueError:
-            raise TunnelAuthError("invalid base64url in tunnel assertion") from None
+        sig_bytes = _decode_b64url_strict(sig_b64, "tunnel assertion signature")
+        payload_bytes = _decode_b64url_strict(payload_b64, "tunnel assertion payload")
 
         signing_input = f"{kid}.{payload_b64}".encode("ascii")
         try:
-            pub_key.verify(sig_bytes, signing_input)
+            pub_key.verify(sig_bytes, signing_input)  # type: ignore[union-attr]
         except InvalidSignature:
             raise TunnelAuthError("invalid Ed25519 tunnel assertion signature") from None
 
@@ -286,17 +356,21 @@ class TunnelVerifier:
             or not raw_owner.strip()
             or not isinstance(raw_jti, str)
             or not raw_jti.strip()
+            or (raw_machine is not None and not isinstance(raw_machine, str))
             or not isinstance(raw_exp, (int, float))
             or isinstance(raw_exp, bool)
         ):
-            raise TunnelAuthError("tunnel assertion missing owner_uid, jti or numeric exp")
-        exp = float(raw_exp)
+            raise TunnelAuthError("tunnel assertion missing owner_uid, jti, valid machine_id or numeric exp")
+        try:
+            exp = float(raw_exp)
+        except OverflowError:
+            raise TunnelAuthError("tunnel assertion exp overflow") from None
         if not math.isfinite(exp):
             raise TunnelAuthError("tunnel assertion exp must be finite")
 
         owner_uid = raw_owner
         jti = raw_jti
-        machine_id = raw_machine if isinstance(raw_machine, str) else ""
+        machine_id = raw_machine or ""
 
         ts = time.time() if now is None else float(now)
         if exp < ts:
@@ -445,11 +519,14 @@ class AuthService:
         return None
 
     def check_tunnel(self, request: http_proto.HttpRequest) -> http_proto.HttpResponse | None:
-        """Enforce mandatory Ed25519 verification on every request arriving via ``tunnel.sock``."""
+        """Enforce mandatory single-header Ed25519 verification on every request arriving via ``tunnel.sock``."""
         if not request.via_tunnel:
             return None
+        headers = request.header_values(TUNNEL_OWNER_HEADER)
+        if len(headers) != 1:
+            return http_proto.api_error_response(403, "forbidden", f"exactly one {TUNNEL_OWNER_HEADER} header is required")
         try:
-            self.tunnel_verifier.verify(request.header(TUNNEL_OWNER_HEADER))
+            self.tunnel_verifier.verify(headers[0])
         except TunnelAuthError as exc:
             return http_proto.api_error_response(403, "forbidden", str(exc))
         return None
@@ -848,8 +925,9 @@ class AuthService:
         return http_proto.api_error_response(404, "not_found", f"unknown auth route {path}")
 
     def _render_pair_confirm_page(self, token: str) -> http_proto.HttpResponse:
-        """Render a read-only HTML confirmation page for ``GET /pair`` without consuming the token."""
+        """Render a read-only HTML confirmation page for ``GET /pair`` with per-response CSP nonce."""
         safe_token = html.escape(str(token or "").strip(), quote=True)
+        nonce = secrets.token_urlsafe(16)
         page = (
             "<!doctype html><meta charset=\"utf-8\">"
             "<meta name=\"referrer\" content=\"no-referrer\">"
@@ -860,7 +938,7 @@ class AuthService:
             f"<input id=\"pair-tok\" type=\"hidden\" value=\"{safe_token}\">"
             "<button id=\"pair-btn\" type=\"button\" style=\"padding:10px 18px;font-size:15px\">确认登录</button>"
             "<p id=\"pair-msg\" style=\"color:#666;font-size:13px\"></p>"
-            "<script>"
+            f"<script nonce=\"{nonce}\">"
             "document.getElementById('pair-btn').addEventListener('click',async()=>{"
             "const m=document.getElementById('pair-msg');m.textContent='正在验证...';"
             "const tok=document.getElementById('pair-tok').value;"
@@ -875,6 +953,11 @@ class AuthService:
             ("Content-Type", "text/html; charset=utf-8"),
             ("Cache-Control", "no-store"),
             ("Referrer-Policy", "no-referrer"),
+            (
+                "Content-Security-Policy",
+                f"default-src 'self'; script-src 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+                "connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+            ),
         )
         return http_proto.HttpResponse(status=200, body=page, headers=headers)
 

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from covey.hub import http_proto, protocol, version as hub_version, ws_proto
+from covey.hub import config as hub_config, http_proto, protocol, version as hub_version, ws_proto
 
 
 async def _run_read_request(raw: bytes, max_body: int = http_proto.BODY_MAX):
@@ -214,6 +214,31 @@ class HttpProtoTest(unittest.TestCase):
         )
         assert req is not None
         self.assertEqual(req.cookies()["sid"], "first")
+
+        # Malformed IPv6 targets and 5000-digit Content-Length map cleanly to HttpError 400/413 (no unhandled ValueError).
+        for bad_target in (b"GET http://[::1 HTTP/1.1\r\nHost: localhost\r\n\r\n", b"GET //[ HTTP/1.1\r\nHost: localhost\r\n\r\n"):
+            with self.assertRaises(http_proto.HttpError) as bad_t_ctx:
+                asyncio.run(_run_read_request(bad_target, max_body=1024))
+            self.assertEqual(bad_t_ctx.exception.status, 400)
+
+        huge_cl = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + (b"9" * 5000) + b"\r\n\r\n"
+        with self.assertRaises(http_proto.HttpError) as cl_ctx:
+            asyncio.run(_run_read_request(huge_cl, max_body=1024))
+        self.assertEqual(cl_ctx.exception.status, 413)
+
+        zero_pad_cl = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + (b"0" * 5000) + b"\r\n\r\n"
+        with self.assertRaises(http_proto.HttpError) as zp_ctx:
+            asyncio.run(_run_read_request(zero_pad_cl, max_body=1024))
+        self.assertEqual(zp_ctx.exception.status, 400)
+
+        # Leading // target does not strip first path segment; Accept-Encoding ignores non-finite/out-of-range q.
+        req_dbl = asyncio.run(_run_read_request(b"GET //api/v1/auth/me HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+        assert req_dbl is not None
+        self.assertEqual(req_dbl.path, "//api/v1/auth/me")
+        self.assertEqual(http_proto._parse_accept_encodings("br;q=inf, gzip;q=2.0"), {})
+
+        # Public hostname regex uses \Z so trailing newline is rejected.
+        self.assertFalse(hub_config.valid_public_name("example.com\n"))
 
 
 class WsProtoAndVersionTest(unittest.TestCase):

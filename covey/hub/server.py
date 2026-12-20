@@ -57,15 +57,14 @@ class RequestContext:
 
 
 def _unlink_if_same(path: Path | None, expected_id: tuple[int, int] | None) -> None:
-    if path is None:
+    if path is None or expected_id is None:
         return
-    if expected_id is not None:
-        try:
-            st = os.lstat(path)
-        except OSError:
-            return
-        if (st.st_dev, st.st_ino) != expected_id:
-            return
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    if (st.st_dev, st.st_ino) != expected_id:
+        return
     with contextlib.suppress(OSError):
         path.unlink()
 
@@ -173,9 +172,12 @@ class HubServer:
         self.ws_hub = ws_hub.WsHub()
         self.browser_proxy = browser_proxy.BrowserProxy(self.data_home)
         self.state_bridges.add_listener(self.ws_hub.on_state_event)
+        self.state_bridges.add_unmount_listener(self.ws_hub.remove_bot)
         self.auth.add_revocation_listener(self._on_device_revoked)
 
         self._api_routers: list = []
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._code_hash: str = ""
         self._http_server: asyncio.AbstractServer | None = None
         self._https_server: asyncio.AbstractServer | None = None
         self._ctrl_server: asyncio.AbstractServer | None = None
@@ -194,9 +196,24 @@ class HubServer:
         self._inflight_zero = asyncio.Event()
         self._inflight_zero.set()
 
-    def _on_device_revoked(self, device_id: str) -> None:
+    def _kick_device_on_loop(self, device_id: str) -> None:
         self.ws_hub.kick_device(device_id)
         self.browser_proxy.kick_device(device_id)
+
+    def _on_device_revoked(self, device_id: str) -> None:
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is loop:
+                self._kick_device_on_loop(device_id)
+            else:
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(self._kick_device_on_loop, device_id)
+            return
+        self.ws_hub.kick_device(device_id)
 
     def register_api_router(self, router) -> None:
         """Mount a business API router ``(request, ctx) -> HttpResponse | None`` (sync or async)."""
@@ -205,6 +222,8 @@ class HubServer:
 
     async def start(self) -> None:
         """Bind loopback HTTP, optional public HTTPS, 0600 ctrl UDS and 0600 tunnel UDS."""
+        self._loop = asyncio.get_running_loop()
+        self._code_hash = hub_version.code_hash()
         self.started_at = time.time()
         self.stopped.clear()
         self.draining = False
@@ -311,7 +330,7 @@ class HubServer:
             "pid": os.getpid(),
             "version": hub_version.HUB_VERSION,
             "api_version": hub_version.API_VERSION,
-            "code_hash": hub_version.code_hash(),
+            "code_hash": self._code_hash or hub_version.code_hash(),
             "data_home": str(self.data_home),
             "data_key": self.data_key,
             "port": self.bound_port,
@@ -387,7 +406,7 @@ class HubServer:
                 token, path = self.store.issue_pair_token(ttl=ttl)
             except OSError as exc:
                 return {"ok": False, "error": f"issue_pair failed: {exc}"}
-            return {"ok": True, "token": token, "path": str(path)}
+            return {"ok": True, "token": token, "path": str(path), "port": self.bound_port}
         return {"ok": False, "error": f"unknown control command: {cmd}"}
 
     # HTTP/1.1 & WebSocket connection loop ------------------------------------------------
@@ -405,10 +424,15 @@ class HubServer:
             return
         self._active_conns += 1
         peer_info = writer.get_extra_info("peername")
-        peer = f"{peer_info[0]}:{peer_info[1]}" if isinstance(peer_info, tuple) and len(peer_info) >= 2 else "uds"
+        if isinstance(peer_info, tuple) and len(peer_info) >= 2:
+            host_str = str(peer_info[0])
+            peer = f"[{host_str}]:{peer_info[1]}" if ":" in host_str else f"{host_str}:{peer_info[1]}"
+        else:
+            peer = "uds"
         sec_headers = http_proto.security_headers(is_https=is_https)
         try:
             while True:
+                tunnel_verified = False
                 try:
                     head_req = await http_proto.read_request_head(
                         reader,
@@ -423,7 +447,17 @@ class HubServer:
                         writer.write(http_proto.format_response(resp, keep_alive=False, extra_headers=sec_headers))
                         await asyncio.wait_for(writer.drain(), 5.0)
                         return
-                    has_session = via_tunnel or bool(head_req.cookies().get(protocol.SESSION_COOKIE))
+                    if via_tunnel:
+                        tunnel_err = self.auth.check_tunnel(head_req)
+                        if tunnel_err is not None:
+                            writer.write(
+                                http_proto.format_response(tunnel_err, keep_alive=False, extra_headers=sec_headers)
+                            )
+                            await asyncio.wait_for(writer.drain(), 5.0)
+                            return
+                        tunnel_verified = True
+                    sess_token = head_req.cookies().get(protocol.SESSION_COOKIE, "")
+                    has_session = tunnel_verified or (bool(sess_token) and self.store.has_valid_session(sess_token))
                     body_limit = http_proto.BODY_MAX if has_session else http_proto.UNAUTH_BODY_MAX
                     request = await http_proto.read_request_body(reader, head_req, max_body=body_limit)
                 except http_proto.HttpError as exc:
@@ -433,14 +467,20 @@ class HubServer:
                     return
 
                 if request.path in (protocol.WS_PATH, protocol.BROWSER_WS_PATH) and _is_websocket_upgrade(request):
-                    await self._handle_ws_upgrade(request, reader, writer, sec_headers)
+                    await self._handle_ws_upgrade(
+                        request,
+                        reader,
+                        writer,
+                        sec_headers,
+                        tunnel_verified=tunnel_verified,
+                    )
                     return
 
                 self._inflight_http += 1
                 self._inflight_zero.clear()
                 try:
                     try:
-                        response = await self._dispatch_http(request)
+                        response = await self._dispatch_http(request, tunnel_verified=tunnel_verified)
                     except http_proto.HttpError as exc:
                         response = http_proto.api_error_response(exc.status, exc.code, exc.message)
                     except Exception:  # noqa: BLE001 - shield connection loop from unhandled faults
@@ -476,6 +516,7 @@ class HubServer:
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         sec_headers: tuple[tuple[str, str], ...],
+        tunnel_verified: bool = False,
     ) -> bool:
         async def refuse(resp: http_proto.HttpResponse) -> bool:
             writer.write(http_proto.format_response(resp, keep_alive=False, extra_headers=sec_headers))
@@ -485,9 +526,10 @@ class HubServer:
         if self.draining:
             return await refuse(http_proto.api_error_response(503, "hub_unavailable", "hub is draining"))
 
-        tunnel_err = self.auth.check_tunnel(request)
-        if tunnel_err is not None:
-            return await refuse(tunnel_err)
+        if not tunnel_verified:
+            tunnel_err = self.auth.check_tunnel(request)
+            if tunnel_err is not None:
+                return await refuse(tunnel_err)
 
         origin_err = self.auth.check_origin(request)
         if origin_err is not None:
@@ -563,11 +605,16 @@ class HubServer:
         )
         return True
 
-    async def _dispatch_http(self, request: http_proto.HttpRequest) -> http_proto.HttpResponse:
+    async def _dispatch_http(
+        self,
+        request: http_proto.HttpRequest,
+        tunnel_verified: bool = False,
+    ) -> http_proto.HttpResponse:
         # Mandatory Ed25519 + typ/aud + jti + owner_uid verification for EVERY request entering tunnel.sock.
-        tunnel_err = self.auth.check_tunnel(request)
-        if tunnel_err is not None:
-            return tunnel_err
+        if not tunnel_verified:
+            tunnel_err = self.auth.check_tunnel(request)
+            if tunnel_err is not None:
+                return tunnel_err
 
         if request.path == "/healthz" and request.method in ("GET", "HEAD"):
             return http_proto.json_response(
@@ -576,7 +623,7 @@ class HubServer:
                     "ok": True,
                     "version": hub_version.HUB_VERSION,
                     "api_version": hub_version.API_VERSION,
-                    "code_hash": hub_version.code_hash(),
+                    "code_hash": self._code_hash or hub_version.code_hash(),
                     "draining": self.draining,
                 },
             )
@@ -621,7 +668,7 @@ class HubServer:
             static_resp = http_proto.serve_static(
                 self.static_dir,
                 request.path,
-                accept_encoding=request.header("accept-encoding"),
+                accept_encoding=", ".join(request.header_values("accept-encoding")),
                 if_none_match=request.header("if-none-match"),
                 head_only=(request.method == "HEAD"),
             )

@@ -160,13 +160,14 @@ class _ProxySession:
         self.device_id = device_id
         self.client_writer = client_writer
         self.upstream_writer = upstream_writer
+        self._loop = asyncio.get_running_loop()
         self.closed = asyncio.Event()
+        self.done = asyncio.Event()
+        self._close_code: int | None = None
+        self._close_reason: str = ""
+        self._close_requested = False
         self._client_lock = asyncio.Lock()
         self._upstream_lock = asyncio.Lock()
-        self._tasks: list[asyncio.Task] = []
-
-    def attach_tasks(self, tasks: list[asyncio.Task]) -> None:
-        self._tasks = list(tasks)
 
     async def send_client(self, data: bytes, timeout: float = 15.0) -> None:
         async with self._client_lock:
@@ -176,16 +177,35 @@ class _ProxySession:
         async with self._upstream_lock:
             await ws_proto.write_frame(self.upstream_writer, data, timeout=timeout)
 
-    async def close(self, code: int | None = protocol.WS_CLOSE_GOING_AWAY, reason: str = "") -> None:
-        if self.closed.is_set():
-            return
-        self.closed.set()
-        current = asyncio.current_task()
-        for task in list(self._tasks):
-            if task is not current and not task.done():
-                task.cancel()
+    def request_close(self, code: int | None = protocol.WS_CLOSE_GOING_AWAY, reason: str = "") -> None:
+        """Record first close code/reason and signal ``relay()`` to execute the single unified close."""
+        loop = self._loop
+        if not loop.is_closed():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not loop:
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(self.request_close, code, reason)
+                return
+        if not self._close_requested:
+            self._close_requested = True
+            self._close_code = code
+            self._close_reason = reason
+            self.closed.set()
 
+    async def close(self, code: int | None = protocol.WS_CLOSE_GOING_AWAY, reason: str = "") -> None:
+        """Request shutdown and wait until ``relay()`` finishes sending CLOSE frames and closing transports."""
+        self.request_close(code, reason)
+        await self.done.wait()
+
+    async def _finalize_close(self) -> None:
+        """Send CLOSE frames to both ends and close/abort transports; owned exclusively by ``relay()``."""
+        code = self._close_code if self._close_requested else 1000
+        reason = self._close_reason if self._close_requested else ""
         wire_code = None if code in (None, 1005) else code
+
         client_timed_out = False
         try:
             async with self._client_lock:
@@ -278,15 +298,15 @@ class BrowserProxy:
                     )
                     if opcode == ws_proto.CLOSE:
                         code, reason = ws_proto.validate_close_payload(payload)
-                        await session.close(code, reason)
+                        session.request_close(code, reason)
                         return
                     await session.send_upstream(ws_proto.encode(opcode, payload, masked=True), timeout=15.0)
             except ws_proto.ProtocolError as exc:
-                await session.close(exc.close_code, "protocol error")
+                session.request_close(exc.close_code, "protocol error")
             except asyncio.TimeoutError:
-                await session.close(protocol.WS_CLOSE_GOING_AWAY, "idle timeout")
+                session.request_close(protocol.WS_CLOSE_GOING_AWAY, "idle timeout")
             except (asyncio.IncompleteReadError, ConnectionError, OSError):
-                await session.close(1000, "")
+                session.request_close(1000, "")
 
         async def upstream_to_client() -> None:
             async def on_up_ping(payload: bytes) -> None:
@@ -302,7 +322,7 @@ class BrowserProxy:
                     )
                     if opcode == ws_proto.CLOSE:
                         code, reason = ws_proto.validate_close_payload(payload)
-                        await session.close(code, reason)
+                        session.request_close(code, reason)
                         return
                     if opcode == ws_proto.TEXT:
                         scrubbed = sanitize_upstream_text(payload, live_port)
@@ -311,9 +331,9 @@ class BrowserProxy:
                         payload = scrubbed
                     await session.send_client(ws_proto.encode(opcode, payload, masked=False), timeout=15.0)
             except ws_proto.ProtocolError as exc:
-                await session.close(exc.close_code, "protocol error")
+                session.request_close(exc.close_code, "protocol error")
             except (asyncio.IncompleteReadError, ConnectionError, OSError, asyncio.TimeoutError):
-                await session.close(1000, "")
+                session.request_close(1000, "")
 
         async def client_ping_loop() -> None:
             try:
@@ -323,21 +343,25 @@ class BrowserProxy:
                         return
                     await session.send_client(ws_proto.encode(ws_proto.PING, b"", masked=False), timeout=5.0)
             except (ConnectionError, OSError, asyncio.TimeoutError):
-                await session.close(protocol.WS_CLOSE_GOING_AWAY, "client ping timeout")
+                session.request_close(protocol.WS_CLOSE_GOING_AWAY, "client ping timeout")
 
         c2u = asyncio.create_task(client_to_upstream())
         u2c = asyncio.create_task(upstream_to_client())
         ping_task = asyncio.create_task(client_ping_loop())
-        session.attach_tasks([c2u, u2c, ping_task])
+        stop_waiter = asyncio.create_task(session.closed.wait())
+        tasks = (c2u, u2c, ping_task, stop_waiter)
         try:
-            _, pending = await asyncio.wait({c2u, u2c, ping_task}, return_when=asyncio.FIRST_COMPLETED)
-            for task in pending:
-                task.cancel()
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in tasks:
+                if not task.done():
+                    task.cancel()
+            for task in tasks:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            await session._finalize_close()
         finally:
             self._sessions.discard(session)
-            for task in (c2u, u2c, ping_task):
+            for task in tasks:
                 if not task.done():
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
@@ -346,18 +370,22 @@ class BrowserProxy:
                 client_writer.close()
             with contextlib.suppress(OSError):
                 up_writer.close()
+            session.done.set()
 
     def kick_device(self, device_id: str) -> int:
-        """Immediately terminate active browser proxy connections for a revoked device."""
+        """Immediately terminate active browser proxy connections for a revoked device (thread-safe)."""
         kicked = 0
         for session in list(self._sessions):
             if session.device_id == device_id:
-                asyncio.ensure_future(session.close(protocol.WS_CLOSE_REPLACED, "session revoked"))
+                session.request_close(protocol.WS_CLOSE_REPLACED, "session revoked")
                 kicked += 1
         return kicked
 
     async def close_all(self, code: int = protocol.WS_CLOSE_GOING_AWAY, reason: str = "hub restarting") -> None:
         """Concurrently close all active browser proxy sessions during graceful drain."""
         sessions = list(self._sessions)
-        if sessions:
-            await asyncio.gather(*(session.close(code, reason) for session in sessions), return_exceptions=True)
+        if not sessions:
+            return
+        for session in sessions:
+            session.request_close(code, reason)
+        await asyncio.gather(*(session.done.wait() for session in sessions), return_exceptions=True)

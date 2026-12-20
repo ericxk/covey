@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import math
 import mimetypes
 import os
 import re
@@ -229,7 +230,11 @@ def parse_request_head(
     elif len(host_values) > 1:
         raise HttpError(400, "bad_request", "multiple Host headers are forbidden")
 
-    split = urlsplit(target)
+    try:
+        split = urlsplit(target)
+    except ValueError:
+        raise HttpError(400, "bad_request", "invalid request target") from None
+    path = target.split("?", 1)[0].split("#", 1)[0] if target.startswith("//") else (split.path or "/")
     query_pairs: list[tuple[str, str]] = []
     for key, values in parse_qs(split.query, keep_blank_values=True).items():
         for value in values:
@@ -237,7 +242,7 @@ def parse_request_head(
     return HttpRequest(
         method=method,
         target=target,
-        path=split.path or "/",
+        path=path,
         query=tuple(query_pairs),
         version=version,
         headers=tuple(headers),
@@ -349,10 +354,15 @@ async def read_request_body(
     elif cl_headers:
         if any((not val) or (not val.isascii()) or (not val.isdigit()) for val in cl_headers):
             raise HttpError(400, "bad_request", "invalid Content-Length")
-        parsed_lengths = {int(val) for val in cl_headers}
-        if len(parsed_lengths) != 1:
+        stripped = [val.lstrip("0") or "0" for val in cl_headers]
+        if len(set(stripped)) != 1:
             raise HttpError(400, "bad_request", "conflicting Content-Length headers")
-        length = next(iter(parsed_lengths))
+        canon = stripped[0]
+        if len(canon) > 20:
+            raise HttpError(413, "bad_request", f"request body exceeds {max_body} bytes")
+        if any(len(val) > 20 for val in cl_headers):
+            raise HttpError(400, "bad_request", "invalid Content-Length")
+        length = int(canon)
         if length > max_body:
             raise HttpError(413, "bad_request", f"request body exceeds {max_body} bytes")
         if length > 0:
@@ -524,12 +534,12 @@ def _parse_accept_encodings(header_value: str) -> dict[str, float]:
                 except ValueError:
                     valid = False
                     break
-        if not valid or qval != qval:
+        if not valid or not math.isfinite(qval) or qval < 0.0 or qval > 1.0:
             continue
         if qval <= 0.0:
             weights[name] = 0.0
         else:
-            weights[name] = max(weights.get(name, 0.0), min(qval, 1.0))
+            weights[name] = max(weights.get(name, 0.0), qval)
     return weights
 
 

@@ -385,6 +385,180 @@ class BrowserProxyTest(unittest.TestCase):
 
         asyncio.run(scenario())
 
+    def test_r2_logout_to_thread_kicks_browser_proxy_unified_close_race_and_browser_live_slot_leak(self):
+        async def scenario() -> None:
+            # 1. R2-P0-1: POST /api/v1/auth/logout (via to_thread) with active /api/v1/browser/ws returns 200,
+            # emits Set-Cookie clear header and closes the active browser proxy session cleanly.
+            async def hold_upstream(r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+                try:
+                    raw_h = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 5.0)
+                    hdrs = {k.strip().lower(): v.strip() for row in raw_h[:-4].decode("latin-1").split("\r\n")[1:] if ":" in row for k, _, v in [row.partition(":")]}
+                    acc = ws_proto.accept_key(hdrs["sec-websocket-key"])
+                    w.write(
+                        (
+                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                            f"Connection: Upgrade\r\nSec-WebSocket-Accept: {acc}\r\n\r\n"
+                        ).encode("latin-1")
+                    )
+                    await w.drain()
+                    with contextlib.suppress(asyncio.IncompleteReadError, ConnectionError, OSError, asyncio.TimeoutError):
+                        await ws_proto.read_message(r, require_masked=True, quiet=5.0)
+                finally:
+                    with contextlib.suppress(OSError):
+                        w.close()
+
+            up_srv = await asyncio.start_server(hold_upstream, host="127.0.0.1", port=0)
+            up_port = int(up_srv.sockets[0].getsockname()[1])
+
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                data_home = base / "data"
+                svc_dir = base / "svc"
+                svc_dir.mkdir()
+                srv = hub_server.HubServer(
+                    data_home=data_home,
+                    cfg=hub_config.HubConfig(host="127.0.0.1", port=0),
+                    ctrl_sock_path=base / "ctrl.sock",
+                    tunnel_sock_path=base / "tunnel.sock",
+                )
+                await srv.start()
+                try:
+                    origin = f"http://127.0.0.1:{srv.bound_port}"
+                    _, tok = srv.store.create_device(label="ActiveBrowser")
+                    cookie = f"{protocol.SESSION_COOKIE}={tok}"
+
+                    def fake_call(_home: Path, req: dict, **_kw) -> dict:
+                        if req.get("cmd") == "ping":
+                            return {"ok": True, "live": {"on": True, "port": up_port}}
+                        return {"ok": True, "ticket": "t-logout"}
+
+                    with mock.patch.object(browser_client, "service_dir", return_value=svc_dir), mock.patch.object(
+                        browser_client, "call", side_effect=fake_call
+                    ):
+                        br, bw = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                        bw.write(
+                            (
+                                f"GET {protocol.BROWSER_WS_PATH}?topic=T_logout HTTP/1.1\r\n"
+                                f"Host: 127.0.0.1:{srv.bound_port}\r\nOrigin: {origin}\r\nCookie: {cookie}\r\n"
+                                f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                                f"Sec-WebSocket-Key: {ws_proto.make_client_key()}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                            ).encode("ascii")
+                        )
+                        await bw.drain()
+                        h101 = await asyncio.wait_for(br.readuntil(b"\r\n\r\n"), 3.0)
+                        self.assertIn(b"101 Switching Protocols", h101)
+                        await asyncio.sleep(0.05)
+                        self.assertEqual(len(srv.browser_proxy._sessions), 1)
+
+                        # Logout runs inside asyncio.to_thread and must dispatch kick onto event loop cleanly.
+                        lr, lw = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                        lw.write(
+                            (
+                                f"POST /api/v1/auth/logout HTTP/1.1\r\nHost: 127.0.0.1:{srv.bound_port}\r\n"
+                                f"Origin: {origin}\r\nX-Covey-CSRF: 1\r\nCookie: {cookie}\r\n"
+                                f"Content-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                            ).encode("ascii")
+                        )
+                        await lw.drain()
+                        logout_resp = await asyncio.wait_for(lr.read(4096), 3.0)
+                        lw.close()
+                        self.assertIn(b"200 OK", logout_resp)
+                        self.assertIn(b"Set-Cookie:", logout_resp)
+
+                        op_c, body_c = await asyncio.wait_for(ws_proto.read_message(br, require_masked=False), 2.0)
+                        self.assertEqual(op_c, ws_proto.CLOSE)
+                        self.assertEqual(ws_proto.decode_close(body_c)[0], protocol.WS_CLOSE_REPLACED)
+                        for _ in range(30):
+                            if not srv.browser_proxy._sessions:
+                                break
+                            await asyncio.sleep(0.02)
+                        self.assertEqual(len(srv.browser_proxy._sessions), 0)
+                        bw.close()
+                finally:
+                    await srv.stop(drain_timeout=0.3)
+                    up_srv.close()
+
+            # 2. R2-P1-7: relay() owns the single _finalize_close() so slow client drain completes AND upstream gets CLOSE.
+            events: list[tuple[str, str]] = []
+
+            class _SlowWriter:
+                transport = None
+
+                def __init__(self, tag: str, delay: float = 0.0):
+                    self.tag = tag
+                    self.delay = delay
+
+                def write(self, _data: bytes) -> None:
+                    events.append((self.tag, "write"))
+
+                async def drain(self) -> None:
+                    if self.delay:
+                        await asyncio.sleep(self.delay)
+                    events.append((self.tag, "drained"))
+
+                def close(self) -> None:
+                    events.append((self.tag, "close"))
+
+            c_reader = asyncio.StreamReader()
+            c_reader.feed_data(ws_proto.encode(ws_proto.TEXT, b"unmasked", masked=False))
+            c_reader.feed_eof()
+            u_reader = asyncio.StreamReader()
+            c_writer = _SlowWriter("client", delay=0.05)
+            u_writer = _SlowWriter("upstream", delay=0.01)
+            proxy = browser_proxy.BrowserProxy(Path("/tmp"), client_ping_seconds=10.0, client_quiet_max=10.0)
+            await proxy.relay(
+                device_id="dev_race",
+                live_port=18766,
+                client_reader=c_reader,
+                client_writer=c_writer,  # type: ignore[arg-type]
+                up_reader=u_reader,
+                up_writer=u_writer,  # type: ignore[arg-type]
+            )
+            self.assertIn(("client", "drained"), events)
+            self.assertIn(("upstream", "drained"), events)
+            self.assertLess(events.index(("client", "drained")), events.index(("client", "close")))
+            self.assertLess(events.index(("upstream", "drained")), events.index(("upstream", "close")))
+
+            # 3. P2-1: browser_live non-ASCII Sec-WebSocket-Key refuses 400 and never leaks LiveServer.open slot.
+            class _FakeHost:
+                async def changed(self) -> None:
+                    pass
+
+            class _FakeService:
+                host = _FakeHost()
+
+            live_srv = browser_live.LiveServer(_FakeService(), lambda _msg: None)
+            tok_live, _ = live_srv.tickets.issue("T1", ["http://127.0.0.1:18650"], 60)
+            bad_r = asyncio.StreamReader()
+            bad_r.feed_data(
+                (
+                    f"GET /live?ticket={tok_live} HTTP/1.1\r\nHost: 127.0.0.1:18766\r\n"
+                    "Origin: http://127.0.0.1:18650\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                    "Sec-WebSocket-Key: \xe2\x98\x83\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                ).encode("latin-1")
+            )
+            bad_r.feed_eof()
+            written = bytearray()
+
+            class _BufWriter:
+                transport = None
+
+                def write(self, data: bytes) -> None:
+                    written.extend(data)
+
+                async def drain(self) -> None:
+                    pass
+
+                def close(self) -> None:
+                    pass
+
+            conn = await live_srv.handshake(bad_r, _BufWriter())
+            self.assertIsNone(conn)
+            self.assertEqual(len(live_srv.open), 0)
+            self.assertIn(b"400 Bad Request", bytes(written))
+
+        asyncio.run(scenario())
+
 
 if __name__ == "__main__":
     unittest.main()

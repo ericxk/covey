@@ -128,7 +128,7 @@ class AuthStore:
                 self._dirty_timestamps = False
                 self._load_failed = False
                 return
-            except OSError as exc:
+            except (OSError, UnicodeDecodeError) as exc:
                 self._load_failed = True
                 self.last_flush_error = f"{type(exc).__name__}: {exc}"
                 _LOG.warning("auth-store reload failed (%s); preserving in-memory state", exc)
@@ -140,6 +140,11 @@ class AuthStore:
                 self._load_failed = True
                 self.last_flush_error = f"{type(exc).__name__}: {exc}"
                 _LOG.warning("auth-store JSON corrupt (%s); preserving in-memory state", exc)
+                return
+            if not isinstance(raw, dict):
+                self._load_failed = True
+                self.last_flush_error = "ValueError: auth-store root must be a JSON object"
+                _LOG.warning("auth-store JSON root is not an object; preserving in-memory state")
                 return
 
             self._doc = _normalize_doc(raw)
@@ -238,10 +243,31 @@ class AuthStore:
             "revoked_at": None,
         }
         with self._lock:
+            self._ensure_loaded_before_write()
             candidate = copy.deepcopy(self._doc)
             candidate["devices"][device_id] = record
             self._commit_doc(candidate, ts)
             return copy.deepcopy(record), raw_token
+
+    def has_valid_session(self, raw_token: str, now: float | None = None) -> bool:
+        """Pure in-memory session check without mutating timestamps or touching disk."""
+        if not raw_token or not isinstance(raw_token, str):
+            return False
+        ts = time.time() if now is None else float(now)
+        digest = hash_token(raw_token)
+        with self._lock:
+            device_id = self._token_index.get(digest)
+            if device_id is None:
+                return False
+            record = self._doc["devices"].get(device_id)
+            if not isinstance(record, dict):
+                return False
+            expected = str(record.get("session_hash") or "")
+            if not expected or not hmac.compare_digest(expected, digest):
+                return False
+            if record.get("revoked_at") is not None:
+                return False
+            return float(record.get("expires_at") or 0) > ts
 
     def verify_session(self, raw_token: str, now: float | None = None) -> dict | None:
         """Validate ``raw_token`` against active devices and update throttled ``last_used_at``."""
@@ -273,6 +299,8 @@ class AuthStore:
         """Record activity on ``device_id`` in memory and persist only on the throttle interval."""
         ts = time.time() if now is None else float(now)
         with self._lock:
+            if self._load_failed:
+                self.reload()
             record = self._doc["devices"].get(device_id)
             if not isinstance(record, dict):
                 return False
@@ -286,6 +314,8 @@ class AuthStore:
         """Immediately revoke ``device_id`` in memory and attempt synchronous persist (degrading cleanly on disk fault)."""
         ts = time.time() if now is None else float(now)
         with self._lock:
+            if self._load_failed:
+                self.reload()
             record = self._doc["devices"].get(device_id)
             if not isinstance(record, dict):
                 return False
@@ -350,6 +380,7 @@ class AuthStore:
             "last_used_at": ts,
         }
         with self._lock:
+            self._ensure_loaded_before_write()
             for existing in self._doc["credentials"].values():
                 if existing.get("kind") == "passkey" and existing.get("credential_id") == credential_id:
                     raise ValueError("passkey credential already registered")
@@ -381,11 +412,17 @@ class AuthStore:
         """Update passkey ``sign_count`` (strictly persisted when advancing) and ``last_used_at``."""
         ts = time.time() if now is None else float(now)
         with self._lock:
+            if self._load_failed:
+                self.reload()
             record = self._doc["credentials"].get(cred_id)
             if not isinstance(record, dict) or record.get("kind") != "passkey":
                 return False
             old_count = int(record.get("sign_count") or 0)
             if int(new_sign_count) != old_count:
+                self._ensure_loaded_before_write()
+                record = self._doc["credentials"].get(cred_id)
+                if not isinstance(record, dict) or record.get("kind") != "passkey":
+                    return False
                 candidate = copy.deepcopy(self._doc)
                 candidate["credentials"][cred_id]["last_used_at"] = ts
                 candidate["credentials"][cred_id]["sign_count"] = int(new_sign_count)
@@ -401,6 +438,7 @@ class AuthStore:
         """Remove a credential by ``cred_id`` or WebAuthn ``credential_id``, optionally restricted to ``kind``."""
         ts = time.time() if now is None else float(now)
         with self._lock:
+            self._ensure_loaded_before_write()
             target = ""
             direct = self._doc["credentials"].get(cred_id)
             if isinstance(direct, dict) and (kind is None or direct.get("kind") == kind):
@@ -432,6 +470,7 @@ class AuthStore:
             "last_used_at": ts,
         }
         with self._lock:
+            self._ensure_loaded_before_write()
             candidate = copy.deepcopy(self._doc)
             candidate["credentials"]["owner_password"] = record
             self._commit_doc(candidate, ts)
@@ -459,6 +498,7 @@ class AuthStore:
         """Create or update a Web Push subscription keyed by endpoint."""
         ts = time.time() if now is None else float(now)
         with self._lock:
+            self._ensure_loaded_before_write()
             existing_id = ""
             for sub_id, entry in self._doc["push_subscriptions"].items():
                 if isinstance(entry, dict) and entry.get("endpoint") == endpoint:
@@ -493,6 +533,7 @@ class AuthStore:
         """Delete a Web Push subscription by ``sub_id``."""
         ts = time.time() if now is None else float(now)
         with self._lock:
+            self._ensure_loaded_before_write()
             if sub_id not in self._doc["push_subscriptions"]:
                 return False
             candidate = copy.deepcopy(self._doc)

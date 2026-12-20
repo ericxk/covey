@@ -305,6 +305,11 @@ class HubHotHandoverAndLockTest(unittest.TestCase):
             with mock.patch.object(hub_host, "ctrl_call", return_value={"ok": True}) as mock_ctrl:
                 with mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": lock_env}, clear=False):
                     rc = hub_host.main(["status", str(base / "data")])
+                    # R2-P1-8: tunnel_socket_path(data_home) without explicit lock_root also reads COVEY_LOCK_ROOT.
+                    self.assertEqual(
+                        hub_host.tunnel_socket_path(base / "data").parent,
+                        Path(lock_env).resolve(),
+                    )
             self.assertEqual(rc, 0)
             called_sock = mock_ctrl.call_args.args[0]
             self.assertEqual(called_sock.parent, Path(lock_env).resolve())
@@ -359,6 +364,74 @@ class HubHotHandoverAndLockTest(unittest.TestCase):
             self.assertEqual(verifier_ext.owner_uid, "owner-ext")
             self.assertEqual(verifier_ext.key_ids, ("k1",))
             self.assertEqual(origins_ext, ("https://tunnel.example.com",))
+
+            # P2-5: *args signature supported and non-str owner_uid/machine_id rejected; legacy selfhost stagger propagated.
+            class _VarArgsHook:
+                @staticmethod
+                def verifier_config(*args) -> dict:
+                    return {
+                        "owner_uid": f"u-{len(args)}",
+                        "public_keys": {"k1": b"\x02" * 32},
+                        "machine_id": "m-var",
+                    }
+
+            with mock.patch.object(extensions, "hook", return_value=_VarArgsHook):
+                v_var, _ = hub_host._load_tunnel_hook(base / "data", {})
+            self.assertIsNotNone(v_var)
+            assert v_var is not None
+            self.assertEqual(v_var.owner_uid, "u-2")
+
+            class _BadTypeHook:
+                @staticmethod
+                def verifier_config(_dh: Path, _env=None) -> dict:
+                    return {"owner_uid": 12345, "public_keys": {"k1": b"\x03" * 32}}
+
+            with mock.patch.object(extensions, "hook", return_value=_BadTypeHook):
+                v_bad, _ = hub_host._load_tunnel_hook(base / "data", {})
+            self.assertIsNone(v_bad)
+
+            # Stagger aggregation when newest bot has COVEY_WEB_SELFHOST_DIR="" and sibling sets LARK_BRIDGE_WEB_SELFHOST_DIR.
+            mix_root = base / "mix-data" / "bridge-services"
+            mix_svc = mix_root / "services"
+            mix_svc.mkdir(parents=True)
+            for idx, env_ov in (
+                (1, {"COVEY_DATA_HOME": str(base / "mix-data"), "COVEY_WEB_SELFHOST_DIR": ""}),
+                (2, {"COVEY_DATA_HOME": str(base / "mix-data"), "LARK_BRIDGE_WEB_SELFHOST_DIR": str(base / "legacy-dist")}),
+            ):
+                m = {
+                    "schema_version": 1,
+                    "id": f"mix{idx}",
+                    "state_dir": str(base / "mix-data" / f"bot-{idx}"),
+                    "workdir": str(base),
+                    "command": [sys.executable, "-B", str(hub_host.RELEASE / "bin" / "covey_bridge.py")],
+                    "desired_state": "running",
+                    "environment": env_ov,
+                }
+                (mix_svc / f"mix{idx}.json").write_text(json.dumps(m), encoding="utf-8")
+            mix_targets = hub_host.wanted(mix_root, {"PATH": "/usr/bin"}, manager.service_environment)
+            self.assertEqual(len(mix_targets), 1)
+            self.assertEqual(mix_targets[0].cfg.port, 18660)
+            self.assertEqual(dict(mix_targets[0].env).get("COVEY_WEB_SELFHOST_DIR"), str(base / "legacy-dist"))
+
+            # R2-P1-2: HubKeeper caches code_hash by metadata and tolerates missing file during build.
+            with mock.patch.object(hub_version, "code_hash", wraps=hub_version.code_hash) as mock_ch:
+                k_cache = hub_host.HubKeeper(lambda _m: None)
+                with mock.patch.object(
+                    hub_host,
+                    "ping",
+                    return_value={"ok": True, "version": 2, "code_hash": hash_v2, "port": 18660, "draining": False},
+                ):
+                    self.assertEqual(k_cache.tend(target_v2), "running")
+                    self.assertEqual(k_cache.tend(target_v2), "running")
+                self.assertEqual(mock_ch.call_count, 1)
+                # Transiently missing source file during build defers hash check cleanly instead of crashing.
+                (rel_v2 / "covey" / "hub" / "extra_mod.py").unlink()
+                with mock.patch.object(
+                    hub_host,
+                    "ping",
+                    return_value={"ok": True, "version": 2, "code_hash": hash_v2, "port": 18660, "draining": False},
+                ):
+                    self.assertEqual(k_cache.tend(target_v2), "running")
 
     def test_drain_rejects_keepalive_requests_opaque_500_unauth_body_cap_and_port0_origin(self):
         async def scenario() -> None:
@@ -438,11 +511,41 @@ class HubHotHandoverAndLockTest(unittest.TestCase):
                     self.assertIn(b"503 Service Unavailable", resp2)
                     srv.draining = False
 
-                    # Unlink inode check never removes a successor's newly replaced socket path.
+                    # Unlink inode check never removes a successor's newly replaced socket path, nor when expected_id is None.
                     fake_sock = base / "other.sock"
                     fake_sock.write_text("successor", encoding="utf-8")
                     hub_server._unlink_if_same(fake_sock, (0, 0))
+                    hub_server._unlink_if_same(fake_sock, None)
                     self.assertTrue(fake_sock.exists())
+
+                    # R2-P1-1: Second HubServer failing on port conflict never unlinks online srv's ctrl/tunnel sockets!
+                    srv_conflict = hub_server.HubServer(
+                        data_home=base / "data",
+                        cfg=hub_config.HubConfig(host="127.0.0.1", port=srv.bound_port),
+                        ctrl_sock_path=base / "ctrl.sock",
+                        tunnel_sock_path=base / "tunnel.sock",
+                    )
+                    with self.assertRaises(OSError):
+                        await srv_conflict.start()
+                    await srv_conflict.stop(drain_timeout=0.1)
+                    self.assertTrue((base / "ctrl.sock").exists())
+                    self.assertTrue((base / "tunnel.sock").exists())
+
+                    # R2-P1-2: HubServer freezes _code_hash at startup; /healthz & status_snapshot do not re-hash disk.
+                    with mock.patch.object(hub_version, "code_hash", side_effect=AssertionError("re-hashed on request")):
+                        snap = srv.status_snapshot()
+                        self.assertEqual(snap["code_hash"], srv._code_hash)
+                        hz_resp = await srv._dispatch_http(
+                            http_proto.HttpRequest("GET", "/healthz", "/healthz", (), "HTTP/1.1", (("host", "localhost"),))
+                        )
+                        self.assertEqual(json.loads(hz_resp.body)["code_hash"], srv._code_hash)
+
+                    # P2-5: ctrl issue_pair reports real bound_port so CLI pair URL reflects actual port.
+                    issue_ans = await asyncio.to_thread(
+                        hub_host.ctrl_call, base / "ctrl.sock", {"cmd": "issue_pair"}, 2.0
+                    )
+                    self.assertTrue(issue_ans["ok"])
+                    self.assertEqual(issue_ans["port"], srv.bound_port)
                 finally:
                     await srv.stop(drain_timeout=0.3)
 

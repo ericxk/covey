@@ -78,8 +78,9 @@ def resolve_hub_config(
 
 def lock_dir_for(data_home: Path | str, lock_root: Path | str | None = None) -> Path:
     """Host-local 0700 directory holding ``hub-<data_key>.lock`` and ``0600`` ctrl/tunnel UDS files."""
-    if lock_root:
-        target = Path(lock_root).expanduser().resolve()
+    resolved_root = lock_root if lock_root else cenv.get(file_lock.LOCK_ROOT_ENV, None)
+    if resolved_root:
+        target = Path(resolved_root).expanduser().resolve()
         allow_unsticky = target.parent == Path("/tmp")
         return local_paths.ensure_private_dir(target, allow_unsticky_parent=allow_unsticky, probe_write=False)
 
@@ -260,7 +261,8 @@ def _load_tunnel_hook(
             for p in sig.parameters.values()
             if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
         ]
-        if len(params) >= 2:
+        has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values())
+        if has_varargs or len(params) >= 2:
             raw = provider(data_home, environ)
         else:
             raw = provider(data_home)
@@ -276,8 +278,15 @@ def _load_tunnel_hook(
         if isinstance(raw_origins, (list, tuple, set, frozenset))
         else ()
     )
-    owner_uid = str(raw.get("owner_uid") or "").strip()
-    machine_id = str(raw.get("machine_id") or "").strip()
+    raw_owner = raw.get("owner_uid")
+    raw_machine = raw.get("machine_id")
+    if (raw_owner is not None and not isinstance(raw_owner, str)) or (
+        raw_machine is not None and not isinstance(raw_machine, str)
+    ):
+        _log_line("hub_tunnel hook returned non-string owner_uid or machine_id; ignoring verifier")
+        return None, extra_origins
+    owner_uid = (raw_owner or "").strip()
+    machine_id = (raw_machine or "").strip()
     raw_keys = raw.get("public_keys")
     public_keys: dict[str, bytes | str] = {}
     if isinstance(raw_keys, Mapping):
@@ -336,7 +345,7 @@ async def serve_async(
         srv.state_bridges.start_discovery(lock_root=lock_str)
         _log_line(
             f"serving pid={os.getpid()} data_key={srv.data_key} port={srv.bound_port} "
-            f"code_hash={hub_version.code_hash()}"
+            f"code_hash={srv.status_snapshot()['code_hash']}"
         )
         await srv.stopped.wait()
         return 0
@@ -430,9 +439,9 @@ def wanted(
         if stagger_any and not web_selfhost.enabled(child_env):
             for item in rows:
                 if web_selfhost.enabled(item[4]):
-                    for key in ("COVEY_WEB_SELFHOST_DIR", "LARK_BRIDGE_WEB_SELFHOST_DIR"):
-                        if key in item[4]:
-                            child_env[key] = str(item[4][key])
+                    resolved_dir = str(cenv.get(web_selfhost.DIR_ENV, "", item[4]) or "").strip()
+                    if resolved_dir:
+                        child_env[web_selfhost.DIR_ENV] = resolved_dir
                     break
         targets.append(
             HubTarget(
@@ -483,6 +492,8 @@ class HubKeeper:
         self.failures: int = 0
         self.retry_at: float = 0.0
         self._said: str = ""
+        self._spec_cache: dict[Path, tuple[tuple[int, int, int], int, tuple[str, ...]]] = {}
+        self._hash_cache: dict[Path, tuple[tuple[tuple[str, int, int, int], ...], str]] = {}
 
     def _say(self, text: str) -> None:
         with self._lock:
@@ -490,6 +501,54 @@ class HubKeeper:
                 return
             self._said = text
         self.log(f"hub: {text}")
+
+    def _wanted_spec(self, release: Path) -> tuple[int, str | None]:
+        """Return ``(wanted_version, wanted_hash)`` cached by file metadata; returns ``None`` hash on transient build OSError."""
+        rel = Path(release)
+        ver_file = rel / "covey" / "hub" / "version.py"
+        try:
+            vst = os.stat(ver_file)
+            ver_sig = (vst.st_ino, vst.st_mtime_ns, vst.st_size)
+        except OSError:
+            return (0, None)
+
+        cached_spec = self._spec_cache.get(rel)
+        if cached_spec is not None and cached_spec[0] == ver_sig:
+            wanted_version, target_sources = cached_spec[1], cached_spec[2]
+        else:
+            wanted_version, parsed_sources = hub_version.release_spec(rel)
+            target_sources = parsed_sources or hub_version.SOURCES
+            self._spec_cache[rel] = (ver_sig, wanted_version, target_sources)
+
+        meta: list[tuple[str, int, int, int]] = [("__version__", vst.st_ino, vst.st_mtime_ns, vst.st_size)]
+        root = rel / "covey"
+        try:
+            for name in target_sources:
+                st = os.stat(root / name)
+                meta.append((name, st.st_ino, st.st_mtime_ns, st.st_size))
+            dist_dir = rel / "web" / "dist-v2"
+            if dist_dir.is_dir():
+                for asset in sorted(dist_dir.rglob("*")):
+                    if asset.is_file() and not asset.is_symlink():
+                        st = os.stat(asset)
+                        rel_asset = asset.relative_to(dist_dir).as_posix()
+                        meta.append((f"dist:{rel_asset}", st.st_ino, st.st_mtime_ns, st.st_size))
+        except OSError as exc:
+            self._say(f"release {rel.name} files unreadable during scan ({exc}); deferring hash check")
+            return (wanted_version, None)
+
+        sig_tuple = tuple(meta)
+        cached_hash = self._hash_cache.get(rel)
+        if cached_hash is not None and cached_hash[0] == sig_tuple:
+            return (wanted_version, cached_hash[1])
+
+        try:
+            computed = hub_version.code_hash(rel, sources=target_sources)
+        except OSError as exc:
+            self._say(f"release {rel.name} files changing during hash ({exc}); deferring hash check")
+            return (wanted_version, None)
+        self._hash_cache[rel] = (sig_tuple, computed)
+        return (wanted_version, computed)
 
     def tend(self, target: HubTarget) -> str:
         """Inspect ``target`` and start or hot-handover when missing or running older code."""
@@ -503,21 +562,21 @@ class HubKeeper:
         if answer is not None:
             if answer.get("draining"):
                 return "draining"
-            wanted_version, _ = hub_version.release_spec(target.release)
+            wanted_version, wanted_hash = self._wanted_spec(target.release)
             raw_ver = answer.get("version")
             running_version = raw_ver if type(raw_ver) is int else 0
             # Never downgrade a newer HUB_VERSION running instance (protects gray-scale rollouts).
             if running_version > wanted_version:
                 return "running"
-            wanted_hash = hub_version.code_hash(target.release)
             running_hash = str(answer.get("code_hash") or "")
             running_port = int(answer.get("port") or 0)
+            hash_changed = wanted_hash is not None and bool(running_hash) and running_hash != wanted_hash
             if (
                 wanted_version > running_version
-                or (running_hash and running_hash != wanted_hash)
+                or hash_changed
                 or (target.cfg.port > 0 and running_port and running_port != target.cfg.port)
             ):
-                self._run_async(self._replace, target, answer)
+                self._run_async(self._replace, target, answer, wanted_hash or "")
                 return "replacing"
             return "running"
 
@@ -549,10 +608,9 @@ class HubKeeper:
         self._say(f"started pid={child.pid} data_key={target.data_key} port={target.cfg.port} release={target.release.name}")
         threading.Thread(target=self._reap, args=(child, now), daemon=True, name="hub-reaper").start()
 
-    def _replace(self, target: HubTarget, answer: dict) -> None:
-        self._say(
-            f"pid={answer.get('pid')} handover {answer.get('code_hash')} -> {hub_version.code_hash(target.release)}"
-        )
+    def _replace(self, target: HubTarget, answer: dict, wanted_hash: str = "") -> None:
+        next_hash = wanted_hash or "unknown"
+        self._say(f"pid={answer.get('pid')} handover {answer.get('code_hash')} -> {next_hash}")
         try:
             request_drain(target.data_home, lock_root=target.lock_root, reason="upgrade")
         except Unreachable as exc:
@@ -640,7 +698,8 @@ def main(argv: list[str] | None = None) -> int:
             if ans.get("ok") and ans.get("token"):
                 token = str(ans["token"])
                 pair_path = str(ans.get("path") or (hub_config.hub_dir(data_home) / hub_config.PAIR_LOGIN_FILE))
-                url = f"http://{cfg.host}:{cfg.port}/pair?token={token}"
+                bound_port = int(ans.get("port") or 0) or cfg.port
+                url = f"http://{cfg.host}:{bound_port}/pair?token={token}"
                 print(json.dumps({"ok": True, "url": url, "token": token, "path": pair_path}, ensure_ascii=False))
                 return 0
         except Unreachable:

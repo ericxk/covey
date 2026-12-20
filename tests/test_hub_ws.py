@@ -685,6 +685,10 @@ for conn_idx in range(3):
                     self.assertEqual(batches[1].rows[0]["seq"], 7)
                 finally:
                     proc.wait(timeout=5.0)
+                    if proc.stdout is not None:
+                        proc.stdout.close()
+                    if proc.stderr is not None:
+                        proc.stderr.close()
 
                 # 2. Short-query Semaphore pool never deadlocks when callers > pool_size and in-flight calls fail.
                 pool_sock = base / "pool.sock"
@@ -895,29 +899,79 @@ for conn_idx in range(3):
                     svc_dir.mkdir(parents=True)
                     bot1_dir = data_home / "bot1"
                     bot1_dir.mkdir()
-                    lock_override = str(base / "custom-lock")
-                    m1 = {
-                        "id": "bot1",
-                        "desired_state": "running",
-                        "state_dir": str(bot1_dir),
-                        "environment": {"COVEY_DATA_HOME": str(data_home), "COVEY_LOCK_ROOT": lock_override},
-                    }
-                    (svc_dir / "bot1.json").write_text(json.dumps(m1), encoding="utf-8")
-                    reg = state_bridge.StateBridgeRegistry(data_home)
-                    try:
-                        mounted = await reg.sync_manifests()
-                        self.assertEqual(mounted, ["bot1"])
-                        b1 = reg.get("bot1")
-                        assert b1 is not None
-                        self.assertTrue(str(b1.socket_path).startswith(str(Path(lock_override).resolve())))
-                        # Stop bot1 -> sync_manifests unmounts it automatically.
-                        m1["desired_state"] = "stopped"
+                    short_root = "/dev/shm" if Path("/dev/shm").is_dir() else None
+                    with tempfile.TemporaryDirectory(prefix="cl-", dir=short_root) as lock_override:
+                        m1 = {
+                            "id": "bot1",
+                            "desired_state": "running",
+                            "state_dir": str(bot1_dir),
+                            "environment": {"COVEY_DATA_HOME": str(data_home), "COVEY_LOCK_ROOT": lock_override},
+                        }
                         (svc_dir / "bot1.json").write_text(json.dumps(m1), encoding="utf-8")
-                        mounted_after = await reg.sync_manifests()
-                        self.assertEqual(mounted_after, [])
-                        self.assertIsNone(reg.get("bot1"))
+                        reg = state_bridge.StateBridgeRegistry(data_home)
+                        reg.add_listener(hub.on_state_event)
+                        reg.add_unmount_listener(hub.remove_bot)
+                        try:
+                            mounted = await reg.sync_manifests()
+                            self.assertEqual(mounted, ["bot1"])
+                            b1 = reg.get("bot1")
+                            assert b1 is not None
+                            self.assertTrue(str(b1.socket_path).startswith(str(Path(lock_override).resolve())))
+                            hub.set_cursor("gen-b1", head_seq=3, min_seq=1, bot_id="bot1")
+                            self.assertIn("bot1", hub.cursors_snapshot())
+                            # Stop bot1 -> sync_manifests unmounts it and clears WsHub cursor automatically.
+                            m1["desired_state"] = "stopped"
+                            (svc_dir / "bot1.json").write_text(json.dumps(m1), encoding="utf-8")
+                            mounted_after = await reg.sync_manifests()
+                            self.assertEqual(mounted_after, [])
+                            self.assertIsNone(reg.get("bot1"))
+                            self.assertNotIn("bot1", hub.cursors_snapshot())
+                        finally:
+                            await reg.stop_all()
+
+                    # 4. R2-P0-1 cross-thread ws_hub.kick_device wakes idle event loop immediately (<0.25s).
+                    import threading as _threading
+                    import time as _time
+
+                    sess_xt = ws_hub.WsSession(hub, "dev_xt", fake_reader, _StubWriter())  # type: ignore[arg-type]
+                    hub.sessions.add(sess_xt)
+                    try:
+                        def _bg_kick() -> None:
+                            _time.sleep(0.05)
+                            hub.kick_device("dev_xt", protocol.WS_CLOSE_REPLACED, "revoked")
+
+                        t_start = _time.monotonic()
+                        th = _threading.Thread(target=_bg_kick, daemon=True)
+                        th.start()
+                        await asyncio.wait_for(sess_xt._notify.wait(), timeout=0.6)
+                        elapsed = _time.monotonic() - t_start
+                        th.join(timeout=1.0)
+                        self.assertLess(elapsed, 0.35)
+                        self.assertTrue(sess_xt.closed.is_set())
                     finally:
-                        await reg.stop_all()
+                        hub.sessions.discard(sess_xt)
+
+                    # 5. P2-3: ChangeBatch cross-generation resets head_seq, empty subscriptions return False for wants_bot,
+                    # and rejected single-bot hello leaves hello_received=False.
+                    hub.set_cursor("gen-1", head_seq=500, min_seq=1, bot_id="bot_g")
+                    hub.on_state_event(
+                        state_bridge.ChangeBatch(
+                            "bot_g",
+                            "gen-2",
+                            rows=({"seq": 1, "entity_type": "topic", "entity_id": "T9", "op": "upsert", "revision": 1},),
+                            head_seq=1,
+                            min_seq=1,
+                        )
+                    )
+                    self.assertEqual(hub.cursors_snapshot()["bot_g"]["head_seq"], 1)
+
+                    sess_empty = ws_hub.WsSession(hub, "dev_e", fake_reader, _StubWriter())  # type: ignore[arg-type]
+                    sess_empty.subscriptions = set()
+                    self.assertFalse(sess_empty.wants_bot("bot_g"))
+
+                    sess_rej = ws_hub.WsSession(hub, "dev_rej", fake_reader, _StubWriter())  # type: ignore[arg-type]
+                    sess_rej._handle_client_frame({"t": "hello", "bot_id": "bot_g", "generation": "stale-gen", "after_seq": 0})
+                    self.assertFalse(sess_rej.hello_received)
                 finally:
                     await srv.stop(drain_timeout=0.3)
 

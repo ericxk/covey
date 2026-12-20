@@ -131,7 +131,12 @@ class _AsyncStateConn:
 
     @property
     def connected(self) -> bool:
-        return self.reader is not None and self.writer is not None and not self.writer.is_closing()
+        return (
+            self.reader is not None
+            and self.writer is not None
+            and not self.writer.is_closing()
+            and not self.reader.at_eof()
+        )
 
     async def connect(self, timeout: float = QUERY_TIMEOUT) -> dict:
         self.close()
@@ -170,6 +175,12 @@ class _AsyncStateConn:
         req_id = next(self._req_ids)
         await _write_frame(self.writer, {"id": req_id, "op": op, "args": args or {}}, timeout)
         raw = await _read_frame(self.reader, timeout)
+        raw_epoch = raw.get("epoch")
+        if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool):
+            self.epoch = raw_epoch
+        raw_gen = raw.get("generation")
+        if isinstance(raw_gen, str) and raw_gen:
+            self.generation = raw_gen
         result, epoch, generation, mode = _parse_reply(raw, req_id)
         if epoch is not None:
             self.epoch = epoch
@@ -476,6 +487,7 @@ class StateBridgeRegistry:
         self._bots: dict[str, BotStateBridge] = {}
         self._discovered_ids: set[str] = set()
         self._listeners: list = []
+        self._unmount_listeners: list = []
         self._discovery_task: asyncio.Task | None = None
 
     def add_listener(self, callback) -> None:
@@ -484,6 +496,11 @@ class StateBridgeRegistry:
             self._listeners.append(callback)
         for bridge in self._bots.values():
             bridge.add_listener(callback)
+
+    def add_unmount_listener(self, callback) -> None:
+        """Register ``callback(bot_id)`` invoked whenever a mounted bot bridge is unmounted."""
+        if callback not in self._unmount_listeners:
+            self._unmount_listeners.append(callback)
 
     def mount(
         self,
@@ -511,11 +528,16 @@ class StateBridgeRegistry:
         return bridge
 
     async def unmount(self, bot_id: str) -> None:
-        """Stop and remove a mounted bot bridge."""
+        """Stop and remove a mounted bot bridge and notify unmount listeners."""
         self._discovered_ids.discard(bot_id)
         bridge = self._bots.pop(bot_id, None)
         if bridge is not None:
             await bridge.stop()
+        for callback in list(self._unmount_listeners):
+            try:
+                callback(bot_id)
+            except Exception as exc:  # noqa: BLE001 - isolate unmount listener errors
+                _LOG.warning("state_bridge unmount listener error for %s: %s", bot_id, exc)
 
     def get(self, bot_id: str) -> BotStateBridge | None:
         return self._bots.get(bot_id)
@@ -565,7 +587,7 @@ class StateBridgeRegistry:
                 bot_id = str(manifest.get("id") or place.service_key(bot_dir))
                 bot_lock_root = cenv.get(file_lock.LOCK_ROOT_ENV, None, env_map) or lock_root
                 sock = place.socket_path(bot_lock_root, place.service_key(bot_dir))
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 _LOG.warning("skipping state manifest %s: %s", manifest_file.name, exc)
                 continue
             desired[bot_id] = sock
@@ -586,7 +608,7 @@ class StateBridgeRegistry:
 
     async def sync_manifests(self, service_root: Path | None = None, lock_root: str | None = None) -> list[str]:
         """Reconcile discovered bots against running manifests: mount added bots and unmount stopped ones."""
-        desired = self._scan_manifests(service_root=service_root, lock_root=lock_root)
+        desired = await asyncio.to_thread(self._scan_manifests, service_root, lock_root)
         stale_ids = [bid for bid in list(self._discovered_ids) if bid not in desired]
         for bid in stale_ids:
             await self.unmount(bid)

@@ -21,6 +21,7 @@ import struct
 import threading
 import time
 import urllib.request
+from datetime import timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -38,7 +39,41 @@ MAX_PLAINTEXT_BYTES = 3993
 MAX_RESPONSE_BYTES = 65536
 MAX_POOL_CONNS = 32
 POOL_IDLE_TTL = 60.0
-_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]*={0,2}$")
+_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]*={0,2}\Z")
+_BLOCKED_V4_NETS = (
+    ipaddress.IPv4Network(((100 << 24) | (64 << 16), 10)),  # CGNAT (RFC 6598)
+)
+_BLOCKED_V6_NETS = (
+    ipaddress.ip_network("64:ff9b::/96"),    # NAT64 well-known prefix (RFC 6052)
+    ipaddress.ip_network("64:ff9b:1::/48"),  # NAT64 local-use prefix (RFC 8215)
+)
+
+
+def _is_global_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Strictly require a globally routable IP, unwrapping IPv4-mapped/6to4/Teredo and blocking NAT64/CGNAT."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_global_ip(ip.ipv4_mapped)
+        if ip.sixtofour is not None and not _is_global_ip(ip.sixtofour):
+            return False
+        if ip.teredo is not None:
+            server_ip, client_ip = ip.teredo
+            if not _is_global_ip(server_ip) or not _is_global_ip(client_ip):
+                return False
+        if any(ip in net for net in _BLOCKED_V6_NETS):
+            return False
+    else:
+        if any(ip in net for net in _BLOCKED_V4_NETS):
+            return False
+    return bool(
+        ip.is_global
+        and not ip.is_multicast
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_unspecified
+        and not ip.is_reserved
+    )
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -85,7 +120,7 @@ def validate_push_endpoint(endpoint: str) -> tuple[str, str, int, str]:
         literal_ip = ipaddress.ip_address(host)
     except ValueError:
         literal_ip = None
-    if literal_ip is not None and (not literal_ip.is_global or literal_ip.is_multicast):
+    if literal_ip is not None and not _is_global_ip(literal_ip):
         raise WebPushError(f"push endpoint IP is not globally routable: {host}")
 
     host_fmt = f"[{host}]" if ":" in host else host
@@ -107,7 +142,7 @@ def resolve_global_ips(host: str, port: int = 443) -> list[str]:
             ip = ipaddress.ip_address(addr)
         except ValueError:
             raise WebPushError(f"invalid resolved IP for {host}: {addr}") from None
-        if not ip.is_global or ip.is_multicast:
+        if not _is_global_ip(ip):
             raise WebPushError(f"push endpoint {host} resolves to non-global IP {addr}")
         if addr not in ips:
             ips.append(addr)
@@ -290,6 +325,8 @@ def parse_retry_after(value: str, now: float | None = None) -> float | None:
         dt = email.utils.parsedate_to_datetime(text)
     except (TypeError, ValueError):
         return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
     ts = time.time() if now is None else float(now)
     return max(0.0, min(dt.timestamp() - ts, MAX_RETRY_AFTER))
 
@@ -322,6 +359,32 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
             raise
 
 
+class _ProxiedPinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS connection via HTTP CONNECT proxy pinned to a validated global IP while keeping original SNI."""
+
+    def __init__(
+        self,
+        proxy_host: str,
+        proxy_port: int,
+        pinned_ip: str,
+        sni_host: str,
+        port: int,
+        timeout: float,
+        context: ssl.SSLContext,
+    ):
+        super().__init__(proxy_host, proxy_port, timeout=timeout, context=context)
+        self._sni_host = sni_host
+        self.set_tunnel(pinned_ip, port)
+
+    def connect(self) -> None:
+        http.client.HTTPConnection.connect(self)
+        try:
+            self.sock = self._context.wrap_socket(self.sock, server_hostname=self._sni_host)
+        except BaseException:
+            self.close()
+            raise
+
+
 class _ConnectionPool:
     """Bounded Keep-Alive HTTPS connection pool pinned to validated global IPs with idle expiry."""
 
@@ -343,12 +406,23 @@ class _ConnectionPool:
     def _open(self, host: str, port: int, pinned_ip: str, proxy_url: str) -> http.client.HTTPSConnection:
         ctx = ssl.create_default_context()
         if proxy_url:
-            p = urlsplit(proxy_url)
+            try:
+                p = urlsplit(proxy_url)
+                proxy_port = p.port or (443 if p.scheme == "https" else 80)
+            except ValueError as exc:
+                raise WebPushError(f"invalid proxy URL: {exc}") from None
             proxy_host = p.hostname or ""
-            proxy_port = p.port or (443 if p.scheme == "https" else 80)
-            conn = http.client.HTTPSConnection(proxy_host, proxy_port, timeout=self.timeout, context=ctx)
-            conn.set_tunnel(host, port)
-            return conn
+            if not proxy_host:
+                raise WebPushError("invalid proxy URL: missing host")
+            return _ProxiedPinnedHTTPSConnection(
+                proxy_host,
+                proxy_port,
+                pinned_ip,
+                host,
+                port,
+                timeout=self.timeout,
+                context=ctx,
+            )
         return _PinnedHTTPSConnection(pinned_ip, host, port, timeout=self.timeout, context=ctx)
 
     def _evict_stale_locked(self, now: float) -> list[http.client.HTTPSConnection]:
@@ -370,7 +444,8 @@ class _ConnectionPool:
         global_ips = resolve_global_ips(host, port)
         pinned_ip = global_ips[0]
         key = (host, port, pinned_ip, proxy_url)
-        req_headers = {**headers, "Connection": "keep-alive"}
+        host_header = f"[{host}]" if ":" in host else host
+        req_headers = {"Host": host_header, **headers, "Connection": "keep-alive"}
 
         for attempt in range(2):
             now = time.monotonic()
@@ -490,7 +565,10 @@ class WebPushSender:
                 return PushDeliveryResult(ok=True, status=status, attempts=attempts)
             if status in (404, 410):
                 if sub_id:
-                    self.store.remove_push_subscription(sub_id)
+                    try:
+                        self.store.remove_push_subscription(sub_id)
+                    except OSError as exc:
+                        _LOG.warning("failed to remove gone push subscription %s: %s", sub_id, exc)
                 return PushDeliveryResult(ok=False, status=status, gone=True, attempts=attempts, error="subscription gone")
             if status == 429 and attempt < self.max_retries:
                 retry_after = parse_retry_after(resp_headers.get("retry-after", ""))

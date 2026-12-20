@@ -93,6 +93,10 @@ class WsSession:
         self.closed = asyncio.Event()
         self.hello_received = False
 
+        try:
+            self._loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            self._loop = None
         self._queue: deque[bytes] = deque()
         self._queued_bytes = 0
         self._notify = asyncio.Event()
@@ -129,7 +133,17 @@ class WsSession:
         self._notify.set()
 
     def trigger_close(self, code: int = 1000, reason: str = "", drop_pending: bool = False) -> None:
-        """Schedule connection closure with a CLOSE frame; drops pending backlog for eviction/revocation codes."""
+        """Schedule connection closure with a CLOSE frame; safe from non-loop threads."""
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is not loop:
+                with contextlib.suppress(RuntimeError):
+                    loop.call_soon_threadsafe(self.trigger_close, code, reason, drop_pending)
+                return
         if self.closed.is_set():
             return
         if drop_pending or code in _DROP_PENDING_CLOSE_CODES:
@@ -145,6 +159,8 @@ class WsSession:
 
     def wants_bot(self, bot_id: str) -> bool:
         """Whether this session's subscriptions include events from ``bot_id``."""
+        if not self.subscriptions:
+            return False
         if "*" in self.subscriptions:
             return True
         scopes = self._bot_scopes()
@@ -191,9 +207,11 @@ class WsSession:
 
     async def run(self) -> None:
         """Run concurrent reader, writer and keepalive ping loops, tearing down immediately when either ends."""
+        self._loop = asyncio.get_running_loop()
         read_task = asyncio.create_task(self._read_loop())
         writer_task = asyncio.create_task(self._write_loop())
         ping_task = asyncio.create_task(self._ping_loop())
+        force_abort = False
         try:
             done, _ = await asyncio.wait({read_task, writer_task}, return_when=asyncio.FIRST_COMPLETED)
             self.closed.set()
@@ -205,6 +223,7 @@ class WsSession:
                 with contextlib.suppress(asyncio.TimeoutError, Exception):
                     await asyncio.wait_for(writer_task, timeout=2.0)
             if not writer_task.done():
+                force_abort = True
                 writer_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await writer_task
@@ -217,10 +236,12 @@ class WsSession:
             self._notify.set()
             for task in (ping_task, read_task, writer_task):
                 if not task.done():
+                    if task is writer_task:
+                        force_abort = True
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await task
-            self._close_writer(abort=False)
+            self._close_writer(abort=force_abort)
 
     def _close_writer(self, abort: bool) -> None:
         try:
@@ -232,7 +253,7 @@ class WsSession:
             pass
 
     async def _write_loop(self) -> None:
-        timed_out = False
+        abort_transport = False
         try:
             while True:
                 while self._queue and not self._drop_pending:
@@ -247,11 +268,15 @@ class WsSession:
                     return
                 self._notify.clear()
                 await self._notify.wait()
+        except asyncio.CancelledError:
+            abort_transport = True
+            self.closed.set()
+            raise
         except (ConnectionError, OSError, asyncio.TimeoutError):
-            timed_out = True
+            abort_transport = True
             self.closed.set()
         finally:
-            self._close_writer(abort=timed_out)
+            self._close_writer(abort=abort_transport)
 
     async def _ping_loop(self) -> None:
         while not self.closed.is_set():
@@ -309,20 +334,21 @@ class WsSession:
             self.subscriptions.discard(channel)
             return
         if kind == "hello":
-            self.hello_received = True
             raw_subs = msg.get("subscriptions")
             if isinstance(raw_subs, list):
                 cleaned = {str(item).strip() for item in raw_subs if str(item).strip()}
                 self.subscriptions = cleaned if cleaned else {"*"}
             raw_cursors = msg.get("cursors")
             if isinstance(raw_cursors, dict):
+                self.hello_received = True
                 self.hub.answer_hello_multi(self, raw_cursors)
                 return
             req_bot = str(msg.get("bot_id") or "")
             req_gen = str(msg.get("generation") or "")
             raw_seq = msg.get("after_seq", 0)
             after_seq = int(raw_seq) if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else 0
-            self.hub.answer_hello(self, req_gen, after_seq, bot_id=req_bot)
+            if self.hub.answer_hello(self, req_gen, after_seq, bot_id=req_bot):
+                self.hello_received = True
 
 
 class WsHub:
@@ -386,6 +412,16 @@ class WsHub:
             if bid
         }
 
+    def remove_bot(self, bot_id: str) -> None:
+        """Drop cursor state and replay buffer for an unmounted bot."""
+        key = str(bot_id or "")
+        if not key:
+            return
+        self._cursors.pop(key, None)
+        if self._primary_bot_id == key:
+            remaining = sorted(bid for bid in self._cursors if bid)
+            self._primary_bot_id = remaining[0] if remaining else ("" if "" in self._cursors else "")
+
     def set_cursor(self, generation: str, head_seq: int, min_seq: int = 0, bot_id: str = "") -> None:
         """Initialize or reset one bot's canonical cursor state (defaults to primary cursor)."""
         cursor = self._cursor_for(bot_id, create=True)
@@ -422,7 +458,7 @@ class WsHub:
             return "cursor_expired"
         return None
 
-    def answer_hello(self, session: WsSession, req_gen: str, after_seq: int, bot_id: str = "") -> None:
+    def answer_hello(self, session: WsSession, req_gen: str, after_seq: int, bot_id: str = "") -> bool:
         """Respond to a single-cursor client ``hello`` frame with ``hello_ok`` + replay or ``resync_required``."""
         cursor = self._cursor_for(bot_id, create=False)
         defect = self._validate_cursor(cursor, req_gen, after_seq)
@@ -436,7 +472,7 @@ class WsHub:
             if cursor.bot_id:
                 notice["bot_id"] = cursor.bot_id
             session.enqueue_json(notice)
-            return
+            return False
 
         hello_ok: dict[str, object] = {
             "t": "hello_ok",
@@ -454,6 +490,7 @@ class WsHub:
         for frame in list(cursor.replay):
             if int(frame.get("seq") or 0) > after_seq and session.wants_delta(cursor.bot_id, frame):
                 session.enqueue_json(frame)
+        return True
 
     def answer_hello_multi(self, session: WsSession, raw_cursors: dict) -> None:
         """Respond to a multi-bot ``hello`` containing per-bot ``{generation, after_seq}`` cursors."""
@@ -516,6 +553,8 @@ class WsHub:
         if event.generation and event.generation != cursor.generation:
             cursor.replay.clear()
             cursor.generation = event.generation
+            cursor.head_seq = 0
+            cursor.min_seq = 0
         cursor.min_seq = event.min_seq
         cursor.head_seq = max(cursor.head_seq, event.head_seq)
         for row in event.rows:

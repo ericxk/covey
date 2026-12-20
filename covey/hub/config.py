@@ -39,7 +39,7 @@ AUTH_STORE_FILE = "auth-store.json"
 VAPID_KEY_FILE = "vapid.pem"
 PAIR_LOGIN_FILE = "pair-login.json"
 
-_HOST_RE = re.compile(r"^(?=.{1,253}$)([A-Za-z0-9-]{1,63}\.)*[A-Za-z0-9-]{1,63}$")
+_HOST_RE = re.compile(r"^(?=.{1,253}\Z)([A-Za-z0-9-]{1,63}\.)*[A-Za-z0-9-]{1,63}\Z")
 
 
 @dataclass(frozen=True)
