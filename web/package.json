@@ -36,6 +36,7 @@
     "type:check:client": "tsc --noEmit --project tsconfig.app.json",
     "type:check:server": "tsc --noEmit --project tsconfig.node.json",
     "type:check:v2": "tsc --noEmit --project tsconfig.v2.json",
+    "test:v2": "node --import ./v2/tests/alias.mjs --test v2/tests/*.test.mjs",
     "lint": "node ./scripts/lint.js",
     "check:deploy": "python3 -B -m unittest discover -s deploy/miaoda/tests",
     "test:report": "node --import ./scripts/alias.mjs --test scripts/report-view.test.mjs",

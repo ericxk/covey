@@ -1,0 +1,344 @@
+/* v2/src/ui 共用组件样式：全部收进 Tailwind 标准 @layer components，只消费 --v2-* 令牌，与旧前端样式完全隔离。 */
+@layer components {
+  .v2-focus:focus-visible {
+    outline: 2px solid var(--v2-ring);
+    outline-offset: 2px;
+  }
+
+  @media (pointer: coarse) {
+    .v2-hit {
+      position: relative;
+    }
+    .v2-hit::after {
+      content: '';
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: max(100%, var(--v2-hit));
+      height: max(100%, var(--v2-hit));
+      transform: translate(-50%, -50%);
+    }
+  }
+
+  .base-ui-disable-scrollbar {
+    scrollbar-width: none;
+  }
+  .base-ui-disable-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* 抽屉（右侧抽屉与手机贴底 Sheet） */
+  .v2-drawer-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: var(--v2-z-modal);
+    background: var(--v2-scrim);
+    opacity: calc(1 - var(--drawer-swipe-progress, 0));
+    transition: opacity var(--v2-dur-fold) var(--v2-ease);
+  }
+  .v2-drawer-backdrop[data-starting-style],
+  .v2-drawer-backdrop[data-ending-style] {
+    opacity: 0;
+  }
+  .v2-drawer-backdrop[data-ending-style] {
+    pointer-events: none;
+  }
+  .v2-drawer-backdrop[data-swiping] {
+    transition-duration: 0ms;
+  }
+
+  .v2-drawer-viewport {
+    position: fixed;
+    inset: 0;
+    z-index: var(--v2-z-modal);
+    display: flex;
+    pointer-events: none;
+  }
+  .v2-drawer-viewport[data-side='right'] {
+    justify-content: flex-end;
+  }
+  .v2-drawer-viewport[data-side='bottom'] {
+    align-items: flex-end;
+    justify-content: center;
+  }
+
+  .v2-drawer {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    pointer-events: auto;
+    background: var(--v2-surface);
+    color: var(--v2-ink);
+    box-shadow: var(--v2-shadow-overlay);
+    outline: 0;
+    overflow: hidden;
+    overscroll-behavior: contain;
+    transition: transform var(--v2-dur-fold) var(--v2-ease);
+    will-change: transform;
+  }
+  .v2-drawer[data-ending-style] {
+    pointer-events: none;
+  }
+  .v2-drawer[data-side='right'] {
+    width: min(440px, 100%);
+    height: 100%;
+    border-radius: var(--v2-r-card) 0 0 var(--v2-r-card);
+    transform: translateX(var(--drawer-swipe-movement-x, 0px));
+  }
+  .v2-drawer[data-side='right'][data-starting-style],
+  .v2-drawer[data-side='right'][data-ending-style] {
+    transform: translateX(calc(100% + 8px));
+  }
+  .v2-drawer[data-side='bottom'] {
+    width: 100%;
+    max-height: calc(var(--v2-app-h, 100dvh) - var(--v2-sa-t, env(safe-area-inset-top, 0px)) - 40px);
+    padding-bottom: var(--v2-sa-b, env(safe-area-inset-bottom, 0px));
+    border-radius: var(--v2-r-card) var(--v2-r-card) 0 0;
+    transform: translateY(var(--drawer-swipe-movement-y, 0px));
+  }
+  .v2-drawer[data-side='bottom'][data-starting-style],
+  .v2-drawer[data-side='bottom'][data-ending-style] {
+    transform: translateY(calc(100% + 8px));
+  }
+  .v2-drawer[data-swiping] {
+    transition-duration: 0ms;
+  }
+  .v2-drawer-grip {
+    flex: none;
+    width: 36px;
+    height: 4px;
+    margin: 8px auto 0;
+    border-radius: var(--v2-r-pill);
+    background: var(--v2-line-strong);
+  }
+
+  /* 对话框 */
+  .v2-dialog {
+    position: fixed;
+    left: 50%;
+    border-radius: var(--v2-r-card);
+    background: var(--v2-surface);
+    color: var(--v2-ink);
+    font-size: 14px;
+    line-height: var(--v2-lh-body);
+    box-shadow: var(--v2-shadow-overlay);
+    outline: none;
+    transition:
+      opacity var(--v2-dur-size) var(--v2-ease),
+      scale var(--v2-dur-size) var(--v2-ease);
+  }
+  .v2-dialog[data-pos='center'] {
+    top: calc(var(--v2-app-top, 0px) + var(--v2-app-h, 100dvh) / 2);
+    transform: translate(-50%, -50%);
+    max-height: calc(var(--v2-app-h, 100dvh) - 48px);
+  }
+  .v2-dialog[data-pos='top'] {
+    top: calc(var(--v2-app-top, 0px) + min(calc(var(--v2-app-h, 100dvh) * 0.12), 88px));
+    transform: translateX(-50%);
+    max-height: calc(var(--v2-app-h, 100dvh) - min(calc(var(--v2-app-h, 100dvh) * 0.12), 88px) - 32px);
+  }
+  .v2-dialog[data-size='sm'] {
+    width: min(400px, calc(100vw - 32px));
+  }
+  .v2-dialog[data-size='md'] {
+    width: min(480px, calc(100vw - 32px));
+  }
+  .v2-dialog[data-size='lg'] {
+    width: min(640px, calc(100vw - 32px));
+  }
+  .v2-dialog[data-size='xl'] {
+    width: min(960px, calc(100vw - 32px));
+  }
+  .v2-dialog[data-size='full'] {
+    width: calc(100vw - 32px);
+    height: calc(var(--v2-app-h, 100dvh) - 32px);
+  }
+  .v2-dialog[data-pad='default'] {
+    padding: 20px;
+    overflow-y: auto;
+  }
+  .v2-dialog[data-pad='none'] {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
+  }
+  .v2-dialog[data-starting-style],
+  .v2-dialog[data-ending-style] {
+    opacity: 0;
+    scale: 0.98;
+  }
+  .v2-dialog[data-ending-style] {
+    pointer-events: none;
+  }
+
+  /* 动效 1：GlideMenu 柔灰滑移底块 */
+  .v2-glide {
+    position: relative;
+    isolation: isolate;
+  }
+  .v2-glide-mark {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: -1;
+    height: var(--glide-h, 0px);
+    border-radius: var(--v2-r-ctl);
+    background: var(--v2-hover);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(var(--glide-y, 0px));
+    transition:
+      transform var(--v2-dur-glide) var(--v2-ease),
+      height var(--v2-dur-glide) var(--v2-ease),
+      opacity var(--v2-dur-color) ease;
+  }
+  .v2-glide-mark[data-on] {
+    opacity: 1;
+  }
+  .v2-glide-mark[data-jump] {
+    transition: opacity var(--v2-dur-color) ease;
+  }
+
+  /* 动效 2：平滑折叠 */
+  .v2-fold {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows var(--v2-dur-fold) var(--v2-ease);
+  }
+  .v2-fold[data-open] {
+    grid-template-rows: 1fr;
+  }
+  .v2-fold-inner {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .v2-fold-rail {
+    margin-left: 10px;
+    padding-left: 12px;
+    border-left: 1px solid var(--v2-line);
+  }
+  .v2-stagger > * {
+    animation: v2-fade-up var(--v2-dur-size) var(--v2-ease) both;
+    animation-delay: calc(var(--i, 0) * var(--v2-stagger));
+  }
+
+  /* 动效 3：竖滑与里程表数字 */
+  .v2-slide {
+    position: relative;
+    overflow: visible;
+    transition: height var(--v2-dur-slide) var(--v2-ease-slide);
+  }
+  .v2-slide[data-animating='1'] {
+    overflow: hidden;
+  }
+  .v2-slide-pane[data-enter='up'] {
+    animation: v2-slide-in-up var(--v2-dur-slide) var(--v2-ease-slide) both;
+  }
+  .v2-slide-pane[data-enter='down'] {
+    animation: v2-slide-in-down var(--v2-dur-slide) var(--v2-ease-slide) both;
+  }
+  .v2-slide-pane[data-leave] {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    pointer-events: none;
+  }
+  .v2-slide-pane[data-leave='up'] {
+    animation: v2-slide-out-up var(--v2-dur-slide) var(--v2-ease-slide) both;
+  }
+  .v2-slide-pane[data-leave='down'] {
+    animation: v2-slide-out-down var(--v2-dur-slide) var(--v2-ease-slide) both;
+  }
+
+  .v2-odometer {
+    display: inline-flex;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+  .v2-odometer-digit {
+    display: inline-block;
+    height: 1em;
+    overflow: hidden;
+  }
+  .v2-odometer-strip {
+    display: flex;
+    flex-direction: column;
+    transform: translateY(calc(var(--d, 0) * -1em));
+    transition: transform var(--v2-dur-slide) var(--v2-ease-slide);
+  }
+  .v2-odometer-strip > span {
+    height: 1em;
+  }
+
+  /* 动效 4：状态圆徽标轻弹与转圈 */
+  .v2-pop {
+    animation: v2-pop-in var(--v2-dur-pop) var(--v2-ease) both;
+  }
+  .v2-spin {
+    animation: v2-spin 0.9s linear infinite;
+  }
+
+  @keyframes v2-fade-up {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+  @keyframes v2-pop-in {
+    from {
+      opacity: 0;
+      transform: scale(0.95);
+    }
+  }
+  @keyframes v2-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  @keyframes v2-slide-in-up {
+    from {
+      opacity: 0;
+      transform: translateY(24px);
+    }
+  }
+  @keyframes v2-slide-in-down {
+    from {
+      opacity: 0;
+      transform: translateY(-24px);
+    }
+  }
+  @keyframes v2-slide-out-up {
+    to {
+      opacity: 0;
+      transform: translateY(-24px);
+    }
+  }
+  @keyframes v2-slide-out-down {
+    to {
+      opacity: 0;
+      transform: translateY(24px);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .v2-glide-mark,
+    .v2-fold,
+    .v2-slide,
+    .v2-odometer-strip,
+    .v2-drawer,
+    .v2-drawer-backdrop,
+    .v2-dialog {
+      transition: none;
+    }
+    .v2-stagger > *,
+    .v2-pop,
+    .v2-spin,
+    .v2-slide-pane[data-enter],
+    .v2-slide-pane[data-leave] {
+      animation: none;
+    }
+  }
+}

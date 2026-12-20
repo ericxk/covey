@@ -1,0 +1,75 @@
+/* Covey v2 通知条样式：仅消费 --v2-* 令牌，锚定 [data-sonner-toaster].v2-toaster，与旧前端样式完全隔离。 */
+@layer components {
+  [data-sonner-toaster].v2-toaster {
+    z-index: var(--v2-z-toast);
+    font-family: var(--v2-font);
+  }
+
+  [data-sonner-toaster].v2-toaster [data-sonner-toast][data-styled='true'] {
+    background: var(--v2-surface);
+    color: var(--v2-ink);
+    border: 1px solid var(--v2-line-strong);
+    border-radius: var(--v2-r-card);
+    box-shadow: var(--v2-shadow-overlay);
+    padding: 12px 16px;
+    font-size: 14px;
+    line-height: 20px;
+    gap: 8px;
+  }
+
+  [data-sonner-toaster].v2-toaster [data-sonner-toast][data-styled='true'] [data-title] {
+    color: var(--v2-ink);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+  }
+
+  [data-sonner-toaster].v2-toaster [data-sonner-toast][data-styled='true'] [data-description] {
+    color: var(--v2-ink-2);
+    font-size: 12px;
+    line-height: 18px;
+  }
+
+  [data-sonner-toaster].v2-toaster [data-sonner-toast][data-styled='true'] [data-button] {
+    background: var(--v2-accent);
+    color: var(--v2-accent-fg);
+    border: 0;
+    border-radius: var(--v2-r-ctl);
+    min-height: 32px;
+    height: auto;
+    padding: 4px 12px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  [data-sonner-toaster].v2-toaster [data-sonner-toast][data-styled='true'] [data-cancel] {
+    background: var(--v2-inset);
+    color: var(--v2-ink-2);
+  }
+
+  [data-sonner-toaster].v2-toaster [data-sonner-toast][data-styled='true'] [data-close-button] {
+    background: var(--v2-surface);
+    border-color: var(--v2-line-strong);
+    color: var(--v2-ink-2);
+  }
+
+  @media (pointer: coarse), (max-width: 767px) {
+    [data-sonner-toaster].v2-toaster [data-sonner-toast][data-styled='true'] {
+      padding: 8px 12px;
+    }
+
+    [data-sonner-toaster].v2-toaster [data-sonner-toast][data-styled='true'] [data-button],
+    [data-sonner-toaster].v2-toaster [data-sonner-toast][data-styled='true'] [data-cancel] {
+      min-height: var(--v2-hit);
+      min-width: 56px;
+      padding: 0 12px;
+      font-size: 14px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+  }
+}

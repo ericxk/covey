@@ -1,0 +1,137 @@
+/**
+ * 归一化 EntityStore 的顶层切片与索引类型定义。
+ */
+import type {
+  AccountEntity,
+  MemoryEntity,
+  PluginEntity,
+  ProjectEntity,
+  QuestionEntity,
+  TimerEntity,
+  TopicDeskEntity,
+  TopicEntity,
+  TurnEntity,
+  TurnLiveState,
+  WsEntityType,
+} from '@v2/shared';
+import type { WsConnState } from '@v2/net';
+
+export interface EntityRecordMap {
+  topic: TopicEntity;
+  topic_desk: TopicDeskEntity;
+  project: ProjectEntity;
+  turn: TurnEntity;
+  question: QuestionEntity;
+  timer: TimerEntity;
+  account: AccountEntity;
+  memory: MemoryEntity;
+  plugin: PluginEntity;
+}
+
+export type AnyEntity = EntityRecordMap[WsEntityType];
+
+export interface StoreMeta {
+  generation: string;
+  seq: number;
+  headSeq: number;
+  minSeq: number;
+  connState: WsConnState;
+  graceUntil: number;
+  hubRev: string;
+  bootstrapped: boolean;
+  resyncAttempts: number;
+  resyncError?: string;
+}
+
+export interface TurnLiveEntry {
+  topic_id: string;
+  job_key: string;
+  track: number;
+  live_state: TurnLiveState;
+  updated_at: number;
+}
+
+export type RightRailSlot = null | 'topic_ctx' | 'runtime' | 'notes' | 'panel' | 'branch';
+
+export interface RightRailState {
+  slot: RightRailSlot;
+  targetId: string;
+  splitMode: boolean;
+  title?: string;
+  meta?: Record<string, unknown>;
+}
+
+export interface WorkTab {
+  id: string;
+  path: string;
+  title: string;
+  kind: 'cockpit' | 'butler' | 'topic' | 'project' | 'browser' | 'settings' | 'other';
+  preview: boolean;
+  topicNumber?: number | null;
+}
+
+export type ThemeMode = 'light' | 'dark';
+
+export interface ShellUiState {
+  theme: ThemeMode;
+  mobileSidebarOpen: boolean;
+  commandPaletteOpen: boolean;
+  tabs: readonly WorkTab[];
+  activeTabId: string | null;
+  expandedProjects: Readonly<Record<string, boolean>>;
+  showCustodyChildren: Readonly<Record<string, boolean>>;
+}
+
+export interface StoreIndices {
+  byNumber: ReadonlyMap<number, string>;
+  deskTopicIds: readonly string[];
+  pinnedTopicIds: readonly string[];
+  allTopicIds: readonly string[];
+  projectIds: readonly string[];
+  projectTopicIds: ReadonlyMap<string, readonly string[]>;
+  topicTurnIds: ReadonlyMap<string, readonly string[]>;
+  pendingQuestionIds: readonly string[];
+  activeRunIds: readonly string[];
+}
+
+export const MAX_WORK_TABS = 12;
+
+export const EMPTY_RIGHT_RAIL: RightRailState = Object.freeze({
+  slot: null,
+  targetId: '',
+  splitMode: false,
+});
+
+export function createInitialMeta(): StoreMeta {
+  return {
+    generation: '',
+    seq: 0,
+    headSeq: 0,
+    minSeq: 0,
+    connState: 'idle',
+    graceUntil: 0,
+    hubRev: '',
+    bootstrapped: false,
+    resyncAttempts: 0,
+  };
+}
+
+export function createInitialShellUi(theme: ThemeMode = 'light'): ShellUiState {
+  return {
+    theme,
+    mobileSidebarOpen: false,
+    commandPaletteOpen: false,
+    tabs: [
+      {
+        id: 'cockpit',
+        path: '/',
+        title: '驾驶舱',
+        kind: 'cockpit',
+        preview: false,
+      },
+    ],
+    activeTabId: 'cockpit',
+    expandedProjects: {},
+    showCustodyChildren: {},
+  };
+}

@@ -1,19 +1,300 @@
 @import 'tailwindcss';
 
-:root {
+/* 方案 A「静默舱」设计令牌：浅色温润纸灰 + 松石墨绿，深色静默深炭，全部使用 --v2-* 命名并与旧样式彻底隔离。 */
+@layer theme {
+  :root {
   --v2-bg: #f7f7f5;
+  --v2-canvas: #f2f2ef;
   --v2-surface: #ffffff;
-  --v2-ink: #111214;
-  --v2-muted: #5b616e;
+  --v2-inset: #efefed;
+  --v2-field: #f1f1ee;
+  --v2-hover: #f1f1ee;
+  --v2-hover-2: #e7e7e2;
+  --v2-tint-soft: #f9f9f7;
+
+  --v2-border: #e6e6e2;
+  --v2-line: #e6e6e2;
+  --v2-line-strong: #d5d5ce;
+
+  --v2-ink: #18181b;
+  --v2-ink-2: #474b53;
+  --v2-ink-3: #5c616b;
+  --v2-muted: #5c616b;
+  --v2-placeholder: #6b707a;
+
   --v2-accent: #0f766e;
-  --v2-border: #e5e7eb;
+  --v2-accent-hover: #0b5d57;
+  --v2-accent-fg: #ffffff;
+  --v2-accent-tint: #e6f4f1;
+  --v2-accent-line: #b8dfd8;
+  --v2-accent-ink: #0b5d57;
+  --v2-ring: #0f766e;
+
+  --v2-owner-bg: #e6f4f1;
+  --v2-owner-line: #b8dfd8;
+
+  --v2-pri-bg: #18181b;
+  --v2-pri-fg: #ffffff;
+  --v2-danger-bg: #c81e1e;
+  --v2-danger-fg: #ffffff;
+
+  --v2-ok: #15803d;
+  --v2-ok-ink: #146c35;
+  --v2-ok-tint: #e9f7ef;
+  --v2-ok-line: #bce3cb;
+
+  --v2-warn: #b45309;
+  --v2-warn-ink: #92400e;
+  --v2-warn-tint: #fef3e2;
+  --v2-warn-line: #f3d19e;
+
+  --v2-err: #c81e1e;
+  --v2-err-ink: #b91c1c;
+  --v2-err-tint: #fdeeee;
+  --v2-err-line: #f1b3b3;
+
+  --v2-scrim: rgba(24, 24, 27, 0.32);
+  --v2-shadow-hairline: 0 0 0 1px var(--v2-line);
+  --v2-shadow-btn: 0 0 0 1px var(--v2-line-strong), 0 1px 2px rgba(24, 24, 27, 0.04);
+  --v2-shadow-card: 0 0 0 1px var(--v2-line), 0 1px 2px rgba(24, 24, 27, 0.04), 0 4px 12px rgba(24, 24, 27, 0.03);
+  --v2-shadow-raised: 0 0 0 1px var(--v2-line), 0 4px 14px rgba(24, 24, 27, 0.06), 0 12px 28px rgba(24, 24, 27, 0.05);
+  --v2-shadow-overlay: 0 0 0 1px var(--v2-line-strong), 0 12px 32px rgba(24, 24, 27, 0.12), 0 4px 12px rgba(24, 24, 27, 0.06);
+  --v2-shadow-filled: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+
+  --v2-r-chip: 6px;
+  --v2-r-ctl: 10px;
+  --v2-r-card: 14px;
+  --v2-r-capsule: 18px;
+  --v2-r-pill: 999px;
+
+  --v2-ctl-sm: 28px;
+  --v2-ctl-md: 32px;
+  --v2-ctl-lg: 36px;
+  --v2-hit: 44px;
+  --v2-lh-body: 1.62;
+
+  --v2-z-sticky: 10;
+  --v2-z-sheet: 50;
+  --v2-z-modal: 60;
+  --v2-z-popover: 65;
+  --v2-z-viewer: 70;
+  --v2-z-command: 75;
+  --v2-z-tooltip: 85;
+  --v2-z-toast: 90;
+
+  --v2-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  --v2-ease-slide: cubic-bezier(0.22, 1, 0.36, 1);
+  --v2-dur-color: 150ms;
+  --v2-dur-size: 240ms;
+  --v2-dur-glide: 200ms;
+  --v2-dur-pop: 260ms;
+  --v2-dur-fold: 280ms;
+  --v2-dur-slide: 280ms;
+  --v2-stagger: 80ms;
+
+  --v2-sa-t: env(safe-area-inset-top, 0px);
+  --v2-sa-b: env(safe-area-inset-bottom, 0px);
+  --v2-sa-l: env(safe-area-inset-left, 0px);
+  --v2-sa-r: env(safe-area-inset-right, 0px);
+  --v2-app-top: 0px;
+  --v2-app-h: 100dvh;
+
+  --v2-font: -apple-system, BlinkMacSystemFont, 'Segoe UI Variable Text', 'Segoe UI', 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --v2-mono: ui-monospace, 'SF Mono', SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace;
+
+  /* 12 色轻彩 T 号（与 core/look.py TOPIC_COLORS × TOPIC_STEP 对齐） */
+  --v2-tid-0-bg: #f8e6ed;
+  --v2-tid-0-fg: #be185d;
+  --v2-tid-1-bg: #f8eae4;
+  --v2-tid-1-fg: #ba3e0c;
+  --v2-tid-2-bg: #f5eee4;
+  --v2-tid-2-fg: #945a06;
+  --v2-tid-3-bg: #ebf1e5;
+  --v2-tid-3-fg: #4a770e;
+  --v2-tid-4-bg: #e5f1ea;
+  --v2-tid-4-fg: #147b3b;
+  --v2-tid-5-bg: #e5f0ef;
+  --v2-tid-5-fg: #0f766e;
+  --v2-tid-6-bg: #e3eef5;
+  --v2-tid-6-fg: #0369a1;
+  --v2-tid-7-bg: #e6ecfb;
+  --v2-tid-7-fg: #1d4ed8;
+  --v2-tid-8-bg: #ecebfc;
+  --v2-tid-8-fg: #4f46e5;
+  --v2-tid-9-bg: #efe7fb;
+  --v2-tid-9-fg: #6d28d9;
+  --v2-tid-10-bg: #f5e6f6;
+  --v2-tid-10-fg: #a21caf;
+  --v2-tid-11-bg: #ebecee;
+  --v2-tid-11-fg: #475569;
+}
+
+html[data-theme='dark'] {
+  --v2-bg: #111214;
+  --v2-canvas: #141619;
+  --v2-surface: #17191c;
+  --v2-inset: #1f2227;
+  --v2-field: #22262c;
+  --v2-hover: #22262c;
+  --v2-hover-2: #2a2f37;
+  --v2-tint-soft: #1b1e23;
+
+  --v2-border: #272b31;
+  --v2-line: #272b31;
+  --v2-line-strong: #373c45;
+
+  --v2-ink: #f3f4f6;
+  --v2-ink-2: #c2c6cf;
+  --v2-ink-3: #9ca3af;
+  --v2-muted: #9ca3af;
+  --v2-placeholder: #8a919e;
+
+  --v2-accent: #0f766e;
+  --v2-accent-hover: #115e59;
+  --v2-accent-fg: #ffffff;
+  --v2-accent-tint: #132b29;
+  --v2-accent-line: #1e4d49;
+  --v2-accent-ink: #5eead4;
+  --v2-ring: #2dd4bf;
+
+  --v2-owner-bg: #132b29;
+  --v2-owner-line: #1e4d49;
+
+  --v2-pri-bg: #f3f4f6;
+  --v2-pri-fg: #111214;
+  --v2-danger-bg: #dc2626;
+  --v2-danger-fg: #ffffff;
+
+  --v2-ok: #4ade80;
+  --v2-ok-ink: #86efac;
+  --v2-ok-tint: #13291d;
+  --v2-ok-line: #1f4d34;
+
+  --v2-warn: #fbbf24;
+  --v2-warn-ink: #fcd34d;
+  --v2-warn-tint: #2b2112;
+  --v2-warn-line: #573e1b;
+
+  --v2-err: #f87171;
+  --v2-err-ink: #fca5a5;
+  --v2-err-tint: #2c1618;
+  --v2-err-line: #7f1d1d;
+
+  --v2-scrim: rgba(0, 0, 0, 0.56);
+  --v2-shadow-hairline: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --v2-shadow-btn: 0 0 0 1px rgba(255, 255, 255, 0.10), 0 1px 2px rgba(0, 0, 0, 0.28);
+  --v2-shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 2px 10px rgba(0, 0, 0, 0.26);
+  --v2-shadow-raised: 0 0 0 1px rgba(255, 255, 255, 0.11), 0 8px 24px rgba(0, 0, 0, 0.36);
+  --v2-shadow-overlay: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 14px 40px rgba(0, 0, 0, 0.48);
+  --v2-shadow-filled: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+
+  --v2-tid-0-bg: #3c2230;
+  --v2-tid-0-fg: #d8749e;
+  --v2-tid-1-bg: #3c2924;
+  --v2-tid-1-fg: #da8d6d;
+  --v2-tid-2-bg: #372e23;
+  --v2-tid-2-fg: #c7a16a;
+  --v2-tid-3-bg: #2a3224;
+  --v2-tid-3-fg: #94b06f;
+  --v2-tid-4-bg: #21332b;
+  --v2-tid-4-fg: #73b38b;
+  --v2-tid-5-bg: #203133;
+  --v2-tid-5-fg: #6fada8;
+  --v2-tid-6-bg: #1e2f3b;
+  --v2-tid-6-fg: #68a5c7;
+  --v2-tid-7-bg: #222b44;
+  --v2-tid-7-fg: #7795e8;
+  --v2-tid-8-bg: #2a2946;
+  --v2-tid-8-fg: #9590ef;
+  --v2-tid-9-bg: #2f2544;
+  --v2-tid-9-fg: #a77ee8;
+  --v2-tid-10-bg: #37233e;
+  --v2-tid-10-fg: #c777cf;
+  --v2-tid-11-bg: #292c32;
+  --v2-tid-11-fg: #9199a5;
+  }
+}
+
+@theme inline {
+  --color-page: var(--v2-bg);
+  --color-canvas: var(--v2-canvas);
+  --color-surface: var(--v2-surface);
+  --color-inset: var(--v2-inset);
+  --color-field: var(--v2-field);
+  --color-hover: var(--v2-hover);
+  --color-hover-2: var(--v2-hover-2);
+  --color-line: var(--v2-line);
+  --color-line-strong: var(--v2-line-strong);
+  --color-ink: var(--v2-ink);
+  --color-ink-2: var(--v2-ink-2);
+  --color-ink-3: var(--v2-ink-3);
+  --color-placeholder: var(--v2-placeholder);
+  --color-brand: var(--v2-accent);
+  --color-brand-hover: var(--v2-accent-hover);
+  --color-brand-fg: var(--v2-accent-fg);
+  --color-brand-tint: var(--v2-accent-tint);
+  --color-brand-line: var(--v2-accent-line);
+  --color-brand-ink: var(--v2-accent-ink);
+  --color-owner-bg: var(--v2-owner-bg);
+  --color-owner-line: var(--v2-owner-line);
+  --color-pri: var(--v2-pri-bg);
+  --color-pri-fg: var(--v2-pri-fg);
+  --color-danger: var(--v2-danger-bg);
+  --color-danger-fg: var(--v2-danger-fg);
+  --color-ok: var(--v2-ok);
+  --color-ok-ink: var(--v2-ok-ink);
+  --color-ok-tint: var(--v2-ok-tint);
+  --color-warn: var(--v2-warn);
+  --color-warn-ink: var(--v2-warn-ink);
+  --color-warn-tint: var(--v2-warn-tint);
+  --color-err: var(--v2-err);
+  --color-err-ink: var(--v2-err-ink);
+  --color-err-tint: var(--v2-err-tint);
+
+  --shadow-hairline: var(--v2-shadow-hairline);
+  --shadow-btn: var(--v2-shadow-btn);
+  --shadow-card: var(--v2-shadow-card);
+  --shadow-raised: var(--v2-shadow-raised);
+  --shadow-overlay: var(--v2-shadow-overlay);
+  --shadow-filled: var(--v2-shadow-filled);
+
+  --radius-chip: var(--v2-r-chip);
+  --radius-ctl: var(--v2-r-ctl);
+  --radius-card: var(--v2-r-card);
+  --radius-capsule: var(--v2-r-capsule);
+
+  --ease-ui: var(--v2-ease);
+  --ease-ui-slide: var(--v2-ease-slide);
+
+  --font-sans: var(--v2-font);
+  --font-mono: var(--v2-mono);
 }
 
 @layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
   body {
     margin: 0;
     background-color: var(--v2-bg);
     color: var(--v2-ink);
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-family: var(--v2-font);
+    font-size: 14px;
+    line-height: var(--v2-lh-body);
+    font-weight: 400;
+  }
+
+  html[data-theme='dark'] {
+    -webkit-font-smoothing: antialiased;
+  }
+
+  html.v2-theme-switching,
+  html.v2-theme-switching *,
+  html.v2-theme-switching *::before,
+  html.v2-theme-switching *::after {
+    transition: none !important;
   }
 }

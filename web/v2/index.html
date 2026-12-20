@@ -1,12 +1,56 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#F7F7F5" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Covey" />
     <title>Covey</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('covey.v2.theme');
+          var dark =
+            saved === 'dark' ||
+            (saved === 'system' &&
+              typeof window.matchMedia === 'function' &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var theme = dark ? 'dark' : 'light';
+          var bg = dark ? '#111214' : '#F7F7F5';
+          var doc = document.documentElement;
+          doc.dataset.theme = theme;
+          doc.style.colorScheme = theme;
+          doc.style.backgroundColor = bg;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.setAttribute('content', bg);
+        } catch (_e) {
+          /* ignore storage access errors */
+        }
+      })();
+    </script>
+    <style>
+      .v2-boot{position:fixed;inset:0;opacity:0;animation:v2-boot-in 0s linear .2s forwards;display:flex;flex-direction:column;gap:12px;padding:64px max(24px,calc(50% - 360px)) 24px;background:#F7F7F5}
+      html[data-theme="dark"] .v2-boot{background:#111214}
+      .v2-boot i{display:block;height:20px;border-radius:10px;background:rgba(120,124,132,.14)}
+      .v2-boot i:nth-child(1){width:26%;height:26px}
+      .v2-boot i:nth-child(2){height:112px}
+      .v2-boot i:nth-child(3),.v2-boot i:nth-child(4){height:56px}
+      @keyframes v2-boot-in{to{opacity:1}}
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="v2-boot" aria-busy="true" aria-label="正在打开工作台">
+        <i></i><i></i><i></i><i></i>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
