@@ -270,13 +270,16 @@ test('停不停看时长的边界，没搜成的几句人话', () => {
   assert.match(stopWords('offline', now - 5_000, now), /已经 1 分钟没连上网页/u);
 });
 
-test('取件只给 15 秒内的搜索；给出去的搜索记下取走时刻，没有搜索不多查一次库', async () => {
+test('取件只给 15 秒内的搜索与 90 秒内的支线提炼；给出去的搜索记下取走时刻，没有搜索不多查一次库', async () => {
   const { PgDialect } = await import('drizzle-orm/pg-core');
   const dialect = new PgDialect();
   const { sql } = await import('drizzle-orm');
   const fresh = dialect.sqlToQuery(sql`select 1 from outbox where state = 'new'${INBOX_FRESH}`);
-  assert.match(fresh.sql, /and not \(kind = 'history_search' and _created_at <= now\(\) - make_interval\(secs => \$1\)\)/u);
-  assert.deepEqual(fresh.params, [15]);
+  assert.match(
+    fresh.sql,
+    /and not \(\(kind = 'history_search' and _created_at <= now\(\) - make_interval\(secs => \$1\)\) or \(kind = 'branch_distill' and _created_at <= now\(\) - make_interval\(secs => \$2\)\)\)/u,
+  );
+  assert.deepEqual(fresh.params, [15, 90]);
   const seen = [];
   const db = { execute: async (q) => { seen.push(dialect.sqlToQuery(q)); return []; } };
   await markPicked(db, [{ op_id: 'say1', kind: 'say' }]);

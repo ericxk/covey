@@ -36,7 +36,12 @@ from covey.core import channel_ids, env as cenv, file_cache, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v113: 工作台一期核心状态、双态自动托管与内联问题上下文，
+# The data contract this Covey speaks (docs/web.md 数据约定 v114: 共创支线静默分屏、提炼并回与一键舍弃，
+# 发件多 ``branch_distill``（要 topic_key，只读按需提炼支线结论草稿，单走 ``branch-distill`` 车道，经回执 ``data`` 返回）、
+# ``branch_merge``（要 topic_key，payload ``{text, mode: "next_turn" | "immediate", reuse_images?}``）与 ``branch_discard``
+# （要 topic_key，payload ``{reason?}``，一键舍弃并推送带版本号删除）；普通话题条目多可选 ``branch`` 与
+# ``pending_branch_notes``；飞书静默支线 ``delivery_mode == "branch_quiet"`` 保留网页完整多轮并跳过飞书根卡、中继与看板噪音；
+# v113: 工作台一期核心状态、双态自动托管与内联问题上下文，
 # 发件多 ``topic_desk``（要 topic_key，payload ``{state: "open" | "closed"}``）、``mark_unseen``（要 topic_key，payload ``{}``）与
 # ``topic_custody``（要 topic_key，payload ``{custody: "owner_driven" | "delegated", note?}``）；``group_upgrade`` 多可选布尔
 # ``delegate_members``，``answer`` 多可选布尔 ``from_project_inline``；话题条目多可选 ``desk_state``、``desk_closed_at``、
@@ -148,7 +153,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 113
+CONTRACT_VERSION = 114
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's

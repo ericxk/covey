@@ -41,8 +41,8 @@ const NEW_LAUNCH = {
   preselect: { model: 'claude:sonnet', effort: 'high', work_mode: '' },
 };
 
-test('CONTRACT_VERSION 至少为 v112，向后兼容', () => {
-  assert.ok(CONTRACT_VERSION >= 112);
+test('CONTRACT_VERSION 至少为 v114，向后兼容', () => {
+  assert.ok(CONTRACT_VERSION >= 114);
 });
 
 test('branchContext：URL 构造、解析、摘录截断与可见性判定', () => {

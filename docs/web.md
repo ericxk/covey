@@ -601,6 +601,9 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `topic_desk`（v113） | `topic_key`，`payload` 是 `{state: "open" \| "closed"}`，只认用户、私聊或外渠直答话题：调整普通话题的在手态（手动结案收起或放回在手话题），写进状态目录的 `desk-state.json` 并走轻补丁即时更新；管家、负责人、负责人托管中的子话题、代答和已停用话题回 failed |
 | `mark_unseen`（v113） | `topic_key`，`payload` 空，只认用户、私聊或外渠直答话题：手动把普通话题或活跃、已结专项的负责人标为未读，不删减单调的 `topic-seen.json`；结案话题点标未读时同步放回在手话题；管家、负责人托管中的子话题、封存负责人、代答和已停用话题回 failed |
 | `topic_custody`（v113） | `topic_key`，`payload` 是 `{custody: "owner_driven" \| "delegated", note?}`（`note` 最多 500 字，仅 `delegated` 时可带），只认用户、私聊且开启专项：在带负责人专项的子话题上切换亲自跟进或交回负责人托管；普通分组与独立话题回 failed，交回时自动带进展摘要并高优叫醒负责人，回执前随 K5 推话题与专项条目 |
+| `branch_distill`（v114） | `topic_key`，`payload` 可空或带 `{job_id?, seq?}`，只认用户且仅限私聊里的共创支线话题，单走 `branch-distill` 车道（同时最多两条，不占聊天操作队列，超时 90 秒作废）：按需提炼支线结论草稿（约 300–600 字，剥离敏感信息与本机路径，辅助模型不可用时自动退回规则初稿）并经回执 `data` 返回 `BranchDistillResult`，只读不落盘、不改话题 |
+| `branch_merge`（v114） | `topic_key`，`payload` 是 `{text, mode, reuse_images?}`（`text` 非空、最多 4000 字，`mode` 为 `next_turn` 或 `immediate`），只认用户且仅限私聊里的共创支线话题：把用户编辑好的支线结论并回原话题；`next_turn` 附入原话题下一轮背景（成功执行后消费），`immediate` 立即向原话题排队发送，并同步刷新支线与原话题条目 |
+| `branch_discard`（v114） | `topic_key`，`payload` 可空或带 `{reason?}`（`reason` 最多 300 字），只认用户且仅限私聊里的共创支线话题：停止该支线的在跑/排队任务、挂起问题、定时回看与受管长命令，取消置顶并标记为已舍弃，向网页推送带版本号删除以收起出活跃侧栏；带了 `reason` 时把不采纳原因挂到原话题下一轮参考 |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；只认用户（`is_owner`），整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed。和 `tidy` 一样只认用户（`is_owner`） |
@@ -1107,6 +1110,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 车道：`doc_unbind`、`doc_append_excerpt` 和建档、绑定走同一条（`note_doc`），解绑后马上换绑也按发出的顺序执行；`doc_fetch_view`、`doc_comments` 单走 `note_view`，读得慢也不挡写入。
   - 只能看的笔记：退群的话题，已结束（完成或取消）的专项的专项总记和负责人笔记，以及封存的负责人（专项降成了分组，或专项功能关着）的笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”或“……已经封存……”；暂停的专项照常能写。分组没有专项总记：分组条目不带 `note_meta`，`scope === 'project'` 指向分组回 failed；专项功能关着时 `scope === 'project'` 一律回 failed。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
+
+### 数据约定 v114：共创支线静默分屏、提炼并回与一键舍弃
+
+v114 在带上下文另开话题的基础上补齐共创支线的飞书静默隔离、桌面右侧分屏并排、按需提炼可编辑并回与一键舍弃能力；不建新表、不加新接口、不加新环境变量开关，全部新增字段与发件均为可选能力，旧网页忽略。
+
+- **飞书静默支线与网页分屏**：从网页带上下文另开的新支线默认记为飞书静默模式（`delivery_mode: "branch_quiet"`），在网页工作台保留完整多轮对话、执行过程、问题卡与状态更新，跳过飞书顶层根卡、中继/停止/提问回带与飞书看板未读；在桌面宽屏下自动借右侧分屏并排展示，窄屏与手机端维持单栏切换。
+- **话题条目可选字段**：普通话题条目多可选 `branch`（`{state: "exploring" | "merged" | "discarded", updated_at?, mode?, discard_reason?}`）与 `pending_branch_notes`（原话题待注入下一轮背景的支线结论或舍弃参考列表，最多 5 条，在原话题成功执行下一轮后消费，并支持随下一轮透传复用图片附件）。
+- **发件动作**：新增 `branch_distill`、`branch_merge`、`branch_discard`（见[网页发回的操作](#网页发回的操作)）；`branch_distill` 经回执 `data` 返回 `BranchDistillResult`，网页服务端对超过 90 秒未被取走的提炼请求自动作废；`branch_discard` 停止支线遗留任务与后台命令、推送带版本号的话题删除并清净推送缓存，已舍弃支线拒绝继续发话、问答、换配置、恢复与协作。
 
 ### 数据约定 v113：工作台一期状态、双态托管与内联问题上下文
 
@@ -1628,5 +1639,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v111 | 网页问题卡原生样张与紧凑决策包（[数据约定 v111](#数据约定-v111网页问题卡原生样张与紧凑决策包)）：问题条目多可选 `questions[].kind`、仅对 `decision` / `owner_asked` 产出的 `questions[].decision_pack`（`background` / `expanded_background` / `evidence` / `cost` / `plan_url` / `plan_title`）与选项可选 `sample`（经受控只读缓存与既有 `WebImages` 通道同步图片，或卡片 JSON 文本预览）；不建表、不加开关，旧网页忽略 |
 | v112 | 分组与侧栏偏好（[数据约定 v112](#数据约定-v112分组与侧栏偏好)）：专项条目多可选 `mode`、`has_former_lead`；发件多 `group_create`、`group_upgrade`、`group_downgrade`、`group_dissolve`、`sidebar_prefs`；`settings` 多 `sidebar` 条目并随快照带回；网页服务端补转话题的 `caps`、`failover`、管家和负责人的 `ops`、`config.source`，`switch` 收 `{follow: true}`；旧网页忽略 |
 | v113 | 工作台一期状态、双态托管与内联问题上下文（[数据约定 v113](#数据约定-v113工作台一期状态双态托管与内联问题上下文)）：普通话题多可选 `desk_state`、`desk_closed_at`、`desk_closed_by`、`custody`、`custody_at`，话题与负责人多可选 `manual_unseen`（`compact=1` 保留）；专项条目与详情多可选 `lead_attention`、`delegated_count`、`owner_driven_count`；问题条目多整卡级可选 `inline_context`；发件多 `topic_desk`、`mark_unseen`、`topic_custody`，`group_upgrade` 多可选 `delegate_members`，`answer` 多可选 `from_project_inline`；不建表，旧网页忽略 |
+| v114 | 共创支线静默分屏、提炼并回与一键舍弃（[数据约定 v114](#数据约定-v114共创支线静默分屏提炼并回与一键舍弃)）：普通话题多可选 `branch` 与 `pending_branch_notes`；发件多 `branch_distill`（只读单走 `branch-distill` 车道、经回执 `data` 返回草稿）、`branch_merge`（`next_turn` / `immediate` 并回原话题）与 `branch_discard`（停任务并推版本删除收起）；网页带上下文另开支线默认飞书静默并在宽屏右侧并排；不建表、不加开关，旧网页忽略 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。
