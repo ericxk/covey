@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import time
@@ -20,9 +21,28 @@ _LOG = logging.getLogger(__name__)
 
 REPLAY_BUFFER_MAX = 2048
 WRITE_TIMEOUT = 15.0
+CONTROL_QUEUE_MAX_FRAMES = 64
+CONTROL_QUEUE_MAX_BYTES = 16 * 1024
+_DROP_PENDING_CLOSE_CODES = frozenset({
+    protocol.WS_CLOSE_SLOW_CONSUMER,
+    protocol.WS_CLOSE_REPLACED,
+    1002,
+    1007,
+})
 
 
-def _change_row_to_delta(generation: str, row: dict) -> dict:
+@dataclasses.dataclass
+class _BotCursor:
+    """Isolated per-bot cursor state and bounded replay buffer inside a multi-bot ``WsHub``."""
+
+    bot_id: str
+    generation: str = "default"
+    head_seq: int = 0
+    min_seq: int = 0
+    replay: deque[dict] = dataclasses.field(default_factory=lambda: deque(maxlen=REPLAY_BUFFER_MAX))
+
+
+def _change_row_to_delta(bot_id: str, generation: str, row: dict) -> dict:
     entity = str(row.get("entity_type") or "")
     entity_id = str(row.get("entity_id") or "")
     op = str(row.get("op") or "upsert")
@@ -48,6 +68,8 @@ def _change_row_to_delta(generation: str, row: dict) -> dict:
         "op": op,
         "rev": int(row.get("revision") or 0),
     }
+    if bot_id:
+        frame["bot_id"] = bot_id
     if patch is not None:
         frame["patch"] = patch
     return frame
@@ -75,7 +97,7 @@ class WsSession:
         self._queued_bytes = 0
         self._notify = asyncio.Event()
         self._close_frame: bytes | None = None
-        self._slow_evicted = False
+        self._drop_pending = False
 
     def enqueue_json(self, payload: dict) -> bool:
         """Encode ``payload`` as a WS TEXT frame and enqueue if within frame/byte bounds; evict on overflow."""
@@ -86,8 +108,7 @@ class WsSession:
             len(self._queue) + 1 > self.hub.max_outbound_frames
             or self._queued_bytes + len(frame) > self.hub.max_outbound_bytes
         ):
-            self._slow_evicted = True
-            self.trigger_close(protocol.WS_CLOSE_SLOW_CONSUMER, "slow consumer")
+            self.trigger_close(protocol.WS_CLOSE_SLOW_CONSUMER, "slow consumer", drop_pending=True)
             return False
         self._queue.append(frame)
         self._queued_bytes += len(frame)
@@ -95,27 +116,52 @@ class WsSession:
         return True
 
     def enqueue_control(self, frame: bytes) -> None:
-        """Enqueue a small control frame (PING/PONG) without tripping data-queue limits."""
+        """Enqueue a bounded control frame (PING/PONG); evict slow clients on control backlog overflow."""
         if self.closed.is_set():
+            return
+        max_frames = self.hub.max_outbound_frames + CONTROL_QUEUE_MAX_FRAMES
+        max_bytes = self.hub.max_outbound_bytes + CONTROL_QUEUE_MAX_BYTES
+        if len(self._queue) + 1 > max_frames or self._queued_bytes + len(frame) > max_bytes:
+            self.trigger_close(protocol.WS_CLOSE_SLOW_CONSUMER, "control backlog overflow", drop_pending=True)
             return
         self._queue.append(frame)
         self._queued_bytes += len(frame)
         self._notify.set()
 
-    def trigger_close(self, code: int = 1000, reason: str = "") -> None:
-        """Schedule connection closure with a CLOSE frame; idempotent."""
+    def trigger_close(self, code: int = 1000, reason: str = "", drop_pending: bool = False) -> None:
+        """Schedule connection closure with a CLOSE frame; drops pending backlog for eviction/revocation codes."""
         if self.closed.is_set():
             return
+        if drop_pending or code in _DROP_PENDING_CLOSE_CODES:
+            self._drop_pending = True
+            self._queue.clear()
+            self._queued_bytes = 0
         self._close_frame = ws_proto.encode_close(code, reason)
         self.closed.set()
         self._notify.set()
 
-    def wants_delta(self, bot_id: str, frame: dict) -> bool:
-        """Whether this session's 4-layer subscriptions match ``delta`` frame."""
+    def _bot_scopes(self) -> set[str]:
+        return {sub[4:] for sub in self.subscriptions if sub.startswith("bot:") and len(sub) > 4}
+
+    def wants_bot(self, bot_id: str) -> bool:
+        """Whether this session's subscriptions include events from ``bot_id``."""
         if "*" in self.subscriptions:
             return True
-        if bot_id and f"bot:{bot_id}" in self.subscriptions:
+        scopes = self._bot_scopes()
+        if not scopes:
             return True
+        return bool(bot_id) and bot_id in scopes
+
+    def wants_delta(self, bot_id: str, frame: dict) -> bool:
+        """Whether this session's 4-layer subscriptions match ``delta`` frame with strict ``bot:<id>`` isolation."""
+        if "*" in self.subscriptions:
+            return True
+        scopes = self._bot_scopes()
+        if scopes and (not bot_id or bot_id not in scopes):
+            return False
+        non_bot_subs = [sub for sub in self.subscriptions if not sub.startswith("bot:")]
+        if not non_bot_subs:
+            return bool(scopes)
         entity = str(frame.get("entity") or "")
         entity_id = str(frame.get("id") or "")
         if f"entity:{entity}" in self.subscriptions:
@@ -127,10 +173,16 @@ class WsSession:
             return True
         return False
 
-    def wants_turn_event(self, topic_id: str, job_key: str) -> bool:
-        """Whether this session subscribed to ``turn_live`` / ``turn_step`` for ``(topic_id, job_key)``."""
+    def wants_turn_event(self, topic_id: str, job_key: str, bot_id: str = "") -> bool:
+        """Whether this session subscribed to ``turn_live`` / ``turn_step`` for ``(topic_id, job_key, bot_id)``."""
         if "*" in self.subscriptions:
             return True
+        scopes = self._bot_scopes()
+        if scopes and (not bot_id or bot_id not in scopes):
+            return False
+        non_bot_subs = [sub for sub in self.subscriptions if not sub.startswith("bot:")]
+        if not non_bot_subs:
+            return bool(scopes)
         if topic_id and f"topic:{topic_id}" in self.subscriptions:
             return True
         if job_key and f"turn:{job_key}" in self.subscriptions:
@@ -138,32 +190,52 @@ class WsSession:
         return False
 
     async def run(self) -> None:
-        """Run concurrent reader, writer and keepalive ping loops until closed."""
+        """Run concurrent reader, writer and keepalive ping loops, tearing down immediately when either ends."""
+        read_task = asyncio.create_task(self._read_loop())
         writer_task = asyncio.create_task(self._write_loop())
         ping_task = asyncio.create_task(self._ping_loop())
         try:
-            await self._read_loop()
-        finally:
+            done, _ = await asyncio.wait({read_task, writer_task}, return_when=asyncio.FIRST_COMPLETED)
             self.closed.set()
             self._notify.set()
             ping_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await ping_task
-            with contextlib.suppress(asyncio.TimeoutError, Exception):
-                await asyncio.wait_for(writer_task, timeout=2.0)
+            if writer_task not in done:
+                with contextlib.suppress(asyncio.TimeoutError, Exception):
+                    await asyncio.wait_for(writer_task, timeout=2.0)
             if not writer_task.done():
                 writer_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await writer_task
-            try:
+            if not read_task.done():
+                read_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await read_task
+        finally:
+            self.closed.set()
+            self._notify.set()
+            for task in (ping_task, read_task, writer_task):
+                if not task.done():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+            self._close_writer(abort=False)
+
+    def _close_writer(self, abort: bool) -> None:
+        try:
+            if abort and self.writer.transport is not None:
+                self.writer.transport.abort()
+            else:
                 self.writer.close()
-            except OSError:
-                pass
+        except OSError:
+            pass
 
     async def _write_loop(self) -> None:
+        timed_out = False
         try:
             while True:
-                while self._queue and not self._slow_evicted:
+                while self._queue and not self._drop_pending:
                     frame = self._queue.popleft()
                     self._queued_bytes = max(0, self._queued_bytes - len(frame))
                     self.writer.write(frame)
@@ -176,7 +248,10 @@ class WsSession:
                 self._notify.clear()
                 await self._notify.wait()
         except (ConnectionError, OSError, asyncio.TimeoutError):
+            timed_out = True
             self.closed.set()
+        finally:
+            self._close_writer(abort=timed_out)
 
     async def _ping_loop(self) -> None:
         while not self.closed.is_set():
@@ -211,7 +286,7 @@ class WsSession:
                 self._handle_client_frame(msg)
         except ws_proto.ProtocolError as exc:
             _LOG.debug("ws protocol error for device %s: %s", self.device_id, exc)
-            self.trigger_close(1002, "protocol error")
+            self.trigger_close(exc.close_code, "protocol error", drop_pending=True)
         except asyncio.TimeoutError:
             self.trigger_close(protocol.WS_CLOSE_GOING_AWAY, "idle timeout")
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
@@ -239,14 +314,19 @@ class WsSession:
             if isinstance(raw_subs, list):
                 cleaned = {str(item).strip() for item in raw_subs if str(item).strip()}
                 self.subscriptions = cleaned if cleaned else {"*"}
+            raw_cursors = msg.get("cursors")
+            if isinstance(raw_cursors, dict):
+                self.hub.answer_hello_multi(self, raw_cursors)
+                return
+            req_bot = str(msg.get("bot_id") or "")
             req_gen = str(msg.get("generation") or "")
             raw_seq = msg.get("after_seq", 0)
             after_seq = int(raw_seq) if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else 0
-            self.hub.answer_hello(self, req_gen, after_seq)
+            self.hub.answer_hello(self, req_gen, after_seq, bot_id=req_bot)
 
 
 class WsHub:
-    """In-process ``/api/v1/ws`` connection registry, replay buffer and event fanout coordinator."""
+    """In-process ``/api/v1/ws`` connection registry, per-bot replay buffers and event fanout coordinator."""
 
     def __init__(
         self,
@@ -260,19 +340,61 @@ class WsHub:
         self.max_outbound_bytes = max(1024, int(max_outbound_bytes))
         self.ping_seconds = max(0.5, float(ping_seconds))
         self.idle_timeout = max(1.0, float(idle_timeout))
+        self.replay_limit = max(64, int(replay_limit))
         self.sessions: set[WsSession] = set()
-        self.generation: str = "default"
-        self.head_seq: int = 0
-        self.min_seq: int = 0
-        self._replay: deque[tuple[str, dict]] = deque(maxlen=max(64, int(replay_limit)))
+        self._cursors: dict[str, _BotCursor] = {}
+        self._primary_bot_id: str = ""
 
-    def set_cursor(self, generation: str, head_seq: int, min_seq: int = 0) -> None:
-        """Initialize or reset the current canonical cursor state."""
-        if generation != self.generation:
-            self._replay.clear()
-        self.generation = str(generation or "default")
-        self.head_seq = int(head_seq)
-        self.min_seq = int(min_seq)
+    def _cursor_for(self, bot_id: str, create: bool = True) -> _BotCursor:
+        key = str(bot_id or "") or self._primary_bot_id
+        cursor = self._cursors.get(key)
+        if cursor is None and create:
+            cursor = _BotCursor(bot_id=key, replay=deque(maxlen=self.replay_limit))
+            self._cursors[key] = cursor
+            if not self._primary_bot_id or (self._primary_bot_id == "" and key):
+                self._primary_bot_id = key
+        return cursor if cursor is not None else _BotCursor(bot_id=key, replay=deque(maxlen=self.replay_limit))
+
+    @property
+    def generation(self) -> str:
+        cursor = self._cursors.get(self._primary_bot_id)
+        return cursor.generation if cursor is not None else "default"
+
+    @property
+    def head_seq(self) -> int:
+        cursor = self._cursors.get(self._primary_bot_id)
+        return cursor.head_seq if cursor is not None else 0
+
+    @property
+    def min_seq(self) -> int:
+        cursor = self._cursors.get(self._primary_bot_id)
+        return cursor.min_seq if cursor is not None else 0
+
+    @property
+    def _replay(self) -> tuple[tuple[str, dict], ...]:
+        combined: list[tuple[str, dict]] = []
+        for bid, cursor in self._cursors.items():
+            for frame in cursor.replay:
+                combined.append((bid, frame))
+        return tuple(combined)
+
+    def cursors_snapshot(self) -> dict[str, dict[str, object]]:
+        """Return a snapshot mapping each mounted ``bot_id`` to its ``{generation, head_seq, min_seq}``."""
+        return {
+            bid: {"generation": cur.generation, "head_seq": cur.head_seq, "min_seq": cur.min_seq}
+            for bid, cur in sorted(self._cursors.items())
+            if bid
+        }
+
+    def set_cursor(self, generation: str, head_seq: int, min_seq: int = 0, bot_id: str = "") -> None:
+        """Initialize or reset one bot's canonical cursor state (defaults to primary cursor)."""
+        cursor = self._cursor_for(bot_id, create=True)
+        new_gen = str(generation or "default")
+        if new_gen != cursor.generation:
+            cursor.replay.clear()
+        cursor.generation = new_gen
+        cursor.head_seq = int(head_seq)
+        cursor.min_seq = int(min_seq)
 
     async def serve_connection(
         self,
@@ -288,74 +410,122 @@ class WsHub:
         finally:
             self.sessions.discard(session)
 
-    def answer_hello(self, session: WsSession, req_gen: str, after_seq: int) -> None:
-        """Respond to a client ``hello`` frame with ``hello_ok`` + replay or ``resync_required``."""
-        if req_gen and self.generation and req_gen != self.generation:
-            session.enqueue_json({
-                "t": "resync_required",
-                "reason": "generation_changed",
-                "generation": self.generation,
-                "head_seq": self.head_seq,
-            })
-            return
-
-        floor = max(self.min_seq - 1, 0)
-        if self._replay:
-            oldest_buffered = int(self._replay[0][1].get("seq") or 0)
-            if after_seq < self.head_seq and after_seq < oldest_buffered - 1:
+    def _validate_cursor(self, cursor: _BotCursor, req_gen: str, after_seq: int) -> str | None:
+        if req_gen and cursor.generation and req_gen != cursor.generation:
+            return "generation_changed"
+        floor = max(cursor.min_seq - 1, 0)
+        if cursor.replay:
+            oldest_buffered = int(cursor.replay[0].get("seq") or 0)
+            if after_seq < cursor.head_seq and after_seq < oldest_buffered - 1:
                 floor = max(floor, oldest_buffered - 1)
+        if after_seq < floor or (after_seq < cursor.head_seq and not cursor.replay):
+            return "cursor_expired"
+        return None
 
-        if after_seq < floor or (after_seq < self.head_seq and not self._replay):
-            session.enqueue_json({
+    def answer_hello(self, session: WsSession, req_gen: str, after_seq: int, bot_id: str = "") -> None:
+        """Respond to a single-cursor client ``hello`` frame with ``hello_ok`` + replay or ``resync_required``."""
+        cursor = self._cursor_for(bot_id, create=False)
+        defect = self._validate_cursor(cursor, req_gen, after_seq)
+        if defect is not None:
+            notice: dict[str, object] = {
                 "t": "resync_required",
-                "reason": "cursor_expired",
-                "generation": self.generation,
-                "head_seq": self.head_seq,
-            })
+                "reason": defect,
+                "generation": cursor.generation,
+                "head_seq": cursor.head_seq,
+            }
+            if cursor.bot_id:
+                notice["bot_id"] = cursor.bot_id
+            session.enqueue_json(notice)
             return
 
-        session.enqueue_json({
+        hello_ok: dict[str, object] = {
             "t": "hello_ok",
-            "generation": self.generation,
-            "head_seq": self.head_seq,
-            "min_seq": self.min_seq,
+            "generation": cursor.generation,
+            "head_seq": cursor.head_seq,
+            "min_seq": cursor.min_seq,
             "server_time": round(time.time(), 3),
-        })
-        for bot_id, frame in list(self._replay):
-            if int(frame.get("seq") or 0) > after_seq and session.wants_delta(bot_id, frame):
+        }
+        if cursor.bot_id:
+            hello_ok["bot_id"] = cursor.bot_id
+        snap = self.cursors_snapshot()
+        if snap:
+            hello_ok["cursors"] = snap
+        session.enqueue_json(hello_ok)
+        for frame in list(cursor.replay):
+            if int(frame.get("seq") or 0) > after_seq and session.wants_delta(cursor.bot_id, frame):
                 session.enqueue_json(frame)
 
+    def answer_hello_multi(self, session: WsSession, raw_cursors: dict) -> None:
+        """Respond to a multi-bot ``hello`` containing per-bot ``{generation, after_seq}`` cursors."""
+        primary = self._cursor_for("", create=False)
+        hello_ok: dict[str, object] = {
+            "t": "hello_ok",
+            "generation": primary.generation,
+            "head_seq": primary.head_seq,
+            "min_seq": primary.min_seq,
+            "cursors": self.cursors_snapshot(),
+            "server_time": round(time.time(), 3),
+        }
+        session.enqueue_json(hello_ok)
+
+        for bid, cursor in sorted(self._cursors.items()):
+            if not bid or not session.wants_bot(bid):
+                continue
+            entry = raw_cursors.get(bid)
+            if not isinstance(entry, dict):
+                continue
+            req_gen = str(entry.get("generation") or "")
+            raw_seq = entry.get("after_seq", 0)
+            after_seq = int(raw_seq) if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) else 0
+            defect = self._validate_cursor(cursor, req_gen, after_seq)
+            if defect is not None:
+                session.enqueue_json({
+                    "t": "resync_required",
+                    "bot_id": bid,
+                    "reason": defect,
+                    "generation": cursor.generation,
+                    "head_seq": cursor.head_seq,
+                })
+                continue
+            for frame in list(cursor.replay):
+                if int(frame.get("seq") or 0) > after_seq and session.wants_delta(bid, frame):
+                    session.enqueue_json(frame)
+
     def on_state_event(self, event: state_bridge.ChangeBatch | state_bridge.CursorReady | state_bridge.ResyncNotice) -> None:
-        """Handle a ``ChangeBatch``, ``CursorReady`` or ``ResyncNotice`` from ``StateBridgeRegistry``."""
+        """Handle a ``ChangeBatch``, ``CursorReady`` or ``ResyncNotice`` in strict per-bot isolation."""
+        bot_id = str(event.bot_id or "")
+        cursor = self._cursor_for(bot_id, create=True)
         if isinstance(event, state_bridge.CursorReady):
-            if self.generation == "default" or self.generation == event.generation:
-                self.set_cursor(event.generation, event.head_seq, event.min_seq)
+            self.set_cursor(event.generation, event.head_seq, event.min_seq, bot_id=bot_id)
             return
         if isinstance(event, state_bridge.ResyncNotice):
-            self.set_cursor(event.generation, event.head_seq, event.min_seq)
-            notice = {
+            self.set_cursor(event.generation, event.head_seq, event.min_seq, bot_id=bot_id)
+            notice: dict[str, object] = {
                 "t": "resync_required",
                 "reason": event.reason,
                 "generation": event.generation,
                 "head_seq": event.head_seq,
             }
+            if bot_id:
+                notice["bot_id"] = bot_id
             for session in list(self.sessions):
-                session.enqueue_json(notice)
+                if session.hello_received and session.wants_bot(bot_id):
+                    session.enqueue_json(notice)
             return
 
-        if event.generation and event.generation != self.generation:
-            self._replay.clear()
-            self.generation = event.generation
-        self.min_seq = event.min_seq
-        self.head_seq = max(self.head_seq, event.head_seq)
+        if event.generation and event.generation != cursor.generation:
+            cursor.replay.clear()
+            cursor.generation = event.generation
+        cursor.min_seq = event.min_seq
+        cursor.head_seq = max(cursor.head_seq, event.head_seq)
         for row in event.rows:
-            delta = _change_row_to_delta(self.generation, row)
+            delta = _change_row_to_delta(bot_id, cursor.generation, row)
             seq = int(delta["seq"])
-            if seq > self.head_seq:
-                self.head_seq = seq
-            self._replay.append((event.bot_id, delta))
+            if seq > cursor.head_seq:
+                cursor.head_seq = seq
+            cursor.replay.append(delta)
             for session in list(self.sessions):
-                if session.wants_delta(event.bot_id, delta):
+                if session.hello_received and session.wants_delta(bot_id, delta):
                     session.enqueue_json(delta)
 
     def publish_delta(
@@ -368,37 +538,50 @@ class WsHub:
         seq: int | None = None,
         bot_id: str = "",
     ) -> dict:
-        """Publish an incremental ``delta`` frame directly to subscribed clients and replay buffer."""
-        next_seq = (self.head_seq + 1) if seq is None else int(seq)
-        self.head_seq = max(self.head_seq, next_seq)
+        """Publish an incremental ``delta`` frame directly to subscribed clients and that bot's replay buffer."""
+        cursor = self._cursor_for(bot_id, create=True)
+        next_seq = (cursor.head_seq + 1) if seq is None else int(seq)
+        cursor.head_seq = max(cursor.head_seq, next_seq)
+        effective_bot = bot_id or cursor.bot_id
         frame: dict[str, object] = {
             "t": "delta",
-            "generation": self.generation,
+            "generation": cursor.generation,
             "seq": next_seq,
             "entity": entity,
             "id": entity_id,
             "op": op,
             "rev": int(rev),
         }
+        if effective_bot:
+            frame["bot_id"] = effective_bot
         if patch is not None:
             frame["patch"] = patch
-        self._replay.append((bot_id, frame))
+        cursor.replay.append(frame)
         for session in list(self.sessions):
-            if session.wants_delta(bot_id, frame):
+            if session.hello_received and session.wants_delta(effective_bot, frame):
                 session.enqueue_json(frame)
         return frame
 
-    def publish_turn_live(self, topic_id: str, job_key: str, track: int, live_state: dict) -> None:
+    def publish_turn_live(
+        self,
+        topic_id: str,
+        job_key: str,
+        track: int,
+        live_state: dict,
+        bot_id: str = "",
+    ) -> None:
         """Fan out a ``turn_live`` runtime status frame to matching subscribers."""
-        frame = {
+        frame: dict[str, object] = {
             "t": "turn_live",
             "topic_id": topic_id,
             "job_key": job_key,
             "track": int(track),
             "live_state": live_state,
         }
+        if bot_id:
+            frame["bot_id"] = bot_id
         for session in list(self.sessions):
-            if session.wants_turn_event(topic_id, job_key):
+            if session.hello_received and session.wants_turn_event(topic_id, job_key, bot_id=bot_id):
                 session.enqueue_json(frame)
 
     def publish_turn_step(
@@ -409,9 +592,10 @@ class WsHub:
         status: str,
         payload: dict,
         topic_id: str = "",
+        bot_id: str = "",
     ) -> None:
         """Fan out a ``turn_step`` execution progress frame to matching subscribers."""
-        frame = {
+        frame: dict[str, object] = {
             "t": "turn_step",
             "job_key": job_key,
             "step_seq": int(step_seq),
@@ -419,8 +603,10 @@ class WsHub:
             "status": status,
             "payload": payload,
         }
+        if bot_id:
+            frame["bot_id"] = bot_id
         for session in list(self.sessions):
-            if session.wants_turn_event(topic_id, job_key):
+            if session.hello_received and session.wants_turn_event(topic_id, job_key, bot_id=bot_id):
                 session.enqueue_json(frame)
 
     def kick_device(self, device_id: str, code: int = protocol.WS_CLOSE_REPLACED, reason: str = "session revoked") -> int:
@@ -428,7 +614,7 @@ class WsHub:
         kicked = 0
         for session in list(self.sessions):
             if session.device_id == device_id:
-                session.trigger_close(code, reason)
+                session.trigger_close(code, reason, drop_pending=True)
                 kicked += 1
         return kicked
 

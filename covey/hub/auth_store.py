@@ -28,6 +28,7 @@ SCHEMA_VERSION = 1
 DEFAULT_SESSION_TTL = 30 * 24 * 3600
 DEFAULT_PAIR_TTL = 24 * 3600
 TIMESTAMP_THROTTLE_SECONDS = 300.0
+MAX_PUSH_SUBSCRIPTIONS = 128
 QUOTA_ERRNOS = frozenset({errno.EDQUOT, errno.ENOSPC})
 
 
@@ -62,6 +63,12 @@ def atomic_write_private_bytes(path: Path, data: bytes) -> None:
         with contextlib.suppress(OSError):
             tmp_path.unlink()
         raise
+    with contextlib.suppress(OSError):
+        dir_fd = os.open(folder, os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
 
 
 def _empty_doc() -> dict:
@@ -105,52 +112,99 @@ class AuthStore:
         self._token_index: dict[str, str] = {}
         self._dirty_timestamps = False
         self._last_flush_at = 0.0
+        self._last_flush_attempt_at = 0.0
+        self._load_failed = False
         self.last_flush_error = ""
         self.reload()
 
     def reload(self) -> None:
-        """Load ``auth-store.json`` from disk if present and rebuild the in-memory token index."""
+        """Load ``auth-store.json`` from disk if present without clobbering existing unreadable files."""
         with self._lock:
-            if self.store_path.is_file():
-                try:
-                    raw = json.loads(self.store_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError) as exc:
-                    _LOG.warning("auth-store reload failed (%s); starting with empty store", exc)
-                    raw = _empty_doc()
-                self._doc = _normalize_doc(raw)
-            else:
+            try:
+                text = self.store_path.read_text(encoding="utf-8")
+            except FileNotFoundError:
                 self._doc = _empty_doc()
+                self._rebuild_index()
+                self._dirty_timestamps = False
+                self._load_failed = False
+                return
+            except OSError as exc:
+                self._load_failed = True
+                self.last_flush_error = f"{type(exc).__name__}: {exc}"
+                _LOG.warning("auth-store reload failed (%s); preserving in-memory state", exc)
+                return
+
+            try:
+                raw = json.loads(text)
+            except ValueError as exc:
+                self._load_failed = True
+                self.last_flush_error = f"{type(exc).__name__}: {exc}"
+                _LOG.warning("auth-store JSON corrupt (%s); preserving in-memory state", exc)
+                return
+
+            self._doc = _normalize_doc(raw)
             self._rebuild_index()
             self._dirty_timestamps = False
+            self._load_failed = False
 
     def _rebuild_index(self) -> None:
         index: dict[str, str] = {}
         for device_id, entry in self._doc["devices"].items():
             if not isinstance(entry, dict):
                 continue
+            if entry.get("revoked_at") is not None:
+                continue
             digest = entry.get("session_hash")
             if isinstance(digest, str) and digest:
                 index[digest] = device_id
         self._token_index = index
 
+    def _ensure_loaded_before_write(self) -> None:
+        if self._load_failed:
+            self.reload()
+            if self._load_failed:
+                raise OSError("auth-store.json is unreadable; refusing to overwrite existing data")
+
+    def _commit_doc(self, candidate: dict, now: float) -> None:
+        self._ensure_loaded_before_write()
+        payload = json.dumps(candidate, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n"
+        atomic_write_private_bytes(self.store_path, payload)
+        self._doc = candidate
+        self._rebuild_index()
+        self._dirty_timestamps = False
+        self._last_flush_at = now
+        self._last_flush_attempt_at = now
+        self.last_flush_error = ""
+
+    def _should_throttled_flush(self, ts: float) -> bool:
+        return (ts - max(self._last_flush_at, self._last_flush_attempt_at)) >= self.throttle_seconds
+
     def _persist(self, now: float | None = None, strict: bool = True) -> bool:
-        payload = json.dumps(self._doc, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n"
         ts = time.time() if now is None else float(now)
+        if self._load_failed:
+            if strict:
+                self._ensure_loaded_before_write()
+            else:
+                self._last_flush_attempt_at = ts
+                return False
+        payload = json.dumps(self._doc, ensure_ascii=False, indent=2, sort_keys=True).encode("utf-8") + b"\n"
         try:
             atomic_write_private_bytes(self.store_path, payload)
         except OSError as exc:
-            if not strict and exc.errno in QUOTA_ERRNOS:
-                self.last_flush_error = f"{type(exc).__name__}: {exc}"
+            self.last_flush_error = f"{type(exc).__name__}: {exc}"
+            self._last_flush_attempt_at = ts
+            if not strict:
                 _LOG.warning("throttled auth-store flush degraded to memory only: %s", exc)
                 return False
             raise
         self._dirty_timestamps = False
         self._last_flush_at = ts
+        self._last_flush_attempt_at = ts
         self.last_flush_error = ""
         return True
 
     def flush_if_dirty(self, now: float | None = None, force: bool = False) -> bool:
-        """Flush throttled timestamps if dirty and interval elapsed; degrades cleanly on quota errors."""
+        """Flush throttled timestamps if dirty and interval elapsed; degrades cleanly on storage errors."""
         with self._lock:
             if not self._dirty_timestamps:
                 return False
@@ -168,7 +222,7 @@ class AuthStore:
         ttl: float = DEFAULT_SESSION_TTL,
         now: float | None = None,
     ) -> tuple[dict, str]:
-        """Create a new device session, persist only ``sha256(token)`` and return ``(device, raw_token)``."""
+        """Create a new device session, persist atomically before committing memory and return ``(device, raw_token)``."""
         ts = time.time() if now is None else float(now)
         raw_token = secrets.token_urlsafe(32)
         digest = hash_token(raw_token)
@@ -184,9 +238,9 @@ class AuthStore:
             "revoked_at": None,
         }
         with self._lock:
-            self._doc["devices"][device_id] = record
-            self._token_index[digest] = device_id
-            self._persist(now=ts, strict=True)
+            candidate = copy.deepcopy(self._doc)
+            candidate["devices"][device_id] = record
+            self._commit_doc(candidate, ts)
             return copy.deepcopy(record), raw_token
 
     def verify_session(self, raw_token: str, now: float | None = None) -> dict | None:
@@ -211,7 +265,7 @@ class AuthStore:
                 return None
             record["last_used_at"] = ts
             self._dirty_timestamps = True
-            if (ts - self._last_flush_at) >= self.throttle_seconds:
+            if self._should_throttled_flush(ts):
                 self._persist(now=ts, strict=False)
             return copy.deepcopy(record)
 
@@ -224,12 +278,12 @@ class AuthStore:
                 return False
             record["last_used_at"] = ts
             self._dirty_timestamps = True
-            if (ts - self._last_flush_at) >= self.throttle_seconds:
+            if self._should_throttled_flush(ts):
                 self._persist(now=ts, strict=False)
             return True
 
     def revoke_device(self, device_id: str, now: float | None = None) -> bool:
-        """Immediately revoke ``device_id`` and persist synchronously."""
+        """Immediately revoke ``device_id`` in memory and attempt synchronous persist (degrading cleanly on disk fault)."""
         ts = time.time() if now is None else float(now)
         with self._lock:
             record = self._doc["devices"].get(device_id)
@@ -240,7 +294,13 @@ class AuthStore:
             digest = record.get("session_hash")
             if isinstance(digest, str):
                 self._token_index.pop(digest, None)
-            self._persist(now=ts, strict=True)
+            try:
+                self._persist(now=ts, strict=True)
+            except OSError as exc:
+                self._dirty_timestamps = True
+                self.last_flush_error = f"{type(exc).__name__}: {exc}"
+                self._last_flush_attempt_at = ts
+                _LOG.warning("device %s revoked in memory; disk persist failed (%s)", device_id, exc)
             return True
 
     def list_devices(self, include_revoked: bool = False) -> list[dict]:
@@ -293,8 +353,9 @@ class AuthStore:
             for existing in self._doc["credentials"].values():
                 if existing.get("kind") == "passkey" and existing.get("credential_id") == credential_id:
                     raise ValueError("passkey credential already registered")
-            self._doc["credentials"][cred_key] = record
-            self._persist(now=ts, strict=True)
+            candidate = copy.deepcopy(self._doc)
+            candidate["credentials"][cred_key] = record
+            self._commit_doc(candidate, ts)
             return copy.deepcopy(record)
 
     def find_passkey_by_credential_id(self, credential_id: str) -> dict | None:
@@ -324,34 +385,44 @@ class AuthStore:
             if not isinstance(record, dict) or record.get("kind") != "passkey":
                 return False
             old_count = int(record.get("sign_count") or 0)
-            record["last_used_at"] = ts
             if int(new_sign_count) != old_count:
-                record["sign_count"] = int(new_sign_count)
-                self._persist(now=ts, strict=True)
+                candidate = copy.deepcopy(self._doc)
+                candidate["credentials"][cred_id]["last_used_at"] = ts
+                candidate["credentials"][cred_id]["sign_count"] = int(new_sign_count)
+                self._commit_doc(candidate, ts)
             else:
+                record["last_used_at"] = ts
                 self._dirty_timestamps = True
-                if (ts - self._last_flush_at) >= self.throttle_seconds:
+                if self._should_throttled_flush(ts):
                     self._persist(now=ts, strict=False)
             return True
 
-    def remove_credential(self, cred_id: str, now: float | None = None) -> bool:
-        """Remove a passkey or password credential by ``cred_id`` or WebAuthn ``credential_id``."""
+    def remove_credential(self, cred_id: str, kind: str | None = None, now: float | None = None) -> bool:
+        """Remove a credential by ``cred_id`` or WebAuthn ``credential_id``, optionally restricted to ``kind``."""
         ts = time.time() if now is None else float(now)
         with self._lock:
-            target = cred_id if cred_id in self._doc["credentials"] else ""
+            target = ""
+            direct = self._doc["credentials"].get(cred_id)
+            if isinstance(direct, dict) and (kind is None or direct.get("kind") == kind):
+                target = cred_id
             if not target:
                 for key, entry in self._doc["credentials"].items():
-                    if isinstance(entry, dict) and entry.get("credential_id") == cred_id:
+                    if not isinstance(entry, dict):
+                        continue
+                    if kind is not None and entry.get("kind") != kind:
+                        continue
+                    if entry.get("credential_id") == cred_id:
                         target = key
                         break
             if not target:
                 return False
-            self._doc["credentials"].pop(target, None)
-            self._persist(now=ts, strict=True)
+            candidate = copy.deepcopy(self._doc)
+            candidate["credentials"].pop(target, None)
+            self._commit_doc(candidate, ts)
             return True
 
     def set_password_hash(self, scrypt_hash: str, now: float | None = None) -> dict:
-        """Set or replace the owner's scrypt password hash."""
+        """Set or replace the owner's scrypt password hash, persisting before committing memory."""
         ts = time.time() if now is None else float(now)
         record = {
             "cred_id": "owner_password",
@@ -361,8 +432,9 @@ class AuthStore:
             "last_used_at": ts,
         }
         with self._lock:
-            self._doc["credentials"]["owner_password"] = record
-            self._persist(now=ts, strict=True)
+            candidate = copy.deepcopy(self._doc)
+            candidate["credentials"]["owner_password"] = record
+            self._commit_doc(candidate, ts)
             return copy.deepcopy(record)
 
     def get_password_hash(self) -> str:
@@ -392,6 +464,8 @@ class AuthStore:
                 if isinstance(entry, dict) and entry.get("endpoint") == endpoint:
                     existing_id = sub_id
                     break
+            if not existing_id and len(self._doc["push_subscriptions"]) >= MAX_PUSH_SUBSCRIPTIONS:
+                raise ValueError(f"push subscription limit ({MAX_PUSH_SUBSCRIPTIONS}) reached")
             sub_id = existing_id or ("push_" + secrets.token_hex(12))
             prev = self._doc["push_subscriptions"].get(sub_id) or {}
             record = {
@@ -405,8 +479,9 @@ class AuthStore:
                 "last_ok_at": prev.get("last_ok_at"),
                 "fail_count": 0,
             }
-            self._doc["push_subscriptions"][sub_id] = record
-            self._persist(now=ts, strict=True)
+            candidate = copy.deepcopy(self._doc)
+            candidate["push_subscriptions"][sub_id] = record
+            self._commit_doc(candidate, ts)
             return copy.deepcopy(record)
 
     def list_push_subscriptions(self) -> list[dict]:
@@ -420,8 +495,9 @@ class AuthStore:
         with self._lock:
             if sub_id not in self._doc["push_subscriptions"]:
                 return False
-            self._doc["push_subscriptions"].pop(sub_id, None)
-            self._persist(now=ts, strict=True)
+            candidate = copy.deepcopy(self._doc)
+            candidate["push_subscriptions"].pop(sub_id, None)
+            self._commit_doc(candidate, ts)
             return True
 
     def mark_push_ok(self, sub_id: str, now: float | None = None) -> bool:
@@ -434,7 +510,7 @@ class AuthStore:
             record["last_ok_at"] = ts
             record["fail_count"] = 0
             self._dirty_timestamps = True
-            if (ts - self._last_flush_at) >= self.throttle_seconds:
+            if self._should_throttled_flush(ts):
                 self._persist(now=ts, strict=False)
             return True
 
@@ -447,7 +523,7 @@ class AuthStore:
                 return 0
             record["fail_count"] = int(record.get("fail_count") or 0) + 1
             self._dirty_timestamps = True
-            if (ts - self._last_flush_at) >= self.throttle_seconds:
+            if self._should_throttled_flush(ts):
                 self._persist(now=ts, strict=False)
             return int(record["fail_count"])
 

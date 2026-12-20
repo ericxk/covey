@@ -11,7 +11,9 @@ import dataclasses
 import json
 import mimetypes
 import os
+import re
 import stat
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -19,9 +21,18 @@ from covey.hub import protocol
 
 HEAD_MAX = 16 * 1024
 BODY_MAX = 10 * 1024 * 1024
+UNAUTH_BODY_MAX = 64 * 1024
+STATIC_FILE_MAX = 32 * 1024 * 1024
 CHUNK_LINE_MAX = 1024
+MAX_CHUNKS = 16384
+MAX_TRAILER_LINES = 64
+MAX_TRAILER_BYTES = 8 * 1024
 HEAD_TIMEOUT = 10.0
 BODY_TIMEOUT = 30.0
+
+_HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$")
+_CHUNK_SIZE_RE = re.compile(rb"^[0-9A-Fa-f]{1,16}$")
+_OWS = " \t"
 
 STATUS_REASONS = {
     101: "Switching Protocols",
@@ -109,21 +120,25 @@ class HttpRequest:
         return default
 
     def cookies(self) -> dict[str, str]:
-        """Parsed request cookies across all ``Cookie`` headers."""
+        """Parsed request cookies across all ``Cookie`` headers (first value wins per name)."""
         found: dict[str, str] = {}
         for raw in self.header_values("cookie"):
             for part in raw.split(";"):
                 name, sep, value = part.partition("=")
-                if sep and name.strip():
-                    found[name.strip()] = value.strip()
+                key = name.strip()
+                if sep and key and key not in found:
+                    found[key] = value.strip()
         return found
 
     def json_body(self) -> dict:
         """Decode the request body as a JSON object; raises ``HttpError(400)`` on invalid input."""
         if not self.body:
             return {}
+        def _reject_const(token: str) -> None:
+            raise ValueError(f"unsupported JSON constant {token}")
+
         try:
-            parsed = json.loads(self.body.decode("utf-8"))
+            parsed = json.loads(self.body.decode("utf-8"), parse_constant=_reject_const)
         except (UnicodeDecodeError, ValueError):
             raise HttpError(400, "bad_request", "invalid JSON body") from None
         if not isinstance(parsed, dict):
@@ -166,6 +181,8 @@ def parse_request_head(
     is_https: bool = False,
 ) -> HttpRequest:
     """Parse raw HTTP request head bytes (up to ``\\r\\n\\r\\n``) into an ``HttpRequest``."""
+    if b"\x00" in raw_head:
+        raise HttpError(400, "bad_request", "NUL byte in HTTP head")
     try:
         text = raw_head.decode("latin-1")
     except UnicodeDecodeError:
@@ -173,23 +190,44 @@ def parse_request_head(
     lines = text.split("\r\n")
     if not lines or not lines[0]:
         raise HttpError(400, "bad_request", "empty request line")
-    parts = lines[0].split(" ")
+    for line in lines:
+        if "\r" in line or "\n" in line:
+            raise HttpError(400, "bad_request", "bare CR or LF inside HTTP head")
+
+    req_line = lines[0]
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in req_line):
+        raise HttpError(400, "bad_request", "control character in request line")
+    parts = req_line.split(" ")
     if len(parts) != 3:
         raise HttpError(400, "bad_request", "malformed request line")
     method, target, version = parts
     if version not in ("HTTP/1.1", "HTTP/1.0"):
         raise HttpError(400, "bad_request", f"unsupported HTTP version {version}")
-    if not method.isalpha() or not method.isupper():
+    if not method.isascii() or not method.isalpha() or not method.isupper():
         raise HttpError(400, "bad_request", "invalid HTTP method")
+    if not target:
+        raise HttpError(400, "bad_request", "empty request target")
 
     headers: list[tuple[str, str]] = []
     for row in lines[1:]:
         if not row:
-            continue
+            raise HttpError(400, "bad_request", "unexpected empty header line")
+        if row[0] in _OWS:
+            raise HttpError(400, "bad_request", "obs-fold headers are forbidden")
         name, sep, value = row.partition(":")
-        if not sep or not name.strip():
-            raise HttpError(400, "bad_request", "malformed header line")
-        headers.append((name.strip().lower(), value.strip()))
+        if not sep or not _HEADER_NAME_RE.fullmatch(name):
+            raise HttpError(400, "bad_request", "malformed header name")
+        clean_val = value.strip(_OWS)
+        if any((ord(ch) < 0x20 and ch != "\t") or ord(ch) == 0x7F for ch in clean_val):
+            raise HttpError(400, "bad_request", "control character in header value")
+        headers.append((name.lower(), clean_val))
+
+    host_values = [val for key, val in headers if key == "host"]
+    if version == "HTTP/1.1":
+        if len(host_values) != 1 or not host_values[0] or any(ch.isspace() for ch in host_values[0]):
+            raise HttpError(400, "bad_request", "HTTP/1.1 requires exactly one valid Host header")
+    elif len(host_values) > 1:
+        raise HttpError(400, "bad_request", "multiple Host headers are forbidden")
 
     split = urlsplit(target)
     query_pairs: list[tuple[str, str]] = []
@@ -214,47 +252,68 @@ async def _read_chunked_body(
     max_body: int,
     timeout: float,
 ) -> bytes:
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        line = await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout)
-        if len(line) > CHUNK_LINE_MAX:
-            raise HttpError(400, "bad_request", "chunk header too long")
-        size_token = line[:-2].split(b";", 1)[0].strip()
-        try:
+    buf = bytearray()
+    deadline = time.monotonic() + max(0.05, float(timeout))
+    chunk_count = 0
+
+    def remaining() -> float:
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise HttpError(400, "bad_request", "chunked body timeout")
+        return rem
+
+    try:
+        while True:
+            line = await asyncio.wait_for(reader.readuntil(b"\r\n"), remaining())
+            if len(line) > CHUNK_LINE_MAX:
+                raise HttpError(400, "bad_request", "chunk header too long")
+            raw_line = line[:-2]
+            if b"\r" in raw_line or b"\n" in raw_line or b"\x00" in raw_line:
+                raise HttpError(400, "bad_request", "invalid character in chunk header")
+            size_part, _, ext_part = raw_line.partition(b";")
+            size_token = size_part.rstrip(b" \t")
+            if not _CHUNK_SIZE_RE.fullmatch(size_token):
+                raise HttpError(400, "bad_request", "invalid chunk size")
+            if ext_part and any((byte < 0x20 and byte != 0x09) or byte == 0x7F for byte in ext_part):
+                raise HttpError(400, "bad_request", "invalid character in chunk extension")
             size = int(size_token, 16)
-        except ValueError:
-            raise HttpError(400, "bad_request", "invalid chunk size") from None
-        if size < 0:
-            raise HttpError(400, "bad_request", "negative chunk size")
-        if size == 0:
-            # Consume optional trailer headers up to the final empty line.
-            while True:
-                trailer = await asyncio.wait_for(reader.readuntil(b"\r\n"), timeout)
-                if trailer == b"\r\n":
-                    break
-            return b"".join(chunks)
-        total += size
-        if total > max_body:
-            raise HttpError(413, "bad_request", f"request body exceeds {max_body} bytes")
-        data = await asyncio.wait_for(reader.readexactly(size), timeout)
-        crlf = await asyncio.wait_for(reader.readexactly(2), timeout)
-        if crlf != b"\r\n":
-            raise HttpError(400, "bad_request", "missing CRLF after chunk payload")
-        chunks.append(data)
+            if size == 0:
+                trailer_lines = 0
+                trailer_bytes = 0
+                while True:
+                    trailer = await asyncio.wait_for(reader.readuntil(b"\r\n"), remaining())
+                    if trailer == b"\r\n":
+                        return bytes(buf)
+                    trailer_lines += 1
+                    trailer_bytes += len(trailer)
+                    if trailer_lines > MAX_TRAILER_LINES or trailer_bytes > MAX_TRAILER_BYTES:
+                        raise HttpError(400, "bad_request", "chunked trailer headers exceed limit")
+                    raw_trailer = trailer[:-2]
+                    if b"\r" in raw_trailer or b"\n" in raw_trailer or b"\x00" in raw_trailer:
+                        raise HttpError(400, "bad_request", "invalid character in chunked trailer")
+            chunk_count += 1
+            if chunk_count > MAX_CHUNKS:
+                raise HttpError(400, "bad_request", "too many chunks in request body")
+            if len(buf) + size > max_body:
+                raise HttpError(413, "bad_request", f"request body exceeds {max_body} bytes")
+            data = await asyncio.wait_for(reader.readexactly(size), remaining())
+            crlf = await asyncio.wait_for(reader.readexactly(2), remaining())
+            if crlf != b"\r\n":
+                raise HttpError(400, "bad_request", "missing CRLF after chunk payload")
+            buf.extend(data)
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, asyncio.TimeoutError):
+        raise HttpError(400, "bad_request", "malformed or incomplete chunked request body") from None
 
 
-async def read_request(
+async def read_request_head(
     reader: asyncio.StreamReader,
     peer: str = "",
     via_tunnel: bool = False,
     is_https: bool = False,
     max_head: int = HEAD_MAX,
-    max_body: int = BODY_MAX,
     head_timeout: float = HEAD_TIMEOUT,
-    body_timeout: float = BODY_TIMEOUT,
 ) -> HttpRequest | None:
-    """Read one HTTP/1.1 request from ``reader``; returns ``None`` on clean EOF between requests."""
+    """Read and validate only the HTTP/1.1 request head; returns ``None`` on clean EOF or idle timeout."""
     try:
         raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), head_timeout)
     except asyncio.IncompleteReadError as exc:
@@ -268,18 +327,32 @@ async def read_request(
 
     if len(raw_head) > max_head:
         raise HttpError(400, "bad_request", "HTTP head exceeds limit")
-    request = parse_request_head(raw_head[:-4], peer=peer, via_tunnel=via_tunnel, is_https=is_https)
+    return parse_request_head(raw_head[:-4], peer=peer, via_tunnel=via_tunnel, is_https=is_https)
 
-    te_values = ",".join(request.header_values("transfer-encoding")).lower()
-    cl_values = request.header_values("content-length")
-    if "chunked" in te_values:
-        if cl_values:
+
+async def read_request_body(
+    reader: asyncio.StreamReader,
+    request: HttpRequest,
+    max_body: int = BODY_MAX,
+    body_timeout: float = BODY_TIMEOUT,
+) -> HttpRequest:
+    """Validate framing headers (strict Transfer-Encoding/Content-Length) and read the body for ``request``."""
+    te_headers = request.header_values("transfer-encoding")
+    cl_headers = request.header_values("content-length")
+    if te_headers:
+        if cl_headers:
             raise HttpError(400, "bad_request", "both Content-Length and Transfer-Encoding set")
+        tokens = [part.strip(_OWS).lower() for raw in te_headers for part in raw.split(",")]
+        if tokens != ["chunked"]:
+            raise HttpError(400, "bad_request", "unsupported Transfer-Encoding")
         body = await _read_chunked_body(reader, max_body=max_body, timeout=body_timeout)
-    elif cl_values:
-        if len(set(cl_values)) > 1 or not cl_values[0].isdigit():
+    elif cl_headers:
+        if any((not val) or (not val.isascii()) or (not val.isdigit()) for val in cl_headers):
             raise HttpError(400, "bad_request", "invalid Content-Length")
-        length = int(cl_values[0])
+        parsed_lengths = {int(val) for val in cl_headers}
+        if len(parsed_lengths) != 1:
+            raise HttpError(400, "bad_request", "conflicting Content-Length headers")
+        length = next(iter(parsed_lengths))
         if length > max_body:
             raise HttpError(413, "bad_request", f"request body exceeds {max_body} bytes")
         if length > 0:
@@ -291,8 +364,31 @@ async def read_request(
             body = b""
     else:
         body = b""
-
     return dataclasses.replace(request, body=body)
+
+
+async def read_request(
+    reader: asyncio.StreamReader,
+    peer: str = "",
+    via_tunnel: bool = False,
+    is_https: bool = False,
+    max_head: int = HEAD_MAX,
+    max_body: int = BODY_MAX,
+    head_timeout: float = HEAD_TIMEOUT,
+    body_timeout: float = BODY_TIMEOUT,
+) -> HttpRequest | None:
+    """Read one HTTP/1.1 request from ``reader``; returns ``None`` on clean EOF between requests."""
+    head_req = await read_request_head(
+        reader,
+        peer=peer,
+        via_tunnel=via_tunnel,
+        is_https=is_https,
+        max_head=max_head,
+        head_timeout=head_timeout,
+    )
+    if head_req is None:
+        return None
+    return await read_request_body(reader, head_req, max_body=max_body, body_timeout=body_timeout)
 
 
 def security_headers(is_https: bool = False) -> tuple[tuple[str, str], ...]:
@@ -301,6 +397,11 @@ def security_headers(is_https: bool = False) -> tuple[tuple[str, str], ...]:
         ("X-Content-Type-Options", "nosniff"),
         ("X-Frame-Options", "DENY"),
         ("Referrer-Policy", "same-origin"),
+        (
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; "
+            "connect-src 'self' ws: wss:; frame-ancestors 'none'; object-src 'none'; base-uri 'self'",
+        ),
     ]
     if is_https:
         rows.append(("Strict-Transport-Security", "max-age=31536000"))
@@ -386,8 +487,8 @@ def format_response(
 
     lines = [f"HTTP/1.1 {response.status} {reason}"]
     for name, value in all_headers:
-        clean_name = str(name).replace("\r", "").replace("\n", "")
-        clean_val = str(value).replace("\r", "").replace("\n", "")
+        clean_name = str(name).replace("\r", "").replace("\n", "").encode("latin-1", errors="ignore").decode("latin-1")
+        clean_val = str(value).replace("\r", "").replace("\n", "").encode("latin-1", errors="replace").decode("latin-1")
         lines.append(f"{clean_name}: {clean_val}")
 
     if response.status != 101:
@@ -402,8 +503,38 @@ def format_response(
     return raw_head + response.body
 
 
+def _parse_accept_encodings(header_value: str) -> dict[str, float]:
+    """Parse ``Accept-Encoding`` tokens and q-values (excluding ``q <= 0``)."""
+    weights: dict[str, float] = {}
+    for item in str(header_value or "").split(","):
+        piece = item.strip()
+        if not piece:
+            continue
+        enc, *params = piece.split(";")
+        name = enc.strip().lower()
+        if not name:
+            continue
+        qval = 1.0
+        valid = True
+        for param in params:
+            k, sep, v = param.strip().partition("=")
+            if sep and k.strip().lower() == "q":
+                try:
+                    qval = float(v.strip())
+                except ValueError:
+                    valid = False
+                    break
+        if not valid or qval != qval:
+            continue
+        if qval <= 0.0:
+            weights[name] = 0.0
+        else:
+            weights[name] = max(weights.get(name, 0.0), min(qval, 1.0))
+    return weights
+
+
 def _resolve_static_file(root: Path, rel_path: str) -> Path | None:
-    if "\0" in rel_path:
+    if "\0" in rel_path or "\\" in rel_path:
         return None
     parts = [part for part in rel_path.split("/") if part]
     if any(part in (".", "..") or part.startswith(".") for part in parts):
@@ -425,41 +556,27 @@ def _resolve_static_file(root: Path, rel_path: str) -> Path | None:
     return resolved
 
 
-def _read_regular_file(path: Path) -> tuple[bytes, os.stat_result] | None:
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
-    try:
-        fd = os.open(path, flags)
-    except OSError:
-        return None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            return None
-        chunks: list[bytes] = []
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        return b"".join(chunks), info
-    finally:
-        os.close(fd)
-
-
 def serve_static(
     static_dir: Path | str | None,
     req_path: str,
     accept_encoding: str = "",
     if_none_match: str = "",
+    head_only: bool = False,
 ) -> HttpResponse | None:
-    """Serve a static asset from ``static_dir`` with ``.br``/``.gz`` negotiation, ETag and SPA fallback."""
+    """Serve a static asset from ``static_dir`` with ``.br``/``.gz`` q-negotiation, ETag and SPA fallback."""
     if static_dir is None:
         return None
     root = Path(static_dir)
     if not root.is_dir():
         return None
 
-    clean_path = unquote(req_path).lstrip("/")
+    decoded_path = unquote(req_path)
+    if "\0" in decoded_path or "\\" in decoded_path:
+        return None
+    raw_segments = [part for part in decoded_path.split("/") if part]
+    if any(part in (".", "..") or part.startswith(".") for part in raw_segments):
+        return None
+    clean_path = decoded_path.lstrip("/")
     if clean_path.startswith("api/"):
         return None
     target = _resolve_static_file(root, clean_path)
@@ -470,41 +587,71 @@ def serve_static(
     if target is None:
         return None
 
-    encodings = {part.split(";", 1)[0].strip().lower() for part in accept_encoding.split(",") if part.strip()}
+    weights = _parse_accept_encodings(accept_encoding)
     chosen = target
     content_encoding = ""
-    for enc, suffix in (("br", ".br"), ("gzip", ".gz")):
-        if enc in encodings:
+    candidates: list[tuple[float, int, str, Path]] = []
+    for order, (enc, suffix) in enumerate((("br", ".br"), ("gzip", ".gz"))):
+        qval = weights.get(enc, 0.0)
+        if qval > 0.0:
             compressed = Path(str(target) + suffix)
             if compressed.is_file() and not compressed.is_symlink():
-                chosen = compressed
-                content_encoding = enc
-                break
+                candidates.append((-qval, order, enc, compressed))
+    if candidates:
+        candidates.sort()
+        _, _, content_encoding, chosen = candidates[0]
 
-    loaded = _read_regular_file(chosen)
-    if loaded is None:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(chosen, flags)
+    except OSError:
         return None
-    body, info = loaded
-    etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}-{content_encoding or "raw"}"'
-    headers: list[tuple[str, str]] = [
-        ("ETag", etag),
-        ("Vary", "Accept-Encoding"),
-    ]
-    if is_spa_fallback or target.name in ("index.html", "sw.js", "manifest.webmanifest"):
-        headers.append(("Cache-Control", "no-cache"))
-    elif "assets" in target.relative_to(root.resolve()).parts:
-        headers.append(("Cache-Control", "public, max-age=31536000, immutable"))
-    else:
-        headers.append(("Cache-Control", "public, max-age=300"))
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        if info.st_size > STATIC_FILE_MAX:
+            return api_error_response(413, "bad_request", "static asset exceeds size limit")
 
-    if if_none_match and etag in {tag.strip() for tag in if_none_match.split(",")}:
-        return HttpResponse(status=304, body=b"", headers=tuple(headers))
+        etag = f'"{info.st_mtime_ns:x}-{info.st_size:x}-{content_encoding or "raw"}"'
+        headers: list[tuple[str, str]] = [
+            ("ETag", etag),
+            ("Vary", "Accept-Encoding"),
+        ]
+        if is_spa_fallback or target.name in ("index.html", "sw.js", "manifest.webmanifest"):
+            headers.append(("Cache-Control", "no-cache"))
+        elif "assets" in target.relative_to(root.resolve()).parts:
+            headers.append(("Cache-Control", "public, max-age=31536000, immutable"))
+        else:
+            headers.append(("Cache-Control", "public, max-age=300"))
 
-    mime = STATIC_MIME_TYPES.get(target.suffix.lower())
-    if not mime:
-        guessed, _ = mimetypes.guess_type(str(target))
-        mime = guessed or "application/octet-stream"
-    headers.append(("Content-Type", mime))
-    if content_encoding:
-        headers.append(("Content-Encoding", content_encoding))
-    return HttpResponse(status=200, body=body, headers=tuple(headers))
+        if target.suffix.lower() == ".svg":
+            headers.append(("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox"))
+
+        if if_none_match and etag in {tag.strip() for tag in if_none_match.split(",")}:
+            return HttpResponse(status=304, body=b"", headers=tuple(headers))
+
+        mime = STATIC_MIME_TYPES.get(target.suffix.lower())
+        if not mime:
+            guessed, _ = mimetypes.guess_type(str(target))
+            mime = guessed or "application/octet-stream"
+        headers.append(("Content-Type", mime))
+        if content_encoding:
+            headers.append(("Content-Encoding", content_encoding))
+        if head_only:
+            headers.append(("Content-Length", str(info.st_size)))
+            return HttpResponse(status=200, body=b"", headers=tuple(headers))
+
+        chunks: list[bytes] = []
+        read_total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            read_total += len(chunk)
+            if read_total > STATIC_FILE_MAX:
+                return api_error_response(413, "bad_request", "static asset exceeds size limit")
+            chunks.append(chunk)
+        return HttpResponse(status=200, body=b"".join(chunks), headers=tuple(headers))
+    finally:
+        os.close(fd)

@@ -23,6 +23,8 @@ UPSTREAM_CONNECT_TIMEOUT = 5.0
 TICKET_TTL = 60
 PING_TIMEOUT = 3.0
 TICKET_CALL_TIMEOUT = 5.0
+CLIENT_PING_SECONDS = 25.0
+CLIENT_QUIET_MAX = 60.0
 
 
 class BrowserProxyError(Exception):
@@ -36,7 +38,7 @@ class BrowserProxyError(Exception):
 
 
 def sanitize_upstream_text(payload: bytes, live_port: int) -> bytes | None:
-    """Scrub raw loopback live port (e.g. 18766) from ``ready``/``renew`` frames; drop raw ``ticket`` renewals."""
+    """Scrub raw loopback live port/URLs from upstream frames and drop raw loopback ``ticket`` renewals."""
     try:
         msg = json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -46,13 +48,21 @@ def sanitize_upstream_text(payload: bytes, live_port: int) -> bytes | None:
 
     kind = str(msg.get("t") or "")
     if kind == "ticket":
-        # Direct loopback renewal tickets belong to port 18766; hub clients re-authenticate via cookie.
+        # Direct loopback renewal tickets belong to the loopback live channel; hub clients re-authenticate via cookie.
         return None
+    scrub_keys = {"ws_url", "live_url"}
     if kind in ("ready", "renew"):
-        cleaned = {k: v for k, v in msg.items() if k not in ("port", "live_port", "ticket")}
-        return json.dumps(cleaned, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        scrub_keys |= {"port", "live_port", "ticket"}
     if msg.get("port") == live_port or msg.get("live_port") == live_port:
-        cleaned = {k: v for k, v in msg.items() if k not in ("port", "live_port")}
+        scrub_keys |= {"port", "live_port"}
+
+    loopback_markers = (f"127.0.0.1:{live_port}", f"localhost:{live_port}", f"[::1]:{live_port}")
+    raw_url = msg.get("url")
+    if isinstance(raw_url, str) and any(marker in raw_url for marker in loopback_markers):
+        scrub_keys.add("url")
+
+    if any(key in msg for key in scrub_keys):
+        cleaned = {k: v for k, v in msg.items() if k not in scrub_keys}
         return json.dumps(cleaned, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return payload
 
@@ -75,7 +85,7 @@ def _discover_live_channel(data_home: Path, topic: str) -> tuple[int, str]:
     if not live_info.get("on", live_port > 0) or live_port <= 0 or live_port > 65535:
         raise BrowserProxyError(503, "hub_unavailable", "persistent browser live channel is not listening")
 
-    upstream_origin = f"http://127.0.0.1:{live_port}"
+    upstream_origin = browser_client.origin_of(f"http://127.0.0.1:{live_port}")
     try:
         ticket_ans = browser_client.call(
             browser_home,
@@ -105,12 +115,12 @@ async def open_upstream_ws(
     )
     try:
         params = {"ticket": ticket}
-        if quality and quality.isdigit():
+        if quality and quality.isascii() and quality.isdigit():
             params["quality"] = quality
         target = f"/live?{urlencode(params)}"
         ws_key = ws_proto.make_client_key()
-        upstream_host = f"127.0.0.1:{live_port}"
-        upstream_origin = f"http://{upstream_host}"
+        upstream_host = "127.0.0.1" if live_port == 80 else f"127.0.0.1:{live_port}"
+        upstream_origin = browser_client.origin_of(f"http://127.0.0.1:{live_port}")
         request_lines = [
             f"GET {target} HTTP/1.1",
             f"Host: {upstream_host}",
@@ -151,36 +161,90 @@ class _ProxySession:
         self.client_writer = client_writer
         self.upstream_writer = upstream_writer
         self.closed = asyncio.Event()
+        self._client_lock = asyncio.Lock()
+        self._upstream_lock = asyncio.Lock()
+        self._tasks: list[asyncio.Task] = []
 
-    async def close(self, code: int = protocol.WS_CLOSE_GOING_AWAY, reason: str = "") -> None:
+    def attach_tasks(self, tasks: list[asyncio.Task]) -> None:
+        self._tasks = list(tasks)
+
+    async def send_client(self, data: bytes, timeout: float = 15.0) -> None:
+        async with self._client_lock:
+            await ws_proto.write_frame(self.client_writer, data, timeout=timeout)
+
+    async def send_upstream(self, data: bytes, timeout: float = 15.0) -> None:
+        async with self._upstream_lock:
+            await ws_proto.write_frame(self.upstream_writer, data, timeout=timeout)
+
+    async def close(self, code: int | None = protocol.WS_CLOSE_GOING_AWAY, reason: str = "") -> None:
         if self.closed.is_set():
             return
         self.closed.set()
-        with contextlib.suppress(OSError, asyncio.TimeoutError):
-            await ws_proto.write_frame(self.client_writer, ws_proto.encode_close(code, reason, masked=False), timeout=1.5)
-        with contextlib.suppress(OSError, asyncio.TimeoutError):
-            await ws_proto.write_frame(self.upstream_writer, ws_proto.encode_close(1000, "", masked=True), timeout=1.0)
+        current = asyncio.current_task()
+        for task in list(self._tasks):
+            if task is not current and not task.done():
+                task.cancel()
+
+        wire_code = None if code in (None, 1005) else code
+        client_timed_out = False
+        try:
+            async with self._client_lock:
+                await ws_proto.write_frame(
+                    self.client_writer,
+                    ws_proto.encode_close(wire_code, reason if wire_code is not None else "", masked=False),
+                    timeout=1.5,
+                )
+        except (OSError, asyncio.TimeoutError):
+            client_timed_out = True
+
+        upstream_timed_out = False
+        try:
+            async with self._upstream_lock:
+                await ws_proto.write_frame(
+                    self.upstream_writer,
+                    ws_proto.encode_close(1000, "", masked=True),
+                    timeout=1.0,
+                )
+        except (OSError, asyncio.TimeoutError):
+            upstream_timed_out = True
+
         with contextlib.suppress(OSError):
-            self.client_writer.close()
+            if client_timed_out and self.client_writer.transport is not None:
+                self.client_writer.transport.abort()
+            else:
+                self.client_writer.close()
         with contextlib.suppress(OSError):
-            self.upstream_writer.close()
+            if upstream_timed_out and self.upstream_writer.transport is not None:
+                self.upstream_writer.transport.abort()
+            else:
+                self.upstream_writer.close()
 
 
 class BrowserProxy:
     """Manage active ``/api/v1/browser/ws`` reverse proxy connections for one ``<data_home>``."""
 
-    def __init__(self, data_home: Path | str):
+    def __init__(
+        self,
+        data_home: Path | str,
+        client_ping_seconds: float = CLIENT_PING_SECONDS,
+        client_quiet_max: float = CLIENT_QUIET_MAX,
+    ):
         self.data_home = Path(data_home)
+        self.client_ping_seconds = max(0.5, float(client_ping_seconds))
+        self.client_quiet_max = max(1.0, float(client_quiet_max))
         self._sessions: set[_ProxySession] = set()
+        self._topic_locks: dict[str, asyncio.Lock] = {}
 
     async def prepare(self, topic: str, quality: str = "") -> tuple[int, asyncio.StreamReader, asyncio.StreamWriter]:
         """Validate ``topic``, request an upstream ticket via ``browser_client`` and open the upstream WS."""
         clean_topic = str(topic or "").strip()
         if not clean_topic or len(clean_topic) > 200:
             raise BrowserProxyError(400, "bad_request", "query parameter topic is required")
-        live_port, ticket = await asyncio.to_thread(_discover_live_channel, self.data_home, clean_topic)
-        up_reader, up_writer = await open_upstream_ws(live_port, ticket, quality=quality)
-        return live_port, up_reader, up_writer
+        lock = self._topic_locks.setdefault(clean_topic, asyncio.Lock())
+        async with lock:
+            live_port, ticket = await asyncio.to_thread(_discover_live_channel, self.data_home, clean_topic)
+            up_reader, up_writer = await open_upstream_ws(live_port, ticket, quality=quality)
+            return live_port, up_reader, up_writer
 
     async def relay(
         self,
@@ -191,32 +255,43 @@ class BrowserProxy:
         up_reader: asyncio.StreamReader,
         up_writer: asyncio.StreamWriter,
     ) -> None:
-        """Bidirectionally relay WS frames between browser client and loopback browser live channel."""
+        """Bidirectionally relay WS frames with downstream liveness checks and serialized writes."""
         session = _ProxySession(device_id, client_writer, up_writer)
         self._sessions.add(session)
 
         async def client_to_upstream() -> None:
             async def on_client_ping(payload: bytes) -> None:
-                await ws_proto.write_frame(client_writer, ws_proto.encode(ws_proto.PONG, payload, masked=False), timeout=5.0)
+                await session.send_client(ws_proto.encode(ws_proto.PONG, payload, masked=False), timeout=5.0)
+
+            async def on_client_pong(payload: bytes) -> None:
+                # Forward downstream PONG to upstream so browser_live only keeps alive responsive tabs.
+                await session.send_upstream(ws_proto.encode(ws_proto.PONG, payload, masked=True), timeout=5.0)
 
             try:
                 while not session.closed.is_set():
                     opcode, payload = await ws_proto.read_message(
                         client_reader,
                         on_ping=on_client_ping,
+                        on_pong=on_client_pong,
+                        quiet=self.client_quiet_max,
                         require_masked=True,
                     )
                     if opcode == ws_proto.CLOSE:
-                        code, reason = ws_proto.decode_close(payload)
+                        code, reason = ws_proto.validate_close_payload(payload)
                         await session.close(code, reason)
                         return
-                    await ws_proto.write_frame(up_writer, ws_proto.encode(opcode, payload, masked=True), timeout=15.0)
-            except (ws_proto.ProtocolError, asyncio.IncompleteReadError, ConnectionError, OSError, asyncio.TimeoutError):
+                    await session.send_upstream(ws_proto.encode(opcode, payload, masked=True), timeout=15.0)
+            except ws_proto.ProtocolError as exc:
+                await session.close(exc.close_code, "protocol error")
+            except asyncio.TimeoutError:
+                await session.close(protocol.WS_CLOSE_GOING_AWAY, "idle timeout")
+            except (asyncio.IncompleteReadError, ConnectionError, OSError):
                 await session.close(1000, "")
 
         async def upstream_to_client() -> None:
             async def on_up_ping(payload: bytes) -> None:
-                await ws_proto.write_frame(up_writer, ws_proto.encode(ws_proto.PONG, payload, masked=True), timeout=5.0)
+                # Propagate upstream PING to the real browser client rather than spoofing PONG for dead tabs.
+                await session.send_client(ws_proto.encode(ws_proto.PING, payload, masked=False), timeout=5.0)
 
             try:
                 while not session.closed.is_set():
@@ -226,7 +301,7 @@ class BrowserProxy:
                         require_masked=False,
                     )
                     if opcode == ws_proto.CLOSE:
-                        code, reason = ws_proto.decode_close(payload)
+                        code, reason = ws_proto.validate_close_payload(payload)
                         await session.close(code, reason)
                         return
                     if opcode == ws_proto.TEXT:
@@ -234,20 +309,39 @@ class BrowserProxy:
                         if scrubbed is None:
                             continue
                         payload = scrubbed
-                    await ws_proto.write_frame(client_writer, ws_proto.encode(opcode, payload, masked=False), timeout=15.0)
-            except (ws_proto.ProtocolError, asyncio.IncompleteReadError, ConnectionError, OSError, asyncio.TimeoutError):
+                    await session.send_client(ws_proto.encode(opcode, payload, masked=False), timeout=15.0)
+            except ws_proto.ProtocolError as exc:
+                await session.close(exc.close_code, "protocol error")
+            except (asyncio.IncompleteReadError, ConnectionError, OSError, asyncio.TimeoutError):
                 await session.close(1000, "")
+
+        async def client_ping_loop() -> None:
+            try:
+                while not session.closed.is_set():
+                    await asyncio.sleep(self.client_ping_seconds)
+                    if session.closed.is_set():
+                        return
+                    await session.send_client(ws_proto.encode(ws_proto.PING, b"", masked=False), timeout=5.0)
+            except (ConnectionError, OSError, asyncio.TimeoutError):
+                await session.close(protocol.WS_CLOSE_GOING_AWAY, "client ping timeout")
 
         c2u = asyncio.create_task(client_to_upstream())
         u2c = asyncio.create_task(upstream_to_client())
+        ping_task = asyncio.create_task(client_ping_loop())
+        session.attach_tasks([c2u, u2c, ping_task])
         try:
-            _, pending = await asyncio.wait({c2u, u2c}, return_when=asyncio.FIRST_COMPLETED)
+            _, pending = await asyncio.wait({c2u, u2c, ping_task}, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
         finally:
             self._sessions.discard(session)
+            for task in (c2u, u2c, ping_task):
+                if not task.done():
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
             with contextlib.suppress(OSError):
                 client_writer.close()
             with contextlib.suppress(OSError):
@@ -263,7 +357,7 @@ class BrowserProxy:
         return kicked
 
     async def close_all(self, code: int = protocol.WS_CLOSE_GOING_AWAY, reason: str = "hub restarting") -> None:
-        """Close all active browser proxy sessions during graceful drain."""
+        """Concurrently close all active browser proxy sessions during graceful drain."""
         sessions = list(self._sessions)
-        for session in sessions:
-            await session.close(code, reason)
+        if sessions:
+            await asyncio.gather(*(session.close(code, reason) for session in sessions), return_exceptions=True)

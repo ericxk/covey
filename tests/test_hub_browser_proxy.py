@@ -137,6 +137,17 @@ class BrowserProxyTest(unittest.TestCase):
         self.assertNotIn(b"18766", cleaned_renew)
         self.assertEqual(json.loads(cleaned_renew.decode("utf-8")), {"t": "renew", "ok": True})
 
+        # ws_url / live_url and loopback live URLs are scrubbed while normal browsed page URLs stay intact.
+        state_msg = json.dumps({
+            "t": "state",
+            "url": "https://example.com/page",
+            "ws_url": "ws://127.0.0.1:18766/live",
+            "live_url": "http://127.0.0.1:18766/",
+        }).encode("utf-8")
+        cleaned_state = browser_proxy.sanitize_upstream_text(state_msg, 18766)
+        assert cleaned_state is not None
+        self.assertEqual(json.loads(cleaned_state.decode("utf-8")), {"t": "state", "url": "https://example.com/page"})
+
     def test_end_to_end_proxy_uses_browser_client_rewrites_host_origin_and_relays_frames(self):
         async def scenario() -> None:
             upstream = _MockUpstreamBrowserLive()
@@ -239,6 +250,138 @@ class BrowserProxyTest(unittest.TestCase):
                 finally:
                     await srv.stop(drain_timeout=0.3)
                     await upstream.stop()
+
+        asyncio.run(scenario())
+
+    def test_upstream_ping_forwarded_dead_client_timeout_and_mid_prepare_revocation(self):
+        async def scenario() -> None:
+            ping_received_by_client = asyncio.Event()
+            upstream_closed = asyncio.Event()
+            upstream_pong_seen: list[bytes] = []
+
+            async def ping_upstream_handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+                try:
+                    raw_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5.0)
+                    lines = raw_head[:-4].decode("latin-1").split("\r\n")
+                    hdrs = {k.strip().lower(): v.strip() for row in lines[1:] if ":" in row for k, _, v in [row.partition(":")]}
+                    accept = ws_proto.accept_key(hdrs["sec-websocket-key"])
+                    writer.write(
+                        (
+                            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                            f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+                        ).encode("latin-1")
+                    )
+                    await writer.drain()
+                    # Send PING to proxy; proxy must forward to downstream, NOT spoof PONG for a dead client!
+                    await ws_proto.write_frame(writer, ws_proto.encode(ws_proto.PING, b"hb1", masked=False))
+                    await ws_proto.read_message(
+                        reader,
+                        on_pong=lambda p: _append_async(upstream_pong_seen, p),
+                        quiet=3.0,
+                        require_masked=True,
+                    )
+                except (asyncio.IncompleteReadError, ConnectionError, OSError, asyncio.TimeoutError, ws_proto.ProtocolError):
+                    pass
+                finally:
+                    upstream_closed.set()
+                    with contextlib.suppress(OSError):
+                        writer.close()
+
+            async def _append_async(box: list[bytes], data: bytes) -> None:
+                box.append(data)
+
+            up_srv = await asyncio.start_server(ping_upstream_handler, host="127.0.0.1", port=0)
+            up_port = int(up_srv.sockets[0].getsockname()[1])
+
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                data_home = base / "data"
+                svc_dir = base / "svc"
+                svc_dir.mkdir()
+                srv = hub_server.HubServer(
+                    data_home=data_home,
+                    cfg=hub_config.HubConfig(host="127.0.0.1", port=0),
+                    ctrl_sock_path=base / "ctrl.sock",
+                    tunnel_sock_path=base / "tunnel.sock",
+                )
+                srv.browser_proxy = browser_proxy.BrowserProxy(data_home, client_ping_seconds=0.5, client_quiet_max=1.0)
+                await srv.start()
+                try:
+                    origin = f"http://127.0.0.1:{srv.bound_port}"
+                    dev, token = srv.store.create_device(label="DeadTab")
+                    cookie = f"{protocol.SESSION_COOKIE}={token}"
+
+                    def fake_call(_home: Path, req: dict, **_kw) -> dict:
+                        if req.get("cmd") == "ping":
+                            return {"ok": True, "live": {"on": True, "port": up_port}}
+                        return {"ok": True, "ticket": "t-ping"}
+
+                    with mock.patch.object(browser_client, "service_dir", return_value=svc_dir), mock.patch.object(
+                        browser_client, "call", side_effect=fake_call
+                    ):
+                        # Non-ASCII quality parameter (%C2%B2) does not crash open_upstream_ws.
+                        r_c, w_c = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                        w_c.write(
+                            (
+                                f"GET {protocol.BROWSER_WS_PATH}?topic=T_dead&quality=%C2%B2 HTTP/1.1\r\n"
+                                f"Host: 127.0.0.1:{srv.bound_port}\r\nOrigin: {origin}\r\nCookie: {cookie}\r\n"
+                                f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                                f"Sec-WebSocket-Key: {ws_proto.make_client_key()}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                            ).encode("ascii")
+                        )
+                        await w_c.drain()
+                        head = await asyncio.wait_for(r_c.readuntil(b"\r\n\r\n"), 3.0)
+                        self.assertIn(b"101 Switching Protocols", head)
+
+                        # Client receives the forwarded upstream PING frame and does NOT answer PONG.
+                        _, op_p, payload_p = await asyncio.wait_for(
+                            ws_proto.read_frame(r_c, require_masked=False), 3.0
+                        )
+                        self.assertEqual(op_p, ws_proto.PING)
+                        self.assertEqual(payload_p, b"hb1")
+                        ping_received_by_client.set()
+                        self.assertEqual(upstream_pong_seen, [])
+
+                        # Dead downstream tab times out after client_quiet_max=1.0s and closes upstream too!
+                        await asyncio.wait_for(upstream_closed.wait(), 3.0)
+                        w_c.close()
+
+                        # Device revoked mid-prepare() is refused 401 before 101 and up_writer is closed.
+                        dev2, token2 = srv.store.create_device(label="RevokeMidPrepare")
+                        cookie2 = f"{protocol.SESSION_COOKIE}={token2}"
+                        orig_prepare = srv.browser_proxy.prepare
+                        closed_flag = {"up_closed": False}
+
+                        async def prepare_and_revoke(topic: str, quality: str = ""):
+                            lp, ur, uw = await orig_prepare(topic=topic, quality=quality)
+                            orig_close = uw.close
+
+                            def track_close():
+                                closed_flag["up_closed"] = True
+                                orig_close()
+
+                            uw.close = track_close  # type: ignore[method-assign]
+                            srv.store.revoke_device(dev2["device_id"])
+                            return lp, ur, uw
+
+                        with mock.patch.object(srv.browser_proxy, "prepare", side_effect=prepare_and_revoke):
+                            r_m, w_m = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                            w_m.write(
+                                (
+                                    f"GET {protocol.BROWSER_WS_PATH}?topic=T_rev HTTP/1.1\r\n"
+                                    f"Host: 127.0.0.1:{srv.bound_port}\r\nOrigin: {origin}\r\nCookie: {cookie2}\r\n"
+                                    f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                                    f"Sec-WebSocket-Key: {ws_proto.make_client_key()}\r\nSec-WebSocket-Version: 13\r\n\r\n"
+                                ).encode("ascii")
+                            )
+                            await w_m.drain()
+                            head_m = await asyncio.wait_for(r_m.readuntil(b"\r\n\r\n"), 3.0)
+                            w_m.close()
+                        self.assertIn(b"401 Unauthorized", head_m)
+                        self.assertTrue(closed_flag["up_closed"])
+                finally:
+                    await srv.stop(drain_timeout=0.3)
+                    up_srv.close()
 
         asyncio.run(scenario())
 

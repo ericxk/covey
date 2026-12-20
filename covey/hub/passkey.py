@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import struct
 import threading
@@ -21,9 +22,18 @@ ALG_ES256 = -7
 ALG_RS256 = -257
 SUPPORTED_ALGS = (ALG_ES256, ALG_RS256)
 CHALLENGE_TTL = 300.0
+MAX_PENDING_CHALLENGES = 256
+CBOR_MAX_BYTES = 64 * 1024
+CBOR_MAX_ITEMS = 4096
+CREDENTIAL_ID_MAX_BYTES = 1023
+RSA_MIN_BITS = 2048
+RSA_MAX_BITS = 4096
+RSA_MIN_EXPONENT = 65537
 FLAG_UP = 0x01
 FLAG_UV = 0x04
 FLAG_AT = 0x40
+FLAG_ED = 0x80
+_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]*={0,2}$")
 
 
 class PasskeyError(Exception):
@@ -42,7 +52,10 @@ def b64url_encode(data: bytes) -> str:
 
 def b64url_decode(text: str) -> bytes:
     """Decode padded or unpadded base64url ASCII into bytes."""
-    raw = str(text or "").strip().encode("ascii")
+    cleaned = str(text or "").strip()
+    if not cleaned.isascii() or not _B64URL_RE.fullmatch(cleaned):
+        raise PasskeyError("bad_request", "invalid base64url payload")
+    raw = cleaned.encode("ascii")
     pad = (-len(raw)) % 4
     try:
         return base64.urlsafe_b64decode(raw + (b"=" * pad))
@@ -97,19 +110,41 @@ def _cbor_item(buf: bytes, pos: int, depth: int = 0) -> tuple[object, int]:
                 if buf[pos] == 0xFF:
                     pos += 1
                     break
-                piece, pos = _cbor_item(buf, pos, depth + 1)
-                expected = bytes if major == 2 else str
-                if not isinstance(piece, expected):
-                    raise ValueError("mismatched indefinite CBOR chunk type")
-                chunks.append(piece if isinstance(piece, bytes) else piece.encode("utf-8"))
+                chunk_initial = buf[pos]
+                chunk_major = chunk_initial >> 5
+                chunk_info = chunk_initial & 0x1F
+                if chunk_major != major or chunk_info == 31:
+                    raise ValueError("nested or mismatched indefinite CBOR string chunk")
+                pos += 1
+                chunk_len, pos = _cbor_uint(buf, pos, chunk_info)
+                if pos + chunk_len > len(buf):
+                    raise ValueError("truncated indefinite CBOR string chunk")
+                raw_chunk = buf[pos : pos + chunk_len]
+                pos += chunk_len
+                if major == 3:
+                    try:
+                        raw_chunk.decode("utf-8")
+                    except UnicodeDecodeError:
+                        raise ValueError("invalid UTF-8 in CBOR text chunk") from None
+                chunks.append(raw_chunk)
             joined = b"".join(chunks)
-            return joined if major == 2 else joined.decode("utf-8"), pos
+            if major == 2:
+                return joined, pos
+            try:
+                return joined.decode("utf-8"), pos
+            except UnicodeDecodeError:
+                raise ValueError("invalid UTF-8 in CBOR text string") from None
         length, pos = _cbor_uint(buf, pos, info)
         if pos + length > len(buf):
             raise ValueError("truncated CBOR byte/text string")
         raw = buf[pos : pos + length]
         pos += length
-        return raw if major == 2 else raw.decode("utf-8"), pos
+        if major == 2:
+            return raw, pos
+        try:
+            return raw.decode("utf-8"), pos
+        except UnicodeDecodeError:
+            raise ValueError("invalid UTF-8 in CBOR text string") from None
     if major == 4:
         items: list[object] = []
         if info == 31:
@@ -119,10 +154,14 @@ def _cbor_item(buf: bytes, pos: int, depth: int = 0) -> tuple[object, int]:
                 if buf[pos] == 0xFF:
                     pos += 1
                     break
+                if len(items) >= CBOR_MAX_ITEMS:
+                    raise ValueError("CBOR array exceeds item limit")
                 elem, pos = _cbor_item(buf, pos, depth + 1)
                 items.append(elem)
             return items, pos
         count, pos = _cbor_uint(buf, pos, info)
+        if count > CBOR_MAX_ITEMS:
+            raise ValueError("CBOR array exceeds item limit")
         for _ in range(count):
             elem, pos = _cbor_item(buf, pos, depth + 1)
             items.append(elem)
@@ -136,13 +175,25 @@ def _cbor_item(buf: bytes, pos: int, depth: int = 0) -> tuple[object, int]:
                 if buf[pos] == 0xFF:
                     pos += 1
                     break
+                if len(mapping) >= CBOR_MAX_ITEMS:
+                    raise ValueError("CBOR map exceeds item limit")
                 key, pos = _cbor_item(buf, pos, depth + 1)
+                if type(key) not in (int, str, bytes):
+                    raise ValueError("CBOR map key must be int, str or bytes")
+                if key in mapping:
+                    raise ValueError(f"duplicate CBOR map key {key!r}")
                 val, pos = _cbor_item(buf, pos, depth + 1)
                 mapping[key] = val
             return mapping, pos
         count, pos = _cbor_uint(buf, pos, info)
+        if count > CBOR_MAX_ITEMS:
+            raise ValueError("CBOR map exceeds item limit")
         for _ in range(count):
             key, pos = _cbor_item(buf, pos, depth + 1)
+            if type(key) not in (int, str, bytes):
+                raise ValueError("CBOR map key must be int, str or bytes")
+            if key in mapping:
+                raise ValueError(f"duplicate CBOR map key {key!r}")
             val, pos = _cbor_item(buf, pos, depth + 1)
             mapping[key] = val
         return mapping, pos
@@ -167,7 +218,9 @@ def _cbor_item(buf: bytes, pos: int, depth: int = 0) -> tuple[object, int]:
 
 
 def cbor_decode(data: bytes) -> object:
-    """Decode one complete CBOR value from ``data``, rejecting trailing bytes."""
+    """Decode one complete CBOR value from ``data``, rejecting oversize inputs and trailing bytes."""
+    if len(data) > CBOR_MAX_BYTES:
+        raise ValueError(f"CBOR payload exceeds {CBOR_MAX_BYTES} bytes")
     value, end = _cbor_item(data, 0)
     if end != len(data):
         raise ValueError(f"trailing CBOR bytes at offset {end}")
@@ -176,6 +229,8 @@ def cbor_decode(data: bytes) -> object:
 
 def cbor_decode_prefix(data: bytes) -> tuple[object, int]:
     """Decode one CBOR value at the start of ``data`` and return ``(value, bytes_consumed)``."""
+    if len(data) > CBOR_MAX_BYTES:
+        raise ValueError(f"CBOR payload exceeds {CBOR_MAX_BYTES} bytes")
     return _cbor_item(data, 0)
 
 
@@ -204,8 +259,9 @@ def load_cose_public_key(cose_bytes: bytes) -> tuple[int, object]:
 
     kty = cose.get(1)
     alg = cose.get(3)
-    if alg == ALG_ES256 and kty == 2:
-        if cose.get(-1) != 1:
+    if type(alg) is int and type(kty) is int and alg == ALG_ES256 and kty == 2:
+        crv = cose.get(-1)
+        if type(crv) is not int or crv != 1:
             raise PasskeyError("bad_request", "ES256 COSE key must use P-256 curve (crv=1)")
         raw_x = cose.get(-2)
         raw_y = cose.get(-3)
@@ -219,17 +275,21 @@ def load_cose_public_key(cose_bytes: bytes) -> tuple[int, object]:
             raise PasskeyError("bad_request", f"invalid P-256 public key: {exc}") from None
         return ALG_ES256, pub
 
-    if alg == ALG_RS256 and kty == 3:
+    if type(alg) is int and type(kty) is int and alg == ALG_RS256 and kty == 3:
         raw_n = cose.get(-1)
         raw_e = cose.get(-2)
         if not isinstance(raw_n, bytes) or not isinstance(raw_e, bytes) or not raw_n or not raw_e:
             raise PasskeyError("bad_request", "RS256 COSE key missing n/e parameters")
         n = int.from_bytes(raw_n, "big")
         e = int.from_bytes(raw_e, "big")
+        if e < RSA_MIN_EXPONENT or (e % 2) == 0:
+            raise PasskeyError("bad_request", f"RS256 public exponent must be odd and >= {RSA_MIN_EXPONENT}")
         try:
             pub = rsa.RSAPublicNumbers(e, n).public_key()
         except ValueError as exc:
             raise PasskeyError("bad_request", f"invalid RSA public key: {exc}") from None
+        if pub.key_size < RSA_MIN_BITS or pub.key_size > RSA_MAX_BITS:
+            raise PasskeyError("bad_request", f"RS256 key size {pub.key_size} outside {RSA_MIN_BITS}..{RSA_MAX_BITS} bits")
         return ALG_RS256, pub
 
     raise PasskeyError("bad_request", f"unsupported COSE key algorithm {alg!r} / kty {kty!r}")
@@ -252,6 +312,16 @@ def parse_auth_data(raw: bytes, expect_attested: bool = False) -> ParsedAuthData
         raise PasskeyError("bad_request", "authenticatorData shorter than 37 bytes")
     rp_id_hash, flags, sign_count = struct.unpack_from(">32sBI", raw, 0)
     if not expect_attested:
+        trailing = raw[37:]
+        if trailing:
+            if not (flags & FLAG_ED):
+                raise PasskeyError("bad_request", "unexpected trailing bytes in authData without ED flag")
+            try:
+                ext_obj = cbor_decode(trailing)
+            except ValueError as exc:
+                raise PasskeyError("bad_request", f"invalid authData extension CBOR: {exc}") from None
+            if not isinstance(ext_obj, dict):
+                raise PasskeyError("bad_request", "authData extensions must be a CBOR map")
         return ParsedAuthData(rp_id_hash=rp_id_hash, flags=flags, sign_count=sign_count)
     if not (flags & FLAG_AT):
         raise PasskeyError("bad_request", "attested credential data flag not set")
@@ -259,6 +329,8 @@ def parse_auth_data(raw: bytes, expect_attested: bool = False) -> ParsedAuthData
         raise PasskeyError("bad_request", "attested credential data truncated")
     # Skip 16-byte AAGUID at raw[37:53].
     (cred_len,) = struct.unpack(">H", raw[53:55])
+    if cred_len < 1 or cred_len > CREDENTIAL_ID_MAX_BYTES:
+        raise PasskeyError("bad_request", f"credential ID length {cred_len} outside 1..{CREDENTIAL_ID_MAX_BYTES}")
     if len(raw) < 55 + cred_len:
         raise PasskeyError("bad_request", "credential ID truncated")
     credential_id = raw[55 : 55 + cred_len]
@@ -267,6 +339,16 @@ def parse_auth_data(raw: bytes, expect_attested: bool = False) -> ParsedAuthData
         _, consumed = cbor_decode_prefix(cose_slice)
     except ValueError as exc:
         raise PasskeyError("bad_request", f"invalid COSE key in authData: {exc}") from None
+    trailing = cose_slice[consumed:]
+    if trailing:
+        if not (flags & FLAG_ED):
+            raise PasskeyError("bad_request", "unexpected trailing bytes in attested authData without ED flag")
+        try:
+            ext_obj = cbor_decode(trailing)
+        except ValueError as exc:
+            raise PasskeyError("bad_request", f"invalid attested authData extension CBOR: {exc}") from None
+        if not isinstance(ext_obj, dict):
+            raise PasskeyError("bad_request", "attested authData extensions must be a CBOR map")
     return ParsedAuthData(
         rp_id_hash=rp_id_hash,
         flags=flags,
@@ -297,6 +379,8 @@ def _verify_client_data(
         raise PasskeyError("bad_request", "clientDataJSON must be an object")
     if payload.get("type") != expected_type:
         raise PasskeyError("bad_request", f"unexpected clientDataJSON type {payload.get('type')!r}")
+    if payload.get("crossOrigin") is True:
+        raise PasskeyError("origin_invalid", "crossOrigin WebAuthn assertions are not allowed")
     got_challenge = str(payload.get("challenge") or "")
     if not got_challenge or not hmac.compare_digest(got_challenge, expected_challenge):
         raise PasskeyError("forbidden", "WebAuthn challenge mismatch")
@@ -316,9 +400,15 @@ class _PendingChallenge:
 class PasskeyManager:
     """Stateful WebAuthn challenge manager and registration/authentication verifier."""
 
-    def __init__(self, rp_name: str = "Covey Hub", challenge_ttl: float = CHALLENGE_TTL):
+    def __init__(
+        self,
+        rp_name: str = "Covey Hub",
+        challenge_ttl: float = CHALLENGE_TTL,
+        max_challenges: int = MAX_PENDING_CHALLENGES,
+    ):
         self.rp_name = rp_name
         self.challenge_ttl = float(challenge_ttl)
+        self.max_challenges = max(1, int(max_challenges))
         self._lock = threading.Lock()
         self._challenges: dict[str, _PendingChallenge] = {}
 
@@ -331,6 +421,8 @@ class PasskeyManager:
         token = b64url_encode(secrets.token_bytes(32))
         with self._lock:
             self._prune(now)
+            if len(self._challenges) >= self.max_challenges:
+                raise PasskeyError("rate_limited", "too many pending WebAuthn challenges")
             self._challenges[token] = _PendingChallenge(kind=kind, rp_id=rp_id, expires_at=now + self.challenge_ttl)
         return token
 

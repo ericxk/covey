@@ -532,7 +532,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_DATA_HOME` | `core/paths.py`、`app/unified.py`（插件数据根）、`core/app_manifest.py`（`plugin_paths_for`：留下的插件目录按它分开记）、`service/doctor.py`（诊断里自托管网页的数据根）、`service/web_selfhost.py`（`wanted`：自托管网页的数据放它下面的 `web/`）、`service/browser_host.py`（`wanted`：常驻浏览器在它下面的 `web-browser/`，Playwright 的解释器也按它找）、`core/devices.py`（找 `devices.json`）、`core/extensions.py`（找本部署启用、停用的扩展 `extensions/enabled`）、`service/manager.py`（`install_record`：换主目录时一起改的 `install.json` 在哪个数据根，读服务清单里的值） | 按 [数据目录](operations.md#数据目录) 推算 | 否 |
 | `COVEY_WORKTREE_ROOT` | `core/paths.py`（`worktree_root`、`worktree_root_override`）、`core/workspaces.py`、`core/topic_repos.py`、`core/maintenance_rules.py` | `<数据根>/worktrees`；设了后话题 worktree 与只读镜像落到该目录（如大容量数据卷） | 否 |
 | `COVEY_TMPDIR` | `core/paths.py`（`tmpdir`、`tmpdir_override`）、`core/local_paths.py`（`runtime_tmp`、`deploy_tmp`）、`service/manager.py`、`core/home.py`、`core/maintenance_rules.py` | `<状态目录>/tmp`；设了后服务与任务进程的 `TMPDIR`/`TMP`/`TEMP` 落到该本地目录并纳入维护清理 | 否 |
-| `COVEY_SERVICE_ROOT` | `core/paths.py`、`core/maintenance_rules.py` | `<数据根>/bridge-services` | 否 |
+| `COVEY_SERVICE_ROOT` | `core/paths.py`、`core/maintenance_rules.py`、`hub/state_bridge.py` | `<数据根>/bridge-services` | 否 |
 | `COVEY_STATE_DIR`；`LARK_CLAUDE_BRIDGE_STATE_DIR`、`LARK_DSH_BRIDGE_STATE_DIR`、`COVEY_AGY_STATE_DIR`、`COVEY_ACP_STATE_DIR` | `app/harnesses.py`（只有默认 Harness 读，其余总用 Bridge 的 `--state-dir`） | `<数据根>/<Harness 的目录名>` | 否 |
 | `COVEY_PROFILE` | `backends/codex/bridge.py`、`backends/dsh/bridge.py`、`backends/agy/bridge.py`、`backends/acp/bridge.py`（Bridge 的 `--profile`） | 空：lark-cli 的默认 profile | 否 |
 | `COVEY_FEISHU_DIRECT` | `feishu/sdk.py` | 开：直连飞书，`0` 走代理 | 否 |
@@ -575,8 +575,8 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_HUB_TLS_CERT`、`COVEY_HUB_TLS_KEY` | `hub/config.py`（`own_tls`） | 空：用自动生成的自签证书（`<数据根>/hub/tls/`）。两个都写绝对路径才用自己的证书，私钥权限要 600 | 否 |
 | `COVEY_PROXY_PROFILE` | `app/proxy/proxy.py`、`feishu/docs.py` | 空：代答不可用；笔记飞书同步改探默认 profile | 否 |
 | `COVEY_PROXY_GROUP_NAME` | `app/proxy/proxy.py` | `代答`：第一次开启代答时新建的群名 | 否 |
-| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`（配了锁根即自动启用本机实时通道）、`core/turn_index.py`（老对话全文索引放在锁根里）、`core/lock_root.py`、`service/install.py`、`service/manager.py`、`service/doctor.py`、`service/state_host.py`（状态服务的 socket 放在锁根里）、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)），老对话全文索引只在状态目录在本地盘时建在状态目录里；设了后同机服务共用锁目录、自动启用本机实时通道，老对话全文索引建在锁目录里 | 否 |
-| `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py`、`service/state_host.py`（只有 Manager 下的 Bridge 才看护状态服务） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
+| `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`（配了锁根即自动启用本机实时通道）、`core/turn_index.py`（老对话全文索引放在锁根里）、`core/lock_root.py`、`service/install.py`、`service/manager.py`、`service/doctor.py`、`service/state_host.py`（状态服务的 socket 放在锁根里）、`service/hub_host.py`（Hub 单实例锁与控制/隧道 socket 放在锁根里）、`hub/state_bridge.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)），老对话全文索引只在状态目录在本地盘时建在状态目录里；设了后同机服务共用锁目录、自动启用本机实时通道，老对话全文索引建在锁目录里 | 否 |
+| `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py`、`service/state_host.py`（只有 Manager 下的 Bridge 才看护状态服务）、`service/hub_host.py`（只有 Manager 下的 Bridge 才兜底看护 Hub） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
 | `COVEY_TASK_DIR`（旧名 `LARK_BRIDGE_TASK_DIR`） | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/local_paths.py`（忽略任务壳注入的 `XDG_*` 临时缓存目录）、`core/turn_cli.py`、`service/manager.py`（有它或它的旧名就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址；旧版本的任务进程只设旧名） | 任务进程给本轮命令设置，不要手设 | 否 |

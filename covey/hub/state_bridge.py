@@ -14,9 +14,11 @@ import itertools
 import json
 import logging
 import os
+import time
+from collections import deque
 from pathlib import Path
 
-from covey.core import browser_client, paths
+from covey.core import browser_client, env as cenv, file_lock, paths
 from covey.state import place, wire
 from covey.hub import version as hub_version
 
@@ -31,6 +33,7 @@ POOL_MIN = 2
 POOL_MAX = 4
 BACKOFF_MIN = 0.05
 BACKOFF_MAX = 2.0
+DISCOVERY_INTERVAL = 10.0
 
 
 class StateBridgeError(Exception):
@@ -83,11 +86,14 @@ async def _write_frame(writer: asyncio.StreamWriter, message: dict, timeout: flo
 
 
 async def _read_frame(reader: asyncio.StreamReader, timeout: float) -> dict:
-    raw_head = await asyncio.wait_for(reader.readexactly(wire.HEADER.size), timeout)
-    (size,) = wire.HEADER.unpack(raw_head)
-    if size > wire.MAX_FRAME:
-        raise wire.TooLarge(f"state frame {size} exceeds {wire.MAX_FRAME}")
-    body = await asyncio.wait_for(reader.readexactly(size), timeout) if size else b""
+    try:
+        raw_head = await asyncio.wait_for(reader.readexactly(wire.HEADER.size), timeout)
+        (size,) = wire.HEADER.unpack(raw_head)
+        if size > wire.MAX_FRAME:
+            raise wire.TooLarge(f"state frame {size} exceeds {wire.MAX_FRAME}")
+        body = await asyncio.wait_for(reader.readexactly(size), timeout) if size else b""
+    except (asyncio.IncompleteReadError, EOFError):
+        raise ConnectionError("state socket closed (EOF)") from None
     parsed = json.loads(body.decode("utf-8"))
     if not isinstance(parsed, dict):
         raise ValueError("state frame is not a JSON object")
@@ -212,9 +218,8 @@ class BotStateBridge:
         self.connected: bool = False
 
         self._listeners: list = []
-        self._pool: asyncio.Queue[_AsyncStateConn] = asyncio.Queue(maxsize=self.pool_size)
-        self._pool_created = 0
-        self._pool_lock = asyncio.Lock()
+        self._pool_sem = asyncio.Semaphore(self.pool_size)
+        self._idle: deque[_AsyncStateConn] = deque()
         self._watch_task: asyncio.Task | None = None
         self._watch_conn: _AsyncStateConn | None = None
         self._stopping = asyncio.Event()
@@ -254,60 +259,30 @@ class BotStateBridge:
                 await task
         self._watch_task = None
         self.connected = False
-        while not self._pool.empty():
-            conn = self._pool.get_nowait()
+        while self._idle:
+            conn = self._idle.popleft()
             conn.close()
-        self._pool_created = 0
-
-    async def _acquire_pool_conn(self) -> _AsyncStateConn:
-        with contextlib.suppress(asyncio.QueueEmpty):
-            conn = self._pool.get_nowait()
-            if conn.connected:
-                return conn
-            conn.close()
-            async with self._pool_lock:
-                self._pool_created = max(0, self._pool_created - 1)
-
-        async with self._pool_lock:
-            if self._pool_created < self.pool_size:
-                self._pool_created += 1
-                create_new = True
-            else:
-                create_new = False
-
-        if create_new:
-            conn = _AsyncStateConn(self.socket_path, self._release)
-            try:
-                await conn.connect(timeout=self.query_timeout)
-            except BaseException:
-                async with self._pool_lock:
-                    self._pool_created = max(0, self._pool_created - 1)
-                raise
-            return conn
-
-        conn = await self._pool.get()
-        if not conn.connected:
-            await conn.connect(timeout=self.query_timeout)
-        return conn
-
-    async def _release_pool_conn(self, conn: _AsyncStateConn, healthy: bool) -> None:
-        if healthy and conn.connected and not self._stopping.is_set():
-            try:
-                self._pool.put_nowait(conn)
-                return
-            except asyncio.QueueFull:
-                pass
-        conn.close()
-        async with self._pool_lock:
-            self._pool_created = max(0, self._pool_created - 1)
 
     async def query(self, op: str, args: dict | None = None, timeout: float | None = None) -> dict:
-        """Execute a short RPC query against the mounted bot's UDS pool (default 5s timeout)."""
-        deadline = self.query_timeout if timeout is None else float(timeout)
-        conn = await self._acquire_pool_conn()
+        """Execute a short RPC query against the mounted bot's Semaphore-bounded UDS pool."""
+        total_timeout = max(0.05, self.query_timeout if timeout is None else float(timeout))
+        deadline = time.monotonic() + total_timeout
+        await asyncio.wait_for(self._pool_sem.acquire(), total_timeout)
+        conn: _AsyncStateConn | None = None
         healthy = False
         try:
-            result, _ = await conn.call(op, args or {}, timeout=deadline)
+            while self._idle:
+                candidate = self._idle.popleft()
+                if candidate.connected:
+                    conn = candidate
+                    break
+                candidate.close()
+            if conn is None:
+                rem = max(0.05, deadline - time.monotonic())
+                conn = _AsyncStateConn(self.socket_path, self._release)
+                await conn.connect(timeout=rem)
+            rem = max(0.05, deadline - time.monotonic())
+            result, _ = await conn.call(op, args or {}, timeout=rem)
             healthy = True
             return result
         except StateBridgeError:
@@ -315,7 +290,54 @@ class BotStateBridge:
             healthy = True
             raise
         finally:
-            await self._release_pool_conn(conn, healthy)
+            if conn is not None:
+                if healthy and conn.connected and not self._stopping.is_set():
+                    self._idle.append(conn)
+                else:
+                    conn.close()
+            self._pool_sem.release()
+
+    async def _probe_cursor(self, conn: _AsyncStateConn, generation: str) -> tuple[str, int, int]:
+        """Accurately read ``(generation, head_seq, min_seq)`` without broadcasting historical rows."""
+        try:
+            res, _ = await conn.call(
+                "changes.since",
+                {"generation": generation, "after_seq": 0, "limit": 1},
+                timeout=self.query_timeout,
+            )
+            gen = str(res.get("generation") or generation)
+            head = int(res.get("latest_seq") or 0)
+            min_s = int(res.get("min_changes_seq") or 0)
+            return gen, head, min_s
+        except StateBridgeError as exc:
+            if exc.code in ("cursor_expired", "generation_changed"):
+                detail = exc.detail or {}
+                gen = str(detail.get("generation") or conn.generation or generation)
+                min_s = int(detail.get("min_seq") or 0)
+                head = int(detail.get("head_seq") or 0)
+                return gen, max(head, max(min_s - 1, 0)), min_s
+            if exc.code != "unknown_op":
+                raise
+
+        # Fallback for servers exposing status/changes.watch without changes.since.
+        try:
+            res, _ = await conn.call(
+                "changes.watch",
+                {"generation": generation, "after_seq": 0, "limit": 1, "wait_ms": 0},
+                timeout=self.query_timeout,
+            )
+            gen = str(res.get("generation") or generation)
+            head = int(res.get("latest_seq") or 0)
+            min_s = int(res.get("min_changes_seq") or 0)
+            return gen, head, min_s
+        except StateBridgeError as exc:
+            if exc.code in ("cursor_expired", "generation_changed"):
+                detail = exc.detail or {}
+                gen = str(detail.get("generation") or conn.generation or generation)
+                min_s = int(detail.get("min_seq") or 0)
+                head = int(detail.get("head_seq") or 0)
+                return gen, max(head, max(min_s - 1, 0)), min_s
+            raise
 
     async def _watch_loop(self) -> None:
         delay = self.backoff_min
@@ -324,40 +346,48 @@ class BotStateBridge:
             self._watch_conn = conn
             try:
                 hello = await conn.connect(timeout=self.query_timeout)
-                self.connected = True
-                delay = self.backoff_min
+                if hello.get("busy") or hello.get("warm") is False:
+                    raise StateBridgeError("busy", "state service is warming up or draining")
                 new_epoch = conn.epoch
                 new_gen = conn.generation or str(hello.get("generation") or "")
-                latest_seq = int(hello.get("latest_seq") or 0)
-                min_seq = int(hello.get("min_changes_seq") or 0)
-                if self.generation and new_gen and new_gen != self.generation:
-                    self.generation = new_gen
+                if not new_gen:
+                    raise StateBridgeError("busy", "state service has not published a generation")
+
+                if not self.generation:
+                    probed_gen, latest_seq, min_seq = await self._probe_cursor(conn, new_gen)
+                    self.generation = probed_gen
                     self.head_seq = latest_seq
                     self.min_seq = min_seq
+                    self.epoch = new_epoch
+                    self.connected = True
+                    self._emit(
+                        CursorReady(
+                            bot_id=self.bot_id,
+                            generation=probed_gen,
+                            head_seq=latest_seq,
+                            min_seq=min_seq,
+                            epoch=new_epoch,
+                        )
+                    )
+                elif new_gen != self.generation:
+                    probed_gen, latest_seq, min_seq = await self._probe_cursor(conn, new_gen)
+                    self.generation = probed_gen
+                    self.head_seq = latest_seq
+                    self.min_seq = min_seq
+                    self.epoch = new_epoch
+                    self.connected = True
                     self._emit(
                         ResyncNotice(
                             bot_id=self.bot_id,
                             reason="generation_changed",
-                            generation=new_gen,
+                            generation=probed_gen,
                             min_seq=min_seq,
                             head_seq=latest_seq,
                         )
                     )
-                elif not self.generation:
-                    self.generation = new_gen
-                    self.head_seq = latest_seq
-                    self.min_seq = min_seq
-                    if new_gen:
-                        self._emit(
-                            CursorReady(
-                                bot_id=self.bot_id,
-                                generation=new_gen,
-                                head_seq=latest_seq,
-                                min_seq=min_seq,
-                                epoch=new_epoch,
-                            )
-                        )
-                self.epoch = new_epoch
+                else:
+                    self.epoch = new_epoch
+                    self.connected = True
 
                 while not self._stopping.is_set():
                     watch_args = {
@@ -370,6 +400,7 @@ class BotStateBridge:
                         res, reply_epoch = await conn.call("changes.watch", watch_args, timeout=self.watch_timeout)
                     except StateBridgeError as exc:
                         if exc.code in ("generation_changed", "cursor_expired"):
+                            delay = self.backoff_min
                             detail = exc.detail or {}
                             gen = str(detail.get("generation") or conn.generation or self.generation)
                             min_s = int(detail.get("min_seq") or 0)
@@ -390,11 +421,13 @@ class BotStateBridge:
                             continue
                         raise
 
+                    delay = self.backoff_min
                     if reply_epoch is not None and self.epoch is not None and reply_epoch != self.epoch:
                         self.epoch = reply_epoch
                         raise ConnectionError(f"state service epoch changed to {reply_epoch}")
 
                     rows = res.get("rows") if isinstance(res.get("rows"), list) else []
+                    more = bool(res.get("more"))
                     res_gen = str(res.get("generation") or self.generation)
                     res_min = int(res.get("min_changes_seq") or self.min_seq)
                     res_head = int(res.get("latest_seq") or self.head_seq)
@@ -403,13 +436,14 @@ class BotStateBridge:
                     self.min_seq = res_min
                     if rows:
                         last_row_seq = int(rows[-1].get("seq") or res_head)
-                        self.head_seq = max(self.head_seq, last_row_seq)
+                        batch_head = last_row_seq if more else max(res_head, last_row_seq)
+                        self.head_seq = max(self.head_seq, batch_head)
                         self._emit(
                             ChangeBatch(
                                 bot_id=self.bot_id,
                                 generation=self.generation,
                                 rows=tuple(rows),
-                                head_seq=max(res_head, self.head_seq),
+                                head_seq=batch_head,
                                 min_seq=self.min_seq,
                                 epoch=reply_epoch,
                             )
@@ -418,7 +452,7 @@ class BotStateBridge:
                         self.head_seq = max(self.head_seq, res_head)
             except asyncio.CancelledError:
                 raise
-            except (OSError, ValueError, wire.TooLarge, asyncio.TimeoutError, StateBridgeError) as exc:
+            except (OSError, EOFError, ValueError, wire.TooLarge, asyncio.TimeoutError, StateBridgeError) as exc:
                 self.connected = False
                 _LOG.debug("state_bridge watch reconnect for %s in %.2fs (%s)", self.bot_id, delay, exc)
             finally:
@@ -440,7 +474,9 @@ class StateBridgeRegistry:
     def __init__(self, data_home: Path | str):
         self.data_home = Path(data_home)
         self._bots: dict[str, BotStateBridge] = {}
+        self._discovered_ids: set[str] = set()
         self._listeners: list = []
+        self._discovery_task: asyncio.Task | None = None
 
     def add_listener(self, callback) -> None:
         """Subscribe to events from all currently and subsequently mounted bots."""
@@ -476,6 +512,7 @@ class StateBridgeRegistry:
 
     async def unmount(self, bot_id: str) -> None:
         """Stop and remove a mounted bot bridge."""
+        self._discovered_ids.discard(bot_id)
         bridge = self._bots.pop(bot_id, None)
         if bridge is not None:
             await bridge.stop()
@@ -493,13 +530,20 @@ class StateBridgeRegistry:
         first = self._bots[sorted(self._bots)[0]]
         return (first.generation or "default", first.head_seq, first.min_seq)
 
-    def discover_manifests(self, service_root: Path | None = None, lock_root: str | None = None) -> list[str]:
-        """Discover running bots belonging to ``self.data_home`` from Manager service manifests."""
-        root = service_root or (self.data_home / "bridge-services")
+    def _scan_manifests(
+        self,
+        service_root: Path | None = None,
+        lock_root: str | None = None,
+    ) -> dict[str, Path]:
+        if service_root is not None:
+            root = Path(service_root)
+        else:
+            env_svc_root = cenv.get("COVEY_SERVICE_ROOT", "")
+            root = Path(env_svc_root) if env_svc_root else (self.data_home / "bridge-services")
         services_dir = root / "services"
         if not services_dir.is_dir():
-            return []
-        mounted: list[str] = []
+            return {}
+        desired: dict[str, Path] = {}
         resolved_home = self.data_home.resolve()
         for manifest_file in sorted(services_dir.glob("*.json")):
             try:
@@ -511,21 +555,86 @@ class StateBridgeRegistry:
             raw_dir = manifest.get("state_dir")
             if not isinstance(raw_dir, str) or not raw_dir:
                 continue
-            bot_dir = Path(raw_dir).expanduser().resolve()
-            env_map = manifest.get("environment") if isinstance(manifest.get("environment"), dict) else {}
-            owner_home = paths.configured_data_home(env_map)
-            belongs = (owner_home == resolved_home) if owner_home is not None else bot_dir.is_relative_to(resolved_home)
-            if not belongs:
+            try:
+                bot_dir = Path(raw_dir).expanduser().resolve()
+                env_map = manifest.get("environment") if isinstance(manifest.get("environment"), dict) else {}
+                owner_home = paths.configured_data_home(env_map)
+                belongs = (owner_home == resolved_home) if owner_home is not None else bot_dir.is_relative_to(resolved_home)
+                if not belongs:
+                    continue
+                bot_id = str(manifest.get("id") or place.service_key(bot_dir))
+                bot_lock_root = cenv.get(file_lock.LOCK_ROOT_ENV, None, env_map) or lock_root
+                sock = place.socket_path(bot_lock_root, place.service_key(bot_dir))
+            except (OSError, ValueError) as exc:
+                _LOG.warning("skipping state manifest %s: %s", manifest_file.name, exc)
                 continue
-            bot_id = str(manifest.get("id") or place.service_key(bot_dir))
-            sock = place.socket_path(lock_root, place.service_key(bot_dir))
-            self.mount(bot_id, sock, auto_start=True)
-            mounted.append(bot_id)
+            desired[bot_id] = sock
+        return desired
+
+    def discover_manifests(self, service_root: Path | None = None, lock_root: str | None = None) -> list[str]:
+        """Discover running bots belonging to ``self.data_home`` from Manager service manifests."""
+        desired = self._scan_manifests(service_root=service_root, lock_root=lock_root)
+        mounted: list[str] = []
+        for bot_id, sock in desired.items():
+            try:
+                self.mount(bot_id, sock, auto_start=True)
+                self._discovered_ids.add(bot_id)
+                mounted.append(bot_id)
+            except (OSError, ValueError) as exc:
+                _LOG.warning("failed to mount discovered bot %s: %s", bot_id, exc)
         return mounted
 
+    async def sync_manifests(self, service_root: Path | None = None, lock_root: str | None = None) -> list[str]:
+        """Reconcile discovered bots against running manifests: mount added bots and unmount stopped ones."""
+        desired = self._scan_manifests(service_root=service_root, lock_root=lock_root)
+        stale_ids = [bid for bid in list(self._discovered_ids) if bid not in desired]
+        for bid in stale_ids:
+            await self.unmount(bid)
+        mounted: list[str] = []
+        for bot_id, sock in desired.items():
+            existing = self._bots.get(bot_id)
+            if existing is not None and existing.socket_path != sock:
+                await self.unmount(bot_id)
+            try:
+                self.mount(bot_id, sock, auto_start=True)
+                self._discovered_ids.add(bot_id)
+                mounted.append(bot_id)
+            except (OSError, ValueError) as exc:
+                _LOG.warning("failed to mount discovered bot %s: %s", bot_id, exc)
+        return mounted
+
+    def start_discovery(
+        self,
+        service_root: Path | None = None,
+        lock_root: str | None = None,
+        interval: float = DISCOVERY_INTERVAL,
+    ) -> None:
+        """Start periodic background reconciliation of running bot manifests."""
+        if self._discovery_task is not None and not self._discovery_task.done():
+            return
+        period = max(0.5, float(interval))
+
+        async def _loop() -> None:
+            while True:
+                await asyncio.sleep(period)
+                try:
+                    await self.sync_manifests(service_root=service_root, lock_root=lock_root)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - periodic discovery never crashes hub
+                    _LOG.warning("periodic manifest discovery failed: %s", exc)
+
+        self._discovery_task = asyncio.create_task(_loop(), name="state-manifest-discovery")
+
     async def stop_all(self) -> None:
-        """Stop all mounted bot bridges cleanly."""
+        """Stop periodic discovery and all mounted bot bridges cleanly."""
+        if self._discovery_task is not None:
+            self._discovery_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._discovery_task
+            self._discovery_task = None
         bridges = list(self._bots.values())
         self._bots.clear()
+        self._discovered_ids.clear()
         for bridge in bridges:
             await bridge.stop()

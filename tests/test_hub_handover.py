@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 import socket
@@ -9,12 +10,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.hub import config as hub_config, http_proto, protocol, server as hub_server, ws_proto
+from covey.core import extensions, local_paths
+from covey.hub import auth, config as hub_config, http_proto, protocol, server as hub_server, version as hub_version, ws_proto
 from covey.service import hub_host, manager
 
 
@@ -238,6 +241,212 @@ class HubHotHandoverAndLockTest(unittest.TestCase):
                 mgr.ensure_hub()
             self.assertEqual(len(mgr.hub_keepers), 1)
             self.assertEqual(mock_tend.call_count, 1)
+
+    def test_cross_release_sources_no_loop_no_downgrade_lock_root_real_home_and_tunnel_hook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            # 1. Cross-release SOURCES addition: target release adds a new module to its own version.py SOURCES.
+            rel_v2 = base / "rel-v2"
+            (rel_v2 / "covey" / "hub").mkdir(parents=True)
+            (rel_v2 / "covey" / "hub" / "extra_mod.py").write_text("X = 1\n", encoding="utf-8")
+            (rel_v2 / "covey" / "hub" / "version.py").write_text(
+                'HUB_VERSION = 2\nSOURCES = ("hub/version.py", "hub/extra_mod.py")\n',
+                encoding="utf-8",
+            )
+            ver2, srcs2 = hub_version.release_spec(rel_v2)
+            self.assertEqual(ver2, 2)
+            self.assertEqual(srcs2, ("hub/version.py", "hub/extra_mod.py"))
+            hash_v2 = hub_version.code_hash(rel_v2)
+
+            # Old Manager (running HUB_VERSION=1) sees running Hub reporting v2 + hash_v2 -> stays running (no handover loop!).
+            keeper = hub_host.HubKeeper(lambda _msg: None)
+            target_v2 = hub_host.HubTarget(
+                data_home=base / "data",
+                data_key="abc123",
+                release=rel_v2,
+                python=sys.executable,
+                lock_root=str(base / "locks"),
+                cfg=hub_config.HubConfig(port=18660),
+                env=(),
+            )
+            with mock.patch.object(
+                hub_host,
+                "ping",
+                return_value={"ok": True, "version": 2, "code_hash": hash_v2, "port": 18660, "draining": False},
+            ):
+                self.assertEqual(keeper.tend(target_v2), "running")
+
+            # Older release target (HUB_VERSION=1) NEVER downgrades a running HUB_VERSION=2 Hub!
+            rel_v1 = base / "rel-v1"
+            (rel_v1 / "covey" / "hub").mkdir(parents=True)
+            (rel_v1 / "covey" / "hub" / "version.py").write_text(
+                'HUB_VERSION = 1\nSOURCES = ("hub/version.py",)\n',
+                encoding="utf-8",
+            )
+            target_v1 = dataclasses.replace(target_v2, release=rel_v1)
+            with mock.patch.object(
+                hub_host,
+                "ping",
+                return_value={"ok": True, "version": 2, "code_hash": hash_v2, "port": 18660, "draining": False},
+            ):
+                self.assertEqual(keeper.tend(target_v1), "running")
+
+            # 2. build_child_env overwrites sandboxed HOME with local_paths.real_home unconditionally.
+            fake_real = base / "real-home"
+            fake_real.mkdir()
+            with mock.patch.object(local_paths, "real_home", return_value=fake_real):
+                child_env = hub_host.build_child_env({"HOME": "/sandbox/tmp-home", "PATH": "/usr/bin"}, base / "data")
+            self.assertEqual(child_env["HOME"], str(fake_real))
+
+            # 3. main() and watch() read COVEY_LOCK_ROOT from environment when lock_root arg is omitted; watch checks COVEY_MANAGED.
+            lock_env = str(base / "env-locks")
+            Path(lock_env).mkdir(mode=0o700)
+            self.assertIsNone(hub_host.watch(base / "data", threading.Event(), lambda _m: None, environ={}))
+            with mock.patch.object(hub_host, "ctrl_call", return_value={"ok": True}) as mock_ctrl:
+                with mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": lock_env}, clear=False):
+                    rc = hub_host.main(["status", str(base / "data")])
+            self.assertEqual(rc, 0)
+            called_sock = mock_ctrl.call_args.args[0]
+            self.assertEqual(called_sock.parent, Path(lock_env).resolve())
+            self.assertEqual(
+                hub_host.tunnel_socket_path(base / "data", lock_root=lock_env).parent,
+                Path(lock_env).resolve(),
+            )
+
+            # 4. Multi-bot wanted() aggregates stagger when only the second bot sets COVEY_WEB_SELFHOST_DIR.
+            svc_root = base / "multi-data" / "bridge-services"
+            services = svc_root / "services"
+            services.mkdir(parents=True)
+            for idx, selfhost in ((1, ""), (2, str(base / "dist"))):
+                m = {
+                    "schema_version": 1,
+                    "id": f"b{idx}",
+                    "state_dir": str(base / "multi-data" / f"bot-{idx}"),
+                    "workdir": str(base),
+                    "command": [sys.executable, "-B", str(hub_host.RELEASE / "bin" / "covey_bridge.py")],
+                    "desired_state": "running",
+                    "environment": {
+                        "COVEY_DATA_HOME": str(base / "multi-data"),
+                        **({"COVEY_WEB_SELFHOST_DIR": selfhost} if selfhost else {}),
+                    },
+                }
+                (services / f"b{idx}.json").write_text(json.dumps(m), encoding="utf-8")
+            multi_targets = hub_host.wanted(svc_root, {"PATH": "/usr/bin"}, manager.service_environment)
+            self.assertEqual(len(multi_targets), 1)
+            self.assertEqual(multi_targets[0].cfg.port, 18660)
+
+            # 5. hub_tunnel extension hook read-only wiring (silent when disabled, supplies keyring + origins when enabled).
+            with mock.patch.dict(os.environ, {"COVEY_EXTENSIONS": ""}, clear=False):
+                with mock.patch.object(extensions, "hook", return_value=None):
+                    verifier_none, origins_none = hub_host._load_tunnel_hook(base / "data", {})
+            self.assertIsNone(verifier_none)
+            self.assertEqual(origins_none, ())
+
+            class _FakeTunnelHook:
+                @staticmethod
+                def verifier_config(_dh: Path, _env=None) -> dict:
+                    return {
+                        "owner_uid": "owner-ext",
+                        "public_keys": {"k1": b"\x01" * 32},
+                        "machine_id": "m-ext",
+                        "extra_origins": ["https://tunnel.example.com"],
+                    }
+
+            with mock.patch.object(extensions, "hook", return_value=_FakeTunnelHook):
+                verifier_ext, origins_ext = hub_host._load_tunnel_hook(base / "data", {})
+            self.assertIsInstance(verifier_ext, auth.TunnelVerifier)
+            assert verifier_ext is not None
+            self.assertEqual(verifier_ext.owner_uid, "owner-ext")
+            self.assertEqual(verifier_ext.key_ids, ("k1",))
+            self.assertEqual(origins_ext, ("https://tunnel.example.com",))
+
+    def test_drain_rejects_keepalive_requests_opaque_500_unauth_body_cap_and_port0_origin(self):
+        async def scenario() -> None:
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp)
+                srv = hub_server.HubServer(
+                    data_home=base / "data",
+                    cfg=hub_config.HubConfig(host="127.0.0.1", port=0),
+                    ctrl_sock_path=base / "ctrl.sock",
+                    tunnel_sock_path=base / "tunnel.sock",
+                    max_connections=8,
+                )
+
+                def exploding_router(req: http_proto.HttpRequest, _ctx: hub_server.RequestContext):
+                    if req.path == "/api/v1/boom":
+                        raise RuntimeError("sensitive internal secret detail")
+                    return None
+
+                srv.register_api_router(exploding_router)
+                await srv.start()
+                try:
+                    # port=0 must NOT pollute allowed_origins with port-80 http://127.0.0.1!
+                    self.assertNotIn("http://127.0.0.1", srv.auth.allowed_origins)
+                    self.assertIn(f"http://127.0.0.1:{srv.bound_port}", srv.auth.allowed_origins)
+
+                    # Unauthenticated POST > 64 KiB rejected 413 before allocating 10 MiB.
+                    r_big, w_big = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                    w_big.write(
+                        (
+                            f"POST /api/v1/auth/password HTTP/1.1\r\nHost: 127.0.0.1:{srv.bound_port}\r\n"
+                            f"Content-Length: {http_proto.UNAUTH_BODY_MAX + 10}\r\nConnection: close\r\n\r\n"
+                        ).encode("ascii")
+                    )
+                    await w_big.drain()
+                    resp_big = await asyncio.wait_for(r_big.read(4096), 3.0)
+                    w_big.close()
+                    self.assertIn(b"413 Payload Too Large", resp_big)
+
+                    # Unhandled router exception returns opaque 500 JSON (never leaks internal details).
+                    _, token = srv.store.create_device(label="ErrClient")
+                    r_err, w_err = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                    w_err.write(
+                        (
+                            f"GET /api/v1/boom HTTP/1.1\r\nHost: 127.0.0.1:{srv.bound_port}\r\n"
+                            f"Cookie: {protocol.SESSION_COOKIE}={token}\r\nConnection: close\r\n\r\n"
+                        ).encode("ascii")
+                    )
+                    await w_err.drain()
+                    resp_err = await asyncio.wait_for(r_err.read(4096), 3.0)
+                    w_err.close()
+                    self.assertIn(b"500 Internal Server Error", resp_err)
+                    self.assertNotIn(b"sensitive internal secret detail", resp_err)
+
+                    # Keep-Alive connection receives 503 once drain starts (no new requests accepted during drain).
+                    r_ka, w_ka = await asyncio.open_connection("127.0.0.1", srv.bound_port)
+                    req_hz = (
+                        f"GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{srv.bound_port}\r\nConnection: keep-alive\r\n\r\n"
+                    ).encode("ascii")
+                    w_ka.write(req_hz)
+                    await w_ka.drain()
+                    head1 = await asyncio.wait_for(r_ka.readuntil(b"\r\n\r\n"), 3.0)
+                    self.assertIn(b"200 OK", head1)
+                    cl1 = int(
+                        next(
+                            line.split(":", 1)[1].strip()
+                            for line in head1.decode("latin-1").splitlines()
+                            if line.lower().startswith("content-length:")
+                        )
+                    )
+                    await asyncio.wait_for(r_ka.readexactly(cl1), 3.0)
+
+                    srv.draining = True
+                    w_ka.write(req_hz)
+                    await w_ka.drain()
+                    resp2 = await asyncio.wait_for(r_ka.read(4096), 3.0)
+                    w_ka.close()
+                    self.assertIn(b"503 Service Unavailable", resp2)
+                    srv.draining = False
+
+                    # Unlink inode check never removes a successor's newly replaced socket path.
+                    fake_sock = base / "other.sock"
+                    fake_sock.write_text("successor", encoding="utf-8")
+                    hub_server._unlink_if_same(fake_sock, (0, 0))
+                    self.assertTrue(fake_sock.exists())
+                finally:
+                    await srv.stop(drain_timeout=0.3)
+
+        asyncio.run(scenario())
 
 
 if __name__ == "__main__":

@@ -1,16 +1,19 @@
 """Authentication, ``covey_hub_session`` cookies, CSRF/Origin guards and Ed25519 tunnel verification.
 
-Supports one-time ``/pair`` links, 4-digit terminal approval codes, ``scrypt`` passwords, WebAuthn Passkeys,
-instant WebSocket revocation on device removal, ``GET /api/v1/auth/capabilities`` reporting and mandatory
-Ed25519 + ``jti`` anti-replay + ``owner_uid`` verification for every request entering ``tunnel.sock``.
+Supports one-time ``/pair`` confirmation flows, 6-digit terminal approval codes, ``scrypt`` passwords,
+WebAuthn Passkeys, instant WebSocket revocation on device removal, ``GET /api/v1/auth/capabilities`` reporting
+and mandatory Ed25519 + ``typ``/``aud`` + ``jti`` anti-replay + ``owner_uid`` verification on ``tunnel.sock``.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import dataclasses
 import hashlib
 import hmac
+import html
 import json
+import math
 import secrets
 import threading
 import time
@@ -21,24 +24,35 @@ from urllib.parse import urlsplit
 from covey.hub import auth_store, config as hub_config, http_proto, passkey, protocol, webpush
 
 TUNNEL_OWNER_HEADER = "X-Covey-Verified-Owner"
+TUNNEL_ASSERTION_TYP = "covey-owner-assert"
+TUNNEL_ASSERTION_AUD = "covey-hub-owner"
 SCRYPT_N = 16384
 SCRYPT_R = 8
 SCRYPT_P = 1
 SCRYPT_DKLEN = 32
+PASSWORD_MAX_BYTES = 1024
 APPROVAL_TTL = 300.0
+APPROVAL_CODE_DIGITS = 6
+APPROVAL_MAX_PENDING = 5
 JTI_TTL = 120.0
 JTI_MAX_ENTRIES = 65536
 RATE_WINDOW_SECONDS = 60.0
 RATE_MAX_ATTEMPTS = 12
+RATE_MAX_KEYS = 4096
+RATE_GLOBAL_MAX_ATTEMPTS = 240
+SCRYPT_MAX_CONCURRENCY = 4
 
 
 def hash_password(password: str) -> str:
     """Hash ``password`` with stdlib ``hashlib.scrypt`` and a 16-byte random salt."""
-    if not password or len(password) < 8:
+    if not isinstance(password, str) or len(password) < 8:
         raise ValueError("password must be at least 8 characters")
+    raw_bytes = password.encode("utf-8")
+    if len(raw_bytes) > PASSWORD_MAX_BYTES:
+        raise ValueError(f"password must be at most {PASSWORD_MAX_BYTES} bytes")
     salt = secrets.token_bytes(16)
     derived = hashlib.scrypt(
-        password.encode("utf-8"),
+        raw_bytes,
         salt=salt,
         n=SCRYPT_N,
         r=SCRYPT_R,
@@ -52,7 +66,10 @@ def hash_password(password: str) -> str:
 
 def verify_password(password: str, encoded: str) -> bool:
     """Verify ``password`` against a ``hash_password`` record in constant time."""
-    if not password or not encoded:
+    if not isinstance(password, str) or not password or not encoded:
+        return False
+    raw_bytes = password.encode("utf-8")
+    if len(raw_bytes) > PASSWORD_MAX_BYTES:
         return False
     parts = encoded.split("$")
     if len(parts) != 6 or parts[0] != "scrypt":
@@ -63,8 +80,12 @@ def verify_password(password: str, encoded: str) -> bool:
         expected = base64.b64decode(parts[5])
     except ValueError:
         return False
+    if n_val <= 1 or n_val > 65536 or (n_val & (n_val - 1)) != 0 or not (1 <= r_val <= 16) or not (1 <= p_val <= 4):
+        return False
+    if not expected or len(expected) > 128:
+        return False
     derived = hashlib.scrypt(
-        password.encode("utf-8"),
+        raw_bytes,
         salt=salt,
         n=n_val,
         r=r_val,
@@ -74,32 +95,49 @@ def verify_password(password: str, encoded: str) -> bool:
     return hmac.compare_digest(derived, expected)
 
 
+def _peer_ip(peer: str) -> str:
+    """Extract only the client IP address from ``peer`` (stripping ephemeral TCP source ports)."""
+    text = str(peer or "").strip()
+    if not text:
+        return "local"
+    if text.startswith("[") and "]" in text:
+        return text[1 : text.index("]")]
+    if text.count(":") == 1:
+        host, port = text.rsplit(":", 1)
+        if port.isascii() and port.isdigit():
+            return host
+    return text
+
+
 def _normalize_origin(raw: str) -> str:
     text = str(raw or "").strip()
     if not text:
         return ""
     try:
         parts = urlsplit(text)
+        port = parts.port
     except ValueError:
         return ""
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https") or not parts.hostname or parts.path not in ("", "/") or parts.query or parts.fragment:
         return ""
+    if port is not None and (port <= 0 or port > 65535):
+        return ""
     host = parts.hostname.lower()
     if ":" in host:
         host = f"[{host}]"
     default_port = 80 if scheme == "http" else 443
-    port = parts.port
     return f"{scheme}://{host}" + (f":{port}" if port and port != default_port else "")
 
 
 def build_allowed_origins(cfg: hub_config.HubConfig, extra_origins: Iterable[str] = ()) -> frozenset[str]:
     """Compute exact allowed ``Origin`` values for loopback HTTP, public HTTPS and optional tunnel origins."""
     origins: set[str] = set()
-    port_suffix = "" if cfg.port == 80 else f":{cfg.port}"
-    for host in ("127.0.0.1", "localhost", "[::1]"):
-        origins.add(f"http://{host}{port_suffix}")
-    if cfg.public_enabled:
+    if cfg.port > 0:
+        port_suffix = "" if cfg.port == 80 else f":{cfg.port}"
+        for host in ("127.0.0.1", "localhost", "[::1]"):
+            origins.add(f"http://{host}{port_suffix}")
+    if cfg.public_enabled and cfg.public_port > 0:
         pub_suffix = "" if cfg.public_port == 443 else f":{cfg.public_port}"
         for name in cfg.public_names:
             origins.add(f"https://{hub_config.url_host(name).lower()}{pub_suffix}")
@@ -153,7 +191,7 @@ def _load_ed25519_public_key(raw: bytes | str):
 
 
 class TunnelVerifier:
-    """Enforce Ed25519 signature, ``exp``, 120s ``jti`` anti-replay and ``owner_uid`` on ``tunnel.sock``."""
+    """Enforce Ed25519 signature, ``typ``/``aud``, ``exp``, ``jti`` anti-replay and ``owner_uid`` on ``tunnel.sock``."""
 
     def __init__(
         self,
@@ -161,12 +199,14 @@ class TunnelVerifier:
         public_keys: dict[str, bytes | str] | None = None,
         machine_id: str = "",
         jti_ttl: float = JTI_TTL,
-        max_exp_ahead: float = 300.0,
+        max_exp_ahead: float = JTI_TTL,
+        max_jti_entries: int = JTI_MAX_ENTRIES,
     ):
         self.owner_uid = str(owner_uid or "").strip()
         self.machine_id = str(machine_id or "").strip()
-        self.jti_ttl = float(jti_ttl)
-        self.max_exp_ahead = float(max_exp_ahead)
+        self.jti_ttl = min(max(1.0, float(jti_ttl)), JTI_TTL)
+        self.max_exp_ahead = min(max(1.0, float(max_exp_ahead)), self.jti_ttl)
+        self.max_jti_entries = max(1, int(max_jti_entries))
         self._raw_keys: dict[str, bytes | str] = dict(public_keys or {})
         self._lock = threading.Lock()
         self._seen_jti: dict[str, float] = {}
@@ -180,22 +220,17 @@ class TunnelVerifier:
         return tuple(sorted(self._raw_keys))
 
     def _prune_jti(self, now: float) -> None:
-        cutoff = now - self.jti_ttl
-        expired = [jti for jti, seen_at in self._seen_jti.items() if seen_at < cutoff]
+        expired = [jti for jti, exp_at in self._seen_jti.items() if exp_at < now]
         for jti in expired:
             self._seen_jti.pop(jti, None)
-        if len(self._seen_jti) > JTI_MAX_ENTRIES:
-            oldest = sorted(self._seen_jti.items(), key=lambda item: item[1])[: len(self._seen_jti) - JTI_MAX_ENTRIES]
-            for jti, _ in oldest:
-                self._seen_jti.pop(jti, None)
 
     def verify(self, header_value: str, now: float | None = None) -> TunnelIdentity:
         """Verify ``X-Covey-Verified-Owner``; raises ``TunnelAuthError`` (mapped to HTTP 403) on any defect."""
         if not self.owner_uid or not self._raw_keys:
             raise TunnelAuthError("tunnel verifier is not configured with owner_uid and public keys")
         token = str(header_value or "").strip()
-        if not token:
-            raise TunnelAuthError(f"missing {TUNNEL_OWNER_HEADER} header")
+        if not token or not token.isascii():
+            raise TunnelAuthError(f"missing or non-ASCII {TUNNEL_OWNER_HEADER} header")
         parts = token.split(".")
         if len(parts) != 3 or not all(parts):
             raise TunnelAuthError(f"malformed {TUNNEL_OWNER_HEADER} assertion")
@@ -222,36 +257,64 @@ class TunnelVerifier:
         except InvalidSignature:
             raise TunnelAuthError("invalid Ed25519 tunnel assertion signature") from None
 
+        def _reject_const(tok: str) -> None:
+            raise ValueError(f"unsupported JSON constant {tok}")
+
         try:
-            payload = json.loads(payload_bytes.decode("utf-8"))
+            payload = json.loads(payload_bytes.decode("utf-8"), parse_constant=_reject_const)
         except (UnicodeDecodeError, ValueError):
             raise TunnelAuthError("invalid tunnel assertion JSON payload") from None
         if not isinstance(payload, dict):
             raise TunnelAuthError("tunnel assertion payload must be an object")
 
-        owner_uid = str(payload.get("owner_uid") or "")
-        machine_id = str(payload.get("machine_id") or "")
-        jti = str(payload.get("jti") or "")
+        raw_typ = payload.get("typ")
+        raw_aud = payload.get("aud")
+        if (
+            not isinstance(raw_typ, str)
+            or not hmac.compare_digest(raw_typ, TUNNEL_ASSERTION_TYP)
+            or not isinstance(raw_aud, str)
+            or not hmac.compare_digest(raw_aud, TUNNEL_ASSERTION_AUD)
+        ):
+            raise TunnelAuthError("tunnel assertion typ or aud mismatch")
+
+        raw_owner = payload.get("owner_uid")
+        raw_machine = payload.get("machine_id")
+        raw_jti = payload.get("jti")
         raw_exp = payload.get("exp")
-        if not owner_uid or not jti or not isinstance(raw_exp, (int, float)) or isinstance(raw_exp, bool):
+        if (
+            not isinstance(raw_owner, str)
+            or not raw_owner.strip()
+            or not isinstance(raw_jti, str)
+            or not raw_jti.strip()
+            or not isinstance(raw_exp, (int, float))
+            or isinstance(raw_exp, bool)
+        ):
             raise TunnelAuthError("tunnel assertion missing owner_uid, jti or numeric exp")
+        exp = float(raw_exp)
+        if not math.isfinite(exp):
+            raise TunnelAuthError("tunnel assertion exp must be finite")
+
+        owner_uid = raw_owner
+        jti = raw_jti
+        machine_id = raw_machine if isinstance(raw_machine, str) else ""
 
         ts = time.time() if now is None else float(now)
-        exp = float(raw_exp)
         if exp < ts:
             raise TunnelAuthError("tunnel assertion expired")
         if exp > ts + self.max_exp_ahead:
             raise TunnelAuthError("tunnel assertion exp too far in future")
         if not hmac.compare_digest(owner_uid, self.owner_uid):
             raise TunnelAuthError("tunnel assertion owner_uid mismatch")
-        if self.machine_id and not hmac.compare_digest(machine_id, self.machine_id):
+        if self.machine_id and (not machine_id or not hmac.compare_digest(machine_id, self.machine_id)):
             raise TunnelAuthError("tunnel assertion machine_id mismatch")
 
         with self._lock:
             self._prune_jti(ts)
             if jti in self._seen_jti:
                 raise TunnelAuthError("tunnel assertion jti replay detected")
-            self._seen_jti[jti] = ts
+            if len(self._seen_jti) >= self.max_jti_entries:
+                raise TunnelAuthError("tunnel jti replay cache full")
+            self._seen_jti[jti] = exp
 
         return TunnelIdentity(kid=kid, owner_uid=owner_uid, machine_id=machine_id, exp=exp, jti=jti)
 
@@ -265,28 +328,57 @@ class _ApprovalEntry:
     code: str
     label: str
     ua_summary: str
+    peer_ip: str
     expires_at: float
     approved: bool = False
     consumed: bool = False
 
 
 class _RateLimiter:
-    def __init__(self, window: float = RATE_WINDOW_SECONDS, limit: int = RATE_MAX_ATTEMPTS):
+    def __init__(
+        self,
+        window: float = RATE_WINDOW_SECONDS,
+        limit: int = RATE_MAX_ATTEMPTS,
+        max_keys: int = RATE_MAX_KEYS,
+        global_limit: int = RATE_GLOBAL_MAX_ATTEMPTS,
+    ):
         self.window = window
         self.limit = limit
+        self.max_keys = max(1, int(max_keys))
+        self.global_limit = max(limit, int(global_limit))
         self._lock = threading.Lock()
         self._hits: dict[str, deque[float]] = {}
+        self._global_hits: deque[float] = deque()
+
+    def _prune_locked(self, cutoff: float) -> None:
+        while self._global_hits and self._global_hits[0] < cutoff:
+            self._global_hits.popleft()
+        empty_keys: list[str] = []
+        for bucket_key, bucket in self._hits.items():
+            while bucket and bucket[0] < cutoff:
+                bucket.popleft()
+            if not bucket:
+                empty_keys.append(bucket_key)
+        for bucket_key in empty_keys:
+            self._hits.pop(bucket_key, None)
 
     def allow(self, key: str, now: float | None = None) -> bool:
         ts = time.time() if now is None else float(now)
         cutoff = ts - self.window
         with self._lock:
-            bucket = self._hits.setdefault(key, deque())
-            while bucket and bucket[0] < cutoff:
-                bucket.popleft()
+            self._prune_locked(cutoff)
+            if len(self._global_hits) >= self.global_limit:
+                return False
+            bucket = self._hits.get(key)
+            if bucket is None:
+                if len(self._hits) >= self.max_keys:
+                    return False
+                bucket = deque()
+                self._hits[key] = bucket
             if len(bucket) >= self.limit:
                 return False
             bucket.append(ts)
+            self._global_hits.append(ts)
             return True
 
 
@@ -312,6 +404,7 @@ class AuthService:
         self._approvals: dict[str, _ApprovalEntry] = {}
         self._revocation_listeners: list = []
         self._rate = _RateLimiter()
+        self._scrypt_sem: asyncio.Semaphore | None = None
 
     def add_revocation_listener(self, callback) -> None:
         """Register ``callback(device_id)`` invoked immediately when a device session is revoked."""
@@ -325,10 +418,11 @@ class AuthService:
             callback(device_id)
 
     def check_origin(self, request: http_proto.HttpRequest) -> http_proto.HttpResponse | None:
-        """Require a non-empty exact-match ``Origin`` header (prevents CSRF and CSWSH)."""
-        raw = request.header("origin")
-        if not raw:
-            return http_proto.api_error_response(403, "origin_invalid", "Origin header is required")
+        """Require exactly one non-empty exact-match ``Origin`` header (prevents CSRF and CSWSH)."""
+        origins = request.header_values("origin")
+        if len(origins) != 1 or not origins[0]:
+            return http_proto.api_error_response(403, "origin_invalid", "exactly one Origin header is required")
+        raw = origins[0]
         normalized = _normalize_origin(raw)
         if not normalized or normalized != raw.strip().lower() or normalized not in self.allowed_origins:
             return http_proto.api_error_response(403, "origin_invalid", f"Origin not allowed: {raw}")
@@ -384,54 +478,109 @@ class AuthService:
     def _rp_id_for(self, request: http_proto.HttpRequest) -> str:
         origin = request.header("origin")
         if origin:
-            parts = urlsplit(origin)
-            if parts.hostname:
+            try:
+                parts = urlsplit(origin)
+            except ValueError:
+                parts = None
+            if parts is not None and parts.hostname:
                 return parts.hostname.lower()
         host = request.header("host").split(":", 1)[0].strip("[]").lower()
         return host or "localhost"
 
-    # Approval codes (4-digit terminal confirmation) --------------------------------------
+    # Approval codes (6-digit unique terminal confirmation) -------------------------------
 
     def _prune_approvals(self, now: float) -> None:
         expired = [rid for rid, entry in self._approvals.items() if entry.expires_at <= now or entry.consumed]
         for rid in expired:
             self._approvals.pop(rid, None)
 
-    def start_approval(self, label: str = "", ua_summary: str = "", now: float | None = None) -> dict:
-        """Create a pending 4-digit approval login request."""
+    def list_pending_approvals(self, now: float | None = None) -> list[dict]:
+        """Return unapproved pending approval requests with device label, UA and source IP."""
         ts = time.time() if now is None else float(now)
-        request_id = "apr_" + secrets.token_hex(12)
-        code = f"{secrets.randbelow(10000):04d}"
-        entry = _ApprovalEntry(
-            request_id=request_id,
-            code=code,
-            label=str(label or "Web Browser"),
-            ua_summary=str(ua_summary or ""),
-            expires_at=ts + APPROVAL_TTL,
-        )
         with self._lock:
             self._prune_approvals(ts)
+            return [
+                {
+                    "request_id": entry.request_id,
+                    "label": entry.label,
+                    "ua_summary": entry.ua_summary,
+                    "peer_ip": entry.peer_ip,
+                    "expires_at": entry.expires_at,
+                    "approved": entry.approved,
+                }
+                for entry in self._approvals.values()
+                if not entry.consumed and entry.expires_at > ts
+            ]
+
+    def start_approval(
+        self,
+        label: str = "",
+        ua_summary: str = "",
+        peer: str = "",
+        now: float | None = None,
+    ) -> dict:
+        """Create a pending unique 6-digit approval login request within the global pending queue cap."""
+        ts = time.time() if now is None else float(now)
+        request_id = "apr_" + secrets.token_hex(12)
+        peer_ip = _peer_ip(peer)
+        modulus = 10**APPROVAL_CODE_DIGITS
+        with self._lock:
+            self._prune_approvals(ts)
+            if len(self._approvals) >= APPROVAL_MAX_PENDING:
+                raise http_proto.HttpError(429, "rate_limited", "too many pending approval requests")
+            active_codes = {item.code for item in self._approvals.values()}
+            code = ""
+            for _ in range(32):
+                candidate = f"{secrets.randbelow(modulus):0{APPROVAL_CODE_DIGITS}d}"
+                if candidate not in active_codes:
+                    code = candidate
+                    break
+            if not code:
+                raise http_proto.HttpError(429, "rate_limited", "unable to allocate unique approval code")
+            entry = _ApprovalEntry(
+                request_id=request_id,
+                code=code,
+                label=str(label or "Web Browser"),
+                ua_summary=str(ua_summary or ""),
+                peer_ip=peer_ip,
+                expires_at=ts + APPROVAL_TTL,
+            )
             self._approvals[request_id] = entry
         return {"request_id": request_id, "code": code, "expires_at": entry.expires_at}
 
-    def approve_login(self, code_or_request_id: str, now: float | None = None) -> bool:
-        """Approve a pending login request from a trusted local terminal or ctrl UDS."""
+    def approve_login_detail(self, code_or_request_id: str, now: float | None = None) -> dict | None:
+        """Approve a single unambiguous pending login request and return its device metadata, or ``None``."""
         target = str(code_or_request_id or "").strip()
         if not target:
-            return False
+            return None
         ts = time.time() if now is None else float(now)
         with self._lock:
             self._prune_approvals(ts)
-            for entry in self._approvals.values():
-                if entry.expires_at > ts and not entry.consumed and (
-                    hmac.compare_digest(entry.request_id, target) or hmac.compare_digest(entry.code, target)
-                ):
-                    entry.approved = True
-                    return True
-        return False
+            matches = [
+                entry
+                for entry in self._approvals.values()
+                if entry.expires_at > ts
+                and not entry.consumed
+                and not entry.approved
+                and (hmac.compare_digest(entry.request_id, target) or hmac.compare_digest(entry.code, target))
+            ]
+            if len(matches) != 1:
+                return None
+            matched = matches[0]
+            matched.approved = True
+            return {
+                "request_id": matched.request_id,
+                "label": matched.label,
+                "ua_summary": matched.ua_summary,
+                "peer_ip": matched.peer_ip,
+            }
+
+    def approve_login(self, code_or_request_id: str, now: float | None = None) -> bool:
+        """Approve a pending login request from a trusted local terminal or ctrl UDS."""
+        return self.approve_login_detail(code_or_request_id, now=now) is not None
 
     def finish_approval(self, request_id: str, now: float | None = None) -> tuple[dict, str] | None:
-        """Exchange an approved 4-digit login request for a new ``covey_hub_session`` device."""
+        """Exchange an approved login request for a new ``covey_hub_session`` device."""
         ts = time.time() if now is None else float(now)
         with self._lock:
             self._prune_approvals(ts)
@@ -447,19 +596,20 @@ class AuthService:
     def capabilities(self) -> dict:
         """Report live probed capabilities for ``cryptography``, Passkey, Web Push and tunnel verification."""
         crypto = passkey.cryptography_status()
-        vapid_ok = self.vapid.ensure_loaded() if crypto["available"] else False
+        crypto_ok = bool(crypto["available"])
+        vapid_pub = self.vapid.peek_public_key_b64() if crypto_ok else ""
         passkey_list = self.store.list_passkeys()
         return {
             "cryptography": crypto,
             "passkey": {
-                "available": bool(crypto["available"]),
+                "available": crypto_ok,
                 "algorithms": ["ES256", "RS256"],
                 "attestation": "none",
                 "registered_count": len(passkey_list),
             },
             "webpush": {
-                "available": bool(vapid_ok),
-                "vapid_public_key": self.vapid.public_key_b64 if vapid_ok else "",
+                "available": crypto_ok,
+                "vapid_public_key": vapid_pub,
                 "subscription_count": len(self.store.list_push_subscriptions()),
             },
             "password": {
@@ -472,15 +622,38 @@ class AuthService:
             },
         }
 
+    def _matches_auth_prefix(self, path: str) -> bool:
+        auth_base = f"{protocol.API_PREFIX}/auth"
+        push_base = f"{protocol.API_PREFIX}/push"
+        return (
+            path == auth_base
+            or path.startswith(f"{auth_base}/")
+            or path == push_base
+            or path.startswith(f"{push_base}/")
+        )
+
+    async def handle_http_async(self, request: http_proto.HttpRequest) -> http_proto.HttpResponse | None:
+        """Async wrapper executing ``scrypt`` and ``AuthStore`` disk writes off the event loop."""
+        path = request.path
+        if not ((path == "/pair" and request.method in ("GET", "HEAD")) or self._matches_auth_prefix(path)):
+            return None
+        is_scrypt = path in (f"{protocol.API_PREFIX}/auth/password", f"{protocol.API_PREFIX}/auth/password/set")
+        if is_scrypt:
+            if self._scrypt_sem is None:
+                self._scrypt_sem = asyncio.Semaphore(SCRYPT_MAX_CONCURRENCY)
+            async with self._scrypt_sem:
+                return await asyncio.to_thread(self.handle_http, request)
+        return await asyncio.to_thread(self.handle_http, request)
+
     def handle_http(self, request: http_proto.HttpRequest) -> http_proto.HttpResponse | None:
         """Dispatch ``/pair``, ``/api/v1/auth/*`` and ``/api/v1/push/*`` endpoints; return ``None`` if unmatched."""
         path = request.path
         method = request.method
 
-        if path == "/pair" and method == "GET":
-            return self._handle_pair_consume(request, request.query_param("token"))
+        if path == "/pair" and method in ("GET", "HEAD"):
+            return self._render_pair_confirm_page(request.query_param("token"))
 
-        if not (path.startswith(f"{protocol.API_PREFIX}/auth") or path.startswith(f"{protocol.API_PREFIX}/push")):
+        if not self._matches_auth_prefix(path):
             return None
 
         if path == f"{protocol.API_PREFIX}/auth/capabilities" and method == "GET":
@@ -490,24 +663,34 @@ class AuthService:
         if csrf_err is not None:
             return csrf_err
 
+        client_ip = _peer_ip(request.peer)
+
         # Unauthenticated auth entrypoints ------------------------------------------------
         if path == f"{protocol.API_PREFIX}/auth/pair" and method == "POST":
+            if not self._rate.allow(f"pair:{client_ip}"):
+                return http_proto.api_error_response(429, "rate_limited", "too many pairing attempts")
             body = request.json_body()
             return self._handle_pair_consume(request, str(body.get("token") or ""), label=str(body.get("label") or ""))
 
         if path == f"{protocol.API_PREFIX}/auth/approval/start" and method == "POST":
-            if not self._rate.allow(f"apr:{request.peer or 'local'}"):
+            if not self._rate.allow(f"apr:{client_ip}"):
                 return http_proto.api_error_response(429, "rate_limited", "too many approval attempts")
             body = request.json_body()
             started = self.start_approval(
                 label=str(body.get("label") or "Web Browser"),
                 ua_summary=request.header("user-agent"),
+                peer=request.peer,
             )
             return http_proto.json_response(200, started)
 
         if path == f"{protocol.API_PREFIX}/auth/approval/finish" and method == "POST":
+            if not self._rate.allow(f"aprf:{client_ip}"):
+                return http_proto.api_error_response(429, "rate_limited", "too many approval finish attempts")
             body = request.json_body()
-            issued = self.finish_approval(str(body.get("request_id") or ""))
+            try:
+                issued = self.finish_approval(str(body.get("request_id") or ""))
+            except OSError:
+                return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
             if issued is None:
                 return http_proto.api_error_response(401, "unauthorized", "approval request pending, invalid or expired")
             device, token = issued
@@ -515,25 +698,36 @@ class AuthService:
             return http_proto.json_response(200, {"ok": True, "device_id": device["device_id"]}, headers=(cookie,))
 
         if path == f"{protocol.API_PREFIX}/auth/password" and method == "POST":
-            if not self._rate.allow(f"pwd:{request.peer or 'local'}"):
+            if not self._rate.allow(f"pwd:{client_ip}"):
                 return http_proto.api_error_response(429, "rate_limited", "too many password attempts")
             body = request.json_body()
             stored = self.store.get_password_hash()
             if not stored or not verify_password(str(body.get("password") or ""), stored):
                 return http_proto.api_error_response(401, "unauthorized", "invalid password")
-            device, token = self.store.create_device(
-                label=str(body.get("label") or "Web Browser"),
-                ua_summary=request.header("user-agent"),
-            )
+            try:
+                device, token = self.store.create_device(
+                    label=str(body.get("label") or "Web Browser"),
+                    ua_summary=request.header("user-agent"),
+                )
+            except OSError:
+                return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
             cookie = self._session_cookie_header(token, request, max_age=auth_store.DEFAULT_SESSION_TTL)
             return http_proto.json_response(200, {"ok": True, "device_id": device["device_id"]}, headers=(cookie,))
 
         if path == f"{protocol.API_PREFIX}/auth/passkey/login/options" and method == "POST":
+            if not self._rate.allow(f"pkopt:{client_ip}"):
+                return http_proto.api_error_response(429, "rate_limited", "too many passkey login attempts")
             allow_ids = [item["credential_id"] for item in self.store.list_passkeys()]
-            options = self.passkeys.begin_authentication(self._rp_id_for(request), allow_credential_ids=allow_ids)
+            try:
+                options = self.passkeys.begin_authentication(self._rp_id_for(request), allow_credential_ids=allow_ids)
+            except passkey.PasskeyError as exc:
+                status = 429 if exc.code == "rate_limited" else 400
+                return http_proto.api_error_response(status, exc.code, exc.message)
             return http_proto.json_response(200, options)
 
         if path == f"{protocol.API_PREFIX}/auth/passkey/login/verify" and method == "POST":
+            if not self._rate.allow(f"pkver:{client_ip}"):
+                return http_proto.api_error_response(429, "rate_limited", "too many passkey login attempts")
             return self._handle_passkey_login_verify(request)
 
         # Authenticated endpoints ---------------------------------------------------------
@@ -555,7 +749,11 @@ class AuthService:
         if path == f"{protocol.API_PREFIX}/auth/logout" and method == "POST":
             self.store.revoke_device(device["device_id"])
             self._notify_revoked(device["device_id"])
-            return http_proto.json_response(200, {"ok": True}, headers=(self._clear_cookie_header(request),))
+            return http_proto.json_response(
+                200,
+                {"ok": True, "persisted": not bool(self.store.last_flush_error)},
+                headers=(self._clear_cookie_header(request),),
+            )
 
         if path == f"{protocol.API_PREFIX}/auth/devices" and method == "GET":
             return http_proto.json_response(200, {"devices": self.store.list_devices()})
@@ -566,7 +764,11 @@ class AuthService:
                 return http_proto.api_error_response(404, "not_found", "device not found")
             self._notify_revoked(target_id)
             headers = (self._clear_cookie_header(request),) if target_id == device["device_id"] else ()
-            return http_proto.json_response(200, {"ok": True, "device_id": target_id}, headers=headers)
+            return http_proto.json_response(
+                200,
+                {"ok": True, "device_id": target_id, "persisted": not bool(self.store.last_flush_error)},
+                headers=headers,
+            )
 
         if path == f"{protocol.API_PREFIX}/auth/password/set" and method == "POST":
             body = request.json_body()
@@ -574,12 +776,19 @@ class AuthService:
                 encoded = hash_password(str(body.get("password") or ""))
             except ValueError as exc:
                 return http_proto.api_error_response(400, "bad_request", str(exc))
-            self.store.set_password_hash(encoded)
+            try:
+                self.store.set_password_hash(encoded)
+            except OSError:
+                return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
             return http_proto.json_response(200, {"ok": True})
 
         if path == f"{protocol.API_PREFIX}/auth/passkey/register/options" and method == "POST":
             exclude = [item["credential_id"] for item in self.store.list_passkeys()]
-            options = self.passkeys.begin_registration(self._rp_id_for(request), exclude_credential_ids=exclude)
+            try:
+                options = self.passkeys.begin_registration(self._rp_id_for(request), exclude_credential_ids=exclude)
+            except passkey.PasskeyError as exc:
+                status = 429 if exc.code == "rate_limited" else 400
+                return http_proto.api_error_response(status, exc.code, exc.message)
             return http_proto.json_response(200, options)
 
         if path == f"{protocol.API_PREFIX}/auth/passkey/register/verify" and method == "POST":
@@ -587,7 +796,11 @@ class AuthService:
 
         if path.startswith(f"{protocol.API_PREFIX}/auth/passkey/") and method == "DELETE":
             cred_id = path[len(f"{protocol.API_PREFIX}/auth/passkey/") :].strip("/")
-            if not cred_id or not self.store.remove_credential(cred_id):
+            try:
+                removed = bool(cred_id) and self.store.remove_credential(cred_id, kind="passkey")
+            except OSError:
+                return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
+            if not removed:
                 return http_proto.api_error_response(404, "not_found", "passkey credential not found")
             return http_proto.json_response(200, {"ok": True, "cred_id": cred_id})
 
@@ -603,24 +816,67 @@ class AuthService:
             keys = body.get("keys") if isinstance(body.get("keys"), dict) else {}
             p256dh = str(keys.get("p256dh") or "").strip()
             auth_secret = str(keys.get("auth") or "").strip()
-            if not endpoint.startswith("https://") or not p256dh or not auth_secret:
-                return http_proto.api_error_response(400, "bad_request", "https endpoint, keys.p256dh and keys.auth are required")
-            sub = self.store.upsert_push_subscription(
-                device_id=device["device_id"],
-                endpoint=endpoint,
-                p256dh=p256dh,
-                auth_secret=auth_secret,
-                platform=str(body.get("platform") or "web"),
-            )
+            try:
+                webpush.validate_push_endpoint(endpoint)
+                webpush.validate_push_keys(p256dh, auth_secret)
+            except webpush.WebPushError as exc:
+                return http_proto.api_error_response(400, "bad_request", str(exc))
+            try:
+                sub = self.store.upsert_push_subscription(
+                    device_id=device["device_id"],
+                    endpoint=endpoint,
+                    p256dh=p256dh,
+                    auth_secret=auth_secret,
+                    platform=str(body.get("platform") or "web"),
+                )
+            except ValueError as exc:
+                return http_proto.api_error_response(429, "rate_limited", str(exc))
+            except OSError:
+                return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
             return http_proto.json_response(200, {"ok": True, "sub_id": sub["sub_id"]})
 
         if path.startswith(f"{protocol.API_PREFIX}/push/subscriptions/") and method == "DELETE":
             sub_id = path[len(f"{protocol.API_PREFIX}/push/subscriptions/") :].strip("/")
-            if not sub_id or not self.store.remove_push_subscription(sub_id):
+            try:
+                removed = bool(sub_id) and self.store.remove_push_subscription(sub_id)
+            except OSError:
+                return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
+            if not removed:
                 return http_proto.api_error_response(404, "not_found", "push subscription not found")
             return http_proto.json_response(200, {"ok": True, "sub_id": sub_id})
 
         return http_proto.api_error_response(404, "not_found", f"unknown auth route {path}")
+
+    def _render_pair_confirm_page(self, token: str) -> http_proto.HttpResponse:
+        """Render a read-only HTML confirmation page for ``GET /pair`` without consuming the token."""
+        safe_token = html.escape(str(token or "").strip(), quote=True)
+        page = (
+            "<!doctype html><meta charset=\"utf-8\">"
+            "<meta name=\"referrer\" content=\"no-referrer\">"
+            "<title>Covey Hub Pairing</title>"
+            "<body style=\"font-family:system-ui,sans-serif;max-width:420px;margin:48px auto;padding:16px\">"
+            "<h1>确认配对登录</h1>"
+            "<p>点击下方按钮完成一次性设备配对并建立会话（页面预览不会消耗配对码）。</p>"
+            f"<input id=\"pair-tok\" type=\"hidden\" value=\"{safe_token}\">"
+            "<button id=\"pair-btn\" type=\"button\" style=\"padding:10px 18px;font-size:15px\">确认登录</button>"
+            "<p id=\"pair-msg\" style=\"color:#666;font-size:13px\"></p>"
+            "<script>"
+            "document.getElementById('pair-btn').addEventListener('click',async()=>{"
+            "const m=document.getElementById('pair-msg');m.textContent='正在验证...';"
+            "const tok=document.getElementById('pair-tok').value;"
+            f"const r=await fetch('{protocol.API_PREFIX}/auth/pair',{{"
+            f"method:'POST',headers:{{'Content-Type':'application/json','{protocol.CSRF_HEADER}':'{protocol.CSRF_VALUE}'}},"
+            "body:JSON.stringify({token:tok})});"
+            "if(r.ok){location.replace('/');}else{m.textContent='配对码无效、已过期或已使用';}"
+            "});"
+            "</script></body>"
+        ).encode("utf-8")
+        headers = (
+            ("Content-Type", "text/html; charset=utf-8"),
+            ("Cache-Control", "no-store"),
+            ("Referrer-Policy", "no-referrer"),
+        )
+        return http_proto.HttpResponse(status=200, body=page, headers=headers)
 
     def _handle_pair_consume(
         self,
@@ -628,15 +884,20 @@ class AuthService:
         token: str,
         label: str = "",
     ) -> http_proto.HttpResponse:
-        if not self.store.consume_pair_token(token):
+        try:
+            consumed = self.store.consume_pair_token(token)
+        except OSError:
+            return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
+        if not consumed:
             return http_proto.api_error_response(401, "unauthorized", "pair token invalid, expired or already used")
-        device, session_token = self.store.create_device(
-            label=label or "Paired Browser",
-            ua_summary=request.header("user-agent"),
-        )
+        try:
+            device, session_token = self.store.create_device(
+                label=label or "Paired Browser",
+                ua_summary=request.header("user-agent"),
+            )
+        except OSError:
+            return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
         cookie = self._session_cookie_header(session_token, request, max_age=auth_store.DEFAULT_SESSION_TTL)
-        if request.method == "GET":
-            return http_proto.HttpResponse(status=302, body=b"", headers=(cookie, ("Location", "/")))
         return http_proto.json_response(200, {"ok": True, "device_id": device["device_id"]}, headers=(cookie,))
 
     def _handle_passkey_register_verify(self, request: http_proto.HttpRequest) -> http_proto.HttpResponse:
@@ -657,10 +918,20 @@ class AuthService:
                 label=str(body.get("label") or "Passkey"),
             )
         except passkey.PasskeyError as exc:
-            status = 503 if exc.code == "hub_unavailable" else 403 if exc.code in ("forbidden", "origin_invalid") else 400
+            status = (
+                503
+                if exc.code == "hub_unavailable"
+                else 429
+                if exc.code == "rate_limited"
+                else 403
+                if exc.code in ("forbidden", "origin_invalid")
+                else 400
+            )
             return http_proto.api_error_response(status, exc.code, exc.message)
         except ValueError as exc:
             return http_proto.api_error_response(409, "bad_request", str(exc))
+        except OSError:
+            return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
         return http_proto.json_response(
             200,
             {"ok": True, "cred_id": stored["cred_id"], "credential_id": stored["credential_id"]},
@@ -682,15 +953,26 @@ class AuthService:
                 allowed_origins=self.allowed_origins,
             )
         except passkey.PasskeyError as exc:
-            status = 503 if exc.code == "hub_unavailable" else 403 if exc.code in ("forbidden", "origin_invalid") else 400
+            status = (
+                503
+                if exc.code == "hub_unavailable"
+                else 429
+                if exc.code == "rate_limited"
+                else 403
+                if exc.code in ("forbidden", "origin_invalid")
+                else 400
+            )
             return http_proto.api_error_response(status, exc.code, exc.message)
 
-        self.store.update_passkey_usage(record["cred_id"], new_count)
-        req_label = str(body.get("label") or "").strip()
-        device_label = req_label if req_label else str(record.get("label") or "Passkey Device")
-        device, session_token = self.store.create_device(
-            label=device_label,
-            ua_summary=request.header("user-agent"),
-        )
+        try:
+            self.store.update_passkey_usage(record["cred_id"], new_count)
+            req_label = str(body.get("label") or "").strip()
+            device_label = req_label if req_label else str(record.get("label") or "Passkey Device")
+            device, session_token = self.store.create_device(
+                label=device_label,
+                ua_summary=request.header("user-agent"),
+            )
+        except OSError:
+            return http_proto.api_error_response(503, "hub_unavailable", "auth store unavailable")
         cookie = self._session_cookie_header(session_token, request, max_age=auth_store.DEFAULT_SESSION_TTL)
         return http_proto.json_response(200, {"ok": True, "device_id": device["device_id"]}, headers=(cookie,))

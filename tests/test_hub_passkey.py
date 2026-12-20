@@ -81,9 +81,21 @@ class CborDecoderTest(unittest.TestCase):
         )
         self.assertEqual(passkey.cbor_decode(indef), {"ab": b"\x01\x02\x03", "x": [1, -1]})
 
-        # Trailing garbage is rejected.
+        # Trailing garbage, duplicate keys, unhashable keys, nested indefinite strings and oversize CBOR are rejected.
         with self.assertRaises(ValueError):
             passkey.cbor_decode(_cbor_encode(1) + b"\x00")
+        with self.assertRaises(ValueError):
+            passkey.cbor_decode(b"\xa2\x01\x01\x01\x02")
+        with self.assertRaises(ValueError):
+            passkey.cbor_decode(b"\xa1\x80\x00")
+        with self.assertRaises(ValueError):
+            passkey.cbor_decode(b"\x5f\x5f\x41\x61\xff\xff")
+        with self.assertRaises(ValueError):
+            passkey.cbor_decode(b"\x00" * (passkey.CBOR_MAX_BYTES + 1))
+
+        # Non-ASCII base64url raises PasskeyError instead of UnicodeEncodeError.
+        with self.assertRaises(passkey.PasskeyError):
+            passkey.b64url_decode("\u2603")
 
 
 @unittest.skipUnless(HAS_CRYPTO, "cryptography is required for Passkey ES256/RS256 tests")
@@ -293,6 +305,57 @@ class PasskeyFlowTest(unittest.TestCase):
             )
             assert r_del is not None and r_del.status == 200
             self.assertEqual(store.list_passkeys(), [])
+
+    def test_weak_rsa_zero_cred_id_bool_curve_cross_origin_and_challenge_cap(self):
+        # 1024-bit RSA COSE key is rejected.
+        weak_priv = rsa.generate_private_key(public_exponent=65537, key_size=1024)
+        nums = weak_priv.public_key().public_numbers()
+        n_bytes = nums.n.to_bytes((nums.n.bit_length() + 7) // 8, "big")
+        e_bytes = nums.e.to_bytes((nums.e.bit_length() + 7) // 8, "big")
+        cose_weak = _cbor_encode({1: 3, 3: passkey.ALG_RS256, -1: n_bytes, -2: e_bytes})
+        with self.assertRaises(passkey.PasskeyError):
+            passkey.load_cose_public_key(cose_weak)
+
+        # CBOR boolean True in curve (-1) is rejected for ES256.
+        cose_bool_crv = _cbor_encode({1: 2, 3: passkey.ALG_ES256, -1: True, -2: b"\x01" * 32, -3: b"\x01" * 32})
+        with self.assertRaises(passkey.PasskeyError):
+            passkey.load_cose_public_key(cose_bool_crv)
+
+        # Zero-length credential_id and trailing authData bytes without FLAG_ED are rejected.
+        rp_hash = hashlib.sha256(b"localhost").digest()
+        zero_cred = (
+            rp_hash
+            + bytes([passkey.FLAG_UP | passkey.FLAG_UV | passkey.FLAG_AT])
+            + struct.pack(">I", 0)
+            + (b"\x00" * 16)
+            + struct.pack(">H", 0)
+            + cose_weak
+        )
+        with self.assertRaises(passkey.PasskeyError):
+            passkey.parse_auth_data(zero_cred, expect_attested=True)
+        with self.assertRaises(passkey.PasskeyError):
+            passkey.parse_auth_data(_make_assertion_auth_data("localhost", 1) + b"\x01", expect_attested=False)
+
+        # crossOrigin: true is rejected and pending challenge cap returns rate_limited.
+        mgr = passkey.PasskeyManager(max_challenges=2)
+        o1 = mgr.begin_authentication("localhost")
+        mgr.begin_authentication("localhost")
+        with self.assertRaises(passkey.PasskeyError) as cap_ctx:
+            mgr.begin_authentication("localhost")
+        self.assertEqual(cap_ctx.exception.code, "rate_limited")
+        bad_cd = json.dumps(
+            {"type": "webauthn.get", "challenge": o1["challenge"], "origin": "http://localhost:18660", "crossOrigin": True}
+        ).encode("utf-8")
+        with self.assertRaises(passkey.PasskeyError) as cross_ctx:
+            mgr.finish_authentication(
+                challenge=o1["challenge"],
+                credential_record={"public_key_cose_b64": "", "sign_count": 0},
+                client_data_b64=passkey.b64url_encode(bad_cd),
+                authenticator_data_b64=passkey.b64url_encode(_make_assertion_auth_data("localhost", 0)),
+                signature_b64=passkey.b64url_encode(b"\x00"),
+                allowed_origins=["http://localhost:18660"],
+            )
+        self.assertEqual(cross_ctx.exception.code, "origin_invalid")
 
 
 if __name__ == "__main__":

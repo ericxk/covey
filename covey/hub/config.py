@@ -9,11 +9,14 @@ Standard library and ``covey.core`` only.
 from __future__ import annotations
 
 import ipaddress
+import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core import env as cenv
+
+_LOG = logging.getLogger(__name__)
 
 PORT_ENV = "COVEY_HUB_PORT"
 PUBLIC_ENV = "COVEY_HUB_PUBLIC"
@@ -63,7 +66,7 @@ class HubConfig:
 
 def _parse_port(raw: object, default: int) -> int:
     text = str(raw or "").strip()
-    if text.isdigit():
+    if text.isascii() and text.isdigit():
         number = int(text)
         if 0 < number < 65536:
             return number
@@ -123,6 +126,7 @@ def bind_of(environ=None) -> str:
     try:
         return str(ipaddress.ip_address(text))
     except ValueError:
+        _LOG.warning("invalid %s=%r; falling back to %s", BIND_ENV, text, DEFAULT_BIND)
         return DEFAULT_BIND
 
 

@@ -21,14 +21,38 @@ PONG = 10
 MESSAGE_MAX = 8 * 1024 * 1024
 CONTROL_PAYLOAD_MAX = 125
 CLOSE_REASON_MAX = 123
+MAX_FRAGMENTS = 1024
+_FORBIDDEN_WIRE_CLOSE_CODES = frozenset({1005, 1006, 1015})
 
 
 class ProtocolError(Exception):
     """Raised when an incoming WebSocket frame violates RFC 6455."""
 
+    def __init__(self, message: str, close_code: int = 1002):
+        super().__init__(message)
+        self.close_code = int(close_code)
+
+
+def validate_client_key(client_key: str) -> str:
+    """Validate that ``client_key`` is a pure-ASCII base64 encoding of exactly 16 random bytes."""
+    if not isinstance(client_key, str) or not client_key.isascii():
+        raise ProtocolError("Sec-WebSocket-Key must be ASCII")
+    clean = client_key.strip(" \t")
+    if not clean:
+        raise ProtocolError("missing Sec-WebSocket-Key")
+    try:
+        raw = base64.b64decode(clean.encode("ascii"), validate=True)
+    except ValueError:
+        raise ProtocolError("invalid base64 in Sec-WebSocket-Key") from None
+    if len(raw) != 16:
+        raise ProtocolError("Sec-WebSocket-Key must decode to 16 bytes")
+    return clean
+
 
 def accept_key(client_key: str) -> str:
     """Compute the ``Sec-WebSocket-Accept`` header value for ``client_key``."""
+    if not isinstance(client_key, str) or not client_key.isascii():
+        raise ProtocolError("Sec-WebSocket-Key must be ASCII")
     digest = hashlib.sha1((client_key.strip() + GUID).encode("ascii")).digest()
     return base64.b64encode(digest).decode("ascii")
 
@@ -80,14 +104,34 @@ def _clip_utf8(text: str, max_bytes: int) -> bytes:
     return clipped + b"..."
 
 
-def encode_close(code: int = 1000, reason: str = "", masked: bool = False) -> bytes:
-    """Encode a CLOSE control frame with 2-byte status code and UTF-8 reason bounded to 123 bytes."""
-    body = int(code).to_bytes(2, "big") + (_clip_utf8(reason, CLOSE_REASON_MAX) if reason else b"")
+def encode_close(code: int | None = 1000, reason: str = "", masked: bool = False) -> bytes:
+    """Encode a CLOSE control frame; maps forbidden wire codes (1005/1006/1015) to 1000 and allows empty close."""
+    if code is None:
+        return encode(CLOSE, b"", masked=masked)
+    safe_code = 1000 if int(code) in _FORBIDDEN_WIRE_CLOSE_CODES else int(code)
+    body = safe_code.to_bytes(2, "big") + (_clip_utf8(reason, CLOSE_REASON_MAX) if reason else b"")
     return encode(CLOSE, body, masked=masked)
 
 
+def validate_close_payload(payload: bytes) -> tuple[int | None, str]:
+    """Validate an incoming RFC 6455 CLOSE payload; raises ``ProtocolError`` on 1-byte, bad code or bad UTF-8."""
+    if not payload:
+        return None, ""
+    if len(payload) == 1:
+        raise ProtocolError("1-byte CLOSE payload is invalid", close_code=1002)
+    code = int.from_bytes(payload[:2], "big")
+    valid_code = (1000 <= code <= 1003) or (1007 <= code <= 1011) or (3000 <= code <= 4999)
+    if not valid_code:
+        raise ProtocolError(f"invalid CLOSE status code {code}", close_code=1002)
+    try:
+        reason = payload[2:].decode("utf-8")
+    except UnicodeDecodeError:
+        raise ProtocolError("invalid UTF-8 in CLOSE reason", close_code=1007) from None
+    return code, reason
+
+
 def decode_close(payload: bytes) -> tuple[int, str]:
-    """Decode a CLOSE control frame payload into ``(status_code, reason)``."""
+    """Decode a CLOSE control frame payload into ``(status_code, reason)`` (1005 if empty)."""
     if len(payload) < 2:
         return 1005, ""
     code = int.from_bytes(payload[:2], "big")
@@ -112,14 +156,22 @@ async def read_frame(
     size = second & 0x7F
     if size == 126:
         size = int.from_bytes(await reader.readexactly(2), "big")
+        if size < 126:
+            raise ProtocolError("non-minimal 16-bit frame length")
     elif size == 127:
         size = int.from_bytes(await reader.readexactly(8), "big")
+        if size & (1 << 63):
+            raise ProtocolError("64-bit frame length MSB must be 0")
+        if size < 65536:
+            raise ProtocolError("non-minimal 64-bit frame length")
     fin = bool(first & 0x80)
     opcode = first & 0x0F
+    if opcode not in (CONT, TEXT, BINARY, CLOSE, PING, PONG):
+        raise ProtocolError(f"unsupported opcode {opcode}")
     if opcode >= CLOSE and (size > CONTROL_PAYLOAD_MAX or not fin):
-        raise ProtocolError("invalid control frame")
+        raise ProtocolError("invalid control frame (too big or fragmented)")
     if size > max_size:
-        raise ProtocolError(f"frame payload {size} exceeds limit {max_size}")
+        raise ProtocolError(f"frame payload {size} is too big (exceeds limit {max_size})")
     if is_masked:
         mask = await reader.readexactly(4)
         body = unmask(await reader.readexactly(size), mask) if size else b""
@@ -134,11 +186,14 @@ async def read_message(
     quiet: float | None = None,
     require_masked: bool = True,
     max_size: int = MESSAGE_MAX,
+    max_fragments: int = MAX_FRAGMENTS,
+    on_pong=None,
 ) -> tuple[int, bytes]:
     """Read one complete WebSocket message (TEXT, BINARY or CLOSE), reassembling fragments and handling PING/PONG."""
     kind: int | None = None
     parts: list[bytes] = []
     total = 0
+    fragments = 0
     while True:
         coro = read_frame(reader, require_masked=require_masked, max_size=max_size)
         fin, opcode, payload = await (asyncio.wait_for(coro, quiet) if quiet is not None else coro)
@@ -147,24 +202,37 @@ async def read_message(
                 await on_ping(payload)
             continue
         if opcode == PONG:
+            if on_pong is not None:
+                await on_pong(payload)
             continue
         if opcode == CLOSE:
+            validate_close_payload(payload)
             return CLOSE, payload
         if opcode in (TEXT, BINARY):
             if kind is not None:
                 raise ProtocolError("nested data frame inside fragmented message")
             kind = opcode
+            fragments = 1
         elif opcode == CONT:
             if kind is None:
                 raise ProtocolError("unexpected continuation frame")
+            fragments += 1
+            if fragments > max_fragments:
+                raise ProtocolError(f"message fragment count exceeds limit {max_fragments}")
         else:
             raise ProtocolError(f"unsupported opcode {opcode}")
         total += len(payload)
         if total > max_size:
-            raise ProtocolError(f"reassembled message {total} exceeds limit {max_size}")
+            raise ProtocolError(f"reassembled message {total} is too big (exceeds limit {max_size})")
         parts.append(payload)
         if fin:
-            return kind, b"".join(parts)
+            full = b"".join(parts)
+            if kind == TEXT:
+                try:
+                    full.decode("utf-8")
+                except UnicodeDecodeError:
+                    raise ProtocolError("invalid UTF-8 in TEXT frame", close_code=1007) from None
+            return kind, full
 
 
 async def write_frame(writer: asyncio.StreamWriter, data: bytes, timeout: float = 30.0) -> None:

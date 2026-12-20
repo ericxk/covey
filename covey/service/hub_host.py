@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import dataclasses
 import fcntl
+import inspect
 import json
 import os
 import signal
@@ -23,10 +24,10 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
-from covey.core import browser_client, file_lock, local_paths, paths
+from covey.core import browser_client, env as cenv, extensions, file_lock, local_paths, paths
 from covey.core.process import open_log_fd
 from covey.core.state import read_json
-from covey.hub import auth_store, config as hub_config, server as hub_server, version as hub_version
+from covey.hub import auth, auth_store, config as hub_config, server as hub_server, version as hub_version
 from covey.service import state_host, web_selfhost
 
 CHECK = 5.0
@@ -62,9 +63,12 @@ class HubTarget:
         return ctrl_socket_path(self.data_home, self.lock_root)
 
 
-def resolve_hub_config(environ: Mapping[str, str] | None = None) -> hub_config.HubConfig:
+def resolve_hub_config(
+    environ: Mapping[str, str] | None = None,
+    stagger_override: bool | None = None,
+) -> hub_config.HubConfig:
     """Load validated hub config, staggering default ports to 18660/18453 while legacy self-host is enabled."""
-    stagger = web_selfhost.enabled(environ)
+    stagger = web_selfhost.enabled(environ) if stagger_override is None else bool(stagger_override)
     return hub_config.load_config(
         environ,
         default_port=hub_config.TRANSITION_PORT if stagger else hub_config.DEFAULT_PORT,
@@ -76,7 +80,8 @@ def lock_dir_for(data_home: Path | str, lock_root: Path | str | None = None) -> 
     """Host-local 0700 directory holding ``hub-<data_key>.lock`` and ``0600`` ctrl/tunnel UDS files."""
     if lock_root:
         target = Path(lock_root).expanduser().resolve()
-        return local_paths.ensure_private_dir(target, allow_unsticky_parent=True, probe_write=False)
+        allow_unsticky = target.parent == Path("/tmp")
+        return local_paths.ensure_private_dir(target, allow_unsticky_parent=allow_unsticky, probe_write=False)
 
     dkey = local_paths.data_key(data_home)
     try:
@@ -84,7 +89,8 @@ def lock_dir_for(data_home: Path | str, lock_root: Path | str | None = None) -> 
         candidate = roots.state_root
         probe_sock = candidate / f"hub-{dkey}-tunnel.sock"
         if len(os.fsencode(str(probe_sock))) < SOCKET_PATH_MAX:
-            return local_paths.ensure_private_dir(candidate, allow_unsticky_parent=True, probe_write=False)
+            allow_unsticky = candidate.parent == Path("/tmp")
+            return local_paths.ensure_private_dir(candidate, allow_unsticky_parent=allow_unsticky, probe_write=False)
     except (OSError, ValueError):
         pass
     fallback = Path(f"/tmp/covey-hub-{os.getuid()}")
@@ -232,6 +238,60 @@ def _log_line(message: str) -> None:
         print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} covey-hub: {message}", file=sys.stderr, flush=True)
 
 
+def _load_tunnel_hook(
+    data_home: Path,
+    environ: Mapping[str, str] | None = None,
+) -> tuple[auth.TunnelVerifier | None, tuple[str, ...]]:
+    """Read optional Ed25519 keyring and ``extra_origins`` from the ``hub_tunnel`` extension hook if enabled."""
+    try:
+        hook_mod = extensions.hook("hub_tunnel")
+    except (extensions.ExtensionError, KeyError) as exc:
+        _log_line(f"hub_tunnel hook unavailable: {exc}")
+        return None, ()
+    if hook_mod is None:
+        return None, ()
+    provider = getattr(hook_mod, "verifier_config", None)
+    if not callable(provider):
+        return None, ()
+    try:
+        sig = inspect.signature(provider)
+        params = [
+            p
+            for p in sig.parameters.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        ]
+        if len(params) >= 2:
+            raw = provider(data_home, environ)
+        else:
+            raw = provider(data_home)
+    except Exception as exc:  # noqa: BLE001 - optional extension hook must never crash core hub
+        _log_line(f"hub_tunnel hook verifier_config failed: {type(exc).__name__}: {exc}")
+        return None, ()
+    if not isinstance(raw, Mapping):
+        return None, ()
+
+    raw_origins = raw.get("extra_origins")
+    extra_origins = (
+        tuple(str(item).strip() for item in raw_origins if isinstance(item, str) and str(item).strip())
+        if isinstance(raw_origins, (list, tuple, set, frozenset))
+        else ()
+    )
+    owner_uid = str(raw.get("owner_uid") or "").strip()
+    machine_id = str(raw.get("machine_id") or "").strip()
+    raw_keys = raw.get("public_keys")
+    public_keys: dict[str, bytes | str] = {}
+    if isinstance(raw_keys, Mapping):
+        for kid, key_val in raw_keys.items():
+            if isinstance(kid, str) and kid.strip() and isinstance(key_val, (bytes, str)) and key_val:
+                public_keys[kid.strip()] = key_val
+    verifier = (
+        auth.TunnelVerifier(owner_uid=owner_uid, public_keys=public_keys, machine_id=machine_id)
+        if (owner_uid and public_keys)
+        else None
+    )
+    return verifier, extra_origins
+
+
 async def serve_async(
     data_home: Path | str,
     lock_root: Path | str | None = None,
@@ -240,17 +300,20 @@ async def serve_async(
     handover_wait: float = HANDOVER_WAIT,
 ) -> int:
     """Acquire the per-``data_home`` lock and run ``HubServer`` until drained or signaled."""
+    env = os.environ if environ is None else environ
     resolved_home = Path(data_home).expanduser().resolve()
-    instance_lock = acquire_instance_lock(resolved_home, lock_root=lock_root, handover_wait=handover_wait)
+    resolved_lock = lock_root or cenv.get(file_lock.LOCK_ROOT_ENV, None, env) or None
+    instance_lock = acquire_instance_lock(resolved_home, lock_root=resolved_lock, handover_wait=handover_wait)
     if instance_lock is None:
         _log_line(f"another hub already holds lock for data_home={resolved_home}; exiting 0")
         return 0
 
-    cfg = resolve_hub_config(environ)
-    ctrl_sock = ctrl_socket_path(resolved_home, lock_root)
-    tunnel_sock = tunnel_socket_path(resolved_home, lock_root)
+    cfg = resolve_hub_config(env)
+    ctrl_sock = ctrl_socket_path(resolved_home, resolved_lock)
+    tunnel_sock = tunnel_socket_path(resolved_home, resolved_lock)
     default_assets = RELEASE / "web" / "dist-v2"
     assets = Path(static_dir) if static_dir is not None else (default_assets if default_assets.is_dir() else None)
+    tunnel_verifier, extra_origins = _load_tunnel_hook(resolved_home, env)
 
     srv = hub_server.HubServer(
         data_home=resolved_home,
@@ -258,6 +321,8 @@ async def serve_async(
         ctrl_sock_path=ctrl_sock,
         tunnel_sock_path=tunnel_sock,
         static_dir=assets,
+        tunnel_verifier=tunnel_verifier,
+        extra_origins=extra_origins,
     )
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -266,7 +331,9 @@ async def serve_async(
 
     try:
         await srv.start()
-        srv.state_bridges.discover_manifests(lock_root=str(lock_root) if lock_root else None)
+        lock_str = str(resolved_lock) if resolved_lock else None
+        srv.state_bridges.discover_manifests(lock_root=lock_str)
+        srv.state_bridges.start_discovery(lock_root=lock_str)
         _log_line(
             f"serving pid={os.getpid()} data_key={srv.data_key} port={srv.bound_port} "
             f"code_hash={hub_version.code_hash()}"
@@ -296,7 +363,7 @@ def bridge_release(command: object) -> Path:
 
 
 def build_child_env(environ: Mapping[str, str], data_home: Path) -> dict[str, str]:
-    """Build child environment keeping real ``HOME`` (for user site-packages), proxy and hub deploy vars."""
+    """Build child environment restoring real ``HOME`` (for user site-packages), proxy and hub deploy vars."""
     kept: dict[str, str] = {}
     for name, value in environ.items():
         if (
@@ -304,15 +371,24 @@ def build_child_env(environ: Mapping[str, str], data_home: Path) -> dict[str, st
             or name.upper().endswith("_PROXY")
             or name.startswith("COVEY_HUB_")
             or name.startswith("LARK_BRIDGE_HUB_")
-            or name in ("COVEY_DATA_HOME", "LARK_BRIDGE_DATA_HOME", "COVEY_WEB_SELFHOST_DIR", "LARK_BRIDGE_WEB_SELFHOST_DIR",
-                        "COVEY_LOCK_ROOT", "LARK_BRIDGE_LOCK_ROOT")
+            or name in (
+                "COVEY_DATA_HOME",
+                "LARK_BRIDGE_DATA_HOME",
+                "COVEY_WEB_SELFHOST_DIR",
+                "LARK_BRIDGE_WEB_SELFHOST_DIR",
+                "COVEY_LOCK_ROOT",
+                "LARK_BRIDGE_LOCK_ROOT",
+                "COVEY_SERVICE_ROOT",
+                "COVEY_EXTENSIONS",
+                "COVEY_EXTENSION_PATH",
+            )
         ):
             kept[name] = str(value)
     kept["COVEY_DATA_HOME"] = str(data_home)
     kept["PYTHONDONTWRITEBYTECODE"] = "1"
-    # Preserve a persistent local HOME when missing or sandboxed so user-installed cryptography remains importable.
+    # Always override sandboxed HOME with the real persistent local HOME so user-installed cryptography stays importable.
     real = local_paths.real_home(environ)
-    if real is not None and not kept.get("HOME"):
+    if real is not None:
         kept["HOME"] = str(real)
     return kept
 
@@ -323,11 +399,11 @@ def wanted(
     service_environment,
     lock_root: str | None = None,
 ) -> list[HubTarget]:
-    """Compute at most one ``HubTarget`` per ``<data_home>`` across all running manifests in ``root``."""
+    """Compute at most one ``HubTarget`` per ``<data_home>`` aggregating stagger and newest release across all bots."""
     services_dir = Path(root) / "services"
     if not services_dir.is_dir():
         return []
-    targets: dict[str, HubTarget] = {}
+    grouped: dict[str, list[tuple[Path, Path, str, str | None, Mapping[str, str]]]] = {}
     for path in sorted(services_dir.glob("*.json")):
         manifest = read_json(path, None)
         if not isinstance(manifest, dict) or manifest.get("desired_state") != "running":
@@ -338,23 +414,38 @@ def wanted(
         env = service_environment(environ, manifest.get("environment") or {})
         data_home = (paths.configured_data_home(env) or paths.data_home()).expanduser().resolve()
         dkey = local_paths.data_key(data_home)
-        if dkey in targets:
-            continue
         release = bridge_release(command)
         state_target = state_host.target_of(manifest, env)
         resolved_lock = lock_root or (state_target.lock_root if state_target is not None else None)
-        cfg = resolve_hub_config(env)
-        child_env = build_child_env(env, data_home)
-        targets[dkey] = HubTarget(
-            data_home=data_home,
-            data_key=dkey,
-            release=release,
-            python=str(command[0]),
-            lock_root=resolved_lock,
-            cfg=cfg,
-            env=tuple(sorted(child_env.items())),
+        grouped.setdefault(dkey, []).append((data_home, release, str(command[0]), resolved_lock, env))
+
+    targets: list[HubTarget] = []
+    for dkey, rows in grouped.items():
+        # Pick the newest Hub release across all bots sharing this data_home so older bots never downgrade newer ones.
+        chosen = max(rows, key=lambda item: (hub_version.release_spec(item[1])[0], str(item[1])))
+        data_home, release, python_bin, resolved_lock, chosen_env = chosen
+        stagger_any = any(web_selfhost.enabled(item[4]) for item in rows)
+        cfg = resolve_hub_config(chosen_env, stagger_override=stagger_any)
+        child_env = build_child_env(chosen_env, data_home)
+        if stagger_any and not web_selfhost.enabled(child_env):
+            for item in rows:
+                if web_selfhost.enabled(item[4]):
+                    for key in ("COVEY_WEB_SELFHOST_DIR", "LARK_BRIDGE_WEB_SELFHOST_DIR"):
+                        if key in item[4]:
+                            child_env[key] = str(item[4][key])
+                    break
+        targets.append(
+            HubTarget(
+                data_home=data_home,
+                data_key=dkey,
+                release=release,
+                python=python_bin,
+                lock_root=resolved_lock,
+                cfg=cfg,
+                env=tuple(sorted(child_env.items())),
+            )
         )
-    return list(targets.values())
+    return targets
 
 
 def launch(target: HubTarget) -> subprocess.Popen:
@@ -412,11 +503,19 @@ class HubKeeper:
         if answer is not None:
             if answer.get("draining"):
                 return "draining"
+            wanted_version, _ = hub_version.release_spec(target.release)
+            raw_ver = answer.get("version")
+            running_version = raw_ver if type(raw_ver) is int else 0
+            # Never downgrade a newer HUB_VERSION running instance (protects gray-scale rollouts).
+            if running_version > wanted_version:
+                return "running"
             wanted_hash = hub_version.code_hash(target.release)
             running_hash = str(answer.get("code_hash") or "")
             running_port = int(answer.get("port") or 0)
-            if (running_hash and running_hash != wanted_hash) or (
-                target.cfg.port > 0 and running_port and running_port != target.cfg.port
+            if (
+                wanted_version > running_version
+                or (running_hash and running_hash != wanted_hash)
+                or (target.cfg.port > 0 and running_port and running_port != target.cfg.port)
             ):
                 self._run_async(self._replace, target, answer)
                 return "replacing"
@@ -484,19 +583,21 @@ def watch(
     log,
     lock_root: str | None = None,
     environ: Mapping[str, str] | None = None,
-    managed: bool = True,
+    managed: bool | None = None,
 ) -> threading.Thread | None:
     """Bridge-side fallback watcher keeping ``covey-hub`` alive when an older Manager has not restarted."""
-    if not managed:
-        return None
     env = os.environ if environ is None else environ
+    is_managed = (cenv.get("COVEY_MANAGED", "", env) == "1") if managed is None else bool(managed)
+    if not is_managed:
+        return None
     resolved_home = Path(data_home).expanduser().resolve()
+    resolved_lock = lock_root or cenv.get(file_lock.LOCK_ROOT_ENV, None, env) or None
     target = HubTarget(
         data_home=resolved_home,
         data_key=local_paths.data_key(resolved_home),
         release=RELEASE,
         python=sys.executable,
-        lock_root=lock_root,
+        lock_root=resolved_lock,
         cfg=resolve_hub_config(env),
         env=tuple(sorted(build_child_env(env, resolved_home).items())),
     )
@@ -527,15 +628,25 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     data_home = Path(args.data_home).expanduser().resolve() if args.data_home else paths.data_home().resolve()
-    lock_root = args.lock_root or None
+    lock_root = args.lock_root or cenv.get(file_lock.LOCK_ROOT_ENV, None) or None
 
     if args.command == "serve":
         return asyncio.run(serve_async(data_home, lock_root=lock_root))
 
     if args.command == "pair":
+        cfg = resolve_hub_config()
+        try:
+            ans = ctrl_call(ctrl_socket_path(data_home, lock_root), {"cmd": "issue_pair"}, timeout=2.0)
+            if ans.get("ok") and ans.get("token"):
+                token = str(ans["token"])
+                pair_path = str(ans.get("path") or (hub_config.hub_dir(data_home) / hub_config.PAIR_LOGIN_FILE))
+                url = f"http://{cfg.host}:{cfg.port}/pair?token={token}"
+                print(json.dumps({"ok": True, "url": url, "token": token, "path": pair_path}, ensure_ascii=False))
+                return 0
+        except Unreachable:
+            pass
         store = auth_store.AuthStore(data_home)
         token, pair_path = store.issue_pair_token()
-        cfg = resolve_hub_config()
         url = f"http://{cfg.host}:{cfg.port}/pair?token={token}"
         print(json.dumps({"ok": True, "url": url, "token": token, "path": str(pair_path)}, ensure_ascii=False))
         return 0

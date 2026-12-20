@@ -31,7 +31,6 @@ import asyncio
 import base64
 import contextlib
 import dataclasses
-import hashlib
 import ipaddress
 import json
 import secrets
@@ -44,6 +43,7 @@ from urllib.parse import parse_qs, urlsplit
 from covey.core import env as cenv
 from covey.core.browser_client import origin_of
 from covey.core.browser_drive import clip
+from covey.hub import ws_proto
 
 PORT_ENV = "COVEY_BROWSER_LIVE_PORT"
 PORT = 18766
@@ -66,8 +66,15 @@ FRAMES_AHEAD = 2
 CLOSE_WHY = 40  # Characters of a close frame's reason (its payload may be 125 bytes in all, 3 a character).
 QUALITY = 60
 MAX_WIDTH, MAX_HEIGHT = 1920, 1200
-GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-CONT, TEXT, BINARY, CLOSE, PING, PONG = 0, 1, 2, 8, 9, 10
+GUID = ws_proto.GUID
+CONT, TEXT, BINARY, CLOSE, PING, PONG = (
+    ws_proto.CONT,
+    ws_proto.TEXT,
+    ws_proto.BINARY,
+    ws_proto.CLOSE,
+    ws_proto.PING,
+    ws_proto.PONG,
+)
 FRAME_HEAD = struct.Struct(">cIHH")  # b"F", frame number, CSS width, CSS height.
 LOOPBACK_NAMES = ("localhost",)
 
@@ -75,7 +82,7 @@ LOOPBACK_NAMES = ("localhost",)
 def port_of(environ=None) -> int:
     """The port of the channel: COVEY_BROWSER_LIVE_PORT (0: any free one, for tests), PORT unset or not a port."""
     raw = str(cenv.get(PORT_ENV, "", environ) or "").strip()
-    return int(raw) if raw.isdigit() and int(raw) <= 65535 else PORT
+    return int(raw) if raw.isascii() and raw.isdigit() and int(raw) <= 65535 else PORT
 
 
 def loopback_host(value) -> bool:
@@ -216,8 +223,7 @@ def admit(request: Request, tickets: Tickets) -> Ticket:
     return tickets.take(request.query.get("ticket", ""), origin)
 
 
-def accept_key(key: str) -> str:
-    return base64.b64encode(hashlib.sha1((key + GUID).encode()).digest()).decode()
+accept_key = ws_proto.accept_key
 
 
 def response(status: int, body: bytes = b"", headers: dict | None = None) -> bytes:
@@ -229,77 +235,27 @@ def response(status: int, body: bytes = b"", headers: dict | None = None) -> byt
     return ("\r\n".join(rows) + "\r\n\r\n").encode() + body
 
 
-# Frames ----------------------------------------------------------------------------------------------------------------
+# Frames (shared RFC 6455 codec from covey.hub.ws_proto) ---------------------------------------------------------------
 
 
-class ProtocolError(Exception):
-    pass
+ProtocolError = ws_proto.ProtocolError
+unmask = ws_proto.unmask
 
 
 def encode(opcode: int, payload: bytes) -> bytes:
     """One unmasked frame from the server."""
-    size = len(payload)
-    if size < 126:
-        head = bytes([0x80 | opcode, size])
-    elif size < 1 << 16:
-        head = bytes([0x80 | opcode, 126]) + size.to_bytes(2, "big")
-    else:
-        head = bytes([0x80 | opcode, 127]) + size.to_bytes(8, "big")
-    return head + payload
-
-
-def unmask(data: bytes, mask: bytes) -> bytes:
-    if not data:
-        return data
-    size = len(data)
-    key = (mask * (size // 4 + 1))[:size]
-    return (int.from_bytes(data, "big") ^ int.from_bytes(key, "big")).to_bytes(size, "big")
+    return ws_proto.encode(opcode, payload, masked=False)
 
 
 async def read_frame(reader) -> tuple[bool, int, bytes]:
     """(fin, opcode, payload) of the client's next frame; ProtocolError for one a client may not send."""
-    first, second = await reader.readexactly(2)
-    if first & 0x70:
-        raise ProtocolError("reserved bits set")
-    if not second & 0x80:
-        raise ProtocolError("a client's frame must be masked")
-    size = second & 0x7F
-    if size == 126:
-        size = int.from_bytes(await reader.readexactly(2), "big")
-    elif size == 127:
-        size = int.from_bytes(await reader.readexactly(8), "big")
-    opcode = first & 0x0F
-    if size > MESSAGE_MAX or (opcode >= CLOSE and (size > 125 or not first & 0x80)):
-        raise ProtocolError("frame too big")
-    mask = await reader.readexactly(4)
-    return bool(first & 0x80), opcode, unmask(await reader.readexactly(size), mask)
+    return await ws_proto.read_frame(reader, require_masked=True, max_size=MESSAGE_MAX)
 
 
 async def read_message(reader, on_ping, quiet=None) -> tuple[int, bytes]:
     """The client's next whole message (TEXT, BINARY or CLOSE and its payload); pings are answered by ``on_ping``.
     asyncio.TimeoutError when no frame at all (a pong counts) came for ``quiet`` seconds."""
-    kind, parts, size = None, [], 0
-    while True:
-        fin, opcode, payload = await asyncio.wait_for(read_frame(reader), quiet)
-        if opcode == PING:
-            await on_ping(payload)
-            continue
-        if opcode == PONG:
-            continue
-        if opcode == CLOSE:
-            return CLOSE, payload
-        if opcode in (TEXT, BINARY):
-            if kind is not None:
-                raise ProtocolError("a new message inside a fragmented one")
-            kind = opcode
-        elif opcode != CONT or kind is None:
-            raise ProtocolError(f"unexpected opcode {opcode}")
-        size += len(payload)
-        if size > MESSAGE_MAX:
-            raise ProtocolError("message too big")
-        parts.append(payload)
-        if fin:
-            return kind, b"".join(parts)
+    return await ws_proto.read_message(reader, on_ping=on_ping, quiet=quiet, require_masked=True, max_size=MESSAGE_MAX)
 
 
 # The screencast --------------------------------------------------------------------------------------------------------
@@ -496,7 +452,7 @@ class Live:
         self.renewal = ""
         self.seq = 0  # The last frame number given: the next page's frames go on from it.
         quality = str(request.query.get("quality") or "")
-        self.quality = min(95, max(10, int(quality))) if quality.isdigit() else QUALITY
+        self.quality = min(95, max(10, int(quality))) if (quality.isascii() and quality.isdigit()) else QUALITY
 
     def send(self, payload: dict) -> None:
         self.out.put_nowait(encode(TEXT, json.dumps(payload, ensure_ascii=False).encode()))
@@ -505,7 +461,7 @@ class Live:
         if self.closed.is_set():
             return
         self.closed.set()
-        self.out.put_nowait(encode(CLOSE, code.to_bytes(2, "big") + clip(why, CLOSE_WHY).encode()))
+        self.out.put_nowait(ws_proto.encode_close(code, clip(why, CLOSE_WHY), masked=False))
         self.out.put_nowait(None)
 
     async def run(self) -> None:
@@ -575,11 +531,12 @@ class Live:
                     self.commands.put_nowait(message)
         except ProtocolError as exc:
             self.log(f"live channel topic {self.topic[:12]}: {exc}")
-            await self.close(1002, "protocol error")
+            await self.close(exc.close_code, "protocol error")
         except asyncio.TimeoutError:
             await self.close(1001, "no answer to pings")
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
-            await self.close(1006)
+            self.closed.set()
+            self.out.put_nowait(None)
 
     async def obey(self) -> None:
         """The page's commands one after another in their order."""
