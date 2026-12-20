@@ -31,7 +31,7 @@ from covey.core import app_manifest
 from covey.core.locks import resource_lock
 from covey.core.web_profile import web_profile
 from covey.core.process import stop_group
-from covey.core.state import claim_once, read_object, utc_now_iso, write_json
+from covey.core.state import claim_once, ensure_private_dir, read_object, utc_now_iso, write_json
 from covey.feishu import message_read, slash_commands
 from covey.core.browser_env import PYTHON_ENV, playwright_python
 from covey.feishu.app_config import remove, survey
@@ -305,7 +305,7 @@ class AppSetup:
         from covey.core import paths as core_paths
 
         local_tmp = core_paths.tmpdir(Path(ctx.state_dir))
-        local_tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ensure_private_dir(local_tmp)
         child_env = {**os.environ, "TMPDIR": str(local_tmp), "TMP": str(local_tmp), "TEMP": str(local_tmp)}
         proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                 text=True, cwd=str(folder), env=child_env, start_new_session=True)

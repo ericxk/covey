@@ -2180,6 +2180,24 @@ class WebPluginImOpsTest(WebCase):
             f"cold-start list[str] opt-in plugin must receive cache_dir on first attachment, got {recorded_cold[0]['path']}",
         )
 
+        # 5) Legacy data_dir upload under group-writable unsticky parent must succeed without probe_write=True.
+        (data_dir / "enable_cache_upload_list.flag").unlink(missing_ok=True)
+        self.mgr.supervisor.stop_plugin("demo-im")
+        unsticky_parent = data_dir.parent
+        orig_mode = unsticky_parent.stat().st_mode & 0o7777
+        os.chmod(unsticky_parent, 0o775)
+        self.addCleanup(lambda p=unsticky_parent, m=orig_mode: p.exists() and os.chmod(p, m))
+        with mock.patch.object(local_paths, "ensure_private_dir", side_effect=AssertionError("must not call local_paths.ensure_private_dir for data_dir")):
+            res_unsticky = self._run_op(
+                action="im_send",
+                plugin_id="demo-im",
+                client_msg_id="cvm_cap_unsticky_0000000004",
+                chat_id="c_group_1",
+                text="",
+                files=files_payload,
+            )
+        self.assertEqual(res_unsticky["state"], "done", res_unsticky)
+
 
 if __name__ == "__main__":
     unittest.main()

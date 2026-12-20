@@ -33,7 +33,7 @@ from covey.service.boot import serve
 from covey.service.down_notice import DownNotice
 from covey.core.process import (cleanup_group, instance_lock, is_owned, log_to, open_log_fd, process_identity, query,
                                 service_key, terminate_owned)
-from covey.core.state import read_json, write_durable_json as save
+from covey.core.state import ensure_private_dir, read_json, write_durable_json as save
 from covey.core.logs import LOG_BYTES, LOG_KEEP, rotate_live, rotate_stream_log
 from covey.core.task_processes import OLD_TASK_DIR_ENV, TASK_DIR_ENV
 
@@ -65,6 +65,7 @@ SELFHOST_STOP = 10
 HOME_SWITCH_GRACE = 120
 # Seconds between the Manager's looks at the 常驻浏览器 (ensure_browser): a ping over its socket.
 BROWSER_CHECK = 10
+BROWSER_START_TIMEOUT = 60
 
 
 def say(message):
@@ -534,7 +535,7 @@ class Manager:
         self._rotate_log(log, int(manifest.get('log_max_bytes', LOG_BYTES)), LOG_KEEP)  # By size, not at each start.
         env = service_environment(os.environ, manifest["environment"])
         tmp = tmpdir(state, env)
-        tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+        ensure_private_dir(tmp)
         env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp))
         with open_log_fd(log) as fd:
             child = subprocess.Popen(manifest["command"], cwd=manifest["workdir"], env=env,
@@ -676,6 +677,16 @@ class Manager:
         if answer or want is None or now < state["retry_at"]:
             return
         if state["child"] is not None and state["child"].poll() is None:
+            if now - state["started"] < BROWSER_START_TIMEOUT:
+                return
+            say(f"browser pid={state['child'].pid} did not answer within {BROWSER_START_TIMEOUT}s; terminating stuck child")
+            with contextlib.suppress(OSError):
+                state["child"].kill()
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                state["child"].wait(timeout=5)
+            state["child"] = None
+            state["failures"], delay = self._backoff({"failures": state["failures"]})
+            state["retry_at"] = now + delay
             return
         state.update(child=browser_host.start(want["python"], home, want["env"], want["release"]), started=now)
         say(f"browser started pid={state['child'].pid} home={home} release={Path(want['release']).name}")

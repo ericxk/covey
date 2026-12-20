@@ -826,6 +826,125 @@ class LocalPathsCliTest(unittest.TestCase):
         self.assertFalse(local_paths.ensure_bridge_log_symlink(dir_state, loc_log))
         self.assertTrue((dir_state / "bridge.log").is_dir())
 
+    def test_process_log_edges_and_remaining_private_dir_callers_under_umask_0022(self):
+        import subprocess
+        from covey.core import process, state
+        from covey.service import memguard
+
+        old_umask = os.umask(0o022)
+        self.addCleanup(os.umask, old_umask)
+
+        # open_log_fd and log_to must work on /tmp, existing 0o755 dirs (without chmodding them),
+        # and symlinked state dirs, while still creating brand-new nested dirs at 0o700 under shared parents.
+        tmp_log = Path("/tmp") / f"covey-r2-p0-1-{os.getpid()}.log"
+        self.addCleanup(tmp_log.unlink, missing_ok=True)
+        with process.open_log_fd(tmp_log) as fd:
+            self.assertNotEqual(fd, subprocess.DEVNULL, "open_log_fd(/tmp/...) must not degrade to DEVNULL")
+
+        shared = self.root / "shared-r2"
+        shared.mkdir()
+        os.chmod(shared, 0o1777)
+        existing_755 = shared / "existing-755"
+        existing_755.mkdir()
+        os.chmod(existing_755, 0o755)
+        with process.open_log_fd(existing_755 / "svc.log") as fd:
+            self.assertNotEqual(fd, subprocess.DEVNULL, "open_log_fd under existing 0o755 dir must succeed")
+        self.assertEqual(stat.S_IMODE(existing_755.stat().st_mode), 0o755, "open_log_fd must not chmod existing dir")
+
+        real_dir = self.root / "real-log-dir"
+        real_dir.mkdir(mode=0o700)
+        link_dir = self.root / "link-log-dir"
+        os.symlink(real_dir, link_dir)
+        with process.open_log_fd(link_dir / "linked.log") as fd:
+            self.assertNotEqual(fd, subprocess.DEVNULL, "open_log_fd through symlinked parent must succeed")
+
+        # log_to must not crash with ValueError on existing 0o755 under shared parent (run in child to protect stdio).
+        script = (
+            "from pathlib import Path; from covey.core import process; "
+            f"process.log_to(Path({str(existing_755 / 'log_to.log')!r})); print('r2-log-to-ok')"
+        )
+        done = subprocess.run([sys.executable, "-B", "-c", script], capture_output=True, text=True, check=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("r2-log-to-ok", (existing_755 / "log_to.log").read_text(encoding="utf-8"))
+
+        # Brand-new nested dir under shared 0o1777 still gets 0o700 at every created segment.
+        fresh_log = shared / "fresh-log-root" / "sub" / "a.log"
+        with process.open_log_fd(fresh_log) as fd:
+            self.assertNotEqual(fd, subprocess.DEVNULL)
+        self.assertEqual(stat.S_IMODE((shared / "fresh-log-root").stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE((shared / "fresh-log-root" / "sub").stat().st_mode), 0o700)
+
+        # state.private_staging and memguard.migrate_legacy_data_dir must never poison shared parent at 0o755.
+        staging_root = shared / "covey-staging-r2"
+        state.private_staging(staging_root, "nested/uploads")
+        local_paths.ensure_private_dir(staging_root, probe_write=True)
+
+        legacy_mg = self.root / "legacy-mg-r2"
+        (legacy_mg / "outbox").mkdir(parents=True)
+        (legacy_mg / "outbox" / "a.json").write_text('{"ok":1}\n', encoding="utf-8")
+        mg_target = shared / "covey-mg-r2" / "service-abc" / "memory-guard"
+        memguard.migrate_legacy_data_dir(
+            {"data_dir": str(legacy_mg), "data_mount": "/mnt/net"},
+            legacy_default=legacy_mg,
+            local_default=mg_target,
+            is_network=True,
+        )
+        local_paths.ensure_private_dir(shared / "covey-mg-r2", probe_write=True)
+
+        # Also cover Manager._start and app_setup.follow under shared parent + umask 0022.
+        from covey.service import manager as svc_manager
+        from covey.app.panels import app_setup
+
+        mgr_root = self.root / "mgr-r2"
+        mgr_state = self.root / "mgr-r2-state"
+        mgr_root.mkdir()
+        mgr_state.mkdir()
+        mgr_tmp_target = shared / "covey-mgr-r2" / "tmp" / "svc"
+        mgr = svc_manager.Manager(mgr_root)
+        manifest = {
+            "id": "svc-r2",
+            "state_dir": str(mgr_state),
+            "workdir": str(self.root),
+            "command": [sys.executable, "-c", "pass"],
+            "generation": 1,
+            "environment": {},
+        }
+        fake_child = mock.Mock(pid=999999)
+        with mock.patch.object(svc_manager, "tmpdir", return_value=mgr_tmp_target), \
+                mock.patch.object(svc_manager, "process_identity", return_value=None), \
+                mock.patch.object(svc_manager.subprocess, "Popen", return_value=fake_child), \
+                mock.patch.object(svc_manager, "say"):
+            mgr._start(manifest, "svc-r2", mgr_root / "status.json", {}, 0.0)
+        local_paths.ensure_private_dir(shared / "covey-mgr-r2", probe_write=True)
+
+        setup_tmp_target = shared / "covey-appsetup-local" / "tmp" / "svc"
+        fake_proc = mock.Mock(stdout=iter([]), poll=lambda: 0, wait=lambda **_kw: 0)
+        setup_panel = app_setup.AppSetup.__new__(app_setup.AppSetup)
+        setup_panel.runtime = mock.Mock(log=lambda _m: None)
+        with mock.patch("covey.core.paths.tmpdir", return_value=setup_tmp_target), \
+                mock.patch.object(app_setup.subprocess, "Popen", return_value=fake_proc):
+            setup_panel.follow(
+                mock.Mock(state_dir=mgr_state), "m1", [sys.executable, "-c", "pass"],
+                self.root, {}, {}, mock.Mock(),
+            )
+        local_paths.ensure_private_dir(shared / "covey-appsetup-local", probe_write=True)
+
+        # install_console_browser.sh cleanup_local_tmp must not rmdir an explicit empty COVEY_TMPDIR.
+        explicit_tmp = self.root / "explicit-covey-tmpdir"
+        explicit_tmp.mkdir(mode=0o700)
+        child_tmp = explicit_tmp / "install-console-browser-999"
+        child_tmp.mkdir(mode=0o700)
+        install_script = Path(__file__).resolve().parents[1] / "scripts" / "install_console_browser.sh"
+        script_text = install_script.read_text(encoding="utf-8")
+        fn_start = script_text.index("cleanup_local_tmp() {")
+        fn_end = script_text.index("\n}\n", fn_start) + 3
+        fn_body = script_text[fn_start:fn_end]
+        bash_cmd = f"{fn_body}\nCOVEY_TMPDIR={str(explicit_tmp)!r}\nLOCAL_TMP_DIR={str(child_tmp)!r}\ncleanup_local_tmp\n"
+        res = subprocess.run(["bash", "-c", bash_cmd], capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(child_tmp.exists())
+        self.assertTrue(explicit_tmp.is_dir(), "cleanup_local_tmp must never rmdir explicit COVEY_TMPDIR")
+
 
 if __name__ == "__main__":
     unittest.main()

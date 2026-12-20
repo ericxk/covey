@@ -47,7 +47,14 @@ fi
 cleanup_local_tmp() {
   if [ -n "$LOCAL_TMP_DIR" ] && [ -d "$LOCAL_TMP_DIR" ]; then
     rm -rf "$LOCAL_TMP_DIR" >/dev/null 2>&1 || true
-    rmdir "$(dirname "$LOCAL_TMP_DIR")" >/dev/null 2>&1 || true
+    if [ -z "${COVEY_TMPDIR:-}" ] && [ -z "${LARK_BRIDGE_TMPDIR:-}" ]; then
+      local parent grandparent
+      parent="$(dirname "$LOCAL_TMP_DIR")"
+      grandparent="$(basename "$(dirname "$parent")")"
+      if [ "$grandparent" = "deploy-tmp" ]; then
+        rmdir "$parent" >/dev/null 2>&1 || true
+      fi
+    fi
   fi
 }
 trap cleanup_local_tmp EXIT

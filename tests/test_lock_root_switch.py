@@ -80,6 +80,38 @@ class HelperTests(unittest.TestCase):
             local_log.write_text("after-rotate\n", encoding="utf-8")
             self.assertEqual(self.switch.Switch.since(local_log, local_marker), "before-rotate\nafter-rotate\n")
 
+    def test_run_records_bridge_offset_with_mark_tuple_not_bare_int(self):
+        import argparse
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            args = argparse.Namespace(
+                root=home / "root", state_dir=home / "state", off=False, to=home / "locks",
+                dry_run=False, drain_minutes=1, backup_wait_minutes=1, manager_wait=1, ready_minutes=1,
+                on_timeout="abort", boot_config=home / "none",
+            )
+            (home / "state").mkdir()
+            (home / "state" / "bridge.log").write_text("hello\n", encoding="utf-8")
+            log = self.switch.Log(home / "log")
+            runner = self.switch.Switch(args, log)
+            seen_bridge_offsets: list[object] = []
+
+            @contextlib.contextmanager
+            def fake_lock():
+                yield True
+
+            with mock.patch.object(runner, "preconditions", return_value=([], {"current": None})), \
+                    mock.patch.object(runner, "deploy_lock", fake_lock), \
+                    mock.patch.object(runner, "wait_for_backup"), \
+                    mock.patch.object(runner, "stop"), \
+                    mock.patch.object(runner, "drain"), \
+                    mock.patch.object(runner, "change"), \
+                    mock.patch.object(runner, "replace_manager", return_value=({"pid": 1}, ("m", 1, 0))), \
+                    mock.patch.object(runner, "start"), \
+                    mock.patch.object(runner, "verify", side_effect=lambda v, mp, mo, bo: seen_bridge_offsets.append(bo)):
+                self.assertTrue(runner.run())
+            self.assertEqual(len(seen_bridge_offsets), 1)
+            self.assertIsInstance(seen_bridge_offsets[0], tuple, "run() must pass mark() tuple to verify()")
+
 
 class BackupWaitTests(unittest.TestCase):
     def test_the_service_stops_only_once_the_daily_backup_being_written_is_done(self):

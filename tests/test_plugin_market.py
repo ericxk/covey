@@ -1786,6 +1786,39 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         self.assertEqual(npm_envs[0].get("npm_config_cache"), str(npm_cache))
         self.assertIn("deploy-tmp", npm_envs[0].get("TMPDIR", ""))
 
+        # 4) Concurrent _runtime_install_env calls get distinct TMPDIRs (exiting A must not delete B's),
+        #    and full-disk prepared_deploy_tmpdir failure degrades to None instead of raising raw OSError.
+        with plugin_market._runtime_install_env(self.paths.data_home, "plugin-venv", "a") as env_a:
+            with plugin_market._runtime_install_env(self.paths.data_home, "plugin-venv", "b") as env_b:
+                self.assertIsNotNone(env_a)
+                self.assertIsNotNone(env_b)
+                self.assertNotEqual(env_a["TMPDIR"], env_b["TMPDIR"])
+                dir_b = Path(env_b["TMPDIR"])
+                self.assertTrue(dir_b.is_dir())
+            # Exited B first; A's dir must still exist while inside A.
+            self.assertTrue(Path(env_a["TMPDIR"]).is_dir())
+
+        with mock.patch.object(local_paths, "prepared_deploy_tmpdir", side_effect=OSError("disk full")):
+            with plugin_market._runtime_install_env(self.paths.data_home, "plugin-venv", "full") as degraded:
+                self.assertIsNone(degraded)
+
+        # 5) load_manifest rejects disallowed TMPDIR / XDG_CACHE_HOME in env_from_config end-to-end.
+        bad_dir = self.root / "bad-env-plug"
+        bad_dir.mkdir()
+        bad_mf = make_plugin_manifest("bad-env-plug", "1.0.0")
+        bad_mf["configuration"] = {"properties": {"custom_tmp": {"type": "string"}}}
+        bad_mf["contributes"] = {
+            "quota_source": {
+                "id": "bad-quota",
+                "command": "python3",
+                "args": ["-c", "print('{}')"],
+                "env_from_config": {"TMPDIR": "custom_tmp"},
+            }
+        }
+        (bad_dir / "covey-plugin.json").write_text(json.dumps(bad_mf, ensure_ascii=False), encoding="utf-8")
+        with self.assertRaises(plugin_manifest.ManifestError):
+            plugin_manifest.load_manifest(bad_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

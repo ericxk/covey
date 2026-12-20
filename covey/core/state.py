@@ -209,8 +209,8 @@ def write_private_text(path: Path, content: str) -> None:
 
 def private_staging(state_dir, name):
     """<state>/<name>, made private (0700) when missing: where a file is copied before it goes to Feishu."""
-    staging = state_dir / name
-    staging.mkdir(parents=True, exist_ok=True, mode=0o700)
+    staging = Path(state_dir) / name
+    ensure_private_dir(staging)
     return staging
 
 

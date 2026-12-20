@@ -5828,11 +5828,16 @@ class WebPlugins:
                     False,
                 )
             caps = mgr.supervisor.plugin_capabilities(pid)
-            upload_root = cache_upload_root if caps.get("outbound_upload_in_cache_dir") is True else data_upload_root
+            use_cache_upload = caps.get("outbound_upload_in_cache_dir") is True
+            upload_root = cache_upload_root if use_cache_upload else data_upload_root
             stage_dir = upload_root / f"op-{uuid.uuid4().hex}"
             try:
-                local_paths.ensure_private_dir(upload_root)
-                local_paths.ensure_private_dir(stage_dir)
+                if use_cache_upload:
+                    local_paths.prepare_local_dir(upload_root, probe_write=False)
+                    local_paths.prepare_local_dir(stage_dir, probe_write=False)
+                else:
+                    plugin_store.ensure_private_dir(upload_root)
+                    plugin_store.ensure_private_dir(stage_dir)
                 fetched = web_files.fetch(self.fetch_upload, stage_dir, files_req)
                 staged_meta: list[dict[str, Any]] = []
                 for req_item, item in zip(files_req, fetched):

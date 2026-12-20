@@ -1318,9 +1318,26 @@ class StorageGuardAndExtendedMaintenanceTest(unittest.TestCase):
             stale_scratch.mkdir()
             os.utime(stale_scratch, (old_ts, old_ts))
 
+            # Runs.apply must refuse to unlink files outside bridge_logs_dir/runs or run_dir.
+            victim_txt = Path(tmp) / "victim_important.txt"
+            victim_txt.write_text("keep me", encoding="utf-8")
+            victim_log = Path(tmp) / "outside.log"
+            victim_log.write_text("keep log", encoding="utf-8")
+            for idx, victim in enumerate((victim_txt, victim_log), start=2):
+                bad_run = state / "runs" / f"job-bad-{idx}"
+                bad_run.mkdir(parents=True)
+                (bad_run / "runner.json").write_text(
+                    json.dumps({"key": f"job-bad-{idx}", "pid": 999998, "log_path": str(victim)}),
+                    encoding="utf-8",
+                )
+                os.utime(bad_run / "runner.json", (old_ts, old_ts))
+                os.utime(bad_run, (old_ts, old_ts))
+
             plan = maintain(state, now=time.time() + 10 * maintenance_rules.DAY, apply=True, backup=False)
             self.assertIn(str(run_dir), plan["remove_runs"])
             self.assertFalse(run_dir.exists())
             self.assertFalse(attached_log.exists(), "Runs.apply must unlink runner.json log_path on host-local disk")
             self.assertFalse(orphan_log.exists(), "Temporary must sweep expired orphaned local runs/*.log files")
             self.assertFalse(stale_scratch.exists(), "Temporary must sweep expired entries in host-local runtime_tmp")
+            self.assertTrue(victim_txt.is_file(), "Runs.apply must never unlink external non-.log file")
+            self.assertTrue(victim_log.is_file(), "Runs.apply must never unlink external .log file outside runs/")

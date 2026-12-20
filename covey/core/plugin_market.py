@@ -1697,24 +1697,27 @@ def _runtime_install_env(cache_root_home: Path, tmp_bucket: str, target_desc: st
     """Build host-local cache and temp environment for plugin dependency installation (uv/pip/npm)."""
     from covey.core import local_paths
 
-    with local_paths.prepared_deploy_tmpdir(cache_root_home, tmp_bucket) as tmp_dir:
+    stamp = f"{tmp_bucket}-{os.getpid()}-{secrets.token_hex(4)}"
+    with contextlib.ExitStack() as stack:
         child_env: dict[str, str] | None = None
-        if tmp_dir is not None:
-            try:
-                uv_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "uv", probe_write=False))
-                pip_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "pip-cache", probe_write=False))
-                npm_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "npm", probe_write=False))
-                xdg_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "xdg", probe_write=False))
-                child_env = dict(os.environ)
-                child_env["UV_CACHE_DIR"] = str(uv_cache)
-                child_env["PIP_CACHE_DIR"] = str(pip_cache)
-                child_env["npm_config_cache"] = str(npm_cache)
-                child_env["XDG_CACHE_HOME"] = str(xdg_cache)
-                child_env["TMPDIR"] = str(tmp_dir)
-                child_env["TMP"] = str(tmp_dir)
-                child_env["TEMP"] = str(tmp_dir)
-            except (OSError, ValueError) as exc:
-                LOG.warning("local cache/tmp unavailable for plugin runtime %s, inheriting env: %s", target_desc, exc)
+        try:
+            tmp_dir = stack.enter_context(local_paths.prepared_deploy_tmpdir(cache_root_home, stamp))
+            uv_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "uv", probe_write=False))
+            pip_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "pip-cache", probe_write=False))
+            npm_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "npm", probe_write=False))
+            xdg_cache = local_paths.prepare_local_dir(local_paths.core_cache_dir(cache_root_home, "xdg", probe_write=False))
+            child_env = {
+                **os.environ,
+                "UV_CACHE_DIR": str(uv_cache),
+                "PIP_CACHE_DIR": str(pip_cache),
+                "npm_config_cache": str(npm_cache),
+                "XDG_CACHE_HOME": str(xdg_cache),
+                "TMPDIR": str(tmp_dir),
+                "TMP": str(tmp_dir),
+                "TEMP": str(tmp_dir),
+            }
+        except (OSError, ValueError) as exc:
+            LOG.warning("local cache/tmp unavailable for plugin runtime %s, inheriting env: %s", target_desc, exc)
         yield child_env
 
 

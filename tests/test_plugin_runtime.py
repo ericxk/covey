@@ -1218,6 +1218,71 @@ class PluginLifecycleRaceTests(unittest.TestCase):
         self.assertFalse(record["enabled"])
         self.assertEqual(managed.snapshot()["status"], "disabled")
 
+    def test_cleared_plugin_blocks_revival_and_reconcile_rechecks_reinstall(self):
+        from covey.core import plugin_market
+
+        install_fake_plugin(self.paths, "demo-hold", "1.0.0", activation="on_call")
+        mgr = self._manager()
+        sup = mgr.supervisor
+        sup.start_plugin("demo-hold")
+
+        # 1) After clear_plugin inside hold_stopped, ensure_started must fail WITHOUT inserting ManagedPlugin back.
+        with sup.hold_stopped("demo-hold"):
+            sup.clear_plugin("demo-hold")
+            self.assertNotIn("demo-hold", sup._plugins)
+            with self.assertRaises(Exception):
+                sup.ensure_started("demo-hold")
+            self.assertNotIn("demo-hold", sup._plugins, "ensure_started during hold_stopped must not revive ManagedPlugin")
+
+        # 2) Reinstalling a declarative plugin must clear _cleared_plugins on start_plugin.
+        sup._cleared_plugins.add("demo-decl")
+        decl_dir = self.paths.plugin_version_dir("demo-decl", "1.0.0")
+        decl_dir.mkdir(parents=True, exist_ok=True)
+        (decl_dir / "covey-plugin.json").write_text(json.dumps({
+            "manifest_version": 1,
+            "id": "demo-decl",
+            "name": "Demo Decl",
+            "version": "1.0.0",
+            "description": "Demo declarative plugin",
+            "publisher": "covey-test",
+            "homepage": "https://example.com/plugins/demo-decl",
+            "license": "MIT",
+            "official_protocol": True,
+            "risk_notice": "",
+            "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+            "contributes": {"declarative": {"skills": [], "prompts": []}},
+            "permissions": {
+                "network_hosts": [],
+                "local_data": False,
+                "connections": [],
+                "write_confirmation": "none",
+                "risk_level": "low",
+                "summary": ["声明式插件回归测试"],
+            },
+        }), encoding="utf-8")
+        plugin_store.upsert_installed(self.paths, "demo-decl", {
+            "id": "demo-decl", "current_version": "1.0.0", "enabled": True,
+            "runtime_kind": "declarative", "activation": "on_call",
+        })
+        sup.start_plugin("demo-decl")
+        self.assertNotIn("demo-decl", sup._cleared_plugins)
+
+        # 3) _reconcile_registry_changes must NOT call cleanup_plugin_runtime_files if plugin was concurrently reinstalled.
+        sup._known_registry["demo-reinst"] = (True, "1.0.0", "python_venv", "on_call", "sha", "venv")
+        with mock.patch.object(plugin_store, "read_registry", return_value={}), \
+                mock.patch.object(sup, "_read_registry_stat", return_value=(1, 2, 3)), \
+                mock.patch.object(plugin_store, "get_installed", return_value={"id": "demo-reinst", "enabled": True}), \
+                mock.patch.object(plugin_market, "cleanup_plugin_runtime_files") as cleanup_mock:
+            sup._reconcile_registry_changes()
+        cleanup_mock.assert_not_called()
+
+        # 4) Whitespace-padded capability items are stripped.
+        from covey.app.plugins import supervisor as supervisor_mod
+        self.assertEqual(
+            supervisor_mod._parse_capabilities([" outbound_upload_in_cache_dir ", ""]),
+            {"outbound_upload_in_cache_dir": True},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

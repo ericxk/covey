@@ -447,11 +447,12 @@ class Temporary(Rule):
                 seen_dirs.add(resolved)
                 dirs.append(cand)
         live_keys = run.live
+        active_bg_names = {Path(p).name for p in bg.active_run_dirs(run.state)}
         for folder in dirs:
             old = [p for p in sorted(folder.iterdir()) if not p.is_symlink() and _untouched_since(p, cutoff)] \
                 if folder.is_dir() else []
             if runs_log_dir is not None and folder == runs_log_dir:
-                old = [p for p in old if p.stem not in live_keys]
+                old = [p for p in old if p.stem not in live_keys and p.stem not in active_bg_names]
             used = paths_in_use(folder) if old else set()  # A process's cwd or open file: still in use.
             found += [str(p) for p in old if p not in used]
         return found
@@ -480,15 +481,33 @@ class Runs(Rule):
 
     def apply(self, run, plan):
         protected = bg.active_run_dirs(run.state)
+        local_runs_dir: Path | None = None
+        try:
+            local_runs_dir = (local_paths.bridge_logs_dir(run.state, probe_write=False) / "runs").resolve()
+        except OSError:
+            local_runs_dir = None
         for name in plan[self.keys[0]]:
             folder = Path(name)
             if not runner_alive(folder) and bg.normalize_task_dir(folder) not in protected:
                 info = runner_info(folder)
                 raw_log = info.get("log_path") if isinstance(info, dict) else None
-                if isinstance(raw_log, str) and raw_log.strip():
+                if (
+                    isinstance(raw_log, str)
+                    and raw_log
+                    and os.path.isabs(raw_log)
+                    and os.path.normpath(raw_log) == raw_log
+                ):
                     log_file = Path(raw_log)
                     try:
-                        if not log_file.is_symlink() and log_file.is_file():
+                        allowed_parents = {folder.resolve()}
+                        if local_runs_dir is not None:
+                            allowed_parents.add(local_runs_dir)
+                        if (
+                            log_file.suffix == ".log"
+                            and not log_file.is_symlink()
+                            and log_file.is_file()
+                            and log_file.parent.resolve() in allowed_parents
+                        ):
                             log_file.unlink(missing_ok=True)
                     except OSError:
                         pass

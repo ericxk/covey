@@ -24,6 +24,24 @@ from collections.abc import Callable, Iterable
 from covey.core import local_paths, procfs, storage_watch
 
 
+def _make_missing_private_dirs(path: Path) -> None:
+    """Create only missing segments of ``path`` step-by-step at ``0o700`` without touching existing parents or symlinks."""
+    target = Path(path)
+    missing: list[Path] = []
+    probe = target
+    while not probe.exists() and not probe.is_symlink() and probe.parent != probe:
+        missing.append(probe)
+        probe = probe.parent
+    for step in reversed(missing):
+        try:
+            os.mkdir(step, 0o700)
+        except FileExistsError:
+            if not step.is_dir():
+                raise
+        else:
+            os.chmod(step, 0o700)
+
+
 @contextlib.contextmanager
 def open_log_fd(path: Path | str, cloexec: bool = True):
     """Open ``path`` (0600, append) for a child process's stdout/stderr, falling back to DEVNULL on OSError
@@ -32,7 +50,7 @@ def open_log_fd(path: Path | str, cloexec: bool = True):
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | (os.O_CLOEXEC if cloexec else 0)
     fd = -1
     try:
-        local_paths.prepare_local_dir(target.parent)
+        _make_missing_private_dirs(target.parent)
         fd = os.open(target, flags, 0o600)
     except (OSError, ValueError) as exc:
         storage_watch.note_failure(exc, f"open_log {target.name}", path=target)
@@ -61,7 +79,7 @@ def log_to(path):
         opened = fd = -1
         retry_fresh = False
         try:
-            local_paths.prepare_local_dir(target.parent)
+            _make_missing_private_dirs(target.parent)
             opened = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
             fd = fcntl.fcntl(opened, fcntl.F_DUPFD_CLOEXEC, 3)  # Above 2: an fd 1 or 2 that was closed got it.
             if opened != fd and opened > 2:
@@ -97,7 +115,7 @@ def log_to(path):
                         return
                 else:
                     return
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             storage_watch.note_failure(exc, where, path=target)
             return
         finally:

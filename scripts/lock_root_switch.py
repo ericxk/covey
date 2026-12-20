@@ -683,7 +683,7 @@ class Switch:
                 return False
             try:
                 manager_process, offset = self.replace_manager()
-                bridge_offset = self.size(self._bridge_log())
+                bridge_offset = self.mark(self._bridge_log())
                 self.start()
                 self.verify(self.target, manager_process, offset, bridge_offset)
             except Exception as exc:  # noqa: BLE001 - the manifest changed: put the previous value back, whatever failed

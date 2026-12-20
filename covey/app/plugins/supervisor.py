@@ -188,7 +188,7 @@ def _parse_capabilities(raw: Any) -> dict[str, Any]:
     if isinstance(raw, dict):
         return dict(raw)
     if isinstance(raw, list):
-        return {item: True for item in raw if isinstance(item, str) and item}
+        return {cleaned: True for item in raw if isinstance(item, str) and (cleaned := item.strip())}
     return {}
 
 
@@ -591,9 +591,22 @@ class PluginSupervisor:
             managed.log_ring.append(line, source="host", level="warn")
         return dict(pairs)
 
+    def _check_startable_before_managed(self, plugin_id: str) -> None:
+        """Refuse to create a disk-writing ``ManagedPlugin`` while ``plugin_id`` is held stopped or uninstalled."""
+        with self._lock:
+            if plugin_id in self._held_stopped:
+                raise _not_started(f"插件 {plugin_id} 正在升级、回滚或卸载，完成前不启动")
+            needs_install_check = plugin_id not in self._plugins and plugin_id in self._cleared_plugins
+        if needs_install_check:
+            if plugin_store.get_installed(self.paths, plugin_id) is None:
+                raise KeyError(f"未安装插件: {plugin_id}")
+            with self._lock:
+                self._cleared_plugins.discard(plugin_id)
+
     def start_plugin(self, plugin_id: str, allow_disabled: bool = False) -> dict[str, Any]:
         """Spawn and handshake one subprocess plugin; updates its 8-state runtime machine. One start per plugin runs at
         a time: a caller that finds one going waits for it and shares its result."""
+        self._check_startable_before_managed(plugin_id)
         managed = self.get_managed(plugin_id)
         persist = False
         # The runtime file is written only after the lock is let go: writing it reads every plugin's state, and doing
@@ -622,6 +635,8 @@ class PluginSupervisor:
 
                 managed.record = record
                 managed.manifest = manifest
+                with self._lock:
+                    self._cleared_plugins.discard(plugin_id)
                 compat = plugin_manifest.check_compatibility(manifest, covey_version=self.covey_version)
                 if compat:
                     managed.status = "incompatible"
@@ -637,8 +652,6 @@ class PluginSupervisor:
                     managed.capabilities = {}
                     managed.last_error = ""
                     return managed.snapshot()
-                with self._lock:
-                    self._cleared_plugins.discard(plugin_id)
                 if managed.circuit_open:
                     managed.status = "error_paused"
                     raise RuntimeError(f"插件 {plugin_id} 处于连续崩溃熔断暂停态，请先恢复或修复配置")
@@ -740,6 +753,7 @@ class PluginSupervisor:
                 # A stop during the handshake killed it on purpose: that is not a crash to back off from.
                 if managed.run_epoch == epoch:
                     managed.client = None
+                    managed.capabilities = {}
                     managed.started_at = 0.0
                     managed.last_error = sanitized
                     self._record_crash_locked(managed, sanitized)
@@ -777,6 +791,7 @@ class PluginSupervisor:
                 if not client.is_alive:
                     # Gone between the handshake and here: its exit handler found no client of ours and stood aside.
                     managed.client = None
+                    managed.capabilities = {}
                     self._record_crash_locked(managed, "插件握手后立即退出")
                 managed._touch()
                 snap = managed.snapshot(now)
@@ -825,6 +840,7 @@ class PluginSupervisor:
 
     def ensure_started(self, plugin_id: str, allow_disabled: bool = False) -> ManagedPlugin:
         """Demand-start an ``on_call`` (or stopped ``on_startup``) plugin and return its ``ManagedPlugin``."""
+        self._check_startable_before_managed(plugin_id)
         managed = self.get_managed(plugin_id)
         with managed.lock:
             alive = managed.client is not None and managed.client.is_alive and managed.client.initialized
@@ -960,6 +976,7 @@ class PluginSupervisor:
             if count >= STRIKES_TO_KILL and client is not None:
                 should_kill = True
                 managed.client = None
+                managed.capabilities = {}
         managed.log_ring.append(f"健康打击 {count}/{STRIKES_TO_KILL}: {reason}", source="host", level="warn")
         if should_kill and client is not None:
             managed.log_ring.append("连续 3 次健康打击，触发强杀并计入崩溃重启", source="host", level="error")
@@ -1411,11 +1428,17 @@ class PluginSupervisor:
             if new is None:
                 self._notify_before_stop(pid)
                 self.clear_plugin(pid)
-                plugin_market.cleanup_plugin_runtime_files(self.paths, pid)
+                with self._lock:
+                    safe_to_clean = pid not in self._in_progress_ops and pid not in self._held_stopped
+                if safe_to_clean and plugin_store.get_installed(self.paths, pid) is None:
+                    plugin_market.cleanup_plugin_runtime_files(self.paths, pid)
                 known.pop(pid, None)
                 events.append(("uninstalled", pid))
                 changed_runtime = True
                 continue
+
+            with self._lock:
+                self._cleared_plugins.discard(pid)
 
             new_enabled, _, new_rt_kind, new_activation, _, _ = new
             if old is not None and old[0] and not new_enabled:

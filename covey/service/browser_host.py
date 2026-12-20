@@ -412,7 +412,6 @@ class Host:
         os.chmod(self.home, 0o700)
         lock_file = browser_client.profile_lock(self.home)
         lock_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        # Shared host-local profile lock coordinated with browser skill CLIs via browser_runtime_root.
         fd = os.open(lock_file, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
         deadline = time.monotonic() + PROFILE_WAIT
         while True:

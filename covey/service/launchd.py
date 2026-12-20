@@ -40,11 +40,11 @@ def _launchd_log_path(root, environ=None) -> Path:
         return Path(root) / 'launchd.log'
 
 
-def plist_data(root, label=DEFAULT_LABEL, *, python=None, environ=None):
+def plist_data(root, label=DEFAULT_LABEL, *, python=None, environ=None, log_path=None):
     environ = os.environ if environ is None else environ
     env = {k: v for k, v in environ.items() if k in PASS_ENV and v}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
-    log = str(_launchd_log_path(root, environ=environ))
+    log = str(log_path) if log_path is not None else str(_launchd_log_path(root, environ=environ))
     return {
         'Label': label,
         'ProgramArguments': [python or sys.executable, '-B', str(entry_script('covey_service.py').resolve()),
@@ -77,7 +77,7 @@ def install(root, label=DEFAULT_LABEL, *, activate=False, run=subprocess.run, ho
         local_paths.prepare_local_dir(log_path.parent)
     except (OSError, ValueError):
         log_path = root / 'launchd.log'
-    data = plistlib.dumps(plist_data(root, label, python=python, environ=environ))
+    data = plistlib.dumps(plist_data(root, label, python=python, environ=environ, log_path=log_path))
     path.write_bytes(data)
     path.chmod(0o644)  # launchd 要求 plist 不能被组或其他人写
     started = False

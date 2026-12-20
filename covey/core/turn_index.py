@@ -166,11 +166,13 @@ def place(state_dir, environ=None) -> tuple[Path | None, str]:
     if root:
         return Path(root) / f"{DIR}-{service_key(Path(state_dir))}", LOCK_ROOT
     kind = procfs.filesystem(state_dir)
+    is_network = bool(kind and procfs.network(kind))
     if kind is None and sys.platform == "darwin":
         info = fs.inspect(state_dir)
         if info.tier == "network":
+            is_network = True
             kind = info.fstype or "network"
-    if kind and procfs.network(kind):
+    if is_network:
         try:
             return local_paths.state_cache_dir(state_dir, DIR, environ=environ, probe_write=False), LOCAL_CACHE
         except OSError as exc:
@@ -956,7 +958,11 @@ class Keeper:
         """A new generation, written by a child process at low priority and then named by the pointer; None when it failed."""
         started = time.monotonic()
         if not Path(folder).is_dir():
-            self._make(folder, where)
+            try:
+                self._make(folder, where)
+            except (OSError, ValueError) as exc:
+                self.log(cut(f"turn index folder rebuild failed: {type(exc).__name__}: {exc}", LOG_CHARS))
+                return None
         target = next_generation(folder)
         _sweep(folder, current(folder))
         env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT), *[item for item in os.environ.get("PYTHONPATH", "")

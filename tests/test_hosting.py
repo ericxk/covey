@@ -75,6 +75,18 @@ class LaunchdTests(unittest.TestCase):
         self.assertFalse(launchd.install(self.root, run=run, home=self.home)['started'])
         self.assertEqual(run.calls, [])
 
+    def test_install_fallback_log_path_is_written_into_plist(self):
+        from covey.core import local_paths
+
+        run = Calls()
+        with mock.patch.object(local_paths, 'prepare_local_dir', side_effect=OSError('disk full')):
+            result = launchd.install(self.root, run=run, home=self.home, environ={})
+        expected = str(self.root / 'launchd.log')
+        self.assertEqual(result['log'], expected)
+        written = plistlib.loads(Path(result['plist']).read_bytes())
+        self.assertEqual(written['StandardOutPath'], expected)
+        self.assertEqual(written['StandardErrorPath'], expected)
+
     def test_status_and_uninstall(self):
         run = Calls({'launchctl print': (0, 'state = running\n')})
         self.assertEqual(launchd.status(run=run, home=self.home)['registered'], False)

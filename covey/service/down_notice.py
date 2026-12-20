@@ -309,7 +309,8 @@ class DownNotice:
             # A Bridge that does not run (CRASH, ERROR) leaves its tasks running; one cut off from Feishu (OFFLINE) may cut
             # them off too: nothing said of them then.
             hint = (storage_failure_hint(failed=failed, log_path=manifest.get("log"),
-                                         state_dir=manifest.get("state_dir"), since=watch["since"])
+                                         state_dir=manifest.get("state_dir"), since=watch["since"],
+                                         environ=self.environment(manifest))
                     if kind in (CRASH, ERROR) else "")
             self.begin(key, manifest, state, "down", kind, watch["since"],
                        down_text(kind, status, failed, now - watch["since"],

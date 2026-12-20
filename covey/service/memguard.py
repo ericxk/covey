@@ -378,7 +378,7 @@ class Writer(threading.Thread):
             return False
         if kind == 'capture':
             d = self.dir / 'captures'
-            d.mkdir(parents=True, exist_ok=True)
+            _ensure_private_dir(d)
             fd = os.open(d / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(fd, 'w') as f:
                 json.dump(payload, f, ensure_ascii=False)
@@ -393,7 +393,7 @@ class Writer(threading.Thread):
         elif kind == 'alert':
             # One file each, for the Bridge to send and delete (app/panels/memguard_alerts.py); written whole, then renamed.
             d = self.dir / 'outbox'
-            d.mkdir(parents=True, exist_ok=True)
+            _ensure_private_dir(d)
             if len([e for e in os.scandir(d) if e.name.endswith('.json')]) >= self.outbox_max:
                 return False  # No Bridge is taking them; alerts.jsonl still has every one.
             tmp = d / f'.{name}.tmp'
@@ -1356,10 +1356,28 @@ def codex_rg():
     return found[0] if found else None
 
 
+def _ensure_private_dir(path):
+    """Create missing segments of ``path`` one level at a time at ``0o700`` without touching existing parents."""
+    target = Path(path)
+    missing = []
+    probe = target
+    while not probe.exists() and not probe.is_symlink() and probe.parent != probe:
+        missing.append(probe)
+        probe = probe.parent
+    for step in reversed(missing):
+        try:
+            os.mkdir(step, 0o700)
+        except FileExistsError:
+            if not step.is_dir():
+                raise
+        else:
+            os.chmod(step, 0o700)
+
+
 def _write_file_atomic(path, data, mode):
     """Atomically write ``data`` to ``path`` without requiring an ``OWNER`` marker (for outbox alert copies)."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _ensure_private_dir(path.parent)
     tmp = path.parent / f'.{path.name}.{os.getpid()}.{time.time_ns()}.tmp'
     try:
         tmp.write_bytes(data if isinstance(data, bytes) else data.encode())
@@ -1451,7 +1469,7 @@ def migrate_legacy_data_dir(
         return cfg
     if not dry_run:
         try:
-            target.mkdir(parents=True, exist_ok=True, mode=0o700)
+            _ensure_private_dir(target)
         except OSError as exc:
             print(f'memguard: could not create local data dir {target}: {exc}', file=sys.stderr)
             return cfg
@@ -1459,13 +1477,20 @@ def migrate_legacy_data_dir(
         if old_outbox.is_dir():
             new_outbox = target / 'outbox'
             try:
-                new_outbox.mkdir(parents=True, exist_ok=True, mode=0o700)
+                _ensure_private_dir(new_outbox)
             except OSError as exc:
                 print(f'memguard: could not create local outbox {new_outbox}: {exc}', file=sys.stderr)
                 return cfg
             for item in sorted(old_outbox.glob('*.json')):
                 dest = new_outbox / item.name
                 if dest.exists():
+                    if migrated_outbox is not None:
+                        migrated_outbox.append(item)
+                    if unlink_old:
+                        try:
+                            item.unlink()
+                        except OSError as exc:
+                            print(f'memguard: could not unlink already-migrated legacy copy {item.name}: {exc}', file=sys.stderr)
                     continue
                 try:
                     data = item.read_bytes()
@@ -1616,7 +1641,7 @@ def cmd_enable(args):
     source = Path(__file__).resolve().read_bytes()
     stop_daemon()
     try:
-        data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _ensure_private_dir(data_dir)
     except OSError as exc:
         raise SystemExit(f'could not create {data_dir}: {exc}') from exc
     if not os.access(data_dir, os.W_OK):

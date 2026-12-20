@@ -139,7 +139,12 @@ def tmpdir_override(environ=None) -> Path | None:
     if not override:
         return None
     expanded = expand_user(override)
-    return expanded.resolve() if expanded is not None else None
+    if expanded is None:
+        return None
+    try:
+        return Path(local_paths.safe_resolve_path(expanded))
+    except OSError:
+        return None
 
 
 def tmpdir(state_dir: Path, environ=None) -> Path:

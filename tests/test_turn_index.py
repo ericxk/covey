@@ -925,6 +925,23 @@ class GenerationTest(Case):
         self.assertIsNotNone(built)
         self.assertTrue(folder.is_dir())
 
+        # macOS network mounts (e.g. lifs) reported by fs.inspect().tier=="network" must return LOCAL_CACHE.
+        from covey.state import fs
+        fake_net = fs.FsInfo(
+            path=str(self.state), mountpoint="/Volumes/net", fstype="lifs",
+            tier="network", volatile=False, readonly=False, noexec=False, writable=True, avail_bytes=10**9,
+        )
+        fake_local = fs.FsInfo(
+            path=str(custom_xdg), mountpoint="/", fstype="apfs",
+            tier="local", volatile=False, readonly=False, noexec=False, writable=True, avail_bytes=10**10,
+        )
+        with mock.patch.object(turn_index.sys, "platform", "darwin"), \
+                mock.patch.object(procfs, "filesystem", return_value=None), \
+                mock.patch.object(fs, "inspect", side_effect=lambda p, **_kw: fake_net if Path(p) == self.state else fake_local):
+            mac_folder, mac_where = turn_index.place(self.state, environ=custom_env)
+        self.assertEqual(mac_where, turn_index.LOCAL_CACHE, f"macOS lifs network volume misclassified as {mac_where}")
+        self.assertIsNotNone(mac_folder)
+
 
 if __name__ == "__main__":
     unittest.main()

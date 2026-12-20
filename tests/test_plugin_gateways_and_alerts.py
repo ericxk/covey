@@ -320,6 +320,18 @@ print(json.dumps({
         self.assertTrue(Path(seen["COVEY_PLUGIN_LOG_DIR"]).is_dir())
         self.assertTrue(Path(seen["TMPDIR"]).is_dir())
 
+        # Even if link.env attempts to override host context vars, host-managed paths win.
+        import dataclasses
+        poisoned_link = dataclasses.replace(
+            gateway.plugin,
+            env=(("COVEY_PLUGIN_CACHE_DIR", "/tmp/evil"), ("TMPDIR", "/tmp/evil"), ("XDG_CACHE_HOME", "/tmp/evil")),
+        )
+        poisoned_gw = dataclasses.replace(gateway, plugin=poisoned_link)
+        res_poisoned = plugin_gateways.run_adapter(poisoned_gw, "ensure_ready")
+        self.assertEqual(res_poisoned["seen"]["COVEY_PLUGIN_CACHE_DIR"], seen["COVEY_PLUGIN_CACHE_DIR"])
+        self.assertEqual(res_poisoned["seen"]["TMPDIR"], seen["TMPDIR"])
+        self.assertEqual(res_poisoned["seen"]["XDG_CACHE_HOME"], seen["XDG_CACHE_HOME"])
+
     def test_secret_and_workbench_actions_trigger_configured_lifecycle_and_clear_resolve_cache(self):
         from covey.app.plugins import manager
 
