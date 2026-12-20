@@ -9,6 +9,8 @@ cleared automatically.
 from __future__ import annotations
 
 import logging
+import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,21 @@ FILENAME = "agy-tools-left-out.json"
 RECENT_SECONDS = 24 * 3600
 MAX_ENTRIES = 64
 ROLE_LABELS = {"butler": "管家", "lead": "专项负责人", "topic": "话题"}
+
+_CACHE_LOCK = threading.Lock()
+_CACHE: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def _cache_key(state_dir: Path | str) -> str:
+    # Pure string normalization without resolve() so hot health snapshots never stat the network filesystem.
+    return os.path.normpath(os.path.abspath(str(store_path(state_dir))))
+
+
+def _put_cache(state_dir: Path | str, entries: dict[str, dict[str, Any]]) -> None:
+    key = _cache_key(state_dir)
+    snapshot = {k: dict(v) for k, v in entries.items()}
+    with _CACHE_LOCK:
+        _CACHE[key] = snapshot
 
 
 def store_path(state_dir: Path | str) -> Path:
@@ -101,6 +118,7 @@ def record_left_out(
             entries[key] = entry
             entries = _normalize_entries(entries, ts)
             write_json(path, {"schema_version": 1, "entries": entries}, ensure_ascii=False)
+            _put_cache(state_dir, entries)
     except Unreadable as exc:
         LOG.warning("%s", exc)
         return None
@@ -111,6 +129,7 @@ def clear_left_out(state_dir: Path | str, topic_id: str, role: str = "") -> bool
     """Clear any active left-out alert for ``topic_id`` after a turn observes all Bridge tools intact."""
     path = store_path(state_dir)
     if not path.is_file():
+        _put_cache(state_dir, {})
         return False
     now = time.time()
     key = str(topic_id or "").strip() or (role or "default")
@@ -119,24 +138,44 @@ def clear_left_out(state_dir: Path | str, topic_id: str, role: str = "") -> bool
             saved = read_for_write(path, expect=dict)
             entries = _normalize_entries(saved.get("entries"), now)
             if key not in entries:
+                _put_cache(state_dir, entries)
                 return False
             entries.pop(key, None)
             write_json(path, {"schema_version": 1, "entries": entries}, ensure_ascii=False)
+            _put_cache(state_dir, entries)
     except Unreadable as exc:
         LOG.warning("%s", exc)
         return False
     return True
 
 
-def active_left_out(state_dir: Path | str, now: float | None = None) -> list[dict[str, Any]]:
-    """Return active recent Bridge tool drop alerts, newest first; [] when none or unreadable."""
+def refresh_left_out(state_dir: Path | str, now: float | None = None) -> list[dict[str, Any]]:
+    """Reload ``agy-tools-left-out.json`` from disk into the in-process cache and return active alerts."""
     path = store_path(state_dir)
-    if not path.is_file():
-        return []
     ts = time.time() if now is None else float(now)
+    if not path.is_file():
+        _put_cache(state_dir, {})
+        return []
     saved = read_object(path)
     entries = _normalize_entries(saved.get("entries"), ts)
+    _put_cache(state_dir, entries)
     return sorted(entries.values(), key=lambda row: row["at"], reverse=True)
+
+
+def cached_left_out(state_dir: Path | str, now: float | None = None) -> list[dict[str, Any]]:
+    """Return cached active Bridge tool drop alerts with zero disk I/O (safe for sub-second health probes)."""
+    ts = time.time() if now is None else float(now)
+    key = _cache_key(state_dir)
+    with _CACHE_LOCK:
+        cached = _CACHE.get(key)
+        rows = [dict(row) for row in cached.values()] if cached else []
+    active = [row for row in rows if ts - float(row.get("at") or 0) <= RECENT_SECONDS]
+    return sorted(active, key=lambda row: row["at"], reverse=True)
+
+
+def active_left_out(state_dir: Path | str, now: float | None = None) -> list[dict[str, Any]]:
+    """Return active recent Bridge tool drop alerts, newest first; [] when none or unreadable."""
+    return refresh_left_out(state_dir, now=now)
 
 
 def role_label(role: str) -> str:

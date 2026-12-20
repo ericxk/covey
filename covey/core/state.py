@@ -14,7 +14,7 @@ import os
 import tempfile
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from covey.core import file_cache, live_channel, storage_watch
@@ -123,21 +123,37 @@ def atomic_write_bytes(path: Path, data: bytes, *, prefix: str | None = None, su
         if carried is not None and carried[0] == str(path):
             record = carried[1]
             _CARRIED_RECORD.pair = None
+    where = f"write {storage_watch.named(path)}"
     try:
         fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=folder)
     except FileNotFoundError:
         if remake is None:
             raise
         remake()
-        fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=folder)
+        try:
+            fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=suffix, dir=folder)
+        except OSError as exc:
+            storage_watch.note_failure(exc, where, path=path)
+            raise
+    except OSError as exc:
+        storage_watch.note_failure(exc, where, path=path)
+        raise
     tmp = Path(tmp_name)
+    owned_fd = fd
     try:
         if _UMASK is None or _UMASK & PRIVATE_FILE_MODE:
-            os.fchmod(fd, PRIVATE_FILE_MODE)
-        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(owned_fd, PRIVATE_FILE_MODE)
+        handle_fd, owned_fd = owned_fd, -1
+        with os.fdopen(handle_fd, "wb") as handle:
             handle.write(data)
         tmp.replace(path)
-    except BaseException:
+    except BaseException as exc:
+        if isinstance(exc, OSError):
+            storage_watch.note_failure(exc, where, path=path)
+        if owned_fd >= 0:
+            closing, owned_fd = owned_fd, -1
+            with suppress(OSError):
+                os.close(closing)
         try:
             tmp.unlink()
         except OSError:
@@ -372,14 +388,22 @@ def update_json(path, change, *, default=dict, **dumps):
 
 def write_durable_json(path: Path, value):
     """Written, flushed to disk and recorded in its directory before returning."""
+    where = f"write {storage_watch.named(path)}"
     write_private_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
-    with path.open("rb") as handle:
-        os.fsync(handle.fileno())
-    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    fd = -1
     try:
+        with path.open("rb") as handle:
+            os.fsync(handle.fileno())
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         os.fsync(fd)
+    except OSError as exc:
+        storage_watch.note_failure(exc, where, path=path)
+        raise
     finally:
-        os.close(fd)
+        if fd >= 0:
+            closing, fd = fd, -1
+            with suppress(OSError):
+                os.close(closing)
 
 
 def utc_now_iso() -> str:

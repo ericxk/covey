@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from covey.core import storage_watch
 from covey.core import text as core_text
 from covey.core.state import ensure_private_dir
 
@@ -41,6 +42,8 @@ MIN_SECRET_FINGERPRINT_LEN = 6
 REDACTED = "[已隐藏]"
 QUEUE_LINES = 4096  # Lines waiting for the disk at most, all plugins together (each at most MAX_LINE_BYTES).
 FLUSH_SECONDS = 5.0  # How long the process's exit waits for the lines still waiting.
+HEAL_CLOSE_STREAK = 2  # Consecutive write-ok + close-quota failures before auto-rotating onto a fresh inode.
+HEAL_COOLDOWN_SECONDS = 300.0  # Minimum seconds between self-heal renames for one plugin log.
 _OPEN_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC
 
 _cond = threading.Condition()
@@ -113,6 +116,8 @@ class PluginLogRing:
         self._dropped = 0  # Lines not queued for the disk (the queue full) since the writer last took the count; under _cond.
         self._folder_made = False  # Writer thread only: the log folder was made, and whether the last write failed.
         self._failing = False
+        self._close_quota_streak = 0  # Writer thread only: consecutive write-ok + close-full errors (poisoned inode).
+        self._last_heal_at: float | None = None
 
     def set_secrets(self, values: Iterable[str], scope: str = "plugin") -> None:
         """Replace the known secrets of one ``scope`` and keep the others: ``plugin`` is the plugin's own secrets,
@@ -183,6 +188,9 @@ class PluginLogRing:
             lines.append(_disk_line(time.time(), "host:warn", f"写盘跟不上，这里少记了 {dropped} 行"))
             LOG.warning("plugin %s: %d log lines not written, the disk is behind", self.plugin_id, dropped)
         fd = -1
+        wrote_any = False
+        rotate_close_exc: OSError | None = None
+        where = f"plugin log {self.plugin_id}"
         try:
             fd = self._open()
             size = os.fstat(fd).st_size
@@ -191,11 +199,19 @@ class PluginLogRing:
                 if size >= self.max_file_bytes:
                     if chunk:
                         os.write(fd, b"".join(chunk))
+                        wrote_any = True
                         chunk = []
                     # Clear fd before os.close: on NFSv4 close() may raise EDQUOT after the kernel already released
-                    # the descriptor, so finally must never close it a second time.
+                    # the descriptor, so finally must never close it a second time. Still rotate to a fresh inode
+                    # when closing a full file reports EDQUOT/ENOSPC so a poisoned inode cannot block rotation forever.
                     closing, fd = fd, -1
-                    os.close(closing)
+                    try:
+                        os.close(closing)
+                    except OSError as close_exc:
+                        if not storage_watch.full(close_exc):
+                            raise
+                        storage_watch.note_failure(close_exc, where, path=self.log_path)
+                        rotate_close_exc = close_exc
                     os.replace(self.log_path, self.log_path.with_name(self.log_path.name + ".1"))
                     fd = self._open()
                     size = 0
@@ -203,12 +219,36 @@ class PluginLogRing:
                 size += len(line)
             if chunk:
                 os.write(fd, b"".join(chunk))
+                wrote_any = True
             closing, fd = fd, -1
-            os.close(closing)
+            try:
+                os.close(closing)
+            except OSError as close_exc:
+                if wrote_any and storage_watch.full(close_exc):
+                    self._close_quota_streak += 1
+                    now = time.monotonic()
+                    if self._close_quota_streak >= HEAL_CLOSE_STREAK and (
+                        self._last_heal_at is None or now - self._last_heal_at >= HEAL_COOLDOWN_SECONDS
+                    ):
+                        self._last_heal_at = now
+                        self._close_quota_streak = 0
+                        try:
+                            os.replace(self.log_path, self.log_path.with_name(self.log_path.name + ".1"))
+                        except OSError as heal_exc:
+                            LOG.debug("plugin %s: self-heal log rotation failed (%s)", self.plugin_id, heal_exc)
+                        else:
+                            LOG.info("plugin %s: rotated log to a fresh inode after repeated close quota errors",
+                                     self.plugin_id)
+                else:
+                    self._close_quota_streak = 0
+                raise
         except OSError as exc:
+            storage_watch.note_failure(exc, where, path=self.log_path)
+            if not wrote_any or not storage_watch.full(exc):
+                self._close_quota_streak = 0
             if not self._failing:
                 LOG.warning("plugin %s: log file not written (%s), %d lines kept in memory only; said once until a write goes "
-                            "through", self.plugin_id, type(exc).__name__, len(lines))
+                            "through", self.plugin_id, storage_watch.reason(exc), len(lines))
             self._failing = True
             return
         finally:
@@ -217,8 +257,13 @@ class PluginLogRing:
                 try:
                     os.close(closing)
                 except OSError as close_exc:
+                    storage_watch.note_failure(close_exc, where, path=self.log_path)
                     LOG.debug("plugin %s: failed to close log fd during cleanup (%s)", self.plugin_id, close_exc)
+        if rotate_close_exc is not None and not self._failing:
+            LOG.warning("plugin %s: closing full log before rotation failed (%s); rotated onto a fresh file",
+                        self.plugin_id, storage_watch.reason(rotate_close_exc))
         self._failing = False
+        self._close_quota_streak = 0
 
     def _open(self) -> int:
         """The log file opened for appending, ``0o600`` (its folder made at the first open, and again once it is gone)."""
@@ -234,9 +279,11 @@ class PluginLogRing:
         try:
             os.fchmod(fd, 0o600)
         except OSError:
+            closing, fd = fd, -1
             try:
-                os.close(fd)
+                os.close(closing)
             except OSError as close_exc:
+                storage_watch.note_failure(close_exc, f"plugin log {self.plugin_id}", path=self.log_path)
                 LOG.debug("plugin %s: failed to close log fd after fchmod error (%s)", self.plugin_id, close_exc)
             raise
         return fd

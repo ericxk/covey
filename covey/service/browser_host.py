@@ -74,6 +74,8 @@ from covey.core import browser_client, browser_drive, browser_env
 from covey.service import browser_live
 from covey.core import env as cenv
 from covey.core.browser_drive import APPROVE, CONFIRM, DENY, FREE, HANDOFF, HUMAN, Drive, clip
+from covey.core.logs import LOG_BYTES, LOG_KEEP, rotate_stream_log
+from covey.core.process import open_log_fd
 from covey.core.state import write_json
 
 LOCK = "service.lock"
@@ -259,7 +261,8 @@ def runs_other_code(answer: dict, release: Path) -> bool:
 
 
 def log(text: str) -> None:
-    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}", file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError, ValueError):
+        print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {text}", file=sys.stderr, flush=True)
 
 
 class Failure(Exception):
@@ -362,6 +365,7 @@ class Host:
         # that names none), so one program's resume never takes the profile back from under another's hold.
         self.holds: dict[str, float] = {}
         self.tend_said = ("", 0.0)  # The last error ``tend`` logged and when: the same one again only a minute later.
+        self.log_rotated_at = -60.0
         self.stopping = asyncio.Event()
         self.version = 0  # Bumped at every change the pages' view shows.
         self.written = -1
@@ -665,6 +669,10 @@ class Host:
             await self.close_browser("浏览器闲置关掉过")
         if self.written != self.version + sum(s.drive.version for s in self.sessions.values()):
             self.write_state()
+        if now - self.log_rotated_at >= 60:
+            self.log_rotated_at = now
+            with contextlib.suppress(OSError):
+                rotate_stream_log(self.folder / LOG, LOG_BYTES, LOG_KEEP)
 
     async def look(self, session: Session) -> None:
         """The current page's address and title: a change bumps the view (a link followed, a page that set its title)."""
@@ -1491,14 +1499,12 @@ def start(python: str, home: Path, env: dict | None = None, release: Path = RELE
     """``serve`` on ``home`` from ``release`` in a session of its own (a Manager or Bridge restart leaves it running), its
     output appended to the service log. The Popen."""
     folder = browser_client.service_dir(home)
-    folder.mkdir(parents=True, exist_ok=True)
-    os.chmod(folder, 0o700)
-    fd = os.open(folder / LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    try:
+    with contextlib.suppress(OSError):
+        folder.mkdir(parents=True, exist_ok=True)
+        os.chmod(folder, 0o700)
+    with open_log_fd(folder / LOG) as fd:
         return subprocess.Popen([python, "-B", str(Path(release) / ENTRY), "serve", "--home", str(home)], env=env,
                                 stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, start_new_session=True)
-    finally:
-        os.close(fd)
 
 
 def main(argv=None) -> int:

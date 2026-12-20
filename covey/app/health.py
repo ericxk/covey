@@ -53,7 +53,7 @@ def bridge_snapshot(runtime, workers, state_dir=None):
     # The state directory's disk (core/storage_watch.py): a refused write, slow locks and reads, only when there are.
     storage = storage_watch.snapshot()
     channel = live.snapshot()  # The 本机实时通道 (app/turns/live.py), only when it is on: the default snapshot is unchanged.
-    agy_dropped = agy_tools.active_left_out(state_dir) if state_dir else []
+    agy_dropped = agy_tools.cached_left_out(state_dir) if state_dir else []
     # The plugins' processes (app/plugins/supervisor.py), only when there are: a plugin never makes the Bridge degraded.
     manager = getattr(runtime, 'plugins', None)
     plugins = {}

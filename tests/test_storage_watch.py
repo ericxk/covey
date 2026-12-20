@@ -396,5 +396,42 @@ class DoctorWordsTests(unittest.TestCase):
         self.assertEqual(doctor_words.storage_rows({}, "", ""), [])
 
 
+class QuotaReportingTests(unittest.TestCase):
+    def setUp(self):
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
+
+    def test_atomic_write_and_log_operations_record_quota_failures(self):
+        from covey.core import logs, process
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "state.json"
+            with mock.patch.object(state.tempfile, "mkstemp",
+                                   side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")):
+                with self.assertRaises(OSError):
+                    state.atomic_write_bytes(target, b"{}")
+            full = storage_watch.snapshot()["full"]
+            self.assertEqual(full["error"], "Disk quota exceeded")
+            self.assertEqual(full["directory"], str(root))
+
+            storage_watch.reset()
+            log_path = root / "bridge.log"
+            log_path.write_bytes(b"x" * 128)
+            with mock.patch.object(logs.os, "replace",
+                                   side_effect=OSError(errno.ENOSPC, "No space left on device")):
+                with self.assertRaises(OSError):
+                    logs.rotate_stream_log(log_path, max_bytes=64, keep=2)
+            full_rot = storage_watch.snapshot()["full"]
+            self.assertEqual(full_rot["error"], "No space left on device")
+            self.assertEqual(full_rot["directory"], str(root))
+
+            storage_watch.reset()
+            with mock.patch.object(process.os, "open",
+                                   side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")):
+                process.log_to(log_path)
+            self.assertEqual(storage_watch.snapshot()["full"]["error"], "Disk quota exceeded")
+
+
 if __name__ == "__main__":
     unittest.main()

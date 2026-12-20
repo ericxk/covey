@@ -557,6 +557,37 @@ class PrestartTests(unittest.TestCase):
         self.assertNotIn("prestart", json.loads((directory / rd.HANDOFF).read_text()))  # Not the one it waits for.
         self.assertEqual(json.loads((directory / rd.RUNNER).read_text())["pid"], os.getpid())
 
+    def test_spawn_survives_runner_log_open_and_close_quota_errors(self):
+        import errno
+        from covey.core import process as core_process, storage_watch
+
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
+        directory = rd.run_dir(self.state, "m-quota")
+        directory.mkdir(parents=True)
+        fake_proc = mock.Mock(pid=os.getpid(), wait=mock.Mock(return_value=0))
+
+        with mock.patch.object(core_process.os, "open", side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")), \
+                mock.patch.object(runner_spawn.subprocess, "Popen", return_value=fake_proc) as popen:
+            proc, _ = runner_spawn._spawn(self.runtime, directory)
+        self.assertIs(proc, fake_proc)
+        self.assertEqual((popen.call_args.kwargs["stdout"], popen.call_args.kwargs["stderr"]),
+                         (subprocess.DEVNULL, subprocess.DEVNULL))
+        self.assertEqual(storage_watch.snapshot()["full"]["error"], "Disk quota exceeded")
+
+        storage_watch.reset()
+        real_close = os.close
+
+        def quota_close(fd):
+            real_close(fd)
+            raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+        with mock.patch.object(core_process.os, "close", side_effect=quota_close), \
+                mock.patch.object(runner_spawn.subprocess, "Popen", return_value=fake_proc):
+            proc2, _ = runner_spawn._spawn(self.runtime, directory)
+        self.assertIs(proc2, fake_proc)
+        self.assertEqual(storage_watch.snapshot()["full"]["error"], "Disk quota exceeded")
+
 
 @unittest.skipUnless(hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"),
                      "no pidfd here (macOS, or a Python built without it): the runner looks every 0.3 s instead")

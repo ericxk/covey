@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 
 from covey.app.panels import pins
-from covey.core import storage_watch
+from covey.core import agy_tools, storage_watch
 from covey.core.loops import every
 from covey.core.text import cut, stamp
 
@@ -41,7 +41,10 @@ class StorageAlerts:
 
     def run(self, ctx) -> None:
         storage_watch.start(self.runtime.log)
-        every(self.runtime, POLL, self.tick, args=(ctx,), isolate="storage")
+        def step(context) -> None:
+            agy_tools.refresh_left_out(context.state_dir)
+            self.tick(context)
+        every(self.runtime, POLL, step, args=(ctx,), isolate="storage")
 
     def tick(self, ctx, now=None) -> bool:
         """Send the alert when a refused write was seen since the last one and EVERY has passed; whether it went."""

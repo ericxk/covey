@@ -401,6 +401,38 @@ class EntryTest(unittest.TestCase):
             core_home.ensure_shim(Path(tmp) / "data", tool_bin=release_bin, force=False)
             self.assertIn("covey_state.py", shim.read_text(encoding="utf-8"))
 
+    def test_launch_survives_log_open_and_close_quota_errors(self):
+        import errno
+        from covey.core import process as core_process, storage_watch
+
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
+        home = Home(self)
+        target = state_host.Target(home.state, Path(REPO), sys.executable, str(home.locks), ())
+        fake_proc = mock.Mock(pid=54321)
+
+        with mock.patch.object(core_process.os, "open", side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")), \
+                mock.patch.object(state_host.subprocess, "Popen", return_value=fake_proc) as popen:
+            self.assertIs(state_host.launch(target), fake_proc)
+        self.assertEqual((popen.call_args.kwargs["stdout"], popen.call_args.kwargs["stderr"]),
+                         (subprocess.DEVNULL, subprocess.DEVNULL))
+        self.assertEqual(storage_watch.snapshot()["full"]["error"], "Disk quota exceeded")
+
+        storage_watch.reset()
+        real_close = os.close
+        closed = []
+
+        def failing_close(fd):
+            closed.append(fd)
+            real_close(fd)
+            raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+        with mock.patch.object(core_process.os, "close", side_effect=failing_close), \
+                mock.patch.object(state_host.subprocess, "Popen", return_value=fake_proc):
+            self.assertIs(state_host.launch(target), fake_proc)
+        self.assertEqual(len(closed), 1)
+        self.assertEqual(storage_watch.snapshot()["full"]["error"], "Disk quota exceeded")
+
 
 if __name__ == "__main__":
     unittest.main()

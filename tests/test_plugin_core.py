@@ -769,39 +769,40 @@ class LogFileWrittenBesideTheOperation(unittest.TestCase):
         self.assertIn("recovered-2", written)
 
     def test_close_quota_error_on_rotation_never_double_closes_and_recovers_rotation(self):
+        from covey.core import storage_watch
+
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
         rotate_log = self.log_file.with_name("rotate-2m.log")
         backup_log = rotate_log.with_name("rotate-2m.log.1")
         rotate_log.parent.mkdir(parents=True, exist_ok=True)
         rotate_log.write_bytes(b"a" * plugin_logs.MAX_FILE_BYTES)
         os.chmod(rotate_log, 0o600)
+        old_ino = rotate_log.stat().st_ino
         ring = plugin_logs.PluginLogRing("rotate-2m", log_path=rotate_log)
 
-        with self.trace_ring_io(ring, fail_closes=2) as stats, \
+        # Fail close() once on the poisoned 2 MiB file: rotation must still os.replace() to .1 and write to a fresh inode.
+        with self.trace_ring_io(ring, fail_closes=1) as stats, \
                 self.assertLogs("covey.core.plugin_logs", "WARNING") as logged:
-            ring.append("rotate-fail-1")
-            self.assertTrue(plugin_logs.flush(5))
-            ring.append("rotate-fail-2")
+            ring.append("rotate-on-poisoned-close")
             self.assertTrue(plugin_logs.flush(5))
 
-            self.assertEqual(stats["opens"], 2)
+            self.assertEqual(stats["opens"], 2)  # Old full inode + fresh rotated inode.
             self.assertEqual(stats["closes"], 2)
             self.assertEqual(stats["double_closes"], [], "fd must never be closed twice after rotation close error")
             self.assertEqual(len(logged.records), 1)
             self.assertEqual(logged.records[0].levelno, 30)
             self.assertIsNone(logged.records[0].exc_info)
-            self.assertFalse(backup_log.exists(), "rotation must not have replaced the file while close failed")
-
-            # Quota recovers: next write rotates the full 2 MiB file to .1 and writes to a fresh 0o600 file.
-            ring.append("after-recovery")
-            self.assertTrue(plugin_logs.flush(5))
-
-            self.assertTrue(backup_log.is_file())
+            self.assertTrue(backup_log.is_file(), "rotation must still replace poisoned file onto .1")
+            self.assertEqual(backup_log.stat().st_ino, old_ino)
             self.assertEqual(backup_log.stat().st_size, plugin_logs.MAX_FILE_BYTES)
+            self.assertNotEqual(rotate_log.stat().st_ino, old_ino)
             self.assertEqual(stat.S_IMODE(rotate_log.stat().st_mode), 0o600)
+            self.assertEqual(storage_watch.snapshot()["full"]["error"], "Disk quota exceeded")
             lines = [line.split("] ", 1)[1] for line in rotate_log.read_text(encoding="utf-8").splitlines()]
-            self.assertEqual(lines, ["after-recovery"])
+            self.assertEqual(lines, ["rotate-on-poisoned-close"])
 
-            # Subsequent growth past 2 MiB rotates cleanly again.
+            # Subsequent growth past 2 MiB rotates cleanly again without extra warnings.
             with rotate_log.open("ab") as fh:
                 fh.write(b"b" * plugin_logs.MAX_FILE_BYTES)
             ring.append("second-rotation")
@@ -810,9 +811,77 @@ class LogFileWrittenBesideTheOperation(unittest.TestCase):
         self.assertEqual(stats["double_closes"], [])
         self.assertEqual(stats["opens"], stats["closes"])
         self.assertEqual(len(logged.records), 1)
-        self.assertIn("after-recovery", backup_log.read_text(encoding="utf-8"))
+        self.assertIn("rotate-on-poisoned-close", backup_log.read_text(encoding="utf-8"))
         lines = [line.split("] ", 1)[1] for line in rotate_log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(lines, ["second-rotation"])
+
+    def test_repeated_write_ok_close_quota_error_auto_rotates_with_cooldown(self):
+        from covey.core import storage_watch
+
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
+        log_path = self.log_file.with_name("poisoned-inode.log")
+        backup_path = log_path.with_name("poisoned-inode.log.1")
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.write_text("old-line\n", encoding="utf-8")
+        os.chmod(log_path, 0o600)
+        poisoned_ino = log_path.stat().st_ino
+        ring = plugin_logs.PluginLogRing("poisoned", log_path=log_path)
+
+        real_close = os.close
+        poisoned_fds: set[int] = set()
+        real_open = plugin_logs.PluginLogRing._open
+
+        def tracked_open(this):
+            fd = real_open(this)
+            if this is ring and os.fstat(fd).st_ino == poisoned_ino:
+                poisoned_fds.add(fd)
+            return fd
+
+        def inode_close(fd):
+            if threading.current_thread().name == "plugin-log-writer" and fd in poisoned_fds:
+                poisoned_fds.remove(fd)
+                real_close(fd)
+                raise OSError(errno.EDQUOT, "Disk quota exceeded")
+            return real_close(fd)
+
+        with mock.patch.object(plugin_logs.PluginLogRing, "_open", tracked_open), \
+                mock.patch.object(plugin_logs.os, "close", inode_close), \
+                self.assertLogs("covey.core.plugin_logs", "WARNING") as logged:
+            ring.append("hit-1")
+            self.assertTrue(plugin_logs.flush(5))
+            self.assertFalse(backup_path.exists(), "single close error waits for streak threshold")
+            ring.append("hit-2")
+            self.assertTrue(plugin_logs.flush(5))
+            self.assertTrue(backup_path.is_file(), "consecutive write-ok + close-EDQUOT rotates poisoned inode")
+            self.assertEqual(backup_path.stat().st_ino, poisoned_ino)
+            ring.append("healed-after-switch")
+            self.assertTrue(plugin_logs.flush(5))
+
+        self.assertEqual(len(logged.records), 1)
+        self.assertNotEqual(log_path.stat().st_ino, poisoned_ino)
+        self.assertIn("healed-after-switch", log_path.read_text(encoding="utf-8"))
+        self.assertEqual(storage_watch.snapshot()["full"]["error"], "Disk quota exceeded")
+
+        # Debounce check: when the disk is genuinely full across new inodes too, cooldown blocks repeated renames.
+        debounce_log = self.log_file.with_name("debounce.log")
+        debounce_ring = plugin_logs.PluginLogRing("debounce", log_path=debounce_log)
+        replace_calls = []
+        real_replace = os.replace
+
+        def counted_replace(src, dst):
+            if Path(src) == debounce_log:
+                replace_calls.append((src, dst))
+            return real_replace(src, dst)
+
+        with self.trace_ring_io(debounce_ring, fail_closes=6), \
+                mock.patch.object(plugin_logs.os, "replace", counted_replace), \
+                self.assertLogs("covey.core.plugin_logs", "WARNING") as dlogged:
+            for i in range(6):
+                debounce_ring.append(f"still-full-{i}")
+                self.assertTrue(plugin_logs.flush(5))
+        self.assertEqual(len(replace_calls), 1, "cooldown must prevent renaming on every subsequent failure")
+        self.assertEqual(len(dlogged.records), 1)
 
     def test_write_error_with_failing_cleanup_close_closes_once_and_does_not_leak_traceback(self):
         with self.trace_ring_io(self.ring, fail_closes=2, fail_writes=2) as stats, \

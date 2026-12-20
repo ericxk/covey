@@ -60,7 +60,7 @@ from covey.feishu.transport import CliFailed, cli_json, configure_receipts, lark
 from covey.core.jobs import max_job_id
 from covey.core.roster import NAMES
 from covey.core.state import write_private_text, read_json, write_json
-from covey.core import background, butler_settings, timing
+from covey.core import background, butler_settings, storage_watch, timing
 from covey.core.store import directory_store, save_indexes
 
 # An extension's code may import a moved module by its old path (app/old_paths.py): every process that builds the
@@ -512,7 +512,11 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.health import bridge_snapshot
         from covey.service.boot import serve
         pid_path = ctx.state_dir / "bridge.pid"
-        write_private_text(pid_path, str(os.getpid()))
+        try:
+            write_private_text(pid_path, str(os.getpid()))
+        except OSError as exc:
+            storage_watch.note_failure(exc, "bridge.pid", path=pid_path)
+            self.runtime.log(f"bridge.pid not written ({storage_watch.reason(exc)}); continuing under instance lock")
         workers = {}
         threading.Thread(target=serve, args=(instance, lambda: bridge_snapshot(self.runtime, workers, state_dir=ctx.state_dir),
                                              self.runtime.shutdown),
@@ -701,7 +705,15 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         name = next((n.strip() for n in (named, persisted.get('owner_name')) if isinstance(n, str) and n.strip()), '')
         save = {'app_id': actual, 'owner': owner, 'profile': ctx.profile, 'schema_version': 1,
                 **({'bot_open_id': bot_open_id} if bot_open_id else {}), **({'owner_name': name} if name else {})}
-        write_json(path, save)
+        if persisted != save:
+            try:
+                write_json(path, save)
+            except OSError as exc:
+                storage_watch.note_failure(exc, "bot-identity.json", path=path)
+                if persisted.get('app_id') == actual and persisted.get('owner') == owner:
+                    self.runtime.log(f"bot-identity.json update skipped ({storage_watch.reason(exc)}); keeping persisted binding")
+                else:
+                    raise
         if owner and (ctx.state_dir / owner_identity.FILE_NAME).exists():
             owner_identity.bind_channel_actor(ctx.state_dir, 'feishu', owner)
             self.runtime.access.files.pop(owner_identity.FILE_NAME, None)

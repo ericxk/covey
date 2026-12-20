@@ -303,6 +303,40 @@ class ManagerNoticeTests(NoticeCase):
         self.assertEqual(status["status"], "running")
         self.assertEqual(said.count("notice check failed: RuntimeError: boom"), 1)
 
+    def test_down_notice_highlights_disk_quota_and_enospc_in_crash_and_error_alerts(self):
+        notice, manifest = self.notices(), self.manifest()
+        console = self.state / "bridge-console.log"
+        manifest["log"] = str(console)
+        console.write_text(
+            "Traceback (most recent call last):\n"
+            "  File \"covey/core/process.py\", line 40, in log_to\n"
+            "OSError: [Errno 122] Disk quota exceeded\n",
+            encoding="utf-8",
+        )
+        self.check(notice, manifest, {"status": "backoff", "failures": 3, "returncode": 1})
+        [(_, crash_text)] = self.sent()
+        self.assertIn("磁盘配额已满（EDQUOT）导致启动失败", crash_text)
+        self.assertIn("请先清理磁盘空间或检查配额", crash_text)
+
+        # ERROR with ENOSPC highlights disk space exhaustion directly from failed text.
+        notice_err = self.notices()
+        manifest_err = {**self.manifest(), "id": "e" * 64}
+        enospc = "[Errno 28] No space left on device"
+        self.check(notice_err, manifest_err, {"status": "backoff", "failures": 1}, failed=enospc, alive=False)
+        self.now[0] += down_notice.ERROR_AFTER
+        self.check(notice_err, manifest_err, {"status": "backoff", "failures": 1}, failed=enospc, alive=False)
+        self.assertIn("磁盘空间不足（ENOSPC）导致启动失败", self.sent()[-1][1])
+
+        # A newer unrelated traceback after an old quota error must not falsely claim a disk quota crash.
+        console.write_text(
+            "Traceback (most recent call last):\n"
+            "OSError: [Errno 122] Disk quota exceeded\n"
+            "Traceback (most recent call last):\n"
+            "ImportError: No module named broken\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(down_notice.storage_failure_hint(log_path=console, state_dir=self.state), "")
+
 
 if __name__ == "__main__":
     unittest.main()

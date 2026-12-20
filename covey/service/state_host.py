@@ -22,6 +22,7 @@ Every process started here is waited for on a thread of its own: none is left a 
 checked here (core/file_lock.py ``open_root``) before a start, by the launcher: a client never touches it."""
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -32,6 +33,7 @@ import time
 
 from covey.core import env as cenv
 from covey.core.file_lock import LOCK_ROOT_ENV, open_root
+from covey.core.process import open_log_fd
 from covey.core.state import read_json
 from covey.state import client, db, place, version
 
@@ -99,14 +101,12 @@ def launch(target: Target) -> subprocess.Popen:
     """``serve`` for ``target`` from its release, in a session of its own (a Manager or Bridge that goes leaves it
     running), its output appended to ``state/state.log``."""
     folder = place.folder(target.state_dir)
-    folder.mkdir(mode=0o700, exist_ok=True)
-    fd = os.open(folder / place.LOG, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_CLOEXEC, 0o600)
-    try:
+    with contextlib.suppress(OSError):
+        folder.mkdir(mode=0o700, exist_ok=True)
+    with open_log_fd(folder / place.LOG) as fd:
         return subprocess.Popen([target.python, "-B", str(target.release / ENTRY), "serve", "--state-dir",
                                  str(target.state_dir), "--lock-root", target.lock_root or ""], env=dict(target.env),
                                 stdin=subprocess.DEVNULL, stdout=fd, stderr=fd, start_new_session=True, cwd="/")
-    finally:
-        os.close(fd)
 
 
 def hold(target: Target, now: float, include_exits: bool = True) -> tuple[str, float]:

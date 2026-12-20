@@ -667,6 +667,210 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(started(shell), {**{k: v for k, v in shell.items() if k not in ("COVEY_HOME", "COVEY_STATE", "COVEY_TOPIC")},
                                           "PATH": "/usr/bin"})
 
+    def test_log_to_rotates_poisoned_inode_on_close_quota_error_and_falls_back_cleanly(self):
+        import textwrap
+        repo = Path(__file__).resolve().parents[1]
+        log = self.state / 'bridge.log'
+        log.write_text('stale-poisoned-line\n', encoding='utf-8')
+        old_ino = log.stat().st_ino
+
+        # Case A: close() on old inode raises EDQUOT -> log_to archives old file and retries once on a fresh inode.
+        script_recover = textwrap.dedent("""\
+            import errno, json, os, sys
+            from pathlib import Path
+            from unittest import mock
+            from covey.core import process, storage_watch
+
+            target = Path(sys.argv[1])
+            bad_ino = int(sys.argv[2])
+            real_close = os.close
+            double = []
+
+            def fake_close(fd):
+                ino = None
+                try:
+                    ino = os.fstat(fd).st_ino
+                except OSError:
+                    double.append(fd)
+                real_close(fd)
+                if ino == bad_ino:
+                    raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+            with mock.patch.object(process.os, "close", side_effect=fake_close):
+                process.log_to(target)
+            print("recovered-after-log-to", flush=True)
+            Path(sys.argv[3]).write_text(json.dumps({"double": double, "full": storage_watch.snapshot().get("full")}))
+        """)
+        report_file = self.root / 'log_to_recover.json'
+        done = subprocess.run([sys.executable, '-B', '-c', script_recover, str(log), str(old_ino), str(report_file)],
+                              cwd=repo, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        report = json.loads(report_file.read_text(encoding='utf-8'))
+        self.assertEqual(report['double'], [])
+        self.assertEqual(report['full']['error'], 'Disk quota exceeded')
+        self.assertNotEqual(log.stat().st_ino, old_ino)
+        self.assertIn('recovered-after-log-to', log.read_text(encoding='utf-8'))
+        archived = sorted(self.state.glob('bridge.log.quota-*'))
+        self.assertEqual(len(archived), 1)
+        self.assertEqual(archived[0].stat().st_ino, old_ino)
+
+        # Case B: persistent EDQUOT across both attempts degrades gracefully without blocking startup.
+        script_fallback = textwrap.dedent("""\
+            import errno, os, sys
+            from pathlib import Path
+            from unittest import mock
+            from covey.core import process
+
+            real_close = os.close
+
+            def always_fail(fd):
+                real_close(fd)
+                raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+            with mock.patch.object(process.os, "close", side_effect=always_fail):
+                process.log_to(Path(sys.argv[1]))
+            print("still-started", flush=True)
+        """)
+        fallback_log = self.state / 'still-poisoned.log'
+        fallback_log.write_text('x\n', encoding='utf-8')
+        done_fb = subprocess.run([sys.executable, '-B', '-c', script_fallback, str(fallback_log)],
+                                 cwd=repo, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done_fb.returncode, 0, done_fb.stderr)
+        self.assertIn('still-started', done_fb.stdout)
+
+    def test_open_log_fd_falls_back_to_devnull_and_swallows_close_error(self):
+        import errno
+        from covey.core import process as core_process, storage_watch
+
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
+        target = self.state / 'child.log'
+        with mock.patch.object(core_process.os, 'open', side_effect=OSError(errno.EDQUOT, 'Disk quota exceeded')):
+            with core_process.open_log_fd(target) as fd:
+                self.assertEqual(fd, subprocess.DEVNULL)
+        self.assertEqual(storage_watch.snapshot()['full']['error'], 'Disk quota exceeded')
+
+        storage_watch.reset()
+        real_close = os.close
+        closes = []
+
+        def failing_close(fd):
+            closes.append(fd)
+            real_close(fd)
+            raise OSError(errno.EDQUOT, 'Disk quota exceeded')
+
+        with mock.patch.object(core_process.os, 'close', side_effect=failing_close):
+            with core_process.open_log_fd(target) as fd:
+                self.assertIsInstance(fd, int)
+                self.assertGreaterEqual(fd, 0)
+        self.assertEqual(len(closes), 1)
+        self.assertEqual(storage_watch.snapshot()['full']['error'], 'Disk quota exceeded')
+
+    def test_manager_rotation_and_close_errors_never_skip_health_check_or_start(self):
+        import errno
+        from covey.core import process as core_process, storage_watch
+        from covey.service import boot, manager
+
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
+        manifest = self.register()
+        key = manifest['id']
+        status_file = self.manager_root / 'status' / (key + '.json')
+        console_log = Path(manifest['log'])
+
+        # _start survives rotate_live EDQUOT + os.close EDQUOT on console log without dropping self.children[key].
+        real_open, real_close = os.open, os.close
+        log_fds: set[int] = set()
+
+        def tracked_open(path, *args, **kwargs):
+            fd = real_open(path, *args, **kwargs)
+            if Path(path) == console_log:
+                log_fds.add(fd)
+            return fd
+
+        def quota_close(fd):
+            is_log = fd in log_fds
+            log_fds.discard(fd)
+            real_close(fd)
+            if is_log:
+                raise OSError(errno.EDQUOT, 'Disk quota exceeded')
+
+        with mock.patch.object(manager, 'rotate_live', side_effect=OSError(errno.EDQUOT, 'Disk quota exceeded')), \
+                mock.patch.object(core_process.os, 'open', side_effect=tracked_open), \
+                mock.patch.object(core_process.os, 'close', side_effect=quota_close):
+            self.manager.reconcile(manifest)
+        self.assertIn(key, self.manager.children)
+        running_status = read_json(status_file)
+        self.assertEqual(running_status['status'], 'running')
+        identity = running_status['process']
+
+        # _check_running still queries health even when rotate_live raises EDQUOT.
+        with mock.patch.object(manager, 'rotate_live', side_effect=OSError(errno.EDQUOT, 'Disk quota exceeded')), \
+                mock.patch.object(manager, 'query', return_value={'process': identity, 'status': 'ready'}) as asked:
+            self.manager.reconcile(manifest)
+        asked.assert_called_once_with('state-' + key, timeout=.5)
+        self.assertEqual(read_json(status_file)['health'], {'process': identity, 'status': 'ready'})
+
+        # ensure_manager falls back to DEVNULL when manager.log cannot open.
+        with mock.patch.object(manager, 'instance_lock', return_value=mock.Mock()), \
+                mock.patch.object(core_process.os, 'open', side_effect=OSError(errno.EDQUOT, 'Disk quota exceeded')), \
+                mock.patch.object(manager.subprocess, 'Popen') as popen:
+            manager.ensure_manager(self.root / 'ensure-root')
+        self.assertEqual((popen.call_args.kwargs['stdout'], popen.call_args.kwargs['stderr']),
+                         (subprocess.DEVNULL, subprocess.DEVNULL))
+
+        # boot._ManagerWatch._start swallows close EDQUOT after Popen so child and spawned_at stay recorded.
+        watch = boot._ManagerWatch()
+        fake_child = mock.Mock(pid=9999)
+        boot_status = {'state': 'starting', 'recoveries': 0}
+
+        def boot_quota_close(fd):
+            real_close(fd)
+            raise OSError(errno.EDQUOT, 'Disk quota exceeded')
+
+        with mock.patch.object(boot.subprocess, 'Popen', return_value=fake_child), \
+                mock.patch.object(boot.os, 'close', side_effect=boot_quota_close):
+            watch._start({'root': str(self.root / 'boot-mgr'), 'command': [sys.executable, '-c', 'pass']}, boot_status)
+        self.assertIs(watch.child, fake_child)
+        self.assertGreater(watch.spawned_at, 0)
+        self.assertEqual(boot_status['recoveries'], 1)
+
+    def test_keep_log_rotates_to_fresh_inode_and_rebinds_stdout_stderr(self):
+        import textwrap
+        repo = Path(__file__).resolve().parents[1]
+        log = self.state / 'stream.log'
+        ino_file = self.root / 'stream-before.ino'
+        script = textwrap.dedent("""\
+            import sys, threading
+            from pathlib import Path
+            from unittest import mock
+            from covey.core import logs, process
+
+            log = Path(sys.argv[1])
+            process.log_to(log)
+            print("x" * 150, flush=True)
+            Path(sys.argv[2]).write_text(str(log.stat().st_ino), encoding="utf-8")
+            stop = threading.Event()
+            stop.set()
+            with mock.patch.object(logs, "LOG_BYTES", 100):
+                logs.keep_log(log, stop)
+            print("fresh-stdout", flush=True)
+            print("fresh-stderr", file=sys.stderr, flush=True)
+        """)
+        done = subprocess.run([sys.executable, '-B', '-c', script, str(log), str(ino_file)], cwd=repo,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        ino_before = int(ino_file.read_text(encoding='utf-8').strip())
+        rotated = self.state / 'stream.log.1'
+        self.assertTrue(rotated.is_file())
+        self.assertEqual(rotated.stat().st_ino, ino_before, 'old inode must move to .1 instead of copytruncate')
+        self.assertNotEqual(log.stat().st_ino, ino_before, 'active log must switch to a fresh inode')
+        self.assertIn('x' * 150, rotated.read_text(encoding='utf-8'))
+        fresh = log.read_text(encoding='utf-8')
+        self.assertIn('fresh-stdout', fresh)
+        self.assertIn('fresh-stderr', fresh)
+        self.assertNotIn('fresh-stdout', rotated.read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

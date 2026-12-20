@@ -67,11 +67,11 @@ def full(exc) -> bool:
     return isinstance(exc, OSError) and exc.errno in FULL_ERRNOS
 
 
-def note_failure(exc, where) -> bool:
+def note_failure(exc, where, path=None) -> bool:
     """Keep ``exc`` when it is ``full`` (the latest one, with ``where`` it came from); whether it was."""
     if not full(exc):
         return False
-    filename = getattr(exc, "filename", None)
+    filename = getattr(exc, "filename", None) or path
     _full.update(at=time.time(), error=exc.strerror or type(exc).__name__, where=str(where)[:WHAT_CHARS],
                  directory=os.path.dirname(str(filename))[-120:] if filename else "",
                  count=int(_full.get("count") or 0) + 1)

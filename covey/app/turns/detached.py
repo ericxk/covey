@@ -595,6 +595,10 @@ def after_job(gateway, app, job, ctx) -> None:
     dropped = record.get("tools_left_out") if isinstance(record, dict) else None
     if isinstance(dropped, dict) and dropped.get("missing"):
         gateway.runtime.log(agy_tools.log_line(dropped, job_id=job.job_id))
+    if (isinstance(dropped, dict) and dropped.get("missing")) or (
+        isinstance(record, dict) and str(record.get("backend") or "") == "agy"
+    ):
+        agy_tools.refresh_left_out(ctx.state_dir)
 
 
 def settle_plain_turn(gateway, app, job, ctx) -> None:

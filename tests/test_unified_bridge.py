@@ -695,6 +695,82 @@ class TaskRunnerPartsTests(UnifiedCase):
             self.built.append(bridge)
         ext_main.assert_called_once_with(bridge)
 
+    def test_init_target_skips_rewriting_unchanged_bot_identity_and_tolerates_metadata_quota_error(self):
+        import errno
+        from covey.core import storage_watch
+
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
+        identity_path = self.ctx.state_dir / 'bot-identity.json'
+        saved = {
+            'app_id': 'cli_same',
+            'owner': 'owner',
+            'profile': self.ctx.profile,
+            'schema_version': 1,
+            'bot_open_id': 'ou_bot1',
+            'owner_name': 'Alice',
+        }
+        identity_path.write_text(json.dumps(saved), encoding='utf-8')
+        auth_payload = {
+            'appId': 'cli_same',
+            'verified': True,
+            'identities': {'user': {'openId': 'owner', 'status': 'ready', 'userName': 'Alice'}},
+        }
+        with mock.patch('covey.app.unified.run_json', return_value=auth_payload), \
+                mock.patch.object(self.app, 'bot_open_id', return_value='ou_bot1'), \
+                mock.patch('covey.app.unified.write_json', side_effect=AssertionError('must not rewrite unchanged')) as write:
+            self.app.init_target(self.ctx)
+        write.assert_not_called()
+
+        # When only metadata changed and disk hits EDQUOT, keep persisted binding and continue startup.
+        logs = []
+        self.app.runtime.log_sink = logs.append
+        auth_renamed = {
+            'appId': 'cli_same',
+            'verified': True,
+            'identities': {'user': {'openId': 'owner', 'status': 'ready', 'userName': 'Alice2'}},
+        }
+        with mock.patch('covey.app.unified.run_json', return_value=auth_renamed), \
+                mock.patch.object(self.app, 'bot_open_id', return_value='ou_bot1'), \
+                mock.patch('covey.app.unified.write_json', side_effect=OSError(errno.EDQUOT, 'Disk quota exceeded')):
+            self.app.init_target(self.ctx)
+        self.assertEqual(self.app.runtime.owner_open_id, 'owner')
+        self.assertEqual(storage_watch.snapshot()['full']['error'], 'Disk quota exceeded')
+        self.assertTrue(any('bot-identity.json update skipped' in line for line in logs), logs)
+
+    def test_main_continues_when_bridge_pid_write_hits_quota(self):
+        import errno
+        from covey.app.unified import UnifiedBridgeApp
+        from covey.core import storage_watch
+        from support import REPO
+
+        storage_watch.reset()
+        self.addCleanup(storage_watch.reset)
+        state = self.root / 'pid-quota-state'
+        work = self.root / 'pid-quota-work'
+        state.mkdir()
+        work.mkdir()
+        bridge = UnifiedBridgeApp(script_path=REPO / 'bin/covey_bridge.py')
+        self.built.append(bridge)
+        logs = []
+        bridge.runtime.log_sink = logs.append
+        reached = []
+
+        def stop_after_pid(_state_dir, **_kw):
+            reached.append('migrate')
+            raise SystemExit('reached-past-pid')
+
+        with mock.patch('covey.app.unified.write_private_text',
+                        side_effect=OSError(errno.EDQUOT, 'Disk quota exceeded')), \
+                mock.patch('covey.service.boot.serve', return_value=None), \
+                mock.patch('covey.core.migrate.migrate', side_effect=stop_after_pid):
+            with self.assertRaises(SystemExit) as caught:
+                bridge.main(['--workdir', str(work), '--state-dir', str(state), '--profile', 'demo'])
+        self.assertEqual(str(caught.exception), 'reached-past-pid')
+        self.assertEqual(reached, ['migrate'])
+        self.assertEqual(storage_watch.snapshot()['full']['error'], 'Disk quota exceeded')
+        self.assertTrue(any('bridge.pid not written' in line for line in logs), logs)
+
 
 if __name__ == '__main__':
     unittest.main()

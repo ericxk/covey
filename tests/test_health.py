@@ -595,6 +595,115 @@ class HealthTests(unittest.TestCase):
             sock.close()
         self.assertTrue(any('health snapshot failed: RuntimeError: transient glitch' in line for line in logs))
 
+    def test_health_serve_survives_conn_close_ebadf_and_transient_accept_oserror(self):
+        import errno
+
+        name = 'test-health-ebadf-' + str(os.getpid())
+        real_sock = instance_lock(name)
+        stop = threading.Event()
+        logs = []
+        state = {'accepts': 0}
+
+        class _FlakyConn:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __getattr__(self, item):
+                return getattr(self._inner, item)
+
+            def close(self):
+                self._inner.close()
+                raise OSError(errno.EBADF, 'Bad file descriptor')
+
+        class _FlakySock:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def __getattr__(self, item):
+                return getattr(self._inner, item)
+
+            def accept(self):
+                if state['accepts'] == 0:
+                    state['accepts'] = 1
+                    raise OSError(errno.EMFILE, 'Too many open files')
+                conn, addr = self._inner.accept()
+                if state['accepts'] == 1:
+                    state['accepts'] = 2
+                    return _FlakyConn(conn), addr
+                return conn, addr
+
+        proxy = _FlakySock(real_sock)
+        thread = threading.Thread(target=serve, args=(proxy, lambda: {'status': 'ready', 'ok': True}, stop),
+                                  kwargs={'log': logs.append})
+        thread.start()
+        try:
+            first = self.wait_for(lambda: query(name, timeout=.5))
+            self.assertEqual(first, {'status': 'ready', 'ok': True})
+            second = self.wait_for(lambda: query(name, timeout=.5))
+            self.assertEqual(second, {'status': 'ready', 'ok': True})
+            self.assertTrue(thread.is_alive())
+        finally:
+            stop.set()
+            thread.join(2)
+            real_sock.close()
+        self.assertTrue(any('health accept failed: OSError:' in line for line in logs), logs)
+        self.assertTrue(any('health connection close failed: OSError:' in line for line in logs), logs)
+
+    def test_bridge_snapshot_reads_agy_tools_from_memory_without_disk_io(self):
+        from types import SimpleNamespace
+        from covey.app.health import bridge_snapshot
+        from covey.core import agy_tools
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / 'state'
+            state.mkdir()
+            runtime = SimpleNamespace(
+                feishu_enabled=False,
+                channels=None,
+                connection_health={},
+                web_sync_health=None,
+                availability_health='ok',
+                shutdown=threading.Event(),
+                jobs=SimpleNamespace(queue=SimpleNamespace(qsize=lambda: 0)),
+            )
+            agy_tools.record_left_out(
+                state,
+                topic_id='topic-mem',
+                role='topic',
+                server='bridge',
+                missing=['topic_start'],
+                listed_count=12,
+            )
+            with mock.patch.object(agy_tools, 'read_object', side_effect=AssertionError('must not read disk')), \
+                    mock.patch.object(Path, 'is_file', side_effect=AssertionError('must not stat disk')):
+                snap = bridge_snapshot(runtime, {}, state_dir=state)
+            self.assertEqual(len(snap['agy_tools_left_out']), 1)
+            self.assertEqual(snap['agy_tools_left_out'][0]['topic_id'], 'topic-mem')
+
+            # Simulate another process writing the file on disk: refresh_left_out populates memory cache cleanly.
+            other = Path(tmp) / 'other-state'
+            other.mkdir()
+            (other / agy_tools.FILENAME).write_text(json.dumps({
+                'schema_version': 1,
+                'entries': {
+                    'runner-1': {
+                        'topic_id': 'runner-1',
+                        'role': 'butler',
+                        'server': 'bridge',
+                        'missing': ['topics_list'],
+                        'core_missing': [],
+                        'listed_count': 10,
+                        'conversation': '',
+                        'at': time.time(),
+                    },
+                },
+            }), encoding='utf-8')
+            agy_tools.refresh_left_out(other)
+            with mock.patch.object(agy_tools, 'read_object', side_effect=AssertionError('must not read disk')), \
+                    mock.patch.object(Path, 'is_file', side_effect=AssertionError('must not stat disk')):
+                snap_other = bridge_snapshot(runtime, {}, state_dir=other)
+            self.assertEqual(snap_other['agy_tools_left_out'][0]['topic_id'], 'runner-1')
+
 
 if __name__ == '__main__':
     unittest.main()

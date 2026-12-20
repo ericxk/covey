@@ -738,6 +738,50 @@ class HostTest(unittest.IsolatedAsyncioTestCase):
         gc.collect()
         self.assertEqual(unread, [])
 
+    async def test_browser_start_and_log_survive_quota_errors_and_tend_rotates_log(self):
+        import errno
+        import subprocess
+        from covey.core import process as core_process
+
+        fake_proc = mock.Mock(pid=4242)
+        with mock.patch.object(core_process.os, "open", side_effect=OSError(errno.EDQUOT, "Disk quota exceeded")), \
+                mock.patch.object(browser_host.subprocess, "Popen", return_value=fake_proc) as popen:
+            self.assertIs(browser_host.start(sys.executable, self.host.home), fake_proc)
+        self.assertEqual((popen.call_args.kwargs["stdout"], popen.call_args.kwargs["stderr"]),
+                         (subprocess.DEVNULL, subprocess.DEVNULL))
+
+        real_close = os.close
+
+        def quota_close(fd):
+            real_close(fd)
+            raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+        with mock.patch.object(core_process.os, "close", side_effect=quota_close), \
+                mock.patch.object(browser_host.subprocess, "Popen", return_value=fake_proc):
+            self.assertIs(browser_host.start(sys.executable, self.host.home), fake_proc)
+
+        class _BrokenStream:
+            def write(self, _data):
+                raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+            def flush(self):
+                raise OSError(errno.EDQUOT, "Disk quota exceeded")
+
+        with mock.patch.object(browser_host.sys, "stderr", _BrokenStream()):
+            browser_host.log("still alive on quota full")
+
+        svc_log = self.host.folder / browser_host.LOG
+        svc_log.parent.mkdir(parents=True, exist_ok=True)
+        svc_log.write_bytes(b"b" * 200)
+        old_ino = svc_log.stat().st_ino
+        self.host.log_rotated_at = -60.0
+        with mock.patch.object(browser_host, "LOG_BYTES", 100), mock.patch.object(self.host, "write_state"):
+            await self.host.tend_once()
+        backup = self.host.folder / f"{browser_host.LOG}.1"
+        self.assertTrue(backup.is_file())
+        self.assertEqual(backup.stat().st_ino, old_ino)
+        self.assertNotEqual(svc_log.stat().st_ino, old_ino)
+
 
 class UnreachablePage(FakePage):
     """A page whose navigation fails as Chromium's does through a proxy that cannot reach the site a redirect leads to:
