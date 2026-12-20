@@ -51,11 +51,13 @@ from covey.core.checkpoint import MULTIPLE_ALIASES
 from covey.core.look import is_recommended, strip_recommended
 from covey.core.reply_check import strip_code
 
-PLAN, SMALL, COST = "plan", "small", "cost"  # In the order a Bounce has them.
-FIELD = "question_bounce"  # A job record's (and a job's): {"reasons": [PLAN, SMALL, COST], "how": what came of it}.
+PLAN, SMALL, COST, CONTEXT, PROVENANCE = "plan", "small", "cost", "context", "provenance"  # In Bounce order.
+FIELD = "question_bounce"  # A job record's (and a job's): {"reasons": [...], "how": what came of it}.
 CHECKPOINT, LEAD, NATIVE = "checkpoint", "lead", "native"  # How a card was asked (``Bounce.prompt``).
 COST_MIN_CHARS = 6  # A description shorter than this, blanks left out, says no cost.
+CONTEXT_MIN_CHARS = 15  # Effective non-whitespace chars required for a card summary or question background.
 LABELS_SHOWN = 3
+_STEM_TRIM = "？?。.！!：:；;，, "
 # Phrases of a consequence or a reason: a description with none of them only says what the option does. Broad on purpose
 # (a card that goes back for nothing costs a turn a rewrite, one that should have gone back costs the owner only a vaguer
 # card), but never a lone character: 会 is in 会话 and 省 in 省份, so they let through a description that says no cost.
@@ -113,12 +115,14 @@ PLAN_ATTACHED = re.compile(r"方案(?:已经|已)?(?:写|放|整理|记)(?:在|�
 
 @dataclass(frozen=True)
 class Bounce:
-    """Why a card goes back (``PLAN``, ``SMALL``, ``COST``, in that order), the recommended options without a cost
-    (``labels``) and those of the small choices to be done as recommended (``small``)."""
+    """Why a card goes back (``PLAN``, ``SMALL``, ``COST``, ``CONTEXT``, ``PROVENANCE``, in that order), the
+    recommended options without a cost (``labels``), the small choices to be done as recommended (``small``), and
+    waking member topic labels (``woken``) for provenance nudges."""
 
     reasons: tuple[str, ...]
     labels: tuple[str, ...] = ()
     small: tuple[str, ...] = ()
+    woken: tuple[str, ...] = ()
 
     def prompt(self, to: str = CHECKPOINT) -> str:
         """What the turn is told: ``to`` says how it asked (CHECKPOINT, a topic's checkpoint; LEAD, a project's lead's
@@ -133,6 +137,16 @@ class Bounce:
         if COST in self.reasons:
             fix.append(f"推荐项{_shown(self.labels)}的 description 没写不选它的代价：补一句不选它会怎样；"
                        "能撤回的小事直接按推荐做，从问题里拿掉。")
+        if CONTEXT in self.reasons:
+            fix.append("这张问题卡缺少背景与前因（整卡无有效 summary，且有题目缺有效 context 或 background，或仅复述题干）："
+                       f"请补写前因与依据（至少 {CONTEXT_MIN_CHARS} 字），让用户不用翻聊天记录就能直接判断。")
+        if PROVENANCE in self.reasons:
+            if self.woken:
+                more = f" 等 {len(self.woken)} 个话题" if len(self.woken) > 4 else ""
+                who = "、".join(self.woken[:4]) + more
+                fix.append(f"本轮由 {who} 叫醒，请填 source_topics（或高危题的 deploy.topics / approval.topics）和前文摘要。")
+            else:
+                fix.append("专项已有活跃成员话题，请填 source_topics（或高危题的 deploy.topics / approval.topics）说明依据出处。")
         emptied = SMALL in self.reasons
         where = {LEAD: "改好后重新调用 project_ask" + ("（题都拿掉了就不用再调）。" if emptied else "。"),
                  NATIVE: ("先把方案写进这一轮的回复，再用同一个提问工具问。" if PLAN in self.reasons
@@ -145,8 +159,11 @@ class Bounce:
     @property
     def note(self) -> str:
         """The task card's line while the turn fixes it."""
-        why = "、".join({PLAN: "没给方案", SMALL: "能撤回的小事按推荐直接做", COST: "推荐项没写不选的代价"}[reason]
-                       for reason in self.reasons)
+        names = {
+            PLAN: "没给方案", SMALL: "能撤回的小事按推荐直接做", COST: "推荐项没写不选的代价",
+            CONTEXT: "缺少背景说明", PROVENANCE: "缺少来源话题",
+        }
+        why = "、".join(names[reason] for reason in self.reasons)
         return f"问题卡先退回补齐一次（{why}），" + ("还要问的补好再发给你" if SMALL in self.reasons else "补好再发给你")
 
 
@@ -225,18 +242,91 @@ def looked_at(question: Mapping) -> bool:
     return not owner_decides(question) and ask_kinds.question_kind(question) in (ask_kinds.OTHER, ask_kinds.DECISION)
 
 
-def check(questions, *, reply: str = "", request: str = "", first_turn: bool = False) -> Bounce | None:
-    """The Bounce of the card ``questions`` (dicts as a checkpoint or a native question has them), None when it goes as it is."""
+def _effective_background(text: object, stems: list[str]) -> bool:
+    """Whether ``text`` carries real background (>= CONTEXT_MIN_CHARS non-whitespace chars and not merely restating a question stem)."""
+    if not isinstance(text, str):
+        return False
+    compact = "".join(text.split())
+    if len(compact) < CONTEXT_MIN_CHARS:
+        return False
+    norm = compact.strip(_STEM_TRIM)
+    for stem in stems:
+        stem_norm = "".join(stem.split()).strip(_STEM_TRIM)
+        if not stem_norm:
+            continue
+        if norm == stem_norm or norm in stem_norm:
+            return False
+        if stem_norm in norm and len(norm) - len(stem_norm) < 8:
+            return False
+    return True
+
+
+def missing_context(questions, summary: str = "") -> bool:
+    """Whether a silent-turn card lacks effective background: card-level ``summary`` is missing/too short/restated AND
+    at least one question lacks effective ``context``, ``background`` or ``decision_pack.background``."""
+    items = [q for q in (questions or ()) if isinstance(q, Mapping)]
+    if not items:
+        return False
+    all_stems = [str(q.get("question") or "") for q in items]
+    if _effective_background(summary, all_stems):
+        return False
+    for q in items:
+        q_stems = [str(q.get("question") or "")]
+        pack = q.get("decision_pack") if isinstance(q.get("decision_pack"), Mapping) else {}
+        candidates = (q.get("context"), q.get("background"), pack.get("background"))
+        if not any(_effective_background(cand, q_stems) for cand in candidates):
+            return True
+    return False
+
+
+def missing_provenance(questions, source_topics=()) -> bool:
+    """Whether a lead card with member-topic context omits ``source_topics`` as well as ``deploy.topics`` / ``approval.topics``."""
+    if any(isinstance(ref, str) and ref.strip() for ref in (source_topics or ())):
+        return False
+    for q in (questions or ()):
+        if not isinstance(q, Mapping):
+            continue
+        for scope_key in ("deploy", "approval"):
+            scope = q.get(scope_key)
+            if isinstance(scope, Mapping) and any(
+                isinstance(ref, str) and ref.strip() for ref in (scope.get("topics") or ())
+            ):
+                return False
+    return True
+
+
+def check(
+    questions,
+    *,
+    reply: str = "",
+    request: str = "",
+    first_turn: bool = False,
+    summary: str = "",
+    source_topics=(),
+    require_context: bool = False,
+    require_provenance: bool = False,
+    woken_labels=(),
+) -> Bounce | None:
+    """The Bounce of the card ``questions`` (dicts as a checkpoint or a native question has them), None when it goes as it is.
+    ``require_context`` and ``require_provenance`` apply across all question kinds (including high-risk, ``owner_asked`` and
+    ``blocked``) independently of ``looked_at``."""
     items = [question for question in questions or () if isinstance(question, Mapping)]
-    choices = [question for question in items if looked_at(question)]
-    if not choices:
+    if not items:
         return None
+    choices = [question for question in items if looked_at(question)]
     small, labels = [], []
     for question in choices:
         if label := small_choice(question):
             small.append(label)
         elif label := missing_cost(question):
             labels.append(label)
-    plan = not any(map(owner_decides, items)) and first_turn and plan_asked(request) and not plan_given(reply)
-    reasons = tuple(reason for reason, hit in ((PLAN, plan), (SMALL, small), (COST, labels)) if hit)
-    return Bounce(reasons, tuple(labels), tuple(small)) if reasons else None
+    plan = bool(choices) and not any(map(owner_decides, items)) and first_turn and plan_asked(request) and not plan_given(reply)
+    context = require_context and missing_context(items, summary)
+    provenance = require_provenance and missing_provenance(items, source_topics)
+    reasons = tuple(
+        reason for reason, hit in (
+            (PLAN, plan), (SMALL, small), (COST, labels), (CONTEXT, context), (PROVENANCE, provenance),
+        ) if hit
+    )
+    woken = tuple(str(x).strip() for x in (woken_labels or ()) if str(x).strip()) if provenance else ()
+    return Bounce(reasons, tuple(labels), tuple(small), woken) if reasons else None

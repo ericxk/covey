@@ -152,7 +152,7 @@ class CheckpointQuestions:
                             self.runtime.log(f"Superseded question task display failed: {type(exc).__name__}")
                 break
 
-    def defer(self, ctx, job, questions, *, origin=""):
+    def defer(self, ctx, job, questions, *, origin="", summary="", source_topics=(), source_topics_auto=False):
         """Only the already-returned checkpoint path may defer a question. ``questions`` as the turn wrote them, made into
         what a card takes first (core/checkpoint.py normalize_questions: a number id, a string option, ``header`` for
         empty words…); ValueError when nothing is left to ask. ``origin``: who asked (ORIGINS), kept on the record."""
@@ -166,10 +166,14 @@ class CheckpointQuestions:
         questions = question_samples.carry_for_turn(ctx, questions, trust_kept=(origin == "project_ask"))
         job.checkpoint_question_deferred = True
         upsert_job_record(ctx.state_dir, job.message_id, checkpoint_question_deferred=True)
+        clean_sources = [str(s).strip() for s in (source_topics or ()) if isinstance(s, str) and s.strip()]
         with job.trace_lock:
             return self.questions.native.dispatch(ctx, job, "question",
                 {"request_id": "checkpoint-" + job.message_id, "isBlocking": True, "questions": questions,
-                 **({"origin": origin} if origin in ORIGINS else {})},
+                 **({"origin": origin} if origin in ORIGINS else {}),
+                 **({"summary": summary.strip()} if isinstance(summary, str) and summary.strip() else {}),
+                 **({"source_topics": clean_sources} if clean_sources else {}),
+                 **({"auto_linked": True} if clean_sources and source_topics_auto else {})},
                 None, defer_question=True)
 
     def result_delivered(self, ctx, record):

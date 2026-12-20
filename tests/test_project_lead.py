@@ -2406,7 +2406,7 @@ class ToneGuardTest(ToolsCase):
 
         ok_ask = self.tool(
             "project_ask",
-            summary="确认是否采用备选方案",
+            summary="已完成报错原因排查，确认是否采用备选方案继续推进",
             questions=[{
                 "id": "q1",
                 "header": "策略选择",

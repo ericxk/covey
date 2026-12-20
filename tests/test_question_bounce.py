@@ -632,22 +632,24 @@ class NativeTest(Case):
 class ProjectAskTest(ToolsCase):
     """A lead's project_ask: a small choice without its cost is refused once a turn; the second call is written."""
 
+    SUMMARY = "已完成主链路样式与部署方案评估，请确认以下具体取舍。"
+
     def test_a_small_choice_without_its_cost_is_refused_once_then_written_and_a_high_risk_one_never(self):
-        text = self.refused("project_ask", questions=[choice("改成蓝色（推荐）", "")])
+        text = self.refused("project_ask", summary=self.SUMMARY, questions=[choice("改成蓝色（推荐）", "")])
         self.assertIn("[Bridge 退回问题卡]", text)
         self.assertIn("project_ask", text)
         self.assertFalse(read_checkpoint(checkpoint_file(self.state, "lead-job")).get("questions"))
-        answer = self.tool("project_ask", questions=[choice("改成蓝色（推荐）", "")])
+        answer = self.tool("project_ask", summary=self.SUMMARY, questions=[choice("改成蓝色（推荐）", "")])
         self.assertTrue(answer["ok"], answer)
         self.assertEqual(find_job_record(self.state, "lead-job")[question_gate.FIELD]["reasons"], ["cost"])
 
     def test_a_choice_with_no_recommended_option_is_written_not_refused_for_a_cost(self):
         bare = {"id": "q1", "kind": "other", "question": "按钮改成什么颜色？",
                 "options": [{"label": "蓝色"}, {"label": "灰色"}]}
-        answer = self.tool("project_ask", questions=[bare])
+        answer = self.tool("project_ask", summary=self.SUMMARY, questions=[bare])
         self.assertTrue(answer["ok"], answer)
         self.assertNotIn(question_gate.FIELD, find_job_record(self.state, "lead-job") or {})
 
     def test_a_high_risk_choice_is_written_at_once(self):
-        answer = self.tool("project_ask", questions=[choice("部署到本机（推荐）", "")])
+        answer = self.tool("project_ask", summary=self.SUMMARY, questions=[choice("部署到本机（推荐）", "")])
         self.assertTrue(answer["ok"], answer)

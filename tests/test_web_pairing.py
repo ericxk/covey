@@ -154,18 +154,23 @@ class OrderQueuedUsersTest(unittest.TestCase):
 
 
 class WebQuestionContextAndSourceTest(unittest.TestCase):
-    def test_web_question_preserves_full_context_beyond_feishu_120_chars(self):
+    def test_web_question_preserves_full_context_beyond_feishu_context_limit(self):
         from covey.cards import question_cards
 
         long_ctx = (
             "基于四档并发实测：16/32/64/128 档合计约 6.5 小时、占 64 卡；"
             "若增加第 5 档 max（256 并发），单档多耗 3.2 小时与 1.4M token，峰值显存逼近 88%。\n\n"
-            "同时 200v200 可覆盖剩余 47 道多容器复杂题，预计额外耗时 4.8 小时。"
+            "同时 200v200 可覆盖剩余 47 道多容器复杂题，预计额外耗时 4.8 小时；"
+            "此前 3 轮压测还暴露出跨容器重试超时与磁盘吞吐抖动，需要提前确认是否一并纳入本轮验收基线，"
+            "否则后续对比实验将缺少完整参照，导致两套方案在尾延迟与稳定性维度难以直接对齐判断；"
+            "此外若现在跳过第 5 档，后续补跑还要重新申请 64 卡配额并等待调度排队，整体会额外拉长至少半天交付周期。"
         )
         self.assertGreater(len(long_ctx), question_cards.CONTEXT_CHARS)
-        # 飞书问题卡保持 120 字单行截断不受影响
-        self.assertTrue(question_cards.question_context({"context": long_ctx}).endswith("…"))
-        self.assertLessEqual(len(question_cards.question_context({"context": long_ctx})), question_cards.CONTEXT_CHARS)
+        # 飞书问题卡保留多行但按 CONTEXT_CHARS 上限截断，网页端保留更长上下文
+        feishu_ctx = question_cards.question_context({"context": long_ctx})
+        self.assertTrue(feishu_ctx.endswith("…"))
+        self.assertIn("\n\n", feishu_ctx)
+        self.assertLessEqual(len(feishu_ctx), question_cards.CONTEXT_CHARS)
 
         row = {
             "token": "tokctx01",
@@ -214,9 +219,11 @@ class WebQuestionContextAndSourceTest(unittest.TestCase):
         # 问题记录本身没有 source_topic_key 写入方，不走无依据直接字段回退
         unwritten_row = {**row, "source_topic_key": src_topic}
         self.assertNotIn("source_topic_key", web_pairing.question(unwritten_row, lead_topic, 5, project="proj1", number=0, records=[]))
-        # 已关闭的问题不附带 source_topic_key，避免 push_question 与全量采集之间 rev 抖动
+        # 已关闭的问题仍保留来源字段，保证事后复盘可一键溯源
         answered_row = {**row, "status": "answered", "answers": {"q1": {"answers": ["好"]}}}
-        self.assertNotIn("source_topic_key", web_pairing.question(answered_row, lead_topic, 5, project="proj1", number=0, records=records))
+        answered_view = web_pairing.question(answered_row, lead_topic, 5, project="proj1", number=0, records=records)
+        self.assertEqual(answered_view["source_topic_key"], src_topic)
+        self.assertEqual([s["topic_key"] for s in answered_view["source_topics"]], [src_topic])
         self_ref = web_pairing.question(
             row,
             lead_topic,

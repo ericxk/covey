@@ -50,10 +50,12 @@ class AskToolTest(ToolsCase):
         return path
 
     def test_ask_writes_the_turns_checkpoint_with_its_origin_and_notes_the_act(self):
-        answer = self.tool("project_ask", summary="要不要部署", questions=[deploy_question()])
+        summary = "这一批改动已完成回归验证，现在需要你确认是否部署到本机。"
+        answer = self.tool("project_ask", summary=summary, questions=[deploy_question()])
         self.assertTrue(answer["ok"], answer)
         cp = self.checkpoint()
-        self.assertEqual((cp["requires_user"], cp["origin"], cp["question"]), (True, "project_ask", "要不要部署"))
+        self.assertEqual((cp["requires_user"], cp["origin"], cp["question"], cp["summary"]),
+                         (True, "project_ask", summary, summary))
         self.assertEqual([q["id"] for q in cp["questions"]], ["dep"])
         self.assertEqual(cp["questions"][0]["deploy"]["commits"], [COMMIT])
         self.assertTrue(checkpoint.needs_owner(cp))
@@ -65,14 +67,15 @@ class AskToolTest(ToolsCase):
         named = {"id": "name", "header": "命名", "question": "新指标叫 pass_rate 还是 success_rate？", "kind": "other",
                  "options": [{"label": "pass_rate（推荐）", "description": "不选的话两处看板要跟着改"},
                              {"label": "success_rate", "description": "要多改两处"}]}
-        first = self.tool("project_ask", questions=[named])
+        summary = "已完成看板统计标准梳理，当前仅剩新指标命名待统一。"
+        first = self.tool("project_ask", summary=summary, questions=[named])
         self.assertFalse(first["ok"], first)
         for words in ("没有记下问题", "“pass_rate”", "能撤回的小事", "选了哪个、怎么改回", "题都拿掉了就不用再调", "project_ask"):
             self.assertIn(words, first["text"])
         self.assertNotIn("检查点", first["text"])
         self.assertFalse(self.checkpoint().get("requires_user"))
         self.assertEqual(find_job_record(self.state, "lead-job")[question_gate.FIELD], {"reasons": ["small"], "how": "refused"})
-        again = self.tool("project_ask", questions=[named])
+        again = self.tool("project_ask", summary=summary, questions=[named])
         self.assertTrue(again["ok"], again)
         self.assertEqual([q["id"] for q in self.checkpoint()["questions"]], ["name"])
 
@@ -80,7 +83,8 @@ class AskToolTest(ToolsCase):
         decision = {"id": "plan", "header": "命名", "question": "新指标叫 pass_rate 还是 success_rate？", "kind": "decision",
                     "options": [{"label": "pass_rate（推荐）", "description": "不选的话两处看板要跟着改"},
                                 {"label": "success_rate", "description": "要多改两处"}]}
-        answer = self.tool("project_ask", questions=[decision, deploy_question()])
+        answer = self.tool("project_ask", summary="已完成指标核对与构建，现需确认新指标标准与本机部署时机。",
+                           questions=[decision, deploy_question()])
         self.assertTrue(answer["ok"], answer)
         self.assertEqual([q["id"] for q in self.checkpoint()["questions"]], ["plan", "dep"])
         self.assertNotIn(question_gate.FIELD, find_job_record(self.state, "lead-job") or {})
@@ -89,16 +93,17 @@ class AskToolTest(ToolsCase):
         self.put_question(question_record("old1", questions=[{"id": "scope", "question": "范围要不要包括 2023 年？",
                                                               "kind": "other", "options": [{"label": "要"}, {"label": "不要"}]}]))
         self.put_question(question_record("other", topic="t" * 64, origin=""))  # Not the lead's: never taken in.
-        self.tool("project_ask", questions=[deploy_question()])
-        answer = self.tool("project_ask", questions=[{"id": "name", "question": "专项改叫什么？", "kind": "other"}])
+        summary = "已完成当前批次测试与依赖核查，汇总以下待确认项请你拍板。"
+        self.tool("project_ask", summary=summary, questions=[deploy_question()])
+        answer = self.tool("project_ask", summary=summary, questions=[{"id": "name", "question": "专项改叫什么？", "kind": "other"}])
         self.assertTrue(answer["ok"], answer)
         self.assertIn("scope", answer["text"])
         self.assertEqual([q["id"] for q in self.checkpoint()["questions"]], ["scope", "dep", "name"])
-        again = self.tool("project_ask", questions=[{"id": "scope", "question": "范围包括 2022 年吗？", "kind": "other"}])
+        again = self.tool("project_ask", summary=summary, questions=[{"id": "scope", "question": "范围包括 2022 年吗？", "kind": "other"}])
         self.assertTrue(again["ok"])  # The same id takes the older one's place.
         self.assertEqual(self.checkpoint()["questions"][0]["question"], "范围包括 2022 年吗？")
-        text = self.refused("project_ask", questions=[{"id": "x", "question": "x 吗？", "kind": "other"},
-                                                      {"id": "y", "question": "y 吗？", "kind": "other"}])
+        text = self.refused("project_ask", summary=summary, questions=[{"id": "x", "question": "x 吗？", "kind": "other"},
+                                                                       {"id": "y", "question": "y 吗？", "kind": "other"}])
         self.assertIn("超过 4 题", text)
         self.assertEqual(len(self.checkpoint()["questions"]), 3)
 
@@ -387,7 +392,8 @@ class HandoffTest(ToolsCase):
 
     def test_non_deploy_high_risk_approval_flows_through_project_ask_and_topic_send(self):
         data = self.opened()
-        asked = self.tool("project_ask", questions=[{
+        asked = self.tool("project_ask", summary="旧特性分支改动已合入主干并验证完毕，现确认是否清理该分支。",
+                          source_topics=[data["label"]], questions=[{
             "id": "del1", "header": "删分支", "question": "删除旧特性分支吗？", "kind": "delete",
             "options": [{"label": "删除（推荐）", "grants_approval": True}, {"label": "保留", "grants_approval": False}],
             "approval": {"target": "删除旧特性分支"},

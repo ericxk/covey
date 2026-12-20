@@ -39,8 +39,9 @@ from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
 from covey.core import agent_command, agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, group_reply, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
-                                            checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner, night_auto_rule,
-                                            normalize_questions, question_summary, read_checkpoint, release_user_wait)
+                                            card_source_topics, card_summary, checkpoint_note, checkpoint_rules, gist_note,
+                                            images_note, needs_owner, night_auto_rule, normalize_questions, question_summary,
+                                            read_checkpoint, release_user_wait)
 from covey.core import gates, projects
 from covey.core.harness import (CONSULT, COORDINATOR, EXTERNAL, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
                                          backend_capabilities, normalize_run_result)
@@ -1422,7 +1423,15 @@ class Runs:
                 questions = normalize_questions(cp.get("questions"), question_summary(cp))
                 # A lead's project_ask (app/project/project_tools.py): the record says so (the lead stays free while it waits).
                 origin = cp.get("origin") if cp.get("origin") == ASK_ORIGIN and self.lead_turn(ctx, job) else ""
-                self.questions.defer_checkpoint_question(ctx, job, questions, **({"origin": origin} if origin else {}))
+                summary = card_summary(cp, questions)
+                source_topics = card_source_topics(cp)
+                extra = {
+                    **({"origin": origin} if origin else {}),
+                    **({"summary": summary} if summary else {}),
+                    **({"source_topics": source_topics} if source_topics else {}),
+                    **({"source_topics_auto": True} if source_topics and cp.get("source_topics_auto") is True else {}),
+                }
+                self.questions.defer_checkpoint_question(ctx, job, questions, **extra)
                 upsert_job_record(ctx.state_dir, job.message_id, checkpoint_question_registration_pending=False)
                 job.checkpoint_question_registration_pending = False
             except Exception as exc:

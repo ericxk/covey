@@ -284,21 +284,27 @@ APPROVAL_ARG = {"type": "string", "description": "可选，用户同意后的授
 ASK_MAX = limits.ASK_MAX
 PROJECT_ASK = {
     "name": "project_ask",
-    "description": "向用户提问：本轮结束时发问题卡，答了叫醒你。批量部署设 kind=deploy 并填 deploy，用户同意后得到授权凭证，派活时填 approval。",
+    "description": "向用户发问题卡，答了叫醒你。批量部署设 kind=deploy 并填 deploy，同意后得授权凭证，派活填 approval。",
     "input_schema": {"type": "object", "required": ["questions"], "properties": {
-        "summary": {"type": "string", "description": "一句话：要用户定什么"},
+        "summary": {"type": "string", "description": "总背景与要定什么"},
+        "source_topics": {"type": "array", "items": {"type": "string"}, "description": "来源话题 T 号"},
         "questions": {"type": "array", "minItems": 1, "maxItems": ASK_MAX, "items": {
             "type": "object", "required": ["id", "question", "kind"], "properties": {
                 "id": {"type": "string"},
                 "header": {"type": "string"},
                 "question": {"type": "string"},
                 "context": {"type": "string"},
+                "background": {"type": "string", "description": "前因与现状"},
+                "evidence": {"type": "string", "description": "实测依据"},
+                "cost": {"type": "string", "description": "不选推荐代价"},
+                "plan_title": {"type": "string"},
+                "plan_url": {"type": "string"},
                 "kind": {"type": "string", "enum": list(ask_kinds.QUESTION_KINDS)},
                 "multiple": {"type": "boolean"},
                 "options": {"type": "array", "items": {"type": "object", "required": ["label"], "properties": {
                     "label": {"type": "string"},
                     "description": {"type": "string"},
-                    "grants_approval": {"type": "boolean", "description": "选这项即给一次性授权凭证"}}}},
+                    "grants_approval": {"type": "boolean", "description": "选此项给一次性凭证"}}}},
                 "deploy": {"type": "object", "properties": {
                     "commits": {"type": "array", "items": {"type": "string"}},
                     "topics": {"type": "array", "items": {"type": "string"}},
@@ -310,10 +316,10 @@ PROJECT_ASK = {
 # T1043: a card of the lead's own the owner settled elsewhere, or the work made moot, closed by the lead (app/project/project_tools.py).
 PROJECT_ASK_CLOSE = {
     "name": "project_ask_close",
-    "description": "收起你问过、用户已在别处定了或已经过时的问题卡（移出“等你”）；这不算用户的回答或同意。",
+    "description": "收起过时或用户已在别处定的问题卡（移出“等你”，不算同意）。",
     "input_schema": {"type": "object", "required": ["reason"], "properties": {
-        "token": {"type": "string", "description": "专项状态里那张卡的 token；只有一张在等时可不填"},
-        "reason": {"type": "string", "description": f"为什么不用再答，{limits.STOP_WHY_CHARS} 字内，写在卡上给用户看"}}},
+        "token": {"type": "string", "description": "卡 token；仅一张可不填"},
+        "reason": {"type": "string", "description": f"原因，{limits.STOP_WHY_CHARS} 字内"}}},
 }
 
 PROJECT_TOOLS = (
@@ -335,18 +341,18 @@ PROJECT_TOOLS = (
          "basis": BASIS_ARG,
          "approval": APPROVAL_ARG}}},
     {"name": "project_topic_send",
-     "description": "给话题追话（在跑的默认排下一轮，停了的开下一轮），只用于同一件事的返工、纠偏或续改；普通话题会先收进本专项。",
+     "description": "给话题追话（仅同一件事返工、纠偏或续改），普通话题会先收进专项。",
      "input_schema": {"type": "object", "required": ["thread", "text"], "properties": {
          "thread": {"type": "string", "description": "T 号或 topic_id"},
          "text": {"type": "string"},
          "note": {"type": "string", "description": f"可选，一句背景，{limits.SEND_NOTE_CHARS} 字内"},
-         "delivery": {"type": "string", "enum": ["queue", "steer"], "description": "在跑时默认 queue 排下一轮，steer 中途插话"},
+         "delivery": {"type": "string", "enum": ["queue", "steer"], "description": "默认 queue 排下轮，steer 插话"},
          "reuse": {"type": "string", "enum": ["rework", "fix", "same_change", "routine"], "description": "返工/纠偏/续改/常驻"},
          "attachments": LEAD_ATTACHMENTS,
          "memory": MEMORY_ARG,
          "approval": APPROVAL_ARG}}},
     {"name": "project_topic_fork",
-     "description": "从本专项一个已结束轮次的话题分叉出新话题，带它的背景做另一件事（不接着改它没合入的改动）；原话题在跑时不能分叉。",
+     "description": "从本专项已停话题分叉出新话题，带背景做另一件事（原话题在跑不能分叉）。",
      "input_schema": {"type": "object", "required": ["thread", "title", "prompt"], "properties": {
          "thread": THREAD,
          "title": {"type": "string", "description": f"中文标题，{limits.TOPIC_DISPATCH_TITLE_CHARS} 字内"},
@@ -354,12 +360,11 @@ PROJECT_TOOLS = (
          "attachments": LEAD_ATTACHMENTS,
          "memory": MEMORY_ARG}}},
     {"name": "project_topic_stop",
-     "description": "停本专项的话题：排队和在跑的停下，等答的问题收掉；要接着做再用 project_topic_send。",
+     "description": "停本专项话题（排队、在跑与待答问题一并收掉），续做用 project_topic_send。",
      "input_schema": {"type": "object", "required": ["thread"], "properties": {
-         "thread": THREAD, "why": {"type": "string", "description": "可选，用户为什么停"}}}},
+         "thread": THREAD, "why": {"type": "string", "description": "可选，停的原因"}}}},
     {"name": "project_note",
-     "description": f"记一条专项进展（{limits.PROJECT_NOTE_ZI} 字内）。report=true 按汇报风格发给用户（写了标题、表格或内部编号会退回）；"
-                    "decision=true 同时记进决定日志。",
+     "description": f"记专项进展（{limits.PROJECT_NOTE_ZI} 字内）。report=true 按风格发给用户；decision=true 记进决定日志。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
          "text": {"type": "string", "description": "结论一行加两三条短列表"},
          "report": {"type": "boolean"},
@@ -375,20 +380,18 @@ PROJECT_TOOLS = (
          "context": {"type": "string"},
          "back": {"type": "boolean"}}}},
     {"name": "project_goal",
-     "description": "写专项的目标和完成标准：给用户看的一两句，显示在网页的专项标题下；只写目标，不写进度。",
+     "description": "写专项目标和完成标准（显示在网页标题下，不写进度）。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
          "text": {"type": "string", "description": f"一两句，{limits.LIMIT_PROJECT_GOAL.within_words(include_rule=True)}"}}}},
     {"name": "project_remember",
-     "description": "记进专项记忆：rule 规矩，或 note 资料（事实、联系人、做法）。"
-                    f"负责人记的规矩最多 {limits.LEAD_RULE_MAX_COUNT} 条、共 {limits.LEAD_RULE_MAX_ZI} 字，超了先用 project_memory_revise 合并或降为资料；"
-                    "不写机密，用户删掉的不再记回去。",
+     "description": "记专项记忆：rule 规矩（负责人最多 "
+                    f"{limits.LEAD_RULE_MAX_COUNT} 条、共 {limits.LEAD_RULE_MAX_ZI} 字，超了用 project_memory_revise 合并）或 note 资料；不写机密。",
      "input_schema": {"type": "object", "required": ["kind", "text"], "properties": {
          "kind": {"type": "string", "enum": ["rule", "note"]},
          "title": {"type": "string", "description": f"可选，标题，{limits.MEMORY_TITLE_CHARS} 字内"},
          "text": {"type": "string", "description": f"一句话，{limits.LIMIT_MEMORY_TEXT.within_words(include_rule=True)}"}}}},
     {"name": "project_memory_revise",
-     "description": "改专项记忆的一条（id 是每行末尾 [] 里的短码）：update 改正文或种类，supersede 用新条（text）或已有条（by）替代，"
-                    "retire 收进历史。用户的规矩不能改；他的决定只能 retire 或被他新的答复 supersede。",
+     "description": "改专项记忆（id 为每行末尾 [] 里的短码）：update 改内容，supersede 用 text/by 替代，retire 收进历史；用户规矩不可改。",
      "input_schema": {"type": "object", "required": ["op", "id"], "properties": {
          "op": {"type": "string", "enum": ["update", "supersede", "retire"]},
          "id": {"type": "string"},
@@ -397,8 +400,7 @@ PROJECT_TOOLS = (
          "by": {"type": "string", "description": "替代它的已有条短码"},
          "why": {"type": "string"}}}},
     {"name": "project_style",
-     "description": "改汇报风格（用户说“少打扰我”“多报一点”时），只给要改的项。report：ask_only 只在要他定时、milestones 里程碑和完成、"
-                    "each_thread 每个话题结束、verbose 详细。",
+     "description": "改汇报风格，只传改动项：ask_only 仅提问、milestones 里程碑、each_thread 每话题、verbose 详细。",
      "input_schema": {"type": "object", "properties": {
          "report": {"type": "string", "enum": ["ask_only", "milestones", "each_thread", "verbose"]},
          "detail": {"type": "string", "enum": ["一行", "简", "全"]}}}},

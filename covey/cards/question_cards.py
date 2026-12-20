@@ -8,9 +8,9 @@ import re
 from covey.cards.board import OPEN_KIND
 from covey.cards.elements import (BUTTON_SPACING, button_look, button_row, callback, card, fold, grey, item, md, note, plain,
                                   shown_width, text_button, topic_button)
-from covey.cards.review import compact_text, opening
+from covey.cards.review import compact_text, opening, plain_markdown
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, peek, problem_line, receipt, speaker_row, split_ask
-from covey.core import ask_kinds, card_limits, look, night_auto_advance, triage, turn_words, ui_samples
+from covey.core import ask_kinds, card_limits, decision_pack, look, night_auto_advance, triage, turn_words, ui_samples
 from covey.core.stale import STALE_NOTE
 from covey.core.text import cut, literal
 
@@ -80,7 +80,17 @@ FOLLOW_UP = turn_words.FOLLOW_UP
 ASK_HEADLINE = 36  # Characters of the question the chat list's 要你定 shows (``ask_headline``); the card has it whole.
 ASK_PART = 16  # Characters of each question 要你定 names when there are several (``ask_headline``).
 RESUME_LABEL = "检查并继续"
-CONTEXT_CHARS = 120  # Characters of a question's background line (``question_context``).
+CONTEXT_CHARS = 280  # Characters of a question's multi-line background block (``question_context``).
+DECISION_PACK_CHARS = 360  # Regular visible budget for a question's decision_pack block.
+SUMMARY_CHARS = 260  # Regular visible budget for a card-level summary above the form.
+SUMMARY_COMPACT_CHARS = 120  # Compact visible budget for a card-level summary when compact >= 2.
+SOURCE_LINKS = "source_links"  # Transient display list of [{number, title, thread_url, web_url}] set by question_display.
+SOURCE_TOTAL = "source_total"  # Transient total count of resolved source topics before cap.
+SUMMARY_LINKED = "summary_linked"  # Transient linkified summary text set by question_display.
+LINKED_FIELDS = "_linked_fields"  # Transient per-question linkified text map set by question_display.
+SCOPE_TOPIC_LINKS = "_scope_topic_links"  # Transient per-question clickable deploy/approval topic links.
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
+_MD_TOKEN_RE = re.compile(r"\[([^\]]+)\]\(([^)]+)\)|&#\d+;")
 # The superseded_reason of a question folded once a newer question card of its topic was shown
 # (app/questions/questions.py fold_older_questions); without it, an older duplicate retired once a later
 # identical form was answered (app/questions/checkpoint_questions.py).
@@ -856,12 +866,201 @@ def lead_notes(record):
     return elements
 
 
-def question_context(q):
-    """The one line of background a checkpoint's question may carry (``context``, core/checkpoint.py CHECKPOINT_RULES:
-    what the question changes, why it is asked now), on one line and at most CONTEXT_CHARS; '' without one, or when it
-    is not text."""
+def _normalize_card_lines(text: str) -> str:
+    """Normalize CRLF/CR line endings and collapse 3+ blank lines while preserving paragraph breaks."""
+    lines = [line.strip() for line in text.replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _plain_card_lines(text: str) -> str:
+    """Strip raw Markdown formatting and redact secrets while keeping real paragraph newlines."""
+    return _normalize_card_lines(plain_markdown(text))
+
+
+def _literal_lines(text: str) -> str:
+    """Strip raw Markdown and escape Feishu characters per line while preserving real paragraph newlines."""
+    cleaned = _plain_card_lines(text)
+    return "\n".join(literal(line) for line in cleaned.split("\n")) if cleaned else ""
+
+
+def _trim_md_visible(text: str, limit: int) -> str:
+    """Trim Markdown ``text`` to ``limit`` visible characters without slicing inside ``[label](url)`` links or HTML entities."""
+    cleaned = _normalize_card_lines(text)
+    if not cleaned or limit <= 0:
+        return ""
+    out: list[str] = []
+    used = 0
+    pos = 0
+    truncated = False
+    for match in _MD_TOKEN_RE.finditer(cleaned):
+        plain_chunk = cleaned[pos:match.start()]
+        if plain_chunk:
+            if used + len(plain_chunk) > limit:
+                take = max(0, limit - used - 1)
+                out.append(plain_chunk[:take].rstrip())
+                truncated = True
+                break
+            out.append(plain_chunk)
+            used += len(plain_chunk)
+        label = match.group(1)
+        vis_len = len(label) if label is not None else 1
+        if used + vis_len > limit:
+            truncated = True
+            break
+        out.append(match.group(0))
+        used += vis_len
+        pos = match.end()
+    else:
+        tail = cleaned[pos:]
+        if tail:
+            if used + len(tail) > limit:
+                take = max(0, limit - used - 1)
+                out.append(tail[:take].rstrip())
+                truncated = True
+            else:
+                out.append(tail)
+    result = "".join(out).rstrip()
+    return (result + "…") if truncated else result
+
+
+def provenance_element(record, compact: int = 0):
+    """Single Markdown element above the question form showing source topic links and card-level ``summary``.
+    Returns None when neither is present or when ``compact >= BRIEF`` (degraded to ``brief_questions``).
+    Keeps all Markdown links outside ``<font color='grey'>`` tags per Feishu's rendering rules."""
+    if compact >= BRIEF:
+        return None
+    pending = record.get("status") == "pending" and not record.get("display_pending")
+    sources = [s for s in (record.get(SOURCE_LINKS) or ()) if isinstance(s, Mapping)]
+    raw_linked = record.get(SUMMARY_LINKED)
+    raw_plain = record.get("summary")
+    summary_md = raw_linked.strip() if isinstance(raw_linked, str) and raw_linked.strip() else (
+        _literal_lines(raw_plain) if isinstance(raw_plain, str) and raw_plain.strip() else ""
+    )
+    if not sources and not (pending and summary_md):
+        return None
+    lines: list[str] = []
+    if sources:
+        chips: list[str] = []
+        for src in sources[:2]:
+            num = src.get("number")
+            title = cut(str(src.get("title") or "").strip(), 18)
+            if isinstance(num, int) and not isinstance(num, bool) and num > 0:
+                label = f"T{num} {title}" if title else f"T{num}"
+            else:
+                label = title or "原话题"
+            href = str(src.get("thread_url") or "").strip() or str(src.get("web_url") or "").strip()
+            chips.append(f"[{literal(label)}]({href})" if href else grey(literal(label)))
+        total = record.get(SOURCE_TOTAL)
+        shown_total = total if isinstance(total, int) and not isinstance(total, bool) and total >= len(sources) else len(sources)
+        line = grey("依据来自：") + grey(" · ").join(chips)
+        if shown_total > 2:
+            line += grey(f" 等 {shown_total} 个")
+        web_url = str(record.get(WEB_URL) or "").strip()
+        if web_url:
+            line += grey(" · ") + f"[网页看上下文]({web_url})"
+        lines.append(line)
+    if pending and summary_md:
+        cap = SUMMARY_COMPACT_CHARS if compact >= 2 else SUMMARY_CHARS
+        lines.append(_trim_md_visible(summary_md, cap))
+    return md("\n".join(lines), size="notation") if lines else None
+
+
+def question_context(q, limit: int = CONTEXT_CHARS):
+    """Background text a question may carry (``context``), stripped to plain text while preserving multi-line
+    paragraphs up to ``limit`` characters; '' without one, or when it is not text."""
     raw = q.get("context") if isinstance(q, dict) else None
-    return compact_text(raw, CONTEXT_CHARS) if isinstance(raw, str) else ""
+    if not isinstance(raw, str):
+        return ""
+    cleaned = _plain_card_lines(raw)
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: max(1, limit - 1)].rstrip() + "…"
+
+
+def _explicit_pack_field(q: Mapping, pack: Mapping, nested: Mapping, key: str) -> str:
+    for src in (pack, nested, q):
+        val = src.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def _question_context_block(q: Mapping, compact: int = 0) -> tuple[dict | None, str]:
+    """Build at most one Markdown element (and compact inline text) for a question's background, ``decision_pack``
+    fields (``background`` / ``evidence`` / ``cost`` / ``plan_url``) and ``deploy``/``approval`` scope topics.
+    Plain single-line ``context`` without pack fields or links keeps exact legacy ``note('背景：...')`` output."""
+    pack = decision_pack.extract(q) or {}
+    nested = q.get("decision_pack") if isinstance(q.get("decision_pack"), Mapping) else {}
+    linked = q.get(LINKED_FIELDS) if isinstance(q.get(LINKED_FIELDS), Mapping) else {}
+
+    bg_raw = _explicit_pack_field(q, pack, nested, "background")
+    ev_raw = _explicit_pack_field(q, pack, nested, "evidence")
+    cost_raw = _explicit_pack_field(q, pack, nested, "cost")
+    plan_url = str(pack.get("plan_url") or "")
+    if not plan_url:
+        for src in (nested, q):
+            cand = decision_pack.valid_plan_url(src.get("plan_url"))
+            if cand:
+                plan_url = cand
+                break
+    plan_title = _explicit_pack_field(q, pack, nested, "plan_title") if plan_url else ""
+
+    scope_links = [s for s in (q.get(SCOPE_TOPIC_LINKS) or ()) if isinstance(s, str) and s.strip()]
+    if not scope_links:
+        raw_topics: list[str] = []
+        for scope_key in ("deploy", "approval"):
+            scope = q.get(scope_key)
+            if isinstance(scope, Mapping):
+                for ref in scope.get("topics") or ():
+                    if isinstance(ref, str) and ref.strip() and ref.strip() not in raw_topics:
+                        raw_topics.append(ref.strip())
+        scope_links = [literal(ref) for ref in raw_topics]
+
+    has_pack = bool(bg_raw or ev_raw or cost_raw or plan_url)
+    ctx_limit = 120 if compact >= 2 else 180 if compact == 1 else CONTEXT_CHARS
+    ctx_plain = question_context(q, ctx_limit)
+    ctx_linked = str(linked.get("context") or "").strip()
+
+    if not has_pack and not scope_links and not ctx_linked:
+        if not ctx_plain:
+            return None, ""
+        if "\n" not in ctx_plain:
+            return note("背景：" + literal(ctx_plain)), grey("背景：" + literal(ctx_plain))
+        text = grey("背景：") + _literal_lines(ctx_plain)
+        return md(text, size="notation"), text
+
+    budget = 120 if compact >= 2 else 180 if compact == 1 else (DECISION_PACK_CHARS if has_pack else CONTEXT_CHARS)
+    remaining = budget
+    lines: list[str] = []
+
+    bg_md = (str(linked.get("background") or "").strip() if bg_raw else "") or (
+        _literal_lines(bg_raw) if bg_raw else (ctx_linked or (_literal_lines(ctx_plain) if ctx_plain else ""))
+    )
+    text_rows = [("背景：", bg_md), ("实测依据：", str(linked.get("evidence") or "").strip() or (_literal_lines(ev_raw) if ev_raw else "")),
+                 ("不选代价：", str(linked.get("cost") or "").strip() or (_literal_lines(cost_raw) if cost_raw else ""))]
+    non_empty = [(lbl, val) for lbl, val in text_rows if val]
+    for idx, (lbl, val) in enumerate(non_empty):
+        if remaining <= len(lbl) + 4:
+            break
+        reserve = sum(24 for _ in non_empty[idx + 1:])
+        piece_limit = max(24, remaining - len(lbl) - reserve)
+        shown_val = _trim_md_visible(val, piece_limit)
+        if shown_val:
+            lines.append(grey(lbl) + shown_val)
+            visible_len = len(_MD_LINK_RE.sub(r"\1", shown_val))
+            remaining = max(0, remaining - len(lbl) - visible_len)
+
+    if plan_url:
+        lines.append(grey("方案：") + f"[{literal(plan_title or '查看方案')}]({plan_url})")
+    if scope_links:
+        shown_topics = grey(" · ").join(scope_links[:6])
+        more = grey(f" 等 {len(scope_links)} 个") if len(scope_links) > 6 else ""
+        lines.append(grey("涉及话题：") + shown_topics + more)
+
+    if not lines:
+        return None, ""
+    content = "\n".join(lines)
+    return md(content, size="notation"), content
 
 
 def _typed(draft, name):
@@ -905,9 +1104,9 @@ def _question_fields(i, q, count=1, record=None, draft=None, compact=0, *, deleg
     for start in range(0, len(text), 6000):
         chunk = text[start : start + 6000]
         elements.append({"tag": "markdown", "content": lead + "\n" + chunk if lead and not start else chunk})
-    background = question_context(q)
-    if background:  # Read on a phone, a question alone did not say what it would change (T604 #14).
-        elements.append(note("背景：" + literal(background)))
+    ctx_element, _ = _question_context_block(q, compact=0)
+    if ctx_element is not None:  # Read on a phone, a question alone did not say what it would change.
+        elements.append(ctx_element)
     options = q.get("options") or []
     long_options = has_long_options(options)
     # A question with samples says each option's description over its sample (``sample_blocks``), not again here,
@@ -971,9 +1170,9 @@ def _compact_fields(i, q, count, record, draft, compact, *, delegate_record=None
     lead = question_lead(i, count, q)
     words = str(q.get("question") or "").strip()[:6000]
     parts = [lead, f"**{words}**" if not lead and short_question(q) else words]
-    background = question_context(q)
-    if background:
-        parts.append(grey("背景：" + literal(background)))
+    _, ctx_line = _question_context_block(q, compact=compact)
+    if ctx_line:
+        parts.append(ctx_line)
     options = q.get("options") or []
     long_options = has_long_options(options)
     if options and not ui_samples.has(q) and (long_options or any(o.get("description") for o in options)):
@@ -1054,8 +1253,10 @@ def question_fit(record, topic="", title="", *, rowed=False, outer=None, elsewhe
     look_of = dict(padding=BODY_PADDING, spacing=BODY_SPACING) if own_row else dict(padding="12px")
 
     def drawn(shown, compact=0):
+        prov = provenance_element(record, compact=compact)
+        prov_list = [prov] if prov is not None else []
         element = question_element(record, tags, headed=own_row or rowed, compact=compact)
-        elements = [*row, *shown, element, *others_row(record)]
+        elements = [*row, *prov_list, *shown, element, *others_row(record)]
         if record.get('refusal'):
             elements.append(problem_line(record['refusal']))
         built = banded(card(elements, summary, default_width=True, **look_of))  # The badge's colours.

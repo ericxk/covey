@@ -229,6 +229,10 @@ class NativeQuestions:
             "status": "pending",
             "created_at": time.time(),
             **({"origin": data["origin"]} if isinstance(data.get("origin"), str) and data["origin"] else {}),
+            **({"summary": data["summary"].strip()} if isinstance(data.get("summary"), str) and data["summary"].strip() else {}),
+            **({"source_topics": [s for s in data["source_topics"] if isinstance(s, str) and s.strip()]}
+               if isinstance(data.get("source_topics"), list) and any(isinstance(s, str) and s.strip() for s in data["source_topics"]) else {}),
+            **({"auto_linked": True} if data.get("auto_linked") is True else {}),
             # A page's turn on a 直答话题 opened outside (v106): asked on the page alone, or privately as that chat's turns are.
             **({agent_command.WEB_REPLY: job.web_reply} if agent_command.web_reply(job) else {}),
             **(marks or {}),

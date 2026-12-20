@@ -62,7 +62,8 @@ class FinishTest(LeadAsksCase):
         key, cp = self.put_ask(token)
         paint = self.painted()
         self.assertEqual(self.waits(), [token])
-        self.assertTrue(self.tool("project_ask", questions=[{"id": "q1", "question": "要继续吗？", "kind": "other"}])["ok"])
+        self.assertTrue(self.tool("project_ask", summary="专项已有阶段性交付，先确认下一阶段是否继续推进。",
+                                  questions=[{"id": "q1", "question": "要继续吗？", "kind": "other"}])["ok"])
         answer = self.tool("project_finish", summary="专项目标都交付了")
         self.assertTrue(answer["ok"], answer)
         self.assertIn("还没答的 1 张问题卡已收起", answer["text"])
@@ -147,7 +148,8 @@ class LateAskTest(LeadAsksCase):
     card came after the end and stood in 等你 until the 对账 (app/turns/runs.py, project_end.ended_lead)."""
 
     def ask_in_turn(self):
-        self.assertTrue(self.tool("project_ask", questions=[{"id": "q1", "question": "范围要扩吗？", "kind": "other"}])["ok"])
+        self.assertTrue(self.tool("project_ask", summary="梳理完当前专项进展后，需要确认是否扩大本批覆盖范围。",
+                                  questions=[{"id": "q1", "question": "范围要扩吗？", "kind": "other"}])["ok"])
         return checkpoint_file(self.state, "lead-job")
 
     def turn_ends(self):
@@ -240,7 +242,8 @@ class CloseAskTest(LeadAsksCase):
             pack = project_lead.state_pack(self.state, self.reload(), "lead-job", full=full)
             self.assertIn(f"token={token}", pack)
             self.assertIn("目标目录树", pack)
-        refused = self.refused("project_ask", questions=[{"id": "q5", "question": "新问题？", "kind": "other"}])
+        summary = "根据最新调研进展，现有一条新的待确认问题需要拍板。"
+        refused = self.refused("project_ask", summary=summary, questions=[{"id": "q5", "question": "新问题？", "kind": "other"}])
         self.assertIn("project_ask_close", refused)  # Four still waiting: the way out is named.
         closed = self.tool("project_ask_close", reason="用户已在私聊定了目录树")
         self.assertTrue(closed["ok"], closed)
@@ -255,7 +258,7 @@ class CloseAskTest(LeadAsksCase):
         self.assertIn("close_ask", [what for row in self.reload()["acted"] for what in row["whats"]])
         self.assertEqual(paint.call_count, 1)
         self.assertNotIn(f"token={token}", project_lead.state_pack(self.state, self.reload(), "lead-job", full=False))
-        self.assertTrue(self.tool("project_ask", questions=[{"id": "q5", "question": "新问题？", "kind": "other"}])["ok"])
+        self.assertTrue(self.tool("project_ask", summary=summary, questions=[{"id": "q5", "question": "新问题？", "kind": "other"}])["ok"])
 
     def test_two_cards_need_a_token_and_another_topics_or_an_answered_card_is_not_the_leads_to_close(self):
         one, two, other, answered = "1" * 16, "2" * 16, "3" * 16, "4" * 16

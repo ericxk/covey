@@ -78,7 +78,7 @@ from covey.core import turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core import project_checklist as checklist
 from covey.core import project_proposals as proposals
-from covey.core.checkpoint import read_checkpoint
+from covey.core.checkpoint import CARD_SUMMARY_CHARS, read_checkpoint
 from covey.core import limits
 from covey.core.jobs import checkpoint_file, find_job_record, stopped_by_owner, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
@@ -86,7 +86,7 @@ from covey.core.state import read_object, write_private_text
 from covey.core.statuses import RUNNING
 from covey.core.store import directory_store
 from covey.core.text import cut, kept_lines, zi_count
-from covey.core.topics import topic_label
+from covey.core.topics import find_topic_by_number, retired_topic, topic_file, topic_label
 
 KINDS = ("milestone", "thread", "note")  # project_note's. Its W0-2 ``ask`` is asked with project_ask one release more (``project_note``).
 ASK_ORIGIN = "project_ask"  # A question record's and a checkpoint's ``origin``: the lead asked it with project_ask.
@@ -731,9 +731,10 @@ def project_note(env, request):
     pid, record = lead(env, request)
     args = request.args
     if args.get("kind") == project_lead.ASK:
-        # W0-2's ask (a session that began before W1-A): asked as a question card, one release more; then taken out.
-        return project_ask(env, dataclasses.replace(request, args={
-            "summary": text_of(args), "questions": [{"id": "ask", "question": text_of(args), "kind": ask_kinds.OTHER}]}))
+        # compat: legacy project_note(kind="ask") carries only one text field; bypass context/provenance bounce.
+        return _write_project_ask(env, dataclasses.replace(request, args={
+            "summary": text_of(args), "questions": [{"id": "ask", "question": text_of(args), "kind": ask_kinds.OTHER}]}),
+            check_provenance=False)
     kind = args.get("kind") if args.get("kind") in KINDS else "note"
     report, decision = args.get("report") is True, args.get("decision") is True
     # The note keeps its lines (the owner reads it as Markdown, app/project/project_loop.py report_body); every reader that shows one
@@ -852,10 +853,69 @@ def merged(*groups) -> list:
     return list(found.values())
 
 
-def project_ask(env, request):
-    """Ask the owner (WAVE12 C4): the questions go into the lead turn's checkpoint, under its lock, with the lead's questions
-    still pending and those an earlier call of this turn wrote (``merged``, at most ASK_MAX); the turn ends waiting for him and
-    the card is made at its end (app/turns/runs.py). Nothing is sent from here."""
+def _resolve_ask_sources(env, record: dict, raw_sources, lead_topic: str) -> list[str]:
+    """Validate and resolve explicit ``source_topics`` passed to ``project_ask`` into deduplicated topic ids."""
+    if raw_sources is None:
+        return []
+    if not isinstance(raw_sources, list):
+        raise ValueError("source_topics 要是话题 T 号或 topic_id 列表")
+    state = Path(env.state_dir)
+    chat = str(record.get("chat_id") or env.chat() or "")
+    members = set(record.get("threads") or ())
+    resolved: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_sources:
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("source_topics 里的每一项都要是非空的话题 T 号或 topic_id")
+        ref = raw.strip()
+        num_match = re.fullmatch(r"[Tt]?(\d{1,6})", ref)
+        if num_match:
+            num = int(num_match.group(1))
+            tid = butler_topics.numbered_topic(state, chat, num) if chat else ""
+            if not tid:
+                found = find_topic_by_number(state, num)
+                if found and (not chat or str(found.get("chat_id") or "") == chat or found["topic_id"] in members):
+                    tid = str(found["topic_id"])
+            if not tid:
+                raise ValueError(f"source_topics 找不到话题 {ref}")
+        else:
+            if "/" in ref or "\\" in ref or ref.startswith("."):
+                raise ValueError(f"source_topics 找不到话题 {ref}")
+            meta = read_object(topic_file(state, ref))
+            if not meta or (chat and str(meta.get("chat_id") or "") != chat and ref not in members):
+                raise ValueError(f"source_topics 找不到话题 {ref}")
+            tid = ref
+        if tid == lead_topic:
+            raise ValueError("source_topics 请填写成员话题 T 号，不要填写负责人自己的话题")
+        if tid not in seen:
+            seen.add(tid)
+            resolved.append(tid)
+    return resolved
+
+
+def _turn_woken_topics(state: Path, pid: str, job_key_str: str, job: dict, lead_topic: str) -> list[str]:
+    """Member topic ids that woke this lead turn (from taken inbox receipts and handoff_ref), deduplicated in order."""
+    found: list[str] = []
+    seen: set[str] = set()
+    for item in project_lead.taken_receipts(state, pid, job_key_str):
+        tid = str(item.get("thread") or "").strip() if isinstance(item, dict) else ""
+        if tid and tid != lead_topic and tid not in seen:
+            seen.add(tid)
+            found.append(tid)
+    href = job.get("handoff_ref")
+    frm = str(href.get("from_room") or "") if isinstance(href, dict) else ""
+    if frm.startswith("topic:"):
+        tid = frm[6:].strip()
+        if tid and tid != lead_topic and tid not in seen:
+            seen.add(tid)
+            found.append(tid)
+    return found
+
+
+def _write_project_ask(env, request, check_provenance: bool = True):
+    """Core implementation of ``project_ask``: validate questions and ``source_topics``, run same-turn question gate
+    (including background & provenance checks on silent wake-up turns), auto-link a unique waking topic on fallback,
+    and merge into the lead turn's checkpoint under lock."""
     pid, record = lead(env, request)
     if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
         raise ValueError(ended_words(record, "问用户"))  # Its card would wait on a project that is over (app/project/project_end.py).
@@ -866,24 +926,50 @@ def project_ask(env, request):
     asked = [ask_question(question, index) for index, question in enumerate(raw, 1)]
     state = Path(env.state_dir)
     job = find_job_record(state, request.job_key) or {}
-    older = pending_asks(state, str(job.get("topic_id") or ""))
+    lead_topic = str(job.get("topic_id") or "")
+    older = pending_asks(state, lead_topic)
     path = checkpoint_file(state, request.job_key)
-    summary = _words(request.args.get("summary"), 200)
+    summary = _words(request.args.get("summary"), CARD_SUMMARY_CHARS)
+    resolved_sources = _resolve_ask_sources(env, record, request.args.get("source_topics"), lead_topic)
     ask_texts = [summary]
     for item in asked:
-        ask_texts.extend((item.get("header"), item.get("question"), item.get("context")))
+        ask_texts.extend((item.get("header"), item.get("question"), item.get("context"),
+                          item.get("background"), item.get("evidence"), item.get("cost"), item.get("plan_title")))
+        nested = item.get("decision_pack") if isinstance(item.get("decision_pack"), dict) else {}
+        ask_texts.extend((nested.get("background"), nested.get("evidence"), nested.get("cost"), nested.get("plan_title")))
         for opt in item.get("options") or ():
             ask_texts.extend((opt.get("label"), opt.get("description")))
     tone = reply_check.tone_fix(ask_texts, check_pressure=False)
     if tone:
         return reply(False, f"没有记下问题：{tone}改好再调一次。", refused="tone")
-    # A card of small choices whose recommended option says no cost goes back once a turn (core/question_gate.py); the
-    # five high-risk kinds never do. No plan is looked for: a lead's turn is woken by its project, not asked for a plan in
-    # a new session.
-    bounce = None if job.get(question_gate.FIELD) else question_gate.check(asked)
+
+    woken_topics = _turn_woken_topics(state, pid, request.job_key, job, lead_topic)
+    silent_wake = projects.woken(job)
+    has_active_members = any(
+        isinstance(tid, str) and tid and tid != lead_topic and not retired_topic(state, tid)
+        for tid in (record.get("threads") or ())
+    )
+    require_context = check_provenance and silent_wake
+    require_provenance = check_provenance and (bool(woken_topics) or (silent_wake and has_active_members))
+    woken_labels = tuple(topic_label(state, tid) or tid[:8] for tid in woken_topics)
+
+    bounce = None if job.get(question_gate.FIELD) else question_gate.check(
+        asked,
+        summary=summary,
+        source_topics=resolved_sources,
+        require_context=require_context,
+        require_provenance=require_provenance,
+        woken_labels=woken_labels,
+    )
     if bounce is not None:
         upsert_job_record(state, request.job_key, **{question_gate.FIELD: {"reasons": list(bounce.reasons), "how": "refused"}})
         return reply(False, "没有记下问题：" + bounce.prompt(question_gate.LEAD), refused=bounce.reasons[0])
+
+    auto_linked = False
+    if not resolved_sources and question_gate.missing_provenance(asked, ()) and len(woken_topics) == 1:
+        resolved_sources = [woken_topics[0]]
+        auto_linked = True
+
     with resource_lock("checkpoint", path):
         cp = read_checkpoint(path)
         current = [q for q in cp.get("questions") or () if isinstance(q, dict)] if cp.get("origin") == ASK_ORIGIN else []
@@ -892,14 +978,34 @@ def project_ask(env, request):
             ids = "、".join(q["id"] for q in merged(older, current))
             raise ValueError(f"连同还没答的（{ids}）一共 {len(questions)} 题，超过 {ASK_MAX} 题：先精简，"
                              "或用同一个 id 改写旧题；用户已在别处定了、或已经过时的旧卡，先用 project_ask_close 收掉")
-        question = summary or (cp.get("question") if current else "") or questions[0]["question"]
+        kept_summary = summary or (str(cp.get("summary") or "").strip() if current else "")
+        prior_sources = [s for s in (cp.get("source_topics") or ()) if isinstance(s, str) and s.strip()] if current else []
+        merged_sources = list(dict.fromkeys([*prior_sources, *resolved_sources]))
+        question = kept_summary or (cp.get("question") if current else "") or questions[0]["question"]
         cp.update(requires_user=True, origin=ASK_ORIGIN, questions=questions, question=question)
+        if kept_summary:
+            cp["summary"] = kept_summary
+        if merged_sources:
+            cp["source_topics"] = merged_sources
+        if auto_linked and not prior_sources:
+            cp["source_topics_auto"] = True
+        elif resolved_sources and not auto_linked:
+            cp.pop("source_topics_auto", None)
         write_private_text(path, json.dumps(cp, ensure_ascii=False))
     acted(env, pid, request, "ask")
     kept = [q["id"] for q in older if q["id"] in {question["id"] for question in questions}]
+    auto_note = f"；已自动关联唯一触发来源 {topic_label(state, resolved_sources[0]) or resolved_sources[0][:8]}" if auto_linked else ""
     return reply(True, f"已记下 {len(questions)} 题，这一轮结束时 Bridge 发问题卡给用户（任何汇报风格都发，进“等你”）"
                  + (f"；还没答的 {'、'.join(kept)} 并进了这张卡，旧卡会收起" if kept else "")
+                 + auto_note
                  + "。不用在回复里再问一遍；用户答了会接着叫你。", questions=[q["id"] for q in questions])
+
+
+def project_ask(env, request):
+    """Ask the owner: the questions go into the lead turn's checkpoint, under its lock, with the lead's questions
+    still pending and those an earlier call of this turn wrote (``merged``, at most ASK_MAX); the turn ends waiting for him and
+    the card is made at its end (app/turns/runs.py). Nothing is sent from here."""
+    return _write_project_ask(env, request)
 
 def project_ask_close(env, request):
     """Close a card of the lead's own project_ask the owner settled elsewhere (his private chat through the butler, the page,

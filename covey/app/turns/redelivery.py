@@ -20,7 +20,8 @@ from covey.app.turns.outbox import PAUSED_REASON, needs_question, record_attempt
 from covey.cards.relay_card import STOPPED
 from covey.core import agent_command, placement
 from covey.core.butler import is_lead
-from covey.core.checkpoint import (checkpoint_reply_display, normalize_questions, question_summary, read_checkpoint,
+from covey.core.checkpoint import (card_source_topics, card_summary, checkpoint_reply_display, normalize_questions,
+                                   question_summary, read_checkpoint,
                                   release_user_wait)
 from covey.core.jobs import saved_job as rebuilt_job
 from covey.core.jobs import find_job_record, upsert_job_record
@@ -382,9 +383,15 @@ class Redelivery:
                     and is_lead(saved_job.topic_id or delivery_ctx.topic_id, saved_job.chat_id)
                     else ""
                 )
-                self.questions.defer_checkpoint_question(
-                    delivery_ctx, saved_job, questions, **({"origin": origin} if origin else {}),
-                )
+                summary = card_summary(cp, questions)
+                source_topics = card_source_topics(cp)
+                extra = {
+                    **({"origin": origin} if origin else {}),
+                    **({"summary": summary} if summary else {}),
+                    **({"source_topics": source_topics} if source_topics else {}),
+                    **({"source_topics_auto": True} if source_topics and cp.get("source_topics_auto") is True else {}),
+                }
+                self.questions.defer_checkpoint_question(delivery_ctx, saved_job, questions, **extra)
                 saved_job.checkpoint_question_error = ""
                 upsert_job_record(ctx.state_dir, record["key"], checkpoint_question_error="",
                                   checkpoint_question_registration_pending=False)

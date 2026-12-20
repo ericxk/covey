@@ -4,10 +4,14 @@
 one read of the disk they make is lead_starts' (a member's task records), as the method it was had made."""
 from __future__ import annotations
 
+import collections
+import os
 import re
+import threading
 import time
 from bisect import bisect_left, bisect_right
 
+from covey.app.project import project_lead
 from covey.app.questions import question_samples
 from covey.app.web import web_images, web_said
 from covey.app.web.web_said import NOT_ANSWERED  # turn.data answers' choice of a question the owner chose not to answer (data contract v4).
@@ -17,12 +21,12 @@ from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, SET_ASIDE, asi
 from pathlib import Path
 from covey.core import ask_kinds, board_read, decision_pack, desk_state, history_index, memory_words, memstore, night_auto_advance, projects, topic_gist, triage, ui_samples, web_sync
 from covey.core.history_storage import recent_history
-from covey.core.jobs import job_key, topic_job_records
+from covey.core.jobs import find_job_record, job_key, topic_job_records
 from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import ENDED, RUNNING
 from covey.core.text import cut, local_links, no_paths
-from covey.core.topics import topic_file, topic_title
+from covey.core.topics import topic_file, topic_number, topic_title
 
 PAIR_SLACK = 300  # Seconds after a task's record was last written that an answer line with no other task may still be its own (pair).
 # An answer line written more than this after the last moment its ended task's timings know of is not of that run: the record
@@ -448,21 +452,219 @@ def web_question_context(each) -> str:
     return cleaned[: WEB_CONTEXT_CHARS - 1].rstrip() + "…"
 
 
-def _question_source_topic(row, topic, records=()) -> str:
-    """Member topic key whose handoff prompted this question, from the asking job's ``handoff_ref``."""
+MAX_SOURCE_TOPICS = 6
+_TOPIC_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])T(\d{1,6})(?![A-Za-z0-9_])")
+_RAW_TOPIC_NUM_RE = re.compile(r"^[Tt](\d{1,6})$")
+_TOPIC_INDEX_LOCK = threading.Lock()
+_TOPIC_INDEX_TTL = 60.0
+_TOPIC_INDEX_SETTLE = 2.0
+_TOPIC_INDEX_MAX_STATES = 16
+# str(topics_dir) -> (stamp, settled, checked_at, known_folders, by_chat_num, by_num)
+_TOPIC_INDEX_CACHE: collections.OrderedDict = collections.OrderedDict()
+
+
+def _topic_number_index(state) -> tuple[dict[tuple[str, int], str], dict[int, tuple[str, str]]]:
+    """Incremental directory-mtime-validated index of ``<state>/topics/*/topic.json`` -> T number, supporting O(1)
+    positive lookups and O(1) negative misses without repeated full directory scans on network storage."""
+    base = Path(state) / "topics"
+    try:
+        st = os.stat(base)
+    except OSError:
+        return {}, {}
+    key = str(base)
+    stamp = (st.st_ino, st.st_mtime_ns)
+    now_mono = time.monotonic()
+    with _TOPIC_INDEX_LOCK:
+        cached = _TOPIC_INDEX_CACHE.get(key)
+        if cached is not None:
+            _TOPIC_INDEX_CACHE.move_to_end(key)
+            if cached[0] == stamp and cached[1] and (now_mono - cached[2]) < _TOPIC_INDEX_TTL:
+                return cached[4], cached[5]
+            known = dict(cached[3])
+        else:
+            known = {}
+
+    try:
+        with os.scandir(base) as entries:
+            names = {entry.name for entry in entries if entry.name != "aliases" and entry.is_dir()}
+    except OSError:
+        return {}, {}
+
+    updated: dict[str, tuple[int, str]] = {}
+    for name in names:
+        prev = known.get(name)
+        if prev is not None and prev[0] > 0:
+            updated[name] = prev
+            continue
+        data = read_object(base / name / "topic.json")
+        num = data.get("topic_number")
+        if type(num) is int and num > 0:
+            updated[name] = (num, str(data.get("chat_id") or ""))
+        else:
+            updated[name] = (0, "")
+
+    by_chat_num: dict[tuple[str, int], str] = {}
+    by_num: dict[int, tuple[str, str]] = {}
+    for name, (num, tchat) in updated.items():
+        if num > 0:
+            by_chat_num[(tchat, num)] = name
+            by_num.setdefault(num, (name, tchat))
+
+    settled = (time.time() - st.st_mtime) >= _TOPIC_INDEX_SETTLE
+    with _TOPIC_INDEX_LOCK:
+        _TOPIC_INDEX_CACHE[key] = (stamp, settled, time.monotonic(), updated, by_chat_num, by_num)
+        _TOPIC_INDEX_CACHE.move_to_end(key)
+        while len(_TOPIC_INDEX_CACHE) > _TOPIC_INDEX_MAX_STATES:
+            _TOPIC_INDEX_CACHE.popitem(last=False)
+    return by_chat_num, by_num
+
+
+def _asking_job_record(row, records=(), state=None) -> dict | None:
+    """Locate the asking job record from ``records`` or by O(1) disk lookup on ``job_key`` when ``records`` is empty."""
     qid = str(row.get("job_id") or "")
     qkey = str(row.get("job_key") or "")
-    if not (qid or qkey):
-        return ""
-    for rec in records:
-        if (qid and str(rec.get("job_id") or "") == qid) or (qkey and str(rec.get("key") or "") == qkey):
-            href = rec.get("handoff_ref")
-            frm = str(href.get("from_room") or "") if isinstance(href, dict) else ""
-            if frm.startswith("topic:"):
-                src = frm[6:].strip()
-                return src if src and src != topic else ""
+    if qid or qkey:
+        for rec in records or ():
+            if not isinstance(rec, dict):
+                continue
+            if (qid and str(rec.get("job_id") or "") == qid) or (qkey and str(rec.get("key") or "") == qkey):
+                return rec
+    if state is not None and qkey:
+        return find_job_record(Path(state), qkey)
+    return None
+
+
+def resolve_question_sources(row, topic: str, records=(), *, project: str = "", state=None) -> tuple[list[dict], int]:
+    """Resolve source member topics for question ``row`` via the 5-level priority chain, deduplicated and capped at
+    ``MAX_SOURCE_TOPICS`` with an explicit count of omitted overflow entries:
+    1. explicit ``source_topics`` on ``row``
+    2. ``deploy.topics`` / ``approval.topics`` on questions
+    3. asking job's ``handoff_ref.from_room``
+    4. member topics from this lead turn's taken inbox receipts
+    5. ``Txxxx`` references mentioned in ``summary`` / ``context`` / ``decision_pack`` (marked ``inferred=True``).
+    """
+    chat = str(row.get("chat_id") or "").strip()
+    pid = str(project or "").strip()
+    if not pid and state is not None and topic:
+        lead_rec = projects.lead_record(state, topic, chat or None)
+        if isinstance(lead_rec, dict):
+            pid = str(lead_rec.get("id") or "")
+    proj_rec = projects.read_record(state, pid, readonly=True) if (state is not None and pid) else None
+    project_threads = set(proj_rec.get("threads") or ()) if isinstance(proj_rec, dict) else set()
+    num_index: tuple[dict[tuple[str, int], str], dict[int, tuple[str, str]]] | None = None
+
+    def _by_number(num: int) -> str:
+        nonlocal num_index
+        if state is None or num <= 0:
             return ""
-    return ""
+        if num_index is None:
+            num_index = _topic_number_index(state)
+        by_chat_num, by_num = num_index
+        if chat:
+            tid = by_chat_num.get((chat, num), "")
+            if tid:
+                return tid
+        found = by_num.get(num)
+        if found and (not chat or found[1] == chat or found[0] in project_threads):
+            return found[0]
+        return ""
+
+    def _resolve_ref(raw: object, require_existing: bool = False) -> str:
+        if isinstance(raw, dict):
+            raw = raw.get("topic_key")
+        if not isinstance(raw, str):
+            return ""
+        text = raw.strip()
+        if not text:
+            return ""
+        matched = _RAW_TOPIC_NUM_RE.fullmatch(text)
+        if matched:
+            tid = _by_number(int(matched.group(1)))
+            return tid if tid and tid != topic else ""
+        if text == topic or "/" in text or "\\" in text or text.startswith("."):
+            return ""
+        if require_existing and (state is None or not topic_file(Path(state), text).is_file()):
+            return ""
+        return text
+
+    collected: list[tuple[str, bool, bool]] = []
+    seen: set[str] = set()
+
+    def _add(tid: str, inferred: bool = False, auto_linked: bool = False) -> None:
+        if tid and tid != topic and tid not in seen:
+            seen.add(tid)
+            collected.append((tid, inferred, auto_linked))
+
+    # Level 1: explicit source_topics saved on the question record.
+    is_auto = row.get("auto_linked") is True
+    for raw in row.get("source_topics") or ():
+        _add(_resolve_ref(raw), auto_linked=is_auto)
+
+    # Level 2: high-risk deploy.topics / approval.topics.
+    for q in row.get("questions") or ():
+        if not isinstance(q, dict):
+            continue
+        for scope_key in ("deploy", "approval"):
+            scope = q.get(scope_key)
+            if isinstance(scope, dict):
+                for raw in scope.get("topics") or ():
+                    _add(_resolve_ref(raw))
+
+    # Level 3: asking job's handoff_ref.from_room.
+    asking_job = _asking_job_record(row, records, state)
+    if isinstance(asking_job, dict):
+        href = asking_job.get("handoff_ref")
+        frm = str(href.get("from_room") or "") if isinstance(href, dict) else ""
+        if frm.startswith("topic:"):
+            _add(_resolve_ref(frm[6:]))
+
+    # Level 4: member topics from this lead turn's taken inbox receipts.
+    qkey = str(row.get("job_key") or "")
+    if not qkey and isinstance(asking_job, dict):
+        qkey = str(asking_job.get("key") or "")
+    is_lead_owner = (
+        row.get("origin") == "project_ask"
+        or (isinstance(proj_rec, dict) and str(proj_rec.get("lead_topic_id") or "") == topic)
+    )
+    if state is not None and pid and qkey and is_lead_owner:
+        for item in project_lead.taken_receipts(state, pid, qkey):
+            if isinstance(item, dict):
+                _add(_resolve_ref(item.get("thread")))
+
+    # Level 5: Txxxx references extracted from summary / context / decision_pack text (existing topics only).
+    if state is not None:
+        chunks: list[str] = []
+        if isinstance(row.get("summary"), str) and row["summary"]:
+            chunks.append(row["summary"])
+        for q in row.get("questions") or ():
+            if not isinstance(q, dict):
+                continue
+            for key in ("context", "background", "evidence", "cost"):
+                if isinstance(q.get(key), str) and q[key]:
+                    chunks.append(q[key])
+            pack = q.get("decision_pack")
+            if isinstance(pack, dict):
+                for key in ("background", "evidence", "cost"):
+                    if isinstance(pack.get(key), str) and pack[key]:
+                        chunks.append(pack[key])
+        for chunk in chunks:
+            for match in _TOPIC_NUM_RE.finditer(chunk):
+                _add(_resolve_ref("T" + match.group(1), require_existing=True), inferred=True)
+
+    omitted = max(0, len(collected) - MAX_SOURCE_TOPICS)
+    items: list[dict] = []
+    for tid, inferred, auto_linked in collected[:MAX_SOURCE_TOPICS]:
+        num = topic_number(Path(state), tid) if state is not None else 0
+        raw_title = topic_title(Path(state), tid) if state is not None else ""
+        title = cut(scrub_inline_text(raw_title, state, chat), 80) if raw_title else ""
+        custody = desk_state.effective_custody(state, tid) if state is not None else ""
+        entry: dict = {"topic_key": tid, "number": num, "title": title, "custody": custody}
+        if inferred:
+            entry["inferred"] = True
+        if auto_linked:
+            entry["auto_linked"] = True
+        items.append(entry)
+    return items, omitted
 
 
 _MAX_IMAGE_DIM = 32768
@@ -696,14 +898,19 @@ def question(row, topic, count, project="", number=0, records=(), rows=(), *, st
     closed_at, closed_by = closed(row, state_word, records, rows)
     # 夜间自动推进 (core/night_auto_advance.py): when an open card goes on with its recommended options (epoch seconds), else None.
     plan = night_auto_advance.plan(row) if state_word == "open" else None
-    source_topic = _question_source_topic(row, topic, records) if state_word == "open" else ""
+    source_items, source_omitted = resolve_question_sources(row, topic, records, project=project, state=state)
+    source_topic = source_items[0]["topic_key"] if source_items else ""
+    card_summary = _trim_paragraphs(str(row.get("summary") or ""), 300, state=state, chat=str(row.get("chat_id") or "")) if isinstance(row.get("summary"), str) and row["summary"].strip() else ""
     inline_ctx = _inline_context(row, topic, count, project, number, records, state) if state_word == "open" else None
     return {"topic_key": topic, "turn_key": f"{topic}:{count + 1}" if status == "pending" else "", "questions": shown,
             "state": state_word, "answer": said, "asked_at": asked_at,
             "answered_at": closed_at if state_word == "answered" else None, "closed_at": closed_at, "closed_by": closed_by,
             "auto_advance_at": plan["at"] if plan else None,
             "project_key": project, "topic_number": number,
+            **({"summary": card_summary} if card_summary else {}),
             **({"source_topic_key": source_topic} if source_topic else {}),
+            **({"source_topics": source_items} if source_items else {}),
+            **({"source_topics_omitted": source_omitted} if source_omitted > 0 else {}),
             **({"inline_context": inline_ctx} if inline_ctx else {}),
             **lesser(row, state_word, closed_by), **auto_control(row, records)}
 

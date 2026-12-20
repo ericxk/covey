@@ -1094,8 +1094,8 @@ class QuestionTransitionTest(unittest.TestCase):
 
 
 class QuestionContextTest(unittest.TestCase):
-    """A checkpoint's question may carry one line of background (``context``, T604 #14: on a phone a question alone did
-    not say what it would change): small grey print under the question; without one the card is as before."""
+    """A checkpoint's question may carry background (``context``): single-line stays a compact grey line,
+    multi-line preserves paragraph newlines up to ``CONTEXT_CHARS``, and raw Markdown headings/links are stripped."""
 
     def test_the_background_is_one_grey_line_under_its_question(self):
         record = two_questions()
@@ -1103,11 +1103,17 @@ class QuestionContextTest(unittest.TestCase):
         form = question_element(record)
         texts = [e.get("content", "") for e in form["elements"] if e.get("tag") == "markdown"]
         at = texts.index("**1/2 · /workspace 口径**\n按什么口径建 workspace？")
-        self.assertEqual(texts[at + 1], "<font color='grey'>背景：看板要从外网打开 8080 已被网关占用</font>")
+        self.assertEqual(texts[at + 1], "<font color='grey'>背景：</font>看板要从外网打开\n8080 已被网关占用")
         line = next(e for e in form["elements"] if "背景：" in e.get("content", ""))
         self.assertEqual(line["text_size"], "notation")
         self.assertEqual(texts[at + 2], "- **按会话单独建（推荐）**：每个会话自成一个\n- **维持排除**：暂不放开")
         self.assertEqual(sum("背景：" in text for text in texts), 1)  # The second question has none.
+        # Single-line context keeps the legacy compact grey line unchanged.
+        single = two_questions()
+        single["questions"][0]["context"] = "看板要从外网打开 8080 已被网关占用"
+        single_texts = [e.get("content", "") for e in question_element(single)["elements"] if e.get("tag") == "markdown"]
+        single_at = single_texts.index("**1/2 · /workspace 口径**\n按什么口径建 workspace？")
+        self.assertEqual(single_texts[single_at + 1], "<font color='grey'>背景：看板要从外网打开 8080 已被网关占用</font>")
         # Without text the card is as before.
         plain_card = question_card(two_questions(), "T191")
         for context in (None, "", "   ", 3, ["a"], {"a": 1}):
@@ -1117,12 +1123,14 @@ class QuestionContextTest(unittest.TestCase):
                 self.assertEqual(question_card(record, "T191"), plain_card)
 
     def test_the_line_is_cut_and_shown_as_written(self):
+        from covey.cards.question_cards import CONTEXT_CHARS
+
         record = two_questions()
-        record["questions"][0]["context"] = "# 标题 [链接](x) " + "长" * 300
+        record["questions"][0]["context"] = "# 标题 [链接](x) " + "长" * 350
         line = next(e["content"] for e in question_element(record)["elements"] if "背景：" in e.get("content", ""))
         self.assertTrue(line.startswith("<font color='grey'>背景：标题 链接 长"))  # Plain words: no heading, no link.
         self.assertTrue(line.endswith("…</font>"))
-        self.assertLessEqual(line.count("长"), 120)
+        self.assertLessEqual(line.count("长"), CONTEXT_CHARS)
 
 
 class QuestionStatusClickTest(QuestionFixture, unittest.TestCase):

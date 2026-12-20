@@ -36,33 +36,151 @@ from covey.core import ask_kinds, card_limits
 from covey.core.card_sequence import file_card, reserve
 from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display, read_checkpoint
 from covey.core.locks import resource_lock
+from covey.cards import web_links
 from covey.cards.pages import fits
-from covey.cards.question_cards import (BY_LINE, OTHERS, SET_ASIDE, WEB_URL, answer_notice_card, mirror_fit, output_pages,
+from covey.cards.review import plain_markdown
+from covey.cards.question_cards import (BY_LINE, LINKED_FIELDS, OTHERS, SCOPE_TOPIC_LINKS, SET_ASIDE, SOURCE_LINKS,
+                                        SOURCE_TOTAL, SUMMARY_LINKED, WEB_URL, answer_notice_card, mirror_fit, output_pages,
                                         question_card, question_element, triage_element)
-from covey.core import butler, by_line, memory_words, night_auto_advance, placement, triage, waiting, web_sync
+from covey.core import butler, by_line, memory_words, night_auto_advance, placement, projects, triage, waiting, web_sync
 from covey.core.turn_source import PARTY_OWNER
 from covey.core.jobs import find_job_record, job_field, job_key
 from covey.core.state import read_object, write_private_text
 from covey.core.store import update_question
 from covey.core.message_ref import is_feishu_message_id, is_owner_direct_message_id
-from covey.core.topics import remember_topic_message, route_message, topic_label, topic_title
+from covey.core.text import literal
+from covey.core.topics import find_topic_by_number, remember_topic_message, route_message, topic_file, topic_label, topic_title
 from covey.feishu.messenger import CardAbout, CardWriteOp, deliver_card
 
 MIRROR_OUTPUT_BYTES = 12000  # A longer output goes on cards of its own before the top-level question card.
 
 
+def _resolve_thread_url(state_dir, topic_id: str, profile) -> str:
+    """Resolve a Feishu applink opening ``topic_id``'s thread without network calls when ``profile`` is None."""
+    from covey.app import topic_links
+
+    fetch_fn = None if profile is not None else (lambda *_args, **_kw: {})
+    thread_url, _ = topic_links.topic_thread_link(state_dir, topic_id, profile=profile, fetch=fetch_fn)
+    if thread_url:
+        return thread_url
+    tdata = read_object(topic_file(Path(state_dir), topic_id))
+    saved_thread = str(tdata.get("thread_id") or "").strip()
+    tchat = str(tdata.get("chat_id") or "").strip()
+    return topic_links.thread_link(tchat, saved_thread) if saved_thread and tchat else ""
+
+
+def _linkify_card_text(text: str, state_dir, chat_id: str, topic_id: str, profile) -> str:
+    """Strip raw Markdown/secrets, escape ``text`` line-by-line (preserving real newlines) and turn active ``Txxxx``
+    mentions into Feishu applinks; return '' when no link was added."""
+    from covey.app import topic_links
+
+    if not text or "T" not in text:
+        return ""
+    lines = [line.strip() for line in plain_markdown(text).replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")]
+    escaped = "\n".join(literal(line) for line in lines)
+    fetch_fn = None if profile is not None else (lambda *_args, **_kw: {})
+    linked = topic_links.linkify(escaped, state_dir, chat_id, profile=profile, fetch=fetch_fn, skip=(topic_id,))
+    return linked if linked != escaped else ""
+
+
+def _scope_topic_links(q: dict, state_dir, chat_id: str, profile) -> list[str]:
+    """Turn ``deploy.topics`` / ``approval.topics`` on question ``q`` into clickable Feishu links (or escaped labels)."""
+    raws: list[str] = []
+    for scope_key in ("deploy", "approval"):
+        scope = q.get(scope_key)
+        if isinstance(scope, dict):
+            for ref in scope.get("topics") or ():
+                if isinstance(ref, str) and ref.strip() and ref.strip() not in raws:
+                    raws.append(ref.strip())
+    if not raws:
+        return []
+    out: list[str] = []
+    for ref in raws:
+        tid = ""
+        if ref.upper().startswith("T") and ref[1:].isdigit():
+            found = find_topic_by_number(state_dir, ref)
+            if found and (not chat_id or str(found.get("chat_id") or "") == chat_id):
+                tid = str(found["topic_id"])
+        elif "/" not in ref and "\\" not in ref and not ref.startswith(".") and topic_file(Path(state_dir), ref).is_file():
+            tid = ref
+        label = (topic_label(Path(state_dir), tid) if tid else "") or ref
+        href = (_resolve_thread_url(state_dir, tid, profile) or web_links.conversation_url(tid)) if tid else ""
+        out.append(f"[{literal(label)}]({href})" if href else literal(label))
+    return out
+
+
 def owner_view(ctx, record):
     """``record`` as its cards draw it (core/memory_words.py question_view): in the owner's private chat the memory short
     codes in its words are their entries' titles; the ids and the options' labels, which an answer is matched by, as they
-    are. The record itself is never changed."""
+    are. Also injects transient display provenance (``SOURCE_LINKS``, deep ``WEB_URL`` and linkified background text).
+    The record itself is never changed."""
+    from covey.app.web.web_pairing import resolve_question_sources
+
     view = memory_words.question_view(record, ctx.state_dir)
     extra = {}
     line = settled_by(ctx.state_dir, record)
     if line:
         extra[BY_LINE] = line
-    url = web_sync.page_url()  # Every question is answered on the page too, the butler's and a lead's included.
+    topic_id = str(record.get("topic_id") or "").strip()
+    chat_id = str(record.get("chat_id") or "").strip()
+    profile = getattr(ctx, "profile", None)
+    project_id = ""
+    if topic_id and projects.is_lead_topic(ctx.state_dir, topic_id, chat_id or None):
+        lead_rec = projects.lead_record(ctx.state_dir, topic_id, chat_id or None)
+        if isinstance(lead_rec, dict):
+            project_id = str(lead_rec.get("id") or "")
+    url = web_links.conversation_url(topic_id, project_id) or web_sync.page_url()
     if url:
         extra[WEB_URL] = url
+
+    source_items, source_omitted = resolve_question_sources(record, topic_id, project=project_id, state=ctx.state_dir)
+    if source_items:
+        links = [
+            {
+                "number": src["number"],
+                "title": src["title"],
+                "thread_url": _resolve_thread_url(ctx.state_dir, src["topic_key"], profile),
+                "web_url": web_links.conversation_url(src["topic_key"]),
+            }
+            for src in source_items
+        ]
+        extra[SOURCE_LINKS] = links
+        extra[SOURCE_TOTAL] = len(links) + source_omitted
+
+    raw_summary = view.get("summary")
+    if isinstance(raw_summary, str) and raw_summary.strip():
+        linked_summary = _linkify_card_text(raw_summary, ctx.state_dir, chat_id, topic_id, profile)
+        if linked_summary:
+            extra[SUMMARY_LINKED] = linked_summary
+
+    raw_qs = view.get("questions")
+    if isinstance(raw_qs, list) and raw_qs:
+        updated_qs = []
+        qs_changed = False
+        for q in raw_qs:
+            if not isinstance(q, dict):
+                updated_qs.append(q)
+                continue
+            linked_fields: dict[str, str] = {}
+            pack = q.get("decision_pack") if isinstance(q.get("decision_pack"), dict) else {}
+            for key in ("context", "background", "evidence", "cost"):
+                text_val = pack.get(key) if (key != "context" and isinstance(pack.get(key), str) and pack[key].strip()) else q.get(key)
+                if isinstance(text_val, str) and text_val.strip():
+                    linked_val = _linkify_card_text(text_val, ctx.state_dir, chat_id, topic_id, profile)
+                    if linked_val:
+                        linked_fields[key] = linked_val
+            scope_links = _scope_topic_links(q, ctx.state_dir, chat_id, profile)
+            if linked_fields or scope_links:
+                qs_changed = True
+                updated_qs.append({
+                    **q,
+                    **({LINKED_FIELDS: linked_fields} if linked_fields else {}),
+                    **({SCOPE_TOPIC_LINKS: scope_links} if scope_links else {}),
+                })
+            else:
+                updated_qs.append(q)
+        if qs_changed:
+            extra["questions"] = updated_qs
     return {**view, **extra} if extra else view
 
 

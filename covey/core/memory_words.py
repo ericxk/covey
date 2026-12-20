@@ -304,7 +304,8 @@ def for_chat(text, state_dir, chat_id, *, url=None, inline: bool = True) -> str:
     return shown(text, state_dir, url=memory_url() if url is None else url, inline=inline)
 
 
-QUESTION_WORDS = ("header", "question", "context")  # A question's words a card shows; ``id`` and options' ``label`` never.
+QUESTION_WORDS = ("header", "question", "context", "background", "evidence", "cost", "plan_title")  # A question's words a card shows; ``id`` and options' ``label`` never.
+DECISION_PACK_WORDS = ("background", "evidence", "cost", "plan_title")
 TRIAGE_WORDS = ("why", "context", "recommend", "if_not")  # What the lead hands with an escalated question (core/triage.py).
 
 
@@ -330,13 +331,15 @@ def question_view(record, state_dir, chat_id=None) -> dict:
                 questions.append(q)
                 continue
             made = {**q, **{key: clean(q[key]) for key in QUESTION_WORDS if key in q}}
+            if isinstance(q.get("decision_pack"), dict):
+                made["decision_pack"] = {**q["decision_pack"], **{key: clean(q["decision_pack"][key]) for key in DECISION_PACK_WORDS if key in q["decision_pack"]}}
             if isinstance(q.get("options"), list):
                 made["options"] = [{**o, "description": clean(o["description"])} if isinstance(o, dict) and "description" in o
                                    else o for o in q["options"]]
             changed = changed or made != q
             questions.append(made)
         out = {**record, "questions": questions} if "questions" in record else dict(record)
-        for key in ("mirror_output",):
+        for key in ("mirror_output", "summary"):
             if isinstance(record.get(key), str):
                 out[key] = clean(record[key])
         found = record.get("triage")
