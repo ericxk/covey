@@ -525,13 +525,13 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 
 **命名**：设置的名字是 `COVEY_<X>`，旧名 `LARK_BRIDGE_<X>` 照常生效，不用改任何配置（`covey/core/env.py` 的 `get` 先读新名；只设了旧名时 stderr 记一行弃用）。下表只写新名，每一行的旧名就是把 `COVEY_` 换成 `LARK_BRIDGE_`；管家改名时连名字一起改了的几个变量在行里注明旧名，读取顺序是 `COVEY_<新>`、`COVEY_MAIN_<旧>`、`LARK_BRIDGE_MAIN_<旧>`（`core/env.py` 的 `RENAMED`）。改名之后才有的参数（`core/env.py` 的 `BORN_NEW`）没有旧名。`LARK_<HARNESS>_BRIDGE_*` 这类 Harness 自己的前缀不变。服务清单为什么还存旧名、子进程拿到哪些写法，见[已下线的功能与旧配置 · 环境变量的旧名](compat.md#环境变量的旧名)。
 
-代码在 `covey/` 和 `bin/` 里读的每个环境变量和命令行参数都列在这里，`tests/test_structure.py` 的 `InventoryTest` 核对：代码读了就要有一行，行里写出读它的文件；表里写了的代码也要读。所有非系统环境变量同时受 `tests/golden/concepts.json` 的 `env_categories` 永久分类白名单约束（`deploy`、`credentials_ref`、`internal_runtime`、`compat_migrate`、`dev_only` 以及只减不增的 `legacy_test_only`）。不列 `HOME`、`PATH`、`PYTHONPATH`、`XDG_CONFIG_HOME`、`NO_PROXY`/`no_proxy` 这类系统变量。不再读取的环境变量不在表里，只有两个权限变量还为拦截而读（见[不再读取的变量](legacy.md#不再读取的变量)）。
+代码在 `covey/` 和 `bin/` 里读的每个环境变量和命令行参数都列在这里，`tests/test_structure.py` 的 `InventoryTest` 核对：代码读了就要有一行，行里写出读它的文件；表里写了的代码也要读。所有非系统环境变量同时受 `tests/golden/concepts.json` 的 `env_categories` 永久分类白名单约束（`deploy`、`credentials_ref`、`internal_runtime`、`compat_migrate`、`dev_only` 以及只减不增的 `legacy_test_only`）。不列 `HOME`、`PATH`、`PYTHONPATH`、`XDG_CONFIG_HOME`、`XDG_STATE_HOME`、`XDG_CACHE_HOME`、`NO_PROXY`/`no_proxy` 这类系统变量。不再读取的环境变量不在表里，只有两个权限变量还为拦截而读（见[不再读取的变量](legacy.md#不再读取的变量)）。
 
 | 环境变量 | 谁读 | 默认 | 弃用 |
 | --- | --- | --- | --- |
 | `COVEY_DATA_HOME` | `core/paths.py`、`app/unified.py`（插件数据根）、`core/app_manifest.py`（`plugin_paths_for`：留下的插件目录按它分开记）、`service/doctor.py`（诊断里自托管网页的数据根）、`service/web_selfhost.py`（`wanted`：自托管网页的数据放它下面的 `web/`）、`service/browser_host.py`（`wanted`：常驻浏览器在它下面的 `web-browser/`，Playwright 的解释器也按它找）、`core/devices.py`（找 `devices.json`）、`core/extensions.py`（找本部署启用、停用的扩展 `extensions/enabled`）、`service/manager.py`（`install_record`：换主目录时一起改的 `install.json` 在哪个数据根，读服务清单里的值） | 按 [数据目录](operations.md#数据目录) 推算 | 否 |
 | `COVEY_WORKTREE_ROOT` | `core/paths.py`（`worktree_root`、`worktree_root_override`）、`core/workspaces.py`、`core/topic_repos.py`、`core/maintenance_rules.py` | `<数据根>/worktrees`；设了后话题 worktree 与只读镜像落到该目录（如大容量数据卷） | 否 |
-| `COVEY_TMPDIR` | `core/paths.py`（`tmpdir`、`tmpdir_override`）、`service/manager.py`、`core/home.py`、`core/maintenance_rules.py` | `<状态目录>/tmp`；设了后服务与任务进程的 `TMPDIR`/`TMP`/`TEMP` 落到该本地目录并纳入维护清理 | 否 |
+| `COVEY_TMPDIR` | `core/paths.py`（`tmpdir`、`tmpdir_override`）、`core/local_paths.py`（`runtime_tmp`、`deploy_tmp`）、`service/manager.py`、`core/home.py`、`core/maintenance_rules.py` | `<状态目录>/tmp`；设了后服务与任务进程的 `TMPDIR`/`TMP`/`TEMP` 落到该本地目录并纳入维护清理 | 否 |
 | `COVEY_SERVICE_ROOT` | `core/paths.py`、`core/maintenance_rules.py` | `<数据根>/bridge-services` | 否 |
 | `COVEY_STATE_DIR`；`LARK_CLAUDE_BRIDGE_STATE_DIR`、`LARK_DSH_BRIDGE_STATE_DIR`、`COVEY_AGY_STATE_DIR`、`COVEY_ACP_STATE_DIR` | `app/harnesses.py`（只有默认 Harness 读，其余总用 Bridge 的 `--state-dir`） | `<数据根>/<Harness 的目录名>` | 否 |
 | `COVEY_PROFILE` | `backends/codex/bridge.py`、`backends/dsh/bridge.py`、`backends/agy/bridge.py`、`backends/acp/bridge.py`（Bridge 的 `--profile`） | 空：lark-cli 的默认 profile | 否 |
@@ -574,7 +574,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py`、`service/state_host.py`（只有 Manager 下的 Bridge 才看护状态服务） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
-| `COVEY_TASK_DIR`（旧名 `LARK_BRIDGE_TASK_DIR`） | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/turn_cli.py`、`service/manager.py`（有它或它的旧名就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址；旧版本的任务进程只设旧名） | 任务进程给本轮命令设置，不要手设 | 否 |
+| `COVEY_TASK_DIR`（旧名 `LARK_BRIDGE_TASK_DIR`） | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/local_paths.py`（忽略任务壳注入的 `XDG_*` 临时缓存目录）、`core/turn_cli.py`、`service/manager.py`（有它或它的旧名就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址；旧版本的任务进程只设旧名） | 任务进程给本轮命令设置，不要手设 | 否 |
 | `COVEY_STATE` | `core/repomap.py`、`core/device_access.py`、`core/git_guard.py`、`core/turn_cli.py`、`core/danger_guard.py` | Bridge 给每个本机 Harness 进程设成状态目录，不要手设 | 否 |
 | `COVEY_HOME` | `core/repomap.py`、`core/home_search.py`、`core/danger_guard.py` | Bridge 给每个本机 Harness 进程设成主目录，不要手设 | 否 |
 | `COVEY_APPROVED` | `core/danger_guard.py`（本机高危命令拦截：写在一条命令前面，值是本话题里用户本人答过的那道题的 id，这条命令才放行，见 [Harness · 执行权限](harnesses.md#执行权限)） | 空：拦下的命令不执行；不是配置项，不要在服务或 shell 里长期设 | 否 |

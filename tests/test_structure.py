@@ -528,7 +528,7 @@ class RosterTest(unittest.TestCase):
 # 环境变量与选项一览 (docs/configuration.md): what the code reads from the environment and its command lines.
 INVENTORY_DOC, INVENTORY_HEADING = "docs/configuration.md", "## 环境变量与选项一览"
 # The system's own variables, read only to pass them on or to find a home: not listed.
-SYSTEM_ENV = {"HOME", "PATH", "PYTHONPATH", "XDG_CONFIG_HOME", "NO_PROXY", "no_proxy"}
+SYSTEM_ENV = {"HOME", "PATH", "PYTHONPATH", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "NO_PROXY", "no_proxy"}
 # Reads whose name is not in the code: (file, the name's expression).
 DYNAMIC_ENV = {
     ("covey/core/listen.py", "name"),  # COVEY_NODE_LISTEN's $NAME: a variable the owner names.
@@ -689,7 +689,7 @@ class McpCoreTest(unittest.TestCase):
 
 STATE = PACKAGE / "state"
 # The modules of covey/state that are not the service: what they change takes no new SERVICE_VERSION.
-STATE_NOT_SERVICE = {"__init__.py", "client.py", "cli.py"}
+STATE_NOT_SERVICE = {"__init__.py", "client.py", "cli.py", "fs.py"}
 STATE_ENV_NAMES = frozenset({"environ", "environb", "getenv", "getenvb"})
 
 

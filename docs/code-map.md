@@ -537,6 +537,7 @@
 | `core/listen.py` | Where a local server listens (`parse_bind`: `[::]:10601`, `0.0.0.0:10601` or a bare port, meaning `[::]` |
 | `core/live_book.py` | The Bridge's copy of running tasks' traces and checkpoints, as the 本机实时通道 brings them |
 | `core/live_channel.py` | The 本机实时通道: what a task runner writes reaches the Bridge's memory as it is written, over a Unix datagram … |
+| `core/local_paths.py` | Host-local directory resolver for logs, rebuildable caches, temp files and network-backed state databases |
 | `core/lock_root.py` | The lock directory a process takes from the service manifests, so that it locks where the services do |
 | `core/locks.py` | Resource-scoped locks |
 | `core/logs.py` | Logs of a state directory |
@@ -777,6 +778,7 @@
 | `state/cli.py` | `covey state`: `serve` runs the state service of a state directory |
 | `state/client.py` | A client of the state service, the standard library only |
 | `state/db.py` | The state service's database |
+| `state/fs.py` | Cross-platform read-only filesystem tier inspection (Linux mountinfo and macOS statfs) |
 | `state/place.py` | Where a state service's files are and its single-instance lock |
 | `state/server.py` | The state service: `serve` runs it for one state directory, in a session of its own, until it is drained … |
 | `state/version.py` | The state service's numbers |
