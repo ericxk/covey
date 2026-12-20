@@ -210,3 +210,306 @@ test('工作标签栏：预览签复用单槽、升格正式签与 12 签上限�
   assert.equal(tabs.length, MAX_WORK_TABS);
   assert.equal(tabs[0].id, 'cockpit');
 });
+
+test('窄桌面降级浮层下 closeRightRailOverlay(false) 允许关闭，openRightRail 不隐式继承旧 splitMode', () => {
+  const store = new EntityStore();
+  store.openRightRail('branch', 't_9', { splitMode: true, title: '共创分屏' });
+  assert.equal(store.getRightRail().splitMode, true);
+  // 宽屏并排态 Esc 保留
+  assert.equal(store.closeRightRailOverlay(true), false);
+  assert.equal(store.getRightRail().slot, 'branch');
+  // 768–1023px 降级浮层态（effectiveSplit=false）Esc 必须关闭
+  assert.equal(store.closeRightRailOverlay(false), true);
+  assert.equal(store.getRightRail().slot, null);
+
+  // 先开并排槽位，再直接切换打开另一普通槽位且不传 splitMode，不得继承 splitMode: true
+  store.openRightRail('branch', 't_9', { splitMode: true });
+  store.openRightRail('runtime', 'global', { title: '运行监视' });
+  assert.equal(store.getRightRail().splitMode, false);
+});
+
+test('EntityStore 分域隔离与引用稳定性：delta 不唤醒 conn、未变索引保持 Object.is、turn 高频与同序 updated_at 零重算', () => {
+  const store = new EntityStore();
+  const topics = Array.from({ length: 2360 }, (_, i) => makeTopic(i + 1));
+  store.applyBootstrap({
+    generation: 'gen-perf',
+    head_seq: 100,
+    desk_topics: topics,
+    projects_summary: [
+      {
+        id: 'p_1',
+        title: '专项一',
+        mode: 'project',
+        status: 'active',
+        tone: 'idle',
+        pending_count: 0,
+        running_count: 0,
+        updated_at: 1000,
+        rev: 1,
+      },
+    ],
+    active_runs: [
+      {
+        id: 'turn_1',
+        job_key: 'job_1',
+        topic_id: 't_1',
+        track: 0,
+        status: 'running',
+        started_at: 1000,
+        rev: 1,
+      },
+    ],
+  });
+
+  const prevDeskRef = store.getDeskTopicIds();
+  const prevProjectsRef = store.getProjectIds();
+  const prevRunsRef = store.getActiveRunIds();
+
+  let connHits = 0;
+  let cursorHits = 0;
+  let deskHits = 0;
+  store.subscribeKey('conn', () => {
+    connHits += 1;
+  });
+  store.subscribeKey('cursor', () => {
+    cursorHits += 1;
+  });
+  store.subscribeKey('index:desk', () => {
+    deskHits += 1;
+  });
+
+  // 1) 顶部话题 t_2360 持续刷新 updated_at（顺序未变）：零触碰 conn 与 index:desk，保持数组引用恒等
+  store.applyDelta({
+    t: 'delta',
+    generation: 'gen-perf',
+    seq: 101,
+    entity: 'topic',
+    id: 't_2360',
+    op: 'upsert',
+    rev: 2,
+    patch: { updated_at: 1_700_009_999 },
+  });
+  // 2) 高频 turn.tool_step_count 更新：不重算话题与侧栏索引
+  store.applyDelta({
+    t: 'delta',
+    generation: 'gen-perf',
+    seq: 102,
+    entity: 'turn',
+    id: 'turn_1',
+    op: 'upsert',
+    rev: 2,
+    patch: { tool_step_count: 15 },
+  });
+  store.flush();
+
+  assert.equal(connHits, 0, '高频 delta 不得唤醒低频 conn 监听者');
+  assert.equal(cursorHits, 1);
+  assert.equal(deskHits, 0, '同序 updated_at 与 turn 非结构字段不得触发侧栏重算');
+  assert.equal(Object.is(store.getDeskTopicIds(), prevDeskRef), true);
+  assert.equal(Object.is(store.getProjectIds(), prevProjectsRef), true);
+  assert.equal(Object.is(store.getActiveRunIds(), prevRunsRef), true);
+
+  // 3) 中段话题 t_10 活跃时间跃升至最前：仅重排话题列表，projects 与 activeRuns 引用仍严格恒等
+  store.applyDelta({
+    t: 'delta',
+    generation: 'gen-perf',
+    seq: 103,
+    entity: 'topic',
+    id: 't_10',
+    op: 'upsert',
+    rev: 2,
+    patch: { updated_at: 1_900_000_000 },
+  });
+  store.flush();
+
+  assert.equal(store.getDeskTopicIds()[0], 't_10');
+  assert.equal(Object.is(store.getProjectIds(), prevProjectsRef), true);
+  assert.equal(Object.is(store.getActiveRunIds(), prevRunsRef), true);
+});
+
+test('EntityStore 防未知实体/删除 tombstone/新建默认字段/旧 rev 仍推 seq，跨代清 turnLive/turnSteps 与 topic_desk 键统一', () => {
+  const store = new EntityStore();
+  store.applyBootstrap({
+    generation: 'g1',
+    head_seq: 10,
+    min_seq: 5,
+    desk_topics: [makeTopic(1)],
+    topic_desks: [
+      {
+        id: 'desk_row_99',
+        topic_id: 't_1',
+        in_desk: false,
+        custody: 'owner',
+        unread: false,
+        closed: false,
+        updated_at: 100,
+        rev: 2,
+      },
+    ],
+  });
+
+  // topic_desk 即使后端 id !== topic_id，也能按 topic_id 查表并作用于 isTopicInDesk
+  assert.equal(store.getEntity('topic_desk', 't_1')?.in_desk, false);
+  assert.deepEqual(store.getDeskTopicIds(), []);
+
+  // 未知实体类型安全忽略不抛错
+  assert.equal(
+    store.applyDelta({
+      t: 'delta',
+      generation: 'g1',
+      seq: 11,
+      entity: 'unknown_entity',
+      id: 'x_1',
+      op: 'upsert',
+      rev: 1,
+    }),
+    false,
+  );
+
+  // 新建实体缺 tone/updated_at 补齐安全默认值，避免渲染查表崩溃
+  assert.equal(
+    store.applyDelta({
+      t: 'delta',
+      generation: 'g1',
+      seq: 12,
+      entity: 'topic',
+      id: 't_new',
+      op: 'upsert',
+      rev: 5,
+      patch: { title: '缺字段话题' },
+    }),
+    true,
+  );
+  assert.equal(store.getEntity('topic', 't_new')?.tone, 'idle');
+  assert.equal(store.getEntity('topic', 't_new')?.updated_at, 0);
+
+  // 旧 rev 的 delete 不得误删 rev=5 实体，但 seq 游标仍推进至 13
+  assert.equal(
+    store.applyDelta({
+      t: 'delta',
+      generation: 'g1',
+      seq: 13,
+      entity: 'topic',
+      id: 't_new',
+      op: 'delete',
+      rev: 2,
+    }),
+    false,
+  );
+  assert.ok(store.getEntity('topic', 't_new'));
+  assert.equal(store.getSeq(), 13);
+
+  // rev=6 合法删除后写入 tombstone，后续 rev=5/6 upsert 不得僵尸复活
+  assert.equal(
+    store.applyDelta({
+      t: 'delta',
+      generation: 'g1',
+      seq: 14,
+      entity: 'topic',
+      id: 't_new',
+      op: 'delete',
+      rev: 6,
+    }),
+    true,
+  );
+  assert.equal(store.getEntity('topic', 't_new'), undefined);
+  assert.equal(
+    store.applyDelta({
+      t: 'delta',
+      generation: 'g1',
+      seq: 15,
+      entity: 'topic',
+      id: 't_new',
+      op: 'upsert',
+      rev: 6,
+      patch: { title: '僵尸复活' },
+    }),
+    false,
+  );
+  assert.equal(store.getEntity('topic', 't_new'), undefined);
+  assert.equal(store.getSeq(), 15);
+
+  // turnLive / turnSteps 在跨代 bootstrap 后全部清空，minSeq 漏传归 0；跨代 hello_ok 不污染旧游标
+  store.applyTurnLive({
+    t: 'turn_live',
+    topic_id: 't_1',
+    job_key: 'job_old',
+    track: 0,
+    live_state: { stage: 'streaming', stage_since: 1, started_at: 1 },
+  });
+  store.applyTurnStep({
+    t: 'turn_step',
+    job_key: 'job_old',
+    step_seq: 1,
+    kind: 'tool',
+    status: 'done',
+    payload: {},
+  });
+  store.applyHelloOk({
+    t: 'hello_ok',
+    generation: 'g-unexpected',
+    head_seq: 1,
+    min_seq: 1,
+    server_time: 1,
+  });
+  assert.equal(store.getMeta().generation, 'g1');
+
+  store.applyBootstrap({
+    generation: 'g2',
+    head_seq: 2,
+    desk_topics: [makeTopic(1)],
+  });
+  assert.equal(store.getTurnLive('job_old'), undefined);
+  assert.equal(store.getTurnSteps('job_old').length, 0);
+  assert.equal(store.getMeta().minSeq, 0);
+});
+
+test('EntityStore 区分同步 UI 通知与流式 rAF+50ms 后台兜底，并隔离订阅异常', async (t) => {
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  // 模拟后台标签页 rAF 挂起永不触发
+  globalThis.requestAnimationFrame = () => 12345;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => {
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  });
+
+  const store = new EntityStore('light');
+  t.after(() => store.dispose());
+  store.applyBootstrap({ generation: 'g1', head_seq: 1, desk_topics: [makeTopic(1)] });
+
+  // 同步 UI 切换立即通知，不滞后一帧
+  let uiHits = 0;
+  store.subscribeKey('ui', () => {
+    uiHits += 1;
+  });
+  store.setTheme('dark');
+  assert.equal(uiHits, 1);
+
+  // 流式 delta 即使 rAF 暂停，也在 50ms 兜底定时器内冲刷且隔离坏监听者
+  let goodHits = 0;
+  const origErr = console.error;
+  console.error = () => {};
+  t.after(() => {
+    console.error = origErr;
+  });
+  store.subscribeEntity('topic', 't_1', () => {
+    throw new Error('broken subscriber');
+  });
+  store.subscribeEntity('topic', 't_1', () => {
+    goodHits += 1;
+  });
+  store.applyDelta({
+    t: 'delta',
+    generation: 'g1',
+    seq: 2,
+    entity: 'topic',
+    id: 't_1',
+    op: 'upsert',
+    rev: 2,
+    patch: { title: '后台标签到达' },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 90));
+  assert.equal(goodHits, 1);
+});

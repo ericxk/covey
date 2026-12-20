@@ -10,7 +10,8 @@ import { Columns2, ExternalLink, Layers, X } from 'lucide-react';
 import { STATE_LOOK } from '@v2/shared';
 import {
   useActiveRunIds,
-  useMeta,
+  useConnMeta,
+  useCursorMeta,
   useRightRail,
   useStore,
   useTopic,
@@ -67,7 +68,7 @@ function TopicCtxBody({ topicId }: { topicId: string }): React.ReactElement {
     );
   }
 
-  const stateLook = STATE_LOOK[topic.tone];
+  const stateLook = STATE_LOOK[topic.tone] ?? STATE_LOOK.idle;
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -81,7 +82,7 @@ function TopicCtxBody({ topicId }: { topicId: string }): React.ReactElement {
           {topic.summary}
         </p>
       ) : (
-        <p className="m-0 text-[13px] text-ink-3">暂无摘要，打开完整话题页查看全部轮次。</p>
+        <p className="m-0 text-[13px] text-ink-3">暂无话题要点，打开完整话题页查看全部轮次。</p>
       )}
       <div className="pt-1">
         <Button
@@ -118,7 +119,7 @@ function ActiveRunRow({ turnId }: { turnId: string }): React.ReactElement | null
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium text-ink">{turn.job_key}</div>
         <div className="text-[12px] text-ink-3">
-          轨道 #{turn.track} · 阶段 {stage}
+          槽 #{turn.track} · 阶段 {stage}
         </div>
       </div>
       <Badge tone="brand">在做</Badge>
@@ -138,7 +139,8 @@ const CONN_LABELS: Record<string, string> = {
 };
 
 function RuntimeBody(): React.ReactElement {
-  const meta = useMeta();
+  const conn = useConnMeta();
+  const cursor = useCursorMeta();
   const activeRuns = useActiveRunIds();
 
   return (
@@ -147,13 +149,15 @@ function RuntimeBody(): React.ReactElement {
         <div className="flex items-center justify-between gap-2">
           <span className="text-ink-3">实时连接</span>
           <span className="text-[12px] font-medium text-ink">
-            {CONN_LABELS[meta.connState] ?? meta.connState}
+            {CONN_LABELS[conn.connState] ?? conn.connState}
           </span>
         </div>
         <div className="mt-1.5 flex items-center justify-between gap-2">
           <span className="text-ink-3">当前游标</span>
           <span className="font-mono text-[12px] tabular-nums text-ink-2">
-            {meta.generation ? `${meta.generation.slice(0, 8)} #${meta.seq}` : `未建立 #${meta.seq}`}
+            {cursor.generation
+              ? `${cursor.generation.slice(0, 8)} #${cursor.seq}`
+              : `未建立 #${cursor.seq}`}
           </span>
         </div>
       </div>
@@ -195,12 +199,28 @@ export function RightRailHost(): React.ReactElement | null {
   const store = useStore();
   const rail = useRightRail();
   const { isMobile, isWide } = useViewportKind();
+  const [lastActive, setLastActive] = React.useState<{
+    slot: Exclude<ReturnType<typeof useRightRail>['slot'], null>;
+    targetId: string;
+    title: string;
+  } | null>(null);
 
-  if (rail.slot === null) return null;
-
-  const title = rail.title || SLOT_TITLES[rail.slot];
+  React.useEffect(() => {
+    if (rail.slot !== null) {
+      setLastActive({
+        slot: rail.slot,
+        targetId: rail.targetId,
+        title: rail.title || SLOT_TITLES[rail.slot],
+      });
+    }
+  }, [rail.slot, rail.targetId, rail.title]);
 
   if (isMobile) {
+    const activeSlot = rail.slot !== null ? rail.slot : lastActive?.slot ?? null;
+    const activeTarget = rail.slot !== null ? rail.targetId : lastActive?.targetId ?? '';
+    const activeTitle =
+      rail.slot !== null ? rail.title || SLOT_TITLES[rail.slot] : lastActive?.title ?? '详情';
+    if (activeSlot === null) return null;
     return (
       <Sheet
         open={rail.slot !== null}
@@ -208,13 +228,16 @@ export function RightRailHost(): React.ReactElement | null {
           if (!open) store.closeRightRail();
         }}
       >
-        <SheetContent title={title} closable>
-          <SlotBody slot={rail.slot} targetId={rail.targetId} />
+        <SheetContent title={activeTitle} closable>
+          <SlotBody slot={activeSlot} targetId={activeTarget} />
         </SheetContent>
       </Sheet>
     );
   }
 
+  if (rail.slot === null) return null;
+
+  const title = rail.title || SLOT_TITLES[rail.slot];
   const effectiveSplit = rail.splitMode && isWide;
 
   return (
@@ -222,11 +245,13 @@ export function RightRailHost(): React.ReactElement | null {
       {!effectiveSplit ? (
         <div
           aria-hidden="true"
-          onClick={() => store.closeRightRailOverlay()}
+          onClick={() => store.closeRightRail()}
           className="absolute inset-0 z-(--v2-z-sheet) bg-(--v2-scrim) transition-opacity duration-(--v2-dur-color)"
         />
       ) : null}
       <section
+        role={!effectiveSplit ? 'dialog' : undefined}
+        aria-modal={!effectiveSplit ? true : undefined}
         aria-label={title}
         data-rail-slot={rail.slot}
         data-rail-mode={effectiveSplit ? 'split' : 'drawer'}

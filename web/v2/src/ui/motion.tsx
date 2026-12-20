@@ -204,22 +204,25 @@ export function SlideSwap({ index, children, className }: SlideSwapProps): React
   const current = React.useRef<HTMLDivElement | null>(null);
   const last = React.useRef<{ index: number; node: React.ReactNode }>({ index, node: children });
   const prevHeight = React.useRef<number | null>(null);
-  const [seen, setSeen] = React.useState<number>(index);
   const [leaving, setLeaving] = React.useState<Pane | null>(null);
   const [height, setHeight] = React.useState<number | null>(null);
 
-  if (seen !== index) {
-    const reduce: boolean = prefersReducedMotion();
-    setSeen(index);
-    setLeaving(reduce ? null : { ...last.current, dir: slideDirection(seen, index) });
-    if (!reduce && prevHeight.current !== null) setHeight(prevHeight.current);
-  }
-
   React.useLayoutEffect(() => {
+    const prev = last.current;
+    if (prev.index !== index) {
+      const reduce: boolean = prefersReducedMotion();
+      if (!reduce) {
+        setLeaving({ ...prev, dir: slideDirection(prev.index, index) });
+        if (prevHeight.current !== null) setHeight(prevHeight.current);
+      } else {
+        setLeaving(null);
+        setHeight(null);
+      }
+    }
     last.current = { index, node: children };
     const el: HTMLDivElement | null = current.current;
-    if (el && !leaving) prevHeight.current = el.offsetHeight;
-  });
+    if (el && prev.index === index) prevHeight.current = el.offsetHeight;
+  }, [children, index]);
 
   React.useLayoutEffect(() => {
     if (!leaving) {

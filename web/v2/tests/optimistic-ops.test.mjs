@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CSRF_HEADER, CSRF_VALUE, OP_ID_HEADER } from '@v2/shared';
 import { createHubClient, HubRequestError } from '@v2/net';
-import { EntityStore, executeOptimisticOp } from '@v2/store';
+import { EntityStore, executeOptimisticOp, retryOptimisticOp } from '@v2/store';
 
 function seedStore() {
   const store = new EntityStore();
@@ -184,4 +184,274 @@ test('executeOptimisticOp 与 hubClient：强制附带 CSRF/Op-Id、校验 39 �
     },
   );
   assert.equal(store.getEntity('topic', 't_7')?.title, '原始标题');
+});
+
+test('hubClient 拒绝 200 非 JSON 与损坏 JSON，兼容大小写 JSON/嵌套 detail/trimmed 与空白 Retry-After', async (t) => {
+  const originalFetch = globalThis.fetch;
+  let nextResponse = null;
+
+  globalThis.fetch = async () => nextResponse;
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const client = createHubClient();
+
+  // 1) 200 OK 返回 HTML 拦截页必须显式抛 HubRequestError
+  nextResponse = new Response('<!doctype html><html><body>SPA fallback</body></html>', {
+    status: 200,
+    headers: { 'Content-Type': 'text/html; charset=utf-8' },
+  });
+  await assert.rejects(
+    () => client.getTopicByNumber(1024),
+    (err) => err instanceof HubRequestError && err.code === 'hub_unavailable',
+  );
+
+  // 2) 200 OK 返回损坏 JSON 必须抛 HubRequestError
+  nextResponse = new Response('{"id": "t_1"', {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+  await assert.rejects(
+    () => client.getBootstrap(),
+    (err) => err instanceof HubRequestError && err.code === 'hub_unavailable',
+  );
+
+  // 3) 大小写混合 application/problem+json 与嵌套 detail / trimmed / retry_after_ms / op_id
+  nextResponse = new Response(
+    JSON.stringify({
+      detail: {
+        code: 'cursor_expired',
+        message: '游标已被裁剪',
+        detail: {
+          reason: 'trimmed',
+          generation: 'gen-9',
+          min_seq: 40,
+          head_seq: 80,
+          retry_after_ms: 2500,
+          op_id: 'op-trim-1',
+        },
+      },
+    }),
+    {
+      status: 409,
+      headers: {
+        'Content-Type': 'APPLICATION/PROBLEM+JSON; charset=utf-8',
+        'Retry-After': '   ',
+      },
+    },
+  );
+  await assert.rejects(
+    () => client.getBootstrap(),
+    (err) => {
+      assert.ok(err instanceof HubRequestError);
+      assert.equal(err.code, 'cursor_expired');
+      assert.equal(err.detail?.reason, 'cursor_expired');
+      assert.equal(err.detail?.generation, 'gen-9');
+      assert.equal(err.retryAfterMs, 2500);
+      assert.equal(err.opId, 'op-trim-1');
+      return true;
+    },
+  );
+
+  // 4) 网关 502 HTML 页不得原样塞入错误文案，且空白 Retry-After 不得误算为 0
+  nextResponse = new Response('<html><head><title>502 Bad Gateway</title></head></html>', {
+    status: 502,
+    statusText: 'Bad Gateway',
+    headers: { 'Content-Type': 'text/html', 'Retry-After': '   ' },
+  });
+  await assert.rejects(
+    () => client.getBootstrap(),
+    (err) => {
+      assert.ok(err instanceof HubRequestError);
+      assert.doesNotMatch(err.message, /<html>/i);
+      assert.equal(err.retryAfterMs, undefined);
+      return true;
+    },
+  );
+
+  // 5) 非法写命令应返回异步 rejected Promise，可被 .catch() 接住而非同步 throw
+  let caughtAsync = false;
+  await client
+    .sendOp({ kind: 'not_a_real_op', target: {}, payload: {} })
+    .catch((err) => {
+      caughtAsync = err instanceof HubRequestError && err.code === 'unsupported_op';
+    });
+  assert.equal(caughtAsync, true);
+});
+
+test('optimisticOps 跨 generation 代际收口与防提前闪回，以及无 delta 写命令兜底收口', () => {
+  const store = seedStore();
+  let inflightHits = 0;
+  let entityHits = 0;
+  store.subscribeKey('inflight', () => {
+    inflightHits += 1;
+  });
+  store.subscribeEntity('topic', 't_7', () => {
+    entityHits += 1;
+  });
+
+  // 场景 A：gen-ops(seq=100) 下 ack(gen-ops, seq=505)，随后切代 bootstrap(gen-2, head_seq=10)
+  const op1 = store.enqueueOp({
+    kind: 'topic_rename',
+    target: { topic_id: 't_7' },
+    payload: { title: '旧代乐观标题' },
+  });
+  store.acknowledgeOp(op1.opId, { op_id: op1.opId, ok: true, generation: 'gen-ops', seq: 505 });
+  assert.equal(store.getEntity('topic', 't_7')?.title, '旧代乐观标题');
+
+  inflightHits = 0;
+  entityHits = 0;
+  store.applyBootstrap({
+    generation: 'gen-2',
+    head_seq: 10,
+    desk_topics: [
+      {
+        ...store.getRawEntity('topic', 't_7'),
+        title: '重建后服务端标题',
+        rev: 1,
+      },
+    ],
+  });
+  assert.equal(store.getInflightOps().length, 0, '切代 bootstrap 必须清理旧代 acked 叠加层');
+  assert.equal(store.getEntity('topic', 't_7')?.title, '重建后服务端标题');
+  assert.ok(inflightHits >= 1);
+  assert.ok(entityHits >= 1);
+
+  // 场景 B：当前停在 gen-2(seq=500)，收到 gen-3(seq=10) ack 时不得因 500>=10 提前撤除
+  store.applyBootstrap({
+    generation: 'gen-2',
+    head_seq: 500,
+    desk_topics: [store.getRawEntity('topic', 't_7')],
+  });
+  const op2 = store.enqueueOp({
+    kind: 'topic_rename',
+    target: { topic_id: 't_7' },
+    payload: { title: '新代未到前保留' },
+  });
+  store.acknowledgeOp(op2.opId, { op_id: op2.opId, ok: true, generation: 'gen-3', seq: 10 });
+  assert.equal(store.getInflightOps().length, 1);
+  assert.equal(store.getEntity('topic', 't_7')?.title, '新代未到前保留');
+
+  // 场景 C：不发 delta 的 acked 操作可通过超时兜底收口
+  const settled = store.settleExpiredOps(1000, Date.now() + 2000);
+  assert.equal(settled, 1);
+  assert.equal(store.getInflightOps().length, 0);
+});
+
+test('31 类无 patch 写命令在 reconcileSeq 自动收口时必须通知 inflight 订阅者', () => {
+  const store = seedStore();
+  let inflightHits = 0;
+  store.subscribeKey('inflight', () => {
+    inflightHits += 1;
+  });
+
+  const op = store.enqueueOp({
+    kind: 'say',
+    target: { topic_id: 't_7' },
+    payload: { text: '你好' },
+  });
+  assert.equal(op.patch, undefined);
+  store.acknowledgeOp(op.opId, { op_id: op.opId, ok: true, generation: 'gen-ops', seq: 105 });
+
+  inflightHits = 0;
+  store.applyDelta({
+    t: 'delta',
+    generation: 'gen-ops',
+    seq: 105,
+    entity: 'topic',
+    id: 't_7',
+    op: 'upsert',
+    rev: 5,
+    patch: { unread: false },
+  });
+  store.flush();
+
+  assert.equal(store.getInflightOps().length, 0);
+  assert.ok(inflightHits >= 1, '无 patch 写命令收口必须唤醒 inflight 订阅者');
+});
+
+test('fail 保留 patch 支持 markOpRetrying/retryOptimisticOp，重复 opId 去重且校验 res.ok === false', async () => {
+  const store = seedStore();
+  const op1 = store.enqueueOp(
+    {
+      kind: 'topic_rename',
+      target: { topic_id: 't_7' },
+      payload: { title: '第一次改名' },
+    },
+    { opId: 'op-retry-1' },
+  );
+  const op2 = store.enqueueOp(
+    {
+      kind: 'topic_rename',
+      target: { topic_id: 't_7' },
+      payload: { title: '第二次改名' },
+    },
+    { opId: 'op-retry-2' },
+  );
+  assert.equal(store.getEntity('topic', 't_7')?.title, '第二次改名');
+
+  // op1 失败撤除自身 overlay 但保留 patch；此时 op2 仍生效
+  store.failOp(op1.opId, { code: 'hub_unavailable', message: '网络抖动' });
+  assert.equal(store.getOp(op1.opId)?.patch?.fields.title, '第一次改名');
+  assert.equal(store.getEntity('topic', 't_7')?.title, '第二次改名');
+
+  // 复用原 opId 重试 op1：按原入队顺序重挂，不得反超覆盖 op2
+  const dup = store.enqueueOp(
+    {
+      kind: 'topic_rename',
+      target: { topic_id: 't_7' },
+      payload: { title: '第一次改名' },
+    },
+    { opId: 'op-retry-1' },
+  );
+  assert.equal(dup.attempts, 2);
+  assert.equal(store.getEntity('topic', 't_7')?.title, '第二次改名');
+
+  // 移除 op2 后，op1 的乐观标题仍完整生效
+  store.dismissOp(op2.opId);
+  assert.equal(store.getEntity('topic', 't_7')?.title, '第一次改名');
+
+  // retryOptimisticOp 走 client.sendOp 幂等重发并收口
+  const sentIds = [];
+  const fakeClient = {
+    async sendOp(_req, opId) {
+      sentIds.push(opId);
+      return { op_id: opId, ok: true, generation: 'gen-ops', seq: 100 };
+    },
+  };
+  await retryOptimisticOp(store, fakeClient, op1.opId);
+  assert.deepEqual(sentIds, ['op-retry-1']);
+  assert.equal(store.getInflightOps().length, 0);
+
+  // executeOptimisticOp 遇 HTTP 200 ok: false 必须转 failOp 并回滚
+  const rejectClient = {
+    async sendOp(_req, opId) {
+      return { op_id: opId, ok: false, generation: 'gen-ops', seq: 100, result: { message: '已锁定' } };
+    },
+  };
+  await assert.rejects(
+    () =>
+      executeOptimisticOp(store, rejectClient, {
+        kind: 'topic_rename',
+        target: { topic_id: 't_7' },
+        payload: { title: '不应残留' },
+      }),
+    (err) => err instanceof HubRequestError && err.message === '已锁定',
+  );
+  assert.equal(store.getEntity('topic', 't_7')?.title, '原始标题');
+  assert.equal(store.getInflightOps()[0]?.status, 'failed');
+
+  // topic_pin 使用 Unix 秒并即时反映到侧栏 pinnedTopicIds
+  store.clearOps();
+  const pinOp = store.enqueueOp({
+    kind: 'topic_pin',
+    target: { topic_id: 't_7' },
+    payload: { pinned: true },
+  });
+  const pinnedAt = store.getEntity('topic', 't_7')?.pinned_at;
+  assert.ok(typeof pinnedAt === 'number' && pinnedAt > 1_000_000_000 && pinnedAt < 10_000_000_000);
+  assert.deepEqual(store.getPinnedTopicIds(), ['t_7']);
+  store.failOp(pinOp.opId, { code: 'bad_request', message: '失败回滚' });
+  assert.deepEqual(store.getPinnedTopicIds(), []);
 });

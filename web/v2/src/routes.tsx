@@ -24,8 +24,9 @@ import {
 import {
   useActiveRunIds,
   useAllTopicIds,
+  useConnMeta,
+  useCursorMeta,
   useDeskTopicIds,
-  useMeta,
   usePendingQuestionIds,
   useProject,
   useProjectIds,
@@ -35,11 +36,12 @@ import {
   useTopicIdByNumber,
 } from '@v2/store';
 import { AppShell } from '@v2/shell';
-import { Badge, Button, Input, TopicTag } from '@v2/ui';
+import { Badge, Button, cn, Input, TopicTag } from '@v2/ui';
 import {
   buildProjectPath,
   buildTopicPath,
   parseTopicNumberParam,
+  sanitizeReturnTo,
 } from './routeTable';
 
 export {
@@ -49,6 +51,7 @@ export {
   buildTopicPath,
   matchV2Route,
   parseTopicNumberParam,
+  sanitizeReturnTo,
   V2_ROUTE_DEFS,
 } from './routeTable';
 export type {
@@ -97,7 +100,7 @@ function ProjectSummaryCard({ projectId }: { projectId: string }): React.ReactEl
   const navigate = useNavigate();
   const store = useStore();
   if (!project) return null;
-  const look = STATE_LOOK[project.tone];
+  const look = STATE_LOOK[project.tone] ?? STATE_LOOK.idle;
 
   return (
     <button
@@ -138,7 +141,7 @@ function TopicRowCard({ topicId }: { topicId: string }): React.ReactElement | nu
   const navigate = useNavigate();
   const store = useStore();
   if (!topic) return null;
-  const look = STATE_LOOK[topic.tone];
+  const look = STATE_LOOK[topic.tone] ?? STATE_LOOK.idle;
 
   return (
     <div className="flex items-center justify-between gap-3 rounded-ctl border border-line bg-surface px-3.5 py-2.5">
@@ -191,7 +194,8 @@ const CONN_STATE_LABELS: Record<string, string> = {
 };
 
 function CockpitShellView(): React.ReactElement {
-  const meta = useMeta();
+  const conn = useConnMeta();
+  const cursor = useCursorMeta();
   const pendingQuestions = usePendingQuestionIds();
   const projectIds = useProjectIds();
   const deskTopicIds = useDeskTopicIds();
@@ -203,13 +207,13 @@ function CockpitShellView(): React.ReactElement {
         <div>
           <h1 className="m-0 text-[20px] font-semibold text-ink">驾驶舱</h1>
           <p className="mt-1 mb-0 text-[13px] text-ink-3">
-            {meta.bootstrapped
-              ? `已同步游标 #${meta.seq} · 在做 ${activeRuns.length} · 待你拍板 ${pendingQuestions.length}`
-              : '工作台底座已就绪，正在等待实时状态连接'}
+            {conn.bootstrapped
+              ? `已同步游标 #${cursor.seq} · 在做 ${activeRuns.length} · 待你拍板 ${pendingQuestions.length}`
+              : '工作台已就绪，正在等待实时状态连接'}
           </p>
         </div>
-        <Badge tone={meta.connState === 'live' ? 'ok' : 'neutral'}>
-          {CONN_STATE_LABELS[meta.connState] ?? meta.connState}
+        <Badge tone={conn.connState === 'live' ? 'ok' : 'neutral'}>
+          {CONN_STATE_LABELS[conn.connState] ?? conn.connState}
         </Badge>
       </div>
 
@@ -282,25 +286,32 @@ function AllTopicsShellView(): React.ReactElement {
 
 function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.ReactElement {
   const { num: rawNum } = useParams<{ num: string }>();
+  const location = useLocation();
   const navigate = useNavigate();
   const parsed = parseTopicNumberParam(rawNum);
   const localId = useTopicIdByNumber(parsed);
   const [error, setError] = React.useState<string | null>(null);
+  const suffix = `${location.search}${location.hash}`;
 
   React.useEffect(() => {
+    setError(null);
     if (localId || parsed === null) return undefined;
     const ctrl = new AbortController();
     hubClient
       .getTopicByNumber(parsed, ctrl.signal)
       .then((topic) => {
-        navigate(buildTopicPath(topic.id), { replace: true });
+        if (ctrl.signal.aborted) return;
+        if (!topic || typeof topic.id !== 'string' || !topic.id.trim()) {
+          throw new Error('服务端未返回有效的话题标识');
+        }
+        navigate(`${buildTopicPath(topic.id)}${suffix}`, { replace: true });
       })
       .catch((err) => {
         if (ctrl.signal.aborted) return;
         setError(err instanceof Error ? err.message : '未能解析该话题编号');
       });
     return () => ctrl.abort();
-  }, [hubClient, localId, navigate, parsed]);
+  }, [hubClient, localId, navigate, parsed, rawNum, suffix]);
 
   if (parsed === null) {
     return (
@@ -310,7 +321,7 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
     );
   }
   if (localId) {
-    return <Navigate to={buildTopicPath(localId)} replace />;
+    return <Navigate to={`${buildTopicPath(localId)}${suffix}`} replace />;
   }
   return (
     <div className="rounded-card border border-line bg-surface p-5 text-[14px] text-ink-2">
@@ -376,9 +387,11 @@ function SimpleSlotView({ title, hint }: { title: string; hint: string }): React
 function SettingsCoreSlotView({
   authClient,
   pushClient,
+  authCaps,
 }: {
   authClient: AuthClient;
   pushClient: PushClient;
+  authCaps: AuthCapabilities | null;
 }): React.ReactElement {
   const { section } = useParams<{ section?: string }>();
   const pushEnv = pushClient.getEnvironment();
@@ -429,7 +442,7 @@ function SettingsCoreSlotView({
           <Button
             variant="brand"
             size="sm"
-            disabled={busy || !isWebAuthnAvailable()}
+            disabled={busy || !isWebAuthnAvailable() || authCaps?.passkey_supported === false}
             onClick={() => void handleBindPasskey()}
           >
             绑定本机通行密钥
@@ -473,6 +486,11 @@ function SettingsCoreSlotView({
   );
 }
 
+interface AuthStatusNotice {
+  tone: 'info' | 'error';
+  text: string;
+}
+
 function AuthPageView({
   authClient,
   authCaps,
@@ -486,43 +504,73 @@ function AuthPageView({
 }): React.ReactElement {
   const location = useLocation();
   const navigate = useNavigate();
+  const returnTo = React.useMemo(
+    () => sanitizeReturnTo(new URLSearchParams(location.search).get('returnTo')),
+    [location.search],
+  );
   const [pairCode, setPairCode] = React.useState(
     () => extractPairTokenFromSearch(location.search) ?? '',
   );
+  const [password, setPassword] = React.useState('');
   const [approvalCode, setApprovalCode] = React.useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = React.useState('');
+  const [pollingApproval, setPollingApproval] = React.useState(false);
+  const [status, setStatus] = React.useState<AuthStatusNotice | null>(null);
   const [busy, setBusy] = React.useState(false);
 
+  const submittedPairTokenRef = React.useRef<string | null>(null);
+  const approvalAbortRef = React.useRef<AbortController | null>(null);
+
+  React.useEffect(() => {
+    return () => {
+      approvalAbortRef.current?.abort();
+      approvalAbortRef.current = null;
+    };
+  }, []);
+
   const finishAuth = React.useCallback(async () => {
+    approvalAbortRef.current?.abort();
+    approvalAbortRef.current = null;
     await onAuthenticated();
-    navigate('/', { replace: true });
-  }, [navigate, onAuthenticated]);
+    navigate(returnTo, { replace: true });
+  }, [navigate, onAuthenticated, returnTo]);
 
   React.useEffect(() => {
     if (!isPairRoute) return;
     const token = extractPairTokenFromSearch(location.search);
-    if (!token) return;
+    if (!token || submittedPairTokenRef.current === token) return;
+    submittedPairTokenRef.current = token;
+
     setBusy(true);
-    setStatusMsg('正在核销一次性配对链接…');
-    // 清理地址栏中的一次性令牌，避免留在浏览器历史中。
-    window.history.replaceState(null, '', '/pair');
+    setStatus({ tone: 'info', text: '正在核销一次性配对链接…' });
+    // 通过 React Router 清理地址栏中的一次性令牌，避免 StrictMode 重复核销及令牌滞留历史记录。
+    const cleanPairPath =
+      returnTo !== '/' ? `/pair?returnTo=${encodeURIComponent(returnTo)}` : '/pair';
+    navigate(cleanPairPath, { replace: true });
+
     authClient
       .loginWithPairToken(token)
       .then(() => finishAuth())
       .catch((err) => {
-        setStatusMsg(err instanceof Error ? err.message : '配对失败，请重新生成配对码');
+        setStatus({
+          tone: 'error',
+          text: err instanceof Error ? err.message : '配对失败，请重新生成配对码',
+        });
       })
       .finally(() => setBusy(false));
-  }, [authClient, finishAuth, isPairRoute, location.search]);
+  }, [authClient, finishAuth, isPairRoute, location.search, navigate, returnTo]);
 
   const handlePasskeyLogin = async (): Promise<void> => {
+    approvalAbortRef.current?.abort();
     setBusy(true);
-    setStatusMsg('');
+    setStatus(null);
     try {
       await authClient.loginWithPasskey();
       await finishAuth();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : '通行密钥登录失败');
+      setStatus({
+        tone: 'error',
+        text: err instanceof Error ? err.message : '通行密钥登录失败',
+      });
     } finally {
       setBusy(false);
     }
@@ -530,31 +578,104 @@ function AuthPageView({
 
   const handlePairSubmit = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
+    approvalAbortRef.current?.abort();
     setBusy(true);
-    setStatusMsg('');
+    setStatus(null);
     try {
       await authClient.loginWithPairToken(pairCode);
       await finishAuth();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : '配对码无效或已过期');
+      setStatus({
+        tone: 'error',
+        text: err instanceof Error ? err.message : '配对码无效或已过期',
+      });
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRequestApproval = async (): Promise<void> => {
+  const handlePasswordSubmit = async (e: React.FormEvent): Promise<void> => {
+    e.preventDefault();
+    approvalAbortRef.current?.abort();
     setBusy(true);
-    setStatusMsg('');
+    setStatus(null);
     try {
-      const req = await authClient.requestApprovalCode();
-      setApprovalCode(req.code);
-      setStatusMsg('请在终端运行批准命令或在已登录设备上确认此 4 位审批码');
+      await authClient.loginWithPassword(password);
+      setPassword('');
+      await finishAuth();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : '获取审批码失败');
+      setStatus({
+        tone: 'error',
+        text: err instanceof Error ? err.message : '口令验证失败，请重试',
+      });
     } finally {
       setBusy(false);
     }
   };
+
+  const handleCancelApproval = (): void => {
+    approvalAbortRef.current?.abort();
+    approvalAbortRef.current = null;
+    setPollingApproval(false);
+    setApprovalCode(null);
+    setStatus({ tone: 'info', text: '已取消等待审批码确认' });
+  };
+
+  const handleRequestApproval = async (): Promise<void> => {
+    approvalAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    approvalAbortRef.current = ctrl;
+
+    setBusy(true);
+    setStatus(null);
+    try {
+      const req = await authClient.requestApprovalCode();
+      if (ctrl.signal.aborted) return;
+      setApprovalCode(req.code);
+      setPollingApproval(true);
+      setBusy(false);
+      setStatus({
+        tone: 'info',
+        text: `请在终端运行批准命令或在已登录设备上确认此 ${req.code.length} 位审批码，正在等待批准…`,
+      });
+
+      const result = await authClient.waitForApproval(req.request_id, {
+        signal: ctrl.signal,
+        expiresAt: req.expires_at,
+      });
+      if (ctrl.signal.aborted) return;
+      setPollingApproval(false);
+
+      if (result.status === 'approved') {
+        setBusy(true);
+        setStatus({ tone: 'info', text: '审批已通过，正在进入工作台…' });
+        await finishAuth();
+      } else if (result.status === 'denied') {
+        setApprovalCode(null);
+        setStatus({ tone: 'error', text: '审批请求已被拒绝，请重新申请' });
+      } else {
+        setApprovalCode(null);
+        setStatus({ tone: 'error', text: '审批码已过期，请重新申请' });
+      }
+    } catch (err) {
+      if (ctrl.signal.aborted) return;
+      setPollingApproval(false);
+      setApprovalCode(null);
+      setStatus({
+        tone: 'error',
+        text: err instanceof Error ? err.message : '获取或轮询审批码失败',
+      });
+    } finally {
+      if (approvalAbortRef.current === ctrl) {
+        approvalAbortRef.current = null;
+      }
+      setBusy(false);
+    }
+  };
+
+  const showPair = authCaps?.pair_enabled !== false;
+  const showApproval = authCaps?.approval_code_enabled !== false;
+  const showPassword = authCaps?.password_enabled === true;
 
   return (
     <div
@@ -568,7 +689,7 @@ function AuthPageView({
           </span>
           <div>
             <h1 className="m-0 text-[17px] font-semibold text-ink">登录 Covey</h1>
-            <p className="m-0 text-[12px] text-ink-3">同源直连工作台 · 通行密钥与配对码认证</p>
+            <p className="m-0 text-[12px] text-ink-3">同源直连工作台 · 通行密钥与设备认证</p>
           </div>
         </div>
 
@@ -583,42 +704,84 @@ function AuthPageView({
           使用通行密钥登录
         </Button>
 
-        <form onSubmit={(e) => void handlePairSubmit(e)} className="flex flex-col gap-2.5">
-          <label htmlFor="v2-pair-input" className="text-[12px] font-medium text-ink-2">
-            一次性配对码
-          </label>
-          <div className="flex gap-2">
-            <Input
-              id="v2-pair-input"
-              value={pairCode}
-              onChange={(e) => setPairCode(e.target.value)}
-              placeholder="输入终端生成的配对码"
-            />
-            <Button type="submit" variant="secondary" disabled={busy || !pairCode.trim()}>
-              配对
-            </Button>
-          </div>
-        </form>
-
-        <div className="flex flex-col gap-2 border-t border-line pt-4">
-          <Button
-            variant="quiet"
-            size="sm"
-            disabled={busy}
-            onClick={() => void handleRequestApproval()}
-          >
-            申请 4 位审批码登录
-          </Button>
-          {approvalCode ? (
-            <div className="rounded-ctl bg-inset py-3 text-center font-mono text-[28px] font-semibold tracking-[0.25em] text-ink">
-              {approvalCode}
+        {showPair ? (
+          <form onSubmit={(e) => void handlePairSubmit(e)} className="flex flex-col gap-2.5">
+            <label htmlFor="v2-pair-input" className="text-[12px] font-medium text-ink-2">
+              一次性配对码
+            </label>
+            <div className="flex gap-2">
+              <Input
+                id="v2-pair-input"
+                value={pairCode}
+                onChange={(e) => setPairCode(e.target.value)}
+                placeholder="输入终端生成的配对码"
+              />
+              <Button type="submit" variant="secondary" disabled={busy || !pairCode.trim()}>
+                配对
+              </Button>
             </div>
-          ) : null}
-        </div>
+          </form>
+        ) : null}
 
-        {statusMsg ? (
-          <p role="status" className="m-0 text-[13px] text-err-ink">
-            {statusMsg}
+        {showPassword ? (
+          <form
+            onSubmit={(e) => void handlePasswordSubmit(e)}
+            className="flex flex-col gap-2.5 border-t border-line pt-4"
+          >
+            <label htmlFor="v2-password-input" className="text-[12px] font-medium text-ink-2">
+              主口令登录
+            </label>
+            <div className="flex gap-2">
+              <Input
+                id="v2-password-input"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="输入本地主口令"
+              />
+              <Button type="submit" variant="secondary" disabled={busy || !password}>
+                登录
+              </Button>
+            </div>
+          </form>
+        ) : null}
+
+        {showApproval ? (
+          <div className="flex flex-col gap-2 border-t border-line pt-4">
+            <div className="flex items-center gap-2">
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={busy}
+                onClick={() => void handleRequestApproval()}
+                className="flex-1"
+              >
+                {pollingApproval ? '重新申请审批码' : '申请审批码登录'}
+              </Button>
+              {pollingApproval ? (
+                <Button variant="secondary" size="sm" onClick={handleCancelApproval}>
+                  取消等待
+                </Button>
+              ) : null}
+            </div>
+            {approvalCode ? (
+              <div className="rounded-ctl bg-inset px-3 py-3 text-center font-mono text-[24px] font-semibold tracking-[0.2em] text-ink">
+                {approvalCode}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {status ? (
+          <p
+            role={status.tone === 'error' ? 'alert' : 'status'}
+            className={cn(
+              'm-0 text-[13px]',
+              status.tone === 'error' ? 'text-err-ink' : 'text-ink-2',
+            )}
+          >
+            {status.text}
           </p>
         ) : null}
       </div>
@@ -676,7 +839,7 @@ export function V2Routes({
           element={
             <SimpleSlotView
               title="管家"
-              hint="管家主线对话与并行支线透视条将在本路由位接力挂载。"
+              hint="管家对话与同时在做的事视图将在本路由位接力挂载。"
             />
           }
         />
@@ -695,11 +858,23 @@ export function V2Routes({
         />
         <Route
           path="/settings"
-          element={<SettingsCoreSlotView authClient={authClient} pushClient={pushClient} />}
+          element={
+            <SettingsCoreSlotView
+              authClient={authClient}
+              pushClient={pushClient}
+              authCaps={authCaps}
+            />
+          }
         />
         <Route
           path="/settings/:section"
-          element={<SettingsCoreSlotView authClient={authClient} pushClient={pushClient} />}
+          element={
+            <SettingsCoreSlotView
+              authClient={authClient}
+              pushClient={pushClient}
+              authCaps={authCaps}
+            />
+          }
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

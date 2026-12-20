@@ -133,6 +133,7 @@ export function buildTopicPath(topicId: string): string {
 }
 
 export function buildTopicNumberPath(num: number): string {
+  if (!Number.isFinite(num)) return '/topics';
   return `/topics/num/${Math.max(1, Math.trunc(num))}`;
 }
 
@@ -144,6 +145,41 @@ export function buildSettingsPath(section?: string): string {
   return section ? `/settings/${encodeURIComponent(section)}` : '/settings';
 }
 
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u;
+
+/** 严格单斜杠同源回跳路径白名单：阻止协议相对路径、反斜杠、外域与登录死循环。 */
+export function sanitizeReturnTo(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return '/';
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    trimmed.includes('\\') ||
+    CONTROL_CHAR_RE.test(trimmed)
+  ) {
+    return '/';
+  }
+  try {
+    const parsed = new URL(trimmed, 'http://covey.local');
+    if (
+      parsed.origin !== 'http://covey.local' ||
+      !parsed.pathname.startsWith('/') ||
+      parsed.pathname.startsWith('//')
+    ) {
+      return '/';
+    }
+    const norm = parsed.pathname.replace(/\/{2,}/gu, '/').toLowerCase();
+    if (norm === '/login' || norm.startsWith('/login/') || norm === '/pair' || norm.startsWith('/pair/')) {
+      return '/';
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return '/';
+  }
+}
+
 export interface V2RouteMatch {
   def: V2RouteDef;
   params: Record<string, string>;
@@ -151,8 +187,10 @@ export interface V2RouteMatch {
 
 function normalizePathname(raw: string): string {
   const pathOnly = raw.split(/[?#]/u)[0] ?? '/';
-  if (!pathOnly || pathOnly === '/') return '/';
-  return pathOnly.replace(/\/+$/u, '');
+  const prefixed = pathOnly.startsWith('/') ? pathOnly : `/${pathOnly}`;
+  const collapsed = prefixed.replace(/\/{2,}/gu, '/');
+  if (!collapsed || collapsed === '/') return '/';
+  return collapsed.replace(/\/+$/u, '');
 }
 
 /** 精确匹配 pathname 对应的 v2 路由定义与路径参数（保留 /topics/num/:num 优先于 /topics/:id）。 */

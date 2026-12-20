@@ -45,12 +45,14 @@ export interface WsHaltedInfo {
 export interface WsSubscriptionOptions {
   afterStepSeq?: number;
   foldWork?: boolean;
+  jobKey?: string;
 }
 
 interface SubRecord {
   refs: number;
   afterStepSeq?: number;
   foldWork?: boolean;
+  jobKey?: string;
 }
 
 export interface HubWsClientOptions {
@@ -103,8 +105,10 @@ export class HubWsClient {
   private pendingResyncReason: WsResyncReason | null = null;
   private lastResyncReason: WsResyncReason = 'cursor_expired';
   private lastError: string | undefined;
+  private opEpoch = 0;
 
   private readonly subs = new Map<string, SubRecord>();
+  private readonly helloSentSubs = new Set<string>();
   private readonly jobStepSeqs = new Map<string, number>();
 
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -137,14 +141,22 @@ export class HubWsClient {
     return this.resyncAttempts;
   }
 
+  getJobStepSeq(jobKey: string): number | undefined {
+    return this.jobStepSeqs.get(jobKey);
+  }
+
   setCursor(cursor: WsCursor): void {
     this.generation = cursor.generation;
-    this.afterSeq = Math.max(0, Math.trunc(cursor.afterSeq));
+    this.afterSeq = Number.isFinite(cursor.afterSeq) ? Math.max(0, Math.trunc(cursor.afterSeq)) : 0;
   }
 
   start(initialCursor?: WsCursor): void {
     if (initialCursor) this.setCursor(initialCursor);
     this.stopped = false;
+    this.opEpoch += 1;
+    this.clearTimers();
+    this.resyncInFlight = false;
+    this.pendingResyncReason = null;
     this.lastError = undefined;
     if (this.state === 'halted') {
       this.resyncAttempts = 0;
@@ -154,30 +166,42 @@ export class HubWsClient {
 
   stop(): void {
     this.stopped = true;
+    this.opEpoch += 1;
     this.clearTimers();
     this.closeCurrentSocket();
     this.resyncInFlight = false;
     this.pendingResyncReason = null;
+    this.graceUntil = 0;
+    this.reconnectAttempts = 0;
+    this.helloSentSubs.clear();
+    this.jobStepSeqs.clear();
     this.setState('idle');
   }
 
   /** 用户点击手动刷新横幅：重置 3 次熔断计数器并执行一次干净的重同步与重连。 */
   async manualResync(): Promise<void> {
     this.stopped = false;
+    const epoch = ++this.opEpoch;
     this.clearTimers();
     this.closeCurrentSocket();
-    this.resyncInFlight = false;
+    this.helloSentSubs.clear();
+    this.resyncInFlight = true;
     this.pendingResyncReason = null;
     this.resyncAttempts = 0;
     this.reconnectAttempts = 0;
+    this.graceUntil = 0;
     this.lastError = undefined;
+    this.jobStepSeqs.clear();
     this.setState('resyncing');
     try {
       const next = await this.opts.onResync('manual');
-      if (this.stopped) return;
+      if (this.stopped || this.opEpoch !== epoch) return;
+      this.resyncInFlight = false;
       this.setCursor(next);
       this.openSocket();
     } catch (err) {
+      if (this.stopped || this.opEpoch !== epoch) return;
+      this.resyncInFlight = false;
       const message = err instanceof Error ? err.message : String(err);
       this.lastError = message;
       this.resyncAttempts = 1;
@@ -190,13 +214,28 @@ export class HubWsClient {
     const prev = this.subs.get(channel);
     if (prev) {
       prev.refs += 1;
-      if (opts.afterStepSeq !== undefined) prev.afterStepSeq = opts.afterStepSeq;
-      if (opts.foldWork !== undefined) prev.foldWork = opts.foldWork;
+      let changed = false;
+      if (opts.afterStepSeq !== undefined && opts.afterStepSeq !== prev.afterStepSeq) {
+        prev.afterStepSeq = opts.afterStepSeq;
+        changed = true;
+      }
+      if (opts.foldWork !== undefined && opts.foldWork !== prev.foldWork) {
+        prev.foldWork = opts.foldWork;
+        changed = true;
+      }
+      if (opts.jobKey !== undefined && opts.jobKey !== prev.jobKey) {
+        prev.jobKey = opts.jobKey;
+        changed = true;
+      }
+      if (changed && this.state === 'live') {
+        this.sendSubFrame(channel, prev);
+      }
     } else {
       const record: SubRecord = {
         refs: 1,
         afterStepSeq: opts.afterStepSeq,
         foldWork: opts.foldWork,
+        jobKey: opts.jobKey,
       };
       this.subs.set(channel, record);
       if (this.state === 'live') {
@@ -217,6 +256,7 @@ export class HubWsClient {
     prev.refs -= 1;
     if (prev.refs <= 0) {
       this.subs.delete(channel);
+      this.clearJobStepSeqForChannel(channel, prev);
       if (this.state === 'live') {
         this.send({ t: 'unsub', channel });
       }
@@ -281,19 +321,30 @@ export class HubWsClient {
       return;
     }
 
-    const sock = new WebSocketCtor(this.url);
+    let sock: WebSocket;
+    try {
+      sock = new WebSocketCtor(this.url);
+    } catch (err) {
+      this.lastError = err instanceof Error ? err.message : String(err);
+      this.setState('reconnecting');
+      this.scheduleReconnect();
+      return;
+    }
     this.ws = sock;
 
     sock.onopen = () => {
       if (this.ws !== sock || this.stopped) return;
       this.lastInboundAt = Date.now();
       this.startHeartbeat(sock);
+      const subKeys = Array.from(this.subs.keys());
+      this.helloSentSubs.clear();
+      for (const ch of subKeys) this.helloSentSubs.add(ch);
       this.send({
         t: 'hello',
         generation: this.generation,
         after_seq: this.afterSeq,
         client_rev: this.clientRev,
-        subscriptions: Array.from(this.subs.keys()),
+        subscriptions: subKeys,
       });
     };
 
@@ -311,6 +362,8 @@ export class HubWsClient {
       if (this.ws !== sock) return;
       this.ws = null;
       this.stopHeartbeat();
+      this.disarmStableReset();
+      this.helloSentSubs.clear();
       if (this.stopped || this.state === 'halted' || this.resyncInFlight || this.resyncTimer !== null) {
         return;
       }
@@ -323,10 +376,17 @@ export class HubWsClient {
     this.pingTimer = setInterval(() => {
       if (this.ws !== sock || this.stopped) return;
       if (Date.now() - this.lastInboundAt >= this.idleTimeoutMs) {
-        try {
-          sock.close();
-        } catch {
-          /* ignore */
+        this.closeCurrentSocket();
+        this.stopHeartbeat();
+        this.disarmStableReset();
+        this.helloSentSubs.clear();
+        if (
+          !this.stopped &&
+          this.state !== 'halted' &&
+          !this.resyncInFlight &&
+          this.resyncTimer === null
+        ) {
+          this.handleClose(1006);
         }
         return;
       }
@@ -344,12 +404,40 @@ export class HubWsClient {
   private send(frame: WsClientFrame): void {
     const sock = this.ws;
     if (!sock || sock.readyState !== 1) return;
-    sock.send(JSON.stringify(frame));
+    try {
+      sock.send(JSON.stringify(frame));
+    } catch (err) {
+      console.warn('[HubWsClient] 发送 WS 帧失败', err);
+    }
+  }
+
+  private extractJobKeyForChannel(channel: string, record: SubRecord): string | null {
+    if (record.jobKey) return record.jobKey;
+    if (this.jobStepSeqs.has(channel)) return channel;
+    const match = /^(?:turn|job|steps):(.+)$/u.exec(channel);
+    return match ? match[1] : null;
+  }
+
+  private resolveSubStepSeq(channel: string, record: SubRecord): number | undefined {
+    const jobKey = this.extractJobKeyForChannel(channel, record);
+    const tracked = jobKey ? this.jobStepSeqs.get(jobKey) : undefined;
+    if (record.afterStepSeq !== undefined && tracked !== undefined) {
+      return Math.max(record.afterStepSeq, tracked);
+    }
+    return tracked ?? record.afterStepSeq;
+  }
+
+  private clearJobStepSeqForChannel(channel: string, record: SubRecord): void {
+    this.jobStepSeqs.delete(channel);
+    if (record.jobKey) this.jobStepSeqs.delete(record.jobKey);
+    const match = /^(?:turn|job|steps):(.+)$/u.exec(channel);
+    if (match) this.jobStepSeqs.delete(match[1]);
   }
 
   private sendSubFrame(channel: string, record: SubRecord): void {
     const frame: Extract<WsClientFrame, { t: 'sub' }> = { t: 'sub', channel };
-    if (record.afterStepSeq !== undefined) frame.after_step_seq = record.afterStepSeq;
+    const effectiveStepSeq = this.resolveSubStepSeq(channel, record);
+    if (effectiveStepSeq !== undefined) frame.after_step_seq = effectiveStepSeq;
     if (record.foldWork !== undefined) frame.fold_work = record.foldWork;
     this.send(frame);
   }
@@ -359,7 +447,8 @@ export class HubWsClient {
     let frame: WsServerFrame;
     try {
       frame = JSON.parse(raw) as WsServerFrame;
-    } catch {
+    } catch (err) {
+      console.warn('[HubWsClient] 忽略格式错误的 WS 帧', err);
       return;
     }
     if (!frame || typeof frame !== 'object' || typeof frame.t !== 'string') return;
@@ -372,10 +461,23 @@ export class HubWsClient {
         this.graceUntil = 0;
         this.lastError = undefined;
         this.setState('live');
-        this.opts.onHelloOk?.(frame);
-        for (const [channel, record] of this.subs.entries()) {
-          this.sendSubFrame(channel, record);
+
+        for (const sentChannel of this.helloSentSubs) {
+          if (!this.subs.has(sentChannel)) {
+            this.send({ t: 'unsub', channel: sentChannel });
+          }
         }
+        for (const [channel, record] of this.subs.entries()) {
+          const alreadyInHello = this.helloSentSubs.has(channel);
+          const hasExtraOpts =
+            this.resolveSubStepSeq(channel, record) !== undefined || record.foldWork !== undefined;
+          if (!alreadyInHello || hasExtraOpts) {
+            this.sendSubFrame(channel, record);
+          }
+        }
+        this.helloSentSubs.clear();
+
+        this.opts.onHelloOk?.(frame);
         this.armStableReset();
         break;
       }
@@ -385,6 +487,9 @@ export class HubWsClient {
         break;
       }
       case 'delta': {
+        if (typeof frame.seq !== 'number' || !Number.isFinite(frame.seq)) {
+          return;
+        }
         if (this.generation && frame.generation !== this.generation) {
           this.disarmStableReset();
           this.triggerResync('generation_changed');
@@ -396,9 +501,6 @@ export class HubWsClient {
         this.generation = frame.generation;
         this.afterSeq = frame.seq;
         if (frame.seq > this.headSeq) this.headSeq = frame.seq;
-        if (this.resyncAttempts > 0 && this.afterSeq >= this.headSeq) {
-          this.resyncAttempts = 0;
-        }
         this.opts.onDelta?.(frame);
         break;
       }
@@ -407,9 +509,11 @@ export class HubWsClient {
         break;
       }
       case 'turn_step': {
-        const prev = this.jobStepSeqs.get(frame.job_key) ?? 0;
-        if (frame.step_seq > prev) {
-          this.jobStepSeqs.set(frame.job_key, frame.step_seq);
+        if (typeof frame.step_seq === 'number' && Number.isFinite(frame.step_seq)) {
+          const prev = this.jobStepSeqs.get(frame.job_key) ?? 0;
+          if (frame.step_seq > prev) {
+            this.jobStepSeqs.set(frame.job_key, frame.step_seq);
+          }
         }
         this.opts.onTurnStep?.(frame);
         break;
@@ -485,7 +589,9 @@ export class HubWsClient {
   private scheduleReconnect(): void {
     if (this.stopped || this.state === 'halted' || this.reconnectTimer !== null) return;
     const exp = Math.min(this.reconnectAttempts, 6);
-    const delay = Math.min(this.reconnectMaxMs, this.reconnectBaseMs * Math.pow(2, exp));
+    const rawDelay = Math.min(this.reconnectMaxMs, this.reconnectBaseMs * Math.pow(2, exp));
+    const jitter = 0.8 + Math.random() * 0.4;
+    const delay = Math.max(1, Math.round(rawDelay * jitter));
     this.reconnectAttempts += 1;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
@@ -515,21 +621,31 @@ export class HubWsClient {
       return;
     }
 
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.disarmStableReset();
     this.closeCurrentSocket();
     this.stopHeartbeat();
+    this.helloSentSubs.clear();
     this.setState('resyncing');
 
+    const epoch = ++this.opEpoch;
     const attemptIndex = this.resyncAttempts;
     const delay = attemptIndex === 0 ? 0 : this.resyncBaseMs * Math.pow(2, attemptIndex - 1);
 
     const run = async (): Promise<void> => {
-      if (this.stopped || this.state === 'halted') return;
+      if (this.stopped || this.state === 'halted' || this.opEpoch !== epoch) return;
       this.resyncInFlight = true;
       this.resyncAttempts += 1;
       try {
         const nextCursor = await this.opts.onResync(reason);
+        if (this.stopped || this.opEpoch !== epoch) return;
         this.resyncInFlight = false;
-        if (this.stopped) return;
+        if (nextCursor.generation !== this.generation) {
+          this.jobStepSeqs.clear();
+        }
         this.setCursor(nextCursor);
         this.lastError = undefined;
         const queued = this.pendingResyncReason;
@@ -540,8 +656,8 @@ export class HubWsClient {
         }
         this.openSocket();
       } catch (err) {
+        if (this.stopped || this.opEpoch !== epoch) return;
         this.resyncInFlight = false;
-        if (this.stopped) return;
         this.lastError = err instanceof Error ? err.message : String(err);
         this.pendingResyncReason = null;
         if (this.resyncAttempts >= MAX_RESYNC_ATTEMPTS) {
@@ -563,10 +679,14 @@ export class HubWsClient {
   }
 
   private haltResync(): void {
+    this.opEpoch += 1;
     this.clearTimers();
     this.closeCurrentSocket();
     this.resyncInFlight = false;
     this.pendingResyncReason = null;
+    this.graceUntil = 0;
+    this.reconnectAttempts = 0;
+    this.helloSentSubs.clear();
     this.setState('halted');
     this.opts.onHalted?.({
       attempts: this.resyncAttempts,

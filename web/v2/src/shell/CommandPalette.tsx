@@ -41,7 +41,7 @@ const QUICK_ACTIONS: readonly PaletteItem[] = [
     key: 'act:butler',
     kind: 'action',
     title: '打开管家',
-    subtitle: '私聊总入口与并行支线',
+    subtitle: '大厅总入口与同时在做的事',
     path: '/butler',
     tab: { id: 'butler', title: '管家', kind: 'butler' },
   },
@@ -79,6 +79,8 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
   const [selectedIndex, setSelectedIndex] = React.useState(0);
   const [remoteItems, setRemoteItems] = React.useState<readonly SearchResultItem[]>([]);
   const composingRef = React.useRef(false);
+  const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const itemRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
 
   React.useEffect(() => {
     if (!ui.commandPaletteOpen) {
@@ -207,6 +209,23 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
           path: buildProjectPath(r.id),
           tab: { id: key, title: r.title, kind: 'project' },
         });
+      } else if ((r.kind === 'turn' || r.kind === 'question') && (filter === 'all' || filter === 'topics')) {
+        const key = `${r.kind}:${r.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const path =
+          typeof r.number === 'number' && Number.isFinite(r.number) && r.number >= 1
+            ? buildTopicNumberPath(r.number)
+            : buildTopicPath(r.id);
+        out.push({
+          key,
+          kind: 'topic',
+          title: r.title,
+          subtitle: r.snippet ?? (r.kind === 'question' ? '待处理问题卡' : '历史轮次命中'),
+          topicNumber: r.number ?? null,
+          path,
+          tab: { id: key, title: r.title, kind: 'topic' },
+        });
       }
     }
 
@@ -226,6 +245,11 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
   }, [allTopicIds, filter, projectIds, query, remoteItems, store]);
 
   const activeIndex = items.length === 0 ? -1 : Math.min(selectedIndex, items.length - 1);
+
+  React.useEffect(() => {
+    if (!ui.commandPaletteOpen || activeIndex < 0) return;
+    itemRefs.current[activeIndex]?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIndex, ui.commandPaletteOpen]);
 
   const selectItem = (item: PaletteItem): void => {
     if (item.tab) {
@@ -258,6 +282,7 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
         <div className="flex items-center gap-2 border-b border-line px-4 py-3">
           <Search className="size-4 shrink-0 text-ink-3" />
           <input
+            ref={inputRef}
             autoFocus
             type="search"
             value={query}
@@ -272,7 +297,7 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
               composingRef.current = false;
             }}
             onKeyDown={(e) => {
-              if (composingRef.current || e.nativeEvent.isComposing) return;
+              if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'ArrowDown') {
                 e.preventDefault();
                 setSelectedIndex((i) => (items.length === 0 ? 0 : (i + 1) % items.length));
@@ -302,6 +327,7 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
             onValueChange={(next) => {
               setFilter(next);
               setSelectedIndex(0);
+              requestAnimationFrame(() => inputRef.current?.focus());
             }}
             items={[
               { value: 'all', label: '全部' },
@@ -316,12 +342,15 @@ export function CommandPalette({ hubClient }: CommandPaletteProps): React.ReactE
         <div className="max-h-[380px] overflow-y-auto p-2">
           {items.length === 0 ? (
             <div className="px-3 py-8 text-center text-[13px] text-ink-3">
-              没有找到匹配结果，可以输入完整 T 号（如 T123）直接按号定位。
+              没有找到匹配结果，可以输入完整 T 号（如 T12）直接按号定位。
             </div>
           ) : (
             items.map((item, idx) => (
               <button
                 key={item.key}
+                ref={(el) => {
+                  itemRefs.current[idx] = el;
+                }}
                 type="button"
                 onMouseEnter={() => setSelectedIndex(idx)}
                 onClick={() => selectItem(item)}

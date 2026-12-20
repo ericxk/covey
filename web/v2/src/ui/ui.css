@@ -54,6 +54,9 @@
     display: flex;
     pointer-events: none;
   }
+  .v2-drawer-viewport[data-side='left'] {
+    justify-content: flex-start;
+  }
   .v2-drawer-viewport[data-side='right'] {
     justify-content: flex-end;
   }
@@ -78,6 +81,16 @@
   }
   .v2-drawer[data-ending-style] {
     pointer-events: none;
+  }
+  .v2-drawer[data-side='left'] {
+    width: min(300px, 86vw);
+    height: 100%;
+    border-radius: 0 var(--v2-r-card) var(--v2-r-card) 0;
+    transform: translateX(var(--drawer-swipe-movement-x, 0px));
+  }
+  .v2-drawer[data-side='left'][data-starting-style],
+  .v2-drawer[data-side='left'][data-ending-style] {
+    transform: translateX(calc(-100% - 8px));
   }
   .v2-drawer[data-side='right'] {
     width: min(440px, 100%);

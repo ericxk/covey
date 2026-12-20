@@ -1,7 +1,7 @@
 /**
- * 轻量化乐观叠加器（~230 行，取代旧 2,720 行 pendingOps.ts）：
+ * 轻量化乐观叠加器：
  * 仅管理在途 client_op_id 的不可变 overlay，不破坏服务端真源实体；
- * 回执 ack 后等待对应 seq 的 delta 抵达自动收口，失败立刻撤回 overlay，支持按原 opId 幂等重试。
+ * 回执 ack 记录代际与 seq 等待增量流抵达自动收口，失败保留 patch 并撤除 overlay 支持幂等重试。
  */
 import type {
   HubApiError,
@@ -31,7 +31,20 @@ export interface InflightOpRecord {
   sentAt: number;
   attempts: number;
   settledSeq?: number;
+  settledGeneration?: string;
+  ackedAt?: number;
   error?: HubApiError;
+}
+
+export interface ReconcileResult {
+  settled: number;
+  affectedKeys: string[];
+}
+
+export interface ReconcileOptions {
+  settleOtherGenerations?: boolean;
+  maxAckAgeMs?: number;
+  now?: number;
 }
 
 /** 根据常见本地写命令自动推导可逆的乐观 overlay；其余复杂命令仅追踪在途状态不猜字段。 */
@@ -54,7 +67,7 @@ export function deriveOptimisticPatch(req: HubOpRequest): OptimisticPatch | unde
       return {
         entity: 'topic',
         id: topicId,
-        fields: { pinned_at: p.pinned === false ? null : Date.now() },
+        fields: { pinned_at: p.pinned === false ? null : Math.floor(Date.now() / 1000) },
       };
     case 'topic_rename':
       if (!topicId || typeof p.title !== 'string') return undefined;
@@ -82,10 +95,12 @@ export function deriveOptimisticPatch(req: HubOpRequest): OptimisticPatch | unde
 
 export class OptimisticOpsManager {
   private readonly ops = new Map<string, InflightOpRecord>();
+  private readonly opOrder = new Map<string, number>();
   private readonly entityOps = new Map<string, string[]>();
   private readonly entityOverlayVer = new Map<string, number>();
   private snapshotCache: readonly InflightOpRecord[] = Object.freeze([]);
   private version = 0;
+  private nextOrder = 1;
 
   private entityKey(entity: WsEntityType, id: string): string {
     return `${entity}:${id}`;
@@ -102,12 +117,44 @@ export class OptimisticOpsManager {
     this.snapshotCache = Object.freeze(Array.from(this.ops.values()));
   }
 
+  private linkEntityOp(entity: WsEntityType, id: string, opId: string): void {
+    const key = this.entityKey(entity, id);
+    const list = this.entityOps.get(key) ?? [];
+    if (list.includes(opId)) return;
+    const order = this.opOrder.get(opId) ?? this.nextOrder;
+    let insertAt = list.length;
+    for (let i = 0; i < list.length; i += 1) {
+      const existingOrder = this.opOrder.get(list[i]) ?? 0;
+      if (order < existingOrder) {
+        insertAt = i;
+        break;
+      }
+    }
+    list.splice(insertAt, 0, opId);
+    this.entityOps.set(key, list);
+  }
+
   getVersion(): number {
     return this.version;
   }
 
   getEntityOverlayVersion(entity: WsEntityType, id: string): number {
     return this.entityOverlayVer.get(this.entityKey(entity, id)) ?? 0;
+  }
+
+  hasActiveEntityOverlay(entity: WsEntityType): boolean {
+    const prefix = `${entity}:`;
+    for (const [key, list] of this.entityOps.entries()) {
+      if (key.startsWith(prefix) && list.length > 0) return true;
+    }
+    return false;
+  }
+
+  hasAckedOps(): boolean {
+    for (const rec of this.ops.values()) {
+      if (rec.status === 'acked') return true;
+    }
+    return false;
   }
 
   getAll(): readonly InflightOpRecord[] {
@@ -126,6 +173,15 @@ export class OptimisticOpsManager {
       throw new Error(`非法写命令：${String(req.kind)}`);
     }
     const opId = options?.opId?.trim() || generateOpId();
+    const existing = this.ops.get(opId);
+    if (existing) {
+      if (existing.status === 'acked') {
+        return { record: existing, affectedKey: null };
+      }
+      const retried = this.markRetrying(opId, options?.now);
+      return { record: retried.record ?? existing, affectedKey: retried.affectedKey };
+    }
+
     const patch = options?.patch ?? deriveOptimisticPatch(req);
     const record: InflightOpRecord = {
       opId,
@@ -139,21 +195,22 @@ export class OptimisticOpsManager {
       attempts: 1,
     };
     this.ops.set(opId, record);
+    this.opOrder.set(opId, this.nextOrder++);
 
     let affectedKey: string | null = null;
     if (patch) {
-      const key = this.bumpEntity(patch.entity, patch.id);
-      const list = this.entityOps.get(key) ?? [];
-      list.push(opId);
-      this.entityOps.set(key, list);
-      affectedKey = key;
+      this.linkEntityOp(patch.entity, patch.id, opId);
+      affectedKey = this.bumpEntity(patch.entity, patch.id);
     }
     this.rebuildSnapshot();
     return { record, affectedKey };
   }
 
-  /** 标记用同一 opId 发起幂等重试（服务端 client_ops 保证不重复执行）。 */
-  markRetrying(opId: string, now?: number): { record: InflightOpRecord | null; affectedKey: string | null } {
+  /** 标记用同一 opId 发起幂等重试（从 failed 恢复时按原顺序重挂乐观 overlay）。 */
+  markRetrying(
+    opId: string,
+    now?: number,
+  ): { record: InflightOpRecord | null; affectedKey: string | null } {
     const prev = this.ops.get(opId);
     if (!prev || prev.status === 'acked') return { record: null, affectedKey: null };
     const next: InflightOpRecord = {
@@ -164,20 +221,28 @@ export class OptimisticOpsManager {
       error: undefined,
     };
     this.ops.set(opId, next);
-    const affectedKey = next.patch ? this.bumpEntity(next.patch.entity, next.patch.id) : null;
+    let affectedKey: string | null = null;
+    if (next.patch) {
+      this.linkEntityOp(next.patch.entity, next.patch.id, opId);
+      affectedKey = this.bumpEntity(next.patch.entity, next.patch.id);
+    }
     this.rebuildSnapshot();
     return { record: next, affectedKey };
   }
 
-  /** 收到 POST /api/v1/ops 成功回执：若 store.seq 已追上则立刻收口，否则保留 overlay 等 delta 抵达。 */
+  /** 收到 POST /api/v1/ops 成功回执：仅同代且 store.seq 已追上时当场收口，否则保留 overlay 等 delta/bootstrap。 */
   acknowledge(
     opId: string,
     response: HubOpResponse,
     currentSeq: number,
+    currentGeneration?: string,
+    now?: number,
   ): { settled: boolean; affectedKey: string | null } {
     const prev = this.ops.get(opId);
     if (!prev) return { settled: false, affectedKey: null };
-    if (currentSeq >= response.seq) {
+    const sameGeneration =
+      !currentGeneration || !response.generation || currentGeneration === response.generation;
+    if (sameGeneration && currentSeq >= response.seq) {
       const affectedKey = this.removeInternal(opId);
       this.rebuildSnapshot();
       return { settled: true, affectedKey };
@@ -186,13 +251,15 @@ export class OptimisticOpsManager {
       ...prev,
       status: 'acked',
       settledSeq: response.seq,
+      settledGeneration: response.generation,
+      ackedAt: now ?? Date.now(),
       error: undefined,
     });
     this.rebuildSnapshot();
     return { settled: false, affectedKey: null };
   }
 
-  /** 写命令失败：撤除乐观 overlay 还原真源实体，并保留失败记录供界面提示或清理。 */
+  /** 写命令失败：撤除乐观 overlay 还原真源实体，并保留 patch 供后续按原 opId 幂等重试。 */
   fail(opId: string, error: HubApiError): { affectedKey: string | null } {
     const prev = this.ops.get(opId);
     if (!prev) return { affectedKey: null };
@@ -203,7 +270,6 @@ export class OptimisticOpsManager {
     }
     this.ops.set(opId, {
       ...prev,
-      patch: undefined,
       status: 'failed',
       error,
     });
@@ -211,38 +277,73 @@ export class OptimisticOpsManager {
     return { affectedKey };
   }
 
-  dismiss(opId: string): { affectedKey: string | null } {
+  dismiss(opId: string): { dismissed: boolean; affectedKey: string | null } {
+    if (!this.ops.has(opId)) return { dismissed: false, affectedKey: null };
     const affectedKey = this.removeInternal(opId);
-    if (affectedKey !== null || this.ops.size !== this.snapshotCache.length) {
-      this.rebuildSnapshot();
-    }
-    return { affectedKey };
+    this.rebuildSnapshot();
+    return { dismissed: true, affectedKey };
   }
 
-  /** 当 WS delta 或 bootstrap 推进游标到 seq 时，自动收口所有已落库的 acked 操作。 */
-  reconcileSeq(seq: number): string[] {
-    const affected: string[] = [];
-    for (const [opId, rec] of this.ops.entries()) {
-      if (rec.status === 'acked' && rec.settledSeq !== undefined && rec.settledSeq <= seq) {
+  dismissFailed(): { dismissed: number; affectedKeys: string[] } {
+    let dismissed = 0;
+    const affectedKeys: string[] = [];
+    for (const [opId, rec] of Array.from(this.ops.entries())) {
+      if (rec.status !== 'failed') continue;
+      const key = this.removeInternal(opId);
+      dismissed += 1;
+      if (key) affectedKeys.push(key);
+    }
+    if (dismissed > 0) this.rebuildSnapshot();
+    return { dismissed, affectedKeys };
+  }
+
+  /** 当 WS delta 或 bootstrap 推进游标/切代时，收口同代已追平、跨代旧 acked 或超时兜底操作。 */
+  reconcileSeq(seq: number, generation?: string, opts?: ReconcileOptions): ReconcileResult {
+    const affectedKeys: string[] = [];
+    let settled = 0;
+    const now = opts?.now ?? Date.now();
+    const maxAckAgeMs = opts?.maxAckAgeMs;
+    const settleOtherGenerations = Boolean(opts?.settleOtherGenerations);
+
+    for (const [opId, rec] of Array.from(this.ops.entries())) {
+      if (rec.status !== 'acked') continue;
+      const hasBothGen = Boolean(generation && rec.settledGeneration);
+      const isDifferentGen = hasBothGen && rec.settledGeneration !== generation;
+      const isSameGenCaughtUp =
+        !isDifferentGen && rec.settledSeq !== undefined && rec.settledSeq <= seq;
+      const isStaleOtherGen = settleOtherGenerations && isDifferentGen;
+      const isExpiredFallback =
+        maxAckAgeMs !== undefined &&
+        rec.ackedAt !== undefined &&
+        now - rec.ackedAt >= maxAckAgeMs;
+
+      if (isSameGenCaughtUp || isStaleOtherGen || isExpiredFallback) {
         const key = this.removeInternal(opId);
-        if (key) affected.push(key);
+        settled += 1;
+        if (key) affectedKeys.push(key);
       }
     }
-    if (affected.length > 0 || this.ops.size !== this.snapshotCache.length) {
+
+    if (settled > 0) {
       this.rebuildSnapshot();
     }
-    return affected;
+    return { settled, affectedKeys };
   }
 
   clear(): string[] {
-    const keys = Array.from(this.entityOps.keys());
+    const keys = new Set<string>(this.entityOps.keys());
+    for (const rec of this.ops.values()) {
+      if (rec.patch) keys.add(this.entityKey(rec.patch.entity, rec.patch.id));
+    }
     for (const key of keys) {
       this.entityOverlayVer.set(key, (this.entityOverlayVer.get(key) ?? 0) + 1);
     }
+    const hadAny = this.ops.size > 0;
     this.ops.clear();
+    this.opOrder.clear();
     this.entityOps.clear();
-    this.rebuildSnapshot();
-    return keys;
+    if (hadAny) this.rebuildSnapshot();
+    return Array.from(keys);
   }
 
   /** 按入队顺序叠加作用于指定实体的在途 overlay；无在途 overlay 时零拷贝返回原对象。 */
@@ -274,6 +375,7 @@ export class OptimisticOpsManager {
     const prev = this.ops.get(opId);
     if (!prev) return null;
     this.ops.delete(opId);
+    this.opOrder.delete(opId);
     if (prev.patch) {
       this.unlinkEntityOp(prev.patch.entity, prev.patch.id, opId);
       return this.bumpEntity(prev.patch.entity, prev.patch.id);
@@ -284,12 +386,29 @@ export class OptimisticOpsManager {
 
 export interface OptimisticStoreTarget {
   getSeq(): number;
-  enqueueOp(req: HubOpRequest, options?: { opId?: string; patch?: OptimisticPatch }): InflightOpRecord;
+  getOp?(opId: string): InflightOpRecord | undefined;
+  enqueueOp(
+    req: HubOpRequest,
+    options?: { opId?: string; patch?: OptimisticPatch },
+  ): InflightOpRecord;
+  markOpRetrying?(opId: string): InflightOpRecord | null;
   acknowledgeOp(opId: string, res: HubOpResponse): void;
   failOp(opId: string, error: HubApiError): void;
 }
 
-/** 端到端发送幂等写命令：入队乐观叠加 → POST /api/v1/ops → 按回执或错误收口/回滚。 */
+function buildRejectedOpError(res: HubOpResponse): HubRequestError {
+  const resultObj = res?.result && typeof res.result === 'object' ? res.result : null;
+  const rawMessage =
+    resultObj && typeof resultObj.message === 'string' && resultObj.message.trim()
+      ? resultObj.message.trim()
+      : '服务端拒绝了该写操作';
+  return new HubRequestError(200, {
+    code: 'bad_request',
+    message: rawMessage,
+  });
+}
+
+/** 端到端发送幂等写命令：入队乐观叠加 → POST /api/v1/ops → 校 res.ok 按回执或错误收口/回滚。 */
 export async function executeOptimisticOp(
   store: OptimisticStoreTarget,
   client: Pick<HubClient, 'sendOp'>,
@@ -299,6 +418,9 @@ export async function executeOptimisticOp(
   const record = store.enqueueOp(req, options);
   try {
     const res = await client.sendOp(req, record.opId, options?.signal);
+    if (!res || res.ok === false) {
+      throw buildRejectedOpError(res);
+    }
     store.acknowledgeOp(record.opId, res);
     return res;
   } catch (err) {
@@ -310,6 +432,43 @@ export async function executeOptimisticOp(
             message: err instanceof Error ? err.message : String(err),
           };
     store.failOp(record.opId, apiError);
+    throw err;
+  }
+}
+
+/** 基于已有 failed/pending opId 发起幂等重试，重挂保留的乐观 overlay 并复用原 opId。 */
+export async function retryOptimisticOp(
+  store: OptimisticStoreTarget,
+  client: Pick<HubClient, 'sendOp'>,
+  opId: string,
+  signal?: AbortSignal,
+): Promise<HubOpResponse> {
+  const retried = store.markOpRetrying?.(opId);
+  if (!retried) {
+    throw new Error(`找不到可重试的在途操作：${opId}`);
+  }
+  const req: HubOpRequest = {
+    kind: retried.kind,
+    target: retried.target,
+    ...(retried.expectRev !== undefined ? { expect_rev: retried.expectRev } : {}),
+    payload: retried.payload,
+  };
+  try {
+    const res = await client.sendOp(req, retried.opId, signal);
+    if (!res || res.ok === false) {
+      throw buildRejectedOpError(res);
+    }
+    store.acknowledgeOp(retried.opId, res);
+    return res;
+  } catch (err) {
+    const apiError: HubApiError =
+      err instanceof HubRequestError
+        ? err.apiError
+        : {
+            code: 'hub_unavailable',
+            message: err instanceof Error ? err.message : String(err),
+          };
+    store.failOp(retried.opId, apiError);
     throw err;
   }
 }

@@ -22,8 +22,8 @@ import {
 import { STATE_LOOK } from '@v2/shared';
 import {
   useActiveRunIds,
+  useConnMeta,
   useDeskTopicIds,
-  useMeta,
   usePendingQuestionIds,
   usePinnedTopicIds,
   useProject,
@@ -171,6 +171,7 @@ const ProjectTreeRow = React.memo(function ProjectTreeRow({
         <button
           type="button"
           aria-label={expanded ? '收起子话题' : '展开子话题'}
+          aria-expanded={hasChildren ? expanded : undefined}
           disabled={!hasChildren}
           onClick={() => onToggle(project.id)}
           className={cn(
@@ -230,6 +231,22 @@ const ProjectTreeRow = React.memo(function ProjectTreeRow({
   );
 });
 
+function useIsCoarsePointer(): boolean {
+  const read = (): boolean =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const [coarse, setCoarse] = React.useState(read);
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(pointer: coarse)');
+    const sync = (): void => setCoarse(mq.matches);
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+  return coarse;
+}
+
 export interface LeftTreeProps {
   onNavigateDone?: () => void;
   className?: string;
@@ -239,21 +256,50 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
   const store = useStore();
   const navigate = useNavigate();
   const location = useLocation();
-  const meta = useMeta();
+  const conn = useConnMeta();
   const ui = useShellUi();
   const pendingQuestions = usePendingQuestionIds();
   const activeRuns = useActiveRunIds();
   const pinnedIds = usePinnedTopicIds();
   const projectIds = useProjectIds();
   const deskTopicIds = useDeskTopicIds();
+  const isCoarse = useIsCoarsePointer();
 
-  const deskScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const treeScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const deskListRef = React.useRef<HTMLDivElement | null>(null);
+  const [scrollMargin, setScrollMargin] = React.useState(0);
+
+  React.useLayoutEffect(() => {
+    const syncMargin = (): void => {
+      const container = treeScrollRef.current;
+      const listEl = deskListRef.current;
+      if (!container || !listEl) return;
+      const nextMargin = Math.max(
+        0,
+        Math.round(listEl.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop),
+      );
+      setScrollMargin((prev) => (prev === nextMargin ? prev : nextMargin));
+    };
+    syncMargin();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(syncMargin);
+    if (treeScrollRef.current) ro.observe(treeScrollRef.current);
+    if (deskListRef.current) ro.observe(deskListRef.current);
+    return () => ro.disconnect();
+  }, [pinnedIds.length, projectIds.length, ui.expandedProjects]);
+
+  const rowHeight = isCoarse ? 46 : 34;
   const deskVirtualizer = useVirtualizer({
     count: deskTopicIds.length,
-    getScrollElement: () => deskScrollRef.current,
-    estimateSize: () => 34,
+    getScrollElement: () => treeScrollRef.current,
+    estimateSize: () => rowHeight,
+    scrollMargin,
     overscan: 8,
   });
+
+  React.useEffect(() => {
+    deskVirtualizer.measure();
+  }, [deskVirtualizer, rowHeight]);
 
   const go = React.useCallback(
     (
@@ -316,11 +362,11 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
   };
 
   const connDot =
-    meta.connState === 'live'
+    conn.connState === 'live'
       ? 'bg-ok'
-      : meta.connState === 'halted' || meta.connState === 'offline'
+      : conn.connState === 'halted' || conn.connState === 'offline'
         ? 'bg-err'
-        : meta.connState === 'grace'
+        : conn.connState === 'grace'
           ? 'bg-brand'
           : 'bg-warn';
 
@@ -343,7 +389,7 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
             C
           </span>
           <span>Covey</span>
-          <span className={cn('size-2 rounded-full', connDot)} title={`连接状态：${meta.connState}`} />
+          <span className={cn('size-2 rounded-full', connDot)} title={`连接状态：${conn.connState}`} />
         </button>
         <IconButton
           label={ui.theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
@@ -369,8 +415,8 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
         </button>
       </div>
 
-      {/* 一级导航与专项树 */}
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 pb-2">
+      {/* 单滚动容器：统一承载一级导航、置顶、专项树与在手话题虚拟列表 */}
+      <div ref={treeScrollRef} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 pb-2">
         <nav className="flex flex-col gap-0.5" aria-label="核心视图">
           <NavRow
             active={location.pathname === '/'}
@@ -437,16 +483,16 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
           )}
         </section>
 
-        {/* 在手话题虚拟列表 */}
-        <section aria-label="在手话题" className="flex min-h-[120px] flex-1 flex-col">
+        {/* 在手话题虚拟列表（共用外层单滚动容器，空态保留容器结构） */}
+        <section aria-label="在手话题" className="flex shrink-0 flex-col">
           <div className="flex shrink-0 items-center justify-between px-2 pb-1 text-[11px] font-semibold text-ink-3">
             <span>在手话题</span>
             <span className="font-mono tabular-nums">{deskTopicIds.length}</span>
           </div>
-          {deskTopicIds.length === 0 ? (
-            <p className="m-0 px-2 py-1 text-[12px] text-ink-3">暂无在手话题</p>
-          ) : (
-            <div ref={deskScrollRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div ref={deskListRef} className="w-full">
+            {deskTopicIds.length === 0 ? (
+              <p className="m-0 px-2 py-1 text-[12px] text-ink-3">暂无在手话题</p>
+            ) : (
               <div
                 className="relative w-full"
                 style={{ height: `${deskVirtualizer.getTotalSize()}px` }}
@@ -460,7 +506,7 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
                       className="absolute top-0 left-0 w-full"
                       style={{
                         height: `${vRow.size}px`,
-                        transform: `translateY(${vRow.start}px)`,
+                        transform: `translateY(${vRow.start - deskVirtualizer.options.scrollMargin}px)`,
                       }}
                     >
                       <TopicLeafRow
@@ -472,8 +518,8 @@ export function LeftTree({ onNavigateDone, className }: LeftTreeProps): React.Re
                   );
                 })}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </section>
       </div>
 

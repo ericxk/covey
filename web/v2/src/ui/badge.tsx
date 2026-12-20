@@ -114,7 +114,7 @@ export function StatusBadge({
         }}
         className={cn(
           shell,
-          'v2-focus v2-hit cursor-pointer border-0 bg-err text-brand-fg disabled:cursor-default',
+          'v2-focus v2-hit cursor-pointer border-0 bg-err text-err-fg disabled:cursor-default',
           className,
         )}
       >
@@ -124,8 +124,8 @@ export function StatusBadge({
   }
 
   const toneClass: Record<Status, string> = {
-    done: 'bg-ok text-brand-fg',
-    failed: 'bg-err text-brand-fg',
+    done: 'bg-ok text-ok-fg',
+    failed: 'bg-err text-err-fg',
     waiting: 'bg-warn-tint text-warn',
     running: 'bg-brand-tint text-brand-ink',
     idle: 'bg-hover-2 text-ink-3',

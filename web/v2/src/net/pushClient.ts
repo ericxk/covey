@@ -32,6 +32,7 @@ export interface PushEnvSnapshot {
   hasServiceWorker: boolean;
   hasPushManager: boolean;
   notificationPermission: NotificationPermission | null;
+  isSecureContext?: boolean;
 }
 
 const IOS_INSTALL_GUIDE: readonly string[] = [
@@ -39,6 +40,8 @@ const IOS_INSTALL_GUIDE: readonly string[] = [
   '向下滑动并选择「添加到主屏幕」',
   '从主屏幕打开 Covey 后，再点一次「开启推送」',
 ];
+
+const DEFAULT_SW_READY_TIMEOUT_MS = 8_000;
 
 function readBrowserEnv(): PushEnvSnapshot {
   if (typeof window === 'undefined' || typeof navigator === 'undefined') {
@@ -50,6 +53,7 @@ function readBrowserEnv(): PushEnvSnapshot {
       hasServiceWorker: false,
       hasPushManager: false,
       notificationPermission: null,
+      isSecureContext: false,
     };
   }
   const nav = navigator as Navigator & { standalone?: boolean };
@@ -64,16 +68,26 @@ function readBrowserEnv(): PushEnvSnapshot {
     hasPushManager: 'PushManager' in window,
     notificationPermission:
       typeof Notification !== 'undefined' ? Notification.permission : null,
+    isSecureContext: Boolean(window.isSecureContext),
   };
 }
 
-/** 探测当前设备是否具备 Web Push 条件；iOS Safari 非主屏幕模式返回 ios_install_required。 */
+/** 探测当前设备是否具备 Web Push 条件；先核验安全上下文，再识别 iOS Safari 非主屏幕模式。 */
 export function detectPushEnvironment(snapshot?: PushEnvSnapshot): PushEnvironmentInfo {
   const env = snapshot ?? readBrowserEnv();
   const isIos =
     /iPhone|iPad|iPod/iu.test(env.userAgent) ||
     (/Macintosh/iu.test(env.userAgent) && env.maxTouchPoints > 1);
   const isStandalone = env.standaloneMedia || env.navigatorStandalone;
+
+  if (env.isSecureContext === false) {
+    return {
+      state: 'unsupported',
+      isIos,
+      isStandalone,
+      guideSteps: ['当前页面未运行在 HTTPS 安全上下文中，浏览器不允许开启推送通知'],
+    };
+  }
 
   if (isIos && !isStandalone) {
     return {
@@ -113,52 +127,122 @@ export function detectPushEnvironment(snapshot?: PushEnvSnapshot): PushEnvironme
 export interface SwRegistrationHandle {
   registration: ServiceWorkerRegistration;
   applyUpdate: () => void;
+  dispose: () => void;
 }
 
 export async function registerServiceWorker(opts?: {
   onUpdateReady?: (applyUpdate: () => void) => void;
   onNavigate?: (url: string) => void;
+  onControllerChange?: () => void;
 }): Promise<SwRegistrationHandle | null> {
   if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
     return null;
   }
 
+  const sw = navigator.serviceWorker;
+  let disposed = false;
+  let reloading = false;
+
+  const onMessage = (event: MessageEvent): void => {
+    if (disposed) return;
+    const data = event.data as { type?: string; url?: string } | null;
+    if (data && data.type === 'COVEY_NAVIGATE' && typeof data.url === 'string') {
+      opts?.onNavigate?.(data.url);
+    }
+  };
+
   if (opts?.onNavigate) {
-    navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
-      const data = event.data as { type?: string; url?: string } | null;
-      if (data && data.type === 'COVEY_NAVIGATE' && typeof data.url === 'string') {
-        opts.onNavigate?.(data.url);
-      }
-    });
+    sw.addEventListener('message', onMessage);
   }
 
-  const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  let registration: ServiceWorkerRegistration;
+  try {
+    registration = await sw.register('/sw.js', { scope: '/' });
+  } catch (err) {
+    if (opts?.onNavigate) sw.removeEventListener('message', onMessage);
+    throw err;
+  }
+
+  const onControllerChange = (): void => {
+    if (disposed || reloading) return;
+    reloading = true;
+    if (opts?.onControllerChange) {
+      opts.onControllerChange();
+    } else if (typeof window !== 'undefined') {
+      window.location.reload();
+    }
+  };
 
   const applyUpdate = (): void => {
-    registration.waiting?.postMessage({ type: 'SKIP_WAITING' });
+    if (disposed || reloading) return;
+    const waiting = registration.waiting;
+    if (!waiting) return;
+    sw.addEventListener('controllerchange', onControllerChange, { once: true });
+    waiting.postMessage({ type: 'SKIP_WAITING' });
   };
+
+  const onUpdateFound = (): void => {
+    if (disposed) return;
+    const installing = registration.installing;
+    if (!installing) return;
+    installing.addEventListener('statechange', () => {
+      if (!disposed && installing.state === 'installed' && sw.controller) {
+        opts?.onUpdateReady?.(applyUpdate);
+      }
+    });
+  };
+
+  registration.addEventListener('updatefound', onUpdateFound);
 
   if (registration.waiting) {
     opts?.onUpdateReady?.(applyUpdate);
   }
 
-  registration.addEventListener('updatefound', () => {
-    const installing = registration.installing;
-    if (!installing) return;
-    installing.addEventListener('statechange', () => {
-      if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-        opts?.onUpdateReady?.(applyUpdate);
-      }
-    });
-  });
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    if (opts?.onNavigate) sw.removeEventListener('message', onMessage);
+    sw.removeEventListener('controllerchange', onControllerChange);
+    registration.removeEventListener('updatefound', onUpdateFound);
+  };
 
-  return { registration, applyUpdate };
+  return { registration, applyUpdate, dispose };
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function waitForServiceWorkerReady(timeoutMs: number): Promise<ServiceWorkerRegistration> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('等待 Service Worker 就绪超时，请刷新页面后重试'));
+    }, timeoutMs);
+    navigator.serviceWorker.ready
+      .then((reg) => {
+        clearTimeout(timer);
+        resolve(reg);
+      })
+      .catch((err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+  });
+}
+
+export interface PushUnsubscribeOptions {
+  endpoint?: string;
+  isCurrentDevice?: boolean;
 }
 
 export interface PushClient {
   getEnvironment(): PushEnvironmentInfo;
-  enableFromUserGesture(opts?: { label?: string }): Promise<PushSubscriptionRecord>;
-  unsubscribe(subscriptionId: string): Promise<{ ok: boolean }>;
+  enableFromUserGesture(opts?: { label?: string; readyTimeoutMs?: number }): Promise<PushSubscriptionRecord>;
+  unsubscribe(subscriptionId: string, opts?: PushUnsubscribeOptions): Promise<{ ok: boolean }>;
   sendTest(): Promise<{ ok: boolean }>;
 }
 
@@ -169,13 +253,16 @@ export function createPushClient(hub: HubClient): PushClient {
     },
 
     /** 必须在用户点击手势回调内调用，以符合 iOS/Safari 与现代浏览器的权限触发约束。 */
-    async enableFromUserGesture(opts?: { label?: string }): Promise<PushSubscriptionRecord> {
+    async enableFromUserGesture(opts?: {
+      label?: string;
+      readyTimeoutMs?: number;
+    }): Promise<PushSubscriptionRecord> {
       const env = detectPushEnvironment();
       if (env.state === 'ios_install_required') {
         throw new Error('iOS Safari 需要先通过「分享 → 添加到主屏幕」安装后再开启推送通知');
       }
       if (env.state === 'unsupported') {
-        throw new Error('当前浏览器不支持 Web Push 通知');
+        throw new Error(env.guideSteps[0] ?? '当前浏览器不支持 Web Push 通知');
       }
       if (env.state === 'denied') {
         throw new Error('通知权限已被拒绝，请在浏览器设置里重新开启');
@@ -193,17 +280,28 @@ export function createPushClient(hub: HubClient): PushClient {
       if (!handle) {
         throw new Error('无法注册 Service Worker');
       }
-      const readyReg = await navigator.serviceWorker.ready;
+      const readyReg = await waitForServiceWorkerReady(
+        opts?.readyTimeoutMs ?? DEFAULT_SW_READY_TIMEOUT_MS,
+      );
       const { public_key: publicKey } = await hub.request<{ public_key: string }>(
         `${PUSH_PREFIX}/vapid-public-key`,
         { method: 'GET' },
       );
+      const expectedKey = base64UrlToBytes(publicKey);
 
       let subscription = await readyReg.pushManager.getSubscription();
+      if (subscription) {
+        const currentKeyBuf = subscription.options?.applicationServerKey;
+        const currentKey = currentKeyBuf ? new Uint8Array(currentKeyBuf) : null;
+        if (!currentKey || !sameBytes(currentKey, expectedKey)) {
+          await subscription.unsubscribe().catch(() => false);
+          subscription = null;
+        }
+      }
       if (!subscription) {
         subscription = await readyReg.pushManager.subscribe({
           userVisibleOnly: true,
-          applicationServerKey: base64UrlToBytes(publicKey),
+          applicationServerKey: expectedKey,
         });
       }
 
@@ -226,11 +324,21 @@ export function createPushClient(hub: HubClient): PushClient {
       });
     },
 
-    async unsubscribe(subscriptionId: string): Promise<{ ok: boolean }> {
-      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    async unsubscribe(
+      subscriptionId: string,
+      opts?: PushUnsubscribeOptions,
+    ): Promise<{ ok: boolean }> {
+      const shouldUnsubLocal = Boolean(opts?.isCurrentDevice) || typeof opts?.endpoint === 'string';
+      if (shouldUnsubLocal && typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         const reg = await navigator.serviceWorker.getRegistration('/');
         const existing = await reg?.pushManager.getSubscription();
-        await existing?.unsubscribe();
+        if (
+          existing &&
+          (opts?.isCurrentDevice === true ||
+            (typeof opts?.endpoint === 'string' && existing.endpoint === opts.endpoint))
+        ) {
+          await existing.unsubscribe();
+        }
       }
       return hub.request<{ ok: boolean }>(
         `${PUSH_PREFIX}/subscriptions/${encodeURIComponent(subscriptionId)}`,

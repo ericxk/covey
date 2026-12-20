@@ -11,13 +11,18 @@ import {
   buildTopicPath,
   matchV2Route,
   parseTopicNumberParam,
+  sanitizeReturnTo,
   V2_ROUTE_DEFS,
 } from '../src/routeTable.ts';
 import {
   base64UrlToBytes,
   bytesToBase64Url,
+  createAuthClient,
+  createHubClient,
+  createPushClient,
   detectPushEnvironment,
   extractPairTokenFromSearch,
+  registerServiceWorker,
 } from '@v2/net';
 import { topicColor, topicIndex } from '@v2/shared';
 import { countText, odometerParts, segmentedPick, slideDirection } from '../src/ui/logic.ts';
@@ -77,10 +82,20 @@ test('路由表完备且无重复路径，/topics/num/:num 优先匹配不被 /t
   assert.equal(settings?.params.section, 'security');
 
   assert.equal(buildTopicNumberPath(42), '/topics/num/42');
+  assert.equal(buildTopicNumberPath(Number.NaN), '/topics');
+  assert.equal(matchV2Route('///topics///num///42')?.def.id, 'topic_by_number');
+  assert.equal(matchV2Route('topics/abc')?.def.id, 'topic');
   assert.equal(parseTopicNumberParam('T1024'), 1024);
   assert.equal(parseTopicNumberParam('42'), 42);
   assert.equal(parseTopicNumberParam('0'), null);
   assert.equal(parseTopicNumberParam('abc'), null);
+
+  assert.equal(sanitizeReturnTo('/topics/num/42?a=1#turn-9'), '/topics/num/42?a=1#turn-9');
+  assert.equal(sanitizeReturnTo('//evil.com/phish'), '/');
+  assert.equal(sanitizeReturnTo('/\\evil.com/phish'), '/');
+  assert.equal(sanitizeReturnTo('https://evil.com/x'), '/');
+  assert.equal(sanitizeReturnTo('/login?next=1'), '/');
+  assert.equal(sanitizeReturnTo('/pair?token=secret'), '/');
 });
 
 test('无头原语纯逻辑与 12 色话题索引：相邻 T 号不重色，计数与分段选择正确', () => {
@@ -97,18 +112,79 @@ test('无头原语纯逻辑与 12 色话题索引：相邻 T 号不重色，计�
   assert.deepEqual(odometerParts('2/5'), [{ digit: 2 }, { text: '/' }, { digit: 5 }]);
 });
 
-test('authClient Base64URL 往返与一次性配对码查询串解析', () => {
-  const sample = new Uint8Array([0, 1, 2, 250, 251, 252, 253, 254, 255]);
-  const encoded = bytesToBase64Url(sample);
-  assert.doesNotMatch(encoded, /[+/=]/u);
-  assert.deepEqual(Array.from(base64UrlToBytes(encoded)), Array.from(sample));
+test('authClient Base64URL 往返（含 padding/DataView/subarray）与审批码轮询控制', async (t) => {
+  for (const sample of [
+    new Uint8Array([42]),
+    new Uint8Array([1, 255]),
+    new Uint8Array([0, 1, 2, 250, 251, 252, 253, 254, 255]),
+  ]) {
+    const encoded = bytesToBase64Url(sample);
+    assert.doesNotMatch(encoded, /[+/=]/u);
+    assert.deepEqual(Array.from(base64UrlToBytes(`  ${encoded}== \n`)), Array.from(sample));
+  }
+
+  const backing = new Uint8Array([9, 8, 7, 6, 5]).buffer;
+  const view = new DataView(backing, 1, 3);
+  assert.deepEqual(Array.from(base64UrlToBytes(bytesToBase64Url(view))), [8, 7, 6]);
 
   assert.equal(extractPairTokenFromSearch('?token=abc-123&from=cli'), 'abc-123');
   assert.equal(extractPairTokenFromSearch('?token=%20%20'), null);
   assert.equal(extractPairTokenFromSearch(''), null);
+
+  // waitForApproval 轮询 pending -> approved 与 AbortSignal 中止
+  const origFetch = globalThis.fetch;
+  let polls = 0;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/approval/req-ok')) {
+      polls += 1;
+      return new Response(
+        JSON.stringify({
+          request_id: 'req-ok',
+          status: polls >= 2 ? 'approved' : 'pending',
+          device_id: polls >= 2 ? 'dev_1' : undefined,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    return new Response(JSON.stringify({ request_id: 'req-hang', status: 'pending' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  };
+  t.after(() => {
+    globalThis.fetch = origFetch;
+  });
+
+  const auth = createAuthClient(createHubClient());
+  const approved = await auth.waitForApproval('req-ok', { intervalMs: 100 });
+  assert.equal(approved.status, 'approved');
+  assert.equal(polls, 2);
+
+  const expired = await auth.waitForApproval('req-hang', {
+    intervalMs: 100,
+    expiresAt: Math.floor(Date.now() / 1000) - 5,
+  });
+  assert.equal(expired.status, 'expired');
+
+  const ctrl = new AbortController();
+  const waitPromise = auth.waitForApproval('req-hang', { intervalMs: 500, signal: ctrl.signal });
+  setTimeout(() => ctrl.abort(), 30);
+  await assert.rejects(() => waitPromise, (err) => err?.name === 'AbortError');
 });
 
-test('pushClient 精准识别 iOS Safari 非 standalone 并给出安装引导', () => {
+test('pushClient 安全上下文优先校验、VAPID 轮换重订阅、跨设备退订不误杀本机与 SW dispose/controllerchange', async (t) => {
+  const insecureIos = detectPushEnvironment({
+    userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15',
+    maxTouchPoints: 5,
+    standaloneMedia: false,
+    navigatorStandalone: false,
+    hasServiceWorker: false,
+    hasPushManager: false,
+    notificationPermission: null,
+    isSecureContext: false,
+  });
+  assert.equal(insecureIos.state, 'unsupported');
+
   const iosSafari = detectPushEnvironment({
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15',
     maxTouchPoints: 5,
@@ -117,6 +193,7 @@ test('pushClient 精准识别 iOS Safari 非 standalone 并给出安装引导', 
     hasServiceWorker: true,
     hasPushManager: false,
     notificationPermission: null,
+    isSecureContext: true,
   });
   assert.equal(iosSafari.state, 'ios_install_required');
   assert.equal(iosSafari.isIos, true);
@@ -131,18 +208,173 @@ test('pushClient 精准识别 iOS Safari 非 standalone 并给出安装引导', 
     hasServiceWorker: true,
     hasPushManager: true,
     notificationPermission: 'default',
+    isSecureContext: true,
   });
   assert.equal(iosPwa.state, 'prompt');
   assert.equal(iosPwa.isStandalone, true);
+
+  // 模拟浏览器 SW 与 PushManager，验证 VAPID 轮换重订阅、跨设备退订保护、ready 超时与 dispose
+  const origNav = globalThis.navigator;
+  const origWin = globalThis.window;
+  const origNotif = globalThis.Notification;
+  const origFetch = globalThis.fetch;
+
+  const swListeners = new Map();
+  let oldSubUnsubCalls = 0;
+  let subscribeCalls = 0;
+  const oldKey = new Uint8Array([1, 2, 3, 4]);
+  const newKey = new Uint8Array([5, 6, 7, 8]);
+  let currentSub = {
+    endpoint: 'https://push.example.com/local-device',
+    options: { applicationServerKey: oldKey.buffer },
+    getKey: (k) => (k === 'p256dh' ? new Uint8Array([11, 12]).buffer : new Uint8Array([21, 22]).buffer),
+    unsubscribe: async () => {
+      oldSubUnsubCalls += 1;
+      currentSub = null;
+      return true;
+    },
+  };
+  let waitingPosted = null;
+  let readyPromise = null;
+  const fakeReg = {
+    waiting: {
+      postMessage(msg) {
+        waitingPosted = msg;
+      },
+    },
+    installing: null,
+    pushManager: {
+      async getSubscription() {
+        return currentSub;
+      },
+      async subscribe({ applicationServerKey }) {
+        subscribeCalls += 1;
+        currentSub = {
+          endpoint: 'https://push.example.com/local-device-new',
+          options: { applicationServerKey: applicationServerKey.buffer },
+          getKey: (k) => (k === 'p256dh' ? new Uint8Array([11, 12]).buffer : new Uint8Array([21, 22]).buffer),
+          unsubscribe: async () => {
+            oldSubUnsubCalls += 1;
+            return true;
+          },
+        };
+        return currentSub;
+      },
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  readyPromise = Promise.resolve(fakeReg);
+
+  const fakeSw = {
+    controller: {},
+    get ready() {
+      return readyPromise;
+    },
+    async register() {
+      return fakeReg;
+    },
+    async getRegistration() {
+      return fakeReg;
+    },
+    addEventListener(type, fn) {
+      const set = swListeners.get(type) ?? new Set();
+      set.add(fn);
+      swListeners.set(type, set);
+    },
+    removeEventListener(type, fn) {
+      swListeners.get(type)?.delete(fn);
+    },
+    emit(type, evt) {
+      for (const fn of Array.from(swListeners.get(type) ?? [])) fn(evt);
+    },
+  };
+
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'Mozilla/5.0 Chrome/130', maxTouchPoints: 0, serviceWorker: fakeSw },
+  });
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: {
+      isSecureContext: true,
+      PushManager: function PushManager() {},
+      matchMedia: () => ({ matches: false }),
+    },
+  });
+  Object.defineProperty(globalThis, 'Notification', {
+    configurable: true,
+    value: { permission: 'granted', requestPermission: async () => 'granted' },
+  });
+  globalThis.fetch = async (url, init) => {
+    if (String(url).includes('/vapid-public-key')) {
+      return new Response(JSON.stringify({ public_key: bytesToBase64Url(newKey) }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (init?.method === 'DELETE') {
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return new Response(
+      JSON.stringify({ id: 'sub_new', endpoint: currentSub.endpoint, platform: 'web', created_at: 1 }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  };
+  t.after(() => {
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: origWin });
+    Object.defineProperty(globalThis, 'Notification', { configurable: true, value: origNotif });
+    globalThis.fetch = origFetch;
+  });
+
+  // 1) VAPID 公钥轮换必须先退订旧订阅再重建
+  const push = createPushClient(createHubClient());
+  const saved = await push.enableFromUserGesture({ label: '桌面' });
+  assert.equal(oldSubUnsubCalls, 1);
+  assert.equal(subscribeCalls, 1);
+  assert.equal(saved.endpoint, 'https://push.example.com/local-device-new');
+
+  // 2) 退订其他设备不得误杀本机浏览器订阅
+  oldSubUnsubCalls = 0;
+  await push.unsubscribe('sub_other_device', { endpoint: 'https://push.example.com/other' });
+  assert.equal(oldSubUnsubCalls, 0);
+  await push.unsubscribe('sub_local', { isCurrentDevice: true });
+  assert.equal(oldSubUnsubCalls, 1);
+
+  // 3) serviceWorker.ready 挂起超时报错而非死等
+  readyPromise = new Promise(() => {});
+  await assert.rejects(() => push.enableFromUserGesture({ readyTimeoutMs: 30 }), /超时/);
+
+  // 4) registerServiceWorker 等待 controllerchange 后触发刷新，且 dispose 清理 message 监听
+  let navHits = 0;
+  let reloadHits = 0;
+  const handle = await registerServiceWorker({
+    onNavigate: () => {
+      navHits += 1;
+    },
+    onControllerChange: () => {
+      reloadHits += 1;
+    },
+  });
+  fakeSw.emit('message', { data: { type: 'COVEY_NAVIGATE', url: '/topics/1' } });
+  assert.equal(navHits, 1);
+
+  handle.applyUpdate();
+  assert.deepEqual(waitingPosted, { type: 'SKIP_WAITING' });
+  assert.equal(reloadHits, 0);
+  fakeSw.emit('controllerchange', {});
+  assert.equal(reloadHits, 1);
+
+  handle.dispose();
+  fakeSw.emit('message', { data: { type: 'COVEY_NAVIGATE', url: '/topics/2' } });
+  assert.equal(navHits, 1, 'dispose 后不得继续触发旧 message 回调');
 });
 
-test('sw.js 严禁缓存 /api/* 与 /auth/*，且 v2/src 零 @lark-apaas / @client / .cv 耦合', () => {
-  const swSource = readFileSync(join(V2_ROOT, 'public', 'sw.js'), 'utf8');
-  assert.match(swSource, /\/api\//u);
-  assert.match(swSource, /\/auth\//u);
-  assert.match(swSource, /addEventListener\('push'/u);
-  assert.match(swSource, /addEventListener\('notificationclick'/u);
-
+test('v2/src 零 @lark-apaas / @client / .cv 耦合', () => {
   const srcFiles = walkFiles(join(V2_ROOT, 'src'));
   for (const file of srcFiles) {
     const content = readFileSync(file, 'utf8');

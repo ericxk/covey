@@ -5,11 +5,15 @@
  * - 管理全局唯一 rightRail 单槽互斥状态、工作标签栏与轻量化 optimisticOps。
  */
 import {
+  STATE_LOOK,
   WS_ENTITY_TYPES,
   type BootstrapPayload,
   type HubApiError,
   type HubOpRequest,
   type HubOpResponse,
+  type ToneKey,
+  type TopicDeskEntity,
+  type TopicEntity,
   type TurnStepEntity,
   type WsEntityType,
   type WsServerFrame,
@@ -20,13 +24,26 @@ import {
   type InflightOpRecord,
   type OptimisticPatch,
   type OptimisticStoreTarget,
+  type ReconcileOptions,
 } from './optimisticOps';
-import { buildAllIndices, sameStringArray } from './reducer';
 import {
+  buildAllIndices,
+  buildProjectIndices,
+  buildQuestionIndices,
+  buildTopicIndices,
+  buildTurnIndices,
+  repositionTopicId,
+  sameStringArray,
+} from './reducer';
+import {
+  createInitialConnMeta,
+  createInitialCursorMeta,
   createInitialMeta,
   createInitialShellUi,
   EMPTY_RIGHT_RAIL,
   MAX_WORK_TABS,
+  type ConnMeta,
+  type CursorMeta,
   type EntityRecordMap,
   type RightRailSlot,
   type RightRailState,
@@ -42,6 +59,9 @@ export type StoreListener = () => void;
 
 const EMPTY_STEPS: readonly TurnStepEntity[] = Object.freeze([]);
 const EMPTY_IDS: readonly string[] = Object.freeze([]);
+const DEFAULT_ACK_FALLBACK_MS = 15_000;
+const TOPIC_STRUCTURAL_KEYS = new Set(['pinned_at', 'dismissed', 'custody', 'project_id', 'number']);
+const DESK_STRUCTURAL_KEYS = new Set(['in_desk', 'closed']);
 
 type TableSet = { [K in WsEntityType]: Map<string, EntityRecordMap[K]> };
 
@@ -59,10 +79,131 @@ function createEmptyTables(): TableSet {
   };
 }
 
+function isValidTone(value: unknown): value is ToneKey {
+  return typeof value === 'string' && value in STATE_LOOK;
+}
+
+function buildUpsertedRecord(
+  entity: WsEntityType,
+  canonicalId: string,
+  frameId: string,
+  rev: number,
+  existing: Record<string, unknown> | undefined,
+  patch: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const safePatch = patch ?? {};
+  if (existing) {
+    const merged: Record<string, unknown> = {
+      ...existing,
+      ...safePatch,
+      id: existing.id ?? frameId,
+      rev,
+    };
+    if (entity === 'topic' || entity === 'project') {
+      merged.tone = isValidTone(merged.tone)
+        ? merged.tone
+        : isValidTone(existing.tone)
+          ? existing.tone
+          : 'idle';
+    }
+    if (entity === 'topic_desk') {
+      merged.topic_id = canonicalId;
+    }
+    return merged;
+  }
+
+  switch (entity) {
+    case 'topic': {
+      const tone = isValidTone(safePatch.tone) ? safePatch.tone : 'idle';
+      return {
+        number: null,
+        title: '',
+        project_id: null,
+        custody: 'owner',
+        pinned_at: null,
+        unread: false,
+        dismissed: false,
+        updated_at: 0,
+        ...safePatch,
+        tone,
+        id: canonicalId,
+        rev,
+      };
+    }
+    case 'topic_desk':
+      return {
+        id: frameId,
+        in_desk: false,
+        custody: 'owner',
+        unread: false,
+        closed: false,
+        updated_at: 0,
+        ...safePatch,
+        topic_id: canonicalId,
+        rev,
+      };
+    case 'project': {
+      const tone = isValidTone(safePatch.tone) ? safePatch.tone : 'idle';
+      return {
+        title: '',
+        mode: 'project',
+        status: 'active',
+        pending_count: 0,
+        running_count: 0,
+        updated_at: 0,
+        ...safePatch,
+        tone,
+        id: canonicalId,
+        rev,
+      };
+    }
+    case 'turn':
+      return {
+        job_key: canonicalId,
+        topic_id: '',
+        track: 0,
+        status: 'queued',
+        started_at: 0,
+        ...safePatch,
+        id: canonicalId,
+        rev,
+      };
+    case 'question':
+      return {
+        token: canonicalId,
+        topic_id: '',
+        project_id: null,
+        title: '',
+        status: 'open',
+        created_at: 0,
+        ...safePatch,
+        id: canonicalId,
+        rev,
+      };
+    default:
+      return { ...safePatch, id: canonicalId, rev };
+  }
+}
+
+function isStructuralPatch(patch: OptimisticPatch | undefined): boolean {
+  if (!patch) return false;
+  if (patch.entity === 'topic') {
+    return Object.keys(patch.fields).some((k) => TOPIC_STRUCTURAL_KEYS.has(k));
+  }
+  if (patch.entity === 'topic_desk') {
+    return Object.keys(patch.fields).some((k) => DESK_STRUCTURAL_KEYS.has(k));
+  }
+  return false;
+}
+
 export class EntityStore implements OptimisticStoreTarget {
+  private connMeta: ConnMeta = createInitialConnMeta();
+  private cursorMeta: CursorMeta = createInitialCursorMeta();
   private meta: StoreMeta = createInitialMeta();
   private tables: TableSet = createEmptyTables();
   private readonly entityVersions = new Map<string, number>();
+  private readonly tombstones = new Map<string, number>();
+  private readonly topicDeskAliases = new Map<string, string>();
   private readonly overlayCache = new Map<
     string,
     { entityVer: number; overlayVer: number; value: unknown }
@@ -83,12 +224,26 @@ export class EntityStore implements OptimisticStoreTarget {
   private readonly listeners = new Map<string, Set<StoreListener>>();
   private readonly dirtyKeys = new Set<string>();
   private flushScheduled = false;
+  private rafId: number | null = null;
+  private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private ackFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly ackFallbackMs: number;
 
-  constructor(initialTheme: ThemeMode = 'light') {
+  constructor(initialTheme: ThemeMode = 'light', opts?: { ackFallbackMs?: number }) {
     this.ui = createInitialShellUi(initialTheme);
+    this.ackFallbackMs = opts?.ackFallbackMs ?? DEFAULT_ACK_FALLBACK_MS;
   }
 
-  // ── 精细频道订阅与 rAF 批合 ──────────────────────────────────────────────
+  dispose(): void {
+    this.cancelScheduledFlush();
+    if (this.ackFallbackTimer !== null) {
+      clearTimeout(this.ackFallbackTimer);
+      this.ackFallbackTimer = null;
+    }
+    this.dirtyKeys.clear();
+  }
+
+  // ── 精细频道订阅与批合/同步派发 ───────────────────────────────────────────
 
   subscribeKey(key: string, listener: StoreListener): () => void {
     let bucket = this.listeners.get(key);
@@ -109,20 +264,40 @@ export class EntityStore implements OptimisticStoreTarget {
     return this.subscribeKey(`entity:${entity}:${id}`, listener);
   }
 
+  private cancelScheduledFlush(): void {
+    this.flushScheduled = false;
+    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.fallbackTimer !== null) {
+      clearTimeout(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+  }
+
   private markDirty(key: string): void {
     this.dirtyKeys.add(key);
     if (this.flushScheduled) return;
     this.flushScheduled = true;
     if (typeof requestAnimationFrame === 'function') {
-      requestAnimationFrame(() => this.flush());
+      this.rafId = requestAnimationFrame(() => this.flush());
+      this.fallbackTimer = setTimeout(() => this.flush(), 50);
     } else {
       queueMicrotask(() => this.flush());
     }
   }
 
-  /** 立即冲刷当前所有脏频道（同一帧每个监听函数最多被唤醒一次）。 */
+  private markDirtyImmediate(...keys: string[]): void {
+    for (const key of keys) {
+      this.dirtyKeys.add(key);
+    }
+    this.flush();
+  }
+
+  /** 立即冲刷当前所有脏频道（同一帧每个监听函数最多被唤醒一次，单个监听异常不影响其余监听）。 */
   flush(): void {
-    this.flushScheduled = false;
+    this.cancelScheduledFlush();
     if (this.dirtyKeys.size === 0) return;
     const keys = Array.from(this.dirtyKeys);
     this.dirtyKeys.clear();
@@ -136,7 +311,11 @@ export class EntityStore implements OptimisticStoreTarget {
       }
     }
     for (const listener of toNotify) {
-      listener();
+      try {
+        listener();
+      } catch (err) {
+        console.error('[EntityStore] 订阅监听执行异常', err);
+      }
     }
   }
 
@@ -146,8 +325,20 @@ export class EntityStore implements OptimisticStoreTarget {
     return this.meta;
   }
 
+  getConnMeta(): ConnMeta {
+    return this.connMeta;
+  }
+
+  getCursorMeta(): CursorMeta {
+    return this.cursorMeta;
+  }
+
   getSeq(): number {
-    return this.meta.seq;
+    return this.cursorMeta.seq;
+  }
+
+  getOp(opId: string): InflightOpRecord | undefined {
+    return this.optimistic.get(opId);
   }
 
   getEntityVersion(entity: WsEntityType, id: string): number {
@@ -238,42 +429,96 @@ export class EntityStore implements OptimisticStoreTarget {
 
   // ── 服务端状态写入：Bootstrap / Delta / TurnLive / TurnStep / ConnState ────
 
+  private updateMetaSlices(
+    connPatch?: Partial<ConnMeta>,
+    cursorPatch?: Partial<CursorMeta>,
+    immediate = false,
+  ): void {
+    let connChanged = false;
+    let cursorChanged = false;
+
+    if (connPatch) {
+      const nextConn: ConnMeta = { ...this.connMeta, ...connPatch };
+      if (
+        nextConn.connState !== this.connMeta.connState ||
+        nextConn.graceUntil !== this.connMeta.graceUntil ||
+        nextConn.hubRev !== this.connMeta.hubRev ||
+        nextConn.bootstrapped !== this.connMeta.bootstrapped ||
+        nextConn.resyncAttempts !== this.connMeta.resyncAttempts ||
+        nextConn.resyncError !== this.connMeta.resyncError
+      ) {
+        this.connMeta = nextConn;
+        connChanged = true;
+      }
+    }
+
+    if (cursorPatch) {
+      const nextCursor: CursorMeta = { ...this.cursorMeta, ...cursorPatch };
+      if (
+        nextCursor.generation !== this.cursorMeta.generation ||
+        nextCursor.seq !== this.cursorMeta.seq ||
+        nextCursor.headSeq !== this.cursorMeta.headSeq ||
+        nextCursor.minSeq !== this.cursorMeta.minSeq
+      ) {
+        this.cursorMeta = nextCursor;
+        cursorChanged = true;
+      }
+    }
+
+    if (!connChanged && !cursorChanged) return;
+    this.meta = { ...this.cursorMeta, ...this.connMeta };
+    if (connChanged) this.markDirty('conn');
+    if (cursorChanged) this.markDirty('cursor');
+    this.markDirty('meta');
+    if (immediate) this.flush();
+  }
+
   setConnState(
     connState: WsConnState,
     info?: { graceUntil?: number; attempts?: number; error?: string },
   ): void {
-    const nextGrace = info?.graceUntil ?? this.meta.graceUntil;
-    const nextAttempts = info?.attempts ?? this.meta.resyncAttempts;
-    const nextError = info && 'error' in info ? info.error : this.meta.resyncError;
-    if (
-      this.meta.connState === connState &&
-      this.meta.graceUntil === nextGrace &&
-      this.meta.resyncAttempts === nextAttempts &&
-      this.meta.resyncError === nextError
-    ) {
-      return;
-    }
-    this.meta = {
-      ...this.meta,
-      connState,
-      graceUntil: nextGrace,
-      resyncAttempts: nextAttempts,
-      resyncError: nextError,
-    };
-    this.markDirty('meta');
+    const nextGrace = info?.graceUntil ?? this.connMeta.graceUntil;
+    const nextAttempts = info?.attempts ?? this.connMeta.resyncAttempts;
+    const nextError = info && 'error' in info ? info.error : this.connMeta.resyncError;
+    this.updateMetaSlices(
+      {
+        connState,
+        graceUntil: nextGrace,
+        resyncAttempts: nextAttempts,
+        resyncError: nextError,
+      },
+      undefined,
+      true,
+    );
   }
 
   applyBootstrap(payload: BootstrapPayload): void {
+    const generationChanged =
+      Boolean(this.cursorMeta.generation) && this.cursorMeta.generation !== payload.generation;
     const prevIds = new Map<WsEntityType, Set<string>>();
     for (const type of WS_ENTITY_TYPES) {
       prevIds.set(type, new Set(this.tables[type].keys()));
     }
 
     const nextTables = createEmptyTables();
+    this.topicDeskAliases.clear();
+    if (generationChanged) {
+      this.tombstones.clear();
+    }
+
     const put = <K extends WsEntityType>(type: K, list?: readonly EntityRecordMap[K][]): void => {
       if (!list) return;
       for (const item of list) {
-        nextTables[type].set(item.id, item);
+        if (type === 'topic_desk') {
+          const desk = item as TopicDeskEntity;
+          const key = desk.topic_id || desk.id;
+          nextTables.topic_desk.set(key, { ...desk, topic_id: key });
+          if (desk.id && desk.id !== key) {
+            this.topicDeskAliases.set(desk.id, key);
+          }
+        } else {
+          nextTables[type].set(item.id, item);
+        }
       }
     };
 
@@ -290,6 +535,26 @@ export class EntityStore implements OptimisticStoreTarget {
     this.tables = nextTables;
     this.overlayCache.clear();
 
+    // 清理旧代或已不在活跃运行集中的 turnLive / turnSteps，避免旧运行态遮盖新快照
+    const activeJobKeys = new Set<string>();
+    if (payload.active_runs) {
+      for (const run of payload.active_runs) {
+        if (run.job_key) activeJobKeys.add(run.job_key);
+      }
+    }
+    for (const jobKey of Array.from(this.turnLive.keys())) {
+      if (generationChanged || !activeJobKeys.has(jobKey)) {
+        this.turnLive.delete(jobKey);
+        this.markDirty(`turnLive:${jobKey}`);
+      }
+    }
+    if (generationChanged) {
+      for (const jobKey of Array.from(this.turnSteps.keys())) {
+        this.turnSteps.delete(jobKey);
+        this.markDirty(`turnSteps:${jobKey}`);
+      }
+    }
+
     for (const type of WS_ENTITY_TYPES) {
       const oldSet = prevIds.get(type) ?? new Set<string>();
       const newMap = this.tables[type];
@@ -303,69 +568,131 @@ export class EntityStore implements OptimisticStoreTarget {
       }
     }
 
-    this.meta = {
-      ...this.meta,
-      generation: payload.generation,
-      seq: payload.head_seq,
-      headSeq: payload.head_seq,
-      minSeq: payload.min_seq ?? this.meta.minSeq,
-      hubRev: payload.hub_rev ?? this.meta.hubRev,
-      bootstrapped: true,
-    };
-    this.markDirty('meta');
+    this.updateMetaSlices(
+      {
+        hubRev: payload.hub_rev ?? this.connMeta.hubRev,
+        bootstrapped: true,
+      },
+      {
+        generation: payload.generation,
+        seq: payload.head_seq,
+        headSeq: payload.head_seq,
+        minSeq:
+          payload.min_seq !== undefined
+            ? payload.min_seq
+            : generationChanged
+              ? 0
+              : this.cursorMeta.minSeq,
+      },
+      false,
+    );
 
-    this.reconcileOptimisticSeq(payload.head_seq);
+    this.reconcileOptimisticSeq(payload.head_seq, payload.generation, {
+      settleOtherGenerations: true,
+    });
     this.syncIndices(true);
+    this.flush();
   }
 
   applyHelloOk(frame: Extract<WsServerFrame, { t: 'hello_ok' }>): void {
-    this.meta = {
-      ...this.meta,
-      generation: frame.generation,
-      headSeq: frame.head_seq,
-      minSeq: frame.min_seq,
-    };
-    this.markDirty('meta');
+    // 已完成 bootstrap 且代际不一致时等待 resync bootstrap 切换，避免把旧 seq 挂在新 generation 上
+    if (
+      this.connMeta.bootstrapped &&
+      this.cursorMeta.generation &&
+      frame.generation !== this.cursorMeta.generation
+    ) {
+      return;
+    }
+    this.updateMetaSlices(
+      undefined,
+      {
+        generation: frame.generation,
+        headSeq: frame.head_seq,
+        minSeq: frame.min_seq,
+      },
+      false,
+    );
+    this.reconcileOptimisticSeq(this.cursorMeta.seq, frame.generation, {
+      maxAckAgeMs: this.ackFallbackMs,
+    });
   }
 
   applyDelta(frame: Extract<WsServerFrame, { t: 'delta' }>): boolean {
-    if (this.meta.generation && frame.generation !== this.meta.generation) {
+    if (!frame || !(frame.entity in this.tables)) {
       return false;
     }
-    if (frame.seq <= this.meta.seq) {
+    if (this.cursorMeta.generation && frame.generation !== this.cursorMeta.generation) {
+      return false;
+    }
+    if (typeof frame.seq !== 'number' || !Number.isFinite(frame.seq) || frame.seq <= this.cursorMeta.seq) {
       return false;
     }
 
     const table = this.tables[frame.entity] as unknown as Map<string, Record<string, unknown>>;
-    const existing = table.get(frame.id);
+    const canonicalId = this.resolveCanonicalId(frame.entity, frame.id, frame.patch);
+    const existing = table.get(canonicalId);
+    const tombKey = `${frame.entity}:${canonicalId}`;
+    const tombRev = this.tombstones.get(tombKey) ?? -1;
+
+    const advanceCursor = (): void => {
+      this.updateMetaSlices(
+        undefined,
+        {
+          generation: frame.generation,
+          seq: frame.seq,
+          headSeq: Math.max(this.cursorMeta.headSeq, frame.seq),
+        },
+        false,
+      );
+      this.reconcileOptimisticSeq(frame.seq, frame.generation);
+    };
 
     if (frame.op === 'delete') {
-      if (existing) {
-        table.delete(frame.id);
-        this.bumpEntityVersion(frame.entity, frame.id);
-        this.recomputeIndexIfNeeded(frame.entity, existing, undefined);
-      }
-    } else {
-      const prevRev = typeof existing?.rev === 'number' ? existing.rev : -1;
-      if (existing && frame.rev < prevRev) {
+      const existingRev = typeof existing?.rev === 'number' ? existing.rev : -1;
+      const minAcceptableRev = Math.max(existingRev, tombRev);
+      if (typeof frame.rev === 'number' && frame.rev < minAcceptableRev) {
+        advanceCursor();
         return false;
       }
-      const nextRecord = existing
-        ? { ...existing, ...frame.patch, id: frame.id, rev: frame.rev }
-        : { id: frame.id, rev: frame.rev, ...frame.patch };
-      table.set(frame.id, nextRecord);
-      this.bumpEntityVersion(frame.entity, frame.id);
-      this.recomputeIndexIfNeeded(frame.entity, existing, nextRecord);
+      this.tombstones.set(tombKey, Math.max(minAcceptableRev, frame.rev));
+      if (existing) {
+        table.delete(canonicalId);
+        if (frame.entity === 'turn' && typeof existing.job_key === 'string' && existing.job_key) {
+          const jk = existing.job_key;
+          if (this.turnLive.delete(jk)) this.markDirty(`turnLive:${jk}`);
+          if (this.turnSteps.delete(jk)) this.markDirty(`turnSteps:${jk}`);
+        }
+        this.bumpEntityVersion(frame.entity, canonicalId);
+        this.recomputeIndexIfNeeded(frame.entity, canonicalId, existing, undefined);
+      }
+      advanceCursor();
+      return true;
     }
 
-    this.meta = {
-      ...this.meta,
-      generation: frame.generation,
-      seq: frame.seq,
-      headSeq: Math.max(this.meta.headSeq, frame.seq),
-    };
-    this.markDirty('meta');
-    this.reconcileOptimisticSeq(frame.seq);
+    const existingRev = typeof existing?.rev === 'number' ? existing.rev : -1;
+    if ((existing && frame.rev < existingRev) || (tombRev >= 0 && frame.rev <= tombRev)) {
+      advanceCursor();
+      return false;
+    }
+    if (tombRev >= 0 && frame.rev > tombRev) {
+      this.tombstones.delete(tombKey);
+    }
+
+    const nextRecord = buildUpsertedRecord(
+      frame.entity,
+      canonicalId,
+      frame.id,
+      frame.rev,
+      existing,
+      frame.patch,
+    );
+    if (frame.entity === 'topic_desk' && frame.id !== canonicalId) {
+      this.topicDeskAliases.set(frame.id, canonicalId);
+    }
+    table.set(canonicalId, nextRecord);
+    this.bumpEntityVersion(frame.entity, canonicalId);
+    this.recomputeIndexIfNeeded(frame.entity, canonicalId, existing, nextRecord);
+    advanceCursor();
     return true;
   }
 
@@ -412,42 +739,165 @@ export class EntityStore implements OptimisticStoreTarget {
   ): InflightOpRecord {
     const { record, affectedKey } = this.optimistic.enqueue(req, options);
     this.markDirty('inflight');
-    if (affectedKey) this.markDirty(`entity:${affectedKey}`);
+    if (affectedKey) {
+      this.overlayCache.delete(affectedKey);
+      this.markDirty(`entity:${affectedKey}`);
+    }
+    if (isStructuralPatch(record.patch)) {
+      this.syncTopicIndices(false);
+    }
+    this.flush();
     return record;
   }
 
   markOpRetrying(opId: string): InflightOpRecord | null {
     const { record, affectedKey } = this.optimistic.markRetrying(opId);
-    if (record) this.markDirty('inflight');
-    if (affectedKey) this.markDirty(`entity:${affectedKey}`);
+    if (!record) return null;
+    this.markDirty('inflight');
+    if (affectedKey) {
+      this.overlayCache.delete(affectedKey);
+      this.markDirty(`entity:${affectedKey}`);
+    }
+    if (isStructuralPatch(record.patch)) {
+      this.syncTopicIndices(false);
+    }
+    this.flush();
     return record;
   }
 
   acknowledgeOp(opId: string, response: HubOpResponse): void {
-    const { affectedKey } = this.optimistic.acknowledge(opId, response, this.meta.seq);
+    const prevPatch = this.optimistic.get(opId)?.patch;
+    const { settled, affectedKey } = this.optimistic.acknowledge(
+      opId,
+      response,
+      this.cursorMeta.seq,
+      this.cursorMeta.generation,
+    );
     this.markDirty('inflight');
-    if (affectedKey) this.markDirty(`entity:${affectedKey}`);
+    if (affectedKey) {
+      this.overlayCache.delete(affectedKey);
+      this.markDirty(`entity:${affectedKey}`);
+    }
+    if (settled && isStructuralPatch(prevPatch)) {
+      this.syncTopicIndices(false);
+    }
+    this.refreshAckFallbackTimer();
+    this.flush();
   }
 
   failOp(opId: string, error: HubApiError): void {
+    const prevPatch = this.optimistic.get(opId)?.patch;
     const { affectedKey } = this.optimistic.fail(opId, error);
     this.markDirty('inflight');
-    if (affectedKey) this.markDirty(`entity:${affectedKey}`);
+    if (affectedKey) {
+      this.overlayCache.delete(affectedKey);
+      this.markDirty(`entity:${affectedKey}`);
+    }
+    if (isStructuralPatch(prevPatch)) {
+      this.syncTopicIndices(false);
+    }
+    this.refreshAckFallbackTimer();
+    this.flush();
   }
 
   dismissOp(opId: string): void {
-    const { affectedKey } = this.optimistic.dismiss(opId);
+    const prevPatch = this.optimistic.get(opId)?.patch;
+    const { dismissed, affectedKey } = this.optimistic.dismiss(opId);
+    if (!dismissed) return;
     this.markDirty('inflight');
-    if (affectedKey) this.markDirty(`entity:${affectedKey}`);
+    if (affectedKey) {
+      this.overlayCache.delete(affectedKey);
+      this.markDirty(`entity:${affectedKey}`);
+    }
+    if (isStructuralPatch(prevPatch)) {
+      this.syncTopicIndices(false);
+    }
+    this.refreshAckFallbackTimer();
+    this.flush();
   }
 
-  private reconcileOptimisticSeq(seq: number): void {
-    const affected = this.optimistic.reconcileSeq(seq);
-    if (affected.length === 0) return;
+  dismissFailedOps(): number {
+    const { dismissed, affectedKeys } = this.optimistic.dismissFailed();
+    if (dismissed === 0) return 0;
     this.markDirty('inflight');
-    for (const key of affected) {
+    let touchTopicIdx = false;
+    for (const key of affectedKeys) {
+      this.overlayCache.delete(key);
       this.markDirty(`entity:${key}`);
+      if (key.startsWith('topic:') || key.startsWith('topic_desk:')) touchTopicIdx = true;
     }
+    if (touchTopicIdx) this.syncTopicIndices(false);
+    this.flush();
+    return dismissed;
+  }
+
+  clearOps(): void {
+    const affected = this.optimistic.clear();
+    if (this.ackFallbackTimer !== null) {
+      clearTimeout(this.ackFallbackTimer);
+      this.ackFallbackTimer = null;
+    }
+    this.markDirty('inflight');
+    let touchTopicIdx = false;
+    for (const key of affected) {
+      this.overlayCache.delete(key);
+      this.markDirty(`entity:${key}`);
+      if (key.startsWith('topic:') || key.startsWith('topic_desk:')) touchTopicIdx = true;
+    }
+    if (touchTopicIdx) this.syncTopicIndices(false);
+    this.flush();
+  }
+
+  settleExpiredOps(maxAgeMs: number = this.ackFallbackMs, now?: number): number {
+    const settled = this.reconcileOptimisticSeq(this.cursorMeta.seq, this.cursorMeta.generation, {
+      maxAckAgeMs: maxAgeMs,
+      now,
+    });
+    if (settled > 0) this.flush();
+    return settled;
+  }
+
+  private refreshAckFallbackTimer(): void {
+    if (!this.optimistic.hasAckedOps()) {
+      if (this.ackFallbackTimer !== null) {
+        clearTimeout(this.ackFallbackTimer);
+        this.ackFallbackTimer = null;
+      }
+      return;
+    }
+    if (this.ackFallbackTimer !== null || this.ackFallbackMs <= 0) return;
+    const timer = setTimeout(() => {
+      this.ackFallbackTimer = null;
+      this.settleExpiredOps(this.ackFallbackMs);
+      this.refreshAckFallbackTimer();
+    }, this.ackFallbackMs);
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer && typeof timer.unref === 'function') {
+      timer.unref();
+    }
+    this.ackFallbackTimer = timer;
+  }
+
+  private reconcileOptimisticSeq(
+    seq: number,
+    generation?: string,
+    opts?: ReconcileOptions,
+  ): number {
+    const { settled, affectedKeys } = this.optimistic.reconcileSeq(seq, generation, opts);
+    if (settled === 0) return 0;
+    this.markDirty('inflight');
+    let touchTopicIdx = false;
+    for (const key of affectedKeys) {
+      this.overlayCache.delete(key);
+      this.markDirty(`entity:${key}`);
+      if (key.startsWith('topic:') || key.startsWith('topic_desk:')) {
+        touchTopicIdx = true;
+      }
+    }
+    if (touchTopicIdx) {
+      this.syncTopicIndices(false);
+    }
+    this.refreshAckFallbackTimer();
+    return settled;
   }
 
   // ── 全局右侧唯一单槽（rightRail） ─────────────────────────────────────────
@@ -457,7 +907,7 @@ export class EntityStore implements OptimisticStoreTarget {
     targetId: string,
     opts?: { splitMode?: boolean; title?: string; meta?: Record<string, unknown> },
   ): void {
-    const splitMode = opts?.splitMode ?? this.rightRail.splitMode;
+    const splitMode = opts?.splitMode ?? false;
     this.rightRail = Object.freeze({
       slot,
       targetId,
@@ -465,27 +915,28 @@ export class EntityStore implements OptimisticStoreTarget {
       title: opts?.title,
       meta: opts?.meta,
     });
-    this.markDirty('rightRail');
+    this.markDirtyImmediate('rightRail');
   }
 
   setRightRailSplitMode(splitMode: boolean): void {
     if (this.rightRail.slot === null || this.rightRail.splitMode === splitMode) return;
     this.rightRail = Object.freeze({ ...this.rightRail, splitMode });
-    this.markDirty('rightRail');
+    this.markDirtyImmediate('rightRail');
   }
 
-  /** Esc 语义：仅关闭浮层抽屉，不误关宽屏并排对照。 */
-  closeRightRailOverlay(): boolean {
-    if (this.rightRail.slot === null || this.rightRail.splitMode) return false;
+  /** Esc 语义：仅关闭浮层抽屉（含 768–1023px 窄桌面降级浮层态），不误关宽屏并排对照。 */
+  closeRightRailOverlay(effectiveSplit?: boolean): boolean {
+    const isSplit = effectiveSplit ?? this.rightRail.splitMode;
+    if (this.rightRail.slot === null || isSplit) return false;
     this.rightRail = EMPTY_RIGHT_RAIL;
-    this.markDirty('rightRail');
+    this.markDirtyImmediate('rightRail');
     return true;
   }
 
   closeRightRail(): void {
     if (this.rightRail.slot === null) return;
     this.rightRail = EMPTY_RIGHT_RAIL;
-    this.markDirty('rightRail');
+    this.markDirtyImmediate('rightRail');
   }
 
   // ── 壳层 UI 状态（主题、工作标签栏、命令面板、侧栏展开） ──────────────────
@@ -493,19 +944,19 @@ export class EntityStore implements OptimisticStoreTarget {
   setTheme(theme: ThemeMode): void {
     if (this.ui.theme === theme) return;
     this.ui = { ...this.ui, theme };
-    this.markDirty('ui');
+    this.markDirtyImmediate('ui');
   }
 
   setMobileSidebarOpen(open: boolean): void {
     if (this.ui.mobileSidebarOpen === open) return;
     this.ui = { ...this.ui, mobileSidebarOpen: open };
-    this.markDirty('ui');
+    this.markDirtyImmediate('ui');
   }
 
   setCommandPaletteOpen(open: boolean): void {
     if (this.ui.commandPaletteOpen === open) return;
     this.ui = { ...this.ui, commandPaletteOpen: open };
-    this.markDirty('ui');
+    this.markDirtyImmediate('ui');
   }
 
   toggleProjectExpanded(projectId: string): void {
@@ -514,7 +965,15 @@ export class EntityStore implements OptimisticStoreTarget {
       ...this.ui,
       expandedProjects: { ...this.ui.expandedProjects, [projectId]: !prev },
     };
-    this.markDirty('ui');
+    this.markDirtyImmediate('ui');
+  }
+
+  syncActiveTabForPath(pathname: string): void {
+    const hit = this.ui.tabs.find((item) => item.path === pathname);
+    const nextActiveId = hit ? hit.id : null;
+    if (this.ui.activeTabId === nextActiveId) return;
+    this.ui = { ...this.ui, activeTabId: nextActiveId };
+    this.markDirtyImmediate('ui');
   }
 
   openWorkTab(tab: WorkTab): void {
@@ -549,7 +1008,7 @@ export class EntityStore implements OptimisticStoreTarget {
       tabs: Object.freeze(nextTabs),
       activeTabId: tab.id,
     };
-    this.markDirty('ui');
+    this.markDirtyImmediate('ui');
   }
 
   promoteWorkTab(tabId: string): void {
@@ -561,7 +1020,7 @@ export class EntityStore implements OptimisticStoreTarget {
         this.ui.tabs.map((item) => (item.id === tabId ? { ...item, preview: false } : item)),
       ),
     };
-    this.markDirty('ui');
+    this.markDirtyImmediate('ui');
   }
 
   closeWorkTab(tabId: string): string | null {
@@ -578,11 +1037,21 @@ export class EntityStore implements OptimisticStoreTarget {
       tabs: Object.freeze(nextTabs),
       activeTabId: nextActive,
     };
-    this.markDirty('ui');
+    this.markDirtyImmediate('ui');
     return nextActive;
   }
 
-  // ── 内部版本与精准增量索引维护 ────────────────────────────────────────────
+  // ── 内部版本与分域精准增量索引维护（未变更数组保持 Object.is 引用稳定） ───
+
+  private resolveCanonicalId(
+    entity: WsEntityType,
+    frameId: string,
+    patch?: Record<string, unknown>,
+  ): string {
+    if (entity !== 'topic_desk') return frameId;
+    if (typeof patch?.topic_id === 'string' && patch.topic_id) return patch.topic_id;
+    return this.topicDeskAliases.get(frameId) ?? frameId;
+  }
 
   private bumpEntityVersion(entity: WsEntityType, id: string): void {
     const key = `${entity}:${id}`;
@@ -591,8 +1060,17 @@ export class EntityStore implements OptimisticStoreTarget {
     this.markDirty(`entity:${key}`);
   }
 
+  private resolveOverlaidTopic = (raw: TopicEntity): TopicEntity => {
+    return this.getEntity('topic', raw.id) ?? raw;
+  };
+
+  private resolveOverlaidDesk = (topicId: string): TopicDeskEntity | undefined => {
+    return this.getEntity('topic_desk', topicId);
+  };
+
   private recomputeIndexIfNeeded(
     entity: WsEntityType,
+    id: string,
     prev: Record<string, unknown> | undefined,
     next: Record<string, unknown> | undefined,
   ): void {
@@ -604,76 +1082,210 @@ export class EntityStore implements OptimisticStoreTarget {
         prev.project_id !== next.project_id ||
         prev.custody !== next.custody ||
         prev.pinned_at !== next.pinned_at ||
-        prev.dismissed !== next.dismissed ||
-        prev.updated_at !== next.updated_at;
-      if (!structural) return;
-      this.syncIndices(false);
+        prev.dismissed !== next.dismissed;
+      if (structural) {
+        this.syncTopicIndices(false);
+        return;
+      }
+      if (prev.updated_at !== next.updated_at) {
+        this.repositionUpdatedTopic(id, typeof next.project_id === 'string' ? next.project_id : null);
+      }
       return;
     }
-    if (entity === 'topic_desk' || entity === 'project' || entity === 'question' || entity === 'turn') {
-      this.syncIndices(false);
+
+    if (entity === 'topic_desk') {
+      const structural =
+        !prev ||
+        !next ||
+        prev.topic_id !== next.topic_id ||
+        prev.in_desk !== next.in_desk ||
+        prev.closed !== next.closed;
+      if (structural) this.syncTopicIndices(false);
+      return;
+    }
+
+    if (entity === 'project') {
+      const structural =
+        !prev ||
+        !next ||
+        prev.pending_count !== next.pending_count ||
+        prev.updated_at !== next.updated_at;
+      if (structural) this.syncProjectIndices(false);
+      return;
+    }
+
+    if (entity === 'turn') {
+      const structural =
+        !prev ||
+        !next ||
+        prev.topic_id !== next.topic_id ||
+        prev.status !== next.status ||
+        prev.started_at !== next.started_at;
+      if (structural) this.syncTurnIndices(false);
+      return;
+    }
+
+    if (entity === 'question') {
+      const structural =
+        !prev ||
+        !next ||
+        prev.status !== next.status ||
+        prev.created_at !== next.created_at;
+      if (structural) this.syncQuestionIndices(false);
     }
   }
 
-  private syncIndices(forceNotifyAll: boolean): void {
+  private repositionUpdatedTopic(topicId: string, projectId: string | null): void {
     const prev = this.indices;
-    const next = buildAllIndices({
-      topics: this.tables.topic,
-      topicDesks: this.tables.topic_desk,
-      projects: this.tables.project,
-      turns: this.tables.turn,
-      questions: this.tables.question,
+    const getTopic = (id: string): TopicEntity | undefined => this.getEntity('topic', id);
+    const nextAll = repositionTopicId(prev.allTopicIds, topicId, getTopic);
+    // 位置与相邻元素顺序不变时，所有派生有序子列均不变，直接 O(1) 返回
+    if (nextAll === prev.allTopicIds) return;
+
+    const nextDesk = repositionTopicId(prev.deskTopicIds, topicId, getTopic);
+    const nextPinned = repositionTopicId(prev.pinnedTopicIds, topicId, getTopic);
+    let nextProjectTopicIds = prev.projectTopicIds;
+
+    if (projectId) {
+      const curBucket = prev.projectTopicIds.get(projectId);
+      if (curBucket) {
+        const nextBucket = repositionTopicId(curBucket, topicId, getTopic);
+        if (nextBucket !== curBucket) {
+          const cloned = new Map(prev.projectTopicIds);
+          cloned.set(projectId, nextBucket);
+          nextProjectTopicIds = cloned;
+          this.markDirty(`index:projectTopics:${projectId}`);
+        }
+      }
+    }
+
+    this.indices = {
+      ...prev,
+      allTopicIds: nextAll,
+      deskTopicIds: nextDesk,
+      pinnedTopicIds: nextPinned,
+      projectTopicIds: nextProjectTopicIds,
+    };
+    this.markDirty('index:topics');
+    if (nextDesk !== prev.deskTopicIds) this.markDirty('index:desk');
+    if (nextPinned !== prev.pinnedTopicIds) this.markDirty('index:pinned');
+  }
+
+  private syncTopicIndices(forceNotifyAll: boolean): void {
+    const prev = this.indices;
+    const hasTopicOverlay = this.optimistic.hasActiveEntityOverlay('topic');
+    const hasDeskOverlay = this.optimistic.hasActiveEntityOverlay('topic_desk');
+    const next = buildTopicIndices(this.tables.topic, this.tables.topic_desk, {
+      resolveTopic: hasTopicOverlay ? this.resolveOverlaidTopic : undefined,
+      resolveDesk: hasDeskOverlay ? this.resolveOverlaidDesk : undefined,
     });
-    this.indices = next;
 
-    if (forceNotifyAll || !sameStringArray(prev.deskTopicIds, next.deskTopicIds)) {
-      this.markDirty('index:desk');
-    }
-    if (forceNotifyAll || !sameStringArray(prev.pinnedTopicIds, next.pinnedTopicIds)) {
-      this.markDirty('index:pinned');
-    }
-    if (forceNotifyAll || !sameStringArray(prev.allTopicIds, next.allTopicIds)) {
-      this.markDirty('index:topics');
-    }
-    if (forceNotifyAll || !sameStringArray(prev.projectIds, next.projectIds)) {
-      this.markDirty('index:projects');
-    }
-    if (forceNotifyAll || !sameStringArray(prev.pendingQuestionIds, next.pendingQuestionIds)) {
-      this.markDirty('index:questions');
-    }
-    if (forceNotifyAll || !sameStringArray(prev.activeRunIds, next.activeRunIds)) {
-      this.markDirty('index:runs');
-    }
+    const deskChanged = !sameStringArray(prev.deskTopicIds, next.deskTopicIds);
+    const pinnedChanged = !sameStringArray(prev.pinnedTopicIds, next.pinnedTopicIds);
+    const allChanged = !sameStringArray(prev.allTopicIds, next.allTopicIds);
 
+    const mergedProjectTopicIds = new Map<string, readonly string[]>();
     const projectKeys = new Set([...prev.projectTopicIds.keys(), ...next.projectTopicIds.keys()]);
     for (const pid of projectKeys) {
-      if (
-        forceNotifyAll ||
-        !sameStringArray(prev.projectTopicIds.get(pid), next.projectTopicIds.get(pid) ?? EMPTY_IDS)
-      ) {
+      const prevArr = prev.projectTopicIds.get(pid);
+      const nextArr = next.projectTopicIds.get(pid);
+      if (nextArr) {
+        if (prevArr && sameStringArray(prevArr, nextArr)) {
+          mergedProjectTopicIds.set(pid, prevArr);
+        } else {
+          mergedProjectTopicIds.set(pid, nextArr);
+          this.markDirty(`index:projectTopics:${pid}`);
+        }
+      } else if (prevArr) {
+        this.markDirty(`index:projectTopics:${pid}`);
+      }
+      if (forceNotifyAll) {
         this.markDirty(`index:projectTopics:${pid}`);
       }
     }
 
-    const topicTurnKeys = new Set([...prev.topicTurnIds.keys(), ...next.topicTurnIds.keys()]);
-    for (const tid of topicTurnKeys) {
-      if (
-        forceNotifyAll ||
-        !sameStringArray(prev.topicTurnIds.get(tid), next.topicTurnIds.get(tid) ?? EMPTY_IDS)
-      ) {
-        this.markDirty(`index:topicTurns:${tid}`);
-      }
-    }
-
-    if (forceNotifyAll || prev.byNumber.size !== next.byNumber.size) {
-      this.markDirty('index:byNumber');
-    } else {
+    let byNumberChanged = prev.byNumber.size !== next.byNumber.size;
+    if (!byNumberChanged) {
       for (const [num, id] of next.byNumber.entries()) {
         if (prev.byNumber.get(num) !== id) {
-          this.markDirty('index:byNumber');
+          byNumberChanged = true;
           break;
         }
       }
     }
+
+    this.indices = {
+      ...prev,
+      byNumber: byNumberChanged ? next.byNumber : prev.byNumber,
+      deskTopicIds: deskChanged ? next.deskTopicIds : prev.deskTopicIds,
+      pinnedTopicIds: pinnedChanged ? next.pinnedTopicIds : prev.pinnedTopicIds,
+      allTopicIds: allChanged ? next.allTopicIds : prev.allTopicIds,
+      projectTopicIds: mergedProjectTopicIds,
+    };
+
+    if (forceNotifyAll || deskChanged) this.markDirty('index:desk');
+    if (forceNotifyAll || pinnedChanged) this.markDirty('index:pinned');
+    if (forceNotifyAll || allChanged) this.markDirty('index:topics');
+    if (forceNotifyAll || byNumberChanged) this.markDirty('index:byNumber');
+  }
+
+  private syncProjectIndices(forceNotifyAll: boolean): void {
+    const prev = this.indices;
+    const { projectIds } = buildProjectIndices(this.tables.project);
+    const changed = !sameStringArray(prev.projectIds, projectIds);
+    if (changed) {
+      this.indices = { ...prev, projectIds };
+    }
+    if (forceNotifyAll || changed) this.markDirty('index:projects');
+  }
+
+  private syncTurnIndices(forceNotifyAll: boolean): void {
+    const prev = this.indices;
+    const { topicTurnIds, activeRunIds } = buildTurnIndices(this.tables.turn);
+    const runsChanged = !sameStringArray(prev.activeRunIds, activeRunIds);
+
+    const mergedTopicTurnIds = new Map<string, readonly string[]>();
+    const turnKeys = new Set([...prev.topicTurnIds.keys(), ...topicTurnIds.keys()]);
+    for (const tid of turnKeys) {
+      const prevArr = prev.topicTurnIds.get(tid);
+      const nextArr = topicTurnIds.get(tid);
+      if (nextArr) {
+        if (prevArr && sameStringArray(prevArr, nextArr)) {
+          mergedTopicTurnIds.set(tid, prevArr);
+        } else {
+          mergedTopicTurnIds.set(tid, nextArr);
+          this.markDirty(`index:topicTurns:${tid}`);
+        }
+      } else if (prevArr) {
+        this.markDirty(`index:topicTurns:${tid}`);
+      }
+      if (forceNotifyAll) {
+        this.markDirty(`index:topicTurns:${tid}`);
+      }
+    }
+
+    this.indices = {
+      ...prev,
+      topicTurnIds: mergedTopicTurnIds,
+      activeRunIds: runsChanged ? activeRunIds : prev.activeRunIds,
+    };
+    if (forceNotifyAll || runsChanged) this.markDirty('index:runs');
+  }
+
+  private syncQuestionIndices(forceNotifyAll: boolean): void {
+    const prev = this.indices;
+    const { pendingQuestionIds } = buildQuestionIndices(this.tables.question);
+    const changed = !sameStringArray(prev.pendingQuestionIds, pendingQuestionIds);
+    if (changed) {
+      this.indices = { ...prev, pendingQuestionIds };
+    }
+    if (forceNotifyAll || changed) this.markDirty('index:questions');
+  }
+
+  private syncIndices(forceNotifyAll: boolean): void {
+    this.syncTopicIndices(forceNotifyAll);
+    this.syncProjectIndices(forceNotifyAll);
+    this.syncTurnIndices(forceNotifyAll);
+    this.syncQuestionIndices(forceNotifyAll);
   }
 }

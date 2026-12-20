@@ -5,15 +5,65 @@
  * - 顶置全局横幅：wsClient 3 次熔断手动刷新横幅、hub_restarting 静默宽限提示与 SW 温和刷新提示。
  */
 import * as React from 'react';
+import { ErrorBoundary, type FallbackProps } from 'react-error-boundary';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, Bot, Compass, List, RefreshCw } from 'lucide-react';
 import type { HubClient } from '@v2/net';
-import { useMeta, usePendingQuestionIds, useShellUi, useStore } from '@v2/store';
-import { Badge, Button, cn, Drawer, DrawerContent, Toaster, TooltipProvider } from '@v2/ui';
+import {
+  useConnMeta,
+  usePendingQuestionIds,
+  useRightRail,
+  useShellUi,
+  useStore,
+} from '@v2/store';
+import {
+  Badge,
+  Button,
+  cn,
+  Drawer,
+  DrawerContent,
+  RouteCloseGuard,
+  Toaster,
+  TooltipProvider,
+} from '@v2/ui';
 import { CommandPalette } from './CommandPalette';
 import { LeftTree } from './LeftTree';
 import { RightRailHost } from './RightRailHost';
 import { TopTabBar } from './TopTabBar';
+
+function OutletErrorFallback({
+  error,
+  resetErrorBoundary,
+  onGoHome,
+}: FallbackProps & { onGoHome: () => void }): React.ReactElement {
+  const detail = error instanceof Error ? error.message : String(error ?? '未知异常');
+  return (
+    <div className="flex flex-col gap-3 rounded-card border border-err-line bg-surface p-5 shadow-card">
+      <div className="flex items-center gap-2 text-[15px] font-semibold text-err-ink">
+        <AlertTriangle className="size-4 shrink-0" />
+        <span>当前页面视图渲染失败</span>
+      </div>
+      <p className="m-0 text-[13px] text-ink-2">
+        工作台主壳与其他标签页不受影响，你可以重试或回到驾驶舱：{detail}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button variant="brand" size="sm" onClick={resetErrorBoundary}>
+          重试视图
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            resetErrorBoundary();
+            onGoHome();
+          }}
+        >
+          回到驾驶舱
+        </Button>
+      </div>
+    </div>
+  );
+}
 
 export interface AppShellProps {
   hubClient?: HubClient;
@@ -32,28 +82,48 @@ export function AppShell({
   const navigate = useNavigate();
   const location = useLocation();
   const ui = useShellUi();
-  const meta = useMeta();
+  const conn = useConnMeta();
+  const rightRail = useRightRail();
   const pendingQuestions = usePendingQuestionIds();
+
+  // 手机端左侧导航抽屉与底部右栏 Sheet 互斥
+  React.useEffect(() => {
+    if (rightRail.slot !== null && ui.mobileSidebarOpen) {
+      store.setMobileSidebarOpen(false);
+    }
+  }, [rightRail.slot, store, ui.mobileSidebarOpen]);
 
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent): void => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if (e.isComposing || e.keyCode === 229) return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         store.setCommandPaletteOpen(!store.getShellUi().commandPaletteOpen);
         return;
       }
-      if (e.key === 'Escape' && !store.getShellUi().commandPaletteOpen) {
-        store.closeRightRailOverlay();
+      if (e.key === 'Escape' && !e.defaultPrevented && !store.getShellUi().commandPaletteOpen) {
+        const isWide =
+          typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+            ? window.matchMedia('(min-width: 1024px)').matches
+            : true;
+        const effectiveSplit = store.getRightRail().splitMode && isWide;
+        store.closeRightRailOverlay(effectiveSplit);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [store]);
 
+  const handleOpenMobileMenu = React.useCallback((): void => {
+    store.closeRightRail();
+    store.setMobileSidebarOpen(true);
+  }, [store]);
+
   const navMobileTab = (
     path: string,
     tab: { id: string; title: string; kind: 'cockpit' | 'butler' | 'other' },
   ): void => {
+    store.setMobileSidebarOpen(false);
     store.openWorkTab({ ...tab, path, preview: false });
     navigate(path);
   };
@@ -64,16 +134,28 @@ export function AppShell({
         data-v2-root="true"
         className="flex h-dvh w-screen overflow-hidden bg-page text-ink"
       >
+        <RouteCloseGuard
+          open={ui.mobileSidebarOpen}
+          onClose={() => store.setMobileSidebarOpen(false)}
+        />
+        <RouteCloseGuard
+          open={ui.commandPaletteOpen}
+          onClose={() => store.setCommandPaletteOpen(false)}
+        />
+
         {/* 桌面端 262px 固定左树 */}
         <div className="hidden h-full md:flex">
           <LeftTree />
         </div>
 
-        {/* 手机端导航抽屉 */}
+        {/* 手机端左侧导航抽屉 */}
         <Drawer
-          side="right"
+          side="left"
           open={ui.mobileSidebarOpen}
-          onOpenChange={(open) => store.setMobileSidebarOpen(open)}
+          onOpenChange={(open) => {
+            if (open) store.closeRightRail();
+            store.setMobileSidebarOpen(open);
+          }}
         >
           <DrawerContent title="导航" noPadding>
             <LeftTree
@@ -85,19 +167,19 @@ export function AppShell({
 
         {/* 右侧主工作舞台 */}
         <div className="flex min-w-0 flex-1 flex-col bg-page">
-          <TopTabBar onOpenMobileMenu={() => store.setMobileSidebarOpen(true)} />
+          <TopTabBar onOpenMobileMenu={handleOpenMobileMenu} />
 
-          {/* 3 次 resync_required 熔断横幅 */}
-          {meta.connState === 'halted' ? (
+          {/* 3 次 resync_required 熔断横幅 / 离线与 4009 接管横幅 / 平滑更新宽限横幅 */}
+          {conn.connState === 'halted' ? (
             <div
               role="alert"
-              className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-err-tint px-4 py-2 text-[13px] text-err-ink"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-err-line bg-err-tint px-4 py-2 text-[13px] text-err-ink"
             >
               <div className="flex items-center gap-2">
                 <AlertTriangle className="size-4 shrink-0" />
                 <span>
-                  同步连续重试 {meta.resyncAttempts} 次仍未恢复，已暂停自动重连
-                  {meta.resyncError ? `（${meta.resyncError}）` : ''}。
+                  同步连续重试 {conn.resyncAttempts} 次仍未恢复，已暂停自动重连
+                  {conn.resyncError ? `（${conn.resyncError}）` : ''}。
                 </span>
               </div>
               {onManualResync ? (
@@ -107,7 +189,23 @@ export function AppShell({
                 </Button>
               ) : null}
             </div>
-          ) : meta.connState === 'grace' ? (
+          ) : conn.connState === 'offline' ? (
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-warn-line bg-warn-tint px-4 py-2 text-[13px] text-warn-ink"
+            >
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>{conn.resyncError || '与服务的实时连接已断开，请检查网络或重新连接。'}</span>
+              </div>
+              {onManualResync ? (
+                <Button variant="secondary" size="sm" onClick={onManualResync}>
+                  <RefreshCw className="size-3.5" />
+                  重新连接
+                </Button>
+              ) : null}
+            </div>
+          ) : conn.connState === 'grace' ? (
             <div
               role="status"
               className="flex items-center justify-between gap-2 border-b border-brand-line bg-brand-tint px-4 py-1.5 text-[12px] text-brand-ink"
@@ -133,7 +231,17 @@ export function AppShell({
           <div className="relative flex min-h-0 flex-1 overflow-hidden">
             <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
               <div className="mx-auto max-w-[820px]">
-                <Outlet />
+                <ErrorBoundary
+                  resetKeys={[location.pathname]}
+                  fallbackRender={(fallbackProps) => (
+                    <OutletErrorFallback
+                      {...fallbackProps}
+                      onGoHome={() => navigate('/', { replace: true })}
+                    />
+                  )}
+                >
+                  <Outlet />
+                </ErrorBoundary>
               </div>
             </main>
             <RightRailHost />

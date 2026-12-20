@@ -237,3 +237,205 @@ test('Close 4401 触发认证失效回调并停止自动重连，Close 4008 走�
   assert.equal(authExpired, 1);
   assert.equal(client.getState(), 'offline');
 });
+
+test('delta 到达不得击穿 stableWindowMs 防风暴熔断：4008 反复断开必须在第 3 次熔断', async (t) => {
+  withFakeWebSocket(t);
+  let resyncCalls = 0;
+  let halted = false;
+
+  const client = new HubWsClient({
+    url: 'ws://127.0.0.1:18660/api/v1/ws',
+    pingIntervalMs: 60_000,
+    resyncBaseMs: 5,
+    stableWindowMs: 5_000,
+    onResync: async () => {
+      resyncCalls += 1;
+      return { generation: 'g1', afterSeq: resyncCalls * 10 };
+    },
+    onHalted: () => {
+      halted = true;
+    },
+  });
+  t.after(() => client.stop());
+
+  client.start({ generation: 'g1', afterSeq: 0 });
+  for (let round = 1; round <= 6; round += 1) {
+    const sock = FakeWebSocket.instances.at(-1);
+    sock.emitOpen();
+    sock.emitFrame({
+      t: 'hello_ok',
+      generation: 'g1',
+      head_seq: round * 10,
+      min_seq: 1,
+      server_time: round,
+    });
+    // 刚重连即收到 1 条新 delta，不得清零 resyncAttempts
+    sock.emitFrame({
+      t: 'delta',
+      generation: 'g1',
+      seq: round * 10 + 1,
+      entity: 'topic',
+      id: 't_1',
+      op: 'upsert',
+      rev: round,
+    });
+    sock.emitClose(4008);
+    await wait(35);
+    if (client.getState() === 'halted') break;
+  }
+
+  assert.equal(resyncCalls, MAX_RESYNC_ATTEMPTS);
+  assert.equal(halted, true);
+  assert.equal(client.getState(), 'halted');
+});
+
+test('manualResync 受 opEpoch 保护且 stop 后不篡改状态；心跳超时立刻切断半开连接重连', async (t) => {
+  class HalfOpenWebSocket extends FakeWebSocket {
+    close() {
+      // 模拟半开 TCP：调用 sock.close() 不会立即触发 onclose
+      this.closeCalled = true;
+    }
+  }
+  const original = globalThis.WebSocket;
+  HalfOpenWebSocket.instances = [];
+  FakeWebSocket.instances = [];
+  globalThis.WebSocket = HalfOpenWebSocket;
+  t.after(() => {
+    globalThis.WebSocket = original;
+  });
+
+  // 1) 心跳空闲超时立刻重连，不等对端 FIN
+  const hbClient = new HubWsClient({
+    url: 'ws://127.0.0.1:18660/api/v1/ws',
+    pingIntervalMs: 10,
+    idleTimeoutMs: 25,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    onResync: async () => ({ generation: 'g1', afterSeq: 1 }),
+  });
+  t.after(() => hbClient.stop());
+
+  hbClient.start({ generation: 'g1', afterSeq: 1 });
+  const sock1 = FakeWebSocket.instances[0];
+  sock1.emitOpen();
+  sock1.emitFrame({ t: 'hello_ok', generation: 'g1', head_seq: 1, min_seq: 1, server_time: 1 });
+  assert.equal(hbClient.getState(), 'live');
+
+  await wait(80);
+  assert.ok(sock1.closeCalled);
+  assert.ok(FakeWebSocket.instances.length >= 2, '半开超时后必须主动新建重连 Socket');
+
+  // 2) 并发 manualResync 与 stop() 期间 reject 不得覆写游标或状态
+  let resolveFirst;
+  let rejectSecond;
+  let callIndex = 0;
+  const epochClient = new HubWsClient({
+    url: 'ws://127.0.0.1:18660/api/v1/ws',
+    pingIntervalMs: 60_000,
+    onResync: () => {
+      callIndex += 1;
+      if (callIndex === 1) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return new Promise((_, reject) => {
+        rejectSecond = reject;
+      });
+    },
+  });
+  t.after(() => epochClient.stop());
+
+  const p1 = epochClient.manualResync();
+  const p2 = epochClient.manualResync();
+  resolveFirst({ generation: 'stale-gen', afterSeq: 999 });
+  await p1;
+  assert.notEqual(epochClient.getCursor().generation, 'stale-gen');
+
+  epochClient.stop();
+  rejectSecond(new Error('late failure after stop'));
+  await p2;
+  assert.equal(epochClient.getState(), 'idle');
+});
+
+test('频道订阅竞态防泄漏、二次变更重发 sub、jobStepSeqs 续传清理、Close 4009 与 NaN 防护', async (t) => {
+  withFakeWebSocket(t);
+  let replacedCalls = 0;
+  const deltas = [];
+
+  const client = new HubWsClient({
+    url: 'ws://127.0.0.1:18660/api/v1/ws',
+    pingIntervalMs: 60_000,
+    reconnectBaseMs: 10,
+    reconnectMaxMs: 20,
+    onReplaced: () => {
+      replacedCalls += 1;
+    },
+    onDelta: (f) => deltas.push(f.seq),
+    onHelloOk: () => {
+      // onHelloOk 内新订阅不得重复发送两次 sub
+      client.subscribe('topic:late_join');
+    },
+    onResync: async () => ({ generation: 'g1', afterSeq: 1 }),
+  });
+  t.after(() => client.stop());
+
+  const unsubEarly = client.subscribe('topic:cancel_before_ok');
+  const unsubJob1 = client.subscribe('job:j_42', { afterStepSeq: 2, foldWork: false });
+  client.start({ generation: 'g1', afterSeq: 5 });
+
+  const sock1 = FakeWebSocket.instances[0];
+  sock1.emitOpen();
+  // hello 已发出后、hello_ok 到达前退订
+  unsubEarly();
+  sock1.emitFrame({ t: 'hello_ok', generation: 'g1', head_seq: 5, min_seq: 1, server_time: 1 });
+
+  assert.ok(
+    sock1.sent.some((f) => f.t === 'unsub' && f.channel === 'topic:cancel_before_ok'),
+    'hello_ok 前退订必须在 hello_ok 后补发 unsub',
+  );
+  assert.equal(
+    sock1.sent.filter((f) => f.t === 'sub' && f.channel === 'topic:late_join').length,
+    1,
+    'onHelloOk 内新增订阅只应发送 1 次 sub',
+  );
+
+  // 同频道引用计数二次订阅变更 foldWork 应补发 sub；先释放 1 次不得发 unsub
+  const unsubJob2 = client.subscribe('job:j_42', { foldWork: true });
+  assert.deepEqual(sock1.sent.at(-1), {
+    t: 'sub',
+    channel: 'job:j_42',
+    after_step_seq: 2,
+    fold_work: true,
+  });
+  unsubJob2();
+  assert.equal(sock1.sent.filter((f) => f.t === 'unsub' && f.channel === 'job:j_42').length, 0);
+
+  // 收到 turn_step 推进 jobStepSeqs，并拒绝 NaN seq
+  sock1.emitFrame({ t: 'turn_step', job_key: 'j_42', step_seq: 17, kind: 'tool', status: 'done', payload: {} });
+  sock1.emitFrame({ t: 'delta', generation: 'g1', seq: Number.NaN, entity: 'topic', id: 't_1', op: 'upsert', rev: 1 });
+  assert.equal(deltas.length, 0);
+  assert.equal(client.getCursor().afterSeq, 5);
+
+  // 断线重连后 sub 自动携带最新 after_step_seq=17
+  sock1.emitClose(1006);
+  await wait(30);
+  const sock2 = FakeWebSocket.instances.at(-1);
+  sock2.emitOpen();
+  sock2.emitFrame({ t: 'hello_ok', generation: 'g1', head_seq: 5, min_seq: 1, server_time: 2 });
+  assert.ok(
+    sock2.sent.some((f) => f.t === 'sub' && f.channel === 'job:j_42' && f.after_step_seq === 17),
+    '重连后必须从 jobStepSeqs 续传最新 step_seq',
+  );
+
+  unsubJob1();
+  assert.equal(client.getJobStepSeq('j_42'), undefined);
+
+  // Close 4009 触发 onReplaced 且停在 offline 不再自动重连
+  const countBefore4009 = FakeWebSocket.instances.length;
+  sock2.emitClose(4009);
+  await wait(35);
+  assert.equal(replacedCalls, 1);
+  assert.equal(client.getState(), 'offline');
+  assert.equal(FakeWebSocket.instances.length, countBefore4009);
+});

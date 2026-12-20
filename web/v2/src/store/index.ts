@@ -5,24 +5,35 @@ export {
   deriveOptimisticPatch,
   executeOptimisticOp,
   OptimisticOpsManager,
+  retryOptimisticOp,
 } from './optimisticOps';
 export type {
   InflightOpRecord,
   InflightStatus,
   OptimisticPatch,
   OptimisticStoreTarget,
+  ReconcileOptions,
+  ReconcileResult,
 } from './optimisticOps';
 
 export {
   buildAllIndices,
+  buildProjectIndices,
+  buildQuestionIndices,
+  buildTopicIndices,
+  buildTurnIndices,
   isTopicInDesk,
   isTurnActive,
+  repositionTopicId,
   sameStringArray,
   sortProjects,
   sortTopicsByActivity,
 } from './reducer';
+export type { TopicDomainIndices } from './reducer';
 
 export {
+  createInitialConnMeta,
+  createInitialCursorMeta,
   createInitialMeta,
   createInitialShellUi,
   EMPTY_RIGHT_RAIL,
@@ -30,6 +41,8 @@ export {
 } from './schema';
 export type {
   AnyEntity,
+  ConnMeta,
+  CursorMeta,
   EntityRecordMap,
   RightRailSlot,
   RightRailState,
@@ -45,6 +58,8 @@ export {
   StoreProvider,
   useActiveRunIds,
   useAllTopicIds,
+  useConnMeta,
+  useCursorMeta,
   useDeskTopicIds,
   useInflightOps,
   useMeta,

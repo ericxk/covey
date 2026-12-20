@@ -9,14 +9,40 @@ import {
   type AuthCapabilities,
   type AuthDevice,
 } from '@v2/shared';
-import type { HubClient } from './hubClient';
+import { HubRequestError, type HubClient } from './hubClient';
 
 const AUTH_PREFIX = `${API_PREFIX}/auth`;
 
+function abortError(): Error {
+  const err = new Error('已取消等待审批');
+  err.name = 'AbortError';
+  return err;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(abortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, Math.max(0, ms));
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+  });
+}
+
 export function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
-  const normalized = input.replace(/-/gu, '+').replace(/_/gu, '/');
-  const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
-  const binary = atob(`${normalized}${pad}`);
+  const cleaned = input.replace(/\s+/gu, '').replace(/=+$/u, '').replace(/-/gu, '+').replace(/_/gu, '/');
+  if (cleaned.length % 4 === 1) {
+    throw new Error('无效的 Base64URL 编码');
+  }
+  const pad = cleaned.length % 4 === 0 ? '' : '='.repeat(4 - (cleaned.length % 4));
+  const binary = atob(`${cleaned}${pad}`);
   const buffer = new ArrayBuffer(binary.length);
   const bytes = new Uint8Array(buffer);
   for (let i = 0; i < binary.length; i += 1) {
@@ -25,8 +51,10 @@ export function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-export function bytesToBase64Url(input: ArrayBuffer | Uint8Array): string {
-  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+export function bytesToBase64Url(input: ArrayBuffer | ArrayBufferView): string {
+  const bytes = ArrayBuffer.isView(input)
+    ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
+    : new Uint8Array(input);
   let binary = '';
   for (let i = 0; i < bytes.length; i += 1) {
     binary += String.fromCharCode(bytes[i]);
@@ -83,6 +111,14 @@ export interface AuthSessionResult {
   label?: string;
 }
 
+export interface WaitForApprovalOptions {
+  signal?: AbortSignal;
+  expiresAt?: number;
+  intervalMs?: number;
+  maxConsecutiveErrors?: number;
+  maxBackoffMs?: number;
+}
+
 export interface AuthClient {
   getCapabilities(signal?: AbortSignal): Promise<AuthCapabilities>;
   loginWithPasskey(deviceLabel?: string): Promise<AuthSessionResult>;
@@ -90,6 +126,7 @@ export interface AuthClient {
   loginWithPairToken(token: string, deviceLabel?: string): Promise<AuthSessionResult>;
   requestApprovalCode(deviceLabel?: string): Promise<ApprovalRequestResponse>;
   pollApprovalStatus(requestId: string, signal?: AbortSignal): Promise<ApprovalStatusResponse>;
+  waitForApproval(requestId: string, opts?: WaitForApprovalOptions): Promise<ApprovalStatusResponse>;
   loginWithPassword(password: string, deviceLabel?: string): Promise<AuthSessionResult>;
   listDevices(signal?: AbortSignal): Promise<AuthDevice[]>;
   revokeDevice(deviceId: string): Promise<{ ok: boolean }>;
@@ -237,6 +274,65 @@ export function createAuthClient(hub: HubClient): AuthClient {
       );
     },
 
+    async waitForApproval(
+      requestId: string,
+      opts: WaitForApprovalOptions = {},
+    ): Promise<ApprovalStatusResponse> {
+      const intervalMs = Math.max(100, opts.intervalMs ?? 1_500);
+      const maxErrors = Math.max(1, opts.maxConsecutiveErrors ?? 5);
+      const maxBackoffMs = Math.max(intervalMs, opts.maxBackoffMs ?? 10_000);
+      const expiresAtMs =
+        opts.expiresAt !== undefined && Number.isFinite(opts.expiresAt)
+          ? opts.expiresAt < 1e12
+            ? opts.expiresAt * 1000
+            : opts.expiresAt
+          : undefined;
+
+      let consecutiveErrors = 0;
+
+      for (;;) {
+        if (opts.signal?.aborted) throw abortError();
+        if (expiresAtMs !== undefined && Date.now() >= expiresAtMs) {
+          return { request_id: requestId, status: 'expired' };
+        }
+
+        try {
+          const status = await hub.request<ApprovalStatusResponse>(
+            `${AUTH_PREFIX}/approval/${encodeURIComponent(requestId)}`,
+            { method: 'GET', signal: opts.signal },
+          );
+          consecutiveErrors = 0;
+          if (status.status !== 'pending') {
+            return status;
+          }
+          const remaining =
+            expiresAtMs !== undefined ? Math.max(0, expiresAtMs - Date.now()) : intervalMs;
+          if (expiresAtMs !== undefined && remaining <= 0) {
+            return { request_id: requestId, status: 'expired' };
+          }
+          await sleepAbortable(Math.min(intervalMs, remaining), opts.signal);
+        } catch (err) {
+          if (opts.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+            throw err;
+          }
+          if (err instanceof HubRequestError && (err.status === 404 || err.status === 410)) {
+            return { request_id: requestId, status: 'expired' };
+          }
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= maxErrors) {
+            throw err;
+          }
+          const backoff = Math.min(maxBackoffMs, intervalMs * Math.pow(2, consecutiveErrors - 1));
+          const remaining =
+            expiresAtMs !== undefined ? Math.max(0, expiresAtMs - Date.now()) : backoff;
+          if (expiresAtMs !== undefined && remaining <= 0) {
+            return { request_id: requestId, status: 'expired' };
+          }
+          await sleepAbortable(Math.min(backoff, remaining), opts.signal);
+        }
+      }
+    },
+
     loginWithPassword(password: string, deviceLabel?: string): Promise<AuthSessionResult> {
       if (!password) {
         return Promise.reject(new Error('请输入主密码'));
@@ -248,11 +344,11 @@ export function createAuthClient(hub: HubClient): AuthClient {
     },
 
     async listDevices(signal?: AbortSignal): Promise<AuthDevice[]> {
-      const res = await hub.request<{ devices: AuthDevice[] }>(`${AUTH_PREFIX}/devices`, {
+      const res = await hub.request<{ devices?: AuthDevice[] }>(`${AUTH_PREFIX}/devices`, {
         method: 'GET',
         signal,
       });
-      return res.devices ?? [];
+      return Array.isArray(res?.devices) ? res.devices : [];
     },
 
     revokeDevice(deviceId: string): Promise<{ ok: boolean }> {

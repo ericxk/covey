@@ -9,7 +9,7 @@ import { IconButton } from './button';
 import { portalContainer, usePaneClose } from './portal';
 import './ui.css';
 
-export type DrawerSide = 'right' | 'bottom';
+export type DrawerSide = 'left' | 'right' | 'bottom';
 
 const SideContext = React.createContext<DrawerSide>('bottom');
 
@@ -22,7 +22,7 @@ export function Drawer({ side = 'bottom', ...props }: DrawerProps): React.ReactE
   return (
     <SideContext.Provider value={side}>
       <BaseDrawer.Root
-        swipeDirection={side === 'right' ? 'right' : 'down'}
+        swipeDirection={side === 'right' ? 'right' : side === 'left' ? 'left' : 'down'}
         {...props}
         onOpenChange={pane.onOpenChange}
         actionsRef={pane.actionsRef}
@@ -51,7 +51,7 @@ export function DrawerContent({
   ...props
 }: DrawerContentProps): React.ReactElement {
   const side: DrawerSide = React.useContext(SideContext);
-  const showClose: boolean = closable ?? side === 'right';
+  const showClose: boolean = closable ?? (side === 'right' || side === 'left');
   return (
     <BaseDrawer.Portal container={portalContainer}>
       <BaseDrawer.Backdrop className="v2-drawer-backdrop" />

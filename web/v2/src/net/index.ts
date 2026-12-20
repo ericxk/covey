@@ -8,7 +8,9 @@ export {
 export type {
   HubClient,
   HubClientOptions,
+  HubErrorDetail,
   HubRequestOptions,
+  NormalizedHubApiError,
   SearchParams,
 } from './hubClient';
 
@@ -39,6 +41,7 @@ export type {
   AuthSessionResult,
   PasskeyLoginOptionsPayload,
   PasskeyRegisterOptionsPayload,
+  WaitForApprovalOptions,
 } from './authClient';
 
 export {
@@ -51,5 +54,6 @@ export type {
   PushEnvironmentInfo,
   PushEnvironmentState,
   PushEnvSnapshot,
+  PushUnsubscribeOptions,
   SwRegistrationHandle,
 } from './pushClient';

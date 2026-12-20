@@ -30,11 +30,7 @@ export interface EntityRecordMap {
 
 export type AnyEntity = EntityRecordMap[WsEntityType];
 
-export interface StoreMeta {
-  generation: string;
-  seq: number;
-  headSeq: number;
-  minSeq: number;
+export interface ConnMeta {
   connState: WsConnState;
   graceUntil: number;
   hubRev: string;
@@ -42,6 +38,15 @@ export interface StoreMeta {
   resyncAttempts: number;
   resyncError?: string;
 }
+
+export interface CursorMeta {
+  generation: string;
+  seq: number;
+  headSeq: number;
+  minSeq: number;
+}
+
+export interface StoreMeta extends ConnMeta, CursorMeta {}
 
 export interface TurnLiveEntry {
   topic_id: string;
@@ -79,7 +84,6 @@ export interface ShellUiState {
   tabs: readonly WorkTab[];
   activeTabId: string | null;
   expandedProjects: Readonly<Record<string, boolean>>;
-  showCustodyChildren: Readonly<Record<string, boolean>>;
 }
 
 export interface StoreIndices {
@@ -102,17 +106,29 @@ export const EMPTY_RIGHT_RAIL: RightRailState = Object.freeze({
   splitMode: false,
 });
 
-export function createInitialMeta(): StoreMeta {
+export function createInitialConnMeta(): ConnMeta {
   return {
-    generation: '',
-    seq: 0,
-    headSeq: 0,
-    minSeq: 0,
     connState: 'idle',
     graceUntil: 0,
     hubRev: '',
     bootstrapped: false,
     resyncAttempts: 0,
+  };
+}
+
+export function createInitialCursorMeta(): CursorMeta {
+  return {
+    generation: '',
+    seq: 0,
+    headSeq: 0,
+    minSeq: 0,
+  };
+}
+
+export function createInitialMeta(): StoreMeta {
+  return {
+    ...createInitialCursorMeta(),
+    ...createInitialConnMeta(),
   };
 }
 
@@ -132,6 +148,5 @@ export function createInitialShellUi(theme: ThemeMode = 'light'): ShellUiState {
     ],
     activeTabId: 'cockpit',
     expandedProjects: {},
-    showCustodyChildren: {},
   };
 }
