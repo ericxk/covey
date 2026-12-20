@@ -116,28 +116,44 @@ NOT_NOW = frozenset({"rate_limited", "server_fault", "quota_exhausted", "model_b
 NOT_NOW_SECONDS = 900
 
 
-def usable(runtime, state, name, now=None, *, model: str = "") -> bool:
-    """Whether Harness ``name`` (optionally scoped to ``model``'s provider) may take a task now: preflight does not report
-    unavailable, and the latest observed task on that Harness (or that provider when ``model`` is named) did not fail in the
-    last NOT_NOW_SECONDS with a limit or login error (NOT_NOW). Unseen Harnesses/providers count as usable."""
-    target_prov = providers.provider_of(name, model) if model else None
-    preflight = ((getattr(runtime, "availability_health", None) or {}).get("preflight") or {}).get(name) or {}
-    if preflight.get("status") == "unavailable":
-        external_gw = target_prov is not None and bool(target_prov.prefix) and not bool(target_prov.own_login)
-        if not (external_gw and preflight.get("reason") == "authentication"):
-            return False
+def unusable_reason(preflight, observations, name, now=None, *, model: str = "", default_own: bool = False) -> str:
+    """Why Harness ``name`` (scoped to ``model``'s provider when named or ``default_own`` is True) cannot take work now,
+    or '' when it can. Shared single entry point for ``usable`` (butler, lead and topic failover) and ``app/assist.py``
+    (background assist calls and settings status)."""
+    entry = (preflight or {}).get(name) or {}
+    rows = [
+        row for row in (observations or ())
+        if isinstance(row, dict) and row.get("backend") == name
+        and isinstance(row.get("checked_at"), (int, float))
+    ]
+    if entry.get("status") != "unavailable" and not rows:
+        return ""
+    table = providers.providers()
+    target_prov = providers.provider_of(name, model, table=table) if (model or default_own) else None
+    if entry.get("status") == "unavailable":
+        external_gw = target_prov is not None and target_prov.external
+        if not (external_gw and entry.get("reason") == "authentication"):
+            return "authentication_error" if entry.get("reason") == "authentication" else "spawn_failed"
     now = time.time() if now is None else now
-    rows = [row for row in snapshot(state) if row.get("backend") == name and isinstance(row.get("checked_at"), (int, float))]
-    if model and target_prov is not None:
-        table = providers.providers()
+    if target_prov is not None:
         rows = [
             row for row in rows
             if (prov := providers.provider_of(name, str(row.get("model") or ""), table=table)) is not None
             and prov.key == target_prov.key
         ]
     latest = max(rows, key=lambda row: row["checked_at"], default=None)
-    return not (latest and latest.get("status") == "failed" and latest.get("error") in NOT_NOW
-                and now - latest["checked_at"] < NOT_NOW_SECONDS)
+    if latest and latest.get("status") == "failed" and latest.get("error") in NOT_NOW \
+            and now - latest["checked_at"] < NOT_NOW_SECONDS:
+        return str(latest["error"])
+    return ""
+
+
+def usable(runtime, state, name, now=None, *, model: str = "") -> bool:
+    """Whether Harness ``name`` (optionally scoped to ``model``'s provider) may take a task now: preflight does not report
+    unavailable, and the latest observed task on that Harness (or that provider when ``model`` is named) did not fail in the
+    last NOT_NOW_SECONDS with a limit or login error (NOT_NOW). Unseen Harnesses/providers count as usable."""
+    preflight = (getattr(runtime, "availability_health", None) or {}).get("preflight") or {}
+    return not unusable_reason(preflight, snapshot(state), name, now, model=model)
 
 
 def check_or_raise(name, ctx):

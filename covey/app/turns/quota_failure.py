@@ -42,8 +42,7 @@ def clock(at, now) -> str:
 
 def own_login(ctx, harness=FALLBACK) -> bool:
     """Whether ``ctx``'s turn signs in as the Harness ``harness`` itself does (the gateway's snapshot is its pool's)."""
-    provider = providers.provider_of(harness, getattr(ctx, "model", ""))
-    return provider is None or not provider.prefix or bool(provider.own_login)
+    return not providers.is_external(harness, getattr(ctx, "model", ""))
 
 
 def snapshot(ctx, now):

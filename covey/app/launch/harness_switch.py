@@ -97,9 +97,11 @@ def other_harness_key(topics, state_dir, sel, topic) -> str:
         name = harness_of(key, entry)
         if name == topic.get("harness_id"):
             continue
-        if name not in usable:
-            usable[name] = availability.usable(topics.runtime, state_dir, name)
-        if usable[name]:
+        model = str(entry.get("model") or "")
+        cache_key = (name, model)
+        if cache_key not in usable:
+            usable[cache_key] = availability.usable(topics.runtime, state_dir, name, model=model)
+        if usable[cache_key]:
             return key
     return ""
 

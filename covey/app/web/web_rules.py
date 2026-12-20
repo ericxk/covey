@@ -28,7 +28,7 @@ from covey.cards.settings_rows import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSI
                                        CLAUDE, follow_text, LEAD_KINDS)
 from covey.cards.launch_config import effort_choices
 from covey.core import butler, butler_settings, night_auto_advance, projects, wait_remind
-from covey.core.providers import provider_of
+from covey.core.providers import is_external
 from covey.core.butler_settings import FallbackChoice, SUBAGENTS as SUBAGENT_MODES
 from covey.core.state import read_object
 from covey.core.workspaces import config_path
@@ -311,10 +311,7 @@ def assist_pick(saved, picked, choices):
 def _native_claude(model):
     """Whether ``model`` on Claude Code runs on Anthropic's own tiers (where a Haiku Explore applies),
     rather than an external prefixed provider."""
-    if not model:
-        return True
-    provider = provider_of(CLAUDE, model)
-    return provider is None or not provider.prefix or provider.own_login
+    return not is_external(CLAUDE, model)
 
 
 class SettingsRules:

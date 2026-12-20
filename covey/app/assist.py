@@ -46,7 +46,7 @@ from typing import Callable
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
-from covey.core import budgets, butler, butler_settings, gates, gateways, projects, providers
+from covey.core import budgets, butler, butler_settings, gates, gateways, projects
 from covey.core.harness import provides
 from covey.core.defaults import budget_of
 
@@ -190,35 +190,11 @@ def tools_of(apps, name):
 
 def unusable(runtime, name, now=None, model: str = "") -> str:
     """Why the Harness ``name`` (scoped to ``model``'s provider) cannot take a call now as far as the Bridge's memory
-    says ('' it can): the availability watch's last preflight (runtime.availability_health, refreshed each minute;
-    prefixed external gateways without own_login ignore native authentication failures) and the latest task outcome it
-    saw for that provider (app/availability.py NOT_NOW, NOT_NOW_SECONDS). No file is read: the 分流 of every butler
+    says ('' it can), delegated to ``app/availability.py unusable_reason``. No file is read: the 分流 of every butler
     message asks this."""
-    from covey.app.availability import NOT_NOW, NOT_NOW_SECONDS
+    from covey.app.availability import unusable_reason
     health = getattr(runtime, "availability_health", None) or {}
-    preflight = (health.get("preflight") or {}).get(name) or {}
-    rows = [row for row in health.get("observations") or () if isinstance(row, dict) and row.get("backend") == name
-            and isinstance(row.get("checked_at"), (int, float))]
-    if preflight.get("status") != "unavailable" and not rows:
-        return ""
-    table = providers.providers()
-    target_prov = providers.provider_of(name, model, table=table)
-    if preflight.get("status") == "unavailable":
-        external_gw = target_prov is not None and bool(target_prov.prefix) and not bool(target_prov.own_login)
-        if not (external_gw and preflight.get("reason") == "authentication"):
-            return "authentication_error" if preflight.get("reason") == "authentication" else "spawn_failed"
-    now = time.time() if now is None else now
-    if target_prov is not None:
-        rows = [
-            row for row in rows
-            if (prov := providers.provider_of(name, str(row.get("model") or ""), table=table)) is not None
-            and prov.key == target_prov.key
-        ]
-    latest = max(rows, key=lambda row: row["checked_at"], default=None)
-    if latest and latest.get("status") == "failed" and latest.get("error") in NOT_NOW \
-            and now - latest["checked_at"] < NOT_NOW_SECONDS:
-        return str(latest["error"])
-    return ""
+    return unusable_reason(health.get("preflight"), health.get("observations"), name, now, model=model, default_own=True)
 
 
 def ready(state, name, ctx, backend=None, model: str = "") -> str:

@@ -197,7 +197,7 @@ class AntigravityBackend(BackendRuntime):
             if model and retired_provider(model):
                 return "model_unavailable"
             provider = provider_of("agy", model) if model else None
-            if provider is not None and provider.prefix and not provider.own_login:
+            if provider is not None and provider.external:
                 return "quota_exhausted" if quota_hold.blocks(state, "agy", model) is not None else ""
             if "/" in model and not (provider is not None and provider.prefix):
                 saved = read_object(Path(state) / "launch-models" / "agy.json").get("models")

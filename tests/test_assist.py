@@ -729,6 +729,77 @@ class ExternalGatewayIsolationTest(unittest.TestCase):
                 self.assertEqual(AntigravityBackend.ask_ready(self.state, "gemini-4-neon"), "quota_exhausted")
                 self.assertEqual(AntigravityBackend.ask_ready(self.state, "claude-sonnet-4"), "")
 
+    def test_all_roles_and_settings_agree_on_external_gateway_vs_native_availability(self):
+        from support import make_context
+        from covey.app import availability
+        from covey.app.launch import harness_switch
+        from covey.app.web import web_rules
+        from covey.backends.agy import accounts as agy_accounts
+        from covey.backends.agy.bridge import AntigravityBackend
+        from covey.core import scheduler_failover
+        from covey.core.state import write_json
+
+        flux_model = "flux/gemini-4-neon-261118"
+        native_model = "gemini-4-neon"
+        write_json(self.state / "backend-health" / "agy-native.json", {
+            "backend": "agy", "model": native_model, "checked_at": NOW - 30,
+            "status": "failed", "error": "quota_exhausted",
+        })
+        health = {
+            "preflight": {"agy": {"status": "unavailable", "reason": "authentication"}},
+            "observations": availability.snapshot(self.state),
+        }
+        topics = self._agy_topics(health=health)
+        backend = AntigravityBackend()
+        flux_ctx = make_context(self.state, state_dir=self.state, model=flux_model, effort="medium")
+        native_ctx = make_context(self.state, state_dir=self.state, model=native_model, effort="medium")
+        refusal_row = {"detail": "Antigravity 的 2 个号的 Gemini 额度都用完了", "reset_at": NOW + 3600, "group": "gemini"}
+        sel = SimpleNamespace(choices={
+            f"agy:{native_model}": {"harness_id": "agy", "model": native_model},
+            f"agy:{flux_model}": {"harness_id": "agy", "model": flux_model},
+        })
+
+        with mock.patch.object(gateways, "all_gateways", return_value=(self.flux,)), \
+                mock.patch.object(agy_accounts, "configured", return_value=True), \
+                mock.patch.object(agy_accounts, "load", return_value=["主号"]), \
+                mock.patch.object(agy_accounts, "held", return_value=True), \
+                mock.patch.object(agy_accounts, "refusal", return_value=refusal_row), \
+                mock.patch("covey.core.agy_home.signed_in", return_value=False):
+            # Butler & lead failover pool identity and availability.usable agree.
+            self.assertFalse(scheduler_failover.pool_identity(self.state, "agy", flux_model)["own_login"])
+            self.assertTrue(scheduler_failover.pool_identity(self.state, "agy", native_model)["own_login"])
+            self.assertTrue(availability.usable(topics.runtime, self.state, "agy", now=NOW, model=flux_model))
+            self.assertFalse(availability.usable(topics.runtime, self.state, "agy", now=NOW, model=native_model))
+
+            # Topic turn start_refusal and harness_switch preselection agree.
+            self.assertIsNone(backend.start_refusal(flux_ctx))
+            self.assertEqual(backend.start_refusal(native_ctx)[0], "quota_exhausted")
+            with mock.patch("time.time", return_value=NOW):
+                self.assertEqual(
+                    harness_switch.other_harness_key(topics, self.state, sel, {"harness_id": "codex"}),
+                    f"agy:{flux_model}",
+                )
+
+            # Assist routing and web settings display agree for both Flux and native.
+            rules_panel = web_rules.SettingsRules(topics)
+            butler_settings.update(
+                self.state,
+                assist=butler_settings.AssistChoice(harness="agy", model=flux_model, effort="medium"),
+            )
+            with mock.patch("time.time", return_value=NOW):
+                self.assertIsNotNone(assist.route(topics, assist.TRACK, now=NOW).first)
+                flux_words = rules_panel.assist_row(flux_ctx, butler_settings.load(self.state))["words"]
+                self.assertNotIn("现在用不了", flux_words)
+                self.assertIn(flux_model, flux_words)
+
+                butler_settings.update(
+                    self.state,
+                    assist=butler_settings.AssistChoice(harness="agy", model=native_model, effort="medium"),
+                )
+                self.assertIsNone(assist.route(topics, assist.TRACK, now=NOW).first)
+                native_words = rules_panel.assist_row(native_ctx, butler_settings.load(self.state))["words"]
+                self.assertIn("现在用不了", native_words)
+
 
 def time_now():
     import time

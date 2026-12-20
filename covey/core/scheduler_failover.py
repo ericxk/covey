@@ -86,7 +86,7 @@ def pool_identity(state_dir, harness: str, model: str) -> dict:
     m = str(model or "").strip()
     provider = providers.provider_of(h, m) if h else None
     gw = gateways.quota_gateway(h, m) if h else None
-    external = provider is not None and bool(provider.prefix) and not bool(provider.own_login)
+    external = provider is not None and provider.external
     if external:
         key = f"gateway:{gw.name}" if gw is not None else f"{h}:provider:{provider.key}"
         family = acp_family(m) if h == "acp" and gw is None else ""

@@ -27,6 +27,11 @@ class Provider:
     # with, T786): the menus list the two once, under this provider (core/same_account.py folded).
     own_login: bool = False
 
+    @property
+    def external(self) -> bool:
+        """Whether this provider routes through an external prefixed gateway/relay instead of the Harness's own login."""
+        return bool(self.prefix) and not bool(self.own_login)
+
 
 CORE_PROVIDERS = (
     # Named for the account it signs in with, not "Claude Code 自带" beside the Harness Claude Code.
@@ -161,6 +166,12 @@ def provider_of(harness, model, table=None):
         if not provider.prefix and own is None:
             own = provider
     return own
+
+
+def is_external(harness, model, table=None) -> bool:
+    """Whether ``harness``'s ``model`` routes through an external prefixed provider without ``own_login``."""
+    provider = provider_of(harness, model, table=table) if harness and model else None
+    return provider is not None and provider.external
 
 
 def own_account(harness, environ=None, table=None) -> tuple:

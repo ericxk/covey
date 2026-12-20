@@ -1239,6 +1239,17 @@ class AssistExitTest(unittest.TestCase):
         self.assertIn("assist refused harness=", source)
         self.assertIn("def allowed(", source)
 
+    def test_availability_and_external_provider_rules_have_one_source_of_truth(self):
+        """assist.unusable delegates to availability.unusable_reason instead of keeping a second copy of preflight and
+        observation filtering; external-provider checks go through Provider.external / providers.is_external."""
+        assist_src = read(PACKAGE / "app" / "assist.py")
+        self.assertIn("unusable_reason(", assist_src)
+        self.assertNotIn("NOT_NOW_SECONDS", assist_src)
+        self.assertNotIn("own_login", assist_src)
+        avail_src = read(PACKAGE / "app" / "availability.py")
+        self.assertIn("def unusable_reason(", avail_src)
+        self.assertIn(".external", avail_src)
+
     def test_every_feature_is_asked_through_the_exit(self):
         from covey.app import assist
         users = {"track": "app/butler/butler_tracks.py", "tidy": "app/project/tidy_run.py", "backfill": "app/project/project_sorter.py",
