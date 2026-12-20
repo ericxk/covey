@@ -134,9 +134,14 @@ def ensure_private_dir(path: Path, allow_unsticky_parent: bool = False) -> Path:
     if stat.S_ISLNK(parent_lst.st_mode) and parent_lst.st_uid != 0:
         raise ValueError(f"unsafe symlink parent: {parent}")
     parent_st = os.stat(parent)
-    shared_parent = bool(parent_st.st_mode & 0o022) or parent_st.st_uid != euid
-    if not allow_unsticky_parent and bool(parent_st.st_mode & 0o022) and not (parent_st.st_mode & stat.S_ISVTX):
-        raise ValueError(f"unsafe shared parent without sticky bit: {parent}")
+    shared_writable = bool(parent_st.st_mode & 0o022)
+    shared_parent = shared_writable or parent_st.st_uid != euid
+    allow_here = allow_unsticky_parent and parent == Path("/tmp")
+    if not allow_here:
+        if parent_st.st_uid not in (0, euid):
+            raise ValueError(f"unsafe parent owner for {parent}")
+        if shared_writable and not (parent_st.st_mode & stat.S_ISVTX):
+            raise ValueError(f"unsafe shared parent without sticky bit: {parent}")
     with contextlib.suppress(FileExistsError):
         os.mkdir(target, 0o700)
     dir_fd = os.open(target, _DIR_OPEN_FLAGS)
@@ -146,9 +151,11 @@ def ensure_private_dir(path: Path, allow_unsticky_parent: bool = False) -> Path:
             raise ValueError(f"{target} must be a directory owned by uid {euid}")
         mode = stat.S_IMODE(info.st_mode)
         if mode != 0o700:
-            if shared_parent or allow_unsticky_parent:
+            if shared_parent or allow_here:
                 raise ValueError(f"{target} must have mode 0700 under shared parent (got {oct(mode)})")
             os.fchmod(dir_fd, 0o700)
+            if stat.S_IMODE(os.fstat(dir_fd).st_mode) != 0o700:
+                raise ValueError(f"could not tighten {target} to mode 0700")
     finally:
         os.close(dir_fd)
     return target

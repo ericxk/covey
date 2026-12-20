@@ -118,6 +118,34 @@ class PlaceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 place.private(Path(tmp) / "link")
 
+    def test_ensure_private_dir_tightens_tmp_owned_subdir_and_checks_parent_owner(self):
+        # Under /tmp/<owned 0700 dir>/<owned 0755 dir>, allow_unsticky_parent applies ONLY to /tmp itself,
+        # so the user-owned 0755 subdir is tightened to 0700 rather than rejected as a shared parent.
+        tmp_td = tempfile.TemporaryDirectory(prefix="covey-priv-", dir="/tmp")
+        self.addCleanup(tmp_td.cleanup)
+        tmp_parent = Path(tmp_td.name)
+        os.chmod(tmp_parent, 0o700)
+        sub = tmp_parent / "existing_0755"
+        sub.mkdir(mode=0o755)
+        os.chmod(sub, 0o755)
+        self.assertEqual(place.ensure_private_dir(sub, allow_unsticky_parent=True), sub)
+        self.assertEqual(stat.S_IMODE(os.lstat(sub).st_mode), 0o700)
+
+        # A deeper unsticky 0777 directory under /tmp must still be rejected even when allow_unsticky_parent=True.
+        unsticky_sub = tmp_parent / "unsticky_0777"
+        unsticky_sub.mkdir()
+        os.chmod(unsticky_sub, 0o777)
+        if (stat.S_IMODE(os.stat(unsticky_sub).st_mode) & 0o022) and not (os.stat(unsticky_sub).st_mode & stat.S_ISVTX):
+            with self.assertRaises(ValueError):
+                place.ensure_private_dir(unsticky_sub / "child", allow_unsticky_parent=True)
+
+        # A parent owned by another non-root user must be rejected.
+        orig_stat = os.stat
+        fake_st = os.stat_result((stat.S_IFDIR | 0o755, 0, 0, 1, 99999, 0, 0, 0, 0, 0))
+        with mock.patch.object(os, "stat", side_effect=lambda p, *a, **kw: fake_st if Path(p) == tmp_parent else orig_stat(p, *a, **kw)):
+            with self.assertRaises(ValueError):
+                place.ensure_private_dir(tmp_parent / "other_owner_child")
+
     def test_one_instance_on_linux_by_an_abstract_socket_and_elsewhere_by_a_flock(self):
         with tempfile.TemporaryDirectory(dir=_local_temp_root()) as tmp:
             key = place.service_key(tmp)
@@ -2088,6 +2116,154 @@ class TieredChaosTest(unittest.TestCase):
         self.assertEqual(out2.base_snapshot["path"], snap1["path"])
         self.assertEqual(out2.wal_cycle, 2)
         self.assertEqual(out2.inherited_wal_segments, ())
+
+    def test_stale_beat_once_ignores_own_newer_epoch_claim_no_self_fence(self):
+        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
+        svc, thread, _ = self._start_tiered_service(state_dir, local_dir, log_dir, locks)
+        self.assertEqual(svc.lease_mgr.epoch, 1)
+
+        entered = threading.Event()
+        release = threading.Event()
+        orig_has_newer = lease.has_newer_claim
+
+        def paused_has_newer(ed, ep):
+            if ep == 1 and not entered.is_set():
+                entered.set()
+                release.wait(5.0)
+            return orig_has_newer(ed, ep)
+
+        with mock.patch.object(lease, "has_newer_claim", side_effect=paused_has_newer):
+            t_stale = threading.Thread(target=svc.lease_mgr.beat_once, daemon=True)
+            t_stale.start()
+            self.assertTrue(entered.wait(3.0))
+
+            # Service enters degraded_ro and legally reclaims ep-2 while stale ep-1 beat_once is still in flight.
+            svc.lease_mgr.enter_read_only("simulated_nfs_stall")
+            self.assertEqual(svc.lease_mgr.try_reclaim_from_ro(), "reclaimed")
+            self.assertEqual(svc.lease_mgr.epoch, 2)
+            self.assertTrue(svc.shipper.retarget_epoch(2, svc.database.generation))
+            self.assertTrue(svc.lease_mgr.promote_writable(2, "catching_up"))
+
+            # Releasing stale ep-1 beat_once sees own ep-2.claim and must ignore it without self-fencing.
+            release.set()
+            t_stale.join(3.0)
+
+        self.assertFalse(t_stale.is_alive())
+        self.assertTrue(thread.is_alive())
+        self.assertFalse(svc.lease_mgr.fenced_event.is_set())
+        self.assertEqual(svc.lease_mgr.epoch, 2)
+        self.assertEqual(svc.lease_state, "catching_up")
+        self.assertEqual(svc._done_codes, [])
+        res = client.request(svc.socket, "kv.put", {"namespace": "core", "key": "after_stale_hb", "value": "alive"})
+        self.assertEqual(res["revision"], 1)
+
+        # A real peer claiming ep-3 while this service is at ep-2 still fences immediately and exits 78.
+        peer = lease.OwnerIdentity("boot-peer", "pid:[888]", "net:[888]", 88, 1, "peer", "svc-peer")
+        self.assertTrue(lease.try_acquire_claim(place.epochs_dir(state_dir), 3, peer))
+        self.assertFalse(svc.lease_mgr.beat_once())
+        thread.join(5.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(svc._done_codes, [db.FENCED])
+
+    def test_load_staged_clears_cancel_snapshot_on_abort_and_claims_snapshot_atomically(self):
+        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
+        svc, _, _ = self._start_tiered_service(state_dir, local_dir, log_dir, locks)
+        client.request(
+            svc.socket,
+            "mode.flip",
+            {"to": "file", "flip_hold": {"holder_pid": os.getpid(), "expires_at": time.time() + 300}},
+        )
+
+        # 1. Aborting on snapshot_in_flight timeout must clear cancel_snapshot so future snapshots still work.
+        stg1 = local_dir / "stg_cancel.sqlite"
+        sha1 = self._build_staged_v2(stg1, {"k1": "v1"})
+        svc.shipper.snapshot_in_flight = True
+        try:
+            with self.assertRaises(client.Refused) as busy_err:
+                client.request(
+                    svc.socket,
+                    "database.load_staged",
+                    {"staging_path": str(stg1), "expected_sha256": sha1},
+                    timeout=15.0,
+                )
+            self.assertEqual(busy_err.exception.code, "busy")
+        finally:
+            svc.shipper.snapshot_in_flight = False
+        self.assertFalse(svc.shipper.cancel_snapshot.is_set())
+        snap_after = svc.shipper.take_snapshot(
+            lambda: svc.shipper.try_truncate_wal(svc.database.conn, 0.0, force=True, pin_for_snapshot=True)
+        )
+        self.assertIsNotNone(snap_after)
+
+        # 2. Clearing cancel_snapshot inside _snap_lock prevents background snapshot preemption between swap and snapshot.
+        orig_clear = svc.shipper.cancel_snapshot.clear
+
+        def steal_on_clear():
+            orig_clear()
+            svc.shipper.snapshot_in_flight = True
+
+        with mock.patch.object(svc.shipper.cancel_snapshot, "clear", side_effect=steal_on_clear):
+            loaded = client.request(
+                svc.socket,
+                "database.load_staged",
+                {"staging_path": str(stg1), "expected_sha256": sha1},
+            )
+        self.assertTrue(loaded["loaded"])
+        self.assertIsNotNone(loaded["snapshot"])
+        self.assertFalse(svc.shipper.snapshot_in_flight)
+        self.assertFalse(svc.shipper.cancel_snapshot.is_set())
+
+    def test_unclaimed_ro_local_resume_promotion_publishes_valid_snapshot_manifest(self):
+        state_dir, local_dir, log_dir, locks = self._make_tiered_env()
+        svc1, thread1, _ = self._start_tiered_service(state_dir, local_dir, log_dir, locks)
+        client.request(svc1.socket, "kv.put", {"namespace": "core", "key": "synced", "value": 1})
+        self.assertEqual(svc1.shipper.ship_once(), "shipped")
+        with mock.patch.object(place, "save_atomic_bytes", side_effect=OSError(errno.EDQUOT, "quota")):
+            client.request(svc1.socket, "kv.put", {"namespace": "core", "key": "unshipped", "value": 2})
+        svc1.lease_mgr.enter_read_only("quota_crash")
+        svc1.drain("quota_crash")
+        thread1.join(10.0)
+
+        # Restart under thorough EDQUOT -> unclaimed_ro hitting local_resume (base_snapshot=None).
+        locks2_td = tempfile.TemporaryDirectory(prefix="covey-e6-", dir="/dev/shm" if os.path.isdir("/dev/shm") else None)
+        self.addCleanup(locks2_td.cleanup)
+        locks2 = Path(locks2_td.name)
+        with mock.patch.object(lease, "LEASE_TTL", 0.05), mock.patch.object(lease, "OBSERVE_POLL", 0.01), \
+                mock.patch.object(lease, "try_acquire_claim", side_effect=OSError(errno.EDQUOT, "quota")):
+            svc2, _, _ = self._start_tiered_service(state_dir, local_dir, log_dir, locks2)
+            self.assertEqual(svc2.lease_state, "unclaimed_ro")
+            self.assertIsNone(svc2.shipper.base_snapshot)
+            time.sleep(0.08)
+
+        # Once quota clears, promotion publishes a valid baseline snapshot manifest before switching to healthy.
+        self.assertEqual(svc2.lease_mgr.try_reclaim_from_ro(), "claimed")
+        svc2._promote_from_unclaimed_ro()
+        ep2 = svc2.lease_mgr.epoch
+        m2 = place.load(lease.epoch_dir(place.epochs_dir(state_dir), ep2) / "manifest.json")
+        self.assertTrue(recover.is_valid_manifest(m2, ep2))
+        self.assertIsNotNone(m2["base_snapshot"])
+        self.assertEqual(svc2.lease_state, "healthy")
+
+        # Cold recovery on a fresh directory restores both synced and unshipped keys from ep-2's snapshot.
+        cold = recover.recover_network_db(
+            state_dir, local_dir.parent / "cold_e6", str(locks2), place.service_key(state_dir), True, ep2 + 1, mock.Mock()
+        )
+        self.addCleanup(cold.database.close)
+        rows = dict(cold.database.conn.execute("SELECT key, value_json FROM kv_settings WHERE namespace='core'").fetchall())
+        self.assertEqual(rows, {"synced": "1", "unshipped": "2"})
+
+        # Also verify that if baseline snapshot hits EDQUOT during promotion, it degrades instead of writing a null manifest.
+        state_b, local_b, log_b, locks_b = self._make_tiered_env()
+        with mock.patch.object(lease, "LEASE_TTL", 0.05), mock.patch.object(lease, "OBSERVE_POLL", 0.01), \
+                mock.patch.object(lease, "try_acquire_claim", side_effect=OSError(errno.EDQUOT, "quota")):
+            svc_b, _, _ = self._start_tiered_service(state_b, local_b, log_b, locks_b)
+            self.assertEqual(svc_b.lease_state, "unclaimed_ro")
+        self.assertEqual(svc_b.lease_mgr.try_reclaim_from_ro(), "claimed")
+        with mock.patch.object(svc_b.shipper, "take_snapshot", side_effect=OSError(errno.EDQUOT, "quota")):
+            svc_b._promote_from_unclaimed_ro()
+        ep_b = svc_b.lease_mgr.epoch
+        self.assertEqual(svc_b.lease_state, "degraded_quota")
+        self.assertFalse((lease.epoch_dir(place.epochs_dir(state_b), ep_b) / "manifest.json").exists())
 
 
 if __name__ == "__main__":

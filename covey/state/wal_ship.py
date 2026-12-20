@@ -552,12 +552,16 @@ class WalShipper:
         with self.wal_rotate_lock:
             self.snapshot_pin = False
 
-    def take_snapshot(self, pin_db_fn, base_seq: int = 0) -> dict | None:
+    def take_snapshot(self, pin_db_fn, base_seq: int = 0, clear_cancel: bool = False) -> dict | None:
         """Freeze main DB for <1s local copy (``snapshot_pin`` in ``try/finally``), then verify, gzip and upload unpinned."""
         with self._snap_lock:
-            if self.snapshot_in_flight or self.cancel_snapshot.is_set():
+            if self.snapshot_in_flight:
+                return None
+            if not clear_cancel and self.cancel_snapshot.is_set():
                 return None
             self.snapshot_in_flight = True
+            if clear_cancel:
+                self.cancel_snapshot.clear()
 
         snap_tmp = self.local_dir / "snap.tmp.sqlite"
         snap_gz_tmp = self.local_dir / "snap.tmp.sqlite.gz"
@@ -779,7 +783,7 @@ class WalShipper:
     def retarget_epoch(self, new_epoch: int, generation: str) -> bool:
         """Switch shipper to ``new_epoch`` (after reclaiming ``ep-<E+1>.claim`` from ``degraded_ro``) with manifest inheritance.
 
-        Returns ``True`` only once ``ep-<new_epoch>/manifest.json`` has been durably written.
+        Returns ``True`` only once a valid ``ep-<new_epoch>/manifest.json`` (non-null ``base_snapshot``) has been durably written.
         """
         with self._ship_lock:
             with self._manifest_lock, self.wal_rotate_lock:
@@ -789,8 +793,13 @@ class WalShipper:
                 self.generation = generation
                 self.own_snapshot_published = False
                 self.snap_seq = 0
-                self.manifest_pending = True
+                has_base = self.base_snapshot is not None
+                self.manifest_pending = has_base
+                if not has_base:
+                    self.needs_resync_snapshot = True
                 self._save_ship_state_locked()
+            if not has_base:
+                return False
             try:
                 self.write_manifest(clean_shutdown=False)
                 return True

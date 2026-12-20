@@ -592,128 +592,142 @@ class Service:
 
         # Verify lease write gate (< 45s) and preempt any background snapshot before taking shipper locks.
         self._require_writable()
-        if self.shipper is not None:
-            self.shipper.cancel_snapshot.set()
-            wait_until = time.monotonic() + 5.0
-            while self.shipper.snapshot_in_flight and time.monotonic() < wait_until:
-                time.sleep(0.02)
-            if self.shipper.snapshot_in_flight:
-                raise RpcError("busy", "background snapshot still in flight; retry database.load_staged")
-
-        # Copy caller's staging file into an internal sibling before stamping meta so retries keep staging SHA-256 intact.
-        new_generation = uuid.uuid4().hex
-        next_epoch = self.database.epoch + 1
-        staged_copy = self.local_dir / f".load_staged.{uuid.uuid4().hex}.sqlite"
+        cancel_acquired = False
         try:
-            with open(staging, "rb") as src, open(staged_copy, "wb") as dst:
-                while True:
-                    chunk = src.read(wal_ship.SNAP_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    dst.write(chunk)
-                dst.flush()
-                os.fsync(dst.fileno())
-            os.chmod(staged_copy, 0o600)
+            if self.shipper is not None:
+                self.shipper.cancel_snapshot.set()
+                cancel_acquired = True
+                wait_until = time.monotonic() + 5.0
+                while self.shipper.snapshot_in_flight and time.monotonic() < wait_until:
+                    time.sleep(0.02)
+                if self.shipper.snapshot_in_flight:
+                    raise RpcError("busy", "background snapshot still in flight; retry database.load_staged")
 
-            rw_conn = sqlite3.connect(str(staged_copy), timeout=0, isolation_level=None)
+            # Copy caller's staging file into an internal sibling before stamping meta so retries keep staging SHA-256 intact.
+            new_generation = uuid.uuid4().hex
+            next_epoch = self.database.epoch + 1
+            staged_copy = self.local_dir / f".load_staged.{uuid.uuid4().hex}.sqlite"
             try:
-                rw_conn.execute("PRAGMA locking_mode=EXCLUSIVE")
-                rw_conn.execute("PRAGMA journal_mode=WAL")
-                rw_conn.execute("BEGIN IMMEDIATE")
-                try:
-                    rw_conn.executemany(
-                        "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)",
-                        [
-                            ("schema_version", str(version.SCHEMA_VERSION)),
-                            ("generation", new_generation),
-                            ("epoch", str(next_epoch)),
-                            ("min_changes_seq", "1"),
-                        ],
-                    )
-                    rw_conn.execute("COMMIT")
-                except BaseException:
-                    with contextlib.suppress(sqlite3.Error):
-                        rw_conn.execute("ROLLBACK")
-                    raise
-                rw_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-            finally:
-                rw_conn.close()
-            for suffix in ("-wal", "-shm"):
-                with contextlib.suppress(FileNotFoundError):
-                    Path(f"{staged_copy}{suffix}").unlink()
+                with open(staging, "rb") as src, open(staged_copy, "wb") as dst:
+                    while True:
+                        chunk = src.read(wal_ship.SNAP_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        dst.write(chunk)
+                    dst.flush()
+                    os.fsync(dst.fileno())
+                os.chmod(staged_copy, 0o600)
 
-            def swap_files() -> str:
-                assert self.database is not None
-                db_path = self.database.path
-                with contextlib.suppress(sqlite3.Error):
-                    self.database.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-                self.database.close()
+                rw_conn = sqlite3.connect(str(staged_copy), timeout=0, isolation_level=None)
                 try:
-                    os.replace(staged_copy, db_path)
-                    for stale in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm"), self.local_dir / place.SHIP_STATE):
-                        with contextlib.suppress(FileNotFoundError):
-                            stale.unlink()
-                    place.fsync_dir(db_path.parent)
-                    self.database = db.open_database(self.local_dir, tiered=self.tiered, skip_migrate=True)
-                    self.last_change_seq = self.database.latest_change_seq()
-                except BaseException as swap_exc:
+                    rw_conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+                    rw_conn.execute("PRAGMA journal_mode=WAL")
+                    rw_conn.execute("BEGIN IMMEDIATE")
                     try:
+                        rw_conn.executemany(
+                            "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)",
+                            [
+                                ("schema_version", str(version.SCHEMA_VERSION)),
+                                ("generation", new_generation),
+                                ("epoch", str(next_epoch)),
+                                ("min_changes_seq", "1"),
+                            ],
+                        )
+                        rw_conn.execute("COMMIT")
+                    except BaseException:
+                        with contextlib.suppress(sqlite3.Error):
+                            rw_conn.execute("ROLLBACK")
+                        raise
+                    rw_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                finally:
+                    rw_conn.close()
+                for suffix in ("-wal", "-shm"):
+                    with contextlib.suppress(FileNotFoundError):
+                        Path(f"{staged_copy}{suffix}").unlink()
+
+                def swap_files() -> str:
+                    assert self.database is not None
+                    db_path = self.database.path
+                    with contextlib.suppress(sqlite3.Error):
+                        self.database.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                    self.database.close()
+                    try:
+                        os.replace(staged_copy, db_path)
+                        for stale in (Path(f"{db_path}-wal"), Path(f"{db_path}-shm"), self.local_dir / place.SHIP_STATE):
+                            with contextlib.suppress(FileNotFoundError):
+                                stale.unlink()
+                        place.fsync_dir(db_path.parent)
                         self.database = db.open_database(self.local_dir, tiered=self.tiered, skip_migrate=True)
                         self.last_change_seq = self.database.latest_change_seq()
-                    except Exception as reopen_exc:  # noqa: BLE001 - live database handle unrecoverable; service must exit fatal
-                        self.database = None
-                        raise db.Fatal(
-                            "lost",
-                            f"database.load_staged swap failed ({swap_exc}) and reopen failed: {reopen_exc}",
-                        ) from None
-                    if isinstance(swap_exc, OSError):
-                        raise RpcError("busy", f"database.load_staged replace failed: {swap_exc}") from None
-                    raise
-                with contextlib.suppress(OSError):
-                    staging.unlink()
-                return self.database.generation
+                    except BaseException as swap_exc:
+                        try:
+                            self.database = db.open_database(self.local_dir, tiered=self.tiered, skip_migrate=True)
+                            self.last_change_seq = self.database.latest_change_seq()
+                        except Exception as reopen_exc:  # noqa: BLE001 - live database handle unrecoverable; service must exit fatal
+                            self.database = None
+                            raise db.Fatal(
+                                "lost",
+                                f"database.load_staged swap failed ({swap_exc}) and reopen failed: {reopen_exc}",
+                            ) from None
+                        if isinstance(swap_exc, OSError):
+                            raise RpcError("busy", f"database.load_staged replace failed: {swap_exc}") from None
+                        raise
+                    with contextlib.suppress(OSError):
+                        staging.unlink()
+                    return self.database.generation
 
-            if self.shipper is not None:
-                self.shipper.reset_for_staged_load(swap_files)
-            else:
-                swap_files()
-        finally:
-            for leftover in (staged_copy, Path(f"{staged_copy}-wal"), Path(f"{staged_copy}-shm")):
-                with contextlib.suppress(OSError):
-                    leftover.unlink()
+                if self.shipper is not None:
+                    self.shipper.reset_for_staged_load(swap_files)
+                else:
+                    swap_files()
+            finally:
+                for leftover in (staged_copy, Path(f"{staged_copy}-wal"), Path(f"{staged_copy}-shm")):
+                    with contextlib.suppress(OSError):
+                        leftover.unlink()
 
-        if self.tiered:
-            lease_ep = self.lease_mgr.epoch if self.lease_mgr is not None else self.database.epoch
-            recover.mark_local_dirty(self.local_dir, lease_ep, self.database.generation)
-        self.notify_change(self.last_change_seq)
-        meta_doc = {"schema_version": version.SCHEMA_VERSION, "generation": self.database.generation}
-        try:
-            place.save(self.folder / place.META, meta_doc)
-            self.meta_sync_pending = False
-        except OSError as exc:
-            if not self.tiered:
-                raise
-            self.meta_sync_pending = True
-            self.log(f"deferred meta.json after load_staged: {exc}")
-
-        snap_info = None
-        if self.shipper is not None:
-            self.shipper.cancel_snapshot.clear()
+            if self.tiered:
+                lease_ep = self.lease_mgr.epoch if self.lease_mgr is not None else self.database.epoch
+                recover.mark_local_dirty(self.local_dir, lease_ep, self.database.generation)
+            self.notify_change(self.last_change_seq)
+            meta_doc = {"schema_version": version.SCHEMA_VERSION, "generation": self.database.generation}
             try:
-                snap_info = self.shipper.take_snapshot(
-                    lambda: self.shipper.try_truncate_wal(self.database.conn, 0.0, force=True, pin_for_snapshot=True),
-                    base_seq=self.last_change_seq,
-                )
+                place.save(self.folder / place.META, meta_doc)
+                self.meta_sync_pending = False
             except OSError as exc:
-                if exc.errno in lease.FULL_ERRNOS and self.lease_mgr is not None:
-                    if self.lease_mgr.transition_if(
-                        lease.WRITABLE_LEASE_STATES, "degraded_quota", expected_epoch=self.lease_mgr.epoch
-                    ):
-                        self.replica_state = "degraded_quota"
-                self.log(f"baseline snapshot upload after load_staged failed: {exc}")
-                raise RpcError("busy", f"baseline snapshot upload after load_staged failed: {exc}") from None
-            if snap_info is None:
-                raise RpcError("busy", "baseline snapshot upload after load_staged failed")
+                if not self.tiered:
+                    raise
+                self.meta_sync_pending = True
+                self.log(f"deferred meta.json after load_staged: {exc}")
+
+            snap_info = None
+            if self.shipper is not None:
+                if self.stopping.is_set() or self.is_draining():
+                    raise RpcError("busy", "the service is draining")
+                try:
+                    snap_info = self.shipper.take_snapshot(
+                        lambda: self.shipper.try_truncate_wal(self.database.conn, 0.0, force=True, pin_for_snapshot=True),
+                        base_seq=self.last_change_seq,
+                        clear_cancel=True,
+                    )
+                except OSError as exc:
+                    if exc.errno in lease.FULL_ERRNOS and self.lease_mgr is not None:
+                        if self.lease_mgr.transition_if(
+                            lease.WRITABLE_LEASE_STATES, "degraded_quota", expected_epoch=self.lease_mgr.epoch
+                        ):
+                            self.replica_state = "degraded_quota"
+                    self.log(f"baseline snapshot upload after load_staged failed: {exc}")
+                    raise RpcError("busy", f"baseline snapshot upload after load_staged failed: {exc}") from None
+                if snap_info is None:
+                    raise RpcError("busy", "baseline snapshot upload after load_staged failed")
+        finally:
+            if (
+                cancel_acquired
+                and self.shipper is not None
+                and self.shipper.cancel_snapshot.is_set()
+                and not self.stopping.is_set()
+                and not self.is_draining()
+            ):
+                self.shipper.cancel_snapshot.clear()
 
         result = {
             "loaded": True,
@@ -1030,13 +1044,20 @@ class Service:
                         recover.mark_local_dirty(self.local_dir, new_epoch, self.database.generation)
                         if manifest_ok and self.lease_mgr.promote_writable(new_epoch, "catching_up"):
                             self.replica_state = "catching_up"
-                elif cur_state == "recovering" and self.warm and self.shipper is not None and self.shipper.manifest_pending:
-                    try:
-                        self.shipper.write_manifest(clean_shutdown=False)
-                    except OSError as exc:
-                        self.log(f"deferred manifest write while recovering ep-{self.lease_mgr.epoch:08d}: {exc}")
-                    else:
-                        if self.lease_mgr.promote_writable(self.lease_mgr.epoch, "catching_up"):
+                elif cur_state == "recovering" and self.warm and self.shipper is not None:
+                    if self.shipper.manifest_pending:
+                        try:
+                            self.shipper.write_manifest(clean_shutdown=False)
+                        except OSError as exc:
+                            self.log(f"deferred manifest write while recovering ep-{self.lease_mgr.epoch:08d}: {exc}")
+                        else:
+                            if self.lease_mgr.promote_writable(self.lease_mgr.epoch, "catching_up"):
+                                self.replica_state = "catching_up"
+                    elif self.shipper.base_snapshot is None and self.shipper.needs_resync_snapshot:
+                        self._run_async_snapshot(self.lease_mgr.epoch)
+                        if self.shipper.own_snapshot_published and self.lease_mgr.promote_writable(
+                            self.lease_mgr.epoch, "catching_up"
+                        ):
                             self.replica_state = "catching_up"
                 elif cur_state == "unclaimed_ro":
                     outcome = self.lease_mgr.try_reclaim_from_ro()
@@ -1065,10 +1086,34 @@ class Service:
                 self.shipper.base_snapshot = outcome.base_snapshot
                 self.shipper.inherited_wal_segments = list(outcome.inherited_wal_segments)
                 self.shipper.wal_cycle = outcome.wal_cycle
-            manifest_ok = self.shipper.retarget_epoch(new_epoch, self.database.generation)
-            recover.mark_local_dirty(self.local_dir, new_epoch, self.database.generation)
-            if manifest_ok and self.lease_mgr.promote_writable(new_epoch, "healthy"):
-                self.replica_state = "healthy"
+
+            if self.shipper.base_snapshot is None:
+                self.shipper.retarget_epoch(new_epoch, self.database.generation)
+                recover.mark_local_dirty(self.local_dir, new_epoch, self.database.generation)
+                try:
+                    snap = self.shipper.take_snapshot(
+                        lambda: self.shipper.try_truncate_wal(self.database.conn, 0.0, force=True, pin_for_snapshot=True),
+                        base_seq=self.last_change_seq,
+                    )
+                except OSError as exc:
+                    state_kind = "degraded_quota" if exc.errno in lease.FULL_ERRNOS else "degraded_io"
+                    self.shipper.needs_resync_snapshot = True
+                    if self.lease_mgr.promote_writable(new_epoch, state_kind):
+                        self.replica_state = state_kind
+                    self.log(f"baseline snapshot on unclaimed_ro promotion deferred ({state_kind}): {exc}")
+                else:
+                    if snap is not None:
+                        if self.lease_mgr.promote_writable(new_epoch, "healthy"):
+                            self.replica_state = "healthy"
+                    else:
+                        self.shipper.needs_resync_snapshot = True
+                        if self.lease_mgr.promote_writable(new_epoch, "degraded_quota"):
+                            self.replica_state = "degraded_quota"
+            else:
+                manifest_ok = self.shipper.retarget_epoch(new_epoch, self.database.generation)
+                recover.mark_local_dirty(self.local_dir, new_epoch, self.database.generation)
+                if manifest_ok and self.lease_mgr.promote_writable(new_epoch, "healthy"):
+                    self.replica_state = "healthy"
             return {"epoch": new_epoch}
 
         self.on_database("promote_unclaimed", apply_promotion)

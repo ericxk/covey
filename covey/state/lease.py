@@ -776,7 +776,7 @@ class LeaseManager:
         try:
             try:
                 if has_newer_claim(self.epochs_dir, epoch):
-                    self._mark_fenced(f"newer claim detected past ep-{epoch:08d}")
+                    self._mark_fenced(f"newer claim detected past ep-{epoch:08d}", expected_epoch=epoch)
                     return False
                 with self._lock:
                     if self.epoch != epoch or self.lease_state in ("degraded_ro", "unclaimed_ro", "fenced", "observing"):
@@ -816,8 +816,10 @@ class LeaseManager:
         finally:
             handle.release()
 
-    def _mark_fenced(self, reason: str) -> None:
+    def _mark_fenced(self, reason: str, expected_epoch: int | None = None) -> bool:
         with self._lock:
+            if expected_epoch is not None and self.epoch != expected_epoch:
+                return False
             already = self.lease_state == "fenced"
             self.lease_state = "fenced"
             wake = self._fenced_wake
@@ -826,6 +828,7 @@ class LeaseManager:
             self.log(f"fenced: {reason}")
             if wake is not None:
                 wake()
+        return True
 
     def check_write_gate(self, now_mono: float | None = None) -> str:
         """Pure in-memory write-gate check for the database thread (zero syscalls)."""
@@ -899,7 +902,7 @@ class LeaseManager:
                 self.log(f"reclaim ep-{target_epoch:08d} failed: {exc}")
                 return "retry"
             if outcome == "exists":
-                self._mark_fenced(f"reclaim collision on ep-{target_epoch:08d}.claim")
+                self._mark_fenced(f"reclaim collision on ep-{target_epoch:08d}.claim", expected_epoch=current_epoch)
                 return "fenced"
             if outcome == "ok":
                 self.start_heartbeat()
