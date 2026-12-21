@@ -350,11 +350,25 @@ class DeployQueueTests(DeployFixture):
         env = self.objects()
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, env=env, capture_output=True, text=True).stdout.strip()
         self.live(head)
+
+        def commit_with_version(content: str, label: str) -> str:
+            idx_env = {**env, "GIT_INDEX_FILE": str(self.root / f"idx-{label}")}
+            blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=REPO, env=idx_env,
+                                  input=content, capture_output=True, text=True, check=True).stdout.strip()
+            subprocess.run(["git", "read-tree", "HEAD"], cwd=REPO, env=idx_env, check=True)
+            subprocess.run(["git", "update-index", "--cacheinfo", f"100644,{blob},covey/state/version.py"],
+                           cwd=REPO, env=idx_env, check=True)
+            tree_sha = subprocess.run(["git", "write-tree"], cwd=REPO, env=idx_env,
+                                      capture_output=True, text=True, check=True).stdout.strip()
+            return subprocess.run(["git", "commit-tree", tree_sha, "-p", head, "-m", label], cwd=REPO, env=idx_env,
+                                  capture_output=True, text=True, check=True).stdout.strip()
+
+        old_sha = commit_with_version("CLIENT_PROTO = 1\n", "proto1")
         mode_file = self.state / "state" / "mode.json"
         (self.state / "state").mkdir()
         mode_file.write_text('{"mode": "db", "flip_hold": false, "mode_epoch": 1}')
         for extra in ((), ("--allow-rollback",)):
-            code, out = self.check(env, *extra)
+            code, out = self.check(env, "--commit", old_sha, *extra)
             self.assertEqual((code, out["ok"]), (1, False), out)
             self.assertIn("state/mode.json says db", out["pre"]["state_mode"][0])
             self.assertIn("'state_mode'", out["error"])
@@ -379,25 +393,13 @@ class DeployQueueTests(DeployFixture):
         for label, setup in cases:
             reset_mode()
             setup()
-            code, out = self.check(env)
+            code, out = self.check(env, "--commit", old_sha)
             self.assertEqual((code, out["ok"]), (1, False), (label, out))
             self.assertTrue(out["pre"].get("state_mode"), (label, out))
             self.assertIn("'state_mode'", out["error"], (label, out))
         # A docstring spoofing `CLIENT_PROTO = 2` at column 0 must NOT bypass AST parsing; a real `CLIENT_PROTO = 2` passes.
         reset_mode()
         mode_file.write_text('{"mode": "db", "flip_hold": false, "mode_epoch": 1}')
-
-        def commit_with_version(content: str, label: str) -> str:
-            idx_env = {**env, "GIT_INDEX_FILE": str(self.root / f"idx-{label}")}
-            blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=REPO, env=idx_env,
-                                  input=content, capture_output=True, text=True, check=True).stdout.strip()
-            subprocess.run(["git", "read-tree", "HEAD"], cwd=REPO, env=idx_env, check=True)
-            subprocess.run(["git", "update-index", "--cacheinfo", f"100644,{blob},covey/state/version.py"],
-                           cwd=REPO, env=idx_env, check=True)
-            tree_sha = subprocess.run(["git", "write-tree"], cwd=REPO, env=idx_env,
-                                      capture_output=True, text=True, check=True).stdout.strip()
-            return subprocess.run(["git", "commit-tree", tree_sha, "-p", head, "-m", label], cwd=REPO, env=idx_env,
-                                  capture_output=True, text=True, check=True).stdout.strip()
 
         spoof_sha = commit_with_version('"""Example:\nCLIENT_PROTO = 2\n"""\nCLIENT_PROTO = 1\n', "spoof")
         code, out = self.check(env, "--commit", spoof_sha)
@@ -406,13 +408,15 @@ class DeployQueueTests(DeployFixture):
         ok_sha = commit_with_version("CLIENT_PROTO = 2\n", "proto2")
         code, out = self.check(env, "--commit", ok_sha)
         self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), out)
-        # Mode file (and missing mode.json) pass on HEAD.
+        # Mode file (and missing mode.json) pass on both old CLIENT_PROTO=1 and HEAD.
         mode_file.write_text('{"mode": "file", "flip_hold": false, "mode_epoch": 2}')
-        code, out = self.check(env)
-        self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), out)
+        for rev in (old_sha, "HEAD"):
+            code, out = self.check(env, "--commit", rev)
+            self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), (rev, out))
         mode_file.unlink()
-        code, out = self.check(env)
-        self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), out)
+        for rev in (old_sha, "HEAD"):
+            code, out = self.check(env, "--commit", rev)
+            self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), (rev, out))
 
     def test_the_live_release_manifest_names_its_commits_and_an_unknown_one_needs_a_fetch(self):
         env = self.objects()

@@ -51,8 +51,8 @@ WEB_INPUTS = ("web", "covey/assets/avatars")
 # at the top of web/, OVERLAY_EXCLUDE ("dir/**" all under it, a pattern with a / at that depth, one without a file's name at
 # any depth). A commit that changed only these leaves the page as it was (the script skips publishing it), so the page has
 # what it changed. Kept equal to the script's (tests/test_delivery_pipeline.py).
-OVERLAY_SKIP = ("deploy", "node_modules", "dist", "README.md", "licenses")
-OVERLAY_EXCLUDE = ("server/selfhost/**", "client/src/selfhost/**", "client/selfhost/**", "*.selfhost.*", "scripts/*.test.mjs")
+OVERLAY_SKIP = ("deploy", "node_modules", "dist", "README.md", "licenses", "v2")
+OVERLAY_EXCLUDE = ("server/selfhost/**", "client/src/selfhost/**", "client/selfhost/**", "*.selfhost.*", "*.v2.*", "scripts/*.test.mjs")
 WEB_LEFT_OUT = tuple(
     [spec for name in OVERLAY_SKIP for spec in (f":(exclude,glob)web/{name}", f":(exclude,glob)web/{name}/**")]
     + [f":(exclude,glob)web/{pattern}" if "/" in pattern else f":(exclude,glob)web/**/{pattern}" for pattern in OVERLAY_EXCLUDE])
