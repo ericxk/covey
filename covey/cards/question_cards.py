@@ -925,18 +925,20 @@ def _trim_md_visible(text: str, limit: int) -> str:
 
 def provenance_element(record, compact: int = 0):
     """Single Markdown element above the question form showing source topic links and card-level ``summary``.
-    Returns None when neither is present or when ``compact >= BRIEF`` (degraded to ``brief_questions``).
-    Keeps all Markdown links outside ``<font color='grey'>`` tags per Feishu's rendering rules."""
+    Returns None when neither is present, when the question is no longer open/pending, or when ``compact >= BRIEF``
+    (degraded to ``brief_questions``). Keeps all Markdown links outside ``<font color='grey'>`` tags per Feishu's
+    rendering rules."""
     if compact >= BRIEF:
         return None
-    pending = record.get("status") == "pending" and not record.get("display_pending")
+    if record.get("status") != "pending" or record.get("display_pending"):
+        return None
     sources = [s for s in (record.get(SOURCE_LINKS) or ()) if isinstance(s, Mapping)]
     raw_linked = record.get(SUMMARY_LINKED)
     raw_plain = record.get("summary")
     summary_md = raw_linked.strip() if isinstance(raw_linked, str) and raw_linked.strip() else (
         _literal_lines(raw_plain) if isinstance(raw_plain, str) and raw_plain.strip() else ""
     )
-    if not sources and not (pending and summary_md):
+    if not sources and not summary_md:
         return None
     lines: list[str] = []
     if sources:
@@ -959,7 +961,7 @@ def provenance_element(record, compact: int = 0):
         if web_url:
             line += grey(" · ") + f"[网页看上下文]({web_url})"
         lines.append(line)
-    if pending and summary_md:
+    if summary_md:
         cap = SUMMARY_COMPACT_CHARS if compact >= 2 else SUMMARY_CHARS
         lines.append(_trim_md_visible(summary_md, cap))
     return md("\n".join(lines), size="notation") if lines else None

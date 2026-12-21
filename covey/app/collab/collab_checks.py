@@ -131,7 +131,7 @@ def resolve(state, chat, name, here="") -> str:
         record = projects.read_record(state, found.id, readonly=True) if found is not None else {}
         return str(record["lead_topic_id"]) if projects.is_managed(record) else ""
     number = NUMBER.fullmatch(text)
-    if not number:
+    if not number or not chat:
         return ""
     found = find_topic_by_number(state, int(number.group(1)), chat_id=chat)
     if found and not collab.is_channel(found["topic_id"]):

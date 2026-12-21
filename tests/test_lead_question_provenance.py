@@ -724,6 +724,180 @@ class FeishuQuestionCardProvenanceAndDecisionPackTest(unittest.TestCase):
             elapsed = time.perf_counter() - started
         self.assertLess(elapsed, 0.5)
 
+    def test_paint_standalone_and_paint_mirror_recheck_disk_revision_under_card_lock(self):
+        from covey.feishu.messenger import CardWriteOp, CardWriteResult
+
+        token = "1122334455667788"
+        browse_dir = self.state / "browse-cards"
+        browse_dir.mkdir(parents=True, exist_ok=True)
+        (browse_dir / "om_st_rev.json").write_text(json.dumps({
+            "card_id": "card_st_rev", "topic_id": self.lead, "chat_id": self.chat,
+            "question_token": token, "sequence": 1,
+        }))
+        (browse_dir / "om_mr_rev.json").write_text(json.dumps({
+            "card_id": "card_mr_rev", "topic_id": self.lead, "chat_id": self.chat,
+            "question_token": token, "sequence": 1,
+        }))
+        qdir = self.state / "questions"
+        qdir.mkdir(parents=True, exist_ok=True)
+        qpath = qdir / f"{token}.json"
+        base = {
+            "token": token,
+            "topic_id": self.lead,
+            "chat_id": self.chat,
+            "job_id": 66,
+            "at_top": True,
+            "question_message_id": "om_st_rev",
+            "card_id": "card_st_rev",
+            "mirror_message_id": "om_mr_rev",
+            "mirror_card_id": "card_mr_rev",
+            "questions": [{"id": "q1", "question": "继续？", "options": [{"label": "是"}]}],
+            "answers": {"q1": {"answers": ["是"]}},
+        }
+        stale = {**base, "revision": 1, "status": "submitting"}
+        newer = {**base, "revision": 3, "status": "answered", "delivery_state": "done", "continuation_job_id": 77}
+        qpath.write_text(json.dumps(stale, ensure_ascii=False))
+
+        voice = SimpleNamespace(safe_key=lambda mid: mid)
+        display = question_display.QuestionDisplay(
+            SimpleNamespace(voice=voice), runtime=SimpleNamespace(log=lambda _msg: None),
+            messenger=mock.Mock(), cards=mock.Mock(), questions=mock.Mock(),
+        )
+        ctx = SimpleNamespace(state_dir=self.state, profile=None, topic_id=self.lead)
+        locks_taken: list[str] = []
+        delivered: list[dict] = []
+        real_lock = question_display.resource_lock
+        real_standalone = question_display.standalone_card
+        real_owner_view = question_display.owner_view
+
+        class TrackedLock:
+            def __init__(self, kind, key):
+                self._ctx = real_lock(kind, key)
+                self._kind = kind
+
+            def __enter__(self):
+                locks_taken.append(self._kind)
+                return self._ctx.__enter__()
+
+            def __exit__(self, *exc):
+                return self._ctx.__exit__(*exc)
+
+        def fake_deliver(_messenger, _op, _profile, **kw):
+            delivered.append(kw["card"])
+            return CardWriteResult(ok=True, op=CardWriteOp.PUT)
+
+        # Simulate another process advancing disk from rev 1 (submitting) to rev 3 (answered/done) while card is built.
+        def build_then_advance_standalone(c, r):
+            built = real_standalone(c, r)
+            if r.get("revision") == 1:
+                qpath.write_text(json.dumps(newer, ensure_ascii=False))
+            return built
+
+        def build_then_advance_view(c, r):
+            built = real_owner_view(c, r)
+            if r.get("revision") == 1:
+                qpath.write_text(json.dumps(newer, ensure_ascii=False))
+            return built
+
+        with (
+            mock.patch.object(question_display, "resource_lock", side_effect=TrackedLock),
+            mock.patch.object(question_display, "deliver_card", side_effect=fake_deliver),
+            mock.patch.object(question_display, "standalone_card", side_effect=build_then_advance_standalone),
+        ):
+            display.paint_standalone(ctx, stale)
+        self.assertEqual(locks_taken, ["card"])
+        self.assertIn("#77", json.dumps(delivered[-1], ensure_ascii=False))
+        self.assertNotIn("正在发送", json.dumps(delivered[-1], ensure_ascii=False))
+
+        # Repeat for paint_mirror starting from rev 1 again.
+        qpath.write_text(json.dumps(stale, ensure_ascii=False))
+        locks_taken.clear()
+        with (
+            mock.patch.object(question_display, "resource_lock", side_effect=TrackedLock),
+            mock.patch.object(question_display, "deliver_card", side_effect=fake_deliver),
+            mock.patch.object(question_display, "owner_view", side_effect=build_then_advance_view),
+        ):
+            self.assertTrue(display.paint_mirror(ctx, stale))
+        self.assertEqual(locks_taken, ["card"])
+        self.assertIn("#77", json.dumps(delivered[-1], ensure_ascii=False))
+        self.assertNotIn("正在发送", json.dumps(delivered[-1], ensure_ascii=False))
+
+    def test_paint_mirror_redraws_when_copy_files_panel_changes_with_same_status(self):
+        from covey.feishu.messenger import CardWriteOp, CardWriteResult
+
+        token = "8877665544332211"
+        browse_dir = self.state / "browse-cards"
+        browse_dir.mkdir(parents=True, exist_ok=True)
+        (browse_dir / "om_mr_files.json").write_text(json.dumps({
+            "card_id": "card_mr_files", "topic_id": self.lead, "chat_id": self.chat,
+            "question_token": token, "sequence": 1,
+        }))
+        voice = SimpleNamespace(safe_key=lambda mid: mid)
+        display = question_display.QuestionDisplay(
+            SimpleNamespace(voice=voice), runtime=SimpleNamespace(log=lambda _msg: None),
+            messenger=mock.Mock(), cards=mock.Mock(), questions=mock.Mock(),
+        )
+        ctx = SimpleNamespace(state_dir=self.state, profile=None, topic_id=self.lead)
+        rec = {
+            "token": token,
+            "topic_id": self.lead,
+            "chat_id": self.chat,
+            "job_id": 67,
+            "revision": 2,
+            "status": "answered",
+            "mirror_message_id": "om_mr_files",
+            "mirror_card_id": "card_mr_files",
+            "questions": [{"id": "q1", "question": "继续？", "options": [{"label": "是"}]}],
+            "answers": {"q1": {"answers": ["是"]}},
+        }
+        old_panel = [{"tag": "markdown", "content": "旧产物列表"}]
+        new_panel = [{"tag": "markdown", "content": "新产物列表"}]
+        delivered: list[dict] = []
+
+        def fake_deliver(_messenger, _op, _profile, **kw):
+            delivered.append(kw["card"])
+            return CardWriteResult(ok=True, op=CardWriteOp.PUT)
+
+        with (
+            mock.patch.object(display, "copy_files", side_effect=[(old_panel, "done"), (new_panel, "done")]),
+            mock.patch.object(display, "listed_copy"),
+            mock.patch.object(question_display, "deliver_card", side_effect=fake_deliver),
+        ):
+            self.assertTrue(display.paint_mirror(ctx, rec))
+        rendered = json.dumps(delivered[-1], ensure_ascii=False)
+        self.assertIn("新产物列表", rendered)
+        self.assertNotIn("旧产物列表", rendered)
+
+    def test_resolve_question_sources_level4_counts_all_omitted_and_provenance_skips_settled(self):
+        from covey.cards import question_cards
+
+        members = [self._member_with_link(400 + i, f"子话题 {i}", f"omt_lv4_{i}") for i in range(1, 6)]
+        row = {
+            "token": "tok_lv4_omitted",
+            "topic_id": self.lead,
+            "chat_id": self.chat,
+            "job_id": 68,
+            "job_key": "lead-68",
+            "origin": "project_ask",
+            "status": "pending",
+            "questions": [{"id": "q1", "question": "继续？", "options": []}],
+        }
+        receipts = [{"thread": tid} for tid in members]
+        with mock.patch.object(project_lead, "taken_receipts", return_value=receipts):
+            items, omitted = web_pairing.resolve_question_sources(
+                row, self.lead, project=self.pid, state=self.state, limit=3,
+            )
+        self.assertEqual(len(items), 3)
+        self.assertEqual(omitted, 2)
+
+        settled = {
+            "status": "answered",
+            "summary": "应被跳过",
+            question_cards.SOURCE_LINKS: [{"number": 401, "title": "子话题 1", "thread_url": "https://example.invalid/1"}],
+            question_cards.SOURCE_TOTAL: 1,
+        }
+        self.assertIsNone(question_cards.provenance_element(settled))
+
 
 if __name__ == "__main__":
     unittest.main()

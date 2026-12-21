@@ -26,9 +26,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from covey.app.answers import AUTO, AnswerBy
+from covey.app.questions.question_display import question_card_lock
 from covey.app.runner_ipc import Unconfirmed
 from covey.core import autonomy_scope, butler_settings, night_auto_advance, turn_source, waiting
 from covey.core.loops import every
+from covey.core.state import read_object
 from covey.core.store import directory_store, update_question
 
 TICK = 30  # Seconds between looks: a card goes on at most this late, and a change of the settings shows on its card as late.
@@ -180,7 +182,9 @@ class NightAutoAdvance:
         self.runtime.log(f"night auto-advance stamped token={str(record.get('token') or '')[:10]} "
                          f"level={found.level} at=+{found.wait}s: {why}")
         app, ctx = target
-        app.questions.paint_question_state(ctx, stamped)
+        with question_card_lock(path):
+            latest = read_object(path) or stamped
+            app.questions.paint_question_state(ctx, latest)
 
     def drop(self, path, record, target, why, failed=False, fused=None) -> None:
         """``record``'s stamp dropped (it waits for the owner as any card; ``failed``: marked never to be stamped again;
@@ -196,7 +200,9 @@ class NightAutoAdvance:
         self.runtime.log(f"night auto-advance dropped token={token[:10]}: {why}")
         if dropped is not None and target is not None:
             app, ctx = target
-            app.questions.paint_question_state(ctx, dropped)
+            with question_card_lock(path):
+                latest = read_object(path) or dropped
+                app.questions.paint_question_state(ctx, latest)
 
     def answer(self, path, record, target, now, unsure) -> bool:
         """``record`` answered with its recommended options (app/answers.py submitted_answer, FIELD) as the look at ``now``

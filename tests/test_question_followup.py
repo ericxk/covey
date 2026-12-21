@@ -856,3 +856,134 @@ class FeishuQuestionDeferredPaintTest(AnswerFollowUpFixture, unittest.TestCase):
         self.wait(lambda: len(self.said()) > before)
         self.assertIn("提交回答没办成：该问题已取消", self.said()[-1])
         self.wait(lambda: not self.lanes.lanes)
+
+    def test_runner_ipc_propagates_card_notice_and_falls_back_for_old_runner(self):
+        from covey.app import runner_ipc
+        from covey.app.card_actions import CardNotice
+        from covey.core.run_dir import ACKS, INBOX, ack, post
+
+        run_dir = self.root / "runner-dir"
+        (run_dir / INBOX).mkdir(parents=True, exist_ok=True)
+        (run_dir / ACKS).mkdir(parents=True, exist_ok=True)
+        notice_msg = "该问题已经提交（后续任务 #105 正在执行），不会重复提交；如需补充，请直接在话题里说。"
+        op_id = post(run_dir / INBOX, {
+            "kind": "answer", "chat_id": "oc_chat", "token": self.token,
+            "fields": {"answer_0": "全部"}, "event_id": "ev-ipc-1",
+        })
+        fake_job = SimpleNamespace(job_id=self.record()["job_id"], topic_id=self.ctx_topic.topic_id, chat_id="oc_chat",
+                                   message_id="om_ask", model="m", effort="", work_mode="")
+        fake_gateway = SimpleNamespace(runtime=SimpleNamespace(log=lambda _m: None))
+        fake_app = SimpleNamespace(
+            harness=SimpleNamespace(context=self.ctx_topic),
+            questions=SimpleNamespace(submit_answer=mock.Mock(side_effect=CardNotice(notice_msg))),
+        )
+        with mock.patch.object(runner_ipc, "context_for_job", return_value=self.ctx_topic):
+            runner_ipc.take_inbox(fake_gateway, fake_app, fake_job, self.ctx_topic, run_dir)
+
+        ack_data = json.loads((run_dir / ACKS / f"{op_id}.json").read_text())
+        self.assertFalse(ack_data["ok"])
+        self.assertTrue(ack_data["notice"])
+
+        # forward_answer turns notice=True ack back into CardNotice.
+        with (
+            mock.patch.object(runner_ipc, "runner_for", return_value=run_dir),
+            mock.patch.object(runner_ipc, "write_inbox", return_value=op_id),
+        ):
+            with self.assertRaises(CardNotice) as caught:
+                runner_ipc.forward_answer(self.app.runtime, self.ctx_topic, "oc_chat", self.token, {}, "ev-ipc-1")
+            self.assertEqual(str(caught.exception), notice_msg)
+
+        # Older runner ack without notice key remains plain ValueError (not CardNotice).
+        legacy_op = "legacy-op"
+        ack(run_dir, legacy_op, False, "旧版拒绝")
+        with (
+            mock.patch.object(runner_ipc, "runner_for", return_value=run_dir),
+            mock.patch.object(runner_ipc, "write_inbox", return_value=legacy_op),
+        ):
+            with self.assertRaises(ValueError) as caught_old:
+                runner_ipc.forward_answer(self.app.runtime, self.ctx_topic, "oc_chat", self.token, {}, "ev-ipc-2")
+            self.assertNotIsInstance(caught_old.exception, CardNotice)
+
+    def test_feedback_click_on_settled_question_uses_readonly_check_and_handles_concurrent_restore(self):
+        from covey.app import runner_ipc
+        from covey.app.card_actions import CardNotice
+        from covey.cards.question_cards import SET_ASIDE
+
+        # 1. Answered question: feedback & feedback_submit must NEVER call submit_answer or forward_answer.
+        self.path.write_text(json.dumps({
+            **self.record(), "status": "answered", "continuation_job_id": 106, "delivery_state": "running",
+        }, ensure_ascii=False))
+        with (
+            mock.patch.object(self.app.questions, "submit_answer", side_effect=AssertionError("must not submit")) as sub_spy,
+            mock.patch.object(runner_ipc, "forward_answer", side_effect=AssertionError("must not forward")) as fwd_spy,
+        ):
+            for mode in ("feedback", "feedback_submit"):
+                with self.assertRaises(CardNotice) as caught:
+                    self.app.interaction.interaction_action(self.ctx_topic, {
+                        "operator_id": "ou_user", "chat_id": "oc_chat", "event_id": f"ev-{mode}",
+                        "action_value": {"kind": "bridge_question", "mode": mode,
+                                         "topic_id": self.ctx_topic.topic_id, "token": self.token},
+                        "form_value": {"feedback": "反馈内容"} if mode == "feedback_submit" else {},
+                    })
+                self.assertIn("#106", str(caught.exception))
+            sub_spy.assert_not_called()
+            fwd_spy.assert_not_called()
+
+        # 2. TOCTOU race: initially set_aside, concurrently restored to pending before check_settled_click locks.
+        self.path.write_text(json.dumps({**self.record(), "status": SET_ASIDE}, ensure_ascii=False))
+        real_check = self.app.questions.check_settled_click
+
+        def restore_then_check(ctx, chat, tok, by=None):
+            self.path.write_text(json.dumps({**self.record(), "status": "pending"}, ensure_ascii=False))
+            return real_check(ctx, chat, tok, by=by)
+
+        with (
+            mock.patch.object(self.app.questions, "check_settled_click", side_effect=restore_then_check),
+            mock.patch.object(self.app.questions, "submit_answer", side_effect=AssertionError("must not submit feedback")),
+        ):
+            self.app.interaction.interaction_action(self.ctx_topic, {
+                "operator_id": "ou_user", "chat_id": "oc_chat", "event_id": "ev-fb-race",
+                "action_value": {"kind": "bridge_question", "mode": "feedback",
+                                 "topic_id": self.ctx_topic.topic_id, "token": self.token},
+                "form_value": {},
+            })
+
+    def test_set_aside_and_resume_saved_answer_raise_card_notice_when_already_settled(self):
+        from covey.app.card_actions import CardNotice
+        from covey.cards.question_cards import SET_ASIDE_KIND
+        from covey.core import triage
+
+        # 1. set_aside on answered question raises CardNotice (no "没办成" in reply).
+        self.path.write_text(json.dumps({
+            **self.record(), "status": "answered", "continuation_job_id": 108,
+        }, ensure_ascii=False))
+        with self.assertRaises(CardNotice):
+            self.app.interaction.interaction_action(self.ctx_topic, {
+                "operator_id": "ou_user", "chat_id": "oc_chat", "event_id": "ev-aside-settled",
+                "action_value": {"kind": SET_ASIDE_KIND, "topic_id": self.ctx_topic.topic_id, "token": self.token},
+            })
+        before = len(self.said())
+        self.lanes.submit({
+            "operator_id": "ou_user", "chat_id": "oc_chat", "event_id": "ev-aside-settled-lane",
+            "action_value": {"kind": SET_ASIDE_KIND, "topic_id": self.ctx_topic.topic_id, "token": self.token},
+        }, self.ctx_topic)
+        self.wait(lambda: len(self.said()) > before)
+        self.assertNotIn("没办成", self.said()[-1])
+
+        # 2. resume_saved_answer on already answered question raises CardNotice (no "没办成" in reply).
+        with self.assertRaises(CardNotice):
+            self.app.questions.resume_saved_answer(self.ctx_topic, "oc_chat", self.token, "ev-resume-done")
+        before = len(self.said())
+        self.lanes.submit({
+            "operator_id": "ou_user", "chat_id": "oc_chat", "event_id": "ev-resume-done-lane",
+            "action_value": {"kind": "bridge_question_resume", "topic_id": self.ctx_topic.topic_id, "token": self.token},
+        }, self.ctx_topic)
+        self.wait(lambda: len(self.said()) > before)
+        self.assertNotIn("没办成", self.said()[-1])
+
+        # 3. set_aside while lead is answering raises CardNotice.
+        self.path.write_text(json.dumps({**self.record(), "status": "pending"}, ensure_ascii=False))
+        with mock.patch.object(triage, "answering", return_value=True):
+            with self.assertRaises(CardNotice):
+                self.app.questions.set_aside(self.ctx_topic, "oc_chat", self.token, "ev-aside-triage")
+        self.wait(lambda: not self.lanes.lanes)

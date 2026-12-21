@@ -271,6 +271,8 @@ class Questions:
         with question_card_lock(path):
             with resource_lock("question", path):
                 record = scoped_question(ctx, chat, token)
+                if record['status'] in ('answered', 'submitting'):
+                    raise CardNotice('该回答无需恢复，或已进入后续任务')
                 if record['status'] != 'uncertain' or not record.get('answers'):
                     raise ValueError('该回答无需恢复，或已进入后续任务')
                 live = self.runtime.jobs.live_job(ctx.topic_id, chat)
@@ -377,11 +379,21 @@ class Questions:
                 stage = {
                     "queued": f"（已进入后续任务 #{job_id}）",
                     "running": f"（后续任务 #{job_id} 正在执行）",
-                    "done": f"（后续任务 #{job_id} 已完成）",
+                    "done": f"（后续任务 #{job_id} 已做完）",
                 }.get(delivery, f"（后续任务 #{job_id}）")
             else:
                 stage = ""
             raise CardNotice(f"该问题已经提交{stage}，不会重复提交；如需补充，请直接在话题里说。")
+
+    def check_settled_click(self, ctx, chat, token, by=None) -> dict:
+        """Re-read a non-pending question under the short question lock and raise the matching refusal/notice without
+        forwarding or submitting an answer; returns the fresh record if it raced back to ``pending``."""
+        path = question_path(ctx, token)
+        with resource_lock("question", path):
+            current = scoped_question(ctx, chat, token)
+            if current.get("status") != "pending":
+                self._check_not_pending(ctx, chat, current, token, by=by)
+            return current
 
     def _submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None, owner_action_token=""):
         path = question_path(ctx, token)
@@ -503,7 +515,9 @@ class Questions:
         uncertain = transition_question(path, {"submitting"}, status="uncertain")
         if uncertain:
             if paint:
-                self.paint_question_state(ctx, uncertain)
+                with question_card_lock(path):
+                    latest = read_object(path) or uncertain
+                    self.paint_question_state(ctx, latest)
             try:
                 self.notes.answer_unconfirmed(ctx, uncertain["chat_id"], uncertain["token"])
             except Exception as exc:  # noqa: BLE001 - the question card already says it
@@ -765,10 +779,12 @@ class Questions:
                 raise QuestionFolded(folded_refusal(record))
             if record.get("status") == SET_ASIDE:
                 return False
+            if record.get("status") in ("submitting", "answered", "superseded"):
+                raise CardNotice(SET_ASIDE_SETTLED)
             if record.get("status") != "pending":
                 raise ValueError(SET_ASIDE_SETTLED)
             if triage.answering(record, time.time()):
-                raise ValueError("负责人正在提交这个问题的回答，请稍候查看结果")
+                raise CardNotice("负责人正在提交这个问题的回答，请稍候查看结果")
             if triage.held(record):
                 raise ValueError("这个问题已交由负责人处理，当前不能标记不处理")
             if not aside_offered(record):
@@ -778,6 +794,9 @@ class Questions:
                                          answers=set_aside_answers(record["questions"]), set_aside_at=time.time(),
                                          set_aside_by=by, set_aside_event=event_id)
             if record is None:
+                latest = read_object(path)
+                if latest.get("status") in ("submitting", "answered", "superseded"):
+                    raise CardNotice(SET_ASIDE_SETTLED)
                 raise ValueError(SET_ASIDE_SETTLED)
         self.paint_later(ctx, path)
         router = getattr(self.runtime, "text_router", None)

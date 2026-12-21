@@ -20,7 +20,7 @@ from covey.core import agent_command, night_auto_advance, timing, turn_source
 from covey.app.turns import live
 from covey.app.answers import from_fields
 from covey.core.state import read_json, write_json
-from covey.app.card_actions import BOT_ONLY, click_kind
+from covey.app.card_actions import BOT_ONLY, CardNotice, click_kind
 from covey.core.jobs import context_for_job
 from covey.core.process import process_identity
 from covey.core.run_dir import (ACKS, INBOX, REPLIES, REQUESTS, WAKE, ack, await_reply, op_time, post, run_dir,
@@ -318,6 +318,8 @@ def forward_answer(runtime, ctx, chat, token, fields, event_id, *, by=None, answ
     if not result.get("ok"):
         if isinstance(result.get("withdrawn"), str) and result["withdrawn"]:
             raise night_auto_advance.Withdrawn(result["withdrawn"])  # The runner left the card as it said, painted.
+        if result.get("notice") is True:
+            raise CardNotice(result.get("error") or "回答已提交")
         raise ValueError(result.get("error") or "回答未送达当前任务")
     return True
 
@@ -496,6 +498,7 @@ def take_inbox(gateway, app, job, ctx, directory: Path) -> None:
                 # not count it as an answer that failed (forward_answer).
                 ack(directory, payload["id"], False, str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
                     refused=isinstance(exc, SteerRefused),
+                    **({"notice": True} if isinstance(exc, CardNotice) else {}),
                     **({"withdrawn": exc.why} if isinstance(exc, night_auto_advance.Withdrawn) else {}))
         finally:
             timing.end(flow)

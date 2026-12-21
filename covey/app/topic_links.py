@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from covey.app.access import is_proxy_chat, readable_group_chats
-from covey.core import butler
+from covey.core import butler, file_cache, storage_watch
 from covey.core.groups import read_group
 from covey.core.jobs import topic_job_records
 from covey.core.locks import resource_lock
@@ -47,8 +47,12 @@ BUDGET = 5.0  # Seconds one text may spend reading messages (in parallel).
 # underscore beside it makes it part of another word.
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_\[/#])(\*\*)?T(\d{2,6})(\*\*)?(?![A-Za-z0-9_\]])(?!\**[·・.\-][0-9A-Za-z])")
 _CODE = re.compile(r"```.*?```|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)", re.S)
-_index_cache: dict = {}
-_active_cache: dict[tuple[str, str], tuple[float, bool]] = {}
+_INDEX_LOCK = threading.Lock()
+_INDEX_CACHE_MAX = 128
+_ACTIVE_CACHE_MAX = 8192
+_index_had_entries = False
+_index_cache: collections.OrderedDict = collections.OrderedDict()
+_active_cache: collections.OrderedDict[tuple[str, str], tuple[float, bool]] = collections.OrderedDict()
 _ACTIVE_TTL = 600.0
 _LINKS_LOCK = threading.Lock()
 _LINKS_CACHE_MAX = 16
@@ -81,7 +85,8 @@ def _read_links_data(state_dir) -> dict:
     path = _path(state_dir)
     key = str(path)
     try:
-        st = os.stat(path)
+        with storage_watch.watched("查话题链接"):
+            st = file_cache.retry_transient(lambda: os.stat(path))
     except OSError:
         with _LINKS_LOCK:
             _LINKS_CACHE.pop(key, None)
@@ -92,10 +97,15 @@ def _read_links_data(state_dir) -> dict:
         if cached is not None and cached[0] == stamp:
             _LINKS_CACHE.move_to_end(key)
             return cached[1]
-    try:
+
+    def _read_raw() -> tuple[tuple[int, int, int], bytes]:
         with open(path, "rb") as handle:
             fst = os.fstat(handle.fileno())
-            raw = handle.read()
+            return (fst.st_ino, fst.st_mtime_ns, fst.st_size), handle.read()
+
+    try:
+        with storage_watch.watched("读话题链接"):
+            disk_stamp, raw = file_cache.retry_transient(_read_raw, retry_enoent=True)
         parsed = json.loads(raw)
     except (OSError, ValueError):
         with _LINKS_LOCK:
@@ -105,7 +115,6 @@ def _read_links_data(state_dir) -> dict:
         with _LINKS_LOCK:
             _LINKS_CACHE.pop(key, None)
         return {}
-    disk_stamp = (fst.st_ino, fst.st_mtime_ns, fst.st_size)
     with _LINKS_LOCK:
         _LINKS_CACHE[key] = (disk_stamp, parsed)
         _LINKS_CACHE.move_to_end(key)
@@ -127,7 +136,8 @@ def _save(state_dir, topic_id, message_id, where) -> None:
         data[topic_id] = {**entry, "messages": {mid: messages[mid] for mid in newest}}
         write_json(path, data, ensure_ascii=False, indent=1)
         try:
-            st = os.stat(path)
+            with storage_watch.watched("查话题链接"):
+                st = file_cache.retry_transient(lambda: os.stat(path), retry_enoent=True)
             stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
         except OSError:
             stamp = None
@@ -157,11 +167,17 @@ def _active(folder, now) -> bool:
 def _is_active_cached(base: Path, tid: str, now: float) -> bool:
     """Cached ``_active`` check keyed per topic so adding one topic does not re-stat thousands of existing topics."""
     ckey = (str(base), tid)
-    cached = _active_cache.get(ckey)
-    if cached is not None and (now - cached[0]) < _ACTIVE_TTL:
-        return cached[1]
+    with _INDEX_LOCK:
+        cached = _active_cache.get(ckey)
+        if cached is not None and (now - cached[0]) < _ACTIVE_TTL:
+            _active_cache.move_to_end(ckey)
+            return cached[1]
     alive = _active(base / tid, now)
-    _active_cache[ckey] = (now, alive)
+    with _INDEX_LOCK:
+        _active_cache[ckey] = (now, alive)
+        _active_cache.move_to_end(ckey)
+        while len(_active_cache) > _ACTIVE_CACHE_MAX:
+            _active_cache.popitem(last=False)
     return alive
 
 
@@ -169,18 +185,22 @@ def topic_numbers(state_dir, chat_id, include_groups=False) -> dict:
     """{T number: topic id} of ``chat_id``'s topics active within RECENT (``_active``), plus active topics in
     registered open groups when ``include_groups`` is True (for read-only private-chat links), backed by the shared
     incremental T-number index so adding a topic never re-reads all existing topic records."""
+    global _index_had_entries
     base = Path(state_dir) / "topics"
     try:
-        stamp = base.stat().st_mtime
+        stamp = file_cache.retry_transient(lambda: base.stat()).st_mtime
     except OSError:
         return {}
-    if not _index_cache:
-        _active_cache.clear()
     groups = readable_group_chats(state_dir) - {str(chat_id)} if include_groups else frozenset()
     key, now = (str(base), str(chat_id), groups), time.time()
-    cached = _index_cache.get(key)
-    if cached and cached[0] == stamp and now - cached[2] < 3600:
-        return cached[1]
+    with _INDEX_LOCK:
+        if _index_had_entries and not _index_cache:
+            _active_cache.clear()
+            _index_had_entries = False
+        cached = _index_cache.get(key)
+        if cached and cached[0] == stamp and now - cached[2] < 3600:
+            _index_cache.move_to_end(key)
+            return cached[1]
     index = topic_number_index(state_dir)
     numbers, group_numbers = {}, {}
     target_chat = str(chat_id)
@@ -193,7 +213,12 @@ def topic_numbers(state_dir, chat_id, include_groups=False) -> dict:
                 group_numbers[num] = tid
     if group_numbers:
         numbers = {**group_numbers, **numbers}
-    _index_cache[key] = (stamp, numbers, now)
+    with _INDEX_LOCK:
+        _index_cache[key] = (stamp, numbers, now)
+        _index_cache.move_to_end(key)
+        _index_had_entries = True
+        while len(_index_cache) > _INDEX_CACHE_MAX:
+            _index_cache.popitem(last=False)
     return numbers
 
 
@@ -225,7 +250,7 @@ def _where(state_dir, topic_id, message_id, profile, fetch) -> dict:
     if known is None and entry.get("message_id") == message_id:
         known = entry
     if known and (known.get("thread_id") or known.get("position")):
-        return known
+        return dict(known)
     try:
         where = _read_message(message_id, profile, fetch)
     except Exception:  # noqa: BLE001 - no link, the T number stays plain
@@ -318,9 +343,8 @@ def _resolve_candidate_numbers(state_dir, chat_id: str, nums: set[int]) -> dict[
     resolved: dict[int, str] = {}
     for num in nums:
         tid = index.by_chat_num.get((target_chat, num), "")
-        if tid:
-            if _active(base / tid, now):
-                resolved[num] = tid
+        if tid and _active(base / tid, now):
+            resolved[num] = tid
             continue
         if not groups:
             continue

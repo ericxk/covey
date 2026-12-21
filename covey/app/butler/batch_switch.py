@@ -287,14 +287,14 @@ def numbered(state_dir, chat, names) -> dict:
     """{name: topic id} of the names that are T numbers of ``chat``'s topics, backed by the shared incremental index."""
     import re
 
+    parsed = [(name, int(found.group(1))) for name in names if (found := re.fullmatch(r"[Tt]?(\d+)", name))]
+    if not parsed:
+        return {}
     index = topic_number_index(state_dir)
     target_chat = str(chat or "")
     ids = {}
-    for name in names:
-        found = re.fullmatch(r"[Tt]?(\d+)", name)
-        if not found:
-            continue
-        tid = index.by_chat_num.get((target_chat, int(found.group(1))), "")
+    for name, num in parsed:
+        tid = index.by_chat_num.get((target_chat, num), "")
         if tid:
             ids[name] = tid
     return ids

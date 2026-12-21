@@ -453,27 +453,112 @@ class EntrypointTests(unittest.TestCase):
 
     def test_topic_number_lookup_scans_stay_unified_in_core_topics(self):
         # T-number lookups across topics/ must share core/topics.py's incremental index instead of scanning folders.
-        scan_re = re.compile(r'topic_files\(|glob\(\s*["\']\*/topic\.json["\']\)|iterdir\(\)|scandir\(')
-        lookup_re = re.compile(
-            r'topic_number["\']\)\s*==|==\s*.*topic_number|topic_number_index|numbered_topic'
-            r'|_numbered\[|numbers\[num\]|by_num\b|number\s+in\s+wanted'
-        )
+        scan_funcs = {"topic_files", "scandir", "listdir"}
+        scan_attrs = {"topic_files", "scandir", "listdir", "iterdir", "glob", "rglob"}
+
+        def _own_nodes(fn_node):
+            """Yield AST nodes belonging directly to ``fn_node`` without descending into nested defs/classes."""
+            stack = list(fn_node.body)
+            while stack:
+                cur = stack.pop()
+                yield cur
+                for child in ast.iter_child_nodes(cur):
+                    if not isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                        stack.append(child)
+
+        def _contains_const(node, value: str) -> bool:
+            return any(isinstance(sub, ast.Constant) and sub.value == value for sub in ast.walk(node))
+
+        def _contains_name(node, names: set[str]) -> bool:
+            return any(isinstance(sub, ast.Name) and sub.id in names for sub in ast.walk(node))
+
+        def _is_topic_number_scan(fn_node) -> bool:
+            nodes = list(_own_nodes(fn_node))
+            has_scan = any(
+                isinstance(n, ast.Call) and (
+                    (isinstance(n.func, ast.Name) and n.func.id in scan_funcs)
+                    or (isinstance(n.func, ast.Attribute) and n.func.attr in scan_attrs)
+                )
+                for n in nodes
+            )
+            if not has_scan:
+                return False
+            has_topic_number_read = any(
+                (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "get"
+                 and n.args and isinstance(n.args[0], ast.Constant) and n.args[0].value == "topic_number")
+                or (isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Constant)
+                    and n.slice.value == "topic_number")
+                for n in nodes
+            )
+            if not has_topic_number_read:
+                return False
+            num_vars: set[str] = set()
+            for n in nodes:
+                if isinstance(n, ast.Assign) and _contains_const(n.value, "topic_number"):
+                    for target in n.targets:
+                        if isinstance(target, ast.Name):
+                            num_vars.add(target.id)
+                elif isinstance(n, ast.AnnAssign) and n.value is not None and _contains_const(n.value, "topic_number"):
+                    if isinstance(n.target, ast.Name):
+                        num_vars.add(n.target.id)
+                elif isinstance(n, ast.NamedExpr) and _contains_const(n.value, "topic_number"):
+                    num_vars.add(n.target.id)
+            for n in nodes:
+                if isinstance(n, ast.Compare):
+                    ops = tuple(type(op) for op in n.ops)
+                    if any(op in (ast.Eq, ast.NotEq, ast.In, ast.NotIn) for op in ops):
+                        sides = [n.left, *n.comparators]
+                        refs_num = any(
+                            _contains_const(s, "topic_number") or (num_vars and _contains_name(s, num_vars))
+                            for s in sides
+                        )
+                        non_trivial = any(
+                            not (isinstance(s, ast.Constant) and s.value in (None, 0, "", True, False))
+                            and not (isinstance(s, ast.Call) and isinstance(s.func, ast.Name) and s.func.id == "type")
+                            and not (isinstance(s, ast.Name) and s.id in {"int", "str", "bool"})
+                            and not _contains_const(s, "topic_number")
+                            and not (isinstance(s, ast.Name) and s.id in num_vars)
+                            for s in sides
+                        )
+                        if refs_num and non_trivial:
+                            return True
+                elif isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store):
+                    if _contains_const(n.slice, "topic_number") or (num_vars and _contains_name(n.slice, num_vars)):
+                        return True
+                elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "setdefault":
+                    if n.args and (_contains_const(n.args[0], "topic_number")
+                                   or (num_vars and _contains_name(n.args[0], num_vars))):
+                        return True
+            return False
+
+        # Self-check the AST detector against synthetic regressions and benign patterns.
+        bad_eq = ast.parse(
+            "def f(s, want):\n    for p in topic_files(s):\n        n = read_object(p).get('topic_number')\n        if n == want: return p\n"
+        ).body[0]
+        bad_idx = ast.parse(
+            "def g(s):\n    out = {}\n    for e in os.scandir(s):\n        x = read_object(e)['topic_number']\n        out[x] = e.name\n"
+        ).body[0]
+        benign = ast.parse(
+            "def h(s):\n    '''topic_number == x'''\n    rows = []\n    for p in topic_files(s):\n        n = read_object(p).get('topic_number')\n        if type(n) is int and n > 0:\n            rows.append({'number': n})\n    return rows\n"
+        ).body[0]
+        self.assertTrue(_is_topic_number_scan(bad_eq))
+        self.assertTrue(_is_topic_number_scan(bad_idx))
+        self.assertFalse(_is_topic_number_scan(benign))
+
         offenders = []
+        # core/topics.py owns the shared cache; service/state_verify.py audits raw disk files against SQLite bypassing caches.
+        allowed = {"core/topics.py", "service/state_verify.py"}
         for path in sorted(PACKAGE.rglob("*.py")):
             rel = str(path.relative_to(PACKAGE))
-            if rel == "core/topics.py":
+            if rel in allowed:
                 continue
             source = read(path)
             if "topic_number" not in source:
                 continue
             tree = ast.parse(source, filename=rel)
-            lines = source.splitlines()
             for node in ast.walk(tree):
-                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    body_text = "\n".join(lines[node.lineno - 1:node.end_lineno])
-                    if scan_re.search(body_text) and re.search(r'["\']topic_number["\']', body_text):
-                        if lookup_re.search(body_text) or lookup_re.search(node.name):
-                            offenders.append(f"{rel}:{node.lineno} {node.name}")
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_topic_number_scan(node):
+                    offenders.append(f"{rel}:{node.lineno} {node.name}")
         self.assertEqual(offenders, [], "按 T 号查话题必须统一走 covey.core.topics.topic_number_index / find_topic_by_number")
 
     def test_the_proxy_parts_import_only_downwards_and_the_web_side_takes_no_record_lock(self):

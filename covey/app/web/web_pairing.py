@@ -570,8 +570,6 @@ def resolve_question_sources(row, topic: str, records=(), *, project: str = "", 
             for item in project_lead.taken_receipts(state, pid, qkey):
                 if isinstance(item, dict):
                     _add(_resolve_ref(item.get("thread")))
-                    if len(collected) >= cap:
-                        break
 
     # Level 5: Txxxx references extracted from summary / context / decision_pack text (skip once cap is satisfied).
     if len(collected) < cap and state is not None:

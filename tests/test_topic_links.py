@@ -27,10 +27,14 @@ THREAD = "https://applink.feishu.cn/client/thread/open?open_chat_id=oc_chat&open
 
 class Case(unittest.TestCase):
     def setUp(self):
+        from covey.core import topics as core_topics
+
         self.tmp = tempfile.TemporaryDirectory()
         self.state = Path(self.tmp.name)
         self.calls = []
         topic_links._index_cache.clear()
+        core_topics.clear_topic_number_index(self.state)
+        self.addCleanup(core_topics.clear_topic_number_index, self.state)
         self.addCleanup(self.tmp.cleanup)
         previous = butler.configure_state(self.state)
         self.addCleanup(butler.configure_state, previous)
@@ -245,6 +249,158 @@ class LinkifyTest(Case):
             idx = core_topics.topic_number_index(self.state)
         self.assertEqual(idx.by_chat_num.get((CHAT, 499)), "f" * 32)
         self.assertEqual(inc_spy.call_count, 1)
+
+    def test_topic_number_index_survives_transient_estale_and_vanishing_tmp_entries(self):
+        import contextlib
+        import errno
+        from covey.core import topics as core_topics
+
+        core_topics.clear_topic_number_index(self.state)
+        real_stat = os.stat
+        stat_calls = {"n": 0}
+
+        def flaky_stat(path, *args, **kwargs):
+            if str(path).endswith("/topics") and stat_calls["n"] == 0:
+                stat_calls["n"] += 1
+                raise OSError(errno.ESTALE, "Stale file handle")
+            return real_stat(path, *args, **kwargs)
+
+        class FakeEntry:
+            def __init__(self, name, is_dir_ok=True, err=None):
+                self.name = name
+                self._ok = is_dir_ok
+                self._err = err
+
+            def is_dir(self, follow_symlinks=True):
+                if self._err is not None:
+                    raise self._err
+                return self._ok
+
+        @contextlib.contextmanager
+        def fake_scandir(_base):
+            yield [
+                FakeEntry(".tmp_atomic_write", err=AssertionError("dot-prefixed temp entry must be skipped")),
+                FakeEntry("vanished_dir", err=FileNotFoundError("vanished mid-scan")),
+                FakeEntry("a" * 32, is_dir_ok=True),
+            ]
+
+        with (
+            mock.patch.object(core_topics.os, "stat", side_effect=flaky_stat),
+            mock.patch.object(core_topics.os, "scandir", side_effect=fake_scandir),
+        ):
+            idx = core_topics.topic_number_index(self.state)
+        self.assertEqual(stat_calls["n"], 1)
+        self.assertEqual(idx.by_chat_num.get((CHAT, 404)), "a" * 32)
+
+    def test_topic_number_index_generation_prevents_stale_scan_from_overwriting_fresh_cache(self):
+        import threading
+        from covey.core import topics as core_topics
+
+        core_topics.clear_topic_number_index(self.state)
+        topics_dir = self.state / "topics"
+        new_folder = topics_dir / ("e" * 32)
+        new_folder.mkdir(parents=True, exist_ok=True)
+        # Folder exists with settled mtime before its topic.json is written.
+        old = time.time() - 10.0
+        os.utime(topics_dir, (old, old))
+
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        real_read = core_topics.read_object
+        slow_tid = []
+
+        def gated_read(path):
+            res = real_read(path)
+            if str(path).endswith("e" * 32 + "/topic.json") and not slow_tid:
+                slow_tid.append(threading.get_ident())
+                entered.set()
+                release.wait(5)
+            return res
+
+        slow_result = []
+        with mock.patch.object(core_topics, "read_object", side_effect=gated_read):
+            slow = threading.Thread(target=lambda: slow_result.append(core_topics.topic_number_index(self.state)))
+            slow.start()
+            self.assertTrue(entered.wait(5))
+            # While slow scan holds pre-write empty result, topic.json lands, cache clears and repopulates fresh.
+            (new_folder / "topic.json").write_text(json.dumps({
+                "topic_id": "e" * 32, "chat_id": CHAT, "topic_number": 409, "root_id": "om_root409",
+            }))
+            core_topics.clear_topic_number_index(self.state)
+            fresh = core_topics.topic_number_index(self.state)
+            self.assertEqual(fresh.by_chat_num.get((CHAT, 409)), "e" * 32)
+            release.set()
+            slow.join(5)
+
+        self.assertEqual(len(slow_result), 1)
+        self.assertEqual(slow_result[0].by_chat_num.get((CHAT, 409)), "e" * 32)
+        after = core_topics.topic_number_index(self.state)
+        self.assertEqual(after.by_chat_num.get((CHAT, 409)), "e" * 32)
+
+    def test_links_cache_estale_retry_copy_safety_thread_safety_and_topic_id_override(self):
+        import errno
+        import threading
+        from covey.core import topics as core_topics
+
+        # 1. find_topic_by_number keeps canonical topic_id even when topic.json has empty/stale topic_id.
+        folder = self.state / "topics" / ("c" * 32)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "topic.json").write_text(json.dumps({"topic_id": "", "chat_id": CHAT, "topic_number": 410}))
+        core_topics.clear_topic_number_index(self.state)
+        found = core_topics.find_topic_by_number(self.state, "T410", chat_id=CHAT)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["topic_id"], "c" * 32)
+
+        # 1b. batch_switch.numbered skips index scan when no T-number names are given; collab_checks.resolve rejects empty chat.
+        from covey.app.butler import batch_switch
+        from covey.app.collab import collab_checks
+
+        with mock.patch.object(batch_switch, "topic_number_index", side_effect=AssertionError("must not scan")):
+            self.assertEqual(batch_switch.numbered(self.state, CHAT, ["not-a-number", "foo"]), {})
+        self.assertEqual(collab_checks.resolve(self.state, "", "T404"), "")
+
+        # 2. _read_links_data retries ESTALE and _where returns a defensive dict copy.
+        links_path = self.state / topic_links.LINKS
+        links_path.write_text(json.dumps({
+            "a" * 32: {"messages": {"om_root": {"thread_id": "omt_1", "position": "7", "at": 1.0}}},
+        }))
+        real_stat = os.stat
+        estale_once = {"n": 0}
+
+        def flaky_links_stat(path, *args, **kwargs):
+            if str(path) == str(links_path) and estale_once["n"] == 0:
+                estale_once["n"] += 1
+                raise OSError(errno.ESTALE, "Stale file handle")
+            return real_stat(path, *args, **kwargs)
+
+        with mock.patch.object(topic_links.os, "stat", side_effect=flaky_links_stat):
+            place = topic_links.place_of(self.state, "a" * 32, "om_root", fetch=self.fetch({}))
+        self.assertEqual(estale_once["n"], 1)
+        self.assertEqual(place.get("thread_id"), "omt_1")
+        place["thread_id"] = "mutated"
+        place2 = topic_links.place_of(self.state, "a" * 32, "om_root", fetch=self.fetch({}))
+        self.assertEqual(place2.get("thread_id"), "omt_1")
+
+        # 3. Concurrent topic_numbers calls + cache clears remain thread-safe.
+        errors: list[Exception] = []
+
+        def worker(i: int):
+            try:
+                for step in range(15):
+                    nums = topic_links.topic_numbers(self.state, CHAT)
+                    self.assertEqual(nums.get(404), "a" * 32)
+                    if i == 0 and step % 5 == 0:
+                        with topic_links._INDEX_LOCK:
+                            topic_links._index_cache.clear()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(errors, [])
 
 
 if __name__ == "__main__":

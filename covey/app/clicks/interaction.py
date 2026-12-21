@@ -20,7 +20,7 @@ from covey.core.turn_words import retry_hint
 from covey.core.jobs import job_key, quick_held, upsert_job_record
 from covey.core.locks import card_lock
 from covey.core.message_ref import is_feishu_message_id
-from covey.cards.question_cards import (ASK_KIND, DELEGATE_KIND, DRAFT, FORM_FIELDS, HOLD_AUTO_KIND, PICK,
+from covey.cards.question_cards import (ASK_KIND, DELEGATE_KIND, DRAFT, FORM_FIELDS, FORM_PAGE, HOLD_AUTO_KIND, PICK,
                                         RECOMMEND_ALL_KIND, RESTORE_KIND, SET_ASIDE_KIND, SET_ASIDE_SETTLED,
                                         SKIP_ALL_KIND, folded, folded_refusal, question_feedback_card)
 from covey.app.card_lanes import after_ack
@@ -577,7 +577,7 @@ class Interaction:
                 except QuestionFolded:
                     self.show_folded(ctx, chat, event, token, mid)
                 return True
-            record = self._prepare_answer_click(ctx, chat, event, token, fields, mid)
+            record = self._prepare_answer_click(ctx, chat, event, token, mid)
             if record is None:
                 return True
             if raw.get("mode") == "feedback":
@@ -637,7 +637,7 @@ class Interaction:
             self.questions.note_action(ctx, chat, raw, mid, by=self.answerer(event.get("operator_id"), CARD))
         return True
 
-    def _prepare_answer_click(self, ctx, chat, event, token, fields, mid):
+    def _prepare_answer_click(self, ctx, chat, event, token, mid):
         """Return the pending question record for an answer click, or handle folded/settled states via one shared path."""
         record = scoped_question(ctx, chat, token)
         if folded(record):
@@ -646,14 +646,18 @@ class Interaction:
         if record.get("status") != "pending":
             if not (record.get("status") == "submitting" and token in self.questions.answering):
                 self.questions.paint_later(ctx, question_path(ctx, token))
-            self.questions.submit_answer(ctx, chat, token, fields, mid,
-                                         by=self.answerer(event.get("operator_id"), CARD))
-            return None
+            try:
+                return self.questions.check_settled_click(
+                    ctx, chat, token, by=self.answerer(event.get("operator_id"), CARD),
+                )
+            except QuestionFolded:
+                self.show_folded(ctx, chat, event, token, mid)
+                return None
         return record
 
     def delegate_question(self, ctx, chat, event, token, fields, mid):
         """One-click delegation on a low-risk regular question card; high-risk cards are strictly refused."""
-        record = self._prepare_answer_click(ctx, chat, event, token, fields, mid)
+        record = self._prepare_answer_click(ctx, chat, event, token, mid)
         if record is None:
             return
         answer = delegate_fields(record, fields)
@@ -666,7 +670,7 @@ class Interaction:
     def recommend_all_question(self, ctx, chat, event, token, fields, mid):
         """Submit multi-question card with manual answers kept and remaining unanswered base questions filled from
         recommended choices, strictly excluding tier-1 high-risk and ``owner_asked`` questions."""
-        record = self._prepare_answer_click(ctx, chat, event, token, fields, mid)
+        record = self._prepare_answer_click(ctx, chat, event, token, mid)
         if record is None:
             return
         merged = {**record[FORM_FIELDS], **fields} if isinstance(record.get(FORM_FIELDS), dict) else fields
@@ -684,7 +688,7 @@ class Interaction:
         补充说明 sent, through the same answer path as 提交回答 (a runner that still waits for the answer gets it), whatever
         was picked. An empty 补充说明 is refused on the clicked card, which is redrawn (now with 提交回答 alone) with the
         refusal under the form; a small notice card when that card cannot be redrawn (a form on a task card)."""
-        record = self._prepare_answer_click(ctx, chat, event, token, fields, mid)
+        record = self._prepare_answer_click(ctx, chat, event, token, mid)
         if record is None:
             return
         try:
@@ -708,13 +712,19 @@ class Interaction:
         ui_chat = str(current.get("delivery_chat_id") or "") or ui_chat
         build = (standalone_card if source == current.get("question_message_id")
                  else self.questions.copy_card if source == current.get("mirror_message_id") else None)
-        card = (build(ctx, {**current, "refusal": text, **({DRAFT: draft} if isinstance(draft, dict) else {})})
-                if current.get("status") == "pending" and source and build is not None else None)
+        draft_fields = {DRAFT: draft} if isinstance(draft, dict) else {}
+        card = (build(ctx, {**current, "refusal": text, **draft_fields})
+                if current.get("status") == "pending" and not current.get("display_pending") and source and build is not None
+                else None)
         if card is not None:
             with question_card_lock(question_path(ctx, token)):
                 latest = scoped_question(ctx, chat, token)
-                if latest.get("status") == "pending" and self.cards.repaint_browse_card(ctx, ui_chat, mid, source, card):
-                    return
+                if latest.get("status") == "pending" and not latest.get("display_pending"):
+                    if (latest.get("revision") != current.get("revision")
+                            or latest.get(FORM_PAGE) != current.get(FORM_PAGE)):
+                        card = build(ctx, {**latest, "refusal": text, **draft_fields})
+                    if self.cards.repaint_browse_card(ctx, ui_chat, mid, source, card):
+                        return
         if elsewhere is None:
             self.questions.show_answer_notice(ctx, ui_chat, token, text, mid)
         else:
@@ -729,6 +739,8 @@ class Interaction:
             return
         if record.get("status") not in ("pending", "set_aside"):
             self.questions.paint_later(ctx, question_path(ctx, token))
+            if record.get("status") in ("submitting", "answered", "superseded"):
+                raise CardNotice(SET_ASIDE_SETTLED)
             raise ValueError(SET_ASIDE_SETTLED)
         try:
             self.questions.set_aside(ctx, chat, token, mid, by=str(event.get("operator_id") or ""))

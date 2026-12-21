@@ -447,6 +447,7 @@ _TOPIC_INDEX_LOCK = threading.Lock()
 _TOPIC_INDEX_TTL = 60.0
 _TOPIC_INDEX_SETTLE = 2.0
 _TOPIC_INDEX_MAX_STATES = 16
+_TOPIC_INDEX_GEN = 0
 # str(topics_dir) -> (stamp, settled, checked_at, known_folders, index)
 # known_folders: topic_id -> (topic_number, chat_id, proxy, has_json)
 _TOPIC_INDEX_CACHE: collections.OrderedDict[str, tuple] = collections.OrderedDict()
@@ -454,7 +455,9 @@ _TOPIC_INDEX_CACHE: collections.OrderedDict[str, tuple] = collections.OrderedDic
 
 def clear_topic_number_index(state_dir: Path | str | None = None) -> None:
     """Clear the cached T-number index for ``state_dir``, or all state dirs when omitted."""
+    global _TOPIC_INDEX_GEN
     with _TOPIC_INDEX_LOCK:
+        _TOPIC_INDEX_GEN += 1
         if state_dir is None:
             _TOPIC_INDEX_CACHE.clear()
         else:
@@ -464,15 +467,17 @@ def clear_topic_number_index(state_dir: Path | str | None = None) -> None:
 def topic_number_index(state_dir: Path | str) -> TopicNumberIndex:
     """Incremental directory-mtime-validated index of ``<state>/topics/*/topic.json`` -> T number, supporting O(1)
     positive lookups and O(1) negative misses without repeated full directory scans on network storage."""
+    global _TOPIC_INDEX_GEN
     base = Path(state_dir) / "topics"
     try:
-        st = os.stat(base)
+        st = file_cache.retry_transient(lambda: os.stat(base))
     except OSError:
         return _EMPTY_TOPIC_INDEX
     key = str(base)
     stamp = (st.st_ino, st.st_mtime_ns)
     now_mono = time.monotonic()
     with _TOPIC_INDEX_LOCK:
+        start_gen = _TOPIC_INDEX_GEN
         cached = _TOPIC_INDEX_CACHE.get(key)
         if cached is not None:
             _TOPIC_INDEX_CACHE.move_to_end(key)
@@ -482,13 +487,29 @@ def topic_number_index(state_dir: Path | str) -> TopicNumberIndex:
         else:
             known = {}
 
-    try:
+    # Compute settled before scanning so a long NFS scan never treats a freshly-written directory as already settled.
+    settled = (time.time() - st.st_mtime) >= _TOPIC_INDEX_SETTLE
+
+    def _scan_dirs() -> list[str]:
+        found: list[str] = []
         with os.scandir(base) as entries:
-            names = {entry.name for entry in entries if entry.name != "aliases" and entry.is_dir()}
+            for entry in entries:
+                name = entry.name
+                if name == "aliases" or name.startswith("."):
+                    continue
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        found.append(name)
+                except OSError:
+                    continue
+        found.sort()
+        return found
+
+    try:
+        names = file_cache.retry_transient(_scan_dirs)
     except OSError:
         return _EMPTY_TOPIC_INDEX
 
-    settled = (time.time() - st.st_mtime) >= _TOPIC_INDEX_SETTLE
     updated: dict[str, tuple[int, str, bool, bool]] = {}
     for name in names:
         prev = known.get(name)
@@ -517,10 +538,17 @@ def topic_number_index(state_dir: Path | str) -> TopicNumberIndex:
     )
 
     with _TOPIC_INDEX_LOCK:
-        _TOPIC_INDEX_CACHE[key] = (stamp, settled, time.monotonic(), updated, index)
-        _TOPIC_INDEX_CACHE.move_to_end(key)
-        while len(_TOPIC_INDEX_CACHE) > _TOPIC_INDEX_MAX_STATES:
-            _TOPIC_INDEX_CACHE.popitem(last=False)
+        if _TOPIC_INDEX_GEN == start_gen:
+            _TOPIC_INDEX_GEN += 1
+            _TOPIC_INDEX_CACHE[key] = (stamp, settled, time.monotonic(), updated, index)
+            _TOPIC_INDEX_CACHE.move_to_end(key)
+            while len(_TOPIC_INDEX_CACHE) > _TOPIC_INDEX_MAX_STATES:
+                _TOPIC_INDEX_CACHE.popitem(last=False)
+        else:
+            fresher = _TOPIC_INDEX_CACHE.get(key)
+            if fresher is not None:
+                _TOPIC_INDEX_CACHE.move_to_end(key)
+                return fresher[4]
     return index
 
 
@@ -546,7 +574,7 @@ def find_topic_by_number(state_dir: Path | str, label_or_num: str | int, chat_id
             return None
         data = read_object(topic_file(Path(state_dir), tid))
         if data.get("topic_number") == wanted and (not target_chat or str(data.get("chat_id") or "") == target_chat):
-            return {"topic_id": tid, **data}
+            return {**data, "topic_id": tid}
         if attempt == 0:
             clear_topic_number_index(state_dir)
     return None
