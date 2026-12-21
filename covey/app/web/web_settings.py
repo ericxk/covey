@@ -1341,7 +1341,7 @@ class WebSettings:
         return {"title": settings_rows.SECTIONS[settings_rows.ASSIST_PART], "note": settings_rows.ASSIST_NOTE, "words": found["words"],
                 "rows": rows_of(settings_rows.assist_setting_list(settings, self.choices(ctx) if choices is None else choices,
                                                               LIMIT, found)),
-                "recent": assist.recent(ctx.state_dir),
+                "recent": assist.recent(self.panel().topics, state=ctx.state_dir),
                 **({"filtered_options": filtered} if filtered else {})}
 
     def topic(self, ctx, settings, choices, chat) -> dict:

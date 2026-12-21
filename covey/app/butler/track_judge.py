@@ -224,16 +224,20 @@ def ask(system: str, data: str, *, backend, ctx, limit: float, cwd, model: str =
 def claude_once(backend, ctx, data: str, cwd, limit: float, *, system: str = SYSTEM, model: str = MODEL,
                 effort: str = "") -> str:
     """One Claude Code one-shot's standard output: inside the backend's ``one_shot`` when it has one (the extensions'
-    ``claude_turn`` hooks around it, their relay's address in its --settings), else as before."""
+    ``claude_turn`` hooks around it, their relay's address in its --settings), else as before. ``model`` and ``effort``
+    are the context's before ``one_shot`` reads it, so a model gateway's model (core/gateways.py) goes through that
+    gateway's relay as a turn's does; the command line takes the model and budget ``one_shot`` gives back (the gateway's
+    model without its prefix, a budget only the gateway takes left to its relay). The Harness's own model on the context
+    is never what the relay is chosen by: the question may name another."""
     env = backend.child_env(ctx) if hasattr(backend, "child_env") else os.environ.copy()
     one_shot = getattr(backend, "one_shot", None)
     if one_shot is None:
         return run(claude_argv(backend, ctx, use_flag(), system=system, model=model, effort=effort), data, env, cwd, limit)
     from covey.core.extensions import ExtensionError
     try:
-        with one_shot(ctx, env) as (ctx, env, settings):
-            return run(claude_argv(backend, ctx, use_flag(), system=system, model=model, settings=settings, effort=effort),
-                       data, env, cwd, limit)
+        with one_shot(dataclasses.replace(ctx, model=model, effort=effort), env) as (ctx, env, settings):
+            return run(claude_argv(backend, ctx, use_flag(), system=system, model=ctx.model, settings=settings,
+                                   effort=ctx.effort), data, env, cwd, limit)
     except ExtensionError as exc:  # An extension's hook that cannot wrap it: the one-shot did not start.
         raise Failed("spawn_failed", said_of(str(exc))) from None
 

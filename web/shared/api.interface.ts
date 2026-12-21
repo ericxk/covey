@@ -3440,7 +3440,8 @@ export interface SettingsExtensionSection {
 }
 /** 后台活最近一次的一行：每个功能一行，只有原因码和说法，没有原话 */
 export interface SettingsAssistRecent {
-  /** track（分流）、tidy（整理专项，含整理时补话题要点）、learn（记忆自己长）；旧版 Covey 还可能有 backfill 和已下线的几项（T898） */
+  /** track（分流）、tidy（整理专项，含整理时补话题要点）、learn（记忆自己长）三项总在；其他后台项（reply_polish 白话精修、im_assist 聊天摘要与拟回复等）
+   * 只在最近一次跑在现在的通道上时才有（current 为 true）；旧版 Covey 还可能有 backfill 和已下线的几项（T898） */
   feature: string;
   label: string;
   /** Harness 的名字（claude、codex、agy）；没问到谁时是空串 */
@@ -3458,6 +3459,15 @@ export interface SettingsAssistRecent {
   at: number;
   /** 用户点的（✨ 整理） */
   manual: boolean;
+  /** 走的模型网关名（core/gateways.py）；原生账号是空串。旧版 Covey 没有 */
+  gateway?: string;
+  /** 当时跑在哪：“Claude Code · SuperRelay · kimi-k3.1-pro”（Harness · 网关 · 去前缀的模型）；没问到谁是空串。旧版 Covey 没有 */
+  via?: string;
+  /** 这一次跑在现在的设置所走的通道上（app/assist.py lanes_now）；false 是切换前的设置留下的，只淡化列出、不算现在的状态。
+   * 旧版 Covey 没有，当作 true */
+  current?: boolean;
+  /** 现在这条通道还在熔断时，熔断到几点（秒）；0 或没有是没熔断 */
+  until?: number;
 }
 export interface SettingsConfigAssist extends SettingsConfigSection {
   /** 现在实际用的（“现在：轻的判断用 Codex · gpt-6-luna，整理用 …”），或用不了的原因 */

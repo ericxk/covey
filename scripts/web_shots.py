@@ -371,19 +371,21 @@ def demo_memory(state, now):
 
 def demo_assist(state, now):
     """辅助模型's demo (T884): the 设置 item's 配置 with its 辅助模型 named Codex, the background calls' latest outcomes
-    (core/assist.py, as the calls leave them: 整理专项 refused a login on Codex, 分流 answered by Claude Code) and the 整理专项 item
+    (core/assist.py, as the calls leave them: 整理专项 refused a login on Codex, 分流's left by the setting before) and the 整理专项 item
     after that 整理 failed. Made-up words only; returns the two ``settings`` items."""
     from covey.app import assist
     from covey.app.web import web_settings
     from covey.cards import settings_rows as cards
     from covey.core import assist as records
     from covey.core import web_sync
-    for feature, harness, model, code, ms, ago, manual in (
-            ("track", "agy", "gemini-4-neon", "timeout", 40100, 40, False), ("tidy", "codex", "gpt-6-astra", "authentication_error", 2100, 120, True),
-            ("learn", "codex", "gpt-6-luna", "", 11200, 300, False),
-            ("backfill", "codex", "gpt-6-astra", "", 7800, 180, False), ("look", "codex", "gpt-6-luna", "", 5200, 900, True),
-            ("candidates", "codex", "gpt-6-luna", "timeout", 30000, 7200, False)):
-        records.settle(state, feature=feature, harness=harness, model=model, code=code, ms=ms, manual=manual, now=now - ago)
+    from covey.core import butler_settings
+    # 分流's row was left by the setting before (Antigravity): the page keeps it, marked, and never counts it as Codex's.
+    records.settle(state, feature="track", harness="agy", model="gemini-4-neon", code="timeout", ms=40100, now=now - 4000)
+    butler_settings.update(state, assist=butler_settings.AssistChoice(harness="codex", model="gpt-6-astra", effort="high"))
+    for feature, code, ms, ago, manual in (("reply_polish", "", 3200, 600, False), ("learn", "", 11200, 300, False),
+                                           ("backfill", "", 7800, 180, False), ("tidy", "authentication_error", 2100, 120, True)):
+        records.settle(state, feature=feature, harness="codex", model="gpt-6-astra", code=code, ms=ms, manual=manual,
+                       now=now - ago)
     row = cards.assist_setting({"options": [(cards.ASSIST_AUTO, cards.ASSIST_WORDS[cards.ASSIST_AUTO]), ("claude", "Claude Code"),
                                             ("codex", "Codex"), ("agy", "Antigravity"),
                                             (cards.ASSIST_NONE, cards.ASSIST_WORDS[cards.ASSIST_NONE])], "current": "codex"})
@@ -469,8 +471,8 @@ def demo_assist(state, now):
               "next": ahead, "extensions": [extension],
               "main": {"title": "管家和负责人", "on": True, "rows": main, "note": cards.ROLES_NOTE},
               "assist": {"title": cards.SECTIONS[cards.ASSIST_PART], "note": cards.ASSIST_NOTE,
-                         "words": "现在：轻的判断用 Codex · gpt-6-luna，整理用 Codex · gpt-6-astra。",
-                         "rows": web_settings.rows_of([row]), "recent": assist.recent(state)},
+                         "words": "现在：Codex · gpt-6-astra · high。",
+                         "rows": web_settings.rows_of([row]), "recent": assist.recent(None, state=state)},
               "reminders": web_settings.rows_of([cards.digest_times_setting(demo_cfg), cards.quiet_hours_setting(demo_cfg)]),
               "auto_upgrade": {**web_settings.row(cards.auto_upgrade_setting(demo_cfg), True),
                                "when": web_rules.takes_effect(cards.AUTO_UPGRADE)},

@@ -8,8 +8,10 @@ const R = (extra = {}) => ({ feature: 'tidy', label: '整理专项', harness: 'c
   code: '', words: '', ms: 8400, at: NOW - 180, manual: false, ...extra });
 
 test('成了：用了谁带模型，耗时到 0.1 秒，几分钟前', () => {
-  assert.deepEqual(A.recentLine(R(), NOW), { key: 'tidy', feature: '整理专项', who: 'Codex · gpt-6-astra', result: '正常', tone: 'ok',
-    why: '', took: '8.4 秒', when: '3 分钟前' });
+  assert.deepEqual(A.recentLine(R(), NOW), { key: 'tidy', feature: '整理专项', who: 'Codex · gpt-6-astra', stale: false, pause: '',
+    result: '正常', tone: 'ok', why: '', took: '8.4 秒', when: '3 分钟前' });
+  // 新版 Covey 发来 via（Harness · 网关 · 去前缀的模型）时照它写
+  assert.equal(A.recentLine(R({ via: 'Codex · Flux · gpt-6-astra', model: 'flux/gpt-6-astra' }), NOW).who, 'Codex · Flux · gpt-6-astra');
 });
 
 test('调了没成：红字，结果带原因；没调模型（不用模型、刚失败过）灰字、没有耗时', () => {
@@ -191,4 +193,55 @@ test('辅助折叠状态机行为：正常手动展开不被重拉覆盖，异�
   // 4) 全部恢复正常 → 异常指纹回到空串，自动收起回 1 行轻状态胶囊
   state = A.syncAssistFoldState(state, '');
   assert.equal(A.isAssistFoldOpen(state, ''), false);
+});
+
+// 本机 12-21 的现场：从 Antigravity · Flux 切到 Claude Code · SuperRelay 之后，旧通道的额度用完不能再点亮现在的红条，
+// 新通道上白话精修真出错、正在熔断要写清楚
+const SWITCHED = [
+  R({ feature: 'track', label: '分流', harness: 'agy', name: 'Antigravity', model: '', via: 'Antigravity', ok: false, code: 'unusable',
+    words: '现在用不了', ms: 0, at: NOW - 90000, current: false, until: 0 }),
+  R({ feature: 'tidy', label: '整理专项', harness: 'agy', name: 'Antigravity', model: 'flux/gemini-4-neon-261118',
+    via: 'Antigravity · Flux · gemini-4-neon-261118', ok: false, code: 'quota_exhausted', words: '额度用完了', ms: 1180,
+    at: NOW - 840, current: false, until: 0 }),
+  R({ feature: 'learn', label: '自动记记忆', harness: 'agy', name: 'Antigravity', model: 'flux/gemini-4-neon-261118',
+    via: 'Antigravity · Flux · gemini-4-neon-261118', ok: false, code: 'quota_exhausted', words: '额度用完了', ms: 1336,
+    at: NOW - 4260, current: false, until: 0 }),
+];
+const POLISH = R({ feature: 'reply_polish', label: '白话精修', harness: 'claude', name: 'Claude Code', model: 'super-relay/kimi-k3.1-pro',
+  via: 'Claude Code · SuperRelay · kimi-k3.1-pro', ok: false, code: 'model_unavailable', words: '所选模型在账号里用不了', ms: 3784,
+  at: NOW - 540, current: true, until: NOW - 540 + 900 });
+
+test('切换前的设置留下的行：淡化标“切换前”、排在后面，不点亮现在的红条；新通道出错的其他后台项（白话精修）列在前面并写熔断', () => {
+  const lines = A.recentLines([...SWITCHED, POLISH], NOW);
+  assert.deepEqual(lines.map((l) => [l.key, l.stale]),
+    [['reply_polish', false], ['track', true], ['tidy', true], ['learn', true]]);
+  assert.deepEqual([lines[0].result, lines[0].who, lines[0].pause],
+    ['出错：所选模型在账号里用不了', 'Claude Code · SuperRelay · kimi-k3.1-pro', '后台暂停调用，约 6 分钟后再试']);
+  assert.deepEqual([lines[2].who, lines[2].pause], ['Antigravity · Flux · gemini-4-neon-261118', '']);
+  const sum = A.assistHealthSummary([...SWITCHED, POLISH], NOW);
+  assert.equal(sum.tone, 'bad');
+  assert.equal(sum.label, '白话精修出错：所选模型在账号里用不了 · 9 分钟前');
+  assert.equal(sum.abnormalKey, 'reply_polish:model_unavailable:所选模型在账号里用不了');
+  // 熔断到点就不再写暂停
+  assert.equal(A.recentLine(POLISH, NOW + 400).pause, '');
+});
+
+test('只有切换前的记录：胶囊写“新设置还没调过模型”、不展开不标红；新通道跑通后只按它算', () => {
+  const fresh = A.assistHealthSummary(SWITCHED, NOW);
+  assert.deepEqual(fresh, { hasLines: true, abnormal: false, abnormalKey: '', tone: 'off', label: '新设置还没调过模型' });
+  assert.equal(A.recentLines(SWITCHED, NOW).length, 3);
+  const learnOk = R({ feature: 'learn', label: '自动记记忆', harness: 'claude', name: 'Claude Code', via: 'Claude Code · SuperRelay · kimi-k3.1-pro',
+    at: NOW - 60, current: true, until: 0 });
+  const rows = [SWITCHED[0], SWITCHED[1], learnOk];
+  assert.deepEqual(A.assistHealthSummary(rows, NOW),
+    { hasLines: true, abnormal: false, abnormalKey: '', tone: 'ok', label: '1 项运行正常 · 最近 1 分钟前' });
+  assert.deepEqual(A.recentLines(rows, NOW).map((l) => [l.key, l.stale]), [['learn', false], ['track', true], ['tidy', true]]);
+});
+
+test('其他后台项只在跑在现在的通道上时列出；旧版 Covey 没有 current 字段当作现在的通道', () => {
+  const otherOld = R({ feature: 'im_assist', label: '聊天摘要与拟回复', current: false });
+  assert.deepEqual(A.recentLines([otherOld], NOW), []);
+  const legacy = A.assistHealthSummary([R({ ok: false, code: 'authentication_error', words: '登录失效或没有权限' })], NOW);
+  assert.equal(legacy.tone, 'bad');
+  assert.equal(A.recentLines([R()], NOW)[0].stale, false);
 });

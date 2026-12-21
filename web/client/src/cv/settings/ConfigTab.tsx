@@ -39,14 +39,22 @@ import { ExtensionCard } from './ExtensionCard';
 import { BackupActiveBanner } from '../SchedulerBackupBar';
 import { WorkerFailoverCard, WorkerFailoverInfoPopover } from './WorkerFailoverCard';
 
-/** 辅助模型最近一次：分流、整理专项、自动记记忆各一行，结果、耗时、时间；用了谁放在提示里 */
+/** 辅助模型最近一次：每个后台项一行，结果下面一行写当时跑在哪（切换前的设置留下的标“切换前”、淡化排后），耗时、时间 */
 const RecentRuns: React.FC<{ lines: RecentLine[] }> = ({ lines }) =>
   lines.length ? (
     <div className="st-runs" role="table" aria-label="辅助模型最近一次">
       {lines.map((x: RecentLine) => (
-        <div key={x.key} className={`st-run ${x.tone}`} role="row" title={x.who !== '—' ? x.who : undefined}>
+        <div key={x.key} className={`st-run ${x.tone}${x.stale ? ' stale' : ''}`} role="row" data-testid={x.stale ? 'assist-run-stale' : 'assist-run'}>
           <span className="st-run-f" role="cell">{x.feature}</span>
-          <span className={`st-run-o ${x.tone}`} role="cell">{x.result}</span>
+          <span className="st-run-r" role="cell">
+            <span className={`st-run-o ${x.tone}`}>{x.result}</span>
+            {x.stale || x.who !== '—' || x.pause ? (
+              <span className="st-run-v">
+                {x.stale ? <b className="st-run-tag">切换前</b> : null}
+                {[x.who !== '—' ? x.who : '', x.pause].filter(Boolean).join(' · ')}
+              </span>
+            ) : null}
+          </span>
           <span className="st-run-t" role="cell">{x.took}</span>
           <span className="st-run-a" role="cell">{x.when}</span>
         </div>

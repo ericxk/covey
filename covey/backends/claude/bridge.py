@@ -445,8 +445,15 @@ class ClaudeBackend(BackendRuntime):
         it), and ``settings`` its ``--settings``: no hook of the user's (``disableAllHooks``) and, when a hook gave the
         turn a relay (backends/claude/upstream.py SETTINGS_ENV: its ANTHROPIC_BASE_URL), what points Claude Code at it.
         The hooks' own Claude Code hooks (TURN_HOOKS) are not taken: the question runs none. Whatever the hooks started
-        ends when the block does."""
+        ends when the block does.
+
+        ``ctx`` names the question's model and budget (track_judge.py ``claude_once``): a unified model gateway's model goes
+        through that gateway's relay as a turn's does (``_gateway_turn``) and comes back without its prefix, and a budget
+        only a gateway takes (GATEWAY_ONLY_EFFORTS, which Claude Code's --effort rejects) comes back '' once the relay holds
+        its requests to it, as ``resolve_argv_settings`` leaves it off a turn's command line."""
         with _extension_turn(ctx, env, run_id=run_id) as (ctx, env):
+            if ctx.effort in GATEWAY_ONLY_EFFORTS and ctx.options.get("claude_provider_handled"):
+                ctx = dataclasses.replace(ctx, effort="")
             yield ctx, env, {"disableAllHooks": True, **upstream.settings(ctx)}
 
     def subagent_report(self, ctx, session_id, since):

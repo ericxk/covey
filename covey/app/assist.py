@@ -90,7 +90,8 @@ FEATURES = {
     BRANCH_DISTILL: Feature("支线结论提炼", max_effort="low"),
 }
 _HEAVY_EFFORTS = frozenset({"medium", "high", "xhigh", "max", "ultra"})
-# The web page's 后台活最近一次 lists these, in this order.
+# The web page's 后台活最近一次 lists these first, in this order (another feature only when its latest call is on the
+# setting's lane now, ``recent``).
 SHOWN = (TRACK, TIDY, LEARN)
 
 
@@ -186,7 +187,9 @@ def state_of(topics, state=None):
 def tools_of(apps, name, model: str = ""):
     """(backend, context) of the Harness ``name`` when it answers one question (for ``model`` when named, else any
     verified agent/context of that Harness): through the Bridge's own one-shot (core/gates.py ONE_SHOT) or its own
-    CLI (core/harness.py ask_once); (None, None) otherwise."""
+    CLI (core/harness.py ask_once); (None, None) otherwise. The context is the one that passed the check (scoped to
+    ``model``, or the first verified agent's), so the call goes the way the check saw: an ACP agent that answers by its own
+    ``ask_once`` is never taken for the Bridge's Claude Code one-shot because the Harness's own context names another."""
     harness = getattr((apps or {}).get(name), "harness", None)
     backend, ctx = getattr(harness, "backend", None), getattr(harness, "context", None)
     if backend is None or ctx is None:
@@ -194,11 +197,11 @@ def tools_of(apps, name, model: str = ""):
     if model:
         target = context_for_model(ctx, model)
         if track_judge.native(backend, target) or track_judge.bridge_one_shot(backend, target):
-            return backend, ctx
+            return backend, target
         return None, None
     for candidate in backend_capability_contexts(backend, ctx):
         if track_judge.native(backend, candidate) or track_judge.bridge_one_shot(backend, candidate):
-            return backend, ctx
+            return backend, candidate
     return None, None
 
 
@@ -586,18 +589,73 @@ def available(topics, *, state=None) -> tuple:
     return False, f"辅助模型现在用不了：{about + ' ' if about else ''}{reason}"
 
 
-def recent(state) -> list:
-    """The web page's 后台活最近一次: one row a feature that has called (SHOWN's order), {feature, label, harness, name,
-    model, ok, code, words, ms, at, manual}."""
+def lanes_now(topics, state=None) -> tuple:
+    """(lane keys, Harness names, off) of the setting read now: the core/assist.py Lane of each Harness a call may go
+    through (the named one, or each one 自动 follows, ``followed``), worked out as a call's is (``lane_for``; a Harness
+    not enabled here: the one its setting names); ``off`` with 不用模型. What 后台活最近一次 tells a row of the setting now
+    from one an earlier setting left (``recent``)."""
+    state = state_of(topics, state)
+    if state is None:
+        return set(), set(), False
+    apps = getattr(topics, "apps", None) or {}
+    settings = settings_of(state)
+    choice = settings.assist
+    if choice.off:
+        return set(), set(), True
+    pairs = ([(choice.harness, choice.model)] if choice.harness else
+             [(name, model) for name, model, _ in followed(settings, apps, default_of(topics))])
+    keys = set()
+    for name, model in pairs:
+        backend, ctx = tools_of(apps, name, model)
+        keys.add(lane_for(Choice(name, backend, ctx, model), TRACK).key if backend is not None else
+                 records.Lane(name, model, getattr(gateways.for_model(name, model), "name", "")).key)
+    return keys, {name for name, _ in pairs}, False
+
+
+def via_of(harness, model, gateway) -> str:
+    """Who a row's call went to, in the page's words: the Harness, then the model gateway and the model without its
+    prefix (Claude Code · SuperRelay · kimi-k3.1-pro), or the model as kept when its gateway is no longer configured."""
+    name = name_of(harness)
+    if not name:
+        return ""
+    found = gateways.named(gateway) if gateway else None
+    if found is not None and found.prefix and model.startswith(found.prefix):
+        return " · ".join([name, found.display or found.name, model[len(found.prefix):]])
+    return " · ".join([name, *([model] if model else [])])
+
+
+def recent(topics, state=None, now=None) -> list:
+    """The web page's 后台活最近一次: each feature's latest call, {feature, label, harness, name, model, gateway, via, ok,
+    code, words, ms, at, manual, current, until}. SHOWN's rows always, in its order; another feature's (白话精修, 聊天摘要…)
+    after them only when it is current, so a failure of the lane the setting goes to now is never left off the page.
+    ``current``: the call ran on a lane the setting goes to now (``lanes_now``); one that asked no model, on a Harness it
+    names (with none named: the setting is 不用模型 or has nothing to go to). A row an earlier setting left is kept and
+    says so, and never stands for the setting now. ``until``: on a current row that did not pass, when the break its lane
+    is under ends (0 none): the automatic calls leave that lane alone until then."""
+    state = state_of(topics, state)
+    if state is None:
+        return []
+    now = time.time() if now is None else now
     data = records.read(state)
+    keys, names, off = lanes_now(topics, state=state)
     rows = []
-    for feature in SHOWN:
-        row = (data.get("recent") or {}).get(feature)
+    kept = data.get("recent") or {}
+    for feature in (*SHOWN, *(name for name, spec in FEATURES.items() if name not in SHOWN and not spec.row)):
+        row = kept.get(feature)
         if not isinstance(row, dict):
             continue
-        code = str(row.get("code") or "")
-        rows.append({"feature": feature, "label": FEATURES[feature].label, "harness": str(row.get("harness") or ""),
-                     "name": name_of(str(row.get("harness") or "")), "model": str(row.get("model") or ""),
+        code, harness = str(row.get("code") or ""), str(row.get("harness") or "")
+        lane = records.Lane(harness, str(row.get("model") or ""), str(row.get("gateway") or ""))
+        if code and records.kind_of(code) == "not_asked":
+            current = harness in names if harness else (off or not keys)
+        else:
+            current = lane.key in keys
+        if not current and feature not in SHOWN:
+            continue
+        broke = records.broken(data, lane, now) if current and harness and not row.get("ok") else None
+        rows.append({"feature": feature, "label": FEATURES[feature].label, "harness": harness, "name": name_of(harness),
+                     "model": lane.model, "gateway": lane.gateway, "via": via_of(harness, lane.model, lane.gateway),
                      "ok": bool(row.get("ok")), "code": code, "words": records.words(code) if code else "",
-                     "ms": int(row.get("ms") or 0), "at": int(row.get("at") or 0), "manual": bool(row.get("manual"))})
+                     "ms": int(row.get("ms") or 0), "at": int(row.get("at") or 0), "manual": bool(row.get("manual")),
+                     "current": current, "until": int(broke.get("until") or 0) if broke else 0})
     return rows

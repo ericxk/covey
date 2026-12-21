@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from support import make_context
 from support.assist import harness_app, topics_with
 from covey.app import assist
 from covey.app.butler import track_judge
@@ -381,7 +382,7 @@ class OtherCasesTest(Case):
         topics = self.topics()
         self.setting(SETTINGS["codex"])
         self.call(topics, assist.BACKFILL)
-        rows = assist.recent(self.state)
+        rows = assist.recent(topics, state=self.state)
         self.assertEqual([(row["feature"], row["label"], row["ok"]) for row in rows], [("tidy", "整理专项", True)])
         self.assertNotIn("backfill", records.read(self.state, fresh=True)["recent"])
 
@@ -389,18 +390,56 @@ class OtherCasesTest(Case):
         records.settle(self.state, feature="tidy_realtime", harness="codex", code="timeout")
         records.settle(self.state, feature="patrol", harness="codex")
         records.settle(self.state, feature="learn", harness="codex")
-        self.assertEqual([row["feature"] for row in assist.recent(self.state)], ["learn"])
+        self.assertEqual([row["feature"] for row in assist.recent(self.topics(), state=self.state)], ["learn"])
 
     def test_the_recent_row_of_each_feature_for_the_web_page(self):
         topics = self.topics(answers={"codex": AskFailed("authentication_error", "401")})
         self.setting(SETTINGS["codex"])
         self.call(topics, assist.TIDY)
-        rows = assist.recent(self.state)
-        self.assertEqual([(row["feature"], row["name"], row["ok"], row["code"]) for row in rows],
-                         [("tidy", "Codex", False, "authentication_error")])
+        rows = assist.recent(topics, state=self.state)
+        self.assertEqual([(row["feature"], row["name"], row["ok"], row["code"], row["current"]) for row in rows],
+                         [("tidy", "Codex", False, "authentication_error", True)])
         self.assertEqual(assist.SHOWN, ("track", "tidy", "learn"))
         self.assertEqual(rows[0]["words"], "登录失效或没有权限")
         self.assertNotIn("401", json.dumps(records.read(self.state, fresh=True)))  # No words of the CLI kept.
+
+    def test_a_row_an_earlier_setting_left_is_marked_and_the_lane_now_is_listed_whatever_its_feature(self):
+        """后台活最近一次 after the setting moved from Antigravity on a gateway to Claude Code on another: the old lane's
+        failures stay listed, marked not current; the new lane's failure of a feature outside SHOWN (白话精修) is listed
+        with its break, so the page never shows the old lane's quota as the trouble of the new one."""
+        old_gw = gateways.parse("flux", {"display": "Flux", "prefix": "flux/", "base_url": "https://flux.invalid",
+                                         "key_env": "FLUX_KEY", "protocols": ["genai"]}, "")
+        new_gw = gateways.parse("relaygw", {"display": "RelayGW", "prefix": "relaygw/", "base_url": "https://relay.invalid",
+                                            "key_env": "RELAYGW_KEY", "protocols": ["anthropic-messages"]}, "")
+        topics = self.topics()
+        records.settle(self.state, feature="track", harness="agy", code="unusable", now=NOW - 86400)
+        records.settle(self.state, feature="tidy", harness="agy", model="flux/gemini-4-neon", gateway="flux",
+                       code="quota_exhausted", ms=1180, now=NOW - 1200)
+        records.settle(self.state, feature="report_quip", harness="agy", code="unusable", now=NOW - 900)
+        self.setting(butler_settings.AssistChoice(harness="claude", model="relaygw/kimi", effort="high"))
+        records.settle(self.state, feature="reply_polish", harness="claude", model="relaygw/kimi", gateway="relaygw",
+                       code="model_unavailable", ms=3784, now=NOW - 60)
+        with mock.patch.object(gateways, "all_gateways", return_value=(old_gw, new_gw)):
+            rows = assist.recent(topics, state=self.state, now=NOW)
+        shown = [(row["feature"], row["current"], row["via"], row["code"]) for row in rows]
+        self.assertEqual(shown, [("track", False, "Antigravity", "unusable"),
+                                 ("tidy", False, "Antigravity · Flux · gemini-4-neon", "quota_exhausted"),
+                                 ("reply_polish", True, "Claude Code · RelayGW · kimi", "model_unavailable")])
+        polish = rows[-1]
+        self.assertEqual((polish["label"], polish["words"]), ("白话精修", "所选模型在账号里用不了"))
+        self.assertEqual(polish["until"], NOW - 60 + records.BREAK_SECONDS)
+        self.assertEqual([row["until"] for row in rows[:2]], [0, 0])  # An old lane's break is never the setting's now.
+        # Back on the old lane: its rows are the setting's again, the other lane's row of an extra feature is not listed.
+        self.setting(butler_settings.AssistChoice(harness="agy", model="flux/gemini-4-neon"))
+        with mock.patch.object(gateways, "all_gateways", return_value=(old_gw, new_gw)):
+            rows = assist.recent(topics, state=self.state, now=NOW)
+        self.assertEqual([(row["feature"], row["current"]) for row in rows],
+                         [("track", True), ("tidy", True), ("report_quip", True)])
+        # 不用模型: a row that asked nobody because of it is the setting's, an asked one is not.
+        records.settle(self.state, feature="learn", harness="", code="none", now=NOW)
+        self.setting(SETTINGS["none"])
+        rows = {row["feature"]: row["current"] for row in assist.recent(topics, state=self.state, now=NOW)}
+        self.assertEqual(rows, {"track": False, "tidy": False, "learn": True})
 
     def test_the_description_names_the_models(self):
         topics = self.topics()
@@ -455,7 +494,7 @@ class ClaudeEnvelopeTest(unittest.TestCase):
             yield ctx, {**env, "RELAY": "1"}, {"disableAllHooks": True, "env": {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9"}}
             seen["inside"] = False
         backend = SimpleNamespace(wrap_argv=lambda argv, ctx: argv, child_env=lambda ctx: {}, one_shot=one_shot)
-        ctx = SimpleNamespace(backend_cmd=["claude"], state_dir=Path("/absolute/state"), options={})
+        ctx = make_context(Path("/absolute"), backend_cmd=["claude"])
 
         def run(argv, data, env, cwd, limit):
             seen.update(argv=argv, env=env, during=seen["inside"])
@@ -467,6 +506,59 @@ class ClaudeEnvelopeTest(unittest.TestCase):
         self.assertTrue(settings["disableAllHooks"])
         self.assertTrue(seen["during"])
         self.assertEqual(seen["env"]["RELAY"], "1")
+
+    def one_shot_through(self, ctx, model, effort=""):
+        """(relay calls, argv, env) of one claude_once on ``model`` at ``effort`` through the real ClaudeBackend's
+        one_shot, a unified gateway "relaygw/" configured and its relay faked (nothing listens, nothing starts)."""
+        from covey.backends.claude import bridge as claude_bridge
+        gateway = gateways.parse("relaygw", {"display": "RelayGW", "prefix": "relaygw/", "base_url": "https://relay.invalid",
+                                             "key_env": "RELAYGW_KEY", "protocols": ["anthropic-messages"]}, "")
+        relays, seen = [], {}
+
+        @contextlib.contextmanager
+        def relay(request, gw, state_dir, harness, *, model, effort, env):
+            relays.append({"gateway": gw.name, "harness": harness, "model": model, "effort": effort})
+            yield SimpleNamespace(base_url="http://127.0.0.1:9"), ()
+
+        def run(argv, data, env, cwd, limit):
+            seen.update(argv=argv, env=env)
+            return "{}"
+        with mock.patch.object(gateways, "all_gateways", return_value=(gateway,)), \
+                mock.patch.object(claude_bridge, "gateway_relay", side_effect=relay), \
+                mock.patch.object(claude_bridge.extensions, "hooks", return_value=[]), \
+                mock.patch.object(claude_bridge.ClaudeBackend, "child_env", return_value={"HOME": "/absolute"}), \
+                mock.patch.object(track_judge, "run", side_effect=run):
+            track_judge.claude_once(claude_bridge.ClaudeBackend(), ctx, "{}", Path("/absolute/state"), 5, model=model,
+                                    effort=effort)
+        return relays, seen["argv"], seen["env"]
+
+    def test_a_gateway_model_goes_through_its_relay_and_reaches_claude_code_bare(self):
+        """The 辅助模型 named on a model gateway (relaygw/kimi): the one-shot starts that gateway's relay for the bare model
+        and Claude Code is pointed at the relay with the bare model, though the Harness's own context names its own model;
+        never the prefixed id straight to the account's own Claude Code (model_unavailable there)."""
+        ctx = make_context(Path("/absolute"), backend_cmd=["claude"], model="claude-opus-4-6", effort="max")
+        relays, argv, env = self.one_shot_through(ctx, "relaygw/kimi-k3.1-pro", "high")
+        self.assertEqual(relays, [{"gateway": "relaygw", "harness": "claude", "model": "kimi-k3.1-pro", "effort": "high"}])
+        self.assertEqual(argv[argv.index("--model") + 1], "kimi-k3.1-pro")
+        self.assertEqual(argv[argv.index("--effort") + 1], "high")
+        self.assertNotIn("relaygw/kimi-k3.1-pro", argv)
+        self.assertEqual(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:9")
+        # A budget only the gateway takes: the relay holds the requests to it, Claude Code's --effort (which rejects it) is left off.
+        relays, argv, _ = self.one_shot_through(ctx, "relaygw/kimi-k3.1-pro", "minimal")
+        self.assertEqual(relays[0]["effort"], "minimal")
+        self.assertNotIn("--effort", argv)
+
+    def test_a_model_of_the_account_never_rides_the_harness_s_gateway(self):
+        """The Harness's own context on a gateway's model, the question on one of the account's own: no relay, the
+        question's model on the command line and the account's own login (no relay address in the environment)."""
+        ctx = make_context(Path("/absolute"), backend_cmd=["claude"], model="relaygw/kimi-k3.1-pro")
+        relays, argv, env = self.one_shot_through(ctx, "claude-haiku-4-5", "low")
+        self.assertEqual(relays, [])
+        self.assertEqual(argv[argv.index("--model") + 1], "claude-haiku-4-5")
+        self.assertEqual(env, {"HOME": "/absolute"})
+        relays, argv, _ = self.one_shot_through(ctx, "", "")  # Claude Code's own model: no --model, no relay.
+        self.assertEqual(relays, [])
+        self.assertNotIn("--model", argv)
 
 
 class LaneTest(Case):

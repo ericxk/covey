@@ -286,11 +286,16 @@
   .cv .st-runs{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:6px var(--sp-4);align-items:baseline;margin:0 0 var(--sp-3);padding:var(--sp-2) var(--sp-3);border-radius:var(--ui-r-ctl);background:var(--ui-inset);font-size:12px;line-height:1.5}
   .cv .st-run{display:contents}
   .cv .st-run>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .cv .st-run>.st-run-r{display:flex;flex-direction:column;white-space:normal}
+  .cv .st-run-r>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .cv .st-run-f{color:var(--ui-ink-2)}
   .cv .st-run-o.ok{color:var(--ui-ok-ink)}
   .cv .st-run-o.warn{color:var(--ui-warn-ink)}
   .cv .st-run-o.bad{color:var(--ui-err-ink)}
   .cv .st-run-o.off{color:var(--ui-ink-3)}
+  .cv .st-run-v{color:var(--ui-ink-3)}
+  .cv .st-run-tag{margin-right:var(--sp-1);padding:0 var(--sp-1);border-radius:var(--ui-r-pill);background:var(--ui-hover-2);color:var(--ui-ink-2);font-weight:500}
+  .cv .st-run.stale>.st-run-f,.cv .st-run.stale .st-run-o{color:var(--ui-ink-3)}
   .cv .st-run-t,.cv .st-run-a{color:var(--ui-ink-3);font-variant-numeric:tabular-nums;text-align:right}
 
   /* 侧栏左下角设置入口 */
@@ -382,7 +387,7 @@
     .cv .st-ask-acts .btn{flex:1;height:44px}
     .cv .st-runs{grid-template-columns:auto minmax(0,1fr) auto;padding:var(--sp-2) var(--sp-3)}
     .cv .st-run-t{display:none}
-    .cv .st-run>.st-run-o{white-space:normal;overflow-wrap:anywhere}
+    .cv .st-run-r>span{white-space:normal;overflow-wrap:anywhere}
     .cv .st-gr.cfg>.st-cell{min-height:44px}
     .cv .st-gr.cfg>.st-cell .st-sel,.cv .st-gr.cfg>.st-cell .st-one{height:40px;line-height:40px;font-size:16px}
     .cv .st-gr.cfg>.st-cell .st-opts{height:40px}

@@ -1,4 +1,6 @@
 /** 设置页「模型」里「辅助模型」的最近一次运行记录、行内轻状态摘要与折叠状态机：分流、整理专项、自动记记忆各一行，
+ * 白话精修等其他后台项最近一次跑在现在的通道上时也列出；每行写明当时跑在哪（Harness · 网关 · 模型）。
+ * 切换前的设置留下的行（current 为 false）淡化排在后面、不算进胶囊，现在的通道出错或熔断才点亮红条。
  * 全正常或主动关闭（none / not_enabled）时折成行内 1 行胶囊，出现超时、出错或需处理未调用异常时自动展开明细。纯函数（npm run test:assist） */
 import type { SettingsAssistRecent } from '@shared/api.interface';
 import { ago } from './topicText';
@@ -21,8 +23,12 @@ export interface RecentLine {
   key: string;
   /** 功能 */
   feature: string;
-  /** 用了谁：Harness · 模型；没问到谁是 — */
+  /** 用了谁：Harness · 网关 · 模型；没问到谁是 — */
   who: string;
+  /** 切换前的设置留下的（当时跑的通道不是现在所选的）：淡化列在后面，不算进现在的状态 */
+  stale: boolean;
+  /** 现在的通道还在熔断：“后台暂停调用，约 6 分钟后再试”；没有是空串 */
+  pause: string;
   /** 结果 */
   result: string;
   tone: RecentTone;
@@ -48,13 +54,27 @@ function resultOf(r: SettingsAssistRecent, tone: RecentTone): string {
   return r.words ? `${head}：${r.words}` : head;
 }
 
+/** 旧版 Covey 不发 current，当作现在的通道 */
+function isStale(r: SettingsAssistRecent): boolean {
+  return r.current === false;
+}
+
+/** 熔断还剩几分钟（向上取整），没熔断或已到点是空串 */
+function pauseOf(r: SettingsAssistRecent, now: number): string {
+  const left: number = (r.until ?? 0) - now;
+  if (isStale(r) || left <= 0) return '';
+  return `后台暂停调用，约 ${Math.max(1, Math.ceil(left / 60))} 分钟后再试`;
+}
+
 export function recentLine(r: SettingsAssistRecent, now: number): RecentLine {
   const notAsked: boolean = !r.ok && NOT_ASKED.has(r.code);
   const tone: RecentTone = r.ok ? 'ok' : notAsked ? 'off' : PASSING[r.code] ? 'warn' : 'bad';
   return {
     key: r.feature,
     feature: r.label,
-    who: r.name ? `${r.name}${r.model ? ` · ${r.model}` : ''}` : '—',
+    who: r.via || (r.name ? `${r.name}${r.model ? ` · ${r.model}` : ''}` : '—'),
+    stale: isStale(r),
+    pause: pauseOf(r, now),
     result: resultOf(r, tone),
     tone,
     why: r.ok ? '' : r.words,
@@ -63,22 +83,27 @@ export function recentLine(r: SettingsAssistRecent, now: number): RecentLine {
   };
 }
 
-/** 列哪几行、什么顺序（T898：调模型的后台功能只剩分流、整理专项、自动记记忆；Covey 那边是 app/assist.py SHOWN） */
+/** 总列的几行、什么顺序（T898：分流、整理专项、自动记记忆；Covey 那边是 app/assist.py SHOWN）；
+ * 其他后台项只在 Covey 标了 current（跑在现在的通道上）时列在它们后面 */
 export const SHOWN: readonly string[] = ['track', 'tidy', 'learn'];
 const LABEL: Record<string, string> = { track: '分流', tidy: '整理专项', learn: '自动记记忆' };
 /** 旧版 Covey 单独记的补话题要点，并进整理专项那一行（整理时先补要点再判断，取较新的一次） */
 const ROW_OF: Record<string, string> = { backfill: 'tidy' };
 
-/** 按显示顺序挑出每个后台功能最近一次的原始记录，供列表展示和健康摘要共用单一数据源 */
+/** 按显示顺序挑出每个后台功能最近一次的原始记录，供列表展示和健康摘要共用单一数据源：现在的通道上的在前
+ * （SHOWN 三项按序，其他项照 Covey 发来的顺序），切换前留下的在后 */
 function latestAssistRows(rows: readonly SettingsAssistRecent[] | undefined): SettingsAssistRecent[] {
   const latest: Map<string, SettingsAssistRecent> = new Map();
+  const order: string[] = [...SHOWN];
   for (const r of rows ?? []) {
     const key: string = ROW_OF[r.feature] ?? r.feature;
-    if (!SHOWN.includes(key)) continue;
+    if (!SHOWN.includes(key) && r.current !== true) continue;
+    if (!order.includes(key)) order.push(key);
     const had: SettingsAssistRecent | undefined = latest.get(key);
     if (!had || r.at > had.at) latest.set(key, { ...r, feature: key, label: LABEL[key] ?? r.label });
   }
-  return SHOWN.filter((key: string) => latest.has(key)).map((key: string) => latest.get(key) as SettingsAssistRecent);
+  const kept: SettingsAssistRecent[] = order.filter((key: string) => latest.has(key)).map((key: string) => latest.get(key) as SettingsAssistRecent);
+  return [...kept.filter((r: SettingsAssistRecent) => !isStale(r)), ...kept.filter(isStale)];
 }
 
 /** 每个功能最近一次一行；旧版 Covey 还发来的、现在已下线（实时归并、巡逻）或不再调模型（看看、晚间候选、整理记忆）的几行不列 */
@@ -88,7 +113,7 @@ export function recentLines(rows: readonly SettingsAssistRecent[] | undefined, n
 
 export interface AssistHealthSummary {
   hasLines: boolean;
-  /** 存在超时/限流、明确出错或需处理的未调用异常（排除主动关闭 none / 未开启 not_enabled） */
+  /** 现在的通道上存在超时/限流、明确出错或需处理的未调用异常（排除主动关闭 none / 未开启 not_enabled；切换前的记录不算） */
   abnormal: boolean;
   /** 当前异常项集合指纹：空串表示无异常，集合或原因变化时用于重置用户先前的手动收起 */
   abnormalKey: string;
@@ -104,8 +129,9 @@ function attentionToneOf(r: SettingsAssistRecent, line: RecentLine): 'bad' | 'wa
   return 'bad';
 }
 
-/** 汇总辅助模型最近运行状态（单数据源：直接消费原始 rows 与 now）：
- * 全正常或主动关闭（none / not_enabled）时收成 1 行胶囊，存在异常或需处理的未调用原因时自动展开并直接写出原因。 */
+/** 汇总辅助模型最近运行状态（单数据源：直接消费原始 rows 与 now），只看现在的通道上的行：
+ * 全正常或主动关闭（none / not_enabled）时收成 1 行胶囊，存在异常或需处理的未调用原因时自动展开并直接写出原因；
+ * 只有切换前的记录时写“新设置还没调过模型”，明细里照样能看到旧记录。 */
 export function assistHealthSummary(
   rows: readonly SettingsAssistRecent[] | undefined,
   now: number,
@@ -115,10 +141,13 @@ export function assistHealthSummary(
     return { hasLines: false, abnormal: false, abnormalKey: '', tone: 'off', label: '还没调过模型' };
   }
 
-  const items = latest.map((row: SettingsAssistRecent) => {
+  const items = latest.filter((row: SettingsAssistRecent) => !isStale(row)).map((row: SettingsAssistRecent) => {
     const line: RecentLine = recentLine(row, now);
     return { row, line, attention: attentionToneOf(row, line) };
   });
+  if (!items.length) {
+    return { hasLines: true, abnormal: false, abnormalKey: '', tone: 'off', label: '新设置还没调过模型' };
+  }
 
   const bads = items.filter((x) => x.attention === 'bad');
   const warns = items.filter((x) => x.attention === 'warn');

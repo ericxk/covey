@@ -458,6 +458,31 @@ class CrossEntryAcpParityTests(UnifiedCase):
         offered_values = [value for value, _ in assist.offered(self.app.topics, state=self.state)]
         self.assertNotIn("acp", offered_values)
 
+    def test_assist_ask_goes_to_the_verified_agent_s_ask_once_never_the_claude_one_shot(self):
+        """The Harness's own ACP context names no model (its first agent, unverified): a call named on, or 自动 to, the
+        verified agent is asked through that agent's ask_once, on the context the check passed, never started as the
+        Bridge's Claude Code one-shot with the ACP command."""
+        from covey.app.butler import track_judge
+        backend = self.app.topics.apps["acp"].harness.backend
+        for setting in (butler_settings.AssistChoice(harness="acp", model="safe/m-safe"),
+                        butler_settings.AssistChoice(harness="acp")):
+            butler_settings.update(self.state, assist=setting)
+            assist.forget()
+            found = assist.route(self.app.topics, assist.LEARN, state=self.state)
+            self.assertIsNotNone(found.first)
+            self.assertTrue(track_judge.native(found.first.backend, found.first.ctx))
+            asked = []
+
+            def ask_once(ctx, system, data, *, limit, cwd=None, follow="", effort=""):
+                asked.append((ctx.model, follow))
+                return "ok"
+            with mock.patch.object(backend, "ask_once", side_effect=ask_once), \
+                    mock.patch.object(track_judge, "claude_once", side_effect=AssertionError("claude one-shot")):
+                assist.ask(assist.LEARN, "s", "{}", topics=self.app.topics, limit=5, cwd=self.state / "assist-acp",
+                           state=self.state)
+            self.assertEqual(len(asked), 1)
+            self.assertTrue(asked[0][0].startswith("safe/"))
+
     def test_settings_rows_and_web_rules_filter_unverified_acp_models_for_butler_and_assist(self):
         menu = available_models(self.app.topics, self.ctx)
         butler_settings.update(
