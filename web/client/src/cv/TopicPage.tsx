@@ -1,7 +1,7 @@
 import React, { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { AppWindow, ArrowUpLeft, BookOpen, ChevronLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MessageSquarePlus, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
+import { AppWindow, ArrowUpLeft, BookOpen, ChevronLeft, ChevronRight, CornerUpLeft, ExternalLink, FolderInput, FolderOutput, Globe, Link2, ListOrdered, MessageSquarePlus, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Search, Share2, Sparkles, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { BrowserControl, PendingBranchNote, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useBrowserTopicSession } from '@client/src/hooks/use-browser';
@@ -35,7 +35,7 @@ import { firstParagraph, groupRounds, lastAgent, liveEtaDisplay, topicDisplayTit
 import { plainStepText, shortenAbsPaths } from './processStream';
 import { enterHold, shouldTreatTopicMissing, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
-import { copyActionLink, topicActionFlags, topicHref, useActionCaps, type ActionCaps } from './actions';
+import { copyActionLink, topicActionFlags, topicCustodyFlags, topicHref, useActionCaps, type ActionCaps, type TopicCustodyFlags } from './actions';
 import { PinButton, pinnedNow, usePinTopic } from './PinBits';
 import { ENDED_PROJECT_MOVE_ERROR, moveTopicToProject, RenameInput, TitleEdit } from './TitleEdit';
 import { byMember, groupLine, isLeftGroup, isOutsideTopic, outsideTopicTitle, readonlyWords, starterWords, topicAllows } from './groups';
@@ -61,6 +61,7 @@ import { TopicAutoWakeBar, TopicWakeHeadChip } from './TopicAutoWakeBar';
 import { WorkerFailoverBar } from './WorkerFailoverBar';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
+import { CUSTODY_WORDS, CustodyPhoneStrip, useTakeOver } from './TopicCustody';
 import { TopicHeadMore } from './TopicHeadMore';
 import { TopicChip, TopicText } from './TopicChip';
 import { canDo } from './webOps';
@@ -70,6 +71,9 @@ const BringBackTopicModalLazy = React.lazy(() =>
 );
 const DiscardBranchModalLazy = React.lazy(() =>
   import('./ForwardLeadModal').then((m) => ({ default: m.DiscardBranchModal })),
+);
+const HandBackModalLazy = React.lazy(() =>
+  import('./CustodyHandBack').then((m) => ({ default: m.HandBackModal })),
 );
 
 /** 原话题输入框上方的待注入支线背景提示带（附入下一轮背景的并回结论或舍弃参考） */
@@ -345,7 +349,7 @@ const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
 
 /** 页头：桌面保留元信息、专项入口、抽屉钮与主按钮；手机瘦身为 3 槽（← ｜ T 号 + 单行标题 ｜ ⋯ 面板） */
 const TopicHead = React.memo(function TopicHead({
-  t, proj, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, panelCount, panelOpen, panelUnread, onTogglePanel, onInvite, onBranchMerge, branchMergeLabel = '提炼并回', onBranchDiscard, browserControl, onOpenBrowser,
+  t, proj, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, progressOpen, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, panelCount, panelOpen, panelUnread, onTogglePanel, onInvite, onBranchMerge, branchMergeLabel = '提炼并回', onBranchDiscard, browserControl, onOpenBrowser, custody, onHandBack, onTakeOver,
 }: {
   t: SnapshotTopic | undefined;
   proj: SnapshotProject | undefined;
@@ -374,6 +378,9 @@ const TopicHead = React.memo(function TopicHead({
   onBranchDiscard?: () => void;
   browserControl?: BrowserControl | null;
   onOpenBrowser?: () => void;
+  custody: TopicCustodyFlags;
+  onHandBack: () => void;
+  onTakeOver: () => void;
 }) {
   const desktop: boolean = useIsDesktop();
   const wide: boolean = useIsWide();
@@ -657,6 +664,22 @@ const TopicHead = React.memo(function TopicHead({
                   <TopicAutonomyChip topic={t} project={proj} />
                 </span>
               ) : null}
+              {custody.handBack ? (
+                <span className="a-hfold a-hcust" data-fold="custody">
+                  <span className="a-hcust-st">{CUSTODY_WORDS.owner}</span>
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={Boolean(custody.handBackBlocked)}
+                    title={custody.handBackBlocked || `${CUSTODY_WORDS.owner}；${CUSTODY_WORDS.handBackSub}`}
+                    onClick={onHandBack}
+                    data-testid="topic-custody-handback"
+                  >
+                    <CornerUpLeft size={13} aria-hidden="true" />
+                    <span>{CUSTODY_WORDS.handBack}</span>
+                  </button>
+                </span>
+              ) : null}
               {t.session && (!isOutsideTopic(t) || topicAllows(t, 'say')) ? (
                 <span className="a-hfold" data-fold="sess">
                   <SessionChip topic={t} />
@@ -714,6 +737,9 @@ const TopicHead = React.memo(function TopicHead({
                 onBranchMerge={onBranchMerge}
                 branchMergeLabel={branchMergeLabel}
                 onBranchDiscard={onBranchDiscard}
+                custody={custody}
+                onHandBack={onHandBack}
+                onTakeOver={onTakeOver}
               />
               {noteSupported ? (
                 <button
@@ -805,6 +831,7 @@ const TopicHead = React.memo(function TopicHead({
         }
       />
       {!desktop ? <MobileOfflineSlot /> : null}
+      {!desktop ? <CustodyPhoneStrip flags={custody} onHandBack={onHandBack} /> : null}
       {!desktop && origin ? (
         <div className="br-strip" data-testid="mobile-topic-branched-from">
           <div className="br-strip-left">
@@ -904,6 +931,29 @@ const TopicHead = React.memo(function TopicHead({
             </div>
           ) : null}
           <div className="tm-list">
+            {custody.handBack || custody.takeOver ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid={custody.handBack ? 'topic-more-custody-handback' : 'topic-more-custody-takeover'}
+                disabled={Boolean(custody.handBackBlocked)}
+                onClick={() => {
+                  closeMore();
+                  if (custody.handBack) onHandBack();
+                  else onTakeOver();
+                }}
+              >
+                {custody.handBack ? <CornerUpLeft aria-hidden="true" /> : <UserCheck aria-hidden="true" />}
+                <span className="tm-item-tx">
+                  <span>{custody.handBack ? CUSTODY_WORDS.handBack : CUSTODY_WORDS.takeOver}</span>
+                  <span className="tm-item-sub">
+                    {custody.handBack
+                      ? custody.handBackBlocked || CUSTODY_WORDS.handBackLine
+                      : CUSTODY_WORDS.takeOverLine}
+                  </span>
+                </span>
+              </button>
+            ) : null}
             {shown ? (
               <button
                 type="button"
@@ -1566,10 +1616,15 @@ const TopicPage: React.FC = () => {
   const { openBranchInSplit } = usePaneContext();
   const [branchMergeOpen, setBranchMergeOpen] = useState<boolean>(false);
   const [branchDiscardOpen, setBranchDiscardOpen] = useState<boolean>(false);
+  const [handBackOpen, setHandBackOpen] = useState<boolean>(false);
   useEffect(() => {
     setBranchMergeOpen(false);
     setBranchDiscardOpen(false);
+    setHandBackOpen(false);
   }, [key]);
+  const custody: TopicCustodyFlags = useMemo(() => topicCustodyFlags(t, topicProject, webOps), [t, topicProject, webOps]);
+  const openHandBack = useCallback((): void => setHandBackOpen(true), []);
+  const takeOver = useTakeOver(key);
   const splitLaunchSupported: boolean = Boolean(useSettings().data?.data?.launch?.supports_branch);
   const canSplitBranch: boolean = canBranchFromTopic(t, splitLaunchSupported);
   const isActiveBranch: boolean = Boolean(t?.branched_from && t.kind === 'topic' && t.branch?.state !== 'discarded' && !t.caps?.readonly_reason);
@@ -1700,6 +1755,9 @@ const TopicPage: React.FC = () => {
           onBranchDiscard={canBranchDiscard ? triggerBranchDiscard : undefined}
           browserControl={browserAllowed ? (browserSession?.control ?? null) : null}
           onOpenBrowser={browserAllowed && browserSession ? openTopicBrowser : undefined}
+          custody={custody}
+          onHandBack={openHandBack}
+          onTakeOver={takeOver}
         />
         {desktop && inSplit && t?.branched_from ? (
           <div className="br-strip" data-testid="split-branch-strip">
@@ -1858,6 +1916,16 @@ const TopicPage: React.FC = () => {
             target={t.branched_from}
             onClose={() => setBranchDiscardOpen(false)}
             onDiscarded={handleBranchDiscarded}
+          />
+        </React.Suspense>
+      ) : null}
+      {handBackOpen && t && custody.handBack ? (
+        <React.Suspense fallback={null}>
+          <HandBackModalLazy
+            topicKey={t.key}
+            topicLabel={t.number ? `T${t.number}` : '这个话题'}
+            projectTitle={topicProject?.title}
+            onClose={() => setHandBackOpen(false)}
           />
         </React.Suspense>
       ) : null}

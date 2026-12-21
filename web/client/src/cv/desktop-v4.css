@@ -1453,6 +1453,18 @@
     align-items: center;
   }
 
+  /* 用户亲自跟进的专项子话题：状态一句加「交回负责人托管」（TopicCustody.tsx），窄了整组收进「⋯」 */
+  .cv:not(.m) .a-topic .a-hcust {
+    gap: var(--sp-2);
+  }
+
+  /* 状态一句只在话题主区够宽时露出，别的宽度让给标题（按钮的悬停说明里照样写着状态） */
+  .cv:not(.m) .a-topic .a-hcust-st {
+    display: none;
+    font-size: var(--fs-xs);
+    color: var(--ui-ink-3);
+  }
+
   .cv:not(.m) .a-topic .a-hmeta .a-hact {
     margin-left: 4px;
   }
@@ -1503,6 +1515,12 @@
     }
   }
 
+  @container topic-main (min-width: 1280px) {
+    .cv:not(.m) .a-topic .a-hcust-st {
+      display: inline;
+    }
+  }
+
   @container topic-main (max-width: 1139px) {
     .cv:not(.m) .a-topic .a-hmeta > [data-fold="chat"] {
       display: none;
@@ -1535,6 +1553,12 @@
 
   @container topic-main (max-width: 859px) {
     .cv:not(.m) .a-topic .a-hmeta > [data-fold="sess"] {
+      display: none;
+    }
+  }
+
+  @container topic-main (max-width: 839px) {
+    .cv:not(.m) .a-topic .a-hmeta > [data-fold="custody"] {
       display: none;
     }
   }

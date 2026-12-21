@@ -3,7 +3,7 @@
  *  静态规则 web/scripts/phone-rules.test.mjs 会逐条校验 ACTIONS 中每项必须声明 phone 或 desktopOnly。 */
 import { useSyncExternalStore } from 'react';
 import { toast } from 'sonner';
-import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
+import type { SnapshotProject, SnapshotTopic, TopicCustody } from '@shared/api.interface';
 import { useSettings } from '@client/src/hooks/use-workbench';
 import { topicAllows } from './groups';
 import { selectProjectStatus } from './topicSelectors';
@@ -26,6 +26,7 @@ export const ACTIONS: readonly ActionDef[] = [
   { id: 'topic.pin', target: 'topic', label: '置顶', desktop: '侧栏悬停 / 右键 / 页头', phone: '切换面板长按 / 话题列表行尾 / 页头 ⋯' },
   { id: 'topic.move', target: 'topic', label: '归入或移出专项', desktop: '侧栏右键 / 拖拽', phone: '切换面板长按 / 话题列表行尾 / 页头 ⋯' },
   { id: 'topic.autonomy', target: 'topic', label: '话题托管设置', desktop: '话题页头 / 页头 ⋯', phone: '话题页头图标 / 页头 ⋯ 面板' },
+  { id: 'topic.custody', target: 'topic', label: '交回负责人托管 / 我来接管', desktop: '话题页头 / 页头 ⋯ / 分屏 ⋯', phone: '页头下提示条 / 页头 ⋯ 面板' },
   { id: 'topic.openProject', target: 'topic', label: '在专项里看', desktop: '话题页头', phone: '切换面板长按 / 话题列表行尾 / 页头 ⋯' },
   { id: 'topic.copyLink', target: 'topic', label: '复制链接', desktop: '侧栏右键', phone: '切换面板长按 / 话题列表行尾 / 页头 ⋯' },
   { id: 'topic.share', target: 'topic', label: '分享对话', desktop: '回复尾栏', phone: '回复尾栏 ⋯ 面板' },
@@ -121,6 +122,41 @@ export function topicActionFlags(
     moveTargets,
     openProject: Boolean(t.project_key),
     copyLink: true,
+  };
+}
+
+/** 子话题由谁跟进（v113 custody）：负责人托管时可「我来接管」，用户亲自跟进时可「交回负责人托管」 */
+export interface TopicCustodyFlags {
+  /** 当前托管态；不能切换（独立话题、普通分组、已结束专项、群聊话题、旧 Covey 没推 custody）时为 null */
+  custody: TopicCustody | null;
+  handBack: boolean;
+  takeOver: boolean;
+  /** 交回暂时做不了的原因（专项停住了）：按钮照常露出但点不了，写明为什么 */
+  handBackBlocked: string;
+}
+
+export const CUSTODY_HANDBACK_PAUSED = '专项停住了，先恢复专项再交回负责人';
+
+/** 交回负责人托管 / 我来接管的唯一判定入口（桌面页头、⋯ 菜单、分屏 ⋯ 与手机提示条、⋯ 面板共用）：
+ *  页面认 topic_custody，且是带负责人、在做或停住专项下的普通子话题（Bridge 对每个话题的 ops 也要放行） */
+export function topicCustodyFlags(
+  t: SnapshotTopic | undefined,
+  project: SnapshotProject | undefined,
+  ops: readonly string[] | undefined,
+): TopicCustodyFlags {
+  const none: TopicCustodyFlags = { custody: null, handBack: false, takeOver: false, handBackBlocked: '' };
+  if (!t || t.kind !== 'topic' || !t.project_key || t.chat || t.outside) return none;
+  if (!project || project.key !== t.project_key || project.mode === 'group') return none;
+  if (!canDo(ops, 'topic_custody') || !topicAllows(t, 'topic_custody')) return none;
+  const status = selectProjectStatus(project);
+  if (status.finished || status.cancelled) return none;
+  const custody: TopicCustody | undefined = t.custody;
+  if (custody !== 'delegated' && custody !== 'owner_driven') return none;
+  return {
+    custody,
+    handBack: custody === 'owner_driven',
+    takeOver: custody === 'delegated',
+    handBackBlocked: custody === 'owner_driven' && (status.halted || status.ownerStopped) ? CUSTODY_HANDBACK_PAUSED : '',
   };
 }
 

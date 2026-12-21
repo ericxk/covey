@@ -137,6 +137,42 @@ class CustodyAndAutoTriageTest(WebCase):
         self.sync.inbox_once()
         self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
 
+    def test_web_switch_keeps_delegated_custody(self):
+        """网页只换模型、Harness、思考预算或仓库（含停止本轮并换配置）不算用户接手：托管子话题仍归负责人，和飞书换配置卡一致。"""
+        payloads = (
+            {"model": "claude:sonnet"},
+            {"model": "claude:opus", "budget": "high"},
+            {"repos": [{"name": "covey", "mode": "write"}]},
+            {"model": "codex:gpt", "force": True},
+        )
+        with mock.patch("covey.app.web.web_switch.switch", return_value="已换配置") as made, \
+             mock.patch.object(triage_flow, "owner_spoke") as spoke:
+            for seq, payload in enumerate(payloads, 1):
+                self.web.op("switch", seq, f"op-sw-{seq}", T_DEL, **payload)
+            self.sync.inbox_once()
+        self.assertEqual([ack["state"] for ack in self.web.acks[-len(payloads):]], ["done"] * len(payloads))
+        self.assertEqual(made.call_count, len(payloads))
+        spoke.assert_not_called()
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
+        receipts = [it for it in project_lead.inbox_items(self.state, PID) if it.get("kind") == custody.RECEIPT_TAKEN_OVER]
+        self.assertEqual(receipts, [])
+
+    def test_no_config_switch_path_takes_custody(self):
+        """换配置的各个入口（网页、飞书换配置卡、专项卡、批量换配置、换配置后接着做）都不碰托管态：只有发话、停止、重试和显式接管才切。"""
+        import inspect
+
+        from covey.app import binding_switch
+        from covey.app.butler import batch_switch
+        from covey.app.launch import harness_switch, switch_handoff
+        from covey.app.project import lead_harness
+        from covey.app.web import web_ops, web_switch
+
+        for module in (binding_switch, batch_switch, harness_switch, switch_handoff, lead_harness, web_switch):
+            source = inspect.getsource(module)
+            self.assertNotIn("on_owner_engage", source, module.__name__)
+            self.assertNotIn("set_custody", source, module.__name__)
+        self.assertNotIn("_engage_member", inspect.getsource(web_ops.Ops.switch))
+
     def test_race_owner_spoke_vs_lead_answering(self):
         self._write_held_question("tokrace1", T_DEL)
         barrier = threading.Barrier(2)

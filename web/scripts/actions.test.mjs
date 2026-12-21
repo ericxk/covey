@@ -37,6 +37,10 @@ const actionsMod = loadTsModule(path.join(CV, 'actions.ts'), {
     selectProjectStatus: (p) => ({
       canEditMeta: p.status !== '已取消',
       canCreateTopic: p.status !== '做完' && p.status !== '已取消',
+      finished: p.status === '做完',
+      cancelled: p.status === '已取消',
+      halted: p.status === '停住' && p.status_reason !== '主人停止',
+      ownerStopped: p.status === '停住' && p.status_reason === '主人停止',
     }),
   },
   '@client/src/hooks/use-workbench': { useSettings: () => ({ data: undefined }) },
@@ -267,4 +271,67 @@ test('actions.ts：默认不截断超过 6 个目标专项，且已结束专项�
   assert.equal(inFolded.move, true);
   assert.equal(inFolded.moveOut, true);
   assert.equal(inFolded.moveTargets.length, 13);
+});
+
+test('actions.ts：交回负责人托管 / 我来接管只在带负责人、在做或停住专项下的普通子话题露出', () => {
+  const ops = ['topic_custody'];
+  const proj = { key: 'p1', title: '专项一', status: '在做', mode: 'project' };
+  const member = (custody, extra = {}) => ({ key: 't1', kind: 'topic', project_key: 'p1', custody, ...extra });
+  const none = { custody: null, handBack: false, takeOver: false, handBackBlocked: '' };
+
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven'), proj, ops),
+    { custody: 'owner_driven', handBack: true, takeOver: false, handBackBlocked: '' });
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('delegated'), proj, ops),
+    { custody: 'delegated', handBack: false, takeOver: true, handBackBlocked: '' });
+  for (const status of ['等你', '收起']) {
+    assert.equal(actionsMod.topicCustodyFlags(member('owner_driven'), { ...proj, status }, ops).handBack, true, status);
+  }
+
+  // 专项停住了：接管照常，交回露出但点不了，写明原因（Bridge 也会拒：先恢复专项再交回）
+  const halted = { ...proj, status: '停住', status_reason: '额度用完' };
+  assert.equal(actionsMod.topicCustodyFlags(member('owner_driven'), halted, ops).handBackBlocked, actionsMod.CUSTODY_HANDBACK_PAUSED);
+  assert.equal(actionsMod.topicCustodyFlags(member('delegated'), halted, ops).takeOver, true);
+  const ownerStopped = { ...proj, status: '停住', status_reason: '主人停止' };
+  assert.equal(actionsMod.topicCustodyFlags(member('owner_driven'), ownerStopped, ops).handBackBlocked, actionsMod.CUSTODY_HANDBACK_PAUSED);
+
+  // 都不露：页面不认 topic_custody、Bridge 对这个话题不放行、普通分组、已结束专项、专项不匹配、群聊或外部话题、负责人自己、旧 Covey 没推 custody
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven'), proj, ['say']), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven', { ops: ['say'] }), proj, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven'), { ...proj, mode: 'group' }, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven'), { ...proj, status: '做完' }, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('delegated'), { ...proj, status: '已取消' }, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven'), { ...proj, key: 'p2' }, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven'), undefined, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven', { chat: { key: 'c1' } }), proj, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven', { outside: { title: '外部群' } }), proj, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member('owner_driven', { kind: 'lead' }), proj, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags(member(undefined), proj, ops), none);
+  assert.deepEqual(actionsMod.topicCustodyFlags({ key: 't9', kind: 'topic', custody: 'owner_driven' }, proj, ops), none, '独立话题');
+  assert.deepEqual(actionsMod.topicCustodyFlags(undefined, proj, ops), none);
+
+  const entry = actionsMod.ACTIONS.find((a) => a.id === 'topic.custody');
+  assert.ok(entry?.phone && entry.desktop, '交回 / 接管两端都有入口');
+});
+
+test('交回负责人托管 / 我来接管：话题页头、⋯ 菜单、分屏 ⋯ 和手机提示条、⋯ 面板都从 topicCustodyFlags 判、发 topic_custody', () => {
+  const read = (name) => fs.readFileSync(path.join(CV, name), 'utf8');
+  const custody = read('TopicCustody.tsx');
+  assert.match(custody, /kind: 'topic_custody'/u);
+  assert.match(custody, /sendCustody\(qc, topicKey, 'owner_driven'\)/u, '我来接管可逆，点了直接发');
+  const modal = read('CustodyHandBack.tsx');
+  assert.match(modal, /sendCustody\(qc, topicKey, 'delegated', clean\)/u, '交回带可选附言');
+  assert.match(modal, /maxLength=\{TOPIC_CUSTODY_NOTE_MAX\}/u);
+  assert.match(modal, /托管设置/u, '确认框说清和自动推进的托管设置不是一回事');
+  const page = read('TopicPage.tsx');
+  assert.match(page, /topicCustodyFlags\(t, topicProject, webOps\)/u);
+  assert.match(page, /data-fold="custody"/u);
+  assert.match(page, /<CustodyPhoneStrip flags=\{custody\}/u);
+  assert.match(page, /topic-more-custody-handback/u);
+  assert.match(page, /topic-more-custody-takeover/u);
+  const more = read('TopicHeadMore.tsx');
+  assert.match(more, /folded\.has\('custody'\) && custody\.handBack/u, '页头窄了交回收进 ⋯');
+  assert.match(more, /custody\.takeOver \?/u, '负责人托管时 ⋯ 里有我来接管');
+  const split = read('SplitPaneMoreMenu.tsx');
+  assert.match(split, /topicCustodyFlags\(/u);
+  for (const src of [page, more, split]) assert.doesNotMatch(src, /kind: 'topic_custody'/u, '发件只在 TopicCustody.tsx 一处');
 });

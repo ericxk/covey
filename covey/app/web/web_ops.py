@@ -993,10 +993,10 @@ class Ops(GroupOps):
             raise ValueError("这个负责人现在没在带专项（专项功能关着，或专项已降为普通分组），没有配置可换")
         if mode == "none" or kept == ROLE_TRACK:
             raise ValueError("这个对话没有自己的配置可换")
-        result = web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
-        if kept != ROLE_LEAD:
-            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
-        return result
+        # Only what the topic runs with changes (model, Harness, budget, repositories; 停止本轮并切换 too): no taking over of a
+        # project's delegated member, as the Feishu 换配置 card (app/launch/harness_switch.py, app/binding_switch.py) takes none.
+        # Speaking, stopping, retrying and 我来接管 (``topic_custody``) do.
+        return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
     def lead_app(self, state, record):
         """The Harness app of the project's lead, whose topic is the page's say target as the project card's quoted reply is in Feishu

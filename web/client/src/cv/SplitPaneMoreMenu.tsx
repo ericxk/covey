@@ -14,6 +14,7 @@ import {
   ArrowUpLeft,
   ChevronRight,
   Columns2,
+  CornerUpLeft,
   ExternalLink,
   FolderInput,
   FolderOutput,
@@ -34,6 +35,7 @@ import {
   Share2,
   Sparkles,
   Trash2,
+  UserCheck,
   UserPlus,
   Users,
   X,
@@ -53,6 +55,7 @@ import {
   projectActionFlags,
   projectHref,
   topicActionFlags,
+  topicCustodyFlags,
   topicHref,
   useActionCaps,
   type ActionCaps,
@@ -72,12 +75,17 @@ import { SessionPanelBody, SessionRing } from './SessionChip';
 import { healthView, type HealthView } from './sessionHealth';
 import { nextMenuFocusIndex, paneMoreCapabilities, paneTargetPathname, type PaneSlot } from './splitLayout';
 import { moveTopicToProject, ProjectRenameInput, RenameInput } from './TitleEdit';
+import { CUSTODY_WORDS, useTakeOver } from './TopicCustody';
 import { useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
 import { parseDocKey } from './docRoute';
 import { useArtifactMeta } from './docCache';
 import { isNotesSupported } from './noteModel';
 import { toggleGlobalNoteRail, useGlobalNoteRailState, useNoteStore } from './noteStore';
+
+const HandBackModalLazy = React.lazy(() =>
+  import('./CustodyHandBack').then((m) => ({ default: m.HandBackModal })),
+);
 
 type PopView = 'menu' | 'rename' | 'members' | 'session' | 'move';
 
@@ -287,6 +295,14 @@ export const SplitPaneMoreMenu: React.FC<{
   }, [triggerRect, close]);
 
   const tFlags = topic ? topicActionFlags(topic, caps, snap?.projects ?? []) : null;
+  // 分屏时话题页头藏起来了：交回负责人托管 / 我来接管从这里进，判定和话题页头同一个入口
+  const custody = topicCustodyFlags(
+    topic,
+    topic?.project_key ? snap?.projects.find((p: SnapshotProject) => p.key === topic.project_key) : undefined,
+    webOps,
+  );
+  const takeOver = useTakeOver(topic?.key ?? '');
+  const [handBackOpen, setHandBackOpen] = useState<boolean>(false);
   const pFlags = project ? projectActionFlags(project, caps) : null;
   const bFlags = butlerActionFlags(caps);
   const projectNoteOpen: boolean = Boolean(
@@ -629,6 +645,25 @@ export const SplitPaneMoreMenu: React.FC<{
                       <AppWindow className="sp-more-ic" aria-hidden="true" />
                       <span className="sp-more-tx">{activeTopicActions.panelOpen ? '收起插件面板' : '打开插件面板'}</span>
                       {activeTopicActions.panelUnread ? <span className="pa-tab-dot" aria-hidden="true" /> : null}
+                    </button>
+                  ) : null}
+                  {custody.handBack || custody.takeOver ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid={custody.handBack ? 'split-more-custody-handback' : 'split-more-custody-takeover'}
+                      disabled={Boolean(custody.handBackBlocked)}
+                      title={custody.handBack ? custody.handBackBlocked || CUSTODY_WORDS.handBackSub : CUSTODY_WORDS.takeOverSub}
+                      onClick={() => {
+                        close();
+                        if (custody.handBack) setHandBackOpen(true);
+                        else takeOver();
+                      }}
+                    >
+                      {custody.handBack ? <CornerUpLeft className="sp-more-ic" aria-hidden="true" /> : <UserCheck className="sp-more-ic" aria-hidden="true" />}
+                      <span className="sp-more-tx">{custody.handBack ? CUSTODY_WORDS.handBack : CUSTODY_WORDS.takeOver}</span>
+                      <span className="sp-more-cnt short">{custody.handBack ? CUSTODY_WORDS.owner : CUSTODY_WORDS.lead}</span>
                     </button>
                   ) : null}
                   {tFlags.pin ? (
@@ -1169,6 +1204,16 @@ export const SplitPaneMoreMenu: React.FC<{
             portalRoot(),
           )
         : null}
+      {handBackOpen && topic && custody.handBack ? (
+        <React.Suspense fallback={null}>
+          <HandBackModalLazy
+            topicKey={topic.key}
+            topicLabel={topic.number ? `T${topic.number}` : '这个话题'}
+            projectTitle={snap?.projects.find((p: SnapshotProject) => p.key === topic.project_key)?.title}
+            onClose={() => setHandBackOpen(false)}
+          />
+        </React.Suspense>
+      ) : null}
     </>
   );
 };

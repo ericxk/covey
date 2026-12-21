@@ -701,6 +701,31 @@
     gap: var(--sp-2);
   }
 
+  /* 手机页头下：你在亲自跟进专项子话题时的一行提示与「交回负责人托管」（TopicCustody.tsx） */
+  .cv .cust-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-4);
+    border-bottom: 1px solid var(--ui-line);
+    background: var(--ui-inset);
+    font-size: var(--fs-xs);
+    color: var(--ui-ink-2);
+  }
+
+  .cv .cust-strip-tx {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .cust-strip > .btn {
+    flex: none;
+  }
+
   /* 原话题输入框上方：待注入下一轮背景的支线结论提示带（对齐 740px 对话中轴） */
   .cv .br-pending {
     display: flex;

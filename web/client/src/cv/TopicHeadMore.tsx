@@ -7,12 +7,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowLeft, ChevronRight, ExternalLink, FolderInput, FolderOutput, Link2, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Search, Share2, Sparkles, Trash2, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, ChevronRight, CornerUpLeft, ExternalLink, FolderInput, FolderOutput, Link2, MessageSquarePlus, MoreHorizontal, PanelRight, Pin, Search, Share2, Sparkles, Trash2, UserCheck, UserPlus, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { RouteCloseGuard } from '@/components/ui/portal';
-import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './actions';
+import { copyActionLink, topicActionFlags, topicHref, useActionCaps, type TopicCustodyFlags } from './actions';
 import { moveTopicToProject } from './TitleEdit';
 import {
   ScopeAutonomyIcon,
@@ -26,6 +26,7 @@ import { useTopicOverlayOps } from './sendOp';
 import { SessionPanelBody, SessionRing } from './SessionChip';
 import { healthView, type HealthView } from './sessionHealth';
 import { nextMenuFocusIndex } from './splitLayout';
+import { CUSTODY_WORDS } from './TopicCustody';
 
 type View = 'menu' | 'session' | 'autonomy' | 'move';
 
@@ -150,7 +151,10 @@ export const TopicHeadMore: React.FC<{
   onBranchMerge?: () => void;
   branchMergeLabel?: string;
   onBranchDiscard?: () => void;
-}> = ({ t, project, title, meta, drawerCount, canPin, canCopyLink, onOpenDrawer, onInvite, onBranchTopic, onBranchMerge, branchMergeLabel, onBranchDiscard }) => {
+  custody: TopicCustodyFlags;
+  onHandBack: () => void;
+  onTakeOver: () => void;
+}> = ({ t, project, title, meta, drawerCount, canPin, canCopyLink, onOpenDrawer, onInvite, onBranchTopic, onBranchMerge, branchMergeLabel, onBranchDiscard, custody, onHandBack, onTakeOver }) => {
   const [open, setOpen] = useState<boolean>(false);
   const [view, setView] = useState<View>('menu');
   const [folded, setFolded] = useState<ReadonlySet<HeadFold>>(() => new Set<HeadFold>());
@@ -242,6 +246,27 @@ export const TopicHeadMore: React.FC<{
         <ScopeAutonomyIcon tone={topicAutonomy.view.tone} className="sp-more-ic" />
         <span className="sp-more-tx">托管设置</span>
         <span className="sp-more-cnt short">{topicAutonomy.chipLabel}</span>
+      </button>,
+    );
+  }
+  if (folded.has('custody') && custody.handBack) {
+    foldItems.push(
+      <button
+        key="custody"
+        type="button"
+        role="menuitem"
+        className="wt-mi sp-more-item"
+        data-testid="topic-head-more-custody-handback"
+        disabled={Boolean(custody.handBackBlocked)}
+        title={custody.handBackBlocked || CUSTODY_WORDS.handBackSub}
+        onClick={() => {
+          close();
+          onHandBack();
+        }}
+      >
+        <CornerUpLeft className="sp-more-ic" aria-hidden="true" />
+        <span className="sp-more-tx">{CUSTODY_WORDS.handBack}</span>
+        <span className="sp-more-cnt short">{CUSTODY_WORDS.owner}</span>
       </button>,
     );
   }
@@ -372,6 +397,26 @@ export const TopicHeadMore: React.FC<{
                 {meta ? <span>{meta}</span> : null}
                 {isLeftGroup(t) ? <span>已退群，只能看和整理</span> : null}
               </div>
+              {custody.takeOver ? (
+                <>
+                  <div className="wt-msep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item"
+                    data-testid="topic-head-more-custody-takeover"
+                    title={CUSTODY_WORDS.takeOverSub}
+                    onClick={() => {
+                      close();
+                      onTakeOver();
+                    }}
+                  >
+                    <UserCheck className="sp-more-ic" aria-hidden="true" />
+                    <span className="sp-more-tx">{CUSTODY_WORDS.takeOver}</span>
+                    <span className="sp-more-cnt short">{CUSTODY_WORDS.lead}</span>
+                  </button>
+                </>
+              ) : null}
               {foldItems.length ? <div className="wt-msep" role="separator" /> : null}
               {foldItems}
               {open ? <TopicHeadMoveEntry t={t} onOpen={() => setView('move')} /> : null}
