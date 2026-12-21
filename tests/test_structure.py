@@ -1672,6 +1672,80 @@ class CrossProjectSourceTest(unittest.TestCase):
 class PlainAskGateTest(unittest.TestCase):
     """Plain-text dangling-question detection has one definition in core/question_gate.py and one turn-level caller."""
 
+    @staticmethod
+    def _fold_str(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = PlainAskGateTest._fold_str(node.left), PlainAskGateTest._fold_str(node.right)
+            if left is not None and right is not None:
+                return left + right
+        if isinstance(node, ast.JoinedStr):
+            parts = [PlainAskGateTest._fold_str(val) for val in node.values]
+            if all(part is not None for part in parts):
+                return "".join(parts)
+        return None
+
+    @classmethod
+    def _scan_detector(cls, files):
+        definers, callers, extra_refs, raw_reason = [], [], [], []
+        for rel, source in files:
+            tree = parse(source)
+            call_funcs = set()
+            alias_names = set()
+            for node in walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "check_plain_reply":
+                    definers.append(rel)
+                if isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if alias.name == "check_plain_reply":
+                            alias_names.add(alias.asname or alias.name)
+                            if rel != "covey/app/turns/question_bounce.py":
+                                extra_refs.append(f"{rel}:import")
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    name = func.attr if isinstance(func, ast.Attribute) else (func.id if isinstance(func, ast.Name) else "")
+                    if name == "check_plain_reply" or (isinstance(func, ast.Name) and func.id in alias_names):
+                        callers.append(rel)
+                        call_funcs.add(id(func))
+                if rel != "covey/core/question_gate.py" and cls._fold_str(node) in ("plain_ask", "check_plain_reply"):
+                    raw_reason.append(rel)
+            for node in walk(tree):
+                if id(node) in call_funcs:
+                    continue
+                if isinstance(node, ast.Attribute) and node.attr == "check_plain_reply":
+                    extra_refs.append(f"{rel}:attr")
+                elif isinstance(node, ast.Name) and node.id == "check_plain_reply":
+                    extra_refs.append(f"{rel}:name")
+        return definers, callers, extra_refs, raw_reason
+
+    @staticmethod
+    def _scan_non_stdlib_imports(source):
+        tree = parse(source)
+        allowed = (sys.stdlib_module_names | {"__future__"}) - {"importlib"}
+        bad = []
+        for node in walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    top = alias.name.split(".", 1)[0]
+                    if top not in allowed:
+                        bad.append(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                if node.level > 0:
+                    bad.append("." * node.level + (node.module or ""))
+                elif node.module:
+                    top = node.module.split(".", 1)[0]
+                    if top not in allowed:
+                        bad.append(node.module)
+            elif isinstance(node, ast.Call):
+                func = node.func
+                if isinstance(func, ast.Name) and func.id == "__import__":
+                    bad.append("__import__")
+                elif (isinstance(func, ast.Attribute) and func.attr == "import_module"
+                      and isinstance(func.value, ast.Name) and func.value.id == "importlib"):
+                    bad.append("importlib.import_module")
+        return bad
+
     def test_single_detector_and_single_turn_caller(self):
         gate_path = REPO / "covey/core/question_gate.py"
         gate_tree = parse(gate_path.read_text())
@@ -1679,36 +1753,40 @@ class PlainAskGateTest(unittest.TestCase):
         self.assertIn("check_plain_reply", gate_defs)
         self.assertIn("strip_code", gate_path.read_text())
 
-        definers, callers, raw_reason = [], [], []
-        for path in sorted((REPO / "covey").rglob("*.py")):
-            rel = path.relative_to(REPO).as_posix()
-            tree = parse(path.read_text())
-            for node in walk(tree):
-                if isinstance(node, ast.FunctionDef) and node.name == "check_plain_reply":
-                    definers.append(rel)
-                if isinstance(node, ast.Call):
-                    func = node.func
-                    name = func.attr if isinstance(func, ast.Attribute) else (func.id if isinstance(func, ast.Name) else "")
-                    if name == "check_plain_reply":
-                        callers.append(rel)
-                if isinstance(node, ast.Constant) and node.value == "plain_ask" and rel != "covey/core/question_gate.py":
-                    raw_reason.append(rel)
+        files = [(path.relative_to(REPO).as_posix(), path.read_text()) for path in sorted((REPO / "covey").rglob("*.py"))]
+        definers, callers, extra_refs, raw_reason = self._scan_detector(files)
         self.assertEqual(definers, ["covey/core/question_gate.py"])
-        self.assertEqual(sorted(set(callers)), ["covey/app/turns/question_bounce.py"])
-        self.assertEqual(raw_reason, [], f"不要在 core/question_gate.py 之外硬编码 plain_ask：{raw_reason}")
+        self.assertEqual(callers, ["covey/app/turns/question_bounce.py"])
+        self.assertEqual(extra_refs, [], f"不要对 check_plain_reply 做别名引用或额外导入：{extra_refs}")
+        self.assertEqual(raw_reason, [], f"不要在 core/question_gate.py 之外硬编码或拼接 plain_ask：{raw_reason}")
 
     def test_question_stats_script_stays_stdlib_only(self):
         source = (REPO / "scripts/question_stats.py").read_text()
         self.assertIn("def plain_ask_stats(", source)
-        tree = parse(source)
-        bad = []
-        for node in walk(tree):
-            if isinstance(node, ast.Import):
-                bad.extend(alias.name for alias in node.names if alias.name == "covey" or alias.name.startswith("covey."))
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                if node.module == "covey" or node.module.startswith("covey."):
-                    bad.append(node.module)
-        self.assertEqual(bad, [], f"scripts/question_stats.py 不得导入 covey：{bad}")
+        bad = self._scan_non_stdlib_imports(source)
+        self.assertEqual(bad, [], f"scripts/question_stats.py 必须纯标准库且禁用动态导入：{bad}")
+
+    def test_gate_catches_aliases_async_duplicates_split_literals_and_non_stdlib(self):
+        gate = ("covey/core/question_gate.py", "def check_plain_reply(): pass\n")
+        caller = ("covey/app/turns/question_bounce.py", "question_gate.check_plain_reply('x')\n")
+        self.assertEqual(self._scan_detector([gate, caller]),
+                         (["covey/core/question_gate.py"], ["covey/app/turns/question_bounce.py"], [], []))
+        self.assertEqual(
+            self._scan_detector([gate, caller, ("covey/fake.py", "async def check_plain_reply(): pass\n")])[0],
+            ["covey/core/question_gate.py", "covey/fake.py"],
+        )
+        self.assertEqual(
+            self._scan_detector([gate, ("covey/app/turns/question_bounce.py",
+                                        "check_plain_reply('x')\ncheck_plain_reply('y')\n")])[1],
+            ["covey/app/turns/question_bounce.py", "covey/app/turns/question_bounce.py"],
+        )
+        self.assertTrue(self._scan_detector([gate, caller, ("covey/fake.py", "f = question_gate.check_plain_reply\nf('x')\n")])[2])
+        self.assertTrue(self._scan_detector([gate, caller,
+                                             ("covey/fake.py", "from covey.core.question_gate import check_plain_reply as detect\ndetect('x')\n")])[1].count("covey/fake.py"))
+        self.assertEqual(self._scan_detector([gate, caller, ("covey/fake.py", "r = 'plain_' + 'ask'\n")])[3], ["covey/fake.py"])
+        for bad_src in ("import covey\n", "import requests\n", "x = __import__('covey')\n",
+                        "import importlib\nimportlib.import_module('covey')\n"):
+            self.assertTrue(self._scan_non_stdlib_imports(bad_src), bad_src)
 
 
 class TurnSourceStampTest(unittest.TestCase):

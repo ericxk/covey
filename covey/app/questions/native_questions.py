@@ -122,10 +122,10 @@ class NativeQuestions:
 
     def sent_back(self, ctx, job, data, rpc):
         """A topic turn's native question sent back to it once, in the same turn, before it is registered (问题卡退回,
-        core/question_gate.py): a card of small choices whose recommended option says no cost, or a new session's card
-        about a plan the turn has not given (told to write it before it asks again).
-        Only on a Harness that takes a refusal reason back in the same turn (app/questions/question_dedup.py in_turn);
-        never the butler's or a lead's. Never raises."""
+        core/question_gate.py): shares the per-turn once cap (``question_gate.FIELD``) with checkpoint card bounces and
+        plain-text dangling-question bounces, covering small choices missing cost or a new session's card without a
+        plan. Only on a Harness that takes a refusal reason back in the same turn (app/questions/question_dedup.py
+        in_turn); never the butler's or a lead's. Never raises."""
         try:
             if (not question_dedup.in_turn(self.harness, rpc)
                     or is_lead(job.topic_id, job.chat_id)

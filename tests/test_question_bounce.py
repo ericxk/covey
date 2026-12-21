@@ -674,6 +674,37 @@ PLAIN_POSITIVE_CASES = (
     ("高风险占 GPU 集群确认", "本次全量训练需要占用 8 卡 GPU 约 6 小时，请拍板确认是否现在提交集群任务。"),
     ("已完成验证后仍问是否现在部署", "本地验证已经完成，要不要现在合入主干并部署到线上？"),
     ("含引号内句号后紧接方案选择", "旧日志里写着“上次已经拍板。不用选了。”，但现在还有两套方案：\n- 方案 A：本地缓存\n- 方案 B：共享缓存\n方案 A 还是方案 B？"),
+    # 常见高风险当下许可句式（同句与紧邻后句）
+    ("高风险-部署你同意我就执行", "全量回归已通过。现在可以部署到线上了，你同意我就执行。"),
+    ("高风险-可以删除线上备份目录吗", "旧备份已确认没有引用。可以删除线上备份目录吗？删除后无法恢复。"),
+    ("高风险-你授权我就提交集群", "训练需要 8 张 GPU 跑 12 小时。你授权的话，我现在提交集群任务。"),
+    ("高风险-允许我以你的身份发群", "通知正文已经拟好。允许我以你的身份发到产品群吗？"),
+    ("高风险-合进主干可以吗", "这个仓库合入就自动上线。现在合进主干，可以吗？"),
+    ("高风险-下一短句可以吗", "本地回归已全部通过，准备部署到线上。可以吗？"),
+    ("高风险-下一短句请批准", "代码已验证，准备现在合进主干。请批准。"),
+    ("高风险-删除备份目录可以吗", "旧备份已没有引用。删除这个备份目录可以吗？"),
+    ("高风险-能否现在部署", "回归已全绿，能否现在部署到线上？"),
+    # 不带 A/B 标签的自然方案选择
+    ("自然方案-两条路或者加你看怎么选", "接口迁移有两条路：保留旧字段做兼容，或者直接切到新协议。前者稳，后者彻底。你看怎么选？"),
+    ("自然方案-无标签列表加更倾向哪一个", "可以这样处理：\n- 保留旧字段并补兼容测试，风险小但要继续维护两套逻辑。\n- 直接切新协议，代码干净但下游必须一起改。\n\n你更倾向哪一个？"),
+    ("自然方案-两种思路或者加你定了我再动", "我查到两种修复思路：只改当前入口，或者把三个入口一起收敛。两种都能修，但范围不同。你定了我再动。"),
+    ("自然方案-方案对比加由你拿主意", "方案 A 保留兼容，方案 B 直接切换。两条路线的代价都写清了，接下来由你拿主意。"),
+    ("自然方案-可以也可以加你挑一条", "可以走灰度迁移，也可以一次性切换。灰度多一套兼容逻辑，切换要协调下游。你挑一条，我接着做。"),
+    ("自然方案-继续旧接口还是切新协议", "下游改造要继续保留旧接口，还是直接切新协议？这会影响后续兼容成本。"),
+    ("自然方案-可以也可以加你偏好哪种", "缓存可以复用现有的本地实现，也可以接共享服务。本地实现简单，共享服务更省内存。你偏好哪种？"),
+    ("自然方案-两个方向加你看着办定了告诉我", "这里有两个处理方向：\n1. 只修触发的入口，改动小。\n2. 合并所有重复入口，后续更一致。\n\n你看着办，定了告诉我。"),
+    # 句内前半段历史/解释背景 + 后半段当下明确拍板
+    ("背景加新拍板-上次选了但现在请拍板", "上次选了方案 A，但现在方案 A 和方案 B 都能做，请拍板选方案 A 还是方案 B？"),
+    ("背景加新拍板-之前比较过现在请拍板", "之前比较过方案 A 和方案 B，现在条件变了，请拍板选方案 A 还是方案 B？"),
+    ("背景加新拍板-为什么解释后请拍板", "为什么不能直接按方案 A 做，因为方案 B 能省一天工期，请拍板选方案 A 还是方案 B？"),
+    # 自然口语待确认小节、条件确认提 MR/集群抢跑、帮你还是你自己二选一
+    ("待确认小节加编号问句完整体",
+     "一、修改方案已完成梳理。\n\n三、待确认的 2 件事\n"
+     "1. 上面这 3 块改法没问题的话，我就拉分支改代码、提 MR，同时在远端集群抢跑 20–50 题冒烟？\n"
+     "2. 需要我帮你起草一条飞书消息找对方确认下进度，还是你自己先联系他？"),
+    ("待拍板标题加编号问句", "### 待拍板\n1. 数据库迁移窗口安排在今晚还是明早？\n2. 灰度比例先放 10% 可以吗？"),
+    ("条件确认加提MR与集群抢跑", "上面这 3 块改法没问题的话，我就拉分支改代码、提 MR，同时在远端集群抢跑 20–50 题冒烟？"),
+    ("自然二选一-需要我帮你还是你自己", "需要我帮你起草一条飞书消息找对方确认下进度，还是你自己先联系他？"),
 )
 
 PLAIN_NEGATIVE_CASES = (
@@ -727,6 +758,31 @@ PLAIN_NEGATIVE_CASES = (
      "上次你拍板选了方案 A 和方案 B 的组合并已落地。另外你定一下下周复盘时间。"),
     ("引号内完整选择问句不触发错位命中",
      "文档里保留了反例“方案 A 还是方案 B？”。本次已按统一入口处理完成。"),
+    # 纯历史复述与高风险安全对照（与背景加新拍板成对回归）
+    ("纯历史复述-转述为何曾拍板",
+     "为什么之前选了方案 A？因为它不需要外部依赖，方案 B 当时还不具备上线条件。"),
+    ("纯历史复述-过去决定分开陈述",
+     "之前已经选定方案 A。方案 B 留作未来备选，本轮不再改动。"),
+    ("纯历史复述-按之前确认完成",
+     "按你之前确认的方案 A，改动已经完成；方案 B 不再采用。"),
+    ("部署风险提示不做动作",
+     "部署到线上前需要先通过回归；当前没有部署，也没有请你确认执行。"),
+    ("高风险自问自答-可以直接删除吗不可以",
+     "可以直接删除备份目录吗？不可以，因为删除后无法恢复。"),
+    ("负责人待安排审查后再决定",
+     "实现已完成，未合入主干也未部署，待负责人安排审查后再决定后续。"),
+    ("风险不建议部署",
+     "现在不建议部署到线上，回归尚未跑完，先停在本地分支。"),
+    ("普通运维说明-服务发布流程与联系人",
+     "服务发布流程已经补齐，请确认文档里的联系人姓名是否拼写正确。"),
+    ("低风险普通可以吗不误拦",
+     "本地单测已经跑过，这样改变量名可以吗？"),
+    ("待确认小节但无待确认事项",
+     "### 待确认事项\n目前没有需要你确认的事项，已按方案 A 完成。"),
+    ("待拍板小节交回负责人汇总",
+     "### 待拍板\n1. 方案 A 与方案 B 的路线取舍已写入检查点，交回负责人汇总后再请用户拍板。"),
+    ("低风险可选优化小节加简单是非问",
+     "### 后续可选优化\n1. 要不要顺手把排查命令整理成脚本？\n2. 要不要顺便更新示例文档？"),
 )
 
 
@@ -965,3 +1021,52 @@ class PlainAskRolesRunsTest(UnifiedCase):
                 "reasons": [question_gate.PLAIN_ASK], "how": question_bounce.KEPT,
                 "role": "butler", "card_added": False,
             })
+
+    def test_ended_lead_due_is_exempt(self):
+        with mock.patch.object(self.runs, "lead_turn", return_value=True), \
+                mock.patch.object(self.runs, "slim", return_value=True), \
+                mock.patch.object(question_bounce.project_end, "ended_lead", return_value=True):
+            first = finished(self.DANGLING, "sid-1")
+            self.assertIsNone(question_bounce.due(self.runs, self.ctx, self.job, "sid-1", first))
+            result, calls = self._run_with(self.DANGLING, lambda _req: self.fail("ended lead must not bounce"))
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(result.text, self.DANGLING)
+
+    def test_second_run_cancel_event_restores_checkpoint_bytes_and_disables_resume(self):
+        before = json.dumps({"requires_user": False, "phase": "第一轮快照"}, ensure_ascii=False).encode("utf-8")
+        self.cp.write_bytes(before)
+
+        def cancel_mid_rerun(_req):
+            self.cp.write_bytes(b'{"requires_user": true, "phase": "corrupted-by-cancelled-rerun"}')
+            self.job.cancel_event.set()
+            return finished("半途取消", "sid-1", status="cancelled", resume=False)
+
+        result, calls = self._run_with(self.DANGLING, cancel_mid_rerun)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result.text, self.DANGLING)
+        self.assertEqual(self.cp.read_bytes(), before)
+        self.assertFalse(result.outcome.resume_allowed)
+        self.assertEqual(self.job.question_bounce, {
+            "reasons": [question_gate.PLAIN_ASK], "how": question_bounce.KEPT,
+            "role": "topic", "card_added": False,
+        })
+
+    def test_real_group_quiet_skips_plain_ask_bounce(self):
+        self.cp.write_text(json.dumps({"requires_user": False, "no_reply": True}, ensure_ascii=False))
+        group_job = make_job(job_id=29, chat_id="oc_group_quiet", message_id="om_gq1", topic_id="om_gq1",
+                             user_text="群里讨论方案", checkpoint_path=str(self.cp))
+        group_job.cancel_event = threading.Event()
+        group_job.tool_trace = ToolTrace()
+        group_job.bridge_run_id = str(uuid.uuid4())
+        fake_access = SimpleNamespace(
+            spaces=SimpleNamespace(personal_groups=set()),
+            proxy_chat=lambda _cid: False,
+            active=lambda cid: cid == "oc_group_quiet",
+            group=lambda cid: SimpleNamespace(reply_mode="auto") if cid == "oc_group_quiet" else None,
+        )
+        with mock.patch.object(self.runs.runtime, "access", fake_access, create=True):
+            result, calls = self._run_with(self.DANGLING, lambda _req: self.fail("group quiet must not bounce"),
+                                           job=group_job)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result.text, self.DANGLING)
+        self.assertEqual(group_job.question_bounce, {})

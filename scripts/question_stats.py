@@ -52,7 +52,9 @@ PLAIN_ASK_REASON = "plain_ask"
 BOUNCE_REPLACED = "replaced"
 BOUNCE_KEPT = "kept"
 BOUNCE_FAILED = "failed"
-PLAIN_ROLES = ("topic", "lead", "butler")
+BOUNCE_SKIPPED = "skipped"
+BOUNCE_RERAN = (BOUNCE_REPLACED, BOUNCE_KEPT, BOUNCE_FAILED)
+PLAIN_ROLES = ("topic", "lead", "butler", "unknown")
 
 
 def day(epoch: float) -> str:
@@ -186,10 +188,11 @@ def first_jobs(jobs: list[dict]) -> set:
     return set(first.values())
 
 
-def plain_ask_stats(window_jobs: list[dict], cards: list[dict]) -> dict:
-    """Count plain-text dangling-question bounces and card-add successes within ``window_jobs``."""
-    card_job_ids = {card.get("job_id") for card in cards if isinstance(card.get("job_id"), int)}
-    bounces = card_added = kept = 0
+def plain_ask_stats(window_jobs: list[dict], all_cards: list[dict]) -> dict:
+    """Count plain-text dangling-question detections, actual reruns (excluding ``how=None`` and ``skipped``),
+    post-rerun question detection (only on ``replaced``), and cross-day registered cards across ``all_cards``."""
+    card_job_ids = {card.get("job_id") for card in all_cards if isinstance(card.get("job_id"), int)}
+    detected = bounces = skipped = failed = kept = card_added = card_registered = 0
     by_role = {role: {"bounces": 0, "card_added": 0} for role in PLAIN_ROLES}
     for job in window_jobs:
         qb = job.get(BOUNCE_FIELD)
@@ -198,33 +201,45 @@ def plain_ask_stats(window_jobs: list[dict], cards: list[dict]) -> dict:
         reasons = qb.get("reasons")
         if not isinstance(reasons, list) or PLAIN_ASK_REASON not in reasons:
             continue
-        bounces += 1
+        detected += 1
         how = str(qb.get("how") or "")
+        if how == BOUNCE_SKIPPED:
+            skipped += 1
+            continue
+        if how not in BOUNCE_RERAN:
+            continue
+        bounces += 1
         if how == BOUNCE_KEPT:
             kept += 1
-        added_flag = qb.get("card_added")
-        if added_flag is True:
-            added = True
-        elif added_flag is False:
-            added = False
-        else:
-            added = how == BOUNCE_REPLACED and isinstance(job.get("job_id"), int) and job.get("job_id") in card_job_ids
+        elif how == BOUNCE_FAILED:
+            failed += 1
+        job_id = job.get("job_id")
+        has_registered_card = isinstance(job_id, int) and job_id in card_job_ids
+        added = False
+        if how == BOUNCE_REPLACED:
+            added_flag = qb.get("card_added")
+            added = added_flag if isinstance(added_flag, bool) else has_registered_card
+            if has_registered_card:
+                card_registered += 1
         if added:
             card_added += 1
         role = str(qb.get("role") or "")
-        if role in by_role:
-            by_role[role]["bounces"] += 1
-            if added:
-                by_role[role]["card_added"] += 1
-    return {"bounces": bounces, "card_added": card_added, "kept": kept, "by_role": by_role}
+        bucket = role if role in by_role else "unknown"
+        by_role[bucket]["bounces"] += 1
+        if added:
+            by_role[bucket]["card_added"] += 1
+    return {
+        "detected": detected, "bounces": bounces, "skipped": skipped, "failed": failed,
+        "kept": kept, "card_added": card_added, "card_registered": card_registered, "by_role": by_role,
+    }
 
 
-def stats(cards: list[dict], jobs: list[dict], since: str, until: str, firsts: set) -> dict:
+def stats(all_cards: list[dict], jobs: list[dict], since: str, until: str, firsts: set) -> dict:
     def inside(record):
         at = epoch(record.get("created_at"))
         return at is not None and since <= day(at) <= until
 
-    cards = [card for card in cards if inside(card)]
+    cards = [card for card in all_cards if inside(card)]
     window_jobs = [job for job in jobs if inside(job)]
     turns = len(window_jobs)
     days = (dt.date.fromisoformat(until) - dt.date.fromisoformat(since)).days + 1
@@ -243,7 +258,7 @@ def stats(cards: list[dict], jobs: list[dict], since: str, until: str, firsts: s
         return round(100 * part / whole, 1) if whole else None
 
     seen = observe(cards)
-    plain = plain_ask_stats(window_jobs, cards)
+    plain = plain_ask_stats(window_jobs, all_cards)
     non_five = count[OTHER]
     answered_opt = seen.get("answered_option", 0)
     picked_opt = seen.get("picked_mark", 0)
@@ -257,10 +272,14 @@ def stats(cards: list[dict], jobs: list[dict], since: str, until: str, firsts: s
         "non_five_questions": non_five, "non_five_pct": share(non_five, total),
         "answered_option_count": answered_opt, "answered_picked_recommended": picked_opt,
         "answered_picked_recommended_pct": share(picked_opt, answered_opt),
+        "plain_ask_detected": plain["detected"],
         "plain_ask_bounces": plain["bounces"],
+        "plain_ask_skipped": plain["skipped"],
+        "plain_ask_failed": plain["failed"],
+        "plain_ask_kept": plain["kept"],
         "plain_ask_card_added": plain["card_added"],
         "plain_ask_card_added_pct": share(plain["card_added"], plain["bounces"]),
-        "plain_ask_kept": plain["kept"],
+        "plain_ask_card_registered": plain["card_registered"],
         "plain_ask_by_role": plain["by_role"],
         "kinds": {name: {"questions": count[name], "picked_recommended": picked[name], "skipped": skipped[name]}
                   for name in [*(name for name, _ in KINDS), OTHER]},
@@ -283,12 +302,14 @@ def show(row: dict) -> str:
     by_role = row.get("plain_ask_by_role") or {}
     role_parts = "，".join(
         f"{label} {by_role.get(key, {}).get('bounces', 0)}/{by_role.get(key, {}).get('card_added', 0)}"
-        for key, label in (("topic", "话题"), ("lead", "负责人"), ("butler", "管家"))
+        for key, label in (("topic", "话题"), ("lead", "负责人"), ("butler", "管家"), ("unknown", "未知"))
     )
     lines.append(
-        f"  悬空纯文本退回 {row.get('plain_ask_bounces', 0)} 次：补卡成功 {row.get('plain_ask_card_added', 0)} 次"
-        f"（{pct(row.get('plain_ask_card_added_pct'))}），安全放行原回复 {row.get('plain_ask_kept', 0)} 次"
-        f"（按角色 退回/补卡：{role_parts}）"
+        f"  悬空纯文本判定 {row.get('plain_ask_detected', 0)} 次，实际退回续跑 {row.get('plain_ask_bounces', 0)} 次"
+        f"（跳过 {row.get('plain_ask_skipped', 0)}，失败 {row.get('plain_ask_failed', 0)}，"
+        f"安全放行原回复 {row.get('plain_ask_kept', 0)}）：续跑后检测到问题 {row.get('plain_ask_card_added', 0)} 次"
+        f"（{pct(row.get('plain_ask_card_added_pct'))}，已登记问题卡 {row.get('plain_ask_card_registered', 0)} 次；"
+        f"按角色 续跑/检测到问题：{role_parts}）"
     )
     seen = row.get("observed") or {}
     if seen.get("questions"):

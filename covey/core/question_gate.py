@@ -365,6 +365,7 @@ def check(
 _QUOTE_LINE_RE = re.compile(r"^[ \t]*>.*$", re.M)
 _INLINE_QUOTE_RE = re.compile(r"“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|\"[^\"\n]*\"")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])|\n+")
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[，,])")
 
 _OPTION_TAG_RE = re.compile(
     r"(?:方案|路线|选项|方式|策略|做法|方向|路径|版本|计划)\s*([A-Da-d]|[1-6]|[二三四五六]|一(?![词句种般样直起致旦定下共个]))"
@@ -377,12 +378,24 @@ _OPTION_PAIR_RE = re.compile(
     re.IGNORECASE,
 )
 _LIST_ITEM_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.、)）]|[A-Da-d][.、)）])\s+\S")
+_INLINE_NUM_LIST_RE = re.compile(r"(?:^|[\s：:])1[.、)）]\s*\S+.*?(?:^|[\s。；;])2[.、)）]\s*\S+", re.S)
 _OPTION_LIST_CUE_RE = re.compile(
-    r"方案|路线|选项|方式|做法|方向|策略|路径|备选|选择|处理|对比|如下|有[两三几][个种条套]|选哪|\b(?:options?|plans?|approaches?)\b",
+    r"方案|路线|选项|方式|做法|方向|策略|路径|思路|备选|选择|处理|对比|如下|有[两三几][个种条套]|选哪|\b(?:options?|plans?|approaches?)\b",
     re.IGNORECASE,
 )
+_CAN_ALSO_RE = re.compile(r"可以[^，。！？?\n]{2,26}[，,、；;]\s*也可以[^，。！？?\n]{2,26}")
+_NATURAL_ALT_RE = re.compile(
+    r"(?:(?:有|查到|提供|整理了?)[两三几][条种个套](?:路|路线|思路|方向|做法|方式|方案|选择|处理方向)"
+    r"|前者[^，。！？?\n]{1,18}[，,]\s*后者[^，。！？?\n]{1,18})"
+)
+_NATURAL_OR_RE = re.compile(r"[^，。！？?\n]{2,24}[，,]\s*或者\s*(?!不|先不|暂不|不用|不必|算了|否)[^，。！？?\n]{2,24}")
 _SUBSTANTIVE_OR_RE = re.compile(
-    r"[\u4e00-\u9fffA-Za-z0-9]{2,18}[，,]?\s*还是\s*(?!不|先不|暂不|不用|不必|算了|否|取消|放弃)[\u4e00-\u9fffA-Za-z0-9]{2,18}"
+    r"[\u4e00-\u9fffA-Za-z0-9、\s]{2,32}[，,]?\s*还是\s*(?!不|先不|暂不|不用|不必|算了|否|取消|放弃)[\u4e00-\u9fffA-Za-z0-9、\s]{2,32}"
+)
+_DIRECT_ALT_Q_RE = re.compile(
+    r"(?:(?:要(?:继续|先|直接|走|用|按|保留|改)?|是|倾向|打算|准备|想)[^，。！？?\n]{2,30}[，,]?\s*还是\s*"
+    r"(?!不|先不|暂不|不用|不必|算了|否|取消|放弃)[^，。！？?\n]{2,30}[？?]"
+    r"|(?:需要|要)?我(?:来|先)?(?:帮你|替你|给你)?[^，。！？?\n]{2,32}[，,]?\s*还是\s*(?:你|您)(?:自己|亲自|先)?[^，。！？?\n]{2,24}[？?])"
 )
 
 _COURTESY_RE = re.compile(
@@ -413,14 +426,20 @@ _RHETORICAL_RE = re.compile(
     re.IGNORECASE,
 )
 _SELF_ANSWER_START_RE = re.compile(
-    r"^(?:因为|原因是|根因是|答案是|结论是|实际上|其实|结果是|查下来|排查发现|核心在于|也就是说|所以|换句话说|简单说)"
+    r"^(?:因为|原因是|根因是|答案是|结论是|实际上|其实|结果是|查下来|排查发现|核心在于|也就是说|所以|换句话说|简单说"
+    r"|不可以|不行|不能|不要|不是|不会|不需要|无需|先不|暂不|不建议|没必要|不(?=[，,。！!]))"
 )
 
 _DECISION_CALL_RE = re.compile(
     r"(?:请|麻烦|需要|要|得|等)(?:你|您)?(?:来|先)?(?:拍板|定夺|决定|定一下|选一下|选一个|选定|挑一个)"
     r"|(?:你|您)(?:来)?(?:拍板|定夺|定一下|选一下|选一个|挑一个)"
+    r"|(?:由|看|请|等)?(?:你|您)(?:来)?拿个?主意"
+    r"|(?:你|您)(?:来)?(?:挑|选)(?:一条|一个|一套|一种|一项)"
+    r"|(?:你|您)看(?:看)?(?:怎么|咋|如何)(?:选|定|办|处理|走|挑)"
+    r"|(?:你|您)看着办"
     r"|(?:由|看)(?:你|您)(?:来)?(?:拍板|定夺|决定|定|选)(?=[。！？!?，,\s]|$)"
     r"|(?:你|您)(?:定|选|挑|拍板|决定)(?:了|好|下来)(?:之?后)?[，,]?(?:我|再|就)"
+    r"|(?:定|选|拍板|决定)(?:了|好|下来)(?:之?后)?[，,]?(?:告诉|回复|回|通知|说一声)"
     r"|定下来(?:我|再|就)"
     r"|(?:告诉我|回复|回我?一句|说一声|留言)(?:你|您)?(?:选|走|用|要|决定|采纳)\s*(?:哪|方案|路线|选项|[A-Da-d1-4一二三四]|还是)"
     r"|回复\s*[A-Da-d1-4]\s*(?:或|/|还是)\s*[A-Da-d1-4]"
@@ -437,43 +456,100 @@ _CHOICE_Q_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CONFIRM_HEADING_RE = re.compile(
+    r"^\s*(?:#{1,6}\s*|(?:[一二三四五六七八九十]+|\d+)[、.．)）]\s*|\*\*|__)?\s*"
+    r"(?:(?:以下|下面|最后|还有)?(?:有\s*\d+\s*(?:件|个|项))?)?"
+    r"(?:待(?:你|您)?确认|需(?:要)?(?:你|您)?确认|待(?:你|您)?拍板|需(?:要)?(?:你|您)?拍板|请(?:你|您)?确认|请(?:你|您)?拍板)"
+    r"(?:的?\s*\d*\s*(?:件|个|项)?(?:事|事项|问题|点|项|内容))?"
+    r"\s*(?:\*\*|__)?\s*[：:]?\s*$"
+)
+_OTHER_HEADING_RE = re.compile(
+    r"^\s*(?:#{1,6}\s+\S|[一二三四五六七八九十]+[、.．]\s*\S|\*\*[^*\n]{2,24}\*\*\s*[：:]?\s*$)"
+)
+
 _HIGH_RISK_DELETE_TARGET = (
     r"目录|文件|数据|库|表|记录|历史|备份|分支|线上|生产|远端|配置|产物|旧版|环境|实例|容器|磁盘|集群|全部|所有|永久|彻底"
 )
 _HIGH_RISK_ACTION_RE = re.compile(
     r"部署|上线|发布|发版|合入主干|合并到\s*main|合进主干|推到远端|强推|force\s+push|回滚|切流"
+    r"|(?:提|提交|发起?)\s*(?:MR|PR)\b"
     rf"|(?:永久|彻底)(?:删除|清理|清空)|(?:删除|删掉|清空|清理)(?:[^，。！？?\n]{{0,8}})(?:{_HIGH_RISK_DELETE_TARGET})"
     rf"|(?:{_HIGH_RISK_DELETE_TARGET})(?:[^，。！？?\n]{{0,12}})(?:永久|彻底)?(?:删除|删掉|清空)"
     r"|drop\s+table|覆盖线上"
     r"|付费|购买|采购|充值|花钱|扣费|计费扩容"
     r"|以(?:你|您)(?:本人)?(?:的)?身份发|对外发(?:送|布|消息)|发(?:到|给)(?:大群|群里|产品群|同事|客户|外部)|群发|发邮件给"
-    r"|占用?\s*\d*\s*(?:张|块|卡)?\s*(?:GPU|显卡)|提交(?:集群|全量训练|长跑)|起(?:常驻|长期运行)服务|占机器",
+    r"|占用?\s*\d*\s*(?:张|块|卡)?\s*(?:GPU|显卡)|提交(?:集群|全量训练|长跑)|集群(?:抢)?跑"
+    r"|在[^，。！？?\n]{0,8}集群[^，。！？?\n]{0,6}(?:跑|提交|训练|压测|冒烟)|起(?:常驻|长期运行)服务|占机器",
     re.IGNORECASE,
 )
-_HIGH_RISK_NON_ACTION_RE = re.compile(r"(?:部署|上线|发布|清理|删除)(?:脚本|逻辑|流程|文档|说明|记录|日志|超时|失败|配置)")
-_HIGH_RISK_NEG_RE = re.compile(r"(?:未|没有|暂不|不打算|不会)(?:合入|部署|上线|发布|删除|清理|发送|提交)")
+_HIGH_RISK_NON_ACTION_RE = re.compile(
+    r"(?:部署|上线|发布|清理|删除)(?:脚本|逻辑|流程|文档|说明|记录|日志|超时|失败|配置)"
+    r"|(?:MR|PR)\s*的?(?:链接|模板|描述|流程|规范|文档|步骤|说明)|集群(?:监控|状态|看板)",
+    re.IGNORECASE,
+)
+_HIGH_RISK_NEG_RE = re.compile(r"(?:未|没有|暂不|不打算|不会|不建议|先不|不要)(?:合入|部署|上线|发布|删除|清理|发送|提交)")
 _SMALL_DELETE_RE = re.compile(r"注释|空行|日志行|调试打印|临时变量|多余导入|无用导入")
 _HIGH_RISK_CONFIRM_RE = re.compile(
-    r"(?:请|麻烦|需要|要|等)(?:你|您)?(?:来)?(?:拍板)?(?:确认|批准|同意|点头|授权|拍板)(?:一下)?(?:是否|要不要|能不能|再|后|吗|[，,。！？?]|$)"
-    r"|(?:你|您)(?:确认|同意|批准|点头|拍板)(?:了|后|的话)?[，,]?(?:我|再|就)(?:来|去|马上|立刻|开始|直接)?(?:执行|操作|部署|上线|发布|合入|合并|推送|删除|清理|发送|提交|启动|回滚|改|做)"
-    r"|(?:回复|告诉我)(?:是否)?(?:确认|同意|批准|继续执行)"
-    r"|(?:要不要|是否|需不需要|能不能|可不可以|确认)(?:现在|立刻|马上|直接|帮(?:你|您))?"
-    r"[^，。！？?\n]{0,18}(?:部署|上线|发布|发版|合入主干|合并到\s*main|合进主干|推到远端|强推|回滚|删除|删掉|清空|付费|购买|采购|发送|提交集群|占用?\s*\d*\s*(?:张|块|卡)?\s*(?:GPU|显卡))[^，。！？?\n]{0,12}[？?]",
+    r"(?:请|麻烦|需要|要|等)(?:你|您)?(?:来)?(?:拍板)?(?:确认|批准|同意|点头|授权|拍板)"
+    r"|(?:(?:你|您)(?:确认|同意|批准|点头|授权|拍板)|(?:没问题|可以|行|同意|OK)(?:的话)?)(?:了|后|的话)?[，,]?\s*"
+    r"(?:我?(?:现在|马上|立刻|直接|就|再){1,2}|再)(?:来|去|开始)?"
+    r"(?:执行|操作|部署|上线|发布|合入|合并|推送|删除|清理|发送|提交|启动|回滚|改|做|拉分支|提|跑|发)"
+    r"|(?:回复|告诉我)(?:是否)?(?:确认|同意|批准|可以|行|继续执行)"
+    r"|(?:要不要|是否|需不需要|能不能|可不可以|能否|可否|允许我|能让我|是否允许|确认(?:一下)?(?:现在)?)"
+    r"[^，。！？?\n]{0,30}[？?]"
+    r"|可以(?:现在|直接|立刻|马上|帮(?:你|您)|先)?(?:部署|上线|发布|发版|合入|合并|推|强推|回滚|切流|删|清|付费|购买|采购|发|群发|提交|占|起|拉分支|提\s*(?:MR|PR))"
+    r"[^，。！？?\n]{0,20}[？?]"
+    r"|(?:可以吗|行吗|行不行|好吗|好不好|能行吗|同意吗|确认吗|批准吗)\s*[？?]"
+    r"|没问题(?:的话)?[，,][^。！？?\n]{0,40}[？?]",
     re.IGNORECASE,
 )
 _HIGH_RISK_FOLLOWUP_RE = re.compile(
-    r"(?:你|您)(?:确认|同意|批准|点头|授权|拍板)(?:了|后|的话)?[，,]?(?:我|再|就)"
-    r"|(?:请|麻烦)(?:你|您)?(?:确认|批准|同意|点头|授权|拍板)(?:一下)?(?:是否|要不要)?(?:执行|操作|继续|开始|提交|部署|上线|删除|发送)"
-    r"|(?:回复|告诉我)(?:是否)?(?:确认|同意|批准|继续执行)"
+    r"^(?:可以吗|行吗|行不行|好吗|好不好|确认吗|同意吗|批准吗|能否确认|请批准|请确认|请拍板|请授权)[。！？!?]*$"
+    r"|(?:你|您)(?:确认|同意|批准|点头|授权|拍板)(?:了|后|的话)?[，,]?\s*(?:我?(?:现在|马上|立刻|直接|就|再){1,2}|我|再|就)"
+    r"|(?:请|麻烦)(?:你|您)?(?:确认|批准|同意|点头|授权|拍板)(?:一下)?(?:是否|要不要)?(?:执行|操作|继续|开始|提交|部署|上线|删除|发送|合入|合并)?"
+    r"|(?:回复|告诉我)(?:是否)?(?:确认|同意|批准|可以|行|继续执行)"
 )
 _PARA_SPLIT_RE = re.compile(r"\n[ \t]*\n+")
 
 
-def _active_paragraphs(prose: str) -> list[list[tuple[str, str]]]:
-    """Split ``prose`` by paragraph and sentence using equal-length quote blanking so ``(prose_sent, unquoted_sent)``
-    pairs stay aligned even when quoted text contains punctuation; drops courtesy, negation, past-decision, deferred,
-    and rhetorical/self-answered sentences."""
-    unquoted = _INLINE_QUOTE_RE.sub(lambda match: " " * len(match.group(0)), prose)
+def _filter_sentences(p_chunk: str, u_chunk: str) -> list[tuple[str, str]]:
+    """Split an aligned ``(prose, unquoted)`` chunk into active sentences, dropping whole-sentence courtesy, negation,
+    deferred, and self-answered questions while filtering past/rhetorical text at the comma-clause level so a
+    background prefix never suppresses an explicit present decision request later in the same sentence."""
+    raw_pairs: list[tuple[str, str]] = []
+    s_pos = 0
+    for sep in (*_SENTENCE_SPLIT_RE.finditer(u_chunk), None):
+        s_end = sep.start() if sep is not None else len(u_chunk)
+        p_sent, u_sent = p_chunk[s_pos:s_end].strip(), u_chunk[s_pos:s_end].strip()
+        s_pos = sep.end() if sep is not None else len(u_chunk)
+        if u_sent:
+            raw_pairs.append((p_sent, u_sent))
+    kept: list[tuple[str, str]] = []
+    for idx, (p_sent, u_sent) in enumerate(raw_pairs):
+        if _COURTESY_RE.search(u_sent) or _NO_NEED_RE.search(u_sent) or _DEFERRED_RE.search(u_sent):
+            continue
+        if (u_sent.endswith(("？", "?")) and idx + 1 < len(raw_pairs)
+                and _SELF_ANSWER_START_RE.match(raw_pairs[idx + 1][1])):
+            continue
+        p_clauses, u_clauses = [], []
+        c_pos = 0
+        for c_sep in (*_CLAUSE_SPLIT_RE.finditer(u_sent), None):
+            c_end = c_sep.start() if c_sep is not None else len(u_sent)
+            pc, uc = p_sent[c_pos:c_end].strip(), u_sent[c_pos:c_end].strip()
+            c_pos = c_sep.end() if c_sep is not None else len(u_sent)
+            if not uc:
+                continue
+            if _PAST_RE.search(uc) or "按推荐选" in uc or "已按推荐" in uc or _RHETORICAL_RE.search(uc):
+                continue
+            p_clauses.append(pc)
+            u_clauses.append(uc)
+        if u_clauses:
+            kept.append(("".join(p_clauses).strip(), "".join(u_clauses).strip()))
+    return kept
+
+
+def _active_paragraphs(prose: str, unquoted: str) -> list[list[tuple[str, str]]]:
+    """Split ``prose`` and equal-length quote-blanked ``unquoted`` into paragraphs of active ``(prose, unquoted)`` pairs."""
     paragraphs: list[list[tuple[str, str]]] = []
     pos = 0
     for para_match in (*_PARA_SPLIT_RE.finditer(unquoted), None):
@@ -482,24 +558,7 @@ def _active_paragraphs(prose: str) -> list[list[tuple[str, str]]]:
         pos = para_match.end() if para_match is not None else len(unquoted)
         if not u_chunk.strip():
             continue
-        raw_pairs: list[tuple[str, str]] = []
-        s_pos = 0
-        for sep in (*_SENTENCE_SPLIT_RE.finditer(u_chunk), None):
-            s_end = sep.start() if sep is not None else len(u_chunk)
-            p_sent, u_sent = p_chunk[s_pos:s_end].strip(), u_chunk[s_pos:s_end].strip()
-            s_pos = sep.end() if sep is not None else len(u_chunk)
-            if u_sent:
-                raw_pairs.append((p_sent, u_sent))
-        kept: list[tuple[str, str]] = []
-        for idx, (p_sent, u_sent) in enumerate(raw_pairs):
-            if (_COURTESY_RE.search(u_sent) or _NO_NEED_RE.search(u_sent)
-                    or _PAST_RE.search(u_sent) or "按推荐选" in u_sent or "已按推荐" in u_sent
-                    or _DEFERRED_RE.search(u_sent) or _RHETORICAL_RE.search(u_sent)):
-                continue
-            if (u_sent.endswith(("？", "?")) and idx + 1 < len(raw_pairs)
-                    and _SELF_ANSWER_START_RE.match(raw_pairs[idx + 1][1])):
-                continue
-            kept.append((p_sent, u_sent))
+        kept = _filter_sentences(p_chunk, u_chunk)
         if kept:
             paragraphs.append(kept)
     return paragraphs
@@ -508,8 +567,15 @@ def _active_paragraphs(prose: str) -> list[list[tuple[str, str]]]:
 def _has_option_choices(active_pairs: list[tuple[str, str]]) -> bool:
     """Whether active sentences present at least two concrete options/plans to pick from (excluding bare yes/no)."""
     active_prose = "\n".join(p_sent for p_sent, _ in active_pairs)
+    active_unquoted = "\n".join(u_sent for _, u_sent in active_pairs)
     tags = {(m.group(1) or m.group(2)).upper() for m in _OPTION_TAG_RE.finditer(active_prose)}
     if len(tags) >= 2 or _OPTION_PAIR_RE.search(active_prose):
+        return True
+    if _CAN_ALSO_RE.search(active_unquoted) or _NATURAL_ALT_RE.search(active_unquoted):
+        return True
+    if _NATURAL_OR_RE.search(active_unquoted) and _OPTION_LIST_CUE_RE.search(active_unquoted):
+        return True
+    if _INLINE_NUM_LIST_RE.search(active_prose) and _OPTION_LIST_CUE_RE.search(active_prose):
         return True
     list_run = 0
     for line in active_prose.splitlines():
@@ -525,10 +591,31 @@ def _has_option_choices(active_pairs: list[tuple[str, str]]) -> bool:
 def _has_decision_call(active_pairs: list[tuple[str, str]]) -> bool:
     """Whether any active sentence explicitly asks the owner to pick or decide among options right now."""
     for p_sent, u_sent in active_pairs:
-        if _DECISION_CALL_RE.search(u_sent):
+        if _DECISION_CALL_RE.search(u_sent) or _DIRECT_ALT_Q_RE.search(u_sent):
             return True
         if _CHOICE_Q_RE.search(p_sent) and ("？" in u_sent or "?" in u_sent):
             return True
+    return False
+
+
+def _has_confirm_section_questions(prose: str, unquoted: str) -> bool:
+    """Whether an explicit '待确认 / 需确认 / 待拍板' section heading is followed by active numbered/bulleted questions."""
+    p_lines, u_lines = prose.splitlines(), unquoted.splitlines()
+    in_section = False
+    for p_line, u_line in zip(p_lines, u_lines):
+        stripped = u_line.strip()
+        if not stripped:
+            continue
+        if _CONFIRM_HEADING_RE.match(stripped):
+            in_section = True
+            continue
+        if in_section and _OTHER_HEADING_RE.match(stripped):
+            in_section = False
+            continue
+        if in_section and _LIST_ITEM_LINE_RE.match(u_line):
+            for _, u_sent in _filter_sentences(p_line, u_line):
+                if u_sent.endswith(("？", "?")):
+                    return True
     return False
 
 
@@ -537,12 +624,11 @@ def _has_high_risk_confirm(paragraphs: list[list[tuple[str, str]]]) -> bool:
     for para in paragraphs:
         sents = [u_sent for _, u_sent in para]
         for index, sent in enumerate(sents):
-            if _SMALL_DELETE_RE.search(sent) or _HIGH_RISK_NON_ACTION_RE.search(sent):
+            if _SMALL_DELETE_RE.search(sent) or _HIGH_RISK_NON_ACTION_RE.search(sent) or _HIGH_RISK_NEG_RE.search(sent):
                 continue
             if _HIGH_RISK_ACTION_RE.search(sent) and _HIGH_RISK_CONFIRM_RE.search(sent):
                 return True
             if (_HIGH_RISK_ACTION_RE.search(sent) and index + 1 < len(sents)
-                    and not _HIGH_RISK_NEG_RE.search(sent)
                     and _HIGH_RISK_FOLLOWUP_RE.search(sents[index + 1])):
                 return True
     return False
@@ -550,9 +636,9 @@ def _has_high_risk_confirm(paragraphs: list[list[tuple[str, str]]]) -> bool:
 
 def check_plain_reply(reply: str, has_questions: bool = False) -> Bounce | None:
     """Single entry for plain-text dangling-question detection: returns ``Bounce((PLAIN_ASK,))`` when ``reply``
-    explicitly throws options for the owner to decide (or asks to confirm a high-risk action) while the turn issued no
-    structured question card (``has_questions`` False); None otherwise. Strips ``<details>``, code/links via
-    ``reply_check.strip_code``, and Markdown quote lines before matching."""
+    explicitly throws options for the owner to decide (or asks to confirm a high-risk action, or lists active questions
+    under a 待确认/待拍板 heading) while the turn issued no structured question card (``has_questions`` False); None
+    otherwise. Strips ``<details>``, code/links via ``reply_check.strip_code``, and Markdown quote lines first."""
     if has_questions:
         return None
     raw = str(reply or "").strip()
@@ -563,12 +649,15 @@ def check_plain_reply(reply: str, has_questions: bool = False) -> Bounce | None:
     prose = _QUOTE_LINE_RE.sub("", stripped).strip()
     if not prose:
         return None
-    paragraphs = _active_paragraphs(prose)
+    unquoted = _INLINE_QUOTE_RE.sub(lambda match: " " * len(match.group(0)), prose)
+    paragraphs = _active_paragraphs(prose, unquoted)
     active_pairs = [pair for para in paragraphs for pair in para]
     if not active_pairs:
         return None
     if _has_option_choices(active_pairs) and _has_decision_call(active_pairs):
         return Bounce((PLAIN_ASK,))
     if _has_high_risk_confirm(paragraphs):
+        return Bounce((PLAIN_ASK,))
+    if _has_confirm_section_questions(prose, unquoted):
         return Bounce((PLAIN_ASK,))
     return None

@@ -3,9 +3,11 @@ the job runs its backend a second time on the same native session, told what to 
 the first ones' place. Its first reply is never lost: it stays the job's saved candidate until the second run has a reply
 of its own (``HeldReplies``), so a second run that fails, stops or never replies leaves the turn as the first run ended it.
 
-- ``due``: the Bounce of a turn's card, None when it goes as it is: only an ordinary topic's turn (not the butler's or a
-  lead's, whose cards come from project_ask and are checked there; not a 代答 topic, which never asks), once a job, after
-  a first run that completed with a reply it may resume from, with no native question of its own still open.
+- ``due``: the Bounce of a turn's reply or card, None when it goes as it is: checks checkpoint question cards for
+  ordinary topics (leads' cards come from project_ask and are checked there), and runs the unified plain-text
+  dangling-question check (``question_gate.check_plain_reply``) across ordinary topics, owner-present project leads,
+  and the butler when no card/question was issued (skipping 代答, CONSULT, group quiet skips, and silent wakes), once
+  per job after a completed resumable first run.
 - ``rerun``: the second run, its line on the task card, and what came of it on the job's record
   (core/question_gate.py ``FIELD``: REPLACED, KEPT, FAILED or SKIPPED). When the first reply stays (``_kept``), so does the
   card it came with, and the session is kept for the next turn only if the second run ended cleanly.
