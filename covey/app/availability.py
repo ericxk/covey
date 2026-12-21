@@ -91,15 +91,15 @@ class Verdict:
 class Policy:
     """What one kind of caller asks, in this order: ``route`` (a retired provider or missing gateway), ``local`` (the
     Harness's program and native sign-in where it runs), ``observed`` (the observed failure codes that stop it within
-    NOT_NOW_SECONDS; ``remembered``: read from the watch's memory rather than the state directory), ``ready`` (the
-    route's gateway can take a request), ``quota`` (the gateway quota it draws on is not held) and ``backend`` (the
+    NOT_NOW_SECONDS; ``remembered``: read from the watch's memory rather than the state directory), ``quota`` (the
+    gateway quota it draws on is not held), ``ready`` (the route's gateway can take a request) and ``backend`` (the
     backend's own refusal, BackendRuntime.start_refusal)."""
     route: bool = True
     local: bool = False
     observed: frozenset = frozenset()
     remembered: bool = False
-    ready: bool = False
     quota: bool = False
+    ready: bool = False
     backend: bool = False
 
 
@@ -141,7 +141,6 @@ def evaluate(state_dir, harness, model="", *, runtime=None, ctx=None, backend=No
     name, model = str(harness or ""), str(model or "")
     if not name:
         return Verdict(True)
-    now = time.time() if now is None else now
     route = model_route.resolve_route(name, model, state_dir=state_dir)
     device = device or (device_of(ctx) if ctx is not None else "")
     found = None
@@ -150,14 +149,14 @@ def evaluate(state_dir, harness, model="", *, runtime=None, ctx=None, backend=No
     if found is None and policy.local:
         found = _local(name, route, runtime, ctx, device, mode)
     if found is None and policy.observed:
-        found = _observed(state_dir, name, route, runtime, policy, now)
-    if found is None and policy.ready and not device:
-        found = _gateway(route, mode)
-    if found is None and policy.quota:
-        held = quota_hold.blocks(state_dir, name, model, now)
+        found = _observed(state_dir, name, route, runtime, policy, time.time() if now is None else now)
+    if found is None and policy.quota:  # Before the readiness: it says when it is back, and reads one file.
+        held = quota_hold.blocks(state_dir, name, model, now)  # Its own clock when no ``now`` is given.
         if held is not None:
             found = Verdict(False, "hard", "quota_exhausted", QUOTA_HELD, quota_hold.failure_words(*held, now),
                             float(held[1].get("reset_at") or 0))
+    if found is None and policy.ready and not device:
+        found = _gateway(route, mode)
     if found is None and policy.backend and backend is not None and ctx is not None:
         found = _backend(state_dir, name, model, context_for_model(ctx, model, state_dir), backend, runtime, mode)
     return dataclasses.replace(found, route=route) if found is not None else Verdict(True, route=route)

@@ -17,7 +17,7 @@ from test_gateway_relay import Upstream, post
 
 from covey.backends.codex import turn as codex_turn
 from covey.backends.gateway.relay import BusyRelay
-from covey.core import failure, gateways, quota_hold
+from covey.core import failure, gateways, providers, quota_hold
 from covey.core.harness import JobCancelled, RunResult
 from covey.core.result import ExecutionOutcome
 from covey.core.state import write_json
@@ -262,11 +262,17 @@ class RunsHoldTests(UnifiedCase):
     def setUp(self):
         super().setUp()  # Its Bridge configured harnesses.json's gateways (none): ours after it.
         self.gateway = configure(self)
+        # The route on the same key is a provider Codex has (a prefix nothing answers is refused before its quota is
+        # asked), and the gateway has its key: only the hold stops a turn here.
+        shared = providers.Provider("mygw-personal", "codex", "MyGW Personal", "mygw-personal/", "gateway")
+        patcher = mock.patch.object(providers, "PROVIDERS", (*providers.PROVIDERS, shared))
+        patcher.start()
+        self.addCleanup(patcher.stop)
         home = self.root / "codex-home"
         home.mkdir()
         (home / "models_cache.json").write_text(json.dumps({"models": [
             {"slug": slug, "visibility": "list", **row} for slug, row in CATALOG.items()]}))
-        patcher = mock.patch.dict(os.environ, {"CODEX_HOME": str(home)})
+        patcher = mock.patch.dict(os.environ, {"CODEX_HOME": str(home), "MYGW_KEY": "fake-mygw-key"})
         patcher.start()
         self.addCleanup(patcher.stop)
         self.codex, self.target = self.route("m1")
