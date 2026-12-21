@@ -1,8 +1,8 @@
 /**
  * 三角色统一过程卡（ProcessCard）：
  * - 普通话题、专项负责人与管家共享一套 7 态实时渲染，运行中永不退化为裸“••• 在做…”；
- * - 首包前 0 步单行展示阶段、1 秒本地秒表与定向停止；静默超阈值柔和提示并透明展示止损剩余；
- * - 默认展开最近 3 章；正常无声唤醒折为 1 行 [调度]，失败/超时唤醒绝不折成做完。
+ * - 1 秒计时下沉至独立叶组件（不触发章节列表每秒重绘，0 运行零定时器），停钮带防双击禁用态；
+ * - 默认展开最近 3 章；正常自动调度折为 1 行 [调度]，含异常/超时/失败章节的调度轮绝不折成做完。
  */
 import * as React from 'react';
 import {
@@ -16,9 +16,11 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-react';
+import type { TurnLiveState } from '@v2/shared';
 import { useTurnLive, useTurnSteps } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
 import { TopicText } from '@v2/features/links';
+import { useSharedSecondClock } from './clock';
 import {
   computeLiveSilence,
   formatDurationSeconds,
@@ -28,21 +30,9 @@ import {
   type ProcessChapter,
 } from './liveStages';
 import type { ConversationTurnDetail } from './types';
+import { useIsStopping } from './WorkspaceContext';
 
-function useTickerSeconds(active: boolean): number {
-  const [nowSec, setNowSec] = React.useState(() => Math.floor(Date.now() / 1000));
-  React.useEffect(() => {
-    if (!active) return undefined;
-    setNowSec(Math.floor(Date.now() / 1000));
-    const timer = window.setInterval(() => {
-      setNowSec(Math.floor(Date.now() / 1000));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [active]);
-  return nowSec;
-}
-
-function ChapterRow({
+const ChapterRow = React.memo(function ChapterRow({
   chapter,
   defaultOpen,
 }: {
@@ -103,12 +93,80 @@ function ChapterRow({
       ) : null}
     </div>
   );
+});
+
+/** 独立叶级 1 秒秒表与静默预警区：仅自身每秒刷新，不联动重绘外层过程卡与章节列表。 */
+function RunningHeaderAndSilence({
+  turn,
+  effectiveLive,
+  onStop,
+  onOpenRuntime,
+}: {
+  turn: ConversationTurnDetail;
+  effectiveLive: (TurnLiveState & { last_activity_at?: number }) | null;
+  onStop?: (jobId: string, jobKey: string) => void;
+  onOpenRuntime?: () => void;
+}): React.ReactElement {
+  const nowSec = useSharedSecondClock(true);
+  const stopKey = turn.jobId || turn.jobKey || turn.topicId;
+  const stopping = useIsStopping(stopKey);
+  const stageMeta = getLiveStageMeta(effectiveLive?.stage ?? turn.status);
+  const silence = computeLiveSilence(effectiveLive, turn.startedAt, nowSec);
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <Badge tone={silence.isQuietWarn ? 'warn' : stageMeta.tone}>
+            <Loader2 className="v2-spin size-3" />
+            <span>{stageMeta.shortLabel}</span>
+          </Badge>
+          {turn.trackLabel ? <Badge tone="neutral">{turn.trackLabel}</Badge> : null}
+          <span className="min-w-0 text-[13px] font-medium text-ink">
+            {effectiveLive?.label || stageMeta.label}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="inline-flex items-center gap-1 font-mono text-[12px] text-ink-3 tabular-nums">
+            <Clock className="size-3.5" />
+            <span>已跑 {formatDurationSeconds(silence.elapsedSec)}</span>
+          </span>
+          {onOpenRuntime ? (
+            <Button variant="quiet" size="sm" onClick={onOpenRuntime}>
+              详情
+            </Button>
+          ) : null}
+          {onStop ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={stopping}
+              data-stop-job={turn.jobId}
+              onClick={() => onStop(turn.jobId, turn.jobKey)}
+            >
+              <Square className="size-3 fill-current" />
+              <span>{stopping ? '正在停…' : '停止'}</span>
+            </Button>
+          ) : null}
+        </div>
+      </div>
+
+      {silence.quietHint ? (
+        <div className="flex items-start gap-2 rounded-ctl border border-warn-line bg-warn-tint px-3 py-2 text-[12px] text-warn-ink">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          <span>{silence.quietHint}</span>
+        </div>
+      ) : null}
+    </>
+  );
 }
 
 export interface ProcessCardProps {
   turn: ConversationTurnDetail;
   onStop?: (jobId: string, jobKey: string) => void;
   onRetry?: (turn: ConversationTurnDetail) => void;
+  retrying?: boolean;
   onOpenRuntime?: () => void;
 }
 
@@ -116,12 +174,12 @@ export function ProcessCard({
   turn,
   onStop,
   onRetry,
+  retrying = false,
   onOpenRuntime,
 }: ProcessCardProps): React.ReactElement | null {
   const storeLive = useTurnLive(turn.jobKey);
   const storeSteps = useTurnSteps(turn.jobKey);
   const isRunning = turn.status === 'running' || turn.status === 'queued';
-  const nowSec = useTickerSeconds(isRunning);
 
   const effectiveLive = storeLive?.live_state ?? turn.liveState ?? null;
   const steps = storeSteps.length > 0 ? storeSteps : (turn.steps ?? []);
@@ -134,63 +192,19 @@ export function ProcessCard({
 
   // 1) 运行中轮次：一律展示轻量实时过程卡，永不退化为裸“••• 在做…”
   if (isRunning) {
-    const stageMeta = getLiveStageMeta(effectiveLive?.stage ?? turn.status);
-    const silence = computeLiveSilence(effectiveLive, turn.startedAt, nowSec);
     const hasSteps = chapters.length > 0;
-
     return (
       <div
         data-process-card="running"
         data-job-id={turn.jobId}
-        className={cn(
-          'flex flex-col gap-2.5 rounded-card border p-3',
-          silence.isQuietWarn
-            ? 'border-warn-line bg-warn-tint/40'
-            : 'border-line-strong bg-surface',
-        )}
+        className="flex flex-col gap-2.5 rounded-card border border-line-strong bg-surface p-3"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <Badge tone={silence.isQuietWarn ? 'warn' : stageMeta.tone}>
-              <Loader2 className="v2-spin size-3" />
-              <span>{stageMeta.shortLabel}</span>
-            </Badge>
-            {turn.trackLabel ? <Badge tone="neutral">{turn.trackLabel}</Badge> : null}
-            <span className="min-w-0 text-[13px] font-medium text-ink">
-              {effectiveLive?.label || stageMeta.label}
-            </span>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 font-mono text-[12px] text-ink-3 tabular-nums">
-              <Clock className="size-3.5" />
-              <span>已跑 {formatDurationSeconds(silence.elapsedSec)}</span>
-            </span>
-            {onOpenRuntime ? (
-              <Button variant="quiet" size="sm" onClick={onOpenRuntime}>
-                详情
-              </Button>
-            ) : null}
-            {onStop ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                data-stop-job={turn.jobId}
-                onClick={() => onStop(turn.jobId, turn.jobKey)}
-              >
-                <Square className="size-3 fill-current" />
-                <span>停止</span>
-              </Button>
-            ) : null}
-          </div>
-        </div>
-
-        {silence.quietHint ? (
-          <div className="flex items-start gap-2 rounded-ctl border border-warn-line bg-warn-tint px-3 py-2 text-[12px] text-warn-ink">
-            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-            <span>{silence.quietHint}</span>
-          </div>
-        ) : null}
+        <RunningHeaderAndSilence
+          turn={turn}
+          effectiveLive={effectiveLive}
+          onStop={onStop}
+          onOpenRuntime={onOpenRuntime}
+        />
 
         {hasSteps ? (
           <div className="flex flex-col gap-1.5">
@@ -215,10 +229,25 @@ export function ProcessCard({
     );
   }
 
-  // 2) 负责人无声唤醒轮：失败/中止绝不折叠成做完，必须外显原因与重试；正常态默认折 1 行 [调度]
+  // 2) 负责人自动调度轮：任何异常/停住/卡住/等你/含出错章节绝不折成做完，必须外显原因与真实重试
   if (turn.isWakeTurn) {
-    const isFailed = turn.status === 'stopped' || turn.status === 'cancelled';
+    const hasFailedChapter = chapters.some((ch) => ch.status === 'failed');
+    const isFailed =
+      turn.status === 'stopped' ||
+      turn.status === 'cancelled' ||
+      turn.status === 'stuck' ||
+      turn.status === 'waiting' ||
+      Boolean(turn.failureReason) ||
+      hasFailedChapter;
     if (isFailed) {
+      const badgeText =
+        turn.status === 'cancelled'
+          ? '已停止'
+          : turn.status === 'stuck'
+            ? '可能卡住'
+            : turn.status === 'waiting'
+              ? '等你'
+              : '停住了';
       return (
         <div
           data-wake-failed="true"
@@ -226,15 +255,22 @@ export function ProcessCard({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge tone="err">{turn.status === 'cancelled' ? '已停止' : '停住了'}</Badge>
+              <Badge tone={turn.status === 'waiting' || turn.status === 'stuck' ? 'warn' : 'err'}>
+                {badgeText}
+              </Badge>
               <span className="text-[13px] font-semibold text-ink">
-                调度唤醒未完成：{turn.wakeTitle || '无声唤醒轮'}
+                自动调度未跑通：{turn.wakeTitle || '定时调度轮'}
               </span>
             </div>
             {onRetry ? (
-              <Button variant="secondary" size="sm" onClick={() => onRetry(turn)}>
-                <RotateCcw className="size-3.5" />
-                <span>重试</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={retrying}
+                onClick={() => onRetry(turn)}
+              >
+                <RotateCcw className={cn('size-3.5', retrying && 'v2-spin')} />
+                <span>{retrying ? '重试中…' : '重试'}</span>
               </Button>
             ) : null}
           </div>
@@ -280,7 +316,7 @@ export function ProcessCard({
           />
           <Badge tone="neutral">调度</Badge>
           <span className="min-w-0 flex-1 truncate text-ink">
-            {turn.wakeTitle || '无声唤醒已更新进展'}
+            {turn.wakeTitle || '自动调度已更新进展'}
           </span>
           {turn.metrics ? (
             <span className="shrink-0 font-mono text-[11px] text-ink-3 tabular-nums">
@@ -322,9 +358,9 @@ export function ProcessCard({
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-err-line bg-err-tint px-3 py-2 text-[12px] text-err-ink">
           <span>停住了：{turn.failureReason}</span>
           {onRetry ? (
-            <Button variant="secondary" size="sm" onClick={() => onRetry(turn)}>
-              <RotateCcw className="size-3.5" />
-              <span>重试</span>
+            <Button variant="secondary" size="sm" disabled={retrying} onClick={() => onRetry(turn)}>
+              <RotateCcw className={cn('size-3.5', retrying && 'v2-spin')} />
+              <span>{retrying ? '重试中…' : '重试'}</span>
             </Button>
           ) : null}
         </div>

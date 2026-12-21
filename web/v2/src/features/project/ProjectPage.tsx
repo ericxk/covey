@@ -1,84 +1,135 @@
 /**
  * 专项与手动分组主视图（ProjectPage，/projects/:id）：
- * - 方案 A 统一单行页头 + 42px 固顶本轮涉及话题速查带（吸收方案 B）；
- * - 交付卡顶部粘性出处带（常驻 32px 主按钮“看 Txxxx 原文” + 并排对照 + 新标签页；手机两排 44px 热区）；
- * - 调度动态簇外露 T 号芯片无需展开即直达；失败无声唤醒轮绝不折叠成做完；
- * - 手动分组模式支持一键开启负责人（含 50/50 满额拦截）、解散分组与组内话题管理。
+ * - tab 与托管筛选双向同步至 URL（useSearchParams）；
+ * - 交付卡去 overflow-hidden（改 overflow-x-clip）保证 .v2-sticky-source-bar 真正粘顶；
+ * - 手动分组「解散分组」强制经过二次确认弹窗 + busy 锁，并支持页内改名与真实 recover 重试。
  */
 import * as React from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowDownRight,
-  ArrowRightLeft,
+  Check,
   ChevronRight,
   Columns2,
   ExternalLink,
   PanelRight,
+  Pencil,
   Send,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { STATE_LOOK, type TopicEntity } from '@v2/shared';
+import { STATE_LOOK } from '@v2/shared';
 import {
   usePendingQuestionIds,
   useProject,
   useProjectTopicIds,
-  useRightRail,
   useStore,
 } from '@v2/store';
-import { Badge, Button, cn, Segmented } from '@v2/ui';
-import { isInteractiveClickTarget, TopicChip, TopicText } from '@v2/features/links';
+import { Badge, Button, cn, Input, Segmented } from '@v2/ui';
+import { TopicChip, TopicText } from '@v2/features/links';
 import { buildTopicPath } from '../../routeTable';
-import { GroupIcon, UpgradeGroupDialog } from '../cockpit/GroupDialogs';
-import { QuestionCard } from '../cockpit/QuestionCard';
+import {
+  DissolveGroupDialog,
+  GroupIcon,
+  UpgradeGroupDialog,
+} from '../cockpit/GroupDialogs';
 import { formatRelativeTime } from '../runtime/liveStages';
 import { ProcessCard } from '../runtime/ProcessCard';
 import {
+  getTopicStatusDotClass,
+  useImeGuard,
+} from '../runtime/sharedHelpers';
+import {
+  FailedOpsRetryBar,
   FailoverBar,
   ModelConfigBar,
   NewTopicButton,
   SessionChip,
 } from '../runtime/SharedBars';
-import { useWorkspace, useWorkspaceVersion } from '../runtime/WorkspaceContext';
+import { useEntitiesByIds } from '../runtime/storeHooks';
+import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
+import {
+  GroupChildTopicRow,
+  ManagedChildTopicRow,
+  ProjectQuestionItem,
+  ProjectTopicRailBar,
+} from './ProjectSubcomponents';
 
 type ProjectTab = 'chat' | 'topics' | 'brief';
 type CustodyFilter = 'all' | 'lead' | 'owner';
 
-const STATUS_DOT: Record<string, string> = {
-  waiting: 'bg-warn',
-  stopped: 'bg-err',
-  stuck: 'bg-warn',
-  result: 'bg-ok',
-  running: 'bg-brand',
-  done: 'bg-ok',
-};
+function parseTabParam(raw: string | null): ProjectTab {
+  if (raw === 'topics' || raw === 'brief') return raw;
+  return 'chat';
+}
+
+function parseCustodyParam(raw: string | null): CustodyFilter {
+  if (raw === 'lead' || raw === 'owner') return raw;
+  return 'all';
+}
 
 export function ProjectPage(): React.ReactElement {
-  useWorkspaceVersion();
   const { id: projectId = '' } = useParams<{ id: string }>();
+  const scopeKey = `project:${projectId}`;
+  useWorkspaceScope(scopeKey);
+  useWorkspaceScope(`turns:${scopeKey}`);
+
   const store = useStore();
   const navigate = useNavigate();
   const project = useProject(projectId);
   const childTopicIds = useProjectTopicIds(projectId);
+  const childTopics = useEntitiesByIds('topic', childTopicIds);
   const pendingQuestionIds = usePendingQuestionIds();
-  const rail = useRightRail();
   const { engine, hubClient } = useWorkspace();
+  const ime = useImeGuard();
+  const renameIme = useImeGuard();
 
-  const [tab, setTab] = React.useState<ProjectTab>('chat');
-  const [custodyFilter, setCustodyFilter] = React.useState<CustodyFilter>('all');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const tab = parseTabParam(searchParams.get('tab'));
+  const custodyFilter = parseCustodyParam(searchParams.get('custody'));
+
   const [clusterOpen, setClusterOpen] = React.useState(false);
   const [upgradeOpen, setUpgradeOpen] = React.useState(false);
+  const [dissolveOpen, setDissolveOpen] = React.useState(false);
+  const [dissolving, setDissolving] = React.useState(false);
+  const [downgrading, setDowngrading] = React.useState(false);
   const [messageText, setMessageText] = React.useState('');
   const [sending, setSending] = React.useState(false);
-  const composingRef = React.useRef(false);
+  const [retryingJobId, setRetryingJobId] = React.useState<string | null>(null);
+
+  const [renaming, setRenaming] = React.useState(false);
+  const [renameDraft, setRenameDraft] = React.useState('');
+  const [renameBusy, setRenameBusy] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!projectId) return undefined;
+    const ctrl = new AbortController();
+    void engine.loadProjectDetail(projectId, ctrl.signal);
+    void engine.loadTopicTurns(scopeKey, ctrl.signal);
+    return () => ctrl.abort();
+  }, [engine, projectId, scopeKey]);
+
+  const updateUrlParams = (patch: { tab?: ProjectTab; custody?: CustodyFilter }): void => {
+    const next = new URLSearchParams(searchParams);
+    if (patch.tab !== undefined) {
+      if (patch.tab === 'chat') next.delete('tab');
+      else next.set('tab', patch.tab);
+    }
+    if (patch.custody !== undefined) {
+      if (patch.custody === 'all') next.delete('custody');
+      else next.set('custody', patch.custody);
+    }
+    setSearchParams(next, { replace: true });
+  };
 
   if (!project) {
     return (
       <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
         <h1 className="m-0 text-[18px] font-semibold text-ink">找不到该专项或分组</h1>
         <p className="m-0 text-[13px] text-ink-2">
-          标识「{projectId}」可能已被解散或尚未同步到本地。
+          标识「{projectId}」可能已被解散，或当前工作台暂时查不到它的记录。
         </p>
         <div>
           <Button variant="secondary" size="sm" onClick={() => navigate('/')}>
@@ -92,14 +143,7 @@ export function ProjectPage(): React.ReactElement {
   const isGroup = project.mode === 'group';
   const detail = engine.getProjectDetail(projectId);
   const look = STATE_LOOK[project.tone] ?? STATE_LOOK.idle;
-  const scopeKey = `project:${project.id}`;
   const leadTurns = engine.getTopicTurns(scopeKey);
-  const projectQuestions = pendingQuestionIds.filter(
-    (qid) => store.getEntity('question', qid)?.project_id === project.id,
-  );
-  const childTopics = childTopicIds
-    .map((tid) => store.getEntity('topic', tid))
-    .filter((t): t is TopicEntity => Boolean(t));
 
   const filteredChildren = childTopics.filter((t) => {
     if (custodyFilter === 'lead') return t.custody === 'lead';
@@ -108,7 +152,8 @@ export function ProjectPage(): React.ReactElement {
   });
 
   const openTopicRail = (topicId: string, num: number, title: string, splitMode: boolean): void => {
-    const keepSplit = splitMode || (rail.slot === 'topic_ctx' && rail.splitMode);
+    const currentRail = store.getRightRail();
+    const keepSplit = splitMode || (currentRail.slot === 'topic_ctx' && currentRail.splitMode);
     store.openRightRail('topic_ctx', topicId, {
       title: `T${num} · ${title}`,
       splitMode: keepSplit,
@@ -130,22 +175,45 @@ export function ProjectPage(): React.ReactElement {
   };
 
   const handleDowngrade = async (): Promise<void> => {
+    if (downgrading) return;
+    setDowngrading(true);
     try {
       await engine.downgradeProjectToGroup(project.id);
-      // 按拍板：降级为分组不再放 7 天撤销条，随时点“开启负责人”即可原位升回
-      toast.success('已降级为手动分组，原托管子话题已转为我在手，随时可再次开启负责人');
+      toast.success('已降为手动分组，原托管话题已转为我在手，随时可再次开启负责人');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : '降级失败');
+      toast.error(err instanceof Error ? err.message : '降为分组失败');
+    } finally {
+      setDowngrading(false);
     }
   };
 
-  const handleDissolve = async (): Promise<void> => {
+  const handleConfirmDissolve = async (): Promise<void> => {
+    if (dissolving) return;
+    setDissolving(true);
     try {
       await engine.dissolveGroup(project.id);
+      setDissolveOpen(false);
       toast.success('已解散分组，原组内话题全部保留为独立话题');
       navigate('/');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '解散分组失败');
+    } finally {
+      setDissolving(false);
+    }
+  };
+
+  const handleSaveRename = async (): Promise<void> => {
+    const clean = renameDraft.trim();
+    if (!clean || renameBusy) return;
+    setRenameBusy(true);
+    try {
+      await engine.renameProject(project.id, clean);
+      setRenaming(false);
+      toast.success('已更新名称');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '改名失败');
+    } finally {
+      setRenameBusy(false);
     }
   };
 
@@ -161,6 +229,19 @@ export function ProjectPage(): React.ReactElement {
       toast.error(err instanceof Error ? err.message : '发送失败');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleRetryWakeTurn = async (jobId: string): Promise<void> => {
+    if (!jobId || retryingJobId) return;
+    setRetryingJobId(jobId);
+    try {
+      await engine.recoverTurn(scopeKey, jobId, 'retry');
+      toast.success('已重新发起自动调度重试');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '重试失败');
+    } finally {
+      setRetryingJobId(null);
     }
   };
 
@@ -186,14 +267,60 @@ export function ProjectPage(): React.ReactElement {
               )}
             </span>
             <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="m-0 text-[18px] font-semibold leading-snug text-ink md:truncate">
-                  {project.title}
-                </h1>
-                <Badge tone={isGroup ? 'neutral' : look.tone}>
-                  {isGroup ? '手动分组' : look.word}
-                </Badge>
-              </div>
+              {renaming ? (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Input
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onCompositionStart={renameIme.onCompositionStart}
+                    onCompositionEnd={renameIme.onCompositionEnd}
+                    onKeyDown={(e) => {
+                      if (renameIme.isComposing(e)) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSaveRename();
+                      } else if (e.key === 'Escape') {
+                        setRenaming(false);
+                      }
+                    }}
+                    aria-label="修改名称"
+                    className="max-w-[280px]"
+                  />
+                  <Button
+                    variant="brand"
+                    size="sm"
+                    disabled={renameBusy || !renameDraft.trim()}
+                    onClick={() => void handleSaveRename()}
+                  >
+                    <Check className="size-3.5" />
+                    <span>保存</span>
+                  </Button>
+                  <Button variant="quiet" size="sm" onClick={() => setRenaming(false)}>
+                    <X className="size-3.5" />
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="m-0 break-words text-[18px] font-semibold leading-snug text-ink md:truncate">
+                    {project.title}
+                  </h1>
+                  <Badge tone={isGroup ? 'neutral' : look.tone}>
+                    {isGroup ? '手动分组' : look.word}
+                  </Badge>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    aria-label="改名"
+                    title="修改名称"
+                    onClick={() => {
+                      setRenameDraft(project.title);
+                      setRenaming(true);
+                    }}
+                  >
+                    <Pencil className="size-3.5" />
+                  </Button>
+                </div>
+              )}
               {detail?.goal ? (
                 <p className="mt-0.5 mb-0 text-[12px] leading-relaxed text-ink-3 md:truncate">
                   {detail.goal}
@@ -211,13 +338,24 @@ export function ProjectPage(): React.ReactElement {
                   <Sparkles className="size-3.5" />
                   <span>开启负责人</span>
                 </Button>
-                <Button variant="quiet" size="sm" onClick={() => void handleDissolve()}>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  data-dissolve-group-btn="true"
+                  disabled={dissolving}
+                  onClick={() => setDissolveOpen(true)}
+                >
                   <Trash2 className="size-3.5" />
                   <span>解散分组</span>
                 </Button>
               </>
             ) : (
-              <Button variant="quiet" size="sm" onClick={() => void handleDowngrade()}>
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={downgrading}
+                onClick={() => void handleDowngrade()}
+              >
                 <ArrowDownRight className="size-3.5" />
                 <span>降为分组</span>
               </Button>
@@ -231,10 +369,10 @@ export function ProjectPage(): React.ReactElement {
               label="专项视图切换"
               size="sm"
               value={tab}
-              onValueChange={setTab}
+              onValueChange={(next) => updateUrlParams({ tab: next })}
               items={[
                 { value: 'chat', label: '对话与调度' },
-                { value: 'topics', label: `执行线（${childTopics.length}）` },
+                { value: 'topics', label: `专项的话题（${childTopics.length}）` },
                 { value: 'brief', label: '简报与记录' },
               ]}
             />
@@ -247,99 +385,28 @@ export function ProjectPage(): React.ReactElement {
         ) : null}
       </header>
 
-      {/* 42px 固顶本轮涉及话题速查带（仅专项模式展示，横向可滚带右缘渐隐） */}
-      {!isGroup && detail && detail.railTopicNumbers.length > 0 ? (
-        <div
-          data-topic-rail-bar="true"
-          className="sticky -top-5 z-(--v2-z-sticky) flex min-h-[42px] items-center gap-2 rounded-ctl border border-line bg-surface/95 px-3 py-1.5 shadow-hairline backdrop-blur-xs"
-        >
-          <span className="shrink-0 text-[12px] font-semibold text-ink-3">本轮涉及话题</span>
-          <div className="v2-scroll-fade-x flex min-w-0 flex-1 items-center gap-1.5 pr-6">
-            {detail.railTopicNumbers.map((pill) => {
-              const targetId = pill.topicId ?? store.getTopicIdByNumber(pill.number);
-              const isActive =
-                rail.slot === 'topic_ctx' &&
-                ((targetId && rail.targetId === targetId) ||
-                  rail.meta?.topicNumber === pill.number);
-              return (
-                <button
-                  key={pill.number}
-                  type="button"
-                  data-rail-pill={pill.number}
-                  aria-pressed={isActive}
-                  onClick={() => {
-                    if (targetId) {
-                      openTopicRail(targetId, pill.number, pill.shortTitle, false);
-                    } else {
-                      navigate(`/topics/num/${pill.number}`);
-                    }
-                  }}
-                  className={cn(
-                    'v2-focus inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border px-2.5 text-[12px] transition-colors pointer-coarse:min-h-(--v2-hit)',
-                    isActive
-                      ? 'border-brand-line bg-brand-tint font-medium text-brand-ink'
-                      : 'border-line bg-page text-ink-2 hover:border-line-strong hover:bg-hover hover:text-ink',
-                  )}
-                >
-                  <span className="font-mono font-medium text-brand-ink tabular-nums">
-                    T{pill.number}
-                  </span>
-                  <span className="max-w-[120px] truncate">{pill.shortTitle}</span>
-                  <span className="rounded-[4px] bg-surface px-1 py-0.5 text-[10px] text-ink-3">
-                    {pill.tag}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
+      <FailedOpsRetryBar />
+
+      {/* 42px 固顶本轮涉及话题速查带（仅专项模式展示，独立窄订阅右栏） */}
+      {!isGroup && detail ? (
+        <ProjectTopicRailBar pills={detail.railTopicNumbers} onOpenTopicRail={openTopicRail} />
       ) : null}
 
       {/* 手动分组主体 */}
       {isGroup ? (
         <section className="flex flex-col gap-3">
           <div className="rounded-ctl border border-line bg-page px-4 py-3 text-[13px] text-ink-2">
-            手动分组只用于把相关话题归到一起：没有负责人、不耗额外模型，组内话题不会因 3 天不活跃自动沉降。需要协同推进时点上方「开启负责人」即可升级。
+            手动分组只用于把相关话题归到一起：没有负责人、不耗额外模型，组内话题不会因 3 天不活跃自动沉降。需要协同推进时点上方「开启负责人」即可转为专项。
           </div>
-          {childTopics.length === 0 ? (
+          {childTopicIds.length === 0 ? (
             <div className="rounded-card border border-line bg-surface p-5 text-[13px] text-ink-3">
               这个分组里还没有话题，点右上角「+ 新话题」可直接建进本组。
             </div>
           ) : (
             <div className="flex flex-col gap-2">
-              {childTopics.map((t) => {
-                const tLook = STATE_LOOK[t.tone] ?? STATE_LOOK.idle;
-                return (
-                  <div
-                    key={t.id}
-                    onClick={(e) => {
-                      if (isInteractiveClickTarget(e.target, e.currentTarget)) return;
-                      openTopicPage(t.id, t.number, t.title);
-                    }}
-                    className="flex cursor-pointer flex-col gap-2 rounded-ctl border border-line bg-surface px-3.5 py-3 hover:border-line-strong md:flex-row md:items-center md:justify-between"
-                  >
-                    <div className="flex min-w-0 flex-1 flex-col gap-1 md:flex-row md:items-center md:gap-2.5">
-                      <span className="text-[14px] font-medium leading-snug text-ink md:flex-1 md:truncate">
-                        {t.title}
-                      </span>
-                      <div className="v2-meta-row text-[12px] text-ink-3">
-                        {t.number ? (
-                          <span className="font-mono text-brand-ink">T{t.number}</span>
-                        ) : null}
-                        <Badge tone={tLook.tone}>{tLook.word}</Badge>
-                        <span>{formatRelativeTime(t.updated_at)}</span>
-                      </div>
-                    </div>
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      onClick={() => void engine.moveTopicToProject(t.id, null)}
-                    >
-                      移出分组
-                    </Button>
-                  </div>
-                );
-              })}
+              {childTopicIds.map((tid) => (
+                <GroupChildTopicRow key={tid} topicId={tid} onOpenPage={openTopicPage} />
+              ))}
             </div>
           )}
         </section>
@@ -350,17 +417,17 @@ export function ProjectPage(): React.ReactElement {
         <div className="flex flex-col gap-4">
           <FailoverBar scopeKey={scopeKey} />
 
-          {/* 内联 5 级溯源问题卡 */}
-          {projectQuestions.map((qid) => (
-            <QuestionCard key={qid} questionId={qid} />
+          {/* 内联 5 级溯源问题卡（逐项窄订阅） */}
+          {pendingQuestionIds.map((qid) => (
+            <ProjectQuestionItem key={qid} questionId={qid} projectId={project.id} />
           ))}
 
-          {/* 交付卡：顶部粘性出处带（32px 主钮「看 Txxxx 原文」 + 并排对照 + 新签） */}
+          {/* 交付卡：去 overflow-hidden（改 overflow-x-clip）恢复 .v2-sticky-source-bar 粘顶 */}
           {detail?.deliverables.map((dlv) => (
             <article
               key={dlv.id}
               data-deliverable-card={dlv.topicNumber}
-              className="overflow-hidden rounded-card border border-line bg-surface shadow-card"
+              className="overflow-x-clip rounded-card border border-line bg-surface shadow-card"
             >
               <div className="v2-sticky-source-bar flex flex-col gap-2.5 px-4 py-2.5 md:flex-row md:items-center md:justify-between">
                 <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -463,9 +530,11 @@ export function ProjectPage(): React.ReactElement {
                         />
                         <span className="min-w-0 flex-1 truncate text-ink-2">{item.summary}</span>
                       </div>
-                      <span className="shrink-0 font-mono text-[11px] text-ink-3 tabular-nums">
-                        {item.timeLabel}
-                      </span>
+                      {item.timeLabel ? (
+                        <span className="shrink-0 font-mono text-[11px] text-ink-3 tabular-nums">
+                          {item.timeLabel}
+                        </span>
+                      ) : null}
                     </div>
                   ))}
                 </div>
@@ -473,16 +542,15 @@ export function ProjectPage(): React.ReactElement {
             </div>
           ) : null}
 
-          {/* 负责人对话与无声唤醒轮（失败唤醒外显、正常唤醒折叠） */}
+          {/* 负责人对话与自动调度轮（异常外显并接入真实 recover 重试） */}
           <div className="flex flex-col gap-3">
             {leadTurns.map((turn) =>
               turn.isWakeTurn ? (
                 <ProcessCard
                   key={turn.id}
                   turn={turn}
-                  onRetry={() => {
-                    toast.success('已重新发起负责人唤醒核查');
-                  }}
+                  retrying={retryingJobId === turn.jobId}
+                  onRetry={(t) => void handleRetryWakeTurn(t.jobId)}
                 />
               ) : (
                 <div
@@ -500,7 +568,11 @@ export function ProjectPage(): React.ReactElement {
                   <div className="text-[14px] leading-relaxed text-ink">
                     <TopicText text={turn.text} hubClient={hubClient} />
                   </div>
-                  <ProcessCard turn={turn} />
+                  <ProcessCard
+                    turn={turn}
+                    retrying={retryingJobId === turn.jobId}
+                    onRetry={(t) => void handleRetryWakeTurn(t.jobId)}
+                  />
                 </div>
               ),
             )}
@@ -516,14 +588,10 @@ export function ProjectPage(): React.ReactElement {
                 type="text"
                 value={messageText}
                 onChange={(e) => setMessageText(e.target.value)}
-                onCompositionStart={() => {
-                  composingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composingRef.current = false;
-                }}
+                onCompositionStart={ime.onCompositionStart}
+                onCompositionEnd={ime.onCompositionEnd}
                 onKeyDown={(e) => {
-                  if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (ime.guardFormEnter(e)) return;
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     void handleSendToLead();
@@ -542,7 +610,7 @@ export function ProjectPage(): React.ReactElement {
         </div>
       ) : null}
 
-      {/* 专项视图 2：执行线列表 */}
+      {/* 专项视图 2：专项的话题列表 */}
       {!isGroup && tab === 'topics' ? (
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -550,7 +618,7 @@ export function ProjectPage(): React.ReactElement {
               label="托管筛选"
               size="sm"
               value={custodyFilter}
-              onValueChange={setCustodyFilter}
+              onValueChange={(next) => updateUrlParams({ custody: next })}
               items={[
                 { value: 'all', label: `全部（${childTopics.length}）` },
                 { value: 'lead', label: '后台托管' },
@@ -561,60 +629,14 @@ export function ProjectPage(): React.ReactElement {
           </div>
 
           <div className="flex flex-col gap-2">
-            {filteredChildren.map((t) => {
-              const tLook = STATE_LOOK[t.tone] ?? STATE_LOOK.idle;
-              return (
-                <div
-                  key={t.id}
-                  onClick={(e) => {
-                    if (isInteractiveClickTarget(e.target, e.currentTarget)) return;
-                    openTopicPage(t.id, t.number, t.title);
-                  }}
-                  className="flex cursor-pointer flex-col gap-2 rounded-ctl border border-line bg-surface px-3.5 py-3 hover:border-line-strong md:flex-row md:items-center md:justify-between"
-                >
-                  <div className="flex min-w-0 flex-1 flex-col gap-1.5 md:flex-row md:items-center md:gap-2.5">
-                    <span className="text-[14px] font-medium leading-snug text-ink md:flex-1 md:truncate">
-                      {t.title}
-                    </span>
-                    <div className="v2-meta-row shrink-0 text-[12px] text-ink-3">
-                      {t.number ? (
-                        <span className="font-mono font-medium text-brand-ink">T{t.number}</span>
-                      ) : null}
-                      <Badge tone={tLook.tone}>{tLook.word}</Badge>
-                      <Badge tone={t.custody === 'lead' ? 'neutral' : 'brand'}>
-                        {t.custody === 'lead' ? '后台托管' : '我在手'}
-                      </Badge>
-                    </div>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      onClick={() =>
-                        void engine
-                          .setTopicCustody(t.id, t.custody === 'lead' ? 'owner' : 'lead')
-                          .then(() =>
-                            toast.success(
-                              t.custody === 'lead' ? '已接管到我在手' : '已交回负责人托管',
-                            ),
-                          )
-                      }
-                    >
-                      <ArrowRightLeft className="size-3.5" />
-                      <span>{t.custody === 'lead' ? '我来接管' : '交回托管'}</span>
-                    </Button>
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      onClick={() => openTopicRail(t.id, t.number ?? 1, t.title, false)}
-                    >
-                      <PanelRight className="size-3.5" />
-                      <span>侧栏看</span>
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
+            {filteredChildren.map((t) => (
+              <ManagedChildTopicRow
+                key={t.id}
+                topicId={t.id}
+                onOpenPage={openTopicPage}
+                onOpenRail={openTopicRail}
+              />
+            ))}
           </div>
         </div>
       ) : null}
@@ -624,7 +646,11 @@ export function ProjectPage(): React.ReactElement {
         <div className="flex flex-col gap-4">
           <section className="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
             <h2 className="m-0 text-[14px] font-semibold text-ink">项目简报</h2>
-            <p className="m-0 text-[13px] leading-relaxed text-ink-2">{detail.background}</p>
+            {detail.background ? (
+              <p className="m-0 text-[13px] leading-relaxed text-ink-2">{detail.background}</p>
+            ) : (
+              <p className="m-0 text-[13px] text-ink-3">负责人尚未写入背景说明。</p>
+            )}
             <div className="mt-2 flex flex-col gap-2">
               {detail.actions.map((act) => (
                 <div
@@ -652,39 +678,41 @@ export function ProjectPage(): React.ReactElement {
                       </Badge>
                     </div>
                   </div>
-                  <p className="m-0 text-[12px] text-ink-2">{act.summary}</p>
+                  {act.summary ? <p className="m-0 text-[12px] text-ink-2">{act.summary}</p> : null}
                 </div>
               ))}
             </div>
           </section>
 
-          {/* 消耗分布表：仅保留行首单一状态圆点，绝不和芯片随机圆点并列冲突 */}
-          <section className="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
-            <h2 className="m-0 text-[14px] font-semibold text-ink">token 花在哪</h2>
-            <div className="flex flex-col gap-1.5">
-              {detail.tokenBreakdown.map((row) => (
-                <div
-                  key={row.topicNumber}
-                  className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-[13px]"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <span
-                      className={cn(
-                        'size-[7px] shrink-0 rounded-full',
-                        STATUS_DOT[row.tone] ?? 'bg-ink-3',
-                      )}
-                      aria-hidden="true"
-                    />
-                    <TopicChip number={row.topicNumber} hubClient={hubClient} />
-                    <span className="min-w-0 flex-1 truncate text-ink-2">{row.title}</span>
+          {/* 消耗分布表：仅真实有数据时展示，统一使用全站 STATUS_DOT */}
+          {detail.tokenBreakdown.length > 0 ? (
+            <section className="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
+              <h2 className="m-0 text-[14px] font-semibold text-ink">token 花在哪</h2>
+              <div className="flex flex-col gap-1.5">
+                {detail.tokenBreakdown.map((row) => (
+                  <div
+                    key={row.topicNumber}
+                    className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-[13px]"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-2">
+                      <span
+                        className={cn(
+                          'size-[7px] shrink-0 rounded-full',
+                          getTopicStatusDotClass(row.tone),
+                        )}
+                        aria-hidden="true"
+                      />
+                      <TopicChip number={row.topicNumber} hubClient={hubClient} />
+                      <span className="min-w-0 flex-1 truncate text-ink-2">{row.title}</span>
+                    </div>
+                    <span className="shrink-0 font-mono text-[12px] font-medium text-ink tabular-nums">
+                      {row.tokensLabel}
+                    </span>
                   </div>
-                  <span className="shrink-0 font-mono text-[12px] font-medium text-ink tabular-nums">
-                    {row.tokensLabel}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </section>
+                ))}
+              </div>
+            </section>
+          ) : null}
 
           {detail.autoHandledNotes.length > 0 ? (
             <section className="flex flex-col gap-2 rounded-card border border-line bg-surface p-4">
@@ -713,6 +741,15 @@ export function ProjectPage(): React.ReactElement {
         title={project.title}
         open={upgradeOpen}
         onOpenChange={setUpgradeOpen}
+      />
+
+      <DissolveGroupDialog
+        title={project.title}
+        topicCount={childTopics.length}
+        open={dissolveOpen}
+        busy={dissolving}
+        onOpenChange={setDissolveOpen}
+        onConfirm={() => void handleConfirmDissolve()}
       />
     </div>
   );

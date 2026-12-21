@@ -1,12 +1,12 @@
 /**
  * 方案 A「静默舱」宽纸双段驾驶舱（CockpitPage）：
  * - 第一层：现在等你拍板（双列横排 5 级溯源问题卡）；
- * - 第二层：我的专项 · 委托推进中（通纸行 + 进度条 + 后台托管/我在手计数）；
- * - 第三层：我的在手话题 · 亲自下场中（待你处理 / 在做 / 待你继续 + 近期已结案折叠区）；
- * - 附：手动分组 · 纯归类网格与新建分组入口。
+ * - 第二层：我的专项 · 委托推进中（4 态筛选同步 URL、过滤已收起/已收尾、真实待决问题置顶）；
+ * - 第三层：我的在手话题 · 亲自下场中（三段分桶 + 3 天自动沉降 5 条豁免 + 已结案折叠区）；
+ * - 全部列表改用实体窄订阅（零渲染期 store.getEntity() 与全局 useWorkspaceVersion() 广播）。
  */
 import * as React from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Archive,
   ArrowRightLeft,
@@ -20,7 +20,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { STATE_LOOK, type ProjectEntity, type TopicEntity } from '@v2/shared';
+import { STATE_LOOK, type ProjectEntity } from '@v2/shared';
 import {
   useActiveRunIds,
   useAllTopicIds,
@@ -38,28 +38,48 @@ import { Badge, Button, cn } from '@v2/ui';
 import { isInteractiveClickTarget } from '@v2/features/links';
 import { buildProjectPath, buildTopicPath } from '../../routeTable';
 import { formatRelativeTime } from '../runtime/liveStages';
-import { NewTopicButton } from '../runtime/SharedBars';
-import { useWorkspace, useWorkspaceVersion } from '../runtime/WorkspaceContext';
-import { bucketDeskTopics, isNearAutoSettle } from './cockpitLogic';
+import {
+  getTopicStatusDotClass,
+  isTopicClosed,
+  useTopicCustodyToggle,
+} from '../runtime/sharedHelpers';
+import { FailedOpsRetryBar, NewTopicButton } from '../runtime/SharedBars';
+import { useEntitiesByIds, useTopicDesksByIds } from '../runtime/storeHooks';
+import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
+import {
+  bucketDeskTopics,
+  filterAndSortCockpitProjects,
+  isNearAutoSettle,
+  type ProjectStatusFilter,
+} from './cockpitLogic';
 import { CreateGroupDialog, GroupIcon } from './GroupDialogs';
 import { QuestionCard } from './QuestionCard';
 
-const STATUS_DOT: Record<string, string> = {
-  waiting: 'bg-warn',
-  stopped: 'bg-err',
-  stuck: 'bg-warn',
-  result: 'bg-ok',
-  running: 'bg-brand',
-  queued: 'bg-ink-3',
-  done: 'bg-transparent',
-  cancelled: 'bg-transparent',
-  idle: 'bg-transparent',
-};
+const PROJECT_STATUS_TABS: readonly { value: ProjectStatusFilter; label: string }[] = [
+  { value: 'active', label: '活跃' },
+  { value: 'paused', label: '已暂停' },
+  { value: 'finished', label: '已收尾' },
+  { value: 'archived', label: '已收起' },
+];
 
-function ProjectStripRow({ projectId }: { projectId: string }): React.ReactElement | null {
-  useWorkspaceVersion();
+const CLOSED_PAGE_STEP = 50;
+
+function parseProjectStatusParam(raw: string | null): ProjectStatusFilter {
+  if (raw === 'paused' || raw === 'finished' || raw === 'archived') return raw;
+  return 'active';
+}
+
+const ProjectStripRow = React.memo(function ProjectStripRow({
+  projectId,
+  hasPendingQuestion,
+}: {
+  projectId: string;
+  hasPendingQuestion: boolean;
+}): React.ReactElement | null {
+  useWorkspaceScope(`project:${projectId}`);
   const project = useProject(projectId);
   const childIds = useProjectTopicIds(projectId);
+  const childTopics = useEntitiesByIds('topic', childIds);
   const store = useStore();
   const navigate = useNavigate();
   const { engine } = useWorkspace();
@@ -67,16 +87,14 @@ function ProjectStripRow({ projectId }: { projectId: string }): React.ReactEleme
   if (!project || project.mode !== 'project') return null;
 
   const detail = engine.getProjectDetail(projectId);
-  const childTopics = childIds
-    .map((tid) => store.getEntity('topic', tid))
-    .filter((t): t is TopicEntity => Boolean(t));
   const delegatedCount = childTopics.filter((t) => t.custody === 'lead').length;
   const ownerCount = childTopics.filter((t) => t.custody === 'owner').length;
   const doneGoals = detail?.doneGoals ?? 0;
   const totalGoals = Math.max(1, detail?.totalGoals ?? 1);
   const pct = Math.min(100, Math.round((doneGoals / totalGoals) * 100));
   const look = STATE_LOOK[project.tone] ?? STATE_LOOK.idle;
-  const hasAlertDot = project.pending_count > 0 || project.running_count > 0;
+  const pendingFlag = hasPendingQuestion || project.pending_count > 0;
+  const hasAlertDot = pendingFlag || project.running_count > 0;
   const initial = (project.title.trim()[0] ?? '专').toUpperCase();
 
   const openProject = (): void => {
@@ -99,11 +117,10 @@ function ProjectStripRow({ projectId }: { projectId: string }): React.ReactEleme
       className="v2-focus flex w-full cursor-pointer flex-col gap-2.5 rounded-card border border-line bg-surface px-4 py-3.5 text-left shadow-hairline transition-colors hover:border-line-strong hover:bg-hover/30"
     >
       <div className="flex items-start gap-2.5">
-        {/* 统一左对齐状态占位（无状态点时保持等宽占位防左偏） */}
         <span
           className={cn(
             'mt-2 size-[7px] shrink-0 rounded-full',
-            hasAlertDot ? (project.pending_count > 0 ? 'bg-warn' : 'bg-brand') : 'bg-transparent',
+            hasAlertDot ? (pendingFlag ? 'bg-warn' : 'bg-brand') : 'bg-transparent',
           )}
           aria-hidden="true"
         />
@@ -116,11 +133,11 @@ function ProjectStripRow({ projectId }: { projectId: string }): React.ReactEleme
 
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-[14px] font-semibold text-ink">{project.title}</span>
+            <span className="break-words text-[14px] font-semibold text-ink">{project.title}</span>
             <div className="flex shrink-0 items-center gap-1.5">
-              <Badge tone={look.tone}>
-                {project.pending_count > 0
-                  ? `待你拍板 ${project.pending_count}`
+              <Badge tone={pendingFlag ? 'warn' : look.tone}>
+                {pendingFlag
+                  ? `待你拍板 ${Math.max(1, project.pending_count)}`
                   : project.running_count > 0
                     ? `推进中 ${project.running_count}`
                     : '待命'}
@@ -155,20 +172,21 @@ function ProjectStripRow({ projectId }: { projectId: string }): React.ReactEleme
       </div>
     </button>
   );
-}
+});
 
-function DeskTopicRow({
+const DeskTopicRow = React.memo(function DeskTopicRow({
   topicId,
   inManualGroup,
 }: {
   topicId: string;
   inManualGroup: boolean;
 }): React.ReactElement | null {
-  useWorkspaceVersion();
+  useWorkspaceScope(`extra:${topicId}`);
   const topic = useTopic(topicId);
   const store = useStore();
   const navigate = useNavigate();
   const { engine } = useWorkspace();
+  const { busyTopicId, toggleCustody } = useTopicCustodyToggle();
   if (!topic) return null;
 
   const extra = engine.getTopicExtra(topicId);
@@ -179,9 +197,7 @@ function DeskTopicRow({
     hasActiveWatcher: watchers.some((w) => w.topicId === topicId),
   });
   const look = STATE_LOOK[topic.tone] ?? STATE_LOOK.idle;
-  const dotColor = topic.unread
-    ? 'bg-brand'
-    : (STATUS_DOT[topic.tone] ?? 'bg-transparent');
+  const dotColor = getTopicStatusDotClass(topic.tone);
 
   const openTopic = (): void => {
     const path = buildTopicPath(topic.id);
@@ -197,27 +213,21 @@ function DeskTopicRow({
   };
 
   const handleCloseDesk = async (): Promise<void> => {
-    await engine.setTopicDesk(topic.id, false, 'owner');
-    toast.success(`已结案「${topic.title}」`, {
-      action: {
-        label: '撤销',
-        onClick: () => {
-          void engine.setTopicDesk(topic.id, true);
+    try {
+      await engine.setTopicDesk(topic.id, false, 'owner');
+      toast.success(`已结案「${topic.title}」`, {
+        action: {
+          label: '撤销',
+          onClick: () => {
+            void engine.setTopicDesk(topic.id, true).catch((err) => {
+              toast.error(err instanceof Error ? err.message : '撤销结案失败');
+            });
+          },
         },
-      },
-    });
-  };
-
-  const handleReturnToLead = async (): Promise<void> => {
-    await engine.setTopicCustody(topic.id, 'lead');
-    toast.success('已交回负责人后台托管', {
-      action: {
-        label: '撤销',
-        onClick: () => {
-          void engine.setTopicCustody(topic.id, 'owner');
-        },
-      },
-    });
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '结案失败');
+    }
   };
 
   return (
@@ -230,7 +240,7 @@ function DeskTopicRow({
       }}
       className="group flex cursor-pointer flex-col gap-2 rounded-ctl border border-line bg-surface px-3.5 py-3 transition-colors hover:border-line-strong hover:bg-hover/30 md:flex-row md:items-center md:justify-between md:gap-3 md:py-2.5"
     >
-      {/* 手机两行布局（标题通栏防孤字）；桌面单行并保留统一左侧状态占位 */}
+      {/* 手机两行布局（标题通栏防孤字）；桌面单行并保留统一左侧状态圆点 */}
       <div className="flex min-w-0 flex-1 items-start gap-2.5 md:items-center">
         <span
           className={cn(
@@ -243,7 +253,7 @@ function DeskTopicRow({
           <button
             type="button"
             onClick={openTopic}
-            className="v2-focus min-w-0 cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] font-medium leading-snug text-ink md:flex-1 md:truncate"
+            className="v2-focus min-w-0 cursor-pointer border-0 bg-transparent p-0 text-left text-[14px] font-medium leading-snug text-ink pointer-coarse:flex pointer-coarse:min-h-(--v2-hit) pointer-coarse:items-center md:flex-1 md:truncate"
           >
             {topic.title || '未命名话题'}
           </button>
@@ -255,6 +265,9 @@ function DeskTopicRow({
               </span>
             ) : null}
             <Badge tone={look.tone}>{look.word}</Badge>
+            {topic.unread ? (
+              <span className="size-1.5 shrink-0 rounded-full bg-brand" aria-label="未读" />
+            ) : null}
             {topic.pinned_at ? (
               <span className="inline-flex items-center gap-0.5 text-[11px] text-ink-3">
                 <Pin className="size-3" />
@@ -273,7 +286,11 @@ function DeskTopicRow({
           variant="quiet"
           size="sm"
           title={topic.unread ? '标已读' : '标回未读'}
-          onClick={() => void engine.setTopicRead(topic.id, !topic.unread)}
+          onClick={() =>
+            void engine.setTopicRead(topic.id, !topic.unread).catch((err) => {
+              toast.error(err instanceof Error ? err.message : '更新已读状态失败');
+            })
+          }
         >
           {topic.unread ? <MailOpen className="size-3.5" /> : <Mail className="size-3.5" />}
           <span className="md:hidden">{topic.unread ? '已读' : '未读'}</span>
@@ -284,7 +301,8 @@ function DeskTopicRow({
             variant="quiet"
             size="sm"
             title="交回负责人托管"
-            onClick={() => void handleReturnToLead()}
+            disabled={busyTopicId === topic.id}
+            onClick={() => void toggleCustody(topic.id, topic.custody, 'lead')}
           >
             <ArrowRightLeft className="size-3.5" />
             <span>交回托管</span>
@@ -312,18 +330,20 @@ function DeskTopicRow({
       </div>
     </div>
   );
-}
+});
 
-function ClosedTopicRow({ topicId }: { topicId: string }): React.ReactElement | null {
-  useWorkspaceVersion();
+const ClosedTopicRow = React.memo(function ClosedTopicRow({
+  topicId,
+}: {
+  topicId: string;
+}): React.ReactElement | null {
+  useWorkspaceScope(`extra:${topicId}`);
   const topic = useTopic(topicId);
   const desk = useTopicDesk(topicId);
   const store = useStore();
   const navigate = useNavigate();
   const { engine } = useWorkspace();
-  if (!topic) return null;
-  const isClosed = desk ? desk.closed : topic.dismissed;
-  if (!isClosed) return null;
+  if (!topic || !isTopicClosed(topic, desk)) return null;
 
   const extra = engine.getTopicExtra(topicId);
   const closedByLabel = extra.deskClosedBy === 'auto' ? '3 天自动沉降' : '手动结案';
@@ -358,7 +378,10 @@ function ClosedTopicRow({ topicId }: { topicId: string }): React.ReactElement | 
         variant="secondary"
         size="sm"
         onClick={() => {
-          void engine.setTopicDesk(topic.id, true).then(() => toast.success('已重开到在手话题'));
+          void engine
+            .setTopicDesk(topic.id, true)
+            .then(() => toast.success('已重开到在手话题'))
+            .catch((err) => toast.error(err instanceof Error ? err.message : '重开失败'));
         }}
       >
         <RotateCcw className="size-3.5" />
@@ -366,10 +389,14 @@ function ClosedTopicRow({ topicId }: { topicId: string }): React.ReactElement | 
       </Button>
     </div>
   );
-}
+});
 
-function ManualGroupCard({ project }: { project: ProjectEntity }): React.ReactElement {
-  useWorkspaceVersion();
+const ManualGroupCard = React.memo(function ManualGroupCard({
+  project,
+}: {
+  project: ProjectEntity;
+}): React.ReactElement {
+  useWorkspaceScope(`project:${project.id}`);
   const topicIds = useProjectTopicIds(project.id);
   const store = useStore();
   const navigate = useNavigate();
@@ -411,11 +438,9 @@ function ManualGroupCard({ project }: { project: ProjectEntity }): React.ReactEl
       </div>
     </button>
   );
-}
+});
 
 export function CockpitPage(): React.ReactElement {
-  useWorkspaceVersion();
-  const store = useStore();
   const conn = useConnMeta();
   const pendingQuestionIds = usePendingQuestionIds();
   const projectIds = useProjectIds();
@@ -424,26 +449,57 @@ export function CockpitPage(): React.ReactElement {
   const activeRunIds = useActiveRunIds();
   const { engine } = useWorkspace();
 
+  const [searchParams, setSearchParams] = useSearchParams();
+  const projectStatusFilter = parseProjectStatusParam(searchParams.get('pstatus'));
+
+  const projects = useEntitiesByIds('project', projectIds);
+  const deskTopics = useEntitiesByIds('topic', deskTopicIds);
+  const pendingQuestions = useEntitiesByIds('question', pendingQuestionIds);
+  const allTopics = useEntitiesByIds('topic', allTopicIds);
+  const allDesks = useTopicDesksByIds(allTopicIds);
+
   const [createGroupOpen, setCreateGroupOpen] = React.useState(false);
   const [closedOpen, setClosedOpen] = React.useState(false);
+  const [closedLimit, setClosedLimit] = React.useState(CLOSED_PAGE_STEP);
 
-  const projects = projectIds
-    .map((pid) => store.getEntity('project', pid))
-    .filter((p): p is ProjectEntity => Boolean(p));
-  const managedProjects = projects.filter((p) => p.mode === 'project');
-  const manualGroups = projects.filter((p) => p.mode === 'group');
-  const groupIdSet = new Set(manualGroups.map((g) => g.id));
+  const pendingQuestionProjectIds = React.useMemo(() => {
+    const set = new Set<string>();
+    for (const q of pendingQuestions) {
+      if (q.status === 'open' && q.project_id) set.add(q.project_id);
+    }
+    return set;
+  }, [pendingQuestions]);
 
-  const deskTopics = deskTopicIds
-    .map((tid) => store.getEntity('topic', tid))
-    .filter((t): t is TopicEntity => Boolean(t));
-  const buckets = bucketDeskTopics(deskTopics);
+  const managedProjects = React.useMemo(
+    () =>
+      filterAndSortCockpitProjects(projects, pendingQuestionProjectIds, {
+        statusFilter: projectStatusFilter,
+      }),
+    [pendingQuestionProjectIds, projectStatusFilter, projects],
+  );
 
-  const closedTopicIds = allTopicIds.filter((tid) => {
-    const d = store.getEntity('topic_desk', tid);
-    const t = store.getEntity('topic', tid);
-    return d ? d.closed : Boolean(t?.dismissed);
-  });
+  const manualGroups = React.useMemo(
+    () => projects.filter((p) => p.mode === 'group' && p.status !== 'archived'),
+    [projects],
+  );
+  const groupIdSet = React.useMemo(() => new Set(manualGroups.map((g) => g.id)), [manualGroups]);
+
+  const buckets = React.useMemo(() => bucketDeskTopics(deskTopics), [deskTopics]);
+
+  const closedTopicIds = React.useMemo(() => {
+    const ids: string[] = [];
+    for (const t of allTopics) {
+      if (isTopicClosed(t, allDesks.get(t.id))) ids.push(t.id);
+    }
+    return ids;
+  }, [allDesks, allTopics]);
+
+  const setProjectStatusFilter = (next: ProjectStatusFilter): void => {
+    const params = new URLSearchParams(searchParams);
+    if (next === 'active') params.delete('pstatus');
+    else params.set('pstatus', next);
+    setSearchParams(params, { replace: true });
+  };
 
   const isEmpty =
     allTopicIds.length === 0 && projectIds.length === 0 && pendingQuestionIds.length === 0;
@@ -477,6 +533,8 @@ export function CockpitPage(): React.ReactElement {
         </div>
       </div>
 
+      <FailedOpsRetryBar />
+
       {/* 第一层：现在等你拍板（双列横排） */}
       <section aria-label="现在等你拍板" className="flex flex-col gap-3">
         <div className="flex items-center justify-between">
@@ -503,21 +561,53 @@ export function CockpitPage(): React.ReactElement {
         )}
       </section>
 
-      {/* 第二层：我的专项 · 委托推进中 */}
+      {/* 第二层：我的专项 · 委托推进中（含 4 态筛选 + 待决置顶） */}
       <section aria-label="我的专项" className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="m-0 text-[14px] font-semibold text-ink">
             我的专项 · 委托推进中（{managedProjects.length}）
           </h2>
+          <div
+            role="group"
+            aria-label="按专项状态筛选"
+            className="v2-scroll-fade-x flex items-center gap-1 pr-4"
+          >
+            {PROJECT_STATUS_TABS.map((item) => {
+              const active = projectStatusFilter === item.value;
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  aria-pressed={active}
+                  data-project-status-filter={item.value}
+                  onClick={() => setProjectStatusFilter(item.value)}
+                  className={cn(
+                    'v2-focus inline-flex h-7 shrink-0 cursor-pointer items-center whitespace-nowrap rounded-full border px-2.5 text-[12px] font-medium transition-colors pointer-coarse:min-h-(--v2-hit)',
+                    active
+                      ? 'border-brand-line bg-brand-tint text-brand-ink'
+                      : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:bg-hover hover:text-ink',
+                  )}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
         {managedProjects.length === 0 ? (
           <div className="rounded-card border border-line bg-surface px-4 py-3 text-[13px] text-ink-3">
-            还没有开启负责人的专项，可以先建手动分组，需要推进时再一键开启负责人。
+            {projectStatusFilter === 'active'
+              ? '还没有开启负责人的活跃专项，可以先建手动分组，需要推进时再一键开启负责人。'
+              : '该状态下暂时没有专项。'}
           </div>
         ) : (
           <div className="flex flex-col gap-2.5">
             {managedProjects.map((proj) => (
-              <ProjectStripRow key={proj.id} projectId={proj.id} />
+              <ProjectStripRow
+                key={proj.id}
+                projectId={proj.id}
+                hasPendingQuestion={pendingQuestionProjectIds.has(proj.id)}
+              />
             ))}
           </div>
         )}
@@ -606,9 +696,18 @@ export function CockpitPage(): React.ReactElement {
             </button>
             {closedOpen ? (
               <div className="flex flex-col gap-1.5 border-t border-line p-2.5">
-                {closedTopicIds.map((tid) => (
+                {closedTopicIds.slice(0, closedLimit).map((tid) => (
                   <ClosedTopicRow key={tid} topicId={tid} />
                 ))}
+                {closedTopicIds.length > closedLimit ? (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    onClick={() => setClosedLimit((n) => n + CLOSED_PAGE_STEP)}
+                  >
+                    显示更早 {Math.min(CLOSED_PAGE_STEP, closedTopicIds.length - closedLimit)} 条（共剩余 {closedTopicIds.length - closedLimit} 条）
+                  </Button>
+                ) : null}
               </div>
             ) : null}
           </div>

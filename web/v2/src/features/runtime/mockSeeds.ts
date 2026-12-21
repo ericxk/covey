@@ -28,6 +28,20 @@ export interface MockSeedBundle {
   watchers: WatcherItem[];
 }
 
+export function createEmptySeedBundle(): MockSeedBundle {
+  return {
+    turnsByTopic: {},
+    questionsById: {},
+    projectsById: {},
+    topicExtras: {},
+    butlerTracks: [],
+    butlerQueued: [],
+    branchesByOrigin: {},
+    sessionHealthByScope: {},
+    watchers: [],
+  };
+}
+
 export function createDemoBootstrapPayload(nowSec: number = Math.floor(Date.now() / 1000)): BootstrapPayload {
   return {
     generation: 'gen-v2-demo',
@@ -83,7 +97,7 @@ export function createDemoBootstrapPayload(nowSec: number = Math.floor(Date.now(
         number: 104,
         title: '整理月度服务稳定性巡检与告警降噪方案',
         tone: 'idle',
-        project_id: 'g_1',
+        project_id: null,
         custody: 'owner',
         pinned_at: null,
         unread: false,
@@ -137,7 +151,7 @@ export function createDemoBootstrapPayload(nowSec: number = Math.floor(Date.now(
         mode: 'project',
         status: 'active',
         tone: 'waiting',
-        lead_attention: '有 1 项发布前取舍等你拍板，其余 2 条执行线按计划推进',
+        lead_attention: '有 1 项发布前取舍等你拍板，其余 2 个话题按计划推进',
         pending_count: 1,
         running_count: 1,
         updated_at: nowSec - 45,
@@ -408,13 +422,13 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
           track: 0,
           status: 'done',
           isWakeTurn: true,
-          wakeTitle: '收到 T103 完成回执，已更新项目简报并核对下一阶段依赖',
+          wakeTitle: '收到 T103 交付结果，已更新项目简报并核对下一阶段依赖',
           replyQuote: { speaker: 'wake', timeLabel: '06:58' },
           text: '已核对 T103 实测结论，本地与网络盘双模式均无阻塞项，已将简报动作「存储盘型与清理验收」标为做完。',
           createdAt: nowSec - 1600,
           startedAt: nowSec - 1640,
           steps: [
-            { job_key: 'job_lead_p1_w1', step_seq: 1, kind: 'stage', status: 'done', payload: { title: '读取 T103 交付回执' } },
+            { job_key: 'job_lead_p1_w1', step_seq: 1, kind: 'stage', status: 'done', payload: { title: '读取 T103 交付结果' } },
             { job_key: 'job_lead_p1_w1', step_seq: 2, kind: 'tool', status: 'done', payload: { name: '刷新目标检查表与动作状态' } },
           ],
           metrics: {
@@ -433,10 +447,10 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
           track: 0,
           status: 'stopped',
           isWakeTurn: true,
-          wakeTitle: '唤醒核查 T106 滚动帧率时连接上游超时',
+          wakeTitle: '自动核查 T106 滚动帧率时连接上游超时',
           failureReason: '上游模型连接超时（15 分钟无首包，已自动止损）',
           replyQuote: { speaker: 'wake', timeLabel: '07:10' },
-          text: '该次无声唤醒轮在等待首包阶段超时中止，已保留现场记录，点「重试」可重新汇总 T106 的最新结果。',
+          text: '该次自动调度在等待首包阶段超时停住，已保留现场记录，点「重试」可重新汇总 T106 的最新结果。',
           createdAt: nowSec - 960,
           startedAt: nowSec - 1200,
           metrics: {
@@ -444,7 +458,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
             elapsedSec: 240,
             cacheHitPct: 88,
             speedTokPerSec: 0,
-            memoryNotes: ['失败唤醒轮必须外显原因与重试入口'],
+            memoryNotes: ['停住的调度轮必须外显原因与重试入口'],
           },
         },
       ],
@@ -470,7 +484,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
           track: 0,
           status: 'done',
           dispatchTargetNumber: 101,
-          text: '已把双端截图复验交由 T101 跟进，同时保留一条支线核对 T103 的基准清理记录。',
+          text: '已把双端截图复验交由 T101 跟进，同时另起一项核对 T103 的基准清理记录。',
           createdAt: nowSec - 420,
           startedAt: nowSec - 460,
         },
@@ -481,7 +495,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
           topicId: 'butler',
           role: 'agent',
           track: 0,
-          trackLabel: '主线',
+          trackLabel: '主对话',
           status: 'running',
           replyQuote: { speaker: 'owner', timeLabel: '07:24', excerpt: '帮我看下今天工作台体验升级的卡点' },
           text: '',
@@ -504,7 +518,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
           topicId: 'butler',
           role: 'agent',
           track: 1,
-          trackLabel: '支线 1',
+          trackLabel: '并行事项 1',
           status: 'running',
           replyQuote: { speaker: 'owner', timeLabel: '07:26', excerpt: '并行核一下 T103 的存储清理结果' },
           text: '正在汇总 T103 的实测数据与目录配额校验报告。',
@@ -561,7 +575,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
             label: '先并行灰度 1 周，旧重度页外链直达',
             recommended: true,
             costIfNot: '若跳过并行观察直接全量替换，尚未迁完的旧页无法即时回退。',
-            description: '主工作流立即切到新界面，旧重度页通过新标签页外链直达，零互踢。',
+            description: '主工作流立即切到新界面，旧重度页通过新标签页外链直达，互不挤掉登录。',
           },
           {
             id: 'opt_branch_wait',
@@ -611,7 +625,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
           },
         ],
         railTopicNumbers: [
-          { number: 101, topicId: 't_101', shortTitle: '双端排版核验', tag: '亲管中' },
+          { number: 101, topicId: 't_101', shortTitle: '双端排版核验', tag: '我在手' },
           { number: 102, topicId: 't_102', shortTitle: '认证回调排查', tag: '等你拍板' },
           { number: 103, topicId: 't_103', shortTitle: '存储清理验证', tag: '刚交回' },
           { number: 88, shortTitle: '会话隔离复盘', tag: '更早' },
@@ -625,7 +639,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
             custody: 'lead',
             statusTag: '刚交回 · 复审通过',
             updatedAt: nowSec - 1800,
-            body: '1. 自动识别本机盘与网络盘，零额外配置项，默认体验全员一致；\n2. 缓存目录清理按全机器跨机器人引用集加 24 小时宽限期执行，2 GiB 上限与 30 天有效期实测无误删；\n3. 与 T101、T102 衔接的元数据读写耗时稳定在 8 ms 以内，可随时随主干合入。',
+            body: '1. 自动识别本机盘与网络盘，无需额外配置项，默认体验全员一致；\n2. 缓存目录清理按全机器跨机器人引用集加 24 小时宽限期执行，2 GiB 上限与 30 天有效期实测无误删；\n3. 与 T101、T102 衔接的元数据读写耗时稳定在 8 ms 以内，可随时随主干合入。',
           },
           {
             id: 'dlv_101',
@@ -633,14 +647,14 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
             topicNumber: 101,
             topicTitle: '验证工作台新导航与双端排版细节',
             custody: 'owner',
-            statusTag: '亲管中 · 在做',
+            statusTag: '我在手 · 在做',
             updatedAt: nowSec - 45,
             body: '已将驾驶舱「现在等你拍板 / 我的专项 / 我的在手话题」收进单页视野，并同步修正了芯片圆点冲突、窄屏孤字折行、筛选条硬切半字以及折行行首前导点问题。正在跑 `T101` 最终无头浏览器双端核验。',
           },
         ],
         dispatchCluster: [
           { id: 'dc_1', topicNumber: 101, topicId: 't_101', summary: '派发双端截图与对比度复验', timeLabel: '07:25' },
-          { id: 'dc_2', topicNumber: 102, topicId: 't_102', summary: '收回归档并生成灰度决策卡', timeLabel: '07:18' },
+          { id: 'dc_2', topicNumber: 102, topicId: 't_102', summary: '收回进展并生成灰度决策卡', timeLabel: '07:18' },
           { id: 'dc_3', topicNumber: 103, topicId: 't_103', summary: '确认基准通过并回填简报进度', timeLabel: '06:58' },
         ],
         autoHandledNotes: [
@@ -725,8 +739,8 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
         trackSeq: 12,
         jobId: '4010',
         jobKey: 'job_butler_main',
-        label: '主线',
-        summary: '梳理工作台体验升级当前阻塞项与优先级',
+        label: '主对话',
+        summary: '整理工作台体验升级当前阻塞项与优先级',
         status: 'running',
         startedAt: nowSec - 210,
         turnId: 'turn_butler_t0',
@@ -744,7 +758,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
         trackSeq: 1,
         jobId: '4011',
         jobKey: 'job_butler_s1',
-        label: '支线 1',
+        label: '并行事项 1',
         summary: '并行核对 T103 存储清理基准与配额回收结果',
         status: 'running',
         startedAt: nowSec - 74,
@@ -764,9 +778,11 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
     butlerQueued: [
       {
         id: 'bq_1',
+        jobId: '4012',
         order: 1,
         text: '等这两件事跑完后，顺便帮我整理一份今天能发给团队看的简短进展。',
         createdAt: nowSec - 30,
+        rev: 1,
       },
     ],
     branchesByOrigin: {
@@ -777,6 +793,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
         originTitle: '验证工作台新导航与双端排版细节',
         state: 'exploring',
         quiet: true,
+        persisted: true,
         excerpt: '重点核对桌面并排对照切窄屏时的抽屉降级，以及静默共创并回后原话题的待附入提示条样式。',
         createdAt: nowSec - 600,
         updatedAt: nowSec - 180,
@@ -841,6 +858,8 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
           active: true,
           scope: '管家当前会话',
           fromModel: 'Claude Opus',
+          fromModelKey: 'claude:claude-opus-4-6',
+          fromEffort: 'high',
           toModel: 'Gemini 4 Neon',
           reason: '原模型短暂限流，已自动切换备用模型继续执行',
         },
@@ -880,17 +899,21 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
         id: 'tm_bg_1',
         kind: 'bg',
         topicId: 't_101',
+        bgId: 'bg-01a2b3c4',
         title: '双端截图对比脚本（build-visual-check）',
         statusText: '本机长命令运行中 · 已跑 1 分 35 秒',
         canStop: true,
+        rev: 1,
       },
       {
         id: 'tm_rev_1',
         kind: 'revisit',
         topicId: 't_102',
+        setAt: nowSec - 1200,
         title: 'Covey 将于 08:00 自动回看：复查构建流水线状态',
         statusText: '条件满足就提前：每 10 分钟检查一次',
         canStop: true,
+        rev: 1,
       },
       {
         id: 'tm_sch_1',
@@ -900,19 +923,20 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
         statusText: '周期任务已启用',
         scheduleHint: '下次 09:00',
         canStop: false,
+        rev: 1,
       },
     ],
   };
 }
 
-/** 对未命中预置样例的任意 EntityStore 话题生成确定性详情回退。 */
+/** 仅在演示/单测模式下为缺失详情的 EntityStore 话题提供样例回退（在线模式绝不调用）。 */
 export function buildFallbackTopicTurns(topic: TopicEntity): ConversationTurnDetail[] {
   const numText = topic.number ? `T${topic.number}` : topic.id;
   return [
     {
       id: `fb_${topic.id}_1`,
       jobKey: topic.last_job_key || `job_${topic.id}`,
-      jobId: `9${topic.number ?? 10}`,
+      jobId: `${9000 + (topic.number ?? 10)}`,
       topicId: topic.id,
       role: 'agent',
       track: 0,
@@ -926,24 +950,31 @@ export function buildFallbackTopicTurns(topic: TopicEntity): ConversationTurnDet
               : 'done',
       failureReason: topic.failure_reason,
       replyQuote: { speaker: 'owner', timeLabel: '最近', excerpt: topic.title || numText },
-      text: topic.summary || `${numText} 当前已接入实时状态，可直接在这里继续补充或发起静默共创。`,
+      text: topic.summary || `${numText} 已就绪，可直接在这里继续补充或发起静默共创。`,
       createdAt: topic.updated_at,
       startedAt: topic.updated_at,
     },
   ];
 }
 
-/** 对未命中预置样例的任意 EntityStore 问题卡生成 5 级出处详情回退。 */
+/** 仅在演示/单测模式下为缺失详情的问题卡提供样例选项（在线模式走真实 REST，不伪造选项）。 */
 export function buildFallbackQuestionDetail(
   question: QuestionEntity,
   resolveTopic: (id: string) => TopicEntity | undefined,
+  resolveTopicIdByNumber?: (num: number) => string | undefined,
 ): QuestionDetail {
   const primaryTopic = resolveTopic(question.topic_id);
-  const explicit = (question.source_topics ?? []).map((num) => ({
-    number: num,
-    title: primaryTopic?.number === num ? primaryTopic.title : undefined,
-    custody: primaryTopic?.number === num ? primaryTopic.custody : ('' as const),
-  }));
+  const explicit = (question.source_topics ?? []).map((num) => {
+    const tid =
+      primaryTopic?.number === num ? primaryTopic.id : resolveTopicIdByNumber?.(num);
+    const matched = tid ? resolveTopic(tid) : undefined;
+    return {
+      number: num,
+      topicId: tid,
+      title: matched?.title,
+      custody: matched?.custody ?? ('' as const),
+    };
+  });
   const resolved = resolveFiveLevelQuestionSources({
     explicitSources: explicit,
     fallbackTexts: [question.summary, question.title],
@@ -975,7 +1006,7 @@ export function buildFallbackQuestionDetail(
   };
 }
 
-/** 对未命中预置样例的任意 EntityStore 专项/分组生成详情回退。 */
+/** 仅在演示/单测模式下生成专项样例详情（绝不编造虚假 token 数字）。 */
 export function buildFallbackProjectDetail(
   project: ProjectEntity,
   childTopics: readonly TopicEntity[],
@@ -984,7 +1015,7 @@ export function buildFallbackProjectDetail(
     number: t.number ?? 1,
     topicId: t.id,
     shortTitle: (t.title || '话题').slice(0, 12),
-    tag: t.custody === 'lead' ? '托管' : '亲管中',
+    tag: t.custody === 'lead' ? '托管' : '我在手',
   }));
   const deliverables = childTopics.slice(0, 3).map((t) => ({
     id: `dlv_${t.id}`,
@@ -994,13 +1025,13 @@ export function buildFallbackProjectDetail(
     custody: t.custody,
     statusTag: t.custody === 'lead' ? '后台托管' : '我在手',
     updatedAt: t.updated_at,
-    body: t.summary || '该执行线已同步最新状态，可点右上按钮打开右侧抽屉或并排对照原文。',
+    body: t.summary || '可点右上按钮打开右侧抽屉或并排对照原文。',
   }));
   return {
     projectId: project.id,
     avatarColor: '#0F766E',
     avatarIcon: project.mode === 'group' ? 'folder' : 'compass',
-    background: project.lead_attention || '围绕当前专项拆分并跟进多条话题执行线。',
+    background: project.lead_attention || '围绕当前专项拆分并跟进多个话题。',
     goal: `协同推进 ${childTopics.length} 个关联话题，收敛关键结论与交付证据。`,
     doneGoals: childTopics.filter((t) => t.tone === 'done' || t.tone === 'result').length,
     totalGoals: Math.max(1, childTopics.length),
@@ -1024,18 +1055,10 @@ export function buildFallbackProjectDetail(
       id: `dc_fb_${idx}`,
       topicNumber: t.number ?? idx + 1,
       topicId: t.id,
-      summary: t.title || '已更新执行线进展',
+      summary: t.title || '已更新话题进展',
       timeLabel: '最近',
     })),
     autoHandledNotes: [],
-    tokenBreakdown: childTopics.slice(0, 4).map((t) => ({
-      topicNumber: t.number ?? 1,
-      title: t.title || '话题',
-      tone:
-        t.tone === 'waiting' || t.tone === 'running' || t.tone === 'done' || t.tone === 'stopped'
-          ? t.tone
-          : 'done',
-      tokensLabel: '12.0 万',
-    })),
+    tokenBreakdown: [],
   };
 }

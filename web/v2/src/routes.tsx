@@ -28,6 +28,8 @@ import {
   FeatureWorkspaceProvider,
   NewTopicDialog,
   RightRailFeaturePortal,
+  useImeGuard,
+  useWorkspace,
 } from '@v2/features/runtime';
 import {
   buildTopicPath,
@@ -98,12 +100,15 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
   const location = useLocation();
   const navigate = useNavigate();
   const conn = useConnMeta();
+  const { engine } = useWorkspace();
   const parsed = parseTopicNumberParam(rawNum);
   const localId = useTopicIdByNumber(parsed);
   const [error, setError] = React.useState<string | null>(null);
+  const [retryToken, setRetryToken] = React.useState(0);
   const suffix = `${location.search}${location.hash}`;
   const readyToLookup =
     conn.bootstrapped || conn.connState === 'offline' || conn.connState === 'halted';
+  const lookupPhase = conn.bootstrapped ? 'bootstrapped' : readyToLookup ? 'degraded' : 'waiting';
 
   React.useEffect(() => {
     setError(null);
@@ -116,14 +121,18 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
         if (!topic || typeof topic.id !== 'string' || !topic.id.trim()) {
           throw new Error('服务端未返回有效的话题标识');
         }
-        navigate(`${buildTopicPath(topic.id)}${suffix}`, { replace: true });
+        engine.cacheFetchedTopic(topic);
+        navigate(`${buildTopicPath(topic.id)}${suffix}`, {
+          replace: true,
+          state: { prefetchedTopic: topic },
+        });
       })
       .catch((err) => {
         if (ctrl.signal.aborted) return;
         setError(err instanceof Error ? err.message : '未能解析该话题编号');
       });
     return () => ctrl.abort();
-  }, [hubClient, localId, navigate, parsed, readyToLookup, suffix]);
+  }, [engine, hubClient, localId, lookupPhase, navigate, parsed, readyToLookup, retryToken, suffix]);
 
   if (parsed === null) {
     return (
@@ -136,8 +145,18 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
     return <Navigate to={`${buildTopicPath(localId)}${suffix}`} replace />;
   }
   return (
-    <div className="rounded-card border border-line bg-surface p-5 text-[14px] text-ink-2">
-      {error ? `找不到 T${parsed}：${error}` : `正在按号解析 T${parsed}…`}
+    <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 text-[14px] text-ink-2">
+      <div>{error ? `找不到 T${parsed}：${error}` : `正在按号解析 T${parsed}…`}</div>
+      {error ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => setRetryToken((n) => n + 1)}>
+            重新查询
+          </Button>
+          <Button variant="quiet" size="sm" onClick={() => navigate('/')}>
+            回到驾驶舱
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -283,6 +302,7 @@ function AuthPageView({
   const [pollingApproval, setPollingApproval] = React.useState(false);
   const [status, setStatus] = React.useState<AuthStatusNotice | null>(null);
   const [busy, setBusy] = React.useState(false);
+  const ime = useImeGuard();
 
   const submittedPairTokenRef = React.useRef<string | null>(null);
   const approvalAbortRef = React.useRef<AbortController | null>(null);
@@ -484,6 +504,11 @@ function AuthPageView({
                 id="v2-pair-input"
                 value={pairCode}
                 onChange={(e) => setPairCode(e.target.value)}
+                onCompositionStart={ime.onCompositionStart}
+                onCompositionEnd={ime.onCompositionEnd}
+                onKeyDown={(e) => {
+                  ime.guardFormEnter(e);
+                }}
                 placeholder="输入终端生成的配对码"
               />
               <Button type="submit" variant="secondary" disabled={busy || !pairCode.trim()}>
@@ -508,6 +533,11 @@ function AuthPageView({
                 autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                onCompositionStart={ime.onCompositionStart}
+                onCompositionEnd={ime.onCompositionEnd}
+                onKeyDown={(e) => {
+                  ime.guardFormEnter(e);
+                }}
                 placeholder="输入本地主口令"
               />
               <Button type="submit" variant="secondary" disabled={busy || !password}>

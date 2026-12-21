@@ -79,7 +79,7 @@ const STAGE_TABLE: Record<ExtendedLiveStage, LiveStageMeta> = {
   },
   waiting_user: {
     key: 'waiting_user',
-    label: '等你回答或确认',
+    label: '等你确认或回复',
     shortLabel: '等你',
     tone: 'warn',
   },
@@ -217,14 +217,13 @@ export function groupStepsIntoChapters(steps: readonly TurnStepEntity[]): Proces
       current.steps.push(step);
       const tail = chapters[chapters.length - 1];
       if (tail) {
-        tail.status =
-          step.status === 'failed'
-            ? 'failed'
-            : step.status === 'running'
-              ? 'running'
-              : tail.status === 'failed'
-                ? 'failed'
-                : 'done';
+        if (current.steps.some((s) => s.status === 'failed')) {
+          tail.status = 'failed';
+        } else if (current.steps.some((s) => s.status === 'running')) {
+          tail.status = 'running';
+        } else {
+          tail.status = 'done';
+        }
       }
     }
   }

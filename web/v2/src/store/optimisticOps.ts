@@ -75,24 +75,50 @@ export function deriveOptimisticPatch(req: HubOpRequest): OptimisticPatch | unde
       return {
         entity: 'topic',
         id: topicId,
-        fields: { pinned_at: p.pinned === false ? null : Math.floor(Date.now() / 1000) },
+        fields: {
+          pinned_at:
+            p.pinned === false
+              ? null
+              : typeof p.at === 'number' && Number.isFinite(p.at) && p.at > 0
+                ? p.at
+                : Math.floor(Date.now() / 1000),
+        },
       };
     case 'topic_rename':
       if (!topicId || typeof p.title !== 'string') return undefined;
       return { entity: 'topic', id: topicId, fields: { title: p.title } };
-    case 'topic_custody':
-      if (!topicId || (p.custody !== 'owner' && p.custody !== 'lead')) return undefined;
-      return { entity: 'topic', id: topicId, fields: { custody: p.custody } };
-    case 'topic_desk':
+    case 'topic_move': {
       if (!topicId) return undefined;
-      return {
-        entity: 'topic_desk',
-        id: topicId,
-        fields: {
-          ...(typeof p.in_desk === 'boolean' ? { in_desk: p.in_desk } : {}),
-          ...(typeof p.closed === 'boolean' ? { closed: p.closed } : {}),
-        },
-      };
+      const rawKey = 'project_key' in p ? p.project_key : p.project_id;
+      const nextProjectId =
+        typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : null;
+      return { entity: 'topic', id: topicId, fields: { project_id: nextProjectId } };
+    }
+    case 'topic_custody': {
+      if (!topicId) return undefined;
+      const nextCustody =
+        p.custody === 'owner' || p.custody === 'owner_driven'
+          ? 'owner'
+          : p.custody === 'lead' || p.custody === 'delegated'
+            ? 'lead'
+            : null;
+      if (!nextCustody) return undefined;
+      return { entity: 'topic', id: topicId, fields: { custody: nextCustody } };
+    }
+    case 'topic_desk': {
+      if (!topicId) return undefined;
+      if (p.state === 'open') {
+        return { entity: 'topic_desk', id: topicId, fields: { in_desk: true, closed: false } };
+      }
+      if (p.state === 'closed') {
+        return { entity: 'topic_desk', id: topicId, fields: { in_desk: false, closed: true } };
+      }
+      const fields: Record<string, unknown> = {};
+      if (typeof p.in_desk === 'boolean') fields.in_desk = p.in_desk;
+      if (typeof p.closed === 'boolean') fields.closed = p.closed;
+      if (Object.keys(fields).length === 0) return undefined;
+      return { entity: 'topic_desk', id: topicId, fields };
+    }
     case 'project_update':
       if (!projectId || typeof p.title !== 'string') return undefined;
       return { entity: 'project', id: projectId, fields: { title: p.title } };

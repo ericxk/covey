@@ -1,15 +1,16 @@
 /**
  * 三角色共享顶底栏组件：
  * - FailoverBar：备用模型接管横幅 + 一键切回原模型；
- * - ModelConfigBar：统一底部配置栏（分块排版，折行绝不在行首出现孤立前导点）；
+ * - FailedOpsRetryBar：写操作失败后支持按原 opId 幂等重试（接入 useInflightOps + retryOptimisticOp）；
+ * - ModelConfigBar：统一底部配置栏（在线无上报时不伪造假参数）；
  * - SessionChip：上下文水位胶囊，点击打开统一运行监视抽屉；
- * - NewTopicDialog：全站统一“+ 新话题”创建弹窗。
+ * - NewTopicDialog：全站统一“+ 新话题”创建弹窗（独立弹窗 Context，带 IME 防误提交守卫）。
  */
 import * as React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Activity, AlertTriangle, Plus, RotateCcw, SlidersHorizontal } from 'lucide-react';
+import { Activity, AlertTriangle, Plus, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { useProjectIds, useStore } from '@v2/store';
+import { retryOptimisticOp, useInflightOps, useProjectIds, useStore } from '@v2/store';
 import {
   Badge,
   Button,
@@ -20,7 +21,14 @@ import {
   Input,
 } from '@v2/ui';
 import { buildTopicPath } from '../../routeTable';
-import { useWorkspace, useWorkspaceVersion } from './WorkspaceContext';
+import { useImeGuard } from './sharedHelpers';
+import { useEntitiesByIds } from './storeHooks';
+import {
+  useNewTopicDialogActions,
+  useNewTopicDialogState,
+  useWorkspace,
+  useWorkspaceScope,
+} from './WorkspaceContext';
 
 const SCOPE_LABELS: Record<string, string> = {
   global: '全局主配置',
@@ -30,12 +38,12 @@ const SCOPE_LABELS: Record<string, string> = {
 };
 
 export function FailoverBar({ scopeKey }: { scopeKey: string }): React.ReactElement | null {
-  useWorkspaceVersion();
+  useWorkspaceScope(`health:${scopeKey}`);
   const { engine } = useWorkspace();
   const health = engine.getSessionHealth(scopeKey);
   const [busy, setBusy] = React.useState(false);
 
-  if (!health.failover?.active) return null;
+  if (!health?.failover?.active) return null;
   const fo = health.failover;
 
   const handleRevert = async (): Promise<void> => {
@@ -72,17 +80,96 @@ export function FailoverBar({ scopeKey }: { scopeKey: string }): React.ReactElem
   );
 }
 
+/** 失败写操作重试条：复用原 client_op_id 发起幂等重试或关闭提示。 */
+export function FailedOpsRetryBar(): React.ReactElement | null {
+  const store = useStore();
+  const { hubClient } = useWorkspace();
+  const inflight = useInflightOps();
+  const [retryingId, setRetryingId] = React.useState<string | null>(null);
+
+  const failedOps = React.useMemo(
+    () => inflight.filter((op) => op.status === 'failed'),
+    [inflight],
+  );
+  if (failedOps.length === 0) return null;
+
+  const latest = failedOps[failedOps.length - 1];
+
+  const handleRetry = async (): Promise<void> => {
+    if (retryingId) return;
+    setRetryingId(latest.opId);
+    try {
+      await retryOptimisticOp(store, hubClient, latest.opId);
+      toast.success('已按原操作号重试成功');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '重试仍未成功');
+    } finally {
+      setRetryingId(null);
+    }
+  };
+
+  return (
+    <div
+      role="alert"
+      data-failed-op-bar="true"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-err-line bg-surface px-3.5 py-2 text-[12px] text-err-ink"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <AlertTriangle className="size-3.5 shrink-0" />
+        <span className="truncate">
+          {failedOps.length > 1
+            ? `有 ${failedOps.length} 项操作未送达：${latest.error?.message || '请检查连接后重试'}`
+            : `操作未送达（已回滚）：${latest.error?.message || '请检查连接后重试'}`}
+        </span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={retryingId === latest.opId}
+          onClick={() => void handleRetry()}
+        >
+          <RotateCcw className={cn('size-3', retryingId === latest.opId && 'v2-spin')} />
+          <span>按原编号重试</span>
+        </Button>
+        <Button variant="quiet" size="sm" onClick={() => store.dismissFailedOps()}>
+          <X className="size-3.5" />
+          <span className="sr-only">关闭错误提示</span>
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function ModelConfigBar({
   scopeKey,
   className,
 }: {
   scopeKey: string;
   className?: string;
-}): React.ReactElement {
-  useWorkspaceVersion();
+}): React.ReactElement | null {
+  useWorkspaceScope(`health:${scopeKey}`);
   const { engine } = useWorkspace();
   const health = engine.getSessionHealth(scopeKey);
   const [busy, setBusy] = React.useState(false);
+
+  if (!health) {
+    return (
+      <div
+        data-model-config-bar={scopeKey}
+        className={cn(
+          'flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-[12px] text-ink-3',
+          className,
+        )}
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <SlidersHorizontal className="size-3.5 shrink-0" />
+          <span>沿用全局模型配置（发送后显示实时用量）</span>
+        </span>
+      </div>
+    );
+  }
+
   const isOverridden =
     health.configScope === 'project_override' || health.configScope === 'topic_override';
 
@@ -144,12 +231,17 @@ export function SessionChip({
   scopeKey: string;
   targetId: string;
 }): React.ReactElement {
-  useWorkspaceVersion();
+  useWorkspaceScope(`health:${scopeKey}`);
   const store = useStore();
   const { engine } = useWorkspace();
   const health = engine.getSessionHealth(scopeKey);
-  const tone =
-    health.contextPct >= 80 ? 'err' : health.contextPct >= 65 ? 'warn' : 'brand';
+  const tone = !health
+    ? 'neutral'
+    : health.contextPct >= 80
+      ? 'err'
+      : health.contextPct >= 65
+        ? 'warn'
+        : 'brand';
 
   return (
     <button
@@ -161,15 +253,27 @@ export function SessionChip({
         })
       }
       className="v2-focus inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 text-[12px] font-medium text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
-      title={`上下文已用 ${health.usedTokensLabel} / ${health.maxTokensLabel}，点此打开运行监视`}
+      title={
+        health
+          ? `上下文已用 ${health.usedTokensLabel} / ${health.maxTokensLabel}，点此打开运行监视`
+          : '打开运行监视'
+      }
     >
       <Activity
         className={cn(
           'size-3.5 shrink-0',
-          tone === 'err' ? 'text-err-ink' : tone === 'warn' ? 'text-warn-ink' : 'text-brand-ink',
+          tone === 'err'
+            ? 'text-err-ink'
+            : tone === 'warn'
+              ? 'text-warn-ink'
+              : tone === 'brand'
+                ? 'text-brand-ink'
+                : 'text-ink-3',
         )}
       />
-      <span className="font-mono tabular-nums text-ink">{health.contextPct}%</span>
+      <span className="font-mono tabular-nums text-ink">
+        {health ? `${health.contextPct}%` : '运行监视'}
+      </span>
     </button>
   );
 }
@@ -183,7 +287,7 @@ export function NewTopicButton({
   variant?: 'brand' | 'secondary' | 'quiet';
   size?: 'sm' | 'md';
 }): React.ReactElement {
-  const { openNewTopicDialog } = useWorkspace();
+  const { openNewTopicDialog } = useNewTopicDialogActions();
   return (
     <Button
       variant={variant}
@@ -201,7 +305,12 @@ export function NewTopicDialog(): React.ReactElement {
   const store = useStore();
   const navigate = useNavigate();
   const projectIds = useProjectIds();
-  const { engine, newTopicOpen, newTopicProjectId, closeNewTopicDialog } = useWorkspace();
+  const { engine } = useWorkspace();
+  const { open: newTopicOpen, projectId: newTopicProjectId } = useNewTopicDialogState();
+  const { closeNewTopicDialog } = useNewTopicDialogActions();
+  const projects = useEntitiesByIds('project', projectIds, newTopicOpen);
+  const ime = useImeGuard();
+
   const [title, setTitle] = React.useState('');
   const [prompt, setPrompt] = React.useState('');
   const [projectId, setProjectId] = React.useState<string>('');
@@ -217,7 +326,7 @@ export function NewTopicDialog(): React.ReactElement {
 
   const handleCreate = async (e: React.FormEvent): Promise<void> => {
     e.preventDefault();
-    if (!title.trim() && !prompt.trim()) return;
+    if ((!title.trim() && !prompt.trim()) || busy) return;
     setBusy(true);
     try {
       const topicId = await engine.launchTopic({
@@ -230,7 +339,7 @@ export function NewTopicDialog(): React.ReactElement {
       store.openWorkTab({
         id: `topic:${topicId}`,
         path,
-        title: topic?.title || '新话题',
+        title: topic?.title || title.trim() || '新话题',
         kind: 'topic',
         preview: false,
         topicNumber: topic?.number ?? null,
@@ -257,6 +366,11 @@ export function NewTopicDialog(): React.ReactElement {
               id="v2-new-topic-title"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
+              onCompositionStart={ime.onCompositionStart}
+              onCompositionEnd={ime.onCompositionEnd}
+              onKeyDown={(e) => {
+                ime.guardFormEnter(e);
+              }}
               placeholder="一句话写清要办的事"
             />
           </div>
@@ -272,15 +386,13 @@ export function NewTopicDialog(): React.ReactElement {
               className="v2-focus h-(--v2-ctl-md) w-full rounded-ctl border border-line bg-field px-3 text-[14px] text-ink outline-none pointer-coarse:h-(--v2-hit) pointer-coarse:text-[16px]"
             >
               <option value="">独立话题（不归入专项）</option>
-              {projectIds.map((pid) => {
-                const proj = store.getEntity('project', pid);
-                if (!proj) return null;
-                return (
-                  <option key={pid} value={pid}>
+              {projects
+                .filter((proj) => proj.status !== 'archived')
+                .map((proj) => (
+                  <option key={proj.id} value={proj.id}>
                     {proj.title}（{proj.mode === 'group' ? '手动分组' : '专项'}）
                   </option>
-                );
-              })}
+                ))}
             </select>
           </div>
 
@@ -293,6 +405,8 @@ export function NewTopicDialog(): React.ReactElement {
               rows={3}
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
+              onCompositionStart={ime.onCompositionStart}
+              onCompositionEnd={ime.onCompositionEnd}
               placeholder="说明目标、背景或要核查的文件…"
               className="v2-focus w-full resize-y rounded-ctl border border-line bg-field p-3 text-[14px] text-ink outline-none placeholder:text-placeholder pointer-coarse:text-[16px]"
             />

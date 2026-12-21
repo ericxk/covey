@@ -6,8 +6,11 @@ export const MAX_TOPIC_NUMBER = 999_999 as const;
 export const QUESTION_SUMMARY_MAX_CHARS = 300 as const;
 export const QUESTION_SOURCE_TOPICS_MAX = 6 as const;
 
-/** 匹配独立 T 号（1..999999），避开 GPT4、T12_foo 与 ISO 时间戳 2026-12-20T16:00。 */
-export const TOPIC_NUM_RE = /(?<![A-Za-z0-9_])T([1-9]\d{0,5})(?![A-Za-z0-9_])/gu;
+/** 匹配独立 T 号（1..999999），避开 URL、路径、版本号、小数、时间片段、下划线与 ISO 时间戳。 */
+export const TOPIC_NUM_RE =
+  /(?<![A-Za-z0-9_/\\.:-])T([1-9]\d{0,5})(?![A-Za-z0-9_/\\-]|(?:\.[A-Za-z0-9])|(?::\d))/gu;
+
+const URL_SEGMENT_RE = /https?:\/\/[^\s<>'"`]+/gu;
 
 /** 行内代码仅放行纯 T 号（如 `T42`），跳过带前后缀片段。 */
 export const INLINE_CODE_TOPIC_RE = /^T([1-9]\d{0,5})$/u;
@@ -17,7 +20,7 @@ export type TopicTextSegment =
   | { kind: 'code'; value: string }
   | { kind: 'topic'; number: number; raw: string; codeLike: boolean };
 
-function splitPlainText(input: string, out: TopicTextSegment[]): void {
+function splitNonUrlText(input: string, out: TopicTextSegment[]): void {
   if (!input) return;
   TOPIC_NUM_RE.lastIndex = 0;
   let last = 0;
@@ -39,18 +42,32 @@ function splitPlainText(input: string, out: TopicTextSegment[]): void {
   }
 }
 
+function splitPlainText(input: string, out: TopicTextSegment[]): void {
+  if (!input) return;
+  URL_SEGMENT_RE.lastIndex = 0;
+  let last = 0;
+  let urlMatch: RegExpExecArray | null;
+  while ((urlMatch = URL_SEGMENT_RE.exec(input)) !== null) {
+    if (urlMatch.index > last) {
+      splitNonUrlText(input.slice(last, urlMatch.index), out);
+    }
+    out.push({ kind: 'text', value: urlMatch[0] });
+    last = urlMatch.index + urlMatch[0].length;
+  }
+  if (last < input.length) {
+    splitNonUrlText(input.slice(last), out);
+  }
+}
+
 /**
- * 将包含普通文本、行内代码（`...`）与围栏代码块（```...```）的字符串拆分为渲染片段：
- * - 围栏代码块原样保留为 text，不解析其中的 T 号；
+ * 将包含普通文本、URL、行内代码（`...`）与围栏代码块（含流式未闭合围栏）的字符串拆分为渲染片段：
+ * - 闭合与未闭合围栏代码块、URL 均原样保留为 text，不解析其中的 T 号；
  * - 行内代码仅当内容精确等于 `T<正整数>` 时转为 codeLike 话题芯片；
- * - 普通文本按边界正则提取 T 号。
+ * - 普通文本按边界正则提取 T 号（线性扫描防 ReDoS）。
  */
 export function splitTopicRefs(source: string): TopicTextSegment[] {
   if (!source) return [];
   const out: TopicTextSegment[] = [];
-  const fenceRe = /```[\s\S]*?```/gu;
-  let cursor = 0;
-  let fenceMatch: RegExpExecArray | null;
 
   const parseOutsideFences = (chunk: string): void => {
     if (!chunk) return;
@@ -80,15 +97,24 @@ export function splitTopicRefs(source: string): TopicTextSegment[] {
     }
   };
 
-  while ((fenceMatch = fenceRe.exec(source)) !== null) {
-    if (fenceMatch.index > cursor) {
-      parseOutsideFences(source.slice(cursor, fenceMatch.index));
+  let cursor = 0;
+  while (cursor < source.length) {
+    const openIdx = source.indexOf('```', cursor);
+    if (openIdx === -1) {
+      parseOutsideFences(source.slice(cursor));
+      break;
     }
-    out.push({ kind: 'text', value: fenceMatch[0] });
-    cursor = fenceMatch.index + fenceMatch[0].length;
-  }
-  if (cursor < source.length) {
-    parseOutsideFences(source.slice(cursor));
+    if (openIdx > cursor) {
+      parseOutsideFences(source.slice(cursor, openIdx));
+    }
+    const closeIdx = source.indexOf('```', openIdx + 3);
+    if (closeIdx === -1) {
+      // 流式输出中尚未闭合的围栏代码块整段保留为纯文本
+      out.push({ kind: 'text', value: source.slice(openIdx) });
+      break;
+    }
+    out.push({ kind: 'text', value: source.slice(openIdx, closeIdx + 3) });
+    cursor = closeIdx + 3;
   }
   return out;
 }
@@ -168,7 +194,11 @@ export interface ResolvedQuestionSources {
 export function resolveFiveLevelQuestionSources(
   input: FiveLevelSourceInput,
 ): ResolvedQuestionSources {
-  const maxItems = Math.max(1, input.maxItems ?? QUESTION_SOURCE_TOPICS_MAX);
+  const rawMax = input.maxItems;
+  const maxItems =
+    typeof rawMax === 'number' && Number.isFinite(rawMax)
+      ? Math.max(1, Math.trunc(rawMax))
+      : QUESTION_SOURCE_TOPICS_MAX;
   const all: QuestionSourceTopic[] = [];
   const seen = new Set<number>();
 

@@ -1,7 +1,8 @@
 /**
  * 三角色统一运行监视抽屉（SessionRuntimeDrawer）：
- * 复用唯一 RightRailHost（slot === 'runtime'），提供公共 4 区（活跃运行轮 + 定向停止、
- * 会话健康、本会话消耗、守候与长命令）与按角色按需装配的扩展区（话题步骤 / 专项托管线 / 管家并行支线）。
+ * - 复用唯一 RightRailHost（slot === 'runtime'），公共 4 区（活跃运行轮 + 定向停止、会话健康、消耗摘要、守候与长命令）；
+ * - 1 秒时钟严格下沉至运行中条目叶组件，0 运行轮次时零定时器；
+ * - 管家正在运行项仅在活跃运行轮渲染一次并统一数字 job_id，所有停钮接入防双击锁。
  */
 import * as React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -21,51 +22,72 @@ import {
   useActiveRunIds,
   useConnMeta,
   useProjectTopicIds,
-  useStore,
   useTopic,
   useTurn,
   useTurnLive,
 } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
 import { buildTopicPath } from '../../routeTable';
+import { useSharedSecondClock } from './clock';
 import {
   computeLiveSilence,
   formatDurationSeconds,
   getLiveStageMeta,
 } from './liveStages';
-import { useWorkspace, useWorkspaceVersion } from './WorkspaceContext';
+import { useEntitiesByIds } from './storeHooks';
+import {
+  useIsStopping,
+  useWorkspace,
+  useWorkspaceScope,
+} from './WorkspaceContext';
 
-function useSecondClock(): number {
-  const [nowSec, setNowSec] = React.useState(() => Math.floor(Date.now() / 1000));
-  React.useEffect(() => {
-    const id = window.setInterval(() => setNowSec(Math.floor(Date.now() / 1000)), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-  return nowSec;
+/** 叶级 1 秒耗时指示：仅运行中条目挂载并订阅全局共享单时钟。 */
+function ActiveRunElapsed({
+  live,
+  startedAt,
+}: {
+  live: Parameters<typeof computeLiveSilence>[0];
+  startedAt: number;
+}): React.ReactElement {
+  const nowSec = useSharedSecondClock(true);
+  const silence = computeLiveSilence(live, startedAt, nowSec);
+  return (
+    <div className="v2-meta-row text-[11px] text-ink-3 tabular-nums">
+      <span className="inline-flex items-center gap-1">
+        <Clock className="size-3" />
+        已跑 {formatDurationSeconds(silence.elapsedSec)}
+      </span>
+      {silence.autoStopRemainingSec !== null ? (
+        <span>自动止损剩余 {formatDurationSeconds(silence.autoStopRemainingSec)}</span>
+      ) : null}
+    </div>
+  );
 }
 
 function ActiveRunItem({
   turnId,
-  nowSec,
   onStop,
 }: {
   turnId: string;
-  nowSec: number;
   onStop: (topicId: string, jobId: string, jobKey: string) => void;
 }): React.ReactElement | null {
   const turn = useTurn(turnId);
   const live = useTurnLive(turn?.job_key);
   const topic = useTopic(turn?.topic_id);
+  const { engine } = useWorkspace();
+  const resolvedJobId = turn ? engine.resolveTurnJobId(turn) : '';
+  const stopKey = resolvedJobId || turn?.job_key || turn?.topic_id || turnId;
+  const stopping = useIsStopping(stopKey);
+
   if (!turn) return null;
 
   const effLive = live?.live_state ?? turn.live_state ?? null;
   const stageMeta = getLiveStageMeta(effLive?.stage ?? turn.status);
-  const silence = computeLiveSilence(effLive, turn.started_at, nowSec);
   const roleLabel =
     turn.topic_id === 'butler'
       ? turn.track === 0
-        ? '管家 · 主线'
-        : `管家 · 支线 ${turn.track}`
+        ? '管家 · 主对话'
+        : `管家 · 并行事项 ${turn.track}`
       : topic?.number
         ? `T${topic.number}`
         : turn.topic_id;
@@ -73,15 +95,12 @@ function ActiveRunItem({
   return (
     <div
       data-runtime-run={turn.id}
-      className={cn(
-        'flex flex-col gap-2 rounded-ctl border p-3',
-        silence.isQuietWarn ? 'border-warn-line bg-warn-tint/40' : 'border-line bg-page',
-      )}
+      className="flex flex-col gap-2 rounded-ctl border border-line bg-page p-3"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <Badge tone={silence.isQuietWarn ? 'warn' : stageMeta.tone}>
+            <Badge tone={stageMeta.tone}>
               <Loader2 className="v2-spin size-3" />
               <span>{stageMeta.shortLabel}</span>
             </Badge>
@@ -94,73 +113,80 @@ function ActiveRunItem({
         <Button
           variant="secondary"
           size="sm"
-          data-runtime-stop={turn.id}
-          onClick={() => onStop(turn.topic_id, turn.id, turn.job_key)}
+          disabled={stopping}
+          data-runtime-stop={resolvedJobId || turn.id}
+          onClick={() => onStop(turn.topic_id, resolvedJobId, turn.job_key)}
         >
           <Square className="size-3 fill-current" />
-          <span>停止</span>
+          <span>{stopping ? '正在停…' : '停止'}</span>
         </Button>
       </div>
-      <div className="v2-meta-row text-[11px] text-ink-3 tabular-nums">
-        <span className="inline-flex items-center gap-1">
-          <Clock className="size-3" />
-          已跑 {formatDurationSeconds(silence.elapsedSec)}
-        </span>
-        {silence.autoStopRemainingSec !== null ? (
-          <span>自动止损剩余 {formatDurationSeconds(silence.autoStopRemainingSec)}</span>
-        ) : null}
-      </div>
+      <ActiveRunElapsed live={effLive} startedAt={turn.started_at} />
     </div>
   );
 }
 
+function WatcherCancelButton({
+  watcherId,
+  kind,
+  onCancel,
+}: {
+  watcherId: string;
+  kind: 'bg' | 'revisit';
+  onCancel: () => void;
+}): React.ReactElement {
+  const stopping = useIsStopping(`watcher:${watcherId}`);
+  return (
+    <Button variant="quiet" size="sm" disabled={stopping} onClick={onCancel}>
+      {stopping ? '处理中…' : kind === 'bg' ? '停止' : '取消'}
+    </Button>
+  );
+}
+
 function ProjectDelegatedExtension({ projectId }: { projectId: string }): React.ReactElement {
-  const store = useStore();
   const navigate = useNavigate();
   const topicIds = useProjectTopicIds(projectId);
-  const delegated = topicIds
-    .map((tid) => store.getEntity('topic', tid))
-    .filter((t) => Boolean(t && t.custody === 'lead'));
+  const topics = useEntitiesByIds('topic', topicIds);
+  const delegated = React.useMemo(
+    () => topics.filter((t) => t.custody === 'lead'),
+    [topics],
+  );
 
   return (
     <section className="flex flex-col gap-2">
       <div className="flex items-center justify-between text-[12px] font-semibold text-ink-3">
-        <span>后台托管执行线</span>
+        <span>后台托管话题</span>
         <span className="font-mono tabular-nums">{delegated.length}</span>
       </div>
       {delegated.length === 0 ? (
         <p className="m-0 rounded-ctl border border-line bg-page p-3 text-[12px] text-ink-3">
-          当前没有后台托管中的子话题。
+          当前没有后台托管中的专项话题。
         </p>
       ) : (
-        delegated.map((t) =>
-          t ? (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => navigate(buildTopicPath(t.id))}
-              className="v2-focus flex cursor-pointer items-center justify-between gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-left text-[12px] hover:bg-hover pointer-coarse:min-h-(--v2-hit)"
-            >
-              <span className="min-w-0 flex-1 truncate font-medium text-ink">
-                {t.number ? `T${t.number} ` : ''}
-                {t.title}
-              </span>
-              <Badge tone={t.tone === 'waiting' ? 'warn' : 'brand'}>托管</Badge>
-            </button>
-          ) : null,
-        )
+        delegated.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => navigate(buildTopicPath(t.id))}
+            className="v2-focus flex cursor-pointer items-center justify-between gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-left text-[12px] hover:bg-hover pointer-coarse:min-h-(--v2-hit)"
+          >
+            <span className="min-w-0 flex-1 truncate font-medium text-ink">
+              {t.number ? `T${t.number} ` : ''}
+              {t.title}
+            </span>
+            <Badge tone={t.tone === 'waiting' ? 'warn' : 'brand'}>托管</Badge>
+          </button>
+        ))
       )}
     </section>
   );
 }
 
 export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.ReactElement {
-  useWorkspaceVersion();
   const location = useLocation();
   const conn = useConnMeta();
   const activeRuns = useActiveRunIds();
   const { engine } = useWorkspace();
-  const nowSec = useSecondClock();
 
   // 根据当前路由识别三角色，按需装配扩展区
   const isButlerRoute = location.pathname === '/butler';
@@ -176,23 +202,52 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
       ? `project:${activeProjectId}`
       : activeTopicId || (targetId && targetId !== 'global' ? targetId : 'global');
 
+  useWorkspaceScope(`health:${scopeKey}`);
+  useWorkspaceScope('watchers');
+  useWorkspaceScope('butler:tracks');
+  useWorkspaceScope(activeTopicId ? `extra:${activeTopicId}` : 'extra:none');
+
   const health = engine.getSessionHealth(scopeKey);
   const watchers = engine.getWatchers(activeTopicId);
-  const butlerTracks = engine.getButlerTracks();
+  const activeRunEntities = useEntitiesByIds('turn', activeRuns);
+  const activeJobKeySet = React.useMemo(
+    () => new Set(activeRunEntities.map((r) => r.job_key)),
+    [activeRunEntities],
+  );
+  // 管家扩展区仅展示未在上方「正在运行的轮次」中出现的近期可续项，避免重复列两次
+  const butlerNonRunningTracks = React.useMemo(() => {
+    if (!isButlerRoute) return [];
+    const now = Math.floor(Date.now() / 1000);
+    return engine
+      .getButlerTracks()
+      .filter(
+        (tr) =>
+          !activeJobKeySet.has(tr.jobKey) &&
+          tr.status !== 'running' &&
+          (tr.resumableUntil === undefined || tr.resumableUntil > now),
+      );
+  }, [activeJobKeySet, engine, isButlerRoute]);
+
   const topicExtra = activeTopicId ? engine.getTopicExtra(activeTopicId) : null;
 
   const handleStopRun = async (topicId: string, jobId: string, jobKey: string): Promise<void> => {
     try {
       await engine.stopRunByJobId(topicId, jobId, jobKey);
-      toast.success('已按单路发出停止指令');
+      toast.success('已发出单独停止指令');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '停止失败');
     }
   };
 
-  const handleCancelWatcher = async (id: string, kind: 'bg' | 'revisit'): Promise<void> => {
+  const handleCancelWatcher = async (
+    id: string,
+    kind: 'bg' | 'revisit',
+    topicId?: string | null,
+    bgId?: string,
+    setAt?: number,
+  ): Promise<void> => {
     try {
-      await engine.cancelWatcher(id, kind);
+      await engine.cancelWatcher(id, kind, { topicId, bgId, setAt });
       toast.success(kind === 'bg' ? '已停止本机长命令' : '已取消自动回看');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '操作失败');
@@ -201,7 +256,7 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
 
   return (
     <div data-session-runtime-drawer="true" className="flex flex-col gap-5">
-      {/* 公共区 1：活跃运行轮（含 7 态 + 1 秒秒表 + 定向停止） */}
+      {/* 公共区 1：活跃运行轮（单一信源，仅运行中条目启 1 秒叶级时钟） */}
       <section className="flex flex-col gap-2">
         <div className="flex items-center justify-between text-[12px] font-semibold text-ink-3">
           <span className="inline-flex items-center gap-1.5">
@@ -220,7 +275,6 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
               <ActiveRunItem
                 key={runId}
                 turnId={runId}
-                nowSec={nowSec}
                 onStop={(tid, jid, jkey) => void handleStopRun(tid, jid, jkey)}
               />
             ))}
@@ -228,59 +282,72 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
         )}
       </section>
 
-      {/* 公共区 2：会话健康水位 */}
-      <section className="flex flex-col gap-2 rounded-ctl border border-line bg-page p-3">
-        <div className="flex items-center justify-between gap-2 text-[12px]">
-          <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
-            <Gauge className="size-3.5 text-brand-ink" />
-            <span>会话健康水位</span>
-          </span>
-          <span className="font-mono text-ink-2 tabular-nums">
-            {health.usedTokensLabel} / {health.maxTokensLabel}（{health.contextPct}%）
-          </span>
-        </div>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-inset">
-          <div
-            className={cn(
-              'h-full rounded-full transition-[width] duration-(--v2-dur-size)',
-              health.contextPct >= 80
-                ? 'bg-err'
-                : health.contextPct >= 65
-                  ? 'bg-warn'
-                  : 'bg-brand',
-            )}
-            style={{ width: `${Math.min(100, Math.max(4, health.contextPct))}%` }}
-          />
-        </div>
-        <div className="v2-meta-row text-[12px] text-ink-3">
-          <span>
-            {health.harness} / {health.model}
-          </span>
-          <span>距自动压缩约剩 {100 - health.contextPct}%</span>
-        </div>
-      </section>
+      {/* 公共区 2 & 3：会话健康水位与消耗摘要（无后端上报时展示诚实空态，绝不编造假数） */}
+      {health ? (
+        <>
+          <section className="flex flex-col gap-2 rounded-ctl border border-line bg-page p-3">
+            <div className="flex items-center justify-between gap-2 text-[12px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                <Gauge className="size-3.5 text-brand-ink" />
+                <span>会话健康水位</span>
+              </span>
+              <span className="font-mono text-ink-2 tabular-nums">
+                {health.usedTokensLabel} / {health.maxTokensLabel}（{health.contextPct}%）
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-inset">
+              <div
+                className={cn(
+                  'h-full rounded-full transition-[width] duration-(--v2-dur-size)',
+                  health.contextPct >= 80
+                    ? 'bg-err'
+                    : health.contextPct >= 65
+                      ? 'bg-warn'
+                      : 'bg-brand',
+                )}
+                style={{ width: `${Math.min(100, Math.max(4, health.contextPct))}%` }}
+              />
+            </div>
+            <div className="v2-meta-row text-[12px] text-ink-3">
+              <span>
+                {health.harness} / {health.model}
+              </span>
+              <span>距自动压缩约剩 {100 - health.contextPct}%</span>
+            </div>
+          </section>
 
-      {/* 公共区 3：本会话消耗摘要 */}
-      <section className="grid grid-cols-3 gap-2">
-        <div className="rounded-ctl border border-line bg-page p-2.5">
-          <div className="text-[11px] text-ink-3">缓存命中</div>
-          <div className="mt-1 font-mono text-[15px] font-semibold text-ink tabular-nums">
-            {health.cacheHitPct}%
+          <section className="grid grid-cols-3 gap-2">
+            <div className="rounded-ctl border border-line bg-page p-2.5">
+              <div className="text-[11px] text-ink-3">缓存命中</div>
+              <div className="mt-1 font-mono text-[15px] font-semibold text-ink tabular-nums">
+                {health.cacheHitPct}%
+              </div>
+            </div>
+            <div className="rounded-ctl border border-line bg-page p-2.5">
+              <div className="text-[11px] text-ink-3">输出速度</div>
+              <div className="mt-1 font-mono text-[15px] font-semibold text-ink tabular-nums">
+                {health.speedTokPerSec} t/s
+              </div>
+            </div>
+            <div className="rounded-ctl border border-line bg-page p-2.5">
+              <div className="text-[11px] text-ink-3">最近耗时</div>
+              <div className="mt-1 text-[13px] font-semibold text-ink tabular-nums">
+                {health.durationLabel}
+              </div>
+            </div>
+          </section>
+        </>
+      ) : (
+        <section className="rounded-ctl border border-line bg-page p-3 text-[12px] text-ink-3">
+          <div className="flex items-center gap-1.5 font-semibold text-ink-2">
+            <Gauge className="size-3.5 text-ink-3" />
+            <span>会话健康水位</span>
           </div>
-        </div>
-        <div className="rounded-ctl border border-line bg-page p-2.5">
-          <div className="text-[11px] text-ink-3">输出速度</div>
-          <div className="mt-1 font-mono text-[15px] font-semibold text-ink tabular-nums">
-            {health.speedTokPerSec} t/s
-          </div>
-        </div>
-        <div className="rounded-ctl border border-line bg-page p-2.5">
-          <div className="text-[11px] text-ink-3">最近耗时</div>
-          <div className="mt-1 text-[13px] font-semibold text-ink tabular-nums">
-            {health.durationLabel}
-          </div>
-        </div>
-      </section>
+          <p className="mt-1 mb-0">
+            本会话尚未产生最新一轮用量回报，首轮结束后会自动显示上下文水位与耗时。
+          </p>
+        </section>
+      )}
 
       {/* 公共区 4：守候与后台项（长命令 / 自动回看 / 周期任务） */}
       <section className="flex flex-col gap-2">
@@ -319,13 +386,19 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
                   </div>
                 </div>
                 {item.canStop && (item.kind === 'bg' || item.kind === 'revisit') ? (
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    onClick={() => void handleCancelWatcher(item.id, item.kind as 'bg' | 'revisit')}
-                  >
-                    {item.kind === 'bg' ? '停止' : '取消'}
-                  </Button>
+                  <WatcherCancelButton
+                    watcherId={item.id}
+                    kind={item.kind}
+                    onCancel={() =>
+                      void handleCancelWatcher(
+                        item.id,
+                        item.kind as 'bg' | 'revisit',
+                        item.topicId,
+                        item.bgId,
+                        item.setAt,
+                      )
+                    }
+                  />
                 ) : null}
               </div>
             ))}
@@ -333,38 +406,28 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
         )}
       </section>
 
-      {/* 角色扩展区：按当前页面能力按需装配 */}
-      {isButlerRoute ? (
+      {/* 管家近期已停可续事项（不重复展示已在上方「正在运行的轮次」中的运行项） */}
+      {isButlerRoute && butlerNonRunningTracks.length > 0 ? (
         <section className="flex flex-col gap-2">
           <div className="flex items-center justify-between text-[12px] font-semibold text-ink-3">
             <span className="inline-flex items-center gap-1.5">
               <Cpu className="size-3.5" />
-              <span>管家同时在做的事</span>
+              <span>近期已停并行事项（30 分钟内可续）</span>
             </span>
-            <span className="font-mono tabular-nums">{butlerTracks.length}</span>
+            <span className="font-mono tabular-nums">{butlerNonRunningTracks.length}</span>
           </div>
-          {butlerTracks.map((tr) => (
+          {butlerNonRunningTracks.map((tr) => (
             <div
-              key={tr.jobId}
+              key={tr.jobKey}
               className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-page p-2.5 text-[12px]"
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5">
-                  <Badge tone={tr.status === 'running' ? 'brand' : 'neutral'}>{tr.label}</Badge>
+                  <Badge tone="neutral">{tr.label}</Badge>
                   <span className="truncate font-medium text-ink">{tr.summary}</span>
                 </div>
               </div>
-              {tr.status === 'running' ? (
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void handleStopRun('butler', tr.jobId, tr.jobKey)}
-                >
-                  停此项
-                </Button>
-              ) : (
-                <Badge tone="neutral">已停止</Badge>
-              )}
+              <Badge tone="neutral">已停止</Badge>
             </div>
           ))}
         </section>

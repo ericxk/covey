@@ -1,6 +1,6 @@
 /**
  * 业务视图共享数据模型：
- * 补充对话流、5 级问题卡出处、专项简报与交付、管家并行支线与排队气泡、共创分屏与会话健康指标。
+ * 补充对话流、5 级问题卡出处、专项简报与交付、管家同时在做的事与排队气泡、共创分屏与会话健康指标。
  */
 import type { TurnLiveState, TurnStepEntity } from '@v2/shared';
 import type { QuestionSourceTopic } from '../links/topicRef';
@@ -29,7 +29,7 @@ export interface ConversationTurnDetail {
   role: 'owner' | 'agent' | 'dispatch';
   track: number;
   trackLabel?: string;
-  status: 'running' | 'queued' | 'done' | 'stopped' | 'cancelled' | 'waiting';
+  status: 'running' | 'queued' | 'done' | 'stopped' | 'cancelled' | 'waiting' | 'stuck';
   isWakeTurn?: boolean;
   wakeTitle?: string;
   failureReason?: string;
@@ -160,9 +160,11 @@ export interface ButlerTrackInfo {
 
 export interface ButlerQueuedBubble {
   id: string;
+  jobId: string;
   order: number;
   text: string;
   createdAt: number;
+  rev?: number;
 }
 
 export interface PendingBranchNote {
@@ -183,6 +185,8 @@ export interface BranchSessionDetail {
   originTitle: string;
   state: 'exploring' | 'merged' | 'discarded';
   quiet: true;
+  /** 是否已在服务端完成真实 launch 创建（在线模式未创建前首条消息走 launch）。 */
+  persisted?: boolean;
   excerpt: string;
   createdAt: number;
   updatedAt: number;
@@ -196,6 +200,8 @@ export interface SessionFailoverInfo {
   active: boolean;
   scope: string;
   fromModel: string;
+  fromModelKey?: string;
+  fromEffort?: string;
   toModel: string;
   reason: string;
 }
@@ -221,10 +227,13 @@ export interface WatcherItem {
   id: string;
   kind: 'bg' | 'revisit' | 'schedule';
   topicId?: string | null;
+  bgId?: string;
+  setAt?: number;
   title: string;
   statusText: string;
   scheduleHint?: string;
   canStop?: boolean;
+  rev?: number;
 }
 
 export interface TopicCheckpointStep {

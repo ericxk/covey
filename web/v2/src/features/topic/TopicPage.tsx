@@ -1,11 +1,11 @@
 /**
  * 普通话题主视图（TopicPage，/topics/:id）：
- * - 统一单行页头 + 托管边界切换（交回负责人托管 / 我来接管）+ 静默共创右分屏入口；
- * - 统一 7 态过程卡、检查点步骤计划、内联 5 级问题卡、待附入共创背景提示条；
- * - IME 安全输入框 + 统一底部配置栏。
+ * - 缺失本地实体时按需只读调用 hubClient.getTopic() 载入冷话题（不推高 EntityStore seq），支持失败重试；
+ * - 向 canBranchFromTopic 传入真实 branchState 守住已舍弃（discarded）写锁，并接入 sanitizeBranchUrlParams；
+ * - 统一托管切换、真实 recover 重试、页内改名、长标题防溢出 break-words 与手机 >= 44px 热区。
  */
 import * as React from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   Archive,
   ArrowRightLeft,
@@ -13,57 +13,183 @@ import {
   ChevronRight,
   GitBranch,
   Loader2,
+  Pencil,
   Pin,
+  RotateCcw,
   Send,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { STATE_LOOK } from '@v2/shared';
+import { STATE_LOOK, type TopicEntity } from '@v2/shared';
 import {
   usePendingQuestionIds,
   useProject,
+  useQuestion,
   useStore,
   useTopic,
 } from '@v2/store';
-import { Badge, Button, cn } from '@v2/ui';
+import { Badge, Button, cn, Input, Skeleton } from '@v2/ui';
 import { TopicText } from '@v2/features/links';
 import { buildProjectPath } from '../../routeTable';
-import { canBranchFromTopic, saveBranchDraft } from '../branch/branchLogic';
+import {
+  canBranchFromTopic,
+  sanitizeBranchUrlParams,
+  saveBranchDraft,
+} from '../branch/branchLogic';
 import { QuestionCard } from '../cockpit/QuestionCard';
 import { formatDurationSeconds } from '../runtime/liveStages';
 import { ProcessCard } from '../runtime/ProcessCard';
+import { useImeGuard, useTopicCustodyToggle } from '../runtime/sharedHelpers';
 import {
+  FailedOpsRetryBar,
   FailoverBar,
   ModelConfigBar,
   SessionChip,
 } from '../runtime/SharedBars';
-import { useWorkspace, useWorkspaceVersion } from '../runtime/WorkspaceContext';
+import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
+
+const TopicQuestionItem = React.memo(function TopicQuestionItem({
+  questionId,
+  topicId,
+}: {
+  questionId: string;
+  topicId: string;
+}): React.ReactElement | null {
+  const q = useQuestion(questionId);
+  if (!q || q.topic_id !== topicId) return null;
+  return <QuestionCard questionId={questionId} />;
+});
 
 export function TopicPage(): React.ReactElement {
-  useWorkspaceVersion();
   const { id: topicId = '' } = useParams<{ id: string }>();
+  useWorkspaceScope(`turns:${topicId}`);
+  useWorkspaceScope(`extra:${topicId}`);
+  useWorkspaceScope(`branch:${topicId}`);
+  useWorkspaceScope(`topic:${topicId}`);
+
+  const location = useLocation();
   const store = useStore();
   const navigate = useNavigate();
-  const topic = useTopic(topicId);
+  const storeTopic = useTopic(topicId);
+  const { engine, hubClient } = useWorkspace();
+  const { busyTopicId, toggleCustody } = useTopicCustodyToggle();
+  const ime = useImeGuard();
+  const renameIme = useImeGuard();
+
+  const prefetchedFromState =
+    (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
+  const initialRemote =
+    prefetchedFromState && prefetchedFromState.id === topicId
+      ? prefetchedFromState
+      : engine.getCachedTopic(topicId);
+
+  const [remoteTopic, setRemoteTopic] = React.useState<TopicEntity | null>(initialRemote);
+  const [loadingRemote, setLoadingRemote] = React.useState(false);
+  const [remoteError, setRemoteError] = React.useState<string | null>(null);
+  const [remoteRetryTick, setRemoteRetryTick] = React.useState(0);
+
+  React.useEffect(() => {
+    const stateTopic =
+      (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
+    if (stateTopic && stateTopic.id === topicId) {
+      setRemoteTopic(stateTopic);
+      setRemoteError(null);
+      return;
+    }
+    const cached = engine.getCachedTopic(topicId);
+    setRemoteTopic(cached);
+    setRemoteError(null);
+  }, [engine, location.state, topicId]);
+
+  // 本地 EntityStore 未命中时按需只读拉取冷话题（不写 store.applyDelta，不污染 seq）
+  React.useEffect(() => {
+    if (storeTopic || !topicId) {
+      setLoadingRemote(false);
+      setRemoteError(null);
+      return undefined;
+    }
+    if (remoteTopic && remoteTopic.id === topicId && remoteRetryTick === 0) {
+      return undefined;
+    }
+    if (engine.isMockOnly()) return undefined;
+
+    const ctrl = new AbortController();
+    setLoadingRemote(true);
+    setRemoteError(null);
+    engine
+      .loadTopic(topicId, ctrl.signal)
+      .then((found) => {
+        if (ctrl.signal.aborted) return;
+        if (found) {
+          setRemoteTopic(found);
+        } else {
+          setRemoteError('找不到该话题的记录');
+        }
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted) return;
+        setRemoteError(err instanceof Error ? err.message : '加载话题失败');
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoadingRemote(false);
+      });
+    return () => ctrl.abort();
+  }, [engine, remoteRetryTick, remoteTopic, storeTopic, topicId]);
+
+  React.useEffect(() => {
+    if (!topicId) return undefined;
+    const ctrl = new AbortController();
+    void engine.loadTopicTurns(topicId, ctrl.signal);
+    return () => ctrl.abort();
+  }, [engine, topicId]);
+
+  const topic = storeTopic ?? (remoteTopic?.id === topicId ? remoteTopic : null);
   const parentProject = useProject(topic?.project_id ?? undefined);
   const pendingQuestionIds = usePendingQuestionIds();
-  const { engine, hubClient } = useWorkspace();
+
+  // 解析共创跳转参数（严格忽略 URL 中的 excerpt 字段防注入）
+  const branchParams = React.useMemo(
+    () => sanitizeBranchUrlParams(location.search),
+    [location.search],
+  );
 
   const [inputText, setInputText] = React.useState('');
   const [sending, setSending] = React.useState(false);
   const [notesOpen, setNotesOpen] = React.useState(false);
   const [stepsOpen, setStepsOpen] = React.useState(true);
-  const composingRef = React.useRef(false);
+  const [retryingJobId, setRetryingJobId] = React.useState<string | null>(null);
+  const [renaming, setRenaming] = React.useState(false);
+  const [renameDraft, setRenameDraft] = React.useState('');
+  const [renameBusy, setRenameBusy] = React.useState(false);
 
   if (!topic) {
+    if (loadingRemote) {
+      return (
+        <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
+          <Skeleton className="h-6 w-48" />
+          <Skeleton className="h-20 w-full" />
+        </div>
+      );
+    }
     return (
       <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
         <h1 className="m-0 text-[18px] font-semibold text-ink">未找到该话题</h1>
         <p className="m-0 text-[13px] text-ink-2">
-          话题「{topicId}」尚未同步到当前工作台，你可以回到驾驶舱或按 T 号重新定位。
+          {remoteError
+            ? `加载话题「${topicId}」失败：${remoteError}`
+            : `暂时查不到话题「${topicId}」，你可以重试加载或回到驾驶舱按 T 号重新定位。`}
         </p>
-        <div>
-          <Button variant="secondary" size="sm" onClick={() => navigate('/')}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setRemoteRetryTick((n) => n + 1)}
+          >
+            <RotateCcw className="size-3.5" />
+            <span>重新加载</span>
+          </Button>
+          <Button variant="quiet" size="sm" onClick={() => navigate('/')}>
             回到驾驶舱
           </Button>
         </div>
@@ -75,17 +201,17 @@ export function TopicPage(): React.ReactElement {
   const turns = engine.getTopicTurns(topic.id);
   const extra = engine.getTopicExtra(topic.id);
   const branch = engine.getBranchForOrigin(topic.id);
-  const topicQuestions = pendingQuestionIds.filter(
-    (qid) => store.getEntity('question', qid)?.topic_id === topic.id,
-  );
+
+  // 传入真实 branchState：一旦分支已舍弃（discarded），禁用所有静默共创入口，彻底守住写锁
   const branchAllowed = canBranchFromTopic({
     kind: 'topic',
     readonlyReason: extra.readonlyReason,
-    branchState: null,
+    branchState: branch?.state ?? null,
     supportsBranch: extra.canBranch,
   });
 
   const handleOpenBranchSplit = (excerpt?: string): void => {
+    if (!branchAllowed) return;
     const cleanExcerpt = excerpt ?? topic.summary ?? '';
     saveBranchDraft({
       originTopicId: topic.id,
@@ -110,9 +236,13 @@ export function TopicPage(): React.ReactElement {
     const clean = inputText.trim();
     if (!clean || sending || extra.readonlyReason) return;
     setSending(true);
+    const wasLead = topic.custody === 'lead';
     try {
-      await engine.sendMessage(topic.id, clean, { switchToOwner: topic.custody === 'lead' });
+      await engine.sendMessage(topic.id, clean, { switchToOwner: wasLead });
       setInputText('');
+      if (wasLead) {
+        toast.success('已发送消息，话题自动转为我在手');
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '发送失败');
     } finally {
@@ -129,9 +259,37 @@ export function TopicPage(): React.ReactElement {
     }
   };
 
+  const handleRetryTurn = async (jobId: string): Promise<void> => {
+    if (!jobId || retryingJobId) return;
+    setRetryingJobId(jobId);
+    try {
+      await engine.recoverTurn(topic.id, jobId, 'retry');
+      toast.success('已发起重试');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '重试失败');
+    } finally {
+      setRetryingJobId(null);
+    }
+  };
+
+  const handleSaveRename = async (): Promise<void> => {
+    const clean = renameDraft.trim();
+    if (!clean || renameBusy) return;
+    setRenameBusy(true);
+    try {
+      await engine.renameTopic(topic.id, clean);
+      setRenaming(false);
+      toast.success('已更新话题标题');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '改名失败');
+    } finally {
+      setRenameBusy(false);
+    }
+  };
+
   return (
     <div data-topic-page={topic.id} className="flex flex-col gap-4 pb-8">
-      {/* 统一页头：首行元信息与操作，次行通栏标题防止分屏下出现两字孤行 */}
+      {/* 统一页头：首行元信息与操作，次行通栏标题（break-words 防长词溢出） */}
       <header className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4 shadow-hairline">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
@@ -148,10 +306,13 @@ export function TopicPage(): React.ReactElement {
               <button
                 type="button"
                 onClick={() => navigate(buildProjectPath(parentProject.id))}
-                className="v2-focus cursor-pointer rounded-chip border border-line bg-page px-2 py-0.5 text-[12px] text-ink-2 hover:bg-hover hover:text-ink"
+                className="v2-focus cursor-pointer rounded-chip border border-line bg-page px-2 py-0.5 text-[12px] text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
               >
                 {parentProject.title}
               </button>
+            ) : null}
+            {branchParams.from ? (
+              <Badge tone="neutral">来自来源上下文</Badge>
             ) : null}
           </div>
 
@@ -166,13 +327,21 @@ export function TopicPage(): React.ReactElement {
                 <GitBranch className="size-3.5" />
                 <span>{branch?.state === 'exploring' ? '继续共创分屏' : '开启静默共创'}</span>
               </Button>
+            ) : branch?.state === 'discarded' ? (
+              <Badge tone="neutral" data-branch-discarded-badge="true">
+                共创已舍弃
+              </Badge>
             ) : null}
             <SessionChip scopeKey={topic.id} targetId={topic.id} />
             <Button
               variant="quiet"
               size="sm"
               title={topic.pinned_at ? '取消置顶' : '置顶话题'}
-              onClick={() => void engine.togglePin(topic.id, !topic.pinned_at)}
+              onClick={() =>
+                void engine.togglePin(topic.id, !topic.pinned_at).catch((err) => {
+                  toast.error(err instanceof Error ? err.message : '切换置顶失败');
+                })
+              }
             >
               <Pin className={cn('size-3.5', topic.pinned_at && 'text-brand-ink')} />
             </Button>
@@ -180,15 +349,8 @@ export function TopicPage(): React.ReactElement {
               <Button
                 variant="quiet"
                 size="sm"
-                onClick={() =>
-                  void engine
-                    .setTopicCustody(topic.id, topic.custody === 'lead' ? 'owner' : 'lead')
-                    .then(() =>
-                      toast.success(
-                        topic.custody === 'lead' ? '已转为我来亲管' : '已交回负责人托管',
-                      ),
-                    )
-                }
+                disabled={busyTopicId === topic.id}
+                onClick={() => void toggleCustody(topic.id, topic.custody)}
               >
                 <ArrowRightLeft className="size-3.5" />
                 <span>{topic.custody === 'lead' ? '我来接管' : '交回托管'}</span>
@@ -198,16 +360,23 @@ export function TopicPage(): React.ReactElement {
               variant="quiet"
               size="sm"
               onClick={() =>
-                void engine.setTopicDesk(topic.id, false, 'owner').then(() => {
-                  toast.success('已结案收起', {
-                    action: {
-                      label: '撤销',
-                      onClick: () => {
-                        void engine.setTopicDesk(topic.id, true);
+                void engine
+                  .setTopicDesk(topic.id, false, 'owner')
+                  .then(() => {
+                    toast.success('已结案收起', {
+                      action: {
+                        label: '撤销',
+                        onClick: () => {
+                          void engine.setTopicDesk(topic.id, true).catch((err) => {
+                            toast.error(err instanceof Error ? err.message : '撤销结案失败');
+                          });
+                        },
                       },
-                    },
-                  });
-                })
+                    });
+                  })
+                  .catch((err) => {
+                    toast.error(err instanceof Error ? err.message : '结案失败');
+                  })
               }
             >
               <Archive className="size-3.5" />
@@ -216,9 +385,57 @@ export function TopicPage(): React.ReactElement {
           </div>
         </div>
 
-        <h1 className="m-0 text-[18px] font-semibold leading-snug text-ink">
-          {topic.title || '未命名话题'}
-        </h1>
+        {renaming ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={renameDraft}
+              onChange={(e) => setRenameDraft(e.target.value)}
+              onCompositionStart={renameIme.onCompositionStart}
+              onCompositionEnd={renameIme.onCompositionEnd}
+              onKeyDown={(e) => {
+                if (renameIme.isComposing(e)) return;
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleSaveRename();
+                } else if (e.key === 'Escape') {
+                  setRenaming(false);
+                }
+              }}
+              aria-label="修改话题标题"
+              className="max-w-[420px] flex-1"
+            />
+            <Button
+              variant="brand"
+              size="sm"
+              disabled={renameBusy || !renameDraft.trim()}
+              onClick={() => void handleSaveRename()}
+            >
+              <Check className="size-3.5" />
+              <span>保存</span>
+            </Button>
+            <Button variant="quiet" size="sm" onClick={() => setRenaming(false)}>
+              <X className="size-3.5" />
+            </Button>
+          </div>
+        ) : (
+          <div className="flex items-start justify-between gap-2">
+            <h1 className="m-0 min-w-0 flex-1 break-words text-[18px] font-semibold leading-snug text-ink">
+              {topic.title || '未命名话题'}
+            </h1>
+            <Button
+              variant="quiet"
+              size="sm"
+              aria-label="修改话题标题"
+              title="修改话题标题"
+              onClick={() => {
+                setRenameDraft(topic.title || '');
+                setRenaming(true);
+              }}
+            >
+              <Pencil className="size-3.5" />
+            </Button>
+          </div>
+        )}
 
         {/* 检查点步骤计划 */}
         {extra.steps.length > 0 ? (
@@ -227,7 +444,7 @@ export function TopicPage(): React.ReactElement {
               type="button"
               aria-expanded={stepsOpen}
               onClick={() => setStepsOpen((v) => !v)}
-              className="v2-focus inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[12px] font-medium text-ink-3 hover:text-ink"
+              className="v2-focus inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-[12px] font-medium text-ink-3 hover:text-ink pointer-coarse:min-h-(--v2-hit)"
             >
               <ChevronRight
                 className={cn(
@@ -266,10 +483,11 @@ export function TopicPage(): React.ReactElement {
         ) : null}
       </header>
 
+      <FailedOpsRetryBar />
       <FailoverBar scopeKey={topic.id} />
 
-      {topicQuestions.map((qid) => (
-        <QuestionCard key={qid} questionId={qid} />
+      {pendingQuestionIds.map((qid) => (
+        <TopicQuestionItem key={qid} questionId={qid} topicId={topic.id} />
       ))}
 
       {/* 对话流 */}
@@ -308,7 +526,7 @@ export function TopicPage(): React.ReactElement {
                   <button
                     type="button"
                     onClick={() => handleOpenBranchSplit(turn.text.slice(0, 260))}
-                    className="v2-focus inline-flex cursor-pointer items-center gap-1 rounded-chip border-0 bg-transparent px-1.5 py-0.5 text-[11px] text-ink-3 hover:bg-hover hover:text-brand-ink"
+                    className="v2-focus inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-chip border-0 bg-transparent px-2 py-0.5 text-[11px] text-ink-3 hover:bg-hover hover:text-brand-ink pointer-coarse:min-h-(--v2-hit)"
                   >
                     <GitBranch className="size-3" />
                     <span>从这轮开共创</span>
@@ -335,9 +553,8 @@ export function TopicPage(): React.ReactElement {
               {turn.status !== 'running' && turn.status !== 'queued' ? (
                 <ProcessCard
                   turn={turn}
-                  onRetry={() => {
-                    toast.success('已发起重试');
-                  }}
+                  retrying={retryingJobId === turn.jobId}
+                  onRetry={(t) => void handleRetryTurn(t.jobId)}
                 />
               ) : null}
 
@@ -358,7 +575,7 @@ export function TopicPage(): React.ReactElement {
         )}
       </section>
 
-      {/* 待附入的共创并回背景提示条（<PendingBranchBanner />） */}
+      {/* 待附入的共创并回背景提示条 */}
       {extra.pendingBranchNotes.length > 0 ? (
         <div
           data-pending-branch-banner="true"
@@ -368,7 +585,7 @@ export function TopicPage(): React.ReactElement {
             type="button"
             aria-expanded={notesOpen}
             onClick={() => setNotesOpen((v) => !v)}
-            className="v2-focus flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent p-0 text-left font-medium text-brand-ink"
+            className="v2-focus flex w-full cursor-pointer items-center justify-between gap-2 border-0 bg-transparent p-0 text-left font-medium text-brand-ink pointer-coarse:min-h-(--v2-hit)"
           >
             <span className="inline-flex items-center gap-1.5">
               <Sparkles className="size-3.5 shrink-0" />
@@ -418,14 +635,10 @@ export function TopicPage(): React.ReactElement {
               type="text"
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
-              onCompositionStart={() => {
-                composingRef.current = true;
-              }}
-              onCompositionEnd={() => {
-                composingRef.current = false;
-              }}
+              onCompositionStart={ime.onCompositionStart}
+              onCompositionEnd={ime.onCompositionEnd}
               onKeyDown={(e) => {
-                if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                if (ime.guardFormEnter(e)) return;
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();
                   void handleSend();

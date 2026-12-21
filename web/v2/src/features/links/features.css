@@ -1,18 +1,15 @@
 /* 业务视图共享样式：全部收敛于 Tailwind @layer components，仅消费 --v2-* 令牌。 */
 @layer components {
-  /* 复接 RightRailHost 单槽容器：仅在业务桥接挂载时隐藏壳层占位内容，不破坏壳层 DOM 树。 */
-  [data-v2-rail-enhanced='true'] > :not([data-v2-rail-portal='true']) {
-    display: none;
-  }
-
-  /* 窄屏横向可滚筛选/速查条：不裁字、保留右缘柔和渐隐提示。 */
+  /* 窄屏横向可滚筛选/速查条：不裁字、保留右缘柔和渐隐提示（兼容 WebKit）。 */
   .v2-scroll-fade-x {
     position: relative;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
     mask-image: linear-gradient(to right, #000 0%, #000 calc(100% - 20px), transparent 100%);
   }
+
   .v2-scroll-fade-x::-webkit-scrollbar {
     display: none;
   }
@@ -24,6 +21,8 @@
     z-index: var(--v2-z-sticky);
     background-color: var(--v2-surface);
     border-bottom: 1px solid var(--v2-line);
+    border-top-left-radius: var(--v2-radius-card);
+    border-top-right-radius: var(--v2-radius-card);
   }
 
   /* 可折行元信息行：独立分块排版，彻底杜绝折行后第二行行首出现孤立前导点。 */

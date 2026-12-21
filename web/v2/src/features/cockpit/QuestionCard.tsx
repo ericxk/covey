@@ -1,32 +1,62 @@
 /**
  * 5 级溯源问题卡（QuestionCard）：
- * 纵向三段流（顶栏提请标识 + 并排对照钮 → 出处动作带与整卡背景 → 题干/决策包/选项/提交与撤销），
- * 严守白底红边红字（无红底红字）与无 12 色随机圆点。
+ * - 按需拉取真实问题卡详情（绝不伪造选项，无选项时支持直接填说明提交）；
+ * - 提交严格走后端 { token, answers / note } 契约，不伪造后端不存在的 undo 按钮；
+ * - compact 透传给 TopicChip 防止手机端来源行折 3 行，决策包在并排分屏下不挤双列。
  */
 import * as React from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Columns2,
-  RotateCcw,
   Send,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useQuestion, useStore } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
 import { TopicChip, TopicText } from '@v2/features/links';
-import { useWorkspace, useWorkspaceVersion } from '../runtime/WorkspaceContext';
+import { useImeGuard } from '../runtime/sharedHelpers';
+import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 
 export interface QuestionCardProps {
   questionId: string;
   compact?: boolean;
 }
 
-export function QuestionCard({ questionId, compact = false }: QuestionCardProps): React.ReactElement | null {
-  useWorkspaceVersion();
+function useIsMobileViewport(): boolean {
+  const read = (): boolean =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false;
+  const [mobile, setMobile] = React.useState(read);
+  React.useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (): void => setMobile(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return mobile;
+}
+
+export function QuestionCard({
+  questionId,
+  compact,
+}: QuestionCardProps): React.ReactElement | null {
+  const isMobile = useIsMobileViewport();
+  const isCompact = compact ?? isMobile;
+  useWorkspaceScope(`question:${questionId}`);
   const store = useStore();
   const qEntity = useQuestion(questionId);
   const { engine, hubClient } = useWorkspace();
+  const ime = useImeGuard();
+
+  React.useEffect(() => {
+    const ctrl = new AbortController();
+    void engine.loadQuestionDetail(questionId, ctrl.signal);
+    return () => ctrl.abort();
+  }, [engine, questionId]);
+
   const detail = engine.getQuestionDetail(questionId);
 
   const [selectedId, setSelectedId] = React.useState<string>('');
@@ -34,14 +64,19 @@ export function QuestionCard({ questionId, compact = false }: QuestionCardProps)
   const [busy, setBusy] = React.useState(false);
 
   React.useEffect(() => {
-    if (!detail) return;
+    if (!detail || detail.options.length === 0) return;
     const rec = detail.options.find((o) => o.recommended) ?? detail.options[0];
-    setSelectedId((prev) => prev || rec?.id || '');
+    setSelectedId((prev) => {
+      if (prev && detail.options.some((o) => o.id === prev)) return prev;
+      return rec?.id || '';
+    });
   }, [detail]);
 
   if (!detail) return null;
 
   const isAnswered = Boolean(detail.answeredOptionId) || qEntity?.status === 'answered';
+  const hasOptions = detail.options.length > 0;
+  const canSubmit = hasOptions ? Boolean(selectedId) : Boolean(note.trim());
   const primarySource = detail.sources[0];
   const primaryTopicId = primarySource?.topicId ?? detail.topicId;
   const primaryNumber = primarySource?.number ?? detail.inlineContext?.topicNumber;
@@ -56,32 +91,13 @@ export function QuestionCard({ questionId, compact = false }: QuestionCardProps)
   };
 
   const handleSubmit = async (): Promise<void> => {
-    if (!selectedId || busy) return;
+    if (!canSubmit || busy) return;
     setBusy(true);
     try {
       await engine.answerQuestion(questionId, selectedId, note);
-      toast.success('已提交拍板决定', {
-        action: {
-          label: '撤销',
-          onClick: () => {
-            void engine.undoQuestionAnswer(questionId);
-          },
-        },
-      });
+      toast.success('已提交拍板决定');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '提交回答失败');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleUndo = async (): Promise<void> => {
-    setBusy(true);
-    try {
-      await engine.undoQuestionAnswer(questionId);
-      toast.success('已撤销刚才的拍板决定');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '撤销失败');
     } finally {
       setBusy(false);
     }
@@ -132,7 +148,8 @@ export function QuestionCard({ questionId, compact = false }: QuestionCardProps)
                 key={`${src.number}-${src.level}`}
                 number={src.number}
                 topicId={src.topicId}
-                title={compact ? undefined : src.title}
+                title={isCompact ? undefined : src.title}
+                compact={isCompact}
                 inferred={src.inferred}
                 badge={
                   src.inferred
@@ -140,7 +157,7 @@ export function QuestionCard({ questionId, compact = false }: QuestionCardProps)
                     : src.custody === 'lead'
                       ? '托管'
                       : src.custody === 'owner'
-                        ? '亲管'
+                        ? '我在手'
                         : undefined
                 }
                 hubClient={hubClient}
@@ -177,10 +194,12 @@ export function QuestionCard({ questionId, compact = false }: QuestionCardProps)
 
       {/* 段 3：题干、决策包与选项 */}
       <div className="flex flex-col gap-3 px-4 py-3.5">
-        <h3 className="m-0 text-[15px] font-semibold leading-snug text-ink">{detail.title}</h3>
+        <h3 className="m-0 break-words text-[15px] font-semibold leading-snug text-ink">
+          {detail.title}
+        </h3>
 
         {detail.decisionPack && !compact ? (
-          <dl className="m-0 grid grid-cols-1 gap-2 rounded-ctl border border-line bg-page p-3 text-[12px] sm:grid-cols-2">
+          <dl className="m-0 grid grid-cols-1 gap-2 rounded-ctl border border-line bg-page p-3 text-[12px] xl:grid-cols-2">
             {detail.decisionPack.background ? (
               <div>
                 <dt className="font-semibold text-ink-3">前文背景</dt>
@@ -198,7 +217,7 @@ export function QuestionCard({ questionId, compact = false }: QuestionCardProps)
               </div>
             ) : null}
             {detail.decisionPack.cost ? (
-              <div className="sm:col-span-2">
+              <div className="xl:col-span-2">
                 <dt className="font-semibold text-ink-3">不选推荐的代价</dt>
                 <dd className="mt-0.5 ml-0 text-ink-2">
                   <TopicText text={detail.decisionPack.cost} hubClient={hubClient} />
@@ -209,75 +228,80 @@ export function QuestionCard({ questionId, compact = false }: QuestionCardProps)
         ) : null}
 
         {isAnswered ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-ok-line bg-ok-tint px-3.5 py-2.5 text-[13px] text-ok-ink">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="size-4 shrink-0" />
-              <span>
-                已拍板：
-                {detail.options.find((o) => o.id === detail.answeredOptionId)?.label ?? '已提交'}
-                {detail.answeredNote ? `（备注：${detail.answeredNote}）` : ''}
-              </span>
-            </div>
-            <Button variant="secondary" size="sm" disabled={busy} onClick={() => void handleUndo()}>
-              <RotateCcw className="size-3.5" />
-              <span>撤销</span>
-            </Button>
+          <div className="flex flex-wrap items-center gap-2 rounded-ctl border border-ok-line bg-ok-tint px-3.5 py-2.5 text-[13px] text-ok-ink">
+            <CheckCircle2 className="size-4 shrink-0" />
+            <span>
+              已拍板：
+              {detail.options.find((o) => o.id === detail.answeredOptionId)?.label ?? '已提交决定'}
+              {detail.answeredNote ? `（备注：${detail.answeredNote}）` : ''}
+            </span>
           </div>
         ) : (
           <>
-            <div className="flex flex-col gap-2">
-              {detail.options.map((opt) => {
-                const active = selectedId === opt.id;
-                return (
-                  <label
-                    key={opt.id}
-                    className={cn(
-                      'flex cursor-pointer items-start gap-2.5 rounded-ctl border px-3 py-2.5 transition-colors duration-(--v2-dur-color) pointer-coarse:min-h-(--v2-hit)',
-                      active
-                        ? 'border-brand-line bg-brand-tint/60'
-                        : 'border-line bg-surface hover:border-line-strong hover:bg-hover/60',
-                    )}
-                  >
-                    <input
-                      type="radio"
-                      name={`q-${questionId}`}
-                      checked={active}
-                      onChange={() => setSelectedId(opt.id)}
-                      className="mt-1 shrink-0"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-ink">
-                        <span>{opt.label}</span>
-                        {opt.recommended ? <Badge tone="brand">推荐</Badge> : null}
+            {hasOptions ? (
+              <div className="flex flex-col gap-2">
+                {detail.options.map((opt) => {
+                  const active = selectedId === opt.id;
+                  return (
+                    <label
+                      key={opt.id}
+                      className={cn(
+                        'flex cursor-pointer items-start gap-2.5 rounded-ctl border px-3 py-2.5 transition-colors duration-(--v2-dur-color) pointer-coarse:min-h-(--v2-hit)',
+                        active
+                          ? 'border-brand-line bg-brand-tint/60'
+                          : 'border-line bg-surface hover:border-line-strong hover:bg-hover/60',
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name={`q-${questionId}`}
+                        checked={active}
+                        onChange={() => setSelectedId(opt.id)}
+                        className="mt-1 shrink-0"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-ink">
+                          <span>{opt.label}</span>
+                          {opt.recommended ? <Badge tone="brand">推荐</Badge> : null}
+                        </span>
+                        {opt.description ? (
+                          <span className="mt-0.5 block text-[12px] text-ink-2">
+                            {opt.description}
+                          </span>
+                        ) : null}
+                        {opt.costIfNot ? (
+                          <span className="mt-0.5 block text-[11px] text-ink-3">
+                            不选它的代价：{opt.costIfNot}
+                          </span>
+                        ) : null}
                       </span>
-                      {opt.description ? (
-                        <span className="mt-0.5 block text-[12px] text-ink-2">
-                          {opt.description}
-                        </span>
-                      ) : null}
-                      {opt.costIfNot ? (
-                        <span className="mt-0.5 block text-[11px] text-ink-3">
-                          不选它的代价：{opt.costIfNot}
-                        </span>
-                      ) : null}
-                    </span>
-                  </label>
-                );
-              })}
-            </div>
+                    </label>
+                  );
+                })}
+              </div>
+            ) : null}
 
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <input
                 type="text"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="补充一句备注（可选）…"
+                onCompositionStart={ime.onCompositionStart}
+                onCompositionEnd={ime.onCompositionEnd}
+                onKeyDown={(e) => {
+                  if (ime.isComposing(e)) return;
+                  if (e.key === 'Enter' && !e.shiftKey && canSubmit) {
+                    e.preventDefault();
+                    void handleSubmit();
+                  }
+                }}
+                placeholder={hasOptions ? '补充一句备注（可选）…' : '输入你的决定或回复说明…'}
                 className="v2-focus h-(--v2-ctl-md) min-w-[160px] flex-1 rounded-ctl border border-line bg-field px-3 text-[13px] text-ink outline-none placeholder:text-placeholder pointer-coarse:h-(--v2-hit) pointer-coarse:text-[16px]"
               />
               <Button
                 variant="brand"
                 size="sm"
-                disabled={busy || !selectedId}
+                disabled={busy || !canSubmit}
                 data-question-submit={questionId}
                 onClick={() => void handleSubmit()}
               >

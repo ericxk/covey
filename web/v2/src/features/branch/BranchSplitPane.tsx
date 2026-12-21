@@ -1,8 +1,8 @@
 /**
  * 静默共创右侧分屏面板（BranchSplitPane）：
- * - 复用唯一 RightRailHost（slot === 'branch'），桌面宽屏默认并排对照，窄屏自动降级抽屉/贴底 Sheet；
- * - 完整覆盖静默探索对话、自动/手动提炼并回（含防竞态手改保护与 4000 字上限）以及一键舍弃（300 字可选原因）；
- * - 严守不建侧栏分支树、不做原生 fork 的轻量化边界。
+ * - 复用唯一 RightRailHost（slot === 'branch'），由 RightRailFeaturePortal 按 originTopicId 设 key；
+ * - 覆盖静默探索对话、提炼并回（局部 guard 防跨话题竞态覆写 + 4000 码点上限）与舍弃（300 码点可选原因）；
+ * - 严守已舍弃不可复活写锁、不建侧栏分支树。
  */
 import * as React from 'react';
 import {
@@ -17,7 +17,8 @@ import { toast } from 'sonner';
 import { useStore, useTopic } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
 import { TopicChip, TopicText } from '@v2/features/links';
-import { useWorkspace, useWorkspaceVersion } from '../runtime/WorkspaceContext';
+import { useImeGuard } from '../runtime/sharedHelpers';
+import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 import {
   BRANCH_DISCARD_REASON_MAX,
   BRANCH_MERGE_TEXT_MAX,
@@ -31,10 +32,11 @@ import {
 type PanelMode = 'chat' | 'merge' | 'discard';
 
 export function BranchSplitPane({ originTopicId }: { originTopicId: string }): React.ReactElement {
-  useWorkspaceVersion();
+  useWorkspaceScope(`branch:${originTopicId}`);
   const store = useStore();
   const originTopic = useTopic(originTopicId);
   const { engine, hubClient } = useWorkspace();
+  const ime = useImeGuard();
 
   const draft = React.useMemo(() => readBranchDraft(originTopicId), [originTopicId]);
   const existingBranch = engine.getBranchForOrigin(originTopicId);
@@ -72,11 +74,15 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   // 舍弃状态
   const [discardReason, setDiscardReason] = React.useState('');
   const [discarding, setDiscarding] = React.useState(false);
-  const composingRef = React.useRef(false);
 
+  // 防御性重置：即便外部未换 key 切换 originTopicId，也完整清空草稿并换新守卫实例阻断迟到回包
   React.useEffect(() => {
     raceGuardRef.current = createDistillRaceGuard();
     setPanelMode('chat');
+    setInputText('');
+    setMergeText('');
+    setMergeMode('next_turn');
+    setDistilling(false);
     setDistillNotice(null);
     setDiscardReason('');
   }, [originTopicId]);
@@ -88,12 +94,15 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   const discardCheck = validateDiscardReason(discardReason);
 
   const runDistill = React.useCallback(async (): Promise<void> => {
-    const seq = raceGuardRef.current.begin();
+    // 捕获局部 guard 实例：跨话题切换后旧在途提炼回来绝不能通过新守卫覆写草稿
+    const guard = raceGuardRef.current;
+    const seq = guard.begin();
     setDistilling(true);
     setDistillNotice(null);
     try {
       const res = await engine.distillBranch(originTopicId);
-      const verdict = raceGuardRef.current.canApply(seq);
+      if (raceGuardRef.current !== guard) return;
+      const verdict = guard.canApply(seq);
       if (verdict.apply) {
         setMergeText(res.text);
         if (res.fallback) {
@@ -103,10 +112,13 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
         setDistillNotice('检测到你刚才手动改了草稿，已保留你的修改不被提炼结果覆盖。');
       }
     } catch (err) {
+      if (raceGuardRef.current !== guard) return;
       setDistillNotice(err instanceof Error ? err.message : '提炼失败，你可以直接手动编写结论');
     } finally {
-      raceGuardRef.current.finish(seq);
-      setDistilling(false);
+      guard.finish(seq);
+      if (raceGuardRef.current === guard) {
+        setDistilling(false);
+      }
     }
   }, [engine, originTopicId]);
 
@@ -154,7 +166,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   };
 
   const handleConfirmDiscard = async (): Promise<void> => {
-    if (!discardCheck.ok || discarding) return;
+    if (!discardCheck.ok || discarding || isDiscarded) return;
     setDiscarding(true);
     try {
       await engine.discardBranch(originTopicId, discardReason);
@@ -191,7 +203,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
                   : '探索中'}
             </Badge>
           </div>
-          <span className="text-[11px] text-ink-3">飞书零通知 · 不建分支树</span>
+          <span className="text-[11px] text-ink-3">不发飞书通知 · 不建分支树</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-ink-2">
@@ -245,8 +257,11 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
           ) : null}
         </div>
       ) : (
-        <div className="rounded-ctl border border-line bg-page p-3 text-[12px] text-ink-3">
-          该共创支线已舍弃（终态只读，不再继续发送或并回）。
+        <div
+          data-branch-discarded-lock="true"
+          className="rounded-ctl border border-line bg-page p-3 text-[12px] text-ink-3"
+        >
+          本次静默共创已舍弃，只读留存，不再继续发送或并回。
           {branch.discardReason ? `原因：${branch.discardReason}` : ''}
         </div>
       )}
@@ -370,7 +385,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
         >
           <div className="text-[13px] font-semibold text-err-ink">舍弃本次静默共创</div>
           <p className="m-0 text-[12px] text-ink-2">
-            舍弃后会自动停掉支线内任务并关闭右侧分屏，不会改动原话题正文。可选填一句不采纳原因留给原话题参考。
+            舍弃后会自动停掉本次共创里的任务并关闭右侧分屏，不会改动原话题正文。可选填一句不采纳原因留给原话题参考。
           </p>
           <textarea
             rows={3}
@@ -446,14 +461,10 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
                 type="text"
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
-                onCompositionStart={() => {
-                  composingRef.current = true;
-                }}
-                onCompositionEnd={() => {
-                  composingRef.current = false;
-                }}
+                onCompositionStart={ime.onCompositionStart}
+                onCompositionEnd={ime.onCompositionEnd}
                 onKeyDown={(e) => {
-                  if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+                  if (ime.guardFormEnter(e)) return;
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     void handleSendChat();

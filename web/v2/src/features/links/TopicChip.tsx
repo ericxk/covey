@@ -2,7 +2,7 @@
  * 全站统一话题编号芯片（TopicChip）：
  * - 真实站内 <Link>，支持右键复制、中键/⌘+点击新标签页、桌面 Alt+点击直接并排对照；
  * - 严格不画 12 色随机哈希圆点，避免与全站状态圆点语义冲突；
- * - 未命中本地索引的更早话题渲染为轻虚线芯片，点击原地按需解析（150ms 延迟加载防闪）。
+ * - 未命中本地索引的更早话题支持防连点与 AbortController 卸载清理，手机触控热区 >= 44px。
  */
 import * as React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
@@ -48,6 +48,22 @@ export function TopicChip({
   const resolvedId = explicitTopicId || indexedId;
   const topic = useTopic(resolvedId);
   const [loading, setLoading] = React.useState(false);
+
+  const abortRef = React.useRef<AbortController | null>(null);
+  const delayTimerRef = React.useRef<number | null>(null);
+  const inflightRef = React.useRef(false);
+
+  React.useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      if (delayTimerRef.current !== null) {
+        window.clearTimeout(delayTimerRef.current);
+        delayTimerRef.current = null;
+      }
+      inflightRef.current = false;
+    };
+  }, []);
 
   const isLegacy = !resolvedId;
   const href = resolvedId ? buildTopicPath(resolvedId) : buildTopicNumberPath(number);
@@ -112,16 +128,34 @@ export function TopicChip({
       return;
     }
 
+    if (inflightRef.current) return;
+    inflightRef.current = true;
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+
     let done = false;
-    const delayTimer = window.setTimeout(() => {
-      if (!done) setLoading(true);
+    delayTimerRef.current = window.setTimeout(() => {
+      if (!done && !ctrl.signal.aborted) setLoading(true);
     }, 150);
 
+    const cleanup = (): void => {
+      done = true;
+      inflightRef.current = false;
+      if (delayTimerRef.current !== null) {
+        window.clearTimeout(delayTimerRef.current);
+        delayTimerRef.current = null;
+      }
+      if (abortRef.current === ctrl) {
+        abortRef.current = null;
+      }
+    };
+
     hubClient
-      .getTopicByNumber(number)
+      .getTopicByNumber(number, ctrl.signal)
       .then((found) => {
-        done = true;
-        window.clearTimeout(delayTimer);
+        if (ctrl.signal.aborted) return;
+        cleanup();
         setLoading(false);
         if (found?.id) {
           openInRail(found.id, forceSplit, {
@@ -136,8 +170,8 @@ export function TopicChip({
         onAfterClick?.();
       })
       .catch(() => {
-        done = true;
-        window.clearTimeout(delayTimer);
+        if (ctrl.signal.aborted) return;
+        cleanup();
         setLoading(false);
         navigate(href);
         onAfterClick?.();
@@ -154,7 +188,7 @@ export function TopicChip({
       data-topic-chip={number}
       data-legacy={isLegacy ? 'true' : undefined}
       className={cn(
-        'v2-focus inline-flex max-w-full items-center gap-1 rounded-chip border px-1.5 py-0.5 align-baseline text-[12px] font-medium leading-tight no-underline transition-colors duration-(--v2-dur-color)',
+        'v2-focus inline-flex max-w-full items-center gap-1 rounded-chip border px-1.5 py-0.5 align-baseline text-[12px] font-medium leading-tight no-underline transition-colors duration-(--v2-dur-color) pointer-coarse:min-h-(--v2-hit) pointer-coarse:px-2.5',
         codeLike
           ? 'border-line-strong bg-inset font-mono text-ink hover:border-brand-line hover:bg-brand-tint hover:text-brand-ink'
           : isLegacy
