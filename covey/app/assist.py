@@ -115,13 +115,15 @@ class Choice:
 @dataclasses.dataclass(frozen=True)
 class Route:
     """Where a call goes: ``first`` (None: nowhere, ``why`` says why: core/assist.py NOT_ASKED or a reason of the Harness
-    ``about``), ``rest`` the further Harnesses of 自动, ``mode`` auto, named or none."""
+    ``about``), ``rest`` the further Harnesses of 自动, ``mode`` auto, named or none. ``lane``: with ``first`` None, the
+    lane of ``about`` the setting named (``setting_lane``; an empty one with no Harness), kept with the row of the call."""
     first: Choice | None = None
     rest: tuple = ()
     mode: str = AUTO
     why: str = ""
     about: str = ""
     detail: str = ""
+    lane: records.Lane = records.Lane("")
 
     @property
     def harness(self) -> str:
@@ -239,11 +241,26 @@ def lane_for(choice, feature):
     if choice.lane is not None:
         return choice.lane
     model = shown_model(choice)
+    return records.Lane(choice.name, model, gateway_of(choice.name, model or choice.follow))
+
+
+def gateway_of(harness, model) -> str:
+    """The name of the model gateway ``harness``'s ``model`` goes through (core/gateways.py ``for_model``), '' none."""
     try:
-        gateway = gateways.for_model(choice.name, model or choice.follow)
+        return getattr(gateways.for_model(harness, model), "name", "") or ""
     except Exception:  # noqa: BLE001 - a gateway list that cannot be read names none
-        gateway = None
-    return records.Lane(choice.name, model, getattr(gateway, "name", "") or "")
+        return ""
+
+
+def setting_lane(apps, name, model) -> records.Lane:
+    """The lane of the setting's Harness ``name`` on ``model`` ('' its own default): a call's (``lane_for``) when the
+    Harness answers one question here, else the one the setting names (that model and its gateway). Where a call goes,
+    the lane a call that asked no model is kept under (``route``) and the lanes the setting goes to now (``lanes_now``)
+    are this one rule, so 后台活最近一次 tells an earlier setting's row by it."""
+    backend, ctx = tools_of(apps, name, model)
+    if backend is None:
+        return records.Lane(name, model, gateway_of(name, model))
+    return lane_for(Choice(name, backend, ctx, model), TRACK)
 
 
 def marked(data, harness) -> bool:
@@ -337,7 +354,8 @@ def route(topics, feature=TRACK, *, manual=False, state=None, now=None) -> Route
         why, detail, lane, bypass = check(state, runtime, apps, choice.harness, feature, manual=manual, data=data, now=now,
                                           follow=choice.model)
         if why:
-            return Route(mode="named", why=why, about=choice.harness, detail=detail)
+            return Route(mode="named", why=why, about=choice.harness, detail=detail,
+                         lane=lane or setting_lane(apps, choice.harness, choice.model))
         backend, ctx = tools_of(apps, choice.harness, choice.model)
         return Route(Choice(choice.harness, backend, ctx, choice.model, lane, bypass,
                             asked_at(state, choice.harness, choice.model, choice.effort), named=True), mode="named")
@@ -345,14 +363,15 @@ def route(topics, feature=TRACK, *, manual=False, state=None, now=None) -> Route
     for name, model, effort in followed(settings, apps, default_of(topics)):
         why, detail, lane, bypass = check(state, runtime, apps, name, feature, manual=manual, data=data, now=now, follow=model)
         if why:
-            first_bad = first_bad or (why, name, detail)
+            first_bad = first_bad or (why, name, detail, lane or setting_lane(apps, name, model))
             continue
         backend, ctx = tools_of(apps, name, model)
         passed.append(Choice(name, backend, ctx, model, lane, bypass, asked_at(state, name, model, effort)))
     if passed:
         return Route(passed[0], tuple(passed[1:]))
     if first_bad:
-        return Route(why=first_bad[0], about=first_bad[1], detail=first_bad[2])
+        why, about, detail, lane = first_bad
+        return Route(why=why, about=about, detail=detail, lane=lane)
     return Route(why="no_backend")
 
 
@@ -412,8 +431,8 @@ def ask(feature, system, data, *, topics, limit, cwd, manual=False, state=None,
     found = route(topics, feature, manual=manual, state=state)
     if found.first is None:
         if state is not None:
-            records.settle(state, feature=kept, harness=found.about, code=found.why, manual=manual,
-                           batch=FEATURES[feature].batch)
+            records.settle(state, feature=kept, harness=found.about, model=found.lane.model, gateway=found.lane.gateway,
+                           code=found.why, manual=manual, batch=FEATURES[feature].batch)
         raise failed_of(found)
     tries = [found.first, *found.rest][:MAX_TRIES]
     for number, choice in enumerate(tries):
@@ -465,7 +484,8 @@ def judge(message, *, topics, question="", log=print, environ=None, state=None):
         verdict = track_judge.judge(message, question=question, log=log, environ=environ,
                                     unrouted=found.why)
         if verdict.why == found.why and state is not None:
-            records.settle(state, feature=TRACK, harness=found.about, code=found.why)
+            records.settle(state, feature=TRACK, harness=found.about, model=found.lane.model, gateway=found.lane.gateway,
+                           code=found.why)
         return verdict
     choice = found.first
     if not allowed(topics, TRACK, choice.name, state=state):
@@ -590,10 +610,10 @@ def available(topics, *, state=None) -> tuple:
 
 
 def lanes_now(topics, state=None) -> tuple:
-    """(lane keys, Harness names, off) of the setting read now: the core/assist.py Lane of each Harness a call may go
-    through (the named one, or each one 自动 follows, ``followed``), worked out as a call's is (``lane_for``; a Harness
-    not enabled here: the one its setting names); ``off`` with 不用模型. What 后台活最近一次 tells a row of the setting now
-    from one an earlier setting left (``recent``)."""
+    """(lane keys, own, off) of the setting read now: the lane (``setting_lane``) of each Harness a call may go through
+    (the named one, or each one 自动 follows, ``followed``); ``own`` the Harnesses it sends to their own default model (none
+    named); ``off`` with 不用模型. What 后台活最近一次 tells a row of the setting now from one an earlier setting left
+    (``recent``)."""
     state = state_of(topics, state)
     if state is None:
         return set(), set(), False
@@ -604,12 +624,8 @@ def lanes_now(topics, state=None) -> tuple:
         return set(), set(), True
     pairs = ([(choice.harness, choice.model)] if choice.harness else
              [(name, model) for name, model, _ in followed(settings, apps, default_of(topics))])
-    keys = set()
-    for name, model in pairs:
-        backend, ctx = tools_of(apps, name, model)
-        keys.add(lane_for(Choice(name, backend, ctx, model), TRACK).key if backend is not None else
-                 records.Lane(name, model, getattr(gateways.for_model(name, model), "name", "")).key)
-    return keys, {name for name, _ in pairs}, False
+    return ({setting_lane(apps, name, model).key for name, model in pairs}, {name for name, model in pairs if not model},
+            False)
 
 
 def via_of(harness, model, gateway) -> str:
@@ -628,16 +644,18 @@ def recent(topics, state=None, now=None) -> list:
     """The web page's 后台活最近一次: each feature's latest call, {feature, label, harness, name, model, gateway, via, ok,
     code, words, ms, at, manual, current, until}. SHOWN's rows always, in its order; another feature's (白话精修, 聊天摘要…)
     after them only when it is current, so a failure of the lane the setting goes to now is never left off the page.
-    ``current``: the call ran on a lane the setting goes to now (``lanes_now``); one that asked no model, on a Harness it
-    names (with none named: the setting is 不用模型 or has nothing to go to). A row an earlier setting left is kept and
-    says so, and never stands for the setting now. ``until``: on a current row that did not pass, when the break its lane
-    is under ends (0 none): the automatic calls leave that lane alone until then."""
+    ``current``: the call ran on a lane the setting goes to now (``lanes_now``), or asking no model was kept under one
+    (``route``); a row of an old record without its model or gateway, on a Harness the setting sends to its own default
+    (it may have been any model of that Harness: never taken for a named one); a row without a Harness, when the setting
+    is 不用模型 or has nothing to go to. A row an earlier setting left is kept and says so, and never stands for the
+    setting now. ``until``: on a current row that did not pass, when the break its lane is under ends (0 none): the
+    automatic calls leave that lane alone until then."""
     state = state_of(topics, state)
     if state is None:
         return []
     now = time.time() if now is None else now
     data = records.read(state)
-    keys, names, off = lanes_now(topics, state=state)
+    keys, own, off = lanes_now(topics, state=state)
     rows = []
     kept = data.get("recent") or {}
     for feature in (*SHOWN, *(name for name, spec in FEATURES.items() if name not in SHOWN and not spec.row)):
@@ -646,10 +664,10 @@ def recent(topics, state=None, now=None) -> list:
             continue
         code, harness = str(row.get("code") or ""), str(row.get("harness") or "")
         lane = records.Lane(harness, str(row.get("model") or ""), str(row.get("gateway") or ""))
-        if code and records.kind_of(code) == "not_asked":
-            current = harness in names if harness else (off or not keys)
+        if not harness:
+            current = off or not keys
         else:
-            current = lane.key in keys
+            current = lane.key in keys or (not lane.model and not lane.gateway and harness in own)
         if not current and feature not in SHOWN:
             continue
         broke = records.broken(data, lane, now) if current and harness and not row.get("ok") else None

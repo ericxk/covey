@@ -3463,7 +3463,7 @@ export interface SettingsAssistRecent {
   gateway?: string;
   /** 当时跑在哪：“Claude Code · SuperRelay · kimi-k3.1-pro”（Harness · 网关 · 去前缀的模型）；没问到谁是空串。旧版 Covey 没有 */
   via?: string;
-  /** 这一次跑在现在的设置所走的通道上（app/assist.py lanes_now）；false 是切换前的设置留下的，只淡化列出、不算现在的状态。
+  /** 这一次跑在现在的设置所走的通道上（app/assist.py lanes_now；没调模型的行按它当时要走的通道比）；false 是切换前的设置留下的，只淡化列出、不算现在的状态。
    * 旧版 Covey 没有，当作 true */
   current?: boolean;
   /** 现在这条通道还在熔断时，熔断到几点（秒）；0 或没有是没熔断 */

@@ -21,7 +21,7 @@ from covey.app.butler import track_judge
 from covey.app.project import project_sorter
 from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
-from covey.core import butler_settings, gateways
+from covey.core import butler_settings, gateways, plugin_gateways
 from covey.core.harness import AskFailed, HarnessCapabilities
 from covey.core.track_route import LiveJob, Message, Quote
 
@@ -412,17 +412,19 @@ class OtherCasesTest(Case):
         new_gw = gateways.parse("relaygw", {"display": "RelayGW", "prefix": "relaygw/", "base_url": "https://relay.invalid",
                                             "key_env": "RELAYGW_KEY", "protocols": ["anthropic-messages"]}, "")
         topics = self.topics()
-        records.settle(self.state, feature="track", harness="agy", code="unusable", now=NOW - 86400)
+        records.settle(self.state, feature="track", harness="agy", model="flux/gemini-4-neon", gateway="flux",
+                       code="unusable", now=NOW - 86400)  # Asked no model: the lane its setting named then.
         records.settle(self.state, feature="tidy", harness="agy", model="flux/gemini-4-neon", gateway="flux",
                        code="quota_exhausted", ms=1180, now=NOW - 1200)
-        records.settle(self.state, feature="report_quip", harness="agy", code="unusable", now=NOW - 900)
+        records.settle(self.state, feature="report_quip", harness="agy", model="flux/gemini-4-neon", gateway="flux",
+                       code="unusable", now=NOW - 900)
         self.setting(butler_settings.AssistChoice(harness="claude", model="relaygw/kimi", effort="high"))
         records.settle(self.state, feature="reply_polish", harness="claude", model="relaygw/kimi", gateway="relaygw",
                        code="model_unavailable", ms=3784, now=NOW - 60)
         with mock.patch.object(gateways, "all_gateways", return_value=(old_gw, new_gw)):
             rows = assist.recent(topics, state=self.state, now=NOW)
         shown = [(row["feature"], row["current"], row["via"], row["code"]) for row in rows]
-        self.assertEqual(shown, [("track", False, "Antigravity", "unusable"),
+        self.assertEqual(shown, [("track", False, "Antigravity · Flux · gemini-4-neon", "unusable"),
                                  ("tidy", False, "Antigravity · Flux · gemini-4-neon", "quota_exhausted"),
                                  ("reply_polish", True, "Claude Code · RelayGW · kimi", "model_unavailable")])
         polish = rows[-1]
@@ -453,6 +455,89 @@ class OtherCasesTest(Case):
         self.setting(SETTINGS["none"])
         self.assertEqual(assist.describe(topics)["words"], "不调模型，只按规则做。")
         self.assertEqual(assist.available(topics)[0], False)
+
+
+class RecentLaneTest(Case):
+    """后台活最近一次 tells the setting's rows from an earlier setting's by lane (Harness, model, gateway), the same
+    way when no model was asked: such a row keeps the lane the setting named then, so a move to another model within one
+    Harness (its own account's, a gateway's, a plugin relay's; named or 自动 following the butler) leaves the old row
+    marked instead of lighting the page's red pill. A row of an old record without its model stands for the Harness's
+    own default only."""
+
+    RELAY = gateways.parse("relaygw", {"display": "RelayGW", "prefix": "relaygw/", "base_url": "https://relay.invalid",
+                                       "key_env": "RELAYGW_KEY", "protocols": ["anthropic-messages"]}, "")
+
+    def setUp(self):
+        super().setUp()
+        plug = plugin_gateways.TurnRelay(name="plug", plugin_id="plug", display="Plug", base_url="https://up.invalid",
+                                         prefix="plug/")
+        for patch in (mock.patch.object(gateways, "all_gateways", return_value=(self.RELAY,)),
+                      mock.patch.object(plugin_gateways, "turn_relays", return_value=(plug,)),
+                      mock.patch.object(assist, "unusable", return_value="quota_exhausted")):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def unrouted(self, topics, choice, **butler):
+        """分流 under ``choice`` (``butler``: the butler's own settings) while every Harness is out of quota: no model is
+        asked; the row it kept."""
+        self.setting(choice, **butler)
+        self.assertEqual(self.call(topics, assist.TRACK).why, "unusable")
+        return records.read(self.state, fresh=True)["recent"]["track"]
+
+    def current(self, topics, choice, **butler):
+        """{feature: current} of 后台活最近一次 once the setting is ``choice``."""
+        self.setting(choice, **butler)
+        return {row["feature"]: row["current"] for row in assist.recent(topics, state=self.state, now=NOW)}
+
+    def test_a_call_that_asked_no_model_keeps_the_lane_its_setting_named(self):
+        topics = self.topics()
+        for choice, butler, lane in (
+                (butler_settings.AssistChoice(harness="claude", model="relaygw/kimi"), {}, ("claude", "relaygw/kimi", "relaygw")),
+                (butler_settings.AssistChoice(harness="claude", model="plug/claude-opus-5"), {},
+                 ("claude", "plug/claude-opus-5", "")),
+                (SETTINGS["codex"], {}, ("codex", "codex-own", "")),  # The model its own default runs on, as a call's lane.
+                (SETTINGS["auto"], {"butler": True, "harness": "codex", "model": "gpt-big"}, ("codex", "gpt-big", ""))):
+            with self.subTest(choice=choice, butler=butler):
+                row = self.unrouted(topics, choice, **butler)
+                self.assertEqual((row["harness"], row["model"], row["gateway"]), lane)
+                self.assertEqual(self.spawns.calls, [])
+
+    def test_a_row_that_asked_no_model_is_the_setting_s_now_only_on_the_lane_it_named(self):
+        topics = self.topics()
+
+        def claude(model=""):
+            return butler_settings.AssistChoice(harness="claude", model=model)
+
+        for old, new in ((claude(), claude("claude-opus-5")), (claude("claude-opus-5"), claude()),
+                         (claude(), claude("relaygw/kimi")), (claude(), claude("plug/claude-opus-5")),
+                         (claude("relaygw/kimi"), claude("plug/claude-opus-5"))):
+            with self.subTest(old=old.model, new=new.model):
+                self.unrouted(topics, old)
+                self.assertTrue(self.current(topics, old)["track"])
+                self.assertFalse(self.current(topics, new)["track"])
+        # 自动: the butler moved to another model of Claude Code.
+        self.unrouted(topics, SETTINGS["auto"], butler=True, harness="claude", model="relaygw/kimi")
+        self.assertTrue(self.current(topics, SETTINGS["auto"], harness="claude", model="relaygw/kimi")["track"])
+        self.assertFalse(self.current(topics, SETTINGS["auto"], harness="claude", model="plug/claude-opus-5")["track"])
+        self.assertFalse(self.current(topics, SETTINGS["auto"], harness="claude", model="")["track"])
+
+    def test_an_old_record_s_row_without_its_model_stands_for_the_harness_s_own_default_only(self):
+        topics = self.topics()
+        records.path(self.state).write_text(json.dumps({"version": 2, "recent": {
+            "track": {"harness": "claude", "ok": False, "code": "unusable", "at": NOW - 60},
+            "tidy": {"harness": "codex", "ok": False, "code": "unusable", "at": NOW - 60}}}))
+        records.forget()
+        for choice, butler, expected in (
+                (SETTINGS["claude"], {}, {"track": True, "tidy": False}),
+                (butler_settings.AssistChoice(harness="claude", model="claude-opus-5"), {}, {"track": False, "tidy": False}),
+                (butler_settings.AssistChoice(harness="claude", model="relaygw/kimi"), {}, {"track": False, "tidy": False}),
+                (butler_settings.AssistChoice(harness="claude", model="plug/claude-opus-5"), {}, {"track": False, "tidy": False}),
+                (SETTINGS["codex"], {}, {"track": False, "tidy": True}),  # Its own default, though the lane names its model.
+                (butler_settings.AssistChoice(harness="codex", model="gpt-big"), {}, {"track": False, "tidy": False}),
+                (SETTINGS["auto"], {"butler": True, "harness": "claude", "model": ""}, {"track": True, "tidy": False}),
+                (SETTINGS["auto"], {"butler": True, "harness": "claude", "model": "relaygw/kimi"}, {"track": False, "tidy": False})):
+            with self.subTest(choice=choice, butler=butler):
+                self.assertEqual(self.current(topics, choice, **butler), expected)
 
 
 class ClaudeEnvelopeTest(unittest.TestCase):

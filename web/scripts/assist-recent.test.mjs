@@ -238,6 +238,21 @@ test('只有切换前的记录：胶囊写“新设置还没调过模型”、�
   assert.deepEqual(A.recentLines(rows, NOW).map((l) => [l.key, l.stale]), [['learn', false], ['track', true], ['tidy', true]]);
 });
 
+// 同一个 Harness 里换模型（Claude Code 自己账号的模型换成网关或插件中继的模型）：换之前没调成模型的那一行，
+// 后端按它当时要走的通道判成 current:false，网页照它淡化，不再当成现在的故障
+test('同一 Harness 换模型前没调成模型的旧行不点亮红条；新通道自己没调成才标红并写它的通道', () => {
+  const before = R({ feature: 'track', label: '分流', harness: 'claude', name: 'Claude Code', model: '', via: 'Claude Code',
+    ok: false, code: 'unusable', words: '现在用不了', ms: 0, at: NOW - 120, current: false, until: 0 });
+  assert.deepEqual(A.assistHealthSummary([before], NOW),
+    { hasLines: true, abnormal: false, abnormalKey: '', tone: 'off', label: '新设置还没调过模型' });
+  assert.deepEqual([A.recentLine(before, NOW).stale, A.recentLine(before, NOW).who], [true, 'Claude Code']);
+  const now = R({ feature: 'track', label: '分流', harness: 'claude', name: 'Claude Code', model: 'relaygw/kimi', gateway: 'relaygw',
+    via: 'Claude Code · RelayGW · kimi', ok: false, code: 'unusable', words: '现在用不了', ms: 0, at: NOW - 60, current: true, until: 0 });
+  const sum = A.assistHealthSummary([now], NOW);
+  assert.deepEqual([sum.abnormal, sum.tone, sum.label], [true, 'bad', '分流未调用：现在用不了 · 1 分钟前']);
+  assert.equal(A.recentLine(now, NOW).who, 'Claude Code · RelayGW · kimi');
+});
+
 test('其他后台项只在跑在现在的通道上时列出；旧版 Covey 没有 current 字段当作现在的通道', () => {
   const otherOld = R({ feature: 'im_assist', label: '聊天摘要与拟回复', current: false });
   assert.deepEqual(A.recentLines([otherOld], NOW), []);
