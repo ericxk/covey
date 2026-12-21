@@ -565,6 +565,20 @@ class ReviewRegressionTest(unittest.TestCase):
         )
 
     def test_slashed_native_claude_model_uses_persisted_whitelist_everywhere(self):
+        import shutil
+        from covey.core import local_paths
+
+        local_state = self.root / "local-whitelist-state"
+        local_state.mkdir()
+        local_whitelist = local_paths.state_cache_file(
+            local_state, "native-models", "claude-gateway.json", for_write=True
+        )
+        self.addCleanup(shutil.rmtree, local_whitelist.parent.parent, ignore_errors=True)
+        local_whitelist.parent.mkdir(parents=True, exist_ok=True)
+        local_whitelist.write_text(json.dumps({"at": NOW, "models": {"claude/claude-opus-5": {}}}), encoding="utf-8")
+        self.assertFalse((local_state / "native-models" / "claude-gateway.json").exists())
+        self.assertEqual(resolve_route("claude", "claude/claude-opus-5", state_dir=local_state).kind, "native")
+
         whitelist = self.root / "native-models" / "claude-gateway.json"
         whitelist.parent.mkdir(parents=True, exist_ok=True)
         whitelist.write_text(json.dumps({"at": NOW, "models": {"claude/claude-opus-5": {}}}), encoding="utf-8")
