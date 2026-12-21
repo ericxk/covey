@@ -27,7 +27,7 @@ from covey.service import plugin_dev
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_SRC = REPO_ROOT / "plugins" / "mac-use"
 INDEX_PATH = REPO_ROOT / "plugins" / "market" / "covey-plugins.json"
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 ARCHIVE_PATH = REPO_ROOT / "plugins" / "market" / "packages" / f"mac-use-{VERSION}.tar.gz"
 CONTRACT_ENTRY = Path("mac-use-covey-mac-use") / "scripts" / "mac_use.py"
 CONTRACT_KEYS = {"ok", "engine", "device", "mode", "status", "title", "url", "final_url", "text", "screenshot", "notes",
@@ -87,6 +87,35 @@ class ManifestTest(unittest.TestCase):
         raw = json.loads((PLUGIN_SRC / plugin_manifest.MANIFEST_FILENAME).read_text(encoding="utf-8"))
         self.assertNotIn("configuration", raw)       # 多设备偏好由设置页自己读写，核心不会覆盖 mac-use.json
         self.assertNotIn("auth", raw)
+
+    def test_skill_priority_prefers_headless_browser(self):
+        skill_path = PLUGIN_SRC / "skills" / "covey-mac-use" / "SKILL.md"
+        text = skill_path.read_text(encoding="utf-8")
+        parts = text.split("---\n", 2)
+        self.assertEqual(len(parts), 3)
+        frontmatter, body = parts[1], parts[2]
+        desc = plugin_store.extract_skill_description(frontmatter)
+        self.assertIsNotNone(desc)
+        assert desc is not None
+        self.assertLessEqual(len(desc.encode("utf-8")), 1024)
+        first_sentence = desc.split("。", 1)[0] + "。"
+        self.assertLessEqual(len(first_sentence), plugin_store.INDEX_SUMMARY_CHARS)
+        self.assertIn("开发机无头浏览器", first_sentence)
+        for section in (desc, body):
+            for phrase in (
+                "开发机常驻无头浏览器",
+                "bridge_browser",
+                "本机无头浏览工具",
+                "扫码登录",
+                "普通登录页",
+                "设备证书",
+                "条件访问",
+                "显式要求借 Mac",
+                "Mac 原生桌面应用",
+            ):
+                self.assertIn(phrase, section, f"缺少关键约束词：{phrase}")
+        self.assertIn("## 触发优先级", body)
+        self.assertLess(body.index("## 触发优先级"), body.index("## 静默档"))
 
     def test_shipped_files_are_generic_and_isolated(self):
         for path in sorted(p for p in PLUGIN_SRC.rglob("*") if p.is_file() and "__pycache__" not in p.parts):

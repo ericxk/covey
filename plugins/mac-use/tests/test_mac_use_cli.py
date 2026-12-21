@@ -23,6 +23,7 @@ from pathlib import Path
 from unittest import mock
 
 PACKAGE = Path(__file__).resolve().parent.parent
+SKILL_MD = PACKAGE / "skills" / "covey-mac-use" / "SKILL.md"
 SCRIPTS = PACKAGE / "skills" / "covey-mac-use" / "scripts"
 SCRIPT = SCRIPTS / "mac_use.py"
 MAC_JS = SCRIPTS / "mac_browser.js"
@@ -706,6 +707,44 @@ class MacScriptTest(unittest.TestCase):
         self.assertIn("app.close(tabById(w, id))", code)          # 只关认出来的那个
         self.assertIn("function ours(", code)                     # 换了 id 也能认回来，认不出就不关
         self.assertNotIn("activeTab().close", code)
+
+
+class SkillDocTest(unittest.TestCase):
+    """SKILL.md 触发优先级说明与版本一致性静态核对。"""
+
+    def test_versions_stay_in_sync_across_manifest_runtime_and_cli(self):
+        manifest = json.loads((PACKAGE / "covey-plugin.json").read_text(encoding="utf-8"))
+        version = manifest["version"]
+        self.assertIn(f'VERSION = "{version}"', (PACKAGE / "run.py").read_text(encoding="utf-8"))
+        self.assertIn(f'VERSION = "{version}"', SCRIPT.read_text(encoding="utf-8"))
+
+    def test_skill_prioritizes_headless_browser_and_limits_mac_use_to_three_cases(self):
+        text = SKILL_MD.read_text(encoding="utf-8")
+        parts = text.split("---\n", 2)
+        self.assertEqual(len(parts), 3, "SKILL.md 缺少 YAML frontmatter")
+        frontmatter, body = parts[1], parts[2]
+        desc_lines = [line.partition(":")[2].strip() for line in frontmatter.splitlines() if line.startswith("description:")]
+        self.assertEqual(len(desc_lines), 1)
+        desc = desc_lines[0]
+        manifest = json.loads((PACKAGE / "covey-plugin.json").read_text(encoding="utf-8"))
+        limit = manifest["contributes"]["declarative"]["skills"][0]["description_bytes_max"]
+        self.assertLessEqual(len(desc.encode("utf-8")), limit)
+
+        for section in (desc, body):
+            for phrase in (
+                "开发机常驻无头浏览器",
+                "bridge_browser",
+                "本机无头浏览工具",
+                "扫码登录",
+                "普通登录页",
+                "设备证书",
+                "条件访问",
+                "显式要求借 Mac",
+                "Mac 原生桌面应用",
+            ):
+                self.assertIn(phrase, section, f"缺少关键约束词：{phrase}")
+        self.assertIn("## 触发优先级", body)
+        self.assertLess(body.index("## 触发优先级"), body.index("## 静默档"))
 
 
 if __name__ == "__main__":

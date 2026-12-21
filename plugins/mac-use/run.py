@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
-VERSION = "1.1.2"
+VERSION = "1.1.3"
 PLUGIN_ID = "mac-use"
 PAGE_ID = "mac_use"
 RPC_WORKERS = 4
