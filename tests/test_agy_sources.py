@@ -129,7 +129,7 @@ class AgyProviderTurnTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ctx = self._ctx(Path(td))
             ext_provider = providers.Provider(**PROVIDER)
-            with mock.patch.object(bridge, "provider_of", return_value=ext_provider), \
+            with mock.patch.object(providers, "PROVIDERS", (*providers.PROVIDERS, ext_provider)), \
                     mock.patch.object(accounts, "configured", return_value=True), \
                     mock.patch.object(accounts, "turn") as acct_turn, \
                     mock.patch.object(extensions, "hooks", return_value=[("a", make_hook("a")), ("b", make_hook("b"))]):
@@ -165,8 +165,7 @@ class AgyProviderTurnTests(unittest.TestCase):
             ctx = self._ctx(root)
             backend = bridge.AntigravityBackend()
             ext_provider = providers.Provider(**PROVIDER)
-            with mock.patch.object(bridge, "provider_of", return_value=ext_provider), \
-                    mock.patch.object(errors, "provider_of", return_value=ext_provider), \
+            with mock.patch.object(providers, "PROVIDERS", (*providers.PROVIDERS, ext_provider)), \
                     mock.patch.object(accounts, "configured", return_value=True), \
                     mock.patch.object(accounts, "refusal", side_effect=AssertionError("must skip")), \
                     mock.patch.object(accounts, "session_refusal", side_effect=AssertionError("must skip")), \
@@ -231,7 +230,7 @@ class AgyProviderTurnTests(unittest.TestCase):
                     captured["env"] = env
                 return "OK"
 
-            with mock.patch.object(judge, "provider_of", return_value=ext_provider), \
+            with mock.patch.object(providers, "PROVIDERS", (*providers.PROVIDERS, ext_provider)), \
                     mock.patch.object(backend, "turn_context", fake_turn), \
                     mock.patch.object(backend, "model_catalog", return_value={"acme/neon": row("acme/neon")}), \
                     mock.patch.object(judge, "home_of", side_effect=AssertionError("must skip")), \
@@ -251,7 +250,7 @@ class ClaudeRetiredGatewayExtensionTests(unittest.TestCase):
             ctx = _make_ctx(Path(td), cmd="claude", model="acme/neon", effort="")
             backend = claude_bridge.ClaudeBackend()
             ext_provider = providers.Provider(**CLAUDE_PROVIDER)
-            with mock.patch.object(claude_bridge, "provider_of", return_value=ext_provider):
+            with mock.patch.object(providers, "PROVIDERS", (*providers.PROVIDERS, ext_provider)):
                 with mock.patch.object(backend, "model_catalog", return_value={"opus": {}}):
                     self.assertFalse(backend.retired_gateway(ctx))
                 with mock.patch.object(backend, "model_catalog", return_value={"opus": {}, "acme/other": {}}):

@@ -725,7 +725,7 @@ class AntigravityTests(unittest.TestCase):
         """Prefixed gateway/extension models are still refused when absent from their own provider's cached entries,
         while a missing provider prefix or native model never triggers a false refusal."""
         from covey.core.providers import Provider
-        from covey.backends.agy import bridge as agy_bridge
+        from covey.core import providers as core_providers
 
         folder = Path(self.ctx.state_dir) / "launch-models"
         folder.mkdir(parents=True, exist_ok=True)
@@ -740,7 +740,7 @@ class AntigravityTests(unittest.TestCase):
         self.assertIn("acme/removed-model", words)
         # Another declared provider with zero entries in the catalog (e.g. temporarily unreachable) is not false-refused.
         other = Provider("other", "agy", "Other", "other/", "gateway")
-        with mock.patch.object(agy_bridge, "provider_of", return_value=other):
+        with mock.patch.object(core_providers, "PROVIDERS", (*core_providers.PROVIDERS, other)):
             self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="other/gemini-4-pro")))
         # Adding partial native entries still never refuses native gemini-4-neon.
         (folder / "agy.json").write_text(json.dumps({"models": {

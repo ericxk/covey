@@ -27,7 +27,7 @@ from covey.core import local_paths, plugin_gateways, quota_sources
 from covey.core.http_upstream import copy_headers, opener, pipe, send
 from covey.core.logs import line_log
 from covey.core.process import device_of
-from covey.core.providers import provider_of
+from covey.core.model_route import resolve_route
 
 LOG_LIMIT = 2 * 1024 * 1024
 # Explicit per-turn relay contract exported to local Claude wrappers that pin their upstream endpoint.
@@ -174,10 +174,13 @@ def plugin_turn(ctx, env):
     docstring); the turn as it was when none does."""
     model = str(getattr(ctx, "model", "") or "")
     relays = plugin_gateways.turn_relays() if not device_of(ctx) and not ctx.options.get("claude_provider_handled") else ()
-    provider = provider_of("claude", model) if relays else None
+    route = resolve_route("claude", model) if relays else None
+    if route is not None and route.kind not in ("native", "turn_relay"):
+        yield ctx, env
+        return
     for relay in relays:
-        if provider is not None and provider.prefix and not (relay.prefix and model.startswith(relay.prefix)):
-            continue  # A model another provider serves: its own route, never a relay's.
+        if route.kind == "turn_relay" and relay.prefix != route.prefix:
+            continue  # A model another relay or provider serves: its own route.
         log = relay_log(ctx.state_dir, relay)
         target = _activated(relay, ctx, env, log)
         if not target:
@@ -192,7 +195,7 @@ def plugin_turn(ctx, env):
         settings = {"ANTHROPIC_BASE_URL": server.base_url, "NO_PROXY": loopback["NO_PROXY"],
                     "no_proxy": loopback["no_proxy"], upstream.GATEWAY_MODELS_ENV: "0", **turn_env}
         relay_env = {RELAY_ENDPOINT_ENV: server.base_url, RELAY_UPSTREAM_ENV: server.upstream}
-        bare = model[len(relay.prefix):] if relay.prefix and model.startswith(relay.prefix) else model
+        bare = route.bare_model if route.kind == "turn_relay" else model
         with server:
             yield (dataclasses.replace(ctx, model=bare or ctx.model,
                                        options={**ctx.options, upstream.SETTINGS_ENV: settings}),

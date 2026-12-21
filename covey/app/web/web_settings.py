@@ -560,7 +560,7 @@ def proxy_replacement_page(state_dir) -> dict | None:
 
 def build_model_catalog(choices: dict) -> list[dict]:
     """Build a compact 4-level Harness -> provider -> model -> effort tree from ``available_models`` choices (U5: no Default/推荐)."""
-    from covey.core import menu_choice, providers as core_providers
+    from covey.core import menu_choice, model_route, providers as core_providers
 
     named = menu_choice.explicit(choices or {})
     if not named:
@@ -579,8 +579,8 @@ def build_model_catalog(choices: dict) -> list[dict]:
                 entry = named.get(key) or {}
                 model_id = key.partition(":")[2] or key
                 if not model_rows:
-                    prov_meta = core_providers.provider_of(harness_id, model_id, table=table)
-                    own_provider = prov_meta is None or not bool(prov_meta.prefix)
+                    route_meta = model_route.resolve_route(harness_id, model_id, table=table)
+                    own_provider = route_meta.kind in ("native", "dsh_gateway")
                 efforts = [
                     {"value": val, "label": lbl}
                     for val, lbl in menu_choice.plain_budgets(entry)
@@ -1371,16 +1371,16 @@ class WebSettings:
         ordinary topics): switches (``enabled``, ``on_refusal``), ordered ``chain`` ({harness, provider, model, effort,
         label}) up to ``max_chain``, legacy ``rules`` kept for older web pages, row ``kinds``, and routes ``resting``
         now via ``rests()`` so split ACP family keys stay merged."""
-        from covey.core import providers as core_providers
+        from covey.core import model_route, providers as core_providers
 
         pool = settings.worker_failover
         table = core_providers.providers()
         chain_routes = butler_settings.failover_chain_of(settings)
         chain = []
         for route in chain_routes:
-            prov = core_providers.provider_of(route.harness, route.model, table=table)
+            resolved = model_route.resolve_route(route.harness, route.model, table=table)
             item = {"harness": route.harness, "model": route.model, "effort": route.effort,
-                    "provider": prov.key if prov is not None else ""}
+                    "provider": resolved.provider_id}
             item["label"] = worker_failover.label_of(item)
             chain.append(item)
         rules = [{side: {**route, "label": worker_failover.label_of(route)} for side, route in rule.items()}

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from covey.core import acp_agents, gateways
+from covey.core import acp_agents, gateways, plugin_gateways
 from covey.core.extensions import ExtensionError, manifests
 
 
@@ -137,6 +137,12 @@ def retired_provider_notice(name):
     return f"本话题的模型来自已下线的供应商「{name}」，不能再用它；请点任务卡上的“🔁 换配置”选择其他模型。"
 
 
+MISSING_GATEWAY_NOTICE = (
+    "本话题的模型（{model}）所属的模型网关插件没有安装或已停用，没有发出去："
+    "请到网页「设置 → 插件」装上或启用它，或点任务卡上的“换配置”换一个模型"
+)
+
+
 def missing_gateway(harness, model, native=()) -> str:
     """What a job is told instead of running when ``model`` carries a gateway's prefix (``name/``) that no provider of
     ``harness`` has any more and that is not one of the Harness's own model ids (``native``): the plugin or extension that
@@ -146,11 +152,12 @@ def missing_gateway(harness, model, native=()) -> str:
     head, slash, _rest = text.partition("/")
     if not slash or not gateways.NAME.fullmatch(head) or text in native or retired_provider(text):
         return ""
+    if harness == "claude" and any(r.prefix and text.startswith(r.prefix) for r in plugin_gateways.turn_relays()):
+        return ""
     provider = provider_of(harness, text)
     if provider is not None and provider.prefix:
         return ""
-    return (f"本话题的模型（{text}）所属的模型网关插件没有安装或已停用，没有发出去：请到网页「设置 → 插件」装上或启用它，"
-            "或点任务卡上的“换配置”换一个模型")
+    return MISSING_GATEWAY_NOTICE.format(model=text)
 
 
 def provider_of(harness, model, table=None):
@@ -169,9 +176,14 @@ def provider_of(harness, model, table=None):
 
 
 def is_external(harness, model, table=None) -> bool:
-    """Whether ``harness``'s ``model`` routes through an external prefixed provider without ``own_login``."""
-    provider = provider_of(harness, model, table=table) if harness and model else None
-    return provider is not None and provider.external
+    """Whether ``harness``'s ``model`` routes through an external prefixed provider that does not share the Harness's
+    own login (including gateways dynamically folded via ``core/same_account.py``)."""
+    if not harness or not model:
+        return False
+    provider = provider_of(harness, model, table=table)
+    if provider is None or not provider.external:
+        return False
+    return provider.key not in own_account(harness, table=table)
 
 
 def own_account(harness, environ=None, table=None) -> tuple:

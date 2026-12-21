@@ -12,7 +12,7 @@ from covey.core.loops import every
 from covey.core.state import read_json, write_json
 from covey.core.roster import HARNESSES
 from covey.core.process import device_of
-from covey.core import gateways, providers
+from covey.core import gateways, model_route, providers
 from covey.core.result import ERROR_CODES
 
 # `claude auth status` takes 1.0-2.0 s before every Claude task (S33). A passing one is reused this long:
@@ -129,17 +129,22 @@ def unusable_reason(preflight, observations, name, now=None, *, model: str = "",
     if entry.get("status") != "unavailable" and not rows:
         return ""
     table = providers.providers()
-    target_prov = providers.provider_of(name, model, table=table) if (model or default_own) else None
+    target_route = model_route.resolve_route(name, model, table=table) if (model or default_own) else None
     if entry.get("status") == "unavailable":
-        external_gw = target_prov is not None and target_prov.external
+        external_gw = (
+            target_route is not None
+            and target_route.kind in ("gateway", "acp_agent")
+            and not target_route.shares_native_account
+        )
         if not (external_gw and entry.get("reason") == "authentication"):
             return "authentication_error" if entry.get("reason") == "authentication" else "spawn_failed"
     now = time.time() if now is None else now
-    if target_prov is not None:
+    if target_route is not None:
         rows = [
             row for row in rows
-            if (prov := providers.provider_of(name, str(row.get("model") or ""), table=table)) is not None
-            and prov.key == target_prov.key
+            if (row_route := model_route.resolve_route(name, str(row.get("model") or ""), table=table)).provider_key
+            == target_route.provider_key
+            or (target_route.shares_native_account and row_route.shares_native_account)
         ]
     latest = max(rows, key=lambda row: row["checked_at"], default=None)
     if latest and latest.get("status") == "failed" and latest.get("error") in NOT_NOW \

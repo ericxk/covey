@@ -45,14 +45,14 @@ from covey.core import one_shot, paths as core_paths
 from covey.core.agy_home import ScratchHome, signed_in
 from covey.core.failure import said_of
 from covey.core.harness import AskFailed
-from covey.core.providers import provider_of
+from covey.core.model_route import resolve_route
 
 def choose(catalog, *, environ=None, follow: str = "", effort: str = "") -> tuple:
     """(model, effort) of a question from ``catalog`` ({model: {display_name, supported_reasoning_levels}}): '' for agy's
     own (see the module docstring). ``follow``, ``effort``: the model and budget of the setting. Prefixed external
     provider models stay on their provider instead of falling back to native default when the catalog lacks their row."""
-    provider = provider_of("agy", follow) if follow else None
-    on_external = provider is not None and bool(provider.prefix)
+    route = resolve_route("agy", follow) if follow else None
+    on_external = route is not None and route.kind == "gateway"
     if follow and (on_external or not catalog or follow in catalog):
         row = (catalog or {}).get(follow)
         levels = None if row is None else [level.get("effort") for level in row.get("supported_reasoning_levels") or ()
@@ -139,8 +139,8 @@ def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, se
         skip Google's account pool and OAuth check, running inside ``_turn_context`` instead."""
         model, level = choose(backend.model_catalog(ctx), environ=environ, follow=follow, effort=effort)
         line = json.dumps({"event": "user", "message": {"content": f"{system}\n\n{data}"}}, ensure_ascii=False) + "\n"
-        provider = provider_of("agy", model) if model else None
-        if provider is not None and provider.prefix:
+        route = resolve_route("agy", model) if model else None
+        if route is not None and route.kind == "gateway":
             ask_ctx = dataclasses.replace(ctx, model=model, effort=level)
             with backend.turn_context(ask_ctx, env) as (turn_ctx, turn_env, _switch):
                 cli_effort = "" if turn_ctx.options.get("agy_gateway_managed_effort") else level

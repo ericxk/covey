@@ -75,14 +75,13 @@ from covey.backends.gateway.catalog import (
 )
 from covey.core.harness import (COORDINATOR, BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
                                 EXTERNAL, LEAD, UUID_RE, for_device)
-from covey.core import env as cenv, gates, gateways, topic_wake
+from covey.core import env as cenv, gates, topic_wake
 from covey.core import home as covey_home
 from covey.core import extensions
-from covey.core.state import read_object
 from covey.core.agy_home import ScratchHome, auth_fingerprint
 from covey.core.process import device_of
 from covey.core.process_env import child_process_env, process_device
-from covey.core.providers import missing_gateway, provider_of, retired_provider, retired_provider_notice
+from covey.core.model_route import resolve_route
 from covey.core.tool_limits_map import limit as tool_limit
 
 # The names other modules and the tests import from here: this module's own, and those that moved out of it into the
@@ -184,7 +183,7 @@ class AntigravityBackend(BackendRuntime):
     @staticmethod
     def ask_ready(state, model: str = "") -> str:
         """Readiness before a background question goes to agy (app/assist.py ready): '' ready; ``model_unavailable`` for
-        a retired or missing gateway prefix; for prefixed external providers without ``own_login``, skips Google's
+        a retired or missing gateway prefix; for external routes that do not share Google's native account, skips Google's
         account pool and OAuth and checks only ``quota_hold.blocks``; for native models, ``quota_exhausted`` when every
         account is held out of the model's group (or single-login quota is held) and ``not_signed_in`` without a sign-in
         on this machine. '' when it cannot be told: the call says it."""
@@ -194,20 +193,15 @@ class AntigravityBackend(BackendRuntime):
             from covey.core.agy_home import signed_in
             from covey.core.process_env import child_process_env
             model = str(model or "")
-            if model and retired_provider(model):
+            route = resolve_route("agy", model, state_dir=state)
+            if route.kind in ("retired_provider", "missing_gateway"):
                 return "model_unavailable"
-            provider = provider_of("agy", model) if model else None
-            if provider is not None and provider.external:
+            if not route.shares_native_account:
                 return "quota_exhausted" if quota_hold.blocks(state, "agy", model) is not None else ""
-            if "/" in model and not (provider is not None and provider.prefix):
-                from covey.core import local_paths
-                saved = read_object(local_paths.state_cache_file(state, "launch-models", "agy.json")).get("models")
-                if missing_gateway("agy", model, saved if isinstance(saved, dict) else ()):
-                    return "model_unavailable"
             if accounts.configured():
                 listed = accounts.load()
                 data = accounts.Records(state).read()
-                group = str((data.get("groups") or {}).get(model) or accounts.group_of(state, model))
+                group = str((data.get("groups") or {}).get(model) or route.account_group or accounts.group_of(state, model))
                 if listed and all(accounts.held(data, account, group, time.time()) for account in listed):
                     return "quota_exhausted"
                 return ""
@@ -229,7 +223,7 @@ class AntigravityBackend(BackendRuntime):
         ctx = request.context
         if device_of(ctx) or not request.session_id:
             return False  # A device's conversation is on the device.
-        if retired_provider(ctx.model):
+        if resolve_route("agy", ctx.model).kind == "retired_provider":
             return False
         if self.session_refusal(ctx, request.session_id):
             return False  # Its account is out: no other compacts it (the next turn starts a new conversation).
@@ -348,11 +342,11 @@ class AntigravityBackend(BackendRuntime):
         any doubt."""
         if not ctx.model or device_of(ctx):
             return None
-        removed = retired_provider(ctx.model)
-        if removed:
-            return ("model_unavailable", retired_provider_notice(removed), 0.0)
+        route = resolve_route("agy", ctx.model, state_dir=ctx.state_dir)
+        if route.kind in ("retired_provider", "missing_gateway"):
+            return ("model_unavailable", route.notice, 0.0)
         try:
-            if not _external_provider(ctx.model):
+            if route.shares_native_account:
                 if accounts.configured():
                     found = accounts.refusal(ctx.state_dir, ctx.model)
                     if found is not None:
@@ -362,14 +356,12 @@ class AntigravityBackend(BackendRuntime):
                     found = accounts.holding(ctx.state_dir, ctx.model)
                     if found is not None:
                         return ("quota_exhausted", failure_words(ctx, "quota_exhausted", "", found["reset_at"], time.time()),
-                                float(found["reset_at"]), {"group": accounts.group_of(ctx.state_dir, ctx.model)})
-            if _is_native_model(ctx.model):
+                                float(found["reset_at"]), {"group": route.account_group})
+            if route.kind == "native":
                 return None
             catalog = self.model_catalog(ctx)
             if catalog and ctx.model not in catalog:
-                provider = provider_of("agy", ctx.model)
-                if provider is not None and provider.prefix and not any(
-                        slug.startswith(provider.prefix) for slug in catalog):
+                if route.prefix and not any(slug.startswith(route.prefix) for slug in catalog):
                     return None
                 return ("model_unavailable", f"Antigravity 的模型列表里已经没有 {ctx.model}（账号没有它的权限，或它已下线），"
                         "这一轮没有开始；换个模型接着做", 0.0)
@@ -380,9 +372,9 @@ class AntigravityBackend(BackendRuntime):
     def session_refusal(self, ctx, session_id):
         """Why the conversation ``session_id`` may not go on now (backends/agy/accounts.py ``session_refusal``: the
         account it began on is out), '' when it may: app/turns/sessions.py ``relay`` then starts the turn in a new
-        conversation with a handoff. '' on a device, in a 协作 ask, for a prefixed extension provider, with the accounts
+        conversation with a handoff. '' on a device, in a 协作 ask, for an external route, with the accounts
         off and on any doubt."""
-        if not session_id or device_of(ctx) or consulting(ctx) or _external_provider(ctx.model):
+        if not session_id or device_of(ctx) or consulting(ctx) or not resolve_route("agy", ctx.model).shares_native_account:
             return ""
         try:
             return accounts.session_refusal(ctx.state_dir, session_id, ctx.model)
@@ -532,7 +524,8 @@ class AntigravityBackend(BackendRuntime):
                 ext_extra = {}
             combined = {**gw_extra, **{slug: row for slug, row in ext_extra.items() if slug not in gw_extra}}
             if combined:
-                cached_native = ({slug: row for slug, row in self._saved_catalog(ctx).items() if _is_native_model(slug)}
+                cached_native = ({slug: row for slug, row in self._saved_catalog(ctx).items()
+                                  if resolve_route("agy", slug).kind == "native"}
                                  if keep_native else {})
                 logging.getLogger(__name__).warning(
                     "agy models refresh failed (%s); listing %d saved native and %d gateway/extension models",
@@ -548,7 +541,7 @@ class AntigravityBackend(BackendRuntime):
     def normalize_model_settings(self, ctx, model, effort):
         """An empty model is agy's own default; a budget agy does not know never reaches it, nor one the saved
         catalog says the model lacks (agy refuses those itself, after starting)."""
-        allowed = GATEWAY_EFFORTS if gateways.for_model("agy", model) is not None else EFFORTS
+        allowed = GATEWAY_EFFORTS if resolve_route("agy", model).gateway is not None else EFFORTS
         if effort and effort not in allowed:
             raise ValueError(f"Antigravity 没有推理档位 {effort}（可选：{'、'.join(allowed)}），请换档位后再发")
         levels = self.levels(ctx, model)
@@ -582,9 +575,9 @@ class AntigravityBackend(BackendRuntime):
     def run(self, request):
         request.check_cancelled()
         ctx = request.context
-        removed = retired_provider(ctx.model)
-        if removed:
-            raise ValueError(retired_provider_notice(removed))
+        route = resolve_route("agy", ctx.model)
+        if route.kind == "retired_provider":
+            raise ValueError(route.notice)
         if consulting(ctx) and request.session_id:
             # Its scratch home went with its last turn (``Homes``): a consult always starts a new conversation.
             request = dataclasses.replace(request, session_id=None)
@@ -646,17 +639,6 @@ class AntigravityBackend(BackendRuntime):
                 f"home={native_home()}"]
 
 
-def _external_provider(model) -> bool:
-    """Whether ``model`` carries a non-empty provider prefix declared for agy (not Google's own login)."""
-    provider = provider_of("agy", model) if model else None
-    return provider is not None and bool(provider.prefix)
-
-
-def _is_native_model(model) -> bool:
-    """Whether ``model`` is an unprefixed Antigravity native model (not a gateway or extension provider slug)."""
-    return bool(model) and "/" not in str(model) and not _external_provider(model)
-
-
 def _unpack_turn(ctx, found):
     """Normalize an ``agy_turn`` hook's yielded value to ``(ctx, env, switch)``: accepts ``(ctx, env, switch)``,
     ``(ctx, env)`` (when the first element is a context object, not an env dict), and legacy ``(env, switch)``."""
@@ -708,9 +690,10 @@ def _turn_context(ctx, env, *, run_id="", session_id="", request=None):
     if device_of(ctx):
         yield ctx, env, None
         return
-    gateway = gateways.for_model("agy", ctx.model)
-    if gateway is not None:
-        bare_model = ctx.model[len(gateway.prefix):]
+    route = resolve_route("agy", ctx.model, state_dir=getattr(ctx, "state_dir", None))
+    if route.kind == "gateway" and route.gateway is not None:
+        gateway = route.gateway
+        bare_model = route.bare_model
         with gateway_relay(request, gateway, getattr(ctx, "state_dir", None), "agy",
                            model=bare_model, effort=ctx.effort, env=env) as (server, specs):
             stripped = {
@@ -731,15 +714,9 @@ def _turn_context(ctx, env, *, run_id="", session_id="", request=None):
             yield dataclasses.replace(ctx, model=bare_model, options=next_options), next_env, None
         return
     env = native_env(env)
-    if "/" in str(ctx.model or "") and not _external_provider(ctx.model):
-        from covey.core import local_paths
-
-        state_dir = getattr(ctx, "state_dir", None)
-        saved = read_object(local_paths.state_cache_file(state_dir, "launch-models", "agy.json")).get("models") if state_dir else None
-        missing = missing_gateway("agy", ctx.model, saved if isinstance(saved, dict) else ())
-        if missing:
-            raise ValueError(missing)
-    if _external_provider(ctx.model):
+    if route.kind == "missing_gateway":
+        raise ValueError(route.notice)
+    if route.kind == "gateway":
         switch = None
         with contextlib.ExitStack() as stack:
             for _package, hook in extensions.hooks("agy_turn"):

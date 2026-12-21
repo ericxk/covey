@@ -39,7 +39,7 @@ from covey.backends.claude.models import (
 from covey.backends.claude import rewind, upstream
 from covey.backends.claude.argv import TURN_HOOKS, merge_hooks
 from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay, with_loopback_no_proxy
-from covey.core.providers import missing_gateway, provider_of, retired_provider, retired_provider_notice
+from covey.core.model_route import resolve_route
 
 LOG = logging.getLogger(__name__)
 HIDDEN_MODEL_PREFIXES = ("claude-sonnet-", "claude-haiku-", "claude-opus-4-")
@@ -89,7 +89,8 @@ def _pick_catalog_model(catalog: dict, want_model: str) -> str:
     """Pick ``want_model`` if it is in ``catalog``; else the first explicit visible Claude model."""
     if want_model and want_model != "default" and want_model in catalog:
         return want_model
-    candidates = [slug for slug in catalog if isinstance(slug, str) and slug and slug != "default" and not retired_provider(slug)]
+    candidates = [slug for slug in catalog if isinstance(slug, str) and slug and slug != "default"
+                  and resolve_route("claude", slug).kind != "retired_provider"]
     visible = [slug for slug in candidates if not slug.rsplit("/", 1)[-1].startswith(HIDDEN_MODEL_PREFIXES)]
     if visible:
         return visible[0]
@@ -381,25 +382,26 @@ class ClaudeBackend(BackendRuntime):
         model = str(ctx.model or "")
         if "/" not in model:
             return False
-        provider = provider_of("claude", model)
         try:
             catalog = self.model_catalog(ctx)
         except (RuntimeError, OSError, ValueError):
             return False
-        if provider is not None and provider.prefix:
-            same_provider = [slug for slug in catalog if slug.startswith(provider.prefix)]
+        route = resolve_route("claude", model, native_models=catalog)
+        if route.kind == "native":
+            return False
+        if route.kind in ("gateway", "turn_relay") and route.prefix:
+            same_provider = [slug for slug in catalog if slug.startswith(route.prefix)]
             return bool(same_provider) and model not in catalog
-        return model not in catalog
+        return route.kind == "missing_gateway" or model not in catalog
 
     def run(self, request: RunRequest) -> RunResult:
         request.check_cancelled()
         # Also a job submitted before the provider was removed (core/model_settings.py refuses new ones).
-        removed = retired_provider(request.context.model)
-        if removed:
-            raise ValueError(retired_provider_notice(removed))
+        route = resolve_route("claude", request.context.model)
+        if route.kind == "retired_provider":
+            raise ValueError(route.notice)
         if self.retired_gateway(request.context):
-            raise ValueError(missing_gateway("claude", request.context.model)
-                             or "本话题的模型所在网关已下线，不能再用它；请点任务卡上的“换配置”选择其他模型")
+            raise ValueError(route.notice or "本话题的模型所在网关已下线，不能再用它；请点任务卡上的“换配置”选择其他模型")
         return extension_stream(self, request, self.child_env(request.context))
 
     def compact_session(self, request: RunRequest) -> bool:
@@ -418,9 +420,9 @@ class ClaudeBackend(BackendRuntime):
         ``claude_turn`` hooks as a turn is."""
         from covey.backends.claude.handoff import summarize
         # The same refusals as ``run``: a removed provider's or gateway's model is never asked, not even for a summary.
-        removed = retired_provider(ctx.model)
-        if removed:
-            return "", f"原来的模型来自已下线的供应商「{removed}」，没有发送"
+        route = resolve_route("claude", ctx.model)
+        if route.kind == "retired_provider":
+            return "", f"原来的模型来自已下线的供应商「{route.retired_name}」，没有发送"
         if self.retired_gateway(ctx):
             return "", "原来的模型所在网关已下线，没有发送"
         env = self.child_env(ctx)
@@ -506,11 +508,11 @@ def _gateway_turn(ctx, env, request=None):
     if device_of(ctx):
         yield ctx, env
         return
-    gateway = gateways.for_model("claude", ctx.model)
-    if gateway is None:
+    route = resolve_route("claude", ctx.model)
+    if route.kind != "gateway" or route.gateway is None:
         yield ctx, env
         return
-    bare_model = ctx.model[len(gateway.prefix):]
+    gateway, bare_model = route.gateway, route.bare_model
     with gateway_relay(request, gateway, getattr(ctx, "state_dir", None), "claude",
                        model=bare_model, effort=ctx.effort, env=env) as (server, _specs):
         next_env = with_loopback_no_proxy(dict(env))

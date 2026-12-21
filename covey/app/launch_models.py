@@ -10,7 +10,8 @@ from typing import NamedTuple
 from covey.core.harness import backend_capabilities
 from covey.core.model_names import readable_model
 from covey.core import budgets, gateways, plugin_cache
-from covey.core.providers import RETIRED_PREFIXES, menu_name, missing_gateway, own_account, provider_of, providers
+from covey.core.model_route import resolve_route
+from covey.core.providers import RETIRED_PREFIXES, menu_name, own_account, provider_of, providers
 from covey.core.roster import NAMES
 from covey.core.state import Unreadable, read_for_write, read_json, read_object, write_json
 
@@ -34,8 +35,9 @@ def gateway_names(harness, models):
     rows = {}
     among = gateways.for_harness(harness)
     for model, row in models.items():
-        gateway = gateways.for_model(harness, model, among)
-        bare = model.removeprefix(gateway.prefix) if gateway else model
+        route = resolve_route(harness, model, gateways_among=among)
+        gateway = route.gateway
+        bare = route.bare_model if gateway is not None else model
         name = str(row.get('display_name') or bare)
         if gateway:
             name = name.removesuffix(f' ({gateway.display})')
@@ -207,13 +209,14 @@ def _prune_gateway_models(ctx, harness_name: str) -> None:
         live_by_gw: dict[str, set[str]] = {}
         kept = {}
         for model, row in models.items():
-            gw = gateways.for_model(harness_name, model)
-            if gw is not None:
+            route = resolve_route(harness_name, model)
+            if route.gateway is not None:
+                gw = route.gateway
                 if gw.name not in live_by_gw:
                     live_by_gw[gw.name] = _cached_gateway_model_ids(ctx.state_dir, gw, harness_name)
-                if model[len(gw.prefix):] not in live_by_gw[gw.name]:
+                if route.bare_model not in live_by_gw[gw.name]:
                     continue
-            elif '/' in model and missing_gateway(harness_name, model):
+            elif route.kind == "missing_gateway":
                 continue
             kept[model] = row
     if kept != models:
@@ -334,11 +337,12 @@ def fold_same_account(result, table=None):
         if not theirs:
             continue
         among = gateways.all_gateways()
+        harness_among = tuple(g for g in among if name in g.harnesses)
         offered = {gateway_free(str(entry.get('display_name') or ''), among) for entry in theirs}
         first = theirs[0]
         for key, entry in list(result.items()):
-            provider = provider_of(name, entry['model'], table)
-            if entry['harness'] != name or provider is None or provider.prefix:
+            if (entry['harness'] != name
+                    or resolve_route(name, entry['model'], table=table, gateways_among=harness_among).kind != 'native'):
                 continue  # Another Harness's, or a gateway's.
             if gateway_free(str(entry.get('display_name') or ''), among) in offered:
                 del result[key]

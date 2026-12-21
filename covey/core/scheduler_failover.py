@@ -10,7 +10,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.core import butler_settings, gateways, providers, quota
+from covey.core import butler_settings, gateways, model_route, quota
 from covey.core.limit_reset import cooldown_words, remaining_words, reset_clock
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
@@ -60,14 +60,7 @@ def read(state_dir) -> dict:
 
 def _agy_group(state_dir, model: str) -> str:
     """Resolve an Antigravity model's subpool group (``gemini`` vs ``3p`` or custom group from state)."""
-    name = str(model or "").strip()
-    saved = read_object(Path(state_dir) / AGY_ACCOUNTS_FOLDER / "state.json")
-    groups = saved.get("groups") if isinstance(saved.get("groups"), dict) else {}
-    if name and isinstance(groups.get(name), str) and groups[name].strip():
-        return groups[name].strip()
-    if name and AGY_3P_RE.search(name):
-        return "3p"
-    return "gemini"
+    return model_route.agy_account_group(state_dir, model)
 
 
 def acp_family(model: str) -> str:
@@ -84,24 +77,33 @@ def pool_identity(state_dir, harness: str, model: str) -> dict:
     """Canonical subpool identity for ``(harness, model)`` so unrelated healthy pools are never mis-switched."""
     h = str(harness or "").strip()
     m = str(model or "").strip()
-    provider = providers.provider_of(h, m) if h else None
-    gw = gateways.quota_gateway(h, m) if h else None
-    external = provider is not None and provider.external
-    if external:
-        key = f"gateway:{gw.name}" if gw is not None else f"{h}:provider:{provider.key}"
-        family = acp_family(m) if h == "acp" and gw is None else ""
+    route = model_route.resolve_route(h, m, state_dir=state_dir)
+    gw = route.gateway or (gateways.quota_gateway(h, m) if h else None)
+    if not route.shares_native_account:
+        if route.kind in ("missing_gateway", "retired_provider"):
+            return {
+                "key": route.provider_key,
+                "harness": h,
+                "group": route.provider_key,
+                "provider": "",
+                "gateway": "",
+                "own_login": False,
+            }
+        prov_id = route.provider_id
+        key = f"gateway:{gw.name}" if gw is not None else (f"{h}:provider:{prov_id}" if prov_id else route.provider_key)
+        family = acp_family(m) if route.kind == "acp_agent" and gw is None else ""
         if family:  # An ACP agent may front several upstreams (Gemini, GPT and Claude behind one agent): one pool per family.
             key = f"{key}:{family}"
         return {
             "key": key,
             "harness": h,
-            "group": provider.key,
-            "provider": provider.key,
+            "group": prov_id or (gw.name if gw is not None else route.provider_key),
+            "provider": prov_id,
             "gateway": gw.name if gw is not None else "",
             "own_login": False,
         }
     if h == "agy":
-        group = _agy_group(state_dir, m)
+        group = route.account_group
         return {
             "key": f"agy:{group}",
             "harness": h,
@@ -110,7 +112,7 @@ def pool_identity(state_dir, harness: str, model: str) -> dict:
             "gateway": "",
             "own_login": True,
         }
-    model_tokens = [tok for tok in _MODEL_SPLIT_RE.split(m.lower()) if tok] if h == "claude" else []
+    model_tokens = [tok for tok in _MODEL_SPLIT_RE.split(route.bare_model.lower()) if tok] if h == "claude" else []
     claude_fam = next((fam for fam in CLAUDE_FAMILIES if fam in model_tokens), "")
     if gw is not None:
         key = f"gateway:{gw.name}:{claude_fam}" if claude_fam else f"gateway:{gw.name}"
@@ -118,7 +120,7 @@ def pool_identity(state_dir, harness: str, model: str) -> dict:
             "key": key,
             "harness": h,
             "group": claude_fam or gw.name,
-            "provider": provider.key if provider is not None else "",
+            "provider": route.provider_id,
             "gateway": gw.name,
             "own_login": True,
         }
@@ -127,7 +129,7 @@ def pool_identity(state_dir, harness: str, model: str) -> dict:
         "key": key,
         "harness": h,
         "group": claude_fam,
-        "provider": provider.key if provider is not None else "",
+        "provider": route.provider_id,
         "gateway": "",
         "own_login": True,
     }

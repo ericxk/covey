@@ -19,7 +19,7 @@ from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGI
 from covey.core.process_env import child_process_env, process_device
 from covey.core.process import device_of
 from covey.core.harness import BackendConfig, BridgeContext, HarnessSpec, RunRequest, RunResult, UUID_RE
-from covey.core.providers import missing_gateway, retired_provider, retired_provider_notice
+from covey.core.model_route import resolve_route
 from covey.core.state import ensure_private_dir
 from covey.backends.codex import gateway as gateway_models
 from covey.backends.codex.appserver import QUESTION_TOOL, topic_data, run_appserver, sandbox_mode
@@ -29,7 +29,6 @@ from covey.core import device_access, device_native, devices, topic_repos, topic
 from covey.core.topics import update_repos
 from covey.core.harness import CONSULT, EXTERNAL, LEAD, READ, TOOL_LIMIT
 from covey.backends.gateway.catalog import gateway_relay
-from covey.core import gateways
 
 STATE_DIR_NAME = "codex-lark-bridge"
 
@@ -224,9 +223,9 @@ class CodexBackend(BackendRuntime):
         ctx = request.context
         env = child_process_env(ctx.workdir, device=process_device(ctx))
         env.update(home.env(ctx))  # COVEY_HOME, COVEY_TOPIC, COVEY_STATE and <数据根>/bin on PATH (core/home.py).
-        removed = retired_provider(ctx.model)
-        if removed:  # A job queued on a removed provider's model before (core/providers.py RETIRED_PREFIXES).
-            raise ValueError(retired_provider_notice(removed))
+        route = resolve_route("codex", ctx.model)
+        if route.kind == "retired_provider":  # A job queued on a removed provider's model before (core/providers.py RETIRED_PREFIXES).
+            raise ValueError(route.notice)
         limit = ctx.options.get(TOOL_LIMIT)
         native = None if device_of(ctx) else self.native(ctx)
         if native is not None:  # The topic kept a device (Codex 原生快路): every turn names its environments.
@@ -300,14 +299,15 @@ class CodexBackend(BackendRuntime):
             pass
 
     def _run(self, request, ctx, env):
-        gateway = gateways.for_model("codex", ctx.model)
-        if gateway is None and "/" in str(ctx.model or ""):
-            missing = missing_gateway("codex", ctx.model, self.account_models(ctx))
-            if missing:
-                raise ValueError(missing)
-        if gateway is not None:
-            gateway_models.check(ctx, gateway, self.account_models(ctx))
-            bare = ctx.model[len(gateway.prefix):]
+        model_text = str(ctx.model or "")
+        native = self.account_models(ctx) if "/" in model_text else ()
+        route = resolve_route("codex", model_text, native_models=native)
+        if route.kind == "missing_gateway":
+            raise ValueError(route.notice)
+        if route.kind == "gateway" and route.gateway is not None:
+            gateway = route.gateway
+            gateway_models.check(ctx, gateway, native)
+            bare = route.bare_model
             # Lives exactly as long as this turn; its waits show on the card like Codex's own retries.
             with gateway_relay(request, gateway, ctx.state_dir, "codex", model=bare, effort=ctx.effort, env=env) as (relay, _specs):
                 ctx, env = gateway_models.bind(ctx, gateway, env, relay.base_url)
@@ -321,15 +321,16 @@ class CodexBackend(BackendRuntime):
         from covey.backends.codex.handoff import HandoffHome, summarize
         if device_of(ctx):
             return "", "原会话在设备上"
-        if retired_provider(ctx.model):
+        route = resolve_route("codex", ctx.model)
+        if route.kind == "retired_provider":
             return "", "原模型的供应商已下线"
-        gateway = gateways.for_model("codex", ctx.model)
+        gateway = route.gateway
         try:
             with HandoffHome(ctx.state_dir, child_process_env(ctx.workdir)) as env:
                 if gateway is None:
                     return summarize(ctx, session_id, prompt, env, cancel=cancel)
                 gateway_models.check(ctx, gateway, self.account_models(ctx))
-                bare = ctx.model[len(gateway.prefix):]
+                bare = route.bare_model
                 with gateway_relay(RunRequest(ctx, prompt), gateway, ctx.state_dir, "codex",
                                    model=bare, effort=ctx.effort, env=env) as (relay, _specs):
                     ctx, env = gateway_models.bind(ctx, gateway, env, relay.base_url)

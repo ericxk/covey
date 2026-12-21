@@ -18,6 +18,7 @@ from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record, topic
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.metrics import mark, run_start, took_text
 from covey.core.model_settings import recorded_model_settings, recorded_work_mode
+from covey.core.model_route import resolve_route
 from covey.core.providers import provider_of
 from covey.cards.review import recent_user_questions, render_stream_status
 from covey.cards.streaming import steer_label
@@ -88,10 +89,11 @@ def _cached_model_label(state_dir: Path | None, harness: Any, model: str) -> str
     if not display:
         return ""
     display = launch_models.gateway_free(display)
+    route = resolve_route(harness_name, model)
     provider = provider_of(harness_name, model)
     if harness_name == "claude":
         display = display.removeprefix("Claude ")
-    elif harness_name in ("codex", "dsh") or (provider is not None and provider.prefix):
+    elif harness_name in ("codex", "dsh") or route.kind != "native":
         display = launch_models.readable_name(bare.rsplit("/", 1)[-1], display)
     source = {"source": provider.name} if provider and provider.name else {}
     return launch_models.model_label(title, {"display_name": display, **source})

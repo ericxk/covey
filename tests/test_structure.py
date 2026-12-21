@@ -551,7 +551,7 @@ DYNAMIC_ENV = {
     ("covey/core/gateways.py", "gateway.base_url_env"),  # upstream_url: the override wins over an adapter's address.
     ("covey/core/gateways.py", "name"),  # Gateway.env_value: the variable a gateway's configuration names.
     ("covey/core/plugin_gateways.py", "answer.token_env"),  # The variable a plugin gateway's adapter names for its key.
-    ("covey/core/same_account.py", "gateway.key_env"), ("covey/core/same_account.py", "gateway.base_url_env"),
+    ("covey/core/same_account.py", "gateway.base_url_env"),
     ("covey/core/same_account.py", "variable"),  # Codex's config.toml names its key's variable (env_key).
     ("covey/core/dropped_config.py", "name"),  # dropped: IGNORED_ENV's, read only to name them.
 }
@@ -1244,14 +1244,14 @@ class AssistExitTest(unittest.TestCase):
 
     def test_availability_and_external_provider_rules_have_one_source_of_truth(self):
         """assist.unusable delegates to availability.unusable_reason instead of keeping a second copy of preflight and
-        observation filtering; external-provider checks go through Provider.external / providers.is_external."""
+        observation filtering; external-provider and route checks go through core/model_route.py resolve_route."""
         assist_src = read(PACKAGE / "app" / "assist.py")
         self.assertIn("unusable_reason(", assist_src)
         self.assertNotIn("NOT_NOW_SECONDS", assist_src)
         self.assertNotIn("own_login", assist_src)
         avail_src = read(PACKAGE / "app" / "availability.py")
         self.assertIn("def unusable_reason(", avail_src)
-        self.assertIn(".external", avail_src)
+        self.assertIn("resolve_route(", avail_src)
 
     def test_every_feature_is_asked_through_the_exit(self):
         from covey.app import assist

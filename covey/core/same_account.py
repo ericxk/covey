@@ -92,7 +92,8 @@ def own_login(harness, environ=None):
 
 
 def gateway_login(gateway, environ=None, harness=""):
-    """(address, key digest) of ``gateway`` (core/gateways.py Gateway): its key from its variable, else its file.
+    """(address, key digest) of ``gateway`` (core/gateways.py Gateway): its key via ``gateways.api_key`` (env,
+    plugin sealed secret, or owner-only key file).
 
     When ``harness`` is given, compares against the address that Harness's protocol is served at (an adapter's
     run-time address included, core/gateways.py ``upstream_url``); one the adapter cannot give yet is no login.
@@ -100,12 +101,11 @@ def gateway_login(gateway, environ=None, harness=""):
     from covey.core import gateways
 
     environ = os.environ if environ is None else environ
-    key = str(environ.get(gateway.key_env) or "").strip() if gateway.key_env else ""
-    if not key:
-        try:
-            key = gateway.key_path().read_text().strip()
-        except OSError:
-            key = ""
+    try:
+        key = gateways.api_key(gateway, environ)
+    except ValueError as exc:
+        LOG.warning("gateway %r key could not be read for %s's own login check: %s", gateway.name, harness, exc)
+        return None
     if not key:
         return None
     env_url = str(environ.get(gateway.base_url_env) or "").strip() if gateway.base_url_env else ""

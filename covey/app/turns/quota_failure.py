@@ -24,7 +24,7 @@ import logging
 import time
 
 from covey.app.harnesses import declared
-from covey.core import gates, providers, quota, quota_sources, scheduler_failover
+from covey.core import gates, model_route, quota, quota_sources, scheduler_failover
 from covey.core.limit_reset import remaining_words
 
 LOG = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ def clock(at, now) -> str:
 
 def own_login(ctx, harness=FALLBACK) -> bool:
     """Whether ``ctx``'s turn signs in as the Harness ``harness`` itself does (the gateway's snapshot is its pool's)."""
-    return not providers.is_external(harness, getattr(ctx, "model", ""))
+    return model_route.resolve_route(harness, getattr(ctx, "model", "")).shares_native_account
 
 
 def snapshot(ctx, now):

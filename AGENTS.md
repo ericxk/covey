@@ -14,6 +14,17 @@
 6. 部署照 [部署新版本](docs/deploy.md#部署新版本) 的步骤。
 7. **设计方案先抽象共性**：围绕开源核心与可选[扩展](docs/architecture.md#扩展)的分工抽象出一类共性问题，不为个别使用者打个性补丁；功能重心放在网页工作台；各角色（管家、负责人、话题）不绑死单一 Harness，底层能力在支持的 Harness（Claude Code、Codex、Antigravity 等）之间保持一致。
 
+## 设计共识与防漂移检查
+
+改跨入口、跨角色或跨界面逻辑前，先读 [docs/design-consensus.md](docs/design-consensus.md)（一页纸六条规则）：
+
+1. 一项判定只写一份：优先复用已有唯一入口，不在调用方拷贝判断逻辑。
+2. 全员默认一致：不做功能开关，新增环境变量必须先归类进 `tests/golden/concepts.json`。
+3. 四类角色共用规则：管家、负责人、普通话题与辅助模型共用能力检查、预算解析与预设展开；缺插件或已下线模型明确拒发，绝不静默回落原生账号。
+4. 网页与渠道共用后端入口：后端输出结构化状态与可执行动作，前端与卡片不反解中文状态词、不重算业务权限。
+5. 错误码与健康口径统一：分清“真用不了”和“临时抖动”，不维护私有错误码别名或残缺 Harness 名录。
+6. 修“这里好使、那里不好使”走完三步：搜副本合进唯一入口 → 补全跨入口回归测试 → 在 `tests/test_structure.py` 加只减不增结构检查。
+
 ## 概念清单
 
 新概念可以加，但要登记进清单，改动里看得见。原定 2026-11-25 到 2026-12-09 的收敛期（期间不加新概念）已在 11-27 取消：仓库管理员说这些都是 bug，有 bug 就修，不卡收敛期。入口（管家、负责人、话题、网页开的话题）× Harness × 界面（飞书卡片、网页工作台）里的格照旧由 `tests/test_matrix.py` 一格一格核对。
@@ -82,7 +93,7 @@
 | 官方拒绝与停止 | `app/turns/policy_guard.py`、`core/model_policy.py`、`backends/claude/policy.py`；cyber/bio 拒绝换旧模型重试一次 `app/turns/policy_retry.py` | [policy-stop.md](docs/policy-stop.md) |
 | 任务进程与 `runs/` 协议 | `app/turns/detached.py`、`app/turns/runner_spawn.py`、`app/runner_ipc.py`、`app/turns/runner.py`、`core/run_dir.py` | [排队与任务进程](docs/architecture.md#排队与任务进程)、[跨版本检查](docs/testing.md#任务进程协议与跨版本检查) |
 | 记录、状态与锁 | `core/jobs.py`、`core/statuses.py`、`core/store.py`、`core/locks.py`；本机实时通道（设了 `COVEY_LOCK_ROOT` 自动启）`core/live_channel.py`、`core/live_book.py`、`app/turns/live.py`，网页和看板读的小文件 `core/file_cache.py` | [状态与并发](docs/architecture.md#状态与并发)、[本机实时通道](docs/runtime-locks.md#本机实时通道) |
-| Harness 与后端；同一账号的供应商只列一次 | `core/harness.py`、`core/roster.py`、`core/providers.py`、`backends/<名字>/bridge.py`；`core/same_account.py`、`app/launch_models.py` 的 `fold_same_account` | [Harness 接口](docs/architecture.md#harness-接口)、[harnesses.md](docs/harnesses.md) |
+| Harness 与后端；模型路由唯一入口；同一账号的供应商只列一次 | `core/harness.py`、`core/roster.py`、`core/model_route.py`、`core/providers.py`、`backends/<名字>/bridge.py`；`core/same_account.py`、`app/launch_models.py` 的 `fold_same_account` | [Harness 接口](docs/architecture.md#harness-接口)、[harnesses.md](docs/harnesses.md) |
 | Skills（`./scripts/install_skills.sh` 把 `skills/*` 同步给 Codex 和 Claude Code；每个一个目录：`SKILL.md` 加 `agents/openai.yaml`） | `skills/harness-bridge-onboarding/`（带新人装机器人）、`skills/change-walkthrough/`（大改动的一页走读）、`skills/deep-refactor/`（大重构与性能优化：整条链路上的目标、基准、范围自查、硬验证、独立只读审查） | [deploy.md](docs/deploy.md) |
 | 扩展（`COVEY_EXTENSIONS` 或 `extensions/enabled` 启用的包，核心不按名字引用；扩展自带 README） | `core/extensions.py`（manifest 并进 `core/roster.py`、`core/providers.py` 的表，`features(app)` 并进 `app/unified.py` 的 `self.features`） | [扩展](docs/architecture.md#扩展) |
 | v1 插件体系：静态清单与权限摘要、受限配置表单、双向 NDJSON RPC 与 8 态监管、模型网关与后台告警槽、6 套脚手架与 V01–V10 校验、协议自动文档 | `core/plugin_manifest.py`、`core/plugin_schema.py`、`core/plugin_rpc.py`、`core/plugin_store.py`、`core/plugin_market.py`、`core/plugin_inject.py`、`core/plugin_gateways.py`、`app/plugins/supervisor.py`、`app/plugins/auth_flow.py`、`app/plugins/manager.py`、`app/plugins/plugin_alerts.py`、`app/channels/subprocess_adapter.py`、`app/web/web_plugins.py`、`service/plugin_dev.py`、`service/plugins.py`、`scripts/plugin_schema_doc.py`、`scripts/pack_plugin.py` | [plugins.md](docs/plugins.md)、[plugin-protocol.md](docs/plugin-protocol.md) |

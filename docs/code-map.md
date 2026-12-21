@@ -566,6 +566,7 @@
 | `core/model_config_scope.py` | Where a topic's Harness, model and budget come from, by its row's `config_layer` |
 | `core/model_names.py` | How model ids read: a readable name from an id, the budget a preset id ends with and where a budget ranks |
 | `core/model_policy.py` | Bounded model safety metadata and user-facing stop reasons |
+| `core/model_route.py` | 模型路由单一入口：把 (harness, model) 一次解析为通道类型、裸模型 ID、健康分桶与原生账号共享判定。 |
 | `core/model_settings.py` | Persisted model defaults with per-job configuration snapshots |
 | `core/night_auto_advance.py` | 夜间自动推进 and 托管: a topic's question card nobody answers goes on with its recommended options once the owner's … |
 | `core/node_agent.py` | The Node: the program that stays on a device (and on the hub itself) and keeps one connection to its hub |
