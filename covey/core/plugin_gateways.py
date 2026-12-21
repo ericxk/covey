@@ -266,6 +266,7 @@ def plugin_secret(gateway) -> str:
 
 _resolved: dict = {}  # (gateway name, protocol, argv) -> (time read, answer, plugin_id)
 _resolved_lock = threading.Lock()
+_resolve_generation = 0  # Bumped by each ``invalidate_resolve_cache``, under _resolved_lock (``resolve_generation``).
 
 
 class KeyRefused(ValueError):
@@ -365,13 +366,25 @@ def resolve(gateway, protocol: str = "") -> Resolved | None:
 
 
 def invalidate_resolve_cache(plugin_id: str | None = None) -> None:
-    """Drop cached ``resolve`` answers for ``plugin_id``, or all plugins when ``plugin_id`` is omitted."""
+    """Drop cached ``resolve`` answers for ``plugin_id``, or all plugins when ``plugin_id`` is omitted; either way
+    ``resolve_generation`` moves on."""
+    global _resolve_generation
     with _resolved_lock:
+        _resolve_generation += 1
         if not plugin_id:
             _resolved.clear()
             return
         for key in [k for k, entry in _resolved.items() if entry[2] == plugin_id]:
             _resolved.pop(key, None)
+
+
+def resolve_generation() -> int:
+    """Monotonic count of ``invalidate_resolve_cache`` calls in this process (a plugin's key written or cleared, its
+    settings or login changed, its ``gateways.dirty``): what was worked out from an adapter's answer before the count
+    moved (a gateway's readiness, app/availability.py; which gateways are a Harness's own account, core/same_account.py)
+    is not known any more. A plugin's sealed secrets are not plugin files: writing one moves no stamp
+    core/plugin_cache.py looks at, so this count is what says so."""
+    return _resolve_generation
 
 
 def forget_resolved() -> None:

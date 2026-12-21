@@ -358,6 +358,36 @@ class CodexJudgeTest(Case):
             self.assertEqual(caught.exception.reason, "authentication_error")
             self.assertEqual(len(self.recorded()), 1)
 
+    def test_a_model_no_route_takes_is_refused_never_asked_of_codexs_own_default(self):
+        """A setting followed whose model's provider is retired, or whose gateway's plugin is gone: AskFailed
+        model_unavailable in the route's words before anything starts, never Codex's own default model in its place;
+        ``model_of`` says the setting's model (what the question is refused on), not config.toml's. A gateway that is
+        there keeps its model though its saved directory does not list it yet."""
+        self.catalog([("gpt-big", "Our most capable model.", ("low", "medium"))])
+        real = self.home / ".codex"
+        (real / "config.toml").write_text('model = "gpt-big"\n')
+        env, ctx = {"HOME": str(self.home)}, self.ctx("codex")
+        self.rows(CODEX_ROWS)
+        with mock.patch.object(gateways, "all_gateways", return_value=()):
+            for model, words in (("traex/gpt-big", "已下线的供应商「TRAE」"), ("gonegw/gpt-big", "模型网关插件没有安装或已停用")):
+                with self.subTest(model=model):
+                    with self.assertRaises(AskFailed) as caught:
+                        codex_judge.choose(env, environ={}, follow=model, ctx=ctx, effort="low")
+                    self.assertEqual(caught.exception.reason, "model_unavailable")
+                    self.assertIn(words, caught.exception.detail)
+                    with self.assertRaises(AskFailed) as caught:
+                        codex_judge.ask_once(ctx, "s", "{}", limit=10, follow=model, environ={})
+                    self.assertEqual(caught.exception.reason, "model_unavailable")
+                    self.assertEqual(self.recorded(), [])  # Nothing started.
+                    self.assertEqual(codex_judge.model_of(ctx, follow=model, environ={}), model)
+        gateway = gateways.Gateway(name="acme", display="Acme", base_url="https://gateway.invalid", key_env="ACME_KEY",
+                                   prefix="acme/", harnesses=("codex",))
+        with mock.patch.object(gateways, "all_gateways", return_value=(gateway,)), \
+                mock.patch.object(codex_judge.gateway_models, "cached", return_value={}):
+            self.assertEqual(codex_judge.choose(env, environ={}, follow="acme/not-listed-yet", ctx=ctx, effort="low"),
+                             ("acme/not-listed-yet", "low"))
+        self.assertEqual(codex_judge.choose(env, environ={}, follow="not-listed"), ("", ""))  # The account's own: its default.
+
     def test_a_question_runs_on_the_settings_model_at_its_budget(self):
         """T924: 自动（跟随管家） means the followed setting's model and budget, Codex's own budget only where that model
         lacks it or another model runs it."""
@@ -460,6 +490,27 @@ class AgyJudgeTest(Case):
         self.assertEqual(agy_judge.choose(catalog, environ={}, follow="gemini-4-neon"), ("gemini-4-neon", ""))
         self.assertEqual(agy_judge.choose(catalog, environ={}, follow="gone-model"), ("", ""))
         self.assertEqual(agy_judge.choose(catalog, environ={}), ("", ""))  # Not the flash one: agy's own default.
+
+    def test_a_model_no_route_takes_is_refused_never_asked_of_agys_own_default(self):
+        """A retired provider's model or one of a gateway whose plugin is gone: AskFailed model_unavailable before a
+        sign-in is looked at or anything starts, never agy's own default model; ``model_of`` says the setting's model."""
+        self.sign_in()
+        self.rows(AGY_ROWS)
+        catalog = {"gemini-4-neon": {"display_name": "Gemini 4 Neon", "supported_reasoning_levels": [{"effort": "low"}]}}
+        backend = SimpleNamespace(model_catalog=lambda ctx: catalog)
+        with mock.patch.object(gateways, "all_gateways", return_value=()):
+            for model, words in (("doubao/gemini-4-neon", "已下线的供应商「豆包」"), ("gonegw/gemini-4-neon", "模型网关插件没有安装或已停用")):
+                with self.subTest(model=model):
+                    with self.assertRaises(AskFailed) as caught:
+                        agy_judge.choose(catalog, environ={}, follow=model, effort="low")
+                    self.assertEqual(caught.exception.reason, "model_unavailable")
+                    self.assertIn(words, caught.exception.detail)
+                    with self.assertRaises(AskFailed) as caught:
+                        self.ask(follow=model)
+                    self.assertEqual(caught.exception.reason, "model_unavailable")
+                    self.assertEqual(self.recorded(), [])  # Nothing started.
+                    self.assertEqual(agy_judge.model_of(backend, self.ctx("agy"), follow=model), model)
+            self.assertEqual(agy_judge.choose(catalog, environ={}, follow="gone-model"), ("", ""))  # agy's own: its default.
 
     def test_a_question_takes_the_settings_budget_when_its_model_has_it(self):
         """T924: the butler's gemini-4-neon at xhigh is asked at xhigh; a budget the catalog says the model lacks, or a

@@ -40,7 +40,7 @@ import time
 from typing import Literal
 
 from covey.core import assist as assist_records
-from covey.core import gateways, model_route, plugin_cache, quota_hold, same_account
+from covey.core import gateways, model_route, plugin_cache, plugin_gateways, quota_hold, same_account
 from covey.core.harness import context_for_model
 from covey.core.loops import every
 from covey.core.model_route import ModelRoute
@@ -154,7 +154,7 @@ def evaluate(state_dir, harness, model="", *, runtime=None, ctx=None, backend=No
     route = (model_route.resolve_route(name, model, state_dir=state_dir, kept=fast)
              if policy.route or policy.local or policy.observed or policy.ready else None)
     found = None
-    if policy.route and route.kind in ("retired_provider", "missing_gateway"):
+    if policy.route and route.unavailable:
         found = Verdict(False, "hard", "model_unavailable", route.kind, route.notice)
     if found is None and policy.local:
         found = _local(name, route, runtime, ctx, mode)
@@ -276,7 +276,8 @@ def gateway_ready(gateway, mode: Mode = "fast") -> bool | None:
     adapter can judge (``Gateway.ready_by_adapter``: a plugin command that resolves, an extension's module) is kept
     GATEWAY_READY_SECONDS, and ``mode="fast"`` with nothing kept answers None (not known: counted as ready) without
     asking it. The watch asks every such gateway each round, its first included (``sample``). What was kept before a
-    plugin or the gateway table changed (a key written, a plugin switched on or off) is not known any more."""
+    plugin or the gateway table changed (a key written or cleared, a plugin switched on or off, its ``gateways.dirty``:
+    ``_plugins_now``) is not known any more."""
     if not gateway.ready_by_adapter:
         return gateways.ready(gateway)
     if mode == "fast":
@@ -292,7 +293,7 @@ def gateway_ready(gateway, mode: Mode = "fast") -> bool | None:
 
 
 def _plugins_now() -> tuple:
-    return gateways.generation(), plugin_cache.generation()
+    return gateways.generation(), plugin_cache.generation(), plugin_gateways.resolve_generation()
 
 
 def invalidate_gateway_cache(plugin_id: str | None = None) -> None:

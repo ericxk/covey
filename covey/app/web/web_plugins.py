@@ -44,7 +44,6 @@ from covey.core import (
     paths as cpaths,
     plugin_cache,
     plugin_catalog,
-    plugin_gateways,
     plugin_inject,
     plugin_logs,
     plugin_manifest,
@@ -6122,7 +6121,6 @@ class WebPlugins:
             and (bounded.get("refresh_plugin") is True or bounded.get("refresh_gateways") is True)
             and (manifest.model_gateways or manifest.quota_source is not None)
         ):
-            plugin_gateways.invalidate_resolve_cache(pid)
             mgr._emit_lifecycle("configured", pid)
         return f"已执行 {action}", bounded, should_push
 
@@ -6551,8 +6549,6 @@ class WebPlugins:
             plugin_secrets.write_plugin_secrets(mgr.paths, pid, {name: value})
         except (ValueError, plugin_secrets.CredentialError) as exc:
             raise ValueError(str(exc)) from exc
-        plugin_catalog.invalidate_secret_cache(mgr.paths, pid)
-        plugin_gateways.invalidate_resolve_cache(pid)
         self._notify_secret_update(mgr, pid, manifest)
         mgr._emit_lifecycle("configured", pid)
         self._bump_change()
@@ -6574,8 +6570,6 @@ class WebPlugins:
             plugin_secrets.clear_plugin_secret_keys(mgr.paths, pid, [name])
         except (ValueError, plugin_secrets.CredentialError) as exc:
             raise ValueError(str(exc)) from exc
-        plugin_catalog.invalidate_secret_cache(mgr.paths, pid)
-        plugin_gateways.invalidate_resolve_cache(pid)
         self._notify_secret_update(mgr, pid, manifest)
         mgr._emit_lifecycle("configured", pid)
         self._bump_change()
@@ -6621,7 +6615,6 @@ class WebPlugins:
         challenge = _project_auth_challenge(view)
         terminal = bool(challenge.get("done") or challenge.get("status") in ("expired", "failed", "blocked"))
         if challenge.get("done"):
-            plugin_gateways.invalidate_resolve_cache(pid)
             mgr._emit_lifecycle("configured", pid)
         if terminal:
             self._bump_change()
@@ -6643,7 +6636,6 @@ class WebPlugins:
             raise ValueError(str(exc)) from exc
         challenge = _project_auth_challenge(view)
         if challenge.get("done"):
-            plugin_gateways.invalidate_resolve_cache(pid)
             mgr._emit_lifecycle("configured", pid)
         self._bump_change()
         return "已提交验证信息", challenge, True
@@ -6728,7 +6720,6 @@ class WebPlugins:
         if not remaining_signed_in:
             with managed.lock:
                 managed.auth_state = "signed_out"
-        plugin_gateways.invalidate_resolve_cache(pid)
         mgr._emit_lifecycle("configured", pid)
         self._bump_change()
         return "已退出登录并清除凭据", {"ok": True}, True

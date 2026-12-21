@@ -55,9 +55,15 @@ class ModelRoute:
     prefix: str = ""
 
     @property
+    def unavailable(self) -> bool:
+        """哪里都跑不了的路由：供应商已下线，或带前缀却没有启用的网关。调用方一律明确拒发（``notice`` 说原因），
+        不换成原生账号或原生默认模型。"""
+        return self.kind in ("missing_gateway", "retired_provider")
+
+    @property
     def provider_id(self) -> str:
         """菜单与设置页使用的供应商短键；缺失或已下线路由返回空串，Claude 透明中继归入 anthropic。"""
-        if self.kind in ("missing_gateway", "retired_provider"):
+        if self.unavailable:
             return ""
         if self.kind == "turn_relay":
             return "anthropic"

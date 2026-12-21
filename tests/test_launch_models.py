@@ -146,10 +146,14 @@ class ModelOrderTests(UnifiedCase):
                 self.assertFalse([key for key in record['models'] if 'traex/' in key or 'doubao' in key])
 
     def test_a_claude_gateway_model_reads_like_claudes_own_and_a_removed_providers_is_not_offered(self):
+        # Claude Code lists its login's gateway models with a slash, and keeps them as its own
+        # (backends/claude/models.py keep_gateway_models): they are Claude Code's own, not a missing gateway's.
+        own = {'claude/claude-opus-5': {'display_name': 'Claude Opus 5', 'levels': ['high'], 'default': ''},
+               'claude/claude-fable-5': {'display_name': 'Claude Fable 5', 'levels': [], 'default': ''}}
+        write_private_text(self.ctx.state_dir / 'native-models' / 'claude-gateway.json',
+                           json.dumps({'at': time.time(), 'models': own}))
         write_private_text(self.ctx.state_dir / 'launch-models' / 'claude.json', json.dumps({'updated_at': time.time(), 'models': {
-            'opus': {'display_name': 'Opus 5.5', 'levels': ['high'], 'default': ''},
-            'claude/claude-opus-5': {'display_name': 'Claude Opus 5', 'levels': ['high'], 'default': ''},
-            'claude/claude-fable-5': {'display_name': 'Claude Fable 5', 'levels': [], 'default': ''},
+            'opus': {'display_name': 'Opus 5.5', 'levels': ['high'], 'default': ''}, **own,
             # A catalog saved while TRAE and 豆包 were providers (removed 2026-11-05) still lists theirs.
             'traex/claude-opus-5-5': {'display_name': 'Opus 5.5', 'levels': ['xhigh'], 'default': 'xhigh'},
             'traex/hxy/claude-opus-5-5': {'display_name': '华星遥 · Opus 5.5', 'levels': ['xhigh'], 'default': 'xhigh'},
@@ -476,8 +480,9 @@ class OneMenuOneProviderTable(UnifiedCase):
             menu = available_models(self.app.topics, self.ctx)
         self.assertEqual(len(tables), 1, f"available_models with fold_same_account must build providers() once: {len(tables)}")
         self.assertLess(len(uses), 10, f"available_models plugin_cache uses should stay bounded: {uses}")
-        # Stale missing_gateway entries in menu must not fall back to native provider 'anthropic'.
-        self.assertEqual(menu['claude:gonegw-0/claude-opus-5']['provider'], '')
+        # Stale missing_gateway entries are not offered at all: never under the native provider 'anthropic', nor
+        # under an empty provider of their own (a second 自带).
+        self.assertFalse([key for key in menu if 'gonegw-' in key])
 
 
 class ProviderNameTest(unittest.TestCase):
@@ -601,7 +606,8 @@ class CatalogRefreshRecoveryTests(unittest.TestCase):
             # 1) Unconfigured gateway: background refresh skips silently and prunes stale cache once,
             #    while explicit refresh_catalog still raises ValueError with clear error semantics.
             with mock.patch.object(gateways, "all_gateways", return_value=()):
-                self.assertIn("dsh:stale-model", lm.available_models(topics, ctx))
+                # No gateway for dsh: its saved models are offered no more even before the refresh prunes them.
+                self.assertNotIn("dsh:stale-model", lm.available_models(topics, ctx))
                 lm.refresh_once(topics, app, ctx)
                 lm.refresh_once(topics, app, ctx)
                 self.assertEqual(logs, [])
@@ -644,3 +650,86 @@ class CatalogRefreshRecoveryTests(unittest.TestCase):
                 lm.refresh_once(topics, app, ctx)
                 self.assertEqual(lm.available_models(topics, ctx), {})
             self.assertEqual(logs, [])
+
+
+class GatewayPluginsChangedTest(unittest.TestCase):
+    """app/launch_models.py ``on_gateway_plugins_changed``, what every change of a plugin's model gateways goes through
+    (the plugin manager's lifecycle events, a ``gateways.dirty``): what was kept goes at once, and the saved catalogs
+    lose the models no route takes now."""
+
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name) / 'state'
+        self.state.mkdir()
+
+    def saved(self, name, legacy=False):
+        from covey.core import local_paths
+        path = (self.state / 'launch-models' / f'{name}.json' if legacy
+                else local_paths.state_cache_file(self.state, 'launch-models', f'{name}.json', for_write=True))
+        return json.loads(path.read_text())
+
+    def test_every_kept_answer_goes_and_gone_models_leave_every_saved_catalog_old_or_new(self):
+        from covey.app import availability, launch_models as lm
+        from covey.core import gateways, local_paths, plugin_catalog, plugin_gateways
+        row = {'display_name': 'X', 'levels': ['high'], 'default': ''}
+        # Codex's catalog only in the older place under the state directory (read only), Claude Code's on this machine.
+        write_private_text(self.state / 'launch-models' / 'codex.json', json.dumps({'updated_at': 1000.0, 'models': {
+            'gpt-big': row, 'gonegw/gpt-x': row, 'traex/gpt-y': row}}))
+        write_private_text(local_paths.state_cache_file(self.state, 'launch-models', 'claude.json', for_write=True),
+                           json.dumps({'updated_at': 2000.0, 'unanswered_at': 2100.0,
+                                       'models': {'opus': row, 'gonegw/claude-x': row}}))
+        calls = []
+        with mock.patch.object(gateways, 'all_gateways', return_value=()), \
+                mock.patch.object(plugin_gateways, 'turn_relays', return_value=()), \
+                mock.patch.object(plugin_catalog, 'invalidate_secret_cache',
+                                  side_effect=lambda paths, pid: calls.append(('secrets', pid))), \
+                mock.patch.object(plugin_gateways, 'invalidate_resolve_cache',
+                                  side_effect=lambda pid: calls.append(('resolve', pid))), \
+                mock.patch.object(plugin_cache, 'changed', side_effect=lambda: calls.append(('files',))), \
+                mock.patch.object(availability, 'invalidate_gateway_cache',
+                                  side_effect=lambda pid: calls.append(('ready', pid))):
+            lm.on_gateway_plugins_changed(self.state, 'gonegw')
+        self.assertEqual(calls, [('secrets', 'gonegw'), ('resolve', 'gonegw'), ('files',), ('ready', 'gonegw')])
+        codex, claude = self.saved('codex'), self.saved('claude')
+        self.assertEqual(sorted(codex['models']), ['gpt-big'])
+        self.assertEqual(sorted(claude['models']), ['opus'])
+        # Dropping entries verifies none: the catalog keeps its age, and says it is stale.
+        self.assertEqual((codex['updated_at'], claude['updated_at'], claude['unanswered_at']), (1000.0, 2000.0, 2100.0))
+        self.assertIn('stale_at', codex)
+        self.assertIn('stale_at', claude)
+        self.assertIn('gonegw/gpt-x', self.saved('codex', legacy=True)['models'])  # The older copy is only read.
+
+    def test_a_state_directory_with_no_saved_catalog_and_a_failed_write_change_nothing_else(self):
+        from covey.app import launch_models as lm
+        from covey.core import gateways, local_paths
+        with mock.patch.object(gateways, 'all_gateways', return_value=()):
+            lm.on_gateway_plugins_changed(self.state)  # No catalog anywhere: nothing written, nothing raised.
+            lm.on_gateway_plugins_changed(None)  # No state directory (a process without one): the caches alone.
+        self.assertFalse(local_paths.state_cache_dir(self.state, 'launch-models', probe_write=False).exists())
+        write_private_text(self.state / 'launch-models' / 'agy.json', json.dumps({'updated_at': 1.0, 'models': {
+            'gonegw/gemini-x': {}}}))
+        with mock.patch.object(gateways, 'all_gateways', return_value=()), \
+                mock.patch.object(lm, 'write_json', side_effect=OSError('disk full')), \
+                self.assertLogs('covey.app.launch_models', 'WARNING'):
+            lm.on_gateway_plugins_changed(self.state, 'gonegw')
+
+    def test_the_plugin_manager_drops_them_before_any_listener_hears(self):
+        """Every lifecycle event of the plugin manager (a key or settings saved, a login, enabled, disabled, ...) goes
+        through it first, so a listener (app/unified.py) and every caller after it see the plugin as it is now."""
+        import tempfile
+        from pathlib import Path
+        from covey.app.plugins import manager as plugin_manager
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        paths = plugin_store.PluginPaths(Path(folder.name), self.state)
+        mgr = plugin_manager.PluginManager(paths)
+        self.addCleanup(mgr.close)
+        order = []
+        mgr.add_lifecycle_listener(lambda event, pid: order.append(('listener', event, pid)))
+        with mock.patch.object(plugin_manager, 'on_gateway_plugins_changed',
+                               side_effect=lambda state, pid, got: order.append(('changed', state, pid, got))):
+            mgr._emit_lifecycle('configured', 'nimbus')
+        self.assertEqual(order, [('changed', self.state, 'nimbus', paths), ('listener', 'configured', 'nimbus')])

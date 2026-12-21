@@ -225,6 +225,24 @@ class SameAccountPluginSecretTest(unittest.TestCase):
             self.assertEqual(other_route.kind, "gateway")
             self.assertFalse(other_route.shares_native_account)
 
+    def test_a_key_written_or_cleared_is_seen_by_the_next_full_read_at_once(self):
+        """Which gateways are Claude Code's own account is kept FRESH seconds: a plugin's key written or cleared (its
+        resolve answers dropped: core/plugin_gateways.py ``resolve_generation``) is seen by the next full read at once,
+        no stale fold for the rest of that time."""
+        gw = _plugin_gateway(self.root)
+        (self.root / "settings.json").write_text(json.dumps({"env": {
+            "ANTHROPIC_BASE_URL": "https://sealed.example/v1/", "ANTHROPIC_AUTH_TOKEN": "fake-sealed-token"}}),
+            encoding="utf-8")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("ANTHROPIC_")}
+        with mock.patch.dict(os.environ, {**env, "CLAUDE_CONFIG_DIR": str(self.root)}, clear=True), \
+                mock.patch.object(gateways, "all_gateways", return_value=(gw,)), \
+                mock.patch.object(plugin_gateways, "plugin_secret", return_value="fake-sealed-token") as secret:
+            self.assertEqual(same_account.folded("claude"), ("sealedgw",))
+            secret.return_value = "fake-new-token"  # The page wrote another key...
+            plugin_gateways.invalidate_resolve_cache("sealedgw")  # ...and dropped what was kept of the plugin.
+            self.assertEqual(same_account.folded("claude"), ())
+            self.assertEqual(same_account.folded("claude", kept=True), ())
+
     def test_same_account_logs_and_returns_none_on_bad_key_file_permissions(self):
         bad_key = self.root / "loose-key"
         bad_key.write_text("fake-key-value", encoding="utf-8")

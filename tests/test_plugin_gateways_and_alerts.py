@@ -370,6 +370,27 @@ print(json.dumps({
         ])
         self.assertEqual(inv.call_count, 4)
 
+    def test_a_key_written_or_cleared_on_the_page_reaches_the_hot_path_at_once(self):
+        """The page's 保存密钥 and 清除密钥: what was kept of the plugin's gateways goes at once (the plugin manager's
+        lifecycle event, app/launch_models.py on_gateway_plugins_changed): its resolve answers' and the plugin files'
+        generations move, so the readiness the hot path kept (app/availability.py) is not known any more, no 60 seconds
+        of the old answer."""
+        from covey.app import availability
+        from covey.app.plugins import manager
+
+        self.install(manifest(), files={})
+        mgr = manager.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        fake_runtime = SimpleNamespace(log=lambda _msg: None, plugins=mgr)
+        wp = web_plugins.WebPlugins(SimpleNamespace(runtime=fake_runtime, state_dir=self.paths.state_dir))
+        for action, extra in (("secret_set", {"value": "sk-fake-12345678"}), ("secret_clear", {})):
+            with self.subTest(action=action):
+                before = availability._plugins_now()
+                wp.execute({"action": action, "plugin_id": "nimbus", "name": "api_key", **extra})
+                after = availability._plugins_now()
+                self.assertGreater(after[1], before[1])  # Every value built from plugin files.
+                self.assertGreater(after[2], before[2])  # The adapter's resolve answers.
+
     def test_relay_lazy_plugin_adapter_resolve_headers_reach_all_relays(self):
         import urllib.request
         from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay

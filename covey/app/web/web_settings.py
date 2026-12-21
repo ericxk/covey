@@ -171,7 +171,8 @@ def row(setting, editable=False, follow="") -> dict:
     """A cards/launch_config.py Setting as the page reads it."""
     options = [{"value": str(value), "text": str(text)} for value, text in setting.options]
     return {"key": setting.key, "kind": setting.kind, "label": setting.label, "current": str(setting.current),
-            "text": setting.text, "options": options, "editable": bool(editable and setting.kind in EDITABLE)}
+            "text": setting.text, "options": options, "editable": bool(editable and setting.kind in EDITABLE),
+            **({"notice": setting.notice} if setting.notice else {})}
 
 
 def autonomy(settings, now, window, recent=None) -> dict:
@@ -217,6 +218,13 @@ def autonomy_v2(settings, now, overrides) -> dict:
             "limits": {level: {key: list(span) for key, span in ranges.items()}
                        for level, ranges in butler_settings.LEVEL_RANGES.items()},
             "schedules_max": butler_settings.SCHEDULES_MAX}
+
+
+def gone_of(ctx, harness, model) -> str:
+    """Why ``harness``'s ``model`` cannot run now in a settings row's words (cards/settings_rows.py ``gone_route``: its
+    provider retired, its gateway gone), '' when a route takes it."""
+    route = settings_rows.gone_route(harness, model, ctx.state_dir)
+    return settings_rows.gone_reason(route) if route is not None else ""
 
 
 def rows_of(settings_) -> list:
@@ -1237,7 +1245,7 @@ class WebSettings:
         Agent while a default role runs on Claude Code (app/web/web_rules.py ``claude_used``), else none; ``summary`` one line
         of each use's model (cards/settings_rows.py ``config_subtitle``)."""
         on, leads = butler.enabled(), projects.enabled()
-        found = {"summary": settings_rows.config_subtitle(settings, choices, on, leads),
+        found = {"summary": settings_rows.config_subtitle(settings, choices, on, leads, ctx.state_dir),
                  "topic": {"title": settings_rows.SECTIONS[settings_rows.TOPIC_PART], **self.topic(ctx, settings, choices, chat)}}
         if on or leads:
             found["main"] = {"title": settings_rows.section_title(settings_rows.BUTLER_PART, on, leads), **self.butler(ctx, settings, choices),
@@ -1319,13 +1327,13 @@ class WebSettings:
                 elif section == "main":
                     picks[option] = self.butler(ctx, moved, choices)["rows"]
                 elif section == "backup":
-                    picks[option] = rows_of(settings_rows.backup_setting_list(moved, choices, LIMIT))
+                    picks[option] = rows_of(settings_rows.backup_setting_list(moved, choices, LIMIT, ctx.state_dir))
                 else:
                     if offered is None:
                         from covey.app import assist
                         offered = assist.offered(panel.topics, state=ctx.state_dir)
                     row = {"options": offered, "current": assist_current(moved), "words": ""}
-                    picks[option] = rows_of(settings_rows.assist_setting_list(moved, choices, LIMIT, row))
+                    picks[option] = rows_of(settings_rows.assist_setting_list(moved, choices, LIMIT, row, ctx.state_dir))
             if picks:
                 ahead[section] = picks
         return ahead
@@ -1340,7 +1348,7 @@ class WebSettings:
         filtered = butler_harness.filtered_options(self.apps(), ctx, "ask_once")
         return {"title": settings_rows.SECTIONS[settings_rows.ASSIST_PART], "note": settings_rows.ASSIST_NOTE, "words": found["words"],
                 "rows": rows_of(settings_rows.assist_setting_list(settings, self.choices(ctx) if choices is None else choices,
-                                                              LIMIT, found)),
+                                                              LIMIT, found, ctx.state_dir)),
                 "recent": assist.recent(self.panel().topics, state=ctx.state_dir),
                 **({"filtered_options": filtered} if filtered else {})}
 
@@ -1349,13 +1357,13 @@ class WebSettings:
         panel, defaults = self.panel(), settings.topic_defaults
         found = settings_rows.topic_settings(defaults, choices, web_rules.workspace_names(ctx.state_dir), LIMIT,
                                      panel.follows(ctx, defaults, choices, chat), LIMIT, panel.fallback(ctx, defaults, choices, chat),
-                                     butler=butler.enabled())
+                                     butler=butler.enabled(), state_dir=ctx.state_dir)
         return {"note": settings_rows.TOPIC_NOTE, "rows": rows_of(found)}
 
     def butler(self, ctx, settings, choices) -> dict:
         """配置's 管家, its rows (Harness first, 压缩阈值 where it counts) and ``filtered_options`` for enabled ACP
         agents excluded by ``bridge_tools``; ``on`` is always true."""
-        own = settings_rows.butler_setting_list(settings, choices, LIMIT, web_rules.workspace_names(ctx.state_dir))
+        own = settings_rows.butler_setting_list(settings, choices, LIMIT, web_rules.workspace_names(ctx.state_dir), ctx.state_dir)
         filtered = butler_harness.filtered_options(self.apps(), ctx, "bridge_tools")
         return {"on": True, "rows": rows_of(own), **({"filtered_options": filtered} if filtered else {})}
 
@@ -1370,7 +1378,7 @@ class WebSettings:
             status = core_failover.status_view(
                 ctx.state_dir, primary, backups=backups, titles=titles, restore_kind=settings_rows.BACKUP_RESTORE,
             )
-        own = settings_rows.backup_setting_list(settings, choices, LIMIT)
+        own = settings_rows.backup_setting_list(settings, choices, LIMIT, ctx.state_dir)
         return {
             "title": settings_rows.BACKUP_TITLE,
             "note": settings_rows.BACKUP_NOTE,
@@ -1403,6 +1411,9 @@ class WebSettings:
             item = {"harness": route.harness, "model": route.model, "effort": route.effort,
                     "provider": resolved.provider_id}
             item["label"] = worker_failover.label_of(item)
+            if resolved.unavailable:  # Saved before its gateway or provider went: said so, never shown as if it ran.
+                item["label"] += f"（{settings_rows.GONE}：{settings_rows.gone_reason(resolved)}）"
+                item["notice"] = resolved.notice
             chain.append(item)
         rules = [{side: {**route, "label": worker_failover.label_of(route)} for side, route in rule.items()}
                  for rule in butler_settings.worker_rules_json(pool.rules)]
@@ -1483,12 +1494,16 @@ class WebSettings:
         return "没有变化" if after is None else "已保存，下一次受限时按新的备用优先级处理"
 
     def check_worker_chain(self, ctx, chain) -> tuple:
-        """Validate every priority-chain route against enabled Harnesses, available catalog models and effort levels."""
+        """Validate every priority-chain route against enabled Harnesses, available catalog models and effort levels; a
+        model no route takes now (``gone_of``) is refused as such, though a catalog not yet pruned still lists it."""
         apps, choices = self.apps(), self.choices(ctx)
         saved = []
         for number, route in enumerate(chain, 1):
             if route.harness not in apps:
                 raise ValueError(f"第 {number} 顺位的 Harness {route.harness} 没启用")
+            gone = gone_of(ctx, route.harness, route.model)
+            if gone:
+                raise ValueError(f"第 {number} 顺位的备用模型 {route.model} 已失效：{gone}")
             entry = entry_of(choices, route.harness, route.model)
             if entry is None:
                 raise ValueError(f"第 {number} 顺位的备用模型 {route.model} 不在模型目录里")
@@ -1509,6 +1524,9 @@ class WebSettings:
             for side in (rule.source, rule.target):
                 if side.harness not in apps:
                     raise ValueError(f"第 {number} 条规则的 Harness {side.harness} 没启用")
+            gone = gone_of(ctx, rule.target.harness, rule.target.model)
+            if gone:
+                raise ValueError(f"第 {number} 条规则的备用模型 {rule.target.model} 已失效：{gone}")
             entry = entry_of(choices, rule.target.harness, rule.target.model)
             if entry is None:
                 raise ValueError(f"第 {number} 条规则的备用模型 {rule.target.model} 不在模型目录里")

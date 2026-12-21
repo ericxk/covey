@@ -13,11 +13,14 @@ killed then (Codex takes about a second more to exit) or at the limit (core/one_
 The model (``choose``): every question of the 辅助模型 alike (T924: no light model picked for some of them), the model the
 setting names or follows (``follow``, app/assist.py): a model gateway's (its prefix, core/gateways.py) goes to that gateway,
 one of the account's own when its catalog (core/model_settings.py model_catalog) lists it or there is none; at the
-setting's budget (``effort``) when the model has it, else Codex's own (no ``model_reasoning_effort``). With no model there,
-COVEY_JUDGE_CODEX_MODEL when the account's catalog or its gateway's lists it; else the owner's own default (no ``-m``)
-at its own budget. A gateway's model goes through a relay of its own for the question (backends/gateway/relay.py, its spent
-quota held there as in a turn), the gateway's provider given on the command line (backends/codex/gateway.py
-provider_config). ``model_of``: the model a question would run on, without starting anything.
+setting's budget (``effort``) when the model has it, else Codex's own (no ``model_reasoning_effort``). A model no route
+takes now (core/model_route.py ``unavailable``: its provider retired, or its gateway's plugin not installed or off) is
+refused before anything starts, AskFailed ``model_unavailable`` in the route's words: never the owner's own default in
+its place. A model of a gateway that is there runs on it though its saved directory does not list it (yet). With no
+model there, the owner's own default (no ``-m``) at its own budget. A gateway's model goes through a relay of its own
+for the question (backends/gateway/relay.py, its spent quota held there as in a turn), the gateway's provider given on
+the command line (backends/codex/gateway.py provider_config). ``model_of``: the model a question would run on, without
+starting anything (the setting's own for one that is refused).
 
 A failed question's reason (``failure_code``): what backends/codex/turn.py codex_failure_code reads of the error (a login,
 a spent quota, a limit, a refusal, a missing model, a fault, a lost connection), else what its words say (a usage limit,
@@ -39,6 +42,7 @@ from covey.backends.gateway.relay import BusyRelay
 from covey.core import gateways, one_shot, quota_hold
 from covey.core.failure import said_of
 from covey.core.harness import AskFailed
+from covey.core.model_route import resolve_route
 from covey.core.model_settings import model_catalog
 from covey.core.process_env import child_process_env
 
@@ -80,15 +84,22 @@ def gateway_rows(ctx, account, model) -> dict:
 
 def choose(env, *, environ=None, follow: str = "", ctx=None, effort: str = "") -> tuple:
     """(model, effort) of a question: '' for Codex's own default (see the module docstring). ``follow``, ``effort``: the
-    model and budget of the setting; ``ctx`` (its state directory) finds a gateway's saved directory."""
+    model and budget of the setting; ``ctx`` (its state directory) finds a gateway's saved directory. AskFailed
+    model_unavailable for a model no route takes now."""
+    if not follow:
+        return "", ""
+    # Only the route's kind counts here: the same-account answer kept from the last full read (``kept``) runs no
+    # plugin adapter, so ``model_of`` starts nothing.
+    route = resolve_route("codex", follow, kept=True)
+    if route.unavailable:
+        raise AskFailed("model_unavailable", route.notice)
     account = model_catalog(real_home(env))
-    followed = gateway_rows(ctx, account, follow) if ctx is not None and follow else {}
-    on_gateway = bool(follow) and gateways.for_model("codex", follow) is not None
-    if follow and (on_gateway or not account or follow in account):
-        levels = [level.get("effort") for level in ({**account, **followed}.get(follow) or {}).get("supported_reasoning_levels")
-                  or () if isinstance(level, dict)]
-        return follow, (effort if effort and (not levels or effort in levels) else "")
-    return "", ""
+    if route.kind != "gateway" and account and follow not in account:
+        return "", ""  # One of the account's own its catalog no longer lists: Codex's own default.
+    followed = gateway_rows(ctx, account, follow) if ctx is not None else {}
+    levels = [level.get("effort") for level in ({**account, **followed}.get(follow) or {}).get("supported_reasoning_levels")
+              or () if isinstance(level, dict)]
+    return follow, (effort if effort and (not levels or effort in levels) else "")
 
 
 def argv(ctx, system: str, model: str, effort: str, command=None) -> list:
@@ -199,7 +210,11 @@ def default_model(env) -> str:
 
 def model_of(ctx, *, follow: str = "", environ=None) -> str:
     """The model id a question (``ask_once``) would run on, a gateway's with its prefix; for Codex's own default the one
-    config.toml names (``default_model``), '' when none does. Nothing is started, nothing fetched."""
+    config.toml names (``default_model``), '' when none does; the setting's own for one ``choose`` refuses (no route
+    takes it now), which is what the question is refused on. Nothing is started, nothing fetched."""
     env = child_process_env()
-    model, _ = choose(env, environ=environ, follow=follow, ctx=ctx)
+    try:
+        model, _ = choose(env, environ=environ, follow=follow, ctx=ctx)
+    except AskFailed:
+        return follow
     return model or default_model(env)

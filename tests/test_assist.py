@@ -626,6 +626,33 @@ class ClaudeEnvelopeTest(unittest.TestCase):
                                     effort=effort)
         return relays, seen["argv"], seen["env"]
 
+    def test_a_model_no_route_takes_is_refused_before_claude_code_is_handed_it(self):
+        """A retired provider's model, or one of a gateway whose plugin is gone (the 辅助模型 saved on it before): Failed
+        model_unavailable in the route's words before the backend's one-shot or Claude Code starts, never the prefixed id
+        handed to the account's own login; the 辅助模型's check (availability ``assist``) refuses it first, the same way."""
+        started = []
+
+        @contextlib.contextmanager
+        def one_shot(ctx, env, *, run_id=""):
+            started.append(ctx.model)
+            yield ctx, env, {}
+        backend = SimpleNamespace(wrap_argv=lambda argv, ctx: argv, child_env=lambda ctx: {}, one_shot=one_shot)
+        ctx = make_context(Path("/absolute"), backend_cmd=["claude"])
+        with mock.patch.object(gateways, "all_gateways", return_value=()), \
+                mock.patch.object(plugin_gateways, "turn_relays", return_value=()), \
+                mock.patch.object(track_judge, "run") as run:
+            for model, words in (("traex/claude-opus-5-5", "已下线的供应商「TRAE」"),
+                                 ("gonegw/claude-opus-5", "模型网关插件没有安装或已停用")):
+                with self.subTest(model=model):
+                    with self.assertRaises(Failed) as caught:
+                        track_judge.claude_once(backend, ctx, "{}", Path("/absolute/state"), 5, model=model)
+                    self.assertEqual(caught.exception.reason, "model_unavailable")
+                    self.assertIn(words, caught.exception.detail)
+                    verdict = availability.evaluate(ctx.state_dir, "claude", model, caller="assist")
+                    self.assertEqual((verdict.usable, verdict.code), (False, "model_unavailable"))
+        self.assertEqual(started, [])
+        run.assert_not_called()
+
     def test_a_gateway_model_goes_through_its_relay_and_reaches_claude_code_bare(self):
         """The 辅助模型 named on a model gateway (relaygw/kimi): the one-shot starts that gateway's relay for the bare model
         and Claude Code is pointed at the relay with the bare model, though the Harness's own context names its own model;

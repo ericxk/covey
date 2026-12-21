@@ -610,6 +610,11 @@ class LaunchConfigTests(UnifiedCase):
         hidden = ['claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-4-8', 'claude-sonnet-4-6',
                   'claude-opus-4-5-20251101', 'claude-haiku-4-5-20251001', 'claude-haiku-5-5',
                   'claude/claude-sonnet-5', 'claude/claude-opus-4-8', 'claude/claude-haiku-4-5']
+        # The prefixed ones are the login's gateway models Claude Code listed (backends/claude/models.py
+        # keep_gateway_models): its own, not a missing gateway's, which the menu leaves out.
+        (self.ctx.state_dir / 'native-models').mkdir(exist_ok=True)
+        (self.ctx.state_dir / 'native-models' / 'claude-gateway.json').write_text(json.dumps(
+            {'at': time.time(), 'models': {m: row for m in kept + hidden if '/' in m}}))
         (self.ctx.state_dir / 'launch-models' / 'claude.json').write_text(
             json.dumps({'updated_at': time.time(), 'models': {m: row for m in kept + hidden}}))
         choices = [key for key in available_models(self.app.topics, self.ctx) if key.startswith('claude:')]

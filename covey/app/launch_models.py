@@ -5,6 +5,7 @@ import logging
 import re
 import threading
 import time
+from pathlib import Path
 from typing import NamedTuple
 
 from covey.core.harness import backend_capabilities, context_for_model
@@ -196,6 +197,12 @@ def _cached_gateway_model_ids(state_dir, gw, harness_name: str) -> set[str]:
     return ids
 
 
+# Over ``prune_gone_models``' and ``note_unanswered``'s read-and-write of a saved catalog in this process and the
+# refresh's write of it: one that read the catalog before a refresh wrote never writes the older one back over it. Never
+# held while a gateway's adapter runs (``_prune_gateway_models`` may run one, and takes none).
+_SAVED_LOCK = threading.Lock()
+
+
 def _prune_gateway_models(ctx, harness_name: str) -> None:
     """Drop stale entries of emptied, unready or removed gateways from ``launch-models/<harness>.json``."""
     from covey.core import local_paths
@@ -223,11 +230,61 @@ def _prune_gateway_models(ctx, harness_name: str) -> None:
                     live_by_gw[gw.name] = _cached_gateway_model_ids(ctx.state_dir, gw, harness_name)
                 if route.bare_model not in live_by_gw[gw.name]:
                     continue
-            elif route.kind == "missing_gateway":
+            elif route.unavailable:
                 continue
             kept[model] = row
     if kept != models:
         write_json(write_path, {'updated_at': time.time(), 'models': kept}, ensure_ascii=False)
+
+
+def prune_gone_models(state_dir) -> None:
+    """Drop from every Harness's saved catalog (launch-models/<harness>.json: this machine's copy, else the older one under
+    the state directory, which is only read) the models no route takes now (core/model_route.py ``unavailable``: a
+    gateway whose plugin is gone, a retired provider), and mark it stale (``stale_at``): the gateways it was read against
+    changed. The file moves, so the menus and the web page's parts built from it look again at once instead of at the
+    next refresh, which writes it anew without the mark. Its ``updated_at`` stays: dropping entries verifies none. No
+    gateway's adapter runs here (``kept`` routes): what a gateway that is still there offers is the refresh's to say."""
+    from covey.core import local_paths
+
+    folders = (local_paths.state_cache_dir(state_dir, 'launch-models', probe_write=False), Path(state_dir) / 'launch-models')
+    names = sorted({path.stem for folder in folders if folder.is_dir() for path in folder.glob('*.json')})
+    with _SAVED_LOCK:
+        for name in names:
+            try:
+                saved = read_for_write(local_paths.state_cache_file(state_dir, 'launch-models', name + '.json'))
+            except Unreadable:
+                continue
+            models = saved.get('models')
+            if not isinstance(models, dict):
+                continue
+            claude_state = state_dir if name == 'claude' else None
+            kept = {model: row for model, row in models.items()
+                    if not resolve_route(name, model, state_dir=claude_state, kept=True).unavailable}
+            try:
+                write_json(local_paths.state_cache_file(state_dir, 'launch-models', name + '.json', for_write=True),
+                           {**saved, 'models': kept, 'stale_at': time.time()}, ensure_ascii=False)
+            except OSError as exc:  # The menus skip a gone model anyway (``_menu``); the next refresh writes it anew.
+                logging.getLogger(__name__).warning('launch catalog of %s not pruned: %s', name, type(exc).__name__)
+
+
+def on_gateway_plugins_changed(state_dir, plugin_id: str | None = None, paths=None) -> None:
+    """What every change of a plugin's model gateways goes through (installed, enabled, disabled, upgraded, rolled back,
+    its settings, key or login changed: app/plugins/manager.py ``_emit_lifecycle``; its ``gateways.dirty``: app/unified.py),
+    ``plugin_id`` None for any plugin's: what was kept from before goes at once, not when its time is up. In order: the
+    summary of its sealed secrets (core/plugin_catalog.py), its adapter's ``resolve`` answers (core/plugin_gateways.py,
+    whose ``resolve_generation`` moves: the readiness and same-account answers worked out from them go too), every value
+    built from plugin files (core/plugin_cache.py ``changed``), the gateways' kept readiness (app/availability.py) and,
+    with a state directory, the models of gateways gone now from every saved catalog (``prune_gone_models``). ``paths``:
+    the plugin manager's (where its secrets are), else the state directory's."""
+    from covey.app import availability
+    from covey.core import app_manifest, plugin_catalog
+
+    plugin_catalog.invalidate_secret_cache(paths if paths is not None else app_manifest.plugin_paths_for(state_dir), plugin_id)
+    plugin_gateways.invalidate_resolve_cache(plugin_id)
+    plugin_cache.changed()
+    availability.invalidate_gateway_cache(plugin_id)
+    if state_dir is not None:
+        prune_gone_models(state_dir)
 
 
 _UNSET = object()
@@ -262,11 +319,12 @@ def refresh_catalog(app, ctx, background: bool = False):
                         'default': row.get('default_reasoning_level') or '', **({'family': family} if family else {})}
     from covey.core import local_paths
 
-    write_json(
-        local_paths.state_cache_file(ctx.state_dir, 'launch-models', app.spec.name + '.json', for_write=True),
-        {'updated_at': time.time(), 'models': clean},
-        ensure_ascii=False,
-    )
+    with _SAVED_LOCK:
+        write_json(
+            local_paths.state_cache_file(ctx.state_dir, 'launch-models', app.spec.name + '.json', for_write=True),
+            {'updated_at': time.time(), 'models': clean},
+            ensure_ascii=False,
+        )
     return clean
 
 
@@ -327,15 +385,15 @@ def _menu(topics, ctx, table):
                 name, model, state_dir=claude_state, table=table,
                 gateways_among=harness_among, relays=harness_relays,
             )
-            if resolved.kind in ('missing_gateway', 'retired_provider'):
-                source = {}
-                route = {'title': app.spec.title, 'provider': '', 'provider_title': ''}
-            else:
-                provider = provider_of(name, model, table)
-                source = {'source': provider.name} if provider and provider.name else {}
-                # The 换配置 card's Harness and provider selects group the entries by these (cards/switch_form.py).
-                route = {'title': app.spec.title, 'provider': resolved.provider_id,
-                         'provider_title': menu_name(provider, app.spec.title, table)}
+            if resolved.unavailable:
+                # Left in the saved catalog (``prune_gone_models`` drops it): nothing to launch, and no provider to list
+                # it under (an empty one would be a second 自带).
+                continue
+            provider = provider_of(name, model, table)
+            source = {'source': provider.name} if provider and provider.name else {}
+            # The 换配置 card's Harness and provider selects group the entries by these (cards/switch_form.py).
+            route = {'title': app.spec.title, 'provider': resolved.provider_id,
+                     'provider_title': menu_name(provider, app.spec.title, table)}
             # Per-model context capabilities: ACP agents differ per provider prefix, while non-ACP Harnesses share one.
             cap_key = (name, model.partition('/')[0] if name == 'acp' else '')
             capabilities = cap_cache.get(cap_key)
@@ -443,13 +501,14 @@ def note_unanswered(ctx, name):
     from covey.core import local_paths
 
     path = local_paths.state_cache_file(ctx.state_dir, 'launch-models', name + '.json', for_write=True)
-    if not path.exists():
-        legacy = ctx.state_dir / 'launch-models' / (name + '.json')
-        cached = read_object(legacy)
-    else:
-        cached = read_object(path)
-    if 'updated_at' in cached:
-        write_json(path, {**cached, 'unanswered_at': time.time()}, ensure_ascii=False)
+    with _SAVED_LOCK:
+        if not path.exists():
+            legacy = ctx.state_dir / 'launch-models' / (name + '.json')
+            cached = read_object(legacy)
+        else:
+            cached = read_object(path)
+        if 'updated_at' in cached:
+            write_json(path, {**cached, 'unanswered_at': time.time()}, ensure_ascii=False)
 
 
 def refresh_once(topics, app, ctx):

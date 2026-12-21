@@ -16,6 +16,7 @@ from covey.cards.launch_config import DEFAULT, Setting, harness_setting, known, 
 from covey.core.menu_choice import (ask_once_choices, bridge_tool_choices, butler_harnesses, default_entry,
                                     entry_of, models_of, tiers)
 from covey.core import night_auto_advance
+from covey.core.model_route import resolve_route
 from covey.core.progress import minutes_words
 from covey.core.butler_settings import (BUSY_WAIT_MINUTES, MAX_PER_TOPIC, NIGHT_AUTO_MINUTES,
                                         SUBAGENTS as SUBAGENT_MODES, WAIT_REMIND_MINUTES)
@@ -132,6 +133,9 @@ REPLY_DOC_RETIRED = ('「长回答」这一项已下线：长回答在飞书上�
 LOCKED = '这些只有你能改，管家自己改不了。'
 
 
+GONE = '已失效'  # A saved model no route takes now (``gone_marked``).
+
+
 def compact_text(tokens):
     return '关' if tokens == 0 else f'{tokens / 10000:g} 万'
 
@@ -148,19 +152,51 @@ def follow_text(parts, names=FOLLOW):
     return UNPINNED.format(' · '.join(shown))
 
 
-def butler_setting_list(settings, choices, limit, workspaces=()):
+def gone_reason(route) -> str:
+    """Why a saved model of ``route`` (core/model_route.py ``unavailable``) cannot run, in a settings row's words; the
+    route's ``notice`` is what a task on it is told."""
+    if route.kind == 'retired_provider':
+        return f'供应商「{route.retired_name}」已下线'
+    return '它的模型网关没装、没配或已停用'
+
+
+def gone_route(harness, model, state_dir):
+    """The route of ``harness``'s saved ``model`` when no route takes it now (its provider retired, its gateway's plugin
+    gone: core/model_route.py ``unavailable``), else None. ``state_dir``: whose saved Claude Code models with a slash are
+    Claude Code's own (core/model_route.py ``saved_native_models``); nothing else of it is read. No gateway's adapter
+    runs (``kept``)."""
+    if not harness or not model:
+        return None
+    route = resolve_route(harness, model, state_dir=state_dir if harness == 'claude' else None, kept=True)
+    return route if route.unavailable else None
+
+
+def gone_marked(rows, key, harness, model, state_dir):
+    """``rows`` with the 模型 row ``key`` saying so when its saved ``model`` is gone (``gone_route``), instead of the bare
+    id as if it ran: its text 「<model>（已失效：<gone_reason>）」 and the route's own words its ``notice``."""
+    route = gone_route(harness, model, state_dir)
+    if route is None:
+        return rows
+    text = f'{model}（{GONE}：{gone_reason(route)}）'
+    return [row._replace(options=[(value, text if value == model else shown) for value, shown in row.options],
+                         notice=route.notice) if row.key == key else row for row in rows]
+
+
+def butler_setting_list(settings, choices, limit, workspaces=(), state_dir=None):
     """The butler's own rows: its Harness (those that can run it, butler_harnesses; the current one kept), then 供应商, 模型 and 思考预算 as a new topic's of that Harness (tier_rows without
     empty choices: each names what it runs; a model saved before, '', is drawn 未选 and its budgets are
     default_entry's) and 压缩阈值 where the Bridge compacts it. ``workspaces``
-    is no row's any more (the 工作区 row is gone; the butler starts in the home); the argument stays for the callers."""
+    is no row's any more (the 工作区 row is gone; the butler starts in the home); the argument stays for the callers.
+    A saved model gone now is marked (``gone_marked``)."""
     harness, model = settings.butler_harness, settings.model
     eligible = bridge_tool_choices(choices)
     offered = butler_harnesses(choices)
     rows = [Setting('harness', 'Harness', HARNESS, harness,
                     known(list(offered.items()), harness, tiers(choices, harness)[0].get(harness) or harness))]
     entry = entry_of(choices, harness, model) if model else default_entry(eligible, harness)
-    rows += tier_rows(eligible, harness, model, settings.effort, entry, keys=('provider', 'model', 'effort'),
-                      kinds=(PROVIDER, MODEL, EFFORT), limit=limit, empty=False)
+    rows += gone_marked(tier_rows(eligible, harness, model, settings.effort, entry, keys=('provider', 'model', 'effort'),
+                                  kinds=(PROVIDER, MODEL, EFFORT), limit=limit, empty=False),
+                        'model', harness, model, state_dir)
     compact = settings.compact_tokens
     if compacts(choices, harness):
         rows.append(Setting('compact', '压缩阈值', COMPACT, str(compact),
@@ -176,19 +212,23 @@ def compacts(choices, harness):
     return any(entry.get('compaction') for entry in entries)
 
 
-def topic_settings(defaults, choices, workspaces, limit, follows=None, models=None, fallback=None, butler=True):
+def topic_settings(defaults, choices, workspaces, limit, follows=None, models=None, fallback=None, butler=True,
+                   state_dir=None):
     """``follows``: {row key: text} of what an empty row resolves to now (follow_text); 默认 without. ``models``: the
     模型 row's own limit (``limit`` without). ``fallback``: the menu entry an empty 模型 row runs now, whose budgets
     the 思考预算 row offers (none without, as with no Harness). ``workspaces`` and ``butler`` are no row's any more (no 工作区 or
-    运行方式 row). The Harness row, then, with one chosen, tier_rows."""
+    运行方式 row). The Harness row, then, with one chosen, tier_rows; a saved model gone now marked (``gone_marked``)."""
     follows = follows or {}
     harness, model = defaults.harness, defaults.model
     rows = [harness_setting('t_harness', TOPIC_HARNESS, harness, choices,
                             first=[('', follows.get('t_harness') or DEFAULT)])]
     if harness:
-        rows += tier_rows(choices, harness, model, defaults.effort, entry_of(choices, harness, model) if model else fallback,
-                          keys=('t_provider', 't_model', 't_effort'), kinds=(TOPIC_PROVIDER, TOPIC_MODEL, TOPIC_EFFORT),
-                          limit=models or limit, follows=follows)
+        rows += gone_marked(tier_rows(choices, harness, model, defaults.effort,
+                                      entry_of(choices, harness, model) if model else fallback,
+                                      keys=('t_provider', 't_model', 't_effort'),
+                                      kinds=(TOPIC_PROVIDER, TOPIC_MODEL, TOPIC_EFFORT), limit=models or limit,
+                                      follows=follows),
+                            't_model', harness, model, state_dir)
     return rows
 
 
@@ -298,22 +338,25 @@ def assist_setting(assist):
     return Setting('assist', 'Harness', ASSIST, current, known(options, current, ASSIST_WORDS.get(current, current)))
 
 
-def assist_setting_list(settings, choices, limit, assist):
+def assist_setting_list(settings, choices, limit, assist, state_dir=None):
     """辅助模型's rows (core/butler_settings.py AssistChoice): its Harness row (``assist_setting``), and with a Harness named
-    its 供应商, 模型 and 思考预算 as 专项负责人's (tier_rows without empty choices: each names what it runs)."""
+    its 供应商, 模型 and 思考预算 as 专项负责人's (tier_rows without empty choices: each names what it runs; a saved model gone
+    now marked, ``gone_marked``)."""
     rows = [assist_setting(assist)]
     choice = settings.assist
     if choice.harness and not choice.off:
         eligible = ask_once_choices(choices)
         entry = entry_of(choices, choice.harness, choice.model) if choice.model else default_entry(eligible, choice.harness)
-        rows += tier_rows(eligible, choice.harness, choice.model, choice.effort, entry,
-                          keys=('a_provider', 'a_model', 'a_effort'), kinds=(ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT),
-                          limit=limit, empty=False)
+        rows += gone_marked(tier_rows(eligible, choice.harness, choice.model, choice.effort, entry,
+                                      keys=('a_provider', 'a_model', 'a_effort'),
+                                      kinds=(ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT), limit=limit, empty=False),
+                            'a_model', choice.harness, choice.model, state_dir)
     return rows
 
 
-def backup_setting_list(settings, choices, limit):
-    """Backup scheduler model rows for butler and project leads (default off; shows tier rows once a Harness is picked)."""
+def backup_setting_list(settings, choices, limit, state_dir=None):
+    """Backup scheduler model rows for butler and project leads (default off; shows tier rows once a Harness is picked;
+    a saved model gone now marked, ``gone_marked``)."""
     choice = settings.fallback
     offered = butler_harnesses(choices)
     current = choice.harness if choice.harness else BACKUP_OFF
@@ -323,10 +366,10 @@ def backup_setting_list(settings, choices, limit):
     if choice.harness:
         eligible = bridge_tool_choices(choices)
         entry = entry_of(choices, choice.harness, choice.model) if choice.model else default_entry(eligible, choice.harness)
-        rows += tier_rows(eligible, choice.harness, choice.model, choice.effort, entry,
-                          keys=('b_provider', 'b_model', 'b_effort'),
-                          kinds=(BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT),
-                          limit=limit, empty=False)
+        rows += gone_marked(tier_rows(eligible, choice.harness, choice.model, choice.effort, entry,
+                                      keys=('b_provider', 'b_model', 'b_effort'),
+                                      kinds=(BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT), limit=limit, empty=False),
+                            'b_model', choice.harness, choice.model, state_dir)
     return rows
 
 
@@ -350,12 +393,16 @@ def section_title(part, butler_on=True, lead_on=False):
     return SECTIONS[part]
 
 
-def config_subtitle(settings, choices, butler_on, lead_on=False):
+def config_subtitle(settings, choices, butler_on, lead_on=False, state_dir=None):
     """配置's title bar: each use's model in a word, '新话题 Claude Code · 管家和负责人 Opus' (the 管家 section's title,
-    ``section_title``; none with COVEY_BUTLER=0 and projects off)."""
+    ``section_title``; none with COVEY_BUTLER=0 and projects off); a saved model gone now with 「（已失效）」 after it
+    (``gone_marked``)."""
     def named(harness, model, empty):
         if model:
-            return models_of(choices, harness).get(model, model)
+            shown = models_of(choices, harness).get(model)
+            if shown is not None:
+                return shown
+            return f'{model}（{GONE}）' if gone_route(harness, model, state_dir) else model
         return tiers(choices, harness)[0].get(harness) or harness if harness else empty
     defaults = settings.topic_defaults
     parts = [f"新话题 {named(defaults.harness, defaults.model, '跟上次一样')}"]

@@ -51,12 +51,14 @@ HOME_ADJUST_TITLE = '调整模型和预算'
 class Setting(NamedTuple):
     """A settings-list row and the options under it. ``key`` names the row (and the select it replaced),
     ``kind`` is what a choice calls back, with the option as the select's callback had it; ``options`` are
-    (value, text) pairs, ``current`` the chosen value."""
+    (value, text) pairs, ``current`` the chosen value; ``notice`` why the chosen value cannot be used now ('' none:
+    cards/settings_rows.py ``gone_marked``)."""
     key: str
     label: str
     kind: str
     current: str
     options: list
+    notice: str = ''
 
     @property
     def text(self):

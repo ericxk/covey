@@ -51,6 +51,7 @@ from covey.core.assist import code_of_text
 from covey.core.failure import said_of
 from covey.core import gates
 from covey.core.harness import AskFailed, backend_capabilities, provides
+from covey.core.model_route import resolve_route
 from covey.core.process import signal_group
 from covey.core.text import cut
 from covey.core.track_route import LIVE_PHASES, LiveJob, Message
@@ -228,7 +229,12 @@ def claude_once(backend, ctx, data: str, cwd, limit: float, *, system: str = SYS
     are the context's before ``one_shot`` reads it, so a model gateway's model (core/gateways.py) goes through that
     gateway's relay as a turn's does; the command line takes the model and budget ``one_shot`` gives back (the gateway's
     model without its prefix, a budget only the gateway takes left to its relay). The Harness's own model on the context
-    is never what the relay is chosen by: the question may name another."""
+    is never what the relay is chosen by: the question may name another. A model no route takes now (its provider retired,
+    its gateway's plugin gone: core/model_route.py ``unavailable``) is Failed("model_unavailable") before anything starts,
+    as Codex's and Antigravity's questions are: Claude Code is never handed it to try on its own login."""
+    route = resolve_route("claude", model, state_dir=ctx.state_dir, kept=True)
+    if route.unavailable:
+        raise Failed("model_unavailable", route.notice)
     env = backend.child_env(ctx) if hasattr(backend, "child_env") else os.environ.copy()
     one_shot = getattr(backend, "one_shot", None)
     if one_shot is None:

@@ -46,7 +46,7 @@ from covey.app.runtime import Runtime
 from covey.app.topics import DEFAULT, Topics
 from covey.core import extensions
 from covey.core.harness import BridgeContext, format_timeout
-from covey.core import acp_agents, gateways, plugin_gateways
+from covey.core import acp_agents, gateways
 from covey.core import spaces
 from covey.core.locks import configure_card_locks
 from covey.core.loops import supervised
@@ -851,18 +851,18 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                 web_sync.ops.web_plugins.close_panel_mcp(plugin_id)
         if event != 'configured':
             self._sync_acp_harness(ctx)
-        plugin_gateways.invalidate_resolve_cache(plugin_id)
+        # What was kept of its gateways went before the listeners heard (app/plugins/manager.py _emit_lifecycle).
         self._sync_plugin_gateways(plugin_id)
         quota = self.__dict__.get('quota_watch')
         if quota is not None:
             quota.wake(self._plugin_quota_ids(plugin_id))
 
     def _on_gateways_dirty(self, plugin_id: str) -> None:
-        """``plugin_id`` says its gateways answer differently now (say, its background probe of the models ended): its
-        kept ``resolve`` answers go at once, and the gateway Harnesses read their model menus again
-        (_sync_plugin_gateways) at once when the last such re-read was GATEWAYS_DIRTY_SECONDS ago, else once when
-        they are up, for all the notices that came meanwhile."""
-        plugin_gateways.invalidate_resolve_cache(plugin_id)
+        """``plugin_id`` says its gateways answer differently now (say, its background probe of the models ended): what
+        was kept of them goes at once (app/launch_models.py ``on_gateway_plugins_changed``), and the gateway Harnesses
+        read their model menus again (_sync_plugin_gateways) at once when the last such re-read was
+        GATEWAYS_DIRTY_SECONDS ago, else once when they are up, for all the notices that came meanwhile."""
+        self._gateways_changed(plugin_id)
         now = time.monotonic()
         with self._gateways_dirty_lock:
             if plugin_id in self._gateways_waiting:
@@ -877,10 +877,17 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             with self._gateways_dirty_lock:
                 self._gateways_waiting.discard(plugin_id)
             self.runtime.log(f"plugin {plugin_id} gateways.dirty: its model gateways are read again")
-            plugin_gateways.invalidate_resolve_cache(plugin_id)
+            self._gateways_changed(plugin_id)
             self._sync_plugin_gateways(plugin_id)
 
         threading.Thread(target=reread, daemon=True, name='gateways-dirty').start()
+
+    def _gateways_changed(self, plugin_id: str) -> None:
+        """What was kept of ``plugin_id``'s gateways goes (app/launch_models.py ``on_gateway_plugins_changed``), the
+        plugin manager's secrets and this Bridge's saved catalogs with it."""
+        from covey.app.launch_models import on_gateway_plugins_changed
+        manager = self.plugin_manager
+        on_gateway_plugins_changed(self.runtime.state_dir, plugin_id, manager.paths if manager is not None else None)
 
     def _plugins_with_gateways(self) -> set:
         return {g.plugin.plugin_id for g in gateways.all_gateways() if g.plugin is not None}

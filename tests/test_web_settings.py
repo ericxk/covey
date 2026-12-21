@@ -28,7 +28,7 @@ from covey.app.web.web_ops import Ops
 from covey.app.web import web_sync as web_sync_app
 from covey.app.web.web_sync import WebSync
 from covey.cards import settings_rows as cards
-from covey.core import bg, butler_settings as settings, groups as group_records, repomap, revisits, role_rules, topic_repos, web_sync
+from covey.core import bg, butler_settings as settings, gateways, groups as group_records, plugin_gateways, repomap, revisits, role_rules, topic_repos, web_sync
 from covey.core.file_lock import file_lock
 from covey.core.jobs import records_dir, upsert_job_record
 from covey.core.state import read_json, write_json
@@ -3208,3 +3208,77 @@ class PrefsMigrationTest(unittest.TestCase):
         written, failed = migrate.prefs_v1(self.state, environ={"COVEY_PROXY_REPLY_CHECK": "hold"})
         self.assertEqual((written, failed), (0, ["proxy/settings.json"]))
         self.assertEqual(proxy_path.read_text(), "{corrupt")
+
+
+class GoneModelTest(unittest.TestCase):
+    """A saved model no route takes now (its provider retired, its gateway's plugin gone) is said so on 配置: each section's
+    模型 row and the title bar, never the bare id as if it ran; the 受限自动备用 chain shows it so and a save of a chain
+    naming one is refused as such, though a catalog not yet pruned still lists it."""
+
+    ENTRY = {'harness': 'claude', 'title': 'Claude Code', 'provider': '', 'provider_title': 'Claude 自带',
+             'display_name': 'Opus 5.5', 'levels': ['high'], 'recommended': 'high', 'bridge_tools': True, 'ask_once': True}
+
+    def setUp(self):
+        import tempfile
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name)
+        patches = (mock.patch.object(gateways, 'all_gateways', return_value=()),
+                   mock.patch.object(plugin_gateways, 'turn_relays', return_value=()))
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_every_section_says_a_saved_model_is_gone_and_why(self):
+        from covey.cards import settings_rows
+        choices = {'claude:opus': self.ENTRY}
+        saved = settings.Settings(
+            harness='claude', model='gonegw/claude-opus-5',
+            topic_defaults=settings.TopicDefaults(harness='claude', model='traex/claude-opus-5-5'),
+            assist=settings.AssistChoice(harness='claude', model='gonegw/claude-opus-5'),
+            fallback=settings.FallbackChoice('claude', 'doubao/claude-opus-5-5', ''))
+        sections = {
+            'model': settings_rows.butler_setting_list(saved, choices, 20, (), self.state),
+            't_model': settings_rows.topic_settings(saved.topic_defaults, choices, (), 20, state_dir=self.state),
+            'a_model': settings_rows.assist_setting_list(saved, choices, 20, {'options': [], 'current': 'claude'}, self.state),
+            'b_model': settings_rows.backup_setting_list(saved, choices, 20, self.state)}
+        expected = {'model': ('gonegw/claude-opus-5', '它的模型网关没装、没配或已停用', '模型网关插件没有安装或已停用'),
+                    't_model': ('traex/claude-opus-5-5', '供应商「TRAE」已下线', '已下线的供应商「TRAE」'),
+                    'a_model': ('gonegw/claude-opus-5', '它的模型网关没装、没配或已停用', '模型网关插件没有安装或已停用'),
+                    'b_model': ('doubao/claude-opus-5-5', '供应商「豆包」已下线', '已下线的供应商「豆包」')}
+        for key, rows in sections.items():
+            with self.subTest(section=key):
+                model, reason, notice = expected[key]
+                found = next(web_settings.row(row) for row in rows if row.key == key)
+                self.assertEqual(found['current'], model)
+                self.assertEqual(found['text'], f'{model}（已失效：{reason}）')
+                self.assertIn(notice, found['notice'])  # The words a task on it is told (core/model_route.py notice).
+        title = settings_rows.config_subtitle(saved, choices, True, state_dir=self.state)
+        self.assertIn('traex/claude-opus-5-5（已失效）', title)
+        self.assertIn('gonegw/claude-opus-5（已失效）', title)
+        # A model the menu has, or one with no route problem, is drawn as before: no mark, no notice.
+        fine = settings.Settings(harness='claude', model='opus')
+        row = next(web_settings.row(row) for row in settings_rows.butler_setting_list(fine, choices, 20, (), self.state)
+                   if row.key == 'model')
+        self.assertEqual((row['text'], 'notice' in row), ('Opus 5.5', False))
+
+    def test_the_backup_chain_shows_a_gone_model_and_a_save_naming_one_is_refused_as_such(self):
+        ws = web_settings.WebSettings(SimpleNamespace(settings=None))
+        ctx = SimpleNamespace(state_dir=self.state)
+        saved = settings.Settings(worker_failover=settings.WorkerFailover(enabled=True, chain=(
+            settings.WorkerRoute(harness='claude', model='gonegw/claude-opus-5', effort='high'),)))
+        item = ws.worker_failover(ctx, saved)['chain'][0]
+        self.assertIn('（已失效：它的模型网关没装、没配或已停用）', item['label'])
+        self.assertIn('模型网关插件没有安装或已停用', item['notice'])
+        # The catalog still lists it (not pruned yet): the save is refused for what it is, not as a model off the menu.
+        listed = {'claude:opus': self.ENTRY, 'claude:gonegw/claude-opus-5': self.ENTRY}
+        with mock.patch.object(ws, 'apps', return_value={'claude': object()}), \
+                mock.patch.object(ws, 'choices', return_value=listed):
+            with self.assertRaisesRegex(ValueError, '第 1 顺位的备用模型 gonegw/claude-opus-5 已失效：它的模型网关没装'):
+                ws.check_worker_chain(ctx, (settings.WorkerRoute('claude', 'gonegw/claude-opus-5', 'high'),))
+            rule = settings.WorkerRule(source=settings.WorkerRoute('claude', ''),
+                                              target=settings.WorkerRoute('claude', 'traex/claude-opus-5-5', ''))
+            with self.assertRaisesRegex(ValueError, '第 1 条规则的备用模型 traex/claude-opus-5-5 已失效：供应商「TRAE」已下线'):
+                ws.check_worker_rules(ctx, (rule,))
+            self.assertEqual(ws.check_worker_chain(ctx, (settings.WorkerRoute('claude', 'opus', 'high'),))[0].model,
+                             'opus')

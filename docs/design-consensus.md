@@ -55,4 +55,4 @@
   1. **搜副本并合到一处**：先查清同类判定散落在哪几个模块，合并进唯一入口；
   2. **补全跨入口回归测试**：覆盖管家、负责人、普通话题、辅助模型与设置页，并在改前验证新测试必败（`scripts/test_map.py prove`）；
   3. **加结构检查锁死回退**：在 `tests/test_structure.py` 补上 AST 扫描或只减不增白名单，确保后续新代码再写一份副本时直接过不了合入检查。
-- **自动检查**：`scripts/land.py` 批量合入固定执行词表/隐私/文案检查、`scripts/privacy_check.py --since`、`scripts/code_taste_check.py --strict`、扩展冒烟与全量测试（内含 `test_structure` 与 `test_matrix`）；CI（`.github/workflows/ci.yml`）另执行 `pyflakes` 与 `scripts/concepts.py --check`。
+- **自动检查**：`scripts/land.py` 批量合入固定执行词表/隐私/文案检查、`scripts/privacy_check.py --since`、`scripts/code_taste_check.py --strict`、扩展冒烟与全量测试（内含 `test_structure` 与 `test_matrix`）；CI（`.github/workflows/ci.yml`）另执行 `pyflakes`、`code_taste_check.py --strict`、`privacy_check.py` 与文档链接检查。概念清单没有单独的 CI 步骤，由全量测试里 `test_structure` 的 `ConceptFreezeTest` 核对；本地改了概念时手动跑 `scripts/concepts.py --check`。

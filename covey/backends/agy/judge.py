@@ -21,10 +21,12 @@ Every account held out (spent, paused, signed out): nothing starts, ``quota_exha
 The model (``choose``): every question of the 辅助模型 alike (T924: no light model picked for some of them), the model the
 setting names or follows (``follow``, app/assist.py) when the saved catalog (backends/agy/bridge.py model_catalog, the
 launch card's) lists it or there is none, at the setting's budget (``effort``: the butler's xhigh is asked at xhigh) when
-the catalog does not say the model lacks it, else at agy's own budget for it; with no model there, COVEY_JUDGE_AGY_MODEL
-(an id ``agy models`` lists, its budget in it: gemini-3.8-flash-low); else agy's own default model and budget.
-``model_of``: the model a question would run on, without starting anything ('' for agy's own default: which that is only
-agy knows).
+the catalog does not say the model lacks it, else at agy's own budget for it. A model no route takes now
+(core/model_route.py ``unavailable``: its provider retired, or its gateway's plugin not installed or off) is refused
+before anything starts, AskFailed ``model_unavailable`` in the route's words: never agy's own default in its place; one
+of an extension provider or gateway that is there runs on it though the catalog does not list it. With no model
+there, agy's own default model and budget. ``model_of``: the model a question would run on, without starting anything
+('' for agy's own default: which that is only agy knows; the setting's own for one that is refused).
 
 A failed result's reason: what the Harness reads of its error (``classify``: backends/agy/errors.py error_code, a login,
 a refusal, a model the account cannot use, a spent quota, a limit, a fault), else core/assist.py code_of_text, else
@@ -49,17 +51,21 @@ from covey.core.model_route import resolve_route
 
 def choose(catalog, *, environ=None, follow: str = "", effort: str = "") -> tuple:
     """(model, effort) of a question from ``catalog`` ({model: {display_name, supported_reasoning_levels}}): '' for agy's
-    own (see the module docstring). ``follow``, ``effort``: the model and budget of the setting. Prefixed external
-    provider models stay on their provider instead of falling back to native default when the catalog lacks their row."""
-    route = resolve_route("agy", follow) if follow else None
-    on_external = route is not None and route.kind == "gateway"
-    if follow and (on_external or not catalog or follow in catalog):
-        row = (catalog or {}).get(follow)
-        levels = None if row is None else [level.get("effort") for level in row.get("supported_reasoning_levels") or ()
-                                           if isinstance(level, dict)]
-        # Unknown to the catalog: agy checks the budget itself. Listed without budgets: agy refuses one.
-        return follow, (effort if effort and (levels is None or effort in levels) else "")
-    return "", ""
+    own (see the module docstring). ``follow``, ``effort``: the model and budget of the setting. AskFailed
+    model_unavailable for a model no route takes now; a prefixed external provider's model stays on its provider though
+    the catalog lacks its row."""
+    if not follow:
+        return "", ""
+    route = resolve_route("agy", follow, kept=True)
+    if route.unavailable:
+        raise AskFailed("model_unavailable", route.notice)
+    if route.kind != "gateway" and catalog and follow not in catalog:
+        return "", ""  # One of agy's own its catalog no longer lists: agy's own default.
+    row = (catalog or {}).get(follow)
+    levels = None if row is None else [level.get("effort") for level in row.get("supported_reasoning_levels") or ()
+                                       if isinstance(level, dict)]
+    # Unknown to the catalog: agy checks the budget itself. Listed without budgets: agy refuses one.
+    return follow, (effort if effort and (levels is None or effort in levels) else "")
 
 
 def argv(ctx, model: str, effort: str, settings) -> list:
@@ -174,5 +180,9 @@ def ask_once(backend, ctx, system: str, data: str, *, limit: float, cwd=None, se
 
 
 def model_of(backend, ctx, *, follow: str = "", environ=None) -> str:
-    """The model id a question (``ask_once``) would run on; '' for agy's own default. Nothing is started."""
-    return choose(backend.model_catalog(ctx), environ=environ, follow=follow)[0]
+    """The model id a question (``ask_once``) would run on; '' for agy's own default; the setting's own for one ``choose``
+    refuses (no route takes it now), which is what the question is refused on. Nothing is started."""
+    try:
+        return choose(backend.model_catalog(ctx), environ=environ, follow=follow)[0]
+    except AskFailed:
+        return follow

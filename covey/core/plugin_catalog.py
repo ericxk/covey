@@ -46,11 +46,13 @@ def _secret_lstat(path: Path) -> Any:
     return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_mode, st.st_uid, st.st_nlink)
 
 
-def invalidate_secret_cache(paths: plugin_store.PluginPaths, plugin_id: str) -> None:
-    """Drop the non-plaintext secret key/hint cache entry for ``plugin_id``."""
-    cache_key = (str(paths.plugin_secret_file(plugin_id)), str(paths.master_key_file))
+def invalidate_secret_cache(paths: plugin_store.PluginPaths, plugin_id: str | None = None) -> None:
+    """Drop the non-plaintext secret key/hint cache entry for ``plugin_id``, every plugin's when it is None."""
     with _SECRET_CACHE_LOCK:
-        _SECRET_CACHE.pop(cache_key, None)
+        if plugin_id is None:
+            _SECRET_CACHE.clear()
+            return
+        _SECRET_CACHE.pop((str(paths.plugin_secret_file(plugin_id)), str(paths.master_key_file)), None)
 
 
 def _cached_secret_summary(paths: plugin_store.PluginPaths, plugin_id: str) -> tuple[frozenset[str], dict[str, str]]:

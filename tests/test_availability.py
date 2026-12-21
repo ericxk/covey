@@ -254,6 +254,21 @@ class GatewayReadyTest(Case):
             self.assertTrue(availability.evaluate(self.state, "codex", "relaypl/gpt-x", caller="assist", now=NOW).usable)
             self.assertEqual(run.call_count, 1)
 
+    def test_a_plugins_resolve_answers_dropped_are_seen_on_the_hot_path_at_once(self):
+        """A key written or cleared, a login or settings changed, a ``gateways.dirty``: each drops the plugin's resolve
+        answers (core/plugin_gateways.py ``invalidate_resolve_cache``, ``resolve_generation`` moves), and the readiness
+        the hot path kept from them is not known any more at once (counted as ready), not GATEWAY_READY_SECONDS later,
+        though nothing dropped this module's own kept answer."""
+        relay = adapter_gateway(self.state)
+        self.gateways_are(FLUX, relay)
+        with mock.patch.object(plugin_gateways, "run_adapter", return_value={"ready": False, "error": "no key"}):
+            availability.evaluate(self.state, "codex", "relaypl/gpt-x", mode="preflight", caller="backup", now=NOW)
+            self.assertFalse(availability.evaluate(self.state, "codex", "relaypl/gpt-x", caller="assist", now=NOW).usable)
+            before = plugin_gateways.resolve_generation()
+            plugin_gateways.invalidate_resolve_cache("another-plugin")  # Any plugin's: what it said may have moved.
+            self.assertGreater(plugin_gateways.resolve_generation(), before)
+            self.assertTrue(availability.evaluate(self.state, "codex", "relaypl/gpt-x", caller="assist", now=NOW).usable)
+
     def test_a_key_gateway_is_read_each_time(self):
         self.gateways_are(FLUX)
         with mock.patch.dict(os.environ, {"FLUX_KEY": ""}):

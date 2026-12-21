@@ -124,7 +124,7 @@ def folded(harness, environ=None, kept=False) -> tuple:
 
     ``kept``: only what the last full read found, at any age, () before one (the hot path, app/availability.py
     ``mode="fast"``): reading again may run a plugin's adapter command for a gateway's address."""
-    from covey.core import gateways, plugin_cache
+    from covey.core import gateways, plugin_cache, plugin_gateways
 
     now = time.monotonic()
     key = (harness, id(environ) if environ is not None else None)
@@ -132,7 +132,8 @@ def folded(harness, environ=None, kept=False) -> tuple:
         with _lock:
             hit = _cache.get(key) if environ is None else None
         return hit[2] if hit else ()
-    gen = (gateways.generation(), plugin_cache.generation())
+    # A plugin's key or adapter answers changed (``resolve_generation``) is a gateway's address or key changed too.
+    gen = (gateways.generation(), plugin_cache.generation(), plugin_gateways.resolve_generation())
     with _lock:
         hit = _cache.get(key)
         if hit and now - hit[0] < FRESH and environ is None and hit[1] == gen:

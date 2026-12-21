@@ -13,12 +13,12 @@ from pathlib import Path
 import threading
 from typing import Any
 
+from covey.app.launch_models import on_gateway_plugins_changed
 from covey.app.plugins.auth_flow import AuthFlowManager
 from covey.app.plugins.supervisor import PluginSupervisor
 from covey.core import (
     extensions,
     plugin_catalog,
-    plugin_gateways,
     plugin_inject,
     plugin_manifest,
     plugin_market,
@@ -90,6 +90,10 @@ class PluginManager:
                 self._lifecycle_listeners.remove(listener)
 
     def _emit_lifecycle(self, event: str, plugin_id: str) -> None:
+        """Tell the listeners ``event`` of ``plugin_id``: first what was kept of its model gateways goes
+        (app/launch_models.py ``on_gateway_plugins_changed``: its key, adapter answers, readiness and the saved catalogs'
+        gone models), so a listener and every caller after it see the plugin as it is now."""
+        on_gateway_plugins_changed(self.paths.state_dir, plugin_id, self.paths)
         with self._lifecycle_lock:
             listeners = list(self._lifecycle_listeners)
         for listener in listeners:
@@ -605,7 +609,6 @@ class PluginManager:
             except plugin_rpc.PluginRpcError as exc:
                 managed.log_ring.append(f"推送配置更新失败: {exc}", source="host", level="warn")
         # What reads the plugin's settings outside its process (a gateway's address, a quota source) hears it now.
-        plugin_gateways.invalidate_resolve_cache(plugin_id)
         self._emit_lifecycle("configured", plugin_id)
         return {
             "ok": True,
