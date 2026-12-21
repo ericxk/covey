@@ -2134,6 +2134,7 @@ const ConversationInner: React.FC<ConversationProps & {
                           brief
                           replyRef={replyMap.get(ag.key)}
                           liveTopic={isRunningTurn(ag) ? turnTopic(rt.topic_key) : undefined}
+                          collapsed={Boolean(ag.cross_project?.internal)}
                           autoReport={row.autoReport}
                           hideBody={stopWords(ag)}
                           homeRead={turnHomeRead}

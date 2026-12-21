@@ -71,6 +71,7 @@ GROUP_KEY = "c_" + __import__("hashlib").sha256(GROUP.encode()).hexdigest()[:10]
 PAGES = {"board": "/", "project": f"/projects/{PID}", "hall": "/butler", "topic": "/topics/" + "7" * 32}
 README_PAGES = ("board", "project", "hall", "topic")  # The default: the README's.
 EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy": "/settings/proxy", "tidy": "/",
+         "cross_project_expanded": f"/projects/{PID}",
          "memory": "/settings/memory", "memory_review": "/settings/memory/review", "memory_log": "/settings/memory/log",
          "quota": "/settings/quota", "rail": "/", "lobby": "/lobby", "activity": "/activity",
          "general": "/settings/general", "autonomy": "/settings/autonomy",
@@ -100,6 +101,7 @@ PLUGIN_OUTBOX_PAGES = frozenset({"plugins", "plugin_detail"})
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table", "rules": "#ws-rules", "turns": "#ws-turns"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
+           "cross_project_expanded": "() => document.querySelector('[data-testid=cross-project-toggle]')?.click()",
            # 记忆: 展开待确认建议，让截图直接看到推断全局、放行授权与重复收起审查。
            "memory": "() => { const t = document.querySelector('[data-testid=memory-review-toggle]'); if (t) { t.click(); return; }"
                      " for (const b of document.querySelectorAll('button')) { if (b.textContent.includes('展开逐条处理')) { b.click(); break; } } }",
@@ -202,8 +204,10 @@ def demo_state(state, now):
     butler.configure_state(state)
 
     def history(topic, rows):
-        for i, (role, text) in enumerate(rows):
-            append_history(state / "topics" / topic / "history.jsonl", role, text, {"message_id": f"om_{topic[:6]}_{i}"})
+        for i, entry in enumerate(rows):
+            role, text = entry[:2]
+            meta = entry[2] if len(entry) > 2 else {"message_id": f"om_{topic[:6]}_{i}"}
+            append_history(state / "topics" / topic / "history.jsonl", role, text, meta)
 
     def iso(seconds):  # As job records keep a time (core/state.py epoch_seconds reads it).
         return time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(seconds))
@@ -238,7 +242,29 @@ def demo_state(state, now):
               timings={"backend_started": now - 900, "execution_finished": now - 870})
     history(lead, [("user", "这个专项先把登录页做出来"),
                    ("assistant", "目标检查表 4 条：注册、登录、找回密码、测试覆盖。登录页交给 T7；找回密码的邮件模板 T9 已做完，"
-                                 "等登录页合进去再一起验。")])
+                                 "等登录页合进去再一起验。"),
+                   ("user", "↪ 专项「跨专项负责人直连与体验一致性核验专项」负责人直接转来（征询）：投递对象怎么标？",
+                    {"message_id": "peer-demo-ask"}),
+                   ("assistant", "结论直接交回发起专项，不给用户推普通答复卡。",
+                    {"message_id": "asst-peer-demo-ask", "job_id": 410}),
+                   ("user", "↪ 专项「算力配额」负责人直接转来（移交）：请接手接口排查。",
+                    {"message_id": "peer-demo-handover"}),
+                   ("assistant", "已接手接口排查，按本专项继续推进。",
+                    {"message_id": "asst-peer-demo-handover", "job_id": 411})])
+    cross = {"source_project_id": "d3m0peer1a2b3", "source_project_name": "跨专项负责人直连与体验一致性核验专项",
+             "back": True, "owner_present": False}
+    write_job(state, "peer-demo-ask", topic_id=lead, chat_id=CHAT, job_id=410, status="done", model="claude-opus-5-5",
+              harness_id="claude", message_id="peer-demo-ask", started_at=now - 830, finished_at=now - 825,
+              turn_source={"kind": "relay", "asserted_by": "lead", "via": "lead"},
+              handoff={"cross_project_ask": {**cross, "ask_key": "om_demo:peer:d3m0peer1a2b3"}})
+    write_job(state, "peer-demo-handover", topic_id=lead, chat_id=CHAT, job_id=411, status="done", model="claude-opus-5-5",
+              harness_id="claude", message_id="peer-demo-handover", started_at=now - 820, finished_at=now - 815,
+              turn_source={"kind": "relay", "asserted_by": "lead", "via": "lead"},
+              handoff={"cross_project_ask": {**cross, "back": False, "source_project_name": "算力配额",
+                                            "ask_key": "om_demo:peer:d3m0peer1a2b3"}})
+    write_json(state / "butler-asks" / "om_demo-peer-d3m0peer1a2b3.json", {
+        "job_key": "om_demo:peer:d3m0peer1a2b3", "back": True, "owner_present": False, "lifecycle": "done",
+        "target": "peer", "from_lead": True, "project_id": "d3m0peer1a2b3", "project_name": "跨专项负责人直连与体验一致性核验专项"})
 
     def topic(tid, number, title, *, member=False, status, rows, harness="claude", model="claude-opus-5-5",
               tokens=(180_000, 6_000), **job):
@@ -1395,15 +1421,14 @@ def login(base, key):
     return name, value
 
 
-def shoot(base, cookie, out, browser, pages, variants=False, now=None):
-    """Each page at each size and theme; the EXTRA pages as their FOCUS shows them, and with ``variants`` their
-    samples (VARIANTS) too."""
+def shoot(base, cookie, out, browser, pages, variants=False, now=None, sizes=None):
+    """Each page at each size and theme; ``sizes`` optionally narrows acceptance to a named or WIDTHxHEIGHT viewport."""
     from playwright.sync_api import sync_playwright
     paths = {**PAGES, **EXTRA}
     stamp = time.time() if now is None else now
     with sync_playwright() as pw:
         chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
-        for size, options in SIZES.items():
+        for size, options in (sizes or SIZES).items():
             for theme in ("dark", "light"):
                 def _new_ctx(with_outbox=False):
                     ctx = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
@@ -2641,7 +2666,8 @@ def main(argv=None):
                         help="shoot nothing: check the page holds still (first-screen shift, title height, no page scroll or zoom, 16px phone input); exit 1 when it does not")
     parser.add_argument("--sizes", default="",
                         help=f"--stability's phone matrix at only these sizes (default all: {', '.join(MATRIX_SIZES)}); "
-                             f"--against's at only these (default all: {', '.join(AGAINST_SIZES)})")
+                             f"--against's at only these (default all: {', '.join(AGAINST_SIZES)}); "
+                             "ordinary shots accept WIDTHxHEIGHT pairs such as 1440x960,375x812")
     parser.add_argument("--write-known", action="store_true",
                         help="--stability: write the phone matrix's red lights as the baseline (tests/golden/phone-probes.json) instead of checking against it")
     parser.add_argument("--scale", action="store_true",
@@ -2722,7 +2748,11 @@ def main(argv=None):
                 print("\n".join(bad) if bad else f"改前改后一样：{len(pages)} 页 × {'、'.join(sizes)} × 深浅色，像素和每个元素的样式都没变",
                       out / "compare.json")
                 return 1 if bad else 0
-            shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants, now=now)
+            shoot(base, login(base, key_file.read_text().strip()), out, args.browser, pages, args.variants, now=now,
+                  sizes=({name: {**SIZES["phone" if int(name.partition("x")[0]) < 768 else "desktop"],
+                                  "viewport": {"width": int(name.partition("x")[0]), "height": int(name.partition("x")[2])}}
+                          for name in args.sizes.split(",") if (size := name.strip()) and re.fullmatch(r"\d+x\d+", size)}
+                         or None) if args.sizes else None)
     return 0
 
 

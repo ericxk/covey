@@ -1,0 +1,33 @@
+/** 跨专项直连轮次：对象明确，内部往返默认收起；展开仍复用普通回答的完整正文与产物。 */
+@layer ui {
+  .cv .cross-turn {
+    margin: var(--sp-2, 8px) 0;
+    color: var(--ui-ink-3);
+    font-size: 13px;
+  }
+  .cv .cross-turn-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2, 8px);
+    width: 100%;
+    min-height: 32px;
+    padding: var(--sp-1, 4px) var(--sp-2, 8px);
+    border: 1px solid var(--ui-line);
+    border-radius: var(--r-ctl, 8px);
+    background: var(--ui-surface);
+    color: var(--ui-ink-2);
+    text-align: left;
+  }
+  .cv .cross-turn-toggle svg { flex: 0 0 auto; }
+  .cv .cross-turn-summary { min-width: 0; overflow-wrap: anywhere; }
+  .cv .cross-turn-expanded { margin-top: var(--sp-2, 8px); }
+  .cv .cross-turn-source {
+    margin: var(--sp-2, 8px) 0;
+    color: var(--ui-ink-3);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+}
+@layer phone {
+  .cv.m .cross-turn-toggle { min-height: var(--hit); }
+}

@@ -55,7 +55,7 @@ from covey.core.checkpoint import current as current_checkpoint
 from covey.core.look import WAITS
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.scheduler import is_answer_continuation
-from covey.core.state import epoch_seconds
+from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import NOT_ENDED, RUNNING
 from covey.core.text import COMMAND_TITLES, command_core, command_purpose, no_paths
 from covey.core.trace import ToolTrace, finish_record_trace
@@ -838,6 +838,13 @@ def system_words(source, text) -> str:
     return first if len(first) <= SYSTEM_LINE_CHARS else first[:SYSTEM_LINE_CHARS - 1] + "…"
 
 
+
+def cross_project_display(text: str) -> str:
+    """The short incoming-ask line of a direct project-lead turn, not the synthetic message id."""
+    first = next((line.strip() for line in str(text or "").splitlines() if line.strip()), "")
+    return first if len(first) <= SYSTEM_LINE_CHARS else first[:SYSTEM_LINE_CHARS - 1] + "…"
+
+
 def _clip_wake_text(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
@@ -936,10 +943,43 @@ def auto_wake_of(source: str, message_id: str = "", text: str = "") -> dict | No
     return out
 
 
-def put_source(turn, job, message_id="", trigger_text="") -> None:
+def cross_of(state, job) -> dict:
+    """The direct-ask source and settled hand-back of a turn, including its answer/retry continuations (v116)."""
+    from covey.app.project import cross_turn, project_loop
+
+    cross = cross_turn.anchor(job)
+    if not cross:
+        return {}
+    from covey.app.butler import butler_asks
+    from covey.core.jobs import job_key
+
+    returned = None
+    if cross["back"]:
+        try:
+            record = read_object(butler_asks.record_path(Path(state), cross["ask_key"]))
+        except (OSError, ValueError, TypeError):
+            record = {}
+        returned = record.get("lifecycle") in ("done", "failed") if record else None
+    out = project_loop.direct_view(state, job, cross=cross) | ({"returned": returned} if returned is not None else {})
+    if str(job.get("message_id") or "").startswith("peer-"):
+        return out
+    key = str(job.get("key") or job_key(job.get("message_id"), job.get("job_id")))
+    for _, prior in butler_asks._lead_turn_chain(Path(state), key):
+        inherited = cross_turn.anchor(prior)
+        if inherited:
+            return project_loop.direct_view(state, prior) | out
+    return out
+
+
+def put_source(turn, job, message_id="", trigger_text="", state="") -> None:
     """Write ``source``, ``auto`` and structured ``auto_wake`` on ``turn`` (an owner line or an answer) from ``job``
     (or the line's ``message_id``), or take them off when nothing is known (a cached turn read again); an owner line
     the Bridge wrote also gets its one-line ``display``."""
+    direct = cross_of(state, job) if state and isinstance(job, dict) else {}
+    if direct:
+        turn["cross_project"] = direct
+    else:
+        turn.pop("cross_project", None)
     source = source_of(job, message_id)
     if not source:
         turn.pop("source", None)
@@ -959,6 +999,6 @@ def put_source(turn, job, message_id="", trigger_text="") -> None:
     else:
         turn.pop("auto", None)
         turn.pop("auto_wake", None)
-    if turn.get("role") == "owner" and source in SYSTEM_SOURCES:
-        turn["display"] = system_words(source, turn["body"])
+    if turn.get("role") == "owner" and (source in SYSTEM_SOURCES or direct):
+        turn["display"] = cross_project_display(turn["body"]) if direct else system_words(source, turn["body"])
 

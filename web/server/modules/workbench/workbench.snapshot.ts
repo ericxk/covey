@@ -67,7 +67,7 @@ import {
 import { autoControlOf } from './workbench.shapes';
 import {
   actionsOf, answersOf, asksOf, branchMetaOf, branchedFromOf, capsOf, autoWakeOf, backgroundOf, bgCommandsOf, boundSchedulesOf, chatOf, checklistOf, configOf, criteriaOf, custodyOf, deliveryOf, deskClosedByOf, deskStateOf, failoverOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, inlineContextOf, leadAttentionOf, noteMetaOf, opsOf, outsideOf, ownerSendOf, pendingBranchNotesOf, progressOf, questionSourcesOf, questionSummaryOf,
-  projectNotesOf, progressNotesOf, questionItemsOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, sidebarOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf,
+  projectNotesOf, progressNotesOf, questionItemsOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, sidebarOf, starterOf, topicViewOf, turnAttachmentsOf, wakeOf, crossProjectOf,
   workerFailoverOf,
   autonomyModeOf,
   effectiveAutonomyOf,
@@ -624,6 +624,9 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   // v110：用户在插件面板的确认栏里发出的这句话（气泡上标来自哪个面板）
   const panelOrigin = turnPanelOriginOf(d.panel_origin);
   if (panelOrigin) out.panel_origin = panelOrigin;
+  // v116：跨专项直连的来源、动作与交回状态（网页不从回复正文猜）
+  const crossProject = crossProjectOf(d.cross_project);
+  if (crossProject) out.cross_project = crossProject;
   // v78：这一轮是谁起的（source）、是不是 Covey 自己起的（auto），事件行的小类（event）；只放行认得的值
   if (typeof d.source === 'string' && (TURN_SOURCES as readonly string[]).includes(d.source)) out.source = d.source as TurnSource;
   if (d.auto === true) out.auto = true;

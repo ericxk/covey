@@ -240,6 +240,7 @@ python3 -B scripts/web_shots.py --out /absolute/shots --install                 
 - 拍要装了 Playwright 的 Python（演示数据用的是本仓库和 `tests/support`，不要别的包）；加 `--pages active` 可一次拍全 28 个现行常用活跃页（`ACTIVE_PAGES`，其中 `/lobby` 仅在手机档拍）；`--install` 要 Pillow，按八叉树压成 256 色（中位切分会把等你的橙色压成停住了的红色），每张不到 100 KB。
 - 构建目录放在检出之外：检出里留着 `web/dist*` 会让隐私检查报错。
 - 只用演示数据，改数据改脚本里的 `demo_state`；换了图同样核对两份 README 的图注。
+- 专项页演示含跨专项内部征询的折叠记录和单向移交的来源标签。`--pages project,cross_project_expanded --sizes 1440x960,375x812` 拍折叠与展开两种状态、桌面与 375px 手机的深浅色；后者会实际点一次对象标签行。
 
 ### 网页稳定性检查
 

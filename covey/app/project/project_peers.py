@@ -51,7 +51,7 @@ AWAY = ("单向移交（back=false）只能在用户在场的一轮用：叫醒�
         "要把事交给对方，等用户在场时再移交，或用 project_note（report=true）告诉用户。")
 HEAD = "[Bridge 直连] 专项「{name}」（id={pid}）的负责人直接找你，没有经过管家。"
 BACK_WORDS = ("这是征询：在本轮直接给出明确结论和依据，不要用 project_ask_butler 或 project_peer_send 转出去（只转一跳）；"
-              "这一轮答完，Bridge 会自动把结论交回{to}，你照常回复用户。")
+              "这一轮答完，Bridge 会把你的结论直接交回{to}，不向用户推送普通答复卡；只有确实需要用户拍板时才用 project_ask 问。")
 HANDOVER_WORDS = ("这是单向移交：用户说这件事归你的专项，你的回复直接发给用户，不交回对方；按本专项的做法处理"
                   "（开话题、派活、记决定），不要再转出去。")
 AWAY_WORDS = "用户不在场：这一轮是对方负责人自己发起的，别替用户拍板，要用户定的用 project_ask 问。"
@@ -113,7 +113,7 @@ def send(env, request, pid, record, *, owner) -> dict:
     # turn is not one he is in, and the page shows the line as that lead's, never as his message handed on.
     source = turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_LEAD, via="lead")
     cross = {"ask_key": key, "source_project_id": pid, "source_project_name": own, "source_topic_id": topic,
-             "back": back, "request_token": mid}
+             "back": back, "request_token": mid, "owner_present": bool(owner)}
     to = f"话题 {topic_label(state, member) or member[:8]}" if member else f"专项「{own}」负责人"
     parts = [HEAD.format(name=own, pid=pid) + (BACK_WORDS.format(to=to) if back else HANDOVER_WORDS)
              + ("" if owner else AWAY_WORDS), "对方负责人的说明：\n" + ask]

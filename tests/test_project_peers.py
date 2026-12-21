@@ -113,6 +113,56 @@ class PeerSendTest(PeerCase):
         self.assertIn("200 QPS", inbox[0]["text"])
         self.assertIn("专项「算力配额」负责人已回复", settled["answered_line"])  # A's thread and page hear it too.
 
+    def test_an_internal_consultation_returns_to_the_inbox_without_private_chat_receipts(self):
+        key = self.wake_turn(80)
+        answer = self.peer(key, ask="只给对端负责人一个技术结论", back=True)
+        self.assertTrue(answer["ok"], answer)
+        job = find_job_record(self.state, answer["data"]["job_key"])
+        self.assertFalse(job["handoff"]["cross_project_ask"]["owner_present"])
+        self.assertIn("不向用户推送普通答复卡", job["prompt_text"])
+        self.assertNotIn("你照常回复用户", job["prompt_text"])
+        self.app.messenger.send_message.reset_mock()
+        self.finish(job["key"])
+        self.assertEqual(len(self.replies()), 1)
+        self.assertIn("200 QPS", self.replies()[0]["text"])
+        self.app.messenger.send_message.assert_not_called()
+        settled = self.ask_record(key)
+        self.assertEqual(settled["lifecycle"], "done")
+        self.assertTrue(settled["back_delivered"])
+        turn = {"role": "agent", "body": REPLY}
+        web_turns.put_source(turn, job, state=self.state)
+        self.assertEqual(turn["cross_project"], {"kind": "ask", "source_project_name": "后训练评测",
+                                               "source_project_id": self.pid_a, "owner_present": False,
+                                               "internal": True, "returned": True})
+
+    def test_an_owner_present_ask_keeps_its_answer_receipt_and_a_handover_names_its_source(self):
+        from covey.cards.ui import ASK_META
+
+        key = self.lead_turn("om_owner_peer")
+        answer = self.peer(key, ask="这个结论给用户看", back=True)
+        self.app.messenger.send_message.reset_mock()
+        self.finish(answer["data"]["job_key"])
+        self.assertTrue(self.ask_record(key)["back_delivered"])
+        with mock.patch.object(butler_asks, "update_lifecycle", return_value=True):
+            butler_asks._settle_targets(self.app, None, self.ctx,
+                                       self.ask_record(key), self.ask_record(key)["target_projects"], trigger_key=answer["data"]["job_key"])
+        self.assertTrue(any("已回复" in str(call.args[2]) for call in self.app.messenger.send_message.call_args_list))
+        from covey.app.turns import answer_cards
+        from covey.cards.ui import ASK_META
+        job = find_job_record(self.state, answer["data"]["job_key"])
+        block = answer_cards.asked(self.state, job, profile=self.ctx.profile)
+        self.assertIn("答复专项「后训练评测」征询", block[ASK_META]["says"])
+        self.assertEqual(block[ASK_META]["doing"], "ask")
+
+        handover = self.peer(self.lead_turn("om_owner_handover"), ask="请接手用户交来的排查", back=False)
+        job = find_job_record(self.state, handover["data"]["job_key"])
+        block = answer_cards.asked(self.state, job, profile=self.ctx.profile)
+        self.assertIn("接手专项「后训练评测」移交", block[ASK_META]["says"])
+        turn = {"role": "agent", "body": "已接手"}
+        web_turns.put_source(turn, job, state=self.state)
+        self.assertEqual(turn["cross_project"]["kind"], "handover")
+        self.assertFalse(turn["cross_project"]["owner_present"])
+
     def reload_acted(self):
         return [row["whats"] for row in projects.read_record(self.state, self.pid_a).get("acted") or ()]
 

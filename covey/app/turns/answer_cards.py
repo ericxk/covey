@@ -383,7 +383,12 @@ def asked(state_dir, record, *, topic_id="", at=(), profile=None, fetch=None, lo
                     card_url = link_for(state_dir, lead_id, card=card_mid, profile=profile)
                 except (OSError, ValueError, RuntimeError):
                     card_url = ""
-        return ask_block("", at=time_of_day(), url=card_url, who=who, doing="report", avatar=picture)
+        from covey.app.project import cross_turn
+
+        direct = cross_turn.view(record, owner_present=get(projects.OWNER_PRESENT) is True)
+        doing = direct.get("kind", "report")
+        words = direct.get("source_project_name") or ""
+        return ask_block(words, at=time_of_day(), url=card_url, who=who, doing=doing, avatar=picture)
     text = str(get("user_text") or "")
     answer = text.lstrip().startswith(ANSWER_HEADING)
     words = " ".join(str(get("asked_text") or "").split())

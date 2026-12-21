@@ -654,9 +654,11 @@ SAYS = {
 ALONE = "同步进展{at}"  # A speaker that answers no message of the owner's (a lead woken by the Bridge).
 
 
-def says(verb, doing, at) -> str:
-    """The sentence after the speaker: "答复你 12:31 的问题", "做完了你 09:12 交代的事"; "主动来汇报 · 09:40" for
-    ``doing`` "report", a turn no message of the owner's started."""
+def says(verb, doing, at, project="") -> str:
+    """The sentence after the speaker: a reply to the owner, a report, or a named cross-project ask/handover."""
+    if doing in ("ask", "handover"):
+        action = "答复" if doing == "ask" else "接手"
+        return f"{action}专项「{project or '来源专项'}」{'征询' if doing == 'ask' else '移交'}{f' · {at}' if at else ''}"
     if doing == "report":
         return ALONE.format(at=f" · {at}" if at else "")
     template = SAYS.get((verb, doing)) or SAYS.get((verb, "answer")) or SAYS[("你问", "answer")]
@@ -686,7 +688,7 @@ def ask_block(text, *, verb="你问", at="", url="", who="", doing="answer", met
         return None
     words = words if len(words) <= ASK_CHARS else words[:ASK_CHARS - 1] + "…"
     arrow = "　›" if url else ""
-    sentence = says(verb, doing, at) if who else ""
+    sentence = says(verb, doing, at, project=text) if who else ""
     if who:
         head = speaker(who) + " " + grey(sentence + arrow)
         quoted = f"「{words}」"

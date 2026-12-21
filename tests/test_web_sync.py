@@ -318,7 +318,7 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 115)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 116)
         self.assertIn("branch_distill", web_sync.KINDS)
         self.assertIn("branch_merge", web_sync.KINDS)
         self.assertIn("branch_discard", web_sync.KINDS)

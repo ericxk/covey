@@ -1111,6 +1111,10 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，已结束（完成或取消）的专项的专项总记和负责人笔记，以及封存的负责人（专项降成了分组，或专项功能关着）的笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”或“……已经封存……”；暂停的专项照常能写。分组没有专项总记：分组条目不带 `note_meta`，`scope === 'project'` 指向分组回 failed；专项功能关着时 `scope === 'project'` 一律回 failed。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v116：跨专项直连对象标签与内部征询记录
+
+v116 在轮次上新增可选 `cross_project`，由 Covey 从持久化 `handoff.cross_project_ask` 生成：来源专项、征询或移交、用户是否插话以及结论是否已交回。网页不从回复正文猜对象。内部双向征询默认折叠为“来自某专项征询 → 已交回”，展开可看完整回复；单向移交和用户插话后的轮次正常展开并标来源。不建表、不加开关，旧网页忽略该字段。
+
 ### 数据约定 v115：问题卡总背景与多来源透传及按号查话题接口
 
 v115 补通网页端对问题卡整卡级总背景、多来源话题列表的透传，并提供按 T 号反查话题的服务端接口以支撑全前端话题编号统一跳转；不建新表、不加发件动作、不加环境变量开关，旧网页忽略新增可选字段。
@@ -1648,5 +1652,6 @@ T 号全渠道共用一个计数器（私聊、群、代答联系人、直答话
 | v113 | 工作台一期状态、双态托管与内联问题上下文（[数据约定 v113](#数据约定-v113工作台一期状态双态托管与内联问题上下文)）：普通话题多可选 `desk_state`、`desk_closed_at`、`desk_closed_by`、`custody`、`custody_at`，话题与负责人多可选 `manual_unseen`（`compact=1` 保留）；专项条目与详情多可选 `lead_attention`、`delegated_count`、`owner_driven_count`；问题条目多整卡级可选 `inline_context`；发件多 `topic_desk`、`mark_unseen`、`topic_custody`，`group_upgrade` 多可选 `delegate_members`，`answer` 多可选 `from_project_inline`；不建表，旧网页忽略 |
 | v114 | 共创支线静默分屏、提炼并回与一键舍弃（[数据约定 v114](#数据约定-v114共创支线静默分屏提炼并回与一键舍弃)）：普通话题多可选 `branch` 与 `pending_branch_notes`；发件多 `branch_distill`（只读单走 `branch-distill` 车道、经回执 `data` 返回草稿）、`branch_merge`（`next_turn` / `immediate` 并回原话题）与 `branch_discard`（停任务并推版本删除收起）；网页带上下文另开支线默认飞书静默并在宽屏右侧并排；不建表、不加开关，旧网页忽略 |
 | v115 | 问题卡总背景与多来源透传及按号查话题接口（[数据约定 v115](#数据约定-v115问题卡总背景与多来源透传及按号查话题接口)）：`QuestionView` 透传可选 `summary`、`source_topics`（上限 6 条）与 `source_topics_omitted`，网页服务端新增 `GET /api/topics/by-number/:number` 依次查 `topics`、`topic_catalog` 与 `topic_archive` 支撑全前端 T 号直达与 `/topics/num/:number` 解析；不建表、不加开关，旧网页忽略 |
+| v116 | 跨专项直连对象标签与内部征询记录（[数据约定 v116](#数据约定-v116跨专项直连对象标签与内部征询记录)）：轮次多可选 `cross_project`，结构化透出来源专项、征询或移交、用户是否插话及交回状态；内部征询默认折叠，移交和插话正常展开；不建表、不加开关，旧网页忽略 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

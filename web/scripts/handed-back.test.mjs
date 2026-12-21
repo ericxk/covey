@@ -314,6 +314,9 @@ test('4. AgentTurn 与 ActRow 多视图复用接线：话题页、分屏、只�
     '@client/src/lib/conv-store': { useLocalImages: () => [] },
     './TopicAutoWakeBar': { TurnAutoWakeRow: () => null },
     './autoWake': { resolveTurnAutoWake: () => null },
+    './crossProject': { crossProjectLabel: (turn) => turn.cross_project ? {
+      summary: `来自「${turn.cross_project.source_project_name}」征询 → 已交回`, internal: turn.cross_project.internal,
+    } : null },
   });
 
   // 正常回答（含 readOnly 只读详情页）：状态条排在附带条下方

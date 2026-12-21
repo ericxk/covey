@@ -1515,7 +1515,7 @@ def mirror_fit(record, topic="", output="", ask=None, files=None) -> Fit:
         # A project's topic doing its lead's work says that still, "办负责人派的事" (cards/answer_card.py SAYS), not
         # "关于你的问题" of words it never quoted; a copy sent before keeps its "member" too.
         doing = "member_settled" if meta.get("doing") == "member" else "about"
-        meta = {**meta, "doing": doing, "says": says(meta.get("verb") or "你问", doing, meta.get("at") or "").strip()}
+        meta = {**meta, "doing": doing, "says": says(meta.get("verb") or "你问", doing, meta.get("at") or "", meta.get("words") or "").strip()}
 
     def outer(built):
         elements = [*words, *said, *built["body"]["elements"], *([files] if files else [])]

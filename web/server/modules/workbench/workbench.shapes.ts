@@ -94,6 +94,7 @@ import {
   type TopicRevisitCheck,
   type TopicRevisitHit,
   type TurnAutoWake,
+  type TurnCrossProject,
   type TurnCriterion,
   type TurnDelivery,
   type FailureButton,
@@ -1056,6 +1057,24 @@ export function boundSchedulesOf(v: unknown): TopicBoundSchedule[] | undefined {
     if (out.length >= BOUND_SCHEDULES_MAX) break;
   }
   return out.length ? out : undefined;
+}
+
+/** 跨专项直连轮次：只认后端写入的对象、动作和插话/交回状态 */
+export function crossProjectOf(v: unknown): TurnCrossProject | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  if (d.kind !== 'ask' && d.kind !== 'handover') return undefined;
+  const name: string = clip(d.source_project_name, 120);
+  const projectId: string = clip(d.source_project_id, 160);
+  if (!name || typeof d.owner_present !== 'boolean') return undefined;
+  return {
+    kind: d.kind,
+    source_project_name: name,
+    ...(projectId ? { source_project_id: projectId } : {}),
+    owner_present: d.owner_present,
+    ...(d.kind === 'ask' && typeof d.internal === 'boolean' ? { internal: d.internal } : {}),
+    ...(d.kind === 'ask' && typeof d.returned === 'boolean' ? { returned: d.returned } : {}),
+  };
 }
 
 /** 一轮的结构化自动拉起元数据 {kind, summary?, detail?} */

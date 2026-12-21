@@ -31,6 +31,8 @@ import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './Tu
 import { isStoppedTemplateTurn } from './recallState';
 import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
 import { TurnAutoWakeRow } from './TopicAutoWakeBar';
+import { crossProjectLabel } from './crossProject';
+import './cross-turn.css';
 import { resolveTurnAutoWake } from './autoWake';
 import { TopicText } from './TopicChip';
 import './autonomy.css';
@@ -180,7 +182,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
 });
 
 /** 回答的那一轮：统一四块（头行 + 正文/运行中过程卡 + 附带条 + 尾行与展开态过程流） */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, wakeTrigger, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, wakeTrigger, liveTopic, replyRef, homeRead = false, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr, collapsed = false }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -220,6 +222,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   topicLinkLabel?: string;
   /** 作为待答问题前文说明卡的定位标识（逗号分隔的问题 token） */
   questionContextAttr?: string;
+  /** 跨专项内部征询：按对象折叠整轮，展开才画普通回答 */
+  collapsed?: boolean;
 }) {
   const ops = useWebOps();
   const desktop: boolean = useIsDesktop();
@@ -229,6 +233,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   // 执行过程、长回答全文开没开记在本页（cv/foldMemory.ts）：这一轮重挂、进二级页再回来都照旧
   const [open, setOpen] = useFold(`proc|${turn.key}`, false);
   const [whole, setWhole] = useFold(`whole|${turn.key}`, false);
+  const [crossOpen, setCrossOpen] = useFold(`cross|${turn.key}`, false);
+  const cross = crossProjectLabel(turn);
   const variant = useReplyVariant(turn, desktop);
   const { setShowPlain } = variant;
   const handleVariantSwitch = useCallback((nextPlain: boolean): void => {
@@ -466,6 +472,18 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     );
   }
 
+  if (collapsed && cross) {
+    return (
+      <div className="cross-turn" data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-testid="cross-project-fold">
+        <button type="button" className="cross-turn-toggle" aria-expanded={crossOpen} onClick={() => setCrossOpen(!crossOpen)} data-testid="cross-project-toggle">
+          {crossOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+          <span className="cross-turn-summary">{cross.summary}</span>
+        </button>
+        {crossOpen ? <div className="cross-turn-expanded"><AgentTurn {...{ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, wakeTrigger, liveTopic, replyRef, homeRead, replyAction, handoverCard, readOnly, topicHref, topicLinkLabel, questionContextAttr }} collapsed={false} /></div> : null}
+      </div>
+    );
+  }
+
   return (
     <div className={`msg${live ? ' is-live' : ''}${homeRead ? ' is-home-read' : ''}`} data-seq={turn.seq} data-orig-seq={(turn as TurnView & { orig_seq?: number }).orig_seq || undefined} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} data-question-context={questionContextAttr || undefined} data-home-read={homeRead ? '1' : undefined} style={ring}>
       {/* 第 1 块：头行 + 引用行 */}
@@ -492,6 +510,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           </button>
         ) : null}
       </div>
+      {cross ? <div className="cross-turn-source" data-testid="cross-project-source">{cross.summary}</div> : null}
       {replyRef?.kind === 'reply' ? (
         <div className="msg-ref" data-testid="reply-ref">
           <CornerUpLeft aria-hidden="true" />
@@ -651,7 +670,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
           fail={ownerFails?.get(o.key)}
         />
       ))}
-      {agent ? <AgentTurn turn={agent} hl={isHlMatch(hl, agent)} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} wakeTrigger={wakeTrigger} readOnly={readOnly} /> : null}
+      {agent ? <AgentTurn turn={agent} hl={isHlMatch(hl, agent)} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} wakeTrigger={wakeTrigger} readOnly={readOnly} collapsed={Boolean(agent.cross_project?.internal)} /> : null}
     </>
   );
 });

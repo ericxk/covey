@@ -212,6 +212,7 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `app/project/cross_turn.py` | The source and destination of a turn handed directly between project leads |
 | `app/project/custody.py` | 带负责人专项子话题的双态托管切换与交回闭环（`delegated` / `owner_driven`）：用户进子话题发话或干预时自动接管并释放分流问题卡，用户显式交回时抽取本地进展摘要并高优唤醒负责人。 |
 | `app/project/dispatch_cards.py` | 派发卡, when COVEY_DISPATCH_CARD=1 |
 | `app/project/lead_harness.py` | What Harness, model and budget a project's lead runs with, COVEY_PROJECTS=1 |

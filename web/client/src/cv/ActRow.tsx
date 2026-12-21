@@ -32,6 +32,8 @@ import { ProcessStream } from './Waterfall';
 import { liveStepHeadline } from './processStream';
 import { canDo } from './webOps';
 import { autoWakeLabel, inferLegacyAutoWake } from './autoWake';
+import { crossProjectLabel } from './crossProject';
+import './cross-turn.css';
 import * as U from './unread';
 import './act.css';
 
@@ -177,6 +179,20 @@ export const ActRow = React.memo(function ActRow({
   }
 
   // 转交回执：完整保留换行正文（上限 300 字）与下方可点专项/话题去向小卡
+  if (item.actKind === 'cross_project') {
+    const label = crossProjectLabel(t);
+    if (label) {
+      return (
+        <div className="cross-turn" data-seq={t.seq} data-topic-key={t.topic_key || undefined} data-testid="cross-project-fold">
+          <button type="button" className="cross-turn-toggle" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="cross-project-toggle">
+            {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+            <span className="cross-turn-summary">{label.summary}</span>
+          </button>
+          {open ? <div className="cross-turn-expanded"><Md body={t.body} dim={false} /><TurnAttachments turn={t} topicKey={t.topic_key || topicKey} /></div> : null}
+        </div>
+      );
+    }
+  }
   if (item.actKind === 'handover') {
     const info: ParsedHandover = parseHandoverLine(t);
     const goes: HandoverGo[] = handoverGoes(t, snap);

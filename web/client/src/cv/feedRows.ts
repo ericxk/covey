@@ -13,6 +13,7 @@ import { dayKey, shortWhen } from './format';
 import type { ReplyRef } from './replyRef';
 import { handoverGoes, isHandoverReceipt, parseHandoverLine, type RoomTurn } from './room';
 import { asSystemEvent, isSystemOwner } from './systemTurn';
+import { crossProjectLabel } from './crossProject';
 import { isFailedTurn, isRunningTurn, isStuckTurn } from './topicSelectors';
 import { isHlMatch, type HlTarget } from './topicSlot';
 
@@ -22,6 +23,7 @@ export type ActKind =
   | 'lead_auto'
   | 'wake'
   | 'handover'
+  | 'cross_project'
   | 'question'
   | 'collab'
   | 'collab_receipt'
@@ -396,6 +398,19 @@ export function classifyGroup(
         tier: 3,
         pinned: isFailedTurn(rt.status) || isStuckTurn(rt.status) || Boolean(rt.failure),
         bucket: 'wake',
+        turn: rt,
+        group: g,
+        at,
+      };
+    }
+    if (crossProjectLabel(rt)?.internal) {
+      return {
+        kind: 'act',
+        key: rt.key,
+        actKind: 'cross_project',
+        tier: 3,
+        pinned: false,
+        bucket: 'handover',
         turn: rt,
         group: g,
         at,

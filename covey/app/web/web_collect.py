@@ -3333,7 +3333,7 @@ class Collector:
             trigger_rows = self.rows(ctx.state, ctx.track_live_topic) if (live_job is ctx.track_live and ctx.track_live_topic) else rows
             trigger = _trigger_text_for(live_job, trigger_rows)
             if trigger:
-                web_turns.put_source(live_item, live_job, trigger_text=trigger)
+                web_turns.put_source(live_item, live_job, trigger_text=trigger, state=ctx.state)
             self.mark_collab(live_item, live_job.get("message_id"))
             return live_item
         latest = ctx.latest
@@ -3347,7 +3347,7 @@ class Collector:
             if fail:  # A stop the owner did not make (官方拒绝, a guard) did not succeed either (data contract v10).
                 ended["failure"], ended["status"] = fail, "failed"
             self.room_fields(ctx.state, ended, latest, butler=ctx.butler, lead=ctx.project is not None)
-            web_turns.put_source(ended, latest, trigger_text=_trigger_text_for(latest))
+            web_turns.put_source(ended, latest, trigger_text=_trigger_text_for(latest), state=ctx.state)
             self.mark_collab(ended, latest.get("message_id"))
             return ended
         if (ctx.records and ctx.records[-1].get("status") == "cancelled" and ctx.records[-1].get("never_started")
@@ -3805,7 +3805,7 @@ class Collector:
             turn["started_topics"] = wakes[job_key(entry_job.get("message_id"), entry_job.get("job_id"))]
         if entry_job is not None and turn.get("role") == "agent":
             self.room_fields(state, turn, entry_job, butler=butler, lead=lead)
-            web_turns.put_source(turn, entry_job)
+            web_turns.put_source(turn, entry_job, state=state)
             # Not on a line drawn as failed (``fail``: a stop written after its done, an answer that did not go out): the
             # page takes the field for a turn that needs nothing of the owner.
             handed = self.handed_back(state, entry_job) if not fail and turn.get("status") == "done" else ""
@@ -3859,7 +3859,7 @@ class Collector:
         if not data.get("message_id"):
             data["message_id"] = web_sync.PREFIX + raw
 
-    def _owner_entry(self, row, job, asked, topic, at, by_message, answered, *, include_topic_root: bool = False) -> tuple:
+    def _owner_entry(self, row, job, asked, topic, at, by_message, answered, *, include_topic_root: bool = False, state=None) -> tuple:
         row = self.owner_row(row, topic, at, job)
         body = row["display_content"] if row.get("display_content") else row.get("content")
         data = {"role": "owner", "body": web_sync.clip(body), "status": "done", "job_id": "",
@@ -3874,7 +3874,7 @@ class Collector:
             data["panel_origin"] = row["panel_origin"]  # v110: words the owner confirmed in a plugin's panel (web_ops say).
         prompt = str(job.get("prompt_text") or "") if own else ""
         self.said(data, row, asked, prompt=prompt, include_topic_root=include_topic_root, job=job if own else None)
-        web_turns.put_source(data, job if own else None, mid)
+        web_turns.put_source(data, job if own else None, mid, state=state)
         self.spoke(data, row, job, topic)
         web_pairing.put_images(data, row.get("images"))
         origin_mid = (
@@ -3930,7 +3930,7 @@ class Collector:
                 if job is not None and job.get("job_id"):
                     seen_jobs.add(str(job.get("job_id")))
                 out.append(self._owner_entry(row, job, asked, topic, at, by_message, answered,
-                                             include_topic_root=not seen_owner))
+                                             include_topic_root=not seen_owner, state=state))
                 seen_owner = True
                 prev_was_user = True
                 continue
@@ -4087,7 +4087,7 @@ class Collector:
                     # Only the butler's project_send writes main-* rows to a lead, so keep via=butler even after opened records age out.
                     if mid.startswith(web_said.HANDED) and data.get("by", "owner") == "owner" and not data.get("via"):
                         data["via"] = "butler"
-                    web_turns.put_source(data, job if own else None, mid)
+                    web_turns.put_source(data, job if own else None, mid, state=state)
                     web_pairing.put_images(data, row.get("images"))
                     origin_mid = (
                         str(row.get("origin_message_id") or "")
@@ -4699,7 +4699,7 @@ class Collector:
             turn["started_topics"] = started
         if butler:  # What it handed on so far (a running butler turn: its line under the owner's words, before it ends).
             self.room_fields(state, turn, job, butler=True)
-        web_turns.put_source(turn, job)
+        web_turns.put_source(turn, job, state=state)
         return turn
 
     # -- projects -------------------------------------------------------------------------------------------------------

@@ -11,7 +11,7 @@ from covey.cards.elements import item, note, text_button
 from covey.cards.project_card import SEND_LABEL, TALK_KIND
 from covey.core import placement, projects
 from covey.app.launch.switch_handoff import topic_controls
-from covey.core.jobs import find_job_record, job_key, quick_held
+from covey.core.jobs import find_job_record, job_key, job_field, quick_held
 from covey.core.saved_results import FILE_BYTES, display_saved_reply, saved_delivery_key, saved_delivery_kind
 from covey.feishu.transport import last_failure, set_failure
 
@@ -39,7 +39,13 @@ class AnswerParts:
         tail = [*tail, *saved_send.handed_line(ctx.state_dir, job, turn.status, self.runtime.log)]
         proj = projects.lead_record(ctx.state_dir, str(job.topic_id or ""), str(job.chat_id or "")) if job.topic_id else None
         if proj and proj.get("id"):
-            tail = [*tail, item(note("回复这张卡，就是接着跟负责人说"),
+            from covey.app.project import cross_turn
+
+            direct = cross_turn.view(job, owner_present=job_field(job, projects.OWNER_PRESENT) is True)
+            footer = ("接手专项「{name}」移交；要负责人继续处理，再回复这张卡" if direct.get("kind") == cross_turn.HANDOVER
+                      else "答复专项「{name}」征询；你中途插话后，回复这张卡会交给当前专项负责人")
+            tail = [*tail, item(note(footer.format(name=direct.get("source_project_name") or "来源专项")
+                                     if direct else "回复这张卡，就是接着跟负责人说"),
                                 text_button(SEND_LABEL, {"kind": TALK_KIND, "project_id": str(proj["id"])}))]
         key = saved_delivery_key(self.prefix, job_key(job.message_id, job.job_id), turn.verified_delivery)
         # The butler's card is in the owner's message's thread (core/placement.py Row.answer TOP): its

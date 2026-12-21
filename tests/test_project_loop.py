@@ -24,7 +24,7 @@ from covey.app.clicks.cards import Cards
 from covey.app.project.project_facts import facts
 from covey.app.project.project_loop import ProjectLoop
 from covey.core import butler, fact_check, failure, job_archive, placement, projects, quota_hold
-from covey.core.jobs import find_job_record, job_key, topic_job_records
+from covey.core.jobs import find_job_record, job_key, topic_job_records, upsert_job_record
 from covey.core.state import write_json
 from covey.core.topics import load_topic
 
@@ -1971,6 +1971,33 @@ class SilentTest(DeliverCase):
         self.assertTrue(all(call.kwargs.get("delivery_ok") is not False for call in states[1:]), states)
         self.assertTrue(states[-1].kwargs["delivery_ok"])
 
+    def test_a_direct_ask_is_quiet_until_the_owner_speaks_and_a_handover_is_not(self):
+        cross = {"ask_key": "om_a:peer:p1", "source_project_id": "p1", "source_project_name": "后训练评测",
+                 "back": True, "owner_present": False}
+        job = self.lead("peer-direct1")
+        job.handoff = {"cross_project_ask": cross}
+        upsert_job_record(self.state, job_key(job.message_id, job.job_id), message_id=job.message_id, job_id=job.job_id,
+                          topic_id=self.lead_topic, chat_id=BUTLER_CHAT, handoff=job.handoff, turn_source=job.turn_source)
+        delivery = self.deliver(job, reply="结论直接交回发起专项")
+        self.assertTrue(delivery.silent)
+        self.send_text.assert_not_called()
+
+        job = self.lead("peer-direct2")
+        job.handoff = {"cross_project_ask": {**cross, "back": False}}
+        delivery = self.deliver(job, reply="接手移交")
+        self.assertFalse(delivery.silent)
+        self.assertFalse(delivery.silent)
+        self.send_text.assert_called_once()
+
+        self.send_text.reset_mock()
+        job = self.lead("peer-direct3")
+        job.handoff = {"cross_project_ask": cross}
+        self.assertTrue(project_loop.owner_steered(self.state, job))
+        self.assertTrue(getattr(job, projects.OWNER_PRESENT))
+        delivery = self.deliver(job, reply="用户插话后正常通知")
+        self.assertFalse(delivery.silent)
+        self.send_text.assert_called_once()
+
     def test_a_report_note_its_style_lets_through_goes_on_its_own_and_the_reply_stays(self):
         # W1-A C4 (the report channel): the note as the lead wrote it, as an interactive card at the top level (with
         # REPORT_HEAD Markdown as fallback); never the reply.
@@ -2174,6 +2201,15 @@ class SilentTest(DeliverCase):
         delivery.questions.deliver_checkpoint_questions.assert_called_once()
         last = delivery.record_job_state.call_args_list[-1]
         self.assertEqual((last.kwargs["delivery_ok"], last.kwargs["question_delivery_ok"]), (True, True))
+
+    def test_a_direct_ask_waiting_on_its_question_sends_the_card_and_not_the_reply(self):
+        job = self.lead("peer-question")
+        job.handoff = {"cross_project_ask": {"ask_key": "om_a:peer:p1", "source_project_id": "p1",
+                                            "source_project_name": "后训练评测", "back": True, "owner_present": False}}
+        delivery = self.deliver_waiting(job)
+        self.assertTrue(delivery.silent)
+        self.send_text.assert_not_called()
+        delivery.questions.deliver_checkpoint_questions.assert_called_once()
 
     def test_a_question_card_that_does_not_go_says_so_and_is_never_swallowed(self):
         # W1-A C4 ④: the reply is held back, but a question card that could not be sent is said, and the turn can be

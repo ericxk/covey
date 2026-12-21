@@ -1459,8 +1459,10 @@ class HallBriefTest(unittest.TestCase):
         room = (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8")
         self.assertEqual(room.count("                          brief\n"), 1)  # The room's AgentTurn alone.
         self.assertIn("replyRefs(", room)
-        self.assertIn("<AgentTurn turn={agent} hl={isHlMatch(hl, agent)} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} wakeTrigger={wakeTrigger} readOnly={readOnly} />",
-                      (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8"))  # A topic's page (ChatRound) never passes brief.
+        turn = (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8")
+        self.assertIn("<AgentTurn turn={agent} hl={isHlMatch(hl, agent)} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} wakeTrigger={wakeTrigger} readOnly={readOnly} collapsed={Boolean(agent.cross_project?.internal)} />",
+                      turn)  # A topic never folds for length; only a structured internal cross-project ask gets its own folded record.
+        self.assertNotIn(" brief=", turn.split("export const ChatRound", 1)[1])
 
 class RoleRulesPageTest(unittest.TestCase):
     """U31: the roles' rules live on 设置's 工作空间 page as the owner's chosen sample C has it (2026-12-01): a line at its head,

@@ -718,7 +718,10 @@ def owner_steered(state_dir, job, log=None) -> bool:
     already). Never raises."""
     try:
         message, topic = str(job_field(job, "message_id")), str(job_field(job, "topic_id"))
-        if not projects.enabled() or not projects.wake_turn(job) or job_field(job, projects.OWNER_PRESENT) is True:
+        from covey.app.project import cross_turn
+
+        if not projects.enabled() or (not projects.wake_turn(job) and not cross_turn.anchor(job)) \
+                or job_field(job, projects.OWNER_PRESENT) is True:
             return False
         if not projects.is_lead_topic(state_dir, topic, str(job_field(job, "chat_id")) or None):
             return False
@@ -771,10 +774,25 @@ def silent(delivery) -> bool:
     words carry that question. Never raises."""
     job, turn = delivery.job, delivery.turn
     try:
-        return projects.enabled() and woken(delivery.ctx.state_dir, job) and _wake_delivery_completed(job, turn)
+        from covey.app.project import cross_turn
+
+        direct = cross_turn.anchor(job)
+        quiet_turn = woken(delivery.ctx.state_dir, job) or (direct.get("back") is True and not direct.get("owner_present")
+                                                               and not present(delivery.ctx.state_dir, job))
+        return projects.enabled() and quiet_turn and not getattr(delivery, "web_only", False) and _wake_delivery_completed(job, turn)
     except Exception as exc:  # noqa: BLE001 - the reply goes out as an owner's turn's does
         delivery.runtime.log(f"wake-up reply not held back job=#{job_field(job, 'job_id')}: {type(exc).__name__}")
         return False
+
+
+def direct_view(state_dir, job, cross=None) -> dict:
+    """The source/action metadata of a lead's direct-ask turn, using the same owner-presence reading as ``silent``."""
+    from covey.app.project import cross_turn
+
+    try:
+        return cross_turn.view(job, owner_present=present(state_dir, job), cross=cross)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return cross_turn.view(job, cross=cross)
 
 
 def should_report_out(delivery) -> bool:

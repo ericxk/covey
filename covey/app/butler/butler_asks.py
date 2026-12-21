@@ -1267,17 +1267,10 @@ def _lead_turn_chain(state: Path, start_key: str) -> list[tuple[str, dict]]:
 
 
 def _handoff_cross_ask(record: dict) -> dict:
-    """Extract ``cross_project_ask`` anchor from a job record's ``handoff`` (direct or legacy ``meta``)."""
-    handoff = record.get("handoff")
-    if not isinstance(handoff, dict):
-        return {}
-    direct_cross = handoff.get("cross_project_ask")
-    if isinstance(direct_cross, dict) and direct_cross.get("ask_key"):
-        return direct_cross
-    meta = handoff.get("meta")
-    if isinstance(meta, dict) and isinstance(meta.get("cross_project_ask"), dict):
-        return meta["cross_project_ask"]
-    return {}
+    """The validated source and action of a direct project-lead ask (the shared ``cross_turn`` reading)."""
+    from covey.app.project.cross_turn import anchor
+
+    return anchor(record)
 
 
 def cross_project_ask_for_turn(state_dir, job_key_str: str, lead_topic_id: str = "") -> dict:
@@ -1299,8 +1292,8 @@ def cross_project_ask_for_turn(state_dir, job_key_str: str, lead_topic_id: str =
             return anchor
         if ck.startswith("requeue-"):
             resolved = butler_opened.resolve_requeued(state, ck, cur_topic)
-            if resolved is not None and isinstance(resolved[1].get("cross_project_ask"), dict):
-                return resolved[1]["cross_project_ask"]
+            if resolved is not None and _handoff_cross_ask(resolved[1]):
+                return _handoff_cross_ask(resolved[1])
     if not cur_topic:
         return {}
     cutoff = time.time() - SAME_DAYS * 86400
@@ -2124,8 +2117,10 @@ def project_handovers(state_dir, project_record: dict, now: float | None = None,
 
 
 def send_topic_receipt(gateway, state: Path, job, ctx, topic: str, chat: str, line: str, voice_key: str,
-                       *, from_lead: bool = False) -> None:
+                       *, from_lead: bool = False, internal: bool = False) -> None:
     """Deliver a one-line status or answer receipt to ``topic``'s Feishu thread without writing history or inbox."""
+    if internal:
+        return  # A lead-to-lead consultation keeps its exchange on the web page and in the source project's inbox.
     root, same_chat = reply_root(state, topic, chat)
     if not same_chat or not root:
         return
@@ -2230,6 +2225,8 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", kinds: tuple = ()) 
                 )
                 if changed:
                     notify_web(gateway, topic)
+                    if rec.get("target") == TARGET_PEER and rec.get("back") and rec.get("owner_present") is False:
+                        continue  # The web receipt stays; the private chat gets none for an internal consultation.
                     send_topic_receipt(gateway, state, None, ctx, topic, chat, line,
                                        gateway.voice.key("butler-answered", ask_key),
                                        from_lead=is_lead_topic(state, topic, chat))
@@ -2278,6 +2275,8 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", kinds: tuple = ()) 
         )
         if changed:
             notify_web(gateway, topic)
+            if rec.get("target") == TARGET_PEER and rec.get("back") and rec.get("owner_present") is False:
+                continue  # The web receipt stays; the private chat gets none for an internal consultation.
             send_topic_receipt(gateway, state, None, ctx, topic, chat, line, voice_key, from_lead=from_lead)
             settled += 1
     return settled
@@ -2625,6 +2624,7 @@ def _settle_targets(gateway, job, ctx, mine: dict, targets: list[dict], *,
     chat = str(mine.get("chat_id") or "")
     from_lead = bool(mine.get("from_lead")) or is_lead_topic(state, topic, chat)
     label = asker_label(state, topic, chat)
+    internal = (mine.get("target") == TARGET_PEER and mine.get("back") and mine.get("owner_present") is False)
     phase, detail = _aggregate_targets_lifecycle(state, targets, list(opened), fallback_job=trigger_key, fallback_at=now)
     resolved = detail.get("targets") or targets
     effective_key = trigger_key
@@ -2649,7 +2649,7 @@ def _settle_targets(gateway, job, ctx, mine: dict, targets: list[dict], *,
         if fresh:
             send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
                                gateway.voice.key("butler-forwarded", ask_key),
-                               from_lead=from_lead)
+                               from_lead=from_lead, internal=internal)
         return
 
     if phase == "waiting_user":
@@ -2665,7 +2665,7 @@ def _settle_targets(gateway, job, ctx, mine: dict, targets: list[dict], *,
         if fresh:
             send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
                                gateway.voice.key("butler-target-waiting", f"{ask_key[:16]}-{effective_key[:16]}"),
-                               from_lead=from_lead)
+                               from_lead=from_lead, internal=internal)
         return
 
     if phase == "done":
@@ -2676,7 +2676,7 @@ def _settle_targets(gateway, job, ctx, mine: dict, targets: list[dict], *,
         if fresh:
             send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
                                gateway.voice.key("butler-answered", ask_key),
-                               from_lead=from_lead)
+                               from_lead=from_lead, internal=internal)
         return
 
     if phase == "failed":
@@ -2693,17 +2693,14 @@ def _settle_targets(gateway, job, ctx, mine: dict, targets: list[dict], *,
         if fresh:
             send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
                                gateway.voice.key("butler-failed", ask_key),
-                               from_lead=from_lead)
+                               from_lead=from_lead, internal=internal)
 
 
 def _matching_downstream_asks(state: Path, lead_topic: str, chain_keys: set[str], record: dict) -> list[tuple[Path, dict]]:
     """Find ``butler-asks`` records waiting on or linked to the target project lead turn ``record``."""
     candidates: list[Path] = []
     seen_paths: set[str] = set()
-    handoff = record.get("handoff") if isinstance(record.get("handoff"), dict) else {}
-    meta = handoff.get("meta") if isinstance(handoff.get("meta"), dict) else {}
-    raw_cross = handoff.get("cross_project_ask") if isinstance(handoff.get("cross_project_ask"), dict) else meta.get("cross_project_ask")
-    cross = raw_cross if isinstance(raw_cross, dict) else {}
+    cross = _handoff_cross_ask(record)
     if cross.get("ask_key"):
         p = record_path(state, str(cross["ask_key"]))
         if p.exists():

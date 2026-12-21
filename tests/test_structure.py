@@ -1649,6 +1649,26 @@ class AnswerSourceTest(unittest.TestCase):
         self.assertEqual(self.unproven(sources), ["covey/app/b.py:2"])
 
 
+class CrossProjectSourceTest(unittest.TestCase):
+    """The Feishu and web faces of a direct ask read the same structured source and continuation chain."""
+
+    def test_the_shared_entry_and_chain_cannot_be_bypassed(self):
+        handoff = (REPO / "covey/app/butler/butler_handoff.py").read_text()
+        self.assertIn('record["cross_project_ask"]', handoff)
+        self.assertIn('"owner_present"', handoff)
+        for rel in ("covey/app/butler/butler_asks.py", "covey/app/turns/answer_cards.py",
+                    "covey/app/web/web_turns.py", "covey/app/project/project_loop.py"):
+            tree = parse((REPO / rel).read_text())
+            reads = [node for node in walk(tree) if isinstance(node, ast.Subscript)
+                     and isinstance(node.value, ast.Attribute) and node.value.attr == "get"
+                     and isinstance(node.value.value, ast.Name) and node.value.value.id == "handoff"
+                     and isinstance(node.slice, ast.Constant) and node.slice.value == "cross_project_ask"]
+            self.assertEqual(reads, [], f"{rel} 必须经 cross_turn.anchor 读直连对象，不能另拷贝 handoff 解析")
+        page = (REPO / "covey/app/web/web_turns.py").read_text()
+        self.assertIn("butler_asks._lead_turn_chain", page)
+        self.assertNotIn("source_project_name\"]", page.split("def cross_of", 1)[1].split("def put_source", 1)[0])
+
+
 class TurnSourceStampTest(unittest.TestCase):
     """WAVE12 W1-0 read the five new kinds of core/turn_source.py and stamped none; W1-B stamps ``relay``, ``lead``, ``answer``
     and ``answer_for`` (W1-A ``wake``): each place that makes a field of one (``make`` or a ``stamp`` with it) is listed

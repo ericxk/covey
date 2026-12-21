@@ -853,6 +853,7 @@ def build_handoff(
             "back": bool(cross.get("back")),
             "request_token": str(cross.get("request_token") or ""),
             "butler_job_key": str(cross.get("butler_job_key") or ""),
+            "owner_present": cross.get("owner_present") is True,
         }
     return record
 

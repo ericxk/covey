@@ -204,6 +204,7 @@
     "test:older-scroll": "node --import ./scripts/alias.mjs --test scripts/older-scroll.test.mjs",
     "test:reply-variant": "node --import ./scripts/alias.mjs --test scripts/reply-variant.test.mjs",
     "test:handover-cross-project": "node --import ./scripts/alias.mjs --test scripts/handover-cross-project.test.mjs",
+    "test:cross-project-turn": "node --import ./scripts/alias.mjs --test scripts/cross-project-turn.test.mjs",
     "test:handed-back": "node --import ./scripts/alias.mjs --test scripts/handed-back.test.mjs",
     "test:branch-topic": "node --import ./scripts/alias.mjs --test scripts/branch-topic.test.mjs",
     "test:topic-links": "node --import ./scripts/alias.mjs --test scripts/topic-links.test.mjs",
