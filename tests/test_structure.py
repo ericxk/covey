@@ -757,6 +757,54 @@ class StateServiceTest(unittest.TestCase):
                          f"\"{version.SERVICE_VERSION + 1}\": \"{digest.hexdigest()[:16]}\"")
 
 
+class BrowserHostVersionFreezeTest(unittest.TestCase):
+    """常驻浏览器的历史哈希清单必须永久冻结：部署不换 Manager，扩容已发布的清单会让旧 Manager
+    持续判定代码不一致而反复停启 browser_host。新增需感知文件只能另起新版本字段（如 code_v3）。"""
+
+    FROZEN_SOURCES = ("service/browser_host.py", "core/browser_drive.py", "core/browser_client.py")
+    FROZEN_CODE_SOURCES = (
+        "service/browser_host.py",
+        "core/browser_drive.py",
+        "core/browser_client.py",
+        "service/browser_live.py",
+    )
+    FROZEN_CODE_V2_SOURCES = FROZEN_CODE_SOURCES + ("hub/ws_proto.py",)
+
+    def test_frozen_browser_hash_lists_never_expand(self):
+        from covey.service import browser_host
+
+        self.assertEqual(
+            browser_host.SOURCES,
+            self.FROZEN_SOURCES,
+            "browser_host.SOURCES 已冻结不可修改；新增需感知文件必须另起新版本字段（如 code_v3）",
+        )
+        self.assertEqual(
+            browser_host.CODE_SOURCES,
+            self.FROZEN_CODE_SOURCES,
+            "browser_host.CODE_SOURCES 已冻结不可扩容（会破坏运行中旧 Manager 的哈希匹配）；"
+            "新增需感知文件必须另起新版本字段（如 code_v3）",
+        )
+        self.assertEqual(
+            browser_host.CODE_V2_SOURCES,
+            self.FROZEN_CODE_V2_SOURCES,
+            "browser_host.CODE_V2_SOURCES 发布后同样不可原地扩容；再新增需感知文件请另建 code_v3 与 CODE_V3_SOURCES",
+        )
+        seen_fields = set()
+        for field, sources in browser_host.CODE_TIERS:
+            self.assertNotIn(field, seen_fields)
+            seen_fields.add(field)
+            for rel in sources:
+                self.assertTrue((PACKAGE / rel).is_file(), f"browser_host tracked file missing: covey/{rel}")
+        self.assertEqual(
+            browser_host.CODE_TIERS[-3:],
+            (
+                ("code_v2", browser_host.CODE_V2_SOURCES),
+                ("code", browser_host.CODE_SOURCES),
+                ("version", browser_host.SOURCES),
+            ),
+        )
+
+
 class InventoryTest(unittest.TestCase):
     def test_every_variable_and_option_the_code_reads_has_its_row_naming_who_reads_it(self):
         variables, options, unresolved = read_inventory()

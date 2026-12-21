@@ -223,8 +223,24 @@ class McpTest(unittest.TestCase):
             "browser_screenshot", "browser_wait", "browser_close", "browser_ask_human"})
         # Antigravity loads a core server's tools eagerly within a shared budget (backends/agy/home.py EAGER_BYTES).
         self.assertLess(len(json.dumps(tools, ensure_ascii=False).encode()), 5000)
+        by_name = {tool["name"]: tool for tool in tools}
+        self.assertIn("优先用开发机常驻浏览器", by_name["browser_open"]["description"])
+        self.assertIn("临时 Playwright 目录", by_name["browser_open"]["description"])
+        self.assertIn("网页签", by_name["browser_ask_human"]["description"])
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")
+
+    def test_topic_constraints_carry_general_browser_rule_only_for_topics(self):
+        from covey.app import prompts
+
+        topic_text = prompts.constraints("Claude Code")
+        self.assertIn(prompts.BROWSER_RULE, topic_text)
+        self.assertIn("browser_ask_human", prompts.BROWSER_RULE)
+        self.assertIn("网页签", prompts.BROWSER_RULE)
+        self.assertIn("Playwright", prompts.BROWSER_RULE)
+        self.assertIn(prompts.BROWSER_RULE, prompts.constraints("Claude Code", external_agent=True))
+        self.assertNotIn(prompts.BROWSER_RULE, prompts.constraints("Claude Code", butler=True))
+        self.assertNotIn(prompts.BROWSER_RULE, prompts.constraints("Claude Code", lead=True))
 
     def test_a_call_goes_to_the_service_for_its_topic(self):
         service = FakeService(self.home, lambda request: {"ok": True, "text": "打开了", "data": {"path": "/x.png"}})
@@ -353,6 +369,8 @@ while True:
         said = {"ok": True, "version": state["version"], "busy": state["busy"], "pid": os.getpid(), "done": True}
         if state.get("code"):
             said["code"] = state["code"]
+        if state.get("code_v2"):
+            said["code_v2"] = state["code_v2"]
         conn.sendall((json.dumps(said) + "\n").encode())
     if cmd == "stop":
         os.unlink(path)
@@ -384,10 +402,10 @@ class ManagerTest(unittest.TestCase):
         self.addCleanup(self.stop_all)
         self.stub(browser_host.code_version(), False)
 
-    def stub(self, version, busy, code=""):
+    def stub(self, version, busy, code="", code_v2=""):
         folder = browser_client.service_dir(self.home)
         folder.mkdir(parents=True, exist_ok=True)
-        write_json(folder / "stub.json", {"version": version, "busy": busy, "code": code})
+        write_json(folder / "stub.json", {"version": version, "busy": busy, "code": code, "code_v2": code_v2})
 
     def stop_all(self):
         child = self.manager.browser["child"]
@@ -457,13 +475,16 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(len(self.starts()), 1)
         self.assertTrue(any("starting again in 60s" in line for line in self.logged))
 
-    def release(self, name, changed=False):
+    def release(self, name, changed=False, sources=None, changed_files=()):
         """A release folder as a deploy leaves it: the service's sources, its entry, its Bridge's entry."""
         release = self.root.parent / "releases" / name
-        for source in browser_host.CODE_SOURCES:
+        files = browser_host.CODE_V2_SOURCES if sources is None else sources
+        changed_set = set(changed_files)
+        for source in files:
             target = release / "covey" / source
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes((browser_host.RELEASE / "covey" / source).read_bytes() + (b"# changed\n" if changed else b""))
+            suffix = b"# changed\n" if (changed or source in changed_set) else b""
+            target.write_bytes((browser_host.RELEASE / "covey" / source).read_bytes() + suffix)
         for entry in ("covey_browser.py", "covey_bridge.py"):
             (release / "bin").mkdir(exist_ok=True)
             (release / "bin" / entry).write_text("")
@@ -490,13 +511,16 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(browser_host.bridge_release(["/x/releases/r0/bin/covey_bridge.py"]), browser_host.RELEASE)
 
     def test_the_files_every_manager_hashes_never_change(self):
-        """A deploy does not replace the Manager: it hashes a new release with the list of the code it started with. The
-        service's ``version`` is that list's hash, so a Manager of any release sees it run its release's code; with a longer
-        list it read as other code to every older Manager, which stopped it again and again (2026-12-12, the 直连实时通道's
-        file added to the list). Files added since go in CODE_SOURCES (``code``)."""
+        """A deploy does not replace the Manager: it hashes a new release with the list of the code it started with.
+        Both ``version`` (SOURCES) and ``code`` (CODE_SOURCES) are frozen so older Managers match the running service;
+        newly tracked files (such as hub/ws_proto.py) live in CODE_V2_SOURCES (``code_v2``)."""
         self.assertEqual(browser_host.SOURCES, ("service/browser_host.py", "core/browser_drive.py", "core/browser_client.py"))
-        self.assertEqual(browser_host.CODE_SOURCES[:len(browser_host.SOURCES)], browser_host.SOURCES)
-        self.assertIn("service/browser_live.py", browser_host.CODE_SOURCES)
+        self.assertEqual(
+            browser_host.CODE_SOURCES,
+            ("service/browser_host.py", "core/browser_drive.py", "core/browser_client.py", "service/browser_live.py"),
+        )
+        self.assertEqual(browser_host.CODE_V2_SOURCES[:len(browser_host.CODE_SOURCES)], browser_host.CODE_SOURCES)
+        self.assertIn("hub/ws_proto.py", browser_host.CODE_V2_SOURCES)
 
     def test_a_service_that_says_its_code_is_judged_by_all_of_it(self):
         new = self.release("new")
@@ -516,6 +540,47 @@ class ManagerTest(unittest.TestCase):
                             for line in self.logged))
         self.assertTrue(browser_host.runs_other_code({"version": "old"}, new))  # A service from before ``code``.
         self.assertFalse(browser_host.runs_other_code({"version": browser_host.code_version(new)}, new))
+
+    def test_code_v2_tracks_new_files_without_breaking_older_managers_or_rollbacks(self):
+        base = self.release("base")
+        ws_changed = self.release("ws-changed", changed_files=("hub/ws_proto.py",))
+        legacy_release = self.release("legacy", sources=browser_host.CODE_SOURCES)
+        base_ver = browser_host.code_version(base, browser_host.SOURCES)
+        base_code = browser_host.code_version(base, browser_host.CODE_SOURCES)
+        base_v2 = browser_host.code_version(base, browser_host.CODE_V2_SOURCES)
+        ws_v2 = browser_host.code_version(ws_changed, browser_host.CODE_V2_SOURCES)
+        self.assertEqual(base_code, browser_host.code_version(ws_changed, browser_host.CODE_SOURCES))
+        self.assertNotEqual(base_v2, ws_v2)
+
+        # An older Manager (that only knows 4-file CODE_SOURCES) sees the new service's ``code`` match the release.
+        host_answer = asyncio.run(browser_host.Service(browser_host.Host(self.home)).c_ping({}, None, None))
+        self.assertEqual(host_answer["version"], browser_host.code_version(browser_host.RELEASE, browser_host.SOURCES))
+        self.assertEqual(host_answer["code"], browser_host.code_version(browser_host.RELEASE, browser_host.CODE_SOURCES))
+        self.assertEqual(host_answer["code_v2"], browser_host.code_version(browser_host.RELEASE, browser_host.CODE_V2_SOURCES))
+        self.assertEqual(browser_host.Host(self.home).view()["code_v2"], host_answer["code_v2"])
+
+        # A new Manager keeps the service while code_v2 matches, and replaces it when only hub/ws_proto.py changes.
+        self.manifest(command=[str(base / "bin" / "covey_bridge.py")])
+        self.stub(base_ver, False, code=base_code, code_v2=base_v2)
+        self.manager.ensure_browser()
+        self.answering()
+        for _ in range(3):
+            self.manager.ensure_browser()
+        self.assertEqual(len(self.starts()), 1)
+        self.assertFalse(any("stopped" in line for line in self.logged))
+
+        self.manifest(command=[str(ws_changed / "bin" / "covey_bridge.py")])
+        self.manager.ensure_browser()
+        self.manager.browser["child"].wait(5)
+        self.assertTrue(
+            any(f"stopped: code_v2={base_v2} code={base_code} version={base_ver} -> {ws_v2}" in line for line in self.logged),
+            self.logged,
+        )
+
+        # Rolling back to an older release without hub/ws_proto.py falls back to 4-file CODE_SOURCES without FileNotFoundError.
+        legacy_code = browser_host.code_version(legacy_release, browser_host.CODE_SOURCES)
+        self.assertFalse(browser_host.runs_other_code({"version": base_ver, "code": legacy_code, "code_v2": base_v2}, legacy_release))
+        self.assertTrue(browser_host.runs_other_code({"version": base_ver, "code": "mismatch", "code_v2": base_v2}, legacy_release))
 
     def test_stopped_when_no_service_wants_it(self):
         self.manifest()

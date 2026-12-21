@@ -45,6 +45,11 @@ DEFAULT_SEARCH_RULES = (
 )
 SEARCH_RULE = "搜索限定在具体目录并设真正的超时；停命令要停整个进程组，不留下还在跑的进程。"
 SEARCH_RULES_SETTING, SEARCH_REMINDER_SETTING = "search_rules", "search_reminder"
+# General browser guidance for topic turns: prefer the host resident browser over ad-hoc Playwright directories,
+# and hand off QR/captcha logins via browser_ask_human on the web tab.
+BROWSER_RULE = (
+    "- 日常浏览或操作网页优先用开发机常驻浏览器；遇扫码登录或验证码调 `browser_ask_human` 走网页签，不要自建临时 Playwright 目录。"
+)
 
 
 def search_rules() -> tuple[str, ...]:
@@ -286,6 +291,7 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
             WORK_RULE,
             "- 不做破坏性操作、不碰密钥、不大范围改文件系统、不启动长期运行的服务，除非用户最新一条消息明确要求且风险低。",
             *search_rules(),
+            BROWSER_RULE,
             wait_line,
             *((CODES_RULE,) if core_memory.enabled() else ()),
             "- " + LANGUAGE_RULE,
@@ -305,6 +311,7 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         *((WORK_RULE,) if topic else ()),
         *(() if lead else ("- 不做破坏性操作、不碰密钥、不大范围改文件系统、不从飞书启动长期运行的服务，除非用户最新一条消息明确要求且风险低。",)),
         *(search_rules() if topic else ()),
+        *((BROWSER_RULE,) if topic else ()),
         *((wait_line,) if topic else ()),
         *(("- 这个飞书话题是一个持续的会话：要追问就在这里问，在这里接着做。",
            "- 报告和 diff 留在本地，用户要求发布时才发；除非直接有用，不写内部推理和工具日志。") if topic else ()),

@@ -141,12 +141,18 @@ ERROR_HTML = """<!doctype html><meta charset="utf-8"><title>打不开 {host}</ti
 <p style="margin:0 0 8px">{reason}</p>
 <p style="margin:0 0 28px;color:#777;word-break:break-all">{url}</p>
 <p style="color:#999;font-size:13px">这一页是常驻浏览器写的说明，网站本身没有打开。</p>"""
-# ``version``: the files of a release a Manager of any release hashes to tell whether the service runs that release's code
-# (service/manager.py ``ensure_browser``). Never changed: a deploy does not replace the Manager, which hashes a new release with
-# the list of the code it started with; a longer list here reads as other code to every older Manager, which then replaces the
-# service again and again. Files added since are in CODE_SOURCES (``code``), which the Managers that know it compare instead.
+# ``version`` (SOURCES) and ``code`` (CODE_SOURCES) are frozen: deploys do not replace the Manager, which hashes a new
+# release with the file list from the code it started with. Appending to a released list makes every older Manager read
+# the service as other code and stop/restart it in a loop. Newly tracked files go into a new field (``code_v2`` /
+# CODE_V2_SOURCES); once released, add ``code_v3`` rather than extending CODE_V2_SOURCES in place.
 SOURCES = ("service/browser_host.py", "core/browser_drive.py", "core/browser_client.py")
-CODE_SOURCES = SOURCES + ("service/browser_live.py", "hub/ws_proto.py")
+CODE_SOURCES = SOURCES + ("service/browser_live.py",)
+CODE_V2_SOURCES = CODE_SOURCES + ("hub/ws_proto.py",)
+CODE_TIERS = (
+    ("code_v2", CODE_V2_SOURCES),
+    ("code", CODE_SOURCES),
+    ("version", SOURCES),
+)
 # What the service's process gets of a service's environment (``wanted``): where things are, the proxies, the locale.
 BROWSER_ENV_KEYS = frozenset({"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "XDG_CACHE_HOME", "XDG_STATE_HOME",
                               "COVEY_DATA_HOME", browser_env.PYTHON_ENV, browser_env.EXECUTABLE,
@@ -243,7 +249,7 @@ SELECTED_JS = r"""() => { const el = document.activeElement;
 EDITS = ("selectAll", "undo", "redo", "delete")  # The page's own edit commands (``cmd`` events); copy and cut read the selection.
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=32)
 def code_version(release: Path = RELEASE, sources: tuple = SOURCES) -> str:
     """What the service's code is in ``release`` (this one by default): a release's files never change."""
     root, digest = Path(release) / "covey", hashlib.sha256()
@@ -252,12 +258,28 @@ def code_version(release: Path = RELEASE, sources: tuple = SOURCES) -> str:
     return digest.hexdigest()[:12]
 
 
+def code_tier(answer: dict, release: Path) -> tuple[str, tuple[str, ...]]:
+    """The newest (field, sources) pair that both ``answer`` (a service's ``ping``) and ``release`` support."""
+    root = Path(release) / "covey"
+    for field, sources in CODE_TIERS:
+        if answer.get(field) and all((root / name).is_file() for name in sources):
+            return field, sources
+    return "version", SOURCES
+
+
 def runs_other_code(answer: dict, release: Path) -> bool:
-    """Whether the service that gave ``answer`` (its ``ping``) runs other code than ``release``'s: by ``code`` (all its files)
-    when it says one, by ``version`` (SOURCES) when it is a service from before ``code``."""
-    if answer.get("code"):
-        return answer["code"] != code_version(release, CODE_SOURCES)
-    return answer.get("version") != code_version(release)
+    """Whether the service that gave ``answer`` (its ``ping``) runs other code than ``release``'s: compares the
+    newest versioned hash field (``code_v2``, then ``code``, then ``version``) both sides support."""
+    field, sources = code_tier(answer, release)
+    return answer.get(field) != code_version(release, sources)
+
+
+def stop_detail(answer: dict, release: Path) -> str:
+    """Human-readable hash comparison for ``manager.log`` when replacing a service running other code."""
+    field, sources = code_tier(answer, release)
+    expected = code_version(release, sources)
+    prefix = f"code_v2={answer.get('code_v2')} " if field == "code_v2" else ""
+    return f"{prefix}code={answer.get('code')} version={answer.get('version')} -> {expected}"
 
 
 def log(text: str) -> None:
@@ -702,6 +724,7 @@ class Host:
             rows.append({"topic": session.topic, "url": page.url if page else "", "title": session.title, "pages": len(session.pages),
                          "idle": round(time.monotonic() - session.used), "drive": session.drive.view()})
         return {"pid": os.getpid(), "version": code_version(), "code": code_version(sources=CODE_SOURCES),
+                "code_v2": code_version(sources=CODE_V2_SOURCES),
                 "browser": self.browser_state(), "pages": rows,
                 "oneshots": self.running_oneshots, "at": time.time(),
                 "live": self.live.view() if self.live is not None else {"port": 0, "on": False}}
@@ -1111,7 +1134,8 @@ class Service:
 
     async def c_ping(self, request, reader, say):
         host = self.host
-        return {"ok": True, "version": code_version(), "code": code_version(sources=CODE_SOURCES), "pid": os.getpid(),
+        return {"ok": True, "version": code_version(), "code": code_version(sources=CODE_SOURCES),
+                "code_v2": code_version(sources=CODE_V2_SOURCES), "pid": os.getpid(),
                 "browser": host.browser_state(),
                 "pages": sum(len(s.pages) for s in host.sessions.values()), "topics": len(host.sessions),
                 "busy": bool(host.sessions or host.running_oneshots),
@@ -1434,7 +1458,8 @@ async def serve_async(home: Path) -> int:
             server = await asyncio.start_unix_server(service.answer, path=name, limit=16 * 1024 * 1024)
         finally:
             os.umask(mask)
-    log(f"serving pid={os.getpid()} version={code_version()} code={code_version(sources=CODE_SOURCES)}")
+    log(f"serving pid={os.getpid()} version={code_version()} code={code_version(sources=CODE_SOURCES)} "
+        f"code_v2={code_version(sources=CODE_V2_SOURCES)}")
     host.live = browser_live.LiveServer(service, log)
     await host.live.start(browser_live.port_of())
     tending = asyncio.ensure_future(host.tend())

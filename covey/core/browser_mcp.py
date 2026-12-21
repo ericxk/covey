@@ -28,7 +28,7 @@ def tool(name: str, description: str, properties: dict | None = None, required: 
 
 
 TOOLS = (
-    tool("browser_open", "在常驻浏览器里打开网址：这个话题自己的页面，登录状态（飞书、内网）和别的话题共用。返回标题和页面结构，可点元素带 [编号]。",
+    tool("browser_open", "日常打开网页优先用开发机常驻浏览器（不要自建临时 Playwright 目录）：这个话题自己的页面，登录状态与别的话题共用。返回标题和页面结构，可点元素带 [编号]。",
          {"url": {"type": "string", "description": "http:// 或 https:// 开头"}}, ("url",)),
     tool("browser_snapshot", "重新读当前页面：标题、正文和可点元素。[编号] 给 click、type 用，页面变了编号会失效，要重新读。",
          {"max_chars": {"type": "integer", "description": "最多读多少字，默认 8000，上限 20000"}}),
@@ -43,7 +43,7 @@ TOOLS = (
     tool("browser_wait", "等页面出现 text、或 gone 的字消失，最多 seconds 秒（默认 5，上限 60）；都不给就只是等。",
          {"text": STRING, "gone": STRING, "seconds": NUMBER}),
     tool("browser_close", "关掉这个话题的网页。用完就关，省内存。"),
-    tool("browser_ask_human", "请用户接手：要扫码登录、输入验证码，或拿不准该不该点时，写清 reason。等用户在网页上处理完交还给你，返回用户的附言；"
+    tool("browser_ask_human", "请用户接手：遇扫码登录、验证码或拿不准该不该点时，写清 reason 走网页签。等用户在网页签里处理完交还给你，返回用户的附言；"
          "一次没等到会给 request 编号，带上它再调一次接着等。页面上已在请用户确认时带上那个 request 等，不另发问题卡、不用命令轮询；"
          "用户接手登录不等于同意提交。",
          {"reason": STRING, "request": {"type": "string", "description": "上次没等到时给的编号"}}),

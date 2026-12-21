@@ -678,8 +678,7 @@ class Manager:
         if answer and (want is None or (browser_host.runs_other_code(answer, want["release"]) and not answer.get("busy"))):
             browser_client.call(home, {"cmd": "stop"}, timeout=10)
             say(f"browser pid={answer.get('pid')} stopped: " + ("no service wants it" if want is None else
-                                                                 f"code={answer.get('code')} version={answer.get('version')} -> "
-                                                                 f"{browser_host.code_version(want['release'], browser_host.CODE_SOURCES)}"))
+                                                                 browser_host.stop_detail(answer, want["release"])))
             return
         if answer or want is None or now < state["retry_at"]:
             return

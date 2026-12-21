@@ -21,7 +21,7 @@
 
 - `profile/`：登录资料（飞书、内网的 cookie 都在这），0700。所有话题的页面共用这一份，登录一次大家都能用。
 - `web-linux.lock`：登录资料的锁（整文件 `flock`）。谁在这份资料上跑 Chromium 谁拿着它：服务的 Chromium 开着时服务一直拿着，关掉时放开。扩展的一次性浏览命令（内网浏览插件的 `read`、`shot`、`eval`）和落盘新登录、退出也拿这把锁，所以同一时间只会有一个 Chromium 用这份资料。
-- `service/`：服务自己的文件，0700：`browser.sock`（0600）、单实例锁、`service.log`、`state.json`（每个页面在哪、谁在操作、有没有等用户的请求，变了就重写）、`shots/`（截图，一天后删）。
+- `service/`：服务自己的文件，0700：`browser.sock`（0600）、单实例锁、`state.json`（每个页面在哪、谁在操作、有没有等用户的请求，变了就重写）、`shots/`（截图，一天后删）。运行日志默认写在本机日志目录下的 `browser-service.log`（`core/browser_client.py` 的 `log_file`），仅当本机日志目录不可用时才回退到旧路径 `service/service.log`。
 
 服务在跑时它是登录资料唯一的使用者：
 
@@ -139,7 +139,7 @@ socket 上一行一条 JSON 请求，回答的最后一行带 `"done": true`：
 
 | 命令 | 用途 |
 | --- | --- |
-| `ping` | 版本、进程号、Chromium 开没开（`on`、`off`、`held`）、几个页面、忙不忙。`version` 是三份固定文件（`SOURCES`）的哈希，任何版本的 Manager 都按它比；`code` 是服务全部文件（`CODE_SOURCES`）的哈希，认得它的 Manager 改按它比。部署不换 Manager，旧 Manager 用自己的文件清单算新 release：清单变长就会把服务当成跑着别的代码、反复停掉重起，所以 `SOURCES` 不再改，后加的文件只进 `CODE_SOURCES` |
+| `ping` | 版本、进程号、Chromium 开没开（`on`、`off`、`held`）、几个页面、忙不忙。`version`（3 文件 `SOURCES`）和 `code`（4 文件 `CODE_SOURCES`）都已冻结不再扩容，确保已运行的旧 Manager 用原清单算哈希仍能对上；新增需感知文件（如 `hub/ws_proto.py`）改走独立字段 `code_v2`（`CODE_V2_SOURCES`），以后再扩容继续新增版本字段，不改旧列表 |
 | `tool {topic, name, args}` | 一个话题的浏览器工具 |
 | `oneshot {url, wait_text, timeout, max_chars, shot_path, eval_js, stop_url, stop_text}` | 扩展的一次性读网页，回答和内网浏览插件自己起浏览器时同一格式；地址或正文里出现 `stop_url`、`stop_text` 的字就不再等正文（登录页、拦截页） |
 | `release {hold}` / `resume {lease}` | 让出登录资料，最多 `hold` 秒（上限 600），回 `lease`；`resume` 结束这个租约（不带时结束最早的），回 `ended`、`held`（还有别人的租约没结束） |
@@ -173,6 +173,6 @@ python3 -B bin/covey_browser.py stop     # 停掉；Manager 下一轮再起
 python3 -B scripts/browser_live_check.py --out /absolute/results.json   # 临时数据根里把网页签两档整套跑一遍（真浏览器）
 ```
 
-日志在 `<数据根>/web-browser/service/service.log`，Manager 起停它记在 `manager.log`。
+日志默认在本机日志目录（`core/local_paths.py` 的 `service_logs_dir`，Linux 默认 `~/.local/state/covey/logs/service-<数据根哈希>/`）下的 `browser-service.log`，仅本机日志目录不可用时回退到旧路径 `<数据根>/web-browser/service/service.log`；Manager 起停它记在 `manager.log`。
 
 常驻浏览器由 Manager 起，而部署只换 Bridge、不换 Manager：从没有常驻浏览器的版本升上来的机器，要照[部署 · 需要时升级 Manager](deploy.md#部署新版本)升级一次 Manager，之后 `manager.log` 里才有 `browser started`。在那之前话题不带浏览器工具，扩展的一次性浏览照旧自己开浏览器。
