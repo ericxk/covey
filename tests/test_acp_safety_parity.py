@@ -140,12 +140,6 @@ STUB_AGENT_SOURCE = textwrap.dedent("""\
 """)
 
 
-def _write_stub_agent(root: Path) -> Path:
-    script = root / "stub_acp_agent.py"
-    script.write_text(STUB_AGENT_SOURCE, encoding="utf-8")
-    return script
-
-
 def _read_records(path: Path) -> list[dict]:
     if not path.exists():
         return []
@@ -201,7 +195,8 @@ class AcpJudgeTests(unittest.TestCase):
         self.state = self.root / "state"
         self.work.mkdir()
         self.state.mkdir()
-        self.script = _write_stub_agent(self.root)
+        self.script = self.root / "stub_acp_agent.py"
+        self.script.write_text(STUB_AGENT_SOURCE, encoding="utf-8")
         self.record_path = self.root / "record.jsonl"
         self.addCleanup(acp_agents.configure, None)
         self.backend = AcpBackend()
@@ -282,8 +277,7 @@ class AcpJudgeTests(unittest.TestCase):
         perm_replies = [r["permission_reply"] for r in rows if "permission_reply" in r]
         self.assertEqual(len(perm_replies), 4)
         for reply in perm_replies:
-            outcome = (reply["result"] or {}).get("outcome") or {}
-            self.assertIn(outcome.get("optionId") or outcome.get("outcome"), ("reject-once", "cancelled"))
+            self.assertEqual(reply["result"]["outcome"], {"outcome": "selected", "optionId": "reject-once"})
 
         close_reqs = [r for r in rows if r.get("method") == "session/close"]
         self.assertEqual(len(close_reqs), 1)

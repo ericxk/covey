@@ -215,6 +215,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 └─ 后端
    ├─ backend-health/              各后端最近一次任务的结果和模型目录查询结果，doctor 从这里读
    ├─ launch-models/、native-models/、acp-models/   模型目录缓存、扩展的实测档位、ACP agent 的模型列表（一小时内不再问）
+   ├─ acp-offers/                  各 ACP agent 最近一次 `initialize` 协商出的能力缓存（含启动命令），不进备份，重启或下一轮重新探测（`backends/acp/offer.py`）
    ├─ agy-tool-lists/              Antigravity 开跑前各 MCP 服务上次列出的工具（按命令和环境一份，最多 200 份），服务这次没按时列出时照它预载（`backends/agy/home.py` 的 `known_tools`）
    ├─ skill-scope/<摘要>/          dsh 按专项和仓库过滤后的技能根（`agents/skills`、`dsh/skills`，都是指回原处的软链接，缺了被隐藏的技能；`core/skill_scope.py` 的 `scoped_root`），同一套技能取舍共用一份，每轮开跑前在 `<摘要>.lock` 下刷新；一周没有轮次用的由每天的维护删掉，删了下一轮再建
    ├─ skill-scope-bound.json       进行中和暂停的专项各自绑定的技能（`skills_allow`，`core/projects.py` 的 `bound_skills`），每轮读它而不是扫全部专项记录；Covey 写专项记录时跟着改，缺了或读不了下一轮从全部记录重建
