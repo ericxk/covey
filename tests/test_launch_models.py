@@ -428,6 +428,57 @@ class OneMenuOneProviderTable(UnifiedCase):
             available_models(self.app.topics, self.ctx)
         self.assertEqual([line for line in self.logs if line.startswith('model menu built in ')], [])
 
+    def test_gateway_names_and_folded_menu_with_missing_extension_and_relay_models_keep_one_table(self):
+        from covey.app.launch_models import gateway_names
+        from covey.core import plugin_gateways, same_account
+
+        models = {f'gonegw-{i}/claude-opus-5': {'display_name': f'Opus {i}'} for i in range(20)}
+        models['hex/claude-opus-5'] = {'display_name': 'Opus Hex'}
+        relay = plugin_gateways.TurnRelay(name='hex', plugin_id='hex', display='Hex', prefix='hex/')
+        tables, uses = [], []
+        real_providers, real_kept = providers.providers, plugin_cache.kept
+
+        def table():
+            tables.append(1)
+            return real_providers()
+
+        def kept(key, build):
+            uses.append(key[0])
+            return real_kept(key, build)
+
+        with mock.patch.object(providers, 'providers', table), \
+                mock.patch('covey.app.launch_models.providers', table, create=True), \
+                mock.patch.object(plugin_gateways, 'turn_relays', return_value=(relay,)), \
+                mock.patch.object(plugin_cache, 'kept', kept):
+            out = gateway_names('claude', models)
+        self.assertEqual(len(out), 21)
+        self.assertEqual(len(tables), 1, f"gateway_names must build providers() once, not per entry: {len(tables)}")
+        self.assertLess(len(uses), 10, f"gateway_names plugin_cache uses should stay bounded: {uses}")
+
+        # Full menu with missing_gateway + turn_relay + fold_same_account also keeps providers() == 1.
+        write_private_text(self.ctx.state_dir / 'launch-models' / 'claude.json', json.dumps({
+            'updated_at': time.time(),
+            'models': {
+                'opus': {'display_name': 'Opus 5.5', 'levels': ['high'], 'default': ''},
+                'nimbus/claude-opus-5': {'display_name': 'Opus 5', 'levels': ['high'], 'default': ''},
+                'hex/claude-opus-5': {'display_name': 'Opus Hex', 'levels': ['high'], 'default': ''},
+                **{f'gonegw-{i}/claude-opus-5': {'display_name': f'Gone {i}', 'levels': ['high'], 'default': ''}
+                   for i in range(10)},
+            },
+        }))
+        tables.clear()
+        uses.clear()
+        with mock.patch.object(providers, 'providers', table), \
+                mock.patch('covey.app.launch_models.providers', table, create=True), \
+                mock.patch.object(plugin_gateways, 'turn_relays', return_value=(relay,)), \
+                mock.patch.object(same_account, 'folded', return_value=('nimbus',)), \
+                mock.patch.object(plugin_cache, 'kept', kept):
+            menu = available_models(self.app.topics, self.ctx)
+        self.assertEqual(len(tables), 1, f"available_models with fold_same_account must build providers() once: {len(tables)}")
+        self.assertLess(len(uses), 10, f"available_models plugin_cache uses should stay bounded: {uses}")
+        # Stale missing_gateway entries in menu must not fall back to native provider 'anthropic'.
+        self.assertEqual(menu['claude:gonegw-0/claude-opus-5']['provider'], '')
+
 
 class ProviderNameTest(unittest.TestCase):
     """How the web page names a model's provider between the Harness and the model (Codex · Acme · GPT-6 Astra): its menu entry's

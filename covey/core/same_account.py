@@ -103,7 +103,7 @@ def gateway_login(gateway, environ=None, harness=""):
     environ = os.environ if environ is None else environ
     try:
         key = gateways.api_key(gateway, environ)
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         LOG.warning("gateway %r key could not be read for %s's own login check: %s", gateway.name, harness, exc)
         return None
     if not key:
@@ -121,14 +121,15 @@ def gateway_login(gateway, environ=None, harness=""):
 def folded(harness, environ=None) -> tuple:
     """The names of ``harness``'s gateways that are its own login's account, in the gateways' order; () for none. An
     extension's provider that says it is one (core/providers.py ``own_account``) is not looked at here."""
-    from covey.core import gateways
+    from covey.core import gateways, plugin_cache
 
     now = time.monotonic()
     key = (harness, id(environ) if environ is not None else None)
+    gen = (gateways.generation(), plugin_cache.generation())
     with _lock:
         hit = _cache.get(key)
-        if hit and now - hit[0] < FRESH and environ is None:
-            return hit[1]
+        if hit and now - hit[0] < FRESH and environ is None and hit[1] == gen:
+            return hit[2]
     own = own_login(harness, environ)
     names = tuple(
         g.name for g in gateways.for_harness(harness)
@@ -136,7 +137,7 @@ def folded(harness, environ=None) -> tuple:
     ) if own else ()
     if environ is None:
         with _lock:
-            _cache[key] = (now, names)
+            _cache[key] = (now, gen, names)
     return names
 
 

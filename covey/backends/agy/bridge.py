@@ -223,7 +223,7 @@ class AntigravityBackend(BackendRuntime):
         ctx = request.context
         if device_of(ctx) or not request.session_id:
             return False  # A device's conversation is on the device.
-        if resolve_route("agy", ctx.model).kind == "retired_provider":
+        if resolve_route("agy", ctx.model).kind in ("retired_provider", "missing_gateway"):
             return False
         if self.session_refusal(ctx, request.session_id):
             return False  # Its account is out: no other compacts it (the next turn starts a new conversation).
@@ -576,7 +576,7 @@ class AntigravityBackend(BackendRuntime):
         request.check_cancelled()
         ctx = request.context
         route = resolve_route("agy", ctx.model)
-        if route.kind == "retired_provider":
+        if route.kind in ("retired_provider", "missing_gateway"):
             raise ValueError(route.notice)
         if consulting(ctx) and request.session_id:
             # Its scratch home went with its last turn (``Homes``): a consult always starts a new conversation.
@@ -690,7 +690,7 @@ def _turn_context(ctx, env, *, run_id="", session_id="", request=None):
     if device_of(ctx):
         yield ctx, env, None
         return
-    route = resolve_route("agy", ctx.model, state_dir=getattr(ctx, "state_dir", None))
+    route = resolve_route("agy", ctx.model)
     if route.kind == "gateway" and route.gateway is not None:
         gateway = route.gateway
         bare_model = route.bare_model

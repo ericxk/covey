@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 from covey.core.harness import backend_capabilities
 from covey.core.model_names import readable_model
-from covey.core import budgets, gateways, plugin_cache
+from covey.core import budgets, gateways, plugin_cache, plugin_gateways
 from covey.core.model_route import resolve_route
 from covey.core.providers import RETIRED_PREFIXES, menu_name, own_account, provider_of, providers
 from covey.core.roster import NAMES
@@ -30,12 +30,16 @@ def readable_names(models):
             for model, row in models.items()}
 
 
-def gateway_names(harness, models):
+def gateway_names(harness, models, *, table=None, among=None, relays=None):
     """Strip `` (<gateway.display>)`` from unified gateway entries for ``harness`` and humanize bare id names."""
     rows = {}
-    among = gateways.for_harness(harness)
+    resolved_table = providers() if table is None else table
+    resolved_among = gateways.for_harness(harness) if among is None else among
+    resolved_relays = (plugin_gateways.turn_relays() if harness == 'claude' else ()) if relays is None else relays
     for model, row in models.items():
-        route = resolve_route(harness, model, gateways_among=among)
+        route = resolve_route(
+            harness, model, table=resolved_table, gateways_among=resolved_among, relays=resolved_relays
+        )
         gateway = route.gateway
         bare = route.bare_model if gateway is not None else model
         name = str(row.get('display_name') or bare)
@@ -45,23 +49,23 @@ def gateway_names(harness, models):
     return rows
 
 
-def codex_names(models):
+def codex_names(models, *, table=None, among=None, relays=None):
     """Codex's models read like the others: its gateways' ones ("gpt-6-astra (Acme)") and its own ones that only spell
     out their id ("GPT-6-Luna", which reads oddly next to the same model from another gateway) as "GPT-6 Astra", "GPT-6 Luna"."""
-    return gateway_names('codex', models)
+    return gateway_names('codex', models, table=table, among=among)
 
 
-def claude_names(models):
+def claude_names(models, *, table=None, among=None, relays=None):
     """Claude Code names a gateway's models "Claude Opus 5"; they read "Opus 5" like its own entries
     (Claude · Opus 5 next to Claude · Opus 5.5, not Claude · Claude Opus 5)."""
-    rows = gateway_names('claude', models)
+    rows = gateway_names('claude', models, table=table, among=among, relays=relays)
     return {model: {**row, 'display_name': str(row.get('display_name') or model).removeprefix('Claude ')}
             for model, row in rows.items()}
 
 
-def agy_names(models):
+def agy_names(models, *, table=None, among=None, relays=None):
     """Antigravity gateway models strip their `` (<gateway.display>)`` suffix and humanize raw ids; native rows stay as-is."""
-    return gateway_names('agy', models)
+    return gateway_names('agy', models, table=table, among=among)
 
 
 def catalog_changed(choice, live):
@@ -107,11 +111,14 @@ class CatalogFilter(NamedTuple):
     live: object = None  # (models, app) → the models still served, or None.
     view: object = dict  # The catalog as the model selects show it, where its own names or order are not readable.
 
-    def apply(self, models, app):
+    def apply(self, models, app, *, table=None, among=None, relays=None):
         # Nor a removed provider's model from a catalog saved before it was removed.
         models = {model: row for model, row in models.items()
                   if not model.startswith(tuple(RETIRED_PREFIXES)) and not model.rsplit('/', 1)[-1].startswith(self.hidden)}
-        return self.view(self.live(models, app) if self.live else models)
+        live_models = self.live(models, app) if self.live else models
+        if self.view in (claude_names, codex_names, agy_names) and (table is not None or among is not None or relays is not None):
+            return self.view(live_models, table=table, among=among, relays=relays)
+        return self.view(live_models)
 
 
 # Harness name → its catalog filter; a Harness not listed offers its catalog as it is, but for RETIRED_PREFIXES, or
@@ -287,6 +294,8 @@ def available_models(topics, ctx):
 
 def _menu(topics, ctx, table):
     result = {}
+    all_gws = gateways.all_gateways()
+    claude_relays = plugin_gateways.turn_relays()
     for name in sorted(list(topics.apps), key=harness_rank):
         app = topics.apps.get(name)
         if app is None:
@@ -298,6 +307,9 @@ def _menu(topics, ctx, table):
         modes = {**modes, 'bridge_tools': True} if capabilities.bridge_tools else modes
         # One the Bridge compacts: the 管家 tab's 压缩阈值 counts only there.
         modes = {**modes, 'compaction': True} if capabilities.compaction else modes
+        harness_among = tuple(g for g in all_gws if name in g.harnesses)
+        harness_relays = claude_relays if name == 'claude' else ()
+        claude_state = ctx.state_dir if name == 'claude' else None
         try:
             from covey.core import local_paths
             cached = read_json(local_paths.state_cache_file(ctx.state_dir, 'launch-models', name + '.json'))
@@ -306,29 +318,41 @@ def _menu(topics, ctx, table):
             keep = KEEP_UNANSWERED if cached.get('unanswered_at', 0) > cached['updated_at'] else FRESH
             if not 0 <= time.time() - cached['updated_at'] <= keep:
                 continue
-            models = catalog_filter(app).apply(cached['models'], app)
+            models = catalog_filter(app).apply(
+                cached['models'], app, table=table, among=harness_among, relays=harness_relays
+            )
             models = first_models(models, (getattr(app.harness.context, 'options', None) or {}).get('models_first'))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue  # Only freshly verified native catalogs are launchable.
         for model, row in models.items():
             # The route is part of the model choice, never inferred from a name.
-            provider = provider_of(name, model, table)
-            source = {'source': provider.name} if provider and provider.name else {}
-            # The 换配置 card's Harness and provider selects group the entries by these (cards/switch_form.py).
-            route = {'title': app.spec.title, 'provider': provider.key if provider else '',
-                     'provider_title': menu_name(provider, app.spec.title, table)}
+            resolved = resolve_route(
+                name, model, state_dir=claude_state, table=table,
+                gateways_among=harness_among, relays=harness_relays,
+            )
+            if resolved.kind in ('missing_gateway', 'retired_provider'):
+                source = {}
+                route = {'title': app.spec.title, 'provider': '', 'provider_title': ''}
+            else:
+                provider = provider_of(name, model, table)
+                source = {'source': provider.name} if provider and provider.name else {}
+                # The 换配置 card's Harness and provider selects group the entries by these (cards/switch_form.py).
+                route = {'title': app.spec.title, 'provider': resolved.provider_id,
+                         'provider_title': menu_name(provider, app.spec.title, table)}
             result[name + ':' + model] = {**row, **source, 'harness': name, 'model': model,
                                           'label': model_label(app.spec.title, {**row, **source}), **route, **modes}
-    return fold_same_account(result, table)
+    return fold_same_account(result, table, state_dir=ctx.state_dir, all_gateways=all_gws, claude_relays=claude_relays)
 
 
-def fold_same_account(result, table=None):
+def fold_same_account(result, table=None, state_dir=None, *, all_gateways=None, claude_relays=None):
     """``result`` with each Harness's own login shown once when another provider of it is the same account
     (core/providers.py ``own_account``, T786): the own login's entries a folded gateway offers too (by name) leave the menu, the others are listed
     under the gateway, so the provider select has one entry for the account. Their ids are unchanged: they still run on the
     Harness's own login, which is that account; a topic on one runs as before. ``table``: core/providers.py ``providers()``
     as the menu worked it out."""
     table = providers() if table is None else table
+    among = gateways.all_gateways() if all_gateways is None else all_gateways
+    relays = plugin_gateways.turn_relays() if claude_relays is None else claude_relays
     for name in {entry['harness'] for entry in result.values()}:
         names = own_account(name, table=table)
         if not names:
@@ -336,13 +360,17 @@ def fold_same_account(result, table=None):
         theirs = [entry for entry in result.values() if entry['harness'] == name and entry.get('provider') in names]
         if not theirs:
             continue
-        among = gateways.all_gateways()
         harness_among = tuple(g for g in among if name in g.harnesses)
+        harness_relays = relays if name == 'claude' else ()
+        claude_state = state_dir if name == 'claude' else None
         offered = {gateway_free(str(entry.get('display_name') or ''), among) for entry in theirs}
         first = theirs[0]
         for key, entry in list(result.items()):
             if (entry['harness'] != name
-                    or resolve_route(name, entry['model'], table=table, gateways_among=harness_among).kind != 'native'):
+                    or resolve_route(
+                        name, entry['model'], state_dir=claude_state, table=table,
+                        gateways_among=harness_among, relays=harness_relays,
+                    ).kind != 'native'):
                 continue  # Another Harness's, or a gateway's.
             if gateway_free(str(entry.get('display_name') or ''), among) in offered:
                 del result[key]

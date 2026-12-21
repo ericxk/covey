@@ -223,8 +223,12 @@ class CodexBackend(BackendRuntime):
         ctx = request.context
         env = child_process_env(ctx.workdir, device=process_device(ctx))
         env.update(home.env(ctx))  # COVEY_HOME, COVEY_TOPIC, COVEY_STATE and <数据根>/bin on PATH (core/home.py).
-        route = resolve_route("codex", ctx.model)
+        model_text = str(ctx.model or "")
+        native = self.account_models(ctx) if (not device_of(ctx) and "/" in model_text) else ()
+        route = resolve_route("codex", model_text, native_models=native)
         if route.kind == "retired_provider":  # A job queued on a removed provider's model before (core/providers.py RETIRED_PREFIXES).
+            raise ValueError(route.notice)
+        if not device_of(ctx) and route.kind == "missing_gateway":
             raise ValueError(route.notice)
         limit = ctx.options.get(TOOL_LIMIT)
         native = None if device_of(ctx) else self.native(ctx)
@@ -321,15 +325,19 @@ class CodexBackend(BackendRuntime):
         from covey.backends.codex.handoff import HandoffHome, summarize
         if device_of(ctx):
             return "", "原会话在设备上"
-        route = resolve_route("codex", ctx.model)
+        model_text = str(ctx.model or "")
+        native = self.account_models(ctx) if "/" in model_text else ()
+        route = resolve_route("codex", model_text, native_models=native)
         if route.kind == "retired_provider":
             return "", "原模型的供应商已下线"
+        if route.kind == "missing_gateway":
+            return "", "原来的模型所属网关已停用，没有发送"
         gateway = route.gateway
         try:
             with HandoffHome(ctx.state_dir, child_process_env(ctx.workdir)) as env:
                 if gateway is None:
                     return summarize(ctx, session_id, prompt, env, cancel=cancel)
-                gateway_models.check(ctx, gateway, self.account_models(ctx))
+                gateway_models.check(ctx, gateway, native or self.account_models(ctx))
                 bare = route.bare_model
                 with gateway_relay(RunRequest(ctx, prompt), gateway, ctx.state_dir, "codex",
                                    model=bare, effort=ctx.effort, env=env) as (relay, _specs):

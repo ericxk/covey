@@ -808,16 +808,25 @@ class ClaudeAlignmentTests(unittest.TestCase):
             self.assertEqual(ClaudeBackend().run(RunRequest(listed, "hi")), "ran")
 
     def test_a_gateway_model_runs_as_is_when_the_menu_cannot_be_read(self):
-        # Only a menu read that answers says a gateway is gone: when it fails, the id goes to Claude Code as is,
-        # and Claude Code says whether it has that model.
-        ctx = dataclasses.replace(self.ctx, model="gone-gateway/claude-opus-5-5")
+        # When the live menu cannot be read, a native slashed model persisted in native-models/claude-gateway.json
+        # still runs as is, while an unknown/disabled gateway prefix fails closed and never reaches native Claude Code.
+        whitelist = Path(self.ctx.state_dir) / "native-models" / "claude-gateway.json"
+        whitelist.parent.mkdir(parents=True, exist_ok=True)
+        whitelist.write_text(json.dumps({"at": time.time(), "models": {"claude/claude-opus-5": {}}}), encoding="utf-8")
+        known_ctx = dataclasses.replace(self.ctx, model="claude/claude-opus-5")
+        gone_ctx = dataclasses.replace(self.ctx, model="gone-gateway/claude-opus-5-5")
         for error in (RuntimeError("Claude 模型目录查询超时，请稍后刷新"), OSError("no claude"), ValueError("bad menu")):
             with self.subTest(error=type(error).__name__), \
                     mock.patch("covey.backends.claude.bridge.model_catalog", side_effect=error), \
                     mock.patch("covey.backends.claude.bridge.extension_stream", return_value="ran") as stream:
-                self.assertFalse(ClaudeBackend().retired_gateway(ctx))
-                self.assertEqual(ClaudeBackend().run(RunRequest(ctx, "hi")), "ran")
-                self.assertEqual(stream.call_args.args[1].context.model, "gone-gateway/claude-opus-5-5")
+                self.assertFalse(ClaudeBackend().retired_gateway(known_ctx))
+                self.assertEqual(ClaudeBackend().run(RunRequest(known_ctx, "hi")), "ran")
+                self.assertEqual(stream.call_args.args[1].context.model, "claude/claude-opus-5")
+                stream.reset_mock()
+                self.assertTrue(ClaudeBackend().retired_gateway(gone_ctx))
+                with self.assertRaisesRegex(ValueError, "模型网关插件没有安装或已停用.*换配置"):
+                    ClaudeBackend().run(RunRequest(gone_ctx, "hi"))
+                stream.assert_not_called()
 
     def test_a_job_on_a_removed_providers_model_names_it_and_never_starts_claude_code(self):
         # TRAE and 豆包 were removed for good (the owner, 2026-11-05); a job queued before, or one of a topic still

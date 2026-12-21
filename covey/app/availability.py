@@ -12,7 +12,7 @@ from covey.core.loops import every
 from covey.core.state import read_json, write_json
 from covey.core.roster import HARNESSES
 from covey.core.process import device_of
-from covey.core import gateways, model_route, providers
+from covey.core import gateways, model_route, plugin_gateways, providers
 from covey.core.result import ERROR_CODES
 
 # `claude auth status` takes 1.0-2.0 s before every Claude task (S33). A passing one is reused this long:
@@ -116,7 +116,8 @@ NOT_NOW = frozenset({"rate_limited", "server_fault", "quota_exhausted", "model_b
 NOT_NOW_SECONDS = 900
 
 
-def unusable_reason(preflight, observations, name, now=None, *, model: str = "", default_own: bool = False) -> str:
+def unusable_reason(preflight, observations, name, now=None, *, model: str = "", default_own: bool = False,
+                    state_dir=None) -> str:
     """Why Harness ``name`` (scoped to ``model``'s provider when named or ``default_own`` is True) cannot take work now,
     or '' when it can. Shared single entry point for ``usable`` (butler, lead and topic failover) and ``app/assist.py``
     (background assist calls and settings status)."""
@@ -129,7 +130,14 @@ def unusable_reason(preflight, observations, name, now=None, *, model: str = "",
     if entry.get("status") != "unavailable" and not rows:
         return ""
     table = providers.providers()
-    target_route = model_route.resolve_route(name, model, table=table) if (model or default_own) else None
+    among = gateways.for_harness(name)
+    relays = plugin_gateways.turn_relays() if name == "claude" else ()
+    claude_state = state_dir if name == "claude" else None
+    target_route = (
+        model_route.resolve_route(name, model, state_dir=claude_state, table=table, gateways_among=among, relays=relays)
+        if (model or default_own)
+        else None
+    )
     if entry.get("status") == "unavailable":
         external_gw = (
             target_route is not None
@@ -139,11 +147,13 @@ def unusable_reason(preflight, observations, name, now=None, *, model: str = "",
         if not (external_gw and entry.get("reason") == "authentication"):
             return "authentication_error" if entry.get("reason") == "authentication" else "spawn_failed"
     now = time.time() if now is None else now
-    if target_route is not None:
+    if target_route is not None and target_route.provider_key:
         rows = [
             row for row in rows
-            if (row_route := model_route.resolve_route(name, str(row.get("model") or ""), table=table)).provider_key
-            == target_route.provider_key
+            if (row_route := model_route.resolve_route(
+                name, str(row.get("model") or ""), state_dir=claude_state, table=table,
+                gateways_among=among, relays=relays,
+            )).provider_key == target_route.provider_key
             or (target_route.shares_native_account and row_route.shares_native_account)
         ]
     latest = max(rows, key=lambda row: row["checked_at"], default=None)
@@ -158,7 +168,7 @@ def usable(runtime, state, name, now=None, *, model: str = "") -> bool:
     unavailable, and the latest observed task on that Harness (or that provider when ``model`` is named) did not fail in the
     last NOT_NOW_SECONDS with a limit or login error (NOT_NOW). Unseen Harnesses/providers count as usable."""
     preflight = (getattr(runtime, "availability_health", None) or {}).get("preflight") or {}
-    return not unusable_reason(preflight, snapshot(state), name, now, model=model)
+    return not unusable_reason(preflight, snapshot(state), name, now, model=model, state_dir=state)
 
 
 def check_or_raise(name, ctx):

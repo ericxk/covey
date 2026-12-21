@@ -98,6 +98,7 @@ from covey.backends.agy.account_homes import CLI, GEMINI, PREFIX, TOKEN, Account
 from covey.core import bg, env as cenv, quota, revisits, statuses, waiting
 from covey.core.agy_home import ScratchHome
 from covey.core.file_lock import file_lock
+from covey.core.model_route import agy_heuristic_group
 from covey.core.logs import line_log
 from covey.core.paths import data_home
 from covey.core.process import kill_group
@@ -343,8 +344,7 @@ def _group_from_catalog(model: str, catalog_models: dict, usage: dict) -> str:
             for key, group in usage.items():
                 if pat.search(str(group.get("models") or "")):
                     return key
-    low = str(model or "").lower()
-    return "3p" if low.startswith(("claude", "gpt", "o1", "o3", "o4", "opus", "sonnet", "haiku", "codex")) else "gemini"
+    return agy_heuristic_group(model)
 
 
 def group_of(state_dir, model, usage=None) -> str:
@@ -355,8 +355,7 @@ def group_of(state_dir, model, usage=None) -> str:
         for key, group in usage.items():
             if name and re.search(r"(?<![\w.])" + re.escape(name) + r"(?![\w.])", group["models"], re.I):
                 return key
-    low = str(model or "").lower()
-    return "3p" if low.startswith(("claude", "gpt", "o1", "o3", "o4", "opus", "sonnet", "haiku", "codex")) else "gemini"
+    return agy_heuristic_group(model)
 
 
 def login_mark(account, real=None):

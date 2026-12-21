@@ -291,6 +291,11 @@ def writing():
         changed()
 
 
+def generation() -> int:
+    """Monotonic generation bumped whenever this process writes a plugin file or secret (``changed``)."""
+    return _generation
+
+
 def changed() -> None:
     """This process wrote a plugin file (registry.json, a plugin's config, an installed version): every value is built again
     at its next use, and no stat from before the write is taken again (STAT_REUSE_SECONDS)."""

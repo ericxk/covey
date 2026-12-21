@@ -20,7 +20,7 @@ import shlex
 import time
 from typing import Any
 
-from covey.core import extensions, gates, gateways, home, topic_wake
+from covey.core import extensions, gates, home, topic_wake
 from covey.core.budgets import default_level
 from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGISTRY, for_device
 
@@ -349,7 +349,8 @@ class ClaudeBackend(BackendRuntime):
                                          default_model=want_model, default_effort=want_effort,
                                          catalog=catalog, strict=False)
         if effort in GATEWAY_ONLY_EFFORTS and (
-            ctx.options.get("claude_provider_handled") or gateways.for_model("claude", getattr(ctx, "model", "")) is not None
+            ctx.options.get("claude_provider_handled")
+            or resolve_route("claude", getattr(ctx, "model", ""), state_dir=getattr(ctx, "state_dir", None)).gateway is not None
         ):
             # Claude CLI --effort rejects none/minimal; the local gateway bridge enforces it on upstream requests.
             return model, ""
@@ -378,15 +379,18 @@ class ClaudeBackend(BackendRuntime):
         since the topic chose it), whose id would otherwise go to the account's Claude Code. One the account's
         gateway lists under a prefixed id (such as claude/claude-opus-5, e8c34ee) runs; for a declared extension
         provider, an empty model list under its prefix (e.g. local bridge stopped or timed out) is not treated as
-        retired so the turn surfaces the provider's own error; when the menu cannot be read, Claude Code says."""
+        retired so the turn surfaces the provider's own error; when the live menu cannot be read, falls back to
+        the locally persisted native whitelist (``native-models/claude-gateway.json``) and refuses unknown prefixes."""
         model = str(ctx.model or "")
         if "/" not in model:
             return False
+        state_dir = getattr(ctx, "state_dir", None)
         try:
             catalog = self.model_catalog(ctx)
         except (RuntimeError, OSError, ValueError):
-            return False
-        route = resolve_route("claude", model, native_models=catalog)
+            route = resolve_route("claude", model, state_dir=state_dir)
+            return route.kind in ("missing_gateway", "retired_provider")
+        route = resolve_route("claude", model, native_models=catalog, state_dir=state_dir)
         if route.kind == "native":
             return False
         if route.kind in ("gateway", "turn_relay") and route.prefix:
@@ -397,7 +401,7 @@ class ClaudeBackend(BackendRuntime):
     def run(self, request: RunRequest) -> RunResult:
         request.check_cancelled()
         # Also a job submitted before the provider was removed (core/model_settings.py refuses new ones).
-        route = resolve_route("claude", request.context.model)
+        route = resolve_route("claude", request.context.model, state_dir=getattr(request.context, "state_dir", None))
         if route.kind == "retired_provider":
             raise ValueError(route.notice)
         if self.retired_gateway(request.context):
@@ -410,6 +414,9 @@ class ClaudeBackend(BackendRuntime):
         from covey.backends.claude.runtime import compact_only
         if device_of(request.context):
             return False  # The session is on a device: its file is not ours to read (compact_before_turn).
+        route = resolve_route("claude", request.context.model, state_dir=getattr(request.context, "state_dir", None))
+        if route.kind == "retired_provider" or self.retired_gateway(request.context):
+            return False
         ctx, env = request.context, self.child_env(request.context)
         with _extension_turn(ctx, env, run_id=request.inputs.run_id, request=request) as (ctx, env):
             return compact_only(self, dataclasses.replace(request, context=ctx), env)
@@ -420,7 +427,7 @@ class ClaudeBackend(BackendRuntime):
         ``claude_turn`` hooks as a turn is."""
         from covey.backends.claude.handoff import summarize
         # The same refusals as ``run``: a removed provider's or gateway's model is never asked, not even for a summary.
-        route = resolve_route("claude", ctx.model)
+        route = resolve_route("claude", ctx.model, state_dir=getattr(ctx, "state_dir", None))
         if route.kind == "retired_provider":
             return "", f"原来的模型来自已下线的供应商「{route.retired_name}」，没有发送"
         if self.retired_gateway(ctx):

@@ -7,12 +7,14 @@
 """
 from __future__ import annotations
 
+import os
 import re
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from covey.core import acp_agents, gateways, plugin_gateways, providers, same_account
+from covey.core import acp_agents, gateways, local_paths, plugin_gateways, providers, same_account
 from covey.core.state import read_object
 
 RouteKind = Literal[
@@ -26,12 +28,16 @@ RouteKind = Literal[
 ]
 
 AGY_ACCOUNTS_FOLDER = "agy-accounts"
-AGY_3P_RE = re.compile(r"(?:claude|gpt|o1|o3|o4|codex|opus|sonnet|haiku)", re.I)
-MISSING_GATEWAY_NOTICE = providers.MISSING_GATEWAY_NOTICE
-MISSING_DSH_GATEWAY_NOTICE = (
-    "没有配置给 dsh 用的模型网关（扩展的 GATEWAYS、harnesses.json 的 gateways 或已启用插件），"
-    "DeepSeek Harness 不可用"
+# 按完整词/分段边界匹配第三方模型族，避免把 gemini-2.5-pro1 / gemini-nano3 / gemini-audio4 误判为 o1/o3/o4。
+AGY_3P_RE = re.compile(
+    r"(?:^|[-_.:/])(?:(?:claude|gpt|codex|opus|sonnet|haiku)(?:$|[-_.:/\d])|(?:o1|o3|o4)(?:$|[-_.:/]))",
+    re.I,
 )
+MISSING_GATEWAY_NOTICE = providers.MISSING_GATEWAY_NOTICE
+MISSING_DSH_GATEWAY_NOTICE = providers.MISSING_DSH_GATEWAY_NOTICE
+
+_NATIVE_CACHE_LOCK = threading.Lock()
+_NATIVE_CACHE: dict[str, tuple[tuple[int, int] | None, frozenset[str]]] = {}
 
 
 @dataclass(frozen=True)
@@ -50,42 +56,84 @@ class ModelRoute:
 
     @property
     def provider_id(self) -> str:
-        """菜单与设置页使用的供应商短键；缺失或已下线路由返回空串。"""
+        """菜单与设置页使用的供应商短键；缺失或已下线路由返回空串，Claude 透明中继归入 anthropic。"""
         if self.kind in ("missing_gateway", "retired_provider"):
             return ""
+        if self.kind == "turn_relay":
+            return "anthropic"
         if self.kind == "native":
             return self.provider_key
         _head, sep, tail = self.provider_key.partition(":")
         return tail if sep else self.provider_key
 
 
-def agy_account_group(state_dir, model: str) -> str:
-    """解析 Antigravity 原生模型的额度子池分组（优先读取状态文件里的自定义分组，否则按名称判 3p / gemini）。"""
+def agy_heuristic_group(model: str) -> str:
+    """按裸模型名词边界规则判定 Antigravity 额度分组（``3p`` 或 ``gemini``），供主链路与账号池共用。"""
     name = str(model or "").strip()
+    return "3p" if name and AGY_3P_RE.search(name) else "gemini"
+
+
+def agy_account_group(state_dir, model: str, bare_model: str = "") -> str:
+    """解析 Antigravity 模型的额度子池分组：状态文件先查完整名再查裸名，启发式分组仅看裸名。"""
+    full = str(model or "").strip()
+    bare = str(bare_model or "").strip() or full
     if state_dir is not None:
         saved = read_object(Path(state_dir) / AGY_ACCOUNTS_FOLDER / "state.json")
         groups = saved.get("groups") if isinstance(saved.get("groups"), dict) else {}
-        if name and isinstance(groups.get(name), str) and groups[name].strip():
-            return groups[name].strip()
-    if name and AGY_3P_RE.search(name):
-        return "3p"
-    return "gemini"
+        for candidate in (full, bare) if bare != full else (full,):
+            if candidate and isinstance(groups.get(candidate), str) and groups[candidate].strip():
+                return groups[candidate].strip()
+    return agy_heuristic_group(bare)
+
+
+def saved_native_models(harness: str, state_dir) -> frozenset[str]:
+    """读取本地持久化的带斜杠原生模型白名单（如 Claude CLI 写入的 ``native-models/claude-gateway.json``）。"""
+    if harness != "claude" or state_dir is None:
+        return frozenset()
+    path = local_paths.state_cache_file(state_dir, "native-models", "claude-gateway.json")
+    key = str(path)
+    try:
+        info = os.stat(path)
+        stamp: tuple[int, int] | None = (info.st_mtime_ns, info.st_size)
+    except OSError:
+        stamp = None
+    with _NATIVE_CACHE_LOCK:
+        hit = _NATIVE_CACHE.get(key)
+        if hit is not None and hit[0] == stamp:
+            return hit[1]
+    if stamp is None:
+        found: frozenset[str] = frozenset()
+    else:
+        raw = read_object(path).get("models")
+        found = frozenset(slug for slug in raw if isinstance(slug, str) and "/" in slug) if isinstance(raw, dict) else frozenset()
+    with _NATIVE_CACHE_LOCK:
+        if len(_NATIVE_CACHE) > 64:
+            _NATIVE_CACHE.clear()
+        _NATIVE_CACHE[key] = (stamp, found)
+    return found
 
 
 def resolve_route(
     harness,
     model,
     *,
-    native_models=(),
+    native_models=None,
     state_dir=None,
     table=None,
     gateways_among=None,
+    relays=None,
     environ=None,
 ) -> ModelRoute:
     """按唯一规则解析 ``(harness, model)`` 的通道、裸模型 ID、观测分桶与原生账号共享判定。"""
     h = str(harness or "").strip()
     text = str(model or "").strip()
-    native = native_models or ()
+    has_slash = "/" in text
+    if native_models is not None:
+        native = native_models
+    elif has_slash and h == "claude" and state_dir is not None:
+        native = saved_native_models("claude", state_dir)
+    else:
+        native = ()
 
     for prefix, removed in providers.RETIRED_PREFIXES.items():
         if text.startswith(prefix):
@@ -104,7 +152,11 @@ def resolve_route(
             )
 
     if h == "dsh":
-        dsh_gw = gateways.dsh_gateway() if gateways_among is None else next(iter(gateways_among), None)
+        dsh_gw = (
+            gateways.dsh_gateway()
+            if gateways_among is None
+            else next((g for g in gateways_among if "dsh" in g.harnesses), None)
+        )
         if dsh_gw is not None:
             return ModelRoute(
                 harness=h,
@@ -147,24 +199,24 @@ def resolve_route(
                 notice="",
                 prefix=agent.prefix,
             )
-        if table is not None:
-            prov = providers.provider_of("acp", text, table=table)
-            if prov is not None and prov.prefix:
-                return ModelRoute(
-                    harness=h,
-                    model=text,
-                    kind="acp_agent",
-                    bare_model=text[len(prov.prefix):],
-                    provider_key=f"acp:{prov.key}",
-                    gateway=None,
-                    retired_name="",
-                    shares_native_account=False,
-                    account_group="",
-                    notice="",
-                    prefix=prov.prefix,
-                )
+        acp_table = providers.PROVIDERS if table is None else table
+        prov = providers.provider_of("acp", text, table=acp_table)
+        if prov is not None and prov.prefix:
+            return ModelRoute(
+                harness=h,
+                model=text,
+                kind="acp_agent",
+                bare_model=text[len(prov.prefix):],
+                provider_key=f"acp:{prov.key}",
+                gateway=None,
+                retired_name="",
+                shares_native_account=False,
+                account_group="",
+                notice="",
+                prefix=prov.prefix,
+            )
         head, slash, _rest = text.partition("/")
-        if slash and gateways.NAME.fullmatch(head) and text not in native:
+        if slash and providers.PREFIX_HEAD.fullmatch(head) and text not in native:
             return ModelRoute(
                 harness=h,
                 model=text,
@@ -183,7 +235,7 @@ def resolve_route(
             model=text,
             kind="native",
             bare_model=text,
-            provider_key="acp",
+            provider_key="",
             gateway=None,
             retired_name="",
             shares_native_account=False,
@@ -191,9 +243,9 @@ def resolve_route(
             notice="",
         )
 
-    has_slash = "/" in text
-    gw = gateways.for_model(h, text, among=gateways_among) if h and text and (has_slash or gateways_among is not None) else None
+    gw = gateways.for_model(h, text, among=gateways_among) if h and text else None
     if gw is not None:
+        bare = text[len(gw.prefix):]
         # 只有静态声明（providers.PROVIDERS 或调用方传入的 table）会标 own_login=True，避免每次查网关都重算整表。
         lookup_table = providers.PROVIDERS if table is None else table
         prov = providers.provider_of(h, text, table=lookup_table)
@@ -204,18 +256,19 @@ def resolve_route(
             harness=h,
             model=text,
             kind="gateway",
-            bare_model=text[len(gw.prefix):],
+            bare_model=bare,
             provider_key=f"gateway:{gw.name}",
             gateway=gw,
             retired_name="",
             shares_native_account=shares,
-            account_group=agy_account_group(state_dir, text) if h == "agy" and shares else "",
+            account_group=agy_account_group(state_dir, text, bare_model=bare) if h == "agy" and shares else "",
             notice="",
             prefix=gw.prefix,
         )
 
-    if h == "claude" and has_slash:
-        for relay in plugin_gateways.turn_relays():
+    if h == "claude" and text:
+        active_relays = relays if relays is not None else (plugin_gateways.turn_relays() if has_slash else ())
+        for relay in active_relays:
             if relay.prefix and text.startswith(relay.prefix):
                 return ModelRoute(
                     harness=h,
@@ -236,27 +289,28 @@ def resolve_route(
         if table is not None or has_slash:
             prov = providers.provider_of(h, text, table=table)
         else:
-            prov = next((p for p in providers.PROVIDERS if p.harness == h and not p.prefix), None)
+            prov = providers.provider_of(h, text, table=providers.PROVIDERS)
             if prov is None:
                 prov = providers.provider_of(h, text)
     if prov is not None and prov.prefix:
+        bare = text[len(prov.prefix):]
         shares = bool(prov.own_login)
         return ModelRoute(
             harness=h,
             model=text,
             kind="gateway",
-            bare_model=text[len(prov.prefix):],
+            bare_model=bare,
             provider_key=f"provider:{prov.key}",
             gateway=None,
             retired_name="",
             shares_native_account=shares,
-            account_group=agy_account_group(state_dir, text) if h == "agy" and shares else "",
+            account_group=agy_account_group(state_dir, text, bare_model=bare) if h == "agy" and shares else "",
             notice="",
             prefix=prov.prefix,
         )
 
     head, slash, _rest = text.partition("/")
-    if slash and gateways.NAME.fullmatch(head) and text not in native:
+    if slash and providers.PREFIX_HEAD.fullmatch(head) and text not in native:
         return ModelRoute(
             harness=h,
             model=text,
@@ -276,10 +330,10 @@ def resolve_route(
         model=text,
         kind="native",
         bare_model=text,
-        provider_key=prov.key if prov is not None else h,
+        provider_key=prov.key if prov is not None else "",
         gateway=None,
         retired_name="",
-        shares_native_account=bool(h),
+        shares_native_account=prov is not None,
         account_group=agy_account_group(state_dir, text) if h == "agy" else "",
         notice="",
     )

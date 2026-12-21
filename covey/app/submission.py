@@ -89,13 +89,16 @@ def _cached_model_label(state_dir: Path | None, harness: Any, model: str) -> str
     if not display:
         return ""
     display = launch_models.gateway_free(display)
-    route = resolve_route(harness_name, model)
-    provider = provider_of(harness_name, model)
+    route = resolve_route(harness_name, model, state_dir=state_dir if harness_name == "claude" else None)
     if harness_name == "claude":
         display = display.removeprefix("Claude ")
     elif harness_name in ("codex", "dsh") or route.kind != "native":
         display = launch_models.readable_name(bare.rsplit("/", 1)[-1], display)
-    source = {"source": provider.name} if provider and provider.name else {}
+    if route.kind in ("missing_gateway", "retired_provider"):
+        source = {}
+    else:
+        provider = provider_of(harness_name, model)
+        source = {"source": provider.name} if provider and provider.name else {}
     return launch_models.model_label(title, {"display_name": display, **source})
 
 

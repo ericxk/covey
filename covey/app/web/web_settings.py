@@ -558,17 +558,22 @@ def proxy_replacement_page(state_dir) -> dict | None:
         return None
 
 
-def build_model_catalog(choices: dict) -> list[dict]:
+def build_model_catalog(choices: dict, state_dir=None) -> list[dict]:
     """Build a compact 4-level Harness -> provider -> model -> effort tree from ``available_models`` choices (U5: no Default/推荐)."""
-    from covey.core import menu_choice, model_route, providers as core_providers
+    from covey.core import gateways, menu_choice, model_route, plugin_gateways, providers as core_providers
 
     named = menu_choice.explicit(choices or {})
     if not named:
         return []
     table = core_providers.providers()
+    all_gws = gateways.all_gateways()
+    claude_relays = plugin_gateways.turn_relays()
     harnesses, _, _ = menu_choice.tiers(named, next(iter(named)).partition(":")[0])
     catalog: list[dict] = []
     for harness_id, harness_label in harnesses.items():
+        harness_among = tuple(g for g in all_gws if harness_id in g.harnesses)
+        harness_relays = claude_relays if harness_id == "claude" else ()
+        claude_state = state_dir if harness_id == "claude" else None
         _, providers, _ = menu_choice.tiers(named, harness_id)
         prov_rows: list[dict] = []
         for prov_id, prov_label in providers.items():
@@ -579,8 +584,11 @@ def build_model_catalog(choices: dict) -> list[dict]:
                 entry = named.get(key) or {}
                 model_id = key.partition(":")[2] or key
                 if not model_rows:
-                    route_meta = model_route.resolve_route(harness_id, model_id, table=table)
-                    own_provider = route_meta.kind in ("native", "dsh_gateway")
+                    route_meta = model_route.resolve_route(
+                        harness_id, model_id, state_dir=claude_state, table=table,
+                        gateways_among=harness_among, relays=harness_relays,
+                    )
+                    own_provider = route_meta.kind in ("native", "dsh_gateway", "turn_relay") and bool(route_meta.provider_id)
                 efforts = [
                     {"value": val, "label": lbl}
                     for val, lbl in menu_choice.plain_budgets(entry)
@@ -670,11 +678,14 @@ class WebSettings:
         state = Path(ctx.state_dir)
         plugin_registry = app_manifest.plugin_paths_for(state).registry_file
         local_launch_models = local_paths.state_cache_dir(state, "launch-models", probe_write=False)
+        local_native_models = local_paths.state_cache_dir(state, "native-models", probe_write=False)
         return {
             # 管家 and 新话题 rows, 辅助模型 (its record), the model choices (the launch card's forms, last launches, the model menu's
             # cache, the recent selections) and what the 工作区 names list reads; this bot's upgrader (``ops``' ``upgrade``, page_ops).
             CONFIG: [butler_settings.path(state), autonomy_scope.listing_path(state), core_failover.path(state), worker_failover.pool_rules.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
-                     state / "launch-defaults", local_launch_models, state / "launch-models", state / "model-settings", state / "model-usage.json",
+                     state / "launch-defaults", local_launch_models, state / "launch-models",
+                     local_native_models / "claude-gateway.json", state / "native-models" / "claude-gateway.json",
+                     state / "model-settings", state / "model-usage.json",
                      state / self_upgrade.CONFIG, plugin_registry, *self.extension_paths(state)],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
                     devices.config_path()],  # The devices a path may be added on.
@@ -1261,7 +1272,7 @@ class WebSettings:
         night_auto = {**row(night_row, True),
                       "when": web_rules.WHEN_NIGHT_AUTO_BUSY if busy else web_rules.takes_effect(settings_rows.NIGHT_AUTO_ADVANCE),
                       "minutes": 0 if night_row.current == "off" else int(night_row.current), "window": window}
-        catalog = build_model_catalog(choices)
+        catalog = build_model_catalog(choices, state_dir=ctx.state_dir)
         try:  # The cards that went on by themselves lately: the rest of 托管与等待 goes on without them.
             recent = web_autonomy.recent(ctx.state_dir, chat, now)
         except Exception as exc:  # noqa: BLE001 - the page draws 托管与等待 without its list
@@ -1371,14 +1382,22 @@ class WebSettings:
         ordinary topics): switches (``enabled``, ``on_refusal``), ordered ``chain`` ({harness, provider, model, effort,
         label}) up to ``max_chain``, legacy ``rules`` kept for older web pages, row ``kinds``, and routes ``resting``
         now via ``rests()`` so split ACP family keys stay merged."""
-        from covey.core import model_route, providers as core_providers
+        from covey.core import gateways, model_route, plugin_gateways, providers as core_providers
 
         pool = settings.worker_failover
         table = core_providers.providers()
+        all_gws = gateways.all_gateways()
+        claude_relays = plugin_gateways.turn_relays()
         chain_routes = butler_settings.failover_chain_of(settings)
         chain = []
         for route in chain_routes:
-            resolved = model_route.resolve_route(route.harness, route.model, table=table)
+            resolved = model_route.resolve_route(
+                route.harness, route.model,
+                state_dir=ctx.state_dir if route.harness == "claude" else None,
+                table=table,
+                gateways_among=tuple(g for g in all_gws if route.harness in g.harnesses),
+                relays=claude_relays if route.harness == "claude" else (),
+            )
             item = {"harness": route.harness, "model": route.model, "effort": route.effort,
                     "provider": resolved.provider_id}
             item["label"] = worker_failover.label_of(item)

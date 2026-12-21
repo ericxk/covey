@@ -66,6 +66,7 @@ def inputs(job, harness, snapshot=None, ctx=None) -> list:
     (core/jobs.py context_for_job) ran with, else 默认."""
     from covey.app.launch_models import shown_model
     from covey.core.menu_choice import NATIVE
+    from covey.core.model_route import resolve_route
     from covey.core.providers import menu_name, provider_of
 
     spec = getattr(harness, "spec", None)
@@ -79,8 +80,13 @@ def inputs(job, harness, snapshot=None, ctx=None) -> list:
     else:
         name = label.rsplit(" · ", 1)[-1] if label else model.rsplit("/", 1)[-1] if model else ""
     name = name or "默认模型"
-    provider = provider_of(str(getattr(spec, "name", "") or ""), model)
-    source = menu_name(provider, title) if provider is not None else ""
+    harness_name = str(getattr(spec, "name", "") or "")
+    route = resolve_route(harness_name, model, state_dir=state_dir if harness_name == "claude" else None)
+    if route.kind in ("missing_gateway", "retired_provider"):
+        source = ""
+    else:
+        provider = provider_of(harness_name, model)
+        source = menu_name(provider, title) if provider is not None else ""
     effort = str(getattr(job, "effort", "") or "") or str(getattr(ctx, "effort", "") or "") or named_effort(model)
     # The card's workspace (app/clicks/cards.py card_facts), else the one its context ran in.
     workspace = str(getattr(job, "workspace_label", "") or "") or str(getattr(ctx, "workspace_name", "") or "")

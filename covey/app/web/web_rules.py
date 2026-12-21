@@ -308,10 +308,11 @@ def assist_pick(saved, picked, choices):
                                effort=budget_effort(entry, plain_budget(entry, saved.effort)) if entry else '')
 
 
-def _native_claude(model):
+def _native_claude(model, state_dir=None):
     """Whether ``model`` on Claude Code runs on Anthropic's own tiers (where a Haiku Explore applies),
-    rather than an external prefixed provider."""
-    return resolve_route(CLAUDE, model).shares_native_account
+    rather than an external prefixed provider or unified gateway (whose turns pin subagent_model=bare_model)."""
+    route = resolve_route(CLAUDE, model, state_dir=state_dir)
+    return route.shares_native_account and route.gateway is None
 
 
 class SettingsRules:
@@ -328,18 +329,19 @@ class SettingsRules:
         Claude Code model (``settings`` drawn, app/butler_harness.py), or a new topic does (its own Harness/model
         or, empty, the one it resolves to now). External prefixed providers (whose turns pin subagents to the
         turn's own model rather than Haiku) do not show it. True when the new topic's cannot be told."""
-        if (butler.enabled() or projects.enabled()) and settings.butler_harness == CLAUDE and _native_claude(settings.model):
+        state_dir = getattr(ctx, 'state_dir', None)
+        if (butler.enabled() or projects.enabled()) and settings.butler_harness == CLAUDE and _native_claude(settings.model, state_dir):
             return True
         defaults = settings.topic_defaults
         if defaults.harness:
             if defaults.harness != CLAUDE:
                 return False
             if defaults.model:
-                return _native_claude(defaults.model)
+                return _native_claude(defaults.model, state_dir)
             found = self.resolved(ctx, defaults, choices, chat)
-            return found is None or _native_claude(found.get('model') or '')
+            return found is None or _native_claude(found.get('model') or '', state_dir)
         found = self.resolved(ctx, defaults, choices, chat)
-        return found is None or (found.get('harness') == CLAUDE and _native_claude(found.get('model') or ''))
+        return found is None or (found.get('harness') == CLAUDE and _native_claude(found.get('model') or '', state_dir))
 
     def assist_row(self, ctx, settings):
         """辅助模型's row on 配置 (app/assist.py): its choices, the one saved, what it runs on now."""

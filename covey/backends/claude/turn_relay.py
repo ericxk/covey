@@ -174,7 +174,7 @@ def plugin_turn(ctx, env):
     docstring); the turn as it was when none does."""
     model = str(getattr(ctx, "model", "") or "")
     relays = plugin_gateways.turn_relays() if not device_of(ctx) and not ctx.options.get("claude_provider_handled") else ()
-    route = resolve_route("claude", model) if relays else None
+    route = resolve_route("claude", model, state_dir=getattr(ctx, "state_dir", None)) if relays else None
     if route is not None and route.kind not in ("native", "turn_relay"):
         yield ctx, env
         return

@@ -426,11 +426,19 @@ def _merge(found):
 
 
 _cached: list = []  # [(the plugins' gateways it was built with, every gateway)].
+_generation: int = 0  # Monotonic counter bumped on forget() so downstream caches (same_account) invalidate without a cycle.
+
+
+def generation() -> int:
+    """Monotonic generation of the gateway table, bumped by ``forget`` / ``configure``."""
+    return _generation
 
 
 def forget() -> None:
     """Drop the merged list (``configure`` and the tests that change the enabled extensions)."""
+    global _generation
     _cached.clear()
+    _generation += 1
 
 
 def all_gateways() -> tuple:
@@ -621,11 +629,27 @@ def api_key(gateway, environ=None):
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError:
         return ""
-    with os.fdopen(fd, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError(f"{gateway.display} 密钥文件必须是本人所有、权限 600 的普通文件：{path}")
-        return handle.read(4096).decode("utf-8", "replace").strip()
+    try:
+        info = os.fstat(fd)
+    except OSError as exc:
+        os.close(fd)
+        LOG.warning("gateway %r key file stat failed (%s): %s", gateway.name, path, exc)
+        return ""
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        os.close(fd)
+        raise ValueError(f"{gateway.display} 密钥文件必须是本人所有、权限 600 的普通文件：{path}")
+    try:
+        handle = os.fdopen(fd, "rb")
+    except OSError as exc:
+        os.close(fd)
+        LOG.warning("gateway %r key file open failed (%s): %s", gateway.name, path, exc)
+        return ""
+    try:
+        with handle:
+            return handle.read(4096).decode("utf-8", "replace").strip()
+    except OSError as exc:
+        LOG.warning("gateway %r key file read failed (%s): %s", gateway.name, path, exc)
+        return ""
 
 
 def ready(gateway, environ=None) -> bool:
@@ -652,5 +676,5 @@ def ready(gateway, environ=None) -> bool:
                 return False
     try:
         return bool(api_key(gateway, environ))
-    except ValueError:
+    except (ValueError, OSError):
         return False

@@ -42,7 +42,9 @@ def clock(at, now) -> str:
 
 def own_login(ctx, harness=FALLBACK) -> bool:
     """Whether ``ctx``'s turn signs in as the Harness ``harness`` itself does (the gateway's snapshot is its pool's)."""
-    return model_route.resolve_route(harness, getattr(ctx, "model", "")).shares_native_account
+    return model_route.resolve_route(
+        harness, getattr(ctx, "model", ""), state_dir=getattr(ctx, "state_dir", None)
+    ).shares_native_account
 
 
 def snapshot(ctx, now):

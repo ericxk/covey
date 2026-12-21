@@ -114,23 +114,14 @@ def pool_identity(state_dir, harness: str, model: str) -> dict:
         }
     model_tokens = [tok for tok in _MODEL_SPLIT_RE.split(route.bare_model.lower()) if tok] if h == "claude" else []
     claude_fam = next((fam for fam in CLAUDE_FAMILIES if fam in model_tokens), "")
-    if gw is not None:
-        key = f"gateway:{gw.name}:{claude_fam}" if claude_fam else f"gateway:{gw.name}"
-        return {
-            "key": key,
-            "harness": h,
-            "group": claude_fam or gw.name,
-            "provider": route.provider_id,
-            "gateway": gw.name,
-            "own_login": True,
-        }
+    # 同账号折叠网关与原生账号共用同一份额度，池键必须收敛到同一个原生池键，避免故障转移在同号内来回切。
     key = f"claude:own:{claude_fam}" if claude_fam else (f"{h}:own" if h else "")
     return {
         "key": key,
         "harness": h,
         "group": claude_fam,
         "provider": route.provider_id,
-        "gateway": "",
+        "gateway": gw.name if gw is not None else "",
         "own_login": True,
     }
 
