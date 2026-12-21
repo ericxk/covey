@@ -7,13 +7,13 @@ up by one whenever the service's code (``SOURCES``) changes, never down: tests/t
 digest in tests/golden/state_service.json, so a change without the bump fails there. A launcher replaces a running
 service only by a larger number. Standard library only."""
 
-SERVICE_VERSION = 4
+SERVICE_VERSION = 5
 CLIENT_PROTO = 2
 # The protocols the service answers: widened for a new client, narrowed only with a ``# compat:`` line saying until when.
 PROTO_MIN = 1
 PROTO_MAX = 3
 # The tables' version (db.py MIGRATIONS): only up. A service that finds a newer one leaves it alone (exit 77).
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # The files of covey/state the service runs: what SERVICE_VERSION stands for (client.py and cli.py are not the service).
 SOURCES = (
     "version.py",

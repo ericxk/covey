@@ -25,7 +25,7 @@ from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
 from covey.core.state import read_json, write_json
 from covey.core.store import directory_store
 from covey.service import pairing
-from covey.state import client, db, ops
+from covey.state import client, db, ops, wire
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
 
@@ -248,6 +248,45 @@ class GenericWritesTest(unittest.TestCase):
         row = state_adapter.read_client_op(self.state, "inbound", "op_1")
         self.assertEqual((row["req_hash"], row["status"], row["result_json"]), ("h1", "done", '{"done":true}'))
 
+    def test_a_delete_key_holds_exact_values_only(self):
+        for n in (1, 2):
+            self.call("table.upsert", {"table": "topic_desk", "row": {"topic_id": f"t_{n}", "desk_state": "open"}})
+        for key in ({"topic_id": {"is_null": False}}, {"topic_id": {"in": ["t_1", "t_2"]}},
+                    {"topic_id": "t_1", "desk_state": "open"}):
+            with self.subTest(key=key):
+                self.assertEqual(self.refused("table.delete", {"table": "topic_desk", "key": key, "expect_rev": 1}),
+                                 "bad_request")
+        self.assertEqual(self.call("table.count", {"table": "topic_desk"})["count"], 2)
+        self.assertEqual(self.call("table.delete", {"table": "topic_desk", "key": {"topic_id": "t_1"}})["deleted"], 1)
+
+    def test_a_finished_claim_stays_finished(self):
+        claim = {"scope": "inbound", "op_id": "op_done", "req_hash": "h1", "expires_at": time.time() + 3600}
+        self.call("client_op.claim", {**claim, "result_json": '{"v":1}'})
+        self.call("client_op.finish", {**claim, "status": "done", "result_json": '{"done":true}'})
+        # A finish that leaves out the claim's request hash, or a reclaim, does not turn it back.
+        self.assertEqual(self.refused("client_op.finish", {"scope": "inbound", "op_id": "op_done", "status": "claimed",
+                                                           "fate": "hijacked", "result_json": "{}"}), "conflict")
+        self.assertEqual(self.refused("client_op.claim", {**claim, "req_hash": "h2", "reclaim": True}), "conflict")
+        self.assertFalse(self.call("client_op.claim", {**claim, "reclaim": True})["claimed"])
+        # Expired before a time still to come is not expired: the live claim stays.
+        self.call("client_op.claim", {"scope": "inbound", "op_id": "op_live", "expires_at": time.time() + 3600})
+        self.assertEqual(self.call("client_op.delete", {"scope": "inbound", "expired_before": time.time() + 10**9})
+                         ["deleted"], 0)
+        self.assertEqual(self.refused("client_op.delete", {"scope": "inbound", "expired_before": float("inf")}),
+                         "bad_request")
+        row = state_adapter.read_client_op(self.state, "inbound", "op_done")
+        self.assertEqual((row["req_hash"], row["status"], row["fate"]), ("h1", "done", ""))
+        self.assertIsNotNone(state_adapter.read_client_op(self.state, "inbound", "op_live"))
+
+    def test_an_inbound_marker_in_flight_is_claimed_until_it_completes(self):
+        inbound_ledger.claim_in_flight(self.state, "om_status", {"chat_id": "oc_1", "content": "hi"})
+        inbound_ledger.note(self.state, "om_status", "", event={"chat_id": "oc_1", "content": "hi"})
+        op_id = hashlib.sha256(b"om_status").hexdigest()
+        row = state_adapter.read_client_op(self.state, "inbound", op_id)
+        self.assertEqual((row["status"], json.loads(row["result_json"])["in_flight"]), ("claimed", True))
+        inbound_ledger.finish_claim(self.state, "om_status")
+        self.assertEqual(state_adapter.read_client_op(self.state, "inbound", op_id)["status"], "done")
+
     def test_a_counter_never_goes_back(self):
         nexts = [self.call("meta.next_seq", {"key": "next_topic_number"})["value"] for _ in range(2)]
         self.assertEqual(nexts, [1, 2])
@@ -267,6 +306,41 @@ class GenericWritesTest(unittest.TestCase):
         row = self.call("table.get", {"table": "topic_desk", "key": {"topic_id": "t_k"}})["row"]
         self.assertEqual(row["revision"], 1)
         self.assertEqual(self.call("table.count", {"table": "changes"})["count"], before + 1)
+
+    def test_a_key_alone_where_other_columns_are_required_is_refused(self):
+        before = self.call("table.count", {"table": "changes"})["count"]
+        for table, row in (("memory_aliases", {"old_ref": "ghost"}), ("meta", {"k": "phantom"})):
+            with self.subTest(table=table):
+                self.assertEqual(self.refused("table.upsert", {"table": table, "row": row}), "bad_request")
+        self.assertEqual(self.call("table.count", {"table": "memory_aliases"})["count"], 0)
+        self.assertEqual(self.call("table.count", {"table": "changes"})["count"], before)
+
+    def test_bad_numbers_are_bad_requests_and_counters_stay_in_range(self):
+        for op, args in (
+                ("client_op.claim", {"scope": "inbound", "op_id": "bad1", "expires_at": "abc"}),
+                ("table.upsert", {"table": "topic_desk", "row": {"topic_id": "t_bad", "desk_state": "open",
+                                                                 "revision": "abc"}}),
+                ("table.upsert", {"table": "card_sequences", "row": {"channel_id": "feishu", "card_id": "c1",
+                                                                     "seq": "abc"}}),
+                ("table.upsert", {"table": "topic_desk", "row": {"topic_id": "t_big", "desk_state": "open",
+                                                                 "seen_at": 2**63}}),
+                ("table.list", {"table": "topic_desk", "offset": 2**63}),
+                ("meta.raise_seq", {"key": "next_job_id", "at_least": 2**63}),
+                ("meta.next_seq", {"key": "next_job_id", "min_next": 2**53})):
+            with self.subTest(op=op, args=args):
+                self.assertEqual(self.refused(op, args), "bad_request")
+        self.assertEqual(self.call("meta.next_seq", {"key": "next_job_id"})["value"], 1)
+
+    def test_an_answer_never_echoes_more_than_its_frame_keeps(self):
+        sock = client.connect(state_adapter.client_for(self.state).path, 5.0)
+        try:
+            client.introduce(sock, "test", "", 5.0)
+            sock.sendall(wire.encode({"id": "x" * 100_000, "op": "status", "args": {}}))
+            answer = wire.receive(sock)
+        finally:
+            sock.close()
+        self.assertEqual((answer["id"], answer["ok"], answer["error"]["code"]), (None, False, "bad_request"))
+        self.assertEqual(self.refused("kv.put", {"namespace": "ns", "key": "k" * 5000, "value": 1}), "bad_request")
 
     def test_a_typed_request_id_finds_its_own_card_only(self):
         for token, request_id in (("int-request", 1042), ("str-request", "1042")):
@@ -327,6 +401,36 @@ class TransactionsTest(unittest.TestCase):
         self.assertEqual(state_adapter.meta_get(state, ["next_job_id"])["next_job_id"], before["next_job_id"])
 
 
+class ClaimOnceTest(unittest.TestCase):
+    """A one-time claim (state.claim_once) is had once in DB mode as on disk: a second call of the same process, the
+    same event delivered again, finds it taken."""
+
+    def test_the_same_process_claims_an_event_once(self):
+        from covey.core.state import claim_once
+        for mode, make in (("file", file_home), ("db", db_home)):
+            with self.subTest(mode=mode):
+                state = make(self).state
+                self.assertEqual([claim_once(state / "inbound-messages", "evt-1") for _ in range(2)], [True, False])
+                self.assertEqual([claim_once(state / "stranger-replies", "2026-12-22-ou_x") for _ in range(2)],
+                                 [True, False])
+
+    def test_of_two_threads_with_the_same_content_one_claims(self):
+        import threading
+        from covey.core.state import claim_once
+        state = db_home(self).state
+        barrier, wins = threading.Barrier(2), []
+
+        def claim():
+            barrier.wait()
+            wins.append(claim_once(state / "inbound-messages", "race-evt", '{"same": 1}'))
+        threads = [threading.Thread(target=claim) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sorted(wins), [False, True])
+
+
 class LostAnswersTest(unittest.TestCase):
     """Defect 9: a claim that committed but whose answer was lost was sent again and found "held by another"."""
 
@@ -374,7 +478,8 @@ class LostAnswersTest(unittest.TestCase):
     def test_which_requests_go_again_on_their_own(self):
         self.assertTrue(client.replay_safe("table.upsert", {"table": "t", "row": {}}))
         self.assertFalse(client.replay_safe("table.upsert", {"table": "t", "row": {}, "expect_rev": 3}))
-        self.assertTrue(client.replay_safe("client_op.claim", {}))
+        self.assertTrue(client.replay_safe("client_op.claim", {"attempt": "a1"}))
+        self.assertFalse(client.replay_safe("client_op.claim", {}))
         self.assertFalse(client.replay_safe("tx.batch", {"ops": [{"op": "upsert", "args": {"expect_rev": 1}},
                                                                  {"op": "meta_next_seq", "args": {}}]}))
         self.assertFalse(client.replay_safe("tx.batch", {"ops": [{"op": "mystery", "args": {}}]}))

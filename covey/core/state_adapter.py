@@ -18,6 +18,7 @@ from pathlib import Path
 import stat
 import threading
 import time
+import uuid
 
 from covey.core import file_lock, procfs
 from covey.core import state_codecs as codecs
@@ -100,7 +101,7 @@ def host_lock_dir(state_dir: Path | str) -> Path:
     return place.lock_dir(file_lock.lock_root()) / f"state-{_service_key(os.fspath(Path(state_dir)))}.locks"
 
 
-BACKUP_SECONDS = 300.0  # backup.create copies, checks and hashes the database on its thread: a big one takes a while.
+BACKUP_SECONDS = 300.0  # backup.create copies, checks and hashes the whole database: a big one takes a while.
 
 
 def backup_database(state_dir: Path | str, dest: Path) -> dict:
@@ -859,6 +860,8 @@ def claim_client_op(
     expires_at: float = 0.0,
     reclaim: bool = False,
 ) -> dict:
+    # One attempt per call, made before the client's resends: a resend after a lost answer names it and gets this
+    # call's claim back, while the next call (the same event delivered again) is a new attempt and finds it taken.
     return call(
         state_dir,
         "client_op.claim",
@@ -872,6 +875,7 @@ def claim_client_op(
             "result_json": result_json,
             "expires_at": expires_at,
             "reclaim": reclaim,
+            "attempt": uuid.uuid4().hex,
         },
     )
 

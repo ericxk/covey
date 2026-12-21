@@ -206,7 +206,7 @@ def read_record(state_dir, project_id, readonly=False) -> dict:
 def _records_iter(state_dir, chat_id=None, copy_result: bool = True) -> list:
     """Every valid project record (of ``chat_id`` alone, when given), oldest first, backed by stat-validated caches."""
     if state_adapter.is_db_mode(state_dir):
-        where = {"chat_id": chat_id} if chat_id is not None else None
+        where = {"legacy_chat_id": chat_id} if chat_id is not None else None  # The row's column for the record's chat_id.
         found = [
             (copy.deepcopy(record) if copy_result else record)
             for record in state_adapter.list_projects(state_dir, where=where, columns="full")

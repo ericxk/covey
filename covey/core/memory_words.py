@@ -26,7 +26,7 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-from covey.core import look, memory, memstore, owner_identity, web_sync
+from covey.core import file_cache, look, memory, memstore, owner_identity, state_adapter, web_sync
 from covey.core.state import read_object
 
 OWNER_CHAT = "owner-chat.json"  # app/access.py OWNER_CHAT: the owner's private chat with the bot.
@@ -74,22 +74,23 @@ class Shown(NamedTuple):
 
 
 _seen: dict = {}  # state directory -> (stamp, {code: Shown | None})
-_owner: dict = {}  # owner-chat.json path -> (stat stamp, chat id)
+_owner: dict = {}  # state directory -> (the two identity files' stamps, chat id)
 
 
-def _stamp(state_dir) -> tuple:
+def _stamps(paths) -> tuple:
+    """Each file's stamp (file_cache.stamp: in a DB-mode state directory its row's, as no file stands for it), None
+    for one that is not there or cannot be read now."""
     out = []
-    for path in (memstore.rev_path(state_dir), memstore.codes_path(state_dir)):
+    for path in paths:
         try:
-            stat = path.stat()
-            out.append((stat.st_mtime_ns, stat.st_size))
-        except (OSError, TypeError):
+            out.append(file_cache.stamp(path))
+        except (OSError, TypeError, *state_adapter.UNAVAILABLE):
             out.append(None)
     return tuple(out)
 
 
 def _table(state_dir) -> dict:
-    key, stamp = str(state_dir), _stamp(state_dir)
+    key, stamp = str(state_dir), _stamps((memstore.rev_path(state_dir), memstore.codes_path(state_dir)))
     kept = _seen.get(key)
     if kept is None or kept[0] != stamp or len(kept[1]) > KEPT:
         kept = (stamp, {})
@@ -149,14 +150,7 @@ def owner_chat(state_dir) -> str:
     base = Path(state_dir)
     id_path = base / OWNER_IDENTITY
     chat_path = base / OWNER_CHAT
-    stamps = []
-    for path in (id_path, chat_path):
-        try:
-            st = path.stat()
-            stamps.append((st.st_ino, st.st_mtime_ns, st.st_size))
-        except (OSError, TypeError):
-            stamps.append(None)
-    stamp = (stamps[0], stamps[1])
+    stamp = _stamps((id_path, chat_path))
     if stamp == (None, None):
         return ""
     key = str(base)
@@ -164,14 +158,14 @@ def owner_chat(state_dir) -> str:
     if kept is not None and kept[0] == stamp:
         return kept[1]
     space = ""
-    if stamps[0] is not None:
+    if stamp[0] is not None:
         try:
             parsed = owner_identity.parse_identity(read_object(id_path))
             if parsed is not None:
                 space = parsed.primary_space
         except Exception:  # noqa: BLE001 - not known: fall back to legacy file
             space = ""
-    if not space and stamps[1] is not None:
+    if not space and stamp[1] is not None:
         try:
             raw = read_object(chat_path).get("chat_id")
             space = raw if isinstance(raw, str) else ""

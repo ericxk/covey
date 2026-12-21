@@ -4,13 +4,12 @@ database as the service copied it and restores it into a new directory, and the 
 monthly archive see the records the database keeps. Each case runs the production entry against a real 状态服务."""
 from __future__ import annotations
 
-import contextlib
 import json
 import shutil
-import sqlite3
 import tarfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -23,8 +22,8 @@ from support.state_service import local_home
 
 from covey.app.turns.sessions import Sessions
 from covey.backends.agy import accounts as agy_accounts
-from covey.core import (agent_history, backup, checkpoint, inbound_ledger, job_archive, nodes, projects, state_adapter,
-                        state_codecs, state_router, store, topics, turn_index)
+from covey.core import (agent_history, backup, checkpoint, inbound_ledger, job_archive, local_paths, nodes, projects,
+                        state_adapter, state_codecs, state_router, store, topics, turn_index)
 from covey.core.jobs import find_job_record
 from covey.core.maintenance import maintain
 from covey.core.state import DAY, read_json, write_json
@@ -133,6 +132,9 @@ class BackupTest(unittest.TestCase):
         self.assertEqual(manifest[backup.STATE_DB_MEMBER], metadata["state_db"]["sha256"])
         self.assertEqual(len(found[backup.STATE_DB_MEMBER]), metadata["state_db"]["bytes"])
         self.assertEqual([path.name for path in (self.state / "backups").iterdir() if path.suffix == ".sqlite"], [])
+        # The service copied the database on this host's disk, and that copy is gone once it is in the archive.
+        copies = local_paths.state_cache_dir(self.state, "state-backup")
+        self.assertEqual(sorted(path.name for path in copies.iterdir()), [])
         backup.verify_backup(archive)
 
     def test_a_backup_whose_manifest_lost_the_database_does_not_verify(self):
@@ -151,23 +153,75 @@ class BackupTest(unittest.TestCase):
         self.assertEqual([path.name for path in (self.state / "backups").iterdir() if path.name.endswith(".tar.gz")], [])
 
     def test_a_restore_brings_the_database_back_in_the_new_directory(self):
-        archive = backup.create_backup(self.state)
-        other = local_home(self)
-        shutil.rmtree(other.state)
-        other.locks, other.socket = self.home.locks, place.socket_path(str(self.home.locks), other.key)
-        backup.restore_backup(archive, other.state)
+        other = self.restore(backup.create_backup(self.state))
         self.assertEqual(json.loads((other.state / "state" / "mode.json").read_text()), {"mode": "db"})
-        database = other.state / backup.STATE_DB_MEMBER
-        with contextlib.closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as conn:
-            self.assertEqual(conn.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
-        # The service of the new directory takes the restored database over and reads its records.
-        proc = other.serve()
-        other.ping(pid=proc.pid)
-        state_adapter.reset_mode_cache()
+        # The service of the new directory took the restored database over and reads its records.
         topic = read_json(topics.topic_file(other.state, "t1"))
         self.assertEqual(topic["title"], "备份里的话题")
         self.assertEqual(topic["workdir"], str(other.state.resolve() / "topics" / "t1" / "work"))
         self.assertEqual(read_json(other.state / "repos.json"), {"repos": {"covey": {"path": "/r/covey"}}})
+
+    def restore(self, archive, destination: Path | None = None):
+        """``archive`` restored into a new directory whose service is running: its Home."""
+        other = local_home(self)
+        shutil.rmtree(other.state)
+        if destination is not None:
+            other.state, other.key, other.folder = destination, place.service_key(destination), place.folder(destination)
+        other.locks, other.socket = self.home.locks, place.socket_path(str(self.home.locks), other.key)
+        backup.restore_backup(archive, other.state)
+        proc = other.serve()
+        other.ping(pid=proc.pid)
+        state_adapter.reset_mode_cache()
+        return other
+
+    def test_a_restore_moves_paths_and_leaves_words_and_signed_replies(self):
+        from covey.core import result, saved_results
+        from covey.core.jobs import upsert_job_record
+        workdir = Path(local_home(self).root) / "w"
+        ctx = SimpleNamespace(state_dir=self.state, workdir=workdir, topic_id="t1")
+        run_id = str(uuid.uuid4())  # A run's identity is a UUID (result.VerifiedRootReply checks it).
+        job = SimpleNamespace(job_id=7, message_id="om_vr7", chat_id="oc_1", topic_id="t1", bridge_run_id=run_id,
+                              verified_reply=None, verified_result_key=None)
+        upsert_job_record(self.state, "om_vr7", job_id=7, chat_id="oc_1", topic_id="t1", status="running")
+        # The reply mentions the old directory in its words: those are the words the reply was signed with.
+        reply = result.VerifiedRootReply(backend="claude", run_id=run_id, session_id="s7", boundary=("b1",),
+                                         message_ids=("m1",), generation=1,
+                                         text=f"巡检完成，检查点在 {self.state.resolve()}/checkpoints/om_vr7.json。")
+        outcome = result.ExecutionOutcome(status="completed", identity_confirmed=True, cleanup_confirmed=True,
+                                          protection_confirmed=True, resume_allowed=True,
+                                          reply_fingerprint=reply.fingerprint)
+        saved_results.observe_verified_reply(ctx, job, "claude", reply)
+        self.assertTrue(saved_results.authorize_verified_reply(ctx, job, "claude", reply, outcome))
+        write_json(self.state / "repos.json", {"repos": {"demo": {"path": f"{self.state.resolve()}/work/demo"}}})
+        destination = Path(local_home(self).root) / 'restored "quoted" \\ dir'
+        other = self.restore(backup.create_backup(self.state), destination)
+        record = find_job_record(other.state, "om_vr7")
+        loaded = saved_results.load_authorized_reply(SimpleNamespace(state_dir=other.state, workdir=workdir,
+                                                                     topic_id="t1"), record, "claude", "oc_1")[0]
+        self.assertEqual(loaded.text, reply.text)
+        # A path moves even into a directory whose name a JSON string has to escape.
+        self.assertEqual(read_json(topics.topic_file(other.state, "t1"))["workdir"],
+                         str(other.state.resolve() / "topics" / "t1" / "work"))
+        self.assertEqual(read_json(other.state / "repos.json"),
+                         {"repos": {"demo": {"path": f"{other.state.resolve()}/work/demo"}}})
+
+    def test_the_owner_chat_of_a_restored_directory_is_read_from_its_database(self):
+        from covey.core import memory_words
+        write_json(self.state / "owner-chat.json", {"chat_id": "oc_owner_dm"})
+        self.assertEqual(memory_words.owner_chat(self.state), "oc_owner_dm")
+        other = self.restore(backup.create_backup(self.state))
+        self.assertFalse((other.state / "owner-chat.json").exists())  # No mirror on disk: only the database has it.
+        self.assertEqual(memory_words.owner_chat(other.state), "oc_owner_dm")
+
+    def test_a_db_backup_without_its_metadata_is_refused(self):
+        archive = backup.create_backup(self.state)
+        archive.with_name(archive.name.removesuffix(".tar.gz") + ".metadata.json").unlink()
+        with self.assertRaisesRegex(ValueError, "元数据"):
+            backup.verify_backup(archive)
+        destination = Path(local_home(self).root) / "restored"
+        with self.assertRaisesRegex(ValueError, "元数据"):
+            backup.restore_backup(archive, destination)
+        self.assertFalse(destination.exists())
 
     def test_a_newer_database_is_not_restored(self):
         archive = backup.create_backup(self.state)

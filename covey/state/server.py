@@ -37,6 +37,9 @@ EXITS_KEPT = 10
 SLOW = 1.0  # A request that took longer is counted and logged: the disk, most likely.
 FAILED = 1  # The exit code for what db.EXIT_CODES does not name: lock contention or socket bind failure.
 SIGNALS = {signal.SIGTERM: "SIGTERM", signal.SIGINT: "SIGINT"}
+# An answer echoes its request's id and kv.put its names: kept short, they fit the margin a write's answer keeps under
+# the frame (ops.RESULT_BUDGET), so no write commits and then fails to answer.
+NAME_MAX = 1024
 RELEASE = Path(__file__).resolve().parents[2]
 STOP = object()  # Last on the database thread's queue: what came before it is done, then the database is closed.
 
@@ -340,6 +343,10 @@ class Service:
     def answer(self, request: dict, introduced: bool) -> tuple[dict, bool]:
         """The answer to ``request`` on a connection that said ``hello`` (``introduced``) or not."""
         request_id, op, args = request.get("id"), request.get("op"), request.get("args", {})
+        if not (request_id is None or (isinstance(request_id, int) and not isinstance(request_id, bool)
+                                       and -ops.INT64 <= request_id < ops.INT64)
+                or (isinstance(request_id, str) and len(request_id) <= 64)):
+            return self.reply(None, error=("bad_request", "a request's id is an integer or at most 64 characters")), introduced
         if not isinstance(op, str) or not isinstance(args, dict):
             return self.reply(request_id, error=("bad_request", "a request is {id, op, args}")), introduced
         if op == "ping":
@@ -376,6 +383,8 @@ class Service:
             return self.reply(request_id, error=("unknown_op", op)), introduced
         if not self.warm or self.database is None:
             return self.reply(request_id, error=("busy", "the service is recovering")), introduced
+        if op == "backup.create":
+            return self.reply(request_id, *self.backup_create(args)), introduced
         return self.reply(request_id, *self.on_database(op, lambda: handler(self, args))), introduced
 
     def watch_changes(
@@ -541,17 +550,44 @@ class Service:
             raise RpcError("bad_request", f"invalid sequence field: {field!r}")
         return self.database.reserve_card_seq(channel_id, card_id, field)
 
-    def op_backup_create(self, args: dict) -> dict:
+    def _backup_failed(self, dest: Path, exc: BaseException) -> RpcError:
+        self.log(f"backup.create to {dest} failed: {exc}")
+        return RpcError("busy" if db.kind_of(exc) == "full" else "internal", f"backup.create failed: {exc}")
+
+    def _backup_copy(self, dest: Path) -> dict:
         assert self.database is not None
+        try:
+            return self.database.copy_to(db.backup_temp(dest))
+        except (OSError, sqlite3.Error) as exc:
+            raise self._backup_failed(dest, exc) from None
+
+    def _backup_seal(self, copied: dict, dest: Path) -> dict:
+        try:
+            return {**db.seal_backup(db.backup_temp(dest), dest), **copied}
+        except (OSError, sqlite3.Error, RuntimeError) as exc:
+            raise self._backup_failed(dest, exc) from None
+
+    def op_backup_create(self, args: dict) -> dict:
+        """backup.create in one go on the calling thread; a client's request goes through ``backup_create``."""
         dest = args.get("dest")
         if not isinstance(dest, str) or not dest:
             raise RpcError("bad_request", "backup.create requires dest path")
+        return self._backup_seal(self._backup_copy(Path(dest)), Path(dest))
+
+    def backup_create(self, args: dict) -> tuple[dict | None, tuple | None]:
+        """backup.create from a client: only the copy waits on the database thread. Checking, hashing and moving the
+        copy into place take seconds for a big database: they run on this connection's thread, so the requests of the
+        other clients are not queued behind them."""
+        dest = args.get("dest")
+        if not isinstance(dest, str) or not dest:
+            return None, ("bad_request", "backup.create requires dest path")
+        copied, error = self.on_database("backup.create", lambda: self._backup_copy(Path(dest)))
+        if error is not None:
+            return None, error
         try:
-            return self.database.create_backup(Path(dest))
-        except (OSError, sqlite3.Error) as exc:
-            self.log(f"backup.create to {dest} failed: {exc}")
-            code = "busy" if db.kind_of(exc) == "full" else "internal"
-            raise RpcError(code, f"backup.create failed: {exc}") from None
+            return self._backup_seal(copied, Path(dest)), None
+        except RpcError as exc:
+            return None, (exc.code, exc.message)
 
     def op_changes_since(self, args: dict) -> dict:
         assert self.database is not None
@@ -596,6 +632,8 @@ class Service:
         quiet = 1 if args.get("quiet") else 0
         if not isinstance(namespace, str) or not namespace or not isinstance(key, str) or not key:
             raise RpcError("bad_request", "kv.put requires non-empty namespace and key")
+        if len(namespace) > NAME_MAX or len(key) > NAME_MAX:
+            raise RpcError("bad_request", f"kv.put names are at most {NAME_MAX} characters")
         value_json = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
         now = time.time()
         conn = self.database.conn

@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import json
 import os
 import shutil
 import sqlite3
@@ -17,7 +18,7 @@ import tarfile
 import time
 from pathlib import Path
 
-from covey.core import state_adapter, state_router, web_backup
+from covey.core import local_paths, state_adapter, state_router, web_backup
 from covey.core.state import DAY, read_json, read_object, write_json
 from covey.state import version
 from covey.state.wal_ship import verify_sqlite_integrity
@@ -235,7 +236,9 @@ def create_backup(state, extra=()):
     base = folder / f"bridge-{time.time_ns()}"
     archive = base.with_suffix(".tar.gz")
     temporary = base.with_suffix(".tmp")
-    snapshot = base.with_suffix(".sqlite")
+    # The service writes its copy on this host's disk, not in backups/ (often a network disk): the copy, its check and
+    # its hash read and write the whole database, and only this process's streaming of it into the archive need cross.
+    snapshot = local_paths.state_cache_dir(state, "state-backup", probe_write=True) / f"{base.name}.sqlite"
     manifest = {}
     metadata = {"source_state": str(state.resolve()), "created_at": time.time()}
     try:
@@ -272,6 +275,8 @@ def create_backup(state, extra=()):
                 tar.addfile(info, io.BytesIO(data))
     finally:
         snapshot.unlink(missing_ok=True)
+        for leftover in snapshot.parent.glob(f".{snapshot.name}.*.tmp"):  # A copy the service did not finish.
+            leftover.unlink(missing_ok=True)
     os.chmod(temporary, 0o600)
     write_json(base.with_suffix(".manifest.json"), manifest, ensure_ascii=False, indent=2)
     write_json(base.with_suffix(".metadata.json"), metadata)
@@ -291,8 +296,10 @@ def verify_backup(archive, manifest=None):
     """Check every file of ``archive`` against ``manifest`` (default: its .manifest.json), a member read a chunk at a time."""
     if manifest is None:
         manifest = read_json(archive.with_name(archive.name.removesuffix(".tar.gz") + ".manifest.json"))
-        if "state_db" in _metadata(archive) and STATE_DB_MEMBER not in manifest:
-            raise ValueError("备份记着有状态库快照，清单里却没有")
+        # The snapshot goes with its metadata: a restore moves the snapshot's paths and turns DB mode on from it, so a
+        # backup with only one of the two (the metadata lost or edited) is refused rather than restored half.
+        if ("state_db" in _metadata(archive)) != (STATE_DB_MEMBER in manifest):
+            raise ValueError("备份的状态库快照和它的元数据对不上")
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
         if len(members) != len(manifest):
@@ -310,19 +317,65 @@ def verify_backup(archive, manifest=None):
     return manifest
 
 
+# What a restore leaves as it was in the database: the change feed and the counters, the claims and receipts (what a
+# message said), the saved replies (signed: one changed byte fails their check) and the memories (the user's words).
+RELOCATE_SKIP_TABLES = frozenset({"changes", "meta", "card_sequences", "client_ops", "verified_results", "memories",
+                                  "memory_codes", "memory_aliases"})
+# The plain text columns that hold a path; the others are words and names. A JSON column has its values moved, except a
+# ``*_raw_json`` one: the text of a question as it came, which a hash beside it checks.
+RELOCATE_PATH_COLUMNS = {"topics": frozenset({"workdir"}), "turns": frozenset({"trace_path"})}
+
+
+def _relocated(value, old: str, new: str):
+    """``value`` with each string under ``old`` (a directory with its trailing slash) moved under ``new``: a string that
+    only mentions the directory further on is words, and stays."""
+    if isinstance(value, str):
+        return new + value[len(old):] if value.startswith(old) else value
+    if isinstance(value, dict):
+        return {key: _relocated(each, old, new) for key, each in value.items()}
+    if isinstance(value, list):
+        return [_relocated(each, old, new) for each in value]
+    return value
+
+
 def _relocate_database(database: Path, old_root: str, new_root: str) -> None:
-    """A restored state database names the new directory where it named the old one: ``<old>/`` becomes ``<new>/`` in
-    every text column but the keys, as the JSON files are relocated. The change feed and meta are left as they were."""
+    """A restored state database names the new directory where it named the old one, as restore_backup moves the JSON
+    files' values: a path column, or a value of a JSON column, that starts with ``<old>/`` starts with ``<new>/`` instead,
+    the JSON written back whole (a quote or a backslash in the new directory's name stays valid JSON)."""
     old, new = old_root + "/", new_root + "/"
     with contextlib.closing(sqlite3.connect(database)) as conn, conn:
         tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
         for table in tables:
-            if table in ("changes", "meta"):
+            if table in RELOCATE_SKIP_TABLES:
                 continue
-            for _cid, column, kind, _notnull, _default, key in conn.execute(f'PRAGMA table_info("{table}")').fetchall():
-                if kind.upper() == "TEXT" and not key:
-                    conn.execute(f'UPDATE "{table}" SET "{column}" = replace("{column}", ?, ?) WHERE instr("{column}", ?) > 0',
-                                 (old, new, old))
+            columns = [column for _cid, column, kind, _notnull, _default, key in conn.execute(f'PRAGMA table_info("{table}")')
+                       if kind.upper() == "TEXT" and not key and (column in RELOCATE_PATH_COLUMNS.get(table, ())
+                                                                  or (column.endswith("_json") and not column.endswith("_raw_json")))]
+            if not columns:
+                continue
+            names = ", ".join(f'"{column}"' for column in columns)
+            updates = []
+            for rowid, *values in conn.execute(f'SELECT rowid, {names} FROM "{table}"'):
+                moved = {}
+                for column, raw in zip(columns, values):
+                    if not isinstance(raw, str):
+                        continue
+                    if not column.endswith("_json"):
+                        if raw.startswith(old):
+                            moved[column] = new + raw[len(old):]
+                        continue
+                    try:
+                        parsed = json.loads(raw)
+                    except ValueError:
+                        continue  # Not JSON: no value in it to move.
+                    relocated = _relocated(parsed, old, new)
+                    if relocated != parsed:
+                        moved[column] = json.dumps(relocated, ensure_ascii=False, separators=(",", ":"))
+                if moved:
+                    updates.append((rowid, moved))
+            for rowid, moved in updates:
+                assignments = ", ".join(f'"{column}" = ?' for column in moved)
+                conn.execute(f'UPDATE "{table}" SET {assignments} WHERE rowid = ?', [*moved.values(), rowid])
     if not verify_sqlite_integrity(database, immutable=False):
         raise ValueError("状态库换路径后 integrity_check 不通过")
 
@@ -348,24 +401,14 @@ def restore_backup(archive, destination):
     if "state_db" in metadata:
         if not verify_sqlite_integrity(database, immutable=True):
             raise ValueError("恢复出的状态库 integrity_check 不通过")
-        with contextlib.closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as conn:
+        with contextlib.closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as conn:
             found = conn.execute("SELECT v FROM meta WHERE k = 'schema_version'").fetchone()
         if found is None or int(found[0]) > version.SCHEMA_VERSION:
             raise ValueError("状态库没有表版本，或者比这个 Covey 新")
     if metadata:
         old_root = metadata["source_state"]
-
-        def relocate(value):
-            if isinstance(value, str) and value.startswith(old_root + "/"):
-                return str(destination.resolve()) + value[len(old_root) :]
-            if isinstance(value, dict):
-                return {k: relocate(v) for k, v in value.items()}
-            if isinstance(value, list):
-                return [relocate(v) for v in value]
-            return value
-
         for path in destination.rglob("*.json"):
-            write_json(path, relocate(read_json(path)), ensure_ascii=False)
+            write_json(path, _relocated(read_json(path), old_root + "/", f"{destination.resolve()}/"), ensure_ascii=False)
         if "state_db" in metadata:
             _relocate_database(database, old_root, str(destination.resolve()))
             write_json(destination / "state" / "mode.json", {"mode": "db"})
@@ -413,7 +456,7 @@ def remove_backup(name):
     """Remove one backup of ``old_backups``: its archive or leftover .tmp, manifest and metadata."""
     path = Path(name)
     base = path.name.removesuffix(".tar.gz")
-    for suffix in (".tar.gz", ".tmp", ".sqlite", ".manifest.json", ".metadata.json"):
+    for suffix in (".tar.gz", ".tmp", ".manifest.json", ".metadata.json"):
         (path.parent / (base + suffix)).unlink(missing_ok=True)
 
 

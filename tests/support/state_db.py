@@ -89,10 +89,11 @@ class DiskGuard:
 
 
 def db_home(test: unittest.TestCase) -> Home:
-    """A Home whose state directory says ``mode="db"`` with its service answering; COVEY_LOCK_ROOT is the Home's. Covey's
-    code touching a path the database keeps as a file fails the test (DiskGuard)."""
+    """A Home whose state directory says ``mode="db"`` with its service answering; COVEY_LOCK_ROOT is the Home's, and so
+    is the host-local cache (a backup's database copy goes there). Covey's code touching a path the database keeps as a
+    file fails the test (DiskGuard)."""
     home = local_home(test)
-    patcher = mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(home.locks)})
+    patcher = mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(home.locks), "XDG_CACHE_HOME": str(home.root / "cache")})
     patcher.start()
     test.addCleanup(patcher.stop)
     for reset in (file_cache.reset, state_adapter.reset_mode_cache, state_adapter.close_clients,

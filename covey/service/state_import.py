@@ -19,7 +19,7 @@ import time
 import uuid
 import zlib
 
-from covey.core import memstore, migrate as core_migrate, project_memory
+from covey.core import memstore, migrate as core_migrate, project_memory, state_codecs
 from covey.state import schema, version
 
 DEFAULT_WORKERS = 16
@@ -2529,12 +2529,11 @@ def _build_generic_unit(root: Path, unit_key: str, stamps: list[FileStamp]) -> U
                     SHORT_OP_TTL_SECONDS if scope in ("inbound", "stranger") else 0
                 )
                 expires_at = _parse_ts(parsed.get("expires_at"), (created_at + ttl) if ttl > 0 else 0.0)
-                status = "done" if parsed.get("completed") else _as_str(parsed.get("status"), "done")
                 ops.append(_row_op("client_ops", {
                     "scope": scope,
                     "op_id": op_id,
                     "req_hash": _as_str(parsed.get("req_hash"), ""),
-                    "status": status,
+                    "status": state_codecs.client_op_status(parsed),
                     "holder_pid": _as_int(parsed.get("pid"), 0),
                     "holder_start": _as_int(parsed.get("proc_start"), 0),
                     "holder_boot": _as_str(parsed.get("boot_id"), ""),

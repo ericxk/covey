@@ -31,6 +31,7 @@ TRUNCATE_BYTES = 16 * 1024 * 1024
 MIGRATIONS = (
     (1, schema.SCHEMA_V1_DDL),
     (2, schema.SCHEMA_V2_DDL),
+    (3, schema.SCHEMA_V3_DDL),
 )
 # SQLite's primary result codes (sqlite3.h) and, for a Python before 3.11 (no sqlite_errorcode), their messages' words.
 CODE_KINDS = {10: "lost", 14: "lost", 11: "corrupt", 26: "corrupt", 13: "full", 5: "locked", 6: "locked"}
@@ -230,47 +231,54 @@ class Database:
             "latest_seq": self.latest_change_seq(),
         }
 
-    def create_backup(self, dest_path: Path) -> dict:
-        """Create a consistent standalone SQLite backup via ``sqlite3.backup()`` and verify ``PRAGMA integrity_check``."""
-        dest = Path(dest_path)
-        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+    def copy_to(self, tmp: Path) -> dict:
+        """Copy the database as of now into ``tmp`` (``sqlite3.backup()``): the part of a backup that needs the open
+        connection, so the database thread's; ``seal_backup`` checks, hashes and moves the copy into place elsewhere."""
+        tmp.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with contextlib.suppress(FileNotFoundError):
             tmp.unlink()
         dst = sqlite3.connect(str(tmp), timeout=0)
         try:
             self.conn.backup(dst)
             dst.commit()
-            if dst.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                raise RuntimeError("backup integrity_check failed")
         except BaseException:
             dst.close()
             with contextlib.suppress(OSError):
                 tmp.unlink()
             raise
         dst.close()
-        os.chmod(tmp, 0o600)
-        digest = hashlib.sha256()
-        with open(tmp, "rb") as handle:
-            while True:
-                chunk = handle.read(1024 * 1024)
-                if not chunk:
-                    break
-                digest.update(chunk)
-        size = tmp.stat().st_size
-        os.replace(tmp, dest)
-        place.fsync_dir(dest.parent)
-        return {
-            "path": str(dest),
-            "sha256": digest.hexdigest(),
-            "bytes": size,
-            "epoch": self.epoch,
-            "generation": self.generation,
-        }
+        return {"epoch": self.epoch, "generation": self.generation}
 
     def close(self) -> None:
         """Close the connection without an unconditional PASSIVE checkpoint so unshipped WAL frames stay intact."""
         self.conn.close()
+
+
+def backup_temp(dest: Path) -> Path:
+    """Where a backup to ``dest`` is copied first: beside it, hidden, this process's."""
+    return dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+
+
+def seal_backup(tmp: Path, dest: Path) -> dict:
+    """Check the copy at ``tmp`` (``PRAGMA integrity_check``), hash it and move it to ``dest``; a copy that fails is
+    removed. Needs no database connection: the service runs it off its database thread."""
+    try:
+        with contextlib.closing(sqlite3.connect(str(tmp), timeout=0)) as check:
+            if check.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError("backup integrity_check failed")
+        os.chmod(tmp, 0o600)
+        digest = hashlib.sha256()
+        with open(tmp, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        size = tmp.stat().st_size
+        os.replace(tmp, dest)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    place.fsync_dir(dest.parent)
+    return {"path": str(dest), "sha256": digest.hexdigest(), "bytes": size}
 
 
 def migrate(conn: sqlite3.Connection) -> dict[str, str]:

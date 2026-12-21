@@ -294,6 +294,18 @@ def as_str(value, default: str = "") -> str:
     return value if isinstance(value, str) else (default if value is None else str(value))
 
 
+def client_op_status(doc: dict) -> str:
+    """The ``client_ops`` status of a marker's record: done once it completed or noted a fate (what the inbound ledger
+    reads as handled), claimed while a holder has it in flight, else what the record says (done when it says nothing).
+    """
+    if any(doc.get(field) for field in ("completed", "fate")):  # Two marks of a handled event, not one field's aliases.
+        return "done"
+    if doc.get("in_flight") is True:
+        return "claimed"
+    status = doc.get("status")
+    return status if isinstance(status, str) and status else "done"
+
+
 def relativize_path(state_dir: Path, raw: str) -> str:
     """Store state-internal artifact paths relative to ``state_dir`` while keeping external paths verbatim."""
     if not raw or not isinstance(raw, str):

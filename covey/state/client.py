@@ -36,10 +36,10 @@ class Uncertain(Unreachable):
 
 
 # Ops that read, or whose second run leaves what the first left (or, for counters, only a gap): asked again on their
-# own after an answer that never came. client_op.claim is here because the service hands a holder its own claim back.
+# own after an answer that never came.
 _REPLAY_SAFE = frozenset({
     "ping", "status", "kv.get", "kv.list", "table.get", "table.list", "table.count", "meta.get", "changes.since",
-    "changes.watch", "kv.put", "kv.delete", "meta.put", "meta.next_seq", "meta.raise_seq", "client_op.claim",
+    "changes.watch", "kv.put", "kv.delete", "meta.put", "meta.next_seq", "meta.raise_seq",
     "client_op.finish", "client_op.put", "client_op.delete", "topic.mark_seen", "channel.delete",
 })
 
@@ -47,6 +47,10 @@ _REPLAY_SAFE = frozenset({
 def _step_replay_safe(op: str, args: dict) -> bool:
     if op in ("table.upsert", "table.delete"):
         return args.get("expect_rev") is None
+    if op == "client_op.claim":
+        # The service hands the call naming the claim's attempt its own claim back; without one a resend would find
+        # the claim it made taken.
+        return bool(args.get("attempt"))
     if op == "channel.upsert":
         row = args.get("row") if isinstance(args.get("row"), dict) else {}
         return bool(row.get("message_id")) or args.get("match_empty_msg", True) is not False

@@ -435,6 +435,12 @@ _SCHEMA_V2_PART2: tuple[str, ...] = (
 
 SCHEMA_V2_DDL: tuple[str, ...] = _SCHEMA_V2_PART1 + _SCHEMA_V2_PART2
 
+# Version 3: a claim keeps the call that made it (``attempt``). A resend of that call gets the claim back; another call
+# of the same process does not (ops.py client_op.claim).
+SCHEMA_V3_DDL: tuple[str, ...] = (
+    "ALTER TABLE client_ops ADD COLUMN attempt TEXT NOT NULL DEFAULT ''",
+)
+
 DOMAIN_TABLES: tuple[str, ...] = (
     "changes",
     "client_ops",

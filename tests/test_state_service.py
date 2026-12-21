@@ -2037,7 +2037,7 @@ class TieredChaosTest(unittest.TestCase):
             with self.assertRaises(client.Refused) as mf_err:
                 client.request(svc.socket, "mode.flip", {"to": "db"})
             self.assertEqual(mf_err.exception.code, "busy")
-        with mock.patch.object(svc.database, "create_backup", side_effect=OSError(errno.EDQUOT, "quota")):
+        with mock.patch.object(svc.database, "copy_to", side_effect=OSError(errno.EDQUOT, "quota")):
             with self.assertRaises(client.Refused) as bk_err:
                 client.request(svc.socket, "backup.create", {"dest": str(state2 / "bak.sqlite")})
             self.assertEqual(bk_err.exception.code, "busy")
@@ -2286,17 +2286,17 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
         return folder, svc, thread
 
     def test_protocol_versions_and_v3_handshake_compatibility(self):
-        self.assertEqual(version.SERVICE_VERSION, 4)
+        self.assertEqual(version.SERVICE_VERSION, 5)
         self.assertEqual(version.PROTO_MIN, 1)
         self.assertEqual(version.PROTO_MAX, 3)
-        self.assertEqual(version.SCHEMA_VERSION, 2)
+        self.assertEqual(version.SCHEMA_VERSION, 3)
         self.assertEqual(version.CLIENT_PROTO, 2)
         self.assertEqual(server.WATCHERS_MAX, 16)
         self.assertNotIn("changes.watch", server.DATABASE_OPS)
 
         _, svc, _ = self._start_local_service()
         info = client.ping(svc.socket)
-        self.assertEqual((info["service_version"], info["proto_min"], info["proto_max"]), (4, 1, 3))
+        self.assertEqual((info["service_version"], info["proto_min"], info["proto_max"]), (5, 1, 3))
 
         with client.connect(svc.socket, 5.0) as sock:
             default_hello = client.introduce(sock, "bridge", "", 5.0)

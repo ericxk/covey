@@ -857,7 +857,7 @@ def topic_turns(state_dir: Path, topic_id: str, oldest_first: bool = False, **fi
     if not topic_id:
         return
     if state_adapter.is_db_mode(state_dir):
-        rows = [record for _, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, **filters)]
+        rows = [record for _, record in state_router.topic_turn_rows(state_dir, topic_id, filters)]
         rows.sort(key=job_archive.job_number, reverse=not oldest_first)
         yield from rows
         return
@@ -878,8 +878,11 @@ def topic_window(state_dir: Path, topic_id: str, **filters) -> list[dict[str, An
     records, none moved back for it. ``filters`` as for ``topic_turns``."""
     from covey.core import job_archive
     if state_adapter.is_db_mode(state_dir):
-        rows = [record for _, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, readonly=True, **filters)]
-        return sorted(rows, key=job_archive.job_number)
+        rows = state_router.topic_turn_rows(state_dir, topic_id, filters)
+        hot = [record for month, record in rows if not month]
+        archived = sorted((record for month, record in rows if month), key=job_archive.job_number,
+                          reverse=True)[:max(job_archive.TURNS_KEPT - len(hot), 0)]
+        return sorted([*hot, *archived], key=job_archive.job_number)
     hot = {path.name: record for path, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, readonly=True,
                                                                                                 **filters)}
     room = job_archive.TURNS_KEPT - len(hot)

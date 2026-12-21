@@ -1029,12 +1029,11 @@ def _write_target(state_dir: Path, target: RouteTarget, value) -> None:
                 break
         now = time.time()
         exp = (now + ttl) if ttl > 0 else 0.0
-        status_val = "done" if doc.get("completed") else codecs.as_str(doc.get("status"), "done") or "done"
         adapter.finish_client_op(
             state_dir,
             target.sub_kind,
             target.key,
-            status=status_val,
+            status=codecs.client_op_status(doc),
             fate=codecs.as_str(doc.get("fate"), ""),
             result_rev=codecs.as_int(doc.get("result_rev"), 0),
             result_seq=codecs.as_int(doc.get("result_seq"), 0),
@@ -1296,6 +1295,20 @@ def _matches_post(record: dict, post_filters: dict) -> bool:
 
 _TURN_FILTER_COLS = {"topic_id": "topic_id", "chat_id": "legacy_chat_id", "job_id": "job_id", "status": "status", "request_id": "request_id"}
 _QUESTION_FILTER_COLS = {"topic_id": "topic_id", "chat_id": "legacy_chat_id", "job_id": "job_id", "status": "status", "request_id": "request_id"}
+
+
+def topic_turn_rows(state_dir: Path | str, topic_id: str, filters: dict | None = None) -> list[tuple[str, dict]]:
+    """A topic's job records in a DB-mode state directory, those of jobs/ and of every archive month alike: (its archive
+    month, '' for jobs/; the record). A job is one row of the turns table wherever it lies, so none comes twice."""
+    where, post = _sql_filters(_TURN_FILTER_COLS, filters)
+    where["topic_id"] = topic_id
+    root = Path(state_dir)
+    found = []
+    for row in adapter.list_all(state_dir, "turns", where=where, columns="full"):
+        doc = codecs.decode_turn_row(root, row)
+        if _matches_post(doc, post):
+            found.append((str(row.get("archived_month") or ""), doc))
+    return found
 
 
 def list_routed_directory(
