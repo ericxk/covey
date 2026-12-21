@@ -576,7 +576,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_PROXY_PROFILE` | `app/proxy/proxy.py`、`feishu/docs.py` | 空：代答不可用；笔记飞书同步改探默认 profile | 否 |
 | `COVEY_PROXY_GROUP_NAME` | `app/proxy/proxy.py` | `代答`：第一次开启代答时新建的群名 | 否 |
 | `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`（配了锁根即自动启用本机实时通道）、`core/turn_index.py`（老对话全文索引放在锁根里）、`core/lock_root.py`、`service/install.py`、`service/manager.py`、`service/doctor.py`、`service/state_host.py`（状态服务的 socket 放在锁根里）、`service/hub_host.py`（Hub 单实例锁与控制/隧道 socket 放在锁根里）、`hub/state_bridge.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)），老对话全文索引只在状态目录在本地盘时建在状态目录里；设了后同机服务共用锁目录、自动启用本机实时通道，老对话全文索引建在锁目录里 | 否 |
-| `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py`、`service/state_host.py`（只有 Manager 下的 Bridge 才看护状态服务）、`service/hub_host.py`（只有 Manager 下的 Bridge 才兜底看护 Hub） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
+| `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py`、`service/state_host.py`（只有 Manager 下的 Bridge 才看护状态服务）、`service/hub_host.py`（只有 Manager 下的 Bridge 才看护 Hub） | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
 | `COVEY_TASK_DIR`（旧名 `LARK_BRIDGE_TASK_DIR`） | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/local_paths.py`（忽略任务壳注入的 `XDG_*` 临时缓存目录）、`core/turn_cli.py`、`service/manager.py`（有它或它的旧名就是在一轮的 shell 里：拉起的 Manager 不带那一轮自己的标记和中继地址；旧版本的任务进程只设旧名） | 任务进程给本轮命令设置，不要手设 | 否 |

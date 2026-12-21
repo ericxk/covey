@@ -3173,7 +3173,7 @@ def run_round2(
     try:
         meta_state_row = conn.execute("SELECT v FROM meta WHERE k = 'import_state'").fetchone()
         if meta_state_row is not None and str(meta_state_row[0]) == "finalized":
-            raise RuntimeError("staging_db 已完成 Round 2 收尾（finalized），禁止重复执行 round2，请从 round1 重新预导入")
+            raise RuntimeError("staging_db 已做完 Round 2 收尾（finalized），禁止重复执行 round2，请从 round1 重新预导入")
         existing_tables = {
             str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
         }
@@ -3327,7 +3327,7 @@ def run_round2(
                 raise RuntimeError(f"Round 2 收尾 wal_checkpoint(TRUNCATE) 未清空 WAL：{ckpt}")
             jmode = conn.execute("PRAGMA journal_mode=DELETE").fetchone()
             if jmode is None or str(jmode[0]).lower() != "delete":
-                raise RuntimeError(f"Round 2 收尾切换 journal_mode=DELETE 失败：{jmode}")
+                raise RuntimeError(f"Round 2 收尾切换 journal_mode=DELETE 未切回：{jmode}")
     finally:
         conn.close()
 

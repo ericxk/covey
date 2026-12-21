@@ -1562,7 +1562,7 @@ def main(argv: list[str] | None = None) -> int:
     imp.add_argument("state_dir", help="源状态目录路径")
     imp.add_argument("staging_db", help="目标 staging SQLite 路径")
     imp.add_argument("phase", nargs="?", choices=("round1", "round2", "both"), default="both", help="导入轮次")
-    imp.add_argument("-w", dest="workers", type=int, default=state_import.DEFAULT_WORKERS, help="并发扫描与解析线程数")
+    imp.add_argument("-w", dest="workers", type=int, default=state_import.DEFAULT_WORKERS, help="扫描与解析的并发路数")
     imp.add_argument(
         "-m",
         dest="run_migrate",
@@ -1575,7 +1575,7 @@ def main(argv: list[str] | None = None) -> int:
     ver = sub.add_parser("verify", help="对源状态目录与 staging SQLite 执行四层全量对拍")
     ver.add_argument("state_dir", help="源状态目录路径")
     ver.add_argument("staging_db", help="目标 staging SQLite 路径")
-    ver.add_argument("-w", dest="workers", type=int, default=state_import.DEFAULT_WORKERS, help="并发扫描线程数")
+    ver.add_argument("-w", dest="workers", type=int, default=state_import.DEFAULT_WORKERS, help="扫描的并发路数")
     ver.add_argument("-j", dest="as_json", action="store_true", help="JSON 输出")
 
     args = parser.parse_args(argv)
