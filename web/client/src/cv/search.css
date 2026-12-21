@@ -30,10 +30,12 @@
   background: transparent;
   color: var(--t1);
   font: inherit;
+  text-overflow: ellipsis;
 }
 
 .cv .sr-in input::placeholder {
   color: var(--t3);
+  text-overflow: ellipsis;
 }
 
 .cv .sr-in button {

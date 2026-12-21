@@ -815,9 +815,9 @@ const ProjectPage: React.FC = () => {
                 </span>
               ) : null}
               {canNewHere ? (
-                <Link to={newTo} className="btn sm pj-new-btn" title={`在「${p.title}」下直接开新话题`} aria-label="新话题" data-testid="project-new-topic-btn">
+                <Link to={newTo} className="btn sm pj-new-btn" title={`在「${p.title}」下新建话题`} aria-label="新建话题" data-testid="project-new-topic-btn">
                   <Plus aria-hidden="true" />
-                  <span className="pj-new-tx">新话题</span>
+                  <span className="pj-new-tx">新建话题</span>
                 </Link>
               ) : null}
               {halted && !narrowTabs ? null : (
@@ -986,7 +986,7 @@ const ProjectPage: React.FC = () => {
                 <div className="pj-nolead" data-testid="project-nolead">
                   <p>这个专项还没有负责人对话。在专项里开个新话题，或者带着专项名去找管家说。</p>
                   <div className="pj-nolead-acts">
-                    {canNewHere ? <Link className="btn pri" to={newTo}><Plus aria-hidden="true" />开新话题</Link> : null}
+                    {canNewHere ? <Link className="btn pri" to={newTo}><Plus aria-hidden="true" />新建话题</Link> : null}
                     <button type="button" className="btn" onClick={toButler}>找管家说</button>
                   </div>
                 </div>

@@ -33,6 +33,25 @@ export interface SearchGroup {
 }
 
 const norm = (s: string): string => s.toLowerCase().replace(/\s+/gu, ' ').trim();
+
+/** 扩展设置块是否归属「代答」页签（显式声明 tab='proxy'，或未声明 tab 且为 agent_anywhere 且已启用代答） */
+export function isProxyExtensionSection(s: SettingsExtensionSection, hasProxy?: boolean): boolean {
+  return s.tab === 'proxy' || (!s.tab && s.key === 'agent_anywhere' && Boolean(hasProxy));
+}
+
+/** 模型页页脚引导主语：仅提及实际挂在「代答」页签的入口，避免与本页已展示的扩展配置互相矛盾 */
+export function configProxyFooterSubject(
+  hasProxy: boolean,
+  extensions: readonly SettingsExtensionSection[] = [],
+): string {
+  const hasAgentInProxy: boolean = extensions.some(
+    (s: SettingsExtensionSection) => isProxyExtensionSection(s, hasProxy) && s.key === 'agent_anywhere',
+  );
+  if (hasProxy && hasAgentInProxy) return '代答和任意会话 /agent 的模型';
+  if (hasProxy) return '代答的模型';
+  if (hasAgentInProxy) return '任意会话 /agent 的模型';
+  return '';
+}
 const termsOf = (q: string): string[] => norm(q).split(' ').filter((t: string) => t.length > 0);
 const has = (hay: string, terms: string[]): boolean => terms.every((t: string) => hay.includes(t));
 
@@ -348,8 +367,7 @@ export function searchGroups(
   // 扩展（按 tab 归属到 proxy 或 config，全部纳入搜索）
   if (cfg?.extensions?.length) {
     for (const ext of cfg.extensions) {
-      const wantsProxy = ext.tab === 'proxy' || (!ext.tab && ext.key === 'agent_anywhere');
-      const targetTab = wantsProxy && pxLabel ? 'proxy' : (cfgLabel ? 'config' : null);
+      const targetTab = isProxyExtensionSection(ext, Boolean(pxLabel)) && pxLabel ? 'proxy' : (cfgLabel ? 'config' : null);
       const targetLabel = targetTab ? label(targetTab) : null;
       if (!targetTab || !targetLabel) continue;
       const hay = norm([

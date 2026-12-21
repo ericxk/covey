@@ -742,4 +742,27 @@ test('手机高频交互与触控精修守卫：输入栏不藏模型且提走�
   const mcvCss = readCv('memorycanvas.css');
   assert.match(mcvCss, /\.cv \.mcv-grip,\.cv \.mcv-hov\{display:none\}/u, '手机记忆页不常驻整屏操作行，避免列表拉长和满屏误删');
   assert.match(mcvCss, /\.cv \.ProseMirror-focused \.mcv-item\.cur \.mcv-hov\{display:flex\}/u, '手机记忆页点击聚焦当前条即显示操作行');
+
+  // 过程栏按钮手机去阴影紧凑条、手机专项话题两行轻堆叠、桌面专项列表对齐与新建话题文案统一回归守卫
+  const mConvCss = readCv('m/conversation.css');
+  for (const sel of ['.cv.m .ps-chip', '.cv.m .ps-trunc-btn', '.cv.m .ps-tpill']) {
+    const re = new RegExp(`${sel.replace(/\./gu, '\\.')}\\s*\\{[^}]*box-shadow:\\s*none`, 'u');
+    assert.match(mConvCss, re, `${sel} 必须显式清掉 box-shadow，防止手机端出现 44px 直角线框`);
+  }
+  assert.match(mConvCss, /\.cv\.m \.ps-fold-btn,\s*\.cv\.m \.ps-more-btn\s*\{[^}]*box-shadow:\s*none/u, '过程栏折叠按钮须清掉 box-shadow');
+  assert.match(mConvCss, /\.cv\.m \.ps-ch-more\s*\{[^}]*background:\s*transparent/u, '手机端章节折叠条须去掉内嵌灰盒保持单行紧凑');
+
+  const ptvTsx = readCv('ProjectTopicsView.tsx');
+  assert.match(ptvTsx, /className="m-pjt-meta"/u, '手机端专项话题列表须改为两行轻堆叠，第二行放 T 号与时间');
+  assert.doesNotMatch(ptvTsx, /<span>开新话题<\/span>/u, '专项话题页新建按钮文案须统一为「新建话题」');
+
+  const projectsTsx = readCv('ProjectsPage.tsx');
+  assert.match(projectsTsx, /className="pl-dot-sp"/u, '桌面专项列表非活跃行须保留圆点占位以对齐标题列');
+  const secCompatCss = readCv('secondary-compat.css');
+  assert.match(secCompatCss, /\.cv \.pl-row \.a-tbadge[\s\S]*?min-width:\s*calc\(var\(--tw,\s*4\)\s*\*\s*1ch\s*\+\s*12px\)/u, '桌面专项列表 T 号胶囊须按 --tw 对齐列宽');
+
+  for (const file of ['Board.tsx', 'ProjectPage.tsx', 'ButlerPage.tsx', 'ProjectTopicsView.tsx', 'SplitPaneMoreMenu.tsx']) {
+    const src = readCv(file);
+    assert.doesNotMatch(src, /<span[^>]*>(?:新话题|开新话题)<\/span>/u, `${file} 新建话题按钮文案须统一为「新建话题」`);
+  }
 });

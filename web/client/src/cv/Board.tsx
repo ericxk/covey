@@ -1172,7 +1172,7 @@ const Board: React.FC = () => {
                 <AutonomyCapsule />
                 <Link to="/new" className="btn sm pri nb-new-btn" data-testid="board-new-topic-btn">
                   <Plus aria-hidden="true" />
-                  <span>新话题</span>
+                  <span>新建话题</span>
                 </Link>
               </>
             )}

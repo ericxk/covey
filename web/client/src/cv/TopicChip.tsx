@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom';
 import { fetchTopicByNumber } from '@client/src/api/workbench';
 import { mergeCatalogTopicIndex, useTopicIndexStore, type TopicIndex } from '@client/src/lib/topicIndex';
 import { rememberTopicHint } from './archiveFetchState';
-import { topicColor, topicIndex } from './look.gen';
 import { usePaneContext, usePaneNavigate } from './PaneContext';
 import { HAS_TOPIC_NUM_RE, resolvedTopicPath, splitTopicText, topicChipHref } from './topicRef';
 import './topic-chip.css';
@@ -30,7 +29,7 @@ export interface TopicChipProps {
 
 /**
  * 全站统一可点击 T 号轻量芯片：
- * - 带 12 色话题圆点（number * 5 mod 12）与真实站内 href（支持右键复制链接、中键/⌘+点击新签打开）；
+ * - 带真实站内 href（支持右键复制链接、中键/⌘+点击新签打开），不内嵌哈希色圆点以免与相邻状态点冲突；
  * - 命中近期快照或已预热索引时直指 /topics/:key（桌面 Alt+点击由外壳捕获直接分屏）；
  * - 未命中近 30 天快照的更早话题渲染为轻虚线芯片（href="/topics/num/:number"），点击时按需调 /api/topics/by-number/:number
  *   实时解析真实 key 并回填索引后跳转（Alt+点击同样支持解析后直接分屏）。
@@ -56,8 +55,6 @@ export const TopicChip: React.FC<TopicChipProps> = ({
   const busyTimerRef = useRef<number>(0);
   const inFlightRef = useRef<boolean>(false);
 
-  const idx: number = topicIndex(number);
-  const color: string | null = topicColor(number);
   const href: string = topicChipHref(number, resolvedKey);
   const cls: string = [
     't-chip',
@@ -134,11 +131,9 @@ export const TopicChip: React.FC<TopicChipProps> = ({
       data-topic-number={String(number)}
       data-topic-title={title || undefined}
       data-legacy={legacy ? '1' : undefined}
-      style={color ? ({ '--tc': `var(--ui-tid-${idx}-fg, ${color})` } as React.CSSProperties) : undefined}
       onClick={handleClick}
       onDoubleClick={(e: React.MouseEvent<HTMLAnchorElement>) => e.stopPropagation()}
     >
-      <span className="t-chip-dot" aria-hidden="true" />
       <span className="t-chip-num">T{number}</span>
       {title ? <span className="t-chip-title">{title}</span> : null}
       {badge ? <span className="t-chip-tag">{badge}</span> : null}

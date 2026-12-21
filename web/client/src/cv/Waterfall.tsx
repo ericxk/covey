@@ -1049,7 +1049,9 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                                           }));
                                         }}
                                       >
-                                        {visibleLimit > defaultChLimit ? '再展开较早' : '展开较早'} {Math.min(STEPS_PAGE_SIZE, chSteps.hidden)} 步（本段还剩 {chSteps.hidden} 步）
+                                        {desktop
+                                          ? `${visibleLimit > defaultChLimit ? '再展开较早' : '展开较早'} ${Math.min(STEPS_PAGE_SIZE, chSteps.hidden)} 步（本段还剩 ${chSteps.hidden} 步）`
+                                          : `${visibleLimit > defaultChLimit ? '再展开' : '展开较早'} ${Math.min(STEPS_PAGE_SIZE, chSteps.hidden)} 步（剩 ${chSteps.hidden}）`}
                                       </button>
                                       <button
                                         type="button"

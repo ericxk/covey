@@ -30,6 +30,7 @@
 .cv .pl-when{font:12px var(--mono);color:var(--t4)}
 .cv .pl-hot{border-top:1px solid var(--line)}
 .cv .pl-row{display:flex;align-items:center;gap:8px;min-height:44px;padding:0 12px;color:var(--t2);font-size:13px;min-width:0}
+.cv .pl-dot-sp{width:7px;height:7px;flex:none}
 .cv .pl-row.is-calm .pl-tt{color:var(--t2)}
 .cv .pl-row.is-calm .pl-st{color:var(--t4);font-family:var(--mono)}
 .cv .pl-row+.pl-row{border-top:1px solid color-mix(in srgb,var(--line) 60%,transparent)}

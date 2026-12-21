@@ -178,7 +178,7 @@ const CardTopicList: React.FC<{
         const calm: boolean = !hotKeys.has(t.key);
         return (
           <Link key={t.key} to={`/topics/${encodeURIComponent(t.key)}`} className={`pl-row${calm ? ' is-calm' : ''}`}>
-            {v.live ? <Dot tone={k} /> : null}
+            {v.live ? <Dot tone={k} /> : <span className="pl-dot-sp" aria-hidden="true" />}
             <TopicBadge number={t.number} />
             <span className="pl-tt">{t.title}</span>
             <span className={`pl-st short tone-${k}`}>{sec ? fmtDur(sec, false) : calm ? shortWhen(t.updated_at, now) : v.word}</span>
@@ -302,7 +302,7 @@ const ButlerCard: React.FC<{
           </div>
         </Link>
         {launchOn ? (
-          <Link to="/new" className="pl-add" aria-label="在管家下开新话题" title="在管家下开新话题" data-testid="projects-butler-new-btn">
+          <Link to="/new" className="pl-add" aria-label="在管家下新建话题" title="在管家下新建话题" data-testid="projects-butler-new-btn">
             <Plus aria-hidden="true" />
           </Link>
         ) : null}
@@ -350,8 +350,8 @@ const ProjectCard: React.FC<{ x: View; now: number; snap: SnapshotResponse; canN
           <Link
             to={`/new?project=${encodeURIComponent(p.key)}`}
             className="pl-add"
-            aria-label={`在专项 ${p.title} 下开新话题`}
-            title={`在「${p.title}」下开新话题`}
+            aria-label={`在专项 ${p.title} 下新建话题`}
+            title={`在「${p.title}」下新建话题`}
             data-testid="projects-card-new-btn"
           >
             <Plus aria-hidden="true" />

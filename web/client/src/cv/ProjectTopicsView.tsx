@@ -162,6 +162,16 @@ export const ProjectTopicsView: React.FC<{
   const showSearch: boolean = topics.length > 5 || displayTopicTotal > 5;
   const showInlineNew: boolean = !desktop && canNewHere;
   const briefUrl: string = base ? `${base}/brief` : `/projects/${encodeURIComponent(project.key)}/brief`;
+  const logoChars: number = useMemo(() => {
+    let most = 4;
+    for (const t of topics) {
+      if (t.number) most = Math.max(most, String(t.number).length + 1);
+    }
+    for (const r of olderRows) {
+      if (r.number) most = Math.max(most, String(r.number).length + 1);
+    }
+    return most;
+  }, [topics, olderRows]);
 
   const renderTopicRow = (it: ProjTopicItem, _idx: number, p: RowProps | null): React.ReactNode => {
     const { topic: t, view: v, preview } = it;
@@ -172,26 +182,51 @@ export const ProjectTopicsView: React.FC<{
     return (
       <div ref={p?.ref} data-index={p?.['data-index']} className="m-pjt-card" data-testid={`project-topic-row-${t.number ? `T${t.number}` : t.key}`}>
         <Link to={`/topics/${encodeURIComponent(t.key)}`} className="m-pjt-row">
-          <span className="m-pjt-lead" aria-hidden="true">
-            {v.live || v.unreadResult ? <Dot tone={tone} /> : <span className="m-pjt-dot-sp" />}
-            <TopicBadge number={t.number} />
-          </span>
-          <span className="m-pjt-body">
-            <span className="m-pjt-top">
-              <b className="m-pjt-title">{t.title}</b>
-              <span className={`m-pjt-st short tone-${tone}`}>{statusText}</span>
-            </span>
-            {dv.phase || preview ? (
-              <span className="m-pjt-sub">
+          {desktop ? (
+            <>
+              <span className="m-pjt-lead" aria-hidden="true">
+                {v.live || v.unreadResult ? <Dot tone={tone} /> : <span className="m-pjt-dot-sp" />}
+                <TopicBadge number={t.number} />
+              </span>
+              <span className="m-pjt-body">
+                <span className="m-pjt-top">
+                  <b className="m-pjt-title">{t.title}</b>
+                  <span className={`m-pjt-st short tone-${tone}`}>{statusText}</span>
+                </span>
+                {dv.phase || preview ? (
+                  <span className="m-pjt-sub">
+                    {dv.phase ? (
+                      <span className={`m-del-tag short tone-${dv.phaseTone}${dv.held ? ' is-held' : ''}${dv.measured === false ? ' is-unmeasured' : ''}`}>
+                        {dv.phase}
+                      </span>
+                    ) : null}
+                    {preview ? <span className="m-pjt-prev">{preview}</span> : null}
+                  </span>
+                ) : null}
+              </span>
+            </>
+          ) : (
+            <span className="m-pjt-body">
+              <span className="m-pjt-top">
+                <b className="m-pjt-title">{t.title}</b>
+              </span>
+              <span className="m-pjt-meta">
+                {v.live || v.unreadResult ? <Dot tone={tone} /> : null}
+                <TopicBadge number={t.number} />
+                <span className={`m-pjt-st short tone-${tone}`}>{statusText}</span>
                 {dv.phase ? (
                   <span className={`m-del-tag short tone-${dv.phaseTone}${dv.held ? ' is-held' : ''}${dv.measured === false ? ' is-unmeasured' : ''}`}>
                     {dv.phase}
                   </span>
                 ) : null}
-                {preview ? <span className="m-pjt-prev">{preview}</span> : null}
               </span>
-            ) : null}
-          </span>
+              {preview ? (
+                <span className="m-pjt-sub">
+                  <span className="m-pjt-prev">{preview}</span>
+                </span>
+              ) : null}
+            </span>
+          )}
         </Link>
         {!desktop ? (
           <button
@@ -208,7 +243,12 @@ export const ProjectTopicsView: React.FC<{
   };
 
   return (
-    <div ref={scrollerRef} className={`scroll m-pjt-page${desktop ? ' is-desktop' : ''}`} data-testid="project-topics-page">
+    <div
+      ref={scrollerRef}
+      className={`scroll m-pjt-page${desktop ? ' is-desktop' : ''}`}
+      style={{ '--tw': logoChars } as React.CSSProperties}
+      data-testid="project-topics-page"
+    >
       <div className="m-pjt-inner">
         {desktop ? (
           <div className="m-pjt-dhead" data-testid="project-topics-desktop-head">
@@ -251,7 +291,7 @@ export const ProjectTopicsView: React.FC<{
               {showInlineNew ? (
                 <Link to={newTo} className="btn pri m-pjt-new" data-testid="project-topics-new-btn">
                   <Plus aria-hidden="true" />
-                  <span>开新话题</span>
+                  <span>新建话题</span>
                 </Link>
               ) : null}
             </div>
@@ -300,7 +340,7 @@ export const ProjectTopicsView: React.FC<{
               {trimmedQuery
                 ? '换个关键词试试，或清空搜索查看全部。'
                 : filter === 'all'
-                  ? '点下方按钮开新话题，或切到「负责人」直接交代任务。'
+                  ? '点下方按钮新建话题，或切到「负责人」直接交代任务。'
                   : '切回「全部」可查看本专项所有话题。'}
             </span>
             <div className="m-empty-acts">
@@ -311,7 +351,7 @@ export const ProjectTopicsView: React.FC<{
               ) : canNewHere ? (
                 <Link to={newTo} className="btn pri m-empty-cta">
                   <Plus aria-hidden="true" />
-                  <span>开新话题</span>
+                  <span>新建话题</span>
                 </Link>
               ) : null}
             </div>
@@ -339,21 +379,40 @@ export const ProjectTopicsView: React.FC<{
                       data-topic-title={r.title || undefined}
                       onClick={() => rememberTopicHint(r.key, hint)}
                     >
-                      <span className="m-pjt-lead" aria-hidden="true">
-                        <span className="m-pjt-dot-sp" />
-                        <TopicBadge number={r.number} />
-                      </span>
-                      <span className="m-pjt-body">
-                        <span className="m-pjt-top">
-                          <b className="m-pjt-title">{r.title || (r.number ? `T${r.number}` : '话题')}</b>
-                          {r.at ? <span className="m-pjt-st short">{shortWhen(r.at, now)}</span> : null}
-                        </span>
-                        {r.essence ? (
-                          <span className="m-pjt-sub">
-                            <span className="m-pjt-prev">{r.essence}</span>
+                      {desktop ? (
+                        <>
+                          <span className="m-pjt-lead" aria-hidden="true">
+                            <span className="m-pjt-dot-sp" />
+                            <TopicBadge number={r.number} />
                           </span>
-                        ) : null}
-                      </span>
+                          <span className="m-pjt-body">
+                            <span className="m-pjt-top">
+                              <b className="m-pjt-title">{r.title || (r.number ? `T${r.number}` : '话题')}</b>
+                              {r.at ? <span className="m-pjt-st short">{shortWhen(r.at, now)}</span> : null}
+                            </span>
+                            {r.essence ? (
+                              <span className="m-pjt-sub">
+                                <span className="m-pjt-prev">{r.essence}</span>
+                              </span>
+                            ) : null}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="m-pjt-body">
+                          <span className="m-pjt-top">
+                            <b className="m-pjt-title">{r.title || (r.number ? `T${r.number}` : '话题')}</b>
+                          </span>
+                          <span className="m-pjt-meta">
+                            <TopicBadge number={r.number} />
+                            {r.at ? <span className="m-pjt-st short">{shortWhen(r.at, now)}</span> : null}
+                          </span>
+                          {r.essence ? (
+                            <span className="m-pjt-sub">
+                              <span className="m-pjt-prev">{r.essence}</span>
+                            </span>
+                          ) : null}
+                        </span>
+                      )}
                     </Link>
                   </div>
                 );

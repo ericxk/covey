@@ -1257,6 +1257,7 @@
   .cv .pl-row .a-tbadge,
   .cv .rps .row .a-tbadge {
     height: 20px;
+    min-width: calc(var(--tw, 4) * 1ch + 12px);
     padding: 0 6px;
     border-radius: var(--ui-r-chip);
     font-size: 11px;

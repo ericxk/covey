@@ -51,8 +51,13 @@
   }
 
   /* 搜索页范围筛选胶囊条（全部 / 管家 / 专项），接入 HScroll 原语 */
-  .cv .sr-scopes-hs {
+  .cv .sr-scopes-wrap {
+    position: relative;
     margin: 0 0 var(--sp-3);
+  }
+
+  .cv .sr-scopes-hs {
+    margin: 0;
   }
 
   .cv .sr-scopes {
@@ -550,29 +555,69 @@
     margin-right: calc(var(--sp-2) * -1);
   }
 
+  .cv.m .sr-scopes-hs,
+  .cv.m .sr-filter-scroll {
+    scroll-behavior: smooth;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .cv.m .sr-scopes-hs[data-fade~="end"],
+  .cv.m .sr-filter-scroll[data-fade~="end"] {
+    --fade-r: var(--sp-8);
+  }
+
+  .cv.m .sr-scopes-wrap:has(> .m-hs[data-fade~="end"])::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: var(--sp-8);
+    pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--ui-canvas) 88%);
+  }
+
   .cv.m .sr-filters {
     gap: var(--hit-gap);
   }
 
   .cv.m .sr-filter-group {
+    position: relative;
     display: block;
     width: 100%;
     max-width: 100%;
     padding: 2px var(--sp-1);
   }
 
+  .cv.m .sr-filter-group:has(> .m-hs[data-fade~="end"])::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    bottom: 2px;
+    width: var(--sp-8);
+    pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--ui-surface) 88%);
+    border-radius: 0 var(--r-md) var(--r-md) 0;
+  }
+
   .cv.m .sr-filter-track {
     gap: var(--hit-gap);
-    padding-right: var(--sp-5);
+    padding-right: var(--sp-8);
   }
 
   .cv.m .sr-scopes {
-    padding-right: var(--sp-5);
+    padding-right: var(--sp-8);
+  }
+
+  .cv.m .sr-filter-lbl {
+    padding: 0 var(--sp-1) 0 var(--sp-2);
   }
 
   .cv.m .sr-filter-btn {
     min-height: var(--hit);
-    padding: 0 var(--sp-3);
+    min-width: var(--hit);
+    padding: 0 var(--sp-2);
     font-size: var(--fs-sub);
   }
 
@@ -603,5 +648,12 @@
 
   .cv.m :is(.hs-btn, .sr-scope-btn, .hs-act, .hs-round-x, .sr-filter-btn, .sr-filter-reset, .sr-page-btn, .qs-filter-sel, .qs-filter-reset)::after {
     content: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .cv.m .sr-scopes-hs,
+    .cv.m .sr-filter-scroll {
+      scroll-behavior: auto;
+    }
   }
 }

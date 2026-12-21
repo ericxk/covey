@@ -74,18 +74,6 @@
     cursor: wait;
   }
 
-  .cv .t-chip-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: var(--ui-r-pill);
-    background: var(--tc, var(--ui-brand-ink));
-    flex: none;
-  }
-
-  .cv .t-chip:hover .t-chip-dot {
-    background: currentColor;
-  }
-
   .cv .t-chip-num {
     flex: none;
   }

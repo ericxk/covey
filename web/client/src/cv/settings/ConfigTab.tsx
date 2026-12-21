@@ -17,7 +17,7 @@ import {
   type RecentLine,
 } from '../assistRecent';
 import { formatModelSentence } from '../modelName';
-import { whenLine } from '../settingsSearch';
+import { configProxyFooterSubject, isProxyExtensionSection, whenLine } from '../settingsSearch';
 import {
   Top,
   Rows,
@@ -120,10 +120,10 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
     failoverSecRef.current.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
   }, [hash]);
 
-  const isProxyExt = (s: SettingsExtensionSection): boolean =>
-    s.tab === 'proxy' || (!s.tab && s.key === 'agent_anywhere' && !!hasProxy);
-  const configExts: SettingsExtensionSection[] = (p.extensions ?? []).filter((s: SettingsExtensionSection) => !isProxyExt(s));
-  const hasProxyExts: boolean = (p.extensions ?? []).some(isProxyExt);
+  const configExts: SettingsExtensionSection[] = (p.extensions ?? []).filter(
+    (s: SettingsExtensionSection) => !isProxyExtensionSection(s, hasProxy),
+  );
+  const proxyFooterSubject: string = configProxyFooterSubject(Boolean(hasProxy), p.extensions);
   const unifiedFailover: boolean = Boolean(p.backup?.unified || p.worker_failover?.mode === 'priority');
   const hasBackup: boolean = Boolean(!unifiedFailover && p.backup && p.backup.rows.length > 0);
   const hasBackupBanner: boolean = Boolean(p.backup?.status?.active);
@@ -222,9 +222,9 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
       ) : null}
 
       {configExts.map((s: SettingsExtensionSection) => <ExtensionCard key={s.key} s={s} ops={ops} />)}
-      {hasProxy || hasProxyExts ? (
+      {proxyFooterSubject ? (
         <p className="st-note">
-          代答和任意会话 /agent 的模型在<Link className="st-inline-link" to={proxyTarget || '/settings/proxy'}>「代答」</Link>里改。
+          {proxyFooterSubject}在<Link className="st-inline-link" to={proxyTarget || '/settings/proxy'}>「代答」</Link>里改。
         </p>
       ) : null}
       {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}

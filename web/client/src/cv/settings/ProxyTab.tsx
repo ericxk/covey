@@ -6,7 +6,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Switch } from '@/components/ui/input';
 import { useTick } from '../ui';
 import { Confirm, Receipt, type Ops, type Phase } from '../settingsOps';
-import { whenLine } from '../settingsSearch';
+import { isProxyExtensionSection, whenLine } from '../settingsSearch';
 import { Tag, Item, SelectControl, PROXY_LAYOUT } from './parts';
 import { ModelPicker } from './ModelPicker';
 import { ExtensionCard } from './ExtensionCard';
@@ -182,7 +182,7 @@ export const ProxyTab: React.FC<{
   const probs: string[] = p.problems ?? [];
   const login: 'ok' | 'out' | 'unknown' = loginOf(p);
   const proxyEff: string = whenLine(p.rows ?? []);
-  const proxyExts: SettingsExtensionSection[] = extensions.filter((ex) => ex.tab === 'proxy' || (!ex.tab && ex.key === 'agent_anywhere'));
+  const proxyExts: SettingsExtensionSection[] = extensions.filter((ex) => isProxyExtensionSection(ex, true));
 
   return (
     <>

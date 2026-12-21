@@ -866,7 +866,7 @@ export const SplitPaneMoreMenu: React.FC<{
                       }}
                     >
                       <Plus className="sp-more-ic" aria-hidden="true" />
-                      <span className="sp-more-tx">新话题</span>
+                      <span className="sp-more-tx">新建话题</span>
                     </button>
                   ) : null}
                   {pFlags.rename ? (

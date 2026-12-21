@@ -344,8 +344,10 @@
   .cv.m .shome-look .shome-seg{gap:var(--hit-gap)}
   .cv.m .shome-look .shome-seg button{min-width:var(--hit);min-height:var(--hit)}
   .cv.m .st-seg{height:auto;min-height:36px}
-  .cv.m .st-pick{height:auto;min-height:var(--hit);flex-wrap:wrap;row-gap:2px;padding:8px 28px 8px 12px;text-align:left;white-space:normal}
-  .cv.m .st-pick b,.cv.m .st-pick-r{overflow:visible}
+  .cv.m .st-pick{height:auto;min-height:var(--hit);flex-wrap:wrap;align-items:center;gap:var(--sp-1) 6px;padding:var(--sp-2) 28px var(--sp-2) var(--sp-3);text-align:left;white-space:normal}
+  .cv.m .st-pick b{flex:none;font-size:var(--fs-ui);line-height:1.4;overflow:visible}
+  .cv.m .st-pick-r{display:inline-flex;align-items:center;padding:2px var(--sp-2);border-radius:var(--ui-r-chip);background:var(--ui-inset);color:var(--ui-ink-2);font-size:var(--fs-xs);line-height:1.4;overflow:visible}
+  .cv.m .st-pick-r i{display:none}
   .cv.m .assist-health-btn{min-height:36px;padding:6px var(--sp-3) 6px var(--sp-2)}
   .cv.m .assist-health-lbl{white-space:normal;overflow:visible;text-overflow:clip}
 
@@ -365,7 +367,8 @@
     .cv .st-item.top{align-items:stretch}
     .cv .st-item.top>.st-item-t{padding-top:0}
     .cv .st-selc,.cv .st-selc.st-selc-wide,.cv .st-pickw,.cv .st-pick{width:100%}
-    .cv .st-selc .st-sel,.cv .st-sel,.cv .st-pick,.cv .st-in-t,.cv .st-custom .st-in-t,.cv .st-custom .btn,.cv .st-addc .btn,.cv .st-item-c .btn,.cv .st-top .btn,.cv .st-ws .btn,.cv .st-edit .btn,.cv .st-addr .btn,.cv .st-bar .btn{height:44px;min-height:44px;font-size:16px}
+    .cv .st-pick{height:auto;min-height:var(--hit)}
+    .cv .st-selc .st-sel,.cv .st-sel,.cv .st-in-t,.cv .st-custom .st-in-t,.cv .st-custom .btn,.cv .st-addc .btn,.cv .st-item-c .btn,.cv .st-top .btn,.cv .st-ws .btn,.cv .st-edit .btn,.cv .st-addr .btn,.cv .st-bar .btn{height:44px;min-height:44px;font-size:16px}
     .cv .st-chk{min-height:44px}
     .cv .st-opt{min-height:44px;padding:8px 12px;font-size:14px}
     .cv .st-seg{width:100%;height:auto;padding:2px}

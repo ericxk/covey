@@ -249,4 +249,6 @@ test('6. topic-chip.css：全部规则进 @layer ui/@layer phone，零未进层�
   });
   assert.deepEqual(unlayered, [], `发现未进层规则：${unlayered.join('; ')}`);
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/u, 'topic-chip.css 不得包含裸十六进制色值，须全部用 tokens.css 令牌');
+  assert.doesNotMatch(css, /\.t-chip-dot\b/u, 'T 号芯片不再内嵌哈希色圆点，避免与相邻状态点冲突');
+  assert.doesNotMatch(readCv('TopicChip.tsx'), /t-chip-dot/u, 'TopicChip.tsx 不得再渲染哈希色圆点');
 });

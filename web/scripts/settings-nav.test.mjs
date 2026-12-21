@@ -223,3 +223,40 @@ test('工作空间布局降噪与去 AI 味文案回归守卫', () => {
     assert.ok(!joined.includes(phrase), `旧 AI 味/官腔文案不应回潮：${phrase}`);
   }
 });
+
+test('模型页扩展归属与页脚引导主语一致，手机模型按钮去前导点且不锁死 44px 高度', () => {
+  const mkExt = (key, tab) => ({ key, tab, title: '任意会话的 /agent', rows: [] });
+  assert.equal(
+    S.configProxyFooterSubject(true, [mkExt('agent_anywhere', 'proxy')]),
+    '代答和任意会话 /agent 的模型',
+    'agent_anywhere 在代答页时，页脚同时提及代答与 /agent',
+  );
+  assert.equal(
+    S.configProxyFooterSubject(true, [mkExt('agent_anywhere', undefined)]),
+    '代答和任意会话 /agent 的模型',
+    '未声明 tab 且启用代答时，agent_anywhere 归属代答页',
+  );
+  assert.equal(
+    S.configProxyFooterSubject(true, [mkExt('demo_anywhere', undefined)]),
+    '代答的模型',
+    '扩展已在本页展示时，页脚不得自相矛盾地提示去代答改 /agent',
+  );
+  assert.equal(
+    S.configProxyFooterSubject(true, [mkExt('agent_anywhere', 'config')]),
+    '代答的模型',
+    '显式声明 tab=config 时，页脚仅提示代答模型',
+  );
+  assert.equal(
+    S.configProxyFooterSubject(false, [mkExt('agent_anywhere', 'proxy')]),
+    '任意会话 /agent 的模型',
+  );
+  assert.equal(S.configProxyFooterSubject(false, []), '');
+
+  // ConfigTab / ProxyTab 共用 settingsSearch.ts 的唯一归属判断入口
+  assert.match(readCv('settings/ConfigTab.tsx'), /configProxyFooterSubject/u);
+  assert.match(readCv('settings/ProxyTab.tsx'), /isProxyExtensionSection/u);
+
+  const settingsCss = readCv('settings.css');
+  assert.match(settingsCss, /\.cv\.m\s+\.st-pick-r\s+i\s*\{\s*display\s*:\s*none\s*\}/u, '手机端模型元标签换行须隐藏前导间隔点');
+  assert.match(settingsCss, /\.cv\s+\.st-pick\s*\{\s*height\s*:\s*auto\s*;\s*min-height\s*:\s*var\(--hit\)\s*\}/u, '手机端多行模型按钮不得被锁死为 44px 高度');
+});

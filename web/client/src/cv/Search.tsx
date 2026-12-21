@@ -31,6 +31,7 @@ import {
   useWebOps,
 } from '@client/src/hooks/use-workbench';
 import { useHistorySearch } from '@client/src/hooks/use-history-search';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { matchCatalogTopics } from '@client/src/data/catalogData';
 import { shortWhen } from './format';
 import { Head } from './Shell';
@@ -186,6 +187,7 @@ const UnifiedGroupCard: React.FC<{
 
 /** 搜索：统一全库检索引擎，覆盖标题/要点/正文/产物/仓库/提交号/交付状态，支持层级、状态、时间筛选、翻页与近 30 天不足自动衔接更早对话。 */
 const SearchPage: React.FC = () => {
+  const desktop: boolean = useIsDesktop();
   const [params, setParams] = useSearchParams();
   const term: string = (params.get('q') ?? '').trim();
   const rawScope: string = (params.get('scope') ?? '').trim();
@@ -575,7 +577,7 @@ const SearchPage: React.FC = () => {
                 enterKeyHint="search"
                 value={draft}
                 autoFocus={!term}
-                placeholder="搜标题、要点、正文、产物名、仓库、提交号或 T 号，空格分开几个词"
+                placeholder={desktop ? '搜标题、要点、正文、产物名、仓库、提交号或 T 号，空格分开几个词' : '搜标题、正文、仓库或 T 号'}
                 aria-label="搜索"
                 onCompositionStart={() => { composing.current = true; }}
                 onCompositionEnd={() => { composing.current = false; }}
@@ -619,26 +621,28 @@ const SearchPage: React.FC = () => {
           </div>
 
           {hasButler || searchIndex.projects.length > 0 ? (
-            <HScroll className="sr-scopes-hs" label="按范围筛选">
-              <div className="sr-scopes" role="group" aria-label="按范围筛选" data-testid="search-scopes">
-                {scopeOptions.map((opt) => {
-                  const on: boolean = scope === opt.key;
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      className={`sr-scope-btn${on ? ' on' : ''}`}
-                      aria-pressed={on}
-                      data-testid={`search-scope-${opt.key === 'all' ? 'all' : opt.key === 'butler' ? 'butler' : opt.key}`}
-                      onClick={() => pickScope(opt.key)}
-                    >
-                      {opt.avatar ? <RoleAvatar name={opt.avatar} size={14} /> : null}
-                      <span>{opt.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </HScroll>
+            <div className="sr-scopes-wrap">
+              <HScroll className="sr-scopes-hs" label="按范围筛选">
+                <div className="sr-scopes" role="group" aria-label="按范围筛选" data-testid="search-scopes">
+                  {scopeOptions.map((opt) => {
+                    const on: boolean = scope === opt.key;
+                    return (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        className={`sr-scope-btn${on ? ' on' : ''}`}
+                        aria-pressed={on}
+                        data-testid={`search-scope-${opt.key === 'all' ? 'all' : opt.key === 'butler' ? 'butler' : opt.key}`}
+                        onClick={() => pickScope(opt.key)}
+                      >
+                        {opt.avatar ? <RoleAvatar name={opt.avatar} size={14} /> : null}
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </HScroll>
+            </div>
           ) : null}
 
           <div className="sr-filters" role="group" aria-label="按层级、状态与时间筛选" data-testid="search-filters">

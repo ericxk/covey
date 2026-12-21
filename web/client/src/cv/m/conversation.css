@@ -1340,6 +1340,7 @@
     border: 0;
     border-radius: 0;
     background: transparent;
+    box-shadow: none;
     justify-content: center;
   }
   .cv.m .ps-chip-in {
@@ -1405,6 +1406,7 @@
     border: 0;
     border-radius: 0;
     background: transparent;
+    box-shadow: none;
     color: var(--t2);
     font-size: 12px;
     font-weight: 500;
@@ -1437,11 +1439,12 @@
   .cv.m .ps-more-btn {
     min-height: var(--hit);
     min-width: var(--hit);
-    padding: 0 4px;
+    padding: 0 2px;
     margin-bottom: 0;
     border: 0;
     border-radius: 0;
     background: transparent;
+    box-shadow: none;
   }
   .cv.m .ps-more-btn {
     color: var(--accent-t);
@@ -1486,6 +1489,7 @@
     border: 0;
     border-radius: 0;
     background: transparent;
+    box-shadow: none;
     max-width: 100%;
   }
   .cv.m .ps-tpill-in {
@@ -1516,7 +1520,13 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    justify-content: space-between;
+    gap: 0 var(--hit-gap);
+    margin: 0 0 4px;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
   }
   .cv.m .ps-srow {
     min-height: var(--hit);

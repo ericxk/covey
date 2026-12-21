@@ -1104,3 +1104,15 @@ test('三轮回归：负向 groupProjectIds 消除冷启动清空与历史专项
     1,
   );
 });
+
+test('手机搜索页占位省略与作用域/筛选行横滚右缘渐变提示守卫', () => {
+  const searchTsx = fs.readFileSync(new URL('../client/src/cv/Search.tsx', import.meta.url), 'utf8');
+  const searchCss = fs.readFileSync(new URL('../client/src/cv/search.css', import.meta.url), 'utf8');
+  const hsCss = fs.readFileSync(new URL('../client/src/cv/history-search.css', import.meta.url), 'utf8');
+
+  assert.match(searchTsx, /desktop\s*\?\s*'搜标题、要点、正文、产物名、仓库、提交号或 T 号，空格分开几个词'\s*:\s*'搜标题、正文、仓库或 T 号'/u, '手机端搜索框占位文案须缩短以防硬裁半字');
+  assert.match(searchTsx, /className="sr-scopes-wrap"/u, '作用域芯片条须包有定位容器以承接右缘渐隐提示');
+  assert.match(searchCss, /\.cv\s+\.sr-in\s+input::placeholder\s*\{[^}]*text-overflow:\s*ellipsis/u, '搜索占位符须支持溢出省略');
+  assert.match(hsCss, /\.cv\.m\s+\.sr-scopes-wrap:has\(>\s*\.m-hs\[data-fade~="end"\]\)::after/u, '手机作用域芯片条须在可横滑时显示右缘渐变提示');
+  assert.match(hsCss, /\.cv\.m\s+\.sr-filter-group:has\(>\s*\.m-hs\[data-fade~="end"\]\)::after/u, '手机层级与状态筛选行须在可横滑时显示右缘渐变提示');
+});
