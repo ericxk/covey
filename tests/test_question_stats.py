@@ -164,19 +164,24 @@ class QuestionStatsTest(unittest.TestCase):
         self.card("c20", "2026-11-12", 20, [question("q20", "方案", "选哪套？", "方案 A（推荐）", "方案 B")])
         self.job(21, "2026-11-12", question_bounce={"reasons": ["plain_ask"], "how": "replaced", "card_added": True})
         self.job(22, "2026-11-12", question_bounce={"reasons": ["plain_ask"], "how": "replaced", "role": "other", "card_added": False})
+        # Same job_id=23 across different topics must not cross-match registered cards; missing topic_id falls back to job_id.
+        self.job(23, "2026-11-12", topic="topic-a", question_bounce={"reasons": ["plain_ask"], "how": "replaced", "role": "topic"})
+        self.card("c23-other", "2026-11-12", 23, [question("q23", "方案", "选哪套？", "方案 A（推荐）", "方案 B")], topic_id="topic-b")
+        self.job(24, "2026-11-12", topic="", question_bounce={"reasons": ["plain_ask"], "how": "replaced", "role": "lead"})
+        self.card("c24-legacy", "2026-11-13", 24, [question("q24", "方案", "选哪套？", "方案 A（推荐）", "方案 B")], topic_id="topic-legacy")
 
         row = self.run_json("2026-11-11:2026-11-12")["windows"][0]
-        self.assertEqual(row["plain_ask_detected"], 10)
-        self.assertEqual(row["plain_ask_bounces"], 8)
+        self.assertEqual(row["plain_ask_detected"], 12)
+        self.assertEqual(row["plain_ask_bounces"], 10)
         self.assertEqual(row["plain_ask_skipped"], 1)
         self.assertEqual(row["plain_ask_failed"], 1)
         self.assertEqual(row["plain_ask_kept"], 1)
-        self.assertEqual(row["plain_ask_card_added"], 4)
+        self.assertEqual(row["plain_ask_card_added"], 5)
         self.assertEqual(row["plain_ask_card_added_pct"], 50.0)
-        self.assertEqual(row["plain_ask_card_registered"], 2)
+        self.assertEqual(row["plain_ask_card_registered"], 3)
         by_role = row["plain_ask_by_role"]
-        self.assertEqual(by_role["topic"], {"bounces": 3, "card_added": 1})
-        self.assertEqual(by_role["lead"], {"bounces": 2, "card_added": 2})
+        self.assertEqual(by_role["topic"], {"bounces": 4, "card_added": 1})
+        self.assertEqual(by_role["lead"], {"bounces": 3, "card_added": 3})
         self.assertEqual(by_role["butler"], {"bounces": 1, "card_added": 0})
         self.assertEqual(by_role["unknown"], {"bounces": 2, "card_added": 1})
         self.assertEqual(sum(each["bounces"] for each in by_role.values()), row["plain_ask_bounces"])
@@ -186,10 +191,10 @@ class QuestionStatsTest(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             stats.main(["--state", str(self.state), "--window", "2026-11-11:2026-11-12"])
         text = out.getvalue()
-        self.assertIn("悬空纯文本判定 10 次，实际退回续跑 8 次", text)
-        self.assertIn("续跑后检测到问题 4 次（50.0%，已登记问题卡 2 次", text)
+        self.assertIn("悬空纯文本判定 12 次，实际退回续跑 10 次", text)
+        self.assertIn("续跑后检测到问题 5 次（50.0%，已登记问题卡 3 次", text)
         self.assertIn("跳过 1，失败 1，安全放行原回复 1", text)
-        self.assertIn("话题 3/1，负责人 2/2，管家 1/0，未知 2/1", text)
+        self.assertIn("话题 4/1，负责人 3/3，管家 1/0，未知 2/1", text)
 
 
 if __name__ == "__main__":

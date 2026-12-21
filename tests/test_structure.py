@@ -1676,6 +1676,8 @@ class PlainAskGateTest(unittest.TestCase):
     def _fold_str(node):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return node.value
+        if isinstance(node, ast.FormattedValue):
+            return PlainAskGateTest._fold_str(node.value) if node.conversion == -1 and node.format_spec is None else None
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
             left, right = PlainAskGateTest._fold_str(node.left), PlainAskGateTest._fold_str(node.right)
             if left is not None and right is not None:
@@ -1700,7 +1702,7 @@ class PlainAskGateTest(unittest.TestCase):
                     for alias in node.names:
                         if alias.name == "check_plain_reply":
                             alias_names.add(alias.asname or alias.name)
-                            if rel != "covey/app/turns/question_bounce.py":
+                            if alias.asname or rel != "covey/app/turns/question_bounce.py":
                                 extra_refs.append(f"{rel}:import")
                 if isinstance(node, ast.Call):
                     func = node.func
@@ -1783,7 +1785,12 @@ class PlainAskGateTest(unittest.TestCase):
         self.assertTrue(self._scan_detector([gate, caller, ("covey/fake.py", "f = question_gate.check_plain_reply\nf('x')\n")])[2])
         self.assertTrue(self._scan_detector([gate, caller,
                                              ("covey/fake.py", "from covey.core.question_gate import check_plain_reply as detect\ndetect('x')\n")])[1].count("covey/fake.py"))
+        self.assertTrue(self._scan_detector([
+            gate, ("covey/app/turns/question_bounce.py",
+                   "from covey.core.question_gate import check_plain_reply as detect\ndetect('x')\n"),
+        ])[2])
         self.assertEqual(self._scan_detector([gate, caller, ("covey/fake.py", "r = 'plain_' + 'ask'\n")])[3], ["covey/fake.py"])
+        self.assertEqual(self._scan_detector([gate, caller, ("covey/fake.py", "r = f'plain_{\"ask\"}'\n")])[3], ["covey/fake.py"])
         for bad_src in ("import covey\n", "import requests\n", "x = __import__('covey')\n",
                         "import importlib\nimportlib.import_module('covey')\n"):
             self.assertTrue(self._scan_non_stdlib_imports(bad_src), bad_src)

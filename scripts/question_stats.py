@@ -190,8 +190,19 @@ def first_jobs(jobs: list[dict]) -> set:
 
 def plain_ask_stats(window_jobs: list[dict], all_cards: list[dict]) -> dict:
     """Count plain-text dangling-question detections, actual reruns (excluding ``how=None`` and ``skipped``),
-    post-rerun question detection (only on ``replaced``), and cross-day registered cards across ``all_cards``."""
-    card_job_ids = {card.get("job_id") for card in all_cards if isinstance(card.get("job_id"), int)}
+    post-rerun question detection (only on ``replaced``), and cross-day registered cards across ``all_cards``
+    matched by ``(topic_id, job_id)`` with ``job_id`` fallback when ``topic_id`` is absent."""
+    card_topic_jobs, card_unscoped_jobs, card_all_jobs = set(), set(), set()
+    for card in all_cards:
+        cid = card.get("job_id")
+        if not isinstance(cid, int):
+            continue
+        card_all_jobs.add(cid)
+        ctopic = str(card.get("topic_id") or "")
+        if ctopic:
+            card_topic_jobs.add((ctopic, cid))
+        else:
+            card_unscoped_jobs.add(cid)
     detected = bounces = skipped = failed = kept = card_added = card_registered = 0
     by_role = {role: {"bounces": 0, "card_added": 0} for role in PLAIN_ROLES}
     for job in window_jobs:
@@ -214,7 +225,14 @@ def plain_ask_stats(window_jobs: list[dict], all_cards: list[dict]) -> dict:
         elif how == BOUNCE_FAILED:
             failed += 1
         job_id = job.get("job_id")
-        has_registered_card = isinstance(job_id, int) and job_id in card_job_ids
+        topic_id = str(job.get("topic_id") or "")
+        if isinstance(job_id, int):
+            has_registered_card = (
+                ((topic_id, job_id) in card_topic_jobs or job_id in card_unscoped_jobs)
+                if topic_id else (job_id in card_all_jobs)
+            )
+        else:
+            has_registered_card = False
         added = False
         if how == BOUNCE_REPLACED:
             added_flag = qb.get("card_added")

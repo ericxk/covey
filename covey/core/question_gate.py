@@ -383,12 +383,13 @@ _OPTION_LIST_CUE_RE = re.compile(
     r"方案|路线|选项|方式|做法|方向|策略|路径|思路|备选|选择|处理|对比|如下|有[两三几][个种条套]|选哪|\b(?:options?|plans?|approaches?)\b",
     re.IGNORECASE,
 )
-_CAN_ALSO_RE = re.compile(r"可以[^，。！？?\n]{2,26}[，,、；;]\s*也可以[^，。！？?\n]{2,26}")
+_CAN_ALSO_RE = re.compile(r"可以[^，。！？?\n]{2,36}[，,、；;]\s*也可以[^，。！？?\n]{2,36}")
 _NATURAL_ALT_RE = re.compile(
     r"(?:(?:有|查到|提供|整理了?)[两三几][条种个套](?:路|路线|思路|方向|做法|方式|方案|选择|处理方向)"
     r"|前者[^，。！？?\n]{1,18}[，,]\s*后者[^，。！？?\n]{1,18})"
 )
-_NATURAL_OR_RE = re.compile(r"[^，。！？?\n]{2,24}[，,]\s*或者\s*(?!不|先不|暂不|不用|不必|算了|否)[^，。！？?\n]{2,24}")
+_NATURAL_OR_RE = re.compile(r"[^，。！？?\n]{2,24}[，,]?\s*或者\s*(?!不|先不|暂不|不用|不必|算了|否)[^，。！？?\n]{2,24}")
+_NATURAL_OR_CUE_RE = re.compile(r"都可行|都可以|都能做|各有利弊|各有取舍")
 _SUBSTANTIVE_OR_RE = re.compile(
     r"[\u4e00-\u9fffA-Za-z0-9、\s]{2,32}[，,]?\s*还是\s*(?!不|先不|暂不|不用|不必|算了|否|取消|放弃)[\u4e00-\u9fffA-Za-z0-9、\s]{2,32}"
 )
@@ -397,6 +398,19 @@ _DIRECT_ALT_Q_RE = re.compile(
     r"(?!不|先不|暂不|不用|不必|算了|否|取消|放弃)[^，。！？?\n]{2,30}[？?]"
     r"|(?:需要|要)?我(?:来|先)?(?:帮你|替你|给你)?[^，。！？?\n]{2,32}[，,]?\s*还是\s*(?:你|您)(?:自己|亲自|先)?[^，。！？?\n]{2,24}[？?])"
 )
+# Hard route / scope / external-contact signals that disqualify an option choice from being treated as a small undoable preference.
+_HARD_ROUTE_RE = re.compile(
+    r"兼容|协议|接口|迁移|架构|重构|重写|新写|重新写|复用|入口|合并|数据库|持久化|缓存|灰度|切换"
+    r"|方案\s*[A-Da-d1-4一二三四]|路线|策略|模型|集群|部署|上线|发布|删除"
+    r"|配色|布局|视觉|外观|权限|安全|隐私|工期|排期|范围"
+    r"|飞书|消息|联系|通知|发给|发到|邮件|找(?:他|她|对方|同事|某人|负责人)",
+    re.IGNORECASE,
+)
+_LOCAL_FORMAT_CHOICE_RE = re.compile(
+    r"按[^，。！？?\n]{1,6}分[，,、；;]\s*也可以按|整理成\s*(?:Markdown|表格|列表|纯文本|文档)|(?:自己|手动)复制|查日志|重跑(?:失败)?用例",
+    re.IGNORECASE,
+)
+_NON_BLOCKING_CONT_RE = re.compile(r"我先(?:继续|保留|整理|完成|核对|按现有)|我接着(?:整理|查|核对)|当前代码未改")
 
 _COURTESY_RE = re.compile(
     r"随时(?:说|告诉|叫我|联系|提|补充|调整|改|换|纠正|反馈)"
@@ -409,17 +423,18 @@ _NO_NEED_RE = re.compile(
     r"(?:没有|无|不用|不需要|不必|无需|不再|不用再)[^，。；！？?\n]{0,8}?(?:你|您)?(?:定|选|拍板|决定|确认|批准|同意|选择)"
 )
 _PAST_RE = re.compile(
-    r"上次|之前|先前|此前|刚才|昨天|前天|上周|上轮|上一轮"
+    r"上次|之前|先前|此前|刚才|昨天|前天|上周|上轮|上一轮|当时"
     r"|按(?:你|您)(?:刚才|上次|之前)?(?:定|选|拍板|确认)|照(?:你|您)(?:定|选|拍板|确认)|根据(?:你|您)(?:定|选|拍板|确认)"
     r"|已(?:经)?(?:定|选|拍板|确认|批准|同意|采纳)"
     r"|已选了"
 )
 _DEFERRED_RE = re.compile(
-    r"交回负责人|由负责人|待负责人|交给负责人|转给负责人|汇总后再|审查后再|验收(?:通过)?后再|评审后再"
-    r"|(?<!已经)(?<!已经刚)等[^，。！？?\n]{1,18}(?:后|完|好|出来|通过|结束|跑完|出结果)(?:再|再来|再去|再发|再请|再问|才)"
-    r"|(?:后续|之后|以后|晚点|稍后|下轮|下一轮|下一步|改完后|跑完后|测完后|通过后|出结果后|验收后)[^，。！？?\n]{0,12}(?:再|才)(?:请|发|问|确认|拍板|决定|选|定|单独|另行)"
+    r"交回负责人|由负责人|待负责人|交给负责人|转给负责人|(?:汇总|审查|验收(?:通过)?|评审)后[，,]?\s*再"
+    r"|(?<!已经)(?<!已经刚)等[^，。！？?\n]{1,18}(?:后|完|好|出来|通过|结束|跑完|出结果)[，,]?\s*(?:再|再来|再去|再发|再请|再问|才)"
+    r"|(?:后续|之后|以后|晚点|稍后|明天|后天|下周|下个月|下次|下轮|下一轮|下个版本|下一步"
+    r"|结束后|完成后|改完后|跑完后|测完后|通过后|出结果后|验收后)[^，。！？?\n]{0,12}[，,]?\s*(?:再|才)(?:请|发|问|确认|批准|授权|拍板|决定|选|定|单独|另行)"
     r"|再(?:另行|单独)?发(?:问题卡|确认卡)"
-    r"|(?:如果|若|要是)(?:后续|以后|之后|将来|后面)[^，。！？?\n]{0,18}(?:再|才)"
+    r"|(?:如果|若|要是)(?:后续|以后|之后|将来|后面)[^，。！？?\n]{0,18}[，,]?\s*(?:再|才)"
 )
 _RHETORICAL_RE = re.compile(
     r"为什么|为何|怎么会|凭什么|难道|岂不|何必|何苦|怎么可能|谁会|哪有|(?<![A-Za-z])(?:why|how\s+come)(?![A-Za-z])",
@@ -466,6 +481,16 @@ _CONFIRM_HEADING_RE = re.compile(
 _OTHER_HEADING_RE = re.compile(
     r"^\s*(?:#{1,6}\s+\S|[一二三四五六七八九十]+[、.．]\s*\S|\*\*[^*\n]{2,24}\*\*\s*[：:]?\s*$)"
 )
+_SECTION_FACT_CHECK_RE = re.compile(
+    r"(?:日期|截图|版本号|链接|检查项|描述|结果|数据|说明|报告|公告|标题)[^，。！？?\n]{0,8}"
+    r"(?:对吗|准确|清楚|能看清|是否完整|是否正常|是不是|补齐|符合预期|写对)"
+    r"|收到[^，。！？?\n]{0,12}了吗|读起来清楚吗|能看清吗|对吗[？?]$"
+)
+_SECTION_ACTION_GATE_RE = re.compile(
+    r"没问题(?:的话)?[，,][^。！？?\n]{0,36}我(?:就|现在|马上|直接|再)"
+    r"|是否批准|批准吗|可以(?:开始|执行|开工|推进|切|改|动)"
+    r"|(?:只改|仅改|范围|放在哪个|放到哪个|放哪|选哪个|走哪|用哪|按哪|谁来|找谁|怎么安排|什么时候|灰度|排期|窗口)"
+)
 
 _HIGH_RISK_DELETE_TARGET = (
     r"目录|文件|数据|库|表|记录|历史|备份|分支|线上|生产|远端|配置|产物|旧版|环境|实例|容器|磁盘|集群|全部|所有|永久|彻底"
@@ -482,12 +507,27 @@ _HIGH_RISK_ACTION_RE = re.compile(
     r"|在[^，。！？?\n]{0,8}集群[^，。！？?\n]{0,6}(?:跑|提交|训练|压测|冒烟)|起(?:常驻|长期运行)服务|占机器",
     re.IGNORECASE,
 )
+# Locally scrubbed from a sentence copy before matching _HIGH_RISK_ACTION_RE so background nouns or completed actions
+# never suppress an actual pending authorization request in the same sentence, nor falsely mark a delivery check as pending.
 _HIGH_RISK_NON_ACTION_RE = re.compile(
-    r"(?:部署|上线|发布|清理|删除)(?:脚本|逻辑|流程|文档|说明|记录|日志|超时|失败|配置)"
-    r"|(?:MR|PR)\s*的?(?:链接|模板|描述|流程|规范|文档|步骤|说明)|集群(?:监控|状态|看板)",
+    r"(?:提\s*)?(?:MR|PR)\s*的?(?:链接|模板|描述|流程|规范|文档|步骤|说明)"
+    r"|(?:部署|上线|发布|清理|删除|回滚)(?:脚本|逻辑|流程|文档|说明|记录|日志|超时|失败|配置|清单|预案|手册|指南)"
+    r"|集群(?:监控|状态|看板)",
+    re.IGNORECASE,
+)
+_HIGH_RISK_DONE_RE = re.compile(
+    r"(?:已(?:经)?|刚(?:刚)?)(?:完成|(?:把|将)[^，。！？?\n]{1,12})?(?:合入主干|合进主干|合并到\s*main|合入|合并|部署|上线|发布|发版|回滚|切流"
+    r"|永久删除|彻底删除|删除|删掉|清空|清理|发送|群发|提交|提\s*(?:MR|PR)\b|付费|购买|采购|起(?:了)?常驻服务)"
+    r"|(?:已(?:经)?|刚(?:刚)?)(?:在[^，。！？?\n]{0,10})?集群[^，。！？?\n]{0,8}(?:跑完|运行完|完成|结束|提交完)"
+    r"|集群(?:跑完|运行完|已完成)(?:的)?"
+    r"|(?:部署|上线|发布|发版|合入|合并|删除|删掉|清理|清空|发送|提交|回滚)(?:完|完毕|完成|好了|结束)(?:了)?",
     re.IGNORECASE,
 )
 _HIGH_RISK_NEG_RE = re.compile(r"(?:未|没有|暂不|不打算|不会|不建议|先不|不要)(?:合入|部署|上线|发布|删除|清理|发送|提交)")
+_FACT_CHECK_CONFIRM_RE = re.compile(
+    r"(?:请|能否|麻烦|可以)?(?:你|您)?确认(?:一下)?(?:现在)?(?:结果|数据|访问|描述|公告|日期|标题|截图|文案|版本号|链接"
+    r"|是否正常|是否准确|是否完整|是否符合预期|是否写对|是否拼写正确|有没有漏)"
+)
 _SMALL_DELETE_RE = re.compile(r"注释|空行|日志行|调试打印|临时变量|多余导入|无用导入")
 _HIGH_RISK_CONFIRM_RE = re.compile(
     r"(?:请|麻烦|需要|要|等)(?:你|您)?(?:来)?(?:拍板)?(?:确认|批准|同意|点头|授权|拍板)"
@@ -564,6 +604,24 @@ def _active_paragraphs(prose: str, unquoted: str) -> list[list[tuple[str, str]]]
     return paragraphs
 
 
+def _pending_high_risk_text(sent: str) -> str:
+    """Return ``sent`` with non-action background nouns and completed high-risk actions scrubbed out locally."""
+    if _SMALL_DELETE_RE.search(sent) or _HIGH_RISK_NEG_RE.search(sent):
+        return ""
+    return _HIGH_RISK_DONE_RE.sub(" ", _HIGH_RISK_NON_ACTION_RE.sub(" ", sent))
+
+
+def _is_low_cost_preference(active_unquoted: str) -> bool:
+    """Whether an option-choice text only asks about small undoable details (naming, copy, local formatting, or
+    non-blocking local checks) without touching substantive routes, external contacts, or pending high-risk actions."""
+    if _HARD_ROUTE_RE.search(active_unquoted):
+        return False
+    if _HIGH_RISK_ACTION_RE.search(_pending_high_risk_text(active_unquoted)):
+        return False
+    return bool(SMALL_WORDS.search(active_unquoted) or _LOCAL_FORMAT_CHOICE_RE.search(active_unquoted)
+                or _NON_BLOCKING_CONT_RE.search(active_unquoted))
+
+
 def _has_option_choices(active_pairs: list[tuple[str, str]]) -> bool:
     """Whether active sentences present at least two concrete options/plans to pick from (excluding bare yes/no)."""
     active_prose = "\n".join(p_sent for p_sent, _ in active_pairs)
@@ -573,7 +631,9 @@ def _has_option_choices(active_pairs: list[tuple[str, str]]) -> bool:
         return True
     if _CAN_ALSO_RE.search(active_unquoted) or _NATURAL_ALT_RE.search(active_unquoted):
         return True
-    if _NATURAL_OR_RE.search(active_unquoted) and _OPTION_LIST_CUE_RE.search(active_unquoted):
+    if _NATURAL_OR_RE.search(active_unquoted) and (
+            _OPTION_LIST_CUE_RE.search(active_unquoted) or _HARD_ROUTE_RE.search(active_unquoted)
+            or _NATURAL_OR_CUE_RE.search(active_unquoted)):
         return True
     if _INLINE_NUM_LIST_RE.search(active_prose) and _OPTION_LIST_CUE_RE.search(active_prose):
         return True
@@ -599,7 +659,9 @@ def _has_decision_call(active_pairs: list[tuple[str, str]]) -> bool:
 
 
 def _has_confirm_section_questions(prose: str, unquoted: str) -> bool:
-    """Whether an explicit '待确认 / 需确认 / 待拍板' section heading is followed by active numbered/bulleted questions."""
+    """Whether an explicit '待确认 / 需确认 / 待拍板' section heading is followed by actionable numbered/bulleted
+    questions (high-risk execution, substantive A-or-B choice, conditional proceed, or scope/placement decision—not
+    pure fact/readability checks or small undoable wording/naming tweaks)."""
     p_lines, u_lines = prose.splitlines(), unquoted.splitlines()
     in_section = False
     for p_line, u_line in zip(p_lines, u_lines):
@@ -614,22 +676,32 @@ def _has_confirm_section_questions(prose: str, unquoted: str) -> bool:
             continue
         if in_section and _LIST_ITEM_LINE_RE.match(u_line):
             for _, u_sent in _filter_sentences(p_line, u_line):
-                if u_sent.endswith(("？", "?")):
+                if not u_sent.endswith(("？", "?")) or _SECTION_FACT_CHECK_RE.search(u_sent):
+                    continue
+                pending = _pending_high_risk_text(u_sent)
+                if _HIGH_RISK_ACTION_RE.search(pending):
+                    return True
+                if _is_low_cost_preference(u_sent):
+                    continue
+                if _SUBSTANTIVE_OR_RE.search(u_sent) or _SECTION_ACTION_GATE_RE.search(u_sent):
                     return True
     return False
 
 
 def _has_high_risk_confirm(paragraphs: list[list[tuple[str, str]]]) -> bool:
-    """Whether any active sentence (or adjacent pair within the same paragraph) asks to confirm a high-risk action."""
+    """Whether any active sentence (or adjacent pair within the same paragraph) asks to authorize a pending high-risk
+    action, after locally scrubbing non-action background nouns and completed actions."""
     for para in paragraphs:
         sents = [u_sent for _, u_sent in para]
         for index, sent in enumerate(sents):
-            if _SMALL_DELETE_RE.search(sent) or _HIGH_RISK_NON_ACTION_RE.search(sent) or _HIGH_RISK_NEG_RE.search(sent):
+            pending = _pending_high_risk_text(sent)
+            if not pending or not _HIGH_RISK_ACTION_RE.search(pending):
                 continue
-            if _HIGH_RISK_ACTION_RE.search(sent) and _HIGH_RISK_CONFIRM_RE.search(sent):
+            if _HIGH_RISK_CONFIRM_RE.search(pending) and not _FACT_CHECK_CONFIRM_RE.search(sent):
                 return True
-            if (_HIGH_RISK_ACTION_RE.search(sent) and index + 1 < len(sents)
-                    and _HIGH_RISK_FOLLOWUP_RE.search(sents[index + 1])):
+            if (index + 1 < len(sents)
+                    and _HIGH_RISK_FOLLOWUP_RE.search(sents[index + 1])
+                    and not _FACT_CHECK_CONFIRM_RE.search(sents[index + 1])):
                 return True
     return False
 
@@ -654,7 +726,9 @@ def check_plain_reply(reply: str, has_questions: bool = False) -> Bounce | None:
     active_pairs = [pair for para in paragraphs for pair in para]
     if not active_pairs:
         return None
-    if _has_option_choices(active_pairs) and _has_decision_call(active_pairs):
+    active_unquoted = "\n".join(u_sent for _, u_sent in active_pairs)
+    if (_has_option_choices(active_pairs) and _has_decision_call(active_pairs)
+            and not _is_low_cost_preference(active_unquoted)):
         return Bounce((PLAIN_ASK,))
     if _has_high_risk_confirm(paragraphs):
         return Bounce((PLAIN_ASK,))
