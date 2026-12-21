@@ -309,6 +309,7 @@ continued、done、failed、cancelled、interrupted：终态
 - **`LOCK` 和话题锁**（规则 2）：`LOCK` 只保护工作区配置、`topic.json` 改写和要看所有话题的检查，从不跨飞书调用持有。同话题的提交、启动、重试、换配置由 `topic_lock(ctx)` 排队：先话题锁、再短暂拿 `LOCK`，反过来直接报错。
 - **读不持 `LOCK`、`_LOCK`**：`topic.json`、别名和工作区列表（`workspace-config.json`）都整文件替换，不加锁读到的也是完整的某一版。NFS 上一次打开可能挂住几分钟（D 状态），持锁读时所有点击和私聊消息的路由都跟着等。所以点击和消息的路由（`context_for_topic` 先不加锁查找，要建话题、写新别名、钉 Harness 时才拿 `_LOCK` 再查一遍）、`configured_context`、`load_config`、管家的 `write_topic`（没有要改的就不拿锁）都不持锁读；别名的写入各用自己文件的锁。话题编号读到一次就记在进程里（编号给了就不变），专项卡每秒取每个成员的编号也不再读盘；已有话题的路由不读工作区列表，只有新话题读。提交登记仍在 `LOCK` 内读 `topic.json`（维护和换配置要同时看到登记），但 `harness_locked` 已在时不再每条重写。
 - **卡片锁**：只串行同一张卡，跨进程；卡锁内只套同一张卡的记录锁，从不在记录锁或 `LOCK` 内申请卡锁，所以没有等待环。
+- **交回接管锁**（`app/project/custody.py` 的 `switch_lock`）：同一话题的交回负责人托管和接管一个一个做，跨进程（进程内锁加话题目录 `.locks/custody.lock` 的 flock，任务进程处理任务卡「停止」时也会接管）。它在最外层拿，先于 `desk-state.json`、问题卡和记录的锁，持有这些锁时不拿；和话题锁一样可以跨飞书调用持有（还问题卡要发卡），只拖慢这个话题的交回和接管。
 
 ### 卡片 sequence
 

@@ -8,7 +8,11 @@ import { RouteCloseGuard } from '@/components/ui/portal';
 import { sendCustody } from './TopicCustody';
 import './share.css';
 
-/** 交回负责人托管的确认框：说清交回后会发生什么，可选填交接附言（最多 500 字），也能不填直接交回 */
+/**
+ * 交回负责人托管的确认框：说清交回后会发生什么，可选填交接附言（最多 500 字），也能不填直接交回。
+ * 附言按字符（码点）数、去掉首尾空白后算，和服务端、Bridge 的校验同一个口径；输入框不设原生 maxLength
+ * （它按 UTF-16 单元、在去空白之前截，emoji 和超长时会悄悄截掉），超了只标红计数并禁用提交，原文一字不动。
+ */
 export const HandBackModal: React.FC<{
   topicKey: string;
   topicLabel: string;
@@ -52,17 +56,25 @@ export const HandBackModal: React.FC<{
             <div className="shm-field">
               <div className="shm-label">
                 <label htmlFor="custody-note">交接附言（可选）</label>
-                <span className={`shm-note${tooLong ? ' is-err' : ''}`}>{chars} / {TOPIC_CUSTODY_NOTE_MAX}</span>
+                <span className={`shm-note${tooLong ? ' is-err' : ''}`} data-testid="custody-handback-count">
+                  {chars} / {TOPIC_CUSTODY_NOTE_MAX}
+                </span>
               </div>
               <textarea
                 id="custody-note"
                 className="shm-ta"
                 value={note}
-                maxLength={TOPIC_CUSTODY_NOTE_MAX}
+                aria-invalid={tooLong}
+                aria-describedby={tooLong ? 'custody-note-over' : undefined}
                 placeholder="比如：模型换好了，接着把审查意见改完（可不填）"
                 onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setNote(e.target.value)}
                 data-testid="custody-handback-note"
               />
+              {tooLong ? (
+                <p id="custody-note-over" className="shm-note is-err" role="alert" data-testid="custody-handback-over">
+                  多了 {chars - TOPIC_CUSTODY_NOTE_MAX} 字，删短一些才能交回
+                </p>
+              ) : null}
             </div>
             <p className="shm-note">这和「托管设置」里问题卡自动推进的档位不是一回事，那个设置不受影响。</p>
           </div>

@@ -258,6 +258,48 @@ class TopicBusySwitchTest(UpCase):
         self.assertTrue(words.startswith("已停止当前轮并换配置"), words)
         self.assertEqual(self.topic()["harness_id"], "claude")
 
+    def test_force_on_a_member_its_lead_runs_leaves_it_with_the_lead(self):
+        """停止本轮并换配置真的走一遍（不替换网页换配置和 binding_switch）：停任务的点击照任务进程收到时那样交给任务卡的「停止」
+        处理。负责人托管的子话题只是换了配置：仍归负责人，不切成你亲自跟进、不把问题卡还给你、不写接手回执。"""
+        from covey.app import runner_ipc
+        from covey.app.project import custody, project_lead
+        from covey.app.project import triage as triage_flow
+        from covey.core import desk_state
+
+        pid = "f0rce5w1tch0"
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="停止本轮并换配置", project_id=pid))
+        projects.update(self.state, pid, lambda rec: rec.update(threads=[self.key]))
+        topic = self.topic()
+        topic["project"] = projects.project_field(pid, projects.MEMBER)
+        write_json(topic_file(self.state, self.key), topic)
+        desk_state.set_initial(self.state, self.key, custody=desk_state.CUSTODY_DELEGATED, custody_by="lead_open", now=1)
+        live = SimpleNamespace(job_id=29, message_id="om-busy-29", topic_id=self.key, chat_id=CHAT,
+                               execution_started=True, cancelled_before_start=False)
+        self.app.runtime.jobs.register(live)
+        stopped = []
+
+        def runner_takes(runtime, target, event, raw):
+            # The task runner running #29 gets the click (app/runner_ipc.py take_inbox) and handles it as its card's 停止.
+            app = self.env.topics.target(self.state, self.key, CHAT)[0]
+            with mock.patch.object(app.controls, "cancel_reply_job_from_card", return_value=True):
+                stopped.append(app.controls.stop_action(target, event))
+            self.app.runtime.jobs.unregister(live)
+            self.done()
+            return True
+
+        with mock.patch.object(runner_ipc, "forward_card_action", side_effect=runner_takes), \
+                mock.patch.object(custody, "on_owner_engage", wraps=custody.on_owner_engage) as engaged, \
+                mock.patch.object(triage_flow, "owner_spoke") as spoke:
+            state, words = self.page_switch("op-t-force-member", "claude:claude-model", force=True)
+        self.assertEqual(state, "done", words)
+        self.assertEqual(stopped, [True])
+        self.assertTrue(words.startswith("已停止当前轮并换配置"), words)
+        self.assertEqual(self.topic()["harness_id"], "claude")
+        engaged.assert_not_called()
+        spoke.assert_not_called()
+        self.assertEqual(desk_state.effective_custody(self.state, self.key), desk_state.CUSTODY_DELEGATED)
+        self.assertEqual([it for it in project_lead.inbox_items(self.state, pid) if it.get("kind") == custody.RECEIPT_TAKEN_OVER], [])
+
     def test_a_new_place_of_a_busy_topic_is_refused_as_before(self):
         with mock.patch.object(binding_switch, "stop_jobs") as stopped:
             state, words = self.page_switch("op-t-place", "claude:claude-model", repos=[])

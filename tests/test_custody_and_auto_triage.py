@@ -4,6 +4,8 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import subprocess
+import sys
 import threading
 import unittest
 from pathlib import Path
@@ -24,6 +26,10 @@ from covey.core.store import update_question
 T_DEL = "a1" * 16
 T_OWN = "b2" * 16
 T_NEW = "c3" * 16
+REPO = Path(__file__).resolve().parents[1]
+# Another process (a task runner taking its card's 停止) holding a topic's handback/takeover lock until its stdin closes.
+HOLD_SWITCH_LOCK = ("import sys\nfrom covey.core.file_lock import file_lock\n"
+                    "with file_lock(sys.argv[1]):\n    print('held', flush=True)\n    sys.stdin.read()\n")
 
 
 class CustodyAndAutoTriageTest(WebCase):
@@ -161,13 +167,15 @@ class CustodyAndAutoTriageTest(WebCase):
         """换配置的各个入口（网页、飞书换配置卡、专项卡、批量换配置、换配置后接着做）都不碰托管态：只有发话、停止、重试和显式接管才切。"""
         import inspect
 
-        from covey.app import binding_switch
+        from covey.app import binding, binding_switch
         from covey.app.butler import batch_switch
         from covey.app.launch import harness_switch, switch_handoff
         from covey.app.project import lead_harness
         from covey.app.web import web_ops, web_switch
 
-        for module in (binding_switch, batch_switch, harness_switch, switch_handoff, lead_harness, web_switch):
+        # Behaviour is checked by test_web_switch_keeps_delegated_custody and, through the real 停止本轮并切换 with its stop
+        # handled as a task runner handles it, test_role_rows' test_force_on_a_member_its_lead_runs_leaves_it_with_the_lead.
+        for module in (binding, binding_switch, batch_switch, harness_switch, switch_handoff, lead_harness, web_switch):
             source = inspect.getsource(module)
             self.assertNotIn("on_owner_engage", source, module.__name__)
             self.assertNotIn("set_custody", source, module.__name__)
@@ -289,6 +297,120 @@ class CustodyAndAutoTriageTest(WebCase):
         handback_items = [it for it in project_lead.inbox_items(self.state, PID) if it.get("kind") == custody.RECEIPT_HANDBACK]
         self.assertEqual(len(handback_items), 1)
         self.assertEqual(len(project_loop.rousing(self.state, rec, handback_items)), 1)
+
+    def _handback_wakes(self) -> list:
+        """负责人下一次被叫醒时会读到的交回回执（照专项循环的读法：没读过、没了结的，再过 ``rousing``）。"""
+        pending = project_loop.unread(self.state, PID)
+        return [it for it in project_loop.rousing(self.state, projects.read_record(self.state, PID), pending)
+                if it.get("kind") == custody.RECEIPT_HANDBACK]
+
+    def _pending_question(self, token: str, topic_id: str, job_id: int) -> Path:
+        """一张还在等用户、没交给负责人的低风险单选题（交回时会被转给负责人）。"""
+        write_job(self.state, f"k-{job_id}", topic_id=topic_id, chat_id=CHAT, job_id=job_id, status="waiting_user", model="opus")
+        path = self.state / "questions" / f"{token}.json"
+        write_json(path, {
+            "token": token, "chat_id": CHAT, "topic_id": topic_id, "job_id": job_id, "job_key": f"k-{job_id}",
+            "status": "pending", "blocking": True, "body_delivery_required": True, "display_pending": False,
+            "question_message_id": f"om_q{job_id}", "created_at": T0,
+            "questions": [{"id": "q0", "question": "选 A 还是 B？", "options": [{"label": "A"}, {"label": "B"}]}],
+        })
+        return path
+
+    def _take_back_after_handback(self, kind: str, **payload) -> None:
+        custody.handback_to_lead(self.state, T_OWN, CHAT, note="模型换好了，接着改", env=self.env, now=T0)
+        self.assertEqual(len(self._handback_wakes()), 1)
+        with mock.patch.object(triage_flow, "owner_spoke"):
+            self.web.op(kind, 1, f"op-back-{kind}", T_OWN, **payload)
+            self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done", self.web.acks[-1])
+        self.assertEqual(desk_state.effective_custody(self.state, T_OWN), desk_state.CUSTODY_OWNER)
+        self.assertEqual(self._handback_wakes(), [])
+        receipts = [it for it in project_lead.inbox_items(self.state, PID) if it.get("kind") == custody.RECEIPT_HANDBACK]
+        self.assertEqual(len(receipts), 1)
+        self.assertTrue(receipts[0].get(project_lead.RECEIPT_DONE), receipts[0])
+
+    def test_takeover_right_after_handback_settles_its_receipt(self):
+        """交回后负责人还没读就点「我来接管」：那条交回回执就此了结，不再叫醒负责人。"""
+        self._take_back_after_handback("topic_custody", custody=desk_state.CUSTODY_OWNER)
+
+    def test_words_right_after_handback_settle_its_receipt(self):
+        """交回后负责人还没读，用户在话题里直接发话（自动转回亲管）：同样了结交回回执。"""
+        self._take_back_after_handback("say", text="我接着做")
+
+    def test_takeover_racing_a_handback_waits_for_it(self):
+        """交回刚写完托管态、还没把问题卡转给负责人时用户接管：接管等这次交回做完再切，最后是亲管、问题卡回到用户手上、交回回执了结。"""
+        qpath = self._pending_question("tok-race-hb", T_OWN, 40)
+        real_update = custody.update_question
+        took_over = threading.Event()
+        racer = threading.Thread(target=lambda: custody.on_owner_engage(
+            self.state, T_OWN, CHAT, "owner_takeover", env=self.env) and took_over.set())
+
+        def rehold(path, change, *args, **kwargs):
+            # The handback has published ``delegated`` and is about to hold the card for the lead: the owner takes over
+            # now. Without one lock for the two the takeover runs through here and the card is held under him after it.
+            if not racer.ident:
+                racer.start()
+                took_over.wait(timeout=1)
+            return real_update(path, change, *args, **kwargs)
+
+        with mock.patch.object(custody, "update_question", side_effect=rehold), \
+             mock.patch.object(triage_flow, "show", return_value=True):
+            custody.handback_to_lead(self.state, T_OWN, CHAT, env=self.env, now=T0)
+            racer.join(timeout=5)
+        self.assertFalse(racer.is_alive())
+        self.assertTrue(took_over.is_set())
+        self.assertEqual(desk_state.effective_custody(self.state, T_OWN), desk_state.CUSTODY_OWNER)
+        row = json.loads(qpath.read_text(encoding="utf-8"))
+        self.assertFalse(triage.held(row), row.get("triage"))
+        self.assertEqual(self._handback_wakes(), [])
+
+    def test_a_task_runner_taking_over_holds_off_a_handback(self):
+        """接管也会在任务进程里发生（任务卡的「停止」转给跑它的任务进程处理）：那边拿着这个话题的交回接管锁时，Bridge 这边的交回等它放开再做。"""
+        lock = self.state / "topics" / T_OWN / ".locks" / "custody.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen([sys.executable, "-B", "-c", HOLD_SWITCH_LOCK, str(lock)], cwd=REPO,
+                                  env={**os.environ, "PYTHONPATH": str(REPO)}, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            handed = threading.Event()
+            waiter = threading.Thread(target=lambda: custody.handback_to_lead(
+                self.state, T_OWN, CHAT, env=self.env, now=T0) and handed.set())
+            waiter.start()
+            self.assertFalse(handed.wait(timeout=1), "交回没等任务进程放开这个话题的锁")
+            self.assertEqual(desk_state.effective_custody(self.state, T_OWN), desk_state.CUSTODY_OWNER)
+        finally:
+            holder.stdin.close()
+            holder.wait(timeout=5)
+        waiter.join(timeout=10)
+        self.assertTrue(handed.is_set())
+        self.assertEqual(desk_state.effective_custody(self.state, T_OWN), desk_state.CUSTODY_DELEGATED)
+
+    def test_handback_racing_a_takeover_waits_for_it(self):
+        """反过来，接管正在把问题卡还给用户时用户又点了交回：交回等接管做完再做，最后是负责人托管、问题卡交给负责人、叫醒负责人一次。"""
+        qpath = self._pending_question("tok-race-to", T_DEL, 41)
+        real_spoke = triage_flow.owner_spoke
+        handed = []
+        racer = threading.Thread(target=lambda: handed.append(
+            custody.handback_to_lead(self.state, T_DEL, CHAT, env=self.env, now=T0 + 1)))
+
+        def spoke(*args):
+            # The takeover has published ``owner_driven`` and is about to give the held cards to the owner.
+            if not racer.ident:
+                racer.start()
+                racer.join(timeout=1)
+            return real_spoke(*args)
+
+        with mock.patch.object(triage_flow, "owner_spoke", side_effect=spoke), \
+             mock.patch.object(triage_flow, "show", return_value=True):
+            self.assertTrue(custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_takeover", env=self.env, now=T0))
+            racer.join(timeout=5)
+        self.assertFalse(racer.is_alive())
+        self.assertEqual(len(handed), 1)
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
+        row = json.loads(qpath.read_text(encoding="utf-8"))
+        self.assertTrue(triage.held(row), row.get("triage"))
+        self.assertEqual(len(self._handback_wakes()), 1)
 
     def test_triage_default_on_and_hard_gates(self):
         # Zero COVEY_PROJECT_TRIAGE env var needed: enabled whenever COVEY_PROJECTS=1.

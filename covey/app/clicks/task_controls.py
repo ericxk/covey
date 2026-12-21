@@ -571,6 +571,7 @@ class TaskControls(Redelivery):
         by = str(action.get("by") or raw_by)
         owner_live = (
             by in ("", "card", "word", "web")
+            and not action.get("switch")  # 停止本轮并切换's stop: only a 换配置 (app/binding_switch.py stop_jobs).
             and bool(operator)
             and self.runtime.access.is_owner(operator)
             and self._live_stop_target(ctx, chat_id, action.get("job_id"), action.get("message_id") or "")

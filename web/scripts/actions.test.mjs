@@ -320,7 +320,9 @@ test('交回负责人托管 / 我来接管：话题页头、⋯ 菜单、分屏 
   assert.match(custody, /sendCustody\(qc, topicKey, 'owner_driven'\)/u, '我来接管可逆，点了直接发');
   const modal = read('CustodyHandBack.tsx');
   assert.match(modal, /sendCustody\(qc, topicKey, 'delegated', clean\)/u, '交回带可选附言');
-  assert.match(modal, /maxLength=\{TOPIC_CUSTODY_NOTE_MAX\}/u);
+  assert.doesNotMatch(modal, /maxLength=/u, '不用原生 maxLength：它按 UTF-16 单元、在去首尾空白前截，emoji 和超长附言会被悄悄截掉');
+  assert.match(modal, /Array\.from\(clean\)\.length/u, '附言按去首尾空白后的字符数算，和服务端、Bridge 同一口径');
+  assert.match(modal, /disabled=\{sending \|\| tooLong\}/u, '超长只禁用提交，原文不动');
   assert.match(modal, /托管设置/u, '确认框说清和自动推进的托管设置不是一回事');
   const page = read('TopicPage.tsx');
   assert.match(page, /topicCustodyFlags\(t, topicProject, webOps\)/u);

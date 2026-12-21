@@ -615,6 +615,8 @@ test('手机两行满宽无字纯图标输入栏、托管水印次行局部避�
   assert.doesNotMatch(composerTsx, /className="mcomp-runbar"/u, '不再使用底部额外托槽 mcomp-runbar');
   assert.match(convCss, /\.cv\.m\.has-plat-badge \.mcomp \.mcomp-row2\s*\{[^}]*padding-right:\s*var\(--wm-clear\)/u, '托管态仅次行右端局部避让水印，首行满宽');
   assert.match(shellCss, /\.cv\.m \.lx-scope-sel\s*\{[^}]*min-height:\s*var\(--hit\)[^}]*font-size:\s*var\(--fs-input\)/u, '新话题归属下拉须保 44px 热区与 16px 字号');
+  const panelCss = fs.readFileSync(path.join(CV, 'panel.css'), 'utf8');
+  assert.match(panelCss, /\.cv\.m \.cust-strip > \.btn\s*\{[^}]*min-height:\s*var\(--hit\)/u, '手机「交回负责人托管」提示条按钮须保 44px 热区');
   assert.match(shellCss, /\.cv:not\(\.m\) \.hd:has\(\.tabs\) \.goal\s*\{[^}]*flex:\s*1 999 0px/u, '桌面专项页头副文须优先收缩，不压死 h1');
   assert.match(shellCss, /@container \(max-width:\s*960px\)\s*\{[\s\S]*?\.cv:not\(\.m\) \.hd:has\(\.tabs\) \.goal[\s\S]*?display:\s*none/u, '窄桌面专项页头按容器宽度隐藏次要副文保住标题净宽');
 });

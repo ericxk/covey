@@ -466,6 +466,15 @@ def settle_waiting(state_dir, project_id, why) -> int:
                if item.get("id") and not item.get(RECEIPT_DONE))
 
 
+def settle_thread(state_dir, project_id, thread, kind, why) -> int:
+    """Every receipt of ``kind`` from member topic ``thread`` not settled yet settled (``settle_receipt``), a lead turn's taken
+    ones too: a 交回 the owner took back (app/project/custody.py on_owner_engage) wakes the lead no more, nor again when a
+    turn that had it ends badly (``gives_back``). How many were settled now; one that cannot be read raises core/state.py
+    Unreadable (an OSError)."""
+    return sum(settle_receipt(state_dir, project_id, item["id"], why) for _, item in _inbox_records(state_dir, project_id)
+               if item.get("id") and item.get("kind") == kind and item.get("thread") == thread and not item.get(RECEIPT_DONE))
+
+
 def gives_back(job) -> bool:
     """Whether the receipts the lead's turn ``job`` (its record; {} when it is gone) took are the lead's to read again: it did
     not end well and is not running, and the owner did not stop it (core/jobs.py owner_stopped, W2-C: his stop is not

@@ -462,6 +462,10 @@ def parse_job_stop_action_value(raw: Any) -> dict[str, str] | None:
         action["why"] = why  # Why it was stopped, as the lead's or the butler's stop said (ReplyJob.cancel_why).
     if raw.get("guess") == "1":
         action["guess"] = "1"  # A stop word that quoted no task: the newest was stopped (app/butler/butler_tracks.py).
+    if raw.get("switch") == "1":
+        # A stop of 停止本轮并切换 (app/binding_switch.py stop_jobs): a 换配置, not the owner taking a project's delegated
+        # member topic over (app/clicks/task_controls.py stop_action).
+        action["switch"] = "1"
     return action
 
 

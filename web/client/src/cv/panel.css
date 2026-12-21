@@ -726,6 +726,16 @@
     flex: none;
   }
 
+  /* 提示条只在手机出现：按钮撑到 44px 触控高度，条自己不再加上下内边距，整条高度和原来差不多 */
+  .cv.m .cust-strip {
+    padding-block: 0;
+  }
+
+  .cv.m .cust-strip > .btn {
+    height: var(--hit);
+    min-height: var(--hit);
+  }
+
   /* 原话题输入框上方：待注入下一轮背景的支线结论提示带（对齐 740px 对话中轴） */
   .cv .br-pending {
     display: flex;

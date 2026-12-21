@@ -1,17 +1,27 @@
 """带负责人专项子话题的双态托管切换与交回闭环（``delegated`` / ``owner_driven``）：用户进子话题发话或干预时自动接管并释放分流问题卡，用户显式交回时抽取本地进展摘要并高优唤醒负责人。
 
 位于 ``app/project/`` 子包，只向同层与 ``covey/core/`` 导入；持 ``desk-state.json`` 叶级锁期间绝不套取 ``question`` / ``record`` / ``topic_lock`` / ``LOCK``，确保接管与代答并发无死锁、无双提交。
+
+同一话题的交回和接管由 ``switch_lock`` 串成一个一个做：切托管态、把问题卡转给负责人或还给用户、写或了结交回回执都在它里面做完，
+另一边看不到做了一半的样子（不会落成“亲管 + 问题卡仍转给负责人 + 交回回执还会叫醒负责人”）。它在最外层拿：先于
+``desk-state.json``、问题卡和记录的锁，持有这些锁时不拿；和 ``topic_lock`` 一样可以跨飞书调用持有（还问题卡要发卡），
+只拖慢这个话题的交回和接管。接管也会在任务进程里发生（任务卡的「停止」转给跑它的任务进程处理），所以除了进程内的锁，
+还要锁话题目录 ``.locks/custody.lock`` 这个文件；不用 ``SharedFileLock``：它会把里面写记录后的通知压到整段做完才发。
 """
 from __future__ import annotations
 
 import logging
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from covey.app.project import project_lead, project_loop
 from covey.app.project import triage as triage_flow
 from covey.core import board_read, desk_state, memory_words, projects, topic_gist, topics, triage, turn_source, waiting
 from covey.core.checkpoint import read_checkpoint
+from covey.core.file_lock import file_lock
 from covey.core.jobs import find_job_record, topic_job_records
+from covey.core.locks import resource_lock
 from covey.core.store import directory_store, update_question
 
 logger = logging.getLogger(__name__)
@@ -38,6 +48,29 @@ OWNER_DRIVEN_FORK_RUNNING_REFUSAL = (
 )
 
 
+_switching = threading.local()  # .keys: the topics whose switch_lock this thread holds (it may come back in).
+
+
+@contextmanager
+def switch_lock(state_dir, topic_id: str):
+    """One topic's handback and takeover, one at a time, across the Bridge's threads and its task runners (the module
+    docstring says why and where it is taken). A thread that holds it already goes on: the file lock is not reentrant."""
+    folder = Path(state_dir).absolute() / "topics" / topic_id
+    key = str(folder)
+    held = _switching.__dict__.setdefault("keys", set())
+    if key in held:
+        yield
+        return
+    with resource_lock("custody", key):
+        (folder / ".locks").mkdir(mode=0o700, parents=True, exist_ok=True)
+        with file_lock(folder / ".locks" / "custody.lock"):
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.discard(key)
+
+
 def _clip(text: str, limit: int) -> str:
     cleaned = " ".join(str(text or "").split())
     if len(cleaned) <= limit:
@@ -54,7 +87,8 @@ def on_owner_engage(
     env=None,
     now: float | None = None,
 ) -> bool:
-    """用户亲自进入专项子话题发话或干预时切为 ``owner_driven``，放锁后释放 ``HELD`` 问题卡并记被动态势回执。"""
+    """用户亲自进入专项子话题发话或干预时切为 ``owner_driven``：了结还没读的交回回执，放 ``desk-state.json`` 锁后释放
+    ``HELD`` 问题卡并记被动态势回执；和交回在同一把 ``switch_lock`` 里一个一个做。"""
     if not state_dir or not isinstance(topic_id, str) or not topic_id:
         return False
     place = projects.managed_place(state_dir, topic_id)
@@ -63,6 +97,11 @@ def on_owner_engage(
     record = projects.read_record(state_dir, place.id, readonly=True)
     if not record or projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED):
         return False
+    with switch_lock(state_dir, topic_id):
+        return _engage(state_dir, topic_id, chat_id, reason, place, env=env, now=now)
+
+
+def _engage(state_dir, topic_id: str, chat_id: str, reason: str, place, *, env, now: float | None) -> bool:
     was_delegated = desk_state.effective_custody(state_dir, topic_id) == desk_state.CUSTODY_DELEGATED
     try:
         if was_delegated or reason == "owner_takeover":
@@ -79,6 +118,13 @@ def on_owner_engage(
     except OSError as exc:
         logger.warning("custody switch skipped topic=%s: %s", topic_id[-8:], type(exc).__name__)
         return False
+    if was_delegated:
+        # A 交回 the lead has not read yet is the owner's again: it wakes the lead no more (nor its turn that took it, if
+        # that ends badly), before the cards it held go back to him.
+        try:
+            project_lead.settle_thread(state_dir, place.id, topic_id, RECEIPT_HANDBACK, "用户已接回")
+        except OSError as exc:
+            logger.warning("handback receipt not settled project=%s topic=%s: %s", place.id[:8], topic_id[-8:], type(exc).__name__)
     # Release any HELD triage questions AFTER releasing desk-state.json lock (strict lock DAG).
     triage_env = env if env is not None else triage_flow.ENV
     if triage_env is not None and chat_id:
@@ -169,10 +215,16 @@ def handback_to_lead(
     env=None,
     now: float | None = None,
 ) -> tuple[dict, str]:
-    """将亲管子话题交回负责人托管：4 项前置校验、原子切态、抽取摘要并写入高优 ``handback`` 回执唤醒负责人。"""
+    """将亲管子话题交回负责人托管：4 项前置校验、原子切态、抽取摘要并写入高优 ``handback`` 回执唤醒负责人；校验到写回执
+    都在 ``switch_lock`` 里，和接管一个一个做。"""
     cleaned_note = str(note or "").strip()
     if len(cleaned_note) > HANDBACK_NOTE_MAX:
         raise ValueError(f"交接附言太长（最多 {HANDBACK_NOTE_MAX} 字）")
+    with switch_lock(state_dir, topic_id):
+        return _hand_back(state_dir, topic_id, chat_id, cleaned_note, now=now)
+
+
+def _hand_back(state_dir, topic_id: str, chat_id: str, cleaned_note: str, *, now: float | None) -> tuple[dict, str]:
     place = projects.managed_place(state_dir, topic_id)
     if place is None or place.role != projects.MEMBER:
         container = projects.topic_container(state_dir, topic_id)
@@ -217,8 +269,6 @@ def handback_to_lead(
         clear_unseen=True,
         now=stamp,
     )
-    from covey.core.locks import resource_lock
-
     reheld_snapshots: list[tuple[Path, dict | None, bool, object]] = []
     reopened_idle = False
     try:
