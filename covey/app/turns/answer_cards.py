@@ -30,7 +30,7 @@ from covey.cards.answer_card import (ARTIFACTS_ID, HANDED_ID, MEMORY_ID, NOT_FOU
                                      repo_check_element)
 from covey.cards.elements import replace_element
 from covey.cards.review import answer_card, answer_lead, answer_summary, bare_answer_summary
-from covey.core import collab, criteria, delivery_pipeline, fact_check, projects, repo_check, turn_source
+from covey.core import collab, criteria, delivery_pipeline, fact_check, projects, repo_check, state_router, turn_source
 from covey.core.checkpoint import (checkpoint_acceptance, checkpoint_delivery, delivery_commits, read_checkpoint,
                                    shows_change)
 from covey.core.diff import missing_in_repos
@@ -502,7 +502,7 @@ def asked_questions(state_dir, message_id) -> list:
 
 def ledger_of(state_dir, record, voice) -> dict | None:
     path = Path(state_dir) / "artifact-drive" / (voice.safe_key(record["key"]) + ".json")
-    return read_json(path) if path.exists() else None
+    return read_json(path) if state_router.exists(path) else None
 
 
 def register(state_dir, key, where, message_id, built, status=None):

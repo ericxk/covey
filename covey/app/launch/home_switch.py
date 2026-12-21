@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import home as homes, home_files, home_switch as records
+from covey.core import file_cache, home as homes, home_files, home_switch as records, state_router
 from covey.core.state import Unreadable, read_object, update_json, write_private_text
 
 WAIT_EVERY = 30.0  # Seconds between two looks at what a restart would cut short.
@@ -298,7 +298,7 @@ def prepare(state_dir, record) -> dict:
         wanted = dataclasses.asdict(homes.HomeConfig())
     if wanted is not None:
         try:
-            kept["home_json"] = homes.path(state_dir).read_text(encoding="utf-8")
+            kept["home_json"] = file_cache.read_text(homes.path(state_dir))
         except FileNotFoundError:
             kept["home_json"] = None
         homes.write(state_dir, homes.HomeConfig(**{key: wanted[key] for key in homes.HomeConfig.__dataclass_fields__
@@ -313,10 +313,7 @@ def put_back_config(state_dir, record) -> None:
         return
     before = record.get("home_json")
     if before is None:
-        try:
-            homes.path(state_dir).unlink()
-        except FileNotFoundError:
-            pass
+        state_router.unlink(homes.path(state_dir))
     else:
         write_private_text(homes.path(state_dir), before)
 

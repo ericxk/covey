@@ -21,6 +21,7 @@ import time
 from pathlib import Path
 
 from covey.core import file_cache
+from covey.core import state_adapter, state_codecs, state_router
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, keyed_json_path, read_object, update_json, write_json
 
@@ -183,7 +184,8 @@ def record_requeued(state_dir, mid, job_id, message_id) -> bool:
         return False
     token = str(mid)[len(HANDED):]
     path = folder(state_dir) / (token + ".json")
-    if not path.is_file():
+    routed_exists = state_router.routed_path_exists(path)
+    if not (path.is_file() if routed_exists is None else routed_exists):
         return False
     try:
         with resource_lock("record", path):
@@ -211,12 +213,21 @@ def resolve_requeued(state_dir, message_id, topic_id=""):
     if not REQUEUE_HEX.fullmatch(prefix):
         return None
     deliveries = Path(state_dir) / "interaction-deliveries"
-    try:
-        matches = sorted(deliveries.glob(f"{prefix}*.json"))
-    except OSError:
-        return None
-    for path in matches:
-        delivery = read_object(path)
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_all(
+            state_dir,
+            "interactions",
+            where={"kind": "delivery", "token": {"prefix": prefix}},
+            order_by=["token ASC"],
+        )
+        delivery_docs = [state_codecs.decode_interaction_row(row) for row in rows]
+    else:
+        try:
+            matches = sorted(deliveries.glob(f"{prefix}*.json"))
+        except OSError:
+            return None
+        delivery_docs = [read_object(path) for path in matches]
+    for delivery in delivery_docs:
         mid = str(delivery.get("mid") or "")
         if not handed_on(mid):
             continue
@@ -269,7 +280,8 @@ def once_a_turn(state_dir, request, tool, title, text, make, *, rest=None):
         return {"token": mine, "job_key": request.job_key, "tool": tool, "at": now}
     try:
         with resource_lock("record", path):
-            path.parent.mkdir(parents=True, exist_ok=True)
+            if not state_adapter.is_db_mode(state_dir):
+                path.parent.mkdir(parents=True, exist_ok=True)
             update_json(path, claim, ensure_ascii=False, indent=1)
     except (Unreadable, OSError):
         return make()  # Not known: the call is made, as before.
@@ -285,7 +297,8 @@ def once_a_turn(state_dir, request, tool, title, text, make, *, rest=None):
         try:
             with resource_lock("record", path):
                 if read_object(path).get("token") == mine:
-                    path.unlink(missing_ok=True)  # Its own claim only: the next call is made.
+                    if not state_router.delete_routed_path(path):
+                        path.unlink(missing_ok=True)  # Its own claim only: the next call is made.
         except OSError:
             pass
     return answer

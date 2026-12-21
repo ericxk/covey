@@ -7,7 +7,7 @@ up by one whenever the service's code (``SOURCES``) changes, never down: tests/t
 digest in tests/golden/state_service.json, so a change without the bump fails there. A launcher replaces a running
 service only by a larger number. Standard library only."""
 
-SERVICE_VERSION = 3
+SERVICE_VERSION = 4
 CLIENT_PROTO = 2
 # The protocols the service answers: widened for a new client, narrowed only with a ``# compat:`` line saying until when.
 PROTO_MIN = 1
@@ -25,5 +25,6 @@ SOURCES = (
     "wal_ship.py",
     "recover.py",
     "db.py",
+    "ops.py",
     "server.py",
 )

@@ -25,7 +25,7 @@ import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from covey.core import env as cenv
+from covey.core import env as cenv, state_router
 from covey.core.paths import BIN_DIR, data_home
 from covey.core.state import read_json, write_private_text
 
@@ -235,8 +235,11 @@ def path(state_dir) -> Path:
 
 def read(state_dir) -> HomeConfig:
     """``home.json``'s settings over the defaults; the defaults when it is missing or unreadable."""
+    target = path(state_dir)
     try:
-        data = json.loads(path(state_dir).read_text(encoding="utf-8"))
+        handled, data = state_router.read_routed_json(target)
+        if not handled:
+            data = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return HomeConfig()
     if not isinstance(data, dict):
@@ -252,7 +255,9 @@ def read(state_dir) -> HomeConfig:
 
 def configured(state_dir) -> bool:
     """Whether ``home.json`` is there: only then a topic's rules name its outputs directory."""
-    return path(state_dir).is_file()
+    target = path(state_dir)
+    routed = state_router.routed_path_exists(target)
+    return target.is_file() if routed is None else routed
 
 
 def write(state_dir, config: HomeConfig) -> None:

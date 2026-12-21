@@ -19,16 +19,17 @@ seconds, and only once the turn has been quiet NOTICE_SECONDS.
 """
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
+from covey.core import state_router
 from covey.core.butler import traits_of
 from covey.core.deliveries import unread_of
 from covey.core.jobs import job_key
 from covey.core.message_ref import feishu_reply_id
 from covey.core.result import STATUS_MESSAGES
 from covey.core.run_dir import QUEUED
+from covey.core.state import read_json
 from covey.core.text import cut, stamp
 
 HUNG_MINUTES = 10
@@ -62,12 +63,13 @@ def queued_behind(state_dir, job) -> list:
     user_text}; read only."""
     found = []
     try:
-        paths = sorted((Path(state_dir) / QUEUED).glob("*.json"))
+        paths = state_router.json_paths(Path(state_dir) / QUEUED)
     except OSError:
         return []
     for path in paths:
         try:
-            queued = json.loads(path.read_text()).get("job") or {}
+            doc = read_json(path)
+            queued = (doc.get("job") if isinstance(doc, dict) else None) or {}
         except (OSError, ValueError, AttributeError):
             continue
         if (isinstance(queued, dict) and queued.get("topic_id") == job.topic_id

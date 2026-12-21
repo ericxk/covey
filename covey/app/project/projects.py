@@ -46,7 +46,7 @@ from covey.cards.project_card import merged_card
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core import dispatch_records as drecords
 from covey.core import env as cenv
-from covey.core import autonomy_scope, butler, butler_opened, butler_settings, devices, model_config_scope, projects
+from covey.core import autonomy_scope, butler, butler_opened, butler_settings, devices, model_config_scope, projects, state_router
 from covey.core.card_sequence import file_card, reserve
 from covey.core import turn_source
 from covey.core.jobs import find_job_record, topic_job_records
@@ -114,7 +114,7 @@ def has_receipt(state_dir, pid, kind, since=0.0) -> bool:
     writing one is not written twice; a group opened again does not take the ``start`` of the lead it had as one before
     for its own, a start is never archived: app/project/project_lead.py NEVER_ARCHIVED)."""
     try:
-        paths = sorted(project_lead.inbox_dir(state_dir, pid).glob("*.json"))
+        paths = state_router.json_paths(project_lead.inbox_dir(state_dir, pid))
     except OSError:
         return False
     for path in paths:

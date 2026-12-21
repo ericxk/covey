@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.core import (ask_kinds, decision_pack, limits, night_auto_advance, question_gate, revisit_checks, revisits,
-                        shown_images, topic_gist, ui_samples)
+                        shown_images, state_router, topic_gist, ui_samples)
 from covey.core.checkpoint import (ACCEPTANCE_CHARS, ACCEPTANCE_FIELDS, DELIVERY_CHARS, DELIVERY_FIELDS, MAX_CHECKPOINT_BYTES,
                                    MAX_STEPS, STEP_STATES, STEP_TITLE_CHARS, checkpoint_steps, needs_owner, normalize_questions,
                                    shaped_option, step_words)
@@ -475,6 +475,14 @@ def read(path) -> tuple[dict, str]:
     """The checkpoint at ``path`` as it stands, and a note when it could not be used as it is ({} and why: not JSON, not
     an object; ('', {}) when there is none yet). ValueError for one never to be replaced: a symlink, not a file, too large."""
     try:
+        handled, found = state_router.read_routed_json(path)
+    except FileNotFoundError:
+        return {}, ""
+    if handled:
+        if not isinstance(found, dict):
+            return {}, "原来的检查点不是 JSON 对象，这次从空的写起"
+        return found, ""
+    try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return {}, ""
@@ -502,5 +510,8 @@ def write(path, data) -> None:
     """``data`` as the whole checkpoint at ``path``: a private temporary file next to it renamed over it, so a reader (the
     task monitor, the 本机实时通道's watch) sees the old file or the new one. Nobody is told: they read the file."""
     target = Path(path)
+    raw = json.dumps(data, ensure_ascii=False, allow_nan=False)
+    if state_router.write_routed_text(target, raw):
+        return
     ensure_private_dir(target.parent)
-    atomic_write_bytes(target, json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8"), notify=False)
+    atomic_write_bytes(target, raw.encode("utf-8"), notify=False)

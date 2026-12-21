@@ -28,7 +28,11 @@ from covey.app.proxy import owner_send
 from covey.cards import settings_rows
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import agent_command, bg, board_read, butler_tracks, channel_ids, collab, collab_records, delivery_state, desk_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits, schedules, store, topic_first, topic_gist, topic_seen, turn_source, turn_words, ui_samples, waiting, web_sync
+from covey.core import (agent_command, bg, board_read, butler_tracks, channel_ids, collab, collab_records, delivery_state,
+                        desk_state, failure, file_cache, history_index, job_archive, look, memory_words, notes, project_actions,
+                        project_checklist, project_library, project_memory, project_proposals, projects, revisit_checks, revisits,
+                        schedules, state_router, store, topic_first, topic_gist, topic_seen, turn_source, turn_words, ui_samples,
+                        waiting, web_sync)
 from covey.core import butler_settings, model_config_scope, owner_send as owner_send_records, scheduler_failover
 from covey.core import worker_failover as pool_rules
 from covey.core import autonomy_scope, night_auto_advance, topic_pins
@@ -2898,7 +2902,7 @@ class Collector:
             return {"scope": "topic", "from": moved["from"]["label"], "to": moved["to"]["label"], "reason": moved["reason"],
                     "reason_words": moved["reason_words"], "at": moved["at"], "reset_at": None,
                     "restore_kind": settings_rows.WORKER_BACKUP_RESTORE}
-        if scope not in ("scheduler", "scheduler_or_topic") or not scheduler_failover.path(state).exists():
+        if scope not in ("scheduler", "scheduler_or_topic") or not state_router.exists(scheduler_failover.path(state)):
             return None
         if row.role == ROLE_LEAD and data.get("failover_active") is not True:
             return None  # A lead not rebound onto the backup (app/turns/scheduler_failover.py) runs on its own model still.

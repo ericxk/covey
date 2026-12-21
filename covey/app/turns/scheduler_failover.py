@@ -22,7 +22,7 @@ from covey.core.jobs import find_job_record, owner_stopped
 from covey.core.locks import LOCK
 from covey.core.session_state import capture_session_state, compare_and_set_session
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
-from covey.core.topics import load_topic, topic_file
+from covey.core.topics import load_topic, topic_file, topic_files
 
 
 def is_scheduler_topic(state_dir, topic_id: str, chat_id: str) -> tuple[bool, str]:
@@ -365,11 +365,8 @@ def rebind_failover_topics(state_dir, apps, primary: dict, *, runtime=None) -> i
     state = Path(state_dir)
     primary_app = apps[primary["harness"]]
     jobs = getattr(runtime, "jobs", None)
-    topics_dir = state / "topics"
-    if not topics_dir.is_dir():
-        return 0
     count = 0
-    for tpath in sorted(topics_dir.glob("*/topic.json")):
+    for tpath in topic_files(state):
         data = read_object(tpath)
         if not data or data.get("failover_active") is not True:
             continue

@@ -20,13 +20,12 @@ from __future__ import annotations
 
 import collections
 import hashlib
-import os
 import time
 from pathlib import Path
 
 from covey.app.panels import pins
 from covey.cards.node_cards import alert_card, alert_text, cleared_card
-from covey.core import nodes, quiet_hours
+from covey.core import nodes, quiet_hours, state_adapter, state_router
 from covey.core.jobs import find_job_record
 from covey.core.loops import every
 from covey.core.state import ensure_private_dir, read_object, write_json
@@ -74,17 +73,16 @@ class NodeAlerts:
 
     def take_events(self, ctx):
         folder = nodes.nodes_dir(ctx.state_dir) / "events"
-        try:
-            names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
-        except OSError:
-            return
-        for name in names:
-            path = folder / name
+        for path in state_router.json_paths(folder):
             event = read_object(path)
-            try:
-                path.unlink()
-            except OSError:
-                continue  # Another Bridge took it.
+            if state_adapter.is_db_mode(ctx.state_dir):
+                if not state_router.delete_routed_path(path):
+                    continue
+            else:
+                try:
+                    path.unlink()
+                except OSError:
+                    continue  # Another Bridge took it.
             if event.get("alias") and event.get("rule"):
                 self.apply(ctx, event)
 
@@ -126,15 +124,8 @@ class NodeAlerts:
 
     def deliver_all(self, ctx):
         folder = nodes.nodes_dir(ctx.state_dir) / "alerts"
-        try:
-            names = sorted(os.listdir(folder))
-        except OSError:
-            return
         now = time.time()
-        for name in names:
-            if not name.endswith(".json"):
-                continue
-            path = folder / name
+        for path in state_router.json_paths(folder):
             alert = read_object(path)
             state = alert.get("state")
             if state == "pending":
@@ -144,8 +135,8 @@ class NodeAlerts:
                 self.send(ctx, path, alert)
             elif state == "clearing":
                 self.redraw(ctx, path, alert)
-            elif state in ("done", "dropped", "unsent", "unpatched") and now - path.stat().st_mtime > KEEP_DONE:
-                path.unlink(missing_ok=True)
+            elif state in ("done", "dropped", "unsent", "unpatched") and now - state_router.mtime(path) > KEEP_DONE:
+                state_router.unlink(path)
 
     def hold(self, ctx, path, alert, now):
         """A pending alert that is not severe, at night: it stays pending (a clear drops it); the first time, its record

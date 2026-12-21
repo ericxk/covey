@@ -48,7 +48,7 @@ from covey.app import answers
 from covey.app.artifacts import write_result_file
 from covey.app.questions import provenance
 from covey.app.butler.butler_handoff import Asked, asked, build_handoff, carry, make_handoff_ref, model_words, summary
-from covey.core import butler, butler_opened, deliveries, limits, projects, schedules, triage, turn_source
+from covey.core import butler, butler_opened, deliveries, limits, projects, schedules, state_router, triage, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.attachments import attachment_block, dedup_attachments, listed_attachments, message_words
 from covey.core.checkpoint import read_checkpoint
@@ -416,10 +416,10 @@ def ask_record_path(state_dir, key, target: str = TARGET_BUTLER) -> Path:
     """Resolve the record file for ``(key, target)``, falling back to legacy unsuffixed files for old lead records."""
     if target == TARGET_LEAD:
         dedicated = lead_record_path(state_dir, key)
-        if dedicated.exists():
+        if state_router.exists(dedicated):
             return dedicated
         legacy = record_path(state_dir, key)
-        if legacy.exists():
+        if state_router.exists(legacy):
             try:
                 if read_for_write(legacy).get("target") == TARGET_LEAD:
                     return legacy
@@ -440,7 +440,7 @@ def handed_before(state_dir, topic_id, ask, now, *, target: str = TARGET_BUTLER)
     """Whether ``topic_id`` handed the same words on to ``target`` in the last SAME_DAYS days (a later turn that copied
     its checkpoint); words that certainly did not reach the target (no butler, a send that failed) may go with a later turn."""
     try:
-        paths = list((Path(state_dir) / FOLDER).glob("*.json"))
+        paths = state_router.json_paths(Path(state_dir) / FOLDER)
     except OSError:
         return False
     words = same_words(ask)
@@ -692,7 +692,7 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
     label = asker_label(state, topic, chat)
     want_back = bool(ask.get("back"))
     with resource_lock("butler-ask", str(path)):  # The Bridge's own lock: collect runs in the Bridge alone.
-        if path.exists() and read_for_write(path):
+        if state_router.exists(path) and read_for_write(path):
             return  # Handed on (or tried) once already: a turn read twice hands on once.
         if handed_before(state, topic, ask["ask"], now, target=TARGET_BUTLER):
             gateway.runtime.log(f"butler ask skipped job=#{record.get('job_id')}: the same words were handed on")
@@ -753,7 +753,7 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
             else:
                 stage, mine = "not_queued", {**mine, "message_id": message, "sent_at": time.time()}
                 with resource_lock("butler-ask", str(path)):
-                    current = read_for_write(path) if path.exists() else {}
+                    current = read_for_write(path) if state_router.exists(path) else {}
                     write_json(path, {**mine, **current, "message_id": message, "sent_at": mine["sent_at"],
                                       "state": "sent"}, ensure_ascii=False, indent=2)
                 queued = queue_turn(gateway, base, app, chat, message, text, owner,
@@ -767,7 +767,7 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
     if outcome:
         return settle(gateway, job, ctx, record, path, mine, outcome, label)
     with resource_lock("butler-ask", str(path)):
-        current = read_for_write(path) if path.exists() else {}
+        current = read_for_write(path) if state_router.exists(path) else {}
         merged = {**mine, **current, "state": "sent", "butler_job": queued}
         if not current.get("lifecycle"):
             merged["lifecycle"] = "queued"
@@ -824,7 +824,7 @@ def settle(gateway, job, ctx, record, path, mine, outcome, label) -> None:
     now = time.time()
     line = NOT_HANDED[outcome].format(label=label)
     with resource_lock("butler-ask", str(path)):
-        current = read_for_write(path) if path.exists() else {}
+        current = read_for_write(path) if state_router.exists(path) else {}
         receipts = [row for row in current.get("status_receipts") or () if isinstance(row, dict)]
         if not any(row.get("lifecycle") == "failed" and row.get("line") == line for row in receipts):
             receipts.append({"at": now, "lifecycle": "failed", "job": str(record.get("key") or ""), "line": line})
@@ -938,7 +938,7 @@ def taken_member_asks(state_dir, project_id, lead_job_key) -> list[dict]:
     state = Path(state_dir)
     folder = projects.folder(state) / str(project_id) / "inbox"
     try:
-        paths = sorted(folder.glob("*.json"))
+        paths = state_router.json_paths(folder)
     except OSError:
         return []
     found = []
@@ -1221,7 +1221,7 @@ def register_target_project(state_dir, ask_key: str, topic: str, target: dict) -
     state = Path(state_dir)
     path = record_path(state, ask_key)
     with resource_lock("butler-ask", str(path)):
-        if not path.exists():
+        if not state_router.exists(path):
             return False
         mine = read_for_write(path)
         if not mine or mine.get("topic_id") != topic:
@@ -1298,12 +1298,12 @@ def cross_project_ask_for_turn(state_dir, job_key_str: str, lead_topic_id: str =
         return {}
     cutoff = time.time() - SAME_DAYS * 86400
     try:
-        paths = sorted((state / FOLDER).glob("*.json"))
+        paths = state_router.json_paths(state / FOLDER)
     except OSError:
         return {}
     for p in paths:
         try:
-            if p.stat().st_mtime < cutoff:
+            if state_router.mtime(p) < cutoff:
                 continue
         except OSError:
             continue
@@ -1445,7 +1445,7 @@ def _walk_target_job(state: Path, entry: dict) -> tuple[dict, list[str]]:
                 qtok = resumed.removeprefix(ANSWER)
                 qpath = (state / "questions" / f"{qtok}.json"
                          if qtok and "/" not in qtok and not qtok.startswith(".") else None)
-                if qpath is not None and qpath.exists() and read_object(qpath).get("status") == "answered":
+                if qpath is not None and state_router.exists(qpath) and read_object(qpath).get("status") == "answered":
                     out["phase"] = "queued"
                     return out, walked
             qtok = str(saved_wq.get("token") or "")
@@ -1535,7 +1535,7 @@ def linked_lead_turns(state_dir, source_project_id: str, chat_id: str = "") -> d
     lead_topic = str(proj.get("lead_topic_id") or "")
     members = {str(t) for t in proj.get("threads") or () if isinstance(t, str)}
     try:
-        paths = list((state / FOLDER).glob("*.json"))
+        paths = state_router.json_paths(state / FOLDER)
     except OSError:
         return {}
     linked: dict[str, dict] = {}
@@ -1664,7 +1664,7 @@ def update_lifecycle(state: Path, ask_key: str, topic: str, *, lifecycle: str, j
     path = ask_record_path(state, ask_key, target)
     changed = False
     with resource_lock("butler-ask", str(path)):
-        if not path.exists():
+        if not state_router.exists(path):
             return False
         mine = read_for_write(path)
         if not mine or mine.get("topic_id") != topic:
@@ -1805,7 +1805,7 @@ def _closed_question_info(state: Path, token: str, job_key_str: str) -> tuple[bo
     """Return ``(closed, reason, closed_at)`` when the question card(s) of a waiting turn are closed/superseded."""
     if token and "/" not in token and not token.startswith("."):
         qpath = state / "questions" / f"{token}.json"
-        if qpath.exists():
+        if state_router.exists(qpath):
             qrec = read_object(qpath)
             qstatus = str(qrec.get("status") or "")
             if qstatus in CLOSED_QUESTIONS:
@@ -1932,7 +1932,7 @@ def live_lifecycle(state_dir, record: dict, with_opened: bool = True) -> tuple[s
                 token = resumed.removeprefix(ANSWER)
                 qpath = (state / "questions" / f"{token}.json"
                          if token and "/" not in token and not token.startswith(".") else None)
-                if qpath is not None and qpath.exists() and read_object(qpath).get("status") == "answered":
+                if qpath is not None and state_router.exists(qpath) and read_object(qpath).get("status") == "answered":
                     return "queued", {"opened": opened}
             token = str(saved_wq.get("token") or "") if job_k == saved_job else ""
             closed, close_reason, close_at = _closed_question_info(state, token, job_k)
@@ -1968,7 +1968,7 @@ def _lead_inbox_job(state: Path, record: dict) -> str:
     if not pid or not rid or "/" in pid or "/" in rid or rid.startswith("."):
         return ""
     inbox_file = projects.folder(state) / pid / "inbox" / f"{rid}.json"
-    if not inbox_file.exists():
+    if not state_router.exists(inbox_file):
         return ""
     return str(read_object(inbox_file).get("taken_by") or "")
 
@@ -2012,7 +2012,7 @@ def live_receipt(state_dir, record: dict, now: float | None = None, *,
         elif saved == "queued":
             pid = str(record.get("project_id") or "")
             rid = str(record.get("receipt_id") or "")
-            inbox_ok = bool(pid and rid and (projects.folder(state) / pid / "inbox" / f"{rid}.json").exists())
+            inbox_ok = bool(pid and rid and state_router.exists(projects.folder(state) / pid / "inbox" / f"{rid}.json"))
             phase = "queued" if inbox_ok else ""
         else:
             phase = ""
@@ -2068,7 +2068,7 @@ def project_handovers(state_dir, project_record: dict, now: float | None = None,
         return HandoverList()
     now = time.time() if now is None else now
     try:
-        paths = list((state / FOLDER).glob("*.json"))
+        paths = state_router.json_paths(state / FOLDER)
     except OSError:
         return HandoverList()
     found = []
@@ -2142,7 +2142,7 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", kinds: tuple = ()) 
         return 0
     state = Path(ctx.state_dir)
     try:
-        paths = sorted((state / FOLDER).glob("*.json"))
+        paths = state_router.json_paths(state / FOLDER)
     except OSError:
         return 0
     settled = 0
@@ -2151,7 +2151,7 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", kinds: tuple = ()) 
     for path in paths:
         if not target_job:
             try:
-                if path.stat().st_mtime < cutoff:
+                if state_router.mtime(path) < cutoff:
                     continue
             except OSError:
                 continue
@@ -2319,7 +2319,7 @@ def _aggregate_targets_lifecycle(state: Path, targets: list[dict], opened: list[
 def peer_records(state_dir) -> list:
     """The ``butler-asks`` records of 负责人直连 (``target`` peer), as saved."""
     try:
-        paths = list((Path(state_dir) / FOLDER).glob("*.json"))
+        paths = state_router.json_paths(Path(state_dir) / FOLDER)
     except OSError:
         return []
     return [record for record in map(read_object, paths) if record.get("target") == TARGET_PEER]
@@ -2334,14 +2334,14 @@ def peer_sent(state_dir, path: Path, now: float | None = None) -> tuple[str, dic
     now = time.time() if now is None else now
     state = Path(state_dir)
     with resource_lock("butler-ask", str(path)):
-        mine = read_for_write(path) if path.exists() else {}
+        mine = read_for_write(path) if state_router.exists(path) else {}
         if mine.get("state") != "sending":
             return ("sent" if mine.get("state") == "sent" else ""), mine
         mid = str(mine.get("message_id") or "")
         if not mid or find_job_record(state, mid) is None:
             if now - float(mine.get("at") or 0) < SENDING_SECONDS:
                 return "", mine
-            path.unlink(missing_ok=True)
+            state_router.unlink(path)
             return "expired", mine
         targets = [tp for tp in mine.get("target_projects") or () if isinstance(tp, dict)]
         names = "、".join(str(tp.get("project_name") or "专项") for tp in targets) or "目标专项"
@@ -2421,7 +2421,7 @@ def _deliver_cross_project_reply(gateway, state: Path, ask_path: Path, mine: dic
     delivery_id = f"{target_pid or 'butler'}:{target_key or ask_key}"
     rid = "xproj-" + hashlib.sha256(f"{ask_key}:{delivery_id}".encode()).hexdigest()[:16]
     with resource_lock("butler-ask", str(ask_path)):
-        current = read_for_write(ask_path) if ask_path.exists() else {}
+        current = read_for_write(ask_path) if state_router.exists(ask_path) else {}
         delivered = dict(current.get("back_delivered") or {}) if isinstance(current.get("back_delivered"), dict) else {}
         if delivery_id in delivered:
             return False
@@ -2480,7 +2480,7 @@ def _deliver_cross_project_reply(gateway, state: Path, ask_path: Path, mine: dic
             created = True
     if not created:
         with resource_lock("butler-ask", str(ask_path)):
-            current = read_for_write(ask_path) if ask_path.exists() else {}
+            current = read_for_write(ask_path) if state_router.exists(ask_path) else {}
             if current:
                 delivered = dict(current.get("back_delivered") or {}) if isinstance(current.get("back_delivered"), dict) else {}
                 if delivery_id not in delivered:
@@ -2506,7 +2506,7 @@ def _deliver_cross_project_reply(gateway, state: Path, ask_path: Path, mine: dic
         gateway.runtime.log(f"cross-project reply bump failed project={source_pid[:8]}: {type(exc).__name__}")
 
     with resource_lock("butler-ask", str(ask_path)):
-        current = read_for_write(ask_path) if ask_path.exists() else {}
+        current = read_for_write(ask_path) if state_router.exists(ask_path) else {}
         if current:
             delivered = dict(current.get("back_delivered") or {}) if isinstance(current.get("back_delivered"), dict) else {}
             delivered[delivery_id] = rid
@@ -2586,7 +2586,7 @@ def _butler_still_active(state: Path, mine: dict) -> bool:
                 qtok = resumed.removeprefix(ANSWER)
                 qpath = (state / "questions" / f"{qtok}.json"
                          if qtok and "/" not in qtok and not qtok.startswith(".") else None)
-                if qpath is not None and qpath.exists() and read_object(qpath).get("status") == "answered":
+                if qpath is not None and state_router.exists(qpath) and read_object(qpath).get("status") == "answered":
                     return True
             return False
         return False
@@ -2703,20 +2703,20 @@ def _matching_downstream_asks(state: Path, lead_topic: str, chain_keys: set[str]
     cross = _handoff_cross_ask(record)
     if cross.get("ask_key"):
         p = record_path(state, str(cross["ask_key"]))
-        if p.exists():
+        if state_router.exists(p):
             candidates.append(p)
             seen_paths.add(str(p))
     now = time.time()
     cutoff = now - SAME_DAYS * 86400
     try:
-        all_paths = sorted((state / FOLDER).glob("*.json"))
+        all_paths = state_router.json_paths(state / FOLDER)
     except OSError:
         all_paths = []
     for p in all_paths:
         if str(p) in seen_paths:
             continue
         try:
-            if p.stat().st_mtime < cutoff:
+            if state_router.mtime(p) < cutoff:
                 continue
         except OSError:
             continue
@@ -2891,7 +2891,7 @@ def answered(gateway, job, ctx) -> None:
         ask_key = str((asker or {}).get("key") or "")
         ask_path = record_path(state, ask_key) if ask_key else None
         try:
-            mine = read_for_write(ask_path) if ask_path is not None and ask_path.exists() else {}
+            mine = read_for_write(ask_path) if ask_path is not None and state_router.exists(ask_path) else {}
         except Unreadable:
             return
         handover_key = str(handover_rec.get("key") or "")

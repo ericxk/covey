@@ -26,6 +26,7 @@ import re
 import time
 from pathlib import Path
 
+from covey.core import state_router
 from covey.core.state import ensure_private_dir, read_json, write_json
 
 SCHEMA = 1
@@ -485,6 +486,12 @@ class Store:
 
     def entries(self) -> list:
         """Every source's entry, by its id."""
+        routed = state_router.list_routed_directory(self.folder)
+        if routed is not None:
+            return [
+                entry for path, entry in routed
+                if isinstance(entry, dict) and SOURCE_ID.fullmatch(path.stem) and entry.get("source") == path.stem
+            ]
         try:
             names = sorted(p.stem for p in self.folder.glob("*.json"))
         except OSError:
@@ -497,8 +504,10 @@ class Store:
         return found
 
     def _write(self, source, entry) -> dict:
-        ensure_private_dir(self.folder)
-        write_json(self.path(source), entry, ensure_ascii=False, indent=1)
+        target = self.path(source)
+        if state_router.route_path(target) is None:
+            ensure_private_dir(self.folder)
+        write_json(target, entry, ensure_ascii=False, indent=1)
         return entry
 
     def saved(self, source, kind, snapshot, *, title="", now=None, **extra) -> dict:
@@ -618,6 +627,8 @@ class Store:
 
     def forget(self, source) -> None:
         try:
-            self.path(source).unlink()
+            target = self.path(source)
+            if not state_router.delete_routed_path(target):
+                target.unlink()
         except (OSError, ValueError):
             pass

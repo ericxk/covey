@@ -24,6 +24,7 @@ import sys
 import time
 from pathlib import Path
 
+from covey.core import state_adapter, state_router
 from covey.core.deliveries import delivery_path, read_delivery
 from covey.core.jobs import job_file, read_job_record
 from covey.core.locks import shared_file_lock
@@ -269,7 +270,8 @@ def _classify_or_reclaim_locked(state_dir, message_id, path: Path, event=None) -
     """Under ``shared_file_lock(path)``, atomically classify or reclaim an existing inbound marker."""
     for _ in range(3):
         try:
-            row = marker_row(path.read_text(encoding="utf-8"))
+            handled, text = state_router.read_routed_text(path)
+            row = marker_row(text if handled else path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             row = None
         decision = classify(row, lambda: committed_by_record(state_dir, message_id, row), _holder_alive)
@@ -332,7 +334,8 @@ def release_if_uncommitted(state_dir, message_id) -> bool:
             row = {**_LEDGER_DEFAULTS, **entry(state_dir, message_id)}
             if row["completed"] or row["fate"] or committed_by_record(state_dir, message_id, row):
                 return False
-            path.unlink(missing_ok=True)
+            if not state_router.delete_routed_path(path):
+                path.unlink(missing_ok=True)
             return True
     except (OSError, ValueError, TypeError) as exc:
         logging.getLogger(__name__).warning("release_if_uncommitted failed message_id=%s error=%s", message_id, exc)
@@ -464,6 +467,17 @@ def where(state_dir, message_id, now=None) -> dict:
 
 def recent(state_dir, count=RECENT) -> list[dict]:
     """The owner's last ``count`` messages with their places, newest first (those whose entry says it was taken in)."""
+    if state_adapter.is_db_mode(state_dir):
+        rows = []
+        for item in state_adapter.list_client_ops(state_dir, "inbound"):
+            try:
+                value = json.loads(item.get("result_json") or "{}")
+            except ValueError:
+                continue
+            if isinstance(value, dict) and value.get("message_id"):
+                rows.append(value)
+        rows.sort(key=lambda value: float(value.get("at") or 0), reverse=True)
+        return [where(state_dir, row["message_id"]) for row in rows[:max(1, int(count))]]
     folder = Path(state_dir) / INBOUND_DIR
     try:
         names = [item for item in os.scandir(folder) if item.is_file() and item.stat().st_size > 0]

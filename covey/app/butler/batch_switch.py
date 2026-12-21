@@ -36,7 +36,7 @@ from covey.app.butler import config_basis
 from covey.app.butler.butler_env import arg_text, reply
 from covey.app.card_lanes import after_ack
 from covey.cards import batch_switch as cards
-from covey.core import budgets, butler, butler_settings, devices, limits, projects
+from covey.core import budgets, butler, butler_settings, devices, limits, projects, state_router
 from covey.core.butler_opened import request_token
 from covey.core.locks import resource_lock
 from covey.core.process import is_owned, process_identity
@@ -375,7 +375,7 @@ class BatchSwitch:
         """At the Bridge's start: every ``running`` record whose process is gone settled (``settle_left``); how many."""
         folder = Path(ctx.state_dir) / FOLDER
         count = 0
-        for target in sorted(folder.glob("*.json")) if folder.is_dir() else ():
+        for target in state_router.json_paths(folder):
             if read_object(target).get("status") == "running":
                 try:
                     count += self.settle_left(ctx, target)

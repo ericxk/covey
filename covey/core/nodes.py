@@ -38,6 +38,7 @@ from pathlib import Path
 import covey.core.env as cenv
 from covey.core import file_cache
 from covey.core.file_lock import file_lock
+from covey.core import state_adapter, state_router
 from covey.core.state import ensure_private_dir, read_object, write_json
 
 LISTEN_ENV = "COVEY_NODE_LISTEN"
@@ -243,6 +244,15 @@ def day(epoch):
 
 
 def append_line(path: Path, row):
+    routed = state_router.route_path(path)
+    if routed is not None:
+        state_dir, target = routed
+        if target.route_kind == "runtime_jsonl":
+            existing = state_adapter.read_runtime(state_dir, target.sub_kind, target.key)
+            rows = list(existing) if isinstance(existing, list) else []
+            rows.append(row)
+            state_adapter.upsert_runtime(state_dir, target.sub_kind, target.key, rows)
+            return
     ensure_private_dir(path.parent)
     with open(path, "a") as handle:
         handle.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")

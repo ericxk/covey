@@ -15,7 +15,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
-from covey.core import devices, butler, file_cache, limits, projects
+from covey.core import devices, butler, file_cache, limits, projects, state_adapter
 from covey.core.text import feishu_reply_id, normalize_reply_target
 from covey.core.history_storage import history_lines
 from covey.core.jobs import topic_job_records
@@ -74,6 +74,8 @@ def topic_key(chat_id: str, root_id: str) -> str:
 
 def _next_topic_number(state_dir: Path) -> int:
     """Caller holds _LOCK. The counter is written first, so a crash leaves a gap, never a repeat."""
+    if state_adapter.is_db_mode(state_dir):
+        return state_adapter.next_topic_number(state_dir)
     counter = state_dir / "topics" / "counter.json"
     try:
         number = int(json.loads(counter.read_text())["next"])
@@ -86,6 +88,9 @@ def _next_topic_number(state_dir: Path) -> int:
 def latest_number(state_dir) -> int:
     """The last number given (counter.json says the next), read without the lock: a number given meanwhile is the next
     reader's. 0 before any."""
+    if state_adapter.is_db_mode(state_dir):
+        raw = state_adapter.meta_get(state_dir, ["next_topic_number"]).get("next_topic_number")
+        return max(0, int(raw) - 1) if raw and raw.isdigit() else 0
     try:
         return max(0, int(json.loads((Path(state_dir) / "topics" / "counter.json").read_text())["next"]) - 1)
     except (OSError, ValueError, KeyError, TypeError):
@@ -97,12 +102,41 @@ def topic_file(state_dir: Path, topic_id: str) -> Path:
     return state_dir / "topics" / topic_id / "topic.json"
 
 
+def topic_exists(state_dir: Path | str, topic_id: str) -> bool:
+    """Whether ``topic_id`` has a persisted topic record in file or DB mode."""
+    if not topic_id or not isinstance(topic_id, str):
+        return False
+    root = Path(state_dir)
+    if state_adapter.is_db_mode(root):
+        return state_adapter.topic_exists(root, topic_id)
+    return topic_file(root, topic_id).is_file()
+
+
+def topic_number_map(state_dir: Path | str) -> dict[int, str]:
+    """Mapping ``topic_number -> topic_id`` across all numbered topics (uses SQLite index in DB mode)."""
+    root = Path(state_dir)
+    if state_adapter.is_db_mode(root):
+        return state_adapter.topic_number_map(root)
+    mapping: dict[int, str] = {}
+    for path in topic_files(root):
+        data = read_object(path)
+        num = data.get("topic_number")
+        if type(num) is int and num > 0:
+            mapping[num] = path.parent.name
+    return mapping
+
+
 def topic_files(state_dir) -> list[Path]:
     """The topic.json path of each topic folder under <state>/topics, in name order, from one listing of topics/ (a folder
     with none yet gives a path that is not there: its readers take that as an empty record). Not a listing of aliases/,
     which holds a record for every message and card of every topic (26,395 on a live deployment, 2026-12-01), nor of each
     topic's folder: ``Path.glob("*/topic.json")`` lists every one of them on Python 3.12 (T1138)."""
-    folder = Path(state_dir) / "topics"
+    root = Path(state_dir)
+    folder = root / "topics"
+    if state_adapter.is_db_mode(root):
+        rows = state_adapter.list_topics(root, columns="summary")
+        names = sorted(str(row["topic_id"]) for row in rows if row.get("topic_id"))
+        return [folder / name / "topic.json" for name in names]
     try:
         with os.scandir(folder) as entries:
             names = sorted(entry.name for entry in entries if entry.name != "aliases" and entry.is_dir())
@@ -462,12 +496,58 @@ def clear_topic_number_index(state_dir: Path | str | None = None) -> None:
             _TOPIC_INDEX_CACHE.clear()
         else:
             _TOPIC_INDEX_CACHE.pop(str(Path(state_dir) / "topics"), None)
+            _TOPIC_INDEX_CACHE.pop("db:" + str(Path(state_dir)), None)
+
+
+def _db_topic_number_index(state_dir: Path) -> TopicNumberIndex:
+    """The shared index built from the ``topics`` table: no topic folder or topic.json exists on disk in DB mode, so the
+    directory stamp the file-mode index trusts says nothing. The cache is keyed on the table's row count plus its most
+    recently updated row, which every topic create, number, rebind, proxy change and delete moves."""
+    global _TOPIC_INDEX_GEN
+    key = "db:" + str(state_dir)
+    numbered = {"topic_number": {"gt": 0}}
+    count = int(state_adapter.call(state_dir, "table.count", {"table": "topics", "where": numbered}).get("count", 0))
+    newest = state_adapter.call(
+        state_dir,
+        "table.list",
+        {"table": "topics", "where": numbered, "order_by": ["updated_at DESC", "topic_id ASC"], "limit": 1, "columns": "summary"},
+    ).get("rows") or []
+    stamp = (count, *((newest[0]["topic_id"], newest[0]["updated_at"], newest[0]["revision"]) if newest else ()))
+    with _TOPIC_INDEX_LOCK:
+        start_gen = _TOPIC_INDEX_GEN
+        cached = _TOPIC_INDEX_CACHE.get(key)
+        if cached is not None and cached[0] == stamp:
+            _TOPIC_INDEX_CACHE.move_to_end(key)
+            return cached[4]
+    by_chat_num: dict[tuple[str, int], str] = {}
+    by_num: dict[int, tuple[str, str]] = {}
+    index_entries: dict[str, tuple[int, str, bool]] = {}
+    for doc in state_adapter.list_topics(state_dir, where=numbered, columns="full"):
+        name, num, tchat = str(doc["topic_id"]), int(doc["topic_number"]), str(doc.get("chat_id") or "")
+        by_chat_num[(tchat, num)] = name
+        by_num.setdefault(num, (name, tchat))
+        index_entries[name] = (num, tchat, bool(doc.get("proxy")))
+    index = TopicNumberIndex(
+        by_chat_num=MappingProxyType(by_chat_num),
+        by_num=MappingProxyType(by_num),
+        entries=MappingProxyType(index_entries),
+    )
+    with _TOPIC_INDEX_LOCK:
+        if _TOPIC_INDEX_GEN == start_gen:
+            _TOPIC_INDEX_GEN += 1
+            _TOPIC_INDEX_CACHE[key] = (stamp, True, time.monotonic(), {}, index)
+            _TOPIC_INDEX_CACHE.move_to_end(key)
+            while len(_TOPIC_INDEX_CACHE) > _TOPIC_INDEX_MAX_STATES:
+                _TOPIC_INDEX_CACHE.popitem(last=False)
+    return index
 
 
 def topic_number_index(state_dir: Path | str) -> TopicNumberIndex:
     """Incremental directory-mtime-validated index of ``<state>/topics/*/topic.json`` -> T number, supporting O(1)
     positive lookups and O(1) negative misses without repeated full directory scans on network storage."""
     global _TOPIC_INDEX_GEN
+    if state_adapter.is_db_mode(state_dir):
+        return _db_topic_number_index(Path(state_dir))
     base = Path(state_dir) / "topics"
     try:
         st = file_cache.retry_transient(lambda: os.stat(base))
@@ -768,16 +848,26 @@ def _place(ctx, event, base: Path, legacy_harness_id, *, write: bool, make: bool
         # alias.
         topic_id, identifiers = quoted, [message_id]
     found = bool(quoted)
+    db_mode = state_adapter.is_db_mode(ctx.state_dir)
     for identifier in [] if quoted else [*identifiers, parent_id]:
         if not identifier:
             continue
         alias = _alias_path(base, chat_id, identifier)
-        if alias.exists():
+        if db_mode:
+            alias_row = state_adapter.read_topic_alias(ctx.state_dir, alias.stem)
+            if alias_row and alias_row.get("topic_id"):
+                topic_id, found = str(alias_row["topic_id"]), True
+                break
+        elif alias.exists():
             topic_id, found = json.loads(alias.read_text())["topic_id"], True
             break
     above = root_id or parent_id
+    above_exists = (
+        state_adapter.topic_exists(ctx.state_dir, topic_id)
+        if db_mode else (base / topic_id / "topic.json").exists()
+    )
     if (not found and not thread_id and above and above != message_id
-            and not (base / topic_id / "topic.json").exists()):
+            and not above_exists):
         # A reply at the chat's top level quoting a message no topic knows (a group member's, an older one; T1056): the
         # topic is this message's own, its cards under it where the @ was, not in the quoted message's thread. Only this
         # message becomes its alias: a later reply to the quoted one is no turn of it. What it quotes still reaches the
@@ -790,12 +880,16 @@ def _place(ctx, event, base: Path, legacy_harness_id, *, write: bool, make: bool
         root_id = parent_id = ""
         topic_id, identifiers = _key(chat_id, message_id), [message_id]
     path = base / topic_id / "topic.json"
-    existing = path.exists()
-    if existing:
-        data = json.loads(path.read_text())
-    elif not write or not make:
-        return _Place(topic_id, path, {}, False, True)
+    if db_mode:
+        loaded = state_adapter.read_topic(ctx.state_dir, topic_id)
+        existing = loaded is not None
+        data = loaded if loaded is not None else {}
     else:
+        existing = path.exists()
+        data = json.loads(path.read_text()) if existing else {}
+    if not existing:
+        if not write or not make:
+            return _Place(topic_id, path, {}, False, True)
         data = {
             "topic_id": topic_id, "chat_id": chat_id,
             "root_id": root_id or parent_id or message_id, "thread_id": thread_id,
@@ -812,6 +906,24 @@ def _place(ctx, event, base: Path, legacy_harness_id, *, write: bool, make: bool
         write_private_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
     for identifier in identifiers:
         alias = _alias_path(base, chat_id, identifier)
+        if db_mode:
+            existing_alias = state_adapter.read_topic_alias(ctx.state_dir, alias.stem)
+            if existing_alias is not None and existing_alias.get("topic_id") == topic_id:
+                continue
+            if not write:
+                return _Place(topic_id, path, data, existing, True)
+            with _alias_lock(alias):
+                existing_alias = state_adapter.read_topic_alias(ctx.state_dir, alias.stem)
+                if existing_alias is None or existing_alias.get("topic_id") != topic_id:
+                    state_adapter.upsert_topic_alias(
+                        ctx.state_dir,
+                        alias.stem,
+                        topic_id,
+                        chat_id=chat_id,
+                        identifier=identifier,
+                        routes_to=str((existing_alias or {}).get("routes_to") or ""),
+                    )
+            continue
         if alias.exists() and json.loads(alias.read_text()).get("topic_id") == topic_id:
             continue
         if not write:
@@ -889,8 +1001,12 @@ def _routes_to(base: Path, chat_id: str, parent_id: str) -> str:
     """The topic ``parent_id``'s alias routes a quote of it to (``route_message``), or ''."""
     if not parent_id:
         return ""
+    alias = _alias_path(base, chat_id, parent_id)
+    if state_adapter.is_db_mode(base.parent):
+        row = state_adapter.read_topic_alias(base.parent, alias.stem)
+        return str((row or {}).get("routes_to") or "")
     try:
-        return str(json.loads(_alias_path(base, chat_id, parent_id).read_text()).get("routes_to") or "")
+        return str(json.loads(alias.read_text()).get("routes_to") or "")
     except (OSError, ValueError, AttributeError):
         return ""
 
@@ -901,6 +1017,15 @@ def remember_topic_message(state_dir: Path, topic_id: str, chat_id: str, message
     if not topic_id or not chat_id or not message_id:
         return
     path = _alias_path(state_dir / "topics", chat_id, message_id)
+    if state_adapter.is_db_mode(state_dir):
+        if state_adapter.read_topic_alias(state_dir, path.stem) is not None:
+            return
+        with _alias_lock(path):
+            if state_adapter.read_topic_alias(state_dir, path.stem) is None:
+                state_adapter.upsert_topic_alias(
+                    state_dir, path.stem, topic_id, chat_id=chat_id, identifier=message_id
+                )
+        return
     if path.exists():
         return
     with _alias_lock(path):
@@ -916,6 +1041,9 @@ def move_topic_message(state_dir: Path, topic_id: str, chat_id: str, message_id:
         return
     path = _alias_path(state_dir / "topics", chat_id, message_id)
     with _alias_lock(path):
+        if state_adapter.is_db_mode(state_dir):
+            state_adapter.upsert_topic_alias(state_dir, path.stem, topic_id, chat_id=chat_id, identifier=message_id)
+            return
         write_private_text(path, json.dumps({"topic_id": topic_id}) + "\n")
 
 
@@ -928,6 +1056,19 @@ def route_message(state_dir: Path, chat_id: str, message_id: str, topic_id: str,
         return
     path = _alias_path(state_dir / "topics", chat_id, message_id)
     with _alias_lock(path):
+        if state_adapter.is_db_mode(state_dir):
+            existing = state_adapter.read_topic_alias(state_dir, path.stem) or {}
+            owner_tid = str(existing.get("topic_id") or holder or topic_id)
+            if existing.get("routes_to") != topic_id:
+                state_adapter.upsert_topic_alias(
+                    state_dir,
+                    path.stem,
+                    owner_tid,
+                    chat_id=chat_id,
+                    identifier=message_id,
+                    routes_to=topic_id,
+                )
+            return
         try:
             alias = json.loads(path.read_text())
         except (OSError, ValueError):
@@ -954,7 +1095,10 @@ def message_topic(state_dir: Path, chat_id: str, message_id: str) -> str:
 
 
 def has_topic_message(state_dir: Path, chat_id: str, message_id: str) -> bool:
-    return _alias_path(state_dir / "topics", chat_id, message_id).exists()
+    path = _alias_path(state_dir / "topics", chat_id, message_id)
+    if state_adapter.is_db_mode(state_dir):
+        return state_adapter.read_topic_alias(state_dir, path.stem) is not None
+    return path.exists()
 
 
 def label_title(state_dir, topic_id, unknown=""):

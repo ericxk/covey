@@ -15,6 +15,7 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
+from covey.core import state_adapter
 from covey.core.locks import LOCK, resource_lock
 from covey.core.state import Unreadable, read_for_write, read_object, update_json, write_json
 from covey.core.text import cut
@@ -267,7 +268,8 @@ def consume_pending(state_dir: Path, topic_id: str, item_ids: Sequence[str]) -> 
         path = pending_path(Path(state_dir), str(topic_id))
     except ValueError:
         return 0
-    if not path.exists():
+    db_mode = state_adapter.is_db_mode(state_dir)
+    if not db_mode and not path.exists():
         return 0
     now = time.time()
     with resource_lock("branch-context", str(path)):
@@ -280,6 +282,8 @@ def consume_pending(state_dir: Path, topic_id: str, item_ids: Sequence[str]) -> 
             # Consuming a delivered turn already showed prior omission notice; reset omitted_count so it never accumulates.
             doc: dict = {"schema_version": 1, "items": kept}
             write_json(path, doc, ensure_ascii=False, indent=2)
+        elif db_mode:
+            state_adapter.delete_workflow(state_dir, "pending_branch_context", str(topic_id))
         else:
             try:
                 path.unlink()

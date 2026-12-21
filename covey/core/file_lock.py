@@ -17,6 +17,11 @@ def runtime_locks_enabled():
     return cenv.has(LOCK_ROOT_ENV)
 
 
+def lock_root() -> str | None:
+    """Configured host-local runtime lock directory, or None when unset."""
+    return cenv.get(LOCK_ROOT_ENV, None) or None
+
+
 def _private(info, *, directory=False):
     kind, mode = (stat.S_ISDIR, 0o700) if directory else (stat.S_ISREG, 0o600)
     if (not kind(info.st_mode) or info.st_uid != os.geteuid()

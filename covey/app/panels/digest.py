@@ -83,8 +83,8 @@ from covey.app.worktrees import KEPT, REMOVED, prune_worktrees, worktrees_page
 from covey.cards.board import KINDS as BOARD_KINDS, OPEN_KIND, RETIRED_KINDS, board_card
 from covey.cards.digest import (MEMORY_KIND, ORIGIN, SHOWN, WORKTREE_KIND, auto_shown, digest_card, digest_text, fitted,
                                  folded_board)
-from covey.core import (bg, board_read, knowledge, look, memory, night_auto_advance, projects, quiet_hours, topic_first,
-                        turn_words, web_sync)
+from covey.core import (bg, board_read, knowledge, look, memory, night_auto_advance, projects, quiet_hours, state_router,
+                        topic_first, turn_words, web_sync)
 from covey.core import project_checklist, project_proposals
 from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, order, started_at, unrun
@@ -1141,7 +1141,7 @@ class Digest:
         chat = self.fixed or self.runtime.access.notify_chat()
         folder = self.menu.directory(ctx)
         try:
-            paths = sorted(folder.glob("*.json"), key=lambda path: path.stat().st_mtime)[-BOARD_SCANNED:]
+            paths = sorted(state_router.json_paths(folder), key=state_router.mtime)[-BOARD_SCANNED:]
         except OSError:
             return False
         for path in reversed(paths):
@@ -1162,7 +1162,7 @@ class Digest:
         """``dismissed`` on a 看板 card: its record's view redrawn with those topics taken off; whether it was one."""
         folder = self.menu.directory(ctx)
         try:
-            paths = sorted(folder.glob("*.json"), key=lambda path: path.stat().st_mtime)[-BOARD_SCANNED:]
+            paths = sorted(state_router.json_paths(folder), key=state_router.mtime)[-BOARD_SCANNED:]
         except OSError:
             return False
         for path in reversed(paths):

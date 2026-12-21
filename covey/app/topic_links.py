@@ -26,7 +26,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from covey.app.access import is_proxy_chat, readable_group_chats
-from covey.core import butler, file_cache, storage_watch
+from covey.core import butler, file_cache, state_adapter, state_router, storage_watch
 from covey.core.groups import read_group
 from covey.core.jobs import topic_job_records
 from covey.core.locks import resource_lock
@@ -155,13 +155,14 @@ RECENT = 14 * 86400  # Only topics active this recently link: an old "T13" in a 
 
 
 def _active(folder, now) -> bool:
-    """Whether the topic in ``folder`` had a turn within RECENT (its history.jsonl, else topic.json, was written)."""
-    for name in ("history.jsonl", "topic.json"):
-        try:
-            return now - (folder / name).stat().st_mtime <= RECENT
-        except OSError:
-            continue
-    return False
+    """Whether the topic in ``folder`` had a turn within RECENT (its history.jsonl, else topic.json, was written). The
+    history stays on disk in both storage modes; topic.json's time is the topics row's ``updated_at`` in DB mode."""
+    try:
+        return now - (folder / "history.jsonl").stat().st_mtime <= RECENT
+    except OSError:
+        pass
+    written = state_router.mtime(folder / "topic.json")
+    return written > 0 and now - written <= RECENT
 
 
 def _is_active_cached(base: Path, tid: str, now: float) -> bool:
@@ -187,8 +188,10 @@ def topic_numbers(state_dir, chat_id, include_groups=False) -> dict:
     incremental T-number index so adding a topic never re-reads all existing topic records."""
     global _index_had_entries
     base = Path(state_dir) / "topics"
+    # DB mode keeps no topics/ folder to stamp: the shared index validates itself against the topics table instead.
+    db = state_adapter.is_db_mode(state_dir)
     try:
-        stamp = file_cache.retry_transient(lambda: base.stat()).st_mtime
+        stamp = None if db else file_cache.retry_transient(lambda: base.stat()).st_mtime
     except OSError:
         return {}
     groups = readable_group_chats(state_dir) - {str(chat_id)} if include_groups else frozenset()
@@ -198,7 +201,7 @@ def topic_numbers(state_dir, chat_id, include_groups=False) -> dict:
             _active_cache.clear()
             _index_had_entries = False
         cached = _index_cache.get(key)
-        if cached and cached[0] == stamp and now - cached[2] < 3600:
+        if not db and cached and cached[0] == stamp and now - cached[2] < 3600:
             _index_cache.move_to_end(key)
             return cached[1]
     index = topic_number_index(state_dir)

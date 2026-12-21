@@ -37,7 +37,7 @@ import time
 from pathlib import Path
 
 from covey.app import account_pools
-from covey.core import quiet_hours, quota
+from covey.core import quiet_hours, quota, state_adapter
 from covey.core.state import ensure_private_dir, read_json, write_json
 
 REFRESH_LIMIT = 90  # Seconds 刷新 waits for its reading before the page is told it is done (Refresher.work).
@@ -311,19 +311,16 @@ def view(state_dir, now=None) -> dict:
 def stamps(state_dir) -> tuple:
     """What a change of the item shows in: each source file's and the refresh record's modification time (a few stats)."""
     folder, found = Path(state_dir) / quota.FOLDER, []
-    for name in (REFRESH_FILE, *sorted(p.name for p in _files(folder))):
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_all(state_dir, "accounts_runtime", where={"kind": "quota"}, order_by=["item_key ASC"])
+        return tuple((f"{r['item_key']}.json", int(float(r.get("updated_at") or 0.0) * 1e9)) for r in rows if r.get("item_key") != "notices")
+    names = sorted(p.name for p in (folder.glob("*.json") if folder.is_dir() else ()) if p.name not in ("notices.json", REFRESH_FILE))
+    for name in (REFRESH_FILE, *names):
         try:
             found.append((name, (folder / name).stat().st_mtime_ns))
         except OSError:
             continue
     return tuple(found)
-
-
-def _files(folder):
-    try:
-        return [p for p in folder.glob("*.json") if p.name not in ("notices.json", REFRESH_FILE)]
-    except OSError:
-        return []
 
 
 def clock(now) -> str:

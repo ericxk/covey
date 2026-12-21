@@ -21,7 +21,7 @@ import os
 import time
 from pathlib import Path
 
-from covey.core import agent_history, claude_retention, history_index, path_memory, repomap, topic_repos
+from covey.core import agent_history, claude_retention, history_index, path_memory, repomap, state_adapter, topic_repos
 from covey.core.path_probe import PROBE_SECONDS, project_of
 from covey.core.state import write_json
 
@@ -65,13 +65,18 @@ def update_card(state_dir, change) -> dict:
         changed = change(record)
         if changed is None:
             return record
-        folder(state_dir).mkdir(parents=True, exist_ok=True)
+        if not state_adapter.is_db_mode(state_dir):
+            folder(state_dir).mkdir(parents=True, exist_ok=True)
         write_json(card_path(state_dir), changed, ensure_ascii=False)
         return changed
 
 
 def batches(state_dir) -> list[dict]:
     """The batches of this state directory, newest first."""
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_workflows(state_dir, "first_import", where={"wf_id": {"prefix": "imp-"}})
+        rows.sort(key=lambda pair: pair[0], reverse=True)
+        return [doc for _wf_id, doc in rows if isinstance(doc, dict)]
     found = []
     for path in sorted(folder(state_dir).glob("imp-*.json"), reverse=True):
         try:
@@ -184,7 +189,8 @@ def _batch_id(now) -> str:
 
 
 def _save(state_dir, record) -> None:
-    folder(state_dir).mkdir(parents=True, exist_ok=True)
+    if not state_adapter.is_db_mode(state_dir):
+        folder(state_dir).mkdir(parents=True, exist_ok=True)
     write_json(folder(state_dir) / f"{record['batch']}.json", record, ensure_ascii=False, indent=1)
 
 

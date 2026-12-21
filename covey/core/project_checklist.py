@@ -52,13 +52,18 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
 import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import collab, lead_only, limits, projects
+from covey.core import collab, lead_only, limits, projects, state_adapter
 from covey.core.locks import resource_lock
+
+_REWORK_SEQ_LOCK = threading.Lock()
+_REWORK_LAST_MS = 0
+_REWORK_SEQ = 0
 
 FIELD = "checklist"
 OPEN, DONE, BLOCKED, DROPPED = "open", "done", "blocked", "dropped"
@@ -539,11 +544,36 @@ def flush_archive(state_dir, project_id, record) -> list:
     rows = [row for row in _field(record).get("archiving") or () if isinstance(row, dict)]
     if not rows:
         return []
-    path = archive_path(state_dir, project_id)
-    with resource_lock(ARCHIVE_LOCK, str(path)):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as stream:
-            stream.write("".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows))
+    if state_adapter.is_db_mode(state_dir):
+        now = time.time()
+        ops = []
+        for idx, row in enumerate(rows):
+            cid = str(row.get("id") or f"arch-{int(now * 1000)}-{idx}")
+            aat = float(row.get("archived_at") or now)
+            ops.append({
+                "op": "upsert",
+                "args": {
+                    "table": "project_items",
+                    "row": {
+                        "project_id": project_id,
+                        "kind": "checklist_archive",
+                        "item_id": cid,
+                        "status": str(row.get("state") or "done"),
+                        "payload_json": json.dumps(row, ensure_ascii=False, separators=(",", ":"), sort_keys=True),
+                        "revision": 1,
+                        "created_at": aat,
+                        "updated_at": aat,
+                    },
+                },
+            })
+        for start in range(0, len(ops), 200):
+            state_adapter.tx_batch(state_dir, ops[start : start + 200])
+    else:
+        path = archive_path(state_dir, project_id)
+        with resource_lock(ARCHIVE_LOCK, str(path)):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as stream:
+                stream.write("".join(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n" for row in rows))
     written = {str(row.get("id") or "") for row in rows}
 
     def change(data):
@@ -588,9 +618,20 @@ def rework_path(state_dir, project_id) -> Path:
 def note_rework(state_dir, project_id, rework: Rework) -> None:
     """``rework`` appended to the project's rework log: only ever appended, never cut (the record's ``acted`` keeps the
     last turns alone), so how often a project's work came back stays countable (``reworks``, ``rework_counts``)."""
+    row = {"at": rework.at, "topic": rework.topic, "items": list(rework.items), "reuse": rework.reuse, "job": rework.job}
+    if state_adapter.is_db_mode(state_dir):
+        global _REWORK_LAST_MS, _REWORK_SEQ
+        ms = int(float(rework.at or time.time()) * 1000)
+        with _REWORK_SEQ_LOCK:
+            if ms == _REWORK_LAST_MS:
+                _REWORK_SEQ += 1
+            else:
+                _REWORK_LAST_MS, _REWORK_SEQ = ms, 1
+            item_id = f"rt-{ms:013d}-{_REWORK_SEQ:06d}"
+        state_adapter.upsert_project_item(state_dir, project_id, "rework", item_id, row, status=rework.reuse)
+        return
     path = rework_path(state_dir, project_id)
     path.parent.mkdir(parents=True, exist_ok=True)
-    row = {"at": rework.at, "topic": rework.topic, "items": list(rework.items), "reuse": rework.reuse, "job": rework.job}
     with open(path, "a", encoding="utf-8") as stream:
         stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 
@@ -599,17 +640,33 @@ def reworks(state_dir, project_id, since=0.0, *, include_routine: bool = False) 
     """The project's rework log (``Rework`` each, oldest first) from ``since`` (epoch seconds) on; [] before the first.
     Routine continuations (``reuse == 'routine'``) are excluded by default so periodic patrols do not inflate rework metrics.
     A line that is not one (torn by a crash mid-write) is skipped."""
-    try:
-        text = rework_path(state_dir, project_id).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return []
-    found = []
-    for line in text.splitlines():
+    raw_rows: list[dict] = []
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_all(
+            state_dir,
+            "project_items",
+            where={"project_id": project_id, "kind": "rework"},
+            order_by=["created_at ASC", "item_id ASC"],
+        )
+        for item in rows:
+            parsed = json.loads(item.get("payload_json") or "{}")
+            if isinstance(parsed, dict):
+                raw_rows.append(parsed)
+    else:
         try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(row, dict) or not isinstance(row.get("at"), (int, float)) or row["at"] < since:
+            text = rework_path(state_dir, project_id).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        for line in text.splitlines():
+            try:
+                parsed = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict):
+                raw_rows.append(parsed)
+    found = []
+    for row in raw_rows:
+        if not isinstance(row.get("at"), (int, float)) or row["at"] < since:
             continue
         entry = Rework(at=float(row["at"]), topic=str(row.get("topic") or ""),
                        items=tuple(item for item in row.get("items") or () if isinstance(item, str)),

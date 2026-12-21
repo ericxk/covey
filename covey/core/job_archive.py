@@ -29,9 +29,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from covey.core import file_cache
+from covey.core import file_cache, state_adapter
 from covey.core.locks import resource_lock
-from covey.core.state import Unreadable
+from covey.core.state import Unreadable, ensure_private_dir
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS
 
 ARCHIVE = "archive"  # jobs/archive/, traces/archive/
@@ -123,6 +123,29 @@ def _listing(state) -> tuple[dict, bool]:
     the archive cannot be looked at or listed now, or a manifest read (a network disk's passing error, or a listing or a read
     that says not there what a stat just found): what was read of them before stands meanwhile, and no stamp is kept of them,
     so they are read again after CACHE_SECONDS rather than taken for empty until they change."""
+    if state_adapter.is_db_mode(state):
+        rows = state_adapter.list_all(
+            state,
+            "turns",
+            where={"archived_month": {"ne": ""}},
+            columns="summary",
+        )
+        index = {
+            f"{row['job_key']}.json": (
+                str(row["archived_month"]),
+                {
+                    "topic_id": str(row.get("topic_id") or ""),
+                    "chat_id": str(row.get("legacy_chat_id") or ""),
+                    "job_id": int(row.get("job_id") or 0),
+                    "status": str(row.get("status") or ""),
+                    "request_id": str(row.get("request_id") or ""),
+                    "updated_at": float(row.get("updated_at") or 0.0),
+                },
+            )
+            for row in rows
+            if row.get("job_key") and row.get("archived_month")
+        }
+        return index, True
     key, now = str(Path(state)), time.monotonic()
     with _guard:
         kept = _cache.get(key)
@@ -188,6 +211,9 @@ def locate(state, name, strict=False) -> Path | None:
     cannot be listed now, unless ``strict``: then OSError, as a stat that fails but for no such file is, and Unreadable when
     the listing says there is no archive while a stat finds it (``_months``). core/turn_index.py asks so: it keeps the record's
     row and looks again, rather than take a record just archived for one deleted."""
+    if state_adapter.is_db_mode(state):
+        entry = _index(state).get(name)
+        return (folder(state) / entry[0] / name) if entry is not None else None
     index = _index(state)
     if not index and not folder(state).is_dir():
         return None
@@ -294,6 +320,33 @@ def archive_one(state, name, month, still) -> bool:
     lock and the process record's, when ``still(record)`` holds for the record as it is now (the caller's checks: ended, no
     runner, old enough). Whether it moved."""
     hot = _hot(state, name)
+    if state_adapter.is_db_mode(state):
+        stem = name[:-5] if name.endswith(".json") else name
+        with resource_lock("record", hot.absolute()):
+            record = state_adapter.read_turn(state, stem, archived_month="")
+            if record is None or record.get("status") in NOT_ENDED or not still(record):
+                return False
+            plain = Path(state) / "traces" / _trace_names(name)[0]
+            with resource_lock("trace-store", str(plain)):
+                traces = [each for each in _trace_names(name) if (Path(state) / "traces" / each).is_file()]
+                if traces:
+                    ensure_private_dir(trace_folder(state) / month)
+                state_adapter.upsert_turn(
+                    state,
+                    stem,
+                    record,
+                    archived_month=month,
+                    preserve_updated_at=True,
+                    quiet=True,
+                )
+                for each in traces:
+                    try:
+                        os.rename(Path(state) / "traces" / each, trace_folder(state) / month / each)
+                    except FileNotFoundError:
+                        pass
+        _forget(state)
+        _told(state, name)
+        return True
     with resource_lock("record", hot.absolute()):
         record = _read(hot)
         if record is None or record.get("status") in NOT_ENDED or not still(record):
@@ -320,6 +373,27 @@ def _bring_back(state, name, month) -> bool:
     record's, its manifest line after; whether it moved (not when jobs/ has one by that name or it is no longer there). The
     caller tells the others once it is done (``_settled``): a batch reads the manifests once, not once a record."""
     hot, found = _hot(state, name), folder(state) / month / name
+    if state_adapter.is_db_mode(state):
+        stem = name[:-5] if name.endswith(".json") else name
+        with resource_lock("record", hot.absolute()):
+            record = state_adapter.read_turn(state, stem, archived_month=month)
+            if record is None:
+                return False
+            plain = Path(state) / "traces" / _trace_names(name)[0]
+            with resource_lock("trace-store", str(plain)):
+                state_adapter.upsert_turn(
+                    state,
+                    stem,
+                    record,
+                    archived_month="",
+                    preserve_updated_at=True,
+                    quiet=True,
+                )
+                for each in _trace_names(name):
+                    source = trace_folder(state) / month / each
+                    if source.is_file() and not (Path(state) / "traces" / each).exists():
+                        os.rename(source, Path(state) / "traces" / each)
+        return True
     with resource_lock("record", hot.absolute()):
         if hot.exists() or not found.is_file():
             return False
@@ -450,6 +524,8 @@ def unarchive_all(state, say=lambda line: None) -> int:
 
 def archived_count(state) -> int:
     """How many records the month folders hold (a listing of each, for the deploy check and the diagnostics)."""
+    if state_adapter.is_db_mode(state):
+        return len(_index(state))
     total = 0
     for month in _months(state):
         try:

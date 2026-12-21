@@ -38,7 +38,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.form_cards import save_record
 from covey.cards import daily_briefing as cards
 from covey.core import daily_briefing as briefings
-from covey.core import owner_identity, projects
+from covey.core import owner_identity, projects, state_router
 from covey.core.card_sequence import file_card, reserve
 from covey.core.channel_ids import is_feishu_open_id
 from covey.core.locks import resource_lock, shared_file_lock
@@ -181,7 +181,7 @@ class DailyBriefing:
         request_path = briefings.folder(state) / REQUEST
         request = read_object(request_path)
         if request:
-            request_path.unlink(missing_ok=True)
+            state_router.unlink(request_path)
             date = str(request.get("date") or "")
             if briefings.DATE.fullmatch(date):
                 self.runtime.log(f"daily briefing {date} asked: {self.send(ctx, config, date, now, asked=True)}")
@@ -439,7 +439,7 @@ def ask_send(state_dir, date, *, wait=90.0, now=None) -> tuple:
             return 0, f"已发出：{date} 的日报卡，消息 {record.get('message_id')}。"
         if record.get("status") in (briefings.NOT_SENT, briefings.UNCERTAIN) and float(record.get("tried_at") or 0) >= now:
             return 1, f"没发出：{record['status']}，看 Bridge 的日志里 daily briefing 那几行。"
-    if request.exists():
+    if state_router.exists(request):
         return 3, f"{wait:.0f} 秒里 Bridge 没来取发送请求：它在跑吗？请求留在 {request}，它起来后会发。"
     return 3, f"Bridge 取了发送请求，{wait:.0f} 秒里还没发完：稍后看 {path}。"
 

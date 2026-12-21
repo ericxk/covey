@@ -18,7 +18,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.core import file_cache
+from covey.core import file_cache, state_adapter, state_router
 from covey.core import revisit_checks as checks
 from covey.core.process_env import env_flag
 from covey.core.locks import resource_lock
@@ -103,12 +103,14 @@ def change(state_dir, topic_id, edit):
         current = read(state_dir, topic_id)
         new = edit(dict(current))
         if new is None:
-            try:
-                target.unlink()
-            except FileNotFoundError:
-                pass
+            if not state_router.delete_routed_path(target):
+                try:
+                    target.unlink()
+                except FileNotFoundError:
+                    pass
             return None
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if not state_adapter.is_db_mode(state_dir):
+            target.parent.mkdir(parents=True, exist_ok=True)
         write_json(target, {"schema_version": 1, **new}, ensure_ascii=False)
         return new
 

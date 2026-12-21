@@ -27,6 +27,7 @@ from pathlib import Path
 from covey.core import gateways
 from covey.core.limit_reset import remaining_words
 from covey.core.protocol import RESETS_AT
+from covey.core import state_router
 from covey.core.state import read_json, write_json
 
 FILE = "quota-hold.json"  # In the gateway's own folder of the state directory, beside its relay.log.
@@ -97,8 +98,11 @@ def clear(state_dir, gateway, sent_at) -> bool:
     record = _record(state_dir, gateway)
     if record is None or sent_at <= record["seen_at"]:
         return False
+    target = path(state_dir, gateway)
+    if state_router.delete_routed_path(target):
+        return True
     try:
-        path(state_dir, gateway).unlink()
+        target.unlink()
     except FileNotFoundError:
         return False
     return True

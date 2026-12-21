@@ -16,6 +16,7 @@ import re
 
 from covey.app.form_cards import click_token, publish_form, settle
 from covey.cards.ui import strip_problem_mark
+from covey.core import state_router
 from covey.core.locks import resource_lock
 from covey.core.state import read_json
 from covey.feishu.messenger import CardWriteOp, deliver_card
@@ -71,12 +72,12 @@ class MenuPanel:
         path = self.path(ctx, token)
         more = {}
         if fields is not None:
-            if path.exists():
+            if state_router.exists(path):
                 return
             more = fields()
         via, reply = self.via, {'reply_to_message_id': quote, 'in_thread': False} if quote else {}
         with self.lock(path):
-            if path.exists():
+            if state_router.exists(path):
                 return
             record = {'schema_version': 1, 'chat_id': chat_id, 'source_event_id': source, 'status': 'publishing',
                       self.view_field: view(token), **more}

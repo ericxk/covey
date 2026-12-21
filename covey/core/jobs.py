@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator
 
-from covey.core import file_cache, limits, look
+from covey.core import file_cache, state_adapter, state_router, limits, look
 from covey.core.state import ensure_private_dir, utc_now_iso, write_json
 from covey.core.locks import resource_lock
 from covey.core.metrics import durations
@@ -499,6 +499,11 @@ def checkpoint_file(state_dir, key: str) -> Path:
 def read_job_record(path: Path, archived: bool = True) -> dict[str, Any] | None:
     """The record in ``path``, None when it is not there or not a JSON object. A jobs/ record that is not there is looked for
     in the archive (core/job_archive.py, 按月归档) unless ``archived`` is False: a writer's read, which puts it back first."""
+    routed = state_router.route_path(path)
+    if routed is not None:
+        state_dir, target = routed
+        if target.route_kind == "turn":
+            return state_adapter.read_turn(state_dir, target.key)
     if archived:
         cached = file_cache.read_object_cached(path, copy_result=True)
         if cached:
@@ -522,6 +527,8 @@ def read_job_record(path: Path, archived: bool = True) -> dict[str, Any] | None:
 def _current(state_dir: Path, key: str, path: Path) -> dict[str, Any] | None:
     """A writer's read of ``key``'s record, under its lock: an archived one is put back in jobs/ first (core/job_archive.py
     restore), so the write is to the record, never to a new one beside it with only the writer's fields."""
+    if state_adapter.is_db_mode(state_dir):
+        return state_adapter.read_turn(state_dir, safe_slug(key))
     current = read_job_record(path, archived=False)
     if current is None and not path.exists():
         from covey.core import job_archive
@@ -569,7 +576,10 @@ def slim_finished_job_record(state_dir: Path, key: str) -> bool:
                 or not any(name in current for name in FINISHED_UNREAD_FIELDS)):
             return False
         slim = {name: value for name, value in current.items() if name not in FINISHED_UNREAD_FIELDS}
-        write_json(path, slim, ensure_ascii=False, indent=2, sort_keys=True, trailing_newline=True)
+        if state_adapter.is_db_mode(state_dir):
+            state_adapter.upsert_turn(state_dir, safe_slug(key), slim, preserve_updated_at=True, quiet=True)
+        else:
+            write_json(path, slim, ensure_ascii=False, indent=2, sort_keys=True, trailing_newline=True)
         return True
 
 
@@ -592,7 +602,10 @@ def housekeep_job_record(state_dir: Path, key: str, *, when: Any = None, restore
         record = merge_job_record(current, {**fields, "key": key})
         if "updated_at" in current:
             record["updated_at"] = current["updated_at"]
-        write_json(path, record, ensure_ascii=False, indent=2, sort_keys=True, trailing_newline=True)
+        if state_adapter.is_db_mode(state_dir):
+            state_adapter.upsert_turn(state_dir, safe_slug(key), record, preserve_updated_at=True, quiet=True)
+        else:
+            write_json(path, record, ensure_ascii=False, indent=2, sort_keys=True, trailing_newline=True)
         return record
 
 
@@ -814,6 +827,10 @@ def running_job_records(state_dir: Path) -> list[dict[str, Any]]:
 def max_job_id(state_dir: Path) -> int:
     """The largest job number of any record, 0 without one; from the index, no record is read. Archived ones count
     (core/job_archive.py): a number is never given twice."""
+    if state_adapter.is_db_mode(state_dir):
+        meta_next = state_adapter.meta_get(state_dir, ["next_job_id"]).get("next_job_id")
+        meta_max = max(0, int(meta_next) - 1) if meta_next and meta_next.isdigit() else 0
+        return max(state_adapter.max_turn_job_id(state_dir), meta_max)
     from covey.core import job_archive
     return max(directory_store(jobs_dir(state_dir)).max_field("job_id"), job_archive.max_job_id(state_dir))
 
@@ -836,6 +853,11 @@ def topic_turns(state_dir: Path, topic_id: str, oldest_first: bool = False, **fi
     from covey.core import job_archive
     if not topic_id:
         return
+    if state_adapter.is_db_mode(state_dir):
+        rows = [record for _, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, **filters)]
+        rows.sort(key=job_archive.job_number, reverse=not oldest_first)
+        yield from rows
+        return
     hot = {path.name: record for path, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, **filters)}
     rows = [(job_archive.job_number(record), name, record) for name, record in hot.items()]
     rows += [row for row in job_archive.topic_entries(state_dir, topic_id, **filters) if row[1] not in hot]
@@ -852,6 +874,9 @@ def topic_window(state_dir: Path, topic_id: str, **filters) -> list[dict[str, An
     where they are (core/job_archive.py). A topic back after a month has its earlier turns there: the page draws them with their
     records, none moved back for it. ``filters`` as for ``topic_turns``."""
     from covey.core import job_archive
+    if state_adapter.is_db_mode(state_dir):
+        rows = [record for _, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, readonly=True, **filters)]
+        return sorted(rows, key=job_archive.job_number)
     hot = {path.name: record for path, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, readonly=True,
                                                                                                 **filters)}
     room = job_archive.TURNS_KEPT - len(hot)

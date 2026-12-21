@@ -23,7 +23,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.core import collab
+from covey.core import collab, state_adapter, state_router
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
 
@@ -59,13 +59,17 @@ def read(state_dir, collab_id) -> dict:
 def records(state_dir, *, chat=None, open_only=False) -> list:
     """Every record (of ``chat`` when given; only those ``open`` with ``open_only``), the oldest first."""
     folder = Path(state_dir) / FOLDER
-    try:
-        names = sorted(p.stem for p in folder.glob("*.json"))
-    except OSError:
-        return []
+    routed = state_router.list_routed_directory(folder)
+    if routed is not None:
+        candidates = [doc for path, doc in routed if isinstance(doc, dict) and doc.get("id") == path.stem]
+    else:
+        try:
+            names = sorted(p.stem for p in folder.glob("*.json"))
+        except OSError:
+            return []
+        candidates = [read(state_dir, name) for name in names]
     found = []
-    for name in names:
-        record = read(state_dir, name)
+    for record in candidates:
         if not record or (chat is not None and record.get("chat_id") != chat):
             continue
         if open_only and record.get("state") != collab.OPEN:
@@ -84,7 +88,8 @@ def change(state_dir, collab_id, edit):
         if new is None:
             return None
         new = {**new, "schema_version": SCHEMA, "updated_at": time.time()}
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if not state_adapter.is_db_mode(state_dir):
+            target.parent.mkdir(parents=True, exist_ok=True)
         write_json(target, new, ensure_ascii=False, indent=1)
         return new
 

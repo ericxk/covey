@@ -11,7 +11,7 @@ from covey.cards.cardkit_actions import batch_body, content_body, element_body, 
 from covey.cards.review import compact_text, task_card_summary
 from covey.cards.task_status import (fits_beside, slim_status_markdown, status_elements, status_markdown,
                                     status_rows)
-from covey.core import butler
+from covey.core import butler, state_router
 from covey.core.card_sequence import file_card, job_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.state import keyed_json_path, read_json
@@ -54,7 +54,7 @@ class RecordCards:
         if source == record.get("card_message_id"):
             return record.get("card_id"), None
         mapping = self._browse_file(ctx, source)
-        saved = read_json(mapping) if mapping.exists() else {}
+        saved = read_json(mapping) if state_router.exists(mapping) else {}
         if saved.get("topic_id") != ctx.topic_id or saved.get("chat_id") != chat:
             raise ValueError("原卡片无法定位，请重新打开任务卡片")
         return saved.get("card_id"), mapping

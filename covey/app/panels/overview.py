@@ -52,7 +52,8 @@ from covey.cards.overview import DISMISS, DISMISS_MAX, UNDO, clock, lists, overv
 from covey.core.card_sequence import CardHandle, file_card, reserve
 from covey.core.jobs import job_path, read_job_record
 from covey.core.locks import resource_lock
-from covey.core import board_read, delivery_state, desk_state, file_cache, look, memory_words, projects, turn_words, web_sync
+from covey.core import (board_read, delivery_state, desk_state, file_cache, look, memory_words, projects, state_router,
+                        turn_words, web_sync)
 from covey.core import progress as turn_progress
 from covey.core.loops import every
 from covey.core.state import read_object, write_json
@@ -625,7 +626,7 @@ class Overview:
         # The chat's own records, left from when it had a board of its own (it is the default one now).
         for stem in ("pinned-overview", "pinned-topics", "digest"):
             old = Path(state) / f"{stem}.{chat}.json"
-            if old.exists() and old != record_path(state, chat, f"{stem}.json"):
+            if state_router.exists(old) and old != record_path(state, chat, f"{stem}.json"):
                 self.release(ctx, old, chat)
         # The default records of another chat (it has a board of its own now, or the notify space moved).
         for name in (RECORD, "pinned-topics.json"):

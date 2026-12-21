@@ -26,7 +26,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.project.project_talk import browse_card_lock, card_url_of, repaint_card, write_card_locked
 from covey.cards import project_slash as cards
 from covey.cards.steer_form import project_talk_sent
-from covey.core import app_manifest, file_cache, inbound_ledger, project_slash as core, projects, timing
+from covey.core import app_manifest, file_cache, inbound_ledger, project_slash as core, projects, state_router, timing
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, utc_now_iso, write_json
 from covey.core.text import cut
@@ -132,7 +132,7 @@ class ProjectSlash:
         state = Path(ctx.state_dir)
         path = self._card_path(state, message_id)
         with browse_card_lock(state, self.voice, message_id):
-            saved = read_for_write(path) if path.exists() else {}
+            saved = read_for_write(path) if state_router.exists(path) else {}
             if saved.get("kind") != "project_picker" or saved.get("chat_id") != chat_id or saved.get("sent"):
                 return ""
             folded = bool(saved.get("folded"))

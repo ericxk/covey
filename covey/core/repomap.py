@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import asdict, astuple, dataclass, field
 from pathlib import Path
@@ -40,10 +41,14 @@ from covey.core import file_cache
 from covey.core import home as homes
 from covey.core import skill_scope
 from covey.core import state as cstate
+from covey.core import state_adapter, state_router
 from covey.core import topic_repos
 from covey.core.file_lock import file_lock, runtime_locks_enabled
 from covey.core.process import kill_group
 from covey.core.state import write_private_text
+
+_DB_REPO_LOCKS: dict[str, threading.RLock] = {}
+_DB_REPO_LOCKS_GUARD = threading.Lock()
 
 REPOS_FILE = "repos.json"
 RENDERED_FILE = "repos.md"  # The map as the Harness reads it; rendered, never edited, never backed up.
@@ -190,8 +195,21 @@ class Unreadable(cstate.Unreadable, ValueError):
     written over. core/state.py Unreadable (an OSError) and, as before, a ValueError."""
 
 
+def _exists(state_dir) -> bool:
+    target = path(state_dir)
+    routed = state_router.routed_path_exists(target)
+    return target.exists() if routed is None else routed
+
+
 @contextlib.contextmanager
 def _locked(state_dir):
+    if state_adapter.is_db_mode(state_dir):
+        key = str(Path(state_dir))
+        with _DB_REPO_LOCKS_GUARD:
+            lock = _DB_REPO_LOCKS.setdefault(key, threading.RLock())
+        with lock:
+            yield
+        return
     with file_lock(Path(state_dir) / (REPOS_FILE + ".lock")):
         yield
 
@@ -230,7 +248,7 @@ def update(state_dir, change, *, start=None) -> list[Repo]:
     one. A file that is there and cannot be read raises Unreadable and is left as it is."""
     with _locked(state_dir):
         raw = _raw(state_dir)
-        there = path(state_dir).exists()
+        there = _exists(state_dir)
         before = _repos(raw) if there else list(start() if start is not None else ())
         after = list(change(list(before)))
         if after != before or (not there and start is not None):
@@ -401,7 +419,7 @@ def migrate_v1(state_dir, workdir) -> str:
     """The repo map's step of the migration (core/migrate.py), once: ``repos.json`` from the old workspace list and the
     git repositories one level under the home (``workdir``); repositories of a home Covey made are written in place
     (``inplace``), a taken-over home's in a worktree each. The old files stay. Then ``repos.md``. The log line."""
-    if path(state_dir).exists():
+    if _exists(state_dir):
         render(state_dir, workdir)
         return "repos_v1: repos.json already there"
     home = homes.home_dir(workdir)
@@ -413,7 +431,7 @@ def migrate_v1(state_dir, workdir) -> str:
         if repo.name not in names and os.path.normpath(repo.path) not in paths:
             repos.append(replace(repo, write_mode=mode))
     with _locked(state_dir):
-        if not path(state_dir).exists():
+        if not _exists(state_dir):
             write(state_dir, repos, excluded=list(EXCLUDE))
     render(state_dir, home)
     return f"repos_v1: repos.json written with {len(repos)} repositories ({mode})"
@@ -426,7 +444,7 @@ def note_used(state_dir, used, *, now=None) -> None:
     Nothing before the map is there."""
     now = time.time() if now is None else now
     used = list(used)
-    if not used or not path(state_dir).exists():
+    if not used or not _exists(state_dir):
         return  # Before the map is made (migrate_v1).
     wanted = {os.path.normpath(item.path) for item in used}
 

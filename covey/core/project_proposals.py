@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 from covey.core import env as cenv
-from covey.core import projects
+from covey.core import projects, state_router
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
 
@@ -211,11 +211,15 @@ def update_proposal(state_dir, pid, edit) -> dict:
 
 def proposals(state_dir, states=None) -> list:
     """Every proposal (of ``states``, when given), the oldest first."""
-    try:
-        paths = sorted(proposals_dir(state_dir).glob("*.json"))
-    except OSError:
-        return []
-    found = [read_object(path) for path in paths if not path.is_symlink()]
+    routed = state_router.list_routed_directory(proposals_dir(state_dir))
+    if routed is not None:
+        found = [record for _path, record in routed if isinstance(record, dict)]
+    else:
+        try:
+            paths = sorted(proposals_dir(state_dir).glob("*.json"))
+        except OSError:
+            return []
+        found = [read_object(path) for path in paths if not path.is_symlink()]
     found = [record for record in found if record.get("id") and (states is None or record.get("state") in states)]
     return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
 

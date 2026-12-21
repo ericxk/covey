@@ -17,7 +17,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from covey.core import devices
+from covey.core import devices, state_router
 from covey.core.locks import LOCK, topic_lock
 from covey.core.state import read_json, write_json
 from covey.core.paths import expand_user, worktree_root as _worktree_root
@@ -88,7 +88,8 @@ def load_config(state: Path, fallback: Path) -> dict:
         data = read_json(path)
     except FileNotFoundError:
         with LOCK:
-            if not path.exists():
+            routed_exists = state_router.routed_path_exists(path)
+            if not (path.exists() if routed_exists is None else routed_exists):
                 data = {"default": fallback.name, "workspaces": {fallback.name: str(fallback.resolve())}}
                 write_json(path, data, ensure_ascii=False, indent=2)
             data = read_json(path)

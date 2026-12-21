@@ -32,7 +32,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from covey.core import channel_ids, env as cenv, file_cache, topic_pins
+from covey.core import channel_ids, env as cenv, file_cache, state_adapter, state_codecs, state_router, topic_pins
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
@@ -613,10 +613,40 @@ class Ledger:
     is caught by ``restart``."""
 
     def __init__(self, state_dir, base_url) -> None:
-        self.path = Path(state_dir) / FOLDER / LEDGER
-        self.wal_path = Path(state_dir) / FOLDER / LEDGER_WAL
+        self.state_dir = Path(state_dir)
+        self.path = self.state_dir / FOLDER / LEDGER
+        self.wal_path = self.state_dir / FOLDER / LEDGER_WAL
         self.lock = threading.Lock()
         self.base_url = base_url
+        self._db_mode = state_adapter.is_db_mode(self.state_dir)
+        self._ephemeral: set[str] = set()
+        self._wal_entries = 0
+        if self._db_mode:
+            meta = state_adapter.kv_get(self.state_dir, "web", "inbox_meta")
+            meta_doc = meta if isinstance(meta, dict) else {}
+            same = meta_doc.get("base_url") in (None, "", base_url)
+            raw_rows = state_adapter.list_client_ops(self.state_dir, "web_op")
+            ops: dict[str, dict] = {}
+            for item in raw_rows:
+                try:
+                    parsed = json.loads(item.get("result_json") or "{}")
+                except ValueError:
+                    continue
+                if isinstance(parsed, dict):
+                    ops[str(item["op_id"])] = parsed
+            self.ops = ops if same else {}
+            self.dropped = 0 if same else len(ops)
+            raw_gen = meta_doc.get("wal_gen") if same else 0
+            self._wal_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) and raw_gen >= 0 else 0
+            self._need_snapshot = (meta is None) or (not same)
+            if not same:
+                state_adapter.call(self.state_dir, "table.delete", {
+                    "table": "client_ops",
+                    "where": {"scope": "web_op"},
+                    "quiet": True,
+                })
+                state_adapter.kv_put(self.state_dir, "web", "inbox_meta", {"base_url": base_url, "wal_gen": 0}, quiet=True)
+            return
         data = read_object(self.path)
         ops = data.get("ops") if isinstance(data.get("ops"), dict) else {}
         same = data.get("base_url") in (None, base_url)
@@ -624,8 +654,6 @@ class Ledger:
         self.dropped = 0 if same else len(ops)
         raw_gen = data.get("wal_gen") if same else 0
         self._wal_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) and raw_gen >= 0 else 0
-        self._wal_entries = 0
-        self._ephemeral: set[str] = set()
         self._need_snapshot = (not self.path.exists()) or (not same)
         if same:
             self._replay_wal()
@@ -761,8 +789,68 @@ class Ledger:
             self.ops[op_id] = row
             self._save({"op": "set", "id": op_id, "row": row})
 
+    def _save_db(self, entry=None) -> None:
+        pruned: list[str] = []
+        if len(self.ops) > LEDGER_KEPT:
+            old = sorted((name for name, row in self.ops.items() if row.get("acked")), key=lambda name: self.ops[name].get("seq") or 0)
+            for name in old[:len(self.ops) - LEDGER_KEPT]:
+                self.ops.pop(name, None)
+                self._ephemeral.discard(name)
+                pruned.append(name)
+        if self._need_snapshot:
+            self._wal_gen += 1
+            state_adapter.kv_put(
+                self.state_dir,
+                "web",
+                "inbox_meta",
+                {"base_url": self.base_url, "wal_gen": self._wal_gen},
+                quiet=True,
+            )
+            self._need_snapshot = False
+        now = time.time()
+        ops: list[dict] = []
+        if pruned:
+            ops.append({"op": "delete", "args": {"table": "client_ops", "where": {"scope": "web_op", "op_id": {"in": pruned}}, "quiet": True}})
+        if entry is None:
+            targets = [(name, row) for name, row in self.ops.items() if name not in self._ephemeral]
+        elif entry.get("op") == "set":
+            targets = [(str(entry["id"]), entry["row"])]
+        elif entry.get("op") == "ack":
+            targets = [(str(oid), self.ops[oid]) for oid in entry.get("ids") or () if oid in self.ops]
+        else:
+            targets = []
+        for op_id, row in targets:
+            status = "acked" if row.get("acked") else state_codecs.as_str(row.get("state"), "done") or "done"
+            ops.append({
+                "op": "upsert",
+                "args": {
+                    "table": "client_ops",
+                    "row": {
+                        "scope": "web_op",
+                        "op_id": op_id,
+                        "req_hash": "",
+                        "status": status,
+                        "holder_pid": 0,
+                        "holder_start": 0,
+                        "holder_boot": "",
+                        "fate": state_codecs.as_str(row.get("message"), ""),
+                        "result_rev": 0,
+                        "result_seq": state_codecs.as_int(row.get("seq"), 0),
+                        "result_json": state_codecs.compact_json(row),
+                        "created_at": now,
+                        "expires_at": 0.0,
+                    },
+                    "quiet": True,
+                },
+            })
+        for start in range(0, len(ops), 200):
+            state_adapter.tx_batch(self.state_dir, ops[start : start + 200])
+
     def _save(self, entry=None) -> None:
         """Append one WAL record when a snapshot exists and WAL is short; otherwise compact to ``inbox.json``."""
+        if self._db_mode:
+            self._save_db(entry)
+            return
         if (
             entry is not None
             and not self._need_snapshot
@@ -833,7 +921,8 @@ def fetch(state_dir, topic, now) -> bool:
 def unfetch(state_dir, topic) -> bool:
     """Remove ``topic`` from fetched-back topics under its lock; whether it had been present."""
     path = fetched_path(state_dir)
-    if not path.exists():
+    routed_exists = state_router.routed_path_exists(path)
+    if not (path.exists() if routed_exists is None else routed_exists):
         return False
     with resource_lock("web-fetched", str(path)):
         kept = {name: at for name, at in read_for_write(path).items()

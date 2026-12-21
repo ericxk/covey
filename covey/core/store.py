@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.core import file_cache, storage_watch, timing
+from covey.core import file_cache, state_adapter, state_router, storage_watch, timing
 from covey.core.locks import resource_lock
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS
 from covey.core.state import atomic_write_bytes, write_json
@@ -431,6 +431,22 @@ class JsonDirectoryStore:
         whole), so a record so read stays as it was read while other threads write."""
         if active is not None and active not in self.active:
             raise ValueError(f"unknown active index: {active}")
+        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full")
+        if routed_items is not None:
+            pred = self.active_predicates.get(active) if active is not None else None
+            out = []
+            for item_path, record in routed_items:
+                if pred is not None:
+                    try:
+                        if not pred(record):
+                            continue
+                    except Exception:  # noqa: BLE001 - keep malformed records eligible so where can log and skip
+                        pass
+                if narrow is not None and not self._narrows(narrow, _fields_of(record)):
+                    continue
+                if where is None or self._accepts(where, item_path.name, record, log):
+                    out.append((item_path, record if readonly else copy.deepcopy(record)))
+            return out
         self._look(time.monotonic())
         self._hydrate_active(active, filters)
         rows, missing = self._rows(filters, narrow, active=active)
@@ -448,6 +464,8 @@ class JsonDirectoryStore:
         file was read whole, match ``filters`` (as ``query``'s). A file a catch-up finds unreadable drops out of every query
         (``invalid``): a count that must not miss a record (app/questions/questions.py ``went_on``) reads these again itself.
         One never read whole is not among them."""
+        if state_router.route_directory(self.directory) is not None:
+            return []
         with self._held():
             return [self.directory / name for name, fields in self.unread.items() if name in self.invalid
                     and all(fields.get(key) in value if isinstance(value, (set, frozenset)) else fields.get(key) == value
@@ -460,6 +478,8 @@ class JsonDirectoryStore:
         on the network disk, T1130). As ``query`` when nothing in memory names one (no catch-up yet in this process, a
         record written since the last one), none it names is there any more, or the store follows the disk (``follow``:
         ``query`` reads none then)."""
+        if state_router.route_directory(self.directory) is not None:
+            return self.query(**filters)
         with self._held():
             names = (sorted(self._selected(filters))
                      if filters and self.known and not self.following
@@ -505,6 +525,9 @@ class JsonDirectoryStore:
 
     def count(self, **filters):
         """How many records the indexed ``filters`` (as query's) select, from the fields alone: none is read or copied."""
+        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full")
+        if routed_items is not None:
+            return len(routed_items)
         self._look(time.monotonic())
         self._hydrate_unindexed(filters, filters)
         with self._held():
@@ -516,6 +539,11 @@ class JsonDirectoryStore:
         draw the same thing again from the same records (app/project/project_cards.py, every second) skips while it stays.
         A record that enters the selection has changed (its fields did), so it brings a newer change; one that leaves it
         lowers the count unless one enters."""
+        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full")
+        if routed_items is not None:
+            rev_sum = sum(int(doc.get("revision") or 1) for _, doc in routed_items)
+            latest_ts = max((float(doc.get("updated_at") or 0.0) for _, doc in routed_items), default=0.0)
+            return len(routed_items), (rev_sum, round(latest_ts, 3))
         self._look(time.monotonic())
         self._hydrate_unindexed(filters, filters)
         with self._held():
@@ -524,6 +552,9 @@ class JsonDirectoryStore:
 
     def field_values(self, field, **filters) -> set:
         """Distinct values of indexed/carried ``field`` among records matching ``filters``, without copying records."""
+        routed_items = state_router.list_routed_directory(self.directory, filters=filters or None, columns="full")
+        if routed_items is not None:
+            return {val for _, doc in routed_items if (val := doc.get(field)) is not None}
         self._look(time.monotonic())
         self._hydrate_unindexed((field, *filters), filters)
         with self._held():
@@ -1320,6 +1351,8 @@ def _fields_of(record):
 def save_indexes(state_dir):
     """.index of each record directory this process has looked at (JsonDirectoryStore.save_index): the
     Bridge's, for the task runners it starts."""
+    if state_adapter.is_db_mode(state_dir):
+        return
     for name in sorted(JOURNALED):
         with _guard:
             store = _stores.get(str((Path(state_dir) / name).absolute()))
@@ -1344,7 +1377,8 @@ def update_question(path, change, *, expected=None):
     left it. Never hold this lock while sending it."""
     path = Path(path)
     with resource_lock('question', path):
-        before = json.loads(file_cache.retry_transient(path.read_text, retry_enoent=True))
+        handled, routed_doc = state_router.read_routed_json(path)
+        before = routed_doc if handled else json.loads(file_cache.retry_transient(path.read_text, retry_enoent=True))
         if expected is not None and before.get('status') not in expected:
             return None
         after = change(copy.deepcopy(before))

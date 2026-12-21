@@ -17,7 +17,7 @@ import time
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from covey.core import file_cache, live_channel, storage_watch
+from covey.core import file_cache, live_channel, state_router, storage_watch
 from covey.core.locks import defer_after_shared_lock, shared_file_lock
 
 PRIVATE_DIR_MODE = 0o700
@@ -199,12 +199,18 @@ def atomic_write_bytes(path: Path, data: bytes, *, prefix: str | None = None, su
 
 
 def write_private_text(path: Path, content: str) -> None:
-    folder = path.parent
+    target = Path(path)
+    if state_router.write_routed_text(target, content):
+        if target.parent.name in ("jobs", "questions", "held-notes"):
+            from covey.core.store import notify
+            notify(target.parent.name, target.name)
+        return
+    folder = target.parent
     data = content.encode("utf-8")
     if folder not in _PRIVATE_DIRS:
         ensure_private_dir(folder)
         _PRIVATE_DIRS.add(folder)
-    atomic_write_bytes(path, data, remake=lambda: ensure_private_dir(folder))  # Removed since this process made it.
+    atomic_write_bytes(target, data, remake=lambda: ensure_private_dir(folder))  # Removed since this process made it.
 
 
 def private_staging(state_dir, name):
@@ -253,6 +259,9 @@ def claim_once(folder: Path, name: str, content: bytes | str | None = None) -> b
     """True only for the first claim of ``name`` in ``folder``: created exclusively so a later claim, from another
     process or after a restart, is False. When ``content`` is provided, the full payload is written and synced to a
     sibling temp file before ``os.link`` publishes it atomically, avoiding any empty-file crash window."""
+    handled, claimed = state_router.claim_routed_once(folder, name, content)
+    if handled:
+        return claimed
     ensure_private_dir(folder)
     target = folder / name
     if content is None:
@@ -292,18 +301,24 @@ def claim_once(folder: Path, name: str, content: bytes | str | None = None) -> b
 
 def write_json(path: Path, value, trailing_newline: bool = False, **dumps) -> None:
     """``write_private_text`` of ``json.dumps(value, **dumps)`` (carrying dict records for in-memory fast paths)."""
+    target = Path(path)
+    if state_router.write_routed_json(target, value):
+        if target.parent.name in ("jobs", "questions", "held-notes"):
+            from covey.core.store import notify
+            notify(target.parent.name, target.name)
+        return
     text = json.dumps(value, **dumps)
     if trailing_newline:
         text += "\n"
-    if isinstance(value, dict) and "default" not in dumps and Path(path).parent.name in live_channel.FOLDERS:
+    if isinstance(value, dict) and "default" not in dumps and target.parent.name in live_channel.FOLDERS:
         prev = getattr(_CARRIED_RECORD, "pair", None)
-        _CARRIED_RECORD.pair = (str(path), value)
+        _CARRIED_RECORD.pair = (str(target), value)
         try:
-            write_private_text(path, text)
+            write_private_text(target, text)
         finally:
             _CARRIED_RECORD.pair = prev
     else:
-        write_private_text(path, text)
+        write_private_text(target, text)
 
 
 _RAISE = object()
@@ -315,6 +330,9 @@ def read_json(path: Path, default=_RAISE, retry_enoent: bool = False):
     (and ENOENT when ``retry_enoent`` is True). The read is watched (core/storage_watch.py): a topic.json
     or a config read that hangs on the network disk is logged with its stack."""
     try:
+        handled, routed_value = state_router.read_routed_json(path)
+        if handled:
+            return routed_value
         if file_cache.active() is not None:  # The web page's and the boards' threads with the 本机实时通道 on: from memory.
             return json.loads(file_cache.read_bytes(path))
         with storage_watch.watched("读文件 " + storage_watch.named(path)):
@@ -376,7 +394,8 @@ def read_for_write(path, *, expect=dict):
         return expect()
     except (OSError, ValueError) as exc:
         try:
-            gone = not path.exists()
+            routed_exists = state_router.routed_path_exists(path)
+            gone = not (path.exists() if routed_exists is None else routed_exists)
         except OSError:
             gone = False
         if gone:
@@ -401,16 +420,19 @@ def update_json(path, change, *, default=dict, **dumps):
 
 def write_durable_json(path: Path, value):
     """Written, flushed to disk and recorded in its directory before returning."""
-    where = f"write {storage_watch.named(path)}"
-    write_private_text(path, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    target = Path(path)
+    if state_router.write_routed_json(target, value):
+        return
+    where = f"write {storage_watch.named(target)}"
+    write_private_text(target, json.dumps(value, ensure_ascii=False, indent=2) + "\n")
     fd = -1
     try:
-        with path.open("rb") as handle:
+        with target.open("rb") as handle:
             os.fsync(handle.fileno())
-        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        fd = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
         os.fsync(fd)
     except OSError as exc:
-        storage_watch.note_failure(exc, where, path=path)
+        storage_watch.note_failure(exc, where, path=target)
         raise
     finally:
         if fd >= 0:

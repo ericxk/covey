@@ -57,6 +57,7 @@ from covey.app.web import (web_catalog, web_files, web_images, web_ledger, web_m
 from covey.app.web.web_browser import WebBrowser
 from covey.app.web.web_collect import Collector, Shared, autonomy_fields, bound_model, owner_question, topic_view
 from covey.app.web.web_ops import TOKEN, Ops
+from covey.core import state_adapter
 from covey.app.web.web_push_client import Client, SmoothPacer, WebError
 from covey.app.turns import worker_failover
 from covey.cards.settings_rows import (BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_PROVIDER, BACKUP_RESTORE,
@@ -3442,12 +3443,19 @@ class WebSync:
                 self.sent_changed = True
             # Inspect remaining question files outside backlog_lock so disk I/O never stalls concurrent push paths.
             if state_dir and candidate_questions:
-                q_root = Path(state_dir) / "questions"
-                extra_drop_questions = [
-                    item_key for item_key in candidate_questions
-                    if not (q_doc := read_object(q_root / f"{item_key}.json"))
-                    or str(q_doc.get("topic_id") or "") == discarded_topic
-                ]
+                if state_adapter.is_db_mode(state_dir):
+                    extra_drop_questions = [
+                        item_key for item_key in candidate_questions
+                        if not (q_doc := state_adapter.read_question(state_dir, item_key))
+                        or str(q_doc.get("topic_id") or "") == discarded_topic
+                    ]
+                else:
+                    q_root = Path(state_dir) / "questions"
+                    extra_drop_questions = [
+                        item_key for item_key in candidate_questions
+                        if not (q_doc := read_object(q_root / f"{item_key}.json"))
+                        or str(q_doc.get("topic_id") or "") == discarded_topic
+                    ]
                 if extra_drop_questions:
                     with self.backlog_lock:
                         for item_key in extra_drop_questions:

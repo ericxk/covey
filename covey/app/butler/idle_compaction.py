@@ -32,7 +32,7 @@ from pathlib import Path
 
 from covey.app.butler.compaction import Compaction
 from covey.core import butler as contract
-from covey.core import gates
+from covey.core import gates, state_router
 from covey.core.harness import provides
 from covey.core.jobs import context_for_job, find_job_record, job_key
 from covey.core.locks import resource_lock
@@ -118,7 +118,7 @@ def record_failure(request_path: Path, harness: str, session_id: str, *, error: 
 
 def clear_failures(request_path: Path) -> None:
     """Remove any recorded consecutive idle-compaction failures for the topic."""
-    fails_path(request_path).unlink(missing_ok=True)
+    state_router.unlink(fails_path(request_path))
 
 
 def put_back(request_path: Path, request, *, failed) -> None:
@@ -210,7 +210,7 @@ def start(gateway, app, job, ctx, launch):
         except BaseException:
             mark.unlink(missing_ok=True)
             raise
-        request_path.unlink(missing_ok=True)
+        state_router.unlink(request_path)
         write_json(mark, {**marker, "process": process_identity(process.pid) or {"pid": process.pid}},
                    ensure_ascii=False)
     runtime.log(f"idle compaction started topic={job.topic_id[:12]} after job=#{job.job_id} pid={process.pid}")

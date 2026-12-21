@@ -87,7 +87,7 @@ from pathlib import Path
 from covey.core.process_env import env_flag
 from covey.app.butler import butler_relay
 from covey.app.panels.status_cards import StatusCards, card_message
-from covey.core import board_read, file_cache, placement, projects
+from covey.core import board_read, file_cache, placement, projects, state_router
 from covey.core.board_read import seconds, started_at, top_read
 from covey.core.locks import resource_lock
 from covey.core.butler import traits
@@ -339,7 +339,7 @@ def last_click(dismissed, now):
 def clear_result_seen(state, chat, topic) -> bool:
     """清除 ``pinned-topics.json`` 里指定话题缓存的 ``results[topic].seen``，避免手动 ``mark_unseen`` 被旧缓存吞掉。"""
     path = record_path(state, chat)
-    if not path.exists():
+    if not state_router.exists(path):
         return False
     with resource_lock("pinned-topics", str(path)):
         try:

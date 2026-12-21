@@ -95,7 +95,7 @@ import threading
 import time
 
 from covey.backends.agy.account_homes import CLI, GEMINI, PREFIX, TOKEN, AccountHome, signed_in, sweep
-from covey.core import bg, env as cenv, quota, revisits, statuses, waiting
+from covey.core import bg, env as cenv, quota, revisits, state_adapter, statuses, waiting
 from covey.core.agy_home import ScratchHome
 from covey.core.file_lock import file_lock
 from covey.core.model_route import agy_heuristic_group
@@ -684,6 +684,17 @@ class Records:
 
     def turn(self, row) -> None:
         """Note which account a turn ran on (``turns.jsonl``, kept to TURNS_LIMIT bytes and one older file)."""
+        if state_adapter.is_db_mode(self.state_dir):
+            try:
+                existing = state_adapter.read_runtime(self.state_dir, "account_turns", "turns.jsonl")
+                rows = list(existing) if isinstance(existing, list) else []
+                rows.append(row)
+                if len(rows) > SESSIONS_LIMIT:
+                    rows = rows[-SESSIONS_LIMIT:]
+                state_adapter.upsert_runtime(self.state_dir, "account_turns", "turns.jsonl", rows)
+            except OSError as exc:
+                self.log(f"turns-error {type(exc).__name__}")
+            return
         path = self.folder / "turns.jsonl"
         try:
             ensure_private_dir(self.folder)
@@ -1582,13 +1593,20 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
     mounted-topic binding index to avoid rescanning cold topic folders every tick."""
     state_path = Path(state_dir)
     records = Records(state_path)
-    sessions_sig = _path_sig(records.folder / SESSIONS_FILE)
-    if sessions_sig is None:
-        return {}
+    db_mode = state_adapter.is_db_mode(state_path)
     topics_root = state_path / "topics"
-    topics_sig = _path_sig(topics_root)
-    if topics_sig is None:
-        return {}
+    if db_mode:
+        sessions_sig = None
+        topics_sig = _path_sig(topics_root)
+        if topics_sig is None:
+            return {}
+    else:
+        sessions_sig = _path_sig(records.folder / SESSIONS_FILE)
+        if sessions_sig is None:
+            return {}
+        topics_sig = _path_sig(topics_root)
+        if topics_sig is None:
+            return {}
     state = records.read() if state is None else state
     groups_map = state.get("groups") if isinstance(state.get("groups"), dict) else {}
     groups_sig = tuple(sorted((str(k), str(v)) for k, v in groups_map.items()))
@@ -1602,7 +1620,7 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
     cache_key = str(state_path.resolve())
     now_mono = time.monotonic()
     with _TOPIC_COUNTS_LOCK:
-        cached = _TOPIC_COUNTS_CACHE.get(cache_key)
+        cached = None if db_mode else _TOPIC_COUNTS_CACHE.get(cache_key)
         if cached is not None:
             now_matches = cached[1] == now_ts if now_explicit else abs(now_ts - cached[1]) < TOPIC_COUNTS_TTL
             if (now_mono - cached[0] < TOPIC_COUNTS_TTL
@@ -1612,7 +1630,7 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
                     and cached[4] == groups_sig
                     and cached[5] == live_sig):
                 return {g: dict(by_acct) for g, by_acct in cached[6].items()}
-        cached_bindings = _TOPIC_BINDINGS_CACHE.get(cache_key)
+        cached_bindings = None if db_mode else _TOPIC_BINDINGS_CACHE.get(cache_key)
         if (cached_bindings is not None
                 and now_mono - cached_bindings[0] < TOPIC_BINDINGS_TTL
                 and cached_bindings[1] == sessions_sig
@@ -1836,6 +1854,15 @@ def recent_use(state_dir, now, days=RECENT_DAYS) -> dict:
     """{group: {account names}} of the turns of the last ``days`` days (``turns.jsonl`` and the older file; a row that does
     not read is skipped)."""
     found, folder = {}, Path(state_dir) / FOLDER
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.read_runtime(state_dir, "account_turns", "turns.jsonl")
+        for row in rows if isinstance(rows, list) else ():
+            try:
+                if isinstance(row, dict) and float(row["at"]) >= now - days * 86400 and row["group"] and row["account"]:
+                    found.setdefault(str(row["group"]), set()).add(str(row["account"]))
+            except (ValueError, TypeError, KeyError):
+                continue
+        return found
     for name in ("turns.jsonl.1", "turns.jsonl"):
         try:
             lines = (folder / name).read_text(encoding="utf-8", errors="replace").splitlines()

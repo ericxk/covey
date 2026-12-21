@@ -30,7 +30,7 @@ from pathlib import Path
 
 from covey.core import browser_client, web_sync
 from covey.core.browser_drive import DECISIONS, HUMAN, HARNESS
-from covey.core.topics import topic_file
+from covey.core.topics import topic_exists
 
 BROWSER_FROM = web_sync.BROWSER_FROM
 KEY = web_sync.BROWSER_KEY
@@ -199,7 +199,7 @@ class WebBrowser:
         found = self.owned.get(topic)
         if found is not None and time.monotonic() - found[1] < OWN_AGAIN:
             return found[0]
-        mine = topic_file(Path(self.sync.env.state_dir), topic).is_file()
+        mine = topic_exists(Path(self.sync.env.state_dir), topic)
         self.owned[topic] = (mine, time.monotonic())
         return mine
 

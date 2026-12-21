@@ -32,12 +32,18 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
-from covey.core import file_cache, knowledge, limits, memory_rev, principles, project_memory, projects, turn_source
+from covey.core import (file_cache, knowledge, limits, memory_rev, principles, project_memory, projects,
+                        state_adapter, state_codecs, state_router, turn_source)
 from covey.core.locks import shared_file_lock
+
+_LOG_SEQ_LOCK = threading.Lock()
+_LOG_LAST_MS = 0
+_LOG_SEQ = 0
 from covey.core.state import epoch_seconds, read_json, read_object, write_json, write_private_text
 from covey.core.state import read_for_write as state_read_for_write
 from covey.core.text import zi_count
@@ -435,8 +441,62 @@ def kind3_of(entry: dict, meta: dict | None = None, *, source: str = "") -> tupl
 _cache: dict = {}
 
 
+def _append_memory_log(state_dir, row: dict) -> None:
+    if state_adapter.is_db_mode(state_dir):
+        global _LOG_LAST_MS, _LOG_SEQ
+        at = _number(row.get("at")) or time.time()
+        ms = int(at * 1000)
+        with _LOG_SEQ_LOCK:
+            if ms == _LOG_LAST_MS:
+                _LOG_SEQ += 1
+            else:
+                _LOG_LAST_MS, _LOG_SEQ = ms, 1
+            wf_id = f"{ms:013d}-{_LOG_SEQ:06d}"
+        token = row.get("undo_token")
+        state_val = str(token if token else row.get("undid", ""))
+        state_adapter.call(state_dir, "table.upsert", {
+            "table": "workflows",
+            "row": {
+                "kind": "memory_log",
+                "wf_id": wf_id,
+                "topic_id": "",
+                "job_key": "",
+                "state": state_val,
+                "payload_json": state_codecs.compact_json(row),
+                "revision": 1,
+                "created_at": at,
+                "updated_at": at,
+            },
+        })
+        return
+    _append_line(log_path(state_dir), row)
+
+
+def _read_memory_log(state_dir) -> list[dict]:
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_all(
+            state_dir,
+            "workflows",
+            where={"kind": "memory_log"},
+            order_by=["created_at ASC", "wf_id ASC"],
+        )
+        out = []
+        for item in rows:
+            parsed = json.loads(item.get("payload_json") or "{}")
+            if isinstance(parsed, dict):
+                out.append(parsed)
+        return out
+    return _lines(log_path(state_dir))
+
+
 def _cached(path: Path, parse):
     """``parse(data)`` of the JSON file at ``path``, read again only when its mtime or size changed."""
+    if state_router.route_path(path) is not None:
+        try:
+            data = read_json(path)
+        except (OSError, ValueError):
+            return parse({})
+        return parse(data if isinstance(data, dict) else {})
     try:
         stat = path.stat()
     except OSError:
@@ -511,6 +571,8 @@ def assign(state_dir, pairs, *, aliases=None) -> dict:
             data["aliases"].update(new_aliases)
             _write_codes(state_dir, data)
             _cache.pop(str(codes_path(state_dir)), None)
+        if state_adapter.is_db_mode(state_dir) and missing:
+            state_adapter.sync_memory_short_codes(state_dir, {ref: data["refs"].get(ref) for ref, _ in missing})
         touch_rev(state_dir)  # A code given is a change a reader of the memory sees.
         return {ref: data["refs"][ref] for ref, _ in pairs}
     except OSError:
@@ -523,12 +585,25 @@ def assign(state_dir, pairs, *, aliases=None) -> dict:
 
 def topics(state_dir) -> dict:
     """topic id -> when its memory last changed, of every topic that has memory (memory/topics.json); no walk."""
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_memories(state_dir, where={"scope": "topic"}, columns="summary")
+        out: dict[str, float] = {}
+        for row in rows:
+            tid = str(row.get("scope_id") or "")
+            if not _ID.match(tid):
+                continue
+            ts = _number(row.get("updated_at"))
+            if tid not in out or ts > out[tid]:
+                out[tid] = ts
+        return out
     found = read_object(topics_path(state_dir)).get("topics")
     return {str(k): _number(v) for k, v in (found.items() if isinstance(found, dict) else ()) if _ID.match(str(k))}
 
 
 def note_topic(state_dir, topic_id, *, now=None, gone=False) -> None:
     """Mark that the memory of ``topic_id`` changed now (core/topic_memory.py writes, decisions); never raises."""
+    if state_adapter.is_db_mode(state_dir):
+        return
     topic_id = str(topic_id or "")
     if not _ID.match(topic_id):
         return
@@ -549,6 +624,9 @@ def note_topic(state_dir, topic_id, *, now=None, gone=False) -> None:
 def seed_topics(state_dir, *, now=None) -> int:
     """memory/topics.json made again from the topic directories that hold a memory.json or a decisions.jsonl: the one walk
     of every topic, done by the daily maintenance (core/maintenance_rules.py MemoryTopics), never at start. How many."""
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_memories(state_dir, where={"scope": "topic"}, columns="summary")
+        return len({str(row.get("scope_id") or "") for row in rows if _ID.match(str(row.get("scope_id") or ""))})
     root = Path(state_dir) / "topics"
     found, started = {}, time.time()
     try:
@@ -662,6 +740,31 @@ def _project_rows(state_dir, pid) -> list:
 
 def _decision_events(state_dir, scope, owner_key) -> dict:
     """id -> the decision as decisions.jsonl's events leave it (an ``add``, then ``set`` events)."""
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_all(
+            state_dir,
+            "memories",
+            where={"scope": scope, "scope_id": owner_key, "kind": "decision"},
+            order_by=["created_at ASC", "entry_id ASC"],
+            columns="full",
+        )
+        prefix = f"decision:{owner_key}:"
+        found = {}
+        for row in rows:
+            eid = str(row.get("entry_id") or "")
+            if not eid.startswith(prefix):
+                continue
+            parsed = json.loads(row.get("meta_json") or "{}")
+            if not isinstance(parsed, dict) or isinstance(parsed.get("entry"), dict):
+                continue
+            raw_id = eid[len(prefix) :]
+            if not _ID.match(raw_id):
+                continue
+            item = dict(parsed)
+            if row.get("short_code") and not item.get("code"):
+                item["code"] = str(row["short_code"])
+            found[raw_id] = item
+        return found
     found = {}
     for event in _lines(decisions_path(state_dir, scope, owner_key)):
         entry_id = str(event.get("id") or "")
@@ -701,6 +804,8 @@ def _project(state_dir, pid) -> list:
     work rewrites it every few seconds (its card's bookkeeping, its tokens), its memory unchanged. The time is for a read the
     network disk failed in passing (read as nothing, as before): it does not stand until the files change. Kept in ``_cache``
     (a test that clears it starts over); the Entry objects are frozen and shared, the list is the caller's."""
+    if state_adapter.is_db_mode(state_dir):
+        return _project_entries(state_dir, pid)
     record = projects.read_record(state_dir, pid, readonly=True)
     legacy = json.dumps(record.get("memory"), ensure_ascii=False, sort_keys=True, default=str) if record.get("memory") else ""
     files = (project_memory.memory_path(state_dir, pid), project_memory.meta_path(state_dir, pid), project_memory.archive_path(state_dir, pid),
@@ -1021,7 +1126,28 @@ def add_decision(state_dir, *, scope: str, owner_key: str, question: str = "", a
                    "topic_key": clean(topic_key, 80), "chosen": clean(chosen, 200), "category": clean(category, 20),
                    "polarity": clean(polarity, 10), "status": status, "said": said, "by": by,
                    "origin": {"at": stamp, **dict(origin or {})}}
-            _append_line(path, {key: value for key, value in row.items() if value not in ("", None)})
+            compact = {key: value for key, value in row.items() if value not in ("", None)}
+            if state_adapter.is_db_mode(state_dir):
+                state_adapter.upsert_memory(state_dir, {
+                    "entry_id": ref,
+                    "short_code": code,
+                    "scope": scope,
+                    "scope_id": owner_key,
+                    "kind": "decision",
+                    "status": status,
+                    "by_who": by,
+                    "title": title,
+                    "body": body,
+                    "repos_json": "[]",
+                    "usage_count": 0,
+                    "last_used_at": 0.0,
+                    "meta_json": state_codecs.compact_json(compact),
+                    "revision": 1,
+                    "created_at": stamp,
+                    "updated_at": stamp,
+                })
+            else:
+                _append_line(path, compact)
             found[entry_id] = row
         else:
             entry_id = same
@@ -1066,8 +1192,26 @@ def _update(state_dir, entry: Entry, changes: dict, now: float) -> Entry:
             fields["edited_at"] = now
         if fields.get("status") in ("done", "void"):
             fields["done_at"] = now
-        with shared_file_lock(path):
-            _append_line(path, {"v": VERSION, "op": "set", "id": entry_id, "at": now, "fields": fields})
+        if state_adapter.is_db_mode(state_dir):
+            ref = f"decision:{owner}:{entry_id}"
+            existing = state_adapter.read_memory(state_dir, ref)
+            if existing is None:
+                raise ValueError("这条记忆已经不在了")
+            meta_obj = json.loads(existing.get("meta_json") or "{}")
+            if not isinstance(meta_obj, dict):
+                meta_obj = {}
+            meta_obj.update(fields)
+            meta_obj["updated_at"] = now
+            updated = dict(existing)
+            updated["title"] = clean(meta_obj.get("title"), TITLE_CHARS) or updated.get("title") or ""
+            updated["body"] = clean(meta_obj.get("text"), DECISION_CHARS) or updated.get("body") or ""
+            updated["status"] = meta_obj.get("status") if meta_obj.get("status") in STATUSES else updated.get("status") or "active"
+            updated["meta_json"] = state_codecs.compact_json(meta_obj)
+            updated["updated_at"] = now
+            state_adapter.upsert_memory(state_dir, updated)
+        else:
+            with shared_file_lock(path):
+                _append_line(path, {"v": VERSION, "op": "set", "id": entry_id, "at": now, "fields": fields})
     else:
         scope = entry.scope  # Where ``find`` found it: a decision's ref alone does not say (``_exact``).
         side, legacy = {}, {}
@@ -1281,6 +1425,8 @@ def _code_back(state_dir, moved: dict) -> None:
                 data["aliases"].pop(old)
             _write_codes(state_dir, data)
             _cache.pop(str(codes_path(state_dir)), None)
+        if state_adapter.is_db_mode(state_dir):
+            state_adapter.sync_memory_short_codes(state_dir, {old: code, new: data["refs"].get(new)})
     except OSError:
         pass
 
@@ -1296,6 +1442,8 @@ def _keep_code(state_dir, old: Entry, new: Entry) -> None:
         data["aliases"][old.ref] = new.ref
         _write_codes(state_dir, data)
         _cache.pop(str(codes_path(state_dir)), None)
+    if state_adapter.is_db_mode(state_dir):
+        state_adapter.sync_memory_short_codes(state_dir, {old.ref: None, new.ref: old.code})
     if new.scope == "global":
         _, _, gid = parse_ref(new.ref)
         with shared_file_lock(global_path(state_dir)):
@@ -1330,7 +1478,7 @@ def log_change(state_dir, *, who: str, action: str, refs, title: str = "", befor
            "refs": [str(ref) for ref in refs], "title": clean(title, TITLE_CHARS), "before": before or {}, "after": after or {},
            **({"because": dict(because)} if because else {}), **dict(extra or {}), "undo_token": token}
     try:
-        _append_line(log_path(state_dir), row)
+        _append_memory_log(state_dir, row)
     except OSError:
         pass
     return token
@@ -1373,7 +1521,7 @@ project_memory.GONE_HOOK = project_gone
 
 def log_read(state_dir, *, limit: int = 100, since: float = 0.0) -> list:
     """The latest ``limit`` lines of memory/log.jsonl written after ``since``, newest first."""
-    rows = [row for row in _lines(log_path(state_dir)) if _number(row.get("at")) > since]
+    rows = [row for row in _read_memory_log(state_dir) if _number(row.get("at")) > since]
     return list(reversed(rows))[:limit]
 
 
@@ -1386,7 +1534,7 @@ def undo(state_dir, token: str, *, who: str = "owner", now: float | None = None)
     is put back once, as the oldest change found it. A move's code names the entry it was moved from again (``_code_back``)."""
     stamp = time.time() if now is None else now
     token = clean(token, 64)
-    rows = _lines(log_path(state_dir))
+    rows = _read_memory_log(state_dir)
     if not token or any(row.get("undid") == token for row in rows):
         raise ValueError("这一步已经撤销过了" if token else "没有要撤销的")
     mine = [row for row in rows if row.get("undo_token") == token and row.get("action") != "undo"]
@@ -1419,8 +1567,8 @@ def undo(state_dir, token: str, *, who: str = "owner", now: float | None = None)
             _code_back(state_dir, row["code"])
     try:
         title = next((str(row.get("title") or "") for row in reversed(mine) if row.get("title")), "")  # 记录页写撤销了哪条。
-        _append_line(log_path(state_dir), {"at": stamp, "who": who, "action": "undo", "refs": done, "undid": token,
-                                           **({"title": title} if title else {})})
+        _append_memory_log(state_dir, {"at": stamp, "who": who, "action": "undo", "refs": done, "undid": token,
+                                       **({"title": title} if title else {})})
     except OSError:
         pass
     touch_rev(state_dir, stamp)
@@ -1767,6 +1915,12 @@ def project_sources(state_dir) -> dict:
 
 def trim_log(state_dir, before: float) -> int:
     """memory/log.jsonl without its lines older than ``before`` (core/maintenance_rules.py MemoryFiles); how many went."""
+    if state_adapter.is_db_mode(state_dir):
+        res = state_adapter.call(state_dir, "table.delete", {
+            "table": "workflows",
+            "where": {"kind": "memory_log", "created_at": {"lt": float(before)}},
+        })
+        return int(res.get("deleted", 0))
     path = log_path(state_dir)
     with shared_file_lock(path):
         rows = _lines(path)
@@ -1780,6 +1934,19 @@ def trim_log(state_dir, before: float) -> int:
 def compact_decisions(state_dir, scope: str, owner_key: str, before: float) -> int:
     """A decisions.jsonl written again with one line a decision (its events laid together), a void one done before ``before``
     left out; only when that leaves fewer lines. How many lines went."""
+    if state_adapter.is_db_mode(state_dir):
+        found = _decision_events(state_dir, scope, owner_key)
+        stale = []
+        for key, row in found.items():
+            if row.get("status") != "void":
+                continue
+            voided = row.get("done_at")
+            if _number(voided if voided is not None else row.get("at")) < before:
+                stale.append(f"decision:{owner_key}:{key}")
+        if not stale:
+            return 0
+        res = state_adapter.call(state_dir, "table.delete", {"table": "memories", "where": {"entry_id": {"in": stale}}})
+        return int(res.get("deleted", 0))
     path = decisions_path(state_dir, scope, owner_key)
     with shared_file_lock(path):
         events = _lines(path)
@@ -1808,8 +1975,9 @@ def upkeep(state_dir, *, now: float | None = None) -> dict:
            "expired": review_expire(state_dir, now=stamp)}
     out["topics"] = seed_topics(state_dir, now=stamp)
     owners = [("project", pid) for pid in _project_ids(state_dir)] + [("topic", tid) for tid in topics(state_dir)]
+    db_mode = state_adapter.is_db_mode(state_dir)
     for scope, owner in owners:
-        if decisions_path(state_dir, scope, owner).is_file():
+        if db_mode or decisions_path(state_dir, scope, owner).is_file():
             out["decisions"] += compact_decisions(state_dir, scope, owner, stamp - VOID_DAYS * 86400)
     if out["log"] or out["decisions"]:
         touch_rev(state_dir, stamp)

@@ -12,7 +12,7 @@ from covey.app.project import tidy_facts as facts
 from covey.app.project.projects import project_id
 from covey.cards import project_proposal as cards
 from covey.core import project_proposals as proposals
-from covey.core import projects
+from covey.core import projects, state_adapter, state_router
 from covey.core.state import read_object
 
 WEB_RUNS, WEB_OPEN_DAYS, WEB_DECIDED_HOURS = 30, 7, 24  # The web page's 整理专项: the runs looked at, how long open and decided ones stay.
@@ -64,8 +64,24 @@ class WebSide:
         run record's mtime and the reading's progress (done, total), so the web page's 整理专项 is built again only then
         (app/web/web_sync.py push_tidy) and follows a 整理 as it reads."""
         found = []
-        runs = proposals.folder(Path(self.env.state_dir)) / "runs"
-        for folder in (runs, proposals.proposals_dir(Path(self.env.state_dir))):
+        state = Path(self.env.state_dir)
+        runs = proposals.folder(state) / "runs"
+        if state_adapter.is_db_mode(state):
+            run_rows = state_adapter.list_all(
+                state,
+                "project_items",
+                where={"project_id": "_tidy", "kind": "proposal", "item_id": {"prefix": "run:"}},
+            )
+            prop_rows = state_adapter.list_all(
+                state,
+                "project_items",
+                where={"project_id": "_tidy", "kind": "proposal"},
+            )
+            run_max = max((int(float(r.get("updated_at") or 0.0) * 1e9) for r in run_rows), default=0)
+            prop_max = max((int(float(r.get("updated_at") or 0.0) * 1e9) for r in prop_rows), default=0)
+            progress = self.shared.progress if isinstance(self.shared.progress, dict) else {}
+            return (run_max, prop_max, self.shared.busy.locked(), progress.get("done"), progress.get("total"), run_max)
+        for folder in (runs, proposals.proposals_dir(state)):
             try:
                 found.append(folder.stat().st_mtime_ns)
             except OSError:
@@ -134,10 +150,7 @@ class WebSide:
                           "project": made(state, record) if status == proposals.DONE else "",
                           "at": float(record.get("created_at") or 0)})
 
-        try:
-            paths = sorted((proposals.folder(state) / "runs").glob("*.json"), reverse=True)[:WEB_RUNS]
-        except OSError:
-            paths = []
+        paths = list(reversed(state_router.json_paths(proposals.folder(state) / "runs")))[:WEB_RUNS]
         for path in paths:
             run = read_object(path)
             if now - float(run.get("started_at") or 0) > WEB_OPEN_DAYS * 86400:

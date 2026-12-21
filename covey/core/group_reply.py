@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core.checkpoint import needs_owner
+from covey.core import state_router
 from covey.core.locks import resource_lock
 from covey.core.logs import append_private_text
 from covey.core.state import DAY, Unreadable, read_object, update_json, write_private_text
@@ -282,7 +283,15 @@ def check_unmentioned_rate(state_dir: Path | None, chat_id: str, thread_id: str 
         return ""
     ts = time.time() if now is None else float(now)
     path = Path(state_dir) / GATE_STATE_FILE
-    if path.exists():
+    try:
+        handled, raw = state_router.read_routed_json(path)
+    except FileNotFoundError:
+        handled, raw = True, {}
+    except (OSError, ValueError):
+        return "state_unreadable"
+    if handled:
+        data = raw if isinstance(raw, dict) else {}
+    elif path.exists():
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -352,7 +361,8 @@ def release_unmentioned_slot(state_dir: Path | None, chat_id: str, thread_id: st
         return False
     ts = time.time() if now is None else float(now)
     path = Path(state_dir) / GATE_STATE_FILE
-    if not path.exists():
+    routed_exists = state_router.routed_path_exists(path)
+    if not (path.exists() if routed_exists is None else routed_exists):
         return False
     chat_key = _hash_key(chat_id)
     thread_key = _hash_key(f"{chat_id}\0{thread_id}") if thread_id else ""
@@ -422,7 +432,8 @@ def reset_thread_streak(state_dir: Path | None, chat_id: str, thread_id: str, no
         return
     ts = time.time() if now is None else float(now)
     path = Path(state_dir) / GATE_STATE_FILE
-    if not path.exists():
+    routed_exists = state_router.routed_path_exists(path)
+    if not (path.exists() if routed_exists is None else routed_exists):
         return
     thread_key = _hash_key(f"{chat_id}\0{thread_id}")
 
@@ -501,7 +512,9 @@ def plan_upkeep(state_dir: Path, now: float | None = None, days: int = GATE_LOG_
         except OSError:
             pass
     state_path = Path(state_dir) / GATE_STATE_FILE
-    if state_path.is_file() and not state_path.is_symlink():
+    state_routed = state_router.routed_path_exists(state_path)
+    state_present = (state_path.is_file() and not state_path.is_symlink()) if state_routed is None else state_routed
+    if state_present:
         raw = read_object(state_path)
         pruned = _prune_rate_state(raw, ts, max(1, int(days)) * DAY)
         if pruned != raw or (not pruned.get("groups") and not pruned.get("threads")):
@@ -543,13 +556,16 @@ def upkeep(state_dir: Path, now: float | None = None, days: int = GATE_LOG_DAYS)
         except OSError:
             pass
     state_path = Path(state_dir) / GATE_STATE_FILE
-    if state_path.is_file() and not state_path.is_symlink():
+    state_routed = state_router.routed_path_exists(state_path)
+    state_present = (state_path.is_file() and not state_path.is_symlink()) if state_routed is None else state_routed
+    if state_present:
         try:
             with resource_lock("group-gate-state", str(state_path)):
                 updated = update_json(state_path, lambda raw: _prune_rate_state(raw, ts, max(1, int(days)) * DAY),
                                       ensure_ascii=False)
                 if not updated.get("groups") and not updated.get("threads"):
-                    state_path.unlink(missing_ok=True)
+                    if not state_router.delete_routed_path(state_path):
+                        state_path.unlink(missing_ok=True)
         except (OSError, Unreadable):
             pass
     return {"dropped_log": dropped_log}

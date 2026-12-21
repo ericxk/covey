@@ -39,6 +39,7 @@ import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 
+from covey.core import state_adapter
 from covey.core.locks import shared_file_lock
 from covey.core.quiet_hours import ZONE
 from covey.core.state import read_json, update_json
@@ -739,7 +740,8 @@ def cool_down(state_dir, entries, *, briefing_id, now, days) -> None:
         return ledger
 
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if not state_adapter.is_db_mode(state_dir):
+            path.parent.mkdir(parents=True, exist_ok=True)
         with shared_file_lock(path):
             update_json(path, change, ensure_ascii=False, indent=2)
     except OSError as exc:  # state.Unreadable too: a ledger there that cannot be read is not written over.

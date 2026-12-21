@@ -53,6 +53,7 @@ from types import MappingProxyType
 
 from covey.app.butler import butler_asks
 from covey.app.project import project_approvals, project_context
+from covey.core import state_adapter, state_codecs, state_router
 from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, project_memory_lines
 from covey.app.project.triage_view import pack_block
 from covey.core import board_read, butler, collab, deliveries, desk_state, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
@@ -446,7 +447,7 @@ def settle_receipt(state_dir, project_id, receipt_id, why) -> bool:
     lead turn that ended well read it, ``archive_settled``); one that cannot be read raises core/state.py Unreadable and is
     left as it is. W2-C."""
     path = inbox_dir(state_dir, project_id) / f"{receipt_id}.json"
-    if not receipt_id or not path.exists():
+    if not receipt_id or not state_router.exists(path):
         return False
     with resource_lock("record", path):
         item = read_for_write(path)  # Unreadable (an OSError) leaves it as it is.
@@ -675,6 +676,19 @@ def archived(state_dir, project_id) -> Archived:
     by its id (``add_receipt``). One that cannot be listed or read raises the OSError (an archive taken for empty would let
     that writer write a receipt again)."""
     folder = archive_dir(state_dir, project_id)
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_project_items(state_dir, project_id, "inbox_archive")
+        items = {rid: item for rid, item in rows if isinstance(item, dict)}
+        takers: dict[str, list[str]] = {}
+        for rid, item in items.items():
+            if item.get("taken_by"):
+                takers.setdefault(str(item["taken_by"]), []).append(rid)
+        return Archived(
+            folder,
+            (),
+            MappingProxyType(items),
+            MappingProxyType({key: tuple(ids) for key, ids in takers.items()}),
+        )
     try:
         with os.scandir(folder) as found:
             names = tuple(sorted((entry.name, entry.inode()) for entry in found
@@ -730,15 +744,39 @@ def archive_settled(state_dir, project_id, most=ARCHIVE_MOST) -> tuple[int, int]
     store = archived(state_dir, project_id)
     fresh = [item for _, item in candidates if store.get(item["id"]) != item]
     if fresh:
-        segment = archive_dir(state_dir, project_id) / f"{int(time.time() * 1000):013d}-{secrets.token_hex(2)}.jsonl"
-        write_private_text(segment, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in fresh))
+        if state_adapter.is_db_mode(state_dir):
+            now_ts = time.time()
+            ops = [
+                {
+                    "op": "upsert",
+                    "args": {
+                        "table": "project_items",
+                        "row": {
+                            "project_id": project_id,
+                            "kind": "inbox_archive",
+                            "item_id": str(item["id"]),
+                            "status": "archived",
+                            "payload_json": state_codecs.compact_json(item, sort_keys=True),
+                            "revision": 1,
+                            "created_at": state_codecs.as_float(item.get("at"), now_ts),
+                            "updated_at": state_codecs.as_float(item.get("at"), now_ts),
+                        },
+                    },
+                }
+                for item in fresh
+            ]
+            for start in range(0, len(ops), 200):
+                state_adapter.tx_batch(state_dir, ops[start : start + 200])
+        else:
+            segment = archive_dir(state_dir, project_id) / f"{int(time.time() * 1000):013d}-{secrets.token_hex(2)}.jsonl"
+            write_private_text(segment, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in fresh))
     moved = 0
     for path, item in candidates:
         try:
             with resource_lock("record", path):
                 if read_for_write(path) != item:
                     continue  # Changed since it was read and archived: the inbox's copy counts until a later call.
-                path.unlink(missing_ok=True)
+                state_router.unlink(path)
         except OSError as exc:
             LOGGER.warning("inbox archive: %s stays in the inbox (%s); a later call removes it", path.name, type(exc).__name__)
             continue

@@ -49,7 +49,7 @@ from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTA
                                     MEDIA_DIR, ListedAttachment, attachment_block, attachment_summary,
                                     dedup_attachments, listed_attachments, message_words, received_dir,
                                     redact_inline_attachments)
-from covey.core.deliveries import CLOCK_SLACK, read_delivery, unread
+from covey.core.deliveries import CLOCK_SLACK, read_delivery, unread, written_since
 from covey.core.jobs import find_job_record
 from covey.core import extensions
 from covey.core.butler import butler_topic_id
@@ -221,12 +221,7 @@ def _supplements(state_dir, record, job_key, since, *, merged=False) -> list:
     topic = str(record.get("topic_id") or "")
     found = []
     since = float(since or 0) - CLOCK_SLACK
-    for path in sorted((Path(state_dir) / "interaction-deliveries").glob("*.json")):
-        try:
-            if path.stat().st_mtime < since:
-                continue
-        except OSError:
-            continue
+    for path in written_since(state_dir, since):
         delivery = read_delivery(path)
         if (isinstance(delivery, dict) and delivery.get("job_key") == job_key
                 and (not topic or delivery.get("topic_id") == topic)

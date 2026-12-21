@@ -39,13 +39,14 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import bg, revisits, topic_repos
+from covey.core import bg, revisits, state_adapter, topic_repos
 from covey.core.file_lock import file_lock, runtime_locks_enabled
 from covey.core.jobs import running_job_records, topic_job_records
 from covey.core.process import paths_in_use_report
 from covey.core.repomap import unfinished_rebuild, worktree_lock, worktree_note
 from covey.core.state import epoch_seconds, read_object, write_json
 from covey.core.statuses import ENDED
+from covey.core.topics import topic_files
 from covey.core.workspaces import worktree_root
 
 PRUNE_MAX = 50  # The most worktrees offered for cleaning (core/web_sync.py's check of worktrees_prune's payload is the same).
@@ -263,7 +264,8 @@ def prunable_of(state_dir, found, now) -> list:
     topics = []
     if found:
         try:
-            topics = os.listdir(Path(state_dir) / "topics")
+            topics = ([p.parent.name for p in topic_files(state_dir)]
+                      if state_adapter.is_db_mode(state_dir) else os.listdir(Path(state_dir) / "topics"))
         except OSError:
             topics = []
     prunable = []
@@ -370,7 +372,8 @@ def prune_refusal(state_dir, rel, target, now) -> str:
     if not id8:
         return "认不出是哪个话题的 worktree"
     try:
-        topics = os.listdir(Path(state_dir) / "topics")
+        topics = ([p.parent.name for p in topic_files(state_dir)]
+                  if state_adapter.is_db_mode(state_dir) else os.listdir(Path(state_dir) / "topics"))
     except OSError as exc:
         return f"读不了话题目录（{type(exc).__name__}）"
     ended = topic_ended(state_dir, topics, id8, now)

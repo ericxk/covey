@@ -11,7 +11,7 @@ import threading
 import time
 from typing import Any
 
-from covey.core import card_limits
+from covey.core import card_limits, state_router
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.core.message_ref import feishu_reply_id, is_feishu_message_id
@@ -644,7 +644,8 @@ class Messenger:
         folder = ctx.state_dir / "browse-cards"
         key = voice.safe_key(source_message or event_id)
         path = folder / (key + ".json")
-        if source_message and path.exists():
+        routed_exists = state_router.routed_path_exists(path) if source_message else False
+        if source_message and (path.exists() if routed_exists is None else routed_exists):
             record = read_json(path)
             if update_only and (not isinstance(record, dict)
                     or not all(key in record for key in ("topic_id", "chat_id", "card_id", "sequence"))
@@ -689,7 +690,8 @@ class Messenger:
             self._set_outcome(how)
             return False
         if mid:
-            made.unlink(missing_ok=True)
+            if not state_router.delete_routed_path(made):
+                made.unlink(missing_ok=True)
             self.remember(ctx, chat_id, mid)
             write_json(folder / (voice.safe_key(mid) + ".json"),
                        {"card_id": cid, "topic_id": ctx.topic_id, "chat_id": chat_id, "sequence": 0})

@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import storage_watch
+from covey.core import state_router, storage_watch
 
 LOG = logging.getLogger(__name__)
 ERROR_LOG_INTERVAL = 60.0  # Rate-limit background refresh and write-hook warning logs.
@@ -714,6 +714,14 @@ def state():
 
 def stamp(path):
     """(inode, mtime_ns, size) of the file or folder at ``path``, None when there is none."""
+    if state_router.route_path(path) is not None:
+        try:
+            handled, text = state_router.read_routed_text(path)
+        except FileNotFoundError:
+            return None
+        if handled:
+            encoded = text.encode("utf-8")
+            return 1, hash(encoded), len(encoded)
     cache = active()
     if cache is not None and not _skipped(path):
         return cache.stamp(path, _keeping())
@@ -728,6 +736,9 @@ def stamp(path):
 def read_bytes(path, *, always=False):
     """The file's bytes (FileNotFoundError when there is none). ``always``: from the copy whenever it is enabled, not only inside
     ``reading()``, and never let go: a file nothing but a setting writes (the web page's config, core/web_sync.py page_url)."""
+    handled, text = state_router.read_routed_text(path)
+    if handled:
+        return text.encode("utf-8")
     if always and _cache is not None:
         return _cache.read_bytes(path, keep=True, pin=True)
     cache = active()
@@ -739,6 +750,9 @@ def read_bytes(path, *, always=False):
 
 def read_text(path, *, always=False) -> str:
     """The file's text: from the copy as ``read_bytes``, else ``Path.read_text()`` as its caller read it before."""
+    handled, text = state_router.read_routed_text(path)
+    if handled:
+        return text
     if (always and _cache is not None) or (active() is not None and not _skipped(path)):
         return read_bytes(path, always=always).decode("utf-8")
     return Path(path).read_text()
@@ -756,6 +770,14 @@ def dir_entries(folder, suffix: str = ".json", dots: bool = False) -> list[tuple
     Inside ``reading()`` reads from the live listing cache; outside it validates ``folder``'s own
     ``(ino, mtime_ns, size)`` with a settle window and short periodic recheck so cross-process writes
     are visible immediately while unchanged hot directories avoid repeated full ``scandir`` calls."""
+    if suffix == ".json":
+        routed = state_router.list_routed_directory(folder)
+        if routed is not None:
+            return [
+                (item_path.name, idx, False, False)
+                for idx, (item_path, _doc) in enumerate(routed, 1)
+                if dots or not item_path.name.startswith(".")
+            ]
     found = _listing(folder)
     if found is not None:
         return [
@@ -836,6 +858,14 @@ def read_object_cached(path, copy_result: bool = True) -> dict:
     may pass ``copy_result=False`` to avoid both re-parsing and deep-copying. Inside ``reading(keep=False)`` (the web
     pass) only what the copy keeps already comes from it; any other file has the stamp check below, as outside
     ``reading()``, not an open on every look."""
+    try:
+        handled, routed_value = state_router.read_routed_json(path)
+    except FileNotFoundError:
+        return {}
+    if handled:
+        if not isinstance(routed_value, dict):
+            return {}
+        return copy.deepcopy(routed_value) if copy_result else routed_value
     key = str(path)
     cache = active()
     held = None
@@ -906,6 +936,10 @@ def names(folder, suffix=".json", dots=True) -> list:
 
 def paths(folder, pattern="*.json") -> list:
     """``sorted(Path(folder).glob(pattern))`` for a ``*<suffix>`` pattern: from the folder's listing inside ``reading()``."""
+    if pattern == "*.json":
+        routed = state_router.list_routed_directory(folder)
+        if routed is not None:
+            return [item_path for item_path, _ in routed]
     if active() is None:
         return sorted(Path(folder).glob(pattern))
     if not pattern.startswith("*") or any(ch in pattern[1:] for ch in "*?["):
@@ -916,6 +950,13 @@ def paths(folder, pattern="*.json") -> list:
 def stamps(folder, suffix=".json", dots=False) -> dict:
     """{name: (inode, 0, 0)} of the folder's files ending in ``suffix`` (none starting with a dot unless ``dots``),
     {} without the folder, backed by the multi-process safe directory listing cache."""
+    if suffix == ".json":
+        routed = state_router.list_routed_directory(folder)
+        if routed is not None:
+            return {
+                item_path.name: (1, int(doc.get("revision") or 1), len(json.dumps(doc, ensure_ascii=False)))
+                for item_path, doc in routed
+            }
     return {name: (ino, 0, 0) for name, ino, _, _ in dir_entries(folder, suffix, dots=dots) if ino}
 
 

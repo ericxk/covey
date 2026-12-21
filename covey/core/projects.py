@@ -34,7 +34,7 @@ import uuid
 from collections import namedtuple
 from pathlib import Path
 
-from covey.core import env as cenv, file_cache
+from covey.core import env as cenv, file_cache, state_adapter
 from covey.core.process_env import env_flag
 from covey.core import limits, skill_scope
 from covey.core.locks import resource_lock
@@ -205,6 +205,14 @@ def read_record(state_dir, project_id, readonly=False) -> dict:
 
 def _records_iter(state_dir, chat_id=None, copy_result: bool = True) -> list:
     """Every valid project record (of ``chat_id`` alone, when given), oldest first, backed by stat-validated caches."""
+    if state_adapter.is_db_mode(state_dir):
+        where = {"chat_id": chat_id} if chat_id is not None else None
+        found = [
+            (copy.deepcopy(record) if copy_result else record)
+            for record in state_adapter.list_projects(state_dir, where=where, columns="full")
+            if valid_id(record.get("id"))
+        ]
+        return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
     root = folder(state_dir)
     found = []
     for name, _, is_link, _ in file_cache.dir_entries(root, ".json", dots=False):
@@ -365,7 +373,10 @@ def update(state_dir, project_id, change, *, stamp=True) -> dict:
         if stamp:
             record["updated_at"] = now
             record["revision"] = int(before.get("revision") or 0) + 1
-        write_json(path, record, ensure_ascii=False, indent=2)
+        if state_adapter.is_db_mode(state_dir):
+            state_adapter.upsert_project(state_dir, project_id, record, stamp=stamp)
+        else:
+            write_json(path, record, ensure_ascii=False, indent=2)
     note_bound(state_dir, record)
     return record
 

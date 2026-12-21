@@ -56,7 +56,7 @@ from covey.app.butler.butler_model_choice import resolve
 from covey.app.launch_models import available_models
 from covey.cards.topic_card import topic_card
 from covey.app.butler.relay_targets import said_message as said_message_of
-from covey.core import criteria, desk_state, devices, butler, butler_settings, dispatch_records, projects, reply_check, triage, turn_source
+from covey.core import criteria, desk_state, devices, butler, butler_settings, dispatch_records, projects, reply_check, state_adapter, triage, turn_source
 from covey.core import lead_only, placement, topic_first
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.store import directory_store
@@ -174,6 +174,14 @@ def find_topic(env, chat, name):
     """(app, context, topic.json) of the owner's topic ``name`` (T12, 412 or its id); a str saying why not."""
     found = topic_ref(env, chat, name)
     return found if isinstance(found, str) else found[1]
+
+
+def _has_deliveries(state_dir) -> bool:
+    if state_adapter.is_db_mode(state_dir):
+        res = state_adapter.call(state_dir, "table.count", {"table": "interactions", "where": {"kind": "delivery"}})
+        return int(res.get("count", 0)) > 0
+    deliveries_dir = Path(state_dir) / "interaction-deliveries"
+    return deliveries_dir.is_dir() and any(deliveries_dir.iterdir())
 
 
 def numbered_topic(state_dir, chat, number) -> str:
@@ -476,8 +484,7 @@ def _topic_delivered_attachments(state_dir, ctx, carried) -> dict[Path, float]:
                 mark(item.path, q_at)
     if wanted and wanted <= seen.keys():
         return seen
-    deliveries_dir = state / "interaction-deliveries"
-    if deliveries_dir.is_dir():
+    if _has_deliveries(state):
         since = max(0.0, earliest - CLOCK_SLACK) if earliest else 0.0
         for path in written_since(state, since):
             delivery = read_delivery(path)
@@ -705,8 +712,7 @@ def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple
         candidates.append((_record_epoch(prior.get("created_at")), 1, pjid, "job", key))
     # Direct/web/talk owner steers delivered during a prior wake turn are written to interaction-deliveries without a
     # standalone owner job record; scan only deliveries newer than the latest candidate so pure-text steers eclipse old images.
-    deliveries_dir = state / "interaction-deliveries"
-    if lead and deliveries_dir.is_dir() and any(deliveries_dir.iterdir()):
+    if lead and _has_deliveries(state):
         latest_candidate_at = max((entry[0] for entry in candidates), default=0.0)
         since = max(0.0, latest_candidate_at - CLOCK_SLACK) if latest_candidate_at else 0.0
         for dpath in written_since(state, since):
@@ -868,8 +874,7 @@ def _lead_heard(state_dir, job_key, seen: set[str]) -> butler_handoff.Asked:
         return _merge_asked(prior, ans)
     retry_hops = _retry_chain(state_dir, chain[0][0])
     if any(projects.wake_turn(rec) for _, rec in retry_hops) or projects.wake_turn(chain[0][1]) or projects.wake_turn(record):
-        deliveries = Path(state_dir) / "interaction-deliveries"
-        has_deliveries = deliveries.is_dir() and any(deliveries.iterdir())
+        has_deliveries = _has_deliveries(state_dir)
         steered = Asked()
         seen_parts: set[tuple[str, str]] = set()
         wake_hops = list(retry_hops) if retry_hops else [(chain[0][0], chain[0][1])]

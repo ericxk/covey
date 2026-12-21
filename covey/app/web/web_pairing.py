@@ -23,7 +23,7 @@ from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import ENDED, RUNNING
 from covey.core.text import cut, local_links, no_paths
-from covey.core.topics import topic_file, topic_number, topic_number_index, topic_title
+from covey.core.topics import topic_exists, topic_file, topic_number, topic_number_index, topic_title
 
 PAIR_SLACK = 300  # Seconds after a task's record was last written that an answer line with no other task may still be its own (pair).
 # An answer line written more than this after the last moment its ended task's timings know of is not of that run: the record
@@ -520,7 +520,7 @@ def resolve_question_sources(row, topic: str, records=(), *, project: str = "", 
             return tid if tid and tid != topic else ""
         if text == topic or "/" in text or "\\" in text or text.startswith("."):
             return ""
-        if require_existing and (state is None or not topic_file(Path(state), text).is_file()):
+        if require_existing and (state is None or not topic_exists(Path(state), text)):
             return ""
         return text
 

@@ -22,7 +22,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import file_cache, procfs, run_dir, storage_watch
+from covey.core import file_cache, state_adapter, state_router, procfs, run_dir, storage_watch
 from covey.core.locks import resource_lock
 from covey.core.state import ensure_private_dir, read_for_write, read_object, write_json
 from covey.core.task_processes import OLD_TASK_DIR_ENV, TASK_DIR_ENV
@@ -782,12 +782,14 @@ def change_topic_record(state_dir: Path | str, topic_id: str, edit) -> TopicBgRe
         current = _parse_topic_record(str(topic_id), read_for_write(target))
         updated = edit(current)
         if updated is None or not updated.items:
-            try:
-                target.unlink()
-            except FileNotFoundError:
-                pass
+            if not state_router.delete_routed_path(target):
+                try:
+                    target.unlink()
+                except FileNotFoundError:
+                    pass
             return None
-        target.parent.mkdir(parents=True, exist_ok=True)
+        if not state_adapter.is_db_mode(state_dir):
+            target.parent.mkdir(parents=True, exist_ok=True)
         payload = dataclasses.replace(updated, updated_at=time.time()).to_dict()
         write_json(target, payload, ensure_ascii=False)
         return updated

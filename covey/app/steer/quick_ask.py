@@ -38,7 +38,7 @@ from covey.app.collab import collab_checks as checks
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.turns import stuck_check
 from covey.cards import quick_ask as cards
-from covey.core import collab, inbound_ledger, turn_source
+from covey.core import collab, inbound_ledger, state_router, turn_source
 from covey.core import quick_ask as rules
 from covey.core.history_storage import append_history
 from covey.core.jobs import find_job_record
@@ -109,7 +109,7 @@ def change(state_dir, qid, edit) -> dict | None:
 def looks(state_dir) -> list:
     folder = Path(state_dir) / FOLDER
     found = []
-    for item in sorted(folder.glob(PREFIX + "*.json")) if folder.is_dir() else ():
+    for item in state_router.json_paths(folder, PREFIX):
         record = read_object(item)
         if is_look(record.get("id")):
             found.append(record)
@@ -291,7 +291,7 @@ class QuickAsk:
                 age = now - float(record.get("created_at") or 0)
                 if record.get("state") != ASKED:
                     if age > KEPT_SECONDS:
-                        path(state, record["id"]).unlink(missing_ok=True)
+                        state_router.unlink(path(state, record["id"]))
                     continue
                 job = find_job_record(state, record.get("ask_message") or "")
                 if job and job.get("status") in ENDED:

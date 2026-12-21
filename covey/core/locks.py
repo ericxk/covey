@@ -7,7 +7,7 @@ import threading
 import weakref
 from pathlib import Path
 
-from covey.core import storage_watch
+from covey.core import state_adapter, state_router, storage_watch
 from covey.core.file_lock import open_lock, runtime_locks_enabled
 
 _LOG = logging.getLogger(__name__)
@@ -192,11 +192,30 @@ def remove_unused_lock(path):
         lock.local.release()
 
 
+_DB_RETIRED_SHARED = frozenset({"record", "question", "answer-cards", "auto-answer", "group-gate-state", "branch-context"})
+
+
 def resource_lock(namespace, key):
     if namespace in SHARED:
+        if namespace in _DB_RETIRED_SHARED and state_router.find_db_state_root(key) is not None:
+            identity = ("db-local", namespace, str(key))
+            with _guard:
+                lock = _locks.get(identity)
+                if lock is None:
+                    lock = threading.RLock()
+                    _locks[identity] = lock
+                return lock
         return shared_file_lock(key)
     cards = _cards
     if namespace == "card" and cards is not None and isinstance(key, str) and CARD_ID.fullmatch(key):
+        if state_adapter.is_db_mode(cards.parent):
+            identity = ("db-card", key)
+            with _guard:
+                lock = _locks.get(identity)
+                if lock is None:
+                    lock = threading.RLock()
+                    _locks[identity] = lock
+                return lock
         return shared_file_lock(cards / key)
     identity = (namespace, str(key))
     with _guard:

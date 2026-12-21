@@ -16,7 +16,7 @@ import math
 import time
 from pathlib import Path
 
-from covey.core import file_cache
+from covey.core import file_cache, state_adapter
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
 from covey.core.topics import topic_file
@@ -74,6 +74,8 @@ def all_pinned(state_dir, strict: bool = False) -> set[str]:
     """
     if not state_dir:
         return set()
+    if state_adapter.is_db_mode(state_dir):
+        return {str(row["topic_id"]) for row in state_adapter.read_topic_pins(state_dir) if row.get("topic_id")}
     file = path(state_dir)
     record = read_for_write(file) if strict else read_object(file)
     if strict and file.exists():

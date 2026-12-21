@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 
+from covey.core import state_router
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, utc_now_iso, write_json
 
@@ -31,6 +32,14 @@ def list_groups(state_dir) -> list:
     the web page's groups (app/access.py web_groups) list them, no decision does."""
     if state_dir is None:
         return []
+    routed = state_router.list_routed_directory(state_dir / GROUPS_DIR)
+    if routed is not None:
+        found = []
+        for path, record in routed:
+            chat_id = record.get('chat_id') if isinstance(record, dict) else None
+            if isinstance(chat_id, str) and chat_id and path.name == hashlib.sha256(chat_id.encode()).hexdigest() + '.json':
+                found.append(record)
+        return found
     try:
         names = sorted(path.name for path in (state_dir / GROUPS_DIR).iterdir() if path.name.endswith('.json'))
     except OSError:

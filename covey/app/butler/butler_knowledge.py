@@ -33,7 +33,7 @@ from covey.app.butler.butler_tools import workspace_spaces
 from covey.core import knowledge, limits, memory_gate, memstore, projects
 from covey.core.jobs import job_path, read_job_record
 from covey.core.process import stop_group
-from covey.core.topics import find_topic_by_number
+from covey.core.topics import find_topic_by_number, topic_exists
 
 HISTORY_TIMEOUT = 70  # Seconds.
 HISTORY_BYTES = 20 * 1024
@@ -185,7 +185,7 @@ def _topic_of(state_dir, name):
     """The id of the topic ``name`` (its id or its T number) names; '' when there is none."""
     name = knowledge.clean_text(name)
     base = Path(state_dir) / "topics"
-    if re.fullmatch(r"[A-Za-z0-9_.-]+", name) and (base / name).is_dir():
+    if re.fullmatch(r"[A-Za-z0-9_.-]+", name) and (topic_exists(state_dir, name) or (base / name).is_dir()):
         return name
     if name[:1] in ("T", "t") and TOPIC_REF.fullmatch(name):
         found = find_topic_by_number(state_dir, name)

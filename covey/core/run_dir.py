@@ -23,6 +23,7 @@ from covey.core.file_lock import open_lock
 from covey.core.jobs import job_path, running_job_records
 from covey.core.statuses import RUNNING
 from covey.core.process import process_identity
+from covey.core import state_router
 from covey.core.state import read_json, write_json
 
 RUNS = "runs"
@@ -262,7 +263,9 @@ def restart_blockers(state_dir: Path, live: set) -> list:
         key = str(record.get("key") or "")
         if record.get("status") not in RUNNING or key in live:
             continue
-        if record.get("status") == "queued" and key and queued_path(state_dir, key).exists():
+        qpath = queued_path(state_dir, key) if key else None
+        q_exists = (state_router.routed_path_exists(qpath) if qpath is not None else False)
+        if record.get("status") == "queued" and qpath is not None and (qpath.exists() if q_exists is None else q_exists):
             continue
         if record.get("status") == "cancel_requested":
             continue  # Stopped, and no runner has it: a restart interrupts nothing (one never started).

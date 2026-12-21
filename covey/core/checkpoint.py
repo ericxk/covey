@@ -15,7 +15,7 @@ import threading
 import zlib
 from pathlib import Path
 
-from covey.core import ask_kinds, file_cache, storage_watch
+from covey.core import ask_kinds, file_cache, state_adapter, state_router, storage_watch
 from covey.core.butler_settings import LEVEL_NAMES
 from covey.core.statuses import NOT_ENDED
 from covey.core.paths import expand_user
@@ -189,8 +189,15 @@ def read_checkpoint_bytes(path: Path) -> bytes | None:
     corrupt archive so unchanged historical files are not re-read on every poll; a read the disk failed is logged
     and ``None`` too.
     """
+    target = Path(path)
     try:
-        return _read_checkpoint_bytes_with_stat(Path(path))[0]
+        handled, text = state_router.read_routed_text(target)
+    except FileNotFoundError:
+        return None
+    if handled:
+        return text.encode("utf-8")
+    try:
+        return _read_checkpoint_bytes_with_stat(target)[0]
     except Unreadable:
         return None
 
@@ -208,6 +215,12 @@ def load_checkpoint(path: Path) -> dict:
     老对话全文索引, core/turn_index.py): {} when absent or refused for good (a symlink, too large, not a JSON object: logged
     and remembered); Unreadable when the disk failed this read or the file changed while it was read and did not parse."""
     target = Path(path)
+    try:
+        handled, found = state_router.read_routed_json(target)
+    except FileNotFoundError:
+        return {}
+    if handled:
+        return found if isinstance(found, dict) else {}
     if _skip_hit(target, ("bytes", "json")):
         return {}
     raw, info = _read_checkpoint_bytes_with_stat(target)
@@ -257,6 +270,15 @@ def upload_ledger(state, key) -> dict:
     ``folder_url``. Read without the Harness's voice: the file is named by Voice.safe_key (feishu/delivery.py safe_idempotency_key),
     a key of more than 50 characters by its digest after the Harness's prefix."""
     name = re.sub(r"[^A-Za-z0-9_-]", "-", str(key))
+    if state_adapter.is_db_mode(state):
+        if len(name) <= 50:
+            found = state_adapter.read_workflow(state, "artifact_drive", name)
+            return found if isinstance(found, dict) else {}
+        suffix = "-" + hashlib.sha1(str(key).encode()).hexdigest()[:24]  # taste: ignore[TASTE017]
+        for wf_id, doc in sorted(state_adapter.list_workflows(state, "artifact_drive"), key=lambda pair: pair[0]):
+            if wf_id.endswith(suffix) and isinstance(doc, dict) and doc:
+                return doc
+        return {}
     folder = Path(state) / UPLOADS
     paths = [folder / (name + ".json")] if len(name) <= 50 else \
         sorted(folder.glob("*-" + hashlib.sha1(str(key).encode()).hexdigest()[:24] + ".json"))

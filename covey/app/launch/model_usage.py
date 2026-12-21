@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+from covey.core import state_router
 from covey.core.menu_choice import find_choice
 from covey.core.defaults import stored_work_mode
 from covey.core.locks import resource_lock
@@ -71,14 +72,14 @@ def ensure(state_dir, now=None):
     change. Returns whether it wrote."""
     path = usage_path(state_dir)
     with resource_lock('model-usage', str(path)):
-        if path.exists():
+        if state_router.exists(path):
             return False
         since = (time.time() if now is None else now) - WINDOW_DAYS * 86400
         events = []
         for folder, kind in (('launch-forms', 'launch'), ('switch-forms', 'switch')):
-            for form in sorted((Path(state_dir) / folder).glob('*.json')):
+            for form in state_router.json_paths(Path(state_dir) / folder):
                 try:
-                    at = form.stat().st_mtime
+                    at = state_router.mtime(form)
                     saved = read_json(form) if at >= since else None
                 except (OSError, ValueError):
                     continue

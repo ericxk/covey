@@ -22,7 +22,7 @@ from __future__ import annotations
 import dataclasses
 import time
 
-from covey.core import gates
+from covey.core import gates, state_router
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import upsert_job_record
 from covey.core.locks import resource_lock
@@ -112,10 +112,10 @@ class Compaction:
             fails_file = path.parent / FAILS_FLAG
             fails_data = read_object(fails_file)
             if fails_data.get("count") and self.stale(fails_data, ctx, session_id):
-                fails_file.unlink(missing_ok=True)
+                state_router.unlink(fails_file)
             found = read_object(path)
             if found.get("at") and self.stale(found, ctx, session_id):
-                path.unlink(missing_ok=True)
+                state_router.unlink(path)
                 self.runtime.log(f"compaction dropped job=#{job.job_id} topic={ctx.topic_id[:12]}: the session changed")
                 return ctx
             request = self.request(ctx, session_id)
@@ -124,7 +124,7 @@ class Compaction:
             if left_for_idle(request):
                 self.runtime.log(f"compaction left for idle job=#{job.job_id} topic={ctx.topic_id[:12]}")
                 return ctx
-            path.unlink(missing_ok=True)
+            state_router.unlink(path)
         upsert_job_record(ctx.state_dir, job.message_id, compaction_requested=request)
         self.runtime.log(f"compaction taken by job=#{job.job_id} topic={ctx.topic_id[:12]}")
         return dataclasses.replace(ctx, options={**ctx.options, "compact_first": True})

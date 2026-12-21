@@ -14,7 +14,7 @@ import subprocess
 import time
 
 from covey.app.harnesses import declared
-from covey.core import file_cache, gates
+from covey.core import file_cache, gates, state_router
 from covey.core.jobs import (context_for_record, find_job_record, select_job_records, update_job_record_if,
                              upsert_job_record)
 from covey.core.loops import every
@@ -37,7 +37,7 @@ def intent_path(state, key):
 
 
 def requested(state, key):
-    return intent_path(state, key).exists()
+    return state_router.exists(intent_path(state, key))
 
 
 def ingest(state, packet):
@@ -48,7 +48,7 @@ def ingest(state, packet):
     for row in events:
         name = hashlib.sha256(row['id'].encode()).hexdigest() + '.json'
         path = Path(state) / 'policy-inbox' / name
-        if not path.exists():
+        if not state_router.exists(path):
             write_json(path, {'observation': row, 'status': 'pending', 'received': time.time()})
     # Advance only after every event is durable; a crash before this replays identical IDs.
     write_json(Path(state) / 'policy-source-state.json', {
@@ -173,7 +173,7 @@ def earlier_where(record):
 
 def claim(state, row, record):
     path = intent_path(state, record['key'])
-    if path.exists() or record.get('policy_stop'):
+    if state_router.exists(path) or record.get('policy_stop'):
         return 'already_stopped'
     if row['event'].get('scope') == 'subagent' and tolerate(
             state, record['key'], row['event'], 'server', request_time=stamp(row.get('request_time'))) != 'stop':
@@ -384,7 +384,7 @@ def tick(gateway, ctx):
     backends = signalling()
     records = select_job_records(state, lambda r: r.get('backend') in backends
                                  and r.get('status') in {'running', 'cancel_requested'})
-    for path in sorted((Path(state) / 'policy-inbox').glob('*.json')):
+    for path in state_router.json_paths(Path(state) / 'policy-inbox'):
         saved = read_json(path, {})
         if saved.get('status') != 'pending':
             continue

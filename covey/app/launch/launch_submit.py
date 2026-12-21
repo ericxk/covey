@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import budgets, devices, timing
+from covey.core import budgets, devices, state_router, timing
 from covey.core import home as homes
 from covey.core.state import read_each, read_json
 from covey.core.locks import LOCK, resource_lock, topic_lock
@@ -510,7 +510,7 @@ def _form_status(path):
 def recover_worktree_launches(topics, ctx):
     """A restart stopped these checkouts; none queued a task, so each topic gets its card back."""
     folder = ctx.state_dir / 'launch-forms'
-    paths = sorted(folder.glob('*.json')) if folder.exists() else []
+    paths = state_router.json_paths(folder)
     # Which still create a worktree, read many at a time (one by one 718 forms took 1.6 s on NAS, T648). Each of those is
     # read again below, as before, and so is one this could not read, for its failure to be logged as before.
     for path, status in zip(paths, read_each(paths, _form_status)):

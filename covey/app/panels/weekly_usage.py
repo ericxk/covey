@@ -36,7 +36,7 @@ from pathlib import Path
 
 from covey.app.menu_panel import MenuPanel
 from covey.cards.weekly_usage import folded_card, total_tokens, usage_card, usage_text
-from covey.core import butler, job_archive, look, projects, topics, triage
+from covey.core import butler, file_cache, job_archive, look, projects, topics, triage
 from covey.core.jobs import jobs_dir, never_started, select_job_records
 from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
@@ -440,11 +440,7 @@ def topic_row(state_dir, topic_id, chat_id) -> dict:
     if not topic_id:
         return {"key": "", "label": "", "title": "", "kind": "topic", "project": ""}
     path = topics.topic_file(state_dir, topic_id)
-    try:
-        stat = path.stat()
-        stamp = (stat.st_mtime_ns, stat.st_size)
-    except OSError:
-        stamp = None
+    stamp = file_cache.stamp(path)
     kept = _topic_rows.get((str(state_dir), topic_id))
     if kept is not None and stamp is not None and kept[0] == stamp:
         return kept[1]

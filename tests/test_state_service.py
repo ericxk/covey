@@ -2307,7 +2307,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
         return folder, svc, thread
 
     def test_protocol_versions_and_v3_handshake_compatibility(self):
-        self.assertEqual(version.SERVICE_VERSION, 3)
+        self.assertEqual(version.SERVICE_VERSION, 4)
         self.assertEqual(version.PROTO_MIN, 1)
         self.assertEqual(version.PROTO_MAX, 3)
         self.assertEqual(version.SCHEMA_VERSION, 2)
@@ -2317,7 +2317,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
 
         _, svc, _ = self._start_local_service()
         info = client.ping(svc.socket)
-        self.assertEqual((info["service_version"], info["proto_min"], info["proto_max"]), (3, 1, 3))
+        self.assertEqual((info["service_version"], info["proto_min"], info["proto_max"]), (4, 1, 3))
 
         with client.connect(svc.socket, 5.0) as sock:
             default_hello = client.introduce(sock, "bridge", "", 5.0)

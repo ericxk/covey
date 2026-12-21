@@ -7,12 +7,12 @@ import json
 from pathlib import Path
 import re
 
-from covey.core import card_limits
+from covey.core import card_limits, state_adapter
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
-from covey.core.locks import shared_file_lock
+from covey.core.locks import resource_lock, shared_file_lock
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
 from covey.core.roster import HARNESSES, PAUSED_QUESTIONS
-from covey.core.state import write_private_text
+from covey.core.state import read_json, write_private_text
 from covey.core.harness import JobCancelled
 from covey.core.store import transition_question, directory_store
 
@@ -46,6 +46,19 @@ def _folder(state):
     return folder
 
 
+def _index_lookup_key(key) -> str:
+    return hashlib.sha256(str(key).encode()).hexdigest()
+
+
+def _read_vr_json(state, kind: str, lookup_key: str, path: Path) -> dict:
+    if state_adapter.is_db_mode(state):
+        raw = state_adapter.read_verified_result(state, kind, lookup_key)
+        if raw is None:
+            raise FileNotFoundError(str(path))
+        return json.loads(raw)
+    return json.loads(path.read_text())
+
+
 @contextmanager
 def _locked_results(ctx, key, *, create=False):
     """Job ``key``'s saved results (its index, its result files and its record) under that job's own lock: a file
@@ -54,6 +67,10 @@ def _locked_results(ctx, key, *, create=False):
     saved reply it reads, so one that stalls while it holds it (a write to the state directory that does not come
     back) holds up only its own job: a lock of the whole directory once kept every other turn from starting or
     ending for as long (T769). Without ``create`` a missing directory is not made: FileNotFoundError."""
+    if state_adapter.is_db_mode(ctx.state_dir):
+        with resource_lock("verified-result", f"{ctx.state_dir}:{key}"):
+            yield
+        return
     folder = _folder(ctx.state_dir)
     if create:
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -87,6 +104,8 @@ def run_began(state, key):
     app/turns/detached.py never starts the job's runner again then, as a second run of the job could only fail at this index
     (its run id is another) and send that failure where the first run's reply goes."""
     try:
+        if state_adapter.is_db_mode(state):
+            return state_adapter.read_verified_result(state, "index", _index_lookup_key(key)) is not None
         return _index(state, key).exists()
     except (OSError, ValueError):
         return True
@@ -107,7 +126,11 @@ def withdrawn_unauthorized(record):
 def has_saved_reply(ctx, record):
     if withdrawn_unauthorized(record):
         return False
-    return record.get("result_retry_policy") == RETRY_POLICY or _index(ctx.state_dir, record.get("key")).exists()
+    if record.get("result_retry_policy") == RETRY_POLICY:
+        return True
+    if state_adapter.is_db_mode(ctx.state_dir):
+        return state_adapter.read_verified_result(ctx.state_dir, "index", _index_lookup_key(record.get("key"))) is not None
+    return _index(ctx.state_dir, record.get("key")).exists()
 
 
 def _authorization(saved):
@@ -117,9 +140,10 @@ def _authorization(saved):
 
 def _generation(ctx, scope):
     index = _index(ctx.state_dir, scope["job_key"])
-    if not index.exists():
+    try:
+        saved = _read_vr_json(ctx.state_dir, "index", _index_lookup_key(scope["job_key"]), index)
+    except FileNotFoundError:
         return 1
-    saved = json.loads(index.read_text())
     generation = saved.get("generation")
     if saved.get("run_id") != scope["run_id"] or type(generation) is not int or generation < 1:
         raise ValueError("保存回复的周期记录无效")
@@ -143,7 +167,10 @@ def observe_verified_reply(ctx, job, backend, reply):
         path = _path(ctx.state_dir, key)
         if reply is None:
             generation += 1
-            saved = json.loads(path.read_text()) if path.exists() else {"version": 1, "scope": scope}
+            try:
+                saved = _read_vr_json(ctx.state_dir, "result", key, path)
+            except FileNotFoundError:
+                saved = {"version": 1, "scope": scope}
             saved.update(state="invalidated", generation=generation)
             saved.pop("outcome", None)
             saved.pop("authorization", None)
@@ -181,7 +208,7 @@ def authorize_verified_reply(ctx, job, backend, reply, outcome):
         if job.verified_reply != reply:
             return False
         path = _path(ctx.state_dir, job.verified_result_key)
-        saved = json.loads(path.read_text())
+        saved = _read_vr_json(ctx.state_dir, "result", job.verified_result_key, path)
         if (type(saved.get("version")) is not int or saved["version"] != 1
                 or saved.get("state") != "candidate" or saved.get("scope") != _scope(ctx, job, backend)
                 or type(saved.get("scope", {}).get("job_id")) is not int
@@ -208,7 +235,8 @@ def _load_authorized(ctx, record, backend, chat_id):
             or record.get("verified_reply_authorized") is not True
             or record.get("verified_reply_state") != "authorized"):
         raise ValueError("回复仅已保全，尚未满足发送条件；不会重新执行任务")
-    saved = json.loads(_path(ctx.state_dir, record.get("verified_result_key")).read_text())
+    result_key = record.get("verified_result_key")
+    saved = _read_vr_json(ctx.state_dir, "result", result_key, _path(ctx.state_dir, result_key))
     expected = {"backend": backend, "run_id": record.get("result_run_id"), "job_key": record.get("key"),
                 "job_id": record.get("job_id"), "chat_id": chat_id, "topic_id": ctx.topic_id,
                 "workdir": str(Path(ctx.workdir).resolve())}
@@ -259,7 +287,7 @@ def _paused_question_marker(ctx, scope, proof, session_id, statuses=("pending",)
         raise ValueError("原生提问标识无效")
     key = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
     path = _path(ctx.state_dir, key)
-    saved = json.loads(path.read_text())
+    saved = _read_vr_json(ctx.state_dir, "result", key, path)
     if (not isinstance(saved, dict) or type(saved.get("version")) is not int or saved["version"] != 1
             or saved.get("scope") != scope or saved.get("state") != "invalidated"
             or type(saved.get("scope", {}).get("job_id")) is not int
@@ -336,6 +364,8 @@ def _redelivery_lock(ctx, record):
     """One job's redeliveries, one at a time, in any process: its own lock file, held across the send.
     Only redeliveries of that job wait for it; no task runner takes it."""
     name = "redelivery-" + hashlib.sha256(str(record.get("key")).encode()).hexdigest()[:32]
+    if state_adapter.is_db_mode(ctx.state_dir):
+        return resource_lock("redelivery", f"{ctx.state_dir}:{name}")
     return shared_file_lock(_folder(ctx.state_dir) / name)
 
 
@@ -368,7 +398,7 @@ def consume_paused_question_answer(ctx, job, backend, current_session):
             raise ValueError("原生问题尚未完整送达")
         _load_paused_question_delivery(ctx, original, backend, job.chat_id, ("pending", "submitting", "answered"))
         path = ctx.state_dir / "questions" / (token + ".json")
-        question = json.loads(path.read_text())
+        question = read_json(path)
         sid = original["session_id"]
         if (current_session not in (None, sid) or question.get("job_id") != original["job_id"]
                 or question.get("status") not in {"submitting", "answered"}

@@ -8,6 +8,8 @@ import os
 import time
 from pathlib import Path
 
+from covey.core import state_adapter
+
 MEMORY_DIR = "memory"
 REV_FILE = ".rev"
 
@@ -20,6 +22,8 @@ def touch(state_dir, now: float | None = None, *, create: bool = True) -> None:
     """Mark that some memory changed (the sentinel's mtime ``now``); never raises. ``create`` False (an older store's
     write): only where the memory's folder is there already (core/migrate.py memory_v2 made it), so a deployment that
     never migrated, or has the memory off, gets no new folder."""
+    if state_adapter.is_db_mode(state_dir):
+        return
     path = rev_path(state_dir)
     if not create and not path.parent.is_dir():
         return

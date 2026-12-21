@@ -52,7 +52,7 @@ from covey.app.prompts import (ask_words, first_turn_message, butler_message, bu
 from covey.core import butler as contract
 from covey.core import butler_tracks, role_rules
 from covey.core import board_read, butler_opened, inbound_ledger, butler_settings, placement, projects, timing, turn_words
-from covey.core import gates, turn_source
+from covey.core import gates, state_router, turn_source
 from covey.core import progress as turn_progress
 from covey.core.board_read import ended_at, topic_label as topic_words
 from covey.core.attachments import message_words
@@ -370,7 +370,7 @@ class Butler:
         else:
             above_id = above[1] or above[0]
             legacy = topic_key(chat, above_id) if above_id and not above[2] else ""
-            if legacy and not is_butler_topic(legacy, chat) and topic_file(ctx.state_dir, legacy).exists() \
+            if legacy and not is_butler_topic(legacy, chat) and state_router.exists(topic_file(ctx.state_dir, legacy)) \
                     and not retired_topic(ctx.state_dir, legacy):
                 return None
             if bool(above[2]) and not pins.panel_message(ctx.state_dir, chat, above[0]):
@@ -1037,7 +1037,7 @@ def take_snapshot(ctx, chat, key, *, full, now=None, save=True,
     full = full or compacted or not settled or not isinstance(previous, dict)
     groups = snapshot_groups(ctx, chat, now)
     text = render_snapshot(groups, previous if isinstance(previous, dict) else {}, full=full,
-                           at=time.strftime("%m-%d %H:%M", time.localtime(now)), receipts=(ctx.state_dir / SEEN_FILE).exists(),
+                           at=time.strftime("%m-%d %H:%M", time.localtime(now)), receipts=state_router.exists(ctx.state_dir / SEEN_FILE),
                            budget_bytes=budget_bytes, log=log)
     if save:
         write_json(path, {"schema_version": 1, "job": key, "at": now, "groups": groups}, ensure_ascii=False)

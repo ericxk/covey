@@ -16,7 +16,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import desk_state
+from covey.core import desk_state, state_adapter
 from covey.core.locks import defer_after_shared_lock, resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
@@ -79,6 +79,27 @@ def record_reads(state_dir: Path, reads: dict[str, float], *, now: float | None 
     """Merge ``reads`` (topic_id -> read time, epoch seconds), keeping each topic's latest, then drop what KEEP
     and LIMIT leave out. Written only when something changed. The topics whose time moved on, with their time."""
     now = time.time() if now is None else now
+    root = Path(state_dir)
+    if state_adapter.is_db_mode(root):
+        moved_db: dict[str, float] = {}
+        existing = {str(r["topic_id"]): float(r.get("seen_at") or 0.0) for r in state_adapter.read_desk_all(root)}
+        ops = []
+        for topic, value in reads.items():
+            seconds = _seconds(value)
+            if isinstance(topic, str) and topic and seconds is not None and seconds >= now - KEEP and seconds > existing.get(topic, 0.0):
+                moved_db[topic] = seconds
+                ops.append({"op": "topic_mark_seen", "args": {"topic_id": topic, "seen_at": seconds, "now": now}})
+        for start in range(0, len(ops), 200):
+            state_adapter.tx_batch(root, ops[start : start + 200])
+        if moved_db:
+            with _listeners_lock:
+                callbacks = list(_listeners)
+            for cb in callbacks:
+                try:
+                    cb(root, moved_db)
+                except Exception as exc:  # noqa: BLE001 - listener failure must not break read-receipt persistence
+                    logger.warning("topic-seen listener failed: %s", type(exc).__name__)
+        return moved_db
     path = seen_path(state_dir)
     with resource_lock("topic-seen", path):
         raw = read_for_write(path)

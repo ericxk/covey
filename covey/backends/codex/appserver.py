@@ -34,6 +34,7 @@ from covey.core.protocol import deliver_event
 from covey.core.proxy import SKIP_MARK
 from covey.core.reply_state import ReplyState
 from covey.core.result import is_identifier
+from covey.core.state import read_object
 from covey.core.tool_limits_map import DEVICE_TOOLS, bridge_tools, by_limit, limit, reading
 from covey.core.usage import ActiveGenerationClock
 
@@ -159,10 +160,10 @@ def sandbox_mode(ctx) -> str:
 
 def topic_data(ctx) -> dict:
     try:
-        data = json.loads((ctx.history_path.parent / "topic.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError, AttributeError):
+        path = ctx.history_path.parent / "topic.json"
+    except AttributeError:
         return {}
-    return data if isinstance(data, dict) else {}
+    return read_object(path)
 
 
 def repo_roots(ctx, data=None) -> list:

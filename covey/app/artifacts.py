@@ -20,7 +20,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from covey.core import card_limits, rich_md
+from covey.core import card_limits, rich_md, state_router
 from covey.app.turns import answer_cards
 from covey.app.artifact_policy import (MAX_ARTIFACT_BYTES, MAX_DRIVE_ARTIFACT_BYTES, artifact_key, artifact_paths,
                                        config_path, drive_paths, resolve_artifact, zip_directory)
@@ -212,7 +212,7 @@ class Artifacts:
         drive_link's host; [] when the record cannot be read."""
         path = self.drive_record(ctx)
         try:
-            saved = read_json(path) if path.exists() else {}
+            saved = read_json(path) if state_router.exists(path) else {}
         except (OSError, ValueError) as exc:
             self.runtime.log(f"artifact drive record unreadable: {type(exc).__name__}")
             return []
@@ -262,7 +262,7 @@ class Artifacts:
         today = time.strftime("%Y-%m-%d", time.localtime())
         path = self.drive_record(ctx)
         with shared_file_lock(path):
-            saved = read_json(path) if path.exists() else {}
+            saved = read_json(path) if state_router.exists(path) else {}
             root = self._root(ctx, path, saved)
             days = saved.get("days") if isinstance(saved.get("days"), dict) else {}
             day = days.get(today) if isinstance(days.get(today), dict) else {}
@@ -303,7 +303,7 @@ class Artifacts:
         import time
         path = ctx.state_dir / "artifact-drive" / (self.voice.safe_key(record["key"]) + ".json")
         with resource_lock("artifact-drive", str(path)):
-            ledger = read_json(path) if path.exists() else {}
+            ledger = read_json(path) if state_router.exists(path) else {}
             ledger.setdefault("files", {})
             ledger.update(errors={}, status="uploading", error="")
             self.log_skipped(record)
@@ -427,7 +427,7 @@ class Artifacts:
             # One send per version of this file (the caller's ``version``, else its bytes): its upload, then its message
             # under one uuid. Uploads of other files go on in parallel.
             with resource_lock("artifact-delivery", str(ledger)):
-                saved = read_json(ledger) if ledger.exists() else {}
+                saved = read_json(ledger) if state_router.exists(ledger) else {}
                 if saved.get("sent"):
                     return "该版本文件已发送到本话题，无需重复发送。"
                 if not saved.get("file_key"):

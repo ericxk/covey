@@ -23,7 +23,7 @@ import time
 import urllib.parse
 import uuid
 
-from covey.state import db, fs, lease, place, recover, version, wal_ship, wire
+from covey.state import db, fs, lease, ops, place, recover, version, wal_ship, wire
 
 TICK = 10.0
 LOG_BYTES = 4 * 1024 * 1024
@@ -636,6 +636,25 @@ class Service:
         if row is None:
             raise RpcError("not_found", f"kv_settings {namespace}:{key} not found")
         return {"namespace": namespace, "key": key, "value": json.loads(row[0]), "revision": int(row[1]), "updated_at": float(row[2])}
+
+    def _run_read_op(self, handler, args: dict) -> dict:
+        assert self.database is not None
+        try:
+            return handler(self.database, args)
+        except ops.OpError as exc:
+            raise RpcError(exc.code, exc.message, exc.detail) from None
+
+    def _run_write_op(self, handler, args: dict) -> dict:
+        assert self.database is not None
+        self._require_writable()
+        try:
+            result, max_seq = handler(self.database, args)
+        except ops.OpError as exc:
+            raise RpcError(exc.code, exc.message, exc.detail) from None
+        self.database.dirty = True
+        if max_seq > 0:
+            self.notify_change(max_seq)
+        return result
 
     def op_load_staged(self, args: dict) -> dict:
         """Atomically swap a verified staged SQLite file into the running service (only in mode=file + active flip_hold)."""
@@ -1617,6 +1636,22 @@ DATABASE_OPS = {
     "database.load_staged": Service.op_load_staged,
     "kv.put": Service.op_kv_put,
     "kv.get": Service.op_kv_get,
+    "kv.list": lambda svc, args: svc._run_read_op(ops.kv_list, args),
+    "kv.delete": lambda svc, args: svc._run_write_op(ops.kv_delete, args),
+    "table.get": lambda svc, args: svc._run_read_op(ops.table_get, args),
+    "table.list": lambda svc, args: svc._run_read_op(ops.table_list, args),
+    "table.count": lambda svc, args: svc._run_read_op(ops.table_count, args),
+    "table.upsert": lambda svc, args: svc._run_write_op(ops.table_upsert, args),
+    "table.delete": lambda svc, args: svc._run_write_op(ops.table_delete, args),
+    "tx.batch": lambda svc, args: svc._run_write_op(ops.tx_batch, args),
+    "meta.get": lambda svc, args: svc._run_read_op(ops.meta_get, args),
+    "meta.put": lambda svc, args: svc._run_write_op(ops.meta_put, args),
+    "meta.next_seq": lambda svc, args: svc._run_write_op(ops.meta_next_seq, args),
+    "client_op.claim": lambda svc, args: svc._run_write_op(ops.client_op_claim, args),
+    "client_op.finish": lambda svc, args: svc._run_write_op(ops.client_op_finish, args),
+    "topic.mark_seen": lambda svc, args: svc._run_write_op(ops.topic_mark_seen, args),
+    "channel.upsert": lambda svc, args: svc._run_write_op(ops.channel_upsert, args),
+    "channel.delete": lambda svc, args: svc._run_write_op(ops.channel_delete, args),
 }
 
 

@@ -13,7 +13,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from covey.core import bg, butler, collab, file_cache, projects, revisits, topic_pins, topics
+from covey.core import bg, butler, collab, file_cache, projects, revisits, state_router, topic_pins, topics
 from covey.core import state as cstate
 from covey.core.locks import defer_after_shared_lock, shared_file_lock
 from covey.core.state import write_json
@@ -212,7 +212,8 @@ def read_all(state_dir, strict: bool = False) -> dict[str, DeskEntry]:
         return {}
     file = path(state_dir)
     if strict:
-        exists = file.exists()
+        routed_exists = state_router.routed_path_exists(file)
+        exists = file.exists() if routed_exists is None else routed_exists
         raw = cstate.read_for_write(file)
         return _parse_map(raw, strict=True, file_exists=exists)
     return _parse_map(file_cache.read_object_cached(file, copy_result=False))

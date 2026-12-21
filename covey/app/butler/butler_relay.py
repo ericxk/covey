@@ -68,7 +68,7 @@ from covey.app.butler.relay_targets import areas_of, awaited_target, relay_targe
 from covey.cards.answer_card import alerts, unfinished_element
 from covey.cards.relay_card import DONE, STOPPED, WAITING
 from covey.cards.topic_actions import alone, relay_switch
-from covey.core import background, butler, desk_state, failure, placement, recovery, turn_source, waiting
+from covey.core import background, butler, desk_state, failure, placement, recovery, state_router, turn_source, waiting
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, job_field, job_key, jobs_dir, owner_stopped
 from covey.core.run_dir import EXIT as RUN_EXIT, STOP_RELAY, run_dir
@@ -197,7 +197,7 @@ def relay(state_dir, job, outcome, *, send, profile=None, log=None, merge=True, 
     if target is None:
         return None
     key = job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))
-    if outcome == WAITING and any((Path(state_dir) / QUESTION_RELAYS).glob(f"{key}--*.json")):
+    if outcome == WAITING and state_router.json_paths(Path(state_dir) / QUESTION_RELAYS, f"{key}--"):
         return "asked"  # Its question went to the top level as it was asked (``relay_question``).
     if outcome == STOPPED and owner_stopped(job):
         # The owner stopped it himself (his card's 停止 in the 话题区's thread, his word, the web page, a project's card,

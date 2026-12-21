@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from covey.app.panels import revisits
-from covey.core import bg, desk_state, procfs, revisits as revisit_records, topic_wake, turn_source, waiting
+from covey.core import bg, desk_state, procfs, revisits as revisit_records, state_router, topic_wake, turn_source, waiting
 from covey.core.board_read import launch_form
 from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history
@@ -616,7 +616,7 @@ def settle(log, state: Path, record: dict, now: float | None = None, manager: Bg
 
     refusal = topic_wake.bg_refusal(state, topic_id, chat_id, job_record=record)
     if refusal and refusal != topic_wake.UNREAD:
-        if bg.topic_path(state, topic_id).exists():
+        if state_router.exists(bg.topic_path(state, topic_id)):
             existing = bg.read_topic_record(state, topic_id)
             if existing.items:
                 purge(state, existing, log=log)
@@ -629,7 +629,7 @@ def settle(log, state: Path, record: dict, now: float | None = None, manager: Bg
 
     wake_msg, settled_rec, waiting_retry = lineage(state, record)
     is_wake = is_bg_wake_turn({"message_id": wake_msg, turn_source.FIELD: turn_source.of(settled_rec)})
-    has_bg_file = bg.topic_path(state, topic_id).exists()
+    has_bg_file = state_router.exists(bg.topic_path(state, topic_id))
     if (not snap.started and not snap.seen_ids and not snap.stop_marks
             and not snap.unwatched_ids and not (is_wake and has_bg_file)):
         return

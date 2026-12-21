@@ -26,6 +26,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from covey.core import state_adapter, state_router
 from covey.core.jobs import housekeep_job_record, job_path, read_job_record
 from covey.core.locks import card_lock, resource_lock
 from covey.core.state import write_json
@@ -36,9 +37,12 @@ LEASE = 1000
 class CardHandle:
     """A card written from what is saved about it. `shared`: another process may have written it since."""
 
-    def __init__(self, card_id, save, *saved, shared=True):
+    def __init__(self, card_id, save, *saved, shared=True, state_dir=None, seq_field="seq", channel_id="feishu"):
         self.card_id = card_id
         self.save_sequence = save
+        self.state_dir = Path(state_dir) if state_dir is not None else None
+        self.seq_field = seq_field
+        self.channel_id = channel_id or "feishu"
         # compat(d46ccbc): a writer of an older release saved no sequence and earned one write a second; retire
         # when no job record with a task card lacks card_sequence (the oldest other card records then too) and
         # no task runner before d46ccbc runs (compat_report: card-sequence-floor), and once a live task card's
@@ -53,6 +57,34 @@ class CardHandle:
 
 def reserve(card):
     """The sequence of one write to `card`, a CardHandle or a live task card; the caller holds card_lock(card)."""
+    state_dir = getattr(card, "state_dir", None)
+    card_id = getattr(card, "card_id", "")
+    if state_dir is not None and card_id and state_adapter.is_db_mode(state_dir):
+        field = getattr(card, "seq_field", "seq")
+        channel_id = getattr(card, "channel_id", "feishu")
+        reserved = state_adapter.reserve_card_seq(state_dir, channel_id, card_id, field=field)
+        value = int(reserved[field])
+        if value <= int(getattr(card, "sequence", 0) or 0):
+            value = int(card.sequence) + 1
+            state_adapter.call(
+                state_dir,
+                "table.upsert",
+                {
+                    "table": "card_sequences",
+                    "row": {
+                        "channel_id": channel_id,
+                        "card_id": card_id,
+                        "seq": value if field == "seq" else int(reserved.get("seq") or 0),
+                        "config_seq": value if field == "config_seq" else int(reserved.get("config_seq") or 0),
+                        "updated_at": time.time(),
+                    },
+                },
+            )
+        card.sequence = value
+        save = getattr(card, "save_sequence", None)
+        if save is not None:
+            save(card.sequence)
+        return card.sequence
     card.sequence += 1
     save = getattr(card, 'save_sequence', None)
     if save is not None:
@@ -87,8 +119,10 @@ def raise_card_sequence(state_dir, key, value):
 def job_card(state_dir, key, card_id, *also):
     """The task card of job record `key`, opened from the record as it is now; hold the card's lock."""
     record = read_job_record(job_path(Path(state_dir), key)) or {}
-    return CardHandle(card_id, lambda sequence: raise_card_sequence(state_dir, key, sequence),
-                      record.get('card_sequence'), *also)
+    def save(sequence):
+        if not state_adapter.is_db_mode(state_dir):
+            raise_card_sequence(state_dir, key, sequence)
+    return CardHandle(card_id, save, record.get('card_sequence'), *also, state_dir=state_dir)
 
 
 def file_card(path, record, *, card_field='card_id', sequence_field='sequence', shared=True, also=()):
@@ -96,7 +130,20 @@ def file_card(path, record, *, card_field='card_id', sequence_field='sequence', 
 
     Read `record` under the card's lock. A launch form is written only by the bot, which saves each
     sequence before using it: open it with shared=False and it goes on from the saved value."""
+    found = state_router.find_db_state_root(path)
+    state_dir = found[0] if found is not None else None
     def save(sequence):
         record[sequence_field] = sequence
-        write_json(Path(path), record, ensure_ascii=False)
-    return CardHandle(record[card_field], save, record.get(sequence_field), *also, shared=shared)
+        if state_dir is None or not state_adapter.is_db_mode(state_dir):
+            write_json(Path(path), record, ensure_ascii=False)
+    seq_field = "config_seq" if sequence_field == "config_sequence" else "seq"
+    return CardHandle(
+        record[card_field],
+        save,
+        record.get(sequence_field),
+        *also,
+        shared=shared,
+        state_dir=state_dir,
+        seq_field=seq_field,
+        channel_id=str(record.get("channel_id") or "feishu"),
+    )

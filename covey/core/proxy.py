@@ -54,7 +54,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 
-from covey.core import extensions, file_cache, storage_watch
+from covey.core import extensions, file_cache, state_router, storage_watch
 from covey.core.state import read_json, write_json
 
 LOG = logging.getLogger(__name__)
@@ -223,6 +223,11 @@ def _records(folder: Path, readonly: bool = False, open_only: bool = False) -> l
     """The JSON objects in ``folder``: read again only when it changed since the last read, and then only the files
     replaced since (each caller gets its own copy, to change and write back, unless ``readonly`` is True for callers
     that never mutate the returned records or nested containers). [] when it cannot be listed now, an answer not kept."""
+    routed = state_router.list_routed_directory(folder)
+    if routed is not None:
+        found = [doc for _path, doc in routed if isinstance(doc, dict)]
+        rows = [row for row in found if row.get("status") in _OPEN_SET] if open_only else found
+        return rows if readonly else copy.deepcopy(rows)
     try:
         stamp = file_cache.retry_transient(folder.stat).st_mtime_ns
     except OSError:

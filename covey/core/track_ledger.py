@@ -18,6 +18,7 @@ from pathlib import Path
 
 from covey.core.text import cut, stamp
 
+from covey.core import state_adapter, state_router
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_json
 
@@ -49,7 +50,8 @@ def make(key, chat_id, track, owner_message, request, answer, status, ended_at, 
 def write(state_dir, record) -> None:
     """Save ``record`` (a new one: ``digested_by`` stays "")."""
     target = path(state_dir, record["key"])
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if not state_adapter.is_db_mode(state_dir):
+        target.parent.mkdir(parents=True, exist_ok=True)
     with resource_lock("record", target):
         write_json(target, record, ensure_ascii=False)
 
@@ -57,7 +59,11 @@ def write(state_dir, record) -> None:
 def records(state_dir) -> list:
     """Every record of the folder that reads as one."""
     where = folder(state_dir)
-    found = [read_object(p) for p in sorted(where.glob("*.json"))] if where.is_dir() else []
+    routed = state_router.list_routed_directory(where)
+    if routed is not None:
+        found = [doc for _path, doc in routed if isinstance(doc, dict)]
+    else:
+        found = [read_object(p) for p in sorted(where.glob("*.json"))] if where.is_dir() else []
     return [r for r in found if isinstance(r.get("key"), str) and r.get("key")]
 
 

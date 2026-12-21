@@ -50,7 +50,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import by_line, devices, inbound_ledger, owner_identity, plugin_cache
+from covey.core import by_line, devices, inbound_ledger, owner_identity, plugin_cache, state_adapter, state_router
 from covey.core.channel_ids import (
     EXTERNAL_ACTOR_ID,
     FEISHU,
@@ -66,7 +66,7 @@ from covey.core.proxy import read_contacts, read_settings
 from covey.core import spaces
 from covey.core.spaces import CHAT_ID, OPEN_ID
 from covey.core.state import epoch_seconds, read_json, read_object, utc_now_iso, write_json
-from covey.core.topics import is_branch_quiet, message_topic, proxy_topic, retired_topic, topic_file
+from covey.core.topics import is_branch_quiet, message_topic, proxy_topic, retired_topic, topic_exists
 from covey.feishu import app_config, message_read
 from covey.feishu.mentions import drop_mentions, mention_id, quote_label_lines
 from covey.feishu.transport import call, lark_argv
@@ -428,7 +428,7 @@ class Access:
             if not identifier:
                 continue
             tid = message_topic(state, chat, identifier)
-            if tid and topic_file(state, tid).is_file() and not retired_topic(state, tid):
+            if tid and topic_exists(state, tid) and not retired_topic(state, tid):
                 return tid
         return ''
 
@@ -595,6 +595,18 @@ class Access:
         if self.runtime.state_dir is None:
             return {}
         path = self.runtime.state_dir / name
+        if state_adapter.is_db_mode(self.runtime.state_dir):
+            try:
+                value = read_json(path)
+            except FileNotFoundError:
+                return {}
+            except (OSError, ValueError) as exc:
+                if name not in self._unreadable:
+                    self._unreadable.add(name)
+                    self.runtime.log(f'{name} unreadable ({type(exc).__name__}): taken as empty, read again at the next ask')
+                return {}
+            self._unreadable.discard(name)
+            return value if isinstance(value, dict) else {}
         kept = self.files.get(name)
         if kept is None:
             stamp = plugin_cache.stamp_of(path)
@@ -623,6 +635,9 @@ class Access:
 
     def wrote(self, name, data) -> None:
         """This process wrote ``data`` as ``name``: kept with the file's new stat, so the next ``saved`` does not open it again."""
+        if self.runtime.state_dir is not None and state_adapter.is_db_mode(self.runtime.state_dir):
+            self.files.pop(name, None)
+            return
         try:
             stat = (self.runtime.state_dir / name).stat()
         except (OSError, TypeError):
@@ -802,7 +817,7 @@ class Access:
             data = {'owner': owner, 'chat_id': chat_id}
             write_json(self.runtime.state_dir / OWNER_CHAT, data)
             self.wrote(OWNER_CHAT, data)
-            if (self.runtime.state_dir / OWNER_IDENTITY).exists():
+            if state_router.exists(self.runtime.state_dir / OWNER_IDENTITY):
                 owner_identity.bind_channel_actor(self.runtime.state_dir, FEISHU, owner, chat_id=chat_id)
                 self.files.pop(OWNER_IDENTITY, None)
         except OSError as exc:

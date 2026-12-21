@@ -42,15 +42,15 @@ from covey.cards.review import plain_markdown
 from covey.cards.question_cards import (BY_LINE, LINKED_FIELDS, OTHERS, SCOPE_TOPIC_LINKS, SET_ASIDE, SOURCE_LINKS,
                                         SOURCE_TOTAL, SUMMARY_LINKED, WEB_URL, answer_notice_card, mirror_fit, output_pages,
                                         question_card, question_element, triage_element)
-from covey.core import butler, by_line, memory_words, night_auto_advance, placement, projects, triage, waiting, web_sync
+from covey.core import butler, by_line, memory_words, night_auto_advance, placement, projects, state_router, triage, waiting, web_sync
 from covey.core.turn_source import PARTY_OWNER
 from covey.core.jobs import find_job_record, job_field, job_key
-from covey.core.state import read_object, write_private_text
+from covey.core.state import read_json, read_object, write_private_text
 from covey.core.store import update_question
 from covey.core.message_ref import is_feishu_message_id, is_owner_direct_message_id
 from covey.core.text import literal
-from covey.core.topics import (find_topic_by_number, remember_topic_message, route_message, topic_file, topic_label,
-                               topic_number_index, topic_title)
+from covey.core.topics import (find_topic_by_number, remember_topic_message, route_message, topic_exists, topic_file,
+                               topic_label, topic_number_index, topic_title)
 from covey.feishu.messenger import CardAbout, CardWriteOp, deliver_card
 
 MIRROR_OUTPUT_BYTES = 12000  # A longer output goes on cards of its own before the top-level question card.
@@ -90,6 +90,11 @@ def _linkify_card_text(text: str, state_dir, chat_id: str, topic_id: str, profil
     return linked if linked != escaped else ""
 
 
+def _path_exists(path: Path) -> bool:
+    routed = state_router.routed_path_exists(path)
+    return path.exists() if routed is None else routed
+
+
 def _scope_topic_links(q: dict, state_dir, chat_id: str, profile, index=None) -> list[str]:
     """Turn ``deploy.topics`` / ``approval.topics`` on question ``q`` into clickable Feishu links (or escaped labels)."""
     raws: list[str] = []
@@ -116,7 +121,7 @@ def _scope_topic_links(q: dict, state_dir, chat_id: str, profile, index=None) ->
                 found = find_topic_by_number(state_dir, ref, chat_id)
                 if found:
                     tid = str(found["topic_id"])
-        elif "/" not in ref and "\\" not in ref and not ref.startswith(".") and topic_file(Path(state_dir), ref).is_file():
+        elif "/" not in ref and "\\" not in ref and not ref.startswith(".") and topic_exists(Path(state_dir), ref):
             tid = ref
         label = (topic_label(Path(state_dir), tid) if tid else "") or ref
         href = (_resolve_thread_url(state_dir, tid, profile) or web_links.conversation_url(tid)) if tid else ""
@@ -413,7 +418,7 @@ class QuestionDisplay:
         WEB_ONLY), read as a card's message id is: without it the question waited for no one and held the topic's queue. True."""
         record[waiting.WEB_ONLY] = True
         path = ctx.state_dir / "questions" / (record["token"] + ".json")
-        if path.exists():
+        if _path_exists(path):
             update_question(path, lambda current: {**current, waiting.WEB_ONLY: True})
         return True
 
@@ -648,7 +653,7 @@ class QuestionDisplay:
             def remember(mid):
                 sent.append(mid)
                 mapping = ctx.state_dir / "browse-cards" / (self.voice.safe_key(mid) + ".json")
-                saved = json.loads(mapping.read_text())
+                saved = read_json(mapping)
                 saved["question_token"] = token
                 write_private_text(mapping, json.dumps(saved))
                 update_question(path, lambda r: {**r, "mirror_message_id": mid, "mirror_card_id": saved["card_id"]})
@@ -760,7 +765,7 @@ class QuestionDisplay:
                 if record_changed or latest_drawn != drawn or latest_files != files:
                     files, drawn = latest_files, latest_drawn
                     card = _top_fit_from_view(ctx, view, files).card
-                saved = json.loads(path.read_text())
+                saved = read_json(path)
                 if saved.get("question_token") != record.get("token"):
                     raise ValueError("问题卡片归属不一致")
                 sequence = reserve(file_card(path, saved))
@@ -823,9 +828,9 @@ class QuestionDisplay:
         path = ctx.state_dir / "questions" / (str(token) + ".json")
         try:
             with question_card_lock(path):
-                if not path.exists():
+                if not _path_exists(path):
                     return False
-                return self.paint_mirror(ctx, json.loads(path.read_text()))
+                return self.paint_mirror(ctx, read_json(path))
         except Exception as exc:  # noqa: BLE001 - the copy keeps its 重新上传
             self.runtime.log(f"question top-level copy repaint failed: {type(exc).__name__}")
             return False
@@ -835,7 +840,7 @@ class QuestionDisplay:
         goes through, that card says so instead of leaving a stale error behind."""
         path = ctx.state_dir / "questions" / (token + ".json")
         card = answer_notice_card(f"**回答还没提交**：{text}。改好后在问题卡上再点“提交回答”。")
-        source = json.loads(path.read_text()).get("answer_notice_message_id")
+        source = read_json(path).get("answer_notice_message_id")
         if source and self.cards.repaint_browse_card(ctx, chat, mid, source, card):
             return
 
@@ -875,7 +880,7 @@ class QuestionDisplay:
 
         def remember(mid):
             mapping = ctx.state_dir / 'browse-cards' / (self.voice.safe_key(mid) + '.json')
-            saved = json.loads(mapping.read_text())
+            saved = read_json(mapping)
             saved['question_token'] = record['token']
             write_private_text(mapping, json.dumps(saved))
             address = {'question_message_id': mid, 'card_id': saved['card_id'], **moved}
@@ -884,7 +889,7 @@ class QuestionDisplay:
             # address: an answer submitted while the card was being sent must not be written over.
             path = ctx.state_dir / 'questions' / (record['token'] + '.json')
             with resource_lock('question', path):
-                if path.exists():
+                if _path_exists(path):
                     update_question(path, lambda current: {**current, **address})
                 else:
                     write_private_text(path, json.dumps(record, ensure_ascii=False))
@@ -945,7 +950,7 @@ class QuestionDisplay:
 
         def remember(mid):
             mapping = ctx.state_dir / 'browse-cards' / (self.voice.safe_key(mid) + '.json')
-            saved = json.loads(mapping.read_text())
+            saved = read_json(mapping)
             saved['question_token'] = record['token']
             saved['delivery_chat_id'] = owner_chat
             write_private_text(mapping, json.dumps(saved))
@@ -954,7 +959,7 @@ class QuestionDisplay:
             record.update(address)
             path = ctx.state_dir / 'questions' / (record['token'] + '.json')
             with resource_lock('question', path):
-                if path.exists():
+                if _path_exists(path):
                     update_question(path, lambda current: {**current, **address})
                 else:
                     write_private_text(path, json.dumps(record, ensure_ascii=False))
@@ -987,7 +992,7 @@ class QuestionDisplay:
             approval_code = f"A{token[:4].upper()}"
             path = ctx.state_dir / "questions" / (token + ".json")
             with resource_lock("question", path):
-                if path.exists():
+                if _path_exists(path):
                     update_question(path, lambda current: {**current, "approval_code": approval_code})
         label = topic_label(ctx.state_dir, record.get("topic_id") or "")
         prompt_text = render_question_prompt(
@@ -1012,7 +1017,7 @@ class QuestionDisplay:
         record[waiting.PLAIN_SHOWN] = True
         path = ctx.state_dir / "questions" / (token + ".json")
         with resource_lock("question", path):
-            if path.exists():
+            if _path_exists(path):
                 update_question(path, lambda current: {**current, waiting.PLAIN_SHOWN: True})
         router = getattr(self.runtime, "text_router", None)
         if router is not None:
@@ -1046,7 +1051,7 @@ class QuestionDisplay:
                 if OTHERS in record and disk.get('status') in ('answered', SET_ASIDE) and disk.get('response_kind') != 'feedback':
                     disk = {**disk, OTHERS: record[OTHERS]}
                 card = standalone_card(ctx, disk)
-            saved = json.loads(path.read_text())
+            saved = read_json(path)
             if (saved.get('card_id') != record['card_id'] or saved.get('topic_id') != ctx.topic_id
                     or saved.get('chat_id') not in allowed_chats or saved.get('question_token') != record['token']):
                 raise ValueError('问题卡片归属不一致')
@@ -1071,7 +1076,7 @@ class QuestionDisplay:
             return {**record, 'delivery_state': status}
         # Persist the continuation state transition under the short record lock first so card repaints never stall it.
         with resource_lock('question', path):
-            if not path.exists():
+            if not _path_exists(path):
                 return
             record = update_question(path, moved_on, expected={'answered'})
         if record:

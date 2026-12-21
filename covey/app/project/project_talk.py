@@ -17,7 +17,7 @@ from covey.app.card_actions import form_fields
 from covey.app.card_lanes import after_ack
 from covey.app.topic_links import link_for
 from covey.cards.steer_form import TALK_KIND, TALK_SEND_KIND, project_talk_form, project_talk_sent
-from covey.core import avatars, projects, turn_source
+from covey.core import avatars, projects, state_router, turn_source
 from covey.core.card_sequence import file_card, reserve
 from covey.core.deliveries import delivery_path, read_delivery
 from covey.core.history_storage import append_history
@@ -156,7 +156,7 @@ def update_card(ctx, messenger, voice, source: str, built: dict, *, tag: str = "
         return False
     path = Path(ctx.state_dir) / "browse-cards" / (voice.safe_key(source) + ".json")
     with browse_card_lock(ctx.state_dir, voice, source):
-        current = read_for_write(path) if path.exists() else {}
+        current = read_for_write(path) if state_router.exists(path) else {}
         if require_unsent and current.get("sent"):
             return False
         return write_card_locked(ctx, messenger, voice, source, current, built, tag=tag, updates=updates)
@@ -261,7 +261,7 @@ class ProjectTalk:
         source = str(event.get("message_id") or "")
         event_id = str(event.get("event_id") or "")
         mapping = state / "browse-cards" / (self.voice.safe_key(source) + ".json")
-        saved_card = read_json(mapping) if source and mapping.exists() else {}
+        saved_card = read_json(mapping) if source and state_router.exists(mapping) else {}
         if saved_card.get("chat_id") != chat or saved_card.get("project_id") != pid:
             self.messenger.send_message(ctx.profile, chat, "这张对话卡已失效，请重新点「找负责人」。",
                                         self.voice.key("project-talk-stale", source or pid), voice=self.voice)

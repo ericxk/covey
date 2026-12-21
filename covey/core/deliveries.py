@@ -27,6 +27,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from covey.core import state_adapter, state_codecs
 from covey.core.locks import resource_lock
 from covey.core.run_dir import ACKS, EXIT, INBOX, OP
 from covey.core.state import keyed_json_path, read_each, read_json, write_json
@@ -92,7 +93,16 @@ STAT_THREADS = 8  # As core/store.py's SCAN_THREADS: one stat on the network dis
 def written_since(state_dir, since) -> list[Path]:
     """The records of interaction-deliveries/ last written at ``since`` or after (mtime), in name order: their stats side by side
     (STAT_THREADS), as a turn's end reads them (``end_unread``, app/butler/butler_reply.py ``supplements``). One gone meanwhile is left out."""
-    paths = sorted((Path(state_dir) / "interaction-deliveries").glob("*.json"))
+    folder = Path(state_dir) / "interaction-deliveries"
+    if state_adapter.is_db_mode(state_dir):
+        rows = state_adapter.list_all(
+            state_dir,
+            "interactions",
+            where={"kind": "delivery", "updated_at": {"gte": float(since)}},
+            order_by=["token ASC"],
+        )
+        return [folder / f"{row['token']}.json" for row in rows]
+    paths = sorted(folder.glob("*.json"))
 
     def fresh(path):
         try:
@@ -158,6 +168,17 @@ def lost(state_dir, job_key=None, since=0.0):
     ``since`` (less CLOCK_SLACK) are skipped unread, as in ``end_unread``."""
     found = []
     since = float(since or 0) - CLOCK_SLACK
+    folder = Path(state_dir) / "interaction-deliveries"
+    if state_adapter.is_db_mode(state_dir):
+        where: dict = {"kind": "delivery", "updated_at": {"gte": since}}
+        if job_key is not None:
+            where["job_key"] = str(job_key)
+        for row in state_adapter.list_all(state_dir, "interactions", where=where):
+            record = state_codecs.decode_interaction_row(row)
+            if (isinstance(record, dict) and (job_key is None or record.get("job_key") == job_key)
+                    and marked(record) and REQUEUE in offers(record)):
+                found.append((folder / f"{row['token']}.json", record))
+        return sorted(found, key=lambda item: float(item[1].get("saved_at") or 0))
 
     def load(path):
         try:

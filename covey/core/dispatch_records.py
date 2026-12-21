@@ -15,6 +15,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from covey.core import state_router
 from covey.core.state import keyed_json_path, read_object, write_json
 
 FOLDER = Path("main-thread") / "dispatch"
@@ -67,6 +68,9 @@ def transition(record, to) -> dict:
 
 def live_paths(state_dir) -> list[Path]:
     """The records' files, those a refresh may still look at (a settled one is told apart by reading it)."""
+    routed = state_router.list_routed_directory(folder(state_dir))
+    if routed is not None:
+        return [path for path, _doc in routed if not path.name.endswith(RELAY_SUFFIX)]
     try:
         return sorted(path for path in folder(state_dir).glob("*.json") if not path.name.endswith(RELAY_SUFFIX))
     except OSError:
@@ -89,10 +93,13 @@ def mark_relayed(state_dir, token, *, outcome, state, message_id="", reason="") 
     the card has a record, once (a second call keeps the first). Whether it wrote."""
     if not token or "/" in str(token):
         return False
-    if not record_path(state_dir, token).exists():
+    rec_path = record_path(state_dir, token)
+    rec_routed = state_router.routed_path_exists(rec_path)
+    if not (rec_path.exists() if rec_routed is None else rec_routed):
         return False
     path = relay_note_path(state_dir, token)
-    if path.exists():
+    note_routed = state_router.routed_path_exists(path)
+    if path.exists() if note_routed is None else note_routed:
         return False
     write_json(path, {"token": token, "outcome": outcome, "state": state, "message_id": message_id,
                       "reason": str(reason or "")[:200], "at": time.time()}, ensure_ascii=False)

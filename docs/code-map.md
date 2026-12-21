@@ -663,6 +663,9 @@
 | `core/spaces.py` | Spaces: the chats the Bridge works in, and what each is for |
 | `core/stale.py` | Which waiting jobs and pending questions waited too long (`stale_records`), and the notes they are closed with |
 | `core/state.py` | Shared local state and workspace helpers for Feishu bridge scripts |
+| `core/state_adapter.py` | Single-source file/db storage adapter routing all 24 Bridge state tables through `covey-state` |
+| `core/state_codecs.py` | Pure 24-table row codecs and strict allowlist path routing for the state adapter |
+| `core/state_router.py` | Path-level and directory-level transparent routing into `covey.core.state_adapter` under `mode="db"` |
 | `core/status_line.py` | The task card's status line as pure functions of what one TaskMonitor tick saw |
 | `core/statuses.py` | The status machines of the records |
 | `core/stdio_process.py` | A Harness's process on pipes (StdioProcess) and JSON-RPC over its stdin and stdout (JsonRpcProcess), for the … |
@@ -803,6 +806,7 @@
 | `state/db.py` | The state service's database: SQLite WAL engine, schema migrations and cursor checks |
 | `state/fs.py` | Cross-platform read-only filesystem tier inspection (Linux mountinfo and macOS statfs) |
 | `state/lease.py` | Immutable epoch claims, preallocated dual-slot heartbeats and split-brain fencing without network flock |
+| `state/ops.py` | Whitelisted short-transaction CRUD and atomic batch RPCs across all 24 state tables |
 | `state/place.py` | Where a state service's files are and its single-instance lock |
 | `state/recover.py` | Claim-first cold recovery, cross-epoch manifest inheritance, legacy v1 adoption and orphan export |
 | `state/schema.py` | SQLite schema DDL (23 domain tables plus meta) and summary projection helpers for the state service |

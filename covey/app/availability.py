@@ -40,7 +40,8 @@ import time
 from typing import Literal
 
 from covey.core import assist as assist_records
-from covey.core import gateways, model_route, plugin_cache, plugin_gateways, quota_hold, same_account
+from covey.core import (gateways, model_route, plugin_cache, plugin_gateways, quota_hold, same_account, state_adapter,
+                        state_router)
 from covey.core.harness import context_for_model
 from covey.core.loops import every
 from covey.core.model_route import ModelRoute
@@ -444,7 +445,12 @@ def observe(ctx, name, model, *, status, error=''):
 
 def snapshot(state):
     values = []
-    for path in (Path(state) / 'backend-health').glob('*.json'):
+    try:  # In DB mode the observations are rows: listed through the routing layer.
+        paths = state_router.json_paths(Path(state) / 'backend-health')
+    except (OSError, *state_adapter.UNAVAILABLE) as exc:  # Not listed now: no observations this time, never a failure.
+        LOG.warning('backend-health not listed: %s', type(exc).__name__)
+        return values
+    for path in paths:
         try:
             row = read_json(path)
             if row.get('backend') not in HARNESSES:
@@ -452,7 +458,7 @@ def snapshot(state):
             row['age_seconds'] = max(0, round(time.time() - row['checked_at']))
             row['stale'] = row['age_seconds'] > 900
             values.append(row)
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, *state_adapter.UNAVAILABLE):
             continue
     return values
 

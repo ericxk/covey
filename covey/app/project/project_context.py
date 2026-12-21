@@ -36,12 +36,12 @@ from covey.cards.question_cards import DELEGATE
 from covey.app.prompts import project_block, project_memory_lines
 from covey.core import board_read, look, night_auto_advance
 from covey.core import memory as core_memory
-from covey.core import memory_usage, memstore, project_library, project_memory, projects, triage
+from covey.core import memory_usage, memstore, project_library, project_memory, projects, state_router, triage
 from covey.core.attachments import ATTACHMENTS_HEADER, parse_attachment_block
 from covey.core.checkpoint import DELIVERY_LABELS, checkpoint_delivery, read_checkpoint
 from covey.core.state import write_json
 from covey.core.text import cut
-from covey.core.topics import proxy_topic, topic_label
+from covey.core.topics import proxy_topic, topic_exists, topic_label
 
 ANSWER_CHARS = 190  # Of an answer that does not fit with its question in one line: what it keeps before the question is cut.
 ANSWER_HEAD = ""  # Was "主人答：" before T1227; the readers take both (app/prompts.py LEGACY_ANSWER_HEAD).
@@ -223,7 +223,7 @@ def remember_answer(state_dir, topic_id, record, log=None, *, owners=False, sett
         scope, owner = ("project", found.id) if found is not None else ("topic", str(topic_id or ""))
         if scope == "project" and not projects.read_record(state, owner):
             raise KeyError("project record")  # Gone: nothing to note it in (logged below).
-        if scope == "topic" and (not core_memory.enabled() or not (state / "topics" / owner / "topic.json").is_file()):
+        if scope == "topic" and (not core_memory.enabled() or not topic_exists(state, owner)):
             return
         lines = answered(record) if owners else []
         saved = record.get("answers") if isinstance(record.get("answers"), dict) else {}
@@ -260,9 +260,8 @@ def keep_record(state_dir, project_id, record) -> None:
     """The question record as it was answered kept whole beside the project's memory the first time (answers/<token>.json,
     core/project_memory.py answer_path): the options, their descriptions and the context a decision's line leaves out."""
     path = project_memory.answer_path(state_dir, project_id, str(record.get("token") or ""))
-    if path.exists():
+    if state_router.exists(path):
         return
-    path.parent.mkdir(parents=True, exist_ok=True)
     write_json(path, {"schema_version": project_memory.SCHEMA, **{key: record[key] for key in RECORD_KEYS if key in record},
                       "noted_at": time.time()}, ensure_ascii=False, indent=1)
 

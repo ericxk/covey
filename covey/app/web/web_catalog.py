@@ -18,7 +18,7 @@ from __future__ import annotations
 import dataclasses
 
 from covey.app.web import web_ledger
-from covey.core import file_cache, projects, topic_gist, web_sync
+from covey.core import file_cache, projects, state_router, topic_gist, web_sync
 from covey.core.state import Unreadable, read_json
 from covey.core.topics import title_of, topic_file
 
@@ -63,6 +63,8 @@ def read_whole(path) -> dict:
     try:
         value = read_json(path)
     except FileNotFoundError as exc:
+        if state_router.route_path(path) is not None:
+            return {}
         try:
             path.stat()
         except FileNotFoundError:

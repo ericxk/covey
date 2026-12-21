@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 
-from covey.core import card_limits, timing
+from covey.core import card_limits, state_router, timing
 from covey.core.locks import resource_lock
 from covey.core.state import write_durable_json, read_json
 
@@ -295,7 +295,10 @@ def tried(uuid):
     """Whether a write under ``uuid`` was ever tried here (its receipt exists), whatever came of it.
     A receipt that only recorded a definite pre-send invalid-message-ID refusal does not count as tried."""
     path = _receipt_path(uuid)
-    if path is None or not path.exists():
+    if path is None:
+        return False
+    routed_exists = state_router.routed_path_exists(path)
+    if not (path.exists() if routed_exists is None else routed_exists):
         return False
     try:
         return not _invalid_reply_target_receipt(read_json(path))
@@ -310,7 +313,11 @@ def receipt(argv, uuid):
     # fail closed even across destinations; never reuse a key with new content.
     path = _receipt_path(uuid)
     with resource_lock('delivery-receipt', path or fingerprint):
-        saved = read_json(path) if path and path.exists() else {}
+        if path is not None:
+            routed_exists = state_router.routed_path_exists(path)
+            saved = read_json(path) if (path.exists() if routed_exists is None else routed_exists) else {}
+        else:
+            saved = {}
         if saved and saved.get('fingerprint') != fingerprint:
             if _invalid_reply_target_receipt(saved):
                 saved = {}
