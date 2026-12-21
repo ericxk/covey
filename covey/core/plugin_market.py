@@ -1761,12 +1761,15 @@ def _manages_config_schema(
 ) -> bool:
     """Return True when the host owns ``plugins/config/<id>.json`` across this upgrade.
 
-    Plugins without ``configuration`` (such as those managing their own JSON via ``settings_pages``) keep their file
-    untouched across schema-less upgrades or when the installed manifest cannot be read. Pruning still runs whenever
-    the new manifest declares ``configuration`` or removes one that the installed version declared.
+    Plugins without ``configuration`` keep their file untouched across schema-less upgrades, when the installed
+    manifest cannot be read, or when the new version drops ``configuration`` while still declaring ``settings_pages``
+    (so self-managed settings survive the transition until migrated to the plugin data directory). Pruning still runs
+    whenever the new manifest declares ``configuration`` or removes one without declaring ``settings_pages``.
     """
     if new_manifest.configuration() is not None:
         return True
+    if new_manifest.settings_pages:
+        return False
     return old_manifest is not None and old_manifest.configuration() is not None
 
 

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "wechat-ilink",
   "name": "微信",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "在微信里和 Covey 聊天",
   "publisher": "Covey 官方",
   "homepage": "https://github.com/ericxk/covey",
@@ -64,43 +64,6 @@
     "mode": "multi_step",
     "supported_steps": ["qr", "scanned", "pin", "external_verify"],
     "requires_login_after_install": true
-  },
-  "configuration": {
-    "type": "object",
-    "title": "微信 1v1 机器人设置",
-    "additionalProperties": false,
-    "properties": {
-      "space_mode": {
-        "type": "string",
-        "title": "对话空间",
-        "description": "默认与网页和飞书共用同一个管家、话题和记忆；切换为独立空间则单独分开管理对话。",
-        "default": "shared",
-        "oneOf": [
-          {"const": "shared", "title": "共用默认空间（推荐）"},
-          {"const": "isolated", "title": "独立对话空间"}
-        ]
-      },
-      "send_typing": {
-        "type": "boolean",
-        "title": "显示“对方正在输入…”",
-        "description": "处理回复期间每 5 秒刷新一次输入状态，回复发出后自动取消。",
-        "default": true
-      },
-      "max_text_chars": {
-        "type": "integer",
-        "title": "单条消息最长字数",
-        "description": "回复较长时按此字数自动分段发送，避免拆断代码块（建议保持 3500）。",
-        "default": 3500,
-        "minimum": 1000,
-        "maximum": 4000
-      },
-      "receive_voice_transcript": {
-        "type": "boolean",
-        "title": "自动接收微信语音转文字",
-        "description": "收到微信语音消息时，直接使用微信自带的文字转写作为消息内容。",
-        "default": true
-      }
-    }
   },
   "secrets": [],
   "settings_check": {

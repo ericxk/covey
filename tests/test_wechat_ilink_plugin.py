@@ -50,6 +50,7 @@ from covey.core.channels import AttachmentRef, ChannelTarget, OutboundMessage, S
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_SRC = REPO_ROOT / "plugins" / "wechat-ilink"
+VERSION = "1.0.1"
 PACK_SCRIPT = REPO_ROOT / "scripts" / "pack_plugin.py"
 
 OWNER_WX = "wx_owner_01@im.example"
@@ -364,8 +365,10 @@ class ManifestAndPackagingTests(unittest.TestCase):
         self.assertEqual(manifest.publisher, "Covey 官方")
         self.assertEqual(manifest.covey_engine, ">=0.3.0")
         self.assertEqual(plugin_manifest.display_capabilities(manifest.contributes(), manifest.slots), ["channel"])
+        self.assertEqual(manifest.version, VERSION)
+        self.assertIsNone(manifest.configuration())
         raw_text = (PLUGIN_SRC / plugin_manifest.MANIFEST_FILENAME).read_text(encoding="utf-8")
-        for jargon in ("iLink 3.0", "主逻辑空间", "输入态脉冲", "单条消息分片字数上限"):
+        for jargon in ("iLink 3.0", "主逻辑空间", "输入态脉冲", "单条消息分片字数上限", "建议保持"):
             self.assertNotIn(jargon, raw_text)
 
         caps = capabilities_from_manifest(manifest.contributes()["channel"])
@@ -393,8 +396,8 @@ class ManifestAndPackagingTests(unittest.TestCase):
             self.assertEqual(rc_a, 0)
             self.assertEqual(rc_b, 0)
 
-            arc_a = dist_a / "wechat-ilink-1.0.0.tar.gz"
-            arc_b = dist_b / "wechat-ilink-1.0.0.tar.gz"
+            arc_a = dist_a / f"wechat-ilink-{VERSION}.tar.gz"
+            arc_b = dist_b / f"wechat-ilink-{VERSION}.tar.gz"
             sha_a = hashlib.sha256(arc_a.read_bytes()).hexdigest()
             sha_b = hashlib.sha256(arc_b.read_bytes()).hexdigest()
             self.assertEqual(sha_a, sha_b, "packaging must be bit-for-bit reproducible")
@@ -415,7 +418,9 @@ class ManifestAndPackagingTests(unittest.TestCase):
                 for member in tf.getmembers():
                     self.assertFalse(member.issym() or member.islnk())
                     self.assertFalse(member.name.startswith("/") or ".." in Path(member.name).parts)
-                inner_manifest = json.loads(tf.extractfile("wechat-ilink-1.0.0/covey-plugin.json").read().decode("utf-8"))
+                inner_manifest = json.loads(
+                    tf.extractfile(f"wechat-ilink-{VERSION}/covey-plugin.json").read().decode("utf-8")
+                )
             for fld in plugin_manifest.INDEX_MATCH_FIELDS:
                 self.assertEqual(entry["manifest"].get(fld), inner_manifest.get(fld), f"field mismatch: {fld}")
 
@@ -471,7 +476,7 @@ class ManifestAndPackagingTests(unittest.TestCase):
                     install_deps=False,
                 )
                 self.assertEqual(installed["record"]["id"], "wechat-ilink")
-                self.assertEqual(installed["record"]["current_version"], "1.0.0")
+                self.assertEqual(installed["record"]["current_version"], VERSION)
                 self.assertEqual(installed["next_action"], "auth")
 
                 manager.enable_plugin("wechat-ilink")
@@ -485,23 +490,10 @@ class ManifestAndPackagingTests(unittest.TestCase):
                 check_ok = manager.supervisor.call(
                     "wechat-ilink",
                     "settings.check",
-                    {"config": {"space_mode": "isolated", "max_text_chars": 3000}},
+                    {"config": {}},
                     timeout=10.0,
                 )
                 self.assertTrue(check_ok["ok"])
-                check_bad = manager.supervisor.call(
-                    "wechat-ilink",
-                    "settings.check",
-                    {"config": {"max_text_chars": 9999}},
-                    timeout=10.0,
-                )
-                self.assertFalse(check_bad["ok"])
-
-                saved = manager.save_config("wechat-ilink", {"space_mode": "isolated"})
-                self.assertTrue(saved["ok"], saved)
-                time.sleep(0.15)
-                status_after = manager.supervisor.call("wechat-ilink", "connector.status", {}, timeout=10.0)
-                self.assertEqual(status_after["space_mode"], "isolated")
 
                 send_unauth = manager.supervisor.call(
                     "wechat-ilink",
@@ -519,13 +511,13 @@ class ManifestAndPackagingTests(unittest.TestCase):
 
     def test_committed_official_market_index_matches_source_and_bundled_fallback_installs(self):
         index_path = REPO_ROOT / "plugins" / "market" / "covey-plugins.json"
-        archive_path = REPO_ROOT / "plugins" / "market" / "packages" / "wechat-ilink-1.0.0.tar.gz"
+        archive_path = REPO_ROOT / "plugins" / "market" / "packages" / f"wechat-ilink-{VERSION}.tar.gz"
         self.assertTrue(index_path.is_file(), "plugins/market/covey-plugins.json must be committed")
-        self.assertTrue(archive_path.is_file(), "plugins/market/packages/wechat-ilink-1.0.0.tar.gz must be committed")
+        self.assertTrue(archive_path.is_file(), f"plugins/market/packages/wechat-ilink-{VERSION}.tar.gz must be committed")
 
         # 1. Committed index passes pack_plugin --verify-index with relative package URLs.
         verified = PACK_PLUGIN.verify_index_against_packages(index_path)
-        self.assertTrue(any(line.startswith("wechat-ilink@1.0.0") for line in verified), verified)
+        self.assertTrue(any(line.startswith(f"wechat-ilink@{VERSION}") for line in verified), verified)
 
         # 2. Repacking current plugins/wechat-ilink/ source must match the committed archive bit-for-bit.
         index_doc = json.loads(index_path.read_text(encoding="utf-8"))
@@ -534,7 +526,7 @@ class ManifestAndPackagingTests(unittest.TestCase):
         entry = next((p for p in index_doc["plugins"] if p["id"] == "wechat-ilink"), None)
         self.assertIsNotNone(entry, "wechat-ilink entry missing from plugins/market/covey-plugins.json")
         pkg = entry["packages"][0]
-        self.assertEqual(pkg["url"], "packages/wechat-ilink-1.0.0.tar.gz")
+        self.assertEqual(pkg["url"], f"packages/wechat-ilink-{VERSION}.tar.gz")
 
         with tempfile.TemporaryDirectory() as tmp:
             repacked = PACK_PLUGIN.pack_plugin_dir(PLUGIN_SRC, Path(tmp) / "repack")
@@ -570,7 +562,7 @@ class ManifestAndPackagingTests(unittest.TestCase):
                 self.assertEqual(plan["sha256"], repacked.sha256)
                 self.assertFalse(plan["requires_risk_ack"])
                 done = plugin_market.commit_install(paths, plan["plan_id"], plan["plan_hash"], install_deps=False)
-                self.assertEqual(done["version"], "1.0.0")
+                self.assertEqual(done["version"], VERSION)
                 self.assertEqual(done["record"]["origin_market_id"], plugin_market.OFFICIAL_MARKET_ID)
 
 
@@ -741,7 +733,7 @@ class DriverStateMachineTests(unittest.TestCase):
 
         self.driver = ILINK_DRIVER.WeChatILinkDriver(
             data_dir=self.data_dir,
-            plugin_version="1.0.0",
+            plugin_version=VERSION,
             client_mod=ILINK_CLIENT,
             crypto_mod=ILINK_CRYPTO,
             text_mod=ILINK_TEXT,
@@ -802,7 +794,7 @@ class DriverStateMachineTests(unittest.TestCase):
         self.assertEqual(sent_tokens[-1], "wx_old_token_12")
 
         self.assertEqual(self.driver.auth_poll({"session_id": "s1"})["step"], "qr")
-        self.assertEqual(self.driver.auth_poll({"session_id": "s1"})["step"], "qr")
+        # scaned_but_redirect immediately re-polls the redirected host in the same round without wasting a poll cycle.
         self.assertEqual(self.driver.auth_poll({"session_id": "s1"})["step"], "scanned")
 
         pin_view = self.driver.auth_poll({"session_id": "s1"})
@@ -823,8 +815,9 @@ class DriverStateMachineTests(unittest.TestCase):
         self.assertEqual(ok["account_id"], OWNER_WX)
         self.assertEqual(ok["credentials"]["bot_token"], TOKEN_ALPHA)
         self.assertEqual(ok["credentials"]["base_url"], "https://sh.ilinkai.weixin.qq.com")
+        self.assertNotIn("长轮询", self.driver._status_detail)
 
-        # Flow B: external_verify (weixin110.qq.com), verify_code_blocked, binded_redirect, and expired auto-renew.
+        # Flow B: external_verify (weixin110.qq.com), verify_code_blocked (plain Chinese, no raw code prefix), binded_redirect, and expired auto-renew.
         self.server.state.qr_script = [
             {"status": "need_realname_verify", "verify_url": "https://weixin110.qq.com/security/verify?x=1"},
             {"status": "verify_code_blocked"},
@@ -835,7 +828,8 @@ class DriverStateMachineTests(unittest.TestCase):
         self.assertEqual(ext_view["action_url"], "https://weixin110.qq.com/security/verify?x=1")
         blocked_view = self.driver.auth_poll({"session_id": "s2"})
         self.assertEqual(blocked_view["step"], "failed")
-        self.assertIn("verify_code_blocked", blocked_view["error"])
+        self.assertIn("验证码输错次数过多", blocked_view["error"])
+        self.assertNotIn("verify_code_blocked", blocked_view["error"])
 
         self.server.state.qr_script = [{"status": "binded_redirect"}]
         self.driver.auth_start({"session_id": "s3"})
@@ -848,10 +842,60 @@ class DriverStateMachineTests(unittest.TestCase):
             self.assertEqual(self.driver.auth_poll({"session_id": "s4"})["step"], "qr")
         self.assertEqual(self.driver.auth_poll({"session_id": "s4"})["step"], "expired")
 
+        # Flow C: PIN remaining attempts decrement down to 0 (not clamped at 1).
+        self.server.state.qr_script = [{"status": "need_verifycode"}] * 6
+        self.driver.auth_start({"session_id": "s5"})
+        self.assertEqual(self.driver.auth_poll({"session_id": "s5"})["step"], "pin")
+        attempts_seen = [
+            self.driver.auth_submit({"session_id": "s5", "step_id": "pin", "values": {"pin": "000000"}})["attempts_left"]
+            for _ in range(5)
+        ]
+        self.assertEqual(attempts_seen, [4, 3, 2, 1, 0])
+
+        # Flow D: external_verify auth_submit and _renew_qr_session catch retryable & fatal ILinkError cleanly.
+        self.server.state.qr_script = [
+            {"status": "need_realname_verify", "verify_url": "https://weixin110.qq.com/security/verify?x=2"},
+        ]
+        self.driver.auth_start({"session_id": "s6"})
+        self.assertEqual(self.driver.auth_poll({"session_id": "s6"})["step"], "external_verify")
+        with mock.patch.object(
+            ILINK_CLIENT.ILinkClient,
+            "poll_qr",
+            side_effect=ILINK_CLIENT.ILinkError(ILINK_CLIENT.CODE_TIMEOUT, "timeout", retryable=True),
+        ):
+            retry_ext = self.driver.auth_submit({"session_id": "s6", "values": {}})
+            self.assertEqual(retry_ext["step"], "external_verify")
+            self.assertIn("网络暂时波动", retry_ext["error"])
+        with mock.patch.object(
+            ILINK_CLIENT.ILinkClient,
+            "poll_qr",
+            side_effect=ILINK_CLIENT.ILinkError(ILINK_CLIENT.CODE_PROTOCOL, "bad protocol", retryable=False),
+        ):
+            fatal_ext = self.driver.auth_submit({"session_id": "s6", "values": {}})
+            self.assertEqual(fatal_ext["step"], "failed")
+            self.assertNotIn("bad protocol", fatal_ext["error"])
+
+        self.driver.auth_start({"session_id": "s7"})
+        with mock.patch.object(
+            ILINK_CLIENT.ILinkClient,
+            "begin_qr",
+            side_effect=ILINK_CLIENT.ILinkError(ILINK_CLIENT.CODE_NETWORK, "net down", retryable=True),
+        ):
+            retry_renew = self.driver.auth_poll({"session_id": "s7", "refresh_qr": True})
+            self.assertEqual(retry_renew["step"], "qr")
+        with mock.patch.object(
+            ILINK_CLIENT.ILinkClient,
+            "begin_qr",
+            side_effect=ILINK_CLIENT.ILinkError(ILINK_CLIENT.CODE_PROTOCOL, "fatal", retryable=False),
+        ):
+            fatal_renew = self.driver.auth_poll({"session_id": "s7", "refresh_qr": True})
+            self.assertEqual(fatal_renew["step"], "failed")
+            self.assertNotIn("fatal", fatal_renew["error"])
+
     def test_dynamic_longpoll_timeout_lifecycle_and_minus14_cleanup(self):
         self.driver.initialize(
             {
-                "config": {"space_mode": "isolated"},
+                "config": {},
                 "connections": {
                     "wechat_ilink:default": {
                         "auth_state": "signed_in",
@@ -866,6 +910,7 @@ class DriverStateMachineTests(unittest.TestCase):
             },
             start_poller=False,
         )
+        self.assertNotIn("iLink", self.driver._status_detail)
         # Seed ref_cache and cursor before running poll batches.
         self.driver.ref_cache.record(msg_id="keep-1", direction="out", text="[T9] 保留引用缓存")
         self.server.state.poll_batches = [
@@ -886,12 +931,14 @@ class DriverStateMachineTests(unittest.TestCase):
             time.sleep(0.05)
 
         self.assertGreaterEqual(self.server.state.notify_starts, 1)
-        self.assertTrue(any(m == "channel.status" and p.get("state") == "needs_auth" for m, p in self.notifications))
+        needs_auth_notes = [p for m, p in self.notifications if m == "channel.status" and p.get("state") == "needs_auth"]
+        self.assertTrue(needs_auth_notes)
+        self.assertNotIn("errcode -14", needs_auth_notes[-1].get("detail", ""))
         self.assertEqual(self.driver.connector_status()["auth_state"], "signed_out")
         self.assertIn(TOKEN_ALPHA, self.driver._old_tokens)
         self.assertEqual(self.driver._cursor, "")
         self.assertEqual(self.driver._context_token, "")
-        self.assertEqual(self.driver.space_mode, "isolated", "-14 must preserve plugin config")
+        self.assertEqual(self.driver.space_mode, "shared")
         self.assertEqual(self.driver.ref_cache.count(), 1, "-14 must preserve ref_cache.sqlite")
         # Dynamic timeout clamping verified directly on helper.
         self.assertEqual(ILINK_CLIENT.clamp_longpoll_timeout(3000), 10.0)
@@ -915,7 +962,7 @@ class DriverStateMachineTests(unittest.TestCase):
     def test_24h_window_ret_minus2_and_outbound_media_single_item_split(self):
         self.driver.initialize(
             {
-                "config": {"max_text_chars": 1000},
+                "config": {},
                 "connections": {
                     "wechat_ilink:default": {
                         "auth_state": "signed_in",
@@ -1108,7 +1155,7 @@ class DriverStateMachineTests(unittest.TestCase):
     def test_rebind_cursor_policy_media_limits_voice_toggle_and_space_modes(self):
         self.driver.initialize(
             {
-                "config": {"receive_voice_transcript": False},
+                "config": {},
                 "connections": {
                     "wechat_ilink:default": {
                         "auth_state": "signed_in",
@@ -1147,11 +1194,11 @@ class DriverStateMachineTests(unittest.TestCase):
         self.assertEqual(self.driver._cursor, "")
         self.assertEqual(self.driver._context_token, "")
 
-        # 5 images -> first 4 decrypted, 5th reported in unsupported_media; voice transcript omitted when disabled.
+        # 5 images -> first 4 decrypted, 5th reported in unsupported_media; voice transcript enabled by default.
         client = self.driver._make_client("https://ilinkai.weixin.qq.com", "wx_fake_token_gamma_003")
         creds = self.driver._creds
         img_key = bytes.fromhex("2233445566778899aabbccddeeff0011")
-        items = [{"type": ILINK_CLIENT.ITEM_VOICE, "voice_item": {"text": "这段语音不应进入正文"}}]
+        items = [{"type": ILINK_CLIENT.ITEM_VOICE, "voice_item": {"text": "这段语音默认转写进入正文"}}]
         for idx in range(5):
             param = f"five_img_{idx}"
             self.server.state.cdn_blobs[param] = ILINK_CRYPTO.encrypt_aes_ecb(b"\x89PNG\r\n\x1a\n" + bytes([idx]) * 16, img_key)
@@ -1169,7 +1216,7 @@ class DriverStateMachineTests(unittest.TestCase):
         assert wire_msg is not None
         payload = self.driver.handle_inbound_message(client, creds, wire_msg)
         assert payload is not None
-        self.assertEqual(payload["text"], "", "voice transcript must be ignored when receive_voice_transcript=False")
+        self.assertEqual(payload["text"], "这段语音默认转写进入正文")
         self.assertEqual(len(payload["attachments"]), 4)
         self.assertIn("更多的图片", payload["unsupported_media"])
 
@@ -1237,7 +1284,7 @@ class RealSubprocessEndToEndTests(unittest.TestCase):
             # Copy plugin into an installable version dir and add a thin test entrypoint wrapper
             # that routes https://*.weixin.qq.com to the local mock server while executing real plugin_main.py.
             paths = plugin_store.PluginPaths(data_home=data_home, state_dir=state_dir)
-            ver_dir = paths.plugin_version_dir("wechat-ilink", "1.0.0")
+            ver_dir = paths.plugin_version_dir("wechat-ilink", VERSION)
             shutil.copytree(PLUGIN_SRC, ver_dir)
 
             wrapper = ver_dir / "test_local_entry.py"
@@ -1282,7 +1329,7 @@ class RealSubprocessEndToEndTests(unittest.TestCase):
             # Seed installed registry record so PluginManager manages the plugin normally.
             plugin_store.upsert_installed(paths, "wechat-ilink", {
                 "id": "wechat-ilink",
-                "current_version": "1.0.0",
+                "current_version": VERSION,
                 "enabled": False,
                 "install_source": "local",
                 "market_id": "local-e2e",

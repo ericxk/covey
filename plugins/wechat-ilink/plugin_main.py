@@ -124,7 +124,7 @@ class _PluginServer:
     def _dispatch_request(self, method: str, params: dict[str, Any]) -> Any:
         if method == "initialize":
             data_dir = Path(str(params.get("data_dir") or os.environ.get("COVEY_PLUGIN_DATA_DIR") or ".")).resolve()
-            version = str(params.get("version") or os.environ.get("COVEY_PLUGIN_VERSION") or "1.0.0")
+            version = str(params.get("version") or os.environ.get("COVEY_PLUGIN_VERSION") or "1.0.1")
             if self._driver is None:
                 self._driver = self.modules["driver"].WeChatILinkDriver(
                     data_dir=data_dir,

@@ -28,7 +28,7 @@ from covey.service import plugin_dev
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PLUGIN_SRC = REPO_ROOT / "plugins" / "mac-use"
 INDEX_PATH = REPO_ROOT / "plugins" / "market" / "covey-plugins.json"
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 ARCHIVE_PATH = REPO_ROOT / "plugins" / "market" / "packages" / f"mac-use-{VERSION}.tar.gz"
 CONTRACT_ENTRY = Path("mac-use-covey-mac-use") / "scripts" / "mac_use.py"
 CONTRACT_KEYS = {"ok", "engine", "device", "mode", "status", "title", "url", "final_url", "text", "screenshot", "notes",
@@ -102,6 +102,10 @@ class ManifestTest(unittest.TestCase):
         first_sentence = desc.split("。", 1)[0] + "。"
         self.assertLessEqual(len(first_sentence), plugin_store.INDEX_SUMMARY_CHARS)
         self.assertIn("开发机无头浏览器", first_sentence)
+        self.assertIn("开发机无头浏览器", plugin_store.index_summary(desc))
+        install_sh = (PLUGIN_SRC / "helper" / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("「检查权限」", install_sh)
+        self.assertNotIn("「重新检查」", install_sh)
         for section in (desc, body):
             for phrase in (
                 "开发机常驻无头浏览器",
@@ -160,7 +164,7 @@ class OfficialMarketTest(unittest.TestCase):
     def test_committed_archive_and_index_match_the_source(self):
         verified = PACK_PLUGIN.verify_index_against_packages(INDEX_PATH)
         self.assertTrue(any(line.startswith(f"mac-use@{VERSION}") for line in verified), verified)
-        self.assertTrue(any(line.startswith("wechat-ilink@1.0.0") for line in verified), verified)
+        self.assertTrue(any(line.startswith("wechat-ilink@1.0.1") for line in verified), verified)
         index = json.loads(INDEX_PATH.read_text(encoding="utf-8"))
         entry = next(p for p in index["plugins"] if p["id"] == "mac-use")
         self.assertEqual((entry["category"], entry["featured"]), ("tool", False))

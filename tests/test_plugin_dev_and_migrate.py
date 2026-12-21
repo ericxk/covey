@@ -227,17 +227,37 @@ class PluginDevWorkflowTests(unittest.TestCase):
         self.assertFalse(res_v06["ok"])
         self.assertTrue(any("[V06]" in e for e in res_v06["errors"]), res_v06["errors"])
 
-        # V07: copy taste produces warnings only (does not fail ok).
-        v07_dir = Path(plugin_dev.scaffold_plugin("demo-v07", template="tool", target_parent=self.root)["path"])
+        # V07: copy taste produces warnings only (does not fail ok), covering optional suffixes and settings/auth hints.
+        v07_dir = Path(plugin_dev.scaffold_plugin("demo-v07", template="channel", target_parent=self.root)["path"])
         mf_v07 = json.loads((v07_dir / "covey-plugin.json").read_text(encoding="utf-8"))
         mf_v07["name"] = "这是一个超过十二个汉字而且很长的插件名"
         mf_v07["description"] = "测试工具（默认关闭，未配置时不运行）"
         mf_v07["permissions"]["summary"] = ["纯声明式脚本，不常驻后台进程"]
+        mf_v07["configuration"] = {
+            "type": "object",
+            "properties": {
+                "nickname": {"type": "string", "title": "显示花名（可选）"},
+            },
+        }
+        mf_v07["secrets"] = [
+            {"key": "api_key", "title": "个人密钥 (可选)", "managed_by": "user", "required": False},
+        ]
+        mf_v07["contributes"]["settings_pages"] = [
+            {"id": "proxy", "title": "代答", "replaces": "proxy", "description": "代答配置（默认关闭）"},
+        ]
+        mf_v07["auth"]["tracks"] = [
+            {"id": "main", "label": "主账号", "hint": "仅限专属数据目录保存登录态（未配置时不运行）"},
+        ]
         (v07_dir / "covey-plugin.json").write_text(json.dumps(mf_v07, ensure_ascii=False, indent=2), encoding="utf-8")
         res_v07 = plugin_dev.validate_plugin(v07_dir)
         self.assertTrue(res_v07["ok"], res_v07["errors"])
         v07_warns = [w for w in res_v07["warnings"] if "[V07]" in w]
-        self.assertGreaterEqual(len(v07_warns), 3, res_v07["warnings"])
+        joined_v07 = "\n".join(v07_warns)
+        self.assertIn("configuration.nickname.title", joined_v07)
+        self.assertIn("secrets.api_key.title", joined_v07)
+        self.assertIn("settings_pages[0].description", joined_v07)
+        self.assertIn("auth.tracks[0].hint", joined_v07)
+        self.assertGreaterEqual(len(v07_warns), 8, res_v07["warnings"])
 
         # V08: privacy leak caught in shippable files, inline privacy allow exempts line;
         # root tests/ fixtures, locked upstream (*.lock.json) subdirs, declared network_hosts IPs
@@ -317,6 +337,83 @@ class PluginDevWorkflowTests(unittest.TestCase):
         res_v09 = plugin_dev.validate_plugin(v09_dir)
         self.assertFalse(res_v09["ok"])
         self.assertTrue(any("[V09]" in e for e in res_v09["errors"]), res_v09["errors"])
+
+    def test_v14_blocks_redundant_configuration_and_allows_zero_config_or_detail_rows(self) -> None:
+        # 1) Rejects independent settings_pages + uncovered configuration, auth + login_url, apology copy, and path keys.
+        bad_dir = Path(plugin_dev.scaffold_plugin("demo-v14-bad", template="channel", target_parent=self.root)["path"])
+        mf_path = bad_dir / "covey-plugin.json"
+        mf = json.loads(mf_path.read_text(encoding="utf-8"))
+        mf["contributes"]["settings_pages"] = [
+            {"id": "browser", "title": "设备管理", "icon": "compass", "description": "管理接入设备"},
+        ]
+        mf["configuration"] = {
+            "type": "object",
+            "properties": {
+                "machines": {
+                    "type": "string",
+                    "title": "机器列表",
+                    "description": "这里是同一份登记的原文，一般不用手改",
+                },
+                "login_url": {"type": "string", "title": "登录入口"},
+                "playwright_python": {"type": "string", "title": "解释器"},
+                "state_dir": {"type": "string", "title": "旧目录", "description": "只用来一次性迁入"},
+                "token_file": {"type": "string", "title": "令牌位置"},
+                "cache_path": {"type": "string", "title": "缓存位置"},
+                "work_dir": {"type": "string", "title": "工作目录"},
+                "max_chars": {"type": "integer", "title": "最长字数", "description": "建议保持 3500", "default": 3500},
+            },
+        }
+        mf_path.write_text(json.dumps(mf, ensure_ascii=False, indent=2), encoding="utf-8")
+        res_bad = plugin_dev.validate_plugin(bad_dir)
+        self.assertFalse(res_bad["ok"])
+        v14_errors = [e for e in res_bad["errors"] if "[V14]" in e]
+        joined = "\n".join(v14_errors)
+        self.assertIn("独立 settings_pages", joined)
+        self.assertIn("configuration.login_url", joined)
+        self.assertIn("configuration.machines.description", joined)
+        self.assertIn("configuration.max_chars.description", joined)
+        for key in ("playwright_python", "state_dir", "token_file", "cache_path", "work_dir"):
+            self.assertIn(f"configuration.{key}", joined)
+
+        # 2) Allows replaces="proxy" settings_page + detail_rows-covered clean business configuration (0 false positives).
+        ok_dir = Path(plugin_dev.scaffold_plugin("demo-v14-ok", template="channel", target_parent=self.root)["path"])
+        ok_mf_path = ok_dir / "covey-plugin.json"
+        ok_mf = json.loads(ok_mf_path.read_text(encoding="utf-8"))
+        ok_mf["contributes"]["settings_pages"] = [
+            {"id": "proxy", "title": "代答", "replaces": "proxy", "description": "管理私聊和群聊代答规则"},
+        ]
+        ok_mf["configuration"] = {
+            "type": "object",
+            "properties": {
+                "web_channel": {
+                    "type": "object",
+                    "title": "对话触发",
+                    "properties": {
+                        "agent_prefix": {"type": "string", "title": "触发前缀", "default": "/agent"},
+                    },
+                },
+                "default_model": {"type": "string", "title": "默认模型"},
+            },
+        }
+        ok_mf["contributes"]["detail_rows"] = [
+            {
+                "id": "agent",
+                "title": "个人对话",
+                "fields": ["web_channel.agent_prefix", "default_model"],
+            }
+        ]
+        ok_mf_path.write_text(json.dumps(ok_mf, ensure_ascii=False, indent=2), encoding="utf-8")
+        res_ok = plugin_dev.validate_plugin(ok_dir)
+        self.assertTrue(res_ok["ok"], res_ok["errors"])
+        self.assertEqual(res_ok["warnings"], [], res_ok["warnings"])
+
+        # 3) Also allows an independent settings_page when every configuration leaf is covered by detail_rows.
+        ok_mf["contributes"]["settings_pages"] = [
+            {"id": "own", "title": "高级管理", "icon": "compass", "description": "管理运行清单"},
+        ]
+        ok_mf_path.write_text(json.dumps(ok_mf, ensure_ascii=False, indent=2), encoding="utf-8")
+        res_covered = plugin_dev.validate_plugin(ok_dir)
+        self.assertTrue(res_covered["ok"], res_covered["errors"])
 
     def test_v11_catches_acp_auth_code_abuse_and_allows_real_auth(self) -> None:
         acp_dir = Path(plugin_dev.scaffold_plugin("demo-v11", template="acp-agent", target_parent=self.root)["path"])

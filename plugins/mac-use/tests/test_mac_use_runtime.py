@@ -119,7 +119,7 @@ class RuntimeFixture(unittest.TestCase):
             (folder / "profile.json").write_text(json.dumps({"os": os_name}), encoding="utf-8")
 
     def init(self, **extra):
-        params = {"protocol": 1, "plugin_id": "mac-use", "version": "1.1.3", "data_dir": str(self.tmp / "plugin-data"),
+        params = {"protocol": 1, "plugin_id": "mac-use", "version": "1.1.4", "data_dir": str(self.tmp / "plugin-data"),
                   "config": {}, "secrets": {}, "connections": {}, "data_home": str(self.data),
                   "state_dir": str(self.state_dir)}
         params.update(extra)
@@ -167,7 +167,7 @@ class HandshakeTest(RuntimeFixture):
         res = self.init()
         self.assertTrue(res["ok"])
         self.assertEqual(res["capabilities"], ["settings_pages"])
-        self.assertEqual(self.rt.handle_request("ping", {})["version"], "1.1.3")
+        self.assertEqual(self.rt.handle_request("ping", {})["version"], "1.1.4")
         with self.assertRaises(self.rt_mod._RpcErr) as caught:
             self.rt.handle_request("nope", {})
         self.assertEqual(caught.exception.code, self.rt_mod.ERR_METHOD_NOT_FOUND)
@@ -214,6 +214,7 @@ class EmptyStateTest(RuntimeFixture):
         self.assertIn("还没有连接 Mac", connect["empty_text"])
         self.assertEqual(connect["add"]["action_id"], "setup_mac")
         self.assertEqual([f["name"] for f in connect["add"]["fields"]], ["mac_user", "dev_ssh_host"])
+        self.assertEqual(connect["add"]["fields"][1]["label"], "连这台开发机的名字")
         self.assertEqual(connect["add"]["submit_label"], "生成接入命令")
         text = json.dumps(view, ensure_ascii=False)
         for word in ("fail", "ssh-ed25519", "PRIVATE-TEST-ONLY", "devices.json", "/"):
@@ -376,7 +377,8 @@ class DevicesViewTest(RuntimeFixture):
             self.assertEqual(json.loads((self.tmp / "plugin-data" / "unsynced.json").read_text(encoding="utf-8")), [])
             self.assertEqual(sorted(self.rows(self.view())), ["office-mac"])
             res = self.act("remove", id="office-mac")
-        self.assertIn("Host office-mac 不是 Mac Use 写的，留着没动", res["toast"])
+        self.assertIn("原先手动添加的连接配置（office-mac）不是 Mac Use 写的，留着没动", res["toast"])
+        self.assertNotIn("~/.ssh/config", res["toast"])
         self.assertIn("Host office-mac", ssh_config.read_text(encoding="utf-8"))
         view = self.view()
         self.assertEqual([s["id"] for s in view["sections"]], ["connect_mac"])   # 删空了回到添加表单

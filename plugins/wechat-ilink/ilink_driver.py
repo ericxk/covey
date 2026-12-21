@@ -137,7 +137,7 @@ class WeChatILinkDriver:
         os.chmod(self.inbound_dir, 0o700)
         self.state_path = self.data_dir / "state.json"
 
-        self.plugin_version = str(plugin_version or "1.0.0")
+        self.plugin_version = str(plugin_version or "1.0.1")
         self.agent = f"Covey/{self.plugin_version}"
         self.client_mod = client_mod
         self.crypto_mod = crypto_mod
@@ -150,7 +150,7 @@ class WeChatILinkDriver:
         self._wake_event = threading.Event()
         self._poll_thread: threading.Thread | None = None
 
-        # Config defaults (hot-updated via config.update).
+        # Zero-config sensible defaults (no user-facing configuration form).
         self.space_mode: str = "shared"
         self.send_typing_enabled: bool = True
         self.max_text_chars: int = text_mod.DEFAULT_MAX_TEXT
@@ -241,18 +241,11 @@ class WeChatILinkDriver:
             except OSError:
                 pass
 
-    def _apply_config_locked(self, cfg: dict[str, Any]) -> None:
-        if not isinstance(cfg, dict):
-            return
-        mode = str(cfg.get("space_mode") or "shared").strip().lower()
-        self.space_mode = "isolated" if mode == "isolated" else "shared"
-        if isinstance(cfg.get("send_typing"), bool):
-            self.send_typing_enabled = cfg["send_typing"]
-        raw_max = cfg.get("max_text_chars")
-        if isinstance(raw_max, int) and not isinstance(raw_max, bool):
-            self.max_text_chars = max(1000, min(4000, raw_max))
-        if isinstance(cfg.get("receive_voice_transcript"), bool):
-            self.receive_voice_transcript = cfg["receive_voice_transcript"]
+    def _apply_config_locked(self, _cfg: dict[str, Any]) -> None:
+        self.space_mode = "shared"
+        self.send_typing_enabled = True
+        self.max_text_chars = self.text_mod.DEFAULT_MAX_TEXT
+        self.receive_voice_transcript = True
 
     def _apply_credentials_dict_locked(self, creds_dict: dict[str, Any]) -> bool:
         if not isinstance(creds_dict, dict):
@@ -311,7 +304,7 @@ class WeChatILinkDriver:
                             self._old_tokens = remember_old_token(self._old_tokens, expired_tok)
             auth_state = "signed_in" if signed_in else "signed_out"
             self._connection_state = "starting" if signed_in else "disconnected"
-            self._status_detail = "正在连接微信 iLink 服务" if signed_in else "尚未绑定微信账号"
+            self._status_detail = "正在连接微信服务" if signed_in else "尚未绑定微信账号"
             self._poller_enabled = bool(start_poller)
             if self._poller_enabled:
                 self._ensure_poller_locked()
@@ -345,22 +338,16 @@ class WeChatILinkDriver:
                 self._ensure_poller_locked()
         self._wake_event.set()
 
-    def settings_check(self, params: dict[str, Any]) -> dict[str, Any]:
-        cfg = params.get("config") if isinstance(params.get("config"), dict) else {}
-        mode = str(cfg.get("space_mode", self.space_mode) or "shared").strip().lower()
-        if mode not in ("shared", "isolated"):
-            return {"ok": False, "message": "对话空间归属仅支持 shared 或 isolated"}
-        max_chars = cfg.get("max_text_chars", self.max_text_chars)
-        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or not (1000 <= max_chars <= 4000):
-            return {"ok": False, "message": "单条消息分片字数上限须在 1000..4000 之间"}
+    def settings_check(self, _params: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             creds = self._creds
         if creds is not None:
             try:
                 self.client_mod.validate_base_url(creds.base_url)
             except self.client_mod.ILinkError as exc:
-                return {"ok": False, "message": str(exc)}
-        return {"ok": True, "message": "配置校验通过"}
+                LOG.warning("wechat base_url check failed: %s", exc)
+                return {"ok": False, "message": "微信服务地址异常，请重新扫码绑定"}
+        return {"ok": True, "message": "微信连接配置正常"}
 
     def connector_status(self) -> dict[str, Any]:
         with self._lock:
@@ -391,7 +378,11 @@ class WeChatILinkDriver:
         with self._lock:
             local_tokens = self._collect_local_tokens_locked()
         client = self._make_client(self.client_mod.AUTH_ORIGIN, "")
-        qr = client.begin_qr(local_tokens)
+        try:
+            qr = client.begin_qr(local_tokens)
+        except self.client_mod.ILinkError as exc:
+            LOG.warning("wechat begin_qr failed: %s", exc)
+            return {"step": "failed", "error": "获取微信登录二维码失败，请稍后重试"}
         session = _AuthSession(
             session_id=session_id,
             connection_id=connection_id,
@@ -432,9 +423,10 @@ class WeChatILinkDriver:
         except self.client_mod.ILinkError as exc:
             if exc.retryable:
                 return self._current_auth_view(session)
+            LOG.warning("wechat poll_qr failed: %s", exc)
             with self._lock:
                 self._auth_sessions.pop(session_id, None)
-            return {"step": "failed", "error": str(exc)}
+            return {"step": "failed", "error": "微信登录状态查询失败，请重新扫码"}
         return self._transition_auth_status(session, status, from_pin=False)
 
     def auth_submit(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -452,7 +444,17 @@ class WeChatILinkDriver:
         # External verify confirmation falls back to a fresh status poll.
         if session.external_verify_url and not session.pin_required:
             client = self._make_client(session.base_url, "")
-            status = client.poll_qr(session.qrcode, verify_code="", base_url=session.base_url)
+            try:
+                status = client.poll_qr(session.qrcode, verify_code="", base_url=session.base_url)
+            except self.client_mod.ILinkError as exc:
+                if exc.retryable:
+                    view = self._current_auth_view(session)
+                    view["error"] = "网络暂时波动，请稍后再点继续"
+                    return view
+                LOG.warning("wechat external_verify poll failed: %s", exc)
+                with self._lock:
+                    self._auth_sessions.pop(session_id, None)
+                return {"step": "failed", "error": "微信安全验证确认失败，请重新扫码"}
             return self._transition_auth_status(session, status, from_pin=False)
 
         pin_raw = ""
@@ -468,7 +470,7 @@ class WeChatILinkDriver:
                 "min_length": 6,
                 "max_length": 6,
                 "attempts_left": session.pin_attempts_left,
-                "title": "输入 6 位安全 PIN 码",
+                "title": "输入 6 位安全验证码",
                 "prompt": "请输入手机微信上显示的 6 位数字验证码",
                 "error": "请输入 6 位纯数字验证码",
             }
@@ -487,9 +489,10 @@ class WeChatILinkDriver:
                     "attempts_left": session.pin_attempts_left,
                     "error": "网络暂时波动，请重新提交验证码",
                 }
+            LOG.warning("wechat pin poll failed: %s", exc)
             with self._lock:
                 self._auth_sessions.pop(session_id, None)
-            return {"step": "failed", "error": str(exc)}
+            return {"step": "failed", "error": "验证码提交失败，请重新扫码"}
         return self._transition_auth_status(session, status, from_pin=True)
 
     def auth_cancel(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -519,7 +522,15 @@ class WeChatILinkDriver:
         with self._lock:
             local_tokens = self._collect_local_tokens_locked()
         client = self._make_client(self.client_mod.AUTH_ORIGIN, "")
-        qr = client.begin_qr(local_tokens)
+        try:
+            qr = client.begin_qr(local_tokens)
+        except self.client_mod.ILinkError as exc:
+            if exc.retryable:
+                return self._current_auth_view(session)
+            LOG.warning("wechat renew qr failed: %s", exc)
+            with self._lock:
+                self._auth_sessions.pop(session.session_id, None)
+            return {"step": "failed", "error": "刷新微信登录二维码失败，请重新扫码"}
         session.qrcode = qr.qrcode
         session.qr_url = qr.content
         session.base_url = self.client_mod.AUTH_ORIGIN
@@ -560,7 +571,7 @@ class WeChatILinkDriver:
                 "attempts_left": session.pin_attempts_left,
                 "poll_interval_ms": 2000,
                 "expires_in_seconds": remaining,
-                "title": "输入 6 位安全 PIN 码",
+                "title": "输入 6 位安全验证码",
                 "prompt": "请输入手机微信上显示的 6 位数字验证码",
             }
         if session.scanned:
@@ -581,7 +592,14 @@ class WeChatILinkDriver:
             "prompt": "请用微信扫描二维码并确认绑定",
         }
 
-    def _transition_auth_status(self, session: _AuthSession, status: Any, from_pin: bool) -> dict[str, Any]:
+    def _transition_auth_status(
+        self,
+        session: _AuthSession,
+        status: Any,
+        from_pin: bool,
+        *,
+        _allow_redirect: bool = True,
+    ) -> dict[str, Any]:
         st = status.state
         if st == self.client_mod.QR_WAIT:
             return self._current_auth_view(session)
@@ -590,7 +608,20 @@ class WeChatILinkDriver:
             return self._current_auth_view(session)
         if st == self.client_mod.QR_REDIRECT:
             session.base_url = status.redirect_base
-            return self._current_auth_view(session)
+            session.scanned = True
+            if not _allow_redirect:
+                return self._current_auth_view(session)
+            redirect_client = self._make_client(session.base_url, "")
+            try:
+                next_status = redirect_client.poll_qr(session.qrcode, verify_code="", base_url=session.base_url)
+            except self.client_mod.ILinkError as exc:
+                if exc.retryable:
+                    return self._current_auth_view(session)
+                LOG.warning("wechat redirect poll failed: %s", exc)
+                with self._lock:
+                    self._auth_sessions.pop(session.session_id, None)
+                return {"step": "failed", "error": "微信登录切换服务节点失败，请重新扫码"}
+            return self._transition_auth_status(session, next_status, from_pin=False, _allow_redirect=False)
         if st == self.client_mod.QR_EXPIRED:
             return self._renew_qr_session(session)
         if st == self.client_mod.QR_EXTERNAL_VERIFY:
@@ -600,7 +631,7 @@ class WeChatILinkDriver:
             session.pin_required = True
             err_msg = ""
             if from_pin:
-                session.pin_attempts_left = max(1, session.pin_attempts_left - 1)
+                session.pin_attempts_left = max(0, session.pin_attempts_left - 1)
                 err_msg = "验证码不正确，请核对手机微信显示的数字后重输"
             view = self._current_auth_view(session)
             if err_msg:
@@ -611,7 +642,7 @@ class WeChatILinkDriver:
                 self._auth_sessions.pop(session.session_id, None)
             return {
                 "step": "failed",
-                "error": "verify_code_blocked: 验证码输错次数过多已被锁定，请稍后重新扫码",
+                "error": "验证码输错次数过多已被锁定，请稍后重新扫码",
             }
         if st == self.client_mod.QR_BOUND_ALREADY:
             with self._lock:
@@ -635,7 +666,7 @@ class WeChatILinkDriver:
                 }
                 self._apply_credentials_dict_locked(creds_payload)
                 self._connection_state = "starting"
-                self._status_detail = "扫码绑定完成，正在建立长轮询"
+                self._status_detail = "扫码绑定完成，正在建立微信连接"
                 self._ensure_poller_locked()
             self._wake_event.set()
             return {
@@ -644,7 +675,8 @@ class WeChatILinkDriver:
                 "display_name": mask_account_display(creds.user_id),
                 "credentials": creds_payload,
             }
-        return {"step": "failed", "error": f"微信返回未知授权状态: {st}"}
+        LOG.warning("unknown wechat qr state: %r", st)
+        return {"step": "failed", "error": "微信返回了无法识别的登录状态，请重新扫码"}
 
     # --- Long-polling loop & -14 session replacement cleanup ---
 
@@ -720,15 +752,16 @@ class WeChatILinkDriver:
                         self._unbind_session(
                             expected_token=creds.token,
                             notify_auth_expired=True,
-                            reason="errcode -14: 微信登录态已在别处重绑或被取消，请重新扫码（配置与话题已保留）",
+                            reason="微信登录已在别处重绑或被取消，请重新扫码（原有对话和话题已保留）",
                         )
                         return
+                    LOG.warning("wechat polling error, retrying: %s", exc)
                     with self._lock:
                         self._connection_state = "error"
-                        self._status_detail = f"长轮询异常，自动重试中: {exc}"
+                        self._status_detail = "微信连接暂时中断，正在自动重连"
                     self._emit_notification(
                         "channel.status",
-                        {"state": "disconnected", "error_code": exc.code, "detail": str(exc)},
+                        {"state": "disconnected", "error_code": exc.code, "detail": "微信连接暂时中断，正在自动重连"},
                     )
                     wait = _BACKOFF_SCHEDULE[min(failures, len(_BACKOFF_SCHEDULE) - 1)]
                     failures += 1
@@ -1046,8 +1079,13 @@ class WeChatILinkDriver:
                 uploaded = client.upload_media(creds.user_id, blob, mtype, self.crypto_mod)
             except self.client_mod.ILinkError as exc:
                 if exc.code == self.client_mod.CODE_REPLACED:
-                    self._unbind_session(creds.token, True, "errcode -14: 上传媒体时会话已失效，请重新扫码")
-                    return {"outcome": "NOT_SENT", "retryable": False, "error_code": "auth_expired", "error_text": str(exc)}
+                    self._unbind_session(creds.token, True, "微信登录已失效，上传附件失败，请重新扫码")
+                    return {
+                        "outcome": "NOT_SENT",
+                        "retryable": False,
+                        "error_code": "auth_expired",
+                        "error_text": "微信登录已失效，请重新扫码",
+                    }
                 return {
                     "outcome": "NOT_SENT",
                     "retryable": bool(exc.retryable),
@@ -1098,12 +1136,12 @@ class WeChatILinkDriver:
             except self.client_mod.ILinkError as exc:
                 last_exc = exc
                 if exc.code == self.client_mod.CODE_REPLACED:
-                    self._unbind_session(creds.token, True, "errcode -14: 发送时会话已失效，请重新扫码")
+                    self._unbind_session(creds.token, True, "微信登录已失效，消息未发出，请重新扫码")
                     return {
                         "outcome": "UNCERTAIN" if already_sent > 0 else "NOT_SENT",
                         "retryable": False,
                         "error_code": "auth_expired",
-                        "error_text": str(exc),
+                        "error_text": "微信登录已失效，请重新扫码",
                     }
                 if exc.code == self.client_mod.CODE_WINDOW_EXPIRED:
                     return {

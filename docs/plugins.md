@@ -8,7 +8,7 @@ Covey v1 插件是一套进程隔离、清单驱动、可离线打包分发的�
 
 1. **不反向导入核心**：插件目录完全自包含，不导入 `covey.*`、`extensions.*` 或其他插件的代码，确保任意插件都能独立测试、独立打包，未来也能随时拆到独立仓库维护。
 2. **能不常驻就不常驻**：能用 `runtime: null`（纯声明式技能、stdio MCP、模型网关、额度探针、按轮拉起的 ACP Agent）解决的能力，就不起常驻子进程，把内存和进程监管成本留给真正需要长连接或持续巡检的场景。
-3. **声明式权限与配置**：宿主不启动插件代码即可读取 `covey-plugin.json`，先向使用者展示外联域名、本机目录、连接权限和风险提示；配置项按清单书写顺序渲染受限表单，密钥始终由宿主加密管理，不落明文配置。
+3. **默认零配置与声明式权限**：宿主不启动插件代码即可读取 `covey-plugin.json`，先向使用者展示外联域名、本机目录、连接权限和风险提示；插件默认不声明 `configuration` 表单，能自动探测或有唯一合理默认值的参数全部内聚在代码里，独立 `settings_pages` 的结构化状态存入 `COVEY_PLUGIN_DATA_DIR`，不与底部平铺配置重复（由 `V14` 静态校验强制拦截）；密钥始终由宿主加密管理，不落明文配置。
 4. **持久数据与本机缓存分层**：业务配置、数据库和用户数据留在 `COVEY_PLUGIN_DATA_DIR`；可重建缓存、媒体缩略图、探活结果、临时文件与运行日志统一写入宿主预建的 `COVEY_PLUGIN_CACHE_DIR`、`TMPDIR` 与 `COVEY_PLUGIN_LOG_DIR`，避免把高频可重建写入打到共享网络盘。
 5. **共性坑进模板和机检**：反复踩过的工程坑优先沉淀进脚手架模板和 `covey plugins validate` / `--conformance`，不靠口头约定防回归。
 
@@ -73,7 +73,7 @@ flowchart TD
 # 1. 按决策树选择模板生成自包含骨架（可选 --with-market-meta 生成市场元数据）
 python3 -B bin/covey_plugins.py new my-plugin --template model-gateway --name "示例网关"
 
-# 2. 跑 V01-V09 / V11-V13 静态校验（清单、python -I 隔离、技能预算、面板静态包、隐私与打包回环）
+# 2. 跑 V01-V09 / V11-V14 静态校验（清单、python -I 隔离、技能预算、面板静态包、配置极简检查、隐私与打包回环）
 python3 -B bin/covey_plugins.py validate plugins/my-plugin
 
 # 3. 跑插件自带隔离单测（python -B -I 环境，屏蔽宿主 PYTHONPATH 与 COVEY_*）

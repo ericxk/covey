@@ -36,7 +36,7 @@ python3 -B bin/covey_plugins.py new acme-gateway --template model-gateway --name
 ## 密钥、配置与老文件兼容
 
 1. **域名白名单校验**：每条网关声明的 `base_url`（以及 `protocols` 映射里的自定义地址）主机名都必须登记在 `permissions.network_hosts`，否则 `covey-plugin.json` 解析直接报错。
-2. **改地址自动清密钥**：在 `configuration.properties.endpoint` 上配置 `"clears_secrets": ["api_key"]`，用户修改网关地址时宿主会自动清除旧地址对应的密封密钥，防止密钥发错目标。
+2. **默认零配置、改地址自动清密钥**：固定上游地址直接写在 `contributes.model_gateways[].base_url` 中，`model-gateway` 模板默认不生成 `configuration` 表单，仅保留 `secrets.api_key`；确需由用户填写个人自建地址而声明 `endpoint` 时，在其上配置 `"clears_secrets": ["api_key"]`，修改地址时宿主会自动清除旧密封密钥，防止密钥发错目标。
 3. **配置字段按书写顺序展示**：宿主保留 `configuration.properties` 的原始声明顺序，请把最常用的地址、套餐或开关排在前面，把低频参数靠后放。
 4. **密钥文件权限与老路径兼容**：若适配器需要读取本机已有密钥文件，务必先校验文件归属当前用户且权限为 `0600`，不要放宽权限或复制到明文配置里。
 

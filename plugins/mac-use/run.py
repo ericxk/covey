@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
-VERSION = "1.1.3"
+VERSION = "1.1.4"
 PLUGIN_ID = "mac-use"
 PAGE_ID = "mac_use"
 RPC_WORKERS = 4
@@ -352,8 +352,8 @@ class MacUseRuntime:
                 "add": {"action_id": "setup_mac", "submit_label": "生成接入命令", "fields": [
                     {"name": "mac_user", "label": "Mac 用户名", "type": "text", "required": True,
                      "placeholder": "在 Mac 终端运行 whoami 看到的名字"},
-                    {"name": "dev_ssh_host", "label": "连开发机的 SSH 别名（可选）", "type": "text",
-                     "placeholder": "平时在 Mac 上 ssh 后面跟的那个名字"},
+                    {"name": "dev_ssh_host", "label": "连这台开发机的名字", "type": "text",
+                     "placeholder": "平时在 Mac 上连接开发机用的名字"},
                 ]}}
 
     def _rpc_workbench_view(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -616,7 +616,7 @@ class MacUseRuntime:
         _log(f"removed {mac.alias}: {'; '.join(done)}")
         ssh_config = self._home() / ".ssh" / "config"
         if ssh_config.is_file() and cli.has_host(ssh_config.read_text(encoding="utf-8"), mac.alias):
-            return {"ok": True, "toast": f"已移除 {mac.title}，Mac 上的文件没动；~/.ssh/config 里的 Host {mac.alias} "
+            return {"ok": True, "toast": f"已移除 {mac.title}，Mac 上的文件没动；原先手动添加的连接配置（{mac.alias}）"
                                          "不是 Mac Use 写的，留着没动"}
         return {"ok": True, "toast": f"已移除 {mac.title}，Mac 上的文件没动"}
 
@@ -638,7 +638,7 @@ class MacUseRuntime:
         if not cli.MAC_USER_RE.fullmatch(user):
             return _fail("invalid_mac_user", "Mac 用户名只能有字母、数字、点、下划线和短横线（在 Mac 终端运行 whoami 看）")
         if dev and not cli.DEV_SSH_RE.fullmatch(dev):
-            return _fail("invalid_dev_ssh", "SSH 别名只能有字母、数字、点、下划线、短横线和一个 @")
+            return _fail("invalid_dev_ssh", "连接别名只能有字母、数字、点、下划线、短横线和一个 @")
         code, body = self._runner.run(["setup", "--mac-user", user, *(["--dev-ssh", dev] if dev else []), "--register",
                                        "--json"], SETUP_TIMEOUT)
         if code != 0 or body is None or not body.get("ok"):

@@ -1,4 +1,4 @@
-"""Developer workflow for Covey v1 plugins: 7 templates, V01-V09/V11-V13 static validation, V10 black-box conformance, tests and dev-install."""
+"""Developer workflow for Covey v1 plugins: 7 templates, V01-V09/V11-V14 static validation, V10 black-box conformance, tests and dev-install."""
 from __future__ import annotations
 
 import ast
@@ -130,7 +130,7 @@ VALIDATION_RULES: tuple[dict[str, str], ...] = (
         "id": "V07",
         "level": "warn",
         "validator": "_check_copy_taste",
-        "summary": "检查名称长度、简介运行态括注与 permissions.summary 模板套话复读",
+        "summary": "检查名称长度、配置与密钥标题末尾“（可选）”后缀，以及简介、permissions.summary、settings_pages.description 与 auth.tracks.hint 中的运行态括注和模板套话",
     },
     {
         "id": "V08",
@@ -168,6 +168,12 @@ VALIDATION_RULES: tuple[dict[str, str], ...] = (
         "validator": "_check_panel_cross_refs",
         "summary": "交叉校验 contributes.panels 与 permissions.panel_open、runtime、mcp_servers、mount_mode、工具可见性及 topic_backend_steer 风险级别一致",
     },
+    {
+        "id": "V14",
+        "level": "error",
+        "validator": "_check_configuration_hygiene",
+        "summary": "拦截独立 settings_pages 与未纳入 detail_rows 的 configuration 并存、已声明 auth 又挂登录入口 URL、道歉式或镜像式配置文案，以及暴露本地路径、解释器或旧迁移目录的配置键名",
+    },
 )
 
 SKIP_DIR_NAMES = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".mypy_cache"})
@@ -187,6 +193,15 @@ _RUNTIME_PAREN_MARKERS = (
 )
 _BOILERPLATE_SUMMARY_MARKERS = (
     "不常驻后台进程", "不常驻后台", "仅限专属数据目录", "仅读写插件自身数据目录",
+)
+_OPTIONAL_TITLE_SUFFIX_RE = re.compile(r"[（(]\s*可选\s*[）)]\s*$")
+_AUTH_URL_KEY_RE = re.compile(r"^(?:login|auth|sso|oauth|signin)_url$", re.I)
+_APOLOGY_CONFIG_COPY_RE = re.compile(
+    r"(?:一般不用手改|不用手改|一般留空|这里是同一份登记|只用来一次性迁入|建议保持\s*\d+)"
+)
+_INTERNAL_PATH_KEY_RE = re.compile(
+    r"(?:(?:^|_)python$|_venv$|_binary$|_executable$|^state_dir$|^legacy_|^migration_|(?:_file|_path|_dir)$)",
+    re.I,
 )
 _SEND_OUTCOMES = frozenset({"SENT", "NOT_SENT", "UNCERTAIN"})
 _ACP_AUTH_CODE = -32000
@@ -1043,7 +1058,7 @@ def _template_model_gateway(plugin_id: str, display: str) -> dict[str, str]:
                         "command": "src/adapter.py",
                         "args": [],
                         "supports": ["resolve", "ensure_ready", "discover_models"],
-                        "ready_files": ["${plugin_config}"],
+                        "ready_files": [],
                         "timeout_seconds": 15,
                     },
                 }
@@ -1055,21 +1070,6 @@ def _template_model_gateway(plugin_id: str, display: str) -> dict[str, str]:
                 "args": ["--json"],
                 "interval": 300,
                 "timeout": 15,
-            },
-        },
-        "configuration": {
-            "type": "object",
-            "title": f"{display}设置",
-            "additionalProperties": False,
-            "properties": {
-                "endpoint": {
-                    "type": "string",
-                    "title": "接口地址",
-                    "description": "默认走官方网关地址，修改后会清空旧密钥",
-                    "format": "uri",
-                    "default": "https://api.example.invalid/v1",
-                    "clears_secrets": ["api_key"],
-                }
             },
         },
         "secrets": [
@@ -1135,13 +1135,8 @@ def _template_model_gateway(plugin_id: str, display: str) -> dict[str, str]:
 
             args = parser.parse_args(argv)
             if args.check:
-                payload = _read_stdin_json()
-                cfg = payload.get("config") if isinstance(payload.get("config"), dict) else {{}}
-                endpoint = str(cfg.get("endpoint") or "https://api.example.invalid/v1").strip()
-                if not endpoint.startswith(("http://", "https://")):
-                    print(json.dumps({{"ok": False, "message": "接口地址必须以 http:// 或 https:// 开头"}}, ensure_ascii=False))
-                    return 0
-                print(json.dumps({{"ok": True, "message": "网关配置格式正常"}}, ensure_ascii=False))
+                _read_stdin_json()
+                print(json.dumps({{"ok": True, "message": "网关连接配置就绪"}}, ensure_ascii=False))
                 return 0
 
             if args.cmd == "resolve":
@@ -1266,7 +1261,7 @@ def _template_model_gateway(plugin_id: str, display: str) -> dict[str, str]:
                     "src/adapter.py",
                     "--check",
                     "--json",
-                    stdin_text=json.dumps({{"config": {{"endpoint": "https://api.example.invalid/v1"}}, "secrets": {{}}}}),
+                    stdin_text=json.dumps({{"config": {{}}, "secrets": {{}}}}),
                 )
                 self.assertTrue(checked["ok"])
 
@@ -1317,30 +1312,8 @@ def _template_background_monitor(plugin_id: str, display: str) -> dict[str, str]
             "background_monitor": {
                 "id": plugin_id,
                 "title": display,
-                "description": "定时检查已配置的目标并在异常或恢复时提醒你",
+                "description": "后台定时巡检服务并在异常或恢复时提醒你",
             }
-        },
-        "configuration": {
-            "type": "object",
-            "title": f"{display}设置",
-            "additionalProperties": False,
-            "properties": {
-                "targets": {
-                    "type": "array",
-                    "title": "巡检目标",
-                    "description": "留空时保持静默待命，不发告警",
-                    "items": {"type": "string", "maxLength": 120},
-                    "maxItems": 32,
-                    "default": [],
-                },
-                "interval_seconds": {
-                    "type": "integer",
-                    "title": "巡检间隔（秒）",
-                    "default": 60,
-                    "minimum": 15,
-                    "maximum": 3600,
-                },
-            },
         },
         "settings_check": {"enabled": True, "timeout_seconds": 10},
         "permissions": {
@@ -1351,7 +1324,7 @@ def _template_background_monitor(plugin_id: str, display: str) -> dict[str, str]
             "risk_level": "low",
             "system_alerts": True,
             "summary": [
-                "在后台按间隔检查已配置的目标状态",
+                "在后台定时检查服务运行状态",
                 "检测到异常或恢复时向你发送系统告警",
             ],
         },
@@ -1431,18 +1404,7 @@ def _template_background_monitor(plugin_id: str, display: str) -> dict[str, str]
 
             def _monitor_loop(self) -> None:
                 while not self._stop_event.is_set():
-                    with self._lock:
-                        targets = list(self.config.get("targets") or ())
-                        interval = int(self.config.get("interval_seconds") or 60)
-                    wait_sec = max(15, min(interval, 3600))
-                    if not targets:
-                        self._stop_event.wait(timeout=min(wait_sec, 60))
-                        continue
-                    self.writer.notify(
-                        "plugin.status",
-                        {{"state": "ok", "summary": f"正在巡检 {{len(targets)}} 个目标", "attention": False}},
-                    )
-                    self._stop_event.wait(timeout=wait_sec)
+                    self._stop_event.wait(timeout=60)
 
             def _start_worker(self) -> None:
                 with self._lock:
@@ -1459,9 +1421,7 @@ def _template_background_monitor(plugin_id: str, display: str) -> dict[str, str]
                         self.cache_dir = str(params.get("cache_dir") or host_env.get("COVEY_PLUGIN_CACHE_DIR") or "")
                         self.log_dir = str(params.get("log_dir") or host_env.get("COVEY_PLUGIN_LOG_DIR") or "")
                         self.initialized = True
-                        targets = list(self.config.get("targets") or ())
-                    summary = f"已配置 {{len(targets)}} 个巡检目标" if targets else "未配置巡检目标，待命中"
-                    self.writer.notify("plugin.status", {{"state": "ok", "summary": summary, "attention": False}})
+                    self.writer.notify("plugin.status", {{"state": "ok", "summary": "后台巡检待命中", "attention": False}})
                     self._start_worker()
                     return {{"ok": True, "plugin_id": "{plugin_id}", "auth_state": "none"}}
                 if not self.initialized:
@@ -1933,7 +1893,7 @@ def _readme_text(plugin_id: str, display: str, template: str) -> str:
         )
     elif template == "background-monitor":
         extra = (
-            "\n未配置 `targets` 时后台保持静默待命；检测到异常时调用 `host.alert.send`，恢复时调用 `host.alert.update` 原地更新。\n"
+            "\n默认零配置静默待命；检测到异常时调用 `host.alert.send`，恢复时调用 `host.alert.update` 原地更新。\n"
         )
     elif template == "panel":
         extra = (
@@ -1947,11 +1907,11 @@ def _readme_text(plugin_id: str, display: str, template: str) -> str:
 
         ## 使用说明
 
-        在 Covey 插件中心或命令行安装启用即可使用；如需修改配置，请在网页设置或对应配置文件中调整。{extra}
+        在 Covey 插件中心或命令行安装启用即可使用，默认零配置开箱即用。{extra}
         ## 本地开发
 
         ```bash
-        # 1. 静态校验清单、python -I 隔离、隐私与打包回环
+        # 1. 静态校验清单、python -I 隔离、配置极简检查、隐私与打包回环
         python3 -B bin/covey_plugins.py validate plugins/{plugin_id}
 
         # 2. 运行插件自带隔离单测
@@ -1968,7 +1928,7 @@ def _readme_text(plugin_id: str, display: str, template: str) -> str:
 
         - 启动报导入错误：宿主以 `python -I` 启动，同目录模块请用 `importlib.util.spec_from_file_location` 或包相对导入。
         - 目录分层约定：持久业务数据写入 `COVEY_PLUGIN_DATA_DIR`，可重建缓存与临时文件写入 `COVEY_PLUGIN_CACHE_DIR` / `TMPDIR`，插件运行日志写入 `COVEY_PLUGIN_LOG_DIR`。
-        - 修改配置后不生效：确认 `settings_check` 返回 `{{"ok": true}}`，并查看 `python3 -B bin/covey_plugins.py logs {plugin_id}`。
+        - 运行状态异常：查看 `python3 -B bin/covey_plugins.py logs {plugin_id}` 并确认自检接口返回 `{{"ok": true}}`。
         """)
 
 
@@ -2213,8 +2173,76 @@ def _check_legacy_migration(root: Path) -> list[str]:
     return []
 
 
+def _iter_config_fields(config: dict[str, Any] | None) -> list[tuple[str, str, dict[str, Any], bool]]:
+    """Return ``(dotted_path, key, spec, is_leaf)`` for top-level and 1-level nested ``configuration`` properties."""
+    if not isinstance(config, dict):
+        return []
+    props = config.get("properties")
+    if not isinstance(props, dict):
+        return []
+    out: list[tuple[str, str, dict[str, Any], bool]] = []
+    for key, spec in props.items():
+        if not isinstance(key, str) or not isinstance(spec, dict):
+            continue
+        is_group = (
+            spec.get("type") == "object"
+            and spec.get("format") != "model_binding"
+            and isinstance(spec.get("properties"), dict)
+        )
+        out.append((key, key, spec, not is_group))
+        if is_group:
+            for sub_key, sub_spec in spec["properties"].items():
+                if isinstance(sub_key, str) and isinstance(sub_spec, dict):
+                    out.append((f"{key}.{sub_key}", sub_key, sub_spec, True))
+    return out
+
+
+def _check_configuration_hygiene(manifest: plugin_manifest.Manifest) -> list[str]:
+    """V14: block redundant flat configuration, duplicate auth URLs, apology copy and internal path/interpreter keys."""
+    config = manifest.configuration()
+    if config is None:
+        return []
+    fields = _iter_config_fields(config)
+    leaves = [(path, key, spec) for path, key, spec, is_leaf in fields if is_leaf]
+    errors: list[str] = []
+
+    has_own_page = any(not page.replaces for page in manifest.settings_pages)
+    if has_own_page:
+        covered = {field for row in manifest.detail_rows for field in row.fields}
+        uncovered = [path for path, _, _ in leaves if path not in covered]
+        if uncovered:
+            shown = "、".join(uncovered[:6]) + (" 等" if len(uncovered) > 6 else "")
+            errors.append(
+                f"[V14] 已声明独立 settings_pages，禁止同时在 configuration 中平铺未纳入 detail_rows 的字段（{shown}）；"
+                "请将结构化状态存入 COVEY_PLUGIN_DATA_DIR，或仅留极少业务项并收纳进 detail_rows"
+            )
+
+    if manifest.auth is not None:
+        for path, key, spec in leaves:
+            title = str(spec.get("title") or "")
+            if _AUTH_URL_KEY_RE.search(key) or "登录入口" in title or "扫码入口" in title:
+                errors.append(
+                    f"[V14] 已声明 auth 登录流程，禁止在 configuration.{path} 中再挂登录或扫码入口地址"
+                )
+
+    for path, key, spec, _is_leaf in fields:
+        for attr in ("title", "description"):
+            val = str(spec.get(attr) or "")
+            hit = _APOLOGY_CONFIG_COPY_RE.search(val)
+            if hit:
+                errors.append(
+                    f"[V14] configuration.{path}.{attr} 含道歉式或镜像式文案（{hit.group(0)!r}），"
+                    "这类不需用户手改的配置应直接删除并改为代码默认值或插件数据目录状态"
+                )
+        if _INTERNAL_PATH_KEY_RE.search(key):
+            errors.append(
+                f"[V14] configuration.{path} 暴露了本地路径、解释器或旧迁移目录键名（{key!r}），请改为自动探测或内部兼容读取"
+            )
+    return errors
+
+
 def _check_copy_taste(manifest: plugin_manifest.Manifest) -> list[str]:
-    """V07: user-facing copy warnings (concise name, no runtime parentheticals, no boilerplate summaries)."""
+    """V07: user-facing copy warnings (concise name, optional title suffixes, runtime parentheticals, boilerplate)."""
     warnings: list[str] = []
     cjk_chars = sum(1 for ch in manifest.name if "\u4e00" <= ch <= "\u9fff")
     if len(manifest.name) > 20 or cjk_chars > 12:
@@ -2224,6 +2252,24 @@ def _check_copy_taste(manifest: plugin_manifest.Manifest) -> list[str]:
     for idx, line in enumerate(manifest.permissions.summary):
         if any(marker in line for marker in _BOILERPLATE_SUMMARY_MARKERS):
             warnings.append(f"[V07] permissions.summary[{idx}] 含模板套话，请直白写出实际权限影响")
+    for path, _key, spec, _is_leaf in _iter_config_fields(manifest.configuration()):
+        title = str(spec.get("title") or "").strip()
+        if title and _OPTIONAL_TITLE_SUFFIX_RE.search(title):
+            warnings.append(f"[V07] configuration.{path}.title 末尾包含“（可选）”，请去掉（必填状态由表单控件体现）")
+    for secret in manifest.secrets:
+        if _OPTIONAL_TITLE_SUFFIX_RE.search(secret.title.strip()):
+            warnings.append(f"[V07] secrets.{secret.key}.title 末尾包含“（可选）”，请去掉（必填状态由表单控件体现）")
+    for idx, page in enumerate(manifest.settings_pages):
+        if any(marker in page.description for marker in _RUNTIME_PAREN_MARKERS):
+            warnings.append(f"[V07] settings_pages[{idx}].description 包含运行态括注，请直白说明页面用途")
+        if any(marker in page.description for marker in _BOILERPLATE_SUMMARY_MARKERS):
+            warnings.append(f"[V07] settings_pages[{idx}].description 含模板套话，请直白说明页面用途")
+    if manifest.auth is not None:
+        for idx, track in enumerate(manifest.auth.tracks):
+            if any(marker in track.hint for marker in _RUNTIME_PAREN_MARKERS):
+                warnings.append(f"[V07] auth.tracks[{idx}].hint 包含运行态括注，请直白说明登录提示")
+            if any(marker in track.hint for marker in _BOILERPLATE_SUMMARY_MARKERS):
+                warnings.append(f"[V07] auth.tracks[{idx}].hint 含模板套话，请直白说明登录提示")
     return warnings
 
 
@@ -2767,6 +2813,14 @@ def validate_plugin(plugin_dir: Path, covey_version: str = plugin_manifest.DEFAU
             })
 
         warnings.extend(_check_copy_taste(manifest))
+
+        cfg_errors = _check_configuration_hygiene(manifest)
+        errors.extend(cfg_errors)
+        checks.append({
+            "name": "configuration_hygiene",
+            "ok": not cfg_errors,
+            "detail": "配置项与设置页设计精简无冗余" if not cfg_errors else f"发现 {len(cfg_errors)} 处配置冗余或内部实现暴露",
+        })
 
     mig_errors = _check_legacy_migration(root)
     errors.extend(mig_errors)

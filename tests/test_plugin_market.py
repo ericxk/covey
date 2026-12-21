@@ -660,6 +660,46 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         self.assertEqual(same_done["config_pruned"], ["retries", "channel"])
         self.assertEqual(plugin_store.read_config(self.paths, "drop-schema"), {})
 
+    def test_upgrade_dropping_configuration_with_settings_pages_preserves_config(self):
+        v1_schema = {
+            "type": "object",
+            "properties": {
+                "engine": {"type": "string", "default": "auto"},
+                "hosts": {"type": "array", "items": {"type": "string"}},
+            },
+        }
+        v1_mf = make_runtime_manifest("drop-to-page", "1.0.0", "on_call")
+        v1_mf["configuration"] = v1_schema
+        v1_mf["contributes"]["settings_pages"] = [
+            {"id": "panel", "title": "设备管理", "icon": "compass", "description": "管理接入设备"}
+        ]
+        self._install_local(v1_mf)
+        saved = {"engine": "auto", "hosts": ["dev-a.example.invalid"], "extra": {"migrated": False}}
+        plugin_store.write_config(self.paths, "drop-to-page", saved)
+        cfg_file = self.paths.plugin_config_file("drop-to-page")
+        before = cfg_file.read_bytes()
+
+        # Dropping configuration while keeping settings_pages must not clear existing user config.
+        v2_mf = make_runtime_manifest("drop-to-page", "2.0.0", "on_call")
+        v2_mf.pop("configuration", None)
+        v2_mf["contributes"]["settings_pages"] = [
+            {"id": "panel", "title": "设备管理", "icon": "compass", "description": "管理接入设备"}
+        ]
+        plan, done = self._install_local(v2_mf)
+        self.assertEqual(plan["config_conflicts"], [])
+        self.assertEqual(plan["config_pruned"], [])
+        self.assertFalse(any("旧配置项" in w for w in plan["warnings"]))
+        self.assertEqual(done["config_pruned"], [])
+        self.assertEqual(plugin_store.read_config(self.paths, "drop-to-page"), saved)
+        self.assertEqual(cfg_file.read_bytes(), before)
+        self.assertEqual(plugin_store.get_installed(self.paths, "drop-to-page")["pruned_config"], [])
+
+        # Same-version reinstall also keeps the file untouched.
+        re_plan, re_done = self._install_local(v2_mf)
+        self.assertEqual(re_plan["config_pruned"], [])
+        self.assertEqual(re_done["config_pruned"], [])
+        self.assertEqual(cfg_file.read_bytes(), before)
+
     def test_upgrade_adding_configuration_schema_validates_and_prunes_old_keys(self):
         v1_mf = make_plugin_manifest("add-schema", "1.0.0")
         v1_mf.pop("configuration", None)

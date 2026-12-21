@@ -156,7 +156,7 @@ for _ in 1 2 3; do
     /usr/bin/open "$PANE?Privacy_ScreenCapture"
     say "还差「屏幕与系统录音」：在打开的设置页里把 CoveyMacHelper 的开关打开。"
   else
-    say "✅ 桌面助手可以用了，回 Covey 设置页点一次「重新检查」"
+    say "✅ 桌面助手可以用了，回 Covey 设置页点一次「检查权限」"
     exit 0
   fi
 done

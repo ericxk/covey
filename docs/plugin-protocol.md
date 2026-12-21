@@ -255,11 +255,12 @@
 | `V04` | error | `_check_permission_cross_refs` | 交叉校验 auth / channel / connector 与 permissions.network_hosts、permissions.connections 一致 |
 | `V05` | error | `_check_referenced_files` | 校验 binary 入口可执行位、mcp_servers 参数中的 ${plugin_dir} 文件存在及 env_keys 白名单 |
 | `V06` | error | `_check_legacy_migration` | 若存在 legacy-migration.json，按 plugin_migrate 规则校验 JSON 结构与路径边界 |
-| `V07` | warn | `_check_copy_taste` | 检查名称长度、简介运行态括注与 permissions.summary 模板套话复读 |
+| `V07` | warn | `_check_copy_taste` | 检查名称长度、配置与密钥标题末尾“（可选）”后缀，以及简介、permissions.summary、settings_pages.description 与 auth.tracks.hint 中的运行态括注和模板套话 |
 | `V08` | error | `_check_privacy_rules` | 复用通用隐私规则扫描插件发布源码与清单（跳过根 tests/ 与含 *.lock.json 锁定上游子目录，放行 permissions.network_hosts 已声明 IP 与 SSH 仓库地址） |
 | `V09` | error | `_check_version_sync` | 扫描非测试且非锁定上游（*.lock.json）源码顶层 VERSION / __version__ 常量，确保与 covey-plugin.json 版本号一致 |
 | `V10` | error | `run_conformance_checks` | covey plugins test --conformance 黑盒运行一遍，查握手、错误码、三态回执、并发 ping 和 5 秒内正常退出 |
 | `V11` | error / warn | `_check_acp_error_codes` | 校验 ACP 插件不将 -32000（auth_required）滥用于限流、超时或服务端故障等非鉴权错误，并提示不要将瞬时限流混入 quota_notice |
 | `V12` | error | `_check_panel_assets` | 校验 contributes.panels 静态目录无软链/越界、后缀与体积不超限（单文件与单面板装配 <= 512 KiB、全插件 <= 2 MiB、单面板 <= 32 文件），并拦截外链与 location/window.open/fetch/eval 等调用 |
 | `V13` | error / warn | `_check_panel_cross_refs` | 交叉校验 contributes.panels 与 permissions.panel_open、runtime、mcp_servers、mount_mode、工具可见性及 topic_backend_steer 风险级别一致 |
+| `V14` | error | `_check_configuration_hygiene` | 拦截独立 settings_pages 与未纳入 detail_rows 的 configuration 并存、已声明 auth 又挂登录入口 URL、道歉式或镜像式配置文案，以及暴露本地路径、解释器或旧迁移目录的配置键名 |
 <!-- plugin-schema:end -->

@@ -71,7 +71,7 @@
       "guide": "docs/plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行",
       "template": null,
       "no_template_reason": "设置子页叠加在已有子进程插件清单中按需声明，不单独设脚手架模板",
-      "validator": "covey.core.plugin_manifest:load_manifest"
+      "validator": "covey.service.plugin_dev:_check_configuration_hygiene"
     },
     "detail_rows": {
       "decision_doc": "docs/plugins.md",
@@ -79,7 +79,7 @@
       "guide": "docs/plugin-guides/ecosystem-and-slots.md#设置子页与详情配置行",
       "template": null,
       "no_template_reason": "详情页就地编辑行仅引用既有 configuration 叶子字段，不单独设脚手架模板",
-      "validator": "covey.core.plugin_manifest:load_manifest"
+      "validator": "covey.service.plugin_dev:_check_configuration_hygiene"
     },
     "panels": {
       "decision_doc": "docs/plugins.md",

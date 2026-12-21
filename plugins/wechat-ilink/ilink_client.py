@@ -199,7 +199,7 @@ def sanitize_bot_agent(raw: str) -> str:
             break
         tokens.append(tok)
         total += added
-    return " ".join(tokens) if tokens else "Covey/1.0.0"
+    return " ".join(tokens) if tokens else "Covey/1.0.1"
 
 
 def random_wechat_uin() -> str:
@@ -487,7 +487,7 @@ def _extract_verify_url(out: dict[str, Any]) -> str:
 class ILinkClient:
     """Thread-safe stateless iLink 3.0 HTTP client enforcing strict Tencent HTTPS boundaries."""
 
-    def __init__(self, base_url: str = AUTH_ORIGIN, token: str = "", agent: str = "Covey/1.0.0"):
+    def __init__(self, base_url: str = AUTH_ORIGIN, token: str = "", agent: str = "Covey/1.0.1"):
         self.base_url = validate_base_url(base_url or AUTH_ORIGIN)
         self.token = str(token or "").strip()
         self.agent = sanitize_bot_agent(agent)
