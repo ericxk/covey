@@ -49,7 +49,72 @@ export interface MobileBoardCounts {
   actTotal: number;
   unreadResults: number;
   runningCount: number;
+  queuedCount: number;
+  runningOnlyCount: number;
   lobbyUnread: number;
+}
+
+/** 旧版看板顶部活态状态集合（与彩色分段进度条及手机 4 格 KPI 同源，绝不混入按近期快照算出的残缺历史态 done/cancelled/idle） */
+export const BOARD_LIVE_TONES = ['waiting', 'stopped', 'stuck', 'result', 'running', 'queued'] as const;
+export type BoardLiveTone = typeof BOARD_LIVE_TONES[number];
+
+export interface BoardLiveSummary {
+  /** 桌面看板顶部状态胶囊：常驻 4 项（等你 / 停住了 / 有结果 / 在做）+ 非零时展开（可能卡住 / 排队） */
+  counts: [BoardLiveTone, number][];
+  /** 桌面看板分段彩色进度条：全量 6 项活态（StateBar 自动过滤为 0 的段） */
+  stateParts: [BoardLiveTone, number][];
+  /** 手机看板 4 格 KPI（等你 / 停住了含可能卡住 / 有结果 / 在做含排队），总和恒等于 counts 与 stateParts */
+  mobileKpi: {
+    waiting: number;
+    stoppedAndStuck: number;
+    result: number;
+    running: number;
+  };
+  /** 活态总数（桌面胶囊之和 === 彩色进度条之和 === 手机 4 格 KPI 之和） */
+  liveTotal: number;
+}
+
+/** 统一派生旧版看板顶部状态胶囊、彩色进度条与手机 4 格 KPI（全部仅含活态，与 computeMobileBoardCounts 严格同源） */
+export function buildBoardLiveSummary(
+  mc: Pick<
+    MobileBoardCounts,
+    'waitingCount' | 'stoppedCount' | 'stuckCount' | 'stoppedAndStuckCount' | 'unreadResults' | 'runningCount' | 'queuedCount' | 'runningOnlyCount'
+  >,
+): BoardLiveSummary {
+  const counts: [BoardLiveTone, number][] = [
+    ['waiting', mc.waitingCount],
+    ['stopped', mc.stoppedCount],
+    ...(mc.stuckCount > 0 ? [['stuck', mc.stuckCount] as [BoardLiveTone, number]] : []),
+    ['result', mc.unreadResults],
+    ['running', mc.runningOnlyCount],
+    ...(mc.queuedCount > 0 ? [['queued', mc.queuedCount] as [BoardLiveTone, number]] : []),
+  ];
+  const stateParts: [BoardLiveTone, number][] = [
+    ['waiting', mc.waitingCount],
+    ['stopped', mc.stoppedCount],
+    ['stuck', mc.stuckCount],
+    ['result', mc.unreadResults],
+    ['running', mc.runningOnlyCount],
+    ['queued', mc.queuedCount],
+  ];
+  const mobileKpi = {
+    waiting: mc.waitingCount,
+    stoppedAndStuck: mc.stoppedAndStuckCount,
+    result: mc.unreadResults,
+    running: mc.runningCount,
+  };
+  const liveTotal: number =
+    mc.waitingCount + mc.stoppedCount + mc.stuckCount + mc.unreadResults + mc.runningOnlyCount + mc.queuedCount;
+  return { counts, stateParts, mobileKpi, liveTotal };
+}
+
+/** 旧版看板「还没有话题」空态判断：仅当全量话题数为 0 且当前没有任何活态事项时展示，避免仅有更早话题时与「全部话题 N 个」冲突 */
+export function shouldShowBoardEmpty(input: {
+  snapshotTopicCount: number;
+  allTopicsTotal: number;
+  liveTotal: number;
+}): boolean {
+  return input.snapshotTopicCount === 0 && input.allTopicsTotal === 0 && input.liveTotal === 0;
 }
 
 interface BoardCountsCache {
@@ -113,6 +178,8 @@ export function computeMobileBoardCounts(
   const actTotal: number = waitingCount + stoppedAndStuckCount;
   const unreadResults: number = unread.length;
   const runningCount: number = running.length;
+  const queuedCount: number = running.filter((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).queued).length;
+  const runningOnlyCount: number = Math.max(0, runningCount - queuedCount);
   // 底部两标签严格分工去重：「看板」只计要处理（actTotal），「消息」只计互斥的未读新结果（unreadResults），不再重复计入等你/停住项
   const lobbyUnread: number = unreadResults;
   const res: MobileBoardCounts = {
@@ -131,6 +198,8 @@ export function computeMobileBoardCounts(
     actTotal,
     unreadResults,
     runningCount,
+    queuedCount,
+    runningOnlyCount,
     lobbyUnread,
   };
   boardCountsCache.set(snap, {

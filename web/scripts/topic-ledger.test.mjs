@@ -15,6 +15,12 @@ import {
   formatCount,
   formatTopicNo,
 } from '../client/src/cv/boardLedger.ts';
+import {
+  BOARD_LIVE_TONES,
+  buildBoardLiveSummary,
+  computeMobileBoardCounts,
+  shouldShowBoardEmpty,
+} from '../client/src/cv/mobileLobby.ts';
 
 const good = () => ({
   latest: 10,
@@ -309,4 +315,135 @@ test('前端接入守卫：看板收成一行入口，编号去向挂全部话�
   assert.match(comp, /data-testid="board-ledger-retry"/u);
   assert.match(comp, /重新获取/u);
   assert.doesNotMatch(comp, /历史目录|取回|看板实显|严丝合缝/u);
+});
+
+test('旧版看板顶部状态胶囊只留活态计数：与彩色进度条及手机 4 格 KPI 同源，剔除残缺历史态', () => {
+  const NOW = 1_760_000_000;
+  const mkTopic = (key, extra = {}) => ({
+    key,
+    kind: 'topic',
+    number: Number(key.replace(/\D/gu, '')) || 1,
+    title: key,
+    updated_at: NOW - 60,
+    state: '做完',
+    tone: 'done',
+    unseen: false,
+    project_key: null,
+    ...extra,
+  });
+
+  // 1) 常规混合场景：全部 6 类活态 + 大量近期历史态（做完 / 已停止 / 空闲）
+  const mixedSnap = {
+    projects: [
+      { key: 'p-halted', title: '护栏停住专项', status: '停住', status_reason: 'token 用完了', updated_at: NOW - 30 },
+    ],
+    topics: [
+      mkTopic('t1', { tone: 'waiting', state: '等你' }),
+      mkTopic('t2', { tone: 'stopped', state: '停住了', board: 'stopped', latest_status: 'failed' }),
+      mkTopic('t3', { tone: 'stuck', state: '可能卡住', running: true, maybe_stuck: true, progress: { phase: '运行', started_at: NOW - 900 } }),
+      mkTopic('t4', { tone: 'result', state: '有结果', unseen: true }),
+      mkTopic('t5', { tone: 'running', state: '在做', running: true }),
+      mkTopic('t6', { tone: 'queued', state: '排队', running: true, queued: true }),
+      mkTopic('t7', { tone: 'done', state: '做完' }),
+      mkTopic('t8', { tone: 'done', state: '做完' }),
+      mkTopic('t9', { tone: 'cancelled', state: '已停止', latest_status: 'cancelled' }),
+      mkTopic('t10', { tone: 'idle', state: '空闲' }),
+    ],
+    questions: [
+      { key: 'q1', topic_key: 't1', token: 'tok1', state: 'open', questions: [{ id: 'a', question: '确认吗？', options: [{ label: '确认（推荐）' }] }] },
+    ],
+  };
+  const tidy = { proposals: [{ id: 'prop-1', state: 'open' }] };
+  const mc = computeMobileBoardCounts(mixedSnap, NOW, true, tidy);
+  assert.equal(mc.queuedCount, 1);
+  assert.equal(mc.runningOnlyCount, 1);
+  assert.equal(mc.runningCount, 2);
+
+  const summary = buildBoardLiveSummary(mc);
+  assert.deepEqual([...BOARD_LIVE_TONES], ['waiting', 'stopped', 'stuck', 'result', 'running', 'queued']);
+  assert.deepEqual(summary.counts, [
+    ['waiting', 2],
+    ['stopped', 2],
+    ['stuck', 1],
+    ['result', 1],
+    ['running', 1],
+    ['queued', 1],
+  ]);
+  assert.deepEqual(summary.stateParts, summary.counts);
+  assert.deepEqual(summary.mobileKpi, { waiting: 2, stoppedAndStuck: 3, result: 1, running: 2 });
+  const sumPairs = (pairs) => pairs.reduce((acc, [, n]) => acc + n, 0);
+  const mobileSum = summary.mobileKpi.waiting + summary.mobileKpi.stoppedAndStuck + summary.mobileKpi.result + summary.mobileKpi.running;
+  assert.equal(sumPairs(summary.counts), summary.liveTotal);
+  assert.equal(sumPairs(summary.stateParts), summary.liveTotal);
+  assert.equal(mobileSum, summary.liveTotal);
+  assert.equal(summary.liveTotal, 8);
+  for (const [tone] of summary.counts) {
+    assert.ok(!['done', 'cancelled', 'idle'].includes(tone), `顶部胶囊不得包含残缺历史态 ${tone}`);
+  }
+
+  // 2) 冷启缓存态（live=false）：不报 stuck，胶囊与进度条同步省略 stuck
+  const cachedSummary = buildBoardLiveSummary(computeMobileBoardCounts(mixedSnap, NOW, false, tidy));
+  assert.equal(cachedSummary.counts.some(([tone]) => tone === 'stuck'), false);
+  assert.equal(sumPairs(cachedSummary.counts), sumPairs(cachedSummary.stateParts));
+  assert.equal(cachedSummary.mobileKpi.stoppedAndStuck, 2);
+
+  // 3) 线上高频场景：只有 6 个在做 + 53 个做完 + 54 个已停止 + 3 个空闲，顶部仅留 4 枚常驻活态胶囊
+  const busyWithHistory = {
+    projects: [],
+    questions: [],
+    topics: [
+      ...Array.from({ length: 6 }, (_, i) => mkTopic(`run-${i + 1}`, { number: i + 1, tone: 'running', state: '在做', running: true })),
+      ...Array.from({ length: 53 }, (_, i) => mkTopic(`done-${i + 1}`, { number: 100 + i, tone: 'done', state: '做完' })),
+      ...Array.from({ length: 54 }, (_, i) => mkTopic(`cancel-${i + 1}`, { number: 200 + i, tone: 'cancelled', state: '已停止', latest_status: 'cancelled' })),
+      ...Array.from({ length: 3 }, (_, i) => mkTopic(`idle-${i + 1}`, { number: 300 + i, tone: 'idle', state: '空闲' })),
+    ],
+  };
+  const busySummary = buildBoardLiveSummary(computeMobileBoardCounts(busyWithHistory, NOW, true));
+  assert.deepEqual(busySummary.counts, [
+    ['waiting', 0],
+    ['stopped', 0],
+    ['result', 0],
+    ['running', 6],
+  ]);
+  assert.deepEqual(busySummary.stateParts.filter(([, n]) => n > 0), [['running', 6]]);
+  assert.equal(busySummary.liveTotal, 6);
+
+  // 4) 仅有排队任务（0 在做、2 排队）：常驻「在做 0」+ 按需「排队 2」，与手机 KPI「在做 2」总和一致
+  const queuedOnly = {
+    projects: [],
+    questions: [],
+    topics: [
+      mkTopic('q1', { number: 1, tone: 'queued', state: '排队', running: true, queued: true }),
+      mkTopic('q2', { number: 2, tone: 'queued', state: '排队', running: true, queued: true }),
+    ],
+  };
+  const queuedSummary = buildBoardLiveSummary(computeMobileBoardCounts(queuedOnly, NOW, true));
+  assert.deepEqual(queuedSummary.counts, [
+    ['waiting', 0],
+    ['stopped', 0],
+    ['result', 0],
+    ['running', 0],
+    ['queued', 2],
+  ]);
+  assert.equal(queuedSummary.mobileKpi.running, 2);
+  assert.equal(sumPairs(queuedSummary.counts), queuedSummary.liveTotal);
+  assert.equal(sumPairs(queuedSummary.stateParts), queuedSummary.liveTotal);
+
+  // 5) 空态 / 仅有历史话题 / 仅有活态话题：全量非空时不误报「还没有话题」
+  assert.equal(shouldShowBoardEmpty({ snapshotTopicCount: 0, allTopicsTotal: 0, liveTotal: 0 }), true);
+  assert.equal(shouldShowBoardEmpty({ snapshotTopicCount: 0, allTopicsTotal: 150, liveTotal: 0 }), false);
+  assert.equal(shouldShowBoardEmpty({ snapshotTopicCount: 0, allTopicsTotal: 0, liveTotal: 1 }), false);
+  assert.equal(shouldShowBoardEmpty({ snapshotTopicCount: 2, allTopicsTotal: 2, liveTotal: 2 }), false);
+  assert.equal(shouldShowBoardEmpty({ snapshotTopicCount: 12, allTopicsTotal: 12, liveTotal: 0 }), false);
+});
+
+test('Board.tsx 活态顶部胶囊防漂移守卫：移除残缺历史态计算并同源驱动胶囊、进度条与空态', () => {
+  const board = readFileSync(new URL('../client/src/cv/Board.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(board, /\b(?:doneCount|cancelledCount|idleCount)\b/u, 'Board.tsx 不得再计算近期快照局部历史计数');
+  assert.doesNotMatch(board, /\['(?:done|cancelled|idle)',/u, 'Board.tsx 顶部胶囊不得再出现 done/cancelled/idle');
+  assert.match(board, /\bbuildBoardLiveSummary\(mc\)/u, 'Board.tsx 须经 buildBoardLiveSummary 同源生成胶囊、进度条与手机 KPI');
+  assert.match(board, /counts=\{liveSummary\.counts\}/u);
+  assert.match(board, /stateParts=\{liveSummary\.stateParts\}/u);
+  assert.match(board, /\bshouldShowBoardEmpty\(/u, 'Board.tsx 空态判断须兼顾全量总数与活态计数');
+  assert.doesNotMatch(board, /\{!topics\.length\s*\?/u, 'Board.tsx 不得仅凭近期快照 !topics.length 误报还没有话题');
 });

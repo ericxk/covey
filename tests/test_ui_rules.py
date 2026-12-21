@@ -2461,6 +2461,22 @@ class BoardLedgerTest(unittest.TestCase):
         for cls in (".nb-lg-alert", ".tl-lg-btn", ".tl-lg-row-name", ".tl-lg-sub", ".tl-lg-num"):
             self.assertIn(cls, tags_css)
 
+    def test_board_top_counts_live_only(self):
+        board = self.read_cv("Board.tsx")
+        for legacy in ("doneCount", "cancelledCount", "idleCount"):
+            self.assertNotIn(legacy, board, f"Board.tsx 不得保留近期快照历史计数 {legacy}")
+        for tone in ("'done'", "'cancelled'", "'idle'"):
+            self.assertNotRegex(board, rf"\[\s*{tone}\s*,", f"Board.tsx 顶部状态胶囊不得包含残缺历史态 {tone}")
+        self.assertIn("buildBoardLiveSummary(mc)", board)
+        self.assertIn("counts={liveSummary.counts}", board)
+        self.assertIn("stateParts={liveSummary.stateParts}", board)
+        self.assertIn("shouldShowBoardEmpty(", board)
+        self.assertNotRegex(board, r"\{!topics\.length\s*\?", "Board.tsx 不得仅按近期快照为空显示还没有话题")
+        lobby = self.read_cv("mobileLobby.ts")
+        self.assertIn("export const BOARD_LIVE_TONES = ['waiting', 'stopped', 'stuck', 'result', 'running', 'queued'] as const;", lobby)
+        self.assertIn("export function buildBoardLiveSummary(", lobby)
+        self.assertIn("export function shouldShowBoardEmpty(", lobby)
+
 
 class AgyAccountSwitchTest(unittest.TestCase):
     """U61: AGY 手动切号一期方案 A（紧致同表整合）—— 行尾菜单、两档切号浮层、三态模式条、单号隐藏与零裸色令牌分层。"""

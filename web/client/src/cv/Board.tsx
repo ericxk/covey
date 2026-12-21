@@ -48,7 +48,7 @@ import { BoardRail } from './BoardRail';
 import { BoardLedgerEntry } from './BoardLedger';
 import { deriveBoardLedgerView } from './boardLedger';
 import { holdStill, useFlip } from './flip';
-import { computeMobileBoardCounts } from './mobileLobby';
+import { buildBoardLiveSummary, computeMobileBoardCounts, shouldShowBoardEmpty } from './mobileLobby';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { topicPath } from './topicsList';
 import './m/board-settings.css';
@@ -846,16 +846,7 @@ const Board: React.FC = () => {
     const a: Asks = mc.asks;
     const unread: SnapshotTopic[] = mc.unread;
     const running: SnapshotTopic[] = mc.running;
-    const queuedCount: number = running.filter((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).queued).length;
-    const doneCount: number = topics.filter((t: SnapshotTopic) => {
-      const sv = selectTopicView(t, { qKeys, live });
-      return sv.finished && !sv.unreadResult;
-    }).length;
-    const cancelledCount: number = topics.filter((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).cancelled).length;
-    const idleCount: number = topics.filter((t: SnapshotTopic) => {
-      const sv = selectTopicView(t, { qKeys, live });
-      return !sv.live && !sv.finished && !sv.cancelled && !sv.unreadResult;
-    }).length;
+    const liveSummary = buildBoardLiveSummary(mc);
     return {
       snap,
       topics,
@@ -865,16 +856,13 @@ const Board: React.FC = () => {
       a,
       running,
       unread,
-      queuedCount,
-      doneCount,
-      cancelledCount,
-      idleCount,
+      liveSummary,
       sig: boardLayoutSignature(a, unread, running),
     };
   }, [snap, now, live, tidy]);
   const gated = useBoardSwitchGate(computed, computed?.sig ?? '');
   if (!gated) return null;
-  const { snap: viewSnap, topics, qKeys, qBy, projectMap, a, running, unread, queuedCount, doneCount, cancelledCount, idleCount } = gated;
+  const { snap: viewSnap, topics, qKeys, qBy, projectMap, a, running, unread, liveSummary } = gated;
   const { waiting, stopped, stuck, projects: halted } = a;
   const c = askCounts(a);
   const act: number = askSum(c);
@@ -901,7 +889,6 @@ const Board: React.FC = () => {
   if (unread.length && words !== '个结果没看') sub.push(`${unread.length} 个结果没看`);
   if (!act && n) sub.unshift('暂无待处理');
   const firstLine: string = firstAsk(a, qBy, viewSnap);
-  const runningOnlyCount: number = Math.max(0, running.length - queuedCount);
   const verifiedLedger = ledgerQuery.isError ? null : ledgerOf(ledgerQuery.data);
   const allTopicsTotal: number = computeAllTopicsTotal({
     catalogReady: catalog.ready,
@@ -919,6 +906,11 @@ const Board: React.FC = () => {
     snapshotBoardTotal: topics.length,
     allTopicsTotal,
   });
+  const showEmptyBoard: boolean = shouldShowBoardEmpty({
+    snapshotTopicCount: topics.length,
+    allTopicsTotal,
+    liveTotal: liveSummary.liveTotal,
+  });
   const band = (
     <BoardConclusionBand
       live={live}
@@ -929,20 +921,10 @@ const Board: React.FC = () => {
       wordsNode={wordsNode}
       breathe={breathe}
       baseSub={sub}
-      counts={[
-        ['waiting', c.waiting],
-        ['stopped', c.stopped],
-        ...(c.stuck ? [['stuck', c.stuck] as [ToneKey, number]] : []),
-        ['result', unread.length],
-        ['running', runningOnlyCount],
-        ...(queuedCount ? [['queued', queuedCount] as [ToneKey, number]] : []),
-        ...(doneCount ? [['done', doneCount] as [ToneKey, number]] : []),
-        ...(cancelledCount ? [['cancelled', cancelledCount] as [ToneKey, number]] : []),
-        ...(idleCount ? [['idle', idleCount] as [ToneKey, number]] : []),
-      ]}
+      counts={liveSummary.counts}
       act={act}
       firstLine={firstLine}
-      stateParts={[['waiting', c.waiting], ['stopped', c.stopped], ['stuck', c.stuck], ['result', unread.length], ['running', runningOnlyCount], ['queued', queuedCount]]}
+      stateParts={liveSummary.stateParts}
     />
   );
   // 右栏顺序：最近交付 → 本机长命令 → 定时回看 → 机器 → 用量一行 → 额度；块的内容和样式在 BoardRail.tsx
@@ -1036,20 +1018,20 @@ const Board: React.FC = () => {
   const mobileBody = (
     <div className="m-board-body" data-testid="mobile-board-body">
       <div className="m-kpi-strip" aria-label="状态总览" data-testid="mobile-board-kpi">
-        <div className={`m-kpi${c.waiting === 0 ? ' is-zero' : ''}`}>
-          <span className={`m-kpi-num tone-waiting${c.waiting === 0 ? ' is-zero' : ''}`} data-testid="kpi-wait">{c.waiting}</span>
+        <div className={`m-kpi${liveSummary.mobileKpi.waiting === 0 ? ' is-zero' : ''}`}>
+          <span className={`m-kpi-num tone-waiting${liveSummary.mobileKpi.waiting === 0 ? ' is-zero' : ''}`} data-testid="kpi-wait">{liveSummary.mobileKpi.waiting}</span>
           <span className="m-kpi-lbl">等你</span>
         </div>
-        <div className={`m-kpi${stoppedAndStuckCount === 0 ? ' is-zero' : ''}`}>
-          <span className={`m-kpi-num tone-stopped${stoppedAndStuckCount === 0 ? ' is-zero' : ''}`} data-testid="kpi-stop">{stoppedAndStuckCount}</span>
+        <div className={`m-kpi${liveSummary.mobileKpi.stoppedAndStuck === 0 ? ' is-zero' : ''}`}>
+          <span className={`m-kpi-num tone-stopped${liveSummary.mobileKpi.stoppedAndStuck === 0 ? ' is-zero' : ''}`} data-testid="kpi-stop">{liveSummary.mobileKpi.stoppedAndStuck}</span>
           <span className="m-kpi-lbl">停住了</span>
         </div>
-        <div className={`m-kpi${unread.length === 0 ? ' is-zero' : ''}`}>
-          <span className={`m-kpi-num tone-result${unread.length === 0 ? ' is-zero' : ''}`} data-testid="kpi-res">{unread.length}</span>
+        <div className={`m-kpi${liveSummary.mobileKpi.result === 0 ? ' is-zero' : ''}`}>
+          <span className={`m-kpi-num tone-result${liveSummary.mobileKpi.result === 0 ? ' is-zero' : ''}`} data-testid="kpi-res">{liveSummary.mobileKpi.result}</span>
           <span className="m-kpi-lbl">有结果</span>
         </div>
-        <div className={`m-kpi${running.length === 0 ? ' is-zero' : ''}`}>
-          <span className={`m-kpi-num tone-running${running.length === 0 ? ' is-zero' : ''}`} data-testid="kpi-run">{running.length}</span>
+        <div className={`m-kpi${liveSummary.mobileKpi.running === 0 ? ' is-zero' : ''}`}>
+          <span className={`m-kpi-num tone-running${liveSummary.mobileKpi.running === 0 ? ' is-zero' : ''}`} data-testid="kpi-run">{liveSummary.mobileKpi.running}</span>
           <span className="m-kpi-lbl">在做</span>
         </div>
       </div>
@@ -1097,7 +1079,7 @@ const Board: React.FC = () => {
         </section>
       ) : null}
       <div className="nb-mrail">{rail}</div>
-      {!topics.length ? (
+      {showEmptyBoard ? (
         <div className="nb-empty">
           <b>还没有话题</b>
           <span>在飞书发一条任务，或点消息大厅右上角「+」新建话题。</span>
@@ -1151,7 +1133,7 @@ const Board: React.FC = () => {
           <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} p={t.project_key ? projectMap.get(t.project_key) : undefined} qKeys={qKeys} />)}</div>
         </>
       ) : null}
-      {!topics.length ? (
+      {showEmptyBoard ? (
         <div className="nb-empty">
           <b>还没有话题</b>
           <span>在飞书发一条任务，或点左侧新建话题。</span>
