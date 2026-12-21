@@ -4,10 +4,7 @@
 one read of the disk they make is lead_starts' (a member's task records), as the method it was had made."""
 from __future__ import annotations
 
-import collections
-import os
 import re
-import threading
 import time
 from bisect import bisect_left, bisect_right
 
@@ -26,7 +23,7 @@ from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import ENDED, RUNNING
 from covey.core.text import cut, local_links, no_paths
-from covey.core.topics import topic_file, topic_number, topic_title
+from covey.core.topics import topic_file, topic_number, topic_number_index, topic_title
 
 PAIR_SLACK = 300  # Seconds after a task's record was last written that an answer line with no other task may still be its own (pair).
 # An answer line written more than this after the last moment its ended task's timings know of is not of that run: the record
@@ -455,68 +452,6 @@ def web_question_context(each) -> str:
 MAX_SOURCE_TOPICS = 6
 _TOPIC_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])T(\d{1,6})(?![A-Za-z0-9_])")
 _RAW_TOPIC_NUM_RE = re.compile(r"^[Tt](\d{1,6})$")
-_TOPIC_INDEX_LOCK = threading.Lock()
-_TOPIC_INDEX_TTL = 60.0
-_TOPIC_INDEX_SETTLE = 2.0
-_TOPIC_INDEX_MAX_STATES = 16
-# str(topics_dir) -> (stamp, settled, checked_at, known_folders, by_chat_num, by_num)
-_TOPIC_INDEX_CACHE: collections.OrderedDict = collections.OrderedDict()
-
-
-def _topic_number_index(state) -> tuple[dict[tuple[str, int], str], dict[int, tuple[str, str]]]:
-    """Incremental directory-mtime-validated index of ``<state>/topics/*/topic.json`` -> T number, supporting O(1)
-    positive lookups and O(1) negative misses without repeated full directory scans on network storage."""
-    base = Path(state) / "topics"
-    try:
-        st = os.stat(base)
-    except OSError:
-        return {}, {}
-    key = str(base)
-    stamp = (st.st_ino, st.st_mtime_ns)
-    now_mono = time.monotonic()
-    with _TOPIC_INDEX_LOCK:
-        cached = _TOPIC_INDEX_CACHE.get(key)
-        if cached is not None:
-            _TOPIC_INDEX_CACHE.move_to_end(key)
-            if cached[0] == stamp and cached[1] and (now_mono - cached[2]) < _TOPIC_INDEX_TTL:
-                return cached[4], cached[5]
-            known = dict(cached[3])
-        else:
-            known = {}
-
-    try:
-        with os.scandir(base) as entries:
-            names = {entry.name for entry in entries if entry.name != "aliases" and entry.is_dir()}
-    except OSError:
-        return {}, {}
-
-    updated: dict[str, tuple[int, str]] = {}
-    for name in names:
-        prev = known.get(name)
-        if prev is not None and prev[0] > 0:
-            updated[name] = prev
-            continue
-        data = read_object(base / name / "topic.json")
-        num = data.get("topic_number")
-        if type(num) is int and num > 0:
-            updated[name] = (num, str(data.get("chat_id") or ""))
-        else:
-            updated[name] = (0, "")
-
-    by_chat_num: dict[tuple[str, int], str] = {}
-    by_num: dict[int, tuple[str, str]] = {}
-    for name, (num, tchat) in updated.items():
-        if num > 0:
-            by_chat_num[(tchat, num)] = name
-            by_num.setdefault(num, (name, tchat))
-
-    settled = (time.time() - st.st_mtime) >= _TOPIC_INDEX_SETTLE
-    with _TOPIC_INDEX_LOCK:
-        _TOPIC_INDEX_CACHE[key] = (stamp, settled, time.monotonic(), updated, by_chat_num, by_num)
-        _TOPIC_INDEX_CACHE.move_to_end(key)
-        while len(_TOPIC_INDEX_CACHE) > _TOPIC_INDEX_MAX_STATES:
-            _TOPIC_INDEX_CACHE.popitem(last=False)
-    return by_chat_num, by_num
 
 
 def _asking_job_record(row, records=(), state=None) -> dict | None:
@@ -534,15 +469,18 @@ def _asking_job_record(row, records=(), state=None) -> dict | None:
     return None
 
 
-def resolve_question_sources(row, topic: str, records=(), *, project: str = "", state=None) -> tuple[list[dict], int]:
+def resolve_question_sources(row, topic: str, records=(), *, project: str = "", state=None,
+                             limit: int = MAX_SOURCE_TOPICS) -> tuple[list[dict], int]:
     """Resolve source member topics for question ``row`` via the 5-level priority chain, deduplicated and capped at
-    ``MAX_SOURCE_TOPICS`` with an explicit count of omitted overflow entries:
+    ``limit`` (default ``MAX_SOURCE_TOPICS``) with an explicit count of omitted overflow entries. Stops before heavier
+    lower-priority scans (asking job, inbox/archive receipts, text inference) once ``limit`` sources are already collected:
     1. explicit ``source_topics`` on ``row``
     2. ``deploy.topics`` / ``approval.topics`` on questions
     3. asking job's ``handoff_ref.from_room``
     4. member topics from this lead turn's taken inbox receipts
     5. ``Txxxx`` references mentioned in ``summary`` / ``context`` / ``decision_pack`` (marked ``inferred=True``).
     """
+    cap = max(1, int(limit))
     chat = str(row.get("chat_id") or "").strip()
     pid = str(project or "").strip()
     if not pid and state is not None and topic:
@@ -551,20 +489,19 @@ def resolve_question_sources(row, topic: str, records=(), *, project: str = "", 
             pid = str(lead_rec.get("id") or "")
     proj_rec = projects.read_record(state, pid, readonly=True) if (state is not None and pid) else None
     project_threads = set(proj_rec.get("threads") or ()) if isinstance(proj_rec, dict) else set()
-    num_index: tuple[dict[tuple[str, int], str], dict[int, tuple[str, str]]] | None = None
+    num_index = None
 
     def _by_number(num: int) -> str:
         nonlocal num_index
         if state is None or num <= 0:
             return ""
         if num_index is None:
-            num_index = _topic_number_index(state)
-        by_chat_num, by_num = num_index
+            num_index = topic_number_index(state)
         if chat:
-            tid = by_chat_num.get((chat, num), "")
+            tid = num_index.by_chat_num.get((chat, num), "")
             if tid:
                 return tid
-        found = by_num.get(num)
+        found = num_index.by_num.get(num)
         if found and (not chat or found[1] == chat or found[0] in project_threads):
             return found[0]
         return ""
@@ -610,29 +547,34 @@ def resolve_question_sources(row, topic: str, records=(), *, project: str = "", 
                 for raw in scope.get("topics") or ():
                     _add(_resolve_ref(raw))
 
-    # Level 3: asking job's handoff_ref.from_room.
-    asking_job = _asking_job_record(row, records, state)
-    if isinstance(asking_job, dict):
-        href = asking_job.get("handoff_ref")
-        frm = str(href.get("from_room") or "") if isinstance(href, dict) else ""
-        if frm.startswith("topic:"):
-            _add(_resolve_ref(frm[6:]))
+    # Level 3: asking job's handoff_ref.from_room (skip once cap is already satisfied).
+    asking_job = None
+    if len(collected) < cap:
+        asking_job = _asking_job_record(row, records, state)
+        if isinstance(asking_job, dict):
+            href = asking_job.get("handoff_ref")
+            frm = str(href.get("from_room") or "") if isinstance(href, dict) else ""
+            if frm.startswith("topic:"):
+                _add(_resolve_ref(frm[6:]))
 
-    # Level 4: member topics from this lead turn's taken inbox receipts.
-    qkey = str(row.get("job_key") or "")
-    if not qkey and isinstance(asking_job, dict):
-        qkey = str(asking_job.get("key") or "")
-    is_lead_owner = (
-        row.get("origin") == "project_ask"
-        or (isinstance(proj_rec, dict) and str(proj_rec.get("lead_topic_id") or "") == topic)
-    )
-    if state is not None and pid and qkey and is_lead_owner:
-        for item in project_lead.taken_receipts(state, pid, qkey):
-            if isinstance(item, dict):
-                _add(_resolve_ref(item.get("thread")))
+    # Level 4: member topics from this lead turn's taken inbox receipts (skip once cap is already satisfied).
+    if len(collected) < cap and state is not None and pid:
+        qkey = str(row.get("job_key") or "")
+        if not qkey and isinstance(asking_job, dict):
+            qkey = str(asking_job.get("key") or "")
+        is_lead_owner = (
+            row.get("origin") == "project_ask"
+            or (isinstance(proj_rec, dict) and str(proj_rec.get("lead_topic_id") or "") == topic)
+        )
+        if qkey and is_lead_owner:
+            for item in project_lead.taken_receipts(state, pid, qkey):
+                if isinstance(item, dict):
+                    _add(_resolve_ref(item.get("thread")))
+                    if len(collected) >= cap:
+                        break
 
-    # Level 5: Txxxx references extracted from summary / context / decision_pack text (existing topics only).
-    if state is not None:
+    # Level 5: Txxxx references extracted from summary / context / decision_pack text (skip once cap is satisfied).
+    if len(collected) < cap and state is not None:
         chunks: list[str] = []
         if isinstance(row.get("summary"), str) and row["summary"]:
             chunks.append(row["summary"])
@@ -651,9 +593,9 @@ def resolve_question_sources(row, topic: str, records=(), *, project: str = "", 
             for match in _TOPIC_NUM_RE.finditer(chunk):
                 _add(_resolve_ref("T" + match.group(1), require_existing=True), inferred=True)
 
-    omitted = max(0, len(collected) - MAX_SOURCE_TOPICS)
+    omitted = max(0, len(collected) - cap)
     items: list[dict] = []
-    for tid, inferred, auto_linked in collected[:MAX_SOURCE_TOPICS]:
+    for tid, inferred, auto_linked in collected[:cap]:
         num = topic_number(Path(state), tid) if state is not None else 0
         raw_title = topic_title(Path(state), tid) if state is not None else ""
         title = cut(scrub_inline_text(raw_title, state, chat), 80) if raw_title else ""

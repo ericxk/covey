@@ -70,7 +70,8 @@ class GroupTopicReadonlyTest(UnifiedCase):
         self.addCleanup(butler_search._checkpoints.clear)
         self.addCleanup(topic_links._index_cache.clear)
         self.addCleanup(butler_tools._numbers.clear)
-        self.addCleanup(butler_topics._numbered.clear)
+        from covey.core import topics as core_topics
+        self.addCleanup(core_topics.clear_topic_number_index)
         self.turns = 0
 
     def register_open_group(self, chat_id, *, title="", names=None, left=False):

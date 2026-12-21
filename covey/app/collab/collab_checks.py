@@ -28,7 +28,7 @@ from covey.core.harness import backend_capabilities
 from covey.core.jobs import never_started, stopped_by_owner, topic_job_records
 from covey.core.state import read_object
 from covey.core.statuses import ENDED, RUNNING
-from covey.core.topics import label_title, retired_topic, topic_file, topic_files, topic_label
+from covey.core.topics import find_topic_by_number, label_title, retired_topic, topic_file, topic_label
 
 IDLE, BUSY = "idle", "busy"
 
@@ -133,12 +133,9 @@ def resolve(state, chat, name, here="") -> str:
     number = NUMBER.fullmatch(text)
     if not number:
         return ""
-    for path in topic_files(state):
-        if collab.is_channel(path.parent.name):
-            continue
-        data = read_object(path)
-        if data.get("topic_number") == int(number.group(1)) and data.get("chat_id") == chat:
-            return str(data.get("topic_id") or path.parent.name)
+    found = find_topic_by_number(state, int(number.group(1)), chat_id=chat)
+    if found and not collab.is_channel(found["topic_id"]):
+        return str(found.get("topic_id") or "")
     return ""
 
 

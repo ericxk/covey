@@ -252,6 +252,12 @@ class StaleCard(ValueError):
         super().__init__(STALE_TEXT)
 
 
+class CardNotice(ValueError):
+    """A click whose request is already satisfied or in progress (such as a repeat click on an already-submitted
+    question): app/app.py card_action_failed replies with its message directly instead of prefixing "…没办成：".
+    Subclasses ValueError so non-card callers keep catching ValueError uniformly."""
+
+
 def tell_stale(messenger, profile, event, voice) -> None:
     """STALE_TEXT as a reply to the clicked card (in its thread when it is in one), once per click: keyed by the click's
     event, so a replayed one says nothing more. Nothing else: no record or card is written."""

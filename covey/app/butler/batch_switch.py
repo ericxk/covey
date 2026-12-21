@@ -41,7 +41,7 @@ from covey.core.butler_opened import request_token
 from covey.core.locks import resource_lock
 from covey.core.process import is_owned, process_identity
 from covey.core.state import Unreadable, claim_once, keyed_json_path, read_for_write, read_object, write_json
-from covey.core.topics import topic_files, topic_label, topic_title
+from covey.core.topics import topic_label, topic_number_index, topic_title
 from covey.feishu.messenger import unsent_outcome
 from covey.feishu.transport import NOT_SENT
 
@@ -284,26 +284,19 @@ def taken(target, answer) -> dict:
 
 
 def numbered(state_dir, chat, names) -> dict:
-    """{name: topic id} of the names that are T numbers of ``chat``'s topics, in one pass over the topics (app/butler/butler_topics.py
-    ``topic_ref`` reads them all for each number; a batch names up to MOST)."""
+    """{name: topic id} of the names that are T numbers of ``chat``'s topics, backed by the shared incremental index."""
     import re
 
-    wanted = {}
+    index = topic_number_index(state_dir)
+    target_chat = str(chat or "")
+    ids = {}
     for name in names:
         found = re.fullmatch(r"[Tt]?(\d+)", name)
-        if found:
-            wanted.setdefault(int(found.group(1)), []).append(name)
-    ids = {}
-    if not wanted:
-        return ids
-    for topic_json in topic_files(state_dir):
-        data = read_object(topic_json)
-        number = data.get("topic_number")
-        if type(number) is int and number in wanted and data.get("chat_id") == chat and data.get("topic_id"):
-            for name in wanted.pop(number):
-                ids[name] = str(data["topic_id"])
-            if not wanted:
-                break
+        if not found:
+            continue
+        tid = index.by_chat_num.get((target_chat, int(found.group(1))), "")
+        if tid:
+            ids[name] = tid
     return ids
 
 

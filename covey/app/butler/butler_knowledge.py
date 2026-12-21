@@ -33,7 +33,7 @@ from covey.app.butler.butler_tools import workspace_spaces
 from covey.core import knowledge, limits, memory_gate, memstore, projects
 from covey.core.jobs import job_path, read_job_record
 from covey.core.process import stop_group
-from covey.core.state import read_object
+from covey.core.topics import find_topic_by_number
 
 HISTORY_TIMEOUT = 70  # Seconds.
 HISTORY_BYTES = 20 * 1024
@@ -188,9 +188,9 @@ def _topic_of(state_dir, name):
     if re.fullmatch(r"[A-Za-z0-9_.-]+", name) and (base / name).is_dir():
         return name
     if name[:1] in ("T", "t") and TOPIC_REF.fullmatch(name):
-        for path in sorted(base.glob("*/topic.json")):
-            if read_object(path).get("topic_number") == int(name[1:]):
-                return path.parent.name
+        found = find_topic_by_number(state_dir, name)
+        if found:
+            return str(found["topic_id"])
     return ""
 
 

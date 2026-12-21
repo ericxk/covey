@@ -49,10 +49,12 @@ from covey.core.state import read_object, write_private_text
 from covey.core.store import update_question
 from covey.core.message_ref import is_feishu_message_id, is_owner_direct_message_id
 from covey.core.text import literal
-from covey.core.topics import find_topic_by_number, remember_topic_message, route_message, topic_file, topic_label, topic_title
+from covey.core.topics import (find_topic_by_number, remember_topic_message, route_message, topic_file, topic_label,
+                               topic_number_index, topic_title)
 from covey.feishu.messenger import CardAbout, CardWriteOp, deliver_card
 
 MIRROR_OUTPUT_BYTES = 12000  # A longer output goes on cards of its own before the top-level question card.
+FEISHU_SOURCE_LIMIT = 3  # Feishu cards render at most 2 source chips plus total count; stop heavy scans once 3 are known.
 
 
 def _resolve_thread_url(state_dir, topic_id: str, profile) -> str:
@@ -69,6 +71,12 @@ def _resolve_thread_url(state_dir, topic_id: str, profile) -> str:
     return topic_links.thread_link(tchat, saved_thread) if saved_thread and tchat else ""
 
 
+def _escape_card_text(text: str) -> str:
+    """Strip raw Markdown/secrets and escape ``text`` line-by-line while preserving real newlines."""
+    lines = [line.strip() for line in plain_markdown(text).replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")]
+    return "\n".join(literal(line) for line in lines)
+
+
 def _linkify_card_text(text: str, state_dir, chat_id: str, topic_id: str, profile) -> str:
     """Strip raw Markdown/secrets, escape ``text`` line-by-line (preserving real newlines) and turn active ``Txxxx``
     mentions into Feishu applinks; return '' when no link was added."""
@@ -76,14 +84,13 @@ def _linkify_card_text(text: str, state_dir, chat_id: str, topic_id: str, profil
 
     if not text or "T" not in text:
         return ""
-    lines = [line.strip() for line in plain_markdown(text).replace("\r\n", "\n").replace("\r", "\n").strip().split("\n")]
-    escaped = "\n".join(literal(line) for line in lines)
+    escaped = _escape_card_text(text)
     fetch_fn = None if profile is not None else (lambda *_args, **_kw: {})
     linked = topic_links.linkify(escaped, state_dir, chat_id, profile=profile, fetch=fetch_fn, skip=(topic_id,))
     return linked if linked != escaped else ""
 
 
-def _scope_topic_links(q: dict, state_dir, chat_id: str, profile) -> list[str]:
+def _scope_topic_links(q: dict, state_dir, chat_id: str, profile, index=None) -> list[str]:
     """Turn ``deploy.topics`` / ``approval.topics`` on question ``q`` into clickable Feishu links (or escaped labels)."""
     raws: list[str] = []
     for scope_key in ("deploy", "approval"):
@@ -98,9 +105,17 @@ def _scope_topic_links(q: dict, state_dir, chat_id: str, profile) -> list[str]:
     for ref in raws:
         tid = ""
         if ref.upper().startswith("T") and ref[1:].isdigit():
-            found = find_topic_by_number(state_dir, ref)
-            if found and (not chat_id or str(found.get("chat_id") or "") == chat_id):
-                tid = str(found["topic_id"])
+            num = int(ref[1:])
+            if index is not None:
+                if chat_id:
+                    tid = index.by_chat_num.get((chat_id, num), "")
+                else:
+                    found_pair = index.by_num.get(num)
+                    tid = found_pair[0] if found_pair else ""
+            else:
+                found = find_topic_by_number(state_dir, ref, chat_id)
+                if found:
+                    tid = str(found["topic_id"])
         elif "/" not in ref and "\\" not in ref and not ref.startswith(".") and topic_file(Path(state_dir), ref).is_file():
             tid = ref
         label = (topic_label(Path(state_dir), tid) if tid else "") or ref
@@ -112,8 +127,9 @@ def _scope_topic_links(q: dict, state_dir, chat_id: str, profile) -> list[str]:
 def owner_view(ctx, record):
     """``record`` as its cards draw it (core/memory_words.py question_view): in the owner's private chat the memory short
     codes in its words are their entries' titles; the ids and the options' labels, which an answer is matched by, as they
-    are. Also injects transient display provenance (``SOURCE_LINKS``, deep ``WEB_URL`` and linkified background text).
-    The record itself is never changed."""
+    are. Also injects transient display provenance (``SOURCE_LINKS``, deep ``WEB_URL`` and linkified background text)
+    for open pending forms only; settled cards skip those scans completely. The record itself is never changed."""
+    from covey.app import topic_links
     from covey.app.web.web_pairing import resolve_question_sources
 
     view = memory_words.question_view(record, ctx.state_dir)
@@ -121,6 +137,9 @@ def owner_view(ctx, record):
     line = settled_by(ctx.state_dir, record)
     if line:
         extra[BY_LINE] = line
+    if record.get("status") != "pending" or record.get("display_pending"):
+        return {**view, **extra} if extra else view
+
     topic_id = str(record.get("topic_id") or "").strip()
     chat_id = str(record.get("chat_id") or "").strip()
     profile = getattr(ctx, "profile", None)
@@ -133,7 +152,9 @@ def owner_view(ctx, record):
     if url:
         extra[WEB_URL] = url
 
-    source_items, source_omitted = resolve_question_sources(record, topic_id, project=project_id, state=ctx.state_dir)
+    source_items, source_omitted = resolve_question_sources(
+        record, topic_id, project=project_id, state=ctx.state_dir, limit=FEISHU_SOURCE_LIMIT,
+    )
     if source_items:
         links = [
             {
@@ -147,29 +168,57 @@ def owner_view(ctx, record):
         extra[SOURCE_LINKS] = links
         extra[SOURCE_TOTAL] = len(links) + source_omitted
 
+    # Batch-linkify summary and all question background fields in a single topic_links pass.
+    slots: list[tuple[str, int, str, str]] = []
     raw_summary = view.get("summary")
-    if isinstance(raw_summary, str) and raw_summary.strip():
-        linked_summary = _linkify_card_text(raw_summary, ctx.state_dir, chat_id, topic_id, profile)
-        if linked_summary:
-            extra[SUMMARY_LINKED] = linked_summary
+    if isinstance(raw_summary, str) and raw_summary.strip() and "T" in raw_summary:
+        slots.append(("summary", -1, "", _escape_card_text(raw_summary)))
 
     raw_qs = view.get("questions")
     if isinstance(raw_qs, list) and raw_qs:
-        updated_qs = []
-        qs_changed = False
-        for q in raw_qs:
+        for idx, q in enumerate(raw_qs):
             if not isinstance(q, dict):
-                updated_qs.append(q)
                 continue
-            linked_fields: dict[str, str] = {}
             pack = q.get("decision_pack") if isinstance(q.get("decision_pack"), dict) else {}
             for key in ("context", "background", "evidence", "cost"):
                 text_val = pack.get(key) if (key != "context" and isinstance(pack.get(key), str) and pack[key].strip()) else q.get(key)
-                if isinstance(text_val, str) and text_val.strip():
-                    linked_val = _linkify_card_text(text_val, ctx.state_dir, chat_id, topic_id, profile)
-                    if linked_val:
-                        linked_fields[key] = linked_val
-            scope_links = _scope_topic_links(q, ctx.state_dir, chat_id, profile)
+                if isinstance(text_val, str) and text_val.strip() and "T" in text_val:
+                    slots.append(("field", idx, key, _escape_card_text(text_val)))
+
+    linked_by_question: dict[int, dict[str, str]] = {}
+    if slots:
+        fetch_fn = None if profile is not None else (lambda *_args, **_kw: {})
+        linked_all = topic_links.linkify_many(
+            [escaped for _, _, _, escaped in slots],
+            ctx.state_dir,
+            chat_id,
+            profile=profile,
+            fetch=fetch_fn,
+            skip=(topic_id,),
+        )
+        for (kind, idx, key, escaped), linked_val in zip(slots, linked_all):
+            if linked_val != escaped:
+                if kind == "summary":
+                    extra[SUMMARY_LINKED] = linked_val
+                else:
+                    linked_by_question.setdefault(idx, {})[key] = linked_val
+
+    if isinstance(raw_qs, list) and raw_qs:
+        num_index = None
+        updated_qs = []
+        qs_changed = False
+        for idx, q in enumerate(raw_qs):
+            if not isinstance(q, dict):
+                updated_qs.append(q)
+                continue
+            linked_fields = linked_by_question.get(idx) or {}
+            has_scope = any(
+                isinstance(q.get(sk), dict) and q[sk].get("topics")
+                for sk in ("deploy", "approval")
+            )
+            if has_scope and num_index is None:
+                num_index = topic_number_index(ctx.state_dir)
+            scope_links = _scope_topic_links(q, ctx.state_dir, chat_id, profile, index=num_index) if has_scope else []
             if linked_fields or scope_links:
                 qs_changed = True
                 updated_qs.append({
@@ -210,15 +259,21 @@ def settled_by(state_dir, record) -> str:
                         by_line.WEB if by.get("channel") == "web" else "")
 
 
+def _top_fit_from_view(ctx, view, files=None):
+    """Build ``mirror_fit`` from an already-computed ``owner_view`` to avoid recomputing view links twice."""
+    return mirror_fit(view, topic_label(ctx.state_dir, view["topic_id"]), view.get("mirror_output") or "",
+                      ask=view.get("mirror_ask"), files=files)
+
+
 def standalone_card(ctx, record):
     """The standalone card of ``record``, its topic named on it; drawn as the top-level copy when it
     is at the top level itself (``at_top``)."""
-    record = owner_view(ctx, record)
-    if record.get("at_top"):
-        return top_card(ctx, record)
+    view = owner_view(ctx, record)
+    if view.get("at_top"):
+        return _top_fit_from_view(ctx, view).card
     # In its topic's thread it opens with the topic's row, as the topic's other cards do (docs/ui.md 5.2 问题卡).
-    return question_card(record, topic_label(ctx.state_dir, record["topic_id"]),
-                         topic_title(ctx.state_dir, record["topic_id"]))
+    return question_card(view, topic_label(ctx.state_dir, view["topic_id"]),
+                         topic_title(ctx.state_dir, view["topic_id"]))
 
 
 def top_card(ctx, record, files=None):
@@ -229,9 +284,7 @@ def top_card(ctx, record, files=None):
 
 def top_fit(ctx, record, files=None):
     """``top_card`` as cards/question_cards.py mirror_fit draws it: the card, and whether it holds all of it."""
-    record = owner_view(ctx, record)
-    return mirror_fit(record, topic_label(ctx.state_dir, record["topic_id"]), record.get("mirror_output") or "",
-                      ask=record.get("mirror_ask"), files=files)
+    return _top_fit_from_view(ctx, owner_view(ctx, record), files)
 
 
 QUESTION_CARD, QUESTION_COPY = "问题卡", "问题卡副本"
@@ -513,13 +566,16 @@ class QuestionDisplay:
         path = ctx.state_dir / "questions" / (token + ".json")
         text = "" if self._answer_at_top(ctx, record, place, job) else str(output or "").strip()
         apart = len(text.encode("utf-8")) > MIRROR_OUTPUT_BYTES
+        # Precompute owner_view once outside question_card_lock so mirror sizing and card publishing never double-scan.
+        base_view = owner_view(ctx, record)
         with question_card_lock(path):
             files, drawn = self.copy_files(ctx, record)
+            fit = None
             if text and not apart:
                 # The copy with the output on it past a card's room (the owner's words, many long questions, samples,
                 # 产物): the output goes apart first, before a sample is left out (mirror_fit ``whole``), so the copy
                 # itself is never refused and shows what it can.
-                fit = top_fit(ctx, {**record, "mirror_output": text, **({"mirror_ask": ask} if ask else {})}, files)
+                fit = _top_fit_from_view(ctx, {**base_view, "mirror_output": text, **({"mirror_ask": ask} if ask else {})}, files)
                 apart = not (fit.whole and fits(fit.card, cardkit=True))
             current = update_question(path, lambda r: None if r.get("mirror_state") else
                                       {**r, "mirror_state": "creating", "mirror_output": "" if apart else text,
@@ -543,8 +599,18 @@ class QuestionDisplay:
 
             about = CardAbout(QUESTION_COPY, quiet=quiet, where=lambda: answer_where(
                 ctx, record, copy=True, link=lambda words: self.linked(ctx, chat, words)))
+            if not apart and fit is not None and current.get("status") == base_view.get("status"):
+                card = fit.card
+            elif current.get("status") == base_view.get("status"):
+                synced_view = {
+                    **base_view,
+                    **{k: current[k] for k in ("mirror_state", "mirror_output", "mirror_ask") if k in current},
+                }
+                card = _top_fit_from_view(ctx, synced_view, files).card
+            else:
+                card = top_card(ctx, current, files)
             try:
-                self.messenger.publish_card(top, chat, "question-top-" + token, top_card(ctx, current, files),
+                self.messenger.publish_card(top, chat, "question-top-" + token, card,
                                             on_sent=remember, voice=self.voice, about=about)
             except Exception as exc:  # noqa: BLE001 - as unconfirmed: never sent again
                 self.runtime.log(f"question top-level copy failed token={token[:10]}: {type(exc).__name__}")
@@ -616,16 +682,22 @@ class QuestionDisplay:
         path = ctx.state_dir / "browse-cards" / (self.voice.safe_key(mid) + ".json")
         files = drawn = None
         try:
+            # Build owner_view and initial card outside the cross-process card lock so heavy lookups never block card writes.
+            view = owner_view(ctx, record)
+            files, drawn = self.copy_files(ctx, record)
+            card = _top_fit_from_view(ctx, view, files).card
             with resource_lock("card", record.get("mirror_card_id") or mid):
-                # Read under the card's lock: a repaint racing the upload's end (repaint_copy) goes first or waits,
-                # so the last write shows the ledger as it ends, never 上传中 after the links.
-                files, drawn = self.copy_files(ctx, record)
+                # Re-check upload ledger under the card lock: a repaint racing upload completion still draws the final state.
+                latest_files, latest_drawn = self.copy_files(ctx, record)
+                if latest_drawn != drawn:
+                    files, drawn = latest_files, latest_drawn
+                    card = _top_fit_from_view(ctx, view, files).card
                 saved = json.loads(path.read_text())
                 if saved.get("question_token") != record.get("token"):
                     raise ValueError("问题卡片归属不一致")
                 sequence = reserve(file_card(path, saved))
                 result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile, card_id=saved["card_id"],
-                                      card=top_card(ctx, record, files), sequence=sequence,
+                                      card=card, sequence=sequence,
                                       key=f"question-top-{record['token']}-{sequence}")
             if not result.ok:
                 raise RuntimeError("顶层问题卡更新未确认")
@@ -896,6 +968,8 @@ class QuestionDisplay:
         allowed_chats = {record['chat_id']}
         if record.get('delivery_chat_id'):
             allowed_chats.add(record['delivery_chat_id'])
+        # Build the card outside the cross-process card lock so card construction never blocks sequence reservation/delivery.
+        card = standalone_card(ctx, record)
         with resource_lock('card', record['card_id']):
             saved = json.loads(path.read_text())
             if (saved.get('card_id') != record['card_id'] or saved.get('topic_id') != ctx.topic_id
@@ -904,7 +978,7 @@ class QuestionDisplay:
             # Reserve even a failed update's sequence: its network outcome may be unknown.
             sequence = reserve(file_card(path, saved))
             result = deliver_card(self.messenger, CardWriteOp.PUT, ctx.profile, card_id=saved['card_id'],
-                                  card=standalone_card(ctx, record), sequence=sequence,
+                                  card=card, sequence=sequence,
                                   key=f"question-{record['token']}-{sequence}")
             if not result.ok:
                 raise RuntimeError('问题卡片更新未确认')
@@ -920,10 +994,12 @@ class QuestionDisplay:
                     or record.get('continuation_job_id') != job.job_id or record.get('delivery_state') == status):
                 return None
             return {**record, 'delivery_state': status}
-        with question_card_lock(path):
-            with resource_lock('question', path):
-                if not path.exists():
-                    return
-                record = update_question(path, moved_on, expected={'answered'})
-            if record:
-                self.questions.paint_question_state(ctx, record)
+        # Persist the continuation state transition under the short record lock first so card repaints never stall it.
+        with resource_lock('question', path):
+            if not path.exists():
+                return
+            record = update_question(path, moved_on, expected={'answered'})
+        if record:
+            with question_card_lock(path):
+                latest = read_object(path) or record
+                self.questions.paint_question_state(ctx, latest)

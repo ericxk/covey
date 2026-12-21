@@ -24,6 +24,7 @@ from covey.app import butler_reactions
 from covey.app.project import project_approvals, project_context
 from covey.app.memory import memory_proof
 from covey.app.nodes import device_files
+from covey.app.card_actions import CardNotice
 from covey.app.card_lanes import after_ack, deferring, in_collecting
 from covey.core.turn_words import retry_hint
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
@@ -357,20 +358,30 @@ class Questions:
             from covey.core import triage as core_triage
 
             if core_triage.answering(record, time.time()):
-                raise ValueError("负责人正在提交这个问题的回答，请稍候查看结果")
+                raise CardNotice("负责人正在提交这个问题的回答，请稍候查看结果")
             if core_triage.held(record):
                 raise ValueError("这个问题当前正由专项负责人处理，请稍候或先接管话题后再回答")
         self.require_delivered_question(ctx, record)
         if record["status"] == "submitting" and token in self.answering:
             live = self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"])
             to_live = live is not None and not getattr(live.backend_control, "remote", False)
-            raise ValueError("回答已提交，正在送给任务；不会重复发送" if to_live else "回答已提交，正在创建后续任务；不会重复发送")
+            raise CardNotice("回答已提交，正在送给任务，无需重复提交。" if to_live else "回答已提交，正在创建后续任务，无需重复提交。")
         if record["status"] in {"submitting", "uncertain"}:
-            raise ValueError("上次回答已保存，但送达状态未确认；请先核查任务，不会重复发送")
+            raise CardNotice("上次回答已保存，但送达状态未确认；请先核查任务，不会重复发送。")
         if record["status"] == SET_ASIDE:
             raise ValueError(SET_ASIDE_ANSWER)
         if record["status"] != "pending":
-            raise ValueError("该问题已经提交，不能重复回答；可在话题中补充新的要求")
+            job_id = record.get("continuation_job_id")
+            delivery = record.get("delivery_state")
+            if job_id:
+                stage = {
+                    "queued": f"（已进入后续任务 #{job_id}）",
+                    "running": f"（后续任务 #{job_id} 正在执行）",
+                    "done": f"（后续任务 #{job_id} 已完成）",
+                }.get(delivery, f"（后续任务 #{job_id}）")
+            else:
+                stage = ""
+            raise CardNotice(f"该问题已经提交{stage}，不会重复提交；如需补充，请直接在话题里说。")
 
     def _submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None, owner_action_token=""):
         path = question_path(ctx, token)
@@ -668,18 +679,25 @@ class Questions:
                 self.paint_question_state(ctx, record)
 
     def _commit_answer(self, ctx, chat, token, record, path, notes, feedback, paint=True):
-        """The answer delivered: its record answered, its card painted so (not ``paint``: a web answer's, which ``_paint_now`` paints
-        after its ack), the checkpoint's questions reconciled and the earlier notice card told."""
-        with question_card_lock(path):  # A repeated click repaints from the record after this paint, not before.
-            committed = transition_question(path, {"submitting"}, status="answered",
-                delivery_state=record["delivery_state"], **({"continuation_job_id": record["continuation_job_id"]} if "continuation_job_id" in record else {}))
-            if committed and paint:
-                self.paint_question_state(ctx, committed)
+        """The answer delivered: commit the record to answered under the short record lock first so in-flight card
+        repaints never block state progression, then repaint from the latest persisted record."""
+        committed = transition_question(
+            path,
+            {"submitting"},
+            status="answered",
+            delivery_state=record["delivery_state"],
+            **({"continuation_job_id": record["continuation_job_id"]} if "continuation_job_id" in record else {}),
+        )
         if committed:
+            self.answering.discard(token)
             router = getattr(self.runtime, "text_router", None)
             if router is not None:
                 router.mark_question_closed_everywhere(token)
             self.reconcile_checkpoint_questions(ctx, chat)
+        if committed and paint:
+            with question_card_lock(path):
+                latest = read_object(path) or committed
+                self.paint_question_state(ctx, latest)
         if record.get("answer_notice_message_id"):
             # The earlier "not submitted yet" card now says the answer went through.
             notice = "问题反馈已提交，原问题未获回答或授权" if feedback else "回答已提交"
@@ -811,8 +829,8 @@ class Questions:
                 raise QuestionFolded(folded_refusal(record))
             if record.get("status") != "pending":
                 if night_auto_advance.auto_answered(record):
-                    raise ValueError("刚才已按推荐项继续执行，可点卡片上的「停下来」或「改选」处理")
-                raise ValueError("这组问题已处理，无需暂停自动推进")
+                    raise CardNotice("刚才已按推荐项继续执行，可点卡片上的「停下来」或「改选」处理")
+                raise CardNotice("这组问题已处理，无需暂停自动推进")
             if record.get(night_auto_advance.HELD) is True and night_auto_advance.plan(record) is None:
                 return False
             updated = update_question(path, _hold, expected={"pending"})

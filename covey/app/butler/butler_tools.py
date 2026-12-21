@@ -361,7 +361,7 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=Fa
             # Resolve T-numbers via the cached number index + single-topic job lookup instead of loading every topic in chat.
             tid = butler_topics.numbered_topic(env.state_dir, chat, wanted)
             if not tid:
-                legacy = butler_topics._numbered.get((str(env.state_dir), "", wanted))
+                legacy = butler_topics.numbered_topic(env.state_dir, "", wanted)
                 if legacy and topic_data(env, legacy).get("topic_number") == wanted:
                     tid = legacy
             if tid and not butler.traits(tid, chat).coordinator and not collab.is_channel(tid):

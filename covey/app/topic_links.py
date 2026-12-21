@@ -16,7 +16,11 @@ relay's call it (app/butler/butler_reply.py, app/butler/butler_relay.py).
 """
 from __future__ import annotations
 
+import collections
+import json
+import os
 import re
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -28,6 +32,7 @@ from covey.core.jobs import topic_job_records
 from covey.core.locks import resource_lock
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.state import read_object, write_json
+from covey.core.topics import topic_number_index
 
 LINKS = "topic-links.json"
 THREAD = "https://applink.feishu.cn/client/thread/open?open_chat_id={chat}&open_thread_id={thread}"
@@ -43,6 +48,12 @@ BUDGET = 5.0  # Seconds one text may spend reading messages (in parallel).
 _NUMBER = re.compile(r"(?<![A-Za-z0-9_\[/#])(\*\*)?T(\d{2,6})(\*\*)?(?![A-Za-z0-9_\]])(?!\**[·・.\-][0-9A-Za-z])")
 _CODE = re.compile(r"```.*?```|`[^`\n]*`|\[[^\]\n]*\]\([^)\n]*\)", re.S)
 _index_cache: dict = {}
+_active_cache: dict[tuple[str, str], tuple[float, bool]] = {}
+_ACTIVE_TTL = 600.0
+_LINKS_LOCK = threading.Lock()
+_LINKS_CACHE_MAX = 16
+# str(topic-links.json) -> ((ino, mtime_ns, size), parsed_dict)
+_LINKS_CACHE: collections.OrderedDict[str, tuple[tuple[int, int, int], dict]] = collections.OrderedDict()
 
 
 def thread_link(chat_id, thread_id, position="") -> str:
@@ -65,9 +76,48 @@ def _path(state_dir) -> Path:
     return Path(state_dir) / LINKS
 
 
+def _read_links_data(state_dir) -> dict:
+    """Read ``topic-links.json`` backed by a multi-process safe ``(ino, mtime_ns, size)`` memory cache."""
+    path = _path(state_dir)
+    key = str(path)
+    try:
+        st = os.stat(path)
+    except OSError:
+        with _LINKS_LOCK:
+            _LINKS_CACHE.pop(key, None)
+        return {}
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    with _LINKS_LOCK:
+        cached = _LINKS_CACHE.get(key)
+        if cached is not None and cached[0] == stamp:
+            _LINKS_CACHE.move_to_end(key)
+            return cached[1]
+    try:
+        with open(path, "rb") as handle:
+            fst = os.fstat(handle.fileno())
+            raw = handle.read()
+        parsed = json.loads(raw)
+    except (OSError, ValueError):
+        with _LINKS_LOCK:
+            _LINKS_CACHE.pop(key, None)
+        return {}
+    if not isinstance(parsed, dict):
+        with _LINKS_LOCK:
+            _LINKS_CACHE.pop(key, None)
+        return {}
+    disk_stamp = (fst.st_ino, fst.st_mtime_ns, fst.st_size)
+    with _LINKS_LOCK:
+        _LINKS_CACHE[key] = (disk_stamp, parsed)
+        _LINKS_CACHE.move_to_end(key)
+        while len(_LINKS_CACHE) > _LINKS_CACHE_MAX:
+            _LINKS_CACHE.popitem(last=False)
+    return parsed
+
+
 def _save(state_dir, topic_id, message_id, where) -> None:
     """Keep what reading ``message_id`` of ``topic_id`` said: its topic's ``messages``, the newest KEPT."""
     path = _path(state_dir)
+    key = str(path)
     with resource_lock("record", path.absolute()):
         data = read_object(path)
         entry = data.get(topic_id) if isinstance(data.get(topic_id), dict) else {}
@@ -76,6 +126,19 @@ def _save(state_dir, topic_id, message_id, where) -> None:
         newest = sorted(messages, key=lambda mid: float((messages[mid] or {}).get("at") or 0), reverse=True)[:KEPT]
         data[topic_id] = {**entry, "messages": {mid: messages[mid] for mid in newest}}
         write_json(path, data, ensure_ascii=False, indent=1)
+        try:
+            st = os.stat(path)
+            stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+        except OSError:
+            stamp = None
+        with _LINKS_LOCK:
+            if stamp is not None:
+                _LINKS_CACHE[key] = (stamp, data)
+                _LINKS_CACHE.move_to_end(key)
+                while len(_LINKS_CACHE) > _LINKS_CACHE_MAX:
+                    _LINKS_CACHE.popitem(last=False)
+            else:
+                _LINKS_CACHE.pop(key, None)
 
 
 RECENT = 14 * 86400  # Only topics active this recently link: an old "T13" in a text is more often another bot's.
@@ -91,32 +154,43 @@ def _active(folder, now) -> bool:
     return False
 
 
+def _is_active_cached(base: Path, tid: str, now: float) -> bool:
+    """Cached ``_active`` check keyed per topic so adding one topic does not re-stat thousands of existing topics."""
+    ckey = (str(base), tid)
+    cached = _active_cache.get(ckey)
+    if cached is not None and (now - cached[0]) < _ACTIVE_TTL:
+        return cached[1]
+    alive = _active(base / tid, now)
+    _active_cache[ckey] = (now, alive)
+    return alive
+
+
 def topic_numbers(state_dir, chat_id, include_groups=False) -> dict:
     """{T number: topic id} of ``chat_id``'s topics active within RECENT (``_active``), plus active topics in
-    registered open groups when ``include_groups`` is True (for read-only private-chat links), read again when a
-    topic is added, the readable groups set changes, or an hour passes."""
+    registered open groups when ``include_groups`` is True (for read-only private-chat links), backed by the shared
+    incremental T-number index so adding a topic never re-reads all existing topic records."""
     base = Path(state_dir) / "topics"
     try:
         stamp = base.stat().st_mtime
     except OSError:
         return {}
+    if not _index_cache:
+        _active_cache.clear()
     groups = readable_group_chats(state_dir) - {str(chat_id)} if include_groups else frozenset()
     key, now = (str(base), str(chat_id), groups), time.time()
     cached = _index_cache.get(key)
     if cached and cached[0] == stamp and now - cached[2] < 3600:
         return cached[1]
+    index = topic_number_index(state_dir)
     numbers, group_numbers = {}, {}
-    for path in base.glob("*/topic.json"):
-        data = read_object(path)
-        num = data.get("topic_number")
-        if type(num) is not int or not _active(path.parent, now):
-            continue
-        tchat = str(data.get("chat_id") or "")
-        tid = path.parent.name
-        if tchat == chat_id:
-            numbers[num] = tid
-        elif groups and tchat in groups and not data.get("proxy") and not butler.is_butler_topic(tid, tchat):
-            group_numbers[num] = tid
+    target_chat = str(chat_id)
+    for tid, (num, tchat, proxy) in index.entries.items():
+        if tchat == target_chat:
+            if _is_active_cached(base, tid, now):
+                numbers[num] = tid
+        elif groups and tchat in groups and not proxy and not butler.is_butler_topic(tid, tchat):
+            if _is_active_cached(base, tid, now):
+                group_numbers[num] = tid
     if group_numbers:
         numbers = {**group_numbers, **numbers}
     _index_cache[key] = (stamp, numbers, now)
@@ -146,7 +220,7 @@ def _where(state_dir, topic_id, message_id, profile, fetch) -> dict:
     be read. An older entry (one message a topic, no thread_position) still answers for its message."""
     if not is_feishu_message_id(message_id):
         return {}
-    entry = read_object(_path(state_dir)).get(topic_id) or {}
+    entry = _read_links_data(state_dir).get(topic_id) or {}
     known = (entry.get("messages") or {}).get(message_id) if isinstance(entry.get("messages"), dict) else None
     if known is None and entry.get("message_id") == message_id:
         known = entry
@@ -220,35 +294,85 @@ def link_for(state_dir, topic_id, *, card="", profile=None, fetch=None) -> str:
     return thread_link(chat, saved_thread) if saved_thread else ""
 
 
-def linkify(text, state_dir, chat_id, *, profile=None, fetch=None, skip=(), cards=None) -> str:
-    """``text`` (card Markdown) with each T number of a topic in ``chat_id`` (and registered open groups when
-    ``chat_id`` is a private chat) as a link to it, outside code and links already there; ``skip``: topic ids left
-    plain (the card's own topic); ``cards``: {topic id: the card its T number opens} (a relay's own turn), any other
-    opens at its topic's newest card (``link_for``). The messages of up to FETCHES topics are read at once, in
-    parallel, for at most BUDGET seconds. Never raises."""
-    if not text or "T" not in text:
-        return text
-    try:
-        state = Path(state_dir)
-        include_groups = bool(chat_id) and not read_group(state, str(chat_id)) and not is_proxy_chat(state, str(chat_id))
-        numbers = topic_numbers(state_dir, chat_id, include_groups=include_groups)
-        parts, last = [], 0
-        for code in _CODE.finditer(text):
-            parts.append((False, text[last:code.start()]))
-            parts.append((True, code.group(0)))
-            last = code.end()
-        parts.append((False, text[last:]))
-        wanted = []
-        for is_code, part in parts:
-            if is_code:
+def _split_code_parts(text: str) -> list[tuple[bool, str]]:
+    parts, last = [], 0
+    for code in _CODE.finditer(text):
+        parts.append((False, text[last:code.start()]))
+        parts.append((True, code.group(0)))
+        last = code.end()
+    parts.append((False, text[last:]))
+    return parts
+
+
+def _resolve_candidate_numbers(state_dir, chat_id: str, nums: set[int]) -> dict[int, str]:
+    """Resolve only the candidate T numbers mentioned in text to active topic ids without stat-scanning every topic."""
+    if not nums:
+        return {}
+    state = Path(state_dir)
+    base = state / "topics"
+    target_chat = str(chat_id or "")
+    include_groups = bool(target_chat) and not read_group(state, target_chat) and not is_proxy_chat(state, target_chat)
+    groups = readable_group_chats(state_dir) - {target_chat} if include_groups else frozenset()
+    index = topic_number_index(state_dir)
+    now = time.time()
+    resolved: dict[int, str] = {}
+    for num in nums:
+        tid = index.by_chat_num.get((target_chat, num), "")
+        if tid:
+            if _active(base / tid, now):
+                resolved[num] = tid
+            continue
+        if not groups:
+            continue
+        for group_chat in groups:
+            gtid = index.by_chat_num.get((group_chat, num), "")
+            if not gtid:
                 continue
-            for match in _NUMBER.finditer(part):
-                topic = numbers.get(int(match.group(2)))
-                if topic and topic not in skip and topic not in wanted:
-                    wanted.append(topic)
+            entry = index.entries.get(gtid)
+            if entry and not entry[2] and not butler.is_butler_topic(gtid, group_chat) and _active(base / gtid, now):
+                resolved[num] = gtid
+                break
+    return resolved
+
+
+def linkify_many(texts, state_dir, chat_id, *, profile=None, fetch=None, skip=(), cards=None) -> list[str]:
+    """Batch version of ``linkify`` across multiple Markdown strings on the same card: resolves candidate T numbers
+    and fetches missing message links once across all texts instead of repeating the fetch budget per field."""
+    raw_texts = list(texts)
+    if not raw_texts:
+        return []
+    try:
+        parsed: list[list[tuple[bool, str]] | None] = []
+        candidate_nums: set[int] = set()
+        for text in raw_texts:
+            if not text or "T" not in text:
+                parsed.append(None)
+                continue
+            parts = _split_code_parts(text)
+            parsed.append(parts)
+            for is_code, part in parts:
+                if not is_code:
+                    for match in _NUMBER.finditer(part):
+                        candidate_nums.add(int(match.group(2)))
+        if not candidate_nums:
+            return raw_texts
+        numbers = _resolve_candidate_numbers(state_dir, chat_id, candidate_nums)
+        if not numbers:
+            return raw_texts
+        wanted: list[str] = []
+        for parts in parsed:
+            if not parts:
+                continue
+            for is_code, part in parts:
+                if is_code:
+                    continue
+                for match in _NUMBER.finditer(part):
+                    topic = numbers.get(int(match.group(2)))
+                    if topic and topic not in skip and topic not in wanted:
+                        wanted.append(topic)
         wanted = wanted[:FETCHES]
         if not wanted:
-            return text
+            return raw_texts
         links = _links(state_dir, wanted, profile, fetch, cards or {})
 
         def replace(match):
@@ -260,9 +384,23 @@ def linkify(text, state_dir, chat_id, *, profile=None, fetch=None, skip=(), card
                 return f"[**{label}**]({url})"
             return f"{match.group(1) or ''}[{label}]({url}){match.group(3) or ''}"
 
-        return "".join(part if is_code else _NUMBER.sub(replace, part) for is_code, part in parts)
+        return [
+            raw if parts is None else "".join(part if is_code else _NUMBER.sub(replace, part) for is_code, part in parts)
+            for raw, parts in zip(raw_texts, parsed)
+        ]
     except Exception:  # noqa: BLE001 - a card without links rather than no card
+        return raw_texts
+
+
+def linkify(text, state_dir, chat_id, *, profile=None, fetch=None, skip=(), cards=None) -> str:
+    """``text`` (card Markdown) with each T number of a topic in ``chat_id`` (and registered open groups when
+    ``chat_id`` is a private chat) as a link to it, outside code and links already there; ``skip``: topic ids left
+    plain (the card's own topic); ``cards``: {topic id: the card its T number opens} (a relay's own turn), any other
+    opens at its topic's newest card (``link_for``). The messages of up to FETCHES topics are read at once, in
+    parallel, for at most BUDGET seconds. Never raises."""
+    if not text or "T" not in text:
         return text
+    return linkify_many((text,), state_dir, chat_id, profile=profile, fetch=fetch, skip=skip, cards=cards)[0]
 
 
 def links_for(state_dir, topics, *, cards=None, profile=None, fetch=None) -> dict:

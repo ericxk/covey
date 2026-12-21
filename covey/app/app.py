@@ -35,7 +35,7 @@ import time
 from typing import Any
 
 from covey.app.artifacts import Artifacts
-from covey.app.card_actions import ACTIONS, StaleCard, action_label, action_value, tell_stale
+from covey.app.card_actions import ACTIONS, CardNotice, StaleCard, action_label, action_value, tell_stale
 from covey.cards.question_cards import DELEGATE_KIND, RECOMMEND_ALL_KIND, SKIP_ALL_KIND
 from covey.app.card_lanes import reporting
 from covey.cards.launch_config import SUBMIT_PREFIX
@@ -485,6 +485,9 @@ class BridgeApp:
         if getattr(ctx, "reply_to_message_id", "") and not is_feishu_message_id(ctx.reply_to_message_id):
             card_mid = str(event.get("message_id") or "")
             reply_ctx = dataclasses.replace(ctx, reply_to_message_id=card_mid if is_feishu_message_id(card_mid) else "")
+        if isinstance(exc, CardNotice):
+            self.messenger.reply(reply_ctx, chat_id, str(exc), self.key("action-notice", source), voice=self.voice)
+            return
         if isinstance(exc, ValueError):
             self.messenger.reply(reply_ctx, chat_id, f"{label}没办成：{exc}", self.key("action-invalid", source), voice=self.voice)
             return

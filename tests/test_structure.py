@@ -451,6 +451,31 @@ class EntrypointTests(unittest.TestCase):
                  for n, line in enumerate(read(path).splitlines(), 1) if re.search(r"\bquestions\._[a-z]", line)]
         self.assertEqual(found, [])
 
+    def test_topic_number_lookup_scans_stay_unified_in_core_topics(self):
+        # T-number lookups across topics/ must share core/topics.py's incremental index instead of scanning folders.
+        scan_re = re.compile(r'topic_files\(|glob\(\s*["\']\*/topic\.json["\']\)|iterdir\(\)|scandir\(')
+        lookup_re = re.compile(
+            r'topic_number["\']\)\s*==|==\s*.*topic_number|topic_number_index|numbered_topic'
+            r'|_numbered\[|numbers\[num\]|by_num\b|number\s+in\s+wanted'
+        )
+        offenders = []
+        for path in sorted(PACKAGE.rglob("*.py")):
+            rel = str(path.relative_to(PACKAGE))
+            if rel == "core/topics.py":
+                continue
+            source = read(path)
+            if "topic_number" not in source:
+                continue
+            tree = ast.parse(source, filename=rel)
+            lines = source.splitlines()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    body_text = "\n".join(lines[node.lineno - 1:node.end_lineno])
+                    if scan_re.search(body_text) and re.search(r'["\']topic_number["\']', body_text):
+                        if lookup_re.search(body_text) or lookup_re.search(node.name):
+                            offenders.append(f"{rel}:{node.lineno} {node.name}")
+        self.assertEqual(offenders, [], "按 T 号查话题必须统一走 covey.core.topics.topic_number_index / find_topic_by_number")
+
     def test_the_proxy_parts_import_only_downwards_and_the_web_side_takes_no_record_lock(self):
         # Repo review R9: Proxy holds its parts; the web side (sending as the owner, the tool's login) imports
         # none of the others but the send side, the commands and the take-in only its reads, the topics none,

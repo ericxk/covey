@@ -167,5 +167,85 @@ class LinkifyTest(Case):
         self.assertIn(f"[T404]({self.url})", built["body"]["elements"][1]["content"])
         self.assertEqual(f"**[T404]({self.url}) 需要你回答**", text)
 
+    def test_topic_links_json_uses_stat_cache_and_reloads_on_external_write(self):
+        self.topic("b" * 32, 407, root="om_root7")
+        links_path = self.state / topic_links.LINKS
+        links_path.write_text(json.dumps({
+            "a" * 32: {"messages": {"om_root": {"thread_id": "omt_1", "position": "7", "at": 1.0}}},
+            "b" * 32: {"messages": {"om_root7": {"thread_id": "omt_7", "position": "8", "at": 2.0}}},
+        }))
+        real_open = open
+        opens = []
+
+        def spy_open(path, *args, **kwargs):
+            if str(path).endswith(topic_links.LINKS):
+                opens.append(str(path))
+            return real_open(path, *args, **kwargs)
+
+        with mock.patch.object(topic_links, "open", side_effect=spy_open, create=True):
+            self.assertEqual(self.url, topic_links.link_for(self.state, "a" * 32, fetch=self.fetch({})))
+            self.assertIn("omt_7", topic_links.link_for(self.state, "b" * 32, fetch=self.fetch({})))
+            self.assertEqual(self.url, topic_links.link_for(self.state, "a" * 32, fetch=self.fetch({})))
+            self.assertEqual(len(opens), 1)
+
+            # External write changing size/mtime invalidates cache and reloads cleanly.
+            links_path.write_text(json.dumps({
+                "a" * 32: {"messages": {"om_root": {"thread_id": "omt_new", "position": "7", "at": 3.0}}},
+            }))
+            reloaded = topic_links.link_for(self.state, "a" * 32, fetch=self.fetch({}))
+            self.assertIn("omt_new", reloaded)
+            self.assertEqual(len(opens), 2)
+
+    def test_linkify_many_batches_multiple_fields_into_single_fetch_pass(self):
+        self.topic("b" * 32, 408, root="om_root8")
+        fetch = self.fetch({
+            "om_root": detail("om_root", thread="omt_1"),
+            "om_root8": detail("om_root8", thread="omt_8"),
+        })
+        texts = ["背景 T404", "实测 T408", "复盘 T404 与 T408", "无编号文本"]
+        with mock.patch.object(topic_links, "_links", wraps=topic_links._links) as links_spy:
+            out = topic_links.linkify_many(texts, self.state, CHAT, fetch=fetch)
+        self.assertEqual(links_spy.call_count, 1)
+        self.assertIn(f"[T404]({self.url})", out[0])
+        self.assertIn("omt_8", out[1])
+        self.assertIn("omt_1", out[2])
+        self.assertIn("omt_8", out[2])
+        self.assertEqual(out[3], "无编号文本")
+
+    def test_unified_topic_number_index_shared_and_incremental_across_callers(self):
+        from covey.app.butler import butler_topics
+        from covey.app.collab import collab_checks
+        from covey.core import topics as core_topics
+
+        core_topics.clear_topic_number_index(self.state)
+        topics_dir = self.state / "topics"
+        old = time.time() - 10.0
+        os.utime(topics_dir, (old, old))
+
+        # First lookup populates the unified index in core/topics.py.
+        found = core_topics.find_topic_by_number(self.state, "T404")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["topic_id"], "a" * 32)
+
+        # Steady-state lookups across callers do zero scandir and zero reads on misses.
+        with (
+            mock.patch.object(core_topics.os, "scandir", side_effect=AssertionError("should hit unified cache")),
+            mock.patch.object(core_topics, "read_object", wraps=core_topics.read_object) as read_spy,
+        ):
+            self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, 404), "a" * 32)
+            self.assertEqual(butler_topics.numbered_topic(self.state, CHAT, 99999), "")
+            self.assertIsNone(core_topics.find_topic_by_number(self.state, "T99999"))
+            self.assertEqual(read_spy.call_count, 0)
+            self.assertEqual(collab_checks.resolve(self.state, CHAT, "T404"), "a" * 32)
+            self.assertEqual(read_spy.call_count, 1)
+
+        # Adding one new topic incrementally reads only the new topic.json, never existing ones.
+        self.topic("f" * 32, 499, root="om_root499")
+        with mock.patch.object(core_topics, "read_object", wraps=core_topics.read_object) as inc_spy:
+            idx = core_topics.topic_number_index(self.state)
+        self.assertEqual(idx.by_chat_num.get((CHAT, 499)), "f" * 32)
+        self.assertEqual(inc_spy.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

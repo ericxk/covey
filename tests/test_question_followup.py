@@ -757,3 +757,102 @@ class FeishuQuestionDeferredPaintTest(AnswerFollowUpFixture, unittest.TestCase):
         self.assertEqual(len(painted), 2)
         paint_gate.set()
         wait_for(self, lambda: len(painted) == 3 and painted[-1][0] == "pending" and not lanes.lanes)
+
+    def test_commit_answer_advances_status_without_waiting_for_slow_card_paint(self):
+        """A slow beside repaint holding question_card_lock must never block _commit_answer from persisting answered."""
+        paint_started, paint_gate = threading.Event(), threading.Event()
+        self.addCleanup(paint_gate.set)
+        painted = []
+
+        def blocked_paint(ctx, rec):
+            paint_started.set()
+            paint_gate.wait(5)
+            painted.append(rec["status"])
+
+        self.app.questions.paint_question_state = blocked_paint
+        self.app.questions.enqueue_continuation = mock.Mock(return_value=SimpleNamespace(job_id=101))
+        lanes, acknowledged = acknowledging_lanes(self, self.app.handle_card_action_event)
+        lanes.submit({
+            "operator_id": "ou_user", "chat_id": "oc_chat", "event_id": "ev-decouple-1", "message_id": "om_qcard",
+            "action_value": {"kind": "bridge_question", "topic_id": self.ctx_topic.topic_id, "token": self.token},
+            "form_value": {"answer_0": "全部"},
+        }, self.ctx_topic)
+        self.assertTrue(paint_started.wait(5))
+        # While the beside paint is still blocked inside question_card_lock, status must advance to answered immediately.
+        wait_for(self, lambda: self.record()["status"] == "answered")
+        self.assertEqual(self.record().get("continuation_job_id"), 101)
+        self.assertNotIn(self.token, self.app.questions.answering)
+        paint_gate.set()
+        wait_for(self, lambda: len(painted) == 2 and painted[-1] == "answered" and not lanes.lanes)
+
+    def test_repeat_click_across_answer_actions_returns_friendly_notice_without_failure_prefix(self):
+        """Repeat clicks while submitting or after answered return clear friendly notices across all card action kinds
+        without prefixing '没办成', while genuine refusals (e.g. cancelled) still report refusal."""
+        from covey.cards.question_cards import DELEGATE_KIND, RECOMMEND_ALL_KIND
+
+        queuing, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def hold_enqueue(*args, **kwargs):
+            queuing.set()
+            release.wait(5)
+            return SimpleNamespace(job_id=105)
+
+        self.app.questions.enqueue_continuation = mock.Mock(side_effect=hold_enqueue)
+        self.click("ev-first")
+        self.assertTrue(queuing.wait(5))
+
+        # 1. Repeat click while submitting: friendly notice, no "没办成".
+        before_submitting = len(self.said())
+        self.click("ev-repeat-submitting")
+        self.wait(lambda: len(self.said()) > before_submitting)
+        submitting_reply = self.said()[-1]
+        self.assertIn("回答已提交", submitting_reply)
+        self.assertIn("正在创建后续任务", submitting_reply)
+        self.assertNotIn("没办成", submitting_reply)
+
+        release.set()
+        self.wait(lambda: self.record()["status"] == "answered")
+        self.wait(lambda: not self.lanes.lanes)
+
+        # 2. Repeat clicks after answered across every answer button kind + feedback button: friendly notice with #job_id.
+        repeat_events = [
+            ("ev-after-submit", {"kind": "bridge_question", "topic_id": self.ctx_topic.topic_id, "token": self.token},
+             {"answer_0": "全部"}),
+            ("ev-after-feedback", {"kind": "bridge_question", "mode": "feedback", "topic_id": self.ctx_topic.topic_id,
+                                   "token": self.token}, {}),
+            ("ev-after-delegate", {"kind": DELEGATE_KIND, "topic_id": self.ctx_topic.topic_id, "token": self.token}, {}),
+            ("ev-after-recommend", {"kind": RECOMMEND_ALL_KIND, "topic_id": self.ctx_topic.topic_id, "token": self.token}, {}),
+            ("ev-after-skip", {"kind": SKIP_ALL_KIND, "topic_id": self.ctx_topic.topic_id, "token": self.token},
+             {"supplement": "补充"}),
+        ]
+        for event_id, action_val, form_val in repeat_events:
+            before = len(self.said())
+            self.lanes.submit({
+                "operator_id": "ou_user", "chat_id": "oc_chat", "event_id": event_id,
+                "action_value": action_val, "form_value": form_val,
+            }, self.ctx_topic)
+            self.wait(lambda n=before: len(self.said()) > n)
+            reply_text = self.said()[-1]
+            with self.subTest(event_id=event_id):
+                self.assertIn("已经提交", reply_text)
+                self.assertIn("#105", reply_text)
+                self.assertIn("不会重复提交", reply_text)
+                self.assertNotIn("没办成", reply_text)
+        self.assertEqual(self.app.questions.enqueue_continuation.call_count, 1)
+
+        # 3. Genuine refusal (cancelled question) still reports refusal with "没办成".
+        cancelled_token = "d" * 16
+        cancelled_path = self.ctx_topic.state_dir / "questions" / (cancelled_token + ".json")
+        cancelled_path.write_text(json.dumps({
+            **self.record(), "token": cancelled_token, "status": "cancelled",
+        }))
+        before = len(self.said())
+        self.lanes.submit({
+            "operator_id": "ou_user", "chat_id": "oc_chat", "event_id": "ev-cancelled",
+            "action_value": {"kind": "bridge_question", "topic_id": self.ctx_topic.topic_id, "token": cancelled_token},
+            "form_value": {"answer_0": "全部"},
+        }, self.ctx_topic)
+        self.wait(lambda: len(self.said()) > before)
+        self.assertIn("提交回答没办成：该问题已取消", self.said()[-1])
+        self.wait(lambda: not self.lanes.lanes)

@@ -490,6 +490,240 @@ class FeishuQuestionCardProvenanceAndDecisionPackTest(unittest.TestCase):
         self.assertEqual([it["topic_key"] for it in items2], [t1])
         self.assertEqual(read_spy.call_count, 0)
 
+    def test_settled_owner_view_skips_source_and_link_scans(self):
+        from covey.app import topic_links
+        from covey.core import topics as core_topics
+
+        t1 = self._member_with_link(2911, "来源甲", "omt_2911")
+        t2 = self._member_with_link(2912, "来源乙", "omt_2912")
+        base_record = {
+            "token": "tok_settled_skip",
+            "topic_id": self.lead,
+            "chat_id": self.chat,
+            "job_id": 61,
+            "job_key": "lead-61",
+            "origin": "project_ask",
+            "at_top": True,
+            "blocking": True,
+            "created_at": time.time(),
+            "summary": "汇总 T2911 和 T2912 的进展。",
+            "source_topics": [t1, t2],
+            "questions": [
+                {
+                    "id": "q1",
+                    "header": "部署确认",
+                    "question": "是否部署？",
+                    "kind": "deploy",
+                    "background": "涉及 T2911 和 T2912。",
+                    "deploy": {"commits": ["abc1234"], "topics": ["T2911", "T2912"], "target": "本机"},
+                    "options": [{"label": "部署", "grants_approval": True}, {"label": "暂不"}],
+                }
+            ],
+            "answers": {"q1": {"answers": ["部署"]}},
+        }
+        ctx = SimpleNamespace(state_dir=self.state, profile=None, topic_id=self.lead)
+        for status in ("submitting", "answered", "cancelled", "superseded", "set_aside", "uncertain"):
+            rec = {**base_record, "status": status}
+            with (
+                self.subTest(status=status),
+                mock.patch.object(web_pairing, "resolve_question_sources", side_effect=AssertionError("should not scan sources")),
+                mock.patch.object(topic_links, "linkify_many", side_effect=AssertionError("should not linkify")),
+                mock.patch.object(topic_links, "linkify", side_effect=AssertionError("should not linkify")),
+                mock.patch.object(core_topics, "find_topic_by_number", side_effect=AssertionError("should not lookup T number")),
+            ):
+                view = question_display.owner_view(ctx, rec)
+                self.assertNotIn(question_cards.SOURCE_LINKS, view)
+                self.assertNotIn(question_cards.SUMMARY_LINKED, view)
+                self.assertNotIn(question_cards.LINKED_FIELDS, view["questions"][0])
+                self.assertNotIn(question_cards.SCOPE_TOPIC_LINKS, view["questions"][0])
+
+    def test_at_top_standalone_card_calls_owner_view_once(self):
+        t1 = self._member_with_link(2921, "顶卡来源", "omt_2921")
+        ctx = SimpleNamespace(state_dir=self.state, profile=None, topic_id=self.lead)
+        for status in ("pending", "answered"):
+            rec = {
+                "token": f"tok_at_top_{status}",
+                "topic_id": self.lead,
+                "chat_id": self.chat,
+                "job_id": 62,
+                "at_top": True,
+                "status": status,
+                "blocking": True,
+                "created_at": time.time(),
+                "summary": "汇总 T2921 的结果。",
+                "source_topics": [t1],
+                "questions": [{"id": "q1", "question": "继续？", "options": [{"label": "是"}]}],
+                **({"answers": {"q1": {"answers": ["是"]}}} if status == "answered" else {}),
+            }
+            with (
+                self.subTest(status=status),
+                mock.patch.object(question_display, "owner_view", wraps=question_display.owner_view) as view_spy,
+            ):
+                card = question_display.standalone_card(ctx, rec)
+                self.assertIsInstance(card, dict)
+                self.assertEqual(view_spy.call_count, 1)
+
+    def test_resolve_question_sources_early_exits_before_inbox_scan_when_cap_reached(self):
+        members = [self._member_with_link(2930 + i, f"来源{i}", f"omt_293{i}") for i in range(6)]
+        item = project_lead.add_receipt(self.state, self.pid, "thread_end", "额外收件箱", thread=members[0])
+        inbox_path = project_lead.inbox_dir(self.state, self.pid) / f"{item['id']}.json"
+        saved = json.loads(inbox_path.read_text())
+        saved["taken_by"] = "lead-job-cap"
+        inbox_path.write_text(json.dumps(saved, ensure_ascii=False))
+
+        row = {
+            "token": "tok_cap_early",
+            "topic_id": self.lead,
+            "chat_id": self.chat,
+            "job_id": 63,
+            "job_key": "lead-job-cap",
+            "origin": "project_ask",
+            "status": "pending",
+            "source_topics": members,
+            "questions": [{"id": "q1", "question": "继续？", "options": []}],
+        }
+        with mock.patch.object(project_lead, "taken_receipts", side_effect=AssertionError("should stop before inbox scan")):
+            items, omitted = web_pairing.resolve_question_sources(row, self.lead, project=self.pid, state=self.state)
+            self.assertEqual(len(items), web_pairing.MAX_SOURCE_TOPICS)
+            self.assertEqual(omitted, 0)
+
+            short_row = {**row, "source_topics": members[:3]}
+            items3, omitted3 = web_pairing.resolve_question_sources(
+                short_row, self.lead, project=self.pid, state=self.state, limit=3,
+            )
+            self.assertEqual(len(items3), 3)
+            self.assertEqual(omitted3, 0)
+
+    def test_paint_standalone_and_paint_mirror_build_cards_outside_card_lock(self):
+        from covey.feishu.messenger import CardWriteOp, CardWriteResult
+
+        browse_dir = self.state / "browse-cards"
+        browse_dir.mkdir(parents=True, exist_ok=True)
+        (browse_dir / "om_standalone.json").write_text(json.dumps({
+            "card_id": "card_standalone", "topic_id": self.lead, "chat_id": self.chat,
+            "question_token": "0123456789abcdef", "sequence": 1,
+        }))
+        (browse_dir / "om_mirror.json").write_text(json.dumps({
+            "card_id": "card_mirror", "topic_id": self.lead, "chat_id": self.chat,
+            "question_token": "0123456789abcdef", "sequence": 1,
+        }))
+        voice = SimpleNamespace(safe_key=lambda mid: mid)
+        harness = SimpleNamespace(voice=voice)
+        runtime = SimpleNamespace(log=lambda _msg: None)
+        display = question_display.QuestionDisplay(
+            harness, runtime=runtime, messenger=mock.Mock(), cards=mock.Mock(), questions=mock.Mock(),
+        )
+        ctx = SimpleNamespace(state_dir=self.state, profile=None, topic_id=self.lead)
+        rec = {
+            "token": "0123456789abcdef",
+            "topic_id": self.lead,
+            "chat_id": self.chat,
+            "job_id": 64,
+            "at_top": True,
+            "status": "answered",
+            "question_message_id": "om_standalone",
+            "card_id": "card_standalone",
+            "mirror_message_id": "om_mirror",
+            "mirror_card_id": "card_mirror",
+            "questions": [{"id": "q1", "question": "继续？", "options": [{"label": "是"}]}],
+            "answers": {"q1": {"answers": ["是"]}},
+        }
+
+        events: list[str] = []
+        real_lock = question_display.resource_lock
+
+        class TrackedLock:
+            def __init__(self, kind, key):
+                self._ctx = real_lock(kind, key)
+                self._kind = kind
+
+            def __enter__(self):
+                events.append(f"lock_enter:{self._kind}")
+                return self._ctx.__enter__()
+
+            def __exit__(self, *exc):
+                events.append(f"lock_exit:{self._kind}")
+                return self._ctx.__exit__(*exc)
+
+        real_standalone = question_display.standalone_card
+        real_owner_view = question_display.owner_view
+
+        with (
+            mock.patch.object(question_display, "resource_lock", side_effect=TrackedLock),
+            mock.patch.object(question_display, "deliver_card", return_value=CardWriteResult(ok=True, op=CardWriteOp.PUT)),
+            mock.patch.object(question_display, "standalone_card",
+                              side_effect=lambda *a, **kw: (events.append("build_standalone"), real_standalone(*a, **kw))[1]),
+            mock.patch.object(question_display, "owner_view",
+                              side_effect=lambda *a, **kw: (events.append("build_owner_view"), real_owner_view(*a, **kw))[1]),
+        ):
+            display.paint_standalone(ctx, rec)
+            self.assertLess(events.index("build_standalone"), events.index("lock_enter:card"))
+
+            events.clear()
+            self.assertTrue(display.paint_mirror(ctx, rec))
+            self.assertLess(events.index("build_owner_view"), events.index("lock_enter:card"))
+
+    def test_settled_card_repaint_scale_io_and_latency_budget(self):
+        from covey.app import topic_links
+        from covey.core import topics as core_topics
+
+        topics_dir = self.state / "topics"
+        links_data: dict = {}
+        sample_members: list[str] = []
+        for idx in range(1, 301):
+            tid = f"scale_{idx:04d}_" + "d" * 20
+            folder = topics_dir / tid
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "topic.json").write_text(json.dumps({
+                "topic_id": tid, "chat_id": self.chat, "harness_id": "claude",
+                "topic_number": 5000 + idx, "custom_title": f"规模测试 {idx}", "root_id": f"om_r_{idx}",
+            }, ensure_ascii=False))
+            links_data[tid] = {"messages": {f"om_r_{idx}": {"thread_id": f"omt_{idx}", "position": str(idx), "at": 1700000000.0}}}
+            if idx >= 297:
+                sample_members.append(tid)
+        (self.state / "topic-links.json").write_text(json.dumps(links_data, ensure_ascii=False))
+        old = time.time() - 10.0
+        os.utime(topics_dir, (old, old))
+        core_topics.clear_topic_number_index(self.state)
+
+        ctx = SimpleNamespace(state_dir=self.state, profile=None, topic_id=self.lead)
+        base = {
+            "token": "tok_scale_perf",
+            "topic_id": self.lead,
+            "chat_id": self.chat,
+            "job_id": 65,
+            "job_key": "lead-65",
+            "origin": "project_ask",
+            "at_top": True,
+            "blocking": True,
+            "created_at": time.time(),
+            "summary": "汇总 T5300、T5299、T5298、T5297。",
+            "source_topics": sample_members,
+            "questions": [{
+                "id": "q1", "header": "发布", "question": "是否发布？", "kind": "deploy",
+                "deploy": {"commits": ["abc1234"], "topics": ["T5300", "T5299", "T5298", "T5297"], "target": "本机"},
+                "options": [{"label": "发布", "grants_approval": True}, {"label": "暂不"}],
+            }],
+            "answers": {"q1": {"answers": ["发布"]}},
+        }
+        states = [
+            {**base, "status": "submitting"},
+            {**base, "status": "answered", "delivery_state": "queued", "continuation_job_id": 99},
+            {**base, "status": "answered", "delivery_state": "running", "continuation_job_id": 99},
+            {**base, "status": "answered", "delivery_state": "done", "continuation_job_id": 99},
+        ]
+        with (
+            mock.patch.object(core_topics, "read_object", side_effect=AssertionError("settled paint must not scan topic.json")),
+            mock.patch.object(topic_links, "_read_links_data", side_effect=AssertionError("settled paint must not read topic-links.json")),
+            mock.patch.object(project_lead, "taken_receipts", side_effect=AssertionError("settled paint must not scan inbox")),
+        ):
+            started = time.perf_counter()
+            for st in states:
+                card = question_display.standalone_card(ctx, st)
+                self.assertIsInstance(card, dict)
+            elapsed = time.perf_counter() - started
+        self.assertLess(elapsed, 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()

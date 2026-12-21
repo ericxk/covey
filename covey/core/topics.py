@@ -2,13 +2,17 @@
 topic's topic.json."""
 from __future__ import annotations
 
+import collections
+from collections.abc import Mapping
 import dataclasses
 import hashlib
 import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from covey.core import devices, butler, file_cache, limits, projects
@@ -423,7 +427,104 @@ def topic_label(state_dir: Path, topic_id: str) -> str:
     return f"T{number}" if number else ""
 
 
-def find_topic_by_number(state_dir: Path, label_or_num: str | int) -> dict | None:
+@dataclasses.dataclass(frozen=True)
+class TopicNumberIndex:
+    """Incremental directory-mtime-validated index of numbered topics under ``<state>/topics``."""
+
+    by_chat_num: Mapping[tuple[str, int], str]
+    by_num: Mapping[int, tuple[str, str]]
+    entries: Mapping[str, tuple[int, str, bool]]
+
+
+_EMPTY_TOPIC_INDEX = TopicNumberIndex(
+    by_chat_num=MappingProxyType({}),
+    by_num=MappingProxyType({}),
+    entries=MappingProxyType({}),
+)
+
+
+_TOPIC_INDEX_LOCK = threading.Lock()
+_TOPIC_INDEX_TTL = 60.0
+_TOPIC_INDEX_SETTLE = 2.0
+_TOPIC_INDEX_MAX_STATES = 16
+# str(topics_dir) -> (stamp, settled, checked_at, known_folders, index)
+# known_folders: topic_id -> (topic_number, chat_id, proxy, has_json)
+_TOPIC_INDEX_CACHE: collections.OrderedDict[str, tuple] = collections.OrderedDict()
+
+
+def clear_topic_number_index(state_dir: Path | str | None = None) -> None:
+    """Clear the cached T-number index for ``state_dir``, or all state dirs when omitted."""
+    with _TOPIC_INDEX_LOCK:
+        if state_dir is None:
+            _TOPIC_INDEX_CACHE.clear()
+        else:
+            _TOPIC_INDEX_CACHE.pop(str(Path(state_dir) / "topics"), None)
+
+
+def topic_number_index(state_dir: Path | str) -> TopicNumberIndex:
+    """Incremental directory-mtime-validated index of ``<state>/topics/*/topic.json`` -> T number, supporting O(1)
+    positive lookups and O(1) negative misses without repeated full directory scans on network storage."""
+    base = Path(state_dir) / "topics"
+    try:
+        st = os.stat(base)
+    except OSError:
+        return _EMPTY_TOPIC_INDEX
+    key = str(base)
+    stamp = (st.st_ino, st.st_mtime_ns)
+    now_mono = time.monotonic()
+    with _TOPIC_INDEX_LOCK:
+        cached = _TOPIC_INDEX_CACHE.get(key)
+        if cached is not None:
+            _TOPIC_INDEX_CACHE.move_to_end(key)
+            if cached[0] == stamp and cached[1] and (now_mono - cached[2]) < _TOPIC_INDEX_TTL:
+                return cached[4]
+            known = dict(cached[3])
+        else:
+            known = {}
+
+    try:
+        with os.scandir(base) as entries:
+            names = {entry.name for entry in entries if entry.name != "aliases" and entry.is_dir()}
+    except OSError:
+        return _EMPTY_TOPIC_INDEX
+
+    settled = (time.time() - st.st_mtime) >= _TOPIC_INDEX_SETTLE
+    updated: dict[str, tuple[int, str, bool, bool]] = {}
+    for name in names:
+        prev = known.get(name)
+        if prev is not None and (prev[0] > 0 or (prev[3] and settled)):
+            updated[name] = prev
+            continue
+        data = read_object(base / name / "topic.json")
+        num = data.get("topic_number")
+        if type(num) is int and num > 0:
+            updated[name] = (num, str(data.get("chat_id") or ""), bool(data.get("proxy")), True)
+        else:
+            updated[name] = (0, "", False, bool(data))
+
+    by_chat_num: dict[tuple[str, int], str] = {}
+    by_num: dict[int, tuple[str, str]] = {}
+    index_entries: dict[str, tuple[int, str, bool]] = {}
+    for name, (num, tchat, proxy, _has_json) in updated.items():
+        if num > 0:
+            by_chat_num[(tchat, num)] = name
+            by_num.setdefault(num, (name, tchat))
+            index_entries[name] = (num, tchat, proxy)
+    index = TopicNumberIndex(
+        by_chat_num=MappingProxyType(by_chat_num),
+        by_num=MappingProxyType(by_num),
+        entries=MappingProxyType(index_entries),
+    )
+
+    with _TOPIC_INDEX_LOCK:
+        _TOPIC_INDEX_CACHE[key] = (stamp, settled, time.monotonic(), updated, index)
+        _TOPIC_INDEX_CACHE.move_to_end(key)
+        while len(_TOPIC_INDEX_CACHE) > _TOPIC_INDEX_MAX_STATES:
+            _TOPIC_INDEX_CACHE.popitem(last=False)
+    return index
+
+
+def find_topic_by_number(state_dir: Path | str, label_or_num: str | int, chat_id: str = "") -> dict | None:
     """Locate a topic's metadata dict by short label (``T12``) or positive integer number."""
     raw = str(label_or_num or "").strip().upper()
     if raw.startswith("T"):
@@ -433,20 +534,21 @@ def find_topic_by_number(state_dir: Path, label_or_num: str | int) -> dict | Non
     wanted = int(raw)
     if wanted <= 0:
         return None
-    root = Path(state_dir) / "topics"
-    if not root.is_dir():
-        return None
-    try:
-        entries = list(root.iterdir())
-    except OSError:
-        return None
-    for folder in entries:
-        meta_path = folder / "topic.json"
-        if not meta_path.is_file():
-            continue
-        data = read_object(meta_path)
-        if data.get("topic_number") == wanted:
-            return {"topic_id": folder.name, **data}
+    target_chat = str(chat_id or "")
+    for attempt in range(2):
+        index = topic_number_index(state_dir)
+        if target_chat:
+            tid = index.by_chat_num.get((target_chat, wanted), "")
+        else:
+            found = index.by_num.get(wanted)
+            tid = found[0] if found else ""
+        if not tid:
+            return None
+        data = read_object(topic_file(Path(state_dir), tid))
+        if data.get("topic_number") == wanted and (not target_chat or str(data.get("chat_id") or "") == target_chat):
+            return {"topic_id": tid, **data}
+        if attempt == 0:
+            clear_topic_number_index(state_dir)
     return None
 
 
