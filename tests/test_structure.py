@@ -2930,3 +2930,35 @@ class PluginSpecSyncTest(unittest.TestCase):
             [],
             "scripts/README.md 存在已删除脚本的残留记录",
         )
+
+    def test_acp_safety_parity_single_entry_and_no_hardcoded_assist_names(self):
+        from covey.core import acp_agents, plugin_manifest
+        self.assertEqual(
+            acp_agents.VERIFIABLE,
+            plugin_manifest.ACP_VERIFIABLE,
+            "core/acp_agents.VERIFIABLE 与 core/plugin_manifest.ACP_VERIFIABLE 漂移",
+        )
+        assist_src = read(REPO / "covey" / "app" / "assist.py")
+        self.assertNotRegex(
+            assist_src,
+            r"^NAMES\s*=\s*\{",
+            "app/assist.py 不能再硬编码 Harness 标题表 NAMES，须统一读注册表或后端标题",
+        )
+        allowed_direct_bridge_tools = {
+            "covey/app/butler_harness.py",
+            "covey/app/launch_models.py",
+            "covey/app/turns/tool_limits.py",
+        }
+        offenders = []
+        for path in sorted((REPO / "covey" / "app").rglob("*.py")):
+            rel = path.relative_to(REPO).as_posix()
+            if rel in allowed_direct_bridge_tools:
+                continue
+            src = read(path)
+            if re.search(r"backend_capabilities\([^\n]*\)\.bridge_tools", src):
+                offenders.append(rel)
+        self.assertEqual(
+            offenders,
+            [],
+            "禁止在业务入口直接拷写 backend_capabilities(...).bridge_tools，须经 butler_harness.takes_tools / has_tool_capable_model 或菜单项判定",
+        )

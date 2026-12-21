@@ -23,6 +23,7 @@ import {
   butlerData,
   changedFields,
   describePendingSwitch,
+  formatFilteredHint,
   fromConfig,
   isSameLeadEngine,
   leadBusySubmitPayload,
@@ -364,9 +365,14 @@ export const ConfigBar: React.FC<{
       : lead
         ? `改了${changedNames}：${leadNext()}`
         : `改了${changedNames}：下一条消息起生效${isRepoMode(all) ? '（更换模型会开启新会话）' : '（更换模型或工作区会开启新会话）'}`;
+  const roleFilteredHint: string = lead || butler ? formatFilteredHint(all.role_filtered) : '';
   const submitDisabled: boolean = !!blocked || !changed.length || phase === 'sending';
   const foot = (
-    <div className={`cfg-foot${leadBusy ? ' is-dual' : ''}`}>
+    <>
+      {roleFilteredHint ? (
+        <div className="cfg-filtered" data-testid="config-filtered-hint">{roleFilteredHint}</div>
+      ) : null}
+      <div className={`cfg-foot${leadBusy ? ' is-dual' : ''}`}>
       <div className="cfg-note" data-testid="switch-note">
         {phase === 'failed' ? (
           <span className="bad" role="alert">{message}</span>
@@ -416,7 +422,8 @@ export const ConfigBar: React.FC<{
           </button>
         </>
       )}
-    </div>
+      </div>
+    </>
   );
   const busyBarTone: string = pendingSwitch
     ? (pendingSwitch.force ? ' is-force' : ' is-defer')

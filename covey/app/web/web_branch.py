@@ -474,7 +474,7 @@ def distill(env, state_dir: Path, chat: str, topic_id: str, payload: dict) -> di
         text = _desensitize(track_judge.answer_text(raw), state_dir)
     except Failed as exc:
         ms = round((time.monotonic() - started) * 1000)
-        who = assist.NAMES.get(str(getattr(exc, "via", "") or ""), "")
+        who = assist.name_of(str(getattr(exc, "via", "") or ""), getattr(topics, "apps", None))
         said = (who + " " if who else "") + assist_records.words(exc.reason)
         log(f"branch distill fallback topic={topic_id[:12]} reason={exc.reason} ms={ms}")
         return {

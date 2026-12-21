@@ -47,7 +47,7 @@ from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
 from covey.core import budgets, butler, butler_settings, gates, gateways, projects
-from covey.core.harness import provides
+from covey.core.harness import backend_capability_contexts, context_for_model, provides
 from covey.core.defaults import budget_of
 
 CLAUDE = track_judge.CLAUDE
@@ -92,7 +92,6 @@ FEATURES = {
 _HEAVY_EFFORTS = frozenset({"medium", "high", "xhigh", "max", "ultra"})
 # The web page's 后台活最近一次 lists these, in this order.
 SHOWN = (TRACK, TIDY, LEARN)
-NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -128,8 +127,17 @@ class Route:
         return self.first.name if self.first is not None else ""
 
 
-def name_of(harness) -> str:
-    return NAMES.get(harness, harness)
+def name_of(harness, apps=None) -> str:
+    """Display title for ``harness`` from live Bridge apps or the Harness roster."""
+    name = str(harness or "")
+    if not name:
+        return ""
+    app = (apps or {}).get(name)
+    title = getattr(getattr(app, "spec", None), "title", "") if app is not None else ""
+    if title:
+        return str(title)
+    from covey.app.harnesses import title_of
+    return title_of(name)
 
 
 # What the settings say, read with a short memory -------------------------------------------------------------------
@@ -175,16 +183,22 @@ def state_of(topics, state=None):
 
 # The checks of one Harness -----------------------------------------------------------------------------------------
 
-def tools_of(apps, name):
-    """(backend, context) of the Harness ``name`` when it answers one question: through the Bridge's own one-shot of it
-    (core/gates.py ONE_SHOT: Claude Code, app/butler/track_judge.py) or its own CLI (core/harness.py ask_once); (None, None)
-    otherwise."""
+def tools_of(apps, name, model: str = ""):
+    """(backend, context) of the Harness ``name`` when it answers one question (for ``model`` when named, else any
+    verified agent/context of that Harness): through the Bridge's own one-shot (core/gates.py ONE_SHOT) or its own
+    CLI (core/harness.py ask_once); (None, None) otherwise."""
     harness = getattr((apps or {}).get(name), "harness", None)
     backend, ctx = getattr(harness, "backend", None), getattr(harness, "context", None)
     if backend is None or ctx is None:
         return None, None
-    if track_judge.native(backend, ctx) or track_judge.bridge_one_shot(backend, ctx):
-        return backend, ctx
+    if model:
+        target = context_for_model(ctx, model)
+        if track_judge.native(backend, target) or track_judge.bridge_one_shot(backend, target):
+            return backend, ctx
+        return None, None
+    for candidate in backend_capability_contexts(backend, ctx):
+        if track_judge.native(backend, candidate) or track_judge.bridge_one_shot(backend, candidate):
+            return backend, ctx
     return None, None
 
 
@@ -242,7 +256,7 @@ def check(state, runtime, apps, name, feature, *, manual, data, now=None, follow
     """(reason, detail, lane, bypass): why the Harness ``name`` may not take a call of ``feature`` ('' it may); its lane when
     the record named it (``marked``, else None); the reason a call the owner asked for (``manual``) goes past (a break, a
     cooling, the gate: once a lane a minute, core/assist.py ``may_try``), '' none."""
-    backend, ctx = tools_of(apps, name)
+    backend, ctx = tools_of(apps, name, follow)
     if (apps or {}).get(name) is None:
         return "not_enabled", "", None, ""
     if backend is None:
@@ -321,7 +335,7 @@ def route(topics, feature=TRACK, *, manual=False, state=None, now=None) -> Route
                                           follow=choice.model)
         if why:
             return Route(mode="named", why=why, about=choice.harness, detail=detail)
-        backend, ctx = tools_of(apps, choice.harness)
+        backend, ctx = tools_of(apps, choice.harness, choice.model)
         return Route(Choice(choice.harness, backend, ctx, choice.model, lane, bypass,
                             asked_at(state, choice.harness, choice.model, choice.effort), named=True), mode="named")
     passed, first_bad = [], None
@@ -330,7 +344,7 @@ def route(topics, feature=TRACK, *, manual=False, state=None, now=None) -> Route
         if why:
             first_bad = first_bad or (why, name, detail)
             continue
-        backend, ctx = tools_of(apps, name)
+        backend, ctx = tools_of(apps, name, model)
         passed.append(Choice(name, backend, ctx, model, lane, bypass, asked_at(state, name, model, effort)))
     if passed:
         return Route(passed[0], tuple(passed[1:]))
@@ -537,7 +551,7 @@ def offered(topics, *, state=None) -> list:
     if named and named not in names:
         names.append(named)
     from covey.cards.settings_rows import ASSIST_AUTO, ASSIST_NONE, ASSIST_WORDS
-    return [(ASSIST_AUTO, ASSIST_WORDS[ASSIST_AUTO]), *((name, name_of(name)) for name in names),
+    return [(ASSIST_AUTO, ASSIST_WORDS[ASSIST_AUTO]), *((name, name_of(name, apps)) for name in names),
             (ASSIST_NONE, ASSIST_WORDS[ASSIST_NONE])]
 
 

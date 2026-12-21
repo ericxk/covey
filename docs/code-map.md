@@ -820,6 +820,7 @@
 | `backends/acp/control.py` | The controls of a running ACP turn (AcpControl) |
 | `backends/acp/errors.py` | What an ACP agent's failure means in Covey's failure codes |
 | `backends/acp/events.py` | ACP `session/update` notifications as public Harness events (AcpEventAdapter) |
+| `backends/acp/judge.py` | One tool-free ephemeral question to a verified ACP agent (AcpBackend.ask_once, HarnessCapabilities.ask_once) |
 | `backends/acp/offer.py` | What an ACP agent offered in `initialize` (Offer), what Covey declares to it (`client_capabilities`), and … |
 
 ### backends/agy

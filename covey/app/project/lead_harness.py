@@ -25,7 +25,7 @@ from pathlib import Path
 from covey.app import butler_harness
 from covey.app.binding import pending_in, switch_topic
 from covey.app.binding_switch import CANNOT_LEAD, rewrite, runs_lead, stale_questions
-from covey.core import file_cache, model_config_scope, worker_failover
+from covey.core import file_cache, menu_choice, model_config_scope, worker_failover
 from covey.core.butler import ROLE_LEAD
 from covey.core.text import cut
 from covey.core.topics import topic_file
@@ -39,15 +39,15 @@ def can_lead(entry) -> bool:
 
 def lead_choices(choices) -> dict:
     """``choices`` (the model menu) left with the models a lead can run on (``can_lead``), in their order."""
-    return {key: entry for key, entry in choices.items() if can_lead(entry)}
+    return menu_choice.bridge_tool_choices(choices)
 
 
-def refusal(apps, name) -> str:
-    """Why the Harness ``name`` cannot run a lead here, '' when it can (``runs_lead``)."""
+def refusal(apps, name, model: str = "", state_dir=None) -> str:
+    """Why ``(name, model)`` cannot run a lead here, '' when it can (``runs_lead``)."""
     app = apps.get(name)
     if app is None:
         return f"本机器人没有启用 {name}"
-    if not runs_lead(app):
+    if not runs_lead(app, model=model, state_dir=state_dir):
         return CANNOT_LEAD
     return ""
 
@@ -67,7 +67,7 @@ def binding(apps, root, call=None, state_dir=None) -> dict:
     by the setting both share; ``follow`` brings it along where the setting changed since). ``source`` says which: "call" or
     "butler"."""
     choice = wanted_of(call)
-    if choice and runs_lead(apps.get(choice["harness"])):
+    if choice and runs_lead(apps.get(choice["harness"]), model=choice["model"], state_dir=state_dir):
         harness_id, model, effort, source = choice["harness"], choice["model"], choice["effort"], "call"
     else:
         harness_id = str(root.get("harness_id") or "")
@@ -119,7 +119,7 @@ def follow(topics, state_dir, record) -> str:
     eff = butler_harness.effective(state, topics.apps)
     butler = {"harness": eff["harness"], "model": eff["model"], "effort": eff["effort"]} if eff else {}
     in_failover = bool(eff.get("backup"))
-    if not butler or not runs_lead(topics.apps.get(butler["harness"])):
+    if not butler or not runs_lead(topics.apps.get(butler["harness"]), model=butler["model"], state_dir=state):
         return ""
     legacy = model_config_scope.LEGACY in data and model_config_scope.OVERRIDE not in data
     if legacy and not primary:

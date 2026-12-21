@@ -166,7 +166,7 @@ class PluginAcpSlotTests(unittest.TestCase):
                     "env_from_config": {"ACME_ENDPOINT": "base_url", "ACME_STRICT": "strict"},
                     "quota_notice": [r"quota.*reset (?P<reset>\w+)"],
                     "session_lost": [r"session not found"],
-                    "verified": ["read_only"],
+                    "verified": ["read_only", "ask_once", "bridge_tools"],
                 }
             },
             configuration={
@@ -181,7 +181,7 @@ class PluginAcpSlotTests(unittest.TestCase):
         self.assertIn("acp_agent", mf.slots)
         self.assertIsNotNone(mf.acp_agent)
         self.assertEqual(mf.acp_agent.id, "acme-acp")
-        self.assertEqual(mf.acp_agent.verified, ("read_only",))
+        self.assertEqual(mf.acp_agent.verified, ("read_only", "ask_once", "bridge_tools"))
 
         bad_cases = [
             ({"entry": "../escape.py"}, "路径穿越"),
@@ -193,7 +193,7 @@ class PluginAcpSlotTests(unittest.TestCase):
             ({"entry": "bin/bridge.py", "models_command": ["../list.py"]}, "路径穿越"),
             ({"entry": "bin/bridge.py", "env_from_config": {"PATH": "base_url"}}, "受保护环境变量"),
             ({"entry": "bin/bridge.py", "env_from_config": {"COVEY_DATA_HOME": "base_url"}}, "受保护环境变量"),
-            ({"entry": "bin/bridge.py", "verified": ["bridge_tools"]}, "verified"),
+            ({"entry": "bin/bridge.py", "verified": ["unknown_hold"]}, "verified"),
             ({"entry": "bin/bridge.py", "quota_notice": ["("]}, "正则表达式"),
             ({"id": "BadUpper", "entry": "bin/bridge.py"}, "id 不合法"),
         ]

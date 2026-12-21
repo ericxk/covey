@@ -43,7 +43,6 @@ from covey.core import butler as contract
 from covey.core import butler_settings
 from covey.core import welcome
 from covey.core.card_sequence import file_card, reserve
-from covey.core.harness import backend_capabilities
 from covey.core.roster import NAMES
 from covey.core.state import claim_once, utc_now_iso
 from covey.core.workspaces import load_config
@@ -78,7 +77,7 @@ def harnesses(apps, runtime) -> tuple[list, list]:
     return [apps[name].spec.title for name in names], down
 
 
-def butler_state(apps, harness=HARNESS) -> str:
+def butler_state(apps, harness=HARNESS, model: str = "", state_dir=None) -> str:
     """'' when the owner's top-level messages go to the butler now, else why not (cards/welcome.py BUTLER_WORDS);
     ``apps``: the Bridge's Harness apps by name; ``harness``: the butler's (app/butler_harness.py name_of: the settings'
     choice, else Claude Code while it can run it, else the first enabled Harness that can). The web page's 能做什么 says the
@@ -86,7 +85,9 @@ def butler_state(apps, harness=HARNESS) -> str:
     if not contract.available():
         return cards.OFF
     app = apps.get(harness)
-    if app is None or not backend_capabilities(app.backend, app.harness.context).bridge_tools:
+    ok = (butler_harness.takes_tools(app, model=model, state_dir=state_dir) if model
+          else butler_harness.has_tool_capable_model(app, state_dir=state_dir))
+    if app is None or not ok:
         return cards.NO_CLAUDE
     try:
         app.harness.refuse_while_unavailable()
@@ -213,7 +214,10 @@ class Welcome:
     def butler_state(self, state_dir) -> str:
         """'' when the owner's top-level messages go to the butler now, else why not (``butler_state``, on the
         Harness it runs on: app/butler_harness.py)."""
-        return butler_state(self.topics.apps, butler_harness.name_of(butler_settings.load(state_dir), self.topics.apps))
+        settings = butler_settings.load(state_dir)
+        name = butler_harness.name_of(settings, self.topics.apps, state_dir=state_dir)
+        model, _ = butler_harness.model_of(settings, name, app=self.topics.apps.get(name), state_dir=state_dir)
+        return butler_state(self.topics.apps, name, model=model, state_dir=state_dir)
 
     # A click ---------------------------------------------------------------------------------------------------
 

@@ -266,7 +266,8 @@ def switch_butler(env, op_id, chat, payload) -> str:
     _, base = base_app(env)
     ctx = SimpleNamespace(state_dir=state, profile=env.profile, default_workdir=base.default_workdir)
     harness, key, choice, budget, _mode = model_choice(env, ctx, payload)
-    if not choice.get("bridge_tools") or not butler_harness.takes_tools(env.topics.apps.get(harness)):
+    selected_model = key.partition(":")[2]
+    if not choice.get("bridge_tools") or not butler_harness.takes_tools(env.topics.apps.get(harness), model=selected_model, state_dir=state):
         raise ValueError(BUTLER_CANNOT)
     try:
         topic = load_topic(state, butler_topic_id(chat))

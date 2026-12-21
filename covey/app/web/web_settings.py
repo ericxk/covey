@@ -685,7 +685,7 @@ class WebSettings:
             CONFIG: [butler_settings.path(state), autonomy_scope.listing_path(state), core_failover.path(state), worker_failover.pool_rules.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
                      state / "launch-defaults", local_launch_models, state / "launch-models",
                      local_native_models / "claude-gateway.json", state / "native-models" / "claude-gateway.json",
-                     state / "model-settings", state / "model-usage.json",
+                     state / "model-settings", state / "model-usage.json", state / "acp-offers",
                      state / self_upgrade.CONFIG, plugin_registry, *self.extension_paths(state)],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
                     devices.config_path()],  # The devices a path may be added on.
@@ -1333,15 +1333,16 @@ class WebSettings:
     def assist(self, ctx, settings, choices=None) -> dict:
         """配置's 辅助模型 (app/assist.py): its rows (Harness: 自动, each Harness that answers one
         question by itself, 不用模型; with a Harness named its 供应商, 模型 and 思考预算; the page may change them with the butler
-        off too), ``note`` the line under them, ``words`` what it runs on now, and ``recent`` the
-        background calls' latest outcome, a row a feature (app/assist.py recent: who, ok or the reason's code and words, ms, at;
-        never a word the owner or a model said)."""
+        off too), ``note`` the line under them, ``words`` what it runs on now, ``filtered_options`` for enabled ACP
+        agents filtered out by ``ask_once``, and ``recent`` the background calls' latest outcome."""
         from covey.app import assist
         found = self.panel().assist_row(ctx, settings)
+        filtered = butler_harness.filtered_options(self.apps(), ctx, "ask_once")
         return {"title": settings_rows.SECTIONS[settings_rows.ASSIST_PART], "note": settings_rows.ASSIST_NOTE, "words": found["words"],
                 "rows": rows_of(settings_rows.assist_setting_list(settings, self.choices(ctx) if choices is None else choices,
                                                               LIMIT, found)),
-                "recent": assist.recent(ctx.state_dir)}
+                "recent": assist.recent(ctx.state_dir),
+                **({"filtered_options": filtered} if filtered else {})}
 
     def topic(self, ctx, settings, choices, chat) -> dict:
         """配置's 新话题: its rows (every one the page may change), in two lines (``rows_of``)."""
@@ -1352,10 +1353,11 @@ class WebSettings:
         return {"note": settings_rows.TOPIC_NOTE, "rows": rows_of(found)}
 
     def butler(self, ctx, settings, choices) -> dict:
-        """配置's 管家, its rows (Harness first, 压缩阈值 where it counts); the page may change
-        them all. ``on`` is always true (an older page drew the retired 私聊顶层的消息's 每条直接开一个话题 by it)."""
+        """配置's 管家, its rows (Harness first, 压缩阈值 where it counts) and ``filtered_options`` for enabled ACP
+        agents excluded by ``bridge_tools``; ``on`` is always true."""
         own = settings_rows.butler_setting_list(settings, choices, LIMIT, web_rules.workspace_names(ctx.state_dir))
-        return {"on": True, "rows": rows_of(own)}
+        filtered = butler_harness.filtered_options(self.apps(), ctx, "bridge_tools")
+        return {"on": True, "rows": rows_of(own), **({"filtered_options": filtered} if filtered else {})}
 
     def backup(self, ctx, settings, choices) -> dict:
         """配置's active scheduler failover status plus legacy backup rows (unified into worker_failover priority chain)."""
@@ -1424,7 +1426,7 @@ class WebSettings:
             return butler_settings.FallbackChoice()
         apps = self.apps()
         for route in chain:
-            if butler_harness.takes_tools(apps.get(route.harness)):
+            if butler_harness.takes_tools(apps.get(route.harness), model=route.model, state_dir=self.env.state_dir):
                 return butler_settings.FallbackChoice(route.harness, route.model, route.effort)
         return butler_settings.FallbackChoice()
 

@@ -230,3 +230,50 @@ test('管家的目录只留能接内置工具的模型且去掉工作模式（�
   assert.match(bar, /与设置页同步/u);
   assert.match(conv, /isPureButlerRoom && butler && topic\?\.kind === 'butler' && topic\.config[\s\S]{0,160}<ConfigBar/u);
 });
+
+test('ACP 单 agent 粒度过滤与不可选原因文案格式化（空/单条/多条去重/缺字段）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const roleFiltered = [
+    { harness: 'acp', agent: 'acme', title: 'Acme Agent', missing: ['mcp', 'read_only', 'bridge_tools'], reason: '不支持会话级工具且未通过只读校验，仅可用于普通话题' },
+  ];
+  const mixed = {
+    ...D,
+    models: [
+      m('acp:safe/m-safe', { harness: 'acp', provider: 'acp:safe', bridge_tools: true }),
+      m('acp:acme/m-acme', { harness: 'acp', provider: 'acp:acme', bridge_tools: false }),
+    ],
+    role_filtered: roleFiltered,
+  };
+  assert.deepEqual(S.leadData(mixed).models.map((x) => x.key), ['acp:safe/m-safe']);
+  assert.deepEqual(S.butlerData(mixed).models.map((x) => x.key), ['acp:safe/m-safe']);
+  assert.deepEqual(S.leadData(mixed).role_filtered, roleFiltered);
+  assert.deepEqual(S.butlerData(mixed).role_filtered, roleFiltered);
+
+  assert.equal(S.formatFilteredHint(undefined), '');
+  assert.equal(S.formatFilteredHint([]), '');
+  assert.equal(S.formatFilteredHint([{ harness: 'acp', agent: '', title: '', reason: '无原因' }]), '');
+  assert.equal(
+    S.formatFilteredHint(roleFiltered),
+    '暂不可选：Acme Agent（不支持会话级工具且未通过只读校验，仅可用于普通话题）',
+  );
+  assert.equal(
+    S.formatFilteredHint([
+      ...roleFiltered,
+      ...roleFiltered,
+      { harness: 'acp', agent: 'cursor', title: 'Cursor', reason: '未通过无工具单轮问答校验，仅可用于普通话题' },
+    ]),
+    '暂不可选：Acme Agent（不支持会话级工具且未通过只读校验，仅可用于普通话题）；Cursor（未通过无工具单轮问答校验，仅可用于普通话题）',
+  );
+
+  const cv = new URL('../client/src/cv/', import.meta.url);
+  const bar = readFileSync(new URL('ConfigBar.tsx', cv), 'utf8');
+  const tab = readFileSync(new URL('settings/ConfigTab.tsx', cv), 'utf8');
+  const picker = readFileSync(new URL('settings/ModelPicker.tsx', cv), 'utf8');
+  assert.match(bar, /data-testid="config-filtered-hint"/u);
+  assert.match(bar, /lead \|\| butler \? formatFilteredHint\(all\.role_filtered\) : ''/u);
+  assert.match(tab, /data-testid="main-filtered-hint"/u);
+  assert.match(tab, /data-testid="assist-filtered-hint"/u);
+  assert.match(tab, /filteredHint=\{mainFiltered\}/u);
+  assert.match(tab, /filteredHint=\{assistFiltered\}/u);
+  assert.match(picker, /data-testid="model-picker-filtered-hint"/u);
+});

@@ -131,8 +131,8 @@ class GroupOps:
         if lead is not None and not choice:  # As the page's server checks it: a lead given names its Harness.
             raise ValueError("开启负责人时选的 Harness 是空的")
         apps = self.env.topics.apps
-        why = (lead_harness.refusal(apps, choice["harness"]) if choice
-               else "" if any(binding_switch.runs_lead(app) for app in apps.values())
+        why = (lead_harness.refusal(apps, choice["harness"], model=choice["model"], state_dir=state) if choice
+               else "" if any(binding_switch.runs_lead(app, state_dir=state) for app in apps.values())
                else "这台机器上没有能当负责人的 Harness（要能接 Bridge 工具）")
         if why:
             raise ValueError(why)

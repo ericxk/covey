@@ -168,7 +168,7 @@ def lead_wanted(env, args, plan):
     that Harness cannot run a lead here."""
     if not (arg_text(args.get("harness")) or arg_text(args.get("model"))):
         return {}
-    why = lead_harness.refusal(env.topics.apps, plan["harness"])
+    why = lead_harness.refusal(env.topics.apps, plan["harness"], model=str(plan.get("model") or ""), state_dir=env.state_dir)
     if why:
         return (f"{why}；这次没开专项。harness、model 在开专项时是负责人用的：负责人跟管家用同一套配置，照默认就不填；"
                 "用户要专项的话题用哪个模型，写进 prompt，负责人开话题时照办。")

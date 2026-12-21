@@ -7,9 +7,9 @@ import threading
 import time
 from typing import NamedTuple
 
-from covey.core.harness import backend_capabilities
+from covey.core.harness import backend_capabilities, context_for_model
 from covey.core.model_names import readable_model
-from covey.core import budgets, gateways, plugin_cache, plugin_gateways
+from covey.core import budgets, gates, gateways, plugin_cache, plugin_gateways
 from covey.core.model_route import resolve_route
 from covey.core.providers import RETIRED_PREFIXES, menu_name, own_account, provider_of, providers
 from covey.core.roster import NAMES
@@ -301,12 +301,9 @@ def _menu(topics, ctx, table):
         if app is None:
             continue
         # A Harness with work modes offers them with each model, its default first.
-        modes = {'work_modes': list(app.backend.work_modes)} if getattr(app.backend, 'work_modes', ()) else {}
-        capabilities = backend_capabilities(app.backend, ctx)
-        # A Harness that can run the butler (its Bridge tools): the settings' 管家 rows offer it (cards/settings_rows.py).
-        modes = {**modes, 'bridge_tools': True} if capabilities.bridge_tools else modes
-        # One the Bridge compacts: the 管家 tab's 压缩阈值 counts only there.
-        modes = {**modes, 'compaction': True} if capabilities.compaction else modes
+        base_modes = {'work_modes': list(app.backend.work_modes)} if getattr(app.backend, 'work_modes', ()) else {}
+        app_ctx = getattr(getattr(app, 'harness', None), 'context', None) or ctx
+        cap_cache = {}
         harness_among = tuple(g for g in all_gws if name in g.harnesses)
         harness_relays = claude_relays if name == 'claude' else ()
         claude_state = ctx.state_dir if name == 'claude' else None
@@ -339,8 +336,20 @@ def _menu(topics, ctx, table):
                 # The 换配置 card's Harness and provider selects group the entries by these (cards/switch_form.py).
                 route = {'title': app.spec.title, 'provider': resolved.provider_id,
                          'provider_title': menu_name(provider, app.spec.title, table)}
+            # Per-model context capabilities: ACP agents differ per provider prefix, while non-ACP Harnesses share one.
+            cap_key = (name, model.partition('/')[0] if name == 'acp' else '')
+            capabilities = cap_cache.get(cap_key)
+            if capabilities is None:
+                model_ctx = context_for_model(app_ctx, model, state_dir=ctx.state_dir)
+                capabilities = backend_capabilities(app.backend, model_ctx)
+                cap_cache[cap_key] = capabilities
+            model_modes = {**base_modes, 'ask_once': bool(capabilities.ask_once or gates.provided(capabilities, gates.ONE_SHOT))}
+            if capabilities.bridge_tools:
+                model_modes['bridge_tools'] = True
+            if capabilities.compaction:
+                model_modes['compaction'] = True
             result[name + ':' + model] = {**row, **source, 'harness': name, 'model': model,
-                                          'label': model_label(app.spec.title, {**row, **source}), **route, **modes}
+                                          'label': model_label(app.spec.title, {**row, **source}), **route, **model_modes}
     return fold_same_account(result, table, state_dir=ctx.state_dir, all_gateways=all_gws, claude_relays=claude_relays)
 
 

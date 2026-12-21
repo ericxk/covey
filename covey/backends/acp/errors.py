@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import re
 
 from covey.core.failure_rules import AGENT_WORDS, Rules
 from covey.core.limit_reset import relative_reset, reset_after, text_reset
@@ -22,6 +23,8 @@ from covey.core.result import ERROR_CODES
 AUTH_REQUIRED = -32000  # ACP's ``auth_required``.
 NOT_FOUND = -32002  # ACP's ``resource not found``: a session request naming a session the agent does not have.
 INVALID_PARAMS = -32602  # JSON-RPC's: an agent that cannot apply a parameter (a system prompt it does not take).
+# A reply that is an error the agent printed as its words (Cursor's "Error: RetriableError: ..." ends a turn with end_turn).
+ERROR_REPLY = re.compile(r"\A\s*Error:\s+(?:[A-Za-z]+Error\b|\[internal\])")
 
 
 def classify(agent, message, code=None, stderr="") -> str:

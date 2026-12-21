@@ -129,8 +129,11 @@ def catalog(env, ctx, chat, choices=None) -> dict:
                        "work_mode_texts": {mode: "{}（{}）".format(*WORK_MODES[mode]) if mode in WORK_MODES else mode
                                            for mode in entry.get("work_modes") or ()}})
     # No ``devices`` (v43's 执行设备 choice) any more: a new topic starts in the home (用户 D2Y4T, core/devices.py START_RETIRED).
+    from covey.app import butler_harness
     from covey.core import projects
+    role_filtered = butler_harness.filtered_options(getattr(env.topics, "apps", None), ctx, "bridge_tools")
     return {"models": models, "supports_project": bool(projects.enabled()), "supports_branch": True,
+            **({"role_filtered": role_filtered} if role_filtered else {}),
             "preselect": {"model": found.model, "effort": plain_budget(ranked.get(found.model) or {}, found.effort), "work_mode": found.work_mode}}
 
 

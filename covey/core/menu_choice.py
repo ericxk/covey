@@ -215,11 +215,23 @@ def model_provider(harness, model, choices):
     return next(iter(providers)) if len(providers) == 1 else ''
 
 
+def bridge_tool_choices(choices):
+    """``choices`` narrowed to models whose context supports Bridge tools (``bridge_tools``)."""
+    return {key: entry for key, entry in choices.items() if entry.get('bridge_tools')}
+
+
+def ask_once_choices(choices):
+    """``choices`` narrowed to models verified for 辅助模型 (``ask_once``); synthetic test menus without ``ask_once``
+    keys stay unchanged."""
+    if not any('ask_once' in entry for entry in choices.values()):
+        return dict(choices)
+    return {key: entry for key, entry in choices.items() if entry.get('ask_once')}
+
+
 def butler_harnesses(choices):
     """{name: title} of the Harnesses on the menu that can run the butler (their entries say ``bridge_tools``,
     app/launch_models.py), in menu order."""
-    return {name: title for name, title in tiers(choices, '')[0].items()
-            if any(entry.get('bridge_tools') for key, entry in choices.items() if harness_of(key, entry) == name)}
+    return tiers(bridge_tool_choices(choices), '')[0]
 
 
 def models_of(choices, harness, provider=None):

@@ -3148,8 +3148,18 @@ export interface SettingsConfigTopic extends SettingsConfigSection {
   start_note?: string;
   trusted?: { key: string; text: string }[] | null;
 }
+/** 本机已启用但未达标而被当前角色/辅助模型下拉过滤的选项（如未通过安全校验的 ACP agent） */
+export interface FilteredOption {
+  harness: string;
+  agent: string;
+  title: string;
+  missing?: string[];
+  reason: string;
+}
 export interface SettingsConfigMain extends SettingsConfigSection {
   on: boolean;
+  /** 未满足 bridge_tools 安全标准而被管家/负责人下拉过滤的已启用选项 */
+  filtered_options?: FilteredOption[];
 }
 /** 调度备用模型当前切备状态（仅管家与专项负责人）；active=false 时表示未切备 */
 export interface SettingsBackupStatus {
@@ -3453,6 +3463,8 @@ export interface SettingsConfigAssist extends SettingsConfigSection {
   /** 现在实际用的（“现在：轻的判断用 Codex · gpt-6-luna，整理用 …”），或用不了的原因 */
   words: string;
   recent: SettingsAssistRecent[];
+  /** 未满足 ask_once 安全标准而被辅助模型下拉过滤的已启用选项 */
+  filtered_options?: FilteredOption[];
 }
 export interface SettingsWorkspaceItem {
   name: string;
@@ -3660,6 +3672,8 @@ export interface LaunchData {
   supports_project?: boolean;
   /** 是否支持带上下文另开话题（旧版 Covey 不推；保持 v112 双向兼容） */
   supports_branch?: boolean;
+  /** 未满足 bridge_tools 安全标准而被管家/负责人换配置下拉过滤的已启用选项 */
+  role_filtered?: FilteredOption[];
   preselect: LaunchPreselect;
 }
 /** v43：启动、换配置带的仓库（≤10 项）：read 只读，write 可写 */

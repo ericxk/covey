@@ -17,6 +17,7 @@ import {
   type RecentLine,
 } from '../assistRecent';
 import { formatModelSentence } from '../modelName';
+import { formatFilteredHint } from '../switchConfig';
 import { configProxyFooterSubject, isProxyExtensionSection, whenLine } from '../settingsSearch';
 import {
   Top,
@@ -58,12 +59,18 @@ const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsC
   const inPicker = (r: SettingsRow): boolean => isModelRow(r) || r.key === 'compact';
   const mainModel: SettingsRow[] = (main?.rows ?? []).filter(inPicker);
   const mainEff: string = whenLine(mainModel);
+  const mainFiltered: string = formatFilteredHint(main?.filtered_options);
   const leadEff: string = whenLine(lead?.rows ?? []);
   return (
     <>
       {main && mainModel.length ? (
-        <Item label={main.title} hint={main.note} desc={main.title.includes('负责人') ? '大厅管家和各专项负责人共用' : '大厅管家默认模型'}>
-          <ModelPicker title={`${main.title}的模型`} rows={mainModel} layout={MAIN_LAYOUT} ops={ops} eff={mainEff} next={next} />
+        <Item
+          label={main.title}
+          hint={main.note}
+          desc={main.title.includes('负责人') ? '大厅管家和各专项负责人共用' : '大厅管家默认模型'}
+          extra={mainFiltered ? <div className="st-item-d" data-testid="main-filtered-hint">{mainFiltered}</div> : undefined}
+        >
+          <ModelPicker title={`${main.title}的模型`} rows={mainModel} layout={MAIN_LAYOUT} ops={ops} eff={mainEff} filteredHint={mainFiltered} next={next} />
         </Item>
       ) : null}
       {lead && lead.rows.length ? (
@@ -94,6 +101,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
   const backupEff: string = whenLine(p.backup?.rows ?? []);
   const assistEff: string = whenLine(p.assist?.rows ?? []);
   const assistWords: string = p.assist ? formatModelSentence(assistNow(p.assist)) : '';
+  const assistFiltered: string = formatFilteredHint(p.assist?.filtered_options);
 
   const assistLines: RecentLine[] = useMemo(
     () => (p.assist ? recentLines(p.assist.recent, now) : []),
@@ -153,6 +161,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
                 extra={
                   <>
                     {assistWords ? <div className="st-item-d st-now">{assistWords}</div> : null}
+                    {assistFiltered ? <div className="st-item-d" data-testid="assist-filtered-hint">{assistFiltered}</div> : null}
                     {assistHealth.hasLines ? (
                       <button
                         type="button"
@@ -171,7 +180,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
                   </>
                 }
               >
-                <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} next={p.next?.assist} />
+                <ModelPicker title={`${p.assist.title}`} rows={p.assist.rows} layout={ASSIST_LAYOUT} ops={ops} eff={assistEff} filteredHint={assistFiltered} next={p.next?.assist} />
               </Item>
               <Collapsible open={assistOpen}>
                 <CollapsiblePanel className="st-runs-panel" data-testid="assist-runs-panel">

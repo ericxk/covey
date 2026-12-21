@@ -182,7 +182,7 @@ def answer(req: Request, *, topics, state_dir, log) -> dict:
     except Failed as exc:
         ms = round((time.monotonic() - started) * 1000)
         log(f"im assist mode={req.mode} messages={len(req.messages)} failed reason={exc.reason} via={exc.via or '-'} ms={ms}")
-        who = assist.NAMES.get(str(exc.via or ""), "")
+        who = assist.name_of(str(exc.via or ""), getattr(topics, "apps", None))
         said = (who + " " if who else "") + assist_records.words(exc.reason)
         if assist_records.kind_of(exc.reason) == "not_asked":
             return {"ok": False, "mode": req.mode, "error_code": "off",

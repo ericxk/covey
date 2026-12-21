@@ -149,17 +149,17 @@ class ConfigTests(unittest.TestCase):
         self.assertIsNone(plain.quota("quota exhausted"))
         self.assertFalse(plain.lost("session not found") or plain.asks({"kind": "other", "title": "ask"}))
         for fields in ({"quota_notice": "quota"}, {"session_lost": ["("]}, {"question_requests": [1]},
-                       {"drops_images": "yes"}, {"verified": ["bridge_tools"]}, {"verified": "read_only"}):
+                       {"drops_images": "yes"}, {"verified": ["unknown_hold"]}, {"verified": "read_only"}):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 acp_agents.parse("a", {"command": ["x"], **fields})
         agent = acp_agents.parse("a", {"command": ["x"], "quota_notice": [r"quota.*reset after (?P<reset>\w+)"],
                                        "session_lost": ["conversation .* not found"], "question_requests": ["^interaction_"],
-                                       "drops_images": True, "verified": ["read_only", "read_only", "consult"]})
+                                       "drops_images": True, "verified": ["read_only", "read_only", "consult", "ask_once", "bridge_tools"]})
         self.assertEqual(agent.quota("Your quota will reset after 2h31m10s").group("reset"), "2h31m10s")
         self.assertTrue(agent.lost("conversation abc not found"))
         self.assertTrue(agent.asks({"kind": "other", "toolCallId": "interaction_7", "title": "Pick"}))
         self.assertFalse(agent.asks({"kind": "execute", "toolCallId": "call-1", "title": "ls"}))
-        self.assertEqual(agent.verified, ("read_only", "consult"))
+        self.assertEqual(agent.verified, ("read_only", "consult", "ask_once", "bridge_tools"))
         self.assertTrue(agent.drops_images and agent.verifies("consult"))
 
     def test_the_permission_of_an_agent_overrides_the_harnesss(self):

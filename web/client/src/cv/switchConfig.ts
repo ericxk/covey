@@ -3,7 +3,7 @@
  * v36 起专项负责人也能换（同飞书专项卡上的「换配置」）：只列能当负责人的模型（bridge_tools），不换工作区和运行方式。
  * 不碰 DOM、不引别的模块（只有类型）：防回归 scripts/switch-config.test.mjs。
  */
-import type { LaunchData, LaunchModel, LaunchPreselect, PendingSwitchInfo, SwitchPayload, TopicConfig } from '@shared/api.interface';
+import type { FilteredOption, LaunchData, LaunchModel, LaunchPreselect, PendingSwitchInfo, SwitchPayload, TopicConfig } from '@shared/api.interface';
 
 // compat(旧的新话题面板，L3)：推 workspaces、run_modes 的旧 Covey 照旧多工作区、运行方式两行；retire when 在用的 Covey 都报到 ≥ v43（版本握手），再预告一个版本后删
 /* 不引 launchRepos（本文件的单测不带路径别名，只能引类型）：新 Covey 判定在这里留一份，规则同 launchRepos.ts */
@@ -114,4 +114,22 @@ export function isSameLeadEngine(d: LaunchData, base: SwitchSel, sel: SwitchSel)
 export function leadBusySubmitPayload(basePayload: SwitchPayload, lead: boolean, busy: boolean, force?: boolean): SwitchPayload {
   if (!lead || !busy) return basePayload;
   return { ...basePayload, force: force === true };
+}
+
+/** 把被当前角色/辅助模型下拉过滤的已启用选项合成一句简短大白话（0 条返回 ''） */
+export function formatFilteredHint(items: readonly FilteredOption[] | undefined): string {
+  if (!items?.length) return '';
+  const seen = new Set<string>();
+  const parts: string[] = [];
+  for (const item of items) {
+    const title: string = (item?.title || item?.agent || '').trim();
+    const reason: string = (item?.reason || '').trim();
+    if (!title || !reason) continue;
+    const key: string = `${item.harness || ''}:${item.agent || title}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    parts.push(`${title}（${reason}）`);
+  }
+  if (!parts.length) return '';
+  return `暂不可选：${parts.join('；')}`;
 }

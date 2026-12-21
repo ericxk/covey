@@ -23,10 +23,10 @@ What an offer lights (docs/harnesses.md ACP):
 - live questions (``elicitation/create`` forms and the agent's ``question_requests``) when the roster keeps an ACP turn
   open on its questions (core/roster.py ``live_questions``), regardless of ``initialize`` offer: ``elicitation.form`` is
   declared to the agent and answers go back into the running turn.
-- ``mcpCapabilities``: the turn's MCP servers (``options["mcp_config"]``) are handed on. ``bridge_tools`` stays off: the
-  butler and a lead are never moved onto an agent by what it says.
-- ``read_only``, ``collab``: never by the offer; only the agent's ``verified`` (core/acp_agents.py) turns them on
-  (``collab`` needs ``read_only`` there too: a 协作 ask is held to reading).
+- ``mcpCapabilities``: the turn's MCP servers (``options["mcp_config"]``) are handed on. ``bridge_tools`` lights up only
+  when ``offer.mcp`` is true AND ``agent.verified`` carries both ``read_only`` and ``bridge_tools``.
+- ``read_only``, ``collab``, ``ask_once``: never by the offer alone; only the agent's ``verified`` (core/acp_agents.py)
+  turns them on (``collab`` needs ``read_only`` there too: a 协作 ask is held to reading).
 
 Compaction, subagents and usage are shown as the agent reports them (backends/acp/events.py) and light nothing: Covey's
 ``compaction`` is a compaction the Bridge asks for before a turn, which ACP has no method for.
@@ -37,7 +37,7 @@ import dataclasses
 import time
 from pathlib import Path
 
-from covey.core import gates
+from covey.core import acp_agents, gates
 from covey.core.attachments import MAX_IMAGE_BYTES
 from covey.core.harness import HarnessCapabilities
 from covey.core.state import read_json, write_json
@@ -107,8 +107,16 @@ def lit(agent, offer, *, live_questions=False) -> HarnessCapabilities:
     """Covey's capabilities of a turn on ``agent`` (core/acp_agents.py) that offered ``offer`` (None: nothing known yet,
     the defaults). ``live_questions``: whether the roster keeps an ACP turn open on its questions."""
     # A 协作 ask is held to reading as well (app/turns/tool_limits.py refusal): ``consult`` counts with ``read_only`` only.
-    verified = {"read_only": agent.verifies("read_only"),
-                "collab": agent.verifies("consult") and agent.verifies("read_only")} if agent is not None else {}
+    if agent is None:
+        verified = {}
+    else:
+        read_only = agent.verifies("read_only")
+        verified = {
+            "read_only": read_only,
+            "collab": agent.verifies("consult") and read_only,
+            "ask_once": agent.verifies("ask_once"),
+            "bridge_tools": bool(offer is not None and offer.mcp and read_only and agent.verifies("bridge_tools")),
+        }
     question_mode = gates.LIVE if live_questions else gates.NONE
     if offer is None:
         return HarnessCapabilities(question_mode=question_mode, retry=RETRY, **verified)
@@ -117,6 +125,64 @@ def lit(agent, offer, *, live_questions=False) -> HarnessCapabilities:
         question_mode=question_mode, retry=RETRY, image_bytes=MAX_IMAGE_BYTES if images else 0, steering=offer.steering,
         native_fork=offer.fork, system_instructions=offer.system_prompt, system_refresh=REFRESH if offer.system_prompt else "",
         **verified)
+
+
+def _bridge_tools_reason(offer, has_read_only: bool, has_bridge_tools: bool) -> str:
+    """Short plain-Chinese explanation for why an enabled ACP agent is filtered out of butler/lead pickers."""
+    if offer is None:
+        if has_read_only and has_bridge_tools:
+            return "需先在普通话题跑一轮以确认会话级工具支持"
+        return "尚未确认会话级工具且未通过只读与工具安全校验，仅可用于普通话题"
+    if not offer.mcp:
+        if not has_read_only:
+            return "不支持会话级工具且未通过只读校验，仅可用于普通话题"
+        if not has_bridge_tools:
+            return "不支持会话级工具且未通过工具接入校验，仅可用于普通话题"
+        return "不支持会话级工具，仅可用于普通话题"
+    if not has_read_only and not has_bridge_tools:
+        return "未通过只读与工具安全校验，仅可用于普通话题"
+    if not has_read_only:
+        return "未通过只读校验，仅可用于普通话题"
+    return "未通过工具接入校验，仅可用于普通话题"
+
+
+def filtered_agents(ctx, role: str) -> list[dict]:
+    """Structured reasons for enabled ACP agents filtered out of ``role`` (``bridge_tools`` or ``ask_once``) pickers."""
+    if role not in ("bridge_tools", "ask_once"):
+        raise ValueError(f"unsupported ACP filter role: {role!r}")
+    rows: list[dict] = []
+    for agent in acp_agents.agents().values():
+        if role == "ask_once":
+            if agent.verifies("ask_once"):
+                continue
+            rows.append({
+                "harness": "acp",
+                "agent": agent.name,
+                "title": agent.title,
+                "missing": ["ask_once"],
+                "reason": "未通过无工具单轮问答校验，仅可用于普通话题",
+            })
+            continue
+        offer = saved(ctx, agent)
+        if lit(agent, offer).bridge_tools:
+            continue
+        has_read_only = agent.verifies("read_only")
+        has_bridge_tools = agent.verifies("bridge_tools")
+        missing: list[str] = []
+        if offer is None or not offer.mcp:
+            missing.append("mcp")
+        if not has_read_only:
+            missing.append("read_only")
+        if not has_bridge_tools:
+            missing.append("bridge_tools")
+        rows.append({
+            "harness": "acp",
+            "agent": agent.name,
+            "title": agent.title,
+            "missing": missing,
+            "reason": _bridge_tools_reason(offer, has_read_only, has_bridge_tools),
+        })
+    return rows
 
 
 def path(ctx, agent):

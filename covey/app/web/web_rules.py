@@ -15,8 +15,8 @@ from typing import Callable, NamedTuple
 
 from covey.app import butler_harness
 from covey.app.launch_models import available_models, provider_name
-from covey.core.menu_choice import (budget_effort, butler_harnesses, default_entry, entry_of, explicit,
-                                    model_provider, models_of, plain_budget, tiers)
+from covey.core.menu_choice import (ask_once_choices, bridge_tool_choices, budget_effort, butler_harnesses,
+                                    default_entry, entry_of, explicit, model_provider, models_of, plain_budget, tiers)
 from covey.app.butler.butler_model_choice import resolve
 from covey.cards.settings_rows import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, AUTO_CAP, AUTO_UPGRADE,
                                        AUTONOMY_KINDS, AUTONOMY_MODE, BUSY_WAIT, WAIT_REMIND,
@@ -173,10 +173,11 @@ def pick_butler_harness(rows, choices, option, state_dir):
     (``model_harness``)."""
     if option == rows.harness:
         return {}
-    if option not in butler_harnesses(choices):
+    eligible = bridge_tool_choices(choices)
+    if option not in butler_harnesses(eligible):
         return None
-    first = next(iter(models_of(explicit(choices), option)), '')
-    entry = entry_of(choices, option, first)
+    first = next(iter(models_of(explicit(eligible), option)), '')
+    entry = entry_of(eligible, option, first)
     default = option == butler_harness.preferred()
     return {'harness': '' if default else option, 'model_harness': option if default else '', 'model': first,
             'effort': budget_effort(entry, plain_budget(entry, rows.effort)) if entry else ''}
@@ -302,8 +303,9 @@ def assist_pick(saved, picked, choices):
         return picked
     if picked.harness == saved.harness and not saved.off:
         return saved
-    first = next(iter(models_of(explicit(choices), picked.harness)), '')
-    entry = entry_of(choices, picked.harness, first)
+    eligible = ask_once_choices(choices)
+    first = next(iter(models_of(explicit(eligible), picked.harness)), '')
+    entry = entry_of(eligible, picked.harness, first)
     return dataclasses.replace(picked, model=first,
                                effort=budget_effort(entry, plain_budget(entry, saved.effort)) if entry else '')
 
@@ -418,12 +420,13 @@ class SettingsRules:
             if option in ('', BACKUP_OFF):
                 picked = FallbackChoice()
                 return {} if picked == saved.fallback else {'fallback': picked}
-            if option not in butler_harnesses(choices):
+            eligible = bridge_tool_choices(choices)
+            if option not in butler_harnesses(eligible):
                 return None
             if option == saved.fallback.harness:
                 return {}
-            first = next(iter(models_of(explicit(choices), option)), '')
-            entry = entry_of(choices, option, first)
+            first = next(iter(models_of(explicit(eligible), option)), '')
+            entry = entry_of(eligible, option, first)
             picked = FallbackChoice(
                 harness=option,
                 model=first,
@@ -433,13 +436,15 @@ class SettingsRules:
         page, change = ROW_CHANGES.get(kind, (None, None))
         if change is None:
             return None
+        scoped_choices = choices
         if page == BACKUP_SCOPE:
             chosen = saved.fallback
             if not chosen.harness:
                 return None
+            scoped_choices = bridge_tool_choices(choices)
             rows = Rows(chosen.harness, chosen.model, chosen.effort, False,
                         lambda: (entry_of(choices, chosen.harness, chosen.model) if chosen.model
-                                 else default_entry(choices, chosen.harness)),
+                                 else default_entry(scoped_choices, chosen.harness)),
                         lambda entry, option: budget_effort(entry, option) if option else '',
                         lambda **fields: {'fallback': dataclasses.replace(chosen, **fields)})
         elif page == ASSIST_SCOPE:
@@ -447,9 +452,10 @@ class SettingsRules:
             chosen = saved.assist
             if not chosen.harness or chosen.off:
                 return None
+            scoped_choices = ask_once_choices(choices)
             rows = Rows(chosen.harness, chosen.model, chosen.effort, False,
                         lambda: (entry_of(choices, chosen.harness, chosen.model) if chosen.model
-                                 else default_entry(choices, chosen.harness)),
+                                 else default_entry(scoped_choices, chosen.harness)),
                         lambda entry, option: budget_effort(entry, option) if option else '',
                         lambda **fields: {'assist': dataclasses.replace(chosen, **fields)})
         elif page == BUTLER:
@@ -457,6 +463,7 @@ class SettingsRules:
             # offers and the turn runs with. Its topic.json takes a budget as it is (app/butler/butler.py keep_topic): 推荐 is
             # saved as the level it names now.
             harness = settings.butler_harness
+            scoped_choices = bridge_tool_choices(choices)
             # A model or budget picked while the settings name no Harness is that Harness's (the one it runs on now,
             # ``drawn``): it is saved with it, so Claude Code enabled later does not take a model id it does not know.
             # The first of the butler order is saved as '', the model's Harness named with it (``model_harness``).
@@ -464,7 +471,7 @@ class SettingsRules:
                       else {'harness': harness})
             rows = Rows(harness, settings.model, settings.effort, False,
                         lambda: (entry_of(choices, harness, settings.model) if settings.model
-                                 else default_entry(choices, harness)),
+                                 else default_entry(scoped_choices, harness)),
                         lambda entry, option: budget_effort(entry, option) if option else '',
                         lambda **fields: {**pinned, **fields} if fields else fields)
         else:
@@ -473,7 +480,7 @@ class SettingsRules:
                                  else self.fallback(ctx, defaults, choices)),
                         lambda entry, option: option,
                         lambda **fields: {'topic_defaults': dataclasses.replace(defaults, **fields)})
-        return change(rows, choices, option, ctx.state_dir)
+        return change(rows, scoped_choices, option, ctx.state_dir)
 
     @staticmethod
     def notes(settings, value, fields):

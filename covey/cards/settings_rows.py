@@ -13,7 +13,8 @@ SETTINGS_RETIRED and changes nothing.
 from __future__ import annotations
 
 from covey.cards.launch_config import DEFAULT, Setting, harness_setting, known, tier_rows
-from covey.core.menu_choice import butler_harnesses, default_entry, entry_of, models_of, tiers
+from covey.core.menu_choice import (ask_once_choices, bridge_tool_choices, butler_harnesses, default_entry,
+                                    entry_of, models_of, tiers)
 from covey.core import night_auto_advance
 from covey.core.progress import minutes_words
 from covey.core.butler_settings import (BUSY_WAIT_MINUTES, MAX_PER_TOPIC, NIGHT_AUTO_MINUTES,
@@ -153,11 +154,12 @@ def butler_setting_list(settings, choices, limit, workspaces=()):
     default_entry's) and 压缩阈值 where the Bridge compacts it. ``workspaces``
     is no row's any more (the 工作区 row is gone; the butler starts in the home); the argument stays for the callers."""
     harness, model = settings.butler_harness, settings.model
+    eligible = bridge_tool_choices(choices)
     offered = butler_harnesses(choices)
     rows = [Setting('harness', 'Harness', HARNESS, harness,
                     known(list(offered.items()), harness, tiers(choices, harness)[0].get(harness) or harness))]
-    entry = entry_of(choices, harness, model) if model else default_entry(choices, harness)
-    rows += tier_rows(choices, harness, model, settings.effort, entry, keys=('provider', 'model', 'effort'),
+    entry = entry_of(choices, harness, model) if model else default_entry(eligible, harness)
+    rows += tier_rows(eligible, harness, model, settings.effort, entry, keys=('provider', 'model', 'effort'),
                       kinds=(PROVIDER, MODEL, EFFORT), limit=limit, empty=False)
     compact = settings.compact_tokens
     if compacts(choices, harness):
@@ -302,8 +304,9 @@ def assist_setting_list(settings, choices, limit, assist):
     rows = [assist_setting(assist)]
     choice = settings.assist
     if choice.harness and not choice.off:
-        entry = entry_of(choices, choice.harness, choice.model) if choice.model else default_entry(choices, choice.harness)
-        rows += tier_rows(choices, choice.harness, choice.model, choice.effort, entry,
+        eligible = ask_once_choices(choices)
+        entry = entry_of(choices, choice.harness, choice.model) if choice.model else default_entry(eligible, choice.harness)
+        rows += tier_rows(eligible, choice.harness, choice.model, choice.effort, entry,
                           keys=('a_provider', 'a_model', 'a_effort'), kinds=(ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT),
                           limit=limit, empty=False)
     return rows
@@ -318,8 +321,9 @@ def backup_setting_list(settings, choices, limit):
     fallback_label = tiers(choices, choice.harness)[0].get(choice.harness) or choice.harness if choice.harness else BACKUP_OFF_LABEL
     rows = [Setting('b_harness', 'Harness', BACKUP_HARNESS, current, known(options, current, fallback_label))]
     if choice.harness:
-        entry = entry_of(choices, choice.harness, choice.model) if choice.model else default_entry(choices, choice.harness)
-        rows += tier_rows(choices, choice.harness, choice.model, choice.effort, entry,
+        eligible = bridge_tool_choices(choices)
+        entry = entry_of(choices, choice.harness, choice.model) if choice.model else default_entry(eligible, choice.harness)
+        rows += tier_rows(eligible, choice.harness, choice.model, choice.effort, entry,
                           keys=('b_provider', 'b_model', 'b_effort'),
                           kinds=(BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT),
                           limit=limit, empty=False)

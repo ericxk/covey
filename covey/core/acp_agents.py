@@ -35,9 +35,11 @@ matched as written, no flags):
   ``kind``, ``title`` or ``toolCallId`` matches), shown as a question with the request's options, not approved or refused.
 
 ``drops_images``: true for an agent that says it takes images (``promptCapabilities.image``) and drops them: they go as
-paths in the prompt, as before. ``verified``: what this agent was seen to hold on a real refused write (C8,
-docs/harnesses.md ACP), of ``VERIFIABLE``: ``read_only`` (a turn held to reading runs on it) and ``consult`` (a 协作 ask
-does). Nothing an agent says in ``initialize`` turns these two on: only this list does.
+paths in the prompt, as before. ``verified``: what this agent was seen to hold on a real acceptance check
+(docs/harnesses.md ACP), of ``VERIFIABLE``: ``read_only`` (a turn held to reading runs on it), ``consult`` (a 协作 ask,
+with ``read_only``), ``ask_once`` (ephemeral tool-free one-shot questions for 辅助模型), and ``bridge_tools`` (butler and
+project lead sessions, together with ``read_only`` and session-level ``mcpCapabilities``). Nothing an agent says in
+``initialize`` turns these on by itself: only this list does.
 
 Only the standard library: the deploy checks and the task runner import this.
 """
@@ -58,7 +60,7 @@ FIELDS = {"command", "display", "env", "approve_args", "model_args", "models", "
 APPROVE, MODEL = "{approve_args}", "{model_args}"
 PERMISSIONS = ("auto", "safe")
 # The holds an agent may be verified to keep (``verified``): never turned on by what it negotiates.
-VERIFIABLE = ("read_only", "consult")
+VERIFIABLE = ("read_only", "consult", "ask_once", "bridge_tools")
 
 
 @dataclass(frozen=True)

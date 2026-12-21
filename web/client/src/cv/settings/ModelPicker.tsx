@@ -11,7 +11,7 @@ import { formatFollowRow, formatModelRow, pickerLine, providerNameOf } from '../
 import { role, Grid, Eff } from './parts';
 
 /** 选模型：按钮上写 Harness ·（不是自带的供应商）· 模型 · 思考预算，点开弹层里是原来的联动格子（Harness → 供应商 → 模型 → 思考预算），点外面或 Esc 收起 */
-export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string[][]; ops: Ops; eff?: string; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; next?: Record<string, SettingsRow[]> }> = ({ title, rows: pushed, layout, ops, eff, mk, next }) => {
+export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string[][]; ops: Ops; eff?: string; filteredHint?: string; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; next?: Record<string, SettingsRow[]> }> = ({ title, rows: pushed, layout, ops, eff, filteredHint, mk, next }) => {
   const [open, setOpen] = useState<boolean>(false);
   // 换 Harness（T1001）：Covey 推来的 next 里有这个 Harness 选了以后的整组行，点了马上换上，不等保存和推送；
   // 推来的快照里 Harness 已经是它了，或这次保存没成，就回到快照
@@ -73,6 +73,7 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
           >
             <div className="st-popx-h">{title}</div>
             <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
+            {filteredHint ? <div className="st-filtered" data-testid="model-picker-filtered-hint">{filteredHint}</div> : null}
             <Eff text={eff ?? ''} />
           </PopoverContent>
         </Popover>
@@ -89,6 +90,7 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
       <Sheet open={open} onClose={close} title={title} className="st-pick-sheet">
         <div className="st-popx-sheet" data-testid="model-picker-pop">
           <Grid rows={rows} layout={layout} ops={ops} mk={mk} ahead={aheadOn} onPicked={picked} />
+          {filteredHint ? <div className="st-filtered" data-testid="model-picker-filtered-hint">{filteredHint}</div> : null}
           <Eff text={eff ?? ''} />
         </div>
       </Sheet>

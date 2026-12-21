@@ -18,6 +18,7 @@ import re
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 from covey.core import gates, tool_limits_map
@@ -308,6 +309,33 @@ SKILL_POLICY = "skill_policy"
 # when none): Claude Code adds them to ``claudeMdExcludes``; Codex and dsh, which can only drop a directory chain's files
 # all together, read no project doc when one of them is on the chain (core/skill_scope.py ``chain_excluded``).
 DOC_EXCLUDES = "doc_excludes"
+
+
+def context_for_model(ctx, model: str = "", state_dir=None):
+    """Return ``ctx`` scoped to ``model`` (and optional ``state_dir``) for per-model capability checks."""
+    if ctx is None:
+        return None
+    updates = {}
+    if model and getattr(ctx, "model", "") != model:
+        updates["model"] = model
+    if state_dir is not None and getattr(ctx, "state_dir", None) != Path(state_dir):
+        updates["state_dir"] = Path(state_dir)
+    if not updates:
+        return ctx
+    if dataclasses.is_dataclass(ctx):
+        return dataclasses.replace(ctx, **updates)
+    return SimpleNamespace(**{**vars(ctx), **updates})
+
+
+def backend_capability_contexts(backend, ctx, state_dir=None) -> list:
+    """Candidate contexts for capability checks when no specific model is named (one per ACP agent, else ``[ctx]``)."""
+    base = context_for_model(ctx, state_dir=state_dir)
+    lister = getattr(backend, "capability_contexts", None)
+    if callable(lister) and base is not None:
+        found = list(lister(base) or ())
+        if found:
+            return found
+    return [base]
 
 
 def backend_capabilities(backend, ctx):

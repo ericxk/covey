@@ -20,7 +20,7 @@ from pathlib import Path
 
 from covey.core import butler as contract
 from covey.core import butler_settings, butler_tracks, devices, gates, scheduler_failover
-from covey.core.harness import backend_capabilities
+from covey.core.harness import backend_capabilities, backend_capability_contexts, context_for_model
 from covey.core.jobs import topic_job_records
 from covey.core.locks import LOCK, shared_file_lock
 from covey.core.roster import BUTLER_ORDER
@@ -32,13 +32,35 @@ from covey.core.topics import topic_file
 from covey.core.workspaces import load_config
 
 
-def takes_tools(app) -> bool:
-    """Whether ``app`` (a Harness app of the Bridge, None for one not enabled) can run the butler: it takes the Bridge's
-    tools on this machine."""
+def takes_tools(app, model: str = "", state_dir=None) -> bool:
+    """Whether ``app`` (at ``model`` when named) can run the butler or a project lead: it takes Bridge tools on this
+    machine."""
     harness = getattr(app, "harness", None)
     if app is None or harness is None:
         return False
-    return gates.allows(backend_capabilities(app.backend, harness.context), gates.BUTLER, harness.context)
+    ctx = context_for_model(harness.context, model, state_dir=state_dir)
+    return gates.allows(backend_capabilities(app.backend, ctx), gates.BUTLER, ctx)
+
+
+def has_tool_capable_model(app, state_dir=None) -> bool:
+    """Whether ``app`` has at least one model/agent context capable of taking Bridge tools."""
+    harness = getattr(app, "harness", None)
+    if app is None or harness is None:
+        return False
+    return any(
+        gates.allows(backend_capabilities(app.backend, candidate), gates.BUTLER, candidate)
+        for candidate in backend_capability_contexts(app.backend, harness.context, state_dir=state_dir)
+    )
+
+
+def filtered_options(apps, ctx, role: str) -> list[dict]:
+    """Collect structured filter reasons from enabled Harness backends for ``role`` (``bridge_tools`` or ``ask_once``)."""
+    rows: list[dict] = []
+    for app in (apps or {}).values():
+        fn = getattr(getattr(app, "backend", None), "filtered_options", None)
+        if callable(fn):
+            rows.extend(fn(ctx, role) or ())
+    return rows
 
 
 def preferred() -> str:
@@ -46,28 +68,31 @@ def preferred() -> str:
     return contract.HARNESS
 
 
-def default_name(apps) -> str:
+def default_name(apps, state_dir=None) -> str:
     """The Harness the butler runs on when its settings name none: the first of the roster's butler order
     (core/roster.py BUTLER_ORDER: Claude Code, Codex, Antigravity, then the roster's others; then any other enabled one)
     that can; the first of that order when none can (the start says it is missing)."""
     order = [*BUTLER_ORDER, *(name for name in apps if name not in BUTLER_ORDER)]
-    return next((name for name in order if takes_tools(apps.get(name))), contract.HARNESS)
+    return next((name for name in order if has_tool_capable_model(apps.get(name), state_dir=state_dir)), contract.HARNESS)
 
 
-def name_of(settings, apps) -> str:
+def name_of(settings, apps, state_dir=None) -> str:
     """The butler's Harness under ``settings`` (core/butler_settings.py Settings): theirs, or ``default_name``."""
-    return settings.harness or default_name(apps)
+    return settings.harness or default_name(apps, state_dir=state_dir)
 
 
 def chosen(state_dir, apps) -> tuple:
     """(name, app) of the Harness the butler runs on now (including active scheduler failover): the app None when that
-    Harness is not enabled here or cannot take the Bridge's tools."""
+    Harness (or its selected model) is not enabled here or cannot take the Bridge's tools."""
     eff = effective(state_dir, apps)
     if eff:
         return eff["harness"], apps.get(eff["harness"])
-    name = name_of(butler_settings.load(state_dir), apps)
+    settings = butler_settings.load(state_dir)
+    name = name_of(settings, apps, state_dir=state_dir)
     app = apps.get(name)
-    return name, (app if takes_tools(app) else None)
+    model, _ = model_of(settings, name, app=app, state_dir=state_dir)
+    ok = takes_tools(app, model=model, state_dir=state_dir) if model else has_tool_capable_model(app, state_dir=state_dir)
+    return name, (app if ok else None)
 
 
 def _saved_model_of(settings, name) -> tuple:
@@ -105,12 +130,26 @@ def model_of(settings, name, app=None, state_dir=None) -> tuple:
 def configured(state_dir, apps) -> dict:
     """Primary {harness, model, effort} configured in main-thread.json (ignoring any active failover)."""
     settings = butler_settings.load(state_dir)
-    name = name_of(settings, apps)
+    name = name_of(settings, apps, state_dir=state_dir)
     app = apps.get(name)
-    if not takes_tools(app):
+    if app is None:
         return {}
     model, effort = model_of(settings, name, app=app, state_dir=state_dir)
-    return {"harness": name, "model": model, "effort": effort}
+    if model:
+        if not takes_tools(app, model=model, state_dir=state_dir):
+            return {}
+        return {"harness": name, "model": model, "effort": effort}
+    if takes_tools(app, state_dir=state_dir):
+        return {"harness": name, "model": model, "effort": effort}
+    if not has_tool_capable_model(app, state_dir=state_dir):
+        return {}
+    catalog_fn = getattr(getattr(app, "backend", None), "model_catalog", None)
+    if callable(catalog_fn):
+        ctx = context_for_model(app.harness.context, state_dir=state_dir)
+        for candidate_model in (catalog_fn(ctx) or {}):
+            if takes_tools(app, model=candidate_model, state_dir=state_dir):
+                return {"harness": name, "model": candidate_model, "effort": effort}
+    return {}
 
 
 def backup_configured(state_dir, apps) -> dict:
@@ -120,9 +159,9 @@ def backup_configured(state_dir, apps) -> dict:
     if not fb.harness:
         return {}
     app = apps.get(fb.harness)
-    if not takes_tools(app):
-        return {}
     model, effort = resolve_model(app, fb.model, fb.effort, state_dir=state_dir)
+    if not takes_tools(app, model=model, state_dir=state_dir):
+        return {}
     return {"harness": fb.harness, "model": model, "effort": effort}
 
 
@@ -160,8 +199,8 @@ def effective(state_dir, apps) -> dict:
         fb = failover.get("backup") if isinstance(failover.get("backup"), dict) else {}
         fb_harness = str(fb.get("harness") or "").strip()
         fb_app = apps.get(fb_harness)
-        if takes_tools(fb_app):
-            model, effort = resolve_model(fb_app, fb.get("model") or "", fb.get("effort") or "", state_dir=state_dir)
+        model, effort = resolve_model(fb_app, fb.get("model") or "", fb.get("effort") or "", state_dir=state_dir)
+        if takes_tools(fb_app, model=model, state_dir=state_dir):
             return {"harness": fb_harness, "model": model, "effort": effort, "backup": True}
     return {**primary, "backup": False}
 

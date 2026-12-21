@@ -28,7 +28,7 @@ from covey.app.target_resolver import resolve
 from covey.cards.switch_form import UNCHANGED
 from covey.core import model_config_scope, worker_failover
 from covey.core.butler import ROLE_LEAD, ROLE_TOPIC
-from covey.core.harness import backend_capabilities
+from covey.app import butler_harness
 from covey.core.jobs import JOB_STOP_ACTION_KIND, topic_job_records
 from covey.core.locks import LOCK
 from covey.core.state import Unreadable, read_for_write, write_json
@@ -45,12 +45,11 @@ FORCE_MISSED = "已停下当前轮，但这次换配置没能生效（期间被�
 SWITCHABLE = (ROLE_TOPIC, ROLE_LEAD)  # The Traits roles whose switch_mode is "defer_or_force".
 
 
-def runs_lead(app) -> bool:
-    """Whether the Harness app ``app`` (None: not enabled here) takes the Bridge's tools on this machine, as a lead needs."""
-    harness = getattr(app, "harness", None)
-    if app is None or harness is None:
-        return False
-    return bool(backend_capabilities(app.backend, harness.context).bridge_tools)
+def runs_lead(app, model: str = "", state_dir=None) -> bool:
+    """Whether ``app`` (at ``model`` when named, else via any capable model/agent) takes Bridge tools for a lead."""
+    if model:
+        return butler_harness.takes_tools(app, model=model, state_dir=state_dir)
+    return butler_harness.has_tool_capable_model(app, state_dir=state_dir)
 
 
 def stale_questions(state_dir, topic_id) -> bool:
@@ -128,9 +127,12 @@ def intent(plan: SwitchPlan, *, force: bool, op_id: str, chat: str, by: str) -> 
             "force": force, "at": time.time(), "op_id": str(op_id or ""), "chat_id": str(chat or ""), "by": by}
 
 
-def refusal(topics, found, harness) -> str:
-    """Why the topic ``found`` (a Target) cannot be switched to the Harness ``harness``, '' when it can."""
-    return CANNOT_LEAD if found.traits.requires_bridge_tools and not runs_lead(topics.apps.get(harness)) else ""
+def refusal(topics, found, harness, model: str = "") -> str:
+    """Why the topic ``found`` (a Target) cannot be switched to ``(harness, model)``, '' when it can."""
+    if not found.traits.requires_bridge_tools:
+        return ""
+    state_dir = getattr(getattr(found, "ctx", None), "state_dir", None)
+    return "" if runs_lead(topics.apps.get(harness), model=model, state_dir=state_dir) else CANNOT_LEAD
 
 
 def put_off(env, app, ctx, chat) -> int:
@@ -316,7 +318,7 @@ def consume_pending(env, state_dir, topic_id: str, chat: str = "", *, notify: bo
         return None
     harness = str(pending.get("harness_id") or "")
     work_mode = str(pending.get("work_mode") or "")
-    refused = refusal(env.topics, found, harness) or ("" if harness in env.topics.apps else "本机没有启用 " + harness)
+    refused = refusal(env.topics, found, harness, model=str(pending.get("model") or "")) or ("" if harness in env.topics.apps else "本机没有启用 " + harness)
     if refused:
         clear_pending_switch(found.ctx, pending["at"])
         env.runtime.log(f"pending switch dropped topic={topic_id[:12]}: {refused}")

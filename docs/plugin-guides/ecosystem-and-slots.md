@@ -38,7 +38,7 @@
   - 入口脚本同时支持 `--stdio`（ACP JSON-RPC，畸形 JSON 返回 `-32700`、未知方法返回 `-32601`）、`--models --json`（输出模型列表）与 `--check --json`（连通性探活）。
   - 错误码严格按 ACP 语义区分：`-32000`（`auth_required`）**仅用于**真实登录/鉴权失败（HTTP 401/403、凭据缺失或过期）；限流（HTTP 429）、超时、断连与 5xx 服务端故障改用 `-32603` 或 `-32001`，也不要将瞬时限流正则混入 `quota_notice`，以便宿主自动重试（校验规则 `V11` 静态拦截 `-32000` 滥用）。
   - 交互提问支持通过 ACP `elicitation/create`（`mode: "form"`）直接转为飞书实时问题卡并回填答案，无需手动中断轮次。
-  - `verified` 仅勾选已通过真实回归的模式（`read_only`、`consult`）；如需按配置传入环境变量，使用 `env_from_config` 声明白名单映射。
+  - `verified` 仅勾选已通过真实安全验收的模式（`read_only`、`consult`、`ask_once`、`bridge_tools`）；其中 `ask_once` 用于无工具临时单轮问答（`session/new` 携带 `_meta.covey.ephemeral`、`mcpServers: []` 并全拒绝权限请求），`bridge_tools` 需与 `read_only` 及会话级 `mcpCapabilities` 同时满足才开放管家和负责人；如需按配置传入环境变量，使用 `env_from_config` 声明白名单映射。
 
 ## 后台监控与主动告警
 
