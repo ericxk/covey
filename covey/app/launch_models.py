@@ -220,8 +220,12 @@ def _prune_gateway_models(ctx, harness_name: str) -> None:
         write_json(write_path, {'updated_at': time.time(), 'models': kept}, ensure_ascii=False)
 
 
-def refresh_catalog(app, ctx):
-    refresh = getattr(app.backend, 'refresh_model_catalog', None)
+_UNSET = object()
+
+
+def refresh_catalog(app, ctx, background: bool = False):
+    bg_refresh = getattr(app.backend, 'refresh_model_catalog_background', None) if background else None
+    refresh = bg_refresh if callable(bg_refresh) else getattr(app.backend, 'refresh_model_catalog', None)
     try:
         catalog = refresh(ctx) if callable(refresh) else app.models.backend_model_catalog(ctx)
     except ValueError:
@@ -411,8 +415,17 @@ def refresh_once(topics, app, ctx):
     """One background refresh of ``app``'s catalog; a failure is logged with its reason, none while the Bridge
     stops (its helper dies with it: <Backend>Catalog_helper_failed). An unexpected one is
     logged too: raised, it would end the refresh and the Harness would leave the launch card until a restart."""
+    skip = getattr(app.backend, 'catalog_refresh_skip', None)
+    if callable(skip) and skip(ctx):
+        fp = _safe_fingerprint(app, ctx)
+        if getattr(app, '_catalog_skipped_fp', _UNSET) != fp:
+            _prune_gateway_models(ctx, app.spec.name)
+            app._catalog_skipped_fp = fp
+        return
+    if getattr(app, '_catalog_skipped_fp', _UNSET) is not _UNSET:
+        app._catalog_skipped_fp = _UNSET
     try:
-        refresh_catalog(app, ctx)
+        refresh_catalog(app, ctx, background=True)
     except Exception as exc:
         if topics.runtime.shutdown.is_set():
             return

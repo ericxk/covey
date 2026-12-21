@@ -519,3 +519,77 @@ class CatalogRefreshRecoveryTests(unittest.TestCase):
                 self.assertFalse(lm.refresh_if_missing(topics, "agy", "gemini-4-neon"))
                 self.assertEqual(trigger.call_count, 1)
             self.assertTrue(any("missing working model" in line for line in logs))
+
+    def test_dsh_background_refresh_skips_silently_without_gateway_and_recovers_on_config_change(self):
+        import tempfile
+        import threading
+        from pathlib import Path
+        from types import SimpleNamespace
+        from support import acme as acme_gateway
+        from covey.app import launch_models as lm
+        from covey.backends.dsh.bridge import DshBackend, NO_GATEWAY
+        from covey.core import gateways
+
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            folder = state / "launch-models"
+            folder.mkdir(parents=True)
+            cache_path = folder / "dsh.json"
+            cache_path.write_text(json.dumps({
+                "updated_at": time.time(),
+                "models": {"stale-model": {"display_name": "Stale Model", "levels": [], "default": ""}},
+            }))
+            ctx = SimpleNamespace(state_dir=state, options={})
+            backend = DshBackend()
+            app = SimpleNamespace(spec=SimpleNamespace(name="dsh", title="DeepSeek Harness"), backend=backend,
+                                  harness=SimpleNamespace(context=ctx))
+            logs = []
+            topics = SimpleNamespace(apps={"dsh": app},
+                                     runtime=SimpleNamespace(shutdown=threading.Event(), log=logs.append))
+
+            # 1) Unconfigured gateway: background refresh skips silently and prunes stale cache once,
+            #    while explicit refresh_catalog still raises ValueError with clear error semantics.
+            with mock.patch.object(gateways, "all_gateways", return_value=()):
+                self.assertIn("dsh:stale-model", lm.available_models(topics, ctx))
+                lm.refresh_once(topics, app, ctx)
+                lm.refresh_once(topics, app, ctx)
+                self.assertEqual(logs, [])
+                fp_none = lm._safe_fingerprint(app, ctx)
+                self.assertIsNotNone(fp_none)
+                self.assertEqual(lm.available_models(topics, ctx), {})
+                with self.assertRaisesRegex(ValueError, NO_GATEWAY[:12]):
+                    lm.refresh_catalog(app, ctx)
+
+            # 2) Gateway appears: fingerprint changes, waking _wait_for_next_refresh early, and refresh_once recovers.
+            gw = acme_gateway()
+            gw_seq = iter([(), (gw,)])
+            with mock.patch.object(gateways, "all_gateways", side_effect=lambda: next(gw_seq)), \
+                    mock.patch.object(lm, "CATALOG_REFRESH_SECONDS", 300), \
+                    mock.patch.object(lm, "FINGERPRINT_POLL_SECONDS", 0.01), \
+                    mock.patch.object(lm, "FINGERPRINT_MIN_GAP", 0.0):
+                stopped = lm._wait_for_next_refresh(topics, "dsh", app, ctx, fp_none, time.monotonic() - 20.0)
+            self.assertFalse(stopped)
+            self.assertTrue(any("fingerprint changed" in line and "harness=dsh" in line for line in logs))
+
+            live_catalog = {
+                "ali-deepseek-v4.1-flash": {
+                    "display_name": "DeepSeek V4.1 Flash",
+                    "supported_reasoning_levels": [{"effort": "high"}],
+                    "default_reasoning_level": "high",
+                },
+            }
+            logs.clear()
+            with mock.patch.object(gateways, "all_gateways", return_value=(gw,)), \
+                    mock.patch("covey.backends.dsh.bridge.connection.catalog_for_harness", return_value=live_catalog):
+                fp_live = lm._safe_fingerprint(app, ctx)
+                self.assertNotEqual(fp_live, fp_none)
+                lm.refresh_once(topics, app, ctx)
+                self.assertIn("dsh:ali-deepseek-v4.1-flash", lm.available_models(topics, ctx))
+            self.assertEqual(logs, [])
+
+            # 3) Gateway removed again: background refresh prunes stale entries and returns to silent skip.
+            with mock.patch.object(gateways, "all_gateways", return_value=()):
+                lm.refresh_once(topics, app, ctx)
+                lm.refresh_once(topics, app, ctx)
+                self.assertEqual(lm.available_models(topics, ctx), {})
+            self.assertEqual(logs, [])

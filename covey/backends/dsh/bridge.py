@@ -257,6 +257,36 @@ class DshBackend(BackendRuntime):
             raise ValueError(NO_GATEWAY)
         return found
 
+    def catalog_fingerprint(self, ctx):
+        """Stat-only fingerprint of the configured dsh gateway; changes wake background catalog refresh."""
+        found = gateways.dsh_gateway()
+        if found is None:
+            return (None,)
+        key_present = bool(found.env_value(found.key_env)) if found.key_env else False
+        try:
+            st = found.key_path().stat()
+            key_mark = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            key_mark = None
+        return (
+            found.name,
+            found.url(),
+            found.protocol_urls,
+            found.models_path,
+            found.protocol_mode,
+            found.protocols,
+            found.allow_bridge,
+            found.auth_mode,
+            found.adapter,
+            found.plugin.plugin_id if found.plugin else "",
+            key_present,
+            key_mark,
+        )
+
+    def catalog_refresh_skip(self, ctx) -> bool:
+        """Skip periodic background refresh while no gateway is configured; explicit refresh still raises."""
+        return gateways.dsh_gateway() is None
+
     def model_catalog(self, ctx):
         found = gateways.dsh_gateway()
         return connection.catalog_for_harness(found, ctx.state_dir, "dsh", refresh=False) if found else {}

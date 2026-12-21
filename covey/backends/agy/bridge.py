@@ -300,13 +300,42 @@ class AntigravityBackend(BackendRuntime):
             return base, picked.name
         return {**base, "HOME": str(picked.home)}, picked.name
 
+    def _login_held_fingerprint(self, ctx, base: dict) -> tuple | None:
+        """Auth-fingerprint tuple across every enabled account when all are held out for login (excluding timed
+        eligibility holds) with unchanged token file marks; None otherwise."""
+        if device_of(ctx):
+            return None
+        try:
+            listed = accounts.load(base)
+        except ValueError:
+            return None
+        if not listed:
+            return None
+        state = accounts.Records(ctx.state_dir).read()
+        logins = state.get("login")
+        if not isinstance(logins, dict):
+            return None
+        entries = []
+        for account in listed:
+            row = logins.get(account.name)
+            if not isinstance(row, dict) or row.get("reason") == "eligibility":
+                return None
+            acc_env = base if account.home is None else {**base, "HOME": str(account.home)}
+            fp = auth_fingerprint(acc_env)
+            mark = list(fp[1]) if fp[1] is not None else None
+            if row.get("mark", False) != mark:
+                return None
+            entries.append((account.name, fp))
+        return tuple(entries)
+
     def catalog_fingerprint(self, ctx):
-        """Stat-only fingerprint of the active native Antigravity login, account, and CLI binary."""
+        """Stat-only fingerprint of the active native Antigravity login, account, CLI binary, and login-hold state."""
         if device_of(ctx):
             return None
         from covey.core.model_settings import binary_fingerprint
         env, account = self._native_catalog_env(ctx)
-        return account, auth_fingerprint(env), binary_fingerprint("agy")
+        held_fp = self._login_held_fingerprint(ctx, native_env(self.environment(ctx)))
+        return account, auth_fingerprint(env), binary_fingerprint("agy"), held_fp
 
     def start_refusal(self, ctx):
         """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` would only fail, refused before it starts
@@ -382,7 +411,11 @@ class AntigravityBackend(BackendRuntime):
             catalog.setdefault(slug, row)
         return with_extension_models(catalog)
 
-    def refresh_model_catalog(self, ctx):
+    def refresh_model_catalog_background(self, ctx):
+        """Background periodic catalog refresh; skips redundant native probes while all enabled accounts stay login-held."""
+        return self.refresh_model_catalog(ctx, background=True)
+
+    def refresh_model_catalog(self, ctx, background: bool = False):
         """The models ``agy models`` lists for the signed-in account joined with unified gateways and extensions'
         ``agy_models``; none (not signed in, not installed, and no gateway/extension models) raises. When ``agy models``
         times out or exits non-zero for a reason other than the login while gateway or extension models are on, the
@@ -391,7 +424,44 @@ class AntigravityBackend(BackendRuntime):
         Not signed in, agy missing or a listing with no models drops them as before. In a scratch HOME
         (core/agy_home.py ``ScratchHome``: the login, no conversations) over the active account's HOME with gateway
         relay vars stripped, as each agy that is no topic's turn: through an LLM gateway even ``agy models`` goes on,
-        as it starts, with the conversations it finds (backends/agy/home.py)."""
+        as it starts, with the conversations it finds (backends/agy/home.py).
+
+        In periodic background refreshes (``background=True``), when every enabled multi-account entry is held out for
+        login with an unchanged ``auth_fingerprint``, native ``agy models`` subprocess probing is skipped (logging once
+        on first entry into that state) while gateway/extension models still refresh; any auth fingerprint change or
+        explicit manual refresh probes immediately."""
+        base = native_env(self.environment(ctx))
+        held_fp = self._login_held_fingerprint(ctx, base) if background else None
+        if held_fp is not None:
+            skip_key = (str(ctx.state_dir), held_fp)
+            last_skip = getattr(self, "_native_catalog_skip_fp", None)
+            last_fail = getattr(self, "_native_catalog_auth_fail_fp", None)
+            prev_env_flags = (
+                {name: fp[0] for name, fp in last_skip[1]}
+                if (last_skip is not None and last_skip[0] == str(ctx.state_dir)) else {}
+            )
+            env_changed = any(name in prev_env_flags and prev_env_flags[name] != fp[0] for name, fp in held_fp)
+            has_env_auth = any(any(fp[0]) for _name, fp in held_fp)
+            if env_changed or (has_env_auth and last_fail != skip_key and last_skip != skip_key):
+                held_fp = None
+        if held_fp is not None:
+            gw_extra = gateway_models(ctx, refresh=True)
+            try:
+                ext_extra = extension_models()
+            except Exception:  # noqa: BLE001
+                ext_extra = {}
+            combined = {**gw_extra, **{slug: row for slug, row in ext_extra.items() if slug not in gw_extra}}
+            skip_key = (str(ctx.state_dir), held_fp)
+            if getattr(self, "_native_catalog_skip_fp", None) != skip_key:
+                self._native_catalog_skip_fp = skip_key
+                names = ", ".join(name for name, _fp in held_fp)
+                logging.getLogger(__name__).warning(
+                    "agy models native probe skipped (all enabled accounts held out for login: %s); "
+                    "listing %d gateway/extension models",
+                    names, len(combined),
+                )
+            return combined
+        self._native_catalog_skip_fp = None
         env, account = self._native_catalog_env(ctx)
         error = None
         keep_native = False
@@ -409,6 +479,17 @@ class AntigravityBackend(BackendRuntime):
                     catalog = models_from_listing(done.stdout)
                     if not catalog:
                         error = ValueError("Antigravity（agy models）没有列出模型")
+                    else:
+                        self._native_catalog_auth_fail_fp = None
+                        if account:
+                            records = accounts.Records(ctx.state_dir)
+                            if account in (records.read().get("login") or {}):
+                                try:
+                                    records.change(lambda s: s["login"].pop(account, None))
+                                except (OSError, ValueError) as exc:
+                                    logging.getLogger(__name__).warning(
+                                        "agy login hold clear failed for %s: %s", account, type(exc).__name__,
+                                    )
                     break
                 said = f"{done.stderr or ''}\n{done.stdout or ''}"
                 refused = bool(accounts.ELIGIBILITY_WORDS.search(said))
@@ -417,9 +498,14 @@ class AntigravityBackend(BackendRuntime):
                 if account and (refused or signed_out):
                     # The account's own failure, as a turn's would be (accounts.Turn): held out, and the listing asked
                     # again of the next account that may take a turn, each account once.
-                    accounts.hold_out(ctx.state_dir, account, said, native_env(self.environment(ctx)), run="models")
+                    accounts.hold_out(ctx.state_dir, account, said, base, run="models")
                     tried.append(account)
-                    next_env, next_account = self._native_catalog_env(ctx, tried)
+                    now_held = self._login_held_fingerprint(ctx, base) if (background and signed_out) else None
+                    if now_held is not None:
+                        self._native_catalog_auth_fail_fp = (str(ctx.state_dir), now_held)
+                        next_env, next_account = base, ""
+                    else:
+                        next_env, next_account = self._native_catalog_env(ctx, tried)
                     logging.getLogger(__name__).warning("agy models failed on account %s (%s)%s", account, tail,
                                                         f"; trying {next_account}" if next_account else "")
                     if next_account:

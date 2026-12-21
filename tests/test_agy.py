@@ -922,6 +922,170 @@ class AntigravityTests(unittest.TestCase):
                     self.assertLogs("covey.backends.agy.bridge", level="WARNING"):
                 self.assertEqual(set(self.backend.refresh_model_catalog(self.ctx)), {"acme/gemini-4-pro"})
 
+    def test_background_catalog_refresh_skips_login_held_accounts_until_auth_changes_or_manual_refresh(self):
+        """When every enabled multi-account entry is held out for login with an unchanged auth_fingerprint,
+        periodic background refresh skips spawning ``agy models`` and logs only once on state entry while keeping
+        gateway/extension models fresh; any auth fingerprint change or explicit manual refresh probes immediately."""
+        from types import SimpleNamespace
+        from covey.app import launch_models as lm
+        from covey.backends.agy import accounts as agy_accounts, bridge as agy_bridge
+
+        acct_sub = self.root / "acct-sub2"
+        tok_sub = acct_sub / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+        tok_sub.parent.mkdir(parents=True)
+        tok_sub.write_text("expired-token-1")
+        cfg = self.root / "agy-accounts.json"
+        cfg.write_text(json.dumps({"accounts": [
+            {"name": "副号2", "home": str(acct_sub)},
+            {"name": "主号", "enabled": False},
+        ]}))
+        gw_rows = {
+            "acme/gemini-4-pro": {
+                "display_name": "Gemini 4 Pro (Acme)",
+                "supported_reasoning_levels": [{"effort": "high"}],
+            },
+        }
+        signed_out_proc = SimpleNamespace(
+            returncode=1, stdout="",
+            stderr="Error: Please sign in to view available models. Launch the CLI without arguments to sign in.",
+        )
+        ok_proc = SimpleNamespace(returncode=0, stdout="gemini-4-neon-high\tGemini 4 Neon (High)\n", stderr="")
+        logs = []
+        agy_app = self.app.apps["agy"]
+        topics = SimpleNamespace(apps={"agy": agy_app},
+                                 runtime=SimpleNamespace(shutdown=threading.Event(), log=logs.append))
+
+        with mock.patch.dict(os.environ, {"COVEY_AGY_ACCOUNTS": str(cfg)}):
+            # 1) First background refresh probes once, holds out 副号2, and writes gateway models.
+            with mock.patch.object(agy_bridge.subprocess, "run", return_value=signed_out_proc) as run_mock, \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows) as gw_mock, \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                with self.assertLogs("covey.backends.agy.bridge", level="WARNING"):
+                    lm.refresh_once(topics, agy_app, self.ctx)
+                self.assertEqual(run_mock.call_count, 1)
+                self.assertEqual(gw_mock.call_count, 1)
+                fp_held = self.backend.catalog_fingerprint(self.ctx)
+
+                # 2) Second background refresh with unchanged auth_fingerprint skips subprocess and logs once.
+                with self.assertLogs("covey.backends.agy.bridge", level="WARNING") as skip_logs:
+                    lm.refresh_once(topics, agy_app, self.ctx)
+                self.assertEqual(run_mock.call_count, 1)
+                self.assertEqual(gw_mock.call_count, 2)
+                self.assertEqual(len(skip_logs.output), 1)
+                self.assertIn("skipped", skip_logs.output[0])
+
+                # 3) Third background refresh with same state skips subprocess and stays completely silent.
+                with self.assertNoLogs("covey.backends.agy.bridge", level="WARNING"):
+                    lm.refresh_once(topics, agy_app, self.ctx)
+                self.assertEqual(run_mock.call_count, 1)
+                self.assertEqual(gw_mock.call_count, 3)
+                self.assertEqual(set(self.backend._saved_catalog(self.ctx)), {"acme/gemini-4-pro"})
+                self.assertEqual(logs, [])
+
+            # 4) Manual refresh probes immediately even while login hold & auth_fingerprint are unchanged,
+            #    and clears stale login hold on success.
+            with mock.patch.object(agy_bridge.subprocess, "run", return_value=ok_proc) as run_mock, \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                manual = self.backend.refresh_model_catalog(self.ctx)
+            self.assertEqual(run_mock.call_count, 1)
+            self.assertEqual(set(manual), {"gemini-4-neon", "acme/gemini-4-pro"})
+            self.assertNotIn("副号2", agy_accounts.Records(self.ctx.state_dir).read().get("login") or {})
+
+            # 5) Hold out again, verify silent skip without gateway models too (no launch catalog unavailable spam),
+            #    while manual refresh still raises ValueError(NOT_LOGGED_IN).
+            with mock.patch.object(agy_bridge.subprocess, "run", return_value=signed_out_proc) as run_mock, \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value={}), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                with self.assertLogs("covey.backends.agy.bridge", level="WARNING"):
+                    lm.refresh_once(topics, agy_app, self.ctx)
+                self.assertEqual(run_mock.call_count, 1)
+                logs.clear()
+                with self.assertLogs("covey.backends.agy.bridge", level="WARNING") as no_gw_skip:
+                    lm.refresh_once(topics, agy_app, self.ctx)
+                self.assertEqual(run_mock.call_count, 1)
+                self.assertEqual(len(no_gw_skip.output), 1)
+                self.assertEqual(logs, [])
+                with self.assertNoLogs("covey.backends.agy.bridge", level="WARNING"):
+                    lm.refresh_once(topics, agy_app, self.ctx)
+                self.assertEqual(run_mock.call_count, 1)
+                self.assertEqual(logs, [])
+                self.assertEqual(self.backend._saved_catalog(self.ctx), {})
+                with self.assertLogs("covey.backends.agy.bridge", level="WARNING"), \
+                        self.assertRaisesRegex(ValueError, "还没有登录"):
+                    self.backend.refresh_model_catalog(self.ctx)
+                self.assertEqual(run_mock.call_count, 2)
+
+            # 6) Token file changes (auth_fingerprint changes): catalog_fingerprint updates and background
+            #    refresh immediately probes again.
+            tok_sub.write_text("fresh-valid-oauth-token-2")
+            fp_fresh = self.backend.catalog_fingerprint(self.ctx)
+            self.assertNotEqual(fp_fresh, fp_held)
+            with mock.patch.object(agy_bridge.subprocess, "run", return_value=ok_proc) as run_mock, \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                lm.refresh_once(topics, agy_app, self.ctx)
+            self.assertEqual(run_mock.call_count, 1)
+            self.assertEqual(set(self.backend._saved_catalog(self.ctx)), {"gemini-4-neon", "acme/gemini-4-pro"})
+
+            # 7) Multi-account: when one account is login-held and another is only quota-spent (still logged in),
+            #    background refresh must NOT skip and must probe the still-signed-in account.
+            acct_a = self.root / "acct-a"
+            tok_a = acct_a / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+            tok_a.parent.mkdir(parents=True)
+            tok_a.write_text("token-a-valid")
+            cfg.write_text(json.dumps({"accounts": [
+                {"name": "副号2", "home": str(acct_sub)},
+                {"name": "主号", "home": str(acct_a)},
+            ]}))
+            records = agy_accounts.Records(self.ctx.state_dir)
+            agy_accounts.hold_out(self.ctx.state_dir, "副号2", "Please sign in", dict(os.environ), run="models")
+            records.change(lambda s: s["spent"].setdefault("主号", {}).__setitem__("gemini", time.time() + 3600))
+            with mock.patch.object(agy_bridge.subprocess, "run", return_value=ok_proc) as run_mock, \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value={}), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                lm.refresh_once(topics, agy_app, self.ctx)
+            self.assertEqual(run_mock.call_count, 1)
+
+            # 8) Both enabled accounts held out for login -> skipped; signing into the non-active account wakes & recovers.
+            agy_accounts.hold_out(self.ctx.state_dir, "主号", "Please sign in", dict(os.environ), run="models")
+            fp_both_held = self.backend.catalog_fingerprint(self.ctx)
+            with mock.patch.object(agy_bridge.subprocess, "run", return_value=signed_out_proc) as run_mock, \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                with self.assertLogs("covey.backends.agy.bridge", level="WARNING"):
+                    lm.refresh_once(topics, agy_app, self.ctx)
+                with self.assertNoLogs("covey.backends.agy.bridge", level="WARNING"):
+                    lm.refresh_once(topics, agy_app, self.ctx)
+                self.assertEqual(run_mock.call_count, 0)
+            tok_a.write_text("token-a-refreshed-longer")
+            self.assertNotEqual(self.backend.catalog_fingerprint(self.ctx), fp_both_held)
+            with mock.patch.object(agy_bridge.subprocess, "run", return_value=ok_proc) as run_mock, \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                lm.refresh_once(topics, agy_app, self.ctx)
+            self.assertEqual(run_mock.call_count, 1)
+
+            # 9) SIGN_IN_ENV (GEMINI_API_KEY) added while token file stays absent immediately resumes probing.
+            tok_sub.unlink()
+            tok_a.unlink()
+            cfg.write_text(json.dumps({"accounts": [{"name": "副号2", "home": str(acct_sub)}]}))
+            agy_accounts.hold_out(self.ctx.state_dir, "副号2", "Please sign in", dict(os.environ), run="models")
+            fp_no_tok = self.backend.catalog_fingerprint(self.ctx)
+            with mock.patch.object(agy_bridge.subprocess, "run", return_value=signed_out_proc) as run_mock, \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                with self.assertLogs("covey.backends.agy.bridge", level="WARNING"):
+                    lm.refresh_once(topics, agy_app, self.ctx)
+                self.assertEqual(run_mock.call_count, 0)
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "fake-gemini-key"}), \
+                    mock.patch.object(agy_bridge.subprocess, "run", return_value=ok_proc) as run_mock, \
+                    mock.patch.object(agy_bridge, "gateway_models", return_value=gw_rows), \
+                    mock.patch.object(agy_bridge, "extension_models", return_value={}):
+                self.assertNotEqual(self.backend.catalog_fingerprint(self.ctx), fp_no_tok)
+                lm.refresh_once(topics, agy_app, self.ctx)
+                self.assertEqual(run_mock.call_count, 1)
+
     def test_a_stopped_turn_is_never_a_limit_or_a_fault(self):
         """The stop's own end (agy cut off mid-stream) says cancelled, never what app/turns/auto_retry.py would retry."""
         from types import SimpleNamespace

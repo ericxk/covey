@@ -277,6 +277,23 @@ class DshTests(unittest.TestCase):
                         "input": {"url": "https://example.invalid/doc?token=PRIVATE#part"}}, 1.0)
         self.assertEqual(adapter.tools["w"]["detail"], "https://example.invalid/doc")
 
+    def test_catalog_fingerprint_tracks_gateway_config_and_manual_refresh_preserves_error(self):
+        from covey.backends.dsh.bridge import NO_GATEWAY
+        from covey.core import gateways
+
+        fp_configured = self.backend.catalog_fingerprint(self.ctx)
+        self.assertIsNotNone(fp_configured)
+        self.assertFalse(self.backend.catalog_refresh_skip(self.ctx))
+        with mock.patch.dict(os.environ, {"ACME_BASE_URL": "https://alt-gateway.example.com"}):
+            self.assertNotEqual(self.backend.catalog_fingerprint(self.ctx), fp_configured)
+        with mock.patch.object(gateways, "all_gateways", return_value=()):
+            fp_missing = self.backend.catalog_fingerprint(self.ctx)
+            self.assertIsNotNone(fp_missing)
+            self.assertNotEqual(fp_missing, fp_configured)
+            self.assertTrue(self.backend.catalog_refresh_skip(self.ctx))
+            with self.assertRaisesRegex(ValueError, NO_GATEWAY[:12]):
+                self.backend.refresh_model_catalog(self.ctx)
+
 
 if __name__ == "__main__":
     unittest.main()
