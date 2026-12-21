@@ -178,6 +178,8 @@ def apply(record, rows=(), *, job="", now=None) -> list:
                 continue
             if row["track"] == MAINLINE and action["track"] != MAINLINE:
                 action["track_at"] = stamp  # Put on the track now: its clock starts here, not at its oldest topic.
+            if row["track"] == NORMAL:
+                action["paused_reason"] = ""  # A pause left off the track would hold it back for good once it is put back.
             action["track"] = row["track"]
         for key, limit in (("next_step", NEXT_STEP), ("paused_reason", PAUSED)):
             if key not in row:
@@ -277,16 +279,25 @@ def done_at(action, entries, archived=frozenset()) -> float:
     return max((item["done_at"] for item in done), default=0) or action["at"]
 
 
+def action_topics(action, entries) -> list:
+    """``action``'s topics, each once: those hung on it, then those of its items on the checklist (``entries``,
+    ``checklist.topics_of``: the one delivering it, those that took part), as the web page's 在推 reads them
+    (web/client/src/cv/briefLines.ts ``linesOf``). What ``state``, ``mainline`` and ``mainline_topics`` count."""
+    by_id = {item["id"]: item for item in entries}
+    named = (topic for item_id in action["items"] if item_id in by_id for topic in checklist.topics_of(by_id[item_id]))
+    return list(dict.fromkeys([*action["topics"], *named]))
+
+
 def state(action, entries, topic_states, archived=frozenset()) -> str:
     """What ``action`` reads as, from the checklist's items (``entries``: ``checklist.items``; ``archived``: the ids moved out
-    to its archive, ``checklist.archived``) and its topics' states (``topic_states``: topic id -> RUNNING, WAITING or ENDED; a
-    topic that is not in it is not counted), in this order: the owner's turn (``OWNER``: an item of it whose next step is the
+    to its archive, ``checklist.archived``) and its topics' states (``action_topics``; ``topic_states``: topic id -> RUNNING,
+    WAITING or ENDED; a topic that is not in it is not counted), in this order: the owner's turn (``OWNER``: an item of it whose next step is the
     owner's, ``checklist.owners``, or a topic waiting for him), ``DOING`` (a topic runs), ``DONE`` (``finished``), ``CHECK``
     (not met, its topics all ended: what a topic says is its own claim, the lead checks and writes the item), ``NEXT`` (no
     topic yet). An action with no item is never ``DONE``."""
     by_id = {item["id"]: item for item in entries}
     mine = [by_id[item_id] for item_id in action["items"] if item_id in by_id]
-    seen = [topic_states[topic] for topic in action["topics"] if topic in topic_states]
+    seen = [topic_states[topic] for topic in action_topics(action, entries) if topic in topic_states]
     if any(checklist.owners(item)[0] for item in mine) or WAITING in seen:
         return OWNER
     if RUNNING in seen:
@@ -349,8 +360,10 @@ def open_mainline(record, entries=None, archived=None) -> list:
 
 
 def mainline_topics(record) -> list:
-    """The topics (ids, each once) of ``record``'s unfinished mainline actions: those ``mainline`` needs facts of."""
-    return list(dict.fromkeys(topic for action in open_mainline(record) for topic in action["topics"]))
+    """The topics (ids, each once, ``action_topics``) of ``record``'s unfinished mainline actions: those ``mainline`` needs
+    facts of."""
+    entries = checklist.items(record)
+    return list(dict.fromkeys(topic for action in open_mainline(record, entries) for topic in action_topics(action, entries)))
 
 
 def _leftovers(topics, facts, now, deployed_at) -> tuple:
@@ -378,7 +391,8 @@ def mainline(record, facts, now, deployed_at=0.0) -> list:
     states = {topic: fact.state for topic, fact in facts.items()}
     out = []
     for action in open_mainline(record, entries, gone):
-        mine = [facts[topic] for topic in action["topics"] if topic in facts]
+        topics = action_topics(action, entries)
+        mine = [facts[topic] for topic in topics if topic in facts]
         found = state(action, entries, states, gone)
         running = sum(1 for fact in mine if fact.state == RUNNING)
         last = max([action["track_at"] or action["at"], *(fact.at for fact in mine)])
@@ -386,7 +400,7 @@ def mainline(record, facts, now, deployed_at=0.0) -> list:
         out.append(Mainline(id=action["id"], title=action["title"], note=action["note"], next_step=action["next_step"],
                             paused_reason=action["paused_reason"], state=found, running=running, last_at=last,
                             stall_at=last + STALL_SECONDS if quiet else 0.0,
-                            leftovers=_leftovers(action["topics"], facts, now, deployed_at) if quiet else ()))
+                            leftovers=_leftovers(topics, facts, now, deployed_at) if quiet else ()))
     return out
 
 

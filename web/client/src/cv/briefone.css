@@ -311,6 +311,7 @@
   .cv .bl-ml-title {
     flex: 0 1 auto;
     min-width: 0;
+    min-height: 24px;
     padding: 0;
     border: 0;
     background: transparent;
@@ -344,6 +345,7 @@
     align-items: center;
     gap: var(--sp-1);
     min-width: 0;
+    min-height: 24px;
     padding: 1px var(--sp-2);
     border-radius: var(--r-xs);
     background: var(--ui-field);

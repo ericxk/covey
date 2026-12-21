@@ -5,7 +5,7 @@
  *         手机 390/375 左侧 SVG 地铁纵轨：串行竖连、并行向右分叉汇流、热区 >= 48px、0 横向溢出）；
  * - 做完了（24 小时 | 3 天 | 7 天窗口自动降档、默认露 8 件、紧凑 T 号串与交付直达）；
  * - 点击展开（桌面原地展开、手机弹底部 Sheet，多分支单事展开含清晰分叉汇流小轨）。 */
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ArrowRight,
@@ -27,6 +27,7 @@ import { ownerQuote } from './progressData';
 import { waited } from './briefOne';
 import { TONE_CLS, ITEM_WORD, itemKind, itemName } from './briefData';
 import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
+import { scrollBehavior } from './scrollMotion';
 import {
   DONE_PREVIEW_LIMIT,
   DONE_WINDOWS,
@@ -40,6 +41,7 @@ import {
   type LineStep,
   type LineTopicNode,
   MAINLINE_LEFT_WORD,
+  inWaitingFold,
   type MainlineLeft,
   type MainlineRow,
   type MainlineTone,
@@ -905,6 +907,22 @@ export const DoingSection: React.FC<{
   const [looseOpen, setLooseOpen] = useState<boolean>(false);
   const [waitingFoldOpen, setWaitingFoldOpen] = useState<boolean>(false);
   const [sheetLine, setSheetLine] = useState<DoingLine | null>(null);
+  // 跳到只在「等你」露面的那件（主线名字、里程碑）：它收在下面的折叠里、不在页面上，ProjectBriefOne 那次滚动找不到它。
+  // 这一遍渲染就展开折叠（渲染中按新的 props 调整状态），挂上后再滚过去；高亮结束后清掉，下次点同一件照样展开
+  const [foldJump, setFoldJump] = useState<string>('');
+  if (highlightedId && highlightedId !== foldJump && inWaitingFold(doing, highlightedId)) {
+    setFoldJump(highlightedId);
+    setWaitingFoldOpen(true);
+  } else if (!highlightedId && foldJump) {
+    setFoldJump('');
+  }
+  const foldRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!foldJump) return;
+    foldRef.current
+      ?.querySelector<HTMLElement>(`#brief-line-${foldJump}`)
+      ?.scrollIntoView({ behavior: scrollBehavior(), block: 'center' });
+  }, [foldJump]);
 
   const activeLines: DoingLine[] = doing.filter((d: DoingLine) => !d.surfacedInWaiting);
   const waitingOnlyLines: DoingLine[] = doing.filter((d: DoingLine) => d.surfacedInWaiting);
@@ -1033,7 +1051,7 @@ export const DoingSection: React.FC<{
         <div className="bl-doing-list">
           {activeLines.map(renderDoingCard)}
           {waitingOnlyLines.length > 0 ? (
-            <div className="bl-wait-fold" data-testid="brief-doing-waiting-fold">
+            <div className="bl-wait-fold" data-testid="brief-doing-waiting-fold" ref={foldRef}>
               <button
                 type="button"
                 className="bl-loose-btn"

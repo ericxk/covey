@@ -679,7 +679,8 @@ class ActionsTest(unittest.TestCase):
                 (["c3"], [], {}, pa.OWNER),
                 ([], [], {}, pa.NEXT),  # With no item it is never done.
                 ([], ["t1"], {"t1": end}, pa.CHECK),
-                (["c1", "c9"], ["t9"], {"t1": run}, pa.DONE)):  # An item gone and a topic not counted are left out.
+                (["c2"], [], {"t2": run}, pa.DOING),  # Its item's topic (c2's t2) is its own though not hung on it.
+                (["c1", "c9"], ["t9"], {"t3": run}, pa.DONE)):  # An item gone and a topic not counted are left out.
             with self.subTest(items=items, topics=topics, found=found):
                 self.assertEqual(pa.state(action(items, topics), entries, found), words)
         pc.apply(self.record, [{"id": "c3", "waiting_on": ""}], now=NOW + 1)  # The lead says it is not the owner's.

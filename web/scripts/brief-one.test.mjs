@@ -653,3 +653,33 @@ test('11. 核心主线置顶区：断档的最先、断得久的在前；在跑�
   assert.ok(brief.indexOf('<MainlineSection') < brief.indexOf('<WaitingSection'), '核心主线置顶，在「等你」之前');
   assert.match(readCv('briefone.css'), /\.cv\.m \.bl-ml-title\s*\{[^}]*min-height:\s*var\(--hit\)/u, '手机上主线名字的点击区 >= 44px');
 });
+
+test('12. 核心主线复审：等你态的主线点名字要先展开「在推」里的等你折叠；只有主线断档时头部圆点是红的', () => {
+  const HOUR = 3600;
+  const facts = (extra = {}) => ({ running: 0, last_at: NOW - 3 * HOUR, stall_at: NOW - HOUR, leftovers: [], ...extra });
+  const p = {
+    key: 'p1',
+    status: '在做',
+    lead_topic_key: null,
+    goal: '长期专项',
+    checklist: [mkItem('c1', { title: '登录页上线', gap: '定登录后跳到哪', waiting_on: 'owner' })],
+    actions: [
+      mkAction('a1', { title: '登录页上线', items: ['c1'], track: 'mainline', next_step: '等你定跳转', mainline: facts({ stall_at: 0 }) }),
+      mkAction('a2', { title: '注册重构', track: 'mainline', next_step: '补派合入', mainline: facts() }),
+    ],
+  };
+  const model = L.linesOf(p, { topics: [], questions: [] }, NOW);
+  assert.deepEqual(model.mainline.map((r) => [r.id, r.tone]), [['a2', 'stalled'], ['a1', 'owner']]);
+  assert.equal(model.doing.find((d) => d.id === 'a1').surfacedInWaiting, true, 'a1 只在「等你」露面，在推里收进折叠');
+  assert.equal(L.inWaitingFold(model.doing, 'a1'), true, '跳到 a1 要先展开折叠');
+  assert.equal(L.inWaitingFold(model.doing, 'a2'), false);
+  assert.equal(L.inWaitingFold(model.doing, 'a9'), false);
+  const lines = readCv('BriefLines.tsx');
+  assert.match(lines, /inWaitingFold\(doing, highlightedId\)/u, '在推区按跳转目标展开等你折叠');
+
+  // 只有主线断档（没有等你、没有卡住）：头部和直达条的圆点照「卡住」标红
+  const stalledOnly = L.linesOf({ ...p, checklist: [], actions: [p.actions[1], mkAction('a3', { title: '小修' })] }, { topics: [], questions: [] }, NOW);
+  assert.equal(stalledOnly.mainlineStalled, 1);
+  assert.equal(stalledOnly.waitingCount, 0);
+  assert.equal(stalledOnly.hold, 'stop');
+});

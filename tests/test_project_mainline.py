@@ -10,6 +10,7 @@ import json
 import os
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -17,8 +18,9 @@ from support.records import write_job
 
 from covey.app.project import project_lead, project_loop
 from covey.app.web import web_collect
-from covey.core import projects
+from covey.core import projects, triage
 from covey.core.jobs import job_key, job_path
+from covey.core.state import write_json
 
 from test_project_lead import CHAT, LEAD, NOW, PID, Case, ToolsCase
 from test_project_lead_goals import COLLAB, actions, checklist
@@ -115,6 +117,27 @@ class TrackTest(unittest.TestCase):
         [line] = pa.mainline(self.record, facts, NOW + 3 * HOUR + 60, deploy)
         self.assertEqual(line.leftovers, ())  # Quiet a minute only.
 
+    def test_a_topic_named_only_on_the_actions_checklist_item_is_the_mainlines_too(self):
+        pa = self.pa  # c1 (setUp) is delivered by t1: the action names the item, not the topic (the web page's 在推 reads both).
+        pa.apply(self.record, [{"title": "导出主线", "items": ["c1"], "track": "mainline"}], now=NOW)
+        self.assertEqual(pa.mainline_topics(self.record), ["t1"])
+        later = NOW + 5 * HOUR
+        [line] = pa.mainline(self.record, {"t1": pa.TopicFact(pa.RUNNING, later)}, later)
+        self.assertEqual((line.state, line.running, line.stall_at), (pa.DOING, 1, 0))
+        [line] = pa.mainline(self.record, {"t1": pa.TopicFact(pa.ENDED, NOW + HOUR)}, later)
+        self.assertEqual((line.last_at, [left.topic for left in line.leftovers]), (NOW + HOUR, ["t1"]))
+        [action] = pa.items(self.record)
+        self.assertEqual(pa.state(action, self.pc.items(self.record), {"t1": pa.RUNNING}), pa.DOING)
+
+    def test_a_mainline_put_back_on_the_normal_track_leaves_its_pause_there(self):
+        pa = self.pa
+        pa.apply(self.record, [{"title": "迁库主线", "items": ["c2"], "track": "mainline", "paused_reason": "等老底座"}], now=NOW)
+        pa.apply(self.record, [{"id": "a1", "track": "normal"}], now=NOW + 60)
+        self.assertNotIn("paused_reason", self.record["actions"]["items"][0])
+        pa.apply(self.record, [{"id": "a1", "track": "mainline"}], now=NOW + 120)
+        [line] = pa.mainline(self.record, {}, NOW + 10 * HOUR)
+        self.assertEqual((line.paused_reason, line.stalled(NOW + 10 * HOUR)), ("", 10 * HOUR - 120))  # Not immune for ever.
+
     def test_a_topic_hung_on_a_mainline_moves_it(self):
         pa = self.pa
         mainline(self.record, ["t1"], NOW)
@@ -200,6 +223,39 @@ class PackTest(Case):
         projects.update(self.state, PID, lambda record: record.update(threads=[FIX]))  # Moved out: not the project's work.
         [line] = project_lead.mainline_view(self.state, self.reload(), now=self.base)
         self.assertEqual((line.running, line.last_at), (0, self.base - 4 * HOUR))
+
+    def test_a_topic_whose_question_waits_for_the_leads_triage_is_not_running(self):
+        write_job(self.state, "k-main-43", topic_id=MAIN, chat_id=CHAT, job_id=43, status="waiting_user",
+                  status_message="等负责人确认")
+        questions = Path(self.state) / "questions"
+        questions.mkdir(parents=True, exist_ok=True)
+        write_json(questions / "q-held.json", {
+            "token": "q-held", "topic_id": MAIN, "chat_id": CHAT, "job_id": 43, "status": "pending", "created_at": self.base,
+            "questions": [{"id": "q1", "question": "选方案 A 还是 B"}],
+            "triage": {"state": triage.HELD, "at": self.base, "deadline": self.base + 60, "project": PID}})
+        self.assertEqual(project_lead.member_row(self.state, MAIN)["status"], "等负责人分流")
+        [line] = project_lead.mainline_view(self.state, self.reload(), now=self.base)
+        self.assertEqual(line.running, 0)
+        pack = project_lead.state_pack(self.state, self.reload(), "lead-1", full=False, receipts=[])
+        self.assertIn("- a1 推进重设计 · 在跑 0 · ", pack)
+        self.assertNotIn("在推进", pack)
+        self.assertIn("- a1 [主线] 推进重设计 · 待核对", pack)  # The 简报 reads the topic as the block does: one reading.
+
+    def test_the_pack_reads_the_delivered_turns_once_and_without_copying_them(self):
+        with mock.patch.object(project_lead, "delivered_turns", wraps=project_lead.delivered_turns) as turns:
+            pack = project_lead.state_pack(self.state, self.reload(), "lead-1", full=True, receipts=[])
+        self.assertIn("遗留：T41 有提交没部署", pack)
+        self.assertIn("合进待部署", pack)
+        self.assertEqual(turns.call_count, 1)  # The 核心主线 and 合进待部署 blocks share it.
+        with mock.patch.object(project_lead, "topic_job_records", wraps=project_lead.topic_job_records) as records:
+            list(project_lead.delivered_turns(self.state, self.reload()))
+        self.assertTrue(records.call_args_list)
+        self.assertTrue(all(call.kwargs.get("readonly") for call in records.call_args_list))  # A long project has hundreds.
+
+    def test_the_tools_detail_says_a_mainlines_next_step_and_its_pause(self):
+        projects.update(self.state, PID, lambda record: actions().apply(record, [{"id": "a1", "paused_reason": "等底座合入"}]))
+        detail = project_lead.brief_block(self.state, self.reload(), [], full=False, detail=True)
+        self.assertRegex(detail, r"- a1 \[主线\] 推进重设计 · .* · 下一步：派话题合入返工 · 暂停：等底座合入 · 条目 ")
 
     def test_no_mainline_no_block_and_with_collab_off_none_at_all(self):
         projects.update(self.state, PID, lambda record: actions().apply(record, [{"id": "a1", "track": "normal"}]))
@@ -324,6 +380,16 @@ class NudgeTest(Loop):
         self.loop.mainlines.clear()
         self.loop.tick(self.stalled_at + 3 * HOUR)
         self.assertEqual(len(self.nudges()), 1)  # With none of them it does.
+
+    def test_a_wake_up_that_took_more_than_the_nudge_and_did_nothing_counts_idle(self):
+        write_job(self.state, f"k-{FIX[:4]}", status="done", timings={"execution_finished": NOW})  # Nothing runs to watch.
+        self.update(wakes={"count": 5, "streak": 5, "last_at": NOW, "recent": [], "idle": 5, "idle_recent": []})
+        project_lead.add_receipt(self.state, PID, "thread_end", "T41 的任务 #41 做完", thread=MAIN, at=NOW + 5)
+        project_lead.add_receipt(self.state, PID, "mainline_stalled", "核心主线断档：a1", at=NOW + 6)
+        self.end_wake(6)
+        project_loop.after_runner(self.logs.append, self.state, SimpleNamespace(
+            topic_id=LEAD, chat_id=CHAT, message_id=projects.wake_id(PID, 6), job_id=6))
+        self.assertEqual(project_loop.wakes_of(self.reload())["idle"], 6)
 
     def test_a_wake_up_that_read_the_nudge_and_did_nothing_is_not_counted_idle(self):
         self.update(wakes={"count": 5, "streak": 5, "last_at": NOW, "recent": [], "idle": 5, "idle_recent": []})

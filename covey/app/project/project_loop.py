@@ -1241,8 +1241,9 @@ def after_runner(log, state_dir, job) -> None:
             waiting_ok = (is_lead and projects.woken(record) and not owner_stopped(record) and status in SUCCESS_ENDS
                           and watchful_wait(state_dir, proj, key))
             # Only where it can matter (``idle_turn``: a wake-up that ended well and was not watching): the inbox is read for it.
+            # Pardoned only when the nudge is all it took: one that also took a topic's end, a question, a gap, counts as any.
             nudged = (is_lead and projects.woken(record) and not owner_stopped(record) and status in SUCCESS_ENDS and not waiting_ok
-                      and any(item.get("kind") == MAINLINE_KIND for item in project_lead.taken_receipts(state_dir, found.id, key)))
+                      and {item.get("kind") for item in project_lead.taken_receipts(state_dir, found.id, key)} == {MAINLINE_KIND})
             guard = (lambda data: idle_turn(data, key, record, time.time(), waiting=waiting_ok, nudged=nudged)) if is_lead else None
             if ended and held:
                 guard = lambda data: hold_end(data, key, topic, time.time())  # noqa: E731

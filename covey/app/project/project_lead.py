@@ -864,6 +864,7 @@ def member_row(state_dir, topic_id) -> dict:
     wait = waiting.waiting_on((latest,), topic_qs) if latest and (topic_qs or status == "waiting_user") else None
     is_live = status in RUNNING or status == "waiting_user"
     is_waiting = status == "waiting_user"
+    for_lead = False
     if status in RUNNING and wait is not None and wait.actionable_owner:
         status_words, said = "等用户回答", last_line(latest.get("status_message"))
         is_live, is_waiting = True, True
@@ -877,7 +878,7 @@ def member_row(state_dir, topic_id) -> dict:
             is_live, is_waiting = False, False
         elif wait is not None and wait.party == waiting.LEAD:
             status_words, said = "等负责人分流", last_line(latest.get("status_message"))
-            is_live, is_waiting = True, False
+            is_live, is_waiting, for_lead = True, False, True
         else:
             status_words, said = "等用户回答", last_line(latest.get("status_message"))
     elif status in ENDED or status == "continued":
@@ -911,6 +912,8 @@ def member_row(state_dir, topic_id) -> dict:
             # Still on its way though no turn runs: a failed turn whose automatic retry is to come, a turn waiting for the
             # owner to pick its workspace (core/look.py WAITS; not ``waiting``, which the pack's table words otherwise).
             "retry_pending": status in ENDED and retry_pending(latest), "waiting_workspace": status == "waiting_workspace",
+            # Its question waits for the lead's triage (等负责人分流): live for the table, stopped for 核心主线.
+            "for_lead": for_lead,
             "custody": desk_state.effective_custody(state_dir, topic_id)}
 
 
@@ -928,11 +931,12 @@ DEPLOY_ROWS = 12  # The 合进待部署 lines a pack shows; the rest counted.
 
 def delivered_turns(state_dir, record):
     """The member topics' ended turns that wrote a delivery (their checkpoint's ``delivery``, kept on the job record):
-    (topic id, job record, delivery) each."""
+    (topic id, job record, delivery) each. The job records are the store's cached ones, not copies (a long project has
+    hundreds of topics): read them, change nothing in them."""
     for topic_id in record.get("threads") or ():
         if not isinstance(topic_id, str):
             continue
-        for job in topic_job_records(state_dir, topic_id):
+        for job in topic_job_records(state_dir, topic_id, readonly=True):
             if job.get("status") not in ENDED and job.get("status") != "continued":
                 continue
             delivery = checkpoint_delivery({"delivery": job.get("delivery")})
@@ -946,10 +950,10 @@ def last_deploy(turns) -> float:
     return max((epoch_seconds(job.get("created_at")) or 0 for _, job, delivery in turns if deployed(delivery)), default=0)
 
 
-def waiting_deploys(state_dir, record) -> list:
+def waiting_deploys(state_dir, record, turns=None) -> list:
     """部署攒批: the member topics' ended turns that merged commits and that no deploy came after (``last_deploy``), oldest
-    first: [{label, commits, checked, ended}]."""
-    turns = list(delivered_turns(state_dir, record))
+    first: [{label, commits, checked, ended}]. ``turns``: ``delivered_turns`` when the caller read them already."""
+    turns = list(delivered_turns(state_dir, record)) if turns is None else turns
     last = last_deploy(turns)
     rows = [{"label": topic_label(state_dir, topic_id) or topic_id[:8], "commits": delivery_commits(delivery),
              "checked": checked(delivery), "ended": epoch_seconds(job.get("updated_at")) or 0}
@@ -957,10 +961,10 @@ def waiting_deploys(state_dir, record) -> list:
     return sorted((row for row in rows if row["ended"] > last), key=lambda row: row["ended"])
 
 
-def deploy_block(state_dir, record) -> str:
+def deploy_block(state_dir, record, turns=None) -> str:
     """The pack's 合进待部署 (TOOL_RULES 部署先看记忆: the owner's own word to deploy what merges, else 部署攒批), '' when
-    nothing waits."""
-    rows = waiting_deploys(state_dir, record)
+    nothing waits. ``turns``: as ``waiting_deploys``."""
+    rows = waiting_deploys(state_dir, record, turns)
     if not rows:
         return ""
     lines = [f"- {row['label']} · " + " ".join(short_commit(c) for c in row["commits"][:4])
@@ -1338,10 +1342,9 @@ BRIEF_FOLDED_IDS = 6  # Ids that line names, the latest done first; the others a
 
 
 def topic_states(rows) -> dict:
-    """Topic id -> what core/project_actions.py ``state`` reads of it, from ``member_rows``: its turn waits for the owner, runs
-    (or queues), or neither."""
-    return {row["topic_id"]: project_actions.WAITING if row["waiting"] else project_actions.RUNNING if row["live"]
-            else project_actions.ENDED for row in rows}
+    """Topic id -> what core/project_actions.py ``state`` reads of it, from ``member_rows``: as 核心主线 reads it
+    (``topic_fact``), a topic with no turn yet as ended."""
+    return {row["topic_id"]: fact.state if (fact := topic_fact(row, 0.0)) else project_actions.ENDED for row in rows}
 
 
 def id_list(ids, shown, unit="条") -> str:
@@ -1369,6 +1372,8 @@ def topic_fact(row, now):
     with no turn yet (nothing to read)."""
     if row["waiting"] or row["waiting_workspace"]:
         return project_actions.TopicFact(project_actions.WAITING, row["updated_at"])
+    if row["for_lead"]:  # Its question waits for the lead's triage: stopped where it is, the lead's to move.
+        return project_actions.TopicFact(project_actions.ENDED, row["updated_at"])
     if row["live"] or row["retry_pending"]:
         return project_actions.TopicFact(project_actions.RUNNING, now)
     if row["ended"]:
@@ -1376,19 +1381,23 @@ def topic_fact(row, now):
     return None
 
 
-def mainline_view(state_dir, record, rows=None, now=None) -> list:
+def mainline_view(state_dir, record, rows=None, now=None, turns=None) -> list:
     """``record``'s unfinished mainline actions as their topics stand ``now`` (core/project_actions.py ``mainline``): what the
     pack, the loop's nudge, the web page and a dispatch's reminder all read. Only the project's members count (a topic moved
     out of it is not its work, though the action still names it). ``rows``: ``member_rows`` when the caller has them;
     without, only the members on those actions are read. The project's last deploy is looked up only when a topic left
-    commits undeployed. [] for a project with none (nothing read)."""
+    commits undeployed (``turns``: ``delivered_turns`` when the caller read them already). [] for a project with none
+    (nothing read)."""
     now = time.time() if now is None else now
     if not project_actions.open_mainline(record):
         return []
     wanted = set(project_actions.mainline_topics(record)) & {topic for topic in record.get("threads") or () if isinstance(topic, str)}
     rows = [member_row(state_dir, topic) for topic in wanted] if rows is None else rows
     facts = {row["topic_id"]: fact for row in rows if row["topic_id"] in wanted and (fact := topic_fact(row, now)) is not None}
-    deployed_at = last_deploy(delivered_turns(state_dir, record)) if any(fact.undeployed for fact in facts.values()) else 0.0
+    if any(fact.undeployed for fact in facts.values()):
+        deployed_at = last_deploy(delivered_turns(state_dir, record) if turns is None else turns)
+    else:
+        deployed_at = 0.0
     return project_actions.mainline(record, facts, now, deployed_at)
 
 
@@ -1495,6 +1504,8 @@ def brief_block(state_dir, record, rows, *, full, detail=False) -> str:
                 parts.append("没满足 " + id_list(unmet, BRIEF_UNMET))
             if action["note"]:
                 parts.append("现状：" + action["note"])
+        if detail and mainline:
+            parts.extend(f"{word}：{action[key]}" for word, key in (("下一步", "next_step"), ("暂停", "paused_reason")) if action[key])
         if detail:
             parts.append("条目 " + ("、".join(action["items"]) or "没有"))
             parts.append("话题 " + ("、".join(labels.get(topic) or topic[:8] for topic in action["topics"]) or "没有"))
@@ -2023,8 +2034,9 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
         attention.update(str(gap.get("thread") or "") for gap in open_gaps if gap.get("thread"))
     brief_text = brief_block(state_dir, record, rows, full=full) if collab_on else ""
     clock = time.time()
-    mainline_text = mainline_block(record, mainline_view(state_dir, record, rows, clock), rows, clock) if collab_on else ""
-    waiting = deploy_block(state_dir, record)
+    turns = list(delivered_turns(state_dir, record))  # 核心主线 and 合进待部署 read the same turns: once.
+    mainline_text = mainline_block(record, mainline_view(state_dir, record, rows, clock, turns), rows, clock) if collab_on else ""
+    waiting = deploy_block(state_dir, record, turns)
     # Which repositories and devices running topics write now (core/occupancy.py): read before a new topic is opened, so
     # the same work is not started twice and a clash is seen; one line, every turn (it changes between turns).
     occupied = occupancy.summary_of(state_dir)

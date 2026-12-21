@@ -235,6 +235,11 @@ export type MainlineTone = 'stalled' | 'owner' | 'running' | 'quiet' | 'paused';
 
 export const MAINLINE_ORDER: Record<MainlineTone, number> = { stalled: 0, owner: 1, running: 2, quiet: 3, paused: 4 };
 
+/** 跳到这件事（主线名字、里程碑）时它是否收在「在推」的等你折叠里：只在「等你」露面的那几件，要先展开折叠才挂到页面上 */
+export function inWaitingFold(doing: readonly DoingLine[], actionId: string): boolean {
+  return doing.some((d: DoingLine) => d.id === actionId && d.surfacedInWaiting);
+}
+
 /** 遗留话题的说法，和负责人状态包里的同一句（Covey app/project/project_lead.py LEFT_WORDS） */
 export const MAINLINE_LEFT_WORD: Record<'undeployed' | 'ended', string> = { undeployed: '有提交没部署', ended: '结束后没人接' };
 
@@ -1193,13 +1198,16 @@ export function linesOf(
     && !(p.older_topic_count && p.older_topic_count > 0)
     && itemsById.size === 0;
 
+  const mainline: MainlineRow[] = loading || ended ? [] : mainlineRows(rawActions, now, toTopicNode);
+  const mainlineStalled: number = mainline.filter((row: MainlineRow) => row.tone === 'stalled').length;
   const hasStuck: boolean = doing.some((d) => d.status === 'stuck');
   const hasRunning: boolean = doing.some((d) => d.status === 'doing' || d.status === 'check');
+  // 主线断档和卡住一样标红：头部先写“主线断档 N”，圆点不能还是蓝的或灰的
   const hold: BriefHold = loading
     ? 'idle'
     : waitingCount > 0
       ? 'you'
-      : hasStuck
+      : hasStuck || mainlineStalled > 0
         ? 'stop'
         : hasRunning
           ? 'run'
@@ -1215,8 +1223,6 @@ export function linesOf(
     : done.length > 0
       ? `${doneWindowPrefix}做完 ${done.length} 件`
       : '';
-  const mainline: MainlineRow[] = loading || ended ? [] : mainlineRows(rawActions, now, toTopicNode);
-  const mainlineStalled: number = mainline.filter((row: MainlineRow) => row.tone === 'stalled').length;
   const summaryParts: string[] = [];
   if (mainlineStalled > 0) summaryParts.push(`主线断档 ${mainlineStalled}`);
   if (waitingCount > 0) summaryParts.push(`等你 ${waitingCount}`);
