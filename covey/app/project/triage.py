@@ -264,31 +264,43 @@ def hand_over(env, record, why, *, by="lead", context="", recommend="", if_not="
     return moved
 
 
+def handed_on(record) -> bool:
+    """Whether question ``record`` is the owner's to see now: pending and handed on to him (``escalated``), not held for the lead
+    again (a 交回负责人托管 re-holds it, app/project/custody.py), answered or cancelled. Each step of sending its card asks, the last
+    under the card's lock (``show``, ``show_here`` through app/questions/native_questions.py retry_live), and so does marking
+    its task when the card did not go (``deliver``)."""
+    return record.get("status", "pending") == "pending" and triage.state(record) == triage.ESCALATED
+
+
 def deliver(env, moved) -> bool:
     """The card of ``moved``, a question ``hand_over`` gave the owner, sent through the door the question would have used
-    (``show``): whether it went. One that is no longer his to see by now (held for the lead again by a 交回负责人托管 that came
-    in between, answered, cancelled) is not sent (False). A card that could not go is made good by the topic's 重新投递 (the
-    task's record says its question was not delivered) or, sooner, by the sweep (``stranded``, ``reshow``)."""
-    state = Path(env.state_dir)
-    current = read_object(question_path(state, moved["token"])) or moved
-    if current.get("status", "pending") != "pending" or triage.state(current) != triage.ESCALATED:
-        env.runtime.log(f"question triage card not sent token={str(moved.get('token'))[:8]}: no longer the owner's to see")
+    (``show``): whether it went. One that is no longer his to see (``handed_on``) is not sent (False). A card that could not
+    go is made good by the topic's 重新投递 (the task's record says its question was not delivered) or, sooner, by the sweep
+    (``stranded``, ``reshow``); unless it is no longer his to see by then either: its task waits as it did, not marked."""
+    state, token = Path(env.state_dir), str(moved.get("token"))[:8]
+    if not handed_on(read_object(question_path(state, moved["token"])) or moved):
+        env.runtime.log(f"question triage card not sent token={token}: no longer the owner's to see")
         return False
     ok = False
     try:
         ok = show(env, moved)
     except Exception as exc:  # noqa: BLE001 - the 重新投递 below is the way back
-        env.runtime.log(f"question triage escalation failed token={str(moved.get('token'))[:8]}: {type(exc).__name__}")
-    if not ok:
-        env.runtime.log(f"question triage escalation card not sent token={str(moved.get('token'))[:8]}: the sweep asks again")
-    if not ok and moved.get("native_live_question") is True:
+        env.runtime.log(f"question triage escalation failed token={token}: {type(exc).__name__}")
+    if ok:
+        return True
+    if not handed_on(read_object(question_path(state, moved["token"])) or {}):
+        # Held for the lead again while its card went (or answered, cancelled): nothing is undelivered, the task waits as it was.
+        env.runtime.log(f"question triage card not sent token={token}: no longer the owner's to see")
+        return False
+    env.runtime.log(f"question triage escalation card not sent token={token}: the sweep asks again")
+    if moved.get("native_live_question") is True:
         # The turn still runs and waits on it: its record is not failed (a terminal status its runner could not leave, rule
         # 4); the card is asked for again by the sweep and by the owner's next message (``reshow``).
         upsert_job_record(state, moved.get("job_key"), question_delivery_ok=False)
-    elif not ok:
+    else:
         upsert_job_record(state, moved.get("job_key"), status="failed", question_delivery_ok=False,
                           status_message="问题要用户答，但问题卡还没送到；请重新投递")
-    return ok
+    return False
 
 
 def settle_receipt(state_dir, project_id, record, by) -> None:
@@ -409,6 +421,9 @@ def show(env, record) -> bool:
     if record.get("question_message_id") and record.get("card_id"):
         with resource_lock("question-card", str(Path(qpath).absolute())):
             latest = read_object(qpath) or record
+            if not handed_on(latest):  # Held for the lead again meanwhile: not painted for the owner, not marked shown.
+                env.runtime.log(f"question triage card not repainted token={token}: no longer the owner's to see")
+                return False
             try:
                 app.questions.paint_standalone_question(ctx, {**latest, "display_pending": False})
             except Exception as exc:  # noqa: BLE001 - fall back to stranded reshow retry
@@ -474,6 +489,9 @@ def show_here(questions, ctx, job, record, written) -> bool:
         questions.runtime.log(f"question triage live card not sent token={token[:8]}: {message}")
         return False
     current = read_object(question_path(state, token)) or record
+    if not handed_on(current):  # Held for the lead again: retry_live sent no card of it.
+        questions.runtime.log(f"question triage live card not sent token={token[:8]}: no longer the owner's to see")
+        return False
     try:
         questions.display.paint_task_card(ctx, current)
     except Exception as exc:  # noqa: BLE001 - the card is out; the task card keeps its older line

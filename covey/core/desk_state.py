@@ -35,12 +35,16 @@ CLOSED_BYS = (CLOSED_BY_OWNER, CLOSED_BY_AUTO)
 CUSTODY_DELEGATED = "delegated"
 CUSTODY_OWNER = "owner_driven"
 CUSTODIES = (CUSTODY_DELEGATED, CUSTODY_OWNER)
+# The owner's 交回负责人托管 (app/project/custody.py handback_to_lead): each one stamps ``custody_at`` anew, the topic already
+# its lead's or not, for a lead may hand work to a topic he stopped once he handed it back after (app/project/project_tools.py
+# owner_held).
+OWNER_HANDOFF = "owner_handoff"
 CUSTODY_SOURCES = (
     "lead_open",
     "owner_open",
     "owner_spoke",
     "owner_takeover",
-    "owner_handoff",
+    OWNER_HANDOFF,
     "topic_move",
     "group_upgrade",
     "group_downgrade",
@@ -665,7 +669,7 @@ def set_custody(
             base,
             custody=custody,
             custody_by=by,
-            custody_at=stamp if custody_changed or base.custody_at <= 0 else base.custody_at,
+            custody_at=stamp if custody_changed or base.custody_at <= 0 or by == OWNER_HANDOFF else base.custody_at,
             desk_state=STATE_OPEN if open_desk else base.desk_state,
             closed_at=None if open_desk else base.closed_at,
             reopened_at=stamp if open_desk else base.reopened_at,

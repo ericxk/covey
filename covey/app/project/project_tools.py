@@ -617,7 +617,7 @@ def owner_held(env, request, record, topic, chat) -> tuple:
     if stopped.get("cancel_requested_by") == "project" and float(record.get("owner_lead_at") or 0) > stopped_at(stopped):
         return "", stopped
     desk = desk_state.read_entry(state, topic)
-    if (desk is not None and desk.custody == desk_state.CUSTODY_DELEGATED and desk.custody_by == custody.HANDED_BACK
+    if (desk is not None and desk.custody == desk_state.CUSTODY_DELEGATED and desk.custody_by == desk_state.OWNER_HANDOFF
             and desk.custody_at > stopped_at(stopped)):
         return "", stopped
     label = topic_label(state, topic) or topic[:8]

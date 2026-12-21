@@ -350,6 +350,33 @@ class TopicWordsTest(QuestionFixture, unittest.TestCase):
         [note] = self.notes()
         self.assertNotIn("by", note)  # His own words.
 
+    def test_his_word_leaves_a_question_with_the_lead_when_the_takeover_could_not_lock(self):
+        """负责人托管的子话题里他发话，接管却因话题目录写不进没切成：问题卡留在负责人手上，不绕过交回接管锁单独转给他。"""
+        import os
+        from covey.app.project import custody
+        from covey.app.project import triage as triage_flow
+        from covey.core import desk_state, projects, triage
+        from covey.core.state import write_json
+        from covey.core.topics import load_topic, topic_file
+
+        state, topic, pid = self.ctx_topic.state_dir, self.ctx_topic.topic_id, "l0ckf41l0000"
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            projects.create(state, projects.new_record(chat_id="oc_chat", name="托管子话题", project_id=pid))
+            projects.update(state, pid, lambda rec: rec.update(threads=[topic]))
+            write_json(topic_file(state, topic), {**load_topic(state, topic),
+                                                  "project": projects.project_field(pid, projects.MEMBER)})
+            desk_state.set_initial(state, topic, custody=desk_state.CUSTODY_DELEGATED, custody_by="lead_open", now=1)
+            self.path.write_text(json.dumps({**self.record, "display_pending": True,
+                                             "triage": {"state": "held", "at": 1, "deadline": 9e9, "project": pid}}))
+            with mock.patch.object(triage_flow, "ENV", SimpleNamespace(state_dir=state, runtime=SimpleNamespace(log=lambda _m: None))), \
+                    mock.patch.object(custody, "file_lock", side_effect=PermissionError(13, "Permission denied")), \
+                    mock.patch.object(triage_flow, "owner_spoke") as spoke, \
+                    mock.patch.object(self.app.questions, "submit_answer"):
+                self.app.interaction.interactive_command(self.ctx_topic, "全部", "oc_chat", "om_owner", by=OWNER)
+            self.assertEqual(desk_state.effective_custody(state, topic), desk_state.CUSTODY_DELEGATED)
+        spoke.assert_not_called()
+        self.assertTrue(triage.held(json.loads(self.path.read_text())))
+
     def test_ordinary_topic_still_refuses_when_withheld_or_undelivered(self):
         self.path.write_text(json.dumps({**self.record, "display_pending": True}))
         with mock.patch.object(self.app.interaction.messenger, "reply") as reply:

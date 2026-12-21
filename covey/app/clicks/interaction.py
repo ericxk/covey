@@ -8,7 +8,7 @@ from pathlib import Path
 from covey.app import butler_reactions
 from covey.app.turns import policy_guard
 from covey.app.project import custody, triage as triage_flow
-from covey.core import agent_command, background, group_reply, inbound_ledger, timing, triage, waiting, web_sync
+from covey.core import agent_command, background, desk_state, group_reply, inbound_ledger, timing, triage, waiting, web_sync
 from covey.core.loop_guard import LoopGuard
 from covey.core.butler_tool_specs import ALL_NAMES, BUTLER_PROJECT_NAMES, PROJECT_NAMES
 from covey.core import gates
@@ -409,7 +409,10 @@ class Interaction:
             held = {row.get("token") for _, row in rows if triage.held(row)}
             if by is None or self.runtime.access.is_owner(str(by)):
                 called_spoke = custody.on_owner_engage(ctx.state_dir, ctx.topic_id, chat, "owner_spoke", env=triage_flow.ENV)
-                if not called_spoke and triage_flow.ENV is not None:
+                # Not a member its lead has (or his already): its held cards are his. One its lead still has is one the
+                # takeover could not switch (its lock not made): its cards stay with the lead, not handed past that lock.
+                if (not called_spoke and triage_flow.ENV is not None
+                        and desk_state.effective_custody(ctx.state_dir, ctx.topic_id) != desk_state.CUSTODY_DELEGATED):
                     triage_flow.owner_spoke(triage_flow.ENV, ctx.topic_id, chat)
             rows = directory_store(ctx.state_dir / "questions").query(topic_id=ctx.topic_id, chat_id=chat, status="pending")
             released = {row.get("token") for _, row in rows if row.get("token") in held and not triage.held(row)}

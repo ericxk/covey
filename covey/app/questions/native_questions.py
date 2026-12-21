@@ -388,6 +388,8 @@ class NativeQuestions:
                         control = job.backend_control
                         with control.control_lock:
                             self.live_control(ctx, job, record)
+                    if triage_state.held(record):
+                        continue  # The project's lead has it (app/project/triage.py): no card of it goes to the owner.
                     if not record.get("display_pending"):
                         continue
                     visible = question_dedup.drawn({**record, "display_pending": False})

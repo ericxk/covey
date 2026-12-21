@@ -4,6 +4,7 @@ topic_ops）、配置分三层（core/model_config_scope.py）、备用池接住
 强制时先停再换；负责人恢复跟随管家的设置。"""
 from __future__ import annotations
 
+import os
 import tempfile
 import time
 import unittest
@@ -284,6 +285,27 @@ class TopicBusySwitchTest(UpCase):
         self.assertEqual(held, "")
         self.assertNotEqual(collab_checks.receiver_now(None, self.state, CHAT, self.key), collab_checks.STOPPED)
 
+    def running_turn(self):
+        """#29 running in a task runner: (what that runner does with the stop click forwarded to it, the stops it made). It
+        handles the click as its card's 停止 (app/runner_ipc.py take_inbox), and its turn ends cancelled, by whoever its
+        stop names (app/turns/worker.py)."""
+        live = saved_job({"job_id": 29, "key": "topic-busy-29", "message_id": "topic-busy-29", "topic_id": self.key,
+                          "chat_id": CHAT, "model": "codex-model"}, CHAT, self.key, "")
+        live.execution_started = True
+        self.app.runtime.jobs.register(live)
+        stopped = []
+
+        def runner_takes(runtime, target, event, raw):
+            app = self.env.topics.target(self.state, self.key, CHAT)[0]
+            with mock.patch("covey.app.clicks.task_controls.hard_stop_later"):
+                stopped.append(app.controls.stop_action(target, event))
+            upsert_job_record(self.state, "topic-busy-29", status="cancelled", cancel_requested_by=live.cancel_requested_by,
+                              cancel_requested_at=live.cancel_requested_at)
+            self.app.runtime.jobs.unregister(live)
+            return True
+
+        return runner_takes, stopped
+
     def test_force_on_a_member_its_lead_runs_leaves_it_with_the_lead(self):
         """停止本轮并换配置真的走一遍（网页换配置、binding_switch 和任务卡「停止」都不替换）：停任务的点击照任务进程收到时那样交给
         任务卡的「停止」处理，这一轮照任务进程那样以停下收尾。负责人托管的子话题只是换了配置：不切成你亲自跟进、不把问题卡还给你，
@@ -293,23 +315,7 @@ class TopicBusySwitchTest(UpCase):
         from covey.app.project import triage as triage_flow
 
         pid = self.delegated_member()
-        live = saved_job({"job_id": 29, "key": "topic-busy-29", "message_id": "topic-busy-29", "topic_id": self.key,
-                          "chat_id": CHAT, "model": "codex-model"}, CHAT, self.key, "")
-        live.execution_started = True
-        self.app.runtime.jobs.register(live)
-        stopped = []
-
-        def runner_takes(runtime, target, event, raw):
-            # The task runner running #29 gets the click (app/runner_ipc.py take_inbox) and handles it as its card's 停止;
-            # its turn then ends cancelled, by whoever its stop names (app/turns/worker.py).
-            app = self.env.topics.target(self.state, self.key, CHAT)[0]
-            with mock.patch("covey.app.clicks.task_controls.hard_stop_later"):
-                stopped.append(app.controls.stop_action(target, event))
-            upsert_job_record(self.state, "topic-busy-29", status="cancelled", cancel_requested_by=live.cancel_requested_by,
-                              cancel_requested_at=live.cancel_requested_at)
-            self.app.runtime.jobs.unregister(live)
-            return True
-
+        runner_takes, stopped = self.running_turn()
         with mock.patch.object(runner_ipc, "forward_card_action", side_effect=runner_takes), \
                 mock.patch.object(custody, "on_owner_engage", wraps=custody.on_owner_engage) as engaged, \
                 mock.patch.object(triage_flow, "owner_spoke") as spoke:
@@ -322,6 +328,23 @@ class TopicBusySwitchTest(UpCase):
         spoke.assert_not_called()
         self.assertEqual(find_job_record(self.state, "topic-busy-29")["cancel_requested_by"], "switch")
         self.left_with_the_lead(pid)
+
+    def test_force_keeps_the_topics_revisit(self):
+        """停止本轮并换配置只是换配置，不是你停了这个话题：它约好的到点回来看留着，到点照常回来看。"""
+        from covey.app import runner_ipc
+        from covey.core import revisits as revisit_records
+
+        armed = revisit_records.armed(self.key, CHAT, {"minutes": 30, "look": "看训练结果"}, by="topic-busy-28", round_=1,
+                                      now=time.time())
+        revisit_records.change(self.state, self.key, lambda _current: armed)
+        runner_takes, stopped = self.running_turn()
+        with mock.patch.dict(os.environ, {revisit_records.SWITCH: "1"}), \
+                mock.patch.object(runner_ipc, "forward_card_action", side_effect=runner_takes):
+            state, words = self.page_switch("op-t-force-revisit", "claude:claude-model", force=True)
+        self.assertEqual(state, "done", words)
+        self.assertEqual(stopped, [True])
+        kept = revisit_records.read(self.state, self.key)
+        self.assertEqual((kept.get("state"), kept.get("look")), (revisit_records.PENDING, "看训练结果"))
 
     def test_force_on_a_member_takes_its_queued_turn_out_and_leaves_it_with_the_lead(self):
         """排着队的那一轮由 Bridge 自己撤下（不经任务进程）：同样记成换配置停的，话题仍归负责人、负责人接着能派活。"""

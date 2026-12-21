@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import subprocess
@@ -23,7 +24,8 @@ from covey.app.panels import owner_ledger
 from covey.app.project import custody, project_lead, project_loop, project_tools
 from covey.app.project import triage as triage_flow
 from covey.core import butler_requests, desk_state, projects, run_dir, topic_gist, triage, turn_source
-from covey.core.jobs import find_job_record
+from covey.app.questions.native_questions import NativeQuestions
+from covey.core.jobs import find_job_record, saved_job
 from covey.core.state import write_json
 from covey.core.store import update_question
 
@@ -47,6 +49,12 @@ RUNNER_STOPS = ("import sys, time\nfrom pathlib import Path\nfrom covey.app.proj
 LOCK_TWICE = ("import sys\nfrom pathlib import Path\nfrom covey.app.project import custody\n"
               "with custody.switch_lock(Path(sys.argv[1]), sys.argv[3]):\n"
               "    with custody.switch_lock(Path(sys.argv[2]), sys.argv[3]):\n        print('in', flush=True)\n")
+
+
+def running_job(key: str, job_id: int):
+    """``T_DEL`` 的第 ``job_id`` 轮（记录键 ``key``）在任务进程里跑着时的任务对象。"""
+    return saved_job({"job_id": job_id, "key": key, "message_id": key, "topic_id": T_DEL, "chat_id": CHAT,
+                      "status": "running", "model": "opus"}, CHAT, T_DEL, key)
 
 
 class CustodyAndAutoTriageTest(WebCase):
@@ -560,25 +568,110 @@ class CustodyAndAutoTriageTest(WebCase):
         self.assertEqual(len(receipts), 1)
         self.assertEqual(len(self._handback_wakes()), 1)
 
+    def _owner_stopped(self, topic_id: str, job_id: int, by: str, at: float) -> None:
+        """话题的第 ``job_id`` 轮在 ``at`` 被 ``by``（任务卡、网页、对管家说停……）停下。"""
+        write_job(self.state, f"k-stop-{job_id}", topic_id=topic_id, chat_id=CHAT, job_id=job_id, status="cancelled",
+                  model="opus", cancel_requested_by=by, timings={"backend_started": at - 30},
+                  cancel_requested_at=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(at)))
+
+    def _lead_held(self, topic_id: str) -> str:
+        """负责人醒来的一轮（用户不在场）给 ``topic_id`` 派活时，因用户停过它而拦下的理由；'' 是不拦。"""
+        request = butler_requests.Request("req-held", "project_topic_send", {"thread": topic_id}, "k-lead", T0)
+        return project_tools.owner_held(self.env, request, projects.read_record(self.state, PID), topic_id, CHAT)[0]
+
     def test_a_lead_may_send_again_once_the_owner_handed_back_what_he_stopped(self):
         """用户亲手停了子话题的任务，负责人从此不往里派活；用户后来又亲手交回负责人托管（晚于那次停止）：负责人能接着派活。
         交回之后用户又亲手停了（任务卡、网页、对管家说停），照旧拦着。"""
-        def stopped(job_id, by, at):
-            write_job(self.state, f"k-own-{job_id}", topic_id=T_OWN, chat_id=CHAT, job_id=job_id, status="cancelled",
-                      model="opus", cancel_requested_by=by, timings={"backend_started": at - 30},
-                      cancel_requested_at=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(at)))
-
-        def held():
-            request = butler_requests.Request("req-held", "project_topic_send", {"thread": T_OWN}, "k-lead", T0)
-            return project_tools.owner_held(self.env, request, projects.read_record(self.state, PID), T_OWN, CHAT)[0]
-
-        stopped(50, "card", T0 - 100)
-        self.assertIn("T102", held())
+        self._owner_stopped(T_OWN, 50, "card", T0 - 100)
+        self.assertIn("T102", self._lead_held(T_OWN))
         custody.handback_to_lead(self.state, T_OWN, CHAT, env=self.env, now=T0)
-        self.assertEqual(held(), "")
+        self.assertEqual(self._lead_held(T_OWN), "")
         for job_id, by in ((51, "card"), (52, "web"), (53, "word")):
-            stopped(job_id, by, T0 + job_id)
-            self.assertIn("T102", held(), by)
+            self._owner_stopped(T_OWN, job_id, by, T0 + job_id)
+            self.assertIn("T102", self._lead_held(T_OWN), by)
+
+    def test_a_handback_with_words_to_a_topic_still_with_the_lead_counts_from_now(self):
+        """话题还挂在负责人名下（比如上次停任务时接管没切成），用户停了它的任务、又带附言交回：交回时间按这次算，负责人能接着派活。"""
+        self._owner_stopped(T_DEL, 54, "card", T0 - 100)
+        self.assertIn("T101", self._lead_held(T_DEL))
+        custody.handback_to_lead(self.state, T_DEL, CHAT, note="接着交给你", env=self.env, now=T0)
+        self.assertAlmostEqual(desk_state.read_entry(self.state, T_DEL).custody_at, T0, places=2)
+        self.assertEqual(self._lead_held(T_DEL), "")
+
+    def test_a_card_held_again_while_it_was_going_out_leaves_its_task_as_it_was(self):
+        """接管放锁后正在发卡时用户又交回（问题卡回到负责人手上）、卡没发出去：任务照旧等着回答，不记成问题卡没送到、不打成失败
+        （延迟发的检查点问题卡和任务进程里的实时问题卡都一样）。"""
+        later = self._write_held_question("tokheldcp71", T_DEL, job_id=71, job_key="k-71")
+        update_question(later, lambda row: {**row, "body_delivery_required": True})  # Sent after its turn's reply.
+        write_job(self.state, "k-71", topic_id=T_DEL, chat_id=CHAT, job_id=71, status="waiting_user", model="opus",
+                  execution_status="waiting_user", checkpoint_question_deferred=True, question_delivery_ok=True)
+        live = self._live_question("tokheldlv72", T_DEL, "k-72", 72)
+        write_job(self.state, "k-72", topic_id=T_DEL, chat_id=CHAT, job_id=72, status="running", model="opus",
+                  question_delivery_ok=True)
+        handed = []
+
+        def show(env, record):
+            if not handed:
+                handed.append(custody.handback_to_lead(self.state, T_DEL, CHAT, note="还是交给你", env=self.env, now=T0 + 1))
+            return False
+
+        with mock.patch.object(triage_flow, "show", side_effect=show):
+            custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_takeover", env=self.env, now=T0)
+        self.assertEqual(len(handed), 1)
+        for path, key, status in ((later, "k-71", "waiting_user"), (live, "k-72", "running")):
+            job = find_job_record(self.state, key)
+            self.assertEqual((job["status"], job.get("question_delivery_ok")), (status, True), key)
+            self.assertTrue(triage.held(json.loads(path.read_text(encoding="utf-8"))), key)
+
+    def test_a_shown_card_held_again_is_not_repainted_for_the_owner(self):
+        """问题卡发过（有消息和卡片），接管放锁后、重画前又被交回：不重画给用户，也不标成已展示。"""
+        qpath = self._write_held_question("tokheldrp73", T_DEL, job_id=73, job_key="k-73")
+        update_question(qpath, lambda row: {**row, "question_message_id": "om_q73", "card_id": "card_q73"})
+        before = json.loads(qpath.read_text(encoding="utf-8"))
+        seen = {**before, "triage": {**before["triage"], "state": triage.ESCALATED}}  # What the takeover handed on.
+        painted = []
+        display = SimpleNamespace(commit_display=mock.Mock(), paint_task_card=mock.Mock(), paint_mirror=mock.Mock(),
+                                  mirror=mock.Mock())
+        page = SimpleNamespace(questions=SimpleNamespace(display=display, paint_standalone_question=lambda ctx, rec: painted.append(rec)))
+        env = SimpleNamespace(state_dir=self.state, runtime=SimpleNamespace(log=lambda _m: None),
+                              topics=SimpleNamespace(target=lambda s, t, c: (page, Ctx(topic_id=t, state_dir=s), {})))
+        self.assertFalse(triage_flow.show(env, seen))
+        self.assertEqual(painted, [])
+        display.commit_display.assert_not_called()
+        self.assertTrue(json.loads(qpath.read_text(encoding="utf-8"))["display_pending"])
+
+    def test_a_task_runner_shows_no_live_card_held_for_the_lead(self):
+        """任务进程收到发实时问题卡的请求时，这张卡已经又交回负责人手上：不发给用户、不标成已展示，也不说发出去了。"""
+        qpath = self._live_question("tokheldlv74", T_DEL, "k-74", 74)
+        record = json.loads(qpath.read_text(encoding="utf-8"))
+        proof = {"version": 1, "backend": "claude", "run_id": "run-74", "generation": 1, "session_id": "sid-74",
+                 "request_id": "req-74", "request_session_id": "sid-74", "message_id": "k-74", "call_id": "c-74",
+                 "questions_sha256": hashlib.sha256(json.dumps(record["questions"], ensure_ascii=False,
+                                                               sort_keys=True).encode()).hexdigest()}
+        update_question(qpath, lambda row: {**row, "request_id": "req-74", "backend_session_id": "sid-74",
+                                            "live_question_proof": proof})
+        job = running_job("k-74", 74)
+        job.bridge_run_id = "run-74"
+        job.backend_control = SimpleNamespace(control_lock=threading.Lock(), native_blocking_questions=True,
+                                              verify_question_request=lambda given: given == proof)
+        published = []
+        runtime = SimpleNamespace(in_runner=True, log=lambda _m: None, access=SimpleNamespace(is_owner=lambda _u: True),
+                                  jobs=SimpleNamespace(by_id={74: job}, live_job=lambda *_a: job))
+        display = SimpleNamespace(commit_display=mock.Mock(), paint_task_card=mock.Mock(), mirror=mock.Mock(),
+                                  shown_on_page=mock.Mock(return_value=True))
+        questions = SimpleNamespace(runtime=runtime, display=display,
+                                    publish_question_card=lambda ctx, rec, visible=None: published.append(rec) or True)
+        native = NativeQuestions(SimpleNamespace(spec=SimpleNamespace(name="claude")), runtime=runtime,
+                                 cards=SimpleNamespace(), questions=questions)
+        questions.retry_live_questions = native.retry_live
+        ctx = Ctx(topic_id=T_DEL, state_dir=self.state)
+        with mock.patch("covey.app.questions.native_questions.topic_feishu_deliverable", return_value=True):
+            shown = triage_flow.show_here(questions, ctx, job, json.loads(qpath.read_text(encoding="utf-8")), lambda: "")
+        self.assertFalse(shown)
+        self.assertEqual(published, [])
+        display.commit_display.assert_not_called()
+        display.mirror.assert_not_called()
+        self.assertTrue(json.loads(qpath.read_text(encoding="utf-8"))["display_pending"])
 
     def test_triage_default_on_and_hard_gates(self):
         # Zero COVEY_PROJECT_TRIAGE env var needed: enabled whenever COVEY_PROJECTS=1.

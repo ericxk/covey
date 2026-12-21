@@ -135,9 +135,10 @@ def refusal(topics, found, harness, model: str = "") -> str:
     return "" if runs_lead(topics.apps.get(harness), model=model, state_dir=state_dir) else CANNOT_LEAD
 
 
-def put_off(env, app, ctx, chat) -> int:
+def put_off(env, app, ctx, chat, drop_revisit: bool = True) -> int:
     """What would wake the topic of ``ctx`` later, taken back when stopped: automatic retries, policy fallback retries,
-    and 到点回来看; how many were cancelled. Never raises."""
+    and 到点回来看 (``drop_revisit``: not for 停止本轮并切换, ``stop_jobs``, which only changes the topic's configuration, as
+    app/panels/revisits.py reads its stop too); how many were cancelled. Never raises."""
     from covey.app.panels import revisits
     from covey.app.turns import auto_retry, policy_retry
 
@@ -164,7 +165,7 @@ def put_off(env, app, ctx, chat) -> int:
             except Exception as exc:  # noqa: BLE001 - one retry's card never keeps the others or the revisit
                 if log is not None:
                     log(f"stop of topic={topic[-8:]}: policy retry of job #{job.get('job_id')} not taken back: {type(exc).__name__}")
-    return count + bool(revisits.drop(ctx.state_dir, topic, "the topic was stopped", log))  # Never raises.
+    return count + (drop_revisit and bool(revisits.drop(ctx.state_dir, topic, "the topic was stopped", log)))  # Never raises.
 
 
 def stop_jobs(env, app, ctx, chat: str, op_id: str, by: str) -> None:
@@ -172,7 +173,7 @@ def stop_jobs(env, app, ctx, chat: str, op_id: str, by: str) -> None:
     from covey.app import runner_ipc
 
     state = Path(ctx.state_dir)
-    put_off(env, app, ctx, chat)
+    put_off(env, app, ctx, chat, drop_revisit=False)
     topic_jobs = list(env.runtime.jobs.topic_jobs(ctx.topic_id, chat))
     queued = [job for job in topic_jobs if not job.execution_started and not getattr(job, "cancelled_before_start", False)]
     running = [job for job in topic_jobs if job.execution_started and not getattr(job, "cancelled_before_start", False)]

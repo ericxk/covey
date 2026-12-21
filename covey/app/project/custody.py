@@ -29,7 +29,6 @@ logger = logging.getLogger(__name__)
 
 RECEIPT_HANDBACK = "handback"
 RECEIPT_TAKEN_OVER = "custody_taken_over"
-HANDED_BACK = "owner_handoff"  # The custody source (core/desk_state.py CUSTODY_SOURCES) of the owner's 交回负责人托管.
 
 HANDBACK_NOTE_MAX = 500
 HANDBACK_REPLY_MAX = 300
@@ -290,7 +289,7 @@ def _hand_back(state_dir, topic_id: str, chat_id: str, cleaned_note: str, *, now
         state,
         topic_id,
         desk_state.CUSTODY_DELEGATED,
-        by=HANDED_BACK,
+        by=desk_state.OWNER_HANDOFF,
         clear_unseen=True,
         now=stamp,
     )
