@@ -39,9 +39,9 @@ class QuestionStatsTest(unittest.TestCase):
                   "answers": {qid: {"answers": given} for qid, given in (answers or {}).items()}, **fields}
         (self.state / "questions" / f"{name}.json").write_text(json.dumps(record, ensure_ascii=False))
 
-    def job(self, job_id, day, topic="t1"):
-        record = {"job_id": job_id, "topic_id": topic, "created_at": f"{day}T04:00:00Z"}
-        (self.state / "jobs" / f"j{job_id}.json").write_text(json.dumps(record))
+    def job(self, job_id, day, topic="t1", **fields):
+        record = {"job_id": job_id, "topic_id": topic, "created_at": f"{day}T04:00:00Z", **fields}
+        (self.state / "jobs" / f"j{job_id}.json").write_text(json.dumps(record, ensure_ascii=False))
 
     def run_json(self, *windows):
         out = io.StringIO()
@@ -124,6 +124,45 @@ class QuestionStatsTest(unittest.TestCase):
         for bad in ("2026-11-25:2026-11-11", "11-11:11-25", "2026-11-11"):
             with self.assertRaises(ValueError, msg=bad):
                 stats.window(bad)
+
+    def test_plain_ask_bounce_stats_and_core_alignment(self):
+        from covey.app.turns import question_bounce
+        from covey.core import question_gate
+
+        self.assertEqual(stats.BOUNCE_FIELD, question_gate.FIELD)
+        self.assertEqual(stats.PLAIN_ASK_REASON, question_gate.PLAIN_ASK)
+        self.assertEqual(stats.BOUNCE_REPLACED, question_bounce.REPLACED)
+        self.assertEqual(stats.BOUNCE_KEPT, question_bounce.KEPT)
+        self.assertEqual(stats.BOUNCE_FAILED, question_bounce.FAILED)
+
+        # Window 2026-11-11:2026-11-12: 4 plain_ask bounces (2 card_added, 1 direct reply, 1 kept), plus 1 cost bounce (ignored).
+        self.job(11, "2026-11-11", question_bounce={"reasons": ["plain_ask"], "how": "replaced", "role": "topic", "card_added": True})
+        self.job(12, "2026-11-11", question_bounce={"reasons": ["plain_ask"], "how": "replaced", "role": "lead", "card_added": True})
+        self.job(13, "2026-11-12", question_bounce={"reasons": ["plain_ask"], "how": "replaced", "role": "butler", "card_added": False})
+        self.job(14, "2026-11-12", question_bounce={"reasons": ["plain_ask"], "how": "kept", "role": "topic", "card_added": False})
+        self.job(15, "2026-11-12", question_bounce={"reasons": ["cost"], "how": "replaced"})
+        # Outside the window: must not be counted.
+        self.job(16, "2026-11-15", question_bounce={"reasons": ["plain_ask"], "how": "replaced", "role": "topic", "card_added": True})
+        # Fallback card detection when a record omits card_added but a matching card exists for that job_id.
+        self.job(17, "2026-11-12", question_bounce={"reasons": ["plain_ask"], "how": "replaced", "role": "lead"})
+        self.card("c17", "2026-11-12", 17, [question("q1", "方案", "选哪套？", "方案 A（推荐）", "方案 B")])
+
+        row = self.run_json("2026-11-11:2026-11-12")["windows"][0]
+        self.assertEqual(row["plain_ask_bounces"], 5)
+        self.assertEqual(row["plain_ask_card_added"], 3)
+        self.assertEqual(row["plain_ask_card_added_pct"], 60.0)
+        self.assertEqual(row["plain_ask_kept"], 1)
+        self.assertEqual(row["plain_ask_by_role"]["topic"], {"bounces": 2, "card_added": 1})
+        self.assertEqual(row["plain_ask_by_role"]["lead"], {"bounces": 2, "card_added": 2})
+        self.assertEqual(row["plain_ask_by_role"]["butler"], {"bounces": 1, "card_added": 0})
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            stats.main(["--state", str(self.state), "--window", "2026-11-11:2026-11-12"])
+        text = out.getvalue()
+        self.assertIn("悬空纯文本退回 5 次：补卡成功 3 次（60.0%）", text)
+        self.assertIn("安全放行原回复 1 次", text)
+        self.assertIn("话题 2/1，负责人 2/2，管家 1/0", text)
 
 
 if __name__ == "__main__":

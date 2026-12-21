@@ -49,11 +49,11 @@ from dataclasses import dataclass
 from covey.core import ask_kinds, night_auto_advance, project_gates
 from covey.core.checkpoint import MULTIPLE_ALIASES
 from covey.core.look import is_recommended, strip_recommended
-from covey.core.reply_check import strip_code
+from covey.core.reply_check import DETAILS_RE, strip_code
 
-PLAN, SMALL, COST, CONTEXT, PROVENANCE = "plan", "small", "cost", "context", "provenance"  # In Bounce order.
+PLAN, SMALL, COST, CONTEXT, PROVENANCE, PLAIN_ASK = "plan", "small", "cost", "context", "provenance", "plain_ask"
 FIELD = "question_bounce"  # A job record's (and a job's): {"reasons": [...], "how": what came of it}.
-CHECKPOINT, LEAD, NATIVE = "checkpoint", "lead", "native"  # How a card was asked (``Bounce.prompt``).
+CHECKPOINT, LEAD, NATIVE, BUTLER = "checkpoint", "lead", "native", "butler"  # How a card/reply was asked.
 COST_MIN_CHARS = 6  # A description shorter than this, blanks left out, says no cost.
 CONTEXT_MIN_CHARS = 15  # Effective non-whitespace chars required for a card summary or question background.
 LABELS_SHOWN = 3
@@ -126,7 +126,31 @@ class Bounce:
 
     def prompt(self, to: str = CHECKPOINT) -> str:
         """What the turn is told: ``to`` says how it asked (CHECKPOINT, a topic's checkpoint; LEAD, a project's lead's
-        project_ask; NATIVE, the Harness's own question tool, refused in the turn)."""
+        project_ask; BUTLER, the butler's checkpoint contract; NATIVE, the Harness's own question tool)."""
+        if PLAIN_ASK in self.reasons:
+            body = {
+                CHECKPOINT: (
+                    "确实需要用户拍板或确认的（高风险动作、错了代价高的路线或卡住才问），请用 covey checkpoint ask "
+                    "写入检查点 questions（单选标一个“（推荐）”并写清不选的代价），再把这一轮最终回复完整写一遍；"
+                    "如果是能撤回的小事或无需用户确认，请直接按推荐决定并改写回复，去掉向用户征询选择的语句。"
+                ),
+                LEAD: (
+                    "确实需要用户拍板或确认的，请先调用 project_ask（写清 kind、summary、source_topics 和推荐项不选的代价），"
+                    "再把这一轮最终回复完整写一遍；如果不需要用户现在拍板，请直接按推荐推进或改为客观说明，"
+                    "去掉在正文里请用户选方案的语句。"
+                ),
+                BUTLER: (
+                    "确实需要用户拍板或确认的，请按管家检查点约定把 requires_user、question 和 questions 写入本任务检查点文件"
+                    "（单选标“（推荐）”并写清不选的代价），再把这一轮最终回复完整写一遍；如果不用问用户或能直接办，"
+                    "请按规矩直接办完并直答，去掉在正文里请用户选方案的语句。"
+                ),
+                NATIVE: (
+                    "确实需要用户拍板或确认的，请用提问工具发出结构化问题，否则请直接按推荐决定并改写回复，"
+                    "去掉在正文里请用户选方案的语句。"
+                ),
+            }[to]
+            return ("[Bridge 退回回复] 这条回复还没发给用户。你在正文里抛出了方案选项或高风险确认请用户拍板，"
+                    "但没有发出结构化问题卡：" + body)
         fix = []
         if PLAN in self.reasons:
             fix.append("用户要的是方案，这一轮的回复还没给：先在回复里写出方案（推荐做法、依据、代价和风险、备选），"
@@ -148,20 +172,24 @@ class Bounce:
             else:
                 fix.append("专项已有活跃成员话题，请填 source_topics（或高危题的 deploy.topics / approval.topics）说明依据出处。")
         emptied = SMALL in self.reasons
+        checkpoint_tail = ("改好后更新检查点 questions" + ("（题都拿掉了就把 requires_user 写成 false）" if emptied else "")
+                           + "，再把这一轮的最终回复完整写一遍：它会替换刚才那条发给用户。")
         where = {LEAD: "改好后重新调用 project_ask" + ("（题都拿掉了就不用再调）。" if emptied else "。"),
                  NATIVE: ("先把方案写进这一轮的回复，再用同一个提问工具问。" if PLAN in self.reasons
                           else "改好后用同一个提问工具重新问（题都拿掉了就不用再调）。" if emptied
                           else "改好后用同一个提问工具重新问，回复不用重写。"),
-                 CHECKPOINT: "改好后更新检查点 questions" + ("（题都拿掉了就把 requires_user 写成 false）" if emptied else "")
-                 + "，再把这一轮的最终回复完整写一遍：它会替换刚才那条发给用户。"}[to]
+                 CHECKPOINT: checkpoint_tail,
+                 BUTLER: checkpoint_tail}[to]
         return "[Bridge 退回问题卡] 这张问题卡还没发给用户。" + "".join(fix) + where
 
     @property
     def note(self) -> str:
         """The task card's line while the turn fixes it."""
+        if self.reasons == (PLAIN_ASK,):
+            return "回复先退回一次（正文抛了选项但未发问题卡），补好再发给你"
         names = {
             PLAN: "没给方案", SMALL: "能撤回的小事按推荐直接做", COST: "推荐项没写不选的代价",
-            CONTEXT: "缺少背景说明", PROVENANCE: "缺少来源话题",
+            CONTEXT: "缺少背景说明", PROVENANCE: "缺少来源话题", PLAIN_ASK: "正文抛了选项但未发问题卡",
         }
         why = "、".join(names[reason] for reason in self.reasons)
         return f"问题卡先退回补齐一次（{why}），" + ("还要问的补好再发给你" if SMALL in self.reasons else "补好再发给你")
@@ -330,3 +358,217 @@ def check(
     )
     woken = tuple(str(x).strip() for x in (woken_labels or ()) if str(x).strip()) if provenance else ()
     return Bounce(reasons, tuple(labels), tuple(small), woken) if reasons else None
+
+
+# Plain-text dangling-question detection (check_plain_reply): catches replies that present concrete options and ask the
+# owner to decide right now—or ask the owner to confirm a high-risk action—without issuing a structured question card.
+_QUOTE_LINE_RE = re.compile(r"^[ \t]*>.*$", re.M)
+_INLINE_QUOTE_RE = re.compile(r"“[^”\n]*”|「[^」\n]*」|『[^』\n]*』|\"[^\"\n]*\"")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])|\n+")
+
+_OPTION_TAG_RE = re.compile(
+    r"(?:方案|路线|选项|方式|策略|做法|方向|路径|版本|计划)\s*([A-Da-d]|[1-6]|[二三四五六]|一(?![词句种般样直起致旦定下共个]))"
+    r"|(?<![A-Za-z0-9_])(?:option|plan|approach|route)\s+([A-Da-d]|[1-6])(?![A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_OPTION_PAIR_RE = re.compile(
+    r"(?:二选一|三选一|选\s*[A-Da-d1-4]\s*(?:还是|或|/)\s*[A-Da-d1-4]|回复\s*[A-Da-d1-4]\s*(?:还是|或|/)\s*[A-Da-d1-4]"
+    r"|\bpick\s+[A-Da-d1-4]\s+or\s+[A-Da-d1-4]\b)",
+    re.IGNORECASE,
+)
+_LIST_ITEM_LINE_RE = re.compile(r"^\s*(?:[-*•]|\d+[.、)）]|[A-Da-d][.、)）])\s+\S")
+_OPTION_LIST_CUE_RE = re.compile(
+    r"方案|路线|选项|方式|做法|方向|策略|路径|备选|选择|处理|对比|如下|有[两三几][个种条套]|选哪|\b(?:options?|plans?|approaches?)\b",
+    re.IGNORECASE,
+)
+_SUBSTANTIVE_OR_RE = re.compile(
+    r"[\u4e00-\u9fffA-Za-z0-9]{2,18}[，,]?\s*还是\s*(?!不|先不|暂不|不用|不必|算了|否|取消|放弃)[\u4e00-\u9fffA-Za-z0-9]{2,18}"
+)
+
+_COURTESY_RE = re.compile(
+    r"随时(?:说|告诉|叫我|联系|提|补充|调整|改|换|纠正|反馈)"
+    r"|如需(?:调整|修改|更改|补充|改动|调整方案|上线|部署)"
+    r"|有(?:其他|别的|任何)?(?:想法|意见|问题|疑问|建议|需要)[^，。！？?\n]{0,6}(?:随时|再|可以)(?:说|告诉|提|补充|叫我)"
+    r"|不合适[^，。！？?\n]{0,4}(?:随时|再)(?:改|说|告诉|调整)"
+    r"|看(?:你|您)方便"
+)
+_NO_NEED_RE = re.compile(
+    r"(?:没有|无|不用|不需要|不必|无需|不再|不用再)[^，。；！？?\n]{0,8}?(?:你|您)?(?:定|选|拍板|决定|确认|批准|同意|选择)"
+)
+_PAST_RE = re.compile(
+    r"上次|之前|先前|此前|刚才|昨天|前天|上周|上轮|上一轮"
+    r"|按(?:你|您)(?:刚才|上次|之前)?(?:定|选|拍板|确认)|照(?:你|您)(?:定|选|拍板|确认)|根据(?:你|您)(?:定|选|拍板|确认)"
+    r"|已(?:经)?(?:定|选|拍板|确认|批准|同意|采纳)"
+    r"|已选了"
+)
+_DEFERRED_RE = re.compile(
+    r"交回负责人|由负责人|待负责人|交给负责人|转给负责人|汇总后再|审查后再|验收(?:通过)?后再|评审后再"
+    r"|(?<!已经)(?<!已经刚)等[^，。！？?\n]{1,18}(?:后|完|好|出来|通过|结束|跑完|出结果)(?:再|再来|再去|再发|再请|再问|才)"
+    r"|(?:后续|之后|以后|晚点|稍后|下轮|下一轮|下一步|改完后|跑完后|测完后|通过后|出结果后|验收后)[^，。！？?\n]{0,12}(?:再|才)(?:请|发|问|确认|拍板|决定|选|定|单独|另行)"
+    r"|再(?:另行|单独)?发(?:问题卡|确认卡)"
+    r"|(?:如果|若|要是)(?:后续|以后|之后|将来|后面)[^，。！？?\n]{0,18}(?:再|才)"
+)
+_RHETORICAL_RE = re.compile(
+    r"为什么|为何|怎么会|凭什么|难道|岂不|何必|何苦|怎么可能|谁会|哪有|(?<![A-Za-z])(?:why|how\s+come)(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_SELF_ANSWER_START_RE = re.compile(
+    r"^(?:因为|原因是|根因是|答案是|结论是|实际上|其实|结果是|查下来|排查发现|核心在于|也就是说|所以|换句话说|简单说)"
+)
+
+_DECISION_CALL_RE = re.compile(
+    r"(?:请|麻烦|需要|要|得|等)(?:你|您)?(?:来|先)?(?:拍板|定夺|决定|定一下|选一下|选一个|选定|挑一个)"
+    r"|(?:你|您)(?:来)?(?:拍板|定夺|定一下|选一下|选一个|挑一个)"
+    r"|(?:由|看)(?:你|您)(?:来)?(?:拍板|定夺|决定|定|选)(?=[。！？!?，,\s]|$)"
+    r"|(?:你|您)(?:定|选|挑|拍板|决定)(?:了|好|下来)(?:之?后)?[，,]?(?:我|再|就)"
+    r"|定下来(?:我|再|就)"
+    r"|(?:告诉我|回复|回我?一句|说一声|留言)(?:你|您)?(?:选|走|用|要|决定|采纳)\s*(?:哪|方案|路线|选项|[A-Da-d1-4一二三四]|还是)"
+    r"|回复\s*[A-Da-d1-4]\s*(?:或|/|还是)\s*[A-Da-d1-4]"
+    r"|(?:你|您)(?:看看?|觉得|打算|准备|想|更?倾向(?:于)?|偏好)?(?:选|走|用|采纳|采用|按)(?:哪|哪个|哪一个|哪套|哪种|哪条|哪版|哪项)"
+    r"|(?:请问|请)?(?:走|选|用|采纳|采用|按)(?:哪条路线|哪个方案|哪套方案|哪种方案|哪种做法|哪种方式|哪一种|哪一个|哪项)[？?]"
+    r"|(?:更?倾向(?:于)?|偏好)(?:哪|哪个|哪套|哪条|哪种|方案|路线)[^，。！？?\n]{0,12}[？?]"
+    r"|请(?:从|在)(?:上面|以上|下面|以下|这[两三几][个套条种])?(?:方案|选项|路线|方式|做法)?(?:里|中)?(?:选|挑)"
+    r"|\b(?:which\s+(?:option|plan|approach|route|one)|please\s+(?:pick|choose|decide)|pick\s+[A-Da-d1-4]\s+or\s+[A-Da-d1-4])\b",
+    re.IGNORECASE,
+)
+_CHOICE_Q_RE = re.compile(
+    r"(?:选|走|用|按|采纳|采用|偏向|倾向)?(?:方案|路线|选项|方式|做法|策略|方向)?\s*(?:[A-Da-d]|[1-4]|[一二三四])"
+    r"\s*(?:还是|或|or)\s*(?:方案|路线|选项|方式|做法|策略|方向)?\s*(?:[A-Da-d]|[1-4]|[一二三四])[^，。！？?\n]{0,8}[？?]",
+    re.IGNORECASE,
+)
+
+_HIGH_RISK_DELETE_TARGET = (
+    r"目录|文件|数据|库|表|记录|历史|备份|分支|线上|生产|远端|配置|产物|旧版|环境|实例|容器|磁盘|集群|全部|所有|永久|彻底"
+)
+_HIGH_RISK_ACTION_RE = re.compile(
+    r"部署|上线|发布|发版|合入主干|合并到\s*main|合进主干|推到远端|强推|force\s+push|回滚|切流"
+    rf"|(?:永久|彻底)(?:删除|清理|清空)|(?:删除|删掉|清空|清理)(?:[^，。！？?\n]{{0,8}})(?:{_HIGH_RISK_DELETE_TARGET})"
+    rf"|(?:{_HIGH_RISK_DELETE_TARGET})(?:[^，。！？?\n]{{0,12}})(?:永久|彻底)?(?:删除|删掉|清空)"
+    r"|drop\s+table|覆盖线上"
+    r"|付费|购买|采购|充值|花钱|扣费|计费扩容"
+    r"|以(?:你|您)(?:本人)?(?:的)?身份发|对外发(?:送|布|消息)|发(?:到|给)(?:大群|群里|产品群|同事|客户|外部)|群发|发邮件给"
+    r"|占用?\s*\d*\s*(?:张|块|卡)?\s*(?:GPU|显卡)|提交(?:集群|全量训练|长跑)|起(?:常驻|长期运行)服务|占机器",
+    re.IGNORECASE,
+)
+_HIGH_RISK_NON_ACTION_RE = re.compile(r"(?:部署|上线|发布|清理|删除)(?:脚本|逻辑|流程|文档|说明|记录|日志|超时|失败|配置)")
+_HIGH_RISK_NEG_RE = re.compile(r"(?:未|没有|暂不|不打算|不会)(?:合入|部署|上线|发布|删除|清理|发送|提交)")
+_SMALL_DELETE_RE = re.compile(r"注释|空行|日志行|调试打印|临时变量|多余导入|无用导入")
+_HIGH_RISK_CONFIRM_RE = re.compile(
+    r"(?:请|麻烦|需要|要|等)(?:你|您)?(?:来)?(?:拍板)?(?:确认|批准|同意|点头|授权|拍板)(?:一下)?(?:是否|要不要|能不能|再|后|吗|[，,。！？?]|$)"
+    r"|(?:你|您)(?:确认|同意|批准|点头|拍板)(?:了|后|的话)?[，,]?(?:我|再|就)(?:来|去|马上|立刻|开始|直接)?(?:执行|操作|部署|上线|发布|合入|合并|推送|删除|清理|发送|提交|启动|回滚|改|做)"
+    r"|(?:回复|告诉我)(?:是否)?(?:确认|同意|批准|继续执行)"
+    r"|(?:要不要|是否|需不需要|能不能|可不可以|确认)(?:现在|立刻|马上|直接|帮(?:你|您))?"
+    r"[^，。！？?\n]{0,18}(?:部署|上线|发布|发版|合入主干|合并到\s*main|合进主干|推到远端|强推|回滚|删除|删掉|清空|付费|购买|采购|发送|提交集群|占用?\s*\d*\s*(?:张|块|卡)?\s*(?:GPU|显卡))[^，。！？?\n]{0,12}[？?]",
+    re.IGNORECASE,
+)
+_HIGH_RISK_FOLLOWUP_RE = re.compile(
+    r"(?:你|您)(?:确认|同意|批准|点头|授权|拍板)(?:了|后|的话)?[，,]?(?:我|再|就)"
+    r"|(?:请|麻烦)(?:你|您)?(?:确认|批准|同意|点头|授权|拍板)(?:一下)?(?:是否|要不要)?(?:执行|操作|继续|开始|提交|部署|上线|删除|发送)"
+    r"|(?:回复|告诉我)(?:是否)?(?:确认|同意|批准|继续执行)"
+)
+_PARA_SPLIT_RE = re.compile(r"\n[ \t]*\n+")
+
+
+def _active_paragraphs(prose: str) -> list[list[tuple[str, str]]]:
+    """Split ``prose`` by paragraph and sentence using equal-length quote blanking so ``(prose_sent, unquoted_sent)``
+    pairs stay aligned even when quoted text contains punctuation; drops courtesy, negation, past-decision, deferred,
+    and rhetorical/self-answered sentences."""
+    unquoted = _INLINE_QUOTE_RE.sub(lambda match: " " * len(match.group(0)), prose)
+    paragraphs: list[list[tuple[str, str]]] = []
+    pos = 0
+    for para_match in (*_PARA_SPLIT_RE.finditer(unquoted), None):
+        para_end = para_match.start() if para_match is not None else len(unquoted)
+        p_chunk, u_chunk = prose[pos:para_end], unquoted[pos:para_end]
+        pos = para_match.end() if para_match is not None else len(unquoted)
+        if not u_chunk.strip():
+            continue
+        raw_pairs: list[tuple[str, str]] = []
+        s_pos = 0
+        for sep in (*_SENTENCE_SPLIT_RE.finditer(u_chunk), None):
+            s_end = sep.start() if sep is not None else len(u_chunk)
+            p_sent, u_sent = p_chunk[s_pos:s_end].strip(), u_chunk[s_pos:s_end].strip()
+            s_pos = sep.end() if sep is not None else len(u_chunk)
+            if u_sent:
+                raw_pairs.append((p_sent, u_sent))
+        kept: list[tuple[str, str]] = []
+        for idx, (p_sent, u_sent) in enumerate(raw_pairs):
+            if (_COURTESY_RE.search(u_sent) or _NO_NEED_RE.search(u_sent)
+                    or _PAST_RE.search(u_sent) or "按推荐选" in u_sent or "已按推荐" in u_sent
+                    or _DEFERRED_RE.search(u_sent) or _RHETORICAL_RE.search(u_sent)):
+                continue
+            if (u_sent.endswith(("？", "?")) and idx + 1 < len(raw_pairs)
+                    and _SELF_ANSWER_START_RE.match(raw_pairs[idx + 1][1])):
+                continue
+            kept.append((p_sent, u_sent))
+        if kept:
+            paragraphs.append(kept)
+    return paragraphs
+
+
+def _has_option_choices(active_pairs: list[tuple[str, str]]) -> bool:
+    """Whether active sentences present at least two concrete options/plans to pick from (excluding bare yes/no)."""
+    active_prose = "\n".join(p_sent for p_sent, _ in active_pairs)
+    tags = {(m.group(1) or m.group(2)).upper() for m in _OPTION_TAG_RE.finditer(active_prose)}
+    if len(tags) >= 2 or _OPTION_PAIR_RE.search(active_prose):
+        return True
+    list_run = 0
+    for line in active_prose.splitlines():
+        if _LIST_ITEM_LINE_RE.match(line):
+            list_run += 1
+            if list_run >= 2 and _OPTION_LIST_CUE_RE.search(active_prose):
+                return True
+        elif line.strip():
+            list_run = 0
+    return any(_SUBSTANTIVE_OR_RE.search(u_sent) for _, u_sent in active_pairs)
+
+
+def _has_decision_call(active_pairs: list[tuple[str, str]]) -> bool:
+    """Whether any active sentence explicitly asks the owner to pick or decide among options right now."""
+    for p_sent, u_sent in active_pairs:
+        if _DECISION_CALL_RE.search(u_sent):
+            return True
+        if _CHOICE_Q_RE.search(p_sent) and ("？" in u_sent or "?" in u_sent):
+            return True
+    return False
+
+
+def _has_high_risk_confirm(paragraphs: list[list[tuple[str, str]]]) -> bool:
+    """Whether any active sentence (or adjacent pair within the same paragraph) asks to confirm a high-risk action."""
+    for para in paragraphs:
+        sents = [u_sent for _, u_sent in para]
+        for index, sent in enumerate(sents):
+            if _SMALL_DELETE_RE.search(sent) or _HIGH_RISK_NON_ACTION_RE.search(sent):
+                continue
+            if _HIGH_RISK_ACTION_RE.search(sent) and _HIGH_RISK_CONFIRM_RE.search(sent):
+                return True
+            if (_HIGH_RISK_ACTION_RE.search(sent) and index + 1 < len(sents)
+                    and not _HIGH_RISK_NEG_RE.search(sent)
+                    and _HIGH_RISK_FOLLOWUP_RE.search(sents[index + 1])):
+                return True
+    return False
+
+
+def check_plain_reply(reply: str, has_questions: bool = False) -> Bounce | None:
+    """Single entry for plain-text dangling-question detection: returns ``Bounce((PLAIN_ASK,))`` when ``reply``
+    explicitly throws options for the owner to decide (or asks to confirm a high-risk action) while the turn issued no
+    structured question card (``has_questions`` False); None otherwise. Strips ``<details>``, code/links via
+    ``reply_check.strip_code``, and Markdown quote lines before matching."""
+    if has_questions:
+        return None
+    raw = str(reply or "").strip()
+    if not raw:
+        return None
+    no_details = DETAILS_RE.sub("\n", raw)
+    stripped = strip_code(no_details)
+    prose = _QUOTE_LINE_RE.sub("", stripped).strip()
+    if not prose:
+        return None
+    paragraphs = _active_paragraphs(prose)
+    active_pairs = [pair for para in paragraphs for pair in para]
+    if not active_pairs:
+        return None
+    if _has_option_choices(active_pairs) and _has_decision_call(active_pairs):
+        return Bounce((PLAIN_ASK,))
+    if _has_high_risk_confirm(paragraphs):
+        return Bounce((PLAIN_ASK,))
+    return None

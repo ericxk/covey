@@ -46,6 +46,13 @@ RECOMMENDED_MARK = re.compile(r"[（(]\s*(?:推荐|recommended)\s*[）)]", re.IG
 COST = re.compile(r"代价|否则|不选|若不|如果不|风险|会导致|不然")
 SKIPPED = "不回答此题"
 LEAD_ANSWERED = "answered_by_lead"  # core/triage.py ANSWERED.
+# Mirrors core/question_gate.py and app/turns/question_bounce.py (verified by tests/test_question_stats.py; stdlib only).
+BOUNCE_FIELD = "question_bounce"
+PLAIN_ASK_REASON = "plain_ask"
+BOUNCE_REPLACED = "replaced"
+BOUNCE_KEPT = "kept"
+BOUNCE_FAILED = "failed"
+PLAIN_ROLES = ("topic", "lead", "butler")
 
 
 def day(epoch: float) -> str:
@@ -179,13 +186,47 @@ def first_jobs(jobs: list[dict]) -> set:
     return set(first.values())
 
 
+def plain_ask_stats(window_jobs: list[dict], cards: list[dict]) -> dict:
+    """Count plain-text dangling-question bounces and card-add successes within ``window_jobs``."""
+    card_job_ids = {card.get("job_id") for card in cards if isinstance(card.get("job_id"), int)}
+    bounces = card_added = kept = 0
+    by_role = {role: {"bounces": 0, "card_added": 0} for role in PLAIN_ROLES}
+    for job in window_jobs:
+        qb = job.get(BOUNCE_FIELD)
+        if not isinstance(qb, dict):
+            continue
+        reasons = qb.get("reasons")
+        if not isinstance(reasons, list) or PLAIN_ASK_REASON not in reasons:
+            continue
+        bounces += 1
+        how = str(qb.get("how") or "")
+        if how == BOUNCE_KEPT:
+            kept += 1
+        added_flag = qb.get("card_added")
+        if added_flag is True:
+            added = True
+        elif added_flag is False:
+            added = False
+        else:
+            added = how == BOUNCE_REPLACED and isinstance(job.get("job_id"), int) and job.get("job_id") in card_job_ids
+        if added:
+            card_added += 1
+        role = str(qb.get("role") or "")
+        if role in by_role:
+            by_role[role]["bounces"] += 1
+            if added:
+                by_role[role]["card_added"] += 1
+    return {"bounces": bounces, "card_added": card_added, "kept": kept, "by_role": by_role}
+
+
 def stats(cards: list[dict], jobs: list[dict], since: str, until: str, firsts: set) -> dict:
     def inside(record):
         at = epoch(record.get("created_at"))
         return at is not None and since <= day(at) <= until
 
     cards = [card for card in cards if inside(card)]
-    turns = sum(1 for job in jobs if inside(job))
+    window_jobs = [job for job in jobs if inside(job)]
+    turns = len(window_jobs)
     days = (dt.date.fromisoformat(until) - dt.date.fromisoformat(since)).days + 1
     count, offered, picked, skipped = Counter(), Counter(), Counter(), Counter()
     for card in cards:
@@ -202,6 +243,7 @@ def stats(cards: list[dict], jobs: list[dict], since: str, until: str, firsts: s
         return round(100 * part / whole, 1) if whole else None
 
     seen = observe(cards)
+    plain = plain_ask_stats(window_jobs, cards)
     non_five = count[OTHER]
     answered_opt = seen.get("answered_option", 0)
     picked_opt = seen.get("picked_mark", 0)
@@ -215,6 +257,11 @@ def stats(cards: list[dict], jobs: list[dict], since: str, until: str, firsts: s
         "non_five_questions": non_five, "non_five_pct": share(non_five, total),
         "answered_option_count": answered_opt, "answered_picked_recommended": picked_opt,
         "answered_picked_recommended_pct": share(picked_opt, answered_opt),
+        "plain_ask_bounces": plain["bounces"],
+        "plain_ask_card_added": plain["card_added"],
+        "plain_ask_card_added_pct": share(plain["card_added"], plain["bounces"]),
+        "plain_ask_kept": plain["kept"],
+        "plain_ask_by_role": plain["by_role"],
         "kinds": {name: {"questions": count[name], "picked_recommended": picked[name], "skipped": skipped[name]}
                   for name in [*(name for name, _ in KINDS), OTHER]},
         "observed": seen,
@@ -233,6 +280,16 @@ def show(row: dict) -> str:
              f"  第一轮就问的卡 {row['first_turn_cards']}（{pct(row['first_turn_pct'])}），负责人替答的卡 {row['lead_answered_cards']}",
              "  按类别（题 / 选推荐 / 不回答）：" + "，".join(
                  f"{name} {each['questions']}/{each['picked_recommended']}/{each['skipped']}" for name, each in row["kinds"].items())]
+    by_role = row.get("plain_ask_by_role") or {}
+    role_parts = "，".join(
+        f"{label} {by_role.get(key, {}).get('bounces', 0)}/{by_role.get(key, {}).get('card_added', 0)}"
+        for key, label in (("topic", "话题"), ("lead", "负责人"), ("butler", "管家"))
+    )
+    lines.append(
+        f"  悬空纯文本退回 {row.get('plain_ask_bounces', 0)} 次：补卡成功 {row.get('plain_ask_card_added', 0)} 次"
+        f"（{pct(row.get('plain_ask_card_added_pct'))}），安全放行原回复 {row.get('plain_ask_kept', 0)} 次"
+        f"（按角色 退回/补卡：{role_parts}）"
+    )
     seen = row.get("observed") or {}
     if seen.get("questions"):
         def part(a, b):

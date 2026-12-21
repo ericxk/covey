@@ -653,3 +653,315 @@ class ProjectAskTest(ToolsCase):
     def test_a_high_risk_choice_is_written_at_once(self):
         answer = self.tool("project_ask", summary=self.SUMMARY, questions=[choice("部署到本机（推荐）", "")])
         self.assertTrue(answer["ok"], answer)
+
+
+from covey.core import projects as core_projects, turn_source  # noqa: E402
+from covey.core.harness import CONSULT, TOOL_LIMIT  # noqa: E402
+from covey.core.jobs import upsert_job_record  # noqa: E402
+
+
+PLAIN_POSITIVE_CASES = (
+    ("方案 A/B 列表加请拍板", "目前有两种落地方案：\n1. 方案 A：复用现有连接池，改动小\n2. 方案 B：重写异步客户端，吞吐更高\n\n请你拍板选方案 A 还是方案 B？"),
+    ("方案一/二加选哪个", "对比后有两条路：\n- 方案一：只改核心模块并补回归单测\n- 方案二：连同扩展层一并重构\n\n你看看选哪个方案，定下来我就开工。"),
+    ("编号选项加回复 1 或 2", "排查后有两个处理方向：\n1. 先回滚昨晚发布，恢复线上稳定\n2. 留在当前版本直接打热修补丁\n\n请告诉我选 1 还是 2。"),
+    ("同句二选一加等你定", "有一处接口兼容策略需要你拍板：按方案 A 保留旧字段兼容，还是按方案 B 直接切新协议？定下来我就继续改。"),
+    ("管家做法一/二抛给用户", "这件事有两种做法：\n- 做法一：开一个新话题专门排查\n- 做法二：追加到正在跑的话题里一起修\n\n你想走哪种做法？告诉我一声我就安排。"),
+    ("引号包选项名加外层拍板", "这两个方案各有取舍，请告诉我你选“方案 A”还是“方案 B”？"),
+    ("英文选项加 pick", "There are two options:\n- Option A: keep the existing lock scope\n- Option B: split into per-topic locks\n\nWhich option do you want? Please pick A or B."),
+    ("高风险合入并部署确认", "改动已在本地通过全量回归，目前停在分支。要不要现在合入主干并部署到线上？请确认一下，你点头后我就执行。"),
+    ("高风险永久删除确认", "旧备份目录里有 12 GB 过期产物，是否确认现在永久删除？你回复确认后我就执行清理。"),
+    ("高风险对外发送确认", "代发消息正文已拟好，请确认是否现在以你的身份发送到产品群？"),
+    ("高风险占 GPU 集群确认", "本次全量训练需要占用 8 卡 GPU 约 6 小时，请拍板确认是否现在提交集群任务。"),
+    ("已完成验证后仍问是否现在部署", "本地验证已经完成，要不要现在合入主干并部署到线上？"),
+    ("含引号内句号后紧接方案选择", "旧日志里写着“上次已经拍板。不用选了。”，但现在还有两套方案：\n- 方案 A：本地缓存\n- 方案 B：共享缓存\n方案 A 还是方案 B？"),
+)
+
+PLAIN_NEGATIVE_CASES = (
+    ("正常方案调研总结未要求当场选",
+     "对比了方案 A（本地缓存）与方案 B（共享缓存）：方案 A 实现简单且无外部依赖，推荐优先采用；方案 B 吞吐更高但运维成本大。完整评测数据已写入本地报告。"),
+    ("成员话题调研交回负责人汇总",
+     "两套方案对比完成（方案 A 轻量、方案 B 彻底），推荐方案 A。路线取舍与待定项已写入检查点 next_step，交回负责人汇总后再请用户拍板。"),
+    ("成员话题停分支客观说明",
+     "后端改动与回归测试全部通过，提交停在分支 feat/check，未合入主干也未部署，待负责人安排独立审查。"),
+    ("普通排查自问自答",
+     "为什么线上部署会失败？因为端口被旧进程占用，改完配置后服务已经恢复。"),
+    ("修辞性反问",
+     "如果方案 A 和方案 B 都会触发锁争用，难道我们不该先查清根因吗？实际上把锁范围缩小就能直接解决。"),
+    ("客套句-如需调整随时说",
+     "方案 A 和方案 B 的核心差异已按要求整理好，当前默认按方案 A 实现。如需调整随时说。"),
+    ("客套句-有其他想法随时告诉我",
+     "已按推荐方案改完三处逻辑并跑过单测。如果对实现细节有其他想法，随时告诉我。"),
+    ("简单是非追问-整理脚本",
+     "日志已经排查完，根因是缓存未刷新。需要我顺便把这段排查命令整理成脚本吗？"),
+    ("简单是非追问-更新文档",
+     "接口耗时从 120 ms 降到了 35 ms。要不要顺手把相关文档的示例也更新一下？"),
+    ("三档已按推荐决定并说明改回方式",
+     "新函数命名在 load_rows 和 read_rows 之间按推荐选了 load_rows；如果想改回 read_rows，直接告诉我一声，改一处即可。"),
+    ("复述过去已拍板决定",
+     "按你上次拍板选的方案 A，我已经完成了全量迁移并通过回归测试。"),
+    ("明确说明没有待拍板事项",
+     "对比了方案 A 和方案 B，因为方案 B 依赖未上线接口，现在没有需要你拍板或选择的事项，已直接按方案 A 推进。"),
+    ("延后未来才会请用户拍板",
+     "目前备选有方案 A 和方案 B，我已经先起了压测任务，等压测出结果后再发问题卡请你拍板选哪套。"),
+    ("代码块里的悬空提问示例",
+     "已补好退回规则的测试用例，样例如下：\n```text\n方案 A：重构\n方案 B：打补丁\n请拍板选方案 A 还是方案 B？\n```\n单测已全部通过。"),
+    ("引用行里的悬空提问",
+     "> 方案 A 和方案 B 怎么选？请你拍板选 1 还是 2。\n\n收到，已按既定方案 A 开始执行，不再重复确认。"),
+    ("引号内提及的规则例句",
+     "这次修复专门拦截正文中写“请你拍板选方案 A 还是方案 B，回复 1 或 2”却不发问题卡的情况。"),
+    ("折叠块 details 里的历史讨论",
+     "改动已完成并验证通过。\n\n<details><summary>历史讨论记录</summary>\n方案 A vs 方案 B，请你决定选哪个？\n</details>"),
+    ("高风险状态事实陈述",
+     "旧目录扫描发现 4 个过期备份，按保守原则没有删除；代码也停在本地分支未部署到线上。"),
+    ("转述第三方文档多方案并已选定",
+     "官方文档提供了两种配置方式：方式 1 是环境变量，方式 2 是配置文件。我们项目统一用方式 2，已经配好。"),
+    ("条件假设未来上线确认",
+     "当前只做了本地离线验证，如果要部署到线上或合并到主干，等后续验收通过后再单独发问题卡请你确认。"),
+    ("确认理解型追问",
+     "我理解这次只改后端、不动前端，对吗？如果不是这样随时纠正我，我先按这个范围查代码了。"),
+    ("代码小细节删除注释是非追问",
+     "主逻辑已经改完，要不要顺手删掉这两行临时注释？"),
+    ("跨段提及部署脚本与普通信息确认",
+     "这版修复了部署脚本的超时问题，本地单测已通过。\n\n另外请确认一下你的本地环境版本号。"),
+    ("过去句里的方案名不与无关定时间拼接",
+     "上次你拍板选了方案 A 和方案 B 的组合并已落地。另外你定一下下周复盘时间。"),
+    ("引号内完整选择问句不触发错位命中",
+     "文档里保留了反例“方案 A 还是方案 B？”。本次已按统一入口处理完成。"),
+)
+
+
+class PlainAskGateTest(unittest.TestCase):
+    """Unified plain-text dangling-question detection in core/question_gate.py."""
+
+    def test_positive_plain_text_dangling_questions_are_caught(self):
+        for name, reply in PLAIN_POSITIVE_CASES:
+            with self.subTest(name=name):
+                bounce = question_gate.check_plain_reply(reply)
+                self.assertIsNotNone(bounce, f"应命中悬空提问：{name}")
+                self.assertEqual(bounce.reasons, (question_gate.PLAIN_ASK,))
+
+    def test_at_least_fifteen_false_positive_prone_replies_are_not_bounced(self):
+        self.assertGreaterEqual(len(PLAIN_NEGATIVE_CASES), 15)
+        for name, reply in PLAIN_NEGATIVE_CASES:
+            with self.subTest(name=name):
+                self.assertIsNone(question_gate.check_plain_reply(reply), f"不应误杀：{name}")
+
+    def test_existing_questions_bypass_plain_text_bounce(self):
+        _, sample = PLAIN_POSITIVE_CASES[0]
+        self.assertIsNone(question_gate.check_plain_reply(sample, has_questions=True))
+
+    def test_role_prompts_and_note_for_plain_ask(self):
+        bounce = question_gate.Bounce((question_gate.PLAIN_ASK,))
+        topic_prompt = bounce.prompt(question_gate.CHECKPOINT)
+        lead_prompt = bounce.prompt(question_gate.LEAD)
+        butler_prompt = bounce.prompt(question_gate.BUTLER)
+        self.assertIn("检查点 questions", topic_prompt)
+        self.assertNotIn("project_ask", topic_prompt)
+        self.assertIn("project_ask", lead_prompt)
+        self.assertNotIn("covey checkpoint", lead_prompt)
+        self.assertIn("管家检查点约定", butler_prompt)
+        self.assertIn("直答", butler_prompt)
+        self.assertIn("未发问题卡", bounce.note)
+
+
+class PlainAskRolesRunsTest(UnifiedCase):
+    """End-to-end plain-text dangling-question bounce across topic, project lead, and butler."""
+
+    DANGLING = ("目前有两个落地方案：\n1. 方案 A：复用现有连接池，改动小\n2. 方案 B：重写异步客户端，吞吐更高\n\n"
+                "请你拍板选方案 A 还是方案 B？")
+
+    def setUp(self):
+        super().setUp()
+        self.runs = self.app.apps["claude"].runs
+        self.cp = self.ctx.state_dir / "cp-plain.json"
+        self.cp.write_text(json.dumps({"requires_user": False}, ensure_ascii=False))
+        self.job = make_job(job_id=21, chat_id="oc_1", message_id="om_p1", topic_id="om_p1",
+                            user_text="帮我评估连接池改造方案", checkpoint_path=str(self.cp))
+        self.job.cancel_event = threading.Event()
+        self.job.tool_trace = ToolTrace()
+        self.job.bridge_run_id = str(uuid.uuid4())
+        self.callbacks = RunCallbacks()
+        self.left = mock.patch.object(self.runs, "_leave_checkpoint_question").start()
+        self.note = mock.patch.object(self.runs, "_bridge_note").start()
+        self.addCleanup(mock.patch.stopall)
+
+    def _run_with(self, first_text, second_fn, *, ctx=None, job=None, session="sid-0"):
+        calls = []
+        active_ctx = ctx or self.ctx
+        active_job = job or self.job
+
+        def backend(request):
+            calls.append(request)
+            if len(calls) == 1:
+                return finished(first_text, "sid-1")
+            return second_fn(request)
+
+        with mock.patch.object(self.runs.harness.backend, "run", side_effect=backend):
+            result = self.runs._run(active_ctx, active_job, session, None, self.callbacks,
+                                    active_job.user_text, "规则", ())
+        return result, calls
+
+    def test_topic_plain_ask_bounces_once_and_records_card_added(self):
+        def add_card(_req):
+            self.cp.write_text(json.dumps({
+                "requires_user": True, "question": "选择连接池方案",
+                "questions": [choice("方案 A（推荐）", "不选的话要多花两天工期", kind="decision")],
+            }, ensure_ascii=False))
+            return finished("已整理两套方案并附问题卡，请点选确认。", "sid-1")
+
+        result, calls = self._run_with(self.DANGLING, add_card)
+        self.assertEqual(len(calls), 2)
+        self.assertIn("检查点 questions", calls[1].prompt)
+        self.assertEqual(result.text, "已整理两套方案并附问题卡，请点选确认。")
+        self.assertEqual(self.job.question_bounce, {
+            "reasons": [question_gate.PLAIN_ASK], "how": question_bounce.REPLACED,
+            "role": "topic", "card_added": True,
+        })
+        self.assertIsNone(question_bounce.due(self.runs, self.ctx, self.job, "sid-1", result))
+
+    def test_topic_plain_ask_failure_and_still_no_card_never_drop_reply(self):
+        result, calls = self._run_with(self.DANGLING, lambda _req: finished("出错了", "sid-1", error=True))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result.text, self.DANGLING)
+        self.assertEqual(self.job.question_bounce, {
+            "reasons": [question_gate.PLAIN_ASK], "how": question_bounce.KEPT,
+            "role": "topic", "card_added": False,
+        })
+
+        self.job.question_bounce = {}
+        self.cp.write_text(json.dumps({"requires_user": False}, ensure_ascii=False))
+        result2, calls2 = self._run_with(self.DANGLING, lambda _req: finished(self.DANGLING, "sid-1"))
+        self.assertEqual(len(calls2), 2)
+        self.assertEqual(result2.text, self.DANGLING)
+        self.assertEqual(self.job.question_bounce, {
+            "reasons": [question_gate.PLAIN_ASK], "how": question_bounce.REPLACED,
+            "role": "topic", "card_added": False,
+        })
+
+    def test_topic_skips_when_native_question_consult_proxy_or_silent_bridge_wake(self):
+        self.assertIsNotNone(question_gate.check_plain_reply(self.DANGLING))
+        with mock.patch.object(self.runs.questions, "has_open_native_questions", return_value=True):
+            _, calls = self._run_with(self.DANGLING, lambda _req: self.fail("native open"))
+            self.assertEqual(len(calls), 1)
+
+        consult_ctx = type(self.ctx)(**{**self.ctx.__dict__, "options": {**self.ctx.options, TOOL_LIMIT: CONSULT}})
+        _, calls = self._run_with(self.DANGLING, lambda _req: self.fail("consult"), ctx=consult_ctx)
+        self.assertEqual(len(calls), 1)
+
+        with mock.patch.object(question_bounce, "proxy_topic", return_value=True):
+            _, calls = self._run_with(self.DANGLING, lambda _req: self.fail("proxy"))
+            self.assertEqual(len(calls), 1)
+
+        self.job.turn_source = turn_source.make(turn_source.BRIDGE_WAKE, asserted_by=turn_source.PARTY_BRIDGE)
+        self.cp.write_text(json.dumps({"requires_user": False, "unchanged": True}, ensure_ascii=False))
+        _, calls = self._run_with(self.DANGLING, lambda _req: self.fail("silent bridge wake"))
+        self.assertEqual(len(calls), 1)
+
+    def test_lead_owner_present_turn_bounces_with_project_ask_and_skips_silent_wakes(self):
+        with mock.patch.object(self.runs, "lead_turn", return_value=True), \
+                mock.patch.object(self.runs, "slim", return_value=True):
+            self.assertFalse(question_bounce.resumable(self.runs, self.ctx, self.job, finished("ok", "sid-1")))
+
+            def make_lead_add_card(expected_mid):
+                def _add(_req):
+                    # Pre-recorded bounce must already be on disk so in-turn project_ask will not bounce a second time.
+                    on_disk = find_job_record(self.ctx.state_dir, expected_mid) or {}
+                    self.assertEqual(on_disk.get(question_gate.FIELD, {}).get("reasons"), [question_gate.PLAIN_ASK])
+                    self.cp.write_text(json.dumps({
+                        "requires_user": True, "origin": "project_ask", "question": "选择改造方案",
+                        "questions": [choice("方案 A（推荐）", "不选的话要多花两天工期", kind="decision")],
+                    }, ensure_ascii=False))
+                    return finished("已通过问题卡发出两套方案，请点选拍板。", "sid-1")
+                return _add
+
+            result, calls = self._run_with(self.DANGLING, make_lead_add_card(self.job.message_id))
+            self.assertEqual(len(calls), 2)
+            self.assertIn("project_ask", calls[1].prompt)
+            self.assertNotIn("covey checkpoint", calls[1].prompt)
+            self.assertEqual(self.job.question_bounce, {
+                "reasons": [question_gate.PLAIN_ASK], "how": question_bounce.REPLACED,
+                "role": "lead", "card_added": True,
+            })
+
+            # Once-per-turn cap when project_ask already bounced on disk in the same turn.
+            self.job.question_bounce = {}
+            self.cp.write_text(json.dumps({"requires_user": False}, ensure_ascii=False))
+            upsert_job_record(self.ctx.state_dir, self.job.message_id,
+                              **{question_gate.FIELD: {"reasons": ["cost"], "how": "refused"}})
+            _, calls = self._run_with(self.DANGLING, lambda _req: self.fail("already bounced on disk"))
+            self.assertEqual(len(calls), 1)
+
+            # Silent wake-up turn (owner absent) must not bounce.
+            wake_job = make_job(job_id=22, chat_id="oc_1", message_id="wake-lead-1", topic_id="lead-t1",
+                                user_text="[Bridge 唤醒] 收件箱有新回执", checkpoint_path=str(self.cp))
+            wake_job.cancel_event = threading.Event()
+            wake_job.tool_trace = ToolTrace()
+            wake_job.bridge_run_id = str(uuid.uuid4())
+            wake_job.turn_source = turn_source.make(turn_source.WAKE, asserted_by=turn_source.PARTY_BRIDGE)
+            _, calls = self._run_with(self.DANGLING, lambda _req: self.fail("silent wake"), job=wake_job)
+            self.assertEqual(len(calls), 1)
+
+            # Two-way internal cross-project consultation (back=True, owner absent) must not bounce.
+            peer_job = make_job(job_id=23, chat_id="oc_1", message_id="peer-lead-1", topic_id="lead-t1",
+                                user_text="跨专项征询", checkpoint_path=str(self.cp))
+            peer_job.cancel_event = threading.Event()
+            peer_job.tool_trace = ToolTrace()
+            peer_job.bridge_run_id = str(uuid.uuid4())
+            peer_job.handoff = {"cross_project_ask": {
+                "ask_key": "ask-1", "source_project_id": "p1", "source_project_name": "上游专项",
+                "back": True, "owner_present": False,
+            }}
+            _, calls = self._run_with(self.DANGLING, lambda _req: self.fail("internal cross ask"), job=peer_job)
+            self.assertEqual(len(calls), 1)
+
+            # Wake-up turn where owner steered in (owner_present=True) becomes owner-present and bounces.
+            setattr(wake_job, core_projects.OWNER_PRESENT, True)
+            _, calls = self._run_with(self.DANGLING, make_lead_add_card(wake_job.message_id), job=wake_job)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(wake_job.question_bounce["role"], "lead")
+            self.assertTrue(wake_job.question_bounce["card_added"])
+
+    def test_butler_plain_ask_bounces_for_card_or_direct_answer_and_keeps_on_failure(self):
+        with mock.patch.object(self.runs, "lead_turn", return_value=False), \
+                mock.patch.object(self.runs, "slim", return_value=True):
+            self.assertFalse(question_bounce.resumable(self.runs, self.ctx, self.job, finished("ok", "sid-1")))
+
+            def butler_add_card(_req):
+                self.cp.write_text(json.dumps({
+                    "requires_user": True, "question": "选择方案",
+                    "questions": [choice("方案 A（推荐）", "不选的话要返工两次", kind="decision")],
+                }, ensure_ascii=False))
+                return finished("已给出方案对比并附问题卡，请直接点选。", "sid-1")
+
+            result, calls = self._run_with(self.DANGLING, butler_add_card)
+            self.assertEqual(len(calls), 2)
+            self.assertIn("管家检查点约定", calls[1].prompt)
+            self.assertEqual(result.text, "已给出方案对比并附问题卡，请直接点选。")
+            self.assertEqual(self.job.question_bounce, {
+                "reasons": [question_gate.PLAIN_ASK], "how": question_bounce.REPLACED,
+                "role": "butler", "card_added": True,
+            })
+
+            # Butler resolves by direct answer without a card.
+            self.job.question_bounce = {}
+            self.cp.write_text(json.dumps({"requires_user": False}, ensure_ascii=False))
+            result2, calls2 = self._run_with(
+                self.DANGLING,
+                lambda _req: finished("按推荐方案 A 直接开话题处理了，有调整再告诉我。", "sid-1"),
+            )
+            self.assertEqual(len(calls2), 2)
+            self.assertEqual(result2.text, "按推荐方案 A 直接开话题处理了，有调整再告诉我。")
+            self.assertEqual(self.job.question_bounce, {
+                "reasons": [question_gate.PLAIN_ASK], "how": question_bounce.REPLACED,
+                "role": "butler", "card_added": False,
+            })
+
+            # Butler second run fails -> safely keeps first reply without dropping.
+            self.job.question_bounce = {}
+            result3, calls3 = self._run_with(self.DANGLING, lambda _req: finished("出错", "sid-1", error=True))
+            self.assertEqual(len(calls3), 2)
+            self.assertEqual(result3.text, self.DANGLING)
+            self.assertEqual(self.job.question_bounce, {
+                "reasons": [question_gate.PLAIN_ASK], "how": question_bounce.KEPT,
+                "role": "butler", "card_added": False,
+            })

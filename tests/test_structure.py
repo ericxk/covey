@@ -1669,6 +1669,48 @@ class CrossProjectSourceTest(unittest.TestCase):
         self.assertNotIn("source_project_name\"]", page.split("def cross_of", 1)[1].split("def put_source", 1)[0])
 
 
+class PlainAskGateTest(unittest.TestCase):
+    """Plain-text dangling-question detection has one definition in core/question_gate.py and one turn-level caller."""
+
+    def test_single_detector_and_single_turn_caller(self):
+        gate_path = REPO / "covey/core/question_gate.py"
+        gate_tree = parse(gate_path.read_text())
+        gate_defs = {node.name for node in gate_tree.body if isinstance(node, ast.FunctionDef)}
+        self.assertIn("check_plain_reply", gate_defs)
+        self.assertIn("strip_code", gate_path.read_text())
+
+        definers, callers, raw_reason = [], [], []
+        for path in sorted((REPO / "covey").rglob("*.py")):
+            rel = path.relative_to(REPO).as_posix()
+            tree = parse(path.read_text())
+            for node in walk(tree):
+                if isinstance(node, ast.FunctionDef) and node.name == "check_plain_reply":
+                    definers.append(rel)
+                if isinstance(node, ast.Call):
+                    func = node.func
+                    name = func.attr if isinstance(func, ast.Attribute) else (func.id if isinstance(func, ast.Name) else "")
+                    if name == "check_plain_reply":
+                        callers.append(rel)
+                if isinstance(node, ast.Constant) and node.value == "plain_ask" and rel != "covey/core/question_gate.py":
+                    raw_reason.append(rel)
+        self.assertEqual(definers, ["covey/core/question_gate.py"])
+        self.assertEqual(sorted(set(callers)), ["covey/app/turns/question_bounce.py"])
+        self.assertEqual(raw_reason, [], f"不要在 core/question_gate.py 之外硬编码 plain_ask：{raw_reason}")
+
+    def test_question_stats_script_stays_stdlib_only(self):
+        source = (REPO / "scripts/question_stats.py").read_text()
+        self.assertIn("def plain_ask_stats(", source)
+        tree = parse(source)
+        bad = []
+        for node in walk(tree):
+            if isinstance(node, ast.Import):
+                bad.extend(alias.name for alias in node.names if alias.name == "covey" or alias.name.startswith("covey."))
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                if node.module == "covey" or node.module.startswith("covey."):
+                    bad.append(node.module)
+        self.assertEqual(bad, [], f"scripts/question_stats.py 不得导入 covey：{bad}")
+
+
 class TurnSourceStampTest(unittest.TestCase):
     """WAVE12 W1-0 read the five new kinds of core/turn_source.py and stamped none; W1-B stamps ``relay``, ``lead``, ``answer``
     and ``answer_for`` (W1-A ``wake``): each place that makes a field of one (``make`` or a ``stamp`` with it) is listed
