@@ -13,7 +13,7 @@ import {
   useParams,
 } from 'react-router-dom';
 import { Bell, KeyRound, ShieldCheck, Smartphone } from 'lucide-react';
-import { STATE_LOOK, type AuthCapabilities } from '@v2/shared';
+import type { AuthCapabilities } from '@v2/shared';
 import {
   extractPairTokenFromSearch,
   isWebAuthnAvailable,
@@ -21,24 +21,15 @@ import {
   type HubClient,
   type PushClient,
 } from '@v2/net';
-import {
-  useActiveRunIds,
-  useAllTopicIds,
-  useConnMeta,
-  useCursorMeta,
-  useDeskTopicIds,
-  usePendingQuestionIds,
-  useProject,
-  useProjectIds,
-  useQuestion,
-  useStore,
-  useTopic,
-  useTopicIdByNumber,
-} from '@v2/store';
+import { useConnMeta, useTopicIdByNumber } from '@v2/store';
 import { AppShell } from '@v2/shell';
-import { Badge, Button, cn, Input, TopicTag } from '@v2/ui';
+import { Button, cn, Input, Skeleton } from '@v2/ui';
 import {
-  buildProjectPath,
+  FeatureWorkspaceProvider,
+  NewTopicDialog,
+  RightRailFeaturePortal,
+} from '@v2/features/runtime';
+import {
   buildTopicPath,
   parseTopicNumberParam,
   sanitizeReturnTo,
@@ -72,216 +63,34 @@ export interface V2RoutesProps {
   onApplySwUpdate: () => void;
 }
 
-function QuestionSummaryRow({ questionId }: { questionId: string }): React.ReactElement | null {
-  const q = useQuestion(questionId);
-  const store = useStore();
-  if (!q) return null;
+const LazyCockpitPage = React.lazy(() =>
+  import('@v2/features/cockpit').then((m) => ({ default: m.CockpitPage })),
+);
+const LazyAllTopicsPage = React.lazy(() =>
+  import('@v2/features/cockpit').then((m) => ({ default: m.AllTopicsPage })),
+);
+const LazyTopicPage = React.lazy(() =>
+  import('@v2/features/topic').then((m) => ({ default: m.TopicPage })),
+);
+const LazyProjectPage = React.lazy(() =>
+  import('@v2/features/project').then((m) => ({ default: m.ProjectPage })),
+);
+const LazyButlerPage = React.lazy(() =>
+  import('@v2/features/butler').then((m) => ({ default: m.ButlerPage })),
+);
+
+function RouteLoadingFallback(): React.ReactElement {
   return (
-    <div className="flex items-center justify-between gap-3 rounded-ctl border border-line bg-surface px-4 py-3 shadow-hairline">
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-[14px] font-semibold text-ink">{q.title}</div>
-        {q.summary ? <div className="mt-0.5 truncate text-[12px] text-ink-2">{q.summary}</div> : null}
-      </div>
-      <Button
-        variant="brand"
-        size="sm"
-        onClick={() =>
-          store.openRightRail('topic_ctx', q.topic_id, { title: '问题来源上下文' })
-        }
-      >
-        查看出处
-      </Button>
+    <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5">
+      <Skeleton className="h-6 w-40" />
+      <Skeleton className="h-24 w-full" />
+      <Skeleton className="h-16 w-full" />
     </div>
   );
 }
 
-function ProjectSummaryCard({ projectId }: { projectId: string }): React.ReactElement | null {
-  const project = useProject(projectId);
-  const navigate = useNavigate();
-  const store = useStore();
-  if (!project) return null;
-  const look = STATE_LOOK[project.tone] ?? STATE_LOOK.idle;
-
-  return (
-    <button
-      type="button"
-      onClick={() => {
-        const path = buildProjectPath(project.id);
-        store.openWorkTab({
-          id: `project:${project.id}`,
-          path,
-          title: project.title,
-          kind: 'project',
-          preview: false,
-        });
-        navigate(path);
-      }}
-      className="v2-focus flex cursor-pointer flex-col gap-2 rounded-card border border-line bg-surface p-4 text-left shadow-card transition-colors hover:border-line-strong"
-    >
-      <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[14px] font-semibold text-ink">{project.title}</span>
-        <Badge tone={look.tone}>{look.word}</Badge>
-      </div>
-      <div className="flex items-center gap-3 text-[12px] text-ink-3 tabular-nums">
-        <span>待处理 {project.pending_count}</span>
-        <span>在做 {project.running_count}</span>
-        <span>{project.mode === 'group' ? '手动分组' : '负责人专项'}</span>
-      </div>
-      {project.lead_attention ? (
-        <div className="truncate rounded-chip bg-warn-tint px-2 py-1 text-[12px] text-warn-ink">
-          {project.lead_attention}
-        </div>
-      ) : null}
-    </button>
-  );
-}
-
-function TopicRowCard({ topicId }: { topicId: string }): React.ReactElement | null {
-  const topic = useTopic(topicId);
-  const navigate = useNavigate();
-  const store = useStore();
-  if (!topic) return null;
-  const look = STATE_LOOK[topic.tone] ?? STATE_LOOK.idle;
-
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-ctl border border-line bg-surface px-3.5 py-2.5">
-      <button
-        type="button"
-        onClick={() => {
-          const path = buildTopicPath(topic.id);
-          store.openWorkTab({
-            id: `topic:${topic.id}`,
-            path,
-            title: topic.title || '话题',
-            kind: 'topic',
-            preview: true,
-            topicNumber: topic.number,
-          });
-          navigate(path);
-        }}
-        className="v2-focus flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 border-0 bg-transparent p-0 text-left"
-      >
-        <TopicTag number={topic.number} />
-        <span className="min-w-0 flex-1 truncate text-[14px] font-medium text-ink">
-          {topic.title || '未命名话题'}
-        </span>
-        <Badge tone={look.tone}>{look.word}</Badge>
-      </button>
-      <Button
-        variant="quiet"
-        size="sm"
-        onClick={() =>
-          store.openRightRail('topic_ctx', topic.id, {
-            title: topic.number ? `T${topic.number} 上下文` : '话题上下文',
-          })
-        }
-      >
-        侧栏看
-      </Button>
-    </div>
-  );
-}
-
-const CONN_STATE_LABELS: Record<string, string> = {
-  live: '已连接',
-  connecting: '连接中',
-  reconnecting: '重连中',
-  grace: '更新重连中',
-  resyncing: '重同步中',
-  halted: '同步已暂停',
-  offline: '离线',
-  idle: '未连接',
-};
-
-function CockpitShellView(): React.ReactElement {
-  const conn = useConnMeta();
-  const cursor = useCursorMeta();
-  const pendingQuestions = usePendingQuestionIds();
-  const projectIds = useProjectIds();
-  const deskTopicIds = useDeskTopicIds();
-  const activeRuns = useActiveRunIds();
-
-  return (
-    <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="m-0 text-[20px] font-semibold text-ink">驾驶舱</h1>
-          <p className="mt-1 mb-0 text-[13px] text-ink-3">
-            {conn.bootstrapped
-              ? `已同步游标 #${cursor.seq} · 在做 ${activeRuns.length} · 待你拍板 ${pendingQuestions.length}`
-              : '工作台已就绪，正在等待实时状态连接'}
-          </p>
-        </div>
-        <Badge tone={conn.connState === 'live' ? 'ok' : 'neutral'}>
-          {CONN_STATE_LABELS[conn.connState] ?? conn.connState}
-        </Badge>
-      </div>
-
-      <section className="flex flex-col gap-2.5">
-        <h2 className="m-0 text-[14px] font-semibold text-ink">待处理审批与问题卡</h2>
-        {pendingQuestions.length === 0 ? (
-          <div className="rounded-card border border-line bg-surface p-4 text-[13px] text-ink-3">
-            当前没有等你拍板的问题卡。
-          </div>
-        ) : (
-          pendingQuestions.map((qid) => <QuestionSummaryRow key={qid} questionId={qid} />)
-        )}
-      </section>
-
-      <section className="flex flex-col gap-2.5">
-        <h2 className="m-0 text-[14px] font-semibold text-ink">我的专项</h2>
-        {projectIds.length === 0 ? (
-          <div className="rounded-card border border-line bg-surface p-4 text-[13px] text-ink-3">
-            暂无活跃专项，可前往管家开新专项或等待增量推送。
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {projectIds.map((pid) => (
-              <ProjectSummaryCard key={pid} projectId={pid} />
-            ))}
-          </div>
-        )}
-      </section>
-
-      <section className="flex flex-col gap-2.5">
-        <h2 className="m-0 text-[14px] font-semibold text-ink">我的在手话题</h2>
-        {deskTopicIds.length === 0 ? (
-          <div className="rounded-card border border-line bg-surface p-4 text-[13px] text-ink-3">
-            暂无在手话题。
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {deskTopicIds.slice(0, 20).map((tid) => (
-              <TopicRowCard key={tid} topicId={tid} />
-            ))}
-          </div>
-        )}
-      </section>
-    </div>
-  );
-}
-
-function AllTopicsShellView(): React.ReactElement {
-  const allIds = useAllTopicIds();
-  return (
-    <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between">
-        <h1 className="m-0 text-[20px] font-semibold text-ink">全部话题</h1>
-        <Badge tone="neutral">{allIds.length} 个</Badge>
-      </div>
-      {allIds.length === 0 ? (
-        <div className="rounded-card border border-line bg-surface p-4 text-[13px] text-ink-3">
-          当前实体库暂无话题记录。
-        </div>
-      ) : (
-        <div className="flex flex-col gap-2">
-          {allIds.map((tid) => (
-            <TopicRowCard key={tid} topicId={tid} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
+function withLazyView(node: React.ReactNode): React.ReactElement {
+  return <React.Suspense fallback={<RouteLoadingFallback />}>{node}</React.Suspense>;
 }
 
 function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.ReactElement {
@@ -293,14 +102,12 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
   const localId = useTopicIdByNumber(parsed);
   const [error, setError] = React.useState<string | null>(null);
   const suffix = `${location.search}${location.hash}`;
+  const readyToLookup =
+    conn.bootstrapped || conn.connState === 'offline' || conn.connState === 'halted';
 
   React.useEffect(() => {
     setError(null);
-    if (localId || parsed === null) return undefined;
-    // 冷启动等待首屏 bootstrap 完成再决定是否按号拉取，避免命中已下发话题时多发一次请求。
-    if (!conn.bootstrapped && conn.connState !== 'offline' && conn.connState !== 'halted') {
-      return undefined;
-    }
+    if (localId || parsed === null || !readyToLookup) return undefined;
     const ctrl = new AbortController();
     hubClient
       .getTopicByNumber(parsed, ctrl.signal)
@@ -316,7 +123,7 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
         setError(err instanceof Error ? err.message : '未能解析该话题编号');
       });
     return () => ctrl.abort();
-  }, [conn.bootstrapped, conn.connState, hubClient, localId, navigate, parsed, rawNum, suffix]);
+  }, [hubClient, localId, navigate, parsed, readyToLookup, suffix]);
 
   if (parsed === null) {
     return (
@@ -331,51 +138,6 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
   return (
     <div className="rounded-card border border-line bg-surface p-5 text-[14px] text-ink-2">
       {error ? `找不到 T${parsed}：${error}` : `正在按号解析 T${parsed}…`}
-    </div>
-  );
-}
-
-function TopicShellView(): React.ReactElement {
-  const { id } = useParams<{ id: string }>();
-  const topic = useTopic(id);
-  const store = useStore();
-  return (
-    <div className="flex flex-col gap-4 rounded-card border border-line bg-surface p-5 shadow-card">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <TopicTag number={topic?.number} />
-          <h1 className="m-0 text-[18px] font-semibold text-ink">
-            {topic?.title ?? `话题 ${id ?? ''}`}
-          </h1>
-        </div>
-        {id ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => store.openRightRail('branch', id, { title: '静默共创', splitMode: true })}
-          >
-            打开共创右分屏
-          </Button>
-        ) : null}
-      </div>
-      <p className="m-0 text-[13px] text-ink-2">
-        {topic?.summary || '话题对话主视图将由后续业务包接入，当前路由与实体订阅已就绪。'}
-      </p>
-    </div>
-  );
-}
-
-function ProjectShellView(): React.ReactElement {
-  const { id } = useParams<{ id: string }>();
-  const project = useProject(id);
-  return (
-    <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
-      <h1 className="m-0 text-[18px] font-semibold text-ink">
-        {project?.title ?? `专项 ${id ?? ''}`}
-      </h1>
-      <p className="m-0 text-[13px] text-ink-2">
-        专项负责人对话流与顶部话题速查带将在本路由位接力挂载。
-      </p>
     </div>
   );
 }
@@ -833,28 +595,24 @@ export function V2Routes({
       />
       <Route
         element={
-          <AppShell
-            hubClient={hubClient}
-            onManualResync={onManualResync}
-            swUpdateReady={swUpdateReady}
-            onApplySwUpdate={onApplySwUpdate}
-          />
+          <FeatureWorkspaceProvider hubClient={hubClient}>
+            <AppShell
+              hubClient={hubClient}
+              onManualResync={onManualResync}
+              swUpdateReady={swUpdateReady}
+              onApplySwUpdate={onApplySwUpdate}
+            />
+            <RightRailFeaturePortal />
+            <NewTopicDialog />
+          </FeatureWorkspaceProvider>
         }
       >
-        <Route path="/" element={<CockpitShellView />} />
-        <Route
-          path="/butler"
-          element={
-            <SimpleSlotView
-              title="管家"
-              hint="管家对话与同时在做的事视图将在本路由位接力挂载。"
-            />
-          }
-        />
-        <Route path="/topics" element={<AllTopicsShellView />} />
+        <Route path="/" element={withLazyView(<LazyCockpitPage />)} />
+        <Route path="/butler" element={withLazyView(<LazyButlerPage />)} />
+        <Route path="/topics" element={withLazyView(<LazyAllTopicsPage />)} />
         <Route path="/topics/num/:num" element={<TopicByNumberRedirect hubClient={hubClient} />} />
-        <Route path="/topics/:id" element={<TopicShellView />} />
-        <Route path="/projects/:id" element={<ProjectShellView />} />
+        <Route path="/topics/:id" element={withLazyView(<LazyTopicPage />)} />
+        <Route path="/projects/:id" element={withLazyView(<LazyProjectPage />)} />
         <Route
           path="/browser"
           element={

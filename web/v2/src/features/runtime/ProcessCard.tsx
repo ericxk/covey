@@ -1,0 +1,359 @@
+/**
+ * 三角色统一过程卡（ProcessCard）：
+ * - 普通话题、专项负责人与管家共享一套 7 态实时渲染，运行中永不退化为裸“••• 在做…”；
+ * - 首包前 0 步单行展示阶段、1 秒本地秒表与定向停止；静默超阈值柔和提示并透明展示止损剩余；
+ * - 默认展开最近 3 章；正常无声唤醒折为 1 行 [调度]，失败/超时唤醒绝不折成做完。
+ */
+import * as React from 'react';
+import {
+  AlertTriangle,
+  Check,
+  ChevronRight,
+  Clock,
+  Loader2,
+  RotateCcw,
+  Square,
+  Wrench,
+  XCircle,
+} from 'lucide-react';
+import { useTurnLive, useTurnSteps } from '@v2/store';
+import { Badge, Button, cn } from '@v2/ui';
+import { TopicText } from '@v2/features/links';
+import {
+  computeLiveSilence,
+  formatDurationSeconds,
+  getLiveStageMeta,
+  groupStepsIntoChapters,
+  splitRecentChapters,
+  type ProcessChapter,
+} from './liveStages';
+import type { ConversationTurnDetail } from './types';
+
+function useTickerSeconds(active: boolean): number {
+  const [nowSec, setNowSec] = React.useState(() => Math.floor(Date.now() / 1000));
+  React.useEffect(() => {
+    if (!active) return undefined;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(() => {
+      setNowSec(Math.floor(Date.now() / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+  return nowSec;
+}
+
+function ChapterRow({
+  chapter,
+  defaultOpen,
+}: {
+  chapter: ProcessChapter;
+  defaultOpen: boolean;
+}): React.ReactElement {
+  const [open, setOpen] = React.useState(defaultOpen);
+  return (
+    <div className="rounded-ctl border border-line bg-page/70">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        className="v2-focus flex min-h-8 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-2.5 py-1.5 text-left text-[12px] font-medium text-ink pointer-coarse:min-h-(--v2-hit)"
+      >
+        <ChevronRight
+          className={cn(
+            'size-3.5 shrink-0 text-ink-3 transition-transform duration-(--v2-dur-color)',
+            open && 'rotate-90',
+          )}
+        />
+        {chapter.status === 'running' ? (
+          <Loader2 className="v2-spin size-3.5 shrink-0 text-brand-ink" />
+        ) : chapter.status === 'failed' ? (
+          <XCircle className="size-3.5 shrink-0 text-err-ink" />
+        ) : (
+          <Check className="size-3.5 shrink-0 text-ok-ink" />
+        )}
+        <span className="min-w-0 flex-1 truncate">{chapter.title}</span>
+        <span className="shrink-0 font-mono text-[11px] text-ink-3 tabular-nums">
+          {chapter.steps.length} 步
+        </span>
+      </button>
+      {open ? (
+        <ul className="m-0 flex list-none flex-col gap-1 border-t border-line px-3 py-2 text-[12px] text-ink-2">
+          {chapter.steps.map((step) => {
+            const label =
+              typeof step.payload.name === 'string' && step.payload.name
+                ? step.payload.name
+                : typeof step.payload.title === 'string' && step.payload.title
+                  ? step.payload.title
+                  : `步骤 #${step.step_seq}`;
+            return (
+              <li key={step.step_seq} className="flex items-start gap-2">
+                <Wrench className="mt-0.5 size-3 shrink-0 text-ink-3" />
+                <span className="min-w-0 flex-1 break-words">{label}</span>
+                <span className="shrink-0 text-[11px] text-ink-3">
+                  {step.status === 'running'
+                    ? '在做'
+                    : step.status === 'failed'
+                      ? '出错'
+                      : '做完'}
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+export interface ProcessCardProps {
+  turn: ConversationTurnDetail;
+  onStop?: (jobId: string, jobKey: string) => void;
+  onRetry?: (turn: ConversationTurnDetail) => void;
+  onOpenRuntime?: () => void;
+}
+
+export function ProcessCard({
+  turn,
+  onStop,
+  onRetry,
+  onOpenRuntime,
+}: ProcessCardProps): React.ReactElement | null {
+  const storeLive = useTurnLive(turn.jobKey);
+  const storeSteps = useTurnSteps(turn.jobKey);
+  const isRunning = turn.status === 'running' || turn.status === 'queued';
+  const nowSec = useTickerSeconds(isRunning);
+
+  const effectiveLive = storeLive?.live_state ?? turn.liveState ?? null;
+  const steps = storeSteps.length > 0 ? storeSteps : (turn.steps ?? []);
+  const chapters = React.useMemo(() => groupStepsIntoChapters(steps), [steps]);
+  const { earlier, recent } = React.useMemo(() => splitRecentChapters(chapters), [chapters]);
+
+  const [showEarlier, setShowEarlier] = React.useState(false);
+  const [wakeExpanded, setWakeExpanded] = React.useState(false);
+  const [historyOpen, setHistoryOpen] = React.useState(false);
+
+  // 1) 运行中轮次：一律展示轻量实时过程卡，永不退化为裸“••• 在做…”
+  if (isRunning) {
+    const stageMeta = getLiveStageMeta(effectiveLive?.stage ?? turn.status);
+    const silence = computeLiveSilence(effectiveLive, turn.startedAt, nowSec);
+    const hasSteps = chapters.length > 0;
+
+    return (
+      <div
+        data-process-card="running"
+        data-job-id={turn.jobId}
+        className={cn(
+          'flex flex-col gap-2.5 rounded-card border p-3',
+          silence.isQuietWarn
+            ? 'border-warn-line bg-warn-tint/40'
+            : 'border-line-strong bg-surface',
+        )}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <Badge tone={silence.isQuietWarn ? 'warn' : stageMeta.tone}>
+              <Loader2 className="v2-spin size-3" />
+              <span>{stageMeta.shortLabel}</span>
+            </Badge>
+            {turn.trackLabel ? <Badge tone="neutral">{turn.trackLabel}</Badge> : null}
+            <span className="min-w-0 text-[13px] font-medium text-ink">
+              {effectiveLive?.label || stageMeta.label}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 font-mono text-[12px] text-ink-3 tabular-nums">
+              <Clock className="size-3.5" />
+              <span>已跑 {formatDurationSeconds(silence.elapsedSec)}</span>
+            </span>
+            {onOpenRuntime ? (
+              <Button variant="quiet" size="sm" onClick={onOpenRuntime}>
+                详情
+              </Button>
+            ) : null}
+            {onStop ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-stop-job={turn.jobId}
+                onClick={() => onStop(turn.jobId, turn.jobKey)}
+              >
+                <Square className="size-3 fill-current" />
+                <span>停止</span>
+              </Button>
+            ) : null}
+          </div>
+        </div>
+
+        {silence.quietHint ? (
+          <div className="flex items-start gap-2 rounded-ctl border border-warn-line bg-warn-tint px-3 py-2 text-[12px] text-warn-ink">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span>{silence.quietHint}</span>
+          </div>
+        ) : null}
+
+        {hasSteps ? (
+          <div className="flex flex-col gap-1.5">
+            {earlier.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowEarlier((v) => !v)}
+                className="v2-focus self-start rounded-chip border border-line bg-page px-2.5 py-1 text-[12px] font-medium text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
+              >
+                {showEarlier ? '收起更早章节' : `展开更早 ${earlier.length} 章`}
+              </button>
+            ) : null}
+            {showEarlier
+              ? earlier.map((ch) => <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />)
+              : null}
+            {recent.map((ch) => (
+              <ChapterRow key={ch.id} chapter={ch} defaultOpen />
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  // 2) 负责人无声唤醒轮：失败/中止绝不折叠成做完，必须外显原因与重试；正常态默认折 1 行 [调度]
+  if (turn.isWakeTurn) {
+    const isFailed = turn.status === 'stopped' || turn.status === 'cancelled';
+    if (isFailed) {
+      return (
+        <div
+          data-wake-failed="true"
+          className="flex flex-col gap-2.5 rounded-card border border-err-line bg-surface p-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="err">{turn.status === 'cancelled' ? '已停止' : '停住了'}</Badge>
+              <span className="text-[13px] font-semibold text-ink">
+                调度唤醒未完成：{turn.wakeTitle || '无声唤醒轮'}
+              </span>
+            </div>
+            {onRetry ? (
+              <Button variant="secondary" size="sm" onClick={() => onRetry(turn)}>
+                <RotateCcw className="size-3.5" />
+                <span>重试</span>
+              </Button>
+            ) : null}
+          </div>
+          {turn.failureReason ? (
+            <p className="m-0 rounded-ctl border border-err-line bg-err-tint px-3 py-2 text-[12px] text-err-ink">
+              {turn.failureReason}
+            </p>
+          ) : null}
+          {turn.text ? (
+            <p className="m-0 text-[13px] text-ink-2">
+              <TopicText text={turn.text} />
+            </p>
+          ) : null}
+          {turn.metrics ? (
+            <div className="v2-meta-row text-[12px] text-ink-3">
+              <span>{turn.metrics.modelLabel}</span>
+              <span>用时 {formatDurationSeconds(turn.metrics.elapsedSec)}</span>
+              {turn.metrics.memoryNotes && turn.metrics.memoryNotes.length > 0 ? (
+                <span>已带记忆 {turn.metrics.memoryNotes.length} 条</span>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+      );
+    }
+
+    return (
+      <div
+        data-wake-collapsed={!wakeExpanded ? 'true' : 'false'}
+        className="rounded-ctl border border-line bg-surface"
+      >
+        <button
+          type="button"
+          aria-expanded={wakeExpanded}
+          onClick={() => setWakeExpanded((v) => !v)}
+          className="v2-focus flex min-h-9 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-3 py-1.5 text-left text-[13px] text-ink-2 hover:bg-hover pointer-coarse:min-h-(--v2-hit)"
+        >
+          <ChevronRight
+            className={cn(
+              'size-3.5 shrink-0 text-ink-3 transition-transform duration-(--v2-dur-color)',
+              wakeExpanded && 'rotate-90',
+            )}
+          />
+          <Badge tone="neutral">调度</Badge>
+          <span className="min-w-0 flex-1 truncate text-ink">
+            {turn.wakeTitle || '无声唤醒已更新进展'}
+          </span>
+          {turn.metrics ? (
+            <span className="shrink-0 font-mono text-[11px] text-ink-3 tabular-nums">
+              {formatDurationSeconds(turn.metrics.elapsedSec)}
+            </span>
+          ) : null}
+        </button>
+        {wakeExpanded ? (
+          <div className="flex flex-col gap-2.5 border-t border-line px-3.5 py-3">
+            {turn.text ? (
+              <div className="text-[13px] leading-relaxed text-ink">
+                <TopicText text={turn.text} />
+              </div>
+            ) : null}
+            {chapters.map((ch) => (
+              <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />
+            ))}
+            {turn.metrics ? (
+              <div className="v2-meta-row text-[12px] text-ink-3">
+                <span>{turn.metrics.modelLabel}</span>
+                <span>用时 {formatDurationSeconds(turn.metrics.elapsedSec)}</span>
+                {turn.metrics.cacheHitPct !== undefined ? (
+                  <span>缓存命中 {turn.metrics.cacheHitPct}%</span>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  // 3) 历史做完轮次：执行过程默认折叠，按需展开查看
+  if (chapters.length === 0 && !turn.failureReason) return null;
+
+  return (
+    <div className="flex flex-col gap-2">
+      {turn.failureReason ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-err-line bg-err-tint px-3 py-2 text-[12px] text-err-ink">
+          <span>停住了：{turn.failureReason}</span>
+          {onRetry ? (
+            <Button variant="secondary" size="sm" onClick={() => onRetry(turn)}>
+              <RotateCcw className="size-3.5" />
+              <span>重试</span>
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {chapters.length > 0 ? (
+        <div>
+          <button
+            type="button"
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen((v) => !v)}
+            className="v2-focus inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-chip border border-line bg-page px-2.5 py-1 text-[12px] font-medium text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
+          >
+            <ChevronRight
+              className={cn(
+                'size-3.5 transition-transform duration-(--v2-dur-color)',
+                historyOpen && 'rotate-90',
+              )}
+            />
+            <span>执行过程（{steps.length} 步）</span>
+          </button>
+          {historyOpen ? (
+            <div className="mt-2 flex flex-col gap-1.5">
+              {chapters.map((ch) => (
+                <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}

@@ -1,0 +1,178 @@
+/**
+ * 全站统一话题编号芯片（TopicChip）：
+ * - 真实站内 <Link>，支持右键复制、中键/⌘+点击新标签页、桌面 Alt+点击直接并排对照；
+ * - 严格不画 12 色随机哈希圆点，避免与全站状态圆点语义冲突；
+ * - 未命中本地索引的更早话题渲染为轻虚线芯片，点击原地按需解析（150ms 延迟加载防闪）。
+ */
+import * as React from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Loader2 } from 'lucide-react';
+import type { HubClient } from '@v2/net';
+import { useStore, useTopic, useTopicIdByNumber } from '@v2/store';
+import { cn } from '@v2/ui';
+import { buildTopicNumberPath, buildTopicPath } from '../../routeTable';
+import './features.css';
+
+export interface TopicChipProps {
+  number: number;
+  topicId?: string;
+  title?: string;
+  codeLike?: boolean;
+  inferred?: boolean;
+  badge?: string;
+  /** 紧凑行内态：仅显示 T 号（完整标题放悬停提示），避免正文中段被长标题打断。 */
+  compact?: boolean;
+  /** 点击默认打开右侧上下文抽屉，或直接整页跳转。 */
+  clickMode?: 'rail' | 'navigate';
+  hubClient?: HubClient;
+  className?: string;
+  onAfterClick?: () => void;
+}
+
+export function TopicChip({
+  number,
+  topicId: explicitTopicId,
+  title: explicitTitle,
+  codeLike = false,
+  inferred = false,
+  badge,
+  compact = false,
+  clickMode = 'rail',
+  hubClient,
+  className,
+  onAfterClick,
+}: TopicChipProps): React.ReactElement {
+  const store = useStore();
+  const navigate = useNavigate();
+  const indexedId = useTopicIdByNumber(number);
+  const resolvedId = explicitTopicId || indexedId;
+  const topic = useTopic(resolvedId);
+  const [loading, setLoading] = React.useState(false);
+
+  const isLegacy = !resolvedId;
+  const href = resolvedId ? buildTopicPath(resolvedId) : buildTopicNumberPath(number);
+  const displayTitle = explicitTitle ?? topic?.title;
+  const displayBadge =
+    badge ??
+    (inferred
+      ? '推断'
+      : topic?.custody === 'lead'
+        ? '托管'
+        : isLegacy
+          ? '更早'
+          : undefined);
+
+  const openInRail = (
+    targetId: string,
+    forceSplit: boolean,
+    fallback?: { title?: string; summary?: string; tone?: string; custody?: string },
+  ): void => {
+    const currentRail = store.getRightRail();
+    const keepSplit = forceSplit || (currentRail.slot === 'topic_ctx' && currentRail.splitMode);
+    const labelTitle = fallback?.title ?? displayTitle;
+    store.openRightRail('topic_ctx', targetId, {
+      title: `T${number}${labelTitle ? ` · ${labelTitle}` : ' 上下文'}`,
+      splitMode: keepSplit,
+      meta: { topicNumber: number, fallbackTopic: fallback },
+    });
+  };
+
+  const handleClick = (e: React.MouseEvent<HTMLAnchorElement>): void => {
+    // 保留中键、⌘/Ctrl/Shift 新标签页原生行为
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey) return;
+
+    const forceSplit = e.altKey;
+    if (clickMode === 'navigate' && !forceSplit) {
+      if (resolvedId) {
+        store.openWorkTab({
+          id: `topic:${resolvedId}`,
+          path: href,
+          title: displayTitle || `T${number}`,
+          kind: 'topic',
+          preview: true,
+          topicNumber: number,
+        });
+      }
+      onAfterClick?.();
+      return;
+    }
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    if (resolvedId) {
+      openInRail(resolvedId, forceSplit);
+      onAfterClick?.();
+      return;
+    }
+
+    if (!hubClient) {
+      navigate(href);
+      onAfterClick?.();
+      return;
+    }
+
+    let done = false;
+    const delayTimer = window.setTimeout(() => {
+      if (!done) setLoading(true);
+    }, 150);
+
+    hubClient
+      .getTopicByNumber(number)
+      .then((found) => {
+        done = true;
+        window.clearTimeout(delayTimer);
+        setLoading(false);
+        if (found?.id) {
+          openInRail(found.id, forceSplit, {
+            title: found.title,
+            summary: found.summary,
+            tone: found.tone,
+            custody: found.custody,
+          });
+        } else {
+          navigate(href);
+        }
+        onAfterClick?.();
+      })
+      .catch(() => {
+        done = true;
+        window.clearTimeout(delayTimer);
+        setLoading(false);
+        navigate(href);
+        onAfterClick?.();
+      });
+  };
+
+  const tooltipText = displayTitle ? `T${number} ${displayTitle}` : `打开话题 T${number}`;
+
+  return (
+    <Link
+      to={href}
+      title={tooltipText}
+      onClick={handleClick}
+      data-topic-chip={number}
+      data-legacy={isLegacy ? 'true' : undefined}
+      className={cn(
+        'v2-focus inline-flex max-w-full items-center gap-1 rounded-chip border px-1.5 py-0.5 align-baseline text-[12px] font-medium leading-tight no-underline transition-colors duration-(--v2-dur-color)',
+        codeLike
+          ? 'border-line-strong bg-inset font-mono text-ink hover:border-brand-line hover:bg-brand-tint hover:text-brand-ink'
+          : isLegacy
+            ? 'border-dashed border-line-strong bg-page text-ink-2 hover:border-brand-line hover:bg-brand-tint hover:text-brand-ink'
+            : 'border-line-strong bg-surface text-ink hover:border-brand-line hover:bg-brand-tint hover:text-brand-ink',
+        className,
+      )}
+    >
+      {loading ? <Loader2 className="v2-spin size-3 shrink-0 text-brand-ink" /> : null}
+      <span className="shrink-0 font-mono tabular-nums text-brand-ink">T{number}</span>
+      {!compact && displayTitle ? (
+        <span className="max-w-[160px] truncate font-normal text-ink-2">{displayTitle}</span>
+      ) : null}
+      {!compact && displayBadge ? (
+        <span className="shrink-0 rounded-[4px] bg-inset px-1 py-0.5 text-[10px] font-medium text-ink-3">
+          {displayBadge}
+        </span>
+      ) : null}
+    </Link>
+  );
+}
