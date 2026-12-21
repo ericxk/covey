@@ -16,12 +16,11 @@ the job and the draft's own id (``record_id``), so a turn read twice drafts once
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 import time
 from pathlib import Path
 
-from covey.core import file_cache, rich_md
+from covey.core import file_cache, rich_md, state_router
 from covey.core.state import read_object, write_json
 
 FIELD = "send_as_owner"
@@ -107,7 +106,8 @@ def write(state_dir, record: dict) -> None:
     target = path(state_dir, record["id"])
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     write_json(target, record, ensure_ascii=False)
-    os.chmod(target, 0o600)  # The text may hold what the owner sends a colleague (an AK): the owner's alone.
+    # The text may hold what the owner sends a colleague (an AK): the owner's alone (a database row has no mode).
+    state_router.secure_file(target)
 
 
 def move(state_dir, record: dict, status: str, **fields) -> dict | None:

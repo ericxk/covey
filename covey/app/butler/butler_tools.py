@@ -1278,9 +1278,9 @@ def repos_list(env, request):
             if lines:
                 return reply(True, "常用路径是空的；本话题用到的：\n" + "\n".join(lines), **found)
             return reply(False, "常用路径是空的，也没有登记的工作区。", **found)
-        from covey.core import repomap
+        from covey.core import repomap, state_router
         found["workspaces"] = listed.get("data", {})
-        head = "常用路径里还没有仓库" if repomap.path(env.state_dir).exists() else "常用路径还没有建"
+        head = "常用路径里还没有仓库" if state_router.exists(repomap.path(env.state_dir)) else "常用路径还没有建"
         return reply(True, head + "，下面是登记的工作区（名字可以写进 repos）：\n" + listed["text"]
                      + ("\n本话题用到的：\n" + "\n".join(lines) if lines else ""), **found)
     head = [f"主目录：{home} · 常用路径：{found.get('map')}"] if home else []

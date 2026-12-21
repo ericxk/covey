@@ -18,6 +18,7 @@ import hashlib
 import json
 from pathlib import Path
 
+from covey.core import state_router
 from covey.core.harness import BridgeContext
 from covey.core.session_guard import claim_native_session, finish_native_session, session_is_blocked
 from covey.core.state import read_json, utc_now_iso, write_json
@@ -48,7 +49,7 @@ def started_with_system_rules(ctx, backend: str, sid: str | None) -> bool:
 
 def mark_system_rules(ctx, backend: str, sid: str) -> None:
     path = _rules_mark(ctx, backend, sid)
-    if not path.is_file():
+    if not state_router.is_file(path):  # In DB mode a row of the database.
         write_json(path, {"version": 1, "backend": backend, "session_id": sid, "marked_at": utc_now_iso()})
 
 

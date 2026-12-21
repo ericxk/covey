@@ -4,6 +4,7 @@ cannot empty a table, reset a counter or overwrite a claim. Each case runs the p
 the cross-process ones run their writers in processes of their own."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import tempfile
@@ -14,13 +15,14 @@ import unittest
 from unittest import mock
 
 from support.processes import leftover_check
-from support.state_db import db_home, disk_files, file_home, finish_worker, start_worker
+from support import REPO
+from support.state_db import DiskGuard, db_home, disk_files, file_home, finish_worker, start_worker
 from support.state_service import local_temp_root
 
 from covey.app.launch import rewind
 from covey.app.binding import marker_path, read_marker
 from covey.app.turns import detached
-from covey.core import inbound_ledger, projects, state_adapter, state_router, topics
+from covey.core import inbound_ledger, memstore, projects, state_adapter, state_router, topics
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
 from covey.core.state import read_json, write_json
 from covey.core.store import directory_store
@@ -54,7 +56,7 @@ def inside():
     (signals / me).unlink()  # Leaving: what follows here is still under the lock, if one is held.
 
 (signals / (me + ".ready")).write_text("")
-deadline = time.monotonic() + 60  # Under a loaded test run a Python can take long to start.
+deadline = time.monotonic() + 120  # Under a loaded test run a Python can take long to start (WORKER_SECONDS).
 while not (signals / (other + ".ready")).exists():
     if time.monotonic() > deadline:
         raise SystemExit("the other writer never started")
@@ -73,6 +75,10 @@ elif kind == "job":
         jobs.upsert_job_record(state, "job-race", job_id=1, status="queued", **{me: "by-" + me})
 elif kind == "redelivery":
     with saved_results._redelivery_lock(SimpleNamespace(state_dir=state), {"key": "same"}):
+        inside()
+elif kind == "checkpoint":
+    from covey.core.locks import resource_lock
+    with resource_lock("checkpoint", state / "checkpoints" / "job-race.json"):
         inside()
 print("done", flush=True)
 """
@@ -109,6 +115,10 @@ class CrossProcessLocksTest(unittest.TestCase):
     def test_one_redelivery_of_a_job_at_a_time_across_processes(self):
         home = db_home(self)
         self.assertFalse(race(self, home, "redelivery", "left", "right"))
+
+    def test_one_writer_of_a_turns_checkpoint_at_a_time_across_processes(self):
+        home = db_home(self)
+        self.assertFalse(race(self, home, "checkpoint", "runner", "bridge"))
 
     def test_the_locks_of_database_records_leave_nothing_in_the_state_directory(self):
         home = db_home(self)
@@ -151,6 +161,26 @@ class WaitingJobsAndMarkersTest(unittest.TestCase):
         self.assertFalse(state_router.exists(detached.queued_path(home.state, "om_q5")))
         self.assertEqual(self.restart(home), [])
         self.assertEqual(find_job_record(home.state, "om_q5")["job_id"], 5)  # Forgetting the copy keeps the record.
+
+    def test_forgetting_a_waiting_copy_keeps_its_runners_start(self):
+        home = db_home(self)
+        job = BridgeReplyJob(job_id=6, user_text="x", chat_id="oc_q", message_id="om_q6", timeout=0, prompt_text="x")
+        upsert_job_record(home.state, "om_q6", job_id=6, status="queued", chat_id="oc_q")
+        detached.remember_queued(home.state, "claude", job)
+        read, started = state_adapter.read_turn, []
+
+        def runner_starts_meanwhile(state_dir, key, *args, **kwargs):
+            found = read(state_dir, key, *args, **kwargs)
+            if not started:  # Between the forget's read and its write, the task runner says it runs.
+                started.append(True)
+                upsert_job_record(home.state, "om_q6", status="running", card_id="om_card")
+            return found
+
+        with mock.patch.object(state_adapter, "read_turn", side_effect=runner_starts_meanwhile):
+            detached.forget_queued(home.state, "om_q6")
+        record = find_job_record(home.state, "om_q6")
+        self.assertEqual((record["status"], record.get("card_id")), ("running", "om_card"))
+        self.assertFalse(state_router.exists(detached.queued_path(home.state, "om_q6")))
 
     def test_a_turn_end_once_run_is_gone_from_the_database(self):
         home = db_home(self)
@@ -486,6 +516,43 @@ class LostAnswersTest(unittest.TestCase):
         self.assertFalse(client.replay_safe("channel.upsert", {"row": {}, "match_empty_msg": False}))
 
 
+class DecisionWritersTest(unittest.TestCase):
+    """A decision's writers in DB mode: naming it by its code writes that column only, and clearing void decisions leaves
+    one brought back meanwhile."""
+
+    def test_naming_a_decision_by_its_code_keeps_a_change_made_meanwhile(self):
+        state = db_home(self).state
+        entry = memstore.add_decision(state, scope="topic", owner_key="t_dec", question="q", answer="a")
+        real, fired = state_adapter.tx_batch, []
+
+        def changed_meanwhile(state_dir, ops, *args, **kwargs):
+            if not fired:  # After the sync read the row, before it writes: the decision is settled.
+                fired.append(True)
+                memstore.set_status(state, entry.ref, "done")
+            return real(state_dir, ops, *args, **kwargs)
+
+        with mock.patch.object(state_adapter, "tx_batch", side_effect=changed_meanwhile):
+            state_adapter.sync_memory_short_codes(state, {entry.ref: "DZZZZ"})
+        row = state_adapter.read_memory(state, entry.ref)
+        self.assertEqual((row["short_code"], row["status"]), ("DZZZZ", "done"))
+
+    def test_clearing_void_decisions_keeps_one_brought_back_meanwhile(self):
+        state = db_home(self).state
+        old = time.time() - 400 * 86400
+        entry = memstore.add_decision(state, scope="topic", owner_key="t_dec", question="q", answer="a", now=old)
+        memstore.set_status(state, entry.ref, "void", now=old)
+        real = state_adapter.call
+
+        def brought_back(state_dir, op, args=None, *rest, **kwargs):
+            if op == "table.delete" and (args or {}).get("table") == "memories":
+                state_adapter.upsert_memory(state, {**state_adapter.read_memory(state, entry.ref), "status": "active"})
+            return real(state_dir, op, args, *rest, **kwargs)
+
+        with mock.patch.object(state_adapter, "call", side_effect=brought_back):
+            memstore.compact_decisions(state, "topic", "t_dec", time.time() - 30 * 86400)
+        self.assertEqual(state_adapter.read_memory(state, entry.ref)["status"], "active")
+
+
 class SharedTopicNumbersTest(unittest.TestCase):
     """The shared T-number index of the main line, built from the topics table in DB mode."""
 
@@ -509,6 +576,98 @@ class SharedTopicNumbersTest(unittest.TestCase):
         self.assertEqual(butler_topics.numbered_topic(state, "oc_1", 4), "t_d")
         state_router.unlink(topics.topic_file(state, "t_a"))
         self.assertEqual(butler_topics.numbered_topic(state, "oc_1", 1), "")
+
+    def test_an_older_topic_written_back_moves_the_index_and_its_time(self):
+        from covey.app.butler import butler_topics
+        state = db_home(self).state
+        path = topics.topic_file(state, "t_old")
+        write_json(path, {"topic_id": "t_old", "chat_id": "oc_1", "topic_number": 1, "title": "old"})
+        write_json(topics.topic_file(state, "t_new"), {"topic_id": "t_new", "chat_id": "oc_1", "topic_number": 2})
+        self.assertEqual(butler_topics.numbered_topic(state, "oc_1", 1), "t_old")  # Built and kept.
+        written = state_router.mtime(path)
+        time.sleep(0.01)
+        doc = read_json(path)  # As every topic.json writer does: read, change, write back.
+        doc["chat_id"] = "oc_2"
+        write_json(path, doc)
+        self.assertGreater(state_router.mtime(path), written)
+        self.assertEqual((butler_topics.numbered_topic(state, "oc_2", 1), butler_topics.numbered_topic(state, "oc_1", 1)),
+                         ("t_old", ""))
+
+
+PROBE = """
+import glob, os
+from os.path import exists as early_exists
+from pathlib import Path
+
+def owner_chat(state):
+    return (Path(state) / "owner-identity.json").stat()
+
+def replace_onto(state, spare):
+    os.replace(spare, Path(state) / "jobs" / "k1.json")
+
+def rename_onto(state, spare):
+    Path(spare).rename(Path(state) / "questions" / "q1.json")
+
+def mirror_write(state):
+    with open(Path(state) / "owner-chat.json", "w", encoding="utf-8") as handle:
+        handle.write("{}")
+
+def os_open_write(state):
+    os.close(os.open(Path(state) / "jobs" / "k3.json", os.O_WRONLY | os.O_CREAT, 0o600))
+
+def path_exists(state):
+    return os.path.exists(os.path.join(state, "jobs", "k4.json"))
+
+def early(state):
+    return early_exists(os.path.join(state, "jobs", "k4.json"))
+
+def listed(state):
+    return glob.glob(os.path.join(state, "jobs", "*.json"))
+
+def resolved(state):
+    return (Path(state) / "jobs" / "k5.json").resolve()
+"""
+# Never written: code compiled under this name counts as Covey's, as the guard tells Covey's frames by their file.
+PROBE_FILE = REPO / "covey" / "core" / "disk_guard_probe.py"
+
+
+class DiskGuardTest(unittest.TestCase):
+    """tests/support/state_db.py DiskGuard: each way Covey's code can touch a database row as a file is noted."""
+
+    def test_each_kind_of_bare_call_is_noted(self):
+        probe = {}
+        exec(compile(PROBE, str(PROBE_FILE), "exec"), probe)  # Before any guard: its early_exists is the real one.
+        state = db_home(self).state
+        for name in ("spare1.tmp", "spare2.tmp"):
+            (state / name).write_text("{}", encoding="utf-8")
+        guard = DiskGuard()  # Inside db_home's: Covey's calls are noted here, the outer one sees this guard's frame.
+        try:
+            for name, args in (("owner_chat", ()), ("replace_onto", (state / "spare1.tmp",)),
+                               ("rename_onto", (state / "spare2.tmp",)), ("mirror_write", ()), ("os_open_write", ()),
+                               ("path_exists", ()), ("early", ()), ("listed", ()), ("resolved", ())):
+                with contextlib.suppress(OSError):
+                    probe[name](state, *args)
+        finally:
+            found = guard.stop()
+        self.assertCountEqual([line.split(" ", 1)[1] for line in found], [
+            "owner_chat stat owner-identity.json",  # A mirror read by anyone but the routing layer.
+            "replace_onto os.replace k1.json",  # A replace's target.
+            "rename_onto rename q1.json",  # A rename's target.
+            "mirror_write open owner-chat.json",  # An open for writing a mirror.
+            "os_open_write os.open k3.json",
+            "path_exists os.path.exists k4.json",
+            "early os.stat (via exists) k4.json",  # Bound before the patch: found by walking up from os.stat.
+            "listed glob.glob *.json"])  # resolved: a resolve's lstat is no read.
+
+    def test_a_worker_is_guarded_too(self):
+        home = db_home(self)
+        code = ("import sys\nfrom pathlib import Path\n"
+                "exec(compile('def touch(state):\\n    return (Path(state) / \"jobs\" / \"k.json\").exists()\\n',"
+                " sys.argv[2], 'exec'), globals())\n"
+                "touch(sys.argv[1])\n")
+        child = start_worker(home, code, str(home.state), str(PROBE_FILE))
+        with self.assertRaisesRegex(AssertionError, r"covey/core/disk_guard_probe\.py:\d+ touch exists k\.json"):
+            finish_worker(child)
 
 
 if __name__ == "__main__":

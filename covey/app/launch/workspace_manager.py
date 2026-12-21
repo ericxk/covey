@@ -18,7 +18,7 @@ from covey.app.card_actions import action_value
 from covey.app.card_queue import CardActionQueue
 from covey.cards.launch_config import MANAGE_OPTION, WORKSPACE_ACTION
 from covey.cards.workspace_manager import MANAGER_PREFIX
-from covey.core import butler_settings, devices, repomap
+from covey.core import butler_settings, devices, repomap, state_adapter, state_router
 from covey.core.state import read_object
 from covey.core import statuses
 from covey.core.workspaces import config_path, directory_status
@@ -75,9 +75,9 @@ def derived_repos(state_dir, home=None):
 def repo_entries(state_dir, home=None):
     """(the repositories, whether ``repos.json`` holds them): the map when its file exists, else ``derived_repos``. Never raises."""
     try:
-        if repomap.path(state_dir).exists():
+        if state_router.exists(repomap.path(state_dir)):  # In DB mode a row of the database.
             return repomap.read(state_dir), True
-    except OSError:
+    except (OSError, *state_adapter.UNAVAILABLE):
         return [], True  # The map is there but cannot be asked now: the page says none rather than a stand-in.
     return derived_repos(state_dir, home), False
 

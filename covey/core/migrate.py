@@ -50,11 +50,12 @@ run cut short are safe, and a step that raised is run again at the next start.
 from __future__ import annotations
 
 import functools
+import json
 import shutil
 import time
 from pathlib import Path
 
-from covey.core import memstore, project_memory, projects, state_router
+from covey.core import memstore, project_memory, projects, state_adapter, state_router
 from covey.core.jobs import find_job_record
 from covey.core.locks import LOCK, resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json, write_private_text
@@ -385,6 +386,7 @@ def _memory_left(state_dir: Path) -> int:
 
 
 MEMORY_FILES = ("principles.json", "knowledge", "memory-candidates.json", "memory-usage.json")
+KNOWLEDGE_ROWS = "knowledge:"  # The key prefix of knowledge/*.json's rows in DB mode (core/state_codecs.py).
 # A project's memory files (core/project_memory.py, core/memstore.py), named: in DB mode they are rows, no folder to list.
 PROJECT_MEMORY_FILES = (project_memory.ARCHIVE, project_memory.META, memstore.SIDECAR_FILE, project_memory.FILE)
 
@@ -393,15 +395,22 @@ def _memory_backup(state_dir: Path) -> Path:
     """The memory files as they are (the global ones, each project's memory*.json and answers are untouched anyway) copied
     to backups/memory-v2-<time>/; its path."""
     target = state_dir / "backups" / (MEMORY_BACKUP + time.strftime("%Y%m%d-%H%M%S"))
-    if not any(state_router.exists(state_dir / name) for name in MEMORY_FILES) and not memstore.project_sources(state_dir):
+    # In DB mode knowledge/*.json (an older release's entries) are rows the import made; its other files stay on disk.
+    knowledge = ({entry["key"].removeprefix(KNOWLEDGE_ROWS): entry["value"]
+                  for entry in state_adapter.kv_list(state_dir, "legacy_memory", prefix=KNOWLEDGE_ROWS)}
+                 if state_adapter.is_db_mode(state_dir) else {})
+    if (not any(state_router.exists(state_dir / name) for name in MEMORY_FILES) and not knowledge
+            and not memstore.project_sources(state_dir)):
         return target  # A deployment with no memory yet: nothing to keep.
     target.mkdir(parents=True, exist_ok=True)
     for name in MEMORY_FILES:
         source = state_dir / name
         if state_router.is_file(source):
             _copy(source, target / name)
-        elif not state_router.is_routed(source) and source.is_dir():  # knowledge/ (in DB mode its files are rows: not here).
+        elif not state_router.is_routed(source) and source.is_dir():  # knowledge/: what is on disk of it.
             shutil.copytree(source, target / name, dirs_exist_ok=True)
+    for stem, value in knowledge.items():
+        write_private_text(target / "knowledge" / f"{stem}.json", json.dumps(value, ensure_ascii=False))
     for pid in memstore.project_sources(state_dir):
         folder = projects.folder(state_dir) / pid
         for file in [folder / name for name in PROJECT_MEMORY_FILES if state_router.is_file(folder / name)]:

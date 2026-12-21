@@ -19,7 +19,8 @@
 # (pid, host, commit, release, start, run dir, task). When another deploy holds it, the script exits 3 at once with
 # "deploy_running" (that holder) and touches nothing: wait and run it again, each try a short command (that is the
 # queue). --check-only takes no lock; it reports "pre.deploy_running" (the holder or null) and is not blocked by it.
-# Pre-checks (abort on any): status.restart_blockers empty, no launch form creating_worktree, no 代答 batch with
+# Pre-checks (abort on any): the records were read (no status.records_unread: in DB mode the 状态服务 answered),
+# status.restart_blockers empty, no launch form creating_worktree, no 代答 batch with
 # status sending, the manifest's environment == runtime_environment() (names and values), neither of them nor the
 # manifest of another running service in the service root keeping a permission variable the backends no longer
 # read with a value that restricted them (core/ignored_env.py loosened: LARK_BRIDGE_CODEX_SANDBOX other than
@@ -405,16 +406,20 @@ if mine_found.get("notes"):
     pre["personal_notes"] = list(mine_found["notes"])
 before = status(repo)
 pre["restart_blockers"] = before.get("restart_blockers")
-pre["creating_worktree"] = [Path(p).name for p in glob.glob(str(S / "launch-forms" / "*.json"))
-                            if '"status": "creating_worktree"' in Path(p).read_text(errors="replace")]
-sending = []
-for p in glob.glob(str(S / "proxy" / "batches" / "*.json")):
-    try:
-        if json.loads(Path(p).read_text()).get("status") == "sending":
-            sending.append(Path(p).stem)
-    except (OSError, ValueError):
-        sending.append(Path(p).stem + ":unreadable")
-pre["proxy_sending"] = sending
+pre["records_unread"] = before.get("records_unread")  # The 状态服务 did not answer: nothing says a restart is safe.
+if "creating_worktree" in before:  # Read by the Manager as the Bridge reads them (in DB mode, the database's rows).
+    pre["creating_worktree"], pre["proxy_sending"] = before["creating_worktree"], before["proxy_sending"]
+else:  # A checkout older than the database mode says neither: its records are files.
+    pre["creating_worktree"] = [Path(p).name for p in glob.glob(str(S / "launch-forms" / "*.json"))
+                                if '"status": "creating_worktree"' in Path(p).read_text(errors="replace")]
+    sending = []
+    for p in glob.glob(str(S / "proxy" / "batches" / "*.json")):
+        try:
+            if json.loads(Path(p).read_text()).get("status") == "sending":
+                sending.append(Path(p).stem)
+        except (OSError, ValueError):
+            sending.append(Path(p).stem + ":unreadable")
+    pre["proxy_sending"] = sending
 manifests, others = [], {}
 for p in glob.glob(str(service_root / "services" / "*.json")):
     try:
@@ -675,7 +680,7 @@ if (repo / "scripts" / "compat_report.py").is_file():
                                 for row in rows if isinstance(row, dict) and row.get("deprecated") and row.get("count")]
 old = before.get("status") or {}
 result.update(pre=pre, old={"generation": old.get("generation"), "pid": (old.get("process") or {}).get("pid")})
-blocked = [k for k in ("personal_problems", "restart_blockers", "creating_worktree", "proxy_sending",
+blocked = [k for k in ("personal_problems", "records_unread", "restart_blockers", "creating_worktree", "proxy_sending",
                        "env_missing", "env_extra", "env_value_diff", "permission_env", "command_diff",
                        "extension_env", "core_lock_mismatch", "extension_checks", "rollback", "dropped_config", "archive",
                        "state_mode")

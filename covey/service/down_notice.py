@@ -30,6 +30,7 @@ import subprocess
 import threading
 import time
 
+from covey.core import state_adapter
 from covey.core.run_dir import RUNNER, live_dirs
 from covey.core.state import read_json, write_durable_json
 
@@ -320,20 +321,19 @@ class DownNotice:
     def owner(self, manifest) -> str:
         """The owner's Feishu open_id from bot-identity.json (or owner-identity.json's feishu actor); '' before there is one."""
         state_dir = Path(manifest["state_dir"])
-        found = read_json(state_dir / "bot-identity.json", {})
-        owner = found.get("owner") if isinstance(found, dict) else None
+        found = _identity(state_dir, "bot-identity.json")
+        owner = found.get("owner")
         if isinstance(owner, str) and OWNER.fullmatch(owner):
             return owner
-        ident = read_json(state_dir / "owner-identity.json", {})
-        if isinstance(ident, dict):
-            ch_actors = ident.get("channel_actors")
-            if isinstance(ch_actors, dict) and isinstance(ch_actors.get("feishu"), list):
-                for actor in ch_actors["feishu"]:
-                    if isinstance(actor, str) and OWNER.fullmatch(actor):
-                        return actor
-            oid = ident.get("owner_id")
-            if isinstance(oid, str) and OWNER.fullmatch(oid):
-                return oid
+        ident = _identity(state_dir, "owner-identity.json")
+        ch_actors = ident.get("channel_actors")
+        if isinstance(ch_actors, dict) and isinstance(ch_actors.get("feishu"), list):
+            for actor in ch_actors["feishu"]:
+                if isinstance(actor, str) and OWNER.fullmatch(actor):
+                    return actor
+        oid = ident.get("owner_id")
+        if isinstance(oid, str) and OWNER.fullmatch(oid):
+            return oid
         return ""
 
     def begin(self, key, manifest, state, what, kind, since, text, now) -> None:
@@ -423,3 +423,14 @@ class DownNotice:
         """Until the messages on their way have their outcome (tests)."""
         for thread in list(self.flight.values()):
             thread.join(timeout)
+
+
+def _identity(state_dir: Path, name: str) -> dict:
+    """``state_dir``'s identity file ``name`` read where its records are; while the state service does not answer (when a
+    down notice is due, or the Manager's lock directory is not the service's) the disk copy core/state_adapter.py keeps of
+    it in DB mode. {} when there is none."""
+    try:
+        found = read_json(state_dir / name, {})
+    except state_adapter.UNAVAILABLE:
+        found = state_adapter.identity_mirror(state_dir, name)
+    return found if isinstance(found, dict) else {}

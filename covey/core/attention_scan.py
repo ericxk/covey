@@ -42,7 +42,7 @@ from covey.core import ask_kinds, deliveries, job_archive, owner_identity, roste
 from covey.core.channel_ids import CHAT_ID, is_owner_direct_message_id
 from covey.core.look import OWNER_STOPS
 from covey.core.quiet_hours import ZONE
-from covey.core.scan_io import READ_SECONDS, Reads, epoch, job_names, read_json, redact
+from covey.core.scan_io import READ_SECONDS, Reads, epoch, job_names, jobs_index, redact
 from covey.core.state import read_object
 
 VERSION = 1
@@ -510,4 +510,4 @@ def part(state_dir: Path, now: float, reads: Reads, index: dict | None) -> dict:
 def scan(state_dir: Path, now: float | None = None, read_seconds: float = READ_SECONDS) -> dict:
     """``part`` alone (``scripts/daily_health_scan.py --attention-only``): its reads under a time limit of their own."""
     return part(state_dir, time.time() if now is None else now, Reads(read_seconds),
-                read_json(Path(state_dir) / "jobs" / ".index"))
+                jobs_index(Path(state_dir)))

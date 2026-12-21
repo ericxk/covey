@@ -24,7 +24,7 @@ import sys
 import time
 from pathlib import Path
 
-from covey.core import projects
+from covey.core import projects, state_router
 from covey.core.checkpoint import DELIVERY_LABELS, delivery_line
 from covey.core.text import stamp
 from covey.core.state import read_json, write_json
@@ -78,7 +78,7 @@ def _rows(state_dir, project_id, *, writing=False) -> list:
     except FileNotFoundError:
         return []
     except ValueError:
-        if writing:
+        if writing and not state_router.is_routed(path):  # A database row has no file to keep aside: the write replaces it.
             aside = path.with_name(f"{path.name}.bad-{time.strftime('%Y%m%d-%H%M%S')}")
             os.replace(path, aside)
             print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} project file unreadable, kept as {aside.name}", file=sys.stderr, flush=True)

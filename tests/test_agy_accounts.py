@@ -715,7 +715,10 @@ class NearestResetTests(TurnSetup):
         records.change(lambda s: s["active"].update({"gemini": "副号", "3p": "副号"}))
         os.environ["FAKE_USAGE_SAYS"] = json.dumps({clis["b"]: "Ineligible tier: {reason_code: UNSUPPORTED_LOCATION}"})
         self.accounts(main=usage(), c=usage())
-        agy_accounts.probe_accounts(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), which="all")
+        # One /usage at a time: read at once, the hold picks from whichever of the other two readings were written by
+        # then (副号2's alone when 主号's write comes after), and both read the same.
+        with mock.patch.object(agy_accounts, "PROBE_PARALLEL", 1):
+            agy_accounts.probe_accounts(self.ctx.state_dir, self.ctx.backend_cmd, dict(os.environ), which="all")
         state = self.state_now()
         self.assertEqual((state["login"]["副号"]["reason"], state["active"]), ("eligibility", {"gemini": "主号", "3p": "主号"}))
         self.assertIn("副号", state["unknown"])  # Its old reading is not shown as ok once the hold is over.
@@ -1375,14 +1378,13 @@ class ManualControlTests(TurnSetup):
         self.assertEqual(self.state_now()["manual"]["a-b"]["to"], "副号")
         self.assertEqual(self.state_now()["manual"]["a_b"]["to"], "副号")
 
-        # Concurrent new group appearing between initial read and mutate triggers relock and updates the new group too.
-        orig_read = agy_accounts.Records.read
-        calls = {"n": 0}
+        # Concurrent new group appearing between initial read and mutate triggers relock and updates the new group too:
+        # the read under the lock (``change``'s read_for_write) sees a group the read before it did not.
+        orig_read = agy_accounts.read_for_write
 
-        def read_with_new_group(rec_self):
-            data = orig_read(rec_self)
-            calls["n"] += 1
-            if calls["n"] >= 2:
+        def read_with_new_group(path, **kwargs):
+            data = orig_read(path, **kwargs)
+            if Path(path).name == "state.json":
                 usage_map = dict(data.get("usage") or {})
                 main_u = dict(usage_map.get("主号") or {"at": now, "groups": {}})
                 groups_u = dict(main_u.get("groups") or {})
@@ -1392,7 +1394,7 @@ class ManualControlTests(TurnSetup):
                 data = {**data, "usage": usage_map}
             return data
 
-        with mock.patch.object(agy_accounts.Records, "read", read_with_new_group):
+        with mock.patch.object(agy_accounts, "read_for_write", read_with_new_group):
             res_all = agy_accounts.act(self.ctx.state_dir, "use", "副号", by="web", now=now + 1)
         self.assertIn("flash", res_all["groups"])
         self.assertEqual(self.state_now()["manual"]["flash"]["to"], "副号")

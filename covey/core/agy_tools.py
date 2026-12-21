@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from covey.core import state_router
 from covey.core.butler import MCP_SERVER
 from covey.core.butler_tool_specs import HANDING
 from covey.core.locks import shared_file_lock
@@ -128,7 +129,7 @@ def record_left_out(
 def clear_left_out(state_dir: Path | str, topic_id: str, role: str = "") -> bool:
     """Clear any active left-out alert for ``topic_id`` after a turn observes all Bridge tools intact."""
     path = store_path(state_dir)
-    if not path.is_file():
+    if not state_router.is_file(path):  # In DB mode a row of the database.
         _put_cache(state_dir, {})
         return False
     now = time.time()
@@ -153,7 +154,7 @@ def refresh_left_out(state_dir: Path | str, now: float | None = None) -> list[di
     """Reload ``agy-tools-left-out.json`` from disk into the in-process cache and return active alerts."""
     path = store_path(state_dir)
     ts = time.time() if now is None else float(now)
-    if not path.is_file():
+    if not state_router.is_file(path):
         _put_cache(state_dir, {})
         return []
     saved = read_object(path)

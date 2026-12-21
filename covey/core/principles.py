@@ -30,7 +30,7 @@ import secrets
 import time
 from pathlib import Path
 
-from covey.core import memory_rev
+from covey.core import memory_rev, state_router
 from covey.core.locks import shared_file_lock
 from covey.core.state import Unreadable, read_json, utc_now_iso, write_json
 
@@ -128,7 +128,7 @@ def entries(state_dir) -> list[dict]:
 
 def _write(state_dir, data, bad, now):
     file = path(state_dir)
-    if bad and file.exists():
+    if bad and not state_router.is_routed(file) and file.exists():  # A database row has no file to keep aside.
         os.replace(file, file.with_name(f"{FILE}.bad-{int(now)}"))
     write_json(file, data, ensure_ascii=False, indent=1)
     memory_rev.touch(state_dir, now, create=False)

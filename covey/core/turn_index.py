@@ -357,9 +357,11 @@ def _db_unread(state, exc) -> Unreadable:
 def _db_listed(state) -> dict:
     """DB mode's listing: every turns row (jobs/ and each archived month), with its checkpoint row's mark."""
     try:
+        # Paged by key: a turn ended or dropped while they are listed must not take another out of the listing (a turn
+        # missing from it is taken for one gone, and its rows leave the index).
         marks = {row["job_key"]: ":".join(map(str, _db_fingerprint(row)))
-                 for row in state_adapter.list_all(state, "checkpoints", columns="summary")}
-        rows = state_adapter.list_all(state, "turns", columns="summary")
+                 for row in state_adapter.list_by_key(state, "checkpoints", "job_key", columns="summary")}
+        rows = state_adapter.list_by_key(state, "turns", "job_key", columns="summary")
     except state_adapter.UNAVAILABLE as exc:
         raise _db_unread(state, exc) from exc
     found = {}

@@ -38,7 +38,7 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, branch_handoff, capped, relay_handoff, transcript_path_of
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
-from covey.core import agent_command, agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, group_reply, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, topic_first, turn_source, turn_words
+from covey.core import agent_command, agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, group_reply, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, state_adapter, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             card_source_topics, card_summary, checkpoint_note, checkpoint_rules, gist_note,
                                             images_note, needs_owner, night_auto_rule, normalize_questions, question_summary,
@@ -471,7 +471,7 @@ class Runs:
                 if live.rules_session and sid != session_id:
                     try:
                         mark_system_rules(live.ctx, self.harness.spec.name, sid)
-                    except (OSError, ValueError) as exc:  # Unmarked only costs the fuller message.
+                    except (OSError, ValueError, *state_adapter.UNAVAILABLE) as exc:  # Unmarked only costs the fuller message.
                         self.runtime.log(f"session {sid} not marked: {type(exc).__name__}")
 
         def observe_process(process):

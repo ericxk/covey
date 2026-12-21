@@ -886,15 +886,31 @@ def _appended_rows(target: RouteTarget) -> dict:
     return {"kind": target.sub_kind, "item_key": {"prefix": f"{target.key}#"}}
 
 
+JSONL_READ_TRIES = 5  # Reads of a DB-kept *.jsonl a whole-file write went through, before the read gives up.
+
+
 def _read_jsonl_rows(state_dir: Path, target: RouteTarget) -> list | None:
     """The lines of a DB-kept ``*.jsonl``: the array stored whole under its key (the import, a whole-file write), then the
-    rows ``append_jsonl`` wrote one each, in item order. None when there are neither."""
-    whole = adapter.read_runtime(state_dir, target.sub_kind, target.key)
-    appended = adapter.list_runtime(state_dir, target.sub_kind, prefix=f"{target.key}#")
-    if whole is None and not appended:
+    rows ``append_jsonl`` wrote one each, in item order. None when there are neither. Two reads, so the whole row's
+    revision is read again after the appended rows: a whole-file write between them (it drops the appended rows and bumps
+    that revision) would leave the old array without the rows it took in, and both are read again then. BlockingIOError
+    (an OSError, as a file that would not read) when writes keep coming."""
+    key = {"table": "accounts_runtime", "key": {"kind": target.sub_kind, "item_key": target.key}}
+
+    def stamp(res):
+        return res["row"]["revision"] if res.get("found") else None
+    for _ in range(JSONL_READ_TRIES):
+        whole = adapter.call(state_dir, "table.get", key)
+        appended = adapter.list_runtime(state_dir, target.sub_kind, prefix=f"{target.key}#")
+        if stamp(adapter.call(state_dir, "table.get", key)) == stamp(whole):
+            break
+    else:
+        raise BlockingIOError(f"{target.key}: rewritten whole while it was read")
+    value = codecs.decode_runtime_row(whole["row"]) if whole.get("found") else None
+    if value is None and not appended:
         return None
-    rows = [] if whole is None else whole if isinstance(whole, list) else [whole]
-    return rows + [value for _item_key, value in sorted(appended, key=lambda pair: pair[0])]
+    rows = [] if value is None else value if isinstance(value, list) else [value]
+    return rows + [item for _item_key, item in sorted(appended, key=lambda pair: pair[0])]
 
 
 def _replace_jsonl_rows(state_dir: Path, target: RouteTarget, rows) -> None:
@@ -925,6 +941,32 @@ def _write_verified_result_raw(state_dir: Path, target: RouteTarget, raw_text: s
         generation=gen,
         state=state_val,
     )
+
+
+TURN_TRIES = 5  # Reads of a turns row its job record's writer changed meanwhile, before a queued copy's write gives up.
+
+
+def _rewrite_turn(state_dir: Path, key: str, change) -> None:
+    """Write ``change(the turns row of key as a record, or None)`` (None: write nothing) back over the row it read, only
+    if no one wrote it meanwhile. In DB mode queued/<key>.json and jobs/<key>.json are that one row, and the record's
+    writers (core/jobs.py upsert_job_record, under the record lock this module cannot take: core/locks.py imports it)
+    may change it between this read and write; a runner's "running" must not go back to "queued". So the write names
+    the revision it read, and is done again on what is there when that changed. BlockingIOError (an OSError: a queued
+    file that could not be written) when the row keeps changing."""
+    for _ in range(TURN_TRIES):
+        existing = adapter.read_turn(state_dir, key)
+        doc = change(existing)
+        if doc is None:
+            return
+        try:
+            adapter.upsert_turn(state_dir, key, doc, preserve_updated_at=existing is not None, quiet=existing is not None,
+                                preserve_queued_envelope=False,
+                                expect_rev=int(existing["revision"]) if existing is not None else 0)
+            return
+        except client.Refused as exc:
+            if exc.code != "conflict" or "expected" not in (exc.detail or {}):
+                raise
+    raise BlockingIOError(f"turn {key}: its record kept changing while its queued copy was written")
 
 
 def _write_target(state_dir: Path, target: RouteTarget, value) -> None:
@@ -961,22 +1003,17 @@ def _write_target(state_dir: Path, target: RouteTarget, value) -> None:
         adapter.upsert_turn(state_dir, target.key, value if isinstance(value, dict) else {}, archived_month=target.extra)
         return
     if rk == "queued_turn":
-        existing = adapter.read_turn(state_dir, target.key)
-        if existing is not None:
-            merged = dict(existing)
-            merged["_queued_envelope"] = value
-            adapter.upsert_turn(state_dir, target.key, merged, preserve_updated_at=True, quiet=True)
-        elif isinstance(value, dict) and isinstance(value.get("job"), dict):
-            fields = dict(value["job"].get("fields") or {})
+        def queued(existing):
+            if existing is not None:
+                return {**existing, "_queued_envelope": value}
+            if isinstance(value, dict) and isinstance(value.get("job"), dict):
+                fields = dict(value["job"].get("fields") or {})
+                fields.setdefault("key", target.key)
+            else:
+                fields = dict(value) if isinstance(value, dict) else {}
             fields.setdefault("status", "queued")
-            fields.setdefault("key", target.key)
-            fields["_queued_envelope"] = value
-            adapter.upsert_turn(state_dir, target.key, fields)
-        else:
-            raw = dict(value) if isinstance(value, dict) else {}
-            raw.setdefault("status", "queued")
-            raw["_queued_envelope"] = value if isinstance(value, dict) else {}
-            adapter.upsert_turn(state_dir, target.key, raw)
+            return {**fields, "_queued_envelope": value if isinstance(value, dict) else {}}
+        _rewrite_turn(state_dir, target.key, queued)
         return
     if rk == "question":
         adapter.upsert_question(state_dir, target.key, value if isinstance(value, dict) else {})
@@ -1158,17 +1195,9 @@ def delete_routed_path(path: Path | str) -> bool:
     elif rk == "turn":
         adapter.delete_turn(state_dir, target.key)
     elif rk == "queued_turn":
-        existing = adapter.read_turn(state_dir, target.key)
-        if existing is not None and "_queued_envelope" in existing:
-            cleaned = {k: v for k, v in existing.items() if k != "_queued_envelope"}
-            adapter.upsert_turn(
-                state_dir,
-                target.key,
-                cleaned,
-                preserve_updated_at=True,
-                quiet=True,
-                preserve_queued_envelope=False,
-            )
+        _rewrite_turn(state_dir, target.key, lambda existing: (
+            {k: v for k, v in existing.items() if k != "_queued_envelope"}
+            if existing is not None and "_queued_envelope" in existing else None))
     elif rk == "question":
         adapter.delete_question(state_dir, target.key)
     elif rk == "checkpoint":
@@ -1532,12 +1561,17 @@ def json_paths(folder: Path | str, prefix: str = "") -> list[Path]:
 
 
 def has_json(folder: Path | str) -> bool:
-    """Whether ``folder`` holds any ``*.json`` (any row of its slice in DB mode)."""
+    """Whether ``folder`` holds any ``*.json`` (any row of its slice in DB mode; jobs/ counted by the service, no row
+    sent)."""
     target = Path(folder)
-    routed = list_routed_directory(target)
-    if routed is not None:
-        return bool(routed)
-    return target.is_dir() and any(target.glob("*.json"))
+    routed = route_directory(target)
+    if routed is None:
+        return target.is_dir() and any(target.glob("*.json"))
+    state_dir, route = routed
+    if route.route_kind == "turns":
+        found = adapter.call(state_dir, "table.count", {"table": "turns", "where": {"archived_month": route.prefix}})
+        return int(found.get("count", 0)) > 0
+    return bool(list_routed_directory(target))
 
 
 # Route kinds whose record is one row keyed by (kind column, key column) = (the target's sub_kind, its key).
@@ -1550,28 +1584,56 @@ _KIND_KEYED_ROWS = {
 }
 
 
-def _row_updated_at(state_dir: Path, target: RouteTarget) -> float:
-    """The ``updated_at`` column of the row behind ``target``, for a record whose own fields carry no time (a browse card's
-    binding, a node registry): the time it was last written, as a file's mtime is; 0.0 when there is no such row."""
-    if target.route_kind == "record_binding":
+# A record that is one row of its table, keyed by one column (and none other written with it: a topic's gist shares its
+# row, so a topic.json is not here and goes by the time its row was written, ``write_topic``).
+_ONE_KEY_ROWS = {"question": ("questions", "token"), "checkpoint": ("checkpoints", "job_key"),
+                 "project": ("projects", "project_id"), "topic_alias": ("topic_aliases", "alias_hash")}
+
+
+def _logged_at(state_dir: Path, table: str, entity_id: str) -> float | None:
+    """The service's time of the newest write its change log keeps of a row (every upsert and delete logs one, whatever
+    ``updated_at`` the writer put in the row); None when it keeps none (a row the import wrote)."""
+    rows = adapter.call(state_dir, "table.list", {"table": "changes", "limit": 1, "order_by": ["seq DESC"],
+                                                  "where": {"entity_type": table, "entity_id": entity_id}}).get("rows")
+    return float(rows[0]["ts"]) if rows else None
+
+
+def _row_written_at(state_dir: Path, target: RouteTarget) -> float | None:
+    """When the row behind ``target`` was last written, as its file's mtime says (0.0: no such row); None for a record
+    kept in a row or document with others (a memory file, a pin list, a turn), whose own time fields say."""
+    rk = target.route_kind
+    if rk == "record_binding":
         row = _find_record_binding_row(state_dir, target)
-    elif target.route_kind == "runtime_jsonl":
+        if row is None:
+            return 0.0
+        logged = _logged_at(state_dir, "channel_bindings", f"{row['binding_kind']}:{row['entity_id']}")
+        return logged if logged is not None else codecs.as_float(row.get("updated_at"), 0.0)
+    if rk == "runtime_jsonl":  # Its rows are stamped with the time each was written (encode_runtime_row).
         appended = adapter.list_all(state_dir, "accounts_runtime", where=_appended_rows(target), columns="summary")
         whole = adapter.call(state_dir, "table.get", {"table": "accounts_runtime", "columns": "summary",
                                                       "key": {"kind": target.sub_kind, "item_key": target.key}}).get("row")
         stamps = [codecs.as_float(found.get("updated_at"), 0.0) for found in [*appended, whole] if found]
         return max(stamps, default=0.0)
-    elif target.route_kind in _KIND_KEYED_ROWS:
-        table, kind_col, key_col = _KIND_KEYED_ROWS[target.route_kind]
-        row = adapter.call(state_dir, "table.get", {"table": table, "key": {kind_col: target.sub_kind, key_col: target.key},
-                                                    "columns": "summary"}).get("row")
+    if rk in _KIND_KEYED_ROWS:
+        table, kind_col, key_col = _KIND_KEYED_ROWS[rk]
+        key = {kind_col: target.sub_kind, key_col: target.key}
+    elif rk in _ONE_KEY_ROWS:
+        table, column = _ONE_KEY_ROWS[rk]
+        key = {column: target.key}
+    elif rk == "project_item":
+        table, key = "project_items", {"project_id": target.extra, "kind": target.sub_kind, "item_id": target.key}
     else:
-        row = None
+        return None
+    logged = _logged_at(state_dir, table, ":".join(str(value) for value in key.values()))  # In the table's key order.
+    if logged is not None:
+        return logged
+    row = adapter.call(state_dir, "table.get", {"table": table, "key": key, "columns": "summary"}).get("row")
     return codecs.as_float((row or {}).get("updated_at"), 0.0)
 
 
 def mtime(path: Path | str) -> float:
-    """Modification epoch seconds of ``path``, reading the DB row's ``updated_at`` for allowlisted DB-mode files."""
+    """Modification epoch seconds of ``path``; for an allowlisted DB-mode file the time its row was last written
+    (``_row_written_at``), and for a record sharing a row its own time field. 0.0 when it is not there."""
     target = Path(path)
     routed = route_path(target)
     if routed is not None:
@@ -1579,13 +1641,16 @@ def mtime(path: Path | str) -> float:
         val = _read_target(state_dir, desc)
         if val is None:
             return 0.0
+        written = _row_written_at(state_dir, desc)
+        if written is not None:
+            return written
         if isinstance(val, dict):
             for key in ("updated_at", "created_at", "at", "saved_at"):
                 raw = val.get(key)
                 ts = codecs.as_float(raw, 0.0)
                 if ts > 0:
                     return ts
-        return _row_updated_at(state_dir, desc)
+        return 0.0
     try:
         return target.stat().st_mtime
     except OSError:

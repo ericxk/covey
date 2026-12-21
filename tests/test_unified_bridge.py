@@ -738,6 +738,23 @@ class TaskRunnerPartsTests(UnifiedCase):
         self.assertEqual(storage_watch.snapshot()['full']['error'], 'Disk quota exceeded')
         self.assertTrue(any('bot-identity.json update skipped' in line for line in logs), logs)
 
+    def test_init_target_keeps_the_binding_while_the_state_service_refuses_a_metadata_write(self):
+        from covey.state import client as state_client
+
+        identity_path = self.ctx.state_dir / 'bot-identity.json'
+        identity_path.write_text(json.dumps({'app_id': 'cli_same', 'owner': 'owner', 'profile': self.ctx.profile,
+                                             'schema_version': 1, 'owner_name': 'Alice'}), encoding='utf-8')
+        logs = []
+        self.app.runtime.log_sink = logs.append
+        renamed = {'appId': 'cli_same', 'verified': True,
+                   'identities': {'user': {'openId': 'owner', 'status': 'ready', 'userName': 'Alice2'}}}
+        with mock.patch('covey.app.unified.run_json', return_value=renamed), \
+                mock.patch.object(self.app, 'bot_open_id', return_value=''), \
+                mock.patch('covey.app.unified.write_json', side_effect=state_client.Refused('busy', 'switching modes')):
+            self.app.init_target(self.ctx)
+        self.assertEqual(self.app.runtime.owner_open_id, 'owner')
+        self.assertTrue(any('bot-identity.json update skipped' in line for line in logs), logs)
+
     def test_main_continues_when_bridge_pid_write_hits_quota(self):
         import errno
         from covey.app.unified import UnifiedBridgeApp

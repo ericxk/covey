@@ -22,7 +22,8 @@ import threading
 import time
 from typing import Any
 
-from covey.core import env as cenv, inbound_ledger, owner_identity, paths, plugin_store, sidebar_store, state_router
+from covey.core import env as cenv, inbound_ledger, owner_identity, paths, plugin_store, sidebar_store, state_adapter, state_router
+from covey.state import client as state_client
 from covey.app import old_paths
 from covey.app.app import BridgeApp
 from covey.app.channels.plain_presenter import PlainPresenter
@@ -599,6 +600,11 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             else:
                 self.init_local_target(ctx)
                 self.runtime.connection_health = {'status': 'none'}
+            if state_adapter.is_db_mode(ctx.state_dir):
+                try:  # A restored or imported database starts with no identity mirror on disk.
+                    state_adapter.refresh_identity_mirrors(ctx.state_dir)
+                except (OSError, *state_adapter.UNAVAILABLE) as exc:
+                    self.runtime.log(f'identity mirrors not refreshed ({type(exc).__name__}: {exc})')
             self.harnesses[self.topics.default].ensure_started(ctx)  # The first job does not check again.
             self.log_startup(ctx)
             self.runtime.jobs.counter = max_job_id(ctx.state_dir)
@@ -720,7 +726,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         if persisted != save:
             try:
                 write_json(path, save)
-            except OSError as exc:
+            except (OSError, state_client.Refused) as exc:  # Refused: the state service is busy or changing modes.
                 storage_watch.note_failure(exc, "bot-identity.json", path=path)
                 if persisted.get('app_id') == actual and persisted.get('owner') == owner:
                     self.runtime.log(f"bot-identity.json update skipped ({storage_watch.reason(exc)}); keeping persisted binding")

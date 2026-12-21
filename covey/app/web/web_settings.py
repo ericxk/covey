@@ -81,7 +81,8 @@ from covey.core import assist as assist_records
 from covey.core import autonomy_scope, budgets, butler, butler_settings, file_cache, home as homes, home_files, night_auto_advance, projects, repomap, web_sync
 from covey.core.defaults import EFFORT_ORDER
 from covey.core import home_switch as switch_records
-from covey.core import memstore, role_rules, state_router
+from covey.core import memstore, role_rules, state_adapter, state_router
+from covey.core.statuses import RUNNING
 from covey.app.launch import home_switch
 from covey.app.memory import rule_layers
 from covey.app.worktrees import (KEPT, PRUNE_MAX, REMOVED, UNFINISHED, WORKTREE_SECONDS, prune_worktrees, removals, scans_done,
@@ -715,10 +716,13 @@ class WebSettings:
         aliases are read from the registry only when its mtime moved, kept in between (``node_aliases``)."""
         from covey.core import nodes
         registry = nodes.nodes_dir(state) / "registry.json"
-        stamp = file_cache.stamp(registry)  # A row of the 状态服务 in DB mode: its content's stamp.
         kept = self.node_aliases
-        if kept is None or kept[0] != (str(state), stamp):
-            kept = self.node_aliases = ((str(state), stamp), [alias for alias in nodes.active(state) if nodes.ALIAS.match(alias)])  # Never raises: read_object.
+        try:
+            stamp = file_cache.stamp(registry)  # A row of the 状态服务 in DB mode: its content's stamp.
+            if kept is None or kept[0] != (str(state), stamp):
+                kept = self.node_aliases = ((str(state), stamp), [alias for alias in nodes.active(state) if nodes.ALIAS.match(alias)])
+        except state_adapter.UNAVAILABLE:  # Not answered now: the aliases as last read, none before a first read.
+            kept = kept or ((str(state), None), [])
         return [nodes.node_dir(state, alias) / name for alias in kept[1] for name in ("link.json", "latest.json", "minutes")]
 
     @staticmethod
@@ -850,11 +854,20 @@ class WebSettings:
     @classmethod
     def stamp(cls, path):
         """One path's stamp as ``stamps`` has it: (mtime_ns, size), the minute for one that changes all the time (``coarse``), 0 when
-        it is not there. A file or folder a DB-mode state directory keeps in the 状态服务 has its content's stamp instead."""
-        if state_router.is_routed(path):
-            return file_cache.stamp(path) or 0
-        if state_router.route_directory(path) is not None:
-            return tuple(sorted(file_cache.stamps(path).items()))
+        it is not there. A file or folder a DB-mode state directory keeps in the 状态服务 has its content's stamp instead (0
+        while the service does not answer, as a path not there: looked at again the next second); DB mode keeps no
+        jobs/.index, and the running turns (what ``live_counts`` reads) stand for it."""
+        try:
+            if path.parts[-2:] == ("jobs", ".index") and state_adapter.is_db_mode(path.parents[1]):
+                rows = state_adapter.list_all(path.parents[1], "turns", where={"status": {"in": sorted(RUNNING)}},
+                                              columns="summary")
+                return tuple(sorted(str(row["job_key"]) for row in rows))
+            if state_router.is_routed(path):
+                return file_cache.stamp(path) or 0
+            if state_router.route_directory(path) is not None:
+                return tuple(sorted(file_cache.stamps(path).items()))
+        except state_adapter.UNAVAILABLE:
+            return 0
         try:
             stat = path.stat()
         except OSError:

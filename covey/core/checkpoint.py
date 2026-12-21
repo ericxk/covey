@@ -223,13 +223,18 @@ def load_checkpoint(path: Path) -> dict:
     and remembered); Unreadable when the disk failed this read or the file changed while it was read and did not parse."""
     target = Path(path)
     try:
-        handled, found = state_router.read_routed_json(target)
+        handled, text = state_router.read_routed_text(target)
     except FileNotFoundError:
         return {}
     except state_adapter.UNAVAILABLE as exc:  # Not read now, not absent: the index keeps the row and reads it again.
         LOG.warning("checkpoint read failed (state service %s): %s", type(exc).__name__, target.name)
         raise Unreadable(f"{target.name}: the state service did not answer ({type(exc).__name__})") from exc
     if handled:
+        size = len(text.encode("utf-8"))
+        if size > MAX_CHECKPOINT_BYTES:  # As a file that large and read_checkpoint_bytes: refused, not read.
+            LOG.warning("checkpoint refused (too large: %d > %d bytes): %s", size, MAX_CHECKPOINT_BYTES, target.name)
+            return {}
+        found = json.loads(text)
         if not isinstance(found, dict):
             LOG.warning("checkpoint refused (not a JSON object): %s", target.name)
             return {}

@@ -30,7 +30,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.butler.track_judge import Failed
 from covey.cards import first_import as cards
 from covey.core import first_import as imports
-from covey.core import history_index, import_candidates, knowledge, limits, memory_gate, memory_review, welcome
+from covey.core import history_index, import_candidates, knowledge, limits, memory_gate, memory_review, state_router, welcome
 from covey.core import home as homes
 from covey.core.card_sequence import file_card, reserve
 from covey.core.state import claim_once, utc_now_iso
@@ -100,7 +100,8 @@ class FirstImport:
         state = self.runtime.state_dir
         if state is None or imports.read_card(state).get("state") in (SENT, UNCERTAIN):
             return ()
-        if imports.folder(state).is_dir() or welcome.read(state).get("state") in (welcome.PENDING, welcome.SENDING):
+        # An import's record in the folder (in DB mode a row: the folder is not on disk).
+        if state_router.has_json(imports.folder(state)) or welcome.read(state).get("state") in (welcome.PENDING, welcome.SENDING):
             return (("first_import", self.run),)
         return ()
 

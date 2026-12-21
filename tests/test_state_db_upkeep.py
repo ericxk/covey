@@ -5,6 +5,7 @@ monthly archive see the records the database keeps. Each case runs the productio
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import tarfile
 import threading
@@ -73,9 +74,37 @@ class AppendedLinesTest(unittest.TestCase):
     def test_a_service_that_does_not_answer_is_no_empty_index(self):
         state = db_home(self).state
         record_session(state, "claude", "s1")
-        with mock.patch.object(state_adapter, "read_runtime", side_effect=client.Refused("busy", "busy")):
+        with mock.patch.object(state_adapter, "list_runtime", side_effect=client.Refused("busy", "busy")):
             with self.assertRaises(client.Refused):
                 agent_history.covey_sessions(state)  # Empty would import Covey's own sessions as the owner's.
+
+    def test_a_whole_write_between_a_reads_two_calls_is_read_again(self):
+        state = db_home(self).state
+        path = state / "session_index.jsonl"
+        state_adapter.upsert_runtime(state, "session_index", "default", [{"session_id": "imported"}])
+        record_session(state, "claude", "s1")
+        listing, rewrites = state_adapter.list_runtime, []
+
+        def rewrite():  # Another process's whole-file write (it takes the appended rows in) after this read took the array.
+            rewrites.append(path)
+            state_router.write_routed_text(path, "".join(json.dumps({"session_id": sid}) + "\n"
+                                                         for sid in ("imported", "s1", f"s{len(rewrites) + 1}")))
+
+        def once(*args, **kwargs):
+            if not rewrites:
+                rewrite()
+            return listing(*args, **kwargs)
+
+        def always(*args, **kwargs):
+            rewrite()
+            return listing(*args, **kwargs)
+
+        with mock.patch.object(state_adapter, "list_runtime", once):
+            lines = state_router.read_text(path).splitlines()
+        self.assertEqual([json.loads(line)["session_id"] for line in lines], ["imported", "s1", "s2"])
+        with mock.patch.object(state_adapter, "list_runtime", always):
+            with self.assertRaises(BlockingIOError):  # Writes that keep coming: not read, rather than read torn.
+                state_router.read_text(path)
 
     def test_a_file_mode_index_is_written_as_before(self):
         state = file_home(self).state
@@ -236,7 +265,9 @@ class FileModeBackupTest(unittest.TestCase):
     def test_a_file_mode_backup_holds_no_database(self):
         state = file_home(self).state
         write_json(state / "repos.json", {"repos": {}})
-        archive = backup.create_backup(state)
+        # Nor a folder on this host's cache for a database copy it does not make.
+        with mock.patch.object(local_paths, "state_cache_dir", side_effect=AssertionError("a database copy's folder")):
+            archive = backup.create_backup(state)
         self.assertEqual(sorted(members(archive)), ["repos.json"])
         metadata = read_json(archive.with_name(archive.name.removesuffix(".tar.gz") + ".metadata.json"))
         self.assertNotIn("state_db", metadata)
@@ -266,16 +297,29 @@ class CleanupTest(unittest.TestCase):
         self.assertEqual(find_job_record(self.state, "old")["final_text"], "归档前")
 
     def test_scratch_rows_go_by_their_last_write_or_their_lifetime(self):
-        later = time.time() + 8 * DAY
         write_json(self.state / "turn-ends" / "old.json", {"job": "k1"})
-        write_json(self.state / "turn-ends" / "fresh.json", {"job": "k2", "at": later - 3600})
+        # A time in its fields does not keep it: as a file's mtime, its last write does.
+        write_json(self.state / "turn-ends" / "fresh.json", {"job": "k2", "at": time.time() + 30 * DAY})
         inbound_ledger.note(self.state, "om_old", "replied")
-        plan = maintain(self.state, apply=True, idle=lambda: True, backup=False, now=later)
+        maintain(self.state, apply=True, idle=lambda: True, backup=False, now=time.time() + DAY)
+        self.assertTrue(state_router.exists(self.state / "turn-ends" / "old.json"))
+        plan = maintain(self.state, apply=True, idle=lambda: True, backup=False, now=time.time() + 8 * DAY)
         self.assertEqual(sorted(Path(path).name.removesuffix(".json") for path in plan["remove_temporary"]),
-                         sorted(["old", inbound_ledger.marker(self.state, "om_old").name]))
-        self.assertFalse(state_router.exists(self.state / "turn-ends" / "old.json"))
-        self.assertTrue(state_router.exists(self.state / "turn-ends" / "fresh.json"))
+                         sorted(["fresh", "old", inbound_ledger.marker(self.state, "om_old").name]))
+        self.assertFalse(state_router.exists(self.state / "turn-ends" / "fresh.json"))
         self.assertEqual(inbound_ledger.entry(self.state, "om_old"), {})
+
+    def test_a_rows_time_is_its_last_write_whatever_its_fields_say(self):
+        start = time.time()
+        bare = self.state / "checkpoints" / "k1.json"
+        write_json(bare, {"phase": "一"})  # No time field at all.
+        self.assertGreaterEqual(state_router.mtime(bare), start)
+        made = self.state / "interaction-deliveries" / "tok1.json"
+        write_json(made, {"created_at": 1700000000.0, "status": "pending", "topic_id": "t1"})
+        write_json(made, {"created_at": 1700000000.0, "status": "delivered", "topic_id": "t1"})
+        self.assertGreaterEqual(state_router.mtime(made), start)
+        state_router.unlink(bare)
+        self.assertEqual(state_router.mtime(bare), 0.0)
 
     def test_an_ended_project_goes_with_its_items(self):
         record = projects.new_record(chat_id="oc_1", name="旧专项", project_id="abcdef")
@@ -380,7 +424,17 @@ class AntigravityTest(unittest.TestCase):
                                                     "harness_id": "agy", "model": "gemini-4-neon"})
         agy_accounts.invalidate_topic_counts(state)
         self.assertEqual(agy_accounts.topic_counts(state), {"gemini": {"主号": 1}})
-        with mock.patch("os.scandir", side_effect=AssertionError("topics/ scanned again")):
+        topics_root, real_scandir = os.path.realpath(state / "topics"), os.scandir
+
+        def scandir(path="."):
+            # topics/ and what is under it only: on the way the accounts' log folder and a sandbox HOME's look-up
+            # (core/private_home.py) list folders of their own.
+            real = os.path.realpath(path)
+            if real == topics_root or real.startswith(topics_root + os.sep):
+                raise AssertionError(f"topics/ scanned again: {path}")
+            return real_scandir(path)
+
+        with mock.patch("os.scandir", side_effect=scandir):
             self.assertEqual(agy_accounts.topic_counts(state), {"gemini": {"主号": 1}})
         records.bind("10000000-0000-4000-8000-000000000002", "副号")  # A new binding is seen at once.
         (folder / agy_accounts.SESSION_FILE).write_text("10000000-0000-4000-8000-000000000002", encoding="utf-8")

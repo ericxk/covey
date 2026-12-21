@@ -407,7 +407,11 @@ class DeployQueueTests(DeployFixture):
         self.assertIn("CLIENT_PROTO=1", out["pre"]["state_mode"][0])
         ok_sha = commit_with_version("CLIENT_PROTO = 2\n", "proto2")
         code, out = self.check(env, "--commit", ok_sha)
-        self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (0, True, None), out)
+        # A release that speaks to the database passes this check; with no 状态服务 answering here, the records are unread
+        # and nothing says a restart is safe, so it waits for that instead.
+        self.assertEqual((code, out["ok"], out["pre"].get("state_mode")), (1, False, None), out)
+        self.assertIn("did not answer", out["pre"]["records_unread"])
+        self.assertIn("'records_unread'", out["error"])
         # Mode file (and missing mode.json) pass on both old CLIENT_PROTO=1 and HEAD.
         mode_file.write_text('{"mode": "file", "flip_hold": false, "mode_epoch": 2}')
         for rev in (old_sha, "HEAD"):

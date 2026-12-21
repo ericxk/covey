@@ -33,7 +33,7 @@ from covey.app.butler import butler_asks, butler_projects, butler_topics
 from covey.app.butler.butler_env import reply
 from covey.app.butler.butler_handoff import Asked, build_handoff
 from covey.app.project import project_loop
-from covey.core import collab_records, projects, turn_source
+from covey.core import collab_records, projects, state_router, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.history_storage import append_history, maybe_save_full_text
 from covey.core.jobs import find_job_record
@@ -196,7 +196,7 @@ def send(env, request, pid, record, *, owner) -> dict:
         # Nothing reached the other lead: no record is left to say it went (the same words may go again later), and a
         # member topic's hand-back linked for it ends with why.
         with resource_lock("butler-ask", str(path)):
-            path.unlink(missing_ok=True)
+            state_router.unlink(path)  # In DB mode a row of the database.
         if (linked or stale) and getattr(env, "collab", None) is not None:
             env.collab.handover_settled(ctx, chat, handover=key, helper=lead_topic, reason="没有提交给对方")
         raise ValueError(f"专项「{name}」负责人的下一轮没有提交：{refused or '模型配置无法确认'}。这次没有转。")

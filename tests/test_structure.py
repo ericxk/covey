@@ -14,7 +14,6 @@ scripts in bin/ as real processes. scripts/test_map.py runs this module for ever
 """
 
 import ast
-import bisect
 import importlib
 import importlib.util
 import inspect
@@ -29,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor
 from operator import attrgetter
 from pathlib import Path
 
-from support import REPO
+from support import REPO, routed_scan
 from support.source_cache import parse, read, walk
 from support.source_imports import imported_modules, imports, load_time_imports, module_name
 from support.world import UnifiedCase
@@ -2376,33 +2375,11 @@ def restart_cells() -> dict:
 # the service and the import with its check touch them as files.
 ROUTED_FILE_OWNERS = ("core/state_router.py", "core/state_adapter.py", "state/", "service/state_import.py",
                       "service/state_verify.py")
-ROUTED_PATH_CALLS = frozenset({"exists", "is_file", "is_dir", "read_text", "read_bytes", "write_text", "write_bytes", "unlink",
-                               "stat", "lstat", "open", "iterdir", "glob", "rglob", "touch", "chmod", "rename", "replace"})
-ROUTED_OS_CALLS = frozenset({"open", "stat", "lstat", "scandir", "listdir", "unlink", "remove", "replace", "rename", "chmod",
-                             "utime"})
-ROUTING_WORDS = re.compile(r"\b(state_router|state_adapter|is_db_mode|is_routed|route_path|route_directory)\b")
-
-
-def _path_shape(node, names) -> str:
-    """The path ``node`` makes, its constant parts kept and the others ``x`` (``^`` where a directory not known starts):
-    ``state / "jobs" / f"{key}.json"`` is ``^/jobs/x.json``."""
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        return _path_shape(node.left, names) + "/" + _path_shape(node.right, names)
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.JoinedStr):
-        return "".join(part.value if isinstance(part, ast.Constant) else "x" for part in node.values)
-    if isinstance(node, ast.Name):
-        return names.get(node.id, "^")
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Path" and node.args:
-        return _path_shape(node.args[0], names)
-    return "^"
-
-
-def routed_file_calls(source, rel) -> list[str]:
-    """``rel:line function call shape`` of each filesystem call of ``source`` on a path a DB-mode state directory keeps as
-    a database row (its shape under the state directory is allowlisted in core/state_codecs.py), in a function that never
-    asks the routing layer (state_router, state_adapter, is_db_mode ...): in DB mode it reads a file that is not there."""
+def routed_file_calls(sources: dict[str, str]) -> list[str]:
+    """``rel:line function call shape`` of each filesystem call of ``sources`` (path under covey/ -> text) on a path a
+    DB-mode state directory keeps as a database row, the path seen through constants, path helpers and ``self``
+    attributes of any of them, unless a routing answer guards the call or routed_scan.READERS names its function
+    (tests/support/routed_scan.py)."""
     from covey.core import state_codecs
 
     def routed(shape):
@@ -2410,48 +2387,13 @@ def routed_file_calls(source, rel) -> list[str]:
         return bool(relpath) and (state_codecs.classify_state_relpath(relpath) is not None
                                   or state_codecs.classify_state_dir(relpath) is not None)
 
-    tree, lines = parse(source, rel), source.splitlines()
-    functions = []  # The module's functions and methods, nested ones counted as their outer one's.
+    def name_of(rel):
+        return "covey." + rel[:-3].replace("/", ".").removesuffix(".__init__")
 
-    def collect(body):
-        for node in body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                functions.append(node)
-            elif isinstance(node, ast.ClassDef):
-                collect(node.body)
-
-    collect(tree.body)
-    functions.sort(key=attrgetter("lineno"))
-    starts = [function.lineno for function in functions]
-    nodes = {id(function): ([], []) for function in functions}  # (assignments, calls)
-    for node in walk(tree):  # One pass over the module (walk caches it for the other checks).
-        if isinstance(node, (ast.Assign, ast.Call)):
-            at = bisect.bisect_right(starts, node.lineno) - 1
-            if at >= 0 and node.lineno <= functions[at].end_lineno:
-                nodes[id(functions[at])][isinstance(node, ast.Call)].append(node)
-    found = []
-    for function in functions:
-        assigns, calls = nodes[id(function)]
-        if not calls or ROUTING_WORDS.search("\n".join(lines[function.lineno - 1:function.end_lineno])):
-            continue
-        names = {}
-        for node in sorted(assigns, key=attrgetter("lineno")):
-            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-                shape = _path_shape(node.value, names)
-                if shape != "^":
-                    names[node.targets[0].id] = shape
-        for node in sorted(calls, key=attrgetter("lineno")):
-            call, target = node.func, None
-            if isinstance(call, ast.Attribute) and isinstance(call.value, ast.Name) and call.value.id == "os":
-                target = node.args[0] if call.attr in ROUTED_OS_CALLS and node.args else None
-            elif isinstance(call, ast.Attribute) and call.attr in ROUTED_PATH_CALLS:
-                target = call.value
-            elif isinstance(call, ast.Name) and call.id == "open" and node.args:
-                target = node.args[0]
-            if target is not None and routed(_path_shape(target, names)):
-                name = call.attr if isinstance(call, ast.Attribute) else call.id
-                found.append(f"{rel}:{node.lineno} {function.name} {name} {_path_shape(target, names)}")
-    return found
+    shapes = routed_scan.Shapes({name_of(rel): routed_scan.Module(name_of(rel), rel, parse(text, rel))
+                                 for rel, text in sources.items()}, routed)
+    return [line for rel in sources if not rel.startswith(ROUTED_FILE_OWNERS)
+            for line in routed_scan.scan(shapes, shapes.modules[name_of(rel)], routed_scan.READERS)]
 
 
 class RoutedFileTest(unittest.TestCase):
@@ -2460,13 +2402,11 @@ class RoutedFileTest(unittest.TestCase):
     DB mode, finds no file there. tests/support/state_db.py DiskGuard checks the same while the DB-mode tests run."""
 
     def test_no_bare_file_call_on_a_path_the_database_keeps(self):
-        found = []
-        for path in sorted(PACKAGE.rglob("*.py")):
-            rel = path.relative_to(PACKAGE).as_posix()
-            if not rel.startswith(ROUTED_FILE_OWNERS):
-                found += routed_file_calls(read(path), rel)
+        found = routed_file_calls({path.relative_to(PACKAGE).as_posix(): read(path) for path in sorted(PACKAGE.rglob("*.py"))})
         self.assertEqual(found, [], "DB 模式下这些路径是库里的行：改用 core/state_router.py 的 exists/read_text/json_paths/"
-                                    "unlink/is_dir/mtime（或先判断 is_db_mode）")
+                                    "unlink/is_dir/mtime/secure_file（或放进 is_db_mode、is_routed 判断的分支）；helper 返回的"
+                                    "路径同样算；确是盘上自己的文件（如 runs/<键>/ 下）就登记进 tests/support/routed_scan.py "
+                                    "READERS 写明原因")
 
     def test_the_scan_finds_each_kind_of_bare_call(self):
         bad = textwrap.dedent('''
@@ -2487,9 +2427,91 @@ class RoutedFileTest(unittest.TestCase):
             def elsewhere(state):
                 return (state / "topics" / "t1" / "history.jsonl").exists()
         ''')
-        self.assertEqual([line.split(" ", 1)[1] for line in routed_file_calls(bad, "x.py")], [
+        self.assertEqual([line.split(" ", 1)[1] for line in routed_file_calls({"core/x.py": bad})], [
             "listed glob ^/jobs", "read open ^/session_index.jsonl", "named exists ^/questions/x.json",
-            "named stat ^/questions/x.json"])
+            "named stat ^/questions/x.json",
+            "asked is_dir ^/jobs"])  # Naming state_router does not excuse a bare call that no routing answer guards.
+
+    def test_the_scan_follows_path_helpers_and_lets_be_only_guarded_calls(self):
+        guards = textwrap.dedent('''
+            import hashlib, json, os, shutil
+            from pathlib import Path
+            from covey.core import state_adapter, state_router
+            OWNER_CHAT = "owner-chat.json"
+            def _path(ctx, backend, sid):
+                key = hashlib.sha256(json.dumps([backend, sid]).encode()).hexdigest()
+                folder = Path(ctx.state_dir) / "native-session-guards"
+                if folder.is_symlink():
+                    raise ValueError("bad")
+                return folder / (key + ".json")
+            def blocked(ctx, backend, sid):
+                return bool(sid) and _path(ctx, backend, sid).exists()
+            def finish(ctx, backend, sid):
+                path = _path(ctx, backend, sid)
+                path.unlink()
+            def owner(state_dir):
+                base = Path(state_dir)
+                for path in (base / "owner-identity.json", base / OWNER_CHAT):
+                    path.stat()
+            def commented(state, tid):
+                # state_router.exists would be right here; the comment says so but the code does not.
+                return (state / "topics" / tid / "topic.json").exists()
+            def moved(state, tmp):
+                os.replace(tmp, state / "jobs" / "k.json")
+                shutil.copy2(state / "questions" / "q.json", tmp)
+                return os.path.exists(state / "jobs" / "k.json")
+            def guarded_if(state, path):
+                if state_router.is_routed(path):
+                    return state_router.read_text(path)
+                return path.read_text()
+            def guarded_branch(state):
+                path = state / "jobs" / "k.json"
+                if state_adapter.is_db_mode(state):
+                    return state_router.exists(path)
+                else:
+                    return path.exists()
+            def guarded_flag(state):
+                db = state_adapter.is_db_mode(state)
+                path = state / "jobs" / "k.json"
+                return state_router.exists(path) if db else path.exists()
+            def guarded_handled(state):
+                path = state / "jobs" / "k.json"
+                handled, raw = state_router.read_routed_json(path)
+                if not handled:
+                    raw = json.loads(path.read_text())
+                if not state_router.delete_routed_path(path):
+                    path.unlink()
+                return raw
+            def half_asked(state):
+                path = state / "jobs" / "k.json"
+                if state_adapter.is_db_mode(state):
+                    state_router.unlink(path)
+                path.exists()
+            def listed_rows(state):
+                for path in state_router.json_paths(state / "questions"):
+                    path.read_text()
+            class Store:
+                def __init__(self, state):
+                    self.folder = Path(state) / "native-session-guards"
+                def file(self, sid):
+                    return self.folder / f"{sid}.json"
+                def gone(self, sid):
+                    self.file(sid).unlink()
+        ''')
+        other = textwrap.dedent('''
+            from covey.core import guards
+            from covey.core.guards import _path
+            def elsewhere(ctx):
+                return guards._path(ctx, "b", "s").exists() or _path(ctx, "b", "s").is_file()
+        ''')
+        found = routed_file_calls({"core/guards.py": guards, "core/other.py": other})
+        self.assertEqual([line.split(" ", 1)[1] for line in found], [
+            "blocked exists ^/native-session-guards/x.json", "finish unlink ^/native-session-guards/x.json",
+            "owner stat ^/owner-identity.json", "commented exists ^/topics/x/topic.json",
+            "moved replace ^/jobs/k.json", "moved copy2 ^/questions/q.json", "moved exists ^/jobs/k.json",
+            "half_asked exists ^/jobs/k.json", "listed_rows read_text ^/questions/x.json",
+            "gone unlink ^/native-session-guards/x.json",
+            "elsewhere exists ^/native-session-guards/x.json", "elsewhere is_file ^/native-session-guards/x.json"])
 
 
 class MidStateTest(unittest.TestCase):

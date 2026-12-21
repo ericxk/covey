@@ -36,20 +36,23 @@ _CLIENTS_LOCK = threading.Lock()
 _CLIENTS: dict[tuple[str, str], client.Client] = {}
 
 
-def _stat_sig(path: Path) -> tuple[int, int, int, int, int] | None:
-    try:
-        st = os.stat(path)
-    except OSError:
-        return None
-    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode)
-
-
 def mode_of(state_dir: Path | str) -> str:
-    """Return ``"db"`` when ``<state_dir>/state/mode.json`` declares ``mode == "db"``, otherwise ``"file"``."""
+    """``"db"`` when ``<state_dir>/state/mode.json`` says ``db``; ``"file"`` when it says ``file`` or is not there. One
+    that is there but cannot be read or understood (written half, EIO or ESTALE on a network disk, a mode unknown) is
+    never taken for ``file``: records would go to the disk while the database keeps the rest. The mode this process read
+    of it before stays (logged); with none read yet, client.Unreachable (an OSError: what a caller does when the service
+    does not answer)."""
     root = Path(state_dir)
     mode_file = root / place.FOLDER / place.MODE
-    sig = _stat_sig(mode_file)
     cache_key = os.fspath(root)
+    try:
+        st = os.stat(mode_file)
+    except (FileNotFoundError, NotADirectoryError):
+        sig = None
+    except OSError as exc:
+        return _mode_unknown(cache_key, mode_file, exc)
+    else:
+        sig = (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode)
     with _MODE_LOCK:
         cached = _MODE_CACHE.get(cache_key)
         if cached is not None and cached[0] == sig:
@@ -60,13 +63,24 @@ def mode_of(state_dir: Path | str) -> str:
             if not stat.S_ISREG(sig[4]) or sig[3] > MODE_BYTES:  # A FIFO would block the open.
                 raise ValueError(f"not a regular file within {MODE_BYTES} bytes")
             doc = place.load(mode_file)
-            if isinstance(doc, dict) and doc.get("mode") == "db":
-                mode = "db"
+            mode = "file" if doc is None else doc.get("mode")  # None: removed since the stat.
+            if mode not in ("file", "db"):
+                raise ValueError(f"no known mode in it: {mode!r}")
         except (OSError, ValueError) as exc:
-            _LOG.warning("state mode.json unreadable at %s: %s", mode_file, exc)
+            return _mode_unknown(cache_key, mode_file, exc)
     with _MODE_LOCK:
         _MODE_CACHE[cache_key] = (sig, mode)
     return mode
+
+
+def _mode_unknown(cache_key: str, mode_file: Path, exc: Exception) -> str:
+    """``mode_of`` of a mode.json that is there and not read: the mode read of it before, else client.Unreachable."""
+    with _MODE_LOCK:
+        cached = _MODE_CACHE.get(cache_key)
+    if cached is not None:
+        _LOG.warning("state mode.json unreadable at %s (%s): keeping mode %s read before", mode_file, exc, cached[1])
+        return cached[1]
+    raise client.Unreachable(f"state mode unknown: {mode_file} cannot be read ({type(exc).__name__}: {exc})") from exc
 
 
 def is_db_mode(state_dir: Path | str) -> bool:
@@ -154,6 +168,28 @@ def list_all(
     return rows
 
 
+
+def list_by_key(state_dir: Path | str, table: str, key_col: str, where: dict | None = None,
+                columns: str = "full") -> list[dict]:
+    """``list_all`` of a table keyed by the one column ``key_col``, paged by that key (``key_col > the last one``) rather
+    than by offset: a row deleted between two pages moves no later row out of them. For a reader that takes a row
+    missing from the listing for one gone (core/turn_index.py)."""
+    rows: list[dict] = []
+    last = None
+    while True:
+        page_where = dict(where or {})
+        if last is not None:
+            page_where[key_col] = {"gt": last}
+        payload: dict = {"table": table, "limit": wire.PAGE_ROWS, "columns": columns, "order_by": [f"{key_col} ASC"]}
+        if page_where:
+            payload["where"] = page_where
+        res = call(state_dir, "table.list", payload)
+        batch = res.get("rows") or []
+        rows.extend(batch)
+        if not res.get("more") or not batch:
+            return rows
+        last = batch[-1][key_col]
+
 def _sync_identity_mirror(state_dir: Path, key: str, value) -> None:
     """Maintain low-frequency read-only disk mirrors solely for the three identity singletons."""
     filename = codecs.IDENTITY_MIRROR_FILES.get(key)
@@ -210,8 +246,29 @@ def kv_put(state_dir: Path | str, namespace: str, key: str, value, quiet: bool =
 
 
 def kv_delete(state_dir: Path | str, namespace: str, key: str, quiet: bool = False) -> int:
+    filename = codecs.IDENTITY_MIRROR_FILES.get(key) if namespace == "identity" else None
+    if filename is not None:  # The mirror first: one left would tell a reader while the service is away of an owner gone.
+        (Path(state_dir) / filename).unlink(missing_ok=True)
     res = call(state_dir, "kv.delete", {"namespace": namespace, "key": key, "quiet": bool(quiet)})
     return int(res.get("deleted", 0))
+
+
+def identity_mirror(state_dir: Path | str, filename: str) -> dict | None:
+    """The disk copy ``_sync_identity_mirror`` keeps of an identity file, for a reader while the service does not answer
+    (service/down_notice.py); None when there is none. ValueError when it is not a JSON object."""
+    return place.load(Path(state_dir) / filename)
+
+
+def refresh_identity_mirrors(state_dir: Path | str) -> None:
+    """Each identity mirror made again from the database, one the database does not have removed: a Bridge of a DB-mode
+    state directory runs it as it starts, since kv_put writes a mirror only when the value changes and a restored or
+    imported database starts with none."""
+    for key, filename in codecs.IDENTITY_MIRROR_FILES.items():
+        value = kv_get(state_dir, "identity", key)
+        if isinstance(value, dict):
+            _sync_identity_mirror(Path(state_dir), key, value)
+        else:
+            (Path(state_dir) / filename).unlink(missing_ok=True)
 
 
 def kv_list(state_dir: Path | str, namespace: str, prefix: str = "") -> list[dict]:
@@ -261,6 +318,10 @@ def write_topic(state_dir: Path | str, topic_id: str, doc: dict, quiet: bool = F
         existing_gist_json=gist_json,
         existing_group_context=existing_gc,
     )
+    # A topic.json's time is when it was last written (a file's mtime): the service stamps it as it commits. The time
+    # decode_topic_row put in the doc would come back with every read-change-write and hold the row at its first write,
+    # so the T-number index (keyed by the newest row) and state_router.mtime would never see an older topic change.
+    del row["updated_at"]
     return call(state_dir, "table.upsert", {"table": "topics", "row": row, "quiet": bool(quiet)})
 
 
@@ -702,20 +763,31 @@ def list_memories(state_dir: Path | str, where: dict | None = None, columns: str
     return list_all(state_dir, "memories", where=where, columns=columns)
 
 
+SHORT_CODE_TRIES = 5  # Reads of the rows whose codes are set again, while other writers keep changing them.
+
+
 def sync_memory_short_codes(state_dir: Path | str, ref_to_code: dict[str, str | None]) -> None:
-    """Update ``memories.short_code`` for each existing memory row named in ``ref_to_code``."""
-    ops: list[dict] = []
-    for entry_id, code in ref_to_code.items():
-        row = read_memory(state_dir, entry_id)
-        if row is None:
-            continue
-        if row.get("short_code") == code:
-            continue
-        updated = dict(row)
-        updated["short_code"] = code
-        ops.append({"op": "upsert", "args": {"table": "memories", "row": updated, "preserve_updated_at": True, "quiet": True}})
-    for start in range(0, len(ops), 200):
-        tx_batch(state_dir, ops[start : start + 200])
+    """Set ``memories.short_code`` of each memory row named in ``ref_to_code`` that is there, each row written back only
+    over the revision read: the row's other writers hold other locks (a decision's, memory.json's), and what they changed
+    meanwhile stays, a row they deleted is not made again. A conflict reads them again; BlockingIOError (an OSError, as a
+    codes file that could not be written) when they keep changing."""
+    for _ in range(SHORT_CODE_TRIES):
+        ops: list[dict] = []
+        for entry_id, code in ref_to_code.items():
+            row = read_memory(state_dir, entry_id)
+            if row is None or row.get("short_code") == code:
+                continue
+            ops.append({"op": "upsert", "args": {"table": "memories", "row": {**row, "short_code": code},
+                                                 "expect_rev": int(row["revision"]), "preserve_updated_at": True,
+                                                 "quiet": True}})
+        try:
+            for start in range(0, len(ops), 200):
+                tx_batch(state_dir, ops[start : start + 200])
+            return
+        except client.Refused as exc:
+            if exc.code != "conflict" or "expected" not in (exc.detail or {}):
+                raise
+    raise BlockingIOError("memory short codes: their rows kept changing")
 
 
 def read_memory_codes_doc(state_dir: Path | str) -> dict:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from covey.core import file_cache, projects
+from covey.core import file_cache, projects, state_router
 from covey.core.locks import shared_file_lock
 from covey.core.state import read_for_write, read_object, write_json
 
@@ -194,7 +194,7 @@ def _resolve_lead(state_dir, chat_id, project_id, *, create: bool, prefer_yield:
                 return current
         elif not create and file_cache.active() is None:
             return ""
-    elif not create and not path.is_file():
+    elif not create and not state_router.is_file(path):  # In DB mode a row of the database.
         return ""
     try:
         with shared_file_lock(path):

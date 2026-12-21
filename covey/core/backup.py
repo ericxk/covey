@@ -238,13 +238,15 @@ def create_backup(state, extra=()):
     temporary = base.with_suffix(".tmp")
     # The service writes its copy on this host's disk, not in backups/ (often a network disk): the copy, its check and
     # its hash read and write the whole database, and only this process's streaming of it into the archive need cross.
-    snapshot = local_paths.state_cache_dir(state, "state-backup", probe_write=True) / f"{base.name}.sqlite"
+    # In file mode there is no copy, and no folder is made for one.
+    snapshot = (local_paths.state_cache_dir(state, "state-backup", probe_write=True) / f"{base.name}.sqlite"
+                if state_adapter.is_db_mode(state) else None)
     manifest = {}
     metadata = {"source_state": str(state.resolve()), "created_at": time.time()}
     try:
         # A service that does not answer fails the backup, and so the day's cleanup (core/maintenance.py): a backup
         # without the database would verify and leave nothing to restore.
-        database = state_adapter.backup_database(state, snapshot) if state_adapter.is_db_mode(state) else None
+        database = None if snapshot is None else state_adapter.backup_database(state, snapshot)
         if database is not None:
             metadata["state_db"] = {name: database[name] for name in ("sha256", "bytes", "epoch", "generation")}
         with tarfile.open(temporary, "w:gz") as tar:
@@ -274,9 +276,10 @@ def create_backup(state, extra=()):
                 info.mode = 0o600
                 tar.addfile(info, io.BytesIO(data))
     finally:
-        snapshot.unlink(missing_ok=True)
-        for leftover in snapshot.parent.glob(f".{snapshot.name}.*.tmp"):  # A copy the service did not finish.
-            leftover.unlink(missing_ok=True)
+        if snapshot is not None:
+            snapshot.unlink(missing_ok=True)
+            for leftover in snapshot.parent.glob(f".{snapshot.name}.*.tmp"):  # A copy the service did not finish.
+                leftover.unlink(missing_ok=True)
     os.chmod(temporary, 0o600)
     write_json(base.with_suffix(".manifest.json"), manifest, ensure_ascii=False, indent=2)
     write_json(base.with_suffix(".metadata.json"), metadata)

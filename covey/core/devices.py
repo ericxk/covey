@@ -55,7 +55,9 @@ from covey.core import device_transport as transport_module
 from covey.core.device_transport import LinkError, SshTransport, shim_bytes, shim_id
 from covey.core.file_lock import file_lock
 from covey.core.paths import data_home
+from covey.core import state_router
 from covey.core.state import ensure_private_dir, read_object, write_json, write_private_text
+from covey.state import client as state_client
 
 SWITCH = "COVEY_DEVICES"
 FILE_ENV = "COVEY_DEVICES_FILE"
@@ -579,8 +581,9 @@ def spawn_extras(ctx, hub_checkpoint):
     mirror = checkpoint_mirror(ctx.state_dir, ctx.device, hub_checkpoint)
     files = []
     try:
-        files.append({"path": mirror["path"], "text": Path(hub_checkpoint).read_text(encoding="utf-8"), "mode": 0o600})
-    except (OSError, UnicodeDecodeError):
+        # In DB mode the checkpoint is a row of the database: its text as state_router gives it.
+        files.append({"path": mirror["path"], "text": state_router.read_text(hub_checkpoint), "mode": 0o600})
+    except (OSError, UnicodeDecodeError, state_client.Refused):
         pass  # No seed: the Agent makes the file, as on this machine.
     return dataclasses.replace(ctx, options={**ctx.options, "device_spawn": {"checkpoint": mirror, "files": files}})
 

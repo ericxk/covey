@@ -77,8 +77,9 @@ class Home:
         self.test.addCleanup(end_group, child.pid, child)
         return child
 
-    def ping(self, pid: int | None = None, wait: float = 10) -> dict:
-        """The service's ping once it answers (by ``pid``, when given)."""
+    def ping(self, pid: int | None = None, wait: float = 60) -> dict:
+        """The service's ping once it answers (by ``pid``, when given). A service started from a checkout on a network
+        disk under a loaded test run has taken over 10 s to import and answer."""
         deadline = time.monotonic() + wait
         while True:
             try:

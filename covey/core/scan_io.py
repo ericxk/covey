@@ -239,12 +239,27 @@ class Reads:
         return [result for result in results if result is not None]
 
 
+def jobs_index(state_dir: Path) -> dict | None:
+    """jobs/.index as read (None: not there or not JSON); in DB mode the turns table's hot rows in its shape (``db``
+    set), each with its topic, job number and last change: the table is whole, as the index is."""
+    folder = Path(state_dir) / "jobs"
+    routed = state_router.list_routed_directory(folder, columns="summary")
+    if routed is None:
+        return read_json(folder / ".index")
+    return {"db": True, "entries": {path.name: [int(row.get("revision") or 0), {
+        "topic_id": row.get("topic_id"), "job_id": row.get("job_id"), "updated_at": row.get("updated_at")}]
+        for path, row in routed}}
+
+
 def job_names(folder: Path, since: float, reads: Reads, index: dict | None) -> tuple:
     """(the names of the job records in ``folder`` that may have changed since ``since``: by ``index`` (jobs/.index as
     read, None when it is not there or not JSON) and the journal since it, else by each file's mtime; how they were
     found: ``index``, ``mtime`` or ``none``; what kept the folder from being looked at, in words). core/attention_scan.py
     reads the same names and also the index's other entries, so the index is read once by the caller. In DB mode the
     turns table is the folder: each row's ``updated_at`` is when it last changed, as a file's mtime is."""
+    if index is not None and index.get("db"):  # The turns table (jobs_index): no journal to follow, nothing guessed.
+        return sorted(name for name, (_rev, fields) in index["entries"].items()
+                      if (epoch(fields.get("updated_at")) or 0.0) >= since), "index", []
     routed = state_router.list_routed_directory(folder, columns="summary")
     if routed is not None:
         return sorted(path.name for path, row in routed if (epoch(row.get("updated_at")) or 0.0) >= since), "mtime", []

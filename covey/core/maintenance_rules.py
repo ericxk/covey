@@ -34,7 +34,7 @@ from covey.core.stale import STALE_DAYS, stale_records
 from covey.core.state import DAY, Unreadable, epoch_seconds, read_object
 from covey.core.statuses import ENDED, NOT_ENDED
 from covey.core.store import JOURNAL, JOURNALED, directory_store
-from covey.core.topics import topic_exists
+from covey.core.topics import topic_exists, topic_files
 from covey.core.trace_store import compress_trace, trace_path
 
 
@@ -1114,14 +1114,14 @@ class Worktrees(Rule):
 
     def select(self, run):
         root = _worktrees_dir_for(run.state)
-        topics_dir = run.state / "topics"
-        if root is None or not root.is_dir() or not topics_dir.is_dir():
+        if root is None or not root.is_dir():
             return []
         root = root.resolve()
         try:
-            topics = os.listdir(topics_dir)
+            # The topics there are (DB mode: the topics table; a topic there need not have a folder on disk).
+            topics = [path.parent.name for path in topic_files(run.state)]
             top = sorted(os.scandir(root), key=lambda entry: entry.name)
-        except OSError:
+        except (OSError, *state_adapter.UNAVAILABLE):
             return []
         candidates: list[tuple[Path, str]] = []
         for first in top:
@@ -1174,14 +1174,13 @@ class Worktrees(Rule):
         if not items:
             return
         root = _worktrees_dir_for(run.state)
-        topics_dir = run.state / "topics"
-        if root is None or not root.is_dir() or not topics_dir.is_dir():
+        if root is None or not root.is_dir():
             plan[self.keys[0]] = []
             return
         root = root.resolve()
         try:
-            topics = os.listdir(topics_dir)
-        except OSError:
+            topics = [path.parent.name for path in topic_files(run.state)]  # As select reads them.
+        except (OSError, *state_adapter.UNAVAILABLE):
             plan[self.keys[0]] = []
             return
         used = paths_in_use(root)

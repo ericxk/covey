@@ -102,7 +102,7 @@ from covey.core.model_route import agy_heuristic_group
 from covey.core.logs import line_log
 from covey.core.paths import data_home
 from covey.core.process import kill_group
-from covey.core.state import ensure_private_dir, read_json, write_json
+from covey.core.state import ensure_private_dir, read_for_write, read_json, write_json
 from covey.core.store import directory_store
 
 ACCOUNTS_CONFIG_ENV = "COVEY_AGY_ACCOUNTS"
@@ -310,7 +310,7 @@ def hold(state_dir, model, reset_at, now=None) -> None:
         Records(state_dir).change(lambda state: state.update({HOLD_KEY: {
             **(state.get(HOLD_KEY) if isinstance(state.get(HOLD_KEY), dict) else {}),
             group: {"reset_at": float(reset_at), "seen_at": now, "model": str(model or "")}}}))
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, *state_adapter.UNAVAILABLE) as exc:
         logging.getLogger(__name__).warning("agy hold not written: %s", type(exc).__name__)
 
 
@@ -618,9 +618,10 @@ class Records:
         self.log = line_log(log_path, max_bytes=LOG_LIMIT, keep=2, live=True)
 
     def read(self) -> dict:
+        """``state.json``; {} when there is none or it cannot be read now (for a reader: a write reads it in ``change``)."""
         try:
             state = read_json(self.folder / "state.json", {})
-        except (OSError, ValueError):
+        except (OSError, ValueError, *state_adapter.UNAVAILABLE):
             return {}
         return state if isinstance(state, dict) else {}
 
@@ -628,7 +629,8 @@ class Records:
         """``change(state)`` under the lock, then written; the state as written."""
         ensure_private_dir(self.folder)
         with file_lock(self.folder / "state.lock"):
-            state = self.read()
+            # Not self.read(): a state not read now (the disk or the 状态服务 failing) is not written over as empty.
+            state = read_for_write(self.folder / "state.json")
             for key in ("spent", "login", "groups", "unknown", "usage", "paused", "switched", "logins", EXHAUSTED,
                         "manual", "probed"):
                 if not isinstance(state.get(key), dict):
@@ -651,7 +653,7 @@ class Records:
         """{conversation id: {"account", "at"}} of ``sessions.json``; {} when there is none or it does not read."""
         try:
             found = read_json(self.folder / SESSIONS_FILE, {}).get("sessions")
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, *state_adapter.UNAVAILABLE):
             return {}
         return found if isinstance(found, dict) else {}
 
@@ -667,7 +669,9 @@ class Records:
         try:
             ensure_private_dir(self.folder)
             with file_lock(self.folder / "sessions.lock"):
-                rows = self.sessions()
+                # Not self.sessions(): bindings not read now are not written over by this one alone.
+                rows = read_for_write(self.folder / SESSIONS_FILE).get("sessions")
+                rows = rows if isinstance(rows, dict) else {}
                 if (rows.get(session_id) or {}).get("account") == account:
                     return
                 rows[str(session_id)] = {"account": str(account), "at": time.time()}
@@ -680,7 +684,7 @@ class Records:
             with _TOPIC_COUNTS_LOCK:
                 _TOPIC_COUNTS_CACHE.pop(cache_key, None)
                 _TOPIC_BINDINGS_CACHE.pop(cache_key, None)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, *state_adapter.UNAVAILABLE) as exc:
             self.log(f"bind-error {type(exc).__name__}")
 
     def turn(self, row) -> None:
@@ -779,7 +783,7 @@ def unusable(records, accounts, account, words, now, real=None, run="", but="") 
                 moved.append((group, nxt.name))
     try:
         records.change(update)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, *state_adapter.UNAVAILABLE) as exc:
         records.log(f"hold-error run={run} account={account.name} code={code} {type(exc).__name__}")
         return False
     records.log(f"hold run={run} account={account.name} code={code}")
@@ -1497,7 +1501,7 @@ def _active_topic_ids(state_dir: Path) -> frozenset[str]:
     # Query directory_store directly (read-only) so missing jobs/ is not created and malformed job_id does not break sort.
     try:
         job_rows = directory_store(state_dir / "jobs").query(status=statuses.NOT_ENDED, readonly=True)
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, *state_adapter.UNAVAILABLE) as exc:
         log.warning("agy topic_counts jobs read failed: %s", type(exc).__name__)
         job_rows = []
     for _, job in job_rows:
@@ -1517,7 +1521,7 @@ def _active_topic_ids(state_dir: Path) -> frozenset[str]:
     q_store = directory_store(state_dir / "questions")
     try:
         open_questions = q_store.query(status=statuses.OPEN_QUESTIONS, readonly=True)
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, *state_adapter.UNAVAILABLE) as exc:
         log.warning("agy topic_counts questions read failed: %s", type(exc).__name__)
         open_questions = []
     for _, row in open_questions:
@@ -1539,7 +1543,7 @@ def _active_topic_ids(state_dir: Path) -> frozenset[str]:
             continue
         try:
             topic_qs = [row for _, row in q_store.query(topic_id=tid, readonly=True)]
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, *state_adapter.UNAVAILABLE) as exc:
             log.warning("agy topic_counts topic questions read failed tid=%s: %s", tid[:12], type(exc).__name__)
             active.add(tid)
             continue
@@ -1548,7 +1552,7 @@ def _active_topic_ids(state_dir: Path) -> frozenset[str]:
 
     try:
         revisit_rows = revisits.records(state_dir)
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, *state_adapter.UNAVAILABLE) as exc:
         log.warning("agy topic_counts revisits read failed: %s", type(exc).__name__)
         revisit_rows = []
     for record in revisit_rows:
@@ -1560,7 +1564,7 @@ def _active_topic_ids(state_dir: Path) -> frozenset[str]:
 
     try:
         bg_rows = bg.all_topic_records(state_dir)
-    except (OSError, ValueError, TypeError) as exc:
+    except (OSError, ValueError, TypeError, *state_adapter.UNAVAILABLE) as exc:
         log.warning("agy topic_counts bg read failed: %s", type(exc).__name__)
         bg_rows = []
     for record in bg_rows:
@@ -1595,8 +1599,11 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
     records = Records(state_path)
     topics_root = state_path / "topics"  # On disk in DB mode too: the session pointers are files in it.
     sessions_path = records.folder / SESSIONS_FILE
-    # A DB-mode sessions.json is a row with no stat: its content stamps it.
-    sessions_sig = file_cache.stamp(sessions_path) if state_router.is_routed(sessions_path) else _path_sig(sessions_path)
+    try:  # A DB-mode sessions.json is a row with no stat: its content stamps it.
+        sessions_sig = file_cache.stamp(sessions_path) if state_router.is_routed(sessions_path) else _path_sig(sessions_path)
+    except state_adapter.UNAVAILABLE as exc:  # As a sessions.json not there: no counts this time.
+        logging.getLogger(__name__).warning("agy topic_counts: sessions not read (%s)", type(exc).__name__)
+        return {}
     topics_sig = _path_sig(topics_root)
     if sessions_sig is None or topics_sig is None:
         return {}
@@ -1644,7 +1651,7 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
     def read_active_meta(folder_path: str, owner: str) -> tuple[str, str] | None:
         try:
             topic_data = read_json(Path(folder_path) / "topic.json", {})
-        except (OSError, ValueError):
+        except (OSError, ValueError, *state_adapter.UNAVAILABLE):
             topic_data = {}
         if not isinstance(topic_data, dict) or topic_data.get("retired"):
             return None

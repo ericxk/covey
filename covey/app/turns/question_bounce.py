@@ -30,7 +30,7 @@ from pathlib import Path
 
 from covey.app.project import cross_turn, project_end, project_loop
 from covey.app.turns.leftovers import stop_task_leftovers
-from covey.core import devices, question_gate, turn_source
+from covey.core import devices, question_gate, state_router, turn_source
 from covey.core.checkpoint import needs_owner, normalize_questions, question_summary, read_checkpoint
 from covey.core.harness import CONSULT, TOOL_LIMIT, RunInputs, RunRequest, normalize_run_result
 from covey.core.jobs import find_job_record, upsert_job_record
@@ -40,6 +40,7 @@ from covey.core.saved_results import current_generation
 from covey.core.session_guard import finish_native_session
 from covey.core.state import write_private_text
 from covey.core.topics import proxy_topic
+from covey.state import client as state_client
 
 REPLACED, KEPT, FAILED, SKIPPED = "replaced", "kept", "failed", "skipped"
 # A context's options that a turn takes once (a ↩️ 回退's point to resume at, a compaction before it): the second run
@@ -195,8 +196,9 @@ def rerun(runs, ctx, job, first, bounce, progress_callback, callbacks, instructi
     backend = job.result_backend or runs.harness.spec.name
     try:
         start = current_generation(ctx, job, backend)
-        saved = Path(job.checkpoint_path).read_text(encoding="utf-8")  # Put back when the first reply stays (``_kept``).
-    except (OSError, ValueError) as exc:
+        # Put back when the first reply stays (``_kept``); in DB mode a row of the database.
+        saved = state_router.read_text(job.checkpoint_path)
+    except (OSError, ValueError, state_client.Refused) as exc:
         log(f"{kind.name} of job=#{job.job_id} skipped: {type(exc).__name__}")
         return _settled(ctx, job, first, SKIPPED, log, kind, {"card_added": False} if is_plain else None)
     if is_plain:

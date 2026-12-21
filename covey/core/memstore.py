@@ -170,6 +170,15 @@ def decisions_path(state_dir, scope: str, owner_key: str) -> Path:
     return _owner_dir(state_dir, scope, owner_key) / DECISIONS_FILE
 
 
+def _decisions_lock(state_dir, scope: str, owner_key: str):
+    """The cross-process lock every writer of a project's or a topic's decisions holds (add_decision, _update,
+    compact_decisions): decisions.jsonl's; in DB mode, where the decisions are memories rows and the file is not there,
+    one of that name in the state service's lock directory (core/locks.py host_lock), so nothing is left beside them."""
+    if state_adapter.is_db_mode(state_dir):
+        return host_lock(state_dir, "decisions-" + hashlib.sha256(f"{scope}:{owner_key}".encode()).hexdigest()[:16])
+    return shared_file_lock(decisions_path(state_dir, scope, owner_key))
+
+
 def topic_memory_path(state_dir, topic_id) -> Path:
     """Where a topic's lines are (core/topic_memory.py, which imports this module, writes them through ``topic_add``)."""
     return Path(state_dir) / "topics" / str(topic_id) / project_memory.FILE
@@ -1115,7 +1124,7 @@ def add_decision(state_dir, *, scope: str, owner_key: str, question: str = "", a
     body, title, _ = _check("decision", scope, owner_key, title or auto_title(question or body, "decision"), body, "", said, by,
                             status)
     path = decisions_path(state_dir, scope, owner_key)
-    with shared_file_lock(path):
+    with _decisions_lock(state_dir, scope, owner_key):
         found = _decision_events(state_dir, scope, owner_key)
         same = next((key for key, row in found.items() if question_ref and row.get("question_ref") == question_ref), None)
         if same is None:
@@ -1193,9 +1202,9 @@ def _update(state_dir, entry: Entry, changes: dict, now: float) -> Entry:
             fields["edited_at"] = now
         if fields.get("status") in ("done", "void"):
             fields["done_at"] = now
-        if state_adapter.is_db_mode(state_dir):
-            ref = f"decision:{owner}:{entry_id}"
-            with host_lock(state_dir, "memory-" + hashlib.sha256(ref.encode()).hexdigest()[:16]):
+        with _decisions_lock(state_dir, entry.scope, owner):
+            if state_adapter.is_db_mode(state_dir):
+                ref = f"decision:{owner}:{entry_id}"
                 existing = state_adapter.read_memory(state_dir, ref)
                 if existing is None:
                     raise ValueError("这条记忆已经不在了")
@@ -1211,8 +1220,7 @@ def _update(state_dir, entry: Entry, changes: dict, now: float) -> Entry:
                 updated["meta_json"] = state_codecs.compact_json(meta_obj)
                 updated["updated_at"] = now
                 state_adapter.upsert_memory(state_dir, updated)
-        else:
-            with shared_file_lock(path):
+            else:
                 _append_line(path, {"v": VERSION, "op": "set", "id": entry_id, "at": now, "fields": fields})
     else:
         scope = entry.scope  # Where ``find`` found it: a decision's ref alone does not say (``_exact``).
@@ -1942,20 +1950,23 @@ def compact_decisions(state_dir, scope: str, owner_key: str, before: float) -> i
     """A decisions.jsonl written again with one line a decision (its events laid together), a void one done before ``before``
     left out; only when that leaves fewer lines. How many lines went."""
     if state_adapter.is_db_mode(state_dir):
-        found = _decision_events(state_dir, scope, owner_key)
-        stale = []
-        for key, row in found.items():
-            if row.get("status") != "void":
-                continue
-            voided = row.get("done_at")
-            if _number(voided if voided is not None else row.get("at")) < before:
-                stale.append(f"decision:{owner_key}:{key}")
-        if not stale:
-            return 0
-        res = state_adapter.call(state_dir, "table.delete", {"table": "memories", "where": {"entry_id": {"in": stale}}})
+        with _decisions_lock(state_dir, scope, owner_key):
+            found = _decision_events(state_dir, scope, owner_key)
+            stale = []
+            for key, row in found.items():
+                if row.get("status") != "void":
+                    continue
+                voided = row.get("done_at")
+                if _number(voided if voided is not None else row.get("at")) < before:
+                    stale.append(f"decision:{owner_key}:{key}")
+            if not stale:
+                return 0
+            # Only rows still void: one a writer without this lock (an older release) brought back meanwhile stays.
+            res = state_adapter.call(state_dir, "table.delete",
+                                     {"table": "memories", "where": {"entry_id": {"in": stale}, "status": "void"}})
         return int(res.get("deleted", 0))
     path = decisions_path(state_dir, scope, owner_key)
-    with shared_file_lock(path):
+    with _decisions_lock(state_dir, scope, owner_key):
         events = _lines(path)
         found = _decision_events(state_dir, scope, owner_key)
         kept = [{**row, "op": "add", "id": key} for key, row in found.items()
