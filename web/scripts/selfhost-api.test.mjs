@@ -1,6 +1,5 @@
 // 自托管服务的接口级测试：起真服务（构建产物 dist-selfhost，PGlite 用临时目录），走完密钥、登录、会话、频控的全流程。
-// 先 npm run build:selfhost:server（test:selfhost-api 脚本会先构建）。端口 18690–18699 里找一个空的。
-// 公网 HTTPS 也一并测：公网监听绑 127.0.0.1 的另一个端口（18760–18779），用生成的自签证书做 ca 去连。
+// 主回环与公网 HTTPS 都让系统分配空闲端口；绑定后再核对 /healthz 的 PID，避免并行测试互踩。
 // 设了 SELFHOST_TEST_DATABASE_URL 就改连那个外部 Postgres（要一个空库），验 DATABASE_URL 那条路。
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,24 +28,16 @@ let keyFile;
 let pubPort;
 const output = [];
 const extra = []; // 额外起的服务（恢复、证书出错那几个），after 里一起停
-const usedPorts = new Set();
-
-function freePort(port) {
-  return new Promise((ok) => {
-    const s = net.createServer();
-    s.once('error', () => ok(false));
-    s.listen(port, '127.0.0.1', () => s.close(() => ok(true)));
+/** 请系统在本机回环地址分配一个空闲端口；服务真正监听后仍用 PID 排除并行启动竞态。 */
+function takePort() {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close((error) => error ? reject(error) : resolve(port));
+    });
   });
-}
-
-/** 18760–18779 里取一个没人用的端口 */
-async function takePort() {
-  for (let p = 18760; p <= 18779; p += 1) {
-    if (usedPorts.has(p) || !(await freePort(p))) continue;
-    usedPorts.add(p);
-    return p;
-  }
-  throw new Error('18760-18779 没有空端口');
 }
 
 /** 起一份服务，等回环 /healthz 回的 pid 是它自己才算起来。别的工作树同时在跑这组测试时，查端口空闲和服务真正监听之间有空档，
@@ -75,16 +66,7 @@ async function launch(pickPort, envOf, outs) {
   throw new Error(`换了 5 个端口服务都没起来：${outs.join('')}`);
 }
 
-const mainTried = new Set();
-/** 18690–18699 里取一个没人用、这次还没试过的端口 */
-async function mainPort() {
-  for (let p = 18690; p <= 18699; p += 1) {
-    if (mainTried.has(p) || !(await freePort(p))) continue;
-    mainTried.add(p);
-    return p;
-  }
-  throw new Error('18690-18699 没有空端口');
-}
+const mainPort = takePort;
 
 before(async () => {
   assert.ok(existsSync(MAIN), '先构建：npm run build:selfhost:server');
@@ -2883,7 +2865,11 @@ test('证书准备不了：不开公网，回环照常，/healthz 的 public.err
     assert.equal(h.public.tls, 'provided');
     assert.match(h.public.error, /读不了证书/u);
     assert.equal((await fetch(`${s.url}/api/me`)).status, 401);
-    assert.equal(await freePort(port), true, '公网端口没被占用');
+    assert.equal(await new Promise((ok) => {
+      const probe = net.createServer();
+      probe.once('error', () => ok(false));
+      probe.listen(port, '127.0.0.1', () => probe.close(() => ok(true)));
+    }), true, '公网端口没被占用');
     assert.match(s.out.join(''), /公网 HTTPS 没开/u);
     await s.stop();
   } finally {
