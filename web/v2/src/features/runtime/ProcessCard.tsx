@@ -349,14 +349,32 @@ export function ProcessCard({
     );
   }
 
-  // 3) 历史做完轮次：执行过程默认折叠，按需展开查看
-  if (chapters.length === 0 && !turn.failureReason) return null;
+  // 3) 历史做完或无声失败过程：非唤醒无声失败（stopped/cancelled/stuck/章节失败）绝不静默返回 null
+  const isSilentFailure =
+    turn.status === 'stopped' ||
+    turn.status === 'cancelled' ||
+    turn.status === 'stuck' ||
+    Boolean(turn.failureReason) ||
+    chapters.some((ch) => ch.status === 'failed');
+
+  if (chapters.length === 0 && !isSilentFailure) return null;
+
+  const failureDisplay =
+    turn.failureReason ||
+    (turn.status === 'cancelled'
+      ? '本次执行已停止'
+      : turn.status === 'stuck'
+        ? '执行异常中断'
+        : '本次执行已停住');
 
   return (
     <div className="flex flex-col gap-2">
-      {turn.failureReason ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-err-line bg-err-tint px-3 py-2 text-[12px] text-err-ink">
-          <span>停住了：{turn.failureReason}</span>
+      {isSilentFailure ? (
+        <div
+          data-process-failure="true"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-err-line bg-err-tint px-3 py-2 text-[12px] text-err-ink"
+        >
+          <span>停住了：{failureDisplay}</span>
           {onRetry ? (
             <Button variant="secondary" size="sm" disabled={retrying} onClick={() => onRetry(turn)}>
               <RotateCcw className={cn('size-3.5', retrying && 'v2-spin')} />

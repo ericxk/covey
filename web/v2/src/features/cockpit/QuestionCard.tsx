@@ -198,7 +198,7 @@ export function QuestionCard({
           {detail.title}
         </h3>
 
-        {detail.decisionPack && !compact ? (
+        {detail.decisionPack && !isCompact ? (
           <dl className="m-0 grid grid-cols-1 gap-2 rounded-ctl border border-line bg-page p-3 text-[12px] xl:grid-cols-2">
             {detail.decisionPack.background ? (
               <div>

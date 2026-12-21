@@ -36,11 +36,13 @@ import {
   canBranchFromTopic,
   sanitizeBranchUrlParams,
   saveBranchDraft,
+  truncateByCodePoints,
 } from '../branch/branchLogic';
 import { QuestionCard } from '../cockpit/QuestionCard';
 import { formatDurationSeconds } from '../runtime/liveStages';
 import { ProcessCard } from '../runtime/ProcessCard';
 import { useImeGuard, useTopicCustodyToggle } from '../runtime/sharedHelpers';
+import { useTopicTurns } from '../runtime/storeHooks';
 import {
   FailedOpsRetryBar,
   FailoverBar,
@@ -88,8 +90,11 @@ export function TopicPage(): React.ReactElement {
   const [loadingRemote, setLoadingRemote] = React.useState(false);
   const [remoteError, setRemoteError] = React.useState<string | null>(null);
   const [remoteRetryTick, setRemoteRetryTick] = React.useState(0);
+  const liveTopicTurns = useTopicTurns(topicId);
+  void liveTopicTurns;
 
   React.useEffect(() => {
+    setRemoteRetryTick(0);
     const stateTopic =
       (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
     if (stateTopic && stateTopic.id === topicId) {
@@ -102,14 +107,20 @@ export function TopicPage(): React.ReactElement {
     setRemoteError(null);
   }, [engine, location.state, topicId]);
 
-  // 本地 EntityStore 未命中时按需只读拉取冷话题（不写 store.applyDelta，不污染 seq）
+  // 本地 EntityStore 未命中时按需只读拉取冷话题（不把 remoteTopic 入依赖防冷切冷中止重发，不污染 seq）
   React.useEffect(() => {
     if (storeTopic || !topicId) {
       setLoadingRemote(false);
       setRemoteError(null);
       return undefined;
     }
-    if (remoteTopic && remoteTopic.id === topicId && remoteRetryTick === 0) {
+    const stateTopic =
+      (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
+    if (
+      remoteRetryTick === 0 &&
+      ((stateTopic && stateTopic.id === topicId) || engine.getCachedTopic(topicId))
+    ) {
+      setLoadingRemote(false);
       return undefined;
     }
     if (engine.isMockOnly()) return undefined;
@@ -135,7 +146,7 @@ export function TopicPage(): React.ReactElement {
         if (!ctrl.signal.aborted) setLoadingRemote(false);
       });
     return () => ctrl.abort();
-  }, [engine, remoteRetryTick, remoteTopic, storeTopic, topicId]);
+  }, [engine, location.state, remoteRetryTick, storeTopic, topicId]);
 
   React.useEffect(() => {
     if (!topicId) return undefined;
@@ -144,7 +155,19 @@ export function TopicPage(): React.ReactElement {
     return () => ctrl.abort();
   }, [engine, topicId]);
 
-  const topic = storeTopic ?? (remoteTopic?.id === topicId ? remoteTopic : null);
+  const cachedRemote = remoteTopic?.id === topicId ? remoteTopic : engine.getCachedTopic(topicId);
+  // 若稀疏 delta 先抵达且标题/编号尚未补全，保留冷话题已拉到的标题与 T 号防抹空
+  const topic: TopicEntity | null = storeTopic
+    ? cachedRemote
+      ? {
+          ...cachedRemote,
+          ...storeTopic,
+          title: storeTopic.title || cachedRemote.title,
+          number: storeTopic.number ?? cachedRemote.number,
+          summary: storeTopic.summary ?? cachedRemote.summary,
+        }
+      : storeTopic
+    : cachedRemote;
   const parentProject = useProject(topic?.project_id ?? undefined);
   const pendingQuestionIds = usePendingQuestionIds();
 
@@ -163,8 +186,12 @@ export function TopicPage(): React.ReactElement {
   const [renameDraft, setRenameDraft] = React.useState('');
   const [renameBusy, setRenameBusy] = React.useState(false);
 
+  const awaitingRemoteFetch = Boolean(
+    !topic && topicId && !engine.isMockOnly() && !remoteError,
+  );
+
   if (!topic) {
-    if (loadingRemote) {
+    if (loadingRemote || awaitingRemoteFetch) {
       return (
         <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
           <Skeleton className="h-6 w-48" />
@@ -525,7 +552,7 @@ export function TopicPage(): React.ReactElement {
                 {turn.role === 'agent' && branchAllowed ? (
                   <button
                     type="button"
-                    onClick={() => handleOpenBranchSplit(turn.text.slice(0, 260))}
+                    onClick={() => handleOpenBranchSplit(truncateByCodePoints(turn.text, 260).text)}
                     className="v2-focus inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-chip border-0 bg-transparent px-2 py-0.5 text-[11px] text-ink-3 hover:bg-hover hover:text-brand-ink pointer-coarse:min-h-(--v2-hit)"
                   >
                     <GitBranch className="size-3" />

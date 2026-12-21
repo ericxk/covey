@@ -7,10 +7,13 @@ import { STATE_LOOK } from '@v2/shared';
 import type {
   ProjectEntity,
   QuestionEntity,
+  TimerEntity,
   TopicEntity,
   TurnEntity,
   TurnStepEntity,
 } from '@v2/shared';
+import type { EntityStore } from '@v2/store';
+import { truncateByCodePoints } from '../branch/branchLogic';
 import { resolveFiveLevelQuestionSources } from '../links/topicRef';
 import { parsePositiveJobId } from './sharedLogic';
 import type {
@@ -18,8 +21,11 @@ import type {
   ButlerTrackInfo,
   ConversationTurnDetail,
   ProjectDetail,
+  QuestionDecisionPack,
   QuestionDetail,
+  QuestionInlineContext,
   QuestionOptionItem,
+  WatcherItem,
 } from './types';
 
 function asRecord(val: unknown): Record<string, unknown> | null {
@@ -72,7 +78,7 @@ export function projectTurnEntityToDetail(
   const trackLabel =
     turn.topic_id === 'butler'
       ? turn.track === 0
-        ? '主对话'
+        ? '当前对话'
         : `并行事项 ${turn.track}`
       : undefined;
 
@@ -120,7 +126,7 @@ export function deriveButlerTracksFromTurns(
       trackSeq: turn.track,
       jobId,
       jobKey: turn.job_key,
-      label: turn.track === 0 ? '主对话' : `并行事项 ${turn.track}`,
+      label: turn.track === 0 ? '当前对话' : `并行事项 ${turn.track}`,
       summary: live.label || (turn.track === 0 ? '正在处理当前对话' : `正在推进并行事项 ${turn.track}`),
       status: 'running',
       startedAt: turn.started_at,
@@ -157,7 +163,7 @@ export function deriveButlerQueuedFromTurns(turns: readonly TurnEntity[]): Butle
   });
 }
 
-/** 从真实 QuestionEntity + 可选 REST 扩展字段构建问题卡详情（绝不编造虚假选项）。 */
+/** 从真实 QuestionEntity + 可选 REST 扩展字段构建问题卡详情（兼容 questions[] 子题与顶层 options，绝不编造虚假选项）。 */
 export function projectOnlineQuestionDetail(
   question: QuestionEntity,
   resolveTopic: (id: string) => TopicEntity | undefined,
@@ -165,6 +171,10 @@ export function projectOnlineQuestionDetail(
   restRaw?: unknown,
 ): QuestionDetail {
   const extra = asRecord(restRaw) ?? asRecord(question);
+  const rawQuestions = extra?.questions;
+  const firstSubQ =
+    Array.isArray(rawQuestions) && rawQuestions.length > 0 ? asRecord(rawQuestions[0]) : null;
+
   const primaryTopic = resolveTopic(question.topic_id);
   const explicit = (question.source_topics ?? []).map((num) => {
     const tid = primaryTopic?.number === num ? primaryTopic.id : resolveTopicIdByNumber(num);
@@ -176,13 +186,26 @@ export function projectOnlineQuestionDetail(
       custody: matched?.custody ?? ('' as const),
     };
   });
+  const subTitle =
+    asString(firstSubQ?.question) ?? asString(firstSubQ?.header) ?? question.title;
+  const subContext = asString(firstSubQ?.context);
+  const summaryText = question.summary ?? subContext;
+
   const resolved = resolveFiveLevelQuestionSources({
     explicitSources: explicit,
-    fallbackTexts: [question.summary, question.title],
+    fallbackTexts: [summaryText, subTitle, question.title],
   });
 
+  // 对齐后端 answers.py 键匹配顺序：subQ.id -> subQ.question -> subQ.header -> question.title
+  const subQuestionKey =
+    asString(firstSubQ?.id) ??
+    asString(firstSubQ?.question) ??
+    asString(firstSubQ?.header) ??
+    asString(extra?.question) ??
+    question.title;
+
   const options: QuestionOptionItem[] = [];
-  const rawOptions = extra?.options;
+  const rawOptions = Array.isArray(firstSubQ?.options) ? firstSubQ.options : extra?.options;
   if (Array.isArray(rawOptions)) {
     for (let i = 0; i < rawOptions.length; i += 1) {
       const row = asRecord(rawOptions[i]);
@@ -199,6 +222,34 @@ export function projectOnlineQuestionDetail(
     }
   }
 
+  const rawPack = asRecord(firstSubQ?.decision_pack) ?? asRecord(extra?.decision_pack);
+  let decisionPack: QuestionDecisionPack | undefined;
+  if (rawPack) {
+    const bg = asString(rawPack.background) ?? asString(rawPack.expanded_background);
+    const ev = asString(rawPack.evidence);
+    const cost = asString(rawPack.cost);
+    const planTitle = asString(rawPack.plan_title) ?? asString(rawPack.planTitle);
+    const planUrl = asString(rawPack.plan_url) ?? asString(rawPack.planUrl);
+    if (bg || ev || cost || planTitle || planUrl) {
+      decisionPack = { background: bg, evidence: ev, cost, planTitle, planUrl };
+    }
+  }
+
+  const rawInline = asRecord(extra?.inline_context);
+  let inlineContext: QuestionInlineContext | undefined;
+  if (rawInline && primaryTopic?.number) {
+    const esc = asRecord(rawInline.escalation);
+    inlineContext = {
+      custody: primaryTopic.custody,
+      topicId: primaryTopic.id,
+      topicNumber: primaryTopic.number,
+      topicTitle: asString(rawInline.topic_title) ?? primaryTopic.title,
+      topicGist: asString(rawInline.topic_gist),
+      prevSummary: asString(rawInline.prev_summary),
+      escalationWhy: asString(esc?.why) ?? asString(rawInline.escalation_why),
+    };
+  }
+
   return {
     id: question.id,
     token: question.token,
@@ -206,13 +257,75 @@ export function projectOnlineQuestionDetail(
     projectId: question.project_id,
     askerRole: question.project_id ? 'lead' : 'topic',
     highRisk: Boolean(extra?.high_risk ?? extra?.highRisk),
-    title: question.title,
-    summary: question.summary,
+    title: subTitle || question.title,
+    subQuestionKey,
+    summary: summaryText,
     sources: resolved.items,
     sourcesOmitted: resolved.omitted,
     sourceLabel: resolved.label,
+    inlineContext,
+    decisionPack,
     options,
   };
+}
+
+/** 从 EntityStore.tables.timer 投影在线守候项（严格不把 next_at 充当 set_at）。 */
+export function projectOnlineWatchersFromStore(store: EntityStore): WatcherItem[] {
+  const internal = store as unknown as {
+    tables?: { timer?: ReadonlyMap<string, TimerEntity> };
+  };
+  const timerMap = internal.tables?.timer;
+  if (!(timerMap instanceof Map) || timerMap.size === 0) return [];
+
+  const items: WatcherItem[] = [];
+  for (const timer of timerMap.values()) {
+    if (timer.status === 'done' || timer.status === 'cancelled' || timer.status === 'stopped') {
+      continue;
+    }
+    const extra = asRecord(timer);
+    const bgId =
+      asString(extra?.bg_id) ??
+      asString(extra?.bgId) ??
+      (timer.kind === 'bg' && timer.id.startsWith('bg-') ? timer.id : undefined);
+    const rawSetAt = extra?.set_at ?? extra?.setAt;
+    const setAt =
+      typeof rawSetAt === 'number' && Number.isFinite(rawSetAt) && rawSetAt > 0
+        ? rawSetAt
+        : undefined;
+    const nextAt =
+      typeof timer.next_at === 'number' && Number.isFinite(timer.next_at) && timer.next_at > 0
+        ? timer.next_at
+        : null;
+    const scheduleHint = nextAt
+      ? `计划于 ${new Date(nextAt * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`
+      : undefined;
+
+    items.push({
+      id: timer.id,
+      kind: timer.kind,
+      topicId: timer.topic_id ?? null,
+      bgId,
+      setAt,
+      title: timer.title || (timer.kind === 'bg' ? '后台长命令' : timer.kind === 'revisit' ? '定时回看' : '周期任务'),
+      statusText:
+        timer.kind === 'bg'
+          ? '后台运行中'
+          : timer.kind === 'revisit'
+            ? setAt !== undefined
+              ? '等待到点回看'
+              : '等待到点回看（待服务端提供预约时间戳后支持在线取消）'
+            : '周期巡检',
+      scheduleHint,
+      canStop:
+        timer.kind === 'bg'
+          ? Boolean(timer.topic_id && bgId)
+          : timer.kind === 'revisit'
+            ? Boolean(timer.topic_id && setAt !== undefined)
+            : false,
+      rev: timer.rev,
+    });
+  }
+  return items;
 }
 
 /** 从真实 ProjectEntity + 真实子话题构建专项视图（绝不编造虚假 token 数字）。 */
@@ -228,7 +341,7 @@ export function projectOnlineProjectDetail(
     .map((t) => ({
       number: t.number as number,
       topicId: t.id,
-      shortTitle: (t.title || '话题').slice(0, 12),
+      shortTitle: truncateByCodePoints(t.title || '话题', 12).text,
       tag: t.custody === 'lead' ? '托管' : '我在手',
     }));
 
@@ -278,8 +391,17 @@ export function projectOnlineProjectDetail(
         summary: t.summary || '',
       }));
 
+  const projectExtra = asRecord(project);
+  const leadTopicId =
+    asString(extra?.lead_topic_id) ??
+    asString(extra?.lead_topic_key) ??
+    asString(projectExtra?.lead_topic_id) ??
+    asString(projectExtra?.lead_topic_key) ??
+    null;
+
   return {
     projectId: project.id,
+    leadTopicId,
     avatarColor: asString(extra?.avatar_color) ?? '#0F766E',
     avatarIcon: asString(extra?.avatar_icon) ?? (project.mode === 'group' ? 'folder' : 'compass'),
     background: asString(extra?.background) ?? project.lead_attention ?? '',

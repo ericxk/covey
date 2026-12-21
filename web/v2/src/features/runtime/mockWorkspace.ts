@@ -17,6 +17,7 @@ import type {
 import { HubRequestError, type HubClient } from '@v2/net';
 import {
   executeOptimisticOp,
+  retryOptimisticOp,
   type EntityStore,
   type OptimisticPatch,
 } from '@v2/store';
@@ -49,6 +50,7 @@ import {
   extractNumericJobIdFromTurn,
   projectOnlineProjectDetail,
   projectOnlineQuestionDetail,
+  projectOnlineWatchersFromStore,
   projectTurnEntityToDetail,
 } from './onlineDetail';
 import { parsePositiveJobId } from './sharedLogic';
@@ -66,12 +68,62 @@ import type {
 
 export { MAX_ACTIVE_PROJECTS };
 
-export const DEFAULT_LAUNCH_MODEL = 'antigravity:gemini-4-neon' as const;
-export const DEFAULT_LAUNCH_EFFORT = 'high' as const;
 export const SAY_TEXT_MAX_CHARS = 20_000 as const;
 export const CUSTODY_NOTE_MAX_CHARS = 500 as const;
-export const PROJECT_TITLE_MAX_CHARS = 60 as const;
+export const PROJECT_TITLE_MAX_CHARS = GROUP_TITLE_MAX_CHARS;
 export const BUTLER_TRACK_RESUMABLE_SEC = 1800 as const;
+
+/** 将分组选色映射至后端 covey/core/avatars.py POOL 中的内置几何机器人头像名（不含 .png 后缀）。 */
+const GROUP_COLOR_TO_AVATAR_POOL: Readonly<Record<string, string>> = {
+  '#0F766E': 'bot-teal',
+  '#0369A1': 'bot-cobalt',
+  '#4F46E5': 'bot-violet',
+  '#6D28D9': 'bot-saturn',
+  '#A16207': 'bot-amber',
+  '#C2410C': 'bot-coral',
+  '#15803D': 'bot-emerald',
+  '#475569': 'bot-berry',
+};
+
+export function mapGroupColorToAvatarName(color?: string | null): string {
+  if (!color) return 'bot-teal';
+  return GROUP_COLOR_TO_AVATAR_POOL[color.trim().toUpperCase()] ?? 'bot-teal';
+}
+
+export interface LaunchPreselectConfig {
+  model?: string;
+  effort?: string;
+  workMode?: string;
+}
+
+function generateClientOpId(seqSeed: number): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `op_${Date.now()}_${seqSeed}`;
+}
+
+function readAsRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+function readTrimmedStr(val: unknown): string | null {
+  return typeof val === 'string' && val.trim() ? val.trim() : null;
+}
+
+const BRANCH_STATE_STORAGE_PREFIX = 'covey.v2.branch.state:';
+
+interface PersistedBranchSnapshot {
+  id: string;
+  state: 'exploring' | 'merged' | 'discarded';
+  persisted: boolean;
+  discardReason?: string;
+  mergedAt?: number;
+  mergeMode?: 'next_turn' | 'immediate';
+  updatedAt: number;
+}
 
 export type RecoverAction =
   | 'retry'
@@ -109,9 +161,14 @@ export class MockWorkspaceEngine {
   private readonly remoteProjectById = new Map<string, unknown>();
   private readonly remoteQuestionById = new Map<string, unknown>();
   private readonly remoteTopicById = new Map<string, TopicEntity>();
+  private readonly projectLeadTopicIdByProject = new Map<string, string>();
+  private readonly retryCallbacks = new Map<string, (res: HubOpResponse) => void>();
   private readonly inflightLoads = new Map<string, Promise<void>>();
+  private butlerTopicId: string | null = null;
+  private launchPreselect: LaunchPreselectConfig = {};
   private unsubCursor: (() => void) | null = null;
   private lastGeneration = '';
+  private cacheEpoch = 0;
   private version = 0;
   private demoLoaded = false;
   private seeds: MockSeedBundle;
@@ -129,21 +186,79 @@ export class MockWorkspaceEngine {
     this.nowSec = options?.nowSec ?? (() => Math.floor(Date.now() / 1000));
     this.seeds = createEmptySeedBundle();
     this.lastGeneration = this.store.getCursorMeta().generation;
+    this.attachStoreSubscription();
+  }
+
+  /** 对称挂载 EntityStore 游标订阅（StrictMode 二次挂载时自动重连，仅真实跨代切换才清远端缓存）。 */
+  attachStoreSubscription(): void {
+    if (this.unsubCursor) return;
     this.unsubCursor = this.store.subscribeKey('cursor', () => {
       const nextGen = this.store.getCursorMeta().generation;
       if (nextGen && nextGen !== this.lastGeneration) {
+        const hadGeneration = Boolean(this.lastGeneration);
         this.lastGeneration = nextGen;
-        this.invalidateRemoteCaches();
+        if (hadGeneration) {
+          this.invalidateRemoteCaches();
+          return;
+        }
       }
+      // 游标推进时唤醒在线守候项投影（EntityStore.timers 更新会推高游标）
+      this.notifyScopes(['watchers']);
     });
   }
 
   dispose(): void {
     this.unsubCursor?.();
     this.unsubCursor = null;
-    this.listeners.clear();
-    this.scopeListeners.clear();
     this.inflightLoads.clear();
+  }
+
+  /** 注册服务端返回的真实管家话题 ID（待 M2-P2 BootstrapPayload 对齐 butler_topic_id 后自动注入）。 */
+  setButlerTopicId(topicId: string | null): void {
+    this.butlerTopicId = topicId?.trim() || null;
+  }
+
+  /** 注册服务端下发的发起预选模型/档位配置（避免前端硬编码单机型默认模型）。 */
+  setLaunchPreselect(config: LaunchPreselectConfig): void {
+    this.launchPreselect = { ...config };
+  }
+
+  /** 解析指定专项的真实负责人话题 ID（仅返回后端下发的真实 ID，绝不伪造 project:<pid>）。 */
+  getProjectLeadTopicId(projectId: string): string | null {
+    const cached = this.projectLeadTopicIdByProject.get(projectId);
+    if (cached) return cached;
+    const rawRest = readAsRecord(this.remoteProjectById.get(projectId));
+    const fromRest =
+      readTrimmedStr(rawRest?.lead_topic_id) ?? readTrimmedStr(rawRest?.lead_topic_key);
+    if (fromRest) {
+      this.projectLeadTopicIdByProject.set(projectId, fromRest);
+      return fromRest;
+    }
+    const entity = readAsRecord(this.store.getEntity('project', projectId));
+    const fromEntity =
+      readTrimmedStr(entity?.lead_topic_id) ?? readTrimmedStr(entity?.lead_topic_key);
+    if (fromEntity) {
+      this.projectLeadTopicIdByProject.set(projectId, fromEntity);
+      return fromEntity;
+    }
+    return null;
+  }
+
+  /** 解析真实管家话题 ID（优先显式注入，其次从 EntityStore 非字面量管家轮次反推，绝不返回字面量 "butler"）。 */
+  getButlerTopicId(): string | null {
+    if (this.butlerTopicId && this.butlerTopicId !== 'butler') {
+      return this.butlerTopicId;
+    }
+    for (const runId of this.store.getActiveRunIds()) {
+      const turn = this.store.getEntity('turn', runId);
+      const extra = readAsRecord(turn);
+      const candidate = readTrimmedStr(extra?.butler_topic_id);
+      if (candidate && candidate !== 'butler') {
+        this.butlerTopicId = candidate;
+        return candidate;
+      }
+    }
+    return null;
   }
 
   isMockOnly(): boolean {
@@ -197,10 +312,13 @@ export class MockWorkspaceEngine {
   }
 
   private invalidateRemoteCaches(): void {
+    this.cacheEpoch += 1;
     this.remoteTurnsByTopic.clear();
     this.remoteProjectById.clear();
     this.remoteQuestionById.clear();
     this.remoteTopicById.clear();
+    this.projectLeadTopicIdByProject.clear();
+    this.inflightLoads.clear();
     this.notifyScopes(Array.from(this.scopeListeners.keys()));
   }
 
@@ -235,10 +353,16 @@ export class MockWorkspaceEngine {
     const existing = this.store.getEntity('topic', topicId) ?? this.remoteTopicById.get(topicId);
     if (existing) return existing;
     if (this.mockOnly || !this.hubClient?.getTopic) return null;
+    const epoch = this.cacheEpoch;
     const loaded = await this.hubClient.getTopic(topicId, signal);
+    if (epoch !== this.cacheEpoch) {
+      if (signal?.aborted) return null;
+      return this.loadTopic(topicId, signal);
+    }
     if (loaded?.id) {
       this.remoteTopicById.set(loaded.id, loaded);
-      this.notifyScopes([`topic:${loaded.id}`]);
+      this.hydrateBranchFromTopicRaw(loaded);
+      this.notifyScopes([`topic:${loaded.id}`, `branch:${loaded.id}`]);
       return loaded;
     }
     return null;
@@ -246,12 +370,16 @@ export class MockWorkspaceEngine {
 
   async loadTopicTurns(topicId: string, signal?: AbortSignal): Promise<void> {
     if (this.mockOnly || this.demoLoaded || !this.hubClient?.getTopicTurns) return;
+    // 严禁把伪造的 project:<pid> 当作 topic_id 发往 /api/v1/topics/:id/turns
+    if (!topicId || topicId.startsWith('project:')) return;
     const loadKey = `turns:${topicId}`;
     const existing = this.inflightLoads.get(loadKey);
     if (existing) return existing;
+    const epoch = this.cacheEpoch;
     const p = this.hubClient
       .getTopicTurns(topicId, { signal })
       .then((res) => {
+        if (epoch !== this.cacheEpoch) return;
         const items = Array.isArray(res?.items) ? res.items : [];
         const mapped = items.map((t) =>
           projectTurnEntityToDetail(t, this.store.getTurnSteps(t.job_key)),
@@ -276,13 +404,19 @@ export class MockWorkspaceEngine {
     const loadKey = `project:${projectId}`;
     const existing = this.inflightLoads.get(loadKey);
     if (existing) return existing;
+    const epoch = this.cacheEpoch;
     const p = this.hubClient
       .getProject(projectId, signal)
       .then((res) => {
-        if (res) {
-          this.remoteProjectById.set(projectId, res);
-          this.notifyScopes([`project:${projectId}`]);
+        if (epoch !== this.cacheEpoch || !res) return;
+        this.remoteProjectById.set(projectId, res);
+        const raw = readAsRecord(res);
+        const leadTopicId =
+          readTrimmedStr(raw?.lead_topic_id) ?? readTrimmedStr(raw?.lead_topic_key);
+        if (leadTopicId) {
+          this.projectLeadTopicIdByProject.set(projectId, leadTopicId);
         }
+        this.notifyScopes([`project:${projectId}`]);
       })
       .catch(() => {
         /* 保持 EntityStore 真实投影 */
@@ -303,13 +437,13 @@ export class MockWorkspaceEngine {
     const loadKey = `question:${questionId}`;
     const existing = this.inflightLoads.get(loadKey);
     if (existing) return existing;
+    const epoch = this.cacheEpoch;
     const p = this.hubClient
       .getQuestion(q.token, signal)
       .then((res) => {
-        if (res) {
-          this.remoteQuestionById.set(questionId, res);
-          this.notifyScopes([`question:${questionId}`]);
-        }
+        if (epoch !== this.cacheEpoch || !res) return;
+        this.remoteQuestionById.set(questionId, res);
+        this.notifyScopes([`question:${questionId}`]);
       })
       .catch(() => {
         /* 保持 EntityStore 真实投影，不伪造选项 */
@@ -441,22 +575,38 @@ export class MockWorkspaceEngine {
 
   getButlerTracks(): readonly ButlerTrackInfo[] {
     if (this.demoLoaded) return this.seeds.butlerTracks;
-    const turns = this.getStoreTurnsForTopic('butler');
-    return deriveButlerTracksFromTurns(turns, this.resumableButlerTracks, this.nowSec());
+    const realButlerId = this.getButlerTopicId();
+    const turns = realButlerId
+      ? [
+          ...this.getStoreTurnsForTopic(realButlerId),
+          ...this.getStoreTurnsForTopic('butler'),
+        ]
+      : this.getStoreTurnsForTopic('butler');
+    const dedup = Array.from(new Map(turns.map((t) => [t.id, t])).values());
+    return deriveButlerTracksFromTurns(dedup, this.resumableButlerTracks, this.nowSec());
   }
 
   getButlerQueued(): readonly ButlerQueuedBubble[] {
     if (this.demoLoaded) return this.seeds.butlerQueued;
-    const turns = this.getStoreTurnsForTopic('butler');
-    return deriveButlerQueuedFromTurns(turns);
+    const realButlerId = this.getButlerTopicId();
+    const turns = realButlerId
+      ? [
+          ...this.getStoreTurnsForTopic(realButlerId),
+          ...this.getStoreTurnsForTopic('butler'),
+        ]
+      : this.getStoreTurnsForTopic('butler');
+    const dedup = Array.from(new Map(turns.map((t) => [t.id, t])).values());
+    return deriveButlerQueuedFromTurns(dedup);
   }
 
   getWatchers(topicId?: string | null): readonly WatcherItem[] {
-    if (!this.demoLoaded) return [];
+    const source = this.demoLoaded
+      ? this.seeds.watchers
+      : projectOnlineWatchersFromStore(this.store);
     if (!topicId || topicId === 'global' || topicId === 'butler') {
-      return this.seeds.watchers;
+      return source;
     }
-    return this.seeds.watchers.filter((w) => !w.topicId || w.topicId === topicId);
+    return source.filter((w) => !w.topicId || w.topicId === topicId);
   }
 
   getSessionHealth(scopeKey: string): SessionHealthInfo | null {
@@ -466,8 +616,132 @@ export class MockWorkspaceEngine {
     return this.seeds.sessionHealthByScope[scopeKey] ?? this.seeds.sessionHealthByScope.global ?? null;
   }
 
+  private branchStorageKey(originTopicId: string): string {
+    const gen = this.store.getCursorMeta().generation || 'default';
+    return `${BRANCH_STATE_STORAGE_PREFIX}${gen}:${originTopicId}`;
+  }
+
+  private readPersistedBranchState(originTopicId: string): PersistedBranchSnapshot | null {
+    if (this.mockOnly || this.demoLoaded || typeof window === 'undefined') return null;
+    try {
+      const raw = window.sessionStorage.getItem(this.branchStorageKey(originTopicId));
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<PersistedBranchSnapshot>;
+      if (
+        typeof parsed.id === 'string' &&
+        (parsed.state === 'exploring' || parsed.state === 'merged' || parsed.state === 'discarded')
+      ) {
+        return {
+          id: parsed.id,
+          state: parsed.state,
+          persisted: Boolean(parsed.persisted),
+          discardReason: typeof parsed.discardReason === 'string' ? parsed.discardReason : undefined,
+          mergedAt: typeof parsed.mergedAt === 'number' ? parsed.mergedAt : undefined,
+          mergeMode:
+            parsed.mergeMode === 'next_turn' || parsed.mergeMode === 'immediate'
+              ? parsed.mergeMode
+              : undefined,
+          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : this.nowSec(),
+        };
+      }
+    } catch {
+      /* sessionStorage 不可用时退回内存态 */
+    }
+    return null;
+  }
+
+  private writePersistedBranchState(branch: BranchSessionDetail): void {
+    if (this.mockOnly || this.demoLoaded || typeof window === 'undefined') return;
+    if (!branch.persisted) return;
+    try {
+      const snap: PersistedBranchSnapshot = {
+        id: branch.id,
+        state: branch.state,
+        persisted: true,
+        discardReason: branch.discardReason,
+        mergedAt: branch.mergedAt,
+        mergeMode: branch.mergeMode,
+        updatedAt: branch.updatedAt,
+      };
+      window.sessionStorage.setItem(
+        this.branchStorageKey(branch.originTopicId),
+        JSON.stringify(snap),
+      );
+    } catch {
+      /* 静默忽略浏览器隐私模式配额错误 */
+    }
+  }
+
+  private clearPersistedBranchState(originTopicId: string): void {
+    if (typeof window === 'undefined') return;
+    try {
+      window.sessionStorage.removeItem(this.branchStorageKey(originTopicId));
+    } catch {
+      /* 静默忽略 */
+    }
+  }
+
+  private hydrateBranchFromTopicRaw(topic: TopicEntity): void {
+    const raw = readAsRecord(topic);
+    if (!raw) return;
+    const branchId = readTrimmedStr(raw.branch_topic_id) ?? readTrimmedStr(raw.branch_id);
+    const branchState = raw.branch_state;
+    if (
+      branchId &&
+      (branchState === 'exploring' || branchState === 'merged' || branchState === 'discarded')
+    ) {
+      const existing = this.seeds.branchesByOrigin[topic.id];
+      if (!existing || existing.state === 'exploring') {
+        const hydrated: BranchSessionDetail = {
+          id: branchId,
+          originTopicId: topic.id,
+          originNumber: topic.number ?? null,
+          originTitle: topic.title || '原话题',
+          state: branchState,
+          quiet: true,
+          persisted: true,
+          excerpt: existing?.excerpt ?? topic.summary ?? '',
+          createdAt: existing?.createdAt ?? topic.updated_at,
+          updatedAt: topic.updated_at,
+          discardReason: readTrimmedStr(raw.branch_discard_reason) ?? existing?.discardReason,
+          turns: existing?.turns ?? [],
+        };
+        this.seeds.branchesByOrigin[topic.id] = hydrated;
+        this.writePersistedBranchState(hydrated);
+      }
+    }
+  }
+
   getBranchForOrigin(originTopicId: string): BranchSessionDetail | null {
-    return this.seeds.branchesByOrigin[originTopicId] ?? null;
+    const existing = this.seeds.branchesByOrigin[originTopicId];
+    if (existing) return existing;
+    const topic = this.store.getEntity('topic', originTopicId) ?? this.remoteTopicById.get(originTopicId);
+    if (topic) {
+      this.hydrateBranchFromTopicRaw(topic);
+      if (this.seeds.branchesByOrigin[originTopicId]) {
+        return this.seeds.branchesByOrigin[originTopicId];
+      }
+    }
+    const persisted = this.readPersistedBranchState(originTopicId);
+    if (!persisted) return null;
+    const restored: BranchSessionDetail = {
+      id: persisted.id,
+      originTopicId,
+      originNumber: topic?.number ?? null,
+      originTitle: topic?.title ?? '原话题',
+      state: persisted.state,
+      quiet: true,
+      persisted: persisted.persisted,
+      excerpt: topic?.summary ?? '',
+      createdAt: persisted.updatedAt,
+      updatedAt: persisted.updatedAt,
+      mergedAt: persisted.mergedAt,
+      mergeMode: persisted.mergeMode,
+      discardReason: persisted.discardReason,
+      turns: [],
+    };
+    this.seeds.branchesByOrigin[originTopicId] = restored;
+    return restored;
   }
 
   getBranchById(branchId: string): BranchSessionDetail | null {
@@ -501,7 +775,16 @@ export class MockWorkspaceEngine {
   private resolveExpectRev(entity: WsEntityType, id?: string | null): number | undefined {
     if (!id) return undefined;
     const raw = this.store.getRawEntity(entity, id);
-    return raw && typeof raw.rev === 'number' && Number.isFinite(raw.rev) ? raw.rev : undefined;
+    if (raw && typeof raw.rev === 'number' && Number.isFinite(raw.rev)) {
+      return raw.rev;
+    }
+    if (entity === 'topic') {
+      const cold = this.remoteTopicById.get(id);
+      if (cold && typeof cold.rev === 'number' && Number.isFinite(cold.rev)) {
+        return cold.rev;
+      }
+    }
+    return undefined;
   }
 
   private resolveScopeTargetAndRev(scopeKey: string): {
@@ -510,26 +793,98 @@ export class MockWorkspaceEngine {
     expectRev?: number;
   } {
     if (scopeKey === 'butler') {
-      const butlerTurns = this.getStoreTurnsForTopic('butler');
+      const realButlerId = this.getButlerTopicId();
+      const butlerTurns = [
+        ...(realButlerId ? this.getStoreTurnsForTopic(realButlerId) : []),
+        ...this.getStoreTurnsForTopic('butler'),
+      ];
       const turnRev = butlerTurns[0]?.rev;
       return {
-        target: {},
+        target: realButlerId ? { topic_id: realButlerId } : {},
         targetRoom: 'butler',
-        expectRev: this.resolveExpectRev('topic', 'butler') ?? turnRev,
+        expectRev:
+          (realButlerId ? this.resolveExpectRev('topic', realButlerId) : undefined) ??
+          this.resolveExpectRev('topic', 'butler') ??
+          turnRev,
       };
     }
     if (scopeKey.startsWith('project:')) {
       const pid = scopeKey.slice('project:'.length);
+      const leadTopicId = this.getProjectLeadTopicId(pid);
       return {
-        target: { project_id: pid },
+        target: leadTopicId ? { topic_id: leadTopicId, project_id: pid } : { project_id: pid },
         targetRoom: `lead:${pid}`,
-        expectRev: this.resolveExpectRev('project', pid),
+        expectRev:
+          (leadTopicId ? this.resolveExpectRev('topic', leadTopicId) : undefined) ??
+          this.resolveExpectRev('project', pid),
       };
     }
     return {
       target: { topic_id: scopeKey },
       expectRev: this.resolveExpectRev('topic', scopeKey),
     };
+  }
+
+  /**
+   * 强校验需要真实 topic_id 的写命令目标（stop / queue_edit / switch / recover）：
+   * 在线模式下绝不发送伪造的 project:<pid>、缺失 topic_id 或字面量 "butler"，
+   * 改为读取真实 lead_topic_id / butler_topic_id，缺失时明确拦截并说明待 M2-P2 对齐的字段。
+   */
+  private resolveRequiredTopicTarget(
+    scopeKey: string,
+    opts?: { matchedTurn?: TurnEntity; actionLabel?: string },
+  ): { target: HubOpTarget; expectRev?: number } {
+    const label = opts?.actionLabel ?? '该操作';
+    if (scopeKey === 'butler') {
+      const turnTopicId =
+        opts?.matchedTurn?.topic_id && opts.matchedTurn.topic_id !== 'butler'
+          ? opts.matchedTurn.topic_id
+          : null;
+      const realButlerId = turnTopicId ?? this.getButlerTopicId();
+      if (!this.mockOnly && !realButlerId) {
+        throw new Error(
+          `当前启动数据尚未提供管家真实话题标识（butler_topic_id），暂无法在线执行${label}`,
+        );
+      }
+      const tid = realButlerId ?? 'butler';
+      const fallbackTurnRev =
+        this.getStoreTurnsForTopic(tid)[0]?.rev ?? this.getStoreTurnsForTopic('butler')[0]?.rev;
+      return {
+        target: { topic_id: tid },
+        expectRev:
+          opts?.matchedTurn?.rev ??
+          this.resolveExpectRev('topic', tid) ??
+          this.resolveExpectRev('topic', 'butler') ??
+          fallbackTurnRev,
+      };
+    }
+    if (scopeKey.startsWith('project:')) {
+      const pid = scopeKey.slice('project:'.length);
+      const leadTopicId = this.getProjectLeadTopicId(pid);
+      if (!this.mockOnly && !leadTopicId) {
+        throw new Error(
+          `该专项尚未返回负责人话题标识（lead_topic_id），暂无法在线执行${label}`,
+        );
+      }
+      return {
+        target: leadTopicId ? { topic_id: leadTopicId, project_id: pid } : { project_id: pid },
+        expectRev:
+          opts?.matchedTurn?.rev ??
+          (leadTopicId ? this.resolveExpectRev('topic', leadTopicId) : undefined) ??
+          this.resolveExpectRev('project', pid),
+      };
+    }
+    return {
+      target: { topic_id: scopeKey },
+      expectRev: opts?.matchedTurn?.rev ?? this.resolveExpectRev('topic', scopeKey),
+    };
+  }
+
+  private patchColdTopicCache(topicId: string, patch: Partial<TopicEntity>): void {
+    const cached = this.remoteTopicById.get(topicId);
+    if (!cached) return;
+    this.remoteTopicById.set(topicId, { ...cached, ...patch });
+    this.notifyScopes([`topic:${topicId}`]);
   }
 
   private applyLocalDelta(
@@ -592,17 +947,57 @@ export class MockWorkspaceEngine {
   async runOp(
     req: HubOpRequest,
     onMockApply: () => { generation: string; seq: number; result?: Record<string, unknown> },
-    opts?: { patch?: OptimisticPatch; scopes?: readonly string[] },
+    opts?: {
+      patch?: OptimisticPatch;
+      scopes?: readonly string[];
+      onAfterAck?: (res: HubOpResponse) => void;
+    },
   ): Promise<HubOpResponse> {
+    const opId = generateClientOpId(this.nextLocalId++);
     const adapter = this.createOpAdapter(onMockApply);
-    const res = await executeOptimisticOp(
-      this.store,
-      adapter,
-      req,
-      opts?.patch ? { patch: opts.patch } : undefined,
-    );
-    this.notifyScopes(opts?.scopes ?? []);
+    if (opts?.onAfterAck || (opts?.scopes && opts.scopes.length > 0)) {
+      this.retryCallbacks.set(opId, (res) => {
+        opts?.onAfterAck?.(res);
+        if (opts?.scopes && opts.scopes.length > 0) {
+          this.notifyScopes(opts.scopes);
+        }
+      });
+    }
+    try {
+      const res = await executeOptimisticOp(this.store, adapter, req, {
+        opId,
+        ...(opts?.patch ? { patch: opts.patch } : {}),
+      });
+      this.retryCallbacks.delete(opId);
+      opts?.onAfterAck?.(res);
+      this.notifyScopes(opts?.scopes ?? []);
+      return res;
+    } catch (err) {
+      // 保留失败操作的重试后置副作用，供 FailedOpsRetryBar 经引擎按原 opId 幂等重试时完整补执行
+      throw err;
+    }
+  }
+
+  /** 经引擎按原 opId 幂等重试失败写操作，成功后补跑业务副作用（跳页、锁态、关标签等）。 */
+  async retryFailedOp(opId: string): Promise<HubOpResponse | null> {
+    if (!this.hubClient) {
+      throw new HubRequestError(503, {
+        code: 'hub_unavailable',
+        message: '未连接到工作台服务，请检查连接后重试',
+      });
+    }
+    const res = await retryOptimisticOp(this.store, this.hubClient, opId);
+    if (res) {
+      const cb = this.retryCallbacks.get(opId);
+      this.retryCallbacks.delete(opId);
+      cb?.(res);
+    }
     return res;
+  }
+
+  dismissFailedOp(opId: string): void {
+    this.retryCallbacks.delete(opId);
+    this.store.dismissOp(opId);
   }
 
   private currentCursor(): { generation: string; seq: number } {
@@ -654,15 +1049,17 @@ export class MockWorkspaceEngine {
     const num = this.nextLocalNumber++;
     const localTopicId = `t_${num}`;
     const displayTitle = cleanTitle || truncateByCodePoints(cleanPrompt, TOPIC_TITLE_MAX_CHARS).text;
-    const model = input.model?.trim() || DEFAULT_LAUNCH_MODEL;
-    const effort = input.effort?.trim() || DEFAULT_LAUNCH_EFFORT;
+    const model = input.model?.trim() || this.launchPreselect.model?.trim() || undefined;
+    const effort = input.effort?.trim() || this.launchPreselect.effort?.trim() || undefined;
+    const workMode = input.workMode?.trim() || this.launchPreselect.workMode?.trim() || undefined;
 
+    // 不硬编码单机型默认模型；未显式选择且无服务端预选时省略 model/effort 由后端按本机默认配置补齐
     const payload: Record<string, unknown> = {
       text: combinedText,
-      model,
-      effort,
     };
-    if (input.workMode?.trim()) payload.work_mode = input.workMode.trim();
+    if (model) payload.model = model;
+    if (effort) payload.effort = effort;
+    if (workMode) payload.work_mode = workMode;
     if (input.projectId) payload.project_key = input.projectId;
     if (input.fromTopic) {
       payload.from_topic = input.fromTopic;
@@ -786,6 +1183,13 @@ export class MockWorkspaceEngine {
         this.applyLocalDelta('topic', topicId, 'upsert', {
           pinned_at: pinned ? (validAt ?? now) : null,
         }),
+      {
+        onAfterAck: () => {
+          if (!this.store.getRawEntity('topic', topicId)) {
+            this.patchColdTopicCache(topicId, { pinned_at: pinned ? (validAt ?? now) : null });
+          }
+        },
+      },
     );
   }
 
@@ -802,6 +1206,13 @@ export class MockWorkspaceEngine {
         this.applyLocalDelta('topic', topicId, 'upsert', {
           unread,
         }),
+      {
+        onAfterAck: () => {
+          if (!this.store.getRawEntity('topic', topicId)) {
+            this.patchColdTopicCache(topicId, { unread });
+          }
+        },
+      },
     );
   }
 
@@ -873,6 +1284,13 @@ export class MockWorkspaceEngine {
         });
         return c1;
       },
+      {
+        onAfterAck: () => {
+          if (!this.store.getRawEntity('topic', topicId)) {
+            this.patchColdTopicCache(topicId, { custody, updated_at: now });
+          }
+        },
+      },
     );
   }
 
@@ -890,6 +1308,13 @@ export class MockWorkspaceEngine {
         payload: { title: clean },
       },
       () => this.applyLocalDelta('topic', topicId, 'upsert', { title: clean }),
+      {
+        onAfterAck: () => {
+          if (!this.store.getRawEntity('topic', topicId)) {
+            this.patchColdTopicCache(topicId, { title: clean });
+          }
+        },
+      },
     );
   }
 
@@ -903,6 +1328,13 @@ export class MockWorkspaceEngine {
         payload: { project_key: projectId ?? null },
       },
       () => this.applyLocalDelta('topic', topicId, 'upsert', { project_id: projectId }),
+      {
+        onAfterAck: () => {
+          if (!this.store.getRawEntity('topic', topicId)) {
+            this.patchColdTopicCache(topicId, { project_id: projectId });
+          }
+        },
+      },
     );
   }
 
@@ -929,8 +1361,10 @@ export class MockWorkspaceEngine {
       const numericJobId =
         parsePositiveJobId(jobId) ??
         (matchedTurn ? parsePositiveJobId(this.resolveTurnJobId(matchedTurn)) : null);
-      const scopeInfo = this.resolveScopeTargetAndRev(topicId);
-      const expectRev = matchedTurn?.rev ?? scopeInfo.expectRev;
+      const reqTarget = this.resolveRequiredTopicTarget(topicId, {
+        matchedTurn,
+        actionLabel: '停止运行',
+      });
 
       const payload: Record<string, unknown> = {};
       if (numericJobId) payload.target_job_id = numericJobId;
@@ -938,8 +1372,8 @@ export class MockWorkspaceEngine {
       await this.runOp(
         {
           kind: 'stop',
-          target: topicId === 'butler' ? { topic_id: 'butler' } : scopeInfo.target,
-          ...(expectRev !== undefined ? { expect_rev: expectRev } : {}),
+          target: reqTarget.target,
+          ...(reqTarget.expectRev !== undefined ? { expect_rev: reqTarget.expectRev } : {}),
           payload,
         },
         () => {
@@ -977,31 +1411,33 @@ export class MockWorkspaceEngine {
           }
           return this.currentCursor();
         },
-        { scopes: [`turns:${topicId}`, 'butler:tracks'] },
+        {
+          scopes: [`turns:${topicId}`, 'butler:tracks'],
+          onAfterAck: () => {
+            if (!this.mockOnly && topicId === 'butler' && matchedTurn && matchedTurn.track >= 1) {
+              const live = matchedTurn.live_state ?? {
+                stage: 'settling' as const,
+                stage_since: now,
+                started_at: matchedTurn.started_at,
+              };
+              this.resumableButlerTracks.set(matchedTurn.job_key, {
+                track: matchedTurn.track,
+                trackSeq: matchedTurn.track,
+                jobId: numericJobId ?? '',
+                jobKey: matchedTurn.job_key,
+                label: `并行事项 ${matchedTurn.track}`,
+                summary: live.label || `并行事项 ${matchedTurn.track}`,
+                status: 'resumable',
+                startedAt: matchedTurn.started_at,
+                resumableUntil: now + BUTLER_TRACK_RESUMABLE_SEC,
+                turnId: matchedTurn.id,
+                liveState: live,
+              });
+              this.notifyScopes(['butler:tracks']);
+            }
+          },
+        },
       );
-
-      // 在线模式下也记录已停止管家并行项的 30 分钟可续窗口，方便界面到点自动收起
-      if (!this.mockOnly && topicId === 'butler' && matchedTurn && matchedTurn.track >= 1) {
-        const live = matchedTurn.live_state ?? {
-          stage: 'settling' as const,
-          stage_since: now,
-          started_at: matchedTurn.started_at,
-        };
-        this.resumableButlerTracks.set(matchedTurn.job_key, {
-          track: matchedTurn.track,
-          trackSeq: matchedTurn.track,
-          jobId: numericJobId ?? '',
-          jobKey: matchedTurn.job_key,
-          label: `并行事项 ${matchedTurn.track}`,
-          summary: live.label || `并行事项 ${matchedTurn.track}`,
-          status: 'resumable',
-          startedAt: matchedTurn.started_at,
-          resumableUntil: now + BUTLER_TRACK_RESUMABLE_SEC,
-          turnId: matchedTurn.id,
-          liveState: live,
-        });
-        this.notifyScopes(['butler:tracks']);
-      }
     } finally {
       this.stoppingKeys.delete(lockKey);
       this.notifyScopes(['stopping']);
@@ -1124,12 +1560,18 @@ export class MockWorkspaceEngine {
     }
 
     const qTopicId = qEntity?.topic_id ?? detail?.topicId ?? null;
-    const qProjectId = qEntity?.project_id ?? detail?.projectId ?? null;
     const expectRev =
       this.resolveExpectRev('question', questionId) ?? this.resolveExpectRev('topic', qTopicId);
+    // 严格按后端 answers.py 键顺序（子题 id -> 子题正文 -> header -> 标题）提交，绝不误用问题卡 ID；去除冗余 project_id
+    const answerKey = (
+      detail?.subQuestionKey ||
+      detail?.title ||
+      qEntity?.title ||
+      questionId
+    ).trim();
     const payload: Record<string, unknown> = { token };
     if (answerValue) {
-      payload.answers = { [questionId]: answerValue };
+      payload.answers = { [answerKey]: answerValue };
     }
     if (cleanNote) {
       payload.note = cleanNote;
@@ -1138,10 +1580,7 @@ export class MockWorkspaceEngine {
     await this.runOp(
       {
         kind: 'answer',
-        target: {
-          ...(qTopicId ? { topic_id: qTopicId } : {}),
-          ...(qProjectId ? { project_id: qProjectId } : {}),
-        },
+        target: qTopicId ? { topic_id: qTopicId } : {},
         ...(expectRev !== undefined ? { expect_rev: expectRev } : {}),
         payload,
       },
@@ -1184,16 +1623,18 @@ export class MockWorkspaceEngine {
       throw new Error('排队消息缺少有效的正整数任务编号（job_id）');
     }
 
-    const expectRev =
-      matched?.rev ??
-      this.resolveExpectRev('turn', matched?.id) ??
-      this.resolveExpectRev('topic', 'butler');
+    const matchedTurn = matched?.id ? this.store.getEntity('turn', matched.id) : undefined;
+    const reqTarget = this.resolveRequiredTopicTarget('butler', {
+      matchedTurn,
+      actionLabel: nextText === null ? '撤回排队消息' : '修改排队消息',
+    });
+    const expectRev = matched?.rev ?? reqTarget.expectRev;
 
     if (nextText === null) {
       await this.runOp(
         {
           kind: 'stop',
-          target: { topic_id: 'butler', job_id: numericJobId },
+          target: reqTarget.target,
           ...(expectRev !== undefined ? { expect_rev: expectRev } : {}),
           payload: { job_id: numericJobId },
         },
@@ -1219,7 +1660,7 @@ export class MockWorkspaceEngine {
     await this.runOp(
       {
         kind: 'queue_edit',
-        target: { topic_id: 'butler', job_id: numericJobId },
+        target: reqTarget.target,
         ...(expectRev !== undefined ? { expect_rev: expectRev } : {}),
         payload: { job_id: numericJobId, text: clean },
       },
@@ -1257,12 +1698,10 @@ export class MockWorkspaceEngine {
     const payload: Record<string, unknown> = {
       action: 'group_create',
       name: cleanTitle,
+      avatar: input.avatar?.trim() || mapGroupColorToAvatarName(input.avatarColor),
     };
     if (input.topicIds.length > 0) {
       payload.topic_keys = [...input.topicIds];
-    }
-    if (input.avatar?.trim()) {
-      payload.avatar = input.avatar.trim();
     }
 
     const res = await this.runOp(
@@ -1318,26 +1757,35 @@ export class MockWorkspaceEngine {
     return serverProjectId ?? localId;
   }
 
-  /** 直接创建带负责人的活跃专项（与分组开启负责人、恢复专项共用 50 上限单入口校验）。 */
+  /** 直接创建带负责人的活跃专项（统一 40 字上限校验；分步建组失败时明确提示已建分组便于继续开启）。 */
   async createProject(input: { title: string; goal?: string; topicIds?: readonly string[] }): Promise<string> {
     this.assertActiveProjectCap();
     const cleanTitle = input.title.trim().replace(/\s+/gu, ' ');
     if (!cleanTitle) throw new Error('请输入专项名称');
-    if (codePointLength(cleanTitle) > PROJECT_TITLE_MAX_CHARS) {
-      throw new Error(`专项名称不能超过 ${PROJECT_TITLE_MAX_CHARS} 字`);
+    if (codePointLength(cleanTitle) > GROUP_TITLE_MAX_CHARS) {
+      throw new Error(`专项名称不能超过 ${GROUP_TITLE_MAX_CHARS} 字`);
     }
     const groupId = await this.createGroup({
-      title: truncateByCodePoints(cleanTitle, GROUP_TITLE_MAX_CHARS).text,
+      title: cleanTitle,
       avatarColor: '#0F766E',
       avatarIcon: 'compass',
       topicIds: input.topicIds ?? [],
     });
-    await this.upgradeGroupToProject(groupId, 'silent', { goal: input.goal });
+    try {
+      await this.upgradeGroupToProject(groupId, 'silent', { goal: input.goal });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`分组已建好，但开启负责人失败，可进入该分组后继续开启：${msg}`);
+    }
     return groupId;
   }
 
-  /** 恢复已暂停/收起的专项（与开启负责人、直接创建共用 50 活跃专项单入口上限校验）。 */
+  /** 恢复已暂停/收起的专项（校验状态门控与 50 活跃专项单入口上限）。 */
   async restoreProject(projectId: string): Promise<void> {
+    const proj = this.store.getEntity('project', projectId) as ProjectEntity | undefined;
+    if (proj && proj.status === 'active') {
+      throw new Error('该专项当前已是活跃状态，无需重复恢复');
+    }
     this.assertActiveProjectCap(projectId);
     const expectRev = this.resolveExpectRev('project', projectId);
     await this.runOp(
@@ -1459,6 +1907,8 @@ export class MockWorkspaceEngine {
       () => {
         const childIds = this.store.getProjectTopicIds(projectId);
         for (const tid of childIds) {
+          const prevDesk = this.store.getEntity('topic_desk', tid);
+          const keepClosed = Boolean(prevDesk?.closed);
           this.applyLocalDelta('topic', tid, 'upsert', {
             project_id: null,
             custody: 'owner',
@@ -1466,18 +1916,22 @@ export class MockWorkspaceEngine {
           });
           this.applyLocalDelta('topic_desk', tid, 'upsert', {
             topic_id: tid,
-            in_desk: true,
+            in_desk: !keepClosed,
             custody: 'owner',
-            closed: false,
+            closed: keepClosed,
             updated_at: now,
           });
         }
         delete this.seeds.projectsById[projectId];
         return this.applyLocalDelta('project', projectId, 'delete');
       },
-      { scopes: [`project:${projectId}`] },
+      {
+        scopes: [`project:${projectId}`],
+        onAfterAck: () => {
+          this.store.closeWorkTab(`project:${projectId}`);
+        },
+      },
     );
-    this.store.closeWorkTab(`project:${projectId}`);
   }
 
   async renameProject(projectId: string, title: string): Promise<void> {
@@ -1499,12 +1953,17 @@ export class MockWorkspaceEngine {
     );
   }
 
-  // ── 静默共创三件套（严格守住 discarded 终态写锁 + 4000/300 码点校验 + 对齐后端） ──
+  // ── 静默共创三件套（未建好不发后端 + 已合并/已舍弃终态写锁 + 4000/300 码点校验） ──
 
   openOrCreateBranch(originTopicId: string, excerpt?: string): BranchSessionDetail {
-    const existing = this.seeds.branchesByOrigin[originTopicId];
-    // 绝不覆写或复活已舍弃的共创记录
-    if (existing && (existing.state === 'exploring' || existing.state === 'discarded')) {
+    const existing = this.getBranchForOrigin(originTopicId);
+    // 绝不覆写或复活已合并、已舍弃的终态共创记录
+    if (
+      existing &&
+      (existing.state === 'exploring' ||
+        existing.state === 'discarded' ||
+        existing.state === 'merged')
+    ) {
       if (existing.state === 'exploring' && excerpt && !existing.excerpt) {
         existing.excerpt = truncateByCodePoints(excerpt, BRANCH_EXCERPT_MAX).text;
         this.notifyScopes([`branch:${originTopicId}`]);
@@ -1538,9 +1997,12 @@ export class MockWorkspaceEngine {
     if (codePointLength(clean) > SAY_TEXT_MAX_CHARS) {
       throw new Error(`消息正文不能超过 ${SAY_TEXT_MAX_CHARS} 字`);
     }
-    const existing = this.seeds.branchesByOrigin[originTopicId];
+    const existing = this.getBranchForOrigin(originTopicId);
     if (existing?.state === 'discarded') {
       throw new Error('该静默共创已舍弃，不能继续发送消息');
+    }
+    if (existing?.state === 'merged') {
+      throw new Error('该静默共创已并回原话题，不能继续发送消息');
     }
     const branch = existing ?? this.openOrCreateBranch(originTopicId);
     const now = this.nowSec();
@@ -1556,7 +2018,9 @@ export class MockWorkspaceEngine {
       branch.id = serverBranchId;
       branch.persisted = true;
       branch.updatedAt = now;
-      this.notifyScopes([`branch:${originTopicId}`]);
+      this.writePersistedBranchState(branch);
+      this.notifyScopes([`branch:${originTopicId}`, `turns:${serverBranchId}`]);
+      void this.loadTopicTurns(serverBranchId);
       return;
     }
 
@@ -1606,7 +2070,14 @@ export class MockWorkspaceEngine {
         branch.updatedAt = now + 1;
         return this.currentCursor();
       },
-      { scopes: [`branch:${originTopicId}`] },
+      {
+        scopes: [`branch:${originTopicId}`, `turns:${branch.id}`],
+        onAfterAck: () => {
+          if (!this.mockOnly && branch.persisted) {
+            void this.loadTopicTurns(branch.id);
+          }
+        },
+      },
     );
   }
 
@@ -1614,9 +2085,18 @@ export class MockWorkspaceEngine {
     originTopicId: string,
     opts?: { jobId?: number; seq?: number },
   ): Promise<{ text: string; fallback: boolean; rounds: number }> {
-    const branch = this.seeds.branchesByOrigin[originTopicId];
-    if (!branch || branch.state === 'discarded') {
+    const branch = this.getBranchForOrigin(originTopicId);
+    if (!branch) {
+      throw new Error('请先打开静默共创并发出一轮讨论后再提炼');
+    }
+    if (branch.state === 'discarded') {
       throw new Error('已舍弃的静默共创不支持提炼');
+    }
+    if (branch.state === 'merged') {
+      throw new Error('已并回原话题的静默共创不支持重复提炼');
+    }
+    if (!this.mockOnly && !branch.persisted) {
+      throw new Error('请先在静默共创里发出至少一轮讨论，待后端建好共创话题后再提炼并回');
     }
     const expectRev =
       this.resolveExpectRev('topic', branch.id) ?? this.resolveExpectRev('topic', originTopicId);
@@ -1674,9 +2154,18 @@ export class MockWorkspaceEngine {
       throw new Error(check.error ?? '并回内容校验未通过');
     }
     const clean = text.trim();
-    const branch = this.seeds.branchesByOrigin[originTopicId];
-    if (!branch || branch.state === 'discarded') {
+    const branch = this.getBranchForOrigin(originTopicId);
+    if (!branch) {
+      throw new Error('请先打开静默共创并发出一轮讨论后再并回');
+    }
+    if (branch.state === 'discarded') {
       throw new Error('已舍弃的静默共创不能并回');
+    }
+    if (branch.state === 'merged') {
+      throw new Error('该静默共创已并回原话题，不能重复并回');
+    }
+    if (!this.mockOnly && !branch.persisted) {
+      throw new Error('请先在静默共创里发出至少一轮讨论，待后端建好共创话题后再并回原话题');
     }
     const now = this.nowSec();
     const expectRev =
@@ -1731,29 +2220,54 @@ export class MockWorkspaceEngine {
         ];
         return this.applyLocalDelta('topic', originTopicId, 'upsert', { updated_at: now });
       },
-      { scopes: [`branch:${originTopicId}`, `extra:${originTopicId}`, `turns:${originTopicId}`] },
+      {
+        scopes: [`branch:${originTopicId}`, `extra:${originTopicId}`, `turns:${originTopicId}`],
+        onAfterAck: () => {
+          if (!this.mockOnly) {
+            branch.state = 'merged';
+            branch.mergedAt = now;
+            branch.mergeMode = mode;
+            branch.updatedAt = now;
+            this.writePersistedBranchState(branch);
+            this.notifyScopes([`branch:${originTopicId}`]);
+          }
+        },
+      },
     );
-
-    // 后端 200 确认并回后同步更新本地分支会话视图状态（不改写 EntityStore / seq，也不伪造回复或背景条）
-    if (!this.mockOnly) {
-      branch.state = 'merged';
-      branch.mergedAt = now;
-      branch.mergeMode = mode;
-      branch.updatedAt = now;
-      this.notifyScopes([`branch:${originTopicId}`]);
-    }
   }
 
-  async discardBranch(originTopicId: string, reason?: string): Promise<void> {
-    const branch = this.seeds.branchesByOrigin[originTopicId];
-    // 已舍弃终态短路：绝不重复发 op，绝不覆写首次不采纳原因
-    if (!branch || branch.state === 'discarded') return;
+  /**
+   * 舍弃静默共创：
+   * - 已并回终态不可再改为舍弃；已舍弃终态幂等短路不覆写原原因；
+   * - 在线模式下尚未建好后端话题（!persisted）时仅本地清理草稿关闭，绝不发假 branch_* ID 给后端。
+   */
+  async discardBranch(
+    originTopicId: string,
+    reason?: string,
+  ): Promise<{ localOnly: boolean }> {
+    const branch = this.getBranchForOrigin(originTopicId);
+    if (!branch) return { localOnly: true };
+    if (branch.state === 'merged') {
+      throw new Error('已并回原话题的静默共创不能再改为舍弃');
+    }
+    if (branch.state === 'discarded') {
+      return { localOnly: false };
+    }
 
     const rawReason = reason ?? '';
     const check = validateDiscardReason(rawReason);
     if (!check.ok) {
       throw new Error(check.error ?? '不采纳原因超出字数上限');
     }
+
+    // 在线未落盘草稿：直接本地清理并关闭，零后端请求
+    if (!this.mockOnly && !branch.persisted) {
+      delete this.seeds.branchesByOrigin[originTopicId];
+      this.clearPersistedBranchState(originTopicId);
+      this.notifyScopes([`branch:${originTopicId}`]);
+      return { localOnly: true };
+    }
+
     const cleanReason = rawReason.trim() || undefined;
     const now = this.nowSec();
     const expectRev =
@@ -1788,16 +2302,20 @@ export class MockWorkspaceEngine {
         }
         return this.currentCursor();
       },
-      { scopes: [`branch:${originTopicId}`, `extra:${originTopicId}`] },
+      {
+        scopes: [`branch:${originTopicId}`, `extra:${originTopicId}`],
+        onAfterAck: () => {
+          if (!this.mockOnly) {
+            branch.state = 'discarded';
+            branch.discardReason = cleanReason;
+            branch.updatedAt = now;
+            this.writePersistedBranchState(branch);
+            this.notifyScopes([`branch:${originTopicId}`]);
+          }
+        },
+      },
     );
-
-    // 后端 200 确认舍弃后同步锁死本地分支会话视图终态（不改写 EntityStore / seq，也不伪造背景条）
-    if (!this.mockOnly) {
-      branch.state = 'discarded';
-      branch.discardReason = cleanReason;
-      branch.updatedAt = now;
-      this.notifyScopes([`branch:${originTopicId}`]);
-    }
+    return { localOnly: false };
   }
 
   // ── 守候项、模型切换与失败恢复 ─────────────────────────────────────────────
@@ -1813,8 +2331,9 @@ export class MockWorkspaceEngine {
     this.notifyScopes(['stopping']);
 
     try {
-      const matched = this.seeds.watchers.find((w) => w.id === watcherId);
+      const matched = this.getWatchers().find((w) => w.id === watcherId);
       const timerEntity = this.store.getEntity('timer', watcherId);
+      const timerExtra = readAsRecord(timerEntity);
       const topicId = opts?.topicId ?? matched?.topicId ?? timerEntity?.topic_id ?? null;
       if (!topicId) {
         throw new Error('缺少守候项归属话题标识（topic_id），无法取消');
@@ -1825,7 +2344,15 @@ export class MockWorkspaceEngine {
         this.resolveExpectRev('topic', topicId);
 
       if (kind === 'bg') {
-        const bgId = opts?.bgId ?? matched?.bgId ?? watcherId;
+        const bgId =
+          opts?.bgId ??
+          matched?.bgId ??
+          readTrimmedStr(timerExtra?.bg_id) ??
+          readTrimmedStr(timerExtra?.bgId) ??
+          (watcherId.startsWith('bg-') ? watcherId : null);
+        if (!bgId) {
+          throw new Error('缺少服务端后台命令编号（bg_id），暂无法在线停止该后台任务');
+        }
         await this.runOp(
           {
             kind: 'bg_stop',
@@ -1842,9 +2369,16 @@ export class MockWorkspaceEngine {
         return;
       }
 
-      const setAt = opts?.setAt ?? matched?.setAt ?? timerEntity?.next_at ?? null;
-      if (typeof setAt !== 'number' || !Number.isFinite(setAt) || setAt <= 0) {
-        throw new Error('缺少有效的预约时间戳（set_at），无法取消自动回看');
+      // 严禁拿 timerEntity.next_at（计划触发时刻）充当 set_at（预约创建时刻），缺失时必须明确拦截
+      const rawSetAt = opts?.setAt ?? matched?.setAt ?? timerExtra?.set_at ?? timerExtra?.setAt;
+      const setAt =
+        typeof rawSetAt === 'number' && Number.isFinite(rawSetAt) && rawSetAt > 0
+          ? rawSetAt
+          : null;
+      if (setAt === null) {
+        throw new Error(
+          '缺少服务端预约创建时间戳（set_at），暂无法在线取消该自动回看（不能以计划触发时间 next_at 替代）',
+        );
       }
       await this.runOp(
         {
@@ -1872,14 +2406,20 @@ export class MockWorkspaceEngine {
     if (!modelKey || !modelKey.includes(':')) {
       throw new Error('缺少原模型的目录键（<harness>:<model>），无法切回原模型');
     }
-    const effort = health.failover.fromEffort?.trim() || health.thinking || DEFAULT_LAUNCH_EFFORT;
-    const scopeInfo = this.resolveScopeTargetAndRev(scopeKey);
+    const effort =
+      health.failover.fromEffort?.trim() ||
+      health.thinking?.trim() ||
+      this.launchPreselect.effort?.trim() ||
+      undefined;
+    const reqTarget = this.resolveRequiredTopicTarget(scopeKey, { actionLabel: '切回原模型' });
+    const payload: Record<string, unknown> = { model: modelKey };
+    if (effort) payload.effort = effort;
     await this.runOp(
       {
         kind: 'switch',
-        target: scopeInfo.target,
-        ...(scopeInfo.expectRev !== undefined ? { expect_rev: scopeInfo.expectRev } : {}),
-        payload: { model: modelKey, effort },
+        target: reqTarget.target,
+        ...(reqTarget.expectRev !== undefined ? { expect_rev: reqTarget.expectRev } : {}),
+        payload,
       },
       () => {
         const target = this.seeds.sessionHealthByScope[scopeKey];
@@ -1894,12 +2434,18 @@ export class MockWorkspaceEngine {
   }
 
   async restoreFollowGlobalConfig(scopeKey: string): Promise<void> {
-    const scopeInfo = this.resolveScopeTargetAndRev(scopeKey);
+    // 对齐后端 web_switch.py:388-391：仅专项负责人支持 switch { follow: true }，普通话题禁止触发
+    if (!scopeKey.startsWith('project:')) {
+      throw new Error('只有专项负责人支持恢复跟随全局配置，普通话题请直接切换模型配置');
+    }
+    const reqTarget = this.resolveRequiredTopicTarget(scopeKey, {
+      actionLabel: '恢复跟随全局配置',
+    });
     await this.runOp(
       {
         kind: 'switch',
-        target: scopeInfo.target,
-        ...(scopeInfo.expectRev !== undefined ? { expect_rev: scopeInfo.expectRev } : {}),
+        target: reqTarget.target,
+        ...(reqTarget.expectRev !== undefined ? { expect_rev: reqTarget.expectRev } : {}),
         payload: { follow: true },
       },
       () => {
@@ -1921,7 +2467,7 @@ export class MockWorkspaceEngine {
     );
   }
 
-  /** 对接后端真实 recover 写命令（替换原有空壳 toast 重试按钮）。 */
+  /** 对接后端真实 recover 写命令（专项/管家走真实 lead_topic_id / butler_topic_id）。 */
   async recoverTurn(
     scopeId: string,
     jobId: string,
@@ -1931,12 +2477,12 @@ export class MockWorkspaceEngine {
     if (!numericJobId) {
       throw new Error('缺少有效的任务编号（job_id），无法发起恢复');
     }
-    const scopeInfo = this.resolveScopeTargetAndRev(scopeId);
+    const reqTarget = this.resolveRequiredTopicTarget(scopeId, { actionLabel: '失败恢复重试' });
     await this.runOp(
       {
         kind: 'recover',
-        target: scopeInfo.target,
-        ...(scopeInfo.expectRev !== undefined ? { expect_rev: scopeInfo.expectRev } : {}),
+        target: reqTarget.target,
+        ...(reqTarget.expectRev !== undefined ? { expect_rev: reqTarget.expectRev } : {}),
         payload: { job_id: numericJobId, action },
       },
       () => {

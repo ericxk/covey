@@ -226,6 +226,13 @@ export function AllTopicsPage(): React.ReactElement {
   const query = searchParams.get('q') ?? '';
   const statusFilter = parseStatusParam(searchParams.get('status'));
   const deskFilter = parseDeskParam(searchParams.get('desk'));
+  const [searchDraft, setSearchDraft] = React.useState(query);
+
+  React.useEffect(() => {
+    if (!ime.composingRef.current) {
+      setSearchDraft(query);
+    }
+  }, [ime.composingRef, query]);
 
   const updateParams = (patch: {
     q?: string;
@@ -276,10 +283,21 @@ export function AllTopicsPage(): React.ReactElement {
       <div className="flex flex-col gap-2.5">
         <Input
           variant="search"
-          value={query}
-          onChange={(e) => updateParams({ q: e.target.value })}
+          value={searchDraft}
+          onChange={(e) => {
+            const val = e.target.value;
+            setSearchDraft(val);
+            if (!ime.composingRef.current) {
+              updateParams({ q: val });
+            }
+          }}
           onCompositionStart={ime.onCompositionStart}
-          onCompositionEnd={ime.onCompositionEnd}
+          onCompositionEnd={(e) => {
+            ime.onCompositionEnd();
+            const val = e.currentTarget.value;
+            setSearchDraft(val);
+            updateParams({ q: val });
+          }}
           placeholder={placeholder}
           aria-label="搜索全部话题"
         />

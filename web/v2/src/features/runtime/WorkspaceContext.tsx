@@ -45,6 +45,7 @@ export function FeatureWorkspaceProvider({
   );
 
   React.useEffect(() => {
+    engine.attachStoreSubscription();
     return () => {
       engine.dispose();
     };

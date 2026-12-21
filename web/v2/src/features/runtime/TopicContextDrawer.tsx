@@ -14,6 +14,7 @@ import { Badge, Button, cn } from '@v2/ui';
 import { TopicText } from '@v2/features/links';
 import { buildTopicPath } from '../../routeTable';
 import { useImeGuard, useTopicCustodyToggle } from './sharedHelpers';
+import { useTopicTurns } from './storeHooks';
 import { useWorkspace, useWorkspaceScope } from './WorkspaceContext';
 
 export function TopicContextDrawer({
@@ -26,6 +27,8 @@ export function TopicContextDrawer({
   railMeta?: Record<string, unknown>;
 }): React.ReactElement {
   useWorkspaceScope(`turns:${topicId}`);
+  const liveTurns = useTopicTurns(topicId);
+  void liveTurns;
   const store = useStore();
   const navigate = useNavigate();
   const topic = useTopic(topicId);

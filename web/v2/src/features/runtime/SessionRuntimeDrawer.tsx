@@ -86,7 +86,7 @@ function ActiveRunItem({
   const roleLabel =
     turn.topic_id === 'butler'
       ? turn.track === 0
-        ? '管家 · 主对话'
+        ? '管家 · 当前对话'
         : `管家 · 并行事项 ${turn.track}`
       : topic?.number
         ? `T${topic.number}`
@@ -204,8 +204,9 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
 
   useWorkspaceScope(`health:${scopeKey}`);
   useWorkspaceScope('watchers');
-  useWorkspaceScope('butler:tracks');
+  const butlerTracksVersion = useWorkspaceScope('butler:tracks');
   useWorkspaceScope(activeTopicId ? `extra:${activeTopicId}` : 'extra:none');
+  const [windowTick, setWindowTick] = React.useState(0);
 
   const health = engine.getSessionHealth(scopeKey);
   const watchers = engine.getWatchers(activeTopicId);
@@ -214,8 +215,10 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
     () => new Set(activeRunEntities.map((r) => r.job_key)),
     [activeRunEntities],
   );
-  // 管家扩展区仅展示未在上方「正在运行的轮次」中出现的近期可续项，避免重复列两次
+  // 管家扩展区仅展示未在上方「正在做的任务」中出现的近期可续项，避免重复列两次；感知 butler:tracks 变更与到期收起
   const butlerNonRunningTracks = React.useMemo(() => {
+    void butlerTracksVersion;
+    void windowTick;
     if (!isButlerRoute) return [];
     const now = Math.floor(Date.now() / 1000);
     return engine
@@ -226,7 +229,30 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
           tr.status !== 'running' &&
           (tr.resumableUntil === undefined || tr.resumableUntil > now),
       );
-  }, [activeJobKeySet, engine, isButlerRoute]);
+  }, [activeJobKeySet, butlerTracksVersion, engine, isButlerRoute, windowTick]);
+
+  // 30 分钟可续窗口精准单次定时收起
+  const earliestExpirySec = React.useMemo(() => {
+    let earliest: number | null = null;
+    for (const tr of butlerNonRunningTracks) {
+      if (tr.resumableUntil !== undefined) {
+        if (earliest === null || tr.resumableUntil < earliest) {
+          earliest = tr.resumableUntil;
+        }
+      }
+    }
+    return earliest;
+  }, [butlerNonRunningTracks]);
+
+  React.useEffect(() => {
+    if (earliestExpirySec === null || typeof window === 'undefined') return undefined;
+    const nowMs = Date.now();
+    const delayMs = Math.max(50, earliestExpirySec * 1000 - nowMs + 50);
+    const id = window.setTimeout(() => {
+      setWindowTick((n) => n + 1);
+    }, Math.min(delayMs, 2_147_483_647));
+    return () => window.clearTimeout(id);
+  }, [earliestExpirySec]);
 
   const topicExtra = activeTopicId ? engine.getTopicExtra(activeTopicId) : null;
 
@@ -261,13 +287,13 @@ export function SessionRuntimeDrawer({ targetId }: { targetId: string }): React.
         <div className="flex items-center justify-between text-[12px] font-semibold text-ink-3">
           <span className="inline-flex items-center gap-1.5">
             <Activity className="size-3.5" />
-            <span>正在运行的轮次</span>
+            <span>正在做的任务</span>
           </span>
           <span className="font-mono tabular-nums">{activeRuns.length}</span>
         </div>
         {activeRuns.length === 0 ? (
           <div className="rounded-ctl border border-line bg-page p-3 text-[12px] text-ink-3">
-            当前没有在跑的轮次，实时连接状态：{conn.connState === 'live' ? '在线' : conn.connState}。
+            当前没有在跑的任务，实时连接状态：{conn.connState === 'live' ? '在线' : conn.connState}。
           </div>
         ) : (
           <div className="flex flex-col gap-2">

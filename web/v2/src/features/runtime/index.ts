@@ -46,11 +46,14 @@ export {
 export {
   MockWorkspaceEngine,
   MAX_ACTIVE_PROJECTS,
-  DEFAULT_LAUNCH_MODEL,
-  DEFAULT_LAUNCH_EFFORT,
   BUTLER_TRACK_RESUMABLE_SEC,
+  mapGroupColorToAvatarName,
 } from './mockWorkspace';
-export type { MockWorkspaceOptions, RecoverAction } from './mockWorkspace';
+export type {
+  LaunchPreselectConfig,
+  MockWorkspaceOptions,
+  RecoverAction,
+} from './mockWorkspace';
 
 export {
   FeatureWorkspaceProvider,
@@ -73,7 +76,12 @@ export {
   useImeGuard,
   useTopicCustodyToggle,
 } from './sharedHelpers';
-export { useEntitiesByIds, useTopicDesksByIds } from './storeHooks';
+export {
+  useEntitiesByIds,
+  useTopicDesksByIds,
+  useTopicTurnIds,
+  useTopicTurns,
+} from './storeHooks';
 
 export { ProcessCard } from './ProcessCard';
 export type { ProcessCardProps } from './ProcessCard';

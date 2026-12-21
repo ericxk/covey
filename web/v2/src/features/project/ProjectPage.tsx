@@ -48,7 +48,7 @@ import {
   NewTopicButton,
   SessionChip,
 } from '../runtime/SharedBars';
-import { useEntitiesByIds } from '../runtime/storeHooks';
+import { useEntitiesByIds, useTopicTurns } from '../runtime/storeHooks';
 import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 import {
   GroupChildTopicRow,
@@ -103,13 +103,70 @@ export function ProjectPage(): React.ReactElement {
   const [renameDraft, setRenameDraft] = React.useState('');
   const [renameBusy, setRenameBusy] = React.useState(false);
 
+  const leadTopicId = engine.getProjectLeadTopicId(projectId);
+  const turnsScopeId = leadTopicId ?? (engine.isMockOnly() ? scopeKey : null);
+  useWorkspaceScope(turnsScopeId ? `turns:${turnsScopeId}` : 'turns:project_pending');
+  const liveLeadTurns = useTopicTurns(leadTopicId, Boolean(leadTopicId));
+  void liveLeadTurns;
+
   React.useEffect(() => {
     if (!projectId) return undefined;
     const ctrl = new AbortController();
     void engine.loadProjectDetail(projectId, ctrl.signal);
-    void engine.loadTopicTurns(scopeKey, ctrl.signal);
     return () => ctrl.abort();
-  }, [engine, projectId, scopeKey]);
+  }, [engine, projectId]);
+
+  React.useEffect(() => {
+    if (!turnsScopeId) return undefined;
+    const ctrl = new AbortController();
+    void engine.loadTopicTurns(turnsScopeId, ctrl.signal);
+    return () => ctrl.abort();
+  }, [engine, turnsScopeId]);
+
+  const openTopicRail = React.useCallback(
+    (topicId: string, num: number, title: string, splitMode: boolean): void => {
+      const currentRail = store.getRightRail();
+      const keepSplit = splitMode || (currentRail.slot === 'topic_ctx' && currentRail.splitMode);
+      store.openRightRail('topic_ctx', topicId, {
+        title: `T${num} · ${title}`,
+        splitMode: keepSplit,
+        meta: { topicNumber: num },
+      });
+    },
+    [store],
+  );
+
+  const openTopicPage = React.useCallback(
+    (topicId: string, num: number | null, title: string): void => {
+      const path = buildTopicPath(topicId);
+      store.openWorkTab({
+        id: `topic:${topicId}`,
+        path,
+        title: title || (num ? `T${num}` : '话题'),
+        kind: 'topic',
+        preview: false,
+        topicNumber: num,
+      });
+      navigate(path);
+    },
+    [navigate, store],
+  );
+
+  const handleStopLeadTurn = React.useCallback(
+    async (jobId: string, jobKey: string): Promise<void> => {
+      try {
+        await engine.stopRunByJobId(scopeKey, jobId, jobKey);
+        toast.success('已发出停止指令');
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '停止失败');
+      }
+    },
+    [engine, scopeKey],
+  );
+
+  const handleOpenLeadRuntime = React.useCallback((): void => {
+    store.openRightRail('runtime', scopeKey, { title: '运行监视', meta: { scopeKey } });
+  }, [scopeKey, store]);
 
   const updateUrlParams = (patch: { tab?: ProjectTab; custody?: CustodyFilter }): void => {
     const next = new URLSearchParams(searchParams);
@@ -143,36 +200,13 @@ export function ProjectPage(): React.ReactElement {
   const isGroup = project.mode === 'group';
   const detail = engine.getProjectDetail(projectId);
   const look = STATE_LOOK[project.tone] ?? STATE_LOOK.idle;
-  const leadTurns = engine.getTopicTurns(scopeKey);
+  const leadTurns = turnsScopeId ? engine.getTopicTurns(turnsScopeId) : [];
 
   const filteredChildren = childTopics.filter((t) => {
     if (custodyFilter === 'lead') return t.custody === 'lead';
     if (custodyFilter === 'owner') return t.custody === 'owner';
     return true;
   });
-
-  const openTopicRail = (topicId: string, num: number, title: string, splitMode: boolean): void => {
-    const currentRail = store.getRightRail();
-    const keepSplit = splitMode || (currentRail.slot === 'topic_ctx' && currentRail.splitMode);
-    store.openRightRail('topic_ctx', topicId, {
-      title: `T${num} · ${title}`,
-      splitMode: keepSplit,
-      meta: { topicNumber: num },
-    });
-  };
-
-  const openTopicPage = (topicId: string, num: number | null, title: string): void => {
-    const path = buildTopicPath(topicId);
-    store.openWorkTab({
-      id: `topic:${topicId}`,
-      path,
-      title: title || (num ? `T${num}` : '话题'),
-      kind: 'topic',
-      preview: false,
-      topicNumber: num,
-    });
-    navigate(path);
-  };
 
   const handleDowngrade = async (): Promise<void> => {
     if (downgrading) return;
@@ -414,7 +448,15 @@ export function ProjectPage(): React.ReactElement {
 
       {/* 专项视图 1：对话与调度 */}
       {!isGroup && tab === 'chat' ? (
-        <div className="flex flex-col gap-4">
+        <div
+          className="flex flex-col gap-4"
+          style={
+            {
+              '--v2-project-rail-offset':
+                detail && detail.railTopicNumbers.length > 0 ? '54px' : '0px',
+            } as React.CSSProperties
+          }
+        >
           <FailoverBar scopeKey={scopeKey} />
 
           {/* 内联 5 级溯源问题卡（逐项窄订阅） */}
@@ -542,7 +584,7 @@ export function ProjectPage(): React.ReactElement {
             </div>
           ) : null}
 
-          {/* 负责人对话与自动调度轮（异常外显并接入真实 recover 重试） */}
+          {/* 负责人对话与自动调度轮（异常外显、运行中可停止/看监视并接入真实 recover 重试） */}
           <div className="flex flex-col gap-3">
             {leadTurns.map((turn) =>
               turn.isWakeTurn ? (
@@ -550,6 +592,8 @@ export function ProjectPage(): React.ReactElement {
                   key={turn.id}
                   turn={turn}
                   retrying={retryingJobId === turn.jobId}
+                  onStop={(jid, jkey) => void handleStopLeadTurn(jid, jkey)}
+                  onOpenRuntime={handleOpenLeadRuntime}
                   onRetry={(t) => void handleRetryWakeTurn(t.jobId)}
                 />
               ) : (
@@ -571,6 +615,8 @@ export function ProjectPage(): React.ReactElement {
                   <ProcessCard
                     turn={turn}
                     retrying={retryingJobId === turn.jobId}
+                    onStop={(jid, jkey) => void handleStopLeadTurn(jid, jkey)}
+                    onOpenRuntime={handleOpenLeadRuntime}
                     onRetry={(t) => void handleRetryWakeTurn(t.jobId)}
                   />
                 </div>

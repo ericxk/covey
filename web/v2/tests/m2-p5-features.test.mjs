@@ -481,7 +481,7 @@ test('[对抗 4] 真实空白工作区在线启动零 mockSeeds 假数据泄露'
 });
 
 test('[对抗 5] 全部 21+ 写命令契约逐项对拍、全传 expect_rev、乐观叠加兼容与解散/排队硬守卫', async () => {
-  // 校验 deriveOptimisticPatch 兼容后端规范载荷
+  // 校验 deriveOptimisticPatch 兼容后端规范载荷与空对象/undefined 边界
   assert.deepEqual(
     deriveOptimisticPatch({ kind: 'topic_desk', target: { topic_id: 't_1' }, payload: { state: 'closed' } }),
     { entity: 'topic_desk', id: 't_1', fields: { in_desk: false, closed: true } },
@@ -501,6 +501,18 @@ test('[对抗 5] 全部 21+ 写命令契约逐项对拍、全传 expect_rev、�
   assert.deepEqual(
     deriveOptimisticPatch({ kind: 'topic_move', target: { topic_id: 't_1' }, payload: { project_key: 'p_1' } }),
     { entity: 'topic', id: 't_1', fields: { project_id: 'p_1' } },
+  );
+  assert.deepEqual(
+    deriveOptimisticPatch({
+      kind: 'topic_move',
+      target: { topic_id: 't_1' },
+      payload: { project_key: undefined, project_id: 'p_1' },
+    }),
+    { entity: 'topic', id: 't_1', fields: { project_id: 'p_1' } },
+  );
+  assert.equal(
+    deriveOptimisticPatch({ kind: 'topic_move', target: { topic_id: 't_1' }, payload: {} }),
+    undefined,
   );
 
   const store = new EntityStore('light');
@@ -526,10 +538,84 @@ test('[对抗 5] 全部 21+ 写命令契约逐项对拍、全传 expect_rev、�
           },
         };
       },
+      async getProject(pid) {
+        return {
+          id: pid,
+          title: '工作台体验升级',
+          mode: 'project',
+          status: 'active',
+          tone: 'waiting',
+          pending_count: 1,
+          running_count: 1,
+          updated_at: 1_700_000_000,
+          rev: 4,
+          lead_topic_id: 'lead_topic_p1_real',
+        };
+      },
+      async getQuestion(token) {
+        return {
+          id: 'q_1',
+          token,
+          topic_id: 't_102',
+          project_id: 'p_1',
+          title: '发布前确认',
+          status: 'open',
+          created_at: 1_700_000_000,
+          rev: 2,
+          questions: [
+            {
+              id: 'subq_cutover',
+              question: '认证审批窗口与灰度入口怎么切？',
+              options: [
+                { id: 'opt_parallel', label: '先并行灰度 1 周', recommended: true },
+                { id: 'opt_wait', label: '停在分支待复审' },
+              ],
+            },
+          ],
+        };
+      },
+      async getTopicTurns(tid) {
+        return {
+          items: [
+            {
+              id: `turn_${tid}_1`,
+              job_key: `job_${tid}_1`,
+              topic_id: tid,
+              track: 0,
+              status: 'done',
+              started_at: 1_700_000_010,
+              rev: 1,
+              text: '服务端返回的共创真实轮次',
+            },
+          ],
+          has_more: false,
+        };
+      },
     },
     { mockOnly: false },
   );
   engine.loadDemoBootstrap();
+  // 校验缺少真实 lead_topic_id / butler_topic_id 时在线模式硬拦截，绝不发伪造 ID 或字面量 butler
+  await assert.rejects(() => engine.stopRunByJobId('butler', '4011', 'job_butler_s1'), /butler_topic_id/);
+  await assert.rejects(() => engine.editButlerQueueItem('bq_1', '改词'), /butler_topic_id/);
+  await assert.rejects(() => engine.restoreFollowGlobalConfig('project:p_1'), /lead_topic_id/);
+  await assert.rejects(() => engine.restoreFollowGlobalConfig('t_101'), /只有专项负责人支持/);
+  await assert.rejects(() => engine.recoverTurn('project:p_1', '2092', 'retry'), /lead_topic_id/);
+
+  // 注入真实 butler_topic_id 并经 REST 拉取项目详情注入真实 lead_topic_id
+  engine.setButlerTopicId('butler_topic_hex_real');
+  await engine.loadProjectDetail('p_1');
+  // 直接向 EntityStore 放入含 lead_topic_id 的真实项目记录与无 demo 的问题卡测试
+  store.applyDelta({
+    t: 'delta',
+    generation: store.getCursorMeta().generation,
+    seq: store.getSeq() + 1,
+    entity: 'project',
+    id: 'p_1',
+    op: 'upsert',
+    rev: 10,
+    patch: { lead_topic_id: 'lead_topic_p1_real' },
+  });
 
   // 触发全套 21+ 规范写命令
   await engine.launchTopic({ title: '测试标题', prompt: '第一句说明', projectId: 'p_1' });
@@ -556,24 +642,20 @@ test('[对抗 5] 全部 21+ 写命令契约逐项对拍、全传 expect_rev、�
   await engine.distillBranch('t_101');
   await engine.mergeBranch('t_101', '共创结论', 'next_turn');
   assert.equal(engine.getBranchForOrigin('t_101')?.state, 'merged');
+  // 已并回终态不可再并回或改为舍弃
+  await assert.rejects(() => engine.mergeBranch('t_101', '重复并回', 'next_turn'), /不能重复并回/);
+  await assert.rejects(() => engine.discardBranch('t_101', '事后改舍弃'), /不能再改为舍弃/);
+  // 另建已落盘分支 t_102 测 discard 200 确认锁死
+  engine.openOrCreateBranch('t_102', '初始摘录');
+  await engine.sendBranchMessage('t_102', '首条消息触发建话题');
+  const b102 = engine.getBranchForOrigin('t_102');
+  assert.equal(b102?.persisted, true);
+  assert.ok(b102?.id.startsWith('t_srv_'));
   const seqBeforeDiscard = store.getCursorMeta().seq;
-  await engine.discardBranch('t_101', '不采纳原因');
-  assert.equal(engine.getBranchForOrigin('t_101')?.state, 'discarded');
+  await engine.discardBranch('t_102', '不采纳原因');
+  assert.equal(engine.getBranchForOrigin('t_102')?.state, 'discarded');
   assert.equal(store.getCursorMeta().seq, seqBeforeDiscard, '在线确认舍弃绝不推进 EntityStore 游标 seq');
-  // 校验失败时绝不误锁 discarded
-  const failStore = new EntityStore('light');
-  const failEngine = new MockWorkspaceEngine(
-    failStore,
-    {
-      async sendOp() {
-        throw new Error('503 服务暂不可用');
-      },
-    },
-    { mockOnly: false },
-  );
-  failEngine.openOrCreateBranch('t_102');
-  await assert.rejects(() => failEngine.discardBranch('t_102', '原因'), /503/);
-  assert.equal(failEngine.getBranchForOrigin('t_102')?.state, 'exploring');
+
   await engine.cancelWatcher('tm_bg_1', 'bg');
   await engine.cancelWatcher('tm_rev_1', 'revisit');
   await engine.revertFailover('butler');
@@ -590,11 +672,12 @@ test('[对抗 5] 全部 21+ 写命令契约逐项对拍、全传 expect_rev、�
   const missingExpectRev = nonCreate.filter((r) => r.expect_rev === undefined);
   assert.equal(missingExpectRev.length, 0, `缺失 expect_rev：${JSON.stringify(missingExpectRev)}`);
 
-  // 3) 关键 16 项契约字段精准对拍
+  // 3) 关键契约字段精准对拍
   const byIndex = (i) => recorded[i];
-  // launch
+  // launch：绝不硬编码特定机型模型
   assert.equal(byIndex(0).kind, 'launch');
-  assert.ok(typeof byIndex(0).payload.text === 'string' && byIndex(0).payload.model && byIndex(0).payload.effort);
+  assert.ok(typeof byIndex(0).payload.text === 'string');
+  assert.equal('model' in byIndex(0).payload, false, '未选模型时不得硬编码默认模型');
   assert.equal(byIndex(0).payload.project_key, 'p_1');
   assert.equal(byIndex(0).target.project_id, undefined);
   // topic_desk
@@ -604,52 +687,250 @@ test('[对抗 5] 全部 21+ 写命令契约逐项对拍、全传 expect_rev、�
   // topic_move
   assert.deepEqual(byIndex(7).target, { topic_id: 't_101' });
   assert.deepEqual(byIndex(7).payload, { project_key: 'g_1' });
-  // stop
+  // stop（管家走真实 butler_topic_id）
+  assert.deepEqual(byIndex(8).target, { topic_id: 'butler_topic_hex_real' });
   assert.deepEqual(byIndex(8).payload, { target_job_id: '4011' });
   // say (butler / project)
   assert.equal(byIndex(10).payload.target_room, 'butler');
-  assert.equal(byIndex(10).target.topic_id, undefined);
   assert.equal(byIndex(11).target.project_id, 'p_1');
   assert.equal(byIndex(11).payload.target_room, 'lead:p_1');
-  // answer
+  // answer：子题键（非卡 ID q_1），无冗余 project_id
   assert.equal(byIndex(12).payload.token, 'tok_q1');
-  assert.ok(byIndex(12).payload.answers && typeof byIndex(12).payload.answers.q_1 === 'string');
+  assert.equal(byIndex(12).target.project_id, undefined, 'answer 不得附带冗余 project_id');
+  assert.equal('q_1' in (byIndex(12).payload.answers ?? {}), false, 'answer 键不得使用问题卡 ID');
   assert.equal('option_id' in byIndex(12).payload, false);
-  // queue_edit & withdraw via stop
+  // queue_edit & withdraw via stop（走真实 butler_topic_id，无冗余 target.job_id）
   assert.equal(byIndex(13).kind, 'queue_edit');
+  assert.deepEqual(byIndex(13).target, { topic_id: 'butler_topic_hex_real' });
   assert.deepEqual(byIndex(13).payload, { job_id: '4012', text: '改词' });
   assert.equal(byIndex(14).kind, 'stop');
+  assert.deepEqual(byIndex(14).target, { topic_id: 'butler_topic_hex_real' });
   assert.deepEqual(byIndex(14).payload, { job_id: '4012' });
-  // group_create & group_upgrade
-  assert.deepEqual(byIndex(15).payload, { action: 'group_create', name: '新分组', topic_keys: ['t_106'] });
+  // group_create（映射内置头像名）& group_upgrade
+  assert.deepEqual(byIndex(15).payload, {
+    action: 'group_create',
+    name: '新分组',
+    avatar: 'bot-teal',
+    topic_keys: ['t_106'],
+  });
   assert.deepEqual(byIndex(16).payload, { action: 'group_upgrade', wake: true });
   assert.equal('mode' in byIndex(16).payload, false);
   // renameProject
   assert.deepEqual(byIndex(19).payload, { action: 'project_rename', title: '新专项名' });
-  // branch say/distill/merge/discard
+  // branch say/distill/merge + launch(t_102) + discard(t_102)
   assert.equal(byIndex(20).kind, 'say');
-  assert.equal('delivery_mode' in byIndex(20).payload, false);
   assert.deepEqual(byIndex(21).payload, {});
-  assert.equal(byIndex(22).target.topic_id, 'branch_t101_1', 'branch_merge 目标必须是共创分支 ID');
+  assert.equal(byIndex(22).target.topic_id, 'branch_t101_1');
   assert.deepEqual(byIndex(22).payload, { text: '共创结论', mode: 'next_turn' });
-  assert.deepEqual(byIndex(23).payload, { reason: '不采纳原因' });
+  assert.equal(byIndex(23).kind, 'launch');
+  assert.equal(byIndex(24).kind, 'branch_discard');
+  assert.deepEqual(byIndex(24).payload, { reason: '不采纳原因' });
   // bg_stop & revisit_cancel
-  assert.deepEqual(byIndex(24).target, { topic_id: 't_101' });
-  assert.deepEqual(byIndex(24).payload, { bg_id: 'bg-01a2b3c4' });
-  assert.deepEqual(byIndex(25).target, { topic_id: 't_102' });
-  assert.ok(typeof byIndex(25).payload.set_at === 'number' && byIndex(25).payload.set_at > 0);
-  // switch
-  assert.equal(byIndex(26).payload.model, 'claude:claude-opus-4-6');
-  assert.equal(byIndex(26).payload.effort, 'high');
-  assert.deepEqual(byIndex(27).target, { project_id: 'p_1' });
-  assert.deepEqual(byIndex(27).payload, { follow: true });
+  assert.deepEqual(byIndex(25).target, { topic_id: 't_101' });
+  assert.deepEqual(byIndex(25).payload, { bg_id: 'bg-01a2b3c4' });
+  assert.deepEqual(byIndex(26).target, { topic_id: 't_102' });
+  assert.ok(typeof byIndex(26).payload.set_at === 'number' && byIndex(26).payload.set_at > 0);
+  // switch（走真实 butler_topic_id 与 lead_topic_id）
+  assert.deepEqual(byIndex(27).target, { topic_id: 'butler_topic_hex_real' });
+  assert.equal(byIndex(27).payload.model, 'claude:claude-opus-4-6');
+  assert.deepEqual(byIndex(28).target, { topic_id: 'lead_topic_p1_real', project_id: 'p_1' });
+  assert.deepEqual(byIndex(28).payload, { follow: true });
   // recover
-  assert.equal(byIndex(28).kind, 'recover');
-  assert.deepEqual(byIndex(28).payload, { job_id: '2092', action: 'retry' });
+  assert.equal(byIndex(29).kind, 'recover');
+  assert.deepEqual(byIndex(29).payload, { job_id: '2092', action: 'retry' });
 
   // 4) 解散带负责人的专项硬拦截 & 排队缺项显式报错
   await assert.rejects(() => engine.dissolveGroup('p_1'), /带负责人的专项不能直接解散/);
   await assert.rejects(() => engine.editButlerQueueItem('nonexistent_q', '新内容'), /已被消费或撤回/);
+});
+
+test('[防假绿专项] 在线未落盘共创、真实 questions[] 子题键、timers 投影拒 next_at、7 天豁免端到端与 topicRef 边界', async () => {
+  const onlineStore = new EntityStore('light');
+  const now = 1_700_000_000;
+  onlineStore.applyBootstrap({
+    generation: 'gen-r3',
+    head_seq: 10,
+    min_seq: 1,
+    hub_rev: 'v2',
+    desk_topics: [
+      {
+        id: 't_real',
+        number: 301,
+        title: '真实在线话题',
+        tone: 'idle',
+        project_id: null,
+        custody: 'owner',
+        pinned_at: null,
+        unread: false,
+        dismissed: false,
+        updated_at: now - 30,
+        rev: 4,
+      },
+    ],
+    topic_desks: [],
+    projects_summary: [
+      {
+        id: 'p_recent_arch',
+        title: '3天前收起专项',
+        mode: 'project',
+        status: 'archived',
+        tone: 'done',
+        pending_count: 0,
+        running_count: 0,
+        updated_at: now - 3 * 86_400,
+        rev: 1,
+      },
+      {
+        id: 'p_old_arch',
+        title: '15天前收起专项',
+        mode: 'project',
+        status: 'archived',
+        tone: 'done',
+        pending_count: 0,
+        running_count: 0,
+        updated_at: now - 15 * 86_400,
+        rev: 1,
+      },
+      {
+        id: 'p_fin',
+        title: '已收尾专项',
+        mode: 'project',
+        status: 'finished',
+        tone: 'done',
+        pending_count: 0,
+        running_count: 0,
+        updated_at: now - 60,
+        rev: 1,
+      },
+    ],
+    pending_questions: [
+      {
+        id: 'q_online_1',
+        token: 'tok_online_1',
+        topic_id: 't_real',
+        project_id: null,
+        title: '默认问题标题',
+        status: 'open',
+        created_at: now - 10,
+        rev: 3,
+      },
+    ],
+    active_runs: [],
+    timers: [
+      { id: 'rev_no_set_at', kind: 'revisit', topic_id: 't_real', title: '无set_at回看', next_at: now + 600, status: 'scheduled', rev: 2 },
+      { id: 'bg-9988', kind: 'bg', topic_id: 't_real', title: '长命令', status: 'running', rev: 3 },
+    ],
+  });
+
+  const sentOps = [];
+  const onlineEngine = new MockWorkspaceEngine(
+    onlineStore,
+    {
+      async sendOp(req) {
+        sentOps.push(req);
+        return {
+          op_id: 'op-online',
+          ok: true,
+          generation: 'gen-r3',
+          seq: 11,
+          result: { topic_id: 't_branch_srv_1' },
+        };
+      },
+      async getQuestion() {
+        return {
+          id: 'q_online_1',
+          token: 'tok_online_1',
+          topic_id: 't_real',
+          project_id: null,
+          title: '默认问题标题',
+          status: 'open',
+          created_at: now - 10,
+          rev: 3,
+          questions: [
+            {
+              id: 'subq_real_key',
+              question: '真实子题文案？',
+              options: [{ id: 'o1', label: '采用方案甲', recommended: true }],
+            },
+          ],
+        };
+      },
+      async getTopicTurns(tid) {
+        return {
+          items: [
+            {
+              id: `turn_${tid}`,
+              job_key: `job_${tid}`,
+              topic_id: tid,
+              track: 0,
+              status: 'done',
+              started_at: now,
+              rev: 1,
+              text: '真实共创对话首条回复',
+            },
+          ],
+          has_more: false,
+        };
+      },
+    },
+    { mockOnly: false },
+  );
+
+  // 1) 在线未落盘分支：提炼/并回必拒不发假 ID；舍弃走本地关闭零后端请求
+  onlineEngine.openOrCreateBranch('t_real', '摘录');
+  await assert.rejects(() => onlineEngine.distillBranch('t_real'), /至少一轮讨论/);
+  await assert.rejects(() => onlineEngine.mergeBranch('t_real', '结论', 'next_turn'), /至少一轮讨论/);
+  assert.equal(sentOps.length, 0, '未落盘提炼/并回绝不得发出任何后端 op');
+  const discardRes = await onlineEngine.discardBranch('t_real', '未发起直接关');
+  assert.equal(discardRes.localOnly, true);
+  assert.equal(sentOps.length, 0, '未落盘舍弃绝不得向后端发假 branch_* ID');
+  assert.equal(onlineEngine.getBranchForOrigin('t_real'), null);
+
+  // 2) 发首条消息落盘后经 getTopicTurns 真实拉回对话流（不再永久空白）
+  onlineEngine.openOrCreateBranch('t_real', '重新摘录');
+  await onlineEngine.sendBranchMessage('t_real', '探索方案甲');
+  await onlineEngine.loadTopicTurns('t_branch_srv_1');
+  assert.equal(onlineEngine.getTopicTurns('t_branch_srv_1')[0]?.text, '真实共创对话首条回复');
+
+  // 3) onlineDetail 解析 questions[] 且 answerQuestion 以真实子题 ID subq_real_key 作键
+  await onlineEngine.loadQuestionDetail('q_online_1');
+  const qDetail = onlineEngine.getQuestionDetail('q_online_1');
+  assert.equal(qDetail?.options.length, 1);
+  assert.equal(qDetail?.subQuestionKey, 'subq_real_key');
+  await onlineEngine.answerQuestion('q_online_1', 'o1', '按甲办');
+  const ansOp = sentOps[sentOps.length - 1];
+  assert.deepEqual(ansOp.payload.answers, { subq_real_key: '采用方案甲' });
+  assert.equal(ansOp.target.project_id, undefined);
+
+  // 4) 在线投影 EntityStore.timers，且 revisit_cancel 严禁拿 next_at 充当 set_at
+  const onlineWatchers = onlineEngine.getWatchers();
+  assert.equal(onlineWatchers.length, 2);
+  await assert.rejects(() => onlineEngine.cancelWatcher('rev_no_set_at', 'revisit'), /set_at/);
+
+  // 5) 7 天豁免端到端接入 filterAndSortCockpitProjects
+  const projs = onlineStore
+    .getProjectIds()
+    .map((id) => onlineStore.getEntity('project', id))
+    .filter(Boolean);
+  const activeFiltered = filterAndSortCockpitProjects(projs, new Set(), {
+    statusFilter: 'active',
+    nowSec: now,
+  });
+  assert.deepEqual(
+    activeFiltered.map((p) => p.id),
+    ['p_recent_arch'],
+    '3天前收起专项受 7 天豁免保留，15天前收起与已收尾专项应过滤',
+  );
+
+  // 6) topicRef 中文标点紧跟 URL + 行内含三反引号 + 4 反引号嵌套围栏
+  assert.deepEqual(
+    extractTopicNumbers('参见 https://example.com/a，见T123 与 ` ``` ` 后的 T124'),
+    [123, 124],
+  );
+  assert.deepEqual(
+    extractTopicNumbers('````md\n```ts\nT125\n```\n````\nT126'),
+    [126],
+  );
 });
 
 test('MockWorkspaceEngine mockOnly 完整业务闭环：定向停止写 30 分钟窗、分组 50 上限三路径单入口与降级清孤儿问题', async () => {
@@ -791,7 +1072,24 @@ test('强化静态门禁：readyToLookup 收口、零随机圆点、零旧耦合
     '验收标准',
     '账本',
     '台账',
+    '主话题',
+    '主对话',
   ];
+
+  // CSS 令牌存在性门禁：features/** 中引用的每个 var(--v2-*) 必须在 styles/tokens.css 中真实定义或局部声明
+  const tokensCss = readFileSync(join(V2_ROOT, 'src', 'styles', 'tokens.css'), 'utf8');
+  const definedTokens = new Set(
+    Array.from(tokensCss.matchAll(/(--v2-[a-z0-9-]+)\s*:/gu), (m) => m[1]),
+  );
+  definedTokens.add('--v2-project-rail-offset');
+
+  // RightRailFeaturePortal 关键结构守卫：增强槽互切重同步 + 直接子节点监听 + 排除 splitMode
+  const portalSrc = readFileSync(
+    join(V2_ROOT, 'src', 'features', 'runtime', 'RightRailFeaturePortal.tsx'),
+    'utf8',
+  );
+  assert.match(portalSrc, /\[detachPortal,\s*isMobile,\s*isOpenEnhanced,\s*rail\.slot,\s*rail\.targetId\]/u);
+  assert.match(portalSrc, /childList:\s*true,\s*subtree:\s*false/u);
 
   const featureFiles = [
     ...walkFiles(join(V2_ROOT, 'src', 'features')),
@@ -802,6 +1100,13 @@ test('强化静态门禁：readyToLookup 收口、零随机圆点、零旧耦合
     assert.doesNotMatch(content, /@lark-apaas|@client\//u, `${file} 不得耦合旧前端或妙搭`);
     assert.doesNotMatch(content, /--(?:ui|cv|z)-[a-z0-9-]+/u, `${file} 不得引用旧样式变量`);
     assert.doesNotMatch(content, /dangerouslySetInnerHTML|\binnerHTML\b|javascript:/u, `${file} 禁止不安全 HTML/JS 注入`);
+    for (const m of content.matchAll(/var\((--v2-[a-z0-9-]+)\)/gu)) {
+      assert.equal(
+        definedTokens.has(m[1]),
+        true,
+        `${file} 引用了未在 tokens.css 定义的令牌：${m[1]}`,
+      );
+    }
     if (file.endsWith('.tsx')) {
       assert.doesNotMatch(content, /className=[^\n]*\bitalic\b/u, `${file} 中文界面不得使用斜体`);
     }

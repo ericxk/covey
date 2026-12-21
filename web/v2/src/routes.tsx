@@ -25,6 +25,7 @@ import { useConnMeta, useTopicIdByNumber } from '@v2/store';
 import { AppShell } from '@v2/shell';
 import { Button, cn, Input, Skeleton } from '@v2/ui';
 import {
+  FailedOpsRetryBar,
   FeatureWorkspaceProvider,
   NewTopicDialog,
   RightRailFeaturePortal,
@@ -145,27 +146,33 @@ function TopicByNumberRedirect({ hubClient }: { hubClient: HubClient }): React.R
     return <Navigate to={`${buildTopicPath(localId)}${suffix}`} replace />;
   }
   return (
-    <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 text-[14px] text-ink-2">
-      <div>{error ? `找不到 T${parsed}：${error}` : `正在按号解析 T${parsed}…`}</div>
-      {error ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={() => setRetryToken((n) => n + 1)}>
-            重新查询
-          </Button>
-          <Button variant="quiet" size="sm" onClick={() => navigate('/')}>
-            回到驾驶舱
-          </Button>
-        </div>
-      ) : null}
+    <div className="flex flex-col gap-3">
+      <FailedOpsRetryBar />
+      <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 text-[14px] text-ink-2">
+        <div>{error ? `找不到 T${parsed}：${error}` : `正在按号解析 T${parsed}…`}</div>
+        {error ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="secondary" size="sm" onClick={() => setRetryToken((n) => n + 1)}>
+              重新查询
+            </Button>
+            <Button variant="quiet" size="sm" onClick={() => navigate('/')}>
+              回到驾驶舱
+            </Button>
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
 
 function SimpleSlotView({ title, hint }: { title: string; hint: string }): React.ReactElement {
   return (
-    <div className="flex flex-col gap-2 rounded-card border border-line bg-surface p-5 shadow-card">
-      <h1 className="m-0 text-[18px] font-semibold text-ink">{title}</h1>
-      <p className="m-0 text-[13px] text-ink-2">{hint}</p>
+    <div className="flex flex-col gap-3">
+      <FailedOpsRetryBar />
+      <div className="flex flex-col gap-2 rounded-card border border-line bg-surface p-5 shadow-card">
+        <h1 className="m-0 text-[18px] font-semibold text-ink">{title}</h1>
+        <p className="m-0 text-[13px] text-ink-2">{hint}</p>
+      </div>
     </div>
   );
 }
@@ -212,6 +219,7 @@ function SettingsCoreSlotView({
 
   return (
     <div className="flex flex-col gap-4">
+      <FailedOpsRetryBar />
       <h1 className="m-0 text-[20px] font-semibold text-ink">
         设置{section ? ` · ${section}` : ''}
       </h1>

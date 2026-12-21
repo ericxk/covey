@@ -77,6 +77,8 @@ export interface QuestionDetail {
   askerRole: 'lead' | 'topic' | 'butler';
   highRisk: boolean;
   title: string;
+  /** 提交 payload.answers 时对应的后端子题键（优先 subQ.id -> subQ.question -> subQ.header -> title）。 */
+  subQuestionKey?: string;
   summary?: string;
   sources: readonly QuestionSourceTopic[];
   sourcesOmitted: number;
@@ -120,6 +122,7 @@ export interface ProjectDispatchItem {
 
 export interface ProjectDetail {
   projectId: string;
+  leadTopicId?: string | null;
   avatarColor: string;
   avatarIcon: string;
   background: string;

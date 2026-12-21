@@ -1,8 +1,9 @@
 /**
  * 全局右侧单槽业务内容桥接器（RightRailFeaturePortal）：
  * - 不改动 shell/RightRailHost.tsx，通过受管 Portal 节点挂载 topic_ctx / runtime / branch；
- * - 切到非增强槽位立刻清 lastEnhanced 杜绝串台，关闭手机 Sheet 绝不重建 Portal 或泄漏定时器与 MutationObserver；
- * - 桌面切换并排/浮层模式复用同一 Portal 节点保草稿，TopicContextDrawer / BranchSplitPane 均按 targetId 设 key。
+ * - 增强槽互切时同步隐藏原生 SlotBody 新挂载子节点并附直接子节点轻量 MutationObserver，杜绝占位泄漏；
+ * - 兼容 StrictMode 对称挂载/卸载，桌面切换并排/浮层复用同一 Portal 节点保留草稿且不劫持焦点；
+ * - 手机关闭 Sheet 绝不重建 Portal 或泄漏定时器与全树监听，退场等待上限留足 480ms 余量。
  */
 import * as React from 'react';
 import { createPortal } from 'react-dom';
@@ -80,12 +81,17 @@ export function RightRailFeaturePortal(): React.ReactElement | null {
   const nodeRef = React.useRef<HTMLDivElement | null>(null);
   const hiddenSiblingsRef = React.useRef<Array<{ el: HTMLElement; prevDisplay: string }>>([]);
   const prevFocusRef = React.useRef<HTMLElement | null>(null);
+  const wasOpenDesktopRef = React.useRef(false);
 
   const isOpenEnhanced = isEnhancedSlot(rail.slot);
+  const effectiveSplitRef = React.useRef(false);
+  effectiveSplitRef.current = Boolean(isOpenEnhanced && !isMobile && rail.splitMode && isWide);
 
   const detachPortal = React.useCallback((): void => {
     for (const item of hiddenSiblingsRef.current) {
-      item.el.style.display = item.prevDisplay;
+      if (item.el.isConnected) {
+        item.el.style.display = item.prevDisplay;
+      }
     }
     hiddenSiblingsRef.current = [];
 
@@ -102,9 +108,16 @@ export function RightRailFeaturePortal(): React.ReactElement | null {
     setPortalEl(null);
   }, []);
 
+  // 声明在主挂载 useLayoutEffect 之前：StrictMode 双挂载时先执行本清理再由下方挂载副作用对称重挂，杜绝初始白屏
+  React.useLayoutEffect(() => {
+    return () => {
+      detachPortal();
+    };
+  }, [detachPortal]);
+
   // 同步当前或退场中的增强快照：
   // 1) 切到非增强槽位（notes/panel 等）不论桌面还是手机立即清零，杜绝串台；
-  // 2) 手机关闭 Sheet（rail.slot === null）时绝不重建 Portal，仅在 Sheet 退场完毕或 320ms 上限内清理并置空。
+  // 2) 手机关闭 Sheet（rail.slot === null）绝不重建 Portal，仅在脱离 DOM 或 480ms 上限内清理（留足 280ms 退场余量）。
   React.useEffect(() => {
     if (isEnhancedSlot(rail.slot)) {
       setLastEnhanced({
@@ -147,7 +160,7 @@ export function RightRailFeaturePortal(): React.ReactElement | null {
       }
       rafId = window.requestAnimationFrame(checkDisconnected);
     };
-    const hardTimer = window.setTimeout(finishExit, 320);
+    const hardTimer = window.setTimeout(finishExit, 480);
     rafId = window.requestAnimationFrame(checkDisconnected);
     return () => {
       done = true;
@@ -156,23 +169,43 @@ export function RightRailFeaturePortal(): React.ReactElement | null {
     };
   }, [detachPortal, isMobile, isOpenEnhanced, rail.meta, rail.slot, rail.splitMode, rail.targetId]);
 
-  // 仅在真正处于打开态的增强槽位（isOpenEnhanced === true）或视口跨 768px 时挂载/迁移 Portal；
-  // 绝不将 rail.splitMode 纳入依赖，桌面切换并排/浮层模式时复用同一 Portal 节点保留草稿。
+  // 挂载/同步受管 Portal：
+  // - 将 rail.slot / rail.targetId 纳入依赖，增强槽互切时立刻清理失联引用并隐藏原生 SlotBody 新节点；
+  // - 挂仅监听 host 直接子节点的轻量 MutationObserver({ childList: true, subtree: false })；
+  // - 严禁将 rail.splitMode 纳入依赖，桌面切换并排/浮层模式时复用同一 Portal 节点保留草稿。
   React.useLayoutEffect(() => {
     if (!isOpenEnhanced || typeof document === 'undefined') {
       return undefined;
     }
 
-    let observer: MutationObserver | null = null;
+    let bodyObserver: MutationObserver | null = null;
+    let hostChildObserver: MutationObserver | null = null;
     let safetyTimer: number | null = null;
 
     const syncHiddenSiblings = (host: HTMLElement, portalNode: HTMLElement): void => {
+      // 清理已被 React 卸载的失联引用，避免增强槽互切反复堆积
+      hiddenSiblingsRef.current = hiddenSiblingsRef.current.filter((item) => item.el.isConnected);
+      const tracked = new Set(hiddenSiblingsRef.current.map((item) => item.el));
       for (const child of Array.from(host.children)) {
         if (child === portalNode || !(child instanceof HTMLElement)) continue;
         if (child.style.display === 'none') continue;
-        hiddenSiblingsRef.current.push({ el: child, prevDisplay: child.style.display });
+        if (!tracked.has(child)) {
+          hiddenSiblingsRef.current.push({ el: child, prevDisplay: child.style.display });
+          tracked.add(child);
+        }
         child.style.display = 'none';
       }
+    };
+
+    const watchHostDirectChildren = (host: HTMLElement, portalNode: HTMLElement): void => {
+      if (typeof MutationObserver === 'undefined') return;
+      hostChildObserver?.disconnect();
+      hostChildObserver = new MutationObserver(() => {
+        if (mountedHostRef.current === host && nodeRef.current === portalNode) {
+          syncHiddenSiblings(host, portalNode);
+        }
+      });
+      hostChildObserver.observe(host, { childList: true, subtree: false });
     };
 
     const attach = (): boolean => {
@@ -184,6 +217,7 @@ export function RightRailFeaturePortal(): React.ReactElement | null {
         nodeRef.current.parentNode === host
       ) {
         syncHiddenSiblings(host, nodeRef.current);
+        watchHostDirectChildren(host, nodeRef.current);
         return true;
       }
 
@@ -197,44 +231,41 @@ export function RightRailFeaturePortal(): React.ReactElement | null {
       syncHiddenSiblings(host, node);
       host.setAttribute('data-v2-rail-enhanced', 'true');
       host.appendChild(node);
+      watchHostDirectChildren(host, node);
       setPortalEl(node);
       return true;
     };
 
     if (!attach() && typeof MutationObserver !== 'undefined') {
-      observer = new MutationObserver(() => {
-        if (attach() && observer) {
-          observer.disconnect();
-          observer = null;
+      bodyObserver = new MutationObserver(() => {
+        if (attach() && bodyObserver) {
+          bodyObserver.disconnect();
+          bodyObserver = null;
           if (safetyTimer !== null) {
             window.clearTimeout(safetyTimer);
             safetyTimer = null;
           }
         }
       });
-      observer.observe(document.body, { childList: true, subtree: true });
+      bodyObserver.observe(document.body, { childList: true, subtree: true });
       safetyTimer = window.setTimeout(() => {
-        observer?.disconnect();
-        observer = null;
+        bodyObserver?.disconnect();
+        bodyObserver = null;
         safetyTimer = null;
       }, 1500);
     }
 
     return () => {
-      observer?.disconnect();
-      observer = null;
+      bodyObserver?.disconnect();
+      bodyObserver = null;
+      hostChildObserver?.disconnect();
+      hostChildObserver = null;
       if (safetyTimer !== null) {
         window.clearTimeout(safetyTimer);
         safetyTimer = null;
       }
     };
-  }, [detachPortal, isMobile, isOpenEnhanced]);
-
-  React.useEffect(() => {
-    return () => {
-      detachPortal();
-    };
-  }, [detachPortal]);
+  }, [detachPortal, isMobile, isOpenEnhanced, rail.slot, rail.targetId]);
 
   const active: EnhancedRailSnapshot | null = isEnhancedSlot(rail.slot)
     ? {
@@ -256,27 +287,48 @@ export function RightRailFeaturePortal(): React.ReactElement | null {
 
   const effectiveSplit = Boolean(active && !isMobile && active.splitMode && isWide);
 
-  // 桌面浮层抽屉打开时管理初始焦点，关闭时还原焦点
+  // 桌面焦点管理：仅在右侧栏从关闭态首次打开时记录焦点并在真实关闭时还原；
+  // 切换并排/浮层模式绝不劫持当前输入框焦点，也不把顶栏切换按钮误记为来源焦点。
   React.useEffect(() => {
-    if (!isOpenEnhanced || isMobile || effectiveSplit || !portalEl) return undefined;
-    prevFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const raf = window.requestAnimationFrame(() => {
-      if (!portalEl.isConnected) return;
-      const focusable = portalEl.querySelector<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
-      );
-      (focusable ?? portalEl).focus({ preventScroll: true });
-    });
-    return () => {
-      window.cancelAnimationFrame(raf);
+    if (isMobile) {
+      wasOpenDesktopRef.current = false;
+      prevFocusRef.current = null;
+      return undefined;
+    }
+
+    if (isOpenEnhanced && portalEl) {
+      if (!wasOpenDesktopRef.current) {
+        wasOpenDesktopRef.current = true;
+        const activeEl = document.activeElement;
+        if (activeEl instanceof HTMLElement && !activeEl.closest('section[data-rail-slot]')) {
+          prevFocusRef.current = activeEl;
+        }
+        if (!effectiveSplitRef.current) {
+          const raf = window.requestAnimationFrame(() => {
+            if (!portalEl.isConnected) return;
+            const cur = document.activeElement;
+            if (cur instanceof HTMLElement && cur.closest('section[data-rail-slot]')) return;
+            const focusable = portalEl.querySelector<HTMLElement>(
+              'button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            );
+            (focusable ?? portalEl).focus({ preventScroll: true });
+          });
+          return () => window.cancelAnimationFrame(raf);
+        }
+      }
+      return undefined;
+    }
+
+    if (!isOpenEnhanced && wasOpenDesktopRef.current) {
+      wasOpenDesktopRef.current = false;
       const prev = prevFocusRef.current;
       prevFocusRef.current = null;
       if (prev && prev.isConnected) {
         prev.focus({ preventScroll: true });
       }
-    };
-  }, [effectiveSplit, isMobile, isOpenEnhanced, portalEl]);
+    }
+    return undefined;
+  }, [isMobile, isOpenEnhanced, portalEl]);
 
   if (!active || !portalEl || !portalEl.isConnected) return null;
 

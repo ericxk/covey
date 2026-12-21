@@ -18,6 +18,7 @@ import { useStore, useTopic } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
 import { TopicChip, TopicText } from '@v2/features/links';
 import { useImeGuard } from '../runtime/sharedHelpers';
+import { useTopicTurns } from '../runtime/storeHooks';
 import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 import {
   BRANCH_DISCARD_REASON_MAX,
@@ -53,11 +54,35 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
     originTitle: originTopic?.title ?? '原话题',
     state: 'exploring' as const,
     quiet: true as const,
+    persisted: false,
     excerpt: draft?.excerpt ?? originTopic?.summary ?? '',
     createdAt: 0,
     updatedAt: 0,
     turns: [],
   };
+
+  const isPersistedBranch = Boolean(branch.persisted);
+  // 落盘后的共创话题同步订阅 REST 轮次缓存与 EntityStore turn 实体，避免在线对话流永久空白
+  const branchTurnsVer = useWorkspaceScope(
+    isPersistedBranch ? `turns:${branch.id}` : 'turns:branch_unpersisted',
+  );
+  const liveBranchTurns = useTopicTurns(isPersistedBranch ? branch.id : null, isPersistedBranch);
+
+  React.useEffect(() => {
+    if (!isPersistedBranch || engine.isMockOnly()) return undefined;
+    const ctrl = new AbortController();
+    void engine.loadTopicTurns(branch.id, ctrl.signal);
+    return () => ctrl.abort();
+  }, [branch.id, engine, isPersistedBranch]);
+
+  const displayTurns = React.useMemo(() => {
+    void branchTurnsVer;
+    void liveBranchTurns;
+    if (engine.isMockOnly() || !isPersistedBranch) {
+      return branch.turns;
+    }
+    return engine.getTopicTurns(branch.id);
+  }, [branch.id, branch.turns, branchTurnsVer, engine, isPersistedBranch, liveBranchTurns]);
 
   const [panelMode, setPanelMode] = React.useState<PanelMode>('chat');
   const [inputText, setInputText] = React.useState('');
@@ -70,6 +95,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   const [distillNotice, setDistillNotice] = React.useState<string | null>(null);
   const [merging, setMerging] = React.useState(false);
   const raceGuardRef = React.useRef(createDistillRaceGuard());
+  const latestDistillSeqRef = React.useRef(0);
 
   // 舍弃状态
   const [discardReason, setDiscardReason] = React.useState('');
@@ -78,6 +104,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   // 防御性重置：即便外部未换 key 切换 originTopicId，也完整清空草稿并换新守卫实例阻断迟到回包
   React.useEffect(() => {
     raceGuardRef.current = createDistillRaceGuard();
+    latestDistillSeqRef.current = 0;
     setPanelMode('chat');
     setInputText('');
     setMergeText('');
@@ -88,15 +115,23 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   }, [originTopicId]);
 
   const isDiscarded = branch.state === 'discarded';
+  const isMerged = branch.state === 'merged';
+  const isLocked = isDiscarded || isMerged;
+  const isUnpersistedOnline = !engine.isMockOnly() && !isPersistedBranch;
   const originRunning = originTopic?.tone === 'running';
   const originWaiting = originTopic?.tone === 'waiting';
   const mergeCheck = validateMergeText(mergeText);
   const discardCheck = validateDiscardReason(discardReason);
 
   const runDistill = React.useCallback(async (): Promise<void> => {
-    // 捕获局部 guard 实例：跨话题切换后旧在途提炼回来绝不能通过新守卫覆写草稿
+    if (isUnpersistedOnline) {
+      setDistillNotice('请先在下方发出一轮讨论，待后端建好共创话题后再提炼并回。');
+      return;
+    }
+    // 捕获局部 guard 实例并记录最新序号：跨话题切换或同话题并发提炼时，旧请求绝不覆写草稿或提前清加载态
     const guard = raceGuardRef.current;
     const seq = guard.begin();
+    latestDistillSeqRef.current = seq;
     setDistilling(true);
     setDistillNotice(null);
     try {
@@ -112,18 +147,22 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
         setDistillNotice('检测到你刚才手动改了草稿，已保留你的修改不被提炼结果覆盖。');
       }
     } catch (err) {
-      if (raceGuardRef.current !== guard) return;
+      if (raceGuardRef.current !== guard || latestDistillSeqRef.current !== seq) return;
       setDistillNotice(err instanceof Error ? err.message : '提炼失败，你可以直接手动编写结论');
     } finally {
       guard.finish(seq);
-      if (raceGuardRef.current === guard) {
+      if (raceGuardRef.current === guard && latestDistillSeqRef.current === seq) {
         setDistilling(false);
       }
     }
-  }, [engine, originTopicId]);
+  }, [engine, isUnpersistedOnline, originTopicId]);
 
   const handleOpenMerge = (): void => {
     setPanelMode('merge');
+    if (isUnpersistedOnline) {
+      setDistillNotice('请先在下方发出一轮讨论，待后端建好共创话题后再提炼并回。');
+      return;
+    }
     if (!mergeText.trim()) {
       void runDistill();
     }
@@ -132,7 +171,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   const handleSendChat = async (e?: React.FormEvent): Promise<void> => {
     e?.preventDefault();
     const clean = inputText.trim();
-    if (!clean || sending || isDiscarded) return;
+    if (!clean || sending || isLocked) return;
     setSending(true);
     try {
       await engine.sendBranchMessage(originTopicId, clean);
@@ -146,7 +185,11 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   };
 
   const handleConfirmMerge = async (): Promise<void> => {
-    if (!mergeCheck.ok || merging) return;
+    if (!mergeCheck.ok || merging || isLocked) return;
+    if (isUnpersistedOnline) {
+      toast.error('请先在静默共创里发出一轮讨论，再并回原话题');
+      return;
+    }
     setMerging(true);
     try {
       await engine.mergeBranch(originTopicId, mergeText, mergeMode);
@@ -166,12 +209,14 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   };
 
   const handleConfirmDiscard = async (): Promise<void> => {
-    if (!discardCheck.ok || discarding || isDiscarded) return;
+    if (!discardCheck.ok || discarding || isLocked) return;
     setDiscarding(true);
     try {
-      await engine.discardBranch(originTopicId, discardReason);
+      const outcome = await engine.discardBranch(originTopicId, discardReason);
       clearBranchDraft(originTopicId);
-      toast.success('已舍弃本次静默共创并切回原话题');
+      toast.success(
+        outcome.localOnly ? '已关闭未发起的静默共创草稿' : '已舍弃本次静默共创并切回原话题',
+      );
       store.closeRightRail();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '舍弃失败');
@@ -229,8 +274,8 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
         ) : null}
       </div>
 
-      {/* 操作切换条：共创对话 / 提炼并回 / 舍弃 */}
-      {!isDiscarded ? (
+      {/* 操作切换条：共创对话 / 提炼并回 / 舍弃（已并回或已舍弃均锁定只读） */}
+      {!isLocked ? (
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant={panelMode === 'merge' ? 'brand' : 'secondary'}
@@ -248,7 +293,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
             onClick={() => setPanelMode((m) => (m === 'discard' ? 'chat' : 'discard'))}
           >
             <Trash2 className="size-3.5" />
-            <span>舍弃</span>
+            <span>{isUnpersistedOnline ? '关闭草稿' : '舍弃'}</span>
           </Button>
           {panelMode !== 'chat' ? (
             <Button variant="quiet" size="sm" onClick={() => setPanelMode('chat')}>
@@ -256,7 +301,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
             </Button>
           ) : null}
         </div>
-      ) : (
+      ) : isDiscarded ? (
         <div
           data-branch-discarded-lock="true"
           className="rounded-ctl border border-line bg-page p-3 text-[12px] text-ink-3"
@@ -264,10 +309,17 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
           本次静默共创已舍弃，只读留存，不再继续发送或并回。
           {branch.discardReason ? `原因：${branch.discardReason}` : ''}
         </div>
+      ) : (
+        <div
+          data-branch-merged-lock="true"
+          className="rounded-ctl border border-ok-line bg-ok-tint p-3 text-[12px] text-ok-ink"
+        >
+          本次静默共创结论已并回原话题，只读留存，不能重复并回或改为舍弃。
+        </div>
       )}
 
       {/* 模式 A：提炼并回面板（可编辑草稿 + 双模式） */}
-      {panelMode === 'merge' && !isDiscarded ? (
+      {panelMode === 'merge' && !isLocked ? (
         <div
           data-branch-merge-panel="true"
           className="flex flex-col gap-3 rounded-card border border-brand-line bg-surface p-3.5"
@@ -378,7 +430,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
       ) : null}
 
       {/* 模式 B：一键舍弃确认面板 */}
-      {panelMode === 'discard' && !isDiscarded ? (
+      {panelMode === 'discard' && !isLocked ? (
         <div
           data-branch-discard-panel="true"
           className="flex flex-col gap-3 rounded-card border border-err-line bg-surface p-3.5"
@@ -426,12 +478,12 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
       {panelMode === 'chat' ? (
         <>
           <div className="flex flex-1 flex-col gap-2.5">
-            {branch.turns.length === 0 ? (
+            {displayTurns.length === 0 ? (
               <div className="rounded-ctl border border-dashed border-line-strong bg-page p-4 text-[13px] text-ink-2">
                 在这里可以和 Covey 放开试错、推演备选方案。所有讨论都静默保留在此，不影响原话题和飞书消息；满意后再点上方「提炼并回」。
               </div>
             ) : (
-              branch.turns.map((turn) => (
+              displayTurns.map((turn) => (
                 <div
                   key={turn.id}
                   className={cn(
@@ -452,7 +504,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
             )}
           </div>
 
-          {!isDiscarded ? (
+          {!isLocked ? (
             <form
               onSubmit={(e) => void handleSendChat(e)}
               className="flex gap-2 border-t border-line pt-3"

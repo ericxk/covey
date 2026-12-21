@@ -23,6 +23,7 @@ export function isImeKeyEvent(
 }
 
 export interface ImeInputGuard {
+  composingRef: React.RefObject<boolean>;
   onCompositionStart: () => void;
   onCompositionEnd: () => void;
   isComposing: (e: React.KeyboardEvent) => boolean;
@@ -55,7 +56,7 @@ export function useImeGuard(): ImeInputGuard {
   }, []);
 
   return React.useMemo(
-    () => ({ onCompositionStart, onCompositionEnd, isComposing, guardFormEnter }),
+    () => ({ composingRef, onCompositionStart, onCompositionEnd, isComposing, guardFormEnter }),
     [guardFormEnter, isComposing, onCompositionEnd, onCompositionStart],
   );
 }

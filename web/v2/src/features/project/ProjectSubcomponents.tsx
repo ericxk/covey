@@ -81,7 +81,7 @@ export function ProjectTopicRailBar({
   return (
     <div
       data-topic-rail-bar="true"
-      className="sticky -top-5 z-(--v2-z-sticky) flex min-h-[42px] items-center gap-2 rounded-ctl border border-line bg-surface/95 px-3 py-1.5 shadow-hairline backdrop-blur-xs"
+      className="sticky top-0 z-20 flex min-h-[42px] items-center gap-2 rounded-ctl border border-line bg-surface/95 px-3 py-1.5 shadow-hairline backdrop-blur-xs"
     >
       <span className="shrink-0 text-[12px] font-semibold text-ink-3">本轮涉及话题</span>
       <div className="v2-scroll-fade-x flex min-w-0 flex-1 items-center gap-1.5 pr-6">

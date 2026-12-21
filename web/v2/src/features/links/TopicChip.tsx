@@ -188,25 +188,32 @@ export function TopicChip({
       data-topic-chip={number}
       data-legacy={isLegacy ? 'true' : undefined}
       className={cn(
-        'v2-focus inline-flex max-w-full items-center gap-1 rounded-chip border px-1.5 py-0.5 align-baseline text-[12px] font-medium leading-tight no-underline transition-colors duration-(--v2-dur-color) pointer-coarse:min-h-(--v2-hit) pointer-coarse:px-2.5',
-        codeLike
-          ? 'border-line-strong bg-inset font-mono text-ink hover:border-brand-line hover:bg-brand-tint hover:text-brand-ink'
-          : isLegacy
-            ? 'border-dashed border-line-strong bg-page text-ink-2 hover:border-brand-line hover:bg-brand-tint hover:text-brand-ink'
-            : 'border-line-strong bg-surface text-ink hover:border-brand-line hover:bg-brand-tint hover:text-brand-ink',
+        // 视觉胶囊保持紧凑不撑破正文行距，外层触控区通过透明纵向负外距扩展至 >=44px 热区
+        'v2-focus group inline-flex max-w-full items-center align-baseline no-underline pointer-coarse:-my-2.5 pointer-coarse:min-h-(--v2-hit)',
         className,
       )}
     >
-      {loading ? <Loader2 className="v2-spin size-3 shrink-0 text-brand-ink" /> : null}
-      <span className="shrink-0 font-mono tabular-nums text-brand-ink">T{number}</span>
-      {!compact && displayTitle ? (
-        <span className="max-w-[160px] truncate font-normal text-ink-2">{displayTitle}</span>
-      ) : null}
-      {!compact && displayBadge ? (
-        <span className="shrink-0 rounded-[4px] bg-inset px-1 py-0.5 text-[10px] font-medium text-ink-3">
-          {displayBadge}
-        </span>
-      ) : null}
+      <span
+        className={cn(
+          'inline-flex max-w-full items-center gap-1 rounded-chip border px-1.5 py-0.5 text-[12px] font-medium leading-tight transition-colors duration-(--v2-dur-color) pointer-coarse:px-2',
+          codeLike
+            ? 'border-line-strong bg-inset font-mono text-ink group-hover:border-brand-line group-hover:bg-brand-tint group-hover:text-brand-ink'
+            : isLegacy
+              ? 'border-dashed border-line-strong bg-page text-ink-2 group-hover:border-brand-line group-hover:bg-brand-tint group-hover:text-brand-ink'
+              : 'border-line-strong bg-surface text-ink group-hover:border-brand-line group-hover:bg-brand-tint group-hover:text-brand-ink',
+        )}
+      >
+        {loading ? <Loader2 className="v2-spin size-3 shrink-0 text-brand-ink" /> : null}
+        <span className="shrink-0 font-mono tabular-nums text-brand-ink">T{number}</span>
+        {!compact && displayTitle ? (
+          <span className="max-w-[160px] truncate font-normal text-ink-2">{displayTitle}</span>
+        ) : null}
+        {!compact && displayBadge ? (
+          <span className="shrink-0 rounded-[4px] bg-inset px-1 py-0.5 text-[10px] font-medium text-ink-3">
+            {displayBadge}
+          </span>
+        ) : null}
+      </span>
     </Link>
   );
 }

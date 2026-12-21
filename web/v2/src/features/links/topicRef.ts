@@ -10,7 +10,7 @@ export const QUESTION_SOURCE_TOPICS_MAX = 6 as const;
 export const TOPIC_NUM_RE =
   /(?<![A-Za-z0-9_/\\.:-])T([1-9]\d{0,5})(?![A-Za-z0-9_/\\-]|(?:\.[A-Za-z0-9])|(?::\d))/gu;
 
-const URL_SEGMENT_RE = /https?:\/\/[^\s<>'"`]+/gu;
+const URL_SEGMENT_RE = /https?:\/\/[^\s<>'"`（）【】「」『』《》〈〉，。、；：！？]+/gu;
 
 /** 行内代码仅放行纯 T 号（如 `T42`），跳过带前后缀片段。 */
 export const INLINE_CODE_TOPIC_RE = /^T([1-9]\d{0,5})$/u;
@@ -60,62 +60,111 @@ function splitPlainText(input: string, out: TopicTextSegment[]): void {
 }
 
 /**
- * 将包含普通文本、URL、行内代码（`...`）与围栏代码块（含流式未闭合围栏）的字符串拆分为渲染片段：
- * - 闭合与未闭合围栏代码块、URL 均原样保留为 text，不解析其中的 T 号；
+ * 将包含普通文本、URL、行内代码（`...`）与围栏代码块（含 4+ 反引号嵌套与流式未闭合围栏）的字符串拆分为渲染片段：
+ * - 单反引号行内代码内含三反引号（如 ` ``` `）按行内代码处理，绝不误开围栏；
+ * - 闭合与未闭合围栏代码块（按起始反引号数 >=3 匹配闭合长度）、URL（遇中文标点自动截断）均保留为 text；
  * - 行内代码仅当内容精确等于 `T<正整数>` 时转为 codeLike 话题芯片；
- * - 普通文本按边界正则提取 T 号（线性扫描防 ReDoS）。
+ * - 全程单遍 O(n) 线性扫描，彻底防 ReDoS。
  */
 export function splitTopicRefs(source: string): TopicTextSegment[] {
   if (!source) return [];
   const out: TopicTextSegment[] = [];
+  const len = source.length;
+  let plainStart = 0;
+  let i = 0;
 
-  const parseOutsideFences = (chunk: string): void => {
-    if (!chunk) return;
-    const inlineRe = /`([^`\n]+)`/gu;
-    let pos = 0;
-    let codeMatch: RegExpExecArray | null;
-    while ((codeMatch = inlineRe.exec(chunk)) !== null) {
-      if (codeMatch.index > pos) {
-        splitPlainText(chunk.slice(pos, codeMatch.index), out);
-      }
-      const inner = codeMatch[1];
-      const exact = INLINE_CODE_TOPIC_RE.exec(inner.trim());
-      if (exact) {
-        const num = Number(exact[1]);
-        if (Number.isSafeInteger(num) && num >= 1 && num <= MAX_TOPIC_NUMBER) {
-          out.push({ kind: 'topic', number: num, raw: inner.trim(), codeLike: true });
-        } else {
-          out.push({ kind: 'code', value: inner });
-        }
-      } else {
-        out.push({ kind: 'code', value: inner });
-      }
-      pos = codeMatch.index + codeMatch[0].length;
-    }
-    if (pos < chunk.length) {
-      splitPlainText(chunk.slice(pos), out);
+  const flushPlain = (end: number): void => {
+    if (end > plainStart) {
+      splitPlainText(source.slice(plainStart, end), out);
     }
   };
 
-  let cursor = 0;
-  while (cursor < source.length) {
-    const openIdx = source.indexOf('```', cursor);
-    if (openIdx === -1) {
-      parseOutsideFences(source.slice(cursor));
-      break;
+  while (i < len) {
+    if (source.charCodeAt(i) !== 96 /* ` */) {
+      i += 1;
+      continue;
     }
-    if (openIdx > cursor) {
-      parseOutsideFences(source.slice(cursor, openIdx));
+
+    let runEnd = i + 1;
+    while (runEnd < len && source.charCodeAt(runEnd) === 96) {
+      runEnd += 1;
     }
-    const closeIdx = source.indexOf('```', openIdx + 3);
-    if (closeIdx === -1) {
-      // 流式输出中尚未闭合的围栏代码块整段保留为纯文本
-      out.push({ kind: 'text', value: source.slice(openIdx) });
-      break;
+    const runLen = runEnd - i;
+
+    if (runLen >= 3) {
+      // 围栏代码块：寻找下一段长度 >= runLen 的反引号串闭合
+      flushPlain(i);
+      let j = runEnd;
+      let closedEnd = -1;
+      while (j < len) {
+        if (source.charCodeAt(j) !== 96) {
+          j += 1;
+          continue;
+        }
+        let closeEnd = j + 1;
+        while (closeEnd < len && source.charCodeAt(closeEnd) === 96) {
+          closeEnd += 1;
+        }
+        if (closeEnd - j >= runLen) {
+          closedEnd = closeEnd;
+          break;
+        }
+        j = closeEnd;
+      }
+      if (closedEnd === -1) {
+        out.push({ kind: 'text', value: source.slice(i) });
+        plainStart = len;
+        break;
+      }
+      out.push({ kind: 'text', value: source.slice(i, closedEnd) });
+      i = closedEnd;
+      plainStart = closedEnd;
+      continue;
     }
-    out.push({ kind: 'text', value: source.slice(openIdx, closeIdx + 3) });
-    cursor = closeIdx + 3;
+
+    // 行内代码（1 或 2 个反引号）：同行内寻找精确相同长度的闭合反引号串
+    let j = runEnd;
+    let inlineClose = -1;
+    while (j < len && source.charCodeAt(j) !== 10 /* \n */) {
+      if (source.charCodeAt(j) !== 96) {
+        j += 1;
+        continue;
+      }
+      let closeEnd = j + 1;
+      while (closeEnd < len && source.charCodeAt(closeEnd) === 96) {
+        closeEnd += 1;
+      }
+      if (closeEnd - j === runLen) {
+        inlineClose = j;
+        break;
+      }
+      j = closeEnd;
+    }
+
+    if (inlineClose === -1) {
+      i = runEnd;
+      continue;
+    }
+
+    flushPlain(i);
+    const inner = source.slice(runEnd, inlineClose);
+    const trimmed = inner.trim();
+    const exact = INLINE_CODE_TOPIC_RE.exec(trimmed);
+    if (exact) {
+      const num = Number(exact[1]);
+      if (Number.isSafeInteger(num) && num >= 1 && num <= MAX_TOPIC_NUMBER) {
+        out.push({ kind: 'topic', number: num, raw: trimmed, codeLike: true });
+      } else {
+        out.push({ kind: 'code', value: inner });
+      }
+    } else {
+      out.push({ kind: 'code', value: inner });
+    }
+    i = inlineClose + runLen;
+    plainStart = i;
   }
+
+  flushPlain(len);
   return out;
 }
 

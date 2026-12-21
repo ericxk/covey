@@ -364,7 +364,7 @@ const ClosedTopicRow = React.memo(function ClosedTopicRow({
           });
           navigate(path);
         }}
-        className="v2-focus flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-ink-2 hover:text-ink"
+        className="v2-focus flex min-w-0 flex-1 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-ink-2 hover:text-ink pointer-coarse:min-h-(--v2-hit)"
       >
         {topic.number ? (
           <span className="shrink-0 font-mono text-[12px] text-ink-3 tabular-nums">

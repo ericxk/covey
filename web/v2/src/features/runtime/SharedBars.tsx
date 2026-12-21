@@ -10,7 +10,7 @@ import * as React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Activity, AlertTriangle, Plus, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { toast } from 'sonner';
-import { retryOptimisticOp, useInflightOps, useProjectIds, useStore } from '@v2/store';
+import { useInflightOps, useProjectIds, useStore } from '@v2/store';
 import {
   Badge,
   Button,
@@ -21,6 +21,7 @@ import {
   Input,
 } from '@v2/ui';
 import { buildTopicPath } from '../../routeTable';
+import { truncateByCodePoints } from '../branch/branchLogic';
 import { useImeGuard } from './sharedHelpers';
 import { useEntitiesByIds } from './storeHooks';
 import {
@@ -80,32 +81,48 @@ export function FailoverBar({ scopeKey }: { scopeKey: string }): React.ReactElem
   );
 }
 
-/** 失败写操作重试条：复用原 client_op_id 发起幂等重试或关闭提示。 */
+/** 失败写操作重试条：复用原 client_op_id 经引擎发起幂等重试（保留业务副作用、重试中不卸载不跳项）。 */
 export function FailedOpsRetryBar(): React.ReactElement | null {
   const store = useStore();
-  const { hubClient } = useWorkspace();
+  const { engine } = useWorkspace();
   const inflight = useInflightOps();
   const [retryingId, setRetryingId] = React.useState<string | null>(null);
 
-  const failedOps = React.useMemo(
-    () => inflight.filter((op) => op.status === 'failed'),
+  const actionableOps = React.useMemo(
+    () => inflight.filter((op) => op.status === 'failed' || op.status === 'retrying'),
     [inflight],
   );
-  if (failedOps.length === 0) return null;
+  if (actionableOps.length === 0) return null;
 
-  const latest = failedOps[failedOps.length - 1];
+  const activeOp =
+    (retryingId ? actionableOps.find((op) => op.opId === retryingId) : undefined) ??
+    actionableOps.find((op) => op.status === 'retrying') ??
+    actionableOps[actionableOps.length - 1];
+
+  const isRetrying = activeOp.status === 'retrying' || retryingId === activeOp.opId;
+  const failedCount = actionableOps.filter((op) => op.status === 'failed').length;
 
   const handleRetry = async (): Promise<void> => {
-    if (retryingId) return;
-    setRetryingId(latest.opId);
+    if (isRetrying || retryingId !== null) return;
+    const targetOpId = activeOp.opId;
+    setRetryingId(targetOpId);
     try {
-      await retryOptimisticOp(store, hubClient, latest.opId);
+      await engine.retryFailedOp(targetOpId);
       toast.success('已按原操作号重试成功');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '重试仍未成功');
     } finally {
-      setRetryingId(null);
+      setRetryingId((cur) => (cur === targetOpId ? null : cur));
     }
+  };
+
+  const handleDismiss = (): void => {
+    for (const op of actionableOps) {
+      if (op.status === 'failed') {
+        engine.dismissFailedOp(op.opId);
+      }
+    }
+    store.dismissFailedOps();
   };
 
   return (
@@ -117,22 +134,24 @@ export function FailedOpsRetryBar(): React.ReactElement | null {
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <AlertTriangle className="size-3.5 shrink-0" />
         <span className="truncate">
-          {failedOps.length > 1
-            ? `有 ${failedOps.length} 项操作未送达：${latest.error?.message || '请检查连接后重试'}`
-            : `操作未送达（已回滚）：${latest.error?.message || '请检查连接后重试'}`}
+          {isRetrying
+            ? '正在按原操作号重试发送…'
+            : failedCount > 1
+              ? `有 ${failedCount} 项操作未送达：${activeOp.error?.message || '请检查连接后重试'}`
+              : `操作未送达（已回滚）：${activeOp.error?.message || '请检查连接后重试'}`}
         </span>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <Button
           variant="secondary"
           size="sm"
-          disabled={retryingId === latest.opId}
+          disabled={isRetrying}
           onClick={() => void handleRetry()}
         >
-          <RotateCcw className={cn('size-3', retryingId === latest.opId && 'v2-spin')} />
-          <span>按原编号重试</span>
+          <RotateCcw className={cn('size-3', isRetrying && 'v2-spin')} />
+          <span>{isRetrying ? '重试中…' : '按原编号重试'}</span>
         </Button>
-        <Button variant="quiet" size="sm" onClick={() => store.dismissFailedOps()}>
+        <Button variant="quiet" size="sm" disabled={isRetrying} onClick={handleDismiss}>
           <X className="size-3.5" />
           <span className="sr-only">关闭错误提示</span>
         </Button>
@@ -172,6 +191,9 @@ export function ModelConfigBar({
 
   const isOverridden =
     health.configScope === 'project_override' || health.configScope === 'topic_override';
+  // 对齐后端 web_switch.py:388-391：仅专项负责人支持 switch { follow: true }，普通话题不展示该按钮
+  const canRestoreFollow =
+    health.configScope === 'project_override' && scopeKey.startsWith('project:');
 
   const handleRestore = async (): Promise<void> => {
     setBusy(true);
@@ -215,7 +237,7 @@ export function ModelConfigBar({
         {health.runMode ? <Badge tone="neutral">{health.runMode}</Badge> : null}
       </div>
 
-      {isOverridden ? (
+      {canRestoreFollow ? (
         <Button variant="quiet" size="sm" disabled={busy} onClick={() => void handleRestore()}>
           恢复跟随
         </Button>
@@ -330,7 +352,7 @@ export function NewTopicDialog(): React.ReactElement {
     setBusy(true);
     try {
       const topicId = await engine.launchTopic({
-        title: title.trim() || prompt.trim().slice(0, 28),
+        title: title.trim() || truncateByCodePoints(prompt.trim(), 28).text,
         prompt: prompt.trim(),
         projectId: projectId || null,
       });
@@ -355,7 +377,7 @@ export function NewTopicDialog(): React.ReactElement {
   };
 
   return (
-    <Dialog open={newTopicOpen} onOpenChange={(open) => !open && closeNewTopicDialog()}>
+    <Dialog open={newTopicOpen} onOpenChange={(open) => !open && !busy && closeNewTopicDialog()}>
       <DialogContent title="+ 新话题" size="md">
         <form onSubmit={(e) => void handleCreate(e)} className="flex flex-col gap-3.5">
           <div className="flex flex-col gap-1.5">
@@ -398,7 +420,7 @@ export function NewTopicDialog(): React.ReactElement {
 
           <div className="flex flex-col gap-1.5">
             <label htmlFor="v2-new-topic-prompt" className="text-[12px] font-medium text-ink-2">
-              第一句说明（可选，留空先建空白话题）
+              第一句说明（可选，留空时将直接用标题发出首轮对话）
             </label>
             <textarea
               id="v2-new-topic-prompt"

@@ -14,15 +14,15 @@
     display: none;
   }
 
-  /* 交付卡顶部粘性出处带：随长文滚动贴顶，避免底角小按钮难找。 */
+  /* 交付卡顶部粘性出处带：随长文滚动贴顶（避让上方速查条），引用真实 --v2-r-card 圆角令牌。 */
   .v2-sticky-source-bar {
     position: sticky;
-    top: -1px;
+    top: var(--v2-project-rail-offset, 0px);
     z-index: var(--v2-z-sticky);
     background-color: var(--v2-surface);
     border-bottom: 1px solid var(--v2-line);
-    border-top-left-radius: var(--v2-radius-card);
-    border-top-right-radius: var(--v2-radius-card);
+    border-top-left-radius: var(--v2-r-card);
+    border-top-right-radius: var(--v2-r-card);
   }
 
   /* 可折行元信息行：独立分块排版，彻底杜绝折行后第二行行首出现孤立前导点。 */

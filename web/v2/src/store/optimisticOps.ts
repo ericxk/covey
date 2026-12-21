@@ -89,7 +89,10 @@ export function deriveOptimisticPatch(req: HubOpRequest): OptimisticPatch | unde
       return { entity: 'topic', id: topicId, fields: { title: p.title } };
     case 'topic_move': {
       if (!topicId) return undefined;
-      const rawKey = 'project_key' in p ? p.project_key : p.project_id;
+      const hasProjectKey = 'project_key' in p && p.project_key !== undefined;
+      const hasProjectId = 'project_id' in p && p.project_id !== undefined;
+      if (!hasProjectKey && !hasProjectId) return undefined;
+      const rawKey = hasProjectKey ? p.project_key : p.project_id;
       const nextProjectId =
         typeof rawKey === 'string' && rawKey.trim() ? rawKey.trim() : null;
       return { entity: 'topic', id: topicId, fields: { project_id: nextProjectId } };

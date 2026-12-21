@@ -27,6 +27,7 @@ import {
 } from '../runtime/liveStages';
 import { ProcessCard } from '../runtime/ProcessCard';
 import { useImeGuard } from '../runtime/sharedHelpers';
+import { useEntitiesByIds, useTopicTurns } from '../runtime/storeHooks';
 import {
   FailedOpsRetryBar,
   FailoverBar,
@@ -123,26 +124,38 @@ export function ButlerPage(): React.ReactElement {
   useWorkspaceScope('turns:butler');
   useWorkspaceScope('butler:tracks');
   useWorkspaceScope('butler:queued');
-  useActiveRunIds();
+  const activeRunIds = useActiveRunIds();
+  const activeRunEntities = useEntitiesByIds('turn', activeRunIds);
+  void activeRunEntities;
 
   const store = useStore();
   const { engine, hubClient } = useWorkspace();
+  const realButlerId = engine.getButlerTopicId();
+  const butlerTurnsLiteral = useTopicTurns('butler');
+  const butlerTurnsReal = useTopicTurns(realButlerId, Boolean(realButlerId));
+  void butlerTurnsLiteral;
+  void butlerTurnsReal;
+
   const chatIme = useImeGuard();
   const queueIme = useImeGuard();
+  const [retryingJobId, setRetryingJobId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
+    const loadId = realButlerId ?? (engine.isMockOnly() ? 'butler' : null);
+    if (!loadId) return undefined;
     const ctrl = new AbortController();
-    void engine.loadTopicTurns('butler', ctrl.signal);
+    void engine.loadTopicTurns(loadId, ctrl.signal);
     return () => ctrl.abort();
-  }, [engine]);
+  }, [engine, realButlerId]);
 
   const [windowTick, setWindowTick] = React.useState(0);
-  const turns = engine.getTopicTurns('butler');
+  const turns = engine.getTopicTurns(realButlerId ?? 'butler');
   const tracks = engine.getButlerTracks();
   const queued = engine.getButlerQueued();
 
   // 仅渲染运行中或仍在 30 分钟可续窗口内的事项
   const visibleTracks = React.useMemo(() => {
+    void windowTick;
     const curSec = Math.floor(Date.now() / 1000);
     return tracks.filter(
       (t) =>
@@ -151,22 +164,27 @@ export function ButlerPage(): React.ReactElement {
     );
   }, [tracks, windowTick]);
 
-  // 为 30 分钟可续窗口设单次精准 setTimeout，到期自动触发收起而不空转 1 秒定时器
-  React.useEffect(() => {
-    let earliestUntil = Infinity;
-    const curSec = Math.floor(Date.now() / 1000);
-    for (const t of tracks) {
-      if (t.status !== 'running' && t.resumableUntil !== undefined && t.resumableUntil > curSec) {
-        if (t.resumableUntil < earliestUntil) earliestUntil = t.resumableUntil;
+  // 仅按最早到期秒数驱动单次 setTimeout，避免输入打字等无关渲染反复销毁重建定时器
+  const earliestExpirySec = React.useMemo(() => {
+    let earliest: number | null = null;
+    for (const t of visibleTracks) {
+      if (t.status !== 'running' && t.resumableUntil !== undefined) {
+        if (earliest === null || t.resumableUntil < earliest) {
+          earliest = t.resumableUntil;
+        }
       }
     }
-    if (!Number.isFinite(earliestUntil)) return undefined;
-    const delayMs = Math.max(50, (earliestUntil - curSec) * 1000 + 50);
+    return earliest;
+  }, [visibleTracks]);
+
+  React.useEffect(() => {
+    if (earliestExpirySec === null || typeof window === 'undefined') return undefined;
+    const delayMs = Math.max(50, earliestExpirySec * 1000 - Date.now() + 50);
     const timer = window.setTimeout(() => {
       setWindowTick((n) => n + 1);
-    }, delayMs);
+    }, Math.min(delayMs, 2_147_483_647));
     return () => window.clearTimeout(timer);
-  }, [tracks, windowTick]);
+  }, [earliestExpirySec]);
 
   const runningTracks = visibleTracks.filter((t) => t.status === 'running');
   const parallelTracks = visibleTracks.filter((t) => t.track >= 1);
@@ -215,6 +233,26 @@ export function ButlerPage(): React.ReactElement {
       }
     },
     [engine],
+  );
+
+  const handleOpenRuntime = React.useCallback((): void => {
+    store.openRightRail('runtime', 'butler', { title: '运行监视' });
+  }, [store]);
+
+  const handleRetryTurn = React.useCallback(
+    async (jobId: string): Promise<void> => {
+      if (!jobId || retryingJobId) return;
+      setRetryingJobId(jobId);
+      try {
+        await engine.recoverTurn('butler', jobId, 'retry');
+        toast.success('已重新发起执行');
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '重试失败');
+      } finally {
+        setRetryingJobId(null);
+      }
+    },
+    [engine, retryingJobId],
   );
 
   const handleSend = async (e?: React.FormEvent): Promise<void> => {
@@ -358,11 +396,9 @@ export function ButlerPage(): React.ReactElement {
                   <ProcessCard
                     turn={turn}
                     onStop={(jid, jkey) =>
-                      void handleStopTrack(jid, jkey, turn.trackLabel || '主对话')
+                      void handleStopTrack(jid, jkey, turn.trackLabel || '当前对话')
                     }
-                    onOpenRuntime={() =>
-                      store.openRightRail('runtime', 'butler', { title: '运行监视' })
-                    }
+                    onOpenRuntime={handleOpenRuntime}
                   />
                 ) : null}
 
@@ -373,7 +409,11 @@ export function ButlerPage(): React.ReactElement {
                 ) : null}
 
                 {turn.status !== 'running' && turn.status !== 'queued' ? (
-                  <ProcessCard turn={turn} />
+                  <ProcessCard
+                    turn={turn}
+                    retrying={retryingJobId === turn.jobId}
+                    onRetry={(t) => void handleRetryTurn(t.jobId)}
+                  />
                 ) : null}
               </article>
             );
@@ -401,7 +441,7 @@ export function ButlerPage(): React.ReactElement {
                 key={tr.jobKey}
                 track={tr}
                 onJump={jumpToTurn}
-                onStop={(jid, jkey, label) => void handleStopTrack(jid, jkey, label)}
+                onStop={handleStopTrack}
               />
             ))}
           </div>

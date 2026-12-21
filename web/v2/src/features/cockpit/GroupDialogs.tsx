@@ -120,6 +120,15 @@ export function CreateGroupDialog({
     overscan: 6,
   });
 
+  // 弹窗首开挂载后在下一帧重新测量滚动容器，防止初始虚拟列表高度停在 0
+  React.useEffect(() => {
+    if (!open || typeof window === 'undefined') return undefined;
+    const raf = window.requestAnimationFrame(() => {
+      virtualizer.measure();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [candidateTopics.length, open, virtualizer]);
+
   const titleLen = codePointLength(title.trim());
   const titleTooLong = titleLen > GROUP_TITLE_MAX_CHARS;
   const atTopicCap = selectedIds.length >= GROUP_CREATE_TOPICS_MAX;
@@ -165,7 +174,7 @@ export function CreateGroupDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => !(!next && busy) && onOpenChange(next)}>
       <DialogContent title="新建手动分组" size="md">
         <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
           <div className="flex flex-col gap-1.5">
@@ -260,7 +269,8 @@ export function CreateGroupDialog({
               onCompositionStart={ime.onCompositionStart}
               onCompositionEnd={ime.onCompositionEnd}
               onKeyDown={(e) => {
-                // 搜索框按回车仅筛选，绝不误触外层建组表单提交
+                // 输入法组字中按回车先放行选词，非组字态回车仅筛选绝不触发外层建组提交
+                if (ime.isComposing(e)) return;
                 if (e.key === 'Enter') {
                   e.preventDefault();
                 }
@@ -313,7 +323,7 @@ export function CreateGroupDialog({
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
+            <Button type="button" variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
               取消
             </Button>
             <Button
@@ -368,7 +378,7 @@ export function UpgradeGroupDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => !(!next && busy) && onOpenChange(next)}>
       <DialogContent title="开启负责人，转为专项" size="sm">
         <div className="flex flex-col gap-3">
           {atCap ? (
@@ -410,7 +420,7 @@ export function UpgradeGroupDialog({
           </label>
 
           <DialogFooter>
-            <Button variant="secondary" onClick={() => onOpenChange(false)}>
+            <Button variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
               取消
             </Button>
             <Button variant="brand" disabled={atCap || busy} onClick={() => void handleUpgrade()}>
@@ -440,7 +450,7 @@ export function DissolveGroupDialog({
   onConfirm: () => void;
 }): React.ReactElement {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => !(!next && busy) && onOpenChange(next)}>
       <DialogContent title="确认解散手动分组" size="sm">
         <div data-dissolve-group-dialog="true" className="flex flex-col gap-3">
           <p className="m-0 text-[13px] leading-relaxed text-ink-2">

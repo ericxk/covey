@@ -3,6 +3,7 @@
  * 所有示例名称、编号与内容均使用脱敏通用样例，零真实同事姓名、零私网 IP、零飞书实值与禁词。
  */
 import type { BootstrapPayload, ProjectEntity, QuestionEntity, TopicEntity } from '@v2/shared';
+import { truncateByCodePoints } from '../branch/branchLogic';
 import { resolveFiveLevelQuestionSources } from '../links/topicRef';
 import type {
   BranchSessionDetail,
@@ -495,7 +496,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
           topicId: 'butler',
           role: 'agent',
           track: 0,
-          trackLabel: '主对话',
+          trackLabel: '当前对话',
           status: 'running',
           replyQuote: { speaker: 'owner', timeLabel: '07:24', excerpt: '帮我看下今天工作台体验升级的卡点' },
           text: '',
@@ -739,7 +740,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
         trackSeq: 12,
         jobId: '4010',
         jobKey: 'job_butler_main',
-        label: '主对话',
+        label: '当前对话',
         summary: '整理工作台体验升级当前阻塞项与优先级',
         status: 'running',
         startedAt: nowSec - 210,
@@ -819,7 +820,7 @@ export function createInitialMockSeeds(nowSec: number = Math.floor(Date.now() / 
             track: 0,
             status: 'done',
             replyQuote: { speaker: 'owner', timeLabel: '07:19', excerpt: '提炼并回默认选哪种更顺手' },
-            text: '建议默认选「附入原话题下一轮背景（不立刻重跑）」：\n1. 你往往还在看主话题正文，立刻开跑容易打断思路或和刚发的消息撞车；\n2. 附入后在主话题输入框上方露出一行可展开提示条，等你下次发话时自动带上，失败也不丢；\n3. 确实要马上跑时，一键切到「立即发给原话题继续」即可。',
+            text: '建议默认选「附入原话题下一轮背景（不立刻重跑）」：\n1. 你往往还在看原话题正文，立刻开跑容易打断思路或和刚发的消息撞车；\n2. 附入后在原话题输入框上方露出一行可展开提示条，等你下次发话时自动带上，失败也不丢；\n3. 确实要马上跑时，一键切到「立即发给原话题继续」即可。',
             createdAt: nowSec - 420,
             startedAt: nowSec - 475,
           },
@@ -1014,7 +1015,7 @@ export function buildFallbackProjectDetail(
   const rail = childTopics.slice(0, 6).map((t) => ({
     number: t.number ?? 1,
     topicId: t.id,
-    shortTitle: (t.title || '话题').slice(0, 12),
+    shortTitle: truncateByCodePoints(t.title || '话题', 12).text,
     tag: t.custody === 'lead' ? '托管' : '我在手',
   }));
   const deliverables = childTopics.slice(0, 3).map((t) => ({
