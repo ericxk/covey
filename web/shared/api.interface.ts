@@ -5560,10 +5560,10 @@ export interface PluginDetailData {
   has_inbox?: boolean;
   workbench?: PluginWorkbenchEntry[];
   settings_pages?: PluginSettingsPageEntry[];
-  /** 登录分几步（几条凭证）时也只有一行账号；这是那一行的标题，不填叫“账号” */
+  /** 账号轨道清单：单轨一行，多轨逐行显示各自状态与登录、退出操作 */
   auth_tracks?: PluginAuthTrack[];
   auth_title?: string;
-  /** 清单声明的登录步骤种类（qr、pin、device_code…），弹窗据此决定画不画“扫码 › 验证码”两步条 */
+  /** 单个账号内声明的操作步骤种类；弹窗据此与当前 challenge 画通用步骤条，不拿账号轨道数当步数 */
   auth_steps?: string[];
   detail_rows?: PluginDetailRow[];
   channel_notice?: string;

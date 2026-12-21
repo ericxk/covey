@@ -44,7 +44,7 @@ import {
   savePngFile,
   safeHttpsUrl,
 } from '../plugins';
-import { PluginAuthSession, type AuthProblem, type AuthSend, type AuthStep, type AuthView } from '../pluginAuth';
+import { PluginAuthSession, authOperationStepsOf, type AuthProblem, type AuthSend, type AuthStep, type AuthView } from '../pluginAuth';
 import { sendOp } from '../sendOp';
 
 function formatCountdown(sec: number): string {
@@ -436,14 +436,16 @@ export const PluginAuthDialog: React.FC<{
   open: boolean;
   pluginId: string;
   pluginName: string;
-  /** 按顺序要走的几步（插件声明的几份凭证）；空数组时走插件唯一的那份 */
+  /** 按顺序要登录的账号轨道；空数组时走插件唯一的那份 */
   steps: readonly AuthStep[];
-  /** 清单声明了数字验证码步骤时，扫码页上画“扫码 › 验证码”两步条 */
-  supportsPin?: boolean;
+  /** 该轨在插件全部账号中的序号和总数；独立登录不改变单轨请求队列 */
+  trackPosition?: { index: number; count: number };
+  /** 清单声明的单个账号内操作步骤，不把它与账号轨道数混用 */
+  authSteps?: readonly string[];
   onClose: () => void;
   onSuccess: (account?: string) => void;
   onOpenLogs?: () => void;
-}> = ({ open, pluginId, pluginName, steps, supportsPin = false, onClose, onSuccess, onOpenLogs }) => {
+}> = ({ open, pluginId, pluginName, steps, trackPosition, authSteps = [], onClose, onSuccess, onOpenLogs }) => {
   const desktop: boolean = useIsDesktop();
   const qc = useQueryClient();
   const [view, setView] = useState<AuthView | null>(null);
@@ -570,13 +572,14 @@ export const PluginAuthDialog: React.FC<{
   const isErr14: boolean = phase === 'failed' && challenge?.error_code === '-14';
   const isWaiting: boolean = phase === 'preparing' || (phase !== 'failed' && challenge?.status === 'preparing');
   const isQr: boolean = Boolean(challenge && challenge.kind === 'qr' && !isPinStep && !isWaiting && phase !== 'failed');
-  const showPinStepper: boolean = supportsPin && (isQr || isPinStep) && phase !== 'failed';
+  const operationSteps = authOperationStepsOf(authSteps, challenge, phase === 'failed');
   const stepCount: number = view?.stepCount ?? Math.max(1, steps.length);
   const stepIndex: number = view?.stepIndex ?? 0;
-  const stepTitle: string = challenge?.title || view?.step.label || '';
-  const subtitle: string = stepCount > 1
-    ? `第 ${stepIndex + 1} 步，共 ${stepCount} 步${stepTitle ? ` · ${stepTitle}` : ''}`
-    : (challenge?.title || (challenge?.kind === 'device_code' ? '在浏览器里点一下授权' : '用手机扫码或按步骤登录'));
+  const trackTitle: string = view?.step.label || challenge?.title || '';
+  const position: { index: number; count: number } | undefined = trackPosition ?? (stepCount > 1 ? { index: stepIndex, count: stepCount } : undefined);
+  const subtitle: string = position
+    ? `账号 ${position.index + 1}/${position.count}${trackTitle ? ` · ${trackTitle}` : ''}`
+    : trackTitle || (challenge?.kind === 'device_code' ? '在浏览器里点一下授权' : '用手机扫码或按步骤登录');
   const countdown: React.ReactNode = challenge?.expires_at ? (
     <div className="plg-auth-hint">
       有效期剩余 {formatCountdown(leftSec)}
@@ -586,7 +589,7 @@ export const PluginAuthDialog: React.FC<{
   let body: React.ReactNode;
   if (isWaiting) {
     const waitText: string = challenge?.message
-      || (stepCount > 1 && stepIndex > 0 ? '上一步好了，正在接着准备下一步…' : '正在准备登录…');
+      || (stepCount > 1 && stepIndex > 0 ? '上一个账号好了，正在接着准备下一个账号…' : '正在准备登录…');
     body = (
       <div className="plg-center-box" role="status" data-testid="auth-waiting-step">
         <Loader2 className="plg-spin" aria-hidden="true" />
@@ -863,17 +866,17 @@ export const PluginAuthDialog: React.FC<{
   const authContent = (
     <>
       <div className="plg-modal-bd">
-        {showPinStepper ? (
-          <div className="plg-stepper" aria-label="登录步骤">
-            <span className={`plg-step-pill short${isPinStep ? ' done' : ' active'}`}>
-              {isPinStep ? <Check aria-hidden="true" /> : <span>1</span>}
-              <span>扫码授权</span>
-            </span>
-            <span className="plg-step-sep" aria-hidden="true">›</span>
-            <span className={`plg-step-pill short${isPinStep ? ' active' : ''}`}>
-              <span>2</span>
-              <span>安全确认</span>
-            </span>
+        {operationSteps ? (
+          <div className="plg-stepper" aria-label="登录操作步骤" data-testid="auth-operation-steps">
+            {operationSteps.map((step, index) => (
+              <React.Fragment key={step.label}>
+                {index ? <span className="plg-step-sep" aria-hidden="true">›</span> : null}
+                <span className={`plg-step-pill ${step.state}`} aria-current={step.state === 'active' ? 'step' : undefined}>
+                  {step.state === 'done' ? <Check aria-hidden="true" /> : <span>{index + 1}</span>}
+                  <span>{step.label}</span>
+                </span>
+              </React.Fragment>
+            ))}
           </div>
         ) : null}
         {body}

@@ -859,7 +859,44 @@ test('登录失败原因：按 error_kind 说中文，原文只进查看详情�
   }
 });
 
-test('单行账号：几份凭证合成一句状态，登录只走缺的步骤，都在时重新登录走一遍', () => {
+test('账号逐轨状态：每条各写各的账号或状态词，缺失提示只列必选轨道', () => {
+  const tracks = [
+    { track_id: 'feishu', label: '飞书账号', state: 'signed_in', account: '示例账号', can_login: true, can_logout: true },
+    { track_id: 'sso', label: '公司 SSO', state: 'expired', can_login: true, can_logout: true },
+    { track_id: 'extra', label: '额外授权', optional: true, state: 'signed_out', can_login: true, can_logout: false },
+  ];
+  assert.deepEqual(PA.authTrackViewOf(tracks[0]), { tone: 'done', state: '示例账号' });
+  assert.deepEqual(PA.authTrackViewOf(tracks[1]), { tone: 'wait', state: '登录已过期' });
+  assert.deepEqual(PA.authTrackViewOf(tracks[2]), { tone: 'stop', state: '未登录（可选）' });
+  assert.deepEqual(PA.authTrackViewOf({ ...tracks[1], state: 'error' }), { tone: 'fail', state: '登录出错' });
+  assert.deepEqual(PA.missingRequiredTracks(tracks).map((t) => t.track_id), ['sso']);
+  assert.deepEqual(PA.missingRequiredTracks([tracks[0], tracks[2]]), []);
+});
+
+test('登录操作步骤：账号轨道数不参与计数，验证码和外部校验各按当前挑战推进', () => {
+  const qr = { session_id: 's', kind: 'qr', status: 'pending' };
+  const pin = PA.authOperationStepsOf(['qr', 'scanned', 'pin'], qr, false);
+  assert.deepEqual(pin.map((s) => s.label), ['手机扫码', '验证码', '登录成功']);
+  assert.deepEqual(pin.map((s) => s.state), ['active', 'pending', 'pending']);
+  assert.deepEqual(
+    PA.authOperationStepsOf(['qr', 'pin'], { ...qr, kind: 'fields', mode: 'pin', status: 'need_verifycode' }, false).map((s) => s.state),
+    ['done', 'active', 'pending'],
+  );
+  const external = PA.authOperationStepsOf(['qr', 'scanned', 'waiting', 'external_verify'], qr, false);
+  assert.deepEqual(external.map((s) => s.label), ['手机扫码', '外部授权', '登录成功']);
+  assert.deepEqual(
+    PA.authOperationStepsOf(['qr', 'scanned', 'external_verify'], { session_id: 's', kind: 'external_verify', status: 'pending' }, false).map((s) => s.state),
+    ['done', 'active', 'pending'],
+  );
+  assert.equal(PA.authOperationStepsOf(['qr', 'scanned', 'external_verify'], { ...qr, status: 'failed' }, true), null);
+  assert.equal(PA.authOperationStepsOf(['qr'], qr, false), null);
+  assert.equal(PA.authOperationStepsOf(['qr'], { session_id: 's', kind: 'external_verify', status: 'pending' }, false), null);
+  const device = PA.authOperationStepsOf(['device_code', 'external_verify'], { session_id: 's', kind: 'device_code', status: 'pending' }, false);
+  assert.deepEqual(device.map((s) => s.label), ['设备授权', '登录成功']);
+  assert.deepEqual(device.map((s) => s.state), ['active', 'pending']);
+});
+
+test('账号汇总仍用于安装后连续登录；多轨界面不再用它压缩账号行', () => {
   const both = [
     { track_id: 'cli', label: '读取消息', state: 'signed_in', can_login: true, can_logout: false },
     { track_id: 'web', label: '发消息', state: 'signed_in', account: '林屿', can_login: true, can_logout: true },

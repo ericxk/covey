@@ -1855,20 +1855,24 @@
     color: var(--ink-3);
   }
 
-  /* 扫码与微信 3.0 PIN 码 */
+  /* 一个账号内的真实操作步骤；账号轨道的顺序在副标题说明，不在这里混算 */
   .cv .plg-stepper {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: var(--sp-2);
     margin-bottom: var(--sp-4);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .cv .plg-step-pill {
     display: inline-flex;
     align-items: center;
+    flex: none;
     gap: 4px;
-    padding: 2px 10px;
+    padding: 2px 8px;
     border-radius: var(--r-pill);
     background: var(--bg-subtle);
     color: var(--ink-3);
@@ -2670,6 +2674,23 @@
 
   .cv .plg-cfg > .plg-fr:first-child {
     border-top: 0;
+  }
+
+  .cv .plg-account-title {
+    margin: 0;
+    padding: var(--sp-3) 0 0;
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+    line-height: 20px;
+    color: var(--ink-2);
+  }
+
+  .cv .plg-account-track .plg-fl {
+    flex: 1 1 120px;
+  }
+
+  .cv .plg-account-track .plg-fv > [data-testid^="plugin-auth-track-state-"] {
+    overflow-wrap: anywhere;
   }
 
   .cv .plg-fl {

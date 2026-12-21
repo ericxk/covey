@@ -1,0 +1,12 @@
+export const usePluginDetail = () => globalThis.__pluginAuthTest.detail;
+export const useSettings = () => ({ data: { data: { config: { topic: { rows: [] } } } } });
+export const newOpId = () => `op-${++globalThis.__pluginAuthTest.opSeq}`;
+export const sendOp = (...args) => globalThis.__pluginAuthTest.sendOp(...args);
+export const clearImChatCache = (...args) => globalThis.__pluginAuthTest.clearImChatCache(...args);
+export const RouteCloseGuard = () => null;
+export const cvContainer = () => document.body;
+export const usePaneClose = (props) => ({ onOpenChange: props.onOpenChange, actionsRef: { current: null } });
+export const PluginSettingsPage = () => null;
+export const PluginLogsDrawer = () => null;
+export const ConfirmOffSwitch = () => null;
+export const PluginModelBindingPicker = () => null;

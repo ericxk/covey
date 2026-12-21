@@ -2,7 +2,7 @@
  * 插件详情页（样张 A：单列点进去）：
  * - 页头：类别图标、名字、一句话、启停开关、⋯（查看日志、重启只给有常驻进程的、卸载在菜单里原地二次确认）；
  * - 出问题时页头下一条提示：说影响和下一步，只给一个按钮（出错、版本不兼容、要登录、要配置、有新版本要多给权限、运行中业务告警）；
- * - 下面直接是这个插件的全部配置：一行账号、行内配置各成一组、插件设置页就地展开、清单字段、密钥；改一项存一项；
+ * - 下面直接是这个插件的全部配置：单轨账号一行、多轨账号逐行独立登录退出，行内配置各成一组、插件设置页就地展开、清单字段、密钥；改一项存一项；
  * - 页脚一行：版本 · 发布方 · 权限与说明（点开几句人话）。回滚、自动升级开关、检查更新、插件 ID 和运行方式不上页面。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -21,6 +21,7 @@ import {
 import type {
   ModelCatalogHarness,
   PluginActiveOp,
+  PluginAuthTrack,
   PluginConfigFieldSchema,
   PluginConfigSchema,
   PluginDetailData,
@@ -40,7 +41,7 @@ import { RouteCloseGuard } from '@/components/ui/portal';
 import { Sheet } from '../m/Sheet';
 import { toast } from 'sonner';
 import { clearImChatCache } from '../imChat';
-import { accountSummaryOf, type AuthStep } from '../pluginAuth';
+import { accountSummaryOf, authTrackViewOf, missingRequiredTracks, type AuthStep } from '../pluginAuth';
 import {
   PLUGINS_TO,
   cloneConfigValues,
@@ -531,6 +532,8 @@ export const PluginDetail: React.FC<{
   const [permsOpen, setPermsOpen] = useState<boolean>(false);
   const [logsOpen, setLogsOpen] = useState<boolean>(autoOpenLogs);
   const [authSteps, setAuthSteps] = useState<AuthStep[] | null>(null);
+  const [authBusyTrack, setAuthBusyTrack] = useState<string>('');
+  const authBusyRef = useRef<string>('');
   const [editingSecret, setEditingSecret] = useState<PluginSecretMeta | null>(null);
   const [upgradeModalOpen, setUpgradeModalOpen] = useState<boolean>(false);
 
@@ -691,16 +694,25 @@ export const PluginDetail: React.FC<{
     void navigate(PLUGINS_TO);
   };
 
-  // 一个账号一次退出：不带 track_id，宿主把这个插件的每份凭证都清掉，并清空该插件的本地聊天缓存
-  const onLogout = async (): Promise<void> => {
-    if (offline) return;
-    const res = await sendOp({ op_id: newOpId(), kind: 'plugin_op', payload: { action: 'auth_logout', plugin_id: pluginId } }, qc);
+  // 多轨只退当前账号；单轨不带 track_id，沿用后端清插件全部凭据和本地聊天缓存的行为
+  const onLogout = async (track?: PluginAuthTrack): Promise<void> => {
+    if (offline || authBusyRef.current) return;
+    authBusyRef.current = track?.track_id || '*';
+    setAuthBusyTrack(authBusyRef.current);
+    const res = await sendOp({
+      op_id: newOpId(),
+      kind: 'plugin_op',
+      payload: { action: 'auth_logout', plugin_id: pluginId, ...(track ? { track_id: track.track_id } : {}) },
+    }, qc);
     if (res.phase !== 'done') {
       toast.error(`没办成：${res.message || '退出没成功'}`);
-      return;
+    } else {
+      if (!track) void clearImChatCache({ pluginId });
+      toast.success(track ? `已退出${track.label}` : '已退出登录');
+      await detailQ.refetch();
     }
-    void clearImChatCache({ pluginId });
-    toast.success('已退出登录');
+    authBusyRef.current = '';
+    setAuthBusyTrack('');
   };
 
   // 登录弹窗的回调用 useCallback 定住：弹窗自己也不依赖它们，这里再稳一层
@@ -763,14 +775,16 @@ export const PluginDetail: React.FC<{
   const hasProcess: boolean = detail.meta.runtime_kind === 'process';
   const pluginKind: PluginKind = pluginKindOf(detail.meta);
   const settingsPages: readonly PluginSettingsPageEntry[] = detail.settings_pages ?? summaryItem?.settings_pages ?? [];
-  // 登录不管底下要几份凭证，对外都只是一行账号：一句状态、一个登录或重新登录、一个退出
+  // 单轨保留一行账号；多轨逐行展示，避免一条账号的名字和退出操作误盖其他账号
   const authTracks = detail.auth_tracks ?? [];
+  const multiAuth: boolean = authTracks.length > 1;
   const account = accountSummaryOf(authTracks);
   const accountTitle: string = detail.auth_title || '账号';
   const status = detail.status;
   const effectiveEnabled: boolean = resolveOptimisticEnabled(detail.enabled, optimisticToggle);
   const feishuEnabled: boolean | undefined = settingsQ.data?.data?.feishu_enabled;
-  const needsLogin: boolean = effectiveEnabled && authTracks.length > 0 && account.canLogin && account.tone !== 'done';
+  const missingAuthTracks: readonly PluginAuthTrack[] = missingRequiredTracks(authTracks);
+  const needsLogin: boolean = effectiveEnabled && (multiAuth ? missingAuthTracks.length > 0 : account.canLogin && account.tone !== 'done');
   const upgradeAsk: boolean = Boolean(detail.updates.available_version && detail.updates.upgrade_state === 'needs_permission');
   const hasAlert: boolean = effectiveEnabled && status !== 'disabled' && Boolean(detail.attention ?? summaryItem?.attention);
   const alertNote: string = (detail.status_note || detail.attention_note || summaryItem?.status_note || summaryItem?.attention_note || '').trim();
@@ -797,10 +811,14 @@ export const PluginDetail: React.FC<{
     banner = (
       <div className="plg-banner wait" role="status" data-testid="plugin-banner">
         <Info aria-hidden="true" />
-        <span>{account.hint || '还没登录，登录后才能用'}</span>
-        <button type="button" className="btn sm pri" disabled={offline} data-testid="plugin-login-btn" onClick={() => setAuthSteps(account.steps)}>
-          {account.loginLabel}
-        </button>
+        <span>{multiAuth
+          ? `还没登录：${missingAuthTracks.map((track) => track.label).join('、')}，在下面逐个登录`
+          : account.hint || '还没登录，登录后才能用'}</span>
+        {!multiAuth && account.steps.length ? (
+          <button type="button" className="btn sm pri" disabled={offline} data-testid="plugin-login-btn" onClick={() => setAuthSteps(account.steps)}>
+            {account.loginLabel}
+          </button>
+        ) : null}
       </div>
     );
   } else if (effectiveEnabled && status === 'needs_setup') {
@@ -846,16 +864,54 @@ export const PluginDetail: React.FC<{
   if (authTracks.length) {
     blocks.push(
       <div key="account" className="plg-cfg" data-testid="plugin-account">
-        <div className="plg-fr">
-          <div className="plg-fl"><div className="plg-fl-l">{accountTitle}</div></div>
-          <div className="plg-fv">
-            <span className={`plg-dot ${account.tone}`} aria-hidden="true" />
-            <span data-testid="plugin-account-state">{account.account || account.state}</span>
-            {account.canLogout && !needsLogin ? (
-              <button type="button" className="btn sm ghost" disabled={offline} data-testid="plugin-logout-btn" onClick={() => void onLogout()}>退出</button>
-            ) : null}
+        {multiAuth ? (
+          <>
+            <h3 className="plg-account-title">{accountTitle}</h3>
+            {authTracks.map((track: PluginAuthTrack) => {
+              const row = authTrackViewOf(track);
+              const busy: boolean = authBusyTrack === track.track_id;
+              const loggedIn: boolean = track.state === 'signed_in';
+              const canLogout: boolean = loggedIn && track.can_logout;
+              const showLogin: boolean = !canLogout && track.can_login;
+              return (
+                <div key={track.track_id} className="plg-fr plg-account-track" data-testid={`plugin-auth-track-${track.track_id}`}>
+                  <div className="plg-fl"><div className="plg-fl-l">{track.label}</div></div>
+                  <div className="plg-fv">
+                    <span className={`plg-dot ${row.tone}`} aria-hidden="true" />
+                    <span data-testid={`plugin-auth-track-state-${track.track_id}`}>{row.state}</span>
+                    {canLogout || showLogin ? (
+                      <button
+                        type="button"
+                        className={`btn sm${canLogout ? ' ghost' : ' pri'}`}
+                        disabled={offline || authBusyTrack !== ''}
+                        data-testid={canLogout ? `plugin-logout-btn-${track.track_id}` : `plugin-login-btn-${track.track_id}`}
+                        onClick={() => {
+                          if (canLogout) void onLogout(track);
+                          else setAuthSteps([{ trackId: track.track_id, label: track.label }]);
+                        }}
+                      >
+                        {busy ? '退出中…' : canLogout ? '退出' : track.login_label || '登录'}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        ) : (
+          <div className="plg-fr">
+            <div className="plg-fl"><div className="plg-fl-l">{accountTitle}</div></div>
+            <div className="plg-fv">
+              <span className={`plg-dot ${account.tone}`} aria-hidden="true" />
+              <span data-testid="plugin-account-state">{account.account || account.state}</span>
+              {account.canLogout && !needsLogin ? (
+                <button type="button" className="btn sm ghost" disabled={offline || authBusyTrack !== ''} data-testid="plugin-logout-btn" onClick={() => void onLogout()}>
+                  {authBusyTrack ? '退出中…' : '退出'}
+                </button>
+              ) : null}
+            </div>
           </div>
-        </div>
+        )}
       </div>,
     );
   }
@@ -1066,7 +1122,10 @@ export const PluginDetail: React.FC<{
         pluginId={pluginId}
         pluginName={pluginName}
         steps={authSteps ?? []}
-        supportsPin={(detail.auth_steps ?? []).includes('pin')}
+        trackPosition={multiAuth && authSteps?.length === 1
+          ? { index: Math.max(0, authTracks.findIndex((track) => track.track_id === authSteps[0].trackId)), count: authTracks.length }
+          : undefined}
+        authSteps={detail.auth_steps ?? []}
         onClose={closeAuth}
         onSuccess={authDone}
         onOpenLogs={isBuiltin ? undefined : authToLogs}

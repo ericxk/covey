@@ -6,7 +6,7 @@
  * - 底层要好几份凭证时按顺序一步接一步走完；插件能直接沿用本机已有登录的那一步会立刻返回成功，弹窗自己往下走；
  * - 关弹窗时把没走完的那一步在后端取消（auth_cancel），不让会话挂到过期。
  */
-import type { PluginAuthChallenge, PluginAuthErrorKind } from '@shared/api.interface';
+import type { PluginAuthChallenge, PluginAuthErrorKind, PluginAuthState } from '@shared/api.interface';
 import { PLUGIN_AUTH_ERROR_KINDS } from '@shared/api.interface';
 
 export const AUTH_STALL_MS = 15_000;
@@ -25,7 +25,7 @@ export interface AuthOpResult {
 /** 发一条 plugin_op 并等回执；aborted() 为真时调用方已不关心结果 */
 export type AuthSend = (payload: Record<string, unknown>, timeoutMs: number, aborted: () => boolean) => Promise<AuthOpResult>;
 
-/** 要走的一步：对应插件声明的一份凭证（trackId 为空时是插件唯一的那份） */
+/** 要走的一条账号轨道（trackId 为空时是插件唯一的那份）；它不是扫码、验证码等操作步骤 */
 export interface AuthStep {
   trackId?: string;
   label?: string;
@@ -348,16 +348,65 @@ export interface AccountSummary {
   steps: AuthStep[];
 }
 
-interface TrackLike {
+export interface TrackLike {
   track_id: string;
   label: string;
-  state: string;
+  state: PluginAuthState;
   optional?: boolean;
   account?: string;
   hint?: string;
   login_label?: string;
   can_login: boolean;
   can_logout: boolean;
+}
+
+/** 每条账号轨道各有一句状态，不再借用第一条有名字的轨道概括其他账号 */
+export function authTrackViewOf(track: TrackLike): Pick<AccountSummary, 'tone' | 'state'> {
+  if (track.state === 'signed_in') return { tone: 'done', state: track.account || '已登录' };
+  if (track.state === 'expired') return { tone: 'wait', state: '登录已过期' };
+  if (track.state === 'error') return { tone: 'fail', state: '登录出错' };
+  if (track.state === 'pending') return { tone: 'wait', state: '等待登录' };
+  if (track.state === 'unknown') return { tone: 'stop', state: '状态未知' };
+  return { tone: 'stop', state: track.optional ? '未登录（可选）' : '未登录' };
+}
+
+/** 顶部提示只点出缺失的必选账号；具体状态与登录、退出按钮留在下方对应账号行 */
+export function missingRequiredTracks(tracks: readonly TrackLike[]): TrackLike[] {
+  return tracks.filter((t) => !t.optional && t.state !== 'signed_in');
+}
+
+export interface AuthOperationStep {
+  label: string;
+  state: 'done' | 'active' | 'pending';
+}
+
+/** 一个账号内的操作步骤：账号数归副标题管，这里只按声明和当前挑战画真实的操作流程 */
+export function authOperationStepsOf(
+  declared: readonly string[],
+  challenge: PluginAuthChallenge | null,
+  failed: boolean,
+): AuthOperationStep[] | null {
+  if (failed) return null;
+  if (challenge?.kind === 'device_code' && declared.includes('device_code')) {
+    return [
+      { label: '设备授权', state: 'active' },
+      { label: '登录成功', state: 'pending' },
+    ];
+  }
+  const isPin: boolean = challenge?.status === 'need_verifycode' || (challenge?.kind === 'fields' && challenge.mode === 'pin');
+  const kind = isPin ? 'pin' : challenge?.kind;
+  const actual: string | undefined = kind && ['pin', 'external_verify', 'device_code', 'fields'].includes(kind) ? kind : undefined;
+  const candidates = ['pin', 'external_verify', 'device_code', 'fields'].filter((step) => declared.includes(step));
+  if (!declared.includes('qr') && !declared.includes('device_code')) return null;
+  if (actual && !declared.includes(actual)) return null;
+  if (!actual && !candidates.length) return null;
+  const labels: Record<string, string> = { pin: '验证码', external_verify: '外部授权', device_code: '设备授权', fields: '填写信息' };
+  const middle: string = actual ? labels[actual] : candidates.length === 1 ? labels[candidates[0]] : '安全确认';
+  const active: number = actual ? 1 : 0;
+  return ['手机扫码', middle, '登录成功'].map((label, index) => ({
+    label,
+    state: index < active ? 'done' : index === active ? 'active' : 'pending',
+  }));
 }
 
 export function accountSummaryOf(tracks: readonly TrackLike[]): AccountSummary {

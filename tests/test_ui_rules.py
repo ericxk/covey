@@ -2068,25 +2068,35 @@ class PluginsPageTest(unittest.TestCase):
 
 
 class PluginAccountAndLoginTest(unittest.TestCase):
-    """U55: 插件详情页的登录只有一行账号（几份凭证合成一句状态，一个登录或重新登录、一个退出），登录弹窗把缺的几步在同一个弹窗里
-    接着走完；弹窗不随父页面重渲染重新发起，15 秒没回应停下给重试和看日志，失败写中文原因、原文收进「查看详情」，关弹窗取消后端会话；
-    长文字枚举用下拉；行内配置各成一组直接配；只读收件箱抽屉和侧栏、看板上的入口都下线。"""
+    """U55: 单轨插件保留一行账号；多轨逐行显示各自状态，按 track_id 独立登录和退出，防连点且分域退出不清其他轨道。
+    弹窗把账号序号与操作步骤分开：副标题写“账号 i/N · 轨名”，步骤条按声明和实际 challenge 显示扫码、验证码或外部授权及完成；
+    弹窗不随父页面重渲染重新发起，15 秒没回应停下给重试和看日志，失败写中文原因、原文收进「查看详情」，关弹窗取消后端会话。"""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def read(self, rel: str) -> str:
         return (self.WEB_CV / rel).read_text(encoding="utf-8")
 
-    def test_one_account_row_no_track_rows(self):
+    def test_one_or_many_account_rows_with_scoped_actions(self):
         detail = self.read("settings/PluginDetail.tsx")
         for marker in ('data-testid="plugin-account"', 'data-testid="plugin-login-btn"', 'data-testid="plugin-logout-btn"',
-                       "accountSummaryOf(authTracks)", 'data-testid="plugin-detail-rows"'):
+                       "accountSummaryOf(authTracks)", 'data-testid="plugin-detail-rows"', "authTracks.length > 1",
+                       "plugin-auth-track-${track.track_id}", "track_id: track.track_id", "authBusyRef.current"):
             with self.subTest(marker=marker):
                 self.assertIn(marker, detail)
-        for gone in ("plugin-auth-track-", "非官方协议</span>", "openPluginInbox", "只读收件箱"):
+        for gone in ("非官方协议</span>", "openPluginInbox", "只读收件箱"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, detail)
         self.assertIn("enumControlKind(opts.map((o) => o.label)) === 'seg'", detail)
+        self.assertNotIn("auth_logout', plugin_id: pluginId }", detail)
+
+    def test_auth_dialog_separates_accounts_from_operation_steps(self):
+        modals = self.read("settings/PluginModals.tsx")
+        self.assertIn("账号 ${position.index + 1}/${position.count}", modals)
+        self.assertIn('data-testid="auth-operation-steps"', modals)
+        self.assertIn("authOperationStepsOf(authSteps, challenge, phase === 'failed')", modals)
+        self.assertNotIn("supportsPin", modals)
+        self.assertNotIn("共 ${stepCount} 步", modals)
 
     def test_dialog_does_not_restart_on_parent_render(self):
         modals = self.read("settings/PluginModals.tsx")
