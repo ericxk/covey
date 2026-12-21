@@ -79,6 +79,13 @@ when something happened since it last looked, and the mechanical checks that sto
   (app/turns/auto_retry.py) writes no ``thread_end``: the retry's end does, and one whose retry will not come gets it then
   (``RETRY_HELD``, ``held_ends``); a revisit look that found nothing new (app/panels/revisits.py quiet_turn) writes none.
 
+- 核心主线 (core/project_actions.py ``mainline``, 协作 and COVEY_PROJECT_AUTOWAKE on): however many small fixes run, a
+  mainline that is not paused and not waiting for the owner, with nothing moving for STALL_SECONDS and no topic of any
+  mainline running, has the loop write a ``mainline_stalled`` receipt (MAINLINE_KIND), at most once a MAINLINE_COOLDOWN
+  (``ProjectLoop.mainline``, its last in the record's MAINLINE_MARK). It wakes the lead to hand the mainline its next topic;
+  a wake-up that read one and did nothing counts neither way for ``wake_idle`` (``idle_turn``'s ``nudged``): the nudge is
+  the Bridge's, so it does not pause the project, nor does it clear the count other idle wake-ups made.
+
 Rules 1 and 5 (AGENTS.md): records are written under their own lock, nothing is sent to Feishu from under it, and the only
 reply that goes out is the saved, authorized one."""
 from __future__ import annotations
@@ -96,8 +103,8 @@ from covey.app.panels import revisits
 from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_end, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
-from covey.core import (avatars, board_read, collab, collab_records, desk_state, fact_check, failure, file_cache, job_archive, project_checklist, projects,
-                        quota_hold, topic_first, triage, turn_source, waiting)
+from covey.core import (avatars, board_read, collab, collab_records, desk_state, fact_check, failure, file_cache, job_archive, project_actions,
+                        project_checklist, projects, quota_hold, topic_first, triage, turn_source, waiting)
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owner_stopped, read_job_record, topic_job_records,
@@ -127,7 +134,12 @@ HOUR = 3600
 DAY = 24 * HOUR  # Window for matching external topic watch notes.
 SUCCESS_ENDS = frozenset({"done", "waiting_user", "continued"})  # Lead wake-up outcomes that finished normally.
 PROGRESS_RECEIPTS = frozenset({"thread_end", "external_end", "owner_said", "collab_answered"})
-ACTION_REQUIRED_RECEIPTS = frozenset({"stalled", "question", "handback", "member_ask", "cross_project_reply"})
+MAINLINE_KIND = "mainline_stalled"  # The loop's nudge of a stalled 核心主线 (``ProjectLoop.mainline``).
+MAINLINE_MARK = "mainline_nudge"  # The record's {at, ids}: the last nudge, what the cooldown runs from.
+MAINLINE_COOLDOWN = 2 * HOUR
+MAINLINE_EVERY = 5 * 60  # Seconds between two looks at a project's mainline (each reads its topics): stalls count in hours.
+LOOP_OWN = ("stalled", MAINLINE_KIND)  # The loop's own receipts: no activity of the project's, no work to fold it for.
+ACTION_REQUIRED_RECEIPTS = frozenset({"stalled", MAINLINE_KIND, "question", "handback", "member_ask", "cross_project_reply"})
 # The reply of a wake-up turn reaches no one (T1261: 六成 of a lead's replies, written as a third person's report, came back
 # as its own context): a few lines of what it did and what it waits for. What the owner is to read goes by project_note.
 WAKE_TEXT = ("[Bridge 唤醒] 收件箱有新回执，用户这一轮不在。按回执决定下一步："
@@ -257,11 +269,13 @@ def watchful_wait(state_dir, record, key) -> bool:
             or has_armed_revisit(state_dir, record, delegated_only=False) or has_question(state_dir, topics))
 
 
-def idle_turn(record, key, job, now, waiting=False) -> None:
+def idle_turn(record, key, job, now, waiting=False, nudged=False) -> None:
     """Edit ``record`` in place: the lead's turn ``key`` (its job record ``job``) has ended, counted for the wake-up guard
     (``hold``). A wake-up the owner was in starts every counter again; one he stopped changes nothing. A failed wake-up
     increments ``failed`` (unless an automatic retry is queued or pending) instead of counting as idle; a completed wake-up
-    resets ``failed`` and resets ``idle`` when it acted (``busy_turn``) or watched ongoing external progress (``waiting``)."""
+    resets ``failed`` and resets ``idle`` when it acted (``busy_turn``) or watched ongoing external progress (``waiting``).
+    One that read the loop's 核心主线 nudge (``nudged``) and did nothing leaves ``idle`` as it was: the Bridge woke it, at
+    most once a MAINLINE_COOLDOWN, so it neither pauses the project nor clears what other idle wake-ups counted."""
     if not projects.woken(job):
         record["wakes"] = stepped_in(record)
         return
@@ -276,6 +290,9 @@ def idle_turn(record, key, job, now, waiting=False) -> None:
         return
     if busy_turn(record, key) or waiting:
         record["wakes"] = {**wakes, "idle": 0, "failed": 0}
+        return
+    if nudged:
+        record["wakes"] = {**wakes, "failed": 0}
         return
     record["wakes"] = {**wakes, "idle": wakes["idle"] + 1, "failed": 0,
                        "idle_recent": [t for t in wakes["idle_recent"] if now - t < HOUR][-projects.IDLE_WAKES_HOUR:] + [now]}
@@ -502,7 +519,7 @@ def running_turns(state_dir, topics) -> bool:
 
 def last_activity(state_dir, record, receipts) -> float:
     """When something last happened in the project that was not the lead's own wake-up: a member's task or the lead's
-    turn the owner started ending, a receipt other than ``stalled`` coming in, the project beginning."""
+    turn the owner started ending, a receipt other than the loop's own (LOOP_OWN) coming in, the project beginning."""
     lead = str(record.get("lead_topic_id") or "")
     times = [float(record.get("created_at") or 0)]
     for topic in (lead, *(record.get("threads") or ())):
@@ -510,7 +527,7 @@ def last_activity(state_dir, record, receipts) -> float:
             if topic == lead and projects.woken(job):
                 continue
             times.append(board_read.ended_at(job))
-    times += [float(item.get("at") or 0) for item in receipts if item.get("kind") != "stalled"]
+    times += [float(item.get("at") or 0) for item in receipts if item.get("kind") not in LOOP_OWN]
     return max(times)
 
 
@@ -1223,7 +1240,10 @@ def after_runner(log, state_dir, job) -> None:
             # Compute healthy check-and-wait outside the project record lock (no disk I/O under the lock).
             waiting_ok = (is_lead and projects.woken(record) and not owner_stopped(record) and status in SUCCESS_ENDS
                           and watchful_wait(state_dir, proj, key))
-            guard = (lambda data: idle_turn(data, key, record, time.time(), waiting=waiting_ok)) if is_lead else None
+            # Only where it can matter (``idle_turn``: a wake-up that ended well and was not watching): the inbox is read for it.
+            nudged = (is_lead and projects.woken(record) and not owner_stopped(record) and status in SUCCESS_ENDS and not waiting_ok
+                      and any(item.get("kind") == MAINLINE_KIND for item in project_lead.taken_receipts(state_dir, found.id, key)))
+            guard = (lambda data: idle_turn(data, key, record, time.time(), waiting=waiting_ok, nudged=nudged)) if is_lead else None
             if ended and held:
                 guard = lambda data: hold_end(data, key, topic, time.time())  # noqa: E731
             first = count_tokens(state_dir, found.id, key, record_tokens(record), also=guard)
@@ -1491,6 +1511,7 @@ class ProjectLoop:
         self.waiting = {}  # project id -> (why, until) of the wake held back last (``waits``): logged once.
         self.enqueue_waits = {}  # project id -> (failures, until, failed_at) after ``enqueue`` returned False.
         self.tidied = {}  # project id -> when its inbox was last looked at for receipts to archive (``tidy``).
+        self.mainlines = {}  # project id -> when its 核心主线 was last looked at (``mainline``).
 
     def threads(self):
         return ((self.name, self.run),) if projects.enabled() else ()
@@ -1706,6 +1727,7 @@ class ProjectLoop:
             return self.pause(record, "tokens", now)
         if record.get(RETRY_HELD):
             self.held_ends(record, state)  # 话题优先: the ends that waited for a retry which is out or will not come.
+        self.mainline(record, state, now)  # Its nudge, when it writes one, is read below and wakes the lead as any receipt.
         pending = unread(state, pid)
         if pending:
             fewer = topic_first.enabled()
@@ -1742,6 +1764,35 @@ class ProjectLoop:
 
     def inbox(self, state, pid) -> list:
         return receipts(state, pid)
+
+    def mainline(self, record, state, now) -> None:
+        """核心主线 (core/project_actions.py ``mainline``): with small fixes running or not, a mainline stalled (not paused,
+        not the owner's turn, nothing moving for STALL_SECONDS) while no topic of any mainline runs gets the lead a
+        ``mainline_stalled`` receipt to hand it its next topic, at most once a MAINLINE_COOLDOWN. Looked at once a
+        MAINLINE_EVERY; only with 协作 (the lead writes the actions) and every receipt waking it (COVEY_PROJECT_AUTOWAKE, as
+        ``stall``). The receipt's id is the cooldown's window: one written again after a crash is not written twice. Never
+        raises: the rest of the look goes on."""
+        pid = record["id"]
+        if (not turn_source.enabled() or not projects.autowake_enabled() or self.behind()
+                or now - self.mainlines.get(pid, 0.0) < MAINLINE_EVERY):
+            return
+        self.mainlines[pid] = now
+        mark = record.get(MAINLINE_MARK) if isinstance(record.get(MAINLINE_MARK), dict) else {}
+        if now - float(mark.get("at") or 0) < MAINLINE_COOLDOWN or not project_actions.open_mainline(record):
+            return
+        try:
+            view = project_lead.mainline_view(state, record, now=now)
+            stalled = [line for line in view if line.stalled(now)]
+            if not stalled or any(line.running for line in view):
+                return
+            project_lead.add_receipt(state, pid, MAINLINE_KIND, project_lead.nudge_text(state, stalled, now), at=now,
+                                     receipt_id=f"mainline-{int(now // MAINLINE_COOLDOWN)}")
+            ids = [line.id for line in stalled]
+            projects.update(state, pid, lambda data: data.__setitem__(MAINLINE_MARK, {"at": now, "ids": ids}), stamp=False)
+        except Exception as exc:  # noqa: BLE001 - one project's mainline must not stop the look at its inbox or the others'
+            self.runtime.log(f"project mainline look failed project={pid[:8]}: {type(exc).__name__}")
+            return
+        self.runtime.log(f"project mainline stalled project={pid[:8]} actions={','.join(ids)}")
 
     def held_ends(self, record, state) -> None:
         """话题优先: the member turns whose ``thread_end`` waited for their automatic retry (RETRY_HELD, ``after_runner``), each

@@ -335,6 +335,19 @@ def hang(env, pid, topic, request, place) -> str:
     return (f" 已挂到 {'、'.join(done)}。" if done else "") + (f" 没挂上：{'；'.join(full)}。" if full else "")
 
 
+def squeezed(env, pid, topic, place) -> str:
+    """The 核心主线 reminder a dispatch's answer ends with when it went to ``topic`` off every mainline while one is stalled
+    (app/project/project_lead.py ``squeeze_note``): soft, the work went out all the same. The dispatch is done: a reminder
+    that cannot be read costs a log line, not the answer."""
+    if not turn_source.enabled():
+        return ""
+    try:
+        return project_lead.squeeze_note(env.state_dir, projects.read_record(env.state_dir, pid), topic, place[0])
+    except Exception as exc:  # noqa: BLE001 - the topic is out already: a reminder must not turn its answer into a failure
+        env.runtime.log(f"mainline reminder not read project={pid[:8]} topic={topic[:8]}: {type(exc).__name__}")
+        return ""
+
+
 REPORT_LINE_ZI = reply_check.REPORT_LINE_ZI
 REPORT_LINE_DETAILS = reply_check.REPORT_LINE_DETAILS
 REPORT_LINE_BRACKETS = reply_check.REPORT_LINE_BRACKETS
@@ -381,7 +394,8 @@ def project_topic_start(env, request):
         projects.add_member(env.state_dir, pid, topic)  # Again for a request that ran before: once only.
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)
                   + handoff_echo(answer, request)
-                  + used_note(record, row)}
+                  + used_note(record, row)
+                  + squeezed(env, pid, topic, place)}
         acted(env, pid, request, "start")
         lead_thread.handed(env, pid, request, topic, "start")
     elif row is not None:
@@ -507,7 +521,8 @@ def project_topic_send(env, request):
         answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)
                   + handoff_echo(answer, request)
                   + used_note(record, row)
-                  + (OWNER_LET_GO if stopped is not None else "")}
+                  + (OWNER_LET_GO if stopped is not None else "")
+                  + squeezed(env, pid, topic, place)}
         acted(env, pid, request, "send", reuse=reuse)
         if reuse:
             reworked(env, pid, record, request, topic, reuse, place[1])
@@ -554,7 +569,7 @@ def project_topic_fork(env, request):
     topic = answer.get("data", {}).get("topic_id")
     if topic:
         projects.add_member(env.state_dir, pid, topic)
-        answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place)}
+        answer = {**answer, "text": answer["text"] + hang(env, pid, topic, request, place) + squeezed(env, pid, topic, place)}
         acted(env, pid, request, "fork")
         lead_thread.handed(env, pid, request, topic, "fork")
     return answer if answer.get("ok") else {**answer, "text": "没有分叉：" + answer["text"]}
@@ -1531,7 +1546,7 @@ def project_checklist(env, request):
                 check_texts.extend((row.get("title"), row.get("criterion"), row.get("gap")))
         for act in acts:
             if isinstance(act, dict):
-                check_texts.extend((act.get("title"), act.get("note")))
+                check_texts.extend((act.get("title"), act.get("note"), act.get("next_step"), act.get("paused_reason")))
         tone = reply_check.tone_fix(check_texts, check_pressure=False)
         if tone:
             return reply(False, f"{what}没有改：{tone}改好再调一次。", refused="tone")

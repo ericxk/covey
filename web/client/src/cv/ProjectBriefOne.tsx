@@ -1,6 +1,6 @@
 /* 专项页「简报」（单主轴重构）：
  * 桌面单主轴（<= 960px 居中）与手机单列、零嵌套滚动、无 340px 重复右栏与全局条目依赖网。
- * 结构：精简头部（主状态一行 + 单行可展开目标 + 全部话题 / 给负责人派活）→ 等你（0 项零占位）→
+ * 结构：精简头部（主状态一行 + 单行可展开目标 + 全部话题 / 给负责人派活）→ 核心主线（置顶，0 条零占位）→ 等你（0 项零占位）→
  * 在推（一件事一线，手机用左侧 SVG 地铁纵轨）→ 做完了（24 小时 | 3 天 | 7 天自动降档）→
  * 底部双列轻摘要（正式报告前 5 + 近期决定前 5）→ 页脚一行（全部话题 / 全部附件 / 历史与用量）。 */
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -29,7 +29,7 @@ import { topicHref } from './lib';
 import { withQuote } from './progressData';
 import { briefGoalToggle, cleanGoalText } from './briefOne';
 import { linesOf, type BriefLinesModel, type DoneWindow } from './briefLines';
-import { DoingSection, DoneSection, WaitingSection, type BriefGo } from './BriefLines';
+import { DoingSection, DoneSection, MainlineSection, WaitingSection, type BriefGo } from './BriefLines';
 import { BriefAllFilesPanel, BriefBottomSummary } from './BriefDeliverables';
 import { TopicText } from './TopicChip';
 import { ProjectTimeline } from './ProjectReport';
@@ -282,6 +282,15 @@ export const ProjectBriefOne: React.FC<{
             </section>
           ) : (
             <>
+              <MainlineSection
+                rows={model.mainline}
+                stalledCount={model.mainlineStalled}
+                now={now}
+                live={live}
+                go={go}
+                onJumpAction={onJumpAction}
+              />
+
               <WaitingSection
                 groups={model.waiting}
                 totalCount={model.waitingCount}

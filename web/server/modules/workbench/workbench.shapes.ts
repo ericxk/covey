@@ -54,6 +54,7 @@ import {
   type ImAssistResult,
   type LeadAttentionInfo,
   type LeadAttentionKind,
+  type MainlineLeftover,
   type OwnerSendCandidate,
   type OwnerSendDraft,
   type OwnerSendRecipient,
@@ -1502,12 +1503,41 @@ export function actionsOf(v: unknown): BriefAction[] | undefined {
     const action: BriefAction = { id, title, note: clip(d.note, 200), items, topics: refsOf(d.topics, 40), state: d.state as ActionStoredState, at: finite(d.at) ?? 0 };
     const doneAt: number | undefined = finite(d.done_at);
     if (doneAt !== undefined && doneAt > 0) action.done_at = doneAt;
+    if (d.track === 'mainline') Object.assign(action, mainlineOf(d));
     out.push(action);
   }
   const live = (a: BriefAction): boolean => a.state !== 'dropped';
   // 没标 dropped 又没做完的排最前（recency 记成无穷大），再是做完的、dropped 的按做完或改动时刻
   const recency = (a: BriefAction): number => (live(a) && a.done_at === undefined ? Infinity : a.done_at ?? a.at);
   return out.length ? newestOf(out, ACTIONS_KEPT, live, recency) : undefined;
+}
+
+/** 主线的遗留话题至多留几个（Covey 只列断档那条主线有提交没部署的和最新结束的那个） */
+export const MAINLINE_LEFT_KEPT = 30;
+
+/** 核心主线动作多带的几样（版本不升）：下一步 ≤120 字、暂停原因 ≤80 字，写了才带；mainline（没做完时才有）的话题数取非负整数，
+ * 时刻只认有限数，遗留只认 undeployed、ended 两种 */
+function mainlineOf(d: Record<string, unknown>): Pick<BriefAction, 'track' | 'next_step' | 'paused_reason' | 'mainline'> {
+  const out: Pick<BriefAction, 'track' | 'next_step' | 'paused_reason' | 'mainline'> = { track: 'mainline' };
+  const next: string = clip(d.next_step, 120);
+  if (next) out.next_step = next;
+  const paused: string = clip(d.paused_reason, 80);
+  if (paused) out.paused_reason = paused;
+  if (!isObj(d.mainline)) return out;
+  const m: Record<string, unknown> = obj(d.mainline);
+  const leftovers: MainlineLeftover[] = [];
+  for (const x of Array.isArray(m.leftovers) ? m.leftovers : []) {
+    const left: Record<string, unknown> = obj(x);
+    const topic: string = clip(left.topic, 64);
+    if (topic && (left.kind === 'undeployed' || left.kind === 'ended')) leftovers.push({ topic, kind: left.kind, at: finite(left.at) ?? 0 });
+  }
+  out.mainline = {
+    running: Math.max(0, Math.floor(finite(m.running) ?? 0)),
+    last_at: finite(m.last_at) ?? 0,
+    stall_at: finite(m.stall_at) ?? 0,
+    leftovers: leftovers.slice(0, MAINLINE_LEFT_KEPT),
+  };
+  return out;
 }
 
 /** 没处理的协作缺口（最多 50 条）：id 和 text 不空才要 */

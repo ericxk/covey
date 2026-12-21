@@ -1,4 +1,5 @@
 /* 专项简报三大核心板块与双端单事脉络组件：
+ * - 核心主线（置顶：没做完的主线动作各一行，断档的最先，写在跑几个、上次推进、下一步和停在哪；0 条零占位）；
  * - 等你（0 项零占位、同类暂缓聚合、直达处理）；
  * - 在推（桌面单线话题串 + 15 分钟并行并排 + 未完成里程碑虚线块 + 跨事前置可点跳 + 超 5 步折叠；
  *         手机 390/375 左侧 SVG 地铁纵轨：串行竖连、并行向右分叉汇流、热区 >= 48px、0 横向溢出）；
@@ -38,6 +39,10 @@ import {
   type LineMilestoneNode,
   type LineStep,
   type LineTopicNode,
+  MAINLINE_LEFT_WORD,
+  type MainlineLeft,
+  type MainlineRow,
+  type MainlineTone,
   type WaitingEntry,
   type WaitingGroup,
 } from './briefLines';
@@ -169,6 +174,148 @@ export const WaitingSection: React.FC<{
                       <WaitingActionBtn entry={sub} go={go} />
                     </div>
                   ))}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+};
+
+/** 主线断档几小时算（Covey core/project_actions.py STALL_SECONDS） */
+const MAINLINE_STALL_HOURS = 2;
+/** 状态胶囊的配色和「在推」卡片同一套（brief.css 的 pb-s-*）：断档红、等你琥珀、在推进蓝，其余灰 */
+const MAINLINE_CLS: Record<MainlineTone, string> = {
+  stalled: 'stop',
+  owner: 'wait',
+  running: 'run',
+  quiet: 'next',
+  paused: 'next',
+};
+
+/** 多久以前：不到 1 分写“刚刚” */
+const agoWords = (sec: number): string => {
+  const words: string = waited(sec);
+  return words === '刚刚' ? words : `${words}前`;
+};
+
+const mainlineState = (row: MainlineRow, live: boolean): string => {
+  if (row.tone === 'stalled') return live ? `断档 ${waited(row.stalledFor)}` : '断档';
+  if (row.tone === 'owner') return '等你';
+  if (row.tone === 'running') return '在推进';
+  if (row.tone === 'paused') return '暂停';
+  return '没话题在跑';
+};
+
+const MainlineLeftChip: React.FC<{ left: MainlineLeft; now: number; live: boolean }> = ({ left, now, live }) => {
+  const name: string = left.node?.number ? `T${left.node.number}` : '一个话题';
+  const words = (
+    <>
+      <span className="bl-tcode mono short">{name}</span>
+      <span>{MAINLINE_LEFT_WORD[left.kind]}</span>
+      {live && left.at ? <span className="bl-ml-ago">{agoWords(now - left.at)}</span> : null}
+    </>
+  );
+  return left.node ? (
+    <Link
+      to={topicUrl(left.node)}
+      className="bl-ml-left"
+      title={`${name} ${left.node.title}`}
+      data-testid="brief-mainline-left"
+    >
+      {words}
+    </Link>
+  ) : (
+    <span className="bl-ml-left" data-testid="brief-mainline-left">{words}</span>
+  );
+};
+
+/** 板块 0：核心主线（置顶；0 条零占位）。点名字跳到「在推」里这件事的脉络；断档的给一个按钮，把催补派的话带去负责人对话 */
+export const MainlineSection: React.FC<{
+  rows: readonly MainlineRow[];
+  stalledCount: number;
+  now: number;
+  live: boolean;
+  go: BriefGo;
+  onJumpAction: (actionId: string) => void;
+}> = ({ rows, stalledCount, now, live, go, onJumpAction }) => {
+  if (!rows.length) return null;
+  return (
+    <section className="bl-sec bl-ml-sec" aria-label="核心主线" data-testid="brief-mainline-section">
+      <div className="bl-sh">
+        <h3>核心主线</h3>
+        <span className="bl-num short">{rows.length}</span>
+        {stalledCount > 0 ? (
+          <span className="bl-ml-alert short" data-testid="brief-mainline-alert">
+            {stalledCount} 条断档超 {MAINLINE_STALL_HOURS} 小时
+          </span>
+        ) : null}
+      </div>
+      <div className="bl-ml-list">
+        {rows.map((row: MainlineRow) => {
+          const quote: string = `主线「${row.title}」已经${live ? `断档 ${waited(row.stalledFor)}` : '断档'}，没有话题在跑。`
+            + (row.nextStep ? `请按下一步「${row.nextStep}」补派一条。` : '请定下一步并补派一条。');
+          return (
+            <div
+              key={row.id}
+              className={`bl-ml-row is-${row.tone} pb-s-${MAINLINE_CLS[row.tone]}`}
+              data-testid="brief-mainline-row"
+              data-tone={row.tone}
+            >
+              <div className="bl-ml-main">
+                <div className="bl-ml-head">
+                  <span className="bl-st short" data-testid="brief-mainline-state">
+                    <i className="bl-dot" aria-hidden="true" />
+                    <span>{mainlineState(row, live)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="bl-ml-title"
+                    title="在「在推」里看这件事"
+                    onClick={() => onJumpAction(row.id)}
+                  >
+                    {/* 按钮里不放 TopicText：它会把 T 号变成链接，链接不能套在按钮里 */}
+                    {row.title}
+                  </button>
+                </div>
+                <p className="bl-ml-line">
+                  <span className="bl-ml-lbl short">下一步</span>
+                  {row.nextStep ? (
+                    <span className="bl-ml-text"><TopicText text={row.nextStep} /></span>
+                  ) : (
+                    <span className="bl-ml-text is-empty">负责人还没写</span>
+                  )}
+                </p>
+                {row.paused ? (
+                  <p className="bl-ml-line">
+                    <span className="bl-ml-lbl short">暂停原因</span>
+                    <span className="bl-ml-text"><TopicText text={row.paused} /></span>
+                  </p>
+                ) : null}
+                <div className="bl-ml-meta">
+                  <span className="short">在跑 {row.running}</span>
+                  {row.tone !== 'running' && row.lastAt ? (
+                    <span className="short">
+                      上次推进 {live ? agoWords(now - row.lastAt) : shortWhen(row.lastAt, now)}
+                    </span>
+                  ) : null}
+                  {row.leftovers.map((left: MainlineLeft) => (
+                    <MainlineLeftChip key={`${left.kind}-${left.key}`} left={left} now={now} live={live} />
+                  ))}
+                </div>
+              </div>
+              {row.tone === 'stalled' ? (
+                <div className="bl-wbtns">
+                  <button
+                    type="button"
+                    className="btn sm pri bl-act-btn"
+                    data-testid="brief-mainline-nudge"
+                    onClick={() => go.lead(quote)}
+                  >
+                    让负责人补派
+                  </button>
                 </div>
               ) : null}
             </div>

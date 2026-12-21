@@ -230,6 +230,75 @@ export interface DoneLine {
   synthetic: boolean;
 }
 
+/** 核心主线一条现在怎样（排序也按它）：断档、等你、在推进、还没到断档、有意暂停 */
+export type MainlineTone = 'stalled' | 'owner' | 'running' | 'quiet' | 'paused';
+
+export const MAINLINE_ORDER: Record<MainlineTone, number> = { stalled: 0, owner: 1, running: 2, quiet: 3, paused: 4 };
+
+/** 遗留话题的说法，和负责人状态包里的同一句（Covey app/project/project_lead.py LEFT_WORDS） */
+export const MAINLINE_LEFT_WORD: Record<'undeployed' | 'ended', string> = { undeployed: '有提交没部署', ended: '结束后没人接' };
+
+export interface MainlineLeft {
+  key: string;
+  kind: 'undeployed' | 'ended';
+  at: number;
+  /** 话题在快照或更早目录里找得到才有（用来写 T 号、跳过去） */
+  node: LineTopicNode | null;
+}
+
+/** 「核心主线」置顶区的一行：没做完的主线动作（Covey 推的 mainline 事实，页面只拿 stall_at 和自己的时钟比） */
+export interface MainlineRow {
+  id: string;
+  title: string;
+  tone: MainlineTone;
+  running: number;
+  lastAt: number;
+  /** 断档了多久（秒），没断档是 0 */
+  stalledFor: number;
+  nextStep: string;
+  paused: string;
+  leftovers: MainlineLeft[];
+}
+
+/** 没做完的主线动作（Covey 只给没做完、没标 dropped 的带 mainline），断档的最先、断得久的在前，其余按 MAINLINE_ORDER、再按 id */
+export function mainlineRows(
+  actions: readonly BriefAction[],
+  now: number,
+  toNode: (ref: string) => LineTopicNode | null = () => null,
+): MainlineRow[] {
+  const rows: MainlineRow[] = [];
+  for (const a of actions) {
+    const m = a.mainline;
+    if (a.track !== 'mainline' || !m || isDroppedAction(a)) continue;
+    const paused: string = (a.paused_reason ?? '').trim();
+    const stalledFor: number = !paused && m.stall_at > 0 && now >= m.stall_at ? Math.max(0, now - m.last_at) : 0;
+    const tone: MainlineTone = paused
+      ? 'paused'
+      : m.running > 0
+        ? 'running'
+        : stalledFor > 0
+          ? 'stalled'
+          : m.stall_at > 0
+            ? 'quiet'
+            : 'owner';
+    rows.push({
+      id: a.id,
+      title: a.title,
+      tone,
+      running: m.running,
+      lastAt: m.last_at,
+      stalledFor,
+      nextStep: (a.next_step ?? '').trim(),
+      paused,
+      leftovers: m.leftovers.map((left) => ({ key: left.topic, kind: left.kind, at: left.at, node: toNode(left.topic) })),
+    });
+  }
+  return rows.sort(
+    (x: MainlineRow, y: MainlineRow) =>
+      MAINLINE_ORDER[x.tone] - MAINLINE_ORDER[y.tone] || y.stalledFor - x.stalledFor || numOf(x.id) - numOf(y.id),
+  );
+}
+
 export type DeliverableFilter = 'reports' | 'screenshots' | 'all';
 
 export interface BriefDeliverables {
@@ -240,6 +309,10 @@ export interface BriefDeliverables {
 }
 
 export interface BriefLinesModel {
+  /** 「核心主线」置顶区：没做完的主线动作（加载中、专项已收尾时为空） */
+  mainline: MainlineRow[];
+  /** 其中断档的条数 */
+  mainlineStalled: number;
   waiting: WaitingGroup[];
   waitingCount: number;
   doing: DoingLine[];
@@ -1142,7 +1215,10 @@ export function linesOf(
     : done.length > 0
       ? `${doneWindowPrefix}做完 ${done.length} 件`
       : '';
+  const mainline: MainlineRow[] = loading || ended ? [] : mainlineRows(rawActions, now, toTopicNode);
+  const mainlineStalled: number = mainline.filter((row: MainlineRow) => row.tone === 'stalled').length;
   const summaryParts: string[] = [];
+  if (mainlineStalled > 0) summaryParts.push(`主线断档 ${mainlineStalled}`);
   if (waitingCount > 0) summaryParts.push(`等你 ${waitingCount}`);
   if (activeDoingCount > 0) summaryParts.push(`在推 ${activeDoingCount} 件`);
   if (donePhrase) summaryParts.push(donePhrase);
@@ -1162,6 +1238,8 @@ export function linesOf(
     loading || emptyProject || ended ? '' : summaryParts.join(' · ');
 
   return {
+    mainline,
+    mainlineStalled,
     waiting,
     waitingCount,
     doing,

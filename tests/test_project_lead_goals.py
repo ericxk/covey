@@ -1264,9 +1264,10 @@ class PackTest(Case):
 
     def test_the_pack_lists_the_latest_done_actions_folds_the_older_and_counts_only_what_the_owner_let_go(self):
         """A long project's done actions stay (no drop to make room): the pack gives the BRIEF_DONE_SHOWN latest a line each
-        (done at the same time: the one written later) and the older one line of ids; the tool's detail folds none. The head's
-        不做了 counts what delivered nothing: an action dropped with no item, or dropped with its items (the owner gave it up);
-        not one dropped once an item of it was done."""
+        (done at the same time: the one written later) and the older one line of ids, the latest first (past
+        BRIEF_FOLDED_IDS only counted: ``test_project_mainline``); the tool's detail folds none. The head's 不做了 counts
+        what delivered nothing: an action dropped with no item, or dropped with its items (the owner gave it up); not one
+        dropped once an item of it was done."""
         pc, pa = checklist(), actions()
         count = project_lead.BRIEF_DONE_SHOWN + 3
 
@@ -1286,7 +1287,7 @@ class PackTest(Case):
         self.assertEqual(block.splitlines(), [
             f"简报（{count} 个动作，另有 2 个不做了）：",
             *(f"- a{n} 动作 {n} · 做完" for n in range(older + 1, count + 1)),
-            f"- 更早做完的 {older} 个：" + "、".join(f"a{n}" for n in range(1, older + 1))])
+            f"- 更早做完的 {older} 个：" + "、".join(f"a{n}" for n in range(older, 0, -1))])  # The latest first.
         detail = project_lead.brief_block(self.state, record, [], full=False, detail=True)
         self.assertNotIn("更早做完的", detail)
         self.assertIn("- a1 动作 1 · 做完 · 条目 c1 · 话题 没有", detail)
@@ -1710,7 +1711,8 @@ class ListingTest(Case):
                          (["background", "text"], False, ["text"]))
         checklist_schema = on["project_checklist"]["input_schema"]["properties"]
         self.assertEqual(sorted(checklist_schema), ["actions", "close_gaps", "items"])
-        self.assertEqual(sorted(checklist_schema["actions"]["items"]["properties"]), ["id", "items", "note", "state", "title", "topics"])
+        self.assertEqual(sorted(checklist_schema["actions"]["items"]["properties"]),
+                         ["id", "items", "next_step", "note", "paused_reason", "state", "title", "topics", "track"])  # 核心主线's three.
         self.assertTrue({"title", "topics", "waiting_on"} <= set(checklist_schema["items"]["items"]["properties"]))
         self.assertEqual(checklist_schema["items"]["items"]["properties"]["waiting_on"]["enum"], ["owner", "none"])  # No '' (T839).
         for tool in butler_tool_specs.PROJECT_TOOLS:  # Not changed in place.

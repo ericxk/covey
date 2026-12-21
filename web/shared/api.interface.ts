@@ -1851,6 +1851,26 @@ export interface BriefAction {
    * 只归档 done 的，网页拿不到它们）时才带，取 done 条目的 done_at 最大的，都没有完成时刻时用动作的 at。没做完的、条目全是
    * dropped 的（用户放弃了，没交付）不带。dropped 的动作带它就是做完后才标的，可以当做完画 */
   done_at?: number;
+  /** 可选（版本不升，旧 Covey 不推）：核心主线（Covey core/project_actions.py）。track 只在标成主线时带 'mainline'（普通动作不带）；
+   * next_step 是负责人写的下一步（≤120 字）、paused_reason 是有意停下的原因（≤80 字），写了才带；mainline 只在主线没做完时带 */
+  track?: 'mainline';
+  next_step?: string;
+  paused_reason?: string;
+  mainline?: MainlineFacts;
+}
+/** 没做完的主线现在怎样（Covey app/web/web_collect.py mainline_wire，按推送那一刻算）：running 是它在跑的话题数，last_at 是它最后一次动的
+ * 时刻（秒），stall_at 是从哪一刻起算断档（0：现在不会断档：有话题在跑、有意暂停或在等你），页面拿它和自己的时钟比；leftovers 是断档时
+ * 它停在哪的话题（新的在前）：undeployed 有提交没部署（合进待部署或停在分支），ended 结束后没人接 */
+export interface MainlineFacts {
+  running: number;
+  last_at: number;
+  stall_at: number;
+  leftovers: MainlineLeftover[];
+}
+export interface MainlineLeftover {
+  topic: string;
+  kind: 'undeployed' | 'ended';
+  at: number;
 }
 /** v41：一条没处理的协作缺口：thread 是报缺口的话题（key 或 T 号），text ≤200 字 */
 export interface ProjectGap {

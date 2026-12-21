@@ -287,7 +287,8 @@ COLLAB_RULES = (
     "- 下一步要用户亲自做时写 waiting_on=owner，gap 用动词写清要做什么并同一轮 project_ask 问他；要他去某话题说就把该话题挂到 topic/topics。",
     "- collab_answered 仅供你参考；向用户汇报只说新增判断（说条目内容不说编号），不复述话题或汇总方结论。",
     "- 简报：第一轮用 project_goal 的 background 写背景，用 project_checklist 的 actions 拆 3–8 个动作（带条目、话题和 note），派活时挂 action/item；"
-    "做完的动作不用标 dropped；note 写给人看的结果，不带提交号。",
+    "做完的动作不用标 dropped；note 写给人看的结果，不带提交号。"
+    "长期专项把核心动作标 track=mainline 并写下一步，有意停下写 paused_reason，做完改回 normal。",
 )
 PRACTICE = "\n".join((
     "[派活与提问]",
@@ -889,6 +890,8 @@ def member_row(state_dir, topic_id) -> dict:
     artifacts = checkpoint.get("artifacts")
     artifacts = [str(item) for item in artifacts if item] if isinstance(artifacts, list) else []
     load = topic_load(state_dir, topic_id, records)
+    # 核心主线 (``topic_fact``): whether its latest turn ended with commits it did not deploy (合进待部署, ``waiting_deploys``).
+    delivery = checkpoint_delivery({"delivery": latest.get("delivery")}) if status in ENDED or status == "continued" else {}
     updated_at = board_read.ended_at(latest) if latest else 0.0
     if not updated_at and latest:
         raw_ts = latest.get("updated_at")
@@ -904,6 +907,10 @@ def member_row(state_dir, topic_id) -> dict:
             "turns": load["turns"], "ctx_pct": load["ctx_pct"], "ctx_tokens": load["ctx_tokens"],
             "steers": load["steers"], "queued": load["queued"], "running_minutes": load["running_minutes"],
             "branch": load["branch"], "heavy": load["heavy"],
+            "undeployed": bool(delivery_commits(delivery)) and not deployed(delivery),
+            # Still on its way though no turn runs: a failed turn whose automatic retry is to come, a turn waiting for the
+            # owner to pick its workspace (core/look.py WAITS; not ``waiting``, which the pack's table words otherwise).
+            "retry_pending": status in ENDED and retry_pending(latest), "waiting_workspace": status == "waiting_workspace",
             "custody": desk_state.effective_custody(state_dir, topic_id)}
 
 
@@ -919,27 +926,34 @@ def live_members(state_dir, record) -> list:
 DEPLOY_ROWS = 12  # The 合进待部署 lines a pack shows; the rest counted.
 
 
-def waiting_deploys(state_dir, record) -> list:
-    """部署攒批: the member topics' ended turns that merged commits (their checkpoint's ``delivery``, kept on the job record) and that no
-    deploy came after, oldest first: [{label, commits, checked, ended}]. A turn whose delivery says it deployed covers every turn that ended
-    before it started (a deploy takes the trunk as it is), whichever topic it was in."""
-    rows, deploys = [], []
+def delivered_turns(state_dir, record):
+    """The member topics' ended turns that wrote a delivery (their checkpoint's ``delivery``, kept on the job record):
+    (topic id, job record, delivery) each."""
     for topic_id in record.get("threads") or ():
         if not isinstance(topic_id, str):
             continue
-        label = topic_label(state_dir, topic_id) or topic_id[:8]
         for job in topic_job_records(state_dir, topic_id):
             if job.get("status") not in ENDED and job.get("status") != "continued":
                 continue
             delivery = checkpoint_delivery({"delivery": job.get("delivery")})
-            if not delivery:
-                continue
-            if deployed(delivery):
-                deploys.append(epoch_seconds(job.get("created_at")) or 0)
-            elif delivery_commits(delivery):
-                rows.append({"label": label, "commits": delivery_commits(delivery), "checked": checked(delivery),
-                             "ended": epoch_seconds(job.get("updated_at")) or 0})
-    last = max(deploys, default=0)
+            if delivery:
+                yield topic_id, job, delivery
+
+
+def last_deploy(turns) -> float:
+    """When the newest of ``turns`` (``delivered_turns``) that says it deployed began, 0 with none: every turn that ended before
+    it is deployed (a deploy takes the trunk as it is), whichever topic it was in."""
+    return max((epoch_seconds(job.get("created_at")) or 0 for _, job, delivery in turns if deployed(delivery)), default=0)
+
+
+def waiting_deploys(state_dir, record) -> list:
+    """部署攒批: the member topics' ended turns that merged commits and that no deploy came after (``last_deploy``), oldest
+    first: [{label, commits, checked, ended}]."""
+    turns = list(delivered_turns(state_dir, record))
+    last = last_deploy(turns)
+    rows = [{"label": topic_label(state_dir, topic_id) or topic_id[:8], "commits": delivery_commits(delivery),
+             "checked": checked(delivery), "ended": epoch_seconds(job.get("updated_at")) or 0}
+            for topic_id, job, delivery in turns if not deployed(delivery) and delivery_commits(delivery)]
     return sorted((row for row in rows if row["ended"] > last), key=lambda row: row["ended"])
 
 
@@ -1320,6 +1334,7 @@ BRIEF_BACKGROUND = 120  # Characters of the background the pack says, once, in a
 BRIEF_UNMET = 5  # Items an action's line names as not met; the others are counted.
 BRIEF_UNMAPPED = 8  # Topics the pack names as on no item; the others are counted.
 BRIEF_DONE_SHOWN = 5  # Actions done the pack gives a line each, the latest; the others fold into one line of ids.
+BRIEF_FOLDED_IDS = 6  # Ids that line names, the latest done first; the others are counted (a long-running project has done dozens).
 
 
 def topic_states(rows) -> dict:
@@ -1334,12 +1349,117 @@ def id_list(ids, shown, unit="条") -> str:
     return "、".join(ids[:shown]) + (f" 等 {len(ids)} {unit}" if len(ids) > shown else "")
 
 
+# 核心主线 (core/project_actions.py ``mainline``): the pack's block that is never folded or trimmed, the loop's nudge, the web
+# page's pinned rows and a dispatch's reminder read the same view (``mainline_view``).
+MAINLINE_HEAD = "核心主线（{count} 条没做完，每轮都列、不折叠；断档超 {hours} 小时的先补派）："
+MAINLINE_LEFT_SHOWN = 3  # Leftover topics a line names; the others are counted.
+LEFT_WORDS = {project_actions.UNDEPLOYED: "有提交没部署", project_actions.LEFT: "结束后没人接"}
+MAINLINE_STALLED = ("提醒：主线 {ids} 断档超 {hours} 小时：这一轮先补派一条（project_topic_start 或 project_topic_send 带 action），"
+                    "有意停下就写 paused_reason，做完改回 track=normal。")
+MAINLINE_SQUEEZED = "现在在跑的 {count} 个话题不在主线上（{labels}）：小修先别再加，空出的并发先给断档的主线；紧急的照派，不拦。"
+MAINLINE_NUDGE = ("核心主线断档：{lines}。已超 {hours} 小时没有主线话题在跑。按下一步补派一条（带 action），"
+                  "有意停下就写 paused_reason，要用户定的用 project_ask 问。")
+DISPATCH_SQUEEZE = (" 提醒：主线 {lines} 断档超 {hours} 小时、没有话题在跑。这次派的不在主线上，照派不拦；"
+                    "派完请给主线补派一条（带 action）。")
+
+
+def topic_fact(row, now):
+    """What 核心主线 reads of a member topic's ``member_row`` (core/project_actions.py TopicFact): waiting for the owner (an
+    answer, a workspace), on its way (a turn running or queued, a retry to come: it moves now), or ended; None for a topic
+    with no turn yet (nothing to read)."""
+    if row["waiting"] or row["waiting_workspace"]:
+        return project_actions.TopicFact(project_actions.WAITING, row["updated_at"])
+    if row["live"] or row["retry_pending"]:
+        return project_actions.TopicFact(project_actions.RUNNING, now)
+    if row["ended"]:
+        return project_actions.TopicFact(project_actions.ENDED, row["updated_at"], undeployed=row["undeployed"])
+    return None
+
+
+def mainline_view(state_dir, record, rows=None, now=None) -> list:
+    """``record``'s unfinished mainline actions as their topics stand ``now`` (core/project_actions.py ``mainline``): what the
+    pack, the loop's nudge, the web page and a dispatch's reminder all read. Only the project's members count (a topic moved
+    out of it is not its work, though the action still names it). ``rows``: ``member_rows`` when the caller has them;
+    without, only the members on those actions are read. The project's last deploy is looked up only when a topic left
+    commits undeployed. [] for a project with none (nothing read)."""
+    now = time.time() if now is None else now
+    if not project_actions.open_mainline(record):
+        return []
+    wanted = set(project_actions.mainline_topics(record)) & {topic for topic in record.get("threads") or () if isinstance(topic, str)}
+    rows = [member_row(state_dir, topic) for topic in wanted] if rows is None else rows
+    facts = {row["topic_id"]: fact for row in rows if row["topic_id"] in wanted and (fact := topic_fact(row, now)) is not None}
+    deployed_at = last_deploy(delivered_turns(state_dir, record)) if any(fact.undeployed for fact in facts.values()) else 0.0
+    return project_actions.mainline(record, facts, now, deployed_at)
+
+
+def mainline_line(line, labels, now) -> str:
+    """One mainline as the pack and the nudge say it: id and title, topics running, how it stands, its next step, where it
+    was left (``labels``: topic id -> T number)."""
+    since = project_actions.since_words
+    parts = [f"{line.id} {line.title}", f"在跑 {line.running}"]
+    if line.paused_reason:
+        parts.append(f"暂停：{line.paused_reason}（不算断档）")
+    elif line.running:
+        parts.append("在推进")
+    elif line.state == project_actions.OWNER:
+        parts.append("等用户（不算断档）")
+    elif line.stalled(now):
+        parts.append(f"断档 {since(now - line.last_at)}")
+    else:
+        parts.append(f"上次推进在 {since(now - line.last_at)}前")
+    parts.append("下一步：" + (line.next_step or "没写（在 actions 里给它补上）"))
+    if line.leftovers:
+        named = [f"{labels.get(left.topic) or left.topic[:8]} {LEFT_WORDS[left.kind]} {since(now - left.at)}" for left in line.leftovers]
+        parts.append("遗留：" + id_list(named, MAINLINE_LEFT_SHOWN, "个"))
+    return " · ".join(parts)
+
+
+def mainline_block(record, view, rows, now) -> str:
+    """The pack's 核心主线 (``mainline_view``), '' with none: a line each (``mainline_line``), then, when one is stalled, what to
+    do about it, and, when topics not on any mainline run meanwhile, that they take the room (soft: nothing is refused)."""
+    if not view:
+        return ""
+    hours = project_actions.STALL_SECONDS // 3600
+    labels = {row["topic_id"]: row["label"] for row in rows}
+    lines = [MAINLINE_HEAD.format(count=len(view), hours=hours), *("- " + mainline_line(line, labels, now) for line in view)]
+    stalled = [line.id for line in view if line.stalled(now)]
+    if stalled:
+        lines.append(MAINLINE_STALLED.format(ids="、".join(stalled), hours=hours))
+        mine = set(project_actions.mainline_topics(record))
+        others = [row["label"] for row in rows if row["live"] and not row["waiting"] and row["topic_id"] not in mine]
+        if others:
+            lines.append(MAINLINE_SQUEEZED.format(count=len(others), labels=id_list(others, 4, "个")))
+    return "\n".join(lines)
+
+
+def nudge_text(state_dir, stalled, now) -> str:
+    """The ``mainline_stalled`` receipt's words (app/project/project_loop.py ``ProjectLoop.mainline``) for the ``stalled`` lines."""
+    labels = {left.topic: topic_label(Path(state_dir), left.topic) or left.topic[:8] for line in stalled for left in line.leftovers}
+    return MAINLINE_NUDGE.format(lines="；".join(mainline_line(line, labels, now) for line in stalled),
+                                 hours=project_actions.STALL_SECONDS // 3600)
+
+
+def squeeze_note(state_dir, record, topic, action="", now=None) -> str:
+    """What a dispatch's answer adds when it hands work to ``topic`` off every mainline (``action`` not one, ``topic`` on none)
+    while a mainline is stalled: a reminder, never a refusal (an urgent fix goes out all the same). '' otherwise."""
+    now = time.time() if now is None else now
+    view = mainline_view(state_dir, record, now=now)
+    stalled = [line for line in view if line.stalled(now)]
+    if not stalled or action in {line.id for line in view} or topic in project_actions.mainline_topics(record):
+        return ""
+    since = project_actions.since_words
+    lines = "、".join(f"{line.id} {line.title}（断档 {since(now - line.last_at)}）" for line in stalled)
+    return DISPATCH_SQUEEZE.format(lines=lines, hours=project_actions.STALL_SECONDS // 3600)
+
+
 def brief_block(state_dir, record, rows, *, full, detail=False) -> str:
     """The 简报 as the pack says it (core/project_actions.py), short: the background (``full``: a new session only, cut to
     BRIEF_BACKGROUND), an action a line (id, title, what it reads as, the items not met, the lead's line; one that reads 做完 only
     that, and only the BRIEF_DONE_SHOWN done latest: the others fold into one line of ids), the topics that are on no item.
     ``detail``: for the tool's answer, the whole background and every action with its items and topics, none folded (the lead
-    reads them before it rewrites one). A record with no background and no action gets one line asking for them. The head
+    reads them before it rewrites one).
+    A mainline action (core/project_actions.py ``MAINLINE``) says so; its run is the 核心主线 block's (``mainline_block``).
+    A record with no background and no action gets one line asking for them. The head
     counts the actions dropped that delivered nothing (``project_actions.done_at`` 0: the owner let them go), not those
     dropped once something was delivered (to make room before a done one stopped counting). ``rows``: ``member_rows``."""
     background, actions = lead_background(record), project_actions.items(record)
@@ -1367,7 +1487,8 @@ def brief_block(state_dir, record, rows, *, full, detail=False) -> str:
     for action, found in read:
         if action["id"] in folded:
             continue
-        parts = [f"{action['id']} {action['title']}", project_actions.STATE_WORDS[found]]
+        mainline = action["track"] == project_actions.MAINLINE and found != project_actions.DONE
+        parts = [f"{action['id']} {'[主线] ' if mainline else ''}{action['title']}", project_actions.STATE_WORDS[found]]
         if found != project_actions.DONE:
             unmet = [item_id for item_id in action["items"] if item_id in by_id and by_id[item_id]["state"] not in project_checklist.MET]
             if unmet:
@@ -1379,8 +1500,8 @@ def brief_block(state_dir, record, rows, *, full, detail=False) -> str:
             parts.append("话题 " + ("、".join(labels.get(topic) or topic[:8] for topic in action["topics"]) or "没有"))
         out.append("- " + " · ".join(parts))
     if folded:
-        ids = [action["id"] for action in live if action["id"] in folded]
-        out.append(f"- 更早做完的 {len(ids)} 个：{id_list(ids, FOLDED_SHOWN, '个')}")
+        ids = [action["id"] for _, action in done if action["id"] in folded]  # The latest done first, as the lines above.
+        out.append(f"- 更早做完的 {len(ids)} 个：{id_list(ids, BRIEF_FOLDED_IDS, '个')}")
     loose = project_actions.unmapped(record)
     if loose:
         names = [labels.get(topic) or topic[:8] for topic in loose]
@@ -1872,8 +1993,8 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     what changed (WAVE12 C9): the topics, only those not ended, whose line changed or that a receipt of this turn names,
     the rest counted; the memory, only its version when that did not change; the decisions, only the new ones. ``keep``: a
     dict given gets what this pack says of those three (``topics``, ``memory``, ``decisions``), for ``pack_sent``.
-    ``budget`` (``PackBudget`` or byte int): bounds foldable state blocks while always preserving questions, handovers,
-    stopped receipts and inbox intact, logging any budget-driven trimming."""
+    ``budget`` (``PackBudget`` or byte int): bounds foldable state blocks while always preserving the 核心主线 (``mainline_block``,
+    协作 on), questions, handovers, stopped receipts and inbox intact, logging any budget-driven trimming."""
     style = style_of(record)
     if receipts is None:
         receipts = take_receipts(state_dir, record["id"], key)
@@ -1901,6 +2022,8 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
                 attention.update(project_checklist.topics_of(item))
         attention.update(str(gap.get("thread") or "") for gap in open_gaps if gap.get("thread"))
     brief_text = brief_block(state_dir, record, rows, full=full) if collab_on else ""
+    clock = time.time()
+    mainline_text = mainline_block(record, mainline_view(state_dir, record, rows, clock), rows, clock) if collab_on else ""
     waiting = deploy_block(state_dir, record)
     # Which repositories and devices running topics write now (core/occupancy.py): read before a new topic is opened, so
     # the same work is not started twice and a clash is seen; one line, every turn (it changes between turns).
@@ -1957,8 +2080,9 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
         reopened_text = (f"重开：这个专项收过尾（{cut(str(last.get('summary') or ''), 120) or '没有写结论'}），用户 {stamp(last.get('at'))} "
                          "又在专项里说话，已重新打开：按用户的新要求接着做，做完再 project_finish。")
 
-    # Protected sections: actionable items and inbox receipts are never folded away or truncated.
+    # Protected sections: actionable items, the 核心主线 and inbox receipts are never folded away or truncated.
     protected = [part for part in (
+        mainline_text,
         pack_block(state_dir, record),
         asks_block(state_dir, record, receipts),
         handovers_block(state_dir, record),
@@ -2050,7 +2174,7 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
         after_bytes = len(foldable_text.encode("utf-8"))
         trimmed = max(0, before_bytes - after_bytes)
         trim_notice = (f"[状态已按预算裁剪：共裁剪 {trimmed} 字节（{before_bytes} → {after_bytes} 字节），"
-                       "收件箱与本轮用户原话保持完整；历史明细用 topics_list、project_checklist、memory_search 查]")
+                       "核心主线、收件箱与本轮用户原话保持完整；历史明细用 topics_list、project_checklist、memory_search 查]")
         log_line = (f"lead state pack trimmed project={record.get('id', '')} job={key} "
                     f"before={before_bytes} after={after_bytes} trimmed={trimmed} budget={state_budget}")
         if callable(cfg.log):

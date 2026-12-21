@@ -287,6 +287,73 @@
   .cv .bl-wchild + .bl-wchild { border-top: 1px solid var(--hairline); }
   .cv .bl-wchild-title { font-size: 13px; font-weight: 500; color: var(--ui-ink); overflow-wrap: anywhere; }
 
+  /* 1.5 核心主线（置顶）：中性底，状态胶囊和「在推」同一套配色，断档的一行底色略带红，不加色条 */
+  .cv .bl-ml-alert { font-size: 12px; font-weight: 600; color: var(--fail-t); }
+  .cv .bl-ml-list {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--ui-line);
+    border-radius: var(--r-md);
+    background: var(--ui-surface);
+    overflow: hidden;
+  }
+  .cv .bl-ml-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+    min-width: 0;
+  }
+  .cv .bl-ml-row + .bl-ml-row { border-top: 1px solid var(--ui-line); }
+  .cv .bl-ml-row.is-stalled { background: color-mix(in srgb, var(--stop-soft) 40%, var(--ui-surface)); }
+  .cv .bl-ml-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
+  .cv .bl-ml-head { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+  .cv .bl-ml-title {
+    flex: 0 1 auto;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 20px;
+    color: var(--ui-ink);
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .cv .bl-ml-title:hover { color: var(--ui-brand-ink); }
+  .cv .bl-ml-title:focus-visible { outline: 2px solid var(--ui-brand); outline-offset: 2px; border-radius: var(--r-xs); }
+  .cv .bl-ml-line { display: flex; align-items: baseline; gap: var(--sp-2); margin: 0; min-width: 0; }
+  .cv .bl-ml-lbl { font-size: 12px; line-height: 20px; color: var(--ui-ink-3); }
+  .cv .bl-ml-text { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 20px; color: var(--ui-ink-2); overflow-wrap: anywhere; }
+  .cv .bl-ml-text.is-empty { color: var(--ui-ink-3); }
+  .cv .bl-ml-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1) var(--sp-3);
+    flex-wrap: wrap;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--ui-ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .cv .bl-ml-left {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    padding: 1px var(--sp-2);
+    border-radius: var(--r-xs);
+    background: var(--ui-field);
+    color: var(--ui-ink-2);
+    text-decoration: none;
+    overflow-wrap: anywhere;
+  }
+  .cv a.bl-ml-left:hover { color: var(--ui-ink); background: var(--bg-hover); }
+  .cv .bl-ml-ago { color: var(--ui-ink-3); }
+
   /* 3. 在推板块（一件事一线） */
   .cv .bl-doing-list { display: flex; flex-direction: column; gap: var(--sp-3); }
   .cv .bl-line {
@@ -1139,6 +1206,7 @@
     .cv .bl-summary { grid-template-columns: minmax(0, 1fr); gap: var(--sp-4); }
     .cv .bl-wmain { flex-wrap: wrap; }
     .cv .bl-wbtns { width: 100%; justify-content: flex-start; }
+    .cv .bl-ml-row { flex-wrap: wrap; }
   }
 }
 
@@ -1155,6 +1223,10 @@
   .cv.m .bo-bg-btn { min-height: var(--hit); padding: 0 var(--sp-2); font-size: 13px; }
   .cv.m .bl-empty-card .btn { min-height: var(--hit); height: var(--hit); padding: 0 var(--sp-4); font-size: 14px; }
 
+  .cv.m .bl-ml-row { flex-wrap: wrap; align-items: stretch; padding: var(--sp-3); gap: var(--sp-2); }
+  .cv.m .bl-ml-head { min-height: var(--hit); }
+  .cv.m .bl-ml-title { flex: 1 1 0; min-height: var(--hit); font-size: 15px; }
+  .cv.m .bl-ml-left { min-height: var(--hit); padding: 0 var(--sp-3); }
   .cv.m .bl-wmain { flex-wrap: wrap; padding: var(--sp-3); gap: var(--sp-2); }
   .cv.m .bl-whead { flex: 1 1 100%; }
   .cv.m .bl-drow-btn { min-height: var(--hit); align-items: flex-start; }

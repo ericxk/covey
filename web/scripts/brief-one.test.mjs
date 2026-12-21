@@ -597,3 +597,59 @@ test('10. 脉络图定位、右缘缓冲与深浅色合并角标高对比度守�
   assert.equal(okLight.get('background'), 'var(--ui-ok-ink)', '浅色模式绿标改用更深绿底配白字，确保对比度 >= 4.5');
   assert.equal(okLight.get('color'), 'var(--ui-brand-fg)');
 });
+
+test('11. 核心主线置顶区：断档的最先、断得久的在前；在跑、暂停、等你不算断档；遗留话题认出 T 号；头部先说主线断档；收尾了不画', () => {
+  const facts = (extra = {}) => ({ running: 0, last_at: NOW - 3 * HOUR, stall_at: NOW - HOUR, leftovers: [], ...extra });
+  const main = (id, extra = {}, m = {}) => mkAction(id, { title: `主线 ${id}`, track: 'mainline', next_step: `下一步 ${id}`, mainline: facts(m), ...extra });
+  const p = {
+    key: 'p1',
+    status: '在做',
+    lead_topic_key: null,
+    goal: '长期专项',
+    checklist: [],
+    actions: [
+      main('a1', {}, { running: 2, last_at: NOW, stall_at: 0 }),
+      main('a2', { paused_reason: '等月底对账' }, { stall_at: 0 }),
+      main('a3', {}, { last_at: NOW - 5 * HOUR, stall_at: NOW - 3 * HOUR, leftovers: [{ topic: 'k41', kind: 'undeployed', at: NOW - 4 * HOUR }, { topic: 'k99', kind: 'ended', at: NOW - 5 * HOUR }] }),
+      main('a4', { next_step: '' }),
+      main('a5', {}, { stall_at: 0 }),
+      main('a6', {}, { last_at: NOW - HOUR, stall_at: NOW + HOUR }),
+      mkAction('a7', { title: '普通动作' }),
+      main('a8', { state: 'dropped' }),
+      mkAction('a9', { title: '做完的主线', track: 'mainline', done_at: NOW - DAY }),
+    ],
+  };
+  const model = L.linesOf(p, { topics: [mkTopic(41, 'done')], questions: [] }, NOW);
+  assert.deepEqual(model.mainline.map((r) => [r.id, r.tone]), [
+    ['a3', 'stalled'], ['a4', 'stalled'], ['a5', 'owner'], ['a1', 'running'], ['a6', 'quiet'], ['a2', 'paused'],
+  ]);
+  assert.equal(model.mainlineStalled, 2);
+  const [a3, a4] = model.mainline;
+  assert.equal(a3.stalledFor, 5 * HOUR, '断档从上次推进算起');
+  assert.equal(a4.nextStep, '');
+  assert.deepEqual(a3.leftovers.map((l) => [l.key, l.kind, l.node?.number ?? null]), [['k41', 'undeployed', 41], ['k99', 'ended', null]]);
+  assert.equal(model.mainline.find((r) => r.id === 'a2').paused, '等月底对账');
+  assert.match(model.headSummary, /^主线断档 2 · /u);
+  assert.equal(model.stripText.startsWith('主线断档 2'), true);
+  assert.deepEqual(L.MAINLINE_LEFT_WORD, { undeployed: '有提交没部署', ended: '结束后没人接' });
+
+  // 推送之后到点：stall_at 一过就算断档，不等下一次推送
+  const later = L.mainlineRows([main('a6', {}, { last_at: NOW - HOUR, stall_at: NOW + HOUR })], NOW + HOUR);
+  assert.equal(later[0].tone, 'stalled');
+  assert.equal(later[0].stalledFor, 2 * HOUR);
+
+  // 没有主线、收尾了、详情没到：置顶区一行不画，头部照旧
+  const none = L.linesOf({ ...p, actions: [mkAction('a1')] }, { topics: [], questions: [] }, NOW);
+  assert.deepEqual(none.mainline, []);
+  assert.equal(none.headSummary.includes('主线'), false);
+  assert.deepEqual(L.linesOf({ ...p, status: '做完' }, { topics: [], questions: [] }, NOW).mainline, []);
+  assert.deepEqual(L.linesOf({ key: 'p1', status: '在做', lead_topic_key: null, goal: '' }, { topics: [], questions: [] }, NOW, { detailPending: true }).mainline, []);
+
+  const lines = readCv('BriefLines.tsx');
+  for (const token of ['data-testid="brief-mainline-section"', 'data-testid="brief-mainline-row"', 'data-testid="brief-mainline-nudge"', '让负责人补派']) {
+    assert.ok(lines.includes(token), `BriefLines 须包含 ${token}`);
+  }
+  const brief = readCv('ProjectBriefOne.tsx');
+  assert.ok(brief.indexOf('<MainlineSection') < brief.indexOf('<WaitingSection'), '核心主线置顶，在「等你」之前');
+  assert.match(readCv('briefone.css'), /\.cv\.m \.bl-ml-title\s*\{[^}]*min-height:\s*var\(--hit\)/u, '手机上主线名字的点击区 >= 44px');
+});

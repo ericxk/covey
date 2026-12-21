@@ -170,6 +170,7 @@ CONTINUED_WORDS = "（协作的答复到齐，接着汇总）"  # What the page 
 NOTES_SHOWN = 10  # The newest milestones and decisions a project item carries (its 进度 tab on the page, docs/web.md 专项条目).
 CHECKLIST_SHOWN = ("id", "criterion", "topic", "needs", "evidence", "gap", "state", "at")  # What an item of the 目标检查表 carries.
 ACTION_SHOWN = ("id", "title", "note", "items", "topics", "state", "at")  # What an action of the 简报 carries.
+ACTION_MAINLINE = ("next_step", "paused_reason")  # What a 核心主线 action carries besides, only when it says something.
 GAP_TEXT = 200  # Characters of a 协作 gap a project item carries.
 NEXT_STEP, WAITING_TEXT = 120, 160  # Characters of a running topic's next step and of what it waits for the owner to answer.
 
@@ -4777,8 +4778,16 @@ class Collector:
                     version = view["version"]
                 except Exception:  # noqa: BLE001 - the rest of the project is still worth pushing
                     memory, library, version = [], [], ""
+            collab_on = turn_source.enabled() and not group
+            mainline = ()
+            if collab_on:
+                try:
+                    mainline = project_lead.mainline_view(state, record)
+                except Exception as exc:  # noqa: BLE001 - the rest of the project is still worth pushing, its mainline without facts
+                    if self.log is not None:
+                        self.log(f"web collect mainline failed project={str(pid)[:8]}: {type(exc).__name__}")
             progress = owner_progress(state, chat, {"goal": project_lead.lead_goal(record), **progress_fields(
-                record, self.inbox_of(state, str(pid), readonly=True) if turn_source.enabled() and not group else ())})
+                record, self.inbox_of(state, str(pid), readonly=True) if collab_on else (), mainline=mainline)})
             goal = progress.pop("goal")
             line = self.progress_of(state, record) if first and not group else {}
             note_summary = None  # A group has no 专项总记 (app/web/web_ops.py _note_target refuses one): none offered.
@@ -5382,14 +5391,17 @@ def owner_progress(state, chat, fields) -> dict:
     return out
 
 
-def progress_fields(record, receipts=()) -> dict:
+def progress_fields(record, receipts=(), mainline=()) -> dict:
     """What a project's 简报 and 进度 tabs are drawn from (docs/web.md 专项条目): its 目标检查表 as ``checklist`` (core/project_checklist.py
     items; ``topic`` and ``topics`` are topic ids, the page's topic keys; ``title``, ``waiting_on``, ``done_at`` and ``topics`` only on an
     item that has them), its ``background`` (the lead's), its ``actions`` (core/project_actions.py, the dropped too; ``done_at`` only on
     one whose items are all met, archived ones counted: project_actions.done_at), the 协作 gaps not
     dealt with as ``gaps`` ({id, thread, text, at} of ``receipts``, the inbox's), the newest NOTES_SHOWN of its milestone and finish notes
     as ``milestones`` and of its decision log as ``decisions``, each {id, at, kind, text}. A field the record has nothing for is left out, so
-    a page from before reads the item as it did; the item is built again when the record or the inbox changes (Collector.project_items)."""
+    a page from before reads the item as it did; the item is built again when the record or the inbox changes (Collector.project_items).
+    核心主线 (core/project_actions.py, docs/web.md 专项条目): an action on the mainline track has ``track`` ``mainline``, its
+    ``next_step`` and ``paused_reason`` when written, and, while it is not done, ``mainline`` (``mainline_wire`` of the
+    ``mainline`` view, app/project/project_lead.py ``mainline_view``): the page draws it, it works nothing out."""
     out = {}
     entries, gone = project_checklist.items(record), project_checklist.archived(record)
     checklist = [{**{key: item[key] for key in CHECKLIST_SHOWN}, **optional_fields(item)} for item in entries]
@@ -5398,9 +5410,13 @@ def progress_fields(record, receipts=()) -> dict:
     background = project_lead.lead_background(record)
     if background:
         out["background"] = background
-    actions = []
+    actions, lines = [], {line.id: line for line in mainline}
     for action in project_actions.items(record):
         row, done_at = {key: action[key] for key in ACTION_SHOWN}, project_actions.done_at(action, entries, gone)
+        if action["track"] == project_actions.MAINLINE:
+            row.update({"track": project_actions.MAINLINE, **{key: action[key] for key in ACTION_MAINLINE if action[key]}})
+            if action["id"] in lines:
+                row["mainline"] = mainline_wire(lines[action["id"]])
         actions.append({**row, "done_at": done_at} if done_at else row)
     if actions:
         out["actions"] = actions
@@ -5414,6 +5430,15 @@ def progress_fields(record, receipts=()) -> dict:
         if rows:
             out[field] = rows[-NOTES_SHOWN:]
     return out
+
+
+def mainline_wire(line) -> dict:
+    """An unfinished 核心主线 action's ``mainline`` (core/project_actions.py Mainline) as the page reads it: how many of its topics
+    run, when it last moved, from when it counts as stalled (0: it cannot be now: a topic runs, it is paused, or it waits for
+    the owner) and the topics it was left at ({topic, kind: undeployed or ended, at}), newest first. The page compares
+    ``stall_at`` with its clock: a stall that begins between two builds shows without a new one."""
+    return {"running": line.running, "last_at": line.last_at, "stall_at": line.stall_at,
+            "leftovers": [{"topic": left.topic, "kind": left.kind, "at": left.at} for left in line.leftovers]}
 
 
 def optional_fields(item) -> dict:

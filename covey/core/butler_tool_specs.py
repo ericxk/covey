@@ -447,7 +447,11 @@ ACTION_ITEM = {"type": "object", "properties": {
     "note": {"type": "string", "description": f"{limits.ACTION_NOTE_CHARS} 字内"},
     "items": {"type": "array", "items": {"type": "string"}},
     "topics": {"type": "array", "items": {"type": "string"}},
-    "state": {"type": "string", "enum": ["open", "dropped"]}}}
+    "state": {"type": "string", "enum": ["open", "dropped"]},
+    # 核心主线 (core/project_actions.py MAINLINE): what the pack lists every turn and the loop wakes the lead for when stalled.
+    "track": {"type": "string", "enum": ["mainline", "normal"]},
+    "next_step": {"type": "string", "description": f"主线下一步，{limits.ACTION_NEXT_STEP_CHARS} 字内"},
+    "paused_reason": {"type": "string", "description": f"有意暂停的原因，{limits.ACTION_PAUSED_CHARS} 字内，空串恢复"}}}
 CHECKLIST_TOOLS = (
     {"name": "project_checklist",
      "description": "维护目标检查表的条目和动作，处理缺口用 close_gaps；不传参是查看。",

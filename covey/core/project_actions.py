@@ -1,7 +1,8 @@
 """动作 (项目简报, docs/projects.md 负责人对照目标跟进, COVEY_COLLAB=1): the few things a project's goal is split into, each with
 its items of the 目标检查表 and the topics that work on it, as plain functions of the project record. Standard library and core only.
 
-- An action (``items``) is {id, title, note, items, topics, state, at, job}: what is being done (``title``), the lead's line on
+- An action (``items``) is {id, title, note, items, topics, state, at, job, track, next_step, paused_reason, track_at} (the last
+  four as ``核心主线`` below says; the record keeps them only when they say something, ``stored``): what is being done (``title``), the lead's line on
   how it stands (``note``), the items it is met by (``items``, ids of the checklist, core/project_checklist.py), the member topics
   that work on it (``topics``, topic ids; one topic may be on several actions), and its state (``STATES``): ``open``, or
   ``dropped`` (not done any more: it stays in the record, out of the way, and its id is never given again). Ids are ``a1``,
@@ -20,11 +21,23 @@ its items of the 目标检查表 and the topics that work on it, as plain functi
   (something was delivered): an action whose items were all let go (``dropped``, the owner gave it up) is finished and has
   no ``done_at``, so the 简报 does not show what was given up as delivered.
 
+- 核心主线 (docs/projects.md 核心主线): an action may be on the ``MAINLINE`` track (``track``; ``NORMAL``, the default, is
+  what a record from before reads as), with the lead's ``next_step`` and, when it is held on purpose, ``paused_reason``: a
+  pause the lead wrote down is not a stall. ``mainline`` reads each unfinished one off its topics (``TopicFact``) at a
+  moment: how many of its topics run, when it last moved (``last_at``: its newest topic's turn, or when it was put on the
+  track, taken out of a pause or given a new topic, ``track_at``), from when it counts as stalled (``stall_at``,
+  STALL_SECONDS later; never while a topic of it runs or waits for its automatic retry, while it is paused or while it
+  waits for the owner), and the topics it was left at (``leftovers``: the newest ended topic, and the ones whose turn left
+  commits that no deploy took since, as the 合进待部署 of app/project/project_lead.py ``waiting_deploys`` counts them, each
+  quiet LEFTOVER_SECONDS at least). The state pack, the loop's nudge, the web page and a dispatch's reminder read it from
+  app/project/project_lead.py ``mainline_view``, the only place that turns the topics into facts.
+
 Not a task tracker: no dates, no owners but the owner himself, no history but what the record keeps."""
 from __future__ import annotations
 
 import re
 import time
+from dataclasses import dataclass
 
 from covey.core import limits, project_checklist as checklist
 
@@ -41,6 +54,17 @@ ACTION_ID = re.compile(r"a([1-9][0-9]{0,3})")
 OWNER, DOING, DONE, CHECK, NEXT = "owner", "doing", "done", "check", "next"
 STATE_WORDS = {OWNER: "等你", DOING: "在做", DONE: "做完", CHECK: "待核对", NEXT: "将要做"}
 RUNNING, WAITING, ENDED = "running", "waiting", "ended"  # What a topic is: a turn runs or is queued, it waits for the owner, neither.
+MAINLINE, NORMAL = "mainline", "normal"
+TRACKS = (MAINLINE, NORMAL)
+NEXT_STEP = limits.ACTION_NEXT_STEP_CHARS  # Characters of a mainline's next step.
+PAUSED = limits.ACTION_PAUSED_CHARS  # Characters of why a mainline is held on purpose.
+# A mainline with no topic running and nothing moving this long is 断档 (stalled): long enough for a turn or two to end and
+# be read, short enough that a day of small fixes does not pass it by unseen.
+STALL_SECONDS = 2 * 3600
+LEFTOVER_SECONDS = 2 * 3600  # A topic of a stalled mainline quiet this long is named where the work was left.
+UNDEPLOYED, LEFT = "undeployed", "ended"  # How a topic was left: its commits wait for a deploy, or its turn just ended.
+# Keys an action has only when they say something (``stored``): a record from before stays as it was.
+OPTIONAL = {"track": NORMAL, "next_step": "", "paused_reason": "", "track_at": 0}
 
 
 def _field(record) -> dict:
@@ -52,13 +76,22 @@ def _action(row) -> dict | None:
     """``row`` as an action, None for one that is not (no id of ours, no title)."""
     if not isinstance(row, dict) or not ACTION_ID.fullmatch(str(row.get("id") or "")) or not checklist.clean(row.get("title"), TITLE):
         return None
-    at = row.get("at")
+    at, track_at = row.get("at"), row.get("track_at")
     return {"id": row["id"], "title": checklist.clean(row.get("title"), TITLE), "note": checklist.clean(row.get("note"), NOTE),
             "items": list(dict.fromkeys(each for each in row.get("items") or () if isinstance(each, str) and checklist.ITEM_ID.fullmatch(each))),
             "topics": list(dict.fromkeys(topic for topic in (checklist.clean(each, 64) for each in row.get("topics") or ()
                                                              if isinstance(each, str)) if topic))[:TOPICS],
             "state": row.get("state") if row.get("state") in STATES else OPEN,
-            "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0, "job": checklist.clean(row.get("job"), 120)}
+            "at": at if isinstance(at, (int, float)) and not isinstance(at, bool) else 0, "job": checklist.clean(row.get("job"), 120),
+            "track": row.get("track") if row.get("track") in TRACKS else NORMAL,
+            "next_step": checklist.clean(row.get("next_step"), NEXT_STEP),
+            "paused_reason": checklist.clean(row.get("paused_reason"), PAUSED),
+            "track_at": track_at if isinstance(track_at, (int, float)) and not isinstance(track_at, bool) else 0}
+
+
+def stored(action) -> dict:
+    """``action`` as the record keeps it: the OPTIONAL keys only when they say something."""
+    return {key: value for key, value in action.items() if not (key in OPTIONAL and value == OPTIONAL[key])}
 
 
 def items(record) -> list:
@@ -114,7 +147,7 @@ def apply(record, rows=(), *, job="", now=None) -> list:
             number += 1
             action_id = f"a{number}"
             action = by_id[action_id] = {"id": action_id, "title": "", "note": "", "items": [], "topics": [], "state": OPEN,
-                                         "at": stamp, "job": checklist.clean(job, 120)}
+                                         "at": stamp, "job": checklist.clean(job, 120), **OPTIONAL}
             order.append(action_id)
         if "title" in row:
             action["title"] = checklist.clean(row.get("title"), TITLE)
@@ -139,6 +172,22 @@ def apply(record, rows=(), *, job="", now=None) -> list:
                 problems.append(f"{action_id} 的 state 要是 " + "、".join(STATES) + " 之一")
                 continue
             action["state"] = row["state"]
+        if "track" in row:
+            if row.get("track") not in TRACKS:
+                problems.append(f"{action_id} 的 track 要是 " + "、".join(TRACKS) + " 之一")
+                continue
+            if row["track"] == MAINLINE and action["track"] != MAINLINE:
+                action["track_at"] = stamp  # Put on the track now: its clock starts here, not at its oldest topic.
+            action["track"] = row["track"]
+        for key, limit in (("next_step", NEXT_STEP), ("paused_reason", PAUSED)):
+            if key not in row:
+                continue
+            text = " ".join(str(row.get(key) or "").split())
+            if len(text) > limit:
+                problems.append(f"{action_id} 的 {key} 超过 {limit} 字，缩短再写")
+            if key == "paused_reason" and action["paused_reason"] and not text:
+                action["track_at"] = stamp  # Taken out of a pause: the time it was held is no stall.
+            action[key] = text[:limit]
         action["at"], action["job"] = stamp, checklist.clean(job, 120) or action.get("job", "")
         touched.append(action_id)
     for action_id in dict.fromkeys(touched):
@@ -150,7 +199,7 @@ def apply(record, rows=(), *, job="", now=None) -> list:
                         "不占名额，不用标 dropped）；用户说不做的才标 dropped")
     if problems:
         raise ValueError("；".join(dict.fromkeys(problems)))
-    record[FIELD] = {"items": [by_id[action_id] for action_id in order], "next": f"a{number + 1}", "at": stamp,
+    record[FIELD] = {"items": [stored(by_id[action_id]) for action_id in order], "next": f"a{number + 1}", "at": stamp,
                      "job": checklist.clean(job, 120)}
     return list(dict.fromkeys(touched))
 
@@ -186,10 +235,12 @@ def attach(record, topic, action="", item="", *, job="", now=None) -> tuple:
         topics = [*each["topics"], topic]
         if len(topics) > TOPICS:
             topics = [topics[0], *topics[len(topics) - TOPICS + 1:]]
-        changed[each["id"]] = {**each, "topics": topics, "at": stamp, "job": checklist.clean(job, 120) or each["job"]}
+        changed[each["id"]] = {**each, "topics": topics, "at": stamp, "job": checklist.clean(job, 120) or each["job"],
+                               # A new topic on a mainline is the mainline moving: its stall is counted from here.
+                               **({"track_at": stamp} if each["track"] == MAINLINE else {})}
         done.append(each["id"])
     if changed:
-        record[FIELD] = {**_field(record), "items": [changed.get(each["id"], each) for each in rows], "at": stamp,
+        record[FIELD] = {**_field(record), "items": [stored(changed.get(each["id"], each)) for each in rows], "at": stamp,
                          "job": checklist.clean(job, 120)}
     entries = checklist.items(record)
     mine = next((each for each in entries if each["id"] == item), None) if item else None
@@ -249,3 +300,104 @@ def unmapped(record) -> list:
     """The member topics (ids, in the order they came in) that no item of the checklist names, ``topic`` or ``topics``."""
     named = {topic for item in checklist.items(record) for topic in checklist.topics_of(item)}
     return [topic for topic in record.get("threads") or () if isinstance(topic, str) and topic and topic not in named]
+
+
+@dataclass(frozen=True)
+class TopicFact:
+    """What ``mainline`` reads of a topic: ``state`` (RUNNING, WAITING or ENDED), when it last moved (``at``: now while a turn
+    runs, else its latest turn's end) and whether that turn left commits without deploying them (``undeployed``)."""
+    state: str
+    at: float
+    undeployed: bool = False
+
+
+@dataclass(frozen=True)
+class Leftover:
+    """A topic a stalled mainline was left at: ``kind`` UNDEPLOYED (its commits wait for a deploy) or LEFT (it ended there),
+    ``at`` when its turn ended."""
+    topic: str
+    kind: str
+    at: float
+
+
+@dataclass(frozen=True)
+class Mainline:
+    """An unfinished mainline action as ``mainline`` read it: its ``state`` (``state``), how many of its topics run, when it
+    last moved, from when it counts as stalled (0: it cannot be now) and the topics it was left at."""
+    id: str
+    title: str
+    note: str
+    next_step: str
+    paused_reason: str
+    state: str
+    running: int
+    last_at: float
+    stall_at: float
+    leftovers: tuple = ()
+
+    def stalled(self, now) -> float:
+        """How long it has been stalled at ``now`` (counted from when it last moved), 0 while it is not."""
+        return now - self.last_at if self.stall_at and now >= self.stall_at else 0.0
+
+
+def open_mainline(record, entries=None, archived=None) -> list:
+    """``record``'s mainline actions not dropped and not ``finished``, in the order written."""
+    entries = checklist.items(record) if entries is None else entries
+    archived = checklist.archived(record) if archived is None else archived
+    return [action for action in items(record) if action["track"] == MAINLINE and action["state"] != DROPPED
+            and not finished(action, entries, archived)]
+
+
+def mainline_topics(record) -> list:
+    """The topics (ids, each once) of ``record``'s unfinished mainline actions: those ``mainline`` needs facts of."""
+    return list(dict.fromkeys(topic for action in open_mainline(record) for topic in action["topics"]))
+
+
+def _leftovers(topics, facts, now, deployed_at) -> tuple:
+    """Where a quiet mainline's work was left: those of its topics whose turn left commits that no deploy took since (one that
+    started after the turn ended: ``deployed_at``, the project's last, any topic's; a deploy takes the trunk as it is), and
+    else its newest ended topic, each quiet LEFTOVER_SECONDS at least; newest first."""
+    ended = sorted(((topic, facts[topic]) for topic in topics if topic in facts and facts[topic].state == ENDED),
+                   key=lambda pair: pair[1].at, reverse=True)
+    if not ended:
+        return ()
+    found = [Leftover(topic, UNDEPLOYED, fact.at) for topic, fact in ended
+             if fact.undeployed and fact.at > deployed_at and now - fact.at >= LEFTOVER_SECONDS]
+    newest, fact = ended[0]
+    if newest not in {left.topic for left in found} and now - fact.at >= LEFTOVER_SECONDS:
+        found.insert(0, Leftover(newest, LEFT, fact.at))
+    return tuple(found)
+
+
+def mainline(record, facts, now, deployed_at=0.0) -> list:
+    """``record``'s unfinished mainline actions (``open_mainline``) as their topics stand at ``now`` (``facts``: topic id ->
+    TopicFact; a topic not in it is not counted), each a Mainline. One that has a topic running, is paused (its
+    ``paused_reason``) or waits for the owner (``state`` OWNER) cannot stall; the others stall STALL_SECONDS after they last
+    moved and name where they were left (``deployed_at``: when the project's last deploy began, ``_leftovers``)."""
+    entries, gone = checklist.items(record), checklist.archived(record)
+    states = {topic: fact.state for topic, fact in facts.items()}
+    out = []
+    for action in open_mainline(record, entries, gone):
+        mine = [facts[topic] for topic in action["topics"] if topic in facts]
+        found = state(action, entries, states, gone)
+        running = sum(1 for fact in mine if fact.state == RUNNING)
+        last = max([action["track_at"] or action["at"], *(fact.at for fact in mine)])
+        quiet = not running and not action["paused_reason"] and found != OWNER
+        out.append(Mainline(id=action["id"], title=action["title"], note=action["note"], next_step=action["next_step"],
+                            paused_reason=action["paused_reason"], state=found, running=running, last_at=last,
+                            stall_at=last + STALL_SECONDS if quiet else 0.0,
+                            leftovers=_leftovers(action["topics"], facts, now, deployed_at) if quiet else ()))
+    return out
+
+
+def since_words(seconds) -> str:
+    """How long, as the 核心主线 lines say it: "2 天 3 小时", "3 小时 20 分", "45 分", "不到 1 分"."""
+    seconds = max(0, int(seconds))
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes = rest // 60
+    if days:
+        return f"{days} 天" + (f" {hours} 小时" if hours else "")
+    if hours:
+        return f"{hours} 小时" + (f" {minutes} 分" if minutes else "")
+    return f"{minutes} 分" if minutes else "不到 1 分"

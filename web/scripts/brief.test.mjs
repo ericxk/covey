@@ -326,3 +326,27 @@ test('服务端照收等你的起点（T971）：waiting_since 是正数才带�
   assert.equal('waiting_since' in b, false);
   assert.equal('waiting_since' in c, false);
 });
+
+test('服务端：核心主线动作带 track、下一步、暂停原因和 mainline 事实，普通动作一个新键都不带；形状不对的不要', () => {
+  const [main, paused, plain, odd] = S.actionsOf([
+    {
+      id: 'a1', title: '推进重设计', state: 'open', at: 5, track: 'mainline', next_step: ' 派话题合入返工 ', paused_reason: '',
+      mainline: { running: 0, last_at: 100, stall_at: 7300, leftovers: [{ topic: 'k41', kind: 'undeployed', at: 90 }, { topic: 'k42', kind: 'branch', at: 1 }, { kind: 'ended' }] },
+    },
+    { id: 'a2', title: '迁移账单', state: 'open', at: 5, track: 'mainline', paused_reason: '等月底对账', next_step: '字'.repeat(200) },
+    { id: 'a3', title: '修按钮', state: 'open', at: 5, track: 'normal', next_step: '普通动作不带', mainline: { running: 1 } },
+    { id: 'a4', title: '形状不对', state: 'open', at: 5, track: 'mainline', mainline: { running: -3.7, last_at: 'x', leftovers: 'k1' } },
+  ]);
+  assert.deepEqual(main, {
+    id: 'a1', title: '推进重设计', note: '', items: [], topics: [], state: 'open', at: 5, track: 'mainline', next_step: '派话题合入返工',
+    mainline: { running: 0, last_at: 100, stall_at: 7300, leftovers: [{ topic: 'k41', kind: 'undeployed', at: 90 }] },
+  });
+  assert.equal(paused.paused_reason, '等月底对账');
+  assert.equal(paused.next_step.length, 120);
+  assert.equal('mainline' in paused, false, '做完的主线 Covey 不带事实');
+  assert.deepEqual(Object.keys(plain), ['id', 'title', 'note', 'items', 'topics', 'state', 'at']);
+  assert.deepEqual(odd.mainline, { running: 0, last_at: 0, stall_at: 0, leftovers: [] });
+  const many = S.actionsOf([{ id: 'a1', title: '主线', state: 'open', track: 'mainline',
+    mainline: { running: 0, last_at: 1, stall_at: 2, leftovers: Array.from({ length: 40 }, (_, i) => ({ topic: `k${i}`, kind: 'undeployed', at: i })) } }]);
+  assert.equal(many[0].mainline.leftovers.length, S.MAINLINE_LEFT_KEPT);
+});
