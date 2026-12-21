@@ -81,11 +81,8 @@ export function filterAndSortCockpitProjects(
       if (p.status === 'active') return true;
       // 有未决问题卡的专项绝不被隐藏，确保用户不错过拍板
       if (hasPending) return true;
-      // 7 天空闲收起豁免红线：仍在 7 天活跃期或有在跑/待决任务的已收起专项保留在活跃区，不漏看
-      if (
-        p.status === 'archived' &&
-        isProjectArchiveExempt(p, { hasPendingQuestion: hasPending, nowSec: opts.nowSec })
-      ) {
+      // 已显式收起（archived）的专项仅在仍有待拍板或运行中任务时留在活跃区防漏看，绝不因 7 天内刚更新而被拉回活跃
+      if (p.status === 'archived' && (p.pending_count > 0 || p.running_count > 0)) {
         return true;
       }
       return false;

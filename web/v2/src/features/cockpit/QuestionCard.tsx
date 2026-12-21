@@ -45,6 +45,7 @@ export function QuestionCard({
 }: QuestionCardProps): React.ReactElement | null {
   const isMobile = useIsMobileViewport();
   const isCompact = compact ?? isMobile;
+  const cacheEpoch = useWorkspaceScope('cache:epoch');
   useWorkspaceScope(`question:${questionId}`);
   const store = useStore();
   const qEntity = useQuestion(questionId);
@@ -52,10 +53,11 @@ export function QuestionCard({
   const ime = useImeGuard();
 
   React.useEffect(() => {
+    void cacheEpoch;
     const ctrl = new AbortController();
     void engine.loadQuestionDetail(questionId, ctrl.signal);
     return () => ctrl.abort();
-  }, [engine, questionId]);
+  }, [cacheEpoch, engine, questionId]);
 
   const detail = engine.getQuestionDetail(questionId);
 
@@ -94,7 +96,12 @@ export function QuestionCard({
     if (!canSubmit || busy) return;
     setBusy(true);
     try {
-      await engine.answerQuestion(questionId, selectedId, note);
+      // 无选项自由文本问题卡直接把输入作为回答正文提交进 payload.answers，不降级成纯 note
+      await engine.answerQuestion(
+        questionId,
+        hasOptions ? selectedId : note.trim(),
+        hasOptions ? note : undefined,
+      );
       toast.success('已提交拍板决定');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '提交回答失败');

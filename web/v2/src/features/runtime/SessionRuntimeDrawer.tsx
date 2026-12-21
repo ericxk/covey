@@ -34,6 +34,7 @@ import {
   formatDurationSeconds,
   getLiveStageMeta,
 } from './liveStages';
+import { isButlerTopicId } from './sharedLogic';
 import { useEntitiesByIds } from './storeHooks';
 import {
   useIsStopping,
@@ -83,14 +84,13 @@ function ActiveRunItem({
 
   const effLive = live?.live_state ?? turn.live_state ?? null;
   const stageMeta = getLiveStageMeta(effLive?.stage ?? turn.status);
-  const roleLabel =
-    turn.topic_id === 'butler'
-      ? turn.track === 0
-        ? '管家 · 当前对话'
-        : `管家 · 并行事项 ${turn.track}`
-      : topic?.number
-        ? `T${topic.number}`
-        : turn.topic_id;
+  const roleLabel = isButlerTopicId(turn.topic_id, engine.getButlerTopicId())
+    ? turn.track === 0
+      ? '管家 · 当前对话'
+      : `管家 · 并行事项 ${turn.track}`
+    : topic?.number
+      ? `T${topic.number}`
+      : turn.topic_id;
 
   return (
     <div

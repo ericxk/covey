@@ -69,17 +69,36 @@ function RailPillButton({
 export function ProjectTopicRailBar({
   pills,
   onOpenTopicRail,
+  onHeightChange,
 }: {
   pills: ProjectDetail['railTopicNumbers'];
   onOpenTopicRail: (topicId: string, num: number, title: string, splitMode: boolean) => void;
+  onHeightChange?: (heightPx: number) => void;
 }): React.ReactElement | null {
   const rail = useRightRail();
+  const barRef = React.useRef<HTMLDivElement | null>(null);
+
+  React.useLayoutEffect(() => {
+    const el = barRef.current;
+    if (!el || !onHeightChange) return undefined;
+    const sync = (): void => {
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (h > 0) onHeightChange(h);
+    };
+    sync();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [onHeightChange, pills.length]);
+
   if (pills.length === 0) return null;
   const activeNum =
     typeof rail.meta?.topicNumber === 'number' ? rail.meta.topicNumber : undefined;
 
   return (
     <div
+      ref={barRef}
       data-topic-rail-bar="true"
       className="sticky top-0 z-20 flex min-h-[42px] items-center gap-2 rounded-ctl border border-line bg-surface/95 px-3 py-1.5 shadow-hairline backdrop-blur-xs"
     >

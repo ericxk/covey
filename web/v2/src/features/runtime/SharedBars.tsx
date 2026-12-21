@@ -435,7 +435,7 @@ export function NewTopicDialog(): React.ReactElement {
           </div>
 
           <DialogFooter>
-            <Button type="button" variant="secondary" onClick={closeNewTopicDialog}>
+            <Button type="button" variant="secondary" disabled={busy} onClick={closeNewTopicDialog}>
               取消
             </Button>
             <Button

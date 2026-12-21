@@ -836,7 +836,26 @@ test('[防假绿专项] 在线未落盘共创、真实 questions[] 子题键、t
           result: { topic_id: 't_branch_srv_1' },
         };
       },
-      async getQuestion() {
+      async getQuestion(token) {
+        if (token === 'tok_free_text') {
+          return {
+            id: 'q_free_1',
+            token,
+            topic_id: 't_real',
+            project_id: null,
+            title: '请写下本次发布备注',
+            status: 'open',
+            created_at: now - 5,
+            rev: 1,
+            questions: [
+              {
+                id: 'subq_free_note',
+                question: '请填写发布窗口说明',
+                options: [],
+              },
+            ],
+          };
+        }
         return {
           id: 'q_online_1',
           token: 'tok_online_1',
@@ -850,7 +869,7 @@ test('[防假绿专项] 在线未落盘共创、真实 questions[] 子题键、t
             {
               id: 'subq_real_key',
               question: '真实子题文案？',
-              options: [{ id: 'o1', label: '采用方案甲', recommended: true }],
+              options: [{ id: 'o1', label: '采用方案甲（推荐）' }],
             },
           ],
         };
@@ -892,22 +911,71 @@ test('[防假绿专项] 在线未落盘共创、真实 questions[] 子题键、t
   await onlineEngine.loadTopicTurns('t_branch_srv_1');
   assert.equal(onlineEngine.getTopicTurns('t_branch_srv_1')[0]?.text, '真实共创对话首条回复');
 
-  // 3) onlineDetail 解析 questions[] 且 answerQuestion 以真实子题 ID subq_real_key 作键
+  // 3) onlineDetail 解析 questions[]、识别「（推荐）」后缀，且 answerQuestion 以真实子题 ID subq_real_key 作键
   await onlineEngine.loadQuestionDetail('q_online_1');
   const qDetail = onlineEngine.getQuestionDetail('q_online_1');
   assert.equal(qDetail?.options.length, 1);
+  assert.equal(qDetail?.options[0]?.recommended, true, '无布尔 recommended 时须识别 label 末尾「（推荐）」后缀');
   assert.equal(qDetail?.subQuestionKey, 'subq_real_key');
   await onlineEngine.answerQuestion('q_online_1', 'o1', '按甲办');
   const ansOp = sentOps[sentOps.length - 1];
-  assert.deepEqual(ansOp.payload.answers, { subq_real_key: '采用方案甲' });
+  assert.deepEqual(ansOp.payload.answers, { subq_real_key: '采用方案甲（推荐）' });
   assert.equal(ansOp.target.project_id, undefined);
+
+  // 3b) 无选项自由文本问题卡：不论传入 (qid, '', text) 还是 (qid, text)，回答均写入 payload.answers[subq_free_note] 绝不降级成纯 note
+  onlineStore.applyDelta({
+    t: 'delta',
+    generation: 'gen-r3',
+    seq: 12,
+    entity: 'question',
+    id: 'q_free_1',
+    op: 'upsert',
+    rev: 1,
+    patch: {
+      id: 'q_free_1',
+      token: 'tok_free_text',
+      topic_id: 't_real',
+      project_id: null,
+      title: '请写下本次发布备注',
+      status: 'open',
+      created_at: now - 5,
+    },
+  });
+  await onlineEngine.loadQuestionDetail('q_free_1');
+  await onlineEngine.answerQuestion('q_free_1', '', '今晚 22 点灰度 10%');
+  const freeOpA = sentOps[sentOps.length - 1];
+  assert.deepEqual(freeOpA.payload.answers, { subq_free_note: '今晚 22 点灰度 10%' });
+  assert.equal(freeOpA.payload.note, undefined);
+  await onlineEngine.answerQuestion('q_free_1', '今晚 23 点全量');
+  const freeOpB = sentOps[sentOps.length - 1];
+  assert.deepEqual(freeOpB.payload.answers, { subq_free_note: '今晚 23 点全量' });
+  assert.equal(freeOpB.payload.note, undefined);
 
   // 4) 在线投影 EntityStore.timers，且 revisit_cancel 严禁拿 next_at 充当 set_at
   const onlineWatchers = onlineEngine.getWatchers();
   assert.equal(onlineWatchers.length, 2);
   await assert.rejects(() => onlineEngine.cancelWatcher('rev_no_set_at', 'revisit'), /set_at/);
 
-  // 5) 7 天豁免端到端接入 filterAndSortCockpitProjects
+  // 5) 已显式收起专项仅在有待拍板或运行中任务时留在活跃区，绝不因 7 天内刚更新而被拉回活跃
+  onlineStore.applyDelta({
+    t: 'delta',
+    generation: 'gen-r3',
+    seq: 13,
+    entity: 'project',
+    id: 'p_arch_running',
+    op: 'upsert',
+    rev: 1,
+    patch: {
+      id: 'p_arch_running',
+      title: '仍有任务在跑的收起专项',
+      mode: 'project',
+      status: 'archived',
+      tone: 'running',
+      pending_count: 0,
+      running_count: 1,
+      updated_at: now - 10 * 86_400,
+    },
+  });
   const projs = onlineStore
     .getProjectIds()
     .map((id) => onlineStore.getEntity('project', id))
@@ -918,11 +986,137 @@ test('[防假绿专项] 在线未落盘共创、真实 questions[] 子题键、t
   });
   assert.deepEqual(
     activeFiltered.map((p) => p.id),
-    ['p_recent_arch'],
-    '3天前收起专项受 7 天豁免保留，15天前收起与已收尾专项应过滤',
+    ['p_arch_running'],
+    '近 7 天已手工收起且无在跑/待决的专项不得被拉回活跃，仅在跑或待拍板项保留',
   );
 
-  // 6) topicRef 中文标点紧跟 URL + 行内含三反引号 + 4 反引号嵌套围栏
+  // 6) 管家真实 32 位 hex butler_topic_id 兼容 + 分支话题 branched_from 双向识别 + 跨代清 branchesByOrigin
+  const realButlerHex = '0123456789abcdef0123456789abcdef';
+  onlineEngine.setButlerTopicId(realButlerHex);
+  onlineStore.applyDelta({
+    t: 'delta',
+    generation: 'gen-r3',
+    seq: 14,
+    entity: 'turn',
+    id: '5011',
+    op: 'upsert',
+    rev: 2,
+    patch: {
+      id: '5011',
+      job_key: 'job_hex_b1',
+      topic_id: realButlerHex,
+      track: 1,
+      status: 'running',
+      started_at: now - 20,
+    },
+  });
+  onlineStore.applyDelta({
+    t: 'delta',
+    generation: 'gen-r3',
+    seq: 15,
+    entity: 'turn',
+    id: '5012',
+    op: 'upsert',
+    rev: 2,
+    patch: {
+      id: '5012',
+      job_key: 'job_hex_bq1',
+      topic_id: realButlerHex,
+      track: 0,
+      status: 'queued',
+      started_at: now - 10,
+      text: '排队中的真实 hex 管家消息',
+    },
+  });
+  assert.equal(onlineEngine.getButlerTracks().some((tr) => tr.jobId === '5011'), true);
+  assert.equal(onlineEngine.getButlerQueued().some((q) => q.jobId === '5012'), true);
+  await onlineEngine.stopRunByJobId(realButlerHex, '5011', 'job_hex_b1');
+  // 模拟服务端真实 WS delta 将 5011 置为 cancelled 后，验证 30 分钟可续窗生效
+  onlineStore.applyDelta({
+    t: 'delta',
+    generation: 'gen-r3',
+    seq: 16,
+    entity: 'turn',
+    id: '5011',
+    op: 'upsert',
+    rev: 3,
+    patch: { status: 'cancelled', finished_at: now },
+  });
+  assert.equal(
+    onlineEngine.getButlerTracks().some((tr) => tr.jobId === '5011' && Boolean(tr.resumableUntil)),
+    true,
+    '真实 hex butler_topic_id 停止后同样记入 30 分钟可续窗',
+  );
+
+  // 分支话题挂载 branched_from + branch.state 时反向识别原话题共创终态
+  onlineStore.applyDelta({
+    t: 'delta',
+    generation: 'gen-r3',
+    seq: 17,
+    entity: 'topic',
+    id: 't_origin_ext',
+    op: 'upsert',
+    rev: 1,
+    patch: {
+      id: 't_origin_ext',
+      number: 309,
+      title: '外部原话题',
+      tone: 'idle',
+      project_id: null,
+      custody: 'owner',
+      pinned_at: null,
+      unread: false,
+      dismissed: false,
+      updated_at: now,
+    },
+  });
+  onlineStore.applyDelta({
+    t: 'delta',
+    generation: 'gen-r3',
+    seq: 18,
+    entity: 'topic',
+    id: 't_branch_ext',
+    op: 'upsert',
+    rev: 1,
+    patch: {
+      id: 't_branch_ext',
+      number: 310,
+      title: '共创分支话题',
+      tone: 'idle',
+      project_id: null,
+      custody: 'owner',
+      pinned_at: null,
+      unread: false,
+      dismissed: false,
+      updated_at: now,
+      branched_from: 't_origin_ext',
+      branch: { state: 'discarded', discard_reason: '改走更简单路线' },
+    },
+  });
+  const extBranch = onlineEngine.getBranchForOrigin('t_origin_ext');
+  assert.equal(extBranch?.id, 't_branch_ext');
+  assert.equal(extBranch?.state, 'discarded');
+  assert.equal(extBranch?.discardReason, '改走更简单路线');
+
+  // 真实跨代（gen-r3 -> gen-r4）必须清空内存 branchesByOrigin 并递增 cache:epoch
+  const epochBefore = onlineEngine.getScopeVersion('cache:epoch');
+  onlineStore.applyBootstrap({
+    generation: 'gen-r4',
+    head_seq: 1,
+    min_seq: 1,
+    hub_rev: 'v2',
+    desk_topics: [],
+    topic_desks: [],
+    projects_summary: [],
+    pending_questions: [],
+    active_runs: [],
+    timers: [],
+  });
+  onlineStore.flush();
+  assert.ok(onlineEngine.getScopeVersion('cache:epoch') > epochBefore);
+  assert.equal(onlineEngine.getBranchForOrigin('t_real'), null);
+
+  // 7) topicRef 中文标点紧跟 URL + 行内含三反引号 + 4 反引号嵌套围栏 + 围栏内行中三反引号不提前闭合
   assert.deepEqual(
     extractTopicNumbers('参见 https://example.com/a，见T123 与 ` ``` ` 后的 T124'),
     [123, 124],
@@ -930,6 +1124,10 @@ test('[防假绿专项] 在线未落盘共创、真实 questions[] 子题键、t
   assert.deepEqual(
     extractTopicNumbers('````md\n```ts\nT125\n```\n````\nT126'),
     [126],
+  );
+  assert.deepEqual(
+    extractTopicNumbers('```md\n行内出现 ``` 不应提前闭合\nT999\n```\nT1000'),
+    [1000],
   );
 });
 

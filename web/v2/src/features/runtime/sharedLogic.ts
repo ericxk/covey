@@ -55,3 +55,15 @@ export function parsePositiveJobId(raw: string | number | undefined | null): str
   if (/^[1-9]\d*$/u.test(trimmed)) return trimmed;
   return null;
 }
+
+/** 统一判断话题 ID 是否属于管家作用域（同时兼容字面量 'butler' 与真实 32 位 hex butler_topic_id）。 */
+export function isButlerTopicId(
+  topicId: string | null | undefined,
+  butlerTopicId?: string | null,
+): boolean {
+  const tid = topicId?.trim();
+  if (!tid) return false;
+  if (tid === 'butler') return true;
+  const realId = butlerTopicId?.trim();
+  return Boolean(realId && tid === realId);
+}

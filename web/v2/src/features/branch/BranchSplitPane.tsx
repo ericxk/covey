@@ -61,6 +61,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
     turns: [],
   };
 
+  const cacheEpoch = useWorkspaceScope('cache:epoch');
   const isPersistedBranch = Boolean(branch.persisted);
   // 落盘后的共创话题同步订阅 REST 轮次缓存与 EntityStore turn 实体，避免在线对话流永久空白
   const branchTurnsVer = useWorkspaceScope(
@@ -69,16 +70,17 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   const liveBranchTurns = useTopicTurns(isPersistedBranch ? branch.id : null, isPersistedBranch);
 
   React.useEffect(() => {
-    if (!isPersistedBranch || engine.isMockOnly()) return undefined;
+    void cacheEpoch;
+    if (!isPersistedBranch || engine.isDemoOrMock()) return undefined;
     const ctrl = new AbortController();
     void engine.loadTopicTurns(branch.id, ctrl.signal);
     return () => ctrl.abort();
-  }, [branch.id, engine, isPersistedBranch]);
+  }, [branch.id, cacheEpoch, engine, isPersistedBranch]);
 
   const displayTurns = React.useMemo(() => {
     void branchTurnsVer;
     void liveBranchTurns;
-    if (engine.isMockOnly() || !isPersistedBranch) {
+    if (engine.isDemoOrMock() || !isPersistedBranch) {
       return branch.turns;
     }
     return engine.getTopicTurns(branch.id);
@@ -117,7 +119,7 @@ export function BranchSplitPane({ originTopicId }: { originTopicId: string }): R
   const isDiscarded = branch.state === 'discarded';
   const isMerged = branch.state === 'merged';
   const isLocked = isDiscarded || isMerged;
-  const isUnpersistedOnline = !engine.isMockOnly() && !isPersistedBranch;
+  const isUnpersistedOnline = !engine.isDemoOrMock() && !isPersistedBranch;
   const originRunning = originTopic?.tone === 'running';
   const originWaiting = originTopic?.tone === 'waiting';
   const mergeCheck = validateMergeText(mergeText);

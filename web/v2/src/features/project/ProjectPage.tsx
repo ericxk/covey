@@ -103,25 +103,30 @@ export function ProjectPage(): React.ReactElement {
   const [renameDraft, setRenameDraft] = React.useState('');
   const [renameBusy, setRenameBusy] = React.useState(false);
 
+  const cacheEpoch = useWorkspaceScope('cache:epoch');
   const leadTopicId = engine.getProjectLeadTopicId(projectId);
-  const turnsScopeId = leadTopicId ?? (engine.isMockOnly() ? scopeKey : null);
+  const turnsScopeId = leadTopicId ?? (engine.isDemoOrMock() ? scopeKey : null);
   useWorkspaceScope(turnsScopeId ? `turns:${turnsScopeId}` : 'turns:project_pending');
   const liveLeadTurns = useTopicTurns(leadTopicId, Boolean(leadTopicId));
   void liveLeadTurns;
 
+  const [railHeight, setRailHeight] = React.useState<number | null>(null);
+
   React.useEffect(() => {
+    void cacheEpoch;
     if (!projectId) return undefined;
     const ctrl = new AbortController();
     void engine.loadProjectDetail(projectId, ctrl.signal);
     return () => ctrl.abort();
-  }, [engine, projectId]);
+  }, [cacheEpoch, engine, projectId]);
 
   React.useEffect(() => {
+    void cacheEpoch;
     if (!turnsScopeId) return undefined;
     const ctrl = new AbortController();
     void engine.loadTopicTurns(turnsScopeId, ctrl.signal);
     return () => ctrl.abort();
-  }, [engine, turnsScopeId]);
+  }, [cacheEpoch, engine, turnsScopeId]);
 
   const openTopicRail = React.useCallback(
     (topicId: string, num: number, title: string, splitMode: boolean): void => {
@@ -421,9 +426,13 @@ export function ProjectPage(): React.ReactElement {
 
       <FailedOpsRetryBar />
 
-      {/* 42px 固顶本轮涉及话题速查带（仅专项模式展示，独立窄订阅右栏） */}
+      {/* 固顶本轮涉及话题速查带（仅专项模式展示，独立窄订阅右栏并经 ResizeObserver 同步精确高度） */}
       {!isGroup && detail ? (
-        <ProjectTopicRailBar pills={detail.railTopicNumbers} onOpenTopicRail={openTopicRail} />
+        <ProjectTopicRailBar
+          pills={detail.railTopicNumbers}
+          onOpenTopicRail={openTopicRail}
+          onHeightChange={setRailHeight}
+        />
       ) : null}
 
       {/* 手动分组主体 */}
@@ -449,12 +458,14 @@ export function ProjectPage(): React.ReactElement {
       {/* 专项视图 1：对话与调度 */}
       {!isGroup && tab === 'chat' ? (
         <div
-          className="flex flex-col gap-4"
+          className={cn(
+            'flex flex-col gap-4',
+            detail && detail.railTopicNumbers.length > 0 && 'v2-project-has-rail',
+          )}
           style={
-            {
-              '--v2-project-rail-offset':
-                detail && detail.railTopicNumbers.length > 0 ? '54px' : '0px',
-            } as React.CSSProperties
+            detail && detail.railTopicNumbers.length > 0 && railHeight !== null
+              ? ({ '--v2-project-rail-offset': `${railHeight}px` } as React.CSSProperties)
+              : undefined
           }
         >
           <FailoverBar scopeKey={scopeKey} />

@@ -170,11 +170,16 @@ export function RightRailFeaturePortal(): React.ReactElement | null {
   }, [detachPortal, isMobile, isOpenEnhanced, rail.meta, rail.slot, rail.splitMode, rail.targetId]);
 
   // 挂载/同步受管 Portal：
+  // - 切回非增强槽位（notes/panel）时在 useLayoutEffect 同步拆离 Portal，消除 paint 前一帧闪影；
   // - 将 rail.slot / rail.targetId 纳入依赖，增强槽互切时立刻清理失联引用并隐藏原生 SlotBody 新节点；
   // - 挂仅监听 host 直接子节点的轻量 MutationObserver({ childList: true, subtree: false })；
   // - 严禁将 rail.splitMode 纳入依赖，桌面切换并排/浮层模式时复用同一 Portal 节点保留草稿。
   React.useLayoutEffect(() => {
-    if (!isOpenEnhanced || typeof document === 'undefined') {
+    if (typeof document === 'undefined') return undefined;
+    if (!isOpenEnhanced) {
+      if (rail.slot !== null || !isMobile || prefersReducedMotion()) {
+        detachPortal();
+      }
       return undefined;
     }
 

@@ -121,16 +121,19 @@ const ButlerTrackRow = React.memo(function ButlerTrackRow({
 });
 
 export function ButlerPage(): React.ReactElement {
+  const store = useStore();
+  const { engine, hubClient } = useWorkspace();
+  const realButlerId = engine.getButlerTopicId();
+
+  const cacheEpoch = useWorkspaceScope('cache:epoch');
   useWorkspaceScope('turns:butler');
+  useWorkspaceScope(realButlerId ? `turns:${realButlerId}` : 'turns:butler_real_none');
   useWorkspaceScope('butler:tracks');
   useWorkspaceScope('butler:queued');
   const activeRunIds = useActiveRunIds();
   const activeRunEntities = useEntitiesByIds('turn', activeRunIds);
   void activeRunEntities;
 
-  const store = useStore();
-  const { engine, hubClient } = useWorkspace();
-  const realButlerId = engine.getButlerTopicId();
   const butlerTurnsLiteral = useTopicTurns('butler');
   const butlerTurnsReal = useTopicTurns(realButlerId, Boolean(realButlerId));
   void butlerTurnsLiteral;
@@ -141,12 +144,13 @@ export function ButlerPage(): React.ReactElement {
   const [retryingJobId, setRetryingJobId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    const loadId = realButlerId ?? (engine.isMockOnly() ? 'butler' : null);
+    void cacheEpoch;
+    const loadId = realButlerId ?? (engine.isDemoOrMock() ? 'butler' : null);
     if (!loadId) return undefined;
     const ctrl = new AbortController();
     void engine.loadTopicTurns(loadId, ctrl.signal);
     return () => ctrl.abort();
-  }, [engine, realButlerId]);
+  }, [cacheEpoch, engine, realButlerId]);
 
   const [windowTick, setWindowTick] = React.useState(0);
   const turns = engine.getTopicTurns(realButlerId ?? 'butler');

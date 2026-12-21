@@ -14,6 +14,17 @@
     display: none;
   }
 
+  /* 含顶部话题速查条的专项对话容器：按 pointer 精度给出首帧精确偏移兜底，挂载后由 ResizeObserver 实测同步。 */
+  .v2-project-has-rail {
+    --v2-project-rail-offset: 44px;
+  }
+
+  @media (pointer: coarse) {
+    .v2-project-has-rail {
+      --v2-project-rail-offset: 58px;
+    }
+  }
+
   /* 交付卡顶部粘性出处带：随长文滚动贴顶（避让上方速查条），引用真实 --v2-r-card 圆角令牌。 */
   .v2-sticky-source-bar {
     position: sticky;

@@ -9,6 +9,7 @@ import { useWorkspace } from './WorkspaceContext';
 export {
   TOPIC_STATUS_DOT,
   getTopicStatusDotClass,
+  isButlerTopicId,
   isTopicClosed,
   isTopicInDeskView,
   parsePositiveJobId,

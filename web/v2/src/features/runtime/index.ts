@@ -69,6 +69,7 @@ export { useSharedSecondClock } from './clock';
 export {
   TOPIC_STATUS_DOT,
   getTopicStatusDotClass,
+  isButlerTopicId,
   isTopicClosed,
   isTopicInDeskView,
   parsePositiveJobId,

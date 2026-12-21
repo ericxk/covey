@@ -53,7 +53,7 @@ import {
   projectOnlineWatchersFromStore,
   projectTurnEntityToDetail,
 } from './onlineDetail';
-import { parsePositiveJobId } from './sharedLogic';
+import { isButlerTopicId, parsePositiveJobId } from './sharedLogic';
 import type {
   BranchSessionDetail,
   ButlerQueuedBubble,
@@ -265,6 +265,11 @@ export class MockWorkspaceEngine {
     return this.mockOnly;
   }
 
+  /** 是否处于离线演示或本地模拟态（demoLoaded 或 mockOnly 均启用本地演示数据与对话）。 */
+  isDemoOrMock(): boolean {
+    return this.mockOnly || this.demoLoaded;
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => {
@@ -319,7 +324,13 @@ export class MockWorkspaceEngine {
     this.remoteTopicById.clear();
     this.projectLeadTopicIdByProject.clear();
     this.inflightLoads.clear();
-    this.notifyScopes(Array.from(this.scopeListeners.keys()));
+    this.retryCallbacks.clear();
+    if (!this.demoLoaded) {
+      this.seeds.branchesByOrigin = {};
+    }
+    const scopes = new Set<string>(this.scopeListeners.keys());
+    scopes.add('cache:epoch');
+    this.notifyScopes(Array.from(scopes));
   }
 
   /** 将内置演示数据载入 EntityStore（仅离线演示点击或单测显式调用；不改变 mockOnly 标记）。 */
@@ -381,8 +392,9 @@ export class MockWorkspaceEngine {
       .then((res) => {
         if (epoch !== this.cacheEpoch) return;
         const items = Array.isArray(res?.items) ? res.items : [];
+        const butlerId = this.getButlerTopicId();
         const mapped = items.map((t) =>
-          projectTurnEntityToDetail(t, this.store.getTurnSteps(t.job_key)),
+          projectTurnEntityToDetail(t, this.store.getTurnSteps(t.job_key), butlerId),
         );
         this.remoteTurnsByTopic.set(topicId, mapped);
         this.notifyScopes([`turns:${topicId}`]);
@@ -503,8 +515,9 @@ export class MockWorkspaceEngine {
     if (liveTurns.length === 0) return remote;
     const byId = new Map<string, ConversationTurnDetail>();
     for (const item of remote) byId.set(item.id, item);
+    const butlerId = this.getButlerTopicId();
     for (const t of liveTurns) {
-      const projected = projectTurnEntityToDetail(t, this.store.getTurnSteps(t.job_key));
+      const projected = projectTurnEntityToDetail(t, this.store.getTurnSteps(t.job_key), butlerId);
       const prev = byId.get(t.id);
       byId.set(t.id, prev ? { ...prev, ...projected, text: projected.text || prev.text } : projected);
     }
@@ -583,7 +596,7 @@ export class MockWorkspaceEngine {
         ]
       : this.getStoreTurnsForTopic('butler');
     const dedup = Array.from(new Map(turns.map((t) => [t.id, t])).values());
-    return deriveButlerTracksFromTurns(dedup, this.resumableButlerTracks, this.nowSec());
+    return deriveButlerTracksFromTurns(dedup, this.resumableButlerTracks, this.nowSec(), realButlerId);
   }
 
   getButlerQueued(): readonly ButlerQueuedBubble[] {
@@ -596,7 +609,7 @@ export class MockWorkspaceEngine {
         ]
       : this.getStoreTurnsForTopic('butler');
     const dedup = Array.from(new Map(turns.map((t) => [t.id, t])).values());
-    return deriveButlerQueuedFromTurns(dedup);
+    return deriveButlerQueuedFromTurns(dedup, realButlerId);
   }
 
   getWatchers(topicId?: string | null): readonly WatcherItem[] {
@@ -681,9 +694,56 @@ export class MockWorkspaceEngine {
     }
   }
 
+  /**
+   * 双向兼容从服务端话题实体恢复共创分支元数据：
+   * 1) 原话题挂 branch_topic_id / branch_state；
+   * 2) 后端 web_collect.py 实际路径：分支话题自身挂 branched_from + branch.state（或 branch_state）。
+   */
   private hydrateBranchFromTopicRaw(topic: TopicEntity): void {
     const raw = readAsRecord(topic);
     if (!raw) return;
+
+    // 方向 A：挂在分支话题上的 branched_from + branch.state（后端真实挂载方向）
+    const branchObj = readAsRecord(raw.branch);
+    const branchedFrom =
+      readTrimmedStr(raw.branched_from) ??
+      readTrimmedStr(branchObj?.origin_topic_id) ??
+      readTrimmedStr(branchObj?.from_topic);
+    const stateFromBranch = branchObj?.state ?? raw.branch_state;
+    if (
+      branchedFrom &&
+      (stateFromBranch === 'exploring' ||
+        stateFromBranch === 'merged' ||
+        stateFromBranch === 'discarded')
+    ) {
+      const origin =
+        this.store.getEntity('topic', branchedFrom) ?? this.remoteTopicById.get(branchedFrom);
+      const existing = this.seeds.branchesByOrigin[branchedFrom];
+      if (!existing || existing.state === 'exploring') {
+        const hydrated: BranchSessionDetail = {
+          id: topic.id,
+          originTopicId: branchedFrom,
+          originNumber: origin?.number ?? null,
+          originTitle: origin?.title || '原话题',
+          state: stateFromBranch,
+          quiet: true,
+          persisted: true,
+          excerpt: existing?.excerpt ?? origin?.summary ?? topic.summary ?? '',
+          createdAt: existing?.createdAt ?? topic.updated_at,
+          updatedAt: topic.updated_at,
+          discardReason:
+            readTrimmedStr(branchObj?.discard_reason) ??
+            readTrimmedStr(raw.branch_discard_reason) ??
+            existing?.discardReason,
+          turns: existing?.turns ?? [],
+        };
+        this.seeds.branchesByOrigin[branchedFrom] = hydrated;
+        this.writePersistedBranchState(hydrated);
+      }
+      return;
+    }
+
+    // 方向 B：原话题直接挂 branch_topic_id / branch_state
     const branchId = readTrimmedStr(raw.branch_topic_id) ?? readTrimmedStr(raw.branch_id);
     const branchState = raw.branch_state;
     if (
@@ -718,6 +778,20 @@ export class MockWorkspaceEngine {
     const topic = this.store.getEntity('topic', originTopicId) ?? this.remoteTopicById.get(originTopicId);
     if (topic) {
       this.hydrateBranchFromTopicRaw(topic);
+      if (this.seeds.branchesByOrigin[originTopicId]) {
+        return this.seeds.branchesByOrigin[originTopicId];
+      }
+    }
+    // 兼容扫描实体库与冷缓存中挂有 branched_from === originTopicId 的后端分支话题
+    for (const tid of this.store.getAllTopicIds()) {
+      const candidate = this.store.getEntity('topic', tid);
+      if (candidate) this.hydrateBranchFromTopicRaw(candidate);
+      if (this.seeds.branchesByOrigin[originTopicId]) {
+        return this.seeds.branchesByOrigin[originTopicId];
+      }
+    }
+    for (const candidate of this.remoteTopicById.values()) {
+      this.hydrateBranchFromTopicRaw(candidate);
       if (this.seeds.branchesByOrigin[originTopicId]) {
         return this.seeds.branchesByOrigin[originTopicId];
       }
@@ -792,7 +866,7 @@ export class MockWorkspaceEngine {
     targetRoom?: string;
     expectRev?: number;
   } {
-    if (scopeKey === 'butler') {
+    if (isButlerTopicId(scopeKey, this.getButlerTopicId())) {
       const realButlerId = this.getButlerTopicId();
       const butlerTurns = [
         ...(realButlerId ? this.getStoreTurnsForTopic(realButlerId) : []),
@@ -835,7 +909,7 @@ export class MockWorkspaceEngine {
     opts?: { matchedTurn?: TurnEntity; actionLabel?: string },
   ): { target: HubOpTarget; expectRev?: number } {
     const label = opts?.actionLabel ?? '该操作';
-    if (scopeKey === 'butler') {
+    if (isButlerTopicId(scopeKey, this.getButlerTopicId())) {
       const turnTopicId =
         opts?.matchedTurn?.topic_id && opts.matchedTurn.topic_id !== 'butler'
           ? opts.matchedTurn.topic_id
@@ -1414,7 +1488,12 @@ export class MockWorkspaceEngine {
         {
           scopes: [`turns:${topicId}`, 'butler:tracks'],
           onAfterAck: () => {
-            if (!this.mockOnly && topicId === 'butler' && matchedTurn && matchedTurn.track >= 1) {
+            if (
+              !this.mockOnly &&
+              isButlerTopicId(topicId, this.getButlerTopicId()) &&
+              matchedTurn &&
+              matchedTurn.track >= 1
+            ) {
               const live = matchedTurn.live_state ?? {
                 stage: 'settling' as const,
                 stage_since: now,
@@ -1511,7 +1590,7 @@ export class MockWorkspaceEngine {
           extra.pendingBranchNotes = [];
         }
 
-        if (topicId === 'butler' || topicId.startsWith('project:')) {
+        if (isButlerTopicId(topicId, this.getButlerTopicId()) || topicId.startsWith('project:')) {
           return this.currentCursor();
         }
         const existingTopic = this.store.getEntity('topic', topicId);
@@ -1569,11 +1648,17 @@ export class MockWorkspaceEngine {
       qEntity?.title ||
       questionId
     ).trim();
+    const hasOptions = Boolean(detail && detail.options.length > 0);
     const payload: Record<string, unknown> = { token };
     if (answerValue) {
       payload.answers = { [answerKey]: answerValue };
-    }
-    if (cleanNote) {
+      if (cleanNote) {
+        payload.note = cleanNote;
+      }
+    } else if (!hasOptions && cleanNote) {
+      // 无选项自由文本问题卡：对齐后端 answers.py:575-603，回答正文写入 payload.answers[answerKey]，避免仅传 note 被判跳过不答
+      payload.answers = { [answerKey]: cleanNote };
+    } else if (cleanNote) {
       payload.note = cleanNote;
     }
 

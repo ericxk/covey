@@ -92,24 +92,45 @@ export function splitTopicRefs(source: string): TopicTextSegment[] {
     const runLen = runEnd - i;
 
     if (runLen >= 3) {
-      // 围栏代码块：寻找下一段长度 >= runLen 的反引号串闭合
+      // 围栏代码块：寻找下一段位于行首（至多 3 空格缩进且行尾仅余空白）且长度 >= runLen 的反引号串闭合
       flushPlain(i);
       let j = runEnd;
       let closedEnd = -1;
-      while (j < len) {
-        if (source.charCodeAt(j) !== 96) {
-          j += 1;
-          continue;
+      const nlPos = source.indexOf('\n', runEnd);
+      if (nlPos !== -1) {
+        j = nlPos + 1;
+        while (j < len) {
+          let lineEnd = source.indexOf('\n', j);
+          if (lineEnd === -1) lineEnd = len;
+          let p = j;
+          let spaces = 0;
+          while (p < lineEnd && spaces < 3 && source.charCodeAt(p) === 32 /* space */) {
+            p += 1;
+            spaces += 1;
+          }
+          if (p < lineEnd && source.charCodeAt(p) === 96 /* ` */) {
+            let closeEnd = p + 1;
+            while (closeEnd < lineEnd && source.charCodeAt(closeEnd) === 96) {
+              closeEnd += 1;
+            }
+            if (closeEnd - p >= runLen) {
+              let trail = closeEnd;
+              while (
+                trail < lineEnd &&
+                (source.charCodeAt(trail) === 32 ||
+                  source.charCodeAt(trail) === 9 ||
+                  source.charCodeAt(trail) === 13)
+              ) {
+                trail += 1;
+              }
+              if (trail === lineEnd) {
+                closedEnd = lineEnd < len ? lineEnd + 1 : lineEnd;
+                break;
+              }
+            }
+          }
+          j = lineEnd < len ? lineEnd + 1 : len;
         }
-        let closeEnd = j + 1;
-        while (closeEnd < len && source.charCodeAt(closeEnd) === 96) {
-          closeEnd += 1;
-        }
-        if (closeEnd - j >= runLen) {
-          closedEnd = closeEnd;
-          break;
-        }
-        j = closeEnd;
       }
       if (closedEnd === -1) {
         out.push({ kind: 'text', value: source.slice(i) });

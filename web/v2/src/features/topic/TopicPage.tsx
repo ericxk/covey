@@ -65,6 +65,7 @@ const TopicQuestionItem = React.memo(function TopicQuestionItem({
 
 export function TopicPage(): React.ReactElement {
   const { id: topicId = '' } = useParams<{ id: string }>();
+  const cacheEpoch = useWorkspaceScope('cache:epoch');
   useWorkspaceScope(`turns:${topicId}`);
   useWorkspaceScope(`extra:${topicId}`);
   useWorkspaceScope(`branch:${topicId}`);
@@ -88,46 +89,55 @@ export function TopicPage(): React.ReactElement {
 
   const [remoteTopic, setRemoteTopic] = React.useState<TopicEntity | null>(initialRemote);
   const [loadingRemote, setLoadingRemote] = React.useState(false);
-  const [remoteError, setRemoteError] = React.useState<string | null>(null);
-  const [remoteRetryTick, setRemoteRetryTick] = React.useState(0);
+  // 绑定 topicId 防冷话题 A 报错或重试后切换冷话题 B 首帧误闪旧状态
+  const [remoteErrorState, setRemoteErrorState] = React.useState<{
+    topicId: string;
+    message: string;
+  } | null>(null);
+  const [remoteRetryState, setRemoteRetryState] = React.useState<{
+    topicId: string;
+    count: number;
+  }>({ topicId, count: 0 });
+  const remoteError = remoteErrorState?.topicId === topicId ? remoteErrorState.message : null;
+  const remoteRetryCount = remoteRetryState.topicId === topicId ? remoteRetryState.count : 0;
   const liveTopicTurns = useTopicTurns(topicId);
   void liveTopicTurns;
 
   React.useEffect(() => {
-    setRemoteRetryTick(0);
     const stateTopic =
       (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
     if (stateTopic && stateTopic.id === topicId) {
       setRemoteTopic(stateTopic);
-      setRemoteError(null);
+      setRemoteErrorState((cur) => (cur?.topicId === topicId ? null : cur));
       return;
     }
     const cached = engine.getCachedTopic(topicId);
     setRemoteTopic(cached);
-    setRemoteError(null);
-  }, [engine, location.state, topicId]);
+    setRemoteErrorState((cur) => (cur?.topicId === topicId ? null : cur));
+  }, [cacheEpoch, engine, location.state, topicId]);
 
   // 本地 EntityStore 未命中时按需只读拉取冷话题（不把 remoteTopic 入依赖防冷切冷中止重发，不污染 seq）
   React.useEffect(() => {
+    void cacheEpoch;
     if (storeTopic || !topicId) {
       setLoadingRemote(false);
-      setRemoteError(null);
+      setRemoteErrorState((cur) => (cur?.topicId === topicId ? null : cur));
       return undefined;
     }
     const stateTopic =
       (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
     if (
-      remoteRetryTick === 0 &&
+      remoteRetryCount === 0 &&
       ((stateTopic && stateTopic.id === topicId) || engine.getCachedTopic(topicId))
     ) {
       setLoadingRemote(false);
       return undefined;
     }
-    if (engine.isMockOnly()) return undefined;
+    if (engine.isDemoOrMock()) return undefined;
 
     const ctrl = new AbortController();
     setLoadingRemote(true);
-    setRemoteError(null);
+    setRemoteErrorState((cur) => (cur?.topicId === topicId ? null : cur));
     engine
       .loadTopic(topicId, ctrl.signal)
       .then((found) => {
@@ -135,25 +145,29 @@ export function TopicPage(): React.ReactElement {
         if (found) {
           setRemoteTopic(found);
         } else {
-          setRemoteError('找不到该话题的记录');
+          setRemoteErrorState({ topicId, message: '找不到该话题的记录' });
         }
       })
       .catch((err) => {
         if (ctrl.signal.aborted) return;
-        setRemoteError(err instanceof Error ? err.message : '加载话题失败');
+        setRemoteErrorState({
+          topicId,
+          message: err instanceof Error ? err.message : '加载话题失败',
+        });
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoadingRemote(false);
       });
     return () => ctrl.abort();
-  }, [engine, location.state, remoteRetryTick, storeTopic, topicId]);
+  }, [cacheEpoch, engine, location.state, remoteRetryCount, storeTopic, topicId]);
 
   React.useEffect(() => {
+    void cacheEpoch;
     if (!topicId) return undefined;
     const ctrl = new AbortController();
     void engine.loadTopicTurns(topicId, ctrl.signal);
     return () => ctrl.abort();
-  }, [engine, topicId]);
+  }, [cacheEpoch, engine, topicId]);
 
   const cachedRemote = remoteTopic?.id === topicId ? remoteTopic : engine.getCachedTopic(topicId);
   // 若稀疏 delta 先抵达且标题/编号尚未补全，保留冷话题已拉到的标题与 T 号防抹空
@@ -187,7 +201,7 @@ export function TopicPage(): React.ReactElement {
   const [renameBusy, setRenameBusy] = React.useState(false);
 
   const awaitingRemoteFetch = Boolean(
-    !topic && topicId && !engine.isMockOnly() && !remoteError,
+    !topic && topicId && !engine.isDemoOrMock() && !remoteError,
   );
 
   if (!topic) {
@@ -211,7 +225,12 @@ export function TopicPage(): React.ReactElement {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => setRemoteRetryTick((n) => n + 1)}
+            onClick={() =>
+              setRemoteRetryState((cur) => ({
+                topicId,
+                count: cur.topicId === topicId ? cur.count + 1 : 1,
+              }))
+            }
           >
             <RotateCcw className="size-3.5" />
             <span>重新加载</span>
@@ -352,7 +371,13 @@ export function TopicPage(): React.ReactElement {
                 onClick={() => handleOpenBranchSplit()}
               >
                 <GitBranch className="size-3.5" />
-                <span>{branch?.state === 'exploring' ? '继续共创分屏' : '开启静默共创'}</span>
+                <span>
+                  {branch?.state === 'exploring'
+                    ? '继续共创分屏'
+                    : branch?.state === 'merged'
+                      ? '查看已并回共创'
+                      : '开启静默共创'}
+                </span>
               </Button>
             ) : branch?.state === 'discarded' ? (
               <Badge tone="neutral" data-branch-discarded-badge="true">

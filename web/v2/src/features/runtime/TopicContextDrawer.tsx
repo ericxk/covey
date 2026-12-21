@@ -26,6 +26,7 @@ export function TopicContextDrawer({
   closeOverlayOnNavigate: boolean;
   railMeta?: Record<string, unknown>;
 }): React.ReactElement {
+  const cacheEpoch = useWorkspaceScope('cache:epoch');
   useWorkspaceScope(`turns:${topicId}`);
   const liveTurns = useTopicTurns(topicId);
   void liveTurns;
@@ -44,10 +45,11 @@ export function TopicContextDrawer({
   }, [topicId]);
 
   React.useEffect(() => {
+    void cacheEpoch;
     const ctrl = new AbortController();
     void engine.loadTopicTurns(topicId, ctrl.signal);
     return () => ctrl.abort();
-  }, [engine, topicId]);
+  }, [cacheEpoch, engine, topicId]);
 
   const fallbackMeta = railMeta?.fallbackTopic as
     | { title?: string; summary?: string; tone?: string; custody?: string }

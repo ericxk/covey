@@ -15,7 +15,7 @@ import type {
 import type { EntityStore } from '@v2/store';
 import { truncateByCodePoints } from '../branch/branchLogic';
 import { resolveFiveLevelQuestionSources } from '../links/topicRef';
-import { parsePositiveJobId } from './sharedLogic';
+import { isButlerTopicId, parsePositiveJobId } from './sharedLogic';
 import type {
   ButlerQueuedBubble,
   ButlerTrackInfo,
@@ -68,6 +68,7 @@ export function extractNumericJobIdFromTurn(turn: TurnEntity): string {
 export function projectTurnEntityToDetail(
   turn: TurnEntity,
   steps?: readonly TurnStepEntity[],
+  butlerTopicId?: string | null,
 ): ConversationTurnDetail {
   const extra = turn as unknown as Record<string, unknown>;
   const rawRole = extra.role;
@@ -75,12 +76,11 @@ export function projectTurnEntityToDetail(
     rawRole === 'owner' || rawRole === 'dispatch' ? rawRole : 'agent';
   const text = typeof extra.text === 'string' ? extra.text : '';
   const failureReason = asString(extra.failure_reason) ?? asString(extra.failureReason);
-  const trackLabel =
-    turn.topic_id === 'butler'
-      ? turn.track === 0
-        ? '当前对话'
-        : `并行事项 ${turn.track}`
-      : undefined;
+  const trackLabel = isButlerTopicId(turn.topic_id, butlerTopicId)
+    ? turn.track === 0
+      ? '当前对话'
+      : `并行事项 ${turn.track}`
+    : undefined;
 
   return {
     id: turn.id,
@@ -102,17 +102,18 @@ export function projectTurnEntityToDetail(
   };
 }
 
-/** 从 EntityStore 真实活跃轮次直接派生管家同时在做的事（空白工作区返回空数组）。 */
+/** 从 EntityStore 真实活跃轮次直接派生管家同时在做的事（兼容字面量 'butler' 与真实 butler_topic_id）。 */
 export function deriveButlerTracksFromTurns(
   turns: readonly TurnEntity[],
   resumableByKey: ReadonlyMap<string, ButlerTrackInfo>,
   nowSec: number,
+  butlerTopicId?: string | null,
 ): ButlerTrackInfo[] {
   const result: ButlerTrackInfo[] = [];
   const seenKeys = new Set<string>();
 
   for (const turn of turns) {
-    if (turn.topic_id !== 'butler') continue;
+    if (!isButlerTopicId(turn.topic_id, butlerTopicId)) continue;
     if (turn.status !== 'running' && turn.status !== 'cancel_requested') continue;
     seenKeys.add(turn.job_key);
     const live = turn.live_state ?? {
@@ -145,10 +146,13 @@ export function deriveButlerTracksFromTurns(
   return result.sort((a, b) => a.track - b.track || a.startedAt - b.startedAt);
 }
 
-/** 从 EntityStore 真实排队轮次直接派生管家排队气泡（空白工作区返回空数组）。 */
-export function deriveButlerQueuedFromTurns(turns: readonly TurnEntity[]): ButlerQueuedBubble[] {
+/** 从 EntityStore 真实排队轮次直接派生管家排队气泡（兼容字面量 'butler' 与真实 butler_topic_id）。 */
+export function deriveButlerQueuedFromTurns(
+  turns: readonly TurnEntity[],
+  butlerTopicId?: string | null,
+): ButlerQueuedBubble[] {
   const queued = turns
-    .filter((t) => t.topic_id === 'butler' && t.status === 'queued')
+    .filter((t) => isButlerTopicId(t.topic_id, butlerTopicId) && t.status === 'queued')
     .sort((a, b) => a.started_at - b.started_at || a.id.localeCompare(b.id));
   return queued.map((t, idx) => {
     const extra = t as unknown as Record<string, unknown>;
@@ -215,7 +219,9 @@ export function projectOnlineQuestionDetail(
       options.push({
         id: asString(row.id) ?? `opt_${i + 1}`,
         label,
-        recommended: Boolean(row.recommended),
+        // 兼容后端布尔 recommended 与 label 末尾「（推荐）」/「(推荐)」后缀
+        recommended:
+          Boolean(row.recommended) || /（推荐）\s*$/u.test(label) || /\(推荐\)\s*$/u.test(label),
         description: asString(row.description),
         costIfNot: asString(row.cost_if_not) ?? asString(row.costIfNot),
       });
