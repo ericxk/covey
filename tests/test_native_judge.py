@@ -721,7 +721,7 @@ class RoutingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for apps, want in (({"claude": claude, "codex": codex, "agy": agy}, "claude"),
                                ({"codex": codex, "agy": agy}, "codex"), ({"agy": agy, "dsh": dsh}, "agy")):
-                with self.subTest(apps=sorted(apps)), mock.patch.object(assist, "ready", return_value=""):
+                with self.subTest(apps=sorted(apps)):
                     self.assertEqual(assist.route(topics_with(Path(tmp), apps)).harness, want)
             self.assertEqual(assist.route(topics_with(Path(tmp), {"dsh": dsh})).why, "not_one_shot")
             self.assertEqual(assist.route(topics_with(Path(tmp), {})).why, "no_backend")

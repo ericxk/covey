@@ -98,13 +98,13 @@ from collections import namedtuple
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.app import binding_switch, butler_harness
+from covey.app import availability, binding_switch, butler_harness
 from covey.app.panels import revisits
 from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_end, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
 from covey.core import (avatars, board_read, collab, collab_records, desk_state, fact_check, failure, file_cache, job_archive, project_actions,
-                        project_checklist, projects, quota_hold, topic_first, triage, turn_source, waiting)
+                        project_checklist, projects, topic_first, triage, turn_source, waiting)
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owner_stopped, read_job_record, topic_job_records,
@@ -2165,8 +2165,9 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
       receipt that came meanwhile in one turn. One overdue by LIMIT_REST holds no more (its tick may be gone).
     - ``rest``: it failed so with no retry to come (the ladder ran out, its Harness retries none): until LIMIT_REST
       after it ended.
-    - ``quota``: the lead's model draws on a gateway quota that is held (core/quota_hold.py ``blocks``): its turn would
-      fail before it starts. Until the reset; the hold itself is checked again RECHECK after it was last found spent.
+    - ``quota``: the lead's model draws on a gateway quota that is held (app/availability.py ``evaluate`` for a lead's
+      wake: core/quota_hold.py ``blocks``): its turn would fail before it starts. Until the reset; the hold itself is
+      checked again RECHECK after it was last found spent.
     - ``down``: the lead's latest turn did not start, or failed as the next one would (``stuck``; ``backend_down``,
       2026-11-26 10:57: a Claude Code on the remote
       machine that its login check could not reach, a wake every 10 s, each telling the owner 后端暂不可用 with a
@@ -2226,8 +2227,8 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
                 return "retry", due
             if not state and now - ended < LIMIT_REST:
                 return "rest", ended + LIMIT_REST
-    found = quota_hold.blocks(state_dir, data.get("harness_id"), data.get("model"), now)
-    return ("quota", float(found[1]["reset_at"])) if found is not None else ("", 0.0)
+    found = availability.evaluate(state_dir, data.get("harness_id"), data.get("model"), caller="lead_wake", now=now)
+    return ("quota", found.reset_at) if not found.usable else ("", 0.0)
 
 
 def backend_down(job) -> bool:

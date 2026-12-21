@@ -378,8 +378,7 @@ class AvailabilityTest(DeviceEnv, unittest.TestCase):
         devices.write_hello(self.ctx.state_dir, "gpu1", self.hello)
         with mock.patch.object(availability.shutil, "which", return_value=None), \
                 mock.patch.object(availability.subprocess, "run", side_effect=AssertionError("ran on the hub")):
-            check = availability.check_or_raise("claude", self.ctx)
-            self.assertEqual(check["status"], "configured")
+            self.assertIsNone(availability.check_or_raise("claude", self.ctx))
             self.assertEqual(availability.local_check("codex", self.ctx)["scope"], "device_preflight; model access not probed")
 
     def test_what_the_cached_hello_says_decides(self):
@@ -392,7 +391,7 @@ class AvailabilityTest(DeviceEnv, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "尚未登录"):
             availability.check_or_raise("claude", self.ctx)
         write({"claude": {"found": True, "login": "ok"}})
-        self.assertEqual(availability.check_or_raise("claude", self.ctx)["status"], "configured")
+        self.assertIsNone(availability.check_or_raise("claude", self.ctx))
 
     def test_the_last_minimal_request_that_found_no_login_blocks_too(self):
         devices.write_hello(self.ctx.state_dir, "gpu1", self.hello)
@@ -401,13 +400,15 @@ class AvailabilityTest(DeviceEnv, unittest.TestCase):
         self.assertEqual(availability.local_check("claude", self.ctx)["scope"], "device_probe")
         with self.assertRaisesRegex(ValueError, "尚未登录"):
             availability.check_or_raise("claude", self.ctx)
-        self.assertEqual(availability.check_or_raise("codex", self.ctx)["status"], "configured")
+        self.assertIsNone(availability.check_or_raise("codex", self.ctx))
 
     def test_no_recent_hello_does_not_stop_a_task(self):
-        check = availability.check_or_raise("claude", self.ctx)
+        self.assertIsNone(availability.check_or_raise("claude", self.ctx))
+        check = availability.local_check("claude", self.ctx)
         self.assertEqual((check["status"], check["reason"]), ("unknown", "device_not_checked"))
         devices.write_hello(self.ctx.state_dir, "gpu1", self.hello, now=1.0)  # Long ago.
-        self.assertEqual(availability.check_or_raise("claude", self.ctx)["status"], "unknown")
+        self.assertIsNone(availability.check_or_raise("claude", self.ctx))
+        self.assertEqual(availability.local_check("claude", self.ctx)["status"], "unknown")
 
     def test_a_local_context_is_checked_as_before(self):
         local = make_context(self.root, backend_cmd=["definitely-not-installed-xyz"])

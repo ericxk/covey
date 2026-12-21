@@ -21,7 +21,6 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from covey.app import availability
 from covey.app.binding import STALE_CARD, busy_reason, switch_topic
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
@@ -48,24 +47,25 @@ NOT_MOVED = "本话题没在用备用模型，不用切回。"
 TROUBLE = {"backup_harness_off": "备用模型的 Harness 现在没启用",
            "backup_resting": "备用模型的线路刚报过限流或故障，还在冷却",
            "backup_unavailable": "备用模型的 Harness 现在用不了（刚报过限流、额度用完或没登录）",
-           "backup_quota_held": "备用模型所在网关的额度用完了"}
+           "backup_quota_held": "备用模型所在网关的额度用完了",
+           "backup_model_unavailable": "备用模型用不了（它的网关插件没装或停用了，或供应商已下线）",
+           "backup_gateway_not_ready": "备用模型的网关还没准备好（缺密钥，或插件没有就绪）"}
 
 
 def trouble(topics, state_dir, record, target, now=None) -> str:
     """Why ``target`` cannot take the topic now (a key of TROUBLE, or the backend's refusal), '' when it can: its Harness is
-    enabled, its route does not rest (core/worker_failover.py rest), another Harness/provider is not known unusable now
-    (app/availability.py), its gateway's quota is not held and its backend does not refuse such a turn before it starts."""
+    enabled, its route does not rest (core/worker_failover.py rest), and app/turns/scheduler_failover.py
+    ``backup_usable`` lets it start (app/availability.py ``evaluate``: another Harness's provider not known unusable
+    now, its route and gateway there, its quota not held, its backend not refusing such a turn)."""
     app = topics.apps.get(target.harness)
     if app is None:
         return "backup_harness_off"
     if pool_rules.resting(state_dir, target.harness, target.model, now):
         return "backup_resting"
-    if (target.harness != record.get("backend")
-            and not availability.usable(topics.runtime, state_dir, target.harness, now, model=target.model)):
-        return "backup_unavailable"
     # A lead's backup takes the Bridge's tools as its own model does (core/butler.py Traits requires_bridge_tools).
     tools = butler.traits_at(state_dir, record.get("topic_id"), record.get("chat_id")).requires_bridge_tools
-    ok, why = backup_usable(state_dir, app, pool_rules.triple(target), log=topics.runtime.log, tools=tools)
+    ok, why = backup_usable(state_dir, app, pool_rules.triple(target), runtime=topics.runtime, tools=tools,
+                            other=target.harness != record.get("backend"), now=now)
     return "" if ok else why
 
 

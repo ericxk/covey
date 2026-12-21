@@ -683,6 +683,7 @@ class AntigravityTests(unittest.TestCase):
         """T872, 2026-11-27: "Individual quota reached … Resets in 157h33m41s" was a passing limit, retried every few
         minutes, each failing. It is a spent quota with its reset (app/turns/auto_retry.py retries none that far off), and the
         model's group is held: the next turn on it is refused before it starts, until HOLD_RECHECK passes."""
+        self.enterContext(mock.patch("covey.core.agy_home.signed_in", return_value=True))  # Signed in: only the quota says.
         from covey.backends.agy import accounts
         before = time.time()
         result, *_rest = self.run_agy("quota-days")
@@ -707,6 +708,7 @@ class AntigravityTests(unittest.TestCase):
     def test_native_models_are_never_refused_from_cached_catalog_before_start(self):
         """Cached launch-models/agy.json may lag a login switch or hold a partial native list (e.g. non-Ultra subset):
         never pre-refuse native Antigravity models from the cache before agy itself runs."""
+        self.enterContext(mock.patch("covey.core.agy_home.signed_in", return_value=True))  # Signed in: only the catalog says.
         folder = Path(self.ctx.state_dir) / "launch-models"
         folder.mkdir(parents=True, exist_ok=True)
         # Even a populated partial native list (e.g. missing gemini-4-neon during login-cache window) must not block.
@@ -724,9 +726,11 @@ class AntigravityTests(unittest.TestCase):
     def test_gateway_models_are_refused_only_within_their_providers_cached_catalog(self):
         """Prefixed gateway/extension models are still refused when absent from their own provider's cached entries,
         while a missing provider prefix or native model never triggers a false refusal."""
+        from covey.app import availability
         from covey.core.providers import Provider
         from covey.core import providers as core_providers
 
+        self.enterContext(mock.patch("covey.core.agy_home.signed_in", return_value=True))  # Signed in: only the catalog says.
         folder = Path(self.ctx.state_dir) / "launch-models"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "agy.json").write_text(json.dumps({"models": {
@@ -734,10 +738,13 @@ class AntigravityTests(unittest.TestCase):
         }}))
         # Native model passes through to agy whether the cache has only gateway models or partial native models.
         self.assertIsNone(self.backend.start_refusal(dataclasses.replace(self.ctx, model="gemini-4-neon")))
-        # Missing gateway model is refused when that provider has entries in the catalog.
-        code, words, reset = self.backend.start_refusal(dataclasses.replace(self.ctx, model="acme/removed-model"))
-        self.assertEqual((code, reset), ("model_unavailable", 0.0))
-        self.assertIn("acme/removed-model", words)
+        # A prefix no gateway on agy answers is refused before the backend is asked (app/availability.py: the route),
+        # whatever that provider's cached catalog holds.
+        gone = dataclasses.replace(self.ctx, model="acme/removed-model")
+        self.assertIsNone(self.backend.start_refusal(gone))
+        found = availability.evaluate(gone.state_dir, "agy", gone.model, ctx=gone, backend=self.backend, mode="preflight")
+        self.assertEqual((found.usable, found.code, found.reset_at), (False, "model_unavailable", 0.0))
+        self.assertIn("acme/removed-model", found.detail)
         # Another declared provider with zero entries in the catalog (e.g. temporarily unreachable) is not false-refused.
         other = Provider("other", "agy", "Other", "other/", "gateway")
         with mock.patch.object(core_providers, "PROVIDERS", (*core_providers.PROVIDERS, other)):
@@ -2839,11 +2846,13 @@ class CoordinatorSkillsAndDynamicBudgetTests(unittest.TestCase):
         self.assertIsNone(alert2)
         self.assertEqual(agy_tools.active_left_out(state_dir), [])
 
-    def test_ask_ready_reads_host_local_launch_models_cache_without_legacy_file(self):
+    def test_a_missing_gateway_is_refused_whatever_the_host_local_launch_models_cache_holds(self):
         import shutil
         from types import SimpleNamespace
+        from covey.app import availability
         from covey.backends.agy.bridge import AntigravityBackend
         from covey.core import local_paths
+        from support import make_context
 
         state_dir = self.root / "state-ask-ready"
         state_dir.mkdir()
@@ -2859,13 +2868,16 @@ class CoordinatorSkillsAndDynamicBudgetTests(unittest.TestCase):
         saved = AntigravityBackend()._saved_catalog(SimpleNamespace(state_dir=state_dir))
         self.assertIn("gemini-4-neon", saved)
         self.assertIn("customgw/model-x", saved)
+        ctx = make_context(self.root, state_dir=state_dir)
         with mock.patch("covey.backends.agy.accounts.configured", return_value=False), \
-                mock.patch("covey.backends.agy.accounts.holding", return_value=False), \
+                mock.patch("covey.backends.agy.accounts.holding", return_value=None), \
                 mock.patch("covey.core.agy_home.signed_in", return_value=True):
             # Missing gateway prefix must never bypass into native Google account via stale launch-models cache.
-            self.assertEqual(AntigravityBackend.ask_ready(state_dir, "customgw/model-x"), "model_unavailable")
-            self.assertEqual(AntigravityBackend.ask_ready(state_dir, "gemini-4-neon"), "")
-
+            found = availability.evaluate(state_dir, "agy", "customgw/model-x", ctx=ctx, backend=AntigravityBackend(),
+                                          caller="assist")
+            self.assertEqual((found.usable, found.code, found.reason), (False, "model_unavailable", "missing_gateway"))
+            self.assertTrue(availability.evaluate(state_dir, "agy", "gemini-4-neon", ctx=ctx, backend=AntigravityBackend(),
+                                                  caller="assist").usable)
 
 if __name__ == "__main__":
     unittest.main()

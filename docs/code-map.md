@@ -16,7 +16,7 @@
 | `app/artifact_policy.py` | What of a task's artifacts may be published |
 | `app/artifacts.py` | Publish only explicitly recorded, bounded artifacts of a task |
 | `app/assist.py` | 辅助模型: the one way the Bridge's background model calls go out |
-| `app/availability.py` | Separate local backend readiness from recently observed model access |
+| `app/availability.py` | Whether a Harness on a model may take work now |
 | `app/binding.py` | A topic's binding (Harness, model, budget, work mode and place) and what may change it |
 | `app/binding_switch.py` | 换配置 of a topic that has a turn queued or running, for an ordinary topic and a project's lead alike |
 | `app/butler_harness.py` | Which Harness the butler runs on, and with it a project's lead: the one the settings name when they name one |

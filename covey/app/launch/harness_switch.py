@@ -87,8 +87,9 @@ NO_LEAD_MODEL = "现在没有能当负责人的模型：要能接 Bridge 工具�
 
 def other_harness_key(topics, state_dir, sel, topic) -> str:
     """The menu entry 换个 Harness preselects (#36): the first in the card's order (the chat's recent ones first,
-    app/launch/preselection.py switch_selection) on another Harness than the topic's that can take a task now
-    (app/availability.py usable); '' for none. The owner still confirms the switch."""
+    app/launch/preselection.py switch_selection) on another Harness than the topic's whose model can take a task now
+    (app/availability.py ``evaluate`` for the 换配置 hint: its route, the watch's last preflight, a recent limit or failure
+    on its provider, its gateway); '' for none. The owner still confirms the switch."""
     from covey.app import availability
     from covey.core.menu_choice import harness_of
 
@@ -98,10 +99,10 @@ def other_harness_key(topics, state_dir, sel, topic) -> str:
         if name == topic.get("harness_id"):
             continue
         model = str(entry.get("model") or "")
-        cache_key = (name, model)
-        if cache_key not in usable:
-            usable[cache_key] = availability.usable(topics.runtime, state_dir, name, model=model)
-        if usable[cache_key]:
+        if (name, model) not in usable:
+            usable[name, model] = availability.evaluate(state_dir, name, model, runtime=topics.runtime,
+                                                        caller="switch_hint").usable
+        if usable[name, model]:
             return key
     return ""
 

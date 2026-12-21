@@ -18,6 +18,7 @@ from collections.abc import Callable
 from itertools import islice
 from pathlib import Path
 
+from covey.app import availability
 from covey.app.turns import (fact_bounce, home_turn, question_bounce, quota_failure, repos_turn, scope_turn, subagent_recovery,
                               tool_limits)
 from covey.app.launch import repo_peers, workspace_gists
@@ -53,7 +54,7 @@ from covey.core import principles as owner_principles
 from covey.core.butler import is_butler_topic, is_lead, traits
 from covey.core.metrics import mark
 from covey.core.proxy import brief_history, owner_turn_note
-from covey.core.result import ERROR_CODES, ExecutionOutcome
+from covey.core.result import ExecutionOutcome
 from covey.core.limit_reset import REGION_400_DELAY, is_region_400
 from covey.core.reply_state import START_GENERATION
 from covey.core.saved_results import consume_paused_question_answer, current_generation, observe_verified_reply
@@ -696,8 +697,9 @@ class Runs:
 
     def _refusal(self, ctx: BridgeContext, session_id: str | None, job: ReplyJob | None = None) -> RunResult | None:
         """The failed result of a turn that may not start (its workdir is missing, a member's read-only turn on a
-        Harness that cannot hold it, a spent quota), or None when it may. A device's directory is the device's to answer
-        (``_device_refusal``); the hub's stand-in never exists."""
+        Harness that cannot hold it, or what app/availability.py ``evaluate`` says of a task on any Harness: its model's
+        route gone, its gateway not ready or its quota spent, the backend's own refusal), or None when it may. A
+        device's directory is the device's to answer (``_device_refusal``); the hub's stand-in never exists."""
         if ctx.device:
             detail = self._device_refusal(ctx, job)
             if detail:
@@ -715,36 +717,16 @@ class Runs:
             # A turn held to reading never runs where it could do more (app/turns/tool_limits.py refusal).
             outcome = ExecutionOutcome("failed", "read_only_refused", cleanup_confirmed=True, protection_confirmed=True)
             return RunResult(outcome.summary(refused), session_id, True, None, outcome, failure_detail=refused)
-        found = quota_hold.blocks(ctx.state_dir, self.harness.spec.name, ctx.model)
-        if found:
-            # A gateway's quota spent until its reset: the turn would only fail the same way, minutes later.
-            refused = quota_hold.failure_words(*found)
-            reset_at = float(found[1].get("reset_at") or 0)
-            outcome = ExecutionOutcome("failed", "quota_exhausted", cleanup_confirmed=True, protection_confirmed=True)
-            return RunResult(refused, session_id, True, None, outcome, failure_detail=refused,
-                             limit={"reset_at": reset_at} if reset_at > 0 else None)
-        found = self._backend_refusal(ctx)
-        if found:
-            # The Harness knows the turn would only fail (its model gone from the account, its quota held, T872).
-            code, refused, reset, *more = found
-            outcome = ExecutionOutcome("failed", code, cleanup_confirmed=True, protection_confirmed=True)
-            said = more[0] if more and isinstance(more[0], dict) else {}  # The limit's other fields (agy's model group).
-            return RunResult(outcome.summary(refused), session_id, True, None, outcome, failure_detail=refused,
-                             limit={**said, "reset_at": reset} if reset else None)
+        found = availability.evaluate(ctx.state_dir, self.harness.spec.name, ctx.model, runtime=self.runtime, ctx=ctx,
+                                      backend=self.harness.backend, mode="preflight", caller="task")
+        if not found.usable:
+            # The turn would only fail, minutes later: its model's route is gone, its gateway is not ready or its quota is
+            # spent until its reset, or the Harness knows (its model gone from the account, its quota held, T872).
+            outcome = ExecutionOutcome("failed", found.code, cleanup_confirmed=True, protection_confirmed=True)
+            said = found.detail if found.reason == availability.QUOTA_HELD else outcome.summary(found.detail)
+            return RunResult(said, session_id, True, None, outcome, failure_detail=found.detail,
+                             limit={**dict(found.meta), "reset_at": found.reset_at} if found.reset_at > 0 else None)
         return None
-
-    def _backend_refusal(self, ctx: BridgeContext):
-        """The backend's own refusal of the turn (BackendRuntime.start_refusal), or None; one that fails is none."""
-        check = getattr(self.harness.backend, "start_refusal", None)
-        try:
-            found = check(ctx) if callable(check) else None
-        except Exception as exc:  # noqa: BLE001 - a check never stops a turn
-            self.runtime.log(f"start check of {self.harness.spec.name} failed: {type(exc).__name__}")
-            return None
-        if (not isinstance(found, tuple) or len(found) not in (3, 4) or found[0] not in ERROR_CODES or not found[0]
-                or not isinstance(found[1], str)):
-            return None
-        return found
 
     def _limit_refusal(self, ctx: BridgeContext) -> str:
         """Why the turn may not start for its limit (app/turns/tool_limits.py refusal), or '' when it may."""

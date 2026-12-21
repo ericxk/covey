@@ -1401,14 +1401,14 @@ class AssistExitTest(unittest.TestCase):
         self.assertIn("def allowed(", source)
 
     def test_availability_and_external_provider_rules_have_one_source_of_truth(self):
-        """assist.unusable delegates to availability.unusable_reason instead of keeping a second copy of preflight and
-        observation filtering; external-provider and route checks go through core/model_route.py resolve_route."""
+        """The 辅助模型 asks app/availability.py ``evaluate`` instead of keeping a second copy of preflight, observation
+        and readiness rules; external-provider and route checks go through core/model_route.py resolve_route."""
         assist_src = read(PACKAGE / "app" / "assist.py")
-        self.assertIn("unusable_reason(", assist_src)
-        self.assertNotIn("NOT_NOW_SECONDS", assist_src)
-        self.assertNotIn("own_login", assist_src)
+        self.assertIn("availability.evaluate(", assist_src)
+        for gone in ("NOT_NOW_SECONDS", "own_login", "def unusable(", "def ready(", "ask_ready"):
+            self.assertNotIn(gone, assist_src)
         avail_src = read(PACKAGE / "app" / "availability.py")
-        self.assertIn("def unusable_reason(", avail_src)
+        self.assertIn("def evaluate(", avail_src)
         self.assertIn("resolve_route(", avail_src)
 
     def test_every_feature_is_asked_through_the_exit(self):

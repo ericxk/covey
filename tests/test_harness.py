@@ -393,7 +393,7 @@ class ClaudeBackendTest(unittest.TestCase):
             during = []  # S35 #930: a task starting while the minute's watch re-ran it ran its own (2 s).
             checked.side_effect = lambda argv, **_: during.append(availability.check_or_raise("claude", ctx)) or run(argv)
             availability.local_check("claude", ctx)
-            self.assertEqual((checked.call_count, during[0]["scope"]), (3, "local_preflight; login check reused"))
+            self.assertEqual((checked.call_count, during), (3, [None]))  # The last pass reused: not refused.
             checked.side_effect = run
             status["loggedIn"] = False  # The minute's watch sees the logout: the next task is refused.
             self.assertEqual(availability.local_check("claude", ctx)["reason"], "authentication")

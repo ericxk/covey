@@ -10,10 +10,11 @@ every feature (T924, the owner: 这块不用分开): no light model is picked fo
 
 - 不用模型 (``off``): no call at all; each feature has its own way without one (分流: a new track; 整理专项: no scheduled
   run, a run the owner starts says why; 记忆自己长: the checkpoint's 以后/别再 rule records the owner's corrections).
-- A Harness named: that one only, on the model and budget named with it ('' each: the Harness's own). Not enabled, unable to answer one question by itself, unusable now (the availability
-  watch's last preflight and the latest task outcomes the Bridge holds in memory, app/availability.py), not signed in
-  (Antigravity), broken for the background (core/assist.py ``breakers``), cooling for this feature or gated for the day:
-  no call, and the reason says so. Never another Harness.
+- A Harness named: that one only, on the model and budget named with it ('' each: the Harness's own). Not enabled, unable to answer one question by itself, unusable now (app/availability.py
+  ``evaluate`` for the 辅助模型: its route, the availability watch's last preflight, the latest task outcomes the Bridge
+  holds in memory that are not a passing limit, its gateway's readiness and quota, the backend's own refusal such as
+  Antigravity's sign-in and accounts), broken for the background (core/assist.py ``breakers``), cooling for this feature or
+  gated for the day: no call, and the reason says so. Never another Harness.
 - 自动（跟随管家）: the butler's Harness while the butler or projects are on (core/butler.py ``enabled``; a project's lead
   runs on the same, T982), then the Harness of 新话题默认 where the settings name one (none named: the Bridge's default
   Harness), each with that setting's model and budget (``follow``, ``effort``: the butler's gemini-4-neon at xhigh is asked
@@ -43,18 +44,18 @@ import time
 from pathlib import Path
 from typing import Callable
 
+from covey.app import availability
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
-from covey.core import budgets, butler, butler_settings, gates, gateways, projects
-from covey.core.harness import backend_capability_contexts, context_for_model, provides
+from covey.core import budgets, butler, butler_settings, gateways, projects
+from covey.core.harness import backend_capability_contexts, context_for_model
 from covey.core.defaults import budget_of
 
 CLAUDE = track_judge.CLAUDE
 AUTO, NONE = "auto", "none"  # The setting's two choices that are not a Harness (the cards' and the page's values).
 MAX_TRIES = 2
 SETTINGS_SECONDS = 5.0  # How long a read of main-thread.json is trusted (a write here forgets it at once).
-READY_SECONDS = 60.0  # How long Antigravity's sign-in check is trusted.
 
 
 @dataclasses.dataclass(frozen=True)
@@ -147,7 +148,6 @@ def name_of(harness, apps=None) -> str:
 
 _lock = threading.Lock()
 _settings: dict = {}  # state directory -> (monotonic time, Settings)
-_ready: dict = {}  # (state directory, harness, model) -> (monotonic time, reason)
 
 
 def settings_of(state, *, fresh=False):
@@ -164,10 +164,11 @@ def settings_of(state, *, fresh=False):
 
 
 def forget() -> None:
-    """This process's memory of the settings and the sign-in checks gone (a settings change, tests)."""
+    """This process's memory of the settings, and the availability checks it keeps (app/availability.py), gone (a
+    settings change, tests)."""
     with _lock:
         _settings.clear()
-        _ready.clear()
+    availability.forget()
     records.forget()
 
 
@@ -205,34 +206,6 @@ def tools_of(apps, name, model: str = ""):
         if track_judge.native(backend, candidate) or track_judge.bridge_one_shot(backend, candidate):
             return backend, candidate
     return None, None
-
-
-def unusable(runtime, name, now=None, model: str = "") -> str:
-    """Why the Harness ``name`` (scoped to ``model``'s provider) cannot take a call now as far as the Bridge's memory
-    says ('' it can), delegated to ``app/availability.py unusable_reason``. No file is read: the 分流 of every butler
-    message asks this."""
-    from covey.app.availability import unusable_reason
-    health = getattr(runtime, "availability_health", None) or {}
-    return unusable_reason(health.get("preflight"), health.get("observations"), name, now, model=model, default_own=True)
-
-
-def ready(state, name, ctx, backend=None, model: str = "") -> str:
-    """The readiness of a Harness that says it before it is chosen ('' ready, or one that does not: core/gates.py
-    ASK_READY, ``backend.ask_ready(state, model)``: Antigravity's login and account-pool quota for native models, or
-    gateway quota/availability for prefixed models). Read at most once a READY_SECONDS per (state, harness, model)."""
-    if ctx is None or backend is None or not provides(backend, ctx, gates.ASK_READY):
-        return ""
-    model = str(model or "")
-    key = (str(state), name, model)
-    now = time.monotonic()
-    with _lock:
-        held = _ready.get(key)
-        if held is not None and now - held[0] < READY_SECONDS:
-            return held[1]
-    reason = str(backend.ask_ready(state, model) or "")
-    with _lock:
-        _ready[key] = (time.monotonic(), reason)
-    return reason
 
 
 def lane_for(choice, feature):
@@ -281,12 +254,9 @@ def check(state, runtime, apps, name, feature, *, manual, data, now=None, follow
         return "not_enabled", "", None, ""
     if backend is None:
         return "not_one_shot", "", None, ""
-    bad = unusable(runtime, name, now, model=follow)
-    if bad:
-        return "unusable", bad, None, ""
-    bad = ready(state, name, ctx, backend, follow)
-    if bad:
-        return "unusable", bad, None, ""
+    found = availability.evaluate(state, name, follow, runtime=runtime, ctx=ctx, backend=backend, caller="assist", now=now)
+    if not found.usable:
+        return "unusable", found.code, None, ""
     if not marked(data, name):
         return "", "", None, ""
     lane = lane_for(Choice(name, backend, ctx, follow), feature)

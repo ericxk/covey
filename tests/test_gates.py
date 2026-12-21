@@ -64,8 +64,7 @@ MODES = {"codex": {"question_mode": gates.PAUSED, "images": (0, 0)}, "agy": {"st
 # The backend attribute each optional method is (``provides``); stop_command is its run handle's.
 METHODS = {gates.HANDOFF_SUMMARY: "handoff_summary", gates.SESSION_DIGEST: "session_digest",
            gates.SUBAGENT_REPORT: "subagent_report", gates.FORK_AT: "rewind_point", gates.COMPACT_SESSION: "compact_session",
-           gates.ONE_SHOT: "one_shot", gates.ACCOUNT_POOL: "account_pool", gates.ASK_READY: "ask_ready",
-           gates.QUOTA_SOURCE: "quota_source"}
+           gates.ONE_SHOT: "one_shot", gates.ACCOUNT_POOL: "account_pool", gates.QUOTA_SOURCE: "quota_source"}
 
 
 def caps(name, ctx=HERE):
@@ -239,24 +238,27 @@ class ReadersTest(unittest.TestCase):
         self.assertEqual(assist.tools_of({"claude": bare}, "claude"), (None, None))  # A name alone is nothing.
         self.assertFalse(track_judge.bridge_one_shot(CodexBackend(), ctx))  # Its own ask_once.
 
-    def test_a_harness_says_its_sign_in_before_a_question_only_where_it_declares_it(self):
-        from covey.app import assist
-        ctx = make_context(Path("/x"))
+    def test_a_harness_says_its_sign_in_before_a_question_through_its_start_check(self):
+        from covey.app import assist, availability
+        assist.forget()
         with tempfile.TemporaryDirectory() as state, \
-                mock.patch.object(AntigravityBackend, "ask_ready", return_value="not_signed_in") as ready:
-            self.assertEqual(assist.ready(state, "agy", ctx, AntigravityBackend()), "not_signed_in")
-            ready.assert_called_once_with(state, "")
-            ready.return_value = ""
-            self.assertEqual(assist.ready(state, "agy", ctx, AntigravityBackend(), "flux/gemini-4-neon"), "")
-            ready.assert_called_with(state, "flux/gemini-4-neon")
-            self.assertEqual(assist.ready(state + "-c", "codex", ctx, CodexBackend()), "")
-            self.assertEqual(assist.ready(state + "-n", "agy", ctx, None), "")
-        with mock.patch("covey.backends.agy.accounts.configured", return_value=True), \
-                mock.patch("covey.backends.agy.accounts.load", return_value=["主号"]), \
-                mock.patch("covey.backends.agy.accounts.Records") as records, \
-                mock.patch("covey.backends.agy.accounts.held", return_value=True):
-            records.return_value.read.return_value = {}
-            self.assertEqual(AntigravityBackend.ask_ready("/absolute/state"), "quota_exhausted")
+                mock.patch("covey.backends.agy.accounts.configured", return_value=False), \
+                mock.patch("covey.core.agy_home.signed_in", return_value=False) as signed:
+            ctx = make_context(Path(state))
+            found = availability.evaluate(state, "agy", "", ctx=ctx, backend=AntigravityBackend(), caller="assist")
+            self.assertEqual((found.usable, found.code, found.reason), (False, "authentication_error", "backend_refusal"))
+            signed.assert_called_once()
+            # Codex has no start check at all (a gateway model on agy: tests/test_availability.py).
+            self.assertTrue(availability.evaluate(state, "codex", "", ctx=ctx, backend=CodexBackend(), caller="assist").usable)
+            signed.assert_called_once()
+        with tempfile.TemporaryDirectory() as state, \
+                mock.patch("covey.backends.agy.accounts.configured", return_value=True), \
+                mock.patch("covey.backends.agy.accounts.refusal",
+                           return_value={"detail": "两个号的 gemini 额度都用完了", "reset_at": 0.0, "group": "gemini"}):
+            found = availability.evaluate(state, "agy", "gemini-4-neon", ctx=make_context(Path(state)),
+                                          backend=AntigravityBackend(), caller="assist")
+            self.assertEqual((found.usable, found.code), (False, "quota_exhausted"))
+        assist.forget()
 
     def test_a_switch_asks_for_a_summary_only_of_a_harness_that_writes_one(self):
         for name, cls in CORE.items():

@@ -657,7 +657,8 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
             harness=SimpleNamespace(context=self.ctx),
         )
         with mock.patch.object(butler_harness, "takes_tools", return_value=True):
-            usable, _ = turn_failover.backup_usable(self.ctx.state_dir, broken_app, backup, log=logs.append)
+            usable, _ = turn_failover.backup_usable(self.ctx.state_dir, broken_app, backup,
+                                                    runtime=SimpleNamespace(log=logs.append))
         self.assertTrue(usable)
         self.assertTrue(any("RuntimeError" in line for line in logs), logs)
 

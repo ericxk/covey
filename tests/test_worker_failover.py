@@ -619,7 +619,7 @@ class PoolSettingsPageTest(web_base.SettingsCase):
 class PriorityChainAndProviderAvailabilityTest(WorkerFailoverCase):
     def test_priority_chain_skips_resting_first_candidate_and_lands_on_second(self):
         from covey.app import availability
-        from covey.core import gateways
+        from covey.core import gateways, same_account
 
         now = 1_700_000_000
         chain = (
@@ -642,11 +642,15 @@ class PriorityChainAndProviderAvailabilityTest(WorkerFailoverCase):
                 self.assertFalse(sw.called)
 
         # Provider-scoped availability: claude own-login failure must not block healthy claude external gateway route.
-        fake_gw = SimpleNamespace(name="flux", display="Flux", prefix="flux/", harnesses=("claude",), access="")
-        with mock.patch.object(gateways, "all_gateways", return_value=(fake_gw,)):
+        fake_gw = SimpleNamespace(name="flux", display="Flux", prefix="flux/", harnesses=("claude",), access="",
+                                  has_adapter=False)
+        with mock.patch.object(gateways, "all_gateways", return_value=(fake_gw,)), \
+                mock.patch.object(gateways, "ready", return_value=True), \
+                mock.patch.object(same_account, "folded", return_value=()):  # Its own account, ready.
             availability.observe(self.ctx, "claude", "claude-opus-4-6", status="failed", error="rate_limited")
-            self.assertFalse(availability.usable(self.app.runtime, self.ctx.state_dir, "claude", model="claude-opus-4-6"))
-            self.assertTrue(availability.usable(self.app.runtime, self.ctx.state_dir, "claude", model="flux/claude-opus-4-6"))
+            for model, usable in (("claude-opus-4-6", False), ("flux/claude-opus-4-6", True)):
+                found = availability.evaluate(self.ctx.state_dir, "claude", model, runtime=self.app.runtime, caller="failover")
+                self.assertEqual(found.usable, usable, model)
 
     def test_butler_and_lead_align_to_unified_priority_chain_without_hardcoded_skip(self):
         from covey.app import butler_harness

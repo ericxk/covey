@@ -596,12 +596,12 @@ class ThreadTest(unittest.TestCase):
         result = device_probe.self_check(self.config, "gpu1", state_dir=self.state, transport=self.device.transport)
         self.assertTrue(result.ok, result.lines())
         ctx = self.turn_context()
-        self.assertEqual(availability.check_or_raise("claude", ctx)["status"], "configured")
+        self.assertIsNone(availability.check_or_raise("claude", ctx))
         device_turns.Devices(self.runtime).round(self.ctx)
         self.assertTrue(read_object(devices.device_dir(self.state, "gpu1") / "health.json")["ok"])
         self.assertEqual(sorted(devices.read_hello(self.state, "gpu1")["tools"]), ["claude", "codex"])
-        self.assertEqual(availability.check_or_raise("claude", ctx)["status"], "configured")
-        self.assertEqual(availability.check_or_raise("codex", ctx)["status"], "configured")
+        self.assertIsNone(availability.check_or_raise("claude", ctx))
+        self.assertIsNone(availability.check_or_raise("codex", ctx))
         probe_hello = [fields for cmd, fields in self.device.transport.log if cmd == "hello"][-1]
         self.assertEqual((probe_hello["want"], probe_hello["proto"]), (["claude", "codex"], dt.PROTO))
 

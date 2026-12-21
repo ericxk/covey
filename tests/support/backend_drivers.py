@@ -308,8 +308,9 @@ class AgyDriver(Driver):
 
     def install(self, run):
         clean = {k: v for k, v in os.environ.items() if not k.startswith("FAKE_AGY")}
+        # A sign-in (core/agy_home.py SIGN_IN_ENV): without one a turn on Google's own models is refused before it starts.
         run.stack.enter_context(mock.patch.dict(os.environ, {
-            **clean, "HOME": str(run.root), "FAKE_AGY_RECORD": str(run.root / "agy-record.json"),
+            **clean, "HOME": str(run.root), "AGY_ADC_AUTH": "1", "FAKE_AGY_RECORD": str(run.root / "agy-record.json"),
             "FAKE_AGY_SCENARIO": self.SCRIPTS[run.scenario], "FAKE_AGY_TEXT": self.BODY}, clear=True))
         run.app.cards.streaming = False
         run.body = self.BODY

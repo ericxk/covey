@@ -10,13 +10,12 @@ Runs only inside the Bridge process (never inside a detached task runner, keepin
 from __future__ import annotations
 
 import dataclasses
-import logging
 import time
 from pathlib import Path
 
 from covey.app import availability, butler_harness
 from covey.app.turns import auto_retry, quota_failure
-from covey.core import butler, butler_settings, butler_tracks, collab, failure, model_config_scope, quota_hold
+from covey.core import butler, butler_settings, butler_tracks, collab, failure, model_config_scope
 from covey.core import scheduler_failover as core_failover
 from covey.core import worker_failover as pool_rules
 from covey.core.jobs import find_job_record, owner_stopped
@@ -24,8 +23,6 @@ from covey.core.locks import LOCK
 from covey.core.session_state import capture_session_state, compare_and_set_session
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
 from covey.core.topics import load_topic, topic_file
-
-LOG = logging.getLogger(__name__)
 
 
 def is_scheduler_topic(state_dir, topic_id: str, chat_id: str) -> tuple[bool, str]:
@@ -45,35 +42,31 @@ def is_scheduler_topic(state_dir, topic_id: str, chat_id: str) -> tuple[bool, st
     return False, ""
 
 
-def backup_usable(state_dir, target_app, backup: dict, *, log=None, tools=True) -> tuple[bool, str]:
-    """Preflight check that ``backup`` is enabled, supports Bridge tools (``tools``: a scheduler role's; an ordinary topic's
-    backup, app/turns/worker_failover.py, needs none), and is not currently quota-blocked."""
-    if tools and not butler_harness.takes_tools(target_app, model=str(backup.get("model") or ""), state_dir=state_dir):
+# What app/availability.py's refusal of a backup is called in the 备用池's words (app/turns/worker_failover.py TROUBLE);
+# a backend's own refusal is "backup_refused:<code>".
+BACKUP_WHY = {"retired_provider": "backup_model_unavailable", "missing_gateway": "backup_model_unavailable",
+              availability.GATEWAY_NOT_READY: "backup_gateway_not_ready", availability.QUOTA_HELD: "backup_quota_held"}
+
+
+def backup_usable(state_dir, target_app, backup: dict, *, runtime=None, tools=True, other=False, now=None) -> tuple[bool, str]:
+    """Whether ``backup`` ({harness, model, effort}) may take the turn now, and why not: it takes Bridge tools when
+    ``tools`` (a scheduler role's; an ordinary topic's backup, app/turns/worker_failover.py, needs none), and
+    app/availability.py ``evaluate`` lets it start, asked now: as a ``failover`` onto ``other`` Harness than the failed
+    turn's (the watch's preflight and the recent failures of its provider count), else as a ``backup`` (route, gateway,
+    quota, the backend's own refusal)."""
+    model = str(backup.get("model") or "")
+    if tools and not butler_harness.takes_tools(target_app, model=model, state_dir=state_dir):
         return False, "backup_no_bridge_tools"
-    if quota_hold.blocks(state_dir, backup["harness"], backup["model"]) is not None:
-        return False, "backup_quota_held"
-    check = getattr(getattr(target_app, "backend", None), "start_refusal", None)
-    if callable(check):
-        base_ctx = getattr(getattr(target_app, "harness", None), "context", None)
-        if base_ctx is not None and dataclasses.is_dataclass(base_ctx):
-            probe_ctx = dataclasses.replace(
-                base_ctx,
-                state_dir=Path(state_dir),
-                model=backup["model"],
-                effort=backup["effort"],
-            )
-            try:
-                refused = check(probe_ctx)
-            except Exception as exc:  # noqa: BLE001 - best-effort preflight; run path enforces real refusal
-                msg = f"scheduler failover backup preflight failed ({backup['harness']}): {type(exc).__name__}"
-                if callable(log):
-                    log(msg)
-                else:
-                    LOG.warning("%s", msg)
-                refused = None
-            if isinstance(refused, tuple) and len(refused) >= 2 and refused[0]:
-                return False, f"backup_refused:{refused[0]}"
-    return True, ""
+    base_ctx = getattr(getattr(target_app, "harness", None), "context", None)
+    probe_ctx = (dataclasses.replace(base_ctx, state_dir=Path(state_dir), model=model, effort=backup.get("effort") or "")
+                 if base_ctx is not None and dataclasses.is_dataclass(base_ctx) else None)
+    found = availability.evaluate(state_dir, backup["harness"], model, runtime=runtime, ctx=probe_ctx,
+                                  backend=getattr(target_app, "backend", None), mode="preflight",
+                                  caller="failover" if other else "backup", now=now)
+    if found.usable:
+        return True, ""
+    return False, BACKUP_WHY.get(found.reason) or (f"backup_refused:{found.code}" if found.reason == availability.BACKEND_REFUSAL
+                                                   else "backup_unavailable")
 
 
 def _clear_session_pointer(topic_dir: Path, app, runtime) -> None:
@@ -295,11 +288,8 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
         if unified_chain and pool_rules.resting(state_dir, cand["harness"], cand["model"], now_ts):
             last_why = last_why or "backup_resting"
             continue
-        if (cand["harness"] != active_harness
-                and not availability.usable(runtime, state_dir, cand["harness"], now_ts, model=cand["model"])):
-            last_why = last_why or "backup_unavailable"
-            continue
-        usable, unusable_why = backup_usable(state_dir, cand_app, cand, log=runtime.log)
+        usable, unusable_why = backup_usable(state_dir, cand_app, cand, runtime=runtime,
+                                             other=cand["harness"] != active_harness, now=now_ts)
         if usable:
             backup, target_app = cand, cand_app
             break

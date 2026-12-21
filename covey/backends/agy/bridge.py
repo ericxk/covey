@@ -78,6 +78,7 @@ from covey.core.harness import (COORDINATOR, BackendConfig, BackendRuntime, HARN
 from covey.core import env as cenv, gates, topic_wake
 from covey.core import home as covey_home
 from covey.core import extensions
+from covey.core import agy_home
 from covey.core.agy_home import ScratchHome, auth_fingerprint
 from covey.core.process import device_of
 from covey.core.process_env import child_process_env, process_device
@@ -171,7 +172,7 @@ class AntigravityBackend(BackendRuntime):
                                               system_rules=gates.TURN if here else "",
                                               tool_budget=gates.COUNT if here else "",
                                               provides=frozenset({gates.SESSION_DIGEST, gates.COMPACT_SESSION,
-                                                                  gates.ACCOUNT_POOL, gates.ASK_READY}
+                                                                  gates.ACCOUNT_POOL}
                                                                  | ({gates.STOP_COMMAND} if here else set()))), ctx)
 
     @staticmethod
@@ -179,37 +180,6 @@ class AntigravityBackend(BackendRuntime):
         """Its Google accounts and their quotas, as the app's quota panels read them (app/account_pools.py)."""
         from covey.backends.agy import accounts
         return accounts
-
-    @staticmethod
-    def ask_ready(state, model: str = "") -> str:
-        """Readiness before a background question goes to agy (app/assist.py ready): '' ready; ``model_unavailable`` for
-        a retired or missing gateway prefix; for external routes that do not share Google's native account, skips Google's
-        account pool and OAuth and checks only ``quota_hold.blocks``; for native models, ``quota_exhausted`` when every
-        account is held out of the model's group (or single-login quota is held) and ``not_signed_in`` without a sign-in
-        on this machine. '' when it cannot be told: the call says it."""
-        try:
-            from covey.backends.agy import accounts
-            from covey.core import quota_hold
-            from covey.core.agy_home import signed_in
-            from covey.core.process_env import child_process_env
-            model = str(model or "")
-            route = resolve_route("agy", model, state_dir=state)
-            if route.kind in ("retired_provider", "missing_gateway"):
-                return "model_unavailable"
-            if not route.shares_native_account:
-                return "quota_exhausted" if quota_hold.blocks(state, "agy", model) is not None else ""
-            if accounts.configured():
-                listed = accounts.load()
-                data = accounts.Records(state).read()
-                group = str((data.get("groups") or {}).get(model) or route.account_group or accounts.group_of(state, model))
-                if listed and all(accounts.held(data, account, group, time.time()) for account in listed):
-                    return "quota_exhausted"
-                return ""
-            if accounts.holding(state, model):
-                return "quota_exhausted"
-            return "" if signed_in(child_process_env(Path(state))) else "not_signed_in"
-        except Exception:  # noqa: BLE001 - not known: the call says it
-            return ""
 
     # The butler's idle compaction (app/butler/idle_compaction.py): how long after a turn it starts, and that it runs with the
     # butler's tools (the turn's MCP servers), so its request starts with the same prompt as the turn and reads it from
@@ -332,31 +302,33 @@ class AntigravityBackend(BackendRuntime):
         return account, auth_fingerprint(env), binary_fingerprint("agy"), held_fp
 
     def start_refusal(self, ctx):
-        """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` would only fail, refused before it starts
-        (app/turns/runs.py): a removed provider's prefix, its group's quota held (accounts.holding, a spent one's reset
-        said by an earlier turn; with the accounts on, accounts.refusal: every account still held out of the group a
-        turn found none left in — skipped for prefixed extension providers), or a prefixed gateway/extension model no
-        longer in that provider's saved catalog. Native Antigravity models are never pre-refused from the cached
-        catalog (stale or partial login-window snapshots must not block a working native turn; agy itself reports
-        ``model_unavailable`` when a model is truly gone). None otherwise, for agy's own default, on a device, and on
-        any doubt."""
-        if not ctx.model or device_of(ctx):
+        """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` would only fail on this machine's agy,
+        refused before it starts (app/availability.py ``evaluate`` asks it for a task, a backup and the 辅助模型, after
+        the route, the gateway and its quota): on Google's own accounts (core/model_route.py shares_native_account), no
+        sign-in here with the accounts off (agy -p would wait a minute for a browser sign-in), or the model's group's
+        quota held (accounts.holding, a spent one's reset said by an earlier turn; with the accounts on,
+        accounts.refusal: every account still held out of the group a turn found none left in); a gateway or extension
+        model no longer in that provider's saved catalog. Native Antigravity models are never pre-refused from the
+        cached catalog (stale or partial login-window snapshots must not block a working native turn; agy itself
+        reports ``model_unavailable`` when a model is truly gone). None otherwise, on a device, and on any doubt."""
+        if device_of(ctx):
             return None
         route = resolve_route("agy", ctx.model, state_dir=ctx.state_dir)
         if route.kind in ("retired_provider", "missing_gateway"):
-            return ("model_unavailable", route.notice, 0.0)
+            return None  # Refused before this by app/availability.py, in the route's own words.
         try:
             if route.shares_native_account:
                 if accounts.configured():
-                    found = accounts.refusal(ctx.state_dir, ctx.model)
+                    found = accounts.refusal(ctx.state_dir, ctx.model) if ctx.model else None
                     if found is not None:
                         return ("quota_exhausted", found["detail"] + "；这一轮没有开始", float(found["reset_at"]),
                                 {"group": found["group"]})
-                else:
-                    found = accounts.holding(ctx.state_dir, ctx.model)
-                    if found is not None:
-                        return ("quota_exhausted", failure_words(ctx, "quota_exhausted", "", found["reset_at"], time.time()),
-                                float(found["reset_at"]), {"group": route.account_group})
+                elif not agy_home.signed_in(child_process_env(Path(ctx.state_dir))):
+                    return ("authentication_error", "这台机器上的 Antigravity 没有登录（也没有配多账号），这一轮没有开始；"
+                            "先在终端里跑一次 agy 登录，或换个模型", 0.0)
+                elif ctx.model and (found := accounts.holding(ctx.state_dir, ctx.model)) is not None:
+                    return ("quota_exhausted", failure_words(ctx, "quota_exhausted", "", found["reset_at"], time.time()),
+                            float(found["reset_at"]), {"group": route.account_group})
             if route.kind == "native":
                 return None
             catalog = self.model_catalog(ctx)

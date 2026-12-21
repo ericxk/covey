@@ -40,7 +40,7 @@ from covey.app.binding import latest_switch_revision
 from covey.cards.switch_form import handoff_block
 from covey.cards.topic_actions import switch_panel, topic_panel
 from covey.core import gates
-from covey.core import assist, devices, quota_hold, worker_failover
+from covey.core import assist, devices, worker_failover
 from covey.core.defaults import work_mode_tag
 from covey.core.harness import backend_capabilities, provides
 from covey.core.jobs import find_job_record, topic_turns
@@ -91,8 +91,6 @@ REFUSED.update({why: f"{WHY_WORDS[why]}，不再请原模型写交接摘要，�
                 for why in ("assist broken", "model failing", "quota held", "start refused")})
 REFUSED.update({f"last turn {code}": f"原会话上一轮因{words}停下，不再请原模型写交接摘要，改为把最近 {HANDOFF_ROUNDS} 轮原文交给新模型。"
                 for code, words in STOPPED_BY.items()})
-# A Harness's last task failed this way on the old model within availability.NOT_NOW_SECONDS: the summary would too.
-FAILING = availability.NOT_NOW | {"model_unavailable", "transport_error"}
 # A break of the background calls that is the old model's only when it names that model (another model may answer).
 MODEL_BREAKS = frozenset({"model_unavailable", "model_blocked"})
 SUMMARY_PROMPT = (
@@ -565,7 +563,9 @@ def stopped_session(ctx, session_id) -> str:
 
 def unfit(state_dir, harness, model, now=None) -> str:
     """Why the old binding's Harness ``harness`` on ``model`` very likely cannot write a summary now, as the Bridge's
-    records say (the module docstring), or '': "assist broken", "model failing", "quota held". Never raises."""
+    records say (the module docstring), or '': "assist broken", "model failing" (app/availability.py ``evaluate`` for
+    the handoff: its route gone, or a recent failure on its account or of the model itself), "quota held". Never
+    raises."""
     now = time.time() if now is None else now
     try:
         for row in assist.breaks(assist.read(state_dir, fresh=True), harness, now):  # Each lane's, and the old Harness-wide one.
@@ -574,38 +574,19 @@ def unfit(state_dir, harness, model, now=None) -> str:
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     try:
-        rows = [r for r in availability.snapshot(state_dir) if r.get("backend") == harness
-                and isinstance(r.get("checked_at"), (int, float))]
-        mine = [r for r in rows if r.get("model") == (model or "")]
-        latest = max(mine, key=lambda r: r["checked_at"], default=None)
-        if (latest is not None and latest.get("status") == "failed" and latest.get("error") in FAILING
-                and now - latest["checked_at"] < availability.NOT_NOW_SECONDS):
-            return "model failing"
-        # A lost login is the account's: whichever of its models said it last.
-        latest = max(rows, key=lambda r: r["checked_at"], default=None)
-        if (latest is not None and latest.get("status") == "failed" and latest.get("error") == "authentication_error"
-                and now - latest["checked_at"] < availability.NOT_NOW_SECONDS):
-            return "model failing"
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
-    try:
-        if model and quota_hold.blocks(state_dir, harness, model, now) is not None:
-            return "quota held"
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
-    return ""
+        found = availability.evaluate(state_dir, harness, model or "", caller="handoff", now=now)
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        LOG.warning("switch summary availability check failed: %s", type(exc).__name__)
+        return ""
+    if found.usable:
+        return ""
+    return "quota held" if found.reason == availability.QUOTA_HELD else "model failing"
 
 
 def start_refused(backend, target) -> str:
-    """The old backend's own refusal of a turn on ``target`` (BackendRuntime.start_refusal: Antigravity's held quota, a model
-    gone from its list), "start refused"; '' for none, and when asking it fails."""
-    check = getattr(backend, "start_refusal", None)
-    if not callable(check):
-        return ""
-    try:
-        return "start refused" if check(target) else ""
-    except Exception:  # noqa: BLE001 - a check that fails refuses nothing
-        return ""
+    """The old backend's own refusal of a turn on ``target`` (app/availability.py ``backend_refusal``: Antigravity's held
+    quota, a model gone from its list), "start refused"; '' for none, and when asking it fails."""
+    return "start refused" if availability.backend_refusal(backend, target) else ""
 
 
 def failover_lines(switch) -> str:

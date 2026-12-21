@@ -27,6 +27,7 @@ from covey.core import job_archive
 from covey.core.jobs import context_for_job
 from covey.core.harness import backend_capabilities
 from covey.backends.codex.bridge import CodexBackend
+from covey.app import availability
 from covey.app.launch import harness_switch as hs
 from covey.app.launch import switch_handoff
 from covey.app.launch import model_usage
@@ -377,7 +378,7 @@ class HarnessSwitchTests(UnifiedCase):
         self.assertIn('确认更换', card)
         self.assertEqual(self.topic()['harness_id'], 'codex')  # Nothing switched by itself.
         # No other Harness usable now: said, and no card.
-        with mock.patch('covey.app.availability.usable', return_value=False):
+        with mock.patch('covey.app.availability.evaluate', return_value=availability.Verdict(False, 'hard', 'quota_exhausted')):
             self.assertEqual(self.open(click='none', other=True)[0]['token'], form['token'])  # No new form.
         self.assertIn(hs.NO_OTHER_HARNESS, self.said()[-1])
 
@@ -453,7 +454,7 @@ class HarnessSwitchTests(UnifiedCase):
         self.assertFalse(form['selected_model'].startswith('codex:'), form['selected_model'])
         self.assertEqual(form['current']['key'], 'codex:codex-model')
         self.assertEqual(self.topic()['harness_id'], 'codex')  # Nothing switched by itself.
-        with mock.patch('covey.app.availability.usable', return_value=False):
+        with mock.patch('covey.app.availability.evaluate', return_value=availability.Verdict(False, 'hard', 'quota_exhausted')):
             form, _, send = self.open(click='prefer-none', relay=True, prefer_other=True)
         self.assertEqual(form['selected_model'], 'codex:codex-model')  # The topic's own: the card opens all the same.
         send.assert_called_once()
@@ -1808,29 +1809,34 @@ class HarnessSwitchTests(UnifiedCase):
 
 
 class UsableTest(unittest.TestCase):
-    """app/availability.py usable, which the 换配置 card's order reads (app/launch/harness_switch.py)."""
+    """app/availability.py ``evaluate`` for the 换配置 card's order (app/launch/harness_switch.py, ``switch_hint``)."""
 
     def test_a_harness_is_usable_unless_its_preflight_or_its_last_task_says_not_now(self):
-        from covey.app import availability
         from covey.core.state import write_json
+
+        def usable(runtime, state, name, now=None):
+            return availability.evaluate(state, name, runtime=runtime, caller="switch_hint", now=now).usable
 
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
             runtime = SimpleNamespace(availability_health={"preflight": {"codex": {"status": "unavailable"},
                                                                          "claude": {"status": "configured"}}})
-            self.assertFalse(availability.usable(runtime, state, "codex"))
-            self.assertTrue(availability.usable(runtime, state, "claude"))
-            self.assertTrue(availability.usable(SimpleNamespace(), state, "dsh"))  # Never sampled.
+            self.assertFalse(usable(runtime, state, "codex"))
+            self.assertTrue(usable(runtime, state, "claude"))
+            self.assertTrue(usable(SimpleNamespace(), state, "agy"))  # Never sampled.
+            self.assertFalse(usable(SimpleNamespace(), state, "dsh"))  # Its gateway (the tests' Acme) has no key yet.
+            with mock.patch.dict(os.environ, {"ACME_API_KEY": "fake-acme-key"}):
+                self.assertTrue(usable(SimpleNamespace(), state, "dsh"))
             now = time.time()
             write_json(state / "backend-health" / "claude-a.json",
                        {"backend": "claude", "model": "m", "checked_at": now - 60, "status": "failed",
                         "error": "quota_exhausted"})
-            self.assertFalse(availability.usable(runtime, state, "claude", now=now))
-            self.assertTrue(availability.usable(runtime, state, "claude", now=now + 1000))  # An old failure.
+            self.assertFalse(usable(runtime, state, "claude", now=now))
+            self.assertTrue(usable(runtime, state, "claude", now=now + 1000))  # An old failure.
             write_json(state / "backend-health" / "claude-b.json",
                        {"backend": "claude", "model": "n", "checked_at": now - 10, "status": "responded", "error": ""})
-            self.assertTrue(availability.usable(runtime, state, "claude", now=now))  # Answered since.
+            self.assertTrue(usable(runtime, state, "claude", now=now))  # Answered since.
             write_json(state / "backend-health" / "claude-b.json",
                        {"backend": "claude", "model": "n", "checked_at": now - 5, "status": "failed",
                         "error": "process_exit"})
-            self.assertTrue(availability.usable(runtime, state, "claude", now=now))  # Not a limit.
+            self.assertTrue(usable(runtime, state, "claude", now=now))  # Not a limit.

@@ -986,8 +986,7 @@ class FourHarnessUnifiedGatewayTests(unittest.TestCase):
                     checked = availability.local_check("claude", ctx)
                     self.assertEqual(checked["status"], "configured")
                     self.assertIn("gateway ready", checked["scope"])
-                    checked2 = availability.check_or_raise("claude", ctx)
-                    self.assertEqual(checked2["status"], "configured")
+                    self.assertIsNone(availability.check_or_raise("claude", ctx))  # Its gateway's model: no sign-in.
 
                 # Turn wiring strips prefix, starts bridge, preserves Auto Memory, and serves Anthropic requests.
                 with claude_bridge._extension_turn(ctx, {"PATH": "/usr/bin"}) as (turn_ctx, turn_env):

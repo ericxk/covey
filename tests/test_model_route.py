@@ -288,7 +288,7 @@ class CrossEntryRouteConsistencyTest(unittest.TestCase):
             self.assertFalse(retired_pool["own_login"])
             self.assertTrue(retired_pool["key"].startswith("retired:"))
 
-    def test_agy_start_refusal_and_ask_ready_reject_missing_gateway_even_with_stale_catalog(self):
+    def test_agy_missing_gateway_is_refused_before_its_account_pool_even_with_stale_catalog(self):
         folder = self.root / "launch-models"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "agy.json").write_text(
@@ -301,14 +301,16 @@ class CrossEntryRouteConsistencyTest(unittest.TestCase):
                 mock.patch.object(agy_accounts, "configured", return_value=True), \
                 mock.patch.object(agy_accounts, "load", return_value=["主号"]), \
                 mock.patch.object(agy_accounts, "held", return_value=True), \
-                mock.patch.object(agy_accounts, "refusal", return_value=refusal):
-            got = AntigravityBackend().start_refusal(ctx)
-            self.assertIsNotNone(got)
-            self.assertEqual(got[0], "model_unavailable")
-            self.assertIn("gonegw/gemini-4-neon", got[1])
-            self.assertEqual(AntigravityBackend.ask_ready(self.root, "gonegw/gemini-4-neon"), "model_unavailable")
+                mock.patch.object(agy_accounts, "refusal", return_value=refusal) as pool:
+            self.assertIsNone(AntigravityBackend().start_refusal(ctx))
+            for caller, mode in (("task", "preflight"), ("assist", "fast"), ("failover", "preflight")):
+                found = availability.evaluate(self.root, "agy", ctx.model, ctx=ctx, backend=AntigravityBackend(),
+                                              mode=mode, caller=caller, now=NOW)
+                self.assertEqual((found.usable, found.code, found.reason), (False, "model_unavailable", "missing_gateway"))
+                self.assertIn("gonegw/gemini-4-neon", found.detail)
+            pool.assert_not_called()  # Never Google's account pool for a gateway that is gone.
 
-    def test_availability_unusable_reason_isolates_missing_gateway_and_shares_folded_bucket(self):
+    def test_availability_isolates_missing_gateway_and_shares_folded_bucket(self):
         gw = _plugin_gateway(self.root)
         obs = [
             {"backend": "claude", "model": "claude-opus-4-6", "status": "failed",
@@ -316,24 +318,23 @@ class CrossEntryRouteConsistencyTest(unittest.TestCase):
             {"backend": "agy", "model": "gemini-4-neon", "status": "failed",
              "error": "quota_exhausted", "checked_at": NOW - 20},
         ]
+
+        def asked(harness, model, preflight):
+            runtime = SimpleNamespace(availability_health={"preflight": preflight, "observations": obs})
+            found = availability.evaluate(self.root, harness, model, runtime=runtime, caller="assist", now=NOW)
+            return found.code if not found.usable else ""
+
         preflight = {"claude": {"status": "unavailable", "reason": "authentication"}}
         with mock.patch.object(gateways, "all_gateways", return_value=(gw,)), \
                 mock.patch.object(same_account, "folded", return_value=("sealedgw",)):
             # Folded gateway shares native preflight auth and observation bucket.
-            self.assertEqual(
-                availability.unusable_reason(preflight, obs, "claude", NOW, model="sealedgw/claude-opus-4-6"),
-                "authentication_error",
-            )
-            self.assertEqual(
-                availability.unusable_reason({}, obs, "claude", NOW, model="sealedgw/claude-opus-4-6"),
-                "quota_exhausted",
-            )
+            self.assertEqual(asked("claude", "sealedgw/claude-opus-4-6", preflight), "authentication_error")
+            self.assertEqual(asked("claude", "sealedgw/claude-opus-4-6", {}), "quota_exhausted")
         with mock.patch.object(gateways, "all_gateways", return_value=()):
-            # Missing gateway never matches native agy failure bucket.
-            self.assertEqual(
-                availability.unusable_reason({}, obs, "agy", NOW, model="gonegw/gemini-4-neon"),
-                "",
-            )
+            # Missing gateway never matches native agy failure bucket: refused as the gateway that is gone.
+            found = availability.evaluate(self.root, "agy", "gonegw/gemini-4-neon", caller="assist", now=NOW,
+                                          runtime=SimpleNamespace(availability_health={"preflight": {}, "observations": obs}))
+            self.assertEqual((found.code, found.reason), ("model_unavailable", "missing_gateway"))
 
     def test_web_settings_catalog_and_failover_chain_do_not_misclassify_missing_gateway_as_own(self):
         choices = {
@@ -559,10 +560,9 @@ class ReviewRegressionTest(unittest.TestCase):
         acp_agents.configure({"cursor": {"command": ["/bin/echo", "acp"], "display": "Cursor"}})
         obs = [{"backend": "acp", "model": "cursor/composer-2.5", "status": "failed",
                 "error": "quota_exhausted", "checked_at": NOW - 10}]
-        self.assertEqual(
-            availability.unusable_reason({}, obs, "acp", NOW, model="", default_own=True),
-            "quota_exhausted",
-        )
+        runtime = SimpleNamespace(availability_health={"preflight": {}, "observations": obs})
+        found = availability.evaluate(self.root, "acp", "", runtime=runtime, caller="assist", now=NOW)
+        self.assertEqual((found.usable, found.code), (False, "quota_exhausted"))  # An ACP default: every row of it.
 
     def test_slashed_native_claude_model_uses_persisted_whitelist_everywhere(self):
         import shutil

@@ -16,7 +16,7 @@ from unittest import mock
 
 from support import make_context
 from support.assist import harness_app, topics_with
-from covey.app import assist
+from covey.app import assist, availability
 from covey.app.butler import track_judge
 from covey.app.project import project_sorter
 from covey.app.butler.track_judge import Failed
@@ -68,7 +68,6 @@ class Case(unittest.TestCase):
         self.state = Path(tmp.name)
         self.spawns = Spawns()
         patches = [mock.patch.object(track_judge, "claude_once", side_effect=self.claude_once),
-                   mock.patch.object(assist, "ready", return_value=""),
                    mock.patch("covey.core.butler.available", return_value=True)]
         for patch in patches:
             patch.start()
@@ -152,7 +151,16 @@ class MatrixTest(Case):
     def test_the_followed_settings_model_goes_with_it(self):
         topics = self.topics()
         self.setting(SETTINGS["auto"], butler=True, harness="codex", model="acme/gpt-6-astra")
-        self.assertEqual(assist.route(topics).first.follow, "acme/gpt-6-astra")
+        with mock.patch.dict(os.environ, {"ACME_API_KEY": "fake-acme-key"}):
+            self.assertEqual(assist.route(topics).first.follow, "acme/gpt-6-astra")
+        # A gateway with no key yet, or one the Bridge no longer has (its plugin off): refused in its own words, never
+        # asked on Codex's own account.
+        found = assist.route(topics)
+        self.assertEqual((found.first, found.why, found.detail), (None, "unusable", "authentication_error"))
+        self.setting(SETTINGS["auto"], butler=True, harness="codex", model="gonegw/gpt-6-astra")
+        found = assist.route(topics)
+        self.assertEqual((found.first, found.why, found.about, found.detail), (None, "unusable", "codex", "model_unavailable"))
+        self.assertEqual(self.spawns.calls, [])
         self.setting(SETTINGS["codex"])
         self.assertEqual(assist.route(topics).first.follow, "")  # Named: its own provider.
 
@@ -363,7 +371,7 @@ class OtherCasesTest(Case):
     def test_antigravity_with_its_accounts_held_is_not_asked(self):
         topics = self.topics()
         self.setting(butler_settings.AssistChoice(harness="agy"))
-        with mock.patch.object(assist, "ready", return_value="quota_exhausted"):
+        with mock.patch.object(availability, "backend_refusal", return_value=("quota_exhausted", "额度用完了", 0.0)):
             found = assist.route(topics)
             outcome = self.call(topics, assist.LEARN)
         self.assertEqual((found.why, found.detail), ("unusable", "quota_exhausted"))
@@ -473,7 +481,8 @@ class RecentLaneTest(Case):
                                          prefix="plug/")
         for patch in (mock.patch.object(gateways, "all_gateways", return_value=(self.RELAY,)),
                       mock.patch.object(plugin_gateways, "turn_relays", return_value=(plug,)),
-                      mock.patch.object(assist, "unusable", return_value="quota_exhausted")):
+                      mock.patch.object(availability, "evaluate",
+                                        return_value=availability.Verdict(False, "hard", "quota_exhausted"))):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -748,6 +757,9 @@ class ExternalGatewayIsolationTest(unittest.TestCase):
         self.state = Path(tmp.name)
         assist.forget()
         self.addCleanup(assist.forget)
+        keys = mock.patch.dict(os.environ, {"FLUX_KEY": "fake-flux-key", "RELAY_KEY": "fake-relay-key"})
+        keys.start()
+        self.addCleanup(keys.stop)
         self.flux = gateways.Gateway(
             name="flux", display="Flux", base_url="https://flux.invalid", key_env="FLUX_KEY",
             prefix="flux/", harnesses=("agy", "claude", "codex"),
@@ -810,6 +822,7 @@ class ExternalGatewayIsolationTest(unittest.TestCase):
             self.assertEqual(auto_route.first.follow, "flux/gemini-4-neon-261118")
 
     def test_native_agy_still_reports_quota_exhausted_and_executable_missing_blocks_all_providers(self):
+        from covey.app import availability
         from covey.backends.agy import accounts as agy_accounts
 
         topics = self._agy_topics()
@@ -817,10 +830,10 @@ class ExternalGatewayIsolationTest(unittest.TestCase):
             self.state,
             assist=butler_settings.AssistChoice(harness="agy", model="gemini-4-neon", effort="medium"),
         )
+        refusal = {"detail": "Antigravity 的 1 个号的 Gemini 额度都用完了", "reset_at": NOW + 3600, "group": "gemini"}
         with mock.patch.object(gateways, "all_gateways", return_value=(self.flux,)), \
                 mock.patch.object(agy_accounts, "configured", return_value=True), \
-                mock.patch.object(agy_accounts, "load", return_value=["主号"]), \
-                mock.patch.object(agy_accounts, "held", return_value=True):
+                mock.patch.object(agy_accounts, "refusal", return_value=refusal):
             found = assist.route(topics, assist.TRACK, now=NOW)
             self.assertIsNone(found.first)
             self.assertEqual((found.why, found.detail), ("unusable", "quota_exhausted"))
@@ -831,80 +844,102 @@ class ExternalGatewayIsolationTest(unittest.TestCase):
                 "preflight": {"agy": {"status": "unavailable", "reason": "executable_missing"}},
                 "observations": [],
             })
-            self.assertEqual(assist.unusable(missing_rt, "agy", NOW, model="flux/gemini-4-neon-261118"), "spawn_failed")
-            self.assertEqual(assist.unusable(missing_rt, "agy", NOW, model="gemini-4-neon"), "spawn_failed")
+            for model in ("flux/gemini-4-neon-261118", "gemini-4-neon"):
+                found = availability.evaluate(self.state, "agy", model, runtime=missing_rt, caller="assist", now=NOW)
+                self.assertEqual((found.usable, found.code), (False, "spawn_failed"), model)
 
     def test_observations_and_auth_preflight_are_isolated_by_provider(self):
+        from covey.app import availability
         from covey.core import providers
 
         runtime = SimpleNamespace(availability_health={
             "preflight": {"claude": {"status": "unavailable", "reason": "authentication"}},
             "observations": [{
                 "backend": "agy", "model": "flux/gemini-4-neon-261118", "status": "failed",
-                "error": "rate_limited", "checked_at": NOW - 10,
+                "error": "quota_exhausted", "checked_at": NOW - 10,
             }],
         })
         own_relay = providers.Provider("aster", "claude", "Aster", "aster/", "包装命令", own_login=True)
-        with mock.patch.object(gateways, "all_gateways", return_value=(self.flux, self.relay)):
-            self.assertEqual(assist.unusable(runtime, "agy", NOW, model="flux/gemini-4-neon-261118"), "rate_limited")
-            self.assertEqual(assist.unusable(runtime, "agy", NOW, model="super-relay/ssd"), "")
-            self.assertEqual(assist.unusable(runtime, "agy", NOW, model="gemini-4-neon"), "")
-            self.assertEqual(assist.unusable(runtime, "agy", NOW, model=""), "")
-            self.assertEqual(assist.unusable(runtime, "claude", NOW, model="flux/claude-opus-4-6"), "")
-            self.assertEqual(assist.unusable(runtime, "claude", NOW, model="claude-opus-4-6"), "authentication_error")
-            with mock.patch.object(providers, "providers", return_value=(*providers.providers(), own_relay)):
-                self.assertEqual(assist.unusable(runtime, "claude", NOW, model="aster/opus"), "authentication_error")
 
-    def test_ready_cache_does_not_leak_between_native_and_gateways_on_same_harness(self):
+        def code(harness, model):
+            return availability.evaluate(self.state, harness, model, runtime=runtime, caller="assist", now=NOW).code
+
+        with mock.patch.object(gateways, "all_gateways", return_value=(self.flux, self.relay)):
+            self.assertEqual(code("agy", "flux/gemini-4-neon-261118"), "quota_exhausted")
+            self.assertEqual(code("agy", "super-relay/ssd"), "")
+            self.assertEqual(code("agy", "gemini-4-neon"), "")
+            self.assertEqual(code("agy", ""), "")
+            self.assertEqual(code("claude", "flux/claude-opus-4-6"), "")
+            self.assertEqual(code("claude", "claude-opus-4-6"), "authentication_error")
+            with mock.patch.object(providers, "providers", return_value=(*providers.providers(), own_relay)):
+                self.assertEqual(code("claude", "aster/opus"), "authentication_error")
+
+    def test_the_backend_refusal_kept_for_the_hot_path_does_not_leak_between_native_and_gateways(self):
+        from covey.app import availability
         from covey.backends.agy import accounts as agy_accounts
         from covey.backends.agy.bridge import AntigravityBackend
 
         backend = AntigravityBackend()
         ctx = SimpleNamespace(backend_cmd=["agy"], state_dir=self.state, options={"harness_id": "agy"}, device=None)
+        refusal = {"detail": "Antigravity 的 1 个号的 Gemini 额度都用完了", "reset_at": NOW + 3600, "group": "gemini"}
+
+        def code(model):
+            return availability.evaluate(self.state, "agy", model, ctx=ctx, backend=backend, caller="assist", now=NOW).code
+
         with mock.patch.object(gateways, "all_gateways", return_value=(self.flux, self.relay)), \
                 mock.patch.object(agy_accounts, "configured", return_value=True), \
-                mock.patch.object(agy_accounts, "load", return_value=["主号"]), \
-                mock.patch.object(agy_accounts, "held", return_value=True):
-            # Native first, then external gateway: cached quota_exhausted must not bleed into Flux.
-            self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "gemini-4-neon"), "quota_exhausted")
-            self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "flux/gemini-4-neon-261118"), "")
+                mock.patch.object(agy_accounts, "refusal", return_value=refusal):
+            # Native first, then external gateway: a kept quota_exhausted must not bleed into Flux.
+            self.assertEqual(code("gemini-4-neon"), "quota_exhausted")
+            self.assertEqual(code("flux/gemini-4-neon-261118"), "")
 
-            # Reverse order: cached healthy Flux must not hide native quota_exhausted.
+            # Reverse order: a kept healthy Flux must not hide the native quota_exhausted.
             assist.forget()
-            self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "flux/gemini-4-neon-261118"), "")
-            self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "gemini-4-neon"), "quota_exhausted")
+            self.assertEqual(code("flux/gemini-4-neon-261118"), "")
+            self.assertEqual(code("gemini-4-neon"), "quota_exhausted")
 
-            # Verify per-model caching avoids redundant ask_ready calls while separating distinct gateways.
+            # Kept per model: asked once for one model, again for another gateway.
             assist.forget()
-            with mock.patch.object(backend, "ask_ready", wraps=backend.ask_ready) as spy:
-                self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "flux/gemini-4-neon-261118"), "")
-                self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "flux/gemini-4-neon-261118"), "")
-                self.assertEqual(assist.ready(self.state, "agy", ctx, backend, "super-relay/ssd"), "")
+            with mock.patch.object(backend, "start_refusal", wraps=backend.start_refusal) as spy:
+                self.assertEqual(code("flux/gemini-4-neon-261118"), "")
+                self.assertEqual(code("flux/gemini-4-neon-261118"), "")
+                self.assertEqual(code("super-relay/ssd"), "")
                 self.assertEqual(spy.call_count, 2)
 
-    def test_agy_ask_ready_respects_gateway_quota_hold_missing_or_retired_gateway_and_native_groups(self):
+    def test_agy_readiness_respects_gateway_quota_hold_missing_or_retired_gateway_and_native_groups(self):
+        from covey.app import availability
         from covey.backends.agy import accounts as agy_accounts
         from covey.backends.agy.bridge import AntigravityBackend
         from covey.core import quota_hold
+
+        backend = AntigravityBackend()
+        ctx = SimpleNamespace(backend_cmd=["agy"], state_dir=self.state, options={"harness_id": "agy"}, device=None)
+
+        def code(model):
+            assist.forget()
+            return availability.evaluate(self.state, "agy", model, ctx=ctx, backend=backend, caller="assist", now=NOW).code
 
         with mock.patch.object(gateways, "all_gateways", return_value=(self.flux, self.relay)):
             # Active quota_hold on Flux blocks Flux alone, leaving SuperRelay unaffected.
             with mock.patch.object(
                 quota_hold, "blocks",
-                side_effect=lambda state, harness, model: (self.flux, {}) if model.startswith("flux/") else None,
+                side_effect=lambda state, harness, model, now=None: (self.flux, {"reset_at": NOW + 60, "checked_at": NOW})
+                if model.startswith("flux/") else None,
             ):
-                self.assertEqual(AntigravityBackend.ask_ready(self.state, "flux/gemini-4-neon-261118"), "quota_exhausted")
-                self.assertEqual(AntigravityBackend.ask_ready(self.state, "super-relay/ssd"), "")
+                self.assertEqual(code("flux/gemini-4-neon-261118"), "quota_exhausted")
+                self.assertEqual(code("super-relay/ssd"), "")
 
-            self.assertEqual(AntigravityBackend.ask_ready(self.state, "magpie/old-model"), "model_unavailable")
-            self.assertEqual(AntigravityBackend.ask_ready(self.state, "gonegw/some-model"), "model_unavailable")
+            self.assertEqual(code("magpie/old-model"), "model_unavailable")
+            self.assertEqual(code("gonegw/some-model"), "model_unavailable")
 
-            # Native 3p model checks the 3p quota group rather than hardcoding gemini.
+            # A native 3p model is refused by the 3p group's own hold, never the Gemini one.
             with mock.patch.object(agy_accounts, "configured", return_value=True), \
-                    mock.patch.object(agy_accounts, "load", return_value=["主号"]), \
-                    mock.patch.object(agy_accounts, "held", side_effect=lambda data, acc, grp, now: grp == "gemini"):
-                self.assertEqual(AntigravityBackend.ask_ready(self.state, "gemini-4-neon"), "quota_exhausted")
-                self.assertEqual(AntigravityBackend.ask_ready(self.state, "claude-sonnet-4"), "")
+                    mock.patch.object(agy_accounts, "refusal",
+                                      side_effect=lambda state, model: {"detail": "Gemini 额度用完了", "reset_at": NOW + 60,
+                                                                        "group": "gemini"}
+                                      if agy_accounts.group_of(state, model) == "gemini" else None):
+                self.assertEqual(code("gemini-4-neon"), "quota_exhausted")
+                self.assertEqual(code("claude-sonnet-4"), "")
 
     def test_all_roles_and_settings_agree_on_external_gateway_vs_native_availability(self):
         from support import make_context
@@ -942,15 +977,19 @@ class ExternalGatewayIsolationTest(unittest.TestCase):
                 mock.patch.object(agy_accounts, "held", return_value=True), \
                 mock.patch.object(agy_accounts, "refusal", return_value=refusal_row), \
                 mock.patch("covey.core.agy_home.signed_in", return_value=False):
-            # Butler & lead failover pool identity and availability.usable agree.
+            # Butler & lead failover pool identity and the failover's availability agree.
             self.assertFalse(scheduler_failover.pool_identity(self.state, "agy", flux_model)["own_login"])
             self.assertTrue(scheduler_failover.pool_identity(self.state, "agy", native_model)["own_login"])
-            self.assertTrue(availability.usable(topics.runtime, self.state, "agy", now=NOW, model=flux_model))
-            self.assertFalse(availability.usable(topics.runtime, self.state, "agy", now=NOW, model=native_model))
+            self.assertTrue(availability.evaluate(self.state, "agy", flux_model, runtime=topics.runtime,
+                                                  caller="failover", now=NOW).usable)
+            self.assertFalse(availability.evaluate(self.state, "agy", native_model, runtime=topics.runtime,
+                                                   caller="failover", now=NOW).usable)
 
-            # Topic turn start_refusal and harness_switch preselection agree.
-            self.assertIsNone(backend.start_refusal(flux_ctx))
-            self.assertEqual(backend.start_refusal(native_ctx)[0], "quota_exhausted")
+            # A topic's turn start and harness_switch preselection agree.
+            self.assertTrue(availability.evaluate(self.state, "agy", flux_model, ctx=flux_ctx, backend=backend,
+                                                  mode="preflight", caller="task", now=NOW).usable)
+            self.assertEqual(availability.evaluate(self.state, "agy", native_model, ctx=native_ctx, backend=backend,
+                                                   mode="preflight", caller="task", now=NOW).code, "quota_exhausted")
             with mock.patch("time.time", return_value=NOW):
                 self.assertEqual(
                     harness_switch.other_harness_key(topics, self.state, sel, {"harness_id": "codex"}),
