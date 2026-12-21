@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -219,6 +220,62 @@ class OfficialMarketTest(unittest.TestCase):
                                                                     "HOME": str(root / "home")})
             self.assertEqual(code, 0)
             self.assertEqual([row["alias"] for row in body["devices"]], ["office-mac"])
+
+    def test_upgrade_from_1_1_2_to_1_1_3_preserves_devices_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = plugin_store.PluginPaths(data_home=root / "data", state_dir=root / "state")
+            plugin_store.ensure_layout(paths)
+
+            v112_src = root / "mac-use-1.1.2"
+            shutil.copytree(PLUGIN_SRC, v112_src, ignore=shutil.ignore_patterns("__pycache__", "tests"))
+            mf_path = v112_src / plugin_manifest.MANIFEST_FILENAME
+            mf_data = json.loads(mf_path.read_text(encoding="utf-8"))
+            mf_data["version"] = "1.1.2"
+            mf_path.write_text(json.dumps(mf_data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+            p1 = plugin_market.preview_install(paths, str(v112_src))
+            d1 = plugin_market.commit_install(
+                paths, p1["plan_id"], p1["plan_hash"], risk_acknowledged=True, install_deps=False
+            )
+            self.assertEqual(d1["version"], "1.1.2")
+
+            saved = {
+                "default_browser_device": "",
+                "default_desktop_device": "",
+                "devices": {
+                    "office-mac": {
+                        "mode": "silent",
+                        "app": "auto",
+                        "window_hint": "",
+                        "is_workstation": True,
+                        "mac_user": "demo",
+                        "port": 2222,
+                        "dev_ssh": "",
+                        "desktop_until": 0.0,
+                        "allowed_apps": [],
+                    },
+                },
+            }
+            plugin_store.write_config(paths, "mac-use", saved)
+            cfg_file = paths.plugin_config_file("mac-use")
+            before = cfg_file.read_bytes()
+
+            p2 = plugin_market.preview_install(paths, str(ARCHIVE_PATH))
+            self.assertTrue(p2["is_upgrade"])
+            self.assertEqual((p2["previous_version"], p2["version"]), ("1.1.2", VERSION))
+            self.assertEqual(p2["config_conflicts"], [])
+            self.assertEqual(p2["config_pruned"], [])
+            self.assertFalse(any("旧配置项" in w for w in p2["warnings"]))
+
+            d2 = plugin_market.commit_install(
+                paths, p2["plan_id"], p2["plan_hash"], risk_acknowledged=True, install_deps=False
+            )
+            self.assertEqual(d2["version"], VERSION)
+            self.assertEqual(d2["config_pruned"], [])
+            self.assertEqual(d2["record"]["pruned_config"], [])
+            self.assertEqual(plugin_store.read_config(paths, "mac-use"), saved)
+            self.assertEqual(cfg_file.read_bytes(), before)
 
 
 class HandoverContractTest(unittest.TestCase):

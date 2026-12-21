@@ -552,6 +552,150 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         self.assertEqual(rb["config_restored"], [])
         self.assertEqual(cfg_file.read_bytes(), before)
 
+    def test_upgrade_without_configuration_schema_preserves_self_managed_config(self):
+        def schemaless(version: str) -> dict:
+            mf = make_runtime_manifest("self-cfg-pack", version, "on_call")
+            mf.pop("configuration", None)
+            mf["contributes"]["settings_pages"] = [
+                {"id": "self_page", "title": "自管设置", "icon": "compass", "description": "自管配置文件"}
+            ]
+            return mf
+
+        self._install_local(schemaless("1.0.0"))
+        self_managed = {
+            "default_device": "dev-a",
+            "devices": {
+                "dev-a": {"mode": "silent", "port": 2222, "allowed_apps": ["com.example.editor"]},
+            },
+        }
+        plugin_store.write_config(self.paths, "self-cfg-pack", self_managed)
+        cfg_file = self.paths.plugin_config_file("self-cfg-pack")
+        before = cfg_file.read_bytes()
+
+        # Cross-version upgrade between schema-less versions leaves self-managed config untouched.
+        plan, done = self._install_local(schemaless("1.1.0"))
+        self.assertEqual(plan["config_conflicts"], [])
+        self.assertEqual(plan["config_pruned"], [])
+        self.assertFalse(any("旧配置项" in w for w in plan["warnings"]))
+        self.assertNotIn("旧配置项", plugins_cli._format_preview(plan))
+        self.assertEqual(done["config_pruned"], [])
+        self.assertEqual(plugin_store.read_config(self.paths, "self-cfg-pack"), self_managed)
+        self.assertEqual(cfg_file.read_bytes(), before)
+        self.assertEqual(plugin_store.get_installed(self.paths, "self-cfg-pack")["pruned_config"], [])
+
+        # Same-version reinstall also keeps the self-managed config intact.
+        re_plan, re_done = self._install_local(schemaless("1.1.0"))
+        self.assertEqual(re_plan["config_pruned"], [])
+        self.assertEqual(re_done["config_pruned"], [])
+        self.assertEqual(cfg_file.read_bytes(), before)
+
+        # Corrupted or missing old manifest with a schema-less new version still preserves self-managed config.
+        v11_manifest = self.paths.plugin_version_dir("self-cfg-pack", "1.1.0") / plugin_manifest.MANIFEST_FILENAME
+        v11_manifest.write_text("{broken json", encoding="utf-8")
+        corrupt_plan, corrupt_done = self._install_local(schemaless("1.2.0"))
+        self.assertEqual(corrupt_plan["config_pruned"], [])
+        self.assertEqual(corrupt_done["config_pruned"], [])
+        self.assertEqual(cfg_file.read_bytes(), before)
+        self.assertEqual(plugin_store.get_installed(self.paths, "self-cfg-pack")["pruned_config"], [])
+
+        v12_manifest = self.paths.plugin_version_dir("self-cfg-pack", "1.2.0") / plugin_manifest.MANIFEST_FILENAME
+        v12_manifest.unlink()
+        missing_plan, missing_done = self._install_local(schemaless("1.3.0"))
+        self.assertEqual(missing_plan["config_pruned"], [])
+        self.assertEqual(missing_done["config_pruned"], [])
+        self.assertEqual(cfg_file.read_bytes(), before)
+
+    def test_upgrade_dropping_entire_configuration_schema_prunes_and_restores_on_rollback(self):
+        v1_schema = {
+            "type": "object",
+            "properties": {
+                "retries": {"type": "integer", "default": 2},
+                "channel": {"type": "object", "properties": {"port": {"type": "integer"}}},
+            },
+        }
+        self._install_local(make_plugin_manifest("drop-schema", "1.0.0", config_schema=v1_schema))
+        saved = {"retries": 4, "channel": {"port": 8080}}
+        plugin_store.write_config(self.paths, "drop-schema", saved)
+
+        v2_mf = make_plugin_manifest("drop-schema", "2.0.0")
+        v2_mf.pop("configuration", None)
+        plan, done = self._install_local(v2_mf)
+        self.assertEqual(plan["config_conflicts"], [])
+        self.assertEqual(plan["config_pruned"], ["retries", "channel"])
+        self.assertIn("新版不再使用 2 个旧配置项", plan["warnings"][0])
+        self.assertIn("回滚到 v1.0.0 时原样恢复", plan["warnings"][0])
+        self.assertEqual(done["config_pruned"], ["retries", "channel"])
+        self.assertEqual(plugin_store.read_config(self.paths, "drop-schema"), {})
+        self.assertEqual(
+            plugin_store.get_installed(self.paths, "drop-schema")["pruned_config"],
+            [
+                {"path": ["retries"], "value": 4},
+                {"path": ["channel"], "value": {"port": 8080}},
+            ],
+        )
+
+        # Once on schema-less v2, self-managed config survives a same-version reinstall while v1's backup stays.
+        plugin_store.write_config(self.paths, "drop-schema", {"custom": {"enabled": True}})
+        re_plan, re_done = self._install_local(v2_mf)
+        self.assertEqual(re_plan["config_pruned"], [])
+        self.assertEqual(re_done["config_pruned"], [])
+        self.assertEqual(plugin_store.read_config(self.paths, "drop-schema"), {"custom": {"enabled": True}})
+        self.assertEqual(len(plugin_store.get_installed(self.paths, "drop-schema")["pruned_config"]), 2)
+
+        # One-step rollback to v1 restores all pruned schema keys.
+        rb = plugin_market.rollback_plugin(self.paths, "drop-schema")
+        self.assertEqual(rb["current_version"], "1.0.0")
+        self.assertEqual(rb["config_restored"], ["retries", "channel"])
+        restored_cfg = plugin_store.read_config(self.paths, "drop-schema")
+        self.assertEqual(restored_cfg["retries"], 4)
+        self.assertEqual(restored_cfg["channel"], {"port": 8080})
+        self.assertEqual(plugin_store.get_installed(self.paths, "drop-schema")["pruned_config"], [])
+
+        # Same-version reinstall that removes configuration still sees the old v1 manifest before replacing it.
+        plugin_store.write_config(self.paths, "drop-schema", saved)
+        v1_no_schema = make_plugin_manifest("drop-schema", "1.0.0")
+        v1_no_schema.pop("configuration", None)
+        same_plan, same_done = self._install_local(v1_no_schema)
+        self.assertEqual(same_plan["config_pruned"], ["retries", "channel"])
+        self.assertEqual(same_done["config_pruned"], ["retries", "channel"])
+        self.assertEqual(plugin_store.read_config(self.paths, "drop-schema"), {})
+
+    def test_upgrade_adding_configuration_schema_validates_and_prunes_old_keys(self):
+        v1_mf = make_plugin_manifest("add-schema", "1.0.0")
+        v1_mf.pop("configuration", None)
+        self._install_local(v1_mf)
+        plugin_store.write_config(self.paths, "add-schema", {"retries": "three", "legacy_blob": {"k": 1}})
+
+        v2_schema = {"type": "object", "properties": {"retries": {"type": "integer", "minimum": 1, "maximum": 5}}}
+        v2_dir = self._local_package(make_plugin_manifest("add-schema", "2.0.0", config_schema=v2_schema))
+        with self.assertRaisesRegex(plugin_market.MarketError, "不兼容") as blocked:
+            plugin_market.preview_install(self.paths, str(v2_dir))
+        self.assertIn("retries: 需要整数", str(blocked.exception))
+
+        plugin_store.write_config(self.paths, "add-schema", {"retries": 3, "legacy_blob": {"k": 1}})
+        plan = plugin_market.preview_install(self.paths, str(v2_dir))
+        self.assertEqual(plan["config_conflicts"], [])
+        self.assertEqual(plan["config_pruned"], ["legacy_blob"])
+
+        # Config mutated to an incompatible type between preview and commit is blocked before replacing files.
+        plugin_store.write_config(self.paths, "add-schema", {"retries": "bad", "legacy_blob": {"k": 1}})
+        with self.assertRaisesRegex(plugin_market.MarketError, "不兼容"):
+            plugin_market.commit_install(
+                self.paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False
+            )
+        self.assertEqual(plugin_store.get_installed(self.paths, "add-schema")["current_version"], "1.0.0")
+
+        plugin_store.write_config(self.paths, "add-schema", {"retries": 3, "legacy_blob": {"k": 1}})
+        done = plugin_market.commit_install(
+            self.paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False
+        )
+        self.assertEqual(done["config_pruned"], ["legacy_blob"])
+        self.assertEqual(plugin_store.read_config(self.paths, "add-schema"), {"retries": 3})
+
+        rb = plugin_market.rollback_plugin(self.paths, "add-schema")
+        self.assertEqual(rb["config_restored"], ["legacy_blob"])
+        self.assertEqual(plugin_store.read_config(self.paths, "add-schema"), {"retries": 3, "legacy_blob": {"k": 1}})
+
     def test_cli_end_to_end_subcommands(self):
         local_dir = self.root / "local_cli_plugin"
         local_dir.mkdir()

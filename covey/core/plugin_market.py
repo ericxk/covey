@@ -1496,20 +1496,16 @@ def preview_install(
         config_conflicts: list[str] = []
         config_pruned: list[str] = []
         if is_upgrade and previous_version:
-            old_dir = paths.plugin_version_dir(pkg_manifest.id, previous_version)
-            if (old_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
-                try:
-                    old_manifest = plugin_manifest.load_manifest(old_dir)
-                    old_perms = old_manifest.permissions.to_dict()
-                except plugin_manifest.ManifestError:
-                    old_manifest = None
-                    old_perms = None
-            old_cfg = plugin_store.read_config(paths, pkg_manifest.id)
-            config_conflicts = plugin_schema.check_saved(old_cfg, pkg_manifest.configuration())
-            if config_conflicts:
-                raise MarketError("现有配置与新版 Schema 不兼容，已阻止升级：" + "；".join(config_conflicts))
-            _, pruned_entries = plugin_schema.prune_undeclared(old_cfg, pkg_manifest.configuration())
-            config_pruned = [".".join(entry["path"]) for entry in pruned_entries]
+            old_manifest = _load_installed_manifest(paths, pkg_manifest.id, previous_version)
+            if old_manifest is not None:
+                old_perms = old_manifest.permissions.to_dict()
+            if _manages_config_schema(old_manifest, pkg_manifest):
+                old_cfg = plugin_store.read_config(paths, pkg_manifest.id)
+                config_conflicts = plugin_schema.check_saved(old_cfg, pkg_manifest.configuration())
+                if config_conflicts:
+                    raise MarketError("现有配置与新版 Schema 不兼容，已阻止升级：" + "；".join(config_conflicts))
+                _, pruned_entries = plugin_schema.prune_undeclared(old_cfg, pkg_manifest.configuration())
+                config_pruned = [".".join(entry["path"]) for entry in pruned_entries]
 
         perm_diff = plugin_manifest.diff_permissions(
             old_perms,
@@ -1741,6 +1737,39 @@ def _build_venv(venv_dir: Path, req_file: Path | None, data_home: Path | None = 
                            child_env=child_env)
 
 
+def _load_installed_manifest(
+    paths: plugin_store.PluginPaths,
+    plugin_id: str,
+    version: str,
+) -> plugin_manifest.Manifest | None:
+    """Load an already-installed version's manifest when present and readable; log and return ``None`` otherwise."""
+    if not version:
+        return None
+    old_dir = paths.plugin_version_dir(plugin_id, version)
+    if not (old_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
+        return None
+    try:
+        return plugin_manifest.load_manifest(old_dir, allow_core_hook=False)
+    except plugin_manifest.ManifestError as exc:
+        LOG.warning("failed to load installed manifest for %s@%s: %s", plugin_id, version, exc)
+        return None
+
+
+def _manages_config_schema(
+    old_manifest: plugin_manifest.Manifest | None,
+    new_manifest: plugin_manifest.Manifest,
+) -> bool:
+    """Return True when the host owns ``plugins/config/<id>.json`` across this upgrade.
+
+    Plugins without ``configuration`` (such as those managing their own JSON via ``settings_pages``) keep their file
+    untouched across schema-less upgrades or when the installed manifest cannot be read. Pruning still runs whenever
+    the new manifest declares ``configuration`` or removes one that the installed version declared.
+    """
+    if new_manifest.configuration() is not None:
+        return True
+    return old_manifest is not None and old_manifest.configuration() is not None
+
+
 def _prune_old_versions(install_root: Path, keep_versions: set[str], keep_venvs: set[str]) -> None:
     if not install_root.is_dir():
         return
@@ -1778,6 +1807,19 @@ def commit_install(
     manifest = plugin_manifest.load_manifest(pkg_dir, allow_core_hook=False)
     plugin_id = manifest.id
     version = manifest.version
+    # Read the installed manifest before replacing ``dest_version_dir`` so same-version reinstalls see the old schema.
+    existing = plugin_store.get_installed(paths, plugin_id)
+    old_ver = str(existing.get("current_version", "")) if existing is not None else ""
+    old_manifest = _load_installed_manifest(paths, plugin_id, old_ver) if existing is not None else None
+    manage_config = existing is not None and _manages_config_schema(old_manifest, manifest)
+    if manage_config:
+        config_conflicts = plugin_schema.check_saved(
+            plugin_store.read_config(paths, plugin_id),
+            manifest.configuration(),
+        )
+        if config_conflicts:
+            raise MarketError("现有配置与新版 Schema 不兼容，已阻止升级：" + "；".join(config_conflicts))
+
     install_root = paths.plugin_install_root(plugin_id)
     ensure_private_dir(install_root)
 
@@ -1789,7 +1831,6 @@ def commit_install(
         shutil.rmtree(dest_version_dir)
     os.replace(pkg_dir, dest_version_dir)
 
-    existing = plugin_store.get_installed(paths, plugin_id)
     prev_version = ""
     prev_origin = ""
     prev_source = ""
@@ -1805,8 +1846,11 @@ def commit_install(
     if existing is not None:
         installed_at = str(existing.get("installed_at", installed_at))
         skipped_versions = [v for v in (existing.get("skipped_versions") or ()) if v != version]
-        _, pruned_now = plugin_schema.prune_undeclared(plugin_store.read_config(paths, plugin_id), manifest.configuration())
-        old_ver = str(existing.get("current_version", ""))
+        if manage_config:
+            _, pruned_now = plugin_schema.prune_undeclared(
+                plugin_store.read_config(paths, plugin_id),
+                manifest.configuration(),
+            )
         if old_ver and old_ver != version:
             prev_version = old_ver
             prev_origin = str(existing.get("origin_market_id", ""))
