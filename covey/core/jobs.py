@@ -27,6 +27,10 @@ RECALLED = "recall"
 # (app/access.py is_owner; app/clicks/task_controls.py): not his stop, so 停住了 (core/look.py OWNER_STOPS). The record
 # keeps who clicked as ``cancel_requested_by_id``.
 MEMBER = "member"
+# A stop's source when the owner's 停止本轮并切换 stopped it (app/binding_switch.py stop_jobs, the stop's ``switch``): his own
+# stop (core/look.py OWNER_STOPS), but only to change the topic's configuration, not to take the topic back
+# (``owner_stopped_topic``).
+SWITCHED = "switch"
 # Timing stages (core/metrics.py) marked once a backend was asked to run the job.
 RUN_STAGES = ("backend_requested", "backend_started")
 
@@ -412,16 +416,16 @@ def job_stop_action_value(job: Any) -> dict[str, str]:
 
 # Who asked a job to stop, kept as its record's ``cancel_requested_by`` (core/look.py OWNER_STOPS reads it): the
 # owner's click on its card ("card"), his stop word to the butler, his stop on the web page or on a project's card, his
-# recall of the task's message (RECALLED); a group member's click on its card (MEMBER); a project's lead or its budget
-# guard; 代答 stopping a batch it replaces.
-STOP_SOURCES = frozenset({"card", "word", "web", "project", "lead", "guard", "proxy", RECALLED, MEMBER})
+# recall of the task's message (RECALLED), his 停止本轮并切换 (SWITCHED); a group member's click on its card (MEMBER); a
+# project's lead or its budget guard; 代答 stopping a batch it replaces.
+STOP_SOURCES = frozenset({"card", "word", "web", "project", "lead", "guard", "proxy", RECALLED, MEMBER, SWITCHED})
 
 
 def owner_stopped(record) -> bool:
     """Whether ``record`` (a job record or a job) was stopped by the owner himself: its ``cancel_requested_by`` is one of
     his (his card's 停止 "card"; his stop word, said to the butler or by the butler for him, ``by`` "word", which a
     stopped topic's question records also carry as ``cancel_reason`` "butler_stop"; his stop on the web page "web", on a
-    project's card "project", his recall of the task's message "recall"), or it has none and was taken out of the queue or merged into a running task as a
+    project's card "project", his recall of the task's message "recall", his 停止本轮并切换 SWITCHED), or it has none and was taken out of the queue or merged into a running task as a
     supplement (``never_started``, ``merged_into_job_id``: only his click or his message does that). A group member's
     click (MEMBER), the lead's, the guard's and 代答's stops (STOP_SOURCES), the Bridge's own (a timeout, a failure, an
     interruption: none named) and a record that says nothing are not. The one reading of who stopped a task
@@ -433,6 +437,13 @@ def owner_stopped(record) -> bool:
     if record.get("cancel_reason") == "butler_stop":
         return True  # The butler stopped it for the owner, on his word.
     return look.owner_stopped(record) is True
+
+
+def owner_stopped_topic(record) -> bool:
+    """Whether the owner's stop of job record ``record`` holds its topic: nothing of the Bridge's or an agent's wakes the topic for it
+    (``stopped_by_owner``; app/panels/revisits.py). Every stop of his (``owner_stopped``) but 停止本轮并切换's (SWITCHED),
+    which only changes the topic's configuration: a project's delegated member stays its lead's (app/project/custody.py)."""
+    return record.get("cancel_requested_by") != SWITCHED and owner_stopped(record)
 
 
 def parse_job_stop_action_value(raw: Any) -> dict[str, str] | None:
@@ -735,7 +746,8 @@ def never_started(record: dict[str, Any]) -> bool:
 
 
 def stopped_by_owner(records) -> dict[str, Any] | None:
-    """The latest task of one topic's job ``records`` when the owner stopped it himself (``owner_stopped``), else None: the
+    """The latest task of one topic's job ``records`` when the owner stopped it himself (``owner_stopped_topic``: not his
+    停止本轮并切换), else None: the
     one reading of 用户停的话题, which nothing of the Bridge's or an agent's wakes on its own (T990: a project's lead hands it
     no work, app/project/project_tools.py project_topic_send; 协作 does not ask it, app/collab/collab_checks.py receiver_now; its 到点回来看
     does not fire, app/panels/revisits.py). Whoever started the task (the owner, the butler, a lead) does not matter, who stopped it
@@ -755,7 +767,7 @@ def stopped_by_owner(records) -> dict[str, Any] | None:
     if not tasks:
         return None
     latest = max(tasks, key=lambda record: int(record.get("job_id") or 0) if str(record.get("job_id") or "").isdigit() else 0)
-    return latest if latest.get("status") in ("cancelled", "cancel_requested") and owner_stopped(latest) else None
+    return latest if latest.get("status") in ("cancelled", "cancel_requested") and owner_stopped_topic(latest) else None
 
 
 def newest_turn(records) -> dict[str, Any] | None:

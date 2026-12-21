@@ -1505,15 +1505,17 @@ class Ops(GroupOps):
         lead_id = str(proj_rec.get("lead_topic_id") or "")
         if target == desk_state.CUSTODY_OWNER:
             switched = custody.on_owner_engage(state, topic, chat, "owner_takeover", env=self.env)
+            if not switched and desk_state.effective_custody(state, topic) != desk_state.CUSTODY_OWNER:
+                raise ValueError("没切成亲自跟进：这个话题的状态暂时写不进，稍后再试")
             self._note_projects(op_id, place.id)
             if lead_id:
                 self._note_topics(op_id, lead_id)
             return "已切为亲自跟进，移入在手工作台" if switched else "本来就已经是你亲自跟进了"
-        custody.handback_to_lead(state, topic, chat, note=str(raw_note or "").strip(), env=self.env)
+        _, summary = custody.handback_to_lead(state, topic, chat, note=str(raw_note or "").strip(), env=self.env)
         self._note_projects(op_id, place.id)
         if lead_id:
             self._note_topics(op_id, lead_id)
-        return "已交回负责人托管并同步进展摘要"
+        return "已交回负责人托管并同步进展摘要" if summary else "本来就已经交回负责人托管了"
 
     # -- topic_fetch -------------------------------------------------------------------------------------------------------
 

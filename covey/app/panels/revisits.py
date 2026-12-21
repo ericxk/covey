@@ -31,7 +31,8 @@ thread, no record, nothing read.
   member topic keeps its record when it joins (``may_revisit`` says yes); one that becomes a lead's still loses it.
 - A member's quiet look (``quiet_turn``, 话题优先 on): a revisit turn ``silent`` keeps back leaves its lead no ``thread_end``
   either (app/project/project_loop.py after_runner): nothing changed, nobody is woken for it.
-- The owner stopped it (``settle``, ``look``, T990): a turn of the topic the owner stopped himself (core/jobs.py owner_stopped)
+- The owner stopped it (``settle``, ``look``, T990): a turn of the topic the owner stopped himself (core/jobs.py
+  owner_stopped_topic: not his 停止本轮并切换, which only changes its configuration)
   takes the pending record away at once, and one not yet fired whose topic's latest task the owner stopped since it was
   set (core/jobs.py stopped_by_owner: the Bridge was down when the turn ended) is dropped instead of queued; the butler's
   or a lead's stop of the topic (app/project/project_tools.py stop_topic) takes it away too (``drop``).
@@ -83,7 +84,7 @@ from covey.core.history_storage import append_history
 from covey.core.memory_words import owner_chat
 from covey.core.process import stop_group
 from covey.core.process_env import child_process_env
-from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped, select_job_records, stopped_by_owner,
+from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped_topic, select_job_records, stopped_by_owner,
                              topic_job_records)
 from covey.core.loops import every
 from covey.core.statuses import ENDED, retry_pending, retry_queued
@@ -307,7 +308,7 @@ def settle(log, state, record, now=None) -> None:
             return records.armed(topic, chat, want, by=job_key(message, record.get("job_id")), round_=round_, now=now,
                                  check=checks.armed(spec, now, patient=patient) if spec else None, note=note)
         if not mine:
-            if data and data.get("state") == records.PENDING and status == "cancelled" and owner_stopped(record):
+            if data and data.get("state") == records.PENDING and status == "cancelled" and owner_stopped_topic(record):
                 said.append(f"revisit dropped topic={topic[-8:]}: the owner stopped the topic")
                 return None  # He stopped the topic himself: nothing of the Bridge's wakes it (T990).
             # Non-revisit Bridge wakes (such as a background command wake) are not owner turns that moved the topic on.

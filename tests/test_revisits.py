@@ -386,12 +386,13 @@ class FlowTest(RevisitCase):
 
     def test_a_turn_the_owner_stopped_himself_takes_the_revisit_away_and_none_fires(self):
         """T990: the owner stopped the topic's next turn on its card, and the revisit set before woke the topic at its time all
-        the same. A stop of someone else's (the Bridge's own, a guard's) leaves it."""
+        the same. A stop of someone else's (the Bridge's own, a guard's) leaves it, and so does his 停止本轮并切换 (only a 换配置)."""
         self.end(self.first, revisit={"minutes": 5, "look": "看 CI"})
-        turn = self.owner_turn()
-        upsert_job_record(self.state, job_key(turn.message_id, turn.job_id), cancel_requested_by="guard")
-        self.end(turn, status="cancelled")
-        self.assertEqual(self.record()["state"], records.PENDING)
+        for by in ("guard", "switch"):
+            turn = self.owner_turn()
+            upsert_job_record(self.state, job_key(turn.message_id, turn.job_id), cancel_requested_by=by)
+            self.end(turn, status="cancelled")
+            self.assertEqual(self.record()["state"], records.PENDING, by)
         turn = self.owner_turn()
         upsert_job_record(self.state, job_key(turn.message_id, turn.job_id), cancel_requested_by="card")
         self.end(turn, status="cancelled")

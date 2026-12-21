@@ -96,9 +96,10 @@ BAND = {"rgb": (94, 106, 210), "dark_rgb": (124, 131, 255), "top": 0.085, "step"
 TOPIC_COLORS = tokens.TOPIC_COLORS
 TOPIC_STEP = tokens.TOPIC_STEP
 # core/jobs.py STOP_SOURCES that are the owner's own: his card's 停止, his stop word to the butler, his stop on
-# the web page, his stop of a project on its card, his recall of the task's message. A group member's click on the
-# card ("member"), the lead's, the guard's and 代答's are not.
-OWNER_STOPS = frozenset({"card", "word", "web", "project", "recall"})
+# the web page, his stop of a project on its card, his recall of the task's message, his 停止本轮并切换 ("switch": his,
+# though it does not hold the topic, core/jobs.py owner_stopped_topic). A group member's click on the card ("member"),
+# the lead's, the guard's and 代答's are not.
+OWNER_STOPS = frozenset({"card", "word", "web", "project", "recall", "switch"})
 # Stops someone chose, not something that went wrong: the owner's own and a project's lead's (app/project/project_tools.py
 # project_topic_stop, with the why it gave, core/jobs.py ``cancel_why``). They read 已停止, background, on every surface
 # (``tone``); only the owner's own goes without a notice, the lead's is relayed to the top level in that look, with its

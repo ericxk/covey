@@ -2,11 +2,12 @@
 
 位于 ``app/project/`` 子包，只向同层与 ``covey/core/`` 导入；持 ``desk-state.json`` 叶级锁期间绝不套取 ``question`` / ``record`` / ``topic_lock`` / ``LOCK``，确保接管与代答并发无死锁、无双提交。
 
-同一话题的交回和接管由 ``switch_lock`` 串成一个一个做：切托管态、把问题卡转给负责人或还给用户、写或了结交回回执都在它里面做完，
-另一边看不到做了一半的样子（不会落成“亲管 + 问题卡仍转给负责人 + 交回回执还会叫醒负责人”）。它在最外层拿：先于
-``desk-state.json``、问题卡和记录的锁，持有这些锁时不拿；和 ``topic_lock`` 一样可以跨飞书调用持有（还问题卡要发卡），
-只拖慢这个话题的交回和接管。接管也会在任务进程里发生（任务卡的「停止」转给跑它的任务进程处理），所以除了进程内的锁，
-还要锁话题目录 ``.locks/custody.lock`` 这个文件；不用 ``SharedFileLock``：它会把里面写记录后的通知压到整段做完才发。
+同一话题的交回和接管由 ``switch_lock`` 串成一个一个做：切托管态、把问题卡转给负责人或还给用户（只改问题卡的记录）、写或了结
+交回回执都在它里面做完，另一边看不到做了一半的样子（不会落成“亲管 + 问题卡仍转给负责人 + 交回回执还会叫醒负责人”）。它在最外层拿：
+先于 ``desk-state.json``、问题卡和记录的锁，持有这些锁时不拿。锁里只改本地记录，不发飞书、不等任务进程：还给用户的问题卡放锁之后
+才发（``triage.deliver``）。接管也会在任务进程里发生（任务卡的「停止」转给跑它的任务进程处理，它那唯一的收件线程要拿这把锁），
+发实时问题卡又要等这个任务进程回话，锁里等它就会两边互等。所以除了进程内的锁，还要锁话题目录 ``.locks/custody.lock`` 这个文件
+（设了本机锁目录时在那里，按真实路径算，经软链接进来也是同一把）；不用 ``SharedFileLock``：它会把里面写记录后的通知压到整段做完才发。
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.project import triage as triage_flow
 from covey.core import board_read, desk_state, memory_words, projects, topic_gist, topics, triage, turn_source, waiting
 from covey.core.checkpoint import read_checkpoint
-from covey.core.file_lock import file_lock
+from covey.core.file_lock import file_lock, runtime_locks_enabled
 from covey.core.jobs import find_job_record, topic_job_records
 from covey.core.locks import resource_lock
 from covey.core.store import directory_store, update_question
@@ -28,6 +29,7 @@ logger = logging.getLogger(__name__)
 
 RECEIPT_HANDBACK = "handback"
 RECEIPT_TAKEN_OVER = "custody_taken_over"
+HANDED_BACK = "owner_handoff"  # The custody source (core/desk_state.py CUSTODY_SOURCES) of the owner's 交回负责人托管.
 
 HANDBACK_NOTE_MAX = 500
 HANDBACK_REPLY_MAX = 300
@@ -54,15 +56,18 @@ _switching = threading.local()  # .keys: the topics whose switch_lock this threa
 @contextmanager
 def switch_lock(state_dir, topic_id: str):
     """One topic's handback and takeover, one at a time, across the Bridge's threads and its task runners (the module
-    docstring says why and where it is taken). A thread that holds it already goes on: the file lock is not reentrant."""
-    folder = Path(state_dir).absolute() / "topics" / topic_id
+    docstring says why and where it is taken). A thread that holds it already goes on: the file lock is not reentrant. The
+    topic is known by its real path, so a state directory reached through a link is the same lock. OSError when its lock
+    file cannot be made."""
+    folder = Path(state_dir).resolve() / "topics" / topic_id
     key = str(folder)
     held = _switching.__dict__.setdefault("keys", set())
     if key in held:
         yield
         return
     with resource_lock("custody", key):
-        (folder / ".locks").mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not runtime_locks_enabled():  # Else the lock file is in the runtime lock directory (core/file_lock.py).
+            (folder / ".locks").mkdir(mode=0o700, parents=True, exist_ok=True)
         with file_lock(folder / ".locks" / "custody.lock"):
             held.add(key)
             try:
@@ -87,8 +92,9 @@ def on_owner_engage(
     env=None,
     now: float | None = None,
 ) -> bool:
-    """用户亲自进入专项子话题发话或干预时切为 ``owner_driven``：了结还没读的交回回执，放 ``desk-state.json`` 锁后释放
-    ``HELD`` 问题卡并记被动态势回执；和交回在同一把 ``switch_lock`` 里一个一个做。"""
+    """用户亲自进入专项子话题发话或干预时切为 ``owner_driven``：了结还没读的交回回执，放 ``desk-state.json`` 锁后把
+    ``HELD`` 问题卡转给用户并记被动态势回执，这些和交回在同一把 ``switch_lock`` 里一个一个做；放了 ``switch_lock`` 再发这些问题卡。
+    锁建不了（话题目录写不进）时什么都不切，返回 False。"""
     if not state_dir or not isinstance(topic_id, str) or not topic_id:
         return False
     place = projects.managed_place(state_dir, topic_id)
@@ -97,11 +103,24 @@ def on_owner_engage(
     record = projects.read_record(state_dir, place.id, readonly=True)
     if not record or projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED):
         return False
-    with switch_lock(state_dir, topic_id):
-        return _engage(state_dir, topic_id, chat_id, reason, place, env=env, now=now)
+    triage_env = env if env is not None else triage_flow.ENV
+    try:
+        with switch_lock(state_dir, topic_id):
+            engaged, moved = _engage(state_dir, topic_id, chat_id, reason, place, triage_env, now=now)
+    except OSError as exc:
+        logger.warning("custody switch skipped topic=%s: lock: %s", topic_id[-8:], type(exc).__name__)
+        return False
+    for question in moved:  # Out of the lock: a live card waits on the task runner, which may want the lock for its own stop.
+        try:
+            triage_flow.deliver(triage_env, question)
+        except Exception as exc:  # noqa: BLE001 - the sweep and the owner's next message ask for the card again
+            logger.warning("triage card after custody switch failed topic=%s: %s", topic_id[-8:], type(exc).__name__)
+    return engaged
 
 
-def _engage(state_dir, topic_id: str, chat_id: str, reason: str, place, *, env, now: float | None) -> bool:
+def _engage(state_dir, topic_id: str, chat_id: str, reason: str, place, triage_env, *, now: float | None) -> tuple:
+    """``on_owner_engage`` under ``switch_lock``, the records only: (whether the topic was switched, the questions handed on to
+    the owner, whose cards are sent after)."""
     was_delegated = desk_state.effective_custody(state_dir, topic_id) == desk_state.CUSTODY_DELEGATED
     try:
         if was_delegated or reason == "owner_takeover":
@@ -117,7 +136,7 @@ def _engage(state_dir, topic_id: str, chat_id: str, reason: str, place, *, env, 
             desk_state.reopen_topic(state_dir, topic_id, chat_id, promote_ephemeral=True, now=now)
     except OSError as exc:
         logger.warning("custody switch skipped topic=%s: %s", topic_id[-8:], type(exc).__name__)
-        return False
+        return False, []
     if was_delegated:
         # A 交回 the lead has not read yet is the owner's again: it wakes the lead no more (nor its turn that took it, if
         # that ends badly), before the cards it held go back to him.
@@ -125,15 +144,10 @@ def _engage(state_dir, topic_id: str, chat_id: str, reason: str, place, *, env, 
             project_lead.settle_thread(state_dir, place.id, topic_id, RECEIPT_HANDBACK, "用户已接回")
         except OSError as exc:
             logger.warning("handback receipt not settled project=%s topic=%s: %s", place.id[:8], topic_id[-8:], type(exc).__name__)
-    # Release any HELD triage questions AFTER releasing desk-state.json lock (strict lock DAG).
-    triage_env = env if env is not None else triage_flow.ENV
-    if triage_env is not None and chat_id:
-        try:
-            triage_flow.owner_spoke(triage_env, topic_id, chat_id)
-        except Exception as exc:  # noqa: BLE001 - custody already switched; sweep will release any stray card
-            logger.warning("triage owner_spoke after custody switch failed topic=%s: %s", topic_id[-8:], type(exc).__name__)
+    # Hand any HELD triage questions on AFTER releasing desk-state.json lock (strict lock DAG); their cards go after switch_lock.
+    moved = triage_flow.owner_took(triage_env, topic_id, chat_id) if triage_env is not None and chat_id else []
     if not was_delegated:
-        return False
+        return False, moved
     label = topics.topic_label(Path(state_dir), topic_id) or topic_id[:8]
     title = topics.topic_title(Path(state_dir), topic_id)
     named = f"{label}「{title}」" if title else label
@@ -147,7 +161,7 @@ def _engage(state_dir, topic_id: str, chat_id: str, reason: str, place, *, env, 
         )
     except OSError as exc:
         logger.warning("passive takeover receipt failed project=%s topic=%s: %s", place.id[:8], topic_id[-8:], type(exc).__name__)
-    return True
+    return True, moved
 
 
 def build_handback_summary(state_dir, topic_id: str, chat_id: str, note: str = "") -> str:
@@ -216,28 +230,39 @@ def handback_to_lead(
     now: float | None = None,
 ) -> tuple[dict, str]:
     """将亲管子话题交回负责人托管：4 项前置校验、原子切态、抽取摘要并写入高优 ``handback`` 回执唤醒负责人；校验到写回执
-    都在 ``switch_lock`` 里，和接管一个一个做。"""
+    都在 ``switch_lock`` 里，和接管一个一个做（话题和专项先只读校验一遍，不合格的不去建锁）。已经是负责人托管、又没带新附言的，
+    什么都不改：返回专项记录和空摘要。"""
     cleaned_note = str(note or "").strip()
     if len(cleaned_note) > HANDBACK_NOTE_MAX:
         raise ValueError(f"交接附言太长（最多 {HANDBACK_NOTE_MAX} 字）")
+    _handback_project(state_dir, topic_id, readonly=True)
     with switch_lock(state_dir, topic_id):
         return _hand_back(state_dir, topic_id, chat_id, cleaned_note, now=now)
 
 
-def _hand_back(state_dir, topic_id: str, chat_id: str, cleaned_note: str, *, now: float | None) -> tuple[dict, str]:
+def _handback_project(state_dir, topic_id: str, readonly: bool = False) -> tuple:
+    """(the topic's place, its project's record and state) when ``topic_id`` may be handed back to its lead: a member topic of
+    a project with a lead that runs, or rests idle. ValueError saying why not."""
     place = projects.managed_place(state_dir, topic_id)
     if place is None or place.role != projects.MEMBER:
         container = projects.topic_container(state_dir, topic_id)
         if projects.is_group(container):
             raise ValueError("普通分组没有负责人，无法交回负责人托管；先开启负责人再托管")
         raise ValueError("只有带负责人专项下的子话题才能交回负责人托管")
-    record = projects.read_record(state_dir, place.id)
+    record = projects.read_record(state_dir, place.id, readonly=readonly)
     st = projects.state_of(record)
     if st == projects.PAUSED:
         if record.get("state_reason") != projects.IDLE:
             raise ValueError("专项当前已暂停，先恢复专项再交回")
     elif st != projects.ACTIVE:
         raise ValueError("专项已经结束，无法交回负责人托管")
+    return place, record, st
+
+
+def _hand_back(state_dir, topic_id: str, chat_id: str, cleaned_note: str, *, now: float | None) -> tuple[dict, str]:
+    place, record, st = _handback_project(state_dir, topic_id)
+    if not cleaned_note and desk_state.effective_custody(state_dir, topic_id) == desk_state.CUSTODY_DELEGATED:
+        return record, ""  # Handed back already, with nothing new to say: no second receipt, no second wake-up.
 
     state = Path(state_dir)
     stamp = float(now) if now is not None else __import__("time").time()
@@ -265,7 +290,7 @@ def _hand_back(state_dir, topic_id: str, chat_id: str, cleaned_note: str, *, now
         state,
         topic_id,
         desk_state.CUSTODY_DELEGATED,
-        by="owner_handoff",
+        by=HANDED_BACK,
         clear_unseen=True,
         now=stamp,
     )

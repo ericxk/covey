@@ -6,7 +6,9 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,10 +18,12 @@ from support.records import write_job, write_topic
 from test_project_lead import CHAT, LEAD, PID
 from test_web_sync import Ctx, T0, WebCase
 
+from covey.app import runner_ipc
 from covey.app.panels import owner_ledger
 from covey.app.project import custody, project_lead, project_loop, project_tools
 from covey.app.project import triage as triage_flow
-from covey.core import butler_requests, desk_state, projects, topic_gist, triage, turn_source
+from covey.core import butler_requests, desk_state, projects, run_dir, topic_gist, triage, turn_source
+from covey.core.jobs import find_job_record
 from covey.core.state import write_json
 from covey.core.store import update_question
 
@@ -30,6 +34,19 @@ REPO = Path(__file__).resolve().parents[1]
 # Another process (a task runner taking its card's 停止) holding a topic's handback/takeover lock until its stdin closes.
 HOLD_SWITCH_LOCK = ("import sys\nfrom covey.core.file_lock import file_lock\n"
                     "with file_lock(sys.argv[1]):\n    print('held', flush=True)\n    sys.stdin.read()\n")
+# A task runner taking its card's 停止 (a takeover) when told to, then showing the live question the Bridge asks it to.
+RUNNER_STOPS = ("import sys, time\nfrom pathlib import Path\nfrom covey.app.project import custody\nfrom covey.core import run_dir\n"
+                "state, runs, topic, chat = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]\n"
+                "print('ready', flush=True)\nsys.stdin.readline()\nprint('stopping', flush=True)\n"
+                "custody.on_owner_engage(state, topic, chat, 'owner_spoke')\nprint('stopped', flush=True)\n"
+                "deadline = time.monotonic() + 30\nwhile time.monotonic() < deadline:\n"
+                "    asked = [each for each in run_dir.take(runs / run_dir.INBOX) if each.get('kind') == 'show_question']\n"
+                "    if asked:\n        run_dir.ack(runs, asked[0]['id'], True)\n        print('shown', flush=True)\n        break\n"
+                "    time.sleep(0.05)\n")
+# Takes one topic's handback/takeover lock through two names of one state directory (argv 1 and 2), one inside the other.
+LOCK_TWICE = ("import sys\nfrom pathlib import Path\nfrom covey.app.project import custody\n"
+              "with custody.switch_lock(Path(sys.argv[1]), sys.argv[3]):\n"
+              "    with custody.switch_lock(Path(sys.argv[2]), sys.argv[3]):\n        print('in', flush=True)\n")
 
 
 class CustodyAndAutoTriageTest(WebCase):
@@ -102,10 +119,10 @@ class CustodyAndAutoTriageTest(WebCase):
     def test_owner_engage_auto_switches_and_releases_held_questions(self):
         self._write_held_question("tokweb1", T_DEL)
         write_job(self.state, "k-10", topic_id=T_DEL, chat_id=CHAT, job_id=10, status="waiting_user", model="opus")
-        with mock.patch.object(triage_flow, "owner_spoke") as spoke:
+        with mock.patch.object(triage_flow, "owner_took", return_value=[]) as took:
             switched = custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_spoke", env=self.env, now=T0)
         self.assertTrue(switched)
-        spoke.assert_called_once_with(self.env, T_DEL, CHAT)
+        took.assert_called_once_with(self.env, T_DEL, CHAT)
         self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
         # Passive takeover receipt written and excluded from rousing().
         items = project_lead.inbox_items(self.state, PID)
@@ -120,12 +137,12 @@ class CustodyAndAutoTriageTest(WebCase):
         desk_state.set_custody(self.state, T_DEL, desk_state.CUSTODY_DELEGATED, by="lead_open", now=T0 + 5)
         with mock.patch.object(self.sync.ops, "asking", return_value=True), \
              mock.patch.object(self.sync.ops, "answer_with_words", return_value="已回答"), \
-             mock.patch.object(triage_flow, "owner_spoke") as spoke_say:
+             mock.patch.object(triage_flow, "owner_took", return_value=[]) as took_say:
             self.web.op("say", 1, "op-say-del", T_DEL, text="我来接着改")
             self.sync.inbox_once()
         self.assertEqual(self.web.acks[-1]["state"], "done")
         self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
-        spoke_say.assert_called_once()
+        took_say.assert_called_once()
 
     def test_structured_answer_and_readonly_never_switch_custody(self):
         write_job(self.state, "k-11", topic_id=T_DEL, chat_id=CHAT, job_id=11, status="waiting_user", model="opus")
@@ -382,6 +399,7 @@ class CustodyAndAutoTriageTest(WebCase):
         finally:
             holder.stdin.close()
             holder.wait(timeout=5)
+            holder.stdout.close()
         waiter.join(timeout=10)
         self.assertTrue(handed.is_set())
         self.assertEqual(desk_state.effective_custody(self.state, T_OWN), desk_state.CUSTODY_DELEGATED)
@@ -389,19 +407,19 @@ class CustodyAndAutoTriageTest(WebCase):
     def test_handback_racing_a_takeover_waits_for_it(self):
         """反过来，接管正在把问题卡还给用户时用户又点了交回：交回等接管做完再做，最后是负责人托管、问题卡交给负责人、叫醒负责人一次。"""
         qpath = self._pending_question("tok-race-to", T_DEL, 41)
-        real_spoke = triage_flow.owner_spoke
+        real_took = triage_flow.owner_took
         handed = []
         racer = threading.Thread(target=lambda: handed.append(
             custody.handback_to_lead(self.state, T_DEL, CHAT, env=self.env, now=T0 + 1)))
 
-        def spoke(*args):
+        def took(*args):
             # The takeover has published ``owner_driven`` and is about to give the held cards to the owner.
             if not racer.ident:
                 racer.start()
                 racer.join(timeout=1)
-            return real_spoke(*args)
+            return real_took(*args)
 
-        with mock.patch.object(triage_flow, "owner_spoke", side_effect=spoke), \
+        with mock.patch.object(triage_flow, "owner_took", side_effect=took), \
              mock.patch.object(triage_flow, "show", return_value=True):
             self.assertTrue(custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_takeover", env=self.env, now=T0))
             racer.join(timeout=5)
@@ -411,6 +429,156 @@ class CustodyAndAutoTriageTest(WebCase):
         row = json.loads(qpath.read_text(encoding="utf-8"))
         self.assertTrue(triage.held(row), row.get("triage"))
         self.assertEqual(len(self._handback_wakes()), 1)
+
+    def _live_question(self, token: str, topic_id: str, job_key: str, job_id: int) -> Path:
+        """一张负责人手上（分流中）的实时问题卡：这一轮还在任务进程里跑，等它的回答。"""
+        write_job(self.state, job_key, topic_id=topic_id, chat_id=CHAT, job_id=job_id, status="running", model="opus")
+        path = self._write_held_question(token, topic_id, job_id=job_id, job_key=job_key)
+        update_question(path, lambda row: {**row, "native_live_question": True})
+        return path
+
+    def test_a_task_runner_stopping_while_a_takeover_hands_its_live_card_on_both_go_through(self):
+        """「我来接管」把负责人手上的实时问题卡还给用户，要请跑这一轮的任务进程发卡（等它回话）；那个任务进程这时可能正好在处理
+        同一话题任务卡的「停止」，也要接管（要这把交回接管锁）。接管放了锁才请它发卡：两边都不用等对方，卡按时发出去。"""
+        self._live_question("tokliverun1", T_DEL, "k-live-60", 60)
+        runs = run_dir.run_dir(self.state, "k-live-60")
+        for folder in (run_dir.INBOX, run_dir.ACKS):
+            (runs / folder).mkdir(parents=True, exist_ok=True)
+        runtime = SimpleNamespace(in_runner=False, log=lambda _m: None,
+                                  jobs=SimpleNamespace(find=lambda *_a, **_k: None, live_job=lambda *_a: None))
+        page = SimpleNamespace(questions=SimpleNamespace(runtime=runtime))
+        env = SimpleNamespace(state_dir=self.state, runtime=runtime,
+                              topics=SimpleNamespace(target=lambda s, t, c: (page, Ctx(topic_id=t, state_dir=s), {})))
+        with subprocess.Popen([sys.executable, "-B", "-c", RUNNER_STOPS, str(self.state), str(runs), T_DEL, CHAT], cwd=REPO,
+                              env={**os.environ, "PYTHONPATH": str(REPO)}, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as runner:
+            try:
+                self.assertEqual(runner.stdout.readline().strip(), "ready")
+                real_show = runner_ipc.show_in_runner
+
+                def show_in_runner(rt, state, record):
+                    runner.stdin.write("go\n")
+                    runner.stdin.flush()
+                    self.assertEqual(runner.stdout.readline().strip(), "stopping")
+                    time.sleep(0.3)  # Its stop has reached the lock: it waits there if the takeover still holds it.
+                    with mock.patch.object(runner_ipc, "runner_for", return_value=runs):
+                        return real_show(rt, state, record)
+
+                with mock.patch.object(runner_ipc, "SHOW_TIMEOUT", 5.0), \
+                        mock.patch.object(runner_ipc, "show_in_runner", side_effect=show_in_runner) as asked:
+                    started = time.monotonic()
+                    self.assertTrue(custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_takeover", env=env))
+                    took = time.monotonic() - started
+                asked.assert_called_once()
+                self.assertEqual([runner.stdout.readline().strip() for _ in range(2)], ["stopped", "shown"])
+            finally:
+                if runner.poll() is None:
+                    runner.kill()
+        self.assertLess(took, 5.0, "接管拿着锁等任务进程发卡，任务进程在等这把锁")
+        self.assertIsNot(find_job_record(self.state, "k-live-60").get("question_delivery_ok"), False)
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
+
+    def test_a_takeover_sends_the_released_cards_after_letting_go_of_its_lock(self):
+        """接管在锁里只改记录（托管态、把问题卡转给用户、了结回执），发卡在放锁之后：发卡时别的线程和进程都能拿到这把锁。"""
+        self._write_held_question("tokheldsend1", T_DEL)
+        write_job(self.state, "k-10", topic_id=T_DEL, chat_id=CHAT, job_id=10, status="waiting_user", model="opus")
+        free = []
+
+        def show(env, record):
+            probe = threading.Event()
+
+            def take():
+                with custody.switch_lock(self.state, T_DEL):
+                    probe.set()
+
+            other = threading.Thread(target=take, daemon=True)
+            other.start()
+            free.append(probe.wait(timeout=2))
+            self.assertEqual(triage.state(json.loads((self.state / "questions" / "tokheldsend1.json").read_text(
+                encoding="utf-8"))), triage.ESCALATED)
+            return True
+
+        with mock.patch.object(triage_flow, "show", side_effect=show):
+            self.assertTrue(custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_takeover", env=self.env, now=T0))
+        self.assertEqual(free, [True])
+
+    def test_a_card_held_again_before_it_went_out_is_not_sent(self):
+        """接管放锁后、发卡前又被交回（问题卡又转给了负责人）：这张卡不再发给用户。"""
+        qpath = self._write_held_question("tokheldagain", T_DEL)
+        write_job(self.state, "k-10", topic_id=T_DEL, chat_id=CHAT, job_id=10, status="waiting_user", model="opus")
+        real_took = triage_flow.owner_took
+
+        def took(*args):
+            moved = real_took(*args)
+            update_question(qpath, lambda row: {**row, "triage": {**row["triage"], "state": triage.HELD}})
+            return moved
+
+        with mock.patch.object(triage_flow, "owner_took", side_effect=took), \
+                mock.patch.object(triage_flow, "show", return_value=True) as show:
+            custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_takeover", env=self.env, now=T0)
+        show.assert_not_called()
+
+    def test_one_lock_through_a_linked_state_dir(self):
+        """状态目录经软链接又进一次（同一线程、同一话题）：认得是同一把锁，接着往下走，不会自己等自己。"""
+        linked = Path(tempfile.mkdtemp(dir=self.state.parent)) / "state-link"
+        linked.symlink_to(self.state, target_is_directory=True)
+        done = subprocess.run([sys.executable, "-B", "-c", LOCK_TWICE, str(self.state), str(linked), T_DEL], cwd=REPO,
+                              env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True, timeout=30)
+        self.assertEqual((done.returncode, done.stdout.strip()), (0, "in"), done.stderr)
+
+    def test_no_lock_folder_in_the_topic_with_runtime_locks(self):
+        """设了本机锁目录（COVEY_LOCK_ROOT）时锁文件都在那里，话题目录下不建 ``.locks``。"""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(root, ignore_errors=True))
+        with mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(root / "locks")}):
+            with custody.switch_lock(self.state, T_DEL):
+                pass
+        self.assertFalse((self.state / "topics" / T_DEL / ".locks").exists())
+        self.assertTrue(list((root / "locks").glob("*.lock")))
+
+    def test_a_lock_that_cannot_be_made_switches_nothing(self):
+        """话题目录写不进、锁建不了：接管不抛错，只说没切成；不是带负责人专项子话题的，交回先拒绝，不去建锁。"""
+        with mock.patch.object(custody, "file_lock", side_effect=PermissionError(13, "Permission denied")):
+            self.assertFalse(custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_takeover", env=self.env, now=T0))
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
+        loose = "e5" * 16
+        write_topic(self.state, topic_id=loose, chat_id=CHAT, harness_id="claude", topic_number=105)
+        with self.assertRaisesRegex(ValueError, "只有带负责人专项下的子话题"):
+            custody.handback_to_lead(self.state, loose, CHAT, env=self.env, now=T0)
+        self.assertFalse((self.state / "topics" / loose / ".locks").exists())
+
+    def test_handing_back_again_with_no_new_note_changes_nothing(self):
+        """已经交回负责人托管、又没带新附言，再交回一次：不再写交回回执、不再叫醒负责人，网页说本来就交回了。"""
+        custody.handback_to_lead(self.state, T_OWN, CHAT, note="交给你", env=self.env, now=T0)
+        _, summary = custody.handback_to_lead(self.state, T_OWN, CHAT, env=self.env, now=T0 + 1)
+        self.assertEqual(summary, "")
+        self.web.op("topic_custody", 1, "op-hb-again", T_OWN, custody=desk_state.CUSTODY_DELEGATED)
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done", self.web.acks[-1])
+        self.assertIn("本来就", self.web.acks[-1]["message"])
+        receipts = [it for it in project_lead.inbox_items(self.state, PID) if it.get("kind") == custody.RECEIPT_HANDBACK]
+        self.assertEqual(len(receipts), 1)
+        self.assertEqual(len(self._handback_wakes()), 1)
+
+    def test_a_lead_may_send_again_once_the_owner_handed_back_what_he_stopped(self):
+        """用户亲手停了子话题的任务，负责人从此不往里派活；用户后来又亲手交回负责人托管（晚于那次停止）：负责人能接着派活。
+        交回之后用户又亲手停了（任务卡、网页、对管家说停），照旧拦着。"""
+        def stopped(job_id, by, at):
+            write_job(self.state, f"k-own-{job_id}", topic_id=T_OWN, chat_id=CHAT, job_id=job_id, status="cancelled",
+                      model="opus", cancel_requested_by=by, timings={"backend_started": at - 30},
+                      cancel_requested_at=time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(at)))
+
+        def held():
+            request = butler_requests.Request("req-held", "project_topic_send", {"thread": T_OWN}, "k-lead", T0)
+            return project_tools.owner_held(self.env, request, projects.read_record(self.state, PID), T_OWN, CHAT)[0]
+
+        stopped(50, "card", T0 - 100)
+        self.assertIn("T102", held())
+        custody.handback_to_lead(self.state, T_OWN, CHAT, env=self.env, now=T0)
+        self.assertEqual(held(), "")
+        for job_id, by in ((51, "card"), (52, "web"), (53, "word")):
+            stopped(job_id, by, T0 + job_id)
+            self.assertIn("T102", held(), by)
 
     def test_triage_default_on_and_hard_gates(self):
         # Zero COVEY_PROJECT_TRIAGE env var needed: enabled whenever COVEY_PROJECTS=1.

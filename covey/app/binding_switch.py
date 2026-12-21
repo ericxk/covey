@@ -182,9 +182,10 @@ def stop_jobs(env, app, ctx, chat: str, op_id: str, by: str) -> None:
             message = f"force-switch-{phase}-{op_id or 'switch'}-{job.job_id}"
             remember_topic_message(state, ctx.topic_id, chat, message)
             stop_ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
-            # ``by`` "web" or "project": the owner's own stop (core/jobs.py owner_stopped), with no text reply of its own,
-            # as the switch says what happened.
-            # ``switch``: the task runner that gets it as its card's 停止 does not take a delegated member over for it.
+            # ``by`` "web" or "project": the owner's own stop, with no text reply of its own, as the switch says what happened.
+            # ``switch``: its record says SWITCHED (core/jobs.py), not a stop that holds the topic (a project's lead may hand
+            # it work again), and the task runner that gets it as its card's 停止 does not take a delegated member over for
+            # it (app/clicks/task_controls.py). A runner of an older release reads it as the page's stop, as it did before.
             action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(job.job_id), "message_id": job.message_id, "by": by,
                       "switch": "1"}
             click = {"chat_id": chat, "message_id": message, "event_id": f"force-switch-{op_id}-{job.job_id}",

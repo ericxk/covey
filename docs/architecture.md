@@ -309,7 +309,7 @@ continued、done、failed、cancelled、interrupted：终态
 - **`LOCK` 和话题锁**（规则 2）：`LOCK` 只保护工作区配置、`topic.json` 改写和要看所有话题的检查，从不跨飞书调用持有。同话题的提交、启动、重试、换配置由 `topic_lock(ctx)` 排队：先话题锁、再短暂拿 `LOCK`，反过来直接报错。
 - **读不持 `LOCK`、`_LOCK`**：`topic.json`、别名和工作区列表（`workspace-config.json`）都整文件替换，不加锁读到的也是完整的某一版。NFS 上一次打开可能挂住几分钟（D 状态），持锁读时所有点击和私聊消息的路由都跟着等。所以点击和消息的路由（`context_for_topic` 先不加锁查找，要建话题、写新别名、钉 Harness 时才拿 `_LOCK` 再查一遍）、`configured_context`、`load_config`、管家的 `write_topic`（没有要改的就不拿锁）都不持锁读；别名的写入各用自己文件的锁。话题编号读到一次就记在进程里（编号给了就不变），专项卡每秒取每个成员的编号也不再读盘；已有话题的路由不读工作区列表，只有新话题读。提交登记仍在 `LOCK` 内读 `topic.json`（维护和换配置要同时看到登记），但 `harness_locked` 已在时不再每条重写。
 - **卡片锁**：只串行同一张卡，跨进程；卡锁内只套同一张卡的记录锁，从不在记录锁或 `LOCK` 内申请卡锁，所以没有等待环。
-- **交回接管锁**（`app/project/custody.py` 的 `switch_lock`）：同一话题的交回负责人托管和接管一个一个做，跨进程（进程内锁加话题目录 `.locks/custody.lock` 的 flock，任务进程处理任务卡「停止」时也会接管）。它在最外层拿，先于 `desk-state.json`、问题卡和记录的锁，持有这些锁时不拿；和话题锁一样可以跨飞书调用持有（还问题卡要发卡），只拖慢这个话题的交回和接管。
+- **交回接管锁**（`app/project/custody.py` 的 `switch_lock`）：同一话题的交回负责人托管和接管一个一个做，跨进程（进程内锁加话题目录 `.locks/custody.lock` 的 flock，设了 `COVEY_LOCK_ROOT` 时锁文件在那里、话题目录下不建 `.locks`；按状态目录的真实路径算，经软链接进来也是同一把；任务进程处理任务卡「停止」时也会接管）。它在最外层拿，先于 `desk-state.json`、问题卡和记录的锁，持有这些锁时不拿。锁里只改本地记录：切托管态、了结或写交回回执、把负责人手上的问题卡转给用户（`app/project/triage.py` 的 `owner_took`，只改问题卡记录、了结它的回执）；发这些问题卡（`deliver`，实时问题卡要请跑那一轮的任务进程发、等它回话）在放锁之后，不然任务进程唯一的收件线程正好在处理同一话题的「停止」、等这把锁时，两边会互等到发卡超时。放锁后、发卡前问题卡又被交回转给负责人的，这张卡不再发。锁文件建不了时接管不切、返回没切成；交回先只读核对话题和专项，不合格的直接拒绝、不去建锁。
 
 ### 卡片 sequence
 
@@ -982,7 +982,7 @@ Claude Code 没调通的新装由 `./install` 写成调通的 Codex 或 Antigrav
     - `project_topic_start`、`project_topic_send` 走 `butler_topics` 的 `topic_start`、`topic_send`（负责人的任务调用时开出来的话题带 `project: {role: thread}`，写在绑定里，第一轮排队之前；同时在做的话题不设上限，风格里也没有“派活”档，旧记录的 `style.spawn` 照读不用）。
     - `project_topic_send` 发给还不在任何专项的普通话题时，先用 `app/project/projects.py` 的 `join_topic`（`by: lead`）把它收进本专项再加话（`app/project/project_tools.py` 的 `take_in`；别的专项的话题、负责人话题、管家、代答话题和用户移出过专项的 `never_auto` 话题拒绝），负责人规则要它派活前先看专项里和私聊里已有的话题，能追加就追加。
     - `project_topic_stop` 停专项里的一个话题（用户对管家说“停掉 T1”，管家用 `project_send` 交给负责人）：先用 `project_cards.stop_tasks` 停它排队和在跑的任务（转给任务进程，同停止专项），再用 `binding.retire_open_questions` 收掉它等用户回答的问题（`cancel_reason: lead_stop`，卡上写“负责人按你的意思停了这个话题”）并把等回答的任务记录记为 `cancelled`；话题仍在专项的话题清单里、算结束，只能停本专项的话题，专项已结束时拒绝，排着的自动重试一并取消（`put_off`）。
-    - `project_topic_send` 发给最近一个任务是用户亲手停的话题时拒绝、要负责人先 `project_ask`，负责人这一轮有用户的话（`owner_in`：`turn_source.level` 是用户的，或 `project_loop.present`）、或那是停止专项停的而用户之后对专项说过话（`owner_lead_at`）时照发（`owner_held`）。
+    - `project_topic_send` 发给最近一个任务是用户亲手停的话题时拒绝、要负责人先 `project_ask`，负责人这一轮有用户的话（`owner_in`：`turn_source.level` 是用户的，或 `project_loop.present`）、那是停止专项停的而用户之后对专项说过话（`owner_lead_at`）、或用户在那次停止之后亲手交回了负责人托管（托管态是 `delegated`、来源 `owner_handoff`、`custody_at` 晚于停止）时照发（`owner_held`）。停止本轮并换配置停的（`switch`）不算亲手停了这个话题（`core/jobs.py` 的 `owner_stopped_topic`）。
     - `project_note`：专项卡上一句，写进记录的 `notes`（带 `decision` 的另抄一份进 `decisions`）；`report` 标要告诉用户的，按风格过滤，叫醒的轮由 Bridge 发笔记原文。
     - `project_ask`：要用户定的事，写进负责人这一轮的检查点，轮末出问题卡，问题记录带 `origin: project_ask`，`kind` 为 `deploy` 的题用户同意后记部署授权，见[负责人问用户与外发三通道](projects.md#负责人问用户与外发三通道)和[部署攒批与部署授权](projects.md#部署攒批与部署授权)；`project_topic_start`、`project_topic_send` 带 `approval` 时 Bridge 核对后写进交接说明开头。
     - `project_ask_close` 收起负责人自己的一张还在等用户答的 `project_ask` 卡：用户在别处定了或已过时，记 `cancel_reason: lead_closed` 和原因 `cancel_note`，重画原卡，不算回答、不给授权；状态包每轮列出这些卡，`project_lead.asks_block`。

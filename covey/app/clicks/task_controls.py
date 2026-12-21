@@ -17,7 +17,7 @@ from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
 from covey.core.jobs import BridgeReplyJob as ReplyJob
-from covey.core.jobs import (JOB_STOP_ACTION_KIND, MEMBER, RECALLED, STOP_SOURCES, carry_device, context_for_job, find_job_record,
+from covey.core.jobs import (JOB_STOP_ACTION_KIND, MEMBER, RECALLED, STOP_SOURCES, SWITCHED, carry_device, context_for_job, find_job_record,
                              owner_stopped, parse_job_stop_action_value, transition_job_record, upsert_job_record)
 from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
 from covey.core.model_policy import retried_line
@@ -620,10 +620,14 @@ class TaskControls(Redelivery):
 
     def stopper(self, action, operator=""):
         """Who asks a job to stop, for its record (core/jobs.py STOP_SOURCES): (``cancel_requested_by``,
-        ``cancel_requested_by_id``). The action's ``by`` when it names one (the stop word, the page, a project, a lead, the
+        ``cancel_requested_by_id``). 停止本轮并切换's stop (its ``switch``, app/binding_switch.py stop_jobs) is SWITCHED,
+        whichever page it came from: his own, but no stop that holds the topic (core/jobs.py owner_stopped_topic). Else the
+        action's ``by`` when it names one (the stop word, the page, a project, a lead, the
         guard, 代答, a recall); else a click on the task's card or its 派发卡 by ``operator``: the owner's (app/access.py
         is_owner; a stop of no click names nobody) is "card", as before; anyone else's, a group member's in an open group,
         is MEMBER with his open_id, which core/look.py does not count as the owner's stop."""
+        if action.get("switch"):
+            return SWITCHED, ""
         if action.get("by") in STOP_SOURCES:
             return action["by"], ""
         access = getattr(self.runtime, "access", None)

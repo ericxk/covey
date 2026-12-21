@@ -604,9 +604,10 @@ def stopped_at(job) -> float:
 def owner_held(env, request, record, topic, chat) -> tuple:
     """(why the lead may not hand ``topic`` work now, the record of the task the owner stopped): its latest task was stopped
     by the owner himself (core/jobs.py stopped_by_owner) and he has not let it go on since. He has when the lead's turn is
-    one he is in (``owner_in``), or when his stop was the whole project's (停止专项 on its card or page, ``by`` project) and he
-    spoke to the project after it (``owner_lead_at``: his 继续, his turn). ('', None) when the owner stopped none of it;
-    ('', its record) when he let it go on."""
+    one he is in (``owner_in``), when his stop was the whole project's (停止专项 on its card or page, ``by`` project) and he
+    spoke to the project after it (``owner_lead_at``: his 继续, his turn), or when he handed the topic back to the lead after
+    it (交回负责人托管, app/project/custody.py handback_to_lead: its custody says so, with when). ('', None) when the owner
+    stopped none of it; ('', its record) when he let it go on."""
     state = Path(env.state_dir)
     stopped = stopped_by_owner(topic_job_records(state, topic, chat_id=chat))
     if stopped is None:
@@ -614,6 +615,10 @@ def owner_held(env, request, record, topic, chat) -> tuple:
     if owner_in(state, request.job_key):
         return "", stopped
     if stopped.get("cancel_requested_by") == "project" and float(record.get("owner_lead_at") or 0) > stopped_at(stopped):
+        return "", stopped
+    desk = desk_state.read_entry(state, topic)
+    if (desk is not None and desk.custody == desk_state.CUSTODY_DELEGATED and desk.custody_by == custody.HANDED_BACK
+            and desk.custody_at > stopped_at(stopped)):
         return "", stopped
     label = topic_label(state, topic) or topic[:8]
     return OWNER_STOPPED.format(label=label, job=stopped.get("job_id") or "?"), stopped

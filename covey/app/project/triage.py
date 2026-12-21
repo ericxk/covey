@@ -223,10 +223,17 @@ def summary(record, answered=None) -> str:
 
 
 def escalate(env, record, why, *, by="lead", context="", recommend="", if_not="") -> bool:
-    """The held question sent on to the owner: its triage moves to ``escalated`` (with ``why``, which its card says), and the card
-    goes out through the door the question would have used, the record read again under its lock: an answer of the lead's on its
-    way (``answering``) keeps the question unless it is that answer's own failure (``by`` error), §5.4 R1. True when the card was
-    sent; a card that could not go is made good by the topic's 重新投递 (the task's record says its question was not delivered) or, sooner, by the sweep (``stranded``, ``reshow``). A question no longer held changes nothing (False).
+    """The held question sent on to the owner: handed on (``hand_over``), then its card sent (``deliver``). True when the card
+    was sent; a question no longer held changes nothing (False)."""
+    moved = hand_over(env, record, why, by=by, context=context, recommend=recommend, if_not=if_not)
+    return moved is not None and deliver(env, moved)
+
+
+def hand_over(env, record, why, *, by="lead", context="", recommend="", if_not="") -> dict | None:
+    """The held question handed on to the owner, its records only (``escalate``'s first half; nothing is sent): its triage
+    moves to ``escalated`` (with ``why``, which its card says), the record read again under its lock: an answer of the lead's
+    on its way (``answering``) keeps the question unless it is that answer's own failure (``by`` error), §5.4 R1. Its row in
+    the 分流记录 and its receipt settled in the lead's inbox. The record as moved, None when it was no longer held.
     ``context`` (a line of background), ``recommend`` (the option the lead recommends) and ``if_not`` (what not taking it costs) go
     into the triage record when given and on the card (cards/question_cards.py ``lead_notes``)."""
     state = Path(env.state_dir)
@@ -247,13 +254,26 @@ def escalate(env, record, why, *, by="lead", context="", recommend="", if_not=""
             "display_pending": True}, now)
     moved = update_question(path, hand_on)
     if moved is None:
-        return False
+        return None
     found = triage.of(moved)
     label = topic_label(state, moved.get("topic_id")) or str(moved.get("topic_id"))[:8]
     if found.get("project"):
         log_row(state, found["project"], f"转给你：{label} · {summary(moved)}" + (f"（{cut(why, 60)}）" if why else ""),
                 topic=moved.get("topic_id"), kind="escalated")
         settle_receipt(state, found["project"], moved, by)
+    return moved
+
+
+def deliver(env, moved) -> bool:
+    """The card of ``moved``, a question ``hand_over`` gave the owner, sent through the door the question would have used
+    (``show``): whether it went. One that is no longer his to see by now (held for the lead again by a 交回负责人托管 that came
+    in between, answered, cancelled) is not sent (False). A card that could not go is made good by the topic's 重新投递 (the
+    task's record says its question was not delivered) or, sooner, by the sweep (``stranded``, ``reshow``)."""
+    state = Path(env.state_dir)
+    current = read_object(question_path(state, moved["token"])) or moved
+    if current.get("status", "pending") != "pending" or triage.state(current) != triage.ESCALATED:
+        env.runtime.log(f"question triage card not sent token={str(moved.get('token'))[:8]}: no longer the owner's to see")
+        return False
     ok = False
     try:
         ok = show(env, moved)
@@ -546,16 +566,30 @@ def settle_closed(env) -> None:
 
 
 def owner_spoke(env, topic, chat) -> None:
-    """The owner wrote in ``topic``: the questions held there for the lead go to them now (their message is then the answer, or a
-    note, as with any question card of the topic). A question whose answer is on its way stays with the lead. A card that cannot be
-    sent leaves the question held and the topic's old refusal (app/clicks/interaction.py). Never raises. Nothing is sent from under a lock."""
+    """The owner wrote in ``topic``: the questions held there for the lead go to them now (``owner_took``; their message is then
+    the answer, or a note, as with any question card of the topic), their cards sent after (``deliver``). A card that cannot be
+    sent leaves the topic's old refusal (app/clicks/interaction.py). Never raises. Nothing is sent from under a lock."""
+    for moved in owner_took(env, topic, chat):
+        try:
+            deliver(env, moved)
+        except Exception as exc:  # noqa: BLE001 - the sweep and the owner's next message ask for the card again
+            env.runtime.log(f"question triage card after the owner spoke failed: {type(exc).__name__}")
+
+
+def owner_took(env, topic, chat) -> list:
+    """The questions held for the lead in ``topic`` handed on to the owner (``hand_over``), their records only: nothing is sent,
+    so it may run under app/project/custody.py switch_lock, whose holder sends the cards (``deliver``) once it let go. A question
+    whose answer is on its way stays with the lead. The records as moved; never raises."""
+    moved = []
     try:
         now = time.time()
         for _, record in held_questions(Path(env.state_dir), {topic}):
             if record.get("chat_id") == chat and not answering(record, now):
-                escalate(env, record, "你在这个话题里说话了", by="owner")
+                taken = hand_over(env, record, "你在这个话题里说话了", by="owner")
+                moved.extend([taken] if taken is not None else [])
     except Exception as exc:  # noqa: BLE001 - the topic's own refusal says what to do
         env.runtime.log(f"question triage hand-over failed: {type(exc).__name__}")
+    return moved
 
 
 def receipt(state_dir, project, record, now) -> None:

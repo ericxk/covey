@@ -17,7 +17,7 @@ from covey.app.project import lead_harness
 from covey.app.web import web_switch
 from covey.app.web.web_ops import Ops
 from covey.core import butler, butler_settings, model_config_scope, projects, web_sync, worker_failover
-from covey.core.jobs import find_job_record, job_key, topic_job_records, upsert_job_record
+from covey.core.jobs import find_job_record, job_key, saved_job, topic_job_records, upsert_job_record
 from covey.core.state import write_json
 from covey.core.topics import load_topic, topic_file
 from test_project_upgrade import UpCase
@@ -258,12 +258,8 @@ class TopicBusySwitchTest(UpCase):
         self.assertTrue(words.startswith("已停止当前轮并换配置"), words)
         self.assertEqual(self.topic()["harness_id"], "claude")
 
-    def test_force_on_a_member_its_lead_runs_leaves_it_with_the_lead(self):
-        """停止本轮并换配置真的走一遍（不替换网页换配置和 binding_switch）：停任务的点击照任务进程收到时那样交给任务卡的「停止」
-        处理。负责人托管的子话题只是换了配置：仍归负责人，不切成你亲自跟进、不把问题卡还给你、不写接手回执。"""
-        from covey.app import runner_ipc
-        from covey.app.project import custody, project_lead
-        from covey.app.project import triage as triage_flow
+    def delegated_member(self) -> str:
+        """这个话题成了负责人托管的专项子话题（负责人开的）：它所在专项的编号。"""
         from covey.core import desk_state
 
         pid = "f0rce5w1tch0"
@@ -273,18 +269,45 @@ class TopicBusySwitchTest(UpCase):
         topic["project"] = projects.project_field(pid, projects.MEMBER)
         write_json(topic_file(self.state, self.key), topic)
         desk_state.set_initial(self.state, self.key, custody=desk_state.CUSTODY_DELEGATED, custody_by="lead_open", now=1)
-        live = SimpleNamespace(job_id=29, message_id="om-busy-29", topic_id=self.key, chat_id=CHAT,
-                               execution_started=True, cancelled_before_start=False)
+        return pid
+
+    def left_with_the_lead(self, pid):
+        """换完配置还归负责人：托管态没变、没写接手回执；负责人醒来的一轮（用户不在场）照样能往里派活，协作也照常问它。"""
+        from covey.app.collab import collab_checks
+        from covey.app.project import custody, project_lead, project_tools
+        from covey.core import desk_state
+
+        self.assertEqual(desk_state.effective_custody(self.state, self.key), desk_state.CUSTODY_DELEGATED)
+        self.assertEqual([it for it in project_lead.inbox_items(self.state, pid) if it.get("kind") == custody.RECEIPT_TAKEN_OVER], [])
+        wake = SimpleNamespace(job_key="lead-wake-1", args={})
+        held, _ = project_tools.owner_held(self.env, wake, projects.read_record(self.state, pid), self.key, CHAT)
+        self.assertEqual(held, "")
+        self.assertNotEqual(collab_checks.receiver_now(None, self.state, CHAT, self.key), collab_checks.STOPPED)
+
+    def test_force_on_a_member_its_lead_runs_leaves_it_with_the_lead(self):
+        """停止本轮并换配置真的走一遍（网页换配置、binding_switch 和任务卡「停止」都不替换）：停任务的点击照任务进程收到时那样交给
+        任务卡的「停止」处理，这一轮照任务进程那样以停下收尾。负责人托管的子话题只是换了配置：不切成你亲自跟进、不把问题卡还给你，
+        停下的那一轮记成换配置停的（不是你亲手停了这个话题），负责人接着能派活。"""
+        from covey.app import runner_ipc
+        from covey.app.project import custody
+        from covey.app.project import triage as triage_flow
+
+        pid = self.delegated_member()
+        live = saved_job({"job_id": 29, "key": "topic-busy-29", "message_id": "topic-busy-29", "topic_id": self.key,
+                          "chat_id": CHAT, "model": "codex-model"}, CHAT, self.key, "")
+        live.execution_started = True
         self.app.runtime.jobs.register(live)
         stopped = []
 
         def runner_takes(runtime, target, event, raw):
-            # The task runner running #29 gets the click (app/runner_ipc.py take_inbox) and handles it as its card's 停止.
+            # The task runner running #29 gets the click (app/runner_ipc.py take_inbox) and handles it as its card's 停止;
+            # its turn then ends cancelled, by whoever its stop names (app/turns/worker.py).
             app = self.env.topics.target(self.state, self.key, CHAT)[0]
-            with mock.patch.object(app.controls, "cancel_reply_job_from_card", return_value=True):
+            with mock.patch("covey.app.clicks.task_controls.hard_stop_later"):
                 stopped.append(app.controls.stop_action(target, event))
+            upsert_job_record(self.state, "topic-busy-29", status="cancelled", cancel_requested_by=live.cancel_requested_by,
+                              cancel_requested_at=live.cancel_requested_at)
             self.app.runtime.jobs.unregister(live)
-            self.done()
             return True
 
         with mock.patch.object(runner_ipc, "forward_card_action", side_effect=runner_takes), \
@@ -297,8 +320,24 @@ class TopicBusySwitchTest(UpCase):
         self.assertEqual(self.topic()["harness_id"], "claude")
         engaged.assert_not_called()
         spoke.assert_not_called()
-        self.assertEqual(desk_state.effective_custody(self.state, self.key), desk_state.CUSTODY_DELEGATED)
-        self.assertEqual([it for it in project_lead.inbox_items(self.state, pid) if it.get("kind") == custody.RECEIPT_TAKEN_OVER], [])
+        self.assertEqual(find_job_record(self.state, "topic-busy-29")["cancel_requested_by"], "switch")
+        self.left_with_the_lead(pid)
+
+    def test_force_on_a_member_takes_its_queued_turn_out_and_leaves_it_with_the_lead(self):
+        """排着队的那一轮由 Bridge 自己撤下（不经任务进程）：同样记成换配置停的，话题仍归负责人、负责人接着能派活。"""
+        pid = self.delegated_member()
+        self.done()
+        queued = saved_job({"job_id": 30, "key": "topic-queued-30", "message_id": "topic-queued-30", "topic_id": self.key,
+                            "chat_id": CHAT, "model": "codex-model"}, CHAT, self.key, "")
+        upsert_job_record(self.state, "topic-queued-30", topic_id=self.key, chat_id=CHAT, job_id=30, status="queued",
+                          harness_id=self.topic()["harness_id"])
+        self.app.runtime.jobs.register(queued)
+        state, words = self.page_switch("op-t-force-queued", "claude:claude-model", force=True)
+        self.assertEqual(state, "done", words)
+        self.assertEqual(self.topic()["harness_id"], "claude")
+        record = find_job_record(self.state, "topic-queued-30")
+        self.assertEqual((record["status"], record["cancel_requested_by"]), ("cancelled", "switch"))
+        self.left_with_the_lead(pid)
 
     def test_a_new_place_of_a_busy_topic_is_refused_as_before(self):
         with mock.patch.object(binding_switch, "stop_jobs") as stopped:
