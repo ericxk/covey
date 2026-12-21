@@ -60,12 +60,14 @@ _SWR_INFLIGHT: set[tuple[str, str]] = set()
 
 
 class SourceError(RuntimeError):
-    """A read that gave no snapshot. ``absent``: the source has none at all (a gateway's 404)."""
+    """A read that gave no snapshot. ``absent``: the source has none at all (a gateway's 404 or a probe's explicit
+    ``{"status": "absent"}``); ``explicit``: the probe itself declared absent, so prior snapshots should be cleared."""
 
-    def __init__(self, why, absent=False, warning=""):
+    def __init__(self, why, absent=False, warning="", explicit=False):
         super().__init__(why)
         self.absent = absent
         self.warning = warning
+        self.explicit = explicit
 
 
 @dataclasses.dataclass(frozen=True)
@@ -316,9 +318,9 @@ def _decode(raw, source=None, now=None) -> dict:
     except (UnicodeDecodeError, ValueError):
         raise SourceError("输出不是 JSON") from None
     if isinstance(data, dict) and data.get("status") == "absent":
-        # The probe says there is nothing to show (no key set up yet): the page draws no row for it and it is asked
-        # again after ABSENT_SECONDS, or at once when its plugin's settings change (app/panels/quota_watch.py wake).
-        raise SourceError("未配置或暂不可用", absent=True)
+        # The probe explicitly reports nothing to show (no key, signed out, or no subscription): drop any prior
+        # snapshot so the page draws no row, and ask again after ABSENT_SECONDS or on manual refresh / plugin wake.
+        raise SourceError("未配置或暂不可用", absent=True, explicit=True)
     use_plugin = bool(
         (source is not None and source.plugin_protocol)
         or (isinstance(data, dict) and "schema" not in data and ("pools" in data or "status" in data))
@@ -445,8 +447,10 @@ def take(store, source, now=None) -> dict:
     try:
         snapshot = read(source, now=now)
     except SourceError as exc:
-        # A gateway's 404 is "absent" only before it ever gave a snapshot; a plugin's probe says so itself ("absent").
-        absent = exc.absent and (source.plugin_protocol or not store.read(source.id).get("ok_at"))
+        if exc.absent and exc.explicit:
+            return store.absent(source.id, source.kind, title=source.title, now=now)
+        # A gateway's 404 is "absent" only before it ever gave a snapshot; after one it stays a failed read.
+        absent = exc.absent and not store.read(source.id).get("ok_at")
         return store.failed(
             source.id,
             source.kind,

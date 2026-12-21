@@ -243,7 +243,7 @@ def agy_source(entries) -> dict | None:
             "rotates": True, **extra, "accounts": accounts}
 
 
-def plain_source(entry) -> dict:
+def plain_source(entry, now=None) -> dict:
     snapshot = entry.get("snapshot") if isinstance(entry.get("snapshot"), dict) else None
     title = _scrub(entry.get("title") or (snapshot or {}).get("title") or entry.get("source"), quota.TITLE_CHARS)
     # An entry written before status, warning and stale were kept says only whether its last read failed.
@@ -261,9 +261,13 @@ def plain_source(entry) -> dict:
                 "pooled": True, "accounts": []}
     accounts = [account_view(row, [pool_view("", "", row)]) for row in snapshot["accounts"]]
     counted = quota.pool(snapshot)
-    low, _, _ = bottom([(row["state"], [1 - w["used"] for w in row.get("windows") or () if w.get("used") is not None],
-                         row.get("available_at")) for row in snapshot["accounts"]])
-    dry = counted["total"] > 0 and counted["usable"] == 0 and not quota.none_signed_in(snapshot)
+    # Once a snapshot is past 2 * ttl the page already hides its figures as too old; do not keep flashing "额度见底".
+    if quota.freshness(snapshot, now) == quota.OLD:
+        low, dry = False, False
+    else:
+        low, _, _ = bottom([(row["state"], [1 - w["used"] for w in row.get("windows") or () if w.get("used") is not None],
+                             row.get("available_at")) for row in snapshot["accounts"]])
+        dry = counted["total"] > 0 and counted["usable"] == 0 and not quota.none_signed_in(snapshot)
     if quota.link_ok(snapshot.get("link")):
         shown["link"] = snapshot["link"]
     if snapshot.get("mode") in quota.MODES:
@@ -295,7 +299,7 @@ def view(state_dir, now=None) -> dict:
     # A gateway without the address is not there; one that answered once and is absent in an older record still is.
     entries = [e for e in quota.Store(state_dir).entries() if not e.get("absent") or isinstance(e.get("snapshot"), dict)]
     sources = [s for s in [agy_source([e for e in entries if e.get("kind") == "agy"])] if s is not None]
-    sources += [plain_source(e) for e in entries if e.get("kind") != "agy"]
+    sources += [plain_source(e, now) for e in entries if e.get("kind") != "agy"]
     relogin = [{"source": s["title"], "name": label_of("?", a)} for s in sources for a in s["accounts"]
                if a["state"] == quota.LOGIN]
     for source in sources:

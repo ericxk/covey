@@ -595,6 +595,27 @@ class Store:
             entry["title"] = title
         return self._write(source, entry)
 
+    def absent(self, source, kind, title="", now=None, **extra) -> dict:
+        """Record that ``source`` explicitly has nothing to show (e.g. signed out, unconfigured or no subscription),
+        clearing any prior snapshot so stale bottom alerts disappear."""
+        now = time.time() if now is None else now
+        prev = self.read(source)
+        entry = {
+            "source": source,
+            "kind": kind,
+            "title": title or prev.get("title") or "",
+            "snapshot": None,
+            "read_at": now,
+            "ok_at": 0,
+            "error": "",
+            "absent": True,
+            "stale": False,
+            "status": "ok",
+            "warning": "",
+            **extra,
+        }
+        return self._write(source, entry)
+
     def forget(self, source) -> None:
         try:
             self.path(source).unlink()

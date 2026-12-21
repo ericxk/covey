@@ -342,6 +342,16 @@ class Sources(unittest.TestCase):
         with mock.patch.object(quota_sources, "read", side_effect=missing):
             self.assertTrue(quota_sources.take(fresh, source, NOW)["absent"])
 
+    def test_an_explicit_absent_probe_clears_a_prior_snapshot_and_backs_off(self):
+        source = quota_sources.Source("probe", "command", argv=tuple(self.script('print(\'{"status": "absent"}\')')),
+                                      title="探针")
+        store = quota.Store(self.root / "state")
+        store.saved("probe", "command", quota.parse(snapshot(account("A1", "spent"))), title="探针", now=NOW)
+        entry = quota_sources.take(store, source, NOW + 300)
+        self.assertEqual((entry["absent"], entry["snapshot"], entry["ok_at"], entry["error"]), (True, None, 0, ""))
+        self.assertFalse(quota_sources.due(entry, source, NOW + 300 + 3600))
+        self.assertTrue(quota_sources.due(entry, source, NOW + 300 + quota_sources.ABSENT_SECONDS))
+
     def test_the_log_says_when_a_source_begins_to_fail_and_when_it_reads_again(self):
         logged = []
         watch = quota_watch.QuotaWatch(SimpleNamespace(log=logged.append))

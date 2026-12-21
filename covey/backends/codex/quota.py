@@ -26,6 +26,16 @@ from covey.core import quota
 TITLE = "Codex"
 ALIAS = "ChatGPT 账号"  # The signed-in account's row; another bucket's (a model of its own) is named by the server.
 MAIN_LIMIT = "codex"
+FREE_PLAN = "free"
+# Server error substrings indicating the signed-in ChatGPT account has no Codex subscription rather than a transient fault.
+NO_SUBSCRIPTION_ERRORS = (
+    "usage_not_included",
+    "not included in your plan",
+    "no active subscription",
+    "subscription has expired",
+    "subscription expired",
+    "free plan",
+)
 TTL = 600  # Seconds a reading counts as fresh: the watch reads every 300 (core/quota_sources.py INTERVAL).
 READ_SECONDS = 25  # The whole read; the source's own timeout (``SOURCE_TIMEOUT``) stops the command later than this.
 SOURCE_TIMEOUT = 40
@@ -51,10 +61,16 @@ def window(row, slot) -> dict | None:
 
 
 def account(alias, bucket, allowed=None) -> dict:
-    """One bucket as an account row. ``allowed``: the server's word on ordinary use (the signed-in account's bucket only)."""
+    """One bucket as an account row. ``allowed``: the server's word on ordinary use (the signed-in account's bucket only).
+    An unsubscribed or ineligible account often reports ``ordinaryUsageAllowed: false`` with no windows and no rate-limit
+    or spend-control marker; only mark ``spent`` when a window or an explicit limit marker backs it up."""
     windows = [w for w in (window(bucket.get(slot), slot) for slot in SLOT_MINUTES) if w]
     full = [w for w in windows if w["used"] >= 1]
-    spent = (allowed is False) if isinstance(allowed, bool) else bool(bucket.get("rateLimitReachedType") or full)
+    reached = bool(bucket.get("rateLimitReachedType") or bucket.get("spendControlReached") is True)
+    if isinstance(allowed, bool):
+        spent = allowed is False and bool(windows or reached)
+    else:
+        spent = bool(reached or full)
     resets = [w["resets_at"] for w in (full or windows) if w.get("resets_at")]
     return {"alias": alias, "state": "spent" if spent else "ok",
             "available_at": max(resets) if spent and resets else None, "windows": windows}
@@ -62,15 +78,25 @@ def account(alias, bucket, allowed=None) -> dict:
 
 def snapshot(signed_in, limits, now) -> dict | None:
     """The snapshot of ``signed_in`` (``account/read``'s answer) and ``limits`` (``account/rateLimits/read``'s); None
-    with nothing to show (see the module docstring)."""
+    with nothing to show (no ChatGPT sign-in, free/unsubscribed plan, or no metered limits)."""
     who = signed_in.get("account") if isinstance(signed_in, dict) else None
     if not isinstance(who, dict) or who.get("type") != "chatgpt" or not isinstance(limits, dict):
         return None
     main = limits.get("rateLimits") if isinstance(limits.get("rateLimits"), dict) else {}
     by_id = limits.get("rateLimitsByLimitId") if isinstance(limits.get("rateLimitsByLimitId"), dict) else {}
     main_id = main.get("limitId") or MAIN_LIMIT
+    main_bucket = by_id.get(main_id) if isinstance(by_id.get(main_id), dict) else main
+    # Prefer the server's live planType over account/read's cached token (which does not refresh).
+    raw_plan = main_bucket.get("planType")
+    if not raw_plan:
+        raw_plan = main.get("planType")
+    if not raw_plan:
+        raw_plan = who.get("planType")
+    plan = str(raw_plan or "").strip().lower()
+    if plan == FREE_PLAN:
+        return None
     allowed = limits.get("ordinaryUsageAllowed")
-    rows = [account(ALIAS, by_id.get(main_id) if isinstance(by_id.get(main_id), dict) else main, allowed)]
+    rows = [account(ALIAS, main_bucket, allowed)]
     others = [(limit, bucket) for limit, bucket in sorted(by_id.items()) if limit != main_id and isinstance(bucket, dict)]
     for number, (limit, bucket) in enumerate(others, 1):
         # The server's name of the model the bucket is for; one the page could not show (core/quota.py scrub) a number.
@@ -86,9 +112,9 @@ def snapshot(signed_in, limits, now) -> dict | None:
 
 
 def read(command, seconds) -> tuple:
-    """(``account/read``'s answer, ``account/rateLimits/read``'s or None when the sign-in is not ChatGPT's) from an App
-    Server of ``command``, closed before it returns. OSError when it cannot start, RpcError when it does not answer in time
-    or answers with an error."""
+    """(``account/read``'s answer, ``account/rateLimits/read``'s or None when the sign-in is not ChatGPT's or has no
+    Codex subscription) from an App Server of ``command``, closed before it returns. OSError when it cannot start,
+    RpcError when it does not answer in time or answers with an error."""
     deadline = time.monotonic() + seconds
 
     def left():
@@ -103,7 +129,14 @@ def read(command, seconds) -> tuple:
         if not isinstance(who, dict) or who.get("type") != "chatgpt":
             return signed_in, None
         # A background poll: the reset credits' details are another request the page has no use for.
-        return signed_in, rpc.request("account/rateLimits/read", {"excludeResetCreditDetails": True}, timeout=left())
+        try:
+            return signed_in, rpc.request("account/rateLimits/read", {"excludeResetCreditDetails": True}, timeout=left())
+        except RpcError as exc:
+            said = str(exc.rpc_error.get("message") or "").lower() if isinstance(exc.rpc_error, dict) else ""
+            cached_plan = str(who.get("planType") or "").strip().lower()
+            if cached_plan == FREE_PLAN or any(marker in said for marker in NO_SUBSCRIPTION_ERRORS):
+                return signed_in, None
+            raise
     finally:
         rpc.close()
 

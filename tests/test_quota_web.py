@@ -173,6 +173,17 @@ class ViewTest(Base):
         self.agy([row("主号", state="login_required"), row("副号", state="login_required")])
         self.assertEqual([self.source()[k] for k in ("low", "dry")], [False, False])  # A sign-in, not a shortage: the other notice.
 
+    def test_an_old_plain_snapshot_stops_triggering_low_and_dry_alerts(self):
+        self.store.saved("codex", "command", snap(row("ChatGPT 账号", state="spent", five=0.0, back=None)),
+                         title="Codex", now=NOW)
+        fresh = next(s for s in self.view(NOW)["sources"] if s["id"] == "codex")
+        self.assertEqual((fresh["low"], fresh["dry"]), (True, True))
+        # Within 2 * ttl (1200 s) the reading is still shown (stale), past 2 * ttl the page hides it as too old.
+        stale = next(s for s in self.view(NOW + 900)["sources"] if s["id"] == "codex")
+        self.assertEqual((stale["low"], stale["dry"]), (True, True))
+        old = next(s for s in self.view(NOW + 1300)["sources"] if s["id"] == "codex")
+        self.assertEqual((old["low"], old["dry"], old["next_available_at"]), (False, False, None))
+
     def test_a_gateway_folds_and_a_command_source_opens_when_something_needs_the_owner(self):
         self.store.saved("gateway.x", "gateway", snap(row("A1", five=0.78), row("A2", state="cooling", five=0.0, back=NOW + 900),
                                                      row("A3", five=0.1, week=0.1), link="https://ops.example.com/x",

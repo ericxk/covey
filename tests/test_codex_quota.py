@@ -112,7 +112,22 @@ class SnapshotTest(unittest.TestCase):
                 self.assertIsNone(codex_quota.snapshot(signed_in, limits(primary=WEEK), NOW))
         self.assertIsNone(codex_quota.snapshot(SIGNED_IN, None, NOW))
         self.assertIsNone(codex_quota.snapshot(SIGNED_IN, limits(), NOW))  # No window and usable: no limit to show.
-        self.assertEqual(codex_quota.snapshot(SIGNED_IN, limits(allowed=False), NOW)["accounts"][0]["state"], "spent")
+        # Disallowed with no window and no limit-reached marker (e.g. lapsed subscription): not shown as spent.
+        self.assertIsNone(codex_quota.snapshot(SIGNED_IN, limits(allowed=False), NOW))
+        # Explicit limit or spend-control marker without windows is still shown as spent.
+        self.assertEqual(codex_quota.snapshot(SIGNED_IN, limits(allowed=False, rateLimitReachedType="rate_limit_reached"),
+                                              NOW)["accounts"][0]["state"], "spent")
+        self.assertEqual(codex_quota.snapshot(SIGNED_IN, limits(allowed=False, spendControlReached=True),
+                                              NOW)["accounts"][0]["state"], "spent")
+        # Free / unsubscribed ChatGPT accounts have no paid Codex quota to show, even if the local token still says pro.
+        free_signed_in = {"account": {"type": "chatgpt", "email": "someone@example.com", "planType": "free"},
+                          "requiresOpenaiAuth": True}
+        full_five = {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": NOW + 3600}
+        self.assertIsNone(codex_quota.snapshot(SIGNED_IN, limits(primary=full_five, allowed=False, planType="free"), NOW))
+        self.assertIsNone(codex_quota.snapshot(free_signed_in, limits(primary=full_five, allowed=False, planType=None), NOW))
+        # Freshly renewed: server planType overrides a stale local free token.
+        renewed = codex_quota.snapshot(free_signed_in, limits(primary=WEEK, planType="plus"), NOW)
+        self.assertEqual(renewed["accounts"][0]["state"], "ok")
 
     def test_no_email_account_id_plan_or_balance_leaves(self):
         text = json.dumps(codex_quota.snapshot(SIGNED_IN, limits(primary=WEEK), NOW), ensure_ascii=False)
@@ -141,6 +156,11 @@ class ReadTest(unittest.TestCase):
     def test_no_codex_and_no_chatgpt_sign_in_are_absent(self):
         self.assertEqual(codex_quota.outcome([str(self.dir / "no-such-codex")]), {"status": "absent"})
         self.assertEqual(self.outcome({"account": {"type": "apiKey"}}, limits(primary=WEEK)), {"status": "absent"})
+        free_signed_in = {"account": {"type": "chatgpt", "email": "someone@example.com", "planType": "free"},
+                          "requiresOpenaiAuth": True}
+        self.assertEqual(self.outcome(free_signed_in, {"error": {"code": -32603, "message": "HTTP 403"}}), {"status": "absent"})
+        self.assertEqual(self.outcome(SIGNED_IN, {"error": {"code": -32603, "message": "usage_not_included"}}),
+                         {"status": "absent"})
 
     def test_an_error_or_no_answer_says_why(self):
         said = self.outcome(SIGNED_IN, {"error": {"code": -32603, "message": "failed to fetch codex rate limits"}})
@@ -158,6 +178,11 @@ class ReadTest(unittest.TestCase):
         self.assertEqual(entry["snapshot"]["accounts"][0]["windows"][0]["kind"], "7d")
         failed = quota_sources.take(store, CodexBackend.quota_source(self.command(SIGNED_IN, {"error": {"message": "boom"}})))
         self.assertEqual((failed["error"], failed["stale"]), ("Codex 读额度出错：boom", True))  # The last reading stays.
+        # Unsubscribing later returns explicit absent, clearing the stale snapshot from the page and sidebar.
+        lapsed = quota_sources.take(store, CodexBackend.quota_source(
+            self.command(SIGNED_IN, limits(allowed=False, planType="free"))))
+        self.assertEqual((lapsed["absent"], lapsed["snapshot"], lapsed["ok_at"], lapsed["error"]), (True, None, 0, ""))
+        self.assertEqual(web_quota.view(self.dir / "state")["sources"], [])
         absent = quota_sources.take(quota.Store(self.dir / "other"), CodexBackend.quota_source([str(self.dir / "none")]))
         self.assertTrue(absent["absent"])
         self.assertEqual(web_quota.view(self.dir / "other")["sources"], [])  # The page draws no row for it.
