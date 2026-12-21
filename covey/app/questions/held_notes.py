@@ -24,7 +24,8 @@ from covey.app import butler_reactions
 from covey.app.card_lanes import after_ack
 from covey.cards.held_note import ANSWER_REQUIRED, feedback_chooser, note_card, note_parts, waiting_text
 from covey.core.locks import resource_lock
-from covey.core.state import keyed_json_path, write_private_text
+from covey.core import state_router
+from covey.core.state import keyed_json_path, read_json, write_private_text
 from covey.core.history_storage import append_history
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.store import directory_store
@@ -96,7 +97,7 @@ class HeldNotes:
         token = hashlib.sha256(f"{ctx.topic_id}-{mid}".encode()).hexdigest()[:32]
         path = self.note_path(ctx, token)
         with resource_lock("question", path):
-            if path.exists():
+            if state_router.exists(path):
                 return  # A redelivered event.
             record = {"schema_version": 1, "token": token, "topic_id": ctx.topic_id, "chat_id": chat, "text": text,
                       "message_id": mid, "status": "held", "created_at": time.time(),
@@ -114,7 +115,7 @@ class HeldNotes:
 
         def remember(card_message):
             with resource_lock("question", path):
-                current = json.loads(path.read_text())
+                current = read_json(path)
                 current["card_message_id"] = card_message
                 write_private_text(path, json.dumps(current, ensure_ascii=False))
         if not self.messenger.publish_card(ctx, chat, mid, note_card(record), on_sent=remember, voice=self.voice,
@@ -128,7 +129,7 @@ class HeldNotes:
         them. The record after the change, or None when another action changed the note first."""
         path = self.note_path(ctx, token)
         with resource_lock("question", path):
-            record = json.loads(path.read_text())
+            record = read_json(path)
             if expected is not None and record.get("status") not in expected:
                 return None
             record.update(changes)
@@ -163,9 +164,9 @@ class HeldNotes:
         token = hashlib.sha256(f"{ctx.topic_id}-{mid}".encode()).hexdigest()[:32]
         path = self.note_path(ctx, token)
         try:
-            if json.loads(path.read_text()).get("status") in {"held", "next_round"}:
+            if read_json(path).get("status") in {"held", "next_round"}:
                 self.withdraw(ctx, token)
-            return str(json.loads(path.read_text()).get("status") or "")
+            return str(read_json(path).get("status") or "")
         except (OSError, ValueError, AttributeError):
             return ""
 
@@ -176,7 +177,7 @@ class HeldNotes:
         if len(token) != 32 or any(c not in "0123456789abcdef" for c in token):
             raise ValueError("补充标识无效")
         path = self.note_path(ctx, token)
-        record = json.loads(path.read_text())
+        record = read_json(path)
         if record.get("topic_id") != ctx.topic_id or record.get("chat_id") != chat:
             raise ValueError("补充不属于当前话题")
         if record.get("status") not in {"held", "next_round"}:

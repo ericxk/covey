@@ -13,7 +13,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.core import text as core_text
+from covey.core import state_router, text as core_text
 from covey.core.quiet_hours import ZONE
 
 READ_SECONDS = 60.0  # All job record reads together; a file stuck on a network disk is counted unread, not waited on.
@@ -166,9 +166,10 @@ def epoch(value) -> float | None:
 # -- reading -----------------------------------------------------------------------------------------------------------
 
 def read_json(path: Path):
-    """The JSON object in ``path``; None when it is missing, not JSON or not an object."""
+    """The JSON object in ``path`` (a 状态服务 row in DB mode, core/state_router.py); None when it is missing, not JSON or
+    not an object."""
     try:
-        data = json.loads(Path(path).read_bytes())
+        data = json.loads(state_router.read_text(path))
     except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
@@ -242,7 +243,11 @@ def job_names(folder: Path, since: float, reads: Reads, index: dict | None) -> t
     """(the names of the job records in ``folder`` that may have changed since ``since``: by ``index`` (jobs/.index as
     read, None when it is not there or not JSON) and the journal since it, else by each file's mtime; how they were
     found: ``index``, ``mtime`` or ``none``; what kept the folder from being looked at, in words). core/attention_scan.py
-    reads the same names and also the index's other entries, so the index is read once by the caller."""
+    reads the same names and also the index's other entries, so the index is read once by the caller. In DB mode the
+    turns table is the folder: each row's ``updated_at`` is when it last changed, as a file's mtime is."""
+    routed = state_router.list_routed_directory(folder, columns="summary")
+    if routed is not None:
+        return sorted(path.name for path, row in routed if (epoch(row.get("updated_at")) or 0.0) >= since), "mtime", []
     try:
         os.stat(folder)
     except FileNotFoundError:

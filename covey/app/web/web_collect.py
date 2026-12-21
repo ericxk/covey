@@ -48,7 +48,7 @@ from covey.core.scheduler import is_answer_continuation, question_blocks_queue
 from covey.core.metrics import run_start, timings_of
 from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
-from covey.core import rich_md
+from covey.core import rich_md, state_adapter
 from covey.core.figure import made as figure_made, read_canvas as figure_read_canvas
 from covey.core.text import cut, local_links, no_paths
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING
@@ -1956,6 +1956,7 @@ class Collector:
             projects.enabled(), proposals_on, revisits_on, schedules_on, owner_send_on,
             turn_source.enabled(), pins.laid(), self.images is not None, self._menu_rev_val,
             self.shared.page_figures, self.shared.page_ui, self.shared.page_canvas, self.shared.page_canvas_native,
+            state_adapter.mode_of(state),  # Whose the records are (state/mode.json): a flip builds every topic again.
         )
         if look_key != self._look_rev_key:
             self._look_rev_key = look_key

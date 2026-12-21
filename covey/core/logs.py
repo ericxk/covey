@@ -5,13 +5,14 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import json
 import os
 import sys
 import threading
 import time
 from pathlib import Path
 
-from covey.core import storage_watch
+from covey.core import state_router, storage_watch
 from covey.core.file_lock import file_lock
 from covey.core.state import PRIVATE_FILE_MODE, ensure_private_dir
 
@@ -126,6 +127,13 @@ def append_private_text(path: Path, content: str) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, PRIVATE_FILE_MODE)
     with os.fdopen(fd, "a", encoding="utf-8") as handle:
         handle.write(content)
+
+
+def append_jsonl(path: Path, row: dict, item: str = "") -> None:
+    """Add ``row`` as one line of the ``*.jsonl`` at ``path``; in DB mode a line of a file the database keeps is a row of
+    its own (state_router.append_routed_jsonl, ``item`` naming it)."""
+    if not state_router.append_routed_jsonl(path, row, item):
+        append_private_text(path, json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def _append_line_bytes(path: Path, data: bytes) -> tuple[tuple[int, int] | None, OSError | None]:

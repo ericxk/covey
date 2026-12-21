@@ -14,6 +14,7 @@ scripts in bin/ as real processes. scripts/test_map.py runs this module for ever
 """
 
 import ast
+import bisect
 import importlib
 import importlib.util
 import inspect
@@ -2369,6 +2370,126 @@ def restart_cells() -> dict:
             return {ast.literal_eval(key): [ast.literal_eval(surface) for surface in value.keys]
                     for key, value in zip(node.value.keys, node.value.values) if isinstance(value, ast.Dict)}
     return {}
+
+
+# A DB-mode state directory keeps these paths as database rows (core/state_codecs.py allowlist): only the routing layer,
+# the service and the import with its check touch them as files.
+ROUTED_FILE_OWNERS = ("core/state_router.py", "core/state_adapter.py", "state/", "service/state_import.py",
+                      "service/state_verify.py")
+ROUTED_PATH_CALLS = frozenset({"exists", "is_file", "is_dir", "read_text", "read_bytes", "write_text", "write_bytes", "unlink",
+                               "stat", "lstat", "open", "iterdir", "glob", "rglob", "touch", "chmod", "rename", "replace"})
+ROUTED_OS_CALLS = frozenset({"open", "stat", "lstat", "scandir", "listdir", "unlink", "remove", "replace", "rename", "chmod",
+                             "utime"})
+ROUTING_WORDS = re.compile(r"\b(state_router|state_adapter|is_db_mode|is_routed|route_path|route_directory)\b")
+
+
+def _path_shape(node, names) -> str:
+    """The path ``node`` makes, its constant parts kept and the others ``x`` (``^`` where a directory not known starts):
+    ``state / "jobs" / f"{key}.json"`` is ``^/jobs/x.json``."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return _path_shape(node.left, names) + "/" + _path_shape(node.right, names)
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(part.value if isinstance(part, ast.Constant) else "x" for part in node.values)
+    if isinstance(node, ast.Name):
+        return names.get(node.id, "^")
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Path" and node.args:
+        return _path_shape(node.args[0], names)
+    return "^"
+
+
+def routed_file_calls(source, rel) -> list[str]:
+    """``rel:line function call shape`` of each filesystem call of ``source`` on a path a DB-mode state directory keeps as
+    a database row (its shape under the state directory is allowlisted in core/state_codecs.py), in a function that never
+    asks the routing layer (state_router, state_adapter, is_db_mode ...): in DB mode it reads a file that is not there."""
+    from covey.core import state_codecs
+
+    def routed(shape):
+        relpath = "/".join(part for part in shape.rsplit("^", 1)[-1].split("/") if part and part != ".")
+        return bool(relpath) and (state_codecs.classify_state_relpath(relpath) is not None
+                                  or state_codecs.classify_state_dir(relpath) is not None)
+
+    tree, lines = parse(source, rel), source.splitlines()
+    functions = []  # The module's functions and methods, nested ones counted as their outer one's.
+
+    def collect(body):
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                functions.append(node)
+            elif isinstance(node, ast.ClassDef):
+                collect(node.body)
+
+    collect(tree.body)
+    functions.sort(key=attrgetter("lineno"))
+    starts = [function.lineno for function in functions]
+    nodes = {id(function): ([], []) for function in functions}  # (assignments, calls)
+    for node in walk(tree):  # One pass over the module (walk caches it for the other checks).
+        if isinstance(node, (ast.Assign, ast.Call)):
+            at = bisect.bisect_right(starts, node.lineno) - 1
+            if at >= 0 and node.lineno <= functions[at].end_lineno:
+                nodes[id(functions[at])][isinstance(node, ast.Call)].append(node)
+    found = []
+    for function in functions:
+        assigns, calls = nodes[id(function)]
+        if not calls or ROUTING_WORDS.search("\n".join(lines[function.lineno - 1:function.end_lineno])):
+            continue
+        names = {}
+        for node in sorted(assigns, key=attrgetter("lineno")):
+            if len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+                shape = _path_shape(node.value, names)
+                if shape != "^":
+                    names[node.targets[0].id] = shape
+        for node in sorted(calls, key=attrgetter("lineno")):
+            call, target = node.func, None
+            if isinstance(call, ast.Attribute) and isinstance(call.value, ast.Name) and call.value.id == "os":
+                target = node.args[0] if call.attr in ROUTED_OS_CALLS and node.args else None
+            elif isinstance(call, ast.Attribute) and call.attr in ROUTED_PATH_CALLS:
+                target = call.value
+            elif isinstance(call, ast.Name) and call.id == "open" and node.args:
+                target = node.args[0]
+            if target is not None and routed(_path_shape(target, names)):
+                name = call.attr if isinstance(call, ast.Attribute) else call.id
+                found.append(f"{rel}:{node.lineno} {function.name} {name} {_path_shape(target, names)}")
+    return found
+
+
+class RoutedFileTest(unittest.TestCase):
+    """A path a DB-mode state directory keeps as a database row is read, written, listed and checked through the routing
+    layer (core/state_router.py): a bare filesystem call on it, in a function that never asks whether the directory is in
+    DB mode, finds no file there. tests/support/state_db.py DiskGuard checks the same while the DB-mode tests run."""
+
+    def test_no_bare_file_call_on_a_path_the_database_keeps(self):
+        found = []
+        for path in sorted(PACKAGE.rglob("*.py")):
+            rel = path.relative_to(PACKAGE).as_posix()
+            if not rel.startswith(ROUTED_FILE_OWNERS):
+                found += routed_file_calls(read(path), rel)
+        self.assertEqual(found, [], "DB 模式下这些路径是库里的行：改用 core/state_router.py 的 exists/read_text/json_paths/"
+                                    "unlink/is_dir/mtime（或先判断 is_db_mode）")
+
+    def test_the_scan_finds_each_kind_of_bare_call(self):
+        bad = textwrap.dedent('''
+            import os
+            from pathlib import Path
+            def listed(state):
+                return sorted((state / "jobs").glob("*.json"))
+            def read(state_dir):
+                with open(Path(state_dir) / "session_index.jsonl") as handle:
+                    return handle.read()
+            def named(state, key):
+                folder = state / "questions"
+                path = folder / f"{key}.json"
+                return path.exists() and os.stat(path)
+            def asked(state):
+                from covey.core import state_router
+                return (state / "jobs").is_dir() or state_router.exists(state / "jobs")
+            def elsewhere(state):
+                return (state / "topics" / "t1" / "history.jsonl").exists()
+        ''')
+        self.assertEqual([line.split(" ", 1)[1] for line in routed_file_calls(bad, "x.py")], [
+            "listed glob ^/jobs", "read open ^/session_index.jsonl", "named exists ^/questions/x.json",
+            "named stat ^/questions/x.json"])
 
 
 class MidStateTest(unittest.TestCase):

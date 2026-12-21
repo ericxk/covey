@@ -17,6 +17,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from covey.core import env as cenv
+from covey.core import state_router
 from covey.core.state import ensure_private_dir, read_json, write_json
 from covey.app.butler import idle_compaction
 from covey.app.clicks.task_card import StreamingReply
@@ -279,7 +280,7 @@ def start_runner(runtime, name: str, job, ctx) -> Path:
             (directory / HANDOFF).unlink(missing_ok=True)
             raise
     try:
-        queued_path(ctx.state_dir, job.message_id).unlink(missing_ok=True)  # As detached.forget_queued.
+        state_router.unlink(queued_path(ctx.state_dir, job.message_id))  # As detached.forget_queued.
     except OSError as exc:  # The runner has the job: a copy left in queued/ is not queued again once it runs.
         runtime.log(f"queued copy of job #{job.job_id} not removed: {type(exc).__name__}")
     return directory

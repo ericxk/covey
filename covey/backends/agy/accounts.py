@@ -95,7 +95,7 @@ import threading
 import time
 
 from covey.backends.agy.account_homes import CLI, GEMINI, PREFIX, TOKEN, AccountHome, signed_in, sweep
-from covey.core import bg, env as cenv, quota, revisits, state_adapter, statuses, waiting
+from covey.core import bg, env as cenv, file_cache, quota, revisits, state_adapter, state_router, statuses, waiting
 from covey.core.agy_home import ScratchHome
 from covey.core.file_lock import file_lock
 from covey.core.model_route import agy_heuristic_group
@@ -138,6 +138,7 @@ GROUP_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,20}")  # Another group /usage repor
 LOGIN_WORDS = re.compile(r"OAuth: authenticated successfully as (\S+)")  # The line agy's cli.log keeps of a sign-in.
 LOG_TAIL = 256 * 1024  # How much of the end of cli.log is read for it.
 RECENT_DAYS = 7  # A model group is drawn on the page for an account that ran a turn in it this recently.
+TURNS_KEEP_SECONDS = 4 * RECENT_DAYS * 86400  # In DB mode a turns.jsonl line is kept this long (on disk: TURNS_LIMIT bytes).
 FRESH_READ = 120  # Seconds a /usage read stands at a switch: an account read this recently is not asked again.
 NEVER = float("inf")  # The reset of an account none of whose buckets' clocks runs (``standing``).
 EXHAUSTED = "exhausted"  # In state.json: when a turn of a group last found no account left, and when the first is back.
@@ -683,19 +684,18 @@ class Records:
             self.log(f"bind-error {type(exc).__name__}")
 
     def turn(self, row) -> None:
-        """Note which account a turn ran on (``turns.jsonl``, kept to TURNS_LIMIT bytes and one older file)."""
-        if state_adapter.is_db_mode(self.state_dir):
+        """Note which account a turn ran on (``turns.jsonl``: on disk kept to TURNS_LIMIT bytes and one older file; in the
+        database one row a line, the rows older than TURNS_KEEP_SECONDS dropped as one is written)."""
+        path = self.folder / "turns.jsonl"
+        if state_router.is_routed(path):
             try:
-                existing = state_adapter.read_runtime(self.state_dir, "account_turns", "turns.jsonl")
-                rows = list(existing) if isinstance(existing, list) else []
-                rows.append(row)
-                if len(rows) > SESSIONS_LIMIT:
-                    rows = rows[-SESSIONS_LIMIT:]
-                state_adapter.upsert_runtime(self.state_dir, "account_turns", "turns.jsonl", rows)
-            except OSError as exc:
+                state_router.append_routed_jsonl(path, row)
+                # The imported array goes too once its row is that old: recent_use reads only the last RECENT_DAYS.
+                state_adapter.call(self.state_dir, "table.delete", {"table": "accounts_runtime", "where": {
+                    "kind": "account_turns", "updated_at": {"lt": time.time() - TURNS_KEEP_SECONDS}}})
+            except state_adapter.UNAVAILABLE as exc:
                 self.log(f"turns-error {type(exc).__name__}")
             return
-        path = self.folder / "turns.jsonl"
         try:
             ensure_private_dir(self.folder)
             with contextlib.suppress(FileNotFoundError):
@@ -1593,20 +1593,13 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
     mounted-topic binding index to avoid rescanning cold topic folders every tick."""
     state_path = Path(state_dir)
     records = Records(state_path)
-    db_mode = state_adapter.is_db_mode(state_path)
-    topics_root = state_path / "topics"
-    if db_mode:
-        sessions_sig = None
-        topics_sig = _path_sig(topics_root)
-        if topics_sig is None:
-            return {}
-    else:
-        sessions_sig = _path_sig(records.folder / SESSIONS_FILE)
-        if sessions_sig is None:
-            return {}
-        topics_sig = _path_sig(topics_root)
-        if topics_sig is None:
-            return {}
+    topics_root = state_path / "topics"  # On disk in DB mode too: the session pointers are files in it.
+    sessions_path = records.folder / SESSIONS_FILE
+    # A DB-mode sessions.json is a row with no stat: its content stamps it.
+    sessions_sig = file_cache.stamp(sessions_path) if state_router.is_routed(sessions_path) else _path_sig(sessions_path)
+    topics_sig = _path_sig(topics_root)
+    if sessions_sig is None or topics_sig is None:
+        return {}
     state = records.read() if state is None else state
     groups_map = state.get("groups") if isinstance(state.get("groups"), dict) else {}
     groups_sig = tuple(sorted((str(k), str(v)) for k, v in groups_map.items()))
@@ -1620,7 +1613,7 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
     cache_key = str(state_path.resolve())
     now_mono = time.monotonic()
     with _TOPIC_COUNTS_LOCK:
-        cached = None if db_mode else _TOPIC_COUNTS_CACHE.get(cache_key)
+        cached = _TOPIC_COUNTS_CACHE.get(cache_key)
         if cached is not None:
             now_matches = cached[1] == now_ts if now_explicit else abs(now_ts - cached[1]) < TOPIC_COUNTS_TTL
             if (now_mono - cached[0] < TOPIC_COUNTS_TTL
@@ -1630,7 +1623,7 @@ def topic_counts(state_dir, state=None, now=None) -> dict[str, dict[str, int]]:
                     and cached[4] == groups_sig
                     and cached[5] == live_sig):
                 return {g: dict(by_acct) for g, by_acct in cached[6].items()}
-        cached_bindings = None if db_mode else _TOPIC_BINDINGS_CACHE.get(cache_key)
+        cached_bindings = _TOPIC_BINDINGS_CACHE.get(cache_key)
         if (cached_bindings is not None
                 and now_mono - cached_bindings[0] < TOPIC_BINDINGS_TTL
                 and cached_bindings[1] == sessions_sig
@@ -1854,21 +1847,18 @@ def recent_use(state_dir, now, days=RECENT_DAYS) -> dict:
     """{group: {account names}} of the turns of the last ``days`` days (``turns.jsonl`` and the older file; a row that does
     not read is skipped)."""
     found, folder = {}, Path(state_dir) / FOLDER
-    if state_adapter.is_db_mode(state_dir):
-        rows = state_adapter.read_runtime(state_dir, "account_turns", "turns.jsonl")
-        for row in rows if isinstance(rows, list) else ():
-            try:
-                if isinstance(row, dict) and float(row["at"]) >= now - days * 86400 and row["group"] and row["account"]:
-                    found.setdefault(str(row["group"]), set()).add(str(row["account"]))
-            except (ValueError, TypeError, KeyError):
-                continue
-        return found
-    for name in ("turns.jsonl.1", "turns.jsonl"):
+    for name in ("turns.jsonl.1", "turns.jsonl"):  # The older file is only ever a file on disk.
+        path = folder / name
         try:
-            lines = (folder / name).read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
+            handled, text = state_router.read_routed_text(path)
+            if not handled:
+                text = path.read_text(encoding="utf-8", errors="replace")
+        except FileNotFoundError:
             continue
-        for line in lines:
+        except (OSError, *state_adapter.UNAVAILABLE) as exc:
+            logging.getLogger(__name__).warning("agy turns %s unread: %s", name, type(exc).__name__)
+            continue
+        for line in text.splitlines():
             try:
                 row = json.loads(line)
                 if float(row["at"]) >= now - days * 86400 and row["group"] and row["account"]:

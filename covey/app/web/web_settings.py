@@ -81,7 +81,7 @@ from covey.core import assist as assist_records
 from covey.core import autonomy_scope, budgets, butler, butler_settings, file_cache, home as homes, home_files, night_auto_advance, projects, repomap, web_sync
 from covey.core.defaults import EFFORT_ORDER
 from covey.core import home_switch as switch_records
-from covey.core import memstore, role_rules
+from covey.core import memstore, role_rules, state_router
 from covey.app.launch import home_switch
 from covey.app.memory import rule_layers
 from covey.app.worktrees import (KEPT, PRUNE_MAX, REMOVED, UNFINISHED, WORKTREE_SECONDS, prune_worktrees, removals, scans_done,
@@ -494,7 +494,7 @@ def remove_repo(state_dir, home, name) -> str:
 def forget_repos(state_dir, home, pairs) -> None:
     """The old 移除 of a workspace, mirrored: the repositories of the map that are one of ``pairs`` ((name, path) of what was removed)
     out of it. Only when repos.json exists (the old calls make no file); a failure is the caller's to say."""
-    if not repomap.path(state_dir).exists() or not pairs:
+    if not state_router.exists(repomap.path(state_dir)) or not pairs:
         return
 
     def change(repos):
@@ -715,10 +715,7 @@ class WebSettings:
         aliases are read from the registry only when its mtime moved, kept in between (``node_aliases``)."""
         from covey.core import nodes
         registry = nodes.nodes_dir(state) / "registry.json"
-        try:
-            stamp = registry.stat().st_mtime_ns
-        except OSError:
-            stamp = 0
+        stamp = file_cache.stamp(registry)  # A row of the 状态服务 in DB mode: its content's stamp.
         kept = self.node_aliases
         if kept is None or kept[0] != (str(state), stamp):
             kept = self.node_aliases = ((str(state), stamp), [alias for alias in nodes.active(state) if nodes.ALIAS.match(alias)])  # Never raises: read_object.
@@ -853,7 +850,11 @@ class WebSettings:
     @classmethod
     def stamp(cls, path):
         """One path's stamp as ``stamps`` has it: (mtime_ns, size), the minute for one that changes all the time (``coarse``), 0 when
-        it is not there."""
+        it is not there. A file or folder a DB-mode state directory keeps in the 状态服务 has its content's stamp instead."""
+        if state_router.is_routed(path):
+            return file_cache.stamp(path) or 0
+        if state_router.route_directory(path) is not None:
+            return tuple(sorted(file_cache.stamps(path).items()))
         try:
             stat = path.stat()
         except OSError:
@@ -1371,7 +1372,7 @@ class WebSettings:
     def backup(self, ctx, settings, choices) -> dict:
         """配置's active scheduler failover status plus legacy backup rows (unified into worker_failover priority chain)."""
         status = None
-        if core_failover.path(ctx.state_dir).exists():
+        if state_router.exists(core_failover.path(ctx.state_dir)):
             apps = self.apps()
             primary = butler_harness.configured(ctx.state_dir, apps)
             backups = butler_harness.backup_candidates(ctx.state_dir, apps)

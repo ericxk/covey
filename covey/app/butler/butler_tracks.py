@@ -36,7 +36,7 @@ from covey.app.butler import track_judge
 from covey.cards.ui import alongside_words
 from covey.core import butler_tracks as core
 from covey.core import butler as contract
-from covey.core import inbound_ledger, turn_source
+from covey.core import inbound_ledger, state_router, turn_source
 from covey.core import track_route as route
 from covey.core.deliveries import delivery_path, read_delivery
 from covey.core import gates
@@ -483,7 +483,7 @@ def held_since(harness, state_dir, topic_id, now) -> float | None:
 def forget(harness, state_dir, topic_id) -> None:
     """The track ``topic_id`` forgets its session: the pointer cleared, the session no more kept."""
     clear_pointer(harness, state_dir, topic_id)
-    held_path(state_dir, topic_id).unlink(missing_ok=True)
+    state_router.unlink(held_path(state_dir, topic_id))
 
 
 def settle_session(ctx, job, sessions, runtime, revision, session_id, now=None):
@@ -499,7 +499,7 @@ def settle_session(ctx, job, sessions, runtime, revision, session_id, now=None):
         return revision, session_id
     now = time.time() if now is None else now
     try:
-        path.unlink(missing_ok=True)
+        state_router.unlink(path)
     except OSError as exc:
         runtime.log(f"track kept mark not removed job=#{job.job_id}: {type(exc).__name__}")
     if type(ended) in (int, float) and 0 <= now - ended <= KEEP_SECONDS:

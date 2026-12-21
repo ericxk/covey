@@ -39,7 +39,7 @@ from pathlib import Path
 
 from covey.core import (file_cache, knowledge, limits, memory_rev, principles, project_memory, projects,
                         state_adapter, state_codecs, state_router, turn_source)
-from covey.core.locks import shared_file_lock
+from covey.core.locks import host_lock, shared_file_lock
 
 _LOG_SEQ_LOCK = threading.Lock()
 _LOG_LAST_MS = 0
@@ -451,7 +451,8 @@ def _append_memory_log(state_dir, row: dict) -> None:
                 _LOG_SEQ += 1
             else:
                 _LOG_LAST_MS, _LOG_SEQ = ms, 1
-            wf_id = f"{ms:013d}-{_LOG_SEQ:06d}"
+            # The pid keeps two processes logging in the same millisecond from taking one id (an upsert would merge them).
+            wf_id = f"{ms:013d}-{os.getpid():07d}-{_LOG_SEQ:06d}"
         token = row.get("undo_token")
         state_val = str(token if token else row.get("undid", ""))
         state_adapter.call(state_dir, "table.upsert", {
@@ -1194,21 +1195,22 @@ def _update(state_dir, entry: Entry, changes: dict, now: float) -> Entry:
             fields["done_at"] = now
         if state_adapter.is_db_mode(state_dir):
             ref = f"decision:{owner}:{entry_id}"
-            existing = state_adapter.read_memory(state_dir, ref)
-            if existing is None:
-                raise ValueError("这条记忆已经不在了")
-            meta_obj = json.loads(existing.get("meta_json") or "{}")
-            if not isinstance(meta_obj, dict):
-                meta_obj = {}
-            meta_obj.update(fields)
-            meta_obj["updated_at"] = now
-            updated = dict(existing)
-            updated["title"] = clean(meta_obj.get("title"), TITLE_CHARS) or updated.get("title") or ""
-            updated["body"] = clean(meta_obj.get("text"), DECISION_CHARS) or updated.get("body") or ""
-            updated["status"] = meta_obj.get("status") if meta_obj.get("status") in STATUSES else updated.get("status") or "active"
-            updated["meta_json"] = state_codecs.compact_json(meta_obj)
-            updated["updated_at"] = now
-            state_adapter.upsert_memory(state_dir, updated)
+            with host_lock(state_dir, "memory-" + hashlib.sha256(ref.encode()).hexdigest()[:16]):
+                existing = state_adapter.read_memory(state_dir, ref)
+                if existing is None:
+                    raise ValueError("这条记忆已经不在了")
+                meta_obj = json.loads(existing.get("meta_json") or "{}")
+                if not isinstance(meta_obj, dict):
+                    meta_obj = {}
+                meta_obj.update(fields)
+                meta_obj["updated_at"] = now
+                updated = dict(existing)
+                updated["title"] = clean(meta_obj.get("title"), TITLE_CHARS) or updated.get("title") or ""
+                updated["body"] = clean(meta_obj.get("text"), DECISION_CHARS) or updated.get("body") or ""
+                updated["status"] = meta_obj.get("status") if meta_obj.get("status") in STATUSES else updated.get("status") or "active"
+                updated["meta_json"] = state_codecs.compact_json(meta_obj)
+                updated["updated_at"] = now
+                state_adapter.upsert_memory(state_dir, updated)
         else:
             with shared_file_lock(path):
                 _append_line(path, {"v": VERSION, "op": "set", "id": entry_id, "at": now, "fields": fields})
@@ -1772,7 +1774,12 @@ def review_close(state_dir, ref: str, *, by: str = "bridge", token: str = "", no
 
 
 def _sig(path: Path):
+    """[mtime_ns, size] of ``path``, None without it. A 状态服务 row of DB mode has no mtime: [a digest of its text, its
+    size] instead, the same in every process (the signature is kept in memory/global.json and compared at a later start)."""
     try:
+        if state_router.is_routed(path):
+            data = state_router.read_text(path).encode("utf-8")
+            return [hashlib.sha256(data).hexdigest()[:16], len(data)]
         stat = path.stat()
     except OSError:
         return None

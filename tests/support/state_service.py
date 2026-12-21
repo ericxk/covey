@@ -11,10 +11,11 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from support import REPO
 
-from covey.state import client, place
+from covey.state import client, fs, place
 
 ENTRY = Path(REPO) / "bin" / "covey_state.py"
 
@@ -105,3 +106,25 @@ class Home:
             pid = (place.load(self.folder / place.SERVICE) or {}).get("pid")
             if isinstance(pid, int) and not gone(pid, 0):
                 end_group(pid)
+
+
+def local_temp_root() -> str | None:
+    """A local-disk directory for a test's state when the temporary directory is on a network mount (the service keeps
+    its database on local disk only); None when the temporary directory already is local."""
+    if fs.inspect(tempfile.gettempdir()).tier != "network":
+        return None
+    for candidate in ("/dev/shm", "/var/tmp", "/tmp"):
+        if os.path.isdir(candidate) and fs.inspect(candidate).tier != "network":
+            return candidate
+    return None
+
+
+def local_home(test: unittest.TestCase) -> Home:
+    """A Home whose state directory is on local disk (``local_temp_root``)."""
+    local_dir = local_temp_root()
+    if local_dir is None:
+        return Home(test)
+    made = tempfile.TemporaryDirectory
+    with mock.patch("support.state_service.tempfile.TemporaryDirectory",
+                    side_effect=lambda *a, **kw: made(*a, dir=kw.pop("dir", local_dir), **kw)):
+        return Home(test)

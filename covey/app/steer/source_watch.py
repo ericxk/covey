@@ -44,7 +44,7 @@ import hashlib
 import time
 from pathlib import Path
 
-from covey.core import turn_source
+from covey.core import state_router, turn_source
 from covey.core.loops import every
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.source_book import GRACE_SECONDS, MAX_AGE_SECONDS, Watched
@@ -127,7 +127,7 @@ def steer_target(runtime, state_dir, chat_id, message_id):
     with runtime.jobs.lock:
         jobs = [job for job in runtime.jobs.by_id.values() if job.chat_id == chat_id]
     for job in sorted(jobs, key=lambda job: -int(job.job_id)):
-        if delivery_path(state_dir, job.topic_id, message_id).exists():
+        if state_router.exists(delivery_path(state_dir, job.topic_id, message_id)):
             return int(job.job_id), job.topic_id
         record = read_delivery(delivery_path(state_dir, job.topic_id, QUEUED_STEER + message_id))
         if record and record.get("job_id") == job.job_id:

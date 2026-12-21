@@ -1,5 +1,6 @@
 """Resource-scoped locks. The registry never holds a lock during I/O."""
 import fcntl
+import hashlib
 import logging
 import os
 import re
@@ -7,7 +8,7 @@ import threading
 import weakref
 from pathlib import Path
 
-from covey.core import state_adapter, state_router, storage_watch
+from covey.core import state_adapter, state_codecs, state_router, storage_watch
 from covey.core.file_lock import open_lock, runtime_locks_enabled
 
 _LOG = logging.getLogger(__name__)
@@ -144,10 +145,31 @@ def _same_file(fd, path):
     return (opened.st_dev, opened.st_ino) == (current.st_dev, current.st_ino)
 
 
+def database_record_lock(path):
+    """The lock file of a record that a DB-mode state directory keeps in its database (state_codecs allowlist), else None.
+
+    Such a record has no folder on disk to hold a ``.locks`` sidecar, yet its read-change-write still has to exclude
+    the other processes (a Bridge, its task runners, an old and a new Bridge during an upgrade). The file lives in the
+    state service's host-local lock directory: every process that reaches this database talks to that service's socket
+    there, so they all lock the same file."""
+    found = state_router.find_db_state_root(path)
+    if found is None or state_codecs.classify_state_relpath(found[1]) is None:
+        return None
+    state_dir, rel = found
+    return state_adapter.host_lock_dir(state_dir) / (hashlib.sha256(rel.encode()).hexdigest()[:16] + ".lock")
+
+
+def host_lock(state_dir, name):
+    """A cross-process lock named ``name`` of a DB-mode ``state_dir``, for a read-change-write of database rows that has
+    no single record path of its own: its file is in the state service's host-local lock directory."""
+    return shared_file_lock(state_adapter.host_lock_dir(state_dir) / name)
+
+
 def shared_file_lock(path):
-    """Lock a record file across threads and processes (a sidecar file in its .locks folder)."""
+    """Lock a record file across threads and processes (a sidecar file in its .locks folder, or for a database record of
+    a DB-mode state directory its file in the host-local lock directory: ``database_record_lock``)."""
     path = Path(path).resolve() if runtime_locks_enabled() else Path(path).absolute()
-    lockfile = path.parent / ".locks" / (path.name + ".lock")
+    lockfile = database_record_lock(path) or path.parent / ".locks" / (path.name + ".lock")
     if runtime_locks_enabled():
         lockfile = lockfile.resolve()
     identity = ("shared-file", str(lockfile))
@@ -192,30 +214,11 @@ def remove_unused_lock(path):
         lock.local.release()
 
 
-_DB_RETIRED_SHARED = frozenset({"record", "question", "answer-cards", "auto-answer", "group-gate-state", "branch-context"})
-
-
 def resource_lock(namespace, key):
     if namespace in SHARED:
-        if namespace in _DB_RETIRED_SHARED and state_router.find_db_state_root(key) is not None:
-            identity = ("db-local", namespace, str(key))
-            with _guard:
-                lock = _locks.get(identity)
-                if lock is None:
-                    lock = threading.RLock()
-                    _locks[identity] = lock
-                return lock
         return shared_file_lock(key)
     cards = _cards
     if namespace == "card" and cards is not None and isinstance(key, str) and CARD_ID.fullmatch(key):
-        if state_adapter.is_db_mode(cards.parent):
-            identity = ("db-card", key)
-            with _guard:
-                lock = _locks.get(identity)
-                if lock is None:
-                    lock = threading.RLock()
-                    _locks[identity] = lock
-                return lock
         return shared_file_lock(cards / key)
     identity = (namespace, str(key))
     with _guard:

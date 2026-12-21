@@ -21,7 +21,7 @@ from pathlib import Path
 from covey.core.harness import BridgeContext
 from covey.core.session_guard import claim_native_session, finish_native_session, session_is_blocked
 from covey.core.state import read_json, utc_now_iso, write_json
-from covey.core.logs import append_private_text
+from covey.core.logs import append_jsonl
 from covey.core.session_state import capture_session_state, compare_and_set_session
 from covey.core.session_state import read_session_id as state_read_session_id
 
@@ -113,7 +113,8 @@ class Sessions:
             "root_id": ctx.reply_to_message_id,
             "workdir": str(ctx.workdir),
         }
-        append_private_text(ctx.state_dir / "session_index.jsonl", json.dumps(record, ensure_ascii=False) + "\n")
+        # One line per session: recording it again replaces it, and runners settling at once never drop each other's.
+        append_jsonl(ctx.state_dir / "session_index.jsonl", record, item=f"{record['backend']}:{session_id}")
 
     def record_session_from_worker(
         self,

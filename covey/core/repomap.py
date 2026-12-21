@@ -30,7 +30,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 from dataclasses import asdict, astuple, dataclass, field
 from pathlib import Path
@@ -44,11 +43,9 @@ from covey.core import state as cstate
 from covey.core import state_adapter, state_router
 from covey.core import topic_repos
 from covey.core.file_lock import file_lock, runtime_locks_enabled
+from covey.core.locks import host_lock
 from covey.core.process import kill_group
 from covey.core.state import write_private_text
-
-_DB_REPO_LOCKS: dict[str, threading.RLock] = {}
-_DB_REPO_LOCKS_GUARD = threading.Lock()
 
 REPOS_FILE = "repos.json"
 RENDERED_FILE = "repos.md"  # The map as the Harness reads it; rendered, never edited, never backed up.
@@ -204,10 +201,9 @@ def _exists(state_dir) -> bool:
 @contextlib.contextmanager
 def _locked(state_dir):
     if state_adapter.is_db_mode(state_dir):
-        key = str(Path(state_dir))
-        with _DB_REPO_LOCKS_GUARD:
-            lock = _DB_REPO_LOCKS.setdefault(key, threading.RLock())
-        with lock:
+        # The `covey repo` command and the Bridge both rewrite the map: the lock still spans processes, kept host-local
+        # beside the state service as repos.json has no file on disk.
+        with host_lock(state_dir, REPOS_FILE):
             yield
         return
     with file_lock(Path(state_dir) / (REPOS_FILE + ".lock")):
@@ -377,11 +373,11 @@ def discover(home, patterns=EXCLUDE) -> list[Repo]:
 def _workspaces(state_dir) -> tuple[dict, dict]:
     """(name -> directory of workspace-config.json's workspaces, name -> note of main-thread.json's workspace_notes)."""
     try:
-        config = json.loads((Path(state_dir) / "workspace-config.json").read_text(encoding="utf-8"))
+        config = json.loads(state_router.read_text(Path(state_dir) / "workspace-config.json"))
     except (OSError, ValueError):
         config = {}
     try:
-        settings = json.loads((Path(state_dir) / "main-thread.json").read_text(encoding="utf-8"))
+        settings = json.loads(state_router.read_text(Path(state_dir) / "main-thread.json"))
     except (OSError, ValueError):
         settings = {}
     spaces = config.get("workspaces") if isinstance(config, dict) else None
@@ -987,7 +983,7 @@ def _topic(state, topic) -> dict:
     if not state or not topic:
         return {}
     try:
-        data = json.loads((Path(state) / "topics" / topic / "topic.json").read_text(encoding="utf-8"))
+        data = json.loads(state_router.read_text(Path(state) / "topics" / topic / "topic.json"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

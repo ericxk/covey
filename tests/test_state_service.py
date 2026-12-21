@@ -28,33 +28,12 @@ from unittest import mock
 
 from support import REPO
 from support.processes import leftover_check
-from support.state_service import Home, end_group
+from support.state_service import end_group, local_home, local_temp_root
 
-from covey.state import cli, client, db, fs, lease, place, recover, schema, server, version, wal_ship, wire
+from covey.state import cli, client, db, lease, place, recover, schema, server, version, wal_ship, wire
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
 
-
-def _local_temp_root() -> str | None:
-    """Ensure local-disk tests allocate temp state directories off network mounts even when TMPDIR is on NFS."""
-    if fs.inspect(tempfile.gettempdir()).tier != "network":
-        return None
-    for candidate in ("/dev/shm", "/var/tmp", "/tmp"):
-        if os.path.isdir(candidate) and fs.inspect(candidate).tier != "network":
-            return candidate
-    return None
-
-
-def _local_home(test: unittest.TestCase) -> Home:
-    local_dir = _local_temp_root()
-    if local_dir is None:
-        return Home(test)
-    orig_td = tempfile.TemporaryDirectory
-    with mock.patch(
-        "support.state_service.tempfile.TemporaryDirectory",
-        side_effect=lambda *a, **kw: orig_td(*a, dir=kw.pop("dir", local_dir), **kw),
-    ):
-        return Home(test)
 
 
 class WireTest(unittest.TestCase):
@@ -147,7 +126,7 @@ class PlaceTest(unittest.TestCase):
                 place.ensure_private_dir(tmp_parent / "other_owner_child")
 
     def test_one_instance_on_linux_by_an_abstract_socket_and_elsewhere_by_a_flock(self):
-        with tempfile.TemporaryDirectory(dir=_local_temp_root()) as tmp:
+        with tempfile.TemporaryDirectory(dir=local_temp_root()) as tmp:
             key = place.service_key(tmp)
             first = place.instance_lock(key, Path(tmp), 0)
             try:
@@ -183,7 +162,7 @@ class PlaceTest(unittest.TestCase):
 
 class DatabaseTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory(dir=_local_temp_root())
+        tmp = tempfile.TemporaryDirectory(dir=local_temp_root())
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
 
@@ -270,7 +249,7 @@ class InProcess(unittest.TestCase):
     """A Service object on a real database, without its process: what it does on a failure and on its ticks."""
 
     def setUp(self):
-        self.home = _local_home(self)
+        self.home = local_home(self)
         self.home.folder.mkdir(mode=0o700)
         self.log = mock.Mock()
         self.log.path = self.home.folder / place.LOG
@@ -437,7 +416,7 @@ class ServiceTest(unittest.TestCase):
     """The service as a real process."""
 
     def setUp(self):
-        self.home = _local_home(self)
+        self.home = local_home(self)
 
     def test_it_answers_on_a_private_socket_after_a_handshake_and_writes_down_where_it_is(self):
         child = self.home.serve()
@@ -674,7 +653,7 @@ class FakeService:
 
 class ClientTest(unittest.TestCase):
     def setUp(self):
-        self.home = _local_home(self)
+        self.home = local_home(self)
 
     def fake(self, answers: list) -> FakeService:
         fake = FakeService(self.home.socket, answers)
@@ -811,7 +790,7 @@ class CommandTest(unittest.TestCase):
     """``covey state start|status|stop`` on a real service."""
 
     def setUp(self):
-        self.home = _local_home(self)
+        self.home = local_home(self)
 
     def run_cli(self, *args: str, lock_root: bool = True) -> tuple[int, str]:
         out = io.StringIO()
@@ -998,7 +977,7 @@ class SchemaAndPureFunctionsTest(unittest.TestCase):
         self.assertEqual(db.check_cursor("g0", "g1", 100, 100), "generation_changed")
 
     def test_tiered_pragmas_no_ckpt_on_close_change_cond_and_cli_adaptive_wait(self):
-        with tempfile.TemporaryDirectory(dir=_local_temp_root()) as tmp:
+        with tempfile.TemporaryDirectory(dir=local_temp_root()) as tmp:
             folder = Path(tmp)
             database = db.open_database(folder, tiered=True)
             pragma = lambda name: database.conn.execute(f"PRAGMA {name}").fetchone()[0]  # noqa: E731
@@ -1018,7 +997,7 @@ class SchemaAndPureFunctionsTest(unittest.TestCase):
                 self.assertTrue(wal_path.exists() and wal_path.stat().st_size > 0, "NO_CKPT_ON_CLOSE preserves WAL")
 
         # Verify change_cond notifies waiting subscriber on commit and changes.since validates cursors.
-        home = _local_home(self)
+        home = local_home(self)
         home.folder.mkdir(mode=0o700)
         log = mock.Mock()
         log.path = home.folder / place.LOG
@@ -2274,7 +2253,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
     """Protocol v3 handshake, structured error.detail, changes.watch dispatch, WATCHERS_MAX=16 and shutdown wakeups."""
 
     def _start_local_service(self) -> tuple[Path, server.Service, threading.Thread]:
-        tmp = tempfile.TemporaryDirectory(dir=_local_temp_root())
+        tmp = tempfile.TemporaryDirectory(dir=local_temp_root())
         self.addCleanup(tmp.cleanup)
         state_dir = Path(tmp.name) / "state"
         state_dir.mkdir(mode=0o700)
@@ -2623,7 +2602,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
 
     def test_drain_fail_and_sigterm_wake_watchers_within_one_second_signal_safe(self):
         # 1. Async-signal-safety regression: SIGTERM while holding BOTH change_cond and log.lock must never deadlock.
-        home = _local_home(self)
+        home = local_home(self)
         script = (
             "import os, signal, sys\nfrom pathlib import Path\nfrom covey.state import place, server\n"
             "state_dir, locks = Path(sys.argv[1]), sys.argv[2]\n"
@@ -2674,7 +2653,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
             self.assertEqual(fail_caught[0].code, "busy")
 
         # 3. Real subprocess drain() wakes 30s watchers and exits within 1s.
-        home_drain = _local_home(self)
+        home_drain = local_home(self)
         child_drain = home_drain.serve()
         gen_d = home_drain.ping(child_drain.pid)["generation"]
         drain_results: list[Exception] = []
@@ -2708,7 +2687,7 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
                 self.assertEqual(err.code, "busy")
 
         # 4. Real subprocess SIGTERM wakes 30s watchers and exits cleanly within 1s.
-        home_sig = _local_home(self)
+        home_sig = local_home(self)
         child_sig = home_sig.serve()
         gen_s = home_sig.ping(child_sig.pid)["generation"]
         sig_results: list[Exception] = []

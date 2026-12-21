@@ -20,6 +20,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
+from covey.core import state_router
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, utc_now_iso, write_json
 from covey.core.statuses import ENDED
@@ -79,10 +80,11 @@ def history(state_dir) -> bool:
     """Whether the deployment has been used: a job or a topic, or
     the owner's private chat saved (he wrote to the bot, or its menu opened the chat)."""
     state = Path(state_dir)
-    jobs, topics = state / "jobs", state / "topics"
-    return ((jobs.is_dir() and any(jobs.glob("*.json")))
-            or (topics.is_dir() and any(p.name != "aliases" and p.is_dir() for p in topics.iterdir()))
-            or (state / OWNER_CHAT).exists())
+    from covey.core.topics import topic_files  # Here: the topics module loads much this one never needs.
+    jobs = state / "jobs"
+    return (state_router.has_json(jobs)
+            or bool(topic_files(state))
+            or state_router.exists(state / OWNER_CHAT))
 
 
 def settle(state_dir) -> str:
@@ -109,7 +111,7 @@ def first_answer(state_dir) -> str:
 
     state = Path(state_dir)
     chat = read_object(state / OWNER_CHAT).get("chat_id")
-    if not isinstance(chat, str) or not chat or not (state / "jobs").is_dir():
+    if not isinstance(chat, str) or not chat or not state_router.is_dir(state / "jobs"):
         return NONE
     records = [record for _, record in directory_store(state / "jobs").query(chat_id=chat)]
     if any(r.get("delivery_ok") is True and r.get("status") in REPLIED for r in records):

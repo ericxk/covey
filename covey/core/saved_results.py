@@ -9,7 +9,7 @@ import re
 
 from covey.core import card_limits, state_adapter
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
-from covey.core.locks import resource_lock, shared_file_lock
+from covey.core.locks import host_lock, shared_file_lock
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
 from covey.core.roster import HARNESSES, PAUSED_QUESTIONS
 from covey.core.state import read_json, write_private_text
@@ -68,7 +68,7 @@ def _locked_results(ctx, key, *, create=False):
     back) holds up only its own job: a lock of the whole directory once kept every other turn from starting or
     ending for as long (T769). Without ``create`` a missing directory is not made: FileNotFoundError."""
     if state_adapter.is_db_mode(ctx.state_dir):
-        with resource_lock("verified-result", f"{ctx.state_dir}:{key}"):
+        with shared_file_lock(_index(ctx.state_dir, key)):  # A database record: its lock is host-local.
             yield
         return
     folder = _folder(ctx.state_dir)
@@ -364,8 +364,8 @@ def _redelivery_lock(ctx, record):
     """One job's redeliveries, one at a time, in any process: its own lock file, held across the send.
     Only redeliveries of that job wait for it; no task runner takes it."""
     name = "redelivery-" + hashlib.sha256(str(record.get("key")).encode()).hexdigest()[:32]
-    if state_adapter.is_db_mode(ctx.state_dir):
-        return resource_lock("redelivery", f"{ctx.state_dir}:{name}")
+    if state_adapter.is_db_mode(ctx.state_dir):  # No verified-results/ folder on disk: the lock is host-local.
+        return host_lock(ctx.state_dir, name)
     return shared_file_lock(_folder(ctx.state_dir) / name)
 
 

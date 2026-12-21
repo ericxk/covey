@@ -81,8 +81,11 @@ def _path(state_dir) -> Path:
 
 
 def _read_links_data(state_dir) -> dict:
-    """Read ``topic-links.json`` backed by a multi-process safe ``(ino, mtime_ns, size)`` memory cache."""
+    """Read ``topic-links.json`` backed by a multi-process safe ``(ino, mtime_ns, size)`` memory cache; in DB mode its row,
+    read each time (a row has no stat to cache by)."""
     path = _path(state_dir)
+    if state_router.is_routed(path):
+        return read_object(path)
     key = str(path)
     try:
         with storage_watch.watched("查话题链接"):
@@ -135,6 +138,8 @@ def _save(state_dir, topic_id, message_id, where) -> None:
         newest = sorted(messages, key=lambda mid: float((messages[mid] or {}).get("at") or 0), reverse=True)[:KEPT]
         data[topic_id] = {**entry, "messages": {mid: messages[mid] for mid in newest}}
         write_json(path, data, ensure_ascii=False, indent=1)
+        if state_router.is_routed(path):  # Nothing cached for a row (_read_links_data).
+            return
         try:
             with storage_watch.watched("查话题链接"):
                 st = file_cache.retry_transient(lambda: os.stat(path), retry_enoent=True)

@@ -105,7 +105,7 @@ def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict, *, redi
     mid = str(record.get("message_id") or "")
 
     with resource_lock("butler-ask", str(path)):
-        existing = read_for_write(path) if path.exists() else {}
+        existing = read_for_write(path)
         if existing:
             return True
         if butler_asks.handed_before(state, topic, ask["ask"], now, target=butler_asks.TARGET_LEAD):

@@ -271,7 +271,7 @@ def set_topic_title(state_dir, topic_id, title) -> bool:
     title = shown_title(title)[:TITLE_CHARS].strip() if title else ""
     path = topic_file(Path(state_dir), topic_id)
     with LOCK, _LOCK:
-        if not path.exists():
+        if not topic_exists(state_dir, topic_id):
             raise FileNotFoundError(str(path))
         data = read_for_write(path)
         if (data.get("custom_title") or "") == title:
@@ -290,7 +290,7 @@ def set_topic_autonomy(state_dir, topic_id, field) -> bool:
     locks as ``set_topic_project``, read for the write. A missing topic.json raises."""
     path = topic_file(Path(state_dir), topic_id)
     with LOCK, _LOCK:
-        if not path.exists():
+        if not topic_exists(state_dir, topic_id):
             raise FileNotFoundError(str(path))
         data = read_for_write(path)
         before = data.get("autonomy")

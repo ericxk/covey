@@ -503,7 +503,10 @@ def read_job_record(path: Path, archived: bool = True) -> dict[str, Any] | None:
     if routed is not None:
         state_dir, target = routed
         if target.route_kind == "turn":
-            return state_adapter.read_turn(state_dir, target.key)
+            # jobs/archive/<month>/<key>.json is that month's row only; jobs/<key>.json read for a write (``archived``
+            # False) the hot one only, as in file mode: an archived row read so and written back would leave the archive.
+            month = target.extra or (None if archived else "")
+            return state_adapter.read_turn(state_dir, target.key, archived_month=month)
     if archived:
         cached = file_cache.read_object_cached(path, copy_result=True)
         if cached:

@@ -6,17 +6,22 @@ behavior stays unchanged. In ``mode="db"``, only paths explicitly allowlisted by
 """
 from __future__ import annotations
 
+import itertools
 import json
+import os
 from pathlib import Path
 import time
 
 from covey.core import state_adapter as adapter
 from covey.core import state_codecs as codecs
 from covey.core.state_codecs import DirRoute, RouteTarget
+from covey.state import client
 
 
 def find_db_state_root(path: Path | str) -> tuple[Path, str] | None:
-    """Locate the enclosing ``state_dir`` running in ``mode="db"`` up to 4 levels above ``path``."""
+    """Locate the enclosing ``state_dir`` running in ``mode="db"`` up to 4 levels above ``path``: only a level from which
+    ``path`` is one of the allowlisted state files or folders (state_codecs) can be one, so no other level's
+    ``state/mode.json`` is looked at."""
     target = Path(path)
     parts: list[str] = []
     cursor = target
@@ -25,8 +30,10 @@ def find_db_state_root(path: Path | str) -> tuple[Path, str] | None:
         if parent == cursor:
             break
         parts.append(cursor.name)
-        if adapter.is_db_mode(parent):
-            return parent, "/".join(reversed(parts))
+        rel = "/".join(reversed(parts))
+        if ((codecs.classify_state_relpath(rel) is not None or codecs.classify_state_dir(rel) is not None)
+                and adapter.is_db_mode(parent)):
+            return parent, rel
         cursor = parent
     return None
 
@@ -823,8 +830,10 @@ def _read_target(state_dir: Path, target: codecs.RouteTarget):
         return adapter.read_timer(state_dir, target.sub_kind, target.key)
     if rk == "workflow":
         return adapter.read_workflow(state_dir, target.sub_kind, target.key)
-    if rk in ("runtime", "runtime_jsonl"):
+    if rk == "runtime":
         return adapter.read_runtime(state_dir, target.sub_kind, target.key)
+    if rk == "runtime_jsonl":
+        return _read_jsonl_rows(state_dir, target)
     if rk == "record_binding":
         row = _find_record_binding_row(state_dir, target)
         return codecs.decode_record_binding_row(row) if row is not None else None
@@ -872,6 +881,31 @@ def _read_target(state_dir: Path, target: codecs.RouteTarget):
     return None
 
 
+def _appended_rows(target: RouteTarget) -> dict:
+    """The rows ``append_jsonl`` wrote for a DB-kept ``*.jsonl``: item_key ``<key>#<item>``."""
+    return {"kind": target.sub_kind, "item_key": {"prefix": f"{target.key}#"}}
+
+
+def _read_jsonl_rows(state_dir: Path, target: RouteTarget) -> list | None:
+    """The lines of a DB-kept ``*.jsonl``: the array stored whole under its key (the import, a whole-file write), then the
+    rows ``append_jsonl`` wrote one each, in item order. None when there are neither."""
+    whole = adapter.read_runtime(state_dir, target.sub_kind, target.key)
+    appended = adapter.list_runtime(state_dir, target.sub_kind, prefix=f"{target.key}#")
+    if whole is None and not appended:
+        return None
+    rows = [] if whole is None else whole if isinstance(whole, list) else [whole]
+    return rows + [value for _item_key, value in sorted(appended, key=lambda pair: pair[0])]
+
+
+def _replace_jsonl_rows(state_dir: Path, target: RouteTarget, rows) -> None:
+    """A whole-file write of a DB-kept ``*.jsonl``: its appended rows dropped and the array stored, in one transaction."""
+    adapter.tx_batch(state_dir, [
+        {"op": "delete", "args": {"table": "accounts_runtime", "where": _appended_rows(target)}},
+        {"op": "upsert", "args": {"table": "accounts_runtime",
+                                  "row": codecs.encode_runtime_row(target.sub_kind, target.key, rows)}},
+    ])
+
+
 def _write_verified_result_raw(state_dir: Path, target: RouteTarget, raw_text: str) -> None:
     parsed = json.loads(raw_text)
     if not isinstance(parsed, dict):
@@ -908,8 +942,9 @@ def _write_target(state_dir: Path, target: RouteTarget, value) -> None:
         adapter.write_topic_group_context(state_dir, target.key, value if isinstance(value, dict) else {})
         return
     if rk == "topic_counter":
+        # A number once given is never given again: a counter file written back only lifts the floor.
         nxt = max(1, codecs.as_int(value.get("next") if isinstance(value, dict) else value, 1))
-        adapter.meta_put(state_dir, {"next_topic_number": str(nxt)})
+        adapter.call(state_dir, "meta.raise_seq", {"key": "next_topic_number", "at_least": nxt})
         return
     if rk == "topic_alias":
         doc = value if isinstance(value, dict) else {}
@@ -962,8 +997,11 @@ def _write_target(state_dir: Path, target: RouteTarget, value) -> None:
     if rk == "workflow":
         adapter.upsert_workflow(state_dir, target.sub_kind, target.key, value, topic_id=target.extra)
         return
-    if rk in ("runtime", "runtime_jsonl"):
+    if rk == "runtime":
         adapter.upsert_runtime(state_dir, target.sub_kind, target.key, value)
+        return
+    if rk == "runtime_jsonl":
+        _replace_jsonl_rows(state_dir, target, value)
         return
     if rk == "record_binding":
         doc = value if isinstance(value, dict) else {}
@@ -1081,12 +1119,10 @@ def read_routed_text(path: Path | str) -> tuple[bool, str]:
             raise FileNotFoundError(str(path))
         return True, raw
     if target.route_kind == "runtime_jsonl":
-        items = adapter.read_runtime(state_dir, target.sub_kind, target.key)
-        if items is None:
+        rows = _read_jsonl_rows(state_dir, target)
+        if rows is None:
             raise FileNotFoundError(str(path))
-        if isinstance(items, list):
-            return True, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in items)
-        return True, str(items)
+        return True, "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in rows)
     value = _read_target(state_dir, target)
     if value is None:
         raise FileNotFoundError(str(path))
@@ -1103,8 +1139,7 @@ def write_routed_text(path: Path | str, text: str) -> bool:
         _write_verified_result_raw(state_dir, target, text)
         return True
     if target.route_kind == "runtime_jsonl":
-        rows = [json.loads(line) for line in text.splitlines() if line.strip()]
-        adapter.upsert_runtime(state_dir, target.sub_kind, target.key, rows)
+        _replace_jsonl_rows(state_dir, target, [json.loads(line) for line in text.splitlines() if line.strip()])
         return True
     _write_target(state_dir, target, json.loads(text))
     return True
@@ -1145,8 +1180,13 @@ def delete_routed_path(path: Path | str) -> bool:
         adapter.delete_timer(state_dir, target.sub_kind, target.key)
     elif rk == "workflow":
         adapter.delete_workflow(state_dir, target.sub_kind, target.key)
-    elif rk in ("runtime", "runtime_jsonl"):
+    elif rk == "runtime":
         adapter.delete_runtime(state_dir, target.sub_kind, target.key)
+    elif rk == "runtime_jsonl":
+        adapter.tx_batch(state_dir, [
+            {"op": "delete", "args": {"table": "accounts_runtime", "key": {"kind": target.sub_kind, "item_key": target.key}}},
+            {"op": "delete", "args": {"table": "accounts_runtime", "where": _appended_rows(target)}},
+        ])
     elif rk == "record_binding":
         existing = _find_record_binding_row(state_dir, target)
         if existing is not None:
@@ -1155,6 +1195,17 @@ def delete_routed_path(path: Path | str) -> bool:
         adapter.delete_project_item(state_dir, target.extra, target.sub_kind, target.key)
     elif rk == "client_op":
         adapter.delete_client_op(state_dir, target.sub_kind, target.key)
+    elif rk == "topic":
+        adapter.call(state_dir, "table.delete", {"table": "topics", "key": {"topic_id": target.key}})
+    elif rk == "project":
+        adapter.call(state_dir, "table.delete", {"table": "projects", "key": {"project_id": target.key}})
+    elif rk == "verified_result":
+        adapter.call(state_dir, "table.delete", {"table": "verified_results",
+                                                 "key": {"record_kind": target.sub_kind, "lookup_key": target.key}})
+    else:
+        # The rest are a part of a shared row or document (a topic's gist, the desk, the memory files, a counter): there is
+        # no row of their own to drop, and answering as if there were would leave what the caller believes gone.
+        raise ValueError(f"{path}: DB mode keeps this {rk} inside a shared record; it cannot be deleted as a file")
     return True
 
 
@@ -1192,14 +1243,23 @@ def claim_routed_once(folder: Path | str, name: str, content: bytes | str | None
         except ValueError:
             result_json = codecs.compact_json({"raw": raw})
     now = time.time()
+    holder_pid, holder_start, holder_boot = adapter.holder_identity()
     res = adapter.claim_client_op(
         state_dir,
         route.sub_kind,
         stem,
+        holder_pid=holder_pid,
+        holder_start=holder_start,
+        holder_boot=holder_boot,
         result_json=result_json,
         expires_at=(now + ttl) if ttl > 0 else 0.0,
     )
     return True, bool(res.get("claimed"))
+
+
+# Columns kept as text whose records hold a typed JSON value: 1042 and "1042" are two request ids. The text column
+# narrows the query; the decoded record is then compared with its type (_matches_post).
+_TYPED_TEXT_FILTERS = frozenset({"request_id"})
 
 
 def _sql_filters(col_map: dict[str, str], filters: dict | None) -> tuple[dict, dict]:
@@ -1211,7 +1271,11 @@ def _sql_filters(col_map: dict[str, str], filters: dict | None) -> tuple[dict, d
         col = col_map.get(key)
         if col is None:
             post_filters[key] = val
-        elif isinstance(val, (set, frozenset)):
+            continue
+        if key in _TYPED_TEXT_FILTERS:
+            post_filters[key] = val
+            val = {str(each) for each in val} if isinstance(val, (set, frozenset)) else str(val)
+        if isinstance(val, (set, frozenset)):
             sql_where[col] = {"in": sorted(val, key=str)}
         else:
             sql_where[col] = val
@@ -1219,6 +1283,7 @@ def _sql_filters(col_map: dict[str, str], filters: dict | None) -> tuple[dict, d
 
 
 def _matches_post(record: dict, post_filters: dict) -> bool:
+    """As the file-mode store's field buckets compare: by Python value, so an int never matches its digits as text."""
     for key, val in post_filters.items():
         actual = record.get(key)
         if isinstance(val, (set, frozenset)):
@@ -1342,6 +1407,17 @@ def list_routed_directory(
     return items
 
 
+# The path-level entry for state files. Business code asks these (and core/state.py read_json/write_json) rather than
+# Path.exists/is_file/unlink/glob/read_text or os.chmod on a state path: in mode="file" each is the plain filesystem
+# call, in mode="db" an allowlisted path is a database row with no file behind it. tests/test_structure.py keeps the
+# bare calls on allowlisted state paths out of the business modules.
+
+
+def is_routed(path: Path | str) -> bool:
+    """Whether ``path`` is a database row of a DB-mode state directory (no file on disk stands for it)."""
+    return route_path(path) is not None
+
+
 def exists(path: Path | str) -> bool:
     """Path existence check transparently routed to SQLite for allowlisted DB-mode files."""
     target = Path(path)
@@ -1349,11 +1425,86 @@ def exists(path: Path | str) -> bool:
     return target.exists() if routed is None else routed
 
 
+def is_file(path: Path | str) -> bool:
+    """``Path.is_file``, a database row of a DB-mode state directory counting as a file."""
+    target = Path(path)
+    routed = routed_path_exists(target)
+    return target.is_file() if routed is None else routed
+
+
+def is_dir(path: Path | str) -> bool:
+    """``Path.is_dir``, an allowlisted folder of a DB-mode state directory counting as one (its rows are its files)."""
+    target = Path(path)
+    return route_directory(target) is not None or target.is_dir()
+
+
 def unlink(path: Path | str) -> None:
     """Delete a file or its allowlisted DB-mode record without raising when absent."""
     target = Path(path)
     if not delete_routed_path(target):
         target.unlink(missing_ok=True)
+
+
+def read_text(path: Path | str) -> str:
+    """``Path.read_text`` (UTF-8), a database row read as its file's text; FileNotFoundError when there is none."""
+    target = Path(path)
+    handled, text = read_routed_text(target)
+    return text if handled else target.read_text(encoding="utf-8")
+
+
+def secure_file(path: Path | str) -> None:
+    """Make a state file owner-only (0600); a database row has no mode to set."""
+    target = Path(path)
+    if not is_routed(target):
+        os.chmod(target, 0o600)
+
+
+def cas_update_json(path: Path | str, change) -> object | None:
+    """For a DB-mode state file kept as one settings row (``kv``): ``change(value)`` written back only while the row is
+    still the revision it was read at, the service comparing (``expect_rev``). The value written, or None when the row is
+    missing, ``change`` left it as it was, or another writer changed it first. ValueError for any other path."""
+    routed = route_path(path)
+    if routed is None or routed[1].route_kind != "kv":
+        raise ValueError(f"not a settings row of a DB-mode state directory: {path}")
+    state_dir, target = routed
+    found = adapter.call(state_dir, "table.get", {"table": "kv_settings", "key": {"namespace": target.sub_kind, "key": target.key}})
+    if not found.get("found"):
+        return None
+    row = found["row"]
+    current = json.loads(row["value_json"])
+    updated = change(json.loads(row["value_json"]))
+    if updated == current:
+        return None
+    try:
+        adapter.call(state_dir, "table.upsert", {
+            "table": "kv_settings",
+            "row": {**row, "value_json": codecs.compact_json(updated)},
+            "expect_rev": int(row["revision"]),
+        })
+    except client.Refused as exc:
+        if exc.code == "conflict":
+            return None
+        raise
+    return updated
+
+
+_LINE_NUMBERS = itertools.count()  # Two threads may append within one clock tick.
+
+
+def append_routed_jsonl(path: Path | str, row: dict, item: str = "") -> bool:
+    """Add one line to a DB-kept ``*.jsonl`` as a row of its own (item_key ``<key>#<item>``), so writers on several
+    processes never read the file back to add to it and lose each other's lines; False when ``path`` is no DB row
+    (logs.append_jsonl writes the file then). ``item`` names the line: writing the same one again replaces it; without
+    one the line is named by the time it was written (nanoseconds, the process, a count), in the order they came."""
+    routed = route_path(path)
+    if routed is None:
+        return False
+    state_dir, target = routed
+    if target.route_kind != "runtime_jsonl":
+        raise ValueError(f"{path}: DB mode keeps this as a {target.route_kind} record, not as lines")
+    name = item or f"{time.time_ns():020d}-{os.getpid()}-{next(_LINE_NUMBERS)}"
+    adapter.upsert_runtime(state_dir, target.sub_kind, f"{target.key}#{name}", row)
+    return True
 
 
 def json_paths(folder: Path | str, prefix: str = "") -> list[Path]:
@@ -1365,6 +1516,45 @@ def json_paths(folder: Path | str, prefix: str = "") -> list[Path]:
     if not target.is_dir():
         return []
     return sorted(target.glob(f"{prefix}*.json"))
+
+
+def has_json(folder: Path | str) -> bool:
+    """Whether ``folder`` holds any ``*.json`` (any row of its slice in DB mode)."""
+    target = Path(folder)
+    routed = list_routed_directory(target)
+    if routed is not None:
+        return bool(routed)
+    return target.is_dir() and any(target.glob("*.json"))
+
+
+# Route kinds whose record is one row keyed by (kind column, key column) = (the target's sub_kind, its key).
+_KIND_KEYED_ROWS = {
+    "kv": ("kv_settings", "namespace", "key"),
+    "runtime": ("accounts_runtime", "kind", "item_key"),
+    "workflow": ("workflows", "kind", "wf_id"),
+    "interaction": ("interactions", "kind", "token"),
+    "timer": ("timers", "kind", "timer_key"),
+}
+
+
+def _row_updated_at(state_dir: Path, target: RouteTarget) -> float:
+    """The ``updated_at`` column of the row behind ``target``, for a record whose own fields carry no time (a browse card's
+    binding, a node registry): the time it was last written, as a file's mtime is; 0.0 when there is no such row."""
+    if target.route_kind == "record_binding":
+        row = _find_record_binding_row(state_dir, target)
+    elif target.route_kind == "runtime_jsonl":
+        appended = adapter.list_all(state_dir, "accounts_runtime", where=_appended_rows(target), columns="summary")
+        whole = adapter.call(state_dir, "table.get", {"table": "accounts_runtime", "columns": "summary",
+                                                      "key": {"kind": target.sub_kind, "item_key": target.key}}).get("row")
+        stamps = [codecs.as_float(found.get("updated_at"), 0.0) for found in [*appended, whole] if found]
+        return max(stamps, default=0.0)
+    elif target.route_kind in _KIND_KEYED_ROWS:
+        table, kind_col, key_col = _KIND_KEYED_ROWS[target.route_kind]
+        row = adapter.call(state_dir, "table.get", {"table": table, "key": {kind_col: target.sub_kind, key_col: target.key},
+                                                    "columns": "summary"}).get("row")
+    else:
+        row = None
+    return codecs.as_float((row or {}).get("updated_at"), 0.0)
 
 
 def mtime(path: Path | str) -> float:
@@ -1382,7 +1572,7 @@ def mtime(path: Path | str) -> float:
                 ts = codecs.as_float(raw, 0.0)
                 if ts > 0:
                     return ts
-        return time.time()
+        return _row_updated_at(state_dir, desc)
     try:
         return target.stat().st_mtime
     except OSError:

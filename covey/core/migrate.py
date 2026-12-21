@@ -54,10 +54,11 @@ import shutil
 import time
 from pathlib import Path
 
-from covey.core import memstore, projects
+from covey.core import memstore, project_memory, projects, state_router
 from covey.core.jobs import find_job_record
 from covey.core.locks import LOCK, resource_lock
-from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
+from covey.core.state import epoch_seconds, read_for_write, read_object, write_json, write_private_text
+from covey.core.topics import topic_files
 
 MIGRATIONS = "migrations.json"
 DESK_RETIRE = "desk-retire"
@@ -112,7 +113,7 @@ def _desk_topics(state_dir: Path):
         if name.startswith(".") or "/" in name or not entry.is_file():
             continue
         path = Path(state_dir) / "topics" / name / "topic.json"
-        if path.is_file():
+        if state_router.is_file(path):
             yield name, path
 
 
@@ -171,13 +172,6 @@ def retirement(data) -> str:
     return RETIRED_PROVIDER if removed_model(data.get("model")) else ""
 
 
-def _defaults_files(state_dir: Path) -> list[Path]:
-    """The launch defaults: each chat's last launch, then the latest anywhere."""
-    folder = state_dir / LAUNCH_DEFAULTS
-    found = [path for path in sorted(folder.glob("*.json")) if not path.name.startswith(".")] if folder.is_dir() else []
-    return found + [state_dir / LATEST_DEFAULTS]
-
-
 def _removed_choices(data) -> int:
     """The recent model choices of model-usage.json ``data`` that name a removed provider's model."""
     events = data.get("events") if isinstance(data, dict) else None
@@ -191,11 +185,12 @@ def plan(state_dir: Path) -> dict:
     would take out (``choices``, a number)."""
     state_dir = Path(state_dir)
     found = {RETIRED_HARNESS: [], RETIRED_PROVIDER: [], "defaults": [], "choices": 0}
-    folder = state_dir / "topics"
-    for path in sorted(folder.glob("*/topic.json")) if folder.is_dir() else ():
+    for path in topic_files(state_dir):
         if kind := retirement(read_object(path)):
             found[kind].append(path.parent.name)
-    found["defaults"] = [str(path.relative_to(state_dir)) for path in _defaults_files(state_dir)
+    # The launch defaults: each chat's last launch, then the latest anywhere.
+    defaults = [path for path in state_router.json_paths(state_dir / LAUNCH_DEFAULTS) if not path.name.startswith(".")]
+    found["defaults"] = [str(path.relative_to(state_dir)) for path in [*defaults, state_dir / LATEST_DEFAULTS]
                          if removed_model(read_object(path).get("model_choice"))]
     found["choices"] = _removed_choices(read_object(state_dir / MODEL_USAGE))
     return found
@@ -207,6 +202,16 @@ def _retired_left(state_dir: Path) -> int:
     return len(found[RETIRED_HARNESS]) + len(found[RETIRED_PROVIDER]) + len(found["defaults"]) + found["choices"]
 
 
+def _copy(source: Path, target: Path) -> None:
+    """``source`` copied to ``target`` in a backup: the file, or in DB mode the text of the 状态服务 row it stands for (a
+    backup is a folder of files whatever the mode). Raises OSError (FileNotFoundError without it)."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if state_router.is_routed(source):
+        write_private_text(target, state_router.read_text(source))
+    else:
+        shutil.copy2(source, target)
+
+
 def _retired_backup(state_dir: Path, found: dict) -> Path:
     """The files ``found`` (``plan``) names copied to backups/retired-topics-<time>/, each at its path under the state
     directory; its path. Raises OSError when one cannot be copied."""
@@ -214,8 +219,7 @@ def _retired_backup(state_dir: Path, found: dict) -> Path:
     files = [Path("topics") / topic / "topic.json" for topic in found[RETIRED_HARNESS] + found[RETIRED_PROVIDER]]
     files += [Path(name) for name in found["defaults"]] + ([Path(MODEL_USAGE)] if found["choices"] else [])
     for name in files:
-        (target / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(state_dir / name, target / name)
+        _copy(state_dir / name, target / name)
     return target
 
 
@@ -373,7 +377,7 @@ def stamp_joined(state_dir: Path) -> tuple[int, list[str]]:
 def _memory_left(state_dir: Path) -> int:
     """What memory_v2 would take: 1 while the global files of an older release are not imported, one more for each
     project whose memory.json changed (a few stats, whatever the number of topics)."""
-    seen = memstore.global_path(state_dir).is_file() and read_object(memstore.global_path(state_dir)).get("projects_seen")
+    seen = read_object(memstore.global_path(state_dir)).get("projects_seen")
     if not isinstance(seen, dict):
         return 1
     now = memstore.project_sources(state_dir)
@@ -381,26 +385,27 @@ def _memory_left(state_dir: Path) -> int:
 
 
 MEMORY_FILES = ("principles.json", "knowledge", "memory-candidates.json", "memory-usage.json")
+# A project's memory files (core/project_memory.py, core/memstore.py), named: in DB mode they are rows, no folder to list.
+PROJECT_MEMORY_FILES = (project_memory.ARCHIVE, project_memory.META, memstore.SIDECAR_FILE, project_memory.FILE)
 
 
 def _memory_backup(state_dir: Path) -> Path:
     """The memory files as they are (the global ones, each project's memory*.json and answers are untouched anyway) copied
     to backups/memory-v2-<time>/; its path."""
     target = state_dir / "backups" / (MEMORY_BACKUP + time.strftime("%Y%m%d-%H%M%S"))
-    if not any((state_dir / name).exists() for name in MEMORY_FILES) and not memstore.project_sources(state_dir):
+    if not any(state_router.exists(state_dir / name) for name in MEMORY_FILES) and not memstore.project_sources(state_dir):
         return target  # A deployment with no memory yet: nothing to keep.
     target.mkdir(parents=True, exist_ok=True)
     for name in MEMORY_FILES:
         source = state_dir / name
-        if source.is_dir():
+        if state_router.is_file(source):
+            _copy(source, target / name)
+        elif not state_router.is_routed(source) and source.is_dir():  # knowledge/ (in DB mode its files are rows: not here).
             shutil.copytree(source, target / name, dirs_exist_ok=True)
-        elif source.is_file():
-            shutil.copy2(source, target / name)
     for pid in memstore.project_sources(state_dir):
         folder = projects.folder(state_dir) / pid
-        for file in sorted(folder.glob("memory*.json")) if folder.is_dir() else ():
-            (target / "projects" / pid).mkdir(parents=True, exist_ok=True)
-            shutil.copy2(file, target / "projects" / pid / file.name)
+        for file in [folder / name for name in PROJECT_MEMORY_FILES if state_router.is_file(folder / name)]:
+            _copy(file, target / "projects" / pid / file.name)
     return target
 
 
@@ -409,7 +414,7 @@ def memory_v2(state_dir: Path, *, now=None) -> tuple[int, list[str]]:
     state_dir = Path(state_dir)
     stamp = time.time() if now is None else now
     written, failed = 0, []
-    first = not memstore.global_path(state_dir).is_file()
+    first = not state_router.is_file(memstore.global_path(state_dir))
     if first:
         try:
             _memory_backup(state_dir)
@@ -458,18 +463,18 @@ def home_v1(state_dir: Path, *, workdir) -> tuple[int, list[str]]:
 def _repos_left(state_dir: Path) -> int:
     """1 while ``repos.json`` is missing."""
     from covey.core import repomap
-    return int(not repomap.path(state_dir).exists())
+    return int(not state_router.exists(repomap.path(state_dir)))
 
 
 def repos_v1(state_dir: Path, *, workdir) -> tuple[int, list[str]]:
     """core/repomap.py migrate_v1: (1 when it wrote ``repos.json``, [] or the file when it raised)."""
     from covey.core import repomap
-    had = repomap.path(state_dir).exists()
+    had = not _repos_left(state_dir)
     try:
         repomap.migrate_v1(state_dir, workdir)
     except Exception:  # noqa: BLE001 - tried again at the next start
         return 0, ["repos.json"]
-    return int(not had and repomap.path(state_dir).exists()), []
+    return int(not had and not _repos_left(state_dir)), []
 
 
 def _prefs_wanted(state_dir: Path, environ=None) -> tuple[dict, dict]:
@@ -572,7 +577,7 @@ def plan_retired_settings(state_dir: Path) -> dict:
 
     state_dir = Path(state_dir)
     main_path = butler_settings.path(state_dir)
-    main_data = read_object(main_path) if main_path.is_file() else {}
+    main_data = read_object(main_path)
     fallback = _default_fallback_harness(state_dir, main_data)
 
     def is_gone(raw) -> str:
@@ -624,7 +629,7 @@ def plan_retired_settings(state_dir: Path) -> dict:
         if old:
             found["agent_anywhere"] = {"old": old, "fallback": fallback}
 
-    if main_path.is_file() and main_data:
+    if main_data:
         old_main = is_gone(main_data.get("harness"))
         if old_main:
             found["main_thread"].append({"field": "harness", "old": old_main, "action": "clear"})
@@ -705,9 +710,8 @@ def _apply_retire_settings(state_dir: Path, found: dict) -> tuple[int, list[str]
         try:
             for rel in rewrite_files:
                 src = state_dir / rel
-                if src.is_file():
-                    (target / rel).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(src, target / rel)
+                if state_router.is_file(src):
+                    _copy(src, target / rel)
         except OSError:
             return 0, ["backup"]
         backup_rel = str(target.relative_to(state_dir))

@@ -40,7 +40,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import attention_scan, jobs, turn_source
+from covey.core import attention_scan, jobs, state_router, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id, unwrap_edit_wrapper
 from covey.core.quiet_hours import ZONE
 from covey.core.scan_io import Reads, epoch, job_names, read_json
@@ -130,7 +130,7 @@ def read_raised(state_dir: Path, since: float, places: tuple[str, frozenset], re
 
     def one(name):
         try:
-            raw = json.loads((folder / name).read_bytes())
+            raw = json.loads(state_router.read_text(folder / name))
         except FileNotFoundError:  # Archived or replaced since it was listed.
             return None
         except (OSError, ValueError):

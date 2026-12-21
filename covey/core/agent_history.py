@@ -1,7 +1,8 @@
 """The owner's own Claude Code and Codex sessions on this machine, read for 首次导入 (core/first_import.py) and the history index
 (core/history_index.py): cut into turns (one request of the owner's and what the agent did after it), each with the
 directory it ran in. Read only; standard library only (a Codex session more than a week old is ``.jsonl.zst``, read when the
-``zstandard`` module is there, else counted as skipped).
+``zstandard`` module is there, else counted as skipped), but for the state directory's session index, which a DB-mode state
+directory keeps in its state service.
 
 Where: Claude Code's ``$CLAUDE_CONFIG_DIR`` (else ``~/.claude``) ``projects/<encoded cwd>/<session>.jsonl`` (its subagents'
 transcripts are left out), Codex's ``$CODEX_HOME`` (else ``~/.codex``) ``sessions/YYYY/MM/DD/rollout-*.jsonl[.zst]`` and
@@ -279,19 +280,28 @@ def turns(path, kind):
 
 
 def covey_sessions(state_dir) -> set[str]:
-    """The native session ids the state directory's ``session_index.jsonl`` says Covey ran."""
-    found = set()
+    """The native session ids the state directory's ``session_index.jsonl`` says Covey ran. In DB mode a state service that
+    does not answer raises: an empty set would take Covey's own sessions for the owner's."""
+    from covey.core import state_router  # Only this read leaves the standard library.
+
+    path = Path(state_dir) / "session_index.jsonl"
     try:
-        with open(Path(state_dir) / "session_index.jsonl", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    sid = json.loads(line).get("session_id")
-                except (ValueError, AttributeError):
-                    continue
-                if isinstance(sid, str) and sid:
-                    found.add(sid)
-    except OSError:
-        pass
+        handled, text = state_router.read_routed_text(path)
+    except FileNotFoundError:
+        return set()
+    if not handled:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return set()
+    found = set()
+    for line in text.splitlines():
+        try:
+            sid = json.loads(line).get("session_id")
+        except (ValueError, AttributeError):
+            continue
+        if isinstance(sid, str) and sid:
+            found.add(sid)
     return found
 
 

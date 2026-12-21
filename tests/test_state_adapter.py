@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import tempfile
 import threading
 import time
 from types import SimpleNamespace
@@ -20,7 +19,7 @@ import uuid
 
 from support.processes import leftover_check
 from support.records import write_job, write_topic
-from support.state_service import Home
+from support.state_db import db_home, file_home
 
 from covey.app.butler import butler_topics
 from covey.app.project import project_lead
@@ -34,7 +33,6 @@ from covey.core import (
     checkpoint,
     daily_briefing,
     desk_state,
-    file_cache,
     first_import,
     inbound_ledger,
     job_archive,
@@ -57,54 +55,17 @@ from covey.core import (
 from covey.core.result import ExecutionOutcome, VerifiedRootReply
 from covey.core.state import read_json, read_object, write_durable_json, write_json
 from covey.feishu import transport
-from covey.state import client, fs, ops, place
+from covey.state import client, ops, place
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
 
-
-def _local_temp_root() -> str | None:
-    if fs.inspect(tempfile.gettempdir()).tier != "network":
-        return None
-    for candidate in ("/dev/shm", "/var/tmp", "/tmp"):
-        if os.path.isdir(candidate) and fs.inspect(candidate).tier != "network":
-            return candidate
-    return None
-
-
-def _local_home(test: unittest.TestCase) -> Home:
-    local_dir = _local_temp_root()
-    if local_dir is None:
-        return Home(test)
-    orig_td = tempfile.TemporaryDirectory
-    with mock.patch(
-        "support.state_service.tempfile.TemporaryDirectory",
-        side_effect=lambda *a, **kw: orig_td(*a, dir=kw.pop("dir", local_dir), **kw),
-    ):
-        return Home(test)
 
 
 class DualModeCase(unittest.TestCase):
     """Base test case providing isolated mode=file and real covey-state mode=db state directories."""
 
     def make_env(self, mode: str) -> Path:
-        home = _local_home(self)
-        state = home.state
-        env_patch = mock.patch.dict(os.environ, {"COVEY_LOCK_ROOT": str(home.locks)})
-        env_patch.start()
-        self.addCleanup(env_patch.stop)
-        self.addCleanup(file_cache.reset)
-        self.addCleanup(state_adapter.reset_mode_cache)
-        self.addCleanup(state_adapter.close_clients)
-        if mode == "db":
-            proc = home.serve()
-            home.ping(pid=proc.pid)
-            mode_file = place.folder(state) / place.MODE
-            mode_file.parent.mkdir(mode=0o700, exist_ok=True)
-            mode_file.write_text(json.dumps({"mode": "db"}), encoding="utf-8")
-            state_adapter.reset_mode_cache()
-        else:
-            state_adapter.reset_mode_cache()
-        return state
+        return (db_home(self) if mode == "db" else file_home(self)).state
 
 
 class All24TablesContractTest(DualModeCase):
@@ -261,7 +222,6 @@ class All24TablesContractTest(DualModeCase):
             ("workflows", {"kind": "collab", "wf_id": "wf_1", "topic_id": "t_all_1", "state": "open", "payload_json": "{}", "created_at": now, "updated_at": now}, {"kind": "collab", "wf_id": "wf_1"}),
             ("accounts_runtime", {"kind": "quota", "item_key": "src1", "payload_json": "{}", "updated_at": now}, {"kind": "quota", "item_key": "src1"}),
             ("card_sequences", {"channel_id": "feishu", "card_id": "c_all_1", "seq": 1, "config_seq": 0, "updated_at": now}, {"channel_id": "feishu", "card_id": "c_all_1"}),
-            ("client_ops", {"scope": "inbound", "op_id": "c_op_1", "status": "done", "created_at": now}, {"scope": "inbound", "op_id": "c_op_1"}),
         ]
         covered = {"meta", "kv_settings", "changes", "channel_bindings"}
         for table, row, pk in table_samples:
@@ -271,6 +231,16 @@ class All24TablesContractTest(DualModeCase):
             self.assertIsNotNone(fetched["row"], f"missing row after upsert for {table}")
             listed = state_adapter.list_all(state, table, where=pk)
             self.assertEqual(len(listed), 1, f"unexpected list count for {table}")
+
+        # client_ops is written only by the client_op.* ops, which keep a claim's hash and lifecycle.
+        covered.add("client_ops")
+        op_row = {"scope": "inbound", "op_id": "c_op_1", "status": "done", "created_at": now}
+        with self.assertRaises(client.Refused) as generic_err:
+            state_adapter.call(state, "table.upsert", {"table": "client_ops", "row": op_row})
+        self.assertEqual(generic_err.exception.code, "bad_request")
+        state_adapter.call(state, "client_op.put", {"scope": "web_op", "op_id": "c_op_1", "result_json": "{}"})
+        fetched = state_adapter.call(state, "table.get", {"table": "client_ops", "key": {"scope": "web_op", "op_id": "c_op_1"}})
+        self.assertEqual(fetched["row"]["status"], "done")
 
         # channel_bindings uses dedicated upsert/delete RPC + partial unique index.
         state_adapter.upsert_channel_binding(

@@ -47,7 +47,8 @@ from covey.app.questions.held_notes import HeldNotes
 from covey.app.questions.native_questions import NativeQuestions, turn_output
 from covey.app.questions.question_display import QuestionDisplay, question_card_lock
 from covey.app.project.triage import Triage
-from covey.core.state import Unreadable, read_for_write, read_object, write_private_text
+from covey.core import state_router
+from covey.core.state import Unreadable, read_for_write, read_json, read_object, write_private_text
 from covey.core.web_sync import PREFIX as WEB_OP_PREFIX, is_web_message
 from covey.core.history_storage import append_history
 from covey.core.store import directory_store, transition_question, update_question
@@ -75,7 +76,7 @@ def question_path(ctx, token):
 
 def scoped_question(ctx, chat, token):
     """The question record a click in this topic names; ValueError for a bad token or another topic's."""
-    record = json.loads(question_path(ctx, token).read_text())
+    record = read_json(question_path(ctx, token))
     if record['topic_id'] != ctx.topic_id or record['chat_id'] != chat:
         raise ValueError('问题不属于当前话题')
     return record
@@ -915,8 +916,8 @@ class Questions:
             "revision": 1,
         }
         with resource_lock("question", new_path):
-            if new_path.exists():
-                replacement = json.loads(new_path.read_text())
+            if state_router.exists(new_path):
+                replacement = read_json(new_path)
             else:
                 write_private_text(new_path, json.dumps(replacement, ensure_ascii=False))
         self.paint_later(ctx, path)
@@ -1091,7 +1092,7 @@ def _settle_question(path, change):
     record that is gone."""
     with resource_lock("question", path):
         try:
-            before = json.loads(path.read_text())
+            before = read_json(path)
         except (OSError, ValueError):
             return None, None
         return before, update_question(path, change)

@@ -14,7 +14,15 @@ import time
 from covey.state import db, schema, wire
 
 SYSTEM_META_KEYS = frozenset({"schema_version", "epoch", "generation", "min_changes_seq"})
+# Counters that hand out numbers: a crash may leave a gap, never a repeat, so they only move forward (``meta.next_seq``
+# hands one out, ``meta.raise_seq`` lifts the floor); a plain write could set one back.
 SEQ_META_KEYS = frozenset({"next_topic_number", "next_job_id"})
+# client_ops holds idempotency claims (claim, then finish) and the web inbox ledger: written only by the client_op.* ops,
+# which keep a claim's request hash and lifecycle, never by a generic row write.
+LEDGER_SCOPES = frozenset({"web_op"})
+# A transaction's answer goes back in one frame: one that would not fit is rolled back before it commits, so a caller
+# never sees too_large for a write that happened.
+RESULT_BUDGET = wire.MAX_FRAME - 64 * 1024
 
 
 class OpError(Exception):
@@ -373,16 +381,26 @@ def table_count(database: db.Database, args: dict) -> dict:
 
 
 def _run_in_tx(database: db.Database, work):
-    """Run ``work()`` inside a single ``BEGIN IMMEDIATE ... COMMIT`` transaction and return its output."""
+    """Run ``work()`` inside a single ``BEGIN IMMEDIATE ... COMMIT`` transaction and return its output.
+
+    The in-memory ``meta`` mirror (what ``status`` reports) is put back as it was when the transaction rolls back, and
+    an answer that would not fit in one frame rolls the transaction back (``too_large``) rather than commit a write
+    whose caller only ever hears of a failure."""
     conn = database.conn
+    meta_before = dict(database.meta)
     conn.execute("BEGIN IMMEDIATE")
     try:
         out = work()
+        size = len(json.dumps(out[0], ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if size > RESULT_BUDGET:
+            raise OpError("too_large", f"the answer would be {size} bytes, over {RESULT_BUDGET}: nothing was written")
         conn.execute("COMMIT")
         return out
     except BaseException:
         with contextlib.suppress(sqlite3.Error):
             conn.execute("ROLLBACK")
+        database.meta.clear()
+        database.meta.update(meta_before)
         raise
 
 
@@ -410,6 +428,8 @@ def _upsert_row_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     spec = spec_for(args.get("table"))
     if spec.name == "changes":
         raise OpError("bad_request", "changes table is append-only via domain writes")
+    if spec.name == "client_ops":
+        raise OpError("bad_request", "client_ops is written only through client_op.claim/finish/put")
     if spec.name == "channel_bindings":
         return _channel_upsert_in_tx(database, args)
     raw_row = args.get("row")
@@ -423,8 +443,8 @@ def _upsert_row_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     missing_pk = [col for col in spec.pk if col not in row]
     if missing_pk:
         raise OpError("bad_request", f"table.upsert on {spec.name} missing pk columns: {missing_pk}")
-    if spec.name == "meta" and str(row["k"]) in SYSTEM_META_KEYS:
-        raise OpError("bad_request", f"system meta key {row['k']!r} cannot be overwritten via table.upsert")
+    if spec.name == "meta" and str(row["k"]) in SYSTEM_META_KEYS | SEQ_META_KEYS:
+        raise OpError("bad_request", f"meta key {row['k']!r} cannot be overwritten via table.upsert")
 
     expect_rev = args.get("expect_rev")
     if expect_rev is not None and (not isinstance(expect_rev, int) or isinstance(expect_rev, bool) or expect_rev < 0):
@@ -437,6 +457,14 @@ def _upsert_row_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     conn = database.conn
     pk_where = " AND ".join(f"{col} = ?" for col in spec.pk)
     pk_params = [row[col] for col in spec.pk]
+    # A row naming only its key columns says nothing to change: it is insert-if-absent, and when the row is already
+    # there nothing happens (no revision, no change), rather than a revision that the row never gets.
+    key_only = not any(col not in spec.pk and col not in ("revision", "updated_at") for col in row)
+    if key_only and conn.execute(f"SELECT 1 FROM {spec.name} WHERE {pk_where}", pk_params).fetchone() is not None:
+        if expect_rev is not None:
+            raise OpError("bad_request", f"expect_rev needs columns to write on {spec.name}")
+        rev_row = conn.execute(f"SELECT revision FROM {spec.name} WHERE {pk_where}", pk_params).fetchone() if spec.has_revision else None
+        return {"table": spec.name, "revision": int(rev_row[0]) if rev_row else 0, "seq": 0, "inserted": False}, 0
     existing_rev: int | None = None
     existing_updated_at: float | None = None
     if spec.has_revision or (preserve_updated_at and spec.has_updated_at):
@@ -515,15 +543,25 @@ def _upsert_row_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     return {"table": spec.name, "revision": next_rev, "seq": seq}, seq
 
 
+def _non_empty_filter(value, what: str, spec: TableSpec) -> dict:
+    if not isinstance(value, dict):
+        raise OpError("bad_request", f"table.delete {what} on {spec.name} must be an object")
+    if not value:
+        raise OpError("bad_request", f"table.delete {what} on {spec.name} must name at least one column")
+    return dict(value)
+
+
 def _delete_rows_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     spec = spec_for(args.get("table"))
-    if spec.name in ("changes", "meta"):
+    if spec.name in ("changes", "meta", "card_sequences", "client_ops"):
+        # card_sequences only rise (a deleted row would hand out its numbers again); client_ops go through
+        # client_op.delete, which keeps a live claim from being dropped by a broad filter.
         raise OpError("bad_request", f"table.delete is not allowed on {spec.name}")
     key = args.get("key")
     where = args.get("where")
-    if key is None and where is None:
-        raise OpError("bad_request", f"table.delete on {spec.name} requires key or where")
-    filter_map = dict(key) if isinstance(key, dict) else dict(where)
+    if (key is None) == (where is None):
+        raise OpError("bad_request", f"table.delete on {spec.name} requires exactly one of key or where")
+    filter_map = _non_empty_filter(key, "key", spec) if key is not None else _non_empty_filter(where, "where", spec)
     if key is not None:
         missing = [col for col in spec.pk if col not in filter_map]
         if missing:
@@ -670,13 +708,31 @@ def _meta_next_seq_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     return {"key": key, "value": allocated, "next": nxt}, 0
 
 
+def _meta_raise_seq_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
+    """Lift a counter's next value to at least ``at_least``; never lowers it (a restored or imported counter file)."""
+    key = args.get("key")
+    if key not in SEQ_META_KEYS:
+        raise OpError("bad_request", f"meta.raise_seq only supports {sorted(SEQ_META_KEYS)}, got {key!r}")
+    at_least = args.get("at_least")
+    if not isinstance(at_least, int) or isinstance(at_least, bool) or at_least < 1:
+        raise OpError("bad_request", "at_least must be a positive integer")
+    conn = database.conn
+    found = conn.execute("SELECT v FROM meta WHERE k = ?", (key,)).fetchone()
+    current = int(found[0]) if found and str(found[0]).isdigit() else 1
+    nxt = max(current, at_least)
+    if nxt != current or found is None:
+        conn.execute("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", (key, str(nxt)))
+        database.meta[key] = str(nxt)
+    return {"key": key, "next": nxt}, 0
+
+
 def _meta_put_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     entries = args.get("entries")
     if not isinstance(entries, dict) or not entries:
         raise OpError("bad_request", "meta.put requires non-empty entries object")
     items: list[tuple[str, str]] = []
     for k, v in entries.items():
-        if not isinstance(k, str) or not k or k in SYSTEM_META_KEYS:
+        if not isinstance(k, str) or not k or k in SYSTEM_META_KEYS or k in SEQ_META_KEYS:
             raise OpError("bad_request", f"meta key {k!r} cannot be modified")
         items.append((k, str(v)))
     database.conn.executemany("INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)", items)
@@ -685,14 +741,28 @@ def _meta_put_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     return {"updated": len(items)}, 0
 
 
+def _int_arg(args: dict, name: str) -> int:
+    value = args.get(name, 0)
+    if value is None:
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise OpError("bad_request", f"{name} must be an integer")
+    return value
+
+
+def _claim_view(row: dict) -> dict:
+    """A client_ops row as a claim answers it: without ``result_json``, which may be megabytes and is read separately."""
+    return {k: v for k, v in row.items() if k != "result_json"}
+
+
 def _client_op_claim_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     scope = args.get("scope")
     op_id = args.get("op_id")
     if not isinstance(scope, str) or not scope or not isinstance(op_id, str) or not op_id:
         raise OpError("bad_request", "client_op.claim requires non-empty scope and op_id")
     req_hash = str(args.get("req_hash") or "")
-    holder_pid = int(args.get("holder_pid") or 0)
-    holder_start = int(args.get("holder_start") or 0)
+    holder_pid = _int_arg(args, "holder_pid")
+    holder_start = _int_arg(args, "holder_start")
     holder_boot = str(args.get("holder_boot") or "")
     result_json = str(args.get("result_json") or "{}")
     status_val = str(args.get("status") or "claimed")
@@ -716,9 +786,18 @@ def _client_op_claim_in_tx(database: db.Database, args: dict) -> tuple[dict, int
                 raise OpError(
                     "conflict",
                     f"client_op {scope}:{op_id} req_hash mismatch",
-                    detail={"scope": scope, "op_id": op_id, "existing": existing},
+                    detail={"scope": scope, "op_id": op_id, "req_hash": existing["req_hash"]},
                 )
-            return {"claimed": False, "row": existing}, 0
+            # The same holder asking again for the same claim is a resend after an answer it never read (the claim
+            # committed, the connection dropped): it gets its claim back, not "someone else holds it".
+            replay = (
+                holder_pid > 0
+                and existing["status"] == status_val
+                and (existing["holder_pid"], existing["holder_start"], existing["holder_boot"])
+                == (holder_pid, holder_start, holder_boot)
+                and existing["result_json"] == result_json
+            )
+            return {"claimed": replay, "replayed": replay, "row": _claim_view(existing)}, 0
     conn.execute(
         "INSERT OR REPLACE INTO client_ops("
         "scope, op_id, req_hash, status, holder_pid, holder_start, holder_boot, "
@@ -741,7 +820,7 @@ def _client_op_claim_in_tx(database: db.Database, args: dict) -> tuple[dict, int
         "created_at": created_at,
         "expires_at": expires_at,
     }
-    return {"claimed": True, "row": row}, 0
+    return {"claimed": True, "replayed": False, "row": _claim_view(row)}, 0
 
 
 def _client_op_finish_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
@@ -751,8 +830,8 @@ def _client_op_finish_in_tx(database: db.Database, args: dict) -> tuple[dict, in
         raise OpError("bad_request", "client_op.finish requires non-empty scope and op_id")
     status_val = str(args.get("status") or "done")
     fate = str(args.get("fate") or "")
-    result_rev = int(args.get("result_rev") or 0)
-    result_seq = int(args.get("result_seq") or 0)
+    result_rev = _int_arg(args, "result_rev")
+    result_seq = _int_arg(args, "result_seq")
     result_json = str(args.get("result_json") or "{}")
     req_hash = str(args.get("req_hash") or "")
     now = time.time()
@@ -773,6 +852,8 @@ def _client_op_finish_in_tx(database: db.Database, args: dict) -> tuple[dict, in
             (scope, op_id, req_hash, status_val, fate, result_rev, result_seq, result_json, now, exp),
         )
     else:
+        if req_hash and existing[0] and req_hash != existing[0]:
+            raise OpError("conflict", f"client_op {scope}:{op_id} req_hash mismatch", detail={"scope": scope, "op_id": op_id})
         exp = float(expires_at) if expires_at is not None else float(existing[5])
         use_hash = req_hash or str(existing[0])
         conn.execute(
@@ -781,6 +862,60 @@ def _client_op_finish_in_tx(database: db.Database, args: dict) -> tuple[dict, in
             (use_hash, status_val, fate, result_rev, result_seq, result_json, exp, scope, op_id),
         )
     return {"scope": scope, "op_id": op_id, "status": status_val}, 0
+
+
+def _client_op_put_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
+    """Write one ledger row (``LEDGER_SCOPES``: the web inbox), which has no claim lifecycle to keep."""
+    scope = args.get("scope")
+    op_id = args.get("op_id")
+    if scope not in LEDGER_SCOPES:
+        raise OpError("bad_request", f"client_op.put only writes ledger scopes {sorted(LEDGER_SCOPES)}, got {scope!r}")
+    if not isinstance(op_id, str) or not op_id:
+        raise OpError("bad_request", "client_op.put requires non-empty op_id")
+    result_json = args.get("result_json")
+    if not isinstance(result_json, str):
+        raise OpError("bad_request", "client_op.put requires result_json text")
+    result_seq = args.get("result_seq", 0)
+    if not isinstance(result_seq, int) or isinstance(result_seq, bool):
+        raise OpError("bad_request", "client_op.put result_seq must be an integer")
+    now = time.time()
+    database.conn.execute(
+        "INSERT INTO client_ops(scope, op_id, req_hash, status, holder_pid, holder_start, holder_boot, fate, result_rev, "
+        "result_seq, result_json, created_at, expires_at) VALUES (?, ?, '', ?, 0, 0, '', ?, 0, ?, ?, ?, 0.0) "
+        "ON CONFLICT(scope, op_id) DO UPDATE SET status = excluded.status, fate = excluded.fate, "
+        "result_seq = excluded.result_seq, result_json = excluded.result_json",
+        (scope, op_id, str(args.get("status") or "done"), str(args.get("fate") or ""), result_seq, result_json, now),
+    )
+    return {"scope": scope, "op_id": op_id}, 0
+
+
+def _client_op_delete_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
+    """Drop named rows of one scope (``op_ids``), the rows that expired before ``expired_before``, or a whole ledger
+    scope (``all``); never an unnamed live claim."""
+    scope = args.get("scope")
+    if not isinstance(scope, str) or not scope:
+        raise OpError("bad_request", "client_op.delete requires non-empty scope")
+    op_ids, expired_before, whole = args.get("op_ids"), args.get("expired_before"), args.get("all") is True
+    if sum((op_ids is not None, expired_before is not None, whole)) != 1:
+        raise OpError("bad_request", "client_op.delete takes exactly one of op_ids, expired_before or all")
+    conn = database.conn
+    if op_ids is not None:
+        if not isinstance(op_ids, list) or not op_ids or not all(isinstance(each, str) and each for each in op_ids):
+            raise OpError("bad_request", "client_op.delete op_ids must be a non-empty list of names")
+        cur = conn.execute(
+            f"DELETE FROM client_ops WHERE scope = ? AND op_id IN ({','.join('?' for _ in op_ids)})", [scope, *op_ids]
+        )
+    elif whole:
+        if scope not in LEDGER_SCOPES:
+            raise OpError("bad_request", f"client_op.delete all only clears ledger scopes {sorted(LEDGER_SCOPES)}")
+        cur = conn.execute("DELETE FROM client_ops WHERE scope = ?", (scope,))
+    else:
+        if not isinstance(expired_before, (int, float)) or isinstance(expired_before, bool):
+            raise OpError("bad_request", "client_op.delete expired_before must be a number")
+        cur = conn.execute(
+            "DELETE FROM client_ops WHERE scope = ? AND expires_at > 0 AND expires_at < ?", (scope, float(expired_before))
+        )
+    return {"scope": scope, "deleted": int(cur.rowcount)}, 0
 
 
 def _topic_mark_seen_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
@@ -849,9 +984,12 @@ _TX_HANDLERS = {
     "delete": _delete_rows_in_tx,
     "channel_upsert": _channel_upsert_in_tx,
     "meta_next_seq": _meta_next_seq_in_tx,
+    "meta_raise_seq": _meta_raise_seq_in_tx,
     "meta_put": _meta_put_in_tx,
     "client_op_claim": _client_op_claim_in_tx,
     "client_op_finish": _client_op_finish_in_tx,
+    "client_op_put": _client_op_put_in_tx,
+    "client_op_delete": _client_op_delete_in_tx,
     "topic_mark_seen": _topic_mark_seen_in_tx,
 }
 
@@ -899,6 +1037,21 @@ def meta_put(database: db.Database, args: dict) -> tuple[dict, int]:
 def meta_next_seq(database: db.Database, args: dict) -> tuple[dict, int]:
     """Atomically allocate and increment a monotonic counter key in ``meta``."""
     return _run_in_tx(database, lambda: _meta_next_seq_in_tx(database, args))
+
+
+def meta_raise_seq(database: db.Database, args: dict) -> tuple[dict, int]:
+    """Lift a counter's next value to at least ``at_least`` (never lowers it)."""
+    return _run_in_tx(database, lambda: _meta_raise_seq_in_tx(database, args))
+
+
+def client_op_put(database: db.Database, args: dict) -> tuple[dict, int]:
+    """Write one web inbox ledger row (never a claim scope)."""
+    return _run_in_tx(database, lambda: _client_op_put_in_tx(database, args))
+
+
+def client_op_delete(database: db.Database, args: dict) -> tuple[dict, int]:
+    """Drop named, expired, or (ledger scopes only) all rows of one client_ops scope."""
+    return _run_in_tx(database, lambda: _client_op_delete_in_tx(database, args))
 
 
 def client_op_claim(database: db.Database, args: dict) -> tuple[dict, int]:
@@ -980,7 +1133,9 @@ def tx_batch(database: db.Database, args: dict) -> tuple[dict, int]:
             handler = _TX_HANDLERS.get(kind)
             if handler is None:
                 raise OpError("bad_request", f"unsupported tx.batch op[{idx}]: {kind!r}")
-            step_args = item.get("args") if isinstance(item.get("args"), dict) else {}
+            step_args = item.get("args")
+            if not isinstance(step_args, dict):
+                raise OpError("bad_request", f"tx.batch op[{idx}] args must be an object")
             res, seq = handler(database, step_args)
             results.append(res)
             if seq > max_seq:

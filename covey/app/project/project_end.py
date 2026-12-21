@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
-from covey.core import projects
+from covey.core import projects, state_router
 from covey.core.checkpoint import read_checkpoint, release_user_wait
 from covey.core.jobs import checkpoint_file
 from covey.core.locks import resource_lock
@@ -137,7 +137,7 @@ def drop_ask(state, key) -> bool:
     """What the lead's turn ``key`` asked with project_ask taken out of its checkpoint (its card is made at the turn's end,
     app/turns/runs.py, after the project ended); whether there was one."""
     path = checkpoint_file(Path(state), key)
-    if not path.exists():
+    if not state_router.exists(path):
         return False
     with resource_lock("checkpoint", path):
         if read_checkpoint(path).get("origin") != ASK_ORIGIN:

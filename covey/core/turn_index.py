@@ -54,13 +54,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import covey.core.env as cenv
-from covey.core import file_cache, file_lock, job_archive, procfs
+from covey.core import file_cache, file_lock, job_archive, procfs, state_adapter, state_router
 from covey.core.checkpoint import load_checkpoint
 from covey.core.process import service_key
 from covey.core.state import Unreadable
 from covey.core.statuses import ENDED
 from covey.core.store import JOURNAL, RELIST
 from covey.core.text import cut
+from covey.state import client as state_client
 
 # In each generation's name, its user_version and its pointer's name: a release with another one builds its own. 2: each row
 # keeps its checkpoint's fingerprint and the names to read again are kept (``retry``); a generation of 1 may hold a row whose
@@ -74,6 +75,7 @@ LOCK = ".lock"  # Held by the one Bridge that keeps the index (in COVEY_LOCK_ROO
 BUILD_LOG = "build.log"  # What the last build child said.
 GENERATION = re.compile(r"v(\d+)-g(\d+)\.sqlite(?:-wal|-shm|-journal)?")
 FOLLOW_SECONDS = 30.0  # How often the journal is read. topics_search reads jobs/ itself: only the archive waits on this.
+TAIL_PAGES = 20  # Pages of the 状态服务's changes one follow reads at most (DB mode); more, and it reconciles instead.
 RECONCILE_SECONDS = 6 * 3600.0  # A reconcile at least this often, for what the journal missed (core/store.py LIST_SECONDS).
 BUILD_DELAY = 120.0  # After the Bridge starts, before a build: its own first reads of every record and checkpoint go first.
 RETRY_SECONDS = 600.0  # After a build that failed, or an index that could not be read.
@@ -342,6 +344,32 @@ def _checkpoint_mark(stats, name) -> str:
     return "" if stamp is None else ":".join(map(str, stamp))
 
 
+def _db_fingerprint(row) -> tuple:
+    """A row's fingerprint in DB mode, standing for a file's (inode, mtime_ns, size): 0 (so a switch of mode reads every record
+    again), its revision and its updated_at in microseconds."""
+    return 0, int(row.get("revision") or 0), round(float(row.get("updated_at") or 0.0) * 1_000_000)
+
+
+def _db_unread(state, exc) -> Unreadable:
+    return Unreadable(f"state service did not answer: {type(exc).__name__}: {exc}")
+
+
+def _db_listed(state) -> dict:
+    """DB mode's listing: every turns row (jobs/ and each archived month), with its checkpoint row's mark."""
+    try:
+        marks = {row["job_key"]: ":".join(map(str, _db_fingerprint(row)))
+                 for row in state_adapter.list_all(state, "checkpoints", columns="summary")}
+        rows = state_adapter.list_all(state, "turns", columns="summary")
+    except state_adapter.UNAVAILABLE as exc:
+        raise _db_unread(state, exc) from exc
+    found = {}
+    for row in rows:
+        name = f"{row['job_key']}.json"
+        if _record_name(name):
+            found[name] = Seen(name, str(row.get("archived_month") or ""), _db_fingerprint(row), marks.get(row["job_key"], ""))
+    return found
+
+
 def _listed(folder, place_, checkpoints) -> list[Seen]:
     """The records in ``folder`` (``place_``), each with its checkpoint's mark from ``checkpoints`` (``_stats``)."""
     return [Seen(name, place_, stamp, _checkpoint_mark(checkpoints, name))
@@ -352,10 +380,12 @@ def _made(path) -> Row | None:
     """The row of the record at ``path``; None when it is gone (moved or removed since it was found: the journal notes that) or
     holds no object. Unreadable when it is there but cannot be read now."""
     try:
-        value = json.loads(file_cache.retry_transient(path.read_bytes))
+        handled, value = state_router.read_routed_json(path)  # A row of the 状态服务 in DB mode, by its month.
+        if not handled:
+            value = json.loads(file_cache.retry_transient(path.read_bytes))
     except FileNotFoundError:
         return None
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, state_client.Refused) as exc:  # The service not answering (Unreachable is an OSError).
         raise Unreadable(f"{path.name}: {type(exc).__name__}") from exc
     return row(value) if isinstance(value, dict) else None
 
@@ -375,7 +405,14 @@ def _digest(first, length) -> str:
 
 
 def position(state) -> list:
-    """The cursor at the journal's end now, taken before a listing: what is noted after it is read next. [0, 0, ""] without one."""
+    """The cursor at the journal's end now, taken before a listing: what is noted after it is read next. [0, 0, ""] without one.
+    In DB mode ["db", generation, seq]: the 状态服务's change stream at its last change."""
+    if state_adapter.is_db_mode(state):
+        try:
+            info = state_adapter.call(state, "status")
+        except state_adapter.UNAVAILABLE as exc:
+            raise _db_unread(state, exc) from exc
+        return ["db", str(info["generation"]), int(info["last_change_seq"] or 0)]
     try:
         with open(_journal(state), "rb") as handle:
             stat = os.fstat(handle.fileno())
@@ -385,7 +422,12 @@ def position(state) -> list:
 
 
 def _tail(state, cursor) -> tuple[set, list] | None:
-    """(names noted since ``cursor``, the cursor after them); None when the journal cannot say: another file, cut, or a RELIST."""
+    """(names noted since ``cursor``, the cursor after them); None when the journal cannot say: another file, cut, or a RELIST
+    (in DB mode the change stream: another generation, trimmed past the cursor, or a cursor of the other mode)."""
+    if state_adapter.is_db_mode(state) != (cursor[0] == "db"):
+        return None
+    if cursor[0] == "db":
+        return _db_tail(state, cursor)
     inode, offset, head = cursor
     try:
         with open(_journal(state), "rb") as handle:
@@ -411,9 +453,48 @@ def _tail(state, cursor) -> tuple[set, list] | None:
     return {name for name in lines if _record_name(name) and "/" not in name}, [stat.st_ino, moved, _digest(first, moved)]
 
 
+def _db_tail(state, cursor) -> tuple[set, list] | None:
+    """``_tail`` in DB mode: the records whose turns or checkpoints row changed after ``cursor``; None when the stream cannot
+    say (another generation, trimmed) or more than TAIL_PAGES pages changed."""
+    _, generation, seq = cursor
+    noted = set()
+    for _ in range(TAIL_PAGES):
+        try:
+            page = state_adapter.call(state, "changes.since", {"generation": generation, "after_seq": int(seq)})
+        except state_client.Refused as exc:
+            if exc.code in ("generation_changed", "cursor_expired"):
+                return None
+            raise _db_unread(state, exc) from exc
+        except state_client.Unreachable as exc:
+            raise _db_unread(state, exc) from exc
+        for change in page["rows"]:
+            if change["entity_type"] in ("turns", "checkpoints") and _record_name(f"{change['entity_id']}.json"):
+                noted.add(f"{change['entity_id']}.json")
+            seq = int(change["seq"])
+        if not page["more"]:
+            return noted, ["db", generation, seq]
+    return None
+
+
+def _db_locate(state, name) -> Seen | None:
+    """``_locate`` in DB mode: the record's turns row (its month) and its checkpoint row's mark; None without the row."""
+    key = name.removesuffix(".json")
+    try:
+        turn = state_adapter.call(state, "table.get", {"table": "turns", "key": {"job_key": key}, "columns": "summary"})
+        mark = state_adapter.call(state, "table.get", {"table": "checkpoints", "key": {"job_key": key}, "columns": "summary"})
+    except state_adapter.UNAVAILABLE as exc:
+        raise _db_unread(state, exc) from exc
+    if not turn.get("found"):
+        return None
+    return Seen(name, str(turn["row"].get("archived_month") or ""), _db_fingerprint(turn["row"]),
+                ":".join(map(str, _db_fingerprint(mark["row"]))) if mark.get("found") else "")
+
+
 def _locate(state, name, hint) -> Seen | None:
     """Where the record ``name`` is now: jobs/, the month the index had it in (``hint``), else wherever the archive has it; with
     its checkpoint's mark. None only when every stat said it is not there; Unreadable when one could not say."""
+    if state_adapter.is_db_mode(state):
+        return _db_locate(state, name)
     stats = {each: _stamp(Path(state) / CHECKPOINTS / each) for each in (name, name + ".gz")}
     mark = _checkpoint_mark({each: stamp for each, stamp in stats.items() if stamp is not None}, name)
     for month in dict.fromkeys(("", hint)):
@@ -577,6 +658,19 @@ class Index:
         index to them, the cursor at the journal's end before the listing: what is written meanwhile comes by the journal. How
         many rows changed."""
         cursor = position(state)
+        if state_adapter.is_db_mode(state):  # The turns table, not what a disk may still hold from before the import.
+            found = _db_listed(state)
+        else:
+            found = self._disk_listed(state)
+        known, retry = self._known(), self.retries()
+        changed = self.apply(state, list(found.values()), (set(known) | set(retry)) - set(found), known, cursor, stop, retry)
+        with self.conn:
+            self._set("reconciled_at", time.time())
+        return changed
+
+    @staticmethod
+    def _disk_listed(state) -> dict:
+        """name -> Seen of every record file in jobs/ and the archive's months, with its checkpoint's mark."""
         jobs = Path(state) / "jobs"
         checkpoints = _stats(Path(state) / CHECKPOINTS, lambda name: name.endswith((".json", ".json.gz")))
         found = {}
@@ -587,11 +681,7 @@ class Index:
                 found[seen.name] = seen
         for seen in _listed(jobs, "", checkpoints):  # One in both (moved back a moment ago, or a move cut short) is jobs/'s.
             found[seen.name] = seen
-        known, retry = self._known(), self.retries()
-        changed = self.apply(state, list(found.values()), (set(known) | set(retry)) - set(found), known, cursor, stop, retry)
-        with self.conn:
-            self._set("reconciled_at", time.time())
-        return changed
+        return found
 
     def follow(self, state, stop=None) -> int | None:
         """The names to read again (``retry``) first, then those the journal noted since the cursor, each looked at again; None
@@ -942,7 +1032,7 @@ class Keeper:
                 kind = "follow"
                 if changed is None:
                     kind, changed = "reconcile", index.reconcile(self.state, stop)
-            except OSError as exc:  # The state directory's disk: the next round tries again.
+            except (OSError, state_client.Refused) as exc:  # The disk, or the 状态服务: the next round tries again.
                 self.log(cut(f"turn index read failed: {type(exc).__name__}: {exc}", LOG_CHARS))
                 kind, changed = "failed", 0
             retry = len(index.retries())

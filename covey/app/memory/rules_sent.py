@@ -54,7 +54,7 @@ import difflib
 import hashlib
 from pathlib import Path
 
-from covey.core import gates
+from covey.core import gates, state_router
 from covey.core.board_read import ended_at
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import job_key, job_path, read_job_record
@@ -399,7 +399,7 @@ def forget(state_dir, topic_id, harness: str = "", session_id: str = "") -> None
     """The record of one session (or, without ``session_id``, every session of the topic) gone: a ↩️ 回退 cut the session
     back, the next turn tells the rules again. Never raises."""
     target = path(state_dir, topic_id)
-    if not topic_id or not target.is_file():
+    if not topic_id or not state_router.is_file(target):
         return
 
     def change(saved):

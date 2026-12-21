@@ -34,7 +34,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import agy_tools, file_cache, group_reply, storage_watch, timing
+from covey.core import agy_tools, file_cache, group_reply, state_router, storage_watch, timing
 from covey.core.procfs import process_alive
 from covey.core.state import read_json, read_object, write_json
 from covey.core.store import directory_store, invalidate_directory
@@ -112,7 +112,7 @@ def update_queued(state_dir: Path, job) -> None:
 
 
 def forget_queued(state_dir: Path, key: str) -> None:
-    queued_path(state_dir, key).unlink(missing_ok=True)
+    state_router.unlink(queued_path(state_dir, key))
 
 
 def end_path(state_dir: Path, key: str) -> Path:
@@ -134,7 +134,7 @@ def end_due(state_dir: Path, job, log) -> None:
 def end_done(state_dir: Path, key: str) -> None:
     """A Bridge has run the end of job ``key`` (or the policy guard owns it): no start runs it again."""
     try:
-        end_path(state_dir, key).unlink(missing_ok=True)
+        state_router.unlink(end_path(state_dir, key))
     except OSError:
         pass  # The next start runs the end again; its parts keep records of what they did of a turn.
 
@@ -287,7 +287,7 @@ def _sync_turn_records(state_dir: Path, job, log, record=None) -> None:
         if waits:
             token = hashlib.sha256(f"{job.message_id}-checkpoint-{job.message_id}".encode()).hexdigest()[:16]
             q_path = state / "questions" / f"{token}.json"
-            if q_path.exists():
+            if state_router.exists(q_path):
                 q_record = read_json(q_path)
                 if isinstance(q_record, dict):
                     directory_store(state / "questions").apply(q_path.name, q_record, origin="local")
@@ -701,7 +701,7 @@ def end_stranded(gateway, ctx) -> None:
     tried once: what fails is logged and dropped. Never raises."""
     folder = Path(ctx.state_dir) / ENDS
     try:
-        paths = sorted(folder.glob("*.json")) if folder.is_dir() else []
+        paths = state_router.json_paths(folder)
         adopted = set(getattr(gateway.runtime, "adopted_keys", None) or ())
         running = adopted | live_keys(ctx.state_dir) if paths else set()
     except Exception as exc:  # noqa: BLE001 - the ends wait for the next start; this one goes on
@@ -733,7 +733,7 @@ def end_stranded(gateway, ctx) -> None:
         except Exception as exc:  # noqa: BLE001 - one turn's end never holds up the start or the others
             gateway.runtime.log(f"turn end not run at start job=#{saved.get('job_id', '?')}: {type(exc).__name__}")
         try:
-            path.unlink(missing_ok=True)
+            state_router.unlink(path)
         except OSError:
             pass  # Tried again at the next start; its parts keep records of what they did of a turn.
 
@@ -838,13 +838,13 @@ def adopt_runners(gateway, ctx) -> set:
         gateway.runtime.log(f"adopted task runner job=#{job.job_id} pid={(runner_info(directory) or {}).get('pid')}")
     waiting = []
     folder = Path(ctx.state_dir) / QUEUED
-    for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+    for path in state_router.json_paths(folder):
         try:
             saved = read_json(path)
             if saved["harness"] not in gateway.apps:
                 # Never runnable again; notify_stale_jobs ends its record with the topic's notice.
                 gateway.runtime.log(f"queued job not restored: {path.name} harness={saved['harness']} not in roster")
-                path.unlink(missing_ok=True)
+                state_router.unlink(path)
                 continue
             app = gateway.apps[saved["harness"]]
             job = load_job(saved["job"])
@@ -853,7 +853,7 @@ def adopt_runners(gateway, ctx) -> set:
             gateway.runtime.log(f"queued job not restored: {path.name} {type(exc).__name__}")
             continue
         if record.get("status") != "queued" or job.message_id in kept or job.cancel_event.is_set():
-            path.unlink(missing_ok=True)
+            state_router.unlink(path)
             continue
         if job.progress is not None:
             # The old process may have advanced the card past the saved sequence.

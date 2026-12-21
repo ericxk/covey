@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -627,7 +628,8 @@ def note_rework(state_dir, project_id, rework: Rework) -> None:
                 _REWORK_SEQ += 1
             else:
                 _REWORK_LAST_MS, _REWORK_SEQ = ms, 1
-            item_id = f"rt-{ms:013d}-{_REWORK_SEQ:06d}"
+            # The pid keeps two processes writing in the same millisecond from taking one id (an upsert would merge them).
+            item_id = f"rt-{ms:013d}-{os.getpid():07d}-{_REWORK_SEQ:06d}"
         state_adapter.upsert_project_item(state_dir, project_id, "rework", item_id, row, status=rework.reuse)
         return
     path = rework_path(state_dir, project_id)

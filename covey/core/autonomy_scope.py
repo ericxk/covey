@@ -30,7 +30,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
 
-from covey.core import butler, projects
+from covey.core import butler, projects, state_router
 from covey.core.butler_settings import ALL_EXCEPT, LEVEL_NAMES, LEVELS
 from covey.core.locks import resource_lock, topic_lock
 from covey.core.state import read_for_write, read_json, read_object, write_json
@@ -123,7 +123,7 @@ def project_mode(state_dir, found) -> tuple:
     record = projects.read_record(state_dir, found.id, readonly=True)
     if not record:
         try:
-            there = projects.record_path(state_dir, found.id).exists()
+            there = state_router.exists(projects.record_path(state_dir, found.id))
         except OSError:
             there = True
         return (found.id, None) if there else ("", INHERIT)

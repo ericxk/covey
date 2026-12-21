@@ -10,31 +10,37 @@ maintain a low-frequency atomic read-only disk mirror for offline ``down_notice.
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import logging
 import os
 from pathlib import Path
+import stat
 import threading
 import time
 
-from covey.core import file_lock
+from covey.core import file_lock, procfs
 from covey.core import state_codecs as codecs
 from covey.state import client, place, wire
 
 _LOG = logging.getLogger(__name__)
 CALL_WAIT = 2.0
+# The 状态服务 did not answer this time: unreachable, an answer lost (Unreachable, an OSError) or an error it answered with
+# (Refused: busy, switching mode, a damaged database). A reader takes it for "not read now", logged, never for "not there".
+UNAVAILABLE = (client.Unreachable, client.Refused)
+MODE_BYTES = 64 * 1024
 _MODE_LOCK = threading.Lock()
-_MODE_CACHE: dict[str, tuple[tuple[int, int, int, int] | None, str]] = {}
+_MODE_CACHE: dict[str, tuple[tuple[int, int, int, int, int] | None, str]] = {}
 _CLIENTS_LOCK = threading.Lock()
 _CLIENTS: dict[tuple[str, str], client.Client] = {}
 
 
-def _stat_sig(path: Path) -> tuple[int, int, int, int] | None:
+def _stat_sig(path: Path) -> tuple[int, int, int, int, int] | None:
     try:
         st = os.stat(path)
     except OSError:
         return None
-    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size, st.st_mode)
 
 
 def mode_of(state_dir: Path | str) -> str:
@@ -50,6 +56,8 @@ def mode_of(state_dir: Path | str) -> str:
     mode = "file"
     if sig is not None:
         try:
+            if not stat.S_ISREG(sig[4]) or sig[3] > MODE_BYTES:  # A FIFO would block the open.
+                raise ValueError(f"not a regular file within {MODE_BYTES} bytes")
             doc = place.load(mode_file)
             if isinstance(doc, dict) and doc.get("mode") == "db":
                 mode = "db"
@@ -81,10 +89,31 @@ def close_clients() -> None:
             talker.close()
 
 
+@functools.lru_cache(maxsize=64)
+def _service_key(root: str) -> str:
+    return place.service_key(root)  # Reads the mount table: once per state directory, not once per request.
+
+
+def host_lock_dir(state_dir: Path | str) -> Path:
+    """The host-local folder, beside the state service's socket, for the cross-process locks of the records a DB-mode
+    ``state_dir`` keeps in its database (core/locks.py ``database_record_lock``)."""
+    return place.lock_dir(file_lock.lock_root()) / f"state-{_service_key(os.fspath(Path(state_dir)))}.locks"
+
+
+BACKUP_SECONDS = 300.0  # backup.create copies, checks and hashes the database on its thread: a big one takes a while.
+
+
+def backup_database(state_dir: Path | str, dest: Path) -> dict:
+    """A copy of the state database as of one instant, written to ``dest`` by the service (sqlite3 backup, then
+    integrity_check): {path, sha256, bytes, epoch, generation}. Not replay-safe: a request whose answer was lost is not
+    sent again (client.Uncertain)."""
+    return client_for(state_dir).call("backup.create", {"dest": os.fspath(dest)}, timeout=BACKUP_SECONDS, wait=CALL_WAIT)
+
+
 def client_for(state_dir: Path | str, role: str = "bridge") -> client.Client:
     """Return a cached thread-safe ``covey.state.client.Client`` for ``state_dir``."""
     root = Path(state_dir)
-    sock = place.socket_path(file_lock.lock_root(), place.service_key(root))
+    sock = place.socket_path(file_lock.lock_root(), _service_key(os.fspath(root)))
     key = (os.fspath(root), os.fspath(sock))
     with _CLIENTS_LOCK:
         talker = _CLIENTS.get(key)
@@ -807,6 +836,17 @@ def reserve_card_seq(state_dir: Path | str, channel_id: str, card_id: str, field
 
 
 # -- client_ops (never appended to changes) --
+def holder_identity() -> tuple[int, int, str]:
+    """This process as a claim's holder: (pid, start ticks, boot id); 0 and '' where the platform does not tell."""
+    pid = os.getpid()
+    info = procfs.stat(pid)
+    try:
+        boot = procfs.boot_id() or ""
+    except OSError:
+        boot = ""
+    return pid, info.start_ticks if info is not None else 0, boot
+
+
 def claim_client_op(
     state_dir: Path | str,
     scope: str,
@@ -867,7 +907,7 @@ def read_client_op(state_dir: Path | str, scope: str, op_id: str) -> dict | None
 
 
 def delete_client_op(state_dir: Path | str, scope: str, op_id: str) -> int:
-    return int(call(state_dir, "table.delete", {"table": "client_ops", "key": {"scope": scope, "op_id": op_id}}).get("deleted", 0))
+    return int(call(state_dir, "client_op.delete", {"scope": scope, "op_ids": [op_id]}).get("deleted", 0))
 
 
 def list_client_ops(state_dir: Path | str, scope: str) -> list[dict]:

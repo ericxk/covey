@@ -29,7 +29,8 @@ from covey.app.questions import question_dedup
 from covey.app.project.triage import LEAD
 from covey.core import triage as triage_state
 from covey.app.questions.question_display import question_card_lock
-from covey.core.state import write_private_text
+from covey.core import state_router
+from covey.core.state import read_json, write_private_text
 from covey.core.store import directory_store, transition_question
 from covey.core.topics import read_topic
 
@@ -93,12 +94,12 @@ class NativeQuestions:
         """A 话题区's pending question at the private chat's top level too, with what the turn has written so far
         above it (app/questions/question_display.py mirror); never fails the question."""
         try:
-            record = json.loads(Path(path).read_text())
+            record = read_json(Path(path))
             if triage_state.held(record):
                 return  # With the project's lead: copied once it is the owner's (app/project/triage.py show_here).
             if self.questions.display.mirror(ctx, record, turn_output(job), job=job):
                 return
-            if record.get("status") == "pending" and not json.loads(Path(path).read_text()).get("mirror_state"):
+            if record.get("status") == "pending" and not read_json(Path(path)).get("mirror_state"):
                 # Not copied (the card not shown, no butler card to quote): the question as a line, once.
                 butler_relay.question_asked(ctx, job, record, messenger=self.cards.messenger, voice=self.harness.voice,
                                           log=self.runtime.log)
@@ -273,8 +274,8 @@ class NativeQuestions:
             job.native_question_active = True
         path = ctx.state_dir / "questions" / (token + ".json")
         with resource_lock("question", path):
-            if path.exists():
-                record = json.loads(path.read_text())
+            if state_router.exists(path):
+                record = read_json(path)
             else:
                 record.update(schema_version=1, revision=1)
                 write_private_text(path, json.dumps(record, ensure_ascii=False))
@@ -297,7 +298,7 @@ class NativeQuestions:
             self.cards.close_streaming_reply(ctx, job.progress) if job.progress else None
             with question_card_lock(path):
                 with resource_lock("question", path):
-                    record = json.loads(path.read_text())
+                    record = read_json(path)
                     with rpc.control_lock:
                         self.live_control(ctx, job, record)
                 visible = question_dedup.drawn({**record, "display_pending": False})
@@ -382,7 +383,7 @@ class NativeQuestions:
             for path, _ in live:
                 with question_card_lock(path):
                     with resource_lock("question", path):
-                        record = json.loads(path.read_text())
+                        record = read_json(path)
                         if record.get("status") != "pending":
                             raise ValueError("原生问题已经解决")
                         control = job.backend_control

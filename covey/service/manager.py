@@ -913,15 +913,21 @@ def manager_environment(root, mine=True):
 def restart_refusals(state):
     """What a restart of the Bridge of ``state`` would cut short now, as scripts/deploy_bridge.sh's pre-checks see it:
     jobs it would interrupt (restart_blockers), a launch form creating its worktree, a 代答 batch being sent."""
-    from covey.core import run_dir  # Only here: the Manager itself never loads the job records.
-    refusals = [f"job #{row.get('job_id')} ({row.get('status')}) would be interrupted"
-                for row in run_dir.restart_blockers(state, run_dir.live_keys(state))]
-    for folder, status, what in (("launch-forms", "creating_worktree", "a launch form is creating its worktree"),
-                                 ("proxy/batches", "sending", "a 代答 batch is being sent")):
-        for path in sorted((state / folder).glob("*.json")):
-            record = read_json(path, None)
-            if isinstance(record, dict) and record.get("status") == status:
-                refusals.append(f"{what} ({path.stem[:12]})")
+    from covey.core import run_dir, state_router  # Only here: the Manager itself never loads the job records.
+    from covey.state import client as state_client
+    try:
+        refusals = [f"job #{row.get('job_id')} ({row.get('status')}) would be interrupted"
+                    for row in run_dir.restart_blockers(state, run_dir.live_keys(state))]
+        # Both folders are the 状态服务's in DB mode (state/mode.json): listed through the router, not the disk.
+        for folder, status, what in (("launch-forms", "creating_worktree", "a launch form is creating its worktree"),
+                                     ("proxy/batches", "sending", "a 代答 batch is being sent")):
+            for path in state_router.json_paths(state / folder):
+                record = read_json(path, None)
+                if isinstance(record, dict) and record.get("status") == status:
+                    refusals.append(f"{what} ({path.stem[:12]})")
+    except (state_client.Unreachable, state_client.Refused) as exc:
+        # The records are unread, so nothing says a restart is safe: a change of settings waits for the service.
+        return [f"the state service did not answer ({type(exc).__name__}): what a restart would cut short is unknown"]
     return refusals
 
 
@@ -1277,12 +1283,18 @@ def main(argv=None):
         key = service_key(args.state_dir)
         manifest = read_json(manifest_path(root, key), None)
         status = read_json(status_path(root, key), {})
+        from covey.state import client as state_client
         state = args.state_dir.resolve()
-        print(json.dumps({"registered": manifest is not None, "desired_state": (manifest or {}).get("desired_state"),
-                          "state_dir": str(state), "status": status,
-                          "alive": is_owned(status.get("process")),
-                          # Jobs a restart would interrupt now; tasks in their own runners are not among them.
-                          "restart_blockers": run_dir.restart_blockers(state, run_dir.live_keys(state))}, ensure_ascii=False))
+        said = {"registered": manifest is not None, "desired_state": (manifest or {}).get("desired_state"),
+                "state_dir": str(state), "status": status, "alive": is_owned(status.get("process"))}
+        try:
+            # Jobs a restart would interrupt now; tasks in their own runners are not among them.
+            said["restart_blockers"] = run_dir.restart_blockers(state, run_dir.live_keys(state))
+        except (state_client.Unreachable, state_client.Refused) as exc:
+            # state/mode.json says the records are the 状态服务's and it did not answer: not known, said so.
+            said["restart_blockers"] = None
+            said["records_unread"] = f"the state service did not answer ({type(exc).__name__}: {exc})"
+        print(json.dumps(said, ensure_ascii=False))
     else:
         if args.action == 'stop-if-registered':
             if not manifest_path(root, service_key(args.state_dir)).exists():

@@ -28,7 +28,7 @@ from covey.app.binding import busy_reason, marker_path, read_marker, retire_open
 from covey.app.form_cards import click_token, publish_form, refused, replace_form_card
 from covey.cards.elements import notice_card
 from covey.cards.rewind import CANCEL, CONFIRM, KINDS, OPEN, UNDO, done_card, rewind_card
-from covey.core import by_line
+from covey.core import by_line, state_router
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import upsert_job_record
 from covey.app.menu_panel import valid_token
@@ -70,7 +70,7 @@ class Rewinds:
         if not session_id or marker.get("session_id") != session_id:
             with resource_lock("record", marker_path(ctx).absolute()):
                 if (read_marker(ctx) or {}).get("token") == marker["token"]:
-                    marker_path(ctx).unlink(missing_ok=True)
+                    state_router.unlink(marker_path(ctx))
             self.runtime.log(f"rewind dropped topic={ctx.topic_id[:12]}: the session changed")
             return ctx
         self.runtime.log(f"rewind taken by job=#{job.job_id} topic={ctx.topic_id[:12]}")
@@ -87,7 +87,7 @@ class Rewinds:
         if token and ctx.topic_id:
             with resource_lock("record", marker_path(ctx).absolute()):
                 if (read_marker(ctx) or {}).get("token") == token:
-                    marker_path(ctx).unlink(missing_ok=True)
+                    state_router.unlink(marker_path(ctx))
             self.runtime.log(f"rewind done by job=#{job.job_id} topic={ctx.topic_id[:12]}")
 
 
@@ -173,7 +173,7 @@ def undo_rewind(topics, app, ctx, chat, form):
             with resource_lock("record", marker_path(ctx).absolute()):
                 if (read_marker(ctx) or {}).get("token") != form["token"]:
                     raise ValueError("下一轮已经开始，回退不能撤销了")
-                marker_path(ctx).unlink(missing_ok=True)
+                state_router.unlink(marker_path(ctx))
         else:
             with app.runtime.session_lock:
                 revision, current = capture_session_state(ctx.session_path, app.spec.session_pattern)
@@ -223,7 +223,7 @@ class RewindCards(CardActionQueue):
         token = click_token(target.topic_id, "rewind", click)
         path = self.path(ctx, token)
         with resource_lock("rewind-form", path):
-            if path.exists():
+            if state_router.exists(path):
                 return  # A redelivered click.
             try:
                 job_id = int(raw.get("job_id") or 0)

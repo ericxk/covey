@@ -7,6 +7,7 @@ import os
 import stat
 from pathlib import Path
 
+from covey.core import state_router
 from covey.core.stale import STALE_NOTE, UNDELIVERED_LAUNCH_DAYS
 from covey.core.state import DAY, read_object
 from covey.core.statuses import OPEN_FORMS, WORKTREE_STATUS
@@ -66,7 +67,7 @@ def stale_lines(state, plan, now):
     for (topic_id, chat_id), keys in launches.items():
         waiting = {r["key"] for _, r in directory_store(folder).query(topic_id=topic_id, chat_id=chat_id)
                    if r.get("status") == "waiting_workspace"}
-        forms = [form for path in sorted((state / "launch-forms").glob("*.json"))
+        forms = [form for path in state_router.json_paths(state / "launch-forms")
                  if (form := read_object(path)).get("topic_id") == topic_id and form.get("chat_id") == chat_id]
         if not waiting <= set(keys):
             action = "不关闭：同一启动卡还有较新的消息在等"

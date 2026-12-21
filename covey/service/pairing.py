@@ -6,12 +6,12 @@ import argparse
 import hashlib
 import hmac
 import json
-import os
 from pathlib import Path
 import secrets
 import time
 
-from covey.core.locks import resource_lock
+from covey.core import state_router
+from covey.core.locks import shared_file_lock
 from covey.core.state import read_json, update_json, write_durable_json as save
 
 WEB_PAIR_FILE = "pair-login.json"
@@ -20,7 +20,7 @@ WEB_PAIR_TTL = 86400
 
 def issue(state, app_id):
     identity = state / 'bot-identity.json'
-    if identity.exists() and read_json(identity).get('owner'):
+    if state_router.exists(identity) and read_json(identity).get('owner'):
         raise ValueError('bot already has an owner; pairing cannot replace it')
     code = secrets.token_urlsafe(24)
     path = state / 'owner-pairing.json'
@@ -37,7 +37,8 @@ def issue_web_pair(state, page_url, *, ttl=WEB_PAIR_TTL, now=None):
     now_ts = time.time() if now is None else float(now)
     code = secrets.token_urlsafe(24)
     path = Path(state) / "web" / WEB_PAIR_FILE
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not state_router.is_routed(path):
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     save(path, {
         "schema_version": 1,
         "kind": "web_pair",
@@ -46,7 +47,7 @@ def issue_web_pair(state, page_url, *, ttl=WEB_PAIR_TTL, now=None):
         "expires_at": now_ts + float(ttl),
         "used_at": None,
     })
-    os.chmod(path, 0o600)
+    state_router.secure_file(path)
     return f"{base}/pair?token={code}", code, path
 
 
@@ -56,26 +57,27 @@ def verify_web_pair(state, token, now=None) -> bool:
     if not raw:
         return False
     path = Path(state) / "web" / WEB_PAIR_FILE
-    if not path.is_file():
+    if not state_router.is_file(path):
         return False
     now_ts = time.time() if now is None else float(now)
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-    accepted = False
-    with resource_lock("web-pair", str(path)):
-        def _consume(current):
-            nonlocal accepted
-            if (current.get("kind") != "web_pair"
-                    or current.get("used_at") is not None
-                    or float(current.get("expires_at") or 0) <= now_ts):
-                return current
-            expected = str(current.get("sha256") or "")
-            if expected and hmac.compare_digest(expected, digest):
-                accepted = True
-                return {**current, "used_at": now_ts}
-            return current
 
-        update_json(path, _consume, ensure_ascii=False, indent=2)
-    return accepted
+    def _consume(current):
+        if (current.get("kind") != "web_pair"
+                or current.get("used_at") is not None
+                or float(current.get("expires_at") or 0) <= now_ts):
+            return current
+        expected = str(current.get("sha256") or "")
+        if expected and hmac.compare_digest(expected, digest):
+            return {**current, "used_at": now_ts}
+        return current
+
+    if state_router.is_routed(path):
+        # The service compares the row's revision as it writes: of two processes taking one token, one wins.
+        return state_router.cas_update_json(path, _consume) is not None
+    with shared_file_lock(path):
+        before = read_json(path, default={})
+        return update_json(path, _consume, ensure_ascii=False, indent=2) != before
 
 
 def main():

@@ -38,7 +38,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import ask_kinds, deliveries, job_archive, owner_identity, roster, turn_source
+from covey.core import ask_kinds, deliveries, job_archive, owner_identity, roster, state_router, turn_source
 from covey.core.channel_ids import CHAT_ID, is_owner_direct_message_id
 from covey.core.look import OWNER_STOPS
 from covey.core.quiet_hours import ZONE
@@ -235,7 +235,7 @@ def _parse(folder: Path, names, parse, reads: Reads) -> tuple:
 
     def one(name):
         try:
-            raw = json.loads((folder / name).read_bytes())
+            raw = json.loads(state_router.read_text(folder / name))
         except FileNotFoundError:  # Archived or replaced since it was listed.
             return None
         except (OSError, ValueError):
@@ -250,7 +250,12 @@ def _parse(folder: Path, names, parse, reads: Reads) -> tuple:
 
 def _written(folder: Path, since: float, reads: Reads) -> tuple:
     """(the names of ``folder``'s records whose mtime is ``since`` or later, less deliveries.CLOCK_SLACK: a network
-    disk keeps its own clock; what kept the folder from being listed, in words)."""
+    disk keeps its own clock; what kept the folder from being listed, in words). In DB mode the folder is the 状态服务's
+    rows, each one's last write standing for its mtime."""
+    routed = state_router.list_routed_directory(folder, columns="summary")
+    if routed is not None:
+        return reads.run([path.name for path, _row in routed], lambda name: name if state_router.mtime(
+            folder / name) >= since - deliveries.CLOCK_SLACK else None), []
     try:
         listed = [name for name in os.listdir(folder) if name.endswith(".json") and not name.startswith(".")]
     except FileNotFoundError:

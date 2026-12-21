@@ -42,7 +42,7 @@ from covey.cards import switch_form
 from covey.cards.elements import notice_card
 from covey.cards.project_card import SWITCH_LEAD
 from covey.cards.launch_config import PAGES
-from covey.core import budgets, by_line
+from covey.core import budgets, by_line, state_router
 from covey.core.menu_choice import budget_effort, chosen_work_mode, effort_options, parse_budget, plain_budget, tier_pick
 from covey.cards.switch_form import (BUDGET, CANCEL, CONFIRM, HARNESS, MODEL, PAGE, PROVIDER,
                                               RUN_MODE, WORK_MODE, WORKSPACE, build_switch_card, stale_form)
@@ -377,7 +377,7 @@ class HarnessSwitch(CardActionQueue):
         token = click_token(target.topic_id, click)
         path = self.path(ctx, token)
         with resource_lock("switch-form", path):
-            if path.exists():
+            if state_router.exists(path):
                 return  # A redelivered click.
             choices = self._cached_models(target)
             if not choices:

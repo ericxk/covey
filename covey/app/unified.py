@@ -22,7 +22,7 @@ import threading
 import time
 from typing import Any
 
-from covey.core import env as cenv, inbound_ledger, owner_identity, paths, plugin_store, sidebar_store
+from covey.core import env as cenv, inbound_ledger, owner_identity, paths, plugin_store, sidebar_store, state_router
 from covey.app import old_paths
 from covey.app.app import BridgeApp
 from covey.app.channels.plain_presenter import PlainPresenter
@@ -59,7 +59,7 @@ from covey.feishu.messenger import Messenger
 from covey.feishu.transport import CliFailed, cli_json, configure_receipts, lark_argv
 from covey.core.jobs import max_job_id
 from covey.core.roster import NAMES
-from covey.core.state import write_private_text, read_json, write_json
+from covey.core.state import read_for_write, write_private_text, read_json, write_json
 from covey.core import background, butler_settings, storage_watch, timing
 from covey.core.store import directory_store, save_indexes
 
@@ -696,7 +696,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         if not actual or (self.expected_app_id and actual != self.expected_app_id):
             raise ValueError('profile application identity does not match --app-id')
         path = ctx.state_dir / 'bot-identity.json'
-        persisted = read_json(path) if path.exists() else {}
+        persisted = read_for_write(path)  # Written back below: one that cannot be read is not written over.
         if persisted and persisted.get('app_id') != actual:
             raise ValueError('state belongs to another Feishu application; use a separate state directory')
         user = status.get('identities', {}).get('user', {})
@@ -726,7 +726,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                     self.runtime.log(f"bot-identity.json update skipped ({storage_watch.reason(exc)}); keeping persisted binding")
                 else:
                     raise
-        if owner and (ctx.state_dir / owner_identity.FILE_NAME).exists():
+        if owner and state_router.exists(ctx.state_dir / owner_identity.FILE_NAME):
             owner_identity.bind_channel_actor(ctx.state_dir, 'feishu', owner)
             self.runtime.access.files.pop(owner_identity.FILE_NAME, None)
 

@@ -5,9 +5,9 @@ and the jobs whose result or form still needs redelivery."""
 from __future__ import annotations
 
 import dataclasses
-import json
 
 from covey.core import desk_state, memory_words, ui_samples
+from covey.core.state import read_json
 from covey.core.checkpoint import normalize_questions
 from covey.core.jobs import transition_job_record, upsert_job_record
 from covey.core.locks import resource_lock
@@ -128,8 +128,8 @@ class CheckpointQuestions:
                     continue
                 # Never overwrite a concurrent submission or infer an answer from model prose.
                 with resource_lock("question", path):
-                    current = json.loads(path.read_text())
-                    fresh = json.loads(newer_path.read_text())
+                    current = read_json(path)
+                    fresh = read_json(newer_path)
                     if current != old or fresh != newer:
                         continue
                     retired = current if current["status"] == "superseded" else transition_question(

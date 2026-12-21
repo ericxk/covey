@@ -1,26 +1,36 @@
 """The daily backup of a state directory: what it holds, writing and verifying one, restoring it, and which old ones go.
 
 A backup copies with no lock held (core/maintenance.py says why that is safe); ``back_up`` is today's alone,
-jobs running or not."""
+jobs running or not. In DB mode the records kept in the state service go in as one copy of its database (STATE_DB_MEMBER),
+which the service writes as of one instant."""
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import os
+import shutil
+import sqlite3
 import stat
 import tarfile
 import time
 from pathlib import Path
 
-from covey.core import web_backup
+from covey.core import state_adapter, state_router, web_backup
 from covey.core.state import DAY, read_json, read_object, write_json
+from covey.state import version
+from covey.state.wal_ship import verify_sqlite_integrity
 
 
 BACKUP_KEEP = 7
 
 
 BACKUP_BYTES = 400 * 1024 * 1024  # The newest backup is kept whatever its size.
+
+
+STATE_DB_MEMBER = "state/covey.sqlite"  # Where the service of a restored directory finds its database (docs/state-service.md).
+CHUNK = 1024 * 1024  # A member is hashed and copied this much at a time: a database of hundreds of MB never sits in memory.
 
 
 BACKUP_DIRS = {
@@ -116,9 +126,8 @@ NOT_BACKED_UP = {
     "bridge-console.log*": "logs",
     "maintenance-status.json": "what the last maintenance of this directory did",
     "backups": "the backups themselves",
-    "state": "the 状态服务's own files (covey/state, docs/state-service.md): its database is never put in this tar (the Bridge "
-             "would read hundreds of MB of it into memory, and a restored copy would name another directory); it gets "
-             "backups of its own",
+    "state": "the 状态服务's own files (covey/state, docs/state-service.md): its WAL, replica, logs and mode.json; in DB mode "
+             "its database goes in as STATE_DB_MEMBER, a copy the service makes of one instant (backup.create)",
     "tmp": "temporary files of the Bridge and its task runners",
     "turn-index": "the 老对话全文索引 (core/turn_index.py), built again from jobs/ and checkpoints/ when it is not there",
     "skill-scope": "dsh's skills roots, one per policy (core/skill_scope.py scoped_root): links made again by the next turn",
@@ -188,7 +197,9 @@ NOT_BACKED_UP = {
 
 
 def backup_paths(state):
-    """The files a backup holds: no lock files, writers' temporary files, symlinked folders or ``BACKUP_SKIP``."""
+    """The files a backup holds: no lock files, writers' temporary files, symlinked folders or ``BACKUP_SKIP``; in DB mode
+    none the database keeps (STATE_DB_MEMBER holds them; a file left at such a path is from before the import, and a
+    restored DB-mode directory never reads it)."""
     paths = [state / name for name in sorted(BACKUP_FILES)]
     for name in sorted(BACKUP_DIRS):
         if (state / name).is_symlink():
@@ -197,6 +208,8 @@ def backup_paths(state):
         for folder, dirs, files in os.walk(state / name):
             dirs[:] = sorted(d for d in dirs if d != ".locks" and d not in skipped)
             paths += [Path(folder) / f for f in sorted(files) if not (f.startswith(".") and f.endswith(".tmp"))]
+    if state_adapter.is_db_mode(state):
+        paths = [path for path in paths if not state_router.is_routed(path)]
     return paths
 
 
@@ -222,39 +235,64 @@ def create_backup(state, extra=()):
     base = folder / f"bridge-{time.time_ns()}"
     archive = base.with_suffix(".tar.gz")
     temporary = base.with_suffix(".tmp")
+    snapshot = base.with_suffix(".sqlite")
     manifest = {}
-    with tarfile.open(temporary, "w:gz") as tar:
-        for path in backup_paths(state):
-            data = _backup_bytes(path)
-            if data is None:
-                continue
-            rel = str(path.relative_to(state))
-            manifest[rel] = hashlib.sha256(data).hexdigest()
-            info = tarfile.TarInfo(rel)
-            info.size = len(data)
-            info.mode = 0o600
-            tar.addfile(info, io.BytesIO(data))
-        for rel, data in extra:
-            if Path(rel).is_absolute() or ".." in Path(rel).parts or rel in manifest:
-                raise ValueError("额外的备份成员名不安全")
-            manifest[rel] = hashlib.sha256(data).hexdigest()
-            info = tarfile.TarInfo(rel)
-            info.size = len(data)
-            info.mode = 0o600
-            tar.addfile(info, io.BytesIO(data))
+    metadata = {"source_state": str(state.resolve()), "created_at": time.time()}
+    try:
+        # A service that does not answer fails the backup, and so the day's cleanup (core/maintenance.py): a backup
+        # without the database would verify and leave nothing to restore.
+        database = state_adapter.backup_database(state, snapshot) if state_adapter.is_db_mode(state) else None
+        if database is not None:
+            metadata["state_db"] = {name: database[name] for name in ("sha256", "bytes", "epoch", "generation")}
+        with tarfile.open(temporary, "w:gz") as tar:
+            for path in backup_paths(state):
+                data = _backup_bytes(path)
+                if data is None:
+                    continue
+                rel = str(path.relative_to(state))
+                manifest[rel] = hashlib.sha256(data).hexdigest()
+                info = tarfile.TarInfo(rel)
+                info.size = len(data)
+                info.mode = 0o600
+                tar.addfile(info, io.BytesIO(data))
+            if database is not None:
+                with open(snapshot, "rb") as handle:
+                    info = tarfile.TarInfo(STATE_DB_MEMBER)
+                    info.size = os.fstat(handle.fileno()).st_size
+                    info.mode = 0o600
+                    tar.addfile(info, handle)
+                manifest[STATE_DB_MEMBER] = database["sha256"]  # The service's hash: verify_backup checks the bytes against it.
+            for rel, data in extra:
+                if Path(rel).is_absolute() or ".." in Path(rel).parts or rel in manifest:
+                    raise ValueError("额外的备份成员名不安全")
+                manifest[rel] = hashlib.sha256(data).hexdigest()
+                info = tarfile.TarInfo(rel)
+                info.size = len(data)
+                info.mode = 0o600
+                tar.addfile(info, io.BytesIO(data))
+    finally:
+        snapshot.unlink(missing_ok=True)
     os.chmod(temporary, 0o600)
     write_json(base.with_suffix(".manifest.json"), manifest, ensure_ascii=False, indent=2)
-    write_json(base.with_suffix(".metadata.json"), {"source_state": str(state.resolve()), "created_at": time.time()})
+    write_json(base.with_suffix(".metadata.json"), metadata)
     verify_backup(temporary, manifest)
     # Last: a .tar.gz is always complete and verified. Earlier leftovers are swept (old_backups).
     temporary.replace(archive)
     return archive
 
 
+def _metadata(archive) -> dict:
+    """The .metadata.json beside ``archive``; {} for one an older release wrote without it (one that does not read raises)."""
+    path = archive.with_name(archive.name.removesuffix(".tar.gz") + ".metadata.json")
+    return read_json(path) if path.exists() else {}
+
+
 def verify_backup(archive, manifest=None):
-    """Check every file of ``archive`` against ``manifest`` (default: its .manifest.json)."""
+    """Check every file of ``archive`` against ``manifest`` (default: its .manifest.json), a member read a chunk at a time."""
     if manifest is None:
         manifest = read_json(archive.with_name(archive.name.removesuffix(".tar.gz") + ".manifest.json"))
+        if "state_db" in _metadata(archive) and STATE_DB_MEMBER not in manifest:
+            raise ValueError("备份记着有状态库快照，清单里却没有")
     with tarfile.open(archive, "r:gz") as tar:
         members = tar.getmembers()
         if len(members) != len(manifest):
@@ -263,15 +301,39 @@ def verify_backup(archive, manifest=None):
             relative = Path(member.name)
             if not member.isfile() or relative.is_absolute() or ".." in relative.parts:
                 raise ValueError("备份包含不安全路径")
-            if hashlib.sha256(tar.extractfile(member).read()).hexdigest() != manifest.get(member.name):
+            digest = hashlib.sha256()
+            with tar.extractfile(member) as stream:
+                for chunk in iter(lambda: stream.read(CHUNK), b""):
+                    digest.update(chunk)
+            if digest.hexdigest() != manifest.get(member.name):
                 raise ValueError("备份校验失败")
     return manifest
 
 
+def _relocate_database(database: Path, old_root: str, new_root: str) -> None:
+    """A restored state database names the new directory where it named the old one: ``<old>/`` becomes ``<new>/`` in
+    every text column but the keys, as the JSON files are relocated. The change feed and meta are left as they were."""
+    old, new = old_root + "/", new_root + "/"
+    with contextlib.closing(sqlite3.connect(database)) as conn, conn:
+        tables = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")]
+        for table in tables:
+            if table in ("changes", "meta"):
+                continue
+            for _cid, column, kind, _notnull, _default, key in conn.execute(f'PRAGMA table_info("{table}")').fetchall():
+                if kind.upper() == "TEXT" and not key:
+                    conn.execute(f'UPDATE "{table}" SET "{column}" = replace("{column}", ?, ?) WHERE instr("{column}", ?) > 0',
+                                 (old, new, old))
+    if not verify_sqlite_integrity(database, immutable=False):
+        raise ValueError("状态库换路径后 integrity_check 不通过")
+
+
 def restore_backup(archive, destination):
+    """Unpack ``archive`` into ``destination``, a new directory, its paths moved there. A backup with the state database
+    restores it and turns DB mode on last: until then the directory reads as file mode, the JSON files written on disk."""
     verify_backup(archive)
     if destination.exists():
         raise ValueError("恢复目标必须是尚不存在的新目录")
+    metadata = _metadata(archive)
     destination.mkdir(parents=True, mode=0o700)
     with tarfile.open(archive, "r:gz") as tar:
         for member in tar.getmembers():
@@ -279,12 +341,19 @@ def restore_backup(archive, destination):
                 continue  # The page's database: web_selfhost.restore_db puts it back, not a state directory's restore.
             target = destination / member.name
             target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            with target.open("wb") as output:
-                output.write(tar.extractfile(member).read())
+            with tar.extractfile(member) as source, target.open("wb") as output:
+                shutil.copyfileobj(source, output, CHUNK)
             target.chmod(0o600)
-    metadata = archive.with_name(archive.name.removesuffix(".tar.gz") + ".metadata.json")
-    if metadata.exists():
-        old_root = read_json(metadata)["source_state"]
+    database = destination / STATE_DB_MEMBER
+    if "state_db" in metadata:
+        if not verify_sqlite_integrity(database, immutable=True):
+            raise ValueError("恢复出的状态库 integrity_check 不通过")
+        with contextlib.closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as conn:
+            found = conn.execute("SELECT v FROM meta WHERE k = 'schema_version'").fetchone()
+        if found is None or int(found[0]) > version.SCHEMA_VERSION:
+            raise ValueError("状态库没有表版本，或者比这个 Covey 新")
+    if metadata:
+        old_root = metadata["source_state"]
 
         def relocate(value):
             if isinstance(value, str) and value.startswith(old_root + "/"):
@@ -297,6 +366,9 @@ def restore_backup(archive, destination):
 
         for path in destination.rglob("*.json"):
             write_json(path, relocate(read_json(path)), ensure_ascii=False)
+        if "state_db" in metadata:
+            _relocate_database(database, old_root, str(destination.resolve()))
+            write_json(destination / "state" / "mode.json", {"mode": "db"})
 
 
 def backup_sets(state):
@@ -341,7 +413,7 @@ def remove_backup(name):
     """Remove one backup of ``old_backups``: its archive or leftover .tmp, manifest and metadata."""
     path = Path(name)
     base = path.name.removesuffix(".tar.gz")
-    for suffix in (".tar.gz", ".tmp", ".manifest.json", ".metadata.json"):
+    for suffix in (".tar.gz", ".tmp", ".sqlite", ".manifest.json", ".metadata.json"):
         (path.parent / (base + suffix)).unlink(missing_ok=True)
 
 

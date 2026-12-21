@@ -212,8 +212,9 @@ class Scan:
     def _read(self, *parts) -> dict:
         if self.state_dir is None:
             return {}
+        from covey.core import state_router  # Only with a state directory: the commit check loads this module alone.
         try:
-            data = json.loads(self.state_dir.joinpath(*parts).read_text(encoding="utf-8"))
+            data = json.loads(state_router.read_text(self.state_dir.joinpath(*parts)))
         except (OSError, ValueError):
             return {}
         return data if isinstance(data, dict) else {}

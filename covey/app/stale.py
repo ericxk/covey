@@ -21,6 +21,7 @@ from covey.core.locks import resource_lock, topic_lock
 from covey.core.stale import STALE_QUESTION_STATES, STALE_NOTE, UNDELIVERED_LAUNCH_NOTE
 from covey.core.statuses import OPEN_FORMS, WORKTREE_STATUS
 from covey.core.run_dir import run_dir, runner_alive
+from covey.core import state_router
 from covey.core.state import read_json, utc_now_iso
 from covey.core.store import directory_store, transition_question
 from covey.core.topics import load_topic
@@ -127,7 +128,7 @@ def _close_launch(gateway, ctx, topic_id, chat_id, keys, undelivered=frozenset()
     if not waiting() <= set(keys):
         return []  # A newer message waits on the same card: the topic is in use.
     forms = []
-    for path in sorted((ctx.state_dir / "launch-forms").glob("*.json")):
+    for path in state_router.json_paths(ctx.state_dir / "launch-forms"):
         try:
             form = read_json(path)
         except (OSError, ValueError):

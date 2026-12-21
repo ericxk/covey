@@ -8,7 +8,7 @@ import hashlib
 from types import SimpleNamespace
 
 from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, REQUEUE_KIND, WITHDRAW_KIND, receipt_card, stage_line
-from covey.core import projects
+from covey.core import projects, state_router
 from covey.core.deliveries import delivery_path, read_delivery, reconcile
 from covey.cards.steer_form import closed_card, steer_form
 from covey.app.card_actions import action_value
@@ -138,7 +138,7 @@ class SteerForms:
         which no longer runs by itself; the receipt is on this form, the queued card says where it went."""
         source = event.get("message_id", "")
         mapping = ctx.state_dir / "browse-cards" / (self.voice.safe_key(source) + ".json")
-        saved_card = read_json(mapping) if source and mapping.exists() else {}
+        saved_card = read_json(mapping, default={}) if source else {}
         if saved_card.get("topic_id") != ctx.topic_id or saved_card.get("chat_id") != chat:
             raise ValueError("补充卡片已失效，请从排队消息的卡片重新打开")
         text = str(fields.get("supplement") or "").strip()
@@ -157,7 +157,7 @@ class SteerForms:
     def submit_steer_form(self, ctx, chat, event, raw, fields, mid):
         source = event.get("message_id", "")
         mapping = ctx.state_dir / "browse-cards" / (self.voice.safe_key(source) + ".json")
-        saved_card = read_json(mapping) if source and mapping.exists() else {}
+        saved_card = read_json(mapping, default={}) if source else {}
         if saved_card.get("topic_id") != ctx.topic_id or saved_card.get("chat_id") != chat:
             raise ValueError("补充卡片已失效，请从当前任务卡重新打开")
         delivery_id = "steer-form-" + source
@@ -221,7 +221,7 @@ class SteerForms:
         for source in forms:
             token = hashlib.sha256(f"{ctx.topic_id}-steer-form-{source}".encode()).hexdigest()
             sent = ctx.state_dir / "interaction-deliveries" / (token + ".json")
-            if sent.exists() and read_json(sent).get("status") != "refused":
+            if state_router.exists(sent) and read_json(sent).get("status") != "refused":
                 continue  # That card already shows its receipt.
             try:
                 self.messenger.publish_card(ctx, job.chat_id, "steer-closed-" + source, closed, source_message=source, update_only=True, voice=self.voice)

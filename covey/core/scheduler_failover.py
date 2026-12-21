@@ -10,7 +10,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.core import butler_settings, gateways, model_route, quota
+from covey.core import butler_settings, gateways, model_route, quota, state_router
 from covey.core.limit_reset import cooldown_words, remaining_words, reset_clock
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
@@ -348,7 +348,7 @@ def note_hit(state_dir, streak_key: str, job_key: str, now: float) -> int:
 def clear_streak(state_dir, harness: str, model: str) -> None:
     """Clear rate-limit streak for ``(harness, model)`` after a healthy scheduler turn."""
     pool_key = pool_identity(state_dir, harness, model)["key"]
-    if not pool_key or not path(state_dir).exists():
+    if not pool_key or not state_router.exists(path(state_dir)):
         return
     with resource_lock(LOCK_NAME, state_dir):
         try:
@@ -487,7 +487,7 @@ def restore(state_dir, reason: str = "manual", now: float | None = None) -> dict
 
 def clear_if_primary_changed(state_dir, primary: dict, backup: dict | None = None) -> bool:
     """Deactivate failover if the owner edited the primary or backup scheduler config."""
-    if not path(state_dir).exists():
+    if not state_router.exists(path(state_dir)):
         return False
     saved = read(state_dir)
     if saved.get("active") is not True:
@@ -507,7 +507,7 @@ def _on_settings_changed(state_dir, before, after) -> None:
         return
     if before.fallback == after.fallback and before.worker_failover == after.worker_failover:
         return
-    if path(state_dir).exists():
+    if state_router.exists(path(state_dir)):
         restore(state_dir, reason="backup_changed")
 
 

@@ -640,11 +640,7 @@ class Ledger:
             self._wal_gen = raw_gen if isinstance(raw_gen, int) and not isinstance(raw_gen, bool) and raw_gen >= 0 else 0
             self._need_snapshot = (meta is None) or (not same)
             if not same:
-                state_adapter.call(self.state_dir, "table.delete", {
-                    "table": "client_ops",
-                    "where": {"scope": "web_op"},
-                    "quiet": True,
-                })
+                state_adapter.call(self.state_dir, "client_op.delete", {"scope": "web_op", "all": True})
                 state_adapter.kv_put(self.state_dir, "web", "inbox_meta", {"base_url": base_url, "wal_gen": 0}, quiet=True)
             return
         data = read_object(self.path)
@@ -807,10 +803,9 @@ class Ledger:
                 quiet=True,
             )
             self._need_snapshot = False
-        now = time.time()
         ops: list[dict] = []
         if pruned:
-            ops.append({"op": "delete", "args": {"table": "client_ops", "where": {"scope": "web_op", "op_id": {"in": pruned}}, "quiet": True}})
+            ops.append({"op": "client_op_delete", "args": {"scope": "web_op", "op_ids": pruned}})
         if entry is None:
             targets = [(name, row) for name, row in self.ops.items() if name not in self._ephemeral]
         elif entry.get("op") == "set":
@@ -822,25 +817,14 @@ class Ledger:
         for op_id, row in targets:
             status = "acked" if row.get("acked") else state_codecs.as_str(row.get("state"), "done") or "done"
             ops.append({
-                "op": "upsert",
+                "op": "client_op_put",
                 "args": {
-                    "table": "client_ops",
-                    "row": {
-                        "scope": "web_op",
-                        "op_id": op_id,
-                        "req_hash": "",
-                        "status": status,
-                        "holder_pid": 0,
-                        "holder_start": 0,
-                        "holder_boot": "",
-                        "fate": state_codecs.as_str(row.get("message"), ""),
-                        "result_rev": 0,
-                        "result_seq": state_codecs.as_int(row.get("seq"), 0),
-                        "result_json": state_codecs.compact_json(row),
-                        "created_at": now,
-                        "expires_at": 0.0,
-                    },
-                    "quiet": True,
+                    "scope": "web_op",
+                    "op_id": op_id,
+                    "status": status,
+                    "fate": state_codecs.as_str(row.get("message"), ""),
+                    "result_seq": state_codecs.as_int(row.get("seq"), 0),
+                    "result_json": state_codecs.compact_json(row),
                 },
             })
         for start in range(0, len(ops), 200):

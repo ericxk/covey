@@ -42,7 +42,7 @@ from pathlib import Path
 from covey.app.panels.weekly_usage import (asked_at, asked_records, counted, created_at, ended, harness_of, job_tokens,
                                           remember, topic_kind, use_of)
 from covey.cards.weekly_usage import total_tokens
-from covey.core import job_archive, metrics, projects, report_style, topic_repos, topics, turn_source
+from covey.core import file_cache, job_archive, metrics, projects, report_style, state_router, topic_repos, topics, turn_source
 from covey.core.jobs import jobs_dir
 from covey.core.model_names import model_name
 from covey.core.state import read_object
@@ -240,8 +240,13 @@ def place_of(state_dir, topic_id, chat_id, recheck=True, names=None) -> Place:
     kept, stamp, failed = _places.get(key), None, False
     try:
         if kept is None or recheck:
-            stat = path.stat()
-            stamp = (stat.st_mtime_ns, stat.st_size)
+            if state_router.is_routed(path):  # A topics row in DB mode: its content's stamp.
+                stamp = file_cache.stamp(path)
+                if stamp is None:
+                    raise FileNotFoundError(str(path))
+            else:
+                stat = path.stat()
+                stamp = (stat.st_mtime_ns, stat.st_size)
     except (FileNotFoundError, NotADirectoryError):
         pass  # No topic.json: a topic with nothing in it.
     except OSError:

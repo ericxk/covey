@@ -30,6 +30,42 @@ class Unreachable(OSError):
     """No answer came: no service took the request, or the connection failed before its answer."""
 
 
+class Uncertain(Unreachable):
+    """The request went out whole but no answer came back: the service may have done it. A write that is not safe to do
+    twice (``replay_safe``) is not sent again on its own; the caller decides."""
+
+
+# Ops that read, or whose second run leaves what the first left (or, for counters, only a gap): asked again on their
+# own after an answer that never came. client_op.claim is here because the service hands a holder its own claim back.
+_REPLAY_SAFE = frozenset({
+    "ping", "status", "kv.get", "kv.list", "table.get", "table.list", "table.count", "meta.get", "changes.since",
+    "changes.watch", "kv.put", "kv.delete", "meta.put", "meta.next_seq", "meta.raise_seq", "client_op.claim",
+    "client_op.finish", "client_op.put", "client_op.delete", "topic.mark_seen", "channel.delete",
+})
+
+
+def _step_replay_safe(op: str, args: dict) -> bool:
+    if op in ("table.upsert", "table.delete"):
+        return args.get("expect_rev") is None
+    if op == "channel.upsert":
+        row = args.get("row") if isinstance(args.get("row"), dict) else {}
+        return bool(row.get("message_id")) or args.get("match_empty_msg", True) is not False
+    return op in _REPLAY_SAFE
+
+
+def replay_safe(op: str, args: dict) -> bool:
+    """Whether ``op`` may be sent again when its first answer was lost after the request went out."""
+    if op != "tx.batch":
+        return _step_replay_safe(op, args)
+    steps = args.get("ops") if isinstance(args.get("ops"), list) else []
+    names = {"upsert": "table.upsert", "delete": "table.delete", "channel_upsert": "channel.upsert",
+             "meta_next_seq": "meta.next_seq", "meta_raise_seq": "meta.raise_seq", "meta_put": "meta.put",
+             "client_op_claim": "client_op.claim", "client_op_finish": "client_op.finish",
+             "client_op_put": "client_op.put", "client_op_delete": "client_op.delete", "topic_mark_seen": "topic.mark_seen"}
+    return all(isinstance(step, dict) and isinstance(step.get("args"), dict)
+               and _step_replay_safe(names.get(step.get("op"), ""), step["args"]) for step in steps)
+
+
 class Refused(Exception):
     """The service answered with an error: ``code`` (wire.CODES), its message and optional structured ``detail``."""
 
@@ -72,11 +108,17 @@ def _send_and_read(sock: socket.socket, frame: bytes, request_id: int, timeout: 
     try:
         sock.settimeout(timeout)
         sock.sendall(frame)
+    except OSError as exc:
+        # A frame is length-prefixed: one that did not go out whole is never read as a request.
+        raise Unreachable(f"{type(exc).__name__}: {exc}") from None
+    try:
         raw = wire.receive(sock)
     except wire.TooLarge:
         raise
     except (OSError, ValueError) as exc:
-        raise Unreachable(f"{type(exc).__name__}: {exc}") from None
+        raise Uncertain(f"{type(exc).__name__}: {exc}") from None
+    if raw is None or raw.get("id") != request_id:
+        raise Uncertain("the connection ended, or answered another request")
     return parse(raw, request_id)
 
 
@@ -221,6 +263,9 @@ class Client:
         sock = connect(self.path, timeout)
         try:
             introduce(sock, self.role, self.release, timeout, proto_min=self.proto_min, proto_max=self.proto_max)
+        except Uncertain as exc:
+            sock.close()
+            raise Unreachable(f"no answer to hello: {exc}") from None  # The request itself never went out.
         except BaseException:
             sock.close()
             raise
@@ -236,13 +281,17 @@ class Client:
 
     def call(self, op: str, args: dict | None = None, *, timeout: float = TIMEOUT, wait: float = 0.0) -> dict:
         """``op``'s result. With ``wait``, an unreachable or busy service is asked again, after a pause from 50 ms doubling
-        up to 2 s, until ``wait`` seconds have passed. Unreachable, or Refused with the service's error."""
+        up to 2 s, until ``wait`` seconds have passed; a request that went out with no answer back (Uncertain) is asked
+        again only when ``replay_safe``. Unreachable (Uncertain), or Refused with the service's error."""
         deadline, pause = time.monotonic() + wait, BACKOFF[0]
+        args = args or {}
         while True:
             try:
-                return self.once(op, args or {}, timeout)
+                return self.once(op, args, timeout)
             except (Unreachable, Refused) as exc:
                 if (isinstance(exc, Refused) and exc.code != "busy") or time.monotonic() + pause > deadline:
+                    raise
+                if isinstance(exc, Uncertain) and not replay_safe(op, args):
                     raise
             time.sleep(pause)
             pause = min(pause * 2, BACKOFF[1])

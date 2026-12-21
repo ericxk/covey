@@ -4,7 +4,7 @@ Daily maintenance finds them (core/maintenance_rules.py Stale); the Bridge close
 
 from __future__ import annotations
 
-from covey.core import waiting
+from covey.core import state_router, waiting
 from covey.core.state import DAY, epoch_seconds
 from covey.core.statuses import OPEN_FORMS, RUNNING, WAITING, WORKTREE_STATUS
 from covey.core.store import directory_store
@@ -59,12 +59,12 @@ def topic_activity(state, records):
     for name in ACTIVITY_DIRS:
         folder = state / name
         for path, record in directory_store(folder).query(where=lambda r: bool(r.get("topic_id"))) \
-                if folder.is_dir() else []:
+                if state_router.is_dir(folder) else []:
             if record.get("updated_at") is not None:
                 seen(record["topic_id"], max(_when(record.get("updated_at")), _when(record.get("created_at", 0))))
                 continue
             try:
-                seen(record["topic_id"], path.stat().st_mtime)
+                seen(record["topic_id"], state_router.mtime(path))
             except OSError:
                 continue
     return latest
@@ -81,7 +81,7 @@ def stale_records(state, records, live, now, days=STALE_DAYS):
     it is surfaced for cleanup so it cannot deadlock the topic queue indefinitely."""
     jobs = {r["key"]: r for r in records if r.get("key")}
     folder = state / "questions"
-    questions = [q for _, q in directory_store(folder).query()] if folder.is_dir() else []
+    questions = [q for _, q in directory_store(folder).query()] if state_router.is_dir(folder) else []
     open_questions = [q for q in questions if q.get("status") in STALE_QUESTION_STATES and q.get("token")]
     topics = topic_activity(state, records)
     cutoff = now - days * DAY
@@ -135,7 +135,7 @@ def _launch_forms(state, now):
     startable, failed = set(), set()
     found = directory_store(folder).query(
         where=lambda r: r.get("status") in OPEN_FORMS | {WORKTREE_STATUS, "publishing", "delivery_failed"}) \
-        if folder.is_dir() else []
+        if state_router.is_dir(folder) else []
     for path, form in found:
         where, status = (form.get("topic_id"), form.get("chat_id")), form.get("status")
         if status == "delivery_failed":
@@ -143,7 +143,7 @@ def _launch_forms(state, now):
             continue
         if status == "publishing":
             try:
-                if path.stat().st_mtime < now - DAY:
+                if state_router.mtime(path) < now - DAY:
                     continue
             except OSError:
                 continue

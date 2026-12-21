@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import gzip
 import hashlib
-import json
 import os
 import re
 import shutil
@@ -26,7 +25,8 @@ from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
 from covey.core.paths import data_home_for, service_root, tmpdir_override, worktree_root_override
 from covey.core.process import paths_in_commands, paths_in_use
-from covey.core import bg, desk_state, group_reply, job_archive, memstore, project_library, project_memory, topic_pins, ui_samples, web_sync
+from covey.core import (bg, desk_state, group_reply, job_archive, memstore, project_library, project_memory, state_adapter,
+                        state_router, topic_pins, ui_samples, web_sync)
 from covey.core.projects import CANCELLED, DONE, valid_id
 from covey.core.proxy import BATCH_TRANSITIONS
 from covey.core.run_dir import RUNS, runner_alive, runner_info
@@ -34,6 +34,7 @@ from covey.core.stale import STALE_DAYS, stale_records
 from covey.core.state import DAY, Unreadable, epoch_seconds, read_object
 from covey.core.statuses import ENDED, NOT_ENDED
 from covey.core.store import JOURNAL, JOURNALED, directory_store
+from covey.core.topics import topic_exists
 from covey.core.trace_store import compress_trace, trace_path
 
 
@@ -119,6 +120,23 @@ def _touched(path):
     info = os.lstat(path)
     times = [info.st_mtime, info.st_ctime] + ([info.st_atime] if stat.S_ISREG(info.st_mode) else [])
     return max(times)
+
+
+def _unchanged_since(path, cutoff):
+    """``_untouched_since``; a record a DB-mode state directory keeps in the 状态服务 has no file: its last write
+    (state_router.mtime, 0 without the row, when what reads it next finds nothing either)."""
+    return state_router.mtime(path) < cutoff if state_router.is_routed(path) else _untouched_since(path, cutoff)
+
+
+def _routed_due(path, cutoff, now) -> bool:
+    """A DB-mode row of a scratch folder (Temporary) is due: an idempotency entry (client_ops) when it expired, as it was
+    given a lifetime when written (state_codecs.CLIENT_OP_DIRS; its text carries no time, so its last write cannot say);
+    any other when last written before ``cutoff``. The service keeps no time a row was read: this goes by writes only."""
+    state, target = state_router.route_path(path)
+    if target.route_kind == "client_op":
+        row = state_adapter.read_client_op(state, target.sub_kind, target.key)
+        return row is not None and 0 < float(row.get("expires_at") or 0) < now
+    return state_router.mtime(path) < cutoff
 
 
 def _untouched_since(path, cutoff):
@@ -224,7 +242,7 @@ class Run:
     @cached_property
     def records(self):
         folder = self.state / "jobs"
-        return [r for _, r in directory_store(folder).query()] if folder.is_dir() else []
+        return [r for _, r in directory_store(folder).query()] if state_router.is_dir(folder) else []
 
     @cached_property
     def runners(self):
@@ -317,6 +335,8 @@ class Checkpoints(_Locked):
     title = "压缩检查点（转 .json.gz）"
 
     def select(self, run):
+        if state_adapter.is_db_mode(run.state):
+            return []  # A checkpoint is a row of the 状态服务 there: no file to gzip (nor one left from before the import).
         found, cutoff = [], run.cutoff(self.days)
         for record in run.records:
             if record.get("status") in NOT_ENDED:
@@ -412,6 +432,9 @@ class Temporary(Rule):
     folders = ("tmp", "artifact-upload", "inbound-messages", "proxy/shots", "main-thread/opened", "main-thread/opened-calls",
                "main-thread/relays", "main-thread/dispatch", "main-thread/tracks", "answer-cards", "stranger-replies",
                "event-spool", "turn-ends", "fold-cards", "skill-scope")
+    # A folder of rows in DB mode only: in file mode main-thread/relays/questions is a part of a relays/ entry, which goes
+    # with it.
+    routed_only = ("main-thread/relays/questions",)
     title = "删除 tmp/、artifact-upload/、proxy/shots/ 条目"
 
     def select(self, run):
@@ -448,7 +471,11 @@ class Temporary(Rule):
                 dirs.append(cand)
         live_keys = run.live
         active_bg_names = {Path(p).name for p in bg.active_run_dirs(run.state)}
-        for folder in dirs:
+        routed_only = [run.state / name for name in self.routed_only] if state_adapter.is_db_mode(run.state) else []
+        for folder in dirs + routed_only:
+            if state_router.route_directory(folder) is not None:  # The 状态服务's rows: no process works in one.
+                found += [str(p) for p in state_router.json_paths(folder) if _routed_due(p, cutoff, run.now)]
+                continue
             old = [p for p in sorted(folder.iterdir()) if not p.is_symlink() and _untouched_since(p, cutoff)] \
                 if folder.is_dir() else []
             if runs_log_dir is not None and folder == runs_log_dir:
@@ -461,6 +488,10 @@ class Temporary(Rule):
         used = {}
         for name in plan[self.keys[0]]:
             path = Path(name)
+            if state_router.is_routed(path):
+                if _routed_due(path, run.cutoff(self.days), run.now):
+                    state_router.unlink(path)
+                continue
             if path.parent not in used:
                 used[path.parent] = paths_in_use(path.parent)
             if path not in used[path.parent] and _untouched_since(path, run.cutoff(self.days)):
@@ -525,18 +556,15 @@ class ProxyBatches(Rule):
         return f"删除 {self.days} 天前已结束的代答批次"
 
     def select(self, run):
-        folder = run.state / "proxy" / "batches"
         cutoff = run.cutoff(self.days)
-        if not folder.is_dir():
-            return []
-        return [str(p) for p in sorted(folder.glob("*.json"))
-                if not p.is_symlink() and _untouched_since(p, cutoff) and _ended_batch(p)]
+        return [str(p) for p in state_router.json_paths(run.state / "proxy" / "batches")
+                if not p.is_symlink() and _unchanged_since(p, cutoff) and _ended_batch(p)]
 
     def apply(self, run, plan):
         for name in plan[self.keys[0]]:
             path = Path(name)
-            if _ended_batch(path) and _untouched_since(path, run.cutoff(self.days)):
-                path.unlink(missing_ok=True)
+            if _ended_batch(path) and _unchanged_since(path, run.cutoff(self.days)):
+                state_router.unlink(path)
 
 
 class ProjectRecords(Rule):
@@ -547,26 +575,29 @@ class ProjectRecords(Rule):
     title = "删除已结束的专项记录（projects/）"
 
     def select(self, run):
-        folder, cutoff = run.state / "projects", run.cutoff(self.days)
-        if not folder.is_dir():
-            return []
-        return [str(p) for p in sorted(folder.glob("*.json"))
-                if valid_id(p.stem) and not p.is_symlink() and _untouched_since(p, cutoff) and _ended_project(p)]
+        cutoff = run.cutoff(self.days)
+        return [str(p) for p in state_router.json_paths(run.state / "projects")
+                if valid_id(p.stem) and not p.is_symlink() and _unchanged_since(p, cutoff) and _ended_project(p)]
 
     def apply(self, run, plan):
         for name in plan[self.keys[0]]:
             path = Path(name)
-            if valid_id(path.stem) and _ended_project(path) and _untouched_since(path, run.cutoff(self.days)):
-                path.unlink(missing_ok=True)
-                _remove_tree(path.parent / path.stem)
+            if valid_id(path.stem) and _ended_project(path) and _unchanged_since(path, run.cutoff(self.days)):
+                if state_router.is_routed(path):
+                    # What projects/<id>/ holds in file mode is rows too there (its items, its memory): one transaction.
+                    state_adapter.tx_batch(run.state, [
+                        {"op": "delete", "args": {"table": "project_items", "where": {"project_id": path.stem}}},
+                        {"op": "delete", "args": {"table": "memories", "where": {"scope": "project", "scope_id": path.stem}}},
+                        {"op": "delete", "args": {"table": "projects", "key": {"project_id": path.stem}}},
+                    ])
+                else:
+                    path.unlink(missing_ok=True)
+                _remove_tree(path.parent / path.stem)  # The library's files, on disk in either mode.
 
 
 def _project_ids(state):
-    """The ids of the projects with a record in ``state``/projects (a plain file, a valid id)."""
-    folder = state / "projects"
-    if not folder.is_dir():
-        return []
-    return [p.stem for p in sorted(folder.glob("*.json")) if valid_id(p.stem) and not p.is_symlink()]
+    """The ids of the projects with a record in ``state``/projects (a plain file, or a row in DB mode; a valid id)."""
+    return [p.stem for p in state_router.json_paths(state / "projects") if valid_id(p.stem) and not p.is_symlink()]
 
 
 class ProjectLibraries(Rule):
@@ -582,7 +613,7 @@ class ProjectLibraries(Rule):
         if not folder.is_dir() or folder.is_symlink():
             return ""
         record = run.state / "projects" / f"{pid}.json"
-        if read_object(record).get("state") == DONE and _untouched_since(record, run.cutoff(self.days)) and project_library.used_bytes(run.state, pid):
+        if read_object(record).get("state") == DONE and _unchanged_since(record, run.cutoff(self.days)) and project_library.used_bytes(run.state, pid):
             return "ended"
         return "big" if project_library.used_bytes(run.state, pid) > project_library.PROJECT_LIMIT else ""
 
@@ -674,9 +705,9 @@ class TrackSessions(Rule):
         found, cutoff = [], run.cutoff(self.days)
         folder = run.state / "main-thread" / "tracks"
         root = self.projects()
-        if not folder.is_dir() or not root.is_dir():
+        if not state_router.is_dir(folder) or not root.is_dir():
             return found
-        for ledger in sorted(folder.glob("*.json")):
+        for ledger in state_router.json_paths(folder):
             record = read_object(ledger)
             session = record.get("session_id")
             if not (isinstance(session, str) and self.SESSION.fullmatch(session)
@@ -823,7 +854,7 @@ class Stale(Rule):
                  f"任务 {len(plan['stale_jobs'])} 个"]
         lines += stale_lines(state, plan, out.now)
         folder = state / "questions"
-        unconfirmed = [q for _, q in directory_store(folder).query(status="uncertain")] if folder.is_dir() else []
+        unconfirmed = [q for _, q in directory_store(folder).query(status="uncertain")] if state_router.is_dir(folder) else []
         lines.append(f"不关闭：送达未确认的问题 {len(unconfirmed)} 个（卡片保留“核查已保存回答并继续”）"
                      + "".join(f"\n  问题 {q.get('token')} 任务 #{q.get('job_id')}" for q in unconfirmed))
         return lines
@@ -855,7 +886,7 @@ class ArchiveJobs(Rule):
             *desk_state.active_bg_topics(run.state),
         }
         folder = run.state / "questions"
-        questions = [row for _, row in directory_store(folder).query()] if folder.is_dir() else []
+        questions = [row for _, row in directory_store(folder).query()] if state_router.is_dir(folder) else []
         return job_archive.select(records, run.live, run.now, days, questions, pinned=kept)
 
     def select(self, run):
@@ -888,7 +919,7 @@ class ArchiveJobs(Rule):
         for _, month in items:
             months[month] = months.get(month, 0) + 1
         folder = out.state / "jobs"
-        hot = directory_store(folder).count() if folder.is_dir() else 0
+        hot = directory_store(folder).count() if state_router.is_dir(folder) else 0
         lines = [f"{self.title}：已结束超过 {days} 天的 {len(items)} 条（每次维护最多 {job_archive.BATCH} 条）；"
                  f"jobs/ 现有 {hot} 条，挪完剩 {hot - len(items)} 条；已归档 {job_archive.archived_count(out.state)} 条"]
         if months:
@@ -990,13 +1021,10 @@ def _busy_bg_topics(state: Path) -> set[str]:
 
 def _pending_revisit_topics(state: Path) -> set[str]:
     """Topics with a pending scheduled revisit."""
-    folder = state / "revisits"
-    if not folder.is_dir():
-        return set()
     topics: set[str] = set()
     try:
-        entries = list(folder.glob("*.json"))
-    except OSError:
+        entries = state_router.json_paths(state / "revisits")
+    except OSError:  # Not listed now (a network disk, the 状态服务 not answering): none, as before.
         return topics
     for entry in entries:
         data = read_object(entry)
@@ -1006,39 +1034,9 @@ def _pending_revisit_topics(state: Path) -> set[str]:
 
 
 def _archived_topic_records(state: Path) -> dict[str, list[dict]]:
-    """Archived job metadata grouped by topic_id from ``jobs/archive/<YYYY-MM>/.manifest.jsonl``."""
-    root = job_archive.folder(state)
-    if not root.is_dir():
-        return {}
-    by_name: dict[str, tuple[str, dict]] = {}
-    try:
-        months = sorted(entry.name for entry in os.scandir(root)
-                        if job_archive.MONTH.fullmatch(entry.name) and entry.is_dir())
-    except OSError:
-        return {}
-    for month in months:
-        manifest = root / month / job_archive.MANIFEST
-        try:
-            lines = manifest.read_text(encoding="utf-8").splitlines()
-        except OSError:
-            continue
-        for line in lines:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(row, dict):
-                continue
-            name = row.get("name")
-            if not isinstance(name, str):
-                continue
-            op = row.get("op")
-            if op == "in" and isinstance(row.get("fields"), dict):
-                by_name[name] = (month, row["fields"])
-            elif op == "out" and by_name.get(name, ("",))[0] == month:
-                by_name.pop(name, None)
+    """Archived job metadata grouped by topic_id, from job_archive's listing (the manifests, or in DB mode the turns rows)."""
     by_topic: dict[str, list[dict]] = {}
-    for name, (_, fields) in by_name.items():
+    for name, fields in job_archive.archived_fields(state).items():
         tid = fields.get("topic_id")
         if isinstance(tid, str) and tid:
             by_topic.setdefault(tid, []).append({**fields, "key": name.removesuffix(".json")})
@@ -1537,10 +1535,16 @@ class DeployRuns(Rule):
         plan[self.keys[0]] = removed
 
 
+def _topic_gone(state: Path, topics_dir: Path, tid: str) -> bool:
+    """The topic a sample was taken for is gone: in DB mode its row is (its folder may never have been made), in file mode
+    its folder."""
+    return not topic_exists(state, tid) if state_adapter.is_db_mode(state) else not (topics_dir / tid).exists()
+
+
 def _active_sample_caches(state: Path) -> set[str]:
     """Relative cache paths under ``question-samples/`` still referenced by an open or unsettled question."""
     folder = state / "questions"
-    if not folder.is_dir():
+    if not state_router.is_dir(folder):
         return set()
     active: set[str] = set()
     open_states = frozenset({"pending", "set_aside", "submitting", "uncertain"})
@@ -1576,7 +1580,7 @@ class QuestionSamples(Rule):
         for topic_dir in sorted(folder.iterdir()):
             if topic_dir.is_symlink() or not topic_dir.is_dir():
                 continue
-            topic_gone = not (topics_dir / topic_dir.name).exists()
+            topic_gone = _topic_gone(run.state, topics_dir, topic_dir.name)
             for entry in sorted(topic_dir.iterdir()):
                 if entry.is_symlink() or not entry.is_file():
                     continue
@@ -1616,7 +1620,7 @@ class QuestionSamples(Rule):
             rel = f"{rel_parts[0]}/{rel_parts[1]}"
             if rel in active:
                 continue
-            topic_gone = not (topics_dir / rel_parts[0]).exists()
+            topic_gone = _topic_gone(run.state, topics_dir, rel_parts[0])
             if _untouched_since(entry, cutoff) or (topic_gone and _untouched_since(entry, orphan_cutoff)):
                 try:
                     entry.unlink(missing_ok=True)

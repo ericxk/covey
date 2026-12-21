@@ -29,7 +29,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from covey.core import file_cache, state_adapter
+from covey.core import file_cache, state_adapter, state_router
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, ensure_private_dir
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS
@@ -97,6 +97,9 @@ def _months(state, strict=False) -> list[str]:
     """The archive's month folders, oldest first; [] when there is no archive. Unless ``strict``, [] too when it cannot be
     listed now (a network disk's passing error); ``strict``, that OSError, or Unreadable when the listing says there is no
     archive while a stat finds it."""
+    if state_adapter.is_db_mode(state):  # The months the archived rows name: there is no month folder.
+        return sorted({month for month, _fields in _index(state).values()})
+
     def scan():
         with os.scandir(folder(state)) as entries:
             return sorted(entry.name for entry in entries if MONTH.fullmatch(entry.name) and entry.is_dir())
@@ -117,6 +120,39 @@ def _index(state) -> dict:
     return _listing(state)[0]
 
 
+def _db_listing(state) -> tuple[dict, bool]:
+    """``_listing`` in DB mode: the turns rows with an ``archived_month``, kept CACHE_SECONDS. Not whole when the 状态服务 did
+    not answer: what was read before stands meanwhile (as a manifest not read now does), and it is asked again next time."""
+    key, now = "db:" + str(Path(state)), time.monotonic()
+    with _guard:
+        kept = _cache.get(key)
+    if kept is not None and now - kept[0] < CACHE_SECONDS:
+        return kept[3], kept[4]
+    try:
+        rows = state_adapter.list_all(state, "turns", where={"archived_month": {"ne": ""}}, columns="summary")
+    except state_adapter.UNAVAILABLE as exc:
+        LOG.warning("archived records not listed now: %s", exc)
+        return (kept[3] if kept is not None else {}), False
+    index = {
+        f"{row['job_key']}.json": (
+            str(row["archived_month"]),
+            {
+                "topic_id": str(row.get("topic_id") or ""),
+                "chat_id": str(row.get("legacy_chat_id") or ""),
+                "job_id": int(row.get("job_id") or 0),
+                "status": str(row.get("status") or ""),
+                "request_id": str(row.get("request_id") or ""),
+                "updated_at": float(row.get("updated_at") or 0.0),
+            },
+        )
+        for row in rows
+        if row.get("job_key") and row.get("archived_month")
+    }
+    with _guard:
+        _cache[key] = (now, None, {}, index, True)
+    return index, True
+
+
 def _listing(state) -> tuple[dict, bool]:
     """(name -> (month, fields) of every record the manifests say is archived, whether every manifest was read), validated by
     archive directory and manifest file stamps so unchanged manifests are never re-parsed after CACHE_SECONDS. Not whole when
@@ -124,28 +160,7 @@ def _listing(state) -> tuple[dict, bool]:
     that says not there what a stat just found): what was read of them before stands meanwhile, and no stamp is kept of them,
     so they are read again after CACHE_SECONDS rather than taken for empty until they change."""
     if state_adapter.is_db_mode(state):
-        rows = state_adapter.list_all(
-            state,
-            "turns",
-            where={"archived_month": {"ne": ""}},
-            columns="summary",
-        )
-        index = {
-            f"{row['job_key']}.json": (
-                str(row["archived_month"]),
-                {
-                    "topic_id": str(row.get("topic_id") or ""),
-                    "chat_id": str(row.get("legacy_chat_id") or ""),
-                    "job_id": int(row.get("job_id") or 0),
-                    "status": str(row.get("status") or ""),
-                    "request_id": str(row.get("request_id") or ""),
-                    "updated_at": float(row.get("updated_at") or 0.0),
-                },
-            )
-            for row in rows
-            if row.get("job_key") and row.get("archived_month")
-        }
-        return index, True
+        return _db_listing(state)
     key, now = str(Path(state)), time.monotonic()
     with _guard:
         kept = _cache.get(key)
@@ -203,6 +218,7 @@ def _listing(state) -> tuple[dict, bool]:
 def _forget(state):
     with _guard:
         _cache.pop(str(Path(state)), None)
+        _cache.pop("db:" + str(Path(state)), None)
 
 
 def locate(state, name, strict=False) -> Path | None:
@@ -211,9 +227,11 @@ def locate(state, name, strict=False) -> Path | None:
     cannot be listed now, unless ``strict``: then OSError, as a stat that fails but for no such file is, and Unreadable when
     the listing says there is no archive while a stat finds it (``_months``). core/turn_index.py asks so: it keeps the record's
     row and looks again, rather than take a record just archived for one deleted."""
-    if state_adapter.is_db_mode(state):
-        entry = _index(state).get(name)
-        return (folder(state) / entry[0] / name) if entry is not None else None
+    if state_adapter.is_db_mode(state):  # The record's own row says: nothing a listing read a while ago may miss.
+        row = state_adapter.call(state, "table.get", {"table": "turns", "key": {"job_key": name.removesuffix(".json")},
+                                                      "columns": "summary"}).get("row")
+        month = str((row or {}).get("archived_month") or "")
+        return (folder(state) / month / name) if month else None
     index = _index(state)
     if not index and not folder(state).is_dir():
         return None
@@ -231,8 +249,8 @@ def locate(state, name, strict=False) -> Path | None:
 
 def _read(path) -> dict | None:
     found = file_cache.read_object_cached(path, copy_result=True)
-    if found:
-        return found
+    if found or state_router.is_routed(path):  # A row of the 状态服务: there is no file to read it from instead.
+        return found or None
     try:
         value = json.loads(file_cache.retry_transient(lambda: Path(path).read_text(encoding="utf-8")))
     except (OSError, ValueError):
@@ -428,7 +446,7 @@ def restore(state, name) -> bool:
     """Put the archived record jobs/``name`` (and its process record) back in jobs/ before it is written: a writer of
     core/jobs.py or core/trace_store.py would otherwise write a new record beside it with only its own fields. Whether one
     came back; nothing to do (one stat) when there is no archive."""
-    if not _index(state) and not folder(state).is_dir():
+    if not state_adapter.is_db_mode(state) and not _index(state) and not folder(state).is_dir():
         return False
     return _restore_name(state, name)
 
@@ -496,6 +514,11 @@ def entries(state) -> tuple[dict[str, str], bool]:
     return {name: month for name, (month, _) in index.items()}, whole
 
 
+def archived_fields(state) -> dict[str, dict]:
+    """name -> the fields the manifests (in DB mode the turns rows) keep of every archived record, nothing read (``_listing``)."""
+    return {name: fields for name, (_month, fields) in _listing(state)[0].items()}
+
+
 def changed(state) -> dict[str, tuple[str, float | None]]:
     """name -> (month, its last change in epoch seconds as its manifest line says, None when it does not) of every archived
     record, nothing read (``_listing``): the web page's 用量 (app/panels/weekly_usage.py archived_uses) reads only the ones
@@ -507,6 +530,14 @@ def unarchive_all(state, say=lambda line: None) -> int:
     """Every archived record back in jobs/ (covey_maintenance.py --unarchive), before a release that does not know the archive
     runs here (scripts/deploy_bridge.sh refuses it until then). How many came back; it can be stopped and run again."""
     moved = 0
+    if state_adapter.is_db_mode(state):  # The archived rows, by the listing: there are no month folders to scan.
+        for name, (month, _fields) in sorted(_index(state).items()):
+            if _bring_back(state, name, month):
+                _settled(state, [name])
+                moved += 1
+            else:
+                say(f"没挪回 {month}/{name}：它不在了")
+        return moved
     for month in _months(state):
         try:
             with os.scandir(folder(state) / month) as entries:

@@ -46,7 +46,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import attention_briefing, attention_scan, failure, local_paths, self_drive
+from covey.core import attention_briefing, attention_scan, failure, local_paths, self_drive, state_router
 from covey.core.quiet_hours import ZONE
 from covey.core.scan_io import (CHANNEL, DOC_TOKEN, EMAIL, FEISHU_ID, IPV4, PHONE, READ_SECONDS, RESOURCE, TOKEN, Reads,
                                 as_number, epoch, job_names, read_json, redact, short_path)
@@ -281,7 +281,7 @@ def read_jobs(folder: Path, since: float, reads: Reads, index: dict | None) -> t
 
     def one(name):
         try:
-            raw = json.loads((folder / name).read_bytes())
+            raw = json.loads(state_router.read_text(folder / name))
         except FileNotFoundError:  # Archived or replaced since it was listed.
             return None
         except (OSError, ValueError):

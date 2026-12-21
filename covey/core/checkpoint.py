@@ -194,8 +194,15 @@ def read_checkpoint_bytes(path: Path) -> bytes | None:
         handled, text = state_router.read_routed_text(target)
     except FileNotFoundError:
         return None
+    except state_adapter.UNAVAILABLE as exc:  # As a read the disk failed: logged, nothing read this time.
+        LOG.warning("checkpoint read failed (state service %s): %s", type(exc).__name__, target.name)
+        return None
     if handled:
-        return text.encode("utf-8")
+        raw = text.encode("utf-8")
+        if len(raw) > MAX_CHECKPOINT_BYTES:
+            LOG.warning("checkpoint refused (too large: %d > %d bytes): %s", len(raw), MAX_CHECKPOINT_BYTES, target.name)
+            return None
+        return raw
     try:
         return _read_checkpoint_bytes_with_stat(target)[0]
     except Unreadable:
@@ -219,8 +226,14 @@ def load_checkpoint(path: Path) -> dict:
         handled, found = state_router.read_routed_json(target)
     except FileNotFoundError:
         return {}
+    except state_adapter.UNAVAILABLE as exc:  # Not read now, not absent: the index keeps the row and reads it again.
+        LOG.warning("checkpoint read failed (state service %s): %s", type(exc).__name__, target.name)
+        raise Unreadable(f"{target.name}: the state service did not answer ({type(exc).__name__})") from exc
     if handled:
-        return found if isinstance(found, dict) else {}
+        if not isinstance(found, dict):
+            LOG.warning("checkpoint refused (not a JSON object): %s", target.name)
+            return {}
+        return found
     if _skip_hit(target, ("bytes", "json")):
         return {}
     raw, info = _read_checkpoint_bytes_with_stat(target)
