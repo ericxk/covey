@@ -64,7 +64,8 @@ OPEN = "开个话题，"
 _TOPICS = ("把主目录过一遍，用三句话说清它是做什么的", "读一下主目录，列三个我可以先了解的部分，问我先看哪个")
 EXAMPLES = (OPEN + _TOPICS[0], OPEN + _TOPICS[1], "现在有哪些事在等我？菜单「看板」怎么看")
 TOPIC_EXAMPLES = (*_TOPICS, "Covey 能帮我做什么？举三个例子")
-REASONS = {"authentication": "没登录", "executable_missing": "找不到命令"}  # app/availability.py local_check reasons.
+# app/availability.py local_check reasons (dsh's gateway without its key, or none, is the last).
+REASONS = {"authentication": "没登录", "executable_missing": "找不到命令", "gateway_not_ready": "模型网关没准备好"}
 
 
 def harnesses(apps, runtime) -> tuple[list, list]:

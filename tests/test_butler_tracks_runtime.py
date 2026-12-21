@@ -936,7 +936,8 @@ class StoppedReplyTest(TracksCase):
         from covey.core.result import ExecutionOutcome
         outcome = ExecutionOutcome("cancelled", "cancelled", True, True, True, False, "a" * 64)
         result = SimpleNamespace(text="Reply 1", session_id="sid", is_error=False, outcome=outcome,
-                                 public_reply=SimpleNamespace(fingerprint="a" * 64, session_id="sid"))
+                                 public_reply=SimpleNamespace(fingerprint="a" * 64, session_id="sid"),
+                                 refused_before_start=False)
         job = SimpleNamespace(cancel_event=threading.Event(), interrupted=False, topic_id=topic, chat_id=CHAT,
                               cancel_requested_by=by, session_id="", result_backend="claude", model="m",
                               native_session_claims=set())

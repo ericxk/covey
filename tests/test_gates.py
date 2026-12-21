@@ -255,7 +255,7 @@ class ReadersTest(unittest.TestCase):
                 mock.patch("covey.backends.agy.accounts.configured", return_value=True), \
                 mock.patch("covey.backends.agy.accounts.refusal",
                            return_value={"detail": "两个号的 gemini 额度都用完了", "reset_at": 0.0, "group": "gemini"}):
-            found = availability.evaluate(state, "agy", "gemini-4-neon", ctx=make_context(Path(state)),
+            found = availability.evaluate(state, "agy", "", ctx=make_context(Path(state)),
                                           backend=AntigravityBackend(), caller="assist")
             self.assertEqual((found.usable, found.code), (False, "quota_exhausted"))
         assist.forget()

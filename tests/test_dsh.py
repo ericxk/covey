@@ -228,7 +228,8 @@ class DshTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "个人密钥未配置"):
             self.backend.run(RunRequest(self.ctx, "x"))
         self.assertFalse((self.root / "record.json").exists())
-        self.assertEqual(local_check("dsh", self.ctx)["reason"], "authentication")
+        # Its gateway without a key, said as such by every caller (app/availability.py), never as a missing sign-in.
+        self.assertEqual(local_check("dsh", self.ctx)["reason"], "gateway_not_ready")
 
     def test_each_step_says_the_context_the_next_request_starts_from_and_no_window(self):
         seen = []

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,10 +15,13 @@ from support import make_context
 from support.assist import harness_app, topics_with
 from covey.app import assist, availability
 from covey.app.launch import harness_switch
-from covey.app.turns import scheduler_failover
+from covey.app.turns import scheduler_failover, turn_settle, worker_failover
 from covey.backends.agy import accounts as agy_accounts
 from covey.backends.agy.bridge import AntigravityBackend
-from covey.core import butler_settings, gates, gateways, plugin_gateways, quota_hold
+from covey.core import (butler_settings, failure, gates, gateways, model_route, plugin_cache, plugin_gateways,
+                        quota_hold, same_account)
+from covey.core.harness import RunResult
+from covey.core.result import ExecutionOutcome
 from covey.core.state import write_json
 
 NOW = 1_800_000_000.0
@@ -55,6 +59,8 @@ class Case(unittest.TestCase):
         self.addCleanup(assist.forget)
         plugin_gateways.forget_resolved()
         self.addCleanup(plugin_gateways.forget_resolved)
+        same_account.forget()
+        self.addCleanup(same_account.forget)
         patcher = mock.patch.dict(os.environ, {"FLUX_KEY": "fake-flux-key"})
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -330,6 +336,302 @@ class AssistTest(Case):
             self.assertFalse(hasattr(assist, name), name)
         for name in ("usable", "unusable_reason", "NOT_NOW"):
             self.assertFalse(hasattr(availability, name), name)
+
+
+class DeviceTest(Case):
+    """A device's Harness is judged by what the device said alone: none of this machine's routes, recent outcomes, held
+    quotas, gateways or backend refusals, and nothing either side keeps answers for the other."""
+
+    def test_nothing_of_this_machine_stops_a_device(self):
+        self.gateways_are(FLUX)
+        quota_hold.note(self.state, FLUX, "quota exceeded. Resets at 2030-01-01T00:00:00Z", now=NOW - 10)
+        self.seen(row("claude", "claude-opus-4-6", "quota_exhausted"))
+        said = {"status": "configured", "scope": "device_preflight"}
+        with mock.patch.object(availability, "device_check", return_value=said), \
+                mock.patch.object(model_route, "resolve_route", side_effect=AssertionError("this machine's route")):
+            for harness, model, caller, mode in (("codex", "remotegw/m1", "task", "preflight"),
+                                                 ("codex", "flux/m1", "task", "preflight"),
+                                                 ("claude", "claude-opus-4-6", "failover", "preflight"),
+                                                 ("claude", "claude-opus-4-6", "handoff", "fast"),
+                                                 ("claude", "claude-opus-4-6", "switch_hint", "fast")):
+                with self.subTest(model=model, caller=caller):
+                    ctx = make_context(self.state, state_dir=self.state, model=model, device="gpu1")
+                    self.assertTrue(availability.evaluate(self.state, harness, model, ctx=ctx, mode=mode, caller=caller,
+                                                          now=NOW).usable)
+
+    def test_a_devices_answer_is_never_kept_for_this_machine_nor_this_machines_for_a_device(self):
+        backend = AntigravityBackend()
+        here = make_context(self.state, state_dir=self.state, model="gemini-4-neon")
+        there = make_context(self.state, state_dir=self.state, model="gemini-4-neon", device="gpu1")
+        with mock.patch.object(agy_accounts, "configured", return_value=False), \
+                mock.patch.object(agy_accounts, "holding", return_value=None), \
+                mock.patch("covey.core.agy_home.signed_in", return_value=False):
+            self.assertTrue(availability.evaluate(self.state, "agy", "gemini-4-neon", ctx=there, backend=backend,
+                                                  mode="preflight", caller="task", now=NOW).usable)
+            found = availability.evaluate(self.state, "agy", "gemini-4-neon", ctx=here, backend=backend, caller="assist",
+                                          now=NOW)
+            self.assertEqual((found.usable, found.code), (False, "authentication_error"))
+            self.assertTrue(availability.evaluate(self.state, "agy", "gemini-4-neon", ctx=there, backend=backend,
+                                                  caller="assist", now=NOW).usable)
+
+
+class AntigravityDefaultModelTest(Case):
+    """Antigravity's own default model ('') is held as a named one: the accounts' refusal, a single login's held quota,
+    accounts none of which can sign a turn; the context the check reads names the model asked, never the one the
+    Harness's context had."""
+
+    def test_the_default_model_meets_the_accounts_refusal_and_a_held_quota(self):
+        self.gateways_are(FLUX)
+        backend = AntigravityBackend()
+        refusal = {"detail": "Antigravity 的 2 个号的 Gemini 额度都用完了", "reset_at": NOW + 3600, "group": "gemini"}
+        for had in ("", "flux/gemini-4-neon"):
+            ctx = make_context(self.state, state_dir=self.state, model=had)
+            with self.subTest(had=had):
+                assist.forget()
+                with mock.patch.object(agy_accounts, "configured", return_value=True), \
+                        mock.patch.object(agy_accounts, "refusal", return_value=refusal):
+                    found = availability.evaluate(self.state, "agy", "", ctx=ctx, backend=backend, caller="assist",
+                                                  now=NOW)
+                self.assertEqual((found.usable, found.code, found.reset_at), (False, "quota_exhausted", NOW + 3600))
+                assist.forget()
+                with mock.patch.object(agy_accounts, "configured", return_value=False), \
+                        mock.patch("covey.core.agy_home.signed_in", return_value=True), \
+                        mock.patch.object(agy_accounts, "holding", return_value={"reset_at": NOW + 3600}):
+                    found = availability.evaluate(self.state, "agy", "", ctx=ctx, backend=backend, caller="assist",
+                                                  now=NOW)
+                self.assertEqual((found.usable, found.code), (False, "quota_exhausted"))
+
+    def test_accounts_none_of_which_is_signed_in_refuse_a_turn(self):
+        backend = AntigravityBackend()
+        ctx = make_context(self.state, state_dir=self.state, model="")
+        signed_out = agy_accounts.Account(name="acc1", home=self.state / "acc1")
+        paused = agy_accounts.Account(name="acc2", home=self.state / "acc2")
+        records = agy_accounts.Records(ctx.state_dir).folder / "state.json"
+        write_json(records, {"paused": {"acc2": NOW - 60}})
+        with mock.patch.object(agy_accounts, "load", return_value=agy_accounts.Accounts([signed_out, paused])), \
+                mock.patch.object(agy_accounts, "signed_in", side_effect=lambda home: home.name == "acc2"):
+            for model in ("", "gemini-4-neon"):
+                with self.subTest(model=model):
+                    assist.forget()
+                    found = availability.evaluate(self.state, "agy", model, ctx=ctx, backend=backend, caller="assist",
+                                                  now=NOW)
+                    self.assertEqual((found.usable, found.code, found.reason),
+                                     (False, "authentication_error", "backend_refusal"))
+                    self.assertIn("登录", found.detail)
+            # The paused one taken back: the turn starts.
+            write_json(records, {})
+            assist.forget()
+            self.assertTrue(availability.evaluate(self.state, "agy", "", ctx=ctx, backend=backend, caller="assist",
+                                                  now=NOW).usable)
+
+
+class HotPathTest(Case):
+    """``mode="fast"`` starts nothing and waits on nothing: no adapter command (a gateway's readiness, the same-account
+    fold of a route), no extension's model list, no file the caller does not show; a lead's wake reads the quota alone."""
+
+    def test_a_leads_wake_reads_the_quota_alone(self):
+        self.gateways_are(FLUX)
+        with mock.patch.object(model_route, "resolve_route", side_effect=AssertionError("a route resolved")):
+            self.assertTrue(availability.evaluate(self.state, "codex", "flux/gpt-x", caller="lead_wake", now=NOW).usable)
+
+    def test_the_hot_path_reads_the_kept_same_account_fold_and_never_asks_a_gateway(self):
+        self.gateways_are(FLUX)
+        own = ("https://flux.invalid", "fake-digest")
+        with mock.patch.object(same_account, "own_login", return_value=own), \
+                mock.patch.object(same_account, "gateway_login", return_value=own) as asked:
+            for caller in ("assist", "switch_hint", "handoff"):
+                with self.subTest(caller=caller):
+                    found = availability.evaluate(self.state, "claude", "flux/claude-opus-4-6", runtime=watched(),
+                                                  caller=caller, now=NOW)
+                    self.assertTrue(found.usable, found)
+            self.assertEqual(asked.call_count, 0)
+            found = availability.evaluate(self.state, "claude", "flux/claude-opus-4-6", mode="preflight", caller="task",
+                                          now=NOW)
+            self.assertTrue(found.route.shares_native_account)
+            self.assertEqual(asked.call_count, 1)
+            # What the start found is what the hot path reads now, at any age.
+            with mock.patch("time.monotonic", return_value=availability.time.monotonic() + 3600):
+                found = availability.evaluate(self.state, "claude", "flux/claude-opus-4-6", runtime=watched(),
+                                              caller="assist", now=NOW)
+            self.assertTrue(found.route.shares_native_account)
+            self.assertEqual(asked.call_count, 1)
+
+    def test_a_gateway_whose_adapter_only_lists_models_is_ready_by_its_key_at_once(self):
+        link = plugin_gateways.PluginLink(plugin_id="boxpl", adapter=("/absolute/python3", "/absolute/adapter.py"),
+                                          supports=("discover_models",), data_home=str(self.state))
+        box = gateways.parse("boxpl", {"display": "BoxPl", "prefix": "boxpl/", "base_url": "https://box.invalid",
+                                       "key_env": "BOXPL_KEY", "key_file": str(self.state / "no-key"),
+                                       "harnesses": ["codex", "claude", "agy"]}, "", plugin=link)
+        self.gateways_are(box)
+        with mock.patch.object(plugin_gateways, "run_adapter", side_effect=AssertionError("an adapter run")):
+            with mock.patch.dict(os.environ, {"BOXPL_KEY": ""}):
+                found = availability.evaluate(self.state, "codex", "boxpl/gpt-x", caller="assist", now=NOW)
+                self.assertEqual((found.usable, found.reason), (False, "gateway_not_ready"))
+            with mock.patch.dict(os.environ, {"BOXPL_KEY": "fake-box-key"}):
+                self.assertTrue(availability.evaluate(self.state, "codex", "boxpl/gpt-x", caller="assist",
+                                                      now=NOW).usable)
+
+    def test_the_watch_reads_every_adapter_gateway_from_its_first_round_and_its_answer_outlasts_a_late_round(self):
+        relay = adapter_gateway(self.state)
+        self.gateways_are(relay)
+        watcher = SimpleNamespace(runtime=SimpleNamespace(availability_health=None), harnesses={})
+        with mock.patch.object(plugin_gateways, "run_adapter", return_value={"ready": False, "error": "down"}) as run, \
+                mock.patch.object(same_account, "folded", return_value=()), \
+                mock.patch("time.monotonic", return_value=1000.0):
+            availability.sample(watcher, make_context(self.state, state_dir=self.state))
+        self.assertEqual(run.call_count, 1)
+        # The next round comes a minute after this one ended, and takes its time itself.
+        with mock.patch("time.monotonic", return_value=1000.0 + 60 + 30):
+            found = availability.evaluate(self.state, "codex", "relaypl/gpt-x", caller="assist", now=NOW)
+        self.assertEqual((found.usable, found.reason), (False, "gateway_not_ready"))
+
+    def test_a_plugins_change_is_not_answered_from_what_was_kept(self):
+        relay = adapter_gateway(self.state)
+        self.gateways_are(relay)
+        with mock.patch.object(plugin_gateways, "run_adapter", return_value={"ready": False, "error": "no key"}):
+            availability.gateway_ready(relay, "preflight")
+        self.assertIs(availability.gateway_ready(relay), False)
+        plugin_cache.changed()  # A key written, the plugin switched on or off (app/web/web_plugins.py).
+        self.assertIsNone(availability.gateway_ready(relay))
+        self.assertTrue(availability.evaluate(self.state, "codex", "relaypl/gpt-x", caller="assist", now=NOW).usable)
+
+    def test_the_watch_reads_the_same_account_fold_for_the_hot_path(self):
+        watcher = SimpleNamespace(runtime=SimpleNamespace(availability_health=None), harnesses={})
+        with mock.patch.object(same_account, "folded", return_value=()) as fold:
+            availability.sample(watcher, make_context(self.state, state_dir=self.state))
+        self.assertEqual(sorted(call.args[0] for call in fold.call_args_list), sorted(same_account.READERS))
+
+    def test_the_hot_path_reads_the_watchs_memory_not_the_state_directory(self):
+        runtime = self.seen(row("codex", "gpt-x", "quota_exhausted"))
+        with mock.patch.object(availability, "snapshot", side_effect=AssertionError("the state directory read")):
+            for caller in ("assist", "switch_hint"):
+                with self.subTest(caller=caller):
+                    found = availability.evaluate(self.state, "codex", "gpt-x", runtime=runtime, caller=caller, now=NOW)
+                    self.assertEqual((found.usable, found.code), (False, "quota_exhausted"))
+
+    def test_a_held_quota_reads_no_model_list_unless_a_turn_shows_its_words(self):
+        self.gateways_are(FLUX)
+        quota_hold.note(self.state, FLUX, "quota exceeded. Resets at 2030-01-01T00:00:00Z", now=NOW - 10)
+        with mock.patch("covey.core.model_settings.model_catalog", return_value={}) as listed:
+            for caller in ("lead_wake", "assist", "switch_hint"):
+                with self.subTest(caller=caller):
+                    found = availability.evaluate(self.state, "codex", "flux/gpt-x", runtime=watched(), caller=caller,
+                                                  now=NOW)
+                    self.assertEqual((found.usable, found.reason), (False, "gateway_quota_held"))
+            self.assertEqual(listed.call_count, 0)
+            found = availability.evaluate(self.state, "codex", "flux/gpt-x", mode="preflight", caller="task", now=NOW)
+            self.assertIn("Flux 的每日额度用完了", found.detail)
+            self.assertEqual(listed.call_count, 1)
+
+    def test_the_hot_path_never_waits_on_antigravitys_extension_models(self):
+        self.gateways_are(FLUX)
+        backend = AntigravityBackend()
+        ctx = make_context(self.state, state_dir=self.state, model="flux/gemini-4-neon")
+        with mock.patch("covey.backends.agy.models.extension_models", return_value={}) as extra:
+            self.assertTrue(availability.evaluate(self.state, "agy", "flux/gemini-4-neon", ctx=ctx, backend=backend,
+                                                  caller="assist", now=NOW).usable)
+            self.assertEqual(extra.call_count, 0)
+            availability.evaluate(self.state, "agy", "flux/gemini-4-neon", ctx=ctx, backend=backend, mode="preflight",
+                                  caller="task", now=NOW)
+            self.assertEqual(extra.call_count, 1)
+
+    def test_forget_drops_the_kept_logins_too(self):
+        availability._logins["/absolute/claude"] = availability.time.monotonic()
+        availability.forget()
+        self.assertEqual(availability._logins, {})
+
+
+class NativeLoginTest(Case):
+    """The native sign-in is asked only of a route that signs with it (native, a turn relay, a gateway on the native
+    account): never of a gateway gone or a provider retired, nor of dsh's gateway, whose readiness every caller says in
+    the gateway's words."""
+
+    def test_a_missing_or_retired_route_is_never_taken_for_a_missing_login(self):
+        self.gateways_are(FLUX)
+        logged_out = SimpleNamespace(stdout='{"loggedIn": false}', returncode=0)
+        with mock.patch("shutil.which", return_value="/absolute/claude"), \
+                mock.patch("subprocess.run", return_value=logged_out) as run:
+            for model in ("gonegw/claude-opus-4-6", "magpie/claude-opus-4-6"):
+                with self.subTest(model=model):
+                    ctx = make_context(self.state, state_dir=self.state, model=model, backend_cmd=["claude"])
+                    availability.check_or_raise("claude", ctx)
+                    found = availability.evaluate(self.state, "claude", model, ctx=ctx, mode="preflight", caller="task",
+                                                  now=NOW)
+                    self.assertEqual((found.usable, found.code), (False, "model_unavailable"))
+        run.assert_not_called()
+
+    def test_dshs_gateway_without_its_key_is_said_alike_by_every_caller(self):
+        ctx = make_context(self.state, state_dir=self.state, model="", backend_cmd=["dsh"])
+        with mock.patch.dict(os.environ, {"ACME_API_KEY": ""}), \
+                mock.patch("shutil.which", return_value="/absolute/dsh"):
+            availability.check_or_raise("dsh", ctx)  # The start's own check says it, below.
+            runtime = watched(preflight={"dsh": availability.local_check("dsh", ctx)})
+            said = set()
+            for caller, mode in (("task", "preflight"), ("failover", "preflight"), ("backup", "preflight"),
+                                 ("switch_hint", "fast"), ("assist", "fast")):
+                with self.subTest(caller=caller):
+                    found = availability.evaluate(self.state, "dsh", "", runtime=runtime, ctx=ctx, mode=mode,
+                                                  caller=caller, now=NOW)
+                    self.assertEqual((found.usable, found.code, found.reason),
+                                     (False, "authentication_error", "gateway_not_ready"))
+                    said.add(found.detail)
+            self.assertEqual(len(said), 1, said)
+
+
+class RefusalShownTest(Case):
+    """A turn refused before it starts: the card says the route's own words and offers another model, its refusal is
+    no outcome of the route (so it does not hold the route a quarter of an hour once the key is there), and a backup's
+    refusal is said in words, never its code."""
+
+    def test_the_card_says_where_to_fix_a_missing_key_or_sign_in_and_offers_another_model(self):
+        for said in ("模型网关「Flux」还没准备好（缺密钥，或插件没有就绪）：到网页「设置 → 插件」补上，或换个模型",
+                     "这台机器上的 Antigravity 没有登录（也没有配多账号），这一轮没有开始；先在终端里跑一次 agy 登录，或换个模型"):
+            with self.subTest(said=said[:12]):
+                view = failure.failure_view({"status": "failed", "failure_code": "authentication_error",
+                                             "failure_detail": said, "topic_id": "t1"})
+                self.assertEqual(view["title"], said.rstrip("。"))
+                self.assertIn(failure.SWITCH_MODEL, view["actions"])
+        view = failure.failure_view({"status": "failed", "failure_code": "authentication_error", "topic_id": "t1"})
+        self.assertIn("重新登录", view["title"])
+
+    def test_a_refusal_before_the_start_is_not_observed(self):
+        outcome = ExecutionOutcome("failed", "authentication_error", cleanup_confirmed=True, protection_confirmed=True)
+        for refused, observed in ((True, 0), (False, 1)):
+            with self.subTest(refused=refused):
+                result = RunResult("没有开始", None, True, None, outcome, failure_detail="网关还没准备好",
+                                   refused_before_start=refused)
+                job = SimpleNamespace(session_id="", result_backend="codex", model="flux/gpt-x", interrupted=False,
+                                      cancel_event=threading.Event(), native_session_claims=set())
+                with mock.patch.object(turn_settle, "observe") as observe:
+                    turn_settle._turn_facts(SimpleNamespace(allow_resume=False), result, SimpleNamespace(), job,
+                                            session_id=None, runtime=SimpleNamespace(log=print), prefix="codex")
+                self.assertEqual(observe.call_count, observed)
+
+    def test_a_backups_refusal_is_said_in_words(self):
+        for why in ("backup_refused:authentication_error", "backup_refused:quota_exhausted", "backup_no_bridge_tools",
+                    "backup_gateway_not_ready", "backup_somewhere_new"):
+            with self.subTest(why=why):
+                words = worker_failover.trouble_words(why)
+                self.assertTrue(words)
+                self.assertNotRegex(words, r"[a-z]+_[a-z]+")
+
+
+class ObservedClearTest(Case):
+    """A hard failure on a bucket stands its quarter of an hour until a later turn there succeeds: a later passing limit
+    or crash of another model on the same account does not wash it out."""
+
+    def test_only_a_later_success_clears_a_hard_failure(self):
+        for first, later in (("quota_exhausted", "rate_limited"), ("authentication_error", "process_exit")):
+            with self.subTest(first=first, later=later):
+                runtime = watched(observations=[row("claude", "claude-opus-4-6", first, ago=100),
+                                                row("claude", "claude-sonnet-4-6", later, ago=10)])
+                found = availability.evaluate(self.state, "claude", "claude-opus-4-6", runtime=runtime, caller="assist",
+                                              now=NOW)
+                self.assertEqual((found.usable, found.code), (False, first))
+        runtime = watched(observations=[row("claude", "claude-opus-4-6", "quota_exhausted", ago=100),
+                                        row("claude", "claude-sonnet-4-6", "", ago=10, status="responded")])
+        self.assertTrue(availability.evaluate(self.state, "claude", "claude-opus-4-6", runtime=runtime, caller="assist",
+                                              now=NOW).usable)
 
 
 if __name__ == "__main__":

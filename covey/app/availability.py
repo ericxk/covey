@@ -9,18 +9,22 @@ a gateway of its own is ready), a gateway's readiness and held quota only of a r
 What each caller asks is one row of CALLERS (``Policy``); ``mode`` says how:
 
 - ``"fast"`` (the hot paths: the 辅助模型 on every butler message, the 换配置 hint, a lead's wake, the handoff in a task
-  runner): nothing is started. The Harness's program and sign-in are what the availability watch last saw
-  (``runtime.availability_health``); a gateway only its adapter can judge is what was kept less than
-  GATEWAY_READY_SECONDS ago (``gateway_ready``: unknown counts as ready, and the watch reads it within a minute); the
-  backend's own refusal is the one kept BACKEND_SECONDS.
+  runner): nothing is started and nothing waited on, and no more is read than the caller uses. The Harness's program
+  and sign-in, and the recent outcomes, are what the availability watch last saw (``runtime.availability_health``;
+  without a runtime the outcomes are read from the state directory); whether a gateway is the native login's account
+  is what was last read (core/same_account.py ``folded``); a gateway only its adapter can judge
+  (``Gateway.ready_by_adapter``) is what the watch kept less than GATEWAY_READY_SECONDS ago (``gateway_ready``:
+  unknown counts as ready); the backend's own refusal is asked ``quick`` and kept BACKEND_SECONDS; a held quota's words
+  leave out the model list.
 - ``"preflight"`` (a task's dispatch and start, a backup before the topic moves, the watch): asked now, which may run
   ``claude auth status`` or a plugin's adapter command; never under ``LOCK``, ``topic_lock`` or a start-up lock.
 
-Recent task outcomes (``observe``, ``<state>/backend-health``) count by the route's bucket (its provider, or the native
-account with Antigravity's quota group): HARD_OBSERVED (the account, the quota, the model) stops every caller that
-weighs them; TRANSIENT_OBSERVED (a passing limit, a server fault) never stops the 辅助模型 (core/assist.py PASSING), and
+Recent task outcomes (``observe``, ``<state>/backend-health``: turns that ran on the Harness, not ones refused before
+they started) count by the route's bucket (its provider, or the native account with Antigravity's quota group):
+HARD_OBSERVED (the account, the quota, the model) stops every caller that weighs them until a later turn there
+succeeds; TRANSIENT_OBSERVED (a passing limit, a server fault) never stops the 辅助模型 (core/assist.py PASSING), and
 the callers that pick among routes steer clear of it as well. A device's Harness is judged by what the device said
-(``device_check``), never by this machine's login or gateways.
+(``device_check``) alone: none of this machine's routes, outcomes, quotas, gateways or backend refusals.
 """
 from __future__ import annotations
 
@@ -36,7 +40,7 @@ import time
 from typing import Literal
 
 from covey.core import assist as assist_records
-from covey.core import gateways, model_route, quota_hold
+from covey.core import gateways, model_route, plugin_cache, quota_hold, same_account
 from covey.core.harness import context_for_model
 from covey.core.loops import every
 from covey.core.model_route import ModelRoute
@@ -51,7 +55,7 @@ LOG = logging.getLogger(__name__)
 # a logout then shows when a task runs, not before it starts. The
 # availability watch checks every minute and refreshes or clears it.
 LOGIN_REUSE = 300
-_logins: dict = {}  # executable -> monotonic time of its last passing login check
+_logins: dict = {}  # executable -> monotonic time of its last passing login check (under ``_kept_lock``)
 
 NOT_NOW_SECONDS = 900  # How long an observed failure stands (core/assist.py BREAK_SECONDS is the same window).
 # An observed failure the next try would very likely meet too: the account's login, its quota, the model itself.
@@ -60,13 +64,15 @@ HARD_OBSERVED = frozenset({"authentication_error", "quota_exhausted", "model_blo
 TRANSIENT_OBSERVED = frozenset({"rate_limited", "server_fault"})
 # Observed failures that are one model's: another model on the same account is not stopped by them.
 MODEL_SCOPED = frozenset({"model_unavailable", "model_blocked", "transport_error"})
-GATEWAY_READY_SECONDS = 60.0
+# Past the watch's next round, which starts a minute after the last one ended and takes a while itself (core/loops.py
+# ``every``): a gateway it found not ready stays so between two rounds.
+GATEWAY_READY_SECONDS = 150.0
 BACKEND_SECONDS = 60.0  # How long a backend's own refusal is kept for ``mode="fast"``.
 # Verdict reasons a caller tells apart.
 GATEWAY_NOT_READY, QUOTA_HELD, BACKEND_REFUSAL = "gateway_not_ready", "gateway_quota_held", "backend_refusal"
 OBSERVED, NOT_SIGNED_IN = "observed_failure", "not_signed_in"
-# Routes whose own gateway or agent signs the request: the Harness's native login is none of their business.
-OWN_SIGN_IN = ("gateway", "acp_agent")
+# Routes that sign with the Harness's own login (beside a gateway on the same account, ``shares_native_account``).
+NATIVE_SIGN_IN = ("native", "turn_relay")
 
 Mode = Literal["fast", "preflight"]
 
@@ -91,13 +97,11 @@ class Verdict:
 class Policy:
     """What one kind of caller asks, in this order: ``route`` (a retired provider or missing gateway), ``local`` (the
     Harness's program and native sign-in where it runs), ``observed`` (the observed failure codes that stop it within
-    NOT_NOW_SECONDS; ``remembered``: read from the watch's memory rather than the state directory), ``quota`` (the
-    gateway quota it draws on is not held), ``ready`` (the route's gateway can take a request) and ``backend`` (the
-    backend's own refusal, BackendRuntime.start_refusal)."""
+    NOT_NOW_SECONDS), ``quota`` (the gateway quota it draws on is not held), ``ready`` (the route's gateway can take a
+    request) and ``backend`` (the backend's own refusal, BackendRuntime.start_refusal)."""
     route: bool = True
     local: bool = False
     observed: frozenset = frozenset()
-    remembered: bool = False
     quota: bool = False
     ready: bool = False
     backend: bool = False
@@ -110,8 +114,8 @@ CALLERS = {
     "dispatch": Policy(route=False, local=True),
     # app/turns/runs.py ``_refusal``, before the turn starts on any Harness.
     "task": Policy(ready=True, quota=True, backend=True),
-    # app/assist.py ``check``, on every butler message: no file read for the observations.
-    "assist": Policy(local=True, observed=HARD_OBSERVED, remembered=True, ready=True, quota=True, backend=True),
+    # app/assist.py ``check``, on every butler message.
+    "assist": Policy(local=True, observed=HARD_OBSERVED, ready=True, quota=True, backend=True),
     # A backup on another Harness than the failed turn's (app/turns/scheduler_failover.py, worker_failover.py).
     "failover": Policy(local=True, observed=PICKING, ready=True, quota=True, backend=True),
     # A backup on the failed turn's own Harness: how its routes rest is the pool's (core/worker_failover.py rest).
@@ -120,45 +124,55 @@ CALLERS = {
     "switch_hint": Policy(local=True, observed=PICKING, ready=True, quota=True),
     # The old model of a switch, asked for a handoff summary in the task runner (app/launch/switch_handoff.py unfit).
     "handoff": Policy(observed=PICKING | {"transport_error"}, quota=True),
-    # A lead's wake (app/project/project_loop.py limit_wait): held while its gateway's quota is.
+    # A lead's wake (app/project/project_loop.py limit_wait): held while its gateway's quota is; no route is resolved.
     "lead_wake": Policy(route=False, quota=True),
 }
 
-_kept_lock = threading.Lock()
-_ready_kept: dict = {}  # gateway name -> (monotonic time, ready, plugin id)
-_wanted: set = set()  # gateways the hot path found nothing kept for: the watch reads them (``sample``)
-_refusals: dict = {}  # (state directory, harness, model) -> (monotonic time, Verdict or None)
+_kept_lock = threading.Lock()  # Over the three below.
+_ready_kept: dict = {}  # gateway name -> (monotonic time, ready, plugin id, ``_plugins_now`` then)
+# (state directory, harness, model) -> (monotonic time, Verdict or None): this machine's alone, a device's Harness is
+# never asked (``evaluate``).
+_refusals: dict = {}
 
 
-def evaluate(state_dir, harness, model="", *, runtime=None, ctx=None, backend=None, device="", mode: Mode = "fast",
-             caller="task", now=None) -> Verdict:
+def evaluate(state_dir, harness, model="", *, runtime=None, ctx=None, backend=None, mode: Mode = "fast", caller="task",
+             now=None) -> Verdict:
     """Whether ``harness`` on ``model`` ('' its own default) may take work now for ``caller`` (a key of CALLERS), asked the
     ``mode`` way (the module docstring). ``runtime``: the Bridge's (the watch's last preflight and observations; its
-    ``log``); ``ctx``: the context a local or device check and the backend's refusal read (scoped here to ``model``);
-    ``backend``: the Harness's BackendRuntime; ``device``: the device alias (else ``ctx``'s). Never starts anything in
-    ``"fast"`` mode."""
+    ``log``); ``ctx``: the context a local or device check and the backend's refusal read (the backend's scoped here to
+    ``model``, '' included), whose device a task on it runs on; ``backend``: the Harness's BackendRuntime. Never starts
+    nor waits on anything in ``"fast"`` mode. The answer's ``route`` is the model's where the policy needed it, else None."""
     policy = CALLERS[caller]
     name, model = str(harness or ""), str(model or "")
     if not name:
         return Verdict(True)
-    route = model_route.resolve_route(name, model, state_dir=state_dir)
-    device = device or (device_of(ctx) if ctx is not None else "")
+    if ctx is not None and device_of(ctx):
+        # What the device last said, asked before a start: nothing of this machine's is the device's.
+        found = _said(device_check(name, ctx)) if policy.local and mode == "preflight" else None
+        return found or Verdict(True)
+    fast = mode == "fast"
+    route = (model_route.resolve_route(name, model, state_dir=state_dir, kept=fast)
+             if policy.route or policy.local or policy.observed or policy.ready else None)
     found = None
     if policy.route and route.kind in ("retired_provider", "missing_gateway"):
         found = Verdict(False, "hard", "model_unavailable", route.kind, route.notice)
     if found is None and policy.local:
-        found = _local(name, route, runtime, ctx, device, mode)
+        found = _local(name, route, runtime, ctx, mode)
     if found is None and policy.observed:
-        found = _observed(state_dir, name, route, runtime, policy, time.time() if now is None else now)
+        health = getattr(runtime, "availability_health", None) if fast else None
+        rows = (health.get("observations") or ()) if health is not None else snapshot(state_dir)
+        found = _observed(state_dir, name, route, rows, policy.observed, time.time() if now is None else now, fast)
     if found is None and policy.quota:  # Before the readiness: it says when it is back, and reads one file.
         held = quota_hold.blocks(state_dir, name, model, now)  # Its own clock when no ``now`` is given.
         if held is not None:
-            found = Verdict(False, "hard", "quota_exhausted", QUOTA_HELD, quota_hold.failure_words(*held, now),
-                            float(held[1].get("reset_at") or 0))
-    if found is None and policy.ready and not device:
+            # Where to go instead is named from Codex's model list: read only for a turn's card, which shows it.
+            words = quota_hold.failure_words(*held, now, catalog={} if fast else None)
+            found = Verdict(False, "hard", "quota_exhausted", QUOTA_HELD, words, float(held[1].get("reset_at") or 0))
+    if found is None and policy.ready:
         found = _gateway(route, mode)
     if found is None and policy.backend and backend is not None and ctx is not None:
-        found = _backend(state_dir, name, model, context_for_model(ctx, model, state_dir), backend, runtime, mode)
+        target = context_for_model(ctx, model, state_dir, exact=True)
+        found = _backend(state_dir, name, model, target, backend, runtime, mode)
     return dataclasses.replace(found, route=route) if found is not None else Verdict(True, route=route)
 
 
@@ -173,46 +187,48 @@ def check_or_raise(name, ctx) -> None:
 
 
 def needs_native_login(route: ModelRoute) -> bool:
-    """Whether a turn on ``route`` signs in with its Harness's own login (a route whose gateway or agent signs it does
-    not: OWN_SIGN_IN, not folded onto the native account)."""
-    return not (route.kind in OWN_SIGN_IN and not route.shares_native_account)
+    """Whether a turn on ``route`` signs in with its Harness's own login: a native model, a turn relayed through it
+    (NATIVE_SIGN_IN), a gateway on the same account. Never a gateway or agent that signs the request itself, dsh's
+    gateway, nor a route gone (a missing gateway, a retired provider), which is refused as such."""
+    return route.kind in NATIVE_SIGN_IN or route.shares_native_account
 
 
-def _local(name, route, runtime, ctx, device, mode) -> Verdict | None:
-    """The Harness's program and native sign-in: asked now (``preflight``: the device's last word for a device), else
-    the watch's last look at this machine."""
+def _local(name, route, runtime, ctx, mode) -> Verdict | None:
+    """This machine's Harness program and the native sign-in its route needs: asked now (``preflight``), else what the
+    watch last saw."""
     login = needs_native_login(route)
-    if mode == "preflight":
-        if ctx is None:
-            return None
-        if device:
-            check = device_check(name, ctx)
-        elif name == "claude" and login and (passed := _logins.get(executable := _executable(ctx))) is not None \
-                and time.monotonic() - passed < LOGIN_REUSE and shutil.which(executable):
-            return None  # A pass less than LOGIN_REUSE ago, the program still there.
-        else:
-            check = _probe(name, ctx, login=login)
-    else:
-        if device:
-            return None  # The watch looks at this machine's Harnesses only.
+    if mode == "fast":
         check = ((getattr(runtime, "availability_health", None) or {}).get("preflight") or {}).get(name) or {}
-        if check.get("login") == "no" and login:  # Not signed in, though a gateway was ready (``local_check``).
-            return Verdict(False, "hard", "authentication_error", NOT_SIGNED_IN, "模型后端尚未登录")
-    if check.get("status") != "unavailable":
+        if check.get("login") == "no":  # Not signed in, though a gateway was ready (``local_check``): "configured".
+            check = {**check, "status": "unavailable", "reason": "authentication"}
+        return _said(check, login)
+    if ctx is None:
+        return None
+    if name == "claude" and login:
+        executable = _executable(ctx)
+        with _kept_lock:
+            passed = _logins.get(executable)
+        if passed is not None and time.monotonic() - passed < LOGIN_REUSE and shutil.which(executable):
+            return None  # A pass less than LOGIN_REUSE ago, the program still there.
+    return _said(_probe(name, ctx, login=login), login)
+
+
+def _said(check, login=True) -> Verdict | None:
+    """The refusal ``check`` says (``_probe``'s, ``device_check``'s or the watch's): the program missing, or the sign-in
+    when the route needs it (``login``); None for neither. dsh's gateway not ready is the gateway check's to say
+    (``_gateway``), in the words every caller gives it."""
+    if check.get("status") != "unavailable" or check.get("reason") == GATEWAY_NOT_READY:
         return None
     if check.get("reason") == "authentication":
-        return None if not login else Verdict(False, "hard", "authentication_error", NOT_SIGNED_IN, "模型后端尚未登录")
+        return Verdict(False, "hard", "authentication_error", NOT_SIGNED_IN, "模型后端尚未登录") if login else None
     return Verdict(False, "hard", "spawn_failed", str(check.get("reason") or "unavailable"), "模型后端程序不可用")
 
 
-def _observed(state_dir, name, route, runtime, policy, now) -> Verdict | None:
-    """The latest outcome on ``route``'s bucket (its provider, or the native account and its quota group) that failed
-    with one of ``policy.observed`` less than NOT_NOW_SECONDS ago; for a code of MODEL_SCOPED, the latest of the
-    same model. A Harness default with no provider of its own (an ACP default) counts every row of the Harness."""
-    if policy.remembered:
-        rows = (getattr(runtime, "availability_health", None) or {}).get("observations") or ()
-    else:
-        rows = snapshot(state_dir)
+def _observed(state_dir, name, route, rows, codes, now, kept) -> Verdict | None:
+    """The latest failure with one of ``codes`` on ``route``'s bucket (its provider, or the native account and its quota
+    group) less than NOT_NOW_SECONDS ago, with no turn there succeeding since (a later failure of another kind leaves it
+    standing); for a code of MODEL_SCOPED, on the same model. A Harness default with no provider of its own (an ACP
+    default) counts every row of the Harness. ``kept``: the rows' routes as the hot path resolves them."""
     rows = [row for row in rows if isinstance(row, dict) and row.get("backend") == name
             and isinstance(row.get("checked_at"), (int, float))]
     if not rows:
@@ -221,14 +237,15 @@ def _observed(state_dir, name, route, runtime, policy, now) -> Verdict | None:
     for row in rows:
         text = str(row.get("model") or "")
         if text not in routes:
-            routes[text] = model_route.resolve_route(name, text, state_dir=state_dir)
+            routes[text] = model_route.resolve_route(name, text, state_dir=state_dir, kept=kept)
     bucket = [row for row in rows if _same_bucket(route, routes[str(row.get("model") or "")])]
     account = [row for row in bucket if not (row.get("status") == "failed" and row.get("error") in MODEL_SCOPED)]
     mine = [row for row in bucket if str(row.get("model") or "") == route.model]
-    for scope, codes in ((account, policy.observed - MODEL_SCOPED), (mine, policy.observed & MODEL_SCOPED)):
-        latest = max(scope, key=lambda row: row["checked_at"], default=None)
-        if (latest is not None and latest.get("status") == "failed" and latest.get("error") in codes
-                and now - latest["checked_at"] < NOT_NOW_SECONDS):
+    for scope, wanted in ((account, codes - MODEL_SCOPED), (mine, codes & MODEL_SCOPED)):
+        cleared = max((row["checked_at"] for row in scope if row.get("status") == "responded"), default=float("-inf"))
+        latest = max((row for row in scope if row.get("status") == "failed" and row.get("error") in wanted
+                      and row["checked_at"] > cleared), key=lambda row: row["checked_at"], default=None)
+        if latest is not None and now - latest["checked_at"] < NOT_NOW_SECONDS:
             code = str(latest["error"])
             minutes = max(1, round((NOT_NOW_SECONDS - (now - latest["checked_at"])) / 60))
             return Verdict(False, "hard" if code in HARD_OBSERVED else "transient", code, OBSERVED,
@@ -254,23 +271,28 @@ def _gateway(route, mode) -> Verdict | None:
 
 
 def gateway_ready(gateway, mode: Mode = "fast") -> bool | None:
-    """Whether ``gateway`` can take a request (core/gateways.py ``ready``). A key in the environment or a file is read
-    each time; a gateway whose adapter judges it (a plugin's command, an extension's module) is kept
+    """Whether ``gateway`` can take a request (core/gateways.py ``ready``). A key (in the environment, the plugin's
+    secret or a file; a plugin adapter that only lists models leaves it to the key) is read each time; a gateway only its
+    adapter can judge (``Gateway.ready_by_adapter``: a plugin command that resolves, an extension's module) is kept
     GATEWAY_READY_SECONDS, and ``mode="fast"`` with nothing kept answers None (not known: counted as ready) without
-    asking it, the watch asking it within a minute (``sample``)."""
-    if not gateway.has_adapter:
+    asking it. The watch asks every such gateway each round, its first included (``sample``). What was kept before a
+    plugin or the gateway table changed (a key written, a plugin switched on or off) is not known any more."""
+    if not gateway.ready_by_adapter:
         return gateways.ready(gateway)
     if mode == "fast":
         with _kept_lock:
             kept = _ready_kept.get(gateway.name)
-            if kept is not None and time.monotonic() - kept[0] < GATEWAY_READY_SECONDS:
-                return kept[1]
-            _wanted.add(gateway.name)
-        return None
+        fresh = kept is not None and time.monotonic() - kept[0] < GATEWAY_READY_SECONDS and kept[3] == _plugins_now()
+        return kept[1] if fresh else None
+    seen = _plugins_now()  # Before asking: a change while it answers leaves this answer stale.
     ready = gateways.ready(gateway)
     with _kept_lock:
-        _ready_kept[gateway.name] = (time.monotonic(), ready, gateway.plugin.plugin_id if gateway.plugin else "")
+        _ready_kept[gateway.name] = (time.monotonic(), ready, gateway.plugin.plugin_id if gateway.plugin else "", seen)
     return ready
+
+
+def _plugins_now() -> tuple:
+    return gateways.generation(), plugin_cache.generation()
 
 
 def invalidate_gateway_cache(plugin_id: str | None = None) -> None:
@@ -288,7 +310,7 @@ def _backend(state_dir, name, model, target, backend, runtime, mode) -> Verdict 
             kept = _refusals.get(key)
         if kept is not None and time.monotonic() - kept[0] < BACKEND_SECONDS:
             return kept[1]
-    found = backend_refusal(backend, target, name=name, log=getattr(runtime, "log", None))
+    found = backend_refusal(backend, target, name=name, log=getattr(runtime, "log", None), quick=mode == "fast")
     verdict = None
     if found is not None:
         code, words, reset, *more = found
@@ -299,15 +321,15 @@ def _backend(state_dir, name, model, target, backend, runtime, mode) -> Verdict 
     return verdict
 
 
-def backend_refusal(backend, ctx, *, name="", log=None):
+def backend_refusal(backend, ctx, *, name="", log=None, quick=False):
     """The backend's own refusal of a turn on ``ctx`` (BackendRuntime.start_refusal: (error code, words, reset epoch or
-    0[, {more fields}])), None for none. A check that raises refuses nothing and is logged; an answer of another
-    shape refuses nothing."""
+    0[, {more fields}])), None for none; ``quick``: what it reads at once alone (the hot path). A check that raises
+    refuses nothing and is logged; an answer of another shape refuses nothing."""
     check = getattr(backend, "start_refusal", None)
     if not callable(check):
         return None
     try:
-        found = check(ctx)
+        found = check(ctx, quick=True) if quick else check(ctx)  # A backend's own check may not know ``quick``.
     except Exception as exc:  # noqa: BLE001 - a check that fails never stops a turn
         said = f"start check of {name or 'the backend'} failed: {type(exc).__name__}"
         if callable(log):
@@ -322,11 +344,11 @@ def backend_refusal(backend, ctx, *, name="", log=None):
 
 
 def forget() -> None:
-    """The kept gateway readiness and backend refusals gone (a settings change, tests)."""
+    """The kept gateway readiness, backend refusals and passing logins gone (a settings change, tests)."""
     with _kept_lock:
         _ready_kept.clear()
-        _wanted.clear()
         _refusals.clear()
+        _logins.clear()
 
 
 # What the Harness's program and login, and the last tasks, said ----------------------------------------------------
@@ -375,17 +397,23 @@ def _probe(name, ctx, login=True):
             proc = subprocess.run([executable, 'auth', 'status', '--json'], cwd=ctx.workdir,
                                   text=True, capture_output=True, timeout=8, check=False)
             data = json.loads(proc.stdout)
-            if data.get('loggedIn') is False:
-                _logins.pop(executable, None)
-                return {'status': 'unavailable', 'reason': 'authentication', 'scope': 'local_preflight'}
+            passed = data.get('loggedIn') is not False
         except (OSError, ValueError, subprocess.SubprocessError):
-            _logins.pop(executable, None)
+            with _kept_lock:
+                _logins.pop(executable, None)
             return {'status': 'unknown', 'reason': 'auth_check_unavailable', 'scope': 'local_preflight'}
-        _logins[executable] = time.monotonic()
+        with _kept_lock:
+            if passed:
+                _logins[executable] = time.monotonic()
+            else:
+                _logins.pop(executable, None)
+        if not passed:
+            return {'status': 'unavailable', 'reason': 'authentication', 'scope': 'local_preflight'}
     if name == 'dsh':
         gateway = gateways.dsh_gateway()
         if gateway is None or not gateway_ready(gateway, "preflight"):
-            return {'status': 'unavailable', 'reason': 'authentication', 'scope': 'local_preflight'}
+            # Said in the gateway's words by its own check (``_gateway``), or as a route gone when there is none.
+            return {'status': 'unavailable', 'reason': GATEWAY_NOT_READY, 'scope': 'local_preflight'}
     return {'status': 'configured', 'scope': 'local_preflight; model access not probed'}
 
 
@@ -433,8 +461,9 @@ def watch(gateway, ctx):
 
 
 def sample(gateway, ctx):
-    """Each Harness's local preflight and the model-access observations, for the health endpoint; and the readiness of
-    the gateways the hot path asked about (``gateway_ready``), read again."""
+    """Each Harness's local preflight and the model-access observations, for the health endpoint and the hot path; then
+    what the hot path reads kept but never asks itself, from the first round on: every gateway only its adapter can
+    judge (``gateway_ready``) and each Harness's same-account fold (core/same_account.py ``folded``)."""
     contexts = {name: harness.context for name, harness in list(gateway.harnesses.items())}
     checks = {}
     for name, target in contexts.items():
@@ -443,9 +472,8 @@ def sample(gateway, ctx):
         except (OSError, ValueError, TypeError, AttributeError):
             checks[name] = {'status': 'unknown', 'scope': 'local_preflight'}
     gateway.runtime.availability_health = {'preflight': checks, 'observations': snapshot(ctx.state_dir)}
-    with _kept_lock:
-        asked = _wanted | set(_ready_kept)
-        _wanted.clear()
     for found in gateways.all_gateways():
-        if found.name in asked:
+        if found.ready_by_adapter:
             gateway_ready(found, "preflight")
+    for harness in same_account.READERS:
+        same_account.folded(harness)

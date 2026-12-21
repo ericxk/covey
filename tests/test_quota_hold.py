@@ -305,6 +305,7 @@ class RunsHoldTests(UnifiedCase):
             self.assertEqual(seen, [], model)
             self.assertTrue(result.is_error)
             self.assertEqual(result.outcome.error_code, "quota_exhausted")
+            self.assertTrue(result.refused_before_start)  # No outcome of the route: nothing observed of it.
             self.assertIn("MyGW 的所有模型共用这一份额度", result.failure_detail)
             self.assertIn("可以换到 Codex 账号的模型（不带前缀）、Other Route（other/）或 Claude", result.failure_detail)
             self.assertEqual(result.text, result.failure_detail)

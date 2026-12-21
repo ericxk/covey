@@ -311,12 +311,13 @@ SKILL_POLICY = "skill_policy"
 DOC_EXCLUDES = "doc_excludes"
 
 
-def context_for_model(ctx, model: str = "", state_dir=None):
-    """Return ``ctx`` scoped to ``model`` (and optional ``state_dir``) for per-model capability checks."""
+def context_for_model(ctx, model: str = "", state_dir=None, *, exact=False):
+    """Return ``ctx`` scoped to ``model`` (and optional ``state_dir``) for per-model capability checks. A ``model`` of ''
+    keeps ``ctx``'s, unless ``exact``: then it is the Harness's own default, whatever model ``ctx`` had."""
     if ctx is None:
         return None
     updates = {}
-    if model and getattr(ctx, "model", "") != model:
+    if (model or exact) and getattr(ctx, "model", "") != model:
         updates["model"] = model
     if state_dir is not None and getattr(ctx, "state_dir", None) != Path(state_dir):
         updates["state_dir"] = Path(state_dir)
@@ -441,6 +442,10 @@ class RunResult:
     # What a limit or a passing server fault said of itself ({reset_at: epoch seconds, evidence: [rows]}), for the
     # automatic retry (app/turns/auto_retry.py); None for a turn that ended otherwise.
     limit: dict | None = None
+    # The turn was refused before its Harness was asked (app/turns/runs.py ``_refusal``: a route gone, a gateway not
+    # ready, a held quota, the backend's own refusal): it says nothing of how the route answers, so it is no
+    # observation of it (app/availability.py ``observe``), which would hold the route long after the cause is gone.
+    refused_before_start: bool = False
 
 
 def normalize_run_result(value):
@@ -473,10 +478,12 @@ class BackendRuntime:
     def run(self, request: RunRequest) -> RunResult:
         raise NotImplementedError("a backend implements run(request)")
 
-    def start_refusal(self, ctx: BridgeContext):
+    def start_refusal(self, ctx: BridgeContext, quick: bool = False):
         """(error code, words, reset epoch or 0) when a turn on ``ctx`` would only fail the same way, so it is refused
         before it starts (app/turns/runs.py); None to start it. A backend that knows such a case says so (backends/agy). A
-        fourth item, a dict, adds its fields to the refused result's ``limit`` (agy's model ``group``)."""
+        fourth item, a dict, adds its fields to the refused result's ``limit`` (agy's model ``group``). ``quick``: the hot
+        path asks (app/availability.py ``mode="fast"``): only what is read at once, nothing that may wait seconds (a
+        model list an extension gives)."""
         return None
 
 

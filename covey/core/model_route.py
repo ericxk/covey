@@ -123,8 +123,12 @@ def resolve_route(
     gateways_among=None,
     relays=None,
     environ=None,
+    kept=False,
 ) -> ModelRoute:
-    """按唯一规则解析 ``(harness, model)`` 的通道、裸模型 ID、观测分桶与原生账号共享判定。"""
+    """按唯一规则解析 ``(harness, model)`` 的通道、裸模型 ID、观测分桶与原生账号共享判定。
+
+    ``kept``：网关是不是和 Harness 自己的登录同一个账号，只用上次完整读到的结果（core/same_account.py ``folded``），
+    不再现读：现读可能要跑插件的适配器命令，热路径（app/availability.py 的 ``mode="fast"``）不能等。"""
     h = str(harness or "").strip()
     text = str(model or "").strip()
     has_slash = "/" in text
@@ -251,7 +255,7 @@ def resolve_route(
         prov = providers.provider_of(h, text, table=lookup_table)
         shares = bool(prov is not None and prov.prefix == gw.prefix and prov.own_login)
         if not shares and h in same_account.READERS:
-            shares = gw.name in same_account.folded(h, environ)
+            shares = gw.name in same_account.folded(h, environ, kept)
         return ModelRoute(
             harness=h,
             model=text,

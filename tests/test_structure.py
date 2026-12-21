@@ -1411,6 +1411,15 @@ class AssistExitTest(unittest.TestCase):
         self.assertIn("def evaluate(", avail_src)
         self.assertIn("resolve_route(", avail_src)
 
+    def test_a_backups_reason_is_worded_in_one_place(self):
+        """Why a backup cannot take a topic reaches the owner (the topic's line, the click's answer, the web page's error)
+        through app/turns/worker_failover.py ``trouble_words`` alone: a reason none of them knows, or a backend's own
+        refusal (``backup_refused:<code>``), is never shown as its code."""
+        for relative in ("app/turns/worker_failover.py", "app/web/web_ops.py"):
+            source = read(PACKAGE / relative)
+            self.assertNotIn("TROUBLE.get(why", source, relative)
+        self.assertIn("worker_failover.trouble_words(", read(PACKAGE / "app" / "web" / "web_ops.py"))
+
     def test_every_feature_is_asked_through_the_exit(self):
         from covey.app import assist
         users = {"track": "app/butler/butler_tracks.py", "tidy": "app/project/tidy_run.py", "backfill": "app/project/project_sorter.py",

@@ -118,13 +118,20 @@ def gateway_login(gateway, environ=None, harness=""):
     return (url, digest(key)) if url else None
 
 
-def folded(harness, environ=None) -> tuple:
+def folded(harness, environ=None, kept=False) -> tuple:
     """The names of ``harness``'s gateways that are its own login's account, in the gateways' order; () for none. An
-    extension's provider that says it is one (core/providers.py ``own_account``) is not looked at here."""
+    extension's provider that says it is one (core/providers.py ``own_account``) is not looked at here.
+
+    ``kept``: only what the last full read found, at any age, () before one (the hot path, app/availability.py
+    ``mode="fast"``): reading again may run a plugin's adapter command for a gateway's address."""
     from covey.core import gateways, plugin_cache
 
     now = time.monotonic()
     key = (harness, id(environ) if environ is not None else None)
+    if kept:
+        with _lock:
+            hit = _cache.get(key) if environ is None else None
+        return hit[2] if hit else ()
     gen = (gateways.generation(), plugin_cache.generation())
     with _lock:
         hit = _cache.get(key)

@@ -301,16 +301,18 @@ class AntigravityBackend(BackendRuntime):
         held_fp = self._login_held_fingerprint(ctx, native_env(self.environment(ctx)))
         return account, auth_fingerprint(env), binary_fingerprint("agy"), held_fp
 
-    def start_refusal(self, ctx):
-        """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` would only fail on this machine's agy,
-        refused before it starts (app/availability.py ``evaluate`` asks it for a task, a backup and the 辅助模型, after
-        the route, the gateway and its quota): on Google's own accounts (core/model_route.py shares_native_account), no
-        sign-in here with the accounts off (agy -p would wait a minute for a browser sign-in), or the model's group's
-        quota held (accounts.holding, a spent one's reset said by an earlier turn; with the accounts on,
+    def start_refusal(self, ctx, quick=False):
+        """(error code, words, reset, {"group"}) when a turn on ``ctx.model`` ('' agy's own default, of the gemini group)
+        would only fail on this machine's agy, refused before it starts (app/availability.py ``evaluate`` asks it for a
+        task, a backup and the 辅助模型, after the route, the gateway and its quota): on Google's own accounts
+        (core/model_route.py shares_native_account), no sign-in here with the accounts off, or none of the accounts
+        signed in (accounts.none_signed_in) with them on (agy -p would wait a minute for a browser sign-in), or the
+        model's group's quota held (accounts.holding, a spent one's reset said by an earlier turn; with the accounts on,
         accounts.refusal: every account still held out of the group a turn found none left in); a gateway or extension
-        model no longer in that provider's saved catalog. Native Antigravity models are never pre-refused from the
-        cached catalog (stale or partial login-window snapshots must not block a working native turn; agy itself
-        reports ``model_unavailable`` when a model is truly gone). None otherwise, on a device, and on any doubt."""
+        model no longer in that provider's saved catalog (not asked ``quick``: an extension's list may take seconds).
+        Native Antigravity models are never pre-refused from the cached catalog (stale or partial login-window snapshots
+        must not block a working native turn; agy itself reports ``model_unavailable`` when a model is truly gone). None
+        otherwise, on a device, and on any doubt."""
         if device_of(ctx):
             return None
         route = resolve_route("agy", ctx.model, state_dir=ctx.state_dir)
@@ -319,17 +321,20 @@ class AntigravityBackend(BackendRuntime):
         try:
             if route.shares_native_account:
                 if accounts.configured():
-                    found = accounts.refusal(ctx.state_dir, ctx.model) if ctx.model else None
+                    found = accounts.refusal(ctx.state_dir, ctx.model)
                     if found is not None:
                         return ("quota_exhausted", found["detail"] + "；这一轮没有开始", float(found["reset_at"]),
                                 {"group": found["group"]})
+                    if accounts.none_signed_in(ctx.state_dir):
+                        return ("authentication_error", "Antigravity 配的几个号现在都用不了（没登录、登录失效、地区不可用或暂停了），"
+                                "这一轮没有开始；先用 agy-as 登录一个号，或换个模型", 0.0)
                 elif not agy_home.signed_in(child_process_env(Path(ctx.state_dir))):
                     return ("authentication_error", "这台机器上的 Antigravity 没有登录（也没有配多账号），这一轮没有开始；"
                             "先在终端里跑一次 agy 登录，或换个模型", 0.0)
-                elif ctx.model and (found := accounts.holding(ctx.state_dir, ctx.model)) is not None:
+                elif (found := accounts.holding(ctx.state_dir, ctx.model)) is not None:
                     return ("quota_exhausted", failure_words(ctx, "quota_exhausted", "", found["reset_at"], time.time()),
                             float(found["reset_at"]), {"group": route.account_group})
-            if route.kind == "native":
+            if route.kind == "native" or quick:
                 return None
             catalog = self.model_catalog(ctx)
             if catalog and ctx.model not in catalog:

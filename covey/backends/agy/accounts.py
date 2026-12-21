@@ -1118,6 +1118,24 @@ def refusal(state_dir, model, environ=None, now=None) -> dict | None:
                                       any(ineligible_until(state, a, now, real) for a in accounts))}
 
 
+def none_signed_in(state_dir, environ=None, now=None) -> bool:
+    """With the accounts on, whether none of them (只用这个号's alone, when it names one) can sign a turn: each one is
+    paused or signed out (``signed_out``: its login gone, or its region or eligibility refused). A turn then would only
+    wait on agy's browser sign-in, as with no login at all. False with the accounts off, and on any doubt."""
+    now = time.time() if now is None else now
+    try:
+        accounts = load(environ)
+    except ValueError:
+        return False
+    if not accounts:
+        return False
+    state = Records(state_dir).read()
+    real = Path((os.environ if environ is None else environ).get("HOME") or Path.home())
+    only = only_of(state, accounts) if len(accounts) >= 2 else None
+    paused = state.get("paused") or {}
+    return all(account.name in paused or signed_out(state, account, now, real) for account in ([only] if only else accounts))
+
+
 def session_refusal(state_dir, session_id, model, environ=None, now=None) -> str:
     """Why the conversation ``session_id`` may not go on in a turn on ``model`` now, in words for the handoff: the
     account it began on is held out of the model's group (spent, signed out, paused), no longer listed, or not the one

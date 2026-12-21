@@ -43,7 +43,8 @@ def is_scheduler_topic(state_dir, topic_id: str, chat_id: str) -> tuple[bool, st
 
 
 # What app/availability.py's refusal of a backup is called in the 备用池's words (app/turns/worker_failover.py TROUBLE);
-# a backend's own refusal is "backup_refused:<code>".
+# a backend's own refusal is REFUSED with its error code after it (worker_failover.py ``trouble_words`` says it).
+REFUSED = "backup_refused:"
 BACKUP_WHY = {"retired_provider": "backup_model_unavailable", "missing_gateway": "backup_model_unavailable",
               availability.GATEWAY_NOT_READY: "backup_gateway_not_ready", availability.QUOTA_HELD: "backup_quota_held"}
 
@@ -65,7 +66,7 @@ def backup_usable(state_dir, target_app, backup: dict, *, runtime=None, tools=Tr
                                   caller="failover" if other else "backup", now=now)
     if found.usable:
         return True, ""
-    return False, BACKUP_WHY.get(found.reason) or (f"backup_refused:{found.code}" if found.reason == availability.BACKEND_REFUSAL
+    return False, BACKUP_WHY.get(found.reason) or (REFUSED + found.code if found.reason == availability.BACKEND_REFUSAL
                                                    else "backup_unavailable")
 
 

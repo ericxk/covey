@@ -64,9 +64,10 @@ def _turn_facts(turn, result, ctx, job, *, session_id, runtime, prefix):
     job.session_id = new_session_id or session_id
     outcome = result.outcome
     try:
-        observe(ctx, harness_of(job, job.result_backend or prefix),
-                job.model, status='failed' if is_error else 'responded',
-                error=outcome.error_code if outcome else ('root_failed' if is_error else ''))
+        if not result.refused_before_start:  # The Harness was never asked: nothing of its route to observe.
+            observe(ctx, harness_of(job, job.result_backend or prefix),
+                    job.model, status='failed' if is_error else 'responded',
+                    error=outcome.error_code if outcome else ('root_failed' if is_error else ''))
     except OSError:
         runtime.log('backend availability observation could not be saved')
     if result.public_reply is not None and outcome is None:

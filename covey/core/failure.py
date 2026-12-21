@@ -273,10 +273,13 @@ def failure_view(record, now=None):
     elif code in OWN:
         title, actions = OWN[code]
         said = str(record.get("failure_detail") or "").strip()
-        if code == "quota_exhausted" and said:
+        if code in ("quota_exhausted", "authentication_error") and said:
             # In the route's words: a gateway's quota (core/quota_hold.py), the accounts' (backends/agy/accounts.py,
-            # app/turns/quota_failure.py): when it is back, where to go.
+            # app/turns/quota_failure.py): when it is back, where to go; a gateway without its key, a Harness not signed
+            # in here, an account's region (app/availability.py, backends/agy): where to fix it.
             title = said.rstrip("。")
+        if code == "authentication_error" and said:
+            actions = (SWITCH_MODEL, DIAGNOSE)  # Another model goes on meanwhile, as the words say.
         if code == "quota_exhausted":
             later = _later(record, now, "自动接着做", 0, "额度")
             reset_at = record.get("auto_retry_reset_at")

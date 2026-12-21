@@ -138,6 +138,15 @@ class Gateway:
         """An extension's adapter module or a plugin's adapter command."""
         return bool(self.adapter or (self.plugin is not None and self.plugin.adapter))
 
+    @property
+    def ready_by_adapter(self) -> bool:
+        """Whether only running its adapter says this gateway can take a request (``ready``): an extension's module, a
+        plugin's adapter command that resolves its address and key. A plugin adapter that only lists models (no
+        "resolve" in its ``supports``) leaves readiness to the key, read at once."""
+        if self.plugin is not None and self.plugin.adapter:
+            return "resolve" in self.plugin.supports
+        return bool(self.adapter)
+
     def env_value(self, name: str) -> str:
         """Variable ``name`` for this gateway: the Bridge's environment, else its plugin's configuration under that name."""
         if not name:

@@ -2273,7 +2273,7 @@ class Ops(GroupOps):
             raise ValueError(worker_failover.NO_OFFER)
         target, why = worker_failover.pick_candidate(self.env.topics, state, record, candidates)
         if target is None:
-            raise ValueError(f"没有换到备用模型：{worker_failover.TROUBLE.get(why, why)}")
+            raise ValueError(f"没有换到备用模型：{worker_failover.trouble_words(why)}")
         went, said = worker_failover.go_on(self.env.topics, state, record, target, automatic=False,
                                            reason=failure.failure_code(record), trees=pool_rules.unsaved(topic),
                                            operator_id=str(self.runtime.access.owner_id() or ""))

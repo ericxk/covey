@@ -369,6 +369,10 @@ class HarnessSwitchTests(UnifiedCase):
         save(self.ctx.state_dir / 'backend-health' / 'claude-a.json', {
             'backend': 'claude', 'model': '', 'checked_at': __import__('time').time(), 'status': 'failed',
             'error': 'quota_exhausted'})  # Claude Code just ran out too: not the one.
+        # The hint reads what the availability watch saw last (its round, app/availability.py ``sample``).
+        self.app.runtime.availability_health = {
+            **(getattr(self.app.runtime, 'availability_health', None) or {}),
+            'observations': availability.snapshot(self.ctx.state_dir)}
         form, _, send = self.open(click='other', other=True)
         self.assertEqual(form['harness_id'], 'codex')  # The topic is still where it was.
         chosen = form['selected_model']
@@ -1815,6 +1819,8 @@ class UsableTest(unittest.TestCase):
         from covey.core.state import write_json
 
         def usable(runtime, state, name, now=None):
+            if getattr(runtime, "availability_health", None) is not None:  # The watch's round: what it saw last.
+                runtime.availability_health["observations"] = availability.snapshot(state)
             return availability.evaluate(state, name, runtime=runtime, caller="switch_hint", now=now).usable
 
         with tempfile.TemporaryDirectory() as directory:
@@ -1834,9 +1840,9 @@ class UsableTest(unittest.TestCase):
             self.assertFalse(usable(runtime, state, "claude", now=now))
             self.assertTrue(usable(runtime, state, "claude", now=now + 1000))  # An old failure.
             write_json(state / "backend-health" / "claude-b.json",
-                       {"backend": "claude", "model": "n", "checked_at": now - 10, "status": "responded", "error": ""})
-            self.assertTrue(usable(runtime, state, "claude", now=now))  # Answered since.
-            write_json(state / "backend-health" / "claude-b.json",
                        {"backend": "claude", "model": "n", "checked_at": now - 5, "status": "failed",
                         "error": "process_exit"})
-            self.assertTrue(usable(runtime, state, "claude", now=now))  # Not a limit.
+            self.assertFalse(usable(runtime, state, "claude", now=now))  # A crash since is no answer: it still stands.
+            write_json(state / "backend-health" / "claude-b.json",
+                       {"backend": "claude", "model": "n", "checked_at": now - 10, "status": "responded", "error": ""})
+            self.assertTrue(usable(runtime, state, "claude", now=now))  # Answered since.

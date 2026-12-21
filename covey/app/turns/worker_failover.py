@@ -27,8 +27,9 @@ from covey.app.card_lanes import after_ack
 from covey.app.target_resolver import PAGE_ROLES, resolve
 from covey.app.topics import SWITCHABLE_RETIRED
 from covey.app.turns import auto_retry, policy_retry, quota_failure
-from covey.app.turns.scheduler_failover import backup_usable
+from covey.app.turns.scheduler_failover import REFUSED, backup_usable
 from covey.cards.recovery import result_note
+from covey.core import assist as assist_records
 from covey.core import butler, butler_settings, failure, file_cache
 from covey.core import worker_failover as pool_rules
 from covey.core.jobs import find_job_record, topic_job_records, update_job_record_if, upsert_job_record
@@ -49,7 +50,16 @@ TROUBLE = {"backup_harness_off": "备用模型的 Harness 现在没启用",
            "backup_unavailable": "备用模型的 Harness 现在用不了（刚报过限流、额度用完或没登录）",
            "backup_quota_held": "备用模型所在网关的额度用完了",
            "backup_model_unavailable": "备用模型用不了（它的网关插件没装或停用了，或供应商已下线）",
-           "backup_gateway_not_ready": "备用模型的网关还没准备好（缺密钥，或插件没有就绪）"}
+           "backup_gateway_not_ready": "备用模型的网关还没准备好（缺密钥，或插件没有就绪）",
+           "backup_no_bridge_tools": "备用模型接不了 Bridge 的工具，负责人和管家用不了它"}
+
+
+def trouble_words(why) -> str:
+    """``why`` (``trouble``'s, ``pick_candidate``'s) in the words of the topic's line, the click's answer and the web
+    page's error: TROUBLE's, a backend's own refusal by its code (core/assist.py ``words``); never a code itself."""
+    if why.startswith(REFUSED):
+        return f"备用模型那边开工前就拒了（{assist_records.words(why[len(REFUSED):])}）"
+    return TROUBLE[why] if why in TROUBLE else TROUBLE["backup_unavailable"]
 
 
 def trouble(topics, state_dir, record, target, now=None) -> str:
@@ -245,7 +255,7 @@ def _after_turn(gateway, app, job, ctx, now):
         pool_rules.rest(state, str(record.get("backend") or ""), str(record.get("model") or ""), code, reset_at, now)
     target, why = pick_candidate(topics, state, record, candidates, now)
     if target is None:
-        stamp(state, record, pool_rules.SKIPPED, TROUBLE.get(why, why))
+        stamp(state, record, pool_rules.SKIPPED, trouble_words(why))
         runtime.log(f"worker failover skipped job=#{record.get('job_id')}: {why}")
         return False
     trees = pool_rules.unsaved(topic)
@@ -329,7 +339,7 @@ class WorkerFailover:
             if not candidates:
                 said = NO_OFFER
             elif target is None:
-                said = f"没有换到备用模型：{TROUBLE.get(why, why)}。可以稍后再点，或点“换个模型”自己选。"
+                said = f"没有换到备用模型：{trouble_words(why)}。可以稍后再点，或点“换个模型”自己选。"
             else:
                 topic = read_object(topic_file(ctx.state_dir, record["topic_id"]))
                 went, said = go_on(self.topics, ctx.state_dir, record, target, automatic=False,

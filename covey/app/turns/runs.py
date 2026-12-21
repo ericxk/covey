@@ -699,24 +699,28 @@ class Runs:
         """The failed result of a turn that may not start (its workdir is missing, a member's read-only turn on a
         Harness that cannot hold it, or what app/availability.py ``evaluate`` says of a task on any Harness: its model's
         route gone, its gateway not ready or its quota spent, the backend's own refusal), or None when it may. A
-        device's directory is the device's to answer (``_device_refusal``); the hub's stand-in never exists."""
+        device's directory is the device's to answer (``_device_refusal``); the hub's stand-in never exists. Each is
+        ``refused_before_start``: the Harness was never asked."""
         if ctx.device:
             detail = self._device_refusal(ctx, job)
             if detail:
                 outcome = ExecutionOutcome("failed", "workdir_missing", cleanup_confirmed=True, protection_confirmed=True)
-                return RunResult(outcome.summary(detail), session_id, True, None, outcome, failure_detail=detail)
+                return RunResult(outcome.summary(detail), session_id, True, None, outcome, failure_detail=detail,
+                                 refused_before_start=True)
         elif not Path(ctx.workdir).is_dir():
             # Every backend would fail to start here, each with a generic transport error (an extension's too). Its path
             # said, and that it was the home the topic started in when the service has moved to another since
             # (docs/operations.md 换主目录).
             outcome = ExecutionOutcome("failed", "workdir_missing", cleanup_confirmed=True, protection_confirmed=True)
             detail = missing_workdir_words(ctx)
-            return RunResult(outcome.summary(detail), session_id, True, None, outcome, failure_detail=detail)
+            return RunResult(outcome.summary(detail), session_id, True, None, outcome, failure_detail=detail,
+                             refused_before_start=True)
         refused = self._limit_refusal(ctx)
         if refused:
             # A turn held to reading never runs where it could do more (app/turns/tool_limits.py refusal).
             outcome = ExecutionOutcome("failed", "read_only_refused", cleanup_confirmed=True, protection_confirmed=True)
-            return RunResult(outcome.summary(refused), session_id, True, None, outcome, failure_detail=refused)
+            return RunResult(outcome.summary(refused), session_id, True, None, outcome, failure_detail=refused,
+                             refused_before_start=True)
         found = availability.evaluate(ctx.state_dir, self.harness.spec.name, ctx.model, runtime=self.runtime, ctx=ctx,
                                       backend=self.harness.backend, mode="preflight", caller="task")
         if not found.usable:
@@ -725,7 +729,8 @@ class Runs:
             outcome = ExecutionOutcome("failed", found.code, cleanup_confirmed=True, protection_confirmed=True)
             said = found.detail if found.reason == availability.QUOTA_HELD else outcome.summary(found.detail)
             return RunResult(said, session_id, True, None, outcome, failure_detail=found.detail,
-                             limit={**dict(found.meta), "reset_at": found.reset_at} if found.reset_at > 0 else None)
+                             limit={**dict(found.meta), "reset_at": found.reset_at} if found.reset_at > 0 else None,
+                             refused_before_start=True)
         return None
 
     def _limit_refusal(self, ctx: BridgeContext) -> str:
