@@ -6,6 +6,7 @@ work; the rg wrapper is exercised on a copy of an rg binary, never on the instal
 from __future__ import annotations
 
 import collections
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -25,7 +27,7 @@ from support.processes import leftover_check
 
 from covey.app.panels import memguard_alerts, pins
 from covey.app.panels.memguard_alerts import MemguardAlerts
-from covey.core import bg_cli
+from covey.core import bg, bg_cli
 from covey.core.jobs import upsert_job_record
 from covey.service import memguard
 
@@ -906,7 +908,7 @@ class SharedDiskWatchdogTests(GuardCase):
 
         attr_calls = []
 
-        def slow_attr(pgrp, members, deadline=None):
+        def slow_attr(pgrp, members, deadline=None, **_):
             attr_calls.append(pgrp)
             time.sleep(0.035)
             return {'task_dir': None, 'topic': 'T108', 'bg': None, 'job': None, 'topic_id': None, 'label': f'T108 ({pgrp})'}
@@ -1007,14 +1009,114 @@ class SharedDiskWatchdogTests(GuardCase):
         # A search tool deeper in the old task, in a group of its own.
         search = {**fake, 'comm': 'mgt-rg', 'ppid': old_st['pid']}
         self.assertEqual(judged([search]), [(False, 'legacy', 'bg-old002')])
-        # The wrapper is out of sight: an id only in the task's files is an old one's, COVEY_OWNER_BG is a new one's.
-        with mock.patch.object(guard, 'bg_wrapper', return_value=None):
-            self.assertEqual(judged(self._swarm(old_st), [new_st]),
-                             [(False, 'legacy', 'bg-old002'), (True, '', 'bg-new002')])
+        # The wrapper is out of sight: COVEY_OWNER_BG is a new one's.
+        with mock.patch.object(guard, 'bg_wrapper', return_value=('', '')):
+            self.assertEqual(judged([new_st]), [(True, '', 'bg-new002')])
         # A shell above it that cannot be read may be an old wrapper.
         with mock.patch.object(guard.wrapper_reader, 'read', return_value=None):
             self.assertEqual(judged(self._swarm(old_st))[0][:2], (False, 'unreadable'))
         self.assertFalse((old_dir / 'exit.json').exists())
+
+    def _runaway(self, **marks):
+        """A process of no 长命令, in a session of its own with ``marks`` in its environment -> its stat as one stuck on the
+        disk. An orphan by that stat: what this run of the tests was started from is not looked at."""
+        env = {k: v for k, v in os.environ.items() if k not in (*memguard.TASK_DIR_ENVS, *memguard.OWNER_ENVS)}
+        proc = subprocess.Popen([self.prog('mgt-bigpy'), '-c', SLEEP], stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, start_new_session=True, env={**env, **marks})
+        self.children.append(proc)
+        return {**memguard.proc_stat(proc.pid), 'comm': 'mgt-bigpy', 'ppid': 1, 'state': 'D', 'age': 5.0}
+
+    @contextlib.contextmanager
+    def _touches(self, folder):
+        """The accesses to paths under ``folder`` while the block runs, by any thread: (what, path, on this thread)."""
+        seen, here, under = [], threading.get_ident(), str(folder)
+
+        def spied(name, call):
+            def spy(path='.', *args, **kwargs):
+                if os.fspath(path).startswith(under):
+                    seen.append((name, os.fspath(path), threading.get_ident() == here))
+                return call(path, *args, **kwargs)
+            return spy
+
+        with contextlib.ExitStack() as stack:
+            for owner, name in ((os, 'scandir'), (os, 'listdir'), (os, 'stat'), (memguard, 'read_bytes'),
+                                (memguard, 'read_text'), (Path, 'is_dir'), (Path, 'exists')):
+                stack.enter_context(mock.patch.object(owner, name, spied(name, getattr(owner, name))))
+            yield seen
+
+    def test_a_red_light_judges_every_group_without_touching_the_shared_disk(self):
+        probe_file = self.run_dir / 'probe-red-proc.dat'
+        probe_file.write_bytes(b'ok\n')
+        shared = self.run_dir / 'state'
+        new, new_st, new_dir = self._background(bg_cli.WRAPPER_SCRIPT, 'bg-new003', {memguard.OWNER_BG_ENV: 'bg-new003'})
+        old, old_st, old_dir = self._background(OLD_BG_WRAPPER, 'bg-old003', {})
+        stray = self._runaway(**{memguard.TASK_DIR_ENV: str(new_dir.parents[1])})  # Of the same task, under no wrapper.
+        guard, data = self._make_guard(probe_file, only_comms=['mgt-bigpy'])
+        self.assertEqual(guard.disk_attribution_budget, 1.5)  # What runs in production: time enough to go and read them.
+        procs = [new_st, *self._swarm(old_st), *self._swarm(stray)]
+        with mock.patch.object(guard.disk_probe, 'poll', return_value=(68.0, False)), self._touches(shared) as touched:
+            guard.check_shared_disk(procs, now=100.0)
+            guard.check_shared_disk(procs, now=111.0)
+        self.assertEqual(touched, [])
+        self.assertEqual(set(guard.throttler.active_pgrps()), {new_st['pgrp'], stray['pgrp']})
+        alert = self._wait_outbox(data, 'disk_throttle')[0]
+        self.assertRegex(alert['text'], r'【已限速】[^\n]*bg-new003')
+        self.assertRegex(alert['text'], rf'【已限速】[^\n]*pgid={stray["pgrp"]}')
+        self.assertRegex(alert['text'], r'【升级前起的长命令，只告警不限速】[^\n]*bg-old003')
+        self.assertEqual(alert['task_dir'], str(new_dir.parents[1]))
+        for wrapper, bg_dir in ((new, new_dir), (old, old_dir)):
+            self.assertIsNone(wrapper.poll(), bg_dir.name)
+            self.assertFalse((bg_dir / 'exit.json').exists(), bg_dir.name)
+
+        # Short of a red light the files are read, off this thread: a disk that hangs then holds it no longer than its wait.
+        with self._touches(shared) as touched:
+            guard.analyze_disk_culprits([stray], now=112.0, level='yellow')
+        self.assertIn(('scandir', str(new_dir.parent), False), touched)
+        self.assertEqual([touch for touch in touched if touch[2]], [])
+        held = threading.Event()
+        self.addCleanup(held.set)
+        for _ in range(guard.file_reader.max_inflight):
+            self.assertIsNone(guard.file_reader.call(held.wait, 0.01))
+        self.assertEqual(guard.cmdline(stray['pid'])[0], self.prog('mgt-bigpy'))  # /proc is read all the same.
+
+    def test_a_process_covey_bg_watch_looks_on_is_throttled_as_any_other(self):
+        probe_file = self.run_dir / 'probe-watch.dat'
+        probe_file.write_bytes(b'ok\n')
+        bg_dir = self.run_dir / 'state' / 'runs' / 'om_watch' / 'bg' / 'bg-watch1'
+        bg_dir.mkdir(parents=True)
+        watched = self._runaway(**{memguard.TASK_DIR_ENV: str(bg_dir.parents[1])})
+        (bg_dir / 'bg.json').write_text(json.dumps({'id': 'bg-watch1', 'kind': bg.KIND_WATCH, 'pid': watched['pid'], 'pgid': 0}))
+        guard, _ = self._make_guard(probe_file, only_comms=['mgt-bigpy'])
+        for level, label in (('yellow', 'bg-watch1'), ('red', f'pgid={watched["pgrp"]}')):
+            with self.subTest(level=level):
+                found, = guard.analyze_disk_culprits(self._swarm(watched), now=100.0, level=level)
+                self.assertEqual((found['throttle_eligible'], found['bg_hold'], found['attribution']['bg'], found['attribution']['label']),
+                                 (True, '', None, label))
+                found, = guard.analyze_disk_culprits([watched], now=100.0, level=level)  # One stuck process is no 长命令's.
+                self.assertFalse(found['throttle_eligible'])
+        with mock.patch.object(guard.disk_probe, 'poll', return_value=(68.0, False)):
+            guard.check_shared_disk(self._swarm(watched), now=100.0)
+            guard.check_shared_disk(self._swarm(watched), now=111.0)
+        self.assertEqual(set(guard.throttler.active_pgrps()), {watched['pgrp']})
+
+    def test_a_daemon_whose_command_line_could_not_be_read_once_is_not_taken_for_unprotected(self):
+        probe_file = self.run_dir / 'probe-unread.dat'
+        probe_file.write_bytes(b'ok\n')
+        guard, _ = self._make_guard(probe_file, only_comms=['mgt-bigpy'], group_protected_cmd_patterns=['time.sleep(60)'])
+        daemon = self._runaway()
+        swarm, memo = self._swarm(daemon), guard.seen.setdefault((daemon['pid'], daemon['starttime']), {})
+        with mock.patch.object(guard.reader, 'read', return_value=None):  # As when every slot is held by a stuck read.
+            found, = guard.analyze_disk_culprits(swarm, now=100.0)
+            self.assertEqual((found['throttle_eligible'], found['protected'], found['bg_hold']), (False, False, 'unreadable'))
+            self.assertFalse(guard.is_group_protected(daemon, memo))
+        self.assertNotIn('group_protected', memo)
+        found, = guard.analyze_disk_culprits(swarm, now=101.0)
+        self.assertEqual((found['throttle_eligible'], found['protected'], found['bg_hold']), (False, True, ''))
+        self.assertTrue(guard.is_group_protected(daemon, memo))
+        # One that has exited holds nothing up.
+        with mock.patch.object(guard.reader, 'read', return_value=None):
+            gone = [{**st, 'pid': st['pid'] + (1 << 24), 'pgrp': 1 << 24} for st in swarm]
+            self.assertTrue(guard.analyze_disk_culprits(gone, now=102.0)[0]['throttle_eligible'])
 
 
 if __name__ == '__main__':

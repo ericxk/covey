@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from support.memguard import GUARD, GuardCase, alive, started_under
+from support.memguard import GUARD, GuardCase, alive, kill_group, started_under
 from support.processes import leftover_check
 
 from covey.service import manager, memguard
@@ -89,6 +89,13 @@ class CleanupTests(SupervisorCase):
                 self.assertIn('before its watchdog was noted', result.failures[0][1])
                 self.assertEqual(len(pids), 2)
                 self.assertEqual([pid for pid in pids if alive(pid)], [])
+
+    def test_nothing_but_a_process_a_test_started_is_ever_killed(self):
+        with mock.patch.object(os, 'killpg') as killpg, mock.patch.object(os, 'kill') as kill:
+            for pid in (-1, 0, 1):
+                with self.assertRaises(ValueError):
+                    kill_group(pid)
+        self.assertEqual((killpg.call_count, kill.call_count), (0, 0))
 
     def test_a_killed_test_process_takes_its_watchdog_along(self):
         code = ('import json, time\n'

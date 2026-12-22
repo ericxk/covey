@@ -97,8 +97,8 @@ GROUP_PROTECTED_COMMS = ['init', 'systemd', 'sshd', 'tmux', 'tmux: server', 'doc
 HARD_PROTECTED_COMMS = frozenset({'init', 'systemd', 'sshd', 'tmux', 'tmux: server', 'dockerd', 'containerd', 'login'})
 SHELL_COMMS = frozenset({'bash', 'zsh', 'fish'})
 BG_WRAPPER_NAME = b'covey-bg'  # argv[3] of the bash wrapper ``covey bg`` starts (core/bg_cli.py spawn_detached).
-# Why a 长命令 is named in the alert and never stopped -> what the alert says of it.
-BG_HOLD_TAGS = {'legacy': '【升级前起的长命令，只告警不限速】', 'unreadable': '【认不出是不是升级前起的长命令，只告警不限速】'}
+# Why a group off the whitelist is named in the alert and not stopped -> what the alert says of it.
+BG_HOLD_TAGS = {'legacy': '【升级前起的长命令，只告警不限速】', 'unreadable': '【读不到进程信息，只告警不限速】'}
 GROUP_PROTECTED_CMD_PATTERNS = ['covey_bridge.py', 'covey_service.py', 'covey_state.py', 'covey_browser.py',
                                 'covey_browser_mcp.py', 'covey_butler_mcp.py', 'covey_hub.py', 'memguard.py']
 DISK_WCHANS = ('lookup_slow', 'path_openat', 'nfs_', 'rpc_wait', 'rpc_', 'inode_lock', 'iterate_dir', 'vfs_', 'fuse_')
@@ -603,7 +603,8 @@ class PulseThrottler:
 
 
 class Reader:
-    """Reads files that take the target's mmap lock (cmdline) in a helper thread with a deadline."""
+    """Reads files that take the target's mmap lock (cmdline), or lie on a disk that may hang, in a helper thread with a
+    deadline."""
 
     def __init__(self, max_inflight=4):
         self.lock = threading.Lock()
@@ -611,6 +612,10 @@ class Reader:
         self.max_inflight = max_inflight
 
     def read(self, path, limit=8192, timeout=1.5):
+        return self.call(lambda: read_bytes(path, limit), timeout)
+
+    def call(self, func, timeout):
+        """What ``func()`` returns; None when it takes longer than ``timeout``, or every slot is still held by such a one."""
         with self.lock:
             if self.inflight >= self.max_inflight:
                 return None
@@ -619,7 +624,7 @@ class Reader:
 
         def work():
             try:
-                box['value'] = read_bytes(path, limit)
+                box['value'] = func()
             finally:
                 with self.lock:
                     self.inflight -= 1
@@ -853,7 +858,8 @@ class Guard:
         self.own_pgrp = os.getpgrp()
         self.reapers = set(cfg['orphan_reaper_pids'])
         self.reader = Reader()
-        self.wrapper_reader = Reader()  # Slots of its own: reads stuck on the shared disk must not hide a wrapper.
+        # Slots of their own: a process or a disk that hangs its readers must hide neither a 长命令's wrapper nor a daemon.
+        self.wrapper_reader, self.file_reader = Reader(), Reader()
         self.writer = Writer(cfg['data_dir'], cfg['capture_max_files'], cfg['capture_max_mib'], cfg.get('data_mount'),
                              cfg['outbox_max_files'])
         self.writer.start()
@@ -1029,14 +1035,15 @@ class Guard:
         return self.env_markers(pid)['task_dir']
 
     def _lookup_attribution_files(self, info, pgrp, member_pids):
-        """Best-effort bounded lookup in ``handoff.json`` / ``topic.json`` / ``bg.json`` when env markers are partial."""
+        """Best-effort bounded lookup in ``handoff.json`` / ``topic.json`` / ``bg.json`` when env markers are partial. They lie
+        on the shared disk: nothing here touches it outside ``file_reader``, and a red light does not come here at all."""
         task_dir = info.get('task_dir')
         if not task_dir:
             return
         tdir = Path(task_dir)
         state_dir = tdir.parents[1] if tdir.parent.name == 'runs' else None
         if not info.get('job') or not info.get('topic_id'):
-            raw = self.reader.read(str(tdir / 'handoff.json'), limit=65536, timeout=0.4)
+            raw = self.file_reader.read(str(tdir / 'handoff.json'), limit=65536, timeout=0.4)
             if raw:
                 try:
                     fields = (json.loads(raw.decode('utf-8', 'replace')).get('job') or {}).get('fields') or {}
@@ -1047,7 +1054,7 @@ class Guard:
                 except (ValueError, AttributeError):
                     pass
         if not info.get('topic') and info.get('topic_id') and state_dir is not None:
-            raw = self.reader.read(str(state_dir / 'topics' / info['topic_id'] / 'topic.json'), limit=16384, timeout=0.3)
+            raw = self.file_reader.read(str(state_dir / 'topics' / info['topic_id'] / 'topic.json'), limit=16384, timeout=0.3)
             if raw:
                 try:
                     num = json.loads(raw.decode('utf-8', 'replace')).get('topic_number')
@@ -1056,15 +1063,15 @@ class Guard:
                 except (ValueError, AttributeError):
                     pass
         if not info.get('bg'):
-            bg_root = tdir / 'bg'
-            try:
-                entries = list(os.scandir(bg_root))[:16] if bg_root.is_dir() else []
-            except OSError:
-                entries = []
-            for entry in entries:
-                if not entry.is_dir(follow_symlinks=False):
-                    continue
-                raw = self.reader.read(str(Path(entry.path) / 'bg.json'), limit=16384, timeout=0.3)
+            def records():
+                try:
+                    entries = list(os.scandir(tdir / 'bg'))[:16]
+                    return [(entry.name, read_bytes(os.path.join(entry.path, 'bg.json'), 16384))
+                            for entry in entries if entry.is_dir(follow_symlinks=False)]
+                except OSError:  # No 长命令 in this task.
+                    return []
+
+            for name, raw in self.file_reader.call(records, timeout=0.8) or ():
                 if not raw:
                     continue
                 try:
@@ -1072,11 +1079,15 @@ class Guard:
                 except ValueError:
                     continue
                 if meta.get('pgid') == pgrp or meta.get('pid') in member_pids:
-                    info['bg'] = str(meta.get('id') or entry.name)
+                    if meta.get('kind') == 'watch':  # ``covey bg watch`` only looks on: no wrapper of ours waits for it.
+                        info['watched'] = str(meta.get('id') or name)
+                        continue
+                    info['bg'] = str(meta.get('id') or name)
                     break
 
     def bg_wrapper(self, members, depth=12):
-        """The ``covey bg`` wrapper ``members`` run under -> (bg id, why it must not see them stopped); None without one.
+        """The ``covey bg`` wrapper ``members`` run under -> (its 长命令's directory, why it must not see them stopped), each
+        '' when there is none.
 
         Read from /proc alone: a red light is when a task's files on the shared disk cannot be read in time. A wrapper
         without ``set +m`` keeps bash's job control on, so its ``wait`` returns 128 + SIGSTOP the moment the command is
@@ -1089,29 +1100,36 @@ class Guard:
                     return '', 'unreadable'  # It may be an old wrapper: not stopped on a guess.
                 argv = raw.split(b'\0')
                 if len(argv) > 4 and argv[3] == BG_WRAPPER_NAME:
-                    return Path(os.fsdecode(argv[4])).name, '' if b'set +m' in argv[2] else 'legacy'
+                    return os.fsdecode(argv[4]), '' if b'set +m' in argv[2] else 'legacy'
             st = proc_stat(st['ppid']) if st['ppid'] > 1 else None
             if st is None:
-                return None
-        return None
+                break
+        return '', ''
 
-    def attribute_pgrp(self, pgrp, members, deadline=None):
-        """Attribute process group ``pgrp`` to ``Txxx / bg-xxx / job-#xxx`` via env markers, ancestors, and task dir.
-        ``bg_marked``: the bg id comes from COVEY_OWNER_BG, which only wrappers that survive a SIGSTOP set."""
-        info = {'task_dir': None, 'topic': None, 'bg': None, 'job': None, 'topic_id': None, 'bg_marked': False}
+    @staticmethod
+    def attribution(pgrp, bg_dir=''):
+        """What the wrapper's command line alone tells of ``pgrp``: ``bg_dir`` is <task directory>/bg/<id>. ``watched``: the
+        id of a ``covey bg watch`` looking on, which makes the group no 长命令."""
+        bg = os.path.basename(bg_dir)
+        return {'task_dir': os.path.dirname(os.path.dirname(bg_dir)) or None, 'topic': None, 'bg': bg or None, 'job': None,
+                'topic_id': None, 'watched': None, 'label': bg or f'pgid={pgrp}'}
+
+    def attribute_pgrp(self, pgrp, members, deadline=None, bg_dir='', read_files=True):
+        """Attribute process group ``pgrp`` to ``Txxx / bg-xxx / job-#xxx`` via its wrapper (``bg_dir``), env markers, ancestors
+        and, with ``read_files``, the task's files."""
+        info = self.attribution(pgrp, bg_dir)
         member_pids = {st['pid'] for st in members}
         ordered = sorted(members, key=lambda s: (s['pid'] != pgrp, s['pid']))
         for st in ordered[:4]:
             if deadline is not None and time.monotonic() >= deadline:
                 break
             marks = self.env_markers(st['pid'])
-            info['bg_marked'] = info['bg_marked'] or bool(marks['bg'])
             for k, v in marks.items():
                 if v and not info[k]:
                     info[k] = v
             if info['topic'] and info['bg'] and info['job'] and info['task_dir']:
                 break
-        if info['task_dir'] and not (info['topic'] and info['bg'] and info['job']):
+        if read_files and info['task_dir'] and not (info['topic'] and info['bg'] and info['job']):
             if deadline is None or time.monotonic() < deadline:
                 self._lookup_attribution_files(info, pgrp, member_pids)
         if not (info['topic'] and info['job'] and info['task_dir']) and ordered:
@@ -1123,7 +1141,6 @@ class Guard:
                 if not pst:
                     break
                 marks = self.env_markers(pid)
-                info['bg_marked'] = info['bg_marked'] or bool(marks['bg'])
                 for k, v in marks.items():
                     if v and not info[k]:
                         info[k] = v
@@ -1134,45 +1151,56 @@ class Guard:
                 if info['topic'] and info['job'] and info['task_dir']:
                     break
                 pid = pst['ppid']
-            if info['task_dir'] and not (info['topic'] and info['bg'] and info['job']):
+            if read_files and info['task_dir'] and not (info['topic'] and info['bg'] and info['job']):
                 if deadline is None or time.monotonic() < deadline:
                     self._lookup_attribution_files(info, pgrp, member_pids)
         parts = []
         topic = info.get('topic') or (info['topic_id'][:8] if info.get('topic_id') else '')
         if topic:
             parts.append(topic)
-        if info.get('bg'):
-            parts.append(info['bg'])
+        if bg := info['bg'] or info['watched']:
+            parts.append(bg)
         if info.get('job'):
             job_val = info['job']
             parts.append(job_val if job_val.startswith('job-') else f'job-{job_val}')
         info['label'] = ' / '.join(parts) if parts else f'pgid={pgrp}'
         return info
 
+    def cmd_whitelisted(self, st, memo):
+        """Whether ``st``'s command line is on the configured whitelist; None while it cannot be read. That is asked again the
+        next time and never kept as a no: a daemon asked about while the readers hang would stay unprotected for good."""
+        if 'group_protected' not in memo:
+            argv = self.cmdline(st['pid'])
+            if argv is None:
+                return None
+            cmd = ' '.join(argv)
+            memo['group_protected'] = any(pat in cmd for pat in self.group_protected_patterns)
+        return memo['group_protected']
+
     def is_pgrp_protected(self, pgrp, members, has_owner_bg=False):
-        """Whether ``pgrp`` contains ANY core service/daemon that must never be throttled."""
+        """Why ``pgrp`` must not be throttled, '' when nothing speaks against it: 'whitelist' (it contains ANY core
+        service/daemon) or 'unreadable' (it may contain one: a running member's command line cannot be read now)."""
         if pgrp <= 1 or pgrp == self.own_pgrp:
-            return True
+            return 'whitelist'
+        unreadable = False
         non_shell_d = 0
         has_shell = False
         for st in members:
             if st['pid'] in self.protected or st['comm'] in HARD_PROTECTED_COMMS:
-                return True
-            memo = self.seen.setdefault((st['pid'], st['starttime']), {})
-            if self.group_protected_patterns:
-                if 'group_protected' not in memo:
-                    argv = self.cmdline(st['pid'])
-                    cmd = ' '.join(argv) if argv else ''
-                    memo['group_protected'] = any(pat in cmd for pat in self.group_protected_patterns)
-                if memo['group_protected']:
-                    return True
+                return 'whitelist'
+            if self.group_protected_patterns and not unreadable:
+                listed = self.cmd_whitelisted(st, self.seen.setdefault((st['pid'], st['starttime']), {}))
+                if listed:
+                    return 'whitelist'
+                if listed is None:  # Unless it has just exited.
+                    unreadable = (proc_stat(st['pid']) or {}).get('starttime') == st['starttime']
             if st['comm'] in SHELL_COMMS:
                 has_shell = True
             elif st['state'] == 'D':
                 non_shell_d += 1
         if has_shell and not has_owner_bg and non_shell_d < self.disk_throttle_min_d:
-            return True
-        return False
+            return 'whitelist'
+        return 'unreadable' if unreadable else ''
 
     def alert(self, rule, text, st=None, task=None):
         """alerts.jsonl keeps every alert; the outbox file is the Bridge's to send (to the task's topic if any).
@@ -1339,11 +1367,7 @@ class Guard:
             return True
         if not self.group_protected_patterns:
             return False
-        if 'group_protected' not in memo:
-            argv = self.cmdline(st['pid'])
-            cmd = ' '.join(argv) if argv else ''
-            memo['group_protected'] = any(pat in cmd for pat in self.group_protected_patterns)
-        return memo['group_protected']
+        return bool(self.cmd_whitelisted(st, memo))
 
     def check_groups(self, procs, cg):
         """Aggregate RSS by process name (``comm``) and process group (``pgrp``) so thousands of small processes
@@ -1523,8 +1547,9 @@ class Guard:
                 rates[st['pid']] = max(0.0, (ops - prev[1]) / (now - prev[0]))
         return rates
 
-    def analyze_disk_culprits(self, procs, now):
-        """Group live user processes by ``pgrp``, filter to real pressure candidates, and attribute within a time budget."""
+    def analyze_disk_culprits(self, procs, now, level='red'):
+        """Group live user processes by ``pgrp``, filter to real pressure candidates, and attribute within a time budget. On a
+        red light /proc alone is read: the tasks' files are on the disk that does not answer."""
         rates = self._sample_proc_io_rates(procs, now)
         by_pgrp = {}
         for st in procs:
@@ -1564,20 +1589,16 @@ class Guard:
         attr_deadline = time.monotonic() + self.disk_attribution_budget
         candidates = []
         for pgrp, members, d_count, disk_d_count, wchans, io_ops, search_count, on_mount, has_pressure in prelim:
+            bg_dir, bg_hold = self.bg_wrapper(members)
             if time.monotonic() < attr_deadline:
-                attr = self.attribute_pgrp(pgrp, members, deadline=attr_deadline)
+                attr = self.attribute_pgrp(pgrp, members, deadline=attr_deadline, bg_dir=bg_dir, read_files=level != 'red')
             else:
-                attr = {'task_dir': None, 'topic': None, 'bg': None, 'job': None, 'topic_id': None, 'label': f'pgid={pgrp}'}
-            wrapper = self.bg_wrapper(members)
-            if wrapper is None:  # A bg id found only in the task's files: started before COVEY_OWNER_BG was set.
-                bg_hold = 'legacy' if attr.get('bg') and not attr.get('bg_marked') else ''
-            else:
-                bg_id, bg_hold = wrapper
-                if bg_id and not attr.get('bg'):
-                    label = bg_id if attr['label'] == f'pgid={pgrp}' else f'{attr["label"]} / {bg_id}'
-                    attr = {**attr, 'bg': bg_id, 'label': label}
+                attr = self.attribution(pgrp, bg_dir)
             has_bg = bool(attr.get('bg'))
-            protected = self.is_pgrp_protected(pgrp, members, has_owner_bg=has_bg)
+            spared = self.is_pgrp_protected(pgrp, members, has_owner_bg=has_bg)
+            protected = spared == 'whitelist'
+            if spared == 'unreadable':
+                bg_hold = bg_hold or spared
             throttle_eligible = (not protected) and not bg_hold and (
                 (has_bg and has_pressure)
                 or d_count >= self.disk_throttle_min_d
@@ -1673,7 +1694,7 @@ class Guard:
             return
 
         level = 'red' if red_due else 'yellow'
-        culprits = self.analyze_disk_culprits(procs, now)
+        culprits = self.analyze_disk_culprits(procs, now, level)
         engaged = []
         if level == 'red' and self.cfg.get('disk_throttle_enabled', True):
             for item in culprits:

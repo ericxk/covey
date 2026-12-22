@@ -64,6 +64,8 @@ def alive(pid):
 
 def kill_group(pid):
     """SIGKILL the process group ``pid`` leads (or led: its members may outlive it), else ``pid`` alone."""
+    if pid <= 1:  # To kill(2) these are the caller's own group, every process, and init.
+        raise ValueError(f'not a process a test started: {pid}')
     for kill in (os.killpg, os.kill):
         try:
             return kill(pid, signal.SIGKILL)
@@ -101,7 +103,7 @@ class GuardCase(unittest.TestCase):
         """Kill what the test started, by process group: a watchdog's worker is in its supervisor's. A watchdog in
         neither list (the code under test started it, or the test failed before noting it) is found by its config."""
         pids = {*self.pids, *(proc.pid for proc in self.children), *started_under(self.run_dir)}
-        for pid in pids:
+        for pid in sorted(pids, reverse=True):  # One that is refused comes last: the rest are gone by then.
             kill_group(pid)
         for proc in self.children:
             proc.wait(10)
