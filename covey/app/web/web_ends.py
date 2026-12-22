@@ -148,38 +148,56 @@ class TurnEnds:
         return LOOK_SECONDS
 
     def close(self, timeout=CLOSE_SECONDS) -> None:
-        """What stopped or ended by now sent, waiting ``timeout`` at most, and what still runs kept for the next process. A turn the
-        page shows as 正在停 is waited for first, STOPPING_SECONDS at most: a task mostly stops within a second or two."""
+        """What stopped or ended by now sent, waiting ``timeout`` at most, and what still runs kept for the next process. A stop under
+        way is waited for first, STOPPING_SECONDS at most: a task mostly stops within a second or two."""
         if self.thread is None:
             return
-        end = time.monotonic() + STOPPING_SECONDS
-        while time.monotonic() < end:
-            with self.sync.backlog_lock:
-                if not any(item["data"].get("stopping") for item in self.turns.values()):
-                    break
-            time.sleep(GAP)
+
+        def last(running=self.thread) -> None:
+            end = time.monotonic() + STOPPING_SECONDS
+            try:
+                while time.monotonic() < end and self.stopping():
+                    time.sleep(GAP)
+            except Exception as exc:  # noqa: BLE001 - only a wait: what is known by now is sent all the same
+                self.sync.runtime.log(f"web sync ends does not wait for a stop: {type(exc).__name__}: {self.sync.why(exc)}")
+            self.closing.set()
+            self.news.set()
+            running.join(timeout)
+            self.attempt()
+
+        sender = threading.Thread(target=last, name="web-ends-last", daemon=True)
+        sender.start()
+        sender.join(STOPPING_SECONDS + timeout)  # A thread of its own: a read that hangs on the disk does not hold the exit.
         store.unlisten(self.heard)
         self.closing.set()
-        self.news.set()
-        last = threading.Thread(target=lambda: (self.thread.join(timeout), self.attempt()), name="web-ends-last", daemon=True)
-        last.start()
-        last.join(timeout)
         self.thread = None
         self.save()
+
+    def stopping(self) -> bool:
+        """Whether a stop is under way: one the page asked that this process still does (about a second), or a turn the page shows
+        running whose record says 正在停."""
+        with self.sync.inflight_lock:
+            if self.sync.stops:
+                return True
+        return any(end["status"] == "stopping" for _, end in self.ending())
 
     # -- the news ----------------------------------------------------------------------------------------------------------
 
     def step(self) -> int:
         """The records of the turns the page shows running, from memory, and what is new of them posted: how many items."""
-        with self.sync.backlog_lock:
-            shown = {int(item["data"]["job_id"]) for item in self.turns.values()}
-        if not shown:
+        if not self.turns:
             return 0
         ver = self.sync.ver_clock.next()  # Before the records are read, as every build's.
-        state = Path(self.sync.env.state_dir)
-        found = [record for _, record in directory_store(jobs_dir(state)).query(job_id=frozenset(shown), readonly=True)]
-        news = [(record, end) for record in found if (end := end_of(record)) is not None]
-        return sum(self.tell(record, end, ver) for record, end in news)
+        return sum(self.tell(record, end, ver) for record, end in self.ending())
+
+    def ending(self) -> list:
+        """(record, ``end_of``) of the turns the page shows running that stop or ended."""
+        with self.sync.backlog_lock:
+            shown = frozenset(int(item["data"]["job_id"]) for item in self.turns.values())
+        if not shown:
+            return []
+        found = directory_store(jobs_dir(Path(self.sync.env.state_dir))).query(job_id=shown, readonly=True)
+        return [(record, end) for _, record in found if (end := end_of(record)) is not None]
 
     def tell(self, record, news, ver) -> int:
         """``news`` of the task ``record`` posted: its running turns and their topics, as one small batch."""

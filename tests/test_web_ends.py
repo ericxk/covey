@@ -148,6 +148,23 @@ class ThreadTest(EndsCase):
         self.sync.ends.close()
         self.assertEqual((self.turns()[-1]["status"], self.web.items("topic")[-1]["data"]["tone"]), ("stopped", "cancelled"))
 
+    def test_the_bridge_that_goes_waits_for_a_stop_it_is_still_asking(self):
+        """The page's stop takes about a second to be done: gone in that second, the Bridge had seen no 正在停 yet and did not wait."""
+        self.shown_running()
+        self.sync.ends.start()
+        self.sync.stops.add("op-now")
+
+        def asked():
+            self.write(status="cancel_requested", cancel_requested_by="web")
+            self.sync.stops.discard("op-now")
+
+        for seconds, step in ((0.3, asked), (0.6, self.stopped)):
+            later = threading.Timer(seconds, step)
+            later.start()
+            self.addCleanup(later.join)
+        self.sync.ends.close()
+        self.assertEqual((self.turns()[-1]["status"], self.web.items("topic")[-1]["data"]["tone"]), ("stopped", "cancelled"))
+
     def test_the_bridge_that_goes_waits_for_no_other_turn_and_not_long(self):
         self.shown_running()
         self.sync.ends.start()

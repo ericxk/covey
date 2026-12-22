@@ -469,6 +469,7 @@ class WebSync:
         self.op_lanes = OpLanes(runtime.log, PLUGIN_LANE_CONCURRENCY)  # The page's operations (inbox_once, do_op).
         self.inflight, self.inflight_lock = {}, threading.Lock()  # op_id -> monotonic time it was handed to its lane, until it is acknowledged.
         self.inflight_seq = {}  # op_id -> its seq while it is in ``inflight``: named in the next /sync/inbox's ``skip`` (K6).
+        self.stops = set()  # The op_ids of the stops in ``inflight``: a Bridge that goes waits for them (app/web/web_ends.py).
         # history_search op_id -> seq, taken and not yet seen acknowledged (the inbox's thread alone): one whose ack did not
         # arrive is let go once the page no longer hands it out (inbox_once).
         self.searches = {}
@@ -2990,6 +2991,8 @@ class WebSync:
                         ledger.take(op_id, seq, persist=not mem_only_op)
                         self.inflight[op_id] = time.monotonic()
                         self.inflight_seq[op_id] = seq
+                        if row.get("kind") == "stop":
+                            self.stops.add(op_id)
                         if row.get("kind") == "history_search":
                             self.searches[op_id] = seq
             if known is None:
@@ -3380,6 +3383,7 @@ class WebSync:
             with self.inflight_lock:
                 self.inflight.pop(op_id, None)
                 self.inflight_seq.pop(op_id, None)
+                self.stops.discard(op_id)
         if not later:
             return
         primary = [item for item in later if not item[2]]
