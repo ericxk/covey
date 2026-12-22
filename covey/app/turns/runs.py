@@ -819,9 +819,10 @@ class Runs:
 
     def _quota_words(self, ctx: BridgeContext, result: RunResult) -> RunResult:
         """A turn that failed on a gateway's spent quota, in core/quota_hold.py's words: when it is back (the hold
-        the failure left, if it said), that every model on it shares it, and where to go instead."""
+        the failure left, if it said), that every model on it shares it, and where to go instead. One on a device keeps its
+        own words: the hold here is of this machine's gateway."""
         outcome = result.outcome
-        if outcome is None or outcome.error_code != "quota_exhausted":
+        if ctx.device or outcome is None or outcome.error_code != "quota_exhausted":
             return result
         gateway = gateways.quota_gateway(self.harness.spec.name, ctx.model)
         if gateway is None or not gateway.quota_pattern:

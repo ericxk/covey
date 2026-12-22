@@ -556,6 +556,14 @@ def device_shaped(value):
     return bool(DEVICE_VALUE.match(str(value).strip()))
 
 
+def workdir_device(workdir) -> str:
+    """The alias of the device a topic works on, from its stored ``workdir`` (``alias:path``) alone, '' for one on this
+    machine or with none: the same answer with the switch off, an alias devices.json no longer lists and a devices.json
+    that cannot be read. For what only asks whose machine the topic is on; a turn's context comes from ``bind_workdir``."""
+    found = DEVICE_VALUE.match(str(workdir or "").strip())
+    return found.group(1) if found else ""
+
+
 # ---------------------------------------------------------------- the checkpoint and the seed files of a task
 
 CHECKPOINT_POLL = 1.0

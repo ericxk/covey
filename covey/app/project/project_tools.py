@@ -648,7 +648,7 @@ def spent_quota(env, topic, data) -> str:
     """Why work is not sent to ``topic`` (its topic.json ``data``) now: the gateway quota its model draws on is spent
     until its reset (core/quota_hold.py held), so its turn would only fail; '' when it is not. A topic on a device draws on
     the device's own login and gateways: a quota spent here says nothing of it."""
-    if devices.device_shaped(str(data.get("workdir") or "")):
+    if devices.workdir_device(data.get("workdir")):
         return ""
     state = Path(env.state_dir)
     found = quota_hold.held(state, data.get("harness_id"), data.get("model"))

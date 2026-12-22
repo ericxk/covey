@@ -345,6 +345,9 @@ class RunsHoldTests(UnifiedCase):
                                      "failure_detail": result.failure_detail})
         self.assertEqual(view["title"], result.failure_detail)
         self.assertEqual(view["actions"], [failure.SWITCH_MODEL])
+        # On a device the same model is the device's own: its words stand, not the hold of this machine's gateway.
+        there = dataclasses.replace(self.target, model="mygw/gpt-x", device="gpu1", remote_workdir="/data/proj")
+        self.assertIs(self.codex.runs._quota_words(there, failed), failed)
         # Another quota (the Harness's own account) keeps the shared words.
         other = failure.failure_view({"status": "failed", "failure_code": "quota_exhausted", "topic_id": "t"})
         self.assertEqual(other["title"], failure.OWN["quota_exhausted"][0])

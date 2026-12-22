@@ -36,7 +36,7 @@ from support.source_imports import imported_modules, imports, load_time_imports,
 from support.world import UnifiedCase
 import test_availability_matrix as availability_matrix
 
-from covey.app import app as bridge_app
+from covey.app import app as bridge_app, availability
 from covey.app.butler import track_judge
 from covey.app.card_actions import ACTIONS, MOVED_CARDS, card_object
 from covey.app.launch.harness_switch import KINDS as SWITCH_KINDS
@@ -3275,9 +3275,19 @@ class ModelRouteSingleSourceTest(unittest.TestCase):
 
 class AvailabilityEntryTest(unittest.TestCase):
     """``app/`` 里“现在能不能接活”只问 app/availability.py 的 ``evaluate``，不自己拼它的零件（最近的失败、网关就绪、额度锁、
-    下线的供应商）；退下来的旧入口不许再出现。"""
+    下线的供应商）；退下来的旧入口不许再出现。该问的入口一处都不能少（``ASKS``）。"""
 
     ENTRY = "covey/app/availability.py"
+    ASKS = {  # CALLERS 里每种问法由哪个函数问。少了一处，那个入口就不再看能不能接活；新加一种问法也要登记在这里。
+        "dispatch": "covey/app/turns/job_dispatch.py::JobDispatch._process_reply_job",  # 起任务进程之前。
+        "task": "covey/app/turns/runs.py::Runs._refusal",  # 这一轮开工之前。
+        "assist": "covey/app/assist.py::check",
+        "failover": "covey/app/turns/scheduler_failover.py::backup_usable",
+        "backup": "covey/app/turns/scheduler_failover.py::backup_usable",
+        "switch_hint": "covey/app/launch/harness_switch.py::other_harness_key",
+        "handoff": "covey/app/launch/switch_handoff.py::unfit",
+        "lead_wake": "covey/app/project/project_loop.py::limit_wait",
+    }
     PARTS = {"covey.app.availability": {"snapshot", "backend_refusal", "local_check", "device_check"},
              "covey.core.gateways": {"ready"}, "covey.core.quota_hold": {"blocks", "held"},
              "covey.core.providers": {"retired_provider", "missing_gateway", "is_external"}}
@@ -3313,10 +3323,38 @@ class AvailabilityEntryTest(unittest.TestCase):
         found = [f"{rel}::{scope}::{word}" for rel, source in gated_sources() for scope, word in names_read(source, self.GONE)]
         self.assertEqual(found, [], "ask_ready 退下来了：辅助模型也问 availability.evaluate")
 
-    def test_the_callers_that_admit_work_do_ask_evaluate(self):
-        asked = {key.split("::")[0] for key in module_uses(gated_sources(), {"covey.app.availability": {"evaluate"}})}
-        self.assertLessEqual({"covey/app/assist.py", "covey/app/launch/harness_switch.py", "covey/app/launch/switch_handoff.py",
-                              "covey/app/project/project_loop.py", "covey/app/turns/scheduler_failover.py"}, asked)
+    @classmethod
+    def asks(cls, sources) -> dict:
+        """谁拿哪种问法去问：{``CALLERS`` 的键: "<文件>::<所在函数>"}，几处都问的用逗号隔开。``check_or_raise`` 就是
+        ``dispatch``；没写 ``caller=`` 的是 ``task``（``evaluate`` 的默认），写成变量、看不出是哪种的记在 "?" 下。"""
+        found: dict = {}
+        for rel, source in sources:
+            if rel == cls.ENTRY or not ("evaluate" in source or "check_or_raise" in source):
+                continue
+            for scope, name, call in module_calls(source, {"covey.app.availability": {"evaluate", "check_or_raise"}}):
+                caller = next((word.value for word in call.keywords if word.arg == "caller"), None)
+                said = {node.value for node in ast.walk(caller) if isinstance(node, ast.Constant)} & set(availability.CALLERS) \
+                    if caller is not None else {"task"}
+                for kind in {"dispatch"} if name.endswith("check_or_raise") else said or {"?"}:
+                    found.setdefault(kind, set()).add(f"{rel}::{scope}")
+        return {kind: ", ".join(sorted(places)) for kind, places in found.items()}
+
+    def test_every_gate_that_admits_work_asks_and_none_is_left_out(self):
+        self.assertEqual(set(self.ASKS), set(availability.CALLERS), "CALLERS 里每种问法都要登记由谁问")
+        self.assertEqual(self.asks(gated_sources()), self.ASKS, "少的那处不再看能不能接活了；多的登记进 ASKS")
+
+    def test_a_gate_taken_out_or_asking_as_another_is_caught(self):
+        gate = "from covey.app.availability import check_or_raise\nclass K:\n    def go(self, n, c):\n        {}\n"
+        turn = "from covey.app import availability as a\ndef f(s, who):\n    return a.evaluate(s, 'codex'{})\n"
+        for sources, asked in (
+                ([("covey/app/g.py", gate.format("check_or_raise(n, c)"))], {"dispatch": "covey/app/g.py::K.go"}),
+                ([("covey/app/g.py", gate.format("pass"))], {}),
+                ([("covey/app/t.py", turn.format(""))], {"task": "covey/app/t.py::f"}),
+                ([("covey/app/t.py", turn.format(", caller='failover' if who else 'backup'"))],
+                 {"failover": "covey/app/t.py::f", "backup": "covey/app/t.py::f"}),
+                ([("covey/app/t.py", turn.format(", caller=who"))], {"?": "covey/app/t.py::f"})):
+            with self.subTest(asked=asked):
+                self.assertEqual(self.asks(sources), asked)
 
     def test_an_alias_a_function_handed_on_an_old_name_and_a_stale_listing_are_caught(self):
         sources = [
@@ -3394,24 +3432,59 @@ class NoSilentJudgeFallbackTest(availability_matrix.MatrixCase):
 
 class PluginCacheInvalidationTest(unittest.TestCase):
     """网关插件装、停、换密钥、登录之后，留着的旧答案一起清，只经 app/launch_models.py 的 ``on_gateway_plugins_changed``：只清
-    其中一份，别处还会用旧的（密钥已经填好，菜单和辅助模型还说没就绪）。"""
+    其中一份，别处还会用旧的（密钥已经填好，菜单和辅助模型还说没就绪）。它要清的六样（``STEPS``）一样都不能少。"""
 
     ENTRY = "covey/app/launch_models.py::on_gateway_plugins_changed::"
-    CLEARS = {"covey.core.plugin_gateways": {"invalidate_resolve_cache", "forget_resolved"},
-              "covey.app.availability": {"invalidate_gateway_cache"}}
-    STOCK: dict = {}
+    CLEARS = {"covey.core.plugin_catalog": {"invalidate_secret_cache"},
+              "covey.core.plugin_gateways": {"invalidate_resolve_cache", "forget_resolved"},
+              "covey.core.plugin_cache": {"changed"}, "covey.app.availability": {"invalidate_gateway_cache"},
+              "covey.core.assist": {"clear"}, "covey.app.launch_models": {"prune_gone_models"}}
+    STEPS = {
+        "plugin_catalog.invalidate_secret_cache": 1,  # 密钥填没填的摘要。
+        "plugin_gateways.invalidate_resolve_cache": 1,  # 适配器报的地址和就绪。
+        "plugin_cache.changed": 1,  # 照插件文件算出来的东西。
+        "availability.invalidate_gateway_cache": 1,  # 网关就绪没有，后端拒不拒。
+        "assist.clear": 1,  # 辅助模型停用 15 分钟的记录。
+        "launch_models.prune_gone_models": 1,  # 存着的模型目录里已经没了的模型。
+    }
+    STOCK = {
+        # 用户改了辅助模型的设置：重新选过，停用和冷却都作废；和插件无关。
+        "covey/app/assist.py::on_settings_changed::assist.clear": 1,
+    }
+
+    @classmethod
+    def uses(cls, sources):
+        """每处清缓存的引用，照 ``module_uses`` 的写法；launch_models.py 叫自己的 ``prune_gone_models`` 也算。"""
+        kept = [(rel, source) for rel, source in sources if rel != "covey/core/plugin_gateways.py"]
+        found = module_uses(kept, cls.CLEARS)
+        own = [f"{rel}::{scope}::launch_models.{word}" for rel, source in kept if rel == "covey/app/launch_models.py"
+               for scope, word in names_read(source, cls.CLEARS["covey.app.launch_models"]) if scope != "<module>"]
+        return {**found, **counted(own)}
 
     @classmethod
     def direct(cls, sources):
-        found = module_uses([(rel, source) for rel, source in sources if rel != "covey/core/plugin_gateways.py"], cls.CLEARS)
-        return {key: count for key, count in found.items() if not key.startswith(cls.ENTRY)}
+        return {key: count for key, count in cls.uses(sources).items() if not key.startswith(cls.ENTRY)}
+
+    @classmethod
+    def steps(cls, sources):
+        """唯一入口现在清哪几样。"""
+        return {key.removeprefix(cls.ENTRY): count for key, count in cls.uses(sources).items() if key.startswith(cls.ENTRY)}
 
     def test_only_the_one_entry_clears_what_was_kept_of_a_plugins_gateways(self):
         new, stale = against(self.direct(gated_sources()), self.STOCK)
         self.assertEqual((new, stale), ({}, {}), "插件变了走 app/launch_models.py on_gateway_plugins_changed，不要只清其中一份缓存")
-        entry = module_uses([(rel, source) for rel, source in gated_sources() if rel == "covey/app/launch_models.py"], self.CLEARS)
-        self.assertEqual(entry, {self.ENTRY + "plugin_gateways.invalidate_resolve_cache": 1,
-                                 self.ENTRY + "availability.invalidate_gateway_cache": 1})
+        self.assertEqual(self.steps(gated_sources()), self.STEPS, "少清一样，那一份就会接着用旧的；新加一样要登记进 STEPS")
+
+    def test_a_step_taken_out_of_the_entry_is_caught(self):
+        source = ("from covey.core import plugin_catalog\ndef prune_gone_models(state):\n    pass\n"
+                  "def on_gateway_plugins_changed(state):\n    from covey.core import assist as assist_records\n"
+                  "    plugin_catalog.invalidate_secret_cache(state)\n    assist_records.clear(state)\n    prune_gone_models(state)\n")
+        every = {"plugin_catalog.invalidate_secret_cache": 1, "assist.clear": 1, "launch_models.prune_gone_models": 1}
+        self.assertEqual(self.steps([("covey/app/launch_models.py", source)]), every)
+        for step, line in zip(every, source.splitlines(keepends=True)[-3:]):
+            with self.subTest(step=step):
+                self.assertEqual(self.steps([("covey/app/launch_models.py", source.replace(line, ""))]),
+                                 {name: 1 for name in every if name != step})
 
     def test_the_plugin_manager_and_the_supervisor_go_through_it(self):
         users = module_uses(gated_sources(), {"covey.app.launch_models": {"on_gateway_plugins_changed"}})

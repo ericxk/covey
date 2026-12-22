@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from support import make_context  # Takes the shell's own login out of the environment too.
 from covey.app import availability, launch_models
 from covey.app.turns import answer_cards, quota_failure
 from covey.app.web import web_rules, web_settings
@@ -333,7 +334,7 @@ class CrossEntryRouteConsistencyTest(unittest.TestCase):
             json.dumps({"models": {"gonegw/gemini-4-neon": {"display_name": "Neon", "levels": ["high"]}}}),
             encoding="utf-8",
         )
-        ctx = SimpleNamespace(state_dir=self.root, model="gonegw/gemini-4-neon", options={}, device=None)
+        ctx = make_context(self.root, state_dir=self.root, model="gonegw/gemini-4-neon")
         refusal = {"detail": "Google 额度用完了", "reset_at": NOW + 3600, "group": "gemini"}
         with mock.patch.object(gateways, "all_gateways", return_value=()), \
                 mock.patch.object(agy_accounts, "configured", return_value=True), \

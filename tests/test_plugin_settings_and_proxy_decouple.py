@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -539,6 +540,25 @@ class ProxyAndAgentDecoupleTests(unittest.TestCase):
                 self.assertIn("登录", probs2[0])
                 self.assertIs(proxy_send.PluginProxyLogin(fake_proxy2)._inspect_signed_in(ctx2), False)
 
+    def test_a_model_of_the_own_account_keeps_its_id_before_anything_read_whose_account_the_gateway_is(self):
+        """Right after a start, or a plugin's change, no kept answer says the gateway is Claude Code's own account: the
+        saved binding is read the same as later, not sent to the gateway that does not offer the model."""
+        key = "fake-sealed-key"
+        sealed = gateways.Gateway(name="sealed", display="Sealed", base_url="https://sealed.invalid", key_env="SEALED_KEY",
+                                  prefix="sealed/", harnesses=("claude",))
+        binding = {"harness": "claude", "provider": "sealed", "model": "claude-fable-5-2", "effort": "high"}
+        self.addCleanup(same_account.forget)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gateways, "all_gateways", return_value=(sealed,)), \
+                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": tmp, "SEALED_KEY": key, "ANTHROPIC_BASE_URL": "",
+                                              "ANTHROPIC_AUTH_TOKEN": ""}):
+            for account, model in ((key, "claude-fable-5-2"), ("fake-other-key", "sealed/claude-fable-5-2")):
+                (Path(tmp) / "settings.json").write_text(json.dumps({"env": {
+                    "ANTHROPIC_BASE_URL": sealed.base_url, "ANTHROPIC_AUTH_TOKEN": account}}))
+                same_account.forget()
+                for kept in (False, True):
+                    with self.subTest(account=account, kept=kept):
+                        self.assertEqual(parse_model_binding(binding), ("claude", model, "high"))
+
     def test_text_router_custom_prefix_default_model_and_anti_recursion_footer(self):
         self.assertEqual(normalize_agent_prefix(" /ai "), "/ai")
         self.assertEqual(normalize_agent_prefix("/stop"), "/agent")
@@ -565,6 +585,13 @@ class ProxyAndAgentDecoupleTests(unittest.TestCase):
                 self.assertEqual(parse_model_binding(binding), ("claude", "fable", ""))
             with mock.patch.object(same_account, "folded", return_value=()):
                 self.assertEqual(parse_model_binding(binding), ("claude", "sealed/fable", ""))
+
+        # dsh runs every model on its one gateway and knows no prefix, with that gateway there or its plugin switched off.
+        deep = gateways.Gateway(name="deep", display="Deep", base_url="https://deep.invalid", harnesses=("dsh",))
+        for there in ((deep,), ()):
+            with mock.patch.object(gateways, "all_gateways", return_value=there):
+                self.assertEqual(parse_model_binding({"harness": "dsh", "provider": "deep", "model": "deepseek-v4", "effort": ""}),
+                                 ("dsh", "deepseek-v4", ""))
 
         guarded = format_agent_reply("/ai 继续看下", prefix="/ai", append_signature=True)
         self.assertTrue(guarded.startswith(ZERO_WIDTH_JOIN))

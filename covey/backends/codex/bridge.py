@@ -303,6 +303,8 @@ class CodexBackend(BackendRuntime):
             pass
 
     def _run(self, request, ctx, env):
+        if device_of(ctx):  # The model is the device's own Codex's to know: no gateway or relay of this machine's.
+            return run_appserver(request, env)
         model_text = str(ctx.model or "")
         native = self.account_models(ctx) if "/" in model_text else ()
         route = resolve_route("codex", model_text, native_models=native)

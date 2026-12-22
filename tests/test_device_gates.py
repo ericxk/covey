@@ -40,7 +40,7 @@ from covey.backends.codex import rpc as codex_rpc
 from covey.backends.codex.bridge import CODEX_SPEC, CodexBackend
 from covey.backends.codex.sessions import CodexSessionStore
 from covey.core import device_link as dl
-from covey.core import devices, gates, spaces
+from covey.core import devices, gates, gateways, spaces
 from covey.core.harness import (DEVICE_OFF, HarnessCapabilities, RunCallbacks, RunInputs, RunRequest,
                                 backend_capabilities)
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record, job_key
@@ -91,6 +91,20 @@ class Capabilities(unittest.TestCase):
         codex = backend_capabilities(CodexBackend(), self.ctx())
         self.assertTrue(codex.native_fork and codex.ask_once)
         self.assertEqual(backend_capabilities(ClaudeBackend(), self.ctx(device="")), claude)  # "" is this machine.
+
+    def test_a_codex_turn_on_a_device_takes_no_gateway_of_this_machine(self):
+        """The model's name is the device's own Codex's to know: no gateway here serves it or is missing for it, no relay on
+        this machine's loopback is started for it (and no quota hold of this machine's read or written through one)."""
+        flux = gateways.Gateway(name="flux", display="Flux", base_url="https://flux.invalid", key_env="FLUX_KEY",
+                                prefix="flux/", harnesses=("codex",))
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gateways, "all_gateways", return_value=(flux,)), \
+                mock.patch.object(CodexBackend, "account_models", return_value={}), \
+                mock.patch("covey.backends.codex.bridge.gateway_relay", side_effect=AssertionError("a relay here")), \
+                mock.patch("covey.backends.codex.bridge.run_appserver", side_effect=lambda request, env: request.context):
+            for model in ("flux/gpt-6", "gonegw/gpt-6", "gpt-6"):
+                with self.subTest(model=model):
+                    ctx = make_context(Path(tmp), model=model, device="gpu1", remote_workdir="/p")
+                    self.assertIs(CodexBackend().run(RunRequest(ctx, "x", None)), ctx)
 
     def test_a_context_without_the_device_fields_is_local(self):
         # The capabilities before the mode fields, written with their old names (core/harness.py OLD_CAPABILITIES), are

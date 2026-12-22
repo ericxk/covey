@@ -124,13 +124,6 @@ def run_mode(workdir, prefix=None) -> str:
     return "worktree" if workdir.startswith(prefix or _worktree_prefix()) else "direct"
 
 
-def device_of(workdir) -> str:
-    """The alias of the device a topic works on (its workdir ``alias:path``, core/devices.py device_shaped, which reads nothing), ""
-    for 本机."""
-    from covey.core.devices import device_shaped
-    return str(workdir).strip().split(":", 1)[0] if workdir and device_shaped(workdir) else ""
-
-
 def harness_fields(apps, harness, model="", workdir=None) -> dict:
     """Data contract v62: what the page reads of a topic's Harness, so it guesses nothing from the Harness's name:
     ``harness_title`` (its spec's title, as the cards write it) and ``actions`` (core/gates.py ``actions``: the features a
@@ -141,6 +134,7 @@ def harness_fields(apps, harness, model="", workdir=None) -> dict:
     import dataclasses
 
     from covey.core import gates
+    from covey.core.devices import workdir_device
     from covey.core.harness import backend_capabilities
     if not harness:
         return {}
@@ -149,7 +143,7 @@ def harness_fields(apps, harness, model="", workdir=None) -> dict:
         from covey.app.harnesses import title_of
         return {"harness_title": title_of(harness), "actions": []}
     base = app.harness.context
-    ctx = dataclasses.replace(base, model=str(model or base.model or ""), device=device_of(workdir))
+    ctx = dataclasses.replace(base, model=str(model or base.model or ""), device=workdir_device(workdir))
     caps = backend_capabilities(app.backend, ctx)
     return {"harness_title": str(app.harness.spec.title or harness), "actions": list(gates.actions(caps, ctx))}
 
@@ -161,6 +155,7 @@ def topic_config(topic, choices=None, prefix=None):
     on, "" for 本机, read only (``switch`` does not move a topic to another machine)."""
     from covey.app.binding import pending_in
     from covey.core import model_config_scope, projects
+    from covey.core.devices import workdir_device
     from covey.core.menu_choice import plain_budget, preset_choice
     harness = str(topic.get("harness_id") or "")
     if not harness:
@@ -179,7 +174,7 @@ def topic_config(topic, choices=None, prefix=None):
         budget = plain_budget(entry, budget)
     out = {"model": key, "effort": budget, "work_mode": str(topic.get("work_mode") or ""),
            "workspace": str(topic.get("workspace_name") or ""), "run_mode": run_mode(topic.get("workdir"), prefix),
-           "device": device_of(topic.get("workdir"))}
+           "device": workdir_device(topic.get("workdir"))}
     lead = isinstance(topic.get("project"), dict) and topic["project"].get("role") == projects.LEAD
     # Which layer the binding comes from (core/model_config_scope.py): a lead follows the global setting unless set on its own.
     out["source"] = model_config_scope.source("project_override" if lead else "topic", topic)

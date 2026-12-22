@@ -73,17 +73,19 @@ def parse_model_binding(raw: Any) -> tuple[str, str, str]:
     provider already: a prefixed id, or a model of the Harness's own account or dsh's gateway, which the settings page
     saves with that provider's key (``anthropic``, ``openai``, ``google``) and which carry no prefix. A model of the own
     account that the menus list under a gateway of the same account (app/launch_models.py ``fold_same_account``) keeps
-    its id too: that gateway may not offer it."""
+    its id too: that gateway may not offer it. Whether it is the same account is read now, not taken from what was last
+    kept: right after a start or a plugin's change nothing is, and the model would go to the gateway. dsh runs every
+    model on its one gateway and knows no prefix, with that gateway there or not."""
     if isinstance(raw, Mapping):
         harness = str(raw.get("harness") or "").strip()
         provider = str(raw.get("provider") or "").strip()
         model = str(raw.get("model") or "").strip()
         effort = str(raw.get("effort") or "").strip()
-        if provider and model and provider not in ("official", "default", "自带"):
-            route = resolve_route(harness, model, kept=True)
+        if provider and model and harness != "dsh" and provider not in ("official", "default", "自带"):
+            route = resolve_route(harness, model, kept=True)  # Only whose model it is: that needs no account read.
             prefixed = f"{provider}/{model}"
             if not (route.prefix or provider == route.provider_id
-                    or resolve_route(harness, prefixed, kept=True).shares_native_account):
+                    or resolve_route(harness, prefixed).shares_native_account):
                 model = prefixed
         return harness, model, effort
     if isinstance(raw, str):

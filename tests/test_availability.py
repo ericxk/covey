@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,12 +14,14 @@ from unittest import mock
 
 from support import make_context
 from support.assist import harness_app, topics_with
-from covey.app import assist, availability
+from covey.app import assist, availability, launch_models
 from covey.app.launch import harness_switch
+from covey.app.project import project_tools
 from covey.app.turns import scheduler_failover, turn_settle, worker_failover
+from covey.app.web import web_switch
 from covey.backends.agy import accounts as agy_accounts
 from covey.backends.agy.bridge import AntigravityBackend
-from covey.core import (butler_settings, failure, gates, gateways, model_route, plugin_cache, plugin_gateways,
+from covey.core import (butler_settings, devices, failure, gates, gateways, model_route, plugin_cache, plugin_gateways,
                         quota_hold, same_account)
 from covey.core.harness import RunResult
 from covey.core.result import ExecutionOutcome
@@ -163,7 +166,7 @@ class RouteTest(Case):
 
     def test_the_switch_hint_passes_over_a_missing_gateway_and_takes_the_next(self):
         self.gateways_are(FLUX)
-        topics = SimpleNamespace(runtime=watched())
+        topics = SimpleNamespace(runtime=watched(), apps={})
         sel = SimpleNamespace(choices={"codex:gonegw/gpt-x": {"harness_id": "codex", "model": "gonegw/gpt-x"},
                                        "codex:flux/gpt-x": {"harness_id": "codex", "model": "flux/gpt-x"}})
         self.assertEqual(harness_switch.other_harness_key(topics, self.state, sel, {"harness_id": "claude"}),
@@ -309,6 +312,50 @@ class BackendRefusalTest(Case):
                               caller="task", now=NOW)
         self.assertEqual(refusal.call_count, 2)
 
+    def test_a_plugins_change_leaves_no_kept_refusal_not_even_one_still_being_worked_out(self):
+        """A key written or a plugin switched on may be the very thing a backend refused for: the hot path asks it again at
+        once (``invalidate_gateway_cache``), and an answer it was still giving when the plugin changed is not kept either."""
+        ctx = make_context(self.state, state_dir=self.state, model="gpt-x")
+
+        def ask(backend):
+            return availability.evaluate(self.state, "codex", "gpt-x", ctx=ctx, backend=backend, caller="assist", now=NOW)
+        said = [("authentication_error", "没有密钥", 0.0), None]
+        backend = SimpleNamespace(start_refusal=mock.Mock(side_effect=said))
+        self.assertFalse(ask(backend).usable)
+        self.assertFalse(ask(backend).usable)
+        availability.invalidate_gateway_cache("relaypl")
+        self.assertTrue(ask(backend).usable)
+        self.assertEqual(backend.start_refusal.call_count, 2)
+
+        def changed_meanwhile(_ctx, quick=False):
+            if slow.start_refusal.call_count == 1:
+                launch_models.on_gateway_plugins_changed(self.state, "relaypl")
+                return said[0]
+            return None
+        availability.forget()
+        slow = SimpleNamespace(start_refusal=mock.Mock(side_effect=changed_meanwhile))
+        self.assertFalse(ask(slow).usable)
+        self.assertTrue(ask(slow).usable)
+
+    def test_the_switch_hint_passes_over_antigravity_whose_quota_group_is_spent(self):
+        """Antigravity's own account says its quota is spent itself (``start_refusal``), in no recent outcome nor gateway: 换个
+        Harness must ask it, else it offers the very Harness that would refuse the next turn. Its other group is offered."""
+        self.gateways_are(FLUX)
+        agy = AntigravityBackend()
+        ctx = make_context(self.state, state_dir=self.state, model="gemini-4-neon")
+        topics = SimpleNamespace(runtime=watched(), apps={"agy": harness_app(agy, ctx)})
+        rows = {f"{name}:{model}": {"harness_id": name, "model": model} for name, model in (
+            ("agy", "gemini-4-neon"), ("agy", "claude-sonnet-5"), ("codex", "gpt-6"))}
+        agy_accounts.hold(self.state, "gemini-4-neon", time.time() + 3600)
+        with mock.patch.object(agy_accounts, "configured", return_value=False), \
+                mock.patch("covey.core.agy_home.signed_in", return_value=True):
+            for shown, picked in ((("agy:gemini-4-neon", "codex:gpt-6"), "codex:gpt-6"),
+                                  (("agy:gemini-4-neon", "agy:claude-sonnet-5"), "agy:claude-sonnet-5"),
+                                  (("agy:gemini-4-neon",), "")):
+                with self.subTest(shown=shown):
+                    sel = SimpleNamespace(choices={key: rows[key] for key in shown})
+                    self.assertEqual(harness_switch.other_harness_key(topics, self.state, sel, {"harness_id": "claude"}), picked)
+
     def test_a_check_that_raises_refuses_nothing_and_is_logged(self):
         logs = []
         backend = SimpleNamespace(start_refusal=mock.Mock(side_effect=RuntimeError("boom")))
@@ -390,11 +437,34 @@ class DeviceTest(Case):
         sel = SimpleNamespace(choices={"claude:opus": {"harness_id": "claude", "model": "opus"},
                                        "codex:gpt-6": {"harness_id": "codex", "model": "gpt-6"}})
         with mock.patch.object(availability, "device_check", side_effect=lambda name, ctx: said.get(
-                name, {"status": "configured", "scope": "device_preflight"})), \
-                mock.patch.object(harness_switch.devices, "bind_workdir", return_value=SimpleNamespace(device="gpu1")):
+                name, {"status": "configured", "scope": "device_preflight"})):
             self.assertEqual(harness_switch.other_harness_key(
-                SimpleNamespace(runtime=watched()), self.state, sel, {"harness_id": "agy", "workdir": "gpu1:/data/proj"}),
-                "codex:gpt-6")
+                SimpleNamespace(runtime=watched(), apps={}), self.state, sel,
+                {"harness_id": "agy", "workdir": "gpu1:/data/proj"}), "codex:gpt-6")
+
+    def test_whose_machine_the_switch_hint_asks_does_not_hang_on_devices_json(self):
+        """The device switch off, a devices.json that cannot be read or no longer lists the device: the card still opens,
+        and still goes by what the device last said, never by this machine's records."""
+        self.gateways_are(FLUX)
+        self.seen(row("codex", "gpt-6", "quota_exhausted", ago=0))
+        quota_hold.note(self.state, FLUX, "quota exceeded. Resets at 2099-01-01T00:00:00Z")
+        devices.write_hello(self.state, "gpu1", {"tools": {"claude": {"found": False}, "codex": {"found": True}}})
+        sel = SimpleNamespace(choices={"claude:opus": {"harness_id": "claude", "model": "opus"},
+                                       "codex:gpt-6": {"harness_id": "codex", "model": "gpt-6"}})
+        topics = SimpleNamespace(runtime=watched(), apps={})
+        path = self.state / "devices.json"
+        for switch, text in (("1", "{broken json"), ("1", '{"schema": 1, "devices": {}}'), ("0", "")):
+            path.write_text(text)
+            devices._CACHE.clear()
+            self.addCleanup(devices._CACHE.clear)
+            with self.subTest(switch=switch, text=text), \
+                    mock.patch.dict(os.environ, {"COVEY_DEVICES": switch, "COVEY_DEVICES_FILE": str(path)}):
+                self.assertEqual(harness_switch.other_harness_key(
+                    topics, self.state, sel, {"harness_id": "agy", "workdir": "gpu1:/data/proj"}), "codex:gpt-6")
+                env = SimpleNamespace(state_dir=self.state)
+                self.assertEqual(project_tools.spent_quota(env, "t" * 32, {"harness_id": "codex", "model": "flux/gpt-6",
+                                                                           "workdir": "gpu1:/data/proj"}), "")
+                self.assertEqual(web_switch.topic_config({"harness_id": "codex", "workdir": "gpu1:/data/proj"})["device"], "gpu1")
 
     def test_a_devices_answer_is_never_kept_for_this_machine_nor_this_machines_for_a_device(self):
         backend = AntigravityBackend()

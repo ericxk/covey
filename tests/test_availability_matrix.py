@@ -219,8 +219,6 @@ class MatrixCase(HarnessCellsCase):
             projects.ENV: "1", "COVEY_DEVICES": "1", "COVEY_DEVICES_FILE": str(home / "devices.json")})
         patch.start()
         self.addCleanup(patch.stop)
-        for name in [name for name in os.environ if name.startswith(("ANTHROPIC_", "OPENAI_"))]:
-            del os.environ[name]  # 跑测试的那个 shell 自己的登录：会被当成 Claude Code 的账号。
         self.addCleanup(devices._CACHE.clear)
         devices._CACHE.clear()
         self.app.runtime.access.remember_owner_chat(self.chat)
@@ -484,11 +482,12 @@ class TopicRowTest(MatrixCase):
                 # 只看路由和最近的失败：登录、密钥是新一轮自己会说的，摘要写不成不挡换配置。
                 stops = row.start == GONE or row.pick == SPENT
                 self.assertEqual(bool(switch_handoff.unfit(self.state, row.harness, row.model)), stops)
+                if row.start == SPENT:  # Antigravity 自己记着的额度，由写摘要前再问它的那一次说。
+                    self.assertTrue(switch_handoff.start_refused(self.apps[row.harness].backend, self.on_app(row)[1]))
 
     def switch_hint(self, world, workdir):
         """换个 Harness：预选列表里第一个现在能用的，本机话题看本机，设备上的话题只看设备说的。"""
-        rows = world.rows if world.device else [row for row in world.rows if row.harness != "agy" or not row.picked]
-        for shown in (rows, rows[::-1]):
+        for shown in (world.rows, world.rows[::-1]):
             choices = {f"{row.harness}:{row.model}": {"harness": row.harness, "model": row.model} for row in shown}
             with self.subTest(asks="换个 Harness", order=list(choices)):
                 self.commands.clear()
@@ -499,17 +498,22 @@ class TopicRowTest(MatrixCase):
                 self.assertEqual((self.commands, self.adapter.call_count), ([], 0), "点开卡片时不起任何进程")
 
     def agent_binding(self, world):
-        """渠道插件设置页存的四级绑定（Harness、供应商、模型、预算）读回来正是菜单上的那一项，供应商键不会被当成网关前缀。"""
+        """渠道插件设置页存的四级绑定（Harness、供应商、模型、预算）读回来正是菜单上的那一项，供应商键不会被当成网关前缀：
+        刚启动、缓存还空着时一样；存的时候在菜单上、后来插件停了或供应商下线的，也还是原来的模型，由开工前的检查去拒。"""
         choices = launch_models.available_models(self.app.topics, self.ctx)
+        own = {"claude": "anthropic", "codex": "openai", "agy": "google", "dsh": DEEP.name}  # 模型名不带前缀的，菜单上归谁。
         if world.folded:
             self.assertEqual(choices[f"{OWN_ONLY[0]}:{OWN_ONLY[1]}"]["provider"], "sealed", "同一个账号在菜单上只有一个供应商")
         for row in world.rows:
             entry = choices.get(f"{row.harness}:{row.model}")
-            if entry is None:
-                continue
-            with self.subTest(route=f"{row.harness}:{row.model}", asks="/agent 的默认模型"):
-                saved = {"harness": row.harness, "provider": entry["provider"], "model": row.model, "effort": "high"}
-                self.assertEqual(parse_model_binding(saved), (row.harness, row.model, "high"))
+            head, slash, _ = row.model.partition("/")
+            provider = entry["provider"] if entry else head if slash else own[row.harness]
+            saved = {"harness": row.harness, "provider": provider, "model": row.model, "effort": "high"}
+            for cache in ("空着", "读过了"):
+                with self.subTest(route=f"{row.harness}:{row.model}", asks="/agent 的默认模型", same_account=cache):
+                    if cache == "空着":
+                        same_account.forget()
+                    self.assertEqual(parse_model_binding(saved), (row.harness, row.model, "high"))
 
 
 class AssistRowTest(MatrixCase):

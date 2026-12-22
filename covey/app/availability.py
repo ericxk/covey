@@ -122,7 +122,7 @@ CALLERS = {
     # A backup on the failed turn's own Harness: how its routes rest is the pool's (core/worker_failover.py rest).
     "backup": Policy(ready=True, quota=True, backend=True),
     # The 换配置 card's 换个 Harness (app/launch/harness_switch.py other_harness_key).
-    "switch_hint": Policy(local=True, observed=PICKING, ready=True, quota=True),
+    "switch_hint": Policy(local=True, observed=PICKING, ready=True, quota=True, backend=True),
     # The old model of a switch, asked for a handoff summary in the task runner (app/launch/switch_handoff.py unfit).
     "handoff": Policy(observed=PICKING | {"transport_error"}, quota=True),
     # A lead's wake (app/project/project_loop.py limit_wait): held while its gateway's quota is; no route is resolved.
@@ -131,8 +131,8 @@ CALLERS = {
 
 _kept_lock = threading.Lock()  # Over the three below.
 _ready_kept: dict = {}  # gateway name -> (monotonic time, ready, plugin id, ``_plugins_now`` then)
-# (state directory, harness, model) -> (monotonic time, Verdict or None): this machine's alone, a device's Harness is
-# never asked (``evaluate``).
+# (state directory, harness, model) -> (monotonic time, Verdict or None, ``_plugins_now`` then): this machine's alone, a
+# device's Harness is never asked (``evaluate``).
 _refusals: dict = {}
 
 
@@ -299,8 +299,9 @@ def _plugins_now() -> tuple:
 
 def invalidate_gateway_cache(plugin_id: str | None = None) -> None:
     """Drop the kept readiness of ``plugin_id``'s gateways (a plugin enabled, disabled or given a new key), of every
-    gateway when omitted."""
+    gateway when omitted; and every backend's kept refusal, which does not say what it was worked out from."""
     with _kept_lock:
+        _refusals.clear()
         for name in [name for name, kept in _ready_kept.items() if not plugin_id or kept[2] == plugin_id]:
             _ready_kept.pop(name, None)
 
@@ -310,8 +311,9 @@ def _backend(state_dir, name, model, target, backend, runtime, mode) -> Verdict 
     if mode == "fast":
         with _kept_lock:
             kept = _refusals.get(key)
-        if kept is not None and time.monotonic() - kept[0] < BACKEND_SECONDS:
+        if kept is not None and time.monotonic() - kept[0] < BACKEND_SECONDS and kept[2] == _plugins_now():
             return kept[1]
+    seen = _plugins_now()  # As in ``gateway_ready``: a plugin changed while the backend answers leaves its answer stale.
     found = backend_refusal(backend, target, name=name, log=getattr(runtime, "log", None), quick=mode == "fast")
     verdict = None
     if found is not None:
@@ -319,7 +321,7 @@ def _backend(state_dir, name, model, target, backend, runtime, mode) -> Verdict 
         meta = tuple(more[0].items()) if more and isinstance(more[0], dict) else ()
         verdict = Verdict(False, "hard", code, BACKEND_REFUSAL, words, float(reset or 0), meta)
     with _kept_lock:
-        _refusals[key] = (time.monotonic(), verdict)
+        _refusals[key] = (time.monotonic(), verdict, seen)
     return verdict
 
 
