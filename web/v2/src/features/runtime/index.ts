@@ -74,4 +74,15 @@ export {
 export { ProcessCard } from './ProcessCard';
 export type { ProcessCardProps } from './ProcessCard';
 
+export {
+  classifyProcessStep,
+  sanitizeStepPath,
+  summarizeProcessStream,
+} from './processStreamLogic';
+export type {
+  ProcessStepPresentation,
+  ProcessStepVisualKind,
+  ProcessStreamSummary,
+} from './processStreamLogic';
+
 export { FailedOpsRetryBar, PageOpsBar, BridgeStatusBanner } from './SharedBars';

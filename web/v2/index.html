@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="zh-CN" data-theme="light" data-density="comfortable">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
@@ -23,9 +23,12 @@
               typeof window.matchMedia === 'function' &&
               window.matchMedia('(prefers-color-scheme: dark)').matches);
           var theme = dark ? 'dark' : 'light';
+          var savedDensity = localStorage.getItem('covey.v2.density');
+          var density = savedDensity === 'compact' ? 'compact' : 'comfortable';
           var bg = dark ? '#111214' : '#F7F7F5';
           var doc = document.documentElement;
           doc.dataset.theme = theme;
+          doc.dataset.density = density;
           doc.style.colorScheme = theme;
           doc.style.backgroundColor = bg;
           var meta = document.querySelector('meta[name="theme-color"]');

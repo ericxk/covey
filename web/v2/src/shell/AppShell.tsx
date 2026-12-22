@@ -16,12 +16,15 @@ import {
   Drawer,
   DrawerContent,
   RouteCloseGuard,
+  switchTheme,
   Toaster,
   TooltipProvider,
 } from '@v2/ui';
 import { BridgeStatusBanner } from '@v2/features/runtime';
+import { applyThemeToDocument, resolveEffectiveTheme } from './appearance';
 import { CommandPalette } from './CommandPalette';
 import { LeftTree } from './LeftTree';
+import { RuntimeDrawerHost } from './RuntimeDrawer';
 import { TopTabBar } from './TopTabBar';
 
 function OutletErrorFallback({
@@ -92,6 +95,23 @@ export function AppShell({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [store]);
+
+  React.useEffect(() => {
+    if (ui.themePreference !== 'system') return undefined;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return undefined;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const sync = (): void => {
+      const nextResolved = resolveEffectiveTheme('system', mq.matches);
+      if (store.getShellUi().theme === nextResolved) return;
+      switchTheme(() => {
+        applyThemeToDocument('system', nextResolved);
+        store.setThemePreference('system', nextResolved);
+      });
+    };
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, [store, ui.themePreference]);
 
   const handleOpenMobileMenu = React.useCallback((): void => {
     store.setMobileSidebarOpen(true);
@@ -206,22 +226,25 @@ export function AppShell({
             </div>
           ) : null}
 
-          {/* 主内容列 */}
-          <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
-            <div className="mx-auto max-w-[880px]">
-              <ErrorBoundary
-                resetKeys={[location.pathname, location.search]}
-                fallbackRender={(fallbackProps) => (
-                  <OutletErrorFallback
-                    {...fallbackProps}
-                    onGoHome={() => navigate('/', { replace: true })}
-                  />
-                )}
-              >
-                <Outlet />
-              </ErrorBoundary>
-            </div>
-          </main>
+          {/* 主内容列 + 桌面右侧「运行」抽屉 */}
+          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <main className="min-h-0 min-w-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
+              <div className="mx-auto max-w-[880px]">
+                <ErrorBoundary
+                  resetKeys={[location.pathname, location.search]}
+                  fallbackRender={(fallbackProps) => (
+                    <OutletErrorFallback
+                      {...fallbackProps}
+                      onGoHome={() => navigate('/', { replace: true })}
+                    />
+                  )}
+                >
+                  <Outlet />
+                </ErrorBoundary>
+              </div>
+            </main>
+            <RuntimeDrawerHost />
+          </div>
         </div>
 
         <CommandPalette hubClient={hubClient} />

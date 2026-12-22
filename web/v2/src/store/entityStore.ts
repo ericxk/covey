@@ -54,6 +54,7 @@ import {
   type BridgeMeta,
   type ConnMeta,
   type CursorMeta,
+  type DensityMode,
   type EntityRecordMap,
   type RightRailSlot,
   type RightRailState,
@@ -61,6 +62,7 @@ import {
   type StoreIndices,
   type StoreMeta,
   type ThemeMode,
+  type ThemePreference,
   type TurnLiveEntry,
   type WorkTab,
 } from './schema';
@@ -274,8 +276,19 @@ export class EntityStore implements OptimisticStoreTarget {
   private ackFallbackTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly ackFallbackMs: number;
 
-  constructor(initialTheme: ThemeMode = 'light', opts?: { ackFallbackMs?: number }) {
-    this.ui = createInitialShellUi(initialTheme);
+  constructor(
+    initialTheme: ThemeMode = 'light',
+    opts?: {
+      ackFallbackMs?: number;
+      initialThemePreference?: ThemePreference;
+      initialDensity?: DensityMode;
+    },
+  ) {
+    this.ui = createInitialShellUi(
+      initialTheme,
+      opts?.initialThemePreference ?? initialTheme,
+      opts?.initialDensity ?? 'comfortable',
+    );
     this.ackFallbackMs = opts?.ackFallbackMs ?? DEFAULT_ACK_FALLBACK_MS;
   }
 
@@ -1219,8 +1232,20 @@ export class EntityStore implements OptimisticStoreTarget {
   // ── 壳层 UI 状态（主题、工作标签栏、命令面板、侧栏展开） ──────────────────
 
   setTheme(theme: ThemeMode): void {
-    if (this.ui.theme === theme) return;
-    this.ui = { ...this.ui, theme };
+    if (this.ui.theme === theme && this.ui.themePreference === theme) return;
+    this.ui = { ...this.ui, theme, themePreference: theme };
+    this.markDirtyImmediate('ui');
+  }
+
+  setThemePreference(themePreference: ThemePreference, resolvedTheme: ThemeMode): void {
+    if (this.ui.themePreference === themePreference && this.ui.theme === resolvedTheme) return;
+    this.ui = { ...this.ui, themePreference, theme: resolvedTheme };
+    this.markDirtyImmediate('ui');
+  }
+
+  setDensity(density: DensityMode): void {
+    if (this.ui.density === density) return;
+    this.ui = { ...this.ui, density };
     this.markDirtyImmediate('ui');
   }
 

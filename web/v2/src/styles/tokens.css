@@ -110,6 +110,13 @@
   --v2-ctl-lg: 36px;
   --v2-hit: 44px;
   --v2-lh-body: 1.62;
+  --v2-body-size: 14px;
+  --v2-stream-gap: 12px;
+  --v2-card-pad: 16px;
+  --v2-bubble-px: 16px;
+  --v2-bubble-py: 12px;
+  --v2-row-py: 10px;
+  --v2-rail-line: var(--v2-line);
 
   --v2-z-sticky: 10;
   --v2-z-sheet: 50;
@@ -289,6 +296,16 @@ html[data-theme='dark'] {
   --v2-tid-11-bg: #292c32;
   --v2-tid-11-fg: #9199a5;
   }
+}
+
+html[data-density='compact'] {
+  --v2-lh-body: 1.5;
+  --v2-body-size: 13.5px;
+  --v2-stream-gap: 8px;
+  --v2-card-pad: 12px;
+  --v2-bubble-px: 12px;
+  --v2-bubble-py: 8px;
+  --v2-row-py: 7px;
 }
 
 @theme inline {

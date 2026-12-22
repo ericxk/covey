@@ -148,12 +148,12 @@ function SubQuestionBlock({
         {subQ.must_owner ? <Badge tone="warn">须本人定</Badge> : null}
       </div>
 
-      <h3 className="m-0 break-words text-[14px] font-semibold leading-snug text-ink">
+      <h3 className="m-0 min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[14px] font-semibold leading-snug text-ink">
         {subQ.question || subQ.header || `问题 ${index + 1}`}
       </h3>
 
       {subQ.context ? (
-        <p className="m-0 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-ink-2">
+        <p className="m-0 min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-[13px] leading-relaxed text-ink-2">
           <TopicText text={subQ.context} />
         </p>
       ) : null}
@@ -161,25 +161,25 @@ function SubQuestionBlock({
       {pack && (pack.background || pack.evidence || pack.cost) ? (
         <dl className="m-0 grid grid-cols-1 gap-2 rounded-ctl border border-line bg-surface p-2.5 text-[12px] sm:grid-cols-2">
           {pack.background ? (
-            <div>
+            <div className="min-w-0">
               <dt className="font-semibold text-ink-3">前文背景</dt>
-              <dd className="mt-0.5 ml-0 whitespace-pre-wrap break-words text-ink-2">
+              <dd className="mt-0.5 ml-0 min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-ink-2">
                 <TopicText text={pack.background} />
               </dd>
             </div>
           ) : null}
           {pack.evidence ? (
-            <div>
+            <div className="min-w-0">
               <dt className="font-semibold text-ink-3">实测依据</dt>
-              <dd className="mt-0.5 ml-0 whitespace-pre-wrap break-words text-ink-2">
+              <dd className="mt-0.5 ml-0 min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-ink-2">
                 <TopicText text={pack.evidence} />
               </dd>
             </div>
           ) : null}
           {pack.cost ? (
-            <div className="sm:col-span-2">
+            <div className="min-w-0 sm:col-span-2">
               <dt className="font-semibold text-ink-3">不选推荐的代价</dt>
-              <dd className="mt-0.5 ml-0 whitespace-pre-wrap break-words text-ink-2">
+              <dd className="mt-0.5 ml-0 min-w-0 max-w-full whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-ink-2">
                 <TopicText text={pack.cost} />
               </dd>
             </div>
@@ -202,7 +202,7 @@ function SubQuestionBlock({
                 data-question-option={`${qKey}:${optIdx}`}
                 onClick={() => onPickOption(opt.label)}
                 className={cn(
-                  'v2-focus flex w-full cursor-pointer items-start gap-2.5 rounded-ctl border px-3 py-2.5 text-left transition-colors duration-(--v2-dur-color) disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-(--v2-hit)',
+                  'v2-focus flex min-w-0 w-full max-w-full cursor-pointer items-start gap-2.5 overflow-hidden rounded-ctl border px-3 py-2.5 text-left transition-colors duration-(--v2-dur-color) disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-(--v2-hit)',
                   active
                     ? 'border-brand-line bg-brand-tint/70'
                     : 'border-line bg-surface hover:border-line-strong hover:bg-hover/60',
@@ -220,18 +220,20 @@ function SubQuestionBlock({
                 >
                   {active ? <Check className="size-3" /> : null}
                 </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-ink">
-                    <span className="break-words">{displayOptionLabel(opt.label)}</span>
+                <span className="min-w-0 max-w-full flex-1">
+                  <span className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 text-[13px] font-medium text-ink">
+                    <span className="min-w-0 max-w-full break-words [overflow-wrap:anywhere]">
+                      {displayOptionLabel(opt.label)}
+                    </span>
                     {rec ? <Badge tone="brand">推荐</Badge> : null}
                   </span>
                   {opt.description ? (
-                    <span className="mt-0.5 block break-words text-[12px] text-ink-2">
+                    <span className="mt-0.5 block min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[12px] text-ink-2">
                       {opt.description}
                     </span>
                   ) : null}
                   {opt.cost_if_not ? (
-                    <span className="mt-0.5 block break-words text-[11px] text-ink-3">
+                    <span className="mt-0.5 block min-w-0 max-w-full break-words [overflow-wrap:anywhere] text-[11px] text-ink-3">
                       不选它的代价：{opt.cost_if_not}
                     </span>
                   ) : null}

@@ -45,7 +45,7 @@ import {
   useTimerIds,
 } from '@v2/store';
 import { Badge, cn } from '@v2/ui';
-import { useEntitiesByIds } from '../runtime/storeHooks';
+import { useEntitiesByIds, useTurnStepsForJobKeys } from '../runtime/storeHooks';
 import {
   formatFileSize,
   type ComposerAttachment,
@@ -661,6 +661,23 @@ export function ConnectedComposerTriPanel({
   );
   const runCheckpoints = useEntitiesByIds('checkpoint', runJobKeys);
 
+  const currentTopicJobKeys = React.useMemo(
+    () => Array.from(new Set(turns.map((t) => t.job_key).filter(Boolean))),
+    [turns],
+  );
+  const storeTopicCheckpoints = useEntitiesByIds(
+    'checkpoint',
+    currentTopicJobKeys,
+    topicCheckpoints.length === 0 && currentTopicJobKeys.length > 0,
+  );
+  const storeTopicTurnSteps = useTurnStepsForJobKeys(
+    currentTopicJobKeys,
+    turnSteps.length === 0 && currentTopicJobKeys.length > 0,
+  );
+  const effectiveTopicCheckpoints =
+    topicCheckpoints.length > 0 ? topicCheckpoints : storeTopicCheckpoints;
+  const effectiveTopicTurnSteps = turnSteps.length > 0 ? turnSteps : storeTopicTurnSteps;
+
   const [activeIndex, setActiveIndex] = React.useState(0);
 
   React.useEffect(() => {
@@ -691,11 +708,11 @@ export function ConnectedComposerTriPanel({
       buildHashCandidates({
         topic,
         turns,
-        checkpoints: topicCheckpoints,
-        turnSteps,
+        checkpoints: effectiveTopicCheckpoints,
+        turnSteps: effectiveTopicTurnSteps,
         query: tab === 'hash' ? query : '',
       }),
-    [query, tab, topic, topicCheckpoints, turnSteps, turns],
+    [effectiveTopicCheckpoints, effectiveTopicTurnSteps, query, tab, topic, turns],
   );
 
   const currentLen =

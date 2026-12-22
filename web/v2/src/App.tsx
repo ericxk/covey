@@ -18,7 +18,12 @@ import {
   registerServiceWorker,
   type SwRegistrationHandle,
 } from '@v2/net';
-import { EntityStore, StoreProvider, type ThemeMode } from '@v2/store';
+import { EntityStore, StoreProvider } from '@v2/store';
+import {
+  readStoredDensityMode,
+  readStoredThemePreference,
+  resolveEffectiveTheme,
+} from '@v2/shell';
 import { Button } from '@v2/ui';
 import { sanitizeReturnTo } from './routeTable';
 import { V2Routes } from './routes';
@@ -50,11 +55,14 @@ function writeStoredBotId(botId: string | null): void {
   }
 }
 
-function readInitialTheme(): ThemeMode {
-  if (typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark') {
-    return 'dark';
-  }
-  return 'light';
+function createInitialStore(): EntityStore {
+  const pref = readStoredThemePreference();
+  const resolved = resolveEffectiveTheme(pref);
+  const density = readStoredDensityMode();
+  return new EntityStore(resolved, {
+    initialThemePreference: pref,
+    initialDensity: density,
+  });
 }
 
 function createAbortError(): Error {
@@ -115,7 +123,7 @@ function RuntimeApp(): React.ReactElement {
   const navigate = useNavigate();
   const location = useLocation();
 
-  const store = React.useMemo(() => new EntityStore(readInitialTheme()), []);
+  const store = React.useMemo(() => createInitialStore(), []);
   const mountedRef = React.useRef(true);
   // react-router 在 <BrowserRouter> 下的 useNavigate() 随 pathname 变动，经 ref 隔离避免普通切页重拉 WS/SW。
   const navigateRef = React.useRef(navigate);

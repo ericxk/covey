@@ -5,7 +5,7 @@
     outline-offset: 2px;
   }
 
-  @media (pointer: coarse) {
+  @media (pointer: coarse), (max-width: 767px) {
     .v2-hit {
       position: relative;
     }

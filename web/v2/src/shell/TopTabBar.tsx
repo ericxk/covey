@@ -16,6 +16,8 @@ import {
 import { cn, IconButton } from '@v2/ui';
 import { evaluateBridgeHealth } from '@v2/features/runtime';
 import { matchV2Route } from '../routeTable';
+import { AppearancePopover } from './AppearancePopover';
+import { RuntimeTriggerButton } from './RuntimeDrawer';
 
 export interface TopTabBarProps {
   onOpenMobileMenu: () => void;
@@ -89,13 +91,13 @@ export function TopTabBar({
     '任务列表';
 
   return (
-    <header className="flex h-[46px] shrink-0 items-center justify-between gap-2 border-b border-line bg-page px-2 md:h-[38px] md:px-3">
-      <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+    <header className="flex h-[50px] shrink-0 items-center justify-between gap-1.5 border-b border-line bg-page px-1.5 md:h-[38px] md:gap-2 md:px-3">
+      <div className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto md:gap-1">
         <IconButton
           label="打开导航"
           size="sm"
           onClick={onOpenMobileMenu}
-          className="md:hidden"
+          className="size-11 md:hidden"
         >
           <Menu />
         </IconButton>
@@ -104,7 +106,7 @@ export function TopTabBar({
           <button
             type="button"
             onClick={() => navigate('/')}
-            className="v2-focus inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border-0 bg-transparent px-2 text-[13px] font-medium text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit) md:hidden"
+            className="v2-focus v2-hit inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border-0 bg-transparent px-1.5 text-[13px] font-medium text-ink-2 hover:bg-hover hover:text-ink md:hidden"
           >
             <ArrowLeft className="size-4" />
             <span>列表</span>
@@ -172,27 +174,54 @@ export function TopTabBar({
         </span>
       </div>
 
-      {/* 右侧状态胶囊与快捷搜索 */}
-      <div className="flex shrink-0 items-center gap-1.5">
+      {/* 右侧状态胶囊、运行抽屉、手机外观与快捷搜索 */}
+      <div className="flex shrink-0 items-center gap-0.5 md:gap-1.5">
         <button
           type="button"
           onClick={onManualResync}
           disabled={!onManualResync}
-          title={bridgeHealth.message || '点击重新同步最新状态'}
+          aria-label={`连接状态：${connLabel}`}
+          title={bridgeHealth.message || `连接状态：${connLabel}（点击重新同步）`}
           className={cn(
-            'v2-focus v2-hit inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[7px] border border-line bg-surface px-2.5 text-[12px] whitespace-nowrap text-ink-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)',
+            'v2-focus v2-hit group inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center rounded-ctl border-0 bg-transparent p-0 text-[12px] whitespace-nowrap text-ink-2 transition-colors md:h-7 md:min-h-0 md:min-w-0',
+            isTopicDetail ? 'min-w-11' : 'max-w-[116px] md:max-w-none',
           )}
         >
-          <span className={cn('size-2 rounded-full', connDot)} />
-          <span className="tabular-nums">{connLabel}</span>
-          {onManualResync ? <RefreshCw className="size-3 text-ink-3" /> : null}
+          <span
+            className={cn(
+              'inline-flex h-7 items-center justify-center gap-1.5 rounded-[7px] border border-line bg-surface transition-colors group-hover:border-line-strong group-hover:bg-hover group-hover:text-ink',
+              isTopicDetail ? 'w-7 px-0 md:w-auto md:px-2.5' : 'max-w-full px-2 md:px-2.5',
+            )}
+          >
+            <span className={cn('size-2 shrink-0 rounded-full', connDot)} />
+            <span
+              className={cn(
+                'truncate tabular-nums',
+                isTopicDetail && 'hidden md:inline',
+              )}
+            >
+              {connLabel}
+            </span>
+            {onManualResync ? (
+              <RefreshCw
+                className={cn(
+                  'size-3 shrink-0 text-ink-3',
+                  isTopicDetail ? 'hidden md:inline' : 'hidden sm:inline',
+                )}
+              />
+            ) : null}
+          </span>
         </button>
+
+        <RuntimeTriggerButton />
+
+        <AppearancePopover placement="topbar" className="md:hidden" />
 
         <IconButton
           label="搜索任务"
           size="sm"
           onClick={() => store.setCommandPaletteOpen(true)}
-          className="md:hidden"
+          className="size-11 md:hidden"
         >
           <Search />
         </IconButton>

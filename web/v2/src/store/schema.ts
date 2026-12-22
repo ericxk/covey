@@ -88,9 +88,13 @@ export interface WorkTab {
 }
 
 export type ThemeMode = 'light' | 'dark';
+export type ThemePreference = 'light' | 'dark' | 'system';
+export type DensityMode = 'comfortable' | 'compact';
 
 export interface ShellUiState {
   theme: ThemeMode;
+  themePreference: ThemePreference;
+  density: DensityMode;
   mobileSidebarOpen: boolean;
   commandPaletteOpen: boolean;
   tabs: readonly WorkTab[];
@@ -158,9 +162,15 @@ export function createInitialMeta(): StoreMeta {
   };
 }
 
-export function createInitialShellUi(theme: ThemeMode = 'light'): ShellUiState {
+export function createInitialShellUi(
+  theme: ThemeMode = 'light',
+  themePreference: ThemePreference = theme,
+  density: DensityMode = 'comfortable',
+): ShellUiState {
   return {
     theme,
+    themePreference,
+    density,
     mobileSidebarOpen: false,
     commandPaletteOpen: false,
     tabs: [

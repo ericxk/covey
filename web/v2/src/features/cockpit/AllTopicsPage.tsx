@@ -110,7 +110,7 @@ const TaskListRow = React.memo(function TaskListRow({
       data-all-topic-row={topic.id}
       data-topic-tone={tone}
       onClick={openTopic}
-      className="v2-focus flex w-full cursor-pointer flex-col gap-1.5 rounded-ctl border border-line bg-surface px-3.5 py-3 text-left transition-colors hover:border-line-strong hover:bg-hover/40 pointer-coarse:min-h-(--v2-hit) md:flex-row md:items-center md:justify-between md:gap-3 md:py-2.5"
+      className="v2-focus flex w-full cursor-pointer flex-col gap-1.5 rounded-ctl border border-line bg-surface px-3.5 py-(--v2-row-py) text-left transition-colors hover:border-line-strong hover:bg-hover/40 pointer-coarse:min-h-(--v2-hit) md:flex-row md:items-center md:justify-between md:gap-3"
     >
       <div className="flex min-w-0 flex-1 items-start gap-2.5 md:items-center">
         <span
@@ -245,6 +245,34 @@ export function AllTopicsPage(): React.ReactElement {
 
   const filteredIds = React.useMemo(() => filtered.map((t) => t.id), [filtered]);
 
+  const filterScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const [filterFade, setFilterFade] = React.useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
+
+  const syncFilterFade = React.useCallback(() => {
+    const el = filterScrollRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const nextLeft = el.scrollLeft > 4;
+    const nextRight = maxScroll - el.scrollLeft > 4;
+    setFilterFade((prev) =>
+      prev.left === nextLeft && prev.right === nextRight
+        ? prev
+        : { left: nextLeft, right: nextRight },
+    );
+  }, []);
+
+  React.useLayoutEffect(() => {
+    syncFilterFade();
+    const el = filterScrollRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(syncFilterFade);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [counts, syncFilterFade]);
+
   return (
     <div data-all-topics-page="true" className="flex flex-col gap-4 pb-8">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -282,36 +310,56 @@ export function AllTopicsPage(): React.ReactElement {
           aria-label="搜索任务列表"
         />
 
-        <div
-          data-topics-filter-bar="true"
-          className="v2-scroll-fade-x flex items-center gap-1.5 py-0.5 pr-6"
-          role="group"
-          aria-label="按状态筛选"
-        >
-          {STATUS_FILTERS.map((item) => {
-            const active = statusFilter === item.value;
-            const count = counts[item.value];
-            return (
-              <button
-                key={item.value}
-                type="button"
-                aria-pressed={active}
-                data-status-filter={item.value}
-                onClick={() => updateParams({ status: item.value })}
-                className={cn(
-                  'v2-focus inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 text-[12px] font-medium transition-colors pointer-coarse:min-h-(--v2-hit)',
-                  active
-                    ? 'border-brand-line bg-brand-tint text-brand-ink'
-                    : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:bg-hover hover:text-ink',
-                )}
-              >
-                <span>{item.label}</span>
-                {count > 0 ? (
-                  <span className="font-mono text-[11px] opacity-80 tabular-nums">{count}</span>
-                ) : null}
-              </button>
-            );
-          })}
+        <div className="v2-scroll-fade-wrap">
+          {filterFade.left ? (
+            <span
+              aria-hidden="true"
+              data-filter-fade-edge="left"
+              className="v2-scroll-fade-edge v2-scroll-fade-edge-left"
+            />
+          ) : null}
+          <div
+            ref={filterScrollRef}
+            onScroll={syncFilterFade}
+            data-topics-filter-bar="true"
+            data-fade-left={filterFade.left ? 'true' : 'false'}
+            data-fade-right={filterFade.right ? 'true' : 'false'}
+            className="v2-scroll-fade-x flex items-center gap-1.5 py-0.5 pr-8"
+            role="group"
+            aria-label="按状态筛选"
+          >
+            {STATUS_FILTERS.map((item) => {
+              const active = statusFilter === item.value;
+              const count = counts[item.value];
+              return (
+                <button
+                  key={item.value}
+                  type="button"
+                  aria-pressed={active}
+                  data-status-filter={item.value}
+                  onClick={() => updateParams({ status: item.value })}
+                  className={cn(
+                    'v2-focus v2-hit inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full border px-3 text-[12px] font-medium transition-colors max-md:min-h-11 pointer-coarse:min-h-(--v2-hit)',
+                    active
+                      ? 'border-brand-line bg-brand-tint text-brand-ink'
+                      : 'border-line bg-surface text-ink-2 hover:border-line-strong hover:bg-hover hover:text-ink',
+                  )}
+                >
+                  <span>{item.label}</span>
+                  {count > 0 ? (
+                    <span className="font-mono text-[11px] opacity-80 tabular-nums">{count}</span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </div>
+          {filterFade.right ? (
+            <span
+              aria-hidden="true"
+              data-filter-fade-edge="right"
+              className="v2-scroll-fade-edge v2-scroll-fade-edge-right"
+            />
+          ) : null}
         </div>
       </div>
 

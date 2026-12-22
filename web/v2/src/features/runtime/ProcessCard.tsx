@@ -1,22 +1,29 @@
 /**
- * 任务执行过程与检查点卡片（ProcessCard）：
- * - 在跑态展示状态标签（在做 / 已跑完，正在送 / 正在停）、checkpoint.phase / next_step / plan 与步骤章节；
- * - live_state 为空时不触发 3 分钟假静默告警；拿不到正整数 target_job_id 时禁用停止按钮；
- * - 终态按需展开执行步骤（after_seq=0 重拉），超过 24 小时已清理时给出旧页面链接提示。
+ * 无框 1px 竖线过程流卡片（ProcessCard）：
+ * - 终态默认折叠为 1 行无框摘要（真实用时 + 步数/读写命令拆解 + 真实 diff 行数），展开后左缘 1px 细竖线串起全部步骤；
+ * - 运行态直接展示无框顶行（状态徽标 + 阶段 + 1 秒叶级秒表）与 1px 竖线步骤流及检查点计划；
+ * - 主运行轮已由聊天框承载停止钮时支持 hideStopButton 去重，彻底消除同屏双停止按钮；
+ * - 超过 24 小时已清理的步骤诚实给出旧页面跳转提示。
  */
 import * as React from 'react';
 import {
   AlertTriangle,
   Check,
+  CheckCircle2,
   ChevronRight,
   Clock,
   ExternalLink,
+  FilePenLine,
+  FileText,
+  Flag,
   Loader2,
+  Sparkles,
   Square,
+  Terminal,
   Wrench,
   XCircle,
 } from 'lucide-react';
-import type { CheckpointEntity, TurnEntity, TurnLiveState } from '@v2/shared';
+import type { CheckpointEntity, TurnEntity, TurnLiveState, TurnStepEntity } from '@v2/shared';
 import { useCheckpoint, useTurnLive, useTurnSteps } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
 import { useSharedSecondClock } from './clock';
@@ -34,26 +41,173 @@ import {
 } from './onlineDetail';
 import { shouldFetchStepsOnExpand } from './mockWorkspace';
 import {
+  classifyProcessStep,
+  summarizeProcessStream,
+  type ProcessStepVisualKind,
+} from './processStreamLogic';
+import {
   useIsStopping,
   useOptionalWorkspace,
   useOptionalWorkspaceScope,
 } from './WorkspaceContext';
 
-const ChapterRow = React.memo(function ChapterRow({
+function StepKindIcon({
+  kind,
+  status,
+}: {
+  kind: ProcessStepVisualKind;
+  status: 'running' | 'done' | 'failed';
+}): React.ReactElement {
+  if (status === 'running') {
+    return <Loader2 className="v2-spin size-3.5 shrink-0 text-brand-ink" />;
+  }
+  if (status === 'failed') {
+    return <XCircle className="size-3.5 shrink-0 text-err-ink" />;
+  }
+  switch (kind) {
+    case 'thought':
+      return <Sparkles className="size-3.5 shrink-0 text-ink-3" />;
+    case 'read':
+      return <FileText className="size-3.5 shrink-0 text-ink-3" />;
+    case 'edit':
+      return <FilePenLine className="size-3.5 shrink-0 text-ink-2" />;
+    case 'command':
+      return <Terminal className="size-3.5 shrink-0 text-ink-2" />;
+    case 'stage':
+      return <Flag className="size-3.5 shrink-0 text-brand-ink" />;
+    default:
+      return <Wrench className="size-3.5 shrink-0 text-ink-3" />;
+  }
+}
+
+const ProcessStepLine = React.memo(function ProcessStepLine({
+  step,
+}: {
+  step: TurnStepEntity;
+}): React.ReactElement {
+  const item = React.useMemo(() => classifyProcessStep(step), [step]);
+  const [expanded, setExpanded] = React.useState(false);
+  const hasExpandable = Boolean(item.detail);
+  const isMonoPrimary =
+    item.visualKind === 'command' || item.visualKind === 'read' || item.visualKind === 'edit';
+  const hasDiff = item.added !== null || item.removed !== null;
+  const exitFailed = item.exitCode !== null && item.exitCode !== 0;
+
+  const rowInner = (
+    <>
+      <StepKindIcon kind={item.visualKind} status={item.status} />
+      <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[12.5px] leading-snug">
+        {item.visualKind !== 'command' ? (
+          <span
+            className={cn(
+              'shrink-0 font-medium',
+              item.visualKind === 'stage' ? 'text-ink' : 'text-ink-2',
+            )}
+          >
+            {item.verb}
+          </span>
+        ) : null}
+        <span
+          className={cn(
+            'min-w-0 break-words [overflow-wrap:anywhere]',
+            isMonoPrimary ? 'font-mono text-[12px] text-ink' : 'text-ink-2',
+          )}
+        >
+          {item.primary}
+        </span>
+        {item.secondary ? (
+          <span className="min-w-0 truncate font-mono text-[11.5px] text-ink-3">
+            {item.secondary}
+          </span>
+        ) : null}
+      </span>
+      <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+        {hasDiff ? (
+          <span className="inline-flex items-center gap-1">
+            {item.added !== null ? <span className="text-ok-ink">+{item.added}</span> : null}
+            {item.removed !== null ? <span className="text-err-ink">−{item.removed}</span> : null}
+          </span>
+        ) : null}
+        {item.exitCode !== null ? (
+          <span
+            className={cn(
+              'rounded-chip px-1.5 py-0.5 text-[10.5px]',
+              exitFailed ? 'bg-err-tint text-err-ink' : 'text-ink-3',
+            )}
+          >
+            exit {item.exitCode}
+          </span>
+        ) : item.status === 'running' ? (
+          <span className="text-brand-ink">在做</span>
+        ) : item.status === 'failed' ? (
+          <span className="text-err-ink">出错</span>
+        ) : null}
+        {hasExpandable ? (
+          <ChevronRight
+            className={cn(
+              'size-3 text-ink-3 transition-transform duration-(--v2-dur-color)',
+              expanded && 'rotate-90',
+            )}
+          />
+        ) : null}
+      </span>
+    </>
+  );
+
+  return (
+    <li className="flex flex-col gap-1">
+      {hasExpandable ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+          className="v2-focus flex min-h-6 w-full cursor-pointer items-center gap-2 rounded-chip border-0 bg-transparent px-1 py-0.5 text-left transition-colors hover:bg-hover/60 pointer-coarse:min-h-(--v2-hit)"
+        >
+          {rowInner}
+        </button>
+      ) : (
+        <div className="flex min-h-6 items-center gap-2 px-1 py-0.5">{rowInner}</div>
+      )}
+      {expanded && item.detail ? (
+        <pre className="m-0 ml-5 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-chip bg-inset/70 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-ink-2">
+          {item.detail}
+        </pre>
+      ) : null}
+    </li>
+  );
+});
+
+const ChapterStreamSection = React.memo(function ChapterStreamSection({
   chapter,
+  showHeading,
   defaultOpen,
 }: {
   chapter: ProcessChapter;
+  showHeading: boolean;
   defaultOpen: boolean;
 }): React.ReactElement {
   const [open, setOpen] = React.useState(defaultOpen);
+  const visibleSteps = showHeading
+    ? chapter.steps.filter((s, idx) => !(idx === 0 && s.kind === 'stage'))
+    : chapter.steps;
+
+  if (!showHeading) {
+    return (
+      <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+        {visibleSteps.map((step) => (
+          <ProcessStepLine key={step.step_seq} step={step} />
+        ))}
+      </ul>
+    );
+  }
+
   return (
-    <div className="rounded-ctl border border-line bg-page/70">
+    <div className="flex flex-col gap-0.5">
       <button
         type="button"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
-        className="v2-focus flex min-h-8 w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-2.5 py-1.5 text-left text-[12px] font-medium text-ink pointer-coarse:min-h-(--v2-hit)"
+        className="v2-focus flex min-h-7 w-full cursor-pointer items-center gap-1.5 rounded-chip border-0 bg-transparent px-1 py-0.5 text-left text-[12px] font-medium text-ink transition-colors hover:bg-hover/60 pointer-coarse:min-h-(--v2-hit)"
       >
         <ChevronRight
           className={cn(
@@ -73,46 +227,18 @@ const ChapterRow = React.memo(function ChapterRow({
           {chapter.steps.length} 步
         </span>
       </button>
-      {open ? (
-        <ul className="m-0 flex list-none flex-col gap-1 border-t border-line px-3 py-2 text-[12px] text-ink-2">
-          {chapter.steps.map((step) => {
-            const payload = step.payload && typeof step.payload === 'object' ? step.payload : {};
-            const label =
-              typeof payload.title === 'string' && payload.title
-                ? payload.title
-                : typeof payload.name === 'string' && payload.name
-                  ? payload.name
-                  : `步骤 #${step.step_seq}`;
-            const detail =
-              typeof payload.detail === 'string' && payload.detail.trim()
-                ? payload.detail.trim()
-                : '';
-            return (
-              <li key={step.step_seq} className="flex items-start gap-2">
-                <Wrench className="mt-0.5 size-3 shrink-0 text-ink-3" />
-                <div className="min-w-0 flex-1">
-                  <div className="break-words text-ink">{label}</div>
-                  {detail ? (
-                    <div className="mt-0.5 break-all font-mono text-[11px] text-ink-3">{detail}</div>
-                  ) : null}
-                </div>
-                <span className="shrink-0 text-[11px] text-ink-3">
-                  {step.status === 'running'
-                    ? '在做'
-                    : step.status === 'failed'
-                      ? '出错'
-                      : '做完'}
-                </span>
-              </li>
-            );
-          })}
+      {open && visibleSteps.length > 0 ? (
+        <ul className="m-0 ml-2.5 flex list-none flex-col gap-0.5 border-l border-(--v2-rail-line) pl-3">
+          {visibleSteps.map((step) => (
+            <ProcessStepLine key={step.step_seq} step={step} />
+          ))}
         </ul>
       ) : null}
     </div>
   );
 });
 
-function CheckpointPlanBlock({
+function CheckpointPlanInline({
   checkpoint,
 }: {
   checkpoint: CheckpointEntity;
@@ -124,57 +250,61 @@ function CheckpointPlanBlock({
   return (
     <div
       data-checkpoint-plan={checkpoint.job_key}
-      className="flex flex-col gap-1.5 rounded-ctl border border-line bg-page/80 px-3 py-2 text-[12px]"
+      className="flex flex-col gap-1.5 py-0.5 text-[12px]"
     >
       {checkpoint.next_step ? (
-        <div className="text-ink-2">
+        <div className="min-w-0 break-words text-ink-2">
           <span className="font-medium text-ink">下一步：</span>
           <span>{checkpoint.next_step}</span>
         </div>
       ) : null}
       {plan.length > 0 ? (
         <div className="flex flex-col gap-1">
-          <div className="text-[11px] font-medium text-ink-3">
+          <div className="text-[11px] font-medium text-ink-3 tabular-nums">
             步骤计划（{doneCount}/{plan.length}）
           </div>
-          <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+          <ul className="m-0 flex list-none flex-col gap-1 p-0">
             {plan.map((step, idx) => (
-              <div
-                key={`${idx}-${step.title}`}
-                className="flex items-center gap-1.5 rounded-chip border border-line bg-surface px-2 py-1"
-              >
+              <li key={`${idx}-${step.title}`} className="flex items-center gap-2">
                 {step.status === 'done' ? (
-                  <Check className="size-3 shrink-0 text-ok-ink" />
+                  <Check className="size-3.5 shrink-0 text-ok-ink" />
                 ) : step.status === 'doing' ? (
-                  <Loader2 className="v2-spin size-3 shrink-0 text-brand-ink" />
+                  <Loader2 className="v2-spin size-3.5 shrink-0 text-brand-ink" />
                 ) : (
-                  <span className="inline-flex size-3 shrink-0 items-center justify-center font-mono text-[10px] text-ink-3">
+                  <span className="inline-flex size-3.5 shrink-0 items-center justify-center font-mono text-[10px] text-ink-3">
                     {idx + 1}
                   </span>
                 )}
-                <span className={cn('min-w-0 truncate', step.status === 'done' ? 'text-ink-3' : 'text-ink')}>
+                <span
+                  className={cn(
+                    'min-w-0 break-words',
+                    step.status === 'done' ? 'text-ink-3' : 'text-ink',
+                  )}
+                >
                   {step.title}
                 </span>
-              </div>
+              </li>
             ))}
-          </div>
+          </ul>
         </div>
       ) : null}
     </div>
   );
 }
 
-/** 独立叶级 1 秒秒表与停钮：仅在任务运行中订阅时钟，避免外层列表每秒重绘。 */
+/** 独立叶级 1 秒秒表与可选停钮：仅在任务运行中订阅时钟，避免外层列表每秒重绘。 */
 function RunningHeader({
   turn,
   checkpoint,
   effectiveLive,
   onStop,
+  hideStopButton,
 }: {
   turn: TurnEntity;
   checkpoint?: CheckpointEntity;
   effectiveLive: (TurnLiveState & { last_activity_at?: number }) | null;
   onStop?: (jobId: string, jobKey: string) => void;
+  hideStopButton?: boolean;
 }): React.ReactElement {
   const nowSec = useSharedSecondClock(true);
   const statusInfo = describeTurnStatus(turn);
@@ -202,12 +332,12 @@ function RunningHeader({
           <span className="min-w-0 break-words text-[13px] font-medium text-ink">{phaseText}</span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-2">
           <span className="inline-flex items-center gap-1 font-mono text-[12px] text-ink-3 tabular-nums">
             <Clock className="size-3.5" />
             <span>已跑 {formatDurationSeconds(silence.elapsedSec)}</span>
           </span>
-          {onStop && turn.status !== 'cancel_requested' ? (
+          {onStop && !hideStopButton && turn.status !== 'cancel_requested' ? (
             <Button
               variant="secondary"
               size="sm"
@@ -238,6 +368,7 @@ function RunningHeader({
 export interface ProcessCardProps {
   turn: TurnEntity;
   onStop?: (jobId: string, jobKey: string) => void;
+  hideStopButton?: boolean;
   onLoadSteps?: (jobKey: string) => Promise<number>;
   stepsLoaded?: boolean;
   oldPageUrl?: string | null;
@@ -246,6 +377,7 @@ export interface ProcessCardProps {
 export function ProcessCard({
   turn,
   onStop,
+  hideStopButton = false,
   onLoadSteps,
   stepsLoaded = false,
   oldPageUrl,
@@ -259,6 +391,10 @@ export function ProcessCard({
   const effectiveLive = storeLive?.live_state ?? turn.live_state ?? null;
   const chapters = React.useMemo(() => groupStepsIntoChapters(storeSteps), [storeSteps]);
   const { earlier, recent } = React.useMemo(() => splitRecentChapters(chapters), [chapters]);
+  const summary = React.useMemo(
+    () => summarizeProcessStream(turn, storeSteps),
+    [storeSteps, turn],
+  );
 
   const workspace = useOptionalWorkspace();
   const stepsEpochVer = useOptionalWorkspaceScope('steps:epoch');
@@ -287,7 +423,6 @@ export function ProcessCard({
     };
   }, [turn.job_key]);
 
-  // 手动展开与重连刷新共用加载入口，仅最后一次发起的加载负责收起提示（不跟随重连 effect 清理）。
   const runLoadSteps = React.useCallback(
     async (load: (jobKey: string) => Promise<number>): Promise<void> => {
       const token = ++loadTokenRef.current;
@@ -303,7 +438,6 @@ export function ProcessCard({
     [turn.job_key],
   );
 
-  // WS 普通重连使步骤缓存失效后，仅对当前已展开的历史任务或在跑任务按需从 after_seq=0 重拉。
   React.useEffect(() => {
     if (stepsEpochVer === lastRefreshedEpochRef.current) return undefined;
     lastRefreshedEpochRef.current = stepsEpochVer;
@@ -313,46 +447,74 @@ export function ProcessCard({
     return undefined;
   }, [effectiveStepsLoaded, historyOpen, isRunning, onLoadSteps, runLoadSteps, stepsEpochVer]);
 
+  const showChapterHeadings =
+    chapters.length > 1 || (chapters.length === 1 && chapters[0].steps[0]?.kind === 'stage');
+
+  // ── 1) 运行态：无框顶行 + 1px 细竖线串起计划与实时步骤流 ─────────────────────
   if (isRunning) {
+    const hasRailBody =
+      Boolean(checkpoint && ((checkpoint.plan?.length ?? 0) > 0 || checkpoint.next_step)) ||
+      chapters.length > 0;
     return (
       <div
         data-process-card="running"
         data-job-key={turn.job_key}
-        className="flex flex-col gap-2.5 rounded-ctl border border-line-strong bg-page/40 p-3"
+        className="flex flex-col gap-2 py-0.5"
       >
         <RunningHeader
           turn={turn}
           checkpoint={checkpoint}
           effectiveLive={effectiveLive}
           onStop={onStop}
+          hideStopButton={hideStopButton}
         />
 
-        {checkpoint ? <CheckpointPlanBlock checkpoint={checkpoint} /> : null}
+        {hasRailBody ? (
+          <div
+            data-process-rail={turn.job_key}
+            className="ml-2 flex flex-col gap-2 border-l border-(--v2-rail-line) pl-3.5"
+          >
+            {checkpoint ? <CheckpointPlanInline checkpoint={checkpoint} /> : null}
 
-        {chapters.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
-            {earlier.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setShowEarlier((v) => !v)}
-                className="v2-focus self-start rounded-chip border border-line bg-surface px-2.5 py-1 text-[12px] font-medium text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
-              >
-                {showEarlier ? '收起更早章节' : `展开更早 ${earlier.length} 章`}
-              </button>
+            {chapters.length > 0 ? (
+              <div className="flex flex-col gap-1">
+                {earlier.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowEarlier((v) => !v)}
+                    className="v2-focus self-start rounded-chip border-0 bg-transparent px-1.5 py-0.5 text-[12px] font-medium text-ink-3 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
+                  >
+                    {showEarlier ? '收起更早章节' : `展开更早 ${earlier.length} 章`}
+                  </button>
+                ) : null}
+                {showEarlier
+                  ? earlier.map((ch) => (
+                      <ChapterStreamSection
+                        key={ch.id}
+                        chapter={ch}
+                        showHeading={showChapterHeadings}
+                        defaultOpen={false}
+                      />
+                    ))
+                  : null}
+                {recent.map((ch) => (
+                  <ChapterStreamSection
+                    key={ch.id}
+                    chapter={ch}
+                    showHeading={showChapterHeadings}
+                    defaultOpen
+                  />
+                ))}
+              </div>
             ) : null}
-            {showEarlier
-              ? earlier.map((ch) => <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />)
-              : null}
-            {recent.map((ch) => (
-              <ChapterRow key={ch.id} chapter={ch} defaultOpen />
-            ))}
           </div>
         ) : null}
       </div>
     );
   }
 
-  const reportedCount = Math.max(storeSteps.length, turn.tool_step_count ?? 0);
+  // ── 2) 终态：1 行无框摘要 + 按需展开 1px 细竖线过程流 ───────────────────────
+  const reportedCount = summary.totalSteps;
   if (reportedCount === 0 && !checkpoint?.plan?.length) return null;
 
   const handleToggleHistory = async (): Promise<void> => {
@@ -377,8 +539,13 @@ export function ProcessCard({
     storeSteps.length === 0 &&
     (effectiveStepsLoaded || isTurnStepsLikelyPurged(turn));
 
+  const summarySegments = [
+    summary.durationText,
+    summary.breakdownParts.length > 0 ? summary.breakdownParts.join(' · ') : null,
+  ].filter(Boolean);
+
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex flex-col gap-1.5">
       {reportedCount > 0 ? (
         <div>
           <button
@@ -386,38 +553,70 @@ export function ProcessCard({
             aria-expanded={historyOpen}
             data-steps-toggle={turn.job_key}
             onClick={() => void handleToggleHistory()}
-            className="v2-focus inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-chip border border-line bg-page px-2.5 py-1 text-[12px] font-medium text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
+            className="v2-focus v2-hit flex min-h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-ctl border-0 bg-transparent px-1.5 py-1 text-left text-[12px] text-ink-3 transition-colors hover:bg-hover/70 hover:text-ink pointer-coarse:min-h-(--v2-hit)"
           >
-            <ChevronRight
-              className={cn(
-                'size-3.5 transition-transform duration-(--v2-dur-color)',
-                historyOpen && 'rotate-90',
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              {summary.hasFailed ? (
+                <XCircle className="size-3.5 shrink-0 text-err-ink" />
+              ) : (
+                <CheckCircle2 className="size-3.5 shrink-0 text-ok-ink" />
               )}
-            />
-            <span>执行过程（{reportedCount} 步）</span>
+              <span className="min-w-0 truncate font-medium text-ink-2">
+                {summarySegments.length > 0
+                  ? summarySegments.join(' · ')
+                  : `执行过程（${reportedCount} 步）`}
+              </span>
+            </span>
+
+            <span className="flex shrink-0 items-center gap-1.5 font-mono text-[11px] tabular-nums">
+              {summary.totalAdded !== null || summary.totalRemoved !== null ? (
+                <span className="inline-flex items-center gap-1">
+                  {summary.totalAdded !== null ? (
+                    <span className="text-ok-ink">+{summary.totalAdded}</span>
+                  ) : null}
+                  {summary.totalRemoved !== null ? (
+                    <span className="text-err-ink">−{summary.totalRemoved}</span>
+                  ) : null}
+                </span>
+              ) : null}
+              <ChevronRight
+                className={cn(
+                  'size-3.5 text-ink-3 transition-transform duration-(--v2-dur-color)',
+                  historyOpen && 'rotate-90',
+                )}
+              />
+            </span>
           </button>
 
           {historyOpen ? (
-            <div className="mt-2 flex flex-col gap-1.5">
+            <div
+              data-process-rail={turn.job_key}
+              className="mt-1 ml-2.5 flex flex-col gap-1.5 border-l border-(--v2-rail-line) pl-3.5 py-0.5"
+            >
               {loadingSteps && chapters.length === 0 ? (
-                <div className="flex items-center gap-2 px-1 py-1 text-[12px] text-ink-3">
+                <div className="flex items-center gap-2 py-1 text-[12px] text-ink-3">
                   <Loader2 className="v2-spin size-3.5" />
                   <span>正在加载执行步骤…</span>
                 </div>
               ) : chapters.length > 0 ? (
                 <>
                   {loadingSteps ? (
-                    <div className="flex items-center gap-1.5 px-1 text-[11px] text-ink-3">
+                    <div className="flex items-center gap-1.5 text-[11px] text-ink-3">
                       <Loader2 className="v2-spin size-3" />
                       <span>正在刷新执行步骤…</span>
                     </div>
                   ) : null}
                   {chapters.map((ch) => (
-                    <ChapterRow key={ch.id} chapter={ch} defaultOpen={false} />
+                    <ChapterStreamSection
+                      key={ch.id}
+                      chapter={ch}
+                      showHeading={showChapterHeadings}
+                      defaultOpen={chapters.length === 1}
+                    />
                   ))}
                 </>
               ) : purgedHint ? (
-                <div className="flex flex-wrap items-center gap-2 rounded-ctl border border-line bg-page px-3 py-2 text-[12px] text-ink-3">
+                <div className="flex flex-wrap items-center gap-2 py-1 text-[12px] text-ink-3">
                   <span>超过 24 小时的执行步骤已清理，完整记录可在旧页面查看。</span>
                   {oldPageUrl ? (
                     <a

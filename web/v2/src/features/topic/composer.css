@@ -11,19 +11,19 @@
     }
   }
 
-  /* 贴底悬停底座：抵消主滚动区 py-5 的 20px 下内边距，消除长对话滚动底部透缝 */
+  /* 贴底悬停底座：抵消主滚动区 py-5 的 20px 下内边距，消除长对话滚动底部透缝并加足顶部避让防运行条压字 */
   .v2-comp-dock {
     position: sticky;
     bottom: -20px;
     z-index: var(--v2-z-sticky);
     margin-top: auto;
     margin-bottom: -20px;
-    padding-top: 10px;
+    padding-top: 16px;
     padding-bottom: calc(20px + max(12px, var(--v2-sa-b)));
     background: linear-gradient(
       to bottom,
       transparent 0%,
-      var(--v2-bg) 18%,
+      var(--v2-bg) 14px,
       var(--v2-bg) 100%
     );
   }

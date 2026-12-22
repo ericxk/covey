@@ -51,6 +51,7 @@ export type {
   BridgeMeta,
   ConnMeta,
   CursorMeta,
+  DensityMode,
   EntityRecordMap,
   RightRailSlot,
   RightRailState,
@@ -58,6 +59,7 @@ export type {
   StoreIndices,
   StoreMeta,
   ThemeMode,
+  ThemePreference,
   TurnLiveEntry,
   WorkTab,
 } from './schema';

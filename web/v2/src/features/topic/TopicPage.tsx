@@ -36,36 +36,48 @@ import { formatClockTime, formatDurationSeconds } from '../runtime/liveStages';
 import { describeTurnStatus, extractNumericJobIdFromTurn } from '../runtime/onlineDetail';
 import { ProcessCard } from '../runtime/ProcessCard';
 import { FailedOpsRetryBar, PageOpsBar } from '../runtime/SharedBars';
-import { useEntitiesByIds, useTopicTurns, useTurnStepsForJobKeys } from '../runtime/storeHooks';
+import { useEntitiesByIds, useTopicTurns } from '../runtime/storeHooks';
 import { useIsStopping, useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 import {
   evaluateStopRecallOutcome,
+  formatObservedModelName,
   hasActiveStopPageOp,
   type PendingStopRecall,
 } from './composerLogic';
 import { topicDraftStore } from './composerDrafts';
+import { ParallelDelegationCard, SiblingTopicPager } from './SiblingDelegation';
 import { TopicComposer } from './TopicComposer';
+import { TurnActionBar } from './TurnActionBar';
+import { mergeQuotedTextIntoDraft } from './turnActionsLogic';
 
 const TurnConversationBlock = React.memo(function TurnConversationBlock({
   turn,
+  topicNumber,
+  topicTitle,
   oldPageUrl,
+  hideStopButton,
   onStop,
   onWithdraw,
   onRetry,
   onLoadSteps,
+  onQuoteFollowUp,
   stepsLoaded,
-  retryingJobId,
-  withdrawingJobId,
+  isRetrying,
+  isWithdrawing,
 }: {
   turn: TurnEntity;
+  topicNumber?: number | null;
+  topicTitle?: string | null;
   oldPageUrl?: string | null;
+  hideStopButton: boolean;
   onStop: (jobId: string, jobKey: string, seenStatus: string) => void;
   onWithdraw: (jobId: string, seenStatus: string) => void;
   onRetry: (jobId: string, seenStatus: string) => void;
   onLoadSteps: (jobKey: string) => Promise<number>;
+  onQuoteFollowUp: (quoteBlock: string) => void;
   stepsLoaded: boolean;
-  retryingJobId: string | null;
-  withdrawingJobId: string | null;
+  isRetrying: boolean;
+  isWithdrawing: boolean;
 }): React.ReactElement {
   const { hubClient } = useWorkspace();
   const statusInfo = describeTurnStatus(turn);
@@ -73,6 +85,7 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
   const userText = typeof turn.user_text === 'string' ? turn.user_text.trim() : '';
   const replyText = typeof turn.text === 'string' ? turn.text.trim() : '';
   const timeText = formatClockTime(turn.created_at || turn.started_at || turn.updated_at);
+  const formattedModel = turn.model?.trim() ? formatObservedModelName(turn.model) : '';
   const elapsedSec =
     typeof turn.finished_at === 'number' &&
     typeof turn.started_at === 'number' &&
@@ -82,13 +95,20 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
       ? Math.round(turn.finished_at - turn.started_at)
       : null;
 
+  const handleStopForTurn = React.useCallback(
+    (jid: string, jkey: string) => {
+      onStop(jid, jkey, turn.status);
+    },
+    [onStop, turn.status],
+  );
+
   // 1) 补充消息（merged_into_job_id != null）：不画停止态，仅画用户气泡并标“已补充进 #N”
   if (statusInfo.category === 'supplement') {
     return (
       <article
         data-turn-card={turn.job_key}
         data-turn-category="supplement"
-        className="flex flex-col gap-1.5 rounded-card border border-owner-line bg-owner-bg px-4 py-3"
+        className="flex flex-col gap-1.5 rounded-card border border-owner-line bg-owner-bg px-(--v2-bubble-px) py-(--v2-bubble-py)"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -98,7 +118,7 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
           {timeText ? <span className="font-mono text-[11px] tabular-nums">{timeText}</span> : null}
         </div>
         {userText ? (
-          <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+          <div className="whitespace-pre-wrap break-words text-(length:--v2-body-size) leading-relaxed text-ink">
             <TopicText text={userText} hubClient={hubClient} />
           </div>
         ) : null}
@@ -112,7 +132,7 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
       <article
         data-turn-card={turn.job_key}
         data-turn-category="withdrawn"
-        className="flex flex-col gap-1.5 rounded-card border border-line bg-page/70 px-4 py-3 text-ink-3"
+        className="flex flex-col gap-1.5 rounded-card border border-line bg-page/70 px-(--v2-bubble-px) py-(--v2-bubble-py) text-ink-3"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
           <div className="flex flex-wrap items-center gap-2">
@@ -130,16 +150,15 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
 
   // 3) 排队态（queued / waiting_workspace）：用户气泡 + 排队条 + 撤回排队按钮
   if (statusInfo.category === 'queued') {
-    const busyWithdraw = Boolean(numericJobId && withdrawingJobId === numericJobId);
     return (
       <div data-turn-card={turn.job_key} data-turn-category="queued" className="flex flex-col gap-2">
         {userText ? (
-          <article className="flex flex-col gap-1.5 rounded-card border border-owner-line bg-owner-bg px-4 py-3">
+          <article className="flex flex-col gap-1.5 rounded-card border border-owner-line bg-owner-bg px-(--v2-bubble-px) py-(--v2-bubble-py)">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
               <span className="font-medium text-ink-2">你</span>
               {timeText ? <span className="font-mono text-[11px] tabular-nums">{timeText}</span> : null}
             </div>
-            <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+            <div className="whitespace-pre-wrap break-words text-(length:--v2-body-size) leading-relaxed text-ink">
               <TopicText text={userText} hubClient={hubClient} />
             </div>
           </article>
@@ -161,7 +180,7 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
           <Button
             variant="secondary"
             size="sm"
-            disabled={!statusInfo.canWithdraw || !numericJobId || busyWithdraw}
+            disabled={!statusInfo.canWithdraw || !numericJobId || isWithdrawing}
             data-withdraw-job={numericJobId || ''}
             title={!numericJobId ? '等待分配任务号，暂不可撤回' : '撤回这条排队消息'}
             onClick={() => {
@@ -169,7 +188,7 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
             }}
           >
             <Trash2 className="size-3.5" />
-            <span>{busyWithdraw ? '撤回中…' : '撤回排队'}</span>
+            <span>{isWithdrawing ? '撤回中…' : '撤回排队'}</span>
           </Button>
         </div>
       </div>
@@ -178,7 +197,6 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
 
   // 4) 在跑 / 正在停 / 终态 / 等你 / 未知状态：用户气泡 + Covey 回复气泡双气泡呈现
   const isRunning = statusInfo.category === 'running';
-  const busyRetry = Boolean(numericJobId && retryingJobId === numericJobId);
 
   return (
     <div
@@ -187,18 +205,18 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
       className="flex flex-col gap-2"
     >
       {userText ? (
-        <article className="flex flex-col gap-1.5 rounded-card border border-owner-line bg-owner-bg px-4 py-3">
+        <article className="flex flex-col gap-1.5 rounded-card border border-owner-line bg-owner-bg px-(--v2-bubble-px) py-(--v2-bubble-py)">
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
             <span className="font-medium text-ink-2">你</span>
             {timeText ? <span className="font-mono text-[11px] tabular-nums">{timeText}</span> : null}
           </div>
-          <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+          <div className="whitespace-pre-wrap break-words text-(length:--v2-body-size) leading-relaxed text-ink">
             <TopicText text={userText} hubClient={hubClient} />
           </div>
         </article>
       ) : null}
 
-      <article className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4 shadow-hairline">
+      <article className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-(--v2-card-pad) shadow-hairline">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-ink-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-medium text-ink-2">Covey</span>
@@ -213,12 +231,12 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
               <Button
                 variant="secondary"
                 size="sm"
-                disabled={busyRetry}
+                disabled={isRetrying}
                 data-retry-job={numericJobId}
                 onClick={() => onRetry(numericJobId, turn.status)}
               >
-                <RotateCcw className={cn('size-3.5', busyRetry && 'v2-spin')} />
-                <span>{busyRetry ? '重试中…' : '重试'}</span>
+                <RotateCcw className={cn('size-3.5', isRetrying && 'v2-spin')} />
+                <span>{isRetrying ? '重试中…' : '重试'}</span>
               </Button>
             ) : null}
             {timeText ? <span className="font-mono text-[11px] tabular-nums">{timeText}</span> : null}
@@ -228,7 +246,8 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
         {isRunning ? (
           <ProcessCard
             turn={turn}
-            onStop={(jid, jkey) => onStop(jid, jkey, turn.status)}
+            onStop={handleStopForTurn}
+            hideStopButton={hideStopButton}
             onLoadSteps={onLoadSteps}
             stepsLoaded={stepsLoaded}
             oldPageUrl={oldPageUrl}
@@ -247,7 +266,7 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
         ) : null}
 
         {replyText ? (
-          <div className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+          <div className="whitespace-pre-wrap break-words text-(length:--v2-body-size) leading-relaxed text-ink">
             <TopicText text={replyText} hubClient={hubClient} />
           </div>
         ) : statusInfo.isFinishingDelivery ? (
@@ -263,10 +282,27 @@ const TurnConversationBlock = React.memo(function TurnConversationBlock({
           />
         ) : null}
 
-        {turn.model || elapsedSec !== null ? (
-          <div className="v2-meta-row border-t border-line pt-2 text-[11px] text-ink-3">
-            {turn.model ? <span>{turn.model}</span> : null}
-            {elapsedSec !== null ? <span>用时 {formatDurationSeconds(elapsedSec)}</span> : null}
+        {replyText || turn.status_message || topicNumber || numericJobId || formattedModel || elapsedSec !== null ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line pt-1.5">
+            <TurnActionBar
+              jobKey={turn.job_key}
+              jobId={numericJobId || null}
+              topicNumber={topicNumber}
+              topicTitle={topicTitle}
+              replyText={replyText || turn.status_message || ''}
+              onQuoteFollowUp={onQuoteFollowUp}
+            />
+
+            {formattedModel || elapsedSec !== null ? (
+              <div className="v2-meta-row text-[11px] text-ink-3">
+                {formattedModel ? (
+                  <span data-turn-model={turn.job_key} title={turn.model ?? undefined}>
+                    {formattedModel}
+                  </span>
+                ) : null}
+                {elapsedSec !== null ? <span>用时 {formatDurationSeconds(elapsedSec)}</span> : null}
+              </div>
+            ) : null}
           </div>
         ) : null}
       </article>
@@ -294,12 +330,6 @@ export function TopicPage(): React.ReactElement {
   const topicPageOps = useEntitiesByIds('page_op', topicPageOpIds);
   const accountIds = useAccountIds();
   const accounts = useEntitiesByIds('account', accountIds);
-  const topicTurnJobKeys = React.useMemo(
-    () => Array.from(new Set(turns.map((t) => t.job_key).filter(Boolean))),
-    [turns],
-  );
-  const topicCheckpoints = useEntitiesByIds('checkpoint', topicTurnJobKeys);
-  const topicTurnSteps = useTurnStepsForJobKeys(topicTurnJobKeys);
 
   const prefetchedTopic =
     (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
@@ -654,6 +684,16 @@ export function TopicPage(): React.ReactElement {
     [engine, topicId],
   );
 
+  const handleQuoteFollowUp = React.useCallback(
+    (quoteBlock: string): void => {
+      if (!topicId) return;
+      const cur = topicDraftStore.get(topicId);
+      topicDraftStore.set(topicId, mergeQuotedTextIntoDraft(cur, quoteBlock));
+      setRecallFocusSeq((n) => n + 1);
+    },
+    [topicId],
+  );
+
   const uploadBlobFn = React.useMemo(
     () =>
       typeof hubClient?.uploadBlob === 'function'
@@ -731,11 +771,23 @@ export function TopicPage(): React.ReactElement {
 
   return (
     <div data-topic-page={topicId} className="v2-topic-stage flex flex-col gap-4">
-      {/* 话题页头 */}
-      <header className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4 shadow-hairline">
+      {/* 同专项兄弟话题居中翻页条（← 2 / 3 →） */}
+      <SiblingTopicPager
+        currentTopicId={topicId}
+        project={project}
+        custody={topic?.custody}
+      />
+
+      {/* 话题页头（手机顶栏已带 ← 列表，此处仅桌面露出 ← 任务列表消除双返回） */}
+      <header className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-(--v2-card-pad) shadow-hairline">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="quiet" size="sm" onClick={() => navigate('/')}>
+            <Button
+              variant="quiet"
+              size="sm"
+              className="hidden md:inline-flex"
+              onClick={() => navigate('/')}
+            >
               <ArrowLeft className="size-3.5" />
               <span>任务列表</span>
             </Button>
@@ -792,66 +844,86 @@ export function TopicPage(): React.ReactElement {
       <FailedOpsRetryBar />
       <PageOpsBar topicId={topicId} feishuUrl={links?.feishu} oldPageUrl={links?.old_page} />
 
-      {/* 对话流（按时间先后排列） */}
-      <section aria-label="任务对话" className="flex flex-col gap-3">
-        {hasMore ? (
-          <div className="flex justify-center">
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={loadingMore}
-              onClick={() => void handleLoadOlder()}
-            >
-              {loadingMore ? <Loader2 className="v2-spin size-3.5" /> : null}
-              <span>{loadingMore ? '正在加载更早轮次…' : '加载更早轮次'}</span>
-            </Button>
-          </div>
+      {/* 同专项并行子话题委派进度卡（无同专项关联话题时自动不占空间） */}
+      <ParallelDelegationCard currentTopicId={topicId} project={project} />
+
+      {/* 对话流与问题卡外包留白容器：运行态加足底边距防止粘性提示条视觉压字 */}
+      <div
+        className={cn(
+          'flex flex-col gap-4',
+          activeRunningTurns.length > 0 ? 'pb-12' : 'pb-6',
+        )}
+      >
+        {/* 对话流（按时间先后排列） */}
+        <section aria-label="任务对话" className="flex flex-col gap-(--v2-stream-gap)">
+          {hasMore ? (
+            <div className="flex justify-center">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={loadingMore}
+                onClick={() => void handleLoadOlder()}
+              >
+                {loadingMore ? <Loader2 className="v2-spin size-3.5" /> : null}
+                <span>{loadingMore ? '正在加载更早轮次…' : '加载更早轮次'}</span>
+              </Button>
+            </div>
+          ) : null}
+
+          {turns.length === 0 && loadingTurns ? (
+            <div className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4">
+              <Skeleton className="h-5 w-32" />
+              <Skeleton className="h-16 w-full" />
+            </div>
+          ) : turns.length === 0 ? (
+            <div className="rounded-card border border-line bg-surface p-5 text-[13px] text-ink-3">
+              当前还没有同步到本话题的任务记录，可在下方直接发一句话继续。
+            </div>
+          ) : (
+            turns.map((turn) => {
+              const jid = extractNumericJobIdFromTurn(turn);
+              return (
+                <TurnConversationBlock
+                  key={turn.id}
+                  turn={turn}
+                  topicNumber={topic?.number}
+                  topicTitle={topic?.title}
+                  oldPageUrl={links?.old_page}
+                  hideStopButton={Boolean(
+                    primaryRunningTurn && turn.job_key === primaryRunningTurn.job_key,
+                  )}
+                  onStop={handleStopTurn}
+                  onWithdraw={handleWithdrawTurn}
+                  onRetry={handleRetryTurn}
+                  onLoadSteps={handleLoadSteps}
+                  onQuoteFollowUp={handleQuoteFollowUp}
+                  stepsLoaded={engine.hasLoadedTurnSteps(turn.job_key)}
+                  isRetrying={Boolean(jid && retryingJobId === jid)}
+                  isWithdrawing={Boolean(jid && withdrawingJobId === jid)}
+                />
+              );
+            })
+          )}
+        </section>
+
+        {/* 已结/已收起问题卡（单行收敛 + 别处抢答草稿复制 + 托管停下/改选 + 不处理撤销） */}
+        {settledQuestions.length > 0 ? (
+          <section aria-label="近期已处理问题卡" className="flex flex-col gap-2">
+            {settledQuestions.slice(0, 5).map((q) => (
+              <QuestionCard key={q.id} questionId={q.id} links={links} />
+            ))}
+          </section>
         ) : null}
 
-        {turns.length === 0 && loadingTurns ? (
-          <div className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4">
-            <Skeleton className="h-5 w-32" />
-            <Skeleton className="h-16 w-full" />
-          </div>
-        ) : turns.length === 0 ? (
-          <div className="rounded-card border border-line bg-surface p-5 text-[13px] text-ink-3">
-            当前还没有同步到本话题的任务记录，可在下方直接发一句话继续。
-          </div>
-        ) : (
-          turns.map((turn) => (
-            <TurnConversationBlock
-              key={turn.id}
-              turn={turn}
-              oldPageUrl={links?.old_page}
-              onStop={(jid, jkey, st) => void handleStopTurn(jid, jkey, st)}
-              onWithdraw={(jid, st) => void handleWithdrawTurn(jid, st)}
-              onRetry={(jid, st) => void handleRetryTurn(jid, st)}
-              onLoadSteps={handleLoadSteps}
-              stepsLoaded={engine.hasLoadedTurnSteps(turn.job_key)}
-              retryingJobId={retryingJobId}
-              withdrawingJobId={withdrawingJobId}
-            />
-          ))
-        )}
-      </section>
-
-      {/* 已结/已收起问题卡（单行收敛 + 别处抢答草稿复制 + 托管停下/改选 + 不处理撤销） */}
-      {settledQuestions.length > 0 ? (
-        <section aria-label="近期已处理问题卡" className="flex flex-col gap-2">
-          {settledQuestions.slice(0, 5).map((q) => (
-            <QuestionCard key={q.id} questionId={q.id} links={links} />
-          ))}
-        </section>
-      ) : null}
-
-      {/* 待答 / 提交中 / 不确定问题卡 */}
-      {activeQuestions.length > 0 ? (
-        <section aria-label="待处理问题卡" className="flex flex-col gap-3">
-          {activeQuestions.map((q) => (
-            <QuestionCard key={q.id} questionId={q.id} links={links} />
-          ))}
-        </section>
-      ) : null}
+        {/* 待答 / 提交中 / 不确定问题卡 */}
+        {activeQuestions.length > 0 ? (
+          <section aria-label="待处理问题卡" className="flex flex-col gap-3">
+            {activeQuestions.map((q) => (
+              <QuestionCard key={q.id} questionId={q.id} links={links} />
+            ))}
+          </section>
+        ) : null}
+      </div>
 
       {/* 底部升级聊天框：+ 附件、@/# 面板、上下文环、托管盾牌、Harness/模型温感滑块与三态运行栏 */}
       <TopicComposer
@@ -861,8 +933,6 @@ export function TopicPage(): React.ReactElement {
         accounts={accounts}
         turns={turns}
         questions={topicQuestions}
-        checkpoints={topicCheckpoints}
-        turnSteps={topicTurnSteps}
         hasRunning={activeRunningTurns.length > 0}
         isStopping={runningIsStopping}
         runningJobId={primaryRunningJobId}

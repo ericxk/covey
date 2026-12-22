@@ -9,7 +9,7 @@
 import * as React from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { List, LogOut, Moon, Pin, Search, Sun } from 'lucide-react';
+import { List, LogOut, Pin, Search } from 'lucide-react';
 import { STATE_LOOK, type AuthMeResponse } from '@v2/shared';
 import {
   useActiveRunIds,
@@ -18,30 +18,14 @@ import {
   useConnMeta,
   usePendingQuestionIds,
   usePinnedTopicIds,
-  useShellUi,
   useStore,
   useTopic,
   useTopicTone,
 } from '@v2/store';
-import { Badge, cn, IconButton, switchTheme } from '@v2/ui';
+import { Badge, cn } from '@v2/ui';
 import { evaluateBridgeHealth, getTopicStatusDotClass } from '@v2/features/runtime';
 import { buildTopicPath } from '../routeTable';
-
-function applyThemeToDocument(theme: 'light' | 'dark'): void {
-  if (typeof document === 'undefined') return;
-  const bg = theme === 'dark' ? '#111214' : '#F7F7F5';
-  const root = document.documentElement;
-  root.dataset.theme = theme;
-  root.style.colorScheme = theme;
-  root.style.backgroundColor = bg;
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', bg);
-  try {
-    localStorage.setItem('covey.v2.theme', theme);
-  } catch {
-    /* ignore storage failures */
-  }
-}
+import { AppearancePopover } from './AppearancePopover';
 
 const TopicLeafRow = React.memo(function TopicLeafRow({
   topicId,
@@ -121,7 +105,6 @@ export function LeftTree({
   const location = useLocation();
   const conn = useConnMeta();
   const { bridge } = useBridgeMeta();
-  const ui = useShellUi();
   const pendingQuestions = usePendingQuestionIds();
   const activeRuns = useActiveRunIds();
   const pinnedIds = usePinnedTopicIds();
@@ -211,14 +194,6 @@ export function LeftTree({
     [go],
   );
 
-  const handleToggleTheme = (): void => {
-    const next = ui.theme === 'dark' ? 'light' : 'dark';
-    switchTheme(() => {
-      applyThemeToDocument(next);
-      store.setTheme(next);
-    });
-  };
-
   const handleLogoutClick = async (): Promise<void> => {
     if (!onLogout || loggingOut) return;
     setLoggingOut(true);
@@ -251,7 +226,7 @@ export function LeftTree({
         className,
       )}
     >
-      {/* 品牌与主题切换 */}
+      {/* 品牌与实时连接状态点 */}
       <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-3 pb-2">
         <button
           type="button"
@@ -271,13 +246,6 @@ export function LeftTree({
             }
           />
         </button>
-        <IconButton
-          label={ui.theme === 'dark' ? '切换浅色主题' : '切换深色主题'}
-          size="sm"
-          onClick={handleToggleTheme}
-        >
-          {ui.theme === 'dark' ? <Sun /> : <Moon />}
-        </IconButton>
       </div>
 
       {/* ⌘K 任务检索入口 */}
@@ -382,22 +350,25 @@ export function LeftTree({
         </section>
       </div>
 
-      {/* 底部当前设备与退出登录 */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-line px-3 py-2 text-[12px]">
-        <span className="min-w-0 truncate text-ink-3" title={authMe?.device_id}>
+      {/* 底部当前设备、轻量外观密度浮层与退出登录 */}
+      <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-line px-2.5 py-2 text-[12px]">
+        <span className="min-w-0 truncate pl-0.5 text-ink-3" title={authMe?.device_id}>
           {authMe?.label || (authMe?.authenticated ? '已配对设备' : '本地直连')}
         </span>
-        {onLogout ? (
-          <button
-            type="button"
-            disabled={loggingOut}
-            onClick={() => void handleLogoutClick()}
-            className="v2-focus inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border-0 bg-transparent px-2 text-[12px] text-ink-2 transition-colors hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
-          >
-            <LogOut className="size-3.5" />
-            <span>退出</span>
-          </button>
-        ) : null}
+        <div className="flex shrink-0 items-center gap-0.5">
+          <AppearancePopover placement="sidebar" />
+          {onLogout ? (
+            <button
+              type="button"
+              disabled={loggingOut}
+              onClick={() => void handleLogoutClick()}
+              className="v2-focus v2-hit inline-flex min-h-7 shrink-0 cursor-pointer items-center gap-1 rounded-[7px] border-0 bg-transparent px-2 text-[12px] text-ink-2 transition-colors hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
+            >
+              <LogOut className="size-3.5" />
+              <span>退出</span>
+            </button>
+          ) : null}
+        </div>
       </div>
     </aside>
   );
