@@ -258,6 +258,12 @@ PLUGIN_LANE_CONCURRENCY = {
 }
 
 
+def stops_by_number(row) -> bool:
+    """Whether the operation ``row`` stops or withdraws one task it names: asked twice it stops nothing more, so it may be done again."""
+    payload = row.get("payload")
+    return row.get("kind") == "stop" and isinstance(payload, dict) and bool(payload.get("target_job_id") or payload.get("job_id"))
+
+
 class OpLanes:
     """The page's operations in order within a single-worker lane (a topic, a project, the chat, plugin writes) and side by
     side across lanes; read-only plugin lanes may allow bounded parallel workers via ``concurrency``. Threads exit once a
@@ -2923,7 +2929,9 @@ class WebSync:
 
         The ledger has each before it is done (``take``): one of a step left behind that is still running is skipped (``inflight``)
         and acknowledged by that step when it ends, with its real outcome; one taken and never finished by this process (a restart)
-        is failed as uncertain and never done again. With ``wait`` (INBOX_WAIT) a page that knows it (``waited`` in its answer,
+        is failed as uncertain and never done again, but a stop of a task by its number (``stops_by_number``), which is done: asked
+        as the Bridge was replaced it was lost, and the page said 没办成 while the task went on. A Bridge that goes takes no other
+        new operation: the next one does it. With ``wait`` (INBOX_WAIT) a page that knows it (``waited`` in its answer,
         data contract: docs/web.md 更快的取数) holds the request until an operation comes; an older page answers at once, and the
         next ask waits poll_seconds as before."""
         if not self.env.state_dir:
@@ -2955,6 +2963,7 @@ class WebSync:
             self.runtime.log(f"web sync inbox: the page's newest operation is #{top}, below #{after} taken before (its database was "
                              f"rebuilt or restored); {forgot} seqs forgotten, asking from the start")
         late, late_data_ops, handed, fresh, busy = [], [], [], 0, False
+        leaving = self.runtime.shutdown.is_set()
         items = data.get("items") or ()
         for row in items:
             op_id, seq = str(row.get("op_id") or ""), row.get("seq")
@@ -2973,6 +2982,10 @@ class WebSync:
                     self.inflight_seq[op_id] = seq
                 else:
                     known = ledger.get(op_id)
+                    if known is None and leaving and not stops_by_number(row):
+                        continue
+                    if known is not None and known.get("state") == "received" and stops_by_number(row):
+                        known = None
                     if known is None:
                         ledger.take(op_id, seq, persist=not mem_only_op)
                         self.inflight[op_id] = time.monotonic()

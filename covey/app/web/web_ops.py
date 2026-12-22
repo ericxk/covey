@@ -1974,6 +1974,10 @@ class Ops(GroupOps):
         if target_job_id is not None:
             target = next((each for each in topic_jobs if int(each.job_id) == target_job_id), None)
             if target is None or getattr(target, "cancelled_before_start", False) or job_stage(target) == "ended":
+                record = next((each for member in _butler_family(topic, chat)
+                               for each in topic_job_records(state, member, chat_id=chat, job_id=target_job_id)), None)
+                if record is not None and record.get("status") == "cancelled" and failure.is_owner_cancel(record):
+                    return f"#{target_job_id} 已经停下"  # Asked twice, or done again after a restart cut its first try off.
                 other = supplement_target_of(topic_jobs, job_stage)
                 if other is not None:
                     raise ValueError(f"那一轮（#{target_job_id}）已经结束，未停止当前任务 #{other.job_id}")

@@ -560,6 +560,45 @@ class WebQueueSendOpsTest(QueueOpsCase):
             self.assertEqual(self.web.acks[2]["state"], "failed")
             self.assertIn("已经结束", self.web.acks[2]["message"])
 
+    def test_a_stop_the_bridge_before_took_and_did_not_finish_is_done_by_the_next(self):
+        """Asked as the Bridge was replaced: taken, cut off, and answered 没办成 by the next one while the task went on."""
+        self.topic(status="running")
+        self.jobs[TOPIC] = [make_live_job(4, "web-q4", started=True)]
+        before = web_sync.Ledger(self.state, self.web.server.base_url)
+        for seq, (op_id, kind, payload) in enumerate((("op-cut", "stop", {"target_job_id": "4"}), ("op-cut-any", "stop", {}),
+                                                      ("op-cut-say", "say", {"text": "半路"})), 1):
+            before.take(op_id, seq)
+            self.web.op(kind, seq, op_id, TOPIC, **payload)
+        with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=False):
+            self.sync.inbox_once()
+        acks = {ack["op_id"]: ack for ack in self.web.acks}
+        self.assertEqual((acks["op-cut"]["state"], [each["job_id"] for each in self.app.stopped]), ("done", ["4"]))
+        for op_id in ("op-cut-any", "op-cut-say"):  # Whatever runs by now, or a second turn: not done again.
+            self.assertEqual(acks[op_id]["state"], "failed")
+            self.assertIn("没有重发", acks[op_id]["message"])
+
+        # Its first try had stopped the task, only the answer was cut off.
+        self.jobs[TOPIC] = []
+        write_job(self.state, "web-q4", job_id=4, topic_id=TOPIC, chat_id=CHAT, status="cancelled", cancel_requested_by="web")
+        before = web_sync.Ledger(self.state, self.web.server.base_url)
+        before.take("op-cut-late", 4)
+        self.sync.ledger = before
+        self.web.op("stop", 4, "op-cut-late", TOPIC, target_job_id="4")
+        self.sync.inbox_once()
+        self.assertEqual((self.web.acks[-1]["state"], self.web.acks[-1]["message"]), ("done", "#4 已经停下"))
+
+    def test_a_bridge_that_goes_takes_a_stop_and_leaves_the_rest_to_the_next(self):
+        self.topic(status="running")
+        self.jobs[TOPIC] = [make_live_job(4, "web-q4", started=True)]
+        self.runtime.shutdown.set()
+        self.web.op("say", 1, "op-later", TOPIC, text="接着做", target_job_id="4")
+        self.web.op("stop", 2, "op-now", TOPIC, target_job_id="4")
+        with mock.patch("covey.app.runner_ipc.forward_card_action", return_value=False):
+            self.sync.inbox_once()
+        self.assertEqual([ack["op_id"] for ack in self.web.acks], ["op-now"])
+        self.assertIsNone(web_sync.Ledger(self.state, self.web.server.base_url).get("op-later"))
+        self.assertEqual(self.app.steered, [])
+
     def test_say_supplement_with_target_job_id_checks_running_target_and_keeps_compat(self):
         from covey.app.steer.steering import SteerRefused
 
