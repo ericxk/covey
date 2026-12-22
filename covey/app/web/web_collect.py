@@ -107,6 +107,13 @@ FIRST_SECONDS = 600.0
 # (RECEIPT_FILES_KEPT kept: enough for several projects of a thousand receipts each).
 PROJECTS_FORCED = 2
 RECEIPT_FILES_KEPT = 8192
+# How many of a project's members are 托管 was worked out from every member's topic.json at every look (2,300 topics, 0.15 s of the
+# interpreter lock a look, and the file copy's thread looked at each of them on the disk again every second). It is counted again
+# when the members or their own 托管 (desk-state.json) change, at each look for CUSTODY_SETTLE_SECONDS after that (the topic.json of
+# one that just joined is written beside the project's record), and CUSTODY_SECONDS after the last count (down to half of it, by
+# the project: not all in one look; past core/file_cache.py HOT_FOR, so their files are not looked at every second for it).
+CUSTODY_SECONDS = 40.0
+CUSTODY_SETTLE_SECONDS = 5.0
 TURNS_KEPT = 100  # The newest turns of a topic that are pushed.
 # The largest task number a progress names (``progress.job_id``): the page reads none past it (web/shared/topicView.ts
 # normalizeJobId).
@@ -481,6 +488,7 @@ class Shared:
         self.record_revs = {}  # (kind, id) -> (readonly record object, web_sync.rev): skips re-hashing unchanged records in inputs().
         self.record_stats_cache = {}  # topic id -> settled-prefix record aggregates (turn_seconds, max_updated, ran_count, first_started).
         self.project_stamps_at = {}  # project id -> monotonic clock when project_stamp() was last stat'ed for a closed project.
+        self.custody_counts = {}  # project id -> (what it was counted from, when that last changed, when counted, how many are 托管).
         self.lead_starts_cache = {}  # project id -> (basis, wakes dict) (Collector._lead_starts).
         self.member_ends_cache = {}  # project id -> (inbox folder stamp, entries tuple, settled) (Collector.member_ends).
         self.lead_prefix = {}  # lead topic id -> _LeadPrefix settled history prefix for incremental pairing.
@@ -1220,6 +1228,7 @@ class Collector:
         self.left = set()  # The topics the last look left out because their read is stuck.
         self.at, self.thread = "", None  # The topic being built now, and the thread that looks.
         self.doing = ""  # What the look is at, for the log line of one left behind (WebSync.loop): indexes, board, topic, projects...
+        self.spent, self.spent_at = collections.Counter(), time.monotonic()  # Seconds of this look by what it was at (``mark``).
         self.retired = False  # Left behind (WebSync.start_over_pass): a pass it ends late changes nothing the new one keeps.
         self.hot = set()  # The topics the last quick look found running, asking or waiting for 开始.
         self.marks = frozenset()  # What the board's 要你处理 turns on, as the last quick look read its indexes (``board_marks``).
@@ -1326,8 +1335,18 @@ class Collector:
             self.shared.record_stats_cache.pop(key, None)
 
     def mark(self, doing) -> None:
-        """Progress: the look is at ``doing`` now (WebSync.loop's stuck check reads ``moved``, its log line ``doing``)."""
-        self.doing, self.moved = doing, time.monotonic()
+        """Progress: the look is at ``doing`` now (WebSync.loop's stuck check reads ``moved``, its log line ``doing``). The time
+        since the last mark goes to what it was at until now (``spent``, all topics as one: the line a minute of ``Pace``)."""
+        now = time.monotonic()
+        if self.doing:
+            self.spent["topics" if self.doing.startswith("topic ") else self.doing] += now - self.spent_at
+        self.doing, self.moved, self.spent_at = doing, now, now
+
+    def phases(self) -> dict:
+        """{what this look was at: seconds} until now (``mark``); told once, so a step that began no look adds none again."""
+        self.mark(self.doing)
+        spent, self.spent = self.spent, collections.Counter()
+        return dict(spent)
 
     def look_begins(self, chat, now, reuse=False) -> Path:
         """What every look reads first: who said each hand-on, the private chat's room, the collaborations. The state directory.
@@ -1335,6 +1354,7 @@ class Collector:
         state = Path(self.env.state_dir)
         self.thread = threading.current_thread()
         self.now = now
+        self.doing, self.spent = "", collections.Counter()
         self.mark("room and collaborations")
         self._worktree_prefix = web_switch._worktree_prefix()
         self._mem_words_sig = _memory_words_sig(state)
@@ -1604,7 +1624,9 @@ class Collector:
         a topic not acted on): one that only waits whose ``hot_inputs`` are those of its last build, not HOT_REBUILD_SECONDS old,
         is that build again, its seq and its items (a read older than what the page has of it is never sent after it: fresh_rows)."""
         seq = self.shared.next_seq()
-        self.doing = f"topic {topic[:12]}"
+        moved = self.moved
+        self.mark(f"topic {topic[:12]}")
+        self.moved = moved  # Begun, not built: no progress yet.
         chat = self.chat_for(topic, chat)  # A group's topic is read in its group (data contract v61).
         # As the store keeps them, not copies: a build only reads its records (the tests' readonly guard holds it to that), and a
         # running lead with hundreds of them is built every second (12-09: their copies were 6 % of the Bridge's CPU).
@@ -3130,7 +3152,8 @@ class Collector:
             if kept is not None and kept[0] == stamp:
                 item = kept[1]
             else:
-                item = read_object(path)
+                with file_cache.unkept():  # Kept here as read: a second copy of 2,800 receipts pushed the topics' files out.
+                    item = read_object(path)
                 if item.get("id"):
                     self.shared.keep(self.shared.receipt_files, str(path), (stamp, item), RECEIPT_FILES_KEPT)
             if item.get("id"):
@@ -4464,10 +4487,13 @@ class Collector:
             elif cached is not None:
                 with self.shared.lock:
                     self.shared.lead_prefix.pop(topic, None)
+        begun = None  # job key -> its record, made once: a lead has hundreds of wake-ups and as many records.
         for key, started in wakes.items():  # What a wake-up turn nobody sees started.
             if key in shown or key in running or not started:
                 continue
-            at = next((board_read.started_at(job) for job in records if job_key(job.get("message_id"), job.get("job_id")) == key), 0)
+            if begun is None:
+                begun = {job_key(job.get("message_id"), job.get("job_id")): job for job in reversed(records)}
+            at = board_read.started_at(begun[key]) if key in begun else 0
             words = "、".join((f"T{each['number']} " if each["number"] else "") + each["title"] for each in started)
             out.append((at, {"role": "event", "event": "dispatch", "body": "负责人派出了 " + words, "status": "done", "job_id": "", "started_at": at, "ended_at": at,
                              "artifacts": [], "started_topics": started}, None))
@@ -4750,6 +4776,22 @@ class Collector:
 
     # -- projects -------------------------------------------------------------------------------------------------------
 
+    def delegated_count(self, state, pid, members, entries) -> int:
+        """How many of project ``pid``'s ``members`` are 托管 (core/desk_state.py effective_custody), as last counted while nothing
+        it is told from changed (CUSTODY_SECONDS)."""
+        clock = time.monotonic()
+        basis = (tuple(members), tuple(entry.custody if (entry := entries.get(m)) is not None else None for m in members))
+        kept = self.shared.custody_counts.get(pid)
+        same = kept is not None and kept[0] == basis
+        changed_at = kept[1] if same else clock
+        if (same and kept[2] - changed_at >= CUSTODY_SETTLE_SECONDS
+                and clock - kept[2] < CUSTODY_SECONDS * limit(pid) / REBUILD_SECONDS):
+            return kept[3]
+        count = sum(1 for m in members if desk_state.effective_custody(state, m, entries=entries) == desk_state.CUSTODY_DELEGATED)
+        with self.shared.lock:
+            self.shared.custody_counts[pid] = (basis, changed_at, clock, count)
+        return count
+
     def project_items(self, state, chat, records=None, force=False) -> list:
         """An item per project. One is built again only when what it is built from changed (its record, its state word, the files of
         its folder: memory, meta, library), or with ``force`` (a pass started: True, every one; a set, those projects): a quick look
@@ -4757,7 +4799,10 @@ class Collector:
         out = []
         clock = time.monotonic()
         first = topic_first.enabled()
+        doing = self.doing
+        desk_entries = self.desk if self.desk is not None else desk_state.read_all(state)
         for record in projects.containers(state, chat, readonly=True) if records is None else records:
+            self.mark("projects")  # Each project is progress, and what is read for one is told apart: at: projects mainline.
             pid = record["id"]
             members = [topic for topic in record.get("threads") or () if isinstance(topic, str)]
             lead = str(record.get("lead_topic_id") or "")
@@ -4766,7 +4811,6 @@ class Collector:
             rec_rev = self._project_rev(record)
             pstate = record.get("state")
             group = projects.is_group(record)  # No memory, library, receipts, 进度一行 or 托管 of its own: a folder of topics.
-            desk_entries = self.desk if self.desk is not None else desk_state.read_all(state)
             lead_att_wire = None
             delegated_count = 0
             owner_driven_count = 0
@@ -4778,10 +4822,9 @@ class Collector:
                 else:
                     att = self.shared.lead_attentions.get(lead) if lead else None
                 lead_att_wire = {"at": att.at, "kind": att.kind} if att is not None else None
-                delegated_count = sum(
-                    1 for m in members
-                    if desk_state.effective_custody(state, m, entries=desk_entries) == desk_state.CUSTODY_DELEGATED
-                )
+                self.mark("projects custody")
+                delegated_count = self.delegated_count(state, str(pid), members, desk_entries)
+                self.mark("projects")
                 owner_driven_count = len(members) - delegated_count
             phase1_sig = (
                 (lead_att_wire["at"], lead_att_wire["kind"]) if lead_att_wire is not None else (0.0, ""),
@@ -4809,6 +4852,7 @@ class Collector:
                 out.append(kept[1])
                 continue
             memory, library, version = [], [], ""
+            self.mark("projects memory")
             if not group:
                 try:
                     entries = project_memory.entries(state, record)
@@ -4825,16 +4869,20 @@ class Collector:
                     memory, library, version = [], [], ""
             collab_on = turn_source.enabled() and not group
             mainline = ()
+            self.mark("projects mainline")
             if collab_on:
                 try:
                     mainline = project_lead.mainline_view(state, record)
                 except Exception as exc:  # noqa: BLE001 - the rest of the project is still worth pushing, its mainline without facts
                     if self.log is not None:
                         self.log(f"web collect mainline failed project={str(pid)[:8]}: {type(exc).__name__}")
+            self.mark("projects inbox")
             progress = owner_progress(state, chat, {"goal": project_lead.lead_goal(record), **progress_fields(
                 record, self.inbox_of(state, str(pid), readonly=True) if collab_on else (), mainline=mainline)})
             goal = progress.pop("goal")
+            self.mark("projects progress")
             line = self.progress_of(state, record) if first and not group else {}
+            self.mark("projects")
             note_summary = None  # A group has no 专项总记 (app/web/web_ops.py _note_target refuses one): none offered.
             try:
                 if not group:
@@ -4860,6 +4908,7 @@ class Collector:
             with self.shared.lock:
                 self.shared.project_rows[pid] = (basis, item)
             out.append(item)
+        self.mark(doing)
         return out
 
     @staticmethod

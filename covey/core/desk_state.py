@@ -223,7 +223,10 @@ def read_entry(state_dir, topic_id: str) -> DeskEntry | None:
     """读取单个话题的持久化 ``DeskEntry``，无记录时返回 None。"""
     if not state_dir or not isinstance(topic_id, str) or not topic_id:
         return None
-    return read_all(state_dir).get(topic_id)
+    topics_kept = file_cache.read_object_cached(path(state_dir), copy_result=False).get("topics")
+    if not isinstance(topics_kept, Mapping) or topic_id not in topics_kept:
+        return None
+    return _parse_entry(topics_kept[topic_id], topic_id=topic_id)  # This one alone: a page asks of a hundred topics a look.
 
 
 def is_manual_unseen(topic_id: str, seen_map: Mapping[str, float], entry: DeskEntry | None) -> bool:

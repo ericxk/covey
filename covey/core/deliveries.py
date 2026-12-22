@@ -27,7 +27,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from covey.core import state_adapter, state_codecs
+from covey.core import state_adapter, state_codecs, state_router
 from covey.core.locks import resource_lock
 from covey.core.run_dir import ACKS, EXIT, INBOX, OP
 from covey.core.state import keyed_json_path, read_each, read_json, write_json
@@ -90,11 +90,12 @@ CLOCK_SLACK = 600
 STAT_THREADS = 8  # As core/store.py's SCAN_THREADS: one stat on the network disk at a time cost 1 s for 776 records (T1130).
 
 
-def written_since(state_dir, since) -> list[Path]:
+def written_since(state_dir, since, read=False) -> list[Path]:
     """The records of interaction-deliveries/ last written at ``since`` or after (mtime), in name order: their stats side by side
-    (STAT_THREADS), as a turn's end reads them (``end_unread``, app/butler/butler_reply.py ``supplements``). One gone meanwhile is left out."""
+    (STAT_THREADS), as a turn's end reads them (``end_unread``, app/butler/butler_reply.py ``supplements``). One gone meanwhile is left out.
+    ``read``: only to show them, so the storage mode is state_adapter.recent_mode_of's; a read a write is based on asks the disk."""
     folder = Path(state_dir) / "interaction-deliveries"
-    if state_adapter.is_db_mode(state_dir):
+    if state_router.route_directory(folder, read=read) is not None:
         rows = state_adapter.list_all(
             state_dir,
             "interactions",

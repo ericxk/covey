@@ -676,6 +676,15 @@ def reading(keep=True):
 
 
 @contextlib.contextmanager
+def unkept():
+    """Inside ``reading()``: what is read here comes from the copy when it is kept already, else from the disk, and is not kept.
+    For a caller that keeps what it made of a file itself (told changed by its folder's listing): the bytes kept here too would
+    only take the room of files nobody else keeps. Outside ``reading()`` nothing changes."""
+    with reading(keep=False) if _keeping() else contextlib.nullcontext():
+        yield
+
+
+@contextlib.contextmanager
 def bypass():
     """Inside, this thread reads the disk even within ``reading()``: a write's read (core/state.py read_for_write)."""
     before = getattr(_scope, "on", None)

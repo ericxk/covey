@@ -63,7 +63,7 @@ from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, deli
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core import limits
-from covey.core.jobs import (job_file, job_key, newest_turn, owner_stopped, read_job_record, topic_job_records, topic_turns,
+from covey.core.jobs import (job_file, job_key, newest_turn, owner_stopped, read_job_record, records_dir, topic_job_records, topic_turns,
                              upsert_job_record)
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json, write_private_text
@@ -802,22 +802,29 @@ def _is_lead_turn(record) -> bool:
     return str(record.get("message_id") or "").startswith("main-")
 
 
-def _active_steers(state_dir, running_job) -> int:
-    """Count non-merged supplements sent into the currently running job."""
-    if not running_job:
-        return 0
-    key = str(running_job.get("key") or job_key(running_job.get("message_id"), running_job.get("job_id")))
-    if not key:
-        return 0
-    started = board_read.started_at(running_job) or 0.0
-    since = max(0.0, started - deliveries.CLOCK_SLACK) if started else 0.0
-    count = 0
-    for path in deliveries.written_since(state_dir, since):
+def _steer_key(job) -> str:
+    """The key the supplements sent into the task ``job`` name it by, "" for none."""
+    return str(job.get("key") or job_key(job.get("message_id"), job.get("job_id"))) if job else ""
+
+
+def steer_counts(state_dir, running_jobs) -> dict:
+    """{key of each of ``running_jobs``: how many supplements, not merged ones, were sent into it}. The supplements' folder is gone
+    over once for them all: once a topic, a long project's build looked at its 1,700 files several times over."""
+    counts, since = {}, []
+    for job in running_jobs:
+        key = _steer_key(job)
+        if key and key not in counts:
+            counts[key] = 0
+            started = board_read.started_at(job) or 0.0
+            since.append(max(0.0, started - deliveries.CLOCK_SLACK) if started else 0.0)
+    if not counts:
+        return counts
+    for path in deliveries.written_since(state_dir, min(since), read=True):
         item = deliveries.read_delivery(path)
-        if (isinstance(item, dict) and item.get("job_key") == key
+        if (isinstance(item, dict) and item.get("job_key") in counts
                 and item.get("status") in {"sent", "read", "held"} and not item.get("merged")):
-            count += 1
-    return count
+            counts[item["job_key"]] += 1
+    return counts
 
 
 def _write_branches(state_dir, topic_id) -> str:
@@ -835,8 +842,9 @@ def _write_branches(state_dir, topic_id) -> str:
     return branches[0] if len(branches) == 1 else f"{branches[0]} 等 {len(branches)} 个"
 
 
-def topic_load(state_dir, topic_id, records=None, *, now=None, queued_override=None) -> dict:
-    """Shared load summary for a member topic (used by both ``member_row`` and ``project_topic_send``'s guard)."""
+def topic_load(state_dir, topic_id, records=None, *, now=None, queued_override=None, steers=None) -> dict:
+    """Shared load summary for a member topic (used by both ``member_row`` and ``project_topic_send``'s guard). ``steers``:
+    ``steer_counts`` of the tasks running now when the caller read them for several topics; a task not in it is counted here."""
     now = time.time() if now is None else float(now)
     if records is None:
         records = sorted(topic_job_records(state_dir, topic_id), key=lambda r: int(r.get("job_id") or 0))
@@ -865,7 +873,8 @@ def topic_load(state_dir, topic_id, records=None, *, now=None, queued_override=N
         started = board_read.started_at(running_job) or 0.0
         if started and now > started:
             running_minutes = int((now - started) // 60)
-    steers = _active_steers(state_dir, running_job)
+    key = _steer_key(running_job)
+    steers = (steers if steers and key in steers else steer_counts(state_dir, (running_job,) if key else ())).get(key, 0)
     latest = newest_turn(records) or {}
     latest_status = str(latest.get("status") or "")
     auto_retry = (latest_status in ENDED or latest_status == "continued") and retry_pending(latest)
@@ -898,41 +907,70 @@ def topic_load(state_dir, topic_id, records=None, *, now=None, queued_override=N
     }
 
 
-def member_row(state_dir, topic_id) -> dict:
-    """One member topic as the pack's table has it: label, title, status words, load summary, one sentence (an ended turn's: its checkpoint's
-    phase and delivery, else its reply's opening, core/checkpoint.py turn_summary), deliverables, whether a turn runs. With
-    话题优先 on, a failed turn whose automatic retry is to come says so (the lead was not woken for it)."""
-    records = sorted(topic_job_records(state_dir, topic_id), key=lambda r: int(r.get("job_id") or 0))
+def topic_standing(state_dir, topic_id, records=None) -> tuple[dict, dict]:
+    """(how a member topic stands: the fields of its ``member_row`` that 核心主线 reads (``topic_fact``), its latest turn's record) by
+    its job and question records alone. Nothing is read for the rest of the row (its checkpoint, title, load, supplements): the web
+    page asks this of every topic on a mainline whenever it builds the project. ``records``: its job records when the caller read them."""
+    if records is None:
+        records = sorted(topic_job_records(state_dir, topic_id, readonly=True), key=lambda r: int(r.get("job_id") or 0))
     running_job = next((r for r in records if r.get("status") in {"running", "cancel_requested"}), None)
     # A member quiet a month has its turns in jobs/archive/ only (core/jobs.py topic_turns): its latest says how it ended.
     latest = running_job or newest_turn(records) or newest_turn([*islice(topic_turns(state_dir, topic_id), 3)]) or {}
     status = str(latest.get("status") or "")
-    path = str(latest.get("checkpoint_path") or "")
-    checkpoint = read_checkpoint(Path(path)) if path else {}
     from covey.core import waiting
     from covey.core.store import directory_store
-    topic_qs = ([row for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic_id)]
+    topic_qs = ([row for _, row in directory_store(Path(state_dir) / "questions").query(topic_id=topic_id, readonly=True)]
                 if status in RUNNING or status == "waiting_user" else ())
     wait = waiting.waiting_on((latest,), topic_qs) if latest and (topic_qs or status == "waiting_user") else None
+    set_aside = wait is not None and wait.only_set_aside
     is_live = status in RUNNING or status == "waiting_user"
-    is_waiting = status == "waiting_user"
+    is_waiting = status == "waiting_user" or (status in RUNNING and wait is not None and bool(wait.actionable_owner))
     for_lead = False
-    if status in RUNNING and wait is not None and wait.actionable_owner:
+    if status == "waiting_user" and set_aside:
+        is_live = is_waiting = False
+    elif status == "waiting_user" and wait is not None and wait.party == waiting.LEAD:
+        is_waiting, for_lead = False, True
+    # 核心主线 (``topic_fact``): whether its latest turn ended with commits it did not deploy (合进待部署, ``waiting_deploys``).
+    delivery = checkpoint_delivery({"delivery": latest.get("delivery")}) if status in ENDED or status == "continued" else {}
+    updated_at = board_read.ended_at(latest) if latest else 0.0
+    if not updated_at and latest:
+        raw_ts = latest.get("updated_at")
+        if not raw_ts:
+            raw_ts = latest.get("created_at")
+        updated_at = epoch_seconds(raw_ts) or 0.0
+    return {"topic_id": topic_id, "live": is_live, "waiting": is_waiting,
+            "ended": status in ENDED or status == "continued" or set_aside,
+            "updated_at": float(updated_at),
+            "undeployed": bool(delivery_commits(delivery)) and not deployed(delivery),
+            # Still on its way though no turn runs: a failed turn whose automatic retry is to come, a turn waiting for the
+            # owner to pick its workspace (core/look.py WAITS; not ``waiting``, which the pack's table words otherwise).
+            "retry_pending": status in ENDED and retry_pending(latest), "waiting_workspace": status == "waiting_workspace",
+            # Its question waits for the lead's triage (等负责人分流): live for the table, stopped for 核心主线.
+            "for_lead": for_lead}, latest
+
+
+def member_row(state_dir, topic_id, *, steers=None, desk=None) -> dict:
+    """One member topic as the pack's table has it: how it stands (``topic_standing``), label, title, status words, load summary, one
+    sentence (an ended turn's: its checkpoint's phase and delivery, else its reply's opening, core/checkpoint.py turn_summary),
+    deliverables. With 话题优先 on, a failed turn whose automatic retry is to come says so (the lead was not woken for it).
+    ``steers`` (``steer_counts``) and ``desk`` (core/desk_state.py read_all) when the caller read them for all the rows."""
+    records = sorted(topic_job_records(state_dir, topic_id, readonly=True), key=lambda r: int(r.get("job_id") or 0))
+    standing, latest = topic_standing(state_dir, topic_id, records)
+    status = str(latest.get("status") or "")
+    path = str(latest.get("checkpoint_path") or "")
+    checkpoint = read_checkpoint(Path(path)) if path else {}
+    if status in RUNNING and standing["waiting"]:
         status_words, said = "等用户回答", last_line(latest.get("status_message"))
-        is_live, is_waiting = True, True
     elif status in RUNNING:
         phase = str(latest.get("phase") or "")
         status_words = "在做"
         said = phase if phase and phase not in UNSET_PHASES else str(latest.get("user_text") or "").split("\n", 1)[0]
     elif status == "waiting_user":
-        if wait is not None and wait.only_set_aside:
+        if not standing["live"]:  # Its questions were set aside (暂不处理).
             status_words, said = "已结束", turn_summary(latest, checkpoint, LINE)
-            is_live, is_waiting = False, False
-        elif wait is not None and wait.party == waiting.LEAD:
-            status_words, said = "等负责人分流", last_line(latest.get("status_message"))
-            is_live, is_waiting, for_lead = True, False, True
         else:
-            status_words, said = "等用户回答", last_line(latest.get("status_message"))
+            status_words = "等负责人分流" if standing["for_lead"] else "等用户回答"
+            said = last_line(latest.get("status_message"))
     elif status in ENDED or status == "continued":
         status_words, said = RESULTS.get(status, "已结束"), turn_summary(latest, checkpoint, LINE)
         from covey.core import topic_first  # 话题优先: its end waits for the retry (app/project/project_loop.py RETRY_HELD).
@@ -942,35 +980,26 @@ def member_row(state_dir, topic_id) -> dict:
         status_words, said = ("还没开工" if latest else "没有任务"), ""
     artifacts = checkpoint.get("artifacts")
     artifacts = [str(item) for item in artifacts if item] if isinstance(artifacts, list) else []
-    load = topic_load(state_dir, topic_id, records)
-    # 核心主线 (``topic_fact``): whether its latest turn ended with commits it did not deploy (合进待部署, ``waiting_deploys``).
-    delivery = checkpoint_delivery({"delivery": latest.get("delivery")}) if status in ENDED or status == "continued" else {}
-    updated_at = board_read.ended_at(latest) if latest else 0.0
-    if not updated_at and latest:
-        raw_ts = latest.get("updated_at")
-        if not raw_ts:
-            raw_ts = latest.get("created_at")
-        updated_at = epoch_seconds(raw_ts) or 0.0
-    return {"topic_id": topic_id, "label": topic_label(state_dir, topic_id) or topic_id[:8],
+    load = topic_load(state_dir, topic_id, records, steers=steers)
+    return {**standing, "label": topic_label(state_dir, topic_id) or topic_id[:8],
             "title": topic_title(state_dir, topic_id) or "（没有标题）", "status": status_words,
             "said": cut(said, LINE), "artifacts": artifacts[:3],
-            "live": is_live, "waiting": is_waiting,
-            "ended": status in ENDED or status == "continued" or (wait is not None and wait.only_set_aside),
-            "updated_at": float(updated_at),
             "turns": load["turns"], "ctx_pct": load["ctx_pct"], "ctx_tokens": load["ctx_tokens"],
             "steers": load["steers"], "queued": load["queued"], "running_minutes": load["running_minutes"],
             "branch": load["branch"], "heavy": load["heavy"],
-            "undeployed": bool(delivery_commits(delivery)) and not deployed(delivery),
-            # Still on its way though no turn runs: a failed turn whose automatic retry is to come, a turn waiting for the
-            # owner to pick its workspace (core/look.py WAITS; not ``waiting``, which the pack's table words otherwise).
-            "retry_pending": status in ENDED and retry_pending(latest), "waiting_workspace": status == "waiting_workspace",
-            # Its question waits for the lead's triage (等负责人分流): live for the table, stopped for 核心主线.
-            "for_lead": for_lead,
-            "custody": desk_state.effective_custody(state_dir, topic_id)}
+            "custody": desk_state.effective_custody(state_dir, topic_id, entries=desk)}
 
 
 def member_rows(state_dir, record) -> list:
-    return [member_row(state_dir, topic_id) for topic_id in record.get("threads") or () if isinstance(topic_id, str)]
+    """``member_row`` of each member; what they share (the supplements sent into the tasks running now, the desk's records) read once."""
+    topics = [topic_id for topic_id in record.get("threads") or () if isinstance(topic_id, str)]
+    if not topics:
+        return []
+    from covey.core.store import directory_store
+    running = directory_store(records_dir(Path(state_dir))).query(topic_id=frozenset(topics), readonly=True,
+                                                                  status=frozenset({"running", "cancel_requested"}))
+    steers, desk = steer_counts(state_dir, [job for _, job in running]), desk_state.read_all(state_dir)
+    return [member_row(state_dir, topic_id, steers=steers, desk=desk) for topic_id in topics]
 
 
 def live_members(state_dir, record) -> list:
@@ -983,17 +1012,16 @@ DEPLOY_ROWS = 12  # The 合进待部署 lines a pack shows; the rest counted.
 
 def delivered_turns(state_dir, record):
     """The member topics' ended turns that wrote a delivery (their checkpoint's ``delivery``, kept on the job record):
-    (topic id, job record, delivery) each. The job records are the store's cached ones, not copies (a long project has
-    hundreds of topics): read them, change nothing in them."""
-    for topic_id in record.get("threads") or ():
-        if not isinstance(topic_id, str):
+    (topic id, job record, delivery) each, topic by topic in the project's order. The job records are the store's cached ones, not
+    copies, asked for in one query (a long project has hundreds of topics): read them, change nothing in them."""
+    order = {topic_id: at for at, topic_id in enumerate(record.get("threads") or ()) if isinstance(topic_id, str)}
+    jobs = topic_job_records(state_dir, frozenset(order), readonly=True) if order else []
+    for job in sorted(jobs, key=lambda job: order.get(job.get("topic_id"), 0)):
+        if job.get("status") not in ENDED and job.get("status") != "continued":
             continue
-        for job in topic_job_records(state_dir, topic_id, readonly=True):
-            if job.get("status") not in ENDED and job.get("status") != "continued":
-                continue
-            delivery = checkpoint_delivery({"delivery": job.get("delivery")})
-            if delivery:
-                yield topic_id, job, delivery
+        delivery = checkpoint_delivery({"delivery": job.get("delivery")})
+        if delivery:
+            yield job["topic_id"], job, delivery
 
 
 def last_deploy(turns) -> float:
@@ -1564,14 +1592,14 @@ def mainline_view(state_dir, record, rows=None, now=None, turns=None) -> list:
     """``record``'s unfinished mainline actions as their topics stand ``now`` (core/project_actions.py ``mainline``): what the
     pack, the loop's nudge, the web page and a dispatch's reminder all read. Only the project's members count (a topic moved
     out of it is not its work, though the action still names it). ``rows``: ``member_rows`` when the caller has them;
-    without, only the members on those actions are read. The project's last deploy is looked up only when a topic left
-    commits undeployed (``turns``: ``delivered_turns`` when the caller read them already). [] for a project with none
-    (nothing read)."""
+    without, only how the members on those actions stand is read (``topic_standing``). The project's last deploy is looked up
+    only when a topic left commits undeployed (``turns``: ``delivered_turns`` when the caller read them already). [] for a
+    project with none (nothing read)."""
     now = time.time() if now is None else now
     if not project_actions.open_mainline(record):
         return []
     wanted = set(project_actions.mainline_topics(record)) & {topic for topic in record.get("threads") or () if isinstance(topic, str)}
-    rows = [member_row(state_dir, topic) for topic in wanted] if rows is None else rows
+    rows = [topic_standing(state_dir, topic)[0] for topic in wanted] if rows is None else rows
     facts = {row["topic_id"]: fact for row in rows if row["topic_id"] in wanted and (fact := topic_fact(row, now)) is not None}
     if any(fact.undeployed for fact in facts.values()):
         deployed_at = last_deploy(delivered_turns(state_dir, record) if turns is None else turns)

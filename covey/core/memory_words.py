@@ -94,7 +94,7 @@ def _table(state_dir) -> dict:
     codes.json's stamp moves only with a code given): the memory tables' newest change is the stamp."""
     try:
         stamp = (state_adapter.newest_change(state_dir, ("memories", "memory_codes", "memory_aliases"))
-                 if state_adapter.is_db_mode(state_dir)
+                 if state_adapter.recent_mode_of(state_dir) == "db"  # Only shown, never written back.
                  else _stamps((memstore.rev_path(state_dir), memstore.codes_path(state_dir))))
     except (OSError, *state_adapter.UNAVAILABLE):  # Not told now: as a file that cannot be read (_stamps).
         stamp = None

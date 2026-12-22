@@ -32,6 +32,7 @@ Standard library only: a core module the project's records and an extension's is
 """
 from __future__ import annotations
 
+import functools
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -270,11 +271,13 @@ _DECLARED_ALIASES = {
 # One pattern each (what app/questions/question_dedup.py's CATEGORIES take), and each word on its own (what ``words_in`` reports).
 PATTERNS = {kind.key: re.compile("|".join([*map(re.escape, kind.zh), *kind.en]), re.IGNORECASE) for kind in KINDS}
 _EACH = {kind.key: tuple(re.compile(pattern, re.IGNORECASE) for pattern in kind.en) for kind in KINDS}
+# Kept by the words: the pages ask it of the same settled cards at every look.
+_KIND_OF = functools.lru_cache(maxsize=2048)(lambda text: next((key for key in ORDER if PATTERNS[key].search(text)), ""))
+
+
 def classify(text: str) -> str:
     """The key of the first of the five (``ORDER``) whose words ``text`` holds; '' for none (or for no text)."""
-    if not isinstance(text, str) or not text.strip():
-        return ""
-    return next((key for key in ORDER if PATTERNS[key].search(text)), "")
+    return _KIND_OF(text) if isinstance(text, str) and text.strip() else ""
 
 
 def words_in(text: str) -> list:

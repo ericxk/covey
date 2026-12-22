@@ -1155,7 +1155,7 @@ def topic_delivery_mode(state_dir, topic_id) -> str:
     """``topic_id``'s topic.json ``delivery_mode`` (e.g. ``branch_quiet``), '' when absent or unreadable."""
     if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not _valid_topic_key(topic_id):
         return ""
-    raw = read_object(topic_file(Path(state_dir), topic_id)).get(DELIVERY_MODE)
+    raw = file_cache.read_object_cached(topic_file(Path(state_dir), topic_id), copy_result=False).get(DELIVERY_MODE)
     return raw.strip() if isinstance(raw, str) else ""
 
 
@@ -1168,7 +1168,8 @@ def is_branch_quiet(state_dir, topic_id) -> bool:
     """
     if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not _valid_topic_key(topic_id):
         return False
-    data = read_object(topic_file(Path(state_dir), topic_id))
+    # Asked of every member of a project and every row of a board: parsed again only when the file changed.
+    data = file_cache.read_object_cached(topic_file(Path(state_dir), topic_id), copy_result=False)
     if data.get(DELIVERY_MODE) != BRANCH_QUIET:
         return False
     return not feishu_reply_id(data.get("root_id"))
@@ -1178,7 +1179,7 @@ def topic_branch_meta(state_dir, topic_id) -> dict:
     """``topic_id``'s ``branch`` metadata dict from topic.json (state/updated_at/mode/discard_reason), {} when absent."""
     if not isinstance(state_dir, (str, os.PathLike)) or not state_dir or not _valid_topic_key(topic_id):
         return {}
-    raw = read_object(topic_file(Path(state_dir), topic_id)).get("branch")
+    raw = file_cache.read_object_cached(topic_file(Path(state_dir), topic_id), copy_result=False).get("branch")
     return dict(raw) if isinstance(raw, dict) else {}
 
 

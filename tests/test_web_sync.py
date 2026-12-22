@@ -6681,6 +6681,30 @@ class PaceTest(unittest.TestCase):
         pace.note("push", 0.5)
         self.assertEqual(lines, ["web sync push steps=4 p50=1000ms p90=3000ms max=3000ms"])
 
+    def test_the_line_says_where_the_time_went_in_all_and_at_most_in_one_step(self):
+        lines, now = [], [0.0]
+        pace = app_web.Pace(lines.append, every=60, clock=lambda: now[0])
+        pace.note("push", 2.0, {"board": 0.5, "projects mainline": 1.5})
+        pace.note("touch", 1.0)
+        now[0] = 61
+        pace.note("push", 1.0, {"board": 0.75, **{f"p{n}": 0.01 for n in range(app_web.PACE_PHASES)}})
+        self.assertEqual(lines[0], "web sync push steps=2 p50=2000ms p90=2000ms max=2000ms")
+        self.assertTrue(lines[1].startswith("web sync push phases projects mainline=1500/1500ms board=1250/750ms p0=10/10ms"), lines[1])
+        self.assertEqual((len(lines), lines[1].count("ms")), (2, app_web.PACE_PHASES))
+        now[0] = 130
+        pace.note("push", 1.0)
+        self.assertEqual(len(lines), 3)  # The minute before is not told again.
+
+    def test_a_looks_time_goes_to_what_it_was_at_and_a_topic_begun_is_no_progress(self):
+        collector = app_web.Collector(SimpleNamespace(state_dir="/nowhere"), None)
+        now = [100.0]
+        with mock.patch.object(app_collect.time, "monotonic", lambda: now[0]):
+            for doing, took in (("board", 1.0), ("topic aaa", 2.0), ("topic bbb", 3.0), ("projects", 4.0), ("", 50.0)):
+                collector.mark(doing)
+                now[0] += took
+            self.assertEqual(collector.phases(), {"board": 1.0, "topics": 5.0, "projects": 4.0})  # Not the wait after it.
+            self.assertEqual(collector.phases(), {})  # A step that began no look tells none again.
+
 
 def _wait_until(check, seconds=5.0) -> bool:
     deadline = time.monotonic() + seconds

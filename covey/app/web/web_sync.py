@@ -217,23 +217,35 @@ class PersistentVerClock(web_sync.VerClock):
         return super().next(now=now)
 
 
+PACE_PHASES = 8  # The phases a line names, those that took longest in all first.
+
+
 class Pace:
     """How long the steps of a loop took, one line a minute: ``web sync push steps=N p50=…ms p90=…ms max=…ms`` (2026-11-25 T765:
-    the quick look meant to run every second ran about every 3 s, and nothing said so)."""
+    the quick look meant to run every second ran about every 3 s, and nothing said so). With what each step was at
+    (Collector.phases), a second line says where the time went, in all and at most in one step: ``web sync push phases
+    projects mainline=…/…ms board=…/…ms``."""
 
     def __init__(self, log, every=PACE_SECONDS, clock=time.monotonic) -> None:
         self.log, self.every, self.clock = log, every, clock
-        self.seconds, self.since = {}, {}
+        self.seconds, self.since, self.phases = {}, {}, {}
 
-    def note(self, label, seconds) -> None:
+    def note(self, label, seconds, phases=None) -> None:
         now = self.clock()
         self.seconds.setdefault(label, []).append(seconds)
+        for name, took in (phases or {}).items():
+            whole, most = self.phases.setdefault(label, {}).get(name, (0.0, 0.0))
+            self.phases[label][name] = (whole + took, max(most, took))
         since = self.since.setdefault(label, now)
         if now - since >= self.every:
             got = sorted(self.seconds.pop(label))
             self.since[label] = now
             at = lambda share: got[min(len(got) - 1, int(len(got) * share))] * 1000  # noqa: E731
             self.log(f"web sync {label} steps={len(got)} p50={at(0.5):.0f}ms p90={at(0.9):.0f}ms max={got[-1] * 1000:.0f}ms")
+            parts = sorted(self.phases.pop(label, {}).items(), key=lambda part: -part[1][0])[:PACE_PHASES]
+            if parts:
+                self.log(f"web sync {label} phases " + " ".join(f"{name}={whole * 1000:.0f}/{most * 1000:.0f}ms"
+                                                                 for name, (whole, most) in parts))
 
 
 PLUGIN_LANE_CONCURRENCY = {
@@ -657,7 +669,7 @@ class WebSync:
                 began = time.monotonic()
                 got = worker.call(step, limit, moved, lambda ran: self.note_loop(label, step_seconds=ran))
                 if label in PACED:
-                    self.pace.note(label, time.monotonic() - began)
+                    self.pace.note(label, time.monotonic() - began, self.collector.phases())  # The push's: PACED.
                 if self.down.pop(label, 0):
                     self.runtime.log(f"web sync {label} recovered")
                 # The collector is this step's: only ``reset`` below, in this thread, puts another in its place.
