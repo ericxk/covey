@@ -194,9 +194,10 @@ class TaskDetails:
             if stale():
                 return
             save_trace(ctx.state_dir, job.message_id, snapshot)
-            if job.trace_step_count != trace.total:
-                job.trace_step_count = trace.total
-                upsert_job_record(ctx.state_dir, job.message_id, tool_step_count=trace.total)
+            step_count = trace.work_step_count()
+            if job.trace_step_count != step_count:
+                job.trace_step_count = step_count
+                upsert_job_record(ctx.state_dir, job.message_id, tool_step_count=step_count)
             with card_lock(job.progress):
                 if stale():
                     return
@@ -225,7 +226,7 @@ class TaskDetails:
             return False
         self.cards._end_trace(ctx, job, stopped)
         # Not ``hands``: the worker keeps them as the turn ends (app/turns/worker.py record_hands), sent or not.
-        upsert_job_record(ctx.state_dir, job.message_id, tool_step_count=trace.total)
+        upsert_job_record(ctx.state_dir, job.message_id, tool_step_count=trace.work_step_count())
         self.queue_trace(ctx, job, urgent=True)
         trace_closed = job.trace_card_updates.close()
         return self.trace_updates(job).close() and trace_closed

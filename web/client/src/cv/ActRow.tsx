@@ -10,6 +10,7 @@ import { ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react';
 import type { CollabView, QuestionView, RoomReadMark, SnapshotProject, SnapshotResponse, SnapshotTopic, StepView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
+import { useSnapshotUpdatedAt, useSyncedAt } from '@client/src/lib/syncMeta';
 import { AnswerFoot, inputBits, TurnAttachments, TurnFigures, TurnRuntimeMeta } from './AnswerFoot';
 import { CollabBlock, CollabReceipt } from './CollabBits';
 import { receiptOf, type QuoteRef } from './collab';
@@ -24,7 +25,7 @@ import { TopicBadge } from './RoleAvatar';
 import { TopicChip, TopicText, isInteractiveClickTarget } from './TopicChip';
 import { handoverGoes, parseHandoverLine, speaker, type HandoverGo, type ParsedHandover, type RoomTurn, type Speaker } from './room';
 import { isFailedTurn, isRunningTurn } from './topicSelectors';
-import { firstParagraph, liveCardPresentation, liveEtaDisplay, liveProgressNote, resolveTurnLiveProgress, stripMarkdownInline } from './topicText';
+import { firstParagraph, hasLiveTurnOutput, latestLiveActivityAt, liveCardPresentation, liveEtaDisplay, liveProgressNote, resolveTurnLiveProgress, resolveTurnLiveRunning, stripMarkdownInline } from './topicText';
 import { StartedChips } from './turnBits';
 import { useTick } from './ui';
 import type { HlTarget } from './useFeedWindow';
@@ -117,6 +118,8 @@ export const ActRow = React.memo(function ActRow({
   const snapLive: boolean = useSnapshotLive();
   const t: RoomTurn = item.turn;
   const isRowRunning: boolean = (item.actKind === 'relay' || item.actKind === 'lead_auto') && isRunningTurn(t);
+  const syncedAt: string | null = useSyncedAt(isRowRunning);
+  const snapshotUpdatedAt: number = useSnapshotUpdatedAt(isRowRunning);
   const liveNow: number = useTick(isRowRunning ? 1000 : 0);
   // 展开态记在本页（cv/foldMemory.ts）：这一行因为轮询、窗口挪动、并组拆组重挂以后照旧开着
   const fold = useFoldScope();
@@ -452,7 +455,9 @@ export const ActRow = React.memo(function ActRow({
       : '进专项 ›';
     const quoteTurn = onQuote ? () => onQuote(t) : undefined;
     const st = turnStats(t);
-    const liveStartedAt: number | null = running ? (t.started_at ?? liveTopic?.running?.started_at ?? null) : (t.started_at ?? null);
+    const turnProgress = running && liveTopic ? resolveTurnLiveProgress(t, liveTopic.progress, Boolean(t.stopping)) : undefined;
+    const turnRunning = running && liveTopic ? resolveTurnLiveRunning(t, liveTopic.running) : undefined;
+    const liveStartedAt: number | null = running ? (t.started_at ?? turnRunning?.started_at ?? null) : (t.started_at ?? null);
     const elapsed: number | null = running && liveStartedAt
       ? Math.max(0, liveNow - liveStartedAt)
       : (st?.seconds ?? t.seconds ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null));
@@ -476,24 +481,31 @@ export const ActRow = React.memo(function ActRow({
     const cur: StepView | undefined = running && t.steps?.length
       ? ([...t.steps].reverse().find((s: StepView) => s.status === 'running') ?? t.steps[t.steps.length - 1])
       : undefined;
-    const turnProgress = running && liveTopic ? resolveTurnLiveProgress(t, liveTopic.progress, Boolean(t.stopping)) : undefined;
     const liveNote = running && turnProgress ? liveProgressNote(turnProgress, liveNow, snapLive) : null;
     const liveEta = running && turnProgress ? liveEtaDisplay(turnProgress, { live: snapLive, running: true, stopping: Boolean(t.stopping) }) : null;
     const liveStepText: string = cur
       ? liveStepHeadline(cur)
-      : stripMarkdownInline(liveTopic?.running?.step_label || '', 120);
-    const hasLiveOutput: boolean = Boolean(cur || liveStepText || hasProgressNotes || t.body?.trim() || t.usage || t.speed || t.context);
+      : stripMarkdownInline(turnRunning?.step_label || '', 120);
+    const hasLiveOutput: boolean = running
+      ? hasLiveTurnOutput({ turn: t, progress: turnProgress, running: turnRunning, stepHeadline: liveStepText })
+      : false;
+    const liveActivityAt: number | null = running
+      ? latestLiveActivityAt({ turn: t, progress: turnProgress, running: turnRunning })
+      : null;
     const liveMeta = running
       ? liveCardPresentation({
           stopping: Boolean(t.stopping),
           stepHeadline: liveStepText,
           note: liveNote,
-          phase: turnProgress?.phase ?? liveTopic?.progress?.phase,
+          phase: turnProgress?.phase,
           hasOutput: hasLiveOutput,
           startedAt: liveStartedAt,
-          lastActivityAt: turnProgress?.last_activity_at ?? liveTopic?.progress?.last_activity_at,
+          lastActivityAt: liveActivityAt,
           now: liveNow,
           snapLive,
+          syncedAt,
+          snapshotUpdatedAt,
+          turnStatus: t.status,
         })
       : null;
     const livePreview: string = liveMeta

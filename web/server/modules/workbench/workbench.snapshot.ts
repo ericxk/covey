@@ -205,12 +205,35 @@ export const LATEST_OWN = (cols: string): ReturnType<typeof sql> => sql`select $
     limit 1`;
 
 /**
- * 快照里在跑的那一轮只用到 data 的 started_at、plan 和最后一个在跑的步骤（runningNow）：库里就只拼这三样，
- * 不把整串 steps（现网在跑的几轮合计约 110 KB）读出来再扔掉。拼出来的 steps 只有那一个步骤（没有就是空数组），runningNow 照旧找它
+ * 快照里在跑的那一轮只用到 data 的基础运行字段（job_id、started_at、first_output、last_activity_at、has_steps、has_output、plan）
+ * 和最后一个在跑的步骤（runningNow）：库里就只拼这些轻字段，不把整串 steps（现网在跑的几轮合计约 110 KB）读出来再扔掉。
+ * 即使此刻没有 status='running' 的步骤，has_steps / has_output / first_output 仍能如实反映已出首包或已有步骤，防止前端误报未收到首包。
  */
-const RUNNING_DATA = sql.raw(`jsonb_build_object('started_at', w.data->'started_at', 'plan', w.data->'plan', 'steps', coalesce((
-      select jsonb_agg(z.s) from (select e.s from jsonb_array_elements(case when jsonb_typeof(w.data->'steps') = 'array' then w.data->'steps' else '[]'::jsonb end)
-        with ordinality e(s, i) where e.s->>'status' = 'running' order by e.i desc limit 1) z), '[]'::jsonb))`);
+const RUNNING_DATA = sql.raw(`jsonb_build_object(
+      'job_id', w.data->'job_id',
+      'started_at', w.data->'started_at',
+      'first_output', w.data->'first_output',
+      'last_activity_at', w.data->'last_activity_at',
+      'has_steps', (
+        (w.data->>'has_steps') = 'true'
+        or (jsonb_typeof(w.data->'total_steps') = 'number' and (w.data->>'total_steps')::numeric > 0)
+        or (jsonb_typeof(w.data->'steps') = 'array' and jsonb_array_length(w.data->'steps') > 0)
+      ),
+      'has_output', (
+        (w.data->>'has_steps') = 'true'
+        or (jsonb_typeof(w.data->'first_output') = 'number' and (w.data->>'first_output')::numeric > 0)
+        or (jsonb_typeof(w.data->'total_steps') = 'number' and (w.data->>'total_steps')::numeric > 0)
+        or (jsonb_typeof(w.data->'steps') = 'array' and jsonb_array_length(w.data->'steps') > 0)
+        or (jsonb_typeof(w.data->'progress_notes') = 'array' and jsonb_array_length(w.data->'progress_notes') > 0)
+        or coalesce(btrim(w.body), '') <> ''
+        or jsonb_typeof(w.data->'usage') = 'object'
+        or jsonb_typeof(w.data->'speed') = 'number'
+        or jsonb_typeof(w.data->'context') = 'object'
+      ),
+      'plan', w.data->'plan',
+      'steps', coalesce((
+        select jsonb_agg(z.s) from (select e.s from jsonb_array_elements(case when jsonb_typeof(w.data->'steps') = 'array' then w.data->'steps' else '[]'::jsonb end)
+          with ordinality e(s, i) where e.s->>'status' = 'running' order by e.i desc limit 1) z), '[]'::jsonb))`);
 
 /** 幂等分批回填历史 topics.latest_summary（不改 _updated_at，不扰动增量游标），返回本批写入行数 */
 export async function backfillTopicsLatestSummary(db: Executes, batchSize = 200): Promise<number> {
@@ -394,10 +417,15 @@ function nonNegFinite(v: unknown): number | null {
   return n !== null && n >= 0 ? n : null;
 }
 
-function runningNow(d: Record<string, unknown>): RunningNow {
+export function runningNow(d: Record<string, unknown>): RunningNow {
   const steps: StepView[] = arr<StepView>(d.steps);
   const plan: PlanItem[] = arr<PlanItem>(d.plan);
   const live: StepView | undefined = [...steps].reverse().find((x: StepView) => x.status === 'running');
+  const jobId: string | null = jobIdOf(d.job_id);
+  const firstOut: number | null = nonNegFinite(d.first_output);
+  const lastAt: number | null = nonNegFinite(d.last_activity_at);
+  const hasSteps: boolean = d.has_steps === true || steps.length > 0 || (nonNegFinite(d.total_steps) ?? 0) > 0;
+  const hasOutput: boolean = d.has_output === true || hasSteps || (firstOut !== null && firstOut > 0);
   return {
     step_label: unescapeHtml(str(live?.label)),
     step_kind: str(live?.kind),
@@ -405,6 +433,11 @@ function runningNow(d: Record<string, unknown>): RunningNow {
     plan_total: plan.length,
     plan_doing: str(plan.find((x: PlanItem) => x.state === 'doing')?.title),
     started_at: nonNegFinite(d.started_at),
+    ...(jobId ? { job_id: jobId } : {}),
+    ...(firstOut !== null && firstOut > 0 ? { first_output: firstOut } : {}),
+    ...(lastAt !== null && lastAt > 0 ? { last_activity_at: lastAt } : {}),
+    ...(hasSteps ? { has_steps: true } : {}),
+    ...(hasOutput ? { has_output: true } : {}),
   };
 }
 
@@ -886,6 +919,13 @@ export function turnView(r: TurnRow): TurnView {
     ...(typeof d.total_steps === 'number' && Number.isFinite(d.total_steps) && d.total_steps > 0
       ? { total_steps: Math.round(d.total_steps) }
       : {}),
+    ...(typeof d.first_output === 'number' && Number.isFinite(d.first_output) && d.first_output > 0
+      ? { first_output: d.first_output }
+      : {}),
+    ...(typeof d.last_activity_at === 'number' && Number.isFinite(d.last_activity_at) && d.last_activity_at > 0
+      ? { last_activity_at: d.last_activity_at }
+      : {}),
+    ...(d.has_steps === true ? { has_steps: true } : {}),
     ...(typeof d.steps_count === 'number' && Number.isFinite(d.steps_count) && d.steps_count > 0
       ? { steps_count: Math.round(d.steps_count) }
       : {}),

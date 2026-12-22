@@ -50,15 +50,15 @@ from covey.core import criteria, failure
 from covey.core import worker_failover as pool_rules
 from covey.core.butler import ROLE_BUTLER, ROLE_LEAD, ROLE_TRACK, traits_at, traits_of
 from covey.core.checkpoint import artifact_key, checkpoint_delivery, checkpoint_steps, read_checkpoint, shows_change, upload_ledger
-from covey.core import bg, history_index, projects, revisits, turn_source
+from covey.core import bg, history_index, progress as turn_progress, projects, revisits, turn_source
 from covey.core.checkpoint import current as current_checkpoint
 from covey.core.look import WAITS
-from covey.core.metrics import run_seconds, timings_of
+from covey.core.metrics import finite, run_seconds, timings_of
 from covey.core.scheduler import is_answer_continuation
 from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import NOT_ENDED, RUNNING
 from covey.core.text import COMMAND_TITLES, command_core, command_purpose, no_paths
-from covey.core.trace import ToolTrace, finish_record_trace
+from covey.core.trace import BRIDGE_NOTE, ToolTrace, finish_record_trace
 from covey.core.trace_store import load_trace
 from covey.core.turn_words import BRIDGE_DEFAULTS, BRIDGE_HEAD, bridge_title
 
@@ -687,7 +687,65 @@ def memory_of(state, record, checkpoint=None) -> dict | None:
             "codes": [key for key in ids if memstore.is_code(key)][:MEMORY_KEPT]}
 
 
-def extras(state, record, running, now=None, snapshot=None, include_steps=True, checkpoint=None) -> dict:
+_UNSET = object()
+
+
+def live_activity(record, snapshot=None, now=None, *, has_steps: bool | None = None, last_activity_at=_UNSET) -> dict:
+    """Real model-output and execution-activity signals for a running turn.
+
+    Reads the job record's ``timings.first_output``, ``last_activity_at``,
+    ``tool_step_count`` and the trace ``snapshot`` (excluding note-only / system-note
+    entries, never trusting ``snapshot.total`` which includes ``ToolTrace.note``)
+    so the web UI can distinguish genuine pre-first-output waits from active
+    generation or sync lag.
+    """
+    record = record if isinstance(record, dict) else {}
+    snapshot = snapshot if isinstance(snapshot, dict) else {}
+    out: dict = {}
+    raw_first = timings_of(record).get("first_output")
+    first_at = float(raw_first) if finite(raw_first) and float(raw_first) > 0 else None
+    if first_at is not None:
+        out["first_output"] = int(first_at)
+
+    step_found = bool(has_steps) if has_steps is not None else False
+    if not step_found:
+        raw_steps = snapshot.get("steps")
+        has_snapshot_steps = isinstance(raw_steps, dict) and bool(raw_steps)
+        if isinstance(snapshot.get("agents"), dict) and any(
+            isinstance(agent, dict) for agent in snapshot["agents"].values()
+        ):
+            step_found = True
+        elif has_snapshot_steps:
+            step_found = any(
+                isinstance(step, dict)
+                and step.get("status") != "note"
+                and step.get("title") != BRIDGE_NOTE
+                for step in raw_steps.values()
+            )
+        else:
+            rec_steps = record.get("tool_step_count")
+            if isinstance(rec_steps, int) and not isinstance(rec_steps, bool) and rec_steps > 0:
+                step_found = True
+    if step_found:
+        out["has_steps"] = True
+
+    if last_activity_at is _UNSET:
+        at, _ = turn_progress.record_activity(record)
+        if snapshot:
+            trace_at, _ = turn_progress.newest_activity(snapshot, now)
+            if trace_at is not None and (at is None or trace_at > at):
+                at = trace_at
+    else:
+        at = float(last_activity_at) if finite(last_activity_at) and float(last_activity_at) > 0 else None
+    if first_at is not None and (at is None or first_at > at):
+        at = first_at
+    if at is not None and finite(at) and at > 0:
+        out["last_activity_at"] = int(at)
+    return out
+
+
+def extras(state, record, running, now=None, snapshot=None, include_steps=True, checkpoint=None,
+           *, activity: dict | None = None) -> dict:
     """The optional fields of the turn the job ``record`` made (its trace read from disk, unless the caller has ``snapshot``)."""
     now = time.time() if now is None else now
     try:
@@ -703,13 +761,26 @@ def extras(state, record, running, now=None, snapshot=None, include_steps=True, 
     try:
         if include_steps:
             steps, total_steps = steps_with_total(snapshot)
+            rec_steps = record.get("tool_step_count")
+            rec_count = rec_steps if isinstance(rec_steps, int) and not isinstance(rec_steps, bool) and rec_steps > 0 else 0
+            has_snapshot_steps = isinstance(snapshot.get("steps"), dict) and bool(snapshot["steps"])
             if steps:
                 out["steps"] = steps
                 if total_steps > len(steps):
                     out["total_steps"] = total_steps
+            elif running and rec_count > 0 and not has_snapshot_steps:
+                out["total_steps"] = rec_count
             pnotes = progress_notes_of(snapshot)
             if pnotes:
                 out["progress_notes"] = pnotes
+        if running:
+            if activity is not None:
+                out.update(activity)
+                if "steps" in out or "total_steps" in out:
+                    out["has_steps"] = True
+            else:
+                known_steps = True if ("steps" in out or "total_steps" in out) else None
+                out.update(live_activity(record, snapshot, now, has_steps=known_steps))
         ended = not running and record.get("status") not in WAITS
         # For an ended turn whose status is terminal, current_checkpoint and _checkpoint read the same file: read it once.
         if ended and record.get("status") not in NOT_ENDED:

@@ -239,6 +239,26 @@ class PublicProgressUpdatesTest(unittest.TestCase):
         self.assertEqual(saved(self.ctx.state_dir, self.job.message_id)["tool_step_count"], 2)
         self.app.runtime.log_sink.assert_called_once()
 
+    def test_system_notes_do_not_inflate_persisted_tool_step_count(self):
+        from covey.core.trace import BRIDGE_NOTE, ToolTrace
+
+        del self.app.cards.queue_trace
+        self.app.cards.set_task_element = mock.Mock(return_value=True)
+        self.ctx.state_dir = state_dir(self)
+        self.job.tool_trace = ToolTrace()
+        self.job.tool_trace.note("bridge-restart-1", "机器人 06:00 重启过，任务未中断。", title=BRIDGE_NOTE)
+        self.job.tool_trace.note("device-link-1", "设备重新连上", title="设备连接")
+        self.app.cards.queue_trace(self.ctx, self.job, urgent=True)
+        self.assertTrue(self.job.trace_card_updates.close(3))
+        self.assertEqual(self.job.tool_trace.total, 2)
+        self.assertEqual(self.job.tool_trace.work_step_count(), 0)
+        self.assertEqual(saved(self.ctx.state_dir, self.job.message_id).get("tool_step_count", 0), 0)
+
+        self.emit("tool", {"id": "real-step", "name": "bash", "detail": "pwd", "status": "done",
+                           "started_at": 10, "ended_at": 11, "exit_code": 0})
+        self.app.cards.finalize_trace(self.ctx, self.job)
+        self.assertEqual(saved(self.ctx.state_dir, self.job.message_id)["tool_step_count"], 1)
+
     def test_finalized_answer_does_not_accept_late_answer_updates(self):
         self.job.answer_finalized = True
         self.app.cards.trace_updates = mock.Mock()

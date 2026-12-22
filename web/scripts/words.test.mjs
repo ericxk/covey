@@ -372,7 +372,7 @@ test('话题页与看板实时预估接线：页头、过程卡、运行胶囊�
   assert.match(chatTurn, /resolveTurnLiveProgress\(turn,\s*liveTopic\.progress,\s*turnStopping\)/u);
   assert.match(chatTurn, /liveEtaDisplay\(turnProgress,\s*\{ live: snapLive, running: true, stopping: turnStopping \}\)/u);
   assert.match(waterfall, /data-testid="process-live-eta"/u);
-  assert.match(convBits, /liveEtaDisplay\(topic\.progress,\s*\{ live, running: true \}\)/u);
+  assert.match(convBits, /liveEtaDisplay\(alignedProgress,\s*\{ live, running: true \}\)/u);
   assert.match(convBits, /data-testid="live-pill-eta"/u);
   assert.match(board, /liveEtaDisplay\(prog,\s*\{ live, running: !v\.waiting && !v\.queued \}\)/u);
   assert.match(board, /data-testid=\{runEta\.short \? 'board-mobile-eta' : undefined\}/u);

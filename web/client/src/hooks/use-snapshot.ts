@@ -9,7 +9,7 @@ import {
   APP_SNAPSHOT_POLL_MS, FOREGROUND_STAGGER_MS, appRelativePathname, calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, changedTopicSignals, isAppsPathname, isFocusedQueryKey, isSnapshot, mergeSnapshot, pagePollMs, pickPollPage, planSnapshot, planStaggeredRefetch, revEpochConflict, shouldSkipBootSnapshotPrefetch,
   type Calib, type PollPage,
 } from '@client/src/data/snapshotMerge';
-import { setSyncedAt } from '@client/src/lib/syncMeta';
+import { getSnapshotUpdatedAt, setSnapshotUpdatedAt, setSyncedAt, useSnapshotUpdatedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { adoptDroppedTopics } from './use-catalog';
 import { DONE_HOLD_MS, PENDING_OP_TTL_MS, overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
@@ -41,8 +41,17 @@ let questionsHash: string | null = null;
 /** 快照是不是精简版（compact=1：专项的 memory、library 没下发，进专项页另取）：可订阅，见 lib/compactSnap.ts */
 export const useCompactSnap = (): boolean => useSyncExternalStore(subscribeCompactSnap, isCompactSnap, isCompactSnap);
 
-/** 上一次从线上取到快照的时刻（一碰页面、离它 2 秒以上就补取） */
+/** 上一次从线上取到快照的时刻（一碰页面、离它 2 秒以上就补取；同时驱动运行中过程卡判断快照同步是否停滞） */
 let lastSnapAt = 0;
+
+const markSnapUpdated = (at: number = Date.now()): void => {
+  lastSnapAt = at;
+  setSnapshotUpdatedAt(at);
+};
+
+export const snapshotUpdatedAt = (): number => getSnapshotUpdatedAt();
+
+export { useSnapshotUpdatedAt };
 
 /** 这次打开网页以后从线上取到过快照没有（预热等它）。冷启动先画的是本地缓存，缓存里的话题和专项可能早就不在了、
  * 同步时刻也是上次关页时的：删标签、找不到专项跳走、按时间亮的“多久没同步”“可能卡住”都要等它变成 true 才做 */
@@ -245,13 +254,13 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
     if (r.keys_hash) keysHash = r.keys_hash;
     if (r.questions_hash) questionsHash = r.questions_hash;
     if (r.compact === true) markCompactSnap();
-    lastSnapAt = Date.now();
+    markSnapUpdated();
   };
   // 数据没变（rev 命中且库代际未变）只回 { unchanged, data_rev, synced_at }：上一份和它的游标照用；冷启首包命中时同步驱动 pendingOps 收敛
   if (isSnapshotUnchanged(got)) {
     if (!revEpochConflict(prevRev, got.data_rev)) {
       dataRev = got.data_rev;
-      lastSnapAt = Date.now();
+      markSnapUpdated();
       setSyncedAt(got.synced_at);
       calib = calibOk(calib);
       if (prev) pendingOps.reconcileSnapshot(prev);

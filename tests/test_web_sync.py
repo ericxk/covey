@@ -3624,6 +3624,173 @@ class ExtrasTest(WebCase):
         self.assertEqual((turns[f"{TOPIC}:2"]["seconds"], turns[f"{TOPIC}:2"]["usage"]["total"], turns[f"{TOPIC}:2"]["speed"]), (42.0, 1500, 30.0))
         self.assertEqual(self.sync.push_once(T0 + 61), 0)
 
+    def test_running_turn_and_progress_carry_first_output_last_activity_and_has_steps(self):
+        import datetime
+        from types import SimpleNamespace
+        from covey.app.turns.worker import finalize_turn_trace
+        from covey.core import longtask, projects
+        from covey.core.longtask import SEED_PHASE, TaskMonitor
+        from covey.core.state import write_json
+        from covey.core.trace import BRIDGE_NOTE, ToolTrace
+        from support import make_job
+
+        from covey.core.trace_store import save_trace
+        # 1. Ordinary running topic with real ToolTrace (85 completed tool steps > STEPS_KEPT, no running step, no body):
+        #    both turn and topic.progress expose first_output, last_activity_at, has_steps, total_steps without rev churn.
+        self.topic(status="running", lines=(("user", "整理长期规划"),))
+        trace = ToolTrace()
+        for i in range(1, 86):
+            trace.accept("tool", {
+                "id": f"s{i}", "name": "read", "detail": f"/x/f{i}.py", "status": "done",
+                "started_at": T0 + 19 + i * 0.2, "ended_at": T0 + 19.1 + i * 0.2,
+            })
+        self.assertEqual(trace.work_step_count(), 85)
+        write_job(self.state, f"k-{TOPIC[:4]}", job_id=23506, message_id="m整理长期规划", status="running",
+                  tool_step_count=trace.work_step_count(), timings={"backend_requested": T0, "first_output": T0 + 18.977})
+        save_trace(self.state, f"k-{TOPIC[:4]}", trace.snapshot())
+        self.sync.collector.touch(TOPIC)
+        self.sync.push_once(T0 + 60)
+        turn = self.web.items("turn")[-1]["data"]
+        topic = next(item for item in reversed(self.web.items("topic")) if item["key"] == TOPIC)["data"]
+        self.assertEqual(turn["body"], "")
+        self.assertEqual(turn["first_output"], int(T0 + 18.977))
+        self.assertEqual(turn["last_activity_at"], int(T0 + 19.1 + 85 * 0.2))
+        self.assertTrue(turn["has_steps"])
+        self.assertEqual(turn["total_steps"], 85)
+        self.assertEqual(topic["progress"]["first_output"], int(T0 + 18.977))
+        self.assertEqual(topic["progress"]["last_activity_at"], int(T0 + 19.1 + 85 * 0.2))
+        self.assertTrue(topic["progress"]["has_steps"])
+        # Stable rev when nothing changes a second later.
+        self.assertEqual(self.sync.push_once(T0 + 61), 0)
+
+        # 2. Empty trace snapshot still surfaces tool_step_count -> total_steps & has_steps, and real first_output.
+        extras_no_trace = web_turns.extras(
+            self.state,
+            {"status": "running", "tool_step_count": 49, "timings": {"backend_requested": T0, "first_output": T0 + 18.9}},
+            True, now=T0 + 300, snapshot={},
+        )
+        self.assertEqual(extras_no_trace["first_output"], int(T0 + 18.9))
+        self.assertEqual(extras_no_trace["last_activity_at"], int(T0 + 18.9))
+        self.assertTrue(extras_no_trace["has_steps"])
+        self.assertEqual(extras_no_trace["total_steps"], 49)
+
+        # 3. Real ToolTrace containing only Bridge restart / device-reconnect system notes has total>0 yet
+        #    work_step_count()==0, and MUST NOT set has_steps, total_steps, or first_output (even with legacy tool_step_count=1).
+        sys_trace = ToolTrace()
+        sys_trace.note("bridge-restart-1", "机器人 05:00 重启过，任务未中断。", title=BRIDGE_NOTE, received_at=T0 + 5)
+        sys_trace.note("device-link-1", "设备重新连上", title="设备连接", received_at=T0 + 8)
+        self.assertEqual(sys_trace.total, 2)
+        self.assertEqual(sys_trace.work_step_count(), 0)
+        extras_sys_only = web_turns.extras(
+            self.state, {"status": "running", "tool_step_count": 1, "timings": {"backend_requested": T0}},
+            True, now=T0 + 100, snapshot=sys_trace.snapshot(),
+        )
+        self.assertNotIn("first_output", extras_sys_only)
+        self.assertNotIn("has_steps", extras_sys_only)
+        self.assertNotIn("total_steps", extras_sys_only)
+        # Worker trace finalization also writes work_step_count() == 0 rather than raw trace.total == 2.
+        sys_job = make_job(message_id="m-sys-only", job_id=23599, tool_trace=sys_trace)
+        write_job(self.state, "m-sys-only", job_id=23599, message_id="m-sys-only", status="running")
+        finalize_turn_trace(SimpleNamespace(state_dir=self.state), sys_job)
+        self.assertEqual(json.loads(job_file(self.state, "m-sys-only").read_text())["tool_step_count"], 0)
+
+        # 4. Real TaskMonitor before first output writes last_activity ("在等模型回复" / "更新了进度") from seed checkpoint,
+        #    while keeping first_output and has_steps absent; and when trace file is unreadable during a 40-minute command,
+        #    web_collect passes trace=None so progress keeps command_since instead of misreporting maybe_stuck.
+        for case_name, request_model in (("model_wait", True), ("seed_checkpoint", False)):
+            with self.subTest(case_name):
+                silent_topic = f"silent-{case_name}"
+                key = f"k-{case_name}"
+                write_topic(self.state, topic_id=silent_topic, chat_id=CHAT, title="首包静默验证")
+                cp = self.state / f"cp-{case_name}.json"
+                write_json(cp, {"phase": SEED_PHASE, "completed": [], "artifacts": [], "external_tasks": [],
+                                "next_step": "检查任务要求", "requires_user": False})
+                timings = {"received": T0, "backend_requested": T0 + 1}
+                write_job(self.state, key, topic_id=silent_topic, chat_id=CHAT, job_id=23510,
+                          message_id=f"m-{case_name}", status="running", checkpoint_path=str(cp), timings=timings)
+                wall = [T0 + 1]
+                job = make_job(tool_trace=ToolTrace(), backend_process=SimpleNamespace(poll=lambda: None), timings=timings)
+                monitor = TaskMonitor(
+                    job, cp, lambda *_: None, lambda **fields: write_job(self.state, key, **fields),
+                    lambda *a: True, lambda _: None, lambda: None, clock=lambda: wall[0], wall=lambda: wall[0],
+                )
+                for sec in range(2, 302, 2):
+                    wall[0] = T0 + sec
+                    if sec == 4 and request_model:
+                        monitor.request()
+                    monitor.tick()
+                self.sync.collector.touch(silent_topic)
+                self.sync.push_once(wall[0])
+                st = next(item["data"] for item in reversed(self.web.items("topic")) if item["key"] == silent_topic)
+                s_turn = next(
+                    item["data"] for item in reversed(self.web.items("turn"))
+                    if item["data"].get("topic_key") == silent_topic and item["data"].get("role") == "agent"
+                )
+                self.assertIn(st["progress"]["last_activity"], ("在等模型回复", "更新了进度"))
+                self.assertNotIn("first_output", st["progress"])
+                self.assertNotIn("has_steps", st["progress"])
+                self.assertNotIn("first_output", s_turn)
+                self.assertNotIn("has_steps", s_turn)
+
+        cmd_topic = "cmd-trace-missing"
+        cmd_key = "k-cmd-missing"
+        write_topic(self.state, topic_id=cmd_topic, chat_id=CHAT, title="长命令轨迹缺失")
+        cp_cmd = self.state / "cp-cmd.json"
+        write_json(cp_cmd, {"phase": SEED_PHASE, "completed": [], "artifacts": [], "external_tasks": [],
+                            "next_step": "跑评测", "requires_user": False})
+        cmd_timings = {"received": T0, "backend_requested": T0 + 1}
+        write_job(self.state, cmd_key, topic_id=cmd_topic, chat_id=CHAT, job_id=23520,
+                  message_id="m-cmd-missing", status="running", checkpoint_path=str(cp_cmd), timings=cmd_timings)
+        cmd_wall = [T0 + 1]
+        cmd_trace = ToolTrace()
+        cmd_trace.accept("tool", {"id": "a", "name": "bash", "status": "running",
+                                  "detail": "跑评测 · python3 eval.py", "started_at": T0 + 8})
+        cmd_job = make_job(tool_trace=cmd_trace, backend_process=SimpleNamespace(poll=lambda: None), timings=cmd_timings)
+        with mock.patch.object(
+            longtask, "utc_now_iso",
+            lambda: datetime.datetime.fromtimestamp(cmd_wall[0], datetime.timezone.utc).isoformat(),
+        ):
+            cmd_monitor = TaskMonitor(
+                cmd_job, cp_cmd, lambda *_: None, lambda **fields: write_job(self.state, cmd_key, **fields),
+                lambda *a: True, lambda _: None, lambda: None, clock=lambda: cmd_wall[0], wall=lambda: cmd_wall[0],
+            )
+            for sec in range(6, 2402, 20):
+                cmd_wall[0] = T0 + sec
+                cmd_monitor.tick()
+        # Do NOT write trace file to disk -> trace_of returns None -> progress must preserve command_since, never maybe_stuck.
+        self.sync.collector.touch(cmd_topic)
+        self.sync.push_once(cmd_wall[0])
+        ct = next(item["data"] for item in reversed(self.web.items("topic")) if item["key"] == cmd_topic)
+        self.assertEqual(ct["tone"], "running")
+        self.assertEqual(ct["state"], "在做")
+        self.assertFalse(ct["progress"]["maybe_stuck"])
+        self.assertGreaterEqual(ct["progress"]["command"]["seconds"], 2300)
+
+        # 5. Ended turn does not emit live-only has_steps / first_output fields, and idle topic clears progress.
+        extras_ended = web_turns.extras(
+            self.state,
+            {"status": "done", "tool_step_count": 49, "timings": {"backend_requested": T0, "first_output": T0 + 18.9, "execution_finished": T0 + 50}},
+            False, now=T0 + 60, snapshot={},
+        )
+        self.assertNotIn("first_output", extras_ended)
+        self.assertNotIn("has_steps", extras_ended)
+
+        # 6. Project lead and butler running turns emit the exact same live output fields.
+        pid = "aa11bb22cc33"
+        lead_topic = projects.lead_topic_id(CHAT, pid)
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="一致性专项", goal="验证三角色", project_id=pid, now=T0))
+        write_topic(self.state, topic_id=lead_topic, chat_id=CHAT, project=projects.project_field(pid, projects.LEAD))
+        write_job(self.state, "k-lead-live", topic_id=lead_topic, chat_id=CHAT, job_id=23507, status="running",
+                  tool_step_count=3, timings={"backend_requested": T0 + 10, "first_output": T0 + 22.4})
+        self.sync.collector.touch(lead_topic)
+        self.sync.push_once(T0 + 70)
+        lead_turn = next(item["data"] for item in reversed(self.web.items("turn")) if item["data"].get("topic_key") == lead_topic and item["data"].get("status") == "running")
+        lead_topic_data = next(item["data"] for item in reversed(self.web.items("topic")) if item["key"] == lead_topic)
+        self.assertEqual(lead_turn["first_output"], int(T0 + 22.4))
+        self.assertTrue(lead_turn["has_steps"])
+        self.assertEqual(lead_topic_data["progress"]["first_output"], int(T0 + 22.4))
+        self.assertTrue(lead_topic_data["progress"]["has_steps"])
+
     def test_a_polished_turn_shows_its_full_draft_with_the_plain_one_beside_it(self):
         """Data contract v97: a reply polished for Feishu keeps the reply as written on its history line (the turn's body) and
         the plain one beside it (``plain_body``), cut as a body is; a turn that was not polished has none."""

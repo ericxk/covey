@@ -302,7 +302,12 @@ test('离页中止保护：不监听 beforeunload（取消离页不锁死轮询�
     '@shared/topicView': { isOpenQuestion: (q) => q?.state === 'open' },
     '@client/src/data/snapCache': { bootEntry: () => null, validBootSync: () => null },
     '@client/src/data/snapshotMerge': S,
-    '@client/src/lib/syncMeta': { setSyncedAt: () => {} },
+    '@client/src/lib/syncMeta': {
+      setSyncedAt: () => {},
+      getSnapshotUpdatedAt: () => 0,
+      setSnapshotUpdatedAt: () => {},
+      useSnapshotUpdatedAt: () => 0,
+    },
     '@client/src/lib/topicIndex': { syncTopicIndex: () => {} },
     './use-catalog': { adoptDroppedTopics: () => {} },
     '@client/src/data/pendingOps': { DONE_HOLD_MS: 60_000, PENDING_OP_TTL_MS: 86_400_000, overlaySnapshot: (d) => d, pendingOps: { reconcileSnapshot: () => {}, subscribeSnapshot: () => () => {}, snapshotOps: () => [] } },

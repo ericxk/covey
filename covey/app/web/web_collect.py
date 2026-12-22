@@ -738,6 +738,8 @@ class _TurnCtx:
     tracks: tuple
     live_record: dict | None = None
     live_checkpoint: dict | None = None
+    live_trace: dict | None = None
+    live_activity: dict | None = None
     track_reads: dict = dataclasses.field(default_factory=dict)  # ``Collector.track_reads`` of ``tracks``.
     track_live: dict | None = None
     track_live_topic: str = ""
@@ -2587,10 +2589,22 @@ class Collector:
             topic, records, exclude=live.get("job_id") if live is not None else None, need_seconds=shown_live is not None,
         )
         live_cp = current_checkpoint(shown_live) if shown_live is not None else None
+        live_trace = self.trace_of(state, shown_live) if shown_live is not None else None
+        live_activity = None
         progress = None
         if shown_live is not None:  # Its running turn's progress (core/progress.py), from the record the task monitor keeps.
-            progress = {**turn_progress.progress(shown_live, now=now or time.time(), history=history_secs),
+            progress_now = now or time.time()
+            progress = {**turn_progress.progress(shown_live, now=progress_now, history=history_secs, trace=live_trace or None),
                         **checkpoint_fields(shown_live, checkpoint=live_cp)}
+            live_activity = web_turns.live_activity(
+                shown_live, live_trace, progress_now, last_activity_at=progress.get("last_activity_at"),
+            )
+            if "first_output" in live_activity:
+                progress["first_output"] = live_activity["first_output"]
+            if live_activity.get("has_steps"):
+                progress["has_steps"] = True
+            if progress.get("last_activity_at") is None and "last_activity_at" in live_activity:
+                progress["last_activity_at"] = live_activity["last_activity_at"]
             job_id = shown_live.get("job_id")
             if type(job_id) is int and 0 < job_id <= MAX_JOB_ID:
                 # Which task the progress is of: a stop asked of one task ends with it, though a queued one takes the topic
@@ -2631,7 +2645,7 @@ class Collector:
             questions=questions, form=form, butler=butler, topic_data=data, topic_stamp=stamp,
             is_group=is_group, is_answer_only=is_answer_only, active=active,
             hidden=frozenset(hidden_queued_mids(records, active, paused=paused)), tracks=tracks,
-            live_record=shown_live, live_checkpoint=live_cp, track_reads=reads,
+            live_record=shown_live, live_checkpoint=live_cp, live_trace=live_trace, live_activity=live_activity, track_reads=reads,
             track_live=track_live, track_live_topic=track_live_topic,
         )
         turn_items, count, last_seq, context = self._topic_turn_items(ctx)
@@ -3397,8 +3411,14 @@ class Collector:
 
         live_job = job if (job is not None and job.get("status") in LIVE) else (ctx.track_live or job)
         if live_job is not None:
-            cp = ctx.live_checkpoint if live_job is ctx.live_record else None
-            live_item = self.live_turn(ctx.state, ctx.topic, total + 1, live_job, wakes, ctx.now, butler=ctx.butler, checkpoint=cp)
+            same_live = live_job is ctx.live_record
+            cp = ctx.live_checkpoint if same_live else None
+            trace = (ctx.live_trace or {}) if same_live else None
+            activity = ctx.live_activity if same_live else None
+            live_item = self.live_turn(
+                ctx.state, ctx.topic, total + 1, live_job, wakes, ctx.now,
+                butler=ctx.butler, checkpoint=cp, snapshot=trace, activity=activity,
+            )
             trigger_rows = self.rows(ctx.state, ctx.track_live_topic) if (live_job is ctx.track_live and ctx.track_live_topic) else rows
             trigger = _trigger_text_for(live_job, trigger_rows)
             if trigger:
@@ -4744,10 +4764,12 @@ class Collector:
             self.shared.keep(self.shared.traces, str(path), (stamp, snapshot), TRACES_KEPT)
         return snapshot
 
-    def live_turn(self, state, topic, seq, job, wakes=None, now=0.0, butler=False, *, checkpoint=None) -> dict:
-        notes, snapshot = [], None
+    def live_turn(self, state, topic, seq, job, wakes=None, now=0.0, butler=False, *,
+                  checkpoint=None, snapshot=None, activity=None) -> dict:
+        notes = []
         try:
-            snapshot = self.trace_of(state, job) or {}
+            if snapshot is None:
+                snapshot = self.trace_of(state, job) or {}
             steps = snapshot.get("steps") or {}
             for key in snapshot.get("step_order") or list(steps):
                 step = steps.get(key) or {}
@@ -4763,7 +4785,10 @@ class Collector:
                 "started_at": board_read.started_at(job), "ended_at": 0, "artifacts": []}
         if job.get("status") == "cancel_requested":
             turn["stopping"] = True  # T1130: as the topic's progress ``stopping``.
-        turn.update(web_turns.extras(state, job, job.get("status") in RUNNING, now or time.time(), snapshot, checkpoint=checkpoint))
+        turn.update(web_turns.extras(
+            state, job, job.get("status") in RUNNING, now or time.time(), snapshot,
+            checkpoint=checkpoint, activity=activity,
+        ))
         web_pairing.put_images(turn, self.images.shown(job, topic, turn["started_at"], now or time.time()) if self.images else [])
         estimate_of(job, turn)
         started = (wakes or {}).get(job_key(job.get("message_id"), job.get("job_id")))

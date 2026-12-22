@@ -387,9 +387,10 @@ def finalize_turn_trace(ctx, job, *, stopped: bool = False, log=None, close_upda
                 snapshot = copy.deepcopy(trace.snapshot())
             key = job_key(job.message_id, job.job_id)
             save_trace(ctx.state_dir, key, snapshot)
-            if getattr(job, "trace_step_count", None) != trace.total:
-                job.trace_step_count = trace.total
-                upsert_job_record(ctx.state_dir, key, tool_step_count=trace.total)
+            step_count = trace.work_step_count()
+            if getattr(job, "trace_step_count", None) != step_count:
+                job.trace_step_count = step_count
+                upsert_job_record(ctx.state_dir, key, tool_step_count=step_count)
         except Exception as exc:  # noqa: BLE001 - trace persistence must never block turn delivery
             if log is not None:
                 log(f"final trace save failed job=#{job.job_id}: {type(exc).__name__}: {exc}")

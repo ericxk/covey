@@ -7,6 +7,7 @@ import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnVi
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hasActiveStopForTurn, type PendingOp } from '@client/src/data/pendingOps';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
+import { useSnapshotUpdatedAt, useSyncedAt } from '@client/src/lib/syncMeta';
 import { AnswerFoot, handedBackText, hasTurnRuntimeMeta, TurnAttachments, TurnFigures, TurnRuntimeMeta } from './AnswerFoot';
 import { useFold } from './foldMemory';
 import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
@@ -21,7 +22,7 @@ import { Pill, useTick } from './ui';
 import { canDo } from './webOps';
 import { turnStats } from './lib';
 import { fmtDur, shortWhen } from './format';
-import { isAnswerBody, liveCardPresentation, liveEtaDisplay, liveProgressNote, quotePreview, resolveTurnLiveProgress, saidLabel, shownText } from './topicText';
+import { hasLiveTurnOutput, isAnswerBody, latestLiveActivityAt, liveCardPresentation, liveEtaDisplay, liveProgressNote, quotePreview, resolveTurnLiveProgress, resolveTurnLiveRunning, saidLabel, shownText, stripMarkdownInline } from './topicText';
 import { Notes } from './turnBits';
 import { opLine } from './opWords';
 import { useTopicOverlayOps } from './sendOp';
@@ -231,6 +232,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const desktop: boolean = useIsDesktop();
   const snapLive: boolean = useSnapshotLive();
   const live: boolean = turn.status === 'running';
+  const syncedAt: string | null = useSyncedAt(live);
+  const snapshotUpdatedAt: number = useSnapshotUpdatedAt(live);
   const now: number = useTick(live ? 1000 : 0);
   // 执行过程、长回答全文开没开记在本页（cv/foldMemory.ts）：这一轮重挂、进二级页再回来都照旧
   const [open, setOpen] = useFold(`proc|${turn.key}`, false);
@@ -302,7 +305,6 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const hasFigs: boolean = !!(turn.usage || turn.speed || turn.context);
   const progressNotesCount: number = turn.progress_notes?.length ?? turn.progress_notes_count ?? 0;
   const hasProgressNotes: boolean = progressNotesCount > 0;
-  const hasLiveNotes: boolean = live && !hideBody && (hasProgressNotes || !!turn.body?.trim());
   const effectiveTopicKey: string | undefined = turn.topic_key ?? topicKey ?? liveTopic?.key;
   const liveTopicOps: readonly PendingOp[] = useTopicOverlayOps(live ? (effectiveTopicKey ?? '') : '');
   const turnStopping: boolean = Boolean(turn.stopping) || (live && hasActiveStopForTurn(liveTopicOps, turn.job_id, now * 1000));
@@ -333,20 +335,32 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   }, [showProcess, everShownProc]);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
   const turnProgress = live && liveTopic ? resolveTurnLiveProgress(turn, liveTopic.progress, turnStopping) : undefined;
+  const turnRunning = live && liveTopic ? resolveTurnLiveRunning(turn, liveTopic.running) : undefined;
   const liveNote = live && turnProgress ? liveProgressNote(turnProgress, now, snapLive) : null;
   const liveEta = live && turnProgress ? liveEtaDisplay(turnProgress, { live: snapLive, running: true, stopping: turnStopping }) : null;
-  const curStepHeadline: string = cur ? liveStepHeadline(cur) : '';
+  const curStepHeadline: string = live
+    ? (cur ? liveStepHeadline(cur) : stripMarkdownInline(turnRunning?.step_label || '', 120))
+    : '';
+  const hasLiveOutput: boolean = live
+    ? hasLiveTurnOutput({ turn, progress: turnProgress, running: turnRunning, hideBody, stepHeadline: curStepHeadline })
+    : false;
+  const liveActivityAt: number | null = live
+    ? latestLiveActivityAt({ turn, progress: turnProgress, running: turnRunning })
+    : null;
   const liveMeta = live
     ? liveCardPresentation({
         stopping: turnStopping,
         stepHeadline: curStepHeadline,
         note: liveNote,
         phase: turnProgress?.phase,
-        hasOutput: Boolean(cur || hasLiveNotes || hasFigs),
-        startedAt: turn.started_at,
-        lastActivityAt: turnProgress?.last_activity_at,
+        hasOutput: hasLiveOutput,
+        startedAt: turn.started_at ?? turnRunning?.started_at,
+        lastActivityAt: liveActivityAt,
         now,
         snapLive,
+        syncedAt,
+        snapshotUpdatedAt,
+        turnStatus: turn.status,
       })
     : null;
   const liveHeadline: string = liveMeta?.headline ?? '正在做';

@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { CornerUpLeft, Paperclip } from 'lucide-react';
 import type { OutboxView, QueuedJobView, SnapshotTopic, TurnAnswer, TurnView } from '@shared/api.interface';
+import { normalizeJobId } from '@shared/topicView';
 import { useSnapshotLive } from '@client/src/hooks/use-workbench';
+import { useSnapshotUpdatedAt, useSyncedAt } from '@client/src/lib/syncMeta';
 import { useTrackedOp } from './sendOp';
 import { bindLocalImagesToTurn, keepLocalImages, localImagesOf, removePending, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
 import { fmtDur, fmtWindow, shortWhen } from './format';
@@ -10,7 +12,7 @@ import { Md } from './Md';
 import { AnswerTable } from './chatTurn';
 import { QuestionPanel, type QuestionForm, type QuestionSourceTopic } from './Question';
 import { bubbleWords } from './opWords';
-import { liveCardPresentation, liveEtaDisplay, liveProgressNote, saidLabel, shownText } from './topicText';
+import { hasLiveTurnOutput, latestLiveActivityAt, liveCardPresentation, liveEtaDisplay, liveProgressNote, saidLabel, shownText } from './topicText';
 import { Dot, useTick } from './ui';
 import { oneLine, type Mark } from './jumpMarks';
 import { SentImages, withoutImageLine, type DrawnImage } from './TurnImages';
@@ -43,22 +45,32 @@ export const UnreadLine: React.FC = () => (
 export const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
   const now: number = useTick(1000);
   const live: boolean = useSnapshotLive();
-  const note = liveProgressNote(topic.progress, now, live);
-  const startedAt: number | null = topic.running?.started_at ?? null;
-  const stepLabel: string = (topic.running?.step_label || '').trim();
+  const syncedAt: string | null = useSyncedAt(live);
+  const snapshotUpdatedAt: number = useSnapshotUpdatedAt(live);
+  const progJob: string = normalizeJobId(topic.progress?.job_id);
+  const runJob: string = normalizeJobId(topic.running?.job_id);
+  const alignedProgress = progJob && runJob && progJob !== runJob && Number(runJob) > Number(progJob) ? undefined : topic.progress;
+  const alignedRunning = progJob && runJob && progJob !== runJob && Number(progJob) > Number(runJob) ? null : topic.running;
+  const rawNote = liveProgressNote(topic.progress, now, live);
+  const note = alignedProgress ? rawNote : null;
+  const startedAt: number | null = alignedRunning?.started_at ?? null;
+  const stepLabel: string = (alignedRunning?.step_label || '').trim();
+  const hasOutput: boolean = hasLiveTurnOutput({ progress: alignedProgress, running: alignedRunning, stepHeadline: stepLabel });
   const meta = liveCardPresentation({
-    stopping: Boolean(topic.progress?.stopping),
+    stopping: Boolean(alignedProgress?.stopping),
     stepHeadline: stepLabel,
     note,
-    phase: topic.progress?.phase,
-    hasOutput: Boolean(stepLabel),
+    phase: alignedProgress?.phase,
+    hasOutput,
     startedAt,
-    lastActivityAt: topic.progress?.last_activity_at,
+    lastActivityAt: latestLiveActivityAt({ progress: alignedProgress, running: alignedRunning }),
     now,
     snapLive: live,
+    syncedAt,
+    snapshotUpdatedAt,
   });
   const elapsed: number | null = startedAt ? Math.max(0, now - startedAt) : null;
-  const eta = liveEtaDisplay(topic.progress, { live, running: true });
+  const eta = liveEtaDisplay(alignedProgress, { live, running: true });
   const stuck: boolean = live && meta.stuck;
   const text: string = meta.waitSub ? `${meta.headline} · ${meta.waitSub}` : meta.headline;
   return (

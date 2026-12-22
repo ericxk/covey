@@ -2131,12 +2131,61 @@ test('快照最新一轮与在跑那一轮（T1082 三期改 SQL 后照旧）：
     const snap = await (await api(`/api/snapshot${q}`, { cookie })).json();
     const run1 = snap.topics.find((t) => t.key === 'run1');
     assert.deepEqual([run1.latest, run1.latest_role, run1.latest_key, run1.latest_job_id], ['干活中', 'agent', 'run1:2', '7'], q);
-    assert.deepEqual(run1.running, { step_label: 'npm test && echo ok', step_kind: 'shell', plan_done: 1, plan_total: 3, plan_doing: '乙', started_at: t0 - 50 }, q);
+    assert.deepEqual(
+      run1.running,
+      {
+        step_label: 'npm test && echo ok',
+        step_kind: 'shell',
+        plan_done: 1,
+        plan_total: 3,
+        plan_doing: '乙',
+        started_at: t0 - 50,
+        job_id: '7',
+        has_steps: true,
+        has_output: true,
+      },
+      q,
+    );
     assert.equal(snap.topics.find((t) => t.key === 'idle1').running, null, '不在做的话题不带在跑那一轮');
   }
   const head = await (await api('/api/topics/run1/turns?limit=1', { cookie })).json();
   assert.equal(head.topic.running.step_label, 'npm test && echo ok');
   assert.equal(head.topic.latest, '干活中');
+  const firstOut = Math.floor(t0 - 32);
+  const lastAct = Math.floor(t0 - 5);
+  await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+    { type: 'topic', key: 'run1', rev: 'b', data: { title: '在跑的话题', state: '在做', number: 41, updated_at: t0 + 1,
+      progress: { job_id: 7, first_output: firstOut, has_steps: true, last_activity_at: lastAct } } },
+    { type: 'turn', key: 'run1:2', rev: 'b', data: { topic_key: 'run1', seq: 2, role: 'agent', status: 'running', body: '', started_at: t0 - 50, job_id: '7',
+      total_steps: 49, first_output: firstOut, last_activity_at: lastAct, has_steps: true } },
+  ] } });
+  const snap2 = await (await api('/api/snapshot?pinc=1&compact=1', { cookie })).json();
+  const run1b = snap2.topics.find((t) => t.key === 'run1');
+  assert.equal(run1b.progress?.first_output, firstOut);
+  assert.equal(run1b.progress?.has_steps, true);
+  assert.equal(run1b.running?.job_id, '7');
+  assert.equal(run1b.running?.step_label, '');
+  assert.equal(run1b.running?.first_output, firstOut);
+  assert.equal(run1b.running?.last_activity_at, lastAct);
+  assert.equal(run1b.running?.has_steps, true);
+  assert.equal(run1b.running?.has_output, true);
+  const turns2 = await (await api('/api/topics/run1/turns?limit=2', { cookie })).json();
+  const runTurn = turns2.turns.find((t) => t.key === 'run1:2');
+  assert.equal(runTurn?.first_output, firstOut);
+  assert.equal(runTurn?.last_activity_at, lastAct);
+  assert.equal(runTurn?.has_steps, true);
+  assert.equal(runTurn?.total_steps, 49);
+  // 脏数值（小数、超大整数）在 RUNNING_DATA 的 ::numeric 强转下不得使整条快照查询报错
+  for (const [rev, dirtySteps] of [['c', 49.5], ['d', 3_000_000_000]]) {
+    await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [
+      { type: 'turn', key: 'run1:2', rev, data: { topic_key: 'run1', seq: 2, role: 'agent', status: 'running', body: '', started_at: t0 - 50, job_id: '7',
+        total_steps: dirtySteps, first_output: firstOut, last_activity_at: lastAct } },
+    ] } });
+    const snapDirtyRes = await api('/api/snapshot?pinc=1&compact=1', { cookie });
+    assert.equal(snapDirtyRes.status, 200, `total_steps=${dirtySteps} 不得报 500`);
+    const snapDirty = await snapDirtyRes.json();
+    assert.equal(snapDirty.topics.find((t) => t.key === 'run1')?.running?.has_steps, true);
+  }
 });
 
 test('负责人运行态协议：/api/room（含 ?project=）返回未过滤 last_seq、过滤事件推进水位并清旧在跑、单活去重且管家首屏保底实时步骤', async () => {

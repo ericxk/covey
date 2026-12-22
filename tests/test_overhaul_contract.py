@@ -212,6 +212,22 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertIn("out.attachments = attachments", extras.group(0))
         self.assertRegex(API.read_text(encoding="utf-8"), r"(?m)^  attachments\?: string\[\];$")  # TurnView, what the page reads.
 
+    def test_running_live_output_fields_reach_the_page_from_either_server(self):
+        # Optional live-turn output signals (first_output, last_activity_at, has_steps): Covey writes them from one helper
+        # (app/web/web_turns.py live_activity) and the web server forwards them through turnView, RUNNING_DATA/runningNow, and progressOf.
+        from covey.app.web import web_turns
+
+        self.assertTrue(callable(getattr(web_turns, "live_activity", None)))
+        snap_ts = SNAPSHOT_TS.read_text(encoding="utf-8")
+        shapes_ts = (REPO / "web" / "server" / "modules" / "workbench" / "workbench.shapes.ts").read_text(encoding="utf-8")
+        api_ts = API.read_text(encoding="utf-8")
+        for field in ("first_output", "last_activity_at", "has_steps"):
+            self.assertIn(f"d.{field}", snap_ts, f"workbench.snapshot.ts must forward {field}")
+            self.assertIn(f"'{field}'", snap_ts, f"RUNNING_DATA must include {field}")
+            self.assertRegex(api_ts, rf"(?m)^  {field}\?:", f"api.interface.ts must declare {field}")
+        for field in ("first_output", "has_steps"):
+            self.assertIn(f"d.{field}", shapes_ts, f"workbench.shapes.ts progressOf must forward {field}")
+
     def test_the_panel_slot_is_the_same_on_both_sides(self):
         # v110 插件面板槽: Covey pushes a panel's events and bundle (app/web/web_panel_slot.py) and takes a say from it and its
         # calls; the page's server keeps or lets through only what its own copies of these say (workbench.panels.ts).
