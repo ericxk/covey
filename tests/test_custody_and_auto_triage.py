@@ -1178,7 +1178,7 @@ class CustodyAndAutoTriageTest(WebCase):
         inbox_root = self.state / "runner-test"
         (inbox_root / runner_ipc.INBOX).mkdir(parents=True, exist_ok=True)
         host = SimpleNamespace(
-            runtime=SimpleNamespace(access=SimpleNamespace(owner_id=lambda: "ou_owner"), in_runner=False, jobs=owner_rt.jobs, log=lambda _m: None),
+            runtime=SimpleNamespace(access=SimpleNamespace(owner_id=lambda: "ou_owner"), in_runner=False, jobs=owner_rt.jobs, log=lambda _m: None, stops_sent=set()),
             cancel_reply_job_from_card=mock.Mock(side_effect=AssertionError("must forward to runner")),
         )
         ctx = Ctx(topic_id=T_DEL, state_dir=self.state)

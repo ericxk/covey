@@ -570,6 +570,8 @@ class JsonDirectoryStore:
         """{name: its INDEXED fields} of those of the record files ``names`` that are there, after a catch-up: no record is read
         (app/questions/questions.py recover_question_delivery asks it of every question's follow-up task at a start)."""
         wanted = frozenset(names)
+        if not wanted:
+            return {}
         routed_items = state_router.list_routed_directory(self.directory, columns="full")
         if routed_items is not None:
             return {path.name: {key: doc.get(key) for key in INDEXED} for path, doc in routed_items if path.name in wanted}

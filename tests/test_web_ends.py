@@ -156,16 +156,24 @@ class ThreadTest(EndsCase):
         self.sync.ends.start()
         self.sync.stops.add("op-now")
 
+        errors = []
+
         def asked():  # Done as soon as the click is on its way to the task runner.
-            with mock.patch("covey.app.runner_ipc._forward_to_live", return_value=True):
-                forward_card_action(self.runtime, None, {}, {"kind": JOB_STOP_ACTION_KIND, "job_id": "7"})
-            self.sync.stops.discard("op-now")
+            try:
+                with mock.patch("covey.app.runner_ipc._forward_to_live", return_value=True):
+                    self.assertTrue(forward_card_action(self.runtime, None, {}, {"kind": JOB_STOP_ACTION_KIND, "job_id": "7"}))
+                self.sync.stops.discard("op-now")
+            except BaseException as exc:
+                errors.append(exc)
 
         for seconds, step in ((0.3, asked), (0.9, self.stopped)):
             later = threading.Timer(seconds, step)
             later.start()
             self.addCleanup(later.join)
         self.sync.ends.close()
+        self.assertEqual(errors, [])
+        self.assertEqual(self.sync.stops, set())
+        self.assertIn("7", self.runtime.stops_sent)
         self.assertEqual((self.turns()[-1]["status"], self.web.items("topic")[-1]["data"]["tone"]), ("stopped", "cancelled"))
 
     def test_the_bridge_that_goes_waits_for_no_other_turn_and_not_long(self):

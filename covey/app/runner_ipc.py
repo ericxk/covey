@@ -27,6 +27,7 @@ from covey.core.run_dir import (ACKS, INBOX, REPLIES, REQUESTS, WAKE, ack, await
                                          runner_alive as alive, runner_here as here, take)
 from covey.core.spoken import of as spoken_of
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
+from covey.cards.dispatch_card import STOP_KIND as DISPATCH_STOP_KIND
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.app.turns.policy_guard import requested
 from covey.app.target_resolver import topic_target
@@ -225,8 +226,8 @@ def _forward_to_live(runtime, target, event, job_id) -> bool:
 def forward_card_action(runtime, target, event: dict, raw: dict) -> bool:
     """Send a click on a job whose task runner is alive to that runner; True when sent. A stop sent is kept (``Runtime.stops_sent``)."""
     sent = _forward_click(runtime, target, event, raw)
-    if sent and raw.get("kind") == JOB_STOP_ACTION_KIND:
-        runtime.stops_sent.add(str(raw.get("job_id")))
+    if sent and raw.get("kind") in (JOB_STOP_ACTION_KIND, DISPATCH_STOP_KIND) and raw.get("job_id"):
+        runtime.stops_sent.add(str(raw["job_id"]))
     return sent
 
 

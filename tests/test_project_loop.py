@@ -2677,7 +2677,6 @@ class DeterministicReceiptAndPolicyRetryTest(unittest.TestCase):
     def test_retry_pending_covers_policy_retry_across_project_revisit_relay_and_put_off(self):
         from covey.app.butler import relay_targets
         from covey.app.panels import revisits as revisits_panel
-        from covey.app.project import project_tools
         from covey.core import revisits as revisit_records
         from covey.core.jobs import find_job_record, job_key, upsert_job_record
         from covey.core.statuses import retry_pending, retry_queued
