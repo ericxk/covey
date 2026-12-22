@@ -659,19 +659,25 @@ class Ops(GroupOps):
         lead = projects.lead_record(state, topic, chat)
         app = self.lead_app(state, lead) if lead else self.topic(state, chat, topic)[0]
         target_live = None
+        stale_target = False
+        stale_paused = False
         if delivery != "queue" and target_job_id is not None:
             steering = app.steering
             topic_jobs = self.runtime.jobs.topic_jobs(topic, chat)
             target = next((each for each in topic_jobs if int(each.job_id) == target_job_id), None)
             stage = steering.steer_stage(target) if target is not None else "ended"
             if target is None or getattr(target, "cancelled_before_start", False) or stage == "ended":
-                other = supplement_target_of(topic_jobs, steering.steer_stage)
-                if other is not None:
-                    raise ValueError(f"那一轮（#{target_job_id}）已经结束，这条补充未并入 #{other.job_id}；如需继续请重新发送")
-                raise ValueError(f"那一轮（#{target_job_id}）已经结束，这条补充未发送；如需开启新一轮请重新发送")
-            if stage == "paused":
-                raise ValueError(f"那一轮（#{target_job_id}）已暂停等待你的回答，这条补充未并入；请先查看问题再发送")
-            target_live = target
+                # The turn shown on the page ended before this ordinary say arrived: keep the text and attachments,
+                # never merge into a newer turn or blind-answer a newly opened question, and route it as its own turn.
+                stale_target = True
+                delivery = "queue"
+            elif stage == "paused":
+                # The bound turn paused for a question: queue safely behind it instead of dropping the message.
+                stale_target = True
+                stale_paused = True
+                delivery = "queue"
+            else:
+                target_live = target
         op_id = str(row.get("op_id") or "").strip()
         # Snapshot pending questions BEFORE engaging custody so releasing a hidden HELD card never causes the owner's
         # casual message to blind-submit an answer, and an in-flight lead answer or undelivered card blocks cleanly.
@@ -783,9 +789,19 @@ class Ops(GroupOps):
             except SteerUncertain:
                 return "补充可能已经送到，没有重发；请到任务里看一眼"
             except SteerRefused as exc:
-                if target_live is not None and steering.steer_stage(target_live) == "ended":
-                    raise ValueError(f"那一轮（#{target_job_id}）已经结束，这条补充未发送；如需开启新一轮请重新发送") from exc
                 self.runtime.log(f"web say queued instead job=#{live.job_id}: {exc}")
+                if target_live is not None:
+                    race_stage = steering.steer_stage(target_live)
+                    if race_stage in ("ended", "paused"):
+                        stale_target = True
+                        stale_paused = race_stage == "paused"
+                        delivery = "queue"
+                        if lead and lead.get("state") != projects.DONE:
+                            latest_lead = projects.read_record(state, lead["id"])
+                            if latest_lead and latest_lead.get("state") == projects.DONE:
+                                projects.update(state, lead["id"], project_loop.owner_spoke)
+                                avatars.reopen_lead(state, str(latest_lead.get("chat_id") or chat), lead["id"])
+                                self._note_projects(op_id, str(lead["id"]))
             refused = app.submission.precheck(where, chat, message)  # Not taken by the task: a turn of its own after all.
             if refused:
                 raise ValueError(refused)
@@ -804,6 +820,23 @@ class Ops(GroupOps):
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
         if queued is None:
             raise ValueError("话题现在排不上这一轮，话已记进历史但没有开始")
+        if stale_target:
+            if stale_paused:
+                return "上一轮已暂停等待回答，消息已排到待执行队列，将在回答问题后继续执行"
+            waiting_now = waiting_before or (not lead and topic_waiting_for_question(state, chat, topic))
+            if waiting_now:
+                asking_now = asking_before or (not lead and self.asking(state, chat, topic))
+                return ("上一轮已结束，话题正在等你回答问题，消息已排到待执行队列，将在答完问题后按顺序执行" if asking_now
+                        else "上一轮已结束，话题还有未结束的问题待处理，消息已排到待执行队列，将在问题结束后按顺序执行")
+            queued_id = int(getattr(queued, "job_id", 0) or 0)
+            other_live = supplement_target_of(
+                [each for each in self.runtime.jobs.topic_jobs(topic, chat)
+                 if each is not queued and (not queued_id or int(each.job_id) != queued_id)],
+                steering.steer_stage,
+            )
+            if other_live is not None:
+                return "上一轮已结束，消息未并入当前任务，已排到下一轮，将在当前任务结束后执行"
+            return "上一轮已结束，已为你开启新一轮"
         if delivery == "queue" and waiting_before:
             return ("话题正在等你回答问题，已排到待执行队列，将在答完问题后按顺序执行" if asking_before
                     else "话题还有未结束的问题待处理，已排到待执行队列，将在问题结束后按顺序执行")

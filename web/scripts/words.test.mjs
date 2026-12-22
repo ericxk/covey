@@ -80,6 +80,19 @@ test('回执不露开关名（整理专项没开时 Covey 写的 COVEY_PROJECT_T
   assert.equal(O.plainReceipt('设 COVEY_MEMORY=1 再试'), '设 再试');
   assert.equal(O.plainReceipt('没开看板（手上的事和 Pin），只记在这台设备上'), '没开看板（手上的事和 Pin），无法从看板移除');
   assert.equal(O.opWords('failed', '整理专项没有开（COVEY_PROJECT_TIDY）'), '没办成：整理专项没有开');
+  // 兼容旧版 Bridge 或发件箱遗留的跨轮次拒发文案：不向用户露出内部 #23282 / #23304 编号
+  assert.equal(
+    O.plainReceipt('那一轮（#23282）已经结束，这条补充未并入 #23304；如需继续请重新发送'),
+    '上一轮已结束，这条消息未并入当前任务，点「重试」可继续发送',
+  );
+  assert.equal(
+    O.plainReceipt('那一轮（#23282）已经结束，这条补充未发送；如需开启新一轮请重新发送'),
+    '上一轮已结束，这条消息未发送，点「重试」可开启新一轮',
+  );
+  assert.equal(
+    O.plainReceipt('那一轮（#23282）已暂停等待你的回答，这条补充未并入；请先查看问题再发送'),
+    '上一轮已暂停等待你的回答，请先查看问题再继续',
+  );
 });
 
 test('话题页的动作结果行：同一套说法；换配置、恢复办好时直接写 Covey 的回执', () => {

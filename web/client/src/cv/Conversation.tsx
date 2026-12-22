@@ -983,6 +983,9 @@ const ConversationInner: React.FC<ConversationProps & {
   );
   const outsideAnswerLocked: boolean = Boolean(outsideReplyEligible && waiting && !answering && !asideQueueChat);
   const outsideWaitingQueueRetry: boolean = Boolean(outsideReplyEligible && waiting);
+  const waitingQueueRetry: boolean = Boolean(
+    outsideWaitingQueueRetry || (waiting && !topLevelConversation && !isActivityRoom && (webContract ?? 0) >= 72),
+  );
   const replyExtEnabled: boolean = nextReplyExternalState({
     prevTopicKey: replyExtState.topicKey,
     nextTopicKey: topicKey,
@@ -1104,7 +1107,7 @@ const ConversationInner: React.FC<ConversationProps & {
           resendLabel={p.replyExternal ? outsideResendLabel(outsideTarget) : undefined}
           resendTitle={outsideResendTitle('按新一轮发送', outsideTarget, {
             replyExternal: p.replyExternal,
-            waitingQueue: outsideWaitingQueueRetry,
+            waitingQueue: waitingQueueRetry,
           })}
           externalNote={p.replyExternal ? outsidePendingLabel(outsideTarget) : undefined}
           onRestore={readonly || !hasBody ? undefined : () => failActRef.current.restore(p)}
@@ -1114,7 +1117,7 @@ const ConversationInner: React.FC<ConversationProps & {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [failedTurns, readonly, topicKey, butlerKey, snap?.topics, topic, outsideTarget, outsideWaitingQueueRetry]);
+  }, [failedTurns, readonly, topicKey, butlerKey, snap?.topics, topic, outsideTarget, waitingQueueRetry]);
   const roomLast: Map<string, string> = useMemo(() => {
     const m = new Map<string, string>();
     if (room) for (const t of roomTurns) if (t.role !== 'owner' && t.role !== 'event' && !t.synth && t.topic_key) m.set(t.topic_key, t.key);
@@ -1610,7 +1613,7 @@ const ConversationInner: React.FC<ConversationProps & {
       queuedNow,
       queuedJobsCount: queuedJobs.length,
       canQueueSend,
-      forceQueue: outsideWaitingQueueRetry,
+      forceQueue: waitingQueueRetry,
     },
   );
   const canResendPending = (p: Pending): boolean => canRetryAnswer(p) || Boolean(resendPlanOf(p));
@@ -1622,7 +1625,7 @@ const ConversationInner: React.FC<ConversationProps & {
     const base: string = plan?.mode === 'steer' ? '作为补充再发' : '按新一轮发送';
     return outsideResendTitle(base, outsideTarget, {
       replyExternal: p.replyExternal,
-      waitingQueue: outsideWaitingQueueRetry && plan?.mode === 'queue',
+      waitingQueue: waitingQueueRetry && plan?.mode === 'queue',
     });
   };
   /** 重发失败的这句；网络报错未确认时沿用原 op_id 防重复执行，明确被服务端拒收时才换新 op_id；返回真的发出去了没有 */

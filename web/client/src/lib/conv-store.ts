@@ -305,7 +305,7 @@ export function addPending(key: string, p: Pending, targetTopicKey?: string, roo
       text: p.text,
       baseSeq: p.baseSeq,
       ...(p.delivery ? { delivery: p.delivery } : {}),
-      ...(targetJobId ? { targetJobId } : existing?.intent.type === 'say' && existing.intent.targetJobId ? { targetJobId: existing.intent.targetJobId } : {}),
+      ...(targetJobId ? { targetJobId } : {}),
       ...(resolvedRoom ? { room: true } : {}),
       ...(p.targetRoom ? { targetRoom: p.targetRoom } : {}),
       ...(p.fromActivity ? { fromActivity: true } : {}),
@@ -327,6 +327,12 @@ export function prepareRetryPending(id: string): void {
   earlySayPhase.delete(id);
   const cur: PendingOp | undefined = pendingOps.get(id);
   if (cur && cur.phase === 'unsent') {
+    let intent = cur.intent;
+    if (intent.type === 'say' && intent.targetJobId) {
+      const rest = { ...intent };
+      delete rest.targetJobId;
+      intent = rest;
+    }
     pendingOps.upsert({
       ...cur,
       phase: 'sending',
@@ -334,6 +340,7 @@ export function prepareRetryPending(id: string): void {
       error: undefined,
       settled: false,
       updatedAt: Date.now(),
+      intent,
     });
   }
 }

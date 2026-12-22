@@ -396,3 +396,118 @@ test('管家对话流底部排队气泡：主线与并行线合并展示、超 2
   const chatV4Css = readFileSync(new URL('../client/src/cv/chat-v4.css', import.meta.url), 'utf8');
   assert.match(chatV4Css, /\.cv\.m\.has-plat-badge \.qbe-dialog-full \.qbe\.expanded \.qbe-foot\s*\{[^}]*padding-right:\s*var\(--wm-clear\)/u);
 });
+
+test('失败气泡重试与发件箱还原：彻底剥离陈旧 target_job_id、保留文字与附件，旧报错文案不露任务号', async () => {
+  const FS = await import('../client/src/cv/failedSay.ts');
+  const R = await import('../client/src/cv/recallState.ts');
+  const PO = await import('../client/src/data/pendingOps.ts');
+  const CS = await import('../client/src/lib/conv-store.ts');
+
+  // 1) 从发件箱旧版失败记录还原（原 payload 带着陈旧 target_job_id 与截图附件）
+  const failedRow = {
+    op_id: 'op-stale-1',
+    kind: 'say',
+    topic_key: 't-slow',
+    state: 'failed',
+    message: '那一轮（#23282）已经结束，这条补充未并入 #23304；如需继续请重新发送',
+    created_at: '2026-12-22T09:46:54.000Z',
+    payload: {
+      text: '又有问题了，特别慢',
+      target_job_id: '23282',
+      files: [{ id: 'f1', name: 'shot.png', mime: 'image/png', size: 2048 }],
+      reuse_images: ['a'.repeat(32)],
+    },
+  };
+  const idx = FS.failedSayIndex([failedRow], []);
+  const entry = idx.get('op-stale-1');
+  assert.ok(entry);
+  assert.equal(entry.reason, '上一轮已结束，这条消息未并入当前任务，点「重试」可继续发送');
+  assert.doesNotMatch(entry.reason, /#\d+/u);
+
+  // 空闲时重试：不带 target_job_id，直接按新一轮发且保留文字与全部附件
+  const idlePlan = R.buildResendPlan(entry.pending, {
+    viewTopicKey: 't-slow',
+    inRoom: false,
+    roomLead: false,
+    running: false,
+    stopping: false,
+    queuedNow: false,
+    queuedJobsCount: 0,
+    canQueueSend: true,
+  });
+  assert.ok(idlePlan);
+  assert.equal(idlePlan.mode, 'new');
+  assert.equal('target_job_id' in idlePlan.payload, false);
+  assert.equal(idlePlan.payload.text, '又有问题了，特别慢');
+  assert.deepEqual(idlePlan.payload.files, [{ id: 'f1', name: 'shot.png', mime: 'image/png', size: 2048 }]);
+  assert.deepEqual(idlePlan.payload.reuse_images, ['a'.repeat(32)]);
+
+  // 新一轮运行中重试：不带 target_job_id，自动走 delivery: 'queue'
+  const busyPlan = R.buildResendPlan(entry.pending, {
+    viewTopicKey: 't-slow',
+    inRoom: false,
+    roomLead: false,
+    running: true,
+    stopping: false,
+    queuedNow: false,
+    queuedJobsCount: 0,
+    canQueueSend: true,
+  });
+  assert.ok(busyPlan);
+  assert.equal(busyPlan.mode, 'queue');
+  assert.equal(busyPlan.payload.delivery, 'queue');
+  assert.equal('target_job_id' in busyPlan.payload, false);
+
+  // 等回答期间重发普通失败消息（forceQueue=true）：排在问题后面，不误答问题卡、不带 target_job_id
+  const waitingPlan = R.buildResendPlan(entry.pending, {
+    viewTopicKey: 't-slow',
+    inRoom: false,
+    roomLead: false,
+    running: false,
+    stopping: false,
+    queuedNow: false,
+    queuedJobsCount: 0,
+    canQueueSend: false,
+    forceQueue: true,
+  });
+  assert.ok(waitingPlan);
+  assert.equal(waitingPlan.mode, 'queue');
+  assert.equal(waitingPlan.payload.delivery, 'queue');
+  assert.equal('target_job_id' in waitingPlan.payload, false);
+
+  // 2) 网络未送达（unsent）沿用原 op_id 重试：prepareRetryPending 与 addPending 均彻底清除陈旧 targetJobId
+  const opId = 'op-unsent-stale-target';
+  try {
+    CS.addPending(
+      't-slow',
+      { id: opId, text: '网络抖动前发的补充', at: 1000, baseSeq: 3, phase: 'sending' },
+      't-slow',
+      false,
+      '23282',
+    );
+    CS.patchPending('t-slow', opId, { phase: 'failed', error: 'Network Error' });
+    assert.equal(PO.pendingOps.get(opId)?.intent.type, 'say');
+    assert.equal(PO.pendingOps.get(opId)?.intent.targetJobId, '23282');
+
+    CS.prepareRetryPending(opId);
+    const afterPrepare = PO.pendingOps.get(opId);
+    assert.ok(afterPrepare);
+    assert.equal(afterPrepare.phase, 'sending');
+    assert.equal(afterPrepare.intent.type === 'say' ? afterPrepare.intent.targetJobId : undefined, undefined);
+
+    CS.addPending(
+      't-slow',
+      { id: opId, text: '网络抖动前发的补充', at: 2000, baseSeq: 3, phase: 'sending', delivery: 'queue' },
+      't-slow',
+      false,
+    );
+    const afterRetryAdd = PO.pendingOps.get(opId);
+    assert.ok(afterRetryAdd);
+    assert.equal(afterRetryAdd.intent.type === 'say' ? afterRetryAdd.intent.targetJobId : undefined, undefined);
+    const rebuilt = PO.toOutboxRequest(afterRetryAdd);
+    assert.equal('target_job_id' in rebuilt.payload, false);
+    assert.equal(rebuilt.payload.delivery, 'queue');
+  } finally {
+    PO.pendingOps.remove(opId);
+  }
+});

@@ -80,6 +80,16 @@ class QueueOpsCase(WebCase):
 
 
 class WebQueueSendOpsTest(QueueOpsCase):
+    def _upload(self, upload_id, name, mime, data, parts=2, done=True):
+        cut = max(1, -(-len(data) // parts))
+        self.web.uploads[upload_id] = ({"name": name, "mime": mime, "size": len(data), "done": done},
+                                       [data[i:i + cut] for i in range(0, len(data), cut)])
+        return {"id": upload_id, "name": name, "mime": mime, "size": len(data)}
+
+    def _media(self, topic=TOPIC):
+        folder = self.state / "topics" / topic / "incoming_media"
+        return sorted(folder.iterdir()) if folder.is_dir() else []
+
     def test_say_delivery_queue_skips_steer_and_enqueues_behind_running_job(self):
         self.topic(status="running", lines=(("user", "先跑任务一"),))
         running = make_live_job(4, "om_run", started=True)
@@ -563,17 +573,18 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.assertEqual(self.web.acks[0]["state"], "done")
         self.assertEqual(self.app.steered, [(4, "web-op-sup-ok", "补给当前轮")])
 
-        # Target #4 already ended and #5 is now running: must refuse and never merge into #5.
+        # Target #4 already ended and #5 is now running: never refuse or merge into #5; queue safely for next turn.
         self.app.steered.clear()
         next_running = make_live_job(5, "om_run2", started=True)
         self.jobs[TOPIC] = [next_running]
         self.web.op("say", 2, "op-sup-next", TOPIC, text="迟到的补充", target_job_id="4")
         self.assertEqual(self.sync.inbox_once(), 1)
-        self.assertEqual(self.web.acks[1]["state"], "failed")
-        self.assertIn("已经结束", self.web.acks[1]["message"])
-        self.assertIn("#5", self.web.acks[1]["message"])
+        self.assertEqual(self.web.acks[1]["state"], "done")
+        self.assertIn("已排到下一轮", self.web.acks[1]["message"])
+        self.assertNotIn("#4", self.web.acks[1]["message"])
+        self.assertNotIn("#5", self.web.acks[1]["message"])
         self.assertEqual(self.app.steered, [])
-        self.assertEqual(self.app.queued, [])
+        self.assertEqual(self.app.queued[-1], (TOPIC, "web-op-sup-next", "迟到的补充"))
 
         # Invalid target_job_id rejected; old clients omitting target_job_id still work.
         self.web.op("say", 3, "op-sup-bad", TOPIC, text="非法号", target_job_id="0")
@@ -585,26 +596,44 @@ class WebQueueSendOpsTest(QueueOpsCase):
         self.assertEqual(acks["op-sup-legacy"]["state"], "done")
         self.assertEqual(self.app.steered[-1], (5, "web-op-sup-legacy", "旧版无目标号"))
 
-        # Target #4 ended and an open question appeared: must refuse rather than answering the question.
+        # Target #4 ended and topic is now idle: start a new turn immediately without refusing.
         self.jobs[TOPIC] = []
-        self.question()
-        self.web.op("say", 5, "op-sup-ask", TOPIC, text="迟到补充别答题", target_job_id="4")
+        self.app.queued.clear()
+        self.web.op("say", 5, "op-sup-idle", TOPIC, text="上一轮完事后发的新话", target_job_id="4")
         self.assertEqual(self.sync.inbox_once(), 1)
-        self.assertEqual(self.web.acks[-1]["state"], "failed")
-        self.assertIn("已经结束", self.web.acks[-1]["message"])
-        self.assertEqual(self.app.answers, [])
-        self.assertEqual(self.app.queued, [])
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(self.web.acks[-1]["message"], "上一轮已结束，已为你开启新一轮")
+        self.assertNotIn("#", self.web.acks[-1]["message"])
+        self.assertEqual(self.app.queued, [(TOPIC, "web-op-sup-idle", "上一轮完事后发的新话")])
 
-        # Target paused waiting for answer: refuse supplement.
+        # Target #4 ended and an open question appeared: queue safely behind the question without blind-answering it.
+        self.app.queued.clear()
+        self.question()
+        self.web.op("say", 6, "op-sup-ask", TOPIC, text="迟到补充别答题", target_job_id="4")
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertIn("答完问题后按顺序执行", self.web.acks[-1]["message"])
+        self.assertNotIn("#", self.web.acks[-1]["message"])
+        self.assertEqual(self.app.answers, [])
+        self.assertEqual(self.app.queued, [(TOPIC, "web-op-sup-ask", "迟到补充别答题")])
+
+        # Target paused waiting for answer: queue safely behind it instead of dropping the message.
+        self.app.queued.clear()
         paused = make_live_job(6, "om_pause", started=True)
         paused.backend_control = SimpleNamespace(pause_for_question="tok")
         self.jobs[TOPIC] = [paused]
-        self.web.op("say", 6, "op-sup-pause", TOPIC, text="暂停时的补充", target_job_id="6")
+        self.web.op("say", 7, "op-sup-pause", TOPIC, text="暂停时的补充", target_job_id="6")
         self.assertEqual(self.sync.inbox_once(), 1)
-        self.assertEqual(self.web.acks[-1]["state"], "failed")
-        self.assertIn("暂停", self.web.acks[-1]["message"])
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertIn("回答问题后继续执行", self.web.acks[-1]["message"])
+        self.assertNotIn("#", self.web.acks[-1]["message"])
+        self.assertEqual(self.app.answers, [])
+        self.assertEqual(self.app.queued, [(TOPIC, "web-op-sup-pause", "暂停时的补充")])
 
-        # Target finishes right during deliver_steer (SteerRefused + ended): refuse instead of enqueueing.
+        # Target finishes right during deliver_steer (SteerRefused + ended): fall back to a new turn without refusing.
+        self.app.queued.clear()
+        for qfile in (self.state / "questions").glob("*.json"):
+            write_json(qfile, {**read_json(qfile), "status": "answered"})
         dying = make_live_job(7, "om_die", started=True)
         self.jobs[TOPIC] = [dying]
 
@@ -615,13 +644,118 @@ class WebQueueSendOpsTest(QueueOpsCase):
         orig_deliver = self.app.steering.deliver_steer
         self.app.steering.deliver_steer = refuse_and_end
         try:
-            self.web.op("say", 7, "op-sup-race", TOPIC, text="竞态补充", target_job_id="7")
+            self.web.op("say", 8, "op-sup-race", TOPIC, text="竞态补充", target_job_id="7")
             self.assertEqual(self.sync.inbox_once(), 1)
         finally:
             self.app.steering.deliver_steer = orig_deliver
-        self.assertEqual(self.web.acks[-1]["state"], "failed")
-        self.assertIn("已经结束", self.web.acks[-1]["message"])
-        self.assertEqual(self.app.queued, [])
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(self.web.acks[-1]["message"], "上一轮已结束，已为你开启新一轮")
+        self.assertNotIn("#", self.web.acks[-1]["message"])
+        self.assertEqual(self.app.queued, [(TOPIC, "web-op-sup-race", "竞态补充")])
+        hrows = [r for r in recent_history(self.state / "topics" / TOPIC / "history.jsonl", 20)
+                 if r.get("message_id") == "web-op-sup-race"]
+        self.assertEqual(len(hrows), 1)
+
+    def test_say_stale_target_job_id_preserves_uploaded_files_and_reused_images_across_topic_and_lead(self):
+        import os
+        from covey.app.steer.steering import SteerRefused
+        from covey.core import project_library
+        from test_web_sync import Ctx
+
+        self.topic(status="running")
+        next_running = make_live_job(23304, "om_run_23304", started=True)
+        self.jobs[TOPIC] = [next_running]
+
+        shot = self._upload("a" * 32, "慢卡截图.png", "image/png", b"\x89PNG\r\n\x1a\nshot-new")
+        reused_id = "b" * 32
+        reused_src = self.state / "topics" / TOPIC / "incoming_media" / "old-shot.png"
+        reused_src.parent.mkdir(parents=True, exist_ok=True)
+        reused_src.write_bytes(b"\x89PNG\r\n\x1a\nshot-old")
+        write_json(self.state / "web" / "images.json", {
+            "files": {str(reused_src): [reused_src.stat().st_size, int(reused_src.stat().st_mtime), reused_id]},
+        })
+
+        # 1) Normal topic: stale target #23282 ended while #23304 is running; text + uploaded screenshot + reused image all survive.
+        self.web.op("say", 1, "op-stale-att", TOPIC, text="又有问题了，特别慢", target_job_id="23282",
+                    files=[shot], reuse_images=[reused_id])
+        self.assertEqual(self.sync.inbox_once(), 1)
+        ack = self.web.acks[-1]
+        self.assertEqual(ack["state"], "done")
+        self.assertIn("已排到下一轮", ack["message"])
+        self.assertNotIn("#23282", ack["message"])
+        self.assertNotIn("#23304", ack["message"])
+        self.assertEqual(self.app.steered, [])
+        self.assertEqual(len(self.app.queued), 1)
+        queued_text = self.app.queued[0][2]
+        self.assertIn("又有问题了，特别慢", queued_text)
+        self.assertIn("慢卡截图.png", queued_text)
+        self.assertIn("web-reuse-", queued_text)
+        self.assertTrue(any(p.name.endswith("慢卡截图.png") for p in self._media(TOPIC)))
+
+        # 2) Normal topic idle with attachment-only message and stale target_job_id: starts new turn directly.
+        self.jobs[TOPIC] = []
+        self.app.queued.clear()
+        only_img = self._upload("c" * 32, "仅截图.png", "image/png", b"\x89PNG\r\n\x1a\nimg-only")
+        self.web.op("say", 2, "op-stale-imgonly", TOPIC, text="", target_job_id="23282", files=[only_img])
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(self.web.acks[-1]["message"], "上一轮已结束，已为你开启新一轮")
+        self.assertEqual(len(self.app.queued), 1)
+        self.assertIn("仅截图.png", self.app.queued[0][2])
+
+        # 3) Project lead: previous turn ended and wake turn #23304 is running; queues cleanly and files enter project library.
+        memory_on = mock.patch.dict(os.environ, {projects.MEMORY_ENV: "1"})
+        memory_on.start()
+        self.addCleanup(memory_on.stop)
+        write_json(self.state / "projects" / f"{PID}.json", {
+            "id": PID, "name": "体验专项", "chat_id": CHAT, "state": projects.ACTIVE,
+            "lead_topic_id": LEAD, "members": [], "threads": [], "created_at": T0, "updated_at": T0,
+        })
+        write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="claude", workspace_name="ws1",
+                    project=projects.project_field(PID, projects.LEAD))
+        self.env.topics.apps = {"claude": self.app}
+        orig_target = self.env.topics.target
+        self.env.topics.target = (lambda state, topic, chat: (self.app, Ctx(topic, state), {})
+                                  if topic == LEAD else orig_target(state, topic, chat))
+        lead_wake = make_live_job(23304, "lead-wake-1", topic_id=LEAD, started=True)
+        self.jobs[LEAD] = [lead_wake]
+        self.app.queued.clear()
+        lead_shot = self._upload("d" * 32, "负责人现场.png", "image/png", b"\x89PNG\r\n\x1a\nlead-shot")
+        self.web.op("say", 3, "op-lead-stale", LEAD, text="又有问题了，特别慢", target_job_id="23282", files=[lead_shot])
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[-1]["state"], "done", self.web.acks[-1])
+        self.assertIn("已排到下一轮", self.web.acks[-1]["message"])
+        self.assertNotIn("#", self.web.acks[-1]["message"])
+        self.assertEqual(self.app.steered, [])
+        self.assertEqual(len(self.app.queued), 1)
+        self.assertEqual(self.app.queued[0][0], LEAD)
+        self.assertIn("负责人现场.png", self.app.queued[0][2])
+        entries = project_library.entries(self.state, PID)
+        self.assertTrue(any(e["name"].endswith("负责人现场.png") and e["topic_id"] == LEAD for e in entries), entries)
+
+        # 4) Lead race: deliver_steer hits SteerRefused right as the previous turn finishes and marks project DONE -> reopens project & starts new turn with attachment intact.
+        dying_lead = make_live_job(23305, "lead-finishing", topic_id=LEAD, started=True)
+        self.jobs[LEAD] = [dying_lead]
+        self.app.queued.clear()
+        race_shot = self._upload("e" * 32, "竞态图.png", "image/png", b"\x89PNG\r\n\x1a\nrace-shot")
+
+        def refuse_and_finish_project(where, live, prompt, message, **kw):
+            live.answer_finalized = True
+            projects.update(self.state, PID, lambda r: {**r, "state": projects.DONE})
+            raise SteerRefused("ended")
+
+        orig_deliver = self.app.steering.deliver_steer
+        self.app.steering.deliver_steer = refuse_and_finish_project
+        try:
+            self.web.op("say", 4, "op-lead-race", LEAD, text="还有一处要改", target_job_id="23305", files=[race_shot])
+            self.assertEqual(self.sync.inbox_once(), 1)
+        finally:
+            self.app.steering.deliver_steer = orig_deliver
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(self.web.acks[-1]["message"], "上一轮已结束，已为你开启新一轮")
+        self.assertEqual(len(self.app.queued), 1)
+        self.assertIn("竞态图.png", self.app.queued[0][2])
+        self.assertEqual(projects.read_record(self.state, PID)["state"], projects.ACTIVE)
 
     def test_say_delivery_queue_while_stopping_enqueues_with_reuse_images_without_error(self):
         self.topic(status="running", lines=(("user", "原问题"),))

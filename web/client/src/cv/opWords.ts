@@ -8,9 +8,13 @@ export type OpPhase = 'sending' | 'waiting' | 'done' | 'failed' | 'unsent' | 'ti
 
 /** 等回执最多等多久；Covey 每半秒取一次发件，通常一两秒就回 */
 export const OP_WAIT_MS = 60000;
-/** 回执里给人看的那句：去掉开关名这类内部词（“整理专项没有开（COVEY_PROJECT_TIDY）”→“整理专项没有开”），多余的空白收成一个 */
+/** 回执里给人看的那句：去掉开关名与历史旧版跨轮拒发里的内部任务号，多余的空白收成一个 */
 export function plainReceipt(message: string | null | undefined): string {
   return String(message ?? '')
+    // 兼容旧版 Bridge 或历史发件箱遗留的跨轮次拒发文案：隐去内部轮次号，改用平实白话提示用户直接重试
+    .replace(/那一轮（#\d+）已经结束，这条补充未并入\s*#\d+；如需继续请重新发送/gu, '上一轮已结束，这条消息未并入当前任务，点「重试」可继续发送')
+    .replace(/那一轮（#\d+）已经结束，这条补充未发送；如需开启新一轮请重新发送/gu, '上一轮已结束，这条消息未发送，点「重试」可开启新一轮')
+    .replace(/那一轮（#\d+）已暂停等待你的回答，这条补充未并入；请先查看问题再发送/gu, '上一轮已暂停等待你的回答，请先查看问题再继续')
     // 旧 Covey 的「不管了」没开看板时说“只记在这台设备上”：网页已不在本机另记（P1-C3），照实说无法移除
     .replace(/[，,]\s*只记在这台设备上/gu, '，无法从看板移除')
     .replace(/\s*[（(][^（）()]*\b(?:COVEY|LARK_BRIDGE)_[A-Z0-9_]+[^（）()]*[）)]/gu, '')
