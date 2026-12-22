@@ -1153,7 +1153,7 @@ export const QuotaPanel: React.FC = () => {
                   ))}
                 </>
               ) : (
-                <span>全部 {d.sources.length} 个额度来源状态充裕，暂无偏紧窗口</span>
+                <span>全部 {d.sources.length} 个额度来源状态充裕，没有偏紧窗口</span>
               )}
             </div>
             {inspect.activeSummary || inspect.budgetSummary ? (
