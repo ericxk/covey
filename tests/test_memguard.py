@@ -508,6 +508,8 @@ class SharedDiskWatchdogTests(GuardCase):
         self.assertIn('bfs', merged['search_names'])
         self.assertIn('bfs', merged['group_target_comms'])
         self.assertIn('covey_state.py', merged['group_protected_cmd_patterns'])
+        self.assertIn('covey_browser_mcp.py', merged['group_protected_cmd_patterns'])
+        self.assertIn('covey_butler_mcp.py', merged['group_protected_cmd_patterns'])
         self.assertIn('custom_watchdog.py', merged['group_protected_cmd_patterns'])
 
         # 3. Orphaned bfs adopted by PID 1 with no pipe reader is killed.
@@ -601,9 +603,9 @@ class SharedDiskWatchdogTests(GuardCase):
         probe_file.write_bytes(b'ok\n')
         tick_file = self.run_dir / 'counter.txt'
         loop_code = (
-            'import pathlib, time; p = pathlib.Path(' + repr(str(tick_file)) + '); n = 0\n'
+            'import time; f = open(' + repr(str(tick_file)) + ', "a", encoding="utf-8")\n'
             'while True:\n'
-            '    n += 1; p.write_text(str(n)); time.sleep(0.02)\n'
+            '    f.write("1\\n"); f.flush(); time.sleep(0.02)\n'
         )
         tdir = self.run_dir / 'state' / 'runs' / 'om_red'
         tdir.mkdir(parents=True)
@@ -649,13 +651,13 @@ class SharedDiskWatchdogTests(GuardCase):
         self.assertIn('SIGSTOP', red_alerts[0]['text'])
 
         # Wait for at least one pulse cycle; verify progress is preserved and process stays alive.
-        before_pulse = int(tick_file.read_text() or '0')
+        before_pulse = len(tick_file.read_text().splitlines())
         time.sleep(0.28)
         active = guard.throttler.active_pgrps()
         self.assertIn(st['pgrp'], active)
         self.assertGreaterEqual(active[st['pgrp']]['pulses'], 1)
         self.assertIsNone(proc.poll())
-        self.assertGreater(int(tick_file.read_text() or '0'), before_pulse)
+        self.assertGreater(len(tick_file.read_text().splitlines()), before_pulse)
 
         # 2. Recovery requires < 5 ms for an unbroken 60 s window; any spike resets the timer.
         with mock.patch.object(guard.disk_probe, 'poll', return_value=(3.0, False)):
@@ -680,9 +682,9 @@ class SharedDiskWatchdogTests(GuardCase):
         self.assertIn('T3237 / bg-e9eae8 / job-#23237', rec_alerts[0]['text'])
 
         # Process resumes full speed and is not left stopped in 'T' state.
-        after_release = int(tick_file.read_text() or '0')
+        after_release = len(tick_file.read_text().splitlines())
         time.sleep(0.15)
-        self.assertGreater(int(tick_file.read_text() or '0'), after_release)
+        self.assertGreater(len(tick_file.read_text().splitlines()), after_release)
         self.assertNotEqual((memguard.proc_stat(proc.pid) or {}).get('state'), 'T')
 
     def test_whitelist_protects_core_daemons_and_8_d_state_swarm_qualifies_and_shutdown_resumes(self):
@@ -699,6 +701,11 @@ class SharedDiskWatchdogTests(GuardCase):
             ('bridge', 'python3', ['python3', 'bin/covey_bridge.py'], True),
             ('state', 'python3', ['python3', 'bin/covey_state.py'], True),
             ('manager', 'python3', ['python3', 'bin/covey_service.py'], True),
+            ('browser', 'python3', ['python3', 'bin/covey_browser.py', 'serve'], True),
+            ('browser_mcp', 'python3',
+             ['/usr/local/bin/python3', '-B', '/opt/covey/bin/covey_browser_mcp.py', '--home', '/data/web-browser', '--topic', 'abc'],
+             True),
+            ('butler_mcp', 'python3', ['/usr/local/bin/python3', '-B', '/opt/covey/bin/covey_butler_mcp.py'], True),
             ('memguard', 'python3', ['python3', 'memguard.py', 'run'], True),
             ('custom', 'python3', ['python3', 'custom_daemon.py'], True),
             ('systemd', 'systemd', ['systemd'], False),
@@ -754,6 +761,152 @@ class SharedDiskWatchdogTests(GuardCase):
         time.sleep(0.05)
         self.assertEqual(guard.throttler.active_pgrps(), {})
         self.assertNotEqual((memguard.proc_stat(child.pid) or {}).get('state'), 'T')
+
+    def test_disk_probe_default_uncreated_path_auto_creates_and_enable_creates_probe(self):
+        import contextlib
+        import io
+        # 1. Legacy config without disk_probe_path falls back to data_dir/.disk-probe (not pre-created).
+        legacy_data = self.run_dir / 'legacy-nfs-guard'
+        legacy_data.mkdir(parents=True)
+        expected_fallback = legacy_data / '.disk-probe'
+        self.assertFalse(expected_fallback.exists())
+        cfg = json.loads(json.dumps(memguard.DEFAULTS))
+        cfg.update(
+            data_dir=str(legacy_data),
+            data_mount=[str(legacy_data), 'nfs4'],
+            disk_probe_enabled=True,
+            disk_probe_path=None,
+            disk_probe_interval_seconds=0.5,
+            disk_yellow_ms=20.0,
+            disk_yellow_hold_seconds=30.0,
+            disk_red_ms=50.0,
+            disk_red_hold_seconds=10.0,
+            only_comms=['mgt-bigpy'],
+        )
+        guard = memguard.Guard(cfg)
+        self.addCleanup(guard.shutdown)
+        self.assertEqual(guard.disk_probe.path, expected_fallback)
+        latency_ms, _ = guard.disk_probe.poll(now=100.0)
+        self.assertIsNotNone(latency_ms)
+        self.assertGreaterEqual(latency_ms, 0.0)
+        self.assertTrue(expected_fallback.is_file())
+        guard.check_shared_disk([], now=101.0)
+        self.assertIsNotNone(guard.disk_last_ms)
+
+        # Missing parent directory must NOT be fabricated (e.g. unmounted NAS path).
+        missing_parent_probe = self.run_dir / 'does-not-exist-mount' / '.disk-probe'
+        self.assertIsNone(memguard.probe_shared_disk_once(missing_parent_probe))
+        self.assertFalse(missing_parent_probe.parent.exists())
+
+        # 2. Real cmd_enable (dry_run=False) on network storage writes disk_probe_path AND creates the file immediately.
+        nfs_root = self.run_dir / 'fake-nfs'
+        legacy_dir = nfs_root / 'bridge-services' / 'memory-guard'
+        legacy_dir.mkdir(parents=True)
+        local_dir = self.run_dir / 'local-memguard'
+        cfg_file = self.run_dir / 'etc' / 'memguard.json'
+        inst_file = self.run_dir / 'etc' / 'memguard.py'
+        args = SimpleNamespace(
+            data_dir=None, default_data_dir=str(local_dir), kill=None,
+            search_kill_mib=None, group_kill_mib=None, group_protect=None,
+            alert_levels_mib=None, rg_guard=None, dry_run=False,
+        )
+        buf = io.StringIO()
+        with mock.patch.object(memguard, 'CONFIG', cfg_file), \
+                mock.patch.object(memguard, 'INSTALLED', inst_file), \
+                mock.patch.object(memguard, '_resolve_default_data_dirs', return_value=(legacy_dir, local_dir, True)), \
+                mock.patch.object(memguard, 'stop_daemon', return_value=None), \
+                mock.patch.object(memguard, 'start_daemon', return_value={'pid': 0}), \
+                contextlib.redirect_stdout(buf):
+            self.assertEqual(memguard.cmd_enable(args), 0)
+        written = json.loads(cfg_file.read_text(encoding='utf-8'))
+        probe_path = Path(written['disk_probe_path'])
+        self.assertEqual(probe_path, nfs_root / 'bridge-services' / '.disk-probe')
+        self.assertTrue(probe_path.is_file())
+        self.assertIsNotNone(memguard.probe_shared_disk_once(probe_path))
+
+        # Construct a Guard from the enabled config and confirm poll() reads real latency without pre-seeding.
+        probe_path.unlink()  # Also verify Guard self-heals if the probe file is later removed.
+        guard2 = memguard.Guard(written)
+        self.addCleanup(guard2.shutdown)
+        ms2, _ = guard2.disk_probe.poll(now=100.0)
+        self.assertIsNotNone(ms2)
+        self.assertTrue(probe_path.is_file())
+
+    def test_owner_bg_requires_real_pressure_and_attribution_respects_time_budget(self):
+        probe_file = self.run_dir / 'probe-p2.dat'
+        probe_file.write_bytes(b'ok\n')
+        guard, _ = self._make_guard(
+            probe_file,
+            only_comms=['mgt-bigpy', 'rg'],
+            disk_high_io_ops_per_s=500.0,
+            disk_attribution_budget_seconds=0.05,
+        )
+        mount_root = str(self.run_dir)
+        guard.disk_probe_mount = (mount_root, 'nfs4')
+
+        # 4 COVEY_OWNER_BG groups whose cwd sits on the shared mount:
+        # 80001: normal idle test job (d=0, io=0, search=0) -> must NOT be throttled!
+        # 80002: bg job with rg but zero pressure (d=0, io=0) -> must NOT be throttled!
+        # 80003: bg job with high I/O (d=0, io=800 ops/s) -> MUST be throttle-eligible!
+        # 80004: bg job with D-state worker (d=1, io=0) -> MUST be throttle-eligible!
+        procs = [
+            {'pid': 80001, 'comm': 'mgt-bigpy', 'state': 'S', 'ppid': 1, 'pgrp': 80001, 'starttime': 1, 'rss': 1024, 'age': 5.0},
+            {'pid': 80002, 'comm': 'rg', 'state': 'S', 'ppid': 1, 'pgrp': 80002, 'starttime': 2, 'rss': 1024, 'age': 5.0},
+            {'pid': 80003, 'comm': 'mgt-bigpy', 'state': 'R', 'ppid': 1, 'pgrp': 80003, 'starttime': 3, 'rss': 1024, 'age': 5.0},
+            {'pid': 80004, 'comm': 'mgt-bigpy', 'state': 'D', 'ppid': 1, 'pgrp': 80004, 'starttime': 4, 'rss': 1024, 'age': 5.0},
+        ]
+
+        def fake_marks(pid):
+            return {'task_dir': None, 'topic': 'T108', 'bg': f'bg-{pid}', 'job': '#1', 'topic_id': None}
+
+        with mock.patch.object(guard, '_sample_proc_io_rates', return_value={80003: 800.0}), \
+                mock.patch.object(guard, 'env_markers', side_effect=fake_marks), \
+                mock.patch.object(guard, 'cmdline', return_value=['python3', 'worker.py']), \
+                mock.patch.object(memguard, 'readlink', return_value=mount_root + '/work'), \
+                mock.patch.object(memguard, 'read_text', return_value='nfs_lookup'):
+            by_pg = {c['pgrp']: c for c in guard.analyze_disk_culprits(procs, now=100.0)}
+
+        self.assertFalse((by_pg.get(80001) or {}).get('throttle_eligible', False))
+        self.assertFalse((by_pg.get(80002) or {}).get('throttle_eligible', False))
+        self.assertIn(80003, by_pg)
+        self.assertTrue(by_pg[80003]['throttle_eligible'])
+        self.assertIn(80004, by_pg)
+        self.assertTrue(by_pg[80004]['throttle_eligible'])
+
+        # Time budget: 5 D-state groups where each attribution call takes 35 ms under a 50 ms budget must truncate early,
+        # while still preserving fallback pgid label and >=8 D-state throttling eligibility.
+        swarm_procs = []
+        for idx in range(5):
+            pg = 81000 + idx * 20
+            for j in range(8):
+                swarm_procs.append({
+                    'pid': pg + j, 'comm': 'mgt-bigpy', 'state': 'D', 'ppid': 1, 'pgrp': pg,
+                    'starttime': 10 + j, 'rss': 1024, 'age': 5.0,
+                })
+
+        attr_calls = []
+
+        def slow_attr(pgrp, members, deadline=None):
+            attr_calls.append(pgrp)
+            time.sleep(0.035)
+            return {'task_dir': None, 'topic': 'T108', 'bg': None, 'job': None, 'topic_id': None, 'label': f'T108 ({pgrp})'}
+
+        with mock.patch.object(guard, '_sample_proc_io_rates', return_value={}), \
+                mock.patch.object(guard, 'attribute_pgrp', side_effect=slow_attr), \
+                mock.patch.object(guard, 'cmdline', return_value=['python3', 'scan.py']), \
+                mock.patch.object(memguard, 'readlink', return_value=mount_root + '/work'), \
+                mock.patch.object(memguard, 'read_text', return_value='lookup_slow'):
+            culprits = guard.analyze_disk_culprits(swarm_procs, now=100.0)
+
+        self.assertEqual(len(culprits), 5)
+        self.assertLess(len(attr_calls), 5, f'expected attribution time budget to stop early, got {len(attr_calls)} calls')
+        self.assertGreaterEqual(len(attr_calls), 1)
+        # Even groups skipped after the budget expired remain throttle-eligible via >=8 D-state and carry fallback pgid label.
+        fallback_items = [c for c in culprits if c['pgrp'] not in attr_calls]
+        self.assertTrue(fallback_items)
+        for item in fallback_items:
+            self.assertEqual(item['attribution']['label'], f"pgid={item['pgrp']}")
+            self.assertTrue(item['throttle_eligible'])
 
 
 if __name__ == '__main__':

@@ -97,7 +97,7 @@ GROUP_PROTECTED_COMMS = ['init', 'systemd', 'sshd', 'tmux', 'tmux: server', 'doc
 HARD_PROTECTED_COMMS = frozenset({'init', 'systemd', 'sshd', 'tmux', 'tmux: server', 'dockerd', 'containerd', 'login'})
 SHELL_COMMS = frozenset({'bash', 'zsh', 'fish'})
 GROUP_PROTECTED_CMD_PATTERNS = ['covey_bridge.py', 'covey_service.py', 'covey_state.py', 'covey_browser.py',
-                                'covey_hub.py', 'memguard.py']
+                                'covey_browser_mcp.py', 'covey_butler_mcp.py', 'covey_hub.py', 'memguard.py']
 DISK_WCHANS = ('lookup_slow', 'path_openat', 'nfs_', 'rpc_wait', 'rpc_', 'inode_lock', 'iterate_dir', 'vfs_', 'fuse_')
 NETWORK_FSTYPES = frozenset({'nfs', 'nfs4', 'cifs', 'smb3', 'fuse', 'ceph', 'lustre', 'glusterfs', 'gpfs', 'beegfs', '9p'})
 FIND_ACTIONS = {'-exec', '-execdir', '-ok', '-okdir', '-delete', '-fprint', '-fprint0', '-fprintf', '-fls'}
@@ -152,6 +152,7 @@ DEFAULTS = {
     'disk_throttle_enabled': True,
     'disk_throttle_min_d_procs': 8,
     'disk_high_io_ops_per_s': 500.0,
+    'disk_attribution_budget_seconds': 1.5,
     'disk_throttle_stop_seconds': 0.8,
     'disk_throttle_run_seconds': 0.2,
     'rg_guard': {'enabled': False, 'target': None, 'as_mib': 4096, 'check_seconds': 60,
@@ -348,26 +349,37 @@ def is_disk_wchan(wchan):
     return any(name.startswith(prefix) or prefix in name for prefix in DISK_WCHANS)
 
 
-def probe_shared_disk_once(path):
-    """Single lightweight stat + 64-byte read on ``path``; returns elapsed latency in ms (None when unreadable)."""
+def _ensure_disk_probe_file(path, create_parent=False):
+    """Return the concrete probe file for ``path``, creating it when its parent exists (or with ``create_parent``)."""
     target = Path(path)
+    if target.is_dir():
+        probe = target / '.memguard-probe'
+    else:
+        probe = target
+        if not probe.parent.is_dir():
+            if not create_parent:
+                return None
+            probe.parent.mkdir(parents=True, exist_ok=True)
+    if not probe.exists():
+        try:
+            fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, 'wb') as f:
+                f.write(b'covey-probe\n')
+        except FileExistsError:
+            pass
+    return probe
+
+
+def probe_shared_disk_once(path):
+    """Single lightweight stat + 64-byte read on ``path``; auto-creates missing probe file when parent exists."""
     t0 = time.monotonic()
     try:
-        st = os.stat(target)
-        if os.path.isdir(target):
-            probe = target / '.memguard-probe'
-            if not probe.exists():
-                try:
-                    fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                    with os.fdopen(fd, 'wb') as f:
-                        f.write(b'covey-probe\n')
-                except OSError:
-                    pass
-            if probe.is_file():
-                with open(probe, 'rb') as f:
-                    f.read(64)
-        elif st.st_size >= 0:
-            with open(target, 'rb') as f:
+        probe = _ensure_disk_probe_file(path, create_parent=False)
+        if probe is None:
+            return None
+        st = os.stat(probe)
+        if st.st_size >= 0:
+            with open(probe, 'rb') as f:
                 f.read(64)
     except OSError:
         return None
@@ -868,6 +880,7 @@ class Guard:
         self.disk_last_ms = None
         self.disk_throttle_min_d = max(1, int(cfg.get('disk_throttle_min_d_procs') or 8))
         self.disk_high_io_ops = float(cfg.get('disk_high_io_ops_per_s') or 500.0)
+        self.disk_attribution_budget = max(0.01, float(cfg.get('disk_attribution_budget_seconds') or 1.5))
         self.throttler = PulseThrottler(
             self,
             stop_seconds=float(cfg.get('disk_throttle_stop_seconds') or 0.8),
@@ -1058,12 +1071,14 @@ class Guard:
                     info['bg'] = str(meta.get('id') or entry.name)
                     break
 
-    def attribute_pgrp(self, pgrp, members):
+    def attribute_pgrp(self, pgrp, members, deadline=None):
         """Attribute process group ``pgrp`` to ``Txxx / bg-xxx / job-#xxx`` via env markers, ancestors, and task dir."""
         info = {'task_dir': None, 'topic': None, 'bg': None, 'job': None, 'topic_id': None}
         member_pids = {st['pid'] for st in members}
         ordered = sorted(members, key=lambda s: (s['pid'] != pgrp, s['pid']))
         for st in ordered[:4]:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             marks = self.env_markers(st['pid'])
             for k, v in marks.items():
                 if v and not info[k]:
@@ -1071,11 +1086,12 @@ class Guard:
             if info['topic'] and info['bg'] and info['job'] and info['task_dir']:
                 break
         if info['task_dir'] and not (info['topic'] and info['bg'] and info['job']):
-            self._lookup_attribution_files(info, pgrp, member_pids)
+            if deadline is None or time.monotonic() < deadline:
+                self._lookup_attribution_files(info, pgrp, member_pids)
         if not (info['topic'] and info['job'] and info['task_dir']) and ordered:
             pid = ordered[0]['ppid']
             for _ in range(8):
-                if pid <= 1:
+                if pid <= 1 or (deadline is not None and time.monotonic() >= deadline):
                     break
                 pst = proc_stat(pid)
                 if not pst:
@@ -1092,7 +1108,8 @@ class Guard:
                     break
                 pid = pst['ppid']
             if info['task_dir'] and not (info['topic'] and info['bg'] and info['job']):
-                self._lookup_attribution_files(info, pgrp, member_pids)
+                if deadline is None or time.monotonic() < deadline:
+                    self._lookup_attribution_files(info, pgrp, member_pids)
         parts = []
         topic = info.get('topic') or (info['topic_id'][:8] if info.get('topic_id') else '')
         if topic:
@@ -1480,14 +1497,14 @@ class Guard:
         return rates
 
     def analyze_disk_culprits(self, procs, now):
-        """Group live user processes by ``pgrp``, gather D-state/wchan and I/O ops/s, and attribute to Txxx/bg-xxx/job-#xxx."""
+        """Group live user processes by ``pgrp``, filter to real pressure candidates, and attribute within a time budget."""
         rates = self._sample_proc_io_rates(procs, now)
         by_pgrp = {}
         for st in procs:
             if st['pgrp'] > 1 and st['pgrp'] != self.own_pgrp:
                 by_pgrp.setdefault(st['pgrp'], []).append(st)
         mount_root = self.disk_probe_mount[0] if self.disk_probe_mount else None
-        candidates = []
+        prelim = []
         for pgrp, members in by_pgrp.items():
             if self.only is not None and not any(st['comm'] in self.only for st in members):
                 continue
@@ -1512,21 +1529,24 @@ class Guard:
                     cwd = readlink(f'/proc/{st["pid"]}/cwd') or ''
                     if cwd == mount_root or cwd.startswith(mount_root.rstrip('/') + '/'):
                         on_mount = True
-            attr = self.attribute_pgrp(pgrp, members)
+            has_pressure = d_count >= 1 or io_ops >= self.disk_high_io_ops
+            if not (has_pressure or (search_count > 0 and on_mount)):
+                continue
+            prelim.append((pgrp, members, d_count, disk_d_count, wchans, io_ops, search_count, on_mount, has_pressure))
+        prelim.sort(key=lambda r: (-r[3], -r[2], -r[5], -r[6], -len(r[1])))
+        attr_deadline = time.monotonic() + self.disk_attribution_budget
+        candidates = []
+        for pgrp, members, d_count, disk_d_count, wchans, io_ops, search_count, on_mount, has_pressure in prelim:
+            if time.monotonic() < attr_deadline:
+                attr = self.attribute_pgrp(pgrp, members, deadline=attr_deadline)
+            else:
+                attr = {'task_dir': None, 'topic': None, 'bg': None, 'job': None, 'topic_id': None, 'label': f'pgid={pgrp}'}
             has_bg = bool(attr.get('bg'))
             protected = self.is_pgrp_protected(pgrp, members, has_owner_bg=has_bg)
-            interesting = (
-                d_count > 0
-                or io_ops >= self.disk_high_io_ops
-                or (has_bg and (search_count > 0 or on_mount or io_ops > 0))
-                or (search_count > 0 and on_mount)
-            )
-            if not interesting:
-                continue
             throttle_eligible = (not protected) and (
-                (has_bg and (d_count >= 1 or io_ops >= self.disk_high_io_ops or search_count >= 1 or on_mount))
+                (has_bg and has_pressure)
                 or d_count >= self.disk_throttle_min_d
-                or (search_count >= 1 and (d_count >= 1 or io_ops >= self.disk_high_io_ops))
+                or (search_count >= 1 and has_pressure)
             )
             top_st = max(members, key=lambda s: (s['state'] == 'D', rates.get(s['pid'], 0.0), s['rss']))
             argv = self.cmdline(top_st['pid'])
@@ -2347,6 +2367,17 @@ def cmd_enable(args):
             unlink_old=False,
             migrated_outbox=copied,
         )
+    if full.get('disk_probe_enabled', True):
+        probe_target = full.get('disk_probe_path')
+        if not probe_target:
+            dm = full.get('data_mount')
+            if isinstance(dm, (list, tuple)) and len(dm) >= 2 and is_network_fstype(dm[1]):
+                probe_target = str(data_dir / '.disk-probe')
+        if probe_target:
+            try:
+                _ensure_disk_probe_file(probe_target, create_parent=True)
+            except OSError as exc:
+                sys.stderr.write(f'warning: could not initialize disk probe {probe_target}: {exc}\n')
     atomic_write(INSTALLED, source, 0o644)
     atomic_write(CONFIG, json.dumps(full, ensure_ascii=False, indent=1) + '\n', 0o600)
     _unlink_migrated_outbox(copied)
