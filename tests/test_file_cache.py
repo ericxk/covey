@@ -14,14 +14,17 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.core import file_cache, web_sync
+from covey.core import file_cache, state_adapter, web_sync
 from covey.core.state import read_json, read_object, write_json
 
 
 def no_disk():
-    """Every way to the disk the copy uses, refused: a read that gets past the copy fails the test."""
+    """Every way to the disk the copy uses, refused: a read that gets past the copy fails the test. The mode read before
+    stands for as long as the test runs (state_adapter.MODE_KEPT), however slow the machine."""
     broken = OSError("the disk hangs")
-    return [mock.patch.object(file_cache.os, "stat", side_effect=broken),
+    return [mock.patch.object(state_adapter, "MODE_KEPT", 3600.0),
+            mock.patch.object(file_cache.os, "lstat", side_effect=broken),
+            mock.patch.object(file_cache.os, "stat", side_effect=broken),
             mock.patch.object(file_cache.os, "scandir", side_effect=broken),
             mock.patch.object(builtins, "open", side_effect=broken),
             mock.patch.object(Path, "stat", side_effect=broken),
@@ -85,6 +88,24 @@ class HotPathTest(CacheCase):
         self.assertEqual(self.everything(), first)
         self.assertEqual(first[2], [".hidden.json", "a.json"])  # As Path.glob('*.json') names them.
         self.assertEqual(first[3], ["a.json"])
+
+    def test_the_mode_is_not_looked_up_again_for_each_kept_file(self):
+        """A look at state/mode.json lets the interpreter lock go: one for each of a pass's thousands of kept files kept
+        the web page's push from ever ending in a busy Bridge."""
+        file_cache.enable()
+        self.everything()
+        looked = []
+        lstat = os.lstat
+
+        def counted(path, *args, **kwargs):
+            if str(path).endswith("mode.json"):
+                looked.append(path)
+            return lstat(path, *args, **kwargs)
+
+        with mock.patch.object(os, "lstat", counted):
+            for _ in range(100):  # Six reads each: some 600 looks when each asks the disk.
+                self.everything()
+        self.assertLess(len(looked), 20)  # One a second (state_adapter.MODE_KEPT): a few on a machine that stalls.
 
     def test_this_processs_write_shows_at_once(self):
         file_cache.enable()

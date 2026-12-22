@@ -33,6 +33,7 @@ from covey.core import (
     checkpoint,
     daily_briefing,
     desk_state,
+    file_cache,
     first_import,
     inbound_ledger,
     job_archive,
@@ -79,6 +80,46 @@ class All24TablesContractTest(DualModeCase):
         state_adapter.reset_mode_cache()
         self.assertEqual(state_adapter.mode_of(state), "file")
         self.assertFalse(state_adapter.is_db_mode(state))
+
+    def test_only_a_read_of_kept_copies_goes_by_the_mode_read_a_moment_ago(self):
+        state = self.make_env("file")
+        path = state / "projects" / "p1.json"
+        mode_file = place.folder(state) / place.MODE
+        mode_file.parent.mkdir(mode=0o700, exist_ok=True)
+
+        def switch(text):
+            staged = mode_file.with_suffix(".tmp")
+            staged.write_text(text, encoding="utf-8")
+            os.replace(staged, mode_file)
+
+        def routed(read):
+            return state_router.route_path(path, read=read) is not None
+
+        file_mode, db_mode = json.dumps({"mode": "file"}), json.dumps({"mode": "db"})
+        switch(file_mode)
+        state_adapter.reset_mode_cache()
+        with mock.patch.object(state_adapter, "MODE_KEPT", 3600.0):
+            with file_cache.reading():
+                self.assertFalse(routed(read=True))
+                switch(db_mode)
+                self.assertFalse(routed(read=True))  # The mode of a moment ago, as the copies are.
+                self.assertTrue(routed(read=False))  # A write asks the disk, inside the scope too.
+                self.assertTrue(routed(read=True))  # And what it found is what the reads go by from then on.
+                switch(file_mode)
+                with file_cache.bypass():  # The read a write is based on (core/state.py read_for_write).
+                    self.assertFalse(routed(read=True))
+                switch("{")
+                with self.assertRaises(client.Unreachable):
+                    routed(read=False)
+                with self.assertRaises(client.Unreachable):  # Never the mode before, once the disk says none known.
+                    routed(read=True)
+            switch(db_mode)
+            self.assertTrue(routed(read=True))  # Outside the scope every read asks the disk.
+            switch(file_mode)
+            self.assertFalse(routed(read=True))
+        with mock.patch.object(state_adapter, "MODE_KEPT", 0.0), file_cache.reading():
+            switch(db_mode)
+            self.assertTrue(routed(read=True))
 
     def test_meta_next_seq_client_ops_and_card_sequences_quiet_invariants(self):
         state = self.make_env("db")

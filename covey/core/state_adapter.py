@@ -33,6 +33,10 @@ UNAVAILABLE = (client.Unreachable, client.Refused)
 MODE_BYTES = 64 * 1024
 _MODE_LOCK = threading.Lock()
 _MODE_CACHE: dict[str, tuple[tuple[int, int, int, int, int] | None, str]] = {}
+MODE_KEPT = 1.0  # Seconds a mode just read stands for the reads of recent_mode_of.
+_MODE_READ: dict[str, tuple[float, str]] = {}  # {state directory: (time.monotonic() as mode_of began, the mode it read)}
+# ``on``: whether this thread's reads may come from the process's copies; core/file_cache.py ``reading`` and ``bypass`` set it.
+READ_SCOPE = threading.local()
 _CLIENTS_LOCK = threading.Lock()
 _CLIENTS: dict[tuple[str, str], client.Client] = {}
 
@@ -44,6 +48,7 @@ def mode_of(state_dir: Path | str) -> str:
     OSError: what a caller does when the service does not answer) then, even when this process read a mode of it
     before: a mode switch half seen must not leave one process on the disk. Only a disk that does not answer now (EIO
     or ESTALE on a network disk) keeps the mode read before (logged)."""
+    began = time.monotonic()
     root = Path(state_dir)
     mode_file = root / place.FOLDER / place.MODE
     cache_key = os.fspath(root)
@@ -62,6 +67,7 @@ def mode_of(state_dir: Path | str) -> str:
     with _MODE_LOCK:
         cached = _MODE_CACHE.get(cache_key)
         if cached is not None and cached[0] == sig:
+            _MODE_READ[cache_key] = (began, cached[1])
             return cached[1]
     mode = "file"
     if sig is not None:
@@ -76,7 +82,21 @@ def mode_of(state_dir: Path | str) -> str:
             return _mode_unknown(cache_key, mode_file, exc)
     with _MODE_LOCK:
         _MODE_CACHE[cache_key] = (sig, mode)
+        _MODE_READ[cache_key] = (began, mode)
     return mode
+
+
+def recent_mode_of(state_dir: Path | str) -> str:
+    """``mode_of`` for a read: inside core/file_cache.py ``reading()``, where what is read may be the process's copy anyway,
+    the mode read less than MODE_KEPT seconds ago, without looking at the disk. The pages stamp thousands of kept files
+    a pass; a look at mode.json for each let the interpreter lock go each time, some 20 ms to get back in a busy
+    Bridge. Anywhere else, and for a write or the read a write is based on (``bypass``), the disk is asked: a record is
+    never written by a mode that was. A mode switch therefore reaches these reads MODE_KEPT seconds late."""
+    if getattr(READ_SCOPE, "on", None):
+        seen = _MODE_READ.get(os.fspath(state_dir))
+        if seen is not None and time.monotonic() - seen[0] < MODE_KEPT:
+            return seen[1]
+    return mode_of(state_dir)
 
 
 _DISK_NOT_ANSWERING = frozenset({errno.EIO, errno.ESTALE, errno.EINTR, errno.EAGAIN, errno.ETIMEDOUT})
@@ -87,6 +107,7 @@ def _mode_unknown(cache_key: str, mode_file: Path, exc: Exception) -> str:
     now, else client.Unreachable."""
     with _MODE_LOCK:
         cached = _MODE_CACHE.get(cache_key)
+        _MODE_READ.pop(cache_key, None)  # recent_mode_of asks again too, and is told the same.
     if cached is not None and isinstance(exc, OSError) and exc.errno in _DISK_NOT_ANSWERING:
         _LOG.warning("state mode.json unreadable at %s (%s): keeping mode %s read before", mode_file, exc, cached[1])
         return cached[1]
@@ -102,6 +123,7 @@ def reset_mode_cache() -> None:
     """Clear cached ``mode.json`` lookups (for tests switching modes or reusing directories)."""
     with _MODE_LOCK:
         _MODE_CACHE.clear()
+        _MODE_READ.clear()
 
 
 def close_clients() -> None:

@@ -6,6 +6,7 @@ behavior stays unchanged. In ``mode="db"``, only paths explicitly allowlisted by
 """
 from __future__ import annotations
 
+import functools
 import itertools
 import json
 import os
@@ -18,29 +19,40 @@ from covey.core.state_codecs import DirRoute, RouteTarget
 from covey.state import client
 
 
-def find_db_state_root(path: Path | str) -> tuple[Path, str] | None:
-    """Locate the enclosing ``state_dir`` running in ``mode="db"`` up to 4 levels above ``path``: only a level from which
-    ``path`` is one of the allowlisted state files or folders (state_codecs) can be one, so no other level's
-    ``state/mode.json`` is looked at."""
-    target = Path(path)
+@functools.lru_cache(maxsize=16384)
+def _state_levels(path: str) -> tuple[tuple[Path, str], ...]:
+    """The folders up to 4 levels above ``path`` from which it is one of the allowlisted state files or folders
+    (state_codecs), nearest first, each with ``path`` relative to it. The path's text alone decides, so it is kept: the
+    pages ask of the same few thousand paths on every pass."""
+    levels: list[tuple[Path, str]] = []
     parts: list[str] = []
-    cursor = target
+    cursor = Path(path)
     for _ in range(4):
         parent = cursor.parent
         if parent == cursor:
             break
         parts.append(cursor.name)
         rel = "/".join(reversed(parts))
-        if ((codecs.classify_state_relpath(rel) is not None or codecs.classify_state_dir(rel) is not None)
-                and adapter.is_db_mode(parent)):
-            return parent, rel
+        if codecs.classify_state_relpath(rel) is not None or codecs.classify_state_dir(rel) is not None:
+            levels.append((parent, rel))
         cursor = parent
+    return tuple(levels)
+
+
+def find_db_state_root(path: Path | str, read: bool = False) -> tuple[Path, str] | None:
+    """Locate the enclosing ``state_dir`` running in ``mode="db"`` above ``path``: only a level from which ``path`` is one
+    of the allowlisted state files or folders can be one (``_state_levels``), so no other level's ``state/mode.json`` is
+    looked at. ``read``: only to read ``path``, so by state_adapter.recent_mode_of."""
+    for state_dir, rel in _state_levels(os.fspath(path)):
+        if adapter.recent_mode_of(state_dir) == "db" if read else adapter.is_db_mode(state_dir):
+            return state_dir, rel
     return None
 
 
-def route_path(path: Path | str) -> tuple[Path, RouteTarget] | None:
-    """Return ``(state_dir, RouteTarget)`` when ``path`` is an allowlisted DB-mode state file, else ``None``."""
-    found = find_db_state_root(path)
+def route_path(path: Path | str, read: bool = False) -> tuple[Path, RouteTarget] | None:
+    """Return ``(state_dir, RouteTarget)`` when ``path`` is an allowlisted DB-mode state file, else ``None``; ``read`` as
+    ``find_db_state_root``."""
+    found = find_db_state_root(path, read)
     if found is None:
         return None
     state_dir, rel_posix = found
@@ -48,9 +60,10 @@ def route_path(path: Path | str) -> tuple[Path, RouteTarget] | None:
     return (state_dir, target) if target is not None else None
 
 
-def route_directory(directory: Path | str) -> tuple[Path, DirRoute] | None:
-    """Return ``(state_dir, DirRoute)`` when ``directory`` is an allowlisted DB-mode state folder, else ``None``."""
-    found = find_db_state_root(directory)
+def route_directory(directory: Path | str, read: bool = False) -> tuple[Path, DirRoute] | None:
+    """Return ``(state_dir, DirRoute)`` when ``directory`` is an allowlisted DB-mode state folder, else ``None``; ``read``
+    as ``find_db_state_root``."""
+    found = find_db_state_root(directory, read)
     if found is None:
         return None
     state_dir, rel_posix = found
@@ -1127,7 +1140,7 @@ def _write_target(state_dir: Path, target: RouteTarget, value) -> None:
 
 def read_routed_json(path: Path | str) -> tuple[bool, object]:
     """Read an allowlisted DB-mode state file as decoded JSON. Raises ``FileNotFoundError`` when absent."""
-    routed = route_path(path)
+    routed = route_path(path, read=True)
     if routed is None:
         return False, None
     state_dir, target = routed
@@ -1149,7 +1162,7 @@ def write_routed_json(path: Path | str, value) -> bool:
 
 def read_routed_text(path: Path | str) -> tuple[bool, str]:
     """Read raw text for allowlisted DB-mode state files (verbatim for ``verified_results``)."""
-    routed = route_path(path)
+    routed = route_path(path, read=True)
     if routed is None:
         return False, ""
     state_dir, target = routed
@@ -1350,7 +1363,7 @@ def list_routed_directory(
     columns: str = "full",
 ) -> list[tuple[Path, dict]] | None:
     """List ``(virtual_path, record_dict)`` for an allowlisted DB-mode folder, or ``None`` if not DB-routed."""
-    routed = route_directory(directory)
+    routed = route_directory(directory, read=True)
     if routed is None:
         return None
     state_dir, route = routed

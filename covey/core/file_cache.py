@@ -29,7 +29,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import state_router, storage_watch
+from covey.core import state_adapter, state_router, storage_watch
 
 LOG = logging.getLogger(__name__)
 ERROR_LOG_INTERVAL = 60.0  # Rate-limit background refresh and write-hook warning logs.
@@ -76,7 +76,7 @@ RELOAD_MOST = 200  # Files of a folder that changed read again in one round at m
 # read once and kept by the page), nor a gzipped file.
 SKIPPED_FOLDERS = frozenset({"traces", "checkpoints"})
 
-_scope = threading.local()  # ``on``: None (the disk), KEEP (the copy, and keep what is read) or PEEK (the copy, keep nothing new).
+_scope = state_adapter.READ_SCOPE  # ``on``: None (the disk), KEEP (the copy, and keep what is read) or PEEK (the copy, keep nothing new).
 KEEP, PEEK = "keep", "peek"
 _cache = None  # The Cache while enabled.
 _tokens = itertools.count(1)
@@ -714,7 +714,7 @@ def state():
 
 def stamp(path):
     """(inode, mtime_ns, size) of the file or folder at ``path``, None when there is none."""
-    if state_router.route_path(path) is not None:
+    if state_router.route_path(path, read=True) is not None:
         try:
             handled, text = state_router.read_routed_text(path)
         except FileNotFoundError:

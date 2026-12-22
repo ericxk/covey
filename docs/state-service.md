@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | `covey.sqlite`、`covey.sqlite-wal` | 本地盘模式服务 | 本地盘模式的 SQLite 主库与 WAL（23 张业务表 + `meta` 表）；网络盘模式下主库位于 `--local-dir` 指定的本机持久盘 |
 | `replica/epochs/` | 网络盘模式服务 | 不可变 `ep-<E>.claim`、预分配 4096B 双槽 `ep-<E>.hb.{0,1}` 与各纪元 `manifest.json` / `snapshots/` / `wal/` |
-| `mode.json` | 服务（缺了时建成 `file`） | `{"mode": "file"或"db", "flip_hold", "mode_epoch"}`；记录归文件还是归库的唯一真相源 |
+| `mode.json` | 服务（缺了时建成 `file`） | `{"mode": "file"或"db", "flip_hold", "mode_epoch"}`；记录归文件还是归库的唯一真相源。写入和写入前的读每次现查；网页和看板读内存副本时（`file_cache.reading()`）沿用最多 1 秒前查到的模式（`state_adapter.MODE_KEPT`），所以切换模式后要等满 1 秒，才能当作所有读都换过来了 |
 | `meta.json` | 服务 | 表版本与 `generation`，给拉起方检查避免旧代码误开新表 |
 | `service.json` | 服务 | 正在运行的服务进程号、socket、锁目录、本机主库目录、日志目录与版本 |
 | `stopped.json` | `covey state stop` | 停用标记：有它时谁都不拉起 |
