@@ -2474,7 +2474,9 @@ def rules_of(ctx, job) -> str:
         record = projects.read_record(ctx.state_dir, found.id) if found is not None else {}
     except (OSError, ValueError):
         return ""
-    return lead_rules(record.get("style"), noted=_noted(ctx), state_dir=ctx.state_dir) if record else ""
+    if not record:
+        return ""
+    return role_rules.with_addition(lead_rules(record.get("style"), noted=_noted(ctx)), ctx.state_dir, "lead", job=job)
 
 
 def pack_sent(state_dir, project_id, job, session_id) -> dict | None:

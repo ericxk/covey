@@ -11,8 +11,8 @@ a local fake model service):
   turn. A change there would cost the whole conversation's cache (the system prompt is its prefix), so the session keeps
   its own text (``pinned_text``, under ``<topic>/rules-text/``) through in-turn compactions (whose follow-up steps already
   rebuilt the cache with the pinned prefix) and ``compact_first``, switching only after an idle compaction between turns
-  (``compacted.json``) and once the owner changed what he adds to a role's rules (``additions_changed``), and is told a newer
-  one as below.
+  (``compacted.json``) and once what the owner adds to a role's rules is not what its own text was made with
+  (``additions_changed``), and is told a newer one as below.
 - ``"compaction"`` (Claude Code: ``--append-system-prompt`` on every invocation): a session keeps the system prompt of its
   first invocation, until a compaction renders it again from the invocation's own.
 - ``""`` (Codex: a new thread's ``developerInstructions``): kept in the thread's history from its start, through a
@@ -32,6 +32,9 @@ changed them, the memory's 规矩 grew). ``plan`` says what the turn's message c
   message says once (``REVERT_HEAD``) that the version told is over and the system prompt's holds again, else the last
   word the conversation has is B's. The record forgets the override only once that turn ended well (``record``), so a
   turn that failed tells it again.
+- ``RENEWED``: the system prompt takes the turn's version in place of the session's own (``TAKEN``) after a message told it
+  another (A, then B, now C at the system level): the message says once (``RENEWED_HEAD``) that the system prompt's is the
+  newest and stands for the one told. Never REVERT_HEAD's words: what B added is in C as a rule, not over.
 
 ``intact``: no compaction in the previous turn (``compactions``) or before this one (``compact_first``), no fall of the
 previous turn's ``context_tokens`` by more than ``DROP`` from the one before (a compaction no event said), the previous
@@ -40,9 +43,10 @@ override. A lead's state pack says only what changed while it holds (app/project
 whole when it does not.
 
 The record, ``<state>/topics/<topic>/rules-sent.json`` ({"v":2,"sessions":{"<harness>:<session_id>":{"system",
-"override","turns","binding"}}}), is written only after a turn that ended well (``settle``): ``system`` the version the
-session has at the system level (its baseline), ``override`` the version a message told it since, the last word it has
-('' when none, or when a REVERT turn said the baseline holds again). A fork's first turn reads its
+"override","turns","binding","added"}}}), is written only after a turn that ended well (``settle``): ``system`` the version the
+session has at the system level (its baseline), ``added`` what the owner adds to a role's rules that is in it (role to its
+sha12, as the text was put together: core/role_rules.py ``with_addition``), ``override`` the version a message told it since,
+the last word it has ('' when none, or when a REVERT turn said the baseline holds again). A fork's first turn reads its
 source's record; a ↩️ 回退 (``forget``) and a 🔁 换配置 (``binding``) count as none. A session with no system rules (one from
 before, or the switch off) gets its rules in each resumed turn's message, as before.
 
@@ -62,8 +66,9 @@ from covey.core.jobs import job_key, job_path, read_job_record
 from covey.core.locks import resource_lock
 from covey.core.state import Unreadable, read_object, update_json
 
-SYSTEM, OVERRIDE, REVERT = "system", "override", "revert"
-MODES = (SYSTEM, OVERRIDE, REVERT)
+SYSTEM, OVERRIDE, REVERT, RENEWED = "system", "override", "revert", "renewed"
+MODES = (SYSTEM, OVERRIDE, REVERT, RENEWED)
+TOLD_OVER = (REVERT, RENEWED)  # Its message says the version one told before is over (``told_over``).
 FULL = "full"  # What a turn without system rules sends (its job record's ``rules_sent``), as before.
 N_FULL = 8  # Turns after an override before it is told again.
 DROP = 0.3  # The previous turn's context this much smaller than the one before: a compaction no event said.
@@ -88,6 +93,9 @@ TOLD_CHANGES = "；之前消息里发过的那份更新（v{told}）整份不再
 # A to B to A: the version a message told is over, the system prompt's holds again (``REVERT``).
 REVERT_HEAD = ("[Bridge 规则恢复（v{version}）：之前消息里发过的那份 Bridge 规则更新（v{told}）已结束，"
                "恢复按系统提示里的 Bridge 规则做；那份更新里新增或改动的条款都不再适用]")
+# The system prompt's rules are the newest now, what the version told said among them (``RENEWED``).
+RENEWED_HEAD = ("[Bridge 规则更新（v{version}）：系统提示里的 Bridge 规则已整份换成现在的最新版，"
+                "之前消息里发过的那份更新（v{told}）已被它取代，一律按系统提示里的做]")
 CHANGES_GONE = "不再适用（系统提示里的这几条作废）："
 CHANGES_NEW = "新增或改成："
 CHANGES_SHARE = 0.3  # Of the turn's rules, in characters of the changed lines: past it they are told whole.
@@ -108,7 +116,7 @@ def version(text: str) -> str:
 
 @dataclasses.dataclass(frozen=True)
 class Plan:
-    """A turn's rules: ``mode`` (SYSTEM or OVERRIDE) and why (``reason``), their version (``current``), the Harness's
+    """A turn's rules: ``mode`` (MODES) and why (``reason``), their version (``current``), the Harness's
     ``refresh``, whether the conversation is ``intact`` since the previous turn, the session's record as it stood."""
     mode: str
     reason: str
@@ -120,6 +128,7 @@ class Plan:
     # at the system level in place of the turn's, so its prompt's prefix, and its cache, stay as they were; '' none.
     pinned: str = dataclasses.field(default="", repr=False)
     text: str = dataclasses.field(default="", repr=False)  # The turn's rules, kept for the session when it takes them.
+    added: tuple = ()  # What the owner adds that is in ``text``: (role, its sha12) of each.
 
     @property
     def told(self) -> str:
@@ -233,38 +242,41 @@ def pinned_text(ctx, job, found: dict) -> str:
 
 
 def decide(ctx, job, session_id, *, current: str, refresh: str, previous: dict | None,
-           before: dict | None, text: str = "") -> tuple[str, str, bool]:
-    """(mode, reason, intact) of the turn whose rules (``text``) are of version ``current`` on a Harness of ``refresh``;
+           before: dict | None, added: dict | None = None) -> tuple[str, str, bool]:
+    """(mode, reason, intact) of the turn whose rules are of version ``current``, with ``added`` of the owner's in them
+    (core/role_rules.py with_addition; None: not known), on a Harness of ``refresh``;
     ``previous`` the topic's last turn's job record before this one and ``before`` the one before that (None: none).
     A Harness that reads them again at every turn keeps a session's own (``pinned_text``) at the system level: its
     prompt's prefix stays the same, and its cache with it; it takes the turn's in a new session, when it has none kept,
     and after an idle compaction between turns (``idle_compacted``: no post-compaction turn has warmed the cache yet),
     or when the owner changed what he adds to a role's rules (``additions_changed``), else keeps the pinned prefix and is told
-    them as any other (OVERRIDE). A turn whose session needs nothing of its rules but was told another version by a message since (A, then B, now A) is told that one is over (REVERT)."""
+    them as any other (OVERRIDE). A turn whose session needs nothing of its rules but was told another version by a message
+    since is told that one is over: the session is back on its own (A, then B, now A: REVERT), or takes the turn's at the
+    system level (now C: RENEWED)."""
     mode, reason, held = _decide(ctx, job, session_id, current=current, refresh=refresh, previous=previous, before=before,
-                                 text=text)
-    told = entry(ctx, job, session_id).get("override")
+                                 added=added)
+    found = entry(ctx, job, session_id)
+    told = found.get("override")
     if mode == SYSTEM and told and told != current:
-        return REVERT, reason or "reverted", held
+        return (REVERT, reason or "reverted", held) if found.get("system") == current else (RENEWED, reason, held)
     return mode, reason, held
 
 
-def additions_changed(state_dir, kept: str, text: str) -> bool:
-    """Whether what the owner adds to a role's rules (core/role_rules.py) is not the same in a session's own rules ``kept`` as
-    in the turn's ``text``: one changed, new or taken away. Read off the two texts, not by the role: one whose rules carry no
-    addition (an outside chat's) has none to change."""
-    for role, head in role_rules.HEADS.items():
-        added = role_rules.block(state_dir, role)
-        if added and added in text:
-            if added not in kept:
-                return True
-        elif head in kept and head not in text:
-            return True
-    return False
+def additions_changed(found: dict, kept: str, added: dict | None) -> bool:
+    """Whether what the owner adds to a role's rules is not the same in the session's own (``found``, its record) as in the
+    turn's (``added``): one changed, new or taken away. By what each text was put together with, never by looking for one in
+    a text (a cut tail is still found in the whole, and a noted rule may quote a head); one whose rules carry none (an outside
+    chat's) has none to change. A record from before the field, whose own rules are ``kept``: only by whether either has any,
+    once, for the turn's are recorded then."""
+    if added is None:
+        return False
+    if isinstance(found.get("added"), dict):
+        return found["added"] != added
+    return bool(added) or any(head in kept for head in role_rules.HEADS.values())
 
 
 def _decide(ctx, job, session_id, *, current: str, refresh: str, previous: dict | None,
-            before: dict | None, text: str) -> tuple[str, str, bool]:
+            before: dict | None, added: dict | None) -> tuple[str, str, bool]:
     found = entry(ctx, job, session_id)
     held, why = intact(ctx, previous, before, found)
     if not session_id and not (getattr(ctx, "options", None) or {}).get("fork_session"):
@@ -280,7 +292,7 @@ def _decide(ctx, job, session_id, *, current: str, refresh: str, previous: dict 
             return SYSTEM, "reread", held  # Nothing kept: the turn's go there, and are kept from now on.
         if between_turns:
             return SYSTEM, "refresh", held  # Compacted between turns with no post-compaction cache to keep.
-        if text and additions_changed(ctx.state_dir, kept, text):
+        if additions_changed(found, kept, added):
             return SYSTEM, "role_rules_changed", held  # His own words: worth the cache once, in place of two versions of them.
     if found.get("system") == current:
         return SYSTEM, "", held
@@ -290,20 +302,20 @@ def _decide(ctx, job, session_id, *, current: str, refresh: str, previous: dict 
 
 
 def plan(ctx, job, session_id, *, current: str, refresh: str, previous: dict | None, before: dict | None) -> str:
-    """The turn's mode (``decide``): SYSTEM, OVERRIDE or REVERT."""
+    """The turn's mode (``decide``), one of MODES."""
     return decide(ctx, job, session_id, current=current, refresh=refresh, previous=previous, before=before)[0]
 
 
 def make(ctx, job, session_id, *, current: str, refresh: str, previous: dict | None, before: dict | None,
-         text: str = "") -> Plan:
+         text: str = "", added: dict | None = None) -> Plan:
     """``decide`` as a Plan, with the session's record, and on a Harness that reads them again the session's own rules
-    to keep at the system level (``pinned``: '' when the turn's, ``text``, go there)."""
+    to keep at the system level (``pinned``: '' when the turn's, ``text`` with ``added`` in it, go there)."""
     mode, reason, held = decide(ctx, job, session_id, current=current, refresh=refresh, previous=previous, before=before,
-                                text=text)
+                                added=added)
     found = entry(ctx, job, session_id)
     keep = refresh == REREAD and reason not in TAKEN and found.get("system") != current
     return Plan(mode, reason, current, refresh, held, found, pinned=pinned_text(ctx, job, found) if keep else "",
-                text=text)
+                text=text, added=tuple((added or {}).items()))
 
 
 def system_text(found, rules: str) -> str:
@@ -312,8 +324,7 @@ def system_text(found, rules: str) -> str:
 
 
 def mode_of(job) -> str:
-    """The mode of ``job``'s turn (its ``rules_plan``): SYSTEM, OVERRIDE, REVERT, or FULL without one (its rules in its
-    message)."""
+    """The mode of ``job``'s turn (its ``rules_plan``): one of MODES, or FULL without one (its rules in its message)."""
     found = getattr(job, "rules_plan", None)
     return found.mode if isinstance(found, Plan) else FULL
 
@@ -360,9 +371,10 @@ def override(text: str, current: str, base: str = "", told: str = "") -> str:
     return "\n".join((head, *((CHANGES_GONE, *gone) if gone else ()), *((CHANGES_NEW, *added) if added else ())))
 
 
-def revert(found: Plan) -> str:
-    """What a REVERT turn's message says (REVERT_HEAD): the version told is over, the system prompt's holds again."""
-    return REVERT_HEAD.format(version=found.current, told=found.told)
+def told_over(found: Plan) -> str:
+    """What a TOLD_OVER turn's message says: the version told is over, the system prompt's holds again (REVERT_HEAD) or is the
+    newest now (RENEWED_HEAD)."""
+    return (REVERT_HEAD if found.mode == REVERT else RENEWED_HEAD).format(version=found.current, told=found.told)
 
 
 def system_base(ctx, job, found) -> str:
@@ -399,7 +411,7 @@ def record(ctx, job, session_id, found: Plan, *, compacted: bool = False) -> Non
         sessions = saved.get("sessions") if isinstance(saved.get("sessions"), dict) else {}
         item = dict(sessions.get(_key(harness, session_id)) or base)
         if renewed:
-            item = {"system": found.current, "override": "", "turns": 0}
+            item = {"system": found.current, "added": dict(found.added), "override": "", "turns": 0}
         elif found.mode == OVERRIDE:
             item.update(override=found.current, turns=0)
         elif found.mode == REVERT:

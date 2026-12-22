@@ -196,6 +196,8 @@ class Runs:
         turn by turn is ``_turn_tail``'s. ``system``: the rules at the system level (app/memory/rules_sent.py), the same text at
         every turn of the topic: no recent topics and no library index (a new session's message has them,
         ``_background``), and the butler's or a lead's own rules at their end (app/butler/butler.py family_rules)."""
+        if job is not None:
+            job.rules_added = {}  # What the owner adds to them, as each piece is put in (core/role_rules.py with_addition).
         text = self._rules_text(ctx, job, fresh=fresh and not system, library=not system)
         extra = "\n\n".join(part for part in ((self._system_notes(ctx, job), family_rules(ctx, job, self.harness))
                                                 if system and job is not None else ()) if part)
@@ -288,9 +290,7 @@ class Runs:
             butler=is_butler,
         )
         if not proxy_topic(ctx):
-            style = role_rules.block(ctx.state_dir, role_rules.REPLY_STYLE)
-            if style:
-                text = f"{text}\n\n{style}"
+            text = role_rules.with_addition(text, ctx.state_dir, role_rules.REPLY_STYLE, job=job, gap="\n\n")
         return text
 
     @staticmethod
@@ -1069,14 +1069,15 @@ class Runs:
         elif rules_session:
             # The session has the rules at the system level (app/memory/rules_sent.py): an older version of them is told the
             # turn's whole, which replaces the Bridge's rules there and any version a message told before; a session told
-            # another version and back on its own again hears once that the one told is over.
+            # another version hears once that the one told is over when it is back on its own, or that the system prompt's
+            # took its place when that is the newest now.
             mode = rules_sent.mode_of(job)
             if mode == rules_sent.OVERRIDE:
                 # The butler's and a lead's turn is told only what changed when it is little (rules_sent.changes).
                 base = rules_sent.system_base(ctx, job, job.rules_plan) if self.slim(ctx, job) else ""
                 prompt += "\n\n" + rules_sent.override(rules, job.rules_plan.current, base, job.rules_plan.told)
-            elif mode == rules_sent.REVERT:
-                prompt += "\n\n" + rules_sent.revert(job.rules_plan)
+            elif mode in rules_sent.TOLD_OVER:
+                prompt += "\n\n" + rules_sent.told_over(job.rules_plan)
         elif not proxy_topic(ctx):
             # A 代答 topic's batch prompts carry its rules each turn (core/proxy.py batch_prompt): nothing appended.
             # Sessions without the rules at system level (older ones, or no such channel); their original prompts may still describe the tool repository as the
@@ -1122,13 +1123,13 @@ class Runs:
                            if record.get("job_id") != job.job_id and record.get("status") not in RUNNING), 2)
             previous, before = ([*done] + [None, None])[:2]
             return rules_sent.make(ctx, job, session_id, current=current, refresh=rules_sent.refresh_of(caps),
-                                   previous=previous, before=before, text=rules)
+                                   previous=previous, before=before, text=rules, added=getattr(job, "rules_added", None))
         except Exception as exc:  # noqa: BLE001 - the turn tells its rules whole
             self.runtime.log(f"rules plan of job=#{job.job_id} unavailable: {type(exc).__name__}")
             return rules_sent.Plan(rules_sent.OVERRIDE, "unreadable", current, rules_sent.refresh_of(caps), False)
 
     def _note_rules(self, ctx: BridgeContext, job: ReplyJob, *, fresh: bool) -> None:
-        """What the turn did with its rules on its job record (``rules_sent``: system, override, revert, or full for rules in
+        """What the turn did with its rules on its job record (``rules_sent``: rules_sent.MODES, or full for rules in
         the message; ``rules_sent_reason`` with a plan, app/memory/rules_sent.py decide): none for a 代答 topic. A failure is a
         line in the log."""
         if proxy_topic(ctx):

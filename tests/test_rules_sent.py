@@ -25,7 +25,7 @@ from covey.app.project import project_lead
 from covey.app.memory import rules_sent
 from covey.app.proxy import owner_send
 from covey.app.prompts import USAGE_NOTE, butler_message, butler_rules
-from covey.app.memory.rules_sent import OVERRIDE, REVERT, SYSTEM
+from covey.app.memory.rules_sent import OVERRIDE, RENEWED, REVERT, SYSTEM
 from covey.app.turns.sessions import mark_system_rules
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
@@ -36,7 +36,7 @@ from covey.core.harness import LEAD, READ, TOOL_LIMIT, RunResult
 from covey.core.jobs import job_path, read_job_record
 from covey.core.protocol import COMPACT_STEP
 from covey.core.session_guard import finish_native_session
-from covey.core.state import write_json
+from covey.core.state import read_object, write_json
 from covey.core.trace import ToolTrace
 
 TOPIC = "a" * 32
@@ -174,7 +174,7 @@ class RevertTest(Case):
         found = rules_sent.make(self.ctx, self.job(), SID, current="A", refresh="compaction", previous={"status": "done"},
                                 before=None)
         self.assertEqual((found.mode, found.told), (REVERT, "B"))
-        said = rules_sent.revert(found)
+        said = rules_sent.told_over(found)
         self.assertEqual(said, rules_sent.REVERT_HEAD.format(version="A", told="B"))
         self.assertIn("vB", said)
         self.assertIn("恢复按系统提示里的 Bridge 规则做", said)
@@ -465,9 +465,17 @@ class RunsTest(Case):
         role_rules.save(self.state, role_rules.REPLY_STYLE, "- 先报结论，再列依据。")
         third, request = self.turn(app, backend, 3, SID)
         self.end(third)
-        self.assertEqual((third.rules_plan.mode, third.rules_plan.reason), (REVERT, "role_rules_changed"))
+        # The system prompt has the newest now, the 规矩 noted among it: never said to be over.
+        self.assertEqual((third.rules_plan.mode, third.rules_plan.reason), (RENEWED, "role_rules_changed"))
+        self.assertNotIn("都不再适用", request.prompt)
+        self.assertIn(rules_sent.RENEWED_HEAD.format(version=third.rules_plan.current, told=second.rules_plan.current), request.prompt)
         self.assertIn("- 先报结论，再列依据。", request.instructions)
         self.assertIn("回复用户用中文", request.instructions)
+        role_rules.save(self.state, role_rules.REPLY_STYLE, "- 先报结论")  # Its tail cut: still found in the whole of before.
+        cut, request = self.turn(app, backend, 30, SID)
+        self.end(cut)
+        self.assertEqual(cut.rules_plan.reason, "role_rules_changed")
+        self.assertNotIn("再列依据", request.instructions)
         renewed = request.instructions
         fourth, request = self.turn(app, backend, 4, SID)
         self.assertEqual((fourth.rules_plan.mode, request.instructions), (SYSTEM, renewed))
@@ -511,36 +519,94 @@ class RunsTest(Case):
 
 
 class AdditionsTest(unittest.TestCase):
-    """``additions_changed`` over the store both ways it is kept (docs/state-service.md)."""
+    """What the owner adds to a role's rules, changed while a session on a Harness that reads its rules again at every turn is
+    in use, over the store both ways it is kept (docs/state-service.md): by what each turn's rules were made with."""
 
-    def check(self, state):
-        lead = "基础规则\n" + role_rules.HEADS["lead"] + "（更早一版的说明）\n- 旧做法。"
+    LEAD = "基础规则"
+
+    def session(self, state):
+        """turn(number, base) of a lead's session: its rules put together as app/project/project_lead.py does, planned, and
+        recorded as a turn that ended well; its Plan."""
         ctx = make_context(state.parent, state_dir=state, topic_id=TOPIC, model="m",
                            history_path=state / "topics" / TOPIC / "history.jsonl")
         write_topic(state, {"binding_revision": 1, "chat_id": "oc"}, topic_id=TOPIC)
-        job = make_job(job_id=1, message_id="om1", topic_id=TOPIC, chat_id="oc", result_backend="agy")
 
-        def make(text):
-            return rules_sent.make(ctx, job, SID, current=rules_sent.version(text), refresh=rules_sent.REREAD,
-                                   previous={"status": "done"}, before=None, text=text)
+        def turn(number, base=self.LEAD, sid=SID):
+            job = make_job(job_id=number, message_id=f"om{number}", topic_id=TOPIC, chat_id="oc", result_backend="agy")
+            text = role_rules.with_addition(base, state, "lead", job=job)
+            plan = rules_sent.make(ctx, job, sid, current=rules_sent.version(text), refresh=rules_sent.REREAD,
+                                   previous={"status": "done"} if sid else None, before=None, text=text,
+                                   added=getattr(job, "rules_added", {}))
+            rules_sent.record(ctx, job, SID, plan)
+            return plan
+        return turn, lambda: rules_sent.entry(ctx, make_job(job_id=0, message_id="om0", topic_id=TOPIC, chat_id="oc",
+                                                            result_backend="agy"), SID)
 
-        rules_sent.record(ctx, job, SID, rules_sent.Plan(SYSTEM, "new_session", rules_sent.version(lead), rules_sent.REREAD, text=lead))
-        self.assertEqual(rules_sent.entry(ctx, job, SID)["system"], rules_sent.version(lead))
-        role_rules.save(state, "lead", "- 旧做法。")
-        again = "基础规则\n" + role_rules.block(state, "lead")
-        plan = make(again)  # An earlier release's words around the same addition: how far it goes changed, so it is taken too.
-        self.assertEqual((plan.mode, plan.reason, plan.pinned), (SYSTEM, "role_rules_changed", ""))
-        rules_sent.record(ctx, job, SID, plan)
-        self.assertEqual(make(again).reason, "")
-        other = make("基础规则多了一条\n" + role_rules.block(state, "lead"))
-        self.assertEqual((other.mode, other.pinned), (OVERRIDE, again))
-        self.assertEqual(rules_sent.entry(ctx, job, SID)["system"], rules_sent.version(again))
+    def both(self, check):
+        for name, home in (("files", file_home), ("database", db_home)):
+            with self.subTest(records=name):
+                check(home(self).state)
 
-    def test_with_the_records_in_files(self):
-        self.check(file_home(self).state)
+    def test_any_change_of_it_is_taken_once(self):
+        def check(state):
+            turn, entry = self.session(state)
+            role_rules.save(state, "lead", "- 先说结论。\n- 别用表格。\n- 一次说完，除非我问。")
+            turn(1, sid=None)
+            for number, text in enumerate(("- 先说结论。\n- 别用表格。",  # Its tail cut: still found in the whole of before.
+                                           "- 先说结论。\n- 别用表", "- 别用表", "- 别用表格。\n- 先说结论。", "", "- 先说结论。"), 2):
+                role_rules.save(state, "lead", text)
+                plan = turn(number * 10)
+                self.assertEqual((plan.mode, plan.reason, plan.pinned), (SYSTEM, "role_rules_changed", ""), text)
+                self.assertEqual(entry()["system"], plan.current)
+                self.assertEqual((turn(number * 10 + 1).mode, turn(number * 10 + 2).reason), (SYSTEM, ""))  # Once.
+        self.both(check)
 
-    def test_with_the_records_in_the_database(self):
-        self.check(db_home(self).state)
+    def test_a_noted_rule_that_quotes_its_head_is_no_change_of_it(self):
+        def check(state):
+            turn, _ = self.session(state)
+            quoting = f"{self.LEAD}\n- 规矩：{role_rules.HEADS['lead']}里的每条都要照做"
+            turn(1, quoting, sid=None)
+            plan = turn(2)  # The noted rule is gone, the owner never added anything: told as any other change, the cache kept.
+            self.assertEqual((plan.mode, plan.reason), (OVERRIDE, "changed"))
+        self.both(check)
+
+    def test_a_session_from_before_the_field_takes_the_turns_once(self):
+        def check(state):
+            turn, entry = self.session(state)
+            role_rules.save(state, "lead", "- 旧做法。")
+            turn(1, sid=None)
+            where = rules_sent.path(state, TOPIC)
+            saved = read_object(where)
+            for item in saved["sessions"].values():
+                item.pop("added")  # As a release before the field wrote it.
+            write_json(where, saved)
+            plan = turn(2, "基础规则变了")
+            self.assertEqual((plan.mode, plan.reason), (SYSTEM, "role_rules_changed"))
+            self.assertEqual(turn(3, "基础规则又变了").mode, OVERRIDE)
+        self.both(check)
+
+    def test_the_system_prompt_renewed_never_says_the_version_told_no_longer_applies(self):
+        """A at the system level, a rule noted (B, told in a message), then his addition changed (C at the system level, B's
+        rule in it): "那份更新里新增或改动的条款都不再适用" would take the noted rule back. Only A again does."""
+        def check(state):
+            turn, entry = self.session(state)
+            role_rules.save(state, "lead", "- 做法一。")
+            turn(1, sid=None)
+            told = turn(2, "基础规则\n- 规矩：上线前先问我")
+            self.assertEqual(told.mode, OVERRIDE)
+            role_rules.save(state, "lead", "- 做法二。")
+            plan = turn(3, "基础规则\n- 规矩：上线前先问我")
+            self.assertEqual((plan.mode, plan.reason, plan.told), (RENEWED, "role_rules_changed", told.current))
+            said = rules_sent.told_over(plan)
+            self.assertIn(f"v{told.current}", said)
+            self.assertNotIn("不再适用", said)
+            self.assertEqual(entry()["override"], "")
+            self.assertEqual(turn(4, "基础规则\n- 规矩：上线前先问我").mode, SYSTEM)  # Said once.
+            turn(5, "基础规则")  # Told that the rule is gone ...
+            back = turn(6, "基础规则\n- 规矩：上线前先问我")  # ... and noted again: its own once more.
+            self.assertEqual(back.mode, REVERT)
+            self.assertIn("都不再适用", rules_sent.told_over(back))
+        self.both(check)
 
 
 class ChannelTest(unittest.TestCase):

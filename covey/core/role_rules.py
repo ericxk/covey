@@ -68,10 +68,16 @@ def block(state_dir, role: str) -> str:
     return f"{HEADS[role]}{note}\n{text}" if text else ""
 
 
-def with_addition(rules: str, state_dir, role: str) -> str:
-    """``rules`` (the role's own) and, after them, the owner's addition (``block``) when there is one."""
+def with_addition(rules: str, state_dir, role: str, *, job=None, gap: str = "\n") -> str:
+    """``rules`` (the role's own) and, after them, the owner's addition (``block``) when there is one. ``job``: the turn they
+    are for, which keeps what was added to its rules (``rules_added``: role to the ``sha`` of its block), so whoever asks
+    whether that changed since the session took its own (app/memory/rules_sent.py) never looks for it in the text."""
     added = block(state_dir, role) if state_dir else ""
-    return f"{rules}\n{added}" if added else rules
+    if not added:
+        return rules
+    if job is not None:
+        job.rules_added = {**(getattr(job, "rules_added", None) or {}), role: sha(added)[:12]}
+    return f"{rules}{gap}{added}"
 
 
 def save(state_dir, role: str, text: str, *, now: float | None = None, base: str | None = None) -> dict:

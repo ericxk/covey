@@ -721,9 +721,10 @@ def ask_of(ctx, harness):
     return ask_words(backend_capabilities(getattr(harness, "backend", None), ctx)) if harness is not None else None
 
 
-def own_rules(ctx, ask=None) -> str:
-    """The butler's rules as its Harness asks (``butler_rules``), then what the owner added to them (core/role_rules.py)."""
-    return role_rules.with_addition(butler_rules(ask), ctx.state_dir, "butler")
+def own_rules(ctx, ask=None, job=None) -> str:
+    """The butler's rules as its Harness asks (``butler_rules``), then what the owner added to them (core/role_rules.py, which
+    ``job`` keeps note of)."""
+    return role_rules.with_addition(butler_rules(ask), ctx.state_dir, "butler", job=job)
 
 
 def family_rules(ctx, job, harness=None) -> str:
@@ -735,7 +736,7 @@ def family_rules(ctx, job, harness=None) -> str:
         return ""
     if traits is contract.LEAD:
         return project_lead.rules_of(ctx, job)
-    return own_rules(ctx, ask_of(ctx, harness))
+    return own_rules(ctx, ask_of(ctx, harness), job)
 
 
 def digest_note(ctx, job, key, track, note, log, *, whole=False) -> str:
