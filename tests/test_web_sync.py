@@ -1063,12 +1063,14 @@ class StuckTest(WebCase):
         def step():
             until = time.monotonic() + 10
             seen.append(self.runtime.web_sync_health["loops"]["push"])
-            while seen[-1]["step_seconds"] <= 0.3 and time.monotonic() < until:
-                time.sleep(0.05)
-                seen.append(self.runtime.web_sync_health["loops"]["push"])
-            with mock.patch.object(doctor, "WEB_SYNC_UNFINISHED_SECONDS", 0.3):
-                rows.append(doctor.web_sync_row({}, {"web_sync": self.runtime.web_sync_health}))
-            self.runtime.shutdown.set()
+            try:
+                while seen[-1]["step_seconds"] <= 0.3 and time.monotonic() < until:
+                    time.sleep(0.05)
+                    seen.append(self.runtime.web_sync_health["loops"]["push"])
+                with mock.patch.object(doctor, "WEB_SYNC_UNFINISHED_SECONDS", 0.3):
+                    rows.append(doctor.web_sync_row({}, {"web_sync": self.runtime.web_sync_health}))
+            finally:  # A step that fails is done again: without this a wrong field would run for ever, not fail.
+                self.runtime.shutdown.set()
         with mock.patch.object(app_web, "STUCK_SECONDS", 0.2):
             self.sync.loop("push", step, lambda: 0.01, lambda: self.fail("reset"), time.monotonic)
         ran = [one["step_seconds"] for one in seen]
