@@ -3,6 +3,7 @@ transcripts and recent history, and the raised checklist total cap."""
 from __future__ import annotations
 
 import dataclasses
+import functools
 import json
 import os
 import unittest
@@ -18,7 +19,7 @@ from support.records import state_dir, write_job, write_topic
 from covey.app.butler import butler as butler_mod
 from covey.app.launch import switch_handoff
 from covey.app.project import project_lead
-from covey.core import butler, limits, project_checklist, projects, turn_source
+from covey.core import butler, limits, memstore, project_checklist, projects, turn_source
 from covey.core.history_storage import append_history
 from covey.core.state import write_json
 from covey.core.topics import topic_file
@@ -232,6 +233,57 @@ class RealScaleLeadStateBudgetTest(unittest.TestCase):
         self.assertTrue(any("trimmed" in line and "before=" in line and "after=" in line for line in logs), logs)
         # Foldable part before inbox is bounded; inbox stays complete.
         self.assertLess(len(pack.encode("utf-8")), 16 * 1024)
+
+    def _full_memory(self) -> tuple[list, list]:
+        """(the owner's 规矩 filling their room, the lead's three after them) of a project of months, its 决定 kept as well."""
+        enter_context(self, mock.patch.dict(os.environ, {"COVEY_MEMORY": "1"}))  # As it is unless a deployment says no.
+        add = functools.partial(memstore.add, self.state, kind="rule", scope="project", owner_key=PID)
+        owners = [add(text=f"用户定的第{i:02d}条：" + "合入前先同步主干并核对" * 10, title=f"用户第{i:02d}条", said="owner", by="owner",
+                      origin={"message_id": f"om_r{i}"}, now=NOW + i) for i in range(16)]
+        leads = [add(text=f"负责人记的第{i}条：" + "派活前先看已有话题" * 6, title=f"负责人第{i}条", said="summary", by="lead",
+                     now=NOW + 100 + i) for i in range(3)]
+        for i in range(8):
+            memstore.add_decision(self.state, scope="project", owner_key=PID, text=f"决定{i:02d}：" + "迁" * 90, title=f"第{i}批",
+                                  topic_key=_topic_id(1), question_ref=f"{i:016d}-1", now=NOW + i)
+        return owners, leads
+
+    def test_the_rules_are_the_last_a_long_pack_gives_up(self):
+        """The 规矩 (the owner's in their room, the lead's two newest kept beside it) stay whole while the 决定, the topics and
+        the checklist fold: those are one tool call away, a rule cut is broken unseen."""
+        self._seed_real_scale()
+        owners, leads = self._full_memory()
+        record = projects.read_record(self.state, PID)
+        whole = project_lead.state_pack(self.state, record, "lead-1", full=True, budget=0)
+        carried = [entry.text for entry in owners if entry.text in whole]
+        self.assertGreaterEqual(len(carried), 12)  # What the room of 2000 holds.
+        for state_bytes in (14 * 1024, 10 * 1024, 8 * 1024):
+            with self.subTest(state_bytes=state_bytes):
+                keep = {}
+                pack = project_lead.state_pack(self.state, record, "lead-1", full=True, keep=keep,
+                                               budget=project_lead.PackBudget(state_bytes=state_bytes, log=lambda line: None))
+                self.assertIn("状态已按预算裁剪", pack)
+                self.assertEqual([text for text in carried if text not in pack], [])
+                for entry in leads[1:]:
+                    self.assertIn(entry.text, pack)
+                self.assertEqual("决定00：" in pack, state_bytes == 14 * 1024)  # The 决定 gave way, the oldest first.
+                # Not read whole: the next turn is never told that it did not change.
+                self.assertEqual(bool(keep["memory"]), "决定00：" in pack)
+        topics = pack.split("话题（235 个", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("按预算折叠了其余", topics)  # The tightest: the topics too, and still no rule.
+
+    def test_a_memory_cut_short_is_said_again_the_next_turn(self):
+        self._seed_real_scale()
+        self._full_memory()
+        record, keep = projects.read_record(self.state, PID), {}
+        tight = project_lead.PackBudget(state_bytes=10 * 1024, log=lambda line: None)
+        project_lead.state_pack(self.state, record, "lead-1", full=True, keep=keep, budget=tight)
+        again = project_lead.state_pack(self.state, record, "lead-2", full=False, sent=keep, keep={})
+        self.assertIn("决定00：", again)
+        whole = {}
+        project_lead.state_pack(self.state, record, "lead-3", full=True, keep=whole, budget=0)
+        said = project_lead.state_pack(self.state, record, "lead-4", full=False, sent=whole, keep={})
+        self.assertIn(project_lead.MEMORY_SAME.format(version=whole["memory"]), said)
+        self.assertNotIn("决定00：", said)
 
 
 class ButlerSnapshotBudgetTest(unittest.TestCase):

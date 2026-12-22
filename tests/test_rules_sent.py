@@ -676,6 +676,34 @@ class ChannelTest(unittest.TestCase):
         with agy_home.PrivateHome(root / "state", real, None, {}, key=TOPIC, rules=long) as path:
             self.assertTrue((path / ".gemini" / "config" / "GEMINI.md").read_text(encoding="utf-8").endswith(rest))
 
+    def test_agy_never_cuts_the_rules_that_follow_the_owners_own(self):
+        """agy cuts a rules file at 24,000 bytes, so what the owner's own ``GEMINI.md`` takes is no room for Covey's: the rest
+        goes to the second file, whole, whatever the owner keeps in the first."""
+        from covey.backends.agy import home as agy_home
+
+        root = Path(tempfile.mkdtemp(prefix="rules-sent-"))
+        self.addCleanup(shutil.rmtree, root, True)
+        rules = "".join(f"第 {n} 行规则，写得长一点好超过上限。\n" for n in range(500))  # 26 KB: a project topic's with full rules.
+        for owners_bytes in (0, 1_771, 9_000, 22_999, 23_500):
+            with self.subTest(owners_bytes=owners_bytes):
+                real = root / f"home-{owners_bytes}"
+                (real / ".gemini" / "config").mkdir(parents=True)
+                if owners_bytes:
+                    (real / ".gemini" / "GEMINI.md").write_text("a" * owners_bytes, encoding="utf-8")
+                (real / ".gemini" / "config" / "GEMINI.md").write_text("owner second\n", encoding="utf-8")
+                with mock.patch.object(agy_home.logging, "getLogger") as logger, \
+                        agy_home.PrivateHome(root / "state", real, None, {}, key=TOPIC, rules=rules) as path:
+                    first = (path / ".gemini" / "GEMINI.md").read_text(encoding="utf-8")
+                    second = (path / ".gemini" / "config" / "GEMINI.md").read_text(encoding="utf-8")
+                ours = first.removeprefix("a" * owners_bytes).removeprefix("\n\n" if owners_bytes else "")
+                if owners_bytes < agy_home.RULES_BYTES:
+                    self.assertLessEqual(len(first.encode()), agy_home.RULES_BYTES)
+                else:
+                    self.assertEqual(ours, "")  # Its own alone, as it is without Covey.
+                self.assertEqual(ours + second.removeprefix("owner second\n\n\n"), rules)
+                over = len(second.encode()) > agy_home.RULES_BYTES
+                self.assertEqual(logger.return_value.warning.called, over)  # Never cut in silence.
+
     def test_agy_and_dsh_declare_a_channel_read_at_every_turn(self):
         from covey.backends.agy.bridge import AntigravityBackend, Homes
         from covey.backends.dsh.bridge import DshBackend

@@ -44,8 +44,9 @@ this Python with the home's ``STATE_FILE``, whose count starts again with each h
 
 The rules: agy puts ``~/.gemini/GEMINI.md`` and ``~/.gemini/config/GEMINI.md`` into its system instruction (its
 ``<user_rules>``), read again at every turn, after a ``/compact`` too (agy 1.5.18, measured 11-28 against a local fake
-model service). The private home's ``GEMINI.md`` is the owner's own (when there is one) and the rules after it; past
-``RULES_BYTES`` (agy cuts a rules file there, by lines) the rest goes to ``config/GEMINI.md``, after the owner's own.
+model service). The private home's ``GEMINI.md`` is the owner's own (when there is one) and the rules after it; what of
+them does not fit ``RULES_BYTES`` beside the owner's own (agy cuts a rules file there, by lines) goes to
+``config/GEMINI.md``, after the owner's own there. Past both, the log says how much agy cuts.
 
 A topic's conversations are its own (T1167). agy keeps them in ``~/.gemini/antigravity-cli/conversations/<id>.db``, and
 an agy that runs through an LLM gateway (``AGY_LLM_GATEWAY_URL``; 1.5.20 and 1.5.21) goes on, as it starts, with each
@@ -440,16 +441,22 @@ def agy_servers(config, env, plugin_meta=None, role_scope="", *, skill_bytes: in
     return servers, listed
 
 
-def rules_parts(rules: str) -> tuple[str, str]:
-    """``rules`` as (what fits ``RULES_BYTES`` in ``GEMINI.md``, the rest for ``config/GEMINI.md``), cut between lines."""
-    head, size = [], 0
+def rules_parts(rules: str, owners: str = "") -> tuple[str, str]:
+    """``rules`` as (what fits ``GEMINI.md`` after ``owners``, the owner's own there, within ``RULES_BYTES``; the rest for
+    ``config/GEMINI.md``), cut between lines. ('', all of it) when the owner's own leaves no room."""
+    head, size = [], len(joined_rules(owners, " ").encode("utf-8")) - 1
     lines = str(rules or "").splitlines(keepends=True)
     for index, line in enumerate(lines):
         size += len(line.encode("utf-8"))
-        if size > RULES_BYTES and head:
+        if size > RULES_BYTES:
             return "".join(head), "".join(lines[index:])
         head.append(line)
     return "".join(head), ""
+
+
+def joined_rules(owners: str, rules: str) -> str:
+    """A rules file of the private home: the owner's own, then Covey's."""
+    return "\n\n".join(part for part in (owners, rules) if part)
 
 
 def owners_rules(path: Path) -> str:
@@ -583,7 +590,7 @@ class PrivateHome(TempHome):
             (real / STATE_DIR).mkdir(parents=True, mode=0o700, exist_ok=True)
         except OSError:
             pass  # A home that cannot take it: agy makes it where it can, as before.
-        first, rest = rules_parts(self.rules)
+        first, rest = rules_parts(self.rules, owners_rules(real / RULES_FILE))
         hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget or self.guard else None
         skip_top = (GEMINI, AGENTS_DIR) if (self.strip_skills or self.plugin_skills or self.filter_skills) else GEMINI
         link_entries(self.home, path, skip_top)
@@ -625,11 +632,15 @@ class PrivateHome(TempHome):
             data = {"mcpServers": {**own, **servers}}
             write_private(path / GEMINI / CONFIG / MCP_FILE, json.dumps(data, ensure_ascii=False, indent=2))
         if first:
-            write_private(path / GEMINI / RULES_FILE,
-                          "\n\n".join(part for part in (owners_rules(real / RULES_FILE), first) if part))
+            write_private(path / GEMINI / RULES_FILE, joined_rules(owners_rules(real / RULES_FILE), first))
         if rest:
-            write_private(path / GEMINI / CONFIG / RULES_FILE,
-                          "\n\n".join(part for part in (owners_rules(real / CONFIG / RULES_FILE), rest) if part))
+            text = joined_rules(owners_rules(real / CONFIG / RULES_FILE), rest)
+            over = len(text.encode("utf-8")) - RULES_BYTES
+            if over > 0:
+                logging.getLogger(__name__).warning(
+                    "agy rules: %s/%s is %d bytes past %d and agy cuts its end; the owner's own rules files leave too little room",
+                    CONFIG, RULES_FILE, over, RULES_BYTES)
+            write_private(path / GEMINI / CONFIG / RULES_FILE, text)
         return path
 
     def _fill_plugin_skills(self, path: Path) -> None:

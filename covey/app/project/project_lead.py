@@ -1255,11 +1255,12 @@ def store_voided(state_dir, record, since) -> list:
     return [f"- {cut(str(row.get('text') or ''), TEXT)} [{codes.get(row['id'], row.get('code', row['id']))}]" for row in gone]
 
 
-def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list]:
-    """(the pack's memory, its 资料) with COVEY_MEMORY on: the module's ``RULE_ROOM`` part, each in its room (``store_rooms``).
-    The memory: the project's 规矩 (the owner's first, the rest by title: app/memory/memory_turn.py titles_of), the owner's
-    decisions in force (``store_decisions``), what was voided since the previous turn (``store_voided``); ``since`` marks the
-    lines written after it 新. The 资料: ``store_notes`` of ``note_queries``. Each [] with nothing to say."""
+def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list, list]:
+    """(the pack's 规矩, its 决定, its 资料) with COVEY_MEMORY on: the module's ``RULE_ROOM`` part, each in its room
+    (``store_rooms``). The 规矩: the project's (the owner's first, the rest by title: app/memory/memory_turn.py titles_of),
+    then what was voided since the previous turn (``store_voided``): what to work by, the last a long pack gives up
+    (``_FOLD_TRIM_ORDER``). The 决定: the owner's in force (``store_decisions``). ``since`` marks the lines written after it
+    新. The 资料: ``store_notes`` of ``note_queries``. Each [] with nothing to say."""
     from covey.app.memory import memory_turn
 
     found = sorted(memory_turn.scope_rules(state_dir, "project", record["id"]), key=memory_turn._room_order)
@@ -1270,22 +1271,22 @@ def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list
     titles, cut_off = memory_turn.titles_of(over)
     voided = store_voided(state_dir, record, since)
     fresh = (lambda entry: since is not None and entry.at > since)
-    lines = []
+    lines, decided = [], []
     if rules or titles or cut_off:
         lines += [STORE_RULES, *(store_line(entry, new=fresh(entry)) for entry in rules)]
         if titles or cut_off:
             lines.append(f"还有 {len(titles) + cut_off} 条规矩放不下，只列标题（要用时 memory_search 看全文）："
                          + "；".join(f"{entry.code} {entry.title}" for entry in titles)
                          + (f"；另有 {cut_off} 条负责人记的" if cut_off else ""))
-    if decisions:
-        numbers = {}
-        lines += [STORE_DECISIONS, *(store_line(entry, new=fresh(entry), where=_asked_where(state_dir, entry, numbers))
-                                     for entry in decisions)]
-        if left:
-            lines.append(f"另有 {left} 条较早的决定没列出（用 memory_search 查）。")
     if voided:
         lines += [STORE_VOIDED, *voided]
-    return lines, [STORE_NOTES, *(store_line(entry, new=fresh(entry)) for entry in notes)] if notes else []
+    if decisions:
+        numbers = {}
+        decided += [STORE_DECISIONS, *(store_line(entry, new=fresh(entry), where=_asked_where(state_dir, entry, numbers))
+                                       for entry in decisions)]
+        if left:
+            decided.append(f"另有 {left} 条较早的决定没列出（用 memory_search 查）。")
+    return lines, decided, [STORE_NOTES, *(store_line(entry, new=fresh(entry)) for entry in notes)] if notes else []
 
 
 # 协作 (COVEY_COLLAB=1): what the pack says besides, for the lead to answer for the goal and name its grounds.
@@ -1967,9 +1968,12 @@ def handovers_block(state_dir, record) -> str:
     return "\n".join(lines)
 
 
+# What gives way first when the pack is past its budget. The 规矩 (the owner's, and the lead's newest: ``lead_floor``) are
+# last: a topic or a checklist line cut is one tool call away, a rule cut is one the turn breaks without knowing. With
+# COVEY_MEMORY off the project's memory is one block, its 规矩 first, and goes with them.
 _FOLD_TRIM_ORDER = (
     "struck", "library", "notes", "decisions", "origin_pointers",
-    "owner_words", "memory", "brief", "reopened", "topics", "checklist", "deploy", "approvals",
+    "owner_words", "memory", "brief", "reopened", "topics", "checklist", "deploy", "approvals", "rules",
 )
 _DROPPABLE_BLOCKS = frozenset({"struck", "library", "notes", "origin_pointers", "owner_words", "reopened"})
 
@@ -2111,23 +2115,24 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     granted = project_approvals.active_lines(record)
     approvals_text = ("高危授权（用户在问题卡上同意的，派活时用 approval 带上）：\n" + "\n".join(granted)) if granted else ""
 
-    notes = []
+    decided, notes = [], []
     if core_memory.enabled():  # The store's three kinds (T908 M5); off, the three parts every reader read before.
-        memory, notes = store_memory(state_dir, record, since=None if full else since, words=words)
+        rules, decided, notes = store_memory(state_dir, record, since=None if full else since, words=words)
         head = STORE_HEAD
     else:
         mem_rows = project_memory.entries(state_dir, record)
         view = core_memory.project_view(mem_rows + project_context.decision_rows(state_dir, record["id"], mem_rows),
                                         record["id"], since=None if full else since)
-        memory = memory_lines(view, memory_codes(state_dir, record["id"]) if view["parts"] else None)
+        rules = memory_lines(view, memory_codes(state_dir, record["id"]) if view["parts"] else None)
         head = LEAD_MEMORY_HEAD
-    memory_version = digest("\n".join(memory))
-    if memory and isinstance(sent, dict) and sent.get("memory") == memory_version:
-        memory_text = MEMORY_SAME.format(version=memory_version)
-    elif memory:
-        memory_text = head + "\n" + "\n".join(memory)
-    else:
-        memory_text = ""
+    memory_version = digest("\n".join([*rules, *decided]))
+    if (rules or decided) and isinstance(sent, dict) and sent.get("memory") == memory_version:
+        rules, decided = [MEMORY_SAME.format(version=memory_version)], []
+    elif rules:
+        rules = [head, *rules]
+    elif decided:
+        decided = [head, *decided]
+    rules_text, memory_text = "\n".join(rules), "\n".join(decided)
     notes_text = "\n".join(notes) if notes else ""
     owner_words = owner_word_lines(state_dir, record) if triage.enabled() else []  # Grounds project_answer may name (W0-2).
     owner_words_text = (OWNER_WORDS_HEAD + "\n" + "\n".join(owner_words)) if owner_words else ""
@@ -2188,6 +2193,8 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
             blocks.append(("deploy", waiting))
         if approvals_text:
             blocks.append(("approvals", approvals_text))
+        if rules_text:
+            blocks.append(("rules", rules_text))
         if memory_text:
             blocks.append(("memory", memory_text))
         if notes_text and not drop_extras:
@@ -2251,6 +2258,9 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
         if len(foldable_text.encode("utf-8")) > max(1024, state_budget - 240):
             blocks = _trim_foldable_blocks(blocks, max(1024, state_budget - 240))
             foldable_text = "\n\n".join(text for _, text in blocks)
+            left = dict(blocks)
+            if isinstance(keep, dict) and (left.get("rules", ""), left.get("memory", "")) != (rules_text, memory_text):
+                keep["memory"] = ""  # Not read whole: the next turn says it again, never that it did not change.
         after_bytes = len(foldable_text.encode("utf-8"))
         trimmed = max(0, before_bytes - after_bytes)
         trim_notice = (f"[状态已按预算裁剪：共裁剪 {trimmed} 字节（{before_bytes} → {after_bytes} 字节），"

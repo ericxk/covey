@@ -414,7 +414,7 @@ class ReadingM5Test(Case):
         for entry in (old, mid, new):
             self.assertNotIn(entry.text, text)
             self.assertIn(f"{entry.title} [{entry.code}]", text)
-        lines, _ = project_lead.store_memory(self.state, projects.read_record(self.state, PID))
+        lines, *_ = project_lead.store_memory(self.state, projects.read_record(self.state, PID))
         pack = "\n".join(lines)
         self.assertIn(new.text, pack)
         self.assertIn(mid.text, pack)
