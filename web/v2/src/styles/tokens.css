@@ -81,6 +81,12 @@
   --v2-harness-codex: #1f6b47;
   --v2-harness-other: #525866;
 
+  --v2-ctx-tools: #1f6b47;
+  --v2-ctx-chat: #255890;
+  --v2-ctx-system: #525760;
+  --v2-ctx-rules: #9a5514;
+  --v2-ctx-thinking: #4f46e5;
+
   --v2-comp-pop-bg: #ffffff;
   --v2-comp-shadow: 0 2px 10px rgba(24, 24, 27, 0.045);
   --v2-comp-shadow-focus: 0 4px 18px rgba(24, 24, 27, 0.085);
@@ -239,6 +245,12 @@ html[data-theme='dark'] {
   --v2-harness-claude: #b86c22;
   --v2-harness-codex: #2a875a;
   --v2-harness-other: #646c7d;
+
+  --v2-ctx-tools: #4ade80;
+  --v2-ctx-chat: #60a5fa;
+  --v2-ctx-system: #9ca3af;
+  --v2-ctx-rules: #fbbf24;
+  --v2-ctx-thinking: #a78bfa;
 
   --v2-comp-pop-bg: #1e2127;
   --v2-comp-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);

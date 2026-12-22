@@ -36,6 +36,7 @@ import {
   buildPageOpIndices,
   buildProjectIndices,
   buildQuestionIndices,
+  buildTimerIndices,
   buildTopicIndices,
   buildTurnIndices,
   computeTopicTone,
@@ -259,6 +260,7 @@ export class EntityStore implements OptimisticStoreTarget {
     questions: this.tables.question,
     pageOps: this.tables.page_op,
     accounts: this.tables.account,
+    timers: this.tables.timer,
   });
   private rightRail: RightRailState = EMPTY_RIGHT_RAIL;
   private ui: ShellUiState;
@@ -496,6 +498,10 @@ export class EntityStore implements OptimisticStoreTarget {
 
   getAccountIds(): readonly string[] {
     return this.indices.accountIds;
+  }
+
+  getTimerIds(): readonly string[] {
+    return this.indices.timerIds;
   }
 
   getTopicTone(topicId: string): ToneKey {
@@ -1396,6 +1402,17 @@ export class EntityStore implements OptimisticStoreTarget {
       return;
     }
 
+    if (entity === 'timer') {
+      const structural =
+        !prev ||
+        !next ||
+        prev.kind !== next.kind ||
+        prev.next_at !== next.next_at ||
+        prev.status !== next.status;
+      if (structural) this.syncTimerIndices(false);
+      return;
+    }
+
     if (entity === 'turn') {
       const structural =
         !prev ||
@@ -1711,6 +1728,17 @@ export class EntityStore implements OptimisticStoreTarget {
     if (forceNotifyAll || changed) this.markDirty('index:accounts');
   }
 
+  private syncTimerIndices(forceNotifyAll: boolean): void {
+    const prev = this.indices;
+    const { timerIds } = buildTimerIndices(this.tables.timer);
+    const changed = !sameStringArray(prev.timerIds, timerIds);
+    this.indices = {
+      ...prev,
+      timerIds: changed ? timerIds : prev.timerIds,
+    };
+    if (forceNotifyAll || changed) this.markDirty('index:timers');
+  }
+
   private syncIndices(forceNotifyAll: boolean): void {
     this.syncTopicIndices(forceNotifyAll);
     this.syncProjectIndices(forceNotifyAll);
@@ -1718,5 +1746,6 @@ export class EntityStore implements OptimisticStoreTarget {
     this.syncQuestionIndices(forceNotifyAll);
     this.syncPageOpIndices(forceNotifyAll);
     this.syncAccountIndices(forceNotifyAll);
+    this.syncTimerIndices(forceNotifyAll);
   }
 }

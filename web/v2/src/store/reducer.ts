@@ -6,6 +6,7 @@ import type {
   PageOpEntity,
   ProjectEntity,
   QuestionEntity,
+  TimerEntity,
   ToneKey,
   TopicDeskEntity,
   TopicEntity,
@@ -339,6 +340,21 @@ export function buildAccountIndices(accounts: ReadonlyMap<string, AccountEntity>
   };
 }
 
+export function buildTimerIndices(timers: ReadonlyMap<string, TimerEntity>): {
+  timerIds: readonly string[];
+} {
+  const kindRank = (kind: TimerEntity['kind']): number => (kind === 'bg' ? 0 : kind === 'revisit' ? 1 : 2);
+  const list = Array.from(timers.values()).sort(
+    (a, b) =>
+      kindRank(a.kind) - kindRank(b.kind) ||
+      (a.next_at ?? Number.MAX_SAFE_INTEGER) - (b.next_at ?? Number.MAX_SAFE_INTEGER) ||
+      a.id.localeCompare(b.id),
+  );
+  return {
+    timerIds: Object.freeze(list.map((item) => item.id)),
+  };
+}
+
 /** 当仅单条话题活跃时间变动时，线性微调有序 ID 数组位置；位置不变时零拷贝返回原数组。 */
 export function repositionTopicId(
   ids: readonly string[],
@@ -382,6 +398,7 @@ export function buildAllIndices(tables: {
   questions: ReadonlyMap<string, QuestionEntity>;
   pageOps?: ReadonlyMap<string, PageOpEntity>;
   accounts?: ReadonlyMap<string, AccountEntity>;
+  timers?: ReadonlyMap<string, TimerEntity>;
   resolveTopic?: (topic: TopicEntity) => TopicEntity;
   resolveDesk?: (topicId: string) => TopicDeskEntity | undefined;
 }): StoreIndices {
@@ -394,6 +411,7 @@ export function buildAllIndices(tables: {
   const questionPart = buildQuestionIndices(tables.questions);
   const pageOpPart = buildPageOpIndices(tables.pageOps ?? new Map());
   const accountPart = buildAccountIndices(tables.accounts ?? new Map());
+  const timerPart = buildTimerIndices(tables.timers ?? new Map());
 
   return {
     ...topicPart,
@@ -402,5 +420,6 @@ export function buildAllIndices(tables: {
     ...questionPart,
     ...pageOpPart,
     ...accountPart,
+    ...timerPart,
   };
 }

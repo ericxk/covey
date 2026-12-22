@@ -303,6 +303,16 @@ export function useAccountIds(): readonly string[] {
   return React.useSyncExternalStore(subscribe, getSnapshot);
 }
 
+export function useTimerIds(): readonly string[] {
+  const store = useStore();
+  const subscribe = React.useCallback(
+    (cb: () => void) => store.subscribeKey('index:timers', cb),
+    [store],
+  );
+  const getSnapshot = React.useCallback(() => store.getTimerIds(), [store]);
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
 export function useActiveRunIds(): readonly string[] {
   const store = useStore();
   const subscribe = React.useCallback(

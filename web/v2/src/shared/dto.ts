@@ -39,6 +39,77 @@ export interface TopicLinks {
   old_page?: string | null;
 }
 
+export interface ContextBreakdownItemDto {
+  key: string;
+  tokens: number;
+  pct: number;
+  residual?: boolean;
+}
+
+export interface ContextBreakdownDto {
+  estimated?: boolean;
+  total?: number;
+  items?: readonly ContextBreakdownItemDto[];
+}
+
+export interface TurnUsageDto {
+  input?: number;
+  output?: number;
+  cache_read?: number;
+  total?: number;
+}
+
+export interface TurnContextDto {
+  used?: number;
+  limit?: number;
+}
+
+export interface TurnArtifactDto {
+  name: string;
+  key?: string;
+  path?: string;
+  link?: string | null;
+  size?: number | null;
+  error?: string | null;
+  uploading?: boolean;
+}
+
+export interface TurnDeliveryDto {
+  commit?: string | null;
+  deployed?: string | null;
+  verified?: string | null;
+}
+
+export interface TopicAutonomyDto {
+  mode?: string | null;
+  updated_at?: number | null;
+}
+
+export interface TopicEffectiveAutonomyDto {
+  level?: string | null;
+  source?: string | null;
+  mode?: string | null;
+  why?: string | null;
+  label?: string | null;
+}
+
+export interface TopicSessionDto {
+  mode?: string | null;
+  threshold?: number | null;
+  turns?: number | null;
+  compactions?: number | null;
+  tokens?: number | null;
+  window?: number | null;
+  breakdown?: ContextBreakdownDto | null;
+}
+
+export interface TopicRepoDto {
+  name: string;
+  mode?: string | null;
+  branch?: string | null;
+  worktree_tail?: string | null;
+}
+
 export interface TopicEntity {
   id: string;
   number: number | null;
@@ -56,6 +127,10 @@ export interface TopicEntity {
   failure_reason?: string;
   last_job_key?: string | null;
   links?: TopicLinks | null;
+  autonomy?: TopicAutonomyDto | null;
+  effective_autonomy?: TopicEffectiveAutonomyDto | null;
+  session?: TopicSessionDto | null;
+  repos?: readonly TopicRepoDto[] | null;
 }
 
 export interface TopicDeskEntity {
@@ -96,6 +171,7 @@ export interface CheckpointEntity {
   next_step?: string | null;
   requires_user?: boolean;
   plan?: readonly CheckpointPlanStep[];
+  artifacts?: readonly string[] | null;
   updated_at: number;
   rev: number;
 }
@@ -129,7 +205,16 @@ export interface TurnEntity {
   never_started?: boolean;
   retry_of?: number | string | null;
   op_id?: string | null;
+  backend?: string | null;
   model?: string | null;
+  effort?: string | null;
+  context_tokens?: number | null;
+  context_window?: number | null;
+  context?: TurnContextDto | null;
+  usage?: TurnUsageDto | null;
+  context_breakdown?: ContextBreakdownDto | null;
+  artifacts?: readonly TurnArtifactDto[] | null;
+  delivery?: TurnDeliveryDto | null;
   live_state?: TurnLiveState | null;
   tool_step_count?: number;
   created_at?: number;

@@ -22,8 +22,12 @@ import { toast } from 'sonner';
 import { STATE_LOOK, type PageOpEntity, type TopicEntity, type TurnEntity } from '@v2/shared';
 import {
   useAccountIds,
+  useActiveRunIds,
+  useAllTopicIds,
   useProject,
+  useProjectIds,
   useStore,
+  useTimerIds,
   useTopic,
   useTopicPageOpIds,
   useTopicQuestionIds,
@@ -36,7 +40,7 @@ import { formatClockTime, formatDurationSeconds } from '../runtime/liveStages';
 import { describeTurnStatus, extractNumericJobIdFromTurn } from '../runtime/onlineDetail';
 import { ProcessCard } from '../runtime/ProcessCard';
 import { FailedOpsRetryBar, PageOpsBar } from '../runtime/SharedBars';
-import { useEntitiesByIds, useTopicTurns } from '../runtime/storeHooks';
+import { useEntitiesByIds, useTopicTurns, useTurnStepsForJobKeys } from '../runtime/storeHooks';
 import { useIsStopping, useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 import {
   evaluateStopRecallOutcome,
@@ -279,7 +283,7 @@ export function TopicPage(): React.ReactElement {
   const location = useLocation();
   const navigate = useNavigate();
   const store = useStore();
-  const { engine } = useWorkspace();
+  const { engine, hubClient } = useWorkspace();
 
   const cacheEpoch = useWorkspaceScope('cache:epoch');
   useWorkspaceScope(`turns:${topicId}`);
@@ -294,6 +298,30 @@ export function TopicPage(): React.ReactElement {
   const topicPageOps = useEntitiesByIds('page_op', topicPageOpIds);
   const accountIds = useAccountIds();
   const accounts = useEntitiesByIds('account', accountIds);
+  const allTopicIds = useAllTopicIds();
+  const allTopics = useEntitiesByIds('topic', allTopicIds);
+  const projectIds = useProjectIds();
+  const allProjects = useEntitiesByIds('project', projectIds);
+  const activeRunIds = useActiveRunIds();
+  const allActiveRuns = useEntitiesByIds('turn', activeRunIds);
+  const timerIds = useTimerIds();
+  const allTimers = useEntitiesByIds('timer', timerIds);
+  const turnJobKeys = React.useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...turns.map((t) => t.job_key),
+          ...allActiveRuns.map((t) => t.job_key),
+        ].filter(Boolean)),
+      ),
+    [allActiveRuns, turns],
+  );
+  const topicTurnJobKeys = React.useMemo(
+    () => turns.map((t) => t.job_key).filter(Boolean),
+    [turns],
+  );
+  const relatedCheckpoints = useEntitiesByIds('checkpoint', turnJobKeys);
+  const topicTurnSteps = useTurnStepsForJobKeys(topicTurnJobKeys);
 
   const prefetchedTopic =
     (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
@@ -634,6 +662,29 @@ export function TopicPage(): React.ReactElement {
     [engine, retryingJobId, topicId],
   );
 
+  const handleHoldAutoAdvance = React.useCallback(
+    async (token: string): Promise<boolean> => {
+      try {
+        await engine.submitQuestionAnswer({ mode: 'hold_auto', topicId, token });
+        toast.success('已暂停该问题卡的自动推进');
+        return true;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '暂停自动推进失败');
+        return false;
+      }
+    },
+    [engine, topicId],
+  );
+
+  const uploadBlobFn = React.useMemo(
+    () =>
+      typeof hubClient?.uploadBlob === 'function'
+        ? (data: Blob | ArrayBuffer | Uint8Array, contentType: string) =>
+            hubClient.uploadBlob(data, contentType)
+        : undefined,
+    [hubClient],
+  );
+
   if (!topic && loadingTopic) {
     return (
       <div className="flex flex-col gap-3 rounded-card border border-line bg-surface p-5 shadow-card">
@@ -824,12 +875,20 @@ export function TopicPage(): React.ReactElement {
         </section>
       ) : null}
 
-      {/* 底部升级聊天框：Harness 胶囊、模型+5 档温感滑块、三态运行栏与 390px 手机收放 */}
+      {/* 底部升级聊天框：+ 附件、@/# 面板、上下文环/compact、托管盾牌、Harness/模型温感滑块与三态运行栏 */}
       <TopicComposer
         topicId={topicId}
+        topic={topic}
         projectTitle={project?.title ?? null}
         accounts={accounts}
         turns={turns}
+        allTopics={allTopics}
+        projects={allProjects}
+        activeRuns={allActiveRuns}
+        timers={allTimers}
+        questions={topicQuestions}
+        checkpoints={relatedCheckpoints}
+        turnSteps={topicTurnSteps}
         hasRunning={activeRunningTurns.length > 0}
         isStopping={runningIsStopping}
         runningJobId={primaryRunningJobId}
@@ -843,6 +902,8 @@ export function TopicPage(): React.ReactElement {
         onSend={handleComposerSend}
         onStop={handleStopPrimaryRunning}
         onStopAndRecall={handleStopAndRecall}
+        onUploadBlob={uploadBlobFn}
+        onHoldAutoAdvance={handleHoldAutoAdvance}
       />
     </div>
   );

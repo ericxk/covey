@@ -6,7 +6,7 @@
 import * as React from 'react';
 import type { EntityRecordMap } from '@v2/store';
 import { useStore } from '@v2/store';
-import type { TopicDeskEntity, TurnEntity, WsEntityType } from '@v2/shared';
+import type { TopicDeskEntity, TurnEntity, TurnStepEntity, WsEntityType } from '@v2/shared';
 
 const EMPTY_ARRAY: readonly never[] = Object.freeze([]);
 const EMPTY_DESK_MAP: ReadonlyMap<string, TopicDeskEntity> = new Map();
@@ -149,4 +149,60 @@ export function useTopicTurns(
 ): readonly TurnEntity[] {
   const ids = useTopicTurnIds(topicId, enabled);
   return useEntitiesByIds('turn', ids, enabled && Boolean(topicId?.trim()));
+}
+
+/** 订阅多条 jobKey 已加载的执行步骤列表（用于聊天框 # 面板提取真实涉及文件）。 */
+export function useTurnStepsForJobKeys(
+  jobKeys: readonly string[],
+  enabled = true,
+): readonly TurnStepEntity[] {
+  const store = useStore();
+  const cacheRef = React.useRef<{
+    keys: readonly string[];
+    refs: Array<readonly TurnStepEntity[]>;
+    flat: readonly TurnStepEntity[];
+  }>({
+    keys: EMPTY_ARRAY,
+    refs: [],
+    flat: EMPTY_ARRAY,
+  });
+
+  const subscribe = React.useCallback(
+    (listener: () => void) => {
+      if (!enabled || jobKeys.length === 0) return () => undefined;
+      const unsubs = jobKeys.map((jk) => store.subscribeKey(`turnSteps:${jk}`, listener));
+      return () => {
+        for (const unsub of unsubs) unsub();
+      };
+    },
+    [enabled, jobKeys, store],
+  );
+
+  const getSnapshot = React.useCallback((): readonly TurnStepEntity[] => {
+    if (!enabled || jobKeys.length === 0) return EMPTY_ARRAY;
+    const prev = cacheRef.current;
+    let same = prev.keys === jobKeys && prev.refs.length === jobKeys.length;
+    if (same) {
+      for (let i = 0; i < jobKeys.length; i += 1) {
+        if (!Object.is(prev.refs[i], store.getTurnSteps(jobKeys[i]))) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (same) return prev.flat;
+
+    const refs: Array<readonly TurnStepEntity[]> = new Array(jobKeys.length);
+    const flat: TurnStepEntity[] = [];
+    for (let i = 0; i < jobKeys.length; i += 1) {
+      const list = store.getTurnSteps(jobKeys[i]);
+      refs[i] = list;
+      for (const step of list) flat.push(step);
+    }
+    const frozen = Object.freeze(flat);
+    cacheRef.current = { keys: jobKeys, refs, flat: frozen };
+    return frozen;
+  }, [enabled, jobKeys, store]);
+
+  return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
