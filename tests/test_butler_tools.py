@@ -1267,6 +1267,24 @@ class QuestionAnswerTest(QuestionFixture, unittest.TestCase):
         self.assertIn("没有等用户回答的问题", again["text"])
         self.rpc.answer.assert_called_once()
 
+    def test_the_topic_hears_as_his_what_he_said_in_the_message_it_rests_on(self):
+        """The rows of the butler's turn (core/spoken.py) it hands on: of that message, an edit of it too, whole and as said now."""
+        from covey.app.answers import SPOKEN
+        from covey.core.jobs import upsert_job_record
+
+        his, other = {"text": "要一半就行", "by": "ou_user", "mid": SAID}, {"text": "先看日志", "by": "ou_user", "mid": "om_2"}
+        unnamed = {"text": "要一半就行", "by": "ou_user"}
+        for name, turn, rows, kept in (
+                ("that-message-alone", SAID, [his, other], [his]), ("one-with-no-id", SAID, [unnamed, his], [his]),
+                ("said-to-the-turn-before", SAID, [{**his, "earlier": True}, other], [his]),
+                ("a-turn-of-his-edit", f"edit-{SAID}-1796458598020", [his, other], [his]),
+                ("none-known-by-it", SAID, [unnamed, {**other, "earlier": True}], [unnamed]), ("nobody-said", SAID, [], [])):
+            with self.subTest(name), mock.patch.object(self.app.questions, "submit_answer") as submit:
+                upsert_job_record(self.ctx_topic.state_dir, turn, job_id=50, message_id=turn, chat_id="oc_chat", sender_id="ou_user",
+                                  user_text="要一半就行", prompt_text="要一半就行", spoken=rows)
+                self.call(job_key=turn, topic="T7", answers={"scope": "全部"})
+                self.assertEqual(submit.call_args.args[3][SPOKEN], kept)
+
     def test_without_the_owners_message_the_butler_answers_nothing(self):
         # WAVE12 C2: a turn of no message of his (a wake-up, a hand-on, a turn whose record is gone) has none to answer by.
         from covey.core.jobs import upsert_job_record

@@ -1262,7 +1262,7 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         ops.attach = lambda state, topic, text, files, *, reuse_ids=(): (
             attach_calls.append((topic, files, list(reuse_ids))) or f"{text}\n\n{block}"
         )
-        ops.tell_butler = lambda chat, row, text: butler_calls.append(text) or "已交给管家"
+        ops.tell_butler = lambda chat, row, text, words=None: butler_calls.append((text, words)) or "已交给管家"
         ops.collab_ready = lambda: SimpleNamespace()
         router_route = SimpleNamespace(to=collab.ROUTER, reason="", owner="", helpers=("t_helper",), collab="")
         with (mock.patch("covey.app.collab.collab_checks.participant", side_effect=lambda s, c, k: SimpleNamespace(key=k)),
@@ -1274,7 +1274,9 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         self.assertEqual(attach_calls[0][1], [])
         self.assertEqual(attach_calls[0][2], [reuse_id])
         self.assertEqual(len(butler_calls), 1)
-        self.assertIn(shot.path, butler_calls[0])
+        self.assertIn(shot.path, butler_calls[0][0])
+        self.assertIn("想请他们办这件事", butler_calls[0][0])
+        self.assertEqual(butler_calls[0][1], "帮我看看旧图")  # What he typed: neither the page's line nor his files' paths.
 
         # 2. Direct collaboration branch attaches reuse_ids even without new uploaded files.
         attach_calls.clear()

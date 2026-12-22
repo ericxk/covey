@@ -32,6 +32,11 @@ def said(text, by="", mid="") -> list:
     return [{"text": words, "by": str(by or ""), "mid": str(mid or "")}] if words else []
 
 
+def unsaid(mid) -> list:
+    """The list of the recall of the message ``mid``: a row that says nothing, in the place of what it said (``latest``)."""
+    return [{"text": "", "by": "", "mid": str(mid)}]
+
+
 def of(item) -> list | None:
     """The rows of ``item`` (a job, its record, a delivery's, a note's or a question's record); None when it has no field."""
     rows = item.get(FIELD) if isinstance(item, Mapping) else getattr(item, FIELD, None)
@@ -41,7 +46,8 @@ def of(item) -> list | None:
 
 
 def latest(rows) -> list:
-    """``rows`` with a message said again (the owner edited it) once, as he said it last, in its first place."""
+    """``rows`` with a message said again (the owner edited it) once, as he said it last, in its first place; one he recalled
+    (``unsaid``) not at all."""
     kept, at = [], {}
     for row in rows:
         mid = str(row.get("mid") or "")
@@ -51,7 +57,7 @@ def latest(rows) -> list:
         if mid:
             at[mid] = len(kept)
         kept.append(row)
-    return kept
+    return [row for row in kept if row.get("text")]
 
 
 def earlier(rows) -> list:

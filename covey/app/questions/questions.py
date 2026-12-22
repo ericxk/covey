@@ -28,8 +28,8 @@ from covey.app.card_actions import CardNotice
 from covey.app.card_lanes import after_ack, deferring, in_collecting
 from covey.core.turn_words import retry_hint
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
-from covey.core.jobs import (find_job_record, list_job_records, settle_ended_job_questions,
-                             transition_job_record, upsert_job_record)
+from covey.core.jobs import (find_job_record, job_key, list_job_records, settle_ended_job_questions,
+                             transition_job_record, update_job_record_if, upsert_job_record)
 from covey.core import (agent_command, autonomy_scope, background, butler_settings, desk_state, night_auto_advance, project_checklist, topic_first,
                         triage, turn_source, waiting)
 from covey.core.locks import resource_lock, topic_lock
@@ -48,7 +48,7 @@ from covey.app.questions.native_questions import NativeQuestions, turn_output
 from covey.app.questions.question_display import QuestionDisplay, question_card_lock
 from covey.app.project.triage import Triage
 from covey.core import state_router
-from covey.core.spoken import earlier, of as spoken_of
+from covey.core.spoken import earlier, latest as last_said, of as spoken_of
 from covey.core.state import Unreadable, read_for_write, read_json, read_object, write_private_text
 from covey.core.web_sync import PREFIX as WEB_OP_PREFIX, is_web_message
 from covey.core.history_storage import append_history
@@ -966,6 +966,10 @@ class Questions:
         notes = self.notes.claim_held(scoped, chat, taken[-1]["token"], "answer")
         text = set_aside_message(taken, notes)
         job.prompt_text = text + "\n\n" + (job.prompt_text or job.user_text)
+        said = [row for note in notes for row in spoken_of(note) or ()]
+        if said and spoken_of(job) is not None:  # What the notes say is said to this turn. Its record may not be written yet.
+            job.spoken = last_said([*said, *spoken_of(job)])
+            update_job_record_if(ctx.state_dir, job_key(job.message_id, job.job_id), lambda _: True, spoken=job.spoken)
         append_history(ctx.history_path, "user", text)
         self.runtime.log(f"questions set aside taken by job=#{job.job_id}: {','.join(r['token'][:10] for r in taken)}")
         background.start(background.CARD_UPDATES, self._show_taken, scoped, chat, taken, notes, job.job_id)

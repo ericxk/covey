@@ -30,7 +30,7 @@ from covey.core.harness import backend_capabilities
 from covey.core.locks import resource_lock
 from covey.core.history_storage import append_history, maybe_save_full_text
 from covey.core.message_ref import feishu_message_id, is_feishu_message_id, normalize_reply_target
-from covey.core.spoken import of as spoken_of, said
+from covey.core.spoken import latest as last_said, of as spoken_of, said
 from covey.core.text import literal
 from covey.core.topics import load_topic, message_topic, remember_topic_message
 from covey.core.steer import SteerNotReady, SteerRefused, SteerUncertain
@@ -452,7 +452,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                      **({"shown": shown} if shown else {}), **({"internal": True} if internal else {}),
                      "spoken": list(spoken or ())}
             save_delivery(path, saved)
-        merged = None if internal else self.merge_before_start(ctx, job, text, mid, path, asked=asked, owner_steer=owner_steer)
+        merged = None if internal else self.merge_before_start(ctx, job, text, mid, path, asked=asked, owner_steer=owner_steer,
+                                                               spoken=spoken)
         steer_ref = ((requeue.get("handoff") or {}).get("handoff_ref")
                      if isinstance(requeue, dict) and isinstance(requeue.get("handoff"), dict) else None)
         full_path = maybe_save_full_text(ctx.history_path, mid, shown, text) if (record_history and shown) else ""
@@ -526,8 +527,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         )
         return device_files.stage_message(ctx, job, text, log=self.runtime.log, say=say)
 
-    def merge_before_start(self, ctx, job, text, mid, path, *, asked="", owner_steer=True):
-        """A task that has not started reads its request when it starts: the supplement joins the request.
+    def merge_before_start(self, ctx, job, text, mid, path, *, asked="", owner_steer=True, spoken=None):
+        """A task that has not started reads its request when it starts: the supplement joins the request, and what was said
+        in it (``spoken``) the turn's own (a job of a release before the field has none to join).
         Returns the delivery record, or None once the task has started (it is sent the usual way). A turn held for
         the owner's words adds ``asked`` (his words of it, never its attachments block or quoted message) to its
         ``asked_text``."""
@@ -544,6 +546,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                 # A turn held for the owner's words (app/butler/butler.py hold_for): these are what he asked.
                 job.asked_text = "\n".join(part for part in (job.asked_text, asked.strip()) if part)
                 fields = {"asked_text": job.asked_text}
+            if spoken and spoken_of(job) is not None:
+                job.spoken = fields["spoken"] = last_said([*spoken_of(job), *spoken])
             upsert_job_record(ctx.state_dir, job.message_id, prompt_text=job.prompt_text, **fields)
             update_queued(ctx.state_dir, job)  # A restart before it starts queues the request with it.
             current = update_delivery(path, status="sent", merged=True, error="") or read_delivery(path) or {}

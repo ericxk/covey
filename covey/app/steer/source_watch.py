@@ -48,7 +48,7 @@ from covey.core import state_router, turn_source
 from covey.core.loops import every
 from covey.core.message_ref import EDIT_HEAD, RECALL_HEAD, is_feishu_message_id
 from covey.core.source_book import GRACE_SECONDS, MAX_AGE_SECONDS, Watched
-from covey.core.spoken import said
+from covey.core.spoken import said, unsaid
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.feishu.transport import CardErrorCode
 
@@ -271,7 +271,8 @@ class SourceWatch:
         job = self.task_of(item)
         if item.steer is not None:
             if job is not None:
-                self.supplement(app, base, job, recalled_text(item.text), f"recall-{item.message_id}")
+                self.supplement(app, base, job, recalled_text(item.text), f"recall-{item.message_id}",
+                                spoken=unsaid(item.message_id))
             # A topic the butler opened for this supplement (its call named the message, T957) hears of it too.
             self.mark_opened(app, base, item, None)
             return
@@ -537,7 +538,7 @@ class SourceWatch:
 
     def supplement(self, app, base, job, text, mid, *, spoken=None) -> bool:
         """``text`` into ``job`` as a supplement of its own (``mid``); whether it went or may have (rule 6: never again).
-        ``spoken``: the owner's own words in it (``reworded``), none in a recall's."""
+        ``spoken``: the owner's own words in it (``reworded``), or that he took them back (``unsaid``)."""
         from covey.core.jobs import context_for_job
         from covey.core.steer import SteerRefused, SteerUncertain
 

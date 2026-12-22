@@ -336,19 +336,21 @@ def submitted_answer(record, fields):
 
 
 def answer_spoken(record, by="") -> list:
-    """What ``by`` (an open_id) said himself in answering question ``record`` on its card or page (core/spoken.py): a row an
-    answer he wrote or picked, and his 补充说明; a feedback alone. Never the question's words, nor a line that stands in for an
-    answer he did not write (SKIPPED, DELEGATE_ANSWER, his attachments'). [] of an answer nobody gave in person (the butler's,
-    a lead's, 夜间自动推进's)."""
-    if (record.get("answer_by") or {}).get("party") not in (None, "", turn_source.PARTY_OWNER):
+    """What ``by`` (an open_id) said himself in answering question ``record`` on its card or page (core/spoken.py): one row, as
+    he submitted it at once, of the answers he wrote or picked and his 补充说明, a paragraph each; a feedback alone. Its ``mid``
+    is the message or the page's op it came in by (``answer_by``; a card's click has none). Never the question's words, nor a
+    line that stands in for an answer he did not write (SKIPPED, DELEGATE_ANSWER, his attachments'). [] of an answer nobody
+    gave in person (the butler's, a lead's, 夜间自动推进's)."""
+    given_by = record.get("answer_by") or {}
+    if given_by.get("party") not in (None, "", turn_source.PARTY_OWNER):
         return []
     if record.get("response_kind") == "feedback":
-        return said_by(record.get("feedback"), by)
+        return said_by(record.get("feedback"), by, given_by.get("message_id"))
     not_his = (SKIPPED, DELEGATE_ANSWER, attachment_words(record.get("attachments")))
     given = [part for part in (record.get("answers") or {}).values() if isinstance(part, dict)]
     texts = ["；".join(str(one) for one in part.get("answers") or () if one not in not_his) for part in given]
     texts.append(record.get("supplement") if record.get("supplement") not in not_his else "")
-    return [row for text in texts for row in said_by(text, by)]
+    return said_by("\n\n".join(str(text) for text in texts if text), by, given_by.get("message_id"))
 
 
 # A question record's field (T993, plan 2.4: how often the owner picks other than what was recommended): {question id: whether

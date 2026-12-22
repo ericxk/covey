@@ -53,6 +53,7 @@ from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, curren
 from covey.core.checkpoint import current as current_checkpoint
 from covey.core.jobs import job_file, job_key, newest_turn, read_job_record, records_dir, topic_job_records, topic_turns, upsert_job_record
 from covey.core.locks import resource_lock
+from covey.core.message_ref import unwrap_edit_id
 from covey.core.metrics import step_age
 from covey.core.loops import every
 from covey.core.state import epoch_seconds, read_object, write_json
@@ -1135,9 +1136,12 @@ def question_answer(env, request):
         # butler is noted as his decision, as his click would be (app/questions/questions.py owner_submitted); anyone else's is not.
         sender = (read_job_record(job_file(Path(env.state_dir), str(request.job_key or ""))) or {}).get("sender_id") \
             if request.job_key else ""
-        # What the answer rests on is what he wrote to the butler, not how the butler words it.
-        fields[SPOKEN] = [row for row in memory_proof.turn_rows(env.state_dir, read_job_record(
-            job_file(Path(env.state_dir), str(request.job_key))) or {}) if row["mid"] == owner.message_id]
+        # What the answer rests on is what he wrote to the butler, not how the butler words it: that message (an edit of it is
+        # the same one), or all he said to the turn when none of it is known by it. Said to the topic by this answer, not earlier.
+        rows = memory_proof.turn_rows(env.state_dir, read_job_record(job_file(Path(env.state_dir), str(request.job_key))) or {})
+        rested = [row for row in rows if unwrap_edit_id(row.get("mid")) == unwrap_edit_id(owner.message_id)]
+        fields[SPOKEN] = [{key: value for key, value in row.items() if key != "earlier"}
+                          for row in rested or [row for row in rows if not row.get("earlier")]]
         app.questions.submit_answer(ctx, chat, record["token"], fields, f"main-{request.id}",
                                     by=AnswerBy(party=PARTY_BUTLER, channel=TOOL, open_id=str(sender or ""),
                                                 message_id=owner.message_id))

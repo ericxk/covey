@@ -130,7 +130,7 @@ def turn_rows(state_dir, record) -> list:
         his = turn_source.level(record) == turn_source.LEVEL_OWNER and turn_source.behavior(record).owner_words
         rows = spoken.said(old_words(record, state_dir), str(record.get("sender_id") or ""),
                            str(record.get("message_id") or "")) if his else []
-    return spoken.latest([*rows, *(row for delivery in took(state_dir, record) for row in spoken.of(delivery) or ())])
+    return spoken.latest([*rows, *(row for delivery in took(state_dir, record) for row in delivery.get(spoken.FIELD) or ())])
 
 
 def owner_rows(access, state_dir, record) -> list:

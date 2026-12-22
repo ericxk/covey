@@ -26,6 +26,7 @@ from covey.core.jobs import BridgeReplyJob
 from covey.core.state import read_object, write_json
 from covey.core.topics import message_topic, topic_file
 from covey.feishu import slash_commands
+from covey.feishu.media import enrich_incoming_event
 
 CHAT = "oc_dm"
 
@@ -550,16 +551,25 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.assertEqual(parsed_body["zh_cn"]["content"][0][1]["image_key"], "img_v3_123")
         self.assertEqual(message_topic(self.ctx.state_dir, CHAT, "om_direct_1"), self.p1["lead_topic_id"])
 
+    def said(self, event):
+        """What he said himself in ``event``, as the Bridge's way in reads it."""
+        return enrich_incoming_event(event, self.ctx.state_dir / "incoming_media", fetch_message_details=False).said
+
     def test_fixed_keyword_only_opens_direct_form_while_quote_only_delivers(self):
         self.send("/p 推理服务", mid="om_kw_only")
         self.assertEqual(len(self.lead_events), 0)
         self.assertEqual(len(self.sent_cards), 1)
         self.assertIn("发给「推理服务快速部署与扩缩容」负责人", json.dumps(self.sent_cards[0][2], ensure_ascii=False))
 
-        self.send("/p 推理服务", mid="om_kw_quote", parent_id="om_ref_88")
+        self.send("/p 推理服务", mid="om_kw_quote", parent_id="om_ref_88", message_type="text")
         self.assertEqual(len(self.lead_events), 1)
         self.assertEqual(self.lead_events[0][0], self.p3["lead_topic_id"])
         self.assertEqual(self.lead_events[0][1]["parent_id"], "om_ref_88")
+        # The words are the Bridge's: he wrote none (core/spoken.py).
+        self.assertEqual((self.lead_events[0][1]["content"], self.said(self.lead_events[0][1])),
+                         ("请看引用的消息", ""))
+        self.send("/p 推理服务 把超时改短", mid="om_kw_words", parent_id="om_ref_88", message_type="text")
+        self.assertEqual(self.said(self.lead_events[1][1]), "把超时改短")
 
     def test_ambiguous_match_sends_disambig_card_and_one_click_delivers_original_event(self):
         self.send("/p Covey 把这个标题改一下", mid="om_amb_1", parent_id="om_q_7")

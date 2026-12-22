@@ -32,6 +32,7 @@ from covey.core.state import epoch_seconds, read_for_write, read_object, utc_now
 from covey.core.text import cut
 from covey.core.topics import remember_topic_message
 from covey.feishu import slash_commands
+from covey.feishu.media import OWN_WORDS
 from covey.feishu.message_parts import collect_message_parts, text_message_texts
 from covey.feishu.messenger import CardWriteOp, deliver_card
 
@@ -277,10 +278,8 @@ class ProjectSlash:
     def _strip_event(event: dict, *, kw_tokens: int, has_quote: bool, has_media: bool) -> dict:
         stripped = core.strip_command_content(str(event.get("content") or ""), kw_tokens=kw_tokens)
         parts, images, files = collect_message_parts(stripped)
-        if not parts and not images and not files and has_quote:
-            stripped = QUOTE_FALLBACK
-        elif not stripped.strip() and not has_media and has_quote:
-            stripped = QUOTE_FALLBACK
+        if has_quote and (not (parts or images or files) or not (stripped.strip() or has_media)):
+            return {**event, "content": QUOTE_FALLBACK, OWN_WORDS: ""}  # The Bridge's words, not his (core/spoken.py).
         return {**event, "content": stripped}
 
     def deliver_event(self, ctx, chat: str, record: dict, stripped_event: dict, message_id: str, *,

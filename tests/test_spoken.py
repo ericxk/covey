@@ -17,7 +17,7 @@ from support.records import write_topic
 from support.state_db import db_home, file_home
 from test_butler import BUTLER, CHAT, ButlerUnifiedCase
 
-from covey.app.answers import FEEDBACK_START
+from covey.app.answers import FEEDBACK_START, SPOKEN
 from covey.app.butler import butler_asks
 from covey.app.memory import memory_proof, memory_turn
 from covey.app.steer.source_watch import SourceWatch
@@ -172,18 +172,115 @@ class Entries:
                 self.read_all()
                 self.only_his(mid, HIS, seen=(EDIT_HEAD[:12],))  # In the old words' place, without the Bridge's heading.
 
-    def ask(self, job_key, question):
+    def test_what_joins_a_turn_before_it_starts(self):
+        """A forward alone waits for his words of it: they are the turn's own then, for who reads its record alone as well."""
+        self.forwarded("om_f", THEIRS, "收到")
+        self.say("om_f", "x", kind=MERGE_FORWARD_TYPE, message_type=MERGE_FORWARD_TYPE)
+        self.assertEqual(self.app.runtime.jobs.find(0, "om_f").spoken, [])
+        self.say("om_1", HIS)
+        self.assertIn(HIS, find_job_record(self.state, "om_f")["prompt_text"])
+        self.only_his("om_f", HIS)
+        job, record = self.app.runtime.jobs.find(0, "om_f"), find_job_record(self.state, "om_f")
+        for name, held in (("job", job), ("record", record), ("runner", load_job(json.loads(json.dumps(dump_job(job)))))):
+            with self.subTest(name):
+                self.assertEqual(memory_turn.owner_words(held, self.state), HIS)
+
+    def test_a_supplement_he_recalled(self):
+        """Into a turn not started yet and into one that runs: what he took back is not learned from it, nor proves a rule."""
+        self.forwarded("om_f", THEIRS, "收到")
+        self.say("om_f", "x", kind=MERGE_FORWARD_TYPE, message_type=MERGE_FORWARD_TYPE)
+        self.say("om_2", HIS)
+        self.say("om_1", "看看怎么部署", **self.topic())
+        self.running("om_1")
+        self.say("om_3", HIS, root_id="om_root", thread_id="omt_1")
+        self.read_all()
+        watch = SourceWatch(self.app.runtime, self.app.topics, self.app.messenger, self.app.apps["claude"].voice)
+        for mid, added, left in (("om_f", "om_2", []), ("om_1", "om_3", ["看看怎么部署"])):
+            with self.subTest(mid):
+                self.only_his(mid, *left, HIS, seen=())
+                gone = {"ok": True, "data": {"items": [text_item(added, "", "owner", deleted=True)]}}
+                with mock.patch("covey.feishu.message_read.fetch_message_detail",
+                                side_effect=lambda found, *_: gone if found == added else {"ok": False}):
+                    watch.round(self.ctx)
+                self.read_all()
+                self.only_his(mid, *left, seen=(RECALL_HEAD, HIS))
+                self.assertEqual(memory_turn.owner_words(find_job_record(self.state, mid), self.state), "\n".join(left))
+
+    def test_what_he_wrote_beside_questions_he_set_aside(self):
+        """It waited with the card; the turn that takes the questions takes it too, one just come and one queued before."""
+        from covey.app.answers import set_aside_answers
+        from covey.cards.question_cards import SET_ASIDE
+        from covey.core.store import transition_question
+
+        app, where = self.app.apps["claude"], self.topic()
+        for number, queued in enumerate((False, True)):
+            with self.subTest(queued=queued):
+                first, note, after = (f"om_{name}{number}" for name in ("a", "b", "c"))
+                self.say(first, "看看怎么部署", **where)
+                ctx = app.submission.event_context(self.ctx, {"chat_id": CHAT, "message_id": first})
+                if queued:  # Behind the turn that asks, as a turn of its own.
+                    self.running(first)
+                    app.submission.enqueue_chat_job(ctx, "继续", CHAT, after, sender_id="owner", spoken=spoken.said("继续", "owner", after))
+                token = self.ask(first, THEIRS, "还要什么", token=f"{number}c" * 8)
+                self.app.runtime.unregister_reply_job(self.app.runtime.jobs.find(0, first))
+                upsert_job_record(self.state, first, status="waiting_user", backend="claude")
+                self.say(note, HIS, **where)  # Two questions: words answer neither, and wait with the card.
+                aside = transition_question(self.state / "questions" / f"{token}.json", {"pending"}, status=SET_ASIDE,
+                                            answers=set_aside_answers([{"id": "q0"}, {"id": "q1"}]))
+                self.assertIsNotNone(aside)
+                if not queued:
+                    self.say(after, "继续", **where)
+                else:
+                    job = self.app.runtime.jobs.find(0, after)
+                    app.controls.acknowledge_waiting_answer(ctx, job)
+                    upsert_job_record(self.state, after, prompt_text=job.prompt_text)
+                record = find_job_record(self.state, after)
+                self.assertIn(HIS, self.app.runtime.jobs.find(0, after).prompt_text)
+                self.assertEqual(memory_turn.owner_words(record, self.state), HIS + "\n继续")
+                self.only_his(after, HIS, "继续")
+                self.app.runtime.unregister_reply_job(self.app.runtime.jobs.find(0, after))
+                upsert_job_record(self.state, after, status="done")
+
+    def test_what_he_answered_on_the_page_that_the_butler_answers_a_topic_by(self):
+        """He answered the butler's question on the page, and it answers a topic's by what he said there: his, in the topic."""
+        from covey.app.answers import WEB
+        from covey.app.butler import butler_tools
+        from covey.app.butler.butler_env import ButlerEnv
+        from covey.core import butler_requests
+
+        self.topic()
+        self.say("om_t", "看看怎么部署", root_id="om_root", thread_id="omt_1")
+        for number, by in enumerate((dict(channel=WEB, message_id="web-op-9"), dict(channel="message", message_id="m_wechat_7"))):
+            with self.subTest(by["message_id"]):
+                self.say(f"om_{number}", "帮我回一下")
+                butlers = self.answered(f"om_{number}", THEIRS, HIS, token=f"{number}d" * 8, **by)
+                token = self.ask("om_t", "先做哪个", token=f"{number}e" * 8)
+                app = self.app.apps["claude"]
+                ctx = app.submission.event_context(self.ctx, {"chat_id": CHAT, "message_id": "om_t"})
+                env = ButlerEnv(self.app.runtime, SimpleNamespace(harnesses={}, target=lambda *_: (app, ctx, {})), None, None,
+                                state_dir=self.state, profile="unit")
+                with mock.patch.object(app.questions, "submit_answer") as submit, mock.patch.object(
+                        butler_tools, "resolve", return_value=(TOPIC, [])):
+                    butler_tools.question_answer(env, butler_requests.Request("r1", "question_answer", {
+                        "topic": "T12", "answers": {"q0": "都行"}}, butlers, 0.0))
+                self.assertEqual(submit.call_args.args[2], token)
+                self.assertEqual(submit.call_args.args[3][SPOKEN], spoken.said(HIS, "owner", by["message_id"]))
+                write_json(self.state / "questions" / f"{token}.json", {})
+                self.app.runtime.unregister_reply_job(self.app.runtime.jobs.find(0, butlers))
+
+    def ask(self, job_key, *questions, token="ab" * 8):
         """A question card of the turn ``job_key``; its token."""
-        record, token = find_job_record(self.state, job_key), "ab" * 8
+        record = find_job_record(self.state, job_key)
         write_json(self.state / "questions" / f"{token}.json", {
             "token": token, "job_id": record["job_id"], "job_key": job_key, "topic_id": record["topic_id"], "chat_id": record["chat_id"],
             "status": "pending", "blocking": True, "created_at": 1, "source": "checkpoint", "backend": "claude",
-            "questions": [{"id": "q", "header": "范围", "question": question, "options": [{"label": "都行", "description": ""}]}]})
+            "questions": [{"id": f"q{index}", "header": "范围", "question": question, "options": [{"label": "都行", "description": ""}]}
+                          for index, question in enumerate(questions)]})
         return token
 
-    def answered(self, job_key, question, answer):
+    def answered(self, job_key, question, answer, *, token="ab" * 8, **by):
         """The turn ``job_key`` asked ``question`` and ended, he answered ``answer`` on its card: the turn that goes on from it."""
-        token = self.ask(job_key, question)
+        self.ask(job_key, question, token=token)
         job = self.app.runtime.jobs.find(0, job_key)
         if job is not None:
             self.app.runtime.unregister_reply_job(job)
@@ -192,7 +289,7 @@ class Entries:
         ctx = app.submission.event_context(self.ctx, {"chat_id": find_job_record(self.state, job_key)["chat_id"], "message_id": job_key})
         from covey.app.answers import CARD, AnswerBy
         app.questions.submit_answer(ctx, find_job_record(self.state, job_key)["chat_id"], token, {"answer_0": answer}, "evt-1",
-                                    by=AnswerBy(party="owner", channel=CARD, open_id="owner"))
+                                    by=AnswerBy(**{"party": "owner", "channel": CARD, "open_id": "owner", **by}))
         return "answer-" + token
 
     def test_an_answer_and_the_same_turn_run_again(self):
@@ -355,6 +452,16 @@ class RowsTest(unittest.TestCase):
         many = [row for n in range(5) for row in spoken.said(str(n) * (spoken.EARLIER_CHARS // 2), "a", f"m{n}")]
         kept = spoken.earlier(many)
         self.assertEqual([(row["mid"], row["earlier"]) for row in kept], [("m3", True), ("m4", True)])
+
+    def test_an_answer_to_several_questions_is_one_message_whole(self):
+        from covey.app.answers import SKIPPED, answer_spoken
+
+        record = {"answers": {"a": {"answers": ["先迁账单"]}, "b": {"answers": [SKIPPED]}, "c": {"answers": ["周五", "周六"]}},
+                  "supplement": HIS, "answer_by": {"party": "owner", "channel": "web", "message_id": "web-op-1"}}
+        rows = answer_spoken(record, "a")
+        self.assertEqual(rows, spoken.said("先迁账单\n\n周五；周六\n\n" + HIS, "a", "web-op-1"))
+        self.assertEqual(spoken.latest(rows), rows)
+        self.assertEqual(answer_spoken({**record, "answer_by": {"party": "butler", "message_id": "om_1"}}, "a"), [])
 
 
 class NothingForgottenTest(unittest.TestCase):

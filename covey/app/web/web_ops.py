@@ -923,7 +923,7 @@ class Ops(GroupOps):
             return self.tell_butler(chat, row, self.attach(
                 state, butler_topic_id(chat), note + text, web_files.listed(payload.get("files")),
                 **({"reuse_ids": router_reuse} if router_reuse else {}),
-            ))
+            ), words=text)
         ctx = self.collab_ctx(state, chat, route.owner)
         if route.collab and not picked:  # His words to the collaboration, no one picked: its integrator takes them as it takes his words.
             return self.say(state, chat, {**row, "topic_key": route.owner}, plain)
