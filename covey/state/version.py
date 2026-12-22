@@ -12,7 +12,7 @@ CLIENT_PROTO = 2
 # The protocols the service answers: widened for a new client, narrowed only with a ``# compat:`` line saying until when.
 PROTO_MIN = 1
 PROTO_MAX = 3
-# The tables' version (db.py MIGRATIONS): only up. A service that finds a newer one leaves it alone (exit 77).
+# The tables' version (schema.py MIGRATIONS): only up. A service that finds a newer one leaves it alone (exit 77).
 SCHEMA_VERSION = 3
 # The files of covey/state the service runs: what SERVICE_VERSION stands for (client.py and cli.py are not the service).
 SOURCES = (

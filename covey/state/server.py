@@ -23,7 +23,7 @@ import time
 import urllib.parse
 import uuid
 
-from covey.state import db, fs, lease, ops, place, recover, version, wal_ship, wire
+from covey.state import db, fs, lease, ops, place, recover, schema, version, wal_ship, wire
 
 TICK = 10.0
 LOG_BYTES = 4 * 1024 * 1024
@@ -731,6 +731,11 @@ class Service:
             row = ro_conn.execute("SELECT v FROM meta WHERE k = 'schema_version'").fetchone()
             if row is None or str(row[0]) != str(version.SCHEMA_VERSION):
                 raise RpcError("bad_request", f"staging schema_version must be {version.SCHEMA_VERSION}, got {row}")
+            # Its version says nothing of how its tables were made: a column a migration adds and the staging lacks
+            # would fail every call that names it once the staging is the database, and no start would add it then.
+            missing = schema.missing_columns(ro_conn)
+            if missing:
+                raise RpcError("bad_request", f"staging tables lack {len(missing)} column(s): {', '.join(missing)}")
         except sqlite3.Error as exc:
             raise RpcError("corrupt", f"staging database unreadable: {exc}") from None
         finally:

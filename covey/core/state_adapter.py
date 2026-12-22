@@ -771,15 +771,19 @@ def sync_memory_short_codes(state_dir: Path | str, ref_to_code: dict[str, str | 
     over the revision read: the row's other writers hold other locks (a decision's, memory.json's), and what they changed
     meanwhile stays, a row they deleted is not made again. A conflict reads them again; BlockingIOError (an OSError, as a
     codes file that could not be written) when they keep changing."""
+    def write(row, code, rev):
+        return {"op": "upsert", "args": {"table": "memories", "row": {**row, "short_code": code}, "expect_rev": rev,
+                                         "preserve_updated_at": True, "quiet": True}}
     for _ in range(SHORT_CODE_TRIES):
-        ops: list[dict] = []
-        for entry_id, code in ref_to_code.items():
-            row = read_memory(state_dir, entry_id)
-            if row is None or row.get("short_code") == code:
-                continue
-            ops.append({"op": "upsert", "args": {"table": "memories", "row": {**row, "short_code": code},
-                                                 "expect_rev": int(row["revision"]), "preserve_updated_at": True,
-                                                 "quiet": True}})
+        rows = {entry_id: read_memory(state_dir, entry_id) for entry_id in ref_to_code}
+        changed = {entry_id: row for entry_id, row in rows.items()
+                   if row is not None and (row.get("short_code") or None) != (ref_to_code[entry_id] or None)}
+        # Two steps in one transaction: every code that moves is let go first, then each is given. A code given back
+        # (undo of a move) is still on the row it leaves until then, and the unique index refuses two rows one code.
+        cleared = [entry_id for entry_id, row in changed.items() if row.get("short_code")]
+        ops = [write(changed[entry_id], None, int(changed[entry_id]["revision"])) for entry_id in cleared]
+        ops += [write(row, ref_to_code[entry_id], int(row["revision"]) + (entry_id in cleared))
+                for entry_id, row in changed.items() if ref_to_code[entry_id]]
         try:
             for start in range(0, len(ops), 200):
                 tx_batch(state_dir, ops[start : start + 200])

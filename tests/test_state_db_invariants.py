@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
@@ -24,10 +25,10 @@ from covey.app.binding import marker_path, read_marker
 from covey.app.turns import detached
 from covey.core import inbound_ledger, memstore, projects, state_adapter, state_router, topics
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
-from covey.core.state import read_json, write_json
+from covey.core.state import claim_once, read_json, write_json
 from covey.core.store import directory_store
-from covey.service import pairing
-from covey.state import client, db, ops, wire
+from covey.service import pairing, state_import
+from covey.state import client, db, ops, schema, wire
 
 setUpModule, tearDownModule = leftover_check(timeout=5)
 
@@ -203,6 +204,65 @@ class WaitingJobsAndMarkersTest(unittest.TestCase):
             self.assertIs(rewinds.turn_context(ctx, SimpleNamespace(job_id=2), "s_new"), ctx)
         self.assertIsNone(read_marker(ctx))
         self.assertFalse(state_router.exists(marker_path(ctx)))
+
+
+class MemoryMoveUndoTest(unittest.TestCase):
+    """A memory moved and the move undone in DB mode: its short code names it again, and the copy the move made keeps
+    none (one unique index over the rows' codes)."""
+
+    def test_an_undone_move_gives_the_code_back(self):
+        state = db_home(self).state
+        projects.create(state, projects.new_record(chat_id="oc_m", name="专项", project_id="a1b2c3d4"))
+        entry, _ = memstore.put(state, kind="rule", scope="global", owner_key="", text="规矩正文", title="规矩标题",
+                                said="owner", by="owner")
+        code = entry.code
+        self.assertTrue(code)
+        moved = memstore.move(state, entry.ref, scope="project", owner_key="a1b2c3d4", token="tok_mv")
+        self.assertEqual(state_adapter.read_memory(state, moved.ref)["short_code"], code)
+        other, _ = memstore.put(state, kind="rule", scope="global", owner_key="", text="另一条全局规矩", said="owner",
+                                by="owner")  # The global doc written again: the archived entry still names the code there.
+        self.assertTrue(state_adapter.read_memory(state, other.ref)["short_code"])
+        memstore.undo(state, "tok_mv")
+        self.assertEqual(state_adapter.read_memory(state, entry.ref)["short_code"], code)
+        left = state_adapter.read_memory(state, moved.ref)
+        self.assertFalse(left and left.get("short_code"))
+        self.assertEqual(memstore.codes(state)["codes"][code], entry.ref)
+        self.assertEqual(memstore.codes(state)["refs"].get(moved.ref), None)
+
+    def test_codes_not_written_to_the_rows_still_come_from_the_registry(self):
+        state = db_home(self).state
+        refused = client.Refused("conflict", "constraint failed", {})
+        with mock.patch.object(state_adapter, "sync_memory_short_codes", side_effect=refused), \
+                self.assertLogs("covey.core.memstore", "WARNING"):
+            given = memstore.assign(state, [("project:a1b2c3d4:x1", "rule")])
+        self.assertEqual(given, {"project:a1b2c3d4:x1": memstore.codes(state)["refs"]["project:a1b2c3d4:x1"]})
+
+
+class ImportedDatabaseTest(unittest.TestCase):
+    """A file-mode directory imported (service/state_import.py round 1), loaded as the database and switched to DB mode
+    takes calls that name the newest version's columns: the import makes its tables as the service does."""
+
+    def test_an_imported_directory_switched_to_db_mode_takes_a_claim(self):
+        home = file_home(self)
+        state = home.state
+        self.addCleanup(state_adapter.close_clients)
+        write_json(state / "repos.json", {"repos": {}})
+        staging = home.root / "staging.sqlite"
+        state_import.run_round1(state, staging)
+        with contextlib.closing(sqlite3.connect(str(staging))) as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("PRAGMA journal_mode=DELETE")
+            self.assertEqual(schema.missing_columns(conn), [])
+        proc = home.serve()
+        home.ping(pid=proc.pid)
+        state_adapter.call(state, "mode.flip", {"to": "file", "flip_hold": True})
+        state_adapter.call(state, "database.load_staged", {"staging_path": str(staging),
+                                                            "expected_sha256": hashlib.sha256(staging.read_bytes()).hexdigest()})
+        state_adapter.call(state, "mode.flip", {"to": "db", "flip_hold": False})
+        state_adapter.reset_mode_cache()
+        self.assertEqual(state_adapter.mode_of(state), "db")
+        self.assertTrue(claim_once(state / "inbound-messages", "om_after_import"))
+        self.assertFalse(claim_once(state / "inbound-messages", "om_after_import"))
 
 
 class WebPairingTest(unittest.TestCase):

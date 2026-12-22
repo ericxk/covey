@@ -2713,8 +2713,7 @@ def _open_staging(staging_db: Path, fresh: bool) -> sqlite3.Connection:
     conn.execute("PRAGMA wal_autocheckpoint=0")
     conn.execute("PRAGMA cache_size=-65536")
     if fresh:
-        for stmt in schema.SCHEMA_V1_DDL + schema.SCHEMA_V2_DDL:
-            conn.execute(stmt)
+        schema.create_tables(conn)  # The service's own list (db.py migrate): every version, the last one's too.
     return conn
 
 

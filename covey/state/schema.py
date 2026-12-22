@@ -1,7 +1,10 @@
 """SQLite schema DDL (23 domain tables plus meta) and summary projection helpers for the state service."""
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
+import sqlite3
 
 SCHEMA_V1_DDL: tuple[str, ...] = (
     """
@@ -440,6 +443,39 @@ SCHEMA_V2_DDL: tuple[str, ...] = _SCHEMA_V2_PART1 + _SCHEMA_V2_PART2
 SCHEMA_V3_DDL: tuple[str, ...] = (
     "ALTER TABLE client_ops ADD COLUMN attempt TEXT NOT NULL DEFAULT ''",
 )
+
+# Every version's statements, in order: the one list both a service's start (db.py migrate) and a staging database the
+# file import builds (service/state_import.py) make their tables from. Its last number is version.SCHEMA_VERSION.
+MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (1, SCHEMA_V1_DDL),
+    (2, SCHEMA_V2_DDL),
+    (3, SCHEMA_V3_DDL),
+)
+
+
+def create_tables(conn: sqlite3.Connection) -> None:
+    """Every table of every version on an empty database (``conn``): what ``migrate`` leaves a new one."""
+    for _number, statements in MIGRATIONS:
+        for statement in statements:
+            conn.execute(statement)
+
+
+@functools.cache
+def table_columns() -> dict[str, frozenset[str]]:
+    """Each table's columns as MIGRATIONS leave them, read once from a database made in memory."""
+    with contextlib.closing(sqlite3.connect(":memory:")) as conn:
+        create_tables(conn)
+        names = [row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        return {name: frozenset(row[1] for row in conn.execute(f"PRAGMA table_info({name})")) for name in names}
+
+
+def missing_columns(conn: sqlite3.Connection) -> list[str]:
+    """``table.column`` of each column MIGRATIONS make that the tables of ``conn`` lack (a table missing: all of its)."""
+    missing = []
+    for name, columns in sorted(table_columns().items()):
+        found = {row[1] for row in conn.execute(f"PRAGMA table_info({name})")}
+        missing.extend(f"{name}.{column}" for column in sorted(columns - found))
+    return missing
 
 DOMAIN_TABLES: tuple[str, ...] = (
     "changes",

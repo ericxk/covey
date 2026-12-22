@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -582,10 +583,14 @@ def assign(state_dir, pairs, *, aliases=None) -> dict:
             _write_codes(state_dir, data)
             _cache.pop(str(codes_path(state_dir)), None)
         if state_adapter.is_db_mode(state_dir) and missing:
-            state_adapter.sync_memory_short_codes(state_dir, {ref: data["refs"].get(ref) for ref, _ in missing})
+            try:
+                state_adapter.sync_memory_short_codes(state_dir, {ref: data["refs"].get(ref) for ref, _ in missing})
+            except (OSError, *state_adapter.UNAVAILABLE) as exc:  # The registry keeps them; the rows' copy lags.
+                logging.getLogger(__name__).warning("memory codes kept but not copied onto their rows: %s", exc)
         touch_rev(state_dir)  # A code given is a change a reader of the memory sees.
         return {ref: data["refs"][ref] for ref, _ in pairs}
-    except OSError:
+    except (OSError, *state_adapter.UNAVAILABLE) as exc:
+        logging.getLogger(__name__).warning("memory codes not kept now, provisional ones given: %s", exc)
         return {ref: known["refs"].get(ref) or CODE_LETTERS.get(kind, "N") + _base32(hashlib.sha1(ref.encode()).digest(), 6)
                 for ref, kind in pairs}
 
@@ -1431,14 +1436,16 @@ def _code_back(state_dir, moved: dict) -> None:
                 if ref == old and other != code:
                     data["codes"][other] = ""
             data["codes"][code] = old
+            data["refs"].pop(new, None)  # ``refs`` was read with the codes: the moved entry's code is old's again.
+            data["refs"][old] = code
             if data["aliases"].get(old) == new:
                 data["aliases"].pop(old)
             _write_codes(state_dir, data)
             _cache.pop(str(codes_path(state_dir)), None)
         if state_adapter.is_db_mode(state_dir):
-            state_adapter.sync_memory_short_codes(state_dir, {old: code, new: data["refs"].get(new)})
-    except OSError:
-        pass
+            state_adapter.sync_memory_short_codes(state_dir, {old: code, new: None})
+    except (OSError, *state_adapter.UNAVAILABLE) as exc:  # The undo itself is done; the code stays where it was.
+        logging.getLogger(__name__).warning("memory code %s not given back to %s: %s", code, old, exc)
 
 
 def _keep_code(state_dir, old: Entry, new: Entry) -> None:

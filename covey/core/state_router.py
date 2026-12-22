@@ -460,7 +460,9 @@ def _write_memory_global_doc(state_dir: Path, doc: dict) -> None:
         ref = gid if gid.startswith("global:") else f"global:{gid}"
         kept_ids.add(ref)
         old = existing.get(ref) or {}
-        code = codecs.as_str(entry.get("code"), "") or old.get("short_code") or None
+        # A row there keeps its code: codes move between rows only through state_adapter.sync_memory_short_codes (one
+        # unique index over them), and the doc still names the code of an entry moved away, which another row holds now.
+        code = old.get("short_code") if old else (codecs.as_str(entry.get("code"), "") or None)
         kind_val = entry.get("kind") if entry.get("kind") in ("rule", "decision", "note") else "rule"
         status_val = entry.get("status") if entry.get("status") in ("active", "pending", "done", "archived", "void") else "active"
         by_val = entry.get("by") if entry.get("by") in ("owner", "lead", "butler", "learn", "import", "bridge", "web") else "owner"

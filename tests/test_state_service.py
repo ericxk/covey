@@ -1532,15 +1532,17 @@ class TieredChaosTest(unittest.TestCase):
         old_epoch = svc.database.epoch
 
         # Build a valid v2 staging database on the same filesystem as local_dir.
-        def build_staging(name: str, corrupt: bool = False, schema_ver: int = version.SCHEMA_VERSION) -> tuple[Path, str]:
+        def build_staging(name: str, corrupt: bool = False, schema_ver: int = version.SCHEMA_VERSION,
+                          versions: int = version.SCHEMA_VERSION) -> tuple[Path, str]:
             path = local_dir / name
             if corrupt:
                 path.write_bytes(b"corrupted staging payload" * 100)
                 return path, wal_ship.sha256_file(path)
             c = sqlite3.connect(str(path), timeout=0, isolation_level=None)
             c.execute("PRAGMA journal_mode=WAL")
-            for sql in (*schema.SCHEMA_V1_DDL, *schema.SCHEMA_V2_DDL):
-                c.execute(sql)
+            for _number, statements in schema.MIGRATIONS[:versions]:
+                for sql in statements:
+                    c.execute(sql)
             c.execute("BEGIN IMMEDIATE")
             c.executemany(
                 "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)",
@@ -1605,6 +1607,13 @@ class TieredChaosTest(unittest.TestCase):
         with self.assertRaises(client.Refused) as schema_err:
             client.request(svc.socket, "database.load_staged", {"staging_path": str(old_schema_db), "expected_sha256": old_schema_sha})
         self.assertEqual(schema_err.exception.code, "bad_request")
+
+        # The newest version's number on tables made without its migration (an import that ran only the earlier ones).
+        short_db, short_sha = build_staging("short_tables.sqlite", versions=version.SCHEMA_VERSION - 1)
+        with self.assertRaises(client.Refused) as short_err:
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(short_db), "expected_sha256": short_sha})
+        self.assertEqual(short_err.exception.code, "bad_request")
+        self.assertIn("client_ops.attempt", short_err.exception.message)
 
         # Gate 5: refused when staging_path lives on a different filesystem (e.g. /dev/shm tmpfs vs /var/tmp overlay).
         if os.path.isdir("/dev/shm") and os.stat("/dev/shm").st_dev != os.stat(local_dir).st_dev:

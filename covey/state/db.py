@@ -28,11 +28,6 @@ CHECKPOINT_BYTES = 4 * 1024 * 1024
 CHECKPOINT_SECONDS = 30.0
 TRUNCATE_IDLE = 60.0
 TRUNCATE_BYTES = 16 * 1024 * 1024
-MIGRATIONS = (
-    (1, schema.SCHEMA_V1_DDL),
-    (2, schema.SCHEMA_V2_DDL),
-    (3, schema.SCHEMA_V3_DDL),
-)
 # SQLite's primary result codes (sqlite3.h) and, for a Python before 3.11 (no sqlite_errorcode), their messages' words.
 CODE_KINDS = {10: "lost", 14: "lost", 11: "corrupt", 26: "corrupt", 13: "full", 5: "locked", 6: "locked"}
 MESSAGE_KINDS = (
@@ -292,7 +287,7 @@ def migrate(conn: sqlite3.Connection) -> dict[str, str]:
         current = int(meta.get("schema_version", "0"))
         if current > version.SCHEMA_VERSION:
             raise Fatal("newer", f"the tables are version {current}, this code knows up to {version.SCHEMA_VERSION}")
-        for number, statements in MIGRATIONS:
+        for number, statements in schema.MIGRATIONS:
             if number > current:
                 for statement in statements:
                     conn.execute(statement)
