@@ -29,10 +29,6 @@
    "cv/mainmemory.css": 1,
    "cv/secondary-compat.css": 1
   },
-  "italic-ui": {
-   "cv/Settings.tsx": 3,
-   "cv/SettingsHome.tsx": 3,
-   "cv/Sidebar.tsx": 3
-  }
+  "italic-ui": {}
  }
 }
