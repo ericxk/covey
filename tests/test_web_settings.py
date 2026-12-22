@@ -214,6 +214,42 @@ class WebSettingsTest(SettingsCase):
         records.settle(self.ctx.state_dir, feature="look", harness="claude", ms=10, manual=True)
         self.assertNotEqual(self.web.stamps(), before)
 
+    def test_assist_settings_pushes_structured_health_and_expires_hard_error_without_new_writes(self):
+        """Settings snapshot exposes structured last_result/current_gate/attention, and crossing the 15-minute
+        hard-error window moves assist_stamp so the page updates from error to stale without probing any model."""
+        from covey.app import assist
+        from covey.core import assist as records
+
+        t0 = 1_800_000_000.0
+        self.op(what="row", kind=cards.ASSIST, option="claude")
+        chosen = settings.load(self.ctx.state_dir).assist
+        records.settle(self.ctx.state_dir, feature="report_quip", harness="claude", model=chosen.model,
+                       code="model_unavailable", ms=2100, now=t0)
+        records.settle(self.ctx.state_dir, feature="reply_polish", harness="claude", model=chosen.model,
+                       code="timeout", ms=60500, now=t0 + 10)
+        assist.forget()
+
+        with mock.patch("covey.app.web.web_settings.time.time", return_value=t0 + 60), \
+                mock.patch("covey.app.assist.time.time", return_value=t0 + 60):
+            self.web.assist_seen = None
+            stamps_active = self.web.stamps()
+            recent_active = {r["feature"]: r for r in self.snap()["config"]["assist"]["recent"]}
+        self.assertEqual(recent_active["report_quip"]["attention"], "error")
+        self.assertEqual(recent_active["report_quip"]["current_gate"]["kind"], "broken")
+        self.assertEqual(recent_active["report_quip"]["last_result"]["code"], "model_unavailable")
+
+        # After BREAK_SECONDS + HARD_ERROR_SECONDS pass with no writes to assist-state.json, assist_stamp changes
+        # and report_quip transitions to stale while reply_polish stays notice.
+        t_later = t0 + records.HARD_ERROR_SECONDS + 120
+        with mock.patch("covey.app.web.web_settings.time.time", return_value=t_later), \
+                mock.patch("covey.app.assist.time.time", return_value=t_later):
+            stamps_expired = self.web.stamps()
+            recent_expired = {r["feature"]: r for r in self.snap()["config"]["assist"]["recent"]}
+        self.assertNotEqual(stamps_expired, stamps_active)
+        self.assertEqual(recent_expired["report_quip"]["attention"], "stale")
+        self.assertEqual(recent_expired["report_quip"]["current_gate"]["kind"], "none")
+        self.assertEqual(recent_expired["reply_polish"]["attention"], "notice")
+
     def test_a_row_changed_on_the_page_is_the_cards_change_and_shows_on_both(self):
         state, words = self.op(what="row", kind=cards.TOPIC_HARNESS, option="codex")
         self.assertEqual((state, words), ("done", "已保存：之后新开的话题照这个来。"))
@@ -2870,10 +2906,10 @@ class StampCoverageTest(SettingsCase):
         shutil.rmtree(self.state / "proxy" / "contacts")
         stamps = self.web.stamps()
         self.assertIn(0, stamps)
-        # And the worktrees' scan and a late part (T970), the home's own files (v52: stamped coarsely, ``home_stamps``) and the
-        # list of the cards that went on by themselves (``recent_stamp``: the indexes in memory), and 托管's 此刻生效
-        # (``autonomy_stamp``: the window open now, read once a minute).
-        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 5)
+        # And the worktrees' scan and a late part (T970), the home's own files (v52: stamped coarsely, ``home_stamps``),
+        # the list of the cards that went on by themselves (``recent_stamp``: the indexes in memory), 托管's 此刻生效
+        # (``autonomy_stamp``: read once a minute), and 辅助模型's structured health window (``assist_stamp``: once a minute).
+        self.assertEqual(len(stamps), len(self.web.sources(self.web.context())) + 6)
 
 
 class PartsTest(SettingsCase):

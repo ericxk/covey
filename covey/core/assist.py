@@ -42,6 +42,7 @@ from covey.core.state import read_for_write, read_object, write_json
 
 FILE = "assist-state.json"
 BREAK_SECONDS = 900  # The same window as app/availability.py NOT_NOW_SECONDS.
+HARD_ERROR_SECONDS = BREAK_SECONDS  # How long a hard error on the current lane stays red without an active gate.
 COOL_SECONDS = 6 * 3600
 DAILY_REFUSALS = 3
 CACHE_SECONDS = 5.0  # How long a process trusts its own copy (``read``) before it reads the file again.
@@ -259,6 +260,24 @@ def refusals_today(data, lane, now=None) -> int:
 def gated(data, lane, now=None) -> bool:
     """Whether ``lane`` has had DAILY_REFUSALS background refusals today: no more background calls to it today."""
     return refusals_today(data, lane, now) >= DAILY_REFUSALS
+
+
+def gate_of(data, lane, feature: str, now=None, *, batch: bool = False) -> dict:
+    """The active persisted gate on ``lane`` for ``feature`` at ``now``: ``broken``, ``cooling``, ``refusal_gate``, or
+    ``none``. Reads ``assist-state.json`` data only; never mutates records or starts external checks."""
+    now = time.time() if now is None else now
+    broke = broken(data, lane, now)
+    if broke is not None:
+        return {"kind": "broken", "code": str(broke.get("code") or "broken"),
+                "until": int(broke.get("until") or 0), "words": words("broken")}
+    if batch:
+        cool = cooling(data, lane, feature, now)
+        if cool is not None:
+            return {"kind": "cooling", "code": "cooling",
+                    "until": int(cool.get("until") or 0), "words": words("cooling")}
+    if gated(data, lane, now):
+        return {"kind": "refusal_gate", "code": "refusal_gate", "until": 0, "words": words("refusal_gate")}
+    return {"kind": "none", "code": "", "until": 0, "words": ""}
 
 
 def may_try(data, lane, now=None) -> bool:

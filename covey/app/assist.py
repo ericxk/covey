@@ -389,6 +389,15 @@ def failed_of(route_) -> Failed:
     return exc
 
 
+def format_stage_timings(timings: dict[str, int] | None) -> str:
+    """Compact `` key=value`` timing metadata for assist/polish log lines; numbers only, never content."""
+    if not timings:
+        return ""
+    order = ("prep_ms", "popen_ms", "run_ms")
+    parts = [f"{k}={int(timings[k])}" for k in order if k in timings]
+    return (" " + " ".join(parts)) if parts else ""
+
+
 def ask(feature, system, data, *, topics, limit, cwd, manual=False, state=None,
         log: Callable[[str], None] | None = None) -> str:
     """One question of ``feature`` (FEATURES), its raw answer as Claude Code's JSON envelope (app/butler/track_judge.py
@@ -425,8 +434,9 @@ def ask(feature, system, data, *, topics, limit, cwd, manual=False, state=None,
             # The setting's model and budget, every feature alike (``claude_model``; a native Harness's own CLI checks the
             # model and budget against its catalog, backends/agy/judge.py, backends/codex/judge.py ``choose``).
             asked = claude_model(choice)
-            raw = track_judge.ask(system, data, backend=choice.backend, ctx=choice.ctx, limit=limit, cwd=cwd,
-                                  model=asked, follow=choice.follow, effort=effort_of(choice, asked, feature))
+            with track_judge.collect_timings() as call_timings:
+                raw = track_judge.ask(system, data, backend=choice.backend, ctx=choice.ctx, limit=limit, cwd=cwd,
+                                      model=asked, follow=choice.follow, effort=effort_of(choice, asked, feature))
             track_judge.answer_text(raw)  # An error envelope is a failure of the call, with its reason.
         except Failed as exc:
             ms = round((time.monotonic() - started) * 1000)
@@ -434,6 +444,7 @@ def ask(feature, system, data, *, topics, limit, cwd, manual=False, state=None,
             records.settle(state, feature=kept, harness=choice.name, model=lane.model, gateway=lane.gateway, code=code, ms=ms,
                            manual=manual, batch=FEATURES[feature].batch)
             log(f"assist failed feature={feature} harness={choice.name} reason={code} ms={ms}"
+                + format_stage_timings(call_timings)
                 + (f" detail={exc.detail[:160]}" if exc.detail else ""))
             exc.via, exc.model = choice.name, lane.model
             if records.kind_of(code) == "break" and number + 1 < len(tries):
@@ -612,22 +623,63 @@ def via_of(harness, model, gateway) -> str:
     return " · ".join([name, *([model] if model else [])])
 
 
+QUIET_OFF = frozenset({"none", "not_enabled"})
+GATE_ONLY_CODES = frozenset({"broken", "cooling", "refusal_gate", "unusable", "no_backend", "not_allowed", "not_one_shot"})
+_NO_GATE = {"kind": "none", "code": "", "until": 0, "words": ""}
+
+
+def _live_lane_gate(state, runtime, apps, harness: str, model: str, feature: str, now: float) -> dict:
+    """Read-only fast availability check for a current lane via the single ``check`` entry (never spawns probes or
+    duplicates ``availability.evaluate``)."""
+    if not harness:
+        return dict(_NO_GATE)
+    why, detail, _lane, _bypass = check(state, runtime, apps, harness, feature, manual=False, data=records.empty(),
+                                        now=now, follow=model)
+    if not why:
+        return dict(_NO_GATE)
+    code = (detail or "unusable") if why == "unusable" else why
+    return {"kind": "unavailable", "code": code, "until": 0, "words": records.words(code)}
+
+
+def attention_of(current: bool, ok: bool, code: str, at: int, current_gate: dict, now: float) -> str:
+    """Single source of truth for an assist row's UI attention level: ``none``, ``notice``, ``error``, or ``stale``.
+
+    - Previous-setting rows (``current=False``), successes, and quiet-off rows (``none``/``not_enabled``): ``none``.
+    - Active lane break / daily refusal gate / current unavailability: ``error``.
+    - Active feature cooling or transient jitter (``PASSING``: timeout / rate_limited / server_fault): ``notice``.
+    - Earlier gate-only rejections whose gate has already cleared, or aged hard errors older than
+      ``records.HARD_ERROR_SECONDS`` with no active gate: ``stale`` (historical failure awaiting re-verification by
+      this feature itself, never promoted to ``ok`` by another feature's success)."""
+    if not current or ok or code in QUIET_OFF:
+        return "none"
+    gate_kind = str(current_gate.get("kind") or "none")
+    if gate_kind in ("broken", "refusal_gate", "unavailable"):
+        return "error"
+    if gate_kind == "cooling" or code in records.PASSING:
+        return "notice"
+    if code in GATE_ONLY_CODES:
+        return "stale"
+    if at > 0 and 0 <= now - at <= records.HARD_ERROR_SECONDS:
+        return "error"
+    return "stale"
+
+
 def recent(topics, state=None, now=None) -> list:
-    """The web page's 后台活最近一次: each feature's latest call, {feature, label, harness, name, model, gateway, via, ok,
-    code, words, ms, at, manual, current, until}. SHOWN's rows always, in its order; another feature's (白话精修, 聊天摘要…)
-    after them only when it is current, so a failure of the lane the setting goes to now is never left off the page.
+    """The web page's 后台活最近一次: each feature's latest call with structured ``last_result``, ``current_gate`` and
+    ``attention`` (``none`` / ``notice`` / ``error`` / ``stale``), plus legacy flat fields for compatibility.
+    SHOWN's rows always, in its order; another feature's (白话精修, 聊天摘要…) after them only when it is current.
     ``current``: the call ran on a lane the setting goes to now (``lanes_now``), or asking no model was kept under one
-    (``route``); a row of an old record without its model or gateway, on a Harness the setting sends to its own default
-    (it may have been any model of that Harness: never taken for a named one); a row without a Harness, when the setting
-    is 不用模型 or has nothing to go to. A row an earlier setting left is kept and says so, and never stands for the
-    setting now. ``until``: on a current row that did not pass, when the break its lane is under ends (0 none): the
-    automatic calls leave that lane alone until then."""
+    (``route``). A row an earlier setting left is kept for history, never carries "现在用不了", and never affects
+    current attention."""
     state = state_of(topics, state)
     if state is None:
         return []
     now = time.time() if now is None else now
+    apps = getattr(topics, "apps", None) or {}
+    runtime = getattr(topics, "runtime", None)
     data = records.read(state)
     keys, own, off = lanes_now(topics, state=state)
+    live_gates: dict[tuple[str, str], dict] = {}
     rows = []
     kept = data.get("recent") or {}
     for feature in (*SHOWN, *(name for name, spec in FEATURES.items() if name not in SHOWN and not spec.row)):
@@ -642,10 +694,57 @@ def recent(topics, state=None, now=None) -> list:
             current = lane.key in keys or (not lane.model and not lane.gateway and harness in own)
         if not current and feature not in SHOWN:
             continue
-        broke = records.broken(data, lane, now) if current and harness and not row.get("ok") else None
-        rows.append({"feature": feature, "label": FEATURES[feature].label, "harness": harness, "name": name_of(harness),
-                     "model": lane.model, "gateway": lane.gateway, "via": via_of(harness, lane.model, lane.gateway),
-                     "ok": bool(row.get("ok")), "code": code, "words": records.words(code) if code else "",
-                     "ms": int(row.get("ms") or 0), "at": int(row.get("at") or 0), "manual": bool(row.get("manual")),
-                     "current": current, "until": int(broke.get("until") or 0) if broke else 0})
+        ok = bool(row.get("ok"))
+        ms = int(row.get("ms") or 0)
+        at = int(row.get("at") or 0)
+        manual = bool(row.get("manual"))
+        via = via_of(harness, lane.model, lane.gateway)
+        if current and not ok:
+            if harness:
+                gate = records.gate_of(data, lane, feature, now, batch=FEATURES[feature].batch)
+                if gate["kind"] == "none":
+                    cache_key = (harness, lane.model)
+                    if cache_key not in live_gates:
+                        live_gates[cache_key] = _live_lane_gate(state, runtime, apps, harness, lane.model, feature, now)
+                    gate = dict(live_gates[cache_key])
+            elif not off and not keys and code not in QUIET_OFF:
+                gate = {"kind": "unavailable", "code": "no_backend", "until": 0, "words": records.words("no_backend")}
+            else:
+                gate = dict(_NO_GATE)
+        else:
+            gate = dict(_NO_GATE)
+        attention = attention_of(current, ok, code, at, gate, now)
+        row_words = ("当时不可用" if ((not current or attention == "stale") and code == "unusable")
+                     else (records.words(code) if code else ""))
+        until = int(gate.get("until") or 0) if gate["kind"] == "broken" else 0
+        last_result = {
+            "ok": ok,
+            "code": code,
+            "words": row_words,
+            "kind": "ok" if ok else records.kind_of(code),
+            "ms": ms,
+            "at": at,
+            "manual": manual,
+            "via": via,
+        }
+        rows.append({
+            "feature": feature,
+            "label": FEATURES[feature].label,
+            "harness": harness,
+            "name": name_of(harness),
+            "model": lane.model,
+            "gateway": lane.gateway,
+            "via": via,
+            "ok": ok,
+            "code": code,
+            "words": row_words,
+            "ms": ms,
+            "at": at,
+            "manual": manual,
+            "current": current,
+            "until": until,
+            "last_result": last_result,
+            "current_gate": gate,
+            "attention": attention,
+        })
     return rows

@@ -38,11 +38,13 @@ One log line per call, never with the owner's text: ``track judge route=… targ
 from __future__ import annotations
 
 import dataclasses
+import contextlib
 import json
 import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Callable
@@ -85,6 +87,31 @@ SYSTEM = (
 )
 _refused_flag = False  # This Claude Code does not know FLAG.
 _refused_slim = False  # This Claude Code does not know SLIM's options.
+_timing_local = threading.local()  # Per-thread active dict stack for ``collect_timings``.
+
+
+@contextlib.contextmanager
+def collect_timings():
+    """Collect lightweight numeric stage timings (``prep_ms``, ``popen_ms``, ``run_ms``) for one-shot calls on the
+    current thread without altering function signatures or logging any prompt/reply text."""
+    bag: dict[str, int] = {}
+    stack = getattr(_timing_local, "stack", None)
+    if stack is None:
+        stack = []
+        _timing_local.stack = stack
+    stack.append(bag)
+    try:
+        yield bag
+    finally:
+        stack.pop()
+        if stack:
+            stack[-1].update(bag)
+
+
+def _record_timing(key: str, ms: int) -> None:
+    stack = getattr(_timing_local, "stack", None)
+    if stack:
+        stack[-1][key] = max(0, int(ms))
 
 
 class Failed(Exception):
@@ -143,10 +170,14 @@ def ask_native(system: str, data: str, *, backend, ctx, limit: float, cwd, follo
     (``answer_text`` reads it, as it reads the gateway's); Failed with its reason otherwise. ``follow``, ``effort``: the
     model id and budget of the 辅助模型's setting (app/assist.py; its provider is the question's); '' the Harness's own."""
     extra = {**({"follow": follow} if follow else {}), **({"effort": effort} if effort else {})}
+    started = time.monotonic()
+    _record_timing("prep_ms", 0)
     try:
         text = backend.ask_once(ctx, system, data, limit=limit, cwd=cwd, **extra)
     except AskFailed as exc:
         raise Failed(exc.reason, exc.detail) from None
+    finally:
+        _record_timing("run_ms", round((time.monotonic() - started) * 1000))
     return json.dumps({"type": "result", "is_error": False, "result": text}, ensure_ascii=False)
 
 
@@ -232,30 +263,39 @@ def claude_once(backend, ctx, data: str, cwd, limit: float, *, system: str = SYS
     is never what the relay is chosen by: the question may name another. A model no route takes now (its provider retired,
     its gateway's plugin gone: core/model_route.py ``unavailable``) is Failed("model_unavailable") before anything starts,
     as Codex's and Antigravity's questions are: Claude Code is never handed it to try on its own login."""
+    prep_started = time.monotonic()
     route = resolve_route("claude", model, state_dir=ctx.state_dir, kept=True)
     if route.unavailable:
         raise Failed("model_unavailable", route.notice)
     env = backend.child_env(ctx) if hasattr(backend, "child_env") else os.environ.copy()
     one_shot = getattr(backend, "one_shot", None)
     if one_shot is None:
-        return run(claude_argv(backend, ctx, use_flag(), system=system, model=model, effort=effort), data, env, cwd, limit)
+        _record_timing("prep_ms", round((time.monotonic() - prep_started) * 1000))
+        return run(claude_argv(backend, ctx, use_flag(), system=system, model=model, effort=effort),
+                   data, env, cwd, limit)
     from covey.core.extensions import ExtensionError
     try:
         with one_shot(dataclasses.replace(ctx, model=model, effort=effort), env) as (ctx, env, settings):
+            _record_timing("prep_ms", round((time.monotonic() - prep_started) * 1000))
             return run(claude_argv(backend, ctx, use_flag(), system=system, model=ctx.model, settings=settings,
                                    effort=ctx.effort), data, env, cwd, limit)
     except ExtensionError as exc:  # An extension's hook that cannot wrap it: the one-shot did not start.
+        _record_timing("prep_ms", round((time.monotonic() - prep_started) * 1000))
         raise Failed("spawn_failed", said_of(str(exc))) from None
 
 
 def run(argv, stdin: str, env, cwd, limit: float) -> str:
     """The standard output of ``argv`` given ``stdin``, a process group of its own, killed outright (SIGKILL on the
     group, the shell and its children too) when ``limit`` seconds pass. Failed with the reason otherwise."""
+    popen_started = time.monotonic()
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                                 cwd=cwd, start_new_session=True)
     except OSError as exc:
+        _record_timing("popen_ms", round((time.monotonic() - popen_started) * 1000))
         raise Failed("spawn_failed", type(exc).__name__) from None
+    run_started = time.monotonic()
+    _record_timing("popen_ms", round((run_started - popen_started) * 1000))
     try:
         out, err = proc.communicate(stdin.encode(), timeout=limit)
     except subprocess.TimeoutExpired:
@@ -268,6 +308,8 @@ def run(argv, stdin: str, env, cwd, limit: float) -> str:
     except BaseException:
         signal_group(proc, signal.SIGKILL)
         raise
+    finally:
+        _record_timing("run_ms", round((time.monotonic() - run_started) * 1000))
     if proc.returncode != 0:
         text = out.decode("utf-8", "replace")
         envelope = envelope_of(text)

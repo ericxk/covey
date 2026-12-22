@@ -1044,6 +1044,116 @@ class ExternalGatewayIsolationTest(unittest.TestCase):
                 self.assertIn("现在用不了", native_words)
 
 
+class RecentHealthContractTest(Case):
+    """Structured health contract (``last_result``, ``current_gate``, ``attention``) on the single assist exit:
+    aged hard errors retire from the red count as ``stale`` (never promoted to ``ok``), active breaks stay ``error``,
+    single timeouts stay ``notice``, previous-setting rows drop '现在用不了', switching back restores current evaluation,
+    one feature's success updates only itself, and reading health never spawns background probes."""
+
+    RELAY = gateways.parse("super-relay", {"display": "SuperRelay", "prefix": "super-relay/",
+                                           "base_url": "https://relay.invalid", "key_env": "SUPER_RELAY_KEY",
+                                           "protocols": ["anthropic-messages"]}, "")
+    FLUX = gateways.parse("flux", {"display": "Flux", "prefix": "flux/", "base_url": "https://flux.invalid",
+                                   "key_env": "FLUX_KEY", "protocols": ["genai"]}, "")
+
+    def _rows_by_feature(self, topics, now=NOW) -> dict:
+        with mock.patch.object(gateways, "all_gateways", return_value=(self.RELAY, self.FLUX)), \
+                mock.patch.dict(os.environ, {"SUPER_RELAY_KEY": "fake-key", "FLUX_KEY": "fake-key"}):
+            return {row["feature"]: row for row in assist.recent(topics, state=self.state, now=now)}
+
+    def test_aged_hard_error_active_break_switched_timeout_switch_back_and_single_feature_success(self):
+        topics = self.topics()
+        self.setting(butler_settings.AssistChoice(harness="claude", model="super-relay/kimi-k3.1-pro", effort="high"))
+
+        # 1) Previous-setting row (switched away from Antigravity): marked non-current, attention=none, no "现在用不了".
+        records.settle(self.state, feature="track", harness="agy", model="", code="unusable", now=NOW - 172800)
+        # 2) Aged hard error on current lane (21 hours ago, break long expired): becomes stale, keeps original error in last_result.
+        records.settle(self.state, feature="report_quip", harness="claude", model="super-relay/kimi-k3.1-pro",
+                       gateway="super-relay", code="model_unavailable", ms=2770, now=NOW - 75600)
+        # 3) Single timeout on current lane: attention=notice, never breaks the lane.
+        records.settle(self.state, feature="reply_polish", harness="claude", model="super-relay/kimi-k3.1-pro",
+                       gateway="super-relay", code="timeout", ms=60604, now=NOW - 120)
+        # 4) Healthy feature on current lane.
+        records.settle(self.state, feature="learn", harness="claude", model="super-relay/kimi-k3.1-pro",
+                       gateway="super-relay", code="", ms=4200, now=NOW - 600)
+
+        rows = self._rows_by_feature(topics, now=NOW)
+        self.assertEqual(self.spawns.calls, [])  # Reading settings health never spawns background probes.
+
+        # Previous-setting row
+        self.assertFalse(rows["track"]["current"])
+        self.assertEqual(rows["track"]["attention"], "none")
+        self.assertEqual(rows["track"]["current_gate"]["kind"], "none")
+        self.assertNotIn("现在用不了", rows["track"]["words"])
+        self.assertNotIn("现在用不了", rows["track"]["last_result"]["words"])
+
+        # Aged hard error -> stale (not error, not ok)
+        self.assertTrue(rows["report_quip"]["current"])
+        self.assertEqual(rows["report_quip"]["attention"], "stale")
+        self.assertEqual(rows["report_quip"]["current_gate"]["kind"], "none")
+        self.assertEqual(rows["report_quip"]["until"], 0)
+        self.assertFalse(rows["report_quip"]["last_result"]["ok"])
+        self.assertEqual(rows["report_quip"]["last_result"]["code"], "model_unavailable")
+        self.assertEqual(rows["report_quip"]["last_result"]["words"], "所选模型在账号里用不了")
+
+        # Single timeout -> notice
+        self.assertEqual(rows["reply_polish"]["attention"], "notice")
+        self.assertEqual(rows["reply_polish"]["current_gate"]["kind"], "none")
+        self.assertEqual(rows["reply_polish"]["last_result"]["kind"], "passing")
+
+        # Healthy feature -> none
+        self.assertEqual(rows["learn"]["attention"], "none")
+        self.assertTrue(rows["learn"]["last_result"]["ok"])
+
+        # 5) Active break on current lane (hard error + timeout coexist cleanly)
+        records.settle(self.state, feature="tidy", harness="claude", model="super-relay/kimi-k3.1-pro",
+                       gateway="super-relay", code="authentication_error", ms=900, now=NOW - 60)
+        rows = self._rows_by_feature(topics, now=NOW)
+        self.assertEqual(rows["tidy"]["attention"], "error")
+        self.assertEqual(rows["tidy"]["current_gate"]["kind"], "broken")
+        self.assertEqual(rows["tidy"]["current_gate"]["until"], int(NOW - 60 + records.BREAK_SECONDS))
+        self.assertEqual(rows["tidy"]["until"], int(NOW - 60 + records.BREAK_SECONDS))
+        # Lane-wide active break also makes the non-ok timeout row see broken gate until cleared; once break expires/clears,
+        # let's verify single-feature success only updates that feature.
+
+        # 6) Single feature success (learn succeeds on the same lane): clears lane break and marks learn ok,
+        #    while tidy stays error within HARD_ERROR_SECONDS and report_quip stays stale (never promoted to ok).
+        records.settle(self.state, feature="learn", harness="claude", model="super-relay/kimi-k3.1-pro",
+                       gateway="super-relay", code="", ms=3500, now=NOW - 10)
+        rows = self._rows_by_feature(topics, now=NOW)
+        self.assertEqual(rows["learn"]["attention"], "none")
+        self.assertTrue(rows["learn"]["last_result"]["ok"])
+        self.assertEqual(rows["tidy"]["current_gate"]["kind"], "none")
+        self.assertEqual(rows["tidy"]["attention"], "error")  # Still within 15-minute window, not promoted to ok.
+        self.assertFalse(rows["tidy"]["last_result"]["ok"])
+        self.assertEqual(rows["report_quip"]["attention"], "stale")  # Still stale, never promoted to ok.
+        self.assertEqual(rows["reply_polish"]["attention"], "notice")  # Timeout stays notice, separate from error.
+
+        # After 15-minute hard-error window passes with no new call, tidy retires from error -> stale.
+        later = self._rows_by_feature(topics, now=NOW + records.HARD_ERROR_SECONDS + 10)
+        self.assertEqual(later["tidy"]["attention"], "stale")
+        self.assertFalse(later["tidy"]["last_result"]["ok"])
+
+        # 7) Switch back to old Antigravity lane: track becomes current again; when Antigravity is usable now,
+        #    the old unusable row is stale (not "现在用不了"), and when unavailable now it returns error.
+        self.setting(butler_settings.AssistChoice(harness="agy", model=""))
+        back_ok = self._rows_by_feature(topics, now=NOW)
+        self.assertTrue(back_ok["track"]["current"])
+        self.assertEqual(back_ok["track"]["attention"], "stale")
+        self.assertNotIn("现在用不了", back_ok["track"]["words"])
+        self.assertFalse(back_ok["tidy"]["current"])
+        self.assertEqual(back_ok["tidy"]["attention"], "none")
+
+        with mock.patch.object(availability, "evaluate",
+                               return_value=availability.Verdict(False, "hard", "quota_exhausted")):
+            back_bad = self._rows_by_feature(topics, now=NOW)
+        self.assertTrue(back_bad["track"]["current"])
+        self.assertEqual(back_bad["track"]["attention"], "error")
+        self.assertEqual(back_bad["track"]["current_gate"]["kind"], "unavailable")
+        self.assertEqual(back_bad["track"]["current_gate"]["code"], "quota_exhausted")
+        self.assertEqual(self.spawns.calls, [])
+
+
 def time_now():
     import time
     return time.time()

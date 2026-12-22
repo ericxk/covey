@@ -47,13 +47,13 @@ const RecentRuns: React.FC<{ lines: RecentLine[] }> = ({ lines }) =>
       {lines.map((x: RecentLine) => {
         const whoParts: string[] = x.who !== '—' ? x.who.split(' · ').filter(Boolean) : [];
         return (
-          <div key={x.key} className={`st-run ${x.tone}${x.stale ? ' stale' : ''}`} role="row" data-testid={x.stale ? 'assist-run-stale' : 'assist-run'}>
+          <div key={x.key} className={`st-run ${x.tone}${x.stale ? ' stale' : ''}`} role="row" data-testid={x.stale ? 'assist-run-stale' : 'assist-run'} data-attention={x.attention}>
             <span className="st-run-f" role="cell">{x.feature}</span>
             <span className="st-run-r" role="cell">
               <span className={`st-run-o ${x.tone}`}>{x.result}</span>
               {x.stale || whoParts.length > 0 || x.pause ? (
                 <span className="st-run-v">
-                  {x.stale ? <b className="st-run-tag">切换前</b> : null}
+                  {x.stale ? <b className="st-run-tag">旧配置</b> : null}
                   {whoParts.length > 0 ? (
                     <span className="st-run-who">
                       {whoParts.map((part: string, idx: number) => (
@@ -134,7 +134,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
     [p.assist?.recent, now],
   );
 
-  // 全正常或主动关闭（none / not_enabled）默认收成行内 1 行胶囊；出现超时、出错或需处理未调用异常时自动展开，异常集合变化时重置手动收起
+  // 仅出现当前红色异常（error）时自动展开并在异常集合变化时重置手动收起；橙色超时提示（notice）、超龄历史失败（stale）与全正常均默认折成 1 行胶囊
   const [assistFold, setAssistFold] = useState<AssistFoldState>(() =>
     syncAssistFoldState(INITIAL_ASSIST_FOLD, assistHealth.abnormalKey),
   );

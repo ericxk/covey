@@ -44,10 +44,10 @@ from covey.core.state import write_private_text
 from covey.core.text import cut
 from covey.core.topics import proxy_topic
 
-# Calibrated on real multi-harness benchmark runs: native reasoning CLIs take ~25-45 s even at ``low`` effort when
-# rewriting 5k-11k char technical replies (compare track_judge.NATIVE_MS = 40000 for 1-line JSON); 60 s keeps normal
-# rewrites well inside budget while still bounding worst-case delivery latency with immediate raw-reply fallback.
-POLISH_TIMEOUT_SECONDS = 60.0
+# Calibrated on live Kimi low latency distributions (p50 ~45.6 s, p90 ~58.8 s, where 60 s timed out nearly 70% of
+# calls): raise the first-pass ceiling to 90 s to trade bounded extra wait for much higher success rate while keeping
+# immediate raw-reply fallback and the 45 s second-pass retry window (worst-case ~135 s).
+POLISH_TIMEOUT_SECONDS = 90.0
 # Bounded single-retry budget used only when deterministic fact/length checks reject the first rewrite:
 # gives the retry its own 45 s window so a slow first pass (e.g. ~50 s) is not immediately starved,
 # while capping total wall-clock wait at ``limit + min(limit, POLISH_RETRY_TIMEOUT_SECONDS)``.
@@ -121,6 +121,7 @@ class PolishOutcome:
     raw_artifact_path: str = ""
     ms: int = 0
     plain: str = ""  # The polished reply alone, without that line: what the web page shows beside the full draft.
+    timings: tuple[tuple[str, int], ...] = ()  # Stage timings (prep_ms, popen_ms, run_ms) from the last assist call.
 
 
 def extract_owner_request(job: Any, state_dir: Path | None = None) -> str:
@@ -288,53 +289,68 @@ def polish_text(
 
         payload = build_polish_payload(owner_request, text, triage, retry_note=retry_note)
         try:
-            raw_envelope = assist.ask(
-                assist.REPLY_POLISH,
-                POLISH_SYSTEM,
-                payload,
-                topics=topics,
-                limit=call_limit,
-                cwd=core_paths.tmpdir(Path(state_dir)) / "reply-polish",
-                state=state_dir,
-                log=log,
-            )
+            with track_judge.collect_timings() as stage_timings:
+                raw_envelope = assist.ask(
+                    assist.REPLY_POLISH,
+                    POLISH_SYSTEM,
+                    payload,
+                    topics=topics,
+                    limit=call_limit,
+                    cwd=core_paths.tmpdir(Path(state_dir)) / "reply-polish",
+                    state=state_dir,
+                    log=log,
+                )
             polished = clean_polish_output(track_judge.answer_text(raw_envelope))
         except Failed as exc:
             ms = round((time.monotonic() - started) * 1000)
+            stage_meta = assist.format_stage_timings(stage_timings)
             if attempt == 2 and last_fact is not None:
                 log(
                     f"reply polish reverted reason={last_fact.reason} after_retry=1 retry_error=assist:{exc.reason} "
-                    f"rate={last_fact.preservation_rate:.2f} ms={ms} orig={len(text)} detail={last_fact.detail}"
+                    f"rate={last_fact.preservation_rate:.2f} ms={ms}{stage_meta} orig={len(text)} detail={last_fact.detail}"
                 )
                 return PolishOutcome(
                     False, text, f"fact_check:{last_fact.reason}",
                     triage=triage, fact_check=last_fact, ms=ms,
+                    timings=tuple(stage_timings.items()),
                 )
-            log(f"reply polish fallback reason=assist:{exc.reason} ms={ms} chars={len(text)}")
-            return PolishOutcome(False, text, f"assist:{exc.reason}", triage=triage, ms=ms)
+            log(f"reply polish fallback reason=assist:{exc.reason} ms={ms}{stage_meta} chars={len(text)}")
+            return PolishOutcome(
+                False, text, f"assist:{exc.reason}", triage=triage, ms=ms,
+                timings=tuple(stage_timings.items()),
+            )
         except Exception as exc:  # noqa: BLE001 - polishing must never block or fail reply delivery
             ms = round((time.monotonic() - started) * 1000)
+            stage_meta = assist.format_stage_timings(stage_timings)
             if attempt == 2 and last_fact is not None:
                 log(
                     f"reply polish reverted reason={last_fact.reason} after_retry=1 retry_error=error:{type(exc).__name__} "
-                    f"rate={last_fact.preservation_rate:.2f} ms={ms} orig={len(text)} detail={last_fact.detail}"
+                    f"rate={last_fact.preservation_rate:.2f} ms={ms}{stage_meta} orig={len(text)} detail={last_fact.detail}"
                 )
                 return PolishOutcome(
                     False, text, f"fact_check:{last_fact.reason}",
                     triage=triage, fact_check=last_fact, ms=ms,
+                    timings=tuple(stage_timings.items()),
                 )
-            log(f"reply polish fallback reason=error:{type(exc).__name__} ms={ms} chars={len(text)}")
-            return PolishOutcome(False, text, f"assist:{type(exc).__name__}", triage=triage, ms=ms)
+            log(f"reply polish fallback reason=error:{type(exc).__name__} ms={ms}{stage_meta} chars={len(text)}")
+            return PolishOutcome(
+                False, text, f"assist:{type(exc).__name__}", triage=triage, ms=ms,
+                timings=tuple(stage_timings.items()),
+            )
 
         ms = round((time.monotonic() - started) * 1000)
+        stage_meta = assist.format_stage_timings(stage_timings)
         fact = reply_check.check_fact_preservation(text, polished, request=owner_request)
         if fact.ok:
             if attempt == 2 and last_fact is not None:
                 log(
                     f"reply polish retry_ok first_reason={last_fact.reason} "
-                    f"rate={fact.preservation_rate:.2f} ms={ms} orig={len(text)} cand={len(polished)}"
+                    f"rate={fact.preservation_rate:.2f} ms={ms}{stage_meta} orig={len(text)} cand={len(polished)}"
                 )
-            return PolishOutcome(True, polished, "polished", triage=triage, fact_check=fact, ms=ms)
+            return PolishOutcome(
+                True, polished, "polished", triage=triage, fact_check=fact, ms=ms,
+                timings=tuple(stage_timings.items()),
+            )
 
         if attempt == 1 and fact.reason in _RETRYABLE_FACT_REASONS:
             last_fact = fact
@@ -344,16 +360,19 @@ def polish_text(
             )
             log(
                 f"reply polish retry reason={fact.reason} rate={fact.preservation_rate:.2f} "
-                f"ms={ms} orig={len(text)} cand={len(polished)} detail={fact.detail}"
+                f"ms={ms}{stage_meta} orig={len(text)} cand={len(polished)} detail={fact.detail}"
             )
             continue
 
         suffix = " after_retry=1" if attempt == 2 else ""
         log(
             f"reply polish reverted reason={fact.reason}{suffix} rate={fact.preservation_rate:.2f} "
-            f"ms={ms} orig={len(text)} cand={len(polished)} detail={fact.detail}"
+            f"ms={ms}{stage_meta} orig={len(text)} cand={len(polished)} detail={fact.detail}"
         )
-        return PolishOutcome(False, text, f"fact_check:{fact.reason}", triage=triage, fact_check=fact, ms=ms)
+        return PolishOutcome(
+            False, text, f"fact_check:{fact.reason}", triage=triage, fact_check=fact, ms=ms,
+            timings=tuple(stage_timings.items()),
+        )
 
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -403,8 +422,9 @@ def maybe_polish_delivery(delivery: Any, text: str, silent: bool = False) -> Pol
     final_text = f"{outcome.text.rstrip()}\n\n{note}" if note else outcome.text
     signals = ",".join(sig.kind for sig in (outcome.triage.signals if outcome.triage else ()))
     rate = outcome.fact_check.preservation_rate if outcome.fact_check else 1.0
+    stage_meta = assist.format_stage_timings(dict(outcome.timings))
     runtime.log(
         f"reply polish applied job=#{job.job_id} orig_chars={len(raw)} new_chars={len(final_text)} "
-        f"rate={rate:.2f} ms={outcome.ms} signals={signals} raw_saved={bool(raw_path)}"
+        f"rate={rate:.2f} ms={outcome.ms}{stage_meta} signals={signals} raw_saved={bool(raw_path)}"
     )
     return dataclasses.replace(outcome, text=final_text, plain=outcome.text, raw_artifact_path=raw_path)

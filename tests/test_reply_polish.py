@@ -330,7 +330,7 @@ class PolishTextTest(unittest.TestCase):
         self.logs.clear()
         with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
                 mock.patch("covey.app.assist.ask", return_value=_envelope(bloated)) as ask_mock, \
-                mock.patch("covey.app.turns.reply_polish.time.monotonic", side_effect=[0.0, 102.0, 102.0]):
+                mock.patch("covey.app.turns.reply_polish.time.monotonic", side_effect=[0.0, 132.0, 132.0]):
             out_cap = reply_polish.polish_text(raw, owner_request="讲清楚", topics=self.topics,
                                                state_dir=self.state, log=self.logs.append)
         self.assertFalse(out_cap.applied)
@@ -356,12 +356,52 @@ class PolishTextTest(unittest.TestCase):
                                            state_dir=self.state, log=self.logs.append)
         self.assertTrue(out.applied)
         self.assertEqual(captured["feature"], assist.REPLY_POLISH)
-        self.assertEqual(captured["limit"], reply_polish.POLISH_TIMEOUT_SECONDS)
+        self.assertEqual(reply_polish.POLISH_TIMEOUT_SECONDS, 90.0)
+        self.assertEqual(reply_polish.POLISH_RETRY_TIMEOUT_SECONDS, 45.0)
+        self.assertEqual(captured["limit"], 90.0)
         self.assertIn("为什么通过率变了", captured["data"])
         self.assertIn("【简版要求】", captured["data"])
         self.assertIn("简版正文压到 400 字以内", captured["data"])
         self.assertFalse(out.text.startswith("好的"))
         self.assertIn("55.6%", out.text)
+
+    def test_polish_logs_three_stage_timings_without_reply_content(self):
+        raw = _dense_reply()
+        secret_marker = "SECRET_REPLY_MARKER_NEVER_IN_LOG"
+        raw_with_marker = raw + "\n" + secret_marker
+
+        def fake_ask(_f, _s, _d, **_kw):
+            from covey.app.butler import track_judge
+            track_judge._record_timing("prep_ms", 17)
+            track_judge._record_timing("popen_ms", 9)
+            track_judge._record_timing("run_ms", 64200)
+            return _envelope(_clean_polished())
+
+        self.logs.clear()
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", side_effect=fake_ask):
+            out = reply_polish.polish_text(raw_with_marker, owner_request="讲清楚", topics=self.topics,
+                                           state_dir=self.state, log=self.logs.append)
+        self.assertTrue(out.applied)
+        self.assertEqual(dict(out.timings), {"prep_ms": 17, "popen_ms": 9, "run_ms": 64200})
+
+        def fake_timeout(_f, _s, _d, **_kw):
+            from covey.app.butler import track_judge
+            track_judge._record_timing("prep_ms", 23)
+            track_judge._record_timing("popen_ms", 11)
+            track_judge._record_timing("run_ms", 90012)
+            raise Failed("timeout")
+
+        self.logs.clear()
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", side_effect=fake_timeout):
+            out_to = reply_polish.polish_text(raw_with_marker, owner_request="讲清楚", topics=self.topics,
+                                              state_dir=self.state, log=self.logs.append)
+        self.assertFalse(out_to.applied)
+        self.assertEqual(out_to.reason, "assist:timeout")
+        fallback_line = next(line for line in self.logs if line.startswith("reply polish fallback "))
+        self.assertIn("prep_ms=23 popen_ms=11 run_ms=90012", fallback_line)
+        self.assertNotIn(secret_marker, fallback_line)
 
     def test_the_request_names_what_the_check_counts_and_a_retry_hears_every_loss(self):
         """A model told only not to invent drops commit ids and case numbers first: the request names what the check

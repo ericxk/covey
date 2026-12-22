@@ -719,21 +719,60 @@ def _event_error_text(ev: dict[str, Any]) -> str:
     return clip_text(json.dumps(err, ensure_ascii=False), 400)
 
 
+def _claim_connect_ms(bridge: Any, arrived_at: float) -> int | None:
+    """Measure the first request's arrival latency since per-call bridge creation (CLI startup + relay connect)."""
+    with bridge._first_req_lock:
+        if bridge._first_req_seen:
+            return None
+        bridge._first_req_seen = True
+    return max(0, round((arrived_at - bridge.created_at) * 1000))
+
+
 class KeptAlive:
     """An event stream on its way to the client, and a thread of its own that writes ``keepalive`` whenever
     KEEPALIVE_EVERY seconds pass with nothing written, under one lock. ``text`` and ``calls`` count the answer's words
-    and tool calls sent, for relay.log. ``stop`` ends the thread; nothing is written after it."""
+    and tool calls sent, for relay.log, alongside lightweight timing metadata (connect/open/first-event/first-text/streaming;
+    never message bodies). ``stop`` ends the thread; nothing is written after it."""
 
-    def __init__(self, handler, keepalive: bytes, name: str):
+    def __init__(
+        self,
+        handler,
+        keepalive: bytes,
+        name: str,
+        *,
+        started: float | None = None,
+        connect_ms: int | None = None,
+        open_ms: int | None = None,
+    ):
         self.handler = handler
         self.keepalive = keepalive
         self.lock = threading.Lock()
         self.done = threading.Event()
-        self.last = time.monotonic()
+        now = time.monotonic()
+        self.started = now if started is None else started
+        self.connect_ms = connect_ms
+        self.open_ms = open_ms
+        self.first_ev_ms: int | None = None
+        self.first_text_ms: int | None = None
+        self.last_text_at: float | None = None
+        self.last = now
         self.text = 0
         self.calls = 0
         self.thread = threading.Thread(target=self.beat, name=name, daemon=True)
         self.thread.start()
+
+    def mark_event(self) -> None:
+        if self.first_ev_ms is None:
+            self.first_ev_ms = max(0, round((time.monotonic() - self.started) * 1000))
+
+    def mark_text(self, chars: int) -> None:
+        if chars <= 0:
+            return
+        now = time.monotonic()
+        if self.first_text_ms is None:
+            self.first_text_ms = max(0, round((now - self.started) * 1000))
+        self.last_text_at = now
+        self.text += chars
 
     def write(self, data: bytes) -> None:
         with self.lock:
@@ -763,16 +802,27 @@ class KeptAlive:
         self.thread.join()
 
     def facts(self, model: str, effort: str, started: float) -> str:
-        """The answer so far, for its relay.log line."""
-        ms = round((time.monotonic() - started) * 1000)
-        return f"model={model} effort={effort} ms={ms} sent_text={self.text} sent_calls={self.calls}"
+        """The answer so far plus lightweight stage timings, for its relay.log line (never message content)."""
+        now = time.monotonic()
+        ms = max(0, round((now - started) * 1000))
+        connect = "-" if self.connect_ms is None else str(self.connect_ms)
+        opened = "-" if self.open_ms is None else str(self.open_ms)
+        first_ev = "-" if self.first_ev_ms is None else str(self.first_ev_ms)
+        first_text = "-" if self.first_text_ms is None else str(self.first_text_ms)
+        gap_ms = "-" if self.last_text_at is None else str(max(0, round((now - self.last_text_at) * 1000)))
+        streaming = 1 if self.first_text_ms is not None else 0
+        return (
+            f"model={model} effort={effort} ms={ms} sent_text={self.text} sent_calls={self.calls} "
+            f"connect_ms={connect} open_ms={opened} first_ev_ms={first_ev} first_text_ms={first_text} "
+            f"last_text_gap_ms={gap_ms} streaming={streaming}"
+        )
 
 
 class GeminiSse(KeptAlive):
     """A ``streamGenerateContent`` answer, kept alive with KEEPALIVE comments."""
 
-    def __init__(self, handler):
-        super().__init__(handler, KEEPALIVE, "gemini-keepalive")
+    def __init__(self, handler, *, started: float | None = None, connect_ms: int | None = None, open_ms: int | None = None):
+        super().__init__(handler, KEEPALIVE, "gemini-keepalive", started=started, connect_ms=connect_ms, open_ms=open_ms)
 
     def send(self, chunk: dict[str, Any]) -> None:
         self.write(("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode("utf-8"))
@@ -780,21 +830,21 @@ class GeminiSse(KeptAlive):
             if "functionCall" in part:
                 self.calls += 1
             elif not part.get("thought"):
-                self.text += len(part["text"])
+                self.mark_text(len(part["text"]))
 
 
 class AnthropicSse(KeptAlive):
     """A Messages answer, kept alive with PING events."""
 
-    def __init__(self, handler):
-        super().__init__(handler, PING, "anthropic-keepalive")
+    def __init__(self, handler, *, started: float | None = None, connect_ms: int | None = None, open_ms: int | None = None):
+        super().__init__(handler, PING, "anthropic-keepalive", started=started, connect_ms=connect_ms, open_ms=open_ms)
 
     def emit(self, event: str, data: dict[str, Any]) -> None:
         self.write(f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8"))
         if event == "content_block_start" and data["content_block"]["type"] == "tool_use":
             self.calls += 1
         elif event == "content_block_delta" and data["delta"]["type"] == "text_delta":
-            self.text += len(data["delta"]["text"])
+            self.mark_text(len(data["delta"]["text"]))
 
 
 class GeminiResponsesBridge:
@@ -817,6 +867,9 @@ class GeminiResponsesBridge:
         self.default_effort = normalize_effort(default_effort)
         self.force_effort = bool(force_effort)
         self.log = log or (lambda _msg: None)
+        self.created_at = time.monotonic()
+        self._first_req_lock = threading.Lock()
+        self._first_req_seen = False
 
     def _resolve_target(self, req_model: str) -> str:
         base, _eff = split_model_effort(req_model)
@@ -910,6 +963,7 @@ class GeminiResponsesBridge:
         )
 
         started = time.monotonic()
+        connect_ms = _claim_connect_ms(self, started)
         try:
             conn, status, up_resp, err_bytes = self.upstream.open_stream(
                 payload, client_check=lambda: client_gone(handler)
@@ -918,6 +972,7 @@ class GeminiResponsesBridge:
             self.log(f"gemini_bridge upstream_error={type(exc).__name__} model={target_model}")
             _send_gemini_error(handler, 502, f"Upstream connection error: {exc}")
             return
+        open_ms = max(0, round((time.monotonic() - started) * 1000))
 
         if err_bytes is not None or up_resp is None or conn is None:
             msg = clip_text((err_bytes or b"").decode("utf-8", "replace"), 500)
@@ -927,9 +982,9 @@ class GeminiResponsesBridge:
 
         try:
             if action == "streamGenerateContent":
-                self._stream(handler, up_resp, target_model, effort, started)
+                self._stream(handler, up_resp, target_model, effort, started, connect_ms=connect_ms, open_ms=open_ms)
             else:
-                self._non_stream(handler, up_resp, target_model, effort, started)
+                self._non_stream(handler, up_resp, target_model, effort, started, connect_ms=connect_ms, open_ms=open_ms)
         except (BrokenPipeError, ConnectionResetError):
             handler.close_connection = True
         finally:
@@ -938,7 +993,8 @@ class GeminiResponsesBridge:
             except OSError:
                 pass
 
-    def _stream(self, handler, up_resp, model_name: str, effort: str, started: float) -> None:
+    def _stream(self, handler, up_resp, model_name: str, effort: str, started: float, *,
+                connect_ms: int | None = None, open_ms: int | None = None) -> None:
         """The answer as Gemini chunks, kept alive while silent (GeminiSse). An answer the upstream did not finish is
         logged, then ends with a reset (``reset_connection``), or a SAFETY finish when it was a content block: agy
         takes a clean close as a whole answer, even after an error chunk."""
@@ -948,7 +1004,7 @@ class GeminiResponsesBridge:
         handler.send_header("Connection", "close")
         handler.end_headers()
         handler.close_connection = True
-        out = GeminiSse(handler)
+        out = GeminiSse(handler, started=started, connect_ms=connect_ms, open_ms=open_ms)
         try:
             finish, error = self._stream_events(out, up_resp, model_name)
         except (BrokenPipeError, ConnectionResetError) as exc:
@@ -976,6 +1032,7 @@ class GeminiResponsesBridge:
         blocked = ""  # The upstream's words when its error was a content-safety block.
 
         for ev in upstream_events(up_resp):
+            out.mark_event()
             etype = ev.get("type")
             if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
                 delta = ev.get("delta")
@@ -1070,18 +1127,25 @@ class GeminiResponsesBridge:
         out.send(final_chunk)
         return finish_reason, ""
 
-    def _non_stream(self, handler, up_resp, model_name: str, effort: str, started: float) -> None:
+    def _non_stream(self, handler, up_resp, model_name: str, effort: str, started: float, *,
+                    connect_ms: int | None = None, open_ms: int | None = None) -> None:
         final_resp: dict[str, Any] | None = None
         stream_error: str | None = None
         blocked = ""  # The upstream's words when its error was a content-safety block.
         thought_chunks: list[str] = []
         text_chunks: list[str] = []
+        first_ev_ms: int | None = None
+        first_text_ms: int | None = None
 
         for ev in upstream_events(up_resp):
+            if first_ev_ms is None:
+                first_ev_ms = max(0, round((time.monotonic() - started) * 1000))
             etype = ev.get("type")
             if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta") and isinstance(ev.get("delta"), str):
                 thought_chunks.append(ev["delta"])
             elif etype == "response.output_text.delta" and isinstance(ev.get("delta"), str):
+                if ev["delta"] and first_text_ms is None:
+                    first_text_ms = max(0, round((time.monotonic() - started) * 1000))
                 text_chunks.append(ev["delta"])
             elif etype in ("response.completed", "response.incomplete") and isinstance(ev.get("response"), dict):
                 final_resp = ev["response"]
@@ -1139,7 +1203,15 @@ class GeminiResponsesBridge:
         if usage_meta:
             out["usageMetadata"] = usage_meta
         _send_json(handler, 200, out)
-        self.log(f"gemini_bridge generate model={model_name} effort={effort} finish={finish_reason} ms={round((time.monotonic() - started) * 1000)}")
+        connect = "-" if connect_ms is None else str(connect_ms)
+        opened = "-" if open_ms is None else str(open_ms)
+        first_ev = "-" if first_ev_ms is None else str(first_ev_ms)
+        first_text = "-" if first_text_ms is None else str(first_text_ms)
+        self.log(
+            f"gemini_bridge generate model={model_name} effort={effort} finish={finish_reason} "
+            f"ms={round((time.monotonic() - started) * 1000)} connect_ms={connect} open_ms={opened} "
+            f"first_ev_ms={first_ev} first_text_ms={first_text}"
+        )
 
 
 # --------------------------------------------------------------------------- Anthropic Messages -> OpenAI Responses
@@ -1454,6 +1526,9 @@ class AnthropicResponsesBridge:
         self.default_effort = normalize_effort(default_effort)
         self.force_effort = bool(force_effort)
         self.log = log or (lambda _msg: None)
+        self.created_at = time.monotonic()
+        self._first_req_lock = threading.Lock()
+        self._first_req_seen = False
 
     def _resolve_target(self, req_model: str) -> str:
         base, _eff = split_model_effort(req_model)
@@ -1508,6 +1583,7 @@ class AnthropicResponsesBridge:
         is_stream = bool(req_body.get("stream", False))
 
         started = time.monotonic()
+        connect_ms = _claim_connect_ms(self, started)
         try:
             conn, status, up_resp, err_bytes = self.upstream.open_stream(
                 payload, client_check=lambda: client_gone(handler)
@@ -1516,6 +1592,7 @@ class AnthropicResponsesBridge:
             self.log(f"anthropic_bridge upstream_error={type(exc).__name__} model={target_model}")
             _send_anthropic_error(handler, 502, f"Upstream connection error: {exc}")
             return
+        open_ms = max(0, round((time.monotonic() - started) * 1000))
 
         if err_bytes is not None or up_resp is None or conn is None:
             msg = clip_text((err_bytes or b"").decode("utf-8", "replace"), 500)
@@ -1525,9 +1602,9 @@ class AnthropicResponsesBridge:
 
         try:
             if is_stream:
-                self._stream(handler, up_resp, req_model or target_model, effort, started)
+                self._stream(handler, up_resp, req_model or target_model, effort, started, connect_ms=connect_ms, open_ms=open_ms)
             else:
-                self._non_stream(handler, up_resp, req_model or target_model, effort, started)
+                self._non_stream(handler, up_resp, req_model or target_model, effort, started, connect_ms=connect_ms, open_ms=open_ms)
         except (BrokenPipeError, ConnectionResetError):
             handler.close_connection = True
         finally:
@@ -1536,7 +1613,8 @@ class AnthropicResponsesBridge:
             except OSError:
                 pass
 
-    def _stream(self, handler, up_resp, response_model: str, effort: str, started: float) -> None:
+    def _stream(self, handler, up_resp, response_model: str, effort: str, started: float, *,
+                connect_ms: int | None = None, open_ms: int | None = None) -> None:
         """The answer as Anthropic events, kept alive while silent (AnthropicSse). An answer the upstream did not
         finish (it broke off, failed, or left it incomplete for anything but its token limit) ends on an ``error``
         event, never on message_stop, and is logged (``stream_failed``); so is a client that hangs up
@@ -1547,7 +1625,7 @@ class AnthropicResponsesBridge:
         handler.send_header("Connection", "close")
         handler.end_headers()
         handler.close_connection = True
-        out = AnthropicSse(handler)
+        out = AnthropicSse(handler, started=started, connect_ms=connect_ms, open_ms=open_ms)
         try:
             end, error = self._stream_events(out, up_resp, response_model)
         except (BrokenPipeError, ConnectionResetError) as exc:
@@ -1622,6 +1700,7 @@ class AnthropicResponsesBridge:
             return error["type"], said
 
         for ev in upstream_events(up_resp):
+            out.mark_event()
             etype = ev.get("type")
 
             if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
@@ -1768,18 +1847,25 @@ class AnthropicResponsesBridge:
         out.emit("message_stop", {"type": "message_stop"})
         return stop_reason, ""
 
-    def _non_stream(self, handler, up_resp, response_model: str, effort: str, started: float) -> None:
+    def _non_stream(self, handler, up_resp, response_model: str, effort: str, started: float, *,
+                    connect_ms: int | None = None, open_ms: int | None = None) -> None:
         final_resp: dict[str, Any] | None = None
         stream_error: str | None = None
         blocked = ""  # The upstream's words when its error was a content-safety block.
         text_chunks: list[str] = []
         thought_chunks: list[str] = []
+        first_ev_ms: int | None = None
+        first_text_ms: int | None = None
 
         for ev in upstream_events(up_resp):
+            if first_ev_ms is None:
+                first_ev_ms = max(0, round((time.monotonic() - started) * 1000))
             etype = ev.get("type")
             if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta") and isinstance(ev.get("delta"), str):
                 thought_chunks.append(ev["delta"])
             elif etype == "response.output_text.delta" and isinstance(ev.get("delta"), str):
+                if ev["delta"] and first_text_ms is None:
+                    first_text_ms = max(0, round((time.monotonic() - started) * 1000))
                 text_chunks.append(ev["delta"])
             elif etype in ("response.completed", "response.incomplete") and isinstance(ev.get("response"), dict):
                 final_resp = _final_response(etype, ev["response"])
@@ -1843,7 +1929,15 @@ class AnthropicResponsesBridge:
             "stop_sequence": None,
             "usage": usage,
         })
-        self.log(f"anthropic_bridge non_stream model={response_model} effort={effort} stop={stop_reason} ms={round((time.monotonic() - started) * 1000)}")
+        connect = "-" if connect_ms is None else str(connect_ms)
+        opened = "-" if open_ms is None else str(open_ms)
+        first_ev = "-" if first_ev_ms is None else str(first_ev_ms)
+        first_text = "-" if first_text_ms is None else str(first_text_ms)
+        self.log(
+            f"anthropic_bridge non_stream model={response_model} effort={effort} stop={stop_reason} "
+            f"ms={round((time.monotonic() - started) * 1000)} connect_ms={connect} open_ms={opened} "
+            f"first_ev_ms={first_ev} first_text_ms={first_text}"
+        )
 
 
 # ----------------------------------------------------------------------------------- Native Passthrough Relay
@@ -1886,6 +1980,9 @@ class PassthroughRelay:
         self.spent_format = spent_format
         self.force_thinking_disabled = bool(force_thinking_disabled)
         self.opener = build_opener(direct=is_loopback(self.upstream))
+        self.created_at = time.monotonic()
+        self._first_req_lock = threading.Lock()
+        self._first_req_seen = False
 
     def _target_url(self, req_path: str) -> str:
         if self.upstream.endswith("/v1") and req_path.startswith("/v1/"):
@@ -1894,6 +1991,7 @@ class PassthroughRelay:
 
     def handle(self, handler, body: bytes | None) -> None:
         started = time.monotonic()
+        connect_ms = _claim_connect_ms(self, started)
         fwd_headers = {
             k: v for k, v in handler.headers.items()
             if k.lower() not in _PASSTHROUGH_HOP and k.lower() not in AUTH_HEADERS
@@ -1973,6 +2071,7 @@ class PassthroughRelay:
                 _send_json(handler, 502, {"type": "error", "error": {"type": "api_error", "message": "无法连接上游模型服务"}})
                 return
 
+        open_ms = max(0, round((time.monotonic() - started) * 1000))
         with response:
             try:
                 handler.send_response(status)
@@ -1986,7 +2085,11 @@ class PassthroughRelay:
                 if handler.command != "HEAD":
                     pass_stream(handler, status, response, held, self.spent_format,
                                 lambda line: self.log(f"passthrough {handler.command} {path} {line}"))
-        self.log(f"passthrough {handler.command} {path} status={status} normalized={int(normalized)} ms={round((time.monotonic() - started) * 1000)}")
+        connect = "-" if connect_ms is None else str(connect_ms)
+        self.log(
+            f"passthrough {handler.command} {path} status={status} normalized={int(normalized)} "
+            f"ms={round((time.monotonic() - started) * 1000)} connect_ms={connect} open_ms={open_ms}"
+        )
 
 
 # Backwards-compatible alias for callers expecting the original internal helper name.

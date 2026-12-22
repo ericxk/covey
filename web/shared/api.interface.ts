@@ -3517,6 +3517,30 @@ export interface SettingsAssistRecent {
   current?: boolean;
   /** 现在这条通道还在熔断时，熔断到几点（秒）；0 或没有是没熔断 */
   until?: number;
+  /** 结构化最近一次结果（历史明细，永久保留，不随其他功能成功被洗白） */
+  last_result?: AssistLastResult;
+  /** 当前通道与本功能此刻生效的闸门（熔断 / 冷却 / 当日拒绝闸门 / 当前不可用），切换前旧配置恒为 none */
+  current_gate?: AssistCurrentGate;
+  /** 后端唯一健康出口给出的关注级别：none（正常/平静未调用/旧配置）、notice（单次超时等橙色提示）、error（红色异常）、stale（超龄旧硬错，待本功能复验） */
+  attention?: AssistAttention;
+}
+export type AssistAttention = 'none' | 'notice' | 'error' | 'stale';
+export type AssistGateKind = 'none' | 'broken' | 'cooling' | 'refusal_gate' | 'unavailable';
+export interface AssistLastResult {
+  ok: boolean;
+  code: string;
+  words: string;
+  kind: string;
+  ms: number;
+  at: number;
+  manual: boolean;
+  via: string;
+}
+export interface AssistCurrentGate {
+  kind: AssistGateKind;
+  code: string;
+  until: number;
+  words: string;
 }
 export interface SettingsConfigAssist extends SettingsConfigSection {
   /** 现在实际用的（“现在：轻的判断用 Codex · gpt-6-luna，整理用 …”），或用不了的原因 */

@@ -570,7 +570,7 @@ class GeminiStreamEndTests(unittest.TestCase):
         self.assertNotIn(b"keepalive", got[call:])
         self.assertIn(b'"finishReason": "STOP"', got[call:])
         self.assertEqual(len(logs), 1, logs)
-        self.assertRegex(logs[0], r"^gemini_bridge stream finish=STOP model=m1 effort=high ms=\d+ sent_text=3 sent_calls=1$")
+        self.assertRegex(logs[0], r"^gemini_bridge stream finish=STOP model=m1 effort=high ms=\d+ sent_text=3 sent_calls=1 connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1$")
         self.assertEqual(_keepalive_threads(), [])  # Joined before the connection closed.
 
     def test_an_answer_the_upstream_broke_off_is_logged_then_reset(self):
@@ -596,7 +596,7 @@ class GeminiStreamEndTests(unittest.TestCase):
                 self.assertNotIn(b'"error"', got)
                 self.assertEqual(len(logs), 1, logs)
                 self.assertRegex(logs[0], r"^gemini_bridge stream_failed model=m1 effort=high ms=\d+ sent_text=3 "
-                                          r"sent_calls=1 end=reset error=")
+                                          r"sent_calls=1 connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1 end=reset error=")
                 self.assertEqual(logs[0].split(" error=", 1)[1], said)
                 self.assertEqual(_keepalive_threads(), [])
 
@@ -637,6 +637,7 @@ class GeminiStreamEndTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(logs), 1, logs)
         self.assertTrue(re.match(r"^gemini_bridge client_gone model=m1 effort=high ms=\d+ sent_text=3 sent_calls=0 "
+                                 r"connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1 "
                                  r"error=(BrokenPipeError|ConnectionResetError)$", logs[0]), logs)
         self.assertEqual(_keepalive_threads(), [])
 
@@ -722,7 +723,7 @@ class AnthropicStreamEndTests(unittest.TestCase):
                     self.assertEqual(names[-3:], ["content_block_stop", "message_delta", "message_stop"])
                     self.assertEqual(events[-2][1]["delta"]["stop_reason"], "max_tokens")
                     self.assertRegex(logs[0], rf"^anthropic_bridge stream stop=max_tokens model=m1 effort=high ms=\d+ "
-                                              rf"sent_text=3 sent_calls={calls}$")
+                                              rf"sent_text=3 sent_calls={calls} connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1$")
                 else:
                     # The text closed first; a tool call the answer never finished is left open, never run.
                     self.assertEqual([data["index"] for name, data in events if name == "content_block_stop"], [0])
@@ -732,7 +733,7 @@ class AnthropicStreamEndTests(unittest.TestCase):
                     self.assertNotIn("message_delta", names)
                     self.assertEqual(len(logs), 1, logs)
                     self.assertRegex(logs[0], rf"^anthropic_bridge stream_failed model=m1 effort=high ms=\d+ "
-                                              rf"sent_text=3 sent_calls={calls} end={end[0]} "
+                                              rf"sent_text=3 sent_calls={calls} connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1 end={end[0]} "
                                               rf"error={re.escape(end[1])}$")
                 status, got, _, logs = self.ask(upstream, stream=False)
                 self.assertEqual(status, status_code)
@@ -831,7 +832,7 @@ class AnthropicStreamEndTests(unittest.TestCase):
         self.assertEqual(_anthropic_events(got)[-2][1]["delta"]["stop_reason"], "tool_use")
         self.assertEqual(len(logs), 1, logs)
         self.assertRegex(logs[0], r"^anthropic_bridge stream stop=tool_use model=m1 effort=high ms=\d+ sent_text=3 "
-                                  r"sent_calls=1$")
+                                  r"sent_calls=1 connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1$")
         self.assertEqual(_keepalive_threads("anthropic-keepalive"), [])  # Joined before the connection closed.
 
     def test_an_answer_the_upstream_broke_off_is_logged_masked_and_ends_on_an_api_error(self):
@@ -858,7 +859,7 @@ class AnthropicStreamEndTests(unittest.TestCase):
                 self.assertEqual(events[-1][1]["error"]["type"], "api_error")
                 self.assertEqual(len(logs), 1, logs)
                 self.assertRegex(logs[0], r"^anthropic_bridge stream_failed model=m1 effort=high ms=\d+ sent_text=3 "
-                                          r"sent_calls=0 end=api_error error=")
+                                          r"sent_calls=0 connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1 end=api_error error=")
                 self.assertEqual(logs[0].split(" error=", 1)[1], said)
                 self.assertNotIn("sk-live", logs[0])
                 self.assertEqual(_keepalive_threads("anthropic-keepalive"), [])
@@ -900,7 +901,66 @@ class AnthropicStreamEndTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(len(logs), 1, logs)
         self.assertTrue(re.match(r"^anthropic_bridge client_gone model=m1 effort=high ms=\d+ sent_text=3 sent_calls=0 "
+                                 r"connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1 "
                                  r"error=(BrokenPipeError|ConnectionResetError)$", logs[0]), logs)
+        self.assertEqual(_keepalive_threads("anthropic-keepalive"), [])
+
+    def test_stage_timings_record_first_connect_ms_and_distinguish_silent_vs_streaming_disconnect(self):
+        """Per-call bridge logs connect_ms on the first request (and '-' on subsequent requests) plus open/first_ev/
+        first_text/streaming metadata without ever logging reply content."""
+        secret = "SECRET_POLISH_TEXT_NEVER_LOGGED"
+        # 1) First request on bridge gets numeric connect_ms; second request gets '-'.
+        def ok_up(handler, _body):
+            _sse_open(handler)
+            _sse_write(handler, {"type": "response.created"},
+                       {"type": "response.output_text.delta", "delta": secret},
+                       {"type": "response.completed", "response": {"status": "completed", "output": [], "usage": {}}})
+
+        logs: list[str] = []
+        with LoopbackServer(ok_up, "anth-timing-up", read_body=read_http_body, verbs=("POST",)) as up:
+            bridge = AnthropicResponsesBridge(ResponsesUpstream(up.base_url, responses_path="/responses"),
+                                              [ModelSpec("m1", "M1")], default_model="m1", log=logs.append)
+            with LoopbackServer(bridge.handle, "anth-timing-br", read_body=read_http_body, verbs=("POST",)) as srv:
+                time.sleep(0.02)
+                _stream_post(srv.base_url, "/v1/messages", ANTH_ASK)
+                _stream_post(srv.base_url, "/v1/messages", ANTH_ASK)
+        self.assertEqual(len(logs), 2, logs)
+        self.assertRegex(logs[0], r"connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1$")
+        self.assertRegex(logs[1], r"connect_ms=- open_ms=\d+ first_ev_ms=\d+ first_text_ms=\d+ last_text_gap_ms=\d+ streaming=1$")
+        self.assertNotIn(secret, "\n".join(logs))
+
+        # 2) Client disconnects before any text delta (thinking only): first_text_ms='-', streaming=0.
+        hung_up = threading.Event()
+        gone = threading.Event()
+        silent_logs: list[str] = []
+
+        def silent_up(handler, _body):
+            _sse_open(handler)
+            _sse_write(handler, {"type": "response.created"},
+                       {"type": "response.reasoning_summary_text.delta", "delta": "thinking"})
+            hung_up.wait(5)
+            time.sleep(0.2)
+            try:
+                for _ in range(30):
+                    time.sleep(0.04)
+                    _sse_write(handler, {"type": "response.reasoning_summary_text.delta", "delta": "."})
+            except OSError:
+                return
+
+        def capture(line: str) -> None:
+            silent_logs.append(line)
+            if "client_gone" in line:
+                gone.set()
+
+        with mock.patch("covey.backends.gateway.bridges.KEEPALIVE_EVERY", 0.05):
+            with LoopbackServer(silent_up, "anth-silent-up", read_body=read_http_body, verbs=("POST",)) as up:
+                bridge = AnthropicResponsesBridge(ResponsesUpstream(up.base_url, responses_path="/responses"),
+                                                  [ModelSpec("m1", "M1")], default_model="m1", log=capture)
+                with LoopbackServer(bridge.handle, "anth-silent-br", read_body=read_http_body, verbs=("POST",)) as srv:
+                    _stream_post(srv.base_url, "/v1/messages", ANTH_ASK, hang_up_after=b'"thinking_delta"')
+                    hung_up.set()
+                    self.assertTrue(gone.wait(5), silent_logs)
+        self.assertRegex(silent_logs[0], r"sent_text=0 sent_calls=0 connect_ms=\d+ open_ms=\d+ first_ev_ms=\d+ first_text_ms=- last_text_gap_ms=- streaming=0 error=")
         self.assertEqual(_keepalive_threads("anthropic-keepalive"), [])
 
 

@@ -1454,6 +1454,19 @@ class AssistExitTest(unittest.TestCase):
         self.assertNotIn("redacted", records.NOT_ASKED)
         self.assertNotIn("redacted", records.WORDS)
 
+    def test_assist_health_structured_contract_single_source(self):
+        """辅助模型健康口径单一出口：后端 app/assist.py 统一计算 attention/current_gate/last_result，
+        前端 assistRecent.ts 直接消费结构化字段且不再拼写或反解“现在用不了”。"""
+        assist_src = read(PACKAGE / "app" / "assist.py")
+        for token in ("def attention_of(", '"last_result":', '"current_gate":', '"attention":'):
+            self.assertIn(token, assist_src)
+        web_recent = REPO / "web" / "client" / "src" / "cv" / "assistRecent.ts"
+        if web_recent.is_file():
+            web_code = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", read(web_recent))
+            for token in ("r.attention", "r.current_gate", "r.last_result"):
+                self.assertIn(token, web_code)
+            self.assertNotIn("现在用不了", web_code)
+
 
 # WAVE12 C11 gates G6 and G9 (W1-0 sets them up with every caller of today listed; W1-D and W1-B take the lists down). A
 # source of the package, and of the extensions a release carries beside it (extensions/), is read as its AST: an alias of

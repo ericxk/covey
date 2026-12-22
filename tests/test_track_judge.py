@@ -410,5 +410,29 @@ class SlimTest(Base):
         self.assertIn("--disable-slash-commands", track_judge.claude_argv(self.backend, self.ctx, True))
 
 
+class StageTimingsTest(Base):
+    """``track_judge.collect_timings`` captures lightweight numeric stage timings (prep_ms, popen_ms, run_ms)
+    for both successful and timed-out one-shot runs without changing call signatures or leaking text."""
+
+    def test_collect_timings_records_prep_popen_and_run_ms_on_success_and_timeout(self):
+        self.say(reply("merge", 1, 0.92))
+        with track_judge.collect_timings() as ok_timings:
+            out = track_judge.claude_once(self.backend, self.ctx, '{"secret":"BODY_TEXT"}', self.dir, 5.0)
+        self.assertIn("merge", out)
+        for key in ("prep_ms", "popen_ms", "run_ms"):
+            self.assertIn(key, ok_timings)
+            self.assertIsInstance(ok_timings[key], int)
+            self.assertGreaterEqual(ok_timings[key], 0)
+
+        self.say("", FAKE_MODE="hang")
+        with track_judge.collect_timings() as to_timings:
+            with self.assertRaises(track_judge.Failed) as cm:
+                track_judge.claude_once(self.backend, self.ctx, '{"secret":"BODY_TEXT"}', self.dir, 0.2)
+        self.assertEqual(cm.exception.reason, "timeout")
+        for key in ("prep_ms", "popen_ms", "run_ms"):
+            self.assertIn(key, to_timings)
+        self.assertGreaterEqual(to_timings["run_ms"], 150)
+
+
 if __name__ == "__main__":
     unittest.main()

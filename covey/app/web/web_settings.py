@@ -651,6 +651,7 @@ class WebSettings:
         self.reader = home_files.Reader()
         self.home_lock, self.home_seen, self.home_looking, self.home_gen = threading.Lock(), None, False, 0
         self.autonomy_seen = None  # (minute, key) of ``autonomy_stamp``.
+        self.assist_seen = None  # (minute, key) of ``assist_stamp``.
         self.peeks, self.home_result, self.shots = {}, None, {}
         self.usage_lock, self.usage_cache = threading.Lock(), None
 
@@ -749,7 +750,7 @@ class WebSettings:
         last: ``home_stamps``, at most every HOME_SECONDS."""
         ctx = SimpleNamespace(state_dir=Path(self.env.state_dir), default_workdir=self.workdir())
         out = [self.stamp(path) for path in self.sources(ctx)]
-        return (*out, self.worktree_stamp(), self.late_gen, self.home_stamps(ctx), self.recent_stamp(ctx), self.autonomy_stamp(ctx))
+        return (*out, self.worktree_stamp(), self.late_gen, self.home_stamps(ctx), self.recent_stamp(ctx), self.autonomy_stamp(ctx), self.assist_stamp(ctx))
 
     def worktree_stamp(self) -> tuple:
         """What 常用路径's worktrees were built from: ``worktree_gen`` and the worktrees removed so far (app/worktrees.py
@@ -854,6 +855,24 @@ class WebSettings:
         self.autonomy_seen = (int(now // 60), key)
         return key
 
+    def assist_stamp(self, ctx):
+        """What 辅助模型's structured health (``attention`` and active ``current_gate``) shows, refreshed at most once a
+        minute so an expiring 15-minute break/error window or 6-hour cooling pushes its transition to ``stale``/``none``
+        even when ``assist-state.json`` itself has no new writes."""
+        now = time.time()
+        minute = int(now // 60)
+        if self.assist_seen is not None and self.assist_seen[0] == minute:
+            return self.assist_seen[1]
+        try:
+            from covey.app import assist
+            rows = assist.recent(self.env.topics, state=ctx.state_dir, now=now)
+            key = tuple((r["feature"], r["current"], r["attention"], r["current_gate"]["kind"]) for r in rows)
+        except Exception as exc:  # noqa: BLE001 - ``stamps`` never raises; the next minute tries again
+            self.env.runtime.log(f"web settings assist stamp unreadable: {type(exc).__name__}")
+            return 0
+        self.assist_seen = (minute, key)
+        return key
+
     @classmethod
     def stamp(cls, path):
         """One path's stamp as ``stamps`` has it: (mtime_ns, size), the minute for one that changes all the time (``coarse``), 0 when
@@ -897,7 +916,7 @@ class WebSettings:
         else:
             stamps = tuple(path_stamps[path] for path in sources.get(part, ()))
         home_part = (self.home_stamps(ctx) if home_stamp is None else home_stamp) if part == HOME else 0
-        recent = (self.recent_stamp(ctx), self.autonomy_stamp(ctx)) if part == CONFIG else 0
+        recent = (self.recent_stamp(ctx), self.autonomy_stamp(ctx), self.assist_stamp(ctx)) if part == CONFIG else 0
         return (str(ctx.state_dir), chat, stamps, self.worktree_stamp() if part == REPOS else 0, home_part, recent)
 
     # -- the snapshot ------------------------------------------------------------------------------------------------------------
