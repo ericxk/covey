@@ -38,8 +38,7 @@ from covey.hub import (
 )
 from covey.service import hub_host
 from covey.state import client as state_client, place
-
-REPO = Path(__file__).resolve().parents[1]
+from support.checkout import local_checkout
 
 
 def _free_port() -> int:
@@ -191,7 +190,7 @@ class _RealStack:
             "id": self.bot_id,
             "desired_state": "running",
             "state_dir": str(self.bot_dir),
-            "command": [sys.executable, "-B", str(REPO / "bin" / "covey_bridge.py")],
+            "command": [sys.executable, "-B", str(local_checkout() / "bin" / "covey_bridge.py")],
             "environment": {
                 "COVEY_DATA_HOME": str(self.data_home),
                 "COVEY_LOCK_ROOT": str(self.lock_root),
@@ -209,7 +208,7 @@ class _RealStack:
         env.pop("COVEY_WEB_SELFHOST_DIR", None)
         env.pop("LARK_BRIDGE_WEB_SELFHOST_DIR", None)
         env.update(
-            PYTHONPATH=str(REPO),
+            PYTHONPATH=str(local_checkout()),
             PYTHONDONTWRITEBYTECODE="1",
             COVEY_DATA_HOME=str(self.data_home),
             COVEY_LOCK_ROOT=str(self.lock_root),
@@ -223,7 +222,7 @@ class _RealStack:
             [
                 sys.executable,
                 "-B",
-                str(REPO / "bin" / "covey_state.py"),
+                str(local_checkout() / "bin" / "covey_state.py"),
                 "serve",
                 "--state-dir",
                 str(self.page_dir),
@@ -252,7 +251,7 @@ class _RealStack:
             [
                 sys.executable,
                 "-B",
-                str(REPO / "bin" / "covey_hub.py"),
+                str(local_checkout() / "bin" / "covey_hub.py"),
                 "serve",
                 str(self.data_home),
                 str(self.lock_root),
@@ -1256,7 +1255,7 @@ class HubPageApiE2ETest(unittest.TestCase):
                         [
                             sys.executable,
                             "-B",
-                            str(REPO / "bin" / "covey_hub.py"),
+                            str(local_checkout() / "bin" / "covey_hub.py"),
                             "pair",
                             str(stack.data_home),
                             str(stack.lock_root),
