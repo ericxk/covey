@@ -13,6 +13,7 @@ from typing import Any, Literal
 from covey.app.answers import AnswerBy, MESSAGE
 from covey.core import ask_kinds
 from covey.core.channels import CanonicalInboundEvent, OptionMatch, match_option_answer
+from covey.core.model_route import resolve_route
 from covey.core.turn_source import PARTY_OWNER
 
 OWNER_TOKEN_PREFIX = "oa_"
@@ -67,14 +68,23 @@ def extract_agent_command(text: str, prefix: str = DEFAULT_AGENT_PREFIX) -> str 
 
 
 def parse_model_binding(raw: Any) -> tuple[str, str, str]:
-    """Parse a 4-level model binding dict ``{harness, provider, model, effort}`` or legacy ``harness:model`` string."""
+    """Parse a 4-level model binding dict ``{harness, provider, model, effort}`` or legacy ``harness:model`` string. A
+    model kept without its provider's prefix gets it (``provider/model``), unless its route (core/model_route.py) names a
+    provider already: a prefixed id, or a model of the Harness's own account or dsh's gateway, which the settings page
+    saves with that provider's key (``anthropic``, ``openai``, ``google``) and which carry no prefix. A model of the own
+    account that the menus list under a gateway of the same account (app/launch_models.py ``fold_same_account``) keeps
+    its id too: that gateway may not offer it."""
     if isinstance(raw, Mapping):
         harness = str(raw.get("harness") or "").strip()
         provider = str(raw.get("provider") or "").strip()
         model = str(raw.get("model") or "").strip()
         effort = str(raw.get("effort") or "").strip()
-        if provider and model and "/" not in model and provider not in ("official", "default", "自带"):
-            model = f"{provider}/{model}"
+        if provider and model and provider not in ("official", "default", "自带"):
+            route = resolve_route(harness, model, kept=True)
+            prefixed = f"{provider}/{model}"
+            if not (route.prefix or provider == route.provider_id
+                    or resolve_route(harness, prefixed, kept=True).shares_native_account):
+                model = prefixed
         return harness, model, effort
     if isinstance(raw, str):
         text = raw.strip()

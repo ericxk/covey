@@ -15,7 +15,7 @@ from covey.app.binding import switch_topic
 from covey.cards.elements import notice_card
 from covey.core import proxy as records, roster
 from covey.core.locks import LOCK
-from covey.core.providers import retired_provider
+from covey.core.model_route import resolve_route
 from covey.core.state import read_object, write_json
 from covey.core.topics import clear_topic_number_index, context_for_topic, read_topic, topic_file, topic_files, topic_key
 from covey.feishu.messenger import CardWriteOp, deliver_card
@@ -30,7 +30,7 @@ def _topic_retired(data: dict, active_apps=None) -> bool:
     harness = str(data.get("harness_id") or "").strip()
     if harness and (harness in roster.RETIRED or (active_apps is not None and harness not in active_apps)):
         return True
-    return bool(retired_provider(data.get("model")))
+    return resolve_route(harness, data.get("model"), kept=True).kind == "retired_provider"
 
 
 class ProxyTopics:

@@ -28,6 +28,7 @@ from covey.backends.gateway.relay import BusyTransport
 from covey.cards import system_alert
 from covey.core import gateways, plugin_cache, plugin_gateways, plugin_logs, plugin_manifest, plugin_rpc, plugin_store, providers
 from covey.core import process, quota, quota_sources
+from covey.core.model_route import resolve_route
 from covey.service import plugin_dev
 
 ADAPTER = '''
@@ -189,12 +190,13 @@ class PluginGatewayTests(InstalledPlugin):
         self.assertEqual(catalog["pro-1"]["upstream_id"], "team:3:pro-1")
 
     def test_a_model_of_a_gateway_that_is_gone_is_refused_not_sent_to_the_account(self):
-        said = providers.missing_gateway("codex", "nimbus/gpt-x")
-        self.assertIn("模型网关插件没有安装或已停用", said)
-        self.assertEqual(providers.missing_gateway("codex", "gpt-5"), "")
-        self.assertEqual(providers.missing_gateway("codex", "nimbus/gpt-x", native={"nimbus/gpt-x": {}}), "")
+        gone = resolve_route("codex", "nimbus/gpt-x", native_models=())
+        self.assertEqual(gone.kind, "missing_gateway")
+        self.assertIn("模型网关插件没有安装或已停用", gone.notice)
+        self.assertEqual(resolve_route("codex", "gpt-5").kind, "native")
+        self.assertEqual(resolve_route("codex", "nimbus/gpt-x", native_models={"nimbus/gpt-x": {}}).kind, "native")
         self.install(manifest())
-        self.assertEqual(providers.missing_gateway("codex", "nimbus/gpt-x"), "")
+        self.assertEqual(resolve_route("codex", "nimbus/gpt-x", native_models=()).kind, "gateway")
 
     def test_without_429_retries_the_upstream_answer_goes_back_at_once(self):
         answer = mock.MagicMock(status=429, headers={"Content-Type": "application/json"})

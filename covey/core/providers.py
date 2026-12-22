@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from covey.core import acp_agents, gateways, plugin_gateways
+from covey.core import acp_agents, gateways
 from covey.core.extensions import ExtensionError, manifests
 
 
@@ -27,11 +27,6 @@ class Provider:
     # A deployment's source that is its Harness's own login's account (an extension's relay for the account Claude Code signs in
     # with, T786): the menus list the two once, under this provider (core/same_account.py folded).
     own_login: bool = False
-
-    @property
-    def external(self) -> bool:
-        """Whether this provider routes through an external prefixed gateway/relay instead of the Harness's own login."""
-        return bool(self.prefix) and not bool(self.own_login)
 
 
 CORE_PROVIDERS = (
@@ -149,25 +144,6 @@ MISSING_DSH_GATEWAY_NOTICE = (
 )
 
 
-def missing_gateway(harness, model, native=()) -> str:
-    """What a job is told instead of running when ``model`` carries a gateway's prefix (``name/``) that no provider of
-    ``harness`` has any more and that is not one of the Harness's own model ids (``native``): the plugin or extension that
-    brought the gateway was removed or disabled. '' when the model is fine. Without it the id would go to the Harness's
-    own account (OpenAI's, Google's) with the owner's prompt in it."""
-    text = str(model or "")
-    if harness == "dsh":
-        return "" if gateways.dsh_gateway() is not None else MISSING_DSH_GATEWAY_NOTICE
-    head, slash, _rest = text.partition("/")
-    if not slash or not PREFIX_HEAD.fullmatch(head) or text in native or retired_provider(text):
-        return ""
-    if harness == "claude" and any(r.prefix and text.startswith(r.prefix) for r in plugin_gateways.turn_relays()):
-        return ""
-    provider = provider_of(harness, text)
-    if provider is not None and provider.prefix:
-        return ""
-    return MISSING_GATEWAY_NOTICE.format(model=text)
-
-
 def provider_of(harness, model, table=None):
     """The provider of ``harness``'s model ``model``: the one whose prefix it carries, else the Harness's own;
     None for a Harness the table does not know. ``table``: ``providers()`` as a caller asking for many models (a model
@@ -181,18 +157,6 @@ def provider_of(harness, model, table=None):
         if not provider.prefix and own is None:
             own = provider
     return own
-
-
-def is_external(harness, model, table=None, environ=None) -> bool:
-    """Whether ``harness``'s ``model`` routes through an external prefixed provider that does not share the Harness's
-    own login (including gateways dynamically folded via ``core/same_account.py``)."""
-    if not harness or not model:
-        return False
-    resolved = providers() if table is None else table
-    provider = provider_of(harness, model, table=resolved)
-    if provider is None or not provider.external:
-        return False
-    return provider.key not in own_account(harness, environ=environ, table=resolved)
 
 
 def own_account(harness, environ=None, table=None) -> tuple:

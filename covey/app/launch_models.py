@@ -8,11 +8,12 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
+from covey.app import availability
 from covey.core.harness import backend_capabilities, context_for_model
 from covey.core.model_names import readable_model
 from covey.core import budgets, gates, gateways, plugin_cache, plugin_gateways
 from covey.core.model_route import resolve_route
-from covey.core.providers import RETIRED_PREFIXES, menu_name, own_account, provider_of, providers
+from covey.core.providers import menu_name, own_account, provider_of, providers
 from covey.core.roster import NAMES
 from covey.core.state import Unreadable, read_for_write, read_json, read_object, write_json
 
@@ -113,17 +114,15 @@ class CatalogFilter(NamedTuple):
     view: object = dict  # The catalog as the model selects show it, where its own names or order are not readable.
 
     def apply(self, models, app, *, table=None, among=None, relays=None):
-        # Nor a removed provider's model from a catalog saved before it was removed.
-        models = {model: row for model, row in models.items()
-                  if not model.startswith(tuple(RETIRED_PREFIXES)) and not model.rsplit('/', 1)[-1].startswith(self.hidden)}
+        models = {model: row for model, row in models.items() if not model.rsplit('/', 1)[-1].startswith(self.hidden)}
         live_models = self.live(models, app) if self.live else models
         if self.view in (claude_names, codex_names, agy_names) and (table is not None or among is not None or relays is not None):
             return self.view(live_models, table=table, among=among, relays=relays)
         return self.view(live_models)
 
 
-# Harness name → its catalog filter; a Harness not listed offers its catalog as it is, but for RETIRED_PREFIXES, or
-# as its backend says (``catalog_filter``). Claude offers Opus 5 and up, and Sonnet 5.5
+# Harness name → its catalog filter; a Harness not listed offers its catalog as it is, or as its backend says
+# (``catalog_filter``). A model no route takes, a removed provider's among them, is ``_menu``'s to leave out. Claude offers Opus 5 and up, and Sonnet 5.5
 # and Haiku 5.5 by their aliases sonnet and haiku (nothing below Opus 5): no
 # claude-sonnet-*, claude-haiku-* or 4.x id, the older versions.
 CATALOG_FILTERS = {
@@ -161,7 +160,7 @@ def _cached_gateway_model_ids(state_dir, gw, harness_name: str) -> set[str]:
     """Model ids a ready gateway's saved native-models cache currently offers to ``harness_name``."""
     from covey.core import local_paths
 
-    if not gw or not gateways.ready(gw):
+    if not gw or not availability.gateway_ready(gw, "preflight"):
         return set()
     proto, _bridged = gw.wire_for(harness_name)
     if not proto:
@@ -290,7 +289,6 @@ def on_gateway_plugins_changed(state_dir, plugin_id: str | None = None, paths=No
     failed may pass now, and its 15 minutes would hold it back after the page said it is ready) and the models of
     gateways gone now from every saved catalog (``prune_gone_models``). ``paths``: the plugin manager's (where its
     secrets are), else the state directory's."""
-    from covey.app import availability
     from covey.core import app_manifest, plugin_catalog
     from covey.core import assist as assist_records
 
@@ -411,7 +409,7 @@ def _menu(topics, ctx, table):
             route = {'title': app.spec.title, 'provider': resolved.provider_id,
                      'provider_title': menu_name(provider, app.spec.title, table)}
             # Per-model context capabilities: ACP agents differ per provider prefix, while non-ACP Harnesses share one.
-            cap_key = (name, model.partition('/')[0] if name == 'acp' else '')
+            cap_key = (name, resolved.prefix if name == 'acp' else '')
             capabilities = cap_cache.get(cap_key)
             if capabilities is None:
                 model_ctx = context_for_model(app_ctx, model, state_dir=ctx.state_dir)

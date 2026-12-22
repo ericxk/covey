@@ -374,6 +374,28 @@ class DeviceTest(Case):
                     self.assertTrue(availability.evaluate(self.state, harness, model, ctx=ctx, mode=mode, caller=caller,
                                                           now=NOW).usable)
 
+    def test_how_a_turn_on_a_device_ended_says_nothing_of_this_machines_account(self):
+        self.gateways_are(FLUX)
+        here, there = (make_context(self.state, state_dir=self.state, device=device) for device in ("", "gpu1"))
+        availability.observe(here, "claude", "claude-opus-5-5", status="failed", error="quota_exhausted")
+        availability.observe(there, "claude", "claude-opus-5-5", status="responded")
+        availability.observe(there, "codex", "gpt-6", status="failed", error="quota_exhausted")
+        self.assertEqual(availability.evaluate(self.state, "claude", "claude-opus-5-5", caller="failover").code, "quota_exhausted")
+        self.assertTrue(availability.evaluate(self.state, "codex", "gpt-6", caller="failover").usable)
+
+    def test_the_switch_hint_of_a_topic_on_a_device_goes_by_what_the_device_said(self):
+        self.gateways_are(FLUX)
+        self.seen(row("codex", "gpt-6", "quota_exhausted", ago=0))
+        said = {"claude": {"status": "unavailable", "reason": "authentication", "scope": "device_preflight"}}
+        sel = SimpleNamespace(choices={"claude:opus": {"harness_id": "claude", "model": "opus"},
+                                       "codex:gpt-6": {"harness_id": "codex", "model": "gpt-6"}})
+        with mock.patch.object(availability, "device_check", side_effect=lambda name, ctx: said.get(
+                name, {"status": "configured", "scope": "device_preflight"})), \
+                mock.patch.object(harness_switch.devices, "bind_workdir", return_value=SimpleNamespace(device="gpu1")):
+            self.assertEqual(harness_switch.other_harness_key(
+                SimpleNamespace(runtime=watched()), self.state, sel, {"harness_id": "agy", "workdir": "gpu1:/data/proj"}),
+                "codex:gpt-6")
+
     def test_a_devices_answer_is_never_kept_for_this_machine_nor_this_machines_for_a_device(self):
         backend = AntigravityBackend()
         here = make_context(self.state, state_dir=self.state, model="gemini-4-neon")

@@ -299,7 +299,7 @@ class CrossEntryRouteConsistencyTest(unittest.TestCase):
                 mock.patch.object(same_account, "folded", return_value=("sealedgw",)), \
                 mock.patch.object(providers, "PROVIDERS", (*providers.PROVIDERS, own_ext)), \
                 mock.patch.object(plugin_gateways, "turn_relays", return_value=(relay,)):
-            self.assertFalse(providers.is_external("claude", "sealedgw/claude-opus-4-6"))
+            self.assertTrue(resolve_route("claude", "sealedgw/claude-opus-4-6").shares_native_account)
             self.assertTrue(quota_failure.own_login(SimpleNamespace(model="sealedgw/claude-opus-4-6"), "claude"))
             # Unified gateway pins subagent_model=bare_model in _gateway_turn, so Haiku Explore does not apply even when folded.
             self.assertFalse(web_rules._native_claude("sealedgw/claude-opus-4-6"))
@@ -756,9 +756,9 @@ class ReviewRegressionTest(unittest.TestCase):
             for bad_model in ("under_gw/gpt-5", "UpperGW/gpt-5", "my.gw/gpt-5", "3p/gpt-5"):
                 route = resolve_route("codex", bad_model)
                 self.assertEqual((route.kind, route.shares_native_account), ("missing_gateway", False), bad_model)
-            self.assertTrue(providers.missing_gateway("dsh", "deepseek-v3"))
+            self.assertEqual(resolve_route("dsh", "deepseek-v3").notice, providers.MISSING_DSH_GATEWAY_NOTICE)
         with mock.patch.object(gateways, "all_gateways", return_value=(dsh_only,)):
-            self.assertEqual(providers.missing_gateway("dsh", "gonegw/x"), "")
+            self.assertEqual((resolve_route("dsh", "gonegw/x").kind, resolve_route("dsh", "gonegw/x").notice), ("dsh_gateway", ""))
 
         # gateways.forget() immediately invalidates same_account.folded()'s 30s cache.
         (self.root / "settings.json").write_text(

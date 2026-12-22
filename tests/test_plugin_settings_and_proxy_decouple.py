@@ -20,7 +20,8 @@ from covey.app.channels.text_router import (
 )
 from covey.app.proxy import owner_send, proxy_send
 from covey.app.web import web_plugins, web_settings
-from covey.core import app_manifest, migrate, plugin_manifest, plugin_rpc, plugin_schema, plugin_store
+from covey.core import (app_manifest, gateways, migrate, plugin_manifest, plugin_rpc, plugin_schema, plugin_store,
+                        same_account)
 from covey.core.channels import CanonicalInboundEvent, ChannelCapabilities, ChannelTarget, OutboundMessage
 
 
@@ -550,6 +551,20 @@ class ProxyAndAgentDecoupleTests(unittest.TestCase):
             ("claude", "acme/opus", "high"),
         )
         self.assertEqual(parse_model_binding("codex:gpt-5"), ("codex", "gpt-5", ""))
+        # What the settings page saves of a model of the Harness's own account: that provider's key, no gateway's prefix.
+        for harness, provider, model in (("claude", "anthropic", "opus"), ("codex", "openai", "gpt-6"),
+                                         ("agy", "google", "gemini-4-neon"), ("claude", "acme", "acme/opus")):
+            self.assertEqual(parse_model_binding({"harness": harness, "provider": provider, "model": model, "effort": ""}),
+                             (harness, model, ""))
+        # The own account listed under a gateway of the same account: its own models keep their ids.
+        folded = gateways.Gateway(name="sealed", display="Sealed", base_url="https://sealed.invalid", prefix="sealed/",
+                                  harnesses=("claude",))
+        with mock.patch.object(gateways, "all_gateways", return_value=(folded,)):
+            binding = {"harness": "claude", "provider": "sealed", "model": "fable", "effort": ""}
+            with mock.patch.object(same_account, "folded", return_value=("sealed",)):
+                self.assertEqual(parse_model_binding(binding), ("claude", "fable", ""))
+            with mock.patch.object(same_account, "folded", return_value=()):
+                self.assertEqual(parse_model_binding(binding), ("claude", "sealed/fable", ""))
 
         guarded = format_agent_reply("/ai 继续看下", prefix="/ai", append_signature=True)
         self.assertTrue(guarded.startswith(ZERO_WIDTH_JOIN))

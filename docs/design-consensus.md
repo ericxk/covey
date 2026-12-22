@@ -15,12 +15,14 @@
   - 状态视觉词表：`core/look.py`（已有）
   - 等用户的账与交付阶段：`app/panels/owner_ledger.py`、`core/delivery_state.py`（已有）
   - 话题目标解析：`app/target_resolver.py`（已有）
-  - 模型路由与可用性判定：`core/model_route.py`（`resolve_route` / `ModelRoute`）+ `core/providers.py` + `core/same_account.py` + `app/availability.py`（优先统一）
+  - 模型归谁：`core/model_route.py` 的 `resolve_route`（已有；`core/providers.py`、`core/same_account.py` 是它读的表）
+  - 现在能不能接活：`app/availability.py` 的 `evaluate`（已有）
+  - 网关插件变了，清掉留着的旧答案：`app/launch_models.py` 的 `on_gateway_plugins_changed`（已有）
   - 角色识别、能力检查与模型/预算绑定：`core/butler.py` + `core/gates.py` + `core/defaults.py`（后续统一）
   - 失败分类与恢复计划：`core/result.py` + `core/failure.py` + `core/recovery.py`（后续统一）
 - **自动检查**：
-  - 已有：`tests/test_structure.py` 的 `AssistExitTest`、`MemoryWriteTest`、`StateWriteTest`、`CardLimitsAndDirectWriteTest`、`tests/test_look.py`、`tests/test_model_route.py`、`web/scripts/view-raw-state-guard.test.mjs`。
-  - 待补：路由单源、可用性单入口、禁止重复档位/Harness 名录、统一写侧入口等只减不增 AST 检查（新增拷贝直接报错）。
+  - 已有：`tests/test_structure.py` 的 `AssistExitTest`、`MemoryWriteTest`、`StateWriteTest`、`CardLimitsAndDirectWriteTest`、`ModelRouteSingleSourceTest`（模型归属只问 `resolve_route`）、`AvailabilityEntryTest`（`app/` 里能不能接活只问 `evaluate`）、`PluginCacheInvalidationTest`（网关插件的缓存只经一个入口清）、`tests/test_look.py`、`tests/test_model_route.py`、`web/scripts/view-raw-state-guard.test.mjs`。
+  - 待补：禁止重复档位/Harness 名录、统一写侧入口等只减不增 AST 检查（新增拷贝直接报错）。
 
 ### 2. 全员默认一致，不做功能开关和两套配置
 - **怎么判**：成熟功能直接默认对所有部署生效，不拆“本机默认”和“同事配置”两套行为；个人偏好收进网页设置，团队定制走扩展或插件能力槽；只有机器路径、端口、代理、凭据、限额等运行参数才能进环境变量。
@@ -33,8 +35,8 @@
 - **怎么判**：管家、负责人、普通话题（含网页话题、直答 `/agent`、群聊、共创支线）和辅助模型，在 Harness 能力检查、模型预设展开（`run_choice`）、思考预算归一化（`core/budgets.py`）与备用切换上共用同一套规则。遇到外部网关插件缺失、供应商已下线或模型不可用时**必须明确拒发并说清原因**，绝不把未知前缀回落成原生账号，也不静默切回原生默认模型。
 - **唯一入口**：`core/gates.py`（能力检查，负责人须同时满足工具与只读约束）、`core/butler.py`（显式传状态目录的角色识别）、`core/budgets.py` + `core/defaults.py`（预算与重预算上限）、`core/roster.py`（Harness 展示名）。
 - **自动检查**：
-  - 已有：`tests/test_matrix.py` 的 `RowsTest`、`ButlerRowTest`、`LeadRowTest`、`TopicRowTest`、`WebRowTest`、`ExternalRowTest`。
-  - 待补：在 `tests/test_matrix.py` 补齐跨入口可用性矩阵（5 入口 × 5 场景）、辅助模型行、角色配置行、直答行与共创支线行；在 `tests/test_structure.py` 补齐辅助模型不静默回退与统一备用接口检查。
+  - 已有：`tests/test_matrix.py` 的 `RowsTest`、`ButlerRowTest`、`LeadRowTest`、`TopicRowTest`、`WebRowTest`、`ExternalRowTest`；`tests/test_availability_matrix.py` 的跨入口可用性矩阵（管家、负责人、普通话题、辅助模型、设置页与网页 5 个入口 × 5 类场景，做不到的格子写进 `KNOWN_GAPS`，现在是空的）；`tests/test_structure.py` 的 `NoSilentJudgeFallbackTest`（辅助模型不静默回退，新 Harness 要登记）。
+  - 待补：在 `tests/test_matrix.py` 补齐角色配置行、直答行与共创支线行；在 `tests/test_structure.py` 补齐统一备用接口检查。
 
 ### 4. 网页和飞书共用后端状态与操作入口，界面层只管展示
 - **怎么判**：读侧的专项状态、话题色调、受阻态、恢复按钮列表与模型展示名由后端一次算清并输出结构化字段（界面不靠中文词反向猜状态，也不靠前端正则猜模型和通道）；写侧的停止、恢复、换配置、专项收尾、答题等前置校验与副作用由统一后端入口完成，渠道和网页只负责收参数与渲染。

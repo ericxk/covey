@@ -19,8 +19,8 @@ What each caller asks is one row of CALLERS (``Policy``); ``mode`` says how:
 - ``"preflight"`` (a task's dispatch and start, a backup before the topic moves, the watch): asked now, which may run
   ``claude auth status`` or a plugin's adapter command; never under ``LOCK``, ``topic_lock`` or a start-up lock.
 
-Recent task outcomes (``observe``, ``<state>/backend-health``: turns that ran on the Harness, not ones refused before
-they started) count by the route's bucket (its provider, or the native account with Antigravity's quota group):
+Recent task outcomes (``observe``, ``<state>/backend-health``: turns that ran on this machine's Harness, not ones on a
+device or refused before they started) count by the route's bucket (its provider, or the native account with Antigravity's quota group):
 HARD_OBSERVED (the account, the quota, the model) stops every caller that weighs them until a later turn there
 succeeds; TRANSIENT_OBSERVED (a passing limit, a server fault) never stops the 辅助模型 (core/assist.py PASSING), and
 the callers that pick among routes steer clear of it as well. A device's Harness is judged by what the device said
@@ -148,8 +148,8 @@ def evaluate(state_dir, harness, model="", *, runtime=None, ctx=None, backend=No
     if not name:
         return Verdict(True)
     if ctx is not None and device_of(ctx):
-        # What the device last said, asked before a start: nothing of this machine's is the device's.
-        found = _said(device_check(name, ctx)) if policy.local and mode == "preflight" else None
+        # What the device last said (its kept answers, two small files): nothing of this machine's is the device's.
+        found = _said(device_check(name, ctx)) if policy.local else None
         return found or Verdict(True)
     fast = mode == "fast"
     route = (model_route.resolve_route(name, model, state_dir=state_dir, kept=fast)
@@ -434,6 +434,10 @@ def local_check(name, ctx):
 
 
 def observe(ctx, name, model, *, status, error=''):
+    """Keep how a turn of ``name`` on ``model`` ended (``_observed`` reads the latest). Nothing of one that ran on a device:
+    it used the device's own account, and says nothing of this machine's."""
+    if device_of(ctx):
+        return
     # Only canonical backend outcome codes, never exception text or user content.
     if error not in ERROR_CODES:
         error = 'process_exit'

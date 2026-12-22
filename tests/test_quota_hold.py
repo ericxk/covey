@@ -15,6 +15,7 @@ from support.records import state_dir
 from support.world import UnifiedCase
 from test_gateway_relay import Upstream, post
 
+from covey.app.project import project_tools
 from covey.backends.codex import turn as codex_turn
 from covey.backends.gateway.relay import BusyRelay
 from covey.core import failure, gateways, providers, quota_hold
@@ -70,6 +71,15 @@ class HoldTests(unittest.TestCase):
         # Words without a reset, or one already past, hold nothing.
         self.assertIsNone(quota_hold.note(self.state, gateways.named("mygw"), "quota exceeded", now=reset + 1))
         self.assertIsNone(quota_hold.note(self.state, self.gateway, spent_text(now - 60), now=now))
+
+    def test_a_topic_on_a_device_neither_waits_for_this_machines_quota_nor_holds_it(self):
+        there = SimpleNamespace(state_dir=self.state, model="mygw/gpt-x", options={}, device="gpu1")
+        codex_turn.note_spent(there, {"message": spent_text(time.time() + 3600)})
+        self.assertIsNone(quota_hold.blocks(self.state, "codex", "mygw/gpt-x"))
+        quota_hold.note(self.state, self.gateway, spent_text(time.time() + 3600))
+        env, topic = SimpleNamespace(state_dir=self.state), {"harness_id": "codex", "model": "mygw/gpt-x"}
+        self.assertIn("额度", project_tools.spent_quota(env, "t" * 32, {**topic, "workdir": "/absolute/proj"}))
+        self.assertEqual(project_tools.spent_quota(env, "t" * 32, {**topic, "workdir": "gpu1:/absolute/proj"}), "")
 
     def test_the_routes_on_one_quota_share_its_hold_and_others_do_not(self):
         now = time.time()

@@ -14,7 +14,7 @@ A gateway (core/gateways.py) that answers 403 with its ``quota_pattern`` and say
 A turn of a sharing route that fails on the quota holds it too: Codex's error carries the gateway's words
 (backends/codex/turn.py). One request RECHECK seconds after the quota was last found spent still goes upstream, so a
 quota raised before its reset (extra quota takes effect at once) is seen: a 200 to a request sent after the hold began
-ends it, another 403 renews it. Standard library only, besides core/gateways.py and core/state.py.
+ends it, another 403 renews it. Standard library only, besides core/ (gateways.py, model_route.py, state.py).
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ from pathlib import Path
 
 from covey.core import gateways
 from covey.core.limit_reset import remaining_words
+from covey.core.model_route import resolve_route
 from covey.core.protocol import RESETS_AT
 from covey.core import state_router
 from covey.core.state import read_json, write_json
@@ -221,7 +222,7 @@ def instead_words(gateway, catalog):
     names = []
     for item in gateways.quota_share(gateway.name).instead:
         if item == "":
-            if any("/" not in slug for slug in catalog):
+            if any(resolve_route("codex", slug, native_models=(), kept=True).kind == "native" for slug in catalog):
                 names.append("Codex 账号的模型（不带前缀）")
         elif item.endswith("/"):
             row = next((row for slug, row in catalog.items() if slug.startswith(item)), None)

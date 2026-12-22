@@ -27,14 +27,17 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from operator import attrgetter
 from pathlib import Path
+from unittest import mock
 
 from support import REPO, routed_scan
 from support.checkout import local_checkout
 from support.source_cache import parse, read, walk
 from support.source_imports import imported_modules, imports, load_time_imports, module_name
 from support.world import UnifiedCase
+import test_availability_matrix as availability_matrix
 
 from covey.app import app as bridge_app
+from covey.app.butler import track_judge
 from covey.app.card_actions import ACTIONS, MOVED_CARDS, card_object
 from covey.app.launch.harness_switch import KINDS as SWITCH_KINDS
 from covey.app.harnesses import components
@@ -62,8 +65,8 @@ from covey.cards.proxy_resend import RESEND as PROXY_RESEND, SUGGEST as PROXY_SU
 from covey.cards.owner_send import (ASK as OWNER_SEND_ASK, DROP as OWNER_SEND_DROP, PICK as OWNER_SEND_PICK,
                                     SEND as OWNER_SEND)
 from covey.cards.steer_receipts import CHECK_KIND, REQUEUE_KIND, WITHDRAW_KIND
-from covey.core import extensions
-from covey.core.harness import HARNESS_REGISTRY
+from covey.core import extensions, one_shot, providers
+from covey.core.harness import AskFailed, HARNESS_REGISTRY, backend_capability_contexts
 from covey.core.jobs import JOB_STOP_ACTION_KIND
 from covey.cards.collab_card import KIND as COLLAB_STOP
 from covey.cards.project_card import TALK_KIND as PROJECT_TALK, TALK_SEND_KIND as PROJECT_TALK_SEND
@@ -3053,6 +3056,382 @@ class CardLimitsAndDirectWriteTest(unittest.TestCase):
         )
         self.assertEqual(new, {"covey/app/new_panel.py::paint::put_card": 1})
         self.assertEqual(stale_items, {"covey/app/old_panel.py::gone::put_card": 1})
+
+
+# 防漂移（docs/design-consensus.md 规则 1、3）：模型归谁、能不能接活、辅助模型拒不拒、网关插件的缓存怎么失效，各只有一个入口。
+# 名单里是今天还在的写法和它为什么可以，只减不增：多一处失败，名单上的没了也失败。
+class _Uses(_Calls):
+    """``modules`` 里那些函数在一个模块里的每一处引用：调用、当值传走、换个名字都算（``_Calls`` 只认调用）。"""
+
+    def _seen(self, node):
+        target = self._target(node)
+        if target:
+            self.found.append((".".join(self.stack) or "<module>", f"{target[0].rsplit('.', 1)[-1]}.{target[1]}", node))
+        self.generic_visit(node)
+
+    visit_Name = visit_Attribute = _seen
+    visit_Call = ast.NodeVisitor.generic_visit
+
+
+def module_uses(sources, modules):
+    """``sources`` 里每处引用 ``modules`` 的函数：{"<文件>::<所在函数>::<模块>.<函数>": 次数}。"""
+    keys, wanted = [], [name for names in modules.values() for name in names]
+    for rel, source in sources:
+        if not any(name in source for name in wanted):
+            continue  # 名字都没出现过，不用再读一遍它的语法树。
+        visitor = _Uses(modules)
+        visitor.visit(parse(source))
+        keys += [f"{rel}::{scope}::{name}" for scope, name, _ in visitor.found]
+    return counted(keys)
+
+
+def names_read(source, words) -> list:
+    """一个模块里提到 ``words`` 的每一处，(所在函数, 名字)：变量、属性、导入（换名也算）、定义，和 ``getattr`` 里写成字符串的。"""
+    found = []
+    if not any(word in source for word in words):
+        return found
+
+    def visit(node, scope):
+        said = {ast.Name: "id", ast.Attribute: "attr", ast.alias: "name"}.get(type(node))
+        if said and getattr(node, said) in words:
+            found.append((scope, getattr(node, said)))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("getattr", "hasattr", "setattr"):
+            found.extend((scope, arg.value) for arg in node.args if isinstance(arg, ast.Constant) and arg.value in words)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name in words:
+                found.append((scope, node.name))
+            scope = node.name if scope == "<module>" else f"{scope}.{node.name}"
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    visit(parse(source), "<module>")
+    return found
+
+
+class _HandRoutes(ast.NodeVisitor):
+    """一个模块里手写的“这个模型是谁家的”，记成 (所在函数, 写法)：
+
+    - ``own_login``：读供应商的 ``.own_login``（调用同名函数不算）；
+    - ``prefix``：拿模型名去比前缀（``model.startswith(…)``），或拿网关、转发、供应商、ACP 代理的 ``.prefix`` 去比别的
+      （``gateway.prefix``、``relay.prefix``……）；别的东西也有叫 ``.prefix`` 的字段（状态库的路径规则），不算；
+    - ``slash``：看模型名里有没有 ``/``，或在 ``/`` 处切开。
+
+    模型名按变量、属性、键的名字认（``model``、``slug``、``model_text``……），函数里改名再用也认。拼带前缀的 id、去掉前缀、
+    取最后一段当显示名（``rsplit``）不是判断，不算。"""
+
+    NAMED = re.compile(r"(?:^|_)(?:model|slug)(?:_id|_text|_name|_key)?$")
+    OWNER = re.compile(r"(?:^|_)(?:gateway|gw|relay|provider|agent)$")
+
+    def __init__(self):
+        self.stack, self.renamed, self.found = [], [set()], []
+
+    def _named(self, word):
+        return isinstance(word, ast.Constant) and bool(self.NAMED.search(str(word.value)))
+
+    def of_model(self, node):
+        if isinstance(node, ast.Name):
+            return bool(self.NAMED.search(node.id)) or any(node.id in names for names in self.renamed)
+        if isinstance(node, ast.Attribute):
+            return bool(self.NAMED.search(node.attr))
+        if isinstance(node, ast.Subscript):
+            return self._named(node.slice)
+        if isinstance(node, ast.BoolOp):
+            return any(map(self.of_model, node.values))
+        if isinstance(node, ast.IfExp):
+            return self.of_model(node.body) or self.of_model(node.orelse)
+        if isinstance(node, ast.NamedExpr):
+            return self.of_model(node.value)
+        if not isinstance(node, ast.Call):
+            return False
+        if isinstance(node.func, ast.Name):  # str(model or ""), getattr(ctx, "model", "")
+            return (node.func.id == "str" and any(map(self.of_model, node.args))
+                    or node.func.id == "getattr" and self._named(node.args[1]))
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+            return bool(node.args) and self._named(node.args[0])
+        return isinstance(node.func, ast.Attribute) and node.func.attr in ("strip", "lower") and self.of_model(node.func.value)
+
+    def of_prefix(self, node):
+        """``node`` 里有没有哪家网关、转发、供应商或代理的 ``.prefix``。"""
+        return any(isinstance(part, ast.Attribute) and part.attr == "prefix"
+                   and self.OWNER.search(getattr(part.value, "id", "") or getattr(part.value, "attr", ""))
+                   for part in ast.walk(node))
+
+    def _note(self, what):
+        self.found.append((".".join(self.stack) or "<module>", what))
+
+    def _scoped(self, node):
+        self.stack.append(node.name)
+        self.renamed.append(set())
+        if not isinstance(node, ast.ClassDef):
+            for part in ast.walk(node):
+                if isinstance(part, ast.Assign) and self.of_model(part.value):
+                    self.renamed[-1].update(target.id for target in part.targets if isinstance(target, ast.Name))
+        self.generic_visit(node)
+        self.renamed.pop()
+        self.stack.pop()
+
+    visit_FunctionDef = visit_AsyncFunctionDef = visit_ClassDef = _scoped
+
+    def visit_Attribute(self, node):
+        if node.attr == "own_login":
+            self._note("own_login")
+        self.generic_visit(node)
+
+    def visit_Compare(self, node):
+        if (isinstance(node.left, ast.Constant) and node.left.value == "/" and isinstance(node.ops[0], (ast.In, ast.NotIn))
+                and self.of_model(node.comparators[0])):
+            self._note("slash")
+        elif self.of_prefix(node):
+            self._note("prefix")
+        self.generic_visit(node)
+
+    def visit_Call(self, node):
+        func, first = node.func, node.args[0] if node.args else None
+        word = first.value if isinstance(first, ast.Constant) else None
+        if isinstance(func, ast.Name) and func.id == "getattr" and any(
+                isinstance(arg, ast.Constant) and arg.value == "own_login" for arg in node.args):
+            self._note("own_login")
+        if isinstance(func, ast.Attribute) and first is not None:
+            fixed = isinstance(word, str) and "/" not in word  # model.startswith("gpt-")：看的是哪个系列，不是谁家的。
+            if func.attr == "startswith" and (self.of_prefix(first) or self.of_model(func.value) and not fixed):
+                self._note("prefix")
+            elif func.attr in ("partition", "split", "find", "index") and word == "/" and self.of_model(func.value):
+                self._note("slash")
+        if isinstance(func, ast.Attribute) and func.attr == "own_login":  # 同名的函数（quota_failure.own_login），不是供应商的字段。
+            for part in (func.value, *node.args, *node.keywords):
+                self.visit(part)
+            return
+        self.generic_visit(node)
+
+
+class ModelRouteSingleSourceTest(unittest.TestCase):
+    """模型归谁、是不是和原生账号共用一份额度，只问 core/model_route.py 的 ``resolve_route``。"""
+
+    OWN = {"covey/core/model_route.py", "covey/core/providers.py", "covey/core/gateways.py"}  # 入口自己和它读的两张表。
+    STOCK = {  # "<文件>::<所在函数>::<写法>"：次数。
+        "covey/core/acp_agents.py::for_model::prefix": 1,  # resolve_route 靠它认 ACP 代理：它是入口的一部分。
+        # 只管显示：网关已知，去掉前缀给人看；一条线路怎么念。
+        "covey/app/assist.py::via_of::prefix": 1,
+        "covey/core/worker_failover.py::route_words::slash": 1,
+        "covey/core/quota_hold.py::instead_words::prefix": 1,
+        # 路由已经由 resolve_route 定了，拿它给的前缀看这一家在目录里还有没有模型。
+        "covey/backends/agy/bridge.py::AntigravityBackend.start_refusal::prefix": 1,
+        "covey/backends/claude/bridge.py::ClaudeBackend.retired_gateway::prefix": 1,
+        "covey/backends/claude/turn_relay.py::plugin_turn::prefix": 1,
+        "covey/backends/claude/turn_relay.py::_activated::prefix": 1,
+        "covey/backends/codex/judge.py::gateway_rows::prefix": 1,
+        # 扩展交来的目录行只收它自己声明过的前缀。
+        "covey/backends/agy/models.py::extension_models::prefix": 1,
+        "covey/backends/claude/models.py::extension_models::prefix": 1,
+        # 要不要多读一份目录：不带 / 的模型用不上，省一次读盘；归属随后照样问 resolve_route。
+        "covey/backends/claude/bridge.py::ClaudeBackend.retired_gateway::slash": 1,
+        "covey/backends/codex/bridge.py::CodexBackend.run::slash": 1,
+        "covey/backends/codex/bridge.py::CodexBackend._run::slash": 1,
+        "covey/backends/codex/bridge.py::CodexBackend.handoff_summary::slash": 1,
+        # Claude Code 目录里哪些是完整 id、哪些是 opus 这样的档位别名。
+        "covey/backends/claude/models.py::keep_gateway_models::slash": 1,
+        "covey/backends/claude/models.py::saved_native_models::slash": 1,
+    }
+
+    @classmethod
+    def by_hand(cls, sources):
+        keys = []
+        for rel, source in sources:
+            if rel not in cls.OWN and any(word in source for word in ("own_login", ".prefix", "startswith", '"/"', "'/'")):
+                visitor = _HandRoutes()
+                visitor.visit(parse(source))
+                keys += [f"{rel}::{scope}::{what}" for scope, what in visitor.found]
+        return counted(keys)
+
+    def test_a_models_owner_is_asked_of_the_route_and_what_is_left_is_listed(self):
+        new, stale = against(self.by_hand(gated_sources()), self.STOCK)
+        self.assertEqual(new, {}, "模型是谁家的，问 core/model_route.py resolve_route（kind、prefix、shares_native_account），"
+                         "不要自己比前缀、看斜杠或读 own_login")
+        self.assertEqual(stale, {}, "这几处已经不手写了：把它们从 STOCK 里删掉")
+
+    def test_a_renamed_model_a_new_check_and_a_stale_listing_are_caught(self):
+        sources = [
+            ("covey/app/a.py", "def f(ctx):\n    text = str(ctx.model or '').strip()\n    return '/' in text\n"
+                               "def g(gw, model):\n    return model.startswith(gw.prefix) or model.partition('/')[0]\n"),
+            ("covey/app/b.py", "from covey.core.providers import provider_of as whose\n"
+                               "def f(h, m):\n    found = whose(h, m)\n    return found.own_login or getattr(found, 'own_login', 0)\n"),
+            ("covey/core/c.py", "class K:\n    def f(self, data, gone):\n        return data.get('model').startswith(tuple(gone))\n"),
+            ("covey/core/model_route.py", "def f(model):\n    return '/' in model\n"),
+            ("covey/app/d.py", "def f(wanted, gateways, relay, route):\n    if relay.prefix != route.prefix:\n"
+                               "        return [gw for gw in gateways if wanted.startswith(gw.prefix)]\n"),
+            # 不算的：状态库的路径规则，路径里的 /，自己的字段，拼 id，取显示名，看系列，同名的函数。
+            ("covey/core/ok.py", "def f(route, suffix):\n    return suffix.startswith(route.prefix) or route.prefix == '2026'\n"),
+            ("covey/app/ok.py", "class K:\n    def f(self, path, gw, model):\n        if '/' in path or path.startswith(self.prefix):\n"
+                                "            return gw.prefix + model, model[len(gw.prefix):]\n"
+                                "        return model.rsplit('/', 1)[-1], model.startswith('gpt-'), quota_failure.own_login(gw)\n")]
+        found = self.by_hand(sources)
+        self.assertEqual(found, {"covey/app/a.py::f::slash": 1, "covey/app/a.py::g::prefix": 1, "covey/app/a.py::g::slash": 1,
+                                 "covey/app/b.py::f::own_login": 2, "covey/core/c.py::K.f::prefix": 1,
+                                 "covey/app/d.py::f::prefix": 2})
+        new, stale = against(found, {"covey/app/a.py::f::slash": 1, "covey/app/gone.py::f::slash": 1})
+        self.assertEqual(set(new), set(found) - {"covey/app/a.py::f::slash"})
+        self.assertEqual(stale, {"covey/app/gone.py::f::slash": 1})
+
+
+class AvailabilityEntryTest(unittest.TestCase):
+    """``app/`` 里“现在能不能接活”只问 app/availability.py 的 ``evaluate``，不自己拼它的零件（最近的失败、网关就绪、额度锁、
+    下线的供应商）；退下来的旧入口不许再出现。"""
+
+    ENTRY = "covey/app/availability.py"
+    PARTS = {"covey.app.availability": {"snapshot", "backend_refusal", "local_check", "device_check"},
+             "covey.core.gateways": {"ready"}, "covey.core.quota_hold": {"blocks", "held"},
+             "covey.core.providers": {"retired_provider", "missing_gateway", "is_external"}}
+    KEPT = {"availability_health", "NOT_NOW", "NOT_NOW_SECONDS", "HARD_OBSERVED", "TRANSIENT_OBSERVED"}  # evaluate 自己读的底账。
+    GONE = {"ask_ready", "ASK_READY"}
+    STOCK = {
+        # 旧会话写交接摘要之前，再问一次旧后端自己收不收；路由和最近的失败在 unfit 里已经问过 evaluate。
+        "covey/app/launch/switch_handoff.py::start_refused::availability.backend_refusal": 1,
+        # 派活看的是额度锁到什么时候（一直等到重置），不是现在放不放一次试探；evaluate 问的是后者。
+        "covey/app/project/project_tools.py::spent_quota::quota_hold.held": 1,
+        # 只拿来显示：健康接口、欢迎卡；runtime.py 是这份记录放的地方。
+        "covey/app/health.py::bridge_snapshot::availability_health": 1,
+        "covey/app/panels/welcome.py::harnesses::availability_health": 1,
+        "covey/app/runtime.py::Runtime.__init__::availability_health": 1,
+    }
+
+    @classmethod
+    def pieces(cls, sources):
+        """``app/`` 里绕过入口的引用：零件函数（``PARTS``，换了名字也算），底账和旧入口的名字（``KEPT``、``GONE``）。"""
+        inside = [(rel, source) for rel, source in sources if rel.startswith("covey/app/") and rel != cls.ENTRY]
+        found = module_uses(inside, cls.PARTS)
+        for rel, source in inside:
+            for scope, word in names_read(source, cls.KEPT | cls.GONE):
+                found[f"{rel}::{scope}::{word}"] = found.get(f"{rel}::{scope}::{word}", 0) + 1
+        return found
+
+    def test_the_app_asks_evaluate_and_what_is_left_is_listed(self):
+        new, stale = against(self.pieces(gated_sources()), self.STOCK)
+        self.assertEqual(new, {}, "能不能接活问 app/availability.py evaluate（caller= 说明是谁问），不要自己拼它的零件")
+        self.assertEqual(stale, {}, "这几处已经改问 evaluate 了：把它们从 STOCK 里删掉")
+
+    def test_the_old_entries_stay_out_of_the_package(self):
+        found = [f"{rel}::{scope}::{word}" for rel, source in gated_sources() for scope, word in names_read(source, self.GONE)]
+        self.assertEqual(found, [], "ask_ready 退下来了：辅助模型也问 availability.evaluate")
+
+    def test_the_callers_that_admit_work_do_ask_evaluate(self):
+        asked = {key.split("::")[0] for key in module_uses(gated_sources(), {"covey.app.availability": {"evaluate"}})}
+        self.assertLessEqual({"covey/app/assist.py", "covey/app/launch/harness_switch.py", "covey/app/launch/switch_handoff.py",
+                              "covey/app/project/project_loop.py", "covey/app/turns/scheduler_failover.py"}, asked)
+
+    def test_an_alias_a_function_handed_on_an_old_name_and_a_stale_listing_are_caught(self):
+        sources = [
+            ("covey/app/a.py", "from covey.core import quota_hold as hold\ndef f(s):\n    return hold.blocks(s)\n"),
+            ("covey/app/b.py", "from covey.core.gateways import ready as up\ndef f(gws):\n    return list(filter(up, gws))\n"),
+            ("covey/app/c.py", "def f(s):\n    from covey.app import availability\n    look = availability\n    return look.snapshot(s)\n"),
+            ("covey/app/assist.py", "from covey.app.availability import NOT_NOW as LATER\nclass K:\n    ask_ready = True\n"
+                                    "def f(runtime):\n    return getattr(runtime, 'availability_health', None)\n"),
+            ("covey/app/availability.py", "from covey.core import gateways\ngateways.ready(1)\n"),
+            ("covey/core/d.py", "from covey.core import gateways\ngateways.ready(1)\n"),
+            ("covey/app/ok.py", "from covey.app import availability\navailability.evaluate(1, 'claude')\nsnapshot(1)\n")]
+        found = self.pieces(sources)
+        self.assertEqual(found, {
+            "covey/app/a.py::f::quota_hold.blocks": 1, "covey/app/b.py::f::gateways.ready": 1,
+            "covey/app/c.py::f::availability.snapshot": 1, "covey/app/assist.py::<module>::NOT_NOW": 1,
+            "covey/app/assist.py::K::ask_ready": 1, "covey/app/assist.py::f::availability_health": 1})
+        new, stale = against(found, {"covey/app/a.py::f::quota_hold.blocks": 2})
+        self.assertEqual((len(new), stale), (5, {"covey/app/a.py::f::quota_hold.blocks": 2}))
+
+
+class NoSilentJudgeFallbackTest(availability_matrix.MatrixCase):
+    """每家能一问一答的核心 Harness，遇到网关插件没装或供应商已下线的模型都拒掉，不起进程，不换成空模型或自己的默认模型。
+    有哪些家照后端自己报的能力数，不照名字：新加一家就得在矩阵的辅助模型一行登记（tests/test_availability_matrix.py
+    ``JUDGES``），并在三种现场里各有一条线路。"""
+
+    def judges(self) -> dict:
+        found = {}
+        for name in CORE_HARNESSES:
+            app = self.apps[name]
+            contexts = backend_capability_contexts(app.backend, app.harness.context, self.state)
+            if any(track_judge.native(app.backend, ctx) or track_judge.bridge_one_shot(app.backend, ctx) for ctx in contexts):
+                found[name] = app.backend
+        return found
+
+    @staticmethod
+    def slipped(backend, ctx, harness, model):
+        """``harness`` 没拒掉 ``model`` 时起的进程各带什么模型（"" 是它自己的默认）；拒掉了是 None。"""
+        try:
+            return availability_matrix.asked_directly(backend, ctx, harness, model)
+        except (AskFailed, track_judge.Failed) as exc:
+            return None if exc.reason == "model_unavailable" else [f"拒了，但没说模型没了：{exc.reason}"]
+
+    def test_every_judge_is_registered_and_has_its_rows(self):
+        judges = set(self.judges())
+        self.assertEqual(judges, set(availability_matrix.JUDGES), "能一问一答的 Harness 要在 test_availability_matrix.JUDGES 登记")
+        for scenario, code in (("S1", ""), ("S3", availability_matrix.GONE), ("S4", availability_matrix.GONE)):
+            seen = {row.harness for world in availability_matrix.WORLDS[scenario] for row in world.rows if row.start == code}
+            self.assertLessEqual(judges, seen, f"{scenario} 少了这几家的线路")
+
+    def test_no_judge_takes_a_model_whose_gateway_or_provider_is_gone(self):
+        unplugged = availability_matrix.WORLDS["S3"][0]
+        self.assertFalse(unplugged.installed)
+        with self.world(unplugged):
+            for harness, backend in self.judges().items():
+                for model in ("gonegw/m1", *(prefix + "m1" for prefix in providers.RETIRED_PREFIXES)):
+                    with self.subTest(harness=harness, model=model):
+                        self.assertIsNone(self.slipped(backend, self.apps[harness].harness.context, harness, model))
+
+    def test_a_judge_that_falls_back_and_one_not_registered_are_caught(self):
+        class Falls:
+            """认不得的模型：一种换成自己的默认，一种原样交给原生账号。"""
+            def __init__(self, *flags):
+                self.flags = flags
+
+            def ask_once(self, ctx, system, data, *, limit, cwd=None, follow="", effort=""):
+                one_shot.run_lines(["codex", "exec", *self.flags], {}, limit=limit)
+
+        for flags, launched in (((), [""]), (("-m", "gonegw/m1"), ["gonegw/m1"])):
+            self.assertEqual(self.slipped(Falls(*flags), self.ctx, "codex", "gonegw/m1"), launched)
+        with mock.patch.dict(availability_matrix.JUDGES):
+            del availability_matrix.JUDGES["agy"]
+            with self.assertRaisesRegex(AssertionError, "登记"):
+                self.test_every_judge_is_registered_and_has_its_rows()
+
+
+class PluginCacheInvalidationTest(unittest.TestCase):
+    """网关插件装、停、换密钥、登录之后，留着的旧答案一起清，只经 app/launch_models.py 的 ``on_gateway_plugins_changed``：只清
+    其中一份，别处还会用旧的（密钥已经填好，菜单和辅助模型还说没就绪）。"""
+
+    ENTRY = "covey/app/launch_models.py::on_gateway_plugins_changed::"
+    CLEARS = {"covey.core.plugin_gateways": {"invalidate_resolve_cache", "forget_resolved"},
+              "covey.app.availability": {"invalidate_gateway_cache"}}
+    STOCK: dict = {}
+
+    @classmethod
+    def direct(cls, sources):
+        found = module_uses([(rel, source) for rel, source in sources if rel != "covey/core/plugin_gateways.py"], cls.CLEARS)
+        return {key: count for key, count in found.items() if not key.startswith(cls.ENTRY)}
+
+    def test_only_the_one_entry_clears_what_was_kept_of_a_plugins_gateways(self):
+        new, stale = against(self.direct(gated_sources()), self.STOCK)
+        self.assertEqual((new, stale), ({}, {}), "插件变了走 app/launch_models.py on_gateway_plugins_changed，不要只清其中一份缓存")
+        entry = module_uses([(rel, source) for rel, source in gated_sources() if rel == "covey/app/launch_models.py"], self.CLEARS)
+        self.assertEqual(entry, {self.ENTRY + "plugin_gateways.invalidate_resolve_cache": 1,
+                                 self.ENTRY + "availability.invalidate_gateway_cache": 1})
+
+    def test_the_plugin_manager_and_the_supervisor_go_through_it(self):
+        users = module_uses(gated_sources(), {"covey.app.launch_models": {"on_gateway_plugins_changed"}})
+        self.assertLessEqual({"covey/app/plugins/manager.py", "covey/app/plugins/supervisor.py", "covey/app/unified.py"},
+                             {key.split("::")[0] for key in users})
+
+    def test_an_alias_a_new_caller_and_a_stale_listing_are_caught(self):
+        sources = [
+            ("covey/app/web/web_plugins.py", "from covey.core import plugin_gateways as pg\ndef save():\n    pg.invalidate_resolve_cache('x')\n"),
+            ("covey/app/plugins/manager.py", "from covey.core.plugin_gateways import invalidate_resolve_cache as drop\n"
+                                             "class M:\n    def f(self):\n        self.later(drop)\n"),
+            ("covey/app/launch_models.py", "from covey.core import plugin_gateways\ndef on_gateway_plugins_changed():\n"
+                                           "    plugin_gateways.invalidate_resolve_cache()\ndef other():\n"
+                                           "    plugin_gateways.invalidate_resolve_cache()\n")]
+        found = self.direct(sources)
+        self.assertEqual(found, {"covey/app/web/web_plugins.py::save::plugin_gateways.invalidate_resolve_cache": 1,
+                                 "covey/app/plugins/manager.py::M.f::plugin_gateways.invalidate_resolve_cache": 1,
+                                 "covey/app/launch_models.py::other::plugin_gateways.invalidate_resolve_cache": 1})
+        new, stale = against(found, {**found, "covey/app/gone.py::f::plugin_gateways.forget_resolved": 1})
+        self.assertEqual((new, stale), ({}, {"covey/app/gone.py::f::plugin_gateways.forget_resolved": 1}))
 
 
 class PluginSpecSyncTest(unittest.TestCase):

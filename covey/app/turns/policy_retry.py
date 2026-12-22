@@ -32,6 +32,7 @@ from covey.core.jobs import (context_for_record, find_job_record, job_key, selec
 from covey.core.locks import topic_lock
 from covey.core.butler import worded
 from covey.core.model_policy import FALLBACK_HARNESS, FALLBACK_MODELS, POLICY_RECOVERY, fallback_model, retry_recovery
+from covey.core.model_route import resolve_route
 
 # Where a retry's policy_retry_state ("pending", written by schedule) may go, each step through advance under the
 # record lock.
@@ -67,8 +68,8 @@ def eligible(record, event):
         return None
     if (found is None or record.get("backend") != FALLBACK_HARNESS or (record.get("kind") or "chat") != "chat"
             or not record.get("topic_id") or butler.is_butler_topic(record.get("topic_id"), record.get("chat_id"))
-            or record.get("policy_retry") or record.get("policy_retry_state")
-            or record.get("cancel_requested_by") or record.get("retried_by") or "/" in model or model == found[0]):
+            or any(record.get(name) for name in ("policy_retry", "policy_retry_state", "cancel_requested_by", "retried_by"))
+            or model == found[0] or resolve_route(FALLBACK_HARNESS, model, kept=True).kind != "native"):
         return None
     return found
 

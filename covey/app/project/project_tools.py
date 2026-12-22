@@ -71,8 +71,8 @@ from covey.app.butler import butler_asks, butler_topics
 from covey.app.project import custody, lead_thread, project_approvals, project_end, project_lead, project_peers, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
-from covey.core import (ask_kinds, butler, decision_pack, memory, memory_gate, memstore, project_actions, project_memory,
-                        projects, question_gate, quota_hold, reply_check, triage, ui_samples)
+from covey.core import (ask_kinds, butler, decision_pack, devices, memory, memory_gate, memstore, project_actions,
+                        project_memory, projects, question_gate, quota_hold, reply_check, triage, ui_samples)
 from covey.core import checkpoint_write, desk_state, topic_first
 from covey.core import turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
@@ -646,7 +646,10 @@ def handoff_echo(answer, request) -> str:
 
 def spent_quota(env, topic, data) -> str:
     """Why work is not sent to ``topic`` (its topic.json ``data``) now: the gateway quota its model draws on is spent
-    until its reset (core/quota_hold.py held), so its turn would only fail; '' when it is not."""
+    until its reset (core/quota_hold.py held), so its turn would only fail; '' when it is not. A topic on a device draws on
+    the device's own login and gateways: a quota spent here says nothing of it."""
+    if devices.device_shaped(str(data.get("workdir") or "")):
+        return ""
     state = Path(env.state_dir)
     found = quota_hold.held(state, data.get("harness_id"), data.get("model"))
     if found is None:

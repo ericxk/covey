@@ -89,10 +89,13 @@ def other_harness_key(topics, state_dir, sel, topic) -> str:
     """The menu entry 换个 Harness preselects (#36): the first in the card's order (the chat's recent ones first,
     app/launch/preselection.py switch_selection) on another Harness than the topic's whose model can take a task now
     (app/availability.py ``evaluate`` for the 换配置 hint: its route, the watch's last preflight, a recent limit or failure
-    on its provider, its gateway); '' for none. The owner still confirms the switch."""
+    on its provider, its gateway; for a topic on a device, what that device last said of the Harness and nothing of this
+    machine's); '' for none. The owner still confirms the switch."""
     from covey.app import availability
     from covey.core.menu_choice import harness_of
 
+    device = devices.bind_workdir(state_dir, topic.get("workdir") or "", strict=False).device
+    there = SimpleNamespace(state_dir=state_dir, device=device) if device else None
     usable = {}
     for key, entry in sel.choices.items():
         name = harness_of(key, entry)
@@ -100,7 +103,7 @@ def other_harness_key(topics, state_dir, sel, topic) -> str:
             continue
         model = str(entry.get("model") or "")
         if (name, model) not in usable:
-            usable[name, model] = availability.evaluate(state_dir, name, model, runtime=topics.runtime,
+            usable[name, model] = availability.evaluate(state_dir, name, model, runtime=topics.runtime, ctx=there,
                                                         caller="switch_hint").usable
         if usable[name, model]:
             return key

@@ -13,6 +13,7 @@ from covey.backends.codex.rpc import MODEL_STEP_ITEMS, RpcError, failed, request
 from covey.core.harness import JobCancelled
 from covey.core import gateways, quota_hold
 from covey.core.limit_reset import FAULT_STATUSES, account_fault
+from covey.core.process import device_of
 from covey.core.protocol import retry_note, retry_reason
 from covey.core.result import MAX_REPLY_BYTES, is_identifier
 from covey.core.failure import said_of
@@ -133,9 +134,10 @@ def logged_words(error) -> list:
 
 def note_spent(ctx, error):
     """Hold the gateway quota a failed turn found spent (core/quota_hold.py): Codex's message carries the gateway's
-    words, also on a route that shares its quota without going through its relay."""
+    words, also on a route that shares its quota without going through its relay. Not of a turn on a device: that is the
+    device's quota (app/availability.py asks the device alone of it)."""
     state_dir = getattr(ctx, "state_dir", None)
-    if state_dir is None or not isinstance(error, dict):
+    if state_dir is None or not isinstance(error, dict) or device_of(ctx):
         return
     try:
         quota_hold.note_failure(state_dir, "codex", getattr(ctx, "model", ""), error.get("message"),

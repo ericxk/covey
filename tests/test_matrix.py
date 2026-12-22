@@ -19,6 +19,13 @@ a taken-over one, whether its rules carry nothing of the home's repositories, an
 群里的话题 on the web page (data contract v61) is a row of the web surface of its own (``GroupSurfaceTest``): a topic a group's @
 opened shows on a page of v61 on every Harness.
 
+能不能接活 (tests/test_availability_matrix.py) is a matrix of its own: the butler, a lead, a topic, the 辅助模型 and the
+settings and web pages against five states of the accounts and gateways (the native account well; it spent or signed out with a
+gateway left; the gateway's plugin or key missing; its provider retired; the gateway on the native account, and a topic on a
+device), 25 cells: what is refused with which code and words, that nothing falls back to the native account or its default
+model, and that no answer kept for one route or machine is used for another. tests/test_structure.py keeps its one entry one
+(``ModelRouteSingleSourceTest``, ``AvailabilityEntryTest``, ``NoSilentJudgeFallbackTest``, ``PluginCacheInvalidationTest``).
+
 A cell left out is what the owner kept finding by hand: the butler only on Claude Code (T614), a lead that could not choose
 its Harness (T664), the butler on Antigravity without topic_start (T750, T754), a topic opened on the web page whose outcome
 never came back to the private chat (T762). A Harness added to the roster fails ``test_every_core_harness_says_how_its_cells_are_seen`` until ``SEEN`` says how its backend takes the Bridge's
