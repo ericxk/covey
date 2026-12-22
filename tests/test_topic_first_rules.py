@@ -190,11 +190,15 @@ class SystemLevelTest(UnifiedCase):
             resumed = runs.checkpoint_rules(ctx, job, resumed=True)
         self.addCleanup(off().stop)
         before = runs.bridge_rules(ctx, job, system=True)
-        self.assertIn(checkpoint.TOPIC_FIRST_RULES, system)
-        self.assertIn(checkpoint.TOPIC_FIRST_RULES, resumed)
+        expected_on = checkpoint.TOPIC_FIRST_RULES.replace(checkpoint.SECOND_LOOK_RULE, checkpoint.NO_CROSS_ROLE_RULE)
+        expected_off = checkpoint.CHECKPOINT_RULES + "\n" + checkpoint.NO_CROSS_ROLE_RULE
+        self.assertIn(expected_on, system)
+        self.assertIn(expected_on, resumed)
+        for hidden in ("collab_ask", "ask_lead", "ask_butler"):
+            self.assertNotIn(hidden, system)
         self.assertNotIn(checkpoint.PARALLEL_RULE, before)
-        self.assertIn(checkpoint.CHECKPOINT_RULES, before)
-        self.assertEqual(system.replace(checkpoint.TOPIC_FIRST_RULES, checkpoint.CHECKPOINT_RULES), before)
+        self.assertIn(expected_off, before)
+        self.assertEqual(system.replace(expected_on, expected_off), before)
 
 
 class ButlerRulesTest(unittest.TestCase):

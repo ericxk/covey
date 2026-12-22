@@ -49,7 +49,7 @@ from covey.app.artifacts import write_result_file
 from covey.app.questions import provenance
 from covey.app.butler.butler_handoff import Asked, asked, build_handoff, carry, make_handoff_ref, model_words, summary
 from covey.app.memory import memory_proof
-from covey.core import butler, butler_opened, deliveries, limits, projects, schedules, state_router, triage, turn_source
+from covey.core import butler, butler_opened, deliveries, handoff_gate, limits, projects, schedules, state_router, triage, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.attachments import attachment_block, dedup_attachments, listed_attachments, message_words
 from covey.core.checkpoint import read_checkpoint
@@ -101,7 +101,8 @@ BUTLER_ONLY_HINT = (
 # Put after the checkpoint file in the owner's own turns of a topic (app/turns/runs.py ``_ask_note``), only where ``offered``.
 RULE = ("要管家办的事：用户这一轮要的事只有管家能办（开专项、把这个话题收进某个专项、另开一个话题、交给别的话题）时，"
         "不要请他再去对管家说一遍：在检查点写 ask_butler：{\"ask\":\"要管家办什么，用用户的说法写清楚：专项名、目标、"
-        "要收进的话题（这个话题算一个）\",\"why\":\"一句：为什么要管家办\"}，回复里说这件事交给管家了。"
+        "要收进的话题（这个话题算一个）\",\"why\":\"一句：为什么要管家办\"}。"
+        "只有成功写入本轮检查点后，才在回复里说明已登记转交管家、本轮结束后由 Bridge 发出；未写入或写入被拒时不要说已转交。"
         "本轮结束后 Bridge 把它连同用户这一轮的原话交给管家；管家看得到全部专项和话题，"
         "开新专项还是归进已有的由它判断，你不用猜有哪些专项。用户只是问要不要开、或这件事你自己能做，就不写。")
 # RULE with 周期任务 on (core/schedules.py enabled): a schedule is the butler's alone (a topic spent half an hour finding a way
@@ -111,15 +112,16 @@ SCHEDULE_RULE = (
     "不要请他再去对管家说一遍：在检查点写 ask_butler：{\"ask\":\"要管家办什么，用用户的说法写清楚：专项名、目标、"
     "要收进的话题（这个话题算一个）；周期任务写规则（每天、工作日、每周几或每隔几小时，几点）和每次要做的事\","
     "\"why\":\"一句：为什么要管家办\",\"background\":\"管家办这件事要知道、用户原话里没有的背景：周期任务到点那一轮看不到这里的对话，"
-    "写清看哪里、怎么算正常、异常怎么办，结果交回这个话题还是由管家判断\"}，回复里说这件事交给管家了。"
+    "写清看哪里、怎么算正常、异常怎么办，结果交回这个话题还是由管家判断\"}。"
+    "只有成功写入本轮检查点后，才在回复里说明已登记转交管家、本轮结束后由 Bridge 发出；未写入或写入被拒时不要说已转交。"
     "本轮结束后 Bridge 把它连同用户这一轮的原话交给管家；管家看得到全部专项和话题，"
     "开新专项还是归进已有的由它判断，你不用猜有哪些专项。用户只是问要不要开、或这件事你自己能做，就不写。"
     "周期任务只有管家能建，不要用 crontab、Harness 自带的定时工具或后台循环自己搭；只等一次外部结果的用到点回来看。")
 # Added to RULE / SCHEDULE_RULE with 协作 on (core/turn_source.py enabled): ``back`` asks that the topics the butler opens or
-# hands it to give their result back here (交回, app/collab/collab_flow.py hand_back), so the topic goes on with it itself (T1142).
+# hands it to give their result back here (交回, app/collab/collab_flow.py hand_back), so the topic goes on with it itself.
 BACK_RULE = ("要别的话题做完把结论交回这里时（换一家模型另开一个话题来做或审、请别的话题查清楚），ask_butler 里再加 "
              "\"back\":true：管家开话题或交给它之后，Bridge 等它做完把结论交回这个话题，你接着做、合起来交给用户；"
-             "回复里说做完会交回这里，不用让用户去别处找。")
+             "写入检查点后在回复里说明做完会交回这里，不用让用户去别处找。")
 # Rules for a member topic of an active project: in-project collaboration goes directly to the project's lead via
 # ``ask_lead``, while ``ask_butler`` stays strictly for out-of-project butler-only actions.
 MEMBER_LEAD_RULE = (
@@ -127,23 +129,26 @@ MEMBER_LEAD_RULE = (
     "请同专项别的话题配合），或要别的专项负责人给意见、配合时（负责人会直接找对方），不要绕开负责人去写 ask_butler，"
     "也不要让用户去别处重说：在检查点写 ask_lead："
     "{\"ask\":\"要负责人办什么，用用户的说法写清楚\",\"why\":\"一句：为什么要负责人办\","
-    "\"background\":\"负责人派活要知道、用户原话里没有的背景\"}，回复里说已交给本专项负责人处理。"
+    "\"background\":\"负责人派活要知道、用户原话里没有的背景\"}。"
+    "只有成功写入本轮检查点后，才在回复里说明已登记交给本专项负责人、本轮结束后由 Bridge 发出；未写入或写入被拒时不要说已转交。"
     "本轮结束后 Bridge 会把请求连同用户这一轮的原话全文和附件直接写入负责人收件箱并叫醒负责人。"
 )
 MEMBER_BACK_RULE = (
     "要负责人派出的话题或找的别的专项负责人做完把结论交回这里时（如换一家模型审完交回本话题），ask_lead 里再加 \"back\":true："
     "负责人开话题、交给它或找对方负责人之后，Bridge 等它做完把结论交回这个话题，你接着合起来交给用户；"
-    "回复里说做完会交回这里，不用让用户去别处找。"
+    "写入检查点后在回复里说明做完会交回这里，不用让用户去别处找。"
 )
 MEMBER_BUTLER_RULE = (
     "要管家办的事（只限跨出本专项）：只有用户这一轮明确提出本专项外的事（另开新专项、迁入别的专项、开本专项外的独立话题）时，"
-    "才在检查点写 ask_butler：{\"ask\":\"要管家办什么，用用户的说法写清楚\",\"why\":\"一句：为什么本专项办不了、要管家办\"}，"
-    "回复里说已交给管家；本专项内的换模型审视、并行子话题和话题配合一律写 ask_lead，不要写 ask_butler。"
+    "才在检查点写 ask_butler：{\"ask\":\"要管家办什么，用用户的说法写清楚\",\"why\":\"一句：为什么本专项办不了、要管家办\"}。"
+    "只有成功写入本轮检查点后，才在回复里说明已登记转交管家、本轮结束后由 Bridge 发出；未写入或写入被拒时不要说已转交；"
+    "本专项内的换模型审视、并行子话题和话题配合一律写 ask_lead，不要写 ask_butler。"
 )
 MEMBER_BUTLER_SCHEDULE_RULE = (
     "要管家办的事（只限跨出本专项）：只有用户这一轮明确提出本专项外的事（另开新专项、迁入别的专项、开本专项外的独立话题、"
     "建或改、停周期任务）时，才在检查点写 ask_butler：{\"ask\":\"要管家办什么，用用户的说法写清楚；周期任务写规则和每次要做的事\","
-    "\"why\":\"一句：为什么本专项办不了、要管家办\",\"background\":\"周期任务到点那一轮要知道的背景\"}，回复里说已交给管家；"
+    "\"why\":\"一句：为什么本专项办不了、要管家办\",\"background\":\"周期任务到点那一轮要知道的背景\"}。"
+    "只有成功写入本轮检查点后，才在回复里说明已登记转交管家、本轮结束后由 Bridge 发出；未写入或写入被拒时不要说已转交；"
     "本专项内的换模型审视、并行子话题和话题配合一律写 ask_lead，不要写 ask_butler。"
     "周期任务只有管家能建，不要用 crontab 或后台循环自己搭；只等一次外部结果的用到点回来看。"
 )
@@ -195,6 +200,9 @@ LEAD_WAITING_LINE = "⏳ 专项「{project_name}」负责人正在等你确认�
 LEAD_WAITING_PLAIN = "⏳ 专项「{project_name}」负责人正在等你确认（{label} 转的事），请在问题卡确认。"
 LEAD_FAILED_LINE = "⚠️ 专项「{project_name}」负责人处理未完成（{label} 转的事）：{text}"
 LEAD_RETRY_LINE = "⚠️ 这一轮是自动重试，要本专项负责人办的事没有转过去（只有你亲自发的那一轮才转）。请直接在话题里再说一句。"
+LEAD_NOT_OWNER_LINE = "⚠️ 本轮不是你亲自发来或作答的轮次（{source}），检查点里要交给本专项负责人的请求没有自动发出；如需转交，请在这个话题里直接说一句。"
+LEAD_INACTIVE_LINE = "⚠️ 当前话题不在活跃专项里（{state}），检查点里要交给本专项负责人的请求没有发出；如需继续，请在话题里说明或直接找管家。"
+LEAD_TOPIC_LINE = "⚠️ 当前话题不支持自动转发要本专项负责人办的请求，检查点里的转交没有发出。"
 ANSWERED_CHARS = 300
 HEAD = butler.HANDOVER_HEAD  # The message's first line, as the butler's rule names it.
 NOT_HANDED = {
@@ -203,6 +211,9 @@ NOT_HANDED = {
     "uncertain": "⚠️ 交给管家的消息可能没发出去：私聊里没看到“↪ {label} 转给管家”的话，请直接对管家说。",
     "not_queued": "⚠️ “↪ {label} 转给管家”那条消息发出去了，但管家的这一轮没排上。请引用那条消息对管家再说一遍。",
     "retry": "⚠️ 这一轮是自动重试，要管家办的事没有转过去（只有你亲自发的那一轮才转）。请直接在私聊里对管家说。",
+    "not_owner": "⚠️ 本轮不是你亲自发来或作答的轮次（{source}），检查点里转交管家的请求没有自动发出；如需转交，请在这个话题里直接说一句或直接对管家说。",
+    "cross_project_loop": "⚠️ 这一轮是跨专项转来的，为防循环互踢，检查点里转交管家的请求没有自动发出；如需继续，请直接在私聊里对管家说。",
+    "topic": "⚠️ 当前话题不支持自动转交管家，检查点里转交管家的请求没有发出；如需办理，请直接在私聊里对管家说。",
 }
 
 
@@ -259,19 +270,8 @@ def steered_in(state_dir, job, access) -> Asked:
 
 
 def owner_answer(state_dir, message_id) -> bool:
-    """Whether ``message_id`` is the continuation of an answer the owner gave himself (on the question card, from the web
-    page, or a message of the topic taken as one): "answer-<token>" of a question on record that neither the butler
-    (question_answer, "main-…") nor a lead (project_answer, "lead-…", its 分流 answered) answered for him. Never raises.
-    Only for a job without ``turn_source`` (``direct``): a stamped answer says so in its source."""
-    token = message_id.removeprefix(ANSWER) if message_id.startswith(ANSWER) else ""
-    if not state_dir or not token or "/" in token or token.startswith("."):
-        return False
-    try:
-        question = read_object(Path(state_dir) / "questions" / (token + ".json"))
-    except (OSError, ValueError):
-        return False
-    return (bool(question) and triage.state(question) != triage.ANSWERED
-            and not str(question.get("answer_event") or "").startswith(NOT_HIS))
+    """Whether ``message_id`` is the continuation of an answer the owner gave himself (single check in core/handoff_gate.py)."""
+    return handoff_gate.owner_answer(state_dir, message_id)
 
 
 def direct(job, access, state_dir="") -> bool:
@@ -656,6 +656,14 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         gateway.runtime.log(f"butler ask ignored reason={reason or 'no-key'} job=#{record.get('job_id')}")
         if reason == "retry" and topic_ok(state, topic, chat, access):
             tell(gateway, job, ctx, record, "retry", asker_label(state, topic, chat))
+        elif reason in ("not-the-owners", "cross-project-loop", "topic") and key:
+            outcome = {"not-the-owners": "not_owner", "cross-project-loop": "cross_project_loop", "topic": "topic"}[reason]
+            line = NOT_HANDED[outcome].format(
+                label=asker_label(state, topic, chat),
+                source=handoff_gate.source_label(record),
+            )
+            tell_ignored(gateway, job, ctx, record, target=TARGET_BUTLER, reason=outcome, line=line,
+                         ask_text=ask.get("ask", ""))
         return
     path, now = record_path(state, key), time.time()
     steered = steered_in(state, record, access)  # A lead's wake-up he wrote into: his words are those, not the wake-up's.
@@ -821,13 +829,54 @@ def settle(gateway, job, ctx, record, path, mine, outcome, label) -> None:
 def tell(gateway, job, ctx, record, outcome, label) -> None:
     jctx = context_for_job(ctx, job)
     chat, topic = str(record.get("chat_id") or ""), str(record.get("topic_id") or "")
-    line = NOT_HANDED[outcome].format(label=label)
+    line = NOT_HANDED[outcome].format(label=label, source=handoff_gate.source_label(record))
     voice_key = gateway.voice.key("butler-ask-" + outcome, record.get("key") or "")
     if is_lead_topic(ctx.state_dir, topic, chat):
         send_topic_receipt(gateway, Path(ctx.state_dir), job, ctx, topic, chat, line, voice_key, from_lead=True)
         return
     gateway.messenger.send_message(jctx.profile, chat, line, voice_key, voice=gateway.voice,
                                    reply_to_message_id=jctx.reply_to_message_id)
+
+
+def tell_ignored(gateway, job, ctx, record, *, target: str, reason: str, line: str, ask_text: str = "") -> None:
+    """Persist a non-dedup failure receipt for web visibility and send a visible notice to the topic thread."""
+    state = Path(ctx.state_dir)
+    chat, topic = str(record.get("chat_id") or ""), str(record.get("topic_id") or "")
+    key = str(record.get("key") or "")
+    if not chat or not topic:
+        return
+    try:
+        if load_topic(state, topic).get("proxy"):
+            return
+    except (OSError, ValueError):
+        return
+    if key:
+        path = lead_record_path(state, key) if target == TARGET_LEAD else record_path(state, key)
+        now = time.time()
+        try:
+            with resource_lock("butler-ask", str(path)):
+                current = read_for_write(path) if state_router.exists(path) else {}
+                if not current:
+                    write_json(path, {
+                        "job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat,
+                        "message_id": str(record.get("message_id") or ""), "ask": cut(ask_text, ASK_CHARS),
+                        "target": target, "state": reason, "lifecycle": "failed", "lifecycle_at": now, "at": now,
+                        "failure_reason": reason,
+                        "status_receipts": [{"at": now, "lifecycle": "failed", "job": key, "line": line}],
+                    }, ensure_ascii=False, indent=2)
+        except (OSError, ValueError) as exc:
+            gateway.runtime.log(f"ignored ask receipt not persisted job=#{record.get('job_id')}: {type(exc).__name__}")
+        notify_web(gateway, topic)
+    prefix = "member-ask-" if target == TARGET_LEAD else "butler-ask-"
+    voice_key = gateway.voice.key(prefix + reason, key or str(record.get("message_id") or ""))
+    if is_lead_topic(state, topic, chat):
+        send_topic_receipt(gateway, state, job, ctx, topic, chat, line, voice_key, from_lead=True)
+        return
+    root, same_chat = reply_root(state, topic, chat)
+    jctx = context_for_job(ctx, job)
+    reply_to = root if (same_chat and root) else jctx.reply_to_message_id
+    gateway.messenger.send_message(jctx.profile, chat, line, voice_key, voice=gateway.voice,
+                                   reply_to_message_id=reply_to)
 
 
 def _question_prior_job(state: Path, record: dict, auto: bool = False) -> str:

@@ -90,7 +90,7 @@ class HeldReplies:
 
 def _already_bounced(ctx, job, log) -> bool:
     """Whether this job already bounced once (in memory or on disk from an in-turn MCP/native refusal)."""
-    if job.question_bounce or job.fact_bounce:
+    if job.question_bounce or job.fact_bounce or job.handoff_bounce:
         return True
     ref = str(getattr(job, "message_id", "") or "") or str(getattr(job, "job_id", "") or "")
     if not ref:
@@ -135,7 +135,7 @@ def _role_and_target(runs, ctx, job) -> tuple[str, str]:
     return "topic", question_gate.CHECKPOINT
 
 
-def _silent_wake(ctx, job, cp: dict, is_lead: bool) -> bool:
+def silent_wake(ctx, job, cp: dict, is_lead: bool) -> bool:
     """Whether ``job`` is a silent/background wake-up or internal cross-project consultation with no owner present."""
     if is_lead:
         if project_loop.woken(ctx.state_dir, job):
@@ -177,7 +177,7 @@ def due(runs, ctx, job, session_id, result):
         except ValueError:
             return None
         return question_gate.check(questions, reply=result.text, request=job.user_text, first_turn=session_id is None)
-    if _silent_wake(ctx, job, cp, is_lead):
+    if silent_wake(ctx, job, cp, is_lead):
         return None
     has_q = _has_turn_question(runs, ctx, job, cp)
     return question_gate.check_plain_reply(result.text, has_questions=has_q)

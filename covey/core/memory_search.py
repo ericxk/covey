@@ -38,7 +38,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from covey.core import memory_rank, memory_usage, memstore, projects
+from covey.core import butler, memory_rank, memory_usage, memstore, projects
 
 LIMIT = 8  # Lines the command lists unless told.
 TEXT = 300  # Characters of a line printed.
@@ -316,6 +316,8 @@ def _allowed(entry, context) -> bool:
     topic's and its project's (not 全局, not another project's or topic's: what the turns read before memory_v2)."""
     if entry.status not in context["statuses"] or entry.kind not in context["kinds"]:
         return False
+    if not memstore.visible_to(entry, role=context["role"]):
+        return False
     if not context["owner"]:
         mine = (entry.scope == "topic" and bool(context["topic"]) and entry.owner_key == context["topic"]) or (
             entry.scope == "project" and bool(context["project"]) and entry.owner_key == context["project"])
@@ -327,7 +329,7 @@ def _allowed(entry, context) -> bool:
 def _context(context) -> dict:
     context = dict(context or {})
     return {"project": str(context.get("project") or ""), "topic": str(context.get("topic") or ""),
-            "owner": bool(context.get("owner", True)),
+            "owner": bool(context.get("owner", True)), "role": str(context.get("role") or "").strip().lower(),
             "kinds": tuple(context.get("kinds") or memstore.KINDS), "statuses": tuple(context.get("statuses") or SEARCHED),
             "tau": float(context["tau"]) if context.get("tau") is not None else DEFAULT_TAU,
             "proxy": bool(context.get("proxy", False)), "now": context.get("now")}
@@ -476,11 +478,30 @@ def _proxy(state_dir, topic_id) -> bool:
         return False
 
 
+def _topic_role(state_dir, topic_id) -> str:
+    if not topic_id:
+        return ""
+    try:
+        from covey.core.topics import load_topic
+        data = load_topic(Path(state_dir), topic_id)
+    except (OSError, ValueError):
+        data = {}
+    if data.get("main_thread") is True or butler.is_butler_topic(topic_id, data.get("chat_id") or ""):
+        return ""
+    try:
+        found = projects.managed_place(state_dir, topic_id)
+    except (OSError, ValueError):
+        return "topic"
+    if found is not None and found.role == projects.LEAD:
+        return "lead"
+    return "topic"
+
+
 def turn_context(state_dir, topic_id="", *, owner=False) -> dict:
-    """The context of a lookup from a turn of ``topic_id``: its project, who may read what, its 代答 read off its own record
-    (``_proxy``)."""
-    return {"topic": str(topic_id or ""), "project": _topic_project(state_dir, topic_id), "owner": bool(owner),
-            "proxy": _proxy(state_dir, topic_id)}
+    """The context of a lookup from a turn of ``topic_id``: its project, role, who may read what, its 代答 read off its own
+    record (``_proxy``)."""
+    return {"topic": str(topic_id or ""), "project": _topic_project(state_dir, topic_id),
+            "role": _topic_role(state_dir, topic_id), "owner": bool(owner), "proxy": _proxy(state_dir, topic_id)}
 
 
 def search(state_dir, query, topic_id="", *, owner=False, workspace="", limit=LIMIT) -> list:
@@ -523,7 +544,7 @@ def show(state_dir, key, *, topic_id="", owner=False) -> dict | None:
     if entry is None or entry.status in ("void", "pending"):
         return None
     context = _context({**turn_context(state_dir, topic_id, owner=owner), "statuses": SEARCHED})
-    if context["proxy"]:
+    if context["proxy"] or not memstore.visible_to(entry, role=context["role"]):
         return None
     if not owner and not _allowed(entry, context):
         return None
@@ -566,6 +587,8 @@ def listing(state_dir, topic_id="", *, owner=False, limit=50) -> list:
     for doc in index(state_dir).docs:
         entry = doc.entry
         if entry.status != "active" or (entry.scope == "global" and not owner):
+            continue
+        if not memstore.visible_to(entry, role=context["role"]):
             continue
         if topic_id and entry.scope != "global" and entry.owner_key != topic_id and doc.project != context["project"]:
             continue

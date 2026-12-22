@@ -392,7 +392,8 @@ PROJECT_TOOLS = (
      "input_schema": {"type": "object", "required": ["kind", "text"], "properties": {
          "kind": {"type": "string", "enum": ["rule", "note"]},
          "title": {"type": "string", "description": f"标题，{limits.MEMORY_TITLE_CHARS} 字内"},
-         "text": {"type": "string", "description": f"一句话，{limits.LIMIT_MEMORY_TEXT.within_words(include_rule=True)}"}}}},
+         "text": {"type": "string", "description": f"一句话，{limits.LIMIT_MEMORY_TEXT.within_words(include_rule=True)}"},
+         "audience": {"type": "string", "enum": ["all", "lead", "topic"], "description": "适用对象，默认 all"}}}},
     {"name": "project_memory_revise",
      "description": "改专项记忆（id 为每行末尾 [] 里的短码）：update 改内容，supersede 用 text/by 替代，retire 收进历史；用户规矩不可改。",
      "input_schema": {"type": "object", "required": ["op", "id"], "properties": {
@@ -400,6 +401,7 @@ PROJECT_TOOLS = (
          "id": {"type": "string"},
          "text": {"type": "string", "description": f"新正文，{limits.LIMIT_MEMORY_TEXT.within_words()}"},
          "kind": {"type": "string", "enum": ["rule", "note"]},
+         "audience": {"type": "string", "enum": ["all", "lead", "topic"], "description": "适用对象"},
          "by": {"type": "string", "description": "替代它的已有条短码"},
          "why": {"type": "string"}}}},
     {"name": "project_style",

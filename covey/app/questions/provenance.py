@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from covey.core import turn_source
+from covey.core import handoff_gate, turn_source
 from covey.core.jobs import job_field
 
 SYNTHETIC = frozenset({turn_source.RELAY, turn_source.LEAD, turn_source.WAKE, turn_source.ANSWER_FOR, turn_source.ASK,
@@ -22,10 +22,8 @@ SYNTHETIC = frozenset({turn_source.RELAY, turn_source.LEAD, turn_source.WAKE, tu
 
 def retried(item) -> bool:
     """Whether ``item`` (a job or its record) is an automatic retry: of a limit or a fault (app/turns/auto_retry.py counts it), or
-    after a safety refusal (app/turns/policy_retry.py). The same test as app/butler/butler_asks.py and app/collab/collab_flow.py ``retried``."""
-    from covey.app.turns.auto_retry import COUNTS
-
-    return bool(job_field(item, "policy_retry")) or any(int(job_field(item, name) or 0) > 0 for name in COUNTS)
+    after a safety refusal (app/turns/policy_retry.py). Delegates to the single check in core/handoff_gate.py."""
+    return handoff_gate.is_retried(item)
 
 
 def owner_said(item, access) -> bool:

@@ -1292,12 +1292,14 @@ def remember_new(state, pid, kind, text, request):
     title = " ".join(str(request.args.get("title") or "").split())
     if zi_count(title) > limits.MEMORY_TITLE_CHARS:
         raise ValueError(f"title 最多 {limits.MEMORY_TITLE_CHARS} 个字，这次 {zi_count(title)} 个：写一句短的标题。")
+    audience = memstore.normalize_audience(request.args.get("audience"))
     if kind == "rule":
         full = room_refusal(state, pid, text)
         if full:
             raise ValueError(full)
     written = memory_gate.write(state, kind=kind, scope="project", owner_key=pid, text=text, title=title, proof=None, by="lead",
-                                source="project_remember", place="lead", origin={"job": str(request.job_key or "")}, strict=True)
+                                source="project_remember", place="lead", origin={"job": str(request.job_key or "")},
+                                audience=audience, strict=True)
     if written.entry is None:
         offered = f"可以改成：{written.rewrite}。" if written.rewrite else ""
         raise ValueError(f"{written.reason or '这条写法不合适'}，没有记。{offered}进度、分工、排期这类会变的现状不进记忆："
@@ -1439,11 +1441,24 @@ def project_memory_revise(env, request):
     by = str(args.get("by") or "").strip()
     if by:
         by = memory_key(state, pid, by)[0]
+    raw_audience = args.get("audience")
+    audience = memstore.normalize_audience(raw_audience) if raw_audience is not None else None
     ref, because = f"project:{pid}:{entry_id}", {"job": common["origin"]["job"]}
     was = memstore.find(state, ref)
     try:
         if action == "update":
+            if not text and not kind and audience is not None:
+                if was is None:
+                    raise ValueError(f"专项记忆里找不到 {entry_id}")
+                if was.said == "owner":
+                    raise ValueError("这是用户定的规矩（或他明确留下的限制），负责人不能改、替代或作废；要改请问用户，由用户自己在专项卡上改。")
+                after = memstore.change(state, ref, action="edit", who="lead", because=because, audience=audience)
+                acted(env, pid, request, "memory")
+                return reply(True, f"已改专项记忆：{after.text}。改之前的原文留在修改记录里。", id=entry_id)
             row = project_memory.update(state, pid, entry_id, text=text, kind=kind or "", **common)
+            if audience is not None:
+                memstore._put_sidecar(state, "project", pid, {entry_id: {"audience": audience or None}})
+                memstore.touch_rev(state)
             memstore.noted(state, was, ref, who="lead", action="edit", because=because)
             acted(env, pid, request, "memory")
             return reply(True, f"已改专项记忆：{row['text']}。改之前的原文留在修改记录里。", id=row["id"])
@@ -1452,6 +1467,10 @@ def project_memory_revise(env, request):
                                                       by=by, **common)
             token = "u-" + secrets.token_hex(6)  # The new line and the old one put away are one step: one 撤销 takes both back.
             if made:
+                kept_audience = audience if audience is not None else (was.audience if was is not None else "")
+                if kept_audience:
+                    memstore._put_sidecar(state, "project", pid, {new["id"]: {"audience": kept_audience}})
+                    memstore.touch_rev(state)
                 memstore.noted(state, None, f"project:{pid}:{new['id']}", who="lead", action="add", because=because, token=token)
             memstore.noted(state, was, ref, who="lead", action="supersede", because=because, token=token)
             acted(env, pid, request, "memory")

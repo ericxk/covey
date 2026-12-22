@@ -388,8 +388,34 @@ PARALLEL_RULE = (
 )
 SECOND_LOOK_RULE = (
     "- 需要换一家模型做或审时：带了“请别的话题帮忙”的用 collab_ask 问别家模型话题；带了“要本专项负责人办的事”的写 ask_lead 请本专项负责人另开只读话题；"
-    "带了“要管家办的事”的写 ask_butler 请管家另开只读话题；都没带就在结论里写明建议换哪家看什么。"
+    "带了“要管家办的事”的写 ask_butler 请管家另开只读话题（均在写入检查点后再说明已登记，由 Bridge 轮后发出）；都没带就在结论里写明建议换哪家看什么。"
 )
+NO_CROSS_ROLE_RULE = (
+    "- 需要换一家模型做或审，或需其他专项、负责人、管家配合时：本轮不是用户亲自发来或作答的轮次，没有开放跨角色发送通道，"
+    "不要在检查点写跨角色请求，也不要在正文里说已经向其他专项、负责人或管家发起咨询、转交或通知；"
+    "把建议、待定项和交接内容写进结论与 next_step，交回负责人或等用户在话题里发话后再发起。"
+)
+CLARIFY_ONLY_RULE = (
+    "- 需要换一家模型做或审，或需其他专项、负责人、管家配合时：本轮是协作答复续接轮，仅可向已请过的协助方澄清，"
+    "没有开放向负责人或管家发起新转交的通道，不要在正文里说已转交负责人或管家；需要新分工时写进结论与 next_step。"
+)
+
+
+def second_look_rule(*, collab: bool = True, ask_lead: bool = True, ask_butler: bool = True, clarify_only: bool = False) -> str:
+    """Per-turn cross-role guidance: hides unavailable checkpoint field names and forbids claiming a send without a channel."""
+    if collab and ask_lead and ask_butler:
+        return SECOND_LOOK_RULE
+    if not collab and not ask_lead and not ask_butler:
+        return CLARIFY_ONLY_RULE if clarify_only else NO_CROSS_ROLE_RULE
+    parts = []
+    if collab:
+        parts.append("带了“请别的话题帮忙”的用 collab_ask 问别家模型话题")
+    if ask_lead:
+        parts.append("带了“要本专项负责人办的事”的写 ask_lead 请本专项负责人另开只读话题")
+    if ask_butler:
+        parts.append("带了“要管家办的事”的写 ask_butler 请管家另开只读话题")
+    parts.append("写入检查点后再说明已登记，由 Bridge 轮后发出；其余情况就在结论里写明建议换哪家看什么，不要在未写入检查点或没有通道时说已经发出")
+    return "- 需要换一家模型做或审时：" + "；".join(parts) + "。"
 # How a question names its kind: ``covey checkpoint help ask`` says it (core/checkpoint_cli.py). The rules name only
 # ``decision``, the second tier's (ASK_TIERS), which core/question_gate.py never sends back for being small.
 KIND_RULE = (f'每题可加 "kind"（{"、".join(ask_kinds.QUESTION_KINDS)}），不填按题面判，命中{ASK_SHORT}自动按高危算。'
@@ -483,12 +509,20 @@ def night_auto_rule(level="standard", multi=False, blocked=False) -> str:
 LEAD_RULE = "- 负责人这一轮不写检查点、不用检查点问用户：要用户定的事用 project_ask（Bridge 在这一轮结束时出问题卡），进展用 project_note。"
 
 
-def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False) -> str:
+def checkpoint_rules(*, steps=True, delivery=True, images=True, topic_first=False, second_look: str | None = None) -> str:
     """CHECKPOINT_RULES and, as asked, the parts only some turns use (STEPS_RULE, DELIVERY_RULE with ACCEPTANCE_RULE,
     IMAGES_RULE), in that order: the checkpoint contract a turn's rules carry. All of it by default, as a topic's turn has
-    it. ``topic_first``: a topic's turn with 话题优先 on (TOPIC_FIRST_RULES in CHECKPOINT_RULES' place). The 自动推进 rule
-    (``night_auto_rule``) is not in it: it follows the clock, so the turn's tail has it (app/turns/runs.py night_auto_note)."""
-    return "\n".join((TOPIC_FIRST_RULES if topic_first else CHECKPOINT_RULES,
+    it. ``topic_first``: a topic's turn with 话题优先 on (TOPIC_FIRST_RULES in CHECKPOINT_RULES' place). ``second_look``:
+    optional per-turn cross-role rule replacing ``SECOND_LOOK_RULE`` (or appended when ``topic_first`` is off and the turn
+    has no cross-role channel). The 自动推进 rule (``night_auto_rule``) is not in it: it follows the clock, so the turn's tail
+    has it (app/turns/runs.py night_auto_note)."""
+    base = TOPIC_FIRST_RULES if topic_first else CHECKPOINT_RULES
+    if second_look is not None:
+        if topic_first:
+            base = base.replace(SECOND_LOOK_RULE, second_look)
+        elif second_look in (NO_CROSS_ROLE_RULE, CLARIFY_ONLY_RULE):
+            base = base + "\n" + second_look
+    return "\n".join((base,
                       *((STEPS_RULE,) if steps else ()),
                       *((DELIVERY_PART,) if delivery else ()), *((IMAGES_RULE,) if images else ())))
 

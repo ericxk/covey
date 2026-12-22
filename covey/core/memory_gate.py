@@ -321,10 +321,10 @@ def _review(state_dir, *, kind, text, title, suggest, proof, origin, flags, item
         items=tuple(items), flags=tuple(flags)))
 
 
-def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos=(), proof: Proven | None, by: str,
+def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos=(), proof: Proven | None, by: str,  # taste: ignore[TASTE019] pre-existing keyword-only write gate; optional audience added
           source: str, place: str = "", decision: dict | None = None, supersedes: str = "",
           origin: dict | None = None, strict: bool = False, learned: bool = False, wider: str = "", pending: bool = False,
-          local: bool = False, owner_override: bool = False, token: str = "", now=None) -> Written:
+          local: bool = False, owner_override: bool = False, audience: str = "", token: str = "", now=None) -> Written:
     """A new entry, through to core/memstore.py: ``put`` (``add_decision`` for kind ``decision``, with ``decision``'s
     fields of DECISION_FIELDS), counted as the owner's when ``proof`` is his level, else as a summary by ``by``; its origin
     ``origin`` (where: topic_key, job, topic_number) with the proof's parts over it, its log line's ``because`` ``source``
@@ -345,6 +345,7 @@ def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos
     core/memstore.py says why nothing was written."""
     from covey.core import memstore
 
+    aud = memstore.normalize_audience(audience) if audience else ""
     said, because = _said(proof), _because(source, place)
     origin = {**{key: value for key, value in dict(origin or {}).items() if value not in (None, "")}, **_origin(proof)}
     flags = ()
@@ -380,8 +381,8 @@ def write(state_dir, *, kind, scope, owner_key="", text, title="", why="", repos
         done = memstore.NEW
     else:
         entry, done = memstore.put(state_dir, kind=kind, scope=scope, owner_key=owner_key, text=text, title=title, why=why,
-                                   said=said, by=by, origin=origin, repos=repos, who=by, because=because, token=token,
-                                   now=now)
+                                   said=said, by=by, origin=origin, repos=repos, audience=aud, who=by, because=because,
+                                   token=token, now=now)
     if supersedes:
         memstore.supersede(state_dir, supersedes, entry.ref, who=by, because=because, now=now)
     key, fresh = "", False

@@ -55,6 +55,7 @@ STATUSES = ("active", "pending", "done", "archived", "void")
 GONE = ("archived", "void")  # An entry no longer in force that is not a decision done: what 待审核 about it closes on.
 SAID = ("owner", "summary")  # 你定的 (the owner's words or confirmed by him) / 别人总结的.
 BY = ("owner", "lead", "butler", "learn", "import", "bridge", "web")
+AUDIENCES = ("all", "lead", "topic")  # Who reads a rule/note: '' or 'all' everyone, 'lead' project lead only, 'topic' member topics only.
 
 TITLE_CHARS = limits.MEMORY_TITLE_CHARS
 TEXT_CHARS = limits.MEMORY_TEXT_CHARS  # A rule's and a note's.
@@ -87,7 +88,7 @@ REVIEW_HELD = ("open", "accepted", "rejected")  # An item in these keeps the sam
 REVIEW_TYPES = ("learn", "conflict", "migrate", "path", "env", "archive")  # archive: the weekly look's 收起建议 (app/memory/memory_weekly.py check).
 LOG_DAYS = 90  # Of memory/log.jsonl (core/maintenance_rules.py MemoryLog).
 VOID_DAYS = 30  # A void decision's events go from decisions.jsonl after this (core/maintenance_rules.py Decisions).
-_SNAP = ("title", "text", "why", "kind", "said", "status", "superseded_by", "repos")
+_SNAP = ("title", "text", "why", "kind", "said", "status", "superseded_by", "repos", "audience")
 _ID = re.compile(r"^[0-9A-Za-z][0-9A-Za-z_\-]{0,80}$")
 _SENTENCE = re.compile(r"[。！？?；\n]")  # Not the half-width ! and ; (``!248``, ``a; b``: inside a sentence).
 TITLE_MIN = 8  # A first sentence shorter than this (用户定（11-23）) takes the next one too.
@@ -116,6 +117,34 @@ class Entry:
     aliases: tuple = ()  # The refs it had before (principle:p…, knowledge:k…, candidate:c…).
     at: float = 0.0
     edited_at: float = 0.0
+    audience: str = ""  # '' (all) | 'lead' | 'topic'
+
+
+def normalize_audience(value) -> str:
+    """Canonical stored audience: '' for empty/'all', 'lead' (lead only), 'topic' (member topics only)."""
+    raw = str(value or "").strip().lower()
+    if raw in ("", "all"):
+        return ""
+    if raw in ("lead", "topic"):
+        return raw
+    raise ValueError("audience 只能是 all、lead 或 topic")
+
+
+def _stored_audience(value) -> str:
+    raw = str(value or "").strip().lower()
+    return raw if raw in ("lead", "topic") else ""
+
+
+def visible_to(entry: Entry, role: str = "") -> bool:
+    """Whether ``entry`` is visible to ``role`` ('' unfiltered, 'lead' project lead, 'topic' ordinary/member topic)."""
+    target = _stored_audience(getattr(entry, "audience", ""))
+    if not role or not target:
+        return True
+    if role == "lead":
+        return target == "lead"
+    if role == "topic":
+        return target == "topic"
+    return True
 
 
 # ---------------------------------------------------------------------------------------------------------------- paths
@@ -335,7 +364,8 @@ def covered(part, whole) -> float:
 def rev_of(entry: Entry) -> str:
     """The entry's rev: changes whenever what a reader sees of it changes (the web's ``base`` for an edit)."""
     seen = [entry.code, entry.kind, entry.scope, entry.owner_key, entry.title, entry.text, entry.why, entry.status, entry.said,
-            entry.by, list(entry.repos), entry.device, entry.verified_at, entry.superseded_by]
+            entry.by, list(entry.repos), entry.device, entry.verified_at, entry.superseded_by,
+            *([entry.audience] if entry.audience else ())]
     return hashlib.sha1(json.dumps(seen, ensure_ascii=False).encode()).hexdigest()[:8]
 
 
@@ -720,7 +750,7 @@ def _make(ref, kind, scope, owner_key, text, status, said, by, *, row, extra, co
                  repos=_strings(extra.get("repos")), device=clean(extra.get("device"), 64),
                  verified_at=_number(extra.get("verified_at")), superseded_by=str(extra.get("superseded_by") or row.get("superseded_by") or ""),
                  aliases=tuple(dict.fromkeys((*aliases, *_refs(extra.get("aliases"))))),
-                 at=at, edited_at=_number(extra.get("edited_at")))
+                 at=at, edited_at=_number(extra.get("edited_at")), audience=_stored_audience(extra.get("audience")))
 
 
 def _global_rows(state_dir) -> list:
@@ -737,7 +767,8 @@ def _global_entry(row) -> Entry:
                  origin=dict(row.get("origin") or {}), why=clean(row.get("why"), TEXT_CHARS), repos=_strings(row.get("repos")),
                  device=clean(row.get("device"), 64), verified_at=_number(row.get("verified_at")),
                  superseded_by=str(row.get("superseded_by") or ""), aliases=_refs(row.get("aliases")),
-                 at=_number(row.get("at")), edited_at=_number(row.get("edited_at")))
+                 at=_number(row.get("at")), edited_at=_number(row.get("edited_at")),
+                 audience=_stored_audience(row.get("audience")))
 
 
 def _global(state_dir) -> list:
@@ -1022,9 +1053,9 @@ def add(state_dir, **fields) -> Entry:
     return put(state_dir, **fields)[0]
 
 
-def put(state_dir, *, kind: str, scope: str, owner_key: str = "", text: str, title: str = "", why: str = "",
+def put(state_dir, *, kind: str, scope: str, owner_key: str = "", text: str, title: str = "", why: str = "",  # taste: ignore[TASTE019] pre-existing keyword-only write entry; optional audience added
         said: str = "owner", by: str = "owner", origin: dict | None = None, repos=(), device: str = "",
-        verified_at: float = 0.0, status: str = "active", aliases=(), who: str = "",
+        verified_at: float = 0.0, status: str = "active", aliases=(), audience: str = "", who: str = "",
         because: dict | None = None, token: str = "", log: bool = True, now: float | None = None) -> tuple[Entry, str]:
     """(the entry, what was done: ``NEW``, ``CONFIRMED`` or ``SAME``): a new entry (a decision goes through
     ``add_decision``). 全局 into memory/global.json; a project's or a topic's into its memory.json, the store every release
@@ -1036,9 +1067,11 @@ def put(state_dir, *, kind: str, scope: str, owner_key: str = "", text: str, tit
         raise ValueError("决定记录用 add_decision")
     stamp = time.time() if now is None else now
     text, title, why = _check(kind, scope, owner_key, title, text, why, said, by, status)
+    aud = normalize_audience(audience)
     extra = {"title": title, "kind": kind, "said": said, "by": by, "why": why or None, "repos": list(_strings(repos)) or None,
              "device": clean(device, 64) or None, "verified_at": float(verified_at) or None,
-             "aliases": list(_refs(aliases)) or None, "status": status if status != "active" else None, "edited_at": None}
+             "aliases": list(_refs(aliases)) or None, "audience": aud or None,
+             "status": status if status != "active" else None, "edited_at": None}
     if scope == "global":
         with shared_file_lock(global_path(state_dir)):
             data = read_for_write(global_path(state_dir))
@@ -1195,6 +1228,8 @@ def _update(state_dir, entry: Entry, changes: dict, now: float) -> Entry:
             if row is None:
                 raise ValueError("这条记忆已经不在了")
             row.update(changes)
+            if "audience" in changes and not changes["audience"]:
+                row.pop("audience", None)
             if {"title", "text", "why", "kind"} & set(changes):
                 row["edited_at"] = now
             if "status" in changes:
@@ -1245,6 +1280,8 @@ def _update(state_dir, entry: Entry, changes: dict, now: float) -> Entry:
                 side["kind"] = value
                 if store != "decision":
                     legacy["kind"] = _legacy_kind(value)
+            elif key == "audience":
+                side["audience"] = value or None
             else:
                 side[key] = value
                 if key == "said" and scope == "project" and store != "decision" and value != entry.said:
@@ -1306,6 +1343,8 @@ def change(state_dir, key: str, *, action: str = "edit", base: str = "", who: st
     for name, allowed in (("kind", KINDS), ("said", SAID), ("status", STATUSES)):
         if fields.get(name) is not None and fields[name] not in allowed:
             raise ValueError(f"{name} 不对")
+    if "audience" in fields and fields["audience"] is not None:
+        fields["audience"] = normalize_audience(fields["audience"])
     after = _update(state_dir, entry, fields, stamp)
     if log and snapshot(after) != snapshot(entry):
         token = log_change(state_dir, who=who, action=action, refs=[entry.ref], title=after.title,
@@ -1394,7 +1433,7 @@ def move(state_dir, key: str, *, scope: str, owner_key: str = "", base: str = ""
                   if same_key(e.text) == same), None) if scope != "project" or projects.valid_id(owner_key) else None
     new, what = put(state_dir, kind=kind, scope=scope, owner_key=owner_key, text=words, title=title, why=old.why, said=said,
                     by=old.by, origin=old.origin, repos=old.repos, device=old.device, verified_at=old.verified_at,
-                    aliases=(*old.aliases, old.ref), log=False, now=stamp)
+                    aliases=(*old.aliases, old.ref), audience=old.audience, log=False, now=stamp)
     if what == NEW:
         was = None
     elif prior is not None and prior.ref == new.ref:

@@ -59,7 +59,7 @@ from covey.app.collab import collab_channel
 from covey.app.questions import provenance
 from covey.app.collab.collab_cards import CollabCards
 from covey.app.collab import collab_checks as checks
-from covey.core import collab, projects, turn_source
+from covey.core import collab, handoff_gate, projects, turn_source
 from covey.core import collab_records as records
 from covey.core.butler import traits
 from covey.core.checkpoint import read_checkpoint
@@ -88,9 +88,9 @@ ENDED_WELL = ("done", "waiting_user")
 # Put after the checkpoint file in the owner's own turn of a topic that may ask (``turn_note``).
 RULE = ("请别的话题帮忙：用户要你问问别的话题（他点了 T 号）或别的专项（他点了专项名），或你需要另一个话题自己会话里的结论时，"
         "在检查点写 collab_ask：[{\"to\":\"T5\",\"question\":\"要它回答什么，背景写清楚\"}]（问专项负责人 to 写 \"专项:名字或 id\"；"
-        "用户点名的最多 3 位，没点名的最多 2 位），"
-        "回复里说去问了谁。本轮结束后 Bridge 让对方只读地回答（在它会话的只读分叉里，或读它的话题记录和会话轨迹；"
-        "它的会话和手上的事都不动），答复齐了你接着做、把结论交给用户，写明哪些来自谁。能自己查到的不要问。"
+        "用户点名的最多 3 位，没点名的最多 2 位）。只有成功写入本轮检查点后，才在回复里说明已登记向谁发起只读咨询、"
+        "本轮结束后由 Bridge 发出；未写入或写入被拒时不要说已经发出。本轮结束后 Bridge 让对方只读地回答（在它会话的只读分叉里，"
+        "或读它的话题记录和会话轨迹；它的会话和手上的事都不动），答复齐了你接着做、把结论交给用户，写明哪些来自谁。能自己查到的不要问。"
         "问不了的：代答话题、已下线的、在别的设备上跑的、别的专项的（用户没点它的 T 号或专项名时）、结束或取消了的专项、"
         "所用 Harness 不支持只读咨询的；"
         "要问的都问不了时 Bridge 不发起，只在话题里说一句，也不会叫你接着做，所以回复里先把自己查得到的写全，"
@@ -104,6 +104,8 @@ GOAL_NOTE = ("注意：你发起这次协作之后，用户在这个话题里又
              "只作参考，不能当成新要求的答案。")
 START_LINE = "🤝 协作 {short}：{parts}。答复齐了 {who} 接着做。"
 REFUSED_LINE = "⚠️ 没有发起协作：{reason}"
+NOT_DIRECT_REASON = "本轮不是你亲自发来或作答的轮次（{source}），检查点里的协作咨询不会自动发出；如需发起，请在这个话题里直接说一句"
+RETRY_REASON = "这一轮是自动重试，检查点里的协作咨询没有发出（只有你亲自发来或作答的那一轮才会发起）；如需发起，请在这个话题里直接说一句"
 # Every helper refused by the checks (``start``): no record, no card, no continuation; REFUSED_LINE says it in its topic.
 ALL_REFUSED = "{reasons}。要问的都问不了，{who} 不会接着汇总；要它自己查，在这个话题里再说一句"
 HELPED_LINE = "🤝 已协助 {asker}：{question}（只读咨询：本话题的会话、记录和手上的事都没有动）"
@@ -198,6 +200,20 @@ def goal_note(ctx, job) -> str:
     return "\n\n" + GOAL_NOTE.format(rows=rows)
 
 
+def offered(access, state_dir, job, topic_id: str = "") -> bool:
+    """Whether ``job``'s turn is offered ``RULE`` to initiate a new collaboration (single predicate shared with Runs)."""
+    if not enabled() or job is None or access is None:
+        return False
+    if turn_source.kind(job) == turn_source.REPLY:
+        return False
+    chat = str(getattr(job, "chat_id", "") or "")
+    topic = str(topic_id or getattr(job, "topic_id", "") or "")
+    if not topic or not direct(job, access) or not access.agent_chat(chat, group=False):
+        return False
+    who = checks.participant(state_dir, chat, topic)
+    return who is not None and who.role == collab.TOPIC
+
+
 def turn_note(access, harness, ctx, job) -> str:
     """What app/turns/runs.py puts after the checkpoint file: ``RULE`` in the owner's own turn of a topic that may start a
     collaboration (a participant of the owner's private chat, on any Harness: the helpers' are checked when it starts), then
@@ -209,10 +225,7 @@ def turn_note(access, harness, ctx, job) -> str:
         return goal_note(ctx, job)
     chat = str(getattr(job, "chat_id", "") or "")
     topic = getattr(job, "topic_id", "") or ctx.topic_id
-    if not direct(job, access) or not access.agent_chat(chat, group=False):
-        return ""
-    who = checks.participant(ctx.state_dir, chat, topic)
-    if who is None or who.role != collab.TOPIC:
+    if not offered(access, ctx.state_dir, job, topic):
         return ""
     return "\n\n" + RULE + waiting_note(ctx.state_dir, chat, topic)
 
@@ -757,8 +770,7 @@ class Collaboration:
             self.from_checkpoint(ctx, record, clarify=True)
             self.settle_reply(ctx, record)
             return
-        if kind in (turn_source.LEGACY, turn_source.OWNER):
-            self.from_checkpoint(ctx, record, clarify=False)
+        self.from_checkpoint(ctx, record, clarify=False)
         self.followed(ctx, record)  # 交回: a turn of a topic that answers a topic ask.
 
     def from_checkpoint(self, ctx, record, *, clarify) -> None:
@@ -788,7 +800,12 @@ class Collaboration:
                     self.tell(ctx, chat, topic, REFUSED_LINE.format(reason=found["refused"]), f"{key}-{item['to']}")
             return
         if not direct(record, self.runtime.access):
+            why = RETRY_REASON if provenance.retried(record) else NOT_DIRECT_REASON.format(
+                source=handoff_gate.source_label(record)
+            )
             self.runtime.log(f"collab ask ignored job=#{record.get('job_id')}: not the owner's own turn")
+            if not load_topic(Path(state), topic).get("proxy"):
+                self.tell(ctx, chat, topic, REFUSED_LINE.format(reason=why), f"not-owner-{key}")
             return
         words = owner_words(state, topic, record)
         resolved, unknown = [], []

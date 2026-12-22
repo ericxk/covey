@@ -298,6 +298,7 @@
 | `app/turns/detached.py` | Run each task in its own process so a bridge restart or deploy does not stop it |
 | `app/turns/diag_summary.py` | 复制诊断 next to 看原因 under a turn that did not succeed |
 | `app/turns/fact_bounce.py` | A working turn's reply sent back to the turn once before the owner sees it (实查退回), for what it says that is … |
+| `app/turns/handoff_bounce.py` | 跨角色检查点权限结构化硬检退回与正文宣称磁盘核对观察器（复用 app/turns/question_bounce.py 退回链路）。 |
 | `app/turns/home_turn.py` | The home's part of a turn: the static home block of the rules and what the Harness's environment adds |
 | `app/turns/job_dispatch.py` | Running a dequeued job (process_reply_job |
 | `app/turns/leftovers.py` | After a turn's backend has closed, the processes its commands left running |
@@ -520,6 +521,7 @@
 | `core/glossary_words.py` | The retired words of docs/glossary.md (名词 · 不再用) as one pattern, read from the glossary itself |
 | `core/group_reply.py` | Group chat reply boundary, quiet-skip parsing, unmentioned rate limiting and desensitized gate audit log |
 | `core/groups.py` | The group records: one per group, `<state>/groups/<sha256(chat_id)>.json`, with `chat_id`, `active` … |
+| `core/handoff_gate.py` | 跨角色检查点权限单一判定核心与正文跨角色宣称观察器（标准库与 core 层）。 |
 | `core/harness.py` | Harness adapter contracts for the Feishu bridge |
 | `core/harness_probe.py` | Harness 能不能真的调通：跑一次最便宜的真实调用（claude -p、codex exec、agy -p），把失败分成几类。 |
 | `core/health_scan.py` | 每日健康巡检: what went wrong on a machine in the last hours, read only and without a model or the network, cleaned … |

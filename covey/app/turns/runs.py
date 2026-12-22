@@ -19,7 +19,7 @@ from itertools import islice
 from pathlib import Path
 
 from covey.app import availability
-from covey.app.turns import (fact_bounce, home_turn, question_bounce, quota_failure, repos_turn, scope_turn, subagent_recovery,
+from covey.app.turns import (fact_bounce, handoff_bounce, home_turn, question_bounce, quota_failure, repos_turn, scope_turn, subagent_recovery,
                               tool_limits)
 from covey.app.launch import repo_peers, workspace_gists
 from covey.app.project import project_context, project_end
@@ -39,10 +39,10 @@ from covey.app.launch.switch_handoff import RECENT_HISTORY_BUDGET_BYTES, branch_
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import TOPIC_ROOT_HEAD, drop_topic_root, encoded_size, fit_images, native_image_attachments
 from covey.core import agent_command, agy_tools, autonomy_scope, browser_client, butler_settings, context_breakdown, criteria, devices, gateways, group_reply, job_archive, night_auto_advance, plugin_inject, quota_hold, reply_check, state_adapter, topic_first, turn_source, turn_words
-from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
+from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, CLARIFY_ONLY_RULE, LEAD_RULE, NO_CROSS_ROLE_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             card_source_topics, card_summary, checkpoint_note, checkpoint_rules, gist_note,
                                             images_note, needs_owner, night_auto_rule, normalize_questions, question_summary,
-                                            read_checkpoint, release_user_wait)
+                                            read_checkpoint, release_user_wait, second_look_rule)
 from covey.core import gates, projects
 from covey.core.harness import (CONSULT, COORDINATOR, EXTERNAL, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
                                          backend_capabilities, normalize_run_result)
@@ -362,28 +362,54 @@ class Runs:
         checkpoint contract has no steps, delivery or images (``checkpoint_rules``). No job: a topic's."""
         return job is not None and traits(job.topic_id or ctx.topic_id, job.chat_id).own_turn
 
+    def _cross_role_rule(self, ctx: BridgeContext, job: ReplyJob | None) -> str | None:
+        """Per-turn cross-role guidance based on actual turn capabilities, or None when access context is absent."""
+        runtime = getattr(self, "runtime", None)
+        access = getattr(runtime, "access", None) if runtime is not None else None
+        if job is None or access is None:
+            return None
+        if not getattr(job, "message_id", "") and not turn_source.of(job):
+            return None
+        from covey.app.butler import butler_asks
+        from covey.app.collab import collab_flow
+
+        topic = (getattr(job, "topic_id", "") or "") or ctx.topic_id
+        chat = str(getattr(job, "chat_id", "") or "")
+        clarify_only = turn_source.kind(job) == turn_source.REPLY and collab_flow.enabled()
+        can_collab = collab_flow.offered(access, ctx.state_dir, job, topic)
+        can_butler = butler_asks.offered(access, ctx.state_dir, job, topic)
+        can_lead = can_butler and bool(projects.active_member(ctx.state_dir, topic, chat))
+        return second_look_rule(
+            collab=can_collab,
+            ask_lead=can_lead,
+            ask_butler=can_butler,
+            clarify_only=clarify_only,
+        )
+
     def checkpoint_rules(self, ctx: BridgeContext, job: ReplyJob | None, *, resumed: bool = False) -> str:
         """The checkpoint contract of ``job``'s turn (core/checkpoint.py checkpoint_rules, 5.9 row 7): the part every turn
         uses for a ``slim`` one; all of it at the head of a topic's new session, which may run long, change code or
         show an image. A topic's ``resumed`` turn has all of it but the image rule, which its message carries when the
         owner's words are about an image (``_images_note``): the same text every turn, so the rules' version holds
         (app/memory/rules_sent.py; it used to follow what the topic's earlier turns did). A topic's, with 话题优先 on
-        (core/topic_first.py), is its version of the contract (core/checkpoint.py TOPIC_FIRST_RULES), at the system level
-        and in a resumed turn's message alike. Nothing in it follows the clock or the owner's words: 托管's rule is the
-        turn's tail's (``night_auto_note``)."""
+        (core/topic_first.py), is its version of the contract (core/checkpoint.py TOPIC_FIRST_RULES), tailored by
+        actual per-turn cross-role capabilities so non-direct turns never see unavailable field names. Nothing in it
+        follows the clock or the owner's words: 托管's rule is the turn's tail's (``night_auto_note``)."""
         if ctx.options.get(TOOL_LIMIT) == CONSULT:
             return collab_channel.RULES  # A 协作 ask: no checkpoint at all (app/turns/tool_limits.py CONSULT).
         if self.lead_turn(ctx, job):
             return LEAD_RULE  # A lead's turn: no checkpoint; its two tools say what it asks and tells.
         if self.slim(ctx, job):
             return BUTLER_CHECKPOINT_RULE
+        tf = topic_first.enabled()
+        cross_rule = self._cross_role_rule(ctx, job)
         if home_turn.light_topic(ctx):
             # 轻量档 (app/turns/home_turn.py light): a quick read-only check has no steps and no image rule (its message
             # carries that one when the owner's words are about an image, ``_images_note``); the same text every turn.
-            return checkpoint_rules(steps=False, images=False, topic_first=topic_first.enabled())
+            return checkpoint_rules(steps=False, images=False, topic_first=tf, second_look=cross_rule)
         if not resumed or job is None:
-            return checkpoint_rules(topic_first=topic_first.enabled())
-        return checkpoint_rules(images=False, topic_first=topic_first.enabled())
+            return checkpoint_rules(topic_first=tf, second_look=cross_rule)
+        return checkpoint_rules(images=False, topic_first=tf, second_look=cross_rule)
 
     def night_auto_note(self, ctx: BridgeContext, job: ReplyJob | None) -> str:
         """托管's rule for ``job``'s topic turn (core/checkpoint.py night_auto_rule) while 托管 may take its cards
@@ -804,9 +830,13 @@ class Runs:
             bounce = question_bounce.due(self, ctx, job, session_id, result)
             if bounce is not None:  # A card of small choices without their costs, or a plan asked about before it was given.
                 result = question_bounce.rerun(self, ctx, job, result, bounce, progress_callback, callbacks, system_rules)
+            elif (sent := handoff_bounce.due(self, ctx, job, result)) is not None:  # Disallowed cross-role checkpoint fields.
+                result = question_bounce.rerun(self, ctx, job, result, sent, progress_callback, callbacks, system_rules,
+                                               handoff_bounce.HANDOFF)
             elif (sent := fact_bounce.due(self, ctx, job, result)) is not None:  # Tests said passed but not run, a file nowhere.
                 result = question_bounce.rerun(self, ctx, job, result, sent, progress_callback, callbacks, system_rules,
                                                fact_bounce.FACT)
+            handoff_bounce.observe_unbacked(self, ctx, job, result)
         self._leave_checkpoint_question(ctx, job, result)
         return quota_failure.refine(self.harness.spec.name, ctx, self._quota_words(ctx, result))
 
@@ -1180,8 +1210,9 @@ class Runs:
         system = rules_sent.at_system(job)  # The notes' fixed rules are there with the bridge rules (``_system_notes``).
         return ("\n\n" + checkpoint_note(Path(job.checkpoint_path), prior, shown=shown) + self._gist_note(ctx, job, system=system)
                 + self._revisit_note(ctx, job, system=system) + self._bg_note(ctx, job, system=system)
-                + self._ask_note(ctx, job, system=system)
+                + self._ask_note(ctx, job)
                 + self._collab_note(ctx, job)
+                + self._cross_role_boundary_note(ctx, job)
                 + self._criteria_note(ctx, job) + self._images_note(ctx, job, resumed=resumed))
 
     def _turn_tail(self, ctx: BridgeContext, job: ReplyJob) -> str:
@@ -1300,12 +1331,21 @@ class Runs:
         return "\n\n" + butler_asks.rule(member=member)
 
     def _system_notes(self, ctx: BridgeContext, job: ReplyJob) -> str:
-        """The rules of the notes above that are the same every turn (话题要点, 到点回来看, 长命令, 话题转交管家, 代发轻规则), for the rules at the
-        system level (they were in every turn's message); '' for none."""
+        """The rules of the notes above that stay stable across turns (话题要点, 到点回来看, 长命令, 代发轻规则), for the
+        rules at the system level; per-turn cross-role rules (_ask_note, _collab_note) are assembled in _checkpoint_note."""
         rules = [TOPIC_GIST_RULE if self._gist_note(ctx, job) else "", self._revisit_note(ctx, job).strip(),
-                 self._bg_note(ctx, job).strip(), self._ask_note(ctx, job).strip(),
+                 self._bg_note(ctx, job).strip(),
                  owner_send.short_rule(ctx, job, getattr(self.runtime, "access", None))]
         return "\n\n".join(rule for rule in rules if rule)
+
+    def _cross_role_boundary_note(self, ctx: BridgeContext, job: ReplyJob) -> str:
+        """Explicit no-channel boundary note in non-direct turns when topic_first is off (on, checkpoint_rules carries it)."""
+        if topic_first.enabled() or self.lead_turn(ctx, job) or self.slim(ctx, job):
+            return ""
+        rule = self._cross_role_rule(ctx, job)
+        if rule in (NO_CROSS_ROLE_RULE, CLARIFY_ONLY_RULE):
+            return "\n\n" + rule.removeprefix("- ")
+        return ""
 
     def _collab_note(self, ctx: BridgeContext, job: ReplyJob) -> str:
         """协作 (app/collab/collab_flow.py, COVEY_COLLAB=1): the rule for asking other topics in the owner's own turn of a topic

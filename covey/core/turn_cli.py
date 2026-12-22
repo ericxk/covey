@@ -28,6 +28,7 @@ class TurnContext:
     topic_id: str
     chat_id: str
     job_key: str = ""  # The turn's job key (core/jobs.py job_key): its checkpoint is <state>/checkpoints/<job_key>.json.
+    job_record: dict | None = None  # Merged fields + extras of the turn's handoff job record for per-turn checks.
 
 
 def resolve_turn(command: str, refusal, environ=None) -> tuple[TurnContext | None, str]:
@@ -76,4 +77,5 @@ def resolve_turn(command: str, refusal, environ=None) -> tuple[TurnContext | Non
     named = message_id or ("" if job_id in (None, "", 0, "0") else str(job_id))
     # job_key falls back to "job" when nothing in it is usable: one file every such turn would share, so no key instead.
     key = job_key(message_id, job_id) if safe_slug(named, fallback="") else ""
-    return TurnContext(state_dir=state_dir, task_dir=task_dir, topic_id=topic_id, chat_id=chat_id, job_key=key), ""
+    return TurnContext(state_dir=state_dir, task_dir=task_dir, topic_id=topic_id, chat_id=chat_id, job_key=key,
+                       job_record=job_record), ""

@@ -299,7 +299,15 @@ class HandOnTest(Case):
         asks.collect(self.gateway, self.turn("om_none"), self.ctx)  # No ask_butler.
         self.send_text.assert_not_called()
         self.enqueue.assert_not_called()
-        self.send_message.assert_not_called()
+        # Failed / unauthorized turns send no notice; finished+authorized non-owner turns MUST emit a visible notice
+        # instead of silently dropping ask_butler.
+        self.assertEqual(self.send_message.call_count, 3)
+        keys = [call.args[3] for call in self.send_message.call_args_list]
+        self.assertEqual(keys, ["butler-ask-not_owner-main-tok", "butler-ask-not_owner-om_colleague",
+                                "butler-ask-not_owner-answer-q1"])
+        for call in self.send_message.call_args_list:
+            self.assertIn("⚠️", call.args[2])
+            self.assertIn("没有自动发出", call.args[2])
         self.assertEqual(sum("butler ask ignored" in line for line in self.logs), 5)
 
     def test_an_automatic_retrys_ask_is_not_handed_on_and_its_thread_says_so(self):

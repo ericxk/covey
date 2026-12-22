@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import sys
 
-from covey.core import ask_kinds, checkpoint_write, revisit_checks, revisits, shown_images, topic_wake
+from covey.core import ask_kinds, checkpoint_write, handoff_gate, revisit_checks, revisits, shown_images, topic_wake
 from covey.core.checkpoint import KIND_RULE, MAX_STEPS, STEP_TITLE_CHARS
 from covey.core.jobs import checkpoint_file
 from covey.core.locks import resource_lock
@@ -142,7 +142,28 @@ def main(argv=None) -> int:
         now = utc_now_iso()
         try:
             if op == "set":
-                result = checkpoint_write.merged(current, _payload(args[1:]), now)
+                patch = _payload(args[1:])
+                result = checkpoint_write.merged(current, patch, now)
+                if isinstance(patch, dict):
+                    touched = [
+                        name for name in handoff_gate.FIELDS
+                        if name in patch and handoff_gate.has_field_value(patch, name)
+                    ]
+                    if touched:
+                        refusals = handoff_gate.check_checkpoint_fields(
+                            touched,
+                            state_dir=turn.state_dir,
+                            topic_id=turn.topic_id,
+                            chat_id=turn.chat_id,
+                            job_record=turn.job_record,
+                        )
+                        if refusals:
+                            extra_errors = tuple(item.line() for item in refusals)
+                            result = checkpoint_write.Result(
+                                result.data,
+                                tuple(dict.fromkeys((*extra_errors, *result.errors))),
+                                result.notes,
+                            )
             elif op == "ask":
                 result = checkpoint_write.asked(current, _payload(args[1:]), now)
             elif op == "add":

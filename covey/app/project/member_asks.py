@@ -9,7 +9,7 @@ from pathlib import Path
 from covey.app.butler import butler_asks
 from covey.app.butler.butler_handoff import model_words
 from covey.app.project import project_lead, project_loop
-from covey.core import collab_records, projects, turn_source
+from covey.core import collab_records, handoff_gate, projects, turn_source
 from covey.core.attachments import attachment_dicts
 from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import find_job_record, job_key
@@ -92,6 +92,18 @@ def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict, *, redi
             butler_asks.send_topic_receipt(
                 gateway, state, job, ctx, topic, chat, butler_asks.LEAD_RETRY_LINE,
                 gateway.voice.key("member-ask-retry", key),
+            )
+            return True
+        if reason in ("not-the-owners", "topic") and key and not redirected:
+            outcome = "not_owner" if reason == "not-the-owners" else "topic"
+            line = (
+                butler_asks.LEAD_NOT_OWNER_LINE.format(source=handoff_gate.source_label(record))
+                if reason == "not-the-owners"
+                else butler_asks.LEAD_TOPIC_LINE
+            )
+            butler_asks.tell_ignored(
+                gateway, job, ctx, record, target=butler_asks.TARGET_LEAD, reason=outcome,
+                line=line, ask_text=ask.get("ask", ""),
             )
             return True
         return False
@@ -188,7 +200,8 @@ def collect(gateway, job, ctx) -> bool:
         cp_path = str(record.get("checkpoint_path") or "")
         cp = read_checkpoint(Path(cp_path)) if cp_path else {}
         if not proj:
-            if butler_asks.wanted_lead(cp) is not None:
+            lead_ask = butler_asks.wanted_lead(cp)
+            if lead_ask is not None:
                 found = projects.topic_project(Path(ctx.state_dir), topic) if topic else None
                 proj_state = ""
                 if found is not None and found.role == projects.MEMBER:
@@ -197,6 +210,17 @@ def collect(gateway, job, ctx) -> bool:
                     f"member ask ignored reason=project-inactive state={proj_state or 'none'} "
                     f"job=#{record.get('job_id')} topic={topic[-8:]}"
                 )
+                if record.get("status") in butler_asks.ENDED_WELL and record.get("verified_reply_authorized"):
+                    state_word = {
+                        projects.PAUSED: "专项已暂停",
+                        projects.DONE: "专项已完成",
+                        projects.CANCELLED: "专项已取消",
+                    }.get(proj_state, "独立话题或非活跃专项")
+                    butler_asks.tell_ignored(
+                        gateway, job, ctx, record, target=butler_asks.TARGET_LEAD, reason="project_inactive",
+                        line=butler_asks.LEAD_INACTIVE_LINE.format(state=state_word),
+                        ask_text=lead_ask.get("ask", ""),
+                    )
             return False
         ask, redirected = _pick_member_ask(cp)
         if not ask:

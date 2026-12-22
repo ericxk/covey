@@ -147,21 +147,23 @@ def titles_of(left, chars=TITLE_CHARS) -> tuple[list, int]:
     return [entry for entry in left if entry.said == "owner" or entry.ref in named], len(leads) - len(named)
 
 
-def scope_rules(state_dir, scope, key) -> list:
-    """The active rules of one scope."""
-    return list(memstore.entries(state_dir, scope=scope, owner_key=key, kinds=("rule",)))
+def scope_rules(state_dir, scope, key, *, role: str = "") -> list:
+    """The active rules of one scope visible to ``role`` ('' unfiltered, 'lead' project lead, 'topic' member/ordinary topic)."""
+    return [entry for entry in memstore.entries(state_dir, scope=scope, owner_key=key, kinds=("rule",))
+            if memstore.visible_to(entry, role=role)]
 
 
 def rules_of(state_dir, *, topic="", project="", owner=False, lead=False) -> tuple[list, list]:
     """(carried, titles only) of the rules a turn of ``topic`` in ``project`` reads (the module's docstring); ``lead``: the
     topic is ``project``'s lead's, which reads 全局 alone (its project's are in its state pack, app/project/project_lead.py)."""
     carried, left = [], []
+    role = "lead" if lead else "topic"
     scopes = [("global", "")] if owner else []
     if not lead:
         scopes += [("project", project)] if project else []
         scopes += [("topic", topic)] if topic else []
     for scope, key in scopes:
-        picked, over = pick_rules(scope_rules(state_dir, scope, key), scope)
+        picked, over = pick_rules(scope_rules(state_dir, scope, key, role=role), scope)
         carried += picked
         left += over
     return carried, left
@@ -354,7 +356,8 @@ def hits_of(state_dir, queries, *, topic="", project="", owner=False, lead=False
     """The search's hits (core/memory_search.py) for ``queries`` (``queries_of``) of the turn's own reach (``in_reach``)."""
     if not queries:
         return []
-    context = {"topic": topic, "project": project, "owner": owner, "tau": memory_search.DEFAULT_TAU}
+    context = {"topic": topic, "project": project, "owner": owner, "role": "lead" if lead else "topic",
+               "tau": memory_search.DEFAULT_TAU}
     return [item for item in memory_search.rank_many(memory_search.index(state_dir), queries, context)
             if in_reach(item, topic, project, lead)]
 

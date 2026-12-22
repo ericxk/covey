@@ -241,6 +241,11 @@ class BridgeReplyJob:
     # The turn's reply was sent back to it once for what it says that is not so (core/fact_check.py SENT_BACK): {"reasons",
     # "how"} (app/turns/fact_bounce.py); {} while it was not.
     fact_bounce: dict = _state(factory=dict)
+    # The turn's reply was sent back once for disallowed cross-role checkpoint fields (core/handoff_gate.py): {"reasons",
+    # "fields", "how"} (app/turns/handoff_bounce.py); {} while it was not.
+    handoff_bounce: dict = _state(factory=dict)
+    # Observe-only record when a reply claims a cross-role send without a matching disk ledger entry (core/handoff_gate.py).
+    handoff_claim_observe: dict = _state(factory=dict)
     fresh_session: bool = _state(False)  # The turn started a new native session (app/turns/runs.py generate_reply_for_worker).
     # Supplements held until the task can take them.
     held_lock: Any = _state(factory=threading.RLock)

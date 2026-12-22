@@ -3912,3 +3912,55 @@ class RealEntryTest(unittest.TestCase):
         others = {"folder.__init__": "", "folder": "", "folder.inner.__init__": "from .deep import go", "folder.inner": "from .deep import go",
                   "folder.inner.deep": "from ..far import go", "folder.far": f"from unittest import mock\ndef go(): {put}"}
         self.assertEqual(self.caught("folder.test_made_up.T.test_a", test, others), ["covey.core.home.ensure_shim"])
+
+
+class HandoffGateSingleSourceTest(unittest.TestCase):
+    """跨角色检查点权限单一入口与轮后硬检防漂移检查：
+    1. collab_flow._after_runner 不再硬编码 (LEGACY, OWNER)，统一经 from_checkpoint / direct 判定；
+    2. check_checkpoint_fields 只定义在 core/handoff_gate.py，并由 checkpoint_cli 与 handoff_bounce 共同调用；
+    3. provenance.retried 与 butler_asks.owner_answer 统一委托给 core/handoff_gate.py；
+    4. core/handoff_gate.py 与 app/turns/handoff_bounce.py 绝不读取 tool_trace（只核对磁盘结构化记录）。
+    """
+
+    def test_collab_flow_after_runner_uses_from_checkpoint_without_hardcoded_kind_whitelist(self):
+        source = read(PACKAGE / "app" / "collab" / "collab_flow.py")
+        method = next(
+            node for node in walk(parse(source))
+            if isinstance(node, ast.FunctionDef) and node.name == "_after_runner"
+        )
+        body = ast.get_source_segment(source, method) or ""
+        self.assertIn("from_checkpoint", body)
+        self.assertNotIn("turn_source.LEGACY", body)
+        self.assertNotIn("turn_source.OWNER", body)
+
+    def test_checkpoint_permission_core_is_single_source_and_shared(self):
+        defs = [
+            str(path.relative_to(PACKAGE))
+            for path in sorted(PACKAGE.rglob("*.py"))
+            for node in walk(parse(read(path)))
+            if isinstance(node, ast.FunctionDef) and node.name == "check_checkpoint_fields"
+        ]
+        self.assertEqual(defs, ["core/handoff_gate.py"])
+        users = module_uses(gated_sources(), {"covey.core.handoff_gate": {"check_checkpoint_fields", "check_checkpoint_bounce"}})
+        self.assertLessEqual(
+            {"covey/core/checkpoint_cli.py", "covey/app/turns/handoff_bounce.py"},
+            {key.split("::")[0] for key in users},
+        )
+        delegates = module_uses(gated_sources(), {"covey.core.handoff_gate": {"is_retried", "owner_answer"}})
+        self.assertLessEqual(
+            {"covey/app/questions/provenance.py", "covey/app/butler/butler_asks.py"},
+            {key.split("::")[0] for key in delegates},
+        )
+
+    def test_handoff_gate_and_bounce_never_read_tool_trace(self):
+        for rel in ("core/handoff_gate.py", "app/turns/handoff_bounce.py"):
+            tree = parse(read(PACKAGE / rel))
+            hits = [
+                node.lineno for node in walk(tree)
+                if (isinstance(node, ast.Name) and node.id == "tool_trace")
+                or (isinstance(node, ast.Attribute) and node.attr == "tool_trace")
+                or (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+                    and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)
+                    and node.args[1].value == "tool_trace")
+            ]
+            self.assertEqual(hits, [], f"{rel} 不得读取 tool_trace，必须只核对磁盘结构化记录")

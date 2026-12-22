@@ -57,6 +57,8 @@ def _why_not(entry, code, *, project) -> str:
         pass
     elif entry.scope != "global":
         return f"{named(entry, code)}：只能带全局的或本专项的"
+    if not memstore.visible_to(entry, role="topic"):
+        return f"{named(entry, code)}：是负责人专用记忆，不带给普通话题"
     return ""
 
 

@@ -220,6 +220,7 @@ TOOL_RULES = (
     "- 要用户定的事用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡），不在回复里顺口问。" + CLOSE_ASK,
     "- 要别的专项负责人给意见或接手，用 project_peer_send 直接找它（projects_list 查 id）：back=true 征询，答完自动交回收件箱；"
     "back=false 单向移交，仅用户在场轮；转来的轮不再转。归属不明、建专项、独立话题、周期任务才用 project_ask_butler（仅用户亲发或亲答轮），别让用户重说。"
+    "只有对应工具调用返回成功后，才在正文说已发起跨专项咨询、转交或派活；未调用或调用失败时如实写未发出。"
     "topics_search/topics_list/topic_read 只看本专项和没归专项的话题，关联对端轮次看近期转交记录或 topic_read。",
     "- 专项目标与完成标准用 project_goal 写成一两句白话给用户看，只写目标不写进度，目标变了再更新。",
     "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，当场生效，标“负责人记的”）；"
@@ -1233,7 +1234,7 @@ def store_notes(state_dir, record, queries) -> list:
 
     if not queries:
         return []
-    context = {"topic": str(record.get("lead_topic_id") or ""), "project": record["id"], "owner": False,
+    context = {"topic": str(record.get("lead_topic_id") or ""), "project": record["id"], "owner": False, "role": "lead",
                "kinds": ("note",), "statuses": ("active",), "tau": memory_search.DEFAULT_TAU}
     found = []
     for item in memory_search.rank_many(memory_search.index(state_dir), queries, context):
@@ -1264,7 +1265,7 @@ def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list
     新. The 资料: ``store_notes`` of ``note_queries``. Each [] with nothing to say."""
     from covey.app.memory import memory_turn
 
-    found = sorted(memory_turn.scope_rules(state_dir, "project", record["id"]), key=memory_turn._room_order)
+    found = sorted(memory_turn.scope_rules(state_dir, "project", record["id"], role="lead"), key=memory_turn._room_order)
     (rules, over), (decisions, left), notes = store_rooms(
         found, store_decisions(state_dir, record["id"]),
         store_notes(state_dir, record, note_queries(state_dir, record, words)))
