@@ -136,7 +136,7 @@ Covey 现已取消用户面功能开关，将成熟能力统一打平为全员�
 | `<数据根>/upgrade-stage.json` | 扩展的 `./install upgrade`（不含 `--check-only`） | 这次升级：`state`（`running`、`done`、`partial` 网页没好、`busy` 另一个部署在跑、`failed`）、`from`、`to`、`core`、`ext`、每一步 `steps`、网页那步 `web`（`kind`、`state` 是 `running`、`done`、`current` 沿用上次、`failed`、`manual`，`why`）、检出位置 `repos`、切稳定通道前线上要连续跑满的小时数 `soak_hours` |
 | 网页配置旁边、部署脚本自己的进度文件（`*-deploy.json`） | `web/deploy/` 下托管平台的部署脚本 | 原有的进度之外多 `progress`：`state`（`running`、`approval` 等审批、`done`、`skipped` 不用发、`failed`）、`step`、`detail`、`release_id`、`approval_url`、`web_rev` |
 | `<状态目录>/web/peer.json` | Bridge（`app/web/web_sync.py`） | 网页服务端在 `/sync` 应答里说的：`web_rev`、`web_build`、`stale_tabs` 和听到的时间 |
-| 核心检出的 `.git/covey-land/` | `scripts/land.py` | 排队的分支、正在整批测试的那一批、最近的结果 |
+| 核心检出的 `.git/covey-land/` | `scripts/land.py` | 送审前检查的记录、排队的分支、正在整批测试的那一批、最近的结果 |
 
 进程还说在跑、却已经不在了的记录算中断（`land.py` 的整批测试进程也一样：每次读都重看它还在不在，不沿用上次的结果）。没有自动上线的机器（同事机）只有后面三样，交付进度收成“版本就绪、本机 Bridge、网页发布”三段。
 

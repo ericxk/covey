@@ -241,8 +241,8 @@ class Job:
     updated_at: float
     elapsed: float
     latency: tuple  # (stage, ms) of SLOW's stages the record has
-    # 实查: (files not found, commits not known, tests said passed but not run, relative files not found: what 实查退回 holds
-    # a reply to, core/fact_check.py hard).
+    # 实查: (files not found, commits not known, tests said passed but not run, relative files not found, delivered commits
+    # not checked before review: the last three are what 实查退回 holds a reply to, core/fact_check.py hard).
     fact: tuple | None
     bounced: str  # 实查退回: what came of the reply sent back once (core/fact_check.py BOUNCE_FIELD's "how"); '' for none
 
@@ -257,11 +257,11 @@ def job_of(raw: dict) -> Job | None:
     fact = raw.get("fact_check")
     counts = None
     if isinstance(fact, dict) and fact:
-        files, commits, tests = (fact.get(part) if isinstance(fact.get(part), dict) else {}
-                                 for part in ("files", "commits", "tests"))
+        files, commits, tests, checks = (fact.get(part) if isinstance(fact.get(part), dict) else {}
+                                         for part in ("files", "commits", "tests", "checks"))
         unfound = [path for path in files.get("unfound") or () if isinstance(path, str)]
         counts = (len(unfound), len(commits.get("unknown") or ()), bool(tests.get("claimed")) and not tests.get("ran"),
-                  sum(not path.startswith("/") for path in unfound))
+                  sum(not path.startswith("/") for path in unfound), len(checks.get("unchecked") or ()))
     bounce = raw.get("fact_bounce")
     topic = raw.get("topic_id")
     return Job(job_id=int(as_number(raw.get("job_id"))),
@@ -344,15 +344,17 @@ def jobs_part(jobs: list) -> dict:
 
 def checks_part(jobs: list) -> dict:
     checked = [job for job in jobs if job.fact is not None]
-    doubtful = [job for job in checked if job.fact[0] or job.fact[1] or job.fact[2]]
+    doubtful = [job for job in checked if job.fact[0] or job.fact[1] or job.fact[2] or job.fact[4]]
     # Sent back: a second run that started (one "skipped" never did). Set right: its reply went out, and the 实查 of it
     # found nothing left that it was sent back for (an absolute path not found is only noted).
     bounced = [job for job in jobs if job.bounced and job.bounced != "skipped"]
-    fixed = [job for job in bounced if job.bounced == "replaced" and not (job.fact and (job.fact[3] or job.fact[2]))]
+    fixed = [job for job in bounced
+             if job.bounced == "replaced" and not (job.fact and (job.fact[3] or job.fact[2] or job.fact[4]))]
     return {"fact_check": {"checked": len(checked), "doubtful": len(doubtful),
                            "files_unfound": sum(job.fact[0] for job in checked),
                            "commits_unknown": sum(job.fact[1] for job in checked),
                            "tests_not_run": sum(1 for job in checked if job.fact[2]),
+                           "commits_unchecked": sum(job.fact[4] for job in checked),
                            "sent_back": len(bounced), "sent_back_fixed": len(fixed),
                            "jobs": [job.job_id for job in doubtful[:JOBS_SHOWN]],
                            "more": max(0, len(doubtful) - JOBS_SHOWN)},

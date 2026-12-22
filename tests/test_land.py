@@ -1,9 +1,9 @@
 """scripts/land.py (批量合入) on throwaway repositories: a bare origin, a clone and its worktrees as the topics'.
 The clone's scripts/test_map.py is a stand-in: a file breaks_<x> at the root or in web/ fails test_x, flaky_<x> fails it
 in a full run only, a file STALE makes a full run refuse until `build` rewrote the map; a full run that passed puts its
-fingerprint (the tracked files outside web/) in $BRIDGE_TEST_LEDGER and skips a tree with the same one, and
-$FAKE_TEST_MAP_CALLS gets a line per call. npm is a stand-in for `npm ci` (a node_modules with the packages the web checks
-want, or, with $FAKE_NPM_CI_FAIL, an error) and the real npm otherwise."""
+fingerprint (the tracked files outside web/) in $BRIDGE_TEST_LEDGER and skips a tree with the same one, a file UNMAPPED is
+named with --no-full, and $FAKE_TEST_MAP_CALLS gets a line per call. npm is a stand-in for `npm ci` (a node_modules with
+the packages the web checks want, or, with $FAKE_NPM_CI_FAIL, an error) and the real npm otherwise."""
 
 import fcntl
 import hashlib
@@ -53,6 +53,8 @@ if args[0] == "run" and "--full" in args and "--force" not in args and tree in d
     sys.exit(0)
 if args[0] == "build":
     (root / "tests" / "test_map.json").write_text('{"rebuilt": true}\\n')
+if "--no-full" in args and (root / "UNMAPPED").exists():
+    print("# left to a full run, no test module maps to: UNMAPPED", file=sys.stderr)
 paths = [arg for arg in args[1:] if arg.startswith("tests/")]
 breakers = sorted([*root.glob("breaks_*"), *root.glob("web/breaks_*")])
 failed = [f"test_{path.name[len('breaks_'):]}" for path in breakers]
@@ -82,7 +84,9 @@ def run(*args, cwd):
     return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
 
-class LandTest(unittest.TestCase):
+class LandCase(unittest.TestCase):
+    """The throwaway origin, clone and worktrees, and what the tests ask of them (tests/test_land_check.py's too)."""
+
     def setUp(self):
         # The hand-in checks here are stand-ins of a second or less (fake node and npm among them): one stuck on a slow disk
         # fails within this instead of the real checks' 300 and 900 s, which held the module past test_map.py's 600 s twice
@@ -160,6 +164,34 @@ class LandTest(unittest.TestCase):
     def result(self, name):
         return land.read(land.home(self.clone) / "results" / f"topic-{name}.json")
 
+    def web_skeleton(self, lock=None):
+        """main with a web/ whose checks each add a line to $FAKE_WEB_RUNS (look, test, lint) and whose page test wants
+        node_modules/fake-dep; with ``lock``, a package-lock.json of that text -> the runs file."""
+        runs = self.root / "web-runs.log"
+        append = "import fs from 'node:fs';\nfs.appendFileSync(process.env.FAKE_WEB_RUNS, '{}\\n');\n"
+        files = {
+            "web__.gitignore": "node_modules/\n",
+            "web__package.json": '{"name":"w","type":"module","scripts":{"lint":"node scripts/lint.mjs"}}\n',
+            "web__scripts__gen-look.mjs": append.format("look"),
+            "web__scripts__lint.mjs": append.format("lint"),
+            "web__scripts__sensitivity.test.mjs": (
+                "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n"
+                "test('has dep', () => {\n  fs.appendFileSync(process.env.FAKE_WEB_RUNS, 'test\\n');\n"
+                "  assert.ok(fs.existsSync(new URL('../node_modules/fake-dep/ok', import.meta.url)));\n});\n"),
+        }
+        if lock:
+            files["web__package-lock.json"] = lock
+        self.commit(self.clone, "web skeleton", **files)
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        self.env({"FAKE_WEB_RUNS": str(runs), "COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""})
+        return runs
+
+    def web_runs(self, runs):
+        lines = runs.read_text().split() if runs.exists() else []
+        return {name: lines.count(name) for name in ("look", "test", "lint")}
+
+
+class LandTest(LandCase):
     def test_branches_handed_in_land_in_one_batch_in_their_order(self):
         first, second = self.topic("a", **{"x.txt": "x\n"}), self.topic("b", **{"y.txt": "y\n"})
         self.hand_in(first)
@@ -716,32 +748,6 @@ class LandTest(unittest.TestCase):
             self.assertEqual(out.read_text(), real_home)
 
     # --- what a batch skips, reuses and puts off ----------------------------------------------------------------------
-
-    def web_skeleton(self, lock=None):
-        """main with a web/ whose checks each add a line to $FAKE_WEB_RUNS (look, test, lint) and whose page test wants
-        node_modules/fake-dep; with ``lock``, a package-lock.json of that text -> the runs file."""
-        runs = self.root / "web-runs.log"
-        append = "import fs from 'node:fs';\nfs.appendFileSync(process.env.FAKE_WEB_RUNS, '{}\\n');\n"
-        files = {
-            "web__.gitignore": "node_modules/\n",
-            "web__package.json": '{"name":"w","type":"module","scripts":{"lint":"node scripts/lint.mjs"}}\n',
-            "web__scripts__gen-look.mjs": append.format("look"),
-            "web__scripts__lint.mjs": append.format("lint"),
-            "web__scripts__sensitivity.test.mjs": (
-                "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n"
-                "test('has dep', () => {\n  fs.appendFileSync(process.env.FAKE_WEB_RUNS, 'test\\n');\n"
-                "  assert.ok(fs.existsSync(new URL('../node_modules/fake-dep/ok', import.meta.url)));\n});\n"),
-        }
-        if lock:
-            files["web__package-lock.json"] = lock
-        self.commit(self.clone, "web skeleton", **files)
-        run("push", "-q", "origin", "main", cwd=self.clone)
-        self.env({"FAKE_WEB_RUNS": str(runs), "COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""})
-        return runs
-
-    def web_runs(self, runs):
-        lines = runs.read_text().split() if runs.exists() else []
-        return {name: lines.count(name) for name in ("look", "test", "lint")}
 
     def test_a_batch_skipped_as_tested_still_runs_the_modules_that_read_what_it_changed_outside_the_fingerprint(self):
         # The map: test_ui_rules reads the page, test_other a Python-side file.

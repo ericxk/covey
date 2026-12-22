@@ -1,6 +1,7 @@
 """实查退回 (core/fact_check.py send_back, app/turns/fact_bounce.py): a working turn's reply that says tests passed no command
-ran, or names a relative path here that is nowhere, goes back to its turn once before it goes out; a turn that changed no
-file, a device's, a wake-up's, a lead's or the butler's never does, and a second run never loses the first reply."""
+ran, names a relative path here that is nowhere, or comes with a delivered commit not checked before review, goes back to
+its turn once before it goes out; a turn that changed no file, a device's, a lead's or the butler's never does, one the
+Bridge woke only for its own delivery, and a second run never loses the first reply."""
 from __future__ import annotations
 
 import json
@@ -52,10 +53,10 @@ def acp_traced(*calls):
 class HardTest(unittest.TestCase):
     """``hard``: which of a ``check`` result's findings send a reply back."""
 
-    def found(self, unfound=(), claimed=False, ran=False, unknown=()):
+    def found(self, unfound=(), claimed=False, ran=False, unknown=(), unchecked=()):
         return {"files": {"named": len(unfound), "unfound": list(unfound)},
                 "commits": {"named": len(unknown), "unknown": list(unknown)},
-                "tests": {"claimed": claimed, "ran": ran}, "cut": False, "ms": 1}
+                "tests": {"claimed": claimed, "ran": ran}, "checks": {"unchecked": list(unchecked)}, "cut": False, "ms": 1}
 
     def test_tests_said_passed_that_no_command_ran_and_a_relative_path_nowhere_go_back_in_that_order(self):
         sent = fact_check.hard(self.found(["pkg/gone.py", "/abs/gone.py"], claimed=True))
@@ -69,6 +70,21 @@ class HardTest(unittest.TestCase):
             with self.subTest(found=found):
                 self.assertIsNone(fact_check.hard(found))
         self.assertTrue(fact_check.doubtful(self.found(["/abs/elsewhere/gone.py"])))  # The note under the reply stays.
+
+    def test_a_delivered_commit_not_checked_goes_back_too_and_alone_when_the_turn_passes_on_others_results(self):
+        found = self.found(["pkg/gone.py"], claimed=True, unchecked=["0bad0bad1234"])
+        self.assertEqual(fact_check.hard(found).reasons, (fact_check.TESTS, fact_check.FILES, fact_check.CHECKS))
+        sent = fact_check.hard(found, delivery_only=True)
+        self.assertEqual(sent, fact_check.SendBack((fact_check.CHECKS,), (), ("0bad0bad1234",)))
+        self.assertIn("`0bad0bad`", sent.prompt())
+        self.assertIn("scripts/land.py check", sent.prompt())
+        self.assertIn("交付的提交没过送审前检查", sent.note)
+        self.assertIsNone(fact_check.hard(self.found(["pkg/gone.py"], claimed=True), delivery_only=True))
+        self.assertEqual(fact_check.note(self.found(unchecked=["0bad0bad1234"])),
+                         "（实查提醒：交付的提交 `0bad0bad` 没有送审前检查的通过记录，请再核对一下。）")
+        old = self.found()  # A record written before commits were looked at.
+        del old["checks"]
+        self.assertEqual((fact_check.doubtful(old), fact_check.hard(old)), (False, None))
 
     def test_sent_back_decides_what_goes_back_and_empty_only_notes(self):
         found = self.found(["pkg/gone.py"], claimed=True)
@@ -257,18 +273,59 @@ class SendBackTest(unittest.TestCase):
             self.assertLess(time.monotonic() - started, 0.2)  # 400 steps looked at in memory.
         self.assertEqual(self.logs, [])
 
+    def woken(self, kind):
+        """A turn with ``self.job``'s steps and checkpoint that a lead's wake-up or the Bridge started."""
+        job = make_job(job_id=10, message_id="om_wake", topic_id="t1", turn_source={"kind": kind},
+                       checkpoint_path=self.job.checkpoint_path)
+        job.tool_trace = self.job.tool_trace
+        self.assertEqual(turn_source.kind(job), kind)
+        return job
+
     def test_a_devices_a_wake_ups_and_a_proxy_topics_turn_never_goes_back(self):
         self.ctx.device = "gpu-1"
         self.assertIsNone(self.sent(CLAIM))
         self.ctx.device = ""
-        for kind in (turn_source.WAKE, turn_source.BRIDGE_WAKE):
-            with self.subTest(kind=kind):
-                job = make_job(job_id=10, message_id="om_wake", topic_id="t1", turn_source={"kind": kind})
-                job.tool_trace = self.job.tool_trace
-                self.assertEqual(turn_source.kind(job), kind)
-                self.assertIsNone(fact_check.working(self.ctx, job, self.logs.append))
+        self.assertIsNone(fact_check.working(self.ctx, self.woken(turn_source.WAKE), self.logs.append))
+        self.assertIsNone(self.sent(CLAIM, self.woken(turn_source.BRIDGE_WAKE)))  # Its claims pass on others' results.
         with mock.patch.object(fact_check, "read_topic", return_value={"proxy": {"contact": "x"}}):
             self.assertIsNone(self.sent(CLAIM))
+
+    def deliver(self, **delivery):
+        self.job.checkpoint_path = str(self.root / "cp.json")
+        Path(self.job.checkpoint_path).write_text(json.dumps({"phase": "改完了", "delivery": delivery}, ensure_ascii=False))
+
+    def test_a_delivered_commit_not_checked_goes_back_whoever_woke_the_topic_but_never_a_leads_or_a_devices(self):
+        commit = "0bad0bad1" * 4
+        self.deliver(commit=[commit])
+        with mock.patch.object(fact_check.land_checks, "unchecked", return_value=[commit]) as unchecked:
+            for job in (self.job, self.woken(turn_source.BRIDGE_WAKE)):
+                sent = self.sent("改好了，停在分支。", job)
+                self.assertEqual((sent.reasons, sent.commits), ((fact_check.CHECKS,), (commit,)))
+                self.assertEqual(unchecked.call_args.args[1], [commit])
+            self.assertIn(f"fact send-back job=#9 reasons=checks files=[] unchecked=['{commit}']", self.logs)
+            unchecked.reset_mock()
+            self.assertIsNone(fact_check.working(self.ctx, self.woken(turn_source.WAKE), self.logs.append))
+            self.ctx.device = "gpu-1"
+            self.assertIsNone(self.sent("改好了，停在分支。"))
+            self.assertEqual(fact_check.settle(self.ctx, self.job, "改好了，停在分支。", self.logs.append), "")
+            unchecked.assert_not_called()
+        self.ctx.device = ""
+        with mock.patch.object(fact_check.land_checks, "unchecked", return_value=[]):  # Checked: it goes.
+            self.assertIsNone(self.sent("改好了，停在分支。"))
+
+    def test_a_turn_that_delivers_no_commit_asks_git_nothing(self):
+        for delivery in ({}, {"commit": ""}, {"commit": "见分支"}):
+            with self.subTest(delivery=delivery), \
+                    mock.patch.object(fact_check.land_checks, "unchecked", side_effect=AssertionError("asked")):
+                self.deliver(**delivery)
+                self.assertIsNone(self.sent("改好了。"))
+        self.assertEqual(self.logs, [])
+
+    def test_a_delivery_that_cannot_be_read_leaves_the_rest_of_the_look(self):
+        self.deliver(commit="0bad0bad1")
+        with mock.patch.object(fact_check, "read_checkpoint", side_effect=OSError("disk")):
+            self.assertEqual(self.sent(CLAIM).reasons, (fact_check.TESTS,))
+        self.assertIn("fact send-back of job #9 without its delivery: OSError", self.logs)
 
     def test_a_look_that_fails_or_does_not_finish_sends_nothing_back(self):
         with mock.patch.object(fact_check, "read_topic", side_effect=OSError("disk")):
@@ -386,6 +443,20 @@ class RunsTest(UnifiedCase):
         self.assertIn("说测试通过了", fact_check.note(fact_check.check(result.text, trace=self.job.tool_trace)))
         _, calls = self.run_with(lambda request: self.fail("no third run"))  # The job runs again (a fresh session).
         self.assertEqual(len(calls), 1)
+
+    def test_a_delivered_commit_still_not_checked_after_going_back_once_goes_out_and_the_record_says_so(self):
+        self.cp.write_text(json.dumps({"phase": "改完了", "delivery": {"commit": "0bad0bad1"}}, ensure_ascii=False))
+        with mock.patch.object(fact_check.land_checks, "unchecked", return_value=["0bad0bad1"]):
+            result, calls = self.run_with(lambda request: finished("改好了，检查没过：test_x 在这台机器上起不来。", "sid-1"),
+                                          first="改好了，停在分支。")
+            self.assertIn("scripts/land.py check", calls[1].prompt)
+            self.assertEqual((len(calls), self.job.fact_bounce), (2, {"reasons": ["checks"], "how": question_bounce.REPLACED}))
+            _, calls = self.run_with(lambda request: self.fail("no third run"), first=result.text)
+            self.assertEqual(len(calls), 1)
+            said = fact_check.settle(self.ctx, self.job, result.text, lambda line: None)
+        self.assertIn("交付的提交 `0bad0bad` 没有送审前检查的通过记录", said)
+        # What the lead's receipt of the turn says it with (project_loop.py end_receipt).
+        self.assertEqual(fact_check.note(find_job_record(self.ctx.state_dir, "om_f1")[fact_check.FIELD]), said)
 
     def test_a_card_sent_back_first_leaves_the_reply_to_its_note(self):
         self.cp.write_text(json.dumps({"requires_user": True, "question": "按哪种做？",

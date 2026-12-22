@@ -227,8 +227,18 @@ class JobsTest(StateCase):
         raw = Recorder(record(1, fact_check={"files": {"unfound": ["a.py"]}, "commits": {"unknown": []},
                                              "tests": {"claimed": True, "ran": False}}))
         job = hs.job_of(raw)
-        self.assertEqual(job.fact, (1, 0, True, 1))  # The last: relative paths not found (实查退回's).
+        self.assertEqual(job.fact, (1, 0, True, 1, 0))  # Then: relative paths not found (实查退回's), commits not checked.
         self.assertFalse(raw.read & {*hs.BODY_FIELDS, "workdir", "chat_id", "sender_id", "card_message_id"})
+
+    def test_a_delivered_commit_not_checked_is_counted_and_set_right_once_it_is(self):
+        def fact(*unchecked):
+            return {"files": {"unfound": []}, "commits": {"unknown": []}, "tests": {"claimed": False, "ran": False},
+                    "checks": {"unchecked": list(unchecked)}}
+        jobs = [hs.job_of(record(n, fact_check=fact(*left), fact_bounce={"reasons": ["checks"], "how": "replaced"}))
+                for n, left in ((1, ["0bad0bad1"]), (2, []))]
+        found = hs.checks_part(jobs)["fact_check"]
+        self.assertEqual((found["commits_unchecked"], found["doubtful"], found["jobs"]), (1, 1, [1]))
+        self.assertEqual((found["sent_back"], found["sent_back_fixed"]), (2, 1))
 
     def test_a_field_of_another_shape_is_left_out(self):
         job = hs.job_of({**record(1, status="failed", topic_id="oc_1111222233334444_private",

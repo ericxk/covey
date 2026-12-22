@@ -165,6 +165,8 @@ SELF, SELF_TESTS = "scripts/test_map.py", "test_test_map"
 # test_privacy_check reads every file too, but scripts/land.py runs it before every batch (GATE): guards leaves it.
 FORBIDDEN = (Path.home(), Path("/tmp"), Path("/var/tmp"), Path("/dev/shm"))  # Never the ledger's place.
 FAILED = 20  # Test ids a ledger line names at most, see failed_ids().
+# --no-full: how the line starts that names the changed files left to a full run (scripts/land.py LEFT_OUT shows it).
+LEFT_OUT = "left to a full run"
 LOCAL_COPY = "covey-local-checkout"  # The directory of the tests' copy of the checkout, tests/support/checkout.py NAME.
 SHM = Path("/dev/shm")  # Default base for test temp files, see test_temp().
 # Loaded by child Python processes during build (it is first on their PYTHONPATH).
@@ -1199,8 +1201,12 @@ def named_readers(paths) -> dict[str, str]:
 
 
 def choose(args, data, state) -> list[str] | None:
-    """The test modules for the change in args; None: the full suite. Reasons go to stderr."""
+    """The test modules for the change in args; None: the full suite, never with ``--no-full`` (what only a full run
+    covers is named instead). Reasons go to stderr."""
     if not data or data.get("version") != VERSION:
+        if args.no_full:
+            note(f"{LEFT_OUT}, no map to choose by: {stale(data, state)[0]} (rebuild: build)")
+            return sorted(guards() & set(state["modules"]))
         note(f"full suite: {stale(data, state)[0]} (rebuild: build)")
         return None
     for reason in stale(data, state):
@@ -1209,7 +1215,9 @@ def choose(args, data, state) -> list[str] | None:
     if new:
         note("not in the map yet: " + " ".join(sorted(new)))
     picked, full = affected(data, changes(args))
-    if full:
+    if full and args.no_full:
+        note(f"{LEFT_OUT}, no test module maps to: " + " ".join(full))
+    elif full:
         note("full suite, no test module maps to: " + " ".join(full))
         return None
     picked = sorted((picked | new | guards()) & set(state["modules"]))
@@ -2072,12 +2080,14 @@ def main() -> int:
     for sub in (run_parser, select_parser):
         sub.add_argument("--core-only", action="store_true",
                          help="only the core's tests/ modules, not those of extensions and plugins (their own runner runs them)")
+        sub.add_argument("--no-full", action="store_true",
+                         help="name the changed files no test module maps to instead of running the full suite for them")
         sub.add_argument("--diff", metavar="REV", help="compare with REV (REV..REV2: two commits) instead of HEAD")
         sub.add_argument("paths", nargs="*", help="changed paths instead of git (the whole file counts)")
     build_parser.add_argument("paths", nargs="*", help="test modules to refresh (default: all, when the map is stale)")
     args = parser.parse_args()
-    if args.command == "run" and args.full and (args.diff or args.paths):
-        parser.error("--full takes no --diff or paths")
+    if args.command == "run" and args.full and (args.diff or args.paths or args.no_full):
+        parser.error("--full takes no --diff, --no-full or paths")
     args.paths = [os.path.abspath(path) for path in args.paths]  # Before prepare() changes into the repo.
     args.map = args.map.absolute()
     return {"run": run, "build": build, "select": select, "flaky": flaky, "prove": prove,

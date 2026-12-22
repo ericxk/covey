@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """批量合入：本机各话题的 worktree 把改完的分支交给它，攒成一批、整批跑一次全量，绿了快进推 main。
 
+    python3 -B scripts/land.py check                  # 送审前在 worktree 里跑：交卷检查 + 改动选中的测试
     python3 -B scripts/land.py submit --why "<原因>"   # 在话题的 worktree 里交卷，等结果（默认最多 540 秒）
     python3 -B scripts/land.py wait [名字]             # 接着等（默认等本 worktree 分支交的那一份）
     python3 -B scripts/land.py status                  # 队列、正在跑的一批、最近的结果
@@ -32,6 +33,9 @@ What it does (docs/testing.md 批量合入):
   only the failed modules on longer prefixes of the batch (bisection), sends back the first branch that brings a
   failure in, with the tests it breaks, and starts the batch again without it. A failure that does not come back
   where the full run had it is a loaded machine's chance (named as ``flaky``; the batch lands).
+- Before a branch goes to review, ``check`` runs on its commit what the hand-in runs, the tests its changes select and,
+  when it touched web/, every web test: ``covey-land/checks/<commit>.json`` keeps what came of it (the Bridge's 实查 reads
+  it: covey/core/land_checks.py), and handing in the same commit does not run the hand-in checks again.
 - Before a branch is queued, GATE's seconds-long modules run in its worktree (``gate``), and, when the clone names the
   deployment's internal-word list (PRIVACY_LIST), privacy_check.py on the files the branch changed, the extension smoke
   and code_taste_check; the web checks only when those passed: one failing, nothing is queued.
@@ -53,6 +57,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -74,6 +79,14 @@ HOOK_DEFER_SECONDS = 20 * 60
 # The driver's ledger, under covey-land: whatever hand-in started the driver (topics of different Harnesses keep different
 # ledgers), a tree it ran is a tree it skips.
 LEDGER = "test-ledger.jsonl"
+# What ``check`` found, by commit (covey-land/checks/<commit>.json), and its own ledger: tests that fail on a branch still
+# being worked on are not counted among the batches' failures.
+CHECKS = "checks"
+CHECK_LEDGER = f"{CHECKS}/{LEDGER}"
+PASSED, NOT_PASSED, UNFINISHED = "passed", "failed", "unfinished"  # A check record's ``state``.
+# test_map.py run --no-full's line naming the changed files no test module maps to (its LEFT_OUT).
+LEFT_OUT = "# left to a full run"
+RETRIED = 4  # The most failed modules a test_map.py run runs once more by itself (its RETRY).
 # test_map.py run's line when the ledger has a passing run on the same fingerprint (covey/ bin/ tests/ scripts/
 # extensions/ and the docs): a batch that changed only what is outside it (web/) is skipped as tested.
 SKIPPED = "skipped, this tree already passed"
@@ -87,6 +100,7 @@ GATE = ("test_glossary", "test_privacy_check", "test_copy")
 PRIVACY_LIST = "covey.privacy-denylist"
 PRIVACY_ENV = "COVEY_PRIVACY_DENYLIST"
 PRIVACY_SHOWN = 8  # Hits named in the hand-in error; the rest counted.
+FAILED_SHOWN = 5  # Failures of one check named in a line (``told``); the rest counted.
 WEB_CORE_TESTS = (
     "sensitivity.test.mjs",
     "short-tags.test.mjs",
@@ -116,6 +130,8 @@ WEB_CORE_TESTS = (
     "layer-order.test.mjs",
     "virtual-hidden.test.mjs",
 )
+# The web checks that run node's test files: which tests failed is known by name (``failing_tests``).
+WEB_TEST_CHECKS = ("web_core_tests", "web_view_guards")
 WEB_VIEW_GUARD_TESTS = (
     "cross-view-consistency.test.mjs",
     "view-raw-state-guard.test.mjs",
@@ -199,7 +215,7 @@ def home(cwd=None) -> Path:
     root = Path(git("rev-parse", "--git-common-dir", cwd=cwd).strip())
     root = (Path(cwd or os.getcwd()) / root).resolve() if not root.is_absolute() else root
     path = root / STATE
-    for sub in ("queue", "results"):
+    for sub in ("queue", "results", CHECKS):
         (path / sub).mkdir(parents=True, exist_ok=True)
     return path
 
@@ -351,12 +367,15 @@ def map_readers(batch: Path, paths) -> list[str] | None:
     return sorted(f"tests/{name}.py" for name in picked if (batch / "tests" / f"{name}.py").is_file())
 
 
-def suite(batch: Path, why: str, paths=(), diff=None, base=None) -> tuple[bool, set[str], str]:
+def suite(batch: Path, why: str, paths=(), diff=None, base=None, ledger=LEDGER, never_full=False
+          ) -> tuple[bool, set[str], str]:
     """The batch's tests -> (passed, the failed test ids, the output's tail). No paths: the full suite, ``build``
     when the map is stale, and when the ledger skips it as tested, the modules reading what the batch changed since
     ``base`` outside the ledger's fingerprint (``map_readers``); paths: those test modules (``run --force``); diff: the
-    modules the changes since that commit select (``run --diff``)."""
-    env = _core_only_env({"BRIDGE_TEST_LEDGER": str(home(batch) / LEDGER)})
+    modules the changes since that commit select (``run --diff``). ``never_full``: with paths or diff, a changed file no
+    test module maps to is named instead of running the full suite for it."""
+    env = _core_only_env({"BRIDGE_TEST_LEDGER": str(home(batch) / ledger)})
+    narrow = ("--no-full",) if never_full else ()
 
     def run(*args):
         done = subprocess.run([sys.executable, "-B", "scripts/test_map.py", *args, "--why", why], cwd=batch,
@@ -364,9 +383,9 @@ def suite(batch: Path, why: str, paths=(), diff=None, base=None) -> tuple[bool, 
         return done.returncode, done.stdout + done.stderr
 
     if diff:
-        code, out = run("run", "--force", "--diff", diff)
+        code, out = run("run", "--force", *narrow, "--diff", diff)
     elif paths:
-        code, out = run("run", "--force", *paths)
+        code, out = run("run", "--force", *narrow, *paths)
     else:
         code, out = run("run", "--full")  # No --force: on a stale map it refuses, and build refreshes the map.
         if code == 2 and "stale map" in out:
@@ -384,6 +403,9 @@ def suite(batch: Path, why: str, paths=(), diff=None, base=None) -> tuple[bool, 
                 code, out = run("run", "--force", *readers)
             else:
                 say("full suite skipped as tested; no test module reads what else the batch changed")
+    for line in out.splitlines():
+        if line.startswith(LEFT_OUT):
+            say(line.removeprefix("# "))
     # test_map.py prints the first run's failures, then, when it retried, the retried modules' own: the last say.
     last = out.rfind("retrying the failed module")
     final = out[last:] if last >= 0 else out
@@ -629,8 +651,17 @@ def run_privacy_words(root: Path, base: str, env: dict[str, str], denylist: str)
     return True, "; ".join(hits[:PRIVACY_SHOWN]) + more, repro
 
 
-def discover_web_tests(web_dir: Path, pkg: dict | None) -> list[str]:
-    """Collect all non-build web test files declared in package.json (plus WEB_CORE_TESTS fallback)."""
+def failing_tests(output: str) -> list[str]:
+    """The failed tests node --test names in ``output`` (the ``✖`` lines of its spec reporter, the ``not ok`` ones of its tap
+    reporter), each once, without how long they took."""
+    names = [match.group(1) for line in output.splitlines()
+             if (match := re.match(r"\s*(?:✖|not ok \d+ -)\s+(.+?)(?:\s+\([\d.]+ms\))?\s*$", line))]
+    return [name for name in dict.fromkeys(names) if name != "failing tests:"]
+
+
+def discover_web_tests(web_dir: Path, pkg: dict | None, every=False) -> list[str]:
+    """Collect all non-build web test files declared in package.json (plus WEB_CORE_TESTS fallback); ``every``: the ones
+    package.json does not declare too."""
     found: list[str] = []
     seen: set[str] = set()
     scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
@@ -657,6 +688,9 @@ def discover_web_tests(web_dir: Path, pkg: dict | None) -> list[str]:
         if (web_dir / rel).is_file():
             seen.add(rel)
             found.append(rel)
+    if every:
+        found += [rel for path in sorted((web_dir / "scripts").glob("*.test.mjs"))
+                  if (rel := f"scripts/{path.name}") not in seen and rel not in WEB_BUILD_TEST_FILES]
     return found
 
 
@@ -672,11 +706,12 @@ def web_trigger_scope(root: Path, base: str) -> tuple[bool, bool, bool]:
     return web_changed, bridge_changed, server_changed
 
 
-def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=frozenset()
+def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=frozenset(), every=False
                    ) -> tuple[list[str], dict[str, str], dict[str, str], str, str, list[str]]:
     """Run conditional web/ gate checks (gen-look, web tests, view guards, npm run lint, and the self-hosted API test when the
-    server changed) using local or shared node_modules -> (ran, failed: why, repro commands, why they could not run,
-    the output's tail, the wanted ones left out as ``skip`` names them: their result is reused)."""
+    server changed) using local or shared node_modules -> (ran, failed: why, a line each, repro commands, why they could not
+    run, the output's tail, the wanted ones left out as ``skip`` names them: their result is reused). ``every``: also the
+    test files package.json does not declare."""
     web_dir = root / "web"
     if not (web_dir / "scripts").is_dir():
         return [], {}, {}, "", "", []
@@ -706,7 +741,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
             pkg = None
             has_lint = False
 
-    web_tests = discover_web_tests(web_dir, pkg)
+    web_tests = discover_web_tests(web_dir, pkg, every)
     view_guard_tests = [f"scripts/{name}" for name in WEB_VIEW_GUARD_TESTS if (web_dir / "scripts" / name).is_file()]
 
     if only is None:
@@ -760,7 +795,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
             else:
                 if res.returncode != 0:
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
-                    failed["web_gen_look"] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
+                    failed["web_gen_look"] = "\n".join(lines[:5]) or f"exit code {res.returncode}"
                     tails.extend(lines[-20:])
         for check_name, test_files in (
             ("web_core_tests", web_tests if want_tests else []),
@@ -780,7 +815,8 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
             else:
                 if res.returncode != 0:
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
-                    failed[check_name] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
+                    failed[check_name] = ("\n".join(failing_tests(res.stdout) or lines[:5])
+                                          or f"exit code {res.returncode}")
                     tails.extend(lines[-20:])
         for check_name, script, wanted, seconds in (("web_lint", "lint", want_lint, GATE_SECONDS),
                                                     ("web_selfhost_api", WEB_SELFHOST_API_SCRIPT, want_selfhost_api,
@@ -799,7 +835,7 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None, skip=fro
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
                     # node --test lists the failing tests last; the first lines are the build's.
                     failing = [line for line in lines if line.lstrip().startswith("✖")]
-                    failed[check_name] = "; ".join((failing or lines)[:5]) or f"exit code {res.returncode}"
+                    failed[check_name] = "\n".join((failing or lines)[:5]) or f"exit code {res.returncode}"
                     tails.extend(lines[-20:])
     return ran, failed, repro, "", "\n".join(tails[-30:]), reused
 
@@ -1287,53 +1323,41 @@ def reusable_web_checks(batch: Path, applied) -> set[str]:
     return reused
 
 
-def gate(cwd=None) -> dict | None:
-    """Run GATE's modules, the internal-word check of the changed files, the extension smoke and code_taste_check
-    --strict in the branch's worktree, then, when they all passed, the conditional web/ checks (minutes, not seconds:
-    a branch that fails a quick check does not wait for them). -> the web checks' record for the queue entry
-    (``web_record`` and ``passed``), None when none ran."""
-    root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
+def word_list(root: Path) -> str:
+    """The deployment's internal-word list (PRIVACY_LIST), '' for none."""
+    return os.environ.get(PRIVACY_ENV) or git("config", "--get", PRIVACY_LIST, cwd=root, check=False).strip()
+
+
+def quick_checks(root: Path, base_ref: str, cwd=None) -> tuple[list[str], dict[str, str], dict[str, str]]:
+    """GATE's modules, the internal-word check of the changed files, the extension smoke and code_taste_check --strict in
+    the worktree ``root`` -> (what ran, what failed: why, the commands that reproduce a failure)."""
     names = [name for name in GATE if (root / "tests" / f"{name}.py").is_file()]
-    taste_script = root / "scripts" / "code_taste_check.py"
-    denylist = os.environ.get(PRIVACY_ENV) or git("config", "--get", PRIVACY_LIST, cwd=root, check=False).strip()
-    web_dir = root / "web"
-    base_ref = f"{REMOTE}/{MAIN}"
-    web_changed, bridge_guard_changed, _ = web_trigger_scope(root, base_ref)
-    if (not names and not taste_script.is_file() and not (denylist and (root / "scripts" / "privacy_check.py").is_file())
-            and not ((web_changed or bridge_guard_changed) and (web_dir / "scripts").is_dir())):
-        return None
     env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))})
     runs = [subprocess.Popen([sys.executable, "-B", "-m", "unittest", name], cwd=root / "tests", env=env,
                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             for name in names]
-    failed: list[str] = []
-    failed_py: list[str] = []
-    repro_cmds: list[str] = []
-    ran_names = list(names)
-
-    def refuse(later=""):
-        repro = f" (reproduce with `{' && '.join(repro_cmds)}`, fix, commit, hand in again)" if repro_cmds else ""
-        raise LandError(f"the hand-in checks failed, nothing was queued{repro}{later}: " + " | ".join(failed))
-
-    ran_privacy, privacy_err, privacy_repro = run_privacy_words(root, base_ref, env, denylist)
+    ran = list(names)
+    failed: dict[str, str] = {}
+    repro: dict[str, str] = {}
+    ran_privacy, privacy_err, privacy_repro = run_privacy_words(root, base_ref, env, word_list(root))
     if ran_privacy:
-        ran_names.append("privacy_check --since")
+        ran.append("privacy_check --since")
         if privacy_err:
-            failed.append(f"privacy_check: {privacy_err}")
-            repro_cmds.append(privacy_repro)
+            failed["privacy_check"] = privacy_err
+            repro["privacy_check"] = privacy_repro
 
     ext_summary, ext_err, _ = run_extension_checks(root, cwd)
     if ext_summary.get("status") != "skipped":
-        ran_names.append(f"extension_smoke({','.join(ext_summary['packages'])})")
+        ran.append(f"extension_smoke({','.join(ext_summary['packages'])})")
         if ext_err:
-            failed.append(f"extension_smoke: {ext_err}")
+            failed["extension_smoke"] = ext_err
 
     ran_taste, taste_err, _ = run_taste_check(root, base_ref, env)
     if ran_taste:
-        ran_names.append("code_taste_check")
+        ran.append("code_taste_check")
         if taste_err:
-            failed.append(f"code_taste_check: {taste_err}")
-            repro_cmds.append(f"python3 -B scripts/code_taste_check.py --base {base_ref} --strict")
+            failed["code_taste_check"] = taste_err
+            repro["code_taste_check"] = f"python3 -B scripts/code_taste_check.py --base {base_ref} --strict"
 
     for name, run in zip(names, runs):
         try:
@@ -1341,46 +1365,211 @@ def gate(cwd=None) -> dict | None:
         except subprocess.TimeoutExpired:
             run.kill()
             out, _ = run.communicate()
-            failed_py.append(name)
-            failed.append(f"{name}: no result in {GATE_SECONDS} s")
-            continue
-        if run.returncode not in (0, 5):  # 5: no tests in it (unittest on Python 3.12+), nothing failed.
-            failed_py.append(name)
+            failed[name] = f"no result in {GATE_SECONDS} s"
+        else:
+            if run.returncode in (0, 5):  # 5: no tests in it (unittest on Python 3.12+), nothing failed.
+                continue
             lines = [line for line in out.splitlines() if line.startswith(("FAIL:", "ERROR:"))]
-            failed.append(f"{name}: " + ("; ".join(lines[:5]) or out.strip().splitlines()[-1:][0] if out.strip() else "failed"))
-    if failed_py:
-        repro_cmds.append("python3 -B scripts/test_map.py run --why ... " + " ".join(f"tests/{n}.py" for n in failed_py))
-    if failed:
-        refuse("; the web checks did not run yet" if web_changed or bridge_guard_changed else "")
+            failed[name] = "\n".join(lines) or (out.strip().splitlines() or ["failed"])[-1]
+        repro[name] = f"python3 -B scripts/test_map.py run --why ... tests/{name}.py"
+    return ran, failed, repro
 
-    web_ran, web_failed, web_repro, web_env_err, _, _ = run_web_checks(root, base_ref)
-    ran_names.extend(web_ran)
-    if web_env_err:
-        failed.append(f"web_env: {web_env_err}")
-    for check_name, detail in web_failed.items():
-        failed.append(f"{check_name}: {detail}")
-        if check_name in web_repro:
-            repro_cmds.append(web_repro[check_name])
+
+def told(failed: dict[str, str]) -> str:
+    """``failed`` (name: why, a line each) in one line for a hand-in or a check that did not pass."""
+    parts = []
+    for name, why in failed.items():
+        lines = why.splitlines()
+        more = f" …and {len(lines) - FAILED_SHOWN} more" if len(lines) > FAILED_SHOWN else ""
+        parts.append(f"{name}: {'; '.join(lines[:FAILED_SHOWN])}{more}")
+    return " | ".join(parts)
+
+
+def gate(cwd=None) -> dict | None:
+    """Run ``quick_checks`` in the branch's worktree, then, when they all passed, the conditional web/ checks (minutes, not
+    seconds: a branch that fails a quick check does not wait for them). -> the web checks' record for the queue entry
+    (``web_record`` and ``passed``), None when none ran."""
+    root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
+    base_ref = f"{REMOTE}/{MAIN}"
+    web_changed, bridge_guard_changed, _ = web_trigger_scope(root, base_ref)
+    if (not any((root / "tests" / f"{name}.py").is_file() for name in GATE)
+            and not (root / "scripts" / "code_taste_check.py").is_file()
+            and not (word_list(root) and (root / "scripts" / "privacy_check.py").is_file())
+            and not ((web_changed or bridge_guard_changed) and (root / "web" / "scripts").is_dir())):
+        return None
+
+    def refuse(failed, repro, later=""):
+        again = f" (reproduce with `{' && '.join(repro.values())}`, fix, commit, hand in again)" if repro else ""
+        raise LandError(f"the hand-in checks failed, nothing was queued{again}{later}: {told(failed)}")
+
+    ran, failed, repro = quick_checks(root, base_ref, cwd)
     if failed:
-        refuse()
-    print(f"hand-in checks passed: {', '.join(ran_names)}", flush=True)
+        refuse(failed, repro, "; the web checks did not run yet" if web_changed or bridge_guard_changed else "")
+    web_ran, web_failed, web_repro, web_env_err, _, _ = run_web_checks(root, base_ref)
+    if web_env_err:
+        web_failed = {"web_env": web_env_err, **web_failed}
+    if web_failed:
+        refuse(web_failed, {name: command for name, command in web_repro.items() if name in web_failed})
+    print(f"hand-in checks passed: {', '.join(ran + web_ran)}", flush=True)
     return {**web_record(root), "passed": web_ran} if web_ran else None
 
 
-def submit(why: str, wait_seconds: int, cwd=None, spawn=True) -> int:
-    state, name = home(cwd), current_name(cwd)
+def committed(cwd=None) -> str:
+    """The branch's commit, everything in its worktree committed (the map aside), after fetching main."""
     dirty = [line for line in git("status", "--porcelain", cwd=cwd).splitlines() if line[3:] != MAP]
     if dirty:
         raise LandError("uncommitted changes (commit them first): " + "; ".join(dirty[:5]))
     git("fetch", "-q", REMOTE, MAIN, cwd=cwd)
-    commit = git("rev-parse", "HEAD", cwd=cwd).strip()
+    return git("rev-parse", "HEAD", cwd=cwd).strip()
+
+
+def words_digest(root: Path) -> str:
+    """What the internal-word list says now, '' for none: a check that passed another list is run again."""
+    path = word_list(root)
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest() if path and Path(path).is_file() else ""
+
+
+@contextlib.contextmanager
+def checkout_at(state: Path, commit: str, cwd=None):
+    """A throwaway worktree on ``commit``, to see what fails there without the branch."""
+    path = Path(tempfile.mkdtemp(prefix="main-", dir=state / CHECKS))
+    try:
+        git("worktree", "add", "-q", "--detach", "-f", str(path), commit, cwd=cwd)
+        yield path
+    finally:
+        git("worktree", "remove", "--force", str(path), cwd=cwd, check=False)
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def split_failures(here: dict[str, str], there: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """``here`` (name: why) without what fails ``there`` too -> (it, what was taken out). Tests are compared one by one
+    (their names are the lines of why), another check as one."""
+    left, taken = {}, []
+    for name, why in here.items():
+        if name not in there:
+            left[name] = why
+        elif name not in (*GATE, *WEB_TEST_CHECKS):
+            taken.append(name)
+        else:
+            known = set(there[name].splitlines())
+            taken += [line for line in why.splitlines() if line in known]
+            if new := [line for line in why.splitlines() if line not in known]:
+                left[name] = "\n".join(new)
+    return left, taken
+
+
+def check_quick(root: Path, fork: str, state: Path, cwd=None) -> dict:
+    """``check``'s part "quick": what a hand-in runs first (``quick_checks``)."""
+    ran, failed, repro = quick_checks(root, f"{REMOTE}/{MAIN}", cwd)
+    # The word and taste checks look at what the branch changed: what they find is never main's.
+    own = {name: why for name, why in failed.items() if name in (*GATE, "extension_smoke")}
+    mains: list[str] = []
+    if own:
+        with checkout_at(state, fork, cwd) as main:
+            left, mains = split_failures(own, quick_checks(main, fork, cwd)[1])
+        failed = {name: left.get(name, why) for name, why in failed.items() if name in left or name not in own}
+    return {"ran": ran, "failed": failed, "repro": {name: repro[name] for name in failed if name in repro},
+            "mains_own": mains}
+
+
+def check_tests(root: Path, fork: str, state: Path, cwd=None) -> dict:
+    """``check``'s part "tests": the test modules the branch's changes select, never the full suite (the batch runs it)."""
+    why = f"送审前检查：{git('log', '-1', '--format=%s', cwd=root).strip()}"
+    passed, failed, tail = suite(root, why, diff=fork, ledger=CHECK_LEDGER, never_full=True)
+    if passed or not failed:  # Red without a test's name (a crash before any test): only the output tells.
+        why_red = {} if passed else {"tests": "\n".join(tail.splitlines()[-FAILED_SHOWN:])}
+        return {"ran": ["affected tests"], "failed": why_red, "repro": {}, "mains_own": []}
+    on_main = set()
+    with checkout_at(state, fork, cwd) as main:
+        if paths := [path for path in modules(failed) if (main / path).is_file()]:
+            on_main = suite(main, f"{why}：main 本身", paths, ledger=CHECK_LEDGER, never_full=True)[1]
+    left, chance = sorted(failed - on_main), []
+    if left and len(modules(left)) <= RETRIED < len(modules(failed)):  # Not run again there: main's own were too many.
+        again = suite(root, f"{why}：扣掉 main 的再跑一次", modules(left), ledger=CHECK_LEDGER, never_full=True)[1]
+        left, chance = [test for test in left if test in again], [test for test in left if test not in again]
+    return {"ran": ["affected tests"], "failed": {"tests": "\n".join(left)} if left else {},
+            "repro": {"tests": f"python3 -B scripts/test_map.py run --why ... {' '.join(modules(left))}"} if left else {},
+            "mains_own": sorted(failed & on_main), "flaky": chance}
+
+
+def check_web(root: Path, fork: str, state: Path, cwd=None) -> dict:
+    """``check``'s part "web": the hand-in's web checks, with every web test file. What fails runs once more, as
+    test_map.py does with a few failed modules, then where the branch left main."""
+    base_ref = f"{REMOTE}/{MAIN}"
+    ran, failed, repro, env_err, _, _ = run_web_checks(root, base_ref, every=True)
+    if env_err:
+        return {"ran": ran, "failed": {"web_env": env_err}, "repro": {}, "mains_own": []}
+    first, mains = failed, []
+    if first:
+        failed = run_web_checks(root, base_ref, only=set(first), every=True)[1]
+    red = set(failed)
+    if red:
+        with checkout_at(state, fork, cwd) as main:
+            failed, mains = split_failures(failed, run_web_checks(main, fork, only=red, every=True)[1])
+    return {"ran": ran, "failed": failed, "repro": {name: repro[name] for name in failed}, "mains_own": mains,
+            "flaky": [name for name in first if name not in red],
+            "web_checks": {**web_record(root), "passed": [name for name in ran if name not in red]} if ran else None}
+
+
+def passed_check(state: Path, root: Path, commit: str) -> dict | None:
+    """What ``check`` kept of ``commit`` when it passed with the internal-word list as it is now, else None."""
+    kept = read(state / CHECKS / f"{commit}.json")
+    return kept if kept and kept["state"] == PASSED and kept["words"] == words_digest(root) else None
+
+
+def check(cwd=None) -> int:
+    """Before review: what a hand-in checks, the tests the branch's changes select, and all of web/'s when it changed
+    web/. -> 0 passed, 1 not. Kept by commit (CHECKS) part by part, so a run cut short goes on where it stopped and a part
+    that passed is not run again. Every part runs whatever the ones before found: one run names all there is to fix."""
+    state = home(cwd)
+    root = Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip())
+    commit = committed(cwd)
+    fork = git("merge-base", f"{REMOTE}/{MAIN}", commit, cwd=cwd).strip()
+    if fork == commit:
+        raise LandError(f"nothing to check: {REMOTE}/{MAIN} has every commit of this branch")
+    path, words = state / CHECKS / f"{commit}.json", words_digest(root)
+    kept = read(path) or {}
+    same = (kept.get("fork"), kept.get("words")) == (fork, words)
+    parts = {name: part for name, part in kept["parts"].items() if not part["failed"]} if same else {}
+    for name, run in (("quick", check_quick), ("tests", check_tests), ("web", check_web)):
+        if name in parts:
+            print(f"{name}: passed on {commit[:8]} before, not run again", flush=True)
+        else:
+            began = time.monotonic()
+            part = run(root, fork, state, cwd)
+            parts[name] = {**part, "seconds": round(time.monotonic() - began)}
+            found = f"FAILED {told(part['failed'])}" if part["failed"] else "passed" if part["ran"] else "nothing to run"
+            print(f"{name}: {found} ({parts[name]['seconds']} s)", flush=True)
+        failed = {key: why for part in parts.values() for key, why in part["failed"].items()}
+        done = PASSED if len(parts) == 3 else UNFINISHED
+        write(path, {"commit": commit, "fork": fork, "words": words, "at": now(),
+                     "state": NOT_PASSED if failed else done, "failed": list(failed), "parts": parts})
+    for name, words_of in (("mains_own", "fails where the branch left main too, not held against it"),
+                           ("flaky", "failed once and passed when run again")):
+        if named := [item for part in parts.values() for item in part.get(name, ())]:
+            print(f"{words_of}: {', '.join(named)}")
+    if failed:
+        repro = [command for part in parts.values() for command in part["repro"].values()]
+        print(f"check FAILED on {commit[:8]}: {', '.join(failed)}. Fix, commit and run it again"
+              + (f"; to reproduce: {' && '.join(repro)}" if repro else ""))
+        return 1
+    print(f"check passed on {commit[:8]}: ready for review; submit takes this result for the same commit")
+    return 0
+
+
+def submit(why: str, wait_seconds: int, cwd=None, spawn=True) -> int:
+    state, name = home(cwd), current_name(cwd)
+    commit = committed(cwd)
     entry = {"name": name, "branch": git("rev-parse", "--abbrev-ref", "HEAD", cwd=cwd).strip(), "commit": commit,
              "why": why, "at": now(), "worktree": str(Path(cwd or os.getcwd()).resolve())}
     if git("rev-list", "--merges", f"{REMOTE}/{MAIN}..HEAD", cwd=cwd).strip():
         raise LandError("the branch has merge commits: rebase it on origin/main instead")
     if not own_commits(entry, f"{REMOTE}/{MAIN}", cwd):
         raise LandError(f"nothing to land: {name} has no commit that {REMOTE}/{MAIN} lacks")
-    web_checks = gate(cwd)
+    checked = passed_check(state, Path(git("rev-parse", "--show-toplevel", cwd=cwd).strip()), commit)
+    if checked:
+        print(f"checked before review at {checked['at']}: the hand-in checks do not run again on {commit[:8]}", flush=True)
+    web_checks = checked["parts"]["web"].get("web_checks") if checked else gate(cwd)
     if web_checks:  # The driver does not run these again on the same inputs (reusable_web_checks).
         entry["web_checks"] = web_checks
     with queue_lock(state):
@@ -1436,6 +1625,7 @@ def status(cwd=None) -> int:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("check", help="before review: the hand-in checks and the tests this branch's changes select")
     hand_in = commands.add_parser("submit", help="hand this worktree's branch in and wait for its batch")
     hand_in.add_argument("--why", required=True, help="what the branch changes (goes to the ledger)")
     hand_in.add_argument("--wait", type=int, default=WAIT, help=f"seconds to wait for the result (default {WAIT})")
@@ -1446,6 +1636,8 @@ def main(argv=None) -> int:
     commands.add_parser("drive", help="run the queue's batches until it is empty (submit starts this)")
     args = parser.parse_args(argv)
     try:
+        if args.command == "check":
+            return check()
         if args.command == "submit":
             return submit(args.why, args.wait)
         if args.command == "wait":

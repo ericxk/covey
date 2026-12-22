@@ -403,11 +403,32 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(selected(data, {path: None}, kept, tested)[:2], ({"test_b", "test_c"}, []))
 
     def test_an_old_format_map_selects_the_full_suite_and_asks_for_a_rebuild(self):
-        args = SimpleNamespace(paths=["covey/app/x.py"], diff=None)
+        args = SimpleNamespace(paths=["covey/app/x.py"], diff=None, no_full=False)
         state = {"modules": {"test_a": 1}, "tests": "t", "sources": []}
         with redirect_stderr(io.StringIO()) as err:
             self.assertIsNone(test_map.choose(args, {"built_at": "abc", "modules": {}}, state))
         self.assertIn("format 1, this script writes 2 (rebuild: build)", err.getvalue())
+
+    def test_no_full_names_what_only_a_full_run_covers_and_runs_the_rest(self):
+        data = {"version": test_map.VERSION, "built_at": "abc", "modules": {"test_a": 1, "test_b": 1}, "tests": "t",
+                "sources": [], "files": {}}
+        state = {"modules": {"test_a": 1, "test_b": 1}, "tests": "t", "sources": []}
+        args = SimpleNamespace(paths=["covey/app/x.py", "tool.bin"], diff=None, no_full=True)
+        with mock.patch.object(test_map, "affected", return_value=({"test_a"}, ["tool.bin"])), \
+                mock.patch.object(test_map, "guards", return_value={"test_b"}), \
+                redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(test_map.choose(args, data, state), ["test_a", "test_b"])
+            args.no_full = False
+            self.assertIsNone(test_map.choose(args, data, state))
+            args.no_full = True
+            self.assertEqual(test_map.choose(args, None, state), ["test_b"])  # No map to choose by: the guards.
+        self.assertIn("# left to a full run, no test module maps to: tool.bin\n", err.getvalue())
+        self.assertIn("# full suite, no test module maps to: tool.bin\n", err.getvalue())
+        self.assertIn("# left to a full run, no map to choose by: no map (rebuild: build)\n", err.getvalue())
+        with mock.patch("sys.argv", ["test_map.py", "run", "--full", "--no-full", "--why", "w"]), \
+                redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            test_map.main()
+        self.assertIn("--full takes no --diff, --no-full or paths", err.getvalue())
 
 
 class ScanCacheTest(unittest.TestCase):

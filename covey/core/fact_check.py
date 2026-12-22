@@ -1,7 +1,7 @@
-"""A turn's reply looked at against what is there, without a model (实查): the files it names, the commits it names and
-the tests it says passed, in about BUDGET seconds once the turn has ended. The finding goes on the job's record (``FIELD``);
-when something the reply says was not found it goes into the log too, and ``note`` puts it in one line the owner sees under
-the reply (app/turns/turn_delivery.py texts) and the lead in the turn's 专项回执 (app/project/project_loop.py end_receipt).
+"""A turn's reply looked at against what is there, without a model (实查): the files it names, the commits it names, the
+tests it says passed and whether the commits it delivers were checked before review, in about BUDGET seconds once the
+turn has ended. The finding goes on the job's record (``FIELD``); when something the reply says was not found it goes
+into the log too, and ``note`` puts it in one line the owner sees under the reply (app/turns/turn_delivery.py texts) and the lead in the turn's 专项回执 (app/project/project_loop.py end_receipt).
 The reply that goes out is never held back for it, its saved text unchanged (a working turn's may have been sent back
 once before, see 实查退回 below).
 
@@ -21,13 +21,16 @@ once before, see 实查退回 below).
   "需要测试全部通过", "测试通过环境变量控制" or "全量下载并通过校验") and no command of the turn ran tests (``TEST_RUN``, an
   acceptance script and the repository's checks too). A turn that passes on others' results (a lead's wake-up, the
   Bridge's wake-up of a topic: core/turn_source.py WAKE, BRIDGE_WAKE) is not held to it.
+- 送审前检查: a commit the checkpoint delivers, in a repository with that check, that nothing says passed
+  (core/land_checks.py ``unchecked``). The delivery is the turn's own whoever woke it, so a woken topic is held to it.
 
 ``check`` stops looking when the budget is spent and says so (``cut``); a device's turn is looked at for its tests only
 (its files and repositories are not on this machine).
 
-实查退回: a working turn's reply is looked at once more before it goes out, for two contradictions only (``SENT_BACK``):
-tests it says passed that no command ran, and a relative path here that is nowhere. ``send_back`` finds them (no model,
-no git, waited for BUDGET seconds at most), only for a turn that changed a file (``working``, ``wrote``: told from its
+实查退回: a working turn's reply is looked at once more before it goes out, for three things only (``SENT_BACK``): tests it
+says passed that no command ran, a relative path here that is nowhere, and a delivered commit that was not checked.
+``send_back`` finds them (no model; git only for the last, asked when the checkpoint delivers a commit; waited for BUDGET
+seconds at most, HOLD with such a commit), only for a turn that changed a file (``working``, ``wrote``: told from its
 steps alone, before anything is read from disk; a turn that only wrote its plans into the topic's outputs is let go
 once that is read), and app/turns/fact_bounce.py runs the turn once more on its session, told what to fix. Whatever
 the second run ends with, the look above still runs on the reply that goes out.
@@ -42,8 +45,9 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import home, topic_repos, turn_source
+from covey.core import home, land_checks, topic_repos, turn_source
 from covey.core.background import FACT_CHECK, FACT_SEND_BACK
+from covey.core.checkpoint import HEX, checkpoint_delivery, delivery_commits, read_checkpoint
 from covey.core.jobs import housekeep_job_record, job_key
 from covey.core.reply_check import strip_code
 from covey.core.topics import read_topic
@@ -112,12 +116,13 @@ PASSED_THEN = re.compile(r"[ \t]*(?:$|\n|[^\sA-Za-z0-9\u4e00-\u9fff]|[了啦啊�
 ESCAPED = re.compile(r"\\([`*_\[\]\\])")  # A step's detail is kept with Markdown's escapes (core/text.py safe_text).
 # ... and html.escape's, undone in this order (&amp; last): a plain replace, as a script fed to a command has thousands.
 ENTITIES = (("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'), ("&#x27;", "'"), ("&amp;", "&"))
-TESTS, FILES = "tests", "files"  # What a reply is sent back for (``SendBack.reasons``), in this order.
+TESTS, FILES, CHECKS = "tests", "files", "checks"  # What a reply is sent back for (``SendBack.reasons``), in this order.
 # What a working turn's reply goes back for once before it goes out (实查退回), of the contradictions ``check`` finds: tests
-# it says passed that no command ran, a relative path here that is nowhere. Not a commit git does not know (it may be on
-# a remote or in a clone the turn did not name) nor an absolute path (it may be another machine's): those are only noted.
+# it says passed that no command ran, a relative path here that is nowhere, a delivered commit not checked before review.
+# Not a commit git does not know (it may be on a remote or in a clone the turn did not name) nor an absolute path (it may
+# be another machine's): those are only noted.
 # () sends nothing back, every finding only noted under the reply as before.
-SENT_BACK = (TESTS, FILES)
+SENT_BACK = (TESTS, FILES, CHECKS)
 BOUNCE_FIELD = "fact_bounce"  # A job record's (and a job's): {"reasons": what it went back for, "how": what came of it}.
 # What of a command's words the shell does not run as its own, for ``wrote``: a heredoc's body (the lines after
 # ``<<EOF``, ``<<'EOF'`` or ``<<\EOF`` up to the line that is ``EOF``, tabs before it only after ``<<-``: a script fed to
@@ -131,10 +136,11 @@ COMPARED = re.compile(r"\[\[.*?\]\]|\(\(.*?\)\)|(?<=[-=])>|>(?==)")
 @dataclass(frozen=True)
 class SendBack:
     """What a working turn's reply is sent back for (``hard``): ``reasons``, of SENT_BACK in its order; ``files``, the
-    relative paths here that are nowhere (FILES)."""
+    relative paths here that are nowhere (FILES); ``commits``, the delivered ones not checked before review (CHECKS)."""
 
     reasons: tuple[str, ...]
     files: tuple[str, ...] = ()
+    commits: tuple[str, ...] = ()
 
     def prompt(self) -> str:
         """What the turn is told: each contradiction and how to set it right, then that its reply is written again whole."""
@@ -145,14 +151,25 @@ class SendBack:
         if FILES in self.reasons:
             fix.append(f"回复提到的 {'、'.join(f'`{path}`' for path in self.files)} 在工作目录和相关仓库里都找不到，"
                        "这一轮也没读写过：核对路径，改成真实的路径，或者删掉。")
+        if CHECKS in self.reasons:
+            fix.append(f"交付里的提交 {_shown(self.commits)} 没有送审前检查的通过记录：在它的工作区里前台跑 "
+                       "`python3 -B scripts/land.py check`（命令超时给到 600 秒，没跑完就再跑一次，会接着跑），"
+                       "没过的修好、提交、再跑，检查点和回复里的提交号换成通过的那个；"
+                       "确实过不了就照实写哪一项没过、为什么。")
         return ("[Bridge 退回实查] 这一轮的回复还没发给用户。不调模型对过这一轮的执行记录和本机文件，有对不上的地方：" + "".join(fix)
                 + "检查点里写了同样说法的一并改；改好后把这一轮的最终回复完整写一遍：它会替换刚才那条发给用户。")
 
     @property
     def note(self) -> str:
         """The task card's line while the turn sets it right."""
-        why = "、".join({TESTS: "说测试通过但这一轮没跑测试", FILES: "提到的文件本机没找到"}[reason] for reason in self.reasons)
+        why = "、".join({TESTS: "说测试通过但这一轮没跑测试", FILES: "提到的文件本机没找到",
+                        CHECKS: "交付的提交没过送审前检查"}[reason] for reason in self.reasons)
         return f"交付前实查有对不上的（{why}），先退回核对一次，改好再发给你"
+
+
+def _shown(commits) -> str:
+    """Commit ids as the owner and the turn are told them: eight characters each."""
+    return "、".join(f"`{commit[:8]}`" for commit in commits)
 
 
 def _named(prose: str) -> tuple[list[str], list[str]]:
@@ -252,17 +269,18 @@ def _said(trace):
 
 
 def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool = False, relayed: bool = False,
-          commits: bool = True, budget: float = BUDGET) -> dict:
+          commits: bool = True, unchecked=(), budget: float = BUDGET) -> dict:
     """What ``reply`` says that was not found: {"files": {"named", "unfound"}, "commits": {"named", "unknown"},
-    "tests": {"claimed", "ran"}, "cut", "ms"}, every key there; {} when it names nothing this looks at. ``trace``: the
-    turn's ToolTrace, ``repos``: the directories of the repositories the topic uses, ``relayed``: the turn passes on
-    others' results (its claims of tests are not looked at), ``commits``: False leaves its commit ids alone (no git)."""
+    "tests": {"claimed", "ran"}, "checks": {"unchecked"}, "cut", "ms"}, every key there; {} when it names nothing this
+    looks at. ``trace``: the turn's ToolTrace, ``repos``: the directories of the repositories the topic uses, ``relayed``:
+    the turn passes on others' results (its claims of tests are not looked at), ``commits``: False leaves its commit ids
+    alone (no git), ``unchecked``: the delivered commits not checked before review (``_unchecked``)."""
     started = time.monotonic()
     prose = URL.sub(" ", strip_code(str(reply or "")))
     paths, named = _named(prose)
     named = named if commits else []
     claimed = not relayed and _claims(prose)
-    if not (paths or named or claimed):
+    if not (paths or named or claimed or unchecked):
         return {}
     said = list(_said(trace))
     details = " ".join(text for _, _, text in said)
@@ -272,7 +290,7 @@ def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool =
                 if title in topic_repos.COMMAND_TITLES and title != CHECKPOINT_STEP and status != "failed"]
     ran = any(TEST_RUN.search(command) or _node_test(command) or (command.endswith("…") and RAN_SAID.search(purpose))
               for purpose, command in commands)
-    found: dict = {"tests": {"claimed": claimed, "ran": ran}, "cut": False}
+    found: dict = {"tests": {"claimed": claimed, "ran": ran}, "checks": {"unchecked": list(unchecked)}, "cut": False}
     if device:
         paths, named = [], []
     roots = [Path(root) for root in dict.fromkeys(filter(None, (workdir, *repos))) if Path(root).is_dir()]
@@ -309,9 +327,14 @@ def check(reply: str, *, trace=None, workdir: str = "", repos=(), device: bool =
     return found
 
 
+def _left_unchecked(found: dict) -> list[str]:
+    """The delivered commits a ``check`` result says were not checked (a record from before this was looked at: none)."""
+    return found.get("checks", {}).get("unchecked", [])
+
+
 def doubtful(found: dict) -> bool:
     """Whether ``check`` (a non-empty result) found something the reply says that it could not back."""
-    return bool(found["files"]["unfound"] or found["commits"]["unknown"]
+    return bool(found["files"]["unfound"] or found["commits"]["unknown"] or _left_unchecked(found)
                 or (found["tests"]["claimed"] and not found["tests"]["ran"]))
 
 
@@ -327,18 +350,24 @@ def note(found: dict) -> str:
             parts.append(words.format("、".join(f"`{item}`" for item in shown) + (" 等" if len(named) > NOTED else " ")))
     if found["tests"]["claimed"] and not found["tests"]["ran"]:
         parts.append("说测试通过了，但这一轮没跑过测试命令")
+    if _left_unchecked(found):
+        parts.append(f"交付的提交 {_shown(_left_unchecked(found))} 没有送审前检查的通过记录")
     return f"（实查提醒：{'；'.join(parts)}，请再核对一下。）"
 
 
-def hard(found: dict) -> SendBack | None:
+def hard(found: dict, delivery_only: bool = False) -> SendBack | None:
     """The SendBack of a ``check`` result ``found`` ({} too): the SENT_BACK contradictions it has, None for none. Of the
-    paths not found only the relative ones count: an absolute path may be named for another machine."""
+    paths not found only the relative ones count: an absolute path may be named for another machine. ``delivery_only``: a
+    turn that passes on others' results goes back for its own delivery alone."""
     if not found:
         return None
     files = tuple(path for path in found["files"]["unfound"] if not path.startswith("/"))
-    hits = {TESTS: found["tests"]["claimed"] and not found["tests"]["ran"], FILES: bool(files)}
-    reasons = tuple(reason for reason in SENT_BACK if hits[reason])
-    return SendBack(reasons, files if FILES in reasons else ()) if reasons else None
+    commits = tuple(_left_unchecked(found))
+    hits = {TESTS: found["tests"]["claimed"] and not found["tests"]["ran"], FILES: bool(files), CHECKS: bool(commits)}
+    reasons = tuple(reason for reason in SENT_BACK if hits[reason] and (reason == CHECKS or not delivery_only))
+    if not reasons:
+        return None
+    return SendBack(reasons, files if FILES in reasons else (), commits if CHECKS in reasons else ())
 
 
 def _run_words(detail: str) -> str:
@@ -429,21 +458,29 @@ def _scope(ctx, job, topic: dict) -> dict | None:
     asked = topic_repos.requests(task_dir) if task_dir else []  # Each with the repository's path and its worktree.
     repos = [topic_repos.where(repo) for repo in (*topic_repos.of_topic(topic), *map(topic_repos.from_dict, asked)) if repo]
     return {"workdir": str(getattr(ctx, "workdir", "") or ""), "repos": repos, "device": bool(getattr(ctx, "device", "")),
-            "relayed": _relayed(job)}
+            "relayed": turn_source.kind(job) in (turn_source.WAKE, turn_source.BRIDGE_WAKE)}
 
 
-def _relayed(job) -> bool:
-    """Whether ``job``'s turn passes on others' results: a lead's wake-up, the Bridge's wake-up of a topic."""
-    return turn_source.kind(job) in (turn_source.WAKE, turn_source.BRIDGE_WAKE)
+def _delivered(job) -> list[str]:
+    """The commits the checkpoint of ``job``'s turn delivers; none for a lead's wake-up, whose reply sums up its topics'."""
+    if not job.checkpoint_path or turn_source.kind(job) == turn_source.WAKE:
+        return []
+    delivery = checkpoint_delivery(read_checkpoint(Path(job.checkpoint_path)))
+    return [commit for commit in delivery_commits(delivery) if HEX.fullmatch(commit)]
+
+
+def _unchecked(commits: list[str], scope: dict) -> tuple[str, ...]:
+    """Those of ``commits`` (``_delivered``) not checked before review (core/land_checks.py); none on a device (its
+    repositories are not on this machine)."""
+    return tuple(land_checks.unchecked(scope["repos"], commits)) if commits and not scope["device"] else ()
 
 
 def working(ctx, job, log) -> dict | None:
     """A copy of the steps of ``job``'s turn (``_steps``) when its reply may be sent back for what it says (实查退回):
-    SENT_BACK is not empty, the turn ran on this machine, does not pass on others' results, and changed a file outside
-    the Bridge's state (``wrote``; its outputs directory is known only from disk, ``send_back``); None otherwise. Only
-    the turn's own steps are read, nothing on disk: a question answered, a look around or a plan costs no more than
-    this."""
-    if not SENT_BACK or getattr(ctx, "device", "") or _relayed(job):
+    SENT_BACK is not empty, the turn ran on this machine, is no lead's wake-up, and changed a file outside the Bridge's
+    state (``wrote``; its outputs directory is known only from disk, ``send_back``); None otherwise. Only the turn's own
+    steps are read, nothing on disk: a question answered, a look around or a plan costs no more than this."""
+    if not SENT_BACK or getattr(ctx, "device", "") or turn_source.kind(job) == turn_source.WAKE:
         return None
     try:
         steps = _steps(job)
@@ -456,9 +493,16 @@ def working(ctx, job, log) -> dict | None:
 def send_back(ctx, job, reply: str, steps: dict, log) -> SendBack | None:
     """The SendBack of ``job``'s reply before it goes out (app/turns/fact_bounce.py; ``steps``: ``working``'s), None when
     it goes as it is: a 代答 topic's, one whose files changed are all in the topic's outputs directory (a plan or a draft
-    written there: ``wrote``), or ``check`` finds nothing ``hard``. The look is ``check``'s without the commits (no git),
-    in a thread of its own (FACT_SEND_BACK) waited for BUDGET seconds at most: one that failed or did not finish by then
-    sends nothing back, logged, and the note after the turn still says what it finds."""
+    written there: ``wrote``), or ``check`` finds nothing ``hard``. The look is ``check``'s without the commits the reply
+    names (no git), in a thread of its own (FACT_SEND_BACK) waited for BUDGET seconds at most, HOLD when git is asked
+    about a commit the checkpoint delivers: one that failed or did not finish by then sends nothing back, logged, and the
+    note after the turn still says what it finds. A turn that passes on others' results (the Bridge's wake-up of a topic)
+    goes back for its own delivery alone."""
+    try:
+        commits = _delivered(job)
+    except Exception as exc:  # noqa: BLE001 - as ``look_hard``'s: the rest is looked at all the same
+        log(f"fact send-back of job #{job.job_id} without its delivery: {type(exc).__name__}")
+        commits = []
 
     def look_hard():
         try:
@@ -466,14 +510,17 @@ def send_back(ctx, job, reply: str, steps: dict, log) -> SendBack | None:
             scope = _scope(ctx, job, topic)
             if scope is None or not wrote(steps, scope["workdir"], (home.outputs_for(ctx, topic), ctx.state_dir)):
                 return None
-            return hard(check(reply, trace=steps, commits=False, **scope))
+            found = check(reply, trace=steps, commits=False, unchecked=_unchecked(commits, scope), **scope)
+            return hard(found, delivery_only=scope["relayed"])
         except Exception as exc:  # noqa: BLE001 - a look at the reply; the reply goes as it is
             log(f"fact send-back of job #{job.job_id} skipped: {type(exc).__name__}")
             return None
 
-    sent = _within(look_hard, BUDGET, log, f"fact send-back of job #{job.job_id}", "the reply goes as it is", FACT_SEND_BACK)
+    sent = _within(look_hard, HOLD if commits else BUDGET, log, f"fact send-back of job #{job.job_id}",
+                   "the reply goes as it is", FACT_SEND_BACK)
     if sent is not None:
-        log(f"fact send-back job=#{job.job_id} reasons={','.join(sent.reasons)} files={list(sent.files)}")
+        log(f"fact send-back job=#{job.job_id} reasons={','.join(sent.reasons)} files={list(sent.files)}"
+            + (f" unchecked={list(sent.commits)}" if sent.commits else ""))
     return sent
 
 
@@ -495,13 +542,13 @@ def look(ctx, job, reply: str, log, steps) -> str:
     for none). Logs and returns '' when it cannot, and for a 代答 topic's (``_scope``)."""
     try:
         scope = _scope(ctx, job, read_topic(ctx))
-        found = check(reply, trace=steps, **scope) if scope is not None else {}
+        found = check(reply, trace=steps, unchecked=_unchecked(_delivered(job), scope), **scope) if scope is not None else {}
         if not found:
             return ""
         housekeep_job_record(ctx.state_dir, job_key(job.message_id, job.job_id), **{FIELD: found})
         if doubtful(found):
             log(f"fact check job=#{job.job_id} unfound={found['files']['unfound']} unknown={found['commits']['unknown']} "
-                f"tests={found['tests']} ms={found['ms']}")
+                f"tests={found['tests']} unchecked={found['checks']['unchecked']} ms={found['ms']}")
         return note(found)
     except Exception as exc:  # noqa: BLE001 - a look at the reply; the turn's delivery never waits on it
         log(f"fact check of job #{job.job_id} skipped: {type(exc).__name__}")

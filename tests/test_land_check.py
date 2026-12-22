@@ -1,0 +1,205 @@
+"""送审前检查: scripts/land.py ``check`` on tests/test_land.py's throwaway repositories, and what the Bridge reads of its
+records (covey/core/land_checks.py)."""
+
+import contextlib
+import io
+import json
+import unittest
+from unittest import mock
+
+from test_land import LandCase, land, run  # First: it puts the repository on sys.path.
+from covey.core import land_checks
+
+GATE_TEST = "import unittest\n\n\nclass G(unittest.TestCase):\n"  # A stand-in for a module of land.py's GATE.
+WEB_TEST = "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport fs from 'node:fs';\n"
+
+
+def fails(*names):
+    return GATE_TEST + "".join(f"    def test_{name}(self):\n        self.fail('no')\n\n" for name in names)
+
+
+class CheckCase(LandCase):
+    def check(self, where):
+        """``land.py check`` in ``where`` -> (its exit code, what it printed)."""
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = land.check(cwd=where)
+        return code, out.getvalue()
+
+    def head(self, where):
+        return run("rev-parse", "HEAD", cwd=where).strip()
+
+    def record(self, where):
+        return land.read(land.home(self.clone) / "checks" / f"{self.head(where)}.json")
+
+    def main_with(self, message="main moves", **files):
+        self.commit(self.clone, message, **files)
+        run("push", "-q", "origin", "main", cwd=self.clone)
+
+
+class CheckTest(CheckCase):
+    def test_a_branch_that_passes_is_kept_by_its_commit_and_neither_checked_nor_gated_again(self):
+        where = self.topic("a", **{"x.txt": "x\n"})
+        fork = run("rev-parse", "origin/main", cwd=self.clone).strip()
+        code, out = self.check(where)
+        self.assertEqual((code, self.record(where)["state"]), (0, "passed"), out)
+        # The modules its changes select, in a ledger of its own: never the full suite, never the driver's ledger.
+        ledger = str(land.home(self.clone) / land.CHECK_LEDGER)
+        self.assertEqual(self.map_calls(), [(["run", "--force", "--no-full", "--diff", fork], ledger)])
+        self.assertNotEqual(land.CHECK_LEDGER, land.LEDGER)
+        code, out = self.check(where)
+        self.assertEqual((code, len(self.map_calls())), (0, 1))
+        self.assertIn("tests: passed on", out)
+        with mock.patch.object(land, "gate", side_effect=AssertionError("the hand-in checks ran again")):
+            self.hand_in(where)
+        self.assertEqual([entry["name"] for entry in land.queued(land.home(self.clone))], ["topic-a"])
+        self.commit(where, "one more", **{"y.txt": "y\n"})  # Another commit: nothing is known of it.
+        with mock.patch.object(land, "gate", return_value=None) as gate:
+            self.hand_in(where)
+        gate.assert_called_once()
+
+    def test_one_run_names_all_there_is_to_fix_and_the_next_runs_only_what_did_not_pass(self):
+        where = self.topic("a", breaks_foo="", **{"tests__test_glossary.py": fails("no_topic_numbers")})
+        code, out = self.check(where)
+        kept = self.record(where)
+        self.assertEqual((code, kept["state"], kept["failed"]), (1, "failed", ["test_glossary", "tests"]), out)
+        self.assertIn("test_no_topic_numbers", kept["parts"]["quick"]["failed"]["test_glossary"])
+        self.assertEqual(kept["parts"]["tests"]["failed"]["tests"], "test_foo.C.test_y")
+        self.assertIn("check FAILED on", out)
+        self.assertIn("run --why ... tests/test_foo.py", out)
+        with mock.patch.object(land, "check_web", side_effect=AssertionError("it passed")), \
+                mock.patch.object(land, "check_quick", return_value={"ran": ["x"], "failed": {}, "repro": {}, "mains_own": []}):
+            self.assertEqual(self.check(where)[0], 1)
+        self.assertEqual(self.record(where)["failed"], ["tests"])
+        with self.assertRaisesRegex(land.LandError, "hand-in checks failed.*test_glossary"):  # A hand-in runs its own then.
+            land.submit("why", 0, cwd=where, spawn=False)
+
+    def test_what_fails_where_the_branch_left_main_is_named_and_not_held_against_it(self):
+        self.main_with(breaks_old="", **{"tests__test_old.py": "", "tests__test_glossary.py": fails("of_mains")})
+        where = self.topic("a", **{"x.txt": "x\n"})
+        code, out = self.check(where)
+        self.assertEqual(code, 0, out)
+        named = next(line for line in out.splitlines() if line.startswith("fails where the branch left main too"))
+        self.assertIn("test_old.C.test_y", named)
+        self.assertIn("test_of_mains", named)
+        # What the branch adds beside them is its own, in the same module too.
+        worse = self.topic("b", breaks_new="", **{"tests__test_glossary.py": fails("of_mains", "of_its_own")})
+        code, out = self.check(worse)
+        parts = self.record(worse)["parts"]
+        self.assertEqual((code, parts["tests"]["failed"]["tests"]), (1, "test_new.C.test_y"), out)
+        self.assertIn("test_of_its_own", parts["quick"]["failed"]["test_glossary"])
+        self.assertNotIn("test_of_mains", parts["quick"]["failed"]["test_glossary"])
+        self.assertEqual([path.name for path in (land.home(self.clone) / "checks").glob("main-*")], [])  # Removed after.
+        self.assertNotIn("covey-land/checks/main-", run("worktree", "list", cwd=self.clone))
+
+    def test_with_many_of_mains_own_what_is_left_runs_once_more_as_a_few_failed_modules_do(self):
+        """test_map.py runs no failed module again when more than RETRIED failed; main's own do not count here."""
+        olds = {f"breaks_old{n}": "" for n in range(land.RETRIED)}
+        self.main_with(**olds, **{f"tests__test_old{n}.py": "" for n in range(land.RETRIED)}, tests__test_chance="")
+        code, out = self.check(self.topic("a", flaky_chance=""))
+        self.assertEqual((code, self.map_calls()[-1][0][-1]), (0, "tests/test_chance.py"), out)
+        self.assertIn("failed once and passed when run again: test_chance.C.test_y", out)
+        self.assertEqual(self.check(self.topic("b", breaks_new=""))[0], 1)  # Fails again: its own.
+
+    def test_changed_web_pages_run_every_web_test_and_one_that_fails_once_is_chance(self):
+        runs = self.web_skeleton()
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        (self.clone / "web" / "node_modules" / "fake-dep" / "ok").write_text("1\n")
+        # No script of package.json names this one: the batch does not run it, a page's own check does.
+        once = WEB_TEST + ("const seen = process.env.FAKE_WEB_RUNS + '.once';\ntest('by itself', () => {\n"
+                           "  const again = fs.existsSync(seen);\n  fs.writeFileSync(seen, '1');\n"
+                           "  assert.ok(again || !fs.existsSync(new URL('../ONCE', import.meta.url)));\n"
+                           "  assert.ok(!fs.existsSync(new URL('../BROKEN', import.meta.url)));\n});\n")
+        self.main_with(**{"web__scripts__undeclared.test.mjs": once})
+        self.assertEqual(self.check(self.topic("bridge", **{"covey__x.py": "X = 1\n"}))[0], 0)
+        self.assertEqual(self.web_runs(runs), {"look": 0, "test": 0, "lint": 0})  # web/ is as it was.
+        page = self.topic("page", web__ONCE="", **{"web__page.ts": "1\n"})
+        code, out = self.check(page)
+        self.assertEqual(code, 0, out)
+        self.assertIn("failed once and passed when run again: web_core_tests", out)
+        self.assertEqual(self.web_runs(runs), {"look": 1, "test": 2, "lint": 1})
+        self.hand_in(page)  # Its web checks go along, so the driver does not run them again either.
+        self.assertEqual(land.queued(land.home(self.clone))[0]["web_checks"]["passed"],
+                         ["web_gen_look", "web_core_tests", "web_lint"])
+        broken = self.topic("broken", web__BROKEN="", **{"web__page.ts": "2\n"})
+        self.assertEqual(self.check(broken)[0], 1)
+        self.assertEqual(self.record(broken)["parts"]["web"]["failed"], {"web_core_tests": "by itself"})
+
+    def test_a_run_cut_short_goes_on_where_it_stopped(self):
+        where = self.topic("a", **{"x.txt": "x\n"})
+        with mock.patch.object(land, "check_web", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.check(where)
+        self.assertEqual((self.record(where)["state"], sorted(self.record(where)["parts"])), ("unfinished", ["quick", "tests"]))
+        self.assertEqual(self.check(where)[0], 0)
+        self.assertEqual((self.record(where)["state"], len(self.map_calls())), ("passed", 1))
+
+    def test_uncommitted_changes_and_a_branch_without_a_commit_are_refused(self):
+        where = self.topic("a", **{"x.txt": "x\n"})
+        (where / "x.txt").write_text("changed\n")
+        with self.assertRaisesRegex(land.LandError, "uncommitted changes"):
+            self.check(where)
+        with self.assertRaisesRegex(land.LandError, "nothing to check"):
+            self.check(self.topic("e"))
+        self.assertEqual(self.map_calls(), [])
+
+    def test_a_file_no_module_maps_to_is_named_instead_of_a_full_run(self):
+        code, out = self.check(self.topic("a", UNMAPPED="1\n"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("left to a full run, no test module maps to: UNMAPPED", out)
+        self.assertFalse(any("--full" in args for args, _ in self.map_calls()))
+
+    def test_another_internal_word_list_or_another_main_under_the_branch_is_checked_anew(self):
+        where = self.topic("a", **{"x.txt": "x\n"})
+        self.assertEqual(self.check(where)[0], 0)
+        words = self.root / "words.txt"
+        words.write_text("acmecorp\n")
+        with mock.patch.dict(land.os.environ, {land.PRIVACY_ENV: str(words)}):
+            self.assertIsNone(land.passed_check(land.home(self.clone), where, self.head(where)))
+            self.assertEqual(self.check(where)[0], 0)
+            self.assertIsNotNone(land.passed_check(land.home(self.clone), where, self.head(where)))
+        self.assertEqual(len(self.map_calls()), 2)
+
+
+class UncheckedTest(CheckCase):
+    """``land_checks.unchecked``: the delivered commits nothing says passed."""
+
+    def setUp(self):
+        super().setUp()
+        self.main_with("the check", **{"scripts__land.py": '"""python3 -B scripts/land.py check"""\n'})
+        self.where = self.topic("a", **{"x.txt": "x\n"})
+        self.commit(self.where, "second", **{"y.txt": "y\n"})
+        self.first, self.last = run("rev-parse", "HEAD~1", "HEAD", cwd=self.where).split()
+
+    def unchecked(self, *commits, repos=None):
+        return land_checks.unchecked(repos or [str(self.where)], commits)
+
+    def test_a_commit_without_a_record_or_with_one_that_did_not_pass_is_named_and_one_that_passed_is_not(self):
+        self.assertEqual(self.unchecked(self.last, self.first[:9]), [self.last, self.first[:9]])
+        self.assertEqual(self.unchecked(self.last, repos=[str(self.where), str(self.clone)]), [self.last])  # Two of a clone.
+        path = land.home(self.clone) / "checks" / f"{self.last}.json"
+        for state in ("failed", "unfinished"):
+            path.write_text(json.dumps({"state": state}))
+            self.assertEqual(self.unchecked(self.last), [self.last], state)
+        self.assertEqual(self.check(self.where)[0], 0)  # What the command writes is what is read here.
+        self.assertEqual(self.unchecked(self.last, self.last[:8], self.first), [])  # The commits under it went with it.
+        self.commit(self.where, "third", **{"z.txt": "z\n"})
+        self.assertEqual(self.unchecked(self.head(self.where), self.last), [self.head(self.where)])
+
+    def test_a_branch_handed_in_or_landed_and_a_commit_of_main_are_let_go(self):
+        self.assertEqual(self.unchecked(run("rev-parse", "origin/main", cwd=self.clone).strip()), [])
+        self.hand_in(self.where)
+        self.assertEqual(self.unchecked(self.last, self.first), [])
+        self.assertEqual(land.drive(cwd=self.clone), 0)
+        self.assertEqual(self.result("a")["state"], "merged")
+        self.assertEqual(self.unchecked(self.last, self.first), [])
+
+    def test_a_repository_without_the_check_and_a_commit_not_here_are_not_asked_about(self):
+        self.assertEqual(self.unchecked("0bad0bad1"), [])
+        old = self.topic("old", **{"scripts__land.py": '"""python3 -B scripts/land.py submit"""\n'})
+        self.assertEqual(self.unchecked(self.head(old), repos=[str(old)]), [])
+        self.assertEqual(self.unchecked(self.last, repos=[str(self.root)]), [])
+        with mock.patch.object(land_checks, "GIT_SECONDS", 0):  # Git does not answer in time: nothing is said of it.
+            self.assertEqual(self.unchecked(self.last), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
