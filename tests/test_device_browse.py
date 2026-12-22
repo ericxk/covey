@@ -38,6 +38,9 @@ DOC = {"schema": 1, "control_dir": "/dev/shm/covey-ssh-browse",
                    "gpu2": {"ssh": {"host": "gpu2.example"}, "harnesses": ["codex"], "spaces": ["team"]}}}
 
 
+HANGS = 60  # Seconds after which an answer is taken never to come. Each wait ends with the answer; no test is about this limit.
+
+
 class DeviceEnv:
     """devices.json in a temporary directory, COVEY_DEVICES on, a fake device behind every ``open_transport``."""
 
@@ -51,6 +54,12 @@ class DeviceEnv:
         opened = mock.patch.object(devices, "open_transport", side_effect=lambda *a, **k: self.device.transport)
         opened.start()
         self.addCleanup(opened.stop)
+        # The hub gives a device 5 seconds to answer (LIST_SECONDS, CHECK_SECONDS), which is about a link that hangs. This device
+        # answers by starting processes on this machine, which took 5.3 s once in 160 listings at a load of 650: that is a
+        # busy machine, not a device that does not answer (``faults.fail``).
+        for name in ("list_dirs", "check_dir"):
+            asked = getattr(devices, name)
+            self.enterContext(mock.patch.object(devices, name, lambda *a, asked=asked, **k: asked(*a, **{**k, "timeout": HANGS})))
         self.config = devices.parse(json.dumps(DOC))
 
     def make_tree(self):
@@ -169,18 +178,18 @@ class TypedAddressTest(DeviceEnv, unittest.TestCase):
         cache = DirectoryCache()
         here = Path(self.temp.name) / "hub-dir"
         (here / "only-on-hub").mkdir(parents=True)
-        local = cache.request(str(here)).result(5)
+        local = cache.request(str(here)).result(HANGS)
         self.assertEqual([e["name"] for e in local["entries"]], ["only-on-hub"])
         self.assertNotIn("path", local)
         # The fake device is this machine, so the same path text lists the same directory: the key tells them apart.
-        remote = cache.request(str(here), device="gpu1", state_dir=Path(self.temp.name)).result(5)
+        remote = cache.request(str(here), device="gpu1", state_dir=Path(self.temp.name)).result(HANGS)
         self.assertEqual(remote["path"], str(here))
         self.assertEqual([c for c, _ in self.device.transport.log if c == "ls"], ["ls"], "the device was asked once")
         self.assertEqual(sorted(cache.cache, key=str), sorted([str(here), ("dev", "gpu1", str(here))], key=str))
-        cache.request(str(here)).result(5)
-        cache.request(str(here), device="gpu1", state_dir=Path(self.temp.name)).result(5)
+        cache.request(str(here)).result(HANGS)
+        cache.request(str(here), device="gpu1", state_dir=Path(self.temp.name)).result(HANGS)
         self.assertEqual([c for c, _ in self.device.transport.log if c == "ls"], ["ls"], "both answers came from the cache")
-        again = cache.request("~", device="gpu1", state_dir=Path(self.temp.name)).result(5)
+        again = cache.request("~", device="gpu1", state_dir=Path(self.temp.name)).result(HANGS)
         self.assertEqual([e["name"] for e in again["entries"] if not e["name"].startswith(".")], ["only-on-device"])
         self.assertEqual(again["path"], str(self.device.home))
 
@@ -222,7 +231,7 @@ class DevicePickerTest(DeviceEnv, PickerCase):
         self.app.runtime.access.remember_owner_chat("chat")
 
     def press(self, verb, **fields):
-        self.picker.process(self.ctx, {**self.open_event, "action_name":
+        self.act({**self.open_event, "action_name":
                             f"bridge_dir_{self.token}:{self.record()['picker']['revision']}:{verb}",
                             "form_value": {"query": "", **fields}})
 
@@ -230,7 +239,7 @@ class DevicePickerTest(DeviceEnv, PickerCase):
         return json.dumps(self.current_card(), ensure_ascii=False)
 
     def open_picker(self):
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         self.assertNotIn("device", self.record()["picker"])
 
     def test_typing_alias_and_path_lists_the_device_and_the_card_says_so(self):
@@ -306,7 +315,7 @@ class DevicePickerTest(DeviceEnv, PickerCase):
         config["workspaces"]["gpu1-proj"] = value
         (self.ctx.state_dir / "workspace-config.json").write_text(json.dumps(config))
         self.open_event["form_value"]["workspace"] = "gpu1-proj"
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         picker = self.record()["picker"]
         self.assertEqual((picker["device"], picker["path"]), ("gpu1", f"{self.device.home}/proj"))
         self.assertEqual(len(picker["entries"]), 6)
@@ -320,12 +329,12 @@ class OffTest(PickerCase):
         self.enterContext(mock.patch.dict(os.environ, {"COVEY_DEVICES": "0"}))
         self.prepare()
         (self.work / "gpu1:x").mkdir()
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         picker = self.record()["picker"]
         self.assertNotIn("offer", picker)
         self.assertNotIn("device", picker)
         self.assertIn(SEARCH_PLACEHOLDER, json.dumps(self.current_card(), ensure_ascii=False))
-        self.picker.process(self.ctx, {**self.open_event, "action_name": f"bridge_dir_{self.token}:{picker['revision']}:search",
+        self.act({**self.open_event, "action_name": f"bridge_dir_{self.token}:{picker['revision']}:search",
                                        "form_value": {"query": "gpu1:/x"}})
         after = self.record()["picker"]
         self.assertNotIn("device", after)

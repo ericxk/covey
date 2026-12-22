@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 from covey.service.manager import runtime_environment
-from support import REPO
+from support import REPO, local_dirs
 from support.checkout import local_checkout
 
 DEPLOY = REPO / "scripts" / "deploy_bridge.sh"  # To read; a deploy runs the one of local_checkout().
@@ -33,7 +33,7 @@ class DeployFixture(unittest.TestCase):
         for path in (self.state, self.services / "services", self.workdir):
             path.mkdir(parents=True)
         self.env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", str(self.root)), "LANG": "C.UTF-8",
-                    "TMPDIR": str(self.root), "COVEY_DATA_HOME": str(self.data),
+                    "TMPDIR": str(self.root), "COVEY_DATA_HOME": str(self.data), **local_dirs.own,
                     "COVEY_SERVICE_ROOT": str(self.services), "APP_ID": APP}
         self.args = ["--harness", "unified", "--state-dir", str(self.state), "--workdir", str(self.workdir),
                      "--profile", "bot", "--app-id", APP, "--sandbox", "danger-full-access",

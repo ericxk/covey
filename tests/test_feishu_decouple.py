@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support import REPO, make_context, make_job
+from support import REPO, make_context, make_job, local_dirs
 from support.checkout import local_checkout
 from support.records import write_job, write_topic
 from support.butler import switch_on
@@ -450,7 +450,7 @@ class InstallServiceHealthDoctorDownNoticeTest(unittest.TestCase):
         ran = []
         inst = installer.Installer(
             args,
-            env={"PATH": "/usr/bin:/bin", "HOME": str(self.root)},
+            env={"PATH": "/usr/bin:/bin", "HOME": str(self.root), **local_dirs.own},
             say=said.append,
             interactive=False,
             probe=lambda name, env, **kw: SimpleNamespace(ok=(name == "codex"), kind="ok", detail=""),

@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from support import local_dirs
 from support.checkout import local_checkout
 from covey.service.manager import Manager, instance_lock, is_owned, process_identity, read_json, register, runtime_environment, service_key, set_desired, terminate_owned
 from covey.service.boot import boot_address, eligible, manager_health, mounted, watch
@@ -319,7 +320,7 @@ class ServiceTests(unittest.TestCase):
         manifest = register(self.manager_root, self.state, [sys.executable, '-B', '-c', script],
                             workdir=self.root, environment=settings)
         manifest = read_json(self.manager_root / 'services' / (manifest['id'] + '.json'))
-        with mock.patch.dict(os.environ, {}, clear=True):
+        with mock.patch.dict(os.environ, local_dirs.own, clear=True):
             self.manager.reconcile(manifest)
         self.assertEqual(self.manager.children[manifest['id']].wait(timeout=5), 0)
         result = read_json(observed)
@@ -663,12 +664,12 @@ class ServiceTests(unittest.TestCase):
                 "PATH": "/absolute/data/bin:/usr/bin"}
 
         def started(environ):
-            with mock.patch.dict(os.environ, environ, clear=True), \
+            with mock.patch.dict(os.environ, {**environ, **local_dirs.own}, clear=True), \
                     mock.patch.object(manager, "instance_lock", return_value=mock.Mock()), \
                     mock.patch.object(manager.subprocess, "Popen") as popen:
                 manager.ensure_manager(self.root / "manager-root")
                 self.assertEqual(manager.manager_environment(self.root / "manager-root"), popen.call_args.kwargs["env"])
-            return popen.call_args.kwargs["env"]
+            return {name: value for name, value in popen.call_args.kwargs["env"].items() if name not in local_dirs.own}
 
         service = {"KEEP_ME": "1", "COVEY_DATA_HOME": "/absolute/data", "PATH": "/usr/bin"}
         self.assertEqual(started(turn), service)  # Before: all of the turn's, so every Harness used its relay.

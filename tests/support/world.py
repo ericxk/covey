@@ -432,4 +432,11 @@ class PickerCase(UnifiedCase):
             'verb': verb, **values}}
 
     def click(self, verb, **values):
-        self.picker.process(self.ctx, self.action(verb, **values))
+        self.act(self.action(verb, **values))
+
+    def act(self, event):
+        """Process ``event`` and wait for the listing it asked for to be on the card. One that takes longer than
+        FAST_SCAN_SECONDS (0.15 s) is shown as 正在读取 first and drawn by a worker when it comes: any may on a loaded machine,
+        a device's often does (it starts a process there). The wait's own limit is for a test that hangs."""
+        self.picker.process(self.ctx, event)
+        wait_for(self, lambda: not self.record().get('picker', {}).get('loading'), timeout=60)

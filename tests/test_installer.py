@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import REPO, exec_tempdir
+from support import REPO, exec_tempdir, local_dirs
 
 from covey.core import app_manifest, butler_settings, home, qr, switches, welcome
 from covey.core import env as cenv
@@ -179,7 +179,7 @@ class InstallerCase(unittest.TestCase):
 
     def env(self, **extra):
         return {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.root), "FAKE_DIR": str(self.fake),
-                "COVEY_PLAYWRIGHT_PYTHON": sys.executable, "COVEY_EXTENSIONS": "", **extra}
+                "COVEY_PLAYWRIGHT_PYTHON": sys.executable, "COVEY_EXTENSIONS": "", **local_dirs.own, **extra}
 
     def survey(self, profile, app_id, env=None):
         self.surveyed = getattr(self, "surveyed", []) + [dict(env or {})]

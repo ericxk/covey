@@ -592,7 +592,7 @@ class PickerTests(PickerCase):
         self.click('enter', index=index)
 
     def press(self, verb, **fields):
-        self.picker.process(self.ctx, {**self.open_event, 'action_name':
+        self.act({**self.open_event, 'action_name':
                             f"bridge_dir_{self.token}:{self.record()['picker']['revision']}:{verb}",
                             'form_value': {'query': '', **fields}})
 
@@ -610,7 +610,7 @@ class PickerTests(PickerCase):
         self.prepare()
         for i in range(45):
             (self.work / f'child-{i:02}').mkdir()
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         card = self.current_card()
         self.assertEqual(card['header']['title']['content'], '选择工作区目录')
         form = card['body']['elements'][0]['elements']
@@ -649,7 +649,7 @@ class PickerTests(PickerCase):
         for relative in ('Alpha', 'x/alpha-deep', 'x/y/alpha3', 'x/y/z/alpha4', '.hid/alpha', 'node_modules/alpha'):
             (self.work / relative).mkdir(parents=True)
         (self.work / 'alpha-link').symlink_to(self.work / 'x')
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         self.press('search', query=' ALPHA ')
         self.assertEqual([e['name'] for e in self.record()['picker']['entries']],
                          ['Alpha', 'alpha-link', 'x/alpha-deep', 'x/y/alpha3'])
@@ -683,7 +683,7 @@ class PickerTests(PickerCase):
     def test_browser_ignores_stale_rows_and_other_people(self):
         self.prepare()
         (self.work / 'one').mkdir()
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         old = {**self.open_event, 'form_value': {'query': ''},
                'action_name': f"bridge_dir_{self.token}:{self.record()['picker']['revision']}:{self.row('one')}"}
         self.press('refresh')
@@ -692,12 +692,13 @@ class PickerTests(PickerCase):
         for event in (old, {**old, 'action_name': f"bridge_dir_{self.token}:{self.record()['picker']['revision']}:pick99"},
                       {**old, 'action_name': f"bridge_dir_{self.token}:{self.record()['picker']['revision']}:use",
                        'operator_id': 'other'}):
-            self.picker.process(self.ctx, event)
+            self.act(event)
         self.assertEqual((self.api.call_count, load_config(self.ctx.state_dir, self.work)), (calls, before))
         self.assertEqual(self.record()['status'], 'ready')
 
     def test_root_down_up_and_near_only_update_original_card(self):
-        self.prepare().process(self.ctx, self.open_event)
+        self.prepare()
+        self.act(self.open_event)
         self.assertEqual(self.record()['picker']['path'], str(self.work))
         self.click('root')
         child = self.root.parts[1]
@@ -720,7 +721,7 @@ class PickerTests(PickerCase):
         for i in range(14):
             (self.work / f'child-{i:02}').mkdir()
         (self.work / '.hidden').mkdir()
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         self.click('near')
         self.enter(self.work.name)
         card = json.dumps(self.current_card(), ensure_ascii=False)
@@ -739,16 +740,16 @@ class PickerTests(PickerCase):
         self.prepare()
         for i in range(140):
             (self.work / f'child-{i:03}').mkdir()
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         def form(verb, **fields):
             return {**self.open_event, 'action_name':
                     f"bridge_dir_{self.token}:{self.record()['picker']['revision']}:{verb}",
                     'form_value': {'location': str(self.work), 'query': '', 'directory': 'current', **fields}}
-        self.picker.process(self.ctx, form('filter', query='139'))
+        self.act(form('filter', query='139'))
         self.assertIn(literal('child-139'), json.dumps(self.current_card()))
         self.assertNotIn(literal('child-001'), json.dumps(self.current_card()))
         index = next(i for i, e in enumerate(self.record()['picker']['entries']) if e['name'] == 'child-139')
-        self.picker.process(self.ctx, form('select', directory=str(index), query='139'))
+        self.act(form('select', directory=str(index), query='139'))
         self.assertEqual(self.record()['status'], 'replaced')
         self.assertEqual(self.api.call_count, 3)  # Open, filter, select; no enter/extra page.
         workspaces = load_config(self.ctx.state_dir, self.work)['workspaces']
@@ -773,7 +774,7 @@ class PickerTests(PickerCase):
         selected = self.root / 'another project'
         selected.mkdir()
         before = read_topic(self.target)
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         self.click('near')
         self.enter(selected.name)
         self.click('select')
@@ -797,7 +798,7 @@ class PickerTests(PickerCase):
         self.prepare()
         self.open_event['form_value'] = json.dumps(self.open_event['form_value'])
         before = load_config(self.ctx.state_dir, self.work)
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         self.click('cancel')
         fields = list(walk_elements(self.current_card()['body']['elements']))
         self.assertNotIn('path', [e.get('name') for e in fields])  # No path input since 2026-11-03.
@@ -811,7 +812,7 @@ class PickerTests(PickerCase):
         remember_topic_message(self.ctx.state_dir, self.target.topic_id, 'chat', 'card-message')
         selected = self.root / 'chosen'
         selected.mkdir()
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         self.click('near')
         self.enter(selected.name)
         self.click('select')
@@ -829,32 +830,34 @@ class PickerTests(PickerCase):
         self.prepare()
         for change in ({'operator_id': 'other'}, {'chat_id': 'other'}, {'message_id': 'other'},
                        {'action_name': PICKER_PREFIX + '../other'}):
-            self.picker.process(self.ctx, {**self.open_event, **change})
+            self.act({**self.open_event, **change})
         self.api.assert_not_called()
         self.app.topics.select_harness(self.target, 'chat', 'claude')
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         self.api.assert_not_called()
 
     def test_duplicates_old_views_and_old_start_cannot_apply(self):
-        self.prepare().process(self.ctx, self.open_event)
-        self.picker.process(self.ctx, self.open_event)
+        self.prepare()
+        self.act(self.open_event)
+        self.act(self.open_event)
         self.assertEqual(self.api.call_count, 1)
         old = self.action('near')
-        self.picker.process(self.ctx, old)
-        self.picker.process(self.ctx, old)
+        self.act(old)
+        self.act(old)
         self.assertEqual(self.api.call_count, 2)
         with self.assertRaisesRegex(ValueError, '最新选择表单'):
             submit_launch_form(self.child, self.target, {**self.open_event, 'action_name': SUBMIT_PREFIX + self.token})
 
     def test_failed_put_keeps_previous_view_and_retry_uses_new_sequence(self):
-        self.prepare().process(self.ctx, self.open_event)
+        self.prepare()
+        self.act(self.open_event)
         before = self.record()['picker']
         action = self.action('near')
         self.api.return_value = None
-        self.picker.process(self.ctx, action)
+        self.act(action)
         self.assertEqual(self.record()['picker'], before)
         self.api.return_value = {'code': 0}
-        self.picker.process(self.ctx, action)
+        self.act(action)
         self.assertEqual(self.record()['picker']['path'], str(self.root))
         self.assertEqual([c.args[3]['sequence'] for c in self.api.call_args_list], [5, 6, 7])
 
@@ -894,7 +897,7 @@ class PickerTests(PickerCase):
     def test_symlink_file_and_removed_directory_are_recoverable(self):
         self.prepare()
         (self.work / 'link').symlink_to(self.work / 'missing')
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         self.click('near')
         self.enter(self.work.name)
         self.enter('link')
@@ -930,7 +933,7 @@ class PickerTests(PickerCase):
         self.prepare()
         write_session_id(self.target.session_path, 'preserved-session')
         before = read_topic(self.target)
-        self.picker.process(self.ctx, self.open_event)
+        self.act(self.open_event)
         self.api.assert_not_called()
         self.assertEqual(read_topic(self.target), before)
         self.assertEqual(self.target.session_path.read_text().strip(), 'preserved-session')

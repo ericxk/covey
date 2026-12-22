@@ -973,17 +973,10 @@ def check_home_kept(case, names, cells=CELLS, adds=HOME_ADDS, scratch=SCRATCH_KE
             from covey.core import paths as core_paths
 
             home = run.root / "home"
-            xdg_cache = run.root / "xdg-cache"
-            xdg_state = run.root / "xdg-state"
-            xdg_cache.mkdir(mode=0o700, exist_ok=True)
-            xdg_state.mkdir(mode=0o700, exist_ok=True)
             (home / ".gemini" / "config").mkdir(parents=True)
             (home / ".gemini" / "config" / "mcp_config.json").write_text('{"mcpServers": {}}')
             (home / "notes.txt").write_text("the owner's own file")
-            run.stack.enter_context(mock.patch.dict(
-                os.environ,
-                {"HOME": str(home), "XDG_CACHE_HOME": str(xdg_cache), "XDG_STATE_HOME": str(xdg_state)},
-            ))
+            run.stack.enter_context(mock.patch.dict(os.environ, {"HOME": str(home)}))
             before = tree(home)
             run.process()
             after = tree(home)

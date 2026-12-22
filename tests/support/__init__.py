@@ -79,6 +79,11 @@ def without_covey_shims(path: str) -> str:
 
 
 os.environ["PATH"] = without_covey_shims(os.environ.get("PATH", ""))
+# Nor do they leave folders in the account's own ~/.local/state/covey and ~/.cache/covey (support/local_dirs.py).
+from . import local_dirs  # noqa: E402
+
+local_dirs.isolate()
+local_dirs.install()
 # No test uploads an avatar to Feishu (covey/feishu/avatars.py); the tests of avatars restore AVATAR_IMAGE_KEY.
 from covey.feishu import avatars as _avatars  # noqa: E402
 
