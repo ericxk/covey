@@ -478,7 +478,10 @@ test('test_p1_context_ring_honest_without_fake_compact：零假百分比、真�
   assert.equal(emptyBtn.textContent.trim(), '上下文');
   fireEvent.click(emptyBtn);
   await waitFor(() => assert.ok(document.querySelector('[data-context-breakdown="unavailable"]')));
-  assert.ok(document.querySelector('[data-context-compact-unsupported="true"]'));
+  const noteEl = document.querySelector('[data-context-compact-unsupported="true"]');
+  assert.ok(noteEl);
+  assert.match(noteEl.textContent, /快到窗口上限时，Harness 会自己压缩，会话照常接着用；目前没有手动压缩入口。/);
+  assert.equal(noteEl.querySelector('a'), null, '压缩说明处不应再放前往旧页面链接');
   assert.equal(document.querySelector('[data-compact-submit]'), null);
   assert.equal(document.querySelector('[data-compact-focus-input]'), null);
 
@@ -576,7 +579,15 @@ test('test_p1_mobile_390_bottom_drawers_and_touch_hit：手机 390px 收起胶�
     assert.ok(sheet && sheet.getAttribute('data-side') === 'bottom');
   });
 
-  // 从 + 抽屉一键切换上下文抽屉
+  // 从 + 抽屉一键切换上下文抽屉；未上报态下手机 + 菜单里上下文角标显「暂未上报」、图片说明写明暂不能发出
+  cleanup();
+  topicDraftStore.set('t1', '');
+  const uMob = createP1Harness({ mobile: true, withContextData: false });
+  await waitFor(() => assert.ok(uMob.view.container.querySelector('[data-composer-plus-btn]')));
+  fireEvent.click(uMob.view.container.querySelector('[data-composer-plus-btn]'));
+  await waitFor(() => assert.ok(document.querySelector('[data-plus-action="context"]')));
+  assert.match(document.querySelector('[data-plus-action="context"]').textContent, /暂未上报/);
+  assert.match(document.querySelector('[data-plus-action="image"]').textContent, /暂不能随消息发出/);
   fireEvent.click(document.querySelector('[data-plus-action="context"]'));
   await waitFor(() => {
     const sheet = document.querySelector('[data-composer-overlay="context"]');
@@ -798,4 +809,39 @@ test('test_p1_tri_edge_cases_R2_R3_R4_R5_R7：发送清忽略标记、无匹配�
   fireEvent.keyDown(el7, { key: 'Enter' });
   await waitFor(() => assert.equal(h7.sentOps.length, 1));
   assert.equal(h7.sentOps[0].req.kind, 'stop');
+});
+
+test('test_p1_running_tri_no_match_ctrl_enter_queues_and_arrow_passes：运行中无匹配面板按 ⌘Enter/Ctrl+Enter 走 queue 且无匹配时 ↑↓ 放行光标', async () => {
+  const { sentOps, view } = createP1Harness({ running: true });
+  const { container } = view;
+  await waitFor(() => assert.ok(container.querySelector('[data-composer-stop]')));
+  const el = container.querySelector('[data-topic-input="t1"]');
+
+  // 1) 运行中、面板开着、无匹配项：↑↓ 不被拦截（defaultPrevented=false），Ctrl+Enter 走 queue 且关面板
+  fireEvent.change(el, { target: { value: '看下 #12zzz', selectionStart: 9 } });
+  await waitFor(() => {
+    const tri = document.querySelector('[data-composer-panel="tri"]');
+    assert.ok(tri && tri.getAttribute('data-tri-tab') === 'hash');
+  });
+  const upEv = new window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true });
+  const downEv = new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+  el.dispatchEvent(upEv);
+  el.dispatchEvent(downEv);
+  assert.equal(upEv.defaultPrevented, false, '无匹配项时 ArrowUp 应放行给多行输入框移动光标');
+  assert.equal(downEv.defaultPrevented, false, '无匹配项时 ArrowDown 应放行给多行输入框移动光标');
+
+  fireEvent.keyDown(el, { key: 'Enter', ctrlKey: true });
+  await waitFor(() => assert.equal(sentOps.length, 1));
+  assert.equal(sentOps[0].req.kind, 'say');
+  assert.equal(sentOps[0].req.payload.text, '看下 #12zzz');
+  assert.equal(sentOps[0].req.payload.delivery, 'queue');
+  await waitFor(() => assert.equal(document.querySelector('[data-composer-panel="tri"]'), null));
+
+  // 2) 运行中、面板开着且有匹配项：⌘Enter（metaKey）同样直接走 queue
+  fireEvent.change(el, { target: { value: '看下 #', selectionStart: 4 } });
+  await waitFor(() => assert.ok(document.querySelector('[data-tri-item]')));
+  fireEvent.keyDown(el, { key: 'Enter', metaKey: true });
+  await waitFor(() => assert.equal(sentOps.length, 2));
+  assert.equal(sentOps[1].req.payload.delivery, 'queue');
+  await waitFor(() => assert.equal(document.querySelector('[data-composer-panel="tri"]'), null));
 });

@@ -201,6 +201,24 @@ test('/ 4 条真实快捷指令实时回显生效值（不含假 /compact），�
   assert.equal(running[0].id, 'stop');
   assert.equal(running[0].disabled, false);
   assert.equal(running[0].currentValue, '在做 #502');
+
+  const noJobId = buildSlashCommands(
+    {
+      effortValue: '沿用当前',
+      effortIsPreview: false,
+      modelValue: '沿用当前配置',
+      modelIsPreview: false,
+      harnessValue: '默认 Harness',
+      harnessIsPreview: false,
+      hasRunning: true,
+      isStopping: false,
+      canStop: false,
+      runningJobId: '',
+    },
+    'stop',
+  );
+  assert.equal(noJobId[0].disabled, true);
+  assert.match(noJobId[0].description, /尚无有效任务号/);
 });
 
 test('@ 与 # 候选组装：严格绑定真实话题/运行中任务/长命令/产物/提交/步骤文件并剔除本机绝对路径', () => {
@@ -418,6 +436,31 @@ test('上下文用量解析与 5 档托管权限盾牌：零假百分比降级�
   assert.equal(legacyManual.shortLabel, '停托');
   assert.equal(legacyManual.statusSummary, '本话题已停托，等你定');
 
+  // 话题本身为跟随、所在专项明确停托（autonomy_scope.view 返回 level='' + explicit=true + from='project'）
+  const projectManual = resolveTopicAutonomyView(
+    {
+      id: 't1',
+      title: '跟随停托专项的话题',
+      tone: 'idle',
+      updated_at: 1,
+      rev: 1,
+      autonomy: 'inherit',
+      effective_autonomy: {
+        level: '',
+        from: 'project',
+        explicit: true,
+        why: '所在专项已停托，等你定',
+        words: '所在专项已停托，等你定',
+      },
+    },
+    [],
+    null,
+  );
+  assert.equal(projectManual.source, 'topic');
+  assert.equal(projectManual.realMode, 'manual');
+  assert.equal(projectManual.shortLabel, '停托');
+  assert.equal(projectManual.statusSummary, '所在专项已停托，等你定');
+
   // 话题未下发但有带档位问题卡：只标「本卡按XX推进」，绝不冒充话题 realMode 生效中
   const fromQuestion = resolveTopicAutonomyView(
     { id: 't1', title: '测试', tone: 'waiting', custody: 'lead', updated_at: 1, rev: 1 },
@@ -515,11 +558,15 @@ test('test_p1_static_regression_guards：禁写死假数字/假 /compact/假附�
   const files = ['composerAttachments.ts', 'composerP1Logic.ts', 'ComposerP1Panels.tsx', 'TopicComposer.tsx'];
   const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
   for (const name of files) {
-    const codeOnly = stripComments(fs.readFileSync(path.join(topicDir, name), 'utf8'));
+    const raw = fs.readFileSync(path.join(topicDir, name), 'utf8');
+    const codeOnly = stripComments(raw);
     assert.doesNotMatch(codeOnly, /\blocalStorage\b/, `${name} 禁止读写 localStorage`);
     assert.doesNotMatch(codeOnly, /48\.2k|\+48\s*[−-]12/, `${name} 禁止硬编码样张假数据`);
     assert.doesNotMatch(codeOnly, /buildCompactCommandText|发送 \/compact 指令|data-compact-submit/, `${name} 禁止伪造 /compact 发送入口`);
+    assert.doesNotMatch(codeOnly, /前往旧页面或飞书/, `${name} 禁止引导去不存在的手动压缩入口`);
+    assert.doesNotMatch(codeOnly, /\bclearIfIdsMatch\b/, `${name} 禁止残留未使用的 clearIfIdsMatch`);
     assert.doesNotMatch(codeOnly, /\[附件：/, `${name} 禁止把 blob 编号拼进 say 正文冒充附件送达`);
+    assert.doesNotMatch(raw, /真实发送 \/compact|内联 \/compact|与 \/compact 拼装/, `${name} 禁止残留旧 /compact 注释`);
   }
   const pageCode = stripComments(fs.readFileSync(path.join(topicDir, 'TopicPage.tsx'), 'utf8'));
   assert.doesNotMatch(

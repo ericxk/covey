@@ -2,7 +2,7 @@
  * Covey 2.0 聊天框高频提效弹层/贴底抽屉共用视图（桌面 Popover 与手机 Drawer 复用同一套面板）：
  * - ComposerPlusPanel：+ 附件与快捷菜单（图片、文件、@/#// 入口及窄屏快捷入口）；
  * - ComposerTriPanel：@ 引用 | / 指令 | # 产物与变更 三合一快捷面板（支持键盘上下选择与实时筛选）；
- * - ComposerContextPanel：上下文用量环拆解（零假百分比，仅绘真实 5 段细账）与内联 /compact 发送表单；
+ * - ComposerContextPanel：上下文用量环拆解（零假百分比，仅绘真实 5 段细账）与自动压缩说明；
  * - ComposerAutonomyPanel：真实 5 档话题托管模式盾牌（随档位换图标、写清拦截边界、支持真点「先等我」）。
  */
 import * as React from 'react';
@@ -187,7 +187,7 @@ export function ComposerPlusPanel({
         <span className="min-w-0 flex-1">
           <span className="block text-[13px] font-semibold text-ink">添加图片或截图…</span>
           <span className="mt-0.5 block truncate text-[11.5px] text-ink-3">
-            调用直连上传接口，预览后可单点移除
+            当前直连暂不能随消息发出，预览后可单点移除
           </span>
         </span>
       </button>
@@ -204,7 +204,7 @@ export function ComposerPlusPanel({
         <span className="min-w-0 flex-1">
           <span className="block text-[13px] font-semibold text-ink">添加文件或日志…</span>
           <span className="mt-0.5 block truncate text-[11.5px] text-ink-3">
-            单文件不超过 20 MB，也可直接拖放或粘贴
+            单文件不超过 20 MB；当前直连暂不能随消息发出
           </span>
         </span>
       </button>
@@ -596,7 +596,7 @@ export function ComposerTriPanel({
 
 
 export interface TriPanelKeyboardHandle {
-  move: (delta: -1 | 1) => void;
+  move: (delta: -1 | 1) => boolean;
   selectActive: () => boolean;
 }
 
@@ -705,8 +705,9 @@ export function ConnectedComposerTriPanel({
   React.useLayoutEffect(() => {
     keyboardHandleRef.current = {
       move(delta) {
-        if (currentLen <= 0) return;
+        if (currentLen <= 0) return false;
         setActiveIndex((cur) => (cur + delta + currentLen) % currentLen);
+        return true;
       },
       selectActive() {
         if (safeIdx < 0) return false;
@@ -891,28 +892,13 @@ export function ComposerContextPanel({
         </div>
       ) : null}
 
-      {/* 后端暂无独立压缩写操作，诚实说明不提供假发送按钮 */}
+      {/* 目前没有手动压缩入口，直白说明由 Harness 自动压缩 */}
       <div
         data-context-compact-unsupported="true"
-        className="flex flex-col gap-1.5 border-t border-line pt-2.5 text-[12px] text-ink-3"
+        className="flex items-start gap-1.5 border-t border-line pt-2.5 text-[12px] text-ink-2"
       >
-        <div className="flex items-start gap-1.5 text-ink-2">
-          <Info className="mt-0.5 size-3.5 shrink-0 text-ink-3" />
-          <span>
-            当前直连服务暂不支持发起上下文压缩；接近窗口上限时主进程会自动处理，如需手动操作请前往旧页面或飞书。
-          </span>
-        </div>
-        {oldPageUrl ? (
-          <a
-            href={oldPageUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="v2-focus inline-flex items-center gap-1 self-start font-medium text-brand-ink no-underline hover:underline"
-          >
-            <span>前往旧页面</span>
-            <ExternalLink className="size-3" />
-          </a>
-        ) : null}
+        <Info className="mt-0.5 size-3.5 shrink-0 text-ink-3" />
+        <span>快到窗口上限时，Harness 会自己压缩，会话照常接着用；目前没有手动压缩入口。</span>
       </div>
     </div>
   );

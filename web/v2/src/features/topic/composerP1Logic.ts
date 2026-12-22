@@ -1,7 +1,7 @@
 /**
  * Covey 2.0 聊天框高频提效套件纯逻辑（零 React / DOM 依赖，供组件与 Node 单测直接复用）：
  * - @ / # 三合一面板的键盘触发解析、候选组装（真实话题 / 运行中任务 / 长命令 / 真实产物与步骤文件）与 / 指令回显；
- * - 上下文用量解析（仅消费真实 token / window / 5 段细账，无数据时诚实降级不编假百分比）与 /compact 拼装；
+ * - 上下文用量解析（仅消费真实 token / window / 5 段细账，无数据时诚实降级不编假百分比）；
  * - 托管权限模式盾牌（映射到后端真实 5 档话题托管模式，读取问题卡真实自动推进态并写清拦截边界）。
  */
 import {
@@ -156,7 +156,11 @@ export function buildSlashCommands(
       command: '/stop',
       title: '/stop',
       description: ctx.hasRunning
-        ? '立即停止当前正在运行的任务'
+        ? ctx.isStopping
+          ? '当前任务正在停止中'
+          : ctx.canStop
+            ? '立即停止当前正在运行的任务'
+            : '当前运行任务尚无有效任务号，暂不可停止'
         : '当前没有运行中的任务可停止',
       currentValue: stopValue,
       valueTone: ctx.hasRunning ? (ctx.isStopping ? 'warn' : 'brand') : 'neutral',
@@ -845,10 +849,19 @@ export function resolveTopicAutonomyView(
         : null;
   const ownMode = parseAutonomyMode(rawOwn);
   const eff = topic?.effective_autonomy;
-  const effMode =
+  let effMode =
     parseAutonomyMode(eff?.level) ??
     parseAutonomyMode(eff?.mode) ??
     parseAutonomyMode(eff?.words);
+  // 后端 autonomy_scope.view() 在本话题或所在专项明确停托时返回 level='' + explicit=true + from='topic'|'project'
+  if (
+    effMode === null &&
+    eff?.explicit === true &&
+    (!eff.level || !eff.level.trim()) &&
+    (eff.from === 'topic' || eff.from === 'project')
+  ) {
+    effMode = 'manual';
+  }
   const effText =
     eff?.why?.trim() || eff?.label?.trim() || eff?.words?.trim() || '';
 

@@ -3,7 +3,7 @@
  * - 底栏左侧提供 + 附件与快捷菜单（+ ↔ ×）、@ 快捷面板触发钮与真实 5 档托管权限盾牌；
  * - 支持已选附件与引用预览标签条（真实调用 /api/v1/uploads，支持单点移除与按话题内存隔离）；
  * - 支持 @ / # 三合一快捷面板（键盘输入 @、/、# 或从 + 菜单唤出；/ 回显当前生效值且 /stop 走真实停止）；
- * - 集成上下文用量圆环（零假百分比）与内联 /compact 压缩弹层（填保留要点真实发送 /compact）；
+ * - 集成上下文用量圆环（零假百分比，展示真实 5 段细账与自动压缩说明）；
  * - 保留 Harness、模型+5 档温感滑块、三态运行栏、按话题草稿与 390px 手机单行收放及贴底抽屉。
  */
 import * as React from 'react';
@@ -538,6 +538,26 @@ export function TopicComposer({
     [startUploadForItem, topicId],
   );
 
+  // ── 统一 /stop 执行与不可停提示（面板点选与直接输入共用同一判断） ────────────
+  const runStopCommand = React.useCallback(
+    async (): Promise<boolean> => {
+      if (!hasRunning) {
+        toast.info('当前没有正在运行的任务');
+        return false;
+      }
+      if (isStopping) {
+        toast.info('当前任务正在停止中');
+        return false;
+      }
+      if (!canStop) {
+        toast.warning('当前运行任务尚无有效任务号，暂不可停止');
+        return false;
+      }
+      return onStop();
+    },
+    [canStop, hasRunning, isStopping, onStop],
+  );
+
   // ── 文本发送与 /stop 直达真实停任务 ──────────────────────────────────────────
   const submitDraft = async (mode: 'normal' | 'steer' | 'queue'): Promise<void> => {
     const originTopicId = topicId;
@@ -545,7 +565,7 @@ export function TopicComposer({
     const attSnapshot = topicAttachmentStore.get(originTopicId);
     if (sending || recallingBusy) return;
 
-    // 发出前收起可能仍打开的 @ / # 面板（例如无匹配项直接回车发送）
+    // 发出前收起可能仍打开的 @ / # 面板（例如无匹配项直接回车或 ⌘Enter 排队发送）
     if (openPop === 'tri') {
       setOpenPop(null);
       setTriTrigger(null);
@@ -554,19 +574,7 @@ export function TopicComposer({
 
     // 普通话题直接输入 /stop 时一律拦截并走真实 stop 写操作（即使带引用标签也不当普通文本发出）
     if (isDirectStopCommand(rawSnapshot)) {
-      if (!hasRunning) {
-        toast.info('当前没有正在运行的任务');
-        return;
-      }
-      if (isStopping) {
-        toast.info('当前任务正在停止中');
-        return;
-      }
-      if (!canStop) {
-        toast.warning('当前运行任务尚无有效任务号，暂不可停止');
-        return;
-      }
-      const ok = await onStop();
+      const ok = await runStopCommand();
       if (ok) {
         topicDraftStore.clearIfUnchanged(originTopicId, rawSnapshot);
         setDismissedTriggerKey(null);
@@ -715,11 +723,15 @@ export function TopicComposer({
 
   const handleSelectSlash = React.useCallback(
     (item: SlashCommandItem) => {
-      if (item.id === 'stop' && item.disabled) {
+      if (item.id === 'stop') {
+        if (!item.disabled && triTrigger) {
+          const { nextText } = applyTriggerInsertion(inputText, triTrigger, '');
+          setInputText(nextText);
+        }
         setTriTrigger(null);
         setTriManualQuery('');
         setOpenPop(null);
-        toast.info(isStopping ? '当前任务正在停止中' : '当前没有正在运行的任务');
+        void runStopCommand();
         return;
       }
       if (item.disabled) return;
@@ -745,17 +757,9 @@ export function TopicComposer({
       if (item.id === 'harness') {
         setHarnessQuery('');
         setOpenPop('harness');
-        return;
-      }
-      // /stop：直接触发真实 stop 写操作
-      setOpenPop(null);
-      if (hasRunning && canStop && !isStopping) {
-        void onStop();
-      } else {
-        toast.info('当前没有正在运行的任务');
       }
     },
-    [canStop, hasRunning, inputText, isStopping, onStop, setInputText, triTrigger],
+    [inputText, runStopCommand, setInputText, triTrigger],
   );
 
   const handleTextareaChange = (e: React.ChangeEvent<HTMLTextAreaElement>): void => {
@@ -808,7 +812,7 @@ export function TopicComposer({
   // ── 面板内容实例 ────────────────────────────────────────────────────────────
   const plusPanel = (
     <ComposerPlusPanel
-      contextLabel={contextView.barLabel}
+      contextLabel={contextView.state === 'unavailable' ? '暂未上报' : contextView.barLabel}
       autonomyShortLabel={autonomyView.shortLabel}
       autonomyMode={autonomyView.displayMode}
       oldPageUrl={oldPageUrl}
@@ -826,29 +830,29 @@ export function TopicComposer({
     />
   );
 
-  const triPanel =
-    openPop === 'tri' ? (
-      <ConnectedComposerTriPanel
-        topicId={topicId}
-        topic={topic}
-        turns={turns}
-        topicCheckpoints={checkpoints}
-        turnSteps={turnSteps}
-        slashContext={slashContext}
-        tab={triTab}
-        query={activeTriQuery}
-        showSearchInput={triTrigger === null}
-        oldPageUrl={oldPageUrl}
-        keyboardHandleRef={triKeyboardRef}
-        onTabChange={setTriTab}
-        onQueryChange={setTriManualQuery}
-        onCompositionStart={ime.onCompositionStart}
-        onCompositionEnd={ime.onCompositionEnd}
-        onSelectAt={handleSelectAt}
-        onSelectSlash={handleSelectSlash}
-        onSelectHash={handleSelectHash}
-      />
-    ) : null;
+  // 直接交给 Base UI Portal 控制挂载时机：未打开时零挂载零订阅，退场动画期间保留内容避免闪空框
+  const triPanel = (
+    <ConnectedComposerTriPanel
+      topicId={topicId}
+      topic={topic}
+      turns={turns}
+      topicCheckpoints={checkpoints}
+      turnSteps={turnSteps}
+      slashContext={slashContext}
+      tab={triTab}
+      query={activeTriQuery}
+      showSearchInput={triTrigger === null}
+      oldPageUrl={oldPageUrl}
+      keyboardHandleRef={triKeyboardRef}
+      onTabChange={setTriTab}
+      onQueryChange={setTriManualQuery}
+      onCompositionStart={ime.onCompositionStart}
+      onCompositionEnd={ime.onCompositionEnd}
+      onSelectAt={handleSelectAt}
+      onSelectSlash={handleSelectSlash}
+      onSelectHash={handleSelectHash}
+    />
+  );
 
   const contextPanel = (
     <ComposerContextPanel
@@ -1230,19 +1234,17 @@ export function TopicComposer({
           onKeyDown={(e) => {
             if (ime.isComposing(e)) return;
 
-            // @ / # 三合一面板开启时：↑↓ 选择、Enter 确认（无匹配时关闭并照常发送）、Esc 关闭
+            // @ / # 三合一面板开启时：有匹配项才拦截 ↑↓，普通 Enter 确认/发送（⌘Enter 交给下方排队分支），Esc 关闭
             if (openPop === 'tri') {
-              if (e.key === 'ArrowDown') {
+              if (e.key === 'ArrowDown' && triKeyboardRef.current?.move(1)) {
                 e.preventDefault();
-                triKeyboardRef.current?.move(1);
                 return;
               }
-              if (e.key === 'ArrowUp') {
+              if (e.key === 'ArrowUp' && triKeyboardRef.current?.move(-1)) {
                 e.preventDefault();
-                triKeyboardRef.current?.move(-1);
                 return;
               }
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
                 e.preventDefault();
                 if (triKeyboardRef.current?.selectActive()) {
                   return;

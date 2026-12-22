@@ -231,17 +231,6 @@ export class TopicAttachmentStore {
     return true;
   }
 
-  clearIfIdsMatch(topicId: string, sentIds: readonly string[]): boolean {
-    if (!topicId) return false;
-    const cur = this.get(topicId);
-    if (cur.length !== sentIds.length) return false;
-    for (let i = 0; i < cur.length; i += 1) {
-      if (cur[i].id !== sentIds[i]) return false;
-    }
-    this.clear(topicId);
-    return true;
-  }
-
   subscribe(topicId: string, cb: () => void): () => void {
     if (!topicId) return () => undefined;
     let set = this.listeners.get(topicId);
