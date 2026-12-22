@@ -95,7 +95,8 @@ class LeadDispatchGuardTest(lead_tests.ToolsCase):
 
         # First explicit delivery=steer + reuse=fix succeeds (records 1st delivery).
         ok = self.tool("project_topic_send", request_id="st1", thread=data["label"],
-                       text="方向错了，改成查表 3", delivery="steer", reuse="fix")
+                       text="方向错了，改成查表 3", delivery="steer", reuse="fix", reason="漏边界",
+                       entry="派活说明")
         self.assertTrue(ok["ok"], ok)
         self.assertTrue(ok["data"]["steered"])
 
@@ -104,7 +105,8 @@ class LeadDispatchGuardTest(lead_tests.ToolsCase):
         deliveries.save_delivery(deliveries.delivery_path(self.state, data["topic_id"], "om_s2"),
                                  {"status": "sent", "job_key": key, "topic_id": data["topic_id"], "text": "补充 2"})
         blocked = self.tool("project_topic_send", request_id="st2", thread=data["label"],
-                            text="再补一条", delivery="steer", reuse="fix")
+                            text="再补一条", delivery="steer", reuse="fix", reason="漏边界",
+                       entry="派活说明")
         self.assertFalse(blocked["ok"])
         self.assertIn("本轮已补充 2 次", blocked["text"])
 
@@ -118,10 +120,10 @@ class LeadDispatchGuardTest(lead_tests.ToolsCase):
         self.assertEqual(project_checklist.reworks(self.state, PID), [])
         for request_id, reuse in (("w1", "fix"), ("w2", "fix")):
             sent = self.tool("project_topic_send", request_id=request_id, thread=data["label"], text="方向错了，改成查表 3",
-                             delivery="steer", reuse=reuse)
+                             delivery="steer", reuse=reuse, reason="漏边界", entry="缓存映射")
             self.assertTrue(sent["ok"], sent)
         self.assertFalse(self.tool("project_topic_send", request_id="w3", thread=data["label"], text="再补一条",
-                                   delivery="steer", reuse="fix")["ok"])
+                                   delivery="steer", reuse="fix", reason="漏边界", entry="缓存映射")["ok"])
         rows = project_checklist.reworks(self.state, PID)
         self.assertEqual([(row.topic, row.items, row.reuse, row.job) for row in rows], [(topic, ("c1",), "fix", "lead-job")] * 2)
         self.assertEqual(project_checklist.rework_counts(rows), {"c1": 2})
@@ -160,7 +162,8 @@ class LeadDispatchGuardTest(lead_tests.ToolsCase):
 
         # Retrying with explicit reuse=rework succeeds, consumes approval, and records reuse in acted.
         ok = self.tool("project_topic_send", request_id="h-ok", thread="T88",
-                       text=f"部署 {commit[:8]}", approval=approval_id, reuse="rework")
+                       text=f"部署 {commit[:8]}", approval=approval_id, reuse="rework", reason="漏边界",
+                       entry="派活说明")
         self.assertTrue(ok["ok"], ok)
         self.assertIn(other, projects.read_record(self.state, PID).get("threads") or ())
         final_row = next(r for r in projects.read_record(self.state, PID)["approvals"] if r["id"] == approval_id)
@@ -215,7 +218,8 @@ class LeadDispatchGuardTest(lead_tests.ToolsCase):
         self.assertFalse(refused["ok"])
         self.assertEqual(refused["data"].get("refused"), "reuse")
         self.assertIn("自动重试", refused["text"])
-        ok = self.tool("project_topic_send", request_id="ar-2", thread=data["label"], text="改由这次接手", reuse="rework")
+        ok = self.tool("project_topic_send", request_id="ar-2", thread=data["label"], text="改由这次接手", reuse="rework", reason="漏边界",
+                       entry="派活说明")
         self.assertTrue(ok["ok"], ok)
 
     def test_project_remember_refuses_pinning_t_number_assignment(self):

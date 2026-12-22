@@ -437,6 +437,7 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 | 人参与率（`attention`，`covey/core/attention_scan.py`） | 前 14 个整天里改过的 `jobs/` 记录（和任务一样先用索引找），这段时间写过的 `questions/`、`interaction-deliveries/` 记录，`owner-identity.json`、`owner-chat.json` 登记的私聊会话和 `owner-chats.json` 里用户别的账号的私聊，`jobs/archive/` 的清单 | 不管 `--hours`，按北京时间整天算昨天（`yesterday`）、近 7 整天（`last7`）和再往前 7 整天（`prev7`），外加近 7 天每天一行（`daily`）和两段 7 天的差（`change`）。任务是干活话题（64 位话题 id）；负责人和管家房间（其他话题 id）只单列用户发了几条、答了几张卡、插了几次话（`rooms`）。话题第一轮是正常发起（`launches`：用户自己开、管家转述、负责人派活）；之后用户答问题卡、执行中插话（送达的补充，Bridge 自己发的提醒不算）、亲手停止、做完后追话（自己发的或经管家、负责人转述的原话）都算要用户出手。`touched`/`share` 是主指标，四种都算；`strict_touched`/`strict_share` 只算执行中被打断，不含追话。主指标只算私聊里的话题，群聊单列（`group`，群里说话的可能是同事，巡检不读发送人）。 |
 | 人参与率（续） |  | 每个窗口另给问题卡（按模型声明的类型数题数、选推荐的比例、谁答的、等用户回答的分位数）、追话离上一轮结束多久和集中度（上一轮按任务号从读到的记录和 `jobs/.index` 里找；找不到、比如已归档，或追话时上一轮还在变的，记为 `unknown`）、按 Harness 的轮数、卡数和话题数（只认已知的 Harness 和形状像 Harness 名的扩展名，id、路径、凭据、任务键一律记成 `?`）。只读元数据：任务记录不读原话和回复，问题卡不读题面、选项、背景、补充和答案，补充记录不读正文和预览；输出只有计数、比例、日期和固定枚举，没有话题、会话和消息 id。`jobs/.index` 和任务那段共用一次读取，读记录也共用同一个 `--seconds` 时限（`--attention-only` 时单独算一个），没读完的写进 `notes` 并说计数偏少；没有可用的索引时按修改时间找，开得早的话题可能被算成新开，也写进 `notes` |
 | Covey 自驱账（`self_drive`，`covey/core/self_drive.py`；只在 `daily-briefings/config.json` 写了 `project_id` 时算） | `projects/<id>.json` 里只读 `lead_topic_id` 和 `threads`（名字、目标、笔记一概不读）；前 14 个整天里改过的、属于这些房间的 `jobs/` 记录（有索引时按索引的 `topic_id` 先筛，别的话题的记录不打开）；`daily-briefings/cards/<日期>.json` 的状态、列出和勾选的 `key`；`daily-briefings/<日期>.json` 里熔断的 `paused` 和 bug 的 `key`、`auto_fix`、`status`；管家转来的轮次另读它 `from_job_key` 指的那一轮的轮次来源 | 按北京时间近 7 个整天和前 7 个整天各一份：`owner`（用户自己的话开的轮次，一条消息算一单：发给负责人的 `lead`、在专项话题里直接说的 `topics`，管家按他的原话、或在他答完管家的问题卡后转来的也算，同一条消息或管家同一轮同时到了负责人和话题，只按负责人算一单；负责人把他的话转给话题不重复算，答问题卡和执行中补充不算新提）、`covey`（Covey 自己发现并推进的：日报上勾选开工的 `picked`；熔断没开的那天日报排上自动修的硬 bug `auto_fix`，同一个 `key` 一个窗口算一次；管家自己主动转来的 `relayed`，指转出它的那一轮既不是用户的话或答复，也不是周期任务；周期任务和由它那一轮转出来的都不算）、`offered`（日报卡列过几个候选）和 `share`（`covey ÷ (owner + covey)`，两边都是 0 时为 `null`）。只有计数，没有话题 id、消息 id 和任何正文 |
+| 返工与重跑（`repeats`，`covey/core/repeat_scan.py`；只在 `daily-briefings/config.json` 写了 `project_id` 时算） | 那个专项的 `projects/<id>/rework.jsonl`；`--repo` 给的每个检出的 `.git/covey-land/results/*.json`；`<数据根>/deploy-runs/*-autorelease/result.json` | 近 7 天（不管 `--hours`）：返工次数、排前三的原因、没记原因的次数、用户指出问题的次数；重跑才过满 5 次的测试模块、次数和话题号。只有原因、次数、模块名和话题号，没有入口和任何原话 |
 
 脱敏统一走 `redact`：先过一遍 `core/text.py` 的 `redact`，再去掉私钥、链接的登录信息和参数（`?` 和 `#` 后面，被截断的半截链接也算）、`Authorization` 和 `Cookie` 的整个值、按名字认的密钥（`X_APP_SECRET=`、`"token": "…"`、`--app-secret …` 这类，前面紧挨中文也认）和按形状认的令牌、飞书的各种 id 和文档 token、网页会话 id、邮箱、绝对路径（仓库模块留仓库内路径，文件留文件名，目录整个去掉；冒号后、Windows 和 `file://` 的也算；带空格的只认引号里的，和 `~`、`/home`、`/Users`、`/mnt`、`/root` 下一段最多三个词的）、IP、手机号和 24 位以上的混合长串。超过 4096 字的一行先在空格处截断，写明后面还有多少字，再处理。
 
@@ -448,6 +449,7 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 - `today_features`（`[{"key", "title", "why", "plan_url"}]`）：巡检按人参与率出的提案里排第一、不在冷却里的那条先放进来（另带 `scope`、`metric`、`value`、`window`，卡片只认 `key`、`title`、`why` 和 `plan_url`），剩下的位置由起草提案的那一步往后加；起草那一步给每个候选写好方案文档后把链接填进 `plan_url`（规则见[配置 · 群日报](configuration.md#群日报)），写完可以用 `bin/covey_briefing.py preview --state-dir <状态目录> --file <日报>` 先看一遍，链接写错时这一步就报出是哪一条；`attention_candidates`：其余没在冷却里的人参与率提案，同样的字段，给起草那一步挑。`fleet_note`（多台机器时用，单机留空）。
 - `attention`：人参与率的日报段，本机加上多机总览当天带回的同事机器的计数，见下面的[人参与率的汇总和提案](#人参与率的汇总和提案)。
 - `self_drive`：Covey 自驱账，巡检结果里 `self_drive` 两个时间窗去掉起止日期，加 `notes`，见下面的 [Covey 自驱账](#covey-自驱账)。没配专项或专项记录读不到时没有这一项。
+- `repeats`：返工与重跑，见下面的[返工与重跑](#返工与重跑)。没配专项时没有这一项。
 - `ui_patrol`、`ui_candidates`：当天凌晨 UI 巡检的结果和它提的修复候选，见下面的[每日 UI 巡检](#每日-ui-巡检)；没有 `daily-briefings/ui-patrol/` 目录（这台机器不跑 UI 巡检）时都不出现，有目录但当天没结果时 `notes` 里写一句。
 - `previous_outcomes`：前一天日报 `<日期>.json` 里提的功能和 bug（按 `key`），各自在 `cooldown.json` 里是 `approved`、`skipped` 还是 `pending`；再加上 14 天内开工（`approved`）的人参与率提案，各带一个 `review`（效果回看）。
 - `cooled`：在冷却里没再提的 bug 和人参与率提案；`cooldown`：`{"loaded", "items", "notes"}`；`settings`：这次用的设置。
@@ -467,6 +469,15 @@ python3 -B scripts/daily_health_scan.py --state-dir "$STATE_DIR" --attention-onl
 - **自驱占比**（`share`）：`covey ÷ (owner + covey)`，卡上和前 7 天比。越高说明越多改动不用用户自己发现。
 
 只读元数据：任务记录只看话题、`key`、创建时间、`never_started`、交接的种类和 `from_job_key`、轮次来源，不读任何正文；专项记录只看负责人房和成员话题两个字段。读任务记录有自己的总时限（同 `--seconds`），没读完的写进 `notes`，计数偏少。
+
+#### 返工与重跑
+
+两类反复出现的问题平时没人看得见：同一种原因的返工，和“第一次没过、重跑就过”的测试。巡检每天各数一遍，按群日报配置的那个专项算，近 7 天，写进日报的 `repeats`：
+
+- **返工原因**（`rework`）：读专项的[返工记录](projects.md#并行短话题与不打断排队)。`returns` 是被退回几次（`rework` 加 `fix`；续改、请审查再看一轮、按周期接着跑都不算），`top` 是排前三的原因，`missing` 是没记原因的次数（加上这项之前的记录都没有，照实写，不倒推），`corrected` 是用户自己指出问题几处，不算进 `returns` 和 `top`。
+- **重跑才过的测试**（`flaky`）：读合入脚本和自动上线的结果文件里“重跑才过”的那几行，按测试模块数，满 5 次的点名，带上当时那批合入的话题号。一批合入里的几个分支写的是同一次结果，算一次；一次里同一个模块有几个用例重跑也算一次。分支再次提交会盖掉它上一次的结果文件，所以次数只会偏少。
+
+记录列不出或读不出的写进 `notes`。日报要发到群里，所以只写原因、次数、模块名和话题号，不写入口和用户的原话。
 
 #### 每日 UI 巡检
 

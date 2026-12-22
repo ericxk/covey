@@ -212,6 +212,7 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `app/project/corrections.py` | 用户纠正: what the owner says is wrong, in the words of his own he sent to a project's lead or to one of its … |
 | `app/project/cross_turn.py` | The source and destination of a turn handed directly between project leads |
 | `app/project/custody.py` | 带负责人专项子话题的双态托管切换与交回闭环（`delegated` / `owner_driven`）：用户进子话题发话或干预时自动接管并释放分流问题卡，用户显式交回时抽取本地进展摘要并高优唤醒负责人。 |
 | `app/project/dispatch_cards.py` | 派发卡, when COVEY_DISPATCH_CARD=1 |
@@ -378,7 +379,7 @@
 | `cards/card_cost.py` | What a card costs CardKit, which refuses one over its size (code 200860) |
 | `cards/cardkit_actions.py` | What a CardKit write says, as plain JSON |
 | `cards/collab_card.py` | The 协作卡: one card in the integrator's thread that says how a collaboration stands, drawn whole from … |
-| `cards/daily_briefing.py` | The 群日报 card: a panel's white title bar over optional 人参与率 and Covey 自驱账 and three parts — what went live … |
+| `cards/daily_briefing.py` | The 群日报 card: a panel's white title bar over optional 人参与率, Covey 自驱账 and 返工与重跑 and three parts — what went … |
 | `cards/digest.py` | The digest card: sent at the times the deployer set, at the top level of the owner's private chat |
 | `cards/directory.py` | The directory browser card |
 | `cards/dispatch_card.py` | The 派发卡 |
@@ -630,6 +631,7 @@
 | `core/quota_hold.py` | A model gateway's spent daily quota, held until it resets so that new requests on it fail here at once |
 | `core/quota_sources.py` | 额度来源: who gives the snapshots core/quota.py keeps, and reading one |
 | `core/recovery.py` | What a failed, interrupted or stopped task's record allows next, decided in one place |
+| `core/repeat_scan.py` | 返工与重跑 of the 每日健康巡检: of the DAYS before, why the 群日报's project had work returned, and which test modules … |
 | `core/reply_check.py` | Deterministic readability triage, jargon/calque guards, report density checks, and fact preservation … |
 | `core/reply_state.py` | The verified reply and the outcome of one turn of Codex or dsh |
 | `core/repo_check.py` | 仓库出口检查: what a turn wrote into repositories that are not Covey's own, read for Covey's inside words |
@@ -643,6 +645,7 @@
 | `core/result_row.py` | A Claude Code result row read alone: what failed and what it said (`result_failure`, `claude_words`) |
 | `core/revisit_checks.py` | 条件回看: a revisit that also names a check, one command the Bridge runs every few minutes on its own, no model … |
 | `core/revisits.py` | 到点回来看: a topic ends its turn with `revisit` in its checkpoint (when, and what to look at) and the Bridge … |
+| `core/rework.py` | 返工和用户纠正的规则: what a line of a project's rework log says, the reasons it may name, when a problem has come back … |
 | `core/rich_md.py` | 富文本块: the few kinds of block a reply's Markdown may hold beyond CommonMark and GFM, told apart line by line … |
 | `core/role_rules.py` | What the owner adds to a role's rules (我的追加) |
 | `core/roster.py` | The Harness backends the unified bot routes, in one table |

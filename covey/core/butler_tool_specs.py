@@ -8,7 +8,7 @@ Every handler answers {"ok": bool, "text": what the model reads, "data": {...}};
 """
 from __future__ import annotations
 
-from covey.core import ask_kinds, limits, topic_first
+from covey.core import ask_kinds, limits, rework, topic_first
 from covey.core import env as cenv
 from covey.core.process_env import env_flag
 
@@ -26,7 +26,7 @@ MESSAGE = {"type": "integer", "minimum": 1, "description": "一轮多件事时�
 MESSAGE_SHORT = {"type": "integer", "minimum": 1, "description": "同 topic_start"}
 # A lead's project_topic_start and project_topic_send: the owner's files go on by default (skipping files already
 # delivered to the target topic) unless it passes [] / ["none"]; passing a subset forwards only those named.
-LEAD_ATTACHMENTS = {"type": "array", "items": {"type": "string"}, "description": "可选：留空转没发过的，[] 不转，或只列要转的"}
+LEAD_ATTACHMENTS = {"type": "array", "items": {"type": "string"}, "description": "留空转没发过的，[] 不转，或只列要转的"}
 # project_send's: which of the owner's files go to the lead.
 SEND_ATTACHMENTS = {"type": "array", "items": {"type": "string"}, "description": "可选：留空全给，[] 不给，或只列要给的"}
 HARNESS_ARG = "用户点名时必须填（Claude Code 填 claude、codex），没点名就不填"
@@ -44,12 +44,12 @@ START_OWN = "（什么事交给话题见规则）。"
 START_BUTLER = "（什么事交给话题见管家规则），别先自己试。"
 # 完成标准 (core/criteria.py): each turn of the topic marks them, its answer card shows those not met.
 CRITERIA = {"type": "array", "maxItems": limits.CRITERIA_MAX, "items": {"type": "string"},
-            "description": "可选，完成标准，每轮核对；问答、调研不写"}
+            "description": "完成标准，每轮核对；问答、调研不写"}
 CRITERIA_CHANGE = {"type": "array", "maxItems": limits.CRITERIA_MAX, "items": {"type": "string"},
                    "description": "可选，改完成标准时给，[] 清空"}
 
 # 主目录启动 (docs/configuration.md 主目录与常用路径): a topic starts in the home and names the repositories it uses.
-REPOS_ARG = {"type": "array", "maxItems": limits.REPOS_MAX, "description": "可选，用到的仓库（repos_list 的名字）",
+REPOS_ARG = {"type": "array", "maxItems": limits.REPOS_MAX, "description": "用到的仓库（repos_list 的名字）",
              "items": {"type": "object", "required": ["name", "mode"], "properties": {
                  "name": {"type": "string"}, "mode": {"type": "string", "enum": ["read", "write"]}}}}
 # ``workspace``, the older name of a read-only repository, is no longer listed; a call of an older session that passes it is
@@ -60,7 +60,7 @@ WHY_ARG = {"type": "string", "description": "一行配置原因"}
 # 轻量档: a quick read-only check opens on the lowest budget the model offers from low up.
 LIGHT_ARG = {"type": "boolean", "description": "一次性只读快查/状态核对填 true（默认不进在手工作台，无指定模型时同时降轻思考档位）"}
 # 派活时挑带: the owner's 资料 the topic is to act on, by short code.
-MEMORY_ARG = {"type": "array", "maxItems": limits.MEMORY_PICKS_MAX, "items": {"type": "string"}, "description": "可选，要话题照做的资料短码"}
+MEMORY_ARG = {"type": "array", "maxItems": limits.MEMORY_PICKS_MAX, "items": {"type": "string"}, "description": "要话题照做的资料短码"}
 
 # 记忆 (docs/butler.md 记忆): one set of tools for the owner's 规矩 and 资料 (app/butler/butler_knowledge.py memory_save,
 # memory_revise, memory_search), always listed; a save quotes the owner's words of the turn (T908 M3a). The principle_*
@@ -279,7 +279,7 @@ def butler_tools(tools) -> tuple:
 LEAD_ENV = "COVEY_PROJECT_LEAD"
 THREAD = {"type": "string", "description": "T 号"}
 # The approval a lead hands a topic with (app/project/project_approvals.py): the Bridge checks it and heads the handoff with it.
-APPROVAL_ARG = {"type": "string", "description": "可选，用户同意后的授权凭证（如 A3）"}
+APPROVAL_ARG = {"type": "string", "description": "用户同意后的授权凭证（如 A3）"}
 # The lead's questions to the owner: written into its turn's checkpoint, a question card at the turn's end.
 ASK_MAX = limits.ASK_MAX
 PROJECT_ASK = {
@@ -345,24 +345,27 @@ PROJECT_TOOLS = (
      "input_schema": {"type": "object", "required": ["thread", "text"], "properties": {
          "thread": {"type": "string", "description": "T 号或 topic_id"},
          "text": {"type": "string"},
-         "note": {"type": "string", "description": f"可选，一句背景，{limits.SEND_NOTE_CHARS} 字内"},
+         "note": {"type": "string", "description": f"一句背景，{limits.SEND_NOTE_CHARS} 字内"},
          "delivery": {"type": "string", "enum": ["queue", "steer"], "description": "默认 queue 排下轮，steer 插话"},
-         "reuse": {"type": "string", "enum": ["rework", "fix", "same_change", "routine"], "description": "返工/纠偏/续改/常驻"},
+         "reuse": {"type": "string", "enum": list(rework.REUSE), "description": "返工/纠偏/续改/再审/常驻；前两种填 reason、entry"},
+         "reason": {"type": "string", "enum": list(rework.REASONS)},
+         "entry": {"type": "string", "description": "出错的入口"},
+         "approach": {"type": "string", "description": "第三次退回起写换什么做法"},
          "attachments": LEAD_ATTACHMENTS,
          "memory": MEMORY_ARG,
          "approval": APPROVAL_ARG}}},
     {"name": "project_topic_fork",
-     "description": "从本专项已停话题分叉出新话题，带背景做另一件事（原话题在跑不能分叉）。",
+     "description": "从本专项已停话题分叉出新话题，带背景做另一件事（原话题在跑不能分叉）；title、prompt 写法同 project_topic_start。",
      "input_schema": {"type": "object", "required": ["thread", "title", "prompt"], "properties": {
          "thread": THREAD,
-         "title": {"type": "string", "description": f"中文标题，{limits.TOPIC_DISPATCH_TITLE_CHARS} 字内"},
-         "prompt": {"type": "string", "description": "任务说明，" + ASK_NOTE},
+         "title": {"type": "string"},
+         "prompt": {"type": "string"},
          "attachments": LEAD_ATTACHMENTS,
          "memory": MEMORY_ARG}}},
     {"name": "project_topic_stop",
      "description": "停本专项话题（排队、在跑与待答问题一并收掉），续做用 project_topic_send。",
      "input_schema": {"type": "object", "required": ["thread"], "properties": {
-         "thread": THREAD, "why": {"type": "string", "description": "可选，停的原因"}}}},
+         "thread": THREAD, "why": {"type": "string", "description": "停的原因"}}}},
     {"name": "project_note",
      "description": f"记专项进展（{limits.PROJECT_NOTE_ZI} 字内）。report=true 按风格发给用户，不会发的 kind 拒收；decision=true 记进决定日志。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
@@ -388,7 +391,7 @@ PROJECT_TOOLS = (
                     f"{limits.LEAD_RULE_MAX_COUNT} 条、共 {limits.LEAD_RULE_MAX_ZI} 字，超了用 project_memory_revise 合并）或 note 资料；不写机密。",
      "input_schema": {"type": "object", "required": ["kind", "text"], "properties": {
          "kind": {"type": "string", "enum": ["rule", "note"]},
-         "title": {"type": "string", "description": f"可选，标题，{limits.MEMORY_TITLE_CHARS} 字内"},
+         "title": {"type": "string", "description": f"标题，{limits.MEMORY_TITLE_CHARS} 字内"},
          "text": {"type": "string", "description": f"一句话，{limits.LIMIT_MEMORY_TEXT.within_words(include_rule=True)}"}}}},
     {"name": "project_memory_revise",
      "description": "改专项记忆（id 为每行末尾 [] 里的短码）：update 改内容，supersede 用 text/by 替代，retire 收进历史；用户规矩不可改。",
@@ -422,9 +425,9 @@ TRIAGE_TOOLS = (
      "description": "把话题转来的选择题转回给用户答；尽量填 context、recommend 和 if_not。",
      "input_schema": {"type": "object", "required": ["thread", "why"], "properties": {
          "thread": THREAD, "why": {"type": "string"},
-         "context": {"type": "string", "description": f"可选，{limits.STOP_WHY_CHARS} 字内"},
-         "recommend": {"type": "string", "description": "可选，推荐的选项原文"},
-         "if_not": {"type": "string", "description": "可选，不选推荐的代价"}}}},
+         "context": {"type": "string", "description": f"{limits.STOP_WHY_CHARS} 字内"},
+         "recommend": {"type": "string", "description": "推荐的选项原文"},
+         "if_not": {"type": "string", "description": "不选推荐的代价"}}}},
 )
 # 协作 (COVEY_COLLAB=1 in the server's environment): the lead keeps the project's 目标检查表.
 COLLAB_ENV = "COVEY_COLLAB"
@@ -442,7 +445,7 @@ CHECKLIST_ITEM = {"type": "object", "properties": {
     "stage": {"type": "string", "enum": ["deployed", "none"]},
     "state": {"type": "string", "enum": ["open", "done", "blocked", "dropped"]}}}
 ACTION_ITEM = {"type": "object", "properties": {
-    "id": {"type": "string", "description": "新建不填"},
+    "id": {"type": "string"},
     "title": {"type": "string", "description": "新建必填"},
     "note": {"type": "string", "description": f"{limits.ACTION_NOTE_CHARS} 字内"},
     "items": {"type": "array", "items": {"type": "string"}},

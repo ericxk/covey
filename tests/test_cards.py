@@ -316,7 +316,7 @@ def sample_cards(work=None):
         daily_briefing_attention_local=briefing_cards.briefing_card(dataclasses.replace(
             briefing, briefing=day_att_local, offer=briefings.Offer((), 0, 0), status=briefings.NOTHING),
             day_att_local.date))
-    # Covey 自驱账 and the night's UI 巡检 on top of the full-team 人参与率 one: the longest the card gets.
+    # Covey 自驱账, 返工与重跑 and the night's UI 巡检 on top of the full-team 人参与率 one: the longest the card gets.
     drive_window = {"owner": {"total": 92, "lead": 87, "topics": 5},
                     "covey": {"total": 3, "picked": 1, "auto_fix": 1, "relayed": 1}, "offered": 3, "share": 0.0316}
     day_drive = briefings.parse({
@@ -325,6 +325,10 @@ def sample_cards(work=None):
                            {"key": "ui-fix-button-text", "title": "一次修掉按钮文字溢出：长选项问题卡",
                             "why": "凌晨 UI 巡检在手机 390、手机 375 上实测到 4 处，同一类问题一起修，不用等你一个个提"}],
         "self_drive": {"last7": drive_window, "prev7": {**drive_window, "share": 0.0222}, "notes": []},
+        "repeats": {"days": 7, "rework": {"returns": 34, "missing": 3, "corrected": 9, "top": [
+            {"reason": "没真生效", "times": 12}, {"reason": "多处不一致", "times": 8}, {"reason": "漏边界", "times": 5}]},
+            "flaky": [{"module": "test_deploy_extensions", "times": 10, "topics": ["T3135", "T3091", "T2969", "T2966"]},
+                      {"module": "test_structure", "times": 7, "topics": ["T3139", "T3135"]}], "notes": []},
         "ui_patrol": {"date": "2026-12-16", "at": "06:03", "checked": 54, "pages": 9,
                       "sizes": ["1440x900", "390x844", "375x844"], "hard_total": 2,
                       "hard": [{"key": "ui-button-text-question", "title": "长选项问题卡：按钮文字溢出（手机 390、手机 375）"},

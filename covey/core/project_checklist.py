@@ -42,9 +42,10 @@
   item marked met while one it waits on is not.
 
 - The rework log (``REWORK_FILE`` beside the record, ``note_rework``): a line each time the lead hands a topic already at it
-  more work (project_topic_send's ``reuse``), never cut. A ``routine`` line is a standing patrol or routine report going
-  on as planned, not the same work again: ``reworks`` leaves it out unless asked, and ``rework_counts`` (how often each
-  item came back, worked out from the log when asked, kept nowhere else) never counts it.
+  more work (project_topic_send's ``reuse``) and each time the owner corrects something (core/rework.py says what a line
+  holds), never cut. ``reworks`` are the lines that count as rework: not a ``routine`` one (a standing patrol going on as
+  planned), not a ``review`` one (a change handed to its reviewer again), not the owner's; ``rework_counts`` (how often
+  each item came back) is worked out from them when asked and kept nowhere else.
 
 Not a project manager: no dates, no people but topics, no history but what the record keeps and the rework log."""
 from __future__ import annotations
@@ -56,10 +57,9 @@ import re
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import collab, lead_only, limits, projects, state_adapter
+from covey.core import collab, lead_only, limits, projects, rework, state_adapter
 from covey.core.locks import resource_lock
 
 _REWORK_SEQ_LOCK = threading.Lock()
@@ -590,24 +590,9 @@ def flush_archive(state_dir, project_id, record) -> list:
 # The rework log ------------------------------------------------------------------------------------------------------
 
 REWORK_FILE = "rework.jsonl"  # projects/<id>/rework.jsonl, beside the record: one line a hand-on the lead marked as reuse.
-ROUTINE_REUSE = "routine"  # A standing patrol or routine report going on as planned: logged, not counted as rework.
-
-
-@dataclass(frozen=True)
-class Rework:
-    """One hand-on of the lead's to a topic already at it (project_topic_send's ``reuse``: rework, fix, same_change, or
-    routine): when, the topic, the items it is for (the one the call named, else those the topic is on), the reason and
-    the lead's job."""
-    at: float
-    topic: str
-    items: tuple
-    reuse: str
-    job: str
-
-
-def is_rework(row: Rework) -> bool:
-    """Whether a log line counts as rework: every reason but ``routine`` does, and so does a line from before with none."""
-    return row.reuse != ROUTINE_REUSE
+ROUTINE_REUSE = rework.ROUTINE  # A standing patrol or routine report going on as planned: logged, not counted as rework.
+Rework, is_rework = rework.Rework, rework.is_rework
+_OPTIONAL = ("reason", "entry", "approach", "guard")  # Written only when they say something: an older line has none.
 
 
 def rework_path(state_dir, project_id) -> Path:
@@ -616,13 +601,15 @@ def rework_path(state_dir, project_id) -> Path:
     return projects.folder(state_dir) / project_id / REWORK_FILE
 
 
-def note_rework(state_dir, project_id, rework: Rework) -> None:
-    """``rework`` appended to the project's rework log: only ever appended, never cut (the record's ``acted`` keeps the
-    last turns alone), so how often a project's work came back stays countable (``reworks``, ``rework_counts``)."""
-    row = {"at": rework.at, "topic": rework.topic, "items": list(rework.items), "reuse": rework.reuse, "job": rework.job}
+def note_rework(state_dir, project_id, new: Rework) -> None:
+    """``new`` appended to the project's rework log: only ever appended, never cut (the record's ``acted`` keeps the
+    last turns alone), so how often a project's work came back, and why, stays countable (``reworks``, ``rework_counts``)."""
+    row = {"at": new.at, "topic": new.topic, "items": list(new.items), "reuse": new.reuse, "job": new.job,
+           **{name: getattr(new, name) for name in _OPTIONAL if getattr(new, name)},
+           **({"source": new.source} if new.source != rework.LEAD else {}), **({"again": True} if new.again else {})}
     if state_adapter.is_db_mode(state_dir):
         global _REWORK_LAST_MS, _REWORK_SEQ
-        ms = int(float(rework.at or time.time()) * 1000)
+        ms = int(float(new.at or time.time()) * 1000)
         with _REWORK_SEQ_LOCK:
             if ms == _REWORK_LAST_MS:
                 _REWORK_SEQ += 1
@@ -630,7 +617,7 @@ def note_rework(state_dir, project_id, rework: Rework) -> None:
                 _REWORK_LAST_MS, _REWORK_SEQ = ms, 1
             # The pid keeps two processes writing in the same millisecond from taking one id (an upsert would merge them).
             item_id = f"rt-{ms:013d}-{os.getpid():07d}-{_REWORK_SEQ:06d}"
-        state_adapter.upsert_project_item(state_dir, project_id, "rework", item_id, row, status=rework.reuse)
+        state_adapter.upsert_project_item(state_dir, project_id, "rework", item_id, row, status=new.reuse)
         return
     path = rework_path(state_dir, project_id)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -638,44 +625,45 @@ def note_rework(state_dir, project_id, rework: Rework) -> None:
         stream.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
-def reworks(state_dir, project_id, since=0.0, *, include_routine: bool = False) -> list:
-    """The project's rework log (``Rework`` each, oldest first) from ``since`` (epoch seconds) on; [] before the first.
-    Routine continuations (``reuse == 'routine'``) are excluded by default so periodic patrols do not inflate rework metrics.
-    A line that is not one (torn by a crash mid-write) is skipped."""
-    raw_rows: list[dict] = []
+def _rework_rows(state_dir, project_id) -> list:
+    """The log's lines as they were written, oldest first. One that is not a line (torn by a crash mid-write) is skipped."""
     if state_adapter.is_db_mode(state_dir):
-        rows = state_adapter.list_all(
-            state_dir,
-            "project_items",
-            where={"project_id": project_id, "kind": "rework"},
-            order_by=["created_at ASC", "item_id ASC"],
-        )
-        for item in rows:
-            parsed = json.loads(item.get("payload_json") or "{}")
-            if isinstance(parsed, dict):
-                raw_rows.append(parsed)
-    else:
-        try:
-            text = rework_path(state_dir, project_id).read_text(encoding="utf-8")
-        except FileNotFoundError:
-            return []
-        for line in text.splitlines():
-            try:
-                parsed = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(parsed, dict):
-                raw_rows.append(parsed)
+        found = [json.loads(item.get("payload_json") or "{}") for item in state_adapter.list_all(
+            state_dir, "project_items", where={"project_id": project_id, "kind": "rework"},
+            order_by=["created_at ASC", "item_id ASC"])]
+        return [row for row in found if isinstance(row, dict)]
+    try:
+        text = rework_path(state_dir, project_id).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []
     found = []
-    for row in raw_rows:
-        if not isinstance(row.get("at"), (int, float)) or row["at"] < since:
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
             continue
-        entry = Rework(at=float(row["at"]), topic=str(row.get("topic") or ""),
-                       items=tuple(item for item in row.get("items") or () if isinstance(item, str)),
-                       reuse=str(row.get("reuse") or ""), job=str(row.get("job") or ""))
-        if include_routine or is_rework(entry):
-            found.append(entry)
+        if isinstance(row, dict):
+            found.append(row)
     return found
+
+
+def rework_log(state_dir, project_id, since=0.0) -> list:
+    """Every line of the project's rework log (``Rework`` each, oldest first) from ``since`` (epoch seconds) on, the owner's
+    corrections and the lines that are not rework among them; [] before the first."""
+    return [Rework(at=float(row["at"]), topic=str(row.get("topic") or ""),
+                   items=tuple(item for item in row.get("items") or () if isinstance(item, str)),
+                   reuse=str(row.get("reuse") or ""), job=str(row.get("job") or ""),
+                   source=str(row.get("source") or rework.LEAD), again=row.get("again") is True,
+                   **{name: str(row.get(name) or "") for name in _OPTIONAL})
+            for row in _rework_rows(state_dir, project_id)
+            if isinstance(row.get("at"), (int, float)) and row["at"] >= since]
+
+
+def reworks(state_dir, project_id, since=0.0, *, include_routine: bool = False) -> list:
+    """The lines of ``rework_log`` that count as rework (core/rework.py is_rework). ``include_routine``: the routine
+    continuations (``reuse == 'routine'``) too, left out by default so periodic patrols do not inflate rework metrics."""
+    return [row for row in rework_log(state_dir, project_id, since)
+            if is_rework(row) or include_routine and row.reuse == ROUTINE_REUSE]
 
 
 def rework_counts(rows) -> dict:

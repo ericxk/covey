@@ -79,7 +79,7 @@ from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core import project_checklist as checklist
 from covey.core import project_proposals as proposals
 from covey.core.checkpoint import CARD_SUMMARY_CHARS, read_checkpoint
-from covey.core import limits
+from covey.core import criteria, limits, rework
 from covey.core.jobs import checkpoint_file, find_job_record, stopped_by_owner, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.state import read_object, write_private_text
@@ -125,7 +125,6 @@ FINISH_NEXT = ("现在不能收尾。先安排补齐：独立的补做或验收�
                "ask:<问题 token>）；协作缺口处理完用 close_gaps 写怎么处理的。要用户定范围或取舍的，合成一个问题用 project_ask 问他。")
 HANDED = ("start", "send", "fork")  # What of ``acted`` is the lead handing out work (``finish_gate``); a stop, an answer or a question is not.
 SEND_DELIVERIES = ("queue", "steer")
-REUSE_REASONS = ("rework", "fix", "same_change", "routine")
 
 
 def lead(env, request) -> tuple:
@@ -411,16 +410,50 @@ def used_note(record, row) -> str:
     return f" 已带上{label}授权（凭证 {row['id']}，Bridge 写在交接说明开头）。" + spoke_note(record, row)
 
 
-def reworked(env, pid, record, request, topic, reuse, item) -> None:
-    """Note in the project's rework log (core/project_checklist.py note_rework) that the lead's send to ``topic`` was the
-    same work again (``reuse``), for ``item`` when the call named one, else for the items the topic is on. The send went
-    out already: a log that cannot be written costs a log line, not the call."""
+def rework_of(env, pid, record, request, topic, reuse, item) -> rework.Rework:
+    """The line of the project's rework log (core/rework.py) that this send of the lead's to ``topic`` is to make, for ``item``
+    when the call named one, else for the items the topic is on; ValueError, said to the lead, when a return does not say why
+    it came back and where, or from the topic's third on what is done another way this time. What it says is not judged."""
+    reason, entry = str(request.args.get("reason") or "").strip(), cut(request.args.get("entry"), rework.ENTRY_CHARS)
+    approach = cut(request.args.get("approach"), rework.APPROACH_CHARS)
+    if reason and reason not in rework.REASONS or reuse in rework.RETURNED and not (reason and entry):
+        reasons = "；".join(f"{name}（{words}）" for name, words in rework.REASON_WORDS.items())
+        raise ValueError((f"没有“{reason}”这个 reason" if reason and reason not in rework.REASONS else "返工和纠偏要写明为什么退回")
+                         + f"。reason 选一个：{reasons}。entry 写出错的页面、按钮、命令或环节，同一处每次写同样的名字。"
+                         "只是请审查再看一轮的填 reuse=review，这两项不用写。")
     items = (item,) if item else tuple(entry["id"] for entry in checklist.items(record) if topic in checklist.topics_of(entry))
+    new = rework.Rework(at=time.time(), topic=topic, items=items, reuse=reuse, job=str(request.job_key or ""), reason=reason,
+                        entry=entry, approach=approach)
+    rows = checklist.rework_log(env.state_dir, pid)
+    before = rework.returns(rows, topic)
+    if rework.is_return(new) and before + 1 >= rework.THIRD and not approach:
+        raise ValueError(f"这个话题已经退回过 {before} 次，这是第 {before + 1} 次。补填 approach，用一句话写清这次换什么做法"
+                         "（比如先写出能复现的测试再改、换个人或换个模型做、拆小、先把规则收成一处）。")
+    return rework.with_guard(new, rework.guard_of(rows, new))
+
+
+def with_rework(text, new) -> str:
+    """The lead's words for the topic with what is done another way this time, and with the check it is asked for."""
+    said = [str(text or "")]
+    if new.approach:
+        said.append(f"这次换的做法：{new.approach}")
+    if new.guard:
+        said.append(f"完成标准加了一条（{rework.guard_words(new.guard)}）：{rework.GUARD_LINE}")
+    return "\n\n".join(said)
+
+
+def reworked(env, pid, new) -> str:
+    """Note ``new`` in the rework log, and its check among the topic's 完成标准; what to tell the lead of it. The send went
+    out already: a log that cannot be written costs a log line, not the call."""
     try:
-        checklist.note_rework(env.state_dir, pid, checklist.Rework(at=time.time(), topic=topic, items=items, reuse=reuse,
-                                                                   job=str(request.job_key or "")))
+        if new.guard:
+            criteria.write(env.state_dir, new.topic, criteria.guarded)
+        checklist.note_rework(env.state_dir, pid, new)
     except OSError as exc:
-        env.runtime.log(f"rework log not written project={pid[:8]} topic={topic[:8]}: {type(exc).__name__}")
+        env.runtime.log(f"rework log not written project={pid[:8]} topic={new.topic[:8]}: {type(exc).__name__}")
+        return ""
+    return (f" {rework.guard_words(new.guard)}：它的完成标准加了一条“防错”，交付时要写新加的测试名、检查脚本，或不做的理由。"
+            if new.guard else "")
 
 
 def _reuse_guard(env, app, ctx, chat, topic, delivery, reuse) -> str:
@@ -435,7 +468,7 @@ def _reuse_guard(env, app, ctx, chat, topic, delivery, reuse) -> str:
     if load["auto_retry"] and not reuse:
         return (f"没有发给 {label}：它刚停住并已排自动重试，现在发消息会顶掉重试。"
                 "要等它自动接着做就先别发；要并行做另一件事用 project_topic_start；"
-                "确定要改由这次接手，补填 reuse（rework / fix / same_change；常驻巡检、例行汇报按周期接着跑的填 routine）后再发。")
+                f"确定要改由这次接手，补填 reuse 后再发：{rework.reuse_words()}。")
     if delivery == "steer" and stage not in ("queued", "paused", "ended") and live is not None:
         if reuse != "fix":
             return (f"没有发给 {label}：任务 #{live.job_id} 正在跑，delivery=steer 会直接打断当前执行（Antigravity 会停掉并重启）。"
@@ -449,8 +482,7 @@ def _reuse_guard(env, app, ctx, chat, topic, delivery, reuse) -> str:
         fork_hint = "（或它停下后用 project_topic_fork 带旧背景分叉）" if live is not None else "，或用 project_topic_fork 带旧背景分叉"
         return (f"没有发给 {label}：这个话题负载较重（{why}），默认不再继续追加，避免不同任务堆进同一话题。"
                 f"另一件独立事请用 project_topic_start 新开并行话题{fork_hint}；"
-                "确属同一件事的返工、纠偏或续改未合入改动，补填 reuse（rework / fix / same_change）；"
-                "常驻巡检、例行汇报按周期接着跑的填 reuse=routine（不算返工）。补填后重试（本次未收话题、未消耗授权凭证）。")
+                f"确属同一件事，补填 reuse 后重试：{rework.reuse_words()}（本次未收话题、未消耗授权凭证）。")
     return ""
 
 
@@ -458,7 +490,7 @@ def project_topic_send(env, request):
     pid, record = lead(env, request)
     active(record, "给话题加话")
     tone = reply_check.handoff_fix(
-        (request.args.get("text"), request.args.get("note")),
+        (request.args.get("text"), request.args.get("note"), request.args.get("approach")),
         prompt_text=str(request.args.get("text") or ""),
         check_pressure=True,
     )
@@ -469,8 +501,10 @@ def project_topic_send(env, request):
     if delivery not in SEND_DELIVERIES:
         return reply(False, f"没有转：delivery 只能是 queue 或 steer，收到“{raw_delivery}”。")
     reuse = str(request.args.get("reuse") or "").strip().lower()
-    if reuse and reuse not in REUSE_REASONS:
-        return reply(False, f"没有转：reuse 只能是 rework、fix、same_change 或 routine，收到“{reuse}”。")
+    if reuse and reuse not in rework.REUSE:
+        return reply(False, f"没有转：reuse 只能是 {'、'.join(rework.REUSE)}，收到“{reuse}”。")
+    if not reuse and any(request.args.get(name) for name in ("reason", "entry", "approach")):
+        return reply(False, f"没有转：写了退回的原因，还要填 reuse 说明是哪一种：{rework.reuse_words()}。", refused="rework")
     place = place_of(record, request.args)
     chat = env.chat()
     found = butler_topics.find_topic(env, chat, request.args.get("thread"))
@@ -499,6 +533,13 @@ def project_topic_send(env, request):
     guard = _reuse_guard(env, app, ctx, chat, topic, delivery, reuse)
     if guard:
         return reply(False, guard, refused="reuse")
+    # A call made again after its answer was lost went out already (butler_topics.topic_send gives that answer again): no
+    # second line, and nothing more to ask for.
+    again = bool(read_object(butler_topics.record_path(env.state_dir, request)).get("answer"))
+    try:
+        new = rework_of(env, pid, record, request, topic, reuse, place[1]) if reuse and not again else None
+    except ValueError as exc:
+        return reply(False, f"没有转：{exc}", refused="rework")
     if topic not in (record.get("threads") or ()):
         refused = take_in(env, chat, pid, topic, request.args.get("text"))
         if refused:
@@ -507,7 +548,7 @@ def project_topic_send(env, request):
         row, head = claim_approval(env, pid, request, topic, words)
     except ValueError as exc:
         return reply(False, f"没有转：{exc}", refused="approval")
-    args = {"topic": topic, "text": unforged(request.args.get("text")), "note": unforged(request.args.get("note")),
+    args = {"topic": topic, "text": unforged(with_rework(request.args.get("text"), new) if new else request.args.get("text")), "note": unforged(request.args.get("note")),
             "delivery": delivery, "attachments": request.args.get("attachments"), "memory": request.args.get("memory"),
             **({"_reuse": reuse} if reuse else {}),
             **({APPROVAL: head} if head else {})}
@@ -524,8 +565,8 @@ def project_topic_send(env, request):
                   + (OWNER_LET_GO if stopped is not None else "")
                   + squeezed(env, pid, topic, place)}
         acted(env, pid, request, "send", reuse=reuse)
-        if reuse:
-            reworked(env, pid, record, request, topic, reuse, place[1])
+        if new:
+            answer["text"] += reworked(env, pid, new)
         what = "queue" if answer.get("data", {}).get("queued") else "send"
         lead_thread.handed(env, pid, request, topic, what)
     elif row is not None:

@@ -980,7 +980,8 @@ class SendToolsTest(ToolsCase):
         self.assertIn("负责人把下一件事交给你", self.job("q1").prompt_text)
         # Explicit delivery=steer with reuse=fix supplements the running turn directly.
         answer = self.tool("project_topic_send", request_id="s1", thread=data["topic_id"],
-                           text="先改一下过滤条件", delivery="steer", reuse="fix")
+                           text="先改一下过滤条件", delivery="steer", reuse="fix", reason="漏边界",
+                           entry="派活说明")
         self.assertTrue(answer["ok"], answer)
         self.assertTrue(answer["data"].get("steered"), answer)
         sent = job.backend_control.steer.call_args.args[0]
@@ -1238,7 +1239,8 @@ class OwnerThereTest(ToolsCase):
         job.backend_control = SimpleNamespace(steer=mock.Mock(return_value=None), remote=False)
         before = len(self.said())
         answer = self.tool("project_topic_send", request_id="s1", thread=data["label"], text="图里那条报错也看下",
-                           attachments=["all"], delivery="steer", reuse="fix")
+                           attachments=["all"], delivery="steer", reuse="fix", reason="漏边界",
+                           entry="派活说明")
         self.assertTrue(answer["ok"] and answer["data"]["steered"], answer)
         sent = job.backend_control.steer.call_args.args[0]
         self.assertIn(f"- 图片 1: `{carried}`", sent)
@@ -1263,7 +1265,8 @@ class OwnerThereTest(ToolsCase):
         before = len(self.said())
         reminder = "T845 也在改 web_said.py，合进前先同步"
         answer = self.tool("project_topic_send", request_id="s1", thread=data["label"], text=reminder,
-                           attachments=[], delivery="steer", reuse="fix")
+                           attachments=[], delivery="steer", reuse="fix", reason="漏边界",
+                           entry="派活说明")
         self.assertTrue(answer["ok"] and answer["data"]["steered"], answer)
         sent = job.backend_control.steer.call_args.args[0]
         self.assertIn("专项「迁移账单」的负责人给", sent)

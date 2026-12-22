@@ -103,8 +103,9 @@ from covey.app.panels import revisits
 from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_end, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
-from covey.core import (avatars, board_read, collab, collab_records, desk_state, fact_check, failure, file_cache, job_archive, project_actions,
-                        project_checklist, projects, topic_first, triage, turn_source, waiting)
+from covey.core import (avatars, board_read, collab, collab_records, criteria, desk_state, fact_check, failure, file_cache,
+                        job_archive, project_actions, project_checklist, projects, rework, topic_first, triage, turn_source,
+                        waiting)
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
 from covey.core.jobs import (find_job_record, job_field, job_key, job_path, owner_stopped, read_job_record, topic_job_records,
@@ -1333,9 +1334,10 @@ def end_receipt_id(key: str) -> str:
 
 def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     """The ``thread_end`` receipt of the member turn ``key`` (``record``, ended): "T12 的任务 #41 做完：<turn_summary>（全文 <path>）",
-    ``whole`` where its whole reply is kept ('' for none). The 实查 line of its reply (core/fact_check.py note) goes before
-    the path, so the lead weighs what the reply says against what was not found. Within RECEIPT_CHARS as written
-    (project_lead.clip_receipt would cut what is next to the path, the 实查 line, first): the head, the 实查 line and the
+    ``whole`` where its whole reply is kept ('' for none). The 实查 line of its reply (core/fact_check.py note), after the
+    line that says its 防错 criterion names nothing (core/criteria.py guard_missing), goes before the path, so the lead
+    weighs what the reply says against what was not found. Within RECEIPT_CHARS as written (project_lead.clip_receipt
+    would cut what is next to the path, the 实查 line, first): the head, the 实查 line and the
     path whole, the summary in the room they leave (none when it is under 2), the artifacts by their file names when
     their paths leave it less than SAID_MIN, and left out when even those do; a path too long for the rest cuts the 实查
     line."""
@@ -1345,6 +1347,8 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
     head = f"{topic_label(Path(state_dir), topic) or topic[:8]} 的任务 #{record.get('job_id')} {RESULTS.get(status, status)}"
     artifacts = [str(item) for item in (cp.get("artifacts") or ()) if item][:2] if isinstance(cp, dict) else []
     checked = fact_check.note(record.get(fact_check.FIELD) or {})
+    if status == "done" and criteria.guard_missing(state_dir, topic, cp):
+        checked = f"（完成标准没满足：{rework.GUARD_MISSING}）" + checked
     tail = f"（全文 {whole}）" if whole else ""
     fixed = len(head) + len(checked) + len(tail) + 1  # And the "：" before the summary.
     named = (f"；产物：{'、'.join(names)}" for names in (artifacts, [Path(item).name for item in artifacts]) if names)

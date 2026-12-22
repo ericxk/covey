@@ -1,5 +1,5 @@
-"""The 群日报 card (app/panels/daily_briefing.py, docs/usage.md 群日报): a panel's white title bar over optional 人参与率
-and Covey 自驱账 and three parts — what went live yesterday, the hard bugs being fixed today (with the night's UI 巡检
+"""The 群日报 card (app/panels/daily_briefing.py, docs/usage.md 群日报): a panel's white title bar over optional 人参与率,
+Covey 自驱账 and 返工与重跑 and three parts — what went live yesterday, the hard bugs being fixed today (with the night's UI 巡检
 when there was one) and today's feature candidates. While it
 waits for the owner the candidates are a form of check boxes and one 确认开工选中项 button (KIND); once he confirmed, or
 nobody did by its deadline, the whole card is drawn again (rule 9) with each candidate picked or skipped, who did it and
@@ -15,6 +15,7 @@ from covey.cards.elements import grey, md, note, panel_header, plain, section, s
 from covey.core import daily_briefing as briefings
 from covey.core.channel_ids import is_feishu_open_id
 from covey.core.quiet_hours import ZONE
+from covey.core.repeat_scan import OFTEN
 from covey.core.text import literal
 
 KIND = "bridge_briefing_confirm"
@@ -25,6 +26,7 @@ ICON = "insert-chart_outlined"
 WEEKDAYS = "一二三四五六日"
 SHIPPED_SHOWN = 10  # What went live yesterday, listed at most: a busy day ships dozens of commits.
 MEMBERS_SHOWN, IDLE_SHOWN, MISSING_SHOWN, NOTES_SHOWN = 5, 5, 5, 2
+FLAKY_SHOWN, FLAKY_TOPICS = 5, 3  # 返工与重跑: the test modules listed, and the topics named of each.
 UI_SHOWN = 3  # The UI 巡检's hard defects listed; the rest are counted.
 ATTENTION_SCOPES = {briefings.SCOPE_ALL: "全员私聊", briefings.SCOPE_LOCAL: "本机私聊"}
 SHIPPED_TAGS = {"bug": ("修复", "green"), "feature": ("新功能", "blue")}
@@ -204,6 +206,28 @@ def self_drive_part(view) -> list:
     return [head, line, note("；".join([detail, *said]) + "。")]
 
 
+def repeats_part(view) -> list:
+    """Optional 返工与重跑 after the 自驱账: why the project's work was returned in the last days, and at most FLAKY_SHOWN of
+    the test modules that passed only when run again, each with its topics; empty when the 日报 carries no ``repeats``."""
+    found = view.briefing.repeats
+    if found is None:
+        return []
+    said = [f"返工 **{found.returns}** 次" + ("：" + " · ".join(f"{literal(reason)} {times} 次" for reason, times in found.top)
+                                            if found.top else "")]
+    if found.flaky:
+        said.append(f"重跑才过满 {OFTEN} 次的测试模块 **{len(found.flaky)}** 个：")
+    for item in found.flaky[:FLAKY_SHOWN]:
+        more = f" 等 {len(item.topics)} 个话题" if len(item.topics) > FLAKY_TOPICS else ""
+        where = f"（{'、'.join(item.topics[:FLAKY_TOPICS])}{more}）" if item.topics else ""
+        said.append(f"- `{item.module}` {item.times} 次{grey(where)}")
+    small = ([f"另有 {len(found.flaky) - FLAKY_SHOWN} 个模块未列出"] if len(found.flaky) > FLAKY_SHOWN else []) + (
+        [f"{found.missing} 次返工没记原因"] if found.missing else []) + (
+        [f"用户指出问题 {found.corrected} 次"] if found.corrected else []) + [
+        literal(cleaned) for item in found.notes[:NOTES_SHOWN] if (cleaned := item.strip().rstrip("。.").strip())]
+    return [md(f"**返工与重跑** {grey(f'本专项 · 近 {found.days} 天')}"), md("\n".join(said)),
+            *([note("；".join(small) + "。")] if small else [])]
+
+
 def ui_patrol_part(view) -> list:
     """Optional 凌晨 UI 巡检 after the hard bugs: what the night's headless run of the self-hosted page found, at most
     UI_SHOWN of its hard defects; empty when the 日报 carries no ``ui_patrol``."""
@@ -366,7 +390,7 @@ def outcome_text(view, reason) -> str:
 
 def briefing_card(view, briefing_id) -> dict:
     """The whole card of ``view`` (the 日报 of ``briefing_id``): sent once, then drawn again whole at each change."""
-    elements = [*attention_part(view), *self_drive_part(view), *shipped_part(view), *bugs_part(view),
+    elements = [*attention_part(view), *self_drive_part(view), *repeats_part(view), *shipped_part(view), *bugs_part(view),
                 *ui_patrol_part(view), *features_part(view, briefing_id)]
     if view.briefing.fleet_note:
         elements.append(note(literal(view.briefing.fleet_note)))

@@ -54,7 +54,7 @@ class RoutineReuseTest(lead_tests.ToolsCase):
         refused = self.tool("project_topic_send", request_id="r0", thread=data["label"], text="执行本小时巡检")
         self.assertFalse(refused["ok"])
         self.assertEqual(refused["data"].get("refused"), "reuse")
-        self.assertIn("reuse=routine", refused["text"])
+        self.assertIn("routine 巡检", refused["text"])
 
         sent = self.tool("project_topic_send", request_id="r1", thread=data["label"], text="执行本小时巡检", reuse="routine")
         self.assertTrue(sent["ok"], sent)
@@ -64,7 +64,8 @@ class RoutineReuseTest(lead_tests.ToolsCase):
         self.assertEqual(project_checklist.rework_counts(logged), {})
 
         # A real fix still counts, and a line from before with no reuse still reads as rework.
-        fixed = self.tool("project_topic_send", request_id="r2", thread=data["label"], text="修复漏报逻辑", reuse="fix")
+        fixed = self.tool("project_topic_send", request_id="r2", thread=data["label"], text="修复漏报逻辑", reuse="fix", reason="漏边界",
+                           entry="派活说明")
         self.assertTrue(fixed["ok"], fixed)
         with open(project_checklist.rework_path(self.state, PID), "a", encoding="utf-8") as handle:
             handle.write(json.dumps({"at": time.time(), "topic": topic, "items": ["c1"], "reuse": "", "job": "old"}) + "\n")
@@ -90,7 +91,7 @@ class RoutineReuseTest(lead_tests.ToolsCase):
 
     def test_the_tools_offer_routine_and_the_stage(self):
         send = next(spec for spec in butler_tool_specs.PROJECT_TOOLS if spec["name"] == "project_topic_send")
-        self.assertEqual(send["input_schema"]["properties"]["reuse"]["enum"], ["rework", "fix", "same_change", "routine"])
+        self.assertEqual(send["input_schema"]["properties"]["reuse"]["enum"], ["rework", "fix", "same_change", "review", "routine"])
         self.assertEqual(butler_tool_specs.CHECKLIST_ITEM["properties"]["stage"]["enum"], ["deployed", "none"])
 
 

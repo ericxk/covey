@@ -115,25 +115,32 @@ def _checkpoint(record) -> dict:
         return {}
 
 
-def reason_to_skip(runtime, ctx, job, record, checkpoint) -> str:
-    """Why the owner's words of the turn are not read; '' when they are."""
+def not_his_turn(runtime, ctx, job, record) -> str:
+    """Why an ended turn holds no words of the owner's own to read ('' when it does): for this module and for
+    app/project/corrections.py."""
     chat = str(record.get("chat_id") or getattr(job, "chat_id", "") or "")
     if record.get("status") not in memory_collect.ENDED_WELL:
         return "not-finished"
     if record.get("quiet_skip"):
         return "quiet-skip"
-    if "memory_learned" in record:
-        return "learned"
-    if "memory_notes" in record or checkpoint.get("memory") or checkpoint.get("memory_void"):
-        return "collected"  # The turn wrote its own lines (app/memory/memory_collect.py).
     if handed_on(record.get("message_id") or getattr(job, "message_id", "")):
         return "handed-on"
     if not_owner_reason(job, record, text=record.get("user_text")):
         return "not-owner-words"  # A revisit, a wake-up, a note, a hand-on, a 协作 turn: not his words (the source decides).
     if not runtime.access.owner_turn(chat, str(record.get("sender_id") or getattr(job, "sender_id", "") or "")):
         return "not-owner"
-    if proxy_topic(ctx):
-        return "proxy"
+    return "proxy" if proxy_topic(ctx) else ""
+
+
+def reason_to_skip(runtime, ctx, job, record, checkpoint) -> str:
+    """Why the owner's words of the turn are not read; '' when they are."""
+    if "memory_learned" in record:
+        return "learned"
+    if "memory_notes" in record or any(checkpoint.get(name) for name in ("memory", "memory_void")):
+        return "collected"  # The turn wrote its own lines (app/memory/memory_collect.py).
+    why = not_his_turn(runtime, ctx, job, record)
+    if why:
+        return why
     said = memory_turn.owner_words(record, ctx.state_dir)
     asked = asked_card(ctx.state_dir, record)
     if len("".join(said.split())) < (2 if asked else 4):
@@ -150,7 +157,7 @@ def is_lead(state_dir, topic_id) -> bool:
     return found is not None and found.role == projects.LEAD
 
 
-def _question_token(record) -> str:
+def question_token(record) -> str:
     """The token of the question the turn of ``record`` answered, as the owner: of a stamped source its ``answer``'s
     origin.question ('' for any other kind, a lead's answer for him included); of one without, the "answer-<token>" message
     id (the question record then says who answered, app/butler/butler_asks.py owner_answer)."""
@@ -164,7 +171,7 @@ def _question_token(record) -> str:
 def asked_card(state_dir, record) -> list:
     """The question card an answer's turn answered, [{question, options}] (at most ASKED, each cut): its words are the Bridge's
     or a model's, never his, and only tell what his answer points at; [] for any other turn or a record that cannot be read."""
-    token = _question_token(record)
+    token = question_token(record)
     if not token or "/" in token or token.startswith("."):
         return []
     try:

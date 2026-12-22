@@ -26,6 +26,8 @@ What ``scan`` reads, each part on its own (a part that cannot be read says so in
 - ``self_drive``: Covey 自驱账 of the 群日报's project (``Places.project_id``; none without one) over the same whole
   days: the work the owner raised himself against what Covey found and pushed on its own (core/self_drive.py), its
   record reads under a time limit of their own.
+- ``repeats``: 返工与重跑 of the same project over the last seven days: why its work was returned, and the test modules
+  that passed only when run again too often, with the topics they did (core/repeat_scan.py).
 
 Times are China time (core/quiet_hours.py ``ZONE``), the briefing's date too. The briefing (``briefing``) and
 ``<state>/daily-briefings/`` (``config.json``, ``cooldown.json``, a briefing a day) are shared with the card that shows
@@ -46,7 +48,7 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import (attention_briefing, attention_scan, failure, local_paths, self_drive, state_adapter,
+from covey.core import (attention_briefing, attention_scan, failure, local_paths, repeat_scan, self_drive, state_adapter,
                         state_router)
 from covey.core.quiet_hours import ZONE
 from covey.core.scan_io import (CHANNEL, DOC_TOKEN, EMAIL, FEISHU_ID, IPV4, PHONE, READ_SECONDS, RESOURCE, TOKEN, Reads,
@@ -801,6 +803,10 @@ def scan(places: Places, hours: float = HOURS, now: float | None = None, read_se
         report["self_drive"] = self_drive.part(state_dir, places.project_id, now, Reads(read_seconds), index)
         took["self_drive"] = round((time.monotonic() - started) * 1000)
         notes += [f"自驱账：{note}" for note in report["self_drive"]["notes"]]
+        started = time.monotonic()
+        report["repeats"] = repeat_scan.part(state_dir, places.project_id, home, places.repos, now, Reads(read_seconds))
+        took["repeats"] = round((time.monotonic() - started) * 1000)
+        notes += [f"返工与重跑：{note}" for note in report["repeats"]["notes"]]
     report["took_ms"] = took
     report["notes"] = notes
     return report
@@ -1002,7 +1008,7 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
     ``attention_candidates`` and ``ui_candidates`` (the other proposals and candidates not cooling, for that step to
     pick from; a UI candidate with a 人参与率 proposal's key is left out and said); ``attention`` (人参与率 of this
     machine and of ``fleet``, the other machines, core/attention_briefing.py ``as_json``); ``self_drive`` (Covey 自驱账
-    of the report's, ``drive_section``); ``ui_patrol`` (``patrol``, the day's UI 巡检 as ``ui_patrol`` read it: its
+    of the report's, ``drive_section``); ``repeats`` (返工与重跑, as core/repeat_scan.py ``part`` found it); ``ui_patrol`` (``patrol``, the day's UI 巡检 as ``ui_patrol`` read it: its
     section, what the briefing says of it first in its notes, UI_NOTES of them at most with how many more there were);
     ``fleet_note`` (other machines: empty on one); ``previous_outcomes``, the approved 人参与率 proposals with their
     ``review`` (``past``: the briefings of the days they were approved on, ``approval_briefings``); ``cooled`` (the bugs
@@ -1032,6 +1038,8 @@ def briefing(report: dict, ledger: Ledger = Ledger(), previous: dict | None = No
            "settings": settings, "health": report}
     if report.get("self_drive", {}).get("project_known"):
         out["self_drive"] = drive_section(report["self_drive"])
+    if "repeats" in report:
+        out["repeats"] = report["repeats"]
 
     def not_cooling(rows):
         fresh = []

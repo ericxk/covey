@@ -195,6 +195,7 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
   - `today_features` 是 `[{"key", "title", "why", "plan_url"}]`。`plan_url` 可选，是起草提案时给这个候选写的方案文档链接（如飞书云文档），只收 `https://` 开头、不超过 512 个字符、域名后面只用字母、数字和 `-._~:/?#&=+%,` 的网址（不带账号、端口、空格、括号、尖括号和引号），没有或写成空字符串就是没附方案。
   - 上面 `today_bugs`、`today_features` 和下面 `ui_patrol.hard` 每条里的 `key` 是 1 到 80 个字母、数字、点、横线或下划线。
   - 可选顶层键 `attention` 是人参与率汇总（`scope` 为 `"all"` 或 `"local"`，`yesterday`、`last7`、`prev7`、`daily` 最多 7 项、`top_sources` 最多 3 项、`members`、`idle_members`、`group`、`missing_machines`、`notes`），缺此键时按旧日报照旧画卡。
+  - 可选的 `repeats` 是 `project_id` 那个专项近几天的返工原因和重跑才过的测试模块：`{"days", "rework": {"returns", "missing", "corrected", "top": [{"reason", "times"}]}, "flaky": [{"module", "times", "topics"}], "notes"}`，`top` 最多 3 项、`reason` 只能是 `core/rework.py` 的那几类，`module` 是测试模块名，`topics` 是 `T123` 这样的话题号。口径见[返工与重跑](operations.md#返工与重跑)。
   - 可选的 `self_drive` 是 `project_id` 那个专项的 Covey 自驱账（`last7`、`prev7` 各是 `{"owner": {"total", "lead", "topics"}, "covey": {"total", "picked", "auto_fix", "relayed"}, "offered", "share"}`，`total` 要等于各项之和，`share` 只在两边都是 0 时为 `null`；加 `notes`）；可选的 `ui_patrol` 是当天凌晨 UI 巡检，字段有 `date`、`at`（`HH:MM` 或空）、`checked`、`pages`、`sizes`（最多 6 个，写成 `1440x900`）、`hard_total`、`hard`（最多 5 条 `{"key", "title"}`）、`candidates`、`shots`（`ui-patrol/YYYY-MM-DD` 或空）、`notes`（最多 3 条，巡检写多了由出日报那一步合成“另有 N 条说明没列出”）。口径见[每日健康巡检](operations.md#每日健康巡检)，缺了就不画那一段。
   - 巡检自己的 `cooled`、`attention_candidates`、`ui_candidates`、`health` 等键 Bridge 不读。
   - 到 `send_at` 还没有就等，当天写出来就发，一天只发一张；写错了不发，日志里写哪个字段不对。
@@ -264,11 +265,11 @@ Covey 不向使用者暴露“功能开关”或“演示套餐”，所有部�
 
 ### 辅助模型
 
-同时做几件事的分流、整理专项（判断，和整理时先补的话题要点）、记忆自己长是后台的一问一答：给一段 JSON，要一行 JSON，不用工具、不留会话，到点连进程组一起杀掉。它们只从一个出口出去（`app/assist.py`），由网页设置页「模型」的**辅助模型**一节决定问谁、用哪个模型和思考预算，所有后台活共用这一套，不再分轻重两套模型（存在 `main-thread.json` 的 `assist`：`harness`、`model`、`effort`、`off`；只有 `harness` 的旧文件照读，模型和预算按 Harness 自己的；旧版本读不到这个字段，回滚后这一项回到“自动”）：
+同时做几件事的分流、整理专项（判断，和整理时先补的话题要点）、记忆自己长、认出用户纠正（[返工记录](projects.md#并行短话题与不打断排队)）是后台的一问一答：给一段 JSON，要一行 JSON，不用工具、不留会话，到点连进程组一起杀掉。它们只从一个出口出去（`app/assist.py`），由网页设置页「模型」的**辅助模型**一节决定问谁、用哪个模型和思考预算，所有后台活共用这一套，不再分轻重两套模型（存在 `main-thread.json` 的 `assist`：`harness`、`model`、`effort`、`off`；只有 `harness` 的旧文件照读，模型和预算按 Harness 自己的；旧版本读不到这个字段，回滚后这一项回到“自动”）：
 
 - **自动（跟随管家）**，默认：候选按这个顺序排，只取设置里出现过的 Harness：管家的 Harness，再是新话题默认里点名的 Harness；这些都没点名时用 Bridge 默认的 Harness。跟着谁就连它的模型、思考预算和供应商一起跟（管家是 Antigravity 的 `gemini-4-neon`、`xhigh`，后台活就都用它、`xhigh`，不悄悄换低一档；管家在 Codex 的某个网关模型上，后台活也走那个网关；`ultra`、`ultracode` 这类编排档按它的思考预算 `xhigh` 问，一问一答用不上编排；跟的设置没写模型时模型和预算都用 Harness 自己的）。过滤掉不能一问一答的（DeepSeek Harness 和扩展里没声明 `ask_once` 的 Harness）、现在用不了的（可用性检查的最近一次结果和最近一轮的失败，只读内存不读盘）、Antigravity 没登录或多账号都被挡住的、正在熔断的，用剩下的第一个。
 - **点名一个 Harness**：只用它，和上面几节一样再选供应商、模型、思考预算（选 Harness 时先填上它的第一个模型和那个模型的推荐档，能改）。它没启用、用不了、在熔断，这次就不调模型，各功能走自己的退路，原因写清，如“设置里选的 Codex 现在用不了（登录失效）”，**绝不换到别的 Harness**。点名的 Harness 下线了也照旧显示点名，不悄悄改回自动。
-- **不用模型（只按规则）**：后台活一律不调模型：分流按新开一件；整理专项没有只按规则的整理，定时整理不跑（不再每天发一张注定失败的卡），你手动点的整理卡写为什么；记忆自己长中，用户说“以后/别再”由话题自己在检查点里记。
+- **不用模型（只按规则）**：后台活一律不调模型：分流按新开一件；整理专项没有只按规则的整理，定时整理不跑（不再每天发一张注定失败的卡），你手动点的整理卡写为什么；记忆自己长中，用户说“以后/别再”由话题自己在检查点里记；用户的纠正不读，返工记录里只有负责人派的。
 
 用量战报的一句短评（`app/panels/report_view.py`，[用量战报](usage.md#用量战报)）也走这个出口：只交出几样脱敏的数，思考预算最高 `low`，上限 60 秒；后台每天给日报预热一条（同一期最多试两次，不用模型时直接跳过），写出来的过不了检查就不用，战报照旧用写好的句子。
 

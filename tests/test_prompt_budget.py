@@ -15,6 +15,7 @@ from unittest import mock
 
 from covey.app.butler import track_judge
 from covey.app.memory import memory_learn, memory_weekly
+from covey.app.project import corrections
 from covey.app.project.project_lead import lead_rules
 from covey.app.prompts import RULES_GUIDE, RULES_GUIDE_HEAD, RULES_SEARCH_LEAD, butler_rules, constraints, member_rules
 from covey.app.turns import reply_polish
@@ -74,6 +75,8 @@ CEILINGS = {
     # (app/turns/reply_polish.py build_polish_payload).
     "assist.reply_polish": 1550,
     "assist.track_judge": 800,
+    # The owner's corrections (app/project/corrections.py): half of it is what each reason of core/rework.py covers.
+    "assist.correction": 2600,
     # Lines the code tells a turn once, when it applies.
     # 900 until a small choice declared other went back to be done as recommended (core/question_gate.py SMALL): its
     # sentence beside the other two, and how a card left with no question is taken away. Only when a card goes back.
@@ -127,6 +130,7 @@ def texts() -> dict[str, str | tuple[str, ...]]:
             "assist.memory_check": memory_weekly.CHECK_SYSTEM,
             "assist.reply_polish": reply_polish.POLISH_SYSTEM,
             "assist.track_judge": track_judge.SYSTEM,
+            "assist.correction": corrections.SYSTEM,
             "once.question_bounce": bounce,
             "once.format_reminder": format_reminder(ReplyShape(6000, 6)),
             "rules.member": member_rules("Covey 产品与体验"),

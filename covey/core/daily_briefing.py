@@ -16,8 +16,9 @@ writes the ledger. Both read the two files by this one contract:
   ``attention``, optional 人参与率 summary (``scope`` "all"|"local", ``yesterday``, ``last7``, ``prev7``, ``daily`` <= 7,
   ``top_sources`` <= 3, ``members``, ``idle_members``, ``group``, ``missing_machines``, ``notes``); ``self_drive``,
   optional Covey 自驱账 of the config's project (``last7`` and ``prev7``, each ``{"owner": {total, lead, topics},
-  "covey": {total, picked, auto_fix, relayed}, "offered", "share"}``, and ``notes``: core/self_drive.py); ``ui_patrol``,
-  optional, that day's UI 巡检 (``date``, ``at`` HH:MM, ``checked``, ``pages``, ``sizes``, ``hard_total``, ``hard`` <= 5
+  "covey": {total, picked, auto_fix, relayed}, "offered", "share"}``, and ``notes``: core/self_drive.py); ``repeats``,
+  optional 返工与重跑 of that project (``days``, ``rework`` {returns, missing, corrected, top <= 3 [{reason, times}]},
+  ``flaky`` [{module, times, topics}], ``notes``: core/repeat_scan.py); ``ui_patrol``, optional, that day's UI 巡检 (``date``, ``at`` HH:MM, ``checked``, ``pages``, ``sizes``, ``hard_total``, ``hard`` <= 5
   [{key, title}], ``candidates``, ``shots``, ``notes``: scripts/daily_ui_patrol.py). Other keys (the scan's
   ``previous_outcomes``, ``cooled``, ``attention_candidates``, ``ui_candidates``, ``health``) are the scan's own and
   left alone.
@@ -56,6 +57,9 @@ BREAKER_KEYS = {"paused", "reasons"}
 SCOPE_ALL, SCOPE_LOCAL = "all", "local"
 ATTENTION_SCOPES = (SCOPE_ALL, SCOPE_LOCAL)
 MAX_DAILY, MAX_TOP_SOURCES = 7, 3
+MAX_REASONS = 3  # Of 返工与重跑: the reasons a 日报 names.
+TEST_MODULE = re.compile(r"test_[A-Za-z0-9_]+")
+TOPIC_NUMBER = re.compile(r"T\d+")
 MAX_UI_HARD, MAX_UI_SIZES, MAX_UI_NOTES = 5, 6, 3
 UI_SIZE = re.compile(r"\d{3,4}x\d{3,4}")
 UI_AT = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
@@ -203,6 +207,28 @@ class SelfDrive:
 
 
 @dataclass(frozen=True)
+class FlakyModule:
+    """A test module that passed only when run again: how often, and the topics whose batches it happened in."""
+    module: str
+    times: int
+    topics: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Repeats:
+    """Optional 返工与重跑 of the config's project over ``days``: how often its work was returned, the reasons most often
+    named (``top``), how many returns named none, how many problems the owner named himself (``corrected``), and the
+    test modules retried too often. Reasons, counts and names alone: the card goes to a group."""
+    days: int
+    returns: int
+    missing: int
+    corrected: int
+    top: tuple[tuple[str, int], ...] = ()
+    flaky: tuple[FlakyModule, ...] = ()
+    notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class UiDefect:
     key: str
     title: str
@@ -237,6 +263,7 @@ class Briefing:
     fleet_note: str = ""
     attention: Attention | None = None
     self_drive: SelfDrive | None = None
+    repeats: Repeats | None = None
     ui_patrol: UiPatrol | None = None
 
     @property
@@ -544,6 +571,38 @@ def _self_drive(value) -> SelfDrive | None:
                      notes=_strings(value, "notes", "self_drive.notes", NOTE_CHARS))
 
 
+def _repeats(value) -> Repeats | None:
+    """Optional ``repeats`` section of a 日报, checked once at the edge; None when absent."""
+    if value is None:
+        return None
+    work = value.get("rework") if isinstance(value, dict) else None
+    if not isinstance(work, dict):
+        raise Unusable("日报的 repeats 和它的 rework 要是 JSON 对象")
+    top = tuple((_text(item.get("reason"), f"repeats.rework.top[{i}].reason", 20),
+                 _nonneg(item.get("times"), f"repeats.rework.top[{i}].times"))
+                for i, item in enumerate(_records(work, "top", "repeats.rework.top", MAX_REASONS)))
+    flaky = []
+    for i, item in enumerate(_items(value, "flaky", "重跑才过的测试模块 [{module, times, topics}]")):
+        topics = _strings(item, "topics", f"repeats.flaky[{i}].topics", 12)
+        module = _text(item.get("module"), f"repeats.flaky[{i}].module", TITLE_CHARS)
+        if TEST_MODULE.fullmatch(module) is None or not all(TOPIC_NUMBER.fullmatch(topic) for topic in topics):
+            raise Unusable(f"repeats.flaky[{i}] 的 module 要是测试模块名，topics 要是话题号")
+        flaky.append(FlakyModule(module, _nonneg(item.get("times"), f"repeats.flaky[{i}].times"), topics))
+    return Repeats(days=_nonneg(value.get("days"), "repeats.days"),
+                   returns=_nonneg(work.get("returns"), "repeats.rework.returns"),
+                   missing=_nonneg(work.get("missing"), "repeats.rework.missing"),
+                   corrected=_nonneg(work.get("corrected"), "repeats.rework.corrected"),
+                   top=top, flaky=tuple(flaky), notes=_strings(value, "notes", "repeats.notes", NOTE_CHARS))
+
+
+def _dump_repeats(repeats: Repeats) -> dict:
+    return {"days": repeats.days,
+            "rework": {"returns": repeats.returns, "missing": repeats.missing, "corrected": repeats.corrected,
+                       "top": [{"reason": reason, "times": times} for reason, times in repeats.top]},
+            "flaky": [{"module": item.module, "times": item.times, "topics": list(item.topics)} for item in repeats.flaky],
+            "notes": list(repeats.notes)}
+
+
 def _ui_patrol(value) -> UiPatrol | None:
     """Optional ``ui_patrol`` section of a 日报, checked once at the edge; None when absent."""
     if value is None:
@@ -649,7 +708,7 @@ def parse(data) -> Briefing:
     return Briefing(date=date, paused=paused, reasons=reasons, yesterday=tuple(yesterday), bugs=bugs, features=features,
                     bugs_more=more, fleet_note=_text(data.get("fleet_note"), "fleet_note", NOTE_CHARS, required=False),
                     attention=_attention(data.get("attention")), self_drive=_self_drive(data.get("self_drive")),
-                    ui_patrol=_ui_patrol(data.get("ui_patrol")))
+                    repeats=_repeats(data.get("repeats")), ui_patrol=_ui_patrol(data.get("ui_patrol")))
 
 
 def dump(briefing) -> dict:
@@ -667,6 +726,7 @@ def dump(briefing) -> dict:
             "fleet_note": briefing.fleet_note,
             **({"attention": _dump_attention(briefing.attention)} if briefing.attention is not None else {}),
             **({"self_drive": _dump_drive(briefing.self_drive)} if briefing.self_drive is not None else {}),
+            **({"repeats": _dump_repeats(briefing.repeats)} if briefing.repeats is not None else {}),
             **({"ui_patrol": _dump_patrol(briefing.ui_patrol)} if briefing.ui_patrol is not None else {})}
 
 

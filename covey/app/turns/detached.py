@@ -49,7 +49,7 @@ from covey.app.turns import live, saved_send, scheduler_failover, worker_failove
 from covey.app.butler import butler_asks, idle_compaction, butler_relay
 from covey.app.launch import path_notes
 from covey.app.memory import knowledge_collect, memory_collect, memory_learn
-from covey.app.project import member_asks
+from covey.app.project import corrections, member_asks
 from covey.app.proxy import owner_send
 from covey.core import turn_words
 from covey.core.text import cut
@@ -571,6 +571,7 @@ def after_job(gateway, app, job, ctx) -> None:
     memory_collect.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # The owner's 以后 / 别再 … (off without COVEY_MEMORY).
     path_notes.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # 常用路径: covey repo add, the hint of an empty map.
     memory_learn.after_turn(gateway, app, job, ctx)  # What the memory learns of the turn (core/memory.py learning).
+    corrections.after_turn(gateway, app, job, ctx)  # What the owner says is wrong, into the project's rework log.
     owner_send.collect(gateway, job, ctx)  # The turn's send_as_owner drafts: 代发草稿 cards (off without a 代答 sender).
     member_asks.collect(gateway, job, ctx)  # Active project member topic's ask_lead (or in-project back ask) -> project lead.
     butler_asks.collect(gateway, job, ctx)  # The turn's ask_butler: handed to the butler (off without COVEY_PROJECTS=1).
