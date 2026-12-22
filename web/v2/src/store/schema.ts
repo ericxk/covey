@@ -111,6 +111,7 @@ export interface StoreIndices {
   topicQuestionIds: ReadonlyMap<string, readonly string[]>;
   topicPageOpIds: ReadonlyMap<string, readonly string[]>;
   allPageOpIds: readonly string[];
+  accountIds: readonly string[];
 }
 
 export const MAX_WORK_TABS = 12;

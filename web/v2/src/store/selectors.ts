@@ -293,6 +293,16 @@ export function useAllPageOpIds(): readonly string[] {
   return React.useSyncExternalStore(subscribe, getSnapshot);
 }
 
+export function useAccountIds(): readonly string[] {
+  const store = useStore();
+  const subscribe = React.useCallback(
+    (cb: () => void) => store.subscribeKey('index:accounts', cb),
+    [store],
+  );
+  const getSnapshot = React.useCallback(() => store.getAccountIds(), [store]);
+  return React.useSyncExternalStore(subscribe, getSnapshot);
+}
+
 export function useActiveRunIds(): readonly string[] {
   const store = useStore();
   const subscribe = React.useCallback(

@@ -1,0 +1,430 @@
+/* Covey 2.0 聊天框组件样式：全部收进 @layer components，仅引用 --v2-* 令牌。 */
+@layer components {
+  .v2-comp-dock {
+    position: sticky;
+    bottom: 0;
+    z-index: var(--v2-z-sticky);
+    margin-top: auto;
+    padding-top: 10px;
+    padding-bottom: max(12px, var(--v2-sa-b));
+    background: linear-gradient(
+      to bottom,
+      transparent 0%,
+      var(--v2-bg) 18%,
+      var(--v2-bg) 100%
+    );
+  }
+
+  /* 运行中轻量状态提示条 */
+  .v2-comp-run-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding: 5px 12px;
+    border-radius: var(--v2-r-pill);
+    border: 1px solid var(--v2-run-line);
+    background-color: var(--v2-run-bg);
+    color: var(--v2-run-fg);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  /* 主输入胶囊盒 */
+  .v2-comp-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 12px 9px 15px;
+    border-radius: 24px;
+    border: 1px solid var(--v2-line-strong);
+    background-color: var(--v2-surface);
+    box-shadow: var(--v2-comp-shadow);
+    transition:
+      border-color var(--v2-dur-color) var(--v2-ease),
+      box-shadow var(--v2-dur-color) var(--v2-ease);
+  }
+
+  .v2-comp-box:focus-within {
+    border-color: var(--v2-ring);
+    box-shadow: var(--v2-comp-shadow-focus);
+  }
+
+  .v2-comp-ta {
+    width: 100%;
+    min-height: 26px;
+    max-height: 168px;
+    resize: none;
+    overflow-y: auto;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--v2-ink);
+    font-size: 14.5px;
+    line-height: 1.55;
+  }
+
+  .v2-comp-ta::placeholder {
+    color: var(--v2-placeholder);
+  }
+
+  .v2-comp-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .v2-comp-group {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .v2-comp-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 9px;
+    border-radius: var(--v2-r-pill);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--v2-ink);
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--v2-dur-color) var(--v2-ease),
+      border-color var(--v2-dur-color) var(--v2-ease);
+  }
+
+  .v2-comp-pill:hover {
+    background-color: var(--v2-hover);
+  }
+
+  .v2-comp-pill[data-open='true'] {
+    background-color: var(--v2-inset);
+    border-color: var(--v2-line);
+  }
+
+  .v2-comp-harness-badge {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    color: var(--v2-accent-fg);
+    font-size: 10px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+
+  /* 5 档温感思考强度微胶囊 */
+  .v2-eff-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 20px;
+    padding: 0 7px;
+    border-radius: var(--v2-r-pill);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1;
+    white-space: nowrap;
+    flex: none;
+  }
+
+  .v2-eff-tag-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background-color: currentColor;
+    flex: none;
+  }
+
+  .v2-eff-tag[data-effort='low'] {
+    color: var(--v2-eff-low-fg);
+    background-color: var(--v2-eff-low-bg);
+  }
+  .v2-eff-tag[data-effort='medium'] {
+    color: var(--v2-eff-med-fg);
+    background-color: var(--v2-eff-med-bg);
+  }
+  .v2-eff-tag[data-effort='high'] {
+    color: var(--v2-eff-high-fg);
+    background-color: var(--v2-eff-high-bg);
+  }
+  .v2-eff-tag[data-effort='xhigh'] {
+    color: var(--v2-eff-xhigh-fg);
+    background-color: var(--v2-eff-xhigh-bg);
+  }
+  .v2-eff-tag[data-effort='max'] {
+    color: var(--v2-eff-max-fg);
+    background-color: var(--v2-eff-max-bg);
+  }
+
+  /* 右侧三态动作按钮 */
+  .v2-comp-act {
+    height: 32px;
+    min-width: 32px;
+    padding: 0 11px;
+    border-radius: var(--v2-r-pill);
+    border: 1px solid var(--v2-line-strong);
+    background-color: var(--v2-surface);
+    color: var(--v2-ink);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    white-space: nowrap;
+    flex: none;
+    cursor: pointer;
+    transition:
+      background-color var(--v2-dur-color) var(--v2-ease),
+      opacity var(--v2-dur-color) var(--v2-ease);
+  }
+
+  .v2-comp-act:hover:not(:disabled) {
+    background-color: var(--v2-hover);
+  }
+
+  .v2-comp-act:disabled {
+    opacity: 0.36;
+    cursor: not-allowed;
+  }
+
+  .v2-comp-act-circle {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+  }
+
+  .v2-comp-act-pri {
+    border-color: transparent;
+    background-color: var(--v2-pri-bg);
+    color: var(--v2-pri-fg);
+  }
+
+  .v2-comp-act-pri:hover:not(:disabled) {
+    opacity: 0.88;
+    background-color: var(--v2-pri-bg);
+  }
+
+  .v2-comp-act-stop {
+    background-color: var(--v2-inset);
+    border-color: var(--v2-line-strong);
+    color: var(--v2-ink);
+  }
+
+  .v2-comp-popover {
+    background-color: var(--v2-comp-pop-bg);
+  }
+
+  /* 桌面轻量下托盘 */
+  .v2-comp-subtray {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin: -1px 14px 0;
+    padding: 6px 12px;
+    border: 1px solid var(--v2-line);
+    border-top: 0;
+    border-radius: 0 0 16px 16px;
+    background-color: var(--v2-canvas);
+    color: var(--v2-ink-3);
+    font-size: 12px;
+  }
+
+  /* 5 档温感滑块轨道 */
+  .v2-eff-track {
+    position: relative;
+    height: 28px;
+    border-radius: var(--v2-r-pill);
+    background-color: var(--v2-inset);
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    align-items: center;
+    padding: 3px;
+  }
+
+  .v2-eff-fill {
+    position: absolute;
+    left: 3px;
+    top: 3px;
+    bottom: 3px;
+    border-radius: var(--v2-r-pill);
+    pointer-events: none;
+    background: var(--v2-eff-track-grad);
+    transition: width 160ms var(--v2-ease);
+  }
+
+  .v2-eff-stop {
+    position: relative;
+    z-index: 2;
+    border: 0;
+    background: transparent;
+    height: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    cursor: pointer;
+  }
+
+  .v2-eff-stop:disabled {
+    opacity: 0.25;
+    cursor: not-allowed;
+  }
+
+  .v2-eff-stop-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: rgba(255, 255, 255, 0.72);
+    transition: transform 140ms var(--v2-ease);
+  }
+
+  .v2-eff-stop[data-state='inactive'] .v2-eff-stop-dot {
+    background-color: var(--v2-ink-3);
+    opacity: 0.45;
+  }
+
+  .v2-eff-stop[data-state='current'] .v2-eff-stop-dot {
+    width: 18px;
+    height: 18px;
+    background-color: var(--v2-surface);
+    border: 3px solid var(--v2-eff-xhigh-thumb);
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.24);
+  }
+  .v2-eff-track[data-effort='low'] .v2-eff-stop[data-state='current'] .v2-eff-stop-dot {
+    border-color: var(--v2-eff-low-thumb);
+  }
+  .v2-eff-track[data-effort='medium'] .v2-eff-stop[data-state='current'] .v2-eff-stop-dot {
+    border-color: var(--v2-eff-med-thumb);
+  }
+  .v2-eff-track[data-effort='high'] .v2-eff-stop[data-state='current'] .v2-eff-stop-dot {
+    border-color: var(--v2-eff-high-thumb);
+  }
+  .v2-eff-track[data-effort='xhigh'] .v2-eff-stop[data-state='current'] .v2-eff-stop-dot {
+    border-color: var(--v2-eff-xhigh-thumb);
+  }
+  .v2-eff-track[data-effort='max'] .v2-eff-stop[data-state='current'] .v2-eff-stop-dot {
+    border-color: var(--v2-eff-max-thumb);
+  }
+
+  /* 手机端（<= 767px）：未聚焦单行胶囊 → 聚焦二行（Harness 缩纯图标）+ 触控热区放大 */
+  @media (max-width: 767px) {
+    .v2-comp-dock {
+      margin-left: -6px;
+      margin-right: -6px;
+      padding-top: 8px;
+      padding-bottom: max(10px, var(--v2-sa-b));
+    }
+
+    .v2-comp-subtray {
+      display: none;
+    }
+
+    .v2-comp-box {
+      border-radius: 22px;
+      padding: 8px 8px 8px 12px;
+      gap: 6px;
+    }
+
+    .v2-comp-ta {
+      font-size: 16px;
+    }
+
+    .v2-comp-box[data-mobile-collapsed='true'] {
+      flex-direction: row;
+      align-items: center;
+      border-radius: var(--v2-r-pill);
+      padding: 5px 6px 5px 14px;
+      gap: 6px;
+    }
+
+    .v2-comp-box[data-mobile-collapsed='true'] .v2-comp-bar {
+      display: contents;
+    }
+
+    .v2-comp-box[data-mobile-collapsed='true'] .v2-comp-ta {
+      flex: 1;
+      min-width: 0;
+      height: 26px;
+      min-height: 26px;
+      max-height: 26px;
+      padding: 1px 0;
+      overflow: hidden;
+      white-space: nowrap;
+      line-height: 24px;
+    }
+
+    .v2-comp-box[data-mobile-collapsed='true'] .v2-comp-mob-hide {
+      display: none;
+    }
+
+    .v2-comp-harness-name {
+      display: none;
+    }
+
+    .v2-comp-pill {
+      height: 40px;
+      padding: 0 8px;
+      font-size: 12.5px;
+    }
+
+    .v2-comp-model-name {
+      max-width: 140px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .v2-comp-box[data-composer-mode='running_draft'] .v2-comp-model-name {
+      max-width: 114px;
+    }
+
+    .v2-comp-act {
+      height: 40px;
+      padding: 0 10px;
+    }
+
+    .v2-comp-act-circle {
+      width: 40px;
+      height: 40px;
+      padding: 0;
+    }
+
+    .v2-eff-track {
+      height: 36px;
+    }
+
+    .v2-eff-stop {
+      height: 30px;
+    }
+
+    .v2-comp-pop-item {
+      min-height: 48px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .v2-comp-box,
+    .v2-comp-pill,
+    .v2-comp-act,
+    .v2-eff-fill,
+    .v2-eff-stop-dot {
+      transition: none;
+    }
+  }
+}

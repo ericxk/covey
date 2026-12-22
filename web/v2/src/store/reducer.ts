@@ -2,6 +2,7 @@
  * 纯派生索引计算、列表 tone 推导与分域增量重算助手，供 EntityStore 在 bootstrap 和增量 delta 时复用。
  */
 import type {
+  AccountEntity,
   PageOpEntity,
   ProjectEntity,
   QuestionEntity,
@@ -324,6 +325,20 @@ export function buildPageOpIndices(pageOps: ReadonlyMap<string, PageOpEntity>): 
   };
 }
 
+export function buildAccountIndices(accounts: ReadonlyMap<string, AccountEntity>): {
+  accountIds: readonly string[];
+} {
+  const list = Array.from(accounts.values()).sort(
+    (a, b) =>
+      (a.harness ?? '').localeCompare(b.harness ?? '') ||
+      (a.provider ?? '').localeCompare(b.provider ?? '') ||
+      a.id.localeCompare(b.id),
+  );
+  return {
+    accountIds: Object.freeze(list.map((item) => item.id)),
+  };
+}
+
 /** 当仅单条话题活跃时间变动时，线性微调有序 ID 数组位置；位置不变时零拷贝返回原数组。 */
 export function repositionTopicId(
   ids: readonly string[],
@@ -366,6 +381,7 @@ export function buildAllIndices(tables: {
   turns: ReadonlyMap<string, TurnEntity>;
   questions: ReadonlyMap<string, QuestionEntity>;
   pageOps?: ReadonlyMap<string, PageOpEntity>;
+  accounts?: ReadonlyMap<string, AccountEntity>;
   resolveTopic?: (topic: TopicEntity) => TopicEntity;
   resolveDesk?: (topicId: string) => TopicDeskEntity | undefined;
 }): StoreIndices {
@@ -377,6 +393,7 @@ export function buildAllIndices(tables: {
   const turnPart = buildTurnIndices(tables.turns);
   const questionPart = buildQuestionIndices(tables.questions);
   const pageOpPart = buildPageOpIndices(tables.pageOps ?? new Map());
+  const accountPart = buildAccountIndices(tables.accounts ?? new Map());
 
   return {
     ...topicPart,
@@ -384,5 +401,6 @@ export function buildAllIndices(tables: {
     ...turnPart,
     ...questionPart,
     ...pageOpPart,
+    ...accountPart,
   };
 }

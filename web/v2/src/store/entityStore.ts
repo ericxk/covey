@@ -31,6 +31,7 @@ import {
   type ReconcileOptions,
 } from './optimisticOps';
 import {
+  buildAccountIndices,
   buildAllIndices,
   buildPageOpIndices,
   buildProjectIndices,
@@ -257,6 +258,7 @@ export class EntityStore implements OptimisticStoreTarget {
     turns: this.tables.turn,
     questions: this.tables.question,
     pageOps: this.tables.page_op,
+    accounts: this.tables.account,
   });
   private rightRail: RightRailState = EMPTY_RIGHT_RAIL;
   private ui: ShellUiState;
@@ -490,6 +492,10 @@ export class EntityStore implements OptimisticStoreTarget {
 
   getAllPageOpIds(): readonly string[] {
     return this.indices.allPageOpIds;
+  }
+
+  getAccountIds(): readonly string[] {
+    return this.indices.accountIds;
   }
 
   getTopicTone(topicId: string): ToneKey {
@@ -1380,6 +1386,16 @@ export class EntityStore implements OptimisticStoreTarget {
       return;
     }
 
+    if (entity === 'account') {
+      const structural =
+        !prev ||
+        !next ||
+        prev.harness !== next.harness ||
+        prev.provider !== next.provider;
+      if (structural) this.syncAccountIndices(false);
+      return;
+    }
+
     if (entity === 'turn') {
       const structural =
         !prev ||
@@ -1684,11 +1700,23 @@ export class EntityStore implements OptimisticStoreTarget {
     }
   }
 
+  private syncAccountIndices(forceNotifyAll: boolean): void {
+    const prev = this.indices;
+    const { accountIds } = buildAccountIndices(this.tables.account);
+    const changed = !sameStringArray(prev.accountIds, accountIds);
+    this.indices = {
+      ...prev,
+      accountIds: changed ? accountIds : prev.accountIds,
+    };
+    if (forceNotifyAll || changed) this.markDirty('index:accounts');
+  }
+
   private syncIndices(forceNotifyAll: boolean): void {
     this.syncTopicIndices(forceNotifyAll);
     this.syncProjectIndices(forceNotifyAll);
     this.syncTurnIndices(forceNotifyAll);
     this.syncQuestionIndices(forceNotifyAll);
     this.syncPageOpIndices(forceNotifyAll);
+    this.syncAccountIndices(forceNotifyAll);
   }
 }

@@ -15,12 +15,13 @@ import {
   Loader2,
   RefreshCw,
   RotateCcw,
-  Send,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { STATE_LOOK, type TopicEntity, type TurnEntity } from '@v2/shared';
 import {
+  useAccountIds,
+  useProject,
   useTopic,
   useTopicQuestionIds,
   useTopicTone,
@@ -31,10 +32,10 @@ import { QuestionCard } from '../cockpit/QuestionCard';
 import { formatClockTime, formatDurationSeconds } from '../runtime/liveStages';
 import { describeTurnStatus, extractNumericJobIdFromTurn } from '../runtime/onlineDetail';
 import { ProcessCard } from '../runtime/ProcessCard';
-import { useImeGuard } from '../runtime/sharedHelpers';
 import { FailedOpsRetryBar, PageOpsBar } from '../runtime/SharedBars';
 import { useEntitiesByIds, useTopicTurns } from '../runtime/storeHooks';
-import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
+import { useIsStopping, useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
+import { TopicComposer } from './TopicComposer';
 
 const TurnConversationBlock = React.memo(function TurnConversationBlock({
   turn,
@@ -269,7 +270,6 @@ export function TopicPage(): React.ReactElement {
   const location = useLocation();
   const navigate = useNavigate();
   const { engine } = useWorkspace();
-  const ime = useImeGuard();
 
   const cacheEpoch = useWorkspaceScope('cache:epoch');
   useWorkspaceScope(`turns:${topicId}`);
@@ -280,11 +280,14 @@ export function TopicPage(): React.ReactElement {
   const turns = useTopicTurns(topicId);
   const topicQuestionIds = useTopicQuestionIds(topicId);
   const topicQuestions = useEntitiesByIds('question', topicQuestionIds);
+  const accountIds = useAccountIds();
+  const accounts = useEntitiesByIds('account', accountIds);
 
   const prefetchedTopic =
     (location.state as { prefetchedTopic?: TopicEntity } | null)?.prefetchedTopic ?? null;
   const topic: TopicEntity | null =
     storeTopic ?? (prefetchedTopic?.id === topicId ? prefetchedTopic : null);
+  const project = useProject(topic?.project_id ?? undefined);
 
   const [loadingTopic, setLoadingTopic] = React.useState(false);
   const [loadingTurns, setLoadingTurns] = React.useState(false);
@@ -292,8 +295,6 @@ export function TopicPage(): React.ReactElement {
   const [topicError, setTopicError] = React.useState<string | null>(null);
   const [retryLoadCount, setRetryLoadCount] = React.useState(0);
 
-  const [inputText, setInputText] = React.useState('');
-  const [delivery, setDelivery] = React.useState<'steer' | 'queue'>('steer');
   const [sending, setSending] = React.useState(false);
   const [retryingJobId, setRetryingJobId] = React.useState<string | null>(null);
   const [withdrawingJobId, setWithdrawingJobId] = React.useState<string | null>(null);
@@ -343,14 +344,26 @@ export function TopicPage(): React.ReactElement {
   }, [cacheEpoch, engine, retryLoadCount, topicId]);
 
   // 打开话题或同代重取后，对正在跑的任务自动用 after_seq=0 重拉步骤（拿到旧步骤 running→done 更新）
-  const activeRunningKeys = React.useMemo(
-    () =>
-      turns
-        .filter((t) => t.status === 'running' || t.status === 'cancel_requested')
-        .map((t) => t.job_key),
+  const activeRunningTurns = React.useMemo(
+    () => turns.filter((t) => t.status === 'running' || t.status === 'cancel_requested'),
     [turns],
   );
+  const activeRunningKeys = React.useMemo(
+    () => activeRunningTurns.map((t) => t.job_key),
+    [activeRunningTurns],
+  );
   const activeRunningKeySig = activeRunningKeys.join('|');
+  const primaryRunningTurn = React.useMemo<TurnEntity | null>(() => {
+    for (let i = activeRunningTurns.length - 1; i >= 0; i -= 1) {
+      if (activeRunningTurns[i].status === 'running') return activeRunningTurns[i];
+    }
+    return activeRunningTurns.length > 0 ? activeRunningTurns[activeRunningTurns.length - 1] : null;
+  }, [activeRunningTurns]);
+  const primaryRunningJobId = primaryRunningTurn
+    ? extractNumericJobIdFromTurn(primaryRunningTurn)
+    : '';
+  const primaryStopLockKey = primaryRunningJobId || primaryRunningTurn?.job_key || topicId;
+  const primaryStoppingBusy = useIsStopping(primaryStopLockKey);
 
   React.useEffect(() => {
     void cacheEpoch;
@@ -386,24 +399,69 @@ export function TopicPage(): React.ReactElement {
     }
   };
 
-  const handleSend = async (e?: React.FormEvent): Promise<void> => {
-    e?.preventDefault();
-    const clean = inputText.trim();
-    if (!clean || sending || !topicId) return;
-    setSending(true);
-    try {
-      const hasRunning = activeRunningKeys.length > 0;
-      await engine.sendMessage(topicId, clean, {
-        ...(hasRunning ? { delivery } : {}),
-        seenStatus: topicTone,
-      });
-      setInputText('');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : '发送失败');
-    } finally {
-      setSending(false);
+  const handleComposerSend = React.useCallback(
+    async (text: string, delivery?: 'steer' | 'queue'): Promise<boolean> => {
+      const clean = text.trim();
+      if (!clean || sending || !topicId) return false;
+      setSending(true);
+      try {
+        const hasRunning = activeRunningKeys.length > 0;
+        await engine.sendMessage(topicId, clean, {
+          ...(hasRunning && delivery ? { delivery } : {}),
+          seenStatus: topicTone,
+        });
+        return true;
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : '发送失败');
+        return false;
+      } finally {
+        setSending(false);
+      }
+    },
+    [activeRunningKeys.length, engine, sending, topicId, topicTone],
+  );
+
+  const handleStopPrimaryRunning = React.useCallback(async (): Promise<boolean> => {
+    if (!primaryRunningTurn || !primaryRunningJobId) {
+      toast.error('当前运行任务尚无有效任务号，暂不可停止');
+      return false;
     }
-  };
+    try {
+      await engine.stopRunByJobId(topicId, primaryRunningJobId, {
+        jobKey: primaryRunningTurn.job_key,
+        seenStatus: primaryRunningTurn.status,
+      });
+      toast.success('停止请求已收下');
+      return true;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '发送停止失败');
+      return false;
+    }
+  }, [engine, primaryRunningJobId, primaryRunningTurn, topicId]);
+
+  const handleStopAndRecall = React.useCallback(async (): Promise<string | null> => {
+    if (!primaryRunningTurn || !primaryRunningJobId) {
+      toast.error('当前运行任务尚无有效任务号，暂不可停并重改');
+      return null;
+    }
+    const recallText =
+      typeof primaryRunningTurn.user_text === 'string' ? primaryRunningTurn.user_text.trim() : '';
+    if (!recallText) {
+      toast.info('当前运行轮没有可回填的原话');
+      return null;
+    }
+    try {
+      await engine.stopRunByJobId(topicId, primaryRunningJobId, {
+        jobKey: primaryRunningTurn.job_key,
+        seenStatus: primaryRunningTurn.status,
+      });
+      toast.success('已发起停止，并将刚发的话放回输入框');
+      return recallText;
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '停并重改失败');
+      return null;
+    }
+  }, [engine, primaryRunningJobId, primaryRunningTurn, topicId]);
 
   const handleStopTurn = React.useCallback(
     async (jobId: string, jobKey: string, seenStatus: string): Promise<void> => {
@@ -496,8 +554,21 @@ export function TopicPage(): React.ReactElement {
   const hasMore = engine.hasMoreTurns(topicId);
   const links = topic?.links ?? null;
 
+  const runningCanStop = Boolean(
+    primaryRunningTurn &&
+      primaryRunningTurn.status === 'running' &&
+      primaryRunningJobId &&
+      !primaryStoppingBusy,
+  );
+  const runningIsStopping = Boolean(
+    primaryRunningTurn &&
+      (primaryRunningTurn.status === 'cancel_requested' || primaryStoppingBusy),
+  );
+  const runningRecallText =
+    typeof primaryRunningTurn?.user_text === 'string' ? primaryRunningTurn.user_text.trim() : '';
+
   return (
-    <div data-topic-page={topicId} className="flex flex-col gap-4 pb-8">
+    <div data-topic-page={topicId} className="flex min-h-full flex-col gap-4 pb-2">
       {/* 话题页头 */}
       <header className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4 shadow-hairline">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -620,90 +691,25 @@ export function TopicPage(): React.ReactElement {
         </section>
       ) : null}
 
-      {/* 底部发话框 */}
-      <form
-        onSubmit={(e) => void handleSend(e)}
-        data-topic-composer={topicId}
-        className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-3.5 shadow-hairline"
-      >
-        {openQuestions.length > 0 ? (
-          <div
-            data-question-blocks-hint="true"
-            className="flex items-center gap-2 rounded-chip border border-warn-line bg-warn-tint/70 px-3 py-1.5 text-[12px] text-warn-ink"
-          >
-            <AlertTriangle className="size-3.5 shrink-0" />
-            <span>
-              上方有待你处理的问题卡，请优先在卡片里直接作答；普通话题直接发话可能会被主进程提示先回卡片。
-            </span>
-          </div>
-        ) : null}
-
-        {activeRunningKeys.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-2">
-            <span>有任务在做，消息投递方式：</span>
-            <button
-              type="button"
-              aria-pressed={delivery === 'steer'}
-              onClick={() => setDelivery('steer')}
-              className={cn(
-                'v2-focus cursor-pointer rounded-chip border px-2 py-0.5 text-[12px] font-medium pointer-coarse:min-h-(--v2-hit)',
-                delivery === 'steer'
-                  ? 'border-brand-line bg-brand-tint text-brand-ink'
-                  : 'border-line bg-page text-ink-2 hover:bg-hover',
-              )}
-            >
-              补充进当前轮
-            </button>
-            <button
-              type="button"
-              aria-pressed={delivery === 'queue'}
-              onClick={() => setDelivery('queue')}
-              className={cn(
-                'v2-focus cursor-pointer rounded-chip border px-2 py-0.5 text-[12px] font-medium pointer-coarse:min-h-(--v2-hit)',
-                delivery === 'queue'
-                  ? 'border-brand-line bg-brand-tint text-brand-ink'
-                  : 'border-line bg-page text-ink-2 hover:bg-hover',
-              )}
-            >
-              排在后面
-            </button>
-          </div>
-        ) : null}
-
-        <div className="flex items-end gap-2">
-          <textarea
-            rows={2}
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            onCompositionStart={ime.onCompositionStart}
-            onCompositionEnd={ime.onCompositionEnd}
-            onKeyDown={(e) => {
-              if (ime.isComposing(e)) return;
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void handleSend();
-              }
-            }}
-            data-topic-input={topicId}
-            placeholder={
-              openQuestions.length > 0
-                ? '如确需发消息或排队补充，可在此输入（Shift+Enter 换行）…'
-                : '输入发给 Covey 的话（Enter 发送，Shift+Enter 换行）…'
-            }
-            className="v2-focus min-w-0 flex-1 resize-y rounded-ctl border border-line bg-field px-3 py-2 text-[14px] text-ink outline-none placeholder:text-placeholder pointer-coarse:text-[16px]"
-          />
-          <Button
-            type="submit"
-            variant="brand"
-            size="md"
-            disabled={sending || !inputText.trim()}
-            data-topic-send={topicId}
-          >
-            <Send className="size-3.5" />
-            <span>{sending ? '发送中…' : '发送'}</span>
-          </Button>
-        </div>
-      </form>
+      {/* 底部升级聊天框：Harness 胶囊、模型+5 档温感滑块、三态运行栏与 390px 手机收放 */}
+      <TopicComposer
+        topicId={topicId}
+        projectTitle={project?.title ?? null}
+        accounts={accounts}
+        turns={turns}
+        hasRunning={activeRunningTurns.length > 0}
+        isStopping={runningIsStopping}
+        runningJobId={primaryRunningJobId}
+        runningStageLabel={primaryRunningTurn?.live_state?.label ?? null}
+        canStop={runningCanStop}
+        canStopAndRecall={Boolean(runningCanStop && runningRecallText)}
+        openQuestionCount={openQuestions.length}
+        sending={sending}
+        oldPageUrl={links?.old_page}
+        onSend={handleComposerSend}
+        onStop={handleStopPrimaryRunning}
+        onStopAndRecall={handleStopAndRecall}
+      />
     </div>
   );
 }

@@ -55,6 +55,36 @@
   --v2-err-tint: #fdeeee;
   --v2-err-line: #f1b3b3;
 
+  --v2-run-fg: #255890;
+  --v2-run-bg: #eaf2fb;
+  --v2-run-line: #c4daf4;
+
+  --v2-eff-low-fg: #525760;
+  --v2-eff-low-bg: #eceef1;
+  --v2-eff-low-thumb: #64748b;
+  --v2-eff-med-fg: #1d4ed8;
+  --v2-eff-med-bg: #e7f0fd;
+  --v2-eff-med-thumb: #3b82f6;
+  --v2-eff-high-fg: #4338ca;
+  --v2-eff-high-bg: #ecebfe;
+  --v2-eff-high-thumb: #6366f1;
+  --v2-eff-xhigh-fg: #b43b08;
+  --v2-eff-xhigh-bg: #fef0e6;
+  --v2-eff-xhigh-thumb: #ea580c;
+  --v2-eff-max-fg: #b01238;
+  --v2-eff-max-bg: #fdecef;
+  --v2-eff-max-thumb: #e11d48;
+  --v2-eff-track-grad: linear-gradient(90deg, #64748b 0%, #3b82f6 30%, #6366f1 54%, #ea580c 78%, #e11d48 100%);
+
+  --v2-harness-agy: #2e5f94;
+  --v2-harness-claude: #9a5514;
+  --v2-harness-codex: #1f6b47;
+  --v2-harness-other: #525866;
+
+  --v2-comp-pop-bg: #ffffff;
+  --v2-comp-shadow: 0 2px 10px rgba(24, 24, 27, 0.045);
+  --v2-comp-shadow-focus: 0 4px 18px rgba(24, 24, 27, 0.085);
+
   --v2-scrim: rgba(24, 24, 27, 0.32);
   --v2-shadow-hairline: 0 0 0 1px var(--v2-line);
   --v2-shadow-btn: 0 0 0 1px var(--v2-line-strong), 0 1px 2px rgba(24, 24, 27, 0.04);
@@ -183,6 +213,36 @@ html[data-theme='dark'] {
   --v2-err-ink: #fca5a5;
   --v2-err-tint: #2c1618;
   --v2-err-line: #7f1d1d;
+
+  --v2-run-fg: #8ec1f6;
+  --v2-run-bg: #172434;
+  --v2-run-line: #284160;
+
+  --v2-eff-low-fg: #b3b9c5;
+  --v2-eff-low-bg: #262a33;
+  --v2-eff-low-thumb: #94a3b8;
+  --v2-eff-med-fg: #8cc2fc;
+  --v2-eff-med-bg: #19293e;
+  --v2-eff-med-thumb: #60a5fa;
+  --v2-eff-high-fg: #b7adfa;
+  --v2-eff-high-bg: #232040;
+  --v2-eff-high-thumb: #818cf8;
+  --v2-eff-xhigh-fg: #fba059;
+  --v2-eff-xhigh-bg: #352116;
+  --v2-eff-xhigh-thumb: #fb923c;
+  --v2-eff-max-fg: #fc8598;
+  --v2-eff-max-bg: #361a22;
+  --v2-eff-max-thumb: #fb7185;
+  --v2-eff-track-grad: linear-gradient(90deg, #64748b 0%, #3b82f6 30%, #6366f1 54%, #ea580c 78%, #e11d48 100%);
+
+  --v2-harness-agy: #3b78b8;
+  --v2-harness-claude: #b86c22;
+  --v2-harness-codex: #2a875a;
+  --v2-harness-other: #646c7d;
+
+  --v2-comp-pop-bg: #1e2127;
+  --v2-comp-shadow: 0 2px 12px rgba(0, 0, 0, 0.28);
+  --v2-comp-shadow-focus: 0 6px 22px rgba(0, 0, 0, 0.44);
 
   --v2-scrim: rgba(0, 0, 0, 0.56);
   --v2-shadow-hairline: 0 0 0 1px rgba(255, 255, 255, 0.08);

@@ -17,6 +17,7 @@ export type {
 } from './optimisticOps';
 
 export {
+  buildAccountIndices,
   buildAllIndices,
   buildPageOpIndices,
   buildProjectIndices,
@@ -62,6 +63,7 @@ export type {
 
 export {
   StoreProvider,
+  useAccountIds,
   useActiveRunIds,
   useAllPageOpIds,
   useAllTopicIds,
