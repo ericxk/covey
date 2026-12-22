@@ -159,6 +159,110 @@ class UiTasteDistillTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("版本不受支持", err.getvalue())
 
+    def test_partial_patrol_never_claims_no_rules_needed_and_keeps_notes(self):
+        # 仅量了 1/90 格、硬缺陷为空且带失败备注时，候选文稿不能写“无需补录”，候选 JSON 必须带 notes 与覆盖格数
+        partial_path = self.tmp / "partial.json"
+        partial = {
+            "version": 1,
+            "date": "2026-12-22",
+            "matrix": {},
+            "checked": 1,
+            "hard": [],
+            "notes": [f"lead 在 375x844 dark 没打开：Timeout {OPEN_ID}"],
+        }
+        partial_path.write_text(json.dumps(partial, ensure_ascii=False), encoding="utf-8")
+        summary = distill_mod.distill(partial_path, self.tmp / "out-partial", ui_doc=self.ui_doc, now=1797900000.0)
+        md = Path(summary["candidates_md"]).read_text(encoding="utf-8")
+        payload = json.loads(Path(summary["candidates_json"]).read_text(encoding="utf-8"))
+        self.assertIn("1 / 90", md)
+        self.assertIn("未量全", md)
+        self.assertNotIn("无需补录", md)
+        self.assertNotIn(OPEN_ID, md)
+        self.assertEqual(payload["expected_cells"], 90)
+        self.assertFalse(payload["complete"])
+        self.assertEqual(len(payload["notes"]), 1)
+        self.assertIn("Timeout", payload["notes"][0])
+        self.assertNotIn(OPEN_ID, payload["notes"][0])
+
+        # 量满格数但仍有异常备注时，同样不下“无需补录”结论
+        warn_path = self.tmp / "warn.json"
+        warn_data = sample_patrol("2026-12-22", [], checked=12)
+        warn_data["notes"] = ["plugins(插件详情) 在 375x844 light 没打开：Timeout"]
+        warn_path.write_text(json.dumps(warn_data, ensure_ascii=False), encoding="utf-8")
+        warn_sum = distill_mod.distill(warn_path, self.tmp / "out-warn", ui_doc=self.ui_doc, now=1797900000.0)
+        warn_md = Path(warn_sum["candidates_md"]).read_text(encoding="utf-8")
+        self.assertIn("12 / 12", warn_md)
+        self.assertNotIn("无需补录", warn_md)
+
+        # 量满格数且无备注、无硬缺陷时，才允许给出“无需补录”
+        clean_path = self.tmp / "clean.json"
+        clean_path.write_text(json.dumps(sample_patrol("2026-12-22", [], checked=12), ensure_ascii=False), encoding="utf-8")
+        clean_sum = distill_mod.distill(clean_path, self.tmp / "out-clean", ui_doc=self.ui_doc, now=1797900000.0)
+        clean_md = Path(clean_sum["candidates_md"]).read_text(encoding="utf-8")
+        self.assertIn("12 / 12", clean_md)
+        self.assertIn("无需补录", clean_md)
+
+    def test_corrupted_ledger_lines_are_skipped_with_warnings(self):
+        out_dir = self.tmp / "corrupt-out"
+        p1 = self.tmp / "d1.json"
+        row = {
+            "key": "ui-italic-ui-plugins", "kind": "italic_ui", "scene": "plugins",
+            "title": "插件中心：意外斜体文字", "sizes": ["375x844"], "themes": ["dark"],
+            "cells": 1, "samples": ["em.a-badge 意外斜体"], "shot": "p.png",
+        }
+        p1.write_text(json.dumps(sample_patrol("2026-12-22", [row], checked=12), ensure_ascii=False), encoding="utf-8")
+        s1 = distill_mod.distill(p1, out_dir, ui_doc=self.ui_doc, now=1797900000.0)
+        ledger = Path(s1["ledger"])
+        ledger.write_text(ledger.read_text(encoding="utf-8") + '{"version": 1, "date"\n123\n', encoding="utf-8")
+
+        p2 = self.tmp / "d2.json"
+        p2.write_text(json.dumps(sample_patrol("2026-12-23", [row], checked=12), ensure_ascii=False), encoding="utf-8")
+        s2 = distill_mod.distill(p2, out_dir, ui_doc=self.ui_doc, now=1797986400.0)
+        self.assertEqual((s2["added"], s2["reseen"]), (0, 1))
+        self.assertEqual(len(s2["warnings"]), 2)
+        payload2 = json.loads(Path(s2["candidates_json"]).read_text(encoding="utf-8"))
+        self.assertEqual(len(payload2["warnings"]), 2)
+        self.assertIn("损坏", Path(s2["candidates_md"]).read_text(encoding="utf-8"))
+
+    def test_same_probe_defects_across_scenes_merge_into_single_rule_candidate(self):
+        hard = [
+            {
+                "key": f"ui-italic-ui-{scene}", "kind": "italic_ui", "scene": scene,
+                "title": f"{scene}：意外斜体文字", "sizes": ["375x844"], "themes": ["dark"],
+                "cells": 2, "samples": [f"em.a-badge-{scene}"], "shot": f"{scene}.png",
+            }
+            for scene in ("plugins", "config", "board")
+        ] + [
+            {
+                "key": f"ui-bad-wrap-{scene}", "kind": "bad_wrap", "scene": scene,
+                "title": f"{scene}：窄屏断词", "sizes": ["375x844"], "themes": ["light"],
+                "cells": 1, "samples": [f"div.{scene}"], "shot": f"{scene}.png",
+            }
+            for scene in ("brief", "lead")
+        ]
+        p = self.tmp / "merge.json"
+        p.write_text(json.dumps(sample_patrol("2026-12-22", hard, checked=12), ensure_ascii=False), encoding="utf-8")
+        out_dir = self.tmp / "merge-out"
+        s = distill_mod.distill(p, out_dir, ui_doc=self.ui_doc, now=1797900000.0)
+        self.assertEqual((s["raw_hard"], s["total_hard"], s["added"], s["ledger_entries"]), (5, 2, 2, 2))
+        payload = json.loads(Path(s["candidates_json"]).read_text(encoding="utf-8"))
+        self.assertEqual([c["rule_clause"]["suggested_id"] for c in payload["candidates"]], ["U62", "U63"])
+        self.assertEqual(payload["candidates"][0]["scenes"], ["plugins", "config", "board"])
+        self.assertEqual(payload["candidates"][0]["phenomenon"]["cells"], 6)
+        self.assertEqual(payload["candidates"][1]["scenes"], ["brief", "lead"])
+
+        # 次日另一场景出现同探针缺陷，复用已有 U62 规则号
+        p_next = self.tmp / "merge2.json"
+        p_next.write_text(json.dumps(sample_patrol("2026-12-23", [{
+            "key": "ui-italic-ui-quota", "kind": "italic_ui", "scene": "quota",
+            "title": "账号额度：意外斜体文字", "sizes": ["390x844"], "themes": ["dark"],
+            "cells": 1, "samples": ["em.q"], "shot": "q.png",
+        }], checked=12), ensure_ascii=False), encoding="utf-8")
+        s_next = distill_mod.distill(p_next, out_dir, ui_doc=self.ui_doc, now=1797986400.0)
+        self.assertEqual((s_next["added"], s_next["reseen"]), (0, 1))
+        payload_next = json.loads(Path(s_next["candidates_json"]).read_text(encoding="utf-8"))
+        self.assertEqual(payload_next["candidates"][0]["rule_clause"]["suggested_id"], "U62")
+
 
 if __name__ == "__main__":
     unittest.main()

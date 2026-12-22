@@ -11,7 +11,9 @@ import importlib.util
 import io
 import json
 import os
+import re
 import shutil
+import signal
 import sys
 import tempfile
 import unittest
@@ -113,6 +115,8 @@ class CrowdTest(unittest.TestCase):
         mainlines = [a for a in project["actions"] if a.get("track") == "mainline"]
         self.assertEqual(len(mainlines), 3)
         self.assertTrue(any((a.get("mainline") or {}).get("stall_at", 0) > 0 for a in mainlines))
+        leftover_kinds = {item["kind"] for a in mainlines for item in (a.get("mainline") or {}).get("leftovers") or ()}
+        self.assertEqual(leftover_kinds, {"undeployed", "ended"})
         cross_turns = [each["data"] for each in enriched if each["type"] == "turn"
                        and each["data"].get("topic_key") == "f" * 32 and each["data"].get("cross_project")]
         self.assertEqual(len(cross_turns), 2)
@@ -190,6 +194,187 @@ class NewChecksAndMatrixTest(unittest.TestCase):
         rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["defect_key"], "ui-italic-ui-plugins")
+
+    def test_measure_page_fails_when_prepare_does_not_open_target(self):
+        empty_patrol = {k: [] for k in patrol.CHECKS if k not in ("overflow", "page_error")}
+
+        # 场景 1：点击始终返回 False（按钮选择器失效），只按原有签名调用也必须判未完成检查而不是静默算已查
+        page_miss = mock.Mock()
+        page_miss.evaluate.side_effect = (
+            lambda js, *_: False if js == patrol.SCENE_PREPARE["lead"]
+            else ({"lists": {"overflow": []}} if js == patrol.ws.PROBE
+                  else (empty_patrol if js == patrol.PATROL else None))
+        )
+        with mock.patch.object(patrol.ws, "visit", return_value=""), \
+                mock.patch.object(patrol.ws, "settle", return_value=True):
+            found, note = patrol._measure_page(
+                page_miss, [], path="/projects/p/chat", base="http://127.0.0.1:1", talk=True, theme="light",
+                prepare=patrol.SCENE_PREPARE["lead"],
+            )
+        self.assertIsNone(found)
+        self.assertIn("准备动作未生效", note)
+
+        self.assertEqual(set(patrol.SCENE_PREPARE), set(patrol.SCENE_PREPARE_CHECK))
+        self.assertIn("cross-project-toggle", patrol.SCENE_PREPARE["lead"])
+
+        # 场景 2：点击返回 True 但目标展开区 DOM 没出现，同样不能算查过
+        page_unopened = mock.Mock()
+        page_unopened.evaluate.side_effect = [True, False, False, False]
+        with mock.patch.object(patrol.ws, "visit", return_value=""), \
+                mock.patch.object(patrol.ws, "settle", return_value=True):
+            found2, note2 = patrol._measure_page(
+                page_unopened, [], path="/settings/quota", base="http://127.0.0.1:1", talk=False, theme="dark",
+                prepare=patrol.SCENE_PREPARE["quota"], prepare_check=patrol.SCENE_PREPARE_CHECK["quota"],
+            )
+        self.assertIsNone(found2)
+        self.assertIn("Claude 网关明细未展开", note2)
+
+        # 场景 3：点击成功且展开区已出现，照常返回量测结果
+        page_ok = mock.Mock()
+        page_ok.evaluate.side_effect = [True, True, None, {"lists": {"overflow": []}}, empty_patrol]
+        with mock.patch.object(patrol.ws, "visit", return_value=""), \
+                mock.patch.object(patrol.ws, "settle", return_value=True):
+            found3, note3 = patrol._measure_page(
+                page_ok, [], path="/projects/p/chat", base="http://127.0.0.1:1", talk=True, theme="light",
+                prepare=patrol.SCENE_PREPARE["lead"], prepare_check=patrol.SCENE_PREPARE_CHECK["lead"],
+            )
+        self.assertIsNotNone(found3)
+        self.assertEqual(note3, "")
+
+    def test_raw_model_pattern_covers_known_families_without_readable_false_positives(self):
+        rx = re.compile(patrol.RAW_MODEL_RE)
+        raw_models = [
+            "claude-opus-5-5", "claude-opus-5", "claude-fable-5", "claude-fable-5-2",
+            "claude-sonnet-5-6", "claude-haiku-5-5", "gpt-6-astra", "gpt-5.5", "gpt-6",
+            "gemini-4-neon", "gemini-4-hydrogen", "gemini-2.5-pro", "grok-4.7", "glm-5.2",
+            "deepseek-v4.1-flash", "ali-deepseek-v4.1-flash", "kimi-k3.1-pro", "qwen4-max",
+            "minimax-m3", "seed-2.1", "doubao-seed-2.0", "o3-mini",
+            "anthropic/claude-fable-5-2", "agy/gemini-4-neon",
+        ]
+        for model_id in raw_models:
+            with self.subTest(raw=model_id):
+                matched = rx.search(f"{model_id} 可用")
+                self.assertIsNotNone(matched)
+                self.assertEqual(matched.group(0), model_id)
+        for readable in ("Claude Fable 5.2", "GPT-6 Astra", "Gemini 4 Neon", "DeepSeek V4.1 Flash"):
+            with self.subTest(readable=readable):
+                self.assertIsNone(rx.search(f"{readable} 可用"))
+
+    def test_patrol_cleans_up_workers_and_main_exits_on_sigterm(self):
+        started = []
+
+        class FakeProc:
+            def __init__(self, target, args):
+                self.pid = 70000 + len(started)
+                self.sentinel = object()
+                self.exitcode = None
+                self.joined = False
+                self._alive = True
+                started.append(self)
+
+            def start(self):
+                pass
+
+            def is_alive(self):
+                return self._alive
+
+            def join(self, timeout=None):
+                self.joined = True
+                self._alive = False
+
+        fake_ctx = mock.Mock()
+        fake_ctx.Process.side_effect = lambda target, args: FakeProc(target, args)
+        signaled = []
+
+        with mock.patch.object(patrol.multiprocessing, "get_context", return_value=fake_ctx), \
+                mock.patch.object(patrol.multiprocessing.connection, "wait",
+                                  side_effect=patrol._Terminated(signal.SIGTERM)), \
+                mock.patch.object(patrol, "_signal_worker_group",
+                                  side_effect=lambda proc, sig: signaled.append((proc.pid, sig))):
+            with self.assertRaises(patrol._Terminated):
+                patrol.patrol("http://127.0.0.1:1", ("sid", "tok"), None, "", 1797000000.0)
+        self.assertEqual(len(started), patrol.PATROL_WORKERS)
+        self.assertTrue(all(p.joined for p in started))
+        for p in started:
+            self.assertIn((p.pid, signal.SIGTERM), signaled)
+            self.assertIn((p.pid, signal.SIGKILL), signaled)
+
+        # main() 收到 _Terminated 时走完整 finally（含 selfhost 退出）并按 128 + signum 退出
+        state = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, state)
+        main_js = state / "build" / "dist-selfhost" / "server" / "selfhost" / "main.js"
+        main_js.parent.mkdir(parents=True)
+        main_js.write_text("")
+        key_file = state / "key.txt"
+        key_file.write_text("demo-key")
+        selfhost_closed = []
+
+        @contextlib.contextmanager
+        def tracking_selfhost(*_):
+            try:
+                yield ("http://127.0.0.1:18080", key_file)
+            finally:
+                selfhost_closed.append(True)
+
+        prev_term = signal.getsignal(signal.SIGTERM)
+        with mock.patch.object(patrol.ws, "selfhost", tracking_selfhost), \
+                mock.patch.object(patrol.ws, "demo_state"), \
+                mock.patch.object(patrol.ws, "demo_stress", return_value=([], {})), \
+                mock.patch.object(patrol.ws, "demo_extra", return_value=[]), \
+                mock.patch.object(patrol.ws, "push"), \
+                mock.patch.object(patrol.ws, "login", return_value=("sid", "tok")), \
+                mock.patch.object(patrol, "demo_long_question"), \
+                mock.patch.object(patrol, "crowd", return_value=[]), \
+                mock.patch.object(patrol, "enrich_stress", return_value=[]), \
+                mock.patch.object(patrol, "patrol", side_effect=patrol._Terminated(signal.SIGTERM)), \
+                mock.patch.object(patrol.browser_env, "apply"), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = patrol.main(["--build", str(main_js.parents[2]), "--state-dir", str(state)])
+        self.assertEqual(code, 128 + signal.SIGTERM)
+        self.assertEqual(selfhost_closed, [True])
+        self.assertEqual(signal.getsignal(signal.SIGTERM), prev_term)
+
+    def test_main_records_distill_warnings_and_failures_in_patrol_notes(self):
+        for label, side_effect, expect in (
+            ("warning", {"added": 0, "reseen": 1, "candidates_json": "x.json",
+                         "warnings": ["ledger.jsonl 第 2 行 JSON 损坏，已跳过"]},
+             "品味日炼警告：ledger.jsonl 第 2 行 JSON 损坏，已跳过"),
+            ("failure", ValueError("broken ledger"), "品味日炼失败：broken ledger"),
+        ):
+            with self.subTest(label):
+                state = Path(tempfile.mkdtemp())
+                self.addCleanup(shutil.rmtree, state)
+                main_js = state / "build" / "dist-selfhost" / "server" / "selfhost" / "main.js"
+                main_js.parent.mkdir(parents=True)
+                main_js.write_text("")
+                key_file = state / "key.txt"
+                key_file.write_text("demo-key")
+
+                @contextlib.contextmanager
+                def fake_selfhost(*_):
+                    yield ("http://127.0.0.1:18080", key_file)
+
+                distill_patch = (mock.patch.object(patrol.td, "distill", side_effect=side_effect)
+                                 if isinstance(side_effect, Exception)
+                                 else mock.patch.object(patrol.td, "distill", return_value=side_effect))
+                fake_looks = [look("plugins", "1440x900", "dark", "plugins-1440x900-dark.png")]
+                with mock.patch.object(patrol.ws, "selfhost", fake_selfhost), \
+                        mock.patch.object(patrol.ws, "demo_state"), \
+                        mock.patch.object(patrol.ws, "demo_stress", return_value=([], {})), \
+                        mock.patch.object(patrol.ws, "demo_extra", return_value=[]), \
+                        mock.patch.object(patrol.ws, "push"), \
+                        mock.patch.object(patrol.ws, "login", return_value=("sid", "tok")), \
+                        mock.patch.object(patrol, "demo_long_question"), \
+                        mock.patch.object(patrol, "crowd", return_value=[]), \
+                        mock.patch.object(patrol, "enrich_stress", return_value=[]), \
+                        mock.patch.object(patrol, "patrol", return_value=(fake_looks, [])), \
+                        mock.patch.object(patrol.browser_env, "apply"), \
+                        distill_patch, contextlib.redirect_stderr(io.StringIO()):
+                    code = patrol.main(["--build", str(main_js.parents[2]), "--state-dir", str(state)])
+                self.assertEqual(code, 0)
+                day = next((state / patrol.FOLDER).glob("*.json"))
+                saved = json.loads(day.read_text(encoding="utf-8"))
+                self.assertTrue(any(expect in note for note in saved["notes"]), saved["notes"])
 
 
 class ReportTest(unittest.TestCase):

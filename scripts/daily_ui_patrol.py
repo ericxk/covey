@@ -38,16 +38,18 @@ the page or the browser did not start (the JSON says so, with nothing checked).
 from __future__ import annotations
 
 import argparse
-import concurrent.futures
 import datetime as dt
 import json
 import multiprocessing
+import multiprocessing.connection
 import os
 import re
 import shutil
+import signal
 import socket
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,7 +60,7 @@ sys.path[:0] = [str(REPO), str(REPO / "scripts")]
 import ui_taste_distill as td  # noqa: E402
 import web_shots as ws  # noqa: E402
 
-from covey.core import browser_env, web_sync  # noqa: E402
+from covey.core import browser_env, model_names, model_policy, web_sync  # noqa: E402
 from covey.core import env as cenv  # noqa: E402
 from covey.core.quiet_hours import ZONE  # noqa: E402
 from covey.core.scan_io import redact  # noqa: E402
@@ -86,11 +88,73 @@ SCENES = {  # name -> (path, what it is called on the card, a conversation page:
     "quota": ("/settings/quota", "账号额度", False),
     "plugins": ("/settings/plugins", "插件中心", False),
 }
-# 场景打开后的确定性交互准备（展开默认折叠的典型态再量）
+# 场景打开后的确定性交互准备（展开默认折叠的典型态再量），返回是否点中目标按钮
 SCENE_PREPARE = {
-    "quota": ws.PREPARE["quota"],
-    "lead": ws.PREPARE["cross_project_expanded"],
+    "quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) { row.click(); return true; } } return false; }",
+    "lead": "() => { const el = document.querySelector('[data-testid=cross-project-toggle]'); if (!el) return false; el.click(); return true; }",
 }
+# 准备动作执行后的 DOM 核验：确保目标展开区真的出现，未出现则记入备注且不把该格算作已查
+SCENE_PREPARE_CHECK = {
+    "quota": (
+        "() => [...document.querySelectorAll('.mq-fold')].some((el) => "
+        "el.textContent.includes('Claude 网关') && el.getAttribute('aria-expanded') === 'true')",
+        "Claude 网关明细未展开",
+    ),
+    "lead": (
+        "() => Boolean(document.querySelector('.cross-turn-expanded'))",
+        "跨专项征询未展开",
+    ),
+}
+# 模型家族保底表，与仓库已有模型定义合并后生成裸模型原名正则，减少新版本发布后的手写漏网
+BASE_MODEL_FAMILIES = (
+    "claude", "gpt", "gemini", "deepseek", "qwen", "kimi", "glm", "minimax", "grok", "seed", "doubao",
+)
+
+
+def raw_model_pattern() -> str:
+    """合并仓库模型表与主流家族前缀，生成检测小写原始模型 ID（含网关路由前缀）的正则串。"""
+    families = set(BASE_MODEL_FAMILIES)
+    families.update(k.lower() for k in model_names.BRANDS if k.isascii() and k.isalpha())
+    for model_id, _ in model_policy.FALLBACK_MODELS.values():
+        head = str(model_id).split("-", 1)[0].lower()
+        if head.isalpha() and len(head) >= 3:
+            families.add(head)
+    ts_path = REPO / "web" / "client" / "src" / "cv" / "modelName.ts"
+    if ts_path.is_file():
+        ts_text = ts_path.read_text(encoding="utf-8")
+        brands_block = re.search(r"const\s+BRANDS\b[^{]*\{([^}]*)\}", ts_text)
+        if brands_block:
+            families.update(m.lower() for m in re.findall(r"\b([a-z][a-z0-9]{1,15})\s*:", brands_block.group(1)))
+    report_path = REPO / "covey" / "app" / "panels" / "report_data.py"
+    if report_path.is_file():
+        rep_text = report_path.read_text(encoding="utf-8")
+        for token in re.findall(r"\b(GPT|Gemini|DeepSeek|Qwen|Kimi|GLM|MiniMax|Grok|Seed|Doubao)\b", rep_text):
+            families.add(token.lower())
+    for bridge_path in (REPO / "covey" / "backends").glob("*/bridge.py"):
+        b_text = bridge_path.read_text(encoding="utf-8")
+        for found in re.findall(r'DEFAULT_MODEL\s*=\s*["\']([a-z][a-z0-9._/-]+)["\']', b_text):
+            head = found.rsplit("/", 1)[-1].split("-", 1)[0]
+            if head == "ali":
+                parts = found.rsplit("/", 1)[-1].split("-")
+                head = parts[1] if len(parts) > 1 else ""
+            if head.isalpha() and len(head) >= 3:
+                families.add(head)
+    families.discard("claude")
+    ordered = "|".join(re.escape(name) for name in sorted(families, key=lambda s: (-len(s), s)))
+    return (
+        r"(?<![A-Za-z0-9._/-])"
+        r"(?:[a-z][a-z0-9_-]{1,24}/)?"
+        r"(?:ali-)?"
+        r"(?:"
+        r"claude-(?:[a-z][a-z0-9.-]*\d|\d)(?:[a-z0-9.-]*[a-z0-9])?"
+        rf"|(?:{ordered})(?:-(?:[a-z]+-)?(?:[vmrk]?\d)|\d)(?:[a-z0-9.-]*[a-z0-9])?"
+        r"|o[134]-(?:mini|pro|preview)(?:-[a-z0-9.-]*[a-z0-9])?"
+        r")"
+        r"(?![A-Za-z0-9_-])"
+    )
+
+
+RAW_MODEL_RE = raw_model_pattern()
 # 紧耦合子视图随同主场景一并量测并归入同场景，保持 15 场景 × 3 尺寸 × 2 主题 = 90 格标准矩阵：
 # scene -> tuple of (path, label, talk, scope: None | "phone" | "desktop")
 SCENE_SUBPAGES = {
@@ -125,7 +189,7 @@ CANDIDATES = 5
 TITLE_CHARS, WHY_CHARS = 60, 160  # core/health_scan.py TITLE_CHARS and NOTE_CHARS.
 # What the five checks besides PROBE's 越界 measure on a page that holds still (``o``: LONG_LIST, the contrast floors and
 # whether the theme is dark). An element is named by its tag, two classes and its first words (demo words).
-PATROL = """(o) => {
+_PATROL_TEMPLATE = """(o) => {
   const vw = innerWidth, vh = innerHeight;
   const shown = (e) => e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
   const cs = (e) => getComputedStyle(e);
@@ -361,13 +425,14 @@ PATROL = """(o) => {
 
   // 原始模型 ID 泄漏：UI 文案区禁止裸露小写原始模型 slug（正文、代码、过程流、表单输入与搜索摘要除外）
   const SKIP_MODEL = '.kp-off, script, style, noscript, svg, code, pre, .hljs, .mdk, .mdans, .prose, .um, .im-msg, .ProseMirror, [contenteditable="true"], .ps-sbody, .ps-tbox, .ps-cmd, .ps-sname-chip, .ps-line, .sr-snip, .qs-t, input, textarea, select, option';
-  const RAW_MODEL = /\\b(?:claude-(?:opus|sonnet|haiku)(?:-[\\d.]+)+|gpt-\\d+(?:\\.\\d+)?-[a-z0-9-]+|gemini-\\d+(?:\\.\\d+)?-[a-z0-9-]+|deepseek-[a-z0-9.-]+|qwen[\\d.]+-[a-z0-9-]+|kimi-[a-z0-9.-]+|o[134]-(?:mini|pro|preview))\\b/;
+  const RAW_MODEL = new RegExp(__RAW_MODEL_RE__);
   const modelSeen = new Set();
   const mtw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let n = mtw.nextNode(); n; n = mtw.nextNode()) {
     const p = n.parentElement;
     if (!n.nodeValue.trim() || !p || modelSeen.has(p) || p.closest(SKIP_MODEL) || !live(p)) continue;
-    const match = RAW_MODEL.exec(n.nodeValue);
+    const text = n.nodeValue.replace(/https?:\\/\\/\\S+/g, ' ');
+    const match = RAW_MODEL.exec(text);
     if (!match) continue;
     const r = p.getBoundingClientRect();
     if (r.width < 1 || r.height < 1 || r.bottom < 0 || r.top > vh * 4) continue;
@@ -377,6 +442,8 @@ PATROL = """(o) => {
 
   const lists = {}; for (const [k, v] of Object.entries(out)) lists[k] = v.length > 20 ? [...v.slice(0, 20), '…另 ' + (v.length - 20) + ' 处'] : v;
   return lists; }"""
+
+PATROL = _PATROL_TEMPLATE.replace("__RAW_MODEL_RE__", json.dumps(RAW_MODEL_RE))
 
 
 @dataclass(frozen=True)
@@ -462,7 +529,7 @@ def enrich_stress(items, now) -> list:
                         "running": 0,
                         "last_at": now - 4 * 3600 - 1200,
                         "stall_at": now - 2 * 3600 - 1200,
-                        "leftovers": [{"topic": t_done, "kind": "done", "at": now - 4 * 3600 - 1200}] if t_done else [],
+                        "leftovers": [{"topic": t_done, "kind": "undeployed", "at": now - 4 * 3600 - 1200}] if t_done else [],
                     },
                 },
                 {
@@ -479,7 +546,7 @@ def enrich_stress(items, now) -> list:
                         "running": 0,
                         "last_at": now - 1800,
                         "stall_at": 0,
-                        "leftovers": [{"topic": t_wait, "kind": "waiting", "at": now - 1800}] if t_wait else [],
+                        "leftovers": [{"topic": t_wait, "kind": "ended", "at": now - 1800}] if t_wait else [],
                     },
                 },
                 {
@@ -652,8 +719,32 @@ def errors_of(page, base) -> list:
     return found
 
 
-def _measure_page(page, errors, *, path, base, talk, theme, prepare=None) -> tuple[dict | None, str]:
-    """打开单页、等待稳定、执行可选准备动作并跑完 PROBE 与 PATROL，返回 (found_dict, note_or_empty)。"""
+class _Terminated(BaseException):
+    """收到 SIGTERM / SIGINT 时抛出，让各层 finally 块正常清理工作进程组、浏览器与自托管服务。"""
+
+    def __init__(self, signum: int):
+        super().__init__(f"terminated by signal {signum}")
+        self.signum = signum
+
+
+def _install_signal_handlers() -> dict[int, object]:
+    """在主线程注册 SIGTERM / SIGINT 正常退出处理器，返回旧处理器便于退出时恢复。"""
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    previous: dict[int, object] = {}
+
+    def _on_signal(signum, _frame):
+        signal.signal(signum, signal.SIG_IGN)
+        raise _Terminated(signum)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        previous[sig] = signal.getsignal(sig)
+        signal.signal(sig, _on_signal)
+    return previous
+
+
+def _measure_page(page, errors, *, path, base, talk, theme, prepare=None, prepare_check=None) -> tuple[dict | None, str]:
+    """打开单页、等待稳定、执行可选准备动作并核验展开区，再跑完 PROBE 与 PATROL，返回 (found_dict, note_or_empty)。"""
     errors.clear()
     why = ws.visit(page, base + path)
     if why:
@@ -662,8 +753,28 @@ def _measure_page(page, errors, *, path, base, talk, theme, prepare=None) -> tup
     if not ws.settle(page, talk=talk):
         note = "数据没等齐，照样量了"
     if prepare:
-        page.evaluate(prepare)
+        clicked = False
+        for attempt in range(5):
+            clicked = page.evaluate(prepare)
+            if clicked is not False:
+                break
+            if attempt < 4:
+                page.wait_for_timeout(400)
         page.wait_for_timeout(150)
+        if clicked is False:
+            desc = prepare_check[1] if prepare_check else "未找到准备动作目标"
+            return None, f"准备动作未生效：{desc}"
+        if prepare_check:
+            check_js, desc = prepare_check
+            opened = False
+            for attempt in range(3):
+                if page.evaluate(check_js):
+                    opened = True
+                    break
+                if attempt < 2:
+                    page.wait_for_timeout(250)
+            if not opened:
+                return None, f"准备动作未生效：{desc}"
     page.evaluate(ws.FINISH)
     probe = page.evaluate(ws.PROBE, {"safe": [0, 0], "corner": [0, 0], "minHit": 0,
                                      "minRead": 0, "conv": False, "keyboard": False})
@@ -700,9 +811,10 @@ def _patrol_slot(job: tuple) -> tuple[list[Look], list[str]]:
                     found, note = _measure_page(
                         page, errors, path=path, base=base, talk=talk, theme=theme,
                         prepare=SCENE_PREPARE.get(scene),
+                        prepare_check=SCENE_PREPARE_CHECK.get(scene),
                     )
                     if found is None:
-                        notes.append(f"{scene} 在 {size} {theme} 没打开：{note}")
+                        notes.append(f"{scene} 在 {size} {theme} 未完成检查：{note}")
                         continue
                     if note:
                         notes.append(f"{scene} 在 {size} {theme} {note}")
@@ -735,16 +847,104 @@ def _patrol_slot(job: tuple) -> tuple[list[Look], list[str]]:
     return looks, notes
 
 
+def _run_slot_worker(job: tuple, result_file: str) -> None:
+    """工作进程入口：自建进程组隔离浏览器树，按 SIGTERM 走正常清理，结果落临时 JSON 避免拉起 resource_tracker。"""
+    os.setpgrp()
+    _install_signal_handlers()
+    try:
+        looks, notes = _patrol_slot(job)
+    except _Terminated as stop:
+        raise SystemExit(128 + stop.signum)
+    payload = {
+        "looks": [
+            {"scene": lk.scene, "size": lk.size, "theme": lk.theme,
+             "found": [[kind, list(places)] for kind, places in lk.found], "shot": lk.shot}
+            for lk in looks
+        ],
+        "notes": notes,
+    }
+    write(Path(result_file), payload)
+
+
+def _signal_worker_group(proc, sig: int) -> None:
+    """向工作进程独占的进程组发信号；若进程尚未完成 setpgrp 则退回单进程发信号。"""
+    pid = getattr(proc, "pid", None)
+    if not pid:
+        return
+    try:
+        os.killpg(pid, sig)
+    except ProcessLookupError:
+        if proc.is_alive():
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+    except PermissionError:
+        pass
+
+
+def _stop_workers(procs: list) -> None:
+    """先向全部工作进程组发 SIGTERM 等待 3 秒优雅关闭浏览器，超时仍存者按进程组 SIGKILL 并回收。"""
+    if not procs:
+        return
+    for proc in procs:
+        _signal_worker_group(proc, signal.SIGTERM)
+    deadline = time.monotonic() + 3.0
+    for proc in procs:
+        if proc.is_alive():
+            proc.join(timeout=max(0.05, deadline - time.monotonic()))
+    for proc in procs:
+        _signal_worker_group(proc, signal.SIGKILL)
+        proc.join(timeout=2.0)
+
+
 def patrol(base, cookie, shots_dir, browser, now) -> tuple:
-    """(the Look of every scene at every size and theme, notes): 并发跑完 6 个 (size, theme) 槽位。"""
+    """(the Look of every scene at every size and theme, notes): 并发跑完 6 个 (size, theme) 槽位，退出时整组清理。"""
     shots_str = str(shots_dir) if shots_dir else ""
     jobs = [(base, cookie, shots_str, browser, size, theme, now) for size in SIZES for theme in THEMES]
-    looks, notes = [], []
     ctx = multiprocessing.get_context("spawn")
-    with concurrent.futures.ProcessPoolExecutor(max_workers=min(len(jobs), PATROL_WORKERS), mp_context=ctx) as pool:
-        for slot_looks, slot_notes in pool.map(_patrol_slot, jobs):
-            looks.extend(slot_looks)
-            notes.extend(slot_notes)
+    results: dict[int, tuple[list[Look], list[str]]] = {}
+    pending = list(enumerate(jobs))
+    active: list[tuple[int, object, Path]] = []
+    with tempfile.TemporaryDirectory(prefix="covey-patrol-slots-") as slot_dir:
+        slot_root = Path(slot_dir)
+        try:
+            while pending or active:
+                while pending and len(active) < PATROL_WORKERS:
+                    idx, job = pending.pop(0)
+                    res_path = slot_root / f"slot-{idx}.json"
+                    proc = ctx.Process(target=_run_slot_worker, args=(job, str(res_path)))
+                    proc.start()
+                    active.append((idx, proc, res_path))
+                if not active:
+                    break
+                multiprocessing.connection.wait([proc.sentinel for _, proc, _ in active], timeout=0.5)
+                done_indices: set[int] = set()
+                for idx, proc, res_path in active:
+                    if proc.is_alive():
+                        continue
+                    proc.join(timeout=1.0)
+                    done_indices.add(idx)
+                    if proc.exitcode != 0:
+                        _signal_worker_group(proc, signal.SIGTERM)
+                        _signal_worker_group(proc, signal.SIGKILL)
+                        active = [item for item in active if item[0] not in done_indices]
+                        raise RuntimeError(f"巡检工作进程异常退出（退出码 {proc.exitcode}）")
+                    raw = json.loads(res_path.read_text(encoding="utf-8"))
+                    slot_looks = [
+                        Look(row["scene"], row["size"], row["theme"],
+                             tuple((kind, tuple(places)) for kind, places in row["found"]), row["shot"])
+                        for row in raw["looks"]
+                    ]
+                    results[idx] = (slot_looks, list(raw["notes"]))
+                active = [item for item in active if item[0] not in done_indices]
+        finally:
+            _stop_workers([proc for _, proc, _ in active])
+    looks, notes = [], []
+    for idx in range(len(jobs)):
+        slot_looks, slot_notes = results[idx]
+        looks.extend(slot_looks)
+        notes.extend(slot_notes)
     return looks, notes
 
 
@@ -809,37 +1009,53 @@ def main(argv=None) -> int:
         out, shots_dir, shots = args.out, args.shots, ""
     started = time.monotonic()
     looks, notes, code = [], [], 0
-    with tempfile.TemporaryDirectory(prefix="covey-ui-patrol-") as scratch:
-        scratch = Path(scratch)
-        try:
-            with ws.selfhost(main_js, args.port or free_port(), scratch) as (base, key_file):
-                state = scratch / "state"
-                state.mkdir()
-                ws.demo_state(state, now)
-                demo_long_question(state, now)
-                stress, launch = ws.demo_stress(now)
-                stress = enrich_stress(crowd(stress, now), now)
-                extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "launch": launch})
-                         if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each
-                         for each in enrich_plugin_forms(ws.demo_extra(state, now, scratch, EXTRA_DATA_NAMES))]
-                ws.push(state, base, key_file, now, [*extra, *stress])
-                looks, notes = patrol(base, ws.login(base, key_file.read_text().strip()), shots_dir, browser, now)
-        except SystemExit as stop:  # The page did not start: said in the JSON, nothing checked.
-            notes, code = [f"自托管网页没起来：{stop}"], 1
-        except Exception as error:  # The browser or the push: the JSON still says what happened.
-            notes, code = [*notes, f"巡检没跑完：{type(error).__name__}: {error}"], 1
+    previous_signals = _install_signal_handlers()
+    try:
+        with tempfile.TemporaryDirectory(prefix="covey-ui-patrol-") as scratch:
+            scratch = Path(scratch)
+            try:
+                with ws.selfhost(main_js, args.port or free_port(), scratch) as (base, key_file):
+                    state = scratch / "state"
+                    state.mkdir()
+                    ws.demo_state(state, now)
+                    demo_long_question(state, now)
+                    stress, launch = ws.demo_stress(now)
+                    stress = enrich_stress(crowd(stress, now), now)
+                    extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "launch": launch})
+                             if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each
+                             for each in enrich_plugin_forms(ws.demo_extra(state, now, scratch, EXTRA_DATA_NAMES))]
+                    ws.push(state, base, key_file, now, [*extra, *stress])
+                    looks, notes = patrol(base, ws.login(base, key_file.read_text().strip()), shots_dir, browser, now)
+            except SystemExit as stop:  # The page did not start: said in the JSON, nothing checked.
+                notes, code = [f"自托管网页没起来：{stop}"], 1
+            except Exception as error:  # The browser or the push: the JSON still says what happened.
+                notes, code = [*notes, f"巡检没跑完：{type(error).__name__}: {error}"], 1
+    except _Terminated as stop:
+        print(f"daily ui patrol: interrupted by signal {stop.signum}, cleaned up", file=sys.stderr)
+        return 128 + stop.signum
+    finally:
+        for sig, handler in previous_signals.items():
+            signal.signal(sig, handler)
     found = report(looks, date=date, generated_at=dt.datetime.fromtimestamp(now, ZONE).isoformat(timespec="seconds"),
                    checked=len(looks), shots=shots if any(look.shot for look in looks) else "", notes=notes,
                    took_ms=round((time.monotonic() - started) * 1000))
     write(out, found)
     taste_dir = args.taste_dir or (args.state_dir / td.TASTE_FOLDER if args.state_dir else None)
     if taste_dir is not None and found["checked"] > 0:
+        distill_notes = []
         try:
             taste_summary = td.distill(out, taste_dir, now=now)
             print(f"daily ui patrol: taste distill added={taste_summary['added']} reseen={taste_summary['reseen']} "
                   f"-> {taste_summary['candidates_json']}", file=sys.stderr)
+            for warn in taste_summary.get("warnings") or ():
+                distill_notes.append(f"品味日炼警告：{warn}")
+                print(f"daily ui patrol: taste distill warning: {warn}", file=sys.stderr)
         except (OSError, ValueError) as error:
+            distill_notes.append(f"品味日炼失败：{error}")
             print(f"daily ui patrol: taste distill failed: {error}", file=sys.stderr)
+        if distill_notes:
+            found["notes"].extend(clean(note, WHY_CHARS) for note in distill_notes)
+            write(out, found)
     try:  # After the JSON: a folder that will not go costs nothing of the night's run.
         gone = prune(args.state_dir / FOLDER, today) if args.state_dir else 0
     except OSError as error:
