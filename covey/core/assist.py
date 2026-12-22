@@ -25,7 +25,8 @@ gateway):
 - ``recent``: {feature: {harness, model, gateway, ok, code, ms, at, manual}}: each feature's latest call, for the web
   page's 后台活最近一次.
 
-A change of the 辅助模型 setting clears the breaks and the coolings (``clear``): the owner chose again.
+A change of the 辅助模型 setting clears the breaks and the coolings (``clear``): the owner chose again. A change of a model
+gateway's plugin clears the breaks alone (app/launch_models.py ``on_gateway_plugins_changed``).
 """
 from __future__ import annotations
 
@@ -355,17 +356,22 @@ def settle(state_dir, *, feature, harness, model="", gateway="", code="", ms=0, 
     return change(state_dir, edit)
 
 
-def clear(state_dir) -> dict:
-    """The coolings and the breaks gone, every lane's and the old Harness-wide ones (the owner changed the 辅助模型 setting);
-    the day's refusal counts and the owner's last tries stay."""
+def clear(state_dir, cooling=True) -> dict:
+    """The breaks gone, every lane's and the old Harness-wide ones, and with ``cooling`` the coolings too (the owner changed
+    the 辅助模型 setting: they chose again). Without (a model gateway's plugin changed, app/launch_models.py
+    ``on_gateway_plugins_changed``: a key written, a login done, a plugin on again) the coolings stay: a refusal is of
+    the content, not of what changed. The day's refusal counts and the owner's last tries stay either way."""
     def edit(data):
-        lanes = [row for row in data["lanes"].values() if row.get("broken") or row.get("cooling")]
-        if not data["cooling"] and not data["breakers"] and not lanes:
+        lanes = [row for row in data["lanes"].values() if row.get("broken") or cooling and row.get("cooling")]
+        if not data["breakers"] and not lanes and not (cooling and data["cooling"]):
             return False
-        data["cooling"], data["breakers"] = {}, {}
+        data["breakers"] = {}
+        if cooling:
+            data["cooling"] = {}
         for row in lanes:
             row.pop("broken", None)
-            row.pop("cooling", None)
+            if cooling:
+                row.pop("cooling", None)
         _prune(data, time.time())
         return True
     return change(state_dir, edit)

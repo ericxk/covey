@@ -90,7 +90,8 @@ from covey.app.turns import scheduler_failover as turn_failover
 from covey.app.turns import worker_failover
 from covey.core import scheduler_failover as core_failover
 from covey.core.jobs import running_job_records
-from covey.core.menu_choice import entry_of
+from covey.cards.launch_config import GONE as GONE_MODEL, gone_notice, gone_reason
+from covey.core.menu_choice import entry_of, gone_route
 from covey.core.state import Unreadable, read_object
 from covey.core.topics import topic_file
 from covey.core.workspaces import add_workspace, load_config, missing_workspaces, remove_workspaces
@@ -221,10 +222,10 @@ def autonomy_v2(settings, now, overrides) -> dict:
 
 
 def gone_of(ctx, harness, model) -> str:
-    """Why ``harness``'s ``model`` cannot run now in a settings row's words (cards/settings_rows.py ``gone_route``: its
-    provider retired, its gateway gone), '' when a route takes it."""
-    route = settings_rows.gone_route(harness, model, ctx.state_dir)
-    return settings_rows.gone_reason(route) if route is not None else ""
+    """Why ``harness``'s ``model`` cannot run now in a settings row's words (core/menu_choice.py ``gone_route``: its
+    provider retired, its gateway gone; cards/launch_config.py ``gone_reason``), '' when a route takes it."""
+    route = gone_route(harness, model, ctx.state_dir)
+    return gone_reason(route) if route is not None else ""
 
 
 def rows_of(settings_) -> list:
@@ -594,7 +595,7 @@ def build_model_catalog(choices: dict, state_dir=None) -> list[dict]:
                 if not model_rows:
                     route_meta = model_route.resolve_route(
                         harness_id, model_id, state_dir=claude_state, table=table,
-                        gateways_among=harness_among, relays=harness_relays,
+                        gateways_among=harness_among, relays=harness_relays, kept=True,
                     )
                     own_provider = route_meta.kind in ("native", "dsh_gateway", "turn_relay") and bool(route_meta.provider_id)
                 efforts = [
@@ -1390,8 +1391,9 @@ class WebSettings:
     def worker_failover(self, ctx, settings) -> dict:
         """配置's 受限自动备用 (core/butler_settings.py WorkerFailover; unified priority chain for butler, leads and
         ordinary topics): switches (``enabled``, ``on_refusal``), ordered ``chain`` ({harness, provider, model, effort,
-        label}) up to ``max_chain``, legacy ``rules`` kept for older web pages, row ``kinds``, and routes ``resting``
-        now via ``rests()`` so split ACP family keys stay merged."""
+        label}; one no route takes now says so in its ``label`` and ``notice``, its ``provider`` ''), up to
+        ``max_chain``, legacy ``rules`` kept for older web pages, row ``kinds``, and routes ``resting`` now via
+        ``rests()`` so split ACP family keys stay merged."""
         from covey.core import gateways, model_route, plugin_gateways, providers as core_providers
 
         pool = settings.worker_failover
@@ -1407,13 +1409,14 @@ class WebSettings:
                 table=table,
                 gateways_among=tuple(g for g in all_gws if route.harness in g.harnesses),
                 relays=claude_relays if route.harness == "claude" else (),
+                kept=True,
             )
             item = {"harness": route.harness, "model": route.model, "effort": route.effort,
                     "provider": resolved.provider_id}
             item["label"] = worker_failover.label_of(item)
             if resolved.unavailable:  # Saved before its gateway or provider went: said so, never shown as if it ran.
-                item["label"] += f"（{settings_rows.GONE}：{settings_rows.gone_reason(resolved)}）"
-                item["notice"] = resolved.notice
+                item["label"] += f"（{GONE_MODEL}：{gone_reason(resolved)}）"
+                item["notice"] = gone_notice(resolved)
             chain.append(item)
         rules = [{side: {**route, "label": worker_failover.label_of(route)} for side, route in rule.items()}
                  for rule in butler_settings.worker_rules_json(pool.rules)]

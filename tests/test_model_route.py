@@ -243,6 +243,26 @@ class SameAccountPluginSecretTest(unittest.TestCase):
             self.assertEqual(same_account.folded("claude"), ())
             self.assertEqual(same_account.folded("claude", kept=True), ())
 
+    def test_the_hot_path_drops_the_kept_fold_once_a_key_changed_without_a_full_read(self):
+        """``kept`` (the hot path) reads the fold of the last full read at any age, but not across a plugin's key written
+        or cleared (``resolve_generation``), a plugin file or a gateway changed: () until the next full read, which no
+        hot-path caller makes."""
+        gw = _plugin_gateway(self.root)
+        (self.root / "settings.json").write_text(json.dumps({"env": {
+            "ANTHROPIC_BASE_URL": "https://sealed.example/v1/", "ANTHROPIC_AUTH_TOKEN": "fake-sealed-token"}}),
+            encoding="utf-8")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("ANTHROPIC_")}
+        with mock.patch.dict(os.environ, {**env, "CLAUDE_CONFIG_DIR": str(self.root)}, clear=True), \
+                mock.patch.object(gateways, "all_gateways", return_value=(gw,)), \
+                mock.patch.object(plugin_gateways, "plugin_secret", return_value="fake-sealed-token"):
+            self.assertEqual(same_account.folded("claude"), ("sealedgw",))
+            self.assertEqual(same_account.folded("claude", kept=True), ("sealedgw",))
+            self.assertTrue(resolve_route("claude", "sealedgw/claude-opus-4-6", kept=True).shares_native_account)
+            plugin_gateways.invalidate_resolve_cache("sealedgw")
+            with mock.patch.object(same_account, "own_login", side_effect=AssertionError("a full read")):
+                self.assertEqual(same_account.folded("claude", kept=True), ())
+                self.assertFalse(resolve_route("claude", "sealedgw/claude-opus-4-6", kept=True).shares_native_account)
+
     def test_same_account_logs_and_returns_none_on_bad_key_file_permissions(self):
         bad_key = self.root / "loose-key"
         bad_key.write_text("fake-key-value", encoding="utf-8")
@@ -476,6 +496,24 @@ class ReviewRegressionTest(unittest.TestCase):
             text2, why2 = CodexBackend().handoff_summary(ctx_native, "sess-1", "hi")
             self.assertEqual((text2, why2), ("ok", ""))
             summarize.assert_called_once()
+
+    def test_a_codex_model_with_a_slash_this_machines_codex_account_lists_is_its_own_wherever_it_is_routed(self):
+        """不传 ``native_models`` 时（设置页、换配置、后台目录清理、热路径），Codex 照本机 Codex 账号目录认自己的带斜杠
+        模型：不当成缺网关的外部模型标失效或清掉；目录里没有、或藏起来的，照旧算缺网关。"""
+        from covey.core import menu_choice
+
+        home = self.root / "codex-home"
+        home.mkdir()
+        (home / "models_cache.json").write_text(json.dumps({"models": [
+            {"slug": "openai/gpt-x", "visibility": "list"}, {"slug": "openai/gpt-hidden", "visibility": "hide"}]}))
+        with mock.patch.dict(os.environ, {"CODEX_HOME": str(home)}), \
+                mock.patch.object(gateways, "all_gateways", return_value=()):
+            own = resolve_route("codex", "openai/gpt-x", kept=True)
+            self.assertEqual((own.kind, own.unavailable), ("native", False))
+            self.assertIsNone(menu_choice.gone_route("codex", "openai/gpt-x"))
+            for model in ("openai/gpt-hidden", "gonegw/gpt-x"):
+                with self.subTest(model=model):
+                    self.assertEqual(resolve_route("codex", model).kind, "missing_gateway")
 
     def test_claude_retired_gateway_fails_closed_on_catalog_error_unless_whitelisted_or_active(self):
         whitelist = self.root / "native-models" / "claude-gateway.json"

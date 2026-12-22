@@ -391,6 +391,46 @@ print(json.dumps({
                 self.assertGreater(after[1], before[1])  # Every value built from plugin files.
                 self.assertGreater(after[2], before[2])  # The adapter's resolve answers.
 
+    def test_what_kept_the_gateways_hears_a_saved_key_though_the_plugin_did_not_and_a_login_done_or_gone(self):
+        """A key or the settings saved: telling the plugin's process may fail (it went away mid-way), the key is saved
+        though, so what was kept of the old one goes all the same. A login done in one step (``auth_start`` answering
+        done, as a poll or a submit that ends it) and a login the plugin says is gone (plugins/supervisor.py
+        ``_handle_auth_expired``) are heard too: a gateway on it is ready, or not, at once."""
+        from covey.app import launch_models
+        from covey.app.plugins import manager
+
+        tenant = {"type": "object", "properties": {"tenant": {"type": "string", "title": "租户"}}}
+        self.install(manifest(configuration=tenant), files={})
+        mgr = manager.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        wp = web_plugins.WebPlugins(SimpleNamespace(runtime=SimpleNamespace(log=lambda _msg: None, plugins=mgr),
+                                                    state_dir=self.paths.state_dir))
+        heard = []
+        self.enterContext(mock.patch.object(manager, "on_gateway_plugins_changed",
+                                            side_effect=lambda state, pid, paths: heard.append(pid)))
+        with mock.patch.object(web_plugins.WebPlugins, "_notify_secret_update", side_effect=RuntimeError("plugin gone")):
+            for action, extra in (("secret_set", {"value": "sk-fake-12345678"}), ("secret_clear", {})):
+                heard.clear()
+                with self.subTest(action=action), self.assertRaisesRegex(RuntimeError, "plugin gone"):
+                    wp.execute({"action": action, "plugin_id": "nimbus", "name": "api_key", **extra})
+                self.assertEqual(heard, ["nimbus"])
+        heard.clear()
+        with mock.patch.object(manager.plugin_secrets, "read_plugin_secrets", side_effect=OSError("disk gone")), \
+                self.assertRaisesRegex(OSError, "disk gone"):
+            mgr.save_config("nimbus", {"tenant": "team-b"}, run_check=False)
+        self.assertEqual(heard, ["nimbus"])
+        for state, told in (("qr", []), ("succeeded", ["nimbus"])):
+            heard.clear()
+            with self.subTest(state=state), \
+                    mock.patch.object(mgr.auth, "start", return_value={"session_id": "auth-1", "state": state}):
+                wp.execute({"action": "auth_start", "plugin_id": "nimbus"})
+                self.assertEqual(heard, told)
+        changed = []
+        with mock.patch.object(launch_models, "on_gateway_plugins_changed",
+                               side_effect=lambda state, pid, paths: changed.append((state, pid, paths))):
+            mgr.supervisor._handle_auth_expired(mgr.supervisor.get_managed("nimbus"), "token gone")
+        self.assertEqual(changed, [(self.paths.state_dir, "nimbus", self.paths)])
+
     def test_relay_lazy_plugin_adapter_resolve_headers_reach_all_relays(self):
         import urllib.request
         from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay

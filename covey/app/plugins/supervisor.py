@@ -899,6 +899,8 @@ class PluginSupervisor:
             self._persist_runtime()
 
     def _handle_auth_expired(self, managed: ManagedPlugin, reason: str, track_id: str = "") -> None:
+        """The plugin says a login of it is gone: a secondary track's is marked alone, the primary's stands the plugin
+        down (its settings kept). Either way what was kept of its model gateways goes (``_gateways_changed``)."""
         clean_reason = managed.log_ring.sanitize(reason)
         with managed.lock:
             manifest = managed.manifest
@@ -914,6 +916,7 @@ class PluginSupervisor:
                 managed.auth_tracks[track_id] = "expired"
                 managed._touch()
             self._persist_runtime()
+            self._gateways_changed(managed.plugin_id)
             return
         managed.log_ring.append(f"登录态失效，停止自动重连并保留用户配置: {clean_reason}", source="host", level="warn")
         expire_prov = primary_prov if (is_multi_track and track_id == primary_id and primary_prov) else ""
@@ -929,6 +932,16 @@ class PluginSupervisor:
                 managed.auth_tracks[primary_id] = "expired"
             managed._touch()
         self._persist_runtime()
+        self._gateways_changed(managed.plugin_id)
+
+    def _gateways_changed(self, plugin_id: str) -> None:
+        """What was kept of ``plugin_id``'s model gateways goes (app/launch_models.py ``on_gateway_plugins_changed``: a
+        gateway on a login gone is not ready now, at once, not when its readiness's time is up). Not a lifecycle event
+        (``_registry_change_handler``): this may run on the plugin's own reader thread, where a listener asking the
+        plugin something would wait on itself."""
+        from covey.app.launch_models import on_gateway_plugins_changed  # Only a login gone needs it.
+
+        on_gateway_plugins_changed(self.paths.state_dir, plugin_id, self.paths)
 
     def _mark_connections_expired_and_alert(
         self,

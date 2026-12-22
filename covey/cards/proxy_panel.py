@@ -325,10 +325,10 @@ def recent_part(recent, contacts, now=None):
     return [heading('recent', '最近'), md('\n'.join(lines)), note(RECENT_NOTE)] if lines else []
 
 
-def model_rows(settings, choices, current, limit=MODEL_ROWS[0]):
+def model_rows(settings, choices, current, limit=MODEL_ROWS[0], state_dir=None):
     """The Harness, 供应商, 模型 and 思考预算 rows of the settings' model, as the launch card's (cards/launch_config.py
     harness_setting, tier_rows without empty choices): the menu entry ``current`` names (a budget preset's entry with
-    its budget), else the saved ids as they are."""
+    its budget), else the saved ids as they are, a model no route takes now marked so (``state_dir`` as tier_rows')."""
     if current:
         key, budget = current
         entry = choices[key]
@@ -337,8 +337,9 @@ def model_rows(settings, choices, current, limit=MODEL_ROWS[0]):
         entry, budget = None, ''
         harness, model = settings.get('harness') or '', settings.get('model') or ''
     return [harness_setting('p_harness', HARNESS, harness, choices),
-            *tier_rows(choices, harness, model, budget, entry, keys=('p_provider', 'p_model', 'p_effort'),
-                       kinds=(PROVIDER, TIER_MODEL, TIER_BUDGET), limit=limit, empty=False)]
+            *tier_rows(choices, harness, model, budget, entry,
+                       fields=(('p_provider', PROVIDER), ('p_model', TIER_MODEL), ('p_effort', TIER_BUDGET)), limit=limit,
+                       empty=False, state_dir=state_dir)]
 
 
 def model_part(ui, settings, choices, current, limit=MODEL_ROWS[0]):

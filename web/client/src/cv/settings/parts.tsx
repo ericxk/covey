@@ -86,6 +86,7 @@ const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, op
           <div className="st-ro"><span className="st-val" title={`${displayRow.text}（网页上只读）`}>{displayRow.text}</span></div>
         )}
         <Receipt s={s} cell={cell} />
+        {row.notice ? <div className="st-gone" role="note" data-testid={`st-gone-${row.key}`}>{row.notice}</div> : null}
       </div>
     </div>
   );

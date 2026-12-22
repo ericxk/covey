@@ -124,11 +124,13 @@ class Rows(NamedTuple):
 
 def pick_provider(rows, choices, option, state_dir):
     """供应商: a provider with its first model (the model id carries the provider: acme/gpt-6-astra), as on the launch
-    card, and the budget where that model offers it too; '' (新话题默认 only) leaves the model to the default."""
+    card, and the budget where that model offers it too; '' (新话题默认 only) leaves the model to the default. A saved
+    model no route takes now has no provider of the menu's (core/menu_choice.py ``provider_key``): any of them, the
+    Harness's own included, or the default, is a change."""
     providers = tiers(choices, rows.harness)[1] if rows.harness else {}
     if not rows.harness or option and option not in providers or not option and not rows.empty:
         return None
-    if option == model_provider(rows.harness, rows.model, choices):
+    if option == model_provider(rows.harness, rows.model, choices, state_dir):
         return {}
     first = next(iter(models_of(explicit(choices), rows.harness, option)), '') if option else ''
     if option and not first:

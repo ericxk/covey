@@ -88,12 +88,13 @@ def choose(env, *, environ=None, follow: str = "", ctx=None, effort: str = "") -
     model_unavailable for a model no route takes now."""
     if not follow:
         return "", ""
+    account = model_catalog(real_home(env))
     # Only the route's kind counts here: the same-account answer kept from the last full read (``kept``) runs no
-    # plugin adapter, so ``model_of`` starts nothing.
-    route = resolve_route("codex", follow, kept=True)
+    # plugin adapter, so ``model_of`` starts nothing. The account's catalog says which ids with a slash are its own
+    # (as backends/codex/bridge.py passes it for a turn), not a missing gateway's.
+    route = resolve_route("codex", follow, native_models=account, kept=True)
     if route.unavailable:
         raise AskFailed("model_unavailable", route.notice)
-    account = model_catalog(real_home(env))
     if route.kind != "gateway" and account and follow not in account:
         return "", ""  # One of the account's own its catalog no longer lists: Codex's own default.
     followed = gateway_rows(ctx, account, follow) if ctx is not None else {}

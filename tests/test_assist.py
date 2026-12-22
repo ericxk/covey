@@ -633,7 +633,7 @@ class ClaudeEnvelopeTest(unittest.TestCase):
         started = []
 
         @contextlib.contextmanager
-        def one_shot(ctx, env, *, run_id=""):
+        def one_shot(ctx, env, run_id=""):
             started.append(ctx.model)
             yield ctx, env, {}
         backend = SimpleNamespace(wrap_argv=lambda argv, ctx: argv, child_env=lambda ctx: {}, one_shot=one_shot)

@@ -471,6 +471,23 @@ class HotPathTest(Case):
             self.assertTrue(found.route.shares_native_account)
             self.assertEqual(asked.call_count, 1)
 
+    def test_a_plugins_key_changed_drops_the_kept_same_account_fold_on_the_hot_path_at_once(self):
+        """The fold kept from the last full read is of the keys then: once a plugin's key is written or cleared (its
+        resolve answers dropped, app/launch_models.py ``on_gateway_plugins_changed``) the hot path takes no gateway for
+        Claude Code's own account, so its own login's failures stop it no more, without waiting on the next full read."""
+        self.gateways_are(FLUX)
+        own = ("https://flux.invalid", "fake-digest")
+        with mock.patch.object(same_account, "own_login", return_value=own), \
+                mock.patch.object(same_account, "gateway_login", return_value=own) as asked:
+            found = availability.evaluate(self.state, "claude", "flux/claude-opus-4-6", mode="preflight", caller="task",
+                                          now=NOW)
+            self.assertTrue(found.route.shares_native_account)
+            plugin_gateways.invalidate_resolve_cache("flux")
+            found = availability.evaluate(self.state, "claude", "flux/claude-opus-4-6", runtime=watched(),
+                                          caller="assist", now=NOW)
+            self.assertFalse(found.route.shares_native_account)
+            self.assertEqual(asked.call_count, 1)  # Still no gateway asked on the hot path.
+
     def test_a_gateway_whose_adapter_only_lists_models_is_ready_by_its_key_at_once(self):
         link = plugin_gateways.PluginLink(plugin_id="boxpl", adapter=("/absolute/python3", "/absolute/adapter.py"),
                                           supports=("discover_models",), data_home=str(self.state))

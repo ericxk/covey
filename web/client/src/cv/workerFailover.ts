@@ -424,11 +424,13 @@ export function workerChainOf(wf: SettingsWorkerFailover | undefined): WorkerFai
   return out;
 }
 
-/** 优先级列表单条展示名：与 ModelPicker 完全一致（Harness · 非自带供应商 · 模型 · 思考预算） */
+/** 优先级列表单条展示名：与 ModelPicker 完全一致（Harness · 非自带供应商 · 模型 · 思考预算）。
+ * 已失效的一条（带 notice）照 Covey 推来的 label 写，不拿目录重拼：目录里没有它，按空供应商去找会挂到别的供应商名下，失效标注也会丢 */
 export function formatChainItem(
   item: WorkerFailoverChainItem,
   catalog: readonly ModelCatalogHarness[] = [],
 ): string {
+  if (item.notice) return formatWorkerRoute(item);
   if (catalog.length > 0) {
     const formatted: string = formatCatalogRouteLine(catalog, item, '');
     if (formatted) return formatted;
@@ -474,11 +476,12 @@ export function pickDefaultChainDraft(
   return fallback;
 }
 
-/** 检测优先级列表单条是否脱离当前可用目录（给行内温和提示，不阻挡编辑或删除其他项） */
+/** 检测优先级列表单条是否脱离当前可用目录（给行内温和提示，不阻挡编辑或删除其他项）；已失效的一条直接用 Covey 给的说明 */
 export function chainItemIssue(
   item: WorkerFailoverChainItem,
   catalog: readonly ModelCatalogHarness[],
 ): string | null {
+  if (item.notice) return item.notice;
   if (!catalog.length) return null;
   const h: string = item.harness.trim();
   const m: string = item.model.trim();

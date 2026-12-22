@@ -3212,26 +3212,32 @@ class PrefsMigrationTest(unittest.TestCase):
 
 class GoneModelTest(unittest.TestCase):
     """A saved model no route takes now (its provider retired, its gateway's plugin gone) is said so on 配置: each section's
-    模型 row and the title bar, never the bare id as if it ran; the 受限自动备用 chain shows it so and a save of a chain
-    naming one is refused as such, though a catalog not yet pruned still lists it."""
+    供应商 and 模型 rows and the title bar, never the Harness's own provider or the bare id as if it ran, and choosing the
+    Harness's own provider (or a new topic's default) gets away from it; the 受限自动备用 chain shows it so and a save of
+    a chain naming one is refused as such, though a catalog not yet pruned still lists it."""
 
-    ENTRY = {'harness': 'claude', 'title': 'Claude Code', 'provider': '', 'provider_title': 'Claude 自带',
-             'display_name': 'Opus 5.5', 'levels': ['high'], 'recommended': 'high', 'bridge_tools': True, 'ask_once': True}
+    # As app/launch_models.py ``_menu`` writes them: Claude Code's own models under its own provider, anthropic.
+    OWN = {'harness': 'claude', 'title': 'Claude Code', 'provider': 'anthropic', 'provider_title': 'Claude 自带',
+           'display_name': 'Opus 5.5', 'levels': ['high'], 'recommended': 'high', 'bridge_tools': True, 'ask_once': True}
+    ACME = {**OWN, 'provider': 'acme', 'provider_title': 'Acme', 'display_name': 'Acme Opus 5'}
 
     def setUp(self):
         import tempfile
+        from covey.core import acp_agents
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.state = Path(folder.name)
         patches = (mock.patch.object(gateways, 'all_gateways', return_value=()),
-                   mock.patch.object(plugin_gateways, 'turn_relays', return_value=()))
+                   mock.patch.object(gateways, 'dsh_gateway', return_value=None),
+                   mock.patch.object(plugin_gateways, 'turn_relays', return_value=()),
+                   mock.patch.object(acp_agents, 'for_model', side_effect=lambda model, paths=None: (None, model)))
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
 
     def test_every_section_says_a_saved_model_is_gone_and_why(self):
         from covey.cards import settings_rows
-        choices = {'claude:opus': self.ENTRY}
+        choices = {'claude:opus': self.OWN}
         saved = settings.Settings(
             harness='claude', model='gonegw/claude-opus-5',
             topic_defaults=settings.TopicDefaults(harness='claude', model='traex/claude-opus-5-5'),
@@ -3242,25 +3248,86 @@ class GoneModelTest(unittest.TestCase):
             't_model': settings_rows.topic_settings(saved.topic_defaults, choices, (), 20, state_dir=self.state),
             'a_model': settings_rows.assist_setting_list(saved, choices, 20, {'options': [], 'current': 'claude'}, self.state),
             'b_model': settings_rows.backup_setting_list(saved, choices, 20, self.state)}
-        expected = {'model': ('gonegw/claude-opus-5', '它的模型网关没装、没配或已停用', '模型网关插件没有安装或已停用'),
-                    't_model': ('traex/claude-opus-5-5', '供应商「TRAE」已下线', '已下线的供应商「TRAE」'),
-                    'a_model': ('gonegw/claude-opus-5', '它的模型网关没装、没配或已停用', '模型网关插件没有安装或已停用'),
-                    'b_model': ('doubao/claude-opus-5-5', '供应商「豆包」已下线', '已下线的供应商「豆包」')}
+        missing = ('它的模型网关没装、没配或已停用', '这个模型现在发不出去：到「设置 → 插件」装上或启用它，或换一个模型')
+        expected = {'model': ('gonegw/claude-opus-5', 'missing:gonegw', 'gonegw', *missing),
+                    't_model': ('traex/claude-opus-5-5', 'retired:traex', 'TRAE', '供应商「TRAE」已下线', '这个模型不能再用了'),
+                    'a_model': ('gonegw/claude-opus-5', 'missing:gonegw', 'gonegw', *missing),
+                    'b_model': ('doubao/claude-opus-5-5', 'retired:doubao', '豆包', '供应商「豆包」已下线', '这个模型不能再用了')}
         for key, rows in sections.items():
             with self.subTest(section=key):
-                model, reason, notice = expected[key]
+                model, gone_key, name, reason, notice = expected[key]
                 found = next(web_settings.row(row) for row in rows if row.key == key)
                 self.assertEqual(found['current'], model)
                 self.assertEqual(found['text'], f'{model}（已失效：{reason}）')
-                self.assertIn(notice, found['notice'])  # The words a task on it is told (core/model_route.py notice).
+                self.assertIn(notice, found['notice'])
+                # The 供应商 row says it is gone too: never the Harness's own provider (Claude 自带) as if it ran there,
+                # which stays offered to get away from it.
+                provider = next(web_settings.row(row) for row in rows if row.key == key.replace('model', 'provider'))
+                self.assertEqual((provider['current'], provider['text']), (gone_key, f'{name}（已失效）'))
+                self.assertIn({'value': 'anthropic', 'text': 'Claude 自带'}, provider['options'])
         title = settings_rows.config_subtitle(saved, choices, True, state_dir=self.state)
         self.assertIn('traex/claude-opus-5-5（已失效）', title)
         self.assertIn('gonegw/claude-opus-5（已失效）', title)
+        # A menu drawn before the catalog was pruned still lists it: the title bar says it is gone all the same.
+        unpruned = {**choices, 'claude:gonegw/claude-opus-5': {**self.OWN, 'display_name': 'Gone Opus 5'}}
+        self.assertIn('Gone Opus 5（已失效）', settings_rows.config_subtitle(saved, unpruned, True, state_dir=self.state))
+        # Its entry there is under the Harness's own provider: the 供应商 row says it is gone all the same.
+        rows = {row.key: web_settings.row(row) for row in settings_rows.butler_setting_list(saved, unpruned, 20, (), self.state)}
+        self.assertEqual((rows['provider']['current'], rows['provider']['text']), ('missing:gonegw', 'gonegw（已失效）'))
+        self.assertEqual(rows['model']['text'], 'Gone Opus 5（已失效：它的模型网关没装、没配或已停用）')
         # A model the menu has, or one with no route problem, is drawn as before: no mark, no notice.
         fine = settings.Settings(harness='claude', model='opus')
-        row = next(web_settings.row(row) for row in settings_rows.butler_setting_list(fine, choices, 20, (), self.state)
-                   if row.key == 'model')
-        self.assertEqual((row['text'], 'notice' in row), ('Opus 5.5', False))
+        rows = {row.key: web_settings.row(row) for row in settings_rows.butler_setting_list(fine, choices, 20, (), self.state)}
+        self.assertEqual((rows['model']['text'], 'notice' in rows['model']), ('Opus 5.5', False))
+        self.assertEqual((rows['provider']['current'], rows['provider']['text']), ('anthropic', 'Claude 自带'))
+
+    def test_with_only_another_gateway_left_the_provider_row_lists_no_bare_own_provider(self):
+        from covey.cards import settings_rows
+        saved = settings.Settings(harness='claude', model='gonegw/claude-opus-5')
+        rows = settings_rows.butler_setting_list(saved, {'claude:acme/claude-opus-5': self.ACME}, 20, (), self.state)
+        provider = next(web_settings.row(row) for row in rows if row.key == 'provider')
+        self.assertEqual(provider['options'], [{'value': 'acme', 'text': 'Acme'},
+                                               {'value': 'missing:gonegw', 'text': 'gonegw（已失效）'}])
+
+    def test_choosing_the_own_provider_or_the_default_gets_away_from_a_gone_model(self):
+        choices = {'claude:opus': self.OWN, 'claude:acme/claude-opus-5': self.ACME}
+
+        def rows(model, empty):
+            return web_rules.Rows('claude', model, 'high', empty, lambda: None, lambda entry, option: option,
+                                  lambda **fields: fields)
+        # 管家, 辅助模型, 备用 (no empty choice): Claude 自带 takes its first model, the budget where it offers it.
+        self.assertEqual(web_rules.pick_provider(rows('gonegw/claude-opus-5', False), choices, 'anthropic', self.state),
+                         {'model': 'opus', 'effort': 'high'})
+        # 新话题默认: its 默认 leaves the model to the default.
+        self.assertEqual(web_rules.pick_provider(rows('traex/claude-opus-5-5', True), choices, '', self.state),
+                         {'model': '', 'effort': ''})
+        # A model that runs: its own provider again is no change.
+        self.assertEqual(web_rules.pick_provider(rows('opus', False), choices, 'anthropic', self.state), {})
+
+    def test_an_acp_agent_gone_is_no_empty_provider_and_the_live_one_takes_over(self):
+        from covey.cards import settings_rows
+        agent = {'harness': 'acp', 'title': 'ACP', 'provider': 'acme', 'provider_title': 'Acme', 'display_name': 'Acme X',
+                 'levels': [], 'bridge_tools': True, 'ask_once': True}
+        choices = {'acp:acme/x': agent}
+        defaults = settings.TopicDefaults(harness='acp', model='goneagent/x')
+        rows = {row.key: web_settings.row(row)
+                for row in settings_rows.topic_settings(defaults, choices, (), 20, state_dir=self.state)}
+        self.assertEqual(rows['t_provider']['current'], 'missing:goneagent')
+        self.assertNotIn('', [option['value'] for option in rows['t_provider']['options']])
+        self.assertTrue(all(option['text'] for option in rows['t_provider']['options']), rows['t_provider']['options'])
+        picked = web_rules.pick_provider(
+            web_rules.Rows('acp', 'goneagent/x', '', True, lambda: None, lambda entry, option: option,
+                           lambda **fields: fields), choices, 'acme', self.state)
+        self.assertEqual(picked['model'], 'acme/x')
+
+    def test_dsh_with_no_gateway_of_its_own_is_gone_whatever_its_model(self):
+        from covey.cards import settings_rows
+        defaults = settings.TopicDefaults(harness='dsh', model='')
+        rows = {row.key: web_settings.row(row) for row in settings_rows.topic_settings(defaults, {}, (), 20, state_dir=self.state)}
+        self.assertEqual(rows['t_model']['text'], '默认（已失效：它的模型网关没装、没配或已停用）')
+        self.assertIn('notice', rows['t_model'])
+        title = settings_rows.config_subtitle(settings.Settings(topic_defaults=defaults), {}, False, state_dir=self.state)
+        self.assertEqual(title, '新话题 dsh（已失效）')
 
     def test_the_backup_chain_shows_a_gone_model_and_a_save_naming_one_is_refused_as_such(self):
         ws = web_settings.WebSettings(SimpleNamespace(settings=None))
@@ -3269,15 +3336,16 @@ class GoneModelTest(unittest.TestCase):
             settings.WorkerRoute(harness='claude', model='gonegw/claude-opus-5', effort='high'),)))
         item = ws.worker_failover(ctx, saved)['chain'][0]
         self.assertIn('（已失效：它的模型网关没装、没配或已停用）', item['label'])
-        self.assertIn('模型网关插件没有安装或已停用', item['notice'])
+        self.assertIn('这个模型现在发不出去', item['notice'])
+        self.assertEqual(item['provider'], '')
         # The catalog still lists it (not pruned yet): the save is refused for what it is, not as a model off the menu.
-        listed = {'claude:opus': self.ENTRY, 'claude:gonegw/claude-opus-5': self.ENTRY}
+        listed = {'claude:opus': self.OWN, 'claude:gonegw/claude-opus-5': self.OWN}
         with mock.patch.object(ws, 'apps', return_value={'claude': object()}), \
                 mock.patch.object(ws, 'choices', return_value=listed):
             with self.assertRaisesRegex(ValueError, '第 1 顺位的备用模型 gonegw/claude-opus-5 已失效：它的模型网关没装'):
                 ws.check_worker_chain(ctx, (settings.WorkerRoute('claude', 'gonegw/claude-opus-5', 'high'),))
             rule = settings.WorkerRule(source=settings.WorkerRoute('claude', ''),
-                                              target=settings.WorkerRoute('claude', 'traex/claude-opus-5-5', ''))
+                                       target=settings.WorkerRoute('claude', 'traex/claude-opus-5-5', ''))
             with self.assertRaisesRegex(ValueError, '第 1 条规则的备用模型 traex/claude-opus-5-5 已失效：供应商「TRAE」已下线'):
                 ws.check_worker_rules(ctx, (rule,))
             self.assertEqual(ws.check_worker_chain(ctx, (settings.WorkerRoute('claude', 'opus', 'high'),))[0].model,

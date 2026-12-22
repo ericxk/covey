@@ -388,6 +388,25 @@ class CodexJudgeTest(Case):
                              ("acme/not-listed-yet", "low"))
         self.assertEqual(codex_judge.choose(env, environ={}, follow="not-listed"), ("", ""))  # The account's own: its default.
 
+    def test_a_model_with_a_slash_the_accounts_catalog_lists_is_its_own_never_refused(self):
+        """Codex's account may list a model whose id has a slash (models_cache.json): its own, as a turn takes it
+        (backends/codex/bridge.py passes the catalog), never a missing gateway's, here and for every other reader of the
+        route (the settings page, the menus, the availability check pass no catalog); a prefix it does not list still
+        is refused."""
+        from covey.core.model_route import resolve_route
+
+        self.catalog([("openai/gpt-5", "A model of the account's.", ("low", "medium"))])
+        env, ctx = {"HOME": str(self.home)}, self.ctx("codex")
+        with mock.patch.object(gateways, "all_gateways", return_value=()):
+            self.assertEqual(codex_judge.choose(env, environ={}, follow="openai/gpt-5", ctx=ctx, effort="low"),
+                             ("openai/gpt-5", "low"))
+            self.assertEqual(codex_judge.model_of(ctx, follow="openai/gpt-5", environ={}), "openai/gpt-5")
+            self.assertEqual(resolve_route("codex", "openai/gpt-5", kept=True).kind, "native")
+            with self.assertRaises(AskFailed) as caught:
+                codex_judge.choose(env, environ={}, follow="gonegw/gpt-5", ctx=ctx)
+            self.assertEqual(caught.exception.reason, "model_unavailable")
+            self.assertEqual(resolve_route("codex", "gonegw/gpt-5", kept=True).kind, "missing_gateway")
+
     def test_a_question_runs_on_the_settings_model_at_its_budget(self):
         """T924: 自动（跟随管家） means the followed setting's model and budget, Codex's own budget only where that model
         lacks it or another model runs it."""

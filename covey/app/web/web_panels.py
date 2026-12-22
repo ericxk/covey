@@ -541,7 +541,7 @@ def proxy_tab(ctx, panel, row, limit) -> dict:
 
     def shown_rows(saved):
         return [{**row(each), "editable": True, "when": PROXY_WHEN}
-                for each in model_rows(saved, choices, panel.current(saved, choices), limit)]
+                for each in model_rows(saved, choices, panel.current(saved, choices), limit, ctx.state_dir)]
     check_mode = records.reply_check_mode(ctx.state_dir)
     reply_check = {"key": "p_reply_check", "kind": PROXY_REPLY_CHECK, "label": "发前检查",
                    "current": check_mode, "text": dict(REPLY_CHECK_OPTIONS).get(check_mode, check_mode),

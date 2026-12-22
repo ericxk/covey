@@ -523,3 +523,33 @@ test('统一备用优先级链：默认草稿、防重、调序、目录告警�
   assert.match(WF.chainItemIssue({ harness: 'missing', model: 'x', effort: '' }, catalog) ?? '', /当前未启用/u);
   assert.equal(WF.chainItemIssue(first, catalog), null);
 });
+
+test('已失效的备用模型：目录非空时照 Covey 的标注写，不挂到别的供应商名下，行内提示用 Covey 的说明；设置行显示失效说明', () => {
+  const notice = '它的模型网关没装、没配或已停用，这个模型现在发不出去：到「设置 → 插件」装上或启用它，或换一个模型。';
+  const gone = {
+    harness: 'claude',
+    provider: '',
+    model: 'gonegw/claude-opus-5',
+    effort: 'high',
+    label: 'Claude Code · gonegw/Opus 5（high）（已失效：它的模型网关没装、没配或已停用）',
+    notice,
+  };
+  const ownOnly = [{ harness: 'claude', label: 'Claude Code', providers: [CATALOG[0].providers[0]] }];
+  const externalFirst = [{
+    harness: 'claude',
+    label: 'Claude Code',
+    providers: [{ id: 'acme', label: 'Acme', models: [{ id: 'acme/claude-opus-5', label: 'Opus 5', default_effort: 'high', efforts: [{ value: 'high', label: 'high' }] }] }],
+  }];
+  for (const catalog of [[], ownOnly, externalFirst, CATALOG]) {
+    const text = WF.formatChainItem(gone, catalog);
+    assert.equal(text, gone.label, `目录 ${catalog.length} 项时没照 Covey 的标注写：${text}`);
+    assert.doesNotMatch(text, /Acme|Flux/u, `失效模型挂到了别的供应商名下：${text}`);
+    assert.equal(WF.chainItemIssue(gone, catalog), notice);
+  }
+  // 没失效的照旧按目录拼名字
+  assert.equal(WF.chainItemIssue({ harness: 'claude', provider: 'default', model: 'claude-opus-5-5', effort: 'high' }, CATALOG), null);
+
+  const partsSrc = readCv('settings/parts.tsx');
+  assert.match(partsSrc, /row\.notice \? <div className="st-gone"/u);
+  assert.match(readCv('settings.css'), /\.cv \.st-gone\{/u);
+});

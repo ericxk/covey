@@ -702,6 +702,57 @@ class GatewayPluginsChangedTest(unittest.TestCase):
         self.assertIn('stale_at', claude)
         self.assertIn('gonegw/gpt-x', self.saved('codex', legacy=True)['models'])  # The older copy is only read.
 
+    def test_a_plugin_change_lifts_the_assist_breaks_and_keeps_the_coolings(self):
+        """A key written or a login done may make the 辅助模型's failed lane pass now: its 15-minute break goes at once
+        (core/assist.py ``clear`` without the coolings). A refusal is of the content, not of the key: its cooling stays."""
+        from covey.app import launch_models as lm
+        from covey.core import assist as records, gateways
+        lane = records.Lane('codex', 'nimbus/gpt-x', 'nimbus')
+        for code, batch in (('authentication_error', False), ('policy_refusal', True)):
+            records.settle(self.state, feature='tidy', harness='codex', model='nimbus/gpt-x', gateway='nimbus',
+                           code=code, batch=batch)
+        before = records.read(self.state, fresh=True)
+        self.assertIsNotNone(records.broken(before, lane))
+        self.assertIsNotNone(records.cooling(before, lane, 'tidy'))
+        with mock.patch.object(gateways, 'all_gateways', return_value=()):
+            lm.on_gateway_plugins_changed(self.state, 'nimbus')
+        after = records.read(self.state, fresh=True)
+        self.assertIsNone(records.broken(after, lane))
+        self.assertIsNotNone(records.cooling(after, lane, 'tidy'))
+        self.assertEqual(records.refusals_today(after, lane), 1)
+
+    def test_a_gateways_unlisted_models_leave_the_catalog_with_its_age_and_never_over_a_refresh_meanwhile(self):
+        """``_prune_gateway_models`` asks the gateways for their lists first (an adapter may run), without the lock; then
+        reads the catalog again under it: a refresh that wrote meanwhile is not written back over, and the catalog
+        written keeps its ``updated_at`` (dropping entries verifies none)."""
+        from types import SimpleNamespace
+        from support import acme
+        from covey.app import launch_models as lm
+        from covey.core import local_paths
+        acme()
+        row = {'display_name': 'X', 'levels': ['high'], 'default': ''}
+        path = local_paths.state_cache_file(self.state, 'launch-models', 'codex.json', for_write=True)
+        ctx = SimpleNamespace(state_dir=self.state)
+
+        def catalog(at, *models):
+            write_private_text(path, json.dumps({'updated_at': at, 'models': {m: row for m in models}}))
+
+        catalog(2000.0, 'gpt-big', 'acme/x', 'acme/old')
+        with mock.patch.object(lm, '_cached_gateway_model_ids', return_value={'x'}):
+            lm._prune_gateway_models(ctx, 'codex')
+        self.assertEqual(self.saved('codex'), {'updated_at': 2000.0, 'models': {'gpt-big': row, 'acme/x': row}})
+
+        catalog(2000.0, 'gpt-big', 'acme/x', 'acme/old')
+
+        def refreshed_meanwhile(state_dir, gw, harness_name):
+            catalog(3000.0, 'gpt-big', 'acme/x', 'acme/new', 'gonegw/y')
+            return {'x', 'new'}
+        with mock.patch.object(lm, '_cached_gateway_model_ids', side_effect=refreshed_meanwhile) as asked:
+            lm._prune_gateway_models(ctx, 'codex')
+        asked.assert_called_once()  # Acme alone; a model only the newer catalog has is judged by its route.
+        self.assertEqual(self.saved('codex'), {'updated_at': 3000.0, 'models': {
+            'gpt-big': row, 'acme/x': row, 'acme/new': row}})
+
     def test_a_state_directory_with_no_saved_catalog_and_a_failed_write_change_nothing_else(self):
         from covey.app import launch_models as lm
         from covey.core import gateways, local_paths

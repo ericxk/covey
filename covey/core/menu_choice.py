@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from covey.core import budgets
 from covey.core.defaults import RECOMMENDED, WORK_MODES, stored_work_mode
+from covey.core.model_route import resolve_route
 from covey.core.providers import provider_of
 
 AUTO_EFFORT_LABEL = '模型自动管理（无可选预算）'
@@ -196,9 +197,28 @@ def default_entry(choices, harness):
          and 'recommended' in str(entry.get('display_name') or '').lower()), None)
 
 
-def provider_key(choices, harness, model):
-    """The provider of ``harness``'s ``model``: its menu entry's, else the one its id's prefix names
-    (core/providers.py provider_of: acme/gpt-6-astra is Acme's), so a saved model id says its provider."""
+def gone_route(harness, model, state_dir=None):
+    """The route of ``harness``'s saved ``model`` when no route takes it now (its provider retired, its gateway's plugin
+    not installed, set up or on: core/model_route.py ``unavailable``; dsh with no gateway of its own, whatever the
+    model), else None. ``state_dir``: whose saved Claude Code models with a slash are Claude Code's own
+    (core/model_route.py ``saved_native_models``); nothing else of it is read. No gateway's adapter runs (``kept``):
+    the settings pages and the menus ask this on every draw."""
+    if not harness:
+        return None
+    route = resolve_route(harness, model, state_dir=state_dir if harness == 'claude' else None, kept=True)
+    return route if route.unavailable else None
+
+
+def provider_key(choices, harness, model, state_dir=None):
+    """The provider of ``harness``'s ``model``. For a model no route takes now (``gone_route``), the route's own key
+    (``missing:<name>``, ``retired:<name>``), which no provider on a menu has, even where a menu drawn before the
+    catalog was pruned still lists it under the Harness's own: the 供应商 row says it is gone and choosing the Harness's
+    own one (or a new topic's default) is a change, never its own one as if it ran there. Else its menu entry's, else
+    the one its id's prefix names (core/providers.py provider_of: acme/gpt-6-astra is Acme's), so a saved model id says
+    its provider."""
+    gone = gone_route(harness, model, state_dir)
+    if gone is not None:
+        return gone.provider_key
     entry = entry_of(choices, harness, model)
     if entry is not None:
         return entry.get('provider', '')
@@ -206,12 +226,12 @@ def provider_key(choices, harness, model):
     return found.key if found else ''
 
 
-def model_provider(harness, model, choices):
-    """The 供应商 row's choice: ``model``'s provider; with no model, the Harness's one provider, or '' (as the last
-    launch, the Bridge's or Claude Code's default) when it has several."""
+def model_provider(harness, model, choices, state_dir=None):
+    """The 供应商 row's choice: ``model``'s provider (``provider_key``); with no model, the Harness's one provider, or
+    '' (as the last launch, the Bridge's or Claude Code's default) when it has several."""
     providers = tiers(choices, harness)[1]
     if model:
-        return provider_key(choices, harness, model)
+        return provider_key(choices, harness, model, state_dir)
     return next(iter(providers)) if len(providers) == 1 else ''
 
 

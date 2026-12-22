@@ -6549,8 +6549,10 @@ class WebPlugins:
             plugin_secrets.write_plugin_secrets(mgr.paths, pid, {name: value})
         except (ValueError, plugin_secrets.CredentialError) as exc:
             raise ValueError(str(exc)) from exc
-        self._notify_secret_update(mgr, pid, manifest)
-        mgr._emit_lifecycle("configured", pid)
+        try:
+            self._notify_secret_update(mgr, pid, manifest)
+        finally:  # The key is written: what was kept of the old one goes though telling the plugin failed.
+            mgr._emit_lifecycle("configured", pid)
         self._bump_change()
         hint = plugin_secrets.secret_hint(value).lstrip("…")
         data: dict[str, Any] = {"ok": True, "set": True}
@@ -6570,8 +6572,10 @@ class WebPlugins:
             plugin_secrets.clear_plugin_secret_keys(mgr.paths, pid, [name])
         except (ValueError, plugin_secrets.CredentialError) as exc:
             raise ValueError(str(exc)) from exc
-        self._notify_secret_update(mgr, pid, manifest)
-        mgr._emit_lifecycle("configured", pid)
+        try:
+            self._notify_secret_update(mgr, pid, manifest)
+        finally:  # The key is cleared: what was kept of it goes though telling the plugin failed.
+            mgr._emit_lifecycle("configured", pid)
         self._bump_change()
         return f"已清除密钥 {name}", {"ok": True, "set": False}, True
 
@@ -6598,8 +6602,11 @@ class WebPlugins:
             view = mgr.auth.start(pid, connection_id=cid)
         except (AuthFlowError, plugin_manifest.ManifestError) as exc:
             raise ValueError(str(exc)) from exc
+        challenge = _project_auth_challenge(view)
+        if challenge.get("done"):  # Done in one step (a login it could reuse): as a poll or a submit that ends it.
+            mgr._emit_lifecycle("configured", pid)
         self._bump_change()
-        return "已发起登录流程", _project_auth_challenge(view), True
+        return "已发起登录流程", challenge, True
 
     def _act_auth_poll(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()

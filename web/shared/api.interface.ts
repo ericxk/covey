@@ -3133,6 +3133,8 @@ export interface SettingsRow {
   editable: boolean;
   /** T970：改了以后什么时候生效（“管家下一轮起生效”）；旧 Covey 不推，页面就不写 */
   when?: string;
+  /** 存着的模型已经跑不了（供应商下线，或它的网关没装、没配、已停用）时的说明，行里的 text 也已标“（已失效：原因）”；能用时不推 */
+  notice?: string;
 }
 export interface SettingsError {
   error: string;
@@ -3330,6 +3332,8 @@ export interface WorkerFailoverChainItem {
   model: string;
   effort: string;
   label?: string;
+  /** 这条备用模型已经跑不了时的说明（label 也已标“（已失效：原因）”，provider 为空）；能用时不推 */
+  notice?: string;
 }
 
 /** 干活话题备用池单条规则（旧版映射表兼容：from.model 空表示该 Harness 的全部模型；to.effort 空表示模型默认） */

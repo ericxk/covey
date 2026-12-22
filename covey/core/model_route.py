@@ -97,6 +97,24 @@ def saved_native_models(harness: str, state_dir) -> frozenset[str]:
     if harness != "claude" or state_dir is None:
         return frozenset()
     path = local_paths.state_cache_file(state_dir, "native-models", "claude-gateway.json")
+    return _slashed_models(path, lambda raw: raw.get("models") if isinstance(raw.get("models"), dict) else ())
+
+
+def codex_native_models() -> frozenset[str]:
+    """本机 Codex 账号目录（``$CODEX_HOME`` 或 ``~/.codex`` 下的 ``models_cache.json``，可见的条目）里带斜杠的模型：
+    它们是 Codex 自己账号的模型，不是缺了网关的外部模型。和 backends/codex/bridge.py 发车时传的 ``native_models``
+    同一份；设备上的话题由调用方自己传设备的目录。"""
+    from covey.core.model_settings import codex_home
+
+    def listed(raw):
+        rows = raw.get("models")
+        return [row.get("slug") for row in rows if isinstance(row, dict) and row.get("visibility") == "list"] \
+            if isinstance(rows, list) else ()
+    return _slashed_models(codex_home() / "models_cache.json", listed)
+
+
+def _slashed_models(path: Path, listed) -> frozenset[str]:
+    """``path`` 里 ``listed(内容)`` 列出的带斜杠模型 ID，按文件的修改时间和大小缓存：热路径每次只 stat 一下。"""
     key = str(path)
     try:
         info = os.stat(path)
@@ -107,11 +125,8 @@ def saved_native_models(harness: str, state_dir) -> frozenset[str]:
         hit = _NATIVE_CACHE.get(key)
         if hit is not None and hit[0] == stamp:
             return hit[1]
-    if stamp is None:
-        found: frozenset[str] = frozenset()
-    else:
-        raw = read_object(path).get("models")
-        found = frozenset(slug for slug in raw if isinstance(slug, str) and "/" in slug) if isinstance(raw, dict) else frozenset()
+    found = frozenset() if stamp is None else frozenset(
+        slug for slug in listed(read_object(path)) if isinstance(slug, str) and "/" in slug)
     with _NATIVE_CACHE_LOCK:
         if len(_NATIVE_CACHE) > 64:
             _NATIVE_CACHE.clear()
@@ -133,6 +148,9 @@ def resolve_route(
 ) -> ModelRoute:
     """按唯一规则解析 ``(harness, model)`` 的通道、裸模型 ID、观测分桶与原生账号共享判定。
 
+    ``native_models``：哪些带斜杠的模型是 Harness 自己账号的；不传时 Claude Code 读 ``state_dir`` 下的白名单
+    （``saved_native_models``），Codex 读本机 Codex 账号目录（``codex_native_models``），别的 Harness 没有。
+
     ``kept``：网关是不是和 Harness 自己的登录同一个账号，只用上次完整读到的结果（core/same_account.py ``folded``），
     不再现读：现读可能要跑插件的适配器命令，热路径（app/availability.py 的 ``mode="fast"``）不能等。"""
     h = str(harness or "").strip()
@@ -142,6 +160,8 @@ def resolve_route(
         native = native_models
     elif has_slash and h == "claude" and state_dir is not None:
         native = saved_native_models("claude", state_dir)
+    elif has_slash and h == "codex":
+        native = codex_native_models()
     else:
         native = ()
 

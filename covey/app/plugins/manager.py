@@ -598,18 +598,21 @@ class PluginManager:
             new_config,
             secret_updates=secret_updates,
         )
-        updated_secrets = plugin_secrets.read_plugin_secrets(self.paths, plugin_id) if manifest.secrets else {}
-        managed.log_ring.set_secrets(updated_secrets.values())
+        try:
+            updated_secrets = plugin_secrets.read_plugin_secrets(self.paths, plugin_id) if manifest.secrets else {}
+            managed.log_ring.set_secrets(updated_secrets.values())
 
-        with managed.lock:
-            client = managed.client
-        if client is not None and client.is_alive and client.initialized:
-            try:
-                client.notify("config.update", {"config": saved, "secrets": updated_secrets})
-            except plugin_rpc.PluginRpcError as exc:
-                managed.log_ring.append(f"推送配置更新失败: {exc}", source="host", level="warn")
-        # What reads the plugin's settings outside its process (a gateway's address, a quota source) hears it now.
-        self._emit_lifecycle("configured", plugin_id)
+            with managed.lock:
+                client = managed.client
+            if client is not None and client.is_alive and client.initialized:
+                try:
+                    client.notify("config.update", {"config": saved, "secrets": updated_secrets})
+                except plugin_rpc.PluginRpcError as exc:
+                    managed.log_ring.append(f"推送配置更新失败: {exc}", source="host", level="warn")
+        finally:
+            # What reads the plugin's settings outside its process (a gateway's address, a quota source) hears it now:
+            # they are saved, though reading them back for the plugin itself failed.
+            self._emit_lifecycle("configured", plugin_id)
         return {
             "ok": True,
             "config": saved,

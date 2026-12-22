@@ -241,6 +241,7 @@
   @media (prefers-reduced-motion:reduce){.cv .st-dot.busy{animation:none}}
   .cv .st-fail,.cv .st-bad{margin:4px 0 0;font-size:12px;color:var(--ui-err-ink)}
   .cv .st-warn{font-size:12px;color:var(--ui-warn-ink)}
+  .cv .st-gone{margin:4px 0 0;font-size:12px;line-height:1.5;color:var(--ui-warn-ink);white-space:normal;overflow-wrap:anywhere}
   .cv .st-problems{margin:12px 0 0;padding:8px 12px 8px 28px;border:1px solid color-mix(in srgb,var(--ui-warn) 35%,transparent);border-radius:var(--ui-r-card);background:var(--ui-warn-tint);color:var(--ui-warn-ink);font-size:12px;line-height:1.6}
   .cv .st-addc{padding:var(--sp-3) 0}
   .cv .st-addc .st-addr{display:flex;align-items:center;gap:8px;padding:0;border-top:0}

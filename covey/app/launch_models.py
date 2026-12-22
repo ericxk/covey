@@ -197,44 +197,56 @@ def _cached_gateway_model_ids(state_dir, gw, harness_name: str) -> set[str]:
     return ids
 
 
-# Over ``prune_gone_models``' and ``note_unanswered``'s read-and-write of a saved catalog in this process and the
-# refresh's write of it: one that read the catalog before a refresh wrote never writes the older one back over it. Never
-# held while a gateway's adapter runs (``_prune_gateway_models`` may run one, and takes none).
+# Over every read-and-write of a saved catalog in this process (``_prune_gateway_models``, ``prune_gone_models``,
+# ``note_unanswered``) and the refresh's write of it: one that read the catalog before a refresh wrote never writes the
+# older one back over it. Never held while a gateway's adapter runs: what needs one is read before.
 _SAVED_LOCK = threading.Lock()
 
 
 def _prune_gateway_models(ctx, harness_name: str) -> None:
-    """Drop stale entries of emptied, unready or removed gateways from ``launch-models/<harness>.json``."""
+    """Drop stale entries of emptied, unready or removed gateways from ``launch-models/<harness>.json``. The gateways'
+    lists (their adapters may run) are read first, without the lock; the catalog is read again under it and written
+    with its own ``updated_at`` (dropping entries verifies none), so a refresh that wrote meanwhile is neither written
+    back over nor its entries given a new age. A model only that newer catalog has is kept unless no route takes it."""
     from covey.core import local_paths
 
-    read_path = local_paths.state_cache_file(ctx.state_dir, 'launch-models', harness_name + '.json')
-    write_path = local_paths.state_cache_file(ctx.state_dir, 'launch-models', harness_name + '.json', for_write=True)
-    try:
-        saved = read_for_write(read_path)
-    except Unreadable:
+    def saved_models():
+        try:
+            saved = read_for_write(local_paths.state_cache_file(ctx.state_dir, 'launch-models', harness_name + '.json'))
+        except Unreadable:
+            return None, None
+        models = saved.get('models')
+        return (saved, models) if isinstance(models, dict) and models else (None, None)
+
+    models = saved_models()[1]
+    if models is None:
         return
-    models = saved.get('models')
-    if not isinstance(models, dict) or not models:
-        return
+    claude_state = ctx.state_dir if harness_name == 'claude' else None
     if harness_name == 'dsh':
         live = _cached_gateway_model_ids(ctx.state_dir, gateways.dsh_gateway(), 'dsh')
-        kept = {m: row for m, row in models.items() if m in live}
+
+        def keeps(model):
+            return model in live
     else:
+        routes = {model: resolve_route(harness_name, model, state_dir=claude_state) for model in models}
         live_by_gw: dict[str, set[str]] = {}
-        kept = {}
-        for model, row in models.items():
-            route = resolve_route(harness_name, model)
+        for route in routes.values():
+            if route.gateway is not None and route.gateway.name not in live_by_gw:
+                live_by_gw[route.gateway.name] = _cached_gateway_model_ids(ctx.state_dir, route.gateway, harness_name)
+
+        def keeps(model):
+            route = routes.get(model) or resolve_route(harness_name, model, state_dir=claude_state, kept=True)
             if route.gateway is not None:
-                gw = route.gateway
-                if gw.name not in live_by_gw:
-                    live_by_gw[gw.name] = _cached_gateway_model_ids(ctx.state_dir, gw, harness_name)
-                if route.bare_model not in live_by_gw[gw.name]:
-                    continue
-            elif route.unavailable:
-                continue
-            kept[model] = row
-    if kept != models:
-        write_json(write_path, {'updated_at': time.time(), 'models': kept}, ensure_ascii=False)
+                return route.gateway.name not in live_by_gw or route.bare_model in live_by_gw[route.gateway.name]
+            return not route.unavailable
+    with _SAVED_LOCK:
+        saved, models = saved_models()
+        if models is None:
+            return
+        kept = {model: row for model, row in models.items() if keeps(model)}
+        if kept != models:
+            write_json(local_paths.state_cache_file(ctx.state_dir, 'launch-models', harness_name + '.json', for_write=True),
+                       {**saved, 'models': kept}, ensure_ascii=False)
 
 
 def prune_gone_models(state_dir) -> None:
@@ -274,16 +286,20 @@ def on_gateway_plugins_changed(state_dir, plugin_id: str | None = None, paths=No
     summary of its sealed secrets (core/plugin_catalog.py), its adapter's ``resolve`` answers (core/plugin_gateways.py,
     whose ``resolve_generation`` moves: the readiness and same-account answers worked out from them go too), every value
     built from plugin files (core/plugin_cache.py ``changed``), the gateways' kept readiness (app/availability.py) and,
-    with a state directory, the models of gateways gone now from every saved catalog (``prune_gone_models``). ``paths``:
-    the plugin manager's (where its secrets are), else the state directory's."""
+    with a state directory, the 辅助模型's breaks (core/assist.py ``clear`` without the coolings: a login or a key that
+    failed may pass now, and its 15 minutes would hold it back after the page said it is ready) and the models of
+    gateways gone now from every saved catalog (``prune_gone_models``). ``paths``: the plugin manager's (where its
+    secrets are), else the state directory's."""
     from covey.app import availability
     from covey.core import app_manifest, plugin_catalog
+    from covey.core import assist as assist_records
 
     plugin_catalog.invalidate_secret_cache(paths if paths is not None else app_manifest.plugin_paths_for(state_dir), plugin_id)
     plugin_gateways.invalidate_resolve_cache(plugin_id)
     plugin_cache.changed()
     availability.invalidate_gateway_cache(plugin_id)
     if state_dir is not None:
+        assist_records.clear(state_dir, cooling=False)
         prune_gone_models(state_dir)
 
 

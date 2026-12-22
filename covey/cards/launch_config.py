@@ -21,8 +21,8 @@ from typing import NamedTuple
 from covey.cards.elements import fits, fold, grey, md, note, panel_header, styled_panel
 from covey.core.card_limits import TARGET_BYTES, TARGET_NODES
 from covey.core.defaults import WORK_MODES
-from covey.core.menu_choice import (effort_text, explicit, model_provider, model_tiers, models_of, offered_models,
-                                    plain_budget, plain_budgets, tiers, work_modes)
+from covey.core.menu_choice import (effort_text, explicit, gone_route, model_provider, model_tiers, models_of,
+                                    offered_models, plain_budget, plain_budgets, tiers, work_modes)
 from covey.core.workspaces import RUN_MODES
 
 MODEL_ACTION = 'bridge_launch_model'
@@ -45,6 +45,7 @@ DEFAULT = '默认'  # An empty choice of tier_rows' rows without a ``follows`` t
 PAGE_ACTION = 'bridge_launch_page'
 PAGES = frozenset({'', 'harness', 'provider', 'model', 'effort', 'work_mode', 'workspace', 'run_mode', 'device'})
 LOCAL = '本机'  # The 执行设备 row's own option (its value is '').
+GONE = '已失效'  # A saved model no route takes now (core/menu_choice.py ``gone_route``): its rows say so (tier_rows).
 HOME_ADJUST_TITLE = '调整模型和预算'
 
 
@@ -52,7 +53,7 @@ class Setting(NamedTuple):
     """A settings-list row and the options under it. ``key`` names the row (and the select it replaced),
     ``kind`` is what a choice calls back, with the option as the select's callback had it; ``options`` are
     (value, text) pairs, ``current`` the chosen value; ``notice`` why the chosen value cannot be used now ('' none:
-    cards/settings_rows.py ``gone_marked``)."""
+    ``tier_rows`` for a saved model gone)."""
     key: str
     label: str
     kind: str
@@ -220,18 +221,40 @@ def harness_setting(key, kind, harness, choices, *, first=()):
                    known([*first, *tiers(choices, harness)[0].items()], harness, harness or '未设置'))
 
 
+def gone_reason(route) -> str:
+    """Why a saved model of ``route`` (core/menu_choice.py ``gone_route``) cannot run, in a settings row's words; the
+    route's ``notice`` is what a task on it is told."""
+    if route.kind == 'retired_provider':
+        return f'供应商「{route.retired_name}」已下线'
+    return '它的模型网关没装、没配或已停用'
+
+
+def gone_notice(route) -> str:
+    """What a settings page says of a saved model of ``route`` (core/menu_choice.py ``gone_route``): why it cannot run
+    (``gone_reason``) and what to do there. The route's own ``notice`` is what a task held on it is told (its card's
+    换配置), not a settings page."""
+    if route.kind == 'retired_provider':
+        return f'{gone_reason(route)}，这个模型不能再用了：请换一个模型。'
+    return f'{gone_reason(route)}，这个模型现在发不出去：到「设置 → 插件」装上或启用它，或换一个模型。'
+
+
 # A row's key goes into its fold's element ID, set_<key>_r<revision>: CardKit takes 20 characters, so a key takes 10.
-def tier_rows(choices, harness, model, effort, entry, *, keys, kinds, limit, follows=None, empty=True):
+def tier_rows(choices, harness, model, effort, entry, *, fields, limit, follows=None, empty=True, state_dir=None):
     """The 供应商, 模型 and 思考预算 rows of ``harness`` (chosen) for the settings that save a Harness, a model id and a
-    budget: the 设置 card's 私聊默认, 新话题默认 and 代答 (``keys`` and ``kinds`` theirs, in that order). Each as the
-    launch card's (core/menu_choice.py tiers), with an empty choice first where ``empty``, named by ``follows`` (row
-    key -> text) or 默认. Every other choice names what it runs (T615): the 模型 row has no "Default (recommended)"
-    (explicit) and the 思考预算 row no 推荐 or 模型原生默认 (effort_choices); a saved one of them, or a level the model
-    does not list, is drawn as the level it runs (core/budgets.py). A Harness of several providers (Codex: its own, Acme) chooses a
-    provider before a model, and its 模型 row lists that provider's models only (at most ``limit``). The 思考预算 row
-    offers the budgets of ``entry`` (the model's menu entry, or what an empty 模型 runs; no row without either).
-    Without ``empty`` (管家, 代答: always a model, as the launch card) a row has no empty choice, and an empty
-    current choice is drawn as the model's default (未选 only without a model)."""
+    budget: the 设置 pages' 管家, 新话题默认, 辅助模型 and 备用 rows and 代答's (``fields``: (key, kind) of each row, in
+    that order). Each as the launch card's (core/menu_choice.py tiers), with an empty choice first where ``empty``,
+    named by ``follows`` (row key -> text) or 默认. Every other choice names what it runs (T615): the 模型 row has no
+    "Default (recommended)" (explicit) and the 思考预算 row no 推荐 or 模型原生默认 (effort_choices); a saved one of
+    them, or a level the model does not list, is drawn as the level it runs (core/budgets.py). A Harness of several
+    providers (Codex: its own, Acme) chooses a provider before a model, and its 模型 row lists that provider's models
+    only (at most ``limit``). The 思考预算 row offers the budgets of ``entry`` (the model's menu entry, or what an
+    empty 模型 runs; no row without either). Without ``empty`` (管家, 代答: always a model, as the launch card) a row
+    has no empty choice, and an empty current choice is drawn as the model's default (未选 only without a model).
+
+    A saved model no route takes now (core/menu_choice.py ``gone_route``; ``state_dir`` as there) is not drawn as if
+    it ran: the 供应商 row's current choice is the route's own key, named 「<name>（已失效）」, never the Harness's own
+    provider, and the 模型 row's 「<model>（已失效：<gone_reason>）」 with ``gone_notice`` its ``notice``."""
+    keys, kinds = zip(*fields)
     follows = follows or {}
 
     def blank(key):
@@ -240,18 +263,29 @@ def tier_rows(choices, harness, model, effort, entry, *, keys, kinds, limit, fol
     def kept(options, current, names):
         return known(options, current, names.get(current, current)) if current or empty else options
 
+    gone = gone_route(harness, model, state_dir)
     providers = tiers(choices, harness)[1]
     several = len(providers) > 1
-    provider = model_provider(harness, model, choices)
+    provider = model_provider(harness, model, choices, state_dir)
     rows = []
     if providers or model:
+        named = {}
+        if gone is not None and provider == gone.provider_key:
+            name = gone.retired_name if gone.kind == 'retired_provider' else gone.provider_key.partition(':')[2]
+            named = {provider: f'{name}（{GONE}）'}
         rows.append(Setting(keys[0], '供应商', kinds[0], provider, kept(
-            (blank(keys[0]) if several or not providers else []) + list(providers.items()), provider, {})))
+            (blank(keys[0]) if several or not providers else []) + list(providers.items()), provider, named)))
     if model or not several:
         shown = provider if several else None
-        rows.append(Setting(keys[1], '模型', kinds[1], model, listed(kept(
-            ([] if several else blank(keys[1])) + list(models_of(explicit(choices), harness, shown).items()),
-            model, models_of(choices, harness, shown)), model, limit)))
+        offered = ([] if several else blank(keys[1])) + list(models_of(explicit(choices), harness, shown).items())
+        options = listed(kept(offered, model, models_of(choices, harness, shown)), model, limit)
+        if gone is None:
+            rows.append(Setting(keys[1], '模型', kinds[1], model, options))
+        else:
+            reason = gone_reason(gone)
+            rows.append(Setting(keys[1], '模型', kinds[1], model, [
+                (value, f'{text}（{GONE}：{reason}）' if value == model else text) for value, text in options],
+                notice=gone_notice(gone)))
     if model or entry:
         budgets = effort_choices(entry, follows.get(keys[2]) or DEFAULT, empty=empty)
         # Every saved budget is drawn as the level it runs (core/budgets.py), as the launch and 换配置 cards draw it: none
