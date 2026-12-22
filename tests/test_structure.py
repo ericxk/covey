@@ -2869,10 +2869,10 @@ class JobEndTest(unittest.TestCase):
     发来的图正在取）会以为它还在跑，把话送进一轮已经结束的任务里。"""
 
     def test_only_the_runtime_takes_a_job_out_of_the_registry(self):
-        found = {(path.relative_to(PACKAGE).as_posix(), ast.unparse(node.func))
-                 for path in sorted((PACKAGE / "app").rglob("*.py")) if ".unregister(" in read(path)
+        found = {(path.relative_to(PACKAGE).as_posix(), ast.unparse(node))  # Named at all: called, or handed on to be called.
+                 for path in sorted(PACKAGE.rglob("*.py")) if ".unregister" in read(path)
                  for node in walk(parse(read(path)))
-                 if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "unregister"}
+                 if isinstance(node, ast.Attribute) and node.attr == "unregister"}
         self.assertEqual(found, {("app/runtime.py", "self.jobs.unregister"), ("app/unified.py", "self.channels.unregister")},
                          "任务结束走 Runtime.unregister_reply_job，别直接调 jobs.unregister")
 

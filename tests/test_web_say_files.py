@@ -19,7 +19,7 @@ from test_project_lead import CHAT, LEAD, PID
 from test_web_queue_send import QueueOpsCase, make_live_job
 from test_web_sync import T0, TOPIC, Ctx
 
-from covey.app.steer.steering import SteerUncertain
+from covey.app.steer.steering import SteerRefused, SteerUncertain
 from covey.app.web import web_files, web_push_client
 from covey.core import project_library, projects, web_sync
 from covey.core.deliveries import delivery_path
@@ -96,6 +96,31 @@ class FetchTest(unittest.TestCase):
         asked = len(page.asked)
         time.sleep(0.2)
         self.assertEqual((len(page.asked), self.saved()), (asked, []))  # Nothing still runs behind the refusal.
+
+    def test_a_later_file_that_is_gone_ends_it_before_the_rest_are_asked_for(self):
+        """第一个附件的信息迟迟不来，第二个已经说过期了：剩下的不再一个个去问。"""
+        page = Page(**{f"p{n}": [b"x"] for n in range(9)})
+        real, asked, failed = page.request, [], threading.Event()
+
+        def request(method, path):
+            asked.append(path)
+            if path.endswith("id=p1"):
+                failed.set()
+                raise web_push_client.WebError("HTTP 404", status=404)
+            failed.wait(5)
+            time.sleep(0.3 if path.endswith("id=p0") else 0.05)
+            return real(method, path)
+        with self.assertRaisesRegex(ValueError, "附件 p1.bin 取不到：已过期或没传完"):
+            web_files.fetch(request, self.media, page.listed())
+        self.assertLessEqual(len(asked), 2 * web_files.FETCH_WORKERS - 1)
+        self.assertFalse([path for path in asked if "/part" in path])
+
+    def test_a_size_below_nothing_is_refused_before_any_part(self):
+        page = Page(odd=[b"a" * 10])
+        meta, asked = page.request("GET", "/sync/upload?id=odd"), []
+        with self.assertRaisesRegex(ValueError, "附件 odd.bin 大小不对"):
+            web_files.fetch(lambda method, path: (asked.append(path), {**meta, "size": -1})[1], self.media, page.listed())
+        self.assertEqual(asked, ["/sync/upload?id=odd"])
 
     def test_a_file_is_saved_as_its_last_part_comes(self):
         """取完一个就存盘、放掉内存，不等同一批里别的文件。"""
@@ -237,7 +262,7 @@ class EndedWhileFetchingTest(QueueOpsCase):
         def finishes():
             self.job.answer_finalized = True
             self.jobs[LEAD] = []
-            projects.update(self.state, PID, lambda record: {**record, "state": projects.DONE})
+            projects.update(self.state, PID, lambda record: record.update(state=projects.DONE))
         self.while_fetching(finishes)
         ack = self.say(topic=LEAD, target_job_id="4")
         self.assertEqual((ack["state"], ack["message"]), ("done", "上一轮已结束，已为你开启新一轮"))
@@ -257,6 +282,45 @@ class EndedWhileFetchingTest(QueueOpsCase):
         ack = self.say(topic=LEAD, target_job_id="4")
         self.assertEqual((ack["state"], ack["message"]), ("failed", "这个模型现在不能用"))
         self.assertEqual((self.library(), self.app.queued, self.app.steered), ([], [], []))
+
+
+    def test_words_nothing_took_leave_a_finished_project_finished(self):
+        """负责人那一轮收尾时把专项标成做完，用户的话没赶上，另开一轮又被拒：页面说没发出去，专项就还是做完的。"""
+        self.lead()
+
+        def refuses(where, live, *args, **kwargs):
+            live.answer_finalized = True
+            projects.update(self.state, PID, lambda record: record.update(state=projects.DONE))
+            raise SteerRefused("当前任务已结束")
+        self.app.steering.deliver_steer = refuses
+        for op_id, stand_in in (("op-no-model", ("precheck", lambda *args, **kwargs: "这个模型现在不能用")),
+                                ("op-no-queue", ("enqueue_chat_job", lambda *args, **kwargs: None))):
+            for target in ({}, {"target_job_id": "4"}):
+                with self.subTest(op_id, **target), mock.patch.object(self.app.submission, *stand_in):
+                    self.job.answer_finalized = False
+                    projects.update(self.state, PID, lambda record: record.update(state=projects.ACTIVE))
+                    self.assertEqual(self.say(op_id + str(len(target)), topic=LEAD, **target)["state"], "failed")
+                    self.assertEqual(projects.read_record(self.state, PID)["state"], projects.DONE)
+                    self.assertEqual(self.library(), [])
+
+    def test_words_a_finished_projects_turn_took_open_it_again(self):
+        self.lead()
+        for op_id, outcome in (("op-in", None), ("op-unsure", SteerUncertain("暂未确认送达"))):
+            with self.subTest(op_id):
+                projects.update(self.state, PID, lambda record: record.update(state=projects.DONE))
+                self.app.steering.deliver_steer = mock.Mock(return_value={"status": "sent"}, side_effect=outcome)
+                self.assertEqual(self.say(op_id, topic=LEAD, target_job_id="4")["state"], "done")
+                self.assertEqual(projects.read_record(self.state, PID)["state"], projects.ACTIVE)
+
+    def test_a_turn_that_took_them_and_then_finished_the_project_did_so_on_his_word(self):
+        self.lead()
+
+        def finishes(*args, **kwargs):
+            projects.update(self.state, PID, lambda record: record.update(state=projects.DONE))
+            return {"status": "sent"}
+        self.app.steering.deliver_steer = finishes
+        self.assertEqual(self.say(topic=LEAD, target_job_id="4")["state"], "done")
+        self.assertEqual(projects.read_record(self.state, PID)["state"], projects.DONE)
 
 
 class ClientSettingsTest(unittest.TestCase):
@@ -296,6 +360,59 @@ class ClientSettingsTest(unittest.TestCase):
             refused.set()
             reader.join(10)
         self.assertEqual(self.client.settings().push_seconds, 9.0)
+
+    def test_a_late_reader_does_not_put_an_older_config_back(self):
+        """一个线程读到旧配置后卡了一下，这期间页面拒过一次、另一个线程已经读进更新的配置：迟到的那份不能盖回去，
+        否则缓存里是旧的、文件时间却记成新的，钥匙和地址一直停在旧的那份，直到有人再改文件。"""
+        for refused in (True, False):
+            with self.subTest(refused=refused):
+                write_json(self.config, {**read_object(self.config), "push_seconds": 3})
+                self.client = web_push_client.Client()
+                self.client.settings()
+                write_json(self.config, {**read_object(self.config), "push_seconds": 5})
+                self.client.loaded = 0.0
+                real, reading, newer, late = web_sync.load_config, threading.Event(), threading.Event(), []
+                reader = threading.Thread(target=lambda: late.append(self.client.settings().push_seconds))
+
+                def load():
+                    config = real()
+                    if threading.current_thread() is reader:
+                        reading.set()
+                        newer.wait(10)
+                    return config
+                with mock.patch.object(web_sync, "load_config", load):
+                    reader.start()
+                    self.assertTrue(reading.wait(10))
+                    if refused:
+                        answer = SimpleNamespace(read=lambda: b"{}", headers={})
+                        with mock.patch.object(web_push_client.http_upstream, "send", return_value=(401, answer)), \
+                                mock.patch.object(web_push_client, "config_stamp", return_value=self.client.stamp), \
+                                self.assertRaises(web_push_client.WebError):
+                            self.client.request("GET", "/sync/upload?id=x")
+                    write_json(self.config, {**read_object(self.config), "push_seconds": 9, "base_url": "http://127.0.0.1:19"})
+                    self.client.loaded = 0.0
+                    self.assertEqual(self.client.settings().push_seconds, 9.0)
+                    self.client.rate = 1234.0  # Measured on the way to the new page.
+                    newer.set()
+                    reader.join(10)
+                self.assertEqual(late, [9.0])
+                self.assertEqual(self.client.known("push_seconds", 0), 9.0)
+                self.assertEqual(self.client.rate, 1234.0)  # Its reader replaced nothing: what was measured stays.
+                self.client.loaded = 0.0  # The next check, the file as it was.
+                self.assertEqual(self.client.settings().push_seconds, 9.0)
+
+    def test_what_the_loops_ask_waits_for_the_one_changing_it(self):
+        self.client.settings()
+        for ask in (lambda: self.client.known("push_seconds", 0), self.client.is_remote):
+            found = []
+            asker = threading.Thread(target=lambda ask=ask, found=found: found.append(ask()))
+            with self.client.settings_lock:
+                asker.start()
+                asker.join(0.1)
+                self.assertEqual(found, [])
+            asker.join(10)
+            self.assertEqual(len(found), 1)
+        self.assertFalse(web_push_client.Client().is_remote())  # Not read yet: it reads, and holds no lock twice.
 
     def test_many_threads_at_once_read_one_config(self):
         self.client.settings()

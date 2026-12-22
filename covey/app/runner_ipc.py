@@ -519,9 +519,12 @@ def take_inbox(gateway, app, job, ctx, directory: Path) -> None:
             if kind in {"steer", "answer", SHOW_QUESTION}:
                 # A card that goes on by itself refused at its last check says why apart (``withdrawn``): the Bridge does
                 # not count it as an answer that failed (forward_answer).
-                ack(directory, payload["id"], False, str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
-                    refused=isinstance(exc, SteerRefused),
-                    **({"notice": True} if isinstance(exc, CardNotice) else {}),
-                    **({"withdrawn": exc.why} if isinstance(exc, night_auto_advance.Withdrawn) else {}))
+                try:
+                    ack(directory, payload["id"], False, str(exc) if isinstance(exc, ValueError) else type(exc).__name__,
+                        refused=isinstance(exc, SteerRefused),
+                        **({"notice": True} if isinstance(exc, CardNotice) else {}),
+                        **({"withdrawn": exc.why} if isinstance(exc, night_auto_advance.Withdrawn) else {}))
+                except OSError as unsaid:  # The disk again: the Bridge finds no answer, "送达未确认", and the messages after it go on.
+                    gateway.runtime.log(f"runner inbox {kind} not answered: {type(unsaid).__name__} errno={unsaid.errno}")
         finally:
             timing.end(flow)

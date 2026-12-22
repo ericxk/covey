@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import logging
 import os
 import re
 import secrets
@@ -26,6 +27,8 @@ from covey.core.statuses import RUNNING
 from covey.core.process import process_identity
 from covey.core import state_router
 from covey.core.state import read_json, write_json
+
+_log = logging.getLogger(__name__)
 
 RUNS = "runs"
 QUEUED = "queued"
@@ -142,8 +145,8 @@ def runner_gone(directory: Path) -> bool:
     """The task runner ``directory`` names has ended: runner.json, else wake.json, names one, and runner_here says none
     holds the directory now. False when neither names one: nothing says there was a runner to end, and a wrong yes refuses
     words a runner would have taken."""
-    info = runner_info(directory) or _read_once(Path(directory) / WAKE)
-    return bool(info) and not (names_alive(directory, info) or runner_here(directory))
+    info = runner_info(directory) or _read_once(Path(directory) / WAKE)  # Waited for here: not once more below.
+    return bool(info) and not (names_alive(directory, info) or runner_here(directory, patient=False))
 
 
 def hold_run_lock(directory: Path, wait: float | None = None):
@@ -322,19 +325,35 @@ def await_reply(path: Path, deadline: float) -> dict | None:
 def take(folder: Path):
     """Each message once, oldest first. A message is claimed by a rename before it is read: two readers at once (the runner's
     inbox thread and its last look, or the Bridge reading what an ended runner left) never both have it, nor does a reader
-    have one its sender took back (``withdraw``). A torn one is put back for the next look."""
-    for path in sorted(Path(folder).glob("*.json")):
+    have one its sender took back (``withdraw``). A torn one is put back for the next look. An error of the disk (ESTALE, EIO on a
+    network one) is that message's alone: the others are still taken, and the reader goes on. One that cannot be put back stays
+    claimed: nobody takes it, and what became of it is not known (``withdraw``), as when a reader died with it."""
+    try:
+        paths = sorted(Path(folder).glob("*.json"))
+    except OSError as exc:
+        _log.warning("messages not listed in %s: %r", folder, exc)
+        return
+    for path in paths:
         claimed = path.with_suffix(TAKING)
         try:
             os.replace(path, claimed)
         except FileNotFoundError:
             continue  # Another reader or its sender had it first.
+        except OSError as exc:
+            _log.warning("message %s not claimed: %r", path.stem, exc)
+            continue
         try:
             payload = read_json(claimed)
-        except (OSError, ValueError):
-            os.replace(claimed, path)
+        except (OSError, ValueError) as exc:
+            try:
+                os.replace(claimed, path)
+            except OSError as back:
+                _log.warning("message %s not read (%r) and not put back: %r", path.stem, exc, back)
             continue
-        claimed.unlink(missing_ok=True)
+        try:
+            claimed.unlink(missing_ok=True)
+        except OSError as exc:  # Left there it is not taken again: no reader looks at a claimed one.
+            _log.warning("message %s taken, its file not removed: %r", path.stem, exc)
         yield payload
 
 

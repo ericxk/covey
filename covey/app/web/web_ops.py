@@ -130,7 +130,7 @@ from covey.app.web import (web_artifacts, web_files, web_history_search, web_im_
 from covey.app.web.web_group_ops import GroupOps
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import BACKUP, STOP_AUTO_RETRY
-from covey.core import agent_command, bg, board_read, by_line, channel_ids, desk_state, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, topic_seen, triage, turn_source, waiting, web_sync
+from covey.core import agent_command, bg, board_read, by_line, channel_ids, desk_state, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, state_adapter, topic_seen, triage, turn_source, waiting, web_sync
 from covey.core import autonomy_scope, avatars, butler_tracks, night_auto_advance, spaces, timing, topic_pins
 from covey.core import worker_failover as pool_rules
 from covey.core.attachments import message_words, parse_attachment_block, reword, split_feishu_tail, split_message_words
@@ -158,6 +158,7 @@ from covey.feishu.media import OWN_WORDS
 
 DONE, FAILED = "done", "failed"
 SAY_CHARS = 20000
+LEAD_ANSWERING = "负责人正在提交这个问题的回答，这条消息未发送；请稍候查看结果后再继续"
 WEB_STOP_NOTE = "你在网页上停了这个话题"
 # A note_op that writes to the note of a project that has ended (``_note_target``): its doc is still the owner's in
 # Feishu, so the page can open it there.
@@ -684,7 +685,7 @@ class Ops(GroupOps):
         )
         now_ts = time.time()
         if not lead and any(triage.answering(r, now_ts) for r in pending_before):
-            raise ValueError("负责人正在提交这个问题的回答，这条消息未发送；请稍候查看结果后再继续")
+            raise ValueError(LEAD_ANSWERING)
         held_before = {str(r.get("token") or "") for r in pending_before if triage.held(r)}
         undelivered_before = [
             r for r in pending_before
@@ -715,18 +716,25 @@ class Ops(GroupOps):
             raise ValueError("这个话题现在不能收话")
         attachments_block = ""
         if held_before and not lead and blocks_input and delivery != "queue":
+            def still_asked():
+                return [r for _, r in directory_store(state / "questions").query(topic_id=topic, chat_id=chat, status="pending")
+                        if str(r.get("token") or "") in held_before]
+
             # Taken before the topic is his: one that cannot be taken fails the say and leaves the topic, and its held cards, with its lead.
             attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids)
-            self._engage_member(state, chat, topic, op_id, "owner_spoke")
-            after_rows = [r for _, r in directory_store(state / "questions").query(
-                topic_id=topic, chat_id=chat, status="pending") if str(r.get("token") or "") in held_before]
-            if any(triage.held(r) or r.get("display_pending") for r in after_rows):
-                raise ValueError("原本交给负责人的问题卡刚转回但尚未送达，这条消息未发送；请稍后刷新查看问题卡后再处理")
-            if after_rows:
-                waiting_rows = sorted(after_rows, key=lambda r: float(r.get("created_at") or 0))
-                app.questions.hold_note(where, chat, text, message, waiting_rows, attachments=attachments_block,
-                                        spoken=said_by(text, owner, message))
-                return "话题已转为由你亲自跟进，原本交给负责人的问题卡已发到对话里；你刚才说的话已暂存为补充说明，选好答案后会一起带上"
+            asked_now = still_asked()
+            if any(triage.answering(r, time.time()) for r in asked_now):
+                raise ValueError(LEAD_ANSWERING)
+            if asked_now:  # Else its lead answered them all while the files came: his words go the way any do, the topic his once they went.
+                self._engage_member(state, chat, topic, op_id, "owner_spoke")
+                after_rows = still_asked()
+                if any(triage.held(r) or r.get("display_pending") for r in after_rows):
+                    raise ValueError("原本交给负责人的问题卡刚转回但尚未送达，这条消息未发送；请稍后刷新查看问题卡后再处理")
+                if after_rows:
+                    waiting_rows = sorted(after_rows, key=lambda r: float(r.get("created_at") or 0))
+                    app.questions.hold_note(where, chat, text, message, waiting_rows, attachments=attachments_block,
+                                            spoken=said_by(text, owner, message))
+                    return "话题已转为由你亲自跟进，原本交给负责人的问题卡已发到对话里；你刚才说的话已暂存为补充说明，选好答案后会一起带上"
         # When target_job_id is given, only deliver to that running job; otherwise pick the active task for old clients.
         live, steers, apart = _taker(self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage, target_live, delivery, web_reply)
         # Words that will be a turn of their own are checked before anything is done for them: a turn the topic's model
@@ -751,17 +759,25 @@ class Ops(GroupOps):
                 refused = app.submission.precheck(where, chat, message)
                 if refused:
                     raise ValueError(refused)
-        # Nothing before this line changes the topic or its project: a say that failed above leaves a member with its lead, the
-        # questions it holds with it, and says nothing to the project.
-        if not lead:
-            self._engage_member(state, chat, topic, op_id, "owner_spoke")
-        if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
-            projects.update(state, lead["id"], project_loop.owner_spoke)
-            avatars.reopen_lead(state, str(lead.get("chat_id") or chat), lead["id"])
-            self._note_projects(op_id, str(lead["id"]))
-        from covey.app.web import web_images
 
-        project_loop.heard(state, topic, web_images.scrub(text))  # The owner's word in a project's thread: a receipt, as a Feishu message makes.
+        def owner_came_in():
+            """His words went to the topic, or may have: only now is a member his (first, the receipt goes by whose it is), a finished
+            project open again (a steer reaches no owner_turn) and the lead told what he said. A say that failed leaves the member and
+            the questions held with its lead, and a finished project finished. ``lead`` is as read before they went: a turn that
+            took them and then finished the project did so on his word. An error is only logged: a say told to have failed is
+            sent again."""
+            from covey.app.web import web_images
+            try:
+                if not lead:
+                    self._engage_member(state, chat, topic, op_id, "owner_spoke")
+                elif lead.get("state") == projects.DONE:
+                    projects.update(state, lead["id"], project_loop.owner_spoke)
+                    avatars.reopen_lead(state, str(lead.get("chat_id") or chat), lead["id"])
+                    self._note_projects(op_id, str(lead["id"]))
+                project_loop.heard(state, topic, web_images.scrub(text))  # In a project's thread: a receipt, as a Feishu message makes.
+            except (KeyError, ValueError, OSError, *state_adapter.UNAVAILABLE) as exc:
+                self.runtime.log(f"web say sent, its project not told op={op_id}: {type(exc).__name__}")
+
         # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
         said = web_panel_slot.wrapped(panel, text) if panel is not None else text
         prompt = said if chat == self.runtime.access.owner_space() else self.owner_label(state, chat) + "\n\n" + said
@@ -790,6 +806,7 @@ class Ops(GroupOps):
                                                spoken=said_by(raw_text, owner, message),
                                                **({"history_extra": origin_meta} if origin_meta else {}))
                 keep_files()
+                owner_came_in()
                 stamp_source_op(state, live.message_id, op_id, supplement=True)
                 inbound_ledger.note(state, message, "supplement", topic_id=topic, job_id=live.job_id,
                                     event={"chat_id": chat, "content": text})
@@ -797,6 +814,7 @@ class Ops(GroupOps):
                         else f"已作为补充交给在做的任务 #{live.job_id}")
             except SteerUncertain:
                 keep_files()
+                owner_came_in()
                 steering.watch_steer(where, delivery_path(state, topic, message))
                 return ("补充可能已经送到，没有重发；请到任务里看一眼" if only_this_turn else
                         "补充可能已经送到，没有重发；确认没送到时会自动另排一轮")
@@ -806,12 +824,8 @@ class Ops(GroupOps):
                     race_stage = steering.steer_stage(target_live)
                     if race_stage in ("ended", "paused"):
                         stale, delivery = race_stage, "queue"
-                        if lead and lead.get("state") != projects.DONE:
-                            latest_lead = projects.read_record(state, lead["id"])
-                            if latest_lead and latest_lead.get("state") == projects.DONE:
-                                projects.update(state, lead["id"], project_loop.owner_spoke)
-                                avatars.reopen_lead(state, str(latest_lead.get("chat_id") or chat), lead["id"])
-                                self._note_projects(op_id, str(lead["id"]))
+                if lead:
+                    lead = projects.read_record(state, lead["id"]) or lead  # That turn may have finished the project as it ended.
             refused = app.submission.precheck(where, chat, message)  # Not taken by the task: a turn of its own after all.
             if refused:
                 raise ValueError(refused)
@@ -826,6 +840,7 @@ class Ops(GroupOps):
                                                  web_reply=web_reply, spoken=said_by(raw_text, owner, message))
         if queued is not None:
             keep_files()
+            owner_came_in()
             stamp_source_op(state, message, op_id)
         inbound_ledger.note(state, message, "job" if queued is not None else "not_queued", topic_id=topic,
                             job_id=getattr(queued, "job_id", None), event={"chat_id": chat, "content": text})
@@ -1098,7 +1113,7 @@ class Ops(GroupOps):
                          key=lambda record: record.get("created_at") or 0)
         now_ts = time.time()
         if any(triage.answering(record, now_ts) for record in pending):
-            raise ValueError("负责人正在提交这个问题的回答，这条消息未发送；请稍候查看结果后再继续")
+            raise ValueError(LEAD_ANSWERING)
         if any(triage.held(record) for record in pending):
             raise ValueError("这个问题还在专项负责人手上，到时间会转给你")
         waiting = [record for record in pending if board_read_model.question_state(state, record).asks_owner]

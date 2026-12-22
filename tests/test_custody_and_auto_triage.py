@@ -28,6 +28,7 @@ from covey.app.questions.native_questions import NativeQuestions
 from covey.app.runtime import job_stage
 from covey.core.jobs import find_job_record, saved_job
 from covey.core.state import write_json
+from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.store import update_question
 from covey.state import client
 
@@ -849,6 +850,102 @@ class CustodyAndAutoTriageTest(WebCase):
             refusal[0] = ""
         self.assertEqual(self.app.steered, [])
         self.assertEqual([each[1] for each in self.app.queued], ["web-op-new-turn"])
+
+    def _said_to_lead(self) -> list:
+        return [it for it in project_lead.inbox_items(self.state, PID) if it.get("kind") in ("owner_said", custody.RECEIPT_TAKEN_OVER)]
+
+    def _say_while_running(self, op_id: str, deliver, **fields) -> dict:
+        """用户往 ``T_DEL`` 正在跑的一轮里说一句，那一轮这样收它（``deliver``）；页面收到的回执。"""
+        job = running_job("k-run", 12)
+        job.execution_started = True
+        self.jobs[T_DEL] = [job]
+        self.app.steering.steer_stage = job_stage
+        self.app.steering.deliver_steer = lambda where, live, *args, **kwargs: deliver(live)
+        self.app.steering.watch_steer = lambda *args: None
+        with mock.patch.object(triage_flow, "owner_spoke"):
+            self.web.op("say", len(self.web.outbox) + 1, op_id, T_DEL, text="接着改", **fields)
+            self.sync.inbox_once()
+        return self.web.acks[-1]
+
+    def test_words_the_turn_and_then_the_queue_refuse_leave_the_topic_with_its_lead(self):
+        """补充被那一轮拒收，改成另开一轮又被拒（模型用不了，或正好排不上）：页面说没发出去，话题就还是负责人的，负责人也没收到“用户说了”。"""
+        def refuses(live):
+            live.answer_finalized = True
+            raise SteerRefused("当前任务已结束")
+        for op_id, stand_in, why in (
+                ("op-no-model", ("precheck", lambda *args, **kwargs: "这个模型现在不能用"), "这个模型现在不能用"),
+                ("op-no-queue", ("enqueue_chat_job", lambda *args, **kwargs: None), "话题现在排不上这一轮，话已记进历史但没有开始")):
+            for target in ({}, {"target_job_id": "12"}):
+                with self.subTest(op_id, **target), mock.patch.object(self.app.submission, *stand_in):
+                    ack = self._say_while_running(op_id + str(len(target)), refuses, **target)
+                    self.assertEqual((ack["state"], ack["message"]), ("failed", why))
+                    self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
+                    self.assertEqual(self._said_to_lead(), [])
+
+    def test_the_topic_becomes_the_owners_once_after_his_words_went(self):
+        """话进了那一轮、可能进了、或另开了一轮，话题才转给用户，只转一次；先接管、再告诉负责人他说了什么。"""
+        def unsure(live):
+            raise SteerUncertain("暂未确认送达")
+
+        def refuses(live):
+            raise SteerRefused("当前任务已结束")
+        for op_id, deliver in (("op-in", lambda live: {"status": "sent"}), ("op-unsure", unsure), ("op-queued", refuses)):
+            with self.subTest(op_id):
+                desk_state.set_custody(self.state, T_DEL, desk_state.CUSTODY_DELEGATED, by="lead_open")
+                steps, real = [], custody.on_owner_engage
+
+                def engage(*args, steps=steps, real=real, **kwargs):
+                    steps.append("engaged")
+                    return real(*args, **kwargs)
+
+                def went(live, steps=steps, deliver=deliver):
+                    steps.append("sent " + desk_state.effective_custody(self.state, T_DEL))
+                    return deliver(live)
+                with mock.patch.object(custody, "on_owner_engage", engage):
+                    self.assertEqual(self._say_while_running(op_id, went)["state"], "done")
+                self.assertEqual(steps, ["sent " + desk_state.CUSTODY_DELEGATED, "engaged"])
+                self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_OWNER)
+                self.assertEqual([it["kind"] for it in self._said_to_lead()][-2:], [custody.RECEIPT_TAKEN_OVER, "owner_said"])
+
+    def test_words_that_went_are_never_said_to_have_failed_for_what_follows(self):
+        """话已经送进去了，接着转给用户时磁盘出错：只记日志。说成“没发出”，用户会再发一遍，同一句话进两次。"""
+        with mock.patch.object(custody, "on_owner_engage", side_effect=OSError("disk")):
+            ack = self._say_while_running("op-went", lambda live: {"status": "sent"})
+        self.assertEqual((ack["state"], ack["message"]), ("done", "已作为补充交给在做的任务 #12"))
+        self.assertTrue(any("web say sent, its project not told op=op-went: OSError" in line for line in self.logs), self.logs)
+
+    def test_a_held_question_its_lead_answers_while_the_file_comes(self):
+        """用户带图说话时负责人手上扣着一张卡，取图那几秒里负责人答完了：不再提前接管，照平常一句话走，发得出去才转给用户。"""
+        picture = [{"id": "e" * 32, "name": "图.png", "mime": "image/png", "size": 3}]
+        self.web.uploads["e" * 32] = ({"name": "图.png", "mime": "image/png", "size": 3, "done": True}, [b"png"])
+        fetch, meanwhile = self.sync.ops.fetch, []
+        self.sync.ops.fetch = lambda method, path, body=None: (meanwhile[0](), fetch(method, path, body))[1]
+
+        def answered(path):
+            write_json(path, {**json.loads(path.read_text(encoding="utf-8")), "status": "answered"})
+
+        def answering(path):
+            row = json.loads(path.read_text(encoding="utf-8"))
+            write_json(path, {**row, "triage": {**row["triage"], "answering": time.time()}})
+        lead_answers = "负责人正在提交这个问题的回答，这条消息未发送；请稍候查看结果后再继续"
+        for op_id, does, refusal, state, message, whose in (
+                ("op-held-refused", answered, "这个模型现在不能用", "failed", "这个模型现在不能用", desk_state.CUSTODY_DELEGATED),
+                ("op-held-answering", answering, "", "failed", lead_answers, desk_state.CUSTODY_DELEGATED),
+                ("op-held-went", answered, "", "done", None, desk_state.CUSTODY_OWNER)):
+            with self.subTest(op_id), mock.patch.object(self.app.submission, "precheck", lambda *args, refusal=refusal, **kwargs: refusal), \
+                    mock.patch.object(triage_flow, "owner_spoke"), mock.patch.object(triage_flow, "show", return_value=True):
+                held = self._write_held_question("tok" + op_id.replace("-", ""), T_DEL)
+                meanwhile[:] = [lambda does=does, held=held: does(held)]
+                self.web.op("say", len(self.web.outbox) + 1, op_id, T_DEL, text="看图", files=picture)
+                self.sync.inbox_once()
+                ack = self.web.acks[-1]
+                self.assertEqual(ack["state"], state, ack)
+                if message:
+                    self.assertEqual(ack["message"], message)
+                self.assertEqual(desk_state.effective_custody(self.state, T_DEL), whose)
+                self.assertEqual(self._said_to_lead() == [], state == "failed")
+                answered(held)
+        self.assertEqual([each[1] for each in self.app.queued], ["web-op-held-went"])
 
     def test_web_say_with_hidden_held_question_holds_note_instead_of_blind_answering(self):
         tok = "q-held-blind-reg"

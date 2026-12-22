@@ -211,6 +211,18 @@ def append_history(path: Path, role: str, content: str, event: dict[str, Any] | 
     file_cache.drop(path)
 
 
+def append_user_once(path: Path, message_ids, content: str, event: dict[str, Any]) -> bool:
+    """``append_history`` of the user's line ``content``, unless one of the newest lines is already of one of ``message_ids``
+    (``user_line_known``); whether it was written. Of two threads that come with the same words one writes: the look and the
+    write are under a lock of their own, not the history's (a thread inside HISTORY_LOCK's ``shared`` must not enter it again:
+    a compression waiting for it would hold both for ever)."""
+    with resource_lock("user-line", Path(path).absolute()):
+        if user_line_known(path, message_ids):
+            return False
+        append_history(path, "user", content, event)
+        return True
+
+
 def recent_history(path: Path, limit: int = 12) -> list[dict[str, Any]]:
     rows = []
     try:

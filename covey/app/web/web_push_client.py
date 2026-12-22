@@ -198,7 +198,8 @@ class Client:
         self.kept = http_upstream.KeepAlive()  # https://: one kept connection per thread (2026-11-25 T765: 203 -> 137 ms a request).
         self.kept_direct = http_upstream.KeepAlive(direct=True)  # https:// with the config's ``direct``: not through the proxy.
         # What ``settings`` keeps, changed by every thread that sends: ``settings_lock`` guards the four and is never held over a
-        # read of the file. ``refusals``: how many requests the page refused, so a read begun before one does not count for it.
+        # read of the file. ``config``, ``loaded`` and ``stamp`` change together, by the read that began from the config still
+        # there. ``refusals``: how many requests the page refused, so a read begun before one does not count for it.
         self.settings_lock, self.refusals = threading.Lock(), 0
         self.loaded, self.config, self.stamp = 0.0, None, None
         self.gate = gate or Gate()  # https:// requests only.
@@ -248,10 +249,9 @@ class Client:
         stamp = config_stamp()
         config = web_sync.load_config() if old is None or stamp != known else old
         with self.settings_lock:
-            if config is not old:
-                self.config = config
-            if self.refusals == refusals:
-                self.loaded, self.stamp = now, stamp
+            if self.config is not None and (self.refusals != refusals or self.config is not old):
+                return self.config  # Another thread put a newer one there, or the page refused one, as this read went on.
+            self.config, self.loaded, self.stamp = config, now, stamp
         if old is not None and (old.base_url != config.base_url or old.direct != config.direct):
             with self.limits_lock:
                 self.limits = None  # Another page: what the old one took says nothing of it.
@@ -283,14 +283,16 @@ class Client:
     def known(self, name, default):
         """The config's ``name`` (push_seconds, poll_seconds) as last read, ``default`` before the first read: no file is touched,
         for the loops' own threads, which no stuck check watches (WebSync.loop)."""
-        return getattr(self.config, name, default) if self.config is not None else default
+        with self.settings_lock:
+            config = self.config
+        return default if config is None else getattr(config, name, default)
 
     def is_remote(self) -> bool:
         """Whether the configured page sits behind a remote HTTPS gateway that enforces per-second rate limits."""
-        if self.config is not None:
-            return self.config.base_url.startswith("https://")
+        with self.settings_lock:
+            config = self.config
         try:
-            return self.settings().base_url.startswith("https://")
+            return (config or self.settings()).base_url.startswith("https://")
         except ValueError:
             return False
 

@@ -987,6 +987,16 @@ class BridgeSideTests(UnifiedCase):
         self.assertEqual((len(handoffs), record["status"]), (1, "interrupted"))
         recovery.assert_called_once()
 
+    def test_a_job_whose_dead_runner_had_claimed_a_message_is_not_started_again(self):
+        """任务进程刚认领一条“停止”就死了：那条已改名，收件箱看着是空的，以前会当成没人找过它再拉起一个，停掉的任务又跑起来。"""
+        app, ctx, job = self.unstarted_job()
+
+        def claimed(directory):
+            op = rd.post(directory / rd.INBOX, {"kind": "card_event"})
+            os.replace(directory / rd.INBOX / (op + ".json"), directory / rd.INBOX / (op + rd.TAKING))
+        handoffs, _, record = self.launches(app, ctx, job, "crashed", "done", during_delay=claimed)
+        self.assertEqual((len(handoffs), record["status"]), (1, "interrupted"))
+
     def first_runs_save(self, app, ctx, job):
         """The first run of ``job`` saves its first generation (its initial revocation, as a backend's ReplyState does)."""
         from covey.core.saved_results import observe_verified_reply

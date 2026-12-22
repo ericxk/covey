@@ -63,7 +63,7 @@ from covey.core.jobs import (DEVICE_LOST_STATUS, SIGTERM_STATUS, context_for_job
 from covey.core.topics import resolve_reply_target, topic_file
 from covey.core.deliveries import lost
 from covey.core.statuses import RUNNING
-from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES, WAKE, ack, live_dirs,
+from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES, TAKING, WAKE, ack, live_dirs,
                                          live_keys as _live_keys, names_alive, queued_path, read_exit, read_steady,
                                          restart_blockers as _restart_blockers, run_dir, run_lock_held,
                                          runner_alive as alive, runner_here as here, runner_info, take)
@@ -390,8 +390,8 @@ def relaunch_unstarted(gateway, app, job, ctx, directory: Path, progress) -> str
         return _still_alive(app, job)
     if job.runner_relaunched or not unstarted(find_job_record(ctx.state_dir, job.message_id), directory, ctx.state_dir):
         return _gone(gateway, app, job, directory)
-    def inbox_used():
-        return any((Path(directory) / INBOX).glob("*.json"))
+    def inbox_used():  # Also one the dead runner had claimed and not finished with (core/run_dir.py take).
+        return any(any((Path(directory) / INBOX).glob("*" + suffix)) for suffix in (".json", TAKING))
     if inbox_used():
         return _gone(gateway, app, job, directory)  # A click or answer went to the dead runner: finish_detached hands it back.
     stopping = gateway.runtime.shutdown.wait(RELAUNCH_DELAY)

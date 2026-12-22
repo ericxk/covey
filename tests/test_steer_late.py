@@ -15,7 +15,9 @@ from support.records import run_files
 from support.state_db import db_home, file_home
 from test_steer_handed import HandedCase
 
+from covey.app.project import project_loop
 from covey.app.turns import detached
+from covey.cards.steer_receipts import CHECK_KIND
 from covey.core import deliveries, history_storage, jobs, projects, web_sync
 from covey.core import run_dir as rd
 from covey.core.deliveries import read_delivery, save_delivery, update_delivery
@@ -104,6 +106,70 @@ class NotTakenTest(LateCase, unittest.TestCase):
                 self.assertEqual(self.others(), [])
                 self.assertNotIn("requeue_next", read_delivery(self.path(WEB + status)))
 
+    def test_a_stop_on_its_way_opens_no_turn(self):
+        """用户点了“停止”，任务进程还没来得及把“正在停”写进记录：这几秒里才知道补充没送到，也不能替他又开一轮。"""
+        number = str(self.running.job_id)
+        for how, stop, undo in (
+                ("sent to its task runner", lambda: self.app.runtime.stops_sent.add(number),
+                 lambda: self.app.runtime.stops_sent.discard(number)),
+                ("up on the job here", self.running.cancel_event.set, self.running.cancel_event.clear),
+                ("who stopped it is saved", lambda: upsert_job_record(
+                    self.ctx_topic.state_dir, self.running.message_id, cancel_requested_by="web"),
+                 lambda: upsert_job_record(self.ctx_topic.state_dir, self.running.message_id, cancel_requested_by=""))):
+            with self.subTest(how):
+                mid = WEB + how[:4]
+                op = self.unconfirmed(mid)
+                stop()
+                self.never_taken(op)
+                self.watch(mid)
+                undo()
+                self.assertEqual(self.others(), [])
+                self.assertNotIn("requeue_next", read_delivery(self.path(mid)))
+                self.assertEqual(len([line for line in self.lines() if "没赶上" in line]), 1)
+                self.app.messenger.reply.reset_mock()
+
+    def test_a_turn_the_bridge_itself_stopped_still_opens_one(self):
+        op = self.unconfirmed()
+        self.running.cancel_event.set()
+        self.running.hung_stop = {"quiet": 600, "waiting": 1}  # It hung: nobody stopped it (app/butler/unstick.py).
+        self.never_taken(op)
+        self.watch()
+        self.assertEqual(len(self.others()), 1)
+
+    def test_words_that_could_not_be_queued_are_not_tried_again(self):
+        """另排一轮被拒（模型用不了）并说过一次以后，第二个盯着的线程醒来不再排、不再说。"""
+        self.never_taken(self.unconfirmed())
+        with mock.patch.object(self.app.steering, "enqueue_chat_job", return_value=None) as queue:
+            self.watch()
+            self.watch()
+        self.assertEqual(queue.call_count, 1)
+        self.assertEqual(self.others(), [])
+        self.assertIs(read_delivery(self.path(WEB))["requeue_next"], False)
+        self.assertEqual(len(self.lines()), 1)
+        self.watch()  # The model works again: still not tried again by itself.
+        self.assertEqual(self.others(), [])
+
+    def test_words_held_for_a_question_stay_held(self):
+        self.never_taken(self.unconfirmed())
+        self.app.steering.hold = mock.Mock(return_value=True)
+        self.watch()
+        self.watch()
+        record = read_delivery(self.path(WEB))
+        self.assertEqual((record["requeue_state"], record["requeue_next"]), ("held", False))
+        self.app.steering.hold.assert_called_once()
+        self.assertEqual(self.others(), [])
+
+    def test_words_a_check_found_not_taken_are_left_to_who_checked(self):
+        """用户先点了“查送达状态”，回执已经告诉他没送到、要不要重排由他点：后台不再偷偷另开一轮。"""
+        self.never_taken(self.unconfirmed())
+        with self.synchronous():
+            self.app.steering.steer_receipt_action(self.ctx_topic, "oc_chat", CHECK_KIND,
+                                                   {"token": read_delivery(self.path(WEB))["token"]}, "om_click")
+        self.assertEqual(read_delivery(self.path(WEB))["status"], "refused")
+        self.watch()
+        self.assertEqual(self.others(), [])
+        self.assertNotIn("requeue_next", read_delivery(self.path(WEB)))
+
     def test_a_task_runner_only_marks_them_for_its_bridge(self):
         self.never_taken(self.unconfirmed())
         with mock.patch.object(type(self.app.runtime), "in_runner", new_callable=mock.PropertyMock, return_value=True):
@@ -120,7 +186,82 @@ class NotTakenTest(LateCase, unittest.TestCase):
         self.assertEqual((read_delivery(self.path(WEB))["status"], self.others(), self.rows()), ("uncertain", [], []))
 
 
+class OneWatcherTest(LateCase, unittest.TestCase):
+    """一条补充只由一个线程盯着。"""
+
+    def setUp(self):
+        super().setUp()
+        self.threads = []
+        started = mock.patch("covey.app.steer.steering.background.start", side_effect=lambda _, fn, *a: self.threads.append((fn, a)))
+        started.start()
+        self.addCleanup(started.stop)
+
+    def look(self, mid=WEB, **kwargs):
+        self.app.steering.watch_steer(self.ctx_topic, self.path(mid), **kwargs)
+
+    def run_next(self):
+        fn, args = self.threads.pop(0)
+        fn(*args)
+
+    def test_asked_for_again_no_second_thread_starts(self):
+        self.unconfirmed()
+        self.unconfirmed("web-op-other")
+        for mid in (WEB, WEB, "web-op-other", WEB):
+            self.look(mid)
+        self.assertEqual(len(self.threads), 2)
+
+    def test_asked_for_again_it_looks_for_longer(self):
+        op = self.unconfirmed()
+        self.look(seconds=0)
+        self.look(seconds=60)
+        rounds = iter(range(3))
+
+        def wait(_):
+            if next(rounds) == 2:
+                rd.ack(self.runs, op, True)
+            return False
+        self.app.runtime.shutdown.wait.side_effect = wait
+        self.run_next()
+        self.assertEqual((read_delivery(self.path(WEB))["status"], len(self.rows())), ("sent", 1))
+
+    def test_once_it_ended_the_same_words_can_be_watched_again(self):
+        op = self.unconfirmed()
+        self.look(seconds=0)
+        self.run_next()  # The time to look was up.
+        self.look()
+        self.assertEqual(len(self.threads), 1)
+        with mock.patch("covey.app.steer.steering.reconcile", side_effect=OSError("disk")), self.assertRaises(OSError):
+            self.run_next()  # It failed.
+        self.look()
+        self.never_taken(op)
+        with mock.patch.object(self.app.steering, "_settled_late") as settled:
+            settled.side_effect = lambda *args, **kwargs: self.look()  # The words sent again as the first watch does its last part.
+            self.run_next()
+        self.assertEqual(len(self.threads), 1)
+
+
 class TakenTest(LateCase, unittest.TestCase):
+    def test_two_that_find_them_taken_at_once_write_one_line(self):
+        """两个线程同时发现话进去了：都先查历史、都没查到、都去写，页面上同一句话出现两遍。"""
+        rd.ack(self.runs, self.unconfirmed(), True)
+        record = deliveries.reconcile(self.path(WEB), read_delivery(self.path(WEB)))
+        real, looked, both = history_storage.history_lines, [], threading.Event()
+
+        def lines(path, newest_first=False):
+            rows = list(real(path, newest_first))
+            looked.append(path)
+            if len(looked) > 1:
+                both.set()
+            both.wait(0.5)  # Both have looked before either writes: the window an unguarded look leaves open.
+            yield from rows
+        with mock.patch.object(history_storage, "history_lines", lines):
+            threads = [threading.Thread(target=self.app.steering._web_words_in, args=(self.ctx_topic, record)) for _ in range(2)]
+            for each in threads:
+                each.start()
+            for each in threads:
+                each.join(30)
+        self.assertEqual(len(self.rows()), 1)
+
     def test_the_pages_words_found_taken_get_their_history_line_and_operation(self):
         """网页那句话迟到才确认进了这一轮：历史里有它，任务记录认得它的操作号，页面上不再是一条对不上的气泡。"""
         rd.ack(self.runs, self.unconfirmed(), True)
@@ -178,6 +319,17 @@ class OwnerPresentTest(LateCase, unittest.TestCase):
         self.watch()
         self.assertIs(self.record()[projects.OWNER_PRESENT], True)
 
+    def test_found_after_the_turn_left_the_registry_its_record_says_so_too(self):
+        op = self.unconfirmed(bound=True)
+        self.app.runtime.unregister_reply_job(self.running)  # Only its record is left to take the mark back from.
+        self.never_taken(op)
+        self.watch()
+        self.assertIs(self.record()[projects.OWNER_PRESENT], False)
+
+    def test_a_record_that_names_only_its_key_is_enough(self):
+        project_loop.owner_unsteered(self.ctx_topic.state_dir, {"key": self.running.message_id})
+        self.assertIs(self.record()[projects.OWNER_PRESENT], False)
+
 
 class ActiveDeliveryTest(unittest.TestCase):
     """``job_has_active_delivery``：文件和状态库两种存法答的一样。"""
@@ -214,8 +366,12 @@ class ActiveDeliveryTest(unittest.TestCase):
 
 class PageRecordsTest(unittest.TestCase):
     def test_two_supplements_stamped_at_once_both_stay(self):
-        """两条网页补充同时落到一条任务记录：旧写法先读后写，后写的把先写的操作号盖掉，页面上那句话对不上号。"""
-        state = file_home(self).state
+        """两条网页补充同时落到一条任务记录：旧写法先读后写，后写的把先写的操作号盖掉，页面上那句话对不上号。文件和状态库两种存法都是。"""
+        for home in (file_home, db_home):
+            with self.subTest(home.__name__):
+                self.stamped_at_once(home(self).state)
+
+    def stamped_at_once(self, state):
         upsert_job_record(state, "om_run", job_id=7, topic_id="t", chat_id="oc_chat", status="running")
         ops = [f"op-{n}" for n in range(12)]
         start = threading.Barrier(len(ops))
@@ -234,9 +390,13 @@ class PageRecordsTest(unittest.TestCase):
     def test_a_line_is_looked_for_from_the_end_and_no_archive_is_unpacked(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "history.jsonl"
-            with gzip.open(path.with_name("history.jsonl.1.gz"), "wt", encoding="utf-8") as old:
+            archived = path.with_name("history.jsonl.archive") / "20261201-000000.jsonl.gz"
+            archived.parent.mkdir()
+            with gzip.open(archived, "wt", encoding="utf-8") as old:
                 old.write(json.dumps({"role": "user", "message_id": "web-old", "content": "旧"}) + "\n")
+            self.assertEqual(history_storage.history_files(path), [archived, path])
             self.assertFalse(history_storage.user_line_known(path.with_name("none.jsonl"), {"web-a"}))
+            self.assertTrue(history_storage.user_line_known(path, {"web-old"}))  # Nothing newer is enough: it is read.
             append_history(path, "user", "先说的", {"message_id": "web-a"})
             for n in range(60):
                 append_history(path, "assistant" if n % 2 else "user", f"第 {n} 行", {"message_id": f"om_{n}"})

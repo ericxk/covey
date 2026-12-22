@@ -29,7 +29,7 @@ from pathlib import Path
 
 from covey.core import state_adapter, state_codecs, state_router
 from covey.core.locks import resource_lock
-from covey.core.run_dir import ACKS, EXIT, OP, withdraw
+from covey.core.run_dir import ACKS, EXIT, OP, runner_gone, withdraw
 from covey.core.state import keyed_json_path, read_each, read_json, write_json
 
 # A queued message's delivery id: this prefix and its message id (app/steer/steering.py steer_queued_job; app/butler/relay_targets.py
@@ -224,8 +224,9 @@ def _late_ack(record):
         return read_json(Path(run_dir) / ACKS / (op + ".json"))
     except (OSError, ValueError):
         pass
-    # Taken back, not only seen there: a runner past exit.json whose inbox thread is still at work cannot take it after this.
-    if (Path(run_dir) / EXIT).exists() and withdraw(run_dir, op):
+    # Past exit.json, or dead without one (killed). Taken back, not only seen there: a runner past exit.json whose inbox thread is
+    # still at work cannot take it after this.
+    if ((Path(run_dir) / EXIT).exists() or runner_gone(Path(run_dir))) and withdraw(run_dir, op):
         return {"ok": False, "refused": True, "error": "任务已结束，补充没有发出"}
     return None
 

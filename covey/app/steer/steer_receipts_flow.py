@@ -10,7 +10,7 @@ from pathlib import Path
 from covey.cards.steer_receipts import INTERRUPT_KIND, REQUEUE_KIND, receipt_card, requeuing, stage_line
 from covey.core import agent_command, butler_opened
 from covey.core.deliveries import QUEUED_STEER, REQUEUE, offers, on_arrival, read_delivery, reconcile, update_delivery
-from covey.core.history_storage import append_history, user_line_known
+from covey.core.history_storage import append_user_once
 from covey.core.jobs import find_job_record, upsert_job_record
 from covey.core.spoken import of as spoken_of
 from covey.core.statuses import RUNNING
@@ -209,12 +209,11 @@ class SteerReceiptFlow:
                 receipt = record.get("receipt")
                 receipt_key = str(receipt.get("key") or "") if isinstance(receipt, dict) else ""
                 known_mids = {mid for mid in (new_mid, origin_mid, bare_origin, receipt_key) if mid}
-                if not user_line_known(history_path, known_mids):
-                    meta = {"message_id": new_mid, **({"chat_id": chat} if chat else {}),
-                            **({"sender_id": again["sender_id"]} if again.get("sender_id") else {}),
-                            **({"source_op": source_op} if source_op else {}),
-                            **({"panel_origin": again["panel_origin"]} if isinstance(again.get("panel_origin"), dict) else {})}
-                    append_history(history_path, "user", shown_text, meta)
+                append_user_once(history_path, known_mids, shown_text, {
+                    "message_id": new_mid, **({"chat_id": chat} if chat else {}),
+                    **({"sender_id": again["sender_id"]} if again.get("sender_id") else {}),
+                    **({"source_op": source_op} if source_op else {}),
+                    **({"panel_origin": again["panel_origin"]} if isinstance(again.get("panel_origin"), dict) else {})})
             except OSError as exc:
                 self.runtime.log(f"requeued user history not recorded: {type(exc).__name__}")
         if top:

@@ -763,10 +763,11 @@ def owner_steered(state_dir, job, log=None) -> bool:
 
 
 def owner_unsteered(state_dir, job, log=None) -> None:
-    """Take back the mark ``owner_steered`` wrote for a supplement that then surely did not go into ``job`` (refused, not
-    ready: rule 6, nothing was sent). The wake-up counts it reset stay reset: the owner did speak. Never raises."""
+    """Take back the mark ``owner_steered`` wrote for a supplement that then surely did not go into ``job`` (a job, or its record:
+    refused, not ready: rule 6, nothing was sent). The wake-up counts it reset stay reset: the owner did speak. Never raises."""
     try:
-        update_job_record_if(Path(state_dir), job_key(str(job_field(job, "message_id")), job_field(job, "job_id")),
+        key = str(job_field(job, "key")) or job_key(str(job_field(job, "message_id")), job_field(job, "job_id"))  # A record names its own.
+        update_job_record_if(Path(state_dir), key,
                              lambda current: current.get(projects.OWNER_PRESENT) is True, **{projects.OWNER_PRESENT: False})
         if not isinstance(job, dict):
             setattr(job, projects.OWNER_PRESENT, False)

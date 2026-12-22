@@ -824,7 +824,7 @@ class WebQueueSendOpsTest(QueueOpsCase):
 
         def refuse_and_finish_project(where, live, prompt, message, **kw):
             live.answer_finalized = True
-            projects.update(self.state, PID, lambda r: {**r, "state": projects.DONE})
+            projects.update(self.state, PID, lambda r: r.update(state=projects.DONE))
             raise SteerRefused("ended")
 
         orig_deliver = self.app.steering.deliver_steer

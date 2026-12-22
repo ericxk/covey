@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import contextlib
-import functools
 import mimetypes
 import re
 import shutil
@@ -88,6 +87,8 @@ def _described(request, max_bytes, each) -> Upload:
         size, parts = int(meta.get("size") or 0), int(meta.get("parts") or 0)
         if not meta.get("done") or parts <= 0:
             raise ValueError(f"附件 {name} 还没传完")
+        if size < 0:
+            raise ValueError(f"附件 {name} 大小不对")
         if size > max_bytes:
             raise ValueError(f"附件 {name} 超过 {max_bytes // 1024 // 1024} MB")
         return Upload(each["id"], name, str(meta.get("name") or name), str(meta.get("mime") or each["mime"]), size, parts)
@@ -123,7 +124,9 @@ def fetch(request, media_dir, files, max_bytes=MAX_BYTES) -> list:
 
     with ThreadPoolExecutor(FETCH_WORKERS, thread_name_prefix="web-fetch") as pool:
         try:
-            uploads = list(pool.map(functools.partial(_described, request, max_bytes), files))
+            asked = {pool.submit(_described, request, max_bytes, each): place for place, each in enumerate(files)}
+            told = {asked[done]: done.result() for done in as_completed(asked)}  # The first that cannot be had ends it, whichever it is.
+            uploads = [told[place] for place in range(len(files))]
             for batch in _batches(uploads, max_bytes):
                 coming = {pool.submit(part, upload, n): (place, n) for place, upload in batch for n in range(upload.parts)}
                 chunks = {place: {} for place, _ in batch}
