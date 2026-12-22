@@ -3607,6 +3607,27 @@ class CatalogFingerprintTest(unittest.TestCase):
                              f"{rel}（{name}）不要直接调 binary_fingerprint，统一走 command_fingerprint")
 
 
+class ModelOverridesContractTest(unittest.TestCase):
+    """外部模型覆写模块的环境参数不得写死 isinstance(..., dict)（会拒收真实的 os.environ），
+    也不得在解除步骤里留下未替换的 <状态目录> 占位符。"""
+
+    ENV_NAMES = frozenset({"environ", "bridge_env", "manager_env", "shell_env", "mapping"})
+
+    def test_model_overrides_accepts_mapping_and_has_no_unreplaced_state_dir_placeholder(self):
+        rel = "covey/core/model_overrides.py"
+        source = read(REPO / rel)
+        tree = ast.parse(source, filename=rel)
+        bad = []
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "isinstance"
+                    and len(node.args) == 2 and isinstance(node.args[0], ast.Name)
+                    and node.args[0].id in self.ENV_NAMES
+                    and isinstance(node.args[1], ast.Name) and node.args[1].id == "dict"):
+                bad.append(f"{rel}:{node.lineno}: isinstance({node.args[0].id}, dict)")
+        self.assertEqual(bad, [], "环境变量映射须用 collections.abc.Mapping，禁止用 dict 挡掉 os._Environ")
+        self.assertNotIn("<状态目录>", source, "解除步骤须在 report() 内直接填真实 state_dir，不留占位符")
+
+
 class PluginSpecSyncTest(unittest.TestCase):
     """Four-way plugin spec sync: auto-generated protocol doc, 11-slot spec map, all 6 templates and scripts/README."""
 

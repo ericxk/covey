@@ -1,8 +1,10 @@
 """Single-source detection, restart scrubbing and plain-Chinese guidance for external model overrides."""
 from __future__ import annotations
 
+from collections.abc import Mapping, MutableMapping
 from pathlib import Path
 import re
+import shlex
 from typing import Any
 
 from covey.core import claude_retention, local_paths, model_names
@@ -46,7 +48,7 @@ def is_model_override_env(name: str) -> bool:
     )
 
 
-def strip_model_override_env(mapping: dict) -> list[str]:
+def strip_model_override_env(mapping: MutableMapping[str, Any]) -> list[str]:
     """Remove all model-pinning variables from ``mapping`` in place; return sorted removed names."""
     removed = sorted(name for name in list(mapping) if isinstance(name, str) and is_model_override_env(name))
     for name in removed:
@@ -54,9 +56,9 @@ def strip_model_override_env(mapping: dict) -> list[str]:
     return removed
 
 
-def extract_model_override_env(environ: dict | None) -> dict[str, str]:
+def extract_model_override_env(environ: Mapping[str, Any] | None) -> dict[str, str]:
     """Return ``{var: value}`` of non-empty model-pinning variables in ``environ`` without reading other keys."""
-    if not isinstance(environ, dict):
+    if not isinstance(environ, Mapping):
         return {}
     found: dict[str, str] = {}
     for name, raw in environ.items():
@@ -107,7 +109,7 @@ def custom_override_from_description(description: str) -> tuple[str, str] | None
     return (match[1].lower(), model_id) if model_id else None
 
 
-def read_settings_overrides(environ: dict | None = None) -> tuple[Path, list[tuple[str, str, str]]]:
+def read_settings_overrides(environ: Mapping[str, Any] | None = None) -> tuple[Path, list[tuple[str, str, str]]]:
     """Read-only scan of Claude Code's user ``settings.json`` for model-pinning entries.
 
     Only inspects model override variables under ``env`` and a versioned top-level ``model`` field;
@@ -182,8 +184,8 @@ def _clean_model_value(raw: Any) -> str:
     return (value[:119] + "…") if len(value) > 120 else value
 
 
-def _short_path(path: Path, environ: dict | None = None) -> str:
-    home = str((environ or {}).get("HOME") or "").strip() if isinstance(environ, dict) else ""
+def _short_path(path: Path, environ: Mapping[str, Any] | None = None) -> str:
+    home = str(environ.get("HOME") or "").strip() if isinstance(environ, Mapping) else ""
     base = Path(home).expanduser() if home else Path.home()
     try:
         rel = path.relative_to(base)
@@ -220,12 +222,14 @@ def _best_native_upgrade(
     return best_id
 
 
-def _guidance_steps(sources: set[str], settings_display: str) -> list[str]:
+def _guidance_steps(sources: set[str], settings_display: str, state_dir=None) -> list[str]:
     steps: list[str] = []
     if "bridge_env" in sources or "manager_env" in sources:
+        state_text = str(state_dir or "").strip()
+        state_arg = f" --state-dir {shlex.quote(state_text)}" if state_text else ""
         steps.append(
             "重启 Covey 服务以清掉进程里残留的旧模型变量："
-            "python3 -B bin/covey_service.py restart --state-dir <状态目录>"
+            f"python3 -B bin/covey_service.py restart{state_arg}"
             "（若服务管理器环境里仍残留，先按 docs/deploy.md 重启服务管理器）。"
         )
     if "claude_settings" in sources:
@@ -251,10 +255,10 @@ def _guidance_steps(sources: set[str], settings_display: str) -> list[str]:
 def report(
     state_dir,
     *,
-    environ: dict | None = None,
-    bridge_env: dict | None = None,
-    manager_env: dict | None = None,
-    shell_env: dict | None = None,
+    environ: Mapping[str, Any] | None = None,
+    bridge_env: Mapping[str, Any] | None = None,
+    manager_env: Mapping[str, Any] | None = None,
+    shell_env: Mapping[str, Any] | None = None,
 ) -> dict | None:
     """Inspect all read-only sources for external Claude model pins; return structured report or None when clean.
 
@@ -375,7 +379,7 @@ def report(
         if any_stale
         else "以下外部覆写指定了固定模型版本，升级 CLI 后菜单和默认档位可能停在旧版；Covey 不会自动改动你的外部环境或脚本。"
     )
-    steps = _guidance_steps({item["source"] for item in items}, settings_display)
+    steps = _guidance_steps({item["source"] for item in items}, settings_display, state_dir=state_dir)
     return {
         "status": status,
         "headline": headline,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import tempfile
 import time
 import unittest
@@ -464,7 +465,7 @@ class ModelOverrideDetectionDoctorAndWebTest(unittest.TestCase):
         row = doctor.model_overrides_row(manifest)
         self.assertIsNotNone(row)
         self.assertEqual(row["status"], "stale")
-        rendered = doctor_words.model_overrides_rows(row, f" --state-dir {self.state}")
+        rendered = doctor_words.model_overrides_rows(row)
         self.assertEqual(len(rendered), 1)
         mark, what, next_step = rendered[0]
         self.assertEqual(mark, doctor_words.NOTE)
@@ -644,6 +645,180 @@ class ModelOverrideDetectionDoctorAndWebTest(unittest.TestCase):
         self.assertEqual(svc_row["model_overrides"]["status"], "stale")
         rows = doctor_words.service_rows(svc_row, str(self.state), "")
         self.assertTrue(any(mark == doctor_words.NOTE and "Opus 5.5" in what for mark, what, _ in rows))
+
+    def test_real_os_environ_detected_in_extract_doctor_and_web_settings(self):
+        from covey.app.web import web_settings
+        from covey.core import model_overrides
+
+        write_json(
+            local_paths.state_cache_file(self.state, "launch-models", "claude.json", for_write=True),
+            {
+                "updated_at": time.time(),
+                "models": {
+                    "opus": {"display_name": "Opus 5.5", "resolved_model": "claude-opus-5-5", "override_pinned": True, "levels": ["high"]},
+                    "claude-opus-5-6": {"display_name": "Opus 5.6", "levels": ["high"]},
+                },
+            },
+        )
+        manifest = {
+            "id": "svc1",
+            "state_dir": str(self.state),
+            "command": ["python3", "-B", "bin/covey_bridge.py"],
+            "environment": {"CLAUDE_CONFIG_DIR": str(self.claude_dir), "HOME": str(self.root)},
+            "desired_state": "stopped",
+            "generation": 1,
+        }
+        ws = web_settings.WebSettings(SimpleNamespace(
+            state_dir=str(self.state),
+            profile="",
+            settings=None,
+            topics=SimpleNamespace(apps={"claude": SimpleNamespace(spec=SimpleNamespace(name="claude", title="Claude Code"))}, default="claude"),
+            runtime=SimpleNamespace(log=lambda *a, **k: None),
+            features=(),
+        ))
+        ctx = SimpleNamespace(state_dir=self.state, default_workdir=self.root)
+        env_patch = {
+            "HOME": str(self.root),
+            "CLAUDE_CONFIG_DIR": str(self.claude_dir),
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5",
+        }
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            # os.environ is os._Environ (a Mapping, not a dict subclass).
+            self.assertFalse(isinstance(os.environ, dict))
+            self.assertEqual(
+                model_overrides.extract_model_override_env(os.environ),
+                {"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5"},
+            )
+            self.assertEqual(
+                model_overrides._short_path(self.root / ".claude" / "settings.json", os.environ),
+                "~/.claude/settings.json",
+            )
+            row = doctor.model_overrides_row(manifest)
+            self.assertIsNotNone(row)
+            self.assertEqual(row["status"], "stale")
+            self.assertEqual(row["items"][0]["source"], "shell_env")
+            self.assertEqual(row["items"][0]["var"], "ANTHROPIC_DEFAULT_OPUS_MODEL")
+            self.assertTrue(any("~/.bashrc" in step for step in row["steps"]))
+
+            web_found = ws.model_overrides_view(ctx)
+            self.assertIsNotNone(web_found)
+            self.assertEqual(web_found["status"], "stale")
+            self.assertEqual(web_found["items"][0]["source"], "bridge_env")
+            self.assertEqual(web_found["items"][0]["var"], "ANTHROPIC_DEFAULT_OPUS_MODEL")
+
+    def test_shell_os_environ_and_wrapper_cache_coexist_without_mislabeling_wrapper(self):
+        from covey.core import model_overrides
+
+        model_overrides.write_refresh_cache(self.state, {
+            "checked_at": time.time(),
+            "native_defaults": {"opus": "claude-opus-5-6"},
+            "wrapper_pins": {"opus": "claude-opus-5-5"},
+        })
+        write_json(
+            local_paths.state_cache_file(self.state, "launch-models", "claude.json", for_write=True),
+            {
+                "updated_at": time.time(),
+                "models": {
+                    "opus": {"display_name": "Opus 5.5", "resolved_model": "claude-opus-5-5", "override_pinned": True, "levels": ["high"]},
+                    "claude-opus-5-6": {"display_name": "Opus 5.6", "levels": ["high"]},
+                },
+            },
+        )
+        manifest = {
+            "id": "svc1",
+            "state_dir": str(self.state),
+            "command": ["python3", "-B", "bin/covey_bridge.py"],
+            "environment": {"CLAUDE_CONFIG_DIR": str(self.claude_dir), "HOME": str(self.root)},
+            "desired_state": "stopped",
+            "generation": 1,
+        }
+        env_patch = {
+            "HOME": str(self.root),
+            "CLAUDE_CONFIG_DIR": str(self.claude_dir),
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5",
+        }
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            direct = model_overrides.report(self.state, environ=os.environ, shell_env=os.environ)
+            doc_row = doctor.model_overrides_row(manifest)
+        for found in (direct, doc_row):
+            self.assertIsNotNone(found)
+            self.assertEqual(found["status"], "stale")
+            self.assertEqual(len(found["items"]), 1)
+            self.assertEqual(found["items"][0]["source"], "shell_env")
+            self.assertEqual(found["items"][0]["var"], "ANTHROPIC_DEFAULT_OPUS_MODEL")
+            self.assertTrue(any("~/.bashrc" in step for step in found["steps"]))
+            self.assertFalse(any("包装脚本" in step for step in found["steps"]))
+
+    def test_web_and_doctor_restart_steps_fill_real_state_dir_with_no_placeholder(self):
+        from covey.app.web import web_settings
+        from covey.core import model_overrides
+
+        spaced_state = self.root / "my state"
+        spaced_state.mkdir(parents=True)
+        write_json(
+            local_paths.state_cache_file(spaced_state, "launch-models", "claude.json", for_write=True),
+            {
+                "updated_at": time.time(),
+                "models": {
+                    "opus": {"display_name": "Opus 5.5", "resolved_model": "claude-opus-5-5", "override_pinned": True, "levels": ["high"]},
+                    "claude-opus-5-6": {"display_name": "Opus 5.6", "levels": ["high"]},
+                },
+            },
+        )
+        ws = web_settings.WebSettings(SimpleNamespace(
+            state_dir=str(spaced_state),
+            profile="",
+            settings=None,
+            topics=SimpleNamespace(apps={"claude": SimpleNamespace(spec=SimpleNamespace(name="claude", title="Claude Code"))}, default="claude"),
+            runtime=SimpleNamespace(log=lambda *a, **k: None),
+            features=(),
+        ))
+        ctx = SimpleNamespace(state_dir=spaced_state, default_workdir=self.root)
+        env_patch = {
+            "HOME": str(self.root),
+            "CLAUDE_CONFIG_DIR": str(self.claude_dir),
+            "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5",
+        }
+        expected_cmd = f"python3 -B bin/covey_service.py restart --state-dir {shlex.quote(str(spaced_state))}"
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            web_found = ws.model_overrides_view(ctx)
+        self.assertIsNotNone(web_found)
+        self.assertFalse(any("<状态目录>" in step for step in web_found["steps"]), web_found["steps"])
+        self.assertTrue(any(expected_cmd in step for step in web_found["steps"]), web_found["steps"])
+
+        manifest = {
+            "id": "svc1",
+            "state_dir": str(spaced_state),
+            "command": ["python3", "-B", "bin/covey_bridge.py"],
+            "environment": {"CLAUDE_CONFIG_DIR": str(self.claude_dir), "HOME": str(self.root)},
+            "desired_state": "running",
+            "generation": 1,
+        }
+        with (
+            mock.patch.object(doctor, "is_owned", return_value=True),
+            mock.patch.object(
+                model_overrides,
+                "read_proc_model_overrides",
+                side_effect=lambda pid: {"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5"} if pid == 4242 else {},
+            ),
+        ):
+            doc_row = doctor.model_overrides_row(manifest, identity={"pid": 4242})
+        self.assertIsNotNone(doc_row)
+        self.assertFalse(any("<状态目录>" in step for step in doc_row["steps"]), doc_row["steps"])
+        self.assertTrue(any(expected_cmd in step for step in doc_row["steps"]), doc_row["steps"])
+        rendered = doctor_words.model_overrides_rows(doc_row)
+        self.assertEqual(len(rendered), 1)
+        self.assertNotIn("<状态目录>", rendered[0][2])
+        self.assertIn(expected_cmd, rendered[0][2])
+
+        # Even without state_dir, never emit an unreplaced <状态目录> placeholder.
+        no_state = model_overrides.report(
+            None,
+            environ={"HOME": str(self.root), "CLAUDE_CONFIG_DIR": str(self.claude_dir)},
+            bridge_env={"ANTHROPIC_MODEL": "claude-opus-5-5"},
+        )
+        self.assertIsNotNone(no_state)
+        self.assertFalse(any("<状态目录>" in step for step in no_state["steps"]), no_state["steps"])
 
 
 if __name__ == "__main__":
