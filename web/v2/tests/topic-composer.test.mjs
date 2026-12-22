@@ -1,37 +1,32 @@
 // Covey 2.0 聊天框核心改造单元测试：
-// 覆盖 5 档温感思考滑块与裁剪、AccountEntity 实时/降级状态适配、观测模型补录、
-// 搜索/分组、三态运行栏状态机、本地预览持久化与 EntityStore accountIds 订阅隔离。
+// 覆盖 5 档温感滑块裁剪、AccountEntity 实时/降级适配与仅收录本话题观测模型、
+// 三态运行栏单停止钮 showStripStop、停并重改收件判定、按话题草稿隔离与 EntityStore accountIds 索引。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EntityStore } from '@v2/store';
 import {
+  availabilityLabel,
   buildComposerCatalog,
   clampEffortIndex,
   classifyAccountStatus,
+  collectObservedModels,
   EFFORT_LEVELS,
+  evaluateStopRecallOutcome,
   filterAndGroupModels,
   filterHarnesses,
+  formatObservedModelName,
   getEffortSpec,
-  loadComposerPreviewPrefs,
+  hasActiveStopPageOp,
+  mergeRecalledText,
   normalizeHarnessId,
   resolveComposerActionState,
   resolveComposerPlaceholder,
   resolveLatestObservedModel,
   resolveRunningStripText,
-  saveComposerPreviewPrefs,
 } from '../src/features/topic/composerLogic.ts';
+import { TopicDraftStore } from '../src/features/topic/composerDrafts.ts';
 
-function makeMemoryStorage() {
-  const map = new Map();
-  return {
-    getItem: (k) => (map.has(k) ? map.get(k) : null),
-    setItem: (k, v) => {
-      map.set(k, String(v));
-    },
-  };
-}
-
-test('5 档温感思考强度定义完备且档位裁剪严格受限于模型支持上限', () => {
+test('5 档温感思考强度定义完备且裁剪严格受限于允许范围', () => {
   assert.equal(EFFORT_LEVELS.length, 5);
   assert.deepEqual(
     EFFORT_LEVELS.map((e) => e.key),
@@ -50,19 +45,20 @@ test('5 档温感思考强度定义完备且档位裁剪严格受限于模型支
   assert.equal(getEffortSpec(99).key, 'max');
 });
 
-test('Harness 状态适配器：无实时账号时诚实降级参考目录，有 AccountEntity 时聚合状态与额度摘要', () => {
-  // 1) 无实时账号：全部为 reference 降级，不伪造可用数或写库连接
-  const fallback = buildComposerCatalog([], null);
-  assert.equal(fallback.hasLiveAccounts, false);
-  assert.equal(fallback.availableCount, 0);
-  assert.equal(fallback.configWriteConnected, false);
-  assert.equal(fallback.harnesses.length, 3);
-  for (const h of fallback.harnesses) {
-    assert.equal(h.source, 'reference');
+test('Harness 适配器与观测模型收集：不写死过时模型表，不从模型名猜 Harness，状态朗读全中文', () => {
+  // 1) 无账号无模型：诚实降级，不编造默认模型
+  const empty = buildComposerCatalog([], []);
+  assert.equal(empty.hasLiveAccounts, false);
+  assert.equal(empty.availableCount, 0);
+  assert.equal(empty.latestObservedModel, null);
+  assert.deepEqual(empty.observedModels, []);
+  assert.equal(empty.harnesses.length, 3);
+  for (const h of empty.harnesses) {
+    assert.equal(h.source, 'fallback');
     assert.equal(h.availability, 'fallback');
   }
 
-  // 2) 接入真实 AccountEntity：按 Harness 聚合并区分 available / degraded / offline 与扩展执行器
+  // 2) 接入真实 AccountEntity 与多轮真实观测模型（按最近使用去重倒序）
   const accounts = [
     { id: 'a1', harness: 'agy', provider: 'google', label: '主号 48%', status: 'ok', rev: 1 },
     { id: 'a2', harness: 'agy', provider: 'google', label: '副号 100%', status: 'ready', rev: 1 },
@@ -71,86 +67,77 @@ test('Harness 状态适配器：无实时账号时诚实降级参考目录，有
     { id: 'a5', harness: 'codex', provider: 'openai', label: '登录已过期', status: 'expired', rev: 1 },
     { id: 'a6', harness: 'dsh', provider: 'gateway', label: '密钥就绪', status: 'active', rev: 1 },
   ];
-  const live = buildComposerCatalog(accounts, null);
+  const turns = [
+    { id: '1', job_key: 'jk1', topic_id: 't1', track: 0, status: 'done', started_at: 10, model: 'claude-opus-4-6', rev: 1 },
+    { id: '2', job_key: 'jk2', topic_id: 't1', track: 0, status: 'done', started_at: 20, model: '', rev: 1 },
+    { id: '3', job_key: 'jk3', topic_id: 't1', track: 0, status: 'running', started_at: 30, model: 'flux/gemini-4-neon-261118', rev: 1 },
+    { id: '4', job_key: 'jk4', topic_id: 't1', track: 0, status: 'running', started_at: 40, model: 'claude-opus-4-6', rev: 1 },
+  ];
+
+  const live = buildComposerCatalog(accounts, turns);
   assert.equal(live.hasLiveAccounts, true);
   assert.equal(live.availableCount, 2); // agy + dsh
-  assert.equal(live.configWriteConnected, false);
+  assert.equal(resolveLatestObservedModel(turns), 'claude-opus-4-6');
+  assert.equal(live.latestObservedModel?.id, 'claude-opus-4-6');
+  assert.equal(live.latestObservedModel?.name, 'Claude Opus 4.6');
+  assert.equal(live.latestObservedModel?.tag, '最近');
+  assert.deepEqual(
+    live.observedModels.map((m) => m.id),
+    ['claude-opus-4-6', 'flux/gemini-4-neon-261118'],
+  );
+  assert.equal(formatObservedModelName('claude-opus-5-5'), 'Claude Opus 5.5');
+  assert.equal(formatObservedModelName('flux/gemini-4-neon-261118'), 'Gemini 4 Neon 261118');
 
   const agy = live.harnesses.find((h) => h.id === 'agy');
   assert.ok(agy);
   assert.equal(agy.source, 'live');
   assert.equal(agy.availability, 'available');
-  assert.equal(agy.accountCount, 3);
-  // 超过 2 条账号摘要显式标出剩余条数，不静默截尾
   assert.match(agy.gatewaySummary, /等 3 个账号/);
 
-  const claude = live.harnesses.find((h) => h.id === 'claude');
-  assert.equal(claude?.availability, 'degraded');
-  assert.match(claude?.gatewaySummary ?? '', /Anthropic · 限流冷却中/);
-
-  const codex = live.harnesses.find((h) => h.id === 'codex');
-  assert.equal(codex?.availability, 'offline');
-
-  const dsh = live.harnesses.find((h) => h.id === 'dsh');
-  assert.ok(dsh);
-  assert.equal(dsh.name, 'DeepSeek Harness');
-  assert.equal(dsh.availability, 'available');
+  assert.equal(live.harnesses.find((h) => h.id === 'claude')?.availability, 'degraded');
+  assert.equal(live.harnesses.find((h) => h.id === 'codex')?.availability, 'offline');
+  assert.equal(live.harnesses.find((h) => h.id === 'dsh')?.name, 'DeepSeek Harness');
 
   assert.equal(normalizeHarnessId('Antigravity'), 'agy');
   assert.equal(normalizeHarnessId('claude-code'), 'claude');
   assert.equal(classifyAccountStatus('healthy'), 'available');
   assert.equal(classifyAccountStatus('paused'), 'degraded');
   assert.equal(classifyAccountStatus('exhausted'), 'offline');
+  assert.equal(availabilityLabel('available'), '可用');
+  assert.equal(availabilityLabel('degraded'), '受限');
+  assert.equal(availabilityLabel('offline'), '离线');
+  assert.equal(availabilityLabel('fallback'), '未连实时状态');
 });
 
-test('观测模型识别：已知模型自动对齐 Harness，未知新版本号补录到本话题已观测分组不丢失', () => {
+test('Harness 搜索与本话题观测模型搜索保持分组并准确过滤版本号', () => {
   const turns = [
-    { id: '1', job_key: 'jk1', topic_id: 't1', track: 0, status: 'done', started_at: 10, model: 'claude-sonnet-4-6', rev: 1 },
-    { id: '2', job_key: 'jk2', topic_id: 't1', track: 0, status: 'done', started_at: 20, model: '', rev: 1 },
-    { id: '3', job_key: 'jk3', topic_id: 't1', track: 0, status: 'running', started_at: 30, model: 'gw/gpt-5.4-codex', rev: 1 },
+    { id: '1', job_key: 'jk1', topic_id: 't1', track: 0, status: 'done', started_at: 10, model: 'claude-opus-4-6', rev: 1 },
+    { id: '2', job_key: 'jk2', topic_id: 't1', track: 0, status: 'done', started_at: 20, model: 'flux/gemini-4-neon-261118', rev: 1 },
   ];
-  assert.equal(resolveLatestObservedModel(turns), 'gw/gpt-5.4-codex');
-
-  const matched = buildComposerCatalog([], 'gw/gpt-5.4-codex');
-  assert.equal(matched.initialHarnessId, 'codex');
-  assert.equal(matched.initialModelId, 'gpt-5.4-codex');
-
-  const unknown = buildComposerCatalog([], 'custom-gw/claude-opus-5-9-beta');
-  assert.equal(unknown.initialHarnessId, 'claude');
-  assert.equal(unknown.initialModelId, 'custom-gw/claude-opus-5-9-beta');
-  const claude = unknown.harnesses.find((h) => h.id === 'claude');
-  assert.equal(claude?.models[0].group, '本话题已观测');
-  assert.equal(claude?.models[0].observed, true);
-  assert.equal(claude?.models[0].id, 'custom-gw/claude-opus-5-9-beta');
-});
-
-test('Harness 搜索与模型搜索分组保持分组顺序并准确过滤版本号', () => {
   const catalog = buildComposerCatalog(
     [
       { id: 'a1', harness: 'agy', provider: 'google', label: '主号 60%', status: 'ok', rev: 1 },
       { id: 'a2', harness: 'claude', provider: 'anthropic', label: '直连就绪', status: 'ok', rev: 1 },
     ],
-    null,
+    turns,
   );
   assert.equal(filterHarnesses(catalog.harnesses, 'google').length, 1);
   assert.equal(filterHarnesses(catalog.harnesses, '主号 60%')[0].id, 'agy');
   assert.equal(filterHarnesses(catalog.harnesses, '不存在的执行器').length, 0);
 
-  const agyModels = catalog.harnesses.find((h) => h.id === 'agy').models;
-  const allGroups = filterAndGroupModels(agyModels, '');
+  const observed = collectObservedModels(turns);
   assert.deepEqual(
-    allGroups.map((g) => g.group),
-    ['主力推理', '快速轻量'],
+    filterAndGroupModels(observed, '').map((g) => g.group),
+    ['本话题已运行'],
   );
-
-  const byVersion = filterAndGroupModels(agyModels, '261118');
+  const byVersion = filterAndGroupModels(observed, '261118');
   assert.equal(byVersion.length, 1);
-  assert.equal(byVersion[0].items[0].id, 'gemini-4-neon-261118');
-  assert.equal(filterAndGroupModels(agyModels, 'no-such-model').length, 0);
+  assert.equal(byVersion[0].items[0].id, 'flux/gemini-4-neon-261118');
+  assert.equal(filterAndGroupModels(observed, 'no-such-model').length, 0);
 });
 
-test('Covey 三态运行栏状态机：空闲 ↑ / 运行空草稿 ↺+■ / 运行有草稿 排队+↑ / 正在停转排队', () => {
-  // 1) 空闲无草稿：仅显示禁用的 ↑
+test('Covey 三态运行栏状态机与单停止钮去重（showStripStop / stripStopDisabled）', () => {
+  // 1) 空闲无草稿：仅显示禁用 ↑，不显示任何停止钮
   const idleEmpty = resolveComposerActionState({
     hasRunning: false,
     isStopping: false,
@@ -160,25 +147,13 @@ test('Covey 三态运行栏状态机：空闲 ↑ / 运行空草稿 ↺+■ / �
     canStopAndRecall: false,
   });
   assert.equal(idleEmpty.mode, 'idle');
+  assert.equal(idleEmpty.showRunStrip, false);
+  assert.equal(idleEmpty.showStripStop, false);
+  assert.equal(idleEmpty.showStop, false);
   assert.equal(idleEmpty.showSend, true);
   assert.equal(idleEmpty.sendDisabled, true);
-  assert.equal(idleEmpty.showStop, false);
-  assert.equal(idleEmpty.showStopRecall, false);
-  assert.equal(idleEmpty.showQueue, false);
 
-  // 2) 空闲有草稿：仅显示可用 ↑
-  const idleDraft = resolveComposerActionState({
-    hasRunning: false,
-    isStopping: false,
-    hasDraft: true,
-    sending: false,
-    canStop: false,
-    canStopAndRecall: false,
-  });
-  assert.equal(idleDraft.sendDisabled, false);
-  assert.equal(idleDraft.sendActionKind, 'normal');
-
-  // 3) 运行空草稿且有可回填原话：显示 ↺ 停并重改 + ■ 停止，不显示 ↑ 与排队
+  // 2) 运行空草稿：右下角显示 ↺ + 单个 ■，提示条不放重复停止钮（showStripStop === false）
   const runEmpty = resolveComposerActionState({
     hasRunning: true,
     isStopping: false,
@@ -189,13 +164,14 @@ test('Covey 三态运行栏状态机：空闲 ↑ / 运行空草稿 ↺+■ / �
   });
   assert.equal(runEmpty.mode, 'running_empty');
   assert.equal(runEmpty.showRunStrip, true);
+  assert.equal(runEmpty.showStripStop, false);
+  assert.equal(runEmpty.stripStopDisabled, true);
   assert.equal(runEmpty.showStop, true);
   assert.equal(runEmpty.stopDisabled, false);
   assert.equal(runEmpty.showStopRecall, true);
   assert.equal(runEmpty.showSend, false);
-  assert.equal(runEmpty.showQueue, false);
 
-  // 4) 运行有草稿：显示 排队 + ↑（补充进当前轮），隐藏 ↺ 与 ■
+  // 3) 运行有草稿且 canStop=true：右下角排队+↑，提示条放置单个可用停止钮（showStripStop=true, stripStopDisabled=false）
   const runDraft = resolveComposerActionState({
     hasRunning: true,
     isStopping: false,
@@ -205,13 +181,26 @@ test('Covey 三态运行栏状态机：空闲 ↑ / 运行空草稿 ↺+■ / �
     canStopAndRecall: true,
   });
   assert.equal(runDraft.mode, 'running_draft');
+  assert.equal(runDraft.showStripStop, true);
+  assert.equal(runDraft.stripStopDisabled, false);
+  assert.equal(runDraft.showStop, false);
   assert.equal(runDraft.showQueue, true);
   assert.equal(runDraft.showSend, true);
   assert.equal(runDraft.sendActionKind, 'steer');
-  assert.equal(runDraft.showStop, false);
-  assert.equal(runDraft.showStopRecall, false);
 
-  // 5) 正在停止中键入草稿：主发送自动转 queue，不再显示冗余排队钮
+  // 4) 运行有草稿但无有效 job_id（canStop=false）：提示条停止钮置灰
+  const runDraftNoStop = resolveComposerActionState({
+    hasRunning: true,
+    isStopping: false,
+    hasDraft: true,
+    sending: false,
+    canStop: false,
+    canStopAndRecall: false,
+  });
+  assert.equal(runDraftNoStop.showStripStop, true);
+  assert.equal(runDraftNoStop.stripStopDisabled, true);
+
+  // 5) 正在停止中键入草稿：主发送自动走 queue、隐藏冗余排队钮，提示条停止钮置灰
   const stoppingDraft = resolveComposerActionState({
     hasRunning: true,
     isStopping: true,
@@ -223,53 +212,124 @@ test('Covey 三态运行栏状态机：空闲 ↑ / 运行空草稿 ↺+■ / �
   assert.equal(stoppingDraft.mode, 'running_draft');
   assert.equal(stoppingDraft.sendActionKind, 'queue');
   assert.equal(stoppingDraft.showQueue, false);
+  assert.equal(stoppingDraft.showStripStop, true);
+  assert.equal(stoppingDraft.stripStopDisabled, true);
 
-  // 文案提示随状态准确切换
-  assert.match(
-    resolveComposerPlaceholder({ hasRunning: true, isStopping: false, openQuestionCount: 0, harnessName: 'Codex' }),
-    /Codex.*⌘Enter/,
-  );
+  // 提示条与输入框统一写 Covey，绝不靠前端猜 Harness
+  const placeholder = resolveComposerPlaceholder({
+    hasRunning: true,
+    isStopping: false,
+    openQuestionCount: 0,
+  });
+  assert.match(placeholder, /Covey 将在本轮看到/);
   assert.equal(
-    resolveComposerPlaceholder({ hasRunning: false, isStopping: false, openQuestionCount: 0, harnessName: 'Codex', compact: true }),
+    resolveComposerPlaceholder({ hasRunning: false, isStopping: false, openQuestionCount: 0, compact: true }),
     '输入发给 Covey 的话…',
   );
+  assert.equal(
+    resolveRunningStripText({ runningJobId: '502', isStopping: false, stageLabel: '读取文件' }),
+    'Covey 正在执行 #502 · 读取文件',
+  );
   assert.match(
-    resolveRunningStripText({ harnessName: 'Antigravity', runningJobId: '502', isStopping: false, stageLabel: '读取文件' }),
-    /#502 · 读取文件/,
+    resolveRunningStripText({ runningJobId: '502', isStopping: true }),
+    /正在停止任务 #502/,
   );
 });
 
-test('本地预览偏好读写外边界校验：合法字段往返保留，非法 JSON 或越界档位安全忽略', () => {
-  const storage = makeMemoryStorage();
-  saveComposerPreviewPrefs(
-    't_demo',
-    {
-      harnessId: 'claude',
-      modelId: 'claude-sonnet-4-6',
-      effortIdx: 2,
-      fast: true,
-      pinnedHarnessId: 'claude',
-      pinnedModelId: 'claude-sonnet-4-6',
-    },
-    storage,
-  );
-  assert.deepEqual(loadComposerPreviewPrefs('t_demo', storage), {
-    harnessId: 'claude',
-    modelId: 'claude-sonnet-4-6',
-    effortIdx: 2,
-    fast: true,
-    pinnedHarnessId: 'claude',
-    pinnedModelId: 'claude-sonnet-4-6',
-  });
+test('停并重改收件判定：accepted/running 保持等待与 isStopping，done/cancelled 才回填，failed/expired/uncertain 不回填', () => {
+  const baseOp = {
+    id: 'op_stop_1',
+    op_id: 'op_stop_1',
+    kind: 'stop',
+    topic_id: 'tA',
+    payload: { target_job_id: '502' },
+    state: 'accepted',
+    created_at: 100,
+    updated_at: 100,
+    rev: 1,
+  };
+  const runningTurn = {
+    id: '502',
+    job_id: 502,
+    job_key: 'jk_502',
+    topic_id: 'tA',
+    track: 0,
+    status: 'running',
+    started_at: 90,
+    rev: 1,
+  };
 
-  storage.setItem('covey.v2.composer.preview.v1:t_bad', '{not-json');
-  assert.equal(loadComposerPreviewPrefs('t_bad', storage), null);
-
-  storage.setItem(
-    'covey.v2.composer.preview.v1:t_bounds',
-    JSON.stringify({ harnessId: 'agy', effortIdx: 99, fast: 'yes' }),
+  // 1) 刚收到 HTTP 202 accepted：仍在途（hasActiveStopPageOp=true），不回填
+  assert.equal(hasActiveStopPageOp([baseOp], '502'), true);
+  assert.equal(hasActiveStopPageOp([baseOp], '999'), false);
+  assert.equal(
+    hasActiveStopPageOp([{ ...baseOp, payload: { job_id: '502' } }], '502'),
+    false,
   );
-  assert.deepEqual(loadComposerPreviewPrefs('t_bounds', storage), { harnessId: 'agy' });
+  assert.deepEqual(evaluateStopRecallOutcome(baseOp, runningTurn), { outcome: 'pending' });
+  assert.deepEqual(
+    evaluateStopRecallOutcome({ ...baseOp, state: 'running' }, runningTurn),
+    { outcome: 'pending' },
+  );
+
+  // 2) done 或轮次变 cancelled：允许回填
+  const doneRes = evaluateStopRecallOutcome({ ...baseOp, state: 'done' }, runningTurn);
+  assert.equal(doneRes.outcome, 'restore');
+  assert.equal(hasActiveStopPageOp([{ ...baseOp, state: 'done' }], '502'), false);
+
+  const cancelledRes = evaluateStopRecallOutcome(
+    undefined,
+    { ...runningTurn, status: 'cancelled' },
+  );
+  assert.equal(cancelledRes.outcome, 'restore');
+
+  // 3) failed / expired / uncertain：绝不回填并给出明确原因
+  const failedRes = evaluateStopRecallOutcome(
+    { ...baseOp, state: 'failed', message: '进程已退出' },
+    runningTurn,
+  );
+  assert.equal(failedRes.outcome, 'abort');
+  assert.equal(failedRes.tone, 'error');
+  assert.match(failedRes.notice, /进程已退出/);
+
+  const expiredRes = evaluateStopRecallOutcome({ ...baseOp, state: 'expired' }, runningTurn);
+  assert.equal(expiredRes.outcome, 'abort');
+  assert.equal(expiredRes.tone, 'warning');
+  assert.match(expiredRes.notice, /超时作废/);
+
+  const uncertainRes = evaluateStopRecallOutcome({ ...baseOp, state: 'uncertain' }, runningTurn);
+  assert.equal(uncertainRes.outcome, 'abort');
+  assert.equal(uncertainRes.tone, 'warning');
+  assert.match(uncertainRes.notice, /不确定/);
+
+  // 4) 轮次自行 done 结束：不回填
+  const selfDone = evaluateStopRecallOutcome(baseOp, { ...runningTurn, status: 'done' });
+  assert.equal(selfDone.outcome, 'abort');
+  assert.equal(selfDone.tone, 'info');
+
+  assert.equal(mergeRecalledText('', '原话'), '原话');
+  assert.equal(mergeRecalledText('新打的字', '原话'), '原话\n新打的字');
+});
+
+test('按话题内存草稿仓：切话题保留草稿、发送途中补打字不被清空、跨话题回填只写原话题', () => {
+  const drafts = new TopicDraftStore();
+  drafts.set('tA', '甲里没写完的草稿');
+  assert.equal(drafts.get('tB'), '');
+  assert.equal(drafts.get('tA'), '甲里没写完的草稿');
+
+  // 发送途中又补打了字：快照不一致时不清空
+  assert.equal(drafts.clearIfUnchanged('tA', '第一句'), false);
+  assert.equal(drafts.get('tA'), '甲里没写完的草稿');
+
+  // 内容未变时准确清空
+  assert.equal(drafts.clearIfUnchanged('tA', '甲里没写完的草稿'), true);
+  assert.equal(drafts.get('tA'), '');
+
+  // 跨话题回填只写入原话题，不污染当前所在话题
+  drafts.set('tB', '乙正在写的字');
+  drafts.restoreRecalled('tA', '甲正在跑的原话');
+  assert.equal(drafts.get('tA'), '甲正在跑的原话');
+  assert.equal(drafts.get('tB'), '乙正在写的字');
 });
 
 test('EntityStore accountIds 索引在 bootstrap 与增量 delta 下准确更新且零唤醒无关订阅', () => {
@@ -297,7 +357,6 @@ test('EntityStore accountIds 索引在 bootstrap 与增量 delta 下准确更新
   assert.equal(accountIndexHits, 1);
   const deskBefore = deskIndexHits;
 
-  // 增量新增 account 仅更新 index:accounts，不触碰 index:desk
   store.applyDelta({
     t: 'delta',
     generation: 'gen-acc-1',
@@ -314,7 +373,6 @@ test('EntityStore accountIds 索引在 bootstrap 与增量 delta 下准确更新
   assert.equal(accountIndexHits, 2);
   assert.equal(deskIndexHits, deskBefore);
 
-  // 非结构字段更新（仅改 label/status）不重算 index:accounts
   store.applyDelta({
     t: 'delta',
     generation: 'gen-acc-1',

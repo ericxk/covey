@@ -1,12 +1,25 @@
 /* Covey 2.0 聊天框组件样式：全部收进 @layer components，仅引用 --v2-* 令牌。 */
 @layer components {
+  /* 短对话贴底舞台：补齐主内容区剩余视口高度，让聊天框自然停在底部 */
+  .v2-topic-stage {
+    min-height: calc(100dvh - 86px);
+  }
+
+  @media (min-width: 768px) {
+    .v2-topic-stage {
+      min-height: calc(100dvh - 78px);
+    }
+  }
+
+  /* 贴底悬停底座：抵消主滚动区 py-5 的 20px 下内边距，消除长对话滚动底部透缝 */
   .v2-comp-dock {
     position: sticky;
-    bottom: 0;
+    bottom: -20px;
     z-index: var(--v2-z-sticky);
     margin-top: auto;
+    margin-bottom: -20px;
     padding-top: 10px;
-    padding-bottom: max(12px, var(--v2-sa-b));
+    padding-bottom: calc(20px + max(12px, var(--v2-sa-b)));
     background: linear-gradient(
       to bottom,
       transparent 0%,
@@ -113,6 +126,13 @@
     border-color: var(--v2-line);
   }
 
+  .v2-comp-model-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .v2-comp-harness-badge {
     width: 16px;
     height: 16px;
@@ -123,6 +143,29 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex: none;
+  }
+
+  .v2-comp-harness-badge[data-default='true'] {
+    background-color: var(--v2-inset);
+    color: var(--v2-ink-2);
+    border: 1px solid var(--v2-line-strong);
+  }
+
+  /* 本页预览显式角标（桌面与手机底栏均常显） */
+  .v2-comp-preview-tag {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: var(--v2-r-pill);
+    border: 1px solid var(--v2-warn-line);
+    background-color: var(--v2-warn-tint);
+    color: var(--v2-warn-ink);
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
     flex: none;
   }
 
@@ -328,7 +371,7 @@
       margin-left: -6px;
       margin-right: -6px;
       padding-top: 8px;
-      padding-bottom: max(10px, var(--v2-sa-b));
+      padding-bottom: calc(20px + max(10px, var(--v2-sa-b)));
     }
 
     .v2-comp-subtray {
@@ -384,14 +427,7 @@
     }
 
     .v2-comp-model-name {
-      max-width: 140px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-
-    .v2-comp-box[data-composer-mode='running_draft'] .v2-comp-model-name {
-      max-width: 114px;
+      flex: 1 1 auto;
     }
 
     .v2-comp-act {

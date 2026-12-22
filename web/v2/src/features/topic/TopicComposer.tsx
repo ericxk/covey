@@ -1,32 +1,22 @@
 /**
- * Covey 2.0 升级版聊天框（TopicComposer）：
- * 1) 底栏独立 Harness 胶囊（带实时账号可用状态与网关额度摘要、设为默认预览）；
- * 2) 合体「模型 + 5 档温感思考强度滑块」胶囊（底栏颜色随档位跳变，弹层首屏滑块+极速+默认，顶卡原地翻页进入 ‹ 选择模型）；
- * 3) Covey 三态运行动作栏（空闲 ↑ / 运行无草稿 ↺ 停并重改 + ■ 停止 / 运行有草稿 排队 + ↑ 补充进本轮）；
- * 4) 手机 390px 两态收放（未聚焦单行胶囊、聚焦二行且 Harness 缩纯图标）与全宽贴底抽屉。
+ * Covey 2.0 聊天框主组件（TopicComposer）：
+ * - 底栏默认只展示真实配置（本话题观测模型，无模型写「沿用当前配置」，无强度数据时不亮档位）；
+ * - 本页预览不写 localStorage，换话题或刷新即回真实值，选了预览时在底栏胶囊直接标「预览」；
+ * - 三态运行栏（空闲 ↑ / 运行空草稿 ↺ 停并重改 + ■ 停止 / 运行有草稿 提示条单停止钮 + 排队 + ↑）；
+ * - 按话题保存草稿，发送途中不清空新打的字，手机 390px 收起态点 ■ 不弹键盘。
  */
 import * as React from 'react';
 import {
   AlertTriangle,
   ArrowUp,
-  Check,
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ExternalLink,
-  Info,
   Loader2,
-  Pin,
-  RefreshCw,
   RotateCcw,
-  Search,
   Square,
   Zap,
 } from 'lucide-react';
-import { toast } from 'sonner';
 import type { AccountEntity, TurnEntity } from '@v2/shared';
 import {
-  Badge,
   cn,
   Drawer,
   DrawerContent,
@@ -39,21 +29,19 @@ import {
 import { useImeGuard } from '../runtime/sharedHelpers';
 import {
   buildComposerCatalog,
-  CAPABILITY_DOT_VARS,
   clampEffortIndex,
   EFFORT_LEVELS,
   filterAndGroupModels,
   filterHarnesses,
   getEffortSpec,
-  loadComposerPreviewPrefs,
   resolveComposerActionState,
   resolveComposerPlaceholder,
-  resolveLatestObservedModel,
   resolveRunningStripText,
-  saveComposerPreviewPrefs,
   type ComposerHarnessOption,
   type ComposerModelOption,
 } from './composerLogic';
+import { topicDraftStore, useTopicDraft } from './composerDrafts';
+import { ComposerHarnessPanel, ComposerModelPanel, statusDotClass } from './ComposerPanels';
 import './composer.css';
 
 export interface TopicComposerProps {
@@ -69,10 +57,11 @@ export interface TopicComposerProps {
   canStopAndRecall: boolean;
   openQuestionCount: number;
   sending: boolean;
+  recallFocusSeq: number;
   oldPageUrl?: string | null;
-  onSend: (text: string, delivery?: 'steer' | 'queue') => Promise<boolean>;
+  onSend: (originTopicId: string, text: string, delivery?: 'steer' | 'queue') => Promise<boolean>;
   onStop: () => Promise<boolean>;
-  onStopAndRecall: () => Promise<string | null>;
+  onStopAndRecall: () => Promise<void>;
 }
 
 type OpenOverlay = null | 'harness' | 'model';
@@ -97,13 +86,6 @@ function useIsMobileViewport(): boolean {
   return mobile;
 }
 
-function statusDotClass(availability: ComposerHarnessOption['availability']): string {
-  if (availability === 'available') return 'bg-ok';
-  if (availability === 'degraded') return 'bg-warn';
-  if (availability === 'offline') return 'bg-err';
-  return 'bg-line-strong';
-}
-
 export function TopicComposer({
   topicId,
   projectTitle,
@@ -117,6 +99,7 @@ export function TopicComposer({
   canStopAndRecall,
   openQuestionCount,
   sending,
+  recallFocusSeq,
   oldPageUrl,
   onSend,
   onStop,
@@ -124,107 +107,72 @@ export function TopicComposer({
 }: TopicComposerProps): React.ReactElement {
   const ime = useImeGuard();
   const isMobile = useIsMobileViewport();
+  const [inputText, setInputText] = useTopicDraft(topicId);
 
-  const observedModel = React.useMemo(() => resolveLatestObservedModel(turns), [turns]);
   const catalog = React.useMemo(
-    () => buildComposerCatalog(accounts, observedModel),
-    [accounts, observedModel],
+    () => buildComposerCatalog(accounts, turns),
+    [accounts, turns],
   );
 
-  const [inputText, setInputText] = React.useState('');
   const [openPop, setOpenPop] = React.useState<OpenOverlay>(null);
   const [modelView, setModelView] = React.useState<ModelPanelView>('effort');
   const [harnessQuery, setHarnessQuery] = React.useState('');
   const [modelQuery, setModelQuery] = React.useState('');
   const [mobileExpanded, setMobileExpanded] = React.useState(false);
-  const [refreshSpin, setRefreshSpin] = React.useState(false);
-  const [recalling, setRecalling] = React.useState(false);
+  const [recallingBusy, setRecallingBusy] = React.useState(false);
 
-  const [harnessId, setHarnessId] = React.useState<string>(catalog.initialHarnessId);
-  const [modelId, setModelId] = React.useState<string>(catalog.initialModelId);
-  const [effortIdx, setEffortIdx] = React.useState<number>(catalog.initialEffortIdx);
-  const [fastMode, setFastMode] = React.useState<boolean>(false);
-  const [pinnedHarnessId, setPinnedHarnessId] = React.useState<string | null>(null);
-  const [pinnedModelId, setPinnedModelId] = React.useState<string | null>(null);
-  const [userTouchedConfig, setUserTouchedConfig] = React.useState(false);
+  // 本页预览态仅存内存，换话题或刷新页面立即回到真实值，绝不写 localStorage
+  const [previewHarnessId, setPreviewHarnessId] = React.useState<string | null>(null);
+  const [previewModelId, setPreviewModelId] = React.useState<string | null>(null);
+  const [previewEffortIdx, setPreviewEffortIdx] = React.useState<number | null>(null);
+  const [previewFastMode, setPreviewFastMode] = React.useState(false);
 
   const composerRef = React.useRef<HTMLDivElement | null>(null);
   const boxRef = React.useRef<HTMLFormElement | null>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
-  const refreshTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
-  const catalogInitRef = React.useRef({
-    harnessId: catalog.initialHarnessId,
-    modelId: catalog.initialModelId,
-    effortIdx: catalog.initialEffortIdx,
-  });
-  catalogInitRef.current = {
-    harnessId: catalog.initialHarnessId,
-    modelId: catalog.initialModelId,
-    effortIdx: catalog.initialEffortIdx,
-  };
+  const activeTopicIdRef = React.useRef(topicId);
+  activeTopicIdRef.current = topicId;
 
-  // 切换话题时恢复本地预览偏好（若无则对齐最新观测模型），并重置草稿与弹层
+  // 切话题时重置弹层与本页预览态，但保留各话题独立草稿
   React.useEffect(() => {
-    setInputText('');
     setOpenPop(null);
     setModelView('effort');
     setHarnessQuery('');
     setModelQuery('');
     setMobileExpanded(false);
-
-    const init = catalogInitRef.current;
-    const saved = loadComposerPreviewPrefs(topicId);
-    if (saved) {
-      setHarnessId(saved.harnessId ?? init.harnessId);
-      setModelId(saved.modelId ?? init.modelId);
-      setEffortIdx(saved.effortIdx ?? init.effortIdx);
-      setFastMode(Boolean(saved.fast));
-      setPinnedHarnessId(saved.pinnedHarnessId ?? null);
-      setPinnedModelId(saved.pinnedModelId ?? null);
-      setUserTouchedConfig(Boolean(saved.harnessId || saved.modelId));
-    } else {
-      setHarnessId(init.harnessId);
-      setModelId(init.modelId);
-      setEffortIdx(init.effortIdx);
-      setFastMode(false);
-      setPinnedHarnessId(null);
-      setPinnedModelId(null);
-      setUserTouchedConfig(false);
-    }
+    setPreviewHarnessId(null);
+    setPreviewModelId(null);
+    setPreviewEffortIdx(null);
+    setPreviewFastMode(false);
   }, [topicId]);
 
-  // 轮次异步拉回后若用户尚未手动调过预览配置，自动对齐话题观测到的真实模型
+  // 停并重改在当前话题落定回填后，展开并聚焦输入框
   React.useEffect(() => {
-    if (userTouchedConfig) return;
-    setHarnessId(catalog.initialHarnessId);
-    setModelId(catalog.initialModelId);
-    setEffortIdx(catalog.initialEffortIdx);
-  }, [
-    catalog.initialEffortIdx,
-    catalog.initialHarnessId,
-    catalog.initialModelId,
-    userTouchedConfig,
-  ]);
+    if (recallFocusSeq <= 0) return;
+    setMobileExpanded(true);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, [recallFocusSeq]);
 
-  React.useEffect(
-    () => () => {
-      if (refreshTimerRef.current !== null) clearTimeout(refreshTimerRef.current);
-    },
-    [],
+  const previewHarness = React.useMemo<ComposerHarnessOption | null>(
+    () => (previewHarnessId ? catalog.harnesses.find((h) => h.id === previewHarnessId) ?? null : null),
+    [catalog.harnesses, previewHarnessId],
   );
 
-  const activeHarness = React.useMemo<ComposerHarnessOption>(
-    () => catalog.harnesses.find((h) => h.id === harnessId) ?? catalog.harnesses[0],
-    [catalog.harnesses, harnessId],
-  );
+  const displayModel = React.useMemo<ComposerModelOption | null>(() => {
+    if (previewModelId) {
+      const hit = catalog.observedModels.find((m) => m.id === previewModelId);
+      if (hit) return hit;
+    }
+    return catalog.latestObservedModel;
+  }, [catalog.latestObservedModel, catalog.observedModels, previewModelId]);
 
-  const activeModel = React.useMemo<ComposerModelOption>(
-    () => activeHarness.models.find((m) => m.id === modelId) ?? activeHarness.models[0],
-    [activeHarness, modelId],
+  const activeEffort = previewEffortIdx !== null ? getEffortSpec(previewEffortIdx) : null;
+  const hasModelPreview = Boolean(
+    (previewModelId && previewModelId !== catalog.latestObservedModel?.id) ||
+      previewEffortIdx !== null ||
+      previewFastMode,
   );
-
-  const safeEffortIdx = clampEffortIndex(effortIdx, activeModel.supportedLevels);
-  const activeEffort = getEffortSpec(safeEffortIdx);
+  const hasAnyPreview = Boolean(previewHarness || hasModelPreview);
 
   const hasDraft = inputText.trim().length > 0;
   const isMobileCollapsed = isMobile && !mobileExpanded && !hasDraft && openPop === null;
@@ -235,50 +183,13 @@ export function TopicComposer({
         hasRunning,
         isStopping,
         hasDraft,
-        sending: sending || recalling,
+        sending: sending || recallingBusy,
         canStop,
         canStopAndRecall,
       }),
-    [canStop, canStopAndRecall, hasDraft, hasRunning, isStopping, recalling, sending],
+    [canStop, canStopAndRecall, hasDraft, hasRunning, isStopping, recallingBusy, sending],
   );
 
-  const persistPreview = React.useCallback(
-    (patch: {
-      harnessId?: string;
-      modelId?: string;
-      effortIdx?: number;
-      fast?: boolean;
-      pinnedHarnessId?: string | null;
-      pinnedModelId?: string | null;
-    }) => {
-      const nextHarness = patch.harnessId ?? activeHarness.id;
-      const nextModel = patch.modelId ?? activeModel.id;
-      const nextEffort = patch.effortIdx ?? safeEffortIdx;
-      const nextFast = patch.fast ?? fastMode;
-      const nextPinH =
-        patch.pinnedHarnessId !== undefined ? patch.pinnedHarnessId : pinnedHarnessId;
-      const nextPinM = patch.pinnedModelId !== undefined ? patch.pinnedModelId : pinnedModelId;
-      saveComposerPreviewPrefs(topicId, {
-        harnessId: nextHarness,
-        modelId: nextModel,
-        effortIdx: nextEffort,
-        fast: nextFast,
-        ...(nextPinH ? { pinnedHarnessId: nextPinH } : {}),
-        ...(nextPinM ? { pinnedModelId: nextPinM } : {}),
-      });
-    },
-    [
-      activeHarness.id,
-      activeModel.id,
-      fastMode,
-      pinnedHarnessId,
-      pinnedModelId,
-      safeEffortIdx,
-      topicId,
-    ],
-  );
-
-  // 自动调节输入盒高度（手机收起态锁定单行 26px，展开态 1 行起最高 168px）
   React.useLayoutEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -290,7 +201,6 @@ export function TopicComposer({
     el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
   }, [inputText, isMobileCollapsed]);
 
-  // 手机端点击聊天框外部且无草稿/无弹层时收起回单行胶囊
   React.useEffect(() => {
     if (!isMobile || !mobileExpanded || hasDraft || openPop !== null) return undefined;
     const onPointerDown = (e: PointerEvent): void => {
@@ -318,98 +228,28 @@ export function TopicComposer({
     setOpenPop((cur) => (cur === which ? null : cur));
   }, []);
 
-  const handleSelectHarness = (nextHarness: ComposerHarnessOption): void => {
-    const nextModel = nextHarness.models[0];
-    setUserTouchedConfig(true);
-    setHarnessId(nextHarness.id);
-    setModelId(nextModel.id);
-    setEffortIdx(nextModel.defaultEffortIdx);
-    persistPreview({
-      harnessId: nextHarness.id,
-      modelId: nextModel.id,
-      effortIdx: nextModel.defaultEffortIdx,
-    });
-    setOpenPop(null);
-  };
-
-  const handleSelectModel = (nextModel: ComposerModelOption): void => {
-    const nextEffort = clampEffortIndex(safeEffortIdx, nextModel.supportedLevels);
-    setUserTouchedConfig(true);
-    setModelId(nextModel.id);
-    setEffortIdx(nextEffort);
-    persistPreview({ modelId: nextModel.id, effortIdx: nextEffort });
-    setModelView('effort');
-  };
-
-  const handleSelectEffort = (idx: number): void => {
-    if (idx >= activeModel.supportedLevels) return;
-    const clamped = clampEffortIndex(idx, activeModel.supportedLevels);
-    setUserTouchedConfig(true);
-    setEffortIdx(clamped);
-    persistPreview({ effortIdx: clamped });
-  };
-
-  const handleToggleFast = (): void => {
-    const next = !fastMode;
-    setUserTouchedConfig(true);
-    setFastMode(next);
-    persistPreview({ fast: next });
-  };
-
-  const handlePinHarness = (): void => {
-    const next = pinnedHarnessId === activeHarness.id ? null : activeHarness.id;
-    setPinnedHarnessId(next);
-    persistPreview({ pinnedHarnessId: next });
-    toast.info(
-      next
-        ? `已在本页标记 ${activeHarness.name} 为预览默认；直连写入待接入，服务端默认配置未改`
-        : '已取消本页默认 Harness 预览标记',
-    );
-  };
-
-  const handlePinModel = (): void => {
-    const next = pinnedModelId === activeModel.id ? null : activeModel.id;
-    setPinnedModelId(next);
-    persistPreview({ pinnedModelId: next });
-    toast.info(
-      next
-        ? `已在本页标记 ${activeModel.name} 为预览默认；直连写入待接入，服务端默认配置未改`
-        : '已取消本页默认模型预览标记',
-    );
-  };
-
-  const handleRefreshCatalog = (): void => {
-    setRefreshSpin(true);
-    if (refreshTimerRef.current !== null) clearTimeout(refreshTimerRef.current);
-    refreshTimerRef.current = setTimeout(() => {
-      setRefreshSpin(false);
-    }, 450);
-    toast.info('直连模型目录刷新接口待接入，当前展示参考目录与本话题已观测模型');
-  };
-
   const submitDraft = async (mode: 'normal' | 'steer' | 'queue'): Promise<void> => {
-    const clean = inputText.trim();
-    if (!clean || sending || recalling) return;
+    const originTopicId = topicId;
+    const rawSnapshot = inputText;
+    const clean = rawSnapshot.trim();
+    if (!clean || sending || recallingBusy) return;
     const delivery = hasRunning ? (mode === 'queue' ? 'queue' : 'steer') : undefined;
-    const ok = await onSend(clean, delivery);
-    if (ok) {
-      setInputText('');
-      if (isMobile) setMobileExpanded(false);
+    const ok = await onSend(originTopicId, clean, delivery);
+    if (!ok) return;
+    // 只在原话题草稿内容仍与发送瞬间一致时清空，避免误清发送途中新打的字或别的话题草稿
+    const cleared = topicDraftStore.clearIfUnchanged(originTopicId, rawSnapshot);
+    if (cleared && isMobile && activeTopicIdRef.current === originTopicId) {
+      setMobileExpanded(false);
     }
   };
 
   const handleRecallClick = async (): Promise<void> => {
-    if (recalling || actionState.stopRecallDisabled) return;
-    setRecalling(true);
+    if (recallingBusy || actionState.stopRecallDisabled) return;
+    setRecallingBusy(true);
     try {
-      const text = await onStopAndRecall();
-      if (text) {
-        setInputText((cur) => (cur.trim() ? `${text}\n${cur}` : text));
-        setMobileExpanded(true);
-        requestAnimationFrame(() => textareaRef.current?.focus());
-      }
+      await onStopAndRecall();
     } finally {
-      setRecalling(false);
+      setRecallingBusy(false);
     }
   };
 
@@ -418,8 +258,8 @@ export function TopicComposer({
     [catalog.harnesses, harnessQuery],
   );
   const groupedModels = React.useMemo(
-    () => filterAndGroupModels(activeHarness.models, modelQuery),
-    [activeHarness.models, modelQuery],
+    () => filterAndGroupModels(catalog.observedModels, modelQuery),
+    [catalog.observedModels, modelQuery],
   );
   const filteredModelCount = React.useMemo(
     () => groupedModels.reduce((sum, g) => sum + g.items.length, 0),
@@ -430,470 +270,106 @@ export function TopicComposer({
     hasRunning,
     isStopping,
     openQuestionCount,
-    harnessName: activeHarness.name,
     compact: isMobile,
   });
   const runStripText = resolveRunningStripText({
-    harnessName: activeHarness.name,
     runningJobId,
     isStopping,
     stageLabel: runningStageLabel,
   });
 
-  // ── 弹层内部视图（桌面 Popover 与手机贴底 Drawer 共用同一份内容） ──────────────
-
-  const syncModeNotice = (
-    <div
-      data-composer-sync-notice="local_preview"
-      className="flex items-center justify-between gap-2 rounded-ctl border border-line bg-page px-2.5 py-1.5 text-[11.5px] text-ink-3"
-    >
-      <span className="inline-flex min-w-0 items-center gap-1.5">
-        <Info className="size-3.5 shrink-0 text-ink-3" />
-        <span>仅本页预览 · 直连切换待接入</span>
-      </span>
-      {oldPageUrl ? (
-        <a
-          href={oldPageUrl}
-          target="_blank"
-          rel="noreferrer"
-          className="v2-focus inline-flex shrink-0 items-center gap-0.5 font-medium text-brand-ink no-underline hover:underline"
-        >
-          <span>旧页面</span>
-          <ExternalLink className="size-3" />
-        </a>
-      ) : null}
-    </div>
-  );
-
   const harnessPanel = (
-    <div data-composer-panel="harness" className="flex flex-col gap-2.5">
-      <div className="flex items-center justify-between gap-2 px-1">
-        <span className="text-[13.5px] font-semibold text-ink">选择 Harness</span>
-        {catalog.hasLiveAccounts ? (
-          <Badge tone={catalog.availableCount > 0 ? 'ok' : 'warn'}>
-            <span
-              className={cn(
-                'size-1.5 rounded-full',
-                catalog.availableCount > 0 ? 'bg-ok' : 'bg-warn',
-              )}
-            />
-            <span>{catalog.availableCount} 个可用</span>
-          </Badge>
-        ) : (
-          <Badge tone="neutral">
-            <span>参考目录 · {catalog.harnesses.length} 个</span>
-          </Badge>
-        )}
-      </div>
-
-      <div className="relative">
-        <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-ink-3" />
-        <input
-          type="text"
-          value={harnessQuery}
-          onChange={(e) => setHarnessQuery(e.target.value)}
-          onCompositionStart={ime.onCompositionStart}
-          onCompositionEnd={ime.onCompositionEnd}
-          data-harness-search="true"
-          placeholder="搜索 Harness 或供应商…"
-          className="v2-focus h-8.5 w-full rounded-full border border-line bg-field pr-3 pl-8.5 text-[13px] text-ink outline-none placeholder:text-placeholder pointer-coarse:h-10 pointer-coarse:text-[16px]"
-        />
-      </div>
-
-      <div className="flex max-h-[240px] flex-col gap-1 overflow-y-auto">
-        {filteredHarnesses.length === 0 ? (
-          <div className="flex flex-col items-center gap-2 rounded-ctl border border-line bg-page px-3 py-5 text-center text-[12.5px] text-ink-3">
-            <span>没有匹配的 Harness</span>
-            <button
-              type="button"
-              onClick={() => setHarnessQuery('')}
-              className="v2-focus cursor-pointer rounded-full border border-line bg-surface px-3 py-1 text-[12px] font-medium text-ink hover:bg-hover"
-            >
-              清空搜索
-            </button>
-          </div>
-        ) : (
-          filteredHarnesses.map((h) => {
-            const selected = h.id === activeHarness.id;
-            const pinned = h.id === pinnedHarnessId;
-            return (
-              <button
-                key={h.id}
-                type="button"
-                data-harness-option={h.id}
-                aria-pressed={selected}
-                onClick={() => handleSelectHarness(h)}
-                className={cn(
-                  'v2-comp-pop-item v2-focus flex w-full cursor-pointer items-center gap-2.5 rounded-[13px] border px-2.5 py-2 text-left transition-colors',
-                  selected
-                    ? 'border-line-strong bg-page'
-                    : 'border-transparent bg-transparent hover:bg-hover',
-                )}
-              >
-                <span
-                  style={{ backgroundColor: `var(${h.badgeVar})` }}
-                  className="inline-flex size-7.5 shrink-0 items-center justify-center rounded-[9px] text-[12.5px] font-semibold text-brand-fg"
-                >
-                  {h.icon}
-                </span>
-                <span className="min-w-0 flex-1">
-                  <span className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
-                    <span className="truncate">{h.name}</span>
-                    {pinned ? <Badge tone="neutral">默认预览</Badge> : null}
-                  </span>
-                  <span className="mt-0.5 block truncate text-[11.5px] text-ink-3">
-                    {h.gatewaySummary}
-                  </span>
-                </span>
-                {selected ? (
-                  <Check className="size-4 shrink-0 text-brand-ink" />
-                ) : (
-                  <span
-                    className={cn('size-2 shrink-0 rounded-full', statusDotClass(h.availability))}
-                    aria-label={h.availability}
-                  />
-                )}
-              </button>
-            );
-          })
-        )}
-      </div>
-
-      <div className="flex flex-col gap-0.5 border-t border-line pt-2">
-        <button
-          type="button"
-          data-composer-pin-harness="true"
-          title={projectTitle ? `设为「${projectTitle}」默认 Harness` : '设为默认 Harness'}
-          onClick={handlePinHarness}
-          className="v2-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] border-0 bg-transparent px-2 py-1.5 text-left text-[12.5px] text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
-        >
-          <span className="truncate">{projectTitle ? '设为本专项默认 Harness' : '设为默认 Harness'}</span>
-          <Badge tone={pinnedHarnessId === activeHarness.id ? 'brand' : 'neutral'}>
-            {activeHarness.name}
-          </Badge>
-        </button>
-
-        {oldPageUrl ? (
-          <a
-            href={oldPageUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="v2-focus flex w-full items-center justify-between gap-2 rounded-[10px] px-2 py-1.5 text-[12.5px] text-ink-2 no-underline hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
-          >
-            <span>账号与额度明细</span>
-            <ChevronRight className="size-3.5 text-ink-3" />
-          </a>
-        ) : (
-          <button
-            type="button"
-            onClick={() => toast.info('账号与额度明细页将在后续批次接入直连工作台')}
-            className="v2-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] border-0 bg-transparent px-2 py-1.5 text-[12.5px] text-ink-2 hover:bg-hover hover:text-ink pointer-coarse:min-h-(--v2-hit)"
-          >
-            <span>账号与额度明细</span>
-            <ChevronRight className="size-3.5 text-ink-3" />
-          </button>
-        )}
-      </div>
-
-      {syncModeNotice}
-    </div>
+    <ComposerHarnessPanel
+      catalog={catalog}
+      filteredHarnesses={filteredHarnesses}
+      previewHarnessId={previewHarnessId}
+      query={harnessQuery}
+      oldPageUrl={oldPageUrl}
+      onQueryChange={setHarnessQuery}
+      onSelectHarness={(h) => {
+        setPreviewHarnessId(h.id);
+        setOpenPop(null);
+      }}
+      onResetPreview={() => {
+        setPreviewHarnessId(null);
+        setOpenPop(null);
+      }}
+      onCompositionStart={ime.onCompositionStart}
+      onCompositionEnd={ime.onCompositionEnd}
+    />
   );
 
-  const modelPanel =
-    modelView === 'effort' ? (
-      <div data-composer-panel="model-effort" className="flex flex-col gap-3">
-        {/* 顶卡：当前模型信息 + 原地切入 ‹ 选择模型 + 极速开关 + 固定默认 */}
-        <div className="flex items-center gap-2.5 rounded-[14px] border border-line bg-page p-2.5">
-          <span
-            style={{ backgroundColor: `var(${activeHarness.badgeVar})` }}
-            className="inline-flex size-7.5 shrink-0 items-center justify-center rounded-[9px] text-[12.5px] font-semibold text-brand-fg"
-          >
-            {activeHarness.icon}
-          </span>
-
-          <button
-            type="button"
-            data-open-model-list="true"
-            onClick={() => {
-              setModelQuery('');
-              setModelView('list');
-            }}
-            className="v2-focus group min-w-0 flex-1 cursor-pointer border-0 bg-transparent p-0 text-left"
-          >
-            <div className="flex items-center gap-1 text-[13.5px] font-semibold text-ink group-hover:underline">
-              <span className="truncate">{activeModel.name}</span>
-              <ChevronRight className="size-3.5 shrink-0 text-ink-3" />
-            </div>
-            <div className="truncate text-[11.5px] text-ink-3">
-              {activeHarness.name} · 切换模型
-            </div>
-          </button>
-
-          <button
-            type="button"
-            aria-label="极速模式"
-            aria-pressed={fastMode}
-            data-composer-fast-toggle="true"
-            title={fastMode ? '已开启极速模式（点击关闭）' : '极速模式（降低思考延迟）'}
-            onClick={handleToggleFast}
-            className={cn(
-              'v2-focus v2-hit inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors',
-              fastMode
-                ? 'border-warn-line bg-warn-tint text-warn-ink'
-                : 'border-transparent bg-transparent text-ink-3 hover:bg-hover hover:text-ink',
-            )}
-          >
-            <Zap className={cn('size-4', fastMode && 'fill-current')} />
-          </button>
-
-          <button
-            type="button"
-            aria-label="固定默认模型"
-            aria-pressed={pinnedModelId === activeModel.id}
-            data-composer-pin-model="true"
-            title={
-              pinnedModelId === activeModel.id
-                ? '已标记为本页预览默认（点击取消）'
-                : '设为默认模型（本页预览）'
-            }
-            onClick={handlePinModel}
-            className={cn(
-              'v2-focus v2-hit inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full border transition-colors',
-              pinnedModelId === activeModel.id
-                ? 'border-brand-line bg-brand-tint text-brand-ink'
-                : 'border-transparent bg-transparent text-ink-3 hover:bg-hover hover:text-ink',
-            )}
-          >
-            <Pin className="size-4" />
-          </button>
-        </div>
-
-        {/* 5 档温感思考强度滑块 */}
-        <div className="flex flex-col gap-2 px-1">
-          <div className="flex items-center justify-between gap-2 text-[12.5px]">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
-              <span>思考强度</span>
-              <span
-                className="v2-eff-tag"
-                data-effort={activeEffort.key}
-                data-effort-pop-tag="true"
-              >
-                <span className="v2-eff-tag-dot" aria-hidden="true" />
-                <span>{activeEffort.label}</span>
-              </span>
-            </span>
-            <span className="text-[11.5px] text-ink-3">
-              {safeEffortIdx === activeModel.defaultEffortIdx ? '✓ 推荐档位' : '自定义档位'}
-            </span>
-          </div>
-
-          <div
-            role="radiogroup"
-            aria-label="思考强度档位"
-            data-effort-slider="true"
-            data-effort={activeEffort.key}
-            onKeyDown={(e) => {
-              if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-                e.preventDefault();
-                handleSelectEffort(Math.min(activeModel.supportedLevels - 1, safeEffortIdx + 1));
-              } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-                e.preventDefault();
-                handleSelectEffort(Math.max(0, safeEffortIdx - 1));
-              }
-            }}
-            className="v2-eff-track"
-          >
-            <div
-              className="v2-eff-fill"
-              style={{ width: `calc(${activeEffort.pct}% - 3px)` }}
-              aria-hidden="true"
-            />
-            {EFFORT_LEVELS.map((spec) => {
-              const supported = spec.index < activeModel.supportedLevels;
-              const isCurrent = spec.index === safeEffortIdx;
-              const state = isCurrent
-                ? 'current'
-                : spec.index < safeEffortIdx
-                  ? 'active'
-                  : 'inactive';
-              return (
-                <button
-                  key={spec.key}
-                  type="button"
-                  role="radio"
-                  aria-checked={isCurrent}
-                  aria-label={spec.label}
-                  disabled={!supported}
-                  data-effort-stop={spec.key}
-                  data-state={state}
-                  onClick={() => handleSelectEffort(spec.index)}
-                  className="v2-eff-stop v2-focus"
-                >
-                  <span className="v2-eff-stop-dot" aria-hidden="true" />
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="grid grid-cols-5 text-center text-[11.5px] text-ink-3">
-            {EFFORT_LEVELS.map((spec) => {
-              const supported = spec.index < activeModel.supportedLevels;
-              const isCurrent = spec.index === safeEffortIdx;
-              return (
-                <span
-                  key={spec.key}
-                  className={cn(
-                    isCurrent && 'font-semibold text-ink',
-                    !supported && 'opacity-35',
-                  )}
-                >
-                  {spec.label}
-                </span>
-              );
-            })}
-          </div>
-
-          <p className="m-0 pt-0.5 text-[11.5px] leading-snug text-ink-3">{activeEffort.hint}</p>
-        </div>
-
-        {syncModeNotice}
-      </div>
-    ) : (
-      /* 二级视图：同一弹层内原地翻页 ‹ 选择模型 */
-      <div data-composer-panel="model-list" className="flex flex-col gap-2.5">
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <button
-            type="button"
-            data-back-to-effort="true"
-            onClick={() => setModelView('effort')}
-            className="v2-focus inline-flex cursor-pointer items-center gap-1 rounded-[8px] border-0 bg-transparent px-1 py-1 text-[13.5px] font-semibold text-ink hover:bg-hover pointer-coarse:min-h-(--v2-hit)"
-          >
-            <ChevronLeft className="size-4" />
-            <span>选择模型</span>
-          </button>
-
-          <div className="flex items-center gap-1.5">
-            <Badge tone="neutral">
-              {activeHarness.name} · {filteredModelCount} 个
-            </Badge>
-            <button
-              type="button"
-              aria-label="刷新模型目录"
-              data-refresh-models="true"
-              title="刷新模型目录"
-              onClick={handleRefreshCatalog}
-              className="v2-focus v2-hit inline-flex size-7 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-2 hover:bg-hover hover:text-ink"
-            >
-              <RefreshCw className={cn('size-3.5', refreshSpin && 'v2-spin')} />
-            </button>
-          </div>
-        </div>
-
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-ink-3" />
-          <input
-            type="text"
-            value={modelQuery}
-            onChange={(e) => setModelQuery(e.target.value)}
-            onCompositionStart={ime.onCompositionStart}
-            onCompositionEnd={ime.onCompositionEnd}
-            data-model-search="true"
-            placeholder="搜索模型名称或版本号…"
-            className="v2-focus h-8.5 w-full rounded-full border border-line bg-field pr-3 pl-8.5 text-[13px] text-ink outline-none placeholder:text-placeholder pointer-coarse:h-10 pointer-coarse:text-[16px]"
-          />
-        </div>
-
-        <div className="flex max-h-[260px] flex-col gap-1 overflow-y-auto">
-          {groupedModels.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-ctl border border-line bg-page px-3 py-5 text-center text-[12.5px] text-ink-3">
-              <span>没有匹配的模型</span>
-              <button
-                type="button"
-                onClick={() => setModelQuery('')}
-                className="v2-focus cursor-pointer rounded-full border border-line bg-surface px-3 py-1 text-[12px] font-medium text-ink hover:bg-hover"
-              >
-                清空搜索
-              </button>
-            </div>
-          ) : (
-            groupedModels.map((group) => (
-              <div key={group.group} className="flex flex-col gap-0.5">
-                <div className="px-2 pt-1.5 pb-0.5 text-[11px] font-medium text-ink-3">
-                  {group.group}
-                </div>
-                {group.items.map((m) => {
-                  const selected = m.id === activeModel.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      data-model-option={m.id}
-                      aria-pressed={selected}
-                      onClick={() => handleSelectModel(m)}
-                      className={cn(
-                        'v2-comp-pop-item v2-focus flex w-full cursor-pointer items-center justify-between gap-2 rounded-[13px] border px-2.5 py-2 text-left transition-colors',
-                        selected
-                          ? 'border-line-strong bg-page'
-                          : 'border-transparent bg-transparent hover:bg-hover',
-                      )}
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-1.5 text-[13px] font-semibold text-ink">
-                          <span className="truncate">{m.name}</span>
-                          {m.tag ? <Badge tone="neutral">{m.tag}</Badge> : null}
-                        </span>
-                        <span className="mt-0.5 flex items-center gap-1.5 font-mono text-[11.5px] text-ink-3">
-                          <span className="truncate">{m.id}</span>
-                          <span
-                            className="inline-flex shrink-0 items-center gap-[3px]"
-                            title={`支持 ${m.supportedLevels} 档思考强度`}
-                            aria-label={`支持 ${m.supportedLevels} 档思考强度`}
-                          >
-                            {CAPABILITY_DOT_VARS.slice(0, m.supportedLevels).map((dotVar) => (
-                              <span
-                                key={dotVar}
-                                style={{ backgroundColor: `var(${dotVar})` }}
-                                className="inline-block size-[5px] rounded-full"
-                              />
-                            ))}
-                          </span>
-                        </span>
-                      </span>
-                      {selected ? <Check className="size-4 shrink-0 text-brand-ink" /> : null}
-                    </button>
-                  );
-                })}
-              </div>
-            ))
-          )}
-        </div>
-
-        {syncModeNotice}
-      </div>
-    );
-
-  // ── 两个底部胶囊按钮元素（桌面接 PopoverTrigger，手机接 DrawerTrigger） ─────────
+  const modelPanel = (
+    <ComposerModelPanel
+      view={modelView}
+      previewHarness={previewHarness}
+      displayModel={displayModel}
+      observedModels={catalog.observedModels}
+      groupedModels={groupedModels}
+      filteredModelCount={filteredModelCount}
+      previewEffortIdx={previewEffortIdx}
+      fastMode={previewFastMode}
+      hasModelPreview={hasModelPreview}
+      query={modelQuery}
+      oldPageUrl={oldPageUrl}
+      onViewChange={setModelView}
+      onQueryChange={setModelQuery}
+      onSelectModel={(m) => {
+        setPreviewModelId(m.id);
+        setModelView('effort');
+      }}
+      onSelectEffort={(idx) => {
+        setPreviewEffortIdx(clampEffortIndex(idx, EFFORT_LEVELS.length));
+      }}
+      onToggleFast={() => setPreviewFastMode((cur) => !cur)}
+      onResetPreview={() => {
+        setPreviewModelId(null);
+        setPreviewEffortIdx(null);
+        setPreviewFastMode(false);
+      }}
+      onCompositionStart={ime.onCompositionStart}
+      onCompositionEnd={ime.onCompositionEnd}
+    />
+  );
 
   const harnessTriggerButton = (
     <button
       type="button"
       data-composer-harness-btn="true"
       data-open={openPop === 'harness' ? 'true' : 'false'}
-      aria-label={`切换 Harness，当前 ${activeHarness.name}`}
-      title={`${activeHarness.name} · ${activeHarness.gatewaySummary}`}
+      data-preview-active={previewHarness ? 'true' : 'false'}
+      aria-label={
+        previewHarness
+          ? `Harness 本页预览：${previewHarness.name}`
+          : '查看 Harness（当前默认配置）'
+      }
+      title={
+        previewHarness
+          ? `${previewHarness.name}（仅本页预览，未生效）`
+          : 'Harness 列表（切换请到旧页面）'
+      }
       className="v2-comp-pill v2-focus v2-hit v2-comp-mob-hide"
     >
       <span
-        style={{ backgroundColor: `var(${activeHarness.badgeVar})` }}
+        style={previewHarness ? { backgroundColor: `var(${previewHarness.badgeVar})` } : undefined}
+        data-default={previewHarness ? 'false' : 'true'}
         className="v2-comp-harness-badge"
         aria-hidden="true"
       >
-        {activeHarness.icon}
+        {previewHarness ? previewHarness.icon : 'H'}
       </span>
-      <span className="v2-comp-harness-name">{activeHarness.name}</span>
-      {activeHarness.availability === 'degraded' || activeHarness.availability === 'offline' ? (
+      <span className="v2-comp-harness-name">
+        {previewHarness ? previewHarness.name : '默认 Harness'}
+      </span>
+      {previewHarness ? (
+        <span data-composer-preview-badge="harness" className="v2-comp-preview-tag">
+          预览
+        </span>
+      ) : null}
+      {previewHarness &&
+      (previewHarness.availability === 'degraded' || previewHarness.availability === 'offline') ? (
         <span
-          className={cn('size-1.5 rounded-full', statusDotClass(activeHarness.availability))}
+          className={cn('size-1.5 rounded-full', statusDotClass(previewHarness.availability))}
           aria-hidden="true"
         />
       ) : null}
@@ -901,28 +377,46 @@ export function TopicComposer({
     </button>
   );
 
+  const modelLabel = displayModel ? displayModel.name : '沿用当前配置';
+
   const modelTriggerButton = (
     <button
       type="button"
       data-composer-model-btn="true"
       data-open={openPop === 'model' ? 'true' : 'false'}
-      data-effort-level={activeEffort.key}
-      data-fast-active={fastMode ? 'true' : 'false'}
-      aria-label={`模型与思考强度，当前 ${activeModel.name}，${activeEffort.label}`}
-      title={`${activeModel.name}（${activeModel.id}）· 思考强度：${activeEffort.label}`}
+      data-effort-level={activeEffort?.key ?? 'unset'}
+      data-fast-active={previewFastMode ? 'true' : 'false'}
+      data-preview-active={hasModelPreview ? 'true' : 'false'}
+      aria-label={
+        activeEffort
+          ? `模型与思考强度：${modelLabel}，预览档位 ${activeEffort.label}`
+          : `当前模型：${modelLabel}`
+      }
+      title={
+        displayModel
+          ? `${displayModel.name}（${displayModel.id}）`
+          : '本话题尚未记录模型，沿用当前配置'
+      }
       className="v2-comp-pill v2-focus v2-hit v2-comp-mob-hide min-w-0 shrink"
     >
-      <span className="v2-comp-model-name">{activeModel.name}</span>
-      {fastMode ? (
+      <span className="v2-comp-model-name">{modelLabel}</span>
+      {previewFastMode ? (
         <Zap
           className="size-3 shrink-0 fill-current text-warn"
-          aria-label="极速模式已开"
+          aria-label="极速模式预览"
         />
       ) : null}
-      <span className="v2-eff-tag" data-effort={activeEffort.key}>
-        <span className="v2-eff-tag-dot" aria-hidden="true" />
-        <span>{activeEffort.label}</span>
-      </span>
+      {activeEffort ? (
+        <span className="v2-eff-tag" data-effort={activeEffort.key}>
+          <span className="v2-eff-tag-dot" aria-hidden="true" />
+          <span>{activeEffort.label}</span>
+        </span>
+      ) : null}
+      {hasModelPreview ? (
+        <span data-composer-preview-badge="model" className="v2-comp-preview-tag">
+          预览
+        </span>
+      ) : null}
       <ChevronDown className="size-3 shrink-0 text-ink-3" aria-hidden="true" />
     </button>
   );
@@ -942,22 +436,28 @@ export function TopicComposer({
         </div>
       ) : null}
 
-      {/* 运行态顶部轻量提示条 */}
+      {/* 运行态顶部轻量提示条：有草稿时在此放置唯一停止钮（桌面与手机一致） */}
       {actionState.showRunStrip ? (
         <div data-composer-run-strip="true" className="v2-comp-run-strip">
           <span className="flex min-w-0 items-center gap-2">
             <span className="size-2 shrink-0 rounded-full bg-brand" aria-hidden="true" />
             <span className="truncate">{runStripText}</span>
           </span>
-          {!isMobile && canStop ? (
+          {actionState.showStripStop ? (
             <button
               type="button"
-              disabled={actionState.stopDisabled}
+              disabled={actionState.stripStopDisabled}
+              data-composer-strip-stop="true"
+              aria-label={isStopping ? '正在停止' : '停止当前任务'}
               onClick={() => void onStop()}
-              className="v2-focus inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border-0 bg-transparent px-2 py-0.5 text-[12px] font-semibold text-inherit hover:bg-hover disabled:opacity-40"
+              className="v2-focus inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border-0 bg-transparent px-2 py-0.5 text-[12px] font-semibold text-inherit hover:bg-hover disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <Square className="size-2.5 fill-current" />
-              <span>停止</span>
+              {isStopping ? (
+                <Loader2 className="v2-spin size-3" />
+              ) : (
+                <Square className="size-2.5 fill-current" />
+              )}
+              <span>{isStopping ? '正在停' : '停止'}</span>
             </button>
           ) : null}
         </div>
@@ -973,11 +473,11 @@ export function TopicComposer({
         data-topic-composer={topicId}
         data-composer-mode={actionState.mode}
         data-mobile-collapsed={isMobileCollapsed ? 'true' : 'false'}
-        onClick={() => {
-          if (isMobileCollapsed) {
-            setMobileExpanded(true);
-            requestAnimationFrame(() => textareaRef.current?.focus());
-          }
+        onClick={(e) => {
+          if (!isMobileCollapsed) return;
+          if (e.target instanceof Element && e.target.closest('button, a, [role="button"]')) return;
+          setMobileExpanded(true);
+          requestAnimationFrame(() => textareaRef.current?.focus());
         }}
         className="v2-comp-box"
       >
@@ -1103,11 +603,14 @@ export function TopicComposer({
                 disabled={actionState.stopRecallDisabled}
                 data-composer-recall="true"
                 aria-label="停并重改"
-                title="停并重改：停掉当前轮并把刚发的话放回输入框"
-                onClick={() => void handleRecallClick()}
+                title="停并重改：确认停下后把刚发的话放回输入框"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleRecallClick();
+                }}
                 className="v2-comp-act v2-comp-act-circle v2-focus v2-hit"
               >
-                {recalling ? (
+                {recallingBusy ? (
                   <Loader2 className="v2-spin size-4" />
                 ) : (
                   <RotateCcw className="size-4" />
@@ -1123,12 +626,15 @@ export function TopicComposer({
                 aria-label={isStopping ? '正在停止' : '停止当前任务'}
                 title={
                   isStopping
-                    ? '正在发送停止请求…'
+                    ? '正在停止当前任务…'
                     : canStop
                       ? '停止当前任务'
                       : '等待分配任务号，暂不可停止'
                 }
-                onClick={() => void onStop()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void onStop();
+                }}
                 className="v2-comp-act v2-comp-act-circle v2-comp-act-stop v2-focus v2-hit"
               >
                 {isStopping ? (
@@ -1146,7 +652,10 @@ export function TopicComposer({
                 data-composer-queue="true"
                 aria-label="排到下一轮"
                 title="排到下一轮执行（⌘Enter）"
-                onClick={() => void submitDraft('queue')}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void submitDraft('queue');
+                }}
                 className="v2-comp-act v2-focus v2-hit"
               >
                 <span>排队</span>
@@ -1174,6 +683,7 @@ export function TopicComposer({
                       ? '当前轮正在停，将排到下一轮（Enter）'
                       : '发送（Enter）'
                 }
+                onClick={(e) => e.stopPropagation()}
                 className="v2-comp-act v2-comp-act-circle v2-comp-act-pri v2-focus v2-hit"
               >
                 {sending ? (
@@ -1193,9 +703,9 @@ export function TopicComposer({
           <span>作用域：{projectTitle ? `专项「${projectTitle}」` : '普通话题'}</span>
           <span aria-hidden="true">·</span>
           <span>
-            {catalog.hasLiveAccounts
-              ? `账号状态已接入（${catalog.availableCount} 可用）`
-              : '配置面板为本地预览'}
+            {hasAnyPreview
+              ? '含本页预览项，刷新后恢复'
+              : '切换配置请到旧页面'}
           </span>
         </div>
         <div className="shrink-0 font-mono text-[11px] text-ink-3">

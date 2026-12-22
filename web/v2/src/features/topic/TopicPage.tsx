@@ -3,7 +3,8 @@
  * - 按需加载话题轮次（同步写入 turns / checkpoints / questions），同代与跨代重取 bootstrap 均自动刷新；
  * - 一条任务渲染用户 + 回复双气泡；补充消息按 merged_into_job_id 标“已补充进 #N”，撤回排队走 stop { job_id }；
  * - 完整挂载直接答题问题卡（含 open / submitting / uncertain / 已结单行收敛与草稿复制）；
- * - 呈现 page_op 收件进度（已收下 → 在办 → 结果），区分 503 原号重试与 failed/expired 新号重试。
+ * - 呈现 page_op 收件进度（已收下 → 在办 → 结果），区分 503 原号重试与 failed/expired 新号重试；
+ * - 停并重改通过 page_op 与轮次状态等真正停下后再按原话题回填，停止未结前保持 isStopping 为真。
  */
 import * as React from 'react';
 import { useLocation, useNavigate, useParams } from 'react-router-dom';
@@ -18,11 +19,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { STATE_LOOK, type TopicEntity, type TurnEntity } from '@v2/shared';
+import { STATE_LOOK, type PageOpEntity, type TopicEntity, type TurnEntity } from '@v2/shared';
 import {
   useAccountIds,
   useProject,
+  useStore,
   useTopic,
+  useTopicPageOpIds,
   useTopicQuestionIds,
   useTopicTone,
 } from '@v2/store';
@@ -35,6 +38,12 @@ import { ProcessCard } from '../runtime/ProcessCard';
 import { FailedOpsRetryBar, PageOpsBar } from '../runtime/SharedBars';
 import { useEntitiesByIds, useTopicTurns } from '../runtime/storeHooks';
 import { useIsStopping, useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
+import {
+  evaluateStopRecallOutcome,
+  hasActiveStopPageOp,
+  type PendingStopRecall,
+} from './composerLogic';
+import { topicDraftStore } from './composerDrafts';
 import { TopicComposer } from './TopicComposer';
 
 const TurnConversationBlock = React.memo(function TurnConversationBlock({
@@ -269,6 +278,7 @@ export function TopicPage(): React.ReactElement {
   const { id: topicId = '' } = useParams<{ id: string }>();
   const location = useLocation();
   const navigate = useNavigate();
+  const store = useStore();
   const { engine } = useWorkspace();
 
   const cacheEpoch = useWorkspaceScope('cache:epoch');
@@ -280,6 +290,8 @@ export function TopicPage(): React.ReactElement {
   const turns = useTopicTurns(topicId);
   const topicQuestionIds = useTopicQuestionIds(topicId);
   const topicQuestions = useEntitiesByIds('question', topicQuestionIds);
+  const topicPageOpIds = useTopicPageOpIds(topicId);
+  const topicPageOps = useEntitiesByIds('page_op', topicPageOpIds);
   const accountIds = useAccountIds();
   const accounts = useEntitiesByIds('account', accountIds);
 
@@ -295,9 +307,14 @@ export function TopicPage(): React.ReactElement {
   const [topicError, setTopicError] = React.useState<string | null>(null);
   const [retryLoadCount, setRetryLoadCount] = React.useState(0);
 
-  const [sending, setSending] = React.useState(false);
+  const [sendingTopics, setSendingTopics] = React.useState<ReadonlySet<string>>(() => new Set());
   const [retryingJobId, setRetryingJobId] = React.useState<string | null>(null);
   const [withdrawingJobId, setWithdrawingJobId] = React.useState<string | null>(null);
+  const [pendingRecalls, setPendingRecalls] = React.useState<readonly PendingStopRecall[]>([]);
+  const [recallFocusSeq, setRecallFocusSeq] = React.useState(0);
+
+  const activeTopicIdRef = React.useRef(topicId);
+  activeTopicIdRef.current = topicId;
 
   // 冷话题按需拉取元信息
   React.useEffect(() => {
@@ -343,7 +360,6 @@ export function TopicPage(): React.ReactElement {
     return () => ctrl.abort();
   }, [cacheEpoch, engine, retryLoadCount, topicId]);
 
-  // 打开话题或同代重取后，对正在跑的任务自动用 after_seq=0 重拉步骤（拿到旧步骤 running→done 更新）
   const activeRunningTurns = React.useMemo(
     () => turns.filter((t) => t.status === 'running' || t.status === 'cancel_requested'),
     [turns],
@@ -364,6 +380,10 @@ export function TopicPage(): React.ReactElement {
     : '';
   const primaryStopLockKey = primaryRunningJobId || primaryRunningTurn?.job_key || topicId;
   const primaryStoppingBusy = useIsStopping(primaryStopLockKey);
+  const hasInflightStopOp = React.useMemo(
+    () => hasActiveStopPageOp(topicPageOps, primaryRunningJobId),
+    [primaryRunningJobId, topicPageOps],
+  );
 
   React.useEffect(() => {
     void cacheEpoch;
@@ -377,6 +397,78 @@ export function TopicPage(): React.ReactElement {
     }
     return () => ctrl.abort();
   }, [activeRunningKeySig, cacheEpoch, engine]);
+
+  const applyStopRecallDecision = React.useCallback(
+    (rec: PendingStopRecall, pageOp: PageOpEntity | undefined, turn: TurnEntity | undefined): boolean => {
+      const decision = evaluateStopRecallOutcome(pageOp, turn);
+      if (decision.outcome === 'pending') return false;
+
+      if (decision.outcome === 'restore') {
+        topicDraftStore.restoreRecalled(rec.originTopicId, rec.text);
+        if (activeTopicIdRef.current === rec.originTopicId) {
+          setRecallFocusSeq((n) => n + 1);
+          toast.success(decision.notice);
+        } else {
+          toast.info('已停止先前话题的任务，原话已存回该话题草稿');
+        }
+        return true;
+      }
+
+      if (decision.tone === 'error') {
+        toast.error(decision.notice);
+      } else if (decision.tone === 'warning') {
+        toast.warning(decision.notice);
+      } else {
+        toast.info(decision.notice);
+      }
+      return true;
+    },
+    [],
+  );
+
+  // 持续监听待定「停并重改」对应的停止收件记录与轮次实体（切话题期间同样按原话题收口，不串填当前输入框）
+  React.useEffect(() => {
+    if (pendingRecalls.length === 0) return undefined;
+
+    const resolvePending = (): void => {
+      const settledKeys = new Set<string>();
+      for (const rec of pendingRecalls) {
+        const pageOp = rec.opId ? store.getEntity('page_op', rec.opId) : undefined;
+        const turn =
+          turns.find(
+            (t) =>
+              t.topic_id === rec.originTopicId &&
+              (t.id === rec.turnId || t.job_key === rec.jobKey || extractNumericJobIdFromTurn(t) === rec.jobId),
+          ) ??
+          store.getEntity('turn', rec.turnId) ??
+          store.getEntity('turn', rec.jobKey) ??
+          store.getEntity('turn', rec.jobId);
+        if (applyStopRecallDecision(rec, pageOp, turn)) {
+          settledKeys.add(`${rec.originTopicId}:${rec.jobId}:${rec.opId ?? ''}`);
+        }
+      }
+      if (settledKeys.size > 0) {
+        setPendingRecalls((prev) =>
+          prev.filter((r) => !settledKeys.has(`${r.originTopicId}:${r.jobId}:${r.opId ?? ''}`)),
+        );
+      }
+    };
+
+    resolvePending();
+
+    const unsubs: Array<() => void> = [];
+    for (const rec of pendingRecalls) {
+      if (rec.opId) {
+        unsubs.push(store.subscribeEntity('page_op', rec.opId, resolvePending));
+      }
+      for (const tid of new Set([rec.turnId, rec.jobKey, rec.jobId].filter(Boolean))) {
+        unsubs.push(store.subscribeEntity('turn', tid, resolvePending));
+      }
+    }
+    return () => {
+      for (const unsub of unsubs) unsub();
+    };
+  }, [applyStopRecallDecision, pendingRecalls, store, topicPageOps, turns]);
 
   const handleLoadSteps = React.useCallback(
     (jobKey: string): Promise<number> =>
@@ -400,13 +492,17 @@ export function TopicPage(): React.ReactElement {
   };
 
   const handleComposerSend = React.useCallback(
-    async (text: string, delivery?: 'steer' | 'queue'): Promise<boolean> => {
+    async (originTopicId: string, text: string, delivery?: 'steer' | 'queue'): Promise<boolean> => {
       const clean = text.trim();
-      if (!clean || sending || !topicId) return false;
-      setSending(true);
+      if (!clean || !originTopicId || sendingTopics.has(originTopicId)) return false;
+      setSendingTopics((prev) => {
+        const next = new Set(prev);
+        next.add(originTopicId);
+        return next;
+      });
       try {
-        const hasRunning = activeRunningKeys.length > 0;
-        await engine.sendMessage(topicId, clean, {
+        const hasRunning = activeRunningKeys.length > 0 && originTopicId === topicId;
+        await engine.sendMessage(originTopicId, clean, {
           ...(hasRunning && delivery ? { delivery } : {}),
           seenStatus: topicTone,
         });
@@ -415,10 +511,15 @@ export function TopicPage(): React.ReactElement {
         toast.error(err instanceof Error ? err.message : '发送失败');
         return false;
       } finally {
-        setSending(false);
+        setSendingTopics((prev) => {
+          if (!prev.has(originTopicId)) return prev;
+          const next = new Set(prev);
+          next.delete(originTopicId);
+          return next;
+        });
       }
     },
-    [activeRunningKeys.length, engine, sending, topicId, topicTone],
+    [activeRunningKeys.length, engine, sendingTopics, topicId, topicTone],
   );
 
   const handleStopPrimaryRunning = React.useCallback(async (): Promise<boolean> => {
@@ -439,29 +540,55 @@ export function TopicPage(): React.ReactElement {
     }
   }, [engine, primaryRunningJobId, primaryRunningTurn, topicId]);
 
-  const handleStopAndRecall = React.useCallback(async (): Promise<string | null> => {
+  const handleStopAndRecall = React.useCallback(async (): Promise<void> => {
     if (!primaryRunningTurn || !primaryRunningJobId) {
       toast.error('当前运行任务尚无有效任务号，暂不可停并重改');
-      return null;
+      return;
     }
     const recallText =
       typeof primaryRunningTurn.user_text === 'string' ? primaryRunningTurn.user_text.trim() : '';
     if (!recallText) {
       toast.info('当前运行轮没有可回填的原话');
-      return null;
+      return;
     }
+    const originTopicId = topicId;
+    const turnId = primaryRunningTurn.id;
+    const jobId = primaryRunningJobId;
+    const jobKey = primaryRunningTurn.job_key;
     try {
-      await engine.stopRunByJobId(topicId, primaryRunningJobId, {
-        jobKey: primaryRunningTurn.job_key,
+      const response = await engine.stopRunByJobId(originTopicId, jobId, {
+        jobKey,
         seenStatus: primaryRunningTurn.status,
       });
-      toast.success('已发起停止，并将刚发的话放回输入框');
-      return recallText;
+      const opObj = response.result?.op as PageOpEntity | undefined;
+      const opId = (opObj?.id || response.op_id || '').trim() || null;
+      const rec: PendingStopRecall = {
+        originTopicId,
+        turnId,
+        jobId,
+        jobKey,
+        opId,
+        text: recallText,
+      };
+      const liveOp = opId ? store.getEntity('page_op', opId) ?? opObj : opObj;
+      const liveTurn =
+        store.getEntity('turn', turnId) ??
+        store.getEntity('turn', jobKey) ??
+        store.getEntity('turn', jobId);
+      if (applyStopRecallDecision(rec, liveOp, liveTurn)) {
+        return;
+      }
+      setPendingRecalls((prev) => [
+        ...prev.filter((item) => !(item.originTopicId === originTopicId && item.jobId === jobId)),
+        rec,
+      ]);
+      if (activeTopicIdRef.current === originTopicId) {
+        toast.info('已发起停止，确认停下后将原话放回输入框');
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : '停并重改失败');
-      return null;
     }
-  }, [engine, primaryRunningJobId, primaryRunningTurn, topicId]);
+  }, [applyStopRecallDecision, engine, primaryRunningJobId, primaryRunningTurn, store, topicId]);
 
   const handleStopTurn = React.useCallback(
     async (jobId: string, jobKey: string, seenStatus: string): Promise<void> => {
@@ -554,21 +681,27 @@ export function TopicPage(): React.ReactElement {
   const hasMore = engine.hasMoreTurns(topicId);
   const links = topic?.links ?? null;
 
+  const hasPendingRecallHere = pendingRecalls.some(
+    (r) => r.originTopicId === topicId && r.jobId === primaryRunningJobId,
+  );
+  const runningIsStopping = Boolean(
+    primaryRunningTurn &&
+      (primaryRunningTurn.status === 'cancel_requested' ||
+        primaryStoppingBusy ||
+        hasInflightStopOp ||
+        hasPendingRecallHere),
+  );
   const runningCanStop = Boolean(
     primaryRunningTurn &&
       primaryRunningTurn.status === 'running' &&
       primaryRunningJobId &&
-      !primaryStoppingBusy,
-  );
-  const runningIsStopping = Boolean(
-    primaryRunningTurn &&
-      (primaryRunningTurn.status === 'cancel_requested' || primaryStoppingBusy),
+      !runningIsStopping,
   );
   const runningRecallText =
     typeof primaryRunningTurn?.user_text === 'string' ? primaryRunningTurn.user_text.trim() : '';
 
   return (
-    <div data-topic-page={topicId} className="flex min-h-full flex-col gap-4 pb-2">
+    <div data-topic-page={topicId} className="v2-topic-stage flex flex-col gap-4">
       {/* 话题页头 */}
       <header className="flex flex-col gap-2.5 rounded-card border border-line bg-surface p-4 shadow-hairline">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -704,7 +837,8 @@ export function TopicPage(): React.ReactElement {
         canStop={runningCanStop}
         canStopAndRecall={Boolean(runningCanStop && runningRecallText)}
         openQuestionCount={openQuestions.length}
-        sending={sending}
+        sending={sendingTopics.has(topicId)}
+        recallFocusSeq={recallFocusSeq}
         oldPageUrl={links?.old_page}
         onSend={handleComposerSend}
         onStop={handleStopPrimaryRunning}

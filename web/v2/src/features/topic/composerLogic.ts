@@ -1,11 +1,11 @@
 /**
  * Covey 2.0 聊天框纯逻辑与状态适配器（零 React / DOM 依赖，供组件与 Node 单测直接复用）：
  * - 5 档温感思考强度定义与档位裁剪；
- * - Harness / 模型 / 网关额度状态适配器：优先读取 EntityStore 的实时 AccountEntity 与本话题已观测轮次模型，
- *   直连配置写接口接入前提供清晰、诚实的参考目录与本地预览状态，不伪造服务端写库成功；
- * - Covey 三态运行动作栏纯状态机（空闲 / 运行无草稿停并重改+停止 / 运行有草稿排队+补充）。
+ * - Harness 账号状态适配器与本话题已观测模型收集（不猜 Harness、不写死模型表、不写本地缓存）；
+ * - Covey 三态运行动作栏纯状态机（含提示条单停止钮 showStripStop）；
+ * - 「停并重改」收件进度与轮次状态判定纯函数。
  */
-import type { AccountEntity, TurnEntity } from '@v2/shared';
+import type { AccountEntity, PageOpEntity, TurnEntity } from '@v2/shared';
 
 export type EffortLevelKey = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -15,7 +15,6 @@ export interface EffortLevelSpec {
   readonly label: string;
   readonly pct: number;
   readonly hint: string;
-  readonly thumbVar: string;
 }
 
 export const EFFORT_LEVELS: readonly EffortLevelSpec[] = Object.freeze([
@@ -25,7 +24,6 @@ export const EFFORT_LEVELS: readonly EffortLevelSpec[] = Object.freeze([
     label: '低',
     pct: 14,
     hint: '轻量直答 · 响应最快，适合改错字与简单问答',
-    thumbVar: '--v2-eff-low-thumb',
   },
   {
     index: 1,
@@ -33,7 +31,6 @@ export const EFFORT_LEVELS: readonly EffortLevelSpec[] = Object.freeze([
     label: '中',
     pct: 34,
     hint: '常规推理 · 平衡速度与质量，适合日常单文件小改',
-    thumbVar: '--v2-eff-med-thumb',
   },
   {
     index: 2,
@@ -41,7 +38,6 @@ export const EFFORT_LEVELS: readonly EffortLevelSpec[] = Object.freeze([
     label: '高',
     pct: 54,
     hint: '标准深思 · 适合需求分析、单模块重构与测试排查',
-    thumbVar: '--v2-eff-high-thumb',
   },
   {
     index: 3,
@@ -49,7 +45,6 @@ export const EFFORT_LEVELS: readonly EffortLevelSpec[] = Object.freeze([
     label: '超高',
     pct: 74,
     hint: '深度多步推理 · 适合架构改造、复杂排障与跨文件设计',
-    thumbVar: '--v2-eff-xhigh-thumb',
   },
   {
     index: 4,
@@ -57,16 +52,7 @@ export const EFFORT_LEVELS: readonly EffortLevelSpec[] = Object.freeze([
     label: '极高',
     pct: 98,
     hint: '极限预算 · 适合疑难根因定位与高风险方案复核',
-    thumbVar: '--v2-eff-max-thumb',
   },
-]);
-
-export const CAPABILITY_DOT_VARS: readonly string[] = Object.freeze([
-  '--v2-eff-low-thumb',
-  '--v2-eff-med-thumb',
-  '--v2-eff-high-thumb',
-  '--v2-eff-xhigh-thumb',
-  '--v2-eff-max-thumb',
 ]);
 
 export type HarnessAvailability = 'available' | 'degraded' | 'offline' | 'fallback';
@@ -76,9 +62,6 @@ export interface ComposerModelOption {
   readonly name: string;
   readonly group: string;
   readonly tag: string;
-  readonly supportedLevels: number;
-  readonly defaultEffortIdx: number;
-  readonly observed?: boolean;
 }
 
 export interface ComposerHarnessOption {
@@ -88,131 +71,28 @@ export interface ComposerHarnessOption {
   readonly badgeVar: string;
   readonly availability: HarnessAvailability;
   readonly gatewaySummary: string;
-  readonly accountCount: number;
-  readonly source: 'live' | 'reference';
-  readonly models: readonly ComposerModelOption[];
+  readonly source: 'live' | 'fallback';
 }
 
 export interface ComposerCatalogState {
   readonly harnesses: readonly ComposerHarnessOption[];
+  readonly observedModels: readonly ComposerModelOption[];
+  readonly latestObservedModel: ComposerModelOption | null;
   readonly hasLiveAccounts: boolean;
   readonly availableCount: number;
-  readonly configWriteConnected: boolean;
-  readonly observedModelId: string | null;
-  readonly initialHarnessId: string;
-  readonly initialModelId: string;
-  readonly initialEffortIdx: number;
 }
 
-interface CoreHarnessSeed {
+interface CoreHarnessMeta {
   readonly id: string;
   readonly name: string;
   readonly icon: string;
   readonly badgeVar: string;
-  readonly fallbackSummary: string;
-  readonly models: readonly ComposerModelOption[];
 }
 
-const CORE_HARNESS_SEEDS: readonly CoreHarnessSeed[] = Object.freeze([
-  {
-    id: 'agy',
-    name: 'Antigravity',
-    icon: 'A',
-    badgeVar: '--v2-harness-agy',
-    fallbackSummary: 'Google 登录 · 待接入实时额度快照',
-    models: [
-      {
-        id: 'gemini-4-neon-261118',
-        name: 'Gemini 4 Neon',
-        group: '主力推理',
-        tag: '默认',
-        supportedLevels: 5,
-        defaultEffortIdx: 3,
-      },
-      {
-        id: 'gemini-4-carbon',
-        name: 'Gemini 4 Carbon',
-        group: '主力推理',
-        tag: '代码',
-        supportedLevels: 4,
-        defaultEffortIdx: 2,
-      },
-      {
-        id: 'gemini-3-flash',
-        name: 'Gemini 3 Flash',
-        group: '快速轻量',
-        tag: '快',
-        supportedLevels: 3,
-        defaultEffortIdx: 1,
-      },
-    ],
-  },
-  {
-    id: 'claude',
-    name: 'Claude Code',
-    icon: 'C',
-    badgeVar: '--v2-harness-claude',
-    fallbackSummary: 'Anthropic 直连 · 待接入实时额度快照',
-    models: [
-      {
-        id: 'claude-opus-4-6',
-        name: 'Claude Opus 4.6',
-        group: '主力推理',
-        tag: '默认',
-        supportedLevels: 5,
-        defaultEffortIdx: 3,
-      },
-      {
-        id: 'claude-sonnet-4-6',
-        name: 'Claude Sonnet 4.6',
-        group: '主力推理',
-        tag: '均衡',
-        supportedLevels: 4,
-        defaultEffortIdx: 2,
-      },
-      {
-        id: 'claude-haiku-4-5',
-        name: 'Claude Haiku 4.5',
-        group: '快速轻量',
-        tag: '快',
-        supportedLevels: 2,
-        defaultEffortIdx: 0,
-      },
-    ],
-  },
-  {
-    id: 'codex',
-    name: 'Codex',
-    icon: 'X',
-    badgeVar: '--v2-harness-codex',
-    fallbackSummary: 'OpenAI App-Server · 待接入实时额度快照',
-    models: [
-      {
-        id: 'gpt-5.4-codex',
-        name: 'GPT-5.4 Codex',
-        group: '主力推理',
-        tag: '默认',
-        supportedLevels: 5,
-        defaultEffortIdx: 3,
-      },
-      {
-        id: 'gpt-5.3-codex',
-        name: 'GPT-5.3 Codex',
-        group: '主力推理',
-        tag: '稳健',
-        supportedLevels: 4,
-        defaultEffortIdx: 2,
-      },
-      {
-        id: 'gpt-5.3-mini',
-        name: 'GPT-5.3 Mini',
-        group: '快速轻量',
-        tag: '快',
-        supportedLevels: 3,
-        defaultEffortIdx: 1,
-      },
-    ],
-  },
+const CORE_HARNESS_META: readonly CoreHarnessMeta[] = Object.freeze([
+  { id: 'agy', name: 'Antigravity', icon: 'A', badgeVar: '--v2-harness-agy' },
+  { id: 'claude', name: 'Claude Code', icon: 'C', badgeVar: '--v2-harness-claude' },
+  { id: 'codex', name: 'Codex', icon: 'X', badgeVar: '--v2-harness-codex' },
 ]);
 
 const EXTRA_HARNESS_META: Readonly<Record<string, { name: string; icon: string }>> = Object.freeze({
@@ -246,6 +126,13 @@ export function classifyAccountStatus(status: string | null | undefined): Harnes
   if (AVAILABLE_STATUSES.has(s)) return 'available';
   if (OFFLINE_STATUSES.has(s)) return 'offline';
   return 'degraded';
+}
+
+export function availabilityLabel(availability: HarnessAvailability): string {
+  if (availability === 'available') return '可用';
+  if (availability === 'degraded') return '受限';
+  if (availability === 'offline') return '离线';
+  return '未连实时状态';
 }
 
 function formatProviderName(provider: string): string {
@@ -300,7 +187,7 @@ function summarizeHarnessAccounts(items: readonly AccountEntity[]): {
   const MAX_PARTS = 2;
   const summary =
     parts.length === 0
-      ? '已连接账号 · 暂无额度摘要'
+      ? '已连账号，暂无额度信息'
       : parts.length <= MAX_PARTS
         ? parts.join(' / ')
         : `${parts.slice(0, MAX_PARTS).join(' / ')} 等 ${parts.length} 个账号`;
@@ -308,7 +195,7 @@ function summarizeHarnessAccounts(items: readonly AccountEntity[]): {
   return { availability, gatewaySummary: summary };
 }
 
-/** 将思考强度下标裁剪至当前模型支持的档位范围（0 .. supportedLevels - 1）。 */
+/** 将思考强度下标裁剪至允许范围（0 .. supportedLevels - 1）。 */
 export function clampEffortIndex(index: number, supportedLevels: number): number {
   const maxAllowed = Math.max(0, Math.min(EFFORT_LEVELS.length, Math.trunc(supportedLevels)) - 1);
   const safeIdx = Number.isFinite(index) ? Math.trunc(index) : 0;
@@ -320,7 +207,58 @@ export function getEffortSpec(index: number): EffortLevelSpec {
   return EFFORT_LEVELS[clamped];
 }
 
-/** 从话题轮次列表中读取最近一条携带非空 model 的观测模型 ID。 */
+function stripProviderPrefix(modelId: string): string {
+  const idx = modelId.lastIndexOf('/');
+  return idx >= 0 && idx + 1 < modelId.length ? modelId.slice(idx + 1) : modelId;
+}
+
+export function formatObservedModelName(rawId: string): string {
+  const base = stripProviderPrefix(rawId.trim());
+  if (!base) return rawId.trim();
+  const tokens = base.split(/[-_]+/u).filter(Boolean);
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const part = tokens[i];
+    const low = part.toLowerCase();
+    // 合并形如 "4", "6" 的相邻主次版本号（如 claude-opus-4-6 → Claude Opus 4.6），不吞 6 位日期后缀
+    if (
+      /^\d{1,2}$/u.test(part) &&
+      out.length > 0 &&
+      /^\d{1,2}$/u.test(out[out.length - 1])
+    ) {
+      out[out.length - 1] = `${out[out.length - 1]}.${part}`;
+      continue;
+    }
+    if (low === 'gpt') {
+      out.push('GPT');
+    } else if (/^\d/u.test(part)) {
+      out.push(part);
+    } else {
+      out.push(part.charAt(0).toUpperCase() + part.slice(1));
+    }
+  }
+  return out.join(' ');
+}
+
+/** 从本话题轮次收集全部去重后的真实观测模型（按最近使用倒序排列）。 */
+export function collectObservedModels(turns: readonly TurnEntity[]): readonly ComposerModelOption[] {
+  const out: ComposerModelOption[] = [];
+  const seen = new Set<string>();
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const raw = typeof turns[i]?.model === 'string' ? turns[i].model!.trim() : '';
+    if (!raw || seen.has(raw)) continue;
+    seen.add(raw);
+    out.push({
+      id: raw,
+      name: formatObservedModelName(raw),
+      group: '本话题已运行',
+      tag: out.length === 0 ? '最近' : '',
+    });
+  }
+  return out;
+}
+
+/** 读取本话题最近一条携带非空 model 的真实观测模型 ID。 */
 export function resolveLatestObservedModel(turns: readonly TurnEntity[]): string | null {
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const raw = turns[i]?.model;
@@ -331,51 +269,14 @@ export function resolveLatestObservedModel(turns: readonly TurnEntity[]): string
   return null;
 }
 
-function stripProviderPrefix(modelId: string): string {
-  const idx = modelId.lastIndexOf('/');
-  return idx >= 0 && idx + 1 < modelId.length ? modelId.slice(idx + 1) : modelId;
-}
-
-function inferHarnessFromModelId(modelId: string): string | null {
-  const low = modelId.toLowerCase();
-  if (low.includes('claude') || low.includes('opus') || low.includes('sonnet') || low.includes('haiku')) {
-    return 'claude';
-  }
-  if (low.includes('gemini') || low.includes('agy')) {
-    return 'agy';
-  }
-  if (low.includes('gpt') || low.includes('codex') || /\bo[134]\b/u.test(low)) {
-    return 'codex';
-  }
-  if (low.includes('deepseek')) {
-    return 'dsh';
-  }
-  return null;
-}
-
-function prettyModelDisplayName(rawId: string): string {
-  const base = stripProviderPrefix(rawId);
-  return base
-    .split(/[-_]+/u)
-    .filter(Boolean)
-    .map((part) => {
-      const low = part.toLowerCase();
-      if (low === 'gpt') return 'GPT';
-      if (/^\d/u.test(part)) return part;
-      return part.charAt(0).toUpperCase() + part.slice(1);
-    })
-    .join(' ');
-}
-
 /**
- * 构建聊天框 Harness / 模型目录状态：
- * - 有实时 AccountEntity 时按 Harness 聚合可用状态与网关额度摘要；
- * - 无实时账号快照时诚实标为 reference 降级态，不伪造额度；
- * - 若当前话题轮次已观测到模型 ID，自动对齐选中并在缺省目录里补录观测条目。
+ * 构建聊天框目录状态：
+ * - Harness 列表优先聚合实时 AccountEntity，无实时账号时诚实标为未连实时账号；
+ * - 模型列表只收录本话题真实观测到的模型，不写死过时模型表，也不从模型名猜 Harness。
  */
 export function buildComposerCatalog(
   accounts: readonly AccountEntity[],
-  observedModel?: string | null,
+  turns: readonly TurnEntity[],
 ): ComposerCatalogState {
   const accountsByHarness = new Map<string, AccountEntity[]>();
   for (const acc of accounts) {
@@ -389,38 +290,33 @@ export function buildComposerCatalog(
   const harnesses: ComposerHarnessOption[] = [];
   const covered = new Set<string>();
 
-  for (const seed of CORE_HARNESS_SEEDS) {
-    covered.add(seed.id);
-    const liveList = accountsByHarness.get(seed.id) ?? [];
+  for (const meta of CORE_HARNESS_META) {
+    covered.add(meta.id);
+    const liveList = accountsByHarness.get(meta.id) ?? [];
     if (liveList.length > 0) {
       const sum = summarizeHarnessAccounts(liveList);
       harnesses.push({
-        id: seed.id,
-        name: seed.name,
-        icon: seed.icon,
-        badgeVar: seed.badgeVar,
+        id: meta.id,
+        name: meta.name,
+        icon: meta.icon,
+        badgeVar: meta.badgeVar,
         availability: sum.availability,
         gatewaySummary: sum.gatewaySummary,
-        accountCount: liveList.length,
         source: 'live',
-        models: seed.models.slice(),
       });
     } else {
       harnesses.push({
-        id: seed.id,
-        name: seed.name,
-        icon: seed.icon,
-        badgeVar: seed.badgeVar,
+        id: meta.id,
+        name: meta.name,
+        icon: meta.icon,
+        badgeVar: meta.badgeVar,
         availability: 'fallback',
-        gatewaySummary: seed.fallbackSummary,
-        accountCount: 0,
-        source: 'reference',
-        models: seed.models.slice(),
+        gatewaySummary: '未连实时账号，暂无额度信息',
+        source: 'fallback',
       });
     }
   }
 
-  // 收录实时账号里出现的其他扩展或自定义 Harness，不丢任何后端上报的执行器
   for (const [hid, liveList] of accountsByHarness.entries()) {
     if (covered.has(hid)) continue;
     const meta = EXTRA_HARNESS_META[hid];
@@ -434,88 +330,20 @@ export function buildComposerCatalog(
       badgeVar: '--v2-harness-other',
       availability: sum.availability,
       gatewaySummary: sum.gatewaySummary,
-      accountCount: liveList.length,
       source: 'live',
-      models: [
-        {
-          id: `${hid}-default`,
-          name: `${name} 默认模型`,
-          group: '主力推理',
-          tag: '默认',
-          supportedLevels: 4,
-          defaultEffortIdx: 2,
-        },
-      ],
     });
   }
 
-  const cleanObserved = typeof observedModel === 'string' && observedModel.trim() ? observedModel.trim() : null;
-  let initialHarnessId =
-    harnesses.find((h) => h.availability === 'available')?.id ?? harnesses[0]?.id ?? 'agy';
-  let initialModelId =
-    harnesses.find((h) => h.id === initialHarnessId)?.models[0]?.id ?? 'gemini-4-neon-261118';
-  let initialEffortIdx =
-    harnesses.find((h) => h.id === initialHarnessId)?.models[0]?.defaultEffortIdx ?? 3;
-
-  if (cleanObserved) {
-    const obsLow = cleanObserved.toLowerCase();
-    const obsBareLow = stripProviderPrefix(cleanObserved).toLowerCase();
-    let matched = false;
-    for (const h of harnesses) {
-      const hit = h.models.find(
-        (m) =>
-          m.id.toLowerCase() === obsLow ||
-          m.id.toLowerCase() === obsBareLow ||
-          m.name.toLowerCase() === obsLow,
-      );
-      if (hit) {
-        initialHarnessId = h.id;
-        initialModelId = hit.id;
-        initialEffortIdx = hit.defaultEffortIdx;
-        matched = true;
-        break;
-      }
-    }
-
-    if (!matched) {
-      const guessedHid = inferHarnessFromModelId(cleanObserved);
-      const targetIdx = harnesses.findIndex((h) => h.id === guessedHid);
-      const resolvedIdx = targetIdx >= 0 ? targetIdx : 0;
-      const targetHarness = harnesses[resolvedIdx];
-      if (targetHarness) {
-        const observedOption: ComposerModelOption = {
-          id: cleanObserved,
-          name: prettyModelDisplayName(cleanObserved),
-          group: '本话题已观测',
-          tag: '当前',
-          supportedLevels: 5,
-          defaultEffortIdx: 3,
-          observed: true,
-        };
-        harnesses[resolvedIdx] = {
-          ...targetHarness,
-          models: [observedOption, ...targetHarness.models],
-        };
-        initialHarnessId = targetHarness.id;
-        initialModelId = observedOption.id;
-        initialEffortIdx = observedOption.defaultEffortIdx;
-      }
-    }
-  }
-
+  const observedModels = collectObservedModels(turns);
   const hasLiveAccounts = harnesses.some((h) => h.source === 'live');
   const availableCount = harnesses.filter((h) => h.availability === 'available').length;
 
   return {
     harnesses,
+    observedModels,
+    latestObservedModel: observedModels[0] ?? null,
     hasLiveAccounts,
     availableCount,
-    // 当前第一步直连协议仅开放 say/stop/recover/answer，配置切换与目录刷新直连写入待后续批次接入
-    configWriteConnected: false,
-    observedModelId: cleanObserved,
-    initialHarnessId,
-    initialModelId,
-    initialEffortIdx,
   };
 }
 
@@ -583,6 +411,8 @@ export interface ComposerActionInput {
 export interface ComposerActionState {
   readonly mode: ComposerRunMode;
   readonly showRunStrip: boolean;
+  readonly showStripStop: boolean;
+  readonly stripStopDisabled: boolean;
   readonly showSend: boolean;
   readonly sendDisabled: boolean;
   readonly sendActionKind: 'normal' | 'steer' | 'queue';
@@ -594,12 +424,18 @@ export interface ComposerActionState {
   readonly stopRecallDisabled: boolean;
 }
 
-/** 统一决定桌面端与手机端聊天框右侧动作按钮组的可见性与语义。 */
+/**
+ * 统一决定桌面端与手机端聊天框提示条和动作钮的可见性与可用性：
+ * - 空草稿运行态：仅在右下角保留单个 ■ 停止钮，提示条不放重复停止钮；
+ * - 有草稿运行态：右下角显示排队+补充，提示条放单个停止钮（桌面与手机一致），能否点只看 canStop。
+ */
 export function resolveComposerActionState(input: ComposerActionInput): ComposerActionState {
   if (!input.hasRunning) {
     return {
       mode: 'idle',
       showRunStrip: false,
+      showStripStop: false,
+      stripStopDisabled: true,
       showSend: true,
       sendDisabled: input.sending || !input.hasDraft,
       sendActionKind: 'normal',
@@ -617,6 +453,8 @@ export function resolveComposerActionState(input: ComposerActionInput): Composer
     return {
       mode: 'running_empty',
       showRunStrip: true,
+      showStripStop: false,
+      stripStopDisabled: true,
       showSend: false,
       sendDisabled: true,
       sendActionKind: 'normal',
@@ -633,6 +471,8 @@ export function resolveComposerActionState(input: ComposerActionInput): Composer
   return {
     mode: 'running_draft',
     showRunStrip: true,
+    showStripStop: true,
+    stripStopDisabled: !input.canStop || input.isStopping,
     showSend: true,
     sendDisabled: input.sending,
     sendActionKind: sendAsQueue ? 'queue' : 'steer',
@@ -649,7 +489,6 @@ export function resolveComposerPlaceholder(params: {
   hasRunning: boolean;
   isStopping: boolean;
   openQuestionCount: number;
-  harnessName: string;
   compact?: boolean;
 }): string {
   if (params.compact) {
@@ -665,7 +504,7 @@ export function resolveComposerPlaceholder(params: {
     if (params.isStopping) {
       return '正在停止当前轮，输入内容将排到下一轮…';
     }
-    return `补充说明，${params.harnessName} 将在本轮看到…（⌘Enter 排到下一轮）`;
+    return '补充说明，Covey 将在本轮看到…（⌘Enter 排到下一轮）';
   }
   if (params.openQuestionCount > 0) {
     return '优先在上方问题卡作答；如确需补充发话可在此输入…';
@@ -674,7 +513,6 @@ export function resolveComposerPlaceholder(params: {
 }
 
 export function resolveRunningStripText(params: {
-  harnessName: string;
   runningJobId: string;
   isStopping: boolean;
   stageLabel?: string | null;
@@ -685,97 +523,118 @@ export function resolveRunningStripText(params: {
   }
   const stage = params.stageLabel?.trim();
   if (stage) {
-    return `${params.harnessName} 正在执行${jobTag} · ${stage}`;
+    return `Covey 正在执行${jobTag} · ${stage}`;
   }
-  return `${params.harnessName} 正在执行${jobTag}… 直接发话补充进当前轮，⌘Enter 排到下一轮`;
+  return `Covey 正在执行${jobTag}… 直接发话补充进当前轮，⌘Enter 排到下一轮`;
 }
 
-// ── 本地预览偏好读写（仅本机浏览器预览，绝不冒充服务端持久化） ─────────────────
+// ── 「停并重改」收件进度与回填判定 ────────────────────────────────────────────
 
-export interface ComposerPreviewPrefs {
-  readonly harnessId?: string;
-  readonly modelId?: string;
-  readonly effortIdx?: number;
-  readonly fast?: boolean;
-  readonly pinnedHarnessId?: string;
-  readonly pinnedModelId?: string;
+export interface PendingStopRecall {
+  readonly originTopicId: string;
+  readonly turnId: string;
+  readonly jobId: string;
+  readonly jobKey: string;
+  readonly opId: string | null;
+  readonly text: string;
 }
 
-export interface StorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-}
+export type StopRecallDecision =
+  | { readonly outcome: 'pending' }
+  | { readonly outcome: 'restore'; readonly notice: string }
+  | {
+      readonly outcome: 'abort';
+      readonly tone: 'info' | 'warning' | 'error';
+      readonly notice: string;
+    };
 
-const PREFS_KEY_PREFIX = 'covey.v2.composer.preview.v1:';
-
-function getDefaultStorage(): StorageLike | null {
-  try {
-    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis) {
-      return globalThis.localStorage;
+/** 判断某个运行任务是否仍有在途的停止收件记录（accepted / running）。 */
+export function hasActiveStopPageOp(
+  pageOps: readonly PageOpEntity[],
+  targetJobId: string,
+): boolean {
+  const cleanId = targetJobId.trim();
+  if (!cleanId) return false;
+  for (const op of pageOps) {
+    if (op.kind !== 'stop') continue;
+    if (op.state !== 'accepted' && op.state !== 'running') continue;
+    const payloadTarget = op.payload?.target_job_id;
+    if (payloadTarget !== undefined && payloadTarget !== null && String(payloadTarget).trim() === cleanId) {
+      return true;
     }
-  } catch {
-    return null;
   }
-  return null;
+  return false;
 }
 
-export function loadComposerPreviewPrefs(
-  topicId: string,
-  storage: StorageLike | null = getDefaultStorage(),
-): ComposerPreviewPrefs | null {
-  if (!topicId.trim() || !storage) return null;
-  try {
-    const raw = storage.getItem(`${PREFS_KEY_PREFIX}${topicId}`);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    const obj = parsed as Record<string, unknown>;
-    const out: {
-      harnessId?: string;
-      modelId?: string;
-      effortIdx?: number;
-      fast?: boolean;
-      pinnedHarnessId?: string;
-      pinnedModelId?: string;
-    } = {};
-    if (typeof obj.harnessId === 'string' && obj.harnessId.trim()) {
-      out.harnessId = obj.harnessId.trim();
+/**
+ * 判定待回填的「停并重改」是否已出明确结局：
+ * - 收件记录落为 failed / expired / uncertain 时绝不回填，并说明原因；
+ * - 收件记录 done 或对应轮次已变为 cancelled（非补充合并）才回填原话；
+ * - 轮次已自行结束（done / failed / interrupted）时不回填并收口。
+ */
+export function evaluateStopRecallOutcome(
+  pageOp: PageOpEntity | undefined,
+  turn: TurnEntity | undefined,
+): StopRecallDecision {
+  if (pageOp) {
+    if (pageOp.state === 'failed') {
+      const reason = (pageOp.message || '').trim();
+      return {
+        outcome: 'abort',
+        tone: 'error',
+        notice: reason ? `停止未办成（${reason}），原话暂未放回输入框` : '停止未办成，原话暂未放回输入框',
+      };
     }
-    if (typeof obj.modelId === 'string' && obj.modelId.trim()) {
-      out.modelId = obj.modelId.trim();
+    if (pageOp.state === 'expired') {
+      return {
+        outcome: 'abort',
+        tone: 'warning',
+        notice: '停止请求已超时作废，原话暂未放回输入框',
+      };
     }
-    if (
-      typeof obj.effortIdx === 'number' &&
-      Number.isInteger(obj.effortIdx) &&
-      obj.effortIdx >= 0 &&
-      obj.effortIdx < EFFORT_LEVELS.length
-    ) {
-      out.effortIdx = obj.effortIdx;
+    if (pageOp.state === 'uncertain') {
+      return {
+        outcome: 'abort',
+        tone: 'warning',
+        notice: '停止结果尚不确定，为避免重复发送，原话暂未放回输入框',
+      };
     }
-    if (typeof obj.fast === 'boolean') {
-      out.fast = obj.fast;
+    if (pageOp.state === 'done') {
+      return {
+        outcome: 'restore',
+        notice: '已停止当前任务，原话已放回输入框',
+      };
     }
-    if (typeof obj.pinnedHarnessId === 'string' && obj.pinnedHarnessId.trim()) {
-      out.pinnedHarnessId = obj.pinnedHarnessId.trim();
-    }
-    if (typeof obj.pinnedModelId === 'string' && obj.pinnedModelId.trim()) {
-      out.pinnedModelId = obj.pinnedModelId.trim();
-    }
-    return out;
-  } catch {
-    return null;
   }
+
+  if (turn) {
+    const hasMerged =
+      turn.merged_into_job_id !== null &&
+      turn.merged_into_job_id !== undefined &&
+      String(turn.merged_into_job_id).trim() !== '';
+    if (turn.status === 'cancelled' && !hasMerged) {
+      return {
+        outcome: 'restore',
+        notice: '当前任务已停止，原话已放回输入框',
+      };
+    }
+    if (turn.status === 'done' || turn.status === 'failed' || turn.status === 'interrupted') {
+      return {
+        outcome: 'abort',
+        tone: 'info',
+        notice: '这一轮已经结束，原话未放回输入框',
+      };
+    }
+  }
+
+  return { outcome: 'pending' };
 }
 
-export function saveComposerPreviewPrefs(
-  topicId: string,
-  prefs: ComposerPreviewPrefs,
-  storage: StorageLike | null = getDefaultStorage(),
-): void {
-  if (!topicId.trim() || !storage) return;
-  try {
-    storage.setItem(`${PREFS_KEY_PREFIX}${topicId}`, JSON.stringify(prefs));
-  } catch {
-    /* 浏览器隐私模式或配额受限时静默降级为内存态 */
-  }
+/** 将停下后回填的原话并入目标话题草稿（原草稿非空时置前保留，不丢用户新打的字）。 */
+export function mergeRecalledText(currentDraft: string, recalledText: string): string {
+  const cleanRecall = recalledText.trim();
+  if (!cleanRecall) return currentDraft;
+  if (!currentDraft.trim()) return cleanRecall;
+  if (currentDraft.includes(cleanRecall)) return currentDraft;
+  return `${cleanRecall}\n${currentDraft}`;
 }
