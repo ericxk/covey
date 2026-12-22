@@ -745,7 +745,7 @@ class AskButlerToolTest(ToolsCase):
         # from calling project_ask_butler AND blocked by butler_asks.collect fallback.
         from covey.app.butler import butler_asks
         from covey.core import turn_source
-        from covey.core.state import write_json
+        from covey.core.state import read_object, write_json
 
         # 1) main-tok6 (with cross_project_ask) -> answered question -> answer-qb6 (no handoff, turn_source=ANSWER/OWNER).
         qtok = "a6b6c6d6e6f60006"
@@ -778,7 +778,9 @@ class AskButlerToolTest(ToolsCase):
         gw = SimpleNamespace(runtime=SimpleNamespace(in_runner=False, access=self.app.runtime.access, log=lambda *_: None))
         butler_asks.collect(gw, SimpleNamespace(message_id=f"answer-{qtok}", job_id=62),
                             SimpleNamespace(state_dir=self.state, topic_id=LEAD))
-        self.assertFalse(butler_asks.record_path(self.state, f"answer-{qtok}").exists())
+        rec = read_object(butler_asks.record_path(self.state, f"answer-{qtok}"))
+        self.assertEqual(rec.get("state"), "cross_project_loop")
+        self.assertEqual(rec.get("lifecycle"), "failed")
 
         # 2) Active steered=True cross-project supplement injected into an owner-started busy turn is also blocked.
         busy_key = self.owner_lead_job("om_busy_steered_turn")

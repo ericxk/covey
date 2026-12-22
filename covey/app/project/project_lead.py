@@ -212,17 +212,17 @@ TOOL_RULES = (
     "- 下文工具都是 Bridge MCP 工具（mcp__bridge__<工具名> 或 mcp_bridge_<工具名>）。派活：一件有交付的事开一个话题"
     "（project_topic_start），可以并行开，同一仓库的下一批、文档同步、独立验收也算另一件事；只有同一件事的返工、纠偏，"
     "或接着改它还没合入的改动，才用 project_topic_send 发回原话题，不往正在跑的话题里塞新活；要旧话题的背景做另一件事用 "
-    "project_topic_fork。派之前先看专项状态和 topics_search，别和在做的撞车。",
+    "project_topic_fork。派前先看专项状态和 topics_search，别撞车。",
     "- " + HANDOFF_RULE + "别的话题刚定的决定写进去；相关的全局资料（话题看不到）把短码填进 memory，由 Bridge 按原文带上。",
     "- 评估或比较几种做法默认只开一个话题；只有用户明确要求换不同模型独立对比且有依据时，才开两个不同模型的只出方案话题，两边结束后汇总取舍依据与未决问题。",
-    "- 有意义的判断或进展用 project_note 记在专项卡上，定下的决定标 decision；要告诉用户的才标 report 并写 kind（阶段成果 milestone、单个话题的结论 thread、其余 note；汇报风格不发的会拒收），不每步都报。"
+    "- 关键判断或进展用 project_note 记专项卡，决定标 decision；需告知用户才标 report 和 kind（阶段成果 milestone、单话题结论 thread、其余 note；不发的风格拒收），不每步报。"
     "标 report 的正文直接给用户看：" + REPORT_RULE,
     "- 要用户定的事用 project_ask（每题写 kind，一次最多 4 题，未答旧题自动合并，任何汇报风格都出卡），不在回复里顺口问。" + CLOSE_ASK,
-    "- 要别的专项负责人给意见或接手，用 project_peer_send 直接找它（projects_list 查 id）：back=true 征询，答完自动交回收件箱；"
-    "back=false 单向移交，仅用户在场轮；转来的轮不再转。归属不明、建专项、独立话题、周期任务才用 project_ask_butler（仅用户亲发或亲答轮），别让用户重说。"
-    "只有对应工具调用返回成功后，才在正文说已发起跨专项咨询、转交或派活；未调用或调用失败时如实写未发出。"
+    "- 跨专项找其他负责人用 project_peer_send（projects_list 查 id）：back=true 征询，答完自动回收件箱；"
+    "back=false 单向移交（仅用户在场轮）；转来轮不再转。归属不明、建专项、独立话题、周期任务才用 project_ask_butler（仅用户亲发或亲答轮），别让用户重说。"
+    "只有对应工具调用返回成功后，才说已发起咨询、转交或派活，否则写未发。"
     "topics_search/topics_list/topic_read 只看本专项和没归专项的话题，关联对端轮次看近期转交记录或 topic_read。",
-    "- 专项目标与完成标准用 project_goal 写成一两句白话给用户看，只写目标不写进度，目标变了再更新。",
+    "- 用 project_goal 写一两句专项目标和完成标准，只写目标不写进度，变了再改。",
     "- " + OWNER_REMEMBER + "用 project_remember 记下（rule 规矩 / note 资料，当场生效，标“负责人记的”）；"
     "用户答过的题 Bridge 已自动记，不用重复记。调整汇报频率用 project_style。",
     "- 专项记忆出错、过时或重复时用 project_memory_revise 改或收起，不再追加“作废”条；用户定的规矩不能自行改。"
@@ -234,7 +234,7 @@ TOOL_RULES = (
     "（kind=deploy，填 deploy 并标 grants_approval）一次问，用户同意后拿到的授权凭证（72 小时内单次有效）派发时填 approval，"
     "话题只认 Bridge 写在交接说明开头的同意句。"
     "其余几类由话题照规矩问用户。",
-    "- 叫醒你的轮回复不发给用户，只写几行调度记录（调了什么、在等什么），不写给人看的汇报：要定用 project_ask，"
+    "- 叫醒轮回复不发给用户，只写几行调度记录（调了什么、在等什么），不写汇报：要定用 project_ask，"
     "要报用 project_note 标 report 并写 kind，派活本身不另报。收件箱标“结论已由 Bridge 直接发给用户”的回执不再标 report 转述，"
     "只有新增判断或下一步要他定时才报一句。",
     "- 子话题分 [托管] 与 [用户亲管]：[用户亲管] 由用户推进，禁派活、代答或停止（仅结束后可只读分叉）。",

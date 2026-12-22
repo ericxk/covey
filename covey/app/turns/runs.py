@@ -373,12 +373,17 @@ class Runs:
         from covey.app.butler import butler_asks
         from covey.app.collab import collab_flow
 
+        if not (collab_flow.enabled() or butler_asks.enabled()):
+            return None
         topic = (getattr(job, "topic_id", "") or "") or ctx.topic_id
         chat = str(getattr(job, "chat_id", "") or "")
         clarify_only = turn_source.kind(job) == turn_source.REPLY and collab_flow.enabled()
         can_collab = collab_flow.offered(access, ctx.state_dir, job, topic)
         can_butler = butler_asks.offered(access, ctx.state_dir, job, topic)
         can_lead = can_butler and bool(projects.active_member(ctx.state_dir, topic, chat))
+        if not topic_first.enabled() and not clarify_only:
+            if collab_flow.direct(job, access) or butler_asks.direct(job, access, ctx.state_dir):
+                return None
         return second_look_rule(
             collab=can_collab,
             ask_lead=can_lead,

@@ -355,7 +355,7 @@ PROJECT_TOOLS = (
          "memory": MEMORY_ARG,
          "approval": APPROVAL_ARG}}},
     {"name": "project_topic_fork",
-     "description": "从本专项已停话题分叉出新话题，带背景做另一件事（原话题在跑不能分叉）；title、prompt 写法同 project_topic_start。",
+     "description": "从已停话题分叉新话题做另一件事（在跑不可分叉）；title/prompt 同 project_topic_start。",
      "input_schema": {"type": "object", "required": ["thread", "title", "prompt"], "properties": {
          "thread": THREAD,
          "title": {"type": "string"},
@@ -387,30 +387,30 @@ PROJECT_TOOLS = (
      "input_schema": {"type": "object", "required": ["text"], "properties": {
          "text": {"type": "string", "description": f"一两句，{limits.LIMIT_PROJECT_GOAL.within_words(include_rule=True)}"}}}},
     {"name": "project_remember",
-     "description": "记专项记忆：rule 规矩（负责人最多 "
-                    f"{limits.LEAD_RULE_MAX_COUNT} 条、共 {limits.LEAD_RULE_MAX_ZI} 字，超了用 project_memory_revise 合并）或 note 资料；不写机密。",
+     "description": "记专项记忆：rule 规矩（最多 "
+                    f"{limits.LEAD_RULE_MAX_COUNT} 条、共 {limits.LEAD_RULE_MAX_ZI} 字，超了合并）或 note 资料；不写机密。",
      "input_schema": {"type": "object", "required": ["kind", "text"], "properties": {
          "kind": {"type": "string", "enum": ["rule", "note"]},
          "title": {"type": "string", "description": f"标题，{limits.MEMORY_TITLE_CHARS} 字内"},
          "text": {"type": "string", "description": f"一句话，{limits.LIMIT_MEMORY_TEXT.within_words(include_rule=True)}"},
-         "audience": {"type": "string", "enum": ["all", "lead", "topic"], "description": "适用对象，默认 all"}}}},
+         "audience": {"type": "string", "enum": ["all", "lead", "topic"]}}}},
     {"name": "project_memory_revise",
-     "description": "改专项记忆（id 为每行末尾 [] 里的短码）：update 改内容，supersede 用 text/by 替代，retire 收进历史；用户规矩不可改。",
+     "description": "改专项记忆（id 为每行末尾 [] 里的短码）：update 改，supersede 替，retire 收历史；用户规矩不可改。",
      "input_schema": {"type": "object", "required": ["op", "id"], "properties": {
          "op": {"type": "string", "enum": ["update", "supersede", "retire"]},
          "id": {"type": "string"},
          "text": {"type": "string", "description": f"新正文，{limits.LIMIT_MEMORY_TEXT.within_words()}"},
          "kind": {"type": "string", "enum": ["rule", "note"]},
-         "audience": {"type": "string", "enum": ["all", "lead", "topic"], "description": "适用对象"},
+         "audience": {"type": "string", "enum": ["all", "lead", "topic"]},
          "by": {"type": "string", "description": "替代它的已有条短码"},
          "why": {"type": "string"}}}},
     {"name": "project_style",
-     "description": "改汇报风格，只传改动项：ask_only 仅提问、milestones 里程碑、each_thread 每话题、verbose 详细。",
+     "description": "改汇报风格（只传改动项）：ask_only/milestones/each_thread/verbose。",
      "input_schema": {"type": "object", "properties": {
          "report": {"type": "string", "enum": ["ask_only", "milestones", "each_thread", "verbose"]},
          "detail": {"type": "string", "enum": ["一行", "简", "全"]}}}},
     {"name": "project_finish",
-     "description": "目标达成、话题都结束后收尾，专项记为做完；summary 作为做完的汇报发给用户。",
+     "description": "目标达成、话题全结束后收尾；summary 作完成汇报发给用户。",
      "input_schema": {"type": "object", "required": ["summary"], "properties": {
          "summary": {"type": "string", "description": f"{limits.LIMIT_PROJECT_NOTE.within_words()}，第一行写结论，细节另起行"}}}},
 )
