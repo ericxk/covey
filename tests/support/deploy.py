@@ -1,6 +1,6 @@
 """scripts/deploy_bridge.sh on a fake state directory and service root (DeployFixture), and throwaway git
-repositories of a core and an extension for it (``make_repo``, EXT_FILES): shared by tests/test_tooling_scripts.py and
-tests/test_deploy_extensions.py."""
+repositories of a core and an extension for it (``make_repo``, EXT_FILES): shared by tests/test_tooling_scripts.py,
+tests/test_deploy_extensions.py and tests/test_deploy_tooling.py."""
 from __future__ import annotations
 
 import json

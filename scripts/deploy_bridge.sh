@@ -11,6 +11,9 @@
 # Names as in docs/operations.md: COVEY_DATA_HOME (required), APP_ID and STATE_DIR when --app-id and
 # --state-dir are absent (STATE_DIR defaults to $COVEY_DATA_HOME/harness-$APP_ID), the service root from
 # bin/covey_paths.py service-root, --harness-config defaults to $COVEY_DATA_HOME/harnesses.json.
+# --repo (default: the checkout this script is in) only gives git objects: --commit is resolved in it, files and history are
+# read from its commits, never from its working tree. Every check below runs the code this script came with, so an installer
+# may run the script from an exported copy of the target commit while --repo stands at another commit or is being edited.
 # The options after -- go to bootstrap as they are (e.g. --sandbox workspace-write). The run dir defaults to
 # $TMPDIR/bridge-deploy-<time>; its tmp/ becomes TMPDIR. HTTPS_PROXY is unset (a task shell inherits the Manager's).
 #
@@ -32,7 +35,7 @@
 # the checkout does not have (fetch it); --allow-rollback lets it go back on purpose. A live service not run from a
 # release under releases/ is not compared ("pre.live_release" is null).
 # And no configuration the upgrade would drop (core/dropped_config.py, T786): "pre.dropped_config" lists what this
-# deployment set up (an option, a Harness, a gateway, a variable) that the checkout's release reads no more and the live
+# deployment set up (an option, a Harness, a gateway, a variable) that this script's code reads no more and the live
 # release still did (its own list, run from releases/<live>/, lacks it); --allow-dropped-config lets it go once the deployer
 # has read it. What both list is only counted ("pre.dropped_config_known"); a live release without the list adds nothing.
 # And no archived job record the release would not find (按月归档, core/job_archive.py): "pre.archive" says how many are in
@@ -70,7 +73,7 @@
 # Without --ext-repo and personal extensions nothing changes.
 # Said, never stopping: "pre.deprecated_in_use", the compatibility
 # code the next release removes, or the last one removed, that this deployment still needs ("<check> <count>[：<what>]",
-# the checkout's scripts/compat_report.py --deprecated); "post.owner_todo", what covey_doctor lists for this service to do
+# scripts/compat_report.py --deprecated); "post.owner_todo", what covey_doctor lists for this service to do
 # by hand (its "todo").
 # Post-checks: a new `bridge started … release=<id>` line, two `ready event_key=` after it,
 # /proc/<pid>/cmdline runs the new release, covey_doctor --runtime-only exits 0, (reported only) what the
@@ -93,9 +96,11 @@ def finish(code=None, **kw):
     sys.exit(code if code is not None else 0 if result["ok"] else 1)
 
 
+# The code this script came with, the only code its checks run; it may be an export without .git, so git runs in --repo.
+TOOLING = Path(sys.argv[1])
 ap = argparse.ArgumentParser(prog="deploy_bridge.sh")
 ap.add_argument("--check-only", action="store_true")
-ap.add_argument("--repo", default=sys.argv[1])
+ap.add_argument("--repo", default=TOOLING)
 ap.add_argument("--commit", default="HEAD")
 ap.add_argument("--run-dir")
 ap.add_argument("--allow-command-change", action="store_true")
@@ -153,7 +158,7 @@ def resolve_local_path(code_dir, command, *extra_args):
     return Path(line) if line else None
 
 
-_deploy_tmp_candidate = resolve_local_path(sys.argv[1], "deploy-tmp", DATA, run.name)
+_deploy_tmp_candidate = resolve_local_path(TOOLING, "deploy-tmp", DATA, run.name)
 _deploy_tmp_fallback = run / "tmp"
 _deploy_tmp_created = False
 deploy_tmp_dir = _deploy_tmp_fallback
@@ -165,7 +170,7 @@ if _deploy_tmp_candidate is not None:
             "from covey.core import local_paths; "
             "local_paths.prepare_local_dir(sys.argv[2], probe_write=False)"
         )
-        _prep = subprocess.run(["python3", "-B", "-I", "-c", _prep_code, str(sys.argv[1]), str(_deploy_tmp_candidate)],
+        _prep = subprocess.run(["python3", "-B", "-I", "-c", _prep_code, str(TOOLING), str(_deploy_tmp_candidate)],
                                capture_output=True, text=True, timeout=15)
         if _prep.returncode == 0:
             deploy_tmp_dir = _deploy_tmp_candidate
@@ -334,9 +339,9 @@ for number, ext_dir in enumerate(args.ext_repo):
     lock = sh(["git", "show", f"{ext_sha}:core.lock"], cwd=ext_path)
     words = [ln.split()[0] for ln in lock.stdout.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     exts.append((ext_path, ext_sha, words[0] if lock.returncode == 0 and words else None))
-# The data home's personal extensions, found by this script's own checkout (the module is not in an older --repo).
+# The data home's personal extensions.
 personal_code = "import sys; from covey.service.personal_extensions import main; sys.exit(main())"
-mine_found = json_of(["python3", "-B", "-c", personal_code, str(DATA), *(str(path) for path, _, _ in exts)], sys.argv[1],
+mine_found = json_of(["python3", "-B", "-c", personal_code, str(DATA), *(str(path) for path, _, _ in exts)], TOOLING,
                      "personal extensions")
 personal = []  # (checkout, full commit, core.lock's commit or None, packages)
 for found_repo in mine_found.get("repos") or []:
@@ -361,7 +366,7 @@ if packed:
         ext_paths.extend(p for p in prev.split(os.pathsep) if p and p not in ext_paths)
     packed_env = {**os.environ, "COVEY_EXTENSION_PATH": os.pathsep.join(ext_paths)}
 
-service_root = Path(sh(["python3", "-B", "bin/covey_paths.py", "service-root"], cwd=repo).stdout.strip())
+service_root = Path(sh(["python3", "-B", "bin/covey_paths.py", "service-root"], cwd=TOOLING).stdout.strip())
 
 
 def deploy_lock():
@@ -404,22 +409,11 @@ pre = {"deploy_running": running}
 pre["personal_problems"] = list(mine_found.get("problems") or [])
 if mine_found.get("notes"):
     pre["personal_notes"] = list(mine_found["notes"])
-before = status(repo)
+before = status(TOOLING)
 pre["restart_blockers"] = before.get("restart_blockers")
 pre["records_unread"] = before.get("records_unread")  # The 状态服务 did not answer: nothing says a restart is safe.
-if "creating_worktree" in before:  # Read by the Manager as the Bridge reads them (in DB mode, the database's rows).
-    pre["creating_worktree"], pre["proxy_sending"] = before["creating_worktree"], before["proxy_sending"]
-else:  # A checkout older than the database mode says neither: its records are files.
-    pre["creating_worktree"] = [Path(p).name for p in glob.glob(str(S / "launch-forms" / "*.json"))
-                                if '"status": "creating_worktree"' in Path(p).read_text(errors="replace")]
-    sending = []
-    for p in glob.glob(str(S / "proxy" / "batches" / "*.json")):
-        try:
-            if json.loads(Path(p).read_text()).get("status") == "sending":
-                sending.append(Path(p).stem)
-        except (OSError, ValueError):
-            sending.append(Path(p).stem + ":unreadable")
-    pre["proxy_sending"] = sending
+# Read by the Manager as the Bridge reads them (in DB mode, the database's rows).
+pre["creating_worktree"], pre["proxy_sending"] = before["creating_worktree"], before["proxy_sending"]
 manifests, others = [], {}
 for p in glob.glob(str(service_root / "services" / "*.json")):
     try:
@@ -437,11 +431,12 @@ if len(manifests) != 1:
 manifest = json.loads(Path(manifests[0]).read_text())
 env_code = ("import json; from covey.service.manager import runtime_environment; "
             "print(json.dumps(runtime_environment()))")
-mine = json_of(["python3", "-B", "-c", env_code], repo, "runtime_environment()")
+mine = json_of(["python3", "-B", "-c", env_code], TOOLING, "runtime_environment()")
 # A manifest keeps the old LARK_BRIDGE_ names (runtime_environment() saves them so, a renamed variable under its old name,
 # LARK_BRIDGE_MAIN_THREAD for COVEY_BUTLER); a COVEY_ one is read as its old name (core/env.py canonical).
 canon_code = "import json, sys; from covey.core import env; print(json.dumps(env.canonical(json.loads(sys.argv[1]))))"
-theirs = json_of(["python3", "-B", "-c", canon_code, json.dumps(manifest.get("environment") or {})], repo, "env.canonical()")
+theirs = json_of(["python3", "-B", "-c", canon_code, json.dumps(manifest.get("environment") or {})], TOOLING,
+                 "env.canonical()")
 pre["env_names"] = len(theirs)
 pre["env_missing"] = sorted(set(theirs) - set(mine))
 pre["env_extra"] = sorted(set(mine) - set(theirs))
@@ -458,7 +453,7 @@ loose_code = ("import json, sys; from covey.core.ignored_env import loosened; "
               " + [f'service {name}: {line}' for name, env in sorted(json.loads(sys.argv[3]).items())"
               " for line in loosened(env)]))")
 pre["permission_env"] = json_of(["python3", "-B", "-c", loose_code, json.dumps(theirs), json.dumps(mine),
-                                 json.dumps(others)], repo, "loosened()", env=packed_env)
+                                 json.dumps(others)], TOOLING, "loosened()", env=packed_env)
 live = manifest.get("command") or []
 planned = [shutil.which("python3") or "python3", "-B"]
 same = live[:2] == planned and live[3:] == BRIDGE_ARGS
@@ -475,7 +470,7 @@ if packed:
 
 
 def assemble_command(out):
-    cmd = ["python3", "-B", "-I", str(Path(sys.argv[1]) / "scripts" / "assemble_release.py"), "--core", str(repo),
+    cmd = ["python3", "-B", "-I", str(TOOLING / "scripts" / "assemble_release.py"), "--core", str(repo),
            "--core-ref", commit, "--out", str(out)]
     for path, sha, _ in exts:
         cmd += ["--ext", str(path), "--ext-ref", sha]
@@ -515,7 +510,7 @@ if packed:
     pre["extension_checks"], pre["extension_notes"], failing = extension_checks()
     # A package that stopped it and is not an --ext-repo one (a personal one, or one the data home still enables that the
     # release no longer has): the command that turns it off for this deployment until it is fixed.
-    plugins = Path(sys.argv[1]) / "bin" / "covey_plugins.py"
+    plugins = TOOLING / "bin" / "covey_plugins.py"
     theirs_packages = {match.group(1) for path, sha, _ in exts
                        for name in sh(["git", "ls-tree", "-r", "--name-only", sha], cwd=path).stdout.splitlines()
                        if (match := re.fullmatch(r"(?:extensions/)?([^/]+)/manifest\.py", name))}
@@ -555,13 +550,13 @@ def not_after(live_sha, checkout, new_sha, what):
 
 live_id, live_shas = live_commits(live[2] if len(live) > 2 else None)
 pre["live_release"] = live_id
-# Configuration the new release no longer uses (core/dropped_config.py), from the checkout; what the live release listed
+# Configuration the new release no longer uses (core/dropped_config.py); what the live release listed
 # already is not new. A live release without the module (older, or not run from releases/) lists nothing to compare with.
 drop_code = ("import json, sys\ntry:\n    from covey.core.dropped_config import dropped, read_config\n"
              "except ImportError:\n    print('null'); raise SystemExit(0)\n"
              "print(json.dumps(dropped(read_config(sys.argv[1]), json.loads(sys.argv[2]), json.loads(sys.argv[3])), ensure_ascii=False))")
-dropped_now = json_of(["python3", "-B", "-c", drop_code, HARNESS_CONFIG, json.dumps(BRIDGE_ARGS), json.dumps(mine)], repo,
-                      "dropped_config()", env=packed_env) or []
+dropped_now = json_of(["python3", "-B", "-c", drop_code, HARNESS_CONFIG, json.dumps(BRIDGE_ARGS), json.dumps(mine)],
+                      TOOLING, "dropped_config()", env=packed_env) or []
 live_dir = DATA / "releases" / live_id if live_id else None
 dropped_live = None
 if live_dir and (live_dir / "covey").is_dir():
@@ -668,16 +663,17 @@ if mode_seen is not None:
                              f"does not write through it ({detail}): give the records back to the files first "
                              "(docs/state-service.md)"]
 # Compatibility code the next release removes or the last one removed (scripts/compat_report.py --deprecated, CHANGELOG
-# 弃用 and 移除) that this deployment still counts: said, never stopping. A checkout without the option (older) or a report that fails says nothing.
-if (repo / "scripts" / "compat_report.py").is_file():
-    try:
-        found = sh(["python3", "-B", "scripts/compat_report.py", "--state", str(S), "--harness-config", HARNESS_CONFIG,
-                    "--service-root", str(service_root), "--deprecated", "--json"], cwd=repo, timeout=300, env=packed_env)
-        rows = json.loads(found.stdout) if found.returncode in (0, 1) else []
-    except (subprocess.TimeoutExpired, ValueError):
-        rows = []
-    pre["deprecated_in_use"] = [f"{row['check']} {row['count']}" + (f"：{row['detail']}" if row.get("detail") else "")
-                                for row in rows if isinstance(row, dict) and row.get("deprecated") and row.get("count")]
+# 弃用 and 移除) that this deployment still counts: said, never stopping. A report that fails says nothing. --repo: it places a
+# live task's release by its commit, with git.
+try:
+    found = sh(["python3", "-B", "scripts/compat_report.py", "--state", str(S), "--harness-config", HARNESS_CONFIG,
+                "--service-root", str(service_root), "--repo", str(repo), "--deprecated", "--json"], cwd=TOOLING, timeout=300,
+               env=packed_env)
+    rows = json.loads(found.stdout) if found.returncode in (0, 1) else []
+except (subprocess.TimeoutExpired, ValueError):
+    rows = []
+pre["deprecated_in_use"] = [f"{row['check']} {row['count']}" + (f"：{row['detail']}" if row.get("detail") else "")
+                            for row in rows if isinstance(row, dict) and row.get("deprecated") and row.get("count")]
 old = before.get("status") or {}
 result.update(pre=pre, old={"generation": old.get("generation"), "pid": (old.get("process") or {}).get("pid")})
 blocked = [k for k in ("personal_problems", "records_unread", "restart_blockers", "creating_worktree", "proxy_sending",
@@ -866,7 +862,7 @@ if gate is not None:
 # The service never writes bytecode itself (-B, PYTHONDONTWRITEBYTECODE=1), so compile once here, with the interpreter
 # bootstrap registers; a failure is a warning only.
 try:
-    comp = sh([planned[0], "-B", "-I", str(Path(sys.argv[1]) / "scripts" / "precompile_release.py"), str(release)],
+    comp = sh([planned[0], "-B", "-I", str(TOOLING / "scripts" / "precompile_release.py"), str(release)],
               timeout=600, log="precompile.log")
     try:
         result["precompile"] = json.loads(comp.stdout.strip().splitlines()[-1])
@@ -977,7 +973,7 @@ ok = (bool(started) and post["ready_lines"] >= 2 and post["cmdline_release"] and
       and post["workers_proxy"] in (True, "absent") and not pending)
 if ok:
     try:
-        sys.path.insert(0, sys.argv[1])
+        sys.path.insert(0, str(TOOLING))
         from covey.core import upgrader
         short_rel = upgrader.normalize_release(release_id)
         upgrader.record_cli_upgrade(
