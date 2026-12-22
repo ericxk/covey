@@ -34,7 +34,12 @@ export type {
   TurnDisplayStatus,
 } from './onlineDetail';
 
-export { WorkspaceEngine, MockWorkspaceEngine } from './mockWorkspace';
+export {
+  WorkspaceEngine,
+  MockWorkspaceEngine,
+  isRetryableApiErrorCode,
+  isRetryableTransportError,
+} from './mockWorkspace';
 export type { WorkspaceEngineOptions, WorkspaceHubClient } from './mockWorkspace';
 
 export {

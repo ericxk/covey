@@ -25,13 +25,14 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { QuestionSubItemDto, TopicLinks } from '@v2/shared';
-import { useQuestion, useStore, useTopic, useTopicPageOpIds } from '@v2/store';
+import { useInflightOps, useQuestion, useStore, useTopic, useTopicPageOpIds } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
 import { TopicChip, TopicText } from '@v2/features/links';
 import { formatClockTime } from '../runtime/liveStages';
+import { isRetryableApiErrorCode } from '../runtime/mockWorkspace';
 import { useImeGuard } from '../runtime/sharedHelpers';
 import { useEntitiesByIds } from '../runtime/storeHooks';
-import { useWorkspace } from '../runtime/WorkspaceContext';
+import { useWorkspace, useWorkspaceScope } from '../runtime/WorkspaceContext';
 import {
   buildQuestionSubmitParams,
   canSubmitQuestionForm,
@@ -312,8 +313,10 @@ export function QuestionCard({
   const ime = useImeGuard();
   const topicOpIds = useTopicPageOpIds(q?.topic_id);
   const topicOps = useEntitiesByIds('page_op', topicOpIds);
+  const inflightOps = useInflightOps();
 
   const token = q?.token ?? '';
+  const selfMarkVer = useWorkspaceScope(`answer:${token}`);
   const effectiveLinks = links ?? topic?.links ?? null;
 
   // 从 localStorage 按 token 恢复本地草稿；绝不预选第一项。
@@ -365,7 +368,7 @@ export function QuestionCard({
       clearQuestionDraft(token);
       setDraftState({ token, choices: {}, note: '' });
     }
-  }, [engine, q, token]);
+  }, [engine, q, selfMarkVer, token]);
 
   if (!q) return null;
   // triage 120 秒由负责人先看（held）严禁露出
@@ -378,6 +381,13 @@ export function QuestionCard({
       op.kind === 'answer' &&
       op.payload?.token === token &&
       (op.state === 'accepted' || op.state === 'running'),
+  );
+  const failedOpForToken = inflightOps.find(
+    (op) =>
+      op.kind === 'answer' &&
+      op.payload?.token === token &&
+      (op.status === 'retrying' ||
+        (op.status === 'failed' && isRetryableApiErrorCode(op.error?.code))),
   );
   const hasUnsubmittedDraft = !draftDismissed && hasDraftContent(choices, note);
 
@@ -618,11 +628,51 @@ export function QuestionCard({
     );
   }
 
-  // ── 3) open / submitting / uncertain 完整卡片 ──────────────────────────────
+  // ── 3) 未知问题卡状态只读收起（不误落入可编辑表单） ──────────────────────────
+  if (q.status !== 'open' && q.status !== 'submitting' && q.status !== 'uncertain') {
+    return (
+      <article
+        data-question-card={q.id}
+        data-question-status={q.status}
+        className="flex flex-col gap-2 rounded-ctl border border-line bg-page/70 px-3.5 py-2.5 text-[13px] text-ink-2"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge tone="neutral">{String(q.status || '未知状态')}</Badge>
+          {q.title ? <span className="min-w-0 break-words text-ink">{q.title}</span> : null}
+        </div>
+        {hasUnsubmittedDraft ? (
+          <div
+            data-question-residual-draft={q.token}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-chip border border-line bg-surface px-2.5 py-1.5 text-[12px] text-ink-2"
+          >
+            <span>当前问题状态暂不可直接提交，你之前填写的草稿仍可复制留存。</span>
+            <Button
+              variant="secondary"
+              size="sm"
+              data-copy-draft={q.token}
+              onClick={() => void handleCopyDraft()}
+            >
+              <Copy className="size-3" />
+              <span>复制草稿</span>
+            </Button>
+          </div>
+        ) : null}
+      </article>
+    );
+  }
+
+  // ── 4) open / submitting / uncertain 完整卡片 ──────────────────────────────
   const isSubmitting = q.status === 'submitting';
   const isUncertain = q.status === 'uncertain';
-  const locked = isSubmitting || isUncertain || busyAction !== null || Boolean(activeOpForToken);
-  const canSubmit = !locked && canSubmitQuestionForm(subQuestions, choices, note);
+  const isRetryingFailed = failedOpForToken?.status === 'retrying';
+  const hasRetryableFailed = failedOpForToken?.status === 'failed';
+  const locked =
+    isSubmitting ||
+    isUncertain ||
+    busyAction !== null ||
+    Boolean(activeOpForToken) ||
+    isRetryingFailed;
+  const canSubmit = !locked && (hasRetryableFailed || canSubmitQuestionForm(subQuestions, choices, note));
   const canSkipAllWithNote = !locked && note.trim().length > 0;
   const answeredCount = subQuestions.filter((subQ, idx) =>
     isSubQuestionAnswered(subQ, getChoice(choices, resolveSubQuestionKey(subQ, idx))),
@@ -631,8 +681,28 @@ export function QuestionCard({
     ? q.source_topics.filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 1)
     : [];
 
+  const handleRetryCardFailed = (): void => {
+    if (!failedOpForToken || failedOpForToken.status !== 'failed') return;
+    const opId = failedOpForToken.opId;
+    const payload = failedOpForToken.payload;
+    const clearsDraft =
+      payload?.restore !== true &&
+      payload?.hold_auto !== true &&
+      payload?.stop_auto !== true &&
+      payload?.override_auto !== true;
+    void runAction(
+      'retry_same_op',
+      () => engine.retryFailedOp(opId),
+      { clearDraftOnOk: clearsDraft, okToast: '已按原编号重试并收下' },
+    );
+  };
+
   const handleSubmitNormal = (): void => {
     if (!canSubmit) return;
+    if (failedOpForToken?.status === 'failed' && !canSubmitQuestionForm(subQuestions, choices, note)) {
+      handleRetryCardFailed();
+      return;
+    }
     void runAction(
       'submit',
       () =>
@@ -707,6 +777,45 @@ export function QuestionCard({
           </div>
         ) : null}
       </div>
+
+      {/* 503/断网卡内原编号重试提示条（就近可见，点击主按钮或重试按钮均严格复用原 op_id） */}
+      {failedOpForToken ? (
+        <div
+          role="alert"
+          data-question-failed-banner={q.token}
+          className="flex flex-col gap-2 border-b border-err-line bg-err-tint px-4 py-2.5 text-[12px] text-err-ink sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-2">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span className="min-w-0 break-words leading-relaxed">
+              {isRetryingFailed
+                ? '正在按原编号重新提交本题…'
+                : `上次提交未确认送达：${failedOpForToken.error?.message || '请按原编号重试，避免重复提交'}`}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={isRetryingFailed || busyAction !== null}
+              data-question-retry-same-op={failedOpForToken.opId}
+              onClick={handleRetryCardFailed}
+            >
+              <RotateCcw className={cn('size-3', isRetryingFailed && 'v2-spin')} />
+              <span>{isRetryingFailed ? '重试中…' : '按原编号重试'}</span>
+            </Button>
+            <Button
+              variant="quiet"
+              size="sm"
+              disabled={isRetryingFailed}
+              onClick={() => engine.dismissFailedOp(failedOpForToken.opId)}
+            >
+              <X className="size-3.5" />
+              <span className="sr-only">关闭未送达提示</span>
+            </Button>
+          </div>
+        </div>
+      ) : null}
 
       {/* submitting / uncertain 锁定提示条 */}
       {isSubmitting ? (
@@ -871,8 +980,18 @@ export function QuestionCard({
               data-question-submit={q.token}
               onClick={handleSubmitNormal}
             >
-              <Send className="size-3.5" />
-              <span>{busyAction === 'submit' ? '提交中…' : '提交回答'}</span>
+              {hasRetryableFailed ? (
+                <RotateCcw className="size-3.5" />
+              ) : (
+                <Send className="size-3.5" />
+              )}
+              <span>
+                {busyAction === 'submit' || busyAction === 'retry_same_op'
+                  ? '提交中…'
+                  : hasRetryableFailed
+                    ? '重试提交回答'
+                    : '提交回答'}
+              </span>
             </Button>
 
             {canSkipAllWithNote ? (

@@ -14,13 +14,63 @@ import {
   buildWithdrawQueuedOpRequest,
   validateStep1OpRequest,
   type AnswerOpParams,
+  type HubErrorCode,
   type HubOpRequest,
   type HubOpResponse,
   type PageOpEntity,
   type TopicEntity,
 } from '@v2/shared';
 import { generateOpId, HubRequestError, type HubClient } from '@v2/net';
-import { type EntityStore } from '@v2/store';
+import { type EntityStore, type InflightOpRecord } from '@v2/store';
+
+const NON_RETRYABLE_ERROR_CODES: ReadonlySet<string> = new Set([
+  'bad_request',
+  'unauthorized',
+  'forbidden',
+  'not_found',
+  'rev_conflict',
+  'cursor_expired',
+  'unsupported_op',
+]);
+
+/** 判断错误码是否适合复用原 op_id 重试（排除 4xx 客户端拒绝）。 */
+export function isRetryableApiErrorCode(code: string | undefined): boolean {
+  if (!code) return true;
+  return !NON_RETRYABLE_ERROR_CODES.has(code);
+}
+
+/** 仅对网络异常、超时、5xx 或 429 保留原 op_id 幂等重试；400/409 等 4xx 拒绝不得进入原号重试。 */
+export function isRetryableTransportError(err: unknown): boolean {
+  if (!(err instanceof HubRequestError)) return true;
+  if (err.status === 0 || err.status >= 500 || err.status === 429) return true;
+  if (err.status >= 400 && err.status < 500) return false;
+  return isRetryableApiErrorCode(err.code);
+}
+
+function answerActionMode(payload: Record<string, unknown> | undefined): string {
+  if (!payload) return 'normal';
+  for (const key of ['skip', 'delegate', 'aside', 'restore', 'hold_auto', 'stop_auto', 'override_auto']) {
+    if (payload[key] === true) return key;
+  }
+  return 'normal';
+}
+
+function answerSelfMarkTransition(req: HubOpRequest): { token: string; mark: boolean } | null {
+  if (req.kind !== 'answer') return null;
+  const token = typeof req.payload.token === 'string' ? req.payload.token.trim() : '';
+  if (!token) return null;
+  if (req.payload.restore === true || req.payload.override_auto === true) {
+    return { token, mark: false };
+  }
+  if (
+    req.payload.aside === true ||
+    req.payload.hold_auto === true ||
+    req.payload.stop_auto === true
+  ) {
+    return null;
+  }
+  return { token, mark: true };
+}
 
 export type WorkspaceHubClient = Pick<HubClient, 'sendOp'> &
   Partial<
@@ -170,6 +220,34 @@ export class WorkspaceEngine {
   markAnsweredBySelf(token: string): void {
     if (!token) return;
     this.selfSubmittedTokens.add(token);
+    this.notifyScopes([`answer:${token}`]);
+  }
+
+  clearAnsweredBySelf(token: string): void {
+    if (!token) return;
+    if (this.selfSubmittedTokens.delete(token)) {
+      this.notifyScopes([`answer:${token}`]);
+    }
+  }
+
+  /** 查找同题卡同动作模式、未确认送达（503/断网）且允许按原 op_id 重试的失败操作。 */
+  getRetryableFailedAnswerOp(token: string, actionMode?: string): InflightOpRecord | null {
+    const clean = token.trim();
+    if (!clean) return null;
+    const ops = this.store.getInflightOps();
+    for (let i = ops.length - 1; i >= 0; i -= 1) {
+      const op = ops[i];
+      if (
+        op.kind === 'answer' &&
+        op.status === 'failed' &&
+        op.payload?.token === clean &&
+        isRetryableApiErrorCode(op.error?.code) &&
+        (!actionMode || answerActionMode(op.payload) === actionMode)
+      ) {
+        return op;
+      }
+    }
+    return null;
   }
 
   hasMoreTurns(topicId: string): boolean {
@@ -343,14 +421,31 @@ export class WorkspaceEngine {
         this.store.upsertPageOp(returnedOp);
       }
       this.store.acknowledgeOp(opId, response);
+      // 仅在服务端明确确认收下（202/200 ok:true）后按动作类型更新本端已答标记：
+      // normal/skip/delegate 置位，restore/override_auto 重开时清位，aside/hold_auto/stop_auto 与失败请求绝不置位。
+      const selfTransition = answerSelfMarkTransition(req);
+      if (selfTransition) {
+        if (selfTransition.mark) {
+          this.markAnsweredBySelf(selfTransition.token);
+        } else {
+          this.clearAnsweredBySelf(selfTransition.token);
+        }
+      }
       return response;
     } catch (err) {
       if (err instanceof HubRequestError) {
-        this.store.failOp(opId, err.apiError);
+        if (isRetryableTransportError(err)) {
+          this.store.failOp(opId, err.apiError);
+        } else {
+          this.store.dismissOp(opId);
+        }
         throw err;
       }
       const message = err instanceof Error ? err.message : '网络异常，请按原编号重试';
-      const apiError = { code: 'hub_unavailable' as const, message };
+      const apiError: { code: HubErrorCode; message: string } = {
+        code: 'hub_unavailable',
+        message,
+      };
       this.store.failOp(opId, apiError);
       throw err;
     }
@@ -362,6 +457,10 @@ export class WorkspaceEngine {
   async retryFailedOp(opId: string): Promise<HubOpResponse | null> {
     const record = this.store.getOp(opId);
     if (!record || record.status !== 'failed') return null;
+    if (!isRetryableApiErrorCode(record.error?.code)) {
+      this.store.dismissOp(opId);
+      return null;
+    }
     const req: HubOpRequest = {
       kind: record.kind,
       target: record.target,
@@ -455,15 +554,9 @@ export class WorkspaceEngine {
 
   async submitQuestionAnswer(params: AnswerOpParams): Promise<HubOpResponse> {
     const req = buildAnswerOpRequest(params);
-    if (
-      params.mode === 'normal' ||
-      params.mode === 'skip' ||
-      params.mode === 'delegate' ||
-      params.mode === 'aside'
-    ) {
-      this.markAnsweredBySelf(params.token);
-    }
-    return this.sendStep1Op(req);
+    // 503/断网未收到 202 时若同题同动作已有待重试失败操作，严格复用原 op_id 保证幂等。
+    const pendingFailed = this.getRetryableFailedAnswerOp(params.token, answerActionMode(req.payload));
+    return this.sendStep1Op(req, pendingFailed ? { opId: pendingFailed.opId } : undefined);
   }
 
   now(): number {

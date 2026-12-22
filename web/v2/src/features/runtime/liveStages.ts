@@ -240,11 +240,12 @@ export function groupStepsIntoChapters(steps: readonly TurnStepEntity[]): Proces
   let current: { id: string; title: string; steps: TurnStepEntity[] } | null = null;
 
   for (const step of steps) {
+    const payload = step.payload && typeof step.payload === 'object' ? step.payload : {};
     const rawTitle =
-      typeof step.payload.title === 'string' && step.payload.title.trim()
-        ? step.payload.title.trim()
-        : typeof step.payload.name === 'string' && step.payload.name.trim()
-          ? step.payload.name.trim()
+      typeof payload.title === 'string' && payload.title.trim()
+        ? payload.title.trim()
+        : typeof payload.name === 'string' && payload.name.trim()
+          ? payload.name.trim()
           : `步骤 #${step.step_seq}`;
 
     if (step.kind === 'stage' || !current) {

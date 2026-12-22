@@ -71,15 +71,16 @@ const ChapterRow = React.memo(function ChapterRow({
       {open ? (
         <ul className="m-0 flex list-none flex-col gap-1 border-t border-line px-3 py-2 text-[12px] text-ink-2">
           {chapter.steps.map((step) => {
+            const payload = step.payload && typeof step.payload === 'object' ? step.payload : {};
             const label =
-              typeof step.payload.title === 'string' && step.payload.title
-                ? step.payload.title
-                : typeof step.payload.name === 'string' && step.payload.name
-                  ? step.payload.name
+              typeof payload.title === 'string' && payload.title
+                ? payload.title
+                : typeof payload.name === 'string' && payload.name
+                  ? payload.name
                   : `步骤 #${step.step_seq}`;
             const detail =
-              typeof step.payload.detail === 'string' && step.payload.detail.trim()
-                ? step.payload.detail.trim()
+              typeof payload.detail === 'string' && payload.detail.trim()
+                ? payload.detail.trim()
                 : '';
             return (
               <li key={step.step_seq} className="flex items-start gap-2">

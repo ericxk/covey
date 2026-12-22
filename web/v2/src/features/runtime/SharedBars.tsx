@@ -12,6 +12,7 @@ import type { PageOpEntity } from '@v2/shared';
 import { useBridgeMeta, useInflightOps, useStore, useTopicPageOpIds } from '@v2/store';
 import { Badge, Button, cn } from '@v2/ui';
 import { describePageOp, evaluateBridgeHealth } from './onlineDetail';
+import { isRetryableApiErrorCode } from './mockWorkspace';
 import { useEntitiesByIds } from './storeHooks';
 import { useWorkspace } from './WorkspaceContext';
 
@@ -23,7 +24,12 @@ export function FailedOpsRetryBar(): React.ReactElement | null {
   const [retryingId, setRetryingId] = React.useState<string | null>(null);
 
   const actionableOps = React.useMemo(
-    () => inflight.filter((op) => op.status === 'failed' || op.status === 'retrying'),
+    () =>
+      inflight.filter(
+        (op) =>
+          op.status === 'retrying' ||
+          (op.status === 'failed' && isRetryableApiErrorCode(op.error?.code)),
+      ),
     [inflight],
   );
   if (actionableOps.length === 0) return null;

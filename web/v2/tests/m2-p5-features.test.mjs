@@ -752,3 +752,257 @@ test('强化静态门禁：readyToLookup、零随机圆点、零旧耦合、全�
     }
   }
 });
+
+test('[回归 M1] 503/断网失败后从问题卡二次提交须复用原 op_id，且 400/409 不进入原号重试', async () => {
+  const store = new EntityStore('light');
+  const now = 1_700_000_000;
+  store.applyBootstrap({
+    bot_id: 'bot_1',
+    generation: 'gen-m1',
+    head_seq: 1,
+    min_seq: 1,
+    bridge: { online: true, at: now },
+    desk_topics: [
+      {
+        id: 't_1',
+        number: 1,
+        title: 'M1 幂等回归',
+        tone: 'waiting',
+        project_id: null,
+        custody: 'owner',
+        pinned_at: null,
+        unread: false,
+        dismissed: false,
+        updated_at: now,
+        rev: 1,
+      },
+    ],
+  });
+
+  const sent = [];
+  let nextMode = '503';
+  const engine = new WorkspaceEngine(store, {
+    async sendOp(req, opId) {
+      sent.push({ req, opId });
+      if (nextMode === '503') {
+        throw new HubRequestError(503, { code: 'hub_unavailable', message: '服务暂不可用' });
+      }
+      if (nextMode === 'network') {
+        throw new TypeError('Failed to fetch');
+      }
+      if (nextMode === '400') {
+        throw new HubRequestError(400, { code: 'bad_request', message: '参数非法' });
+      }
+      if (nextMode === '409') {
+        throw new HubRequestError(409, { code: 'rev_conflict', message: '状态冲突' });
+      }
+      return {
+        op_id: opId,
+        ok: true,
+        generation: 'gen-m1',
+        seq: sent.length + 1,
+        result: {
+          op: {
+            id: opId,
+            op_id: opId,
+            topic_id: req.target.topic_id,
+            kind: req.kind,
+            state: 'accepted',
+            payload: req.payload,
+            created_at: now,
+            updated_at: now,
+            rev: 1,
+          },
+        },
+      };
+    },
+  });
+
+  const params = {
+    mode: 'normal',
+    topicId: 't_1',
+    token: 'tok_m1_503',
+    answers: { q1: '方案 A' },
+  };
+
+  // 1) 首次 503，二次直接从问题卡主按钮走 submitQuestionAnswer -> 必须复用同一个 op_id
+  nextMode = '503';
+  await assert.rejects(() => engine.submitQuestionAnswer(params), /暂不可用/);
+  assert.equal(store.getInflightOps().filter((o) => o.status === 'failed').length, 1);
+
+  nextMode = 'ok';
+  await engine.submitQuestionAnswer(params);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].opId, sent[0].opId, '503 后从问题卡二次提交必须复用首次 op_id');
+
+  // 2) 断网 TypeError 后二次提交同样复用原 op_id
+  const netParams = {
+    mode: 'normal',
+    topicId: 't_1',
+    token: 'tok_m1_net',
+    answers: { q1: '方案 B' },
+  };
+  nextMode = 'network';
+  await assert.rejects(() => engine.submitQuestionAnswer(netParams), /Failed to fetch/);
+  nextMode = 'ok';
+  await engine.submitQuestionAnswer(netParams);
+  assert.equal(sent[3].opId, sent[2].opId, '断网后从问题卡二次提交必须复用首次 op_id');
+
+  // 3) 400 / 409 客户端拒绝不得滞留 inflight 原号重试队列，且后续重新提交使用新 op_id
+  const badParams = {
+    mode: 'normal',
+    topicId: 't_1',
+    token: 'tok_m1_4xx',
+    answers: { q1: '方案 C' },
+  };
+  nextMode = '400';
+  await assert.rejects(() => engine.submitQuestionAnswer(badParams), /参数非法/);
+  assert.equal(
+    store.getInflightOps().filter((o) => o.status === 'failed').length,
+    0,
+    '400 拒绝不得进入原号重试队列',
+  );
+
+  nextMode = '409';
+  await assert.rejects(() => engine.submitQuestionAnswer(badParams), /状态冲突/);
+  assert.equal(
+    store.getInflightOps().filter((o) => o.status === 'failed').length,
+    0,
+    '409 冲突不得进入原号重试队列',
+  );
+
+  nextMode = 'ok';
+  await engine.submitQuestionAnswer(badParams);
+  assert.notEqual(sent[sent.length - 1].opId, sent[sent.length - 2].opId, '409 后重新提交须用新 op_id');
+});
+
+test('[回归 M2] 503/断网失败不得提前置位 wasAnsweredBySelf，别处抢答保草稿；确认 202 后才置位（含 retryFailedOp）', async () => {
+  const store = new EntityStore('light');
+  const now = 1_700_000_000;
+  store.applyBootstrap({
+    bot_id: 'bot_1',
+    generation: 'gen-m2',
+    head_seq: 1,
+    min_seq: 1,
+    bridge: { online: true, at: now },
+    desk_topics: [
+      {
+        id: 't_1',
+        number: 1,
+        title: 'M2 草稿保护回归',
+        tone: 'waiting',
+        project_id: null,
+        custody: 'owner',
+        pinned_at: null,
+        unread: false,
+        dismissed: false,
+        updated_at: now,
+        rev: 1,
+      },
+    ],
+  });
+
+  let shouldFail = true;
+  const engine = new WorkspaceEngine(store, {
+    async sendOp(req, opId) {
+      if (shouldFail) {
+        throw new HubRequestError(503, { code: 'hub_unavailable', message: '服务暂不可用' });
+      }
+      return {
+        op_id: opId,
+        ok: true,
+        generation: 'gen-m2',
+        seq: 2,
+        result: {
+          op: {
+            id: opId,
+            op_id: opId,
+            topic_id: req.target.topic_id,
+            kind: req.kind,
+            state: 'accepted',
+            payload: req.payload,
+            created_at: now,
+            updated_at: now,
+            rev: 1,
+          },
+        },
+      };
+    },
+  });
+
+  const storage = makeMemoryStorage();
+  saveQuestionDraft(
+    {
+      token: 'tok_m2_steal',
+      choices: { q1: { picked: ['选项 A'], typed: '', skip: false, other: false } },
+      note: '待保留的本地草稿',
+      updatedAt: now,
+    },
+    storage,
+  );
+
+  // 1) 首次提交遇 503 失败 -> wasAnsweredBySelf 必须为 false，别处抢答时本地草稿不被误清
+  shouldFail = true;
+  await assert.rejects(
+    () =>
+      engine.submitQuestionAnswer({
+        mode: 'normal',
+        topicId: 't_1',
+        token: 'tok_m2_steal',
+        answers: { q1: '选项 A' },
+        note: '待保留的本地草稿',
+      }),
+    /暂不可用/,
+  );
+  assert.equal(engine.wasAnsweredBySelf('tok_m2_steal'), false, '503 失败时绝不得提前置位 self 标记');
+  assert.equal(loadQuestionDraft('tok_m2_steal', storage)?.note, '待保留的本地草稿');
+
+  // 2) 另一张题卡遇 503 后经顶部条 retryFailedOp 重试成功 -> 收到 202 后正确置位 self 标记
+  await assert.rejects(
+    () =>
+      engine.submitQuestionAnswer({
+        mode: 'normal',
+        topicId: 't_1',
+        token: 'tok_m2_retry',
+        answers: { q1: '选项 B' },
+      }),
+    /暂不可用/,
+  );
+  assert.equal(engine.wasAnsweredBySelf('tok_m2_retry'), false);
+  const failedRec = store.getInflightOps().find((o) => o.payload?.token === 'tok_m2_retry');
+  assert.ok(failedRec);
+
+  shouldFail = false;
+  await engine.retryFailedOp(failedRec.opId);
+  assert.equal(engine.wasAnsweredBySelf('tok_m2_retry'), true, 'retryFailedOp 收到 202 确认后必须置位 self 标记');
+
+  // 3) hold_auto / aside 等非作答指令确认后不得误标 self 已回答，override_auto 重开须清除旧 self 标记
+  await engine.submitQuestionAnswer({
+    mode: 'hold_auto',
+    topicId: 't_1',
+    token: 'tok_m2_ctrl',
+  });
+  await engine.submitQuestionAnswer({
+    mode: 'aside',
+    topicId: 't_1',
+    token: 'tok_m2_ctrl',
+  });
+  assert.equal(engine.wasAnsweredBySelf('tok_m2_ctrl'), false);
+
+  await engine.submitQuestionAnswer({
+    mode: 'override_auto',
+    topicId: 't_1',
+    token: 'tok_m2_retry',
+  });
+  assert.equal(engine.wasAnsweredBySelf('tok_m2_retry'), false, '改选重开后必须清除旧 self 标记');
+});
+
+test('[回归] 步骤 payload 为 null 时章节归组不抛错且退化为步骤号', () => {
+  const chapters = groupStepsIntoChapters([
+    { job_key: 'jk_null', step_seq: 1, kind: 'stage', status: 'done', payload: null },
+    { job_key: 'jk_null', step_seq: 2, kind: 'tool', status: 'running', payload: null },
+  ]);
+  assert.equal(chapters.length, 1);
+  assert.equal(chapters[0].title, '步骤 #1');
+  assert.equal(chapters[0].steps.length, 2);
+});
