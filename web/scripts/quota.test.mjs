@@ -121,23 +121,18 @@ test('用完的格、侧栏胶囊、标题行的读数时刻：同一个写法',
   assert.equal(Q.readWords(dry(0)), '11月26日 14:32');
 });
 
-test('时刻那一列：数字等宽，宽度放得下“12月31日 15:02 恢复”；表窄时时刻换到条下面；手机上时刻单占一行；侧栏那一行时刻整块换行', () => {
+test('恢复时刻与倒计时独享满宽底行：数字等宽、不裁剪“12月31日 15:02 恢复”；手机端单列堆叠；侧栏胶囊时刻整块换行', () => {
   const css = read('quota.css');
-  const col = css.match(/\.cv \.mq-c\{display:grid;grid-template-columns:42px minmax\(40px,1fr\) (\d+)px;/u);
-  assert.ok(col && Number(col[1]) >= 114 && Number(col[1]) <= 124, '第 3 列 114~124px');
-  assert.match(css.match(/\.cv \.mq-c \.t\{([^}]*)\}/u)?.[1] ?? '', /font-variant-numeric:tabular-nums/u);
-  const phone = css.slice(css.indexOf('@media (max-width:767px)'));
-  assert.match(phone, /\.cv \.mq-c \.b,\.cv \.mq-c \.t\{grid-column:1\/-1\}/u);
-  assert.match(phone, /\.cv \.mq-sub \.mq-name\{padding-left:0\}/u, '手机上下堆叠时重置子项左缩进，避免名称与进度条错位');
-  assert.match(phone, /\.cv \.mq-name \.nodot\{display:none\}/u, '手机上下堆叠时隐藏空圆点占位');
-  assert.equal(/\.mq-c \.b\{[^}]*grid-row/u.test(phone), false, '细条不钉在第 2 行：有池名时池名在上');
-  // 表窄（768 的窄屏、1024 左右开着侧栏）时账号列和间距让一点，再窄时刻换到条下面；都写在手机那段前面，手机的排法压过它们
-  assert.match(css.match(/\.cv \.mq\{([^}]*)\}/u)?.[1] ?? '', /container-type:inline-size/u);
-  const narrow = css.indexOf('@container (max-width:780px)');
-  const under = css.indexOf('@container (max-width:720px)');
-  assert.ok(narrow > 0 && under > narrow && under < css.indexOf('@media (max-width:767px)'));
-  assert.match(css.slice(under, css.indexOf('}', css.indexOf('.t{', under)) + 1), /\.cv \.mq-c \.t\{grid-column:2\}/u);
-  assert.match(css, /\.cv \.qcap-w\{white-space:nowrap\}/u);
+  const foot = css.match(/\.cv \.mq-g-foot\s*\{([^}]*)\}/u)?.[1] ?? '';
+  assert.ok(foot, 'quota.css 须定义满宽底行 .mq-g-foot');
+  assert.match(foot, /font-variant-numeric:\s*tabular-nums/u);
+  assert.match(foot, /flex-wrap:\s*wrap/u);
+  assert.doesNotMatch(foot, /text-overflow:\s*ellipsis/u, '恢复时刻底行严禁省略号截断');
+  assert.doesNotMatch(foot, /overflow:\s*hidden/u, '恢复时刻底行严禁裁剪溢出');
+  const phone = css.slice(css.indexOf('@media (max-width: 767px)'));
+  assert.match(phone, /\.cv \.mq-row,\s*\.cv \.mq-row\.has-act\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/u);
+  assert.match(phone, /\.cv \.mq-gauges,\s*\.cv \.mq-dual-row,\s*\.cv \.mq-skel-row\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/u);
+  assert.match(css, /\.cv \.qcap-w\s*\{[^}]*white-space:\s*nowrap/u);
   assert.match(shellSrc(), /capsule\.split\(' · '\)[\s\S]*?className="qcap-w"/u);
 });
 
@@ -273,7 +268,7 @@ test('页面接线（方案 A 同表整合）：刷新与账号操作均走发�
   assert.match(panel, /disabled=\{busy\}/u);
   assert.equal(panel.includes('查全部账号'), false, '不放易触发风控的「查全部账号」批量探测按钮');
   assert.equal(controls.includes('查全部账号'), false);
-  assert.match(panel, /运维台 <ExternalLink/u);
+  assert.match(panel, /<span>运维台<\/span>\s*<ExternalLink/u);
   assert.match(panel, /createInFlightLock\(/u);
   assert.match(panel, /selectQuotaSourceControls\(ops,/u);
   assert.match(panel, /data-testid="quota-modebar"/u);
@@ -285,8 +280,8 @@ test('页面接线（方案 A 同表整合）：刷新与账号操作均走发�
   assert.match(controls, /同机多号接力可能被谷歌关联/u);
   assert.match(panel, /rel="noopener noreferrer"/u); // 运维台链接
   const qcss = read('quota.css');
-  assert.match(qcss, /\.cv \.mq-link\{[^}]*display:inline-flex;[^}]*align-items:center/u);
-  assert.match(qcss, /\.cv \.mq-link svg\{flex:none\}/u);
+  assert.match(qcss, /\.cv \.mq-link\s*\{[^}]*display:\s*inline-flex;[^}]*align-items:\s*center/u);
+  assert.match(qcss, /\.cv \.mq-link svg\s*\{[^}]*flex:\s*none/u);
   const settings = read('Settings.tsx');
   assert.match(settings, /canDo\(snap\?\.data\.ops, 'quota_refresh'\)/u);
   assert.match(settings, /useQuota\(quotable\)/u);
@@ -305,9 +300,9 @@ test('窄条侧栏（收起）：同一个 capsule 条件，带红点的图标�
   const foot = shell.slice(shell.indexOf('className="sidefoot"'));
   assert.equal(foot.slice(0, foot.indexOf('</aside>')).includes('qcap'), false, '底部没有额度标记');
   const css = read('quota.css');
-  const rule = css.match(/\.cv \.qcap-mini\{([^}]*)\}/u)?.[1] ?? '';
-  assert.match(rule, /width:40px/u, '和窄条里别的图标位同宽，56px 的窄条（padding 6）放得下');
-  assert.match(css, /\.cv \.qcap-mini i\{position:absolute/u);
+  const rule = css.match(/\.cv \.qcap-mini\s*\{([^}]*)\}/u)?.[1] ?? '';
+  assert.match(rule, /width:\s*40px/u, '和窄条里别的图标位同宽，56px 的窄条（padding 6）放得下');
+  assert.match(css, /\.cv \.qcap-mini i\s*\{[^}]*position:\s*absolute/u);
   // 条件和展开时的胶囊一样：capsuleOf 给空串就不画
   assert.equal(Q.capsuleOf({ at: NOW, read_at: NOW, relogin: [], sources: [source()], refresh: { at: 0, busy: false, cooldown: 300 } }), '');
 });
@@ -408,24 +403,22 @@ test('v84 来源自己附带的提醒：warning 灰字一行；降级没说什�
   const d = S.quotaOf({ sources: [
     { id: 'a', status: 'degraded', warning: 'w'.repeat(200), stale: true }, { id: 'b', failing: true, status: 'weird' }, { id: 'c', stale: 'yes' }] });
   assert.deepEqual(d.sources.map((x) => [x.status, x.warning.length, x.stale]), [['degraded', 160, true], ['error', 0, false], ['ok', 0, false]]);
-  // 接线：电脑在组名行、手机在来源卡里各一行灰字，长串任意处折行
+  // 接线：统一在节内满宽横幅（或满额收敛条）展示，长串任意处折行不挤左列
   const panel = read('Quota.tsx');
-  assert.match(panel, /<small className="mq-warn" data-testid="quota-notice">\{notice\}<\/small>/u);
-  assert.match(panel, /<p className="mq-pnote mq-pwarn" data-testid="quota-notice">\{notice\}<\/p>/u);
-  assert.match(read('quota.css'), /small\.mq-warn\{flex-basis:100%;margin-left:20px;color:var\(--ui-ink-2\);font-size:12px;white-space:normal;overflow-wrap:anywhere\}/u);
-  assert.match(read('m/board-settings.css'), /\.mq-pwarn\{margin:var\(--sp-1\) 0 0;color:var\(--t2\);overflow-wrap:anywhere\}/u);
+  assert.match(panel, /<div className="mq-banner" data-testid="quota-notice">/u);
+  assert.match(panel, /<span data-testid="quota-notice"> · \{notice\}<\/span>/u);
+  assert.match(read('quota.css'), /\.cv \.mq-banner\s*\{[^}]*overflow-wrap:\s*anywhere/u);
 });
 
-test('页面接线：格子传号进去（用不了的号才灰）、组名下的原因、表头悬停说口径、取不到时说会再取', () => {
+test('页面接线：格子传号进去（用不了的号才灰）、组内告警横幅、取不到时说会再取并支持重试', () => {
   const panel = read('Quota.tsx');
-  assert.match(panel, /cellOf\(s, a\.pools\[0\], kind, now, a\)/u);
+  assert.match(panel, /cellOf\(s, p0, k, now, a\)/u);
   assert.match(panel, /sourceAlert\(s, now\)/u);
-  assert.match(panel, /className="mq-why"/u);
-  assert.match(panel, /title=\{HEAD_TITLE\}>\{COL_HEAD\[k\]\}/u);
+  assert.match(panel, /className="mq-banner is-err"/u);
   assert.deepEqual(Q.COL_HEAD, { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' });
   assert.match(panel, /q\.isError \? '加载额度失败，30 秒后自动重试'/u);
   assert.match(read('Settings.tsx'), /tab === QUOTA_TAB\.key && quotable && \(qt\.isLoading \|\| \(qt\.isError && !qt\.data\)\)/u);
-  assert.match(read('quota.css'), /\.cv \.mq-c\.off \.n\{color:var\(--ui-ink-3\)/u);
+  assert.match(read('quota.css'), /\.cv \.mq-g-num\.off,\s*\.cv \.mq-g-num\.is-stale\s*\{[^}]*color:\s*var\(--ui-ink-3\)/u);
 });
 
 test('日窗口（每个模型一份每日额度）：一格照样写剩余、细条、几点重置；用完写“用完”和恢复时刻，悬停说“今日额度用完”', () => {
@@ -458,10 +451,12 @@ test('几张表：5 小时、周的来源照旧一张；只有日窗口的来源
   assert.deepEqual(Q.colsOf({ ...agy, rotates: false }), ['day']);
   const tables = Q.tablesOf([models, gw, empty, agy]);
   assert.deepEqual(tables.map((t) => [t.cols, t.sources.map((x) => x.id)]), [[['5h', '7d'], ['gw', 'vps', 'agy']], [['day'], ['models']]]);
-  assert.deepEqual(Q.tablesOf([gw]).map((t) => t.cols), [['5h', '7d']]); // 没有日窗口的来源：和原来一样一张表
+  assert.deepEqual(Q.tablesOf([gw]).map((t) => t.cols), [['5h', '7d']]); // 纯函数仍向后兼容
+  // 方案 A：页面取消上下双表割裂，统一单列通纸分节
   const panel = read('Quota.tsx');
-  assert.match(panel, /tablesOf\(d\.sources\)\.map/u);
-  assert.match(read('quota.css'), /\.cv \.mq \+ \.mq\{margin-top:12px\}/u);
+  assert.match(panel, /d\.sources\.map\(\(s: QuotaSource\) =>/u);
+  assert.doesNotMatch(panel, /tablesOf\(d\.sources\)/u);
+  assert.match(read('quota.css'), /\.cv \.mq-page\s*\{[^}]*max-width:\s*840px/u);
 });
 
 test('各管各的来源（pooled 为 false）：不算平均、组名旁写“N 项”；旧 Covey 不给 pooled 当一池号；服务端只认 false', () => {
@@ -522,11 +517,11 @@ test('额度页细节收口：同池伴生窗口耗尽标灰受限、红点与�
   assert.match(hints.noteTitle, /A3/u);
 
   const panel = read('Quota.tsx');
-  assert.match(panel, /mq-legend/u);
+  assert.match(panel, /data-testid="quota-inspect-strip"/u);
   assert.match(panel, /mq-alias/u);
-  assert.match(panel, /mq-off short/u);
+  assert.match(panel, /mq-g-off short/u);
   assert.match(panel, /sourceInlineHints\(/u);
-  assert.match(read('quota.css'), /\.cv \.qb\.off i\{/u);
+  assert.match(read('quota.css'), /\.cv \.mq-fill\.off\s*\{/u);
 });
 
 test('手机上账号默认脱敏：邮箱留头两个字和域名，名字不是邮箱的原样', () => {
@@ -977,15 +972,169 @@ test('切号回归：浮层重渲染防重置、耗尽/冷却不可切、无损�
   assert.match(controls, /确认交接强切（\$\{aff\.count\} 个活跃话题）/u);
 });
 
-test('账号额度页排版防错：红字告警按段纵向排布防行尾悬空分隔点，手机端长恢复时刻挪到满宽次行防压扁进度条与孤字折行', () => {
+test('账号额度页排版防错：红字告警按段纵向排布防行尾悬空分隔点，恢复时刻与倒计时独享满宽底行不压扁进度条', () => {
   const panel = read('Quota.tsx');
-  assert.match(panel, /alert\.split\(' · '\)\.map/u, 'mq-why 与 mq-pwhy 须按分隔段拆分渲染，避免行尾悬空 ·');
-  assert.match(panel, /const hasExtra: boolean = Boolean\(c\.off \|\| \(c\.kind === 'out' && c\.left\)\);/u, '手机端带受限或倒计时的额度行须标记 has-sub');
-  assert.match(panel, /hasExtra \? 'has-sub' : ''/u);
-  assert.doesNotMatch(panel, /<span className="mq-left"> · \{c\.left\}<\/span>/u, '手机端恢复时刻与倒计时改弹性间距，不再拼裸中点');
-  assert.match(read('quota.css'), /small\.mq-why\{display:flex;flex-direction:column;gap:2px;/u);
+  assert.match(panel, /alert\.split\(' · '\)\.map/u, '读数失败/过旧告警须按分隔段纵向排布，避免行尾悬空 ·');
+  assert.match(panel, /data-testid="quota-reset-at"/u);
+  assert.match(read('quota.css'), /\.cv \.mq-why-lines\s*\{[^}]*display:\s*flex;[^}]*flex-direction:\s*column/u);
+  assert.match(read('quota.css'), /\.cv \.mq-g-foot\s*\{[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap/u);
   const phoneCss = read('m/board-settings.css');
-  assert.match(phoneCss, /\.cv\.m \.mq-pwhy\{display:flex;flex-direction:column;gap:2px;/u);
-  assert.match(phoneCss, /\.cv\.m \.mq-m\.has-sub\{grid-template-columns:44px minmax\(0,1fr\) 44px;row-gap:2px\}/u);
-  assert.match(phoneCss, /\.cv\.m \.mq-m\.has-sub \.t\{grid-column:1 \/ -1;display:flex;flex-wrap:wrap;justify-content:flex-end;gap:0 var\(--sp-2\)\}/u);
+  assert.match(phoneCss, /\.cv\.m \.mq-row,\.cv\.m \.mq-row\.has-act\{grid-template-columns:minmax\(0,1fr\);/u);
+  assert.match(phoneCss, /\.cv\.m \.mq-gauges,\.cv\.m \.mq-dual-row,\.cv\.m \.mq-skel-row\{grid-template-columns:minmax\(0,1fr\);/u);
+});
+
+test('方案 A 平铺节奏仪表条列：4 档水位着色、共享重置时刻、通用满额收敛、新旧预算文案兼容与 3 秒巡检条', () => {
+  // 1. 4 档水位语义色
+  const mkBar = (pct, over = {}) => ({ kind: 'bar', pct, at: '', stale: false, tight: pct < 20, off: false, title: '', ...over });
+  assert.equal(Q.cellToneOf(mkBar(100)), 'full');
+  assert.equal(Q.cellToneOf(mkBar(85)), 'ok');
+  assert.equal(Q.cellToneOf(mkBar(50)), 'ok');
+  assert.equal(Q.cellToneOf(mkBar(49)), 'warn');
+  assert.equal(Q.cellToneOf(mkBar(20)), 'warn');
+  assert.equal(Q.cellToneOf(mkBar(19)), 'critical');
+  assert.equal(Q.cellToneOf({ kind: 'out', pct: 0, at: '12月31日 15:02 恢复', stale: false, tight: false, off: false, title: '' }), 'spent');
+  assert.equal(Q.cellToneOf({ kind: 'out', cool: true, pct: 0, at: '12月31日 15:02 再查', stale: false, tight: false, off: false, title: '' }), 'cooling');
+  assert.equal(Q.cellToneOf(mkBar(90, { off: true })), 'off');
+  assert.equal(Q.cellToneOf({ kind: 'none', pct: null, at: '', stale: false, tight: false, off: false, title: '' }), 'none');
+
+  // 2. 新旧两种预算型文案兼容与已用金额底行直出
+  assert.deepEqual(Q.parseAccountDisplay('个人 剩¥2859/¥5000'), { name: '个人', money: '剩¥2859/¥5000', isMoney: true });
+  assert.deepEqual(Q.parseAccountDisplay('团队 剩¥49.2万/¥50万'), { name: '团队', money: '剩¥49.2万/¥50万', isMoney: true });
+  assert.deepEqual(Q.parseAccountDisplay('个人日额（¥5000）'), { name: '个人日额', money: '总额 ¥5000', isMoney: true });
+  assert.deepEqual(Q.parseAccountDisplay('团队日池（¥50万）'), { name: '团队日池', money: '总额 ¥50万', isMoney: true });
+  assert.deepEqual(Q.parseAccountDisplay('model-pro'), { name: 'model-pro', money: '', isMoney: false });
+  assert.deepEqual(Q.parseAccountDisplay('A1（主中继节点）'), { name: 'A1（主中继节点）', money: '', isMoney: false });
+
+  const dayWin = (left, label = '今日', resets = at(0, 0, 1)) => ({ kind: 'day', label, left, resets_at: resets, checked_at: NOW - 60 });
+  const budgetNew = source({
+    id: 'budget',
+    kind: 'command',
+    title: '预算 每日额度',
+    pooled: false,
+    expand: true,
+    accounts: [
+      acct('个人 剩¥2859/¥5000', [pool([dayWin(0.59, '已用¥2058')])]),
+      acct('团队 剩¥49.2万/¥50万', [pool([dayWin(0.98, '已用¥7832')])]),
+    ],
+  });
+  assert.equal(Q.isBudgetPairSource(budgetNew, ['day']), true);
+  assert.equal(Q.cellOf(budgetNew, budgetNew.accounts[0].pools[0], 'day', NOW, budgetNew.accounts[0]).detail, '已用¥2058');
+  assert.equal(Q.sharedResetOf(budgetNew, ['day'], NOW), '11月27日 00:00');
+  // 常规窗口名不重复显示在 detail
+  const normalDay = source({ id: 'm', kind: 'command', pooled: false, accounts: [acct('m1', [pool([dayWin(0.8, '今日')])])] });
+  assert.equal(Q.cellOf(normalDay, normalDay.accounts[0].pools[0], 'day', NOW, normalDay.accounts[0]).detail, undefined);
+
+  // 旧版预算格式同样自动走双列预算排布且不丢 warning
+  const budgetOld = source({
+    id: 'budget-old',
+    kind: 'command',
+    title: '预算 每日额度',
+    pooled: false,
+    expand: true,
+    warning: '团队 #86 今日：个人已用 ¥2,058.44 / ¥5,000（剩 ¥2,941.56）',
+    accounts: [
+      acct('个人日额（¥5000）', [pool([dayWin(0.59, '今日')])]),
+      acct('团队日池（¥50万）', [pool([dayWin(0.98, '今日')])]),
+    ],
+  });
+  assert.equal(Q.isBudgetPairSource(budgetOld, ['day']), true);
+  assert.match(Q.sourceNotice(budgetOld, NOW), /个人已用/u);
+
+  // 3. 通用 pooled: false 满额收敛（所有独立分项来源共用同一规则，不写单源特判）
+  const mkFlat = (id, items, over = {}) => source({
+    id,
+    kind: 'command',
+    title: id,
+    pooled: false,
+    expand: true,
+    accounts: items.map(([nm, left, st = 'ok']) => acct(nm, [pool([dayWin(left)], { state: st })], { state: st })),
+    ...over,
+  });
+  const modelPool = mkFlat('models-daily', [
+    ['model-pro', 0.8],
+    ['m1', 1], ['m2', 1], ['m3', 1], ['m4', 1], ['m5', 1], ['m6', 1],
+  ]);
+  const partModels = Q.partitionFlatAccounts(modelPool, ['day'], NOW);
+  assert.deepEqual(partModels.visible.map((a) => a.name), ['model-pro']);
+  assert.equal(partModels.foldedFull.length, 6);
+  assert.equal(Q.sharedResetOf(modelPool, ['day'], NOW), '11月27日 00:00');
+
+  // 满额项不超过 3 项时不收敛，全部直接露在外面
+  const flatSmall = mkFlat('token-pool', [['a', 0.45], ['b', 1], ['c', 1], ['d', 1]]);
+  const partSmall = Q.partitionFlatAccounts(flatSmall, ['day'], NOW);
+  assert.equal(partSmall.visible.length, 4);
+  assert.equal(partSmall.foldedFull.length, 0);
+
+  // 全部 5 项均满额 100% 时全部收进折叠条；降级 stale 时绝不折叠隐藏
+  const allFull = mkFlat('token-pool-full', [['m1', 1], ['m2', 1], ['m3', 1], ['m4', 1], ['m5', 1]]);
+  assert.equal(Q.partitionFlatAccounts(allFull, ['day'], NOW).visible.length, 0);
+  assert.equal(Q.partitionFlatAccounts(allFull, ['day'], NOW).foldedFull.length, 5);
+  const staleFlat = mkFlat('token-pool-stale', [['m1', 1], ['m2', 1], ['m3', 1], ['m4', 1], ['m5', 1]], { stale: true });
+  assert.equal(Q.partitionFlatAccounts(staleFlat, ['day'], NOW).foldedFull.length, 0);
+
+  // 存在不同重置时刻或双窗口（5h + 周）来源时不提取共享重置，避免把周重置误标到组头
+  const diffReset = source({
+    id: 'diff',
+    kind: 'command',
+    pooled: false,
+    accounts: [
+      acct('a', [pool([dayWin(0.8, '今日', at(0, 0, 1))])]),
+      acct('b', [pool([dayWin(0.8, '今日', at(12, 0, 1))])]),
+    ],
+  });
+  assert.equal(Q.sharedResetOf(diffReset, ['day'], NOW), '');
+  const twoWinReset = source({
+    id: 'gw-two-win',
+    kind: 'gateway',
+    accounts: [
+      acct('A1', [pool([win('5h', 0, { resets_at: at(18, 0) }), win('7d', 0.74, { resets_at: at(15, 0, 5) })], { state: 'spent', available_at: at(18, 0) })], { state: 'spent', available_at: at(18, 0) }),
+      acct('A2', [pool([win('5h', 0.4, { resets_at: at(18, 0) }), win('7d', 0.41, { resets_at: at(15, 0, 5) })], { state: 'cooling', available_at: at(18, 0) })], { state: 'cooling', available_at: at(18, 0) }),
+    ],
+  });
+  assert.equal(Q.sharedResetOf(twoWinReset, ['5h', '7d'], NOW), '');
+
+  // 4. 顶部 3 秒巡检条与来源健康度
+  const gwLow = source({
+    id: 'relay-gw',
+    title: '中继 Claude 网关',
+    accounts: [acct('A1', [pool([win('5h', 0.15), win('7d', 0.74)])])],
+  });
+  const agySingle = agyPool({
+    accounts: [
+      acct('副号2', [
+        pool([win('5h', 0.85), win('7d', 0.7)], { key: 'gemini', label: 'Gemini', active: true, topics: 13 }),
+        pool([win('5h', 1), win('7d', 1)], { key: '3p', label: 'Claude / GPT', active: true, topics: 0 }),
+      ], { login: 'spare2@example.com', topics: 13 }),
+    ],
+  });
+  const inspect = Q.inspectionOf({
+    at: NOW,
+    read_at: NOW,
+    relogin: [],
+    refresh: { at: 0, busy: false, cooldown: 300 },
+    sources: [agySingle, gwLow, budgetNew, modelPool],
+  }, NOW);
+  assert.equal(inspect.tone, 'alert');
+  assert.equal(inspect.alerts.length, 1);
+  assert.equal(inspect.alerts[0].sourceId, 'relay-gw');
+  assert.equal(inspect.alerts[0].badge, '低于 20%');
+  assert.equal(inspect.activeSummary, '在用 副号2 · 13 话题');
+  assert.equal(inspect.budgetSummary, '预算 剩¥2859/¥5000');
+
+  const okInspect = Q.inspectionOf({
+    at: NOW,
+    read_at: NOW,
+    relogin: [],
+    refresh: { at: 0, busy: false, cooldown: 300 },
+    sources: [agySingle, budgetNew, modelPool],
+  }, NOW);
+  assert.equal(okInspect.tone, 'ok');
+  assert.deepEqual(okInspect.alerts, []);
+
+  // 5. 令牌表与业务样式零裸 hex + 4 档条色令牌接线
+  const qcss = read('quota.css');
+  assert.match(qcss, /var\(--ui-bar-track\)/u);
+  assert.match(qcss, /var\(--ui-ok-bar\)/u);
+  assert.match(qcss, /var\(--ui-ok-full\)/u);
+  assert.doesNotMatch(qcss.replace(/\/\*[\s\S]*?\*\//gu, ''), /#[0-9a-fA-F]{3,8}\b/u);
 });

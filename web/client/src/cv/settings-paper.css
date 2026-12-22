@@ -4,21 +4,6 @@
  *   @layer desktop 左栏避让与选态、以及 @layer phone 专属触控与设备监控单列排布，彻底消除与 settings.css 的分块加载顺序竞争。 */
 
 @layer ui {
-  /* 账号额度表：冷却/耗尽窗口的剩余恢复时长 */
-  .cv .mq-c .mq-left {
-    display: block;
-    margin-top: 2px;
-    font-size: var(--fs-badge);
-    line-height: 1.35;
-    color: var(--ui-ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .cv .mq-m .mq-left {
-    color: var(--ui-ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-
   /* 紧凑分段选项组（缓存策略、只读/可写、监控时间范围、角色切换） */
   .cv .ws .st-opts,
   .cv .ws-drawer .st-opts {
@@ -371,17 +356,6 @@
   .cv .up-rel-brk {
     border-radius: var(--ui-r-ctl);
     background: var(--ui-warn-tint);
-  }
-
-  .cv .mq {
-    border: 1px solid var(--ui-line);
-    border-radius: var(--ui-r-card);
-    background: transparent;
-  }
-
-  .cv .mq-head,
-  .cv .mq-grp {
-    background: var(--ui-inset);
   }
 }
 

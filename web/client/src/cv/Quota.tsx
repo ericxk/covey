@@ -1,13 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
+  Bot,
   ChevronRight,
   ExternalLink,
   Eye,
   EyeOff,
+  Gauge,
+  Info,
+  Layers,
   Lock,
   Pin,
+  Plus,
   RefreshCw,
+  Server,
+  Wallet,
   X,
 } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
@@ -24,39 +32,45 @@ import { useOutboxOp, type OpResult, type OutboxOp } from './sendOp';
 import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { useTick } from './ui';
 import {
-  COL_HEAD,
   avgCell,
   cellOf,
+  cellToneOf,
+  colsOf,
   createInFlightLock,
   groupLabelOf,
   groupNote,
+  inspectionOf,
+  isBudgetPairSource,
   isOpen,
   isProbeCooldownHit,
   maskEmail,
   nameOf,
+  parseAccountDisplay,
+  partitionFlatAccounts,
   pickDefaultSwitchGroup,
   poolBadgeOf,
   probeCooldownLeft,
   readWords,
   reloginLine,
   rotatesOf,
+  sharedResetOf,
   sourceAlert,
+  sourceHealthOf,
   sourceInlineHints,
   sourceNotice,
-  sourceWarn,
   sumsOf,
-  tablesOf,
   undoPayloadFor,
   usableTitle,
   type Cell,
+  type GaugeTone,
   type InFlightLock,
   type LocalProbeMark,
   type ModeBarModel,
   type QuotaCol,
   type QuotaGroupOption,
-  type QuotaTable,
 } from './quota';
 import {
+  isQuotaSourceOld,
   selectQuotaAccountMeta,
   selectQuotaSourceControls,
   type QuotaAccountRowMeta,
@@ -71,19 +85,13 @@ import {
 import './quota.css';
 import './m/board-settings.css';
 
-/* 设置页「账号额度」页签（方案 A 紧致同表整合，数据约定 v42/v62/v84/v109）：
- * 桌面端沿用通纸单表（账号｜5 小时剩余｜周剩余｜操作），只有日窗口的来源另起一张表（账号｜日剩余）。
- * 轮换账号池（rotatesOf）配了 2 个及以上号且后端支持 quota_account 时，在组上方展示三态模式条，
- * 账号行尾常驻「⋯」菜单（设为在用两档确认浮层、停用/恢复、只用锁定、2 分钟冷却单号探测），并支持行内回执与撤销；
- * 仅 1 个号时隐藏模式条与菜单、底部给精简加号指引；只读网关与 Codex 保持纯只读，无菜单与模式条。 */
+/* 设置页「账号额度」页签（方案 A：平铺节奏仪表条列，数据约定 v42/v62/v84/v109）：
+ * 取消上下双表割裂，统一为 840px 单列通纸分节 + 顶部 3 秒巡检条（直达低额/告警），桌面与手机共用同构分节与微仪表槽；
+ * 4 档克制水位着色（50%–99% 柔和绿、100% 满额退让、20%–49% 琥珀、<20%/用完红，严守 U8 无红底红字）；
+ * 所有 pooled: false 独立来源共用通用满额收敛（100% 满额超过 3 项自动收成可展开一行）与共享重置时刻提取；
+ * 完整保留多号手动切号两档确认浮层、三态模式条、行内撤销回执、单号加副号轻入口与新旧预算文案兼容。 */
 
-/** 表头的悬停：一格的数和来源那一行的平均怎么来的 */
-const HEAD_TITLE: string =
-  '各账号当前窗口剩余额度；同名多窗口取最小值。\n' +
-  '不可用账号灰色显示，分组均值按 0 计入。';
-
-const LAB: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '周', day: '日' };
-const MLAB: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '7 天', day: '日' };
+const GAUGE_LAB: Record<QuotaCol, string> = { '5h': '5 小时', '7d': '周', day: '日剩余' };
 
 interface AccountReceipt {
   tone: 'ok' | 'warn' | 'bad';
@@ -92,114 +100,76 @@ interface AccountReceipt {
   undoPayload: QuotaAccountPayload | null;
 }
 
-const Bar: React.FC<{ c: Cell }> = ({ c }) => {
-  if (c.kind === 'none') return null;
-  const cls: string = c.kind === 'out' ? ' out' : c.tight ? ' tight' : '';
-  const label: string = c.cool
-    ? '冷却中'
-    : c.kind === 'out'
-      ? '用完'
-      : c.off
-        ? `剩 ${c.pct}%（受限）`
-        : `剩 ${c.pct}%`;
-  return (
-    <span className={`qb${cls}${c.off ? ' off' : ''}${c.stale ? ' stale' : ''}`} role="img" aria-label={label}>
-      <i style={{ width: `${c.pct ?? 0}%` }} />
-    </span>
-  );
+interface RowActionsCtx {
+  busyOp: BusyAccountOp | null;
+  anyBusy: boolean;
+  localProbed: Readonly<Record<string, LocalProbeMark>>;
+  onOpenSwitch: (source: QuotaSource, account: QuotaAccount) => void;
+  onRunAction: (source: QuotaSource, payload: QuotaAccountPayload) => void;
+}
+
+const SourceIcon: React.FC<{ source: QuotaSource; cols: readonly QuotaCol[] }> = ({ source, cols }) => {
+  if (rotatesOf(source)) return <Layers size={15} aria-hidden="true" />;
+  if (source.kind === 'gateway') return <Server size={15} aria-hidden="true" />;
+  if (isBudgetPairSource(source, cols)) return <Wallet size={15} aria-hidden="true" />;
+  if (source.pooled === false) return <Gauge size={15} aria-hidden="true" />;
+  return <Bot size={15} aria-hidden="true" />;
 };
 
-const CellView: React.FC<{
+const QuotaGauge: React.FC<{
   c: Cell;
-  lab: string;
-  pool?: string;
-  dotMode?: '' | 'active' | 'locked';
-  poolTag?: '' | '锁定' | '手动';
-}> = ({ c, lab, pool, dotMode = '', poolTag = '' }) => {
+  label: React.ReactNode;
+  ariaName: string;
+  sharedReset: string;
+}> = ({ c, label, ariaName, sharedReset }) => {
+  const tone: GaugeTone = cellToneOf(c);
   const numText: string = c.kind === 'none' ? '—' : c.cool ? '冷却' : c.kind === 'out' ? '用完' : `${c.pct}%`;
-  const cls: string = [
-    'mq-c',
-    c.cool ? 'cool' : c.kind === 'out' ? 'out' : c.tight ? 'tight' : '',
-    c.stale ? 'stale' : '',
-    c.off ? 'off' : '',
-    c.kind === 'none' ? 'none' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-  return (
-    <div className={cls} title={c.title || undefined}>
-      {pool ? (
-        <span className="pool">
-          {dotMode ? (
-            <i
-              className={`mq-pdot${dotMode === 'locked' ? ' locked' : ''}`}
-              aria-label={dotMode === 'locked' ? '锁定只用' : '在用'}
-              title={dotMode === 'locked' ? '当前已锁定只用此账号' : '当前正在使用此模型池'}
-            />
-          ) : null}
-          {pool}
-          {poolTag ? <span className={`mq-pool-tag${dotMode === 'locked' ? ' locked' : ''}`}>{poolTag}</span> : null}
-        </span>
-      ) : null}
-      <span className="lab">{lab}</span>
-      <span className="n">{numText}</span>
-      <span className="b"><Bar c={c} /></span>
-      <span className="t">
-        {c.off ? <em className="mq-off short">受限</em> : null}
-        {c.at}
-        {c.kind === 'out' && c.left ? <small className="mq-left">{c.left}</small> : null}
-      </span>
-    </div>
-  );
-};
+  const pctWidth: number = c.kind === 'bar' && (c.pct ?? 0) > 0 ? Math.max(2, Math.min(100, c.pct ?? 0)) : 0;
+  const atText: string = sharedReset && c.at === sharedReset && c.kind === 'bar' ? '' : c.at;
+  const subLeft: string = c.kind === 'out' && c.left ? c.left : '';
+  const subDetail: string = c.detail ?? '';
+  const hasFoot: boolean = Boolean(atText || subLeft || subDetail);
+  const footCls: string = c.cool ? 'is-cool' : c.kind === 'out' ? 'is-out' : '';
+  const barAria: string = c.cool
+    ? `${ariaName} 冷却中`
+    : c.kind === 'out'
+      ? `${ariaName} 用完`
+      : c.kind === 'none'
+        ? `${ariaName} 暂缺读数`
+        : c.off
+          ? `${ariaName} 剩 ${c.pct}%（受限）`
+          : `${ariaName} 剩 ${c.pct}%`;
 
-/** 一个号在一列里的格子：一个池一格（多组轮换池下的单池号也带池名与短标），两个池同一格上下两行（状态点与手动/锁定标仅画在第一列防重复） */
-const Cells: React.FC<{
-  s: QuotaSource;
-  a: QuotaAccount;
-  kind: QuotaCol;
-  now: number;
-  markPool: boolean;
-  multiGroup: boolean;
-}> = ({
-  s,
-  a,
-  kind,
-  now,
-  markPool,
-  multiGroup,
-}) => {
-  const lab: string = LAB[kind];
-  if (!a.pools.length) return <div className="mq-c none"><span className="lab">{lab}</span><span className="n">—</span></div>;
-  if (a.pools.length === 1) {
-    const p0: QuotaPool = a.pools[0];
-    const showPool: boolean = rotatesOf(s) && Boolean(p0.label || p0.key) && (multiGroup || Boolean(poolBadgeOf(s, a, p0).tag));
-    const badge = showPool && markPool ? poolBadgeOf(s, a, p0) : { dotMode: '' as const, tag: '' as const };
-    return (
-      <CellView
-        c={cellOf(s, a.pools[0], kind, now, a)}
-        lab={lab}
-        pool={showPool ? groupLabelOf(p0.key, p0.label) : undefined}
-        dotMode={badge.dotMode}
-        poolTag={badge.tag}
-      />
-    );
-  }
   return (
-    <div className="mq-two">
-      {a.pools.map((p: QuotaPool) => {
-        const badge = markPool ? poolBadgeOf(s, a, p) : { dotMode: '' as const, tag: '' as const };
-        return (
-          <CellView
-            key={p.key}
-            c={cellOf(s, p, kind, now, a)}
-            lab={lab}
-            pool={groupLabelOf(p.key, p.label)}
-            dotMode={badge.dotMode}
-            poolTag={badge.tag}
-          />
-        );
-      })}
+    <div className="mq-gauge" title={c.title || undefined}>
+      <div className="mq-g-top">
+        <span className="mq-g-lab">
+          {label}
+          {c.off ? <span className="mq-g-off short">受限</span> : null}
+        </span>
+        <span className={`mq-g-num ${tone}${c.stale ? ' is-stale' : ''}`}>{numText}</span>
+      </div>
+      <div className="mq-track" role="img" aria-label={barAria}>
+        <div
+          className={`mq-fill ${tone}${c.stale ? ' is-stale' : ''}`}
+          style={{ width: `${pctWidth}%` }}
+        />
+      </div>
+      {hasFoot ? (
+        <div className={`mq-g-foot ${footCls}`.trim()}>
+          {atText ? (
+            <span className="mq-g-at" data-testid="quota-reset-at">
+              {atText}
+            </span>
+          ) : null}
+          {subLeft || subDetail ? (
+            <span className="mq-g-subs">
+              {subLeft ? <span className="mq-g-sub">{subLeft}</span> : null}
+              {subDetail ? <span className="mq-g-sub">{subDetail}</span> : null}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 };
@@ -308,67 +278,53 @@ const ModeBar: React.FC<{
   );
 };
 
-const SingleAccountNote: React.FC = () => {
-  const [open, setOpen] = useState<boolean>(false);
-  return (
-    <div className="mq-single-note" data-testid="quota-single-note">
-      <span>当前仅配置 1 个 Antigravity 账号，配置 2 个及以上后自动启用手动切号与用完接力。</span>
-      <button
-        type="button"
-        className="mq-single-guide-btn"
-        aria-expanded={open}
-        onClick={() => setOpen((v: boolean) => !v)}
-        data-testid="quota-single-guide-btn"
-      >
-        {open ? '收起指引' : '怎么加副号'}
-      </button>
-      {open ? (
-        <div className="mq-single-guide-body" data-testid="quota-single-guide-body">
-          1. 终端登录副号：<code>agy-as b</code>（按提示完成 OAuth 登录）。
-          <br />
-          2. 在数据目录 <code>agy-accounts.json</code> 登记两个及以上账号后，本页将自动出现手动切号、停用与锁定入口。
-        </div>
-      ) : null}
-    </div>
-  );
+const dotToneOf = (dot: string): string => {
+  if (dot === 'reddot') return 'critical';
+  if (dot === 'amberdot') return 'warn';
+  if (dot === 'dot') return 'brand';
+  if (dot === 'greydot') return 'muted';
+  return '';
 };
 
-interface RowActionsCtx {
-  busyOp: BusyAccountOp | null;
-  anyBusy: boolean;
-  localProbed: Readonly<Record<string, LocalProbeMark>>;
-  onOpenSwitch: (source: QuotaSource, account: QuotaAccount) => void;
-  onRunAction: (source: QuotaSource, payload: QuotaAccountPayload) => void;
-}
-
-const AccountRow: React.FC<{
+const QuotaAccountRow: React.FC<{
+  desktop: boolean;
   s: QuotaSource;
   a: QuotaAccount;
-  cols: QuotaCol[];
+  cols: readonly QuotaCol[];
+  sharedReset: string;
   now: number;
   sub?: boolean;
-  hasActCol: boolean;
   ctrl: QuotaSourceControls;
   actCtx: RowActionsCtx;
-}> = ({ s, a, cols, now, sub, hasActCol, ctrl, actCtx }) => {
+}> = ({ desktop, s, a, cols, sharedReset, now, sub, ctrl, actCtx }) => {
+  const [revealEmail, setRevealEmail] = useState<boolean>(false);
   const localMark: LocalProbeMark | undefined = actCtx.localProbed[`${s.id}:${a.name}`];
   const meta: QuotaAccountRowMeta = selectQuotaAccountMeta(s, a, now, localMark ?? 0);
   const { status, topics, updatedText, updatedStale } = meta;
   const rotates: boolean = rotatesOf(s);
-  const probing: boolean = actCtx.busyOp?.sourceId === s.id && actCtx.busyOp.action === 'probe' && actCtx.busyOp.accountName === a.name;
-  const showAlias: boolean = Boolean(a.login && a.name && a.name !== a.login);
-  const showMeta: boolean = Boolean(topics || (rotates && (updatedText || probing)));
+  const probing: boolean = actCtx.busyOp?.sourceId === s.id
+    && actCtx.busyOp.action === 'probe'
+    && actCtx.busyOp.accountName === a.name;
 
-  return (
-    <div
-      className={`mq-row${sub ? ' mq-sub' : ''}${status.note ? ' login' : ''}${meta.isPaused ? ' is-paused' : ''}`}
-      data-testid="quota-account-row"
-      data-account={a.name}
-    >
-      <div className="mq-name">
-        <span className="mq-dot-slot">
+  const hasSeparateAlias: boolean = Boolean(a.login && a.name && a.name !== a.login);
+  const rawLogin: string = nameOf(a);
+  const maskedLogin: string = maskEmail(rawLogin);
+  const canToggleEmail: boolean = !desktop && maskedLogin !== rawLogin;
+  const shownLogin: string = hasSeparateAlias
+    ? (desktop || revealEmail ? (a.login ?? '') : maskEmail(a.login ?? ''))
+    : '';
+  const display = parseAccountDisplay(
+    hasSeparateAlias ? a.name : (desktop || revealEmail ? rawLogin : maskedLogin),
+  );
+  const showMeta: boolean = Boolean(topics || (rotates && (updatedText || probing)));
+  const dotCls: string = dotToneOf(status.dot);
+
+  const idInner = (
+    <>
+      {dotCls ? (
+        <span className="mq-id-dot">
           <i
-            className={status.dot || 'nodot'}
+            className={`mq-dot ${dotCls}`}
             aria-label={
               status.dot === 'reddot'
                 ? '额度偏低、冷却或需重登'
@@ -376,163 +332,181 @@ const AccountRow: React.FC<{
                   ? status.tag || '锁定或冷却'
                   : status.dot === 'dot'
                     ? '当前在用'
-                    : undefined
-            }
-            title={
-              status.dot === 'reddot'
-                ? '这个号额度偏低、在冷却，或要重新登录'
-                : status.dot === 'amberdot'
-                  ? status.tag || '锁定只用或冷却中'
-                  : status.dot === 'dot'
-                    ? '当前在用这个号'
-                    : undefined
+                    : status.tag || '已暂停'
             }
           />
         </span>
-        <div className="mq-acct" title={showAlias ? `${a.name}（${a.login}）` : nameOf(a)}>
-          <div className="mq-acct-head">
-            <span className="mq-alias">{showAlias ? a.name : nameOf(a)}</span>
-            {status.tag ? <span className={`mq-stag ${status.tagCls}`}>{status.tag}</span> : null}
-          </div>
-          {showAlias ? <small className="mq-login">{a.login}</small> : null}
-          {showMeta ? (
-            <div className="mq-meta">
-              {topics ? (
-                <span className="mq-meta-topics" title={topics.title}>
-                  {topics.text}
-                </span>
-              ) : null}
-              {topics && (probing || updatedText) ? <span aria-hidden="true">·</span> : null}
-              {probing ? (
-                <span className="mq-meta-probing">
-                  <RefreshCw className="ui-spin" size={11} aria-hidden="true" />
-                  正在查额度…
-                </span>
-              ) : updatedText ? (
-                <span className={updatedStale ? 'mq-meta-stale' : undefined}>{updatedText}</span>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-      </div>
-      {status.note ? (
-        <div className={`mq-row-note${status.isErr ? ' is-err' : ''}`}>
-          <span>{status.note}</span>
-          {status.noteSub ? <small>{status.noteSub}</small> : null}
-        </div>
-      ) : (
-        cols.map((k: QuotaCol, idx: number) => (
-          <Cells key={k} s={s} a={a} kind={k} now={now} markPool={idx === 0} multiGroup={ctrl.groups.length > 1} />
-        ))
-      )}
-      {hasActCol ? (
-        <div className="mq-act-col" aria-hidden={ctrl.controllable ? undefined : true}>
-          {ctrl.controllable ? (
-            <AccountActionMenu
-              desktop
-              source={s}
-              account={a}
-              meta={meta}
-              ctrl={ctrl}
-              busyOp={actCtx.busyOp}
-              anyBusy={actCtx.anyBusy}
-              onOpenSwitch={actCtx.onOpenSwitch}
-              onRunAction={actCtx.onRunAction}
-            />
-          ) : null}
-        </div>
       ) : null}
-    </div>
-  );
-};
-
-/* ---------- 手机 ---------- */
-const Meter: React.FC<{ c: Cell; kind: QuotaCol }> = ({ c, kind }) => {
-  const numText: string = c.kind === 'none' ? '—' : c.cool ? '冷却' : c.kind === 'out' ? '用完' : `${c.pct}%`;
-  const hasExtra: boolean = Boolean(c.off || (c.kind === 'out' && c.left));
-  const cls: string = [
-    'mq-m',
-    c.cool ? 'cool' : c.kind === 'out' ? 'out' : c.tight ? 'tight' : '',
-    c.stale ? 'stale' : '',
-    c.off ? 'off' : '',
-    c.kind === 'none' ? 'none' : '',
-    hasExtra ? 'has-sub' : '',
-  ]
-    .filter(Boolean)
-    .join(' ');
-  return (
-    <div className={cls} title={c.title || undefined}>
-      <span className="lab">{MLAB[kind]}</span>
-      <span className="b">{c.kind === 'none' ? <span className="qb" /> : <Bar c={c} />}</span>
-      <span className="n">{numText}</span>
-      <span className="t">
-        {c.off ? <span className="mq-t-seg">受限</span> : null}
-        {c.at ? <span className="mq-t-seg">{c.at}</span> : null}
-        {c.kind === 'out' && c.left ? <span className="mq-left">{c.left}</span> : null}
-      </span>
-    </div>
-  );
-};
-
-const PhoneAccount: React.FC<{
-  s: QuotaSource;
-  a: QuotaAccount;
-  cols: QuotaCol[];
-  now: number;
-  ctrl: QuotaSourceControls;
-  actCtx: RowActionsCtx;
-}> = ({ s, a, cols, now, ctrl, actCtx }) => {
-  const [full, setFull] = useState<boolean>(false);
-  const localMark: LocalProbeMark | undefined = actCtx.localProbed[`${s.id}:${a.name}`];
-  const meta: QuotaAccountRowMeta = selectQuotaAccountMeta(s, a, now, localMark ?? 0);
-  const { status, topics, updatedText, updatedStale } = meta;
-  const rotates: boolean = rotatesOf(s);
-  const probing: boolean = actCtx.busyOp?.sourceId === s.id && actCtx.busyOp.action === 'probe' && actCtx.busyOp.accountName === a.name;
-  const login: string = nameOf(a);
-  const masked: string = maskEmail(login);
-  const alias: string = a.login && a.name && a.name !== a.login ? a.name : '';
-  const canToggleEmail: boolean = masked !== login;
-  const showMeta: boolean = Boolean(topics || (rotates && (updatedText || probing)));
-
-  const headContent: React.ReactNode = (
-    <>
-      {status.dot ? (
-        <span className="mq-dot-slot">
-          <i className={status.dot} aria-label={status.tag || (status.dot === 'reddot' ? '额度偏低或冷却' : '当前在用')} />
-        </span>
-      ) : null}
-      <span className="mq-pn-main">
-        <span className="mq-pn-line1">
-          <span className="mq-alias">{alias || (full ? login : masked)}</span>
+      <div className="mq-id-body">
+        <div className="mq-id-line">
+          <span className="mq-alias" title={hasSeparateAlias ? `${a.name}（${a.login}）` : rawLogin}>
+            {display.name}
+          </span>
           {status.tag ? <span className={`mq-stag ${status.tagCls}`}>{status.tag}</span> : null}
-        </span>
-        {alias ? <span className="mq-login">{full ? login : masked}</span> : null}
-      </span>
+          {!hasSeparateAlias && canToggleEmail ? (
+            <span className="mq-eye" aria-hidden="true">
+              {revealEmail ? <EyeOff size={13} /> : <Eye size={13} />}
+            </span>
+          ) : null}
+        </div>
+        {display.money ? <span className="mq-money">{display.money}</span> : null}
+        {shownLogin ? (
+          <div className="mq-login-row">
+            <span className="mq-login" title={a.login}>{shownLogin}</span>
+            {canToggleEmail ? (
+              <span className="mq-eye" aria-hidden="true">
+                {revealEmail ? <EyeOff size={13} /> : <Eye size={13} />}
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+        {showMeta ? (
+          <div className="mq-meta">
+            {topics ? (
+              <span className="mq-meta-topics" title={topics.title}>
+                {topics.text}
+              </span>
+            ) : null}
+            {topics && (probing || updatedText) ? <span aria-hidden="true">·</span> : null}
+            {probing ? (
+              <span className="mq-meta-probing">
+                <RefreshCw className="ui-spin" size={11} aria-hidden="true" />
+                正在查额度…
+              </span>
+            ) : updatedText ? (
+              <span className={updatedStale ? 'mq-meta-stale' : undefined}>{updatedText}</span>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
     </>
   );
 
+  let rightNode: React.ReactNode;
+  if (status.note) {
+    rightNode = (
+      <div className={`mq-row-note${status.isErr ? ' is-err' : ''}`}>
+        <span>{status.note}</span>
+        {status.noteSub ? <small>{status.noteSub}</small> : null}
+      </div>
+    );
+  } else if (!a.pools.length) {
+    rightNode = (
+      <div className={`mq-gauges${cols.length === 1 ? ' one' : ''}`}>
+        {cols.map((k: QuotaCol) => (
+          <QuotaGauge
+            key={k}
+            c={{ kind: 'none', pct: null, at: '', stale: false, tight: false, off: false, title: '' }}
+            label={GAUGE_LAB[k]}
+            ariaName={GAUGE_LAB[k]}
+            sharedReset=""
+          />
+        ))}
+      </div>
+    );
+  } else if (a.pools.length === 1) {
+    const p0: QuotaPool = a.pools[0];
+    const badge = poolBadgeOf(s, a, p0);
+    const showPoolHead: boolean = rotates
+      && Boolean(p0.label || p0.key)
+      && (ctrl.groups.length > 1 || Boolean(badge.tag));
+    const gauges = (
+      <div className={`mq-gauges${cols.length === 1 ? ' one' : ''}`}>
+        {cols.map((k: QuotaCol) => (
+          <QuotaGauge
+            key={k}
+            c={cellOf(s, p0, k, now, a)}
+            label={GAUGE_LAB[k]}
+            ariaName={GAUGE_LAB[k]}
+            sharedReset={sharedReset}
+          />
+        ))}
+      </div>
+    );
+    rightNode = showPoolHead ? (
+      <div className="mq-pools">
+        <div className="mq-pool-block">
+          <div className="mq-pool-lbl">
+            {badge.dotMode ? (
+              <i
+                className={`mq-pdot${badge.dotMode === 'locked' ? ' locked' : ''}`}
+                aria-label={badge.dotMode === 'locked' ? '锁定只用' : '在用'}
+              />
+            ) : null}
+            <span>{groupLabelOf(p0.key, p0.label)}</span>
+            {badge.tag ? (
+              <span className={`mq-pool-tag${badge.dotMode === 'locked' ? ' locked' : ''}`}>
+                {badge.tag}
+              </span>
+            ) : null}
+          </div>
+          {gauges}
+        </div>
+      </div>
+    ) : gauges;
+  } else {
+    rightNode = (
+      <div className="mq-pools">
+        {a.pools.map((p: QuotaPool) => {
+          const badge = poolBadgeOf(s, a, p);
+          return (
+            <div key={p.key} className="mq-pool-block">
+              <div className="mq-pool-lbl">
+                {badge.dotMode ? (
+                  <i
+                    className={`mq-pdot${badge.dotMode === 'locked' ? ' locked' : ''}`}
+                    aria-label={badge.dotMode === 'locked' ? '锁定只用' : '在用'}
+                  />
+                ) : null}
+                <span>{groupLabelOf(p.key, p.label)}</span>
+                {badge.tag ? (
+                  <span className={`mq-pool-tag${badge.dotMode === 'locked' ? ' locked' : ''}`}>
+                    {badge.tag}
+                  </span>
+                ) : null}
+              </div>
+              <div className={`mq-gauges${cols.length === 1 ? ' one' : ''}`}>
+                {cols.map((k: QuotaCol) => (
+                  <QuotaGauge
+                    key={k}
+                    c={cellOf(s, p, k, now, a)}
+                    label={GAUGE_LAB[k]}
+                    ariaName={`${groupLabelOf(p.key, p.label)} ${GAUGE_LAB[k]}`}
+                    sharedReset={sharedReset}
+                  />
+                ))}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   return (
-    <div className={`mq-pa${meta.isPaused ? ' is-paused' : ''}`} data-testid="quota-account" data-account={a.name}>
-      <div className="mq-pa-head">
+    <div
+      className={`mq-row${ctrl.controllable ? ' has-act' : ''}${meta.isPaused ? ' is-paused' : ''}${sub ? ' is-sub' : ''}`}
+      data-testid="quota-account-row"
+      data-account={a.name}
+    >
+      <div className="mq-id">
         {canToggleEmail ? (
           <button
             type="button"
-            className="mq-pn"
-            aria-pressed={full}
-            aria-label={full ? `收起完整账号 ${login}` : '看完整账号'}
-            onClick={() => setFull(!full)}
+            className="mq-id-btn"
+            aria-pressed={revealEmail}
+            aria-label={revealEmail ? `收起完整邮箱 ${rawLogin}` : '查看完整邮箱'}
+            onClick={() => setRevealEmail((v: boolean) => !v)}
           >
-            {headContent}
-            <span className="mq-pn-eye" aria-hidden="true">
-              {full ? <EyeOff size={15} /> : <Eye size={15} />}
-            </span>
+            {idInner}
           </button>
-        ) : (
-          <div className="mq-pn">{headContent}</div>
-        )}
-        {ctrl.controllable ? (
+        ) : idInner}
+      </div>
+      {rightNode}
+      {ctrl.controllable ? (
+        <div className="mq-act-col">
           <AccountActionMenu
-            desktop={false}
+            desktop={desktop}
             source={s}
             account={a}
             meta={meta}
@@ -542,228 +516,276 @@ const PhoneAccount: React.FC<{
             onOpenSwitch={actCtx.onOpenSwitch}
             onRunAction={actCtx.onRunAction}
           />
-        ) : null}
-      </div>
-
-      {showMeta ? (
-        <div className="mq-pa-meta">
-          {topics ? <span className="mq-meta-topics" title={topics.title}>{topics.text}</span> : null}
-          {topics && (probing || updatedText) ? <span aria-hidden="true">·</span> : null}
-          {probing ? (
-            <span className="mq-meta-probing">
-              <RefreshCw className="ui-spin" size={11} aria-hidden="true" />
-              正在查额度…
-            </span>
-          ) : updatedText ? (
-            <span className={updatedStale ? 'mq-meta-stale' : undefined}>{updatedText}</span>
-          ) : null}
         </div>
       ) : null}
-
-      {status.note ? (
-        <p className={`mq-pmsg${status.isErr ? ' is-err' : ''}`}>
-          {status.note}
-          {status.noteSub ? ` · ${status.noteSub}` : ''}
-        </p>
-      ) : (
-        (a.pools.length ? a.pools : [null]).map((p: QuotaPool | null) => {
-          const badge = p ? poolBadgeOf(s, a, p) : { dotMode: '' as const, tag: '' as const };
-          const showPoolHead: boolean = Boolean(
-            p && (a.pools.length > 1 || (rotates && Boolean(p.label || p.key) && (ctrl.groups.length > 1 || Boolean(badge.tag)))),
-          );
-          return (
-            <div key={p?.key ?? '-'} className="mq-pp">
-              {p && showPoolHead ? (
-                <span className="mq-ppn">
-                  {badge.dotMode ? (
-                    <i
-                      className={`mq-pdot${badge.dotMode === 'locked' ? ' locked' : ''}`}
-                      aria-label={badge.dotMode === 'locked' ? '锁定只用' : '在用'}
-                    />
-                  ) : null}
-                  {groupLabelOf(p.key, p.label)}
-                  {badge.tag ? <span className={`mq-pool-tag${badge.dotMode === 'locked' ? ' locked' : ''}`}>{badge.tag}</span> : null}
-                </span>
-              ) : null}
-              {cols.map((k: QuotaCol) => (
-                <Meter
-                  key={k}
-                  kind={k}
-                  c={p ? cellOf(s, p, k, now, a) : { kind: 'none', pct: null, at: '', stale: false, tight: false, off: false, title: '' }}
-                />
-              ))}
-            </div>
-          );
-        })
-      )}
     </div>
   );
 };
 
-const PhoneSource: React.FC<{
+const QuotaSourceSection: React.FC<{
+  desktop: boolean;
   s: QuotaSource;
-  cols: QuotaCol[];
   now: number;
   ops: readonly string[] | undefined;
+  pickedOpen: boolean | undefined;
+  onToggleOpen: (sourceId: string, nextOpen: boolean) => void;
   actCtx: RowActionsCtx;
   onBackAuto: (source: QuotaSource) => void;
-}> = ({ s, cols, now, ops, actCtx, onBackAuto }) => {
-  const [picked, setPicked] = useState<boolean | undefined>(undefined);
-  const rotates: boolean = rotatesOf(s);
-  const open: boolean = rotates || isOpen(s, picked);
-  const ctrl: QuotaSourceControls = selectQuotaSourceControls(ops, s);
-  const note: string = groupNote(s, open);
-  const alert: string = sourceAlert(s, now);
-  const notice: string = sourceNotice(s, now);
-  const warn: boolean = sourceWarn(s, now);
-  const sums: boolean = !rotates && sumsOf(s) && (!open || s.kind === 'gateway') && s.accounts.length > 0;
-  const hints = sourceInlineHints(s, cols, now, sums);
-  return (
-    <section className="mq-pc" data-testid="quota-source" data-source-id={s.id}>
-      <div className="mq-ph">
-        {rotates ? (
-          <b className="mq-pt">{s.title}</b>
-        ) : (
-          <button type="button" className="mq-pt mq-fold" aria-expanded={open} onClick={() => setPicked(!open)}>
-            <ChevronRight className={`mq-chev${open ? ' open' : ''}`} aria-hidden="true" />{s.title}
-          </button>
-        )}
-        {warn && !rotates ? <i className="reddot" aria-label="有号冷却或额度偏低" /> : null}
-        {s.link ? <a className="mq-plink" href={s.link} target="_blank" rel="noopener noreferrer">运维台<ExternalLink size={12} aria-hidden="true" /></a> : null}
-      </div>
-      {note || hints.note ? <p className="mq-pnote" title={usableTitle(s) || undefined}>{[note, alert ? '' : hints.note].filter(Boolean).join(' · ')}</p> : null}
-      {alert ? (
-        <p className="mq-pwhy" role="status">
-          {alert.split(' · ').map((part: string, i: number) => <span key={i}>{part}</span>)}
-        </p>
-      ) : null}
-      {notice ? <p className="mq-pnote mq-pwarn" data-testid="quota-notice">{notice}</p> : null}
-      {ctrl.modeBar ? (
-        <ModeBar desktop={false} source={s} bar={ctrl.modeBar} busy={actCtx.anyBusy} onBackAuto={onBackAuto} />
-      ) : null}
-      {sums ? <div className="mq-pp mq-pavg">{cols.map((k: QuotaCol) => <Meter key={k} kind={k} c={avgCell(s, k, now)} />)}</div> : null}
-      {open ? s.accounts.map((a: QuotaAccount, i: number) => (
-        <PhoneAccount key={`${a.name}:${i}`} s={s} a={a} cols={cols} now={now} ctrl={ctrl} actCtx={actCtx} />
-      )) : null}
-      {ctrl.singleRotates ? <SingleAccountNote /> : null}
-    </section>
-  );
-};
+}> = ({ desktop, s, now, ops, pickedOpen, onToggleOpen, actCtx, onBackAuto }) => {
+  const [fullOpen, setFullOpen] = useState<boolean>(false);
+  const [guideOpen, setGuideOpen] = useState<boolean>(false);
 
-const SourceBlock: React.FC<{
-  s: QuotaSource;
-  cols: QuotaCol[];
-  now: number;
-  ops: readonly string[] | undefined;
-  hasActCol: boolean;
-  actCtx: RowActionsCtx;
-  onBackAuto: (source: QuotaSource) => void;
-}> = ({ s, cols, now, ops, hasActCol, actCtx, onBackAuto }) => {
-  const [picked, setPicked] = useState<boolean | undefined>(undefined);
+  const cols: QuotaCol[] = colsOf(s);
   const rotates: boolean = rotatesOf(s);
-  const open: boolean = rotates || isOpen(s, picked);
-  const foldable: boolean = !rotates;
+  const foldable: boolean = !rotates && s.pooled !== false;
+  const open: boolean = foldable ? isOpen(s, pickedOpen) : true;
+  const old: boolean = isQuotaSourceOld(s, now);
   const ctrl: QuotaSourceControls = selectQuotaSourceControls(ops, s);
+  const health = sourceHealthOf(s, cols, now);
+  const isAlert: boolean = health.level === 'critical' || health.level === 'error';
   const note: string = groupNote(s, open);
   const alert: string = sourceAlert(s, now);
   const notice: string = sourceNotice(s, now);
-  const warn: boolean = sourceWarn(s, now);
+  const sharedReset: string = sharedResetOf(s, cols, now);
   const sums: boolean = foldable && sumsOf(s) && (!open || s.kind === 'gateway') && s.accounts.length > 0;
   const hints = sourceInlineHints(s, cols, now, sums);
-  const toggle = (): void => setPicked(!open);
-  return (
+  const { visible, foldedFull } = partitionFlatAccounts(s, cols, now);
+  const budgetPair: boolean = isBudgetPairSource(s, cols);
+  const inlineNoticeInFold: boolean = Boolean(
+    notice && s.pooled === false && foldedFull.length > 0 && !fullOpen && notice.length <= 36,
+  );
+  const shownAccounts: QuotaAccount[] = s.pooled === false && !fullOpen ? visible : s.accounts;
+
+  const titleNode = (
     <>
-      <div
-        className={`mq-row mq-grp${foldable ? ' mq-fold' : ''}`}
-        data-testid="quota-source-head"
-        data-source-id={s.id}
-        {...(foldable
-          ? {
-              role: 'button',
-              tabIndex: 0,
-              'aria-expanded': open,
-              onClick: toggle,
-              onKeyDown: (e: React.KeyboardEvent) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  toggle();
-                }
-              },
-            }
-          : {})}
-      >
-        <div className="mq-name">
-          {foldable ? <ChevronRight className={`mq-chev${open ? ' open' : ''}`} aria-hidden="true" /> : null}
-          <b>{s.title}</b>
-          {foldable && warn ? <i className="reddot mq-gdot" aria-label="有号冷却或额度偏低" title={hints.warnTitle || '有账号冷却或额度低于 20%'} /> : null}
-          {note ? <small title={usableTitle(s) || undefined}>{note}</small> : null}
-          {s.link ? (
-            <a className="mq-link qlink" href={s.link} target="_blank" rel="noopener noreferrer" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-              运维台 <ExternalLink size={12} aria-hidden="true" />
-            </a>
-          ) : null}
-          {!alert && hints.note ? <small className="mq-hint" title={hints.noteTitle || undefined}>{hints.note}</small> : null}
-          {alert ? (
-            <small className="mq-why" role="status">
-              {alert.split(' · ').map((part: string, i: number) => <span key={i}>{part}</span>)}
-            </small>
-          ) : null}
-          {notice ? <small className="mq-warn" data-testid="quota-notice">{notice}</small> : null}
-        </div>
-        {cols.map((k: QuotaCol) => (sums ? <CellView key={k} c={avgCell(s, k, now)} lab={LAB[k]} /> : <span key={k} />))}
-        {hasActCol ? <div className="mq-act-col" aria-hidden="true" /> : null}
-      </div>
-      {ctrl.modeBar ? (
-        <ModeBar desktop source={s} bar={ctrl.modeBar} busy={actCtx.anyBusy} onBackAuto={onBackAuto} />
-      ) : null}
-      {open
-        ? s.accounts.map((a: QuotaAccount, i: number) => (
-            <AccountRow
-              key={`${a.name}:${i}`}
-              s={s}
-              a={a}
-              cols={cols}
-              now={now}
-              sub={foldable}
-              hasActCol={hasActCol}
-              ctrl={ctrl}
-              actCtx={actCtx}
-            />
-          ))
-        : null}
-      {ctrl.singleRotates ? <SingleAccountNote /> : null}
+      <span className="mq-ico">
+        <SourceIcon source={s} cols={cols} />
+      </span>
+      <span className="mq-sname">{s.title}</span>
     </>
   );
-};
 
-const DesktopTable: React.FC<{
-  t: QuotaTable;
-  now: number;
-  ops: readonly string[] | undefined;
-  actCtx: RowActionsCtx;
-  onBackAuto: (source: QuotaSource) => void;
-}> = ({ t, now, ops, actCtx, onBackAuto }) => {
-  const hasActCol: boolean = t.sources.some((s: QuotaSource) => selectQuotaSourceControls(ops, s).controllable);
   return (
-    <div className={`mq mq-n${t.cols.length}${hasActCol ? ' mq-has-act' : ''}`}>
-      <div className="mq-row mq-head">
-        <span>账号</span>
-        {t.cols.map((k: QuotaCol) => <span key={k} title={HEAD_TITLE}>{COL_HEAD[k]}</span>)}
-        {hasActCol ? <span aria-hidden="true" /> : null}
+    <section
+      className={`mq-sec${isAlert ? ' is-alert' : ''}`}
+      data-testid="quota-source"
+      data-source-id={s.id}
+    >
+      <div className="mq-sh" data-testid="quota-source-head">
+        <div className="mq-sh-left">
+          {foldable ? (
+            <button
+              type="button"
+              className="mq-sh-trigger"
+              aria-expanded={open}
+              onClick={() => onToggleOpen(s.id, !open)}
+            >
+              {titleNode}
+            </button>
+          ) : titleNode}
+          {note ? (
+            <span className="mq-smeta" title={usableTitle(s) || undefined}>
+              {note}
+            </span>
+          ) : null}
+          {isAlert ? (
+            <span className="mq-stag critical" title={hints.warnTitle || undefined}>
+              {health.badge}
+            </span>
+          ) : health.level === 'warn' ? (
+            <span className="mq-stag warn" title={hints.warnTitle || undefined}>
+              {health.badge}
+            </span>
+          ) : null}
+          {sharedReset ? (
+            <span className="mq-sreset">{sharedReset} 重置</span>
+          ) : null}
+        </div>
+        <div className="mq-sh-right">
+          {ctrl.singleRotates ? (
+            <span data-testid="quota-single-note">
+              <button
+                type="button"
+                className="mq-fold-btn mq-single-guide-btn"
+                aria-expanded={guideOpen}
+                onClick={() => setGuideOpen((v: boolean) => !v)}
+                data-testid="quota-single-guide-btn"
+              >
+                <Plus size={13} aria-hidden="true" />
+                <span>{guideOpen ? '收起指引' : '怎么加副号'}</span>
+              </button>
+            </span>
+          ) : null}
+          {s.link ? (
+            <a
+              className="mq-link"
+              href={s.link}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <span>运维台</span>
+              <ExternalLink size={12} aria-hidden="true" />
+            </a>
+          ) : null}
+          {foldable ? (
+            <button
+              type="button"
+              className="mq-fold-btn"
+              aria-expanded={open}
+              onClick={() => onToggleOpen(s.id, !open)}
+              data-testid={`quota-toggle-${s.id}`}
+            >
+              <ChevronRight className={`mq-chev${open ? ' open' : ''}`} aria-hidden="true" />
+              <span>{open ? '收起' : '明细'}</span>
+            </button>
+          ) : null}
+        </div>
       </div>
-      {t.sources.map((s: QuotaSource) => (
-        <SourceBlock
-          key={s.id}
-          s={s}
-          cols={t.cols}
-          now={now}
-          ops={ops}
-          hasActCol={hasActCol}
-          actCtx={actCtx}
+
+      {alert ? (
+        <div className="mq-banner is-err" role="status" data-testid="quota-alert">
+          <AlertTriangle size={14} aria-hidden="true" />
+          <div className="mq-why-lines">
+            {alert.split(' · ').map((part: string, i: number) => (
+              <span key={i}>{part}</span>
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {notice && !inlineNoticeInFold ? (
+        <div className="mq-banner" data-testid="quota-notice">
+          <Info size={14} aria-hidden="true" />
+          <span>{notice}</span>
+        </div>
+      ) : null}
+
+      {ctrl.modeBar ? (
+        <ModeBar
+          desktop={desktop}
+          source={s}
+          bar={ctrl.modeBar}
+          busy={actCtx.anyBusy}
           onBackAuto={onBackAuto}
         />
-      ))}
-    </div>
+      ) : null}
+
+      {ctrl.singleRotates && guideOpen ? (
+        <div className="mq-banner is-guide" data-testid="quota-single-guide-body">
+          <span>
+            1. 终端登录副号：<code>agy-as b</code>（按提示完成 OAuth 登录）。
+          </span>
+          <span>
+            2. 在数据目录 <code>agy-accounts.json</code> 登记 2 个及以上账号后，本页自动启用手动切号、停用与锁定。
+          </span>
+        </div>
+      ) : null}
+
+      {sums && !old ? (
+        <div className="mq-row" data-testid="quota-avg-row">
+          <div className="mq-id">
+            <div className="mq-id-body">
+              <div className="mq-id-line">
+                <span className="mq-alias">{s.kind === 'gateway' ? '号池均值' : '账号汇总'}</span>
+              </div>
+              {!alert && hints.note ? (
+                <span className="mq-meta" title={hints.noteTitle || undefined}>
+                  {hints.note}
+                </span>
+              ) : null}
+            </div>
+          </div>
+          <div className={`mq-gauges${cols.length === 1 ? ' one' : ''}`}>
+            {cols.map((k: QuotaCol) => (
+              <QuotaGauge
+                key={k}
+                c={avgCell(s, k, now)}
+                label={GAUGE_LAB[k]}
+                ariaName={GAUGE_LAB[k]}
+                sharedReset=""
+              />
+            ))}
+          </div>
+        </div>
+      ) : null}
+
+      {open && !old ? (
+        budgetPair ? (
+          <div className="mq-dual-row" data-testid="quota-dual-row">
+            {s.accounts.map((a: QuotaAccount, i: number) => {
+              const col: QuotaCol = cols[0];
+              const p0: QuotaPool | undefined = a.pools[0];
+              const cell: Cell = p0
+                ? cellOf(s, p0, col, now, a)
+                : { kind: 'none', pct: null, at: '', stale: false, tight: false, off: false, title: '' };
+              const disp = parseAccountDisplay(a.name);
+              const labelNode = (
+                <>
+                  <strong>{disp.name}</strong>
+                  {disp.money ? <span> · {disp.money}</span> : null}
+                </>
+              );
+              return (
+                <QuotaGauge
+                  key={`${a.name}:${i}`}
+                  c={cell}
+                  label={labelNode}
+                  ariaName={a.name}
+                  sharedReset={sharedReset}
+                />
+              );
+            })}
+          </div>
+        ) : (
+          <>
+            {shownAccounts.map((a: QuotaAccount, i: number) => (
+              <QuotaAccountRow
+                key={`${a.name}:${i}`}
+                desktop={desktop}
+                s={s}
+                a={a}
+                cols={cols}
+                sharedReset={sharedReset}
+                now={now}
+                sub={foldable}
+                ctrl={ctrl}
+                actCtx={actCtx}
+              />
+            ))}
+            {s.pooled === false && foldedFull.length > 0 ? (
+              <button
+                type="button"
+                className="mq-full-fold"
+                aria-expanded={fullOpen}
+                onClick={() => setFullOpen((v: boolean) => !v)}
+                data-testid={`quota-full-fold-${s.id}`}
+              >
+                <span className="mq-full-l">
+                  <ChevronRight className={`mq-chev${fullOpen ? ' open' : ''}`} aria-hidden="true" />
+                  <span>
+                    {fullOpen
+                      ? '收起满额项'
+                      : visible.length > 0
+                        ? `其余 ${foldedFull.length} 项均满额 100%`
+                        : `全部 ${foldedFull.length} 项均满额 100%`}
+                    {inlineNoticeInFold ? (
+                      <span data-testid="quota-notice"> · {notice}</span>
+                    ) : null}
+                  </span>
+                </span>
+                <span className="mq-full-chips">
+                  {fullOpen
+                    ? visible.length > 0
+                      ? '仅看已消耗'
+                      : '收起'
+                    : `展开全部 ${s.accounts.length} 项`}
+                </span>
+              </button>
+            ) : null}
+          </>
+        )
+      ) : null}
+    </section>
   );
 };
 
@@ -785,6 +807,7 @@ export const QuotaPanel: React.FC = () => {
   const [receipt, setReceipt] = useState<AccountReceipt | null>(null);
   const [switchTarget, setSwitchTarget] = useState<SwitchDialogTarget | null>(null);
   const [dialogErr, setDialogErr] = useState<string>('');
+  const [expandedMap, setExpandedMap] = useState<Record<string, boolean>>({});
 
   const d: QuotaData | undefined = q.data?.data;
 
@@ -850,10 +873,39 @@ export const QuotaPanel: React.FC = () => {
   );
 
   if (!d) {
+    if (q.isLoading) {
+      return (
+        <div className="mq-page">
+          <div className="mq-skel-wrap" aria-busy="true" aria-label="正在加载额度">
+            <div className="mq-skel-card">
+              <div className="mq-skel-bar w40" />
+              <div className="mq-skel-row">
+                <div className="mq-skel-bar h32" />
+                <div className="mq-skel-bar h32" />
+              </div>
+            </div>
+            <div className="mq-skel-card">
+              <div className="mq-skel-bar w30" />
+              <div className="mq-skel-bar h32" />
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
-      <p className="st-faint">
-        {q.isLoading ? '读取中…' : q.isError ? '加载额度失败，30 秒后自动重试' : '额度数据还没同步过来'}
-      </p>
+      <div className="mq-page">
+        <div className="mq-empty">
+          <p className="st-faint">
+            {q.isError ? '加载额度失败，30 秒后自动重试' : '额度数据还没同步过来'}
+          </p>
+          {q.isError ? (
+            <button type="button" className="mq-refresh-btn" onClick={() => void q.refetch()}>
+              <RefreshCw size={13} aria-hidden="true" />
+              <span>立即重试</span>
+            </button>
+          ) : null}
+        </div>
+      </div>
     );
   }
 
@@ -943,6 +995,23 @@ export const QuotaPanel: React.FC = () => {
     runAccountOp(source, { source: source.id, action: 'auto' });
   };
 
+  const triggerRefresh = (): void => {
+    if (anyBusy) return;
+    setReceipt(null);
+    void refresh.run({ op_id: newOpId(), kind: 'quota_refresh', payload: {} });
+  };
+
+  const jumpToSource = (sourceId: string): void => {
+    setExpandedMap((prev: Record<string, boolean>) => ({ ...prev, [sourceId]: true }));
+    window.requestAnimationFrame(() => {
+      const target = document.querySelector(`[data-source-id="${CSS.escape(sourceId)}"]`);
+      if (target) {
+        const reduced: boolean = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+        target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'nearest' });
+      }
+    });
+  };
+
   const actCtx: RowActionsCtx = {
     busyOp,
     anyBusy,
@@ -956,10 +1025,15 @@ export const QuotaPanel: React.FC = () => {
   const busy: boolean = anyBusy;
   const relogin: string = reloginLine(d);
   const read: string = readWords(d);
-  const hasAnyControl: boolean = d.sources.some((s: QuotaSource) => selectQuotaSourceControls(ops, s).controllable);
+  const inspect = inspectionOf(d, now);
 
   const liveSwitchMeta: QuotaAccountRowMeta | null = liveSwitchSource && liveSwitchAccount
-    ? selectQuotaAccountMeta(liveSwitchSource, liveSwitchAccount, now, localProbed[`${liveSwitchSource.id}:${liveSwitchAccount.name}`] ?? 0)
+    ? selectQuotaAccountMeta(
+        liveSwitchSource,
+        liveSwitchAccount,
+        now,
+        localProbed[`${liveSwitchSource.id}:${liveSwitchAccount.name}`] ?? 0,
+      )
     : null;
 
   const liveUndoSource: QuotaSource | undefined = receipt?.sourceId && receipt.undoPayload
@@ -972,33 +1046,21 @@ export const QuotaPanel: React.FC = () => {
   );
 
   return (
-    <>
+    <div className="mq-page">
       <div className="mq-top mq-bar">
-        <span className="mq-desc">
-          {hasAnyControl
-            ? '各账号当前窗口剩余额度；配了 2 个及以上 Antigravity 号时可直接手动切号'
-            : '各账号当前窗口剩余额度，点来源展开明细'}
-        </span>
-        <span className="mq-legend" aria-hidden="true">
-          <span className="mq-leg"><i className="mq-dot-blue" />{hasAnyControl ? '在用 / 手动' : '在用'}</span>
-          {hasAnyControl ? <span className="mq-leg"><i className="mq-dot-amber" />锁定 / 冷却</span> : null}
-          <span className="mq-leg"><i className="mq-dot-red" />{hasAnyControl ? '低于 20% 或需重登' : '低于 20% 或冷却'}</span>
-        </span>
+        <span className="mq-desc">各来源当前窗口剩余额度，满额项自动收敛</span>
         <span className="upd">
           {read ? <span title="最近一次读数">{read}</span> : null}
-          {read ? <span className="qsep" aria-hidden="true">·</span> : null}
           <button
             type="button"
-            className="st-link"
+            className="mq-refresh-btn"
             disabled={busy}
             title="立即重新拉取各来源额度（5 分钟内最多查询一次）"
-            onClick={() => {
-              if (anyBusy) return;
-              setReceipt(null);
-              void refresh.run({ op_id: newOpId(), kind: 'quota_refresh', payload: {} });
-            }}
+            onClick={triggerRefresh}
+            data-testid="quota-refresh-btn"
           >
-            {refreshBusy ? '读取中…' : '刷新'}
+            <RefreshCw size={13} className={refreshBusy ? 'ui-spin' : undefined} aria-hidden="true" />
+            <span>{refreshBusy ? '读取中…' : '刷新'}</span>
           </button>
         </span>
       </div>
@@ -1038,39 +1100,88 @@ export const QuotaPanel: React.FC = () => {
         <div className={`st-rc${bad ? ' bad' : ''}`} role={bad ? 'alert' : 'status'}>{said}</div>
       ) : null}
 
-      {relogin ? <div className="mq-alert" role="alert"><i />{relogin}</div> : null}
-      {!d.sources.length ? <p className="st-faint">还没配额度来源，配好后会自动同步。</p> : null}
+      {relogin ? (
+        <div className="mq-alert" role="alert" data-testid="quota-relogin-bar">
+          <i aria-hidden="true" />
+          <span>
+            <strong>需要处理：</strong>
+            {relogin}
+          </span>
+        </div>
+      ) : null}
 
-      {desktop
-        ? null
-        : tablesOf(d.sources).flatMap((t: QuotaTable) =>
-            t.sources.map((s: QuotaSource) => (
-              <PhoneSource
+      {!d.sources.length ? (
+        <div className="mq-empty" data-testid="quota-empty">
+          <h3>还没有配置额度来源</h3>
+          <p>
+            登录本机 Codex、配置 Antigravity 多账号，或在插件中启用预算、模型额度或个人网关后，各窗口剩余额度会自动同步到这里。
+          </p>
+          <button type="button" className="mq-refresh-btn" disabled={busy} onClick={triggerRefresh}>
+            <RefreshCw size={13} className={refreshBusy ? 'ui-spin' : undefined} aria-hidden="true" />
+            <span>立即检测</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          <div
+            className={`mq-strip${inspect.tone === 'alert' ? ' has-alert' : inspect.tone === 'warn' ? ' has-warn' : ''}`}
+            data-testid="quota-inspect-strip"
+          >
+            <div className="mq-strip-left">
+              <span
+                className={`mq-dot${inspect.tone === 'alert' ? ' critical' : inspect.tone === 'warn' ? ' warn' : ''}`}
+                aria-hidden="true"
+              />
+              {inspect.alerts.length > 0 ? (
+                <>
+                  <span>
+                    {inspect.tone === 'alert' ? '需关注' : '需留意'}{' '}
+                    <strong>{inspect.alerts.length} 项</strong>
+                  </span>
+                  {inspect.alerts.slice(0, 2).map((item) => (
+                    <button
+                      key={item.sourceId}
+                      type="button"
+                      className={`mq-strip-jump${item.level === 'warn' ? ' is-warn' : ''}`}
+                      onClick={() => jumpToSource(item.sourceId)}
+                      data-testid={`quota-jump-${item.sourceId}`}
+                    >
+                      <span>{item.title}</span>
+                      <em>{item.badge}</em>
+                    </button>
+                  ))}
+                </>
+              ) : (
+                <span>全部 {d.sources.length} 个额度来源状态充裕，暂无偏紧窗口</span>
+              )}
+            </div>
+            {inspect.activeSummary || inspect.budgetSummary ? (
+              <div className="mq-strip-meta">
+                {inspect.activeSummary ? <span><b>{inspect.activeSummary}</b></span> : null}
+                {inspect.budgetSummary ? <span><b>{inspect.budgetSummary}</b></span> : null}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="mq-list">
+            {d.sources.map((s: QuotaSource) => (
+              <QuotaSourceSection
                 key={s.id}
+                desktop={desktop}
                 s={s}
-                cols={t.cols}
                 now={now}
                 ops={ops}
+                pickedOpen={expandedMap[s.id]}
+                onToggleOpen={(id: string, nextOpen: boolean) =>
+                  setExpandedMap((prev: Record<string, boolean>) => ({ ...prev, [id]: nextOpen }))
+                }
                 actCtx={actCtx}
                 onBackAuto={handleBackAuto}
               />
-            )),
-          )}
-
-      {desktop ? (
-        <>
-          {tablesOf(d.sources).map((t: QuotaTable) => (
-            <DesktopTable
-              key={t.cols.join()}
-              t={t}
-              now={now}
-              ops={ops}
-              actCtx={actCtx}
-              onBackAuto={handleBackAuto}
-            />
-          ))}
+            ))}
+          </div>
         </>
-      ) : null}
+      )}
 
       <SwitchAccountDialog
         desktop={desktop}
@@ -1086,6 +1197,6 @@ export const QuotaPanel: React.FC = () => {
         }}
         onConfirm={(src: QuotaSource, payload: QuotaAccountPayload) => runAccountOp(src, payload, { fromDialog: true })}
       />
-    </>
+    </div>
   );
 };

@@ -75,6 +75,8 @@ export interface Cell {
   at: string;
   /** 用完或冷却中且恢复时刻在未来时，补充距离恢复的剩余时长（如“剩约 18 分钟”） */
   left?: string;
+  /** 窗口携带的金额或用量副标（如预算来源的“已用¥2058”），底行直出避免手机/触屏悬停盲区 */
+  detail?: string;
   /** 地区或账号资格冷却中（与纯额度耗尽分色，展示琥珀色“冷却”） */
   cool?: boolean;
   stale: boolean;
@@ -85,6 +87,31 @@ export interface Cell {
   title: string;
 }
 const NONE = (title = '', at = ''): Cell => ({ kind: 'none', pct: null, at, stale: false, tight: false, off: false, title });
+
+/** 4 档克制水位语义：50%–99% 柔和绿、100% 满额退让、20%–49% 琥珀、<20% 与用完红字红条 */
+export type GaugeTone = 'none' | 'cooling' | 'spent' | 'off' | 'critical' | 'warn' | 'ok' | 'full';
+
+export function cellToneOf(c: Cell): GaugeTone {
+  if (c.kind === 'none') return 'none';
+  if (c.cool) return 'cooling';
+  if (c.kind === 'out') return 'spent';
+  if (c.off) return 'off';
+  const pct: number = c.pct ?? 0;
+  if (pct < TIGHT * 100) return 'critical';
+  if (pct < 50) return 'warn';
+  if (pct >= 100) return 'full';
+  return 'ok';
+}
+
+const STANDARD_WINDOW_LABELS = new Set<string>(['', '5 小时', '5h', '周', '7d', '7 天', '日', '今日', '日剩余']);
+
+/** 从窗口 label 提取适合底行直出的金额/用量短签（兼容预算插件的“已用¥2058”等） */
+function windowDetailOf(w: QuotaWindow | null, kind: QuotaCol): string {
+  const raw: string = (w?.label ?? '').trim();
+  if (!raw || STANDARD_WINDOW_LABELS.has(raw)) return '';
+  if (kind === 'day' || /已用|¥|\$|\/|token/iu.test(raw)) return raw;
+  return '';
+}
 
 /** 表里的列：一种窗口一列（数据约定 v42 的 kind；other 不画） */
 export type QuotaCol = '5h' | '7d' | 'day';
@@ -235,6 +262,7 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
   }
   // v84 stale：这次读取降级或失败，表里是更早一次的读数
   const stale: boolean = source.failing || source.stale === true || (checked > 0 && now - checked > source.stale_after);
+  const detail: string = windowDetailOf(w, kind);
   const lines: string[] = windowLines(pool, kind);
   const why: string = source.failing ? '，上次读取失败' : source.stale ? '，最近一次读取降级' : '';
   if (stale) lines.push(checked > 0 ? `${agoWords(checked, now)}的读数（${whenWords(checked)}）${why}` : '上次读取失败');
@@ -250,6 +278,7 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
       pct: 0,
       at: at ? `${whenWords(at)} ${verb}` : '',
       ...(left ? { left } : {}),
+      ...(detail ? { detail } : {}),
       stale,
       tight: false,
       off: false,
@@ -268,6 +297,7 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
     kind: 'bar',
     pct: pctOf(w.left),
     at: w.resets_at ? whenWords(w.resets_at) : w.left >= 0.995 ? '未开始计时' : '',
+    ...(detail ? { detail } : {}),
     stale,
     tight: !off && w.left < TIGHT,
     off,
@@ -1094,4 +1124,207 @@ export function createInFlightLock(): InFlightLock {
       }
     },
   };
+}
+
+/* ---------- 方案 A 平铺节奏仪表条列：新旧预算文案兼容、共享重置时刻、通用满额收敛与 3 秒巡检 ---------- */
+
+export interface AccountDisplayName {
+  name: string;
+  money: string;
+  isMoney: boolean;
+}
+
+/** 兼容新旧两种预算型账号名（如新版“个人 剩¥2859/¥5000”或旧版“个人日额（¥5000）”），拆分主名与金额副标 */
+export function parseAccountDisplay(alias: string): AccountDisplayName {
+  const raw: string = alias.trim();
+  const mNew = /^(.+?)\s+((?:剩|余|已用)?[¥$][^\s]+)$/u.exec(raw);
+  if (mNew) return { name: mNew[1].trim(), money: mNew[2].trim(), isMoney: true };
+  const mOld = /^(.+?)[（(]([¥$][^）)]+)[）)]$/u.exec(raw);
+  if (mOld) return { name: mOld[1].trim(), money: `总额 ${mOld[2].trim()}`, isMoney: true };
+  return { name: raw, money: '', isMoney: false };
+}
+
+/** 单窗口、恰好 2 项均含金额预算且无整行异常的独立来源（如个人/团队双预算池）：桌面双列同栅格并排 */
+export function isBudgetPairSource(source: QuotaSource, cols: readonly QuotaCol[]): boolean {
+  return (
+    source.pooled === false
+    && !rotatesOf(source)
+    && cols.length === 1
+    && source.accounts.length === 2
+    && source.accounts.every((a: QuotaAccount) => !rowNote(a) && a.pools.length <= 1 && parseAccountDisplay(a.name).isMoney)
+  );
+}
+
+/** 提取单窗口来源内全部正常项完全一致的重置时刻，提到组头避免每行重复抄写（双窗口来源各窗口重置时刻不同，不提组头防误导） */
+export function sharedResetOf(source: QuotaSource, cols: readonly QuotaCol[], now: number): string {
+  if (cols.length !== 1 || isOld(source, now)) return '';
+  const resets = new Set<string>();
+  let count = 0;
+  for (const a of source.accounts) {
+    if (rowNote(a)) continue;
+    for (const p of a.pools) {
+      for (const k of cols) {
+        const c: Cell = cellOf(source, p, k, now, a);
+        if (c.kind !== 'bar') continue;
+        if (!c.at || c.at === '未开始计时' || c.at === '已重置') continue;
+        resets.add(c.at);
+        count += 1;
+      }
+    }
+  }
+  return count >= 2 && resets.size === 1 ? [...resets][0] : '';
+}
+
+/** 所有 pooled: false 独立分项来源共用的满额收敛阈值：100% 满额健康项超过 3 项自动收成一行 */
+export const FULL_FOLD_THRESHOLD = 3;
+
+export interface FlatAccountPartition {
+  visible: QuotaAccount[];
+  foldedFull: QuotaAccount[];
+}
+
+/** 通用满额收敛规则（覆盖全部 pooled: false 独立分项来源，无单源特判）：
+ * 有消耗/偏紧/用完/异常项始终外露；100% 满额健康项超过 3 项时自动收成可原地展开的一行 */
+export function partitionFlatAccounts(
+  source: QuotaSource,
+  cols: readonly QuotaCol[],
+  now: number,
+): FlatAccountPartition {
+  if (source.pooled !== false || rotatesOf(source) || isOld(source, now)) {
+    return { visible: source.accounts, foldedFull: [] };
+  }
+  const active: QuotaAccount[] = [];
+  const full: QuotaAccount[] = [];
+  for (const a of source.accounts) {
+    if (a.state !== 'ok' || !a.pools.length) {
+      active.push(a);
+      continue;
+    }
+    let hasBar = false;
+    let allFullHealthy = true;
+    for (const p of a.pools) {
+      if (p.state !== 'ok') {
+        allFullHealthy = false;
+        break;
+      }
+      for (const k of cols) {
+        const c: Cell = cellOf(source, p, k, now, a);
+        if (c.kind === 'none') continue;
+        if (c.kind === 'bar' && (c.pct ?? 0) >= 100 && !c.off && !c.stale) {
+          hasBar = true;
+        } else {
+          allFullHealthy = false;
+          break;
+        }
+      }
+      if (!allFullHealthy) break;
+    }
+    if (hasBar && allFullHealthy) full.push(a);
+    else active.push(a);
+  }
+  if (full.length > FULL_FOLD_THRESHOLD) {
+    return { visible: active, foldedFull: full };
+  }
+  return { visible: [...active, ...full], foldedFull: [] };
+}
+
+export type SourceHealthLevel = 'error' | 'critical' | 'warn' | 'ok';
+
+export interface SourceHealth {
+  level: SourceHealthLevel;
+  minPct: number | null;
+  badge: string;
+}
+
+/** 来源整体健康度：供顶部 3 秒巡检条直达与分节头状态短标共用 */
+export function sourceHealthOf(source: QuotaSource, cols: readonly QuotaCol[], now: number): SourceHealth {
+  if (isOld(source, now)) return { level: 'error', minPct: null, badge: '读数过旧' };
+  if (source.failing) return { level: 'error', minPct: null, badge: '读取失败' };
+  let minPct = 101;
+  let hasOut = false;
+  let hasCool = false;
+  let hasLogin = false;
+  let hasExpired = false;
+  for (const a of source.accounts) {
+    if (a.state === 'login_required') { hasLogin = true; continue; }
+    if (a.state === 'expired') { hasExpired = true; continue; }
+    if (a.state === 'paused') continue;
+    if (a.state === 'cooling') hasCool = true;
+    for (const p of a.pools) {
+      if (p.state === 'cooling') hasCool = true;
+      for (const k of cols) {
+        const c: Cell = cellOf(source, p, k, now, a);
+        if (c.kind === 'out') {
+          if (c.cool) hasCool = true;
+          else { hasOut = true; minPct = 0; }
+        } else if (c.kind === 'bar' && !c.off && c.pct !== null && c.pct < minPct) {
+          minPct = c.pct;
+        }
+      }
+    }
+  }
+  const pctVal: number | null = minPct <= 100 ? minPct : null;
+  if (hasLogin) return { level: 'critical', minPct: pctVal, badge: '需重登' };
+  if (hasExpired) return { level: 'critical', minPct: pctVal, badge: '已到期' };
+  if (hasOut) return { level: 'critical', minPct: 0, badge: '已用完' };
+  if (minPct < TIGHT * 100) return { level: 'critical', minPct, badge: '低于 20%' };
+  if (hasCool) return { level: 'warn', minPct: pctVal, badge: '冷却中' };
+  if (minPct < 50) return { level: 'warn', minPct, badge: `剩 ${minPct}%` };
+  return { level: 'ok', minPct: pctVal, badge: '充裕' };
+}
+
+export interface InspectionAlert {
+  sourceId: string;
+  title: string;
+  level: 'error' | 'critical' | 'warn';
+  badge: string;
+}
+
+export interface InspectionSummary {
+  tone: 'alert' | 'warn' | 'ok';
+  alerts: InspectionAlert[];
+  activeSummary: string;
+  budgetSummary: string;
+}
+
+/** 顶部 3 秒巡检条摘要：优先提炼红警/失败来源，次选偏紧/冷却，并附在用轮换账号与预算余额快览 */
+export function inspectionOf(data: QuotaData, now: number): InspectionSummary {
+  const urgent: InspectionAlert[] = [];
+  const warns: InspectionAlert[] = [];
+  let activeSummary = '';
+  let budgetSummary = '';
+
+  for (const s of data.sources) {
+    const cols: QuotaCol[] = colsOf(s);
+    const h: SourceHealth = sourceHealthOf(s, cols, now);
+    if (h.level === 'critical' || h.level === 'error') {
+      urgent.push({ sourceId: s.id, title: s.title, level: h.level, badge: h.badge });
+    } else if (h.level === 'warn') {
+      warns.push({ sourceId: s.id, title: s.title, level: 'warn', badge: h.badge });
+    }
+    if (!activeSummary && rotatesOf(s)) {
+      const actives: QuotaAccount[] = s.accounts.filter((a: QuotaAccount) => a.pools.some((p: QuotaPool) => p.active));
+      if (actives.length === 1) {
+        const topics: AccountTopicsInfo | null = accountTopicsOf(actives[0]);
+        activeSummary = `在用 ${actives[0].name}${topics ? ` · ${topics.count} 话题` : ''}`;
+      } else if (actives.length > 1) {
+        activeSummary = `在用 ${actives.map((a: QuotaAccount) => a.name).join(' / ')}`;
+      }
+    }
+    if (!budgetSummary && s.pooled === false && s.accounts.length > 0) {
+      const firstMoney = parseAccountDisplay(s.accounts[0].name);
+      if (firstMoney.isMoney && firstMoney.money) {
+        const shortTitle: string = s.title.split(/\s+/u)[0] || s.title;
+        budgetSummary = `${shortTitle} ${firstMoney.money}`;
+      }
+    }
+  }
+
+  if (urgent.length > 0) {
+    return { tone: 'alert', alerts: urgent, activeSummary, budgetSummary };
+  }
+  if (warns.length > 0) {
+    return { tone: 'warn', alerts: warns, activeSummary, budgetSummary };
+  }
+  return { tone: 'ok', alerts: [], activeSummary, budgetSummary };
 }

@@ -1406,22 +1406,25 @@ class AlongsideTest(unittest.TestCase):
 
 
 class DayQuotaTableTest(unittest.TestCase):
-    """U29: 账号与额度 puts a source with day windows only (a model's daily quota each) in a table of its own, 账号｜日剩余,
-    under the 5-hour and week one, which keeps its two columns; a source whose accounts each have their own quota
-    (``pooled`` false) sums nothing up."""
+    """U29: 账号额度统一为单列通纸分节（取消上下双表割裂），各管各的来源（``pooled`` false）不算平均、组名旁写“N 项”，
+    并共享通用满额收敛规则（100% 满额超过 3 项自动收成可展开一行）与共享重置时刻提取至组头。"""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
-    def test_day_windows_have_a_table_of_their_own(self):
+    def test_unified_sections_and_generic_full_folding(self):
         quota = (self.WEB_CV / "quota.ts").read_text(encoding="utf-8")
         self.assertIn("export const COL_HEAD: Record<QuotaCol, string> = { '5h': '5 小时剩余', '7d': '周剩余', day: '日剩余' };", quota)
-        # A Harness's own pool (``rotatesOf``, data contract v62; Antigravity's, ``kind`` agy from an older Covey) keeps two columns too.
         self.assertIn("if (rotatesOf(source) || source.kind === 'gateway' || !has.length || has.includes('5h') || has.includes('7d')) return ['5h', '7d'];", quota)
         self.assertIn("export const rotatesOf = (source: QuotaSource): boolean => source.rotates ?? source.kind === 'agy';", quota)
-        self.assertIn("const order = (t: QuotaTable): number => (t.cols.includes('5h') ? 0 : 1);", quota)
+        self.assertIn("export const FULL_FOLD_THRESHOLD = 3;", quota)
+        self.assertIn("export function partitionFlatAccounts(", quota)
+        self.assertIn("export function sharedResetOf(", quota)
+        self.assertIn("export function cellToneOf(", quota)
         panel = (self.WEB_CV / "Quota.tsx").read_text(encoding="utf-8")
-        self.assertIn("{tablesOf(d.sources).map((t: QuotaTable) => (", panel)
-        self.assertNotIn("'day'] : ['5h', '7d']", quota)  # Not one table with a third column (sample C).
+        self.assertIn("{d.sources.map((s: QuotaSource) => (", panel)
+        self.assertIn("partitionFlatAccounts(s, cols, now)", panel)
+        self.assertIn("sharedResetOf(s, cols, now)", panel)
+        self.assertNotIn("tablesOf(d.sources)", panel)
 
     def test_a_source_of_separate_quotas_sums_nothing_up(self):
         quota = (self.WEB_CV / "quota.ts").read_text(encoding="utf-8")
@@ -2534,18 +2537,31 @@ class AgyAccountSwitchTest(unittest.TestCase):
             self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", body), f"{name} 只读设计令牌，不写裸十六进制色值")
 
         # 锁定模式条用暖琥珀底 + 琥珀字，不画红底红字（守 U8）
-        locked_rule = re.search(r"\.cv \.mq-modebar\.is-locked\{([^}]*)\}", qcss)
+        locked_rule = re.search(r"\.cv \.mq-modebar\.is-locked\s*\{([^}]*)\}", qcss)
         self.assertIsNotNone(locked_rule)
         self.assertIn("--ui-warn-tint", locked_rule.group(1))
         self.assertIn("--ui-warn-ink", locked_rule.group(1))
         self.assertNotIn("--ui-err", locked_rule.group(1))
 
+        # 重登告警与错误回执同样严守 U8：采用中性底 + 细红边，不画红底红字
+        for err_sel in (r"\.cv \.mq-alert\s*\{([^}]*)\}", r"\.cv \.mq-receipt\.bad\s*\{([^}]*)\}"):
+            rule = re.search(err_sel, qcss)
+            self.assertIsNotNone(rule, f"quota.css 缺少 {err_sel}")
+            self.assertNotIn("--ui-err-tint", rule.group(1))
+
         # 短标签不折行不压缩登记进 tags.css
-        for cls in (".mq-stag", ".mq-mode-badge", ".mq-pool-tag", ".sw-rec-pill"):
+        for cls in (".mq-stag", ".mq-mode-badge", ".mq-pool-tag", ".sw-rec-pill", ".mq-sreset", ".mq-strip-jump", ".mq-fold-btn"):
             self.assertIn(cls, tcss)
 
         # 手机触控热区 >= 44px（var(--hit)）
-        for sel in (".cv.m .mq-sheet-item", ".cv.m .mq-single-guide-btn", ".cv.m .mq-receipt-undo", ".cv.m .mq-top .st-link"):
+        for sel in (
+            ".cv.m .mq-sheet-item",
+            ".cv.m .mq-single-guide-btn",
+            ".cv.m .mq-receipt-undo",
+            ".cv.m .mq-refresh-btn",
+            ".cv.m .mq-strip-jump",
+            ".cv.m .mq-full-fold",
+        ):
             idx = mcss.find(sel)
             self.assertGreaterEqual(idx, 0, f"m/board-settings.css 缺少 {sel}")
             block = mcss[idx:mcss.find("}", idx)]
