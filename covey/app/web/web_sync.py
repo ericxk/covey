@@ -1413,7 +1413,7 @@ class WebSync:
             raise
         toucher.touching = set()
         self.pace.note("touch", time.monotonic() - woke)
-        self.touched_log(topics)
+        self.touched_log(set(topics) - hung)  # One left to the quick look was not sent: its operation's touch is still due.
         # The images the owner just sent with his words (or a task showed him) go up now, and these topics are built and pushed
         # again with them: left to the pass's step, which reads 25 topics on the network disk, they came 20-40 s after his words
         # (2026-11-28 T932: the page said 附件：图片 1 张 and showed none).

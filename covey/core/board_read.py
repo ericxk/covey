@@ -59,7 +59,7 @@ from pathlib import Path
 from covey.core.jobs import find_job_record, records_dir, select_job_records, topic_job_records, topic_turns
 from covey.core import avatars, desk_state, file_cache, look, projects, turn_words, waiting
 from covey.core import progress as turn_progress
-from covey.core.butler import ROLE_LEAD, traits, traits_at
+from covey.core.butler import ROLE_LEAD, top_level_topics, traits, traits_at
 from covey.core.collab import is_channel
 from covey.core.failure import failure_view
 from covey.core.metrics import run_start, timings_of
@@ -659,8 +659,9 @@ def times(path):
 
 def top_read(seen, chat):
     """The owner's last read of a message at ``chat``'s top level, epoch seconds (0.0: none known): the latest of
-    ``seen`` (topic-seen.json) over the topics there (the butler's)."""
-    return max((value for topic, value in seen.items() if traits(topic, chat).top_level), default=0.0)
+    ``seen`` (topic-seen.json) over the topics there (the butler's and the leads', core/butler.py ``top_level_topics``). Those few
+    are looked up in ``seen``, not each of its thousands of topics asked what it is: a stat each, seconds of every look at the board."""
+    return max((seen[topic] for topic in top_level_topics(chat) if topic in seen), default=0.0)
 
 
 def seen_at(record, seen, read_top=0.0, inline=None, cell=""):

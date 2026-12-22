@@ -152,6 +152,10 @@ SETTLED_TURNS_KEPT = 128  # Hot/running topics whose dressed settled turn items 
 LEAD_STARTS_KEPT = 64  # Lead projects whose member-to-turn mapping is kept (Shared.lead_starts_cache).
 RECORD_REVS_KEPT = 16384  # Store-cached job/question/collab records whose web_sync.rev is kept by object identity.
 RECORD_STATS_KEPT = 256  # Topics whose settled-prefix record aggregates (turn_seconds, updated, round) are kept.
+# Settled question cards whose source topics are kept (Shared.question_refs), and how long before they are looked for again all the
+# same: a read of the disk that failed that time left some out.
+QUESTION_REFS_KEPT, QUESTION_REFS_SECONDS = 8192, 1800.0
+SETTLED_QUESTIONS = frozenset({"answered", "cancelled", "superseded"})
 FILES_GOING, FILES_SETTLED = 15.0, 300.0  # Seconds a turn's 产物 are kept before they are read again: while one goes up, and after.
 RECEIPTS_KEPT = 200  # The newest receipts of a project's inbox that are looked at.
 # A lead's wake-up turn that told the owner nothing (data contract v68): one folded event line on the page, never left out. The line
@@ -481,6 +485,7 @@ class Shared:
         self.member_ends_cache = {}  # project id -> (inbox folder stamp, entries tuple, settled) (Collector.member_ends).
         self.lead_prefix = {}  # lead topic id -> _LeadPrefix settled history prefix for incremental pairing.
         self.settled_turns = {}  # topic id -> _SettledTurns assembled settled turn items for running topics.
+        self.question_refs = {}  # question token -> (its revision, monotonic time, web_pairing.source_refs) (Collector.question_sources).
         self.images_gen = 0  # Monotonic counter bumped whenever WebSync.push_images uploads new turn images.
         self.job_seqs = {}  # topic id -> {job id: seq of its answer turn}, of a topic in a collaboration (the evidence's seq).
         self.states = {}  # topic id -> its state word, from its last build (a project's 等你 reads it).
@@ -2837,12 +2842,14 @@ class Collector:
                 self._stamp_room_meta(state, chat, topic, data, [turn for _, turn in helpers], records, butler=False,
                                       project=project, is_group=is_group, is_answer_only=is_answer_only)
             out += [web_sync.item("turn", f"{topic}:collab-{cid}", turn) for cid, turn in helpers]
+        sources = self.question_sources(state, topic, body["project_key"], questions, records)
         for row in questions:
-            made = owner_question(state, chat, web_pairing.question(
+            made = web_pairing.question_body(
                 row, topic, count, body["project_key"], number, records, questions,
-                state=state, images=self.images, now=self.now or time.time()))
+                state=state, images=self.images, now=self.now or time.time())
             if made:
-                out.append(web_sync.item("question", row.get("token"), made))
+                made.update(web_pairing.source_fields(row, sources(row), state))
+                out.append(web_sync.item("question", row.get("token"), owner_question(state, chat, made)))
         for track_records, asked in reads.values():  # The butler's parallel tracks ask on its page, as its own topic.
             for row in asked:
                 made = owner_question(state, chat, web_pairing.question(
@@ -2851,6 +2858,38 @@ class Collector:
                 if made:
                     out.append(web_sync.item("question", row.get("token"), made))
         return out
+
+    def question_sources(self, state, topic, project, questions, records):
+        """``web_pairing.source_refs`` of a row of ``questions``, the cards ``topic`` asked. What the turns that asked them took from
+        the project's inbox is read for all of them at once, at the first asked: read card by card, a lead with 121 cards went
+        over its inbox 121 times a build, half a minute from a cold start. A settled card's are kept (``Shared.question_refs``) until
+        the card is written again or QUESTION_REFS_SECONDS, once its turn ended and gives no receipt back
+        (project_lead.gives_back). Only which topics they are: a title or a 托管态 changes after the card is settled."""
+        clock, kept, taken = time.monotonic(), {}, None
+        for row in questions:
+            held = self.shared.recall(self.shared.question_refs, row.get("token"))
+            if held is not None and held[0] == row.get("revision") and clock - held[1] < QUESTION_REFS_SECONDS:
+                kept[row.get("token")] = held[2]
+
+        def receipts(state_dir, project_id, key):
+            nonlocal taken
+            if taken is None:
+                turns = [web_pairing.asking_turn(row, records, state) for row in questions if row.get("token") not in kept]
+                taken = project_lead.taken_by_turn(state_dir, project_id, turns)
+            return taken.get(key, [])
+
+        def sources(row):
+            token = row.get("token")
+            if token in kept:
+                return kept[token]
+            refs = web_pairing.source_refs(row, topic, records, project=project, state=state, receipts=receipts)
+            if token and row.get("status") in SETTLED_QUESTIONS and row.get("revision") is not None:
+                turn = web_pairing.asking_job(row, records, state) or {}
+                if turn.get("status") in ENDED and not project_lead.gives_back(turn):
+                    self.shared.keep(self.shared.question_refs, token, (row["revision"], clock, refs), QUESTION_REFS_KEPT)
+            return refs
+
+        return sources
 
     @staticmethod
     def track_reads(state, tracks, chat="") -> dict:

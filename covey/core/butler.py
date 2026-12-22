@@ -272,11 +272,21 @@ def traits(topic_id, chat_id) -> Traits:
     row = _lead_row(_state, topic_id, chat_id) if _state is not None else None
     if row is not None:
         return row
-    if not is_butler_topic(topic_id, chat_id):
+    slot = butler_tracks.track_of(topic_id, str(chat_id or ""))  # Not ``is_butler_topic``: it is no lead, and that asks the disk again.
+    if slot is None:
         return TOPIC
-    if not is_butler_root(topic_id, chat_id):
+    if slot:
         return BUTLER_TRACK if enabled() else BUTLER_TRACK_OFF
     return BUTLER if enabled() else BUTLER_OFF
+
+
+def top_level_topics(chat_id) -> tuple:
+    """The topic ids ``traits`` gives a ``top_level`` row in ``chat_id``: the butler's family and the lead each project of the chat
+    has, or had before it became a group (LEAD_SEALED); not one whose project's record is gone. Told from the projects' records,
+    for a reader that would else ask ``traits``, a stat of topic.json each, of every topic there is."""
+    chat = str(chat_id or "")
+    records = projects.containers(_state, chat, readonly=True, read=True) if _state is not None else ()
+    return (*butler_tracks.family_ids(chat), *(projects.lead_topic_id(chat, record["id"]) for record in records))
 
 
 def traits_at(state_dir, topic_id, chat_id) -> Traits:

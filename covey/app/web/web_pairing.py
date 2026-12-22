@@ -454,7 +454,7 @@ _TOPIC_NUM_RE = re.compile(r"(?<![A-Za-z0-9_])T(\d{1,6})(?![A-Za-z0-9_])")
 _RAW_TOPIC_NUM_RE = re.compile(r"^[Tt](\d{1,6})$")
 
 
-def _asking_job_record(row, records=(), state=None) -> dict | None:
+def asking_job(row, records=(), state=None) -> dict | None:
     """Locate the asking job record from ``records`` or by O(1) disk lookup on ``job_key`` when ``records`` is empty."""
     qid = str(row.get("job_id") or "")
     qkey = str(row.get("job_key") or "")
@@ -469,11 +469,27 @@ def _asking_job_record(row, records=(), state=None) -> dict | None:
     return None
 
 
+def asking_turn(row, records=(), state=None) -> str:
+    """The key of the turn that asked question ``row``: the card's own ``job_key``, else its asking job's; '' when not known."""
+    if row.get("job_key"):
+        return str(row["job_key"])
+    found = asking_job(row, records, state)
+    return str(found.get("key") or "") if isinstance(found, dict) else ""
+
+
 def resolve_question_sources(row, topic: str, records=(), *, project: str = "", state=None,
                              limit: int = MAX_SOURCE_TOPICS) -> tuple[list[dict], int]:
-    """Resolve source member topics for question ``row`` via the 5-level priority chain, deduplicated and capped at
-    ``limit`` (default ``MAX_SOURCE_TOPICS``) with an explicit count of omitted overflow entries. Stops before heavier
-    lower-priority scans (asking job, inbox/archive receipts, text inference) once ``limit`` sources are already collected:
+    """``source_items`` of the source topics of question ``row`` (``source_refs``), at most ``limit`` and how many more."""
+    refs = source_refs(row, topic, records, project=project, state=state, limit=limit)
+    return source_items(refs, str(row.get("chat_id") or "").strip(), state=state, limit=limit)
+
+
+def source_refs(row, topic: str, records=(), *, project: str = "", state=None, limit: int = MAX_SOURCE_TOPICS,
+                receipts=None) -> list[tuple[str, bool, bool]]:
+    """``(topic id, inferred, auto_linked)`` of each source member topic of question ``row``, via the 5-level priority chain,
+    deduplicated. Stops before heavier lower-priority scans (asking job, inbox/archive receipts, text inference) once
+    ``limit`` sources are already collected. ``receipts``: called for what a lead turn took in place of
+    ``project_lead.taken_receipts``, which goes over the whole inbox each time (a reader of many cards goes over it once):
     1. explicit ``source_topics`` on ``row``
     2. ``deploy.topics`` / ``approval.topics`` on questions
     3. asking job's ``handoff_ref.from_room``
@@ -548,26 +564,23 @@ def resolve_question_sources(row, topic: str, records=(), *, project: str = "", 
                     _add(_resolve_ref(raw))
 
     # Level 3: asking job's handoff_ref.from_room (skip once cap is already satisfied).
-    asking_job = None
     if len(collected) < cap:
-        asking_job = _asking_job_record(row, records, state)
-        if isinstance(asking_job, dict):
-            href = asking_job.get("handoff_ref")
+        asked_by = asking_job(row, records, state)
+        if isinstance(asked_by, dict):
+            href = asked_by.get("handoff_ref")
             frm = str(href.get("from_room") or "") if isinstance(href, dict) else ""
             if frm.startswith("topic:"):
                 _add(_resolve_ref(frm[6:]))
 
     # Level 4: member topics from this lead turn's taken inbox receipts (skip once cap is already satisfied).
     if len(collected) < cap and state is not None and pid:
-        qkey = str(row.get("job_key") or "")
-        if not qkey and isinstance(asking_job, dict):
-            qkey = str(asking_job.get("key") or "")
+        qkey = asking_turn(row, records, state)
         is_lead_owner = (
             row.get("origin") == "project_ask"
             or (isinstance(proj_rec, dict) and str(proj_rec.get("lead_topic_id") or "") == topic)
         )
         if qkey and is_lead_owner:
-            for item in project_lead.taken_receipts(state, pid, qkey):
+            for item in (receipts or project_lead.taken_receipts)(state, pid, qkey):
                 if isinstance(item, dict):
                     _add(_resolve_ref(item.get("thread")))
 
@@ -590,10 +603,16 @@ def resolve_question_sources(row, topic: str, records=(), *, project: str = "", 
         for chunk in chunks:
             for match in _TOPIC_NUM_RE.finditer(chunk):
                 _add(_resolve_ref("T" + match.group(1), require_existing=True), inferred=True)
+    return collected
 
-    omitted = max(0, len(collected) - cap)
+
+def source_items(refs, chat: str, *, state=None, limit: int = MAX_SOURCE_TOPICS) -> tuple[list[dict], int]:
+    """``refs`` (``source_refs``) as a question of ``chat`` shows them, each topic's number, title and 托管态 as they are now: the
+    first ``limit``, and how many more there are."""
+    cap = max(1, int(limit))
+    omitted = max(0, len(refs) - cap)
     items: list[dict] = []
-    for tid, inferred, auto_linked in collected[:cap]:
+    for tid, inferred, auto_linked in refs[:cap]:
         num = topic_number(Path(state), tid) if state is not None else 0
         raw_title = topic_title(Path(state), tid) if state is not None else ""
         title = cut(scrub_inline_text(raw_title, state, chat), 80) if raw_title else ""
@@ -801,6 +820,25 @@ def _inline_context(row: dict, topic: str, count: int, project: str, number: int
 
 
 def question(row, topic, count, project="", number=0, records=(), rows=(), *, state=None, images=None, now=0.0):
+    """The page's item of question ``row``, None for one it does not show: ``question_body`` with where it came from
+    (``source_fields``)."""
+    made = question_body(row, topic, count, project, number, records, rows, state=state, images=images, now=now)
+    if made is None:
+        return None
+    return {**made, **source_fields(row, source_refs(row, topic, records, project=project, state=state), state)}
+
+
+def source_fields(row, refs, state=None) -> dict:
+    """What the page draws of the source topics ``refs`` (``source_refs``) of question ``row``; {} without any."""
+    items, omitted = source_items(refs, str(row.get("chat_id") or "").strip(), state=state)
+    if not items:
+        return {}
+    return {"source_topic_key": items[0]["topic_key"], "source_topics": items,
+            **({"source_topics_omitted": omitted} if omitted else {})}
+
+
+def question_body(row, topic, count, project="", number=0, records=(), rows=(), *, state=None, images=None, now=0.0):
+    """``question`` without its source topics, for a reader that has them (app/web/web_collect.py ``question_sources``)."""
     status = row.get("status", "pending")
     if status == "pending" and row.get("display_pending"):
         return None  # Held for a project's lead: not the owner's yet.
@@ -838,8 +876,6 @@ def question(row, topic, count, project="", number=0, records=(), rows=(), *, st
     closed_at, closed_by = closed(row, state_word, records, rows)
     # 夜间自动推进 (core/night_auto_advance.py): when an open card goes on with its recommended options (epoch seconds), else None.
     plan = night_auto_advance.plan(row) if state_word == "open" else None
-    source_items, source_omitted = resolve_question_sources(row, topic, records, project=project, state=state)
-    source_topic = source_items[0]["topic_key"] if source_items else ""
     card_summary = _trim_paragraphs(str(row.get("summary") or ""), 300, state=state, chat=str(row.get("chat_id") or "")) if isinstance(row.get("summary"), str) and row["summary"].strip() else ""
     inline_ctx = _inline_context(row, topic, count, project, number, records, state) if state_word == "open" else None
     return {"topic_key": topic, "turn_key": f"{topic}:{count + 1}" if status == "pending" else "", "questions": shown,
@@ -848,9 +884,6 @@ def question(row, topic, count, project="", number=0, records=(), rows=(), *, st
             "auto_advance_at": plan["at"] if plan else None,
             "project_key": project, "topic_number": number,
             **({"summary": card_summary} if card_summary else {}),
-            **({"source_topic_key": source_topic} if source_topic else {}),
-            **({"source_topics": source_items} if source_items else {}),
-            **({"source_topics_omitted": source_omitted} if source_omitted > 0 else {}),
             **({"inline_context": inline_ctx} if inline_ctx else {}),
             **lesser(row, state_word, closed_by), **auto_control(row, records)}
 

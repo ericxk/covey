@@ -82,8 +82,8 @@ class SendRowTest(unittest.TestCase):
                 [submit] = send_row(form)
                 self.assertEqual((submit["text"]["content"], submit["width"]), (SUBMIT_LABEL, "fill"))
                 self.assertIn(submit, form["elements"])  # Not in a row of its own.
-        with mock.patch.object(butler, "is_butler_topic", return_value=True):
-            self.assertEqual([b["name"] for b in send_row(question_element(checkpoint_question()))], ["submit"])
+        asked = checkpoint_question(topic_id=butler.butler_topic_id("oc_chat"))  # The butler's own.
+        self.assertEqual([b["name"] for b in send_row(question_element(asked))], ["submit"])
 
     def test_how_to_answer_says_a_supplement_alone_skips_the_questions(self):
         several = how_to_answer(checkpoint_question())

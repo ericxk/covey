@@ -587,15 +587,17 @@ def take_receipts(state_dir, project_id, key, limit=INBOX_ROWS, now=None) -> Tak
 def taken_by_turn(state_dir, project_id, keys) -> dict:
     """{key: the receipts the lead's turn ``key`` took (``take_receipts``), oldest first} for each of ``keys``: the inbox gone
     over once, its archive asked for the rest (``archived``: the inbox's copy of one counts; an archive that does not read
-    is logged and left out). Copies; reads only."""
+    is logged and left out). No key: {}, nothing read. Copies; reads only."""
     found = {str(key): [] for key in keys if key}
+    if not found:
+        return {}
     live = set()
     for _, item in _inbox_records(state_dir, project_id):
         live.add(item.get("id"))
         if item.get("taken_by") in found:
             found[item["taken_by"]].append(dict(item))
     try:
-        store = archived(state_dir, project_id) if found else None
+        store = archived(state_dir, project_id)
     except OSError as exc:
         LOGGER.warning("inbox archive of %s does not read (%s): the inbox's receipts only", project_id, type(exc).__name__)
         store = None
