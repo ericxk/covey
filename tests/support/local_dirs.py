@@ -132,9 +132,10 @@ def _alone(module) -> bool:
     seen, names = set(), [path.stem]
     while names:
         name = names.pop()
-        if name not in seen:
+        file = TESTS / f"{name}.py"
+        if name not in seen and file.is_file():  # Not one: a line of a text in the module that reads like an import.
             seen.add(name)
-            text = (TESTS / f"{name}.py").read_text(encoding="utf-8")
+            text = file.read_text(encoding="utf-8")
             if re.search(r"^(?:from|import) support\b", text, re.MULTILINE):
                 return False
             names += re.findall(r"^(?:from|import) (test_\w+)", text, re.MULTILINE)
@@ -142,9 +143,10 @@ def _alone(module) -> bool:
 
 
 def _folders() -> set[Path]:
-    """What Covey has made so far in this process's own directory: a folder per state directory or data home."""
+    """What Covey has made so far in this process's own directory: a folder per state directory or data home, which the
+    caches have at the top and in ``tmp`` and ``deploy-tmp`` (core/local_paths.py runtime_tmp, deploy_tmp)."""
     state, cache = (Path(own[name]) / "covey" for name in XDG)
-    return {*state.glob("*/*"), *cache.glob("*")}
+    return {*state.glob("*/*"), *cache.glob("*"), *cache.glob("tmp/*"), *cache.glob("deploy-tmp/*")}
 
 
 def _check_alone(module, before) -> None:

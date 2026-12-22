@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +40,27 @@ class Made(unittest.TestCase):
 
     def test_writes_logs(self):
         (local_paths.resolve_local_roots().logs_root / __name__).mkdir(parents=True)
+"""
+FOLDERS = """
+import unittest
+from covey.core import local_paths
+
+
+class Made(unittest.TestCase):
+    def made(self, root, *parts):
+        getattr(local_paths.resolve_local_roots(), root).joinpath(*parts, __name__).mkdir(parents=True)
+
+    def test_cache(self):
+        self.made("cache_root")
+
+    def test_deploy_tmp(self):
+        self.made("cache_root", "deploy-tmp")
+
+    def test_logs(self):
+        self.made("logs_root")
+
+    def test_tmp(self):
+        self.made("cache_root", "tmp")
 """
 
 
@@ -111,8 +133,8 @@ class LocalDirsTest(unittest.TestCase):
                 thread.join()
 
             def test_reading_is_fine(self):
-                self.assertFalse(target.exists())
-                os.listdir(Path(local_dirs.real[0]).parent)
+                with self.assertRaises(FileNotFoundError):  # The system's answer: the open was let through.
+                    open(target).close()
 
         result = unittest.TestResult()
         unittest.defaultTestLoader.loadTestsFromTestCase(Writes).run(result)
@@ -140,9 +162,26 @@ class LocalDirsTest(unittest.TestCase):
         self.assertEqual(sorted(failed), ["test_writes_a_cache", "test_writes_logs"])
         for text in failed.values():
             self.assertIn("test_made_up_alone makes Covey write logs or caches and does not import support", text)
+        text = '"""\nfrom test_not_there import thing\n"""'  # Reads like an import of a module that is not there.
+        self.assertEqual(sorted(self.failures("test_made_up_text", text)), ["test_writes_a_cache", "test_writes_logs"])
         for number, first in enumerate(("from support import REPO", "import support", "from support.world import wait_for",
                                           "from test_made_up_between import REPO")):
             self.assertEqual(self.failures(f"test_made_up_{number}", first), {}, first)
+
+    def test_discover_names_each_module_for_its_own_folders(self):
+        """One process for all modules: what the first one made, ``tmp`` and ``deploy-tmp`` among it, hides nothing of the next."""
+        with tempfile.TemporaryDirectory() as temp:
+            for name in ("test_made_up_a", "test_made_up_b"):
+                (Path(temp) / f"{name}.py").write_text(FOLDERS)
+            done = subprocess.run([sys.executable, "-B", "-c", (
+                "import pathlib, sys, unittest\nfrom support import local_dirs\n"
+                "local_dirs.TESTS = pathlib.Path(sys.argv[1]).resolve()\n"
+                "unittest.main(module=None, argv=['unittest', 'discover', '-s', sys.argv[1]])\n"), temp],
+                cwd=TESTS, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": str(TESTS.parent)})
+        self.assertEqual(sorted(re.findall(r"^FAIL: (\w+) \((\w+)", done.stderr, re.MULTILINE)), sorted(
+            (f"test_{kind}", name) for name in ("test_made_up_a", "test_made_up_b")
+            for kind in ("cache", "deploy_tmp", "logs", "tmp")), done.stderr)
+        self.assertIn("Ran 8 tests", done.stderr)
 
     def test_one_after_the_last_test_ends_the_process_with_an_error(self):
         done = subprocess.run([sys.executable, "-B", "-c", (

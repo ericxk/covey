@@ -56,10 +56,13 @@ class DeviceEnv:
         self.addCleanup(opened.stop)
         # The hub gives a device 5 seconds to answer (LIST_SECONDS, CHECK_SECONDS), which is about a link that hangs. This device
         # answers by starting processes on this machine, which took 5.3 s once in 160 listings at a load of 650: that is a
-        # busy machine, not a device that does not answer (``faults.fail``).
-        for name in ("list_dirs", "check_dir"):
-            asked = getattr(devices, name)
-            self.enterContext(mock.patch.object(devices, name, lambda *a, asked=asked, **k: asked(*a, **{**k, "timeout": HANGS})))
+        # busy machine, not a device that does not answer (``faults.fail``). The product also hands its 5 seconds down
+        # (core/workspaces.py add_workspace), so they are lifted there too; any other limit is a test's own and stays.
+        for name, limit in (("list_dirs", devices.LIST_SECONDS), ("check_dir", devices.CHECK_SECONDS)):
+            def patient(*args, asked=getattr(devices, name), limit=limit, timeout=limit, **kwargs):
+                return asked(*args, timeout=HANGS if timeout == limit else timeout, **kwargs)
+
+            self.enterContext(mock.patch.object(devices, name, patient))
         self.config = devices.parse(json.dumps(DOC))
 
     def make_tree(self):
@@ -95,6 +98,21 @@ class ListAndSearchTest(DeviceEnv, unittest.TestCase):
         offline = devices.list_dirs(self.root, "gpu1", "~/proj")
         self.assertEqual((offline["code"], offline["entries"]), ("offline", []))
         self.assertEqual(devices.list_dirs(self.root, "gpu1", "~/proj")["code"], "")  # The next one is fine.
+
+    def test_a_limit_of_a_tests_own_is_kept(self):
+        """What ``start_devices`` lifts is the product's 5 seconds, left out or handed down, and nothing else."""
+        given, call = [], self.device.transport.call
+
+        def noted(verb, *args, **kwargs):
+            given.append((verb, kwargs.get("patience")))
+            return call(verb, *args, **kwargs)
+
+        with mock.patch.object(self.device.transport, "call", noted):
+            for limit in ({}, {"timeout": 5}, {"timeout": 30}):
+                devices.list_dirs(self.root, "gpu1", "~/proj", **limit)
+                devices.check_dir(self.root, "gpu1", "~/proj", **limit)
+        for verb in ("ls", "stat"):
+            self.assertEqual([patience for asked, patience in given if asked == verb], [HANGS, HANGS, 30], verb)
 
     def test_a_search_is_the_pickers_walk_done_on_the_device(self):
         found = devices.search_dirs(self.root, "gpu1", "~/proj", " ALPHA ")
