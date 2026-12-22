@@ -66,10 +66,13 @@ def make_lock_folder(folder):
     One in the state service's lock directory (``state_adapter.host_lock_dir``) is made level by level, each 0700:
     ``mkdir(parents=True)`` gives the levels above the last the umask's mode, and the service refuses to start in a lock
     directory others can read (``place.private``), whoever made it first."""
-    if place.lock_dir(None) in folder.parents:
-        for level in reversed(folder.parents):
-            level.mkdir(mode=0o700, exist_ok=True)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        folder.mkdir(mode=0o700, exist_ok=True)  # Each time a lock is taken: nothing else while the folder is there.
+    except FileNotFoundError:
+        if place.lock_dir(None) in folder.parents:
+            for level in reversed(folder.parents):
+                level.mkdir(mode=0o700, exist_ok=True)
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
 class SharedFileLock:
