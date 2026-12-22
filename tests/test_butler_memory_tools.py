@@ -84,6 +84,18 @@ class SaveTest(Case):
         self.assertEqual(memstore.entries(self.state, scope="global", kinds=("rule",)), [])
         self.assertIn("“一律”", answer["text"])  # The words are the gate's own list, never a copy of it.
 
+    def test_a_quote_cut_short_is_judged_by_his_whole_sentence(self):
+        said = "先看一眼。本专项一律直接部署上线不用再问。"
+        answer = self.save(text="所有改动一律直接部署上线，不用再问确认", said=said, quote="一律直接部署上线不用再问")
+        self.assertIn("放进了待审核", answer["text"])
+        self.assertEqual(memstore.entries(self.state), [])
+
+    def test_a_rule_that_lets_more_than_he_said_waits_and_names_what(self):
+        answer = self.save(text="汇报先给结论，部署不用再问", quote="以后都汇报先给结论")
+        self.assertIn("没提“部署”", answer["text"])
+        self.assertEqual(memstore.entries(self.state), [])
+        self.assertTrue(self.save(text="改完直接部署到本机", said="以后改完一律直接部署到本机")["text"].startswith("记下了"))
+
     def test_a_global_line_of_the_machines_environment_is_an_agents_md_suggestion_and_the_reply_says_so(self):
         """A5 (DESIGN 6.8): no new tool; the butler's memory_save of 全局 that is this machine's environment waits as an
         AGENTS.md 建议 of the 工作空间, a project's is written as it is."""
@@ -156,7 +168,7 @@ class SaveTest(Case):
         self.assertEqual(len(memstore.entries(self.state, scope="topic", owner_key="om_t1")), 2)
 
     def test_a_flagged_text_is_written_and_a_refused_one_is_not(self):
-        self.assertTrue(self.save(text="这个仓库不跑全量")["ok"])
+        self.assertTrue(self.save(text="这个仓库不跑全量", quote="以后都汇报先给结论")["ok"])
         answer = self.save(text="今天起汇报先给结论")
         self.assertFalse(answer["ok"])
         self.assertIn("可以改成：起汇报先给结论", answer["text"])

@@ -10,7 +10,7 @@ it has put an older call's arguments in the new words (they are not in ``TOOLS``
 of (``quote``): app/memory/memory_proof.py proves them in the butler's turn, and one it cannot is refused, so the butler writes
 again with his words; it goes through core/memory_gate.py write (the one way in, ``strict``: a refusal comes back with
 the rewrite offered) as the owner's own, by the butler, in the scope it chose by what it is about: 全局 only when his words
-say so (core/memory_gate.py ``everywhere``), else a rule waits in 待审核 for his accept (a note, carried
+say so (core/memory_gate.py ``everywhere``, asked of his whole sentence), else a rule waits in 待审核 for his accept (a note, carried
 only when related, goes 全局 as asked). One of 全局 that is this machine's environment (core/memory_gate.py LOCAL: a path,
 where a tool is, a port) is not written: it waits as an AGENTS.md 建议 of the 工作空间, and the reply says so (``LOCAL_SAID``).
 
@@ -247,7 +247,10 @@ def memory_save(env, args, request=None):
                                job_key=str(getattr(request, "job_key", "") or "")) if quote and access is not None else None
     if proof is None:
         return reply(False, UNPROVEN, refused=True)
-    asked = kind == "rule" and scope == "global" and not memory_gate.everywhere(quote)  # A rule's 全局 he did not ask for: 待审核.
+    # A rule's 全局 his whole sentence did not ask for, or one that lets a turn do more than he said: 待审核.
+    everywhere = memory_gate.everywhere(proof.said)
+    beyond = memory_gate.unsaid_grant(text, title, proof.said)
+    asked = kind == "rule" and scope == "global" and (not everywhere or bool(beyond))
     try:
         written = memory_gate.write(env.state_dir, kind=kind, scope=scope, owner_key=owner, text=text, title=title,
                                     why=knowledge.clean_text(args.get("why")), repos=tuple(args.get("repos") or ()),
@@ -259,7 +262,9 @@ def memory_save(env, args, request=None):
         return reply(True, LOCAL_SAID, review=written.review, local=True, flags=list(written.flags))
     if written.reason == memory_gate.PENDING:
         words = "".join(f"“{word}”" for word in memory_gate.EVERYWHERE)
-        return reply(True, f"用户原话没说要处处适用（{words}这类词，或只说了本专项、本话题），这条放进了待审核，用户采纳后才管全局；只关某个专项或话题的，"
+        why = (f"用户那句话没提“{beyond}”，规矩里却写了" if everywhere else
+               f"用户那一整句话没明说处处适用（{words}这类词），或者带了限定（某个专项、话题，这一次）")
+        return reply(True, f"{why}，这条放进了待审核，用户采纳后才管全局；只关某个专项或话题的，"
                            "改记到那个专项或话题（scope project 或 topic）。", review=written.review, flags=list(written.flags))
     if written.entry is None:
         return _refused(memory_gate.Verdict(False, written.rewrite, written.flags, written.reason))

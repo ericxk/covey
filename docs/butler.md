@@ -203,7 +203,7 @@ Bridge 进程 ── app/butler/butler_tools.py：pending → claim → 核对 j
 | `question_answer` | topic*、answers* | 转交用户本人明确说的选项（负责人按已有决定答同一问题用 `project_answer`） |
 | `topic_priority` | topic*、remove | 看板本组内提前，或撤下（任务照跑） |
 | `topic_stop` | topic*、why | 真停掉一个普通话题：排队和在跑的任务停下，等你回答的问题和没开工的启动卡收掉，排着的自动重试和到点回来看取消；话题还在，在里面说一句就接着做。专项的话题不停，回一句交给负责人 |
-| `memory_save` | text*、kind*、scope*、quote*、project、topic、title、why | 记一条记忆：`kind` 是 rule 规矩、note 资料（没有决定：管家记的决定没有提问话题，谁都带不到），`scope` 是 global、project、topic；`quote` 是用户这一轮原话里的一段，核对不到不记，让管家照原话重记；规矩记全局要原话明说管所有场景（“所有、以后都、处处、全局、每次都、凡是、一律、永远授权、永久授权”，词表是 `core/memory_gate.py` 的 `EVERYWHERE`；原话点名“这个专项”“这个话题”“本仓库”这类时，这些词说的是眼前这件事，只有“全局、处处、所有专项”这样的话才算），没明说的进待审核；记全局时跨一切场景每一轮都照做的记规矩，只在某类事、某个对象上照做的记资料。不再有 `repos` 参数（旧会话带了照收，条目的 `repos` 只留给旧数据和检索） |
+| `memory_save` | text*、kind*、scope*、quote*、project、topic、title、why | 记一条记忆：`kind` 是 rule 规矩、note 资料（没有决定：管家记的决定没有提问话题，谁都带不到），`scope` 是 global、project、topic；`quote` 是用户这一轮原话里的一段，核对不到不记，让管家照原话重记；规矩记全局要用户那一整句话明说管所有地方（“所有、以后都、处处、全局、每次都、凡是、一律、永远授权、永久授权”这类词，`core/memory_gate.py` 的 `everywhere`）：看的是引文所在的完整句子，不是模型截的那一段；句子里带了限定（这个专项、本仓库、某个专项的名字、T 号、今天、这一批）、是问句、是否定（“别记全局”）、或者拿不准时，都先进待审核，用户点一下才管全局；规矩里写了部署、删除这类要用户点头的事而那句话没提，也进待审核；记全局时跨一切场景每一轮都照做的记规矩，只在某类事、某个对象上照做的记资料。不再有 `repos` 参数（旧会话带了照收，条目的 `repos` 只留给旧数据和检索） |
 | `memory_revise` | key*、action*、text、title、quote | 改一条记忆：update、supersede、retire；改、替代、收起你定的规矩要带 `quote`（你这一轮的原话，核对同 `memory_save`），核对不到不改 |
 | `memory_search` | query*、limit | 查记忆 |
 | `topics_switch` | topics*、basis*、harness、model、effort | 在私聊发批量换配置卡，用户点「确认更换」后才逐个换（[批量换配置](usage.md#批量换配置)） |

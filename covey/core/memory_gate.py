@@ -125,13 +125,24 @@ class Written:
 GRANT = "grant"  # Written.reason of a learned rule or 资料 that waits in 待审核: its words name what only the owner says yes to.
 PENDING = "pending"  # Written.reason of a write ``pending`` asked for: it waits in 待审核, written once he accepts it.
 GLOBAL = "global"
-# The owner's words that say a rule is for every topic: the butler writes one 全局 only with one of them in his words. None a
-# request about the task at hand uses as well (以后, 全部, 统一, 永远: 跑完以后告诉我, 全部跑完): those wait in 待审核, one click.
+# The owner's words that say a rule is for every topic, as the butler and the owner are told them: it writes a rule 全局 only when
+# his whole sentence says so (``everywhere``). None a request about the task at hand uses as well (以后, 全部, 统一, 永远:
+# 跑完以后告诉我, 全部跑完). In doubt it waits in 待审核: one click of his, where a rule wrongly 全局 holds in every topic until
+# he finds it. So the patterns below take what is plain and need not know every way to say it.
 EVERYWHERE = ("所有", "以后都", "处处", "全局", "每次都", "凡是", "一律", "永远授权", "永久授权")
-# Words that keep a rule to where he says it, whatever EVERYWHERE word is beside them (本专项一律走 MR), unless he names
-# every place too (EVERY_PLACE).
-_HERE = re.compile(r"(?:本|这个|该)(?:专项|话题|项目|仓库|任务)")
-EVERY_PLACE = ("全局", "处处", "所有专项", "所有话题", "所有项目", "所有仓库")
+_PLACE = r"(?:专项|话题|项目|仓库|分支|目录|模块|工作区|工作空间)"
+# 所有专项, 每个话题和仓库, 开新话题: the word names no place of its own.
+_ANY_PLACE = re.compile(rf"(?:所有|全部|一切|每一?个|各个?|任何|任意|其他|别的|新|开|建)(?:的|一?个|新)?{_PLACE}(?:(?:、|和|或|及|以及|与)(?:所有|每个)?{_PLACE})*")
+# What keeps a sentence to where or when it is said: this one, today, a topic's number, a place named (账单专项).
+_ONLY = re.compile(rf"这(?![样么])|那(?![样么就以])|当前|目前|现在|暂时|临时|今天|今晚|今早|(?<![从如因])此(?![外后前])|本(?![来身质地人机])"
+                   rf"|该(?={_PLACE}|任务)|(?<![A-Za-z0-9])T\d+|{_PLACE}")
+_SINCE = re.compile(r"从(?:今天|现在|今|此)(?:起|开始|往后|以后)")  # 从今天起: when it starts, not a limit.
+_NOT_EVERY = re.compile(r"(?:不|别|没|非)[^，,。；;]{0,3}(?:所有|处处|全局|每次都|凡是|一律|以后都)")
+_ASKS = re.compile(r"[?？]|[吗么]\s*$")
+_EVERY = re.compile(r"(?<![完了好毕过])以后(?:都|一律)|今后(?:都|一律)|处处|每次都|凡是|一律|永远授权|永久授权"
+                    r"|所有(?:的)?(?:地方|场景|场合|情况|回复|回答|对话|会话|汇报)"
+                    rf"|(?:以后|今后|永远|默认)[^，,]*所有|所有(?:的)?(?:{_PLACE}|任务)[^，,]*(?:以后|都要|都得|必须|默认)"
+                    r"|全局(?:生效|适用|有效|规矩|规则)|(?:记|写|设|存|放|改|升|定)[成为到进入在]*全局|管全局")
 
 
 def grants(text, title="") -> str:
@@ -140,6 +151,15 @@ def grants(text, title="") -> str:
     secrets, quota…); '' for none. The lists lean to hits: one costs the owner a click in 待审核."""
     seen = f"{title or ''} {text or ''}"
     return ask_kinds.classify(seen) or next(iter(project_gates.words(seen)), "")
+
+
+def unsaid_grant(text, title, said) -> str:
+    """The first thing a rule saying ``text`` (``title``) names that a turn may do only with the owner's yes (``grants``) and his
+    own words ``said`` name nothing of the kind: the rule then lets more than he said; '' for none."""
+    his = {kind for kind, _ in ask_kinds.words_in(said)} | set(project_gates.words(said))
+    seen = f"{title or ''} {text or ''}"
+    kinds = {word: kind for kind, word in ask_kinds.words_in(seen)}
+    return next((word for word in project_gates.words(seen) if kinds.get(word, word) not in his), "")
 
 
 # 本机环境 (DESIGN 6.8): what a line says of this machine rather than of how the owner works. A path of it (absolute, under ~/,
@@ -242,13 +262,15 @@ def env_row(text, *, kind="note", title="", source="collect", why="", from_code=
             "flags": list(flags)}
 
 
-def everywhere(quote) -> bool:
-    """Whether the owner's ``quote`` says the rule is for every topic (``EVERYWHERE``), not for the project or topic he is
-    talking in (``_HERE``)."""
-    quote = str(quote or "")
-    if _HERE.search(quote):
-        return any(word in quote for word in EVERY_PLACE)
-    return any(word in quote for word in EVERYWHERE)
+def everywhere(said) -> bool:
+    """Whether ``said``, the whole sentences of the owner's (a line each: ``Proven.said``, never the stretch a model quoted, which
+    may leave the 本专项 out), plainly says the rule is for every topic: one of them says so (``_EVERY``; not as a question, nor
+    of what is to be done to things now, 把失败的一律重跑) and none keeps it to a place or a time or says it is not for all."""
+    lines = [_ANY_PLACE.sub("所有", _SINCE.sub("", line)) for line in str(said or "").split("\n")]
+    if any(_ONLY.search(line) or _NOT_EVERY.search(line) for line in lines):
+        return False
+    return any(not re.search(r"[把将][^，,]*$", line[:found.start()])
+               for line in lines if not _ASKS.search(line) for found in _EVERY.finditer(line))
 
 
 DECISION_FIELDS = ("question", "answer", "question_ref", "topic_key", "chosen", "category", "polarity", "status")

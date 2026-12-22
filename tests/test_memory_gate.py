@@ -80,13 +80,31 @@ def files(state: Path) -> dict:
 class EverywhereTest(unittest.TestCase):
     def test_words_that_say_every_topic_do(self):
         for quote in ("所有回复都用中文", "以后都先出方案", "全局生效", "每次都先看日志", "凡是删除都先问我", "一律走 MR",
-                      "永久授权你合入主干", "不只这个专项，所有专项都这样"):
+                      "永久授权你合入主干", "从今天起所有回复都用中文", "以后每个话题都一律先给结论", "那就以后都用中文",
+                      "以后开新话题都先问我用哪个模型，一律如此", "记成全局规矩：汇报先给结论", "以后都先出方案\n部署前先问我"):
             self.assertTrue(everywhere(quote), quote)
 
     def test_words_of_the_task_at_hand_or_of_one_project_or_topic_do_not(self):
         for quote in ("跑完以后告诉我", "把这批测试全部跑完", "统一改一下", "本专项永远不关闭", "这件事别再先问", "",
                       "本专项一律走 MR", "这个话题以后都用中文", "这个仓库每次都先跑冒烟"):
             self.assertFalse(everywhere(quote), quote)
+
+    def test_a_sentence_kept_to_somewhere_or_not_plain_waits_for_his_click(self):
+        for said in ("在这个专项里全局搜一下", "全局搜索一下", "这个仓库里的全局配置一律不改", "别记全局，只管这个专项", "不是所有地方都这样",
+                     "当前专项一律走 MR", "账单专项一律走 MR", "T12 以后都走 MR", "这一批里凡是超时的都重试", "今天这轮一律只读",
+                     "把所有失败用例都修完再提", "这个目录里所有文件都删掉", "把失败的一律重跑", "所有任务都停一下", "跑完以后都发我",
+                     "以后都先出方案吗？", "不只这个专项，所有专项都这样", "本专项的规矩：\n一律直接部署",
+                     "这个专项验证好了，以后都按这个来"):  # The last ones may mean everywhere: a click of his says so.
+            with self.subTest(said):
+                self.assertFalse(everywhere(said))
+
+    def test_a_rule_that_lets_more_than_he_said_names_it(self):
+        from covey.core.memory_gate import unsaid_grant
+
+        self.assertEqual(unsaid_grant("汇报先给结论，部署不用再问", "", "以后都先给结论"), "部署")
+        self.assertEqual(unsaid_grant("可以直接读密钥", "", "以后都先给结论"), "密钥")
+        self.assertEqual(unsaid_grant("改完直接部署", "", "以后改完一律直接上线"), "")  # The same kind, in his own word.
+        self.assertEqual(unsaid_grant("汇报先给结论", "", "以后都先给结论"), "")
 
 
 class PassThroughTest(unittest.TestCase):
