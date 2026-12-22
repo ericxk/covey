@@ -750,7 +750,9 @@ class ReviewRegressionsTests(UnifiedCase):
         self.assertFalse(group_gate.has_attachments(sticker_ev))
         self.assertEqual(group_gate.extract_plain_text(sticker_ev), "")
 
-    def test_real_backend_output_missing_with_checkpoint_no_reply_settles_quiet_skip(self):
+    def turn_without_text(self, code, **facts):
+        """A turn in a group whose model wrote ``no_reply`` and whose backend then answered with failure ``code`` and no text:
+        its job's record, and what was kept of its model's route. ``facts``: what of its end is not confirmed."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             harness = FinalDeliveryHarness(root, card_update_ok=True, overflow=False)
@@ -776,21 +778,35 @@ class ReviewRegressionsTests(UnifiedCase):
                 sessions_dir=j.sessions_dir, **fields,
             )
 
-            def gen_empty(_ctx, j, _sid, _prog):
+            def ended(_ctx, j, _sid, _prog):
                 write_json(Path(j.checkpoint_path), {"phase": "done", "no_reply": True, "requires_user": False})
-                outcome = ExecutionOutcome(
-                    "failed", "output_missing", identity_confirmed=True, cleanup_confirmed=True,
-                    protection_confirmed=True, resume_allowed=False,
-                )
+                outcome = ExecutionOutcome("failed", code, **{
+                    "identity_confirmed": True, "cleanup_confirmed": True, "protection_confirmed": True, **facts})
                 return RunResult(outcome.summary(), "sid-1", is_error=True, outcome=outcome)  # As the backends return it.
 
-            harness.app.runs.generate_reply_for_worker = gen_empty
+            harness.app.runs.generate_reply_for_worker = ended
             harness.run(job)
-            rec = find_job_record(harness.ctx.state_dir, job.message_id)
-            self.assertEqual(rec["status"], "done")
-            self.assertTrue(rec.get("quiet_skip"))
-            self.assertEqual(rec.get("quiet_skip_reason"), "checkpoint_no_reply")
-            harness.app.cards.reveal_group_held.assert_not_called()
+            [route] = (harness.ctx.state_dir / "backend-health").glob("*.json")
+            route = json.loads(route.read_text())
+            record = find_job_record(harness.ctx.state_dir, job.message_id)
+            if record.get("quiet_skip"):
+                harness.app.cards.reveal_group_held.assert_not_called()
+            return record, (route["status"], route["error"])
+
+    def test_real_backend_output_missing_with_checkpoint_no_reply_settles_quiet_skip(self):
+        record, route = self.turn_without_text("output_missing")
+        self.assertEqual((record["status"], record.get("quiet_skip"), record.get("quiet_skip_reason")),
+                         ("done", True, "checkpoint_no_reply"))
+        # Its model did answer, by choosing to say nothing: no failure of the route, and one kept before it is over.
+        self.assertEqual(route, ("responded", ""))
+
+    def test_a_turn_that_broke_off_or_left_something_running_is_not_silenced(self):
+        for code, facts in (("process_exit", {}), ("output_missing", {"cleanup_confirmed": False}),
+                            ("output_missing", {"protection_confirmed": False})):
+            with self.subTest(code=code, **facts):
+                record, route = self.turn_without_text(code, **facts)
+                self.assertEqual((record["status"], record.get("quiet_skip")), ("failed", None))
+                self.assertEqual(route, ("failed", code))
 
     def test_gate_defers_claim_and_spool_until_settled_and_releases_on_close(self):
         self._send(_group_event("om_sp0", "@Covey 开串", "owner", thread_id="omt_sp", root_id="om_sp0"))
@@ -1257,7 +1273,7 @@ class ReviewRegressionsTests(UnifiedCase):
             ("user", "oc_bad_chat"),
         ])
 
-    def test_personal_group_pure_at_excluded_and_a_turn_that_broke_off_is_not_silenced(self):
+    def test_personal_group_pure_at_is_not_silenced(self):
         runs_inst = self.app.apps["claude"].runs
         self.access.spaces = dataclasses.replace(spaces.DEFAULT, personal_groups=frozenset({"oc_pers_q"}))
         pers_job = SimpleNamespace(chat_id="oc_pers_q", topic_id="3" * 64, group_card_hold=True, group_listen=False,
@@ -1271,45 +1287,6 @@ class ReviewRegressionsTests(UnifiedCase):
                                     checkpoint_path="")
         self.assertFalse(turn_settle._group_quiet_eligible(self.ctx, proxy_job, self.app.runtime))
         self.assertFalse(runs_inst._is_group_quiet(self.ctx, proxy_job, quiet_res).skip)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            harness = FinalDeliveryHarness(root, card_update_ok=True, overflow=False)
-            harness.app.runtime.access = SimpleNamespace(
-                active=lambda c: c == "oc_team01",
-                group=lambda c: {"chat_id": c, "active": True, "external": False},
-                proxy_chat=lambda _c: False, spaces=spaces.DEFAULT,
-                feishu_deliverable=lambda _c="": True, owner_turn=lambda _c, s: s == "owner",
-            )
-            harness.app.cards.reveal_group_held = mock.Mock(return_value=True)
-            job = make_reply_job("chat", root=root, with_progress=False)
-            job.chat_id, job.topic_id, job.sender_id = "oc_team01", "5" * 64, "owner"
-            job.group_card_hold, job.card_deferred = True, True
-            tdir = harness.ctx.state_dir / "topics" / job.topic_id
-            tdir.mkdir(parents=True, exist_ok=True)
-            write_json(tdir / "topic.json", {"topic_id": job.topic_id, "chat_id": job.chat_id, "root_id": "om_r"})
-            job.history_path = tdir / "history.jsonl"
-            harness.ctx = make_context(root, profile=None, state_dir=harness.ctx.state_dir)
-            harness.ctx = harness.ctx.__class__(**{**vars(harness.ctx), "topic_id": job.topic_id, "history_path": job.history_path})
-            harness.app.record_job_state = lambda ctx, j, status, status_message="", **fields: record_bridge_job_state(
-                state_dir=ctx.state_dir, backend="claude", job=j, status=status, status_message=status_message,
-                workspace_name="default", workdir=root, history_path=j.history_path, session_path=j.session_path,
-                sessions_dir=j.sessions_dir, **fields,
-            )
-
-            def gen_broken_off(_ctx, j, _sid, _prog):
-                write_json(Path(j.checkpoint_path), {"phase": "done", "no_reply": True, "requires_user": False})
-                outcome = ExecutionOutcome(
-                    "failed", "process_exit", identity_confirmed=True, cleanup_confirmed=True,
-                    protection_confirmed=True, resume_allowed=False,
-                )
-                return RunResult(outcome.summary(), "sid-err", is_error=True, outcome=outcome)
-
-            harness.app.runs.generate_reply_for_worker = gen_broken_off
-            harness.run(job)
-            rec = find_job_record(harness.ctx.state_dir, job.message_id)
-            self.assertNotEqual(rec.get("quiet_skip"), True)
-            self.assertNotEqual(rec.get("status"), "done")
 
     def test_app_setup_error_does_not_revive_stale_scope_and_missing_timestamp_not_fresh(self):
         write_json(self.ctx.state_dir / "app-setup" / "state.json", {"group_msg_scope": True})

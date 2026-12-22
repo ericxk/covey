@@ -362,14 +362,11 @@ class ClaudeReplyState:
             status, code = "cancelled", "policy_" + self.policy_event["kind"]
         if self.identity_error:
             status, code = "failed", "identity_mismatch"
-        elif status == "completed" and rc != 0 and not stopped:
+        elif (status == "completed" or code == "output_missing") and rc != 0 and not stopped:
             status, code = "failed", "process_exit"
-        if status == "completed":
-            candidate = self.capture()
-            if candidate is None:
-                status, code = "failed", "output_missing"
-            elif not self.ready():
-                status, code = "failed", "root_incomplete"
+        # A completed result has text: one that is not the stream's own cannot be confirmed, which is not a turn without text.
+        if status == "completed" and (self.capture() is None or not self.ready()):
+            status, code = "failed", "root_incomplete"
         candidate = self.candidate
         if status in ("failed", "timed_out") and code in RATE_LIMIT_MASKED and candidate is None:
             if self.rate_limited:

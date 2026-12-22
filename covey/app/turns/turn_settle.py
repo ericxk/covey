@@ -46,30 +46,39 @@ def settle_turn(turn, result, ctx, job, *, sessions, session_id, revision, runti
     a verified public reply, protect or record the native session, and set ``turn``'s status and
     text. Raises what the job's handlers turn into a failed or stopped turn; ``turn`` keeps
     whether the session was already finalized."""
-    reply, is_error, outcome, claimed_roots = _turn_facts(turn, result, ctx, job, session_id=session_id,
-                                                          runtime=runtime, prefix=prefix)
-    if result.public_reply is not None and outcome is not None:
-        outcome, reply = _authorize_public_reply(turn, result, ctx, job, outcome, reply, sessions=sessions,
-                                                 session_id=session_id, revision=revision)
-    else:
-        _finalize_without_public_reply(turn, result, ctx, job, reply, claimed_roots, sessions=sessions,
-                                       session_id=session_id, revision=revision)
-    _settle_status(turn, result, job, outcome, reply, is_error, ctx=ctx, runtime=runtime)
+    try:
+        reply, is_error, outcome, claimed_roots = _turn_facts(turn, result, job, session_id=session_id)
+        if result.public_reply is not None and outcome is not None:
+            outcome, reply = _authorize_public_reply(turn, result, ctx, job, outcome, reply, sessions=sessions,
+                                                     session_id=session_id, revision=revision)
+        else:
+            _finalize_without_public_reply(turn, result, ctx, job, reply, claimed_roots, sessions=sessions,
+                                           session_id=session_id, revision=revision)
+        _settle_status(turn, result, job, outcome, reply, is_error, ctx=ctx, runtime=runtime)
+    finally:
+        _observe_route(turn, result, ctx, job, runtime=runtime, prefix=prefix)
 
 
-def _turn_facts(turn, result, ctx, job, *, session_id, runtime, prefix):
+def _observe_route(turn, result, ctx, job, *, runtime, prefix):
+    """Keep how the turn's route did (app/availability.py ``observe``), of a turn that raised as well. A turn let pass in
+    silence did answer: ``output_missing`` is how the backend says that its model wrote nothing."""
+    if result.refused_before_start:  # The Harness was never asked: nothing of its route to observe.
+        return
+    failed = result.is_error and not turn.quiet_skip
+    error = result.outcome.error_code if result.outcome else 'root_failed' if failed else ''
+    try:
+        observe(ctx, harness_of(job, job.result_backend or prefix), job.model, status='failed' if failed else 'responded',
+                error='' if turn.quiet_skip else error)
+    except OSError:
+        runtime.log('backend availability observation could not be saved')
+
+
+def _turn_facts(turn, result, job, *, session_id):
     """Check the backend's execution facts and whether its native session may be resumed (sets
     ``turn.allow_resume``). Returns (reply, is_error, outcome, claimed root sessions)."""
     reply, new_session_id, is_error = result.text, result.session_id, result.is_error
     job.session_id = new_session_id or session_id
     outcome = result.outcome
-    try:
-        if not result.refused_before_start:  # The Harness was never asked: nothing of its route to observe.
-            observe(ctx, harness_of(job, job.result_backend or prefix),
-                    job.model, status='failed' if is_error else 'responded',
-                    error=outcome.error_code if outcome else ('root_failed' if is_error else ''))
-    except OSError:
-        runtime.log('backend availability observation could not be saved')
     if result.public_reply is not None and outcome is None:
         raise ValueError("公开回复缺少独立执行事实")
     # A SIGTERM after the backend finished (``finished_before``) leaves the turn as it ended.
@@ -199,9 +208,11 @@ def _settle_status(turn, result, job, outcome, reply, is_error, *, ctx=None, run
                         or getattr(job, "native_question_active", False))
     group_eligible = _group_quiet_eligible(ctx, job, runtime)
     # A turn that ended properly with nothing to say: every backend reports it as the failure ``output_missing``, its text
-    # the words of that failure. One that broke off has a code of its own (process_exit, root_incomplete ...) and is said.
+    # the words of that failure. One that broke off has a code of its own (process_exit, root_incomplete ...) and is said,
+    # as is one whose processes or session are not known to be left in order.
     output_missing_no_reply = (
         outcome is not None and outcome.error_code == "output_missing" and result.public_reply is None
+        and outcome.cleanup_confirmed and outcome.protection_confirmed
         and group_eligible and cp.get("no_reply") is True and not needs_owner(cp) and not has_question
     )
     held = result.public_reply is not None and turn.verified_delivery is None

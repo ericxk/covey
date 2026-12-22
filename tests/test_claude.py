@@ -137,21 +137,28 @@ class ClaudeAlignmentTests(unittest.TestCase):
                 self.assertEqual((answer.is_error, answer.outcome.error_code), (True, category))
 
     def test_identity_and_complete_text_required(self):
+        """A result whose text is not the one the stream carried is a turn that cannot be confirmed, never one without text
+        (``output_missing``): the model did write an answer, and a group must not take its loss for silence."""
         initial = {"type": "system", "subtype": "init", "session_id": SID}
-        for rows in (
-            [assistant(), result()],
-            [initial, assistant(), result(session_id=OTHER)],
-            [initial, assistant(parent_tool_use_id="child"), result()],
-            [initial, assistant("wrong body"), result()],
-            [initial, assistant(), result(uuid="")],
-            [initial, result()],
-            [initial, assistant(), result(is_error="false")],
+        for rows, category in (
+            ([assistant(), result()], "identity_mismatch"),
+            ([initial, assistant(), result(session_id=OTHER)], "identity_mismatch"),
+            ([initial, assistant(parent_tool_use_id="child"), result()], "root_incomplete"),
+            ([initial, assistant("wrong body"), result()], "root_incomplete"),
+            ([initial, assistant(), result(uuid="")], "root_incomplete"),
+            ([initial, result()], "root_incomplete"),
+            ([initial, assistant(), result(is_error="false")], "root_failed"),
         ):
             with self.subTest(rows=rows):
                 answer = self.finish_rows(rows)
                 self.assertTrue(answer.is_error)
                 self.assertIsNone(answer.public_reply)
+                self.assertEqual(answer.outcome.error_code, category)
         self.assertTrue(self.finish_rows(session=OTHER).is_error)
+
+    def test_a_cli_that_failed_after_an_empty_result_broke_off(self):
+        rows = [{"type": "system", "subtype": "init", "session_id": SID}, result(result="")]
+        self.assertEqual([self.finish_rows(rows, rc=rc).outcome.error_code for rc in (0, 1)], ["output_missing", "process_exit"])
 
     def test_public_sections_preserved_without_child_thinking_or_tools(self):
         rows = [

@@ -942,9 +942,8 @@ class StoppedReplyTest(TracksCase):
                               cancel_requested_by=by, session_id="", result_backend="claude", model="m",
                               native_session_claims=set())
         job.cancel_event.set()
-        with mock.patch.dict(os.environ, {butler_tracks.ENV: tracks}), mock.patch.object(turn_settle, "observe"):
-            return turn_settle._turn_facts(SimpleNamespace(allow_resume=False), result, self.ctx, job, session_id="sid",
-                                           runtime=self.app.runtime, prefix="claude")
+        with mock.patch.dict(os.environ, {butler_tracks.ENV: tracks}):
+            return turn_settle._turn_facts(SimpleNamespace(allow_resume=False), result, job, session_id="sid")
 
     def test_the_owners_stop_of_a_track_sends_no_reply(self):
         from covey.core.harness import JobCancelled

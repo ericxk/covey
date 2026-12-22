@@ -727,8 +727,8 @@ class RefusalShownTest(Case):
                 job = SimpleNamespace(session_id="", result_backend="codex", model="flux/gpt-x", interrupted=False,
                                       cancel_event=threading.Event(), native_session_claims=set())
                 with mock.patch.object(turn_settle, "observe") as observe:
-                    turn_settle._turn_facts(SimpleNamespace(allow_resume=False), result, SimpleNamespace(), job,
-                                            session_id=None, runtime=SimpleNamespace(log=print), prefix="codex")
+                    turn_settle.settle_turn(turn_settle.TurnResult(), result, SimpleNamespace(), job, sessions=mock.Mock(),
+                                            session_id=None, revision=0, runtime=SimpleNamespace(log=print), prefix="codex")
                 self.assertEqual(observe.call_count, observed)
 
     def test_a_backups_refusal_is_said_in_words(self):
