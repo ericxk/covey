@@ -2750,10 +2750,14 @@ class PageDbFoundationTest(unittest.TestCase):
                     "INSERT OR REPLACE INTO meta(k, v) VALUES (?, ?)",
                     [("schema_version", "3"), ("epoch", "2"), ("generation", "old-v3-gen"), ("min_changes_seq", "1")],
                 )
-                conn.execute(
+                conn.executemany(
                     "INSERT INTO changes(seq, entity_type, entity_id, op, revision, quiet, payload_json, ts) "
-                    "VALUES (7, 'turns', 'jk_1', 'upsert', 1, 0, '{}', ?)",
-                    (time.time(),),
+                    "VALUES (?, ?, ?, 'upsert', 1, 0, '{}', ?)",
+                    [
+                        (7, "turns", "jk_1", time.time()),
+                        (8, "workflows", "page_op:op_real", time.time()),
+                        (9, "workflows", "pageXop:op_fake", time.time()),
+                    ],
                 )
                 conn.execute("COMMIT")
             finally:
@@ -2763,7 +2767,7 @@ class PageDbFoundationTest(unittest.TestCase):
             try:
                 self.assertEqual(opened.meta["schema_version"], "3")
                 self.assertEqual(opened.epoch, 3)
-                self.assertEqual(opened.last_delta_seq, 7)
+                self.assertEqual(opened.last_delta_seq, 8)
                 self.assertEqual(opened.meta["next_page_op"], "1")
                 idx_names = {r[0] for r in opened.conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
                 self.assertTrue(expected.issubset(idx_names), expected - idx_names)
@@ -3089,6 +3093,110 @@ class PageDbFoundationTest(unittest.TestCase):
         )
         empty_ok = client.request(svc.socket, "changes.since", {"generation": svc.database.generation, "after_seq": before["latest"]})
         self.assertEqual(empty_ok["rows"], [])
+
+    def test_cleanup_watermark_handles_ts_seq_inversion_without_false_cursor_expiry(self):
+        _, svc, _ = ChangesWatchAndDetailTest._start_local_service(self)
+        gen = svc.database.generation
+        now = time.time()
+        old = now - 25 * 3600.0
+        fresh = now - 60.0
+
+        for idx in (1, 2, 3):
+            res = client.request(
+                svc.socket,
+                "table.upsert",
+                {"table": "topics", "row": {"topic_id": f"t_inv_{idx}", "title": f"Topic {idx}"}},
+            )
+            self.assertEqual(res["seq"], idx)
+
+        # Case A: high seq has old ts while lower seqs have fresh ts (clock rollback or out-of-order import).
+        def invert_tail() -> dict:
+            svc.database.conn.execute("BEGIN IMMEDIATE")
+            svc.database.conn.execute("UPDATE changes SET ts = ? WHERE seq IN (1, 2)", (fresh,))
+            svc.database.conn.execute("UPDATE changes SET ts = ? WHERE seq = 3", (old,))
+            svc.database.conn.execute("COMMIT")
+            return {}
+
+        svc.on_database("invert_tail", invert_tail)
+        with mock.patch.object(server, "CLEANUP_INTERVAL", 0.0):
+            svc.on_database("tick_cleanup_inv_a", lambda: svc.tick() or {})
+
+        live_a = svc.on_database(
+            "live_a",
+            lambda: {"seqs": [int(r[0]) for r in svc.database.conn.execute("SELECT seq FROM changes ORDER BY seq")]},
+        )[0]["seqs"]
+        self.assertEqual(live_a, [1, 2])
+        min_a = int(client.request(svc.socket, "meta.get", {"keys": ["min_changes_seq"]})["entries"]["min_changes_seq"])
+        self.assertLessEqual(min_a, live_a[0])
+        self.assertEqual(min_a, 1)
+        since_a0 = client.request(svc.socket, "changes.since", {"generation": gen, "after_seq": 0})
+        self.assertEqual([r["seq"] for r in since_a0["rows"]], [1, 2])
+        since_a1 = client.request(svc.socket, "changes.since", {"generation": gen, "after_seq": 1})
+        self.assertEqual([r["seq"] for r in since_a1["rows"]], [2])
+
+        # Case B: both prefix low seq and tail high seq are expired while middle seq stays fresh.
+        r4 = client.request(
+            svc.socket,
+            "table.upsert",
+            {"table": "topics", "row": {"topic_id": "t_inv_4", "title": "Topic 4"}},
+        )
+        self.assertEqual(r4["seq"], 4)
+
+        def invert_prefix_and_tail() -> dict:
+            svc.database.conn.execute("BEGIN IMMEDIATE")
+            svc.database.conn.execute("UPDATE changes SET ts = ? WHERE seq IN (1, 4)", (old,))
+            svc.database.conn.execute("UPDATE changes SET ts = ? WHERE seq = 2", (fresh,))
+            svc.database.conn.execute("COMMIT")
+            return {}
+
+        svc.on_database("invert_prefix_and_tail", invert_prefix_and_tail)
+        with mock.patch.object(server, "CLEANUP_INTERVAL", 0.0):
+            svc.on_database("tick_cleanup_inv_b", lambda: svc.tick() or {})
+
+        live_b = svc.on_database(
+            "live_b",
+            lambda: {"seqs": [int(r[0]) for r in svc.database.conn.execute("SELECT seq FROM changes ORDER BY seq")]},
+        )[0]["seqs"]
+        self.assertEqual(live_b, [2])
+        min_b = int(client.request(svc.socket, "meta.get", {"keys": ["min_changes_seq"]})["entries"]["min_changes_seq"])
+        self.assertEqual(min_b, 2)
+        since_b1 = client.request(svc.socket, "changes.since", {"generation": gen, "after_seq": 1})
+        self.assertEqual([r["seq"] for r in since_b1["rows"]], [2])
+        with self.assertRaises(client.Refused) as expired_b0:
+            client.request(svc.socket, "changes.since", {"generation": gen, "after_seq": 0})
+        self.assertEqual(expired_b0.exception.code, "cursor_expired")
+
+        # Case C: emptying the entire changes table still advances min_changes_seq to latest + 1.
+        r5 = client.request(
+            svc.socket,
+            "table.upsert",
+            {"table": "topics", "row": {"topic_id": "t_inv_5", "title": "Topic 5"}},
+        )
+        latest = r5["seq"]
+        self.assertEqual(latest, 5)
+
+        def expire_all() -> dict:
+            svc.database.conn.execute("BEGIN IMMEDIATE")
+            svc.database.conn.execute("UPDATE changes SET ts = ?", (old,))
+            svc.database.conn.execute("COMMIT")
+            return {}
+
+        svc.on_database("expire_all", expire_all)
+        with mock.patch.object(server, "CLEANUP_INTERVAL", 0.0):
+            svc.on_database("tick_cleanup_inv_c", lambda: svc.tick() or {})
+
+        remaining_c = svc.on_database(
+            "remaining_c",
+            lambda: {"count": int(svc.database.conn.execute("SELECT COUNT(*) FROM changes").fetchone()[0])},
+        )[0]["count"]
+        self.assertEqual(remaining_c, 0)
+        min_c = int(client.request(svc.socket, "meta.get", {"keys": ["min_changes_seq"]})["entries"]["min_changes_seq"])
+        self.assertEqual(min_c, latest + 1)
+        since_c = client.request(svc.socket, "changes.since", {"generation": gen, "after_seq": latest})
+        self.assertEqual(since_c["rows"], [])
+        with self.assertRaises(client.Refused) as expired_c:
+            client.request(svc.socket, "changes.since", {"generation": gen, "after_seq": latest - 1})
+        self.assertEqual(expired_c.exception.code, "cursor_expired")
 
 
 if __name__ == "__main__":

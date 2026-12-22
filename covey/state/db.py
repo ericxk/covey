@@ -286,7 +286,14 @@ class Database:
                     placeholders = ",".join("?" for _ in seqs)
                     cur = self.conn.execute(f"DELETE FROM changes WHERE seq IN ({placeholders})", seqs)
                     c_del = max(0, int(cur.rowcount))
-                    new_min = max(self.min_changes_seq, max(seqs) + 1)
+                    # Advance the watermark to the smallest seq still present, not to the deleted ceiling: rows are
+                    # selected by ``ts`` while cursors are ordered by ``seq``, and a ts/seq inversion (clock step or
+                    # imported history) can leave a small-seq live row above a deleted large-seq one.
+                    remaining_min = self.conn.execute("SELECT MIN(seq) FROM changes").fetchone()[0]
+                    if remaining_min is not None:
+                        new_min = max(self.min_changes_seq, int(remaining_min))
+                    else:
+                        new_min = max(self.min_changes_seq, max(seqs) + 1)
                     if new_min != self.min_changes_seq:
                         val = str(new_min)
                         self.conn.execute(
@@ -406,7 +413,7 @@ def migrate(conn: sqlite3.Connection) -> dict[str, str]:
             row = conn.execute(
                 "SELECT COALESCE(MAX(seq), 0) FROM changes WHERE quiet = 0 AND "
                 "(entity_type IN ('turns', 'checkpoints', 'topics', 'questions') "
-                "OR (entity_type = 'workflows' AND entity_id LIKE 'page_op:%'))"
+                "OR (entity_type = 'workflows' AND SUBSTR(entity_id, 1, 8) = 'page_op:'))"
             ).fetchone()
             meta["last_delta_seq"] = str(int(row[0]) if row and row[0] is not None else 0)
         meta.setdefault("next_topic_number", "1")
