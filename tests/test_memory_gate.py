@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.core.memory_gate import accept, check
+from covey.core.memory_gate import accept, check, everywhere
 
 
 class GateTest(unittest.TestCase):
@@ -75,6 +75,18 @@ PID, TOPIC = "p" + "1" * 11, "t" * 64
 
 def files(state: Path) -> dict:
     return {path.relative_to(state).as_posix(): path.read_bytes() for path in sorted(state.rglob("*")) if path.is_file()}
+
+
+class EverywhereTest(unittest.TestCase):
+    def test_words_that_say_every_topic_do(self):
+        for quote in ("所有回复都用中文", "以后都先出方案", "全局生效", "每次都先看日志", "凡是删除都先问我", "一律走 MR",
+                      "永久授权你合入主干", "不只这个专项，所有专项都这样"):
+            self.assertTrue(everywhere(quote), quote)
+
+    def test_words_of_the_task_at_hand_or_of_one_project_or_topic_do_not(self):
+        for quote in ("跑完以后告诉我", "把这批测试全部跑完", "统一改一下", "本专项永远不关闭", "这件事别再先问", "",
+                      "本专项一律走 MR", "这个话题以后都用中文", "这个仓库每次都先跑冒烟"):
+            self.assertFalse(everywhere(quote), quote)
 
 
 class PassThroughTest(unittest.TestCase):

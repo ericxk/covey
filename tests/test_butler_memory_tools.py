@@ -76,6 +76,14 @@ class SaveTest(Case):
         self.assertEqual((item.type, item.text, item.suggest, item.quote), ("learn", "这件事不先问", {"kind": "rule", "scope": "global"},
                                                                           "这件事别再先问"))
 
+    def test_everyday_words_of_the_task_at_hand_never_write_a_global_rule_by_themselves(self):
+        for said in ("跑完以后告诉我", "把这批测试全部跑完", "本专项一律走 MR"):
+            with self.subTest(said):
+                answer = self.save(text=said, said=said)
+                self.assertIn("放进了待审核", answer["text"])
+        self.assertEqual(memstore.entries(self.state, scope="global", kinds=("rule",)), [])
+        self.assertIn("“一律”", answer["text"])  # The words are the gate's own list, never a copy of it.
+
     def test_a_global_line_of_the_machines_environment_is_an_agents_md_suggestion_and_the_reply_says_so(self):
         """A5 (DESIGN 6.8): no new tool; the butler's memory_save of 全局 that is this machine's environment waits as an
         AGENTS.md 建议 of the 工作空间, a project's is written as it is."""

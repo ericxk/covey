@@ -793,6 +793,7 @@ def build_handoff(
     owner: Asked | None = None,
     items=(),
     origin_text: str = "",
+    owner_words: str | None = None,
     meta: dict | None = None,
 ) -> dict:
     """Build a JSON-safe structured ``handoff`` record embedded into ``jobs/<key>.json`` (write-only).
@@ -800,6 +801,9 @@ def build_handoff(
     Follows ``core/message_ref.py`` (only verified ``om_...`` IDs go into ``source_message_id``) and redacts inline
     local paths from text fields while keeping validated carried attachment entries under ``attachments``.
     Never records approval credentials, secrets, or unvalidated file paths.
+
+    ``origin_text`` is the owner's message as the model reads it, with what came with it (forwarded and quoted messages);
+    ``owner_words`` only what he said himself, for a reader that proves a quote (a topic's hand-on to the butler).
     """
     info = meta if isinstance(meta, dict) else {}
     raw_origin = str(origin_text or (owner.words if owner is not None else "") or "")
@@ -823,6 +827,8 @@ def build_handoff(
         "task_text": clean_task,
         "attachments": _handoff_attachments(items, owner, at),
     }
+    if owner_words is not None:
+        record["owner_words"] = redact_inline_attachments(str(owner_words)).strip()
     if source_mid:
         record["source_message_id"] = source_mid
     elif origin_id:

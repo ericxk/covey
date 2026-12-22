@@ -15,6 +15,8 @@ core/metrics.py, itself standard library only): the MCP server (bin/covey_butler
 from __future__ import annotations
 
 import dataclasses
+import itertools
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -365,3 +367,36 @@ def mcp_config(release: Path, state_dir: Path, job_key: str, python: str, lead: 
         if value:
             cenv.put(env, name, value)  # Both spellings: the server may be an older release's.
     return {"mcpServers": {MCP_SERVER: {"command": python, "args": ["-B", str(Path(release) / MCP_ENTRY)], "env": env}}}
+
+
+# A topic's hand-on to the butler (app/butler/butler_asks.py ``message_text``, ``butler_prompt``): its first line, the line
+# of what the owner said, and the head of his words whole. Kept beside ``handover_words``, their only reader, so the two
+# cannot drift apart.
+HANDOVER_HEAD = "↪ {label} 转给管家"
+HANDOVER_SAID = "你在 {label} 说："
+HANDOVER_WHOLE = "用户在 {label} 的原话全文"
+_HANDOVER_FIRST = re.compile(r"↪ (.+) 转给管家")
+
+
+def handover_words(text) -> str:
+    """The owner's words of a hand-on message, as it is worded: his message whole when it is there, else what follows
+    ``HANDOVER_SAID``; ``text`` as it is for any other message.
+
+    Read by place, never by searching: only the first line, the owner's line right after it and the whole text right after
+    the topic's one-line note are the Bridge's. Everything lower (the background, the notes) and the note itself are a
+    model's, which may write lines that look the same. What proves a quote does not read this text at all but the
+    hand-on's ``owner_words`` field (app/memory/memory_turn.py ``owner_words``)."""
+    lines = str(text or "").split("\n")
+    first = _HANDOVER_FIRST.fullmatch(lines[0].rstrip())
+    if first is None:
+        return text
+    label = first[1]
+    said_head = HANDOVER_SAID.format(label=label)
+    said = lines[1].removeprefix(said_head) if len(lines) > 1 and lines[1].startswith(said_head) else ""
+    rest = lines[3 if said else 2:]  # After the topic's note.
+    if rest and not rest[0]:
+        rest = rest[1:]
+    if rest and rest[0].startswith(HANDOVER_WHOLE.format(label=label)):
+        quoted = itertools.takewhile(lambda line: line.startswith(">"), rest[1:])
+        return "\n".join(line[1:].removeprefix(" ") for line in quoted).strip()
+    return said.strip()

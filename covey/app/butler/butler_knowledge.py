@@ -10,7 +10,7 @@ it has put an older call's arguments in the new words (they are not in ``TOOLS``
 of (``quote``): app/memory/memory_proof.py proves them in the butler's turn, and one it cannot is refused, so the butler writes
 again with his words; it goes through core/memory_gate.py write (the one way in, ``strict``: a refusal comes back with
 the rewrite offered) as the owner's own, by the butler, in the scope it chose by what it is about: 全局 only when his words
-say so (core/memory_gate.py EVERYWHERE: 所有、以后都、处处), else a rule waits in 待审核 for his accept (a note, carried
+say so (core/memory_gate.py ``everywhere``), else a rule waits in 待审核 for his accept (a note, carried
 only when related, goes 全局 as asked). One of 全局 that is this machine's environment (core/memory_gate.py LOCAL: a path,
 where a tool is, a port) is not written: it waits as an AGENTS.md 建议 of the 工作空间, and the reply says so (``LOCAL_SAID``).
 
@@ -258,7 +258,8 @@ def memory_save(env, args, request=None):
     if written.reason == memory_gate.LOCAL:
         return reply(True, LOCAL_SAID, review=written.review, local=True, flags=list(written.flags))
     if written.reason == memory_gate.PENDING:
-        return reply(True, "用户原话没说“所有”“以后都”“处处”，这条放进了待审核，用户采纳后才管全局；只关某个专项或话题的，"
+        words = "".join(f"“{word}”" for word in memory_gate.EVERYWHERE)
+        return reply(True, f"用户原话没说要处处适用（{words}这类词，或只说了本专项、本话题），这条放进了待审核，用户采纳后才管全局；只关某个专项或话题的，"
                            "改记到那个专项或话题（scope project 或 topic）。", review=written.review, flags=list(written.flags))
     if written.entry is None:
         return _refused(memory_gate.Verdict(False, written.rewrite, written.flags, written.reason))

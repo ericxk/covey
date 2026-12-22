@@ -44,9 +44,9 @@ from covey.app.memory import knowledge_turn, memory_picks
 from covey.app.prompts import memory_rules_block, memory_tail_block
 from covey.core import memory, memory_review, memory_search, memstore, projects, topic_gist
 from covey.core import home, turn_source
-from covey.core.butler import is_butler_topic
+from covey.core.butler import handover_words, is_butler_topic
 from covey.core.butler_opened import handed_on
-from covey.core.jobs import job_key, topic_job_records, upsert_job_record
+from covey.core.jobs import job_field, job_key, topic_job_records, upsert_job_record
 from covey.core.paths import entry_script
 from covey.core.process import device_of
 from covey.core.state import epoch_seconds
@@ -88,19 +88,27 @@ class Plan:
     names: dict = field(default_factory=dict)  # project id -> its name, of the notes' projects
 
 
-def owner_words(record, state_dir=None) -> str:
-    """The owner's own words of the turn of job ``record``: its ``user_text``, but of an answer's turn (app/answers.py
-    answer_message) only what he answered and the notes he added, and of a feedback only the feedback; the question's own
-    words, written by the Bridge or a model, are never his. ``state_dir``: where the question record is, to tell an answer of
-    several lines from its question exactly (app/turns/answer_cards.py asked_questions)."""
+def owner_words(job, state_dir=None) -> str:
+    """The owner's own words of the turn of ``job`` (a job or its record): its ``user_text``, but of an answer's turn
+    (app/answers.py answer_message) only what he answered and the notes he added, and of a feedback only the feedback; the
+    question's own words, written by the Bridge or a model, are never his. ``state_dir``: where the question record is, to
+    tell an answer of several lines from its question exactly (app/turns/answer_cards.py asked_questions).
+
+    A topic's hand-on to the butler is worded by the Bridge and that topic's model: his words are the hand-on's
+    ``owner_words`` field, whole, which the Bridge took from the topic's turn (app/butler/butler_asks.py spoken_words). One
+    queued by a release before the field has the line of its message that quotes him, cut short."""
     from covey.app.turns.answer_cards import asked_questions
     from covey.app.answers import ANSWER_START, FEEDBACK_START, answer_parts
-    said = str(record.get("user_text") or "")
+    said = str(job_field(job, "user_text"))
+    if turn_source.kind(job) == turn_source.HANDOVER:
+        handoff = job_field(job, "handoff")
+        kept = handoff.get("owner_words") if isinstance(handoff, dict) else None
+        return kept if isinstance(kept, str) else handover_words(said)
     if said.startswith(FEEDBACK_START):
         return said[len(FEEDBACK_START):]
     if not said.lstrip().startswith(ANSWER_START):
         return said  # Not an answer's: no question record to read (a topic's every turn is read this way when it is tidied).
-    asked = asked_questions(state_dir, str(record.get("message_id") or "")) if state_dir is not None else []
+    asked = asked_questions(state_dir, str(job_field(job, "message_id"))) if state_dir is not None else []
     parts = answer_parts(said, asked)
     if parts:
         return "\n".join(text for kind, text in parts if kind in ("answer", "note"))
@@ -141,18 +149,16 @@ def pick_rules(found, scope, caps=None) -> tuple[list, list]:
 
 def titles_of(left, chars=TITLE_CHARS) -> tuple[list, int]:
     """(the rules past their room the line of titles names, how many of the lead's it leaves out): the owner's every one
-    whatever its length (T846: never one dropped), the lead's while the line stays within ``chars``; the order kept."""
-    used = sum(len(entry.code) + len(entry.title) + 2 for entry in left if entry.said == "owner")
-    shown, cut = [], 0
-    for entry in left:
+    whatever its length, never one dropped; the lead's, the newest first, while their own titles stay within ``chars`` (the
+    owner's take none of that room, or enough of his would leave the lead's no title at all); the order kept."""
+    named, used = set(), 0
+    leads = [entry for entry in left if entry.said != "owner"]
+    for entry in sorted(leads, key=_room_order):
         size = len(entry.code) + len(entry.title) + 2
-        if entry.said != "owner":
-            if used + size > chars:
-                cut += 1
-                continue
+        if used + size <= chars:
+            named.add(entry.ref)
             used += size
-        shown.append(entry)
-    return shown, cut
+    return [entry for entry in left if entry.said == "owner" or entry.ref in named], len(leads) - len(named)
 
 
 def scope_rules(state_dir, scope, key) -> list:
@@ -484,8 +490,7 @@ def plan(ctx, job, owner_turn) -> Plan:
     found = _plans.get(key)
     if found is not None and found[0] == stamp and stamp[0] is not None:
         return found[1]  # Without the sentinel (memory/.rev) a change cannot be seen: worked out again.
-    words = owner_words({"user_text": getattr(job, "user_text", ""), "message_id": getattr(job, "message_id", "")},
-                        ctx.state_dir) if turn_source.behavior(job).owner_words else ""
+    words = owner_words(job, ctx.state_dir) if turn_source.behavior(job).owner_words else ""
     lead = lead_project(ctx.state_dir, topic)
     butler = is_butler_topic(topic, getattr(job, "chat_id", ""))
     made = make_plan(ctx.state_dir, topic=topic, project=lead or _turn_project(ctx, job), owner=bool(owner_turn()),
@@ -618,8 +623,6 @@ def fix_rule(ctx, job, owner_turn) -> bool:
         if is_butler_topic(getattr(job, "topic_id", "") or ctx.topic_id, getattr(job, "chat_id", "")):
             return False
         takes = knowledge_turn.remembers(ctx, job, owner_turn=owner_turn)
-        said = owner_words({"user_text": getattr(job, "user_text", ""), "message_id": getattr(job, "message_id", "")},
-                           ctx.state_dir)
-        return triggered(said, knowledge_takes=takes)
+        return triggered(owner_words(job, ctx.state_dir), knowledge_takes=takes)
     except Exception:  # noqa: BLE001
         return False

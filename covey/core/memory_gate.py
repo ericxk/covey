@@ -125,8 +125,13 @@ class Written:
 GRANT = "grant"  # Written.reason of a learned rule or 资料 that waits in 待审核: its words name what only the owner says yes to.
 PENDING = "pending"  # Written.reason of a write ``pending`` asked for: it waits in 待审核, written once he accepts it.
 GLOBAL = "global"
-# The owner's words that say a rule is for every topic: the butler writes one 全局 only with one of them in his words (T908 M3a).
-EVERYWHERE = ("所有", "以后都", "处处", "全局")
+# The owner's words that say a rule is for every topic: the butler writes one 全局 only with one of them in his words. None a
+# request about the task at hand uses as well (以后, 全部, 统一, 永远: 跑完以后告诉我, 全部跑完): those wait in 待审核, one click.
+EVERYWHERE = ("所有", "以后都", "处处", "全局", "每次都", "凡是", "一律", "永远授权", "永久授权")
+# Words that keep a rule to where he says it, whatever EVERYWHERE word is beside them (本专项一律走 MR), unless he names
+# every place too (EVERY_PLACE).
+_HERE = re.compile(r"(?:本|这个|该)(?:专项|话题|项目|仓库|任务)")
+EVERY_PLACE = ("全局", "处处", "所有专项", "所有话题", "所有项目", "所有仓库")
 
 
 def grants(text, title="") -> str:
@@ -238,8 +243,12 @@ def env_row(text, *, kind="note", title="", source="collect", why="", from_code=
 
 
 def everywhere(quote) -> bool:
-    """Whether the owner's ``quote`` says the rule is for every topic (``EVERYWHERE``)."""
-    return any(word in str(quote or "") for word in EVERYWHERE)
+    """Whether the owner's ``quote`` says the rule is for every topic (``EVERYWHERE``), not for the project or topic he is
+    talking in (``_HERE``)."""
+    quote = str(quote or "")
+    if _HERE.search(quote):
+        return any(word in quote for word in EVERY_PLACE)
+    return any(word in quote for word in EVERYWHERE)
 
 
 DECISION_FIELDS = ("question", "answer", "question_ref", "topic_key", "chosen", "category", "polarity", "status")

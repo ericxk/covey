@@ -399,6 +399,32 @@ class ReadingM5Test(Case):
         self.assertTrue(all(entry.ref not in listed for entry in leads if entry.code not in text))  # Only the shown are listed.
         self.assertTrue(all(entry.ref in listed for entry in named))
 
+    def test_the_owners_many_titles_leave_the_leads_newest_rules_theirs_and_two_of_them_whole_in_its_pack(self):
+        from covey.app.project import project_lead
+
+        # The lead's are each longer than one of the owner's, so none of them fits what the owner's leave of any room.
+        owners = [self.rule(f"用户定的第{i:02d}条：交付前核对多维表和集合数一致" * 5, scope="project", owner_key=PID,
+                            title=f"用户的长标题第{i:02d}条避免折叠", now=1000.0 + i) for i in range(40)]
+        old, mid, new = (self.rule(text * 6, scope="project", owner_key=PID, said="summary", title=title, now=now)
+                         for text, title, now in (("日志按天轮转并且保留最近七天，超出的自动清理。", "日志轮转", 2000.0),
+                                                  ("合入之前先同步主干，再把相关测试跑一遍。", "先同步主干", 2500.0),
+                                                  ("遇到异常直接唤醒负责人，不写脚本自动切换。", "异常先唤醒", 3000.0)))
+        text = self.block(T1)
+        for entry in (old, mid, new):
+            self.assertNotIn(entry.text, text)
+            self.assertIn(f"{entry.title} [{entry.code}]", text)
+        lines, _ = project_lead.store_memory(self.state, projects.read_record(self.state, PID))
+        pack = "\n".join(lines)
+        self.assertIn(new.text, pack)
+        self.assertIn(mid.text, pack)
+        self.assertNotIn(old.text, pack)  # LEAD_RULE_FLOOR: two of them, the rest by title as before.
+        self.assertIn(old.title, pack)
+        with mock.patch.object(project_lead, "LEAD_RULE_FLOOR", (0, 0)):
+            without = "\n".join(project_lead.store_memory(self.state, projects.read_record(self.state, PID))[0])
+        for entry in owners:  # None of the owner's gives way to them.
+            self.assertEqual(entry.text in pack, entry.text in without)
+            self.assertTrue(entry.text in pack or entry.title in pack)
+
     def test_the_owners_bottom_lines_are_in_every_block_of_the_project_however_full_it_is(self):
         """Every rule the owner said of production (deploy, stable, delete, a colleague's machine): its words or its title,
         in each member topic's block and in the lead's pack, with the project past its room and 31 days of no use."""

@@ -1091,6 +1091,9 @@ LEAD_MEMORY_HEAD = "专项记忆（每一轮都带，和专项的话题读到的
 # of the turn find (the project's name and goal when there are neither), said each turn, never part of the version.
 RULE_ROOM, DECISION_ROOM, NOTE_ROOM = (core_memory.PART_LIMITS[part] for part in core_memory.PARTS)
 DECISION_LINE = 360  # Characters of one decision the room counts (app/memory/memory_turn.py DECISION_LINE).
+# The lead's newest rules the pack carries whole although the owner's have taken the room (``lead_floor``): (how many, their
+# characters in all). One it has just written would otherwise be a title in its own next turn.
+LEAD_RULE_FLOOR = (2, 300)
 STORE_HEAD = "专项记忆（每一轮都带；规矩和专项的话题读到的是同一份；每行末尾 [] 里是短码）："
 STORE_RULES = "规矩（照做；标“负责人记的”是你整理的，不是用户原话，和用户的话冲突时让路）："
 STORE_DECISIONS = "用户的决定（用户答过的题，一题一条，只管那道题问的范围；换了批次、目标或扩大范围要重新问）："
@@ -1189,6 +1192,19 @@ def store_rooms(rules, decisions, notes) -> tuple:
     return (parts[0][0], parts[0][1]), (parts[1][0], len(parts[1][1])), parts[2][0]
 
 
+def lead_floor(rules, over) -> tuple[list, list]:
+    """``store_rooms``' (rules carried, rules past the room) with the lead's newest carried up to LEAD_RULE_FLOOR, in room
+    beside RULE_ROOM: none of the owner's gives way."""
+    most, chars = LEAD_RULE_FLOOR
+    carried = [entry for entry in rules if entry.said != "owner"]
+    count, used, moved = len(carried), sum(map(_text_size, carried)), []
+    for entry in over:
+        if entry.said != "owner" and count < most and used + _text_size(entry) <= chars:
+            moved.append(entry)
+            count, used = count + 1, used + _text_size(entry)
+    return rules + moved, [entry for entry in over if entry not in moved]
+
+
 def note_queries(state_dir, record, words="") -> list:
     """What the pack's 资料 are looked up by: each question held for the lead (the questions handed to it), the sentences
     of the owner's words of the turn (app/memory/memory_turn.py queries_of); the project's name and goal when there are neither."""
@@ -1245,7 +1261,7 @@ def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list
     (rules, over), (decisions, left), notes = store_rooms(
         found, store_decisions(state_dir, record["id"]),
         store_notes(state_dir, record, note_queries(state_dir, record, words)))
-    rules, over = sorted(rules, key=memory_turn._rule_order), sorted(over, key=memory_turn._rule_order)
+    rules, over = (sorted(part, key=memory_turn._rule_order) for part in lead_floor(rules, over))
     titles, cut_off = memory_turn.titles_of(over)
     voided = store_voided(state_dir, record, since)
     fresh = (lambda entry: since is not None and entry.at > since)
@@ -2434,8 +2450,7 @@ def turn_words(ctx, job) -> str:
     try:
         if not turn_source.behavior(job).owner_words:
             return ""
-        return owner_words({"user_text": getattr(job, "user_text", ""), "message_id": getattr(job, "message_id", "")},
-                           ctx.state_dir)
+        return owner_words(job, ctx.state_dir)
     except Exception:  # noqa: BLE001 - the 资料 are then looked up by the questions alone
         return ""
 

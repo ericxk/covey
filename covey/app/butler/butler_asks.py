@@ -195,7 +195,7 @@ LEAD_WAITING_PLAIN = "⏳ 专项「{project_name}」负责人正在等你确认�
 LEAD_FAILED_LINE = "⚠️ 专项「{project_name}」负责人处理未完成（{label} 转的事）：{text}"
 LEAD_RETRY_LINE = "⚠️ 这一轮是自动重试，要本专项负责人办的事没有转过去（只有你亲自发的那一轮才转）。请直接在话题里再说一句。"
 ANSWERED_CHARS = 300
-HEAD = "↪ {label} 转给管家"  # The message's first line, as the butler's rule names it.
+HEAD = butler.HANDOVER_HEAD  # The message's first line, as the butler's rule names it.
 NOT_HANDED = {
     "no_butler": "⚠️ 这件事没能交给管家：管家现在没有开（或它的 Harness 不可用）。请直接在私聊里对管家说。",
     "failed": "⚠️ 这件事没能交给管家：消息没发出去。请直接在私聊里对管家说。",
@@ -484,6 +484,22 @@ def owner_words(state_dir, topic_id, message_id, key, *, steered: Asked = Asked(
     return asked(state_dir, key).words
 
 
+def spoken_words(state_dir, record, access, *, steered: Asked = Asked()) -> str:
+    """Only what the owner himself said in the topic's turn ``record``, whole: the words its own turn would prove a quote by
+    (app/memory/memory_turn.py ``owner_words``) and what he sent into it as it ran (``owner_steer``), or what he wrote into
+    a lead's wake-up (``steered``). Never what the Bridge read for them (a merged forward, a quoted message, a document
+    note), a question's own words, nor what the butler or a lead sent in. The hand-on keeps it as data (``handoff``
+    ``owner_words``): the asking model writes no part of it, so nothing it writes elsewhere passes for the owner's."""
+    if steered.said:
+        return steered.words
+    from covey.app.memory import memory_turn
+
+    chat = str(record.get("chat_id") or "")
+    supplements = [part.words for part in asked(state_dir, str(record.get("key") or "")).parts[1:]
+                   if part.taken and owner_steer(part, chat, access)]
+    return "\n".join(words for words in (memory_turn.owner_words(record, state_dir), *supplements) if words)
+
+
 def summarize_words(words, limit=WORDS_CHARS) -> str:
     """Short one-line preview of the owner's words for display: when a question-card answer skipped questions
     (``answers.SKIPPED``), prioritize actual answers and owner supplements ahead of the skipped-question boilerplate so
@@ -525,34 +541,13 @@ def message_text(label, ask, words) -> str:
     """The message the butler's turn reads, as the owner sees it at the top level: the owner's words first (what the butler
     goes by), then the topic's reading of them (a note)."""
     said = summarize_words(words, WORDS_CHARS)
-    return "\n".join((HEAD.format(label=label), *((f"你在 {label} 说：{said}",) if said else ()), f"{label} 转交说明：{ask}"))
+    return "\n".join((HEAD.format(label=label), *((butler.HANDOVER_SAID.format(label=label) + said,) if said else ()), f"{label} 转交说明：{ask}"))
 
 
-def handover_words(text) -> str:
-    """The owner's words of a 话题转交管家 message (``message_text``: "↪ T12 转给管家", "你在 T12 说：…",
-    "T12 转交说明：…", then his message whole after ``WHOLE_HEAD`` when it was longer): his message whole when it is
-    there, else what follows 说：; never the topic's reading, background or trailing notes. ``text`` as it is for any
-    other message."""
-    lines = str(text or "").split("\n")
-    if not lines or not lines[0].startswith("↪ ") or "转给管家" not in lines[0]:
-        return text
-    for at, line in enumerate(lines):
-        if line.startswith("用户在 ") and "的原话全文" in line:
-            body = []
-            for after in lines[at + 1:]:
-                if after.startswith(">"):
-                    body.append(after[1:].removeprefix(" "))
-                elif body:
-                    break
-                else:
-                    body.append(after)
-                    break
-            return "\n".join(body).strip()
-    said = [line.split("说：", 1)[1] for line in lines[1:2] if line.startswith("你在 ") and "说：" in line]
-    return "\n".join(said).strip()
+handover_words = butler.handover_words
 
 
-WHOLE_HEAD = "用户在 {label} 的原话全文（含合并转发和引用的消息，上面只是开头）："
+WHOLE_HEAD = butler.HANDOVER_WHOLE + "（含合并转发和引用的消息，上面只是开头）："
 BACKGROUND_HEAD = "{label} 补充的背景（只给你看；建周期任务时写进 prompt，到点那一轮看不到 {label} 的对话）："
 
 
@@ -714,6 +709,7 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         )
         handoff = build_handoff(
             "handover", by="lead" if from_lead else "topic", task_text=ask["ask"], origin_text=full_owner, items=items,
+            owner_words=spoken_words(state, record, access, steered=steered),
             meta={"from_job_key": key, "source_topic_id": topic,
                   "source_message_id": str(record.get("message_id") or ""), "at": now,
                   **({"project_id": pid} if from_lead and pid else {}),
