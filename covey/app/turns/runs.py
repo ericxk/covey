@@ -448,6 +448,10 @@ class Runs:
         live.ctx = self.rewinds.turn_context(live.ctx, job, session_id)
         live.ctx = self.compaction.turn_context(live.ctx, job, session_id)
         live.ctx = devices.spawn_extras(live.ctx, job.checkpoint_path)  # A device's checkpoint mirror and seed file.
+        with job.execution_lock:
+            if cancel is not None and cancel.is_set():
+                raise JobCancelled("任务在开始执行前停止")
+            job.runtime.backend_begun = True
         return self._run(live.ctx, job, session_id, progress_callback, callbacks, prompt, rules if system else "",
                          attachments)
 

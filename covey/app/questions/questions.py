@@ -28,8 +28,9 @@ from covey.app.card_actions import CardNotice
 from covey.app.card_lanes import after_ack, deferring, in_collecting
 from covey.core.turn_words import retry_hint
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
-from covey.core.jobs import (find_job_record, job_key, list_job_records, settle_ended_job_questions,
-                             transition_job_record, update_job_record_if, upsert_job_record)
+from covey.core.jobs import (find_job_record, job_file, job_key, list_job_records, read_job_record, select_job_records,
+                             settle_ended_job_questions, topic_job_records, transition_job_record, update_job_record_if,
+                             upsert_job_record)
 from covey.core import (agent_command, autonomy_scope, background, butler_settings, desk_state, night_auto_advance, project_checklist, topic_first,
                         triage, turn_source, waiting)
 from covey.core.locks import resource_lock, topic_lock
@@ -1122,25 +1123,6 @@ def _unconfirmed(record):
             and "uncertain" in QUESTION_TRANSITIONS.get(record.get("status", "pending"), ()))
 
 
-def _lookup(jobs, field):
-    """``match(value)``: the jobs of ``jobs`` whose ``field`` == value, in their order, from one pass over them instead
-    of a scan of all of them for each question (1500 questions x 5900 jobs at a start, T648). An unhashable value (a
-    malformed record) is looked for by that scan."""
-    found = {}
-    for job in jobs:
-        try:
-            found.setdefault(job.get(field), []).append(job)
-        except TypeError:
-            pass  # A list or a dict: equal to no hashable value; an unhashable one is scanned for below.
-
-    def match(value):
-        try:
-            return found.get(value, ())
-        except TypeError:
-            return [job for job in jobs if job.get(field) == value]
-    return match
-
-
 def _in_scope(jobs, record):
     """The first of ``jobs`` in the topic and chat of the question ``record``, None when none is."""
     return next((j for j in jobs if j.get("topic_id") == record["topic_id"] and j.get("chat_id") == record["chat_id"]),
@@ -1166,21 +1148,24 @@ def recover_question_delivery(ctx, harness_questions, log):
     and its follow-up would leave 正在发送 on the card with no task behind it)."""
     # A job still running in its task runner keeps its questions; that runner settles them.
     live = live_keys(ctx.state_dir)
-    jobs = list_job_records(ctx.state_dir, limit=0)
-    by_key, by_message, by_number = (_lookup(jobs, field) for field in ("key", "message_id", "job_id"))
     settled = []
     # A task that ended other than failed keeps how it ended: failed may not follow it (statuses.py), so marking it
-    # failed here was refused, with a warning at every start, and wrote nothing.
+    # failed here was refused, with a warning at every start, and wrote nothing. So only the others are read: reading all
+    # 18,700 records first kept the task runners waiting 21 s for their new Bridge.
     ended = ENDED - {"failed"}
-    for job in jobs:
+    for job in select_job_records(ctx.state_dir, lambda job: job.get("checkpoint_question_deferred"),
+                                  status=frozenset(NOT_ENDED | {"failed"})):
         if job.get("key") in live:
             continue
-        if (job.get("checkpoint_question_deferred") and job.get("checkpoint_question_registration_pending")
-                and not job.get("checkpoint_question_stopped") and job.get("status") not in ended):
+        if job.get("checkpoint_question_registration_pending") and not job.get("checkpoint_question_stopped"):
             _settle_once(ctx.state_dir, job, status="failed", question_delivery_ok=False,
                 checkpoint_question_error=job.get("checkpoint_question_error") or "问题登记尚未完成",
                 status_message=f"问题登记尚未完成；{retry_hint()} 先重投完整结果，再恢复问题控件")
-    for path, record in directory_store(ctx.state_dir / "questions").query():
+    records = directory_store(ctx.state_dir / "questions").query()
+    # Each question's follow-up task, by the name of its record: where it is and how it stands come from the index alone.
+    follow_up = {record["token"]: job_file(ctx.state_dir, "answer-" + record["token"]).name for _, record in records}
+    follow_ups = directory_store(ctx.state_dir / "jobs").fields_of(follow_up.values())
+    for path, record in records:
         if record.get("job_key") in live:
             continue
         # Only a question still pending has a form left to send (CheckpointQuestions.deliver publishes pending ones
@@ -1188,13 +1173,14 @@ def recover_question_delivery(ctx, harness_questions, log):
         # the card it was never shown, and leaves nothing to redeliver.
         if (record.get("body_delivery_required") and record.get("display_pending")
                 and record.get("status", "pending") == "pending" and not triage.held(record)):
-            original = _in_scope(by_key(record.get("job_key")), record)
+            asked = read_job_record(job_file(ctx.state_dir, str(record.get("job_key") or "")), archived=False)
+            original = _in_scope(filter(None, [asked]), record)
             if original and original.get("execution_status") == "waiting_user" and original.get("status") not in ended:
                 # Restart does not publish a form or assume an interrupted send succeeded.
                 _settle_once(ctx.state_dir, original, status="failed", question_delivery_ok=False,
                     status_message=AUDIT_REFUSED_NOTE if original.get("delivery_error") == "audit_rejected"
                     else f"完整结果或问题控件尚未送达；{retry_hint()} 可重新投递")
-        continuation = _in_scope(by_message('answer-' + record['token']), record) if jobs else None
+        continuation = _in_scope(filter(None, [follow_ups.get(follow_up[record["token"]])]), record)
         if continuation and record.get('status') in {'submitting','uncertain','answered'}:
             def answered(current, job=continuation):
                 if current.get('status') not in {'submitting', 'uncertain', 'answered'}:
@@ -1229,7 +1215,7 @@ def recover_question_delivery(ctx, harness_questions, log):
         questions.reconcile_checkpoint_questions(ctx, backend=questions.harness.name)
     owners = {questions.harness.name: questions for questions in harness_questions}
     for record in settled:
-        job = _in_scope(by_number(record.get('job_id')), record)
+        job = _in_scope(topic_job_records(ctx.state_dir, record["topic_id"], job_id=record.get("job_id")), record)
         questions = owners.get((job or {}).get('backend'))
         if questions is None:
             continue  # A Harness no longer in the roster: its cards are retired.

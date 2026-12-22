@@ -950,6 +950,39 @@ class StuckDiskTest(unittest.TestCase):
         self.assertEqual(sorted(r['job_id'] for _, r in found[0]), [1, 2, 3])
         self.assertEqual(sorted(asked), ['1.json', '2.json', '3.json'])  # Each read once, by the start alone.
 
+    def test_a_query_of_a_few_records_goes_between_two_steps_of_reading_them_all(self):
+        """18,700 job records took 24 s of the network disk at a Bridge's start, and every query of one of them waited it out."""
+        for number in range(1, 7):
+            self.write(f'{number}.json', topic_id=f't{number}', job_id=number)
+        bridge = store_module.JsonDirectoryStore(self.path)
+        bridge.query()
+        self.assertTrue(bridge.save_index(every=0))
+        started, warmers = store_module.JsonDirectoryStore(self.path), []
+        held, release, asked, patched = self.held('_read', warmers, '3.json')
+        with patched, mock.patch.object(store_module, 'WARM_STEP', 1), mock.patch.object(store_module, 'WARM_PAUSE', 0.2), \
+                mock.patch.object(store_module.JsonDirectoryStore, '_missing',
+                                  lambda self, names, real=store_module.JsonDirectoryStore._missing: sorted(real(self, names))):
+            warm, _ = self.background(started.warm, warmers)
+            self.assertTrue(held.wait(5))
+            waiting, found = self.background(lambda: started.query(topic_id='t6'))
+            release.set()
+            waiting.join(5)
+            self.assertEqual([r['job_id'] for _, r in found[0]], [6])
+            self.assertLess(sum(1 for name in asked if name in ('4.json', '5.json')), 2)  # Before the rest was read.
+            warm.join(5)
+        self.assertEqual(sorted(asked), [f'{number}.json' for number in range(1, 7)])  # Each once all the same.
+
+    def test_the_fields_of_records_are_told_without_reading_one(self):
+        for number in (1, 2, 3):
+            self.write(f'{number}.json', topic_id='t', job_id=number, status='done')
+        bridge = store_module.JsonDirectoryStore(self.path)
+        bridge.query()
+        self.assertTrue(bridge.save_index(every=0))
+        started = store_module.JsonDirectoryStore(self.path)
+        with mock.patch.object(store_module.JsonDirectoryStore, '_read', side_effect=AssertionError('no record is read')):
+            found = started.fields_of(['1.json', '3.json', 'gone.json'])
+        self.assertEqual({name: (row['job_id'], row['status']) for name, row in found.items()}, {'1.json': (1, 'done'), '3.json': (3, 'done')})
+
     def test_a_new_process_waits_for_its_first_catch_up_and_a_bounded_query_gives_up(self):
         for number in (1, 2, 3):
             self.write(f'{number}.json', topic_id='t', job_id=number)

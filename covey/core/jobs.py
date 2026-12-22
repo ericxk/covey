@@ -17,6 +17,7 @@ from covey.core.state import ensure_private_dir, utc_now_iso, write_json
 from covey.core.locks import resource_lock
 from covey.core.metrics import durations
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING, merge_job_record
+from covey.core.turn_words import stop_line
 from covey.core.store import directory_store, transition_question
 
 JOB_STOP_ACTION_KIND = "bridge_job_stop"
@@ -41,6 +42,9 @@ class RunState:
     backend_control: Any = field(default=None, repr=False)
     trace_lock: Any = field(default_factory=threading.RLock, repr=False)
     answer_finalized: bool = False
+    # A backend was, or is about to be, asked to run it (app/turns/runs.py): set under the job's ``execution_lock`` unless a stop came
+    # first, so a stop that finds it unset knows that none ever starts (app/clicks/task_controls.py).
+    backend_begun: bool = False
 
 
 EXTRA = {"extra": True}
@@ -824,6 +828,17 @@ def select_job_records(state_dir: Path, where, *, log=None, narrow=None, readonl
     records.sort(key=lambda item: (str(item.get("updated_at") or item.get("created_at") or ""),
                                   int(item.get("job_id") or 0)), reverse=True)
     return records
+
+
+def as_shown(record: dict[str, Any]) -> dict[str, Any]:
+    """``record`` as the web page shows it: a task asked to stop with nothing of it running any more (``execution_status``
+    cancelled: written as its backend ended, before its card is closed; at once by a stop that came before a backend,
+    app/clicks/task_controls.py) is stopped already. Its own status follows when its runner is done, and what the Bridge does by
+    it (the topic's next task) waits for that."""
+    if record.get("status") != "cancel_requested" or record.get("execution_status") != "cancelled":
+        return record
+    return {**record, "status": "cancelled",
+            "status_message": stop_line(record.get("cancel_requested_by"), record.get("cancel_why") or "")}
 
 
 def running_job_records(state_dir: Path) -> list[dict[str, Any]]:

@@ -43,7 +43,7 @@ from covey.core.history_storage import history_lines
 from covey.core.butler import ROLE_LEAD, butler_topic_id, is_butler_root_or_track, traits_at
 from covey.core.butler import enabled as butler_on
 from covey.core.checkpoint import current as current_checkpoint, upload_ledger
-from covey.core.jobs import job_key, records_dir, select_job_records, topic_job_records, topic_turns, topic_window
+from covey.core.jobs import as_shown, job_key, records_dir, select_job_records, topic_job_records, topic_turns, topic_window
 from covey.core.scheduler import is_answer_continuation, question_blocks_queue
 from covey.core.metrics import run_start, timings_of
 from covey.core.model_names import model_name
@@ -2536,6 +2536,7 @@ class Collector:
     def topic_items(self, state, chat, topic, records, now) -> list:
         butler = topic == butler_topic_id(chat)
         project = self.leads.get(topic)  # The record of the project this topic leads (COVEY_PROJECTS=1).
+        records = [as_shown(record) for record in records]  # Stopped as soon as nothing of it runs (web_ends.py says it first).
         if not records and not ((butler or project) and self.rows(state, topic)):
             return []  # A topic with no task has nothing the page shows (and a name the page made up is not looked up).
         if not (butler or project) and not traits_at(state, topic, chat).live:
@@ -2864,7 +2865,7 @@ class Collector:
         asked = sorted((row for _, row in directory_store(state / "questions").query(
             topic_id=wanted, readonly=True, **chat_filter)),
             key=lambda row: (row.get("created_at") or 0, str(row.get("token") or "")))
-        return {track: (sorted(topic_job_records(state, track, readonly=True, **chat_filter), key=board_read.job_number),
+        return {track: (sorted(map(as_shown, topic_job_records(state, track, readonly=True, **chat_filter)), key=board_read.job_number),
                         [row for row in asked if row.get("topic_id") == track]) for _, track in tracks}
 
     def harness_of(self, harness, model, data) -> dict:

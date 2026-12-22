@@ -99,16 +99,28 @@ def save_record_indexes(gateway, ctx):
     save_indexes(ctx.state_dir)
 
 
-def warm_records(state_dir, then=None):
-    """Read the job and question records on a background thread while the start checks its identity (init_target, a
-    second of Feishu calls): the recovery after it reads all of them (recover_question_delivery), 3-4 s from NAS for
-    5900 job records (T648). A query meanwhile waits for it; a failed one changes nothing, the next query catches up.
-    ``then()`` after it, whatever came of it: the 本机实时通道's stores start following the disk (app/turns/live.py Hub.follow)."""
-    def warm():
+def know_records(state_dir):
+    """The job and question directories caught up on a background thread while the start checks its identity (init_target, a
+    second of Feishu calls): the queries of the recovery after it read only the records they name. A failed one changes
+    nothing, the next query catches up."""
+    def know():
         try:
             for folder in (state_dir / "jobs", state_dir / "questions"):
-                directory_store(folder).warm()
+                directory_store(folder).catch_up()
         except Exception:  # noqa: BLE001 - only a head start
+            pass
+    threading.Thread(target=know, daemon=True, name=background.RECORDS).start()
+
+
+def warm_records(state_dir, then=None):
+    """Every job and question record read on a background thread, once the running tasks are watched again: before that,
+    reading 18,700 of them from NAS (24 s) stood between a new Bridge and the tasks it has to take over. ``then()`` after it,
+    whatever came of it: the 本机实时通道's stores start following the disk (app/turns/live.py Hub.follow)."""
+    def warm():
+        try:
+            for folder in (state_dir / "questions", state_dir / "jobs"):
+                directory_store(folder).warm()
+        except Exception:  # noqa: BLE001 - only a head start: a query reads what it names
             pass
         if then is not None:
             then()
@@ -304,6 +316,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # profile are filled in by build_context, before any thread runs.
             self.butler_env = ButlerEnv(self.runtime, self.topics, self.messenger, self.voice, state_dir=None, profile='',
                                     settings=settings_parts, owner_send=self.proxy.owner_send)
+            self.topics.env = self.butler_env
             if self.butler_paths is not None:
                 self.butler_env.state_dir, self.butler_env.profile = self.butler_paths
             # Every tool core/butler_tool_specs.py names, by the module that runs it.
@@ -554,6 +567,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                     lambda: self.runtime.jobs.cancel_all(),
                     lambda: self.stop_children(),
                     lambda: scheduler is not None and scheduler.join(timeout=15),
+                    lambda: self.web_sync.ends.close(),  # The stops and ends heard by now, before the channel closes.
                     lambda: remove_pid(pid_path),
                     lambda: hub is not None and live.stop_hub(),
                     instance.close,
@@ -575,8 +589,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # The channel's socket before the records are read: a runner's write is on the disk the read finds, or a
             # message waiting on the socket (docs/runtime-locks.md 本机实时通道).
             hub = live.start_hub(ctx.state_dir, self.runtime.log)
-            # Read meanwhile: the recovery below reads every job and question record.
-            warm_records(ctx.state_dir, then=hub.follow if hub is not None else None)
+            know_records(ctx.state_dir)
+            self.web_sync.ends.start()  # What stopped or ended while no Bridge ran goes to the page first of all.
             self.butler.settle(ctx, self.runtime.log)  # An idle compaction the last Bridge left (app/butler/butler.py).
             if butler_settings.desk_topics_left(ctx.state_dir):  # Retired (docs/butler.md 会话).
                 self.runtime.log(butler_settings.DESK_TOPICS_RETIRED)
@@ -619,6 +633,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             except Exception as exc:  # noqa: BLE001 - the start does not depend on it; the next click settles it
                 self.runtime.log(f"batch switch not settled at start: {type(exc).__name__}")
             self.notify_stale_jobs(ctx)
+            warm_records(ctx.state_dir, then=hub.follow if hub is not None else None)
 
             for name, target in self.worker_targets():
                 workers[name] = supervised(self.runtime, name, target, ctx)

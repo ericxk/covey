@@ -18,7 +18,7 @@ from covey.app.turns import runner
 from covey.app.clicks.task_card import StreamingReply
 from covey.app.topics import DEFAULT
 from covey.app.unified import UnifiedBridgeApp
-from covey.core.harness import RunResult
+from covey.core.harness import JobCancelled, RunResult
 from covey.core.jobs import BridgeReplyJob as ReplyJob, find_job_record
 from covey.core.history_storage import append_history
 from covey.core.topics import context_for_topic
@@ -47,6 +47,27 @@ class HistorySnapshotTest(unittest.TestCase):
             prompt = backend.prompts[-1]
             self.assertIn("早期消息", prompt)
             self.assertNotIn("后来的消息", prompt)
+
+    def test_a_stop_while_the_turn_is_made_ready_starts_no_backend(self) -> None:
+        """A stop that finds no backend begun tells the page the task stopped (app/clicks/task_controls.py): none may begin after it,
+        up to the last step before the backend."""
+        for stopped in (True, False):
+            with self.subTest(stopped=stopped), tempfile.TemporaryDirectory() as tmp:
+                backend = FakeBackend()
+                app = build_claude_app(backend)
+                job = ReplyJob(job_id=1, user_text="x", chat_id="oc", message_id="om1", timeout=0, history_snapshot=[])
+
+                def last(ctx, _path):
+                    if stopped:
+                        job.cancel_event.set()
+                    return ctx
+                with mock.patch("covey.app.turns.runs.devices.spawn_extras", side_effect=last):
+                    if stopped:
+                        with self.assertRaises(JobCancelled):
+                            app.runs.generate_reply_for_worker(make_context(Path(tmp)), job, None, None)
+                    else:
+                        app.runs.generate_reply_for_worker(make_context(Path(tmp)), job, None, None)
+                self.assertEqual((len(backend.prompts), job.runtime.backend_begun), (0, False) if stopped else (1, True))
 
     def test_missing_workdir_is_named_and_starts_no_backend(self) -> None:
         import dataclasses
@@ -221,7 +242,7 @@ class StalePidTest(unittest.TestCase):
 class StoppingTest(unittest.TestCase):
     """main's stopping steps, with every step of its start replaced; ``fail`` names the one that raises."""
 
-    ORDER = ["shutdown", "drain", "cancel_all", "stop_children", "join", "pid removed", "close",
+    ORDER = ["shutdown", "drain", "cancel_all", "stop_children", "join", "page told", "pid removed", "close",
              "receipts", "card_locks", "flush", "timing"]
 
     def stop(self, fail):
@@ -264,7 +285,8 @@ class StoppingTest(unittest.TestCase):
                      mock.patch("covey.app.unified.supervised", return_value=scheduler),
                      mock.patch.object(app, "consume_loop", step("consume")),
                      mock.patch.object(app.runtime.jobs, "cancel_all", step("cancel_all")),
-                     mock.patch.object(app, "stop_children", step("stop_children"))]
+                     mock.patch.object(app, "stop_children", step("stop_children")),
+                     mock.patch.object(app.web_sync, "ends", mock.Mock(close=step("page told")))]
             for stub in stubs:
                 stub.start()
                 self.addCleanup(stub.stop)
@@ -292,7 +314,9 @@ class StoppingTest(unittest.TestCase):
 class StartOrderTest(unittest.TestCase):
     """What main does before its workers, in order. With COVEY_EVENT_TRANSPORT=sdk the event connection starts right after
     the identity check and before the recovery (its events wait for their consumers, which start with the workers);
-    with lark-cli's consumers it starts with the workers, as before. The job and question records are read meanwhile."""
+    with lark-cli's consumers it starts with the workers, as before. Which records there are is read meanwhile (``know_records``: their
+    index), what is in every one of them only once the task runners are adopted (``warm_records``: 24 s of 18,700 records on the
+    network disk, which the adoption once waited for)."""
 
     def start(self, env, home=None):
         from covey.feishu import ws_intake
@@ -307,6 +331,7 @@ class StartOrderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {**clean, **env}, clear=True), \
                 mock.patch("covey.app.unified.signal.signal"), mock.patch("covey.core.migrate.migrate"), \
                 mock.patch("covey.feishu.sdk.lark_cli_direct"), mock.patch("covey.feishu.sdk.enabled", return_value=False), \
+                mock.patch("covey.app.unified.know_records", step("know records")), \
                 mock.patch("covey.app.unified.warm_records", step("warm records")), \
                 mock.patch.object(app, "init_target", step("init_target")), \
                 mock.patch.object(ws_intake.Intake, "prepare", step("connection thread")), \
@@ -360,15 +385,15 @@ class StartOrderTest(unittest.TestCase):
     def test_the_sdk_connection_starts_once_the_identity_is_checked_and_before_the_recovery(self):
         with mock.patch("covey.feishu.sdk.available", return_value=True):
             self.assertEqual(self.start({}),
-                             ["warm records", "connection thread", "init_target", "event connection", "wait for the connection",
+                             ["know records", "connection thread", "init_target", "event connection", "wait for the connection",
                               "ensure_started",
                               "recover questions",
-                              "adopt and interrupt", "workers", "consume"])
+                              "adopt and interrupt", "warm records", "workers", "consume"])
 
     def test_lark_cli_consumers_start_with_the_workers_as_before(self):
         with mock.patch("covey.feishu.sdk.available", return_value=False):
-            self.assertEqual(self.start({}), ["warm records", "init_target", "ensure_started", "recover questions",
-                                              "adopt and interrupt", "workers", "consume"])
+            self.assertEqual(self.start({}), ["know records", "init_target", "ensure_started", "recover questions",
+                                              "adopt and interrupt", "warm records", "workers", "consume"])
 
 
 class WorkerTargetsTest(unittest.TestCase):

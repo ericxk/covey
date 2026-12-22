@@ -204,6 +204,9 @@ LIVE = {
     "questions": lambda fields: fields.get("status", "pending") in OPEN_QUESTIONS | {"set_aside"},
 }
 LIVE_EVERY = 1.0
+# ``warm`` reads this many records a step (0.6 s of the network disk at 1.3 ms each) and lets another reader in between two.
+WARM_STEP = 500
+WARM_PAUSE = 0.005
 # The Bridge with the 本机实时通道 (core/live_channel.py) on: its stores of JOURNALED folders ``follow`` the disk on a
 # thread of their own, every FOLLOW_SECONDS (FRESH_SECONDS: another process's write that does not come by the channel
 # shows as soon as before), and its queries answer from memory, which the channel and this process's writes keep
@@ -563,6 +566,18 @@ class JsonDirectoryStore:
                 if (val := self.fields.get(name, {}).get(field)) is not None
             }
 
+    def fields_of(self, names) -> dict:
+        """{name: its INDEXED fields} of those of the record files ``names`` that are there, after a catch-up: no record is read
+        (app/questions/questions.py recover_question_delivery asks it of every question's follow-up task at a start)."""
+        wanted = frozenset(names)
+        routed_items = state_router.list_routed_directory(self.directory, columns="full")
+        if routed_items is not None:
+            return {path.name: {key: doc.get(key) for key in INDEXED} for path, doc in routed_items if path.name in wanted}
+        self._look(time.monotonic())
+        self._hydrate_unindexed(INDEXED)
+        with self._held():
+            return {name: dict(self.fields[name]) for name in wanted if name in self.fields}
+
     def _take(self, lock, within=None):
         """``lock`` acquired: waited for as long as it takes, or (inside ``bounded``) at most that long: Busy then.
         ``within`` seconds, when given: False when not acquired by then, or by the end of ``bounded``'s wait."""
@@ -727,14 +742,21 @@ class JsonDirectoryStore:
             self._check(time.monotonic())
 
     def warm(self):
-        """``catch_up`` and read every record known only by its fields: the head start of a process about to read them
-        all (the Bridge's start, app/unified.py warm_records). A query that needs a record meanwhile waits for it, as
-        for any scan; a count, or a query over records already read, answers from the fields it caught up."""
-        with self._leading(wait=True):
-            self._check(time.monotonic())
-            with self._held():
-                missing = self._missing(self.fields)
-            self._fetch(missing)
+        """``catch_up`` and read every record known only by its fields: what a process about to look at many of them does on a
+        thread of its own (the Bridge once it has its runners again, app/unified.py warm_records). WARM_STEP records at a time,
+        another reader let in between two steps: a query that needs a record meanwhile waits for one step at most, not for
+        the 24 s that 18,700 records took on the network disk; a count, or a query over records already read, answers from
+        the fields it caught up."""
+        self.catch_up()
+        with self._held():
+            names = [path.name for path in self._missing(self.fields)]
+        for start in range(0, len(names), WARM_STEP):
+            if start:
+                time.sleep(WARM_PAUSE)
+            with self._leading(wait=True):
+                with self._held():
+                    missing = self._missing(names[start:start + WARM_STEP])
+                self._fetch(missing)
 
     def _check(self, now):
         """Catch up when the directory changed or the last look is over FRESH_SECONDS old: from the

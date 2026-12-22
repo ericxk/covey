@@ -972,7 +972,7 @@ class WebPageTest(TracksCase):
     TOKEN = "0123456789abcdef"
 
     def op(self, kind, op_id, payload):
-        env = SimpleNamespace(runtime=self.app.runtime, state_dir=self.state, topics=self.app.topics)
+        env = SimpleNamespace(runtime=self.app.runtime, state_dir=self.state, topics=self.app.topics, messenger=self.app.messenger, collab=None)
         row = {"kind": kind, "op_id": op_id, "topic_key": BUTLER, "payload": payload}
         with mock.patch.object(self.app.runtime.access, "owner_chat", return_value=CHAT):
             return web_ops.Ops(env, self.app.web_message).run(row)

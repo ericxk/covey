@@ -2706,7 +2706,7 @@ class DeterministicReceiptAndPolicyRetryTest(unittest.TestCase):
         # 3. put_off cancels pending policy_retry with reason "owner", and held_ends suppresses stale thread_end.
         env = SimpleNamespace(state_dir=self.state, runtime=SimpleNamespace(log=lambda _: None), topics=SimpleNamespace(apps={}))
         ctx = SimpleNamespace(state_dir=self.state, topic_id=self.topic)
-        cancelled = project_tools.put_off(env, None, ctx, "chat")
+        cancelled = binding_switch.put_off(env, None, ctx, "chat")
         self.assertEqual(cancelled, 1)
         updated = find_job_record(self.state, key)
         self.assertEqual((updated["policy_retry_state"], updated["policy_retry_note"]), ("cancelled", "owner"))

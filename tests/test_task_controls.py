@@ -75,6 +75,21 @@ class TaskControlsTest(TopicFixture, unittest.TestCase):
         self.assertEqual(_turn_from_exception(JobCancelled("stop"), job, False)["status_message"],
                          "负责人停下了这一轮：和 T12 重了")
 
+    def test_a_stop_before_the_backend_starts_is_a_stop_at_once(self):
+        """The turn is being made ready (its prompt, 14 s at the median): the page read 正在停… until that was done, though nothing
+        ran and nothing would. Only the process that has the turn knows; the Bridge's copy of a task runner's job does not."""
+        for n, (begun, runner_dir, status) in enumerate(((False, "", "cancelled"), (True, "", None), (False, "/runs/k", None))):
+            with self.subTest(begun=begun, runner=bool(runner_dir)):
+                self.receive(f"om_p{n}", "one")
+                job = self.app.runtime.jobs.queue.get_nowait()
+                job.execution_started, job.runtime.backend_begun, job.detached_run_dir = True, begun, runner_dir
+                ctx = self.topic(f"om_p{n}")
+                with FakeCardKit():
+                    self.app.controls.cancel_reply_job_from_card(ctx, {"job_id": str(job.job_id)}, "oc_chat", "stop")
+                record = next(r for r in self.app.harness.topic_records(ctx, "oc_chat") if r["job_id"] == job.job_id)
+                self.assertEqual((record["status"], record.get("execution_status")), ("cancel_requested", status))
+                self.assertEqual("execution_finished" in record["timings"], status == "cancelled")  # A turn that ran, not a queued one.
+
     def stop_click(self, ctx, job, operator, kind="task"):
         """停止 on ``job``'s task card (or its 派发卡, ``kind`` "dispatch") clicked by ``operator``; the job's record after."""
         from covey.cards.dispatch_card import STOP_KIND

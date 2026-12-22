@@ -25,7 +25,8 @@ from covey.app.channels.text_router import AGENT_SIGNATURE
 from covey.app.clicks.agent_command import SLASH_STOPS, USAGE as AGENT_USAGE, first_text
 from covey.app.panels import group_gate, strangers
 from covey.app.butler import butler_tracks, relay_stops
-from covey.app.project import dispatch_cards
+from covey.app.card_lanes import after_ack
+from covey.app.project import dispatch_cards, topic_stop
 from covey.app.questions.question_dedup import polarity
 from covey.app.turns.recovery_cards import render_recovery_text
 from covey.app.binding import JOB_STARTING, STALE_CARD, stale_job_card
@@ -415,7 +416,6 @@ class CardRouting:
         return decision
 
     def _handle_plain_stop(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
-        from covey.app.project.project_clicks import stop_tasks
         from covey.app.turns import saved_send
 
         stopped = 0
@@ -430,10 +430,8 @@ class CardRouting:
             app, target_ctx, meta = resolved
             isolated = isolated or is_isolated_external(self.runtime, meta, target_ctx)
             open_jobs = list(self.runtime.jobs.open_in_topic(str(meta['topic_id']), str(meta.get('chat_id') or '')))
-            stopped = stop_tasks(
-                app.controls, target_ctx, [str(meta['topic_id'])], str(meta.get('chat_id') or ''),
-                f'plain-stop-{event.message_id}', by='word',
-            )
+            stopped = topic_stop.by_word(self.butler_env, app, target_ctx, str(meta.get('chat_id') or ''), event.actor_id,
+                                         f'plain-stop-{event.message_id}')
             if stopped:
                 stopped_targets.extend((target_ctx, j) for j in open_jobs)
         else:
@@ -451,10 +449,8 @@ class CardRouting:
                     target_ctx = dataclasses.replace(app.harness.context, topic_id=topic_id) if app is not None else None
                 if app is not None and target_ctx is not None:
                     isolated = isolated or is_isolated_external(self.runtime, {'topic_id': topic_id, 'chat_id': chat_id}, target_ctx)
-                    count = stop_tasks(
-                        app.controls, target_ctx, [topic_id], chat_id,
-                        f'plain-stop-{event.message_id}', by='word',
-                    )
+                    count = topic_stop.by_word(self.butler_env, app, target_ctx, chat_id, event.actor_id,
+                                               f'plain-stop-{event.message_id}')
                     stopped += count
                     if count:
                         stopped_targets.extend((target_ctx, j) for j in open_jobs)
@@ -843,13 +839,20 @@ class CardRouting:
                                     app.key('stale-route', event.get('event_id') or event['message_id']), voice=app.voice)
                 return 'stale_route'
         self.count_others(target, event, raw)
-        if not self.runtime.in_runner and raw.get('kind') in (dispatch_cards.STOP_KIND, JOB_STOP_ACTION_KIND):
+        clears = False
+        if not self.runtime.in_runner and raw.get('kind') in STOP_KINDS:
             dispatch_cards.stop_clicked(target.topic_id, raw.get('job_id'))  # Its 派发卡 says 正在停止 at the next tick.
+            clears = owner and topic_stop.stops_topic(self.runtime, target.topic_id, event['chat_id'], raw.get('job_id'))
         if runner_ipc.forward_card_action(self.runtime, target, event, raw):
             timing.mark('forward')
-            return 'forwarded'  # The job's task runner owns its card.
-        app.handle_card_action_event(event, target, item=item)
-        return 'handled'
+            outcome = 'forwarded'  # The job's task runner owns its card.
+        else:
+            app.handle_card_action_event(event, target, item=item)
+            outcome = 'handled'
+        if clears:  # The rest of the topic's stop, as the page's (app/project/topic_stop.py): here, whichever process has the task.
+            after_ack(lambda: topic_stop.clear(self.butler_env, app, target, event['chat_id'], by='card',
+                                               **topic_stop.words(self.butler_env, event['chat_id'])))
+        return outcome
 
     def live_route(self, app, target, event, raw):
         """A stop or a 补充 click (LIVE_KINDS) on a job registered in this process (a task runner's own job, or one the

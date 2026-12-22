@@ -18,9 +18,28 @@ from test_web_sync import CHAT, T0, TOPIC, WebCase
 
 
 class FastPushAndLightPatchTest(WebCase):
-    def test_patches_include_switch_queue_edit_recover_stop(self):
-        for kind in ("switch", "queue_edit", "recover", "stop"):
+    def test_patches_include_switch_queue_edit_recover(self):
+        for kind in ("switch", "queue_edit", "recover"):
             self.assertIn(kind, app_web.PATCHES, f"{kind} should push topic patch before ack")
+
+    def test_a_stop_is_acknowledged_before_its_topic_is_built(self):
+        """The topic of a stop was built and pushed before the ack: 11 s once, with every operation behind it waiting. What the page
+        shows of a stop comes from the task's own record (app/web/web_ends.py), so the ack goes first and builds nothing."""
+        self.topic(status="waiting_user")
+        self.question()
+        self.sync.push_once(T0)
+        order = []
+        real = self.sync.client.request
+
+        def seen(method, path, body=None):
+            order.append("ack" if path.startswith("/sync/ack") else "push" if path.startswith("/sync/upsert") else "")
+            return real(method, path, body)
+
+        self.web.op("stop", 1, "op-stop", TOPIC)
+        with mock.patch.object(self.sync.client, "request", side_effect=seen):
+            self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual([each for each in order if each][0], "ack")
 
     def test_answer_and_restore_push_only_the_question_with_ack_and_touch_the_topic(self):
         """The page reads the question when it sees done; its topic, built from the network disk (the push before the ack

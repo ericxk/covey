@@ -367,9 +367,9 @@ class AgentCommand:
         return event
 
     def stop(self, ctx, event, chat, topic, text):
-        """Stop the queued and running tasks of the 直答话题 ``topic`` as their card's 停止 would (by the owner's word), and
+        """Stop the 直答话题 ``topic``, its queued and running tasks and what waits in it (app/project/topic_stop.py ``by_word``), and
         say so in its thread; a bare stop word with nothing to stop is an ordinary message (the event back)."""
-        from covey.app.project.project_clicks import stop_tasks
+        from covey.app.project import topic_stop
 
         message = str(event.get("message_id") or event.get("id") or "")
         jobs = self.runtime.jobs.open_in_topic(topic, chat)
@@ -377,7 +377,8 @@ class AgentCommand:
             return event
         found = self.topics.target(ctx.state_dir, topic, chat) if jobs else None
         where = found[1] if found else ctx
-        stopped = stop_tasks(found[0].controls, where, [topic], chat, f"agent-stop-{message}", by="word") if found else 0
+        stopped = topic_stop.by_word(self.topics.env, found[0], where, chat, str(event.get("sender_id") or ""),
+                                     f"agent-stop-{message}") if found else 0
         inbound_ledger.note(ctx.state_dir, message, "stop_word", topic_id=topic)
         timing.outcome("agent:stop")
         self.runtime.log(f"agent topic={topic[-8:]} stop message={message[-10:]} stopped={stopped}")

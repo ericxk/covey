@@ -19,6 +19,7 @@ from covey.core.harness import BridgeContext
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import (JOB_STOP_ACTION_KIND, MEMBER, RECALLED, STOP_SOURCES, SWITCHED, carry_device, context_for_job, find_job_record,
                              owner_stopped, parse_job_stop_action_value, transition_job_record, upsert_job_record)
+from covey.core.metrics import mark
 from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
 from covey.core.model_policy import retried_line
 from covey.core.process import signal_group
@@ -822,6 +823,10 @@ class TaskControls(Redelivery):
             if queued_cancel:
                 job.cancelled_before_start = True
             job.cancel_event.set()
+            # Its turn is still being made ready (its prompt takes 14 s at the median, 36 s at p90) and now starts no backend (app/turns/
+            # runs.py looks at the stop under this lock). Only its own process knows: the Bridge's copy of a task runner's job does not.
+            nothing_runs = (not queued_cancel and not job.runtime.backend_begun
+                            and (self.runtime.in_runner or not job.detached_run_dir))
         if queued_cancel:
             if queued_only:
                 self.cards.leave_streaming(ctx, job)
@@ -853,9 +858,14 @@ class TaskControls(Redelivery):
         job.cancel_requested_at = utc_now_iso()
         job.cancel_requested_by, job.cancel_requested_by_id = self.stopper(action, operator)
         job.cancel_why = action.get("why", "")  # Its stop's status line says it (app/turns/worker.py, core/turn_words.py stop_line).
+        asked = "原消息已撤回，停止任务" if recalled else "用户点击卡片停止按钮"
+        if nothing_runs:  # Stopped here and now: the page says so at once (core/jobs.py as_shown), not when the prompt is made.
+            mark(job, "execution_finished")  # Its turn is over: without it the topic built whole takes it for one never run.
+            self.record_job_state(ctx, job, "cancel_requested", asked, execution_status="cancelled")
         # What the user looks at changes first: the status line and the buttons at the top of the card.
         shown = bool(job.progress) and self.cards.show_stopping(ctx, job)
-        self.record_job_state(ctx, job, "cancel_requested", "原消息已撤回，停止任务" if recalled else "用户点击卡片停止按钮")
+        if not nothing_runs:
+            self.record_job_state(ctx, job, "cancel_requested", asked)
         if job.progress:
             if not shown:  # A card without the status line (or a failed write) says it in its body.
                 content = self.cards.render_stream_status(job, "正在停…", ["收到停止，正在停下后台的任务。"])

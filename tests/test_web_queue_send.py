@@ -66,7 +66,7 @@ class QueueOpsCase(WebCase):
                 self.app.stopped.append(action)
             return self.cancel_result
 
-        self.app.controls = SimpleNamespace(cancel_reply_job_from_card=fake_cancel)
+        self.app.controls = SimpleNamespace(cancel_reply_job_from_card=fake_cancel, runtime=self.runtime)
         orig_enqueue = self.app.enqueue
 
         def enqueue_with_target(ctx, content, chat, message, **fields):
@@ -873,7 +873,7 @@ class ButlerQueueOpsTest(QueueOpsCase):
         self.assertTrue(self.web.acks[0]["message"].startswith("已请 #6 停下"), self.web.acks[0])
         self.assertEqual(forward.call_args.args[3]["job_id"], "6")
         self.assertEqual([action["job_id"] for action, _ in self.cancel_calls], ["6"])
-        self.assertEqual(message_topic(self.state, CHAT, "web-op-bs1"), self.track)
+        self.assertEqual(message_topic(self.state, CHAT, forward.call_args.args[2]["message_id"]), self.track)
         retire.assert_not_called()  # Slot 0's question is no question of the track stopped.
         # A turn that already ended is not taken for the one at work.
         self.web.op("stop", 2, "op-bs2", self.butler, target_job_id="9", room=True)

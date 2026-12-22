@@ -232,6 +232,7 @@ class _IsolationBase(UnifiedCase):
             channel_enabled=lambda ch: feishu_enabled if ch == channel_ids.FEISHU else True,
             allows=lambda operator, cid: True,
             is_owner=lambda operator: True,
+            owner_id=lambda: "ou_owner",
             owner_turn=lambda cid, sender: True,
             starts_at_once=lambda cid: True,
             proxy_chat=lambda cid: False,

@@ -41,11 +41,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
   ``skip``/``delegate`` note is; any not taken fails the whole answer. A question that no longer waits (``settled``):
   the same answer it has is ``done`` and sent nothing; any other is ``failed`` saying who closed it and how (you, the lead, a newer
   question, maintenance, a stop or a switch) and what to do now.
-- ``stop``: the topic's task stops as a click on its card's 停止 does: forwarded to its task runner when it has one (app/runner_ipc.py), else
-  stopped here (app/clicks/task_controls.py cancel_reply_job_from_card), as app/butler/butler_tracks.py Tracks.stop does. A question the topic waits on is
-  closed too, as a project's lead stops a member topic (app/binding.py retire_open_questions: cancelled with the reason ``web_stop``, the
-  turn waiting on it cancelled), and what would wake it later is taken back (app/project/project_tools.py put_off: its automatic retries
-  waiting, its 到点回来看), as the butler's topic_stop does; a topic with none of these is ``failed``.
+- ``stop``: the topic's task stops, the question it waits on is closed (the reason ``web_stop``) and what would wake it later is taken
+  back, as a card's 停止, a stop word and the butler's topic_stop do it (app/project/topic_stop.py); a topic with none of these is ``failed``.
 - ``reopen``: a project that is folded away or paused opens again by the path the owner's own turn takes (app/project/project_loop.py reopen).
 - ``settings``: one change on the page's 设置 (app/web/web_settings.py ``change``: a row of 新话题 or 管家, 记住的工作区's 移除, a workspace's
   用途, a group's 停用 / 启用) through the 设置 card's own code, the owner only (app/access.py ``is_owner``); ``done`` says the
@@ -1958,9 +1955,9 @@ class Ops(GroupOps):
     # -- stop --------------------------------------------------------------------------------------------------------------
 
     def stop(self, state, chat, row, payload) -> str:
-        """停止 on the page: the topic's task at work (``supplement_target_of``) asked to stop as its card's 停止 does, sent on to its task runner
-        when one runs it; then the question it waits on and a launch card not started yet are closed. With ``job_id`` (data contract v71),
-        withdraws only that unstarted queued task without stopping the running one. Failed when it has none of these.
+        """停止 on the page: the topic's task at work (``supplement_target_of``) stopped and what waits in the topic put away, as every stop of
+        a topic does it (app/project/topic_stop.py). With ``job_id`` (data contract v71), withdraws only that unstarted queued task without
+        stopping the running one. Failed when there is nothing to stop.
         On the butler's page the task may be on any of its parallel tracks (``_butler_family``): the stop goes to the track that has
         it, and only that track's question, launch card and wake-ups go with it (another track's question card stays open)."""
         if payload.get("collab"):
@@ -1969,7 +1966,7 @@ class Ops(GroupOps):
         if raw_job is not None and str(raw_job).strip():
             return self.cancel_queued_job(state, chat, row, str(raw_job).strip())
         target_job_id = _target_job_id(payload)
-        from covey.app import runner_ipc
+        from covey.app.project import topic_stop
         topic = str(row.get("topic_key") or "")
         app, ctx = self.topic(state, chat, topic, allow_butler=True)
         filed = [(member, each) for member in _butler_family(topic, chat) for each in self.runtime.jobs.topic_jobs(member, chat)]
@@ -2001,54 +1998,34 @@ class Ops(GroupOps):
         if actual != topic:
             app, ctx = self.butler_line(state, chat, actual)
             topic = actual
-        from covey.app.launch.launch import close_open_launches
-        starts = bool(board_read.launch_card(state, topic, chat))
-        if job is None and not waiting and not starts:
-            # Only an automatic retry, 到点回来看, or open hand-back collaboration left: stopping the topic settles them.
-            collab_part = self.collab
-            settled_collab = collab_part.stop_topic(ctx, chat, topic, by="web") if hasattr(collab_part, "stop_topic") else 0
-            if project_tools.put_off(self.env, app, ctx, chat):
-                self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
-                return "排着的自动重试和到点回来看已撤掉"
-            if settled_collab:
-                self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
-                return "已停止该话题的协助交回"
-            raise ValueError("这个话题现在没有在做、排队或等你的任务")
-        self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
+        private = chat == self.runtime.access.owner_space()  # A group's cards say who stopped it (data contract v61).
+        # With only an automatic retry, 到点回来看 or a collaboration to hand back left, there is something to stop once it was found.
+        open_now = job is not None or waiting or bool(board_read.launch_card(state, topic, chat))
+        if open_now:
+            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
+        stopped, cleared = topic_stop.stop(self.env, app, ctx, chat, by="web", reason="web_stop" if private else "web_stop_group",
+                                           note=stop_note(state, chat, private), event_id=f"web-stop-{row.get('op_id')}",
+                                           jobs=[job] if job is not None else [])
+        if not open_now:
+            if cleared == topic_stop.Cleared():
+                raise ValueError("这个话题现在没有在做、排队或等你的任务")
+            self._engage_member(state, chat, topic, str(row.get("op_id") or ""), "owner_spoke")
         said = []
-        if job is not None:
-            message = PREFIX + str(row.get("op_id"))
-            remember_topic_message(state, topic, chat, message)
-            stop_ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
-            action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(job.job_id), "message_id": job.message_id, "by": "web"}
-            click = {"chat_id": chat, "message_id": message, "event_id": f"web-stop-{row.get('op_id')}",
-                     "operator_id": self.runtime.access.owner_id(), "action_value": action}
-            if runner_ipc.forward_card_action(self.runtime, stop_ctx, click, action):
-                said.append(f"已请 #{job.job_id} 停下")
-            else:
-                app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message)
-                said.append(f"已请 #{job.job_id} 停下")
+        if stopped:
+            said.append(f"已请 #{job.job_id} 停下")
             # What runs next all the same: the page waits for #N to stop, not for the topic to be idle (Neon review #6, T1130).
             later = sum(1 for each in self.runtime.jobs.topic_jobs(topic, chat) if each is not job and job_stage(each) == "queued"
                         and not getattr(each, "cancelled_before_start", False))
             if later:
                 said.append(f"后面还有 {later} 条排着的消息会接着做")
-        if waiting:
-            from covey.app import binding
-            private = chat == self.runtime.access.owner_space()  # A group's cards say who stopped it (data contract v61).
-            binding.retire_open_questions(self.env.topics, app, ctx, chat, reason="web_stop" if private else "web_stop_group",
-                                          job_status="cancelled", by="web", message=stop_note(state, chat, private))
+        if cleared.questions:
             said.append("等你的题已收起")
-        if starts and close_open_launches(ctx, chat, getattr(self.env, "messenger", None),
-                                          stop_note(state, chat, chat == self.runtime.access.owner_space())):
+        if cleared.launches:
             said.append("没开工的启动卡已收掉")
-        # What would wake it later goes with the stop, as the butler's topic_stop and the lead's project_topic_stop take it
-        # (app/project/project_tools.py put_off, T990): with it left, the owner's stop on the page was undone by a retry.
-        if project_tools.put_off(self.env, app, ctx, chat):
+        if cleared.wakeups:
             said.append("排着的自动重试和到点回来看已撤掉")
-        collab_part = self.collab
-        if hasattr(collab_part, "stop_topic"):
-            collab_part.stop_topic(ctx, chat, topic, by="web")
+        if not said:
+            said.append("已停止该话题的协助交回")
         from covey.app.panels import bg_commands
         from covey.core import topic_repos
         bg_note = bg_commands.remaining_stop_note(

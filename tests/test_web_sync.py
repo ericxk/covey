@@ -238,7 +238,9 @@ class WebCase(Case):
                                    is_owner=lambda open_id: open_id == "ou_owner"),
             jobs=SimpleNamespace(topic_jobs=lambda topic, chat: self.jobs.get(topic, [])),
         )
-        self.env = SimpleNamespace(state_dir=self.state, runtime=self.runtime, topics=SimpleNamespace(target=self.target))
+        self.app.controls.runtime = self.runtime
+        self.env = SimpleNamespace(state_dir=self.state, runtime=self.runtime, messenger=None, collab=None,
+                                   topics=SimpleNamespace(target=self.target, runtime=self.runtime))
         self.sync = WebSync(self.runtime, self.env)
         self.sync.client.opener = http_upstream.opener(direct=True)
 

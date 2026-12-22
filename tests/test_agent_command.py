@@ -259,10 +259,10 @@ class OpenTest(OpenCase):
         self.send("om_a1", "/agent 提炼下今天的大事")
         topic = self.topic_of("om_a1")
         took = []
-        with mock.patch("covey.app.project.project_clicks.stop_tasks",
-                        side_effect=lambda host, ctx, topics, chat, event_id, by="project": took.append((topics, by)) or 1):
+        with mock.patch("covey.app.project.project_clicks.stop_task",
+                        side_effect=lambda host, ctx, topic, chat, job, event_id, by="project", why="": took.append((topic, by))):
             self.send("om_s1", "/stop", root_id="om_a1", parent_id="om_a1", thread_id="omt_1")
-        self.assertEqual(took, [([topic], "word")])
+        self.assertEqual(took, [(topic, "word")])
         self.assertTrue(any("已停下这个话题里的 1 个任务" in text for text in self.said()))
         self.queued()
         # Nothing running: /stop says so, a bare stop word is an ordinary message of the topic.

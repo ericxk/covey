@@ -293,19 +293,22 @@ class Tracks:
             self.remember_bare(chat, 0, bare, now)
             return False
         if decision.action == route.STOP:
-            self.stop(ctx, app, chat, message, decision, entries)
+            self.stop(ctx, app, chat, message, decision, entries, str(event.get("sender_id") or ""))
         elif decision.action == route.MERGE:
             self.merge(ctx, app, event, chat, message, decision, entries, bare, now)
         else:
             self.start(ctx, app, event, chat, message, decision, bare, now)
         return True
 
-    def stop(self, ctx, app, chat, message, decision, entries) -> None:
-        """The stop word's task stops (app/clicks/task_controls.py: a queued one is cancelled, a running one asked to stop); the
+    def stop(self, ctx, app, chat, message, decision, entries, sender) -> None:
+        """The stop word's task stops (app/clicks/task_controls.py: a queued one is cancelled, a running one asked to stop), and with a
+        running one what waits on its track, when ``sender`` is the owner (app/project/topic_stop.py ``clear``, as his click on its card); the
         message itself starts nothing and reaches no model. A task in a live task runner is stopped there, by the click
         on its card's 停止 forwarded to the runner as the button does (app/runner_ipc.py ``forward_card_action``, as
         app/proxy/proxy.py ``stop_job``): the runner owns the job, and a stop only set in this Bridge's copy of it reached
         nobody (both tasks ran their 90 s on and sent their answers)."""
+        from covey.app.project import topic_stop
+
         entry = next((entry for entry in entries if entry.live.job_id == decision.job_id), None)
         topic = core.track_topic_id(chat, entry.live.track if entry else decision.target or 0)
         move_topic_message(ctx.state_dir, topic, chat, message)
@@ -320,10 +323,14 @@ class Tracks:
             action["guess"] = "1"  # It quoted no task: the newest stopped, its reply says how to go on.
         click = {"chat_id": chat, "message_id": message, "event_id": f"track-stop-{message}",
                  "operator_id": self.runtime.owner_open_id or "", "action_value": action}
+        clears = self.runtime.access.is_owner(sender) and topic_stop.stops_topic(self.runtime, topic, chat, decision.job_id)
         if job is not None and runner_ipc.forward_card_action(self.runtime, stop_ctx, click, action):
             self.runtime.log(f"track stop job=#{decision.job_id} sent to its task runner")
-            return
-        app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message, others=others)
+        else:
+            app.controls.cancel_reply_job_from_card(stop_ctx, action, chat, message, others=others)
+        if clears:
+            env = self.main.topics.env
+            topic_stop.clear(env, app, stop_ctx, chat, by="word", **topic_stop.words(env, chat))
 
     def merge(self, ctx, app, event, chat, message, decision, entries, bare, now) -> None:
         """A supplement to the task (or, when it waits for one, its answer: the usual continuation). The task that ended

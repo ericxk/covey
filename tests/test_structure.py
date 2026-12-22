@@ -2779,6 +2779,35 @@ CODE_TASTE_ALLOWLIST = REPO / "tests" / "golden" / "code_taste_allowlist.json"
 DEV_ID_RE = re.compile(r"(?<![A-Za-z0-9_])(?:T\d{3,4}|WAVE\d+|W\d-[A-Z0-9]|P[01]-\d+)(?![A-Za-z0-9_])")
 
 
+class TopicStopTest(unittest.TestCase):
+    """A topic's stop has one body (app/project/topic_stop.py): the page's stop put six things away, a card's 停止 none of them, as each
+    entry called the steps it knew of. What puts the waiting things of a stopped topic away is called there; elsewhere only by what
+    is no stop of a topic."""
+
+    ELSEWHERE = {
+        "close_open_launches": {"app/butler/butler_topics.py"},  # A topic started over with another request.
+        "put_off": {"app/binding_switch.py"},  # 停止本轮并切换: the retries alone, its 到点回来看 stays.
+        "retire_open_questions": {
+            "app/binding.py", "app/launch/rewind.py", "app/project/project_end.py",  # A switch, a frozen topic; 回退; a project's end.
+            "app/project/project_tools.py"},  # One question its lead takes back.
+    }
+
+    def test_only_the_one_stop_puts_away_what_waits_in_a_topic(self):
+        found = {name: set() for name in self.ELSEWHERE}
+        for path in sorted((PACKAGE / "app").rglob("*.py")):
+            source = read(path)
+            if not any(name in source for name in found):
+                continue
+            for node in walk(parse(source)):
+                if isinstance(node, ast.Call):
+                    called = getattr(node.func, "attr", "") or getattr(node.func, "id", "")
+                    if called in found:
+                        found[called].add(path.relative_to(PACKAGE).as_posix())
+        for name, allowed in self.ELSEWHERE.items():
+            self.assertEqual(found[name], allowed | {"app/project/topic_stop.py"},
+                             f"停止一个话题走 app/project/topic_stop.py 的 stop 或 clear，别在入口里单独调 {name}")
+
+
 class CodeTasteGuardTest(unittest.TestCase):
     """Shrink-only structural guards backed by tests/golden/code_taste_allowlist.json:
     no new internal dev IDs in production comments/docstrings, no new single-call <=3-line top-level private helpers,

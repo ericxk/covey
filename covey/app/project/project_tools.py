@@ -769,42 +769,15 @@ STOP_NOTE = "负责人按用户的意思停了这个话题"
 
 
 def stop_topic(env, app, ctx, chat, request, *, by, reason, note) -> tuple:
-    """(tasks asked to stop, questions or waiting turns put away, launch cards closed, wake-ups to come taken back) of stopping
-    the topic of ``ctx`` for the owner: its queued and running tasks
-    (app/project/project_clicks.py ``stop_tasks``, forwarded to the task runner as a stop on the card is, ``by`` who stopped them:
-    core/jobs.py STOP_SOURCES), then the question it waits on and its waiting turn, as a switch of configuration voids them
-    (app/binding.py ``retire_open_questions``, here ``cancelled`` for ``reason`` with ``note`` and the call's ``why``, which
-    the stopped tasks' records keep too: ``cancel_why``), then
-    its launch cards not started yet, then what would wake it later (``put_off``). A project's lead (``project_topic_stop``)
-    and the butler (app/butler/butler_tools.py topic_stop) stop a topic so. No lock is held across a call."""
-    from covey.app import binding
-    from covey.app.project import project_clicks
-    from covey.app.launch.launch import close_open_launches
-    from covey.core.store import directory_store
+    """(tasks asked to stop, app/project/topic_stop.py ``Cleared``) of the call ``request`` that stops the topic of ``ctx`` for the owner, with
+    the call's ``why`` in the stopped tasks' records (core/jobs.py ``cancel_why``: the top level's relay of a lead's stop and the 看板 say
+    it, app/butler/relay_stops.py, core/board_read.py ended_line) and on the cards put away. A project's lead
+    (``project_topic_stop``) and the butler (app/butler/butler_tools.py topic_stop) stop a topic so."""
+    from covey.app.project import topic_stop
 
-    topic = ctx.topic_id
-    why = " ".join(str(request.args.get("why") or "").split())
-    if len(why) > limits.STOP_WHY_CHARS:
-        why = why[:limits.STOP_WHY_CHARS - 1] + "…"
-    # The why goes into the stopped tasks' records too (core/jobs.py cancel_why): the top level's relay of a lead's stop and
-    # the 看板 say it (app/butler/relay_stops.py, core/board_read.py ended_line).
-    stopped = project_clicks.stop_tasks(app.controls, ctx, [topic], chat, f"{reason.replace('_', '-')}-{request.id}", by=by,
-                                        why=why)
-    # What is put away is counted first (retire_open_questions returns nothing): an idle topic has none, and says so.
-    asks = sum(1 for _, row in directory_store(ctx.state_dir / "questions").query(topic_id=topic, chat_id=chat)
-               if row.get("status") in binding.OPEN_FOR_THE_OWNER)
-    waiting = sum(1 for _, row in directory_store(ctx.state_dir / "jobs").query(topic_id=topic, chat_id=chat)
-                  if row.get("status") == "waiting_user" and row.get("key"))
-    retired = max(asks, waiting)
-    binding.retire_open_questions(env.topics, app, ctx, chat, reason=reason, job_status="cancelled", by=by,
-                                  message=note + (f"：{why}" if why else ""))
-    collab_part = getattr(env, "collab", None)
-    if collab_part is not None and hasattr(collab_part, "stop_topic"):
-        collab_part.stop_topic(ctx, chat, topic, by=by)
-    return stopped, retired, close_open_launches(ctx, chat, getattr(env, "messenger", None), note), put_off(env, app, ctx, chat)
-
-
-from covey.app.binding_switch import put_off  # noqa: F401 - re-exported for web_ops and callers
+    why = cut(request.args.get("why"), limits.STOP_WHY_CHARS)
+    return topic_stop.stop(env, app, ctx, chat, by=by, reason=reason, note=note + (f"：{why}" if why else ""),
+                           event_id=f"{reason.replace('_', '-')}-{request.id}", why=why)
 
 
 def project_topic_stop(env, request):
@@ -824,12 +797,13 @@ def project_topic_stop(env, request):
         return reply(False, f"{label} 不是这个专项的话题，不能从这里停它。")
     if desk_state.effective_custody(env.state_dir, topic) == desk_state.CUSTODY_OWNER:
         return reply(False, custody.OWNER_DRIVEN_STOP_REFUSAL.format(label=label), refused="owner_driven")
-    stopped, retired, launches, later = stop_topic(env, app, ctx, chat, request, by="lead", reason="lead_stop", note=STOP_NOTE)
+    stopped, cleared = stop_topic(env, app, ctx, chat, request, by="lead", reason="lead_stop", note=STOP_NOTE)
+    launches, later = cleared.launches, cleared.wakeups
     acted(env, pid, request, "stop")
     lead_thread.handed(env, pid, request, topic, "stop")
     cards = (f"，没开工的启动卡收掉 {launches} 张" if launches else "") + (f"，排着的自动重试取消 {later} 个" if later else "")
     return reply(True, f"已停掉 {label}：请 {stopped} 个任务停下（在跑的命令可能要过一会儿才停），等用户回答的问题已收掉{cards}；"
-                 "它仍记在专项里、算结束。要接着做，用 project_topic_send。", stopped=stopped, retired=retired, launches=launches,
+                 "它仍记在专项里、算结束。要接着做，用 project_topic_send。", stopped=stopped, retired=cleared.questions, launches=launches,
                  later=later, topic_id=topic)
 
 

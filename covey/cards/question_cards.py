@@ -207,6 +207,8 @@ CANCEL_REASONS = {"switched": "话题已换配置，直接在话题里回复新�
                   "stale": STALE_NOTE, "lead_stop": "负责人按你的意思停了这个话题",
                   "web_stop": "你在网页上停了这个话题", "butler_stop": "管家按你的意思停了这个话题",
                   "web_stop_group": "在网页上停了这个话题",  # A group's topic (docs/web.md 数据约定 v61): the group reads it; BY_LINE names who.
+                  # Stopped in Feishu, by a card's 停止 or a stop word (app/project/topic_stop.py); a group's card names who (BY_LINE).
+                  "owner_stop": "你停了这个话题", "owner_stop_group": "停了这个话题",
                   # A project's end puts away what its lead asked (app/project/project_end.py); the lead closes one settled elsewhere.
                   "project_done": "专项已做完，问题自动收起", "project_cancelled": "专项已结束，问题自动收起",
                   "project_merged": "专项已并进别的专项，问题自动收起",

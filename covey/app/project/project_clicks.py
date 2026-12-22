@@ -201,9 +201,9 @@ def stop_task(host, ctx, topic, chat, job, event_id, by="project", why="") -> No
     action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(job.job_id), "message_id": job.message_id, "by": by,
               **({"why": why} if why else {})}
     click = {"chat_id": chat, "message_id": message, "event_id": event_id,
-             "operator_id": host.runtime.owner_open_id or "", "action_value": action}
+             "operator_id": host.runtime.access.owner_id(), "action_value": action}
     if runner_ipc.forward_card_action(host.runtime, target, click, action):
-        host.runtime.log(f"project stop job=#{job.job_id} sent to its task runner")
+        host.runtime.log(f"stop ({by}) job=#{job.job_id} sent to its task runner")
         return
     host.cancel_reply_job_from_card(target, action, chat, event_id)
 

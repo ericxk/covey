@@ -28,7 +28,7 @@ class V34Case(WebCase):
         self.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
         self.open = {}  # topic -> its open jobs (the project's lead and members)
         self.app.controls.runtime = SimpleNamespace(jobs=SimpleNamespace(open_in_topic=lambda topic, chat: self.open.get(topic, [])),
-                                                    owner_open_id="ou_owner", log=self.logs.append)
+                                                    access=self.runtime.access, log=self.logs.append)
         self.app.controls.messenger = object()
         self.env.topics.apps = {"claude": self.app}
         patch = mock.patch.object(runner_ipc, "forward_card_action", return_value=False)

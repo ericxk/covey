@@ -244,6 +244,7 @@
 | `app/project/tidy_web.py` | 整理专项 on the web page |
 | `app/project/tidy_words.py` | The words and rows 整理专项 draws a topic with |
 | `app/project/topic_promote.py` | 转成专项提醒: an ordinary topic that grew big or into several lines in its own thread is offered, once, a card … |
+| `app/project/topic_stop.py` | Stopping a topic: the one way the web page's 停止, a card's 停止 (the task's own or its 派发卡's), a stop word, the … |
 | `app/project/triage.py` | 专项的问题分流 |
 | `app/project/triage_view.py` | The questions held for a project's lead, as the lead reads them |
 
@@ -339,6 +340,7 @@
 | `app/web/web_browser.py` | 网页签 at the Bridge: what the web page needs of the 常驻浏览器 to show a topic's page and let the owner drive it, in … |
 | `app/web/web_catalog.py` | 话题索引: one `catalog` row a topic for the page's list of every topic and its search |
 | `app/web/web_collect.py` | 网页工作台同步的收集: `Collector` reads the records of the owner's chat and makes the items (topics, turns, questions … |
+| `app/web/web_ends.py` | The page told that a task stopped or ended, from memory |
 | `app/web/web_files.py` | 网页上传的附件 |
 | `app/web/web_group_ops.py` | 分组和侧栏偏好的网页操作: the owner's groups of topics |
 | `app/web/web_history_search.py` | 搜更早的对话: the page's search over the words of every turn this machine keeps, for what the page's own database … |

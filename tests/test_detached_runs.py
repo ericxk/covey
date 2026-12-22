@@ -1752,6 +1752,30 @@ class BridgeSideTests(UnifiedCase):
         self.assertEqual((record["status"], record["delivery_state"]), ("answered", "done"))
         self.assertEqual(json.loads((folder / ("a" * 16 + ".json")).read_text())["delivery_state"], "done")
 
+    def test_a_restart_reads_only_the_tasks_a_question_may_still_need(self):
+        """The recovery read every job record, 21 s of a restart with 18,700 of them, before the task runners were adopted."""
+        from covey.core import store as store_module
+        app, ctx, _, _ = self.running_job(runner=False, status="done")
+        state, folder = ctx.state_dir, ctx.state_dir / "questions"
+        folder.mkdir(exist_ok=True)
+        for number in range(20, 40):
+            upsert_job_record(state, f"old-{number}", job_id=number, topic_id=ctx.topic_id, chat_id="chat", status="done", backend=app.spec.name)
+        token = "a" * 16
+        upsert_job_record(state, "answer-" + token, job_id=41, topic_id=ctx.topic_id, chat_id="chat", message_id="answer-" + token,
+                          status="done", backend=app.spec.name)
+        (folder / (token + ".json")).write_text(json.dumps({
+            "token": token, "job_key": "task-7", "job_id": 7, "topic_id": ctx.topic_id, "chat_id": "chat",
+            "status": "answered", "continuation_job_id": 41, "delivery_state": "running", "questions": []}))
+        store_module.directory_store(state / "jobs").query()
+        self.assertTrue(store_module.directory_store(state / "jobs").save_index(every=0))
+        read, real = [], store_module.JsonDirectoryStore._read
+        with mock.patch.dict(store_module._stores, clear=True), \
+                mock.patch.object(store_module.JsonDirectoryStore, "_read",
+                                  lambda self, file: (read.append(file.name) if file.parent.name == "jobs" else None) or real(self, file)):
+            recover_question_delivery(self.ctx, [a.questions for a in self.app.apps.values()], self.app.runtime.log)
+        self.assertEqual(json.loads((folder / (token + ".json")).read_text())["delivery_state"], "done")  # As its follow-up ended.
+        self.assertEqual([name for name in read if name.startswith("old-")], [])
+
     def test_a_restart_leaves_the_questions_of_a_live_runner_alone(self):
         app, ctx, directory, _ = self.running_job()
         upsert_job_record(ctx.state_dir, "gone", job_id=8, topic_id=ctx.topic_id, chat_id="chat", status="running",

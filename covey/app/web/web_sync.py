@@ -56,6 +56,7 @@ from covey.app.web import (web_catalog, web_files, web_images, web_ledger, web_m
                            web_quota, web_switch, web_turns)
 from covey.app.web.web_browser import WebBrowser
 from covey.app.web.web_collect import Collector, Shared, autonomy_fields, bound_model, owner_question, topic_view
+from covey.app.web.web_ends import TurnEnds
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.core import state_adapter
 from covey.app.web.web_push_client import Client, SmoothPacer, WebError
@@ -164,10 +165,11 @@ REREAD_BACKOFF_MAX = 600.0
 REREAD_MAX_LEFT = 2
 PACED = ("push",)  # The loops whose step times are logged by loop(); a touch logs its own (from its wake, not its wait).
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
+# Not a stop: built whole before the ack it held the topic's next operation up 11 s (2026-12-22); web_ends.py says what it did.
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "quota_account",
               "schedule_save", "schedule_remove", "sidebar_prefs")
 PATCHES = ("seen", "mark_unseen", "topic_desk", "topic_custody", "dismiss", "topic_pin", "topic_rename", "topic_move",
-           "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "stop", "topic_autonomy",
+           "revisit_cancel", "bg_stop", "owner_send_act", "switch", "queue_edit", "recover", "topic_autonomy",
            "branch_merge")
 # Metadata-only topic operations: patched from topic.json + small metadata files without rebuilding turns.
 LIGHT_TOPIC_PATCHES = frozenset({"topic_pin", "seen", "mark_unseen", "topic_desk", "topic_rename", "switch", "dismiss", "topic_autonomy"})
@@ -473,6 +475,7 @@ class WebSync:
         self.ack_items, self.ack_probe_at, self.bundle_local = None, 0.0, threading.local()
         self.plugin_ack_pacer = SmoothPacer(PLUGIN_ACK_MIN_GAP)
         self.topic_items = {}  # topic id -> the topic item last posted (its ``sent`` rev): what ``patch_topic`` changes a field of.
+        self.ends = TurnEnds(self)  # A task's stop or end on the page at once, from memory (app/web/web_ends.py): its own thread.
         self.touch_marks = {}  # topic id -> (kind, seq, monotonic time) of the operation whose touch is due: its touch logs how long it took.
         # topic id -> (kind, seq, monotonic time it was done, seconds its follow-ups took): the touch after them logs ``next=``.
         self.next_marks = {}
@@ -1012,6 +1015,7 @@ class WebSync:
                             self.sent_ver_at[name] = now_mono
                             self.ver_clock.raise_floor(dv)
                 if gone:
+                    self.ends.gone(gone)
                     for name in [name for name in sent if name[0] == "turn" and name[1].split(":", 1)[0] in gone]:
                         sent.pop(name, None)
                 for name, (each, whose, _ver) in list(self.backlog.items()):  # Nothing of a topic deleted goes after it.
@@ -1114,6 +1118,8 @@ class WebSync:
             self.sent_changed = True
             if each["type"] == "topic":
                 self.topic_items[each["key"]] = each
+            elif each["type"] == "turn":
+                self.ends.posted(each)
             queued = self.backlog.get(name)
             if queued is not None and (queued[0] is each or (ver and queued[2] <= ver)):
                 del self.backlog[name]

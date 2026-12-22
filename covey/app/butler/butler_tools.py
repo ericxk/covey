@@ -965,8 +965,8 @@ def topic_stop(env, request):
         where = f"专项「{record.get('name')}」（{member.id}）" if record.get("name") else f"专项 {member.id}"
         return reply(False, f"{name} 是{where}的话题，管家不直接停它：用 project_send 交给那个专项的负责人，写明停 {name}；"
                             "负责人会停掉它的任务、收掉它等用户回答的问题。", project_id=member.id)
-    stopped, retired, launches, later = project_tools.stop_topic(env, app, ctx, chat, request, by="word",
-                                                                 reason="butler_stop", note=STOP_NOTE)
+    stopped, cleared = project_tools.stop_topic(env, app, ctx, chat, request, by="word", reason="butler_stop", note=STOP_NOTE)
+    retired, launches, later = cleared.questions, cleared.launches, cleared.wakeups
     data = {"topic_id": topic, "stopped": stopped, "retired": retired, "launches": launches, "later": later}
     if not (stopped or retired or launches or later):
         return done(path, record, reply(True, f"{name} 目前没有在跑的任务、等用户回答的问题、没开工的启动卡或排着的自动重试、到点回来看，"
