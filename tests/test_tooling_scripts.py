@@ -1257,7 +1257,7 @@ class CrossReleaseTests(unittest.TestCase):
             events = [{"what": "backend.cancelled"}, {"what": "feishu.send_message", "text": "已停止"}]
             runner_log = ["[2026-11-05T10:00:00] timing flow=runner journal=jobs:3", "[2026-11-05T10:00:01] job ended"]
             # Each run has a state directory of its own, and its task log a directory named after that.
-            log_path = f"/home/u/.local/state/covey/logs/{hashlib.md5(scenario.encode()).hexdigest()[:24]}/runs/task.log"
+            log_path = f"/home/user/.local/state/covey/logs/{hashlib.md5(scenario.encode()).hexdigest()[:24]}/runs/task.log"
             start = {"code": bridge, "log": ["task runner done job=#7", "timing flow=x"], "feishu": [],
                      "facts": {"runner_json": {"release": runner, "pid": 1, "log_path": log_path}, "exit": {"status": "finished"},
                                "runner_events": events, "runner_log": runner_log, **facts}}
