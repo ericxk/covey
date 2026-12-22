@@ -22,9 +22,7 @@ import { toast } from 'sonner';
 import type {
   AccountEntity,
   CheckpointEntity,
-  ProjectEntity,
   QuestionEntity,
-  TimerEntity,
   TopicEntity,
   TurnEntity,
   TurnStepEntity,
@@ -65,10 +63,6 @@ import {
 } from './composerAttachments';
 import {
   applyTriggerInsertion,
-  buildAtCandidates,
-  buildCompactCommandText,
-  buildHashCandidates,
-  buildSlashCommands,
   detectComposerTrigger,
   hashCandidateToAttachment,
   isDirectStopCommand,
@@ -78,6 +72,7 @@ import {
   type AutonomyModeKey,
   type ComposerTriggerMatch,
   type HashCandidateItem,
+  type SlashCommandContext,
   type SlashCommandItem,
   type TriPanelTab,
 } from './composerP1Logic';
@@ -88,8 +83,9 @@ import {
   ComposerAutonomyPanel,
   ComposerContextPanel,
   ComposerPlusPanel,
-  ComposerTriPanel,
+  ConnectedComposerTriPanel,
   ContextRingSvg,
+  type TriPanelKeyboardHandle,
 } from './ComposerP1Panels';
 import './composer.css';
 
@@ -99,10 +95,6 @@ export interface TopicComposerProps {
   projectTitle?: string | null;
   accounts: readonly AccountEntity[];
   turns: readonly TurnEntity[];
-  allTopics?: readonly TopicEntity[];
-  projects?: readonly ProjectEntity[];
-  activeRuns?: readonly TurnEntity[];
-  timers?: readonly TimerEntity[];
   questions?: readonly QuestionEntity[];
   checkpoints?: readonly CheckpointEntity[];
   turnSteps?: readonly TurnStepEntity[];
@@ -129,10 +121,6 @@ export interface TopicComposerProps {
 type OpenOverlay = null | 'plus' | 'tri' | 'autonomy' | 'harness' | 'model' | 'context';
 type ModelPanelView = 'effort' | 'list';
 
-const EMPTY_TOPICS: readonly TopicEntity[] = Object.freeze([]);
-const EMPTY_PROJECTS: readonly ProjectEntity[] = Object.freeze([]);
-const EMPTY_TURNS: readonly TurnEntity[] = Object.freeze([]);
-const EMPTY_TIMERS: readonly TimerEntity[] = Object.freeze([]);
 const EMPTY_QUESTIONS: readonly QuestionEntity[] = Object.freeze([]);
 const EMPTY_CHECKPOINTS: readonly CheckpointEntity[] = Object.freeze([]);
 const EMPTY_STEPS: readonly TurnStepEntity[] = Object.freeze([]);
@@ -244,10 +232,6 @@ export function TopicComposer({
   projectTitle,
   accounts,
   turns,
-  allTopics = EMPTY_TOPICS,
-  projects = EMPTY_PROJECTS,
-  activeRuns = EMPTY_TURNS,
-  timers = EMPTY_TIMERS,
   questions = EMPTY_QUESTIONS,
   checkpoints = EMPTY_CHECKPOINTS,
   turnSteps = EMPTY_STEPS,
@@ -286,13 +270,12 @@ export function TopicComposer({
   const [holdingAuto, setHoldingAuto] = React.useState(false);
   const [draggingFiles, setDraggingFiles] = React.useState(false);
 
-  // @ / # 三合一面板与内联 /compact 状态
+  // @ / # 三合一面板状态（数据订阅延迟到面板打开时在 ConnectedComposerTriPanel 内挂载）
   const [triTab, setTriTab] = React.useState<TriPanelTab>('at');
   const [triTrigger, setTriTrigger] = React.useState<ComposerTriggerMatch | null>(null);
   const [triManualQuery, setTriManualQuery] = React.useState('');
-  const [triActiveIndex, setTriActiveIndex] = React.useState(0);
   const [dismissedTriggerKey, setDismissedTriggerKey] = React.useState<string | null>(null);
-  const [compactFocusNote, setCompactFocusNote] = React.useState('');
+  const triKeyboardRef = React.useRef<TriPanelKeyboardHandle | null>(null);
 
   // 本页预览态仅存内存，换话题或刷新页面立即回到真实值，绝不写 localStorage
   const [previewHarnessId, setPreviewHarnessId] = React.useState<string | null>(null);
@@ -319,9 +302,7 @@ export function TopicComposer({
     setMobileExpanded(false);
     setTriTrigger(null);
     setTriManualQuery('');
-    setTriActiveIndex(0);
     setDismissedTriggerKey(null);
-    setCompactFocusNote('');
     setPreviewHarnessId(null);
     setPreviewModelId(null);
     setPreviewEffortIdx(null);
@@ -433,8 +414,6 @@ export function TopicComposer({
         setModelQuery('');
       } else if (which === 'harness') {
         setHarnessQuery('');
-      } else if (which === 'tri') {
-        setTriActiveIndex(0);
       }
       setOpenPop(which);
       return;
@@ -454,7 +433,6 @@ export function TopicComposer({
     setTriTrigger(null);
     setTriManualQuery('');
     setTriTab(tab);
-    setTriActiveIndex(0);
     setOpenPop('tri');
   }, []);
 
@@ -560,15 +538,22 @@ export function TopicComposer({
     [startUploadForItem, topicId],
   );
 
-  // ── 文本发送、/stop 直达真实停任务、/compact 发送 ──────────────────────────
+  // ── 文本发送与 /stop 直达真实停任务 ──────────────────────────────────────────
   const submitDraft = async (mode: 'normal' | 'steer' | 'queue'): Promise<void> => {
     const originTopicId = topicId;
     const rawSnapshot = inputText;
     const attSnapshot = topicAttachmentStore.get(originTopicId);
     if (sending || recallingBusy) return;
 
-    // 普通话题直接输入 /stop 时拦截并走真实 stop 写操作，避免当普通文本发给模型
-    if (attSnapshot.length === 0 && isDirectStopCommand(rawSnapshot)) {
+    // 发出前收起可能仍打开的 @ / # 面板（例如无匹配项直接回车发送）
+    if (openPop === 'tri') {
+      setOpenPop(null);
+      setTriTrigger(null);
+      setTriManualQuery('');
+    }
+
+    // 普通话题直接输入 /stop 时一律拦截并走真实 stop 写操作（即使带引用标签也不当普通文本发出）
+    if (isDirectStopCommand(rawSnapshot)) {
       if (!hasRunning) {
         toast.info('当前没有正在运行的任务');
         return;
@@ -584,6 +569,7 @@ export function TopicComposer({
       const ok = await onStop();
       if (ok) {
         topicDraftStore.clearIfUnchanged(originTopicId, rawSnapshot);
+        setDismissedTriggerKey(null);
       }
       return;
     }
@@ -599,31 +585,17 @@ export function TopicComposer({
     const delivery = hasRunning ? (mode === 'queue' ? 'queue' : 'steer') : undefined;
     const ok = await onSend(originTopicId, composed.text, delivery);
     if (!ok) return;
+    setDismissedTriggerKey(null);
     const clearedText = topicDraftStore.clearIfUnchanged(originTopicId, rawSnapshot);
-    const clearedAtt =
-      attSnapshot.length === 0
-        ? true
-        : topicAttachmentStore.clearIfIdsMatch(
-            originTopicId,
-            attSnapshot.map((a) => a.id),
-          );
-    if (clearedAtt) {
-      for (const a of attSnapshot) fileObjectsRef.current.delete(a.id);
+    if (attSnapshot.length > 0) {
+      const sentIds = attSnapshot.map((a) => a.id);
+      topicAttachmentStore.removeByIds(originTopicId, sentIds);
+      for (const id of sentIds) fileObjectsRef.current.delete(id);
     }
-    if (clearedText && clearedAtt && isMobile && activeTopicIdRef.current === originTopicId) {
+    const remainingAtt = topicAttachmentStore.get(originTopicId);
+    if (clearedText && remainingAtt.length === 0 && isMobile && activeTopicIdRef.current === originTopicId) {
       setMobileExpanded(false);
     }
-  };
-
-  const handleSendCompact = async (): Promise<void> => {
-    if (sending || recallingBusy) return;
-    const cmdText = buildCompactCommandText(compactFocusNote);
-    const delivery = hasRunning ? 'queue' : undefined;
-    const ok = await onSend(topicId, cmdText, delivery);
-    if (!ok) return;
-    setCompactFocusNote('');
-    setOpenPop(null);
-    toast.success(hasRunning ? '已排队发送 /compact 指令' : '已发送 /compact 指令');
   };
 
   const handleHoldAuto = async (token: string): Promise<void> => {
@@ -664,31 +636,23 @@ export function TopicComposer({
   const activeTriQuery = triTrigger ? triTrigger.query : triManualQuery;
   const modelLabel = displayModel ? displayModel.name : '沿用当前配置';
 
-  const slashItems = React.useMemo(
-    () =>
-      buildSlashCommands(
-        {
-          effortValue: activeEffort ? activeEffort.label : '沿用当前',
-          effortIsPreview: previewEffortIdx !== null && previewEffortIdx !== observedEffortIdx,
-          modelValue: modelLabel,
-          modelIsPreview: Boolean(previewModelId && previewModelId !== catalog.latestObservedModel?.id),
-          harnessValue: displayHarness ? displayHarness.name : '默认 Harness',
-          harnessIsPreview: Boolean(previewHarness),
-          contextValue: contextView.state === 'unavailable' ? '暂未上报' : contextView.barLabel,
-          hasRunning,
-          isStopping,
-          canStop,
-          runningJobId,
-        },
-        triTab === 'slash' ? activeTriQuery : '',
-      ),
+  const slashContext = React.useMemo<SlashCommandContext>(
+    () => ({
+      effortValue: activeEffort ? activeEffort.label : '沿用当前',
+      effortIsPreview: previewEffortIdx !== null && previewEffortIdx !== observedEffortIdx,
+      modelValue: modelLabel,
+      modelIsPreview: Boolean(previewModelId && previewModelId !== catalog.latestObservedModel?.id),
+      harnessValue: displayHarness ? displayHarness.name : '默认 Harness',
+      harnessIsPreview: Boolean(previewHarness),
+      hasRunning,
+      isStopping,
+      canStop,
+      runningJobId,
+    }),
     [
       activeEffort,
-      activeTriQuery,
       canStop,
       catalog.latestObservedModel?.id,
-      contextView.barLabel,
-      contextView.state,
       displayHarness,
       hasRunning,
       isStopping,
@@ -698,40 +662,8 @@ export function TopicComposer({
       previewHarness,
       previewModelId,
       runningJobId,
-      triTab,
     ],
   );
-
-  const atItems = React.useMemo(
-    () =>
-      buildAtCandidates({
-        currentTopicId: topicId,
-        topics: allTopics.length > 0 ? allTopics : topic ? [topic] : EMPTY_TOPICS,
-        activeRuns,
-        checkpoints,
-        timers,
-        projects,
-        query: triTab === 'at' ? activeTriQuery : '',
-      }),
-    [activeRuns, activeTriQuery, allTopics, checkpoints, projects, timers, topic, topicId, triTab],
-  );
-
-  const hashItems = React.useMemo(
-    () =>
-      buildHashCandidates({
-        topic,
-        turns,
-        checkpoints,
-        turnSteps,
-        query: triTab === 'hash' ? activeTriQuery : '',
-      }),
-    [activeTriQuery, checkpoints, topic, triTab, turnSteps, turns],
-  );
-
-  const currentTriLength =
-    triTab === 'slash' ? slashItems.length : triTab === 'at' ? atItems.length : hashItems.length;
-  const safeTriIndex =
-    currentTriLength === 0 ? -1 : Math.min(triActiveIndex, currentTriLength - 1);
 
   const focusTextareaAt = React.useCallback((cursorPos?: number) => {
     requestAnimationFrame(() => {
@@ -783,6 +715,13 @@ export function TopicComposer({
 
   const handleSelectSlash = React.useCallback(
     (item: SlashCommandItem) => {
+      if (item.id === 'stop' && item.disabled) {
+        setTriTrigger(null);
+        setTriManualQuery('');
+        setOpenPop(null);
+        toast.info(isStopping ? '当前任务正在停止中' : '当前没有正在运行的任务');
+        return;
+      }
       if (item.disabled) return;
       if (triTrigger) {
         const { nextText } = applyTriggerInsertion(inputText, triTrigger, '');
@@ -808,14 +747,6 @@ export function TopicComposer({
         setOpenPop('harness');
         return;
       }
-      if (item.id === 'compact') {
-        setOpenPop('context');
-        requestAnimationFrame(() => {
-          const el = document.querySelector<HTMLInputElement>('[data-compact-focus-input="true"]');
-          el?.focus();
-        });
-        return;
-      }
       // /stop：直接触发真实 stop 写操作
       setOpenPop(null);
       if (hasRunning && canStop && !isStopping) {
@@ -832,6 +763,18 @@ export function TopicComposer({
     const cursor = e.target.selectionStart ?? nextVal.length;
     setInputText(nextVal);
 
+    if (!nextVal) {
+      if (dismissedTriggerKey !== null) setDismissedTriggerKey(null);
+      if (openPop === 'tri' && triTrigger !== null) {
+        setTriTrigger(null);
+        setOpenPop(null);
+      }
+      return;
+    }
+
+    // 手机端触屏直接打字（如 #12、@xiaowang、/mnt/a/b.log）不自动弹模态抽屉抢焦点，仅保留 + 菜单入口
+    if (isMobile) return;
+
     const match = detectComposerTrigger(nextVal, cursor);
     if (match) {
       const key = `${match.start}:${match.triggerChar}`;
@@ -839,7 +782,6 @@ export function TopicComposer({
         setTriTrigger(match);
         setTriManualQuery('');
         setTriTab(match.tab);
-        setTriActiveIndex(0);
         setOpenPop('tri');
       }
     } else {
@@ -867,7 +809,7 @@ export function TopicComposer({
   const plusPanel = (
     <ComposerPlusPanel
       contextLabel={contextView.barLabel}
-      autonomyShortLabel={autonomyView.spec.shortLabel}
+      autonomyShortLabel={autonomyView.shortLabel}
       autonomyMode={autonomyView.displayMode}
       oldPageUrl={oldPageUrl}
       onPickImage={() => {
@@ -884,45 +826,34 @@ export function TopicComposer({
     />
   );
 
-  const triPanel = (
-    <ComposerTriPanel
-      tab={triTab}
-      query={activeTriQuery}
-      showSearchInput={triTrigger === null}
-      activeIndex={safeTriIndex}
-      atItems={atItems}
-      slashItems={slashItems}
-      hashItems={hashItems}
-      oldPageUrl={oldPageUrl}
-      onTabChange={(nextTab) => {
-        setTriTab(nextTab);
-        setTriActiveIndex(0);
-      }}
-      onQueryChange={(nextQ) => {
-        setTriManualQuery(nextQ);
-        setTriActiveIndex(0);
-      }}
-      onCompositionStart={ime.onCompositionStart}
-      onCompositionEnd={ime.onCompositionEnd}
-      onHoverIndex={setTriActiveIndex}
-      onSelectAt={handleSelectAt}
-      onSelectSlash={handleSelectSlash}
-      onSelectHash={handleSelectHash}
-    />
-  );
+  const triPanel =
+    openPop === 'tri' ? (
+      <ConnectedComposerTriPanel
+        topicId={topicId}
+        topic={topic}
+        turns={turns}
+        topicCheckpoints={checkpoints}
+        turnSteps={turnSteps}
+        slashContext={slashContext}
+        tab={triTab}
+        query={activeTriQuery}
+        showSearchInput={triTrigger === null}
+        oldPageUrl={oldPageUrl}
+        keyboardHandleRef={triKeyboardRef}
+        onTabChange={setTriTab}
+        onQueryChange={setTriManualQuery}
+        onCompositionStart={ime.onCompositionStart}
+        onCompositionEnd={ime.onCompositionEnd}
+        onSelectAt={handleSelectAt}
+        onSelectSlash={handleSelectSlash}
+        onSelectHash={handleSelectHash}
+      />
+    ) : null;
 
   const contextPanel = (
     <ComposerContextPanel
       contextView={contextView}
-      focusNote={compactFocusNote}
-      sending={sending}
-      hasRunning={hasRunning}
       oldPageUrl={oldPageUrl}
-      onFocusNoteChange={setCompactFocusNote}
-      onSendCompact={() => void handleSendCompact()}
-      onCompositionStart={ime.onCompositionStart}
-      onCompositionEnd={ime.onCompositionEnd}
-      guardFormEnter={ime.guardFormEnter}
     />
   );
 
@@ -1021,7 +952,6 @@ export function TopicComposer({
           setTriTrigger(null);
           setTriManualQuery('');
           setTriTab('at');
-          setTriActiveIndex(0);
         }
       }}
       className="v2-comp-icon-btn v2-comp-at-btn v2-comp-mob-hide v2-focus v2-hit"
@@ -1034,12 +964,12 @@ export function TopicComposer({
     <button
       type="button"
       data-composer-autonomy-btn="true"
-      data-autonomy-mode={autonomyView.displayMode}
-      data-autonomy-tone={autonomyView.spec.tone}
+      data-autonomy-mode={autonomyView.displayMode ?? 'unreported'}
+      data-autonomy-tone={autonomyView.tone}
       data-open={openPop === 'autonomy' ? 'true' : 'false'}
       data-preview-active={autonomyView.isPreview ? 'true' : 'false'}
-      aria-label={`托管权限模式：${autonomyView.spec.title}${autonomyView.isPreview ? '（预览）' : ''}`}
-      title={`托管权限：${autonomyView.spec.title}${autonomyView.isPreview ? '（本页预览）' : ''}`}
+      aria-label={autonomyView.ariaLabel}
+      title={autonomyView.tooltip}
       onClick={(e) => e.stopPropagation()}
       className="v2-comp-icon-btn v2-comp-autonomy-btn v2-comp-mob-hide v2-focus v2-hit"
     >
@@ -1059,14 +989,14 @@ export function TopicComposer({
       data-open={openPop === 'context' ? 'true' : 'false'}
       aria-label={
         contextView.state === 'full'
-          ? `上下文窗口用量 ${contextView.headerText}，点击打开压缩`
+          ? `上下文窗口用量 ${contextView.headerText}，点击查看详情`
           : contextView.state === 'used_only'
-            ? `上下文已用 ${contextView.barLabel}，点击打开压缩`
-            : '上下文窗口用量暂未上报，点击打开 /compact 压缩'
+            ? `上下文已用 ${contextView.barLabel}，点击查看详情`
+            : '上下文窗口用量暂未上报，点击查看说明'
       }
       title={
         contextView.state === 'unavailable'
-          ? '上下文用量暂未上报（可点开直接发送 /compact）'
+          ? '上下文用量暂未上报（点击查看说明）'
           : `上下文窗口：${contextView.headerText}`
       }
       onClick={(e) => e.stopPropagation()}
@@ -1300,27 +1230,27 @@ export function TopicComposer({
           onKeyDown={(e) => {
             if (ime.isComposing(e)) return;
 
-            // @ / # 三合一面板开启时：↑↓ 选择、Enter 确认、Esc 关闭
+            // @ / # 三合一面板开启时：↑↓ 选择、Enter 确认（无匹配时关闭并照常发送）、Esc 关闭
             if (openPop === 'tri') {
-              if (e.key === 'ArrowDown' && currentTriLength > 0) {
+              if (e.key === 'ArrowDown') {
                 e.preventDefault();
-                setTriActiveIndex((i) => (i + 1) % currentTriLength);
+                triKeyboardRef.current?.move(1);
                 return;
               }
-              if (e.key === 'ArrowUp' && currentTriLength > 0) {
+              if (e.key === 'ArrowUp') {
                 e.preventDefault();
-                setTriActiveIndex((i) => (i - 1 + currentTriLength) % currentTriLength);
+                triKeyboardRef.current?.move(-1);
                 return;
               }
-              if (e.key === 'Enter' && !e.shiftKey && safeTriIndex >= 0) {
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                if (triTab === 'slash' && slashItems[safeTriIndex]) {
-                  handleSelectSlash(slashItems[safeTriIndex]);
-                } else if (triTab === 'at' && atItems[safeTriIndex]) {
-                  handleSelectAt(atItems[safeTriIndex]);
-                } else if (triTab === 'hash' && hashItems[safeTriIndex]) {
-                  handleSelectHash(hashItems[safeTriIndex]);
+                if (triKeyboardRef.current?.selectActive()) {
+                  return;
                 }
+                setTriTrigger(null);
+                setTriManualQuery('');
+                setOpenPop(null);
+                void submitDraft(actionState.sendActionKind);
                 return;
               }
               if (e.key === 'Escape') {
@@ -1441,7 +1371,7 @@ export function TopicComposer({
             <ResponsiveComposerOverlay
               isMobile={isMobile}
               overlayId="context"
-              title="上下文窗口与压缩"
+              title="上下文窗口"
               open={openPop === 'context'}
               onOpenChange={(next) => handleOverlayChange('context', next)}
               trigger={contextTriggerButton}
@@ -1558,8 +1488,7 @@ export function TopicComposer({
           <span>作用域：{projectTitle ? `专项「${projectTitle}」` : '普通话题'}</span>
           <span aria-hidden="true">·</span>
           <span data-subtray-autonomy="true">
-            托管：{autonomyView.spec.shortLabel}
-            {autonomyView.isPreview ? '（预览）' : ''}
+            托管：{autonomyView.subtrayLabel}
           </span>
           {hasAnyPreview ? (
             <>

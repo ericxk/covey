@@ -32,29 +32,46 @@ import {
   Terminal,
   X,
 } from 'lucide-react';
+import type {
+  CheckpointEntity,
+  TopicEntity,
+  TurnEntity,
+  TurnStepEntity,
+} from '@v2/shared';
+import {
+  useActiveRunIds,
+  useAllTopicIds,
+  useProjectIds,
+  useTimerIds,
+} from '@v2/store';
 import { Badge, cn } from '@v2/ui';
+import { useEntitiesByIds } from '../runtime/storeHooks';
 import {
   formatFileSize,
   type ComposerAttachment,
 } from './composerAttachments';
 import {
   AUTONOMY_MODES,
+  buildAtCandidates,
+  buildHashCandidates,
+  buildSlashCommands,
   formatTokenCount,
   type AtCandidateItem,
   type AutonomyModeKey,
   type ContextUsageView,
   type HashCandidateItem,
+  type SlashCommandContext,
   type SlashCommandItem,
   type TopicAutonomyView,
   type TriPanelTab,
 } from './composerP1Logic';
 
-/** 根据真实 5 档托管模式渲染差异化盾牌图标。 */
+/** 根据真实 5 档托管模式渲染差异化盾牌图标（未上报时用中性盾牌）。 */
 export function AutonomyShieldIcon({
   mode,
   className = 'size-4',
 }: {
-  mode: AutonomyModeKey;
+  mode: AutonomyModeKey | null;
   className?: string;
 }): React.ReactElement {
   switch (mode) {
@@ -131,7 +148,7 @@ export function ContextRingSvg({
 export interface ComposerPlusPanelProps {
   contextLabel: string;
   autonomyShortLabel: string;
-  autonomyMode: AutonomyModeKey;
+  autonomyMode: AutonomyModeKey | null;
   oldPageUrl?: string | null;
   onPickImage: () => void;
   onPickFile: () => void;
@@ -242,7 +259,7 @@ export function ComposerPlusPanel({
         <span className="min-w-0 flex-1">
           <span className="block text-[13px] font-semibold text-ink">唤出快捷指令</span>
           <span className="mt-0.5 block truncate text-[11.5px] text-ink-3">
-            /effort、/model、/harness、/compact、/stop
+            /effort、/model、/harness、/stop
           </span>
         </span>
         <span className="v2-comp-kbd">/</span>
@@ -261,9 +278,9 @@ export function ComposerPlusPanel({
             <Minimize2 className="size-4" />
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block text-[13px] font-semibold text-ink">上下文用量与压缩</span>
+            <span className="block text-[13px] font-semibold text-ink">上下文用量</span>
             <span className="mt-0.5 block truncate text-[11.5px] text-ink-3">
-              查看用量并发送 /compact 指令
+              查看当前窗口占比与分段细账
             </span>
           </span>
           <Badge tone="neutral">{contextLabel}</Badge>
@@ -578,32 +595,184 @@ export function ComposerTriPanel({
 }
 
 
-// ── 3. 上下文用量环与内联 /compact 弹层 ────────────────────────────────────────
+export interface TriPanelKeyboardHandle {
+  move: (delta: -1 | 1) => void;
+  selectActive: () => boolean;
+}
+
+export interface ConnectedComposerTriPanelProps {
+  topicId: string;
+  topic: TopicEntity | null | undefined;
+  turns: readonly TurnEntity[];
+  topicCheckpoints: readonly CheckpointEntity[];
+  turnSteps: readonly TurnStepEntity[];
+  slashContext: SlashCommandContext;
+  tab: TriPanelTab;
+  query: string;
+  showSearchInput: boolean;
+  oldPageUrl?: string | null;
+  keyboardHandleRef: React.MutableRefObject<TriPanelKeyboardHandle | null>;
+  onTabChange: (tab: TriPanelTab) => void;
+  onQueryChange: (next: string) => void;
+  onCompositionStart: () => void;
+  onCompositionEnd: () => void;
+  onSelectAt: (item: AtCandidateItem) => void;
+  onSelectSlash: (item: SlashCommandItem) => void;
+  onSelectHash: (item: HashCandidateItem) => void;
+}
+
+/**
+ * 仅在 @ / # 三合一面板打开时挂载的订阅容器：
+ * - 全部话题、专项、运行中任务与长命令订阅全部收口在这里，面板未打开时 TopicPage 与 TopicComposer 零订阅、零重渲染；
+ * - `#` 面板严格只消费本话题轮次的 topicCheckpoints，绝不混入别的话题运行中任务检查点。
+ */
+export function ConnectedComposerTriPanel({
+  topicId,
+  topic,
+  turns,
+  topicCheckpoints,
+  turnSteps,
+  slashContext,
+  tab,
+  query,
+  showSearchInput,
+  oldPageUrl,
+  keyboardHandleRef,
+  onTabChange,
+  onQueryChange,
+  onCompositionStart,
+  onCompositionEnd,
+  onSelectAt,
+  onSelectSlash,
+  onSelectHash,
+}: ConnectedComposerTriPanelProps): React.ReactElement {
+  const allTopicIds = useAllTopicIds();
+  const allTopics = useEntitiesByIds('topic', allTopicIds);
+  const projectIds = useProjectIds();
+  const allProjects = useEntitiesByIds('project', projectIds);
+  const activeRunIds = useActiveRunIds();
+  const allActiveRuns = useEntitiesByIds('turn', activeRunIds);
+  const timerIds = useTimerIds();
+  const allTimers = useEntitiesByIds('timer', timerIds);
+
+  const runJobKeys = React.useMemo(
+    () => Array.from(new Set(allActiveRuns.map((r) => r.job_key).filter(Boolean))),
+    [allActiveRuns],
+  );
+  const runCheckpoints = useEntitiesByIds('checkpoint', runJobKeys);
+
+  const [activeIndex, setActiveIndex] = React.useState(0);
+
+  React.useEffect(() => {
+    setActiveIndex(0);
+  }, [query, tab]);
+
+  const slashItems = React.useMemo(
+    () => buildSlashCommands(slashContext, tab === 'slash' ? query : ''),
+    [query, slashContext, tab],
+  );
+
+  const atItems = React.useMemo(
+    () =>
+      buildAtCandidates({
+        currentTopicId: topicId,
+        topics: allTopics.length > 0 ? allTopics : topic ? [topic] : [],
+        activeRuns: allActiveRuns,
+        checkpoints: runCheckpoints,
+        timers: allTimers,
+        projects: allProjects,
+        query: tab === 'at' ? query : '',
+      }),
+    [allActiveRuns, allProjects, allTimers, allTopics, query, runCheckpoints, tab, topic, topicId],
+  );
+
+  const hashItems = React.useMemo(
+    () =>
+      buildHashCandidates({
+        topic,
+        turns,
+        checkpoints: topicCheckpoints,
+        turnSteps,
+        query: tab === 'hash' ? query : '',
+      }),
+    [query, tab, topic, topicCheckpoints, turnSteps, turns],
+  );
+
+  const currentLen =
+    tab === 'slash' ? slashItems.length : tab === 'at' ? atItems.length : hashItems.length;
+  const safeIdx = currentLen === 0 ? -1 : Math.min(activeIndex, currentLen - 1);
+
+  React.useLayoutEffect(() => {
+    keyboardHandleRef.current = {
+      move(delta) {
+        if (currentLen <= 0) return;
+        setActiveIndex((cur) => (cur + delta + currentLen) % currentLen);
+      },
+      selectActive() {
+        if (safeIdx < 0) return false;
+        if (tab === 'slash' && slashItems[safeIdx]) {
+          onSelectSlash(slashItems[safeIdx]);
+          return true;
+        }
+        if (tab === 'at' && atItems[safeIdx]) {
+          onSelectAt(atItems[safeIdx]);
+          return true;
+        }
+        if (tab === 'hash' && hashItems[safeIdx]) {
+          onSelectHash(hashItems[safeIdx]);
+          return true;
+        }
+        return false;
+      },
+    };
+    return () => {
+      keyboardHandleRef.current = null;
+    };
+  }, [
+    atItems,
+    currentLen,
+    hashItems,
+    keyboardHandleRef,
+    onSelectAt,
+    onSelectHash,
+    onSelectSlash,
+    safeIdx,
+    slashItems,
+    tab,
+  ]);
+
+  return (
+    <ComposerTriPanel
+      tab={tab}
+      query={query}
+      showSearchInput={showSearchInput}
+      activeIndex={safeIdx}
+      atItems={atItems}
+      slashItems={slashItems}
+      hashItems={hashItems}
+      oldPageUrl={oldPageUrl}
+      onTabChange={onTabChange}
+      onQueryChange={onQueryChange}
+      onCompositionStart={onCompositionStart}
+      onCompositionEnd={onCompositionEnd}
+      onHoverIndex={setActiveIndex}
+      onSelectAt={onSelectAt}
+      onSelectSlash={onSelectSlash}
+      onSelectHash={onSelectHash}
+    />
+  );
+}
+
+// ── 3. 上下文用量环面板（零假百分比，诚实说明直连暂不支持发起压缩） ────────────
 
 export interface ComposerContextPanelProps {
   contextView: ContextUsageView;
-  focusNote: string;
-  sending: boolean;
-  hasRunning: boolean;
   oldPageUrl?: string | null;
-  onFocusNoteChange: (next: string) => void;
-  onSendCompact: () => void;
-  onCompositionStart: () => void;
-  onCompositionEnd: () => void;
-  guardFormEnter: (e: React.KeyboardEvent) => boolean;
 }
 
 export function ComposerContextPanel({
   contextView,
-  focusNote,
-  sending,
-  hasRunning,
   oldPageUrl,
-  onFocusNoteChange,
-  onSendCompact,
-  onCompositionStart,
-  onCompositionEnd,
-  guardFormEnter,
 }: ComposerContextPanelProps): React.ReactElement {
   return (
     <div data-composer-panel="context" className="flex flex-col gap-3">
@@ -722,56 +891,28 @@ export function ComposerContextPanel({
         </div>
       ) : null}
 
-      {/* 内联 /compact 压缩发送表单（真实经 say 提交 /compact [保留要点]） */}
-      <div className="flex flex-col gap-2 border-t border-line pt-2.5">
-        <label
-          htmlFor="v2-compact-focus-input"
-          className="text-[12px] font-medium text-ink-2"
-        >
-          保留要点（可选，将拼在 /compact 后发出）
-        </label>
-        <input
-          id="v2-compact-focus-input"
-          type="text"
-          value={focusNote}
-          disabled={sending}
-          data-compact-focus-input="true"
-          onChange={(e) => onFocusNoteChange(e.target.value)}
-          onCompositionStart={onCompositionStart}
-          onCompositionEnd={onCompositionEnd}
-          onKeyDown={(e) => {
-            if (guardFormEnter(e)) return;
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              onSendCompact();
-            }
-          }}
-          placeholder="例如：保留架构取舍结论、报错栈与待验证清单…"
-          className="v2-focus h-9 w-full rounded-ctl border border-line bg-field px-3 text-[13px] text-ink outline-none placeholder:text-placeholder pointer-coarse:h-11 pointer-coarse:text-[16px]"
-        />
-        <button
-          type="button"
-          disabled={sending}
-          data-compact-submit="true"
-          onClick={onSendCompact}
-          className="v2-focus v2-hit inline-flex h-9 w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border-0 bg-pri px-3 text-[13px] font-medium text-pri-fg transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45 max-md:min-h-(--v2-hit) pointer-coarse:min-h-(--v2-hit)"
-        >
-          {sending ? (
-            <Loader2 className="v2-spin size-3.5" />
-          ) : (
-            <Minimize2 className="size-3.5" />
-          )}
+      {/* 后端暂无独立压缩写操作，诚实说明不提供假发送按钮 */}
+      <div
+        data-context-compact-unsupported="true"
+        className="flex flex-col gap-1.5 border-t border-line pt-2.5 text-[12px] text-ink-3"
+      >
+        <div className="flex items-start gap-1.5 text-ink-2">
+          <Info className="mt-0.5 size-3.5 shrink-0 text-ink-3" />
           <span>
-            {sending
-              ? '正在发送压缩指令…'
-              : hasRunning
-                ? '排队发送 /compact 指令'
-                : '发送 /compact 指令'}
+            当前直连服务暂不支持发起上下文压缩；接近窗口上限时主进程会自动处理，如需手动操作请前往旧页面或飞书。
           </span>
-        </button>
-        <p className="m-0 text-[11px] leading-snug text-ink-3">
-          通过当前话题发话提交 /compact 指令；实际压缩行为取决于当前执行器与会话能力。
-        </p>
+        </div>
+        {oldPageUrl ? (
+          <a
+            href={oldPageUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="v2-focus inline-flex items-center gap-1 self-start font-medium text-brand-ink no-underline hover:underline"
+          >
+            <span>前往旧页面</span>
+            <ExternalLink className="size-3" />
+          </a>
+        ) : null}
       </div>
     </div>
   );
@@ -803,12 +944,14 @@ export function ComposerAutonomyPanel({
           <AutonomyShieldIcon mode={view.displayMode} className="size-4 text-ink-2" />
           <span>托管权限模式</span>
         </span>
-        {view.isPreview ? (
+        {view.isPreview && view.spec ? (
           <Badge tone="warn">预览 · {view.spec.shortLabel}</Badge>
-        ) : view.source === 'unreported' ? (
-          <Badge tone="neutral">默认显示</Badge>
-        ) : (
+        ) : view.source === 'topic' && view.spec ? (
           <Badge tone="ok">当前 · {view.spec.shortLabel}</Badge>
+        ) : view.source === 'question' ? (
+          <Badge tone="brand">{view.shortLabel}</Badge>
+        ) : (
+          <Badge tone="neutral">暂未上报</Badge>
         )}
       </div>
 
@@ -845,8 +988,9 @@ export function ComposerAutonomyPanel({
       {/* 后端真实 5 档模式卡：写清放行范围与硬拦截边界 */}
       <div className="flex max-h-[280px] flex-col gap-1.5 overflow-y-auto max-md:max-h-[42vh]">
         {AUTONOMY_MODES.map((m) => {
-          const selected = view.displayMode === m.id;
-          const isReal = view.realMode === m.id && view.source !== 'unreported';
+          const isTopicReal = view.source === 'topic' && view.realMode === m.id;
+          const isQuestionLevel = view.source === 'question' && view.questionMode === m.id;
+          const selected = view.isPreview ? view.displayMode === m.id : isTopicReal;
           return (
             <button
               key={m.id}
@@ -870,7 +1014,8 @@ export function ComposerAutonomyPanel({
               <span className="min-w-0 flex-1">
                 <span className="flex flex-wrap items-center gap-1.5 text-[13px] font-semibold text-ink">
                   <span>{m.title}</span>
-                  {isReal ? <Badge tone="ok">生效中</Badge> : null}
+                  {isTopicReal ? <Badge tone="ok">生效中</Badge> : null}
+                  {isQuestionLevel ? <Badge tone="brand">本卡按{m.shortLabel}推进</Badge> : null}
                   {selected && view.isPreview ? <Badge tone="warn">预览</Badge> : null}
                 </span>
                 <span className="mt-0.5 block text-[11.5px] leading-snug text-ink-2">
@@ -938,13 +1083,16 @@ export function ComposerAttachmentStrip({
   if (items.length === 0) return null;
 
   const hasUnsupported = items.some((it) => it.kind === 'file' && it.status === 'unsupported');
+  const hasUploadedBlocked = items.some((it) => it.kind === 'file' && it.status === 'uploaded');
 
   return (
     <div data-composer-attachments="true">
-      {hasUnsupported ? (
+      {hasUnsupported || hasUploadedBlocked ? (
         <div data-composer-upload-hint="true" className="v2-comp-att-hint">
           <span>
-            当前直连服务未开放本地文件上传，请移除本地文件后再发话，或前往旧页面带附件发送。
+            {hasUnsupported
+              ? '当前直连服务未开放本地文件上传，请移除本地文件后再发话，或前往旧页面带附件发送。'
+              : '文件已传至存储，但当前直连发话接口暂不支持携带本地文件附件，请移除本地文件后再发话，或前往旧页面带附件发送。'}
           </span>
           {oldPageUrl ? (
             <a
@@ -997,7 +1145,7 @@ export function ComposerAttachmentStrip({
             item.status === 'uploading'
               ? '上传中…'
               : item.status === 'uploaded'
-                ? '已上传'
+                ? '已暂存 · 发话暂不支持'
                 : item.status === 'unsupported'
                   ? '直连暂不支持'
                   : item.error || '上传失败';

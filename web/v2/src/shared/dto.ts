@@ -88,9 +88,12 @@ export interface TopicAutonomyDto {
 export interface TopicEffectiveAutonomyDto {
   level?: string | null;
   source?: string | null;
+  from?: string | null;
   mode?: string | null;
+  explicit?: boolean | null;
   why?: string | null;
   label?: string | null;
+  words?: string | null;
 }
 
 export interface TopicSessionDto {
@@ -127,7 +130,7 @@ export interface TopicEntity {
   failure_reason?: string;
   last_job_key?: string | null;
   links?: TopicLinks | null;
-  autonomy?: TopicAutonomyDto | null;
+  autonomy?: string | TopicAutonomyDto | null;
   effective_autonomy?: TopicEffectiveAutonomyDto | null;
   session?: TopicSessionDto | null;
   repos?: readonly TopicRepoDto[] | null;

@@ -89,7 +89,7 @@ export function isDirectStopCommand(text: string): boolean {
 
 // ── 2. / 快捷指令与实时生效值回显 ─────────────────────────────────────────────
 
-export type SlashCommandId = 'effort' | 'model' | 'harness' | 'compact' | 'stop';
+export type SlashCommandId = 'effort' | 'model' | 'harness' | 'stop';
 
 export interface SlashCommandItem {
   readonly id: SlashCommandId;
@@ -108,7 +108,6 @@ export interface SlashCommandContext {
   readonly modelIsPreview: boolean;
   readonly harnessValue: string;
   readonly harnessIsPreview: boolean;
-  readonly contextValue: string;
   readonly hasRunning: boolean;
   readonly isStopping: boolean;
   readonly canStop: boolean;
@@ -151,14 +150,6 @@ export function buildSlashCommands(
       description: '查看执行器与账号健康状态',
       currentValue: ctx.harnessIsPreview ? `预览 · ${ctx.harnessValue}` : ctx.harnessValue,
       valueTone: ctx.harnessIsPreview ? 'warn' : 'neutral',
-    },
-    {
-      id: 'compact',
-      command: '/compact',
-      title: '/compact',
-      description: '打开上下文用量并填写保留要点发送压缩指令',
-      currentValue: ctx.contextValue,
-      valueTone: ctx.contextValue === '暂未上报' ? 'neutral' : 'brand',
     },
     {
       id: 'stop',
@@ -613,14 +604,19 @@ function normalizeBreakdown(raw: ContextBreakdownDto | null | undefined): {
   return { estimated: Boolean(raw.estimated), segments };
 }
 
-/** 从真实 topic.session 与 turns 解析上下文用量；后端未上报时不编造任何百分比。 */
+/**
+ * 从真实 topic.session 与 turns 解析上下文用量：
+ * - 已用量与上限严格取自同一来源（优先 topic.session，其次同一轮次的 context/context_tokens+context_window），
+ *   绝不跨轮拼接避免换模型后比例算错；后端未上报时不编造任何百分比。
+ */
 export function resolveContextUsage(
   topic: TopicEntity | null | undefined,
   turns: readonly TurnEntity[],
 ): ContextUsageView {
   let used: number | null = posNum(topic?.session?.tokens);
-  let limit: number | null = posNum(topic?.session?.window);
-  let rawBreakdown: ContextBreakdownDto | null | undefined = topic?.session?.breakdown;
+  let limit: number | null = used !== null ? posNum(topic?.session?.window) : null;
+  let rawBreakdown: ContextBreakdownDto | null | undefined =
+    used !== null ? topic?.session?.breakdown : undefined;
   let latestUsage: TurnUsageDto | null = null;
   const compactions =
     typeof topic?.session?.compactions === 'number' &&
@@ -635,15 +631,14 @@ export function resolveContextUsage(
       latestUsage = t.usage;
     }
     if (used === null) {
-      used = posNum(t.context?.used) ?? posNum(t.context_tokens);
+      const turnUsed = posNum(t.context?.used) ?? posNum(t.context_tokens);
+      if (turnUsed !== null) {
+        used = turnUsed;
+        limit = posNum(t.context?.limit) ?? posNum(t.context_window);
+        rawBreakdown = t.context_breakdown;
+      }
     }
-    if (limit === null) {
-      limit = posNum(t.context?.limit) ?? posNum(t.context_window);
-    }
-    if (!rawBreakdown && t.context_breakdown) {
-      rawBreakdown = t.context_breakdown;
-    }
-    if (used !== null && limit !== null && rawBreakdown && latestUsage) break;
+    if (used !== null && latestUsage) break;
   }
 
   const { estimated, segments } = normalizeBreakdown(rawBreakdown);
@@ -698,12 +693,6 @@ export function resolveContextUsage(
     compactions,
     turnCount: turns.length,
   };
-}
-
-/** 构造要经 say 真实发送的 /compact 指令正文（保留要点压成单行）。 */
-export function buildCompactCommandText(focusNote: string): string {
-  const clean = focusNote.replace(/\s+/gu, ' ').trim();
-  return clean ? `/compact ${clean}` : '/compact';
 }
 
 // ── 6. 托管权限模式盾牌（严格对齐后端真实 5 档话题托管模式与拦截边界） ────────
@@ -781,10 +770,40 @@ export function getAutonomyModeSpec(mode: AutonomyModeKey): AutonomyModeSpec {
   return AUTONOMY_MODE_MAP.get(mode) ?? AUTONOMY_MODES[0];
 }
 
+const AUTONOMY_WORDS_MAP: Readonly<Record<string, AutonomyModeKey>> = Object.freeze({
+  跟随: 'inherit',
+  跟随全局: 'inherit',
+  跟随专项: 'inherit',
+  停托: 'manual',
+  手动: 'manual',
+  严格手动: 'manual',
+  轻度: 'light',
+  轻度托管: 'light',
+  标准: 'standard',
+  标准托管: 'standard',
+  信任: 'trust',
+  信任托管: 'trust',
+});
+
+function parseAutonomyMode(raw: unknown): AutonomyModeKey | null {
+  if (typeof raw !== 'string') return null;
+  const clean = raw.trim();
+  if (!clean) return null;
+  const lower = clean.toLowerCase();
+  if (isAutonomyModeKey(lower)) return lower;
+  return AUTONOMY_WORDS_MAP[clean] ?? null;
+}
+
 export interface TopicAutonomyView {
-  readonly realMode: AutonomyModeKey;
-  readonly displayMode: AutonomyModeKey;
-  readonly spec: AutonomyModeSpec;
+  readonly realMode: AutonomyModeKey | null;
+  readonly questionMode: AutonomyModeKey | null;
+  readonly displayMode: AutonomyModeKey | null;
+  readonly spec: AutonomyModeSpec | null;
+  readonly tone: AutonomyModeSpec['tone'];
+  readonly shortLabel: string;
+  readonly ariaLabel: string;
+  readonly tooltip: string;
+  readonly subtrayLabel: string;
   readonly isPreview: boolean;
   readonly source: 'topic' | 'question' | 'unreported';
   readonly statusSummary: string;
@@ -794,9 +813,9 @@ export interface TopicAutonomyView {
 
 /**
  * 解析本话题真实托管状态：
- * 1) 优先读 topic.autonomy / topic.effective_autonomy；
- * 2) 其次读取当前未结问题卡已下发的真实 auto_advance_level / auto_advance_label（Hub Step-1 已在线）；
- * 3) 均无数据时诚实归为「跟随（暂未下发）」；点选其他档位仅做本页预览并明确标示。
+ * 1) 优先读 topic.autonomy（兼容旧同步协议字符串与对象 { mode }）及 topic.effective_autonomy（兼容 level/mode/from/words/why/label）；
+ * 2) 话题未下发时，若当前待答问题卡附带 auto_advance_level，仅标明「本卡按XX推进」，绝不冒充话题已生效档位；
+ * 3) 均无数据时诚实归为「暂未上报」（realMode=null），绝不假显示「跟随」；点选任意档位仅做本页预览并明确标示。
  */
 export function resolveTopicAutonomyView(
   topic: TopicEntity | null | undefined,
@@ -807,42 +826,89 @@ export function resolveTopicAutonomyView(
   const holdableQuestion =
     openQuestions.find((q) => q.auto_advance_holdable === true) ?? null;
   const activeAutoQuestion =
-    openQuestions.find((q) => isAutonomyModeKey(q.auto_advance_level) || Boolean(q.auto_advance_label)) ??
-    null;
+    openQuestions.find(
+      (q) =>
+        parseAutonomyMode(q.auto_advance_level) !== null || Boolean(q.auto_advance_label?.trim()),
+    ) ?? null;
 
-  let realMode: AutonomyModeKey = 'inherit';
+  let realMode: AutonomyModeKey | null = null;
+  let questionMode: AutonomyModeKey | null = null;
   let source: TopicAutonomyView['source'] = 'unreported';
-  let statusSummary = '直连服务暂未下发话题托管配置，当前按默认显示';
+  let statusSummary =
+    '直连服务暂未下发本话题的托管档位，无法确认当前是跟随、停托还是托管；查看或修改请前往旧页面';
 
-  const effLevel = topic?.effective_autonomy?.level;
-  const ownMode = topic?.autonomy?.mode;
-  if (isAutonomyModeKey(ownMode)) {
-    realMode = ownMode;
+  const rawOwn =
+    typeof topic?.autonomy === 'string'
+      ? topic.autonomy
+      : topic?.autonomy && typeof topic.autonomy === 'object'
+        ? topic.autonomy.mode
+        : null;
+  const ownMode = parseAutonomyMode(rawOwn);
+  const eff = topic?.effective_autonomy;
+  const effMode =
+    parseAutonomyMode(eff?.level) ??
+    parseAutonomyMode(eff?.mode) ??
+    parseAutonomyMode(eff?.words);
+  const effText =
+    eff?.why?.trim() || eff?.label?.trim() || eff?.words?.trim() || '';
+
+  if (ownMode !== null) {
+    realMode = ownMode === 'inherit' && effMode !== null && effMode !== 'inherit' ? effMode : ownMode;
     source = 'topic';
-    statusSummary =
-      topic?.effective_autonomy?.label?.trim() ||
-      topic?.effective_autonomy?.why?.trim() ||
-      `本话题设置：${getAutonomyModeSpec(ownMode).title}`;
-  } else if (isAutonomyModeKey(effLevel)) {
-    realMode = effLevel;
+    statusSummary = effText || `本话题设置：${getAutonomyModeSpec(realMode).title}`;
+  } else if (effMode !== null) {
+    realMode = effMode;
     source = 'topic';
-    statusSummary =
-      topic?.effective_autonomy?.label?.trim() ||
-      `当前生效：${getAutonomyModeSpec(effLevel).title}`;
+    statusSummary = effText || `当前生效：${getAutonomyModeSpec(effMode).title}`;
   } else if (activeAutoQuestion) {
     source = 'question';
-    if (isAutonomyModeKey(activeAutoQuestion.auto_advance_level)) {
-      realMode = activeAutoQuestion.auto_advance_level;
-    }
-    statusSummary =
+    questionMode =
+      parseAutonomyMode(activeAutoQuestion.auto_advance_level) ??
+      parseAutonomyMode(activeAutoQuestion.auto_advance_label);
+    const qSpec = questionMode ? getAutonomyModeSpec(questionMode) : null;
+    const qHint =
       activeAutoQuestion.auto_advance_hint?.trim() ||
       activeAutoQuestion.auto_advance_label?.trim() ||
-      `上方问题卡处于${getAutonomyModeSpec(realMode).title}窗口`;
+      '';
+    statusSummary = qSpec
+      ? `直连服务暂未下发话题托管档位；上方问题卡当前按「${qSpec.title}」推进${qHint ? `（${qHint}）` : ''}`
+      : qHint || '直连服务暂未下发话题托管档位；上方问题卡处于自动推进窗口';
   }
 
-  const isPreview = previewMode !== null && previewMode !== realMode;
-  const displayMode = previewMode ?? realMode;
-  const spec = getAutonomyModeSpec(displayMode);
+  const baseMode: AutonomyModeKey | null = source === 'topic' ? realMode : questionMode;
+  const isPreview = previewMode !== null && (source !== 'topic' || previewMode !== realMode);
+  const displayMode: AutonomyModeKey | null = isPreview ? previewMode : baseMode;
+  const spec: AutonomyModeSpec | null = displayMode ? getAutonomyModeSpec(displayMode) : null;
+  const tone: AutonomyModeSpec['tone'] = spec ? spec.tone : 'muted';
+
+  let shortLabel: string;
+  let ariaLabel: string;
+  let tooltip: string;
+  let subtrayLabel: string;
+
+  if (isPreview && spec) {
+    shortLabel = spec.shortLabel;
+    ariaLabel = `托管权限模式：${spec.title}（预览）`;
+    tooltip = `托管权限：${spec.title}（仅本页预览，未生效）`;
+    subtrayLabel = `${spec.shortLabel}（预览）`;
+  } else if (source === 'topic' && spec) {
+    shortLabel = spec.shortLabel;
+    ariaLabel = `托管权限模式：${spec.title}`;
+    tooltip = `托管权限：${spec.title}`;
+    subtrayLabel = spec.shortLabel;
+  } else if (source === 'question' && questionMode) {
+    const qShort = getAutonomyModeSpec(questionMode).shortLabel;
+    shortLabel = `本卡按${qShort}推进`;
+    ariaLabel = `托管权限模式：话题暂未上报，本卡按${qShort}推进`;
+    tooltip = `托管权限：话题档位暂未上报（上方问题卡按${qShort}推进）`;
+    subtrayLabel = `本卡按${qShort}推进`;
+  } else {
+    shortLabel = '暂未上报';
+    ariaLabel = '托管权限模式：暂未上报';
+    tooltip = '托管权限：暂未上报（点开可查看 5 档拦截边界）';
+    subtrayLabel = '暂未上报';
+  }
+
   const custodyNote =
     topic?.custody === 'lead'
       ? '本话题当前由专项负责人跟进；你直接发话后会转为由你亲自跟进'
@@ -850,8 +916,14 @@ export function resolveTopicAutonomyView(
 
   return {
     realMode,
+    questionMode,
     displayMode,
     spec,
+    tone,
+    shortLabel,
+    ariaLabel,
+    tooltip,
+    subtrayLabel,
     isPreview,
     source,
     statusSummary,

@@ -71,8 +71,9 @@ export type ComposeAttachmentResult =
 
 /**
  * 拼装随 Step-1 `say` 发出的最终文本：
- * - 若有本地文件仍在上传、失败或因直连服务未开放上传而不可发，明确阻断，绝不悄悄丢弃附件；
- * - 已上传的 blob 与 `#` 引用标签整理成清晰引用行，随用户输入一起经 `say` 送出并校验 20,000 字上限。
+ * - 后端 `say` 暂不支持附件字段，任何本地文件（上传中、失败、未开放上传、甚至存储已收下）均明确阻断，
+ *   绝不在正文拼一串 blob 编号后假称已送达并清掉文件；
+ * - 来自 `#` 面板的真实引用标签整理成清晰引用行，随用户输入一起经 `say` 送出并校验 20,000 字上限。
  */
 export function composeMessageWithAttachments(
   rawText: string,
@@ -83,16 +84,25 @@ export function composeMessageWithAttachments(
   if (uploading.length > 0) {
     return { ok: false, reason: '附件仍在上传中，请稍候或先移除后再发送' };
   }
-  const blocked = attachments.filter(
-    (a) => a.kind === 'file' && (a.status === 'unsupported' || a.status === 'failed'),
-  );
-  if (blocked.length > 0) {
-    const hasUnsupported = blocked.some((a) => a.kind === 'file' && a.status === 'unsupported');
+  const files = attachments.filter((a) => a.kind === 'file');
+  if (files.length > 0) {
+    const hasFailed = files.some((a) => a.status === 'failed');
+    const hasUnsupported = files.some((a) => a.status === 'unsupported');
+    if (hasUnsupported) {
+      return {
+        ok: false,
+        reason: '直连服务暂未开放文件上传，无法随本条消息发出；请先移除本地文件，或前往旧页面带附件发送',
+      };
+    }
+    if (hasFailed) {
+      return {
+        ok: false,
+        reason: '存在上传失败的附件，请重试或移除后再发送',
+      };
+    }
     return {
       ok: false,
-      reason: hasUnsupported
-        ? '直连服务暂未开放文件上传，无法随本条消息发出；请先移除本地文件，或前往旧页面带附件发送'
-        : '存在上传失败的附件，请重试或移除后再发送',
+      reason: '当前直连发话接口暂不支持携带本地文件附件，请先移除本地文件再发话，或前往旧页面带附件发送',
     };
   }
 
@@ -100,8 +110,6 @@ export function composeMessageWithAttachments(
   for (const item of attachments) {
     if (item.kind === 'ref') {
       refLines.push(item.textToken);
-    } else if (item.kind === 'file' && item.status === 'uploaded' && item.blobId) {
-      refLines.push(`[附件：${item.name}（blob:${item.blobId}）]`);
     }
   }
 
@@ -196,6 +204,31 @@ export class TopicAttachmentStore {
     for (const item of prev) revokePreviewIfNeeded(item);
     this.itemsByTopic.delete(topicId);
     this.emit(topicId);
+  }
+
+  removeByIds(topicId: string, ids: readonly string[]): boolean {
+    if (!topicId || ids.length === 0) return false;
+    const prev = this.get(topicId);
+    if (prev.length === 0) return false;
+    const idSet = new Set(ids);
+    let removed = false;
+    const next: ComposerAttachment[] = [];
+    for (const item of prev) {
+      if (idSet.has(item.id)) {
+        revokePreviewIfNeeded(item);
+        removed = true;
+      } else {
+        next.push(item);
+      }
+    }
+    if (!removed) return false;
+    if (next.length === 0) {
+      this.itemsByTopic.delete(topicId);
+    } else {
+      this.itemsByTopic.set(topicId, Object.freeze(next));
+    }
+    this.emit(topicId);
+    return true;
   }
 
   clearIfIdsMatch(topicId: string, sentIds: readonly string[]): boolean {

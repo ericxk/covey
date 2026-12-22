@@ -22,12 +22,8 @@ import { toast } from 'sonner';
 import { STATE_LOOK, type PageOpEntity, type TopicEntity, type TurnEntity } from '@v2/shared';
 import {
   useAccountIds,
-  useActiveRunIds,
-  useAllTopicIds,
   useProject,
-  useProjectIds,
   useStore,
-  useTimerIds,
   useTopic,
   useTopicPageOpIds,
   useTopicQuestionIds,
@@ -298,29 +294,11 @@ export function TopicPage(): React.ReactElement {
   const topicPageOps = useEntitiesByIds('page_op', topicPageOpIds);
   const accountIds = useAccountIds();
   const accounts = useEntitiesByIds('account', accountIds);
-  const allTopicIds = useAllTopicIds();
-  const allTopics = useEntitiesByIds('topic', allTopicIds);
-  const projectIds = useProjectIds();
-  const allProjects = useEntitiesByIds('project', projectIds);
-  const activeRunIds = useActiveRunIds();
-  const allActiveRuns = useEntitiesByIds('turn', activeRunIds);
-  const timerIds = useTimerIds();
-  const allTimers = useEntitiesByIds('timer', timerIds);
-  const turnJobKeys = React.useMemo(
-    () =>
-      Array.from(
-        new Set([
-          ...turns.map((t) => t.job_key),
-          ...allActiveRuns.map((t) => t.job_key),
-        ].filter(Boolean)),
-      ),
-    [allActiveRuns, turns],
-  );
   const topicTurnJobKeys = React.useMemo(
-    () => turns.map((t) => t.job_key).filter(Boolean),
+    () => Array.from(new Set(turns.map((t) => t.job_key).filter(Boolean))),
     [turns],
   );
-  const relatedCheckpoints = useEntitiesByIds('checkpoint', turnJobKeys);
+  const topicCheckpoints = useEntitiesByIds('checkpoint', topicTurnJobKeys);
   const topicTurnSteps = useTurnStepsForJobKeys(topicTurnJobKeys);
 
   const prefetchedTopic =
@@ -875,19 +853,15 @@ export function TopicPage(): React.ReactElement {
         </section>
       ) : null}
 
-      {/* 底部升级聊天框：+ 附件、@/# 面板、上下文环/compact、托管盾牌、Harness/模型温感滑块与三态运行栏 */}
+      {/* 底部升级聊天框：+ 附件、@/# 面板、上下文环、托管盾牌、Harness/模型温感滑块与三态运行栏 */}
       <TopicComposer
         topicId={topicId}
         topic={topic}
         projectTitle={project?.title ?? null}
         accounts={accounts}
         turns={turns}
-        allTopics={allTopics}
-        projects={allProjects}
-        activeRuns={allActiveRuns}
-        timers={allTimers}
         questions={topicQuestions}
-        checkpoints={relatedCheckpoints}
+        checkpoints={topicCheckpoints}
         turnSteps={topicTurnSteps}
         hasRunning={activeRunningTurns.length > 0}
         isStopping={runningIsStopping}

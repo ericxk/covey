@@ -21,7 +21,6 @@ import {
   applyTriggerInsertion,
   AUTONOMY_MODES,
   buildAtCandidates,
-  buildCompactCommandText,
   buildHashCandidates,
   buildSlashCommands,
   CONTEXT_BUCKETS,
@@ -86,7 +85,7 @@ test('附件预览仓：校验 9 项与 20MB 上限、按话题隔离、单点�
   assert.equal(composed.ok, true);
   assert.equal(composed.text, '请复核这份报告\n\n[引用产物：report.md（任务 #101）]');
 
-  // 已真实上传成功的 blob 正常拼入正文
+  // 即使上传接口返回成功，在后端 say 支持附件字段之前仍须阻断，绝不拼 blob 编号假称送达
   attStore.add('tA', {
     id: 'att_2',
     kind: 'file',
@@ -97,14 +96,26 @@ test('附件预览仓：校验 9 项与 20MB 上限、按话题隔离、单点�
     status: 'uploaded',
     blobId: 'blob_abc123',
   });
-  const withBlob = composeMessageWithAttachments('', attStore.get('tA'));
-  assert.equal(withBlob.ok, true);
-  assert.match(withBlob.text, /\[附件：log\.txt（blob:blob_abc123）\]/);
+  const withBlob = composeMessageWithAttachments('请看日志', attStore.get('tA'));
+  assert.equal(withBlob.ok, false);
+  assert.match(withBlob.reason, /暂不支持携带本地文件附件/);
 
-  // clearIfIdsMatch 只在清单一致时清空，防止发送途中新加附件被误清
-  assert.equal(attStore.clearIfIdsMatch('tA', ['ref:artifact:report.md']), false);
-  assert.equal(attStore.clearIfIdsMatch('tA', ['ref:artifact:report.md', 'att_2']), true);
-  assert.equal(attStore.get('tA').length, 0);
+  // removeByIds 仅移除已发出的引用编号，保留发送途中新加项（防 R4 重复发送）
+  attStore.remove('tA', 'att_2');
+  attStore.add('tA', {
+    id: 'ref:b',
+    kind: 'ref',
+    refKind: 'file',
+    key: 'file:b.ts',
+    label: 'b.ts',
+    detail: '',
+    textToken: '[引用文件：b.ts]',
+  });
+  assert.equal(attStore.removeByIds('tA', ['ref:artifact:report.md']), true);
+  assert.deepEqual(
+    attStore.get('tA').map((item) => item.id),
+    ['ref:b'],
+  );
 });
 
 test('@ / # 键盘触发器解析与 /stop 识别：避开邮箱、URL 与多段路径，精准替换光标段', () => {
@@ -148,7 +159,7 @@ test('@ / # 键盘触发器解析与 /stop 识别：避开邮箱、URL 与多段
   assert.equal(isDirectStopCommand('/compact'), false);
 });
 
-test('/ 5 条快捷指令实时回显生效值，空闲时 /stop 自动禁用', () => {
+test('/ 4 条真实快捷指令实时回显生效值（不含假 /compact），空闲时 /stop 自动禁用', () => {
   const idle = buildSlashCommands({
     effortValue: '高',
     effortIsPreview: false,
@@ -156,7 +167,6 @@ test('/ 5 条快捷指令实时回显生效值，空闲时 /stop 自动禁用', 
     modelIsPreview: false,
     harnessValue: 'Antigravity',
     harnessIsPreview: true,
-    contextValue: '暂未上报',
     hasRunning: false,
     isStopping: false,
     canStop: false,
@@ -164,12 +174,11 @@ test('/ 5 条快捷指令实时回显生效值，空闲时 /stop 自动禁用', 
   });
   assert.deepEqual(
     idle.map((c) => c.command),
-    ['/effort', '/model', '/harness', '/compact', '/stop'],
+    ['/effort', '/model', '/harness', '/stop'],
   );
   assert.equal(idle.find((c) => c.id === 'effort')?.currentValue, '高');
   assert.equal(idle.find((c) => c.id === 'model')?.currentValue, 'Claude Opus 4.6');
   assert.equal(idle.find((c) => c.id === 'harness')?.currentValue, '预览 · Antigravity');
-  assert.equal(idle.find((c) => c.id === 'compact')?.currentValue, '暂未上报');
   assert.equal(idle.find((c) => c.id === 'stop')?.disabled, true);
   assert.equal(idle.find((c) => c.id === 'stop')?.currentValue, '空闲');
 
@@ -181,7 +190,6 @@ test('/ 5 条快捷指令实时回显生效值，空闲时 /stop 自动禁用', 
       modelIsPreview: false,
       harnessValue: '默认 Harness',
       harnessIsPreview: false,
-      contextValue: '62%',
       hasRunning: true,
       isStopping: false,
       canStop: true,
@@ -352,22 +360,94 @@ test('上下文用量解析与 5 档托管权限盾牌：零假百分比降级�
   assert.equal(fullCtx.segments.length, 5);
   assert.equal(fullCtx.segments[0].label, '工具与命令输出');
 
-  // /compact 文本拼装
-  assert.equal(buildCompactCommandText(''), '/compact');
-  assert.equal(buildCompactCommandText('  保留架构结论\n和报错栈  '), '/compact 保留架构结论 和报错栈');
+  // 4) 跨轮禁止混拼 used/limit（换模型后绝不拿旧轮 limit 算新轮百分比）与 limit=0 保护
+  const crossTurn = resolveContextUsage(
+    { id: 't1', title: '测试', tone: 'idle', updated_at: 1, rev: 1 },
+    [
+      { id: '1', job_key: 'j1', topic_id: 't1', track: 0, status: 'done', started_at: 1, context: { used: 150000, limit: 1000000 }, rev: 1 },
+      { id: '2', job_key: 'j2', topic_id: 't1', track: 0, status: 'done', started_at: 2, context_tokens: 90000, rev: 1 },
+    ],
+  );
+  assert.equal(crossTurn.state, 'used_only');
+  assert.equal(crossTurn.pct, null);
+  assert.equal(crossTurn.headerText, '90k（上限未上报）');
 
-  // 真实 5 档托管权限盾牌：topic > question > unreported
+  const zeroLimit = resolveContextUsage(
+    { id: 't1', title: '测试', tone: 'idle', updated_at: 1, rev: 1 },
+    [{ id: '1', job_key: 'j1', topic_id: 't1', track: 0, status: 'done', started_at: 1, context: { used: 5000, limit: 0 }, rev: 1 }],
+  );
+  assert.equal(zeroLimit.state, 'used_only');
+  assert.equal(zeroLimit.pct, null);
+
+  // 真实 5 档托管权限盾牌：未下发绝不假显「跟随」，兼容旧同步协议形状，问题卡标「本卡按XX推进」
   assert.deepEqual(
     AUTONOMY_MODES.map((m) => m.id),
     ['inherit', 'manual', 'light', 'standard', 'trust'],
   );
   const unreported = resolveTopicAutonomyView(null, [], null);
   assert.equal(unreported.source, 'unreported');
-  assert.equal(unreported.realMode, 'inherit');
+  assert.equal(unreported.realMode, null);
+  assert.equal(unreported.displayMode, null);
+  assert.equal(unreported.shortLabel, '暂未上报');
+  assert.equal(unreported.subtrayLabel, '暂未上报');
+  assert.match(unreported.ariaLabel, /暂未上报/);
   assert.equal(unreported.isPreview, false);
 
+  // 兼容旧同步协议形状：autonomy 为字符串 + effective_autonomy 含 from / words / why
+  const legacyManual = resolveTopicAutonomyView(
+    {
+      id: 't1',
+      title: '旧协议停托话题',
+      tone: 'idle',
+      updated_at: 1,
+      rev: 1,
+      autonomy: 'manual',
+      effective_autonomy: {
+        level: '',
+        from: 'topic',
+        explicit: true,
+        why: '本话题已停托，等你定',
+        words: '停托',
+      },
+    },
+    [],
+    null,
+  );
+  assert.equal(legacyManual.source, 'topic');
+  assert.equal(legacyManual.realMode, 'manual');
+  assert.equal(legacyManual.shortLabel, '停托');
+  assert.equal(legacyManual.statusSummary, '本话题已停托，等你定');
+
+  // 话题未下发但有带档位问题卡：只标「本卡按XX推进」，绝不冒充话题 realMode 生效中
   const fromQuestion = resolveTopicAutonomyView(
     { id: 't1', title: '测试', tone: 'waiting', custody: 'lead', updated_at: 1, rev: 1 },
+    [
+      {
+        id: 'q1',
+        token: 'tok_auto_1',
+        topic_id: 't1',
+        status: 'open',
+        kind: 'decision',
+        questions: [],
+        auto_advance_level: 'light',
+        auto_advance_label: '轻度托管',
+        auto_advance_holdable: true,
+        created_at: 1,
+        rev: 1,
+      },
+    ],
+    null,
+  );
+  assert.equal(fromQuestion.source, 'question');
+  assert.equal(fromQuestion.realMode, null);
+  assert.equal(fromQuestion.questionMode, 'light');
+  assert.equal(fromQuestion.shortLabel, '本卡按轻度推进');
+  assert.equal(fromQuestion.subtrayLabel, '本卡按轻度推进');
+  assert.equal(fromQuestion.holdableQuestion?.token, 'tok_auto_1');
+  assert.match(fromQuestion.custodyNote ?? '', /专项负责人/);
+
+  const previewOverQuestion = resolveTopicAutonomyView(
+    { id: 't1', title: '测试', tone: 'waiting', updated_at: 1, rev: 1 },
     [
       {
         id: 'q1',
@@ -385,12 +465,9 @@ test('上下文用量解析与 5 档托管权限盾牌：零假百分比降级�
     ],
     'trust',
   );
-  assert.equal(fromQuestion.source, 'question');
-  assert.equal(fromQuestion.realMode, 'standard');
-  assert.equal(fromQuestion.displayMode, 'trust');
-  assert.equal(fromQuestion.isPreview, true);
-  assert.equal(fromQuestion.holdableQuestion?.token, 'tok_auto_1');
-  assert.match(fromQuestion.custodyNote ?? '', /专项负责人/);
+  assert.equal(previewOverQuestion.displayMode, 'trust');
+  assert.equal(previewOverQuestion.isPreview, true);
+  assert.equal(previewOverQuestion.subtrayLabel, '信任（预览）');
 });
 
 test('EntityStore timerIds 窄索引在 bootstrap 与增量 delta 下准确更新且零唤醒无关订阅', () => {
@@ -433,7 +510,7 @@ test('EntityStore timerIds 窄索引在 bootstrap 与增量 delta 下准确更�
   assert.equal(deskHits, deskBefore);
 });
 
-test('P1 静态防错门禁：禁写死假上下文/假 diff 数字、禁 localStorage、手机端 44px 触控热区齐备', () => {
+test('test_p1_static_regression_guards：禁写死假数字/假 /compact/假附件拼接、禁 localStorage、TopicPage 禁订阅全局列表、手机 44px 热区齐备', () => {
   const topicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../src/features/topic');
   const files = ['composerAttachments.ts', 'composerP1Logic.ts', 'ComposerP1Panels.tsx', 'TopicComposer.tsx'];
   const stripComments = (text) => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
@@ -441,7 +518,15 @@ test('P1 静态防错门禁：禁写死假上下文/假 diff 数字、禁 localS
     const codeOnly = stripComments(fs.readFileSync(path.join(topicDir, name), 'utf8'));
     assert.doesNotMatch(codeOnly, /\blocalStorage\b/, `${name} 禁止读写 localStorage`);
     assert.doesNotMatch(codeOnly, /48\.2k|\+48\s*[−-]12/, `${name} 禁止硬编码样张假数据`);
+    assert.doesNotMatch(codeOnly, /buildCompactCommandText|发送 \/compact 指令|data-compact-submit/, `${name} 禁止伪造 /compact 发送入口`);
+    assert.doesNotMatch(codeOnly, /\[附件：/, `${name} 禁止把 blob 编号拼进 say 正文冒充附件送达`);
   }
+  const pageCode = stripComments(fs.readFileSync(path.join(topicDir, 'TopicPage.tsx'), 'utf8'));
+  assert.doesNotMatch(
+    pageCode,
+    /\b(?:useAllTopicIds|useProjectIds|useActiveRunIds|useTimerIds)\b/,
+    'TopicPage 禁止在顶层订阅全局列表（须收口到懒挂载 @ 面板）',
+  );
   const cssSrc = fs.readFileSync(path.join(topicDir, 'composer.css'), 'utf8');
   assert.match(cssSrc, /\.v2-comp-icon-btn\s*\{[^}]*width:\s*44px;\s*height:\s*44px;/);
   assert.match(cssSrc, /\.v2-comp-ctx-btn\s*\{[^}]*width:\s*44px;\s*height:\s*44px;/);
