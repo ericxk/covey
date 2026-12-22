@@ -175,11 +175,14 @@ class TurnEnds:
 
     def stopping(self) -> bool:
         """Whether a stop is under way: one the page asked that this process still does (about a second), or a turn the page shows
-        running whose record says 正在停."""
+        running that was asked to stop, by its record or, before its task runner wrote that, by ``Runtime.stops_sent``."""
         with self.sync.inflight_lock:
             if self.sync.stops:
                 return True
-        return any(end["status"] == "stopping" for _, end in self.ending())
+        ends = {news["job_id"]: news["status"] for _, news in self.ending()}
+        with self.sync.backlog_lock:
+            shown = {str(item["data"]["job_id"]) for item in self.turns.values()}
+        return any(ends.get(number, "stopping" if number in self.sync.runtime.stops_sent else "") == "stopping" for number in shown)
 
     # -- the news ----------------------------------------------------------------------------------------------------------
 

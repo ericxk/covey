@@ -221,6 +221,8 @@ class Runtime:
     - ``adopted_keys``: jobs whose live task runner survived a restart.
     - ``connection_health`` / ``availability_health`` / ``web_sync_health``: the latest samples of the
       connection, model-access and web-sync watchers, reported by the health endpoint.
+    - ``stops_sent``: the numbers of the tasks whose stop went to their task runner (app/runner_ipc.py forward_card_action),
+      which writes 正在停 into the record a moment later: a Bridge that goes waits for them (app/web/web_ends.py).
     - ``sources``: the owner's messages read back for a recall or an edit (core/source_book.py, app/steer/source_watch.py).
     """
 
@@ -246,6 +248,7 @@ class Runtime:
         self.web_sync_health: dict = {}
         self.job_ended: list = []
         self.card_queues: list = []
+        self.stops_sent = set()
         self.sources = SourceBook()
 
     @property

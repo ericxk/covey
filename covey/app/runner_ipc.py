@@ -21,7 +21,7 @@ from covey.app.turns import live
 from covey.app.answers import from_fields
 from covey.core.state import read_json, write_json
 from covey.app.card_actions import BOT_ONLY, CardNotice, click_kind
-from covey.core.jobs import context_for_job
+from covey.core.jobs import JOB_STOP_ACTION_KIND, context_for_job
 from covey.core.process import process_identity
 from covey.core.run_dir import (ACKS, INBOX, REPLIES, REQUESTS, WAKE, ack, await_reply, op_time, post, run_dir,
                                          runner_alive as alive, runner_here as here, take)
@@ -223,7 +223,14 @@ def _forward_to_live(runtime, target, event, job_id) -> bool:
 
 
 def forward_card_action(runtime, target, event: dict, raw: dict) -> bool:
-    """Send a click on a job whose task runner is alive to that runner; True when sent."""
+    """Send a click on a job whose task runner is alive to that runner; True when sent. A stop sent is kept (``Runtime.stops_sent``)."""
+    sent = _forward_click(runtime, target, event, raw)
+    if sent and raw.get("kind") == JOB_STOP_ACTION_KIND:
+        runtime.stops_sent.add(str(raw.get("job_id")))
+    return sent
+
+
+def _forward_click(runtime, target, event: dict, raw: dict) -> bool:
     if runtime.in_runner:
         return False
     if raw.get("kind") in BOT_ONLY or str(event.get("action_name") or "").startswith(SUBMIT_PREFIX):

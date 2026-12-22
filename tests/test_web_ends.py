@@ -10,11 +10,12 @@ from unittest import mock
 from support.records import write_job
 from test_web_sync import CHAT, T0, TOPIC, WebCase
 
+from covey.app.runner_ipc import forward_card_action
 from covey.app.web import web_ends
 from covey.app.web.web_sync import WebSync
 from covey.core import store
 from covey.core.history_storage import append_history
-from covey.core.jobs import upsert_job_record
+from covey.core.jobs import JOB_STOP_ACTION_KIND, upsert_job_record
 from covey.core.store import directory_store
 
 
@@ -149,16 +150,18 @@ class ThreadTest(EndsCase):
         self.assertEqual((self.turns()[-1]["status"], self.web.items("topic")[-1]["data"]["tone"]), ("stopped", "cancelled"))
 
     def test_the_bridge_that_goes_waits_for_a_stop_it_is_still_asking(self):
-        """The page's stop takes about a second to be done: gone in that second, the Bridge had seen no 正在停 yet and did not wait."""
+        """The page's stop takes about a second to be done, and its task runner a moment more to write 正在停: gone meanwhile, the
+        Bridge had seen no 正在停 yet and did not wait."""
         self.shown_running()
         self.sync.ends.start()
         self.sync.stops.add("op-now")
 
-        def asked():
-            self.write(status="cancel_requested", cancel_requested_by="web")
+        def asked():  # Done as soon as the click is on its way to the task runner.
+            with mock.patch("covey.app.runner_ipc._forward_to_live", return_value=True):
+                forward_card_action(self.runtime, None, {}, {"kind": JOB_STOP_ACTION_KIND, "job_id": "7"})
             self.sync.stops.discard("op-now")
 
-        for seconds, step in ((0.3, asked), (0.6, self.stopped)):
+        for seconds, step in ((0.3, asked), (0.9, self.stopped)):
             later = threading.Timer(seconds, step)
             later.start()
             self.addCleanup(later.join)

@@ -230,7 +230,7 @@ class WebCase(Case):
         self.addCleanup(waits.stop)
         self.jobs = {}
         self.app = FakeApp(self)
-        self.runtime = SimpleNamespace(
+        self.runtime = SimpleNamespace(stops_sent=set(),
             log=self.logs.append, shutdown=threading.Event(), owner_open_id="ou_owner", feishu_enabled=True,
             access=SimpleNamespace(owner_chat=lambda: CHAT, owner_space=lambda: CHAT, feishu_owner_chat=lambda: CHAT,
                                    feishu_deliverable=lambda c: True, channel_enabled=lambda ch: True,
