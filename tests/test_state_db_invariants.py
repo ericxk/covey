@@ -21,9 +21,10 @@ from support.state_db import DiskGuard, db_home, disk_files, file_home, finish_w
 from support.state_service import local_temp_root
 
 from covey.app.launch import rewind
+from covey.app.runtime import Runtime
 from covey.app.binding import marker_path, read_marker
 from covey.app.turns import detached
-from covey.core import inbound_ledger, memstore, projects, state_adapter, state_router, topics
+from covey.core import inbound_ledger, memstore, projects, state_adapter, state_codecs, state_router, topics
 from covey.core.jobs import BridgeReplyJob, find_job_record, upsert_job_record
 from covey.core.state import claim_once, read_json, write_json
 from covey.core.store import directory_store
@@ -168,20 +169,45 @@ class WaitingJobsAndMarkersTest(unittest.TestCase):
         job = BridgeReplyJob(job_id=6, user_text="x", chat_id="oc_q", message_id="om_q6", timeout=0, prompt_text="x")
         upsert_job_record(home.state, "om_q6", job_id=6, status="queued", chat_id="oc_q")
         detached.remember_queued(home.state, "claude", job)
-        read, started = state_adapter.read_turn, []
+        read, started = state_adapter.read_turn_row, []
 
-        def runner_starts_meanwhile(state_dir, key, *args, **kwargs):
-            found = read(state_dir, key, *args, **kwargs)
+        def runner_starts_meanwhile(state_dir, key):
+            found = read(state_dir, key)
             if not started:  # Between the forget's read and its write, the task runner says it runs.
                 started.append(True)
                 upsert_job_record(home.state, "om_q6", status="running", card_id="om_card")
             return found
 
-        with mock.patch.object(state_adapter, "read_turn", side_effect=runner_starts_meanwhile):
+        with mock.patch.object(state_adapter, "read_turn_row", side_effect=runner_starts_meanwhile):
             detached.forget_queued(home.state, "om_q6")
         record = find_job_record(home.state, "om_q6")
         self.assertEqual((record["status"], record.get("card_id")), ("running", "om_card"))
         self.assertFalse(state_router.exists(detached.queued_path(home.state, "om_q6")))
+
+    def test_forgetting_the_waiting_copy_of_an_archived_turn_keeps_it_archived(self):
+        home = db_home(self)
+        row = state_codecs.encode_turn_row(home.state, "om_arch", {"job_id": 55, "topic_id": "t_q", "status": "done",
+                                                                    "_queued_envelope": {"msg": "late"}},
+                                           archived_month="2026-11")
+        state_adapter.call(home.state, "table.upsert", {"table": "turns", "row": row})
+        detached.forget_queued(home.state, "om_arch")
+        kept = state_adapter.read_turn_row(home.state, "om_arch")
+        self.assertEqual(kept["archived_month"], "2026-11")
+        self.assertNotIn("_queued_envelope", json.loads(kept["payload_json"]))
+
+    def test_a_waiting_copy_not_forgotten_leaves_the_job_ended_all_the_same(self):
+        home = db_home(self)
+        said, ended = [], []
+        runtime = Runtime(script_path=home.root / "bridge.py", log_sink=said.append)
+        runtime.state_dir = home.state
+        runtime.job_ended.append(ended.append)
+        job = BridgeReplyJob(job_id=7, user_text="x", chat_id="oc_q", message_id="om_q7", timeout=0, prompt_text="x")
+        runtime.jobs.register(job)
+        kept_changing = BlockingIOError("turn om_q7: its record kept changing while its queued copy was written")
+        with mock.patch.object(detached, "forget_queued", side_effect=kept_changing):
+            runtime.unregister_reply_job(job)
+        self.assertEqual((ended, runtime.jobs.find(7, "om_q7")), ([job], None))
+        self.assertIn("queued copy of job=#7 not removed", "\n".join(said))
 
     def test_a_turn_end_once_run_is_gone_from_the_database(self):
         home = db_home(self)
@@ -206,6 +232,44 @@ class WaitingJobsAndMarkersTest(unittest.TestCase):
         self.assertFalse(state_router.exists(marker_path(ctx)))
 
 
+class TopicRowTest(unittest.TestCase):
+    """A topic's doc, gist and group context are one topics row in DB mode: a write of one part names the revision it
+    read, so another part written meanwhile is not put back as it was."""
+
+    def test_a_title_set_while_a_gist_is_written_stays(self):
+        home = db_home(self)
+        write_json(topics.topic_file(home.state, "t_cas"), {"topic_id": "t_cas", "chat_id": "oc_1", "topic_number": 10,
+                                                            "custom_title": "初始"})
+        read, started = state_adapter._topic_raw_row, []
+
+        def title_set_meanwhile(state_dir, topic_id):
+            found = read(state_dir, topic_id)
+            if not started:  # Between the gist write's read and its write, the title is set.
+                started.append(True)
+                topics.set_topic_title(home.state, "t_cas", "新标题")
+            return found
+
+        with mock.patch.object(state_adapter, "_topic_raw_row", side_effect=title_set_meanwhile):
+            state_adapter.write_topic_gist(home.state, "t_cas", {"essence": "要点"})
+        self.assertEqual(read_json(topics.topic_file(home.state, "t_cas"))["custom_title"], "新标题")
+        self.assertEqual(state_adapter.read_topic_gist(home.state, "t_cas"), {"essence": "要点"})
+
+
+class TopicNumberIndexTest(unittest.TestCase):
+    def test_a_number_changed_without_moving_the_newest_time_is_seen(self):
+        home = db_home(self)
+        for topic_id, number in (("t_b", 2), ("t_a", 1)):  # t_a written last: the newest updated_at is its.
+            write_json(topics.topic_file(home.state, topic_id), {"topic_id": topic_id, "chat_id": "oc_1",
+                                                                 "topic_number": number})
+        self.assertEqual(topics.topic_number_index(home.state).by_num[2][0], "t_b")
+        row = state_adapter._topic_raw_row(home.state, "t_b")
+        # As a write in the same second as the newest, or after the clock went back: the newest updated_at stays.
+        state_adapter.call(home.state, "table.upsert", {"table": "topics", "row": {**row, "topic_number": 3},
+                                                        "preserve_updated_at": True})
+        index = topics.topic_number_index(home.state)
+        self.assertEqual((index.by_num[3][0], 2 in index.by_num), ("t_b", False))
+
+
 class MemoryMoveUndoTest(unittest.TestCase):
     """A memory moved and the move undone in DB mode: its short code names it again, and the copy the move made keeps
     none (one unique index over the rows' codes)."""
@@ -219,8 +283,9 @@ class MemoryMoveUndoTest(unittest.TestCase):
         self.assertTrue(code)
         moved = memstore.move(state, entry.ref, scope="project", owner_key="a1b2c3d4", token="tok_mv")
         self.assertEqual(state_adapter.read_memory(state, moved.ref)["short_code"], code)
+        # The global doc written again: the archived entry still names the code there.
         other, _ = memstore.put(state, kind="rule", scope="global", owner_key="", text="另一条全局规矩", said="owner",
-                                by="owner")  # The global doc written again: the archived entry still names the code there.
+                                by="owner")
         self.assertTrue(state_adapter.read_memory(state, other.ref)["short_code"])
         memstore.undo(state, "tok_mv")
         self.assertEqual(state_adapter.read_memory(state, entry.ref)["short_code"], code)
@@ -256,8 +321,8 @@ class ImportedDatabaseTest(unittest.TestCase):
         proc = home.serve()
         home.ping(pid=proc.pid)
         state_adapter.call(state, "mode.flip", {"to": "file", "flip_hold": True})
-        state_adapter.call(state, "database.load_staged", {"staging_path": str(staging),
-                                                            "expected_sha256": hashlib.sha256(staging.read_bytes()).hexdigest()})
+        sha = hashlib.sha256(staging.read_bytes()).hexdigest()
+        state_adapter.call(state, "database.load_staged", {"staging_path": str(staging), "expected_sha256": sha})
         state_adapter.call(state, "mode.flip", {"to": "db", "flip_hold": False})
         state_adapter.reset_mode_cache()
         self.assertEqual(state_adapter.mode_of(state), "db")

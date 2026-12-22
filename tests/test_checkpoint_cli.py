@@ -86,6 +86,25 @@ class FindsTheTurnTest(Turn):
         self.assertEqual(self.data()["phase"], "读代码")
         self.assertIn("已写入：阶段 读代码", out)
 
+    def test_the_read_and_the_write_are_under_the_checkpoint_lock_the_bridge_takes(self):
+        said, real_write = [], checkpoint_write.write
+
+        @contextlib.contextmanager
+        def lock(namespace, key):
+            said.append(("take", namespace, Path(key)))
+            yield
+            said.append(("let go", namespace, Path(key)))
+
+        def write(path, data):
+            said.append(("write", "", Path(path)))
+            real_write(path, data)
+
+        with mock.patch.object(checkpoint_cli, "resource_lock", lock), \
+                mock.patch.object(checkpoint_write, "write", side_effect=write):
+            self.assertEqual(self.run_cli("add", "completed", "读完代码")[0], 0)
+        self.assertEqual(said, [("take", "checkpoint", self.path), ("write", "", self.path),
+                                ("let go", "checkpoint", self.path)])
+
     def test_outside_a_turn_or_with_another_topic_named_it_is_refused(self):
         code, _, err = self.run_cli("set", '{"phase":"x"}', env={"COVEY_TASK_DIR": "", "COVEY_STATE": str(self.state)})
         self.assertEqual(code, checkpoint_cli.REFUSED)
@@ -178,7 +197,8 @@ class SetTest(Turn):
         before = os.stat(self.path).st_ino
         self.assertEqual(self.run_cli("set", '{"phase":"x"}')[0], 0)
         self.assertNotEqual(os.stat(self.path).st_ino, before)
-        self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()), [self.path.name])
+        left = sorted(p.name for p in self.path.parent.iterdir() if p.name != ".locks")  # The checkpoint lock's place.
+        self.assertEqual(left, [self.path.name])
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
 
     def test_a_hand_written_file_that_is_not_json_is_written_over_with_a_note(self):

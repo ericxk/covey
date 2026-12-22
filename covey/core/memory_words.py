@@ -90,7 +90,15 @@ def _stamps(paths) -> tuple:
 
 
 def _table(state_dir) -> dict:
-    key, stamp = str(state_dir), _stamps((memstore.rev_path(state_dir), memstore.codes_path(state_dir)))
+    """The words of each code read since the memory last changed. In DB mode memory/.rev is never touched (and
+    codes.json's stamp moves only with a code given): the memory tables' newest change is the stamp."""
+    try:
+        stamp = (state_adapter.newest_change(state_dir, ("memories", "memory_codes", "memory_aliases"))
+                 if state_adapter.is_db_mode(state_dir)
+                 else _stamps((memstore.rev_path(state_dir), memstore.codes_path(state_dir))))
+    except (OSError, *state_adapter.UNAVAILABLE):  # Not told now: as a file that cannot be read (_stamps).
+        stamp = None
+    key = str(state_dir)
     kept = _seen.get(key)
     if kept is None or kept[0] != stamp or len(kept[1]) > KEPT:
         kept = (stamp, {})

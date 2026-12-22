@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 import subprocess
@@ -432,5 +433,9 @@ def _identity(state_dir: Path, name: str) -> dict:
     try:
         found = read_json(state_dir / name, {})
     except state_adapter.UNAVAILABLE:
-        found = state_adapter.identity_mirror(state_dir, name)
+        try:
+            found = state_adapter.identity_mirror(state_dir, name)
+        except (OSError, ValueError) as exc:  # A damaged copy: the other identity file may still name the owner.
+            logging.getLogger(__name__).warning("identity copy %s not read: %s", name, exc)
+            found = {}
     return found if isinstance(found, dict) else {}

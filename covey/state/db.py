@@ -250,8 +250,10 @@ class Database:
 
 
 def backup_temp(dest: Path) -> Path:
-    """Where a backup to ``dest`` is copied first: beside it, hidden, this process's."""
-    return dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+    """Where a backup to ``dest`` is copied first: beside it, hidden, this one backup's. Not named by the process: two
+    clients backing up to the same ``dest`` at once are served by the one service, and each would unlink the other's
+    copy under it."""
+    return dest.with_name(f".{dest.name}.{uuid.uuid4().hex[:12]}.tmp")
 
 
 def seal_backup(tmp: Path, dest: Path) -> dict:

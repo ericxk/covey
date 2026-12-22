@@ -470,7 +470,7 @@ def table_columns() -> dict[str, frozenset[str]]:
 
 
 def missing_columns(conn: sqlite3.Connection) -> list[str]:
-    """``table.column`` of each column MIGRATIONS make that the tables of ``conn`` lack (a table missing: all of its)."""
+    """``table.column`` of each column MIGRATIONS make that the tables of ``conn`` lack (a table missing: all its)."""
     missing = []
     for name, columns in sorted(table_columns().items()):
         found = {row[1] for row in conn.execute(f"PRAGMA table_info({name})")}

@@ -7,10 +7,12 @@
 先于 ``desk-state.json``、问题卡和记录的锁，持有这些锁时不拿。锁里只改本地记录，不发飞书、不等任务进程：还给用户的问题卡放锁之后
 才发（``triage.deliver``）。接管也会在任务进程里发生（任务卡的「停止」转给跑它的任务进程处理，它那唯一的收件线程要拿这把锁），
 发实时问题卡又要等这个任务进程回话，锁里等它就会两边互等。所以除了进程内的锁，还要锁话题目录 ``.locks/custody.lock`` 这个文件
-（设了本机锁目录时在那里，按真实路径算，经软链接进来也是同一把）；不用 ``SharedFileLock``：它会把里面写记录后的通知压到整段做完才发。
+（设了本机锁目录时在那里；库模式没设时话题目录不在盘上，
+放在状态服务的本机锁目录；都按真实路径算，经软链接进来也是同一把）；不用 ``SharedFileLock``：它会把里面写记录后的通知压到整段做完才发。
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 from contextlib import contextmanager
@@ -18,7 +20,8 @@ from pathlib import Path
 
 from covey.app.project import project_lead, project_loop
 from covey.app.project import triage as triage_flow
-from covey.core import board_read, desk_state, memory_words, projects, topic_gist, topics, triage, turn_source, waiting
+from covey.core import (board_read, desk_state, memory_words, projects, state_adapter, topic_gist, topics, triage,
+                        turn_source, waiting)
 from covey.core.checkpoint import read_checkpoint
 from covey.core.file_lock import file_lock, runtime_locks_enabled
 from covey.core.jobs import find_job_record, topic_job_records
@@ -65,9 +68,13 @@ def switch_lock(state_dir, topic_id: str):
         yield
         return
     with resource_lock("custody", key):
+        lock = folder / ".locks" / "custody.lock"
         if not runtime_locks_enabled():  # Else the lock file is in the runtime lock directory (core/file_lock.py).
-            (folder / ".locks").mkdir(mode=0o700, parents=True, exist_ok=True)
-        with file_lock(folder / ".locks" / "custody.lock"):
+            if state_adapter.is_db_mode(state_dir):  # The topic is rows, its folder not made: the host's lock folder.
+                name = hashlib.sha256(key.encode()).hexdigest()[:16]
+                lock = state_adapter.host_lock_dir(state_dir) / f"custody-{name}.lock"
+            lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with file_lock(lock):
             held.add(key)
             try:
                 yield
@@ -96,18 +103,20 @@ def on_owner_engage(
     锁建不了（话题目录写不进）时什么都不切，返回 False。"""
     if not state_dir or not isinstance(topic_id, str) or not topic_id:
         return False
-    place = projects.managed_place(state_dir, topic_id)
-    if place is None or place.role != projects.MEMBER:
-        return False
-    record = projects.read_record(state_dir, place.id, readonly=True)
-    if not record or projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED):
-        return False
     triage_env = env if env is not None else triage_flow.ENV
+    # Its callers (the owner's message, a card's click, the page) go on whatever it says: a record or a lock not had
+    # now (the state service away or refusing in DB mode) switches nothing, said here.
     try:
+        place = projects.managed_place(state_dir, topic_id)
+        if place is None or place.role != projects.MEMBER:
+            return False
+        record = projects.read_record(state_dir, place.id, readonly=True)
+        if not record or projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED):
+            return False
         with switch_lock(state_dir, topic_id):
             engaged, moved = _engage(state_dir, topic_id, chat_id, reason, place, triage_env, now=now)
-    except OSError as exc:
-        logger.warning("custody switch skipped topic=%s: lock: %s", topic_id[-8:], type(exc).__name__)
+    except (OSError, *state_adapter.UNAVAILABLE) as exc:
+        logger.warning("custody switch skipped topic=%s: %s", topic_id[-8:], type(exc).__name__)
         return False
     for question in moved:  # Out of the lock: a live card waits on the task runner, which may want the lock for its own stop.
         try:
@@ -133,7 +142,7 @@ def _engage(state_dir, topic_id: str, chat_id: str, reason: str, place, triage_e
             )
         else:
             desk_state.reopen_topic(state_dir, topic_id, chat_id, promote_ephemeral=True, now=now)
-    except OSError as exc:
+    except (OSError, *state_adapter.UNAVAILABLE) as exc:
         logger.warning("custody switch skipped topic=%s: %s", topic_id[-8:], type(exc).__name__)
         return False, []
     if was_delegated:
@@ -141,7 +150,7 @@ def _engage(state_dir, topic_id: str, chat_id: str, reason: str, place, triage_e
         # that ends badly), before the cards it held go back to him.
         try:
             project_lead.settle_thread(state_dir, place.id, topic_id, RECEIPT_HANDBACK, "用户已接回")
-        except OSError as exc:
+        except (OSError, *state_adapter.UNAVAILABLE) as exc:
             logger.warning("handback receipt not settled project=%s topic=%s: %s", place.id[:8], topic_id[-8:], type(exc).__name__)
     # Hand any HELD triage questions on AFTER releasing desk-state.json lock (strict lock DAG); their cards go after switch_lock.
     moved = triage_flow.owner_took(triage_env, topic_id, chat_id) if triage_env is not None and chat_id else []
@@ -158,7 +167,7 @@ def _engage(state_dir, topic_id: str, chat_id: str, reason: str, place, triage_e
             f"{named} 已切为用户亲自跟进，暂停自动托管和代答。",
             thread=topic_id,
         )
-    except OSError as exc:
+    except (OSError, *state_adapter.UNAVAILABLE) as exc:
         logger.warning("passive takeover receipt failed project=%s topic=%s: %s", place.id[:8], topic_id[-8:], type(exc).__name__)
     return True, moved
 

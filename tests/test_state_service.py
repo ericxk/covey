@@ -268,6 +268,25 @@ class InProcess(unittest.TestCase):
         self.assertTrue(job.done.is_set() and self.service.stopping.is_set())
         return job
 
+    def test_two_backups_to_one_place_at_once_both_finish(self):
+        dest = self.home.folder.parent / "backups" / "state.sqlite"
+        real_seal, started, second = db.seal_backup, [], []
+
+        def seal(tmp, target):
+            if not started:  # A second backup to the same place runs while the first one's copy waits to be sealed.
+                started.append(tmp)
+                second.append(self.service.op_backup_create({"dest": str(target)}))
+            return real_seal(tmp, target)
+
+        with mock.patch.object(db, "seal_backup", side_effect=seal):
+            first = self.service.op_backup_create({"dest": str(dest)})
+        self.assertEqual((first["path"], second[0]["path"]), (str(dest), str(dest)))
+        # The first one sealed its own copy: not an empty database made where the second one's copy had been moved away.
+        self.assertEqual((first["bytes"], first["sha256"]), (second[0]["bytes"], second[0]["sha256"]))
+        with contextlib.closing(sqlite3.connect(str(dest))) as kept:
+            self.assertTrue(kept.execute("SELECT count(*) FROM sqlite_master WHERE name = 'meta'").fetchone()[0])
+        self.assertEqual([path.name for path in dest.parent.iterdir()], [dest.name], "no copy left beside it")
+
     def test_a_lost_lock_ends_it_with_75_written_down(self):
         job = self.failing(sqlite3.OperationalError("disk I/O error"))
         self.assertEqual(job.error[0], "internal")
@@ -1611,7 +1630,8 @@ class TieredChaosTest(unittest.TestCase):
         # The newest version's number on tables made without its migration (an import that ran only the earlier ones).
         short_db, short_sha = build_staging("short_tables.sqlite", versions=version.SCHEMA_VERSION - 1)
         with self.assertRaises(client.Refused) as short_err:
-            client.request(svc.socket, "database.load_staged", {"staging_path": str(short_db), "expected_sha256": short_sha})
+            client.request(svc.socket, "database.load_staged", {"staging_path": str(short_db),
+                                                                "expected_sha256": short_sha})
         self.assertEqual(short_err.exception.code, "bad_request")
         self.assertIn("client_ops.attempt", short_err.exception.message)
 
@@ -2467,6 +2487,38 @@ class ChangesWatchAndDetailTest(unittest.TestCase):
             with self.assertRaises(client.Refused) as bad:
                 client.request(svc.socket, "changes.watch", bad_args, proto_min=3, proto_max=3)
             self.assertEqual(bad.exception.code, "bad_request")
+
+    def test_values_the_database_cannot_keep_are_bad_requests(self):
+        """An integer past 64 bits, an object, a NaN or an infinity in an argument: refused as a bad request, never an
+        internal error from the SQLite bind and never written (NaN went through max() as 0.0)."""
+        _, svc, _ = self._start_local_service()
+        gen = svc.database.generation
+        binding = {"channel_id": "feishu", "binding_kind": "k", "entity_type": "e", "entity_id": "1"}
+        cases = [
+            ("client_op.put", {"scope": "web_op", "op_id": "o1", "result_json": "{}", "result_seq": 2**63}),
+            ("topic.mark_seen", {"topic_id": "t1", "seen_at": 10**400}),
+            ("topic.mark_seen", {"topic_id": "t1", "seen_at": float("nan")}),
+            ("topic.mark_seen", {"topic_id": "t1", "seen_at": float("inf")}),
+            ("topic.mark_seen", {"topic_id": "t1", "seen_at": 1.0, "now": float("nan")}),
+            ("channel.upsert", {"row": {**binding, "chat_id": {"bad": 1}}}),
+            ("channel.upsert", {"row": {**binding, "id": 2**63}}),
+            ("changes.since", {"generation": gen, "after_seq": 2**63}),
+            ("table.list", {"table": "turns", "where": {"job_id": {"gt": 2**80}}}),
+            ("table.list", {"table": "turns", "where": {"job_id": {"in": [2**63]}}}),
+            ("table.count", {"table": "turns", "where": {"job_key": {"eq": {"x": 1}}}}),
+            ("table.get", {"table": "turns", "key": {"job_key": {"is_null": False}}}),
+            ("table.delete", {"table": "turns", "key": {"job_key": 2**63}}),
+            ("table.upsert", {"table": "kv_settings", "row": {"namespace": "n", "key": "k", "value_json": "{}",
+                                                             "schema_version": 1, "revision": 1e19,
+                                                             "updated_at": 1.0}}),
+            ("client_op.claim", {"scope": "web_op", "op_id": "o2", "req_hash": "h", "expires_at": 10**400}),
+            ("tx.batch", {"ops": [{"op": "topic_mark_seen", "args": {"topic_id": "t1", "seen_at": float("nan")}}]}),
+        ]
+        for op, args in cases:
+            with self.subTest(op=op, args=args), self.assertRaises(client.Refused) as bad:
+                client.request(svc.socket, op, args)
+            self.assertEqual(bad.exception.code, "bad_request", f"{op}: {bad.exception.message}")
+        self.assertEqual(client.request(svc.socket, "table.count", {"table": "topic_desk"})["count"], 0)
 
     def test_changes_watch_cursor_boundaries_and_load_staged_generation_wake(self):
         folder, svc, _ = self._start_local_service()

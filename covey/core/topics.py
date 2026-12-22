@@ -501,18 +501,13 @@ def clear_topic_number_index(state_dir: Path | str | None = None) -> None:
 
 def _db_topic_number_index(state_dir: Path) -> TopicNumberIndex:
     """The shared index built from the ``topics`` table: no topic folder or topic.json exists on disk in DB mode, so the
-    directory stamp the file-mode index trusts says nothing. The cache is keyed on the table's row count plus its most
-    recently updated row, which every topic create, number, rebind, proxy change and delete moves."""
+    directory stamp the file-mode index trusts says nothing. The cache is keyed on the table's newest change
+    (state_adapter.newest_change), which every topic create, number, rebind, proxy change and delete moves: not on its
+    newest ``updated_at``, which a change in the same second or after the clock went back leaves where it was."""
     global _TOPIC_INDEX_GEN
     key = "db:" + str(state_dir)
     numbered = {"topic_number": {"gt": 0}}
-    count = int(state_adapter.call(state_dir, "table.count", {"table": "topics", "where": numbered}).get("count", 0))
-    newest = state_adapter.call(
-        state_dir,
-        "table.list",
-        {"table": "topics", "where": numbered, "order_by": ["updated_at DESC", "topic_id ASC"], "limit": 1, "columns": "summary"},
-    ).get("rows") or []
-    stamp = (count, *((newest[0]["topic_id"], newest[0]["updated_at"], newest[0]["revision"]) if newest else ()))
+    stamp = state_adapter.newest_change(state_dir, ("topics",))
     with _TOPIC_INDEX_LOCK:
         start_gen = _TOPIC_INDEX_GEN
         cached = _TOPIC_INDEX_CACHE.get(key)

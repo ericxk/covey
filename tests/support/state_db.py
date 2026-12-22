@@ -119,7 +119,8 @@ class DiskGuard:
                 or not frame.f_code.co_filename.startswith(PACKAGE) or frame.f_code.co_filename.startswith(DISK_OWNERS)
                 or frame.f_code.co_name == "ensure_private_dir"):  # A folder made for a write is no record.
             return
-        where, function = os.path.relpath(frame.f_code.co_filename, REPO), frame.f_code.co_name
+        # co_qualname: READERS names a method with its class (Cls.name).
+        where, function = os.path.relpath(frame.f_code.co_filename, REPO), frame.f_code.co_qualname
         if (where, function) in DISK_READERS:
             return
         self.local.busy = True

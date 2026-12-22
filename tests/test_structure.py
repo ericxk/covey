@@ -2432,6 +2432,86 @@ class RoutedFileTest(unittest.TestCase):
             "named stat ^/questions/x.json",
             "asked is_dir ^/jobs"])  # Naming state_router does not excuse a bare call that no routing answer guards.
 
+    def test_a_guard_counts_only_on_its_file_side_for_its_path_and_a_wrapper_doing_a_bare_call_is_followed(self):
+        caught = textwrap.dedent('''
+            import os
+            from pathlib import Path
+            from covey.core import state_adapter, state_router
+            from covey.core.state import read_json
+            def there(path):
+                try:
+                    os.stat(path)
+                except FileNotFoundError:
+                    return False
+                return True
+            def settings(state):
+                path = Path(state) / "daily-briefings" / "config.json"
+                if not there(path):
+                    return {}
+                return read_json(path)
+            def is_dir(path):
+                return state_router.is_routed(path) or path.is_dir()
+            def wrong_side(state):
+                path = state / "jobs" / "k.json"
+                if state_adapter.is_db_mode(state):
+                    return path.read_text()
+                return state_router.read_text(path)
+            def other_path(state, path):
+                jobs = state / "jobs" / "k.json"
+                if state_router.is_routed(path):
+                    return state_router.read_text(path)
+                return jobs.read_text()
+            def data_flag(state):
+                path = state / "jobs" / "k.json"
+                handled, raw = state_router.read_routed_json(path)
+                if raw:
+                    return path.read_text()
+            def compound(state, fast):
+                path = state / "jobs" / "k.json"
+                if state_router.is_routed(path) and fast:
+                    return None
+                return path.read_text()
+            def promoted(state):
+                folder = state / "jobs"
+                if is_dir(folder):
+                    return list(folder.iterdir())
+        ''')
+        self.assertEqual([line.split(" ", 1)[1] for line in routed_file_calls({"core/x.py": caught})], [
+            "settings there ^/daily-briefings/config.json", "wrong_side read_text ^/jobs/k.json",
+            "other_path read_text ^/jobs/k.json", "data_flag read_text ^/jobs/k.json",
+            "compound read_text ^/jobs/k.json", "promoted iterdir ^/jobs"])
+        right = textwrap.dedent('''
+            from covey.core import state_adapter, state_router
+            def _db(state):
+                return state_adapter.is_db_mode(state)
+            def right(state):
+                path = state / "jobs" / "k.json"
+                if state_router.is_routed(path):
+                    return state_router.read_text(path)
+                return path.read_text()
+            def right_mode(state):
+                path = state / "jobs" / "k.json"
+                if not _db(state):
+                    return path.exists()
+                return state_router.exists(path)
+            def right_or(state):
+                path = state / "jobs" / "k.json"
+                if state_router.is_routed(path) or path.suffix != ".json":
+                    return None
+                return path.read_text()
+            def right_none(state):
+                folder = state / "jobs"
+                routed = state_router.list_routed_directory(folder)
+                if routed is not None:
+                    return [p.name for p, _ in routed]
+                return [p.read_text() for p in folder.iterdir()]
+            def right_exists(state, key):
+                path = state / "jobs" / f"{key}.json"
+                routed = state_router.routed_path_exists(path) if key else False
+                return key and (path.exists() if routed is None else routed)
+        ''')
+        self.assertEqual(routed_file_calls({"core/x.py": right}), [])
+
     def test_the_scan_follows_path_helpers_and_lets_be_only_guarded_calls(self):
         guards = textwrap.dedent('''
             import hashlib, json, os, shutil

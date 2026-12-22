@@ -17,6 +17,7 @@ import sys
 from covey.core import ask_kinds, checkpoint_write, revisit_checks, revisits, shown_images, topic_wake
 from covey.core.checkpoint import KIND_RULE, MAX_STEPS, STEP_TITLE_CHARS
 from covey.core.jobs import checkpoint_file
+from covey.core.locks import resource_lock
 from covey.core.state import utc_now_iso
 from covey.core.turn_cli import resolve_turn
 
@@ -127,42 +128,45 @@ def main(argv=None) -> int:
         print(f"[{COMMAND}] {refusal}", file=sys.stderr)
         return REFUSED
     path = checkpoint_file(turn.state_dir, turn.job_key)
-    try:
-        current, note = checkpoint_write.read(path)
-    except ValueError as exc:
-        return _fail([str(exc)])
-    if op == "show":
-        print(json.dumps(current, ensure_ascii=False, indent=2))
-        print(f"（{path}；{note or checkpoint_write.summary(current).removeprefix('已写入：')}）")
+    # The Bridge and the task runner change this file too (core/locks.py "checkpoint"): what this command read is
+    # what it writes over.
+    with resource_lock("checkpoint", path):
+        try:
+            current, note = checkpoint_write.read(path)
+        except ValueError as exc:
+            return _fail([str(exc)])
+        if op == "show":
+            print(json.dumps(current, ensure_ascii=False, indent=2))
+            print(f"（{path}；{note or checkpoint_write.summary(current).removeprefix('已写入：')}）")
+            return 0
+        now = utc_now_iso()
+        try:
+            if op == "set":
+                result = checkpoint_write.merged(current, _payload(args[1:]), now)
+            elif op == "ask":
+                result = checkpoint_write.asked(current, _payload(args[1:]), now)
+            elif op == "add":
+                if len(args) < 3:
+                    raise ValueError(f"用法：covey checkpoint add {'|'.join(checkpoint_write.LISTS)} <一条>")
+                result = checkpoint_write.added(current, args[1], " ".join(args[2:]), now)
+            else:
+                if len(args) != 3:
+                    raise ValueError("用法：covey checkpoint step <序号|标题> doing|done|todo（标题有空格时用引号包起来）")
+                result = checkpoint_write.stepped(current, args[1], args[2], now)
+        except ValueError as exc:
+            return _fail([str(exc)])
+        if result.errors:
+            for line in result.notes:
+                print("提示：" + line, file=sys.stderr)
+            return _fail(result.errors)
+        try:
+            checkpoint_write.write(path, result.data)
+        except OSError as exc:
+            return _fail([f"写不进去：{type(exc).__name__}：{exc}"])
+        print(checkpoint_write.summary(result.data))
+        for line in ((note,) if note else ()) + result.notes:
+            print("提示：" + line)
         return 0
-    now = utc_now_iso()
-    try:
-        if op == "set":
-            result = checkpoint_write.merged(current, _payload(args[1:]), now)
-        elif op == "ask":
-            result = checkpoint_write.asked(current, _payload(args[1:]), now)
-        elif op == "add":
-            if len(args) < 3:
-                raise ValueError(f"用法：covey checkpoint add {'|'.join(checkpoint_write.LISTS)} <一条>")
-            result = checkpoint_write.added(current, args[1], " ".join(args[2:]), now)
-        else:
-            if len(args) != 3:
-                raise ValueError("用法：covey checkpoint step <序号|标题> doing|done|todo（标题有空格时用引号包起来）")
-            result = checkpoint_write.stepped(current, args[1], args[2], now)
-    except ValueError as exc:
-        return _fail([str(exc)])
-    if result.errors:
-        for line in result.notes:
-            print("提示：" + line, file=sys.stderr)
-        return _fail(result.errors)
-    try:
-        checkpoint_write.write(path, result.data)
-    except OSError as exc:
-        return _fail([f"写不进去：{type(exc).__name__}：{exc}"])
-    print(checkpoint_write.summary(result.data))
-    for line in ((note,) if note else ()) + result.notes:
-        print("提示：" + line)
-    return 0
 
 
 if __name__ == "__main__":

@@ -46,7 +46,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import attention_briefing, attention_scan, failure, local_paths, self_drive, state_router
+from covey.core import (attention_briefing, attention_scan, failure, local_paths, self_drive, state_adapter,
+                        state_router)
 from covey.core.quiet_hours import ZONE
 from covey.core.scan_io import (CHANNEL, DOC_TOKEN, EMAIL, FEISHU_ID, IPV4, PHONE, READ_SECONDS, RESOURCE, TOKEN, Reads,
                                 as_number, epoch, job_names, jobs_index, read_json, redact, short_path)
@@ -203,13 +204,17 @@ def day_of(seconds: float) -> str:
 # -- reading -----------------------------------------------------------------------------------------------------------
 
 def there(path: Path) -> bool:
-    """Whether ``path`` is there; True when that cannot be told (its stat refused): a marker that stops something is
-    taken as set rather than missed."""
+    """Whether ``path`` is there (a 状态服务 row in DB mode: daily-briefings/config.json and cooldown.json are); True when
+    that cannot be told (its stat refused, the service not answering): a marker that stops something is taken as set
+    rather than missed."""
     try:
+        routed = state_router.routed_path_exists(path)
+        if routed is not None:
+            return routed
         os.stat(path)
     except FileNotFoundError:
         return False
-    except OSError:
+    except (OSError, *state_adapter.UNAVAILABLE):
         return True
     return True
 

@@ -403,8 +403,8 @@ class Service:
         raw_wait = args.get("wait_ms", wire.WATCH_WAIT_DEFAULT_MS)
         if not isinstance(req_gen, str) or not req_gen:
             return None, ("bad_request", "changes.watch requires generation")
-        if not isinstance(after_seq, int) or isinstance(after_seq, bool):
-            return None, ("bad_request", "changes.watch after_seq must be an integer")
+        if not isinstance(after_seq, int) or isinstance(after_seq, bool) or not -ops.INT64 <= after_seq < ops.INT64:
+            return None, ("bad_request", "changes.watch after_seq must be a 64-bit integer")
         if not isinstance(raw_limit, int) or isinstance(raw_limit, bool):
             return None, ("bad_request", "changes.watch limit must be an integer")
         if not isinstance(raw_wait, int) or isinstance(raw_wait, bool):
@@ -554,16 +554,16 @@ class Service:
         self.log(f"backup.create to {dest} failed: {exc}")
         return RpcError("busy" if db.kind_of(exc) == "full" else "internal", f"backup.create failed: {exc}")
 
-    def _backup_copy(self, dest: Path) -> dict:
+    def _backup_copy(self, tmp: Path, dest: Path) -> dict:
         assert self.database is not None
         try:
-            return self.database.copy_to(db.backup_temp(dest))
+            return self.database.copy_to(tmp)
         except (OSError, sqlite3.Error) as exc:
             raise self._backup_failed(dest, exc) from None
 
-    def _backup_seal(self, copied: dict, dest: Path) -> dict:
+    def _backup_seal(self, copied: dict, tmp: Path, dest: Path) -> dict:
         try:
-            return {**db.seal_backup(db.backup_temp(dest), dest), **copied}
+            return {**db.seal_backup(tmp, dest), **copied}
         except (OSError, sqlite3.Error, RuntimeError) as exc:
             raise self._backup_failed(dest, exc) from None
 
@@ -572,7 +572,8 @@ class Service:
         dest = args.get("dest")
         if not isinstance(dest, str) or not dest:
             raise RpcError("bad_request", "backup.create requires dest path")
-        return self._backup_seal(self._backup_copy(Path(dest)), Path(dest))
+        tmp = db.backup_temp(Path(dest))
+        return self._backup_seal(self._backup_copy(tmp, Path(dest)), tmp, Path(dest))
 
     def backup_create(self, args: dict) -> tuple[dict | None, tuple | None]:
         """backup.create from a client: only the copy waits on the database thread. Checking, hashing and moving the
@@ -581,11 +582,12 @@ class Service:
         dest = args.get("dest")
         if not isinstance(dest, str) or not dest:
             return None, ("bad_request", "backup.create requires dest path")
-        copied, error = self.on_database("backup.create", lambda: self._backup_copy(Path(dest)))
+        tmp = db.backup_temp(Path(dest))
+        copied, error = self.on_database("backup.create", lambda: self._backup_copy(tmp, Path(dest)))
         if error is not None:
             return None, error
         try:
-            return self._backup_seal(copied, Path(dest)), None
+            return self._backup_seal(copied, tmp, Path(dest)), None
         except RpcError as exc:
             return None, (exc.code, exc.message)
 
@@ -596,8 +598,8 @@ class Service:
         limit = args.get("limit", wire.PAGE_ROWS)
         if not isinstance(req_gen, str) or not req_gen:
             raise RpcError("bad_request", "changes.since requires generation")
-        if not isinstance(after_seq, int) or isinstance(after_seq, bool):
-            raise RpcError("bad_request", "changes.since after_seq must be an integer")
+        if not isinstance(after_seq, int) or isinstance(after_seq, bool) or not -ops.INT64 <= after_seq < ops.INT64:
+            raise RpcError("bad_request", "changes.since after_seq must be a 64-bit integer")
         if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
             raise RpcError("bad_request", "changes.since limit must be a positive integer")
         verdict, payload = self.database.read_changes_since(req_gen, after_seq, limit)

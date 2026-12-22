@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import errno
 import io
 import json
 import os
@@ -22,8 +23,9 @@ from covey.app.panels.first_import import FirstImport
 from covey.app.turns import question_bounce, sessions as app_sessions
 from covey.app.web.web_settings import WebSettings
 from covey.backends.agy import accounts as agy_accounts
-from covey.core import (checkpoint, devices, job_archive, jobs, projects, session_guard, state_adapter, state_codecs,
-                        state_router, turn_index)
+from covey.core import (attention_scan, checkpoint, devices, health_scan, job_archive, jobs, memory_words, memstore,
+                        projects, session_guard, state_adapter, state_codecs, state_router, turn_index)
+from covey.core.scan_io import Reads
 from covey.core.maintenance import maintain
 from covey.core.state import DAY, write_json
 from covey.service import manager
@@ -33,6 +35,52 @@ from covey.state import client, place
 setUpModule, tearDownModule = leftover_check(timeout=5)
 
 MODES = (("file", file_home), ("db", db_home))
+
+
+class MemoryWordsTest(unittest.TestCase):
+    """A memory's code in a reply is shown as its title, read again once the memory changed: in DB mode memory/.rev is
+    never touched, so the memory tables' newest change says it."""
+
+    def test_a_changed_title_is_shown_once_the_memory_changed(self):
+        home = db_home(self)
+        self.enterContext(mock.patch.dict(os.environ, {"COVEY_MEMORY": "1"}))
+        entry = memstore.add(home.state, kind="note", scope="global", text="改完检查过就部署到本机。", title="旧标题",
+                             said="owner", by="owner")
+        self.assertEqual(memory_words.shown(f"按 {entry.code} 办", home.state), "按「旧标题」办")
+        memstore.edit(home.state, entry.ref, title="新标题", who="owner")
+        self.assertEqual(memory_words.shown(f"按 {entry.code} 办", home.state), "按「新标题」办")
+
+
+class AttentionWindowTest(unittest.TestCase):
+    def test_the_records_written_in_the_window_are_found_in_a_few_reads_whatever_their_number(self):
+        home = db_home(self)
+        folder = home.state / "questions"
+        for n in range(6):
+            write_json(folder / f"q_old{n}.json", {"token": f"q_old{n}", "topic_id": "t1", "status": "answered"})
+        time.sleep(0.05)
+        since = time.time()
+        time.sleep(0.05)
+        for n in range(6):
+            write_json(folder / f"q_new{n}.json", {"token": f"q_new{n}", "topic_id": "t1", "status": "pending"})
+        with mock.patch.object(attention_scan.deliveries, "CLOCK_SLACK", 0), \
+                mock.patch.object(state_adapter, "call", wraps=state_adapter.call) as rpc:
+            names, problems = attention_scan._written(folder, since, Reads(30))
+        self.assertEqual((sorted(names), problems), ([f"q_new{n}.json" for n in range(6)], []))
+        self.assertLessEqual(rpc.call_count, 3, "the rows and their change log, not each row and its log")
+
+
+class DailyBriefingTest(unittest.TestCase):
+    def test_the_briefings_settings_and_cooldown_are_read_in_either_mode(self):
+        for mode, make in MODES:
+            with self.subTest(mode=mode):
+                state = make(self).state
+                folder = state / health_scan.BRIEFINGS
+                write_json(folder / health_scan.CONFIG, {"max_bugs_per_day": 7, "cooldown_days": 3})
+                write_json(folder / health_scan.COOLDOWN, {"version": 1, "items": {"fix-a": {
+                    "title": "修 A", "status": "skipped", "updated_at": "2026-12-20T09:00:00+08:00"}}})
+                self.assertEqual(health_scan.load_settings(state), ({"max_bugs_per_day": 7, "cooldown_days": 3}, []))
+                ledger = health_scan.load_cooldown(folder / health_scan.COOLDOWN)
+                self.assertEqual(([item.key for item in ledger.items], ledger.loaded), (["fix-a"], True))
 
 
 class ProjectsByChatTest(unittest.TestCase):
@@ -108,6 +156,16 @@ class IdentityMirrorTest(unittest.TestCase):
         with mock.patch.object(state_adapter, "client_for", return_value=away):
             self.assertEqual(notice.owner({"state_dir": str(home.state)}), "ou_owner1")
 
+    def test_a_damaged_bot_identity_copy_leaves_the_owner_identity_to_name_the_owner(self):
+        home = db_home(self)
+        write_json(home.state / "owner-identity.json", {"channel_actors": {"feishu": ["ou_owner2"]}})
+        (home.state / "bot-identity.json").write_text('{"owner": "ou_', encoding="utf-8")  # Written half.
+        notice = DownNotice(home.root / "svc", lambda line: None, lambda manifest: {})
+        away = mock.Mock(**{"call.side_effect": client.Unreachable("down")})
+        with mock.patch.object(state_adapter, "client_for", return_value=away), \
+                self.assertLogs("covey.service.down_notice", "WARNING"):
+            self.assertEqual(notice.owner({"state_dir": str(home.state)}), "ou_owner2")
+
     def test_deleting_an_identity_takes_its_mirror_too(self):
         home = db_home(self)
         write_json(home.state / "bot-identity.json", {"app_id": "cli_x", "owner": "ou_owner1"})
@@ -141,11 +199,31 @@ class ModeAndStatusTest(unittest.TestCase):
             write_json(home.state / "jobs" / "split.json", {"job_id": 1})
         self.assertFalse((home.state / "jobs" / "split.json").exists())
 
-    def test_a_mode_read_before_is_kept_through_a_damaged_file(self):
+    def test_a_damaged_file_is_not_read_as_the_mode_read_before(self):
+        # A mode switch half seen: one process kept on the mode it read before would write where the others do not read.
         home = db_home(self)
         self.assertTrue(state_adapter.is_db_mode(home.state))
         self.damage_mode(home)
+        with self.assertRaises(client.Unreachable):
+            state_adapter.is_db_mode(home.state)
+
+    def test_a_mode_read_before_is_kept_while_the_disk_does_not_answer(self):
+        home = db_home(self)
         self.assertTrue(state_adapter.is_db_mode(home.state))
+        stale = OSError(errno.ESTALE, "Stale file handle")
+        with mock.patch.object(state_adapter.os, "lstat", side_effect=stale), \
+                mock.patch.object(state_adapter.os, "stat", side_effect=stale):
+            self.assertTrue(state_adapter.is_db_mode(home.state))
+
+    def test_a_mode_file_linking_to_nothing_is_not_read_as_no_mode_file(self):
+        home = file_home(self)
+        mode_file = place.folder(home.state) / place.MODE
+        mode_file.parent.mkdir(mode=0o700, exist_ok=True)
+        mode_file.symlink_to(home.state / "gone.json")
+        self.addCleanup(state_adapter.reset_mode_cache)
+        state_adapter.reset_mode_cache()
+        with self.assertRaises(client.Unreachable):
+            state_adapter.mode_of(home.state)
 
     def status(self, home, root) -> dict:
         out = io.StringIO()

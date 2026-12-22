@@ -260,6 +260,13 @@ def spec_for(table) -> TableSpec:
     return TABLE_SPECS[table]
 
 
+def _storable(value) -> bool:
+    """A value SQLite binds as the database keeps it: text, a bool, a 64-bit integer, a finite float or NULL. Anything
+    else (an object, a list, an integer past 64 bits) would fail at the bind as an internal error, not a bad request."""
+    return (value is None or isinstance(value, (str, bool)) or (isinstance(value, int) and -INT64 <= value < INT64)
+            or (isinstance(value, float) and math.isfinite(value)))
+
+
 def _build_where(spec: TableSpec, where: dict | None) -> tuple[str, list]:
     if not where:
         return "", []
@@ -302,6 +309,8 @@ def _build_where(spec: TableSpec, where: dict | None) -> tuple[str, list]:
             continue
         clauses.append(f"{col} = ?")
         params.append(cond)
+    if not all(_storable(value) for value in params):
+        raise OpError("bad_request", f"filter values on {spec.name} take text or a number the database keeps")
     return (" WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
@@ -344,6 +353,8 @@ def table_get(database: db.Database, args: dict) -> dict:
         raise OpError("bad_request", f"table.get on {spec.name} missing pk columns: {missing}")
     where_sql = " AND ".join(f"{col} = ?" for col in spec.pk)
     params = [key[col] for col in spec.pk]
+    if not all(_storable(value) for value in params):
+        raise OpError("bad_request", f"table.get on {spec.name} key takes text or a number the database keeps")
     cols_sql = ", ".join(spec.columns)
     raw = database.conn.execute(f"SELECT {cols_sql} FROM {spec.name} WHERE {where_sql}", params).fetchone()
     if raw is None:
@@ -450,11 +461,10 @@ def _upsert_row_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
         raise OpError("bad_request", f"table.upsert on {spec.name} missing pk columns: {missing_pk}")
     if spec.name == "meta" and str(row["k"]) in SYSTEM_META_KEYS | SEQ_META_KEYS:
         raise OpError("bad_request", f"meta key {row['k']!r} cannot be overwritten via table.upsert")
-    unstorable = [col for col, value in row.items() if not (
-        value is None or isinstance(value, (str, bool))
-        or (isinstance(value, int) and -INT64 <= value < INT64)
-        or (isinstance(value, float) and math.isfinite(value)))]
+    unstorable = [col for col, value in row.items() if not _storable(value)]
     unstorable += [col for col in ("revision", "updated_at") if isinstance(row.get(col), str)]
+    if isinstance(row.get("revision"), float) and not -INT64 <= row["revision"] < INT64:  # Kept as int(revision).
+        unstorable.append("revision")
     if unstorable:
         raise OpError("bad_request", f"{spec.name} columns {unstorable} take text or a number the database keeps")
 
@@ -630,6 +640,9 @@ def _channel_upsert_in_tx(database: db.Database, args: dict) -> tuple[dict, int]
     unknown = [col for col in row if col not in spec.column_set]
     if unknown:
         raise OpError("bad_request", f"unknown columns on channel_bindings: {unknown}")
+    unstorable = [col for col, value in row.items() if not _storable(value)]
+    if unstorable:
+        raise OpError("bad_request", f"channel_bindings columns {unstorable} take text or a number the database keeps")
 
     now = time.time()
     channel_id = str(row.setdefault("channel_id", "feishu"))
@@ -774,7 +787,8 @@ def _time_arg(args: dict, name: str, default: float) -> float:
     value = args.get(name)
     if value is None:
         return default
-    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+    # _storable, not math.isfinite alone: isfinite(10**400) raises OverflowError.
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not _storable(value):
         raise OpError("bad_request", f"{name} must be a finite number")
     return float(value)
 
@@ -909,9 +923,7 @@ def _client_op_put_in_tx(database: db.Database, args: dict) -> tuple[dict, int]:
     result_json = args.get("result_json")
     if not isinstance(result_json, str):
         raise OpError("bad_request", "client_op.put requires result_json text")
-    result_seq = args.get("result_seq", 0)
-    if not isinstance(result_seq, int) or isinstance(result_seq, bool):
-        raise OpError("bad_request", "client_op.put result_seq must be an integer")
+    result_seq = _int_arg(args, "result_seq")
     now = time.time()
     database.conn.execute(
         "INSERT INTO client_ops(scope, op_id, req_hash, status, holder_pid, holder_start, holder_boot, fate, result_rev, "
@@ -956,10 +968,10 @@ def _topic_mark_seen_in_tx(database: db.Database, args: dict) -> tuple[dict, int
     raw_seen = args.get("seen_at")
     if not isinstance(topic_id, str) or not topic_id:
         raise OpError("bad_request", "topic.mark_seen requires non-empty topic_id")
-    if not isinstance(raw_seen, (int, float)) or isinstance(raw_seen, bool):
+    if raw_seen is None:
         raise OpError("bad_request", "topic.mark_seen requires numeric seen_at")
-    seen_at = max(0.0, float(raw_seen))
-    now = float(args["now"]) if isinstance(args.get("now"), (int, float)) and not isinstance(args.get("now"), bool) else time.time()
+    seen_at = max(0.0, _time_arg(args, "seen_at", 0.0))  # NaN would pass max() as 0.0, inf be kept: both refused.
+    now = _time_arg(args, "now", time.time())
     conn = database.conn
     found = conn.execute(
         "SELECT desk_state, closed_at, reopened_at, unseen_mark_at, unseen_mark_job_id, "

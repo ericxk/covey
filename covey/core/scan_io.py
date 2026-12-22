@@ -13,7 +13,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.core import state_router, text as core_text
+from covey.core import state_adapter, state_router, text as core_text
 from covey.core.quiet_hours import ZONE
 
 READ_SECONDS = 60.0  # All job record reads together; a file stuck on a network disk is counted unread, not waited on.
@@ -170,7 +170,7 @@ def read_json(path: Path):
     not an object."""
     try:
         data = json.loads(state_router.read_text(path))
-    except (OSError, ValueError):
+    except (OSError, ValueError, *state_adapter.UNAVAILABLE):
         return None
     return data if isinstance(data, dict) else None
 

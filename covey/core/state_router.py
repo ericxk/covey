@@ -956,12 +956,14 @@ def _rewrite_turn(state_dir: Path, key: str, change) -> None:
     the revision it read, and is done again on what is there when that changed. BlockingIOError (an OSError: a queued
     file that could not be written) when the row keeps changing."""
     for _ in range(TURN_TRIES):
-        existing = adapter.read_turn(state_dir, key)
+        row = adapter.read_turn_row(state_dir, key)
+        existing = None if row is None else codecs.decode_turn_row(state_dir, row)
         doc = change(existing)
         if doc is None:
             return
-        try:
-            adapter.upsert_turn(state_dir, key, doc, preserve_updated_at=existing is not None, quiet=existing is not None,
+        try:  # An archived turn stays archived: its month is the row's, not the record's.
+            adapter.upsert_turn(state_dir, key, doc, archived_month=str(row.get("archived_month") or "") if row else "",
+                                preserve_updated_at=existing is not None, quiet=existing is not None,
                                 preserve_queued_envelope=False,
                                 expect_rev=int(existing["revision"]) if existing is not None else 0)
             return
@@ -1384,9 +1386,10 @@ def list_routed_directory(
             doc = codecs.decode_checkpoint_row(row) if columns == "full" else row
             items.append((folder / f"{row['job_key']}.json", doc))
     elif rk == "interactions":
-        rows = adapter.list_all(state_dir, "interactions", where={"kind": route.sub_kind})
+        rows = adapter.list_all(state_dir, "interactions", where={"kind": route.sub_kind}, columns=columns)
         for row in rows:
-            items.append((folder / f"{row['token']}.json", codecs.decode_interaction_row(row)))
+            doc = codecs.decode_interaction_row(row) if columns == "full" else row
+            items.append((folder / f"{row['token']}.json", doc))
     elif rk == "timers":
         for key, doc in adapter.list_timers(state_dir, route.sub_kind):
             items.append((folder / f"{key}.json", doc))
@@ -1600,6 +1603,43 @@ def _logged_at(state_dir: Path, table: str, entity_id: str) -> float | None:
     return float(rows[0]["ts"]) if rows else None
 
 
+def _row_key(target: RouteTarget) -> tuple[str, dict] | None:
+    """(table, key in the table's key order) of the one row a file stands for alone; None for any other record."""
+    rk = target.route_kind
+    if rk in _KIND_KEYED_ROWS:
+        table, kind_col, key_col = _KIND_KEYED_ROWS[rk]
+        return table, {kind_col: target.sub_kind, key_col: target.key}
+    if rk in _ONE_KEY_ROWS:
+        table, column = _ONE_KEY_ROWS[rk]
+        return table, {column: target.key}
+    if rk == "project_item":
+        return "project_items", {"project_id": target.extra, "kind": target.sub_kind, "item_id": target.key}
+    return None
+
+
+def written_since(directory: Path | str, since: float) -> list[str] | None:
+    """The names of an allowlisted DB-mode folder's records whose ``mtime`` is ``since`` or later; None when the folder
+    is not DB-routed. One listing of the rows and one of the change log since ``since``, whatever their number
+    (``mtime`` of each reads its row and its log): a row was written since when a write of it is logged since, or (a
+    row the import wrote, with no log) its ``updated_at`` says so; a writer's ``updated_at`` is never later than the
+    service logs it. A folder of records kept with others, whose own time fields say, is read one by one as ``mtime``
+    does."""
+    listed = list_routed_directory(directory, columns="summary")
+    if listed is None:
+        return None
+    routed = [route_path(path) for path, _row in listed]
+    keys = [_row_key(found[1]) if found is not None else None for found in routed]
+    if None in keys:
+        return [path.name for path, _row in listed if mtime(path) >= since]
+    logged = {(change["entity_type"], change["entity_id"])
+              for table in {table for table, _key in keys}
+              for change in adapter.list_all(routed[0][0], "changes", columns="summary",
+                                             where={"entity_type": table, "ts": {"gte": since}})}
+    return [path.name for (path, row), (table, key) in zip(listed, keys)
+            if (table, ":".join(str(value) for value in key.values())) in logged
+            or codecs.as_float(row.get("updated_at"), 0.0) >= since]
+
+
 def _row_written_at(state_dir: Path, target: RouteTarget) -> float | None:
     """When the row behind ``target`` was last written, as its file's mtime says (0.0: no such row); None for a record
     kept in a row or document with others (a memory file, a pin list, a turn), whose own time fields say."""
@@ -1616,16 +1656,10 @@ def _row_written_at(state_dir: Path, target: RouteTarget) -> float | None:
                                                       "key": {"kind": target.sub_kind, "item_key": target.key}}).get("row")
         stamps = [codecs.as_float(found.get("updated_at"), 0.0) for found in [*appended, whole] if found]
         return max(stamps, default=0.0)
-    if rk in _KIND_KEYED_ROWS:
-        table, kind_col, key_col = _KIND_KEYED_ROWS[rk]
-        key = {kind_col: target.sub_kind, key_col: target.key}
-    elif rk in _ONE_KEY_ROWS:
-        table, column = _ONE_KEY_ROWS[rk]
-        key = {column: target.key}
-    elif rk == "project_item":
-        table, key = "project_items", {"project_id": target.extra, "kind": target.sub_kind, "item_id": target.key}
-    else:
+    found = _row_key(target)
+    if found is None:
         return None
+    table, key = found
     logged = _logged_at(state_dir, table, ":".join(str(value) for value in key.values()))  # In the table's key order.
     if logged is not None:
         return logged

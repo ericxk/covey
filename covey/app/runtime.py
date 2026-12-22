@@ -12,7 +12,7 @@ from pathlib import Path
 
 from covey.app.turns import detached
 from covey.app.access import Access
-from covey.core import butler_tracks, timing
+from covey.core import butler_tracks, state_adapter, timing
 from covey.core.jobs import job_key
 from covey.core.scheduler import is_answer_continuation, topic_key
 from covey.core.source_book import SourceBook
@@ -283,7 +283,10 @@ class Runtime:
         """``job`` ended or never ran: it leaves the registry and its saved waiting copy goes."""
         self.jobs.unregister(job)
         if job.message_id and self.state_dir is not None:
-            detached.forget_queued(self.state_dir, job.message_id)
+            try:
+                detached.forget_queued(self.state_dir, job.message_id)
+            except (OSError, *state_adapter.UNAVAILABLE) as exc:  # Left, it goes at the next start: no longer queued.
+                self.log(f"queued copy of job=#{job.job_id} not removed: {type(exc).__name__}: {exc}")
         for listener in self.job_ended:
             try:
                 listener(job)

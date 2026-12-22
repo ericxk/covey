@@ -10,6 +10,7 @@ maintain a low-frequency atomic read-only disk mirror for offline ``down_notice.
 from __future__ import annotations
 
 import contextlib
+import errno
 import functools
 import json
 import logging
@@ -38,16 +39,21 @@ _CLIENTS: dict[tuple[str, str], client.Client] = {}
 
 def mode_of(state_dir: Path | str) -> str:
     """``"db"`` when ``<state_dir>/state/mode.json`` says ``db``; ``"file"`` when it says ``file`` or is not there. One
-    that is there but cannot be read or understood (written half, EIO or ESTALE on a network disk, a mode unknown) is
-    never taken for ``file``: records would go to the disk while the database keeps the rest. The mode this process read
-    of it before stays (logged); with none read yet, client.Unreachable (an OSError: what a caller does when the service
-    does not answer)."""
+    that is there but cannot be read or understood (written half, a link to nothing, not a file, a mode unknown) is
+    never taken for ``file``: records would go to the disk while the database keeps the rest. client.Unreachable (an
+    OSError: what a caller does when the service does not answer) then, even when this process read a mode of it
+    before: a mode switch half seen must not leave one process on the disk. Only a disk that does not answer now (EIO
+    or ESTALE on a network disk) keeps the mode read before (logged)."""
     root = Path(state_dir)
     mode_file = root / place.FOLDER / place.MODE
     cache_key = os.fspath(root)
     try:
-        st = os.stat(mode_file)
-    except (FileNotFoundError, NotADirectoryError):
+        st = os.lstat(mode_file)  # Not os.stat: a link to nothing would read as no mode.json, so as "file".
+        if stat.S_ISLNK(st.st_mode):
+            st = os.stat(mode_file)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        if os.path.lexists(mode_file):
+            return _mode_unknown(cache_key, mode_file, exc)
         sig = None
     except OSError as exc:
         return _mode_unknown(cache_key, mode_file, exc)
@@ -73,11 +79,15 @@ def mode_of(state_dir: Path | str) -> str:
     return mode
 
 
+_DISK_NOT_ANSWERING = frozenset({errno.EIO, errno.ESTALE, errno.EINTR, errno.EAGAIN, errno.ETIMEDOUT})
+
+
 def _mode_unknown(cache_key: str, mode_file: Path, exc: Exception) -> str:
-    """``mode_of`` of a mode.json that is there and not read: the mode read of it before, else client.Unreachable."""
+    """``mode_of`` of a mode.json that is there and not read: the mode read of it before while the disk does not answer
+    now, else client.Unreachable."""
     with _MODE_LOCK:
         cached = _MODE_CACHE.get(cache_key)
-    if cached is not None:
+    if cached is not None and isinstance(exc, OSError) and exc.errno in _DISK_NOT_ANSWERING:
         _LOG.warning("state mode.json unreadable at %s (%s): keeping mode %s read before", mode_file, exc, cached[1])
         return cached[1]
     raise client.Unreachable(f"state mode unknown: {mode_file} cannot be read ({type(exc).__name__}: {exc})") from exc
@@ -288,6 +298,16 @@ def kv_list(state_dir: Path | str, namespace: str, prefix: str = "") -> list[dic
     return items
 
 
+def newest_change(state_dir: Path | str, tables) -> tuple[int, float]:
+    """(seq, time) of the newest change row of ``tables``: every upsert and delete of them appends one, quiet ones too,
+    so it moves with any write of them whatever time the writer put in the row (a row's ``updated_at`` can stand still
+    in the same second, go back with the clock, or be kept as it was); the time with it, since a database restored from
+    a backup counts its seq again. (0, 0.0) before any. For a cache of what the tables say."""
+    rows = call(state_dir, "table.list", {"table": "changes", "where": {"entity_type": {"in": list(tables)}},
+                                         "order_by": ["seq DESC"], "limit": 1}).get("rows") or []
+    return (int(rows[0]["seq"]), float(rows[0]["ts"])) if rows else (0, 0.0)
+
+
 # -- topics, gist, group_context & aliases --
 def _topic_raw_row(state_dir: Path | str, topic_id: str) -> dict | None:
     res = call(state_dir, "table.get", {"table": "topics", "key": {"topic_id": topic_id}, "columns": "full"})
@@ -304,25 +324,47 @@ def topic_exists(state_dir: Path | str, topic_id: str) -> bool:
     return bool(res.get("found"))
 
 
+TOPIC_TRIES = 5  # Reads of a topics row another writer changed meanwhile, before a write of it gives up.
+
+
+def _rewrite_topic(state_dir: Path | str, topic_id: str, make_row, **upsert) -> dict:
+    """Write ``make_row(the topics row now, or None)`` over the row it read, only if no one wrote it meanwhile: a
+    topic's doc, its gist and its group context are one row, each written whole by its own writer in its own process,
+    so a title set while a gist is written would otherwise come back as it was. Done again on what is there when the
+    row changed; BlockingIOError (an OSError, as a file that could not be written) when it keeps changing."""
+    for _ in range(TOPIC_TRIES):
+        existing = _topic_raw_row(state_dir, topic_id)
+        args = {"table": "topics", "row": make_row(existing), **upsert,
+                "expect_rev": int(existing["revision"]) if existing is not None else 0}
+        try:
+            return call(state_dir, "table.upsert", args)
+        except client.Refused as exc:
+            if exc.code != "conflict" or "expected" not in (exc.detail or {}):
+                raise
+    raise BlockingIOError(f"topic {topic_id}: its row kept changing while it was written")
+
+
 def write_topic(state_dir: Path | str, topic_id: str, doc: dict, quiet: bool = False) -> dict:
-    existing = _topic_raw_row(state_dir, topic_id)
-    gist_json = existing["gist_json"] if existing is not None else "{}"
-    existing_gc = None
-    if existing is not None:
-        old_extra = json.loads(existing.get("extra_json") or "{}")
-        if isinstance(old_extra, dict) and "group_context" in old_extra:
-            existing_gc = old_extra["group_context"]
-    row = codecs.encode_topic_row(
-        topic_id,
-        doc,
-        existing_gist_json=gist_json,
-        existing_group_context=existing_gc,
-    )
-    # A topic.json's time is when it was last written (a file's mtime): the service stamps it as it commits. The time
-    # decode_topic_row put in the doc would come back with every read-change-write and hold the row at its first write,
-    # so the T-number index (keyed by the newest row) and state_router.mtime would never see an older topic change.
-    del row["updated_at"]
-    return call(state_dir, "table.upsert", {"table": "topics", "row": row, "quiet": bool(quiet)})
+    def make_row(existing):
+        existing_gc = None
+        if existing is not None:
+            old_extra = json.loads(existing.get("extra_json") or "{}")
+            if isinstance(old_extra, dict) and "group_context" in old_extra:
+                existing_gc = old_extra["group_context"]
+        row = codecs.encode_topic_row(
+            topic_id,
+            doc,
+            existing_gist_json=existing["gist_json"] if existing is not None else "{}",
+            existing_group_context=existing_gc,
+        )
+        # A topic.json's time is when it was last written (a file's mtime): the service stamps it as it commits. The
+        # time decode_topic_row put in the doc would come back with every read-change-write and hold the row at its
+        # first write, so the T-number index (keyed by the newest row) and state_router.mtime would never see an older
+        # topic change.
+        del row["updated_at"]
+        return row
+
+    return _rewrite_topic(state_dir, topic_id, make_row, quiet=bool(quiet))
 
 
 def list_topics(state_dir: Path | str, where: dict | None = None, columns: str = "full") -> list[dict]:
@@ -351,13 +393,14 @@ def read_topic_gist(state_dir: Path | str, topic_id: str) -> dict | None:
 
 
 def write_topic_gist(state_dir: Path | str, topic_id: str, gist: dict) -> dict:
-    existing = _topic_raw_row(state_dir, topic_id)
-    if existing is None:
-        row = codecs.encode_topic_row(topic_id, {"topic_id": topic_id}, existing_gist_json=codecs.compact_json(gist, sort_keys=True))
-    else:
-        row = dict(existing)
-        row["gist_json"] = codecs.compact_json(gist, sort_keys=True)
-    return call(state_dir, "table.upsert", {"table": "topics", "row": row, "preserve_updated_at": True})
+    gist_json = codecs.compact_json(gist, sort_keys=True)
+
+    def make_row(existing):
+        if existing is None:
+            return codecs.encode_topic_row(topic_id, {"topic_id": topic_id}, existing_gist_json=gist_json)
+        return {**existing, "gist_json": gist_json}
+
+    return _rewrite_topic(state_dir, topic_id, make_row, preserve_updated_at=True)
 
 
 def read_topic_group_context(state_dir: Path | str, topic_id: str) -> dict | None:
@@ -370,17 +413,16 @@ def read_topic_group_context(state_dir: Path | str, topic_id: str) -> dict | Non
 
 
 def write_topic_group_context(state_dir: Path | str, topic_id: str, group_ctx: dict) -> dict:
-    existing = _topic_raw_row(state_dir, topic_id)
-    if existing is None:
-        row = codecs.encode_topic_row(topic_id, {"topic_id": topic_id}, existing_group_context=group_ctx)
-    else:
-        row = dict(existing)
-        extra = json.loads(row.get("extra_json") or "{}")
+    def make_row(existing):
+        if existing is None:
+            return codecs.encode_topic_row(topic_id, {"topic_id": topic_id}, existing_group_context=group_ctx)
+        extra = json.loads(existing.get("extra_json") or "{}")
         if not isinstance(extra, dict):
             extra = {}
         extra["group_context"] = group_ctx
-        row["extra_json"] = codecs.compact_json(extra, sort_keys=True)
-    return call(state_dir, "table.upsert", {"table": "topics", "row": row, "preserve_updated_at": True})
+        return {**existing, "extra_json": codecs.compact_json(extra, sort_keys=True)}
+
+    return _rewrite_topic(state_dir, topic_id, make_row, preserve_updated_at=True)
 
 
 def read_topic_alias(state_dir: Path | str, alias_hash: str) -> dict | None:
@@ -459,12 +501,16 @@ def delete_topic_pin(state_dir: Path | str, chat_id: str, topic_id: str) -> int:
 
 
 # -- turns, turn_steps, verified_results, checkpoints, questions, interactions --
-def read_turn(state_dir: Path | str, job_key: str, archived_month: str | None = None) -> dict | None:
+def read_turn_row(state_dir: Path | str, job_key: str) -> dict | None:
+    """The ``turns`` row of ``job_key`` as the table keeps it (its ``archived_month``, which the record does not carry,
+    with it); None when there is none."""
     res = call(state_dir, "table.get", {"table": "turns", "key": {"job_key": job_key}, "columns": "full"})
-    if not res.get("found"):
-        return None
-    row = res["row"]
-    if archived_month is not None and str(row.get("archived_month") or "") != archived_month:
+    return res["row"] if res.get("found") else None
+
+
+def read_turn(state_dir: Path | str, job_key: str, archived_month: str | None = None) -> dict | None:
+    row = read_turn_row(state_dir, job_key)
+    if row is None or (archived_month is not None and str(row.get("archived_month") or "") != archived_month):
         return None
     return codecs.decode_turn_row(Path(state_dir), row)
 

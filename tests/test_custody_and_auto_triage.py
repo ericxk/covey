@@ -28,6 +28,7 @@ from covey.app.questions.native_questions import NativeQuestions
 from covey.core.jobs import find_job_record, saved_job
 from covey.core.state import write_json
 from covey.core.store import update_question
+from covey.state import client
 
 T_DEL = "a1" * 16
 T_OWN = "b2" * 16
@@ -543,6 +544,28 @@ class CustodyAndAutoTriageTest(WebCase):
                 pass
         self.assertFalse((self.state / "topics" / T_DEL / ".locks").exists())
         self.assertTrue(list((root / "locks").glob("*.lock")))
+
+    def test_no_lock_folder_in_the_topic_in_db_mode_without_runtime_locks(self):
+        """库模式没设本机锁目录：话题只是库里的行，锁文件放状态服务的本机锁目录，不在状态目录里建话题目录和 ``.locks``。"""
+        host = Path(tempfile.mkdtemp(dir=self.state.parent)) / "host-locks"
+        with mock.patch.object(custody, "runtime_locks_enabled", return_value=False), \
+                mock.patch.object(custody.state_adapter, "is_db_mode", return_value=True), \
+                mock.patch.object(custody.state_adapter, "host_lock_dir", return_value=host):
+            with custody.switch_lock(self.state, "f6" * 16):
+                pass
+        self.assertFalse((self.state / "topics" / ("f6" * 16)).exists())
+        self.assertEqual(len(list(host.glob("custody-*.lock"))), 1)
+
+    def test_records_the_state_service_refuses_switch_nothing(self):
+        """库模式下状态服务拒绝或不应答：接管不抛错（它的调用方都不接），只说没切成。"""
+        for failure in (client.Refused("conflict", "revision mismatch", {}), client.Unreachable("down")):
+            with self.subTest(failure=type(failure).__name__), \
+                    mock.patch.object(custody.projects, "managed_place", side_effect=failure):
+                engaged = custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_takeover", env=self.env, now=T0)
+                self.assertFalse(engaged)
+        with mock.patch.object(custody.desk_state, "set_custody", side_effect=client.Refused("conflict", "x", {})):
+            self.assertFalse(custody.on_owner_engage(self.state, T_DEL, CHAT, "owner_takeover", env=self.env, now=T0))
+        self.assertEqual(desk_state.effective_custody(self.state, T_DEL), desk_state.CUSTODY_DELEGATED)
 
     def test_a_lock_that_cannot_be_made_switches_nothing(self):
         """话题目录写不进、锁建不了：接管不抛错，只说没切成；不是带负责人专项子话题的，交回先拒绝，不去建锁。"""

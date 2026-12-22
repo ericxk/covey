@@ -252,10 +252,9 @@ def _written(folder: Path, since: float, reads: Reads) -> tuple:
     """(the names of ``folder``'s records whose mtime is ``since`` or later, less deliveries.CLOCK_SLACK: a network
     disk keeps its own clock; what kept the folder from being listed, in words). In DB mode the folder is the 状态服务's
     rows, each one's last write standing for its mtime."""
-    routed = state_router.list_routed_directory(folder, columns="summary")
+    routed = state_router.written_since(folder, since - deliveries.CLOCK_SLACK)
     if routed is not None:
-        return reads.run([path.name for path, _row in routed], lambda name: name if state_router.mtime(
-            folder / name) >= since - deliveries.CLOCK_SLACK else None), []
+        return routed, []
     try:
         listed = [name for name in os.listdir(folder) if name.endswith(".json") and not name.startswith(".")]
     except FileNotFoundError:
