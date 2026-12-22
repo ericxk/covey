@@ -205,8 +205,9 @@ class UnifiedCase(unittest.TestCase):
         from covey.app.unified import UnifiedBridgeApp
         # What the settings page's threads import on their first use, imported here: there, one slow open of a network disk
         # keeps the thread past the test's end (stop_background).
-        from covey.app.panels import about_panel  # noqa: F401
-        from covey.service import doctor, doctor_words  # noqa: F401
+        import importlib
+        for mod in ('covey.app.panels.about_panel', 'covey.service.doctor', 'covey.service.doctor_words'):
+            importlib.import_module(mod)
 
         app = UnifiedBridgeApp(script_path=REPO / 'bin/covey_bridge.py')
         args = app.build_parser().parse_args(['--workdir', str(self.work), '--state-dir', str(self.root / 'state'),

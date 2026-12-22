@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import make_job, slow
 from support.checkout import local_checkout
-from support.fake_backends import CLAUDE_JSONL, RUN, codex_context
+from support.fake_backends import RUN, codex_context
 from support.world import build_claude_app
 
 from covey.backends.claude import process as claude_process
@@ -185,12 +185,19 @@ class QueuedTurnTests(unittest.TestCase):
             (root / "wrapper.py").write_text(WRAPPER)
             ctx = dataclasses.replace(codex_context(root, "stream-json"), timeout=20, options={"transport": "stream-json"},
                                       backend_cmd=[sys.executable, str(root / "wrapper.py"), "queued", "2", "0.2",
-                                                   str(CLAUDE_JSONL), "success"])
-            events = []
-            with mock.patch.object(claude_process, "INITIALIZE_SECONDS", 1, create=True):
-                answer = ClaudeBackend().run(RunRequest(ctx, "prompt", callbacks=RunCallbacks(
-                    event=lambda kind, data, control: events.append((kind, data))),
-                    inputs=RunInputs(threading.Event(), run_id=RUN)))
+                                                   cli(), "success"])
+            clock, events = Clock(), []
+
+            def on_event(kind, data, _control):
+                events.append((kind, data))
+                if kind == "progress_note" and data.get("id") == "backend-queue" and data.get("queue"):
+                    clock.ahead += claude_process.QUEUE_SILENCE - 10
+
+            with mock.patch.object(claude_process, "time", clock):
+                began = clock.monotonic()
+                answer = ClaudeBackend().run(RunRequest(ctx, "prompt", callbacks=RunCallbacks(event=on_event),
+                                                        inputs=RunInputs(threading.Event(), run_id=RUN)))
+        self.assertGreater(clock.monotonic() - began, claude_process.INITIALIZE_SECONDS + 10)
         self.assertFalse(answer.is_error, events)
         self.assertEqual(answer.public_reply.text, "Complete answer")
         notes = [data for kind, data in events if kind == "progress_note" and data["id"] == "backend-queue"]

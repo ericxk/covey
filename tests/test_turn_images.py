@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import exec_tempdir, make_context, make_job
+from support.checkout import local_checkout
 from covey.app.butler import compact_runner, idle_compaction
 from covey.app.turns import runner, turn_images
 from covey.app.turns.turn_images import FIELD, MOST, TurnImages, wanted
@@ -612,7 +613,7 @@ class ShimTest(unittest.TestCase):
         fake = real / "lark-cli"
         fake.write_text("#!/bin/sh\necho '{\"code\": 0, \"data\": {\"message_id\": \"om_real\"}}'\n")
         fake.chmod(0o755)
-        home.ensure_shim(self.data, tool_bin=Path(__file__).resolve().parents[1] / "bin")
+        home.ensure_shim(self.data, tool_bin=local_checkout() / "bin")
         self.image = self.root / "qr.png"
         self.image.write_bytes(PNG)
         patcher = mock.patch.dict(os.environ, {"PATH": os.pathsep.join([str(real), "/usr/bin", "/bin"]),

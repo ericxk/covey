@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import exec_tempdir, make_context
+from support.checkout import local_checkout
 from covey.backends.agy import home as agy_home
 from covey.backends.claude import argv as claude_argv
 from covey.backends.claude import tool_guard
@@ -22,7 +23,6 @@ from covey.core import danger_guard as guard
 from covey.core import home as covey_home
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 
-SHIM_BIN = Path(__file__).resolve().parents[1] / 'bin'
 TOPIC = 'feedfacefeedfacefeedfacefeedface'
 
 
@@ -554,7 +554,8 @@ class ShimTests(unittest.TestCase):
             fake = self.real / name
             fake.write_text(f'#!/bin/sh\necho "REAL {name} $*"\n')
             fake.chmod(0o755)
-        covey_home.ensure_shim(self.data, tool_bin=SHIM_BIN)
+        self.shim_bin = local_checkout() / 'bin'
+        covey_home.ensure_shim(self.data, tool_bin=self.shim_bin)
         self.bin = self.data / 'bin'
 
     def shim(self, command, **env):
@@ -596,14 +597,14 @@ class ShimTests(unittest.TestCase):
     def test_an_older_git_shim_is_written_again(self):
         git = self.bin / 'git'
         git.write_text(git.read_text().replace('covey_danger_guard.py', 'nothing.py'))
-        covey_home.ensure_shim(self.data, tool_bin=SHIM_BIN)
+        covey_home.ensure_shim(self.data, tool_bin=self.shim_bin)
         self.assertIn('covey_danger_guard.py', git.read_text())
 
     def test_the_owners_own_link_in_place_of_a_shim_is_kept(self):
         rm = self.bin / 'rm'
         rm.unlink()
         rm.symlink_to(self.real / 'rm')
-        covey_home.ensure_shim(self.data, tool_bin=SHIM_BIN)
+        covey_home.ensure_shim(self.data, tool_bin=self.shim_bin)
         self.assertTrue(rm.is_symlink())
         self.assertEqual(rm.resolve(), (self.real / 'rm').resolve())
 

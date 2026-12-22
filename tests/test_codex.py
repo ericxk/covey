@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import REPO as ROOT, exec_tempdir
+from support.checkout import local_checkout
 from support.fake_backends import (
     codex_server,
     AppServerProcess,
@@ -842,10 +843,10 @@ class CodexSandboxTests(unittest.TestCase):
                 env.pop("LARK_CLAUDE_BRIDGE_SKIP_PERMISSIONS", None)
                 if env_mode:
                     env["LARK_BRIDGE_CODEX_SANDBOX"] = env_mode
-                child = subprocess.run(["bash", str(ROOT / "scripts/bootstrap_harness_bridge.sh"),
+                child = subprocess.run(["bash", str(local_checkout() / "scripts/bootstrap_harness_bridge.sh"),
                     "--workdir", str(self.root), "--state-dir", str(self.root / "state"),
                     "--profile", "unit", "--app-id", "cli_unit", *explicit],
-                    env=env, capture_output=True, text=True)
+                    cwd=self.root, env=env, capture_output=True, text=True)
                 if expected is None:
                     self.assertEqual(child.returncode, 2, child.stderr)
                     self.assertIn("refused: LARK_BRIDGE_CODEX_SANDBOX=workspace-write is no longer read", child.stderr)
@@ -940,8 +941,8 @@ class WorkspaceReaderTests(unittest.TestCase):
    {'method':'notifications/initialized'}, {'id':2,'method':'tools/list'},
    {'id':3,'method':'tools/call','params':{'name':'workspace_read_file','arguments':{'path':'actual.txt'}}},
    {'id':4,'method':'tools/call','params':{'name':'workspace_read_file','arguments':{'path':'../secret'}}}]
-  run=subprocess.run([sys.executable,'-B',str(ROOT/'bin/covey_workspace_reader.py'),'--root',str(self.root)],
-   input='\n'.join(json.dumps(x) for x in requests)+'\n',text=True,capture_output=True,timeout=5,check=True)
+  run=subprocess.run([sys.executable,'-B',str(local_checkout()/'bin/covey_workspace_reader.py'),'--root',str(self.root)],
+   cwd=self.root,input='\n'.join(json.dumps(x) for x in requests)+'\n',text=True,capture_output=True,timeout=5,check=True)
   rows=[json.loads(line) for line in run.stdout.splitlines()]
   self.assertEqual(len(rows),4);self.assertEqual(rows[0]['result']['protocolVersion'],'2025-03-26')
   self.assertEqual(len(rows[1]['result']['tools']),2)

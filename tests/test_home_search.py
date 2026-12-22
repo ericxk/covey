@@ -17,6 +17,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import exec_tempdir, make_context
+from support.checkout import local_checkout
 from covey.backends.claude import argv as claude_argv
 from covey.backends.claude import tool_guard
 from covey.backends.claude.bridge import ClaudeBackend
@@ -262,9 +263,6 @@ class HomeSearchHookTests(unittest.TestCase):
         self.assertEqual(done.returncode, 0)
 
 
-SHIM_BIN = Path(__file__).resolve().parents[1] / 'bin'
-
-
 class SearchShimTests(unittest.TestCase):
     """The search shims in <数据根>/bin (core/home.py ``ensure_shim``, ``SEARCH_SHIM_TEXT``) run for real, in front of fake
     programs of the same names: the home and the fake home are made in a directory that may be executed."""
@@ -281,7 +279,8 @@ class SearchShimTests(unittest.TestCase):
             fake = self.real / name
             fake.write_text(f'#!/bin/sh\necho "REAL {name} $*"\n')
             fake.chmod(0o755)
-        covey_home.ensure_shim(self.data, tool_bin=SHIM_BIN)
+        self.shim_bin = local_checkout() / 'bin'
+        covey_home.ensure_shim(self.data, tool_bin=self.shim_bin)
         self.bin = self.data / 'bin'
         self.path = os.pathsep.join([str(self.bin), str(self.real), '/usr/bin', '/bin'])
 
@@ -309,12 +308,12 @@ class SearchShimTests(unittest.TestCase):
         git = self.bin / covey_home.GIT_SHIM  # The git shim (tests/test_repo_check.py runs it).
         self.assertTrue(git.stat().st_mode & 0o100)
         self.assertEqual(subprocess.run(['/bin/sh', '-n', str(git)], capture_output=True).returncode, 0)
-        self.assertIn(f'"{SHIM_BIN}/covey_git_guard.py"', git.read_text())
+        self.assertIn(f'"{self.shim_bin}/covey_git_guard.py"', git.read_text())
         for name in covey_home.SEARCH_SHIMS:
             shim = self.bin / name
             self.assertTrue(shim.stat().st_mode & 0o100, name)
             self.assertEqual(subprocess.run(['/bin/sh', '-n', str(shim)], capture_output=True).returncode, 0)
-            self.assertIn(f'"{SHIM_BIN}/covey_tool_guard.py"', shim.read_text())
+            self.assertIn(f'"{self.shim_bin}/covey_tool_guard.py"', shim.read_text())
             self.assertIn(covey_home.SHIM_MARK, shim.read_text())
         bash = subprocess.run(['bash', '-n', str(self.bin / 'rg')], capture_output=True)
         self.assertEqual(bash.returncode, 0, bash.stderr)
@@ -376,7 +375,7 @@ class SearchShimTests(unittest.TestCase):
                 self.assertRan(self.shim('find .'), 'find')
         (fake / 'covey_tool_guard.py').unlink()  # The release's bin/ is gone.
         self.assertRan(self.shim('rg x'), 'rg')
-        covey_home.ensure_shim(self.data, tool_bin=SHIM_BIN, force=True)
+        covey_home.ensure_shim(self.data, tool_bin=self.shim_bin, force=True)
         text = (self.bin / 'rg').read_text().replace(sys.executable, str(self.data / 'no-such-python'))
         (self.bin / 'rg').write_text(text)  # An interpreter that does not start.
         self.assertRan(self.shim('rg x'), 'rg')
@@ -409,12 +408,12 @@ class SearchShimTests(unittest.TestCase):
         self.assertIn(f'"{old}/covey_tool_guard.py"', (self.bin / 'rg').read_text())
         self.assertEqual(foreign.read_text(), '#!/bin/sh\necho mine\n')
         (self.bin / 'rg').unlink()
-        covey_home.ensure_shim(self.data, tool_bin=SHIM_BIN)  # A missing one is written again, the others kept.
-        self.assertIn(f'"{SHIM_BIN}/covey_tool_guard.py"', (self.bin / 'rg').read_text())
+        covey_home.ensure_shim(self.data, tool_bin=self.shim_bin)  # A missing one is written again, the others kept.
+        self.assertIn(f'"{self.shim_bin}/covey_tool_guard.py"', (self.bin / 'rg').read_text())
         self.assertIn(f'"{old}/covey_tool_guard.py"', (self.bin / 'find').read_text())
         (old / 'covey_tool_guard.py').unlink()
-        covey_home.ensure_shim(self.data, tool_bin=SHIM_BIN)  # Its release is gone: rewritten.
-        self.assertIn(f'"{SHIM_BIN}/covey_tool_guard.py"', (self.bin / 'find').read_text())
+        covey_home.ensure_shim(self.data, tool_bin=self.shim_bin)  # Its release is gone: rewritten.
+        self.assertIn(f'"{self.shim_bin}/covey_tool_guard.py"', (self.bin / 'find').read_text())
 
 
 class ShimModeTests(unittest.TestCase):

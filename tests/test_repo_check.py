@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from support.checkout import local_checkout
 from support.git import commit_all, init_git_repo, run_git
 from covey.core import git_guard, home, repo_check, repo_words
 from covey.core.diff import capture_job_diff_snapshot, finalize_job_diff, new_commits
@@ -23,7 +24,6 @@ from covey.core.state import read_json
 
 ON = {"COVEY_REPO_CHECK": "1"}
 OLD = "主" + "人"  # The old word, spelled apart: tests/test_glossary.py OwnerWordTest reads every string of the code.
-REPO = Path(__file__).resolve().parents[1]
 
 
 def make_job(job_id=7) -> SimpleNamespace:
@@ -324,7 +324,7 @@ class GitGuardTest(unittest.TestCase):
         bin_dir = Path(self.tmp.name) / "bin"
         bin_dir.mkdir()
         shim = bin_dir / "git"
-        shim.write_text(home.git_shim_text(REPO / "bin"), encoding="utf-8")
+        shim.write_text(home.git_shim_text(local_checkout() / "bin"), encoding="utf-8")
         self.assertEqual(subprocess.run(["/bin/sh", "-n", str(shim)], capture_output=True).returncode, 0)
         self.assertIn(home.GIT_SHIM_MARK, shim.read_text(encoding="utf-8"))
         self.stage(f"# 项目\n\n{OLD} 12-01 同意\n")
@@ -350,7 +350,7 @@ class GitGuardTest(unittest.TestCase):
             shim_dir.mkdir()
             real_dir.mkdir()
             shim = shim_dir / "git"
-            shim.write_text(home.git_shim_text(REPO / "bin"), encoding="utf-8")
+            shim.write_text(home.git_shim_text(local_checkout() / "bin"), encoding="utf-8")
             shim.chmod(0o755)
             fake_real = real_dir / "git"
             fake_real.write_text("#!/bin/sh\nprintf 'GIT_PAGER=%s\\n' \"$GIT_PAGER\"\n", encoding="utf-8")
