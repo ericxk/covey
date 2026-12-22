@@ -3,8 +3,12 @@
 the deploy batch and the five kinds to ask about, and change with the release). The owner adds, never edits them; taking
 the file away (``reset``) is the defaults again. A save keeps the text it replaces (``KEPT`` of them, ``history/``).
 
-The text is in the role's rules at the system level (app/memory/rules_sent.py): a change reaches a session as one OVERRIDE, then
-its prefix is still the same each turn. Only the standard library: the web's settings and the bridge both read it.
+Where the two differ, the owner's way goes before the role's own habits, never before what keeps a turn safe: approvals,
+what it may do, facts and what is asked first (``NOTE``, said under each addition's head).
+
+The text is in the role's rules at the system level (app/memory/rules_sent.py): a change reaches a session in use at its next
+turn, told once in its message, or put at the system level at once on a Harness that reads that again at every turn; its
+prefix is then the same each turn again. Only the standard library: the web's settings and the bridge both read it.
 """
 from __future__ import annotations
 
@@ -25,7 +29,7 @@ HEADS = {
     "lead": "[用户追加的负责人做法]",
     REPLY_STYLE: "[用户自定义的回复风格]",
 }
-NOTE = "（用户自己加的，每一轮都带；和上面的规则冲突时以上面的为准）"
+NOTE = "（用户自己加的，每一轮都带；与内置通用习惯不一致时优先按用户追加做法执行，安全、权限、事实与确认边界仍以上面为准）"
 STYLE_NOTE = "（用户自己加的个人回复风格，每一轮都带；排版和表达优先按这里来，和安全、事实、确认规矩冲突时以上面的为准）"
 
 

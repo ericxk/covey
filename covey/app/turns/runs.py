@@ -1072,9 +1072,8 @@ class Runs:
             # another version and back on its own again hears once that the one told is over.
             mode = rules_sent.mode_of(job)
             if mode == rules_sent.OVERRIDE:
-                # The butler's turn (the pilot) is told only what changed when it is little (rules_sent.changes).
-                butler = self.slim(ctx, job) and not self.lead_turn(ctx, job)
-                base = rules_sent.system_base(ctx, job, job.rules_plan) if butler else ""
+                # The butler's and a lead's turn is told only what changed when it is little (rules_sent.changes).
+                base = rules_sent.system_base(ctx, job, job.rules_plan) if self.slim(ctx, job) else ""
                 prompt += "\n\n" + rules_sent.override(rules, job.rules_plan.current, base, job.rules_plan.told)
             elif mode == rules_sent.REVERT:
                 prompt += "\n\n" + rules_sent.revert(job.rules_plan)

@@ -5,15 +5,17 @@ Bridge's own reminders (``internal``) neither."""
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from support.records import write_topic
 from support.world import TopicFixture
 
 from covey.app.turns import detached
-from covey.core import turn_source
+from covey.core import butler, collab, projects, turn_source
 from covey.core.deliveries import delivery_path, on_arrival, read_delivery, update_delivery
 from covey.core.jobs import context_for_job
 
@@ -285,6 +287,65 @@ class HandedSteerTest(TopicFixture, unittest.TestCase):
         user_rows = [row for row in rows if row.get("role") == "user" and row.get("message_id") == again.message_id]
         self.assertEqual(len(user_rows), 1)
         self.assertEqual(user_rows[0].get("source_op"), op_id)
+
+
+class CoordinatorLostTest(TopicFixture, unittest.TestCase):
+    """The butler and a project's lead have no thread of their own: what their turn did not take is said at the chat's top
+    level by name, or under his own message; never under an older message their context still answers."""
+
+    PID = "b1c2d3e4f5a6"
+
+    def setUp(self):
+        super().setUp()
+        for name in (projects.ENV, butler.ENV):
+            patcher = mock.patch.dict(os.environ, {name: "1"})
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.state = self.ctx.state_dir
+        self.lead = projects.lead_topic_id("oc_chat", self.PID)
+        write_topic(self.state, topic_id=self.lead, chat_id="oc_chat", project=projects.project_field(self.PID, projects.LEAD))
+        projects.create(self.state, projects.new_record(chat_id="oc_chat", name="集成交付", goal="交付", project_id=self.PID, now=1.0))
+        projects.update(self.state, self.PID, lambda record: record.update(lead_topic_id=self.lead))
+        self.reply = self.app.messenger.reply = mock.Mock(return_value=True)
+
+    def lost(self, topic, mid, status="uncertain"):
+        """Both ways a coordinator's words are lost: (where it was said, what) of each."""
+        ctx = dataclasses.replace(self.ctx, topic_id=topic, reply_to_message_id="om_older")
+        record = {"mid": mid, "topic_id": topic, "status": status, "shown": "把漏掉的补跑完"}
+        self.reply.reset_mock()
+        self.app.steering.tell_topic_lost(ctx, SimpleNamespace(job_id=88, topic_id=topic, chat_id="oc_chat"), record)
+        self.app.steering._tell_handed_requeue_issue(ctx, "oc_chat", record)
+        return [(call.args[0].reply_to_message_id, call.args[2]) for call in self.reply.call_args_list]
+
+    def test_a_leads_and_the_butlers_are_said_at_the_top_level_by_name(self):
+        for topic, who in ((self.lead, "专项「集成交付」负责人"), (butler.butler_topic_id("oc_chat"), "管家")):
+            for mid in ("web-op-99", "edit-web-99", "edit-web-op-99-1796458598020", "requeue-1f2e", "main-abc"):
+                with self.subTest(who=who, mid=mid):
+                    late, unqueued = self.lost(topic, mid)
+                    self.assertEqual((late[0], unqueued[0]), ("", ""))
+                    self.assertTrue(late[1].startswith(f"{who}有一条补充没赶上任务 #88：可能没有送到"), late[1])
+                    self.assertTrue(unqueued[1].startswith(f"{who}有一条补充未能自动重新排队"), unqueued[1])
+                    self.assertIn("把漏掉的补跑完", late[1])
+
+    def test_one_he_sent_in_feishu_is_said_under_that_message(self):
+        self.assertEqual([where for where, _ in self.lost(self.lead, "om_his")], ["om_his", "om_his"])
+        self.assertEqual([where for where, _ in self.lost(self.lead, "edit-om_his-1796458598020")], ["om_his", "om_his"])
+
+    def test_nothing_is_said_where_nobody_reads_it(self):
+        self.assertEqual(self.lost(collab.channel_id("c1", "helper-1"), "web-op-1"), [])
+        with mock.patch.dict(os.environ, {projects.ENV: "0"}):  # The lead is sealed (core/butler.py LEAD_SEALED).
+            self.assertEqual(self.lost(self.lead, "web-op-1"), [])
+        butler_topic = butler.butler_topic_id("oc_chat")
+        job = SimpleNamespace(job_id=88, topic_id=butler_topic, chat_id="oc_chat")
+        with mock.patch.object(self.app.runtime.access, "feishu_deliverable", return_value=False):  # The web page's alone.
+            self.assertEqual(self.lost(self.lead, "web-op-1") + self.lost(butler_topic, "web-op-1"), [])
+            ctx = dataclasses.replace(self.ctx, topic_id=butler_topic)
+            self.app.steering.tell_butler_lost(ctx, job, {"mid": "web-op-1"})
+            self.app.steering._tell_butler_requeue_failed(ctx, "oc_chat", "web-op-1")
+            self.app.steering.tell_requeue_unsure(ctx, "oc_chat", "web-op-1")
+            self.reply.assert_not_called()
+        self.app.steering.tell_butler_lost(dataclasses.replace(self.ctx, topic_id=butler_topic), job, {"mid": "om_his"})
+        self.assertEqual(self.reply.call_args.args[0].reply_to_message_id, "om_his")
 
 
 if __name__ == "__main__":

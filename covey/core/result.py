@@ -44,7 +44,7 @@ RECOVERY = {
     "background_timeout": ("本轮没有可以发出的完整回复。需要继续时，在本话题发一条消息：会开一个新会话，"
                            "带上本话题最近的对话；被停止的后台任务不会自动重跑。"),
     "redaction_failed": "问题解决后，在本话题再发一条消息即可接着做。",
-    "read_only_refused": "点任务卡上的“换配置”换到 Claude 或 Codex 的模型，再在本话题发一条消息。",
+    "read_only_refused": "点任务卡上的“换配置”换一个能只读的模型，再在本话题发一条消息。",
     # Without a policy event (one is POLICY_RECOVERY's): a Codex or Antigravity refusal said only by its error (T872).
     "policy_refusal": ("本轮没有产出回复。\n\n**怎么继续**\n"
                        "- 同样的内容原样重试或“继续”多半还会被拒，我也不会自动重试。\n"

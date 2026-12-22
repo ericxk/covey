@@ -69,6 +69,8 @@ def unwrap_edit_id(value) -> str:
         unwrapped, _, stamp = rest.rpartition("-")
         if not unwrapped or not stamp or unwrapped == raw:
             return ""
+        if rest.startswith(SYNTHETIC_MESSAGE_PREFIXES) and not unwrapped.startswith(SYNTHETIC_MESSAGE_PREFIXES):
+            return rest  # ``edit-web-<id>`` with no stamp: "web" is what is left of the prefix, no id.
         raw = unwrapped
     return raw
 

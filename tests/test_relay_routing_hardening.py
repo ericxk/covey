@@ -79,7 +79,7 @@ class MultiHopRelayHardeningTest(ToolsCase):
         prompt = butler_projects.lead_prompt("迁移账单", "核对截图", owner)
         self.assertIn("被回复消息：这是需要核对的账单", prompt)
 
-    def test_wake_up_turn_carries_mid_wake_steer_and_falls_back_to_latest_directive(self):
+    def test_wake_up_turn_carries_mid_wake_steer_and_never_his_words_of_an_earlier_turn(self):
         butler_projects.relayed(
             self.state, PID,
             butler_handoff.Asked(message_id="om_dir1", said=(("保留旧接口兼容", self.at - 30),),
@@ -88,8 +88,7 @@ class MultiHopRelayHardeningTest(ToolsCase):
         )
         self.lead_turn(f"lead-{PID}-2", prompt="[Bridge 唤醒] 收件箱有新回执", user_text="[Bridge 唤醒]",
                        turn_source=turn_source.stamp(turn_source.WAKE))
-        fallback = butler_topics.lead_heard(self.state, "lead-job")
-        self.assertEqual(fallback.words, "保留旧接口兼容")
+        self.assertEqual(butler_topics.lead_heard(self.state, "lead-job"), butler_handoff.Asked())
 
         save_delivery(delivery_path(self.state, LEAD, "om_mid_steer"),
                       {"status": "sent", "text": "改一下：还要补单测", "topic_id": LEAD, "chat_id": CHAT, "job_id": 10,
@@ -786,8 +785,9 @@ class HandoffFidelityTest(ToolsCase):
         self.assertNotIn("[Bridge]", heard.model_words)
 
     def test_a_later_hand_on_quotes_his_answer_without_the_lines_for_the_lead_alone(self):
-        """A wake-up's hand-on reads the owner's last answer from its continuation: his words and what he quoted stay, the
-        approval and checklist lines the Bridge wrote after it for the lead (core/lead_only.py) do not reach the topic."""
+        """The hand-on of the turn that goes on from his answer quotes it: his words and what he quoted stay, the approval and
+        checklist lines the Bridge wrote after it for the lead (core/lead_only.py) do not reach the topic. A later wake-up's,
+        which may be about something else, does not quote it."""
         answer = "用户补充回答：\n归档重构第一期现在合入吗？\n现在合入上线（推荐）"
         for_lead = ("[Bridge] 用户在问题卡上同意部署（凭证 A8，72 小时内有效、只能用一次）：派部署时 project_topic_send 或 "
                     "project_topic_start 带 approval=\"A8\"，任务说明只写这一批的提交（8d13d50a）。\n"
@@ -800,7 +800,8 @@ class HandoffFidelityTest(ToolsCase):
         write_job(self.state, "lead-job", message_id=f"lead-{PID}-2", topic_id=LEAD, chat_id=CHAT, job_id=40,
                   user_text="[Bridge 唤醒]", prompt_text="[Bridge 唤醒] 收件箱有新回执", created_at=self.at,
                   turn_source=turn_source.stamp(turn_source.WAKE))
-        heard = butler_topics.lead_heard(self.state, "lead-job")
+        self.assertEqual(butler_topics.lead_heard(self.state, "lead-job"), butler_handoff.Asked())
+        heard = butler_topics.lead_heard(self.state, ans_key)
         self.assertEqual(heard.words, answer)
         self.assertEqual(heard.model_words, answer)
         prompt = butler_handoff.handoff_prompt(butler_handoff.START, label="T9", title="归档重构", task="合入归档重构第一期",

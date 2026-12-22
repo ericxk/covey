@@ -36,7 +36,7 @@ from __future__ import annotations
 import hashlib
 
 from covey.core.process_env import env_flag
-from covey.core import knowledge, project_memory, turn_source
+from covey.core import knowledge, limits, project_memory, turn_source
 from covey.core.state import epoch_seconds
 
 ENV = "COVEY_MEMORY"
@@ -47,10 +47,12 @@ RULE, DECISION, HISTORY = project_memory.LAYERS  # A project line's layer (docs/
 REFERENCE = "reference"  # The part of what anybody but the owner noted: 待核对参考.
 PARTS = (RULE, DECISION, REFERENCE)  # What a turn carries of a project, each in its own room, in the order a block lists them.
 PART_WORDS = {RULE: "规矩", DECISION: "决定", REFERENCE: "负责人记的"}  # docs/glossary.md: the memory's words, its parts too.
-PART_LIMITS = {RULE: 1000, DECISION: 1000, REFERENCE: 800}  # Characters of a project's lines, a part each.
+# Characters of a project's lines, a part each; the rules' is the room every reader of them has (core/limits.py).
+PART_LIMITS = {RULE: limits.MEMORY_RULE_CAPS[PROJECT][1], DECISION: 1000, REFERENCE: 800}
 SPARE_ORDER = (RULE, DECISION, REFERENCE)  # Who takes, in turn, the room the parts left unused: never the room a part uses itself.
 REFERENCE_CAP = PART_LIMITS[REFERENCE] * 5 // 4  # 待核对参考 (1000) never takes more than this with lent room: the owner's decisions come first.
-LIMITS = {GLOBAL: 1200, WORKSPACE: 800, PROJECT: sum(PART_LIMITS.values()), TOPIC: 800}  # Characters of a scope's lines.
+# Characters of a scope's lines.
+LIMITS = {GLOBAL: limits.MEMORY_RULE_CAPS[GLOBAL][1], WORKSPACE: 800, PROJECT: sum(PART_LIMITS.values()), TOPIC: 800}
 OWNER, LEAD = "owner", "lead"
 # The owner's words that say "from now on" or "note this" (T908 M3a): the one set of trigger words. A turn whose owner's words
 # hold one is told the checkpoint's memory rule (app/memory/memory_turn.py fix_rule), and its words are read by 记忆自己长

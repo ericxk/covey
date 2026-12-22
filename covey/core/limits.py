@@ -6,6 +6,7 @@ read from here so prompts and checks stay aligned on both numbers and counting u
 """
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -31,21 +32,47 @@ def count_text(text, unit: str = UNIT_ZI) -> int:
     raise ValueError(f"unsupported text counting unit: {unit!r}")
 
 
+_ZWJ = "\u200d"
+
+
+def _joins(before: str, char: str) -> bool:
+    """Whether a reader sees ``char`` as part of the character ``before``: a combining mark or variation selector, a skin
+    tone, a ZWJ and the emoji after one, the second letter of a flag."""
+    if unicodedata.category(char)[0] == "M" or char == _ZWJ or "\U0001f3fb" <= char <= "\U0001f3ff":
+        return True
+    if before[-1] == _ZWJ:
+        return not char.isalnum()  # Between letters (Persian, Hindi) it only shapes them: each is still one to cut after.
+    return len(before) == 1 and all("\U0001f1e6" <= letter <= "\U0001f1ff" for letter in (before, char))
+
+
+def _seen_chars(text: str) -> list[str]:
+    """``text`` as the characters its reader sees, each whole (``_joins``): what a cut may fall between."""
+    out: list[str] = []
+    for char in text:
+        if out and _joins(out[-1], char):
+            out[-1] += char
+        else:
+            out.append(char)
+    return out
+
+
 def cut_zi(text, limit: int) -> str:
-    """Keep single-line normalized ``text`` whole when within ``limit`` zi; otherwise truncate within ``limit`` zi."""
+    """Keep single-line normalized ``text`` whole when within ``limit`` zi; otherwise truncate within ``limit`` zi, never in the
+    middle of what is seen as one character (an emoji joined of several, a letter and its accent)."""
     normalized = " ".join(str(text or "").split())
     if limit <= 0:
         return ""
     if zi_count(normalized) <= limit:
         return normalized
-    lo, hi = 0, len(normalized)
+    seen = _seen_chars(normalized)
+    lo, hi = 0, len(seen)
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if zi_count(normalized[:mid]) <= limit:
+        if zi_count("".join(seen[:mid])) <= limit:
             lo = mid
         else:
             hi = mid - 1
-    return normalized[:lo].rstrip()
+    return "".join(seen[:lo]).rstrip()
 
 
 def overlong_message(name: str, text: str, limit: int, max_rows: int = 5) -> str:
@@ -100,7 +127,7 @@ MEMORY_WHY_CHARS = 200
 LEARNED_RULE_ZI = 80
 MEMORY_RULE_CAPS = MappingProxyType({
     "global": (15, 1200),
-    "project": (10, 1000),
+    "project": (15, 2000),
     "topic": (5, 400),
 })
 LEAD_RULE_MAX_COUNT, LEAD_RULE_MAX_ZI = MEMORY_RULE_CAPS["project"]

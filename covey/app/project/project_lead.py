@@ -1086,9 +1086,10 @@ LEAD_MEMORY_HEAD = "专项记忆（每一轮都带，和专项的话题读到的
 
 # The pack's memory with COVEY_MEMORY on (T908 M5): the store's three kinds (core/memstore.py), named as every other reader
 # names them, each in the lead's own room (the member topics' turns carry 1200 characters of decisions and 5 notes; the lead,
-# who answers for the project, keeps the three parts' 1000, 1000 and 800 of core/memory.py PART_LIMITS). The 规矩 and 决定
+# who answers for the project, keeps the three parts' 2000, 1000 and 800 of core/memory.py PART_LIMITS). The 规矩 and 决定
 # are the pack's memory, versioned (``MEMORY_SAME``); the 资料 are what the questions handed to the lead and the owner's words
-# of the turn find (the project's name and goal when there are neither), said each turn, never part of the version.
+# of the turn find (the project's name and goal when there are neither), said each turn, never part of the version. A rule or a
+# note is counted as every other reader counts it (core/text.py zi_count), so one with a long path or command is not cut by half.
 RULE_ROOM, DECISION_ROOM, NOTE_ROOM = (core_memory.PART_LIMITS[part] for part in core_memory.PARTS)
 DECISION_LINE = 360  # Characters of one decision the room counts (app/memory/memory_turn.py DECISION_LINE).
 # The lead's newest rules the pack carries whole although the owner's have taken the room (``lead_floor``): (how many, their
@@ -1114,8 +1115,11 @@ def store_line(entry, *, new=False, where="") -> str:
     tags = [part for part in (where, "负责人记的" if entry.said != "owner" else "",
                               SOURCELESS[1:-1] if entry.said == "owner" and not _sourced(entry) else "", "新" if new else "")
             if part]
-    limit = DECISION_LINE if entry.kind == "decision" else TEXT
-    text = entry.text if len(entry.text) <= limit else entry.text[:limit - 1] + "…"
+    text = " ".join(entry.text.split())
+    if entry.kind == "decision":
+        text = cut(text, DECISION_LINE)
+    elif limits.zi_count(text) > TEXT:
+        text = limits.cut_zi(text, TEXT - 1) + "…"
     return f"- {text}" + (f"（{' · '.join(tags)}）" if tags else "") + f" [{entry.code or entry.ref}]"
 
 
@@ -1166,7 +1170,7 @@ def _decision_size(entry) -> int:
 
 
 def _text_size(entry) -> int:
-    return len(entry.text)
+    return limits.zi_count(entry.text)
 
 
 def store_rooms(rules, decisions, notes) -> tuple:
@@ -1207,7 +1211,8 @@ def lead_floor(rules, over) -> tuple[list, list]:
 
 def note_queries(state_dir, record, words="") -> list:
     """What the pack's 资料 are looked up by: each question held for the lead (the questions handed to it), the sentences
-    of the owner's words of the turn (app/memory/memory_turn.py queries_of); the project's name and goal when there are neither."""
+    of the owner's words of the turn (app/memory/memory_turn.py queries_of); when there are neither, the project's name and
+    goal, the one it works to now (``lead_goal``) before the one it was opened with."""
     from covey.app.memory.memory_turn import queries_of
     from covey.app.project.triage_view import held_questions
 
@@ -1217,7 +1222,7 @@ def note_queries(state_dir, record, words="") -> list:
             found += [str(item.get("question") or "") for item in row.get("questions") or () if isinstance(item, dict)]
     found += queries_of(state_dir, "", words)
     if not any(query.strip() for query in found):
-        found = [str(record.get("name") or ""), cut(str(record.get("goal") or lead_goal(record) or ""), 200)]
+        found = [str(record.get("name") or ""), cut(lead_goal(record) or str(record.get("goal") or ""), 200)]
     return [query for query in dict.fromkeys(found) if query.strip()]
 
 

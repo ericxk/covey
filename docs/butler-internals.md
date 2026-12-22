@@ -222,7 +222,7 @@
 ## 记忆的细节
 
 - **一个存储、一个读口**（开着，默认）：条目都在 `core/memstore.py` 的存储里（`Entry`：类别规矩 `rule`、决定 `decision`、资料 `note`，范围全局、专项、话题，出处和状态）；每条有固定短码 `R`、`D`、`N` 加 4~6 位（`memory/codes.json` 给过就不变，旧编号 `p…`、`k…`、`M12` 照认）。每轮带什么由 `app/memory/memory_turn.py` 的 `make_plan` 一次算出（`Plan`），分两处写：规矩在规则里（`app/prompts.py` 的 `memory_rules_block`，话题内不变，能命中缓存），决定、资料和“相关但没带的”标题在每轮消息末尾（`memory_tail_block`）。每轮带了哪几条记进任务记录的 `memory_ids`，只列标题的记 `memory_listed`。
-  - **规矩**（`rules_of`、`pick_rules`、`titles_of`）：每轮全文带，全局只在用户自己的一轮带；上限 `core/memory_review.py` 的 `RULE_CAPS`（全局 15 条或 1200 字、专项 10 条或 1000 字、话题 5 条或 400 字），名额先给你定的、再给新写的，放不下的只列标题（只截负责人记的、先留最新的；你定的永远至少列标题，不占负责人那份标题的字数）；负责人话题只带全局，专项的在它的状态包里（`app/project/project_lead.py` 的 `store_memory`，规矩、决定、资料各自 1000、1000、800 字，用不完的让给放不下的）。
+  - **规矩**（`rules_of`、`pick_rules`、`titles_of`）：每轮全文带，全局只在用户自己的一轮带；上限 `core/memory_review.py` 的 `RULE_CAPS`（全局 15 条或 1200 字、专项 15 条或 2000 字、话题 5 条或 400 字），名额先给你定的、再给新写的，放不下的只列标题（只截负责人记的、先留最新的；你定的永远至少列标题，不占负责人那份标题的字数）；负责人话题只带全局，专项的在它的状态包里（`app/project/project_lead.py` 的 `store_memory`，规矩、决定、资料各自 2000、1000、800 字，用不完的让给放不下的）。
   - **全局资料**（`pool_of`，`POOL_CAPS` 10 条或 1000 字，不占全局规矩的名额）：只在管家和负责人自己的一轮，跟在全局规矩后面；它们派活时挑给话题（`app/memory/memory_picks.py`，记进 `memory_carried`）。话题只带挑给它的和检索命中的。
   - **决定**（`decisions_of`）：本话题的一直带，负责人问的、同专项别的话题问的按在办期取舍（`in_progress`、`sibling`），合起来 `DECISION_CHARS`（600）字，放不下的转成“相关但没带的”标题。
   - **资料**（`notes_of`）：每轮按用户的话、话题标题、话题要点和用到的仓库现查（`core/memory_search.py`），至多 `NOTES`（5）条、`NOTE_CHARS`（800）字，其余相关的只列标题（`LISTED`、`LISTED_CHARS`）；只在本话题、本专项、全局的范围里找（`in_reach`）。

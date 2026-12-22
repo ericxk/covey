@@ -83,6 +83,11 @@ class MessageRefTest(unittest.TestCase):
         self.assertEqual(message_ref.unwrap_edit_id(nested), "om_a-b")
         self.assertEqual(message_ref.feishu_reply_id(wrapped), "om_x100abc")
         self.assertEqual(message_ref.feishu_reply_id(nested), "om_a-b")
+        for synthetic in ("web-abc", "requeue-1f2e", "lead-9"):  # No stamp: the id is the whole of what is wrapped.
+            self.assertEqual(message_ref.unwrap_edit_id(f"edit-{synthetic}"), synthetic)
+            self.assertTrue(message_ref.is_synthetic_message_id(f"edit-{synthetic}"))
+            self.assertEqual(message_ref.normalize_reply_target(f"edit-{synthetic}"), "")
+        self.assertEqual(message_ref.unwrap_edit_id("edit-web-op-1-1796458598020"), "web-op-1")
         self.assertEqual(message_ref.unwrap_edit_id("edit-"), "")
         self.assertEqual(message_ref.unwrap_edit_id("edit-only-"), "")
         self.assertTrue(message_ref.is_synthetic_message_id("edit-"))

@@ -1432,15 +1432,34 @@ class RecordToolsTest(ToolsCase):
         one = self.tool("project_note", text="导出完成，开始对账", report=True, kind="milestone")
         self.assertTrue(one["ok"])
         self.assertIn("Bridge 会按风格把这句原文发给用户", one["text"])
-        quiet = self.tool("project_note", text="换了批量大小", kind="note", report=True)
-        self.assertIn("按风格不会打扰用户", quiet["text"])
+        self.assertTrue(self.tool("project_note", text="换了批量大小")["ok"])
         decided = self.tool("project_note", text="先迁 2024 年", decision=True)
         self.assertIn("决定日志", decided["text"])
         record = self.reload()
         self.assertEqual([(n["text"], n["report"], n["kind"], n["job"]) for n in record["notes"]],
-                         [("导出完成，开始对账", True, "milestone", "lead-job"), ("换了批量大小", True, "note", "lead-job"),
+                         [("导出完成，开始对账", True, "milestone", "lead-job"), ("换了批量大小", False, "note", "lead-job"),
                           ("先迁 2024 年", False, "note", "lead-job")])
         self.assertEqual([d["text"] for d in record["decisions"]], ["先迁 2024 年"])
+
+    def test_a_report_the_style_keeps_from_the_owner_is_refused_and_says_what_to_call_instead(self):
+        def style(report):
+            projects.update(self.state, PID, lambda record: record.update(style={"report": report}))
+
+        before = len(self.reload().get("notes") or [])
+        for report, args, said in (("milestones", {}, 'kind="milestone"'), ("milestones", {"kind": "thread"}, 'kind="milestone"'),
+                                   ("each_thread", {"kind": "note"}, "milestone、thread 都会发"),
+                                   ("ask_only", {"kind": "milestone"}, "要用户定的事用 project_ask")):
+            with self.subTest(report=report, args=args):
+                style(report)
+                answer = self.tool("project_note", text="第一批迁完", report=True, **args)
+                self.assertEqual((answer["ok"], answer["data"]["refused"]), (False, "report_kind"))
+                self.assertIn(said, answer["text"])
+                self.assertIn("report=false", answer["text"])
+        self.assertNotIn("确实要发", answer["text"])  # Under ask_only no kind is sent: none is offered.
+        self.assertEqual(len(self.reload().get("notes") or []), before)  # Nothing noted as if he had been told.
+        self.assertTrue(self.tool("project_note", text="第一批迁完", kind="milestone")["ok"])  # On the card alone: any style.
+        style("verbose")
+        self.assertTrue(self.tool("project_note", text="第二批迁完", report=True)["ok"])
 
     def test_a_note_and_finish_summary_keep_up_to_note_text_and_refuse_overlong(self):
         """T954: the owner got a lead's milestone cut at 200 characters (a dense one with commit ids and figures), mid-sentence.
@@ -1530,7 +1549,7 @@ class RecordToolsTest(ToolsCase):
         self.assertEqual(project_facts.newest_note(record), one)
         # The limit counts the note as kept, in 字 (core/text.py zi_count): the blanks trimmed and its line breaks are none.
         exact = "测\n" * (project_lead.NOTE_TEXT - 1) + "测" + " \n\n\n "
-        self.assertTrue(self.tool("project_note", text=exact, report=True)["ok"])
+        self.assertTrue(self.tool("project_note", text=exact)["ok"])
         self.assertEqual(self.reload()["notes"][-1]["text"], exact.rstrip())
         self.assertIn(f"这次 {project_lead.NOTE_TEXT + 1} 字", self.refused("project_note", text="测\n" * project_lead.NOTE_TEXT + "测"))
         answer = self.tool("project_finish", summary=written)
@@ -2048,13 +2067,32 @@ class StorePackTest(Case):
         self.assertEqual(len(re.findall(r" \[N\w+\]$", notes, re.M)), 7)  # By the goal: the turn hands no question nor words.
 
     def test_the_room_a_part_leaves_unused_is_lent_to_the_others_as_before(self):
-        for n in range(20):  # No rules and no notes: the decisions take their room (1000 + 1000 + 800 = 2800 characters).
+        room = project_lead.RULE_ROOM + project_lead.DECISION_ROOM + project_lead.NOTE_ROOM
+        for n in range(room // 200 + 6):  # No rules and no notes: the decisions take their room.
             memstore.add_decision(self.state, scope="project", owner_key=PID, text=f"决定{n:02d}：" + "迁" * 195,
                                   title=f"第{n}批", topic_key=self.member, question_ref=f"{n:016d}-1", now=NOW + n)
         pack = self.pack()
         decisions = pack.split(project_lead.STORE_DECISIONS, 1)[1].split("\n\n", 1)[0]
-        self.assertEqual(len(re.findall(r" \[D\w+\]$", decisions, re.M)), 14)  # 2800 / 200.
+        self.assertEqual(len(re.findall(r" \[D\w+\]$", decisions, re.M)), room // 200)
         self.assertIn("另有 6 条较早的决定没列出", decisions)
+
+    def test_a_line_long_in_half_width_characters_is_counted_as_its_reader_counts_it(self):
+        # 200 字 at most when it was written: its paths make it nearly twice as many characters, and it is not cut by half.
+        text = "上线前跑一遍 " + " ".join(f"scripts/check_{n:02d}.py --strict --base origin/main" for n in range(7)) + " 全过才合入"
+        self.assertGreater(len(text), project_lead.TEXT)
+        self.assertLessEqual(zi_count(text), project_lead.TEXT)
+        entry = self.add(text)
+        self.assertIn(f"- {text}", project_lead.store_line(entry))
+        self.assertEqual(project_lead._text_size(entry), zi_count(text))
+        long = dataclasses.replace(entry, text="规" * project_lead.TEXT + "矩")
+        self.assertIn("- " + "规" * (project_lead.TEXT - 1) + "…", project_lead.store_line(long))
+        lines = dataclasses.replace(entry, text="先核对\n再上线")
+        self.assertIn("- 先核对 再上线", project_lead.store_line(lines))
+
+    def test_with_no_question_and_no_words_the_notes_are_looked_up_by_the_goal_the_lead_works_to_now(self):
+        record = {"id": PID, "name": "账单", "goal": "先把旧接口迁完", "lead_goal": {"text": "网页工作台首屏提速"}}
+        self.assertEqual(project_lead.note_queries(self.state, record), ["账单", "网页工作台首屏提速"])
+        self.assertEqual(project_lead.note_queries(self.state, {**record, "lead_goal": None}), ["账单", "先把旧接口迁完"])
 
     def test_the_notes_are_the_ones_the_held_question_and_the_owners_words_find(self):
         port = self.add("演示环境的网页服务监听在 8080 端口", kind="note", said="summary")
@@ -2266,7 +2304,7 @@ class ToneGuardTest(ToolsCase):
     def test_lead_report_and_handoff_reject_narrow_jargon_and_allow_tech_facts(self):
         from covey.app.project import project_tools
 
-        bad_report = self.tool("project_note", text="这一批已经完成闭环，请主人确认。", report=True)
+        bad_report = self.tool("project_note", text="这一批已经完成闭环，请主人确认。", report=True, kind="milestone")
         self.assertFalse(bad_report["ok"])
         self.assertEqual(bad_report["data"].get("refused"), "tone")
         self.assertIn("闭环", bad_report["text"])
@@ -2290,7 +2328,7 @@ class ToneGuardTest(ToolsCase):
         clean = ("看 T1255 的 `/mnt/data/app/run.py` 和提交 `a1b2c3d4`，用户原话里写了“摸底”和 `闭环`，设备体检也照常写。"
                  "\n```\n严禁=1\n```\n把测试跑通再交回结果。")
         self.assertEqual(project_tools._bad_tone_words((clean,), check_pressure=True), [])
-        ok_report = self.tool("project_note", text="T1255 已把 `run.py` 改好，提交 `a1b2c3d4`，单测 42 例全过。", report=True)
+        ok_report = self.tool("project_note", text="T1255 已把 `run.py` 改好，提交 `a1b2c3d4`，单测 42 例全过。", report=True, kind="milestone")
         self.assertTrue(ok_report["ok"])
 
     def test_project_finish_rejects_jargon_and_literal_calques(self):
@@ -2487,7 +2525,7 @@ class ReportShapeTest(ToolsCase):
                      "第一批 576 条双审都写完了，没有缺的。\n- 第二批 T153 在跑，预计 18:00 前出结果\n- 有 3 条源数据缺字段，名单在 T153 里",
                      "日志里是这样写的：\n```\n现网 35792627 drift 0 error，回读 1/1 2/2 3/3 4/4 5/5 6/6 7/7 8/8\n```\n意思是线上没有漂移。"):
             self.assertEqual(project_tools.report_fix(text), "", text)
-            self.assertTrue(self.tool("project_note", text=text, report=True)["ok"], text)
+            self.assertTrue(self.tool("project_note", text=text, report=True, kind="milestone")["ok"], text)
 
 
 class MemoryLimitAlignmentTest(ToolsCase):
@@ -2495,7 +2533,7 @@ class MemoryLimitAlignmentTest(ToolsCase):
         from covey.core import butler_tool_specs, memstore
 
         spec = next(tool for tool in butler_tool_specs.PROJECT_TOOLS if tool["name"] == "project_remember")
-        self.assertIn("最多 10 条、共 1000 字", spec["description"])
+        self.assertIn("最多 15 条、共 2000 字", spec["description"])
         # Over 200 zi is refused explicitly rather than silently truncated.
         too_long = "规" * 201
         refused = self.refused("project_remember", kind="rule", text=too_long)

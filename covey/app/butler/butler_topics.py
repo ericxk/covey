@@ -893,8 +893,8 @@ def _lead_heard(state_dir, job_key, seen: set[str]) -> butler_handoff.Asked:
                         steered = _merge_asked(steered, _spoken(extra))
         started = next((w for _, rec in wake_hops if (w := start_words(state_dir, rec)).said), Asked())
         member_words, _, _ = _member_ask_payload(state_dir, key)
-        combined = _merge_asked(member_words, started, steered)
-        return combined if combined.said else _latest_project_words(state_dir, record)
+        return _merge_asked(member_words, started, steered)  # A wake-up nobody spoke in quotes nobody: not his last words of
+        # another day, which this hand-on may have nothing to do with.
     if turn_source.level(record) != turn_source.LEVEL_OWNER:
         return Asked()
     if len(chain) == 1 or first.startswith(turn_source.DIRECT) or first.startswith("talk-"):
@@ -913,7 +913,7 @@ def lead_heard(state_dir, job_key) -> butler_handoff.Asked:
     """What the owner said in the lead's turn ``job_key`` when he is in it, for its hand-ons to quote (话题优先, the caller
     checks the switch): Asked with ``said`` and ``full`` alone. Covers his direct turn in the lead's topic, the butler's
     project_send hand-on (and requeued hand-ons), answer continuations (merging prior original request + owner answer),
-    kickoff wake-ups, mid-wake-up supplements, and follow-on wake-up dispatches. Each message is quoted without the Bridge's
+    kickoff wake-ups and mid-wake-up supplements; a wake-up he said nothing in has none. Each message is quoted without the Bridge's
     lines written for the lead alone (core/lead_only.py: an approval to pass, a checklist ref to write after an answer),
     whichever earlier turn it was read from; a message left with nothing is left out."""
     heard = _lead_heard(state_dir, str(job_key or ""), set())

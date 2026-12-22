@@ -98,6 +98,14 @@ class StoreTest(Case):
         done = role_rules.save(self.state, "butler", "- 网页上改的。", base=role_rules.sha("- 终端里改的。"))
         self.assertTrue(done["changed"])
 
+    def test_the_addition_goes_before_the_roles_habits_never_before_what_keeps_a_turn_safe(self):
+        self.assertIn("与内置通用习惯不一致时优先按用户追加做法执行", role_rules.NOTE)
+        self.assertIn("安全、权限、事实与确认边界仍以上面为准", role_rules.NOTE)
+        for role in role_rules.ROLES:
+            role_rules.save(self.state, role, "- 派活先看已有话题。")
+            self.assertEqual(role_rules.block(self.state, role),
+                             role_rules.HEADS[role] + role_rules.NOTE + "\n- 派活先看已有话题。")
+
 
 class TurnsTest(Case):
     def test_the_leads_rules_end_with_the_owners_addition(self):

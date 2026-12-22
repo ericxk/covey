@@ -25,6 +25,7 @@ from covey.core.jobs import find_job_record, job_key
 
 PID, CHAT = "a1b2c3d4e5f6", "oc_owner_dm"
 T1, T2 = "a1" * 32, "b2" * 32
+ROOM = memory_turn.RULE_CAPS["project"][0]  # The rules of a project a turn carries whole.
 LEAD = projects.lead_topic_id(CHAT, PID)
 
 
@@ -99,20 +100,20 @@ class RulesTest(Case):
             self.assertEqual(self.tail(T2), "")
 
     def test_a_rule_past_its_scopes_room_is_listed_by_title_never_dropped(self):
-        for i in range(12):
+        for i in range(ROOM + 2):
             self.rule(f"专项规矩第{i}条：发布前先在预发环境验证{i}", scope="project", owner_key=PID, title=f"规矩{i}", now=1000.0 + i)
         text = self.block(T1)
         carried = [line for line in text.splitlines() if line.startswith("- ") and " [R" in line]
-        self.assertEqual(len(carried), 10)
+        self.assertEqual(len(carried), ROOM)
         self.assertIn("还有 2 条规矩放不下", text)
         self.assertIn("规矩0", text)  # The room goes to the newest: the two oldest are listed by title.
         self.assertIn("规矩1", text)
         self.assertNotIn("第0条", text)
-        self.assertIn("第11条", text)
+        self.assertIn(f"第{ROOM + 1}条", text)
 
     def test_past_the_room_the_oldest_not_the_owners_are_the_ones_listed_by_title(self):
         made = [self.rule(f"负责人记的第{i}条：上线前在 1 台上验证{i}", scope="project", owner_key=PID, said="summary",
-                          title=f"旧约束{i}", now=1000.0 + i) for i in range(10)]
+                          title=f"旧约束{i}", now=1000.0 + i) for i in range(ROOM)]
         mine = self.rule("同事机器全程只读，不改任何东西", scope="project", owner_key=PID, title="同事机器只读", now=900.0)
         newest = self.rule("连夜改造不动 stable 通道", scope="project", owner_key=PID, said="summary", title="不动 stable",
                            now=5000.0)
@@ -323,7 +324,7 @@ class RecordTest(Case):
     def test_the_record_names_what_was_carried_whole_and_what_only_by_title(self):
         made = self.rule("回复用户用中文")
         early = self.rule("专项规矩首条：合入后通知负责人", scope="project", owner_key=PID, now=900.0)
-        for i in range(10):
+        for i in range(ROOM):
             self.rule(f"专项规矩{i}：发布前先验证第{i}项", scope="project", owner_key=PID, now=1000.0 + i)
         job = self.job(T1)
         write_job(self.state, job_key(job.message_id, job.job_id), job_id=5, topic_id=T1, chat_id=CHAT, status="running",
@@ -384,7 +385,7 @@ class ReadingM5Test(Case):
 
     def test_the_line_of_titles_is_cut_of_the_leads_alone(self):
         owners = [self.rule(f"用户定的第{i}条：上线前先在预发跑一遍完整的回归测试{i}" * 3, scope="project", owner_key=PID,
-                            title=f"用户的标题第{i}条很长很长很长很长很长", now=1000.0 + i) for i in range(14)]
+                            title=f"用户的标题第{i}条很长很长很长很长很长", now=1000.0 + i) for i in range(ROOM + 4)]
         leads = [self.rule(f"负责人记的第{i}条：合入前跑一遍静态检查{i}", scope="project", owner_key=PID, said="summary",
                            title=f"负责人的标题第{i}条也挺长挺长挺长挺长", now=500.0 + i) for i in range(30)]
         text = self.block(T1)

@@ -496,7 +496,8 @@ def only_this(who="管家") -> str:
 
 
 ONLY_THIS = only_this()
-LEAD_QUOTE = "负责人派活时用户在场，下面附上他这一轮的原话（引用）供参考。" + only_this("负责人")
+LEAD_QUOTE = ("负责人派活时用户在场，下面附上他这一轮的原话（引用），和任务说明一起核对要求和边界，别漏掉关键约束。"
+              + only_this("负责人"))
 
 
 def note(kind, *, label, title, owner: Asked, source="") -> str:

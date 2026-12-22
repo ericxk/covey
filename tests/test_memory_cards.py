@@ -23,7 +23,7 @@ from covey.app.panels.digest import ZONE, Digest, review_view
 from covey.cards import answer_card as cards
 from covey.cards.digest import digest_card, digest_text
 from covey.cards.project_card import memory_line
-from covey.core import memory_review, memstore, principles, projects
+from covey.core import limits, memory_review, memstore, principles, projects
 from covey.feishu.messenger import Voice
 
 URL = "https://covey.example.test"
@@ -351,7 +351,7 @@ class OverRoomTests(unittest.TestCase):
                             by="owner" if said == "owner" else "lead", now=now)
 
     def test_a_rule_past_the_room_says_it_is_carried_by_its_title(self):
-        for n in range(10):
+        for n in range(limits.MEMORY_RULE_CAPS["project"][0]):
             self.rule(f"主人定的第{n}条：发布前先在预发验证一遍，确认指标正常再发", now=1000.0 + n)
         early = self.rule("主人最早定的一条：同事机器全程只读", now=10.0)  # The newest get the room: the earliest goes by title.
         roomy = self.rule("主人刚定的一条：合入后通知负责人", now=5000.0)

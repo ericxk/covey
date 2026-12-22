@@ -93,7 +93,7 @@ class ProjectCardTest(Case):
         self.assertNotIn(ids[0], [entry for entry, _ in rows])
 
     def test_the_view_a_turn_and_a_card_take_chooses_as_the_turn_does_with_the_use(self):
-        ids = [self.line("规" * 150 + str(i), kind="constraint", at=NOW + i) for i in range(20)]
+        ids = [self.line("规" * 150 + str(i), kind="constraint", at=NOW + i) for i in range(25)]
         used = {f"project:{PID}:{ids[0]}": NOW + 1000}  # The oldest, used last.
         rows = project_memory.entries(self.state, self.record())
         mine = memory.items(project=[row for row in rows if not row["deleted"]], project_id=PID, used=used)

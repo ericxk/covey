@@ -12,6 +12,7 @@ from covey.core import (
     butler_tool_specs,
     criteria,
     limits,
+    memory,
     memory_review,
     memstore,
     project_actions,
@@ -56,6 +57,24 @@ class LimitsModuleTest(unittest.TestCase):
         self.assertEqual(limits.cut_zi("  一\n  二  ", 0), "")
         with self.assertRaises(ValueError):
             limits.count_text("abc", "bytes")
+
+    def test_cut_zi_never_splits_what_is_seen_as_one_character(self):
+        for whole in ("👨\u200d👩\u200d👧", "👍🏽", "🇨🇳", "❤️\u200d🔥", "e\u0301", "1️⃣"):
+            with self.subTest(whole=whole):
+                text = "甲" * 5 + whole * 4
+                for limit in range(5, zi_count(text)):
+                    kept = limits.cut_zi(text, limit)
+                    self.assertLessEqual(zi_count(kept), limit)
+                    self.assertEqual(kept, "甲" * 5 + whole * kept.count(whole))  # Whole ones and nothing else.
+        joined = "\u0915\u094d\u200d\u0937" * 60  # A ZWJ between letters shapes them: they are cut between, not kept as one.
+        self.assertGreater(len(limits.cut_zi(joined, 20)), 20)
+
+    def test_the_project_rules_have_one_room_every_reader_takes(self):
+        self.assertEqual(limits.MEMORY_RULE_CAPS["project"], (15, 2000))
+        self.assertEqual(limits.MEMORY_RULE_CAPS["global"], (15, 1200))
+        self.assertEqual(memory.PART_LIMITS[memory.RULE], limits.MEMORY_RULE_CAPS["project"][1])
+        self.assertEqual(memory.LIMITS[memory.GLOBAL], limits.MEMORY_RULE_CAPS["global"][1])
+        self.assertEqual(project_lead.RULE_ROOM, limits.MEMORY_RULE_CAPS["project"][1])
 
     def test_overlong_message_reports_exact_excess_and_longest_lines(self):
         text = "短行\n" + ("中" * 12) + "\n" + ("长" * 15)

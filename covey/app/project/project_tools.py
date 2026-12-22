@@ -750,6 +750,17 @@ def project_topic_stop(env, request):
                  later=later, topic_id=topic)
 
 
+def unreported(record, kind) -> str:
+    """Why a report of ``kind`` is not noted: the project's style (project_lead.REPORT_KINDS) keeps it from the owner, whom the
+    lead would think told. What to call instead."""
+    style = project_lead.style_of(record)[project_lead.REPORT]
+    sent = [name for name in KINDS if name in project_lead.REPORT_KINDS[style]]
+    instead = (f"确实要发就传 kind=\"{sent[0]}\"" + (f"（{'、'.join(sent)} 都会发）" if len(sent) > 1 else "") if sent
+               else "要用户定的事用 project_ask")
+    return (f"没有记下：专项的汇报风格是「{project_lead.REPORT_WORDS[style]}」，kind=\"{kind}\" 的汇报不会发给用户。"
+            f"{instead}；只记在专项卡上就传 report=false。")
+
+
 def project_note(env, request):
     pid, record = lead(env, request)
     args = request.args
@@ -763,6 +774,8 @@ def project_note(env, request):
     # The note keeps its lines (the owner reads it as Markdown, app/project/project_loop.py report_body); every reader that shows one
     # line presses it there (project_facts.newest_note, project_lead.outcome_line, the decision log's copy below).
     text = text_of(args, limit=project_lead.NOTE_TEXT, strict=True, lines=True)
+    if report and not project_lead.reportable(record.get("style"), kind):
+        return reply(False, unreported(record, kind), refused="report_kind")
     if report:
         bad, fix = _bad_tone_words((text,), check_pressure=False), report_fix(text)
         if bad or fix:
@@ -781,8 +794,7 @@ def project_note(env, request):
             rows.append(row)
             del rows[:-kept]
     projects.update(env.state_dir, pid, change)
-    shown = ("，Bridge 会按风格把这句原文发给用户" if project_lead.reportable(record.get("style"), kind)
-             else "，按风格不会打扰用户") if report else ""
+    shown = "，Bridge 会按风格把这句原文发给用户" if report else ""
     return reply(True, f"已记在专项卡上{shown}" + ("；也记进了决定日志" if decision else "") + "。", id=item["id"], report=report)
 
 

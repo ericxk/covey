@@ -3,7 +3,7 @@ the turn's rules (``block``), the rest at the tail of its message (``tail``), th
 
 ``block`` is the 规矩 alone: 全局 ones on the owner's own turn (``owner_turn()``), the project's in an ordinary topic of a project,
 the topic's own; the owner's first, then as they were written; past a scope's room (RULE_CAPS: 全局 15 and 1,200 characters,
-专项 10 and 1,000, 话题 5 and 400, given to the owner's first and then the newest: ``pick_rules``) only their titles, never one
+专项 15 and 2,000, 话题 5 and 400, given to the owner's first and then the newest: ``pick_rules``) only their titles, never one
 dropped: the line of titles is cut only of the lead's (``titles_of``), the owner's are always there. A project's lead topic
 reads only the 全局 ones (``lead_project``): what its project holds is in its state pack (app/project/project_lead.py), never twice.
 The butler's and a lead's turn of the owner's carry the 全局 资料 too, whole (``pool_of``: 相关时才带, POOL_CAPS 10 and 1,000

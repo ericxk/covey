@@ -23,8 +23,8 @@ from covey.core.deliveries import (QUEUED_STEER, REQUEUE, delivery_path, deliver
                                    shown_preview, update_delivery)
 from covey.cards.steer_form import closed_card, latest_request
 from covey.core.jobs import upsert_job_record, find_job_record
-from covey.core import agent_command, background, desk_state, timing
-from covey.core.butler import traits_of
+from covey.core import agent_command, background, desk_state, projects, timing
+from covey.core.butler import ROLE_LEAD, traits_at, traits_of
 from covey.core import gates
 from covey.core.harness import backend_capabilities
 from covey.core.locks import resource_lock
@@ -809,27 +809,51 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             self._tell_butler_requeue_failed(ctx, chat_id, mid)
         return queued
 
-    def _tell_handed_requeue_issue(self, ctx, chat, record, uncertain: bool = False) -> None:
-        """Notify a topic thread when a cardless handed/web supplement could not be auto-requeued. Not in a chat no Feishu message
-        goes to (the web page's alone, a 直答话题 opened outside, data contract v106): its record says it there."""
+    def _deliverable(self, ctx, chat, topic_id="") -> bool:
+        """Whether a line about a lost supplement goes to Feishu: not in a chat no Feishu message goes to (the web page's
+        alone, a 直答话题 opened outside, data contract v106), whose record says it there."""
         from covey.app.access import topic_feishu_deliverable
-        if not chat or not getattr(ctx, "reply_to_message_id", "") or not topic_feishu_deliverable(
-            getattr(self.runtime, "access", None), ctx.state_dir, chat, getattr(ctx, "topic_id", ""),
-        ):
-            return
+        return bool(chat) and topic_feishu_deliverable(getattr(self.runtime, "access", None), ctx.state_dir, chat,
+                                                       topic_id or getattr(ctx, "topic_id", ""))
+
+    def _lost_place(self, ctx, chat, topic_id, record):
+        """(the context a line about the lost supplement ``record`` is said in, whose supplement it says it was), or None when
+        it is said nowhere: a topic's in its thread, which says whose; the butler's and a project's lead's, which have none, under
+        his message when it is Feishu's, else at the chat's top level by name, never under the older message ``ctx`` answers.
+        Not a 协作 channel's nor a sealed lead's, which nothing reaches, nor one ``_deliverable`` rules out."""
+        row = traits_at(ctx.state_dir, topic_id, chat)
+        if not (row.has_thread or (row.coordinator and row.live)) or not self._deliverable(ctx, chat, topic_id):
+            return None
+        if row.has_thread:
+            return ctx, ""
+        who = "管家"
+        if row.role == ROLE_LEAD:
+            found = projects.topic_project(ctx.state_dir, topic_id)
+            who = f"专项「{projects.read_record(ctx.state_dir, found.id).get('name') or ''}」负责人" if found else "专项负责人"
+        return dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(record.get("mid"))), who
+
+    def _tell_handed_requeue_issue(self, ctx, chat, record, uncertain: bool = False) -> None:
+        """Say where ``_lost_place`` has it that a cardless handed/web supplement could not be auto-requeued."""
         preview = " ".join(shown_preview(record).split())
         preview = preview[:40] + ("…" if len(preview) > 40 else "")
         state = "自动重新排队结果未确认（不会重发）" if uncertain else "未能自动重新排队"
         try:
-            self.messenger.reply(ctx, chat, f"有一条补充{state}"
-                                 + (f"（「{literal(preview)}」）" if preview else "") + "；需要的话请在本话题再说一次。",
+            place = self._lost_place(ctx, chat, str(record.get("topic_id") or getattr(ctx, "topic_id", "")), record)
+            if place is None:
+                return
+            said_in, who = place
+            if not who and not getattr(ctx, "reply_to_message_id", ""):
+                return  # A topic's, with no message of its thread at hand to say it under.
+            self.messenger.reply(said_in, chat, f"{who}有一条补充{state}"
+                                 + (f"（「{literal(preview)}」）" if preview else "")
+                                 + f"；需要的话请{'' if who else '在本话题'}再说一次。",
                                  self.voice.key("topic-supplement-requeue", f"{record.get('mid') or ''}-{'u' if uncertain else 'f'}"),
                                  voice=self.voice)
         except Exception as exc:  # noqa: BLE001 - the record already records the failure
             self.runtime.log(f"handed supplement requeue notice not sent: {type(exc).__name__}")
 
     def _tell_butler_requeue_failed(self, ctx, chat, mid) -> None:
-        if not mid or not chat:
+        if not mid or not self._deliverable(ctx, chat):
             return
         try:
             self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), chat,
@@ -849,12 +873,9 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
 
     def tell_requeue_unsure(self, ctx, chat, mid):
         """A lost supplement whose queuing raised may be a turn of its own already: never queued again (rule 6), so
-        the owner hears it once under the message, as one the turn may have taken (app/butler/butler.py). Not in a chat no Feishu
-        message goes to: its record says it there."""
-        from covey.app.access import topic_feishu_deliverable
-        if not mid or not chat or not topic_feishu_deliverable(
-            getattr(self.runtime, "access", None), ctx.state_dir, chat, getattr(ctx, "topic_id", ""),
-        ):
+        the owner hears it once under the message, as one the turn may have taken (app/butler/butler.py), where Feishu has it
+        (``_deliverable``)."""
+        if not mid or not self._deliverable(ctx, chat):
             return
         try:
             self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), chat,
@@ -864,21 +885,18 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
             self.runtime.log(f"main thread supplement notice not sent message={mid[-10:]}: {type(exc).__name__}")
 
     def tell_topic_lost(self, ctx, job, record):
-        """A topic's supplement with no receipt card that its turn did not take and that is not queued again (words handed
-        before W2-B, the owner's stop, one that may have arrived: rule 6): said in a line in the topic's thread, never sent
-        again by itself. A topic with no thread of its own (a project's lead) says nothing: its card lists them; nor one in a chat no
-        Feishu message goes to (the web page's alone, a 直答话题 opened outside, data contract v106): its record says it there."""
-        from covey.app.access import topic_feishu_deliverable
-        if not traits_of(job).has_thread or not topic_feishu_deliverable(
-            getattr(self.runtime, "access", None), ctx.state_dir, job.chat_id,
-            getattr(job, "topic_id", "") or getattr(ctx, "topic_id", ""),
-        ):
+        """A supplement with no receipt card that its turn did not take and that is not queued again (words handed with nothing
+        to queue them as, the owner's stop, one that may have arrived: rule 6): said in a line where ``_lost_place`` has it,
+        never sent again by itself."""
+        place = self._lost_place(ctx, job.chat_id, getattr(job, "topic_id", "") or getattr(ctx, "topic_id", ""), record)
+        if place is None:
             return
+        said_in, who = place
         preview = " ".join(shown_preview(record).split())
         preview = preview[:40] + ("…" if len(preview) > 40 else "")
         state = ("可能没有送到（送达没确认，不会重发）" if record.get("status") == "uncertain"
                  else "在它读到之前任务就结束了，没有自动接着做")
-        self.messenger.reply(ctx, job.chat_id, f"有一条补充没赶上任务 #{job.job_id}：{state}"
+        self.messenger.reply(said_in, job.chat_id, f"{who}有一条补充没赶上任务 #{job.job_id}：{state}"
                              + (f"（「{literal(preview)}」）" if preview else "") + "；需要的话再说一次。",
                              self.voice.key("topic-supplement-lost", str(record.get("mid") or "")), voice=self.voice)
 
@@ -887,6 +905,8 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         said in a line under the owner's message, which is never sent again by itself (rule 6)."""
         mid = str(record.get("mid") or "")
         if not mid or internal(record):  # The Bridge's own reminder (W2-A): no message of his to answer under.
+            return
+        if not self._deliverable(ctx, job.chat_id, getattr(job, "topic_id", "")):
             return
         self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=normalize_reply_target(mid)), job.chat_id,
                              SUPPLEMENT_LOST, self.voice.key("main-supplement-lost", mid), voice=self.voice)

@@ -364,7 +364,7 @@ PROJECT_TOOLS = (
      "input_schema": {"type": "object", "required": ["thread"], "properties": {
          "thread": THREAD, "why": {"type": "string", "description": "可选，停的原因"}}}},
     {"name": "project_note",
-     "description": f"记专项进展（{limits.PROJECT_NOTE_ZI} 字内）。report=true 按风格发给用户；decision=true 记进决定日志。",
+     "description": f"记专项进展（{limits.PROJECT_NOTE_ZI} 字内）。report=true 按风格发给用户，不会发的 kind 拒收；decision=true 记进决定日志。",
      "input_schema": {"type": "object", "required": ["text"], "properties": {
          "text": {"type": "string", "description": "结论一行加两三条短列表"},
          "report": {"type": "boolean"},

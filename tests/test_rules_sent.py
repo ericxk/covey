@@ -18,6 +18,7 @@ from unittest import mock
 from support import make_context, make_job, quiet
 from support.fake_backends import RecordingBackend
 from support.records import write_job, write_topic
+from support.state_db import db_home, file_home
 from support.world import harness_app
 
 from covey.app.project import project_lead
@@ -29,6 +30,7 @@ from covey.app.turns.sessions import mark_system_rules
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
 from covey.backends.codex.bridge import CODEX_SPEC
+from covey.core import memstore, role_rules
 from covey.core.checkpoint import CHECKPOINT_RULES
 from covey.core.harness import LEAD, READ, TOOL_LIMIT, RunResult
 from covey.core.jobs import job_path, read_job_record
@@ -447,6 +449,98 @@ class RunsTest(Case):
         app.runs.harness.backend.prompt_notes = mock.Mock(side_effect=RuntimeError("boom"))
         self.assertEqual(app.runs.backend_notes(self.ctx), ())
         self.assertTrue(any("prompt notes of claude unavailable: RuntimeError" in line for line in self.logs))
+
+    @mock.patch.dict(os.environ, {"COVEY_MEMORY": "1"})
+    def test_what_the_owner_adds_reaches_a_session_in_use_at_the_system_level_once(self):
+        app, backend = self.app(rules_sent.REREAD)
+        role_rules.save(self.state, role_rules.REPLY_STYLE, "- 先报结论。")
+        first, request = self.turn(app, backend, 1, None)
+        self.end(first)
+        kept = request.instructions
+        self.assertIn("- 先报结论。", kept)
+        memstore.add(self.state, kind="rule", scope="topic", owner_key=TOPIC, text="回复用户用中文", said="owner")
+        second, request = self.turn(app, backend, 2, SID)
+        self.end(second)
+        self.assertEqual((second.rules_plan.mode, request.instructions), (OVERRIDE, kept))  # A 规矩 noted: the cache is kept.
+        role_rules.save(self.state, role_rules.REPLY_STYLE, "- 先报结论，再列依据。")
+        third, request = self.turn(app, backend, 3, SID)
+        self.end(third)
+        self.assertEqual((third.rules_plan.mode, third.rules_plan.reason), (REVERT, "role_rules_changed"))
+        self.assertIn("- 先报结论，再列依据。", request.instructions)
+        self.assertIn("回复用户用中文", request.instructions)
+        renewed = request.instructions
+        fourth, request = self.turn(app, backend, 4, SID)
+        self.assertEqual((fourth.rules_plan.mode, request.instructions), (SYSTEM, renewed))
+        self.end(fourth)
+        role_rules.reset(self.state, role_rules.REPLY_STYLE)
+        fifth, request = self.turn(app, backend, 5, SID)
+        self.assertEqual((fifth.rules_plan.mode, fifth.rules_plan.reason), (SYSTEM, "role_rules_changed"))
+        self.assertNotIn(role_rules.HEADS[role_rules.REPLY_STYLE], request.instructions)
+
+    @mock.patch.dict(os.environ, {"COVEY_MEMORY": "1"})
+    def test_an_outside_chats_session_keeps_its_own_when_the_owners_style_changes(self):
+        # Its rules never carry what the owner adds: a change of it is none of theirs, and costs its cache nothing.
+        write_topic(self.ctx, {"binding_revision": 1, "external_session": {
+            "channel": "acme", "chat_id": "acme:1", "chat_type": "p2p", "audience": "external", "isolated": True}})
+        app, backend = self.app(rules_sent.REREAD)
+        first, request = self.turn(app, backend, 1, None)
+        self.end(first)
+        kept = request.instructions
+        role_rules.save(self.state, role_rules.REPLY_STYLE, "- 先报结论。")
+        second, request = self.turn(app, backend, 2, SID)
+        self.assertNotIn("- 先报结论。", request.instructions)
+        self.assertEqual((second.rules_plan.mode, second.rules_plan.reason, request.instructions), (SYSTEM, "", kept))
+        memstore.add(self.state, kind="rule", scope="topic", owner_key=TOPIC, text="回复对方用英文", said="owner")
+        third, request = self.turn(app, backend, 3, SID)
+        self.assertEqual((third.rules_plan.mode, third.rules_plan.reason, request.instructions), (OVERRIDE, "changed", kept))
+
+    def test_a_leads_turn_is_told_only_the_lines_that_changed(self):
+        app, _ = self.app()
+        base = "\n".join(f"- 第{n}条：照旧遵守的规矩，每条说清一件事。" for n in range(40))
+        newer = base.replace("- 第5条：照旧遵守", "- 第5条：更新后要遵守")
+        rules_sent.record(self.ctx, self.job(1), SID, rules_sent.Plan(SYSTEM, "new_session", rules_sent.version(base),
+                                                                      "compaction", text=base))
+        job = self.job(2)
+        job.rules_plan = rules_sent.Plan(OVERRIDE, "changed", rules_sent.version(newer), "compaction", entry=self.entry())
+        held = make_context(self.root, topic_id=TOPIC, history_path=self.ctx.history_path, model="m", options={TOOL_LIMIT: LEAD})
+        with mock.patch.object(type(app.runs), "slim", return_value=True):  # Traits.own_turn: the butler's and a lead's.
+            said = app.runs._with_rules(held, job, "继续", newer, system=True, fresh=False, rules_session=True)
+        self.assertIn(rules_sent.CHANGES_HEAD.format(version=rules_sent.version(newer), told=""), said)
+        self.assertIn("- 第5条：更新后要遵守", said)
+        self.assertNotIn("第6条", said)
+
+
+class AdditionsTest(unittest.TestCase):
+    """``additions_changed`` over the store both ways it is kept (docs/state-service.md)."""
+
+    def check(self, state):
+        lead = "基础规则\n" + role_rules.HEADS["lead"] + "（更早一版的说明）\n- 旧做法。"
+        ctx = make_context(state.parent, state_dir=state, topic_id=TOPIC, model="m",
+                           history_path=state / "topics" / TOPIC / "history.jsonl")
+        write_topic(state, {"binding_revision": 1, "chat_id": "oc"}, topic_id=TOPIC)
+        job = make_job(job_id=1, message_id="om1", topic_id=TOPIC, chat_id="oc", result_backend="agy")
+
+        def make(text):
+            return rules_sent.make(ctx, job, SID, current=rules_sent.version(text), refresh=rules_sent.REREAD,
+                                   previous={"status": "done"}, before=None, text=text)
+
+        rules_sent.record(ctx, job, SID, rules_sent.Plan(SYSTEM, "new_session", rules_sent.version(lead), rules_sent.REREAD, text=lead))
+        self.assertEqual(rules_sent.entry(ctx, job, SID)["system"], rules_sent.version(lead))
+        role_rules.save(state, "lead", "- 旧做法。")
+        again = "基础规则\n" + role_rules.block(state, "lead")
+        plan = make(again)  # An earlier release's words around the same addition: how far it goes changed, so it is taken too.
+        self.assertEqual((plan.mode, plan.reason, plan.pinned), (SYSTEM, "role_rules_changed", ""))
+        rules_sent.record(ctx, job, SID, plan)
+        self.assertEqual(make(again).reason, "")
+        other = make("基础规则多了一条\n" + role_rules.block(state, "lead"))
+        self.assertEqual((other.mode, other.pinned), (OVERRIDE, again))
+        self.assertEqual(rules_sent.entry(ctx, job, SID)["system"], rules_sent.version(again))
+
+    def test_with_the_records_in_files(self):
+        self.check(file_home(self).state)
+
+    def test_with_the_records_in_the_database(self):
+        self.check(db_home(self).state)
 
 
 class ChannelTest(unittest.TestCase):
