@@ -48,7 +48,7 @@ ASK_CHARS = 4000  # The other lead's turn reads an ask whole: a longer one goes 
 HOP = ("这一轮是别的专项转来的（或它的续接），不能再直接找别的专项（只转一跳）：直接在本轮给出意见和依据，"
        "答完 Bridge 会自动处理交回。")
 AWAY = ("单向移交（back=false）只能在用户在场的一轮用：叫醒轮里要对方给意见用 back=true，结论会自动交回；"
-        "要把事交给对方，等用户在场时再移交，或用 project_note（report=true）告诉用户。")
+        "要把事交给对方，等用户在场时再移交，或用 project_note（report=true，kind=milestone）告诉用户。")
 HEAD = "[Bridge 直连] 专项「{name}」（id={pid}）的负责人直接找你，没有经过管家。"
 BACK_WORDS = ("这是征询：在本轮直接给出明确结论和依据，不要用 project_ask_butler 或 project_peer_send 转出去（只转一跳）；"
               "这一轮答完，Bridge 会把你的结论直接交回{to}，不向用户推送普通答复卡；只有确实需要用户拍板时才用 project_ask 问。")

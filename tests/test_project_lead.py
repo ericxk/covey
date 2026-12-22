@@ -1461,6 +1461,44 @@ class RecordToolsTest(ToolsCase):
         style("verbose")
         self.assertTrue(self.tool("project_note", text="第二批迁完", report=True)["ok"])
 
+    def test_a_kind_there_is_not_is_refused_by_name_with_those_there_are(self):
+        projects.update(self.state, PID, lambda record: record.update(style={"report": "verbose"}))
+        before = len(self.reload().get("notes") or [])
+        for kind in ("finish", "milstone", "decision", "Milestone"):
+            for report in (True, False):
+                with self.subTest(kind=kind, report=report):
+                    said = self.refused("project_note", text="第一批迁完", report=report, kind=kind)
+                    self.assertIn(kind, said)
+                    for name in project_tools.KINDS:
+                        self.assertIn(name, said)
+                    self.assertNotIn('kind="note" 的汇报', said)  # Never as if it had said note.
+        self.assertEqual(len(self.reload().get("notes") or []), before)
+        for kind in (None, ""):
+            self.assertTrue(self.tool("project_note", text="第一批迁完", kind=kind)["ok"])
+
+    def test_what_tells_the_lead_to_report_says_the_kind_it_needs(self):
+        """A report with no kind is refused under every style but one, so a text that says "标 report" alone costs a call; under
+        ask_only none passes, so a finish is told to be reported by project_finish itself."""
+        from covey.app import prompts
+        from covey.app.project import project_loop, project_peers
+        from covey.app.web import web_ops
+        from covey.core import topic_first
+
+        texts = {"wake": project_loop.WAKE_TEXT, "resume": "".join(prompts.RESUME_HEAD_LEAD), "peers": project_peers.AWAY,
+                 "downgrade": project_tools.DOWNGRADE_AWAY, "finish": project_loop.CHOICE_RECEIPT["finish"], "page": web_ops.WEB_FINISH}
+        for switch in ("0", "1"):
+            with mock.patch.dict(os.environ, {topic_first.SWITCH: switch}):
+                texts[f"rules {switch}"] = project_lead.lead_rules()
+        for name, text in texts.items():
+            for sentence in re.split(r"[。；\n]", text):
+                if re.search(r"project_note[^。；\n]*report", sentence):
+                    with self.subTest(name, sentence=sentence):
+                        self.assertIn("kind", sentence)
+        for name in ("finish", "page"):
+            self.assertIn("project_finish", texts[name])
+            self.assertIn("summary", texts[name])
+            self.assertNotIn("标 report", texts[name])
+
     def test_a_note_and_finish_summary_keep_up_to_note_text_and_refuse_overlong(self):
         """T954: the owner got a lead's milestone cut at 200 characters (a dense one with commit ids and figures), mid-sentence.
         A note and a finish summary keep up to NOTE_TEXT whole; one longer is refused, saying how long, not cut; the decision

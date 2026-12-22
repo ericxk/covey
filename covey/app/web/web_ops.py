@@ -223,8 +223,7 @@ RECOVER_ACTIONS = (failure.CONTINUE, failure.RETRY, failure.DIAGNOSE, failure.SP
 # owner's own words (app/project/project_lead.py OWNER_PREFIXES, app/butler/butler_asks.py, app/collab/collab_flow.py), and a retry or a 看原因 says none.
 RECOVER_PREFIX = "recover-"
 # 收尾 from the page on a project that is on (no pause put to the owner): the lead's ``owner_choice`` receipt, as the pause card's.
-WEB_FINISH = ("用户在网页上选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，用 project_note 标 report 告诉用户，"
-              "然后调 project_finish（还有话题在做时它会拒绝，等它们结束再收尾）。")
+WEB_FINISH = "用户在网页上选了收尾：这个专项不再开新的话题。" + project_loop.FINISH_HOW
 RECOVER_DONE = {failure.DIAGNOSE: "已开始只读排查，定位失败原因（不修改文件、不重跑任务）",
                 failure.SPLIT: "已开始拆小步骤重试"}
 

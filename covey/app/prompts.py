@@ -126,7 +126,7 @@ RESUME_HEAD_BUTLER = (
 )
 RESUME_HEAD_LEAD = (
     "用户在场的轮回复直发给他：第一句写结论单独一行，多点信息用短列表，关键判断加粗，长明细收进 `<details>`；"
-    "叫醒轮回复不发给用户，只写几行调度记录，要定用 project_ask，要报用 project_note 标 report；"
+    "叫醒轮回复不发给用户，只写几行调度记录，要定用 project_ask，要报用 project_note 标 report 并写 kind；"
     "用同事之间的日常说法，不逐词硬译，也不自造简称。",
 )
 RESUME_HEAD_EXTERNAL_AGENT = (

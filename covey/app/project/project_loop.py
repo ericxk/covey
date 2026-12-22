@@ -143,7 +143,7 @@ ACTION_REQUIRED_RECEIPTS = frozenset({"stalled", MAINLINE_KIND, "question", "han
 # The reply of a wake-up turn reaches no one (T1261: 六成 of a lead's replies, written as a third person's report, came back
 # as its own context): a few lines of what it did and what it waits for. What the owner is to read goes by project_note.
 WAKE_TEXT = ("[Bridge 唤醒] 收件箱有新回执，用户这一轮不在。按回执决定下一步："
-             "要用户定的用 project_ask（出问题卡，任何汇报风格都发），要告诉用户的用 project_note 标 report（Bridge 按汇报风格把原文发给他）。"
+             "要用户定的用 project_ask（出问题卡，任何汇报风格都发），要告诉用户的用 project_note 标 report 并写 kind（阶段成果 milestone，单个话题的结论 thread；Bridge 按汇报风格把原文发给他，不会发的当场拒收）。"
              "这一轮的回复不发给用户，只写几行调度记录：调了什么、在等什么，不写给人看的汇报；用户中途插话时回复会发给他，照常对他说。")
 # The first turn of a project the owner started or upgraded himself (``started_by``): he is there and waits for its reply.
 OWNER_START_TEXT = ("[Bridge 唤醒] 用户刚建了这个专项，在等你的第一轮回复：按收件箱里的开工回执（用户的原话）安排下一步，"
@@ -158,10 +158,13 @@ END_SUMMARY_CHARS = 600  # Characters of a member's summary kept in a ``thread_e
 SAID_MIN = 80  # ... which its artifacts' paths leave at least (end_receipt).
 RETOLD = ("thread",)  # Only single-topic completion recaps are suppressed when the relay already told the owner.
 ALWAYS_WAKE = ("start", "owner_choice", "question", "handback", "member_ask", "cross_project_reply")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
+# How the lead ends a project the owner chose to: its summary is the report (kind finish), so no project_note of its own, which
+# no kind passes under the style ask_only.
+FINISH_HOW = ("直接调 project_finish：做完了什么、还有什么没做完都写进 summary，它就是发给用户的收尾汇报，不另用 project_note 报"
+              "（还有话题在做时它会拒绝，等它们结束再收尾）。")
 CHOICE_RECEIPT = {
     "continue": "用户看了停住的原因（{why}），选了继续：专项已经重新开始，叫醒次数清零。接着按专项状态判断下一步。",
-    "finish": "用户看了停住的原因（{why}），选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，"
-              "用 project_note 标 report 告诉用户，然后调 project_finish（还有话题在做时它会拒绝，等它们结束再收尾）。",
+    "finish": "用户看了停住的原因（{why}），选了收尾：这个专项不再开新的话题。" + FINISH_HOW,
 }
 # With 协作 on the 收尾 receipt says how the 目标检查表 is left: the owner chose to stop, not that the rest was met. A drop names
 # his word for it (W2-C, core/project_checklist.py BASIS): on the pause card that is his choice (CHOICE_BASIS).

@@ -769,7 +769,10 @@ def project_note(env, request):
         return _write_project_ask(env, dataclasses.replace(request, args={
             "summary": text_of(args), "questions": [{"id": "ask", "question": text_of(args), "kind": ask_kinds.OTHER}]}),
             check_provenance=False)
-    kind = args.get("kind") if args.get("kind") in KINDS else "note"
+    kind = args.get("kind") or "note"
+    if kind not in KINDS:
+        raise ValueError(f"没有记下：kind 没有“{cut(str(kind), 40)}”这一种，可用 milestone（阶段成果）、thread（单个话题的结论）、"
+                         "note（其余，不写就是它）；收尾的汇报写进 project_finish 的 summary。")
     report, decision = args.get("report") is True, args.get("decision") is True
     # The note keeps its lines (the owner reads it as Markdown, app/project/project_loop.py report_body); every reader that shows one
     # line presses it there (project_facts.newest_note, project_lead.outcome_line, the decision log's copy below).
@@ -1749,7 +1752,7 @@ def project_downgrade(env, request):
 
 TOOLS["project_downgrade"] = project_downgrade
 # A wake-up turn the owner is not in (app/project/project_loop.py WAKE_TEXT): a downgrade there would leave its topic's conclusions
-# nowhere he looks (no relay target), so the lead tells him instead, in a report no style keeps back.
+# nowhere he looks (no relay target), so the lead tells him instead, in a report only the style ask_only keeps back.
 DOWNGRADE_AWAY = ("叫醒你的这一轮用户不在场，没有降级：降了以后这个话题的结论没有地方发给用户。用 project_note（kind 写 milestone、"
                   "report 为 true）告诉用户这件事只有一条线、建议降为普通话题，用户点专项卡上的「不要专项」就降；或者等用户在场的那一轮再降。")
 
