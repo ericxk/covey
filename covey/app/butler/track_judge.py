@@ -105,6 +105,7 @@ def collect_timings():
     finally:
         stack.pop()
         if stack:
+            stack[-1].clear()
             stack[-1].update(bag)
 
 
@@ -171,7 +172,6 @@ def ask_native(system: str, data: str, *, backend, ctx, limit: float, cwd, follo
     model id and budget of the 辅助模型's setting (app/assist.py; its provider is the question's); '' the Harness's own."""
     extra = {**({"follow": follow} if follow else {}), **({"effort": effort} if effort else {})}
     started = time.monotonic()
-    _record_timing("prep_ms", 0)
     try:
         text = backend.ask_once(ctx, system, data, limit=limit, cwd=cwd, **extra)
     except AskFailed as exc:

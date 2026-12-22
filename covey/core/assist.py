@@ -78,6 +78,14 @@ WORDS = {
     "not_one_shot": "不能一问一答", "unusable": "现在用不了", "not_enabled": "这台机器上没启用",
 }
 
+# 历史记录（超龄待复验或切换前旧配置）用的过去式用语：闸门可能早已解除，不再说“现在”“15 分钟内”“今天”。
+PAST_WORDS = {
+    "unusable": "当时不可用",
+    "broken": "当时在熔断，没调用",
+    "cooling": "当时在冷却，没调用",
+    "refusal_gate": "当天被拦次数到上限，没调用",
+}
+
 
 def kind_of(code: str) -> str:
     """'break', 'passing', 'refused', 'one_off' or 'not_asked' (and '' for ok or a reason nobody knows)."""

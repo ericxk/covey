@@ -145,7 +145,7 @@ test('超龄旧硬错（attention=stale）：显示“历史失败，待本功�
   assert.equal(mixed.label, '1 项运行正常 · 1 项待复验 · 最近 1 分钟前');
 });
 
-test('单次超时保留橙色不混进红条、不自动展开；与超龄旧错并存时只显示橙条+待复验数', () => {
+test('单次超时保留橙色不混进红条、按 U14 自动展开；与超龄旧错并存时只显示橙条+待复验数', () => {
   const agedQuip = R({
     feature: 'report_quip',
     label: '战报短评',
@@ -175,50 +175,159 @@ test('单次超时保留橙色不混进红条、不自动展开；与超龄旧�
     via: 'Antigravity',
     ok: false,
     code: 'unusable',
-    words: '现在用不了',
+    words: '当时不可用',
     ms: 0,
     at: NOW - 172800,
     current: false,
     attention: 'none',
   });
 
-  // 还原 12-22 21:52 截图三行组合：修复后不再是红条“等 2 项异常”，而是橙色提示 + 1 项待复验，默认不自动展开
+  // 还原 12-22 21:52 截图三行组合：修复后不再是红条“等 2 项异常”，而是橙色提示 + 1 项待复验，且按 U14 自动展开
   const sum = A.assistHealthSummary([switchedTrack, agedQuip, polishTimeout], NOW);
   assert.equal(sum.tone, 'warn');
-  assert.equal(sum.abnormal, false);
-  assert.equal(sum.abnormalKey, '');
+  assert.equal(sum.abnormal, true);
+  assert.ok(sum.abnormalKey.length > 0);
   assert.equal(sum.label, '白话精修超时，已用原稿 · 3 分钟前 · 1 项待复验');
 
-  // 单超时场景
+  // 单超时场景：橙条且按 U14 自动展开
   const singleTimeout = A.assistHealthSummary([polishTimeout], NOW);
   assert.equal(singleTimeout.tone, 'warn');
-  assert.equal(singleTimeout.abnormal, false);
+  assert.equal(singleTimeout.abnormal, true);
+  assert.ok(singleTimeout.abnormalKey.length > 0);
   assert.equal(singleTimeout.label, '白话精修超时，已用原稿 · 3 分钟前');
 });
 
-test('硬错加超时：红条仅计硬错异常数，绝不把橙色超时混进“等 N 项异常”', () => {
+test('真熔断加超时：红条仅计硬错异常数，同通道单次超时仍保持橙字 notice 绝不变成红字“出错：超时了”', () => {
+  const activeGate = { kind: 'broken', code: 'authentication_error', until: NOW + 780, words: '刚失败过，15 分钟内后台先不用它' };
   const oneErrOneTimeout = [
-    R({ feature: 'reply_polish', label: '白话精修', ok: false, code: 'timeout', words: '超时了', ms: 60604, at: NOW - 180, attention: 'notice' }),
-    R({ feature: 'tidy', label: '整理专项', ok: false, code: 'authentication_error', words: '登录失效', ms: 900, at: NOW - 120, until: NOW + 780, attention: 'error' }),
+    R({
+      feature: 'reply_polish',
+      label: '白话精修',
+      ok: false,
+      code: 'timeout',
+      words: '超时了',
+      ms: 60604,
+      at: NOW - 180,
+      until: NOW + 780,
+      current_gate: activeGate,
+      attention: 'notice',
+    }),
+    R({
+      feature: 'tidy',
+      label: '整理专项',
+      ok: false,
+      code: 'authentication_error',
+      words: '登录失效或没有权限',
+      ms: 900,
+      at: NOW - 120,
+      until: NOW + 780,
+      current_gate: activeGate,
+      attention: 'error',
+    }),
   ];
+  const lines = A.recentLines(oneErrOneTimeout, NOW);
+  const polishLine = lines.find((l) => l.key === 'reply_polish');
+  assert.equal(polishLine?.tone, 'warn');
+  assert.equal(polishLine?.result, '超时，已用原稿');
+  assert.notEqual(polishLine?.result, '出错：超时了');
+
   const sum1 = A.assistHealthSummary(oneErrOneTimeout, NOW);
   assert.equal(sum1.abnormal, true);
   assert.equal(sum1.tone, 'bad');
-  assert.equal(sum1.label, '整理专项出错：登录失效 · 另有 1 项提示');
+  assert.equal(sum1.label, '整理专项出错：登录失效或没有权限 · 另有 1 项提示');
   assert.doesNotMatch(sum1.label, /2 项异常/u);
 
   const twoErrOneTimeout = [
     ...oneErrOneTimeout,
-    R({ feature: 'report_quip', label: '战报短评', ok: false, code: 'model_unavailable', words: '所选模型在账号里用不了', ms: 2000, at: NOW - 60, until: NOW + 840, attention: 'error' }),
+    R({ feature: 'report_quip', label: '战报短评', ok: false, code: 'model_unavailable', words: '所选模型在账号里用不了', ms: 2000, at: NOW - 60, until: NOW + 840, current_gate: activeGate, attention: 'error' }),
   ];
   const sum2 = A.assistHealthSummary(twoErrOneTimeout, NOW);
   assert.equal(sum2.abnormal, true);
   assert.equal(sum2.tone, 'bad');
-  assert.equal(sum2.label, '整理专项出错：登录失效 等 2 项异常 · 另有 1 项提示');
+  assert.equal(sum2.label, '整理专项出错：登录失效或没有权限 等 2 项异常 · 另有 1 项提示');
   assert.doesNotMatch(sum2.label, /3 项异常/u);
 });
 
-test('仍在熔断与冷却：熔断标红自动展开并写暂停分钟；冷却为橙色提示不自动展开', () => {
+test('通道此刻不可用与闸门组合：一律写当下原因，彻底消灭任何组合下的“现在用不了”与过期用语', () => {
+  // 1) 此刻没登录 + 上次超时 -> 写当下原因“暂不可用：没登录”，而非“出错：超时了”
+  const unavailAfterTimeout = R({
+    feature: 'reply_polish',
+    label: '白话精修',
+    ok: false,
+    code: 'timeout',
+    words: '超时了',
+    ms: 60604,
+    at: NOW - 180,
+    current_gate: { kind: 'unavailable', code: 'not_signed_in', until: 0, words: '没登录' },
+    attention: 'error',
+  });
+  const l1 = A.recentLine(unavailAfterTimeout, NOW);
+  assert.equal(l1.tone, 'bad');
+  assert.equal(l1.result, '暂不可用：没登录');
+  assert.equal(l1.why, '没登录');
+
+  // 2) 此刻没登录 + 3 天前“回答看不懂” -> 写当下原因“暂不可用：没登录”
+  const unavailAfterOldHard = R({
+    feature: 'tidy',
+    label: '整理专项',
+    ok: false,
+    code: 'bad_output',
+    words: '回答看不懂',
+    ms: 1400,
+    at: NOW - 259200,
+    current_gate: { kind: 'unavailable', code: 'not_signed_in', until: 0, words: '没登录' },
+    attention: 'error',
+  });
+  assert.equal(A.recentLine(unavailAfterOldHard, NOW).result, '暂不可用：没登录');
+
+  // 3) unusable 行遇通道熔断 -> 写闸门原因，绝不再写“现在用不了”
+  const unusableOnBroken = R({
+    feature: 'track',
+    label: '分流',
+    ok: false,
+    code: 'unusable',
+    words: '现在用不了',
+    ms: 0,
+    at: NOW - 300,
+    until: NOW + 600,
+    current_gate: { kind: 'broken', code: 'authentication_error', until: NOW + 600, words: '刚失败过，15 分钟内后台先不用它' },
+    attention: 'error',
+  });
+  const l3 = A.recentLine(unusableOnBroken, NOW);
+  assert.equal(l3.result, '未调用：刚失败过，15 分钟内后台先不用它');
+  assert.ok(!l3.result.includes('现在用不了'));
+
+  // 4) 超龄 broken / cooling / refusal_gate 过去式用语
+  const staleBroken = R({
+    feature: 'report_quip',
+    label: '战报短评',
+    ok: false,
+    code: 'broken',
+    words: '当时在熔断，没调用',
+    ms: 0,
+    at: NOW - 7200,
+    current_gate: NO_GATE,
+    attention: 'stale',
+  });
+  assert.equal(A.recentLine(staleBroken, NOW).result, '历史失败，待本功能复验（上次：当时在熔断，没调用）');
+  assert.ok(!A.recentLine(staleBroken, NOW).result.includes('15 分钟内'));
+
+  const oldRefusal = R({
+    feature: 'tidy',
+    label: '整理专项',
+    ok: false,
+    code: 'refusal_gate',
+    words: '当天被拦次数到上限，没调用',
+    ms: 0,
+    at: NOW - 90000,
+    current: false,
+    attention: 'none',
+  });
+  assert.equal(A.recentLine(oldRefusal, NOW).result, '旧配置未调用：当天被拦次数到上限，没调用');
+  assert.ok(!A.recentLine(oldRefusal, NOW).result.includes('今天'));
+});
+
+test('仍在熔断与冷却：熔断标红自动展开并写暂停分钟；冷却为橙色提示且按 U14 自动展开', () => {
   const brokenRow = R({
     feature: 'reply_polish',
     label: '白话精修',
@@ -257,7 +366,8 @@ test('仍在熔断与冷却：熔断标红自动展开并写暂停分钟；冷�
     attention: 'notice',
   });
   const sumCooling = A.assistHealthSummary([coolingRow], NOW);
-  assert.equal(sumCooling.abnormal, false);
+  assert.equal(sumCooling.abnormal, true);
+  assert.ok(sumCooling.abnormalKey.length > 0);
   assert.equal(sumCooling.tone, 'warn');
   assert.match(A.recentLine(coolingRow, NOW).pause, /本项暂停调用，约 59 分钟后再试/u);
 });

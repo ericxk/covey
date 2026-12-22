@@ -1105,7 +1105,8 @@ class RecentHealthContractTest(Case):
         self.assertEqual(rows["learn"]["attention"], "none")
         self.assertTrue(rows["learn"]["last_result"]["ok"])
 
-        # 5) Active break on current lane (hard error + timeout coexist cleanly)
+        # 5) Active break on current lane: hard error row is error+broken, while same-lane single timeout stays notice
+        #    (never promoted into the red error count or rewritten to "出错：超时了").
         records.settle(self.state, feature="tidy", harness="claude", model="super-relay/kimi-k3.1-pro",
                        gateway="super-relay", code="authentication_error", ms=900, now=NOW - 60)
         rows = self._rows_by_feature(topics, now=NOW)
@@ -1113,8 +1114,38 @@ class RecentHealthContractTest(Case):
         self.assertEqual(rows["tidy"]["current_gate"]["kind"], "broken")
         self.assertEqual(rows["tidy"]["current_gate"]["until"], int(NOW - 60 + records.BREAK_SECONDS))
         self.assertEqual(rows["tidy"]["until"], int(NOW - 60 + records.BREAK_SECONDS))
-        # Lane-wide active break also makes the non-ok timeout row see broken gate until cleared; once break expires/clears,
-        # let's verify single-feature success only updates that feature.
+        self.assertEqual(rows["reply_polish"]["attention"], "notice")
+        self.assertEqual(rows["reply_polish"]["current_gate"]["kind"], "broken")
+
+        # Half-second rounding boundary: a freshly failed hard error whose rounded ``at`` is up to 0.5s ahead of ``now``
+        # must stay ``error``, not ``stale``.
+        self.assertEqual(
+            assist.attention_of(True, False, "bad_output", int(NOW) + 1, {"kind": "none"}, NOW + 0.6),
+            "error",
+        )
+
+        # Past-tense wording for gate-only codes once stale or switched away (no "15 分钟内"/"今天"/"现在用不了").
+        for gate_code, forbidden in (
+            ("unusable", "现在用不了"),
+            ("broken", "15 分钟内"),
+            ("cooling", "6 小时内"),
+            ("refusal_gate", "今天"),
+        ):
+            self.assertIn(gate_code, records.PAST_WORDS)
+            self.assertNotIn(forbidden, records.PAST_WORDS[gate_code])
+            records.settle(self.state, feature="report_quip", harness="claude", model="super-relay/kimi-k3.1-pro",
+                           gateway="super-relay", code=gate_code, ms=0, now=NOW - 75600)
+            past_rows = self._rows_by_feature(topics, now=NOW + records.BREAK_SECONDS + 60)
+            self.assertEqual(past_rows["report_quip"]["attention"], "stale")
+            self.assertEqual(past_rows["report_quip"]["words"], records.PAST_WORDS[gate_code])
+            self.assertEqual(past_rows["report_quip"]["last_result"]["words"], records.PAST_WORDS[gate_code])
+            self.assertNotIn(forbidden, past_rows["report_quip"]["words"])
+
+        # Restore aged model_unavailable on report_quip and tidy's active break for step 6.
+        records.settle(self.state, feature="report_quip", harness="claude", model="super-relay/kimi-k3.1-pro",
+                       gateway="super-relay", code="model_unavailable", ms=2770, now=NOW - 75600)
+        records.settle(self.state, feature="tidy", harness="claude", model="super-relay/kimi-k3.1-pro",
+                       gateway="super-relay", code="authentication_error", ms=900, now=NOW - 60)
 
         # 6) Single feature success (learn succeeds on the same lane): clears lane break and marks learn ok,
         #    while tidy stays error within HARD_ERROR_SECONDS and report_quip stays stale (never promoted to ok).

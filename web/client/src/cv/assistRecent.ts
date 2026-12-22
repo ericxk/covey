@@ -3,7 +3,7 @@
  * 前端直接消费后端唯一健康出口（app/assist.py）给出的结构化 last_result / current_gate / attention，
  * 不反解中文状态词、不重算超龄或熔断语义：
  * - error（红色异常，自动展开）：仅统计当前通道上的红色异常，不把橙色超时混入红条异常数；
- * - notice（橙色提示，默认折叠）：保留单次超时/限流/冷却的橙色胶囊与明细；
+ * - notice（橙色提示，按 U14 自动展开）：保留单次超时/限流/冷却的橙色胶囊与明细；
  * - stale（超龄历史失败，默认折叠）：显示“历史失败，待本功能复验”，不标红也不标绿；
  * - 旧配置（current === false）：淡化标“旧配置”排在后面，不再写“现在用不了”。纯函数（npm run test:assist） */
 import type { AssistAttention, AssistCurrentGate, SettingsAssistRecent } from '@shared/api.interface';
@@ -146,7 +146,8 @@ function resultOf(
   }
   if (ok) return '正常';
   if (attention === 'error') {
-    const detail: string = code === 'unusable' && gate.kind === 'unavailable' && gate.words ? gate.words : words;
+    if (gate.kind === 'unavailable' && gate.words) return `${notAsked ? '未调用' : '暂不可用'}：${gate.words}`;
+    const detail: string = code === 'unusable' && gate.words ? gate.words : words;
     const head: string = notAsked ? '未调用' : '出错';
     return detail ? `${head}：${detail}` : head;
   }
@@ -163,6 +164,9 @@ export function recentLine(r: SettingsAssistRecent, now: number): RecentLine {
   const rawWho: string = last.via || (r.name ? `${r.name}${r.model ? ` · ${r.model}` : ''}` : '');
   const who: string = rawWho ? (formatModelSentence(rawWho) || rawWho) : '—';
   const safeWords: string = oldConfig && last.code === 'unusable' ? '当时不可用' : last.words;
+  const currentWhy: string = attention === 'error' && (gate.kind === 'unavailable' || last.code === 'unusable') && gate.words
+    ? gate.words
+    : safeWords;
   return {
     key: r.feature,
     feature: r.label,
@@ -172,7 +176,7 @@ export function recentLine(r: SettingsAssistRecent, now: number): RecentLine {
     pause: pauseOf(r, gate, attention, now),
     result: resultOf(r.feature, oldConfig, attention, gate, last.ok, last.code, safeWords, notAsked),
     tone,
-    why: last.ok ? '' : safeWords,
+    why: last.ok ? '' : currentWhy,
     took: notAsked ? '—' : tookWords(last.ms),
     when: `${ago(last.at, now) || '—'}${last.manual ? ' · 手动' : ''}`,
   };
@@ -210,9 +214,9 @@ export function recentLines(rows: readonly SettingsAssistRecent[] | undefined, n
 
 export interface AssistHealthSummary {
   hasLines: boolean;
-  /** 仅当现在的通道存在当前红色异常（attention === 'error'）时为 true 并触发自动展开；橙色提示（notice）与超龄待复验（stale）不自动展开 */
+  /** 现在的通道存在当前红色异常（error）或当前橙色超时/限流/冷却提示（notice）时为 true 并触发自动展开（U14）；全正常与超龄待复验（stale）默认折叠 */
   abnormal: boolean;
-  /** 当前红色异常项集合指纹：空串表示无红色异常，集合或原因变化时用于重置用户先前的手动收起 */
+  /** 当前活跃异常/提示集合指纹：空串表示无需自动展开，集合或原因变化时用于重置用户先前的手动收起 */
   abnormalKey: string;
   tone: RecentTone;
   label: string;
@@ -220,8 +224,8 @@ export interface AssistHealthSummary {
 
 /** 汇总辅助模型最近运行状态（单数据源：直接消费后端结构化 attention / last_result / current_gate）：
  * - error：红条，仅统计 error 数量（绝不把橙色 notice 混进红条异常数），自动展开；
- * - notice：橙条，保留超时/限流/冷却提示，默认折叠不打扰；
- * - stale：中性灰条，提示历史失败待本功能复验，绝不借其他功能成功洗成绿灯；
+ * - notice：橙条，保留超时/限流/冷却提示，按 U14 自动展开；
+ * - stale：中性灰条，提示历史失败待本功能复验，默认折叠，绝不借其他功能成功洗成绿灯；
  * - 全正常或主动关闭（none / not_enabled）：折成 1 行胶囊；只有旧配置记录时写“新设置还没调过模型”。 */
 export function assistHealthSummary(
   rows: readonly SettingsAssistRecent[] | undefined,
@@ -252,8 +256,8 @@ export function assistHealthSummary(
       ? `${first.line.feature}${first.line.result} 等 ${errors.length} 项异常`
       : `${first.line.feature}${first.line.result}${!notices.length && first.line.when && first.line.when !== '—' ? ` · ${first.line.when}` : ''}`;
     const noticeTail: string = notices.length > 0 ? ` · 另有 ${notices.length} 项提示` : '';
-    const abnormalKey: string = errors
-      .map((x) => `${x.row.feature}:${x.last.code}:${x.gate.kind}`)
+    const abnormalKey: string = [...errors, ...notices]
+      .map((x) => `${x.attention}:${x.row.feature}:${x.last.code}:${x.gate.kind}:${x.gate.code}`)
       .join('|');
     return {
       hasLines: true,
@@ -270,10 +274,13 @@ export function assistHealthSummary(
       ? `${first.line.feature}${first.line.result} 等 ${notices.length} 项提示`
       : `${first.line.feature}${first.line.result}${first.line.when && first.line.when !== '—' ? ` · ${first.line.when}` : ''}`;
     const staleTail: string = stales.length > 0 ? ` · ${stales.length} 项待复验` : '';
+    const abnormalKey: string = notices
+      .map((x) => `notice:${x.row.feature}:${x.last.code}:${x.gate.kind}:${x.gate.code}`)
+      .join('|');
     return {
       hasLines: true,
-      abnormal: false,
-      abnormalKey: '',
+      abnormal: true,
+      abnormalKey,
       tone: 'warn',
       label: `${noticePart}${staleTail}`,
     };

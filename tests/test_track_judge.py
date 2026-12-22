@@ -433,6 +433,25 @@ class StageTimingsTest(Base):
             self.assertIn(key, to_timings)
         self.assertGreaterEqual(to_timings["run_ms"], 150)
 
+    def test_ask_native_records_only_real_run_ms_and_nested_collect_replaces_previous_try(self):
+        native_backend = SimpleNamespace(
+            capabilities=lambda _ctx: SimpleNamespace(ask_once=True),
+            ask_once=lambda _ctx, _s, _d, **_kw: '{"ok":true}',
+        )
+        native_ctx = SimpleNamespace(options={"harness_id": "agy"})
+        with track_judge.collect_timings() as outer:
+            # First try (Claude one-shot): records prep_ms, popen_ms, run_ms.
+            self.say(reply("merge", 1, 0.92))
+            with track_judge.collect_timings():
+                track_judge.claude_once(self.backend, self.ctx, '{"secret":"BODY"}', self.dir, 5.0)
+            self.assertIn("prep_ms", outer)
+            self.assertIn("popen_ms", outer)
+            # Second try (native fallback): must record only real run_ms, never synthetic prep_ms=0 or stale keys.
+            with track_judge.collect_timings() as inner_native:
+                track_judge.ask_native("sys", "data", backend=native_backend, ctx=native_ctx, limit=5.0, cwd=self.dir)
+            self.assertEqual(set(inner_native), {"run_ms"})
+            self.assertEqual(set(outer), {"run_ms"})
+
 
 if __name__ == "__main__":
     unittest.main()

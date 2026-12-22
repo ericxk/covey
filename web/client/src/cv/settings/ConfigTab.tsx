@@ -134,7 +134,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; pr
     [p.assist?.recent, now],
   );
 
-  // 仅出现当前红色异常（error）时自动展开并在异常集合变化时重置手动收起；橙色超时提示（notice）、超龄历史失败（stale）与全正常均默认折成 1 行胶囊
+  // 出现当前红色异常（error）或当前橙色超时/限流/冷却提示（notice）时自动展开并在变化时重置手动收起（U14）；超龄历史失败（stale）与全正常默认折成 1 行胶囊
   const [assistFold, setAssistFold] = useState<AssistFoldState>(() =>
     syncAssistFoldState(INITIAL_ASSIST_FOLD, assistHealth.abnormalKey),
   );

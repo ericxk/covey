@@ -653,13 +653,15 @@ def attention_of(current: bool, ok: bool, code: str, at: int, current_gate: dict
     if not current or ok or code in QUIET_OFF:
         return "none"
     gate_kind = str(current_gate.get("kind") or "none")
+    if gate_kind == "broken" and code in records.PASSING:  # 熔断是同通道别的功能硬错触发的，单次超时行本身仍属橙色提示
+        return "notice"
     if gate_kind in ("broken", "refusal_gate", "unavailable"):
         return "error"
     if gate_kind == "cooling" or code in records.PASSING:
         return "notice"
     if code in GATE_ONLY_CODES:
         return "stale"
-    if at > 0 and 0 <= now - at <= records.HARD_ERROR_SECONDS:
+    if at > 0 and now - at <= records.HARD_ERROR_SECONDS:  # ``at`` 四舍五入到秒，最多超前半秒
         return "error"
     return "stale"
 
@@ -714,8 +716,8 @@ def recent(topics, state=None, now=None) -> list:
         else:
             gate = dict(_NO_GATE)
         attention = attention_of(current, ok, code, at, gate, now)
-        row_words = ("当时不可用" if ((not current or attention == "stale") and code == "unusable")
-                     else (records.words(code) if code else ""))
+        past = records.PAST_WORDS.get(code) if not current or attention == "stale" else None
+        row_words = past or (records.words(code) if code else "")
         until = int(gate.get("until") or 0) if gate["kind"] == "broken" else 0
         last_result = {
             "ok": ok,
